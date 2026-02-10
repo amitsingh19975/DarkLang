@@ -1,0 +1,85 @@
+use std::ops::Range;
+
+/// Expected range in character len
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct Span {
+    start: u32,
+    end: u32,
+}
+
+impl Span {
+    pub fn new(start: usize, end: usize) -> Self {
+        Self {
+            start: start.min(end) as u32,
+            end: end.max(start) as u32,
+        }
+    }
+
+    pub fn from_size(start: usize, size: usize) -> Self {
+        Self::new(start, start + size)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.size() == 0
+    }
+
+    pub fn size(&self) -> usize {
+        self.end() - self.start()
+    }
+
+    pub fn start(&self) -> usize {
+        self.start as usize
+    }
+
+    pub fn end(&self) -> usize {
+        self.end as usize
+    }
+
+    pub fn intersects(&self, other: &Span) -> bool {
+        // Case 1:
+        // |-------------|
+        //          |--------|
+        //
+        // Case 2:
+        //          |-------------|
+        // |----------|
+        //
+        // Case 3:
+        // |---------------|
+        //   |----------|
+
+        let mut lhs = self;
+        let mut rhs = other;
+
+        if lhs.start() > rhs.start() {
+            std::mem::swap(&mut lhs, &mut rhs);
+        }
+
+        return lhs.end() > rhs.start();
+    }
+
+    pub fn contains(&self, other: &Span) -> bool {
+        // |---------------|
+        //    |---------|
+        return self.start() <= other.start() && other.end() <= self.end();
+    }
+
+    pub fn as_range(&self) -> Range<usize> {
+        self.start()..self.end()
+    }
+
+    pub fn to_relative(&self, start: usize) -> Span {
+        if self.is_empty() {
+            return Self::default();
+        }
+        let start = self.start().max(start) - start;
+        let end = self.end().max(start) - start;
+        return Self::new(start, end);
+    }
+}
+
+impl From<Span> for Range<usize> {
+    fn from(value: Span) -> Self {
+        value.start()..value.end()
+    }
+}

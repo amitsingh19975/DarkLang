@@ -1,0 +1,13 @@
+[package]
+name = "dark-lang-diagnostics"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+dark-lang-adt = { path = "../adt/" }
+termcolor = "1.4.1"
+terminal_size = "0.4.3"
+compact_str.workspace = true
+smallvec.workspace = true
+fs2.workspace = true
+lazy_static.workspace = true

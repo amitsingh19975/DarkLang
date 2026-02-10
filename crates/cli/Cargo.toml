@@ -1,0 +1,13 @@
+[package]
+name = "dark-lang-cli"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "dark"
+path = "src/main.rs"
+
+[dependencies]
+dark-lang-driver = { path = "../driver/" }
+dark-lang-diagnostics = { path = "../diagnostics/" }
+clap.workspace = true
