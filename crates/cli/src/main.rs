@@ -243,14 +243,4 @@ fn main() {
         .help("Declare the undefined variables before using them as arguments")
         .emit()
         .unwrap();
-
-    // Convert returns:
-    // - location: syntax-highlighted line (or plain)
-    // - loc: absolute span for error marker (diagnostic handles highlighting)
-    // let (location, marker_span) = converter.convert(error_span, &mut builder);
-
-    // The diagnostic renderer will:
-    // 1. Display the syntax-highlighted line from `location`
-    // 2. Use `marker_span` to draw red/bold carets (^^^) at the error position
-    // 3. No need for TokenKind::Marker - renderer handles it
 }
