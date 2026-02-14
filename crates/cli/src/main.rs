@@ -1,6 +1,6 @@
 use clap::Parser;
 use dark_lang_diagnostics::{
-    basic::{DiagnosticBuilder, Fix},
+    basic::{Confidence, DiagnosticBuilder, Fix},
     consumer::{ColorChoice, StreamConsumer},
     converter::LocationConverter,
     emitter::Emitter,
@@ -35,11 +35,19 @@ impl Converter {
         if line == 1 {
             return 0;
         }
-        self.source
-            .match_indices('\n')
-            .nth((line - 2) as usize)
-            .map(|(idx, _)| idx + 1)
-            .unwrap_or(0)
+
+        // Find the (line-1)th newline and return position after it
+        let mut newline_count = 0;
+        for (idx, ch) in self.source.char_indices() {
+            if ch == '\n' {
+                newline_count += 1;
+                if newline_count == (line - 1) as usize {
+                    return idx + 1; // Position after this newline
+                }
+            }
+        }
+
+        self.source.len()
     }
 
     /// Get the text of a line (1-indexed)
@@ -59,22 +67,30 @@ impl LocationConverter for Converter {
     fn convert(
         &self,
         loc: Self::LocT,
-        _builder: &mut DiagnosticBuilder<Self::LocT>,
-    ) -> (Location, Span) {
-        let line = self.line_for_offset(loc.start());
-        let line_text = self.get_line(line);
+        builder: &mut DiagnosticBuilder<Self::LocT>,
+    ) -> Option<Span> {
+        let start_line = self.line_for_offset(loc.start());
+        let end_line = self.line_for_offset(loc.end());
 
-        // OPTION 1: Plain version (no syntax highlighting)
-        // let location = Location::plain("input.txt", line as usize, line_text, loc.start());
+        // Collect all lines that this span covers
+        let mut locations = Vec::new();
+        for line_num in start_line..=end_line {
+            let line_text = self.get_line(line_num);
+            let line_start_offset = self.line_start(line_num);
 
-        // OPTION 2: Tokenized version (with syntax highlighting)
-        // Uncomment this instead:
-        let mut loc_builder = Location::builder("input.txt", line as usize);
-        self.tokenize_line(line_text, self.line_start(line), &mut loc_builder);
-        let location = loc_builder.build();
+            let mut loc_builder =
+                Location::builder("input.txt", line_num as usize, line_start_offset);
+            self.tokenize_line(line_text, line_start_offset, &mut loc_builder);
+            locations.push(loc_builder.build());
+        }
+
+        // Add all lines to the diagnostic (skip first since it will be added by caller)
+        for location in locations {
+            builder.add_line(location);
+        }
 
         // Return absolute span (not relative to line)
-        (location, loc)
+        Some(loc)
     }
 }
 
@@ -96,7 +112,7 @@ impl Converter {
                     pos += 1;
                 }
                 let text: String = chars[start..pos].iter().collect();
-                builder.add_plain(text, line_start + start);
+                // builder.add_plain(text, line_start + start);
                 continue;
             }
 
@@ -184,11 +200,14 @@ impl Converter {
 }
 
 fn main() {
-    let source = r#"fn process(value: String) {
-    let x = 5;
-    println!("Hello");
-}"#;
-
+    let source = r#"let result = some_function(
+    first_arg,
+    second_arg,
+    undefined_arg,
+    another_undefined
+);
+"#;
+    // println!("TEXT: {}", &source[103..]);
     let consumer = StreamConsumer::stderr(ColorChoice::Auto);
     let converter = Converter::new(source.to_string());
 
@@ -196,18 +215,32 @@ fn main() {
     let error_span = Span::new(42, 43); // Absolute byte offset of "5"
 
     let emitter = Emitter::new(&consumer, Box::new(converter));
+    // Main error on "void" with multiple markers
     emitter
-        .error(Span::from_size(3, 5), "Lorem Ipsum is simply dummy text of the printing and typesetting industry. Lorem Ipsum has been the industry's standard dummy text ever since the 1500s, when an unknown printer took a galley of type and scrambled it to make a type specimen book. It has survived not only five centuries, but also the leap into electronic typesetting, remaining essentially unchanged. It was popularised in the 1960s with the release of Letraset sheets containing Lorem Ipsum passages, and more recently with desktop publishing software like Aldus PageMaker including versions of Lorem Ipsum.")
-        .code("E0123")
+        .error(
+            Span::new(13, source.len()), // Entire function call
+            "Function call contains undefined arguments",
+        )
+        .code("E0425")
         .begin_annotation()
-        .error(None, "This is an error annotation")
+        .error(
+            Some(Span::from_size(63, 13)), // "undefined_arg" on line 4
+            "Cannot find value `undefined_arg` in this scope",
+        )
+        .error(
+            Some(Span::from_size(83, 17)), // "another_undefined" on line 5
+            "Cannot find value `another_undefined` in this scope",
+        )
+        .note(
+            Some(Span::from_size(32, 9)), // "first_arg" on line 2
+            "This argument is valid",
+        )
+        .note(
+            Some(Span::from_size(47, 10)), // "second_arg" on line 3
+            "This argument is valid",
+        )
         .end_annotation()
-        .note("This is a orphan note")
-        .fixit(Fix::replace(
-            Span::from_size(13, 4),
-            "Test",
-            Some("Replace it with this"),
-        ))
+        .help("Declare the undefined variables before using them as arguments")
         .emit()
         .unwrap();
 

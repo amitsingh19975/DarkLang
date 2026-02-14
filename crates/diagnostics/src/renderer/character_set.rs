@@ -36,3 +36,8 @@ pub(super) mod ruler_charset {
     pub(crate) const LEFT_BRACKET: char = '[';
     pub(crate) const RIGHT_BRACKET: char = ']';
 }
+
+pub(super) mod list_charset {
+    pub(crate) const CIRCLE: char = '●';
+    pub(crate) const SQUARE: char = '◼';
+}

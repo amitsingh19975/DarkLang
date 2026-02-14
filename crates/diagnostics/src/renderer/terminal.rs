@@ -12,10 +12,10 @@ pub(crate) struct Terminal {
 
 /// A single cell in the terminal buffer
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Cell {
-    c: char,
-    z_index: u8,
-    style: ColorSpec,
+pub(crate) struct Cell {
+    pub(crate) c: char,
+    pub(crate) z_index: u8,
+    pub(crate) style: ColorSpec,
 }
 
 /// Z-index layers for rendering priority
@@ -30,10 +30,14 @@ pub(crate) mod layer {
     pub(crate) const GUTTER: u8 = 30;
     /// Diagnostic markers (carets, underlines)
     pub(crate) const MARKER: u8 = 40;
-    /// Error highlights (highest priority)
-    pub(crate) const ERROR: u8 = 50;
+    /// Line layer
+    pub(crate) const LINE: u8 = 50;
+    // Connector
+    pub(crate) const CONNECTOR: u8 = 60;
+    /// Messages
+    pub(crate) const MESSAGE: u8 = 70;
     /// Diagnostic header
-    pub(crate) const HEADER: u8 = 60;
+    pub(crate) const HEADER: u8 = 80;
 }
 
 impl Default for Cell {
@@ -63,7 +67,7 @@ impl Cell {
     }
 
     /// Check if this cell is empty (default/space)
-    fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.c == 0 as char
     }
 }
@@ -270,6 +274,14 @@ impl Terminal {
         }
 
         Ok(())
+    }
+
+    pub(crate) fn get(&self, col: usize, row: usize) -> Option<&Cell> {
+        if row >= self.rows() || col >= self.cols() {
+            return None;
+        }
+        let idx = row * self.cols() + col;
+        Some(&self.buf[idx])
     }
 }
 

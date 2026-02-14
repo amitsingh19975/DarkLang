@@ -48,6 +48,8 @@ pub struct Location {
     pub(crate) filename: ImmutableStr,
     /// 1-based line number; 0 means invalid
     pub(crate) line: u32,
+    /// Absolute line offset
+    pub(crate) line_caret: u32,
     pub(crate) tokens: SmallVec<[Token; 1]>,
 }
 
@@ -55,7 +57,7 @@ impl Location {
     /// Assumption: tokens are sorted based on caret
     pub(super) fn span(&self) -> Span {
         if self.tokens.is_empty() {
-            return Span::from_size(self.line as usize, 0);
+            return Span::from_size(self.line_caret as usize, 0);
         } else if self.tokens.len() == 1 {
             return self.tokens[0].span();
         } else {
@@ -67,13 +69,14 @@ impl Location {
     }
 
     pub(super) fn col(&self) -> u32 {
-        self.line - self.span().start() as u32
+        self.line_caret - self.span().start() as u32
     }
 
-    pub fn builder(filename: impl AsRef<str>, line: usize) -> LocationBuilder {
+    pub fn builder(filename: impl AsRef<str>, line: usize, line_caret: usize) -> LocationBuilder {
         let s = Location {
             filename: filename.as_ref().into(),
             line: line as u32,
+            line_caret: line_caret as u32,
             tokens: smallvec![],
         };
         LocationBuilder(s)
@@ -82,10 +85,11 @@ impl Location {
     pub fn plain(
         filename: impl AsRef<str>,
         line: usize,
+        line_offset: usize,
         text: impl Into<ImmutableStr>,
         caret: usize,
     ) -> Self {
-        Self::builder(filename, line)
+        Self::builder(filename, line, line_offset)
             .with_plain(text, caret)
             .build()
     }

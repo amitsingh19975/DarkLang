@@ -7,5 +7,5 @@ pub trait LocationConverter {
         &self,
         loc: Self::LocT,
         builder: &mut DiagnosticBuilder<Self::LocT>,
-    ) -> (Location /*location info*/, Span /*marker*/);
+    ) -> Option<Span /*marker*/>;
 }

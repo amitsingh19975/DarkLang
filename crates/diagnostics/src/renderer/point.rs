@@ -9,9 +9,10 @@ pub(super) struct Point {
 
 impl Point {
     pub(super) const MAX: usize = u16::MAX as usize;
+    pub(super) const ZERO: Point = Point::new(0, 0);
 
     /// Create a new point at (x, y)
-    pub(super) fn new(x: usize, y: usize) -> Self {
+    pub(super) const fn new(x: usize, y: usize) -> Self {
         Self {
             x: x as u16,
             y: y as u16,

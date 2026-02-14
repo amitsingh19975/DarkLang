@@ -1,24 +1,26 @@
-use compact_str::CompactString;
 use dark_lang_adt::immutable_str::ImmutableStr;
 use smallvec::SmallVec;
 
 use crate::{
-    annotated_string::AnnotatedString, emitter::Emitter, location::Location,
-    renderer::style::Color, span::Span,
+    annotated_string::AnnotatedString,
+    emitter::Emitter,
+    location::Location,
+    renderer::style::{Color, Style},
+    span::Span,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Level {
     /// Informational note (e.g., "note: candidate function defined here")
-    Note = 0,
+    Note = 1,
     /// Helpful suggestion for improvement
-    Help = 1,
+    Help = 2,
     /// Warning that doesn't prevent compilation
-    Warning = 2,
+    Warning = 4,
     /// Error that prevents successful compilation
-    Error = 3,
+    Error = 8,
     /// Fatal error that stops compilation immediately
-    Fatal = 4,
+    Fatal = 16,
 }
 
 impl Level {
@@ -97,10 +99,21 @@ pub enum Confidence {
 impl Confidence {
     pub fn as_str(&self) -> &'static str {
         match self {
-            Self::VeryHigh => "very high confidence",
-            Self::High => "high confidence",
-            Self::Medium => "medium confidence",
-            Self::Low => "low confidence",
+            Self::VeryHigh => "Recommended",
+            Self::High => "Suggested",
+            Self::Medium => "Possible",
+            Self::Low => "Maybe",
+        }
+    }
+
+    pub fn style(&self) -> Style {
+        match self {
+            Self::VeryHigh => Style::default().with_fg(Some(Color::Green)).with_bold(true),
+            Self::High => Style::default().with_fg(Some(Color::Cyan)),
+            Self::Medium => Style::default().with_fg(Some(Color::Yellow)),
+            Self::Low => Style::default()
+                .with_fg(Some(Color::White))
+                .with_dimmed(true),
         }
     }
 }
@@ -108,7 +121,11 @@ impl Confidence {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Edit {
     /// Insert text at a position
-    Insert { at: u32, text: ImmutableStr },
+    Insert {
+        at: u32,
+        text: ImmutableStr,
+        padding: (u16 /*left*/, u16 /*right*/),
+    },
     /// Replace a span with new text
     Replace { span: Span, text: ImmutableStr },
     /// Delete a span
@@ -118,7 +135,7 @@ pub enum Edit {
 impl Edit {
     pub(crate) fn span(&self) -> Span {
         match self {
-            Edit::Insert { at, text: _ } => Span::from_size(*at as usize, 1),
+            Edit::Insert { at, .. } => Span::from_size(*at as usize, 1),
             Edit::Replace { span, text: _ } => *span,
             Edit::Delete { span } => *span,
         }
@@ -147,15 +164,30 @@ impl Fix {
         self
     }
 
+    pub fn with_confidence(mut self, confidence: Confidence) -> Self {
+        self.confidence = confidence;
+        self
+    }
+
+    pub fn insert_with_padding(
+        at: u32,
+        text: impl Into<ImmutableStr>,
+        description: Option<impl Into<AnnotatedString>>,
+        padding: (u16, u16),
+    ) -> Self {
+        Self::new(description, Confidence::High).with_edit(Edit::Insert {
+            at,
+            text: text.into(),
+            padding,
+        })
+    }
+
     pub fn insert(
         at: u32,
         text: impl Into<ImmutableStr>,
         description: Option<impl Into<AnnotatedString>>,
     ) -> Self {
-        Self::new(description.map(Into::into), Confidence::High).with_edit(Edit::Insert {
-            at,
-            text: text.into(),
-        })
+        Self::insert_with_padding(at, text, description, (0, 0))
     }
 
     pub fn replace(
@@ -163,14 +195,14 @@ impl Fix {
         text: impl Into<ImmutableStr>,
         description: Option<impl Into<AnnotatedString>>,
     ) -> Self {
-        Self::new(description.map(Into::into), Confidence::High).with_edit(Edit::Replace {
+        Self::new(description, Confidence::High).with_edit(Edit::Replace {
             span,
             text: text.into(),
         })
     }
 
     pub fn delete(span: Span, description: Option<impl Into<AnnotatedString>>) -> Self {
-        Self::new(description.map(Into::into), Confidence::High).with_edit(Edit::Delete { span })
+        Self::new(description, Confidence::High).with_edit(Edit::Delete { span })
     }
 }
 
@@ -196,14 +228,14 @@ impl Diagnostic {
         message: impl Into<AnnotatedString>,
     ) -> DiagnosticBuilder<'a, L> {
         let mut b = DiagnosticBuilder::new(Self::default(), emitter);
-        let (loc, span) = emitter.converter.convert(loc, &mut b);
-        b.add_primary_message(loc, span, level, message);
+        let span = emitter.converter.convert(loc, &mut b);
+        b.add_primary_message(span, level, message);
         b
     }
 
     pub(crate) fn insert_line(&mut self, loc: Location) -> bool {
         for line in &self.lines {
-            if line == &loc {
+            if line.span().contains(&loc.span()) || line == &loc {
                 return false;
             }
         }
@@ -221,17 +253,11 @@ impl<'a, L> DiagnosticBuilder<'a, L> {
 
     fn add_primary_message(
         &mut self,
-        loc: Location,
-        span: Span,
+        span: Option<Span>,
         level: Level,
         message: impl Into<AnnotatedString>,
     ) {
-        self.0.lines.push(loc);
-        self.0.labels.push(Label::primary(
-            if span.is_empty() { None } else { Some(span) },
-            message,
-            level,
-        ));
+        self.0.labels.push(Label::primary(span, message, level));
     }
 
     pub fn emit(self) -> std::io::Result<()> {
@@ -240,6 +266,15 @@ impl<'a, L> DiagnosticBuilder<'a, L> {
             .lock()
             .expect("Unable to emit diagnostics")
             .consume(self.0)
+    }
+
+    pub fn add_line(&mut self, line: Location) {
+        self.0.insert_line(line);
+    }
+
+    pub fn with_line(mut self, line: Location) -> Self {
+        self.0.insert_line(line);
+        self
     }
 
     /// Set or replace the diagnostic code.
@@ -311,9 +346,7 @@ impl<'a, L> AnnotationBuilder<'a, L> {
     pub fn error(mut self, loc: Option<L>, note: impl Into<AnnotatedString>) -> Self {
         let span = if let Some(loc) = loc {
             // Convert location to span and register the source line
-            let (loc, span) = self.0.1.converter.convert(loc, &mut self.0);
-            self.0.0.insert_line(loc);
-            Some(span)
+            self.0.1.converter.convert(loc, &mut self.0)
         } else {
             // No span = use primary marker
             None
@@ -333,9 +366,7 @@ impl<'a, L> AnnotationBuilder<'a, L> {
     pub fn warn(mut self, loc: Option<L>, note: impl Into<AnnotatedString>) -> Self {
         let span = if let Some(loc) = loc {
             // Convert location to span and register the source line
-            let (loc, span) = self.0.1.converter.convert(loc, &mut self.0);
-            self.0.0.insert_line(loc);
-            Some(span)
+            self.0.1.converter.convert(loc, &mut self.0)
         } else {
             // No span = use primary marker
             None
@@ -355,9 +386,7 @@ impl<'a, L> AnnotationBuilder<'a, L> {
     pub fn help(mut self, loc: Option<L>, note: impl Into<AnnotatedString>) -> Self {
         let span = if let Some(loc) = loc {
             // Convert location to span and register the source line
-            let (loc, span) = self.0.1.converter.convert(loc, &mut self.0);
-            self.0.0.insert_line(loc);
-            Some(span)
+            self.0.1.converter.convert(loc, &mut self.0)
         } else {
             // No span = use primary marker
             None
@@ -377,9 +406,7 @@ impl<'a, L> AnnotationBuilder<'a, L> {
     pub fn note(mut self, loc: Option<L>, note: impl Into<AnnotatedString>) -> Self {
         let span = if let Some(loc) = loc {
             // Convert location to span and register the source line
-            let (loc, span) = self.0.1.converter.convert(loc, &mut self.0);
-            self.0.0.insert_line(loc);
-            Some(span)
+            self.0.1.converter.convert(loc, &mut self.0)
         } else {
             // No span = use primary marker
             None

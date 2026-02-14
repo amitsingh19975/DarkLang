@@ -1,6 +1,15 @@
+use compact_str::CompactString;
+
 use crate::annotated_string::AnnotatedString;
 
-use super::{bbox::BBox, point::Point, style::Style, terminal::Terminal};
+use super::{
+    bbox::BBox,
+    character_set::box_charset,
+    padding::PaddingValue,
+    point::Point,
+    style::{Color, Style},
+    terminal::Terminal,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Overflow {
@@ -27,6 +36,8 @@ pub(crate) struct TextStyle {
     word_break: bool,
     max_line: usize,
     trim_prefix: bool,
+    min_width: usize,
+    start_offset: usize,
 }
 
 impl Default for TextStyle {
@@ -37,6 +48,8 @@ impl Default for TextStyle {
             word_break: false,
             max_line: usize::MAX,
             trim_prefix: false,
+            min_width: 20,
+            start_offset: 0,
         }
     }
 }
@@ -70,28 +83,39 @@ impl TextStyle {
         self.trim_prefix = trim_prefix;
         self
     }
+
+    pub(crate) fn with_min_width(mut self, min_width: usize) -> Self {
+        self.min_width = min_width;
+        self
+    }
+
+    pub(crate) fn with_start_offset(mut self, start_offset: usize) -> Self {
+        self.start_offset = start_offset;
+        self
+    }
 }
 
 impl Terminal {
     pub(crate) fn render_text(
         &mut self,
-        s: AnnotatedString,
+        s: &AnnotatedString,
         bounds: BBox,
         text_style: TextStyle,
         z_index: u8,
+        style: Style,
     ) -> BBox {
-        let width = bounds.width();
+        let width = bounds.width().max(text_style.min_width);
 
         // Pass 1: collect all segments into a flat list of (text, style)
         // with total length known
         let runs: Vec<_> = s
-            .into_iter()
-            .map(|(s, style)| (s.to_string(), style))
+            .iter()
+            .map(|(s, style)| (s.to_string(), style.clone()))
             .collect();
         let total_len: usize = runs.iter().map(|(t, _)| t.len()).sum();
 
         // Pass 2: overflow / truncation
-        let lines = if total_len <= width {
+        let lines = if total_len + text_style.start_offset <= width {
             vec![runs]
         } else {
             overflow_pass(
@@ -101,6 +125,7 @@ impl Terminal {
                 text_style.max_line.max(1),
                 text_style.word_break,
                 text_style.trim_prefix,
+                text_style.start_offset,
             )
         };
 
@@ -123,20 +148,274 @@ impl Terminal {
             };
 
             let mut x = bounds.min.x() + x_offset;
-            for (text, style) in line_runs {
+            for (text, t_style) in line_runs {
                 if text.is_empty() {
                     continue;
                 }
-                x = self.put_str(x, y, text, z_index, style.clone().unwrap_or_default());
+                x = self.put_str(
+                    x,
+                    y,
+                    text,
+                    z_index,
+                    t_style.clone().unwrap_or(style.clone()),
+                );
             }
-            max_x = max_x.max(x);
+            max_x = max_x.max(x.max(1) - 1);
         }
 
         let rendered_lines = lines.len().min(bounds.height());
         BBox::new(
             Point::new(bounds.min.x(), start_y),
-            Point::new(max_x, start_y + rendered_lines),
+            Point::new(
+                max_x.max(text_style.min_width),
+                start_y + rendered_lines.max(1) - 1,
+            ),
         )
+    }
+
+    /// Returns the dimensions (width, height) the text would naturally occupy
+    /// at a given width limit, without rendering anything.
+    pub(super) fn measure_text(
+        a: &AnnotatedString,
+        max_width: usize,
+        text_style: TextStyle,
+    ) -> (usize, usize) {
+        Self::measure_text_helper(
+            a,
+            max_width,
+            text_style.word_break,
+            text_style.trim_prefix,
+            text_style.max_line,
+            text_style.start_offset,
+        )
+    }
+
+    fn measure_text_helper(
+        a: &AnnotatedString,
+        max_width: usize,
+        word_break: bool,
+        trim_prefix: bool,
+        max_line: usize,
+        start_offset: usize,
+    ) -> (usize, usize) {
+        let mut current_line_len = start_offset;
+        let mut max_line_len = 0usize;
+        let mut lines = 1usize;
+        let mut last_space: Option<usize> = None;
+        let mut at_line_start = true;
+
+        let new_line = |current_line_len: &mut usize,
+                        max_line_len: &mut usize,
+                        lines: &mut usize,
+                        last_space: &mut Option<usize>,
+                        at_line_start: &mut bool| {
+            *max_line_len = (*max_line_len).max(*current_line_len);
+            *current_line_len = 0;
+            *lines += 1;
+            *last_space = None;
+            *at_line_start = true;
+        };
+
+        'outer: for (_, (text, _)) in a.iter().enumerate() {
+            for c in text.chars() {
+                if lines > max_line {
+                    break 'outer;
+                }
+
+                if c == '\n' {
+                    new_line(
+                        &mut current_line_len,
+                        &mut max_line_len,
+                        &mut lines,
+                        &mut last_space,
+                        &mut at_line_start,
+                    );
+                    continue;
+                }
+
+                if trim_prefix && at_line_start && (c == ' ' || c == '\t') {
+                    continue;
+                }
+                at_line_start = false;
+
+                if c == ' ' || c == '\t' {
+                    last_space = Some(current_line_len);
+                }
+
+                if current_line_len >= max_width {
+                    if !word_break {
+                        // wrap at last word boundary
+                        let carry = current_line_len - last_space.unwrap_or(current_line_len);
+                        new_line(
+                            &mut current_line_len,
+                            &mut max_line_len,
+                            &mut lines,
+                            &mut last_space,
+                            &mut at_line_start,
+                        );
+                        current_line_len = carry;
+                    } else {
+                        // hard wrap
+                        new_line(
+                            &mut current_line_len,
+                            &mut max_line_len,
+                            &mut lines,
+                            &mut last_space,
+                            &mut at_line_start,
+                        );
+                    }
+                }
+
+                current_line_len += 1;
+            }
+        }
+
+        max_line_len = max_line_len.max(current_line_len);
+        (max_line_len, lines)
+    }
+
+    pub(super) fn fit_position(
+        position: Point,
+        natural_width: usize,
+        natural_height: usize,
+        container: BBox,
+    ) -> Point {
+        // Shift left if overflowing right edge
+        let x = if position.x() + natural_width > container.max.x() {
+            container
+                .max
+                .x()
+                .saturating_sub(natural_width)
+                .max(container.min.x())
+        } else {
+            position.x()
+        };
+
+        // Shift up if overflowing bottom edge
+        let y = if position.y() + natural_height > container.max.y() {
+            container
+                .max
+                .y()
+                .saturating_sub(natural_height)
+                .max(container.min.y())
+        } else {
+            position.y()
+        };
+
+        Point::new(x, y)
+    }
+
+    pub(crate) fn render_text_with_box(
+        &mut self,
+        title: Option<CompactString>,
+        s: &AnnotatedString,
+        bounds: BBox,
+        mut text_style: TextStyle,
+        z_index: u8,
+        padding: PaddingValue,
+        title_style: Style,
+        content_style: Style,
+        border_style: Option<Style>,
+    ) -> BBox {
+        let title = title.unwrap_or(CompactString::default());
+
+        let max_width = if title.is_empty() {
+            0usize
+        } else {
+            title.len() + 4
+        };
+
+        text_style.min_width = text_style.min_width.max(max_width);
+
+        let content_bbox = bounds.pad(padding);
+        let bbox = self.render_text(s, content_bbox, text_style, z_index, content_style.clone());
+        let content_bbox = bbox.unpad(padding);
+
+        let border_style = border_style.unwrap_or(content_style.clone());
+
+        // Render top
+        for x in content_bbox.min.x()..content_bbox.max.x() {
+            self.put(
+                x,
+                content_bbox.min.y(),
+                box_charset::HORIZONTAL,
+                z_index,
+                border_style.clone(),
+            );
+        }
+
+        // Render right
+        for y in content_bbox.min.y()..content_bbox.max.y() {
+            self.put(
+                content_bbox.min.x(),
+                y,
+                box_charset::VERTICAL,
+                z_index,
+                border_style.clone(),
+            );
+        }
+
+        // Render bottom
+        for x in content_bbox.min.x()..content_bbox.max.x() {
+            self.put(
+                x,
+                content_bbox.max.y(),
+                box_charset::HORIZONTAL,
+                z_index,
+                border_style.clone(),
+            );
+        }
+
+        // Render left
+        for y in content_bbox.min.y()..content_bbox.max.y() {
+            self.put(
+                content_bbox.max.x(),
+                y,
+                box_charset::VERTICAL,
+                z_index,
+                border_style.clone(),
+            );
+        }
+
+        // render corners
+        self.put(
+            content_bbox.min.x(),
+            content_bbox.min.y(),
+            box_charset::TOP_LEFT_CORNER,
+            z_index,
+            border_style.clone(),
+        );
+        self.put(
+            content_bbox.max.x(),
+            content_bbox.min.y(),
+            box_charset::TOP_RIGHT_CORNER,
+            z_index,
+            border_style.clone(),
+        );
+        self.put(
+            content_bbox.max.x(),
+            content_bbox.max.y(),
+            box_charset::BOTTOM_RIGHT_CORNER,
+            z_index,
+            border_style.clone(),
+        );
+        self.put(
+            content_bbox.min.x(),
+            content_bbox.max.y(),
+            box_charset::BOTTOM_LEFT_CORNER,
+            z_index,
+            border_style.clone(),
+        );
+
+        if !title.is_empty() {
+            // ---TILE---
+            let x = content_bbox.min.x() + 2;
+            let y = content_bbox.min.y();
+            self.put_str(x, y, " ", z_index, Style::default());
+            let x = self.put_str(x + 1, y, title.as_str(), z_index, title_style);
+            self.put_str(x, y, " ", z_index, Style::default());
+        }
+        return content_bbox;
     }
 }
 
@@ -156,13 +435,23 @@ fn flush_line(
     for (c, idx) in &buffer[..*x] {
         if last_idx != *idx {
             let tmp = std::mem::replace(&mut s, String::new());
-            line.push((tmp, runs[last_idx as usize].1.clone()));
+            let style = if last_idx as usize >= runs.len() {
+                None
+            } else {
+                runs[last_idx as usize].1.clone()
+            };
+            line.push((tmp, style));
             last_idx = *idx;
         }
         s.push(*c);
     }
     if !s.is_empty() {
-        line.push((s, runs[last_idx as usize].1.clone()));
+        let style = if last_idx as usize >= runs.len() {
+            None
+        } else {
+            runs[last_idx as usize].1.clone()
+        };
+        line.push((s, style));
     }
     new_runs.push(line);
     // Clear consumed portion of buffer
@@ -276,10 +565,12 @@ fn overflow_pass(
     max_line: usize,
     word_break: bool,
     trim_prefix: bool,
+    start_offset: usize,
 ) -> Vec<Vec<(String, Option<Style>)>> {
     let mut buffer: Vec<(char, u16)> = vec![('\0', 0); max_width + 1];
+    buffer[..start_offset].fill((' ', u16::MAX));
     let mut new_runs: Vec<Vec<(String, Option<Style>)>> = vec![];
-    let mut x = 0usize;
+    let mut x = start_offset;
     let mut last_space: Option<usize> = None;
     let mut pending_carry: Vec<(char, u16)> = vec![];
     let mut at_line_start = true;
