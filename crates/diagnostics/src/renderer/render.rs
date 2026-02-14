@@ -268,12 +268,30 @@ pub(crate) fn render_diagnostic(term: &mut Terminal, mut d: Diagnostic) -> std::
         return Ok(());
     }
 
+    let mut line_number = lines[0].line;
+    let mut col_number = lines[0].col();
+
+    'outer: for line in lines.iter() {
+        for t in &line.tokens {
+            for m in &t.markers {
+                match m {
+                    Marker::Primary { .. } => {
+                        line_number = line.line;
+                        col_number = t.caret - line.line_caret + 1;
+                        break 'outer;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
     render_filename(
         term,
         &mut cursor,
         lines[0].filename.as_str(),
-        lines[0].line,
-        lines[0].col(),
+        line_number,
+        col_number,
     )?;
 
     render_content(term, lines, strings, &mut cursor)?;
@@ -884,10 +902,6 @@ impl ComputedLocation {
 }
 
 impl ComputedToken {
-    pub(super) fn col(&self, line_caret: u32) -> u32 {
-        self.caret - line_caret
-    }
-
     pub(super) fn span(&self) -> Span {
         Span::from_size(self.caret as usize, self.text.len())
     }
@@ -1480,7 +1494,7 @@ impl Terminal {
             .max()
             .unwrap_or(0);
 
-        let total_width = max_col;
+        let total_width = max_col - min_col;
         let available_width = content_bbox.width();
 
         if total_width <= available_width {
@@ -1848,7 +1862,6 @@ impl Terminal {
             max_height += natural_height;
         }
 
-        // Bug 1 fixed: was `max_width <= container.height()`
         let mut position = if max_width <= container.width() && max_height <= container.height() {
             Self::fit_position(marker, max_width, max_height, container)
         } else {
