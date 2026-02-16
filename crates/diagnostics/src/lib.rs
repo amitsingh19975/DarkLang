@@ -3,6 +3,7 @@ pub mod basic;
 pub mod consumer;
 pub mod converter;
 pub mod emitter;
+pub mod errors;
 pub mod location;
 pub mod renderer;
 pub mod span;

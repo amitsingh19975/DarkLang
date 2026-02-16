@@ -125,19 +125,24 @@ pub enum Edit {
         at: u32,
         text: ImmutableStr,
         padding: (u16 /*left*/, u16 /*right*/),
+        relative: bool,
     },
     /// Replace a span with new text
-    Replace { span: Span, text: ImmutableStr },
+    Replace {
+        span: Span,
+        text: ImmutableStr,
+        relative: bool,
+    },
     /// Delete a span
-    Delete { span: Span },
+    Delete { span: Span, relative: bool },
 }
 
 impl Edit {
     pub(crate) fn span(&self) -> Span {
         match self {
             Edit::Insert { at, .. } => Span::from_size(*at as usize, 1),
-            Edit::Replace { span, text: _ } => *span,
-            Edit::Delete { span } => *span,
+            Edit::Replace { span, .. } => *span,
+            Edit::Delete { span, .. } => *span,
         }
     }
 }
@@ -146,6 +151,7 @@ impl Default for Edit {
     fn default() -> Self {
         Self::Delete {
             span: Span::default(),
+            relative: false,
         }
     }
 }
@@ -164,6 +170,16 @@ impl Fix {
         self
     }
 
+    pub fn with_relative_edit(mut self, mut edit: Edit) -> Self {
+        match &mut edit {
+            Edit::Insert { relative, .. } => *relative = true,
+            Edit::Replace { relative, .. } => *relative = true,
+            Edit::Delete { relative, .. } => *relative = true,
+        };
+        self.edits.push(edit);
+        self
+    }
+
     pub fn with_confidence(mut self, confidence: Confidence) -> Self {
         self.confidence = confidence;
         self
@@ -174,11 +190,13 @@ impl Fix {
         text: impl Into<ImmutableStr>,
         description: Option<impl Into<AnnotatedString>>,
         padding: (u16, u16),
+        relative: bool,
     ) -> Self {
         Self::new(description, Confidence::High).with_edit(Edit::Insert {
             at,
             text: text.into(),
             padding,
+            relative,
         })
     }
 
@@ -187,7 +205,15 @@ impl Fix {
         text: impl Into<ImmutableStr>,
         description: Option<impl Into<AnnotatedString>>,
     ) -> Self {
-        Self::insert_with_padding(at, text, description, (0, 0))
+        Self::insert_with_padding(at, text, description, (0, 0), false)
+    }
+
+    pub fn rel_insert(
+        at: u32,
+        text: impl Into<ImmutableStr>,
+        description: Option<impl Into<AnnotatedString>>,
+    ) -> Self {
+        Self::insert_with_padding(at, text, description, (0, 0), true)
     }
 
     pub fn replace(
@@ -198,11 +224,34 @@ impl Fix {
         Self::new(description, Confidence::High).with_edit(Edit::Replace {
             span,
             text: text.into(),
+            relative: false,
+        })
+    }
+
+    pub fn rel_replace(
+        span: Span,
+        text: impl Into<ImmutableStr>,
+        description: Option<impl Into<AnnotatedString>>,
+    ) -> Self {
+        Self::new(description, Confidence::High).with_edit(Edit::Replace {
+            span,
+            text: text.into(),
+            relative: true,
         })
     }
 
     pub fn delete(span: Span, description: Option<impl Into<AnnotatedString>>) -> Self {
-        Self::new(description, Confidence::High).with_edit(Edit::Delete { span })
+        Self::new(description, Confidence::High).with_edit(Edit::Delete {
+            span,
+            relative: false,
+        })
+    }
+
+    pub fn rel_delete(span: Span, description: Option<impl Into<AnnotatedString>>) -> Self {
+        Self::new(description, Confidence::High).with_edit(Edit::Delete {
+            span,
+            relative: true,
+        })
     }
 }
 
@@ -244,7 +293,7 @@ impl Diagnostic {
     }
 }
 
-pub struct DiagnosticBuilder<'a, L>(Diagnostic, &'a Emitter<L>);
+pub struct DiagnosticBuilder<'a, L>(Diagnostic, &'a Emitter<'a, L>);
 
 impl<'a, L> DiagnosticBuilder<'a, L> {
     fn new(d: Diagnostic, e: &'a Emitter<L>) -> Self {
@@ -340,17 +389,14 @@ pub struct AnnotationBuilder<'a, L>(DiagnosticBuilder<'a, L>);
 impl<'a, L> AnnotationBuilder<'a, L> {
     /// Add a secondary error annotation
     ///
-    /// - `loc`: Optional location for the annotation. If `None`, the annotation will
-    ///   point to the primary diagnostic marker span.
+    /// - `loc`: Optional location for the annotation. If `None`, creates an unspanned
+    ///   annotation (message without a specific source location).
     /// - `note`: The error message to display at this location
     pub fn error(mut self, loc: Option<L>, note: impl Into<AnnotatedString>) -> Self {
-        let span = if let Some(loc) = loc {
+        let span = loc.and_then(|loc| {
             // Convert location to span and register the source line
             self.0.1.converter.convert(loc, &mut self.0)
-        } else {
-            // No span = use primary marker
-            None
-        };
+        });
         self.0
             .0
             .labels
@@ -358,19 +404,28 @@ impl<'a, L> AnnotationBuilder<'a, L> {
         self
     }
 
+    /// Add a secondary error annotation with a direct span (no location conversion)
+    ///
+    /// - `span`: Optional span for the annotation. If `None`, creates an unspanned annotation.
+    /// - `note`: The error message to display at this location
+    pub fn error_span(mut self, span: Span, note: impl Into<AnnotatedString>) -> Self {
+        self.0
+            .0
+            .labels
+            .push(Label::secondary(Some(span), note, Level::Error));
+        self
+    }
+
     /// Add a secondary warning annotation
     ///
-    /// - `loc`: Optional location for the annotation. If `None`, the annotation will
-    ///   point to the primary diagnostic marker span.
+    /// - `loc`: Optional location for the annotation. If `None`, creates an unspanned
+    ///   annotation (message without a specific source location).
     /// - `note`: The warning message to display at this location
     pub fn warn(mut self, loc: Option<L>, note: impl Into<AnnotatedString>) -> Self {
-        let span = if let Some(loc) = loc {
+        let span = loc.and_then(|loc| {
             // Convert location to span and register the source line
             self.0.1.converter.convert(loc, &mut self.0)
-        } else {
-            // No span = use primary marker
-            None
-        };
+        });
         self.0
             .0
             .labels
@@ -378,19 +433,28 @@ impl<'a, L> AnnotationBuilder<'a, L> {
         self
     }
 
+    /// Add a secondary warning annotation with a direct span (no location conversion)
+    ///
+    /// - `span`: Optional span for the annotation. If `None`, creates an unspanned annotation.
+    /// - `note`: The warning message to display at this location
+    pub fn warn_span(mut self, span: Span, note: impl Into<AnnotatedString>) -> Self {
+        self.0
+            .0
+            .labels
+            .push(Label::secondary(Some(span), note, Level::Warning));
+        self
+    }
+
     /// Add a help annotation with suggested fix or guidance
     ///
-    /// - `loc`: Optional location for the annotation. If `None`, the annotation will
-    ///   point to the primary diagnostic marker span.
+    /// - `loc`: Optional location for the annotation. If `None`, creates an unspanned
+    ///   annotation (message without a specific source location).
     /// - `note`: The help message suggesting how to fix the issue
     pub fn help(mut self, loc: Option<L>, note: impl Into<AnnotatedString>) -> Self {
-        let span = if let Some(loc) = loc {
+        let span = loc.and_then(|loc| {
             // Convert location to span and register the source line
             self.0.1.converter.convert(loc, &mut self.0)
-        } else {
-            // No span = use primary marker
-            None
-        };
+        });
         self.0
             .0
             .labels
@@ -398,23 +462,44 @@ impl<'a, L> AnnotationBuilder<'a, L> {
         self
     }
 
+    /// Add a help annotation with a direct span (no location conversion)
+    ///
+    /// - `span`: Optional span for the annotation. If `None`, creates an unspanned annotation.
+    /// - `note`: The help message suggesting how to fix the issue
+    pub fn help_span(mut self, span: Span, note: impl Into<AnnotatedString>) -> Self {
+        self.0
+            .0
+            .labels
+            .push(Label::secondary(Some(span), note, Level::Help));
+        self
+    }
+
     /// Add an informational note providing additional context
     ///
-    /// - `loc`: Optional location for the annotation. If `None`, the annotation will
-    ///   point to the primary diagnostic marker span.
+    /// - `loc`: Optional location for the annotation. If `None`, creates an unspanned
+    ///   annotation (message without a specific source location).
     /// - `note`: Additional information about the diagnostic
     pub fn note(mut self, loc: Option<L>, note: impl Into<AnnotatedString>) -> Self {
-        let span = if let Some(loc) = loc {
+        let span = loc.and_then(|loc| {
             // Convert location to span and register the source line
             self.0.1.converter.convert(loc, &mut self.0)
-        } else {
-            // No span = use primary marker
-            None
-        };
+        });
         self.0
             .0
             .labels
             .push(Label::secondary(span, note, Level::Note));
+        self
+    }
+
+    /// Add an informational note with a direct span (no location conversion)
+    ///
+    /// - `span`: Optional span for the annotation. If `None`, creates an unspanned annotation.
+    /// - `note`: Additional information about the diagnostic
+    pub fn note_span(mut self, span: Span, note: impl Into<AnnotatedString>) -> Self {
+        self.0
+            .0
+            .labels
+            .push(Label::secondary(Some(span), note, Level::Note));
         self
     }
 

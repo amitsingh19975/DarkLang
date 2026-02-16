@@ -1,4 +1,4 @@
-use crate::{basic::DiagnosticBuilder, location::Location, span::Span};
+use crate::{basic::DiagnosticBuilder, span::Span};
 
 pub trait LocationConverter {
     type LocT;

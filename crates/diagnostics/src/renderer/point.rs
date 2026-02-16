@@ -330,7 +330,7 @@ mod tests {
         assert_eq!(p.to_tuple(), (10, 20));
         assert_eq!(p.col_row(), (10, 20));
 
-        let p2: Point = (15, 25).into();
+        let p2: Point = (15u16, 25u16).into();
         assert_eq!(p2, Point::new(15, 25));
 
         let tuple: (usize, usize) = p.into();

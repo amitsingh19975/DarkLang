@@ -107,7 +107,17 @@ fn render_filename(
     line_number: u32,
     col_number: u32,
 ) -> std::io::Result<()> {
+    if filename.trim().is_empty() {
+        return Ok(());
+    }
+
     cursor.move_to_ruler_end();
+    let line_info = match (filename, line_number, col_number) {
+        (f, 0, 0) => format!("{f}"),
+        (f, l, 0) => format!("{f}:{l}"),
+        (f, l, c) => format!("{f}:{l}:{c}"),
+    };
+
     cursor.x = term.put_str(
         cursor.x,
         cursor.y,
@@ -122,13 +132,15 @@ fn render_filename(
             .with_bold(true),
     );
 
-    cursor.x = term.put_str(
-        cursor.x,
-        cursor.y,
-        &format!("{}:{}:{}", filename, line_number, col_number),
-        layer::HEADER,
-        Style::new().with_bold(true),
-    );
+    if !line_info.trim().is_empty() {
+        cursor.x = term.put_str(
+            cursor.x,
+            cursor.y,
+            &line_info,
+            layer::HEADER,
+            Style::new().with_bold(true),
+        );
+    }
 
     term.put_str(
         cursor.x,
@@ -1019,7 +1031,7 @@ fn compute_markers(
         //  2. Split or merge tokens based on fixits
 
         let line = split_marker_pass(line.into(), spans, primary_marker);
-        let line = split_fixit_pass(line, fixits);
+        let line = split_fixit_pass(line, fixits, primary_marker);
         let line = fix_computed_lines(line);
 
         res.push(line);
@@ -1128,6 +1140,7 @@ fn split_marker_pass<'a>(
 fn split_fixit_pass(
     mut line: ComputedLocation,
     mut fixits: Vec<(Edit, Option<usize>, Confidence, u16)>,
+    primary_marker: Span,
 ) -> ComputedLocation {
     let filename = std::mem::take(&mut line.filename);
     let mut new_line = ComputedLocation {
@@ -1139,14 +1152,24 @@ fn split_fixit_pass(
 
     // Collect all split points from every edit
     let mut split_points: Vec<usize> = Vec::new();
-    for (edit, _, _, _) in &fixits {
+    for (edit, _, _, _) in &mut fixits {
         match edit {
-            Edit::Insert { at, .. } => {
-                split_points.push(*at as usize);
+            Edit::Insert { at, relative, .. } => {
+                let pos = *at as usize + if *relative { primary_marker.start() } else { 0 };
+                *at = pos as u32;
+                split_points.push(pos);
             }
-            Edit::Replace { span, .. } | Edit::Delete { span } => {
-                split_points.push(span.start());
-                split_points.push(span.end());
+            Edit::Replace { span, relative, .. } | Edit::Delete { span, relative } => {
+                let new_span = if *relative {
+                    Span::from_size(span.start() + primary_marker.start(), span.size())
+                } else {
+                    *span
+                };
+
+                *span = new_span;
+
+                split_points.push(new_span.start());
+                split_points.push(new_span.end());
             }
         }
     }
@@ -1192,7 +1215,13 @@ fn split_fixit_pass(
 
         // Check if any Insert lands at the start of this token
         for (edit, message_idx, confidence, uid) in &mut fixits {
-            if let Edit::Insert { at, text, padding } = edit {
+            if let Edit::Insert {
+                at,
+                text,
+                padding,
+                relative,
+            } = edit
+            {
                 if *at as usize == tok_span.start() && !text.is_empty() {
                     new_tokens.push(ComputedToken {
                         text: std::mem::take(text),
@@ -1213,7 +1242,7 @@ fn split_fixit_pass(
         let mut consumed = false;
         for (edit, message_idx, confidence, uid) in &mut fixits {
             match edit {
-                Edit::Replace { span, text } if span.contains(&tok_span) => {
+                Edit::Replace { span, text, .. } if span.contains(&tok_span) => {
                     tok.markers.push(Marker::Delete {
                         message_idx: *message_idx,
                         confidence: *confidence,
@@ -1244,7 +1273,7 @@ fn split_fixit_pass(
                     }
                     break;
                 }
-                Edit::Delete { span } if span.contains(&tok_span) => {
+                Edit::Delete { span, .. } if span.contains(&tok_span) => {
                     tok.markers.push(Marker::Delete {
                         message_idx: *message_idx,
                         confidence: *confidence,
@@ -1271,7 +1300,10 @@ fn split_fixit_pass(
 
     let end = new_tokens.last().map(|t| t.span().end()).unwrap_or(0);
     for (edit, message_idx, confidence, uid) in &mut fixits {
-        if let Edit::Insert { at, text, padding } = edit {
+        if let Edit::Insert {
+            at, text, padding, ..
+        } = edit
+        {
             if *at as usize >= end && !text.is_empty() {
                 new_tokens.push(ComputedToken {
                     text: std::mem::take(text),
@@ -1480,13 +1512,21 @@ impl Terminal {
         let mut max_bottom_padding = 0usize;
 
         // Calculate column positions for each token relative to line start
+        let mut insert_offset = 0;
         let token_columns: Vec<usize> = tokens
             .iter()
-            .map(|tok| (tok.caret - line_caret) as usize)
+            .map(|tok| {
+                let col = (tok.caret - line_caret) as usize + insert_offset;
+                if tok.kind == TokenKind::Inserted {
+                    insert_offset += tok.token_width()
+                }
+                col
+            })
             .collect();
 
         // Find the content span
         let min_col = 0; // Always start from column 0 to preserve indentation
+
         let max_col = token_columns
             .iter()
             .zip(&tokens)
