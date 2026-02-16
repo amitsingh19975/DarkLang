@@ -1,4 +1,5 @@
 use clap::Parser;
+use dark_lang_common::{index::Index, number_literal::NumericLiteral, value_store::IntId};
 use dark_lang_diagnostics::{
     basic::{Confidence, DiagnosticBuilder, Fix},
     consumer::{ColorChoice, StreamConsumer},
@@ -16,12 +17,12 @@ struct Args {
     input: String,
 }
 
-struct Converter {
-    source: String,
+struct Converter<'a> {
+    source: &'a str,
 }
 
-impl Converter {
-    fn new(source: String) -> Self {
+impl<'a> Converter<'a> {
+    fn new(source: &'a str) -> Self {
         Self { source }
     }
 
@@ -61,40 +62,35 @@ impl Converter {
     }
 }
 
-impl LocationConverter for Converter {
-    type LocT = Span;
+impl<'a> LocationConverter for Converter<'a> {
+    type LocT = usize;
 
     fn convert(
         &self,
         loc: Self::LocT,
         builder: &mut DiagnosticBuilder<Self::LocT>,
     ) -> Option<Span> {
-        let start_line = self.line_for_offset(loc.start());
-        let end_line = self.line_for_offset(loc.end());
+        let loc = loc - self.source.as_ptr() as usize;
+        // For a single location (usize), treat it as a zero-width span
+        let start_line = self.line_for_offset(loc);
 
-        // Collect all lines that this span covers
-        let mut locations = Vec::new();
-        for line_num in start_line..=end_line {
-            let line_text = self.get_line(line_num);
-            let line_start_offset = self.line_start(line_num);
+        // Get the line text and register it
+        let line_text = self.get_line(start_line);
+        let line_start_offset = self.line_start(start_line);
 
-            let mut loc_builder =
-                Location::builder("input.txt", line_num as usize, line_start_offset);
-            self.tokenize_line(line_text, line_start_offset, &mut loc_builder);
-            locations.push(loc_builder.build());
-        }
+        let mut loc_builder =
+            Location::builder("input.txt", start_line as usize, line_start_offset);
+        self.tokenize_line(line_text, line_start_offset, &mut loc_builder);
 
-        // Add all lines to the diagnostic (skip first since it will be added by caller)
-        for location in locations {
-            builder.add_line(location);
-        }
+        // Add the line to the diagnostic
+        builder.add_line(loc_builder.build());
 
-        // Return absolute span (not relative to line)
-        Some(loc)
+        // Return a single-character span at this location
+        Some(Span::from_size(loc, 1))
     }
 }
 
-impl Converter {
+impl<'a> Converter<'a> {
     /// Tokenize the line with syntax highlighting
     /// Note: No special marker handling - diagnostic renderer handles error highlighting
     fn tokenize_line(&self, line_text: &str, line_start: usize, builder: &mut LocationBuilder) {
@@ -200,47 +196,16 @@ impl Converter {
 }
 
 fn main() {
-    let source = r#"let result = some_function(
-    first_arg,
-    second_arg,
-    undefined_arg,
-    another_undefined
-);
-"#;
+    let source = r#"12.e123"#;
     // println!("TEXT: {}", &source[103..]);
     let consumer = StreamConsumer::stderr(ColorChoice::Auto);
-    let converter = Converter::new(source.to_string());
+    let converter = Converter::new(source);
+    let emitter = Emitter::new(&consumer, &converter);
 
-    // Example: Create diagnostic for error at "5"
-    let error_span = Span::new(42, 43); // Absolute byte offset of "5"
-
-    let emitter = Emitter::new(&consumer, Box::new(converter));
-    // Main error on "void" with multiple markers
-    emitter
-        .error(
-            Span::new(13, source.len()), // Entire function call
-            "Function call contains undefined arguments",
-        )
-        .code("E0425")
-        .begin_annotation()
-        .error(
-            Some(Span::from_size(63, 13)), // "undefined_arg" on line 4
-            "Cannot find value `undefined_arg` in this scope",
-        )
-        .error(
-            Some(Span::from_size(83, 17)), // "another_undefined" on line 5
-            "Cannot find value `another_undefined` in this scope",
-        )
-        .note(
-            Some(Span::from_size(32, 9)), // "first_arg" on line 2
-            "This argument is valid",
-        )
-        .note(
-            Some(Span::from_size(47, 10)), // "second_arg" on line 3
-            "This argument is valid",
-        )
-        .end_annotation()
-        .help("Declare the undefined variables before using them as arguments")
-        .emit()
-        .unwrap();
+    let literal = NumericLiteral::lex(&source);
+    dbg!(literal);
+    if let Some(literal) = literal {
+        let result = literal.compute_value(emitter);
+        dbg!(result);
+    }
 }
