@@ -504,10 +504,10 @@ fn render_marker_message(
         let mut items: Vec<_> = ms
             .into_iter()
             .map(|(m, len)| match m {
-                Marker::Primary { level, .. } => (MessageType::from(level), None, None, 1, len),
+                Marker::Primary { level, .. } => (MessageType::from(level), None, None, 0, len),
                 Marker::Secondary {
                     message_idx, level, ..
-                } => (MessageType::from(level), message_idx.clone(), None, 0, len),
+                } => (MessageType::from(level), message_idx.clone(), None, 1, len),
                 Marker::Insert {
                     message_idx,
                     confidence,

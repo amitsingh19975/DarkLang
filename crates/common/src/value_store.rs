@@ -232,48 +232,48 @@ impl Display for Real {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct ValueStore<V: Default + PartialEq + Eq + Debug, I: Index> {
+pub struct ValueStore<V, I> {
     values: SmallVec<[V; 8]>,
     _dummy: PhantomData<I>,
 }
 
-impl<V: Default + PartialEq + Eq + Debug, I: Index> ValueStore<V, I> {
+impl<V: Default, I: Index> ValueStore<V, I> {
     pub fn new() -> Self {
         Self::default()
     }
 }
 
-impl<V: Default + PartialEq + Eq + Debug, I: Index> ValueStore<V, I> {
-    fn add(&mut self, value: V) -> I {
+impl<V, I: Index> ValueStore<V, I> {
+    pub fn add(&mut self, value: V) -> I {
         let id = I::from_raw(self.values.len() as IndexType);
         assert!(id.is_valid());
         self.values.push(value.into());
         return id;
     }
 
-    fn get(&self, id: &I) -> &V {
+    pub fn get(&self, id: &I) -> &V {
         assert!(id.is_valid());
         &self.values[id.value() as usize]
     }
 
-    fn get_mut(&mut self, id: &I) -> &mut V {
+    pub fn get_mut(&mut self, id: &I) -> &mut V {
         assert!(id.is_valid());
         &mut self.values[id.value() as usize]
     }
 
-    fn len(&self) -> usize {
+    pub fn len(&self) -> usize {
         self.values.len()
     }
 
-    fn as_slice(&self) -> &[V] {
+    pub fn as_slice(&self) -> &[V] {
         &self.values
     }
 
-    fn reserve(&mut self, additional: usize) {
+    pub fn reserve(&mut self, additional: usize) {
         self.values.reserve(additional);
     }
 
-    fn clear(&mut self) {
+    pub fn clear(&mut self) {
         self.values.clear();
     }
 
@@ -400,6 +400,10 @@ impl<'a, I: Index> StringStoreView<'a, I> {
     pub fn is_empty(&self) -> bool {
         self.store.is_empty()
     }
+
+    pub fn reserve(&mut self, additional: usize) {
+        self.store.reserve(additional);
+    }
 }
 
 // Immutable view with typed index
@@ -416,8 +420,12 @@ impl<'a, I: Index> StringStoreViewRef<'a, I> {
         }
     }
 
-    pub fn get(&self, id: I) -> &str {
-        self.store.get(&StringId::new(id.value()))
+    pub fn get(&self, id: I) -> &'static str {
+        let s = self.store.get(&StringId::new(id.value()));
+        // SAFETY: Strings in StringValueStore are stored as Box<str> and never removed.
+        // The store itself is wrapped in Arc<Mutex<...>> and lives for the program duration.
+        // Therefore, these string references are effectively 'static.
+        unsafe { std::mem::transmute::<&str, &'static str>(s) }
     }
 
     pub fn find(&self, pattern: &str) -> I {

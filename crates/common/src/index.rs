@@ -14,3 +14,46 @@ pub trait Index: std::fmt::Debug + PartialEq + Eq + Clone + Default {
 
     fn from_raw(value: IndexType) -> Self;
 }
+
+#[macro_export]
+macro_rules! define_index {
+    (
+        $(#[$meta:meta])*
+        $name:ident {
+            $(const $const_name:ident = $const_val:expr;)*
+        }
+    ) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct $name(IndexType);
+
+        impl Index for $name {
+            fn value(&self) -> IndexType { self.0 }
+            fn from_raw(value: IndexType) -> Self { Self::new(value) }
+        }
+
+        impl $name {
+            pub const INVALID: $name = $name::new(-1);
+            $(pub const $const_name: $name = $name::new($const_val);)*
+
+            pub const fn new(id: IndexType) -> Self { Self(id) }
+        }
+
+        impl std::fmt::Display for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                let type_name = stringify!($name)
+                    .trim_end_matches("Index")
+                    .to_ascii_lowercase();
+                if self.is_valid() {
+                    write!(f, "{}({})", type_name, self.value())
+                } else {
+                    write!(f, "{}(<invalid>)", type_name)
+                }
+            }
+        }
+
+        impl Default for $name {
+            fn default() -> Self { Self::INVALID }
+        }
+    };
+}

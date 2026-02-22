@@ -1,3 +1,5 @@
+use std::primitive;
+
 use dark_lang_adt::immutable_str::ImmutableStr;
 use smallvec::SmallVec;
 
@@ -291,6 +293,18 @@ impl Diagnostic {
         self.lines.push(loc);
         true
     }
+
+    pub fn is_error(&self) -> bool {
+        assert_eq!(self.labels[0].is_primary, true);
+        matches!(self.labels[0].level, Level::Error | Level::Fatal)
+    }
+}
+
+pub trait DiagnosticBuilderContext {
+    fn add_line(&mut self, line: Location);
+    fn add_note(&mut self, note: AnnotatedString);
+    fn add_help(&mut self, note: AnnotatedString);
+    fn add_fixit(&mut self, fix: Fix);
 }
 
 pub struct DiagnosticBuilder<'a, L>(Diagnostic, &'a Emitter<'a, L>);
@@ -310,15 +324,16 @@ impl<'a, L> DiagnosticBuilder<'a, L> {
     }
 
     pub fn emit(self) -> std::io::Result<()> {
-        self.1
-            .consumer
-            .lock()
-            .expect("Unable to emit diagnostics")
-            .consume(self.0)
+        self.1.consumer.consume(self.0)
     }
 
-    pub fn add_line(&mut self, line: Location) {
-        self.0.insert_line(line);
+    pub fn set_primary_marker_len(mut self, len: usize) -> Self {
+        if let Some(l) = self.0.labels.iter_mut().find(|l| l.is_primary) {
+            if let Some(s) = l.span.as_mut() {
+                *s = Span::from_size(s.start(), len);
+            }
+        }
+        self
     }
 
     pub fn with_line(mut self, line: Location) -> Self {
@@ -384,19 +399,48 @@ impl<'a, L> DiagnosticBuilder<'a, L> {
     }
 }
 
+impl<'a, L> DiagnosticBuilderContext for DiagnosticBuilder<'a, L> {
+    fn add_line(&mut self, line: Location) {
+        self.0.insert_line(line);
+    }
+
+    fn add_note(&mut self, note: AnnotatedString) {
+        self.0.notes.push(note.into());
+    }
+
+    fn add_help(&mut self, note: AnnotatedString) {
+        self.0.help.push(note.into());
+    }
+
+    fn add_fixit(&mut self, fix: Fix) {
+        self.0.fixit.push(fix);
+    }
+}
+
 pub struct AnnotationBuilder<'a, L>(DiagnosticBuilder<'a, L>);
 
 impl<'a, L> AnnotationBuilder<'a, L> {
+    /// Helper to resolve a relative span against the primary label's span
+    fn resolve_relative_span(&self, span: Span) -> Span {
+        let primary = self
+            .0
+            .0
+            .labels
+            .iter()
+            .find(|l| l.is_primary)
+            .map(|l| l.span)
+            .flatten()
+            .expect("Primary label must exist before adding relative annotations");
+        span.resolve_relative(primary.start())
+    }
+
     /// Add a secondary error annotation
     ///
     /// - `loc`: Optional location for the annotation. If `None`, creates an unspanned
     ///   annotation (message without a specific source location).
     /// - `note`: The error message to display at this location
     pub fn error(mut self, loc: Option<L>, note: impl Into<AnnotatedString>) -> Self {
-        let span = loc.and_then(|loc| {
-            // Convert location to span and register the source line
-            self.0.1.converter.convert(loc, &mut self.0)
-        });
+        let span = loc.and_then(|loc| self.0.1.converter.convert(loc, &mut self.0));
         self.0
             .0
             .labels
@@ -406,7 +450,7 @@ impl<'a, L> AnnotationBuilder<'a, L> {
 
     /// Add a secondary error annotation with a direct span (no location conversion)
     ///
-    /// - `span`: Optional span for the annotation. If `None`, creates an unspanned annotation.
+    /// - `span`: Span for the annotation
     /// - `note`: The error message to display at this location
     pub fn error_span(mut self, span: Span, note: impl Into<AnnotatedString>) -> Self {
         self.0
@@ -416,16 +460,26 @@ impl<'a, L> AnnotationBuilder<'a, L> {
         self
     }
 
+    /// Add a secondary error annotation with a span relative to the primary label
+    ///
+    /// - `span`: Span relative to the start of the primary label's span
+    /// - `note`: The error message to display at this location
+    pub fn error_rel_span(mut self, span: Span, note: impl Into<AnnotatedString>) -> Self {
+        let resolved = self.resolve_relative_span(span);
+        self.0
+            .0
+            .labels
+            .push(Label::secondary(Some(resolved), note, Level::Error));
+        self
+    }
+
     /// Add a secondary warning annotation
     ///
     /// - `loc`: Optional location for the annotation. If `None`, creates an unspanned
     ///   annotation (message without a specific source location).
     /// - `note`: The warning message to display at this location
     pub fn warn(mut self, loc: Option<L>, note: impl Into<AnnotatedString>) -> Self {
-        let span = loc.and_then(|loc| {
-            // Convert location to span and register the source line
-            self.0.1.converter.convert(loc, &mut self.0)
-        });
+        let span = loc.and_then(|loc| self.0.1.converter.convert(loc, &mut self.0));
         self.0
             .0
             .labels
@@ -435,7 +489,7 @@ impl<'a, L> AnnotationBuilder<'a, L> {
 
     /// Add a secondary warning annotation with a direct span (no location conversion)
     ///
-    /// - `span`: Optional span for the annotation. If `None`, creates an unspanned annotation.
+    /// - `span`: Span for the annotation
     /// - `note`: The warning message to display at this location
     pub fn warn_span(mut self, span: Span, note: impl Into<AnnotatedString>) -> Self {
         self.0
@@ -445,16 +499,26 @@ impl<'a, L> AnnotationBuilder<'a, L> {
         self
     }
 
+    /// Add a secondary warning annotation with a span relative to the primary label
+    ///
+    /// - `span`: Span relative to the start of the primary label's span
+    /// - `note`: The warning message to display at this location
+    pub fn warn_rel_span(mut self, span: Span, note: impl Into<AnnotatedString>) -> Self {
+        let resolved = self.resolve_relative_span(span);
+        self.0
+            .0
+            .labels
+            .push(Label::secondary(Some(resolved), note, Level::Warning));
+        self
+    }
+
     /// Add a help annotation with suggested fix or guidance
     ///
     /// - `loc`: Optional location for the annotation. If `None`, creates an unspanned
     ///   annotation (message without a specific source location).
     /// - `note`: The help message suggesting how to fix the issue
     pub fn help(mut self, loc: Option<L>, note: impl Into<AnnotatedString>) -> Self {
-        let span = loc.and_then(|loc| {
-            // Convert location to span and register the source line
-            self.0.1.converter.convert(loc, &mut self.0)
-        });
+        let span = loc.and_then(|loc| self.0.1.converter.convert(loc, &mut self.0));
         self.0
             .0
             .labels
@@ -464,7 +528,7 @@ impl<'a, L> AnnotationBuilder<'a, L> {
 
     /// Add a help annotation with a direct span (no location conversion)
     ///
-    /// - `span`: Optional span for the annotation. If `None`, creates an unspanned annotation.
+    /// - `span`: Span for the annotation
     /// - `note`: The help message suggesting how to fix the issue
     pub fn help_span(mut self, span: Span, note: impl Into<AnnotatedString>) -> Self {
         self.0
@@ -474,16 +538,26 @@ impl<'a, L> AnnotationBuilder<'a, L> {
         self
     }
 
+    /// Add a help annotation with a span relative to the primary label
+    ///
+    /// - `span`: Span relative to the start of the primary label's span
+    /// - `note`: The help message suggesting how to fix the issue
+    pub fn help_rel_span(mut self, span: Span, note: impl Into<AnnotatedString>) -> Self {
+        let resolved = self.resolve_relative_span(span);
+        self.0
+            .0
+            .labels
+            .push(Label::secondary(Some(resolved), note, Level::Help));
+        self
+    }
+
     /// Add an informational note providing additional context
     ///
     /// - `loc`: Optional location for the annotation. If `None`, creates an unspanned
     ///   annotation (message without a specific source location).
     /// - `note`: Additional information about the diagnostic
     pub fn note(mut self, loc: Option<L>, note: impl Into<AnnotatedString>) -> Self {
-        let span = loc.and_then(|loc| {
-            // Convert location to span and register the source line
-            self.0.1.converter.convert(loc, &mut self.0)
-        });
+        let span = loc.and_then(|loc| self.0.1.converter.convert(loc, &mut self.0));
         self.0
             .0
             .labels
@@ -493,13 +567,26 @@ impl<'a, L> AnnotationBuilder<'a, L> {
 
     /// Add an informational note with a direct span (no location conversion)
     ///
-    /// - `span`: Optional span for the annotation. If `None`, creates an unspanned annotation.
+    /// - `span`: Span for the annotation
     /// - `note`: Additional information about the diagnostic
     pub fn note_span(mut self, span: Span, note: impl Into<AnnotatedString>) -> Self {
         self.0
             .0
             .labels
             .push(Label::secondary(Some(span), note, Level::Note));
+        self
+    }
+
+    /// Add an informational note with a span relative to the primary label
+    ///
+    /// - `span`: Span relative to the start of the primary label's span
+    /// - `note`: Additional information about the diagnostic
+    pub fn note_rel_span(mut self, span: Span, note: impl Into<AnnotatedString>) -> Self {
+        let resolved = self.resolve_relative_span(span);
+        self.0
+            .0
+            .labels
+            .push(Label::secondary(Some(resolved), note, Level::Note));
         self
     }
 

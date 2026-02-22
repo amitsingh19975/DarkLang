@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use crate::{
     annotated_string::AnnotatedString,
@@ -10,12 +10,12 @@ use crate::{
 #[derive(Clone)]
 pub struct Emitter<'a, L> {
     pub(crate) converter: &'a dyn LocationConverter<LocT = L>,
-    pub(crate) consumer: Arc<Mutex<dyn Consumer>>,
+    pub(crate) consumer: Arc<dyn Consumer>,
 }
 
 impl<'a, L> Emitter<'a, L> {
     pub fn new(
-        consumer: &Arc<Mutex<dyn Consumer>>,
+        consumer: &Arc<dyn Consumer>,
         converter: &'a dyn LocationConverter<LocT = L>,
     ) -> Self {
         Self {

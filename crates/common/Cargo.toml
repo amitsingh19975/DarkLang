@@ -10,5 +10,7 @@ rug = "1.28.1"
 smallvec.workspace = true
 compact_str.workspace = true
 bumpalo.workspace = true
+wide.workspace = true
 dark-lang-diagnostics = { path = "../diagnostics/" }
+dark-lang-adt = { path = "../adt/" }
 

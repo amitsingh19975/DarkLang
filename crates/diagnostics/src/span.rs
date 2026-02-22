@@ -31,8 +31,16 @@ impl Span {
         self.start as usize
     }
 
+    pub fn start_u32(&self) -> u32 {
+        self.start
+    }
+
     pub fn end(&self) -> usize {
         self.end as usize
+    }
+
+    pub fn end_u32(&self) -> u32 {
+        self.end
     }
 
     pub fn intersects(&self, other: &Span) -> bool {
@@ -75,6 +83,10 @@ impl Span {
         let start = self.start().max(start) - start;
         let end = self.end().max(start) - start;
         return Self::new(start, end);
+    }
+
+    pub fn resolve_relative(&self, start: usize) -> Span {
+        Self::from_size(start + self.start(), self.size())
     }
 }
 

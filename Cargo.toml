@@ -4,7 +4,11 @@ members = [
     "crates/diagnostics",
     "crates/driver",
     "crates/cli",
-    "crates/adt"
+    "crates/adt",
+    "crates/frontend",
+    "crates/asm",
+    "crates/common",
+    "crates/features",
 ]
 
 [workspace.dependencies]
@@ -13,6 +17,9 @@ compact_str = "0.9.0"
 clap = { version = "4.5.57", features = ["derive"] }
 fs2 = "0.4.3"
 lazy_static = "1.5.0"
+bumpalo = "3.19.1"
+wide = "1.1.1"
+memchr = "2.8.0"
 
 [profile.dev]
 opt-level = 0

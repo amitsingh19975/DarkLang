@@ -1,0 +1,614 @@
+use std::{
+    fmt::Display,
+    sync::{Arc, RwLock},
+};
+
+use bumpalo::Bump;
+use dark_lang_adt::bit_vec::BitVector;
+use dark_lang_diagnostics::{converter::LocationConverter, location::Location, span::Span};
+use smallvec::{SmallVec, smallvec};
+
+use crate::{
+    define_index,
+    index::{Index, IndexType},
+    lexer::{number_literal::NumberLiteral, string_literal::StringLiteral},
+    string_ext::string_contains_ptr,
+    value_store::{IdentifierId, IntId, RealId, SharedValueStores, StringLiteralId},
+};
+
+use super::{source_manager::SourceManager, token_info::TokenInfo};
+
+define_index!(TokenIndex {
+    const NON_FIRST_COMMENT_TOKEN = 1;
+    const MAX = IndexType::MAX;
+});
+define_index!(LineIndex {});
+define_index!(CommentIndex {});
+
+pub trait TokenKind: Display + Sized {
+    fn is_opening_symbol(&self) -> bool;
+    fn is_closing_symbol(&self) -> bool;
+    fn fixed_spelling(&self) -> &'static str;
+    fn is_error(&self) -> bool;
+    fn is_real_literal(&self) -> bool;
+    fn is_integer_literal(&self) -> bool;
+    fn is_string_literal(&self) -> bool;
+    fn is_file_start(&self) -> bool;
+    fn is_file_end(&self) -> bool;
+    fn is_identifier(&self) -> bool;
+    fn is_sized_type_literal(&self) -> bool;
+    fn expected_max_parse_tree_size(&self) -> i32 {
+        0
+    }
+    fn opening_symbol(&self) -> Option<Self> {
+        None
+    }
+    fn closing_symbol(&self) -> Option<Self> {
+        None
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LineInfo {
+    pub start: u32,
+    pub indent: u32,
+}
+
+impl LineInfo {
+    pub fn new(start: u32, indent: u32) -> Self {
+        Self { start, indent }
+    }
+
+    pub fn from_start(start: u32) -> Self {
+        Self::new(start, 0)
+    }
+}
+
+struct PrintWidths {
+    index: u32,
+    kind: u32,
+    line: u32,
+    column: u32,
+    indent: u32,
+}
+
+impl PrintWidths {
+    fn widen(&mut self, other: &Self) {
+        self.index = other.index.max(self.index);
+        self.kind = other.kind.max(self.kind);
+        self.line = other.line.max(self.line);
+        self.column = other.column.max(self.column);
+        self.indent = other.indent.max(self.indent);
+    }
+}
+
+#[derive(Debug)]
+pub struct TokenizedBuffer<'a, K> {
+    pub allocator: Bump,
+    pub value_store: Arc<RwLock<SharedValueStores>>,
+    pub source: &'a SourceManager,
+    pub computed_strings: SmallVec<[Box<str>; 2]>,
+    pub token_infos: SmallVec<[TokenInfo<K>; 2]>,
+    pub line_infos: SmallVec<[LineInfo; 2]>,
+    pub expected_parse_tree_size: i32,
+    pub has_errors: bool,
+    pub recovery_tokens: BitVector,
+    pub comments: SmallVec<[Span; 2]>,
+}
+
+impl<'a, K> TokenizedBuffer<'a, K> {
+    pub fn new(value_store: Arc<RwLock<SharedValueStores>>, source: &'a SourceManager) -> Self {
+        Self {
+            allocator: Bump::new(),
+            value_store,
+            source,
+            computed_strings: smallvec![],
+            token_infos: smallvec![],
+            line_infos: smallvec![],
+            expected_parse_tree_size: 0,
+            has_errors: false,
+            recovery_tokens: BitVector::new(),
+            comments: smallvec![],
+        }
+    }
+}
+
+impl<'a, K: TokenKind> TokenizedBuffer<'a, K> {
+    pub fn get_identifier(&self, index: TokenIndex) -> IdentifierId {
+        debug_assert!(self.get_token_info(index).kind.is_identifier());
+        let idx = self.get_token_info(index).payload;
+        IdentifierId::new(idx)
+    }
+
+    pub fn get_int_literal(&self, index: TokenIndex) -> IntId {
+        debug_assert!(self.get_token_info(index).kind.is_integer_literal());
+        let idx = self.get_token_info(index).payload;
+        IntId::new(idx)
+    }
+
+    pub fn get_real_literal(&self, index: TokenIndex) -> RealId {
+        debug_assert!(self.get_token_info(index).kind.is_real_literal());
+        let idx = self.get_token_info(index).payload;
+        RealId::new(idx)
+    }
+
+    pub fn get_string_literal(&self, index: TokenIndex) -> StringLiteralId {
+        debug_assert!(self.get_token_info(index).kind.is_string_literal());
+        let idx = self.get_token_info(index).payload;
+        StringLiteralId::new(idx)
+    }
+
+    pub fn get_type_literal_size(&self, index: TokenIndex) -> IntId {
+        debug_assert!(self.get_token_info(index).kind.is_sized_type_literal());
+        let idx = self.get_token_info(index).payload;
+        IntId::new(idx)
+    }
+
+    pub fn get_error_length(&self, index: TokenIndex) -> usize {
+        debug_assert!(self.get_token_info(index).kind.is_error());
+        let len = self.get_token_info(index).payload;
+        debug_assert!(len >= 0);
+        len as usize
+    }
+
+    pub fn get_matched_closing_token(&self, index: TokenIndex) -> TokenIndex {
+        let info = self.get_token_info(index);
+        debug_assert!(
+            info.kind.is_opening_symbol(),
+            "Token is not an opening token!"
+        );
+        let idx = self.get_token_info(index).payload;
+        TokenIndex::new(idx)
+    }
+
+    pub fn get_matched_opening_token(&self, index: TokenIndex) -> TokenIndex {
+        let info = self.get_token_info(index);
+        debug_assert!(
+            info.kind.is_closing_symbol(),
+            "Token is not an closing token!"
+        );
+        let idx = self.get_token_info(index).payload;
+        TokenIndex::new(idx)
+    }
+
+    pub fn get_token_text(&self, index: TokenIndex) -> &str {
+        let info = self.get_token_info(index);
+        let spelling = info.kind.fixed_spelling();
+
+        if !spelling.is_empty() {
+            return spelling;
+        };
+
+        if info.kind.is_error() {
+            return self
+                .source
+                .text_at(info.offset as usize, self.get_error_length(index))
+                .expect("offset should be valid");
+        }
+
+        let text: &str = self.source.as_ref();
+        if info.kind.is_integer_literal() || info.kind.is_real_literal() {
+            let text = &text[info.offset as usize..];
+            let relaxed_token = NumberLiteral::lex(text, info.kind.is_real_literal())
+                .expect("Could not form number literal");
+            return relaxed_token.text();
+        }
+
+        if info.kind.is_string_literal() {
+            let text = &text[info.offset as usize..];
+            let relaxed_token = StringLiteral::lex(text).expect("Could not form string literal");
+            return relaxed_token.text();
+        }
+
+        if info.kind.is_file_start() || info.kind.is_file_end() {
+            return "";
+        }
+
+        debug_assert!(
+            info.kind.is_identifier(),
+            "Expected identifier got '{}'",
+            info.kind
+        );
+
+        let store = self
+            .value_store
+            .read()
+            .expect("lock should not be poisoned");
+        let id = self.get_identifier(index);
+        store.identifiers_ref().get(id)
+    }
+
+    pub fn get_end_loc(&self, index: TokenIndex) -> (LineIndex, u32) {
+        let mut line = self.get_line(index);
+        let mut offset = self.get_token_offset(index);
+        let text = self.get_token_text(index);
+
+        if let Some((first, last)) = text.rsplit_once('\n') {
+            if last.is_empty() {
+                // Text ends with '\n' - we're at the start of a new line
+                line = LineIndex::new(line.value() + (first.matches('\n').count() as i32) + 1);
+                offset += text.len() as u32; // Points past the final '\n'
+            } else {
+                // Text has content after the last '\n'
+                line = LineIndex::new(line.value() + (first.matches('\n').count() as i32) + 1);
+                offset += (first.len() + 1) as u32; // Points to start of last line
+            }
+        } else {
+            // No newline - stays on same line
+            // offset unchanged (or += text.len() if tracking end position)
+        }
+
+        (line, offset)
+    }
+}
+
+impl<'a, K: Copy> TokenizedBuffer<'a, K> {
+    pub fn get_kind(&self, index: TokenIndex) -> K {
+        self.get_token_info(index).kind
+    }
+}
+
+impl<'a, K> TokenizedBuffer<'a, K> {
+    pub fn get_line(&self, index: TokenIndex) -> LineIndex {
+        self.find_line(self.get_token_info(index).offset)
+    }
+
+    pub fn get_line_number_from_token_index(&self, index: TokenIndex) -> u32 {
+        self.get_line_number_from_line_index(self.get_line(index))
+    }
+
+    pub fn get_line_number_from_line_index(&self, index: LineIndex) -> u32 {
+        assert!(index.is_valid());
+        index.as_unsigned()
+    }
+
+    pub fn get_column_number(&self, index: TokenIndex) -> u32 {
+        let line_offset = self.get_line_offset(self.get_line(index));
+        let token_offset = self.get_token_offset(index);
+        token_offset - line_offset + 1
+    }
+
+    pub fn get_token_offset(&self, index: TokenIndex) -> u32 {
+        self.get_token_info(index).offset
+    }
+
+    pub fn get_line_offset(&self, index: LineIndex) -> u32 {
+        self.get_line_info(index).start
+    }
+
+    pub fn get_indent_column_number(&self, index: LineIndex) -> u32 {
+        self.get_line_info(index).indent + 1
+    }
+
+    pub fn has_leading_whitespace(&self, index: TokenIndex) -> bool {
+        self.get_token_info(index).has_leading_space
+    }
+
+    pub fn has_trailing_space(&self, index: TokenIndex) -> bool {
+        if index.value() as usize + 1 >= self.token_infos.len() {
+            return false;
+        }
+
+        self.get_token_info(TokenIndex::new(index.value() + 1))
+            .has_leading_space
+    }
+
+    pub fn get_next_line(&self, index: LineIndex) -> LineIndex {
+        let idx = index.value();
+        debug_assert!(
+            (index.as_unsigned() as usize) < self.line_infos.len(),
+            "Line overflow"
+        );
+        LineIndex::new(idx + 1)
+    }
+
+    pub fn get_prev_line(&self, index: LineIndex) -> LineIndex {
+        let idx = index.value();
+        debug_assert!((index.as_unsigned() as usize) > 0, "Line underflow");
+        LineIndex::new(idx - 1)
+    }
+
+    pub fn has_error(&self) -> bool {
+        self.has_errors
+    }
+
+    pub fn size(&self) -> usize {
+        self.token_infos.len()
+    }
+
+    pub fn is_recovery_token(&self, index: TokenIndex) -> bool {
+        if self.recovery_tokens.is_empty() {
+            return false;
+        }
+        debug_assert!(index.is_valid());
+        self.recovery_tokens.test(index.value() as usize)
+    }
+
+    pub fn source(&self) -> &SourceManager {
+        self.source
+    }
+
+    pub fn add_line(&mut self, info: LineInfo) -> LineIndex {
+        let idx = self.line_infos.len() as i32;
+        self.line_infos.push(info);
+        LineIndex::new(idx)
+    }
+
+    pub fn is_after_comment(&self, token: TokenIndex, comment: CommentIndex) -> bool {
+        debug_assert!(token.is_valid());
+        debug_assert!(comment.is_valid());
+        let data = &self.comments[comment.value() as usize];
+        let info = &self.get_token_info(token);
+        info.offset >= data.start_u32()
+    }
+
+    pub fn get_comment_text(&self, index: CommentIndex) -> &'a str {
+        debug_assert!(index.is_valid());
+        let data = &self.comments[index.value() as usize];
+        self.source
+            .text_at(data.start(), data.size())
+            .expect("range must be valid")
+    }
+
+    pub fn add_comment(&mut self, indent: u32, start: u32, end: u32) {
+        if let Some(last) = self.comments.last_mut() {
+            if last.end_u32() == start.saturating_sub(indent) {
+                *last = Span::new(last.start(), end as usize);
+                return;
+            }
+        }
+
+        self.comments.push(Span::new(start as usize, end as usize));
+    }
+
+    pub fn get_token_info(&self, index: TokenIndex) -> &TokenInfo<K> {
+        debug_assert!(index.is_valid());
+        &self.token_infos[index.value() as usize]
+    }
+
+    pub fn get_token_info_mut(&mut self, index: TokenIndex) -> &mut TokenInfo<K> {
+        debug_assert!(index.is_valid());
+        &mut self.token_infos[index.value() as usize]
+    }
+
+    pub fn get_line_info(&self, index: LineIndex) -> &LineInfo {
+        debug_assert!(index.is_valid(), "{index}");
+        &self.line_infos[index.value() as usize]
+    }
+
+    pub fn get_line_info_mut(&mut self, index: LineIndex) -> &mut LineInfo {
+        debug_assert!(index.is_valid());
+        &mut self.line_infos[index.value() as usize]
+    }
+
+    fn find_line(&self, offset: u32) -> LineIndex {
+        debug_assert!(!self.line_infos.is_empty());
+        let mut index = self.line_infos.partition_point(|l| l.start <= offset);
+        debug_assert_ne!(index, 0);
+        index -= 1;
+
+        if index != 0 && self.line_infos[index].start as usize == self.source.len() {
+            index -= 1;
+        }
+
+        let line_info = &self.line_infos[index];
+        debug_assert!(line_info.start <= offset);
+        return LineIndex::new(index as i32);
+    }
+}
+
+impl<'a, K: TokenKind> TokenizedBuffer<'a, K> {
+    pub fn add_token(&mut self, info: TokenInfo<K>) -> TokenIndex {
+        let idx = self.token_infos.len() as i32;
+        self.expected_parse_tree_size += info.kind.expected_max_parse_tree_size();
+        self.token_infos.push(info);
+        TokenIndex::new(idx)
+    }
+}
+
+pub struct SourceBufferDiagnosticConverter<'a, K>(&'a TokenizedBuffer<'a, K>);
+
+impl<'a, K> SourceBufferDiagnosticConverter<'a, K> {
+    pub fn new(buffer: &'a TokenizedBuffer<'a, K>) -> Self {
+        Self(buffer)
+    }
+}
+
+impl<'a, K> LocationConverter for SourceBufferDiagnosticConverter<'a, K> {
+    type LocT = (*const u8, usize);
+
+    fn convert(
+        &self,
+        loc: Self::LocT,
+        context: &mut dyn dark_lang_diagnostics::basic::DiagnosticBuilderContext,
+    ) -> Option<dark_lang_diagnostics::span::Span /*marker*/> {
+        let (loc, len) = loc;
+        let len = len.max(1);
+
+        debug_assert!(
+            string_contains_ptr(self.0.source.as_ref(), loc),
+            "location is not in the buffer"
+        );
+        let offset = (loc as usize - self.0.source.as_ptr() as usize) as u32;
+        let line_end = self.0.line_infos.partition_point(|l| l.start <= offset);
+
+        debug_assert_ne!(line_end, 0, "location preceeds the start of the first line");
+
+        let line_start = line_end - 1;
+
+        let line_number = line_start;
+        let line_offset = self.0.line_infos[line_start].start;
+
+        let text: &str = self.0.source.as_ref();
+
+        let (len, end_offset) = if line_end == self.0.line_infos.len() {
+            let len = (text.len() - self.0.line_infos[line_start].start as usize).min(len);
+            (len, text.len())
+        } else {
+            let len = (line_offset as usize + len).min(text.len()) - line_offset as usize;
+            let end_offset = (self.0.line_infos[line_end]
+                .start
+                .max(line_offset + len as u32) as usize)
+                .min(text.len());
+            (len, end_offset)
+        };
+
+        let text: &str = &text[line_offset as usize..end_offset];
+        let mut filename = self.0.source.id();
+        let mut prev_end_offset = 0usize;
+        for (index, line) in text.split('\n').enumerate() {
+            let offset = line.as_ptr() as usize - self.0.source.as_ptr() as usize;
+            context.add_line(
+                Location::builder(
+                    filename,
+                    (line_number + index) + 1,
+                    line_offset as usize + prev_end_offset,
+                )
+                .with_plain(line.trim(), offset)
+                .build(),
+            );
+            filename = "";
+            prev_end_offset += line.len() + 1;
+        }
+
+        Some(Span::from_size(offset as usize, len))
+    }
+}
+
+pub struct TokenDiagnosticConverter<'a, K>(&'a TokenizedBuffer<'a, K>);
+
+impl<'a, K> TokenDiagnosticConverter<'a, K> {
+    pub fn new(buffer: &'a TokenizedBuffer<'a, K>) -> Self {
+        Self(buffer)
+    }
+}
+
+impl<'a, K: TokenKind> LocationConverter for TokenDiagnosticConverter<'a, K> {
+    type LocT = TokenIndex;
+
+    fn convert(
+        &self,
+        loc: Self::LocT,
+        context: &mut dyn dark_lang_diagnostics::basic::DiagnosticBuilderContext,
+    ) -> Option<dark_lang_diagnostics::span::Span /*marker*/> {
+        let offset = self.0.get_token_info(loc).offset as usize;
+        let token_ptr = self.0.source.as_bytes()[offset..].as_ptr();
+        let text = self.0.get_token_text(loc);
+        SourceBufferDiagnosticConverter::new(self.0).convert((token_ptr, text.len()), context)
+    }
+}
+
+#[derive(Debug)]
+pub struct CommentInfo<'a> {
+    pub text: &'a str,
+    pub indent: u32,
+    pub start_line: LineIndex,
+}
+
+impl<'a, K: TokenKind> Display for TokenizedBuffer<'a, K> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Pre-format every row so we can measure column widths accurately.
+        struct Row {
+            index: String,
+            kind: String,
+            line: String,
+            column: String,
+            indent: String,
+            recovery: bool,
+            leading: bool,
+            text: String,
+        }
+
+        let rows: Vec<Row> = (0..self.token_infos.len())
+            .map(|i| {
+                let token = TokenIndex::new(i as i32);
+                let info = self.get_token_info(token);
+                let line = self.get_line(token);
+                let line_no = self.get_line_number_from_line_index(line);
+                let col_no = self.get_column_number(token);
+                let indent = self.get_line_info(line).indent;
+                let text = self
+                    .get_token_text(token)
+                    .replace('\n', "\\n")
+                    .replace('\r', "\\r")
+                    .replace('\t', "\\t");
+
+                Row {
+                    index: i.to_string(),
+                    kind: info.kind.to_string(),
+                    line: line_no.to_string(),
+                    column: col_no.to_string(),
+                    indent: indent.to_string(),
+                    recovery: self.is_recovery_token(token),
+                    leading: info.has_leading_space,
+                    text,
+                }
+            })
+            .collect();
+
+        // Measure each column.
+        let iw = rows
+            .iter()
+            .map(|r| r.index.len())
+            .max()
+            .unwrap_or(0)
+            .max("index".len());
+        let kw = rows
+            .iter()
+            .map(|r| r.kind.len())
+            .max()
+            .unwrap_or(0)
+            .max("kind".len());
+        let lw = rows
+            .iter()
+            .map(|r| r.line.len())
+            .max()
+            .unwrap_or(0)
+            .max("line".len());
+        let cw = rows
+            .iter()
+            .map(|r| r.column.len())
+            .max()
+            .unwrap_or(0)
+            .max("column".len());
+        let nw = rows
+            .iter()
+            .map(|r| r.indent.len())
+            .max()
+            .unwrap_or(0)
+            .max("indent".len());
+        // flags column: "* " or "  " (2 chars)
+        let fw = 2usize;
+
+        // Header
+        writeln!(
+            f,
+            "{:<iw$}  {:<kw$}  {:>lw$}  {:>cw$}  {:>nw$}  {:<fw$}text",
+            "index", "kind", "line", "column", "indent", "",
+        )?;
+        writeln!(
+            f,
+            "{:-<iw$}  {:-<kw$}  {:-<lw$}  {:-<cw$}  {:-<nw$}  {:-<fw$}{:-<16}",
+            "", "", "", "", "", "", "",
+        )?;
+
+        for r in &rows {
+            let flag = if r.recovery { '*' } else { ' ' };
+            let lead = if r.leading { ' ' } else { ' ' }; // always 1 space for alignment
+            writeln!(
+                f,
+                "{:<iw$}  {:<kw$}  {:>lw$}  {:>cw$}  {:>nw$}  {flag}{lead}`{}`",
+                r.index, r.kind, r.line, r.column, r.indent, r.text,
+            )?;
+        }
+
+        writeln!(
+            f,
+            "\n{} token(s), {} line(s), {} comment(s){}",
+            self.token_infos.len(),
+            self.line_infos.len(),
+            self.comments.len(),
+            if self.has_errors { ", HAS ERRORS" } else { "" },
+        )
+    }
+}

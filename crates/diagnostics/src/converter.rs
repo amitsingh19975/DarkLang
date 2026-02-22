@@ -1,11 +1,10 @@
-use crate::{basic::DiagnosticBuilder, span::Span};
+use crate::{basic::DiagnosticBuilderContext, span::Span};
 
 pub trait LocationConverter {
     type LocT;
-
     fn convert(
         &self,
         loc: Self::LocT,
-        builder: &mut DiagnosticBuilder<Self::LocT>,
+        context: &mut dyn DiagnosticBuilderContext,
     ) -> Option<Span /*marker*/>;
 }

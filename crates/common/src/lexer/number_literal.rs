@@ -13,7 +13,7 @@ use rug::{Integer, ops::NegAssign};
 use crate::value_store::Radix;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct NumericLiteral<'a> {
+pub struct NumberLiteral<'a> {
     source: &'a str,
     radix_point: u32,
     exponent: u32,
@@ -30,8 +30,8 @@ pub enum NumberLiteralParseResult {
     UnrecoverableError,
 }
 
-impl<'a> NumericLiteral<'a> {
-    pub fn lex(input: &'a str) -> Option<Self> {
+impl<'a> NumberLiteral<'a> {
+    pub fn lex(input: &'a str, can_form_real_literal: bool) -> Option<Self> {
         let mut radix_point = None;
         let mut exponent = None;
         let mut seen_radix_point = false;
@@ -63,7 +63,7 @@ impl<'a> NumericLiteral<'a> {
             }
 
             // Handle radix point (decimal point)
-            if c == b'.' && !seen_radix_point {
+            if c == b'.' && !seen_radix_point && can_form_real_literal {
                 // Must have a digit or underscore after the '.'
                 if i + 1 < bytes.len()
                     && (bytes[i + 1].is_ascii_alphanumeric() || bytes[i + 1] == b'_')
@@ -110,7 +110,14 @@ impl<'a> NumericLiteral<'a> {
         })
     }
 
-    pub fn compute_value(self, emitter: Emitter<'a, usize>) -> NumberLiteralParseResult {
+    pub fn text(&self) -> &'a str {
+        self.source
+    }
+
+    pub fn compute_value(
+        self,
+        emitter: &Emitter<'a, (*const u8, usize)>,
+    ) -> NumberLiteralParseResult {
         let mut parser = Parser::new(emitter, self);
 
         if !parser.check() {
@@ -149,8 +156,8 @@ fn parse_int(input: &str, radix: Radix, need_cleaning: bool) -> Integer {
 }
 
 struct Parser<'a> {
-    emitter: Emitter<'a, usize>,
-    literal: NumericLiteral<'a>,
+    emitter: &'a Emitter<'a, (*const u8, usize)>,
+    literal: NumberLiteral<'a>,
     radix: Radix,
     int_part: &'a str,
     frac_part: &'a str,
@@ -161,7 +168,7 @@ struct Parser<'a> {
 }
 
 impl<'a> Parser<'a> {
-    fn new(emitter: Emitter<'a, usize>, literal: NumericLiteral<'a>) -> Self {
+    fn new(emitter: &'a Emitter<'a, (*const u8, usize)>, literal: NumberLiteral<'a>) -> Self {
         let mut int_part: &str = &literal.source[0..literal.radix_point as usize];
         let frac_part: &str = if literal.radix_point < literal.exponent {
             let frac_start = (literal.radix_point + 1) as usize;
@@ -302,10 +309,7 @@ impl<'a> Parser<'a> {
             if c == b'_' {
                 if !allow_digit_separators || i == 0 || i + 1 >= n || bytes[i - 1] == b'_' {
                     self.emitter
-                        .error(
-                            (source.as_ptr() as usize) + i,
-                            InvalidDigitSeparator::message(),
-                        )
+                        .error((source[i..].as_ptr(), 1), InvalidDigitSeparator::message())
                         .code(InvalidDigitSeparator::CODE)
                         .emit()
                         .expect("should not fail");
@@ -316,7 +320,7 @@ impl<'a> Parser<'a> {
 
             self.emitter
                 .error(
-                    (source.as_ptr() as usize) + i,
+                    (source[i..].as_ptr(), 1),
                     InvalidDigit::message(c as char, radix as usize),
                 )
                 .code(InvalidDigit::CODE)
@@ -342,7 +346,7 @@ impl<'a> Parser<'a> {
 
         if num_digit_separators == source.len() && !source.is_empty() {
             self.emitter
-                .error(source.as_ptr() as usize, EmptyDigitSequence::message())
+                .error((source.as_ptr(), 1), EmptyDigitSequence::message())
                 .code(EmptyDigitSequence::CODE)
                 .begin_annotation()
                 .end_annotation()
@@ -422,7 +426,7 @@ impl<'a> Parser<'a> {
             self
                 .emitter
                 .error(
-                    base_ptr + last_pos,
+                    (bytes[last_pos..].as_ptr(), 1),
                     IrregularDigitSeparators::message(radix as usize, stride - 1),
                 )
                 .code(IrregularDigitSeparators::CODE)
@@ -451,7 +455,6 @@ impl<'a> Parser<'a> {
     fn check_leading_zeros(&self) -> bool {
         if self.radix == Radix::Decimal && self.int_part.starts_with("0") && self.int_part.len() > 1
         {
-            let base_ptr = self.int_part.as_ptr() as usize;
             // try to get best possible base specifier so we recommend to the user.
             let inferred_radix = if self.int_part.chars().all(|c| matches!(c, '0' | '1' | '_')) {
                 Some("b")
@@ -469,7 +472,7 @@ impl<'a> Parser<'a> {
 
             let mut b = self
                 .emitter
-                .error(base_ptr, UnknownBaseSpecifier::message())
+                .error((self.int_part.as_ptr(), 1), UnknownBaseSpecifier::message())
                 .code(UnknownBaseSpecifier::CODE);
             if let Some(ir) = inferred_radix {
                 let radix_name = match ir {
@@ -500,12 +503,14 @@ impl<'a> Parser<'a> {
             return true;
         }
 
-        let base_ptr = self.literal.source.as_ptr() as usize;
         match self.radix {
             Radix::Binary => {
                 self.emitter
                     .error(
-                        base_ptr + self.literal.radix_point as usize,
+                        (
+                            self.literal.source[..self.literal.radix_point as usize].as_ptr(),
+                            1,
+                        ),
                         BinaryRealLiteral::message(),
                     )
                     .code(BinaryRealLiteral::CODE)
@@ -519,7 +524,10 @@ impl<'a> Parser<'a> {
             Radix::Octal => {
                 self.emitter
                     .error(
-                        base_ptr + self.literal.radix_point as usize,
+                        (
+                            self.literal.source[..self.literal.radix_point as usize].as_ptr(),
+                            1,
+                        ),
                         OctalRealLiteral::message(),
                     )
                     .code(OctalRealLiteral::CODE)
@@ -556,7 +564,10 @@ impl<'a> Parser<'a> {
         {
             self.emitter
                 .error(
-                    base_ptr + self.literal.exponent as usize,
+                    (
+                        self.literal.source[..self.literal.exponent as usize].as_ptr(),
+                        1,
+                    ),
                     WrongRealLiteralExponent::message(expected_exponent_char as char),
                 )
                 .code(WrongRealLiteralExponent::CODE)

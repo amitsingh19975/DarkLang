@@ -1,7 +1,10 @@
 use fs2::FileExt;
 use std::{
     io::{IsTerminal, Write},
-    sync::{Arc, Mutex, OnceLock},
+    sync::{
+        Arc, OnceLock, RwLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use termcolor::{StandardStream, StandardStreamLock, WriteColor};
 
@@ -10,9 +13,9 @@ use crate::{
     renderer::{render::render_diagnostic, terminal::Terminal},
 };
 
-pub trait Consumer: Send {
-    fn consume(&mut self, d: Diagnostic) -> std::io::Result<()>;
-    fn flush(&mut self) -> std::io::Result<()> {
+pub trait Consumer: Send + Sync + 'static {
+    fn consume(&self, d: Diagnostic) -> std::io::Result<()>;
+    fn flush(&self) -> std::io::Result<()> {
         Ok(())
     }
 }
@@ -56,9 +59,9 @@ impl From<ColorChoice> for termcolor::ColorChoice {
 }
 
 #[derive(Debug)]
-pub struct StreamConsumer(Fd);
+pub struct StreamConsumerInner(Fd);
 
-impl StreamConsumer {
+impl StreamConsumerInner {
     pub fn new(fd: Fd) -> Self {
         Self(fd)
     }
@@ -73,39 +76,11 @@ impl StreamConsumer {
             Fd::File(f) => LockedFd::File(FileLock::new_exclusive(f)?),
         })
     }
-
-    pub fn stdout(mut choice: ColorChoice) -> Arc<Mutex<dyn Consumer>> {
-        static INSTANCE: OnceLock<Arc<Mutex<StreamConsumer>>> = OnceLock::new();
-        if choice == ColorChoice::Auto && !std::io::stdout().is_terminal() {
-            choice = ColorChoice::Never;
-        }
-        INSTANCE
-            .get_or_init(|| {
-                Arc::new(Mutex::new(StreamConsumer::new(Fd::Stream(
-                    StandardStream::stdout(choice.into()),
-                ))))
-            })
-            .clone()
-    }
-
-    pub fn stderr(mut choice: ColorChoice) -> Arc<Mutex<dyn Consumer>> {
-        static INSTANCE: OnceLock<Arc<Mutex<StreamConsumer>>> = OnceLock::new();
-        if choice == ColorChoice::Auto && !std::io::stderr().is_terminal() {
-            choice = ColorChoice::Never;
-        }
-        INSTANCE
-            .get_or_init(|| {
-                Arc::new(Mutex::new(StreamConsumer::new(Fd::Stream(
-                    StandardStream::stderr(choice.into()),
-                ))))
-            })
-            .clone()
-    }
 }
 
-unsafe impl Send for StreamConsumer {}
+unsafe impl Send for StreamConsumerInner {}
 
-impl Write for StreamConsumer {
+impl Write for StreamConsumerInner {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         match &mut self.0 {
             Fd::Stream(w) => w.write(buf),
@@ -200,16 +175,98 @@ impl<'a> std::fmt::Write for FileLock<'a> {
     }
 }
 
+#[derive(Debug)]
+pub struct StreamConsumer {
+    inner: RwLock<StreamConsumerInner>,
+}
+
+impl StreamConsumer {
+    pub fn new(fd: Fd) -> Self {
+        Self {
+            inner: RwLock::new(StreamConsumerInner::new(fd)),
+        }
+    }
+
+    pub fn from_file(file: std::fs::File) -> Self {
+        Self::new(Fd::File(file))
+    }
+
+    pub fn stdout(mut choice: ColorChoice) -> Arc<dyn Consumer> {
+        static INSTANCE: OnceLock<Arc<StreamConsumer>> = OnceLock::new();
+        if choice == ColorChoice::Auto && !std::io::stdout().is_terminal() {
+            choice = ColorChoice::Never;
+        }
+        INSTANCE
+            .get_or_init(|| {
+                Arc::new(StreamConsumer::new(Fd::Stream(StandardStream::stdout(
+                    choice.into(),
+                ))))
+            })
+            .clone()
+    }
+
+    pub fn stderr(mut choice: ColorChoice) -> Arc<dyn Consumer> {
+        static INSTANCE: OnceLock<Arc<StreamConsumer>> = OnceLock::new();
+        if choice == ColorChoice::Auto && !std::io::stderr().is_terminal() {
+            choice = ColorChoice::Never;
+        }
+        INSTANCE
+            .get_or_init(|| {
+                Arc::new(StreamConsumer::new(Fd::Stream(StandardStream::stderr(
+                    choice.into(),
+                ))))
+            })
+            .clone()
+    }
+}
+
 impl Consumer for StreamConsumer {
-    fn consume(&mut self, d: Diagnostic) -> std::io::Result<()> {
-        let mut guard = self.lock().expect("Unable to lock the stream");
+    fn consume(&self, d: Diagnostic) -> std::io::Result<()> {
+        let mut inner = self.inner.write().expect("Unable to lock the stream");
+        let mut guard = inner.lock()?;
         let mut term = Terminal::new();
         render_diagnostic(&mut term, d)?;
         term.flush(&mut guard)?;
         writeln!(guard)
     }
 
-    fn flush(&mut self) -> std::io::Result<()> {
-        <Self as Write>::flush(self)
+    fn flush(&self) -> std::io::Result<()> {
+        let mut inner = self.inner.write().expect("Unable to lock the stream");
+        inner.flush()
+    }
+}
+
+pub struct ErrorTrackingConsumer {
+    consumer: Arc<dyn Consumer>,
+    seen_error: AtomicBool,
+}
+
+impl ErrorTrackingConsumer {
+    pub fn new(consumer: Arc<dyn Consumer>) -> Self {
+        Self {
+            consumer,
+            seen_error: AtomicBool::new(false),
+        }
+    }
+
+    pub fn seen_error(&self) -> bool {
+        self.seen_error.load(Ordering::Relaxed)
+    }
+
+    pub fn reset(&mut self) {
+        self.seen_error.store(false, Ordering::Relaxed);
+    }
+}
+
+impl Consumer for ErrorTrackingConsumer {
+    fn consume(&self, d: Diagnostic) -> std::io::Result<()> {
+        if d.is_error() {
+            self.seen_error.store(true, Ordering::Relaxed);
+        }
+        self.consumer.consume(d)
+    }
+
+    fn flush(&self) -> std::io::Result<()> {
+        self.consumer.flush()
     }
 }
