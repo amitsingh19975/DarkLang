@@ -84,5 +84,7 @@ pub mod diganostic_error {
         UnmatchedOpening("E038", "Opening symbol without a corresponding closing symbol.");
         UnmatchedClosing("E039", "Closing symbol without a corresponding opening symbol.");
         UnrecognizedCharacters("E040", "Encountered unrecognized characters while parsing.");
+        UnexpectedCharWidth("E041", "Unexpected character width '{}'. 'char' type does not support width.", w: u16);
+        UnexpectedBoolWidth("E042", "Unexpected bool width '{}'. 'bool' type does not support width.", w: u16);
     }
 }

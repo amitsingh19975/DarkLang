@@ -1,5 +1,3 @@
-use std::primitive;
-
 use dark_lang_adt::immutable_str::ImmutableStr;
 use smallvec::SmallVec;
 
