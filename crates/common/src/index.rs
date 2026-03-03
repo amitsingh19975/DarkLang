@@ -25,22 +25,21 @@ macro_rules! define_index {
     ) => {
         $(#[$meta])*
         #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-        pub struct $name(IndexType);
-
-        impl Index for $name {
-            fn value(&self) -> IndexType { self.0 }
-            fn from_raw(value: IndexType) -> Self { Self::new(value) }
+        pub struct $name($crate::index::IndexType);
+        impl $crate::index::Index for $name {
+            fn value(&self) -> $crate::index::IndexType { self.0 }
+            fn from_raw(value: $crate::index::IndexType) -> Self { Self::new(value) }
         }
 
         impl $name {
             pub const INVALID: $name = $name::new(-1);
             $(pub const $const_name: $name = $name::new($const_val);)*
-
-            pub const fn new(id: IndexType) -> Self { Self(id) }
+            pub const fn new(id: $crate::index::IndexType) -> Self { Self(id) }
         }
 
         impl std::fmt::Display for $name {
             fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                use $crate::index::Index;
                 let type_name = stringify!($name)
                     .trim_end_matches("Index")
                     .to_ascii_lowercase();
@@ -51,7 +50,6 @@ macro_rules! define_index {
                 }
             }
         }
-
         impl Default for $name {
             fn default() -> Self { Self::INVALID }
         }

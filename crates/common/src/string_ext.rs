@@ -491,7 +491,7 @@ impl StringExt for Cow<'_, str> {
 pub fn string_contains_ptr(s: &str, ptr: *const u8) -> bool {
     let start = s.as_ptr();
     let end = unsafe { start.offset(s.len() as isize) };
-    return start >= ptr && ptr <= end;
+    return ptr >= start && ptr <= end;
 }
 
 #[cfg(test)]

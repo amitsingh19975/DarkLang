@@ -15,11 +15,7 @@ pub struct TokenInfo<K> {
     pub payload: i32,
 }
 
-impl<K: Copy + TokenKind> TokenInfo<K> {
-    pub fn kind(&self) -> K {
-        self.kind
-    }
-
+impl<K> TokenInfo<K> {
     pub fn has_leading_space(&self) -> bool {
         self.has_leading_space
     }
@@ -50,33 +46,58 @@ impl<K: Copy + TokenKind> TokenInfo<K> {
         RealId::new(self.payload)
     }
 
+    pub fn offset(&self) -> u32 {
+        self.offset
+    }
+}
+
+impl<K: Copy + TokenKind> TokenInfo<K> {
+    pub fn kind(&self) -> K {
+        self.kind
+    }
+}
+
+impl<K: TokenKind> TokenInfo<K> {
+    pub fn integer_width(&self) -> (u16, u16) {
+        debug_assert!(
+            self.kind.is_integer_type()
+                || self.kind.is_unsigned_integer_type()
+                || self.kind.is_float_type()
+                || self.kind.is_bfloat_type()
+                || self.kind.is_bool_type()
+                || self.kind.is_char_type()
+        );
+        // [upper][lower]
+        // [simd_w][int_w]
+        (
+            (self.payload & 0xFFFF) as u16,
+            ((self.payload >> 16) & 0xFFFF) as u16,
+        )
+    }
+
     pub fn closing_token_index(&self) -> TokenIndex {
-        debug_assert!(self.kind().is_closing_symbol());
+        debug_assert!(self.kind.is_closing_symbol());
         TokenIndex::new(self.payload)
     }
 
     pub fn set_closing_token_index(&mut self, index: TokenIndex) {
-        debug_assert!(self.kind().is_opening_symbol(), "{}", self.kind());
+        debug_assert!(self.kind.is_opening_symbol(), "{}", self.kind);
         self.payload = index.value();
     }
 
     pub fn opening_token_index(&self) -> TokenIndex {
-        debug_assert!(self.kind().is_opening_symbol());
+        debug_assert!(self.kind.is_opening_symbol());
         TokenIndex::new(self.payload)
     }
 
     pub fn set_opening_token_index(&mut self, index: TokenIndex) {
-        debug_assert!(self.kind().is_closing_symbol());
+        debug_assert!(self.kind.is_closing_symbol());
         self.payload = index.value();
     }
 
     pub fn error_length(&self) -> i32 {
-        debug_assert!(self.kind().is_error());
+        debug_assert!(self.kind.is_error());
         self.payload
-    }
-
-    pub fn offset(&self) -> u32 {
-        self.offset
     }
 }
 
@@ -103,4 +124,11 @@ impl Display for CharLiteralValue {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}", char::from(*self))
     }
+}
+
+pub fn pack_u16_into_u32(lower: u16, upper: u16) -> u32 {
+    let lower_bits = lower as u32; // Occupies 0x0000XXXX
+    let upper_bits = (upper as u32) << 16; // Occupies 0xXXXX0000
+
+    upper_bits | lower_bits
 }

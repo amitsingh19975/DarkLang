@@ -66,14 +66,14 @@ impl<'a> StringLiteral<'a> {
             let ch = bytes[cursor] as char;
 
             // Fast path: skip non-interesting characters
-            let is_interesting = matches!(ch, '\\' | '"' | '\n' | ' ' | '\t');
+            let is_interesting = matches!(ch, '\\' | '"' | '\n' | ' ' | '\t' | '\'');
             if found_char && !is_interesting {
                 cursor += 1;
                 continue;
             }
 
             match ch {
-                '"' => {
+                '"' | '\'' => {
                     if input[cursor..].starts_with(terminator.as_str()) {
                         let content = &input[prefix_len..cursor];
                         let text = &input[..cursor + terminator.len()];

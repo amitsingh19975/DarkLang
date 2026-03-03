@@ -1,9 +1,12 @@
 use std::{
     collections::HashMap,
     fmt::{Debug, Display},
+    hash::{Hash, Hasher},
     marker::PhantomData,
+    ops::Range,
 };
 
+use ahash::AHashMap;
 use rug::Integer;
 use smallvec::SmallVec;
 
@@ -256,9 +259,33 @@ impl<V, I: Index> ValueStore<V, I> {
         &self.values[id.value() as usize]
     }
 
+    pub fn try_get(&self, id: &I) -> Option<&V> {
+        assert!(id.is_valid());
+        self.values.get(id.value() as usize)
+    }
+
     pub fn get_mut(&mut self, id: &I) -> &mut V {
         assert!(id.is_valid());
         &mut self.values[id.value() as usize]
+    }
+
+    pub fn try_get_mut(&mut self, id: &I) -> Option<&mut V> {
+        assert!(id.is_valid());
+        self.values.get_mut(id.value() as usize)
+    }
+
+    pub fn mut_address_of(&mut self, id: &I) -> *mut V {
+        unsafe { self.values.as_mut_ptr().add(id.value() as usize) }
+    }
+
+    pub fn address_of(&self, id: &I) -> *const V {
+        unsafe { self.values.as_ptr().add(id.value() as usize) }
+    }
+
+    pub fn address_range(&self) -> Range<usize> {
+        let start = self.values.as_ptr() as usize;
+        let end = start + self.len();
+        start..end
     }
 
     pub fn len(&self) -> usize {
@@ -282,10 +309,236 @@ impl<V, I: Index> ValueStore<V, I> {
     }
 }
 
+const TRANSITION_THRESHOLD: usize = 32;
+
+#[derive(Debug, Clone)]
+struct PtrKey<V>(*const V);
+
+impl<V: Hash> Hash for PtrKey<V> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        unsafe { (*self.0).hash(state) }
+    }
+}
+
+impl<V: PartialEq> PartialEq for PtrKey<V> {
+    fn eq(&self, other: &Self) -> bool {
+        unsafe { (*self.0) == (*other.0) }
+    }
+}
+
+impl<V: Eq> Eq for PtrKey<V> {}
+
+// SAFETY: PtrKey is only used inside UniqueValueStore, which enforces the
+// pointer validity invariant (Box lives as long as the store).
+unsafe impl<V: Send> Send for PtrKey<V> {}
+unsafe impl<V: Sync> Sync for PtrKey<V> {}
+
+#[derive(Debug, Clone)]
+pub struct UniqueValueStore<V: Hash + Eq, I> {
+    values: Vec<Box<V>>,
+    map: Option<HashMap<PtrKey<V>, I>>,
+}
+
+impl<V: Hash + Eq, I: Index> Default for UniqueValueStore<V, I> {
+    fn default() -> Self {
+        Self {
+            values: Vec::new(),
+            map: None,
+        }
+    }
+}
+
+impl<V: Hash + Eq + Send, I: Send> UniqueValueStore<V, I> {
+    // The raw pointers in `PtrKey` point into our owned `Vec<Box<V>>`, so
+    // they are valid for the lifetime of `self`.  We assert Send/Sync manually
+    // because raw pointers suppress the auto-impls.
+}
+
+unsafe impl<V: Hash + Eq + Send, I: Send> Send for UniqueValueStore<V, I> {}
+unsafe impl<V: Hash + Eq + Sync, I: Sync> Sync for UniqueValueStore<V, I> {}
+
+impl<V: Hash + Eq, I: Index> UniqueValueStore<V, I> {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn add(&mut self, value: V) -> I {
+        // --- existence check ---
+        if let Some(map) = &self.map {
+            // Fast path: O(1) hash lookup.
+            // We need a PtrKey but we only have `value` on the stack.
+            // Temporarily point at the stack value — we never store this key.
+            let probe = PtrKey(&value as *const V);
+            if let Some(id) = map.get(&probe) {
+                return id.clone();
+            }
+        } else {
+            // Slow path: linear scan (cheap for small n).
+            if let Some(id) = self.find_linear(&value) {
+                return id;
+            }
+        }
+
+        let id = I::from_raw(self.values.len() as IndexType);
+        assert!(id.is_valid(), "index overflow");
+
+        let b = Box::new(value);
+        let ptr: *const V = &*b;
+        self.values.push(b);
+
+        if let Some(map) = &mut self.map {
+            map.insert(PtrKey(ptr), id.clone());
+        } else if self.values.len() >= TRANSITION_THRESHOLD {
+            // Just crossed the threshold — build the map for the first time
+            // (or rebuild it after a get_mut invalidation).
+            self.rebuild_map();
+        }
+
+        id
+    }
+
+    pub fn get(&self, id: &I) -> &V {
+        assert!(id.is_valid());
+        &self.values[id.value() as usize]
+    }
+
+    pub fn get_mut(&mut self, id: &I) -> &mut V {
+        assert!(id.is_valid());
+        self.map = None;
+        &mut self.values[id.value() as usize]
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &V> {
+        self.values.iter().map(|b| b.as_ref())
+    }
+
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut V> {
+        self.map = None;
+        self.values.iter_mut().map(|b| b.as_mut())
+    }
+
+    pub fn as_slice(&self) -> &[Box<V>] {
+        self.values.as_slice()
+    }
+
+    pub fn len(&self) -> usize {
+        self.values.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.values.is_empty()
+    }
+
+    pub fn reserve(&mut self, additional: usize) {
+        self.values.reserve(additional);
+        if let Some(map) = &mut self.map {
+            map.reserve(additional);
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.map = None;
+        self.values.clear();
+    }
+
+    fn find_linear(&self, value: &V) -> Option<I> {
+        self.values.iter().enumerate().find_map(|(i, b)| {
+            if b.as_ref() == value {
+                Some(I::from_raw(i as IndexType))
+            } else {
+                None
+            }
+        })
+    }
+
+    fn rebuild_map(&mut self) {
+        let mut map = HashMap::with_capacity(self.values.len());
+        for (i, b) in self.values.iter().enumerate() {
+            map.insert(PtrKey(b.as_ref() as *const V), I::from_raw(i as IndexType));
+        }
+        self.map = Some(map);
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct VecValueStore<V: Hash + Eq + 'static, I> {
+    values: SmallVec<[Box<[V]>; 2]>,
+    map: AHashMap<&'static [V], I>,
+}
+
+impl<V: Hash + Eq + 'static + Default, I: Index> VecValueStore<V, I> {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+impl<V: Hash + Eq + 'static, I: Index> VecValueStore<V, I> {
+    pub fn add(&mut self, value: Vec<V>) -> I {
+        // Check if already exists
+        if let Some(id) = self.map.get(value.as_slice()) {
+            return id.clone();
+        }
+        // Create new ID
+        let id = I::from_raw(self.values.len() as IndexType);
+        debug_assert!(id.is_valid());
+        // Convert to Box<[V]> for stable heap address
+        let boxed: Box<[V]> = value.into_boxed_slice();
+        // SAFETY: We never remove entries from the store, so this reference
+        // remains valid for the lifetime of the BytesValueStore.
+        // The Box<[V]> guarantees stable heap storage.
+        let static_ref: &'static [V] =
+            unsafe { std::mem::transmute::<&[V], &'static [V]>(&*boxed) };
+        // Store the boxed bytes
+        self.values.push(boxed);
+        // Map the static reference to the ID
+        self.map.insert(static_ref, id.clone());
+        id
+    }
+
+    fn get(&self, id: &I) -> &[V] {
+        assert!(id.is_valid());
+        &self.values[id.value() as usize]
+    }
+
+    fn get_mut(&mut self, id: &I) -> &mut [V] {
+        assert!(id.is_valid());
+        &mut self.values[id.value() as usize]
+    }
+
+    fn find(&self, pattern: &[V]) -> I {
+        let Some(id) = self.map.get(pattern) else {
+            return I::from_raw(-1);
+        };
+        id.clone()
+    }
+
+    fn len(&self) -> usize {
+        self.values.len()
+    }
+
+    fn as_slice(&self) -> &[Box<[V]>] {
+        &self.values
+    }
+
+    fn reserve(&mut self, additional: usize) {
+        self.values.reserve(additional);
+        self.map.reserve(additional);
+    }
+
+    fn clear(&mut self) {
+        self.map.clear();
+        self.values.clear();
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.values.is_empty()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct StringValueStore {
     values: SmallVec<[Box<str>; 8]>,
-    map: HashMap<&'static str, StringId>,
+    map: AHashMap<&'static str, StringId>,
 }
 
 impl StringValueStore {
@@ -305,7 +558,7 @@ impl StringValueStore {
 
         // Create new ID
         let id = StringId::new(self.values.len() as IndexType);
-        assert!(id.is_valid());
+        debug_assert!(id.is_valid());
 
         // Convert to Box<str> for stable heap address
         let boxed: Box<str> = value.into_boxed_str();
@@ -325,36 +578,38 @@ impl StringValueStore {
         id
     }
 
-    fn get(&self, id: &StringId) -> &str {
+    pub fn get(&self, id: &StringId) -> &str {
         assert!(id.is_valid());
         &self.values[id.value() as usize]
     }
 
-    fn get_mut(&mut self, id: &StringId) -> &mut str {
+    pub fn get_mut(&mut self, id: &StringId) -> &mut str {
         assert!(id.is_valid());
         &mut self.values[id.value() as usize]
     }
 
-    fn find(&self, pattern: &str) -> StringId {
+    pub fn find(&self, pattern: &str) -> StringId {
         let Some(id) = self.map.get(pattern) else {
             return StringId::INVALID;
         };
         *id
     }
 
-    fn len(&self) -> usize {
+    pub fn len(&self) -> usize {
         self.values.len()
     }
 
-    fn as_slice(&self) -> &[Box<str>] {
+    pub fn as_slice(&self) -> &[Box<str>] {
         &self.values
     }
 
-    fn reserve(&mut self, additional: usize) {
+    pub fn reserve(&mut self, additional: usize) {
         self.values.reserve(additional);
+        self.map.reserve(additional);
     }
 
-    fn clear(&mut self) {
+    pub fn clear(&mut self) {
+        self.map.clear();
         self.values.clear();
     }
 

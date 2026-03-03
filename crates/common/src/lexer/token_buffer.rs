@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     fmt::Display,
     sync::{Arc, RwLock},
 };
@@ -30,9 +31,17 @@ pub trait TokenKind: Display + Sized {
     fn is_closing_symbol(&self) -> bool;
     fn fixed_spelling(&self) -> &'static str;
     fn is_error(&self) -> bool;
+    fn is_bool_type(&self) -> bool;
+    fn is_char_type(&self) -> bool;
+    fn is_integer_type(&self) -> bool;
+    fn is_unsigned_integer_type(&self) -> bool;
+    fn is_float_type(&self) -> bool;
+    fn is_bfloat_type(&self) -> bool;
     fn is_real_literal(&self) -> bool;
     fn is_integer_literal(&self) -> bool;
     fn is_string_literal(&self) -> bool;
+    fn is_char_literal(&self) -> bool;
+    fn is_bool_literal(&self) -> bool;
     fn is_file_start(&self) -> bool;
     fn is_file_end(&self) -> bool;
     fn is_identifier(&self) -> bool;
@@ -171,19 +180,20 @@ impl<'a, K: TokenKind> TokenizedBuffer<'a, K> {
         TokenIndex::new(idx)
     }
 
-    pub fn get_token_text(&self, index: TokenIndex) -> &str {
+    pub fn get_token_text(&self, index: TokenIndex) -> Cow<'a, str> {
         let info = self.get_token_info(index);
         let spelling = info.kind.fixed_spelling();
 
         if !spelling.is_empty() {
-            return spelling;
+            return Cow::Borrowed(spelling);
         };
 
         if info.kind.is_error() {
-            return self
-                .source
-                .text_at(info.offset as usize, self.get_error_length(index))
-                .expect("offset should be valid");
+            return Cow::Borrowed(
+                self.source
+                    .text_at(info.offset as usize, self.get_error_length(index))
+                    .expect("offset should be valid"),
+            );
         }
 
         let text: &str = self.source.as_ref();
@@ -191,17 +201,49 @@ impl<'a, K: TokenKind> TokenizedBuffer<'a, K> {
             let text = &text[info.offset as usize..];
             let relaxed_token = NumberLiteral::lex(text, info.kind.is_real_literal())
                 .expect("Could not form number literal");
-            return relaxed_token.text();
+            return Cow::Borrowed(relaxed_token.text());
         }
 
-        if info.kind.is_string_literal() {
+        if info.kind.is_string_literal() || info.kind.is_char_literal() {
             let text = &text[info.offset as usize..];
             let relaxed_token = StringLiteral::lex(text).expect("Could not form string literal");
-            return relaxed_token.text();
+            return Cow::Borrowed(relaxed_token.text());
         }
 
         if info.kind.is_file_start() || info.kind.is_file_end() {
-            return "";
+            return Cow::Borrowed("");
+        }
+
+        let prefix = if info.kind.is_integer_type() {
+            Some("i")
+        } else if info.kind.is_unsigned_integer_type() {
+            Some("u")
+        } else if info.kind.is_float_type() {
+            Some("f")
+        } else if info.kind.is_bfloat_type() {
+            Some("bf")
+        } else if info.kind.is_char_type() {
+            Some("char")
+        } else if info.kind.is_bool_type() {
+            Some("bool")
+        } else {
+            None
+        };
+
+        if let Some(t) = prefix {
+            let (iw, sw) = info.integer_width();
+            let prefix = if iw == 0 {
+                format!("{t}")
+            } else {
+                format!("{t}{iw}")
+            };
+            if sw == 1 {
+                return Cow::Owned(format!("{prefix}"));
+            } else if sw == u16::MAX {
+                return Cow::Owned(format!("{prefix}x_"));
+            } else {
+                return Cow::Owned(format!("{prefix}x{sw}"));
+            }
         }
 
         debug_assert!(
@@ -215,7 +257,7 @@ impl<'a, K: TokenKind> TokenizedBuffer<'a, K> {
             .read()
             .expect("lock should not be poisoned");
         let id = self.get_identifier(index);
-        store.identifiers_ref().get(id)
+        Cow::Borrowed(store.identifiers_ref().get(id))
     }
 
     pub fn get_end_loc(&self, index: TokenIndex) -> (LineIndex, u32) {
@@ -366,6 +408,10 @@ impl<'a, K> TokenizedBuffer<'a, K> {
         &self.token_infos[index.value() as usize]
     }
 
+    pub fn try_get_token_info(&self, index: TokenIndex) -> Option<&TokenInfo<K>> {
+        self.token_infos.get(index.value() as usize)
+    }
+
     pub fn get_token_info_mut(&mut self, index: TokenIndex) -> &mut TokenInfo<K> {
         debug_assert!(index.is_valid());
         &mut self.token_infos[index.value() as usize]
@@ -374,6 +420,10 @@ impl<'a, K> TokenizedBuffer<'a, K> {
     pub fn get_line_info(&self, index: LineIndex) -> &LineInfo {
         debug_assert!(index.is_valid(), "{index}");
         &self.line_infos[index.value() as usize]
+    }
+
+    pub fn try_get_line_info(&self, index: LineIndex) -> Option<&LineInfo> {
+        self.line_infos.get(index.value() as usize)
     }
 
     pub fn get_line_info_mut(&mut self, index: LineIndex) -> &mut LineInfo {
