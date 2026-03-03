@@ -1,0 +1,21 @@
+[package]
+name = "dark-lang-vm"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+dark-lang-diagnostics = { path = "../diagnostics/" }
+dark-lang-common = { path = "../common/" }
+smallvec.workspace = true
+wide.workspace = true
+bumpalo.workspace = true
+ahash.workspace = true
+bytemuck.workspace = true
+half.workspace = true
+crossbeam-epoch.workspace = true
+memmap2.workspace = true
+region.workspace = true
+paste = "1.0.15"
+libffi = "5.1.0"
+libloading = "0.9.0"
+libc.workspace = true
