@@ -9,6 +9,7 @@ members = [
     "crates/asm",
     "crates/common",
     "crates/features",
+    "crates/vm",
 ]
 
 [workspace.dependencies]
@@ -20,6 +21,13 @@ lazy_static = "1.5.0"
 bumpalo = "3.19.1"
 wide = "1.1.1"
 memchr = "2.8.0"
+ahash = "0.8.12"
+bytemuck = { version = "1.25.0", features = ["derive"] }
+half = { version = "2.7.1", features = ["bytemuck"]}
+crossbeam-epoch = "0.9.18"
+region = "3.0.2"
+memmap2 = "0.9.9"
+libc = "0.2.182"
 
 [profile.dev]
 opt-level = 0
