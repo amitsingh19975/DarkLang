@@ -1,13 +1,16 @@
+use std::sync::{Arc, RwLock};
+
+use bumpalo::Bump;
 use clap::Parser;
-use dark_lang_common::{index::Index, number_literal::NumericLiteral, value_store::IntId};
+use dark_lang_common::{lexer::source_manager::SourceManager, value_store::SharedValueStores};
 use dark_lang_diagnostics::{
-    basic::{Confidence, DiagnosticBuilder, Fix},
     consumer::{ColorChoice, StreamConsumer},
     converter::LocationConverter,
     emitter::Emitter,
     location::{Location, LocationBuilder},
     span::Span,
 };
+use dark_lang_vm::module::Module;
 
 #[derive(Parser)]
 #[command(name = "dark")]
@@ -63,14 +66,15 @@ impl<'a> Converter<'a> {
 }
 
 impl<'a> LocationConverter for Converter<'a> {
-    type LocT = usize;
+    type LocT = (*const u8, usize);
 
     fn convert(
         &self,
         loc: Self::LocT,
-        builder: &mut DiagnosticBuilder<Self::LocT>,
+        context: &mut dyn dark_lang_diagnostics::basic::DiagnosticBuilderContext,
     ) -> Option<Span> {
-        let loc = loc - self.source.as_ptr() as usize;
+        let len = loc.1;
+        let loc = loc.0 as usize - self.source.as_ptr() as usize;
         // For a single location (usize), treat it as a zero-width span
         let start_line = self.line_for_offset(loc);
 
@@ -83,10 +87,10 @@ impl<'a> LocationConverter for Converter<'a> {
         self.tokenize_line(line_text, line_start_offset, &mut loc_builder);
 
         // Add the line to the diagnostic
-        builder.add_line(loc_builder.build());
+        context.add_line(loc_builder.build());
 
         // Return a single-character span at this location
-        Some(Span::from_size(loc, 1))
+        Some(Span::from_size(loc, len))
     }
 }
 
@@ -195,17 +199,111 @@ impl<'a> Converter<'a> {
     }
 }
 
-fn main() {
-    let source = r#"12.e123"#;
+fn main2() {
+    let source = r#"
+u32
+    "#;
     // println!("TEXT: {}", &source[103..]);
     let consumer = StreamConsumer::stderr(ColorChoice::Auto);
     let converter = Converter::new(source);
     let emitter = Emitter::new(&consumer, &converter);
 
-    let literal = NumericLiteral::lex(&source);
-    dbg!(literal);
-    if let Some(literal) = literal {
-        let result = literal.compute_value(emitter);
-        dbg!(result);
-    }
+    // let literal = NumericLiteral::lex(&source);
+    // dbg!(literal);
+    // if let Some(literal) = literal {
+    //     let result = literal.compute_value(&emitter);
+    //     dbg!(result);
+    // }
+
+    // let literal = StringLiteral::lex(source);
+    // dbg!(&literal);
+    //
+    // let alloc = Bump::new();
+    // if let Some(literal) = literal {
+    //     let result = literal.compute_value(&alloc, &emitter);
+    //     dbg!(result);
+    // }
+
+    let store = Arc::new(RwLock::new(SharedValueStores::new()));
+    let sgr = SourceManager::from_string("<unknown>", source.to_string());
+    let tokens = dark_lang_asm::lexer::lex::lex(store, &sgr, consumer);
+    println!("{}", tokens);
+}
+
+fn main() {
+    use dark_lang_vm::function::*;
+    use dark_lang_vm::ids::*;
+    use dark_lang_vm::ops::*;
+    use dark_lang_vm::types::*;
+    use dark_lang_vm::value::*;
+    use dark_lang_vm::*;
+
+    let mut module = Module::new();
+
+    let i32_ty = module.get_or_create_type(TypeDescriptor::scalar(TypeKind::Signed, 32));
+
+    // sum(n: i32) -> i32
+    // Computes 0 + 1 + 2 + ... + (n-1), returns acc + 1
+    let mut sum_fn = Function::new(1, i32_ty);
+
+    let r0 = sum_fn.get_param_reg(0); // n (input)
+    let acc = sum_fn.alloc_reg(); // accumulator
+    let i_reg = sum_fn.alloc_reg(); // loop counter i
+    let cond = sum_fn.alloc_reg(); // i < n
+    let one = sum_fn.alloc_reg(); // constant 1
+
+    let loop_top = sum_fn.alloc_label();
+    let loop_body = sum_fn.alloc_label();
+    let done = sum_fn.alloc_label();
+
+    // Entry: acc = 0, i = 0, one = 1
+    sum_fn.const_int(None, i32_ty, acc, 0);
+    sum_fn.const_int(None, i32_ty, i_reg, 0);
+    sum_fn.const_int(None, i32_ty, one, 1);
+
+    // loop_top: if i < n goto loop_body else done
+    sum_fn.bind_label(loop_top, None);
+    sum_fn.cmp_slt(None, i32_ty, cond, i_reg, r0);
+    sum_fn.branch(None, cond, (loop_body, None), (done, None));
+
+    // loop_body: acc += i; i += 1; goto loop_top
+    sum_fn.bind_label(loop_body, None);
+    sum_fn.add(None, i32_ty, acc, acc, i_reg);
+    sum_fn.add(None, i32_ty, i_reg, i_reg, one);
+    sum_fn.jump(None, loop_top);
+
+    // done: return acc + 1
+    sum_fn.bind_label(done, None);
+    sum_fn.add(None, i32_ty, acc, acc, one);
+    sum_fn.ret(None, i32_ty, acc);
+
+    sum_fn.fixup();
+
+    let id = module.add_function(sum_fn);
+    let mut eval = module.make_evaluator().expect("seal failed");
+
+    // sum(10) = (0+1+...+9) + 1 = 46
+    let result = eval
+        .eval(id, vec![Value::splat_int(TypeDescriptor::I32, 10)])
+        .expect("eval failed");
+
+    let val = result.as_i32();
+    dbg!(val);
+    assert_eq!(val, 46, "expected 46 (sum 0..9 = 45, +1 = 46)");
+
+    // sum(1) = 0 + 1 = 1
+    let result2 = eval
+        .eval(id, vec![Value::splat_int(TypeDescriptor::I32, 1)])
+        .expect("eval failed");
+    dbg!(result2.as_i32());
+    assert_eq!(result2.as_i32(), 1);
+
+    // sum(0) = 0 + 1 = 1
+    let result3 = eval
+        .eval(id, vec![Value::splat_int(TypeDescriptor::I32, 0)])
+        .expect("eval failed");
+    dbg!(result3.as_i32());
+    assert_eq!(result3.as_i32(), 1);
+
+    println!("All assertions passed.");
 }
