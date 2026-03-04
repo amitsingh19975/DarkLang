@@ -36,7 +36,7 @@ pub struct Module {
 
 impl Module {
     pub fn new() -> Self {
-        Self {
+        let mut res = Self {
             functions: ValueStore::new(),
             types: Default::default(),
             types_dedup: Default::default(),
@@ -46,7 +46,13 @@ impl Module {
             pending_data: Vec::new(),
             pending_statics: Vec::new(),
             memory: None,
+        };
+
+        for t in TypeDescriptor::get_basic_types() {
+            res.get_or_create_type(t);
         }
+
+        res
     }
 
     pub fn add_function(&mut self, mut func: Function) -> FunctionId {
@@ -76,6 +82,13 @@ impl Module {
         let idx = self.types.add(ty);
         self.types_dedup.insert(ty, idx);
         return idx;
+    }
+
+    pub fn get_c_str_type(&mut self) -> (TypeId, TypeDescriptor) {
+        let t = TypeDescriptor::U8;
+        let id = self.get_or_create_type(t);
+        let d = TypeDescriptor::pointer(id);
+        (self.get_or_create_type(d), d)
     }
 
     pub fn get_or_create_extern_symbol(
@@ -137,6 +150,10 @@ impl Module {
             h = h.wrapping_mul(0x100000001b3);
         }
         h
+    }
+
+    pub fn get_data(&self, id: DataId) -> &[u8] {
+        self.memory().data_bytes(id)
     }
 }
 

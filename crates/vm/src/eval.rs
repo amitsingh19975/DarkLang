@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{process::exit, sync::Arc};
 
 use ahash::AHashMap;
 
@@ -95,6 +95,14 @@ impl<'a> Evaluator<'a> {
             coro_saving: Vec::new(),
             libs: LibraryCache::default(),
         }
+    }
+
+    pub fn free_heap_ptr(&self, ptr: VMPtr) -> Result<(), TrapCode> {
+        self.context.heap_free(ptr)
+    }
+
+    pub fn context(&self) -> &VMContext {
+        return &self.context;
     }
 
     pub fn eval(&mut self, id: FunctionId, args: Vec<Value>) -> Result<Value, EvalError> {
@@ -1268,8 +1276,10 @@ impl<'a> Evaluator<'a> {
                     let src = frame.read(src);
                     let bytes = ty.size_bytes() as usize;
                     unsafe {
+                        let buff = src.as_slice();
+                        let len = buff.len().min(bytes);
                         std::slice::from_raw_parts_mut(ptr.resolve(&self.context), bytes)
-                            .copy_from_slice(src.as_slice());
+                            .copy_from_slice(&buff[..len]);
                     };
                 }
                 Op::LoadOff => {
@@ -1303,13 +1313,10 @@ impl<'a> Evaluator<'a> {
                     let src = frame.read(src);
                     let bytes = ty.size_bytes() as usize;
                     unsafe {
-                        let mut ptr = ptr.resolve(&self.context);
-                        if offset < 0 {
-                            ptr = ptr.sub(offset.abs() as usize)
-                        } else {
-                            ptr = ptr.add(offset as usize)
-                        }
-                        std::slice::from_raw_parts_mut(ptr, bytes).copy_from_slice(src.as_slice());
+                        let ptr = ptr.add(offset as isize).resolve(&self.context);
+                        let buff = src.as_slice();
+                        let len = buff.len().min(bytes);
+                        std::slice::from_raw_parts_mut(ptr, bytes).copy_from_slice(&buff[..len]);
                     };
                 }
                 Op::GetElemPtr => {
@@ -1487,7 +1494,28 @@ impl<'a> Evaluator<'a> {
                     };
                     return Err(self.err_pop(id, frame.pc, EvalErrorKind::Trap((code, None))));
                 }
-                Op::Switch => todo!(),
+                Op::Switch => {
+                    let idx_reg = read_reg(&mut frame.pc, code);
+                    let default = read_u32(&mut frame.pc, code) as usize;
+                    let n = read_u32(&mut frame.pc, code) as usize;
+
+                    let idx = frame.read(idx_reg).as_u64() as usize;
+
+                    let target = if idx < n {
+                        let target_off = idx * 4; // each target is a u32
+                        let selected = u32::from_le_bytes(
+                            code[frame.pc + target_off..frame.pc + target_off + 4]
+                                .try_into()
+                                .unwrap(),
+                        ) as usize;
+                        selected
+                    } else {
+                        default
+                    };
+
+                    frame.pc += n * 4; // consume all n targets
+                    frame.pc = target;
+                }
                 Op::Guard => {
                     let cond_reg = read_reg(&mut frame.pc, code);
                     let _resume = read_u32(&mut frame.pc, code); // JIT deopt target, ignored in interpreter
@@ -1758,33 +1786,24 @@ impl<'a> Evaluator<'a> {
                     let dst = read_reg(&mut frame.pc, code);
                     let ty = read_type(&mut frame.pc, code, &self.module);
 
-                    frame.write(
-                        dst,
-                        Value::splat_int(TypeDescriptor::U64, ty.size_bytes() as i64),
-                    );
+                    frame.write(dst, Value::splat_int(TypeDescriptor::U64, ty.size_bytes()));
                 }
                 Op::AlignOf => {
                     let dst = read_reg(&mut frame.pc, code);
                     let ty = read_type(&mut frame.pc, code, &self.module);
 
-                    frame.write(
-                        dst,
-                        Value::splat_int(TypeDescriptor::U64, ty.alignment() as i64),
-                    );
+                    frame.write(dst, Value::splat_int(TypeDescriptor::U64, ty.alignment()));
                 }
                 Op::LaneCount => {
                     let dst = read_reg(&mut frame.pc, code);
                     let ty = read_type(&mut frame.pc, code, &self.module);
 
-                    frame.write(dst, Value::splat_int(TypeDescriptor::U64, ty.lanes as i64));
+                    frame.write(dst, Value::splat_int(TypeDescriptor::U64, ty.lanes));
                 }
                 Op::OffsetOf => unimplemented!("offsetof"),
                 Op::CallDepth => {
                     let dst = read_reg(&mut frame.pc, code);
-                    frame.write(
-                        dst,
-                        Value::splat_int(TypeDescriptor::U64, call_depth as i64),
-                    );
+                    frame.write(dst, Value::splat_int(TypeDescriptor::U64, call_depth));
                 }
                 Op::Prefetch => {
                     let ptr_reg = read_reg(&mut frame.pc, code);
@@ -2103,7 +2122,7 @@ impl<'a> Evaluator<'a> {
                     debug_assert!(!handle.is_stack());
                     debug_assert!(!handle.is_null());
                     let coro = unsafe { &*(handle.resolve(&self.context) as *const Coro) };
-                    frame.write(dst, Value::splat_int(TypeDescriptor::U8, coro.state as i64));
+                    frame.write(dst, Value::splat_int(TypeDescriptor::U8, coro.state as u8));
                 }
                 Op::CoroDestroy => {
                     let handle_reg = read_reg(&mut frame.pc, code);

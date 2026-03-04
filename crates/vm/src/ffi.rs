@@ -1,8 +1,9 @@
 use libffi::low::{CodePtr, ffi_abi, ffi_abi_FFI_DEFAULT_ABI};
 use libffi::middle::{Arg, Cif, Type as FfiType};
+use smallvec::{SmallVec, smallvec};
 
 use crate::context::{VMContext, VMPtr};
-use crate::types::TypeDescriptor;
+use crate::types::{TypeDescriptor, TypeKind};
 use crate::value::Value;
 
 pub(crate) fn vm_ty_to_ffi(ty: TypeDescriptor) -> Result<FfiType, String> {
@@ -50,11 +51,15 @@ fn vm_cc_to_abi(cc: u8) -> ffi_abi {
     }
 }
 
-fn value_to_arg<'a>(val: &Value, ty: TypeDescriptor, buf: &'a mut u64, ctx: &VMContext) -> Arg<'a> {
+fn value_to_arg<'a>(
+    val: &Value,
+    ty: TypeDescriptor,
+    buf: &'a mut u128,
+    ctx: &VMContext,
+) -> Arg<'a> {
     use crate::types::TypeKind::*;
-
     unsafe {
-        let p = buf as *mut u64 as *mut u8;
+        let p = buf as *mut u128 as *mut u8;
         match (ty.kind, ty.bit_width) {
             (Bool | Unsigned, 8) => (p as *mut u8).write(val.as_u8()),
             (Signed, 8) => (p as *mut i8).write(val.as_u8() as i8),
@@ -63,13 +68,17 @@ fn value_to_arg<'a>(val: &Value, ty: TypeDescriptor, buf: &'a mut u64, ctx: &VMC
             (Unsigned, 32) => (p as *mut u32).write(val.as_u64() as u32),
             (Signed, 32) => (p as *mut i32).write(val.as_u64() as i32),
             (Unsigned | Signed, 64) => (p as *mut u64).write(val.as_u64()),
+            // (Unsigned, 128) => (p as *mut u128).write(val.as_u128()),
+            // (Signed, 128) => (p as *mut i128).write(val.as_u128() as i128),
             (Float, 32) => (p as *mut f32).write(val.read_f64(0, ty) as f32),
             (Float, 64) => (p as *mut f64).write(val.read_f64(0, ty)),
-            (Pointer(_), _) => (p as *mut usize).write(val.as_ptr().resolve(ctx) as usize),
-            _ => *buf = val.as_u64(),
+            (Pointer(_), _) => {
+                let tmp = val.as_ptr().resolve(ctx);
+                (p as *mut usize).write(tmp as usize);
+            }
+            _ => (p as *mut u64).write(val.as_u64()),
         }
     }
-
     Arg::new(buf)
 }
 
@@ -108,39 +117,69 @@ pub(crate) unsafe fn ffi_dispatch(
 ) -> Result<Value, String> {
     let code_ptr = CodePtr::from_ptr(fn_ptr as *const _);
     let ffi_ret = vm_ty_to_ffi(ret_ty)?;
-    let ffi_arg_tys: Vec<FfiType> = arg_tys
+
+    // Build effective arg types — varargs past n_fixed get C default promotions.
+    let n_fixed_count = n_fixed.unwrap_or(arg_tys.len());
+    let effective_tys: Vec<TypeDescriptor> = arg_tys
+        .iter()
+        .enumerate()
+        .map(|(i, &ty)| {
+            if i >= n_fixed_count {
+                promote_vararg(ty)
+            } else {
+                ty
+            }
+        })
+        .collect();
+
+    let ffi_arg_tys: Vec<FfiType> = effective_tys
         .iter()
         .map(|t| vm_ty_to_ffi(*t))
         .collect::<Result<_, _>>()?;
 
     let cif = match n_fixed {
         None => Cif::new(ffi_arg_tys.iter().cloned(), ffi_ret),
-        Some(nfixed) => Cif::new_variadic(ffi_arg_tys.iter().cloned(), nfixed, ffi_ret),
+        Some(f) => Cif::new_variadic(ffi_arg_tys.iter().cloned(), f, ffi_ret),
     };
 
-    // Apply calling convention. Cif::new always uses FFI_DEFAULT_ABI;
-    // we patch the raw ffi_cif abi field when a non-default ABI is requested.
+    // Patch calling convention (libffi always preps with FFI_DEFAULT_ABI).
     let abi = vm_cc_to_abi(cc);
     if abi != libffi::low::ffi_abi_FFI_DEFAULT_ABI {
-        // SAFETY: cif is fully initialised by Cif::new above.
-        // We only change the abi field — libffi reads it at call time,
-        // not during prep, so patching after prep_cif is safe.
         (*cif.as_raw_ptr()).abi = abi;
     }
 
-    let mut bufs: Vec<u64> = vec![0u64; vals.len()];
-    let mut arg_ptrs: Vec<*mut std::ffi::c_void> = vals
-        .iter()
-        .zip(arg_tys.iter())
-        .enumerate()
-        .map(|(i, (val, &ty))| {
-            let _ = value_to_arg(val, ty, &mut bufs[i], ctx);
-            &mut bufs[i] as *mut u64 as *mut std::ffi::c_void
-        })
-        .collect();
+    // 16-byte slots cover every scalar including i128/u128.
+    // Alignment of u128 (≥ 8 bytes) satisfies libffi's requirement that the
+    // arg pointer be at least as aligned as the type.
+    let n = vals.len();
+    let mut bufs: SmallVec<[u128; 6]> = smallvec![0u128; n];
+    let mut arg_ptrs: Vec<*mut std::ffi::c_void> = Vec::with_capacity(n);
+
+    for (i, (val, &ty)) in vals.iter().zip(effective_tys.iter()).enumerate() {
+        value_to_arg(val, ty, &mut bufs[i], ctx);
+        arg_ptrs.push(&raw mut bufs[i] as *mut std::ffi::c_void);
+    }
 
     let raw: u64 =
         libffi::low::call::<u64>(cif.as_raw_ptr() as *mut _, code_ptr, arg_ptrs.as_mut_ptr());
-
     Ok(read_ffi_result(&raw, ret_ty))
+}
+
+/// C default argument promotions for variadic arguments.
+///
+/// SysV64 §3.5.7 and Win64 §4: any `float` argument in a variadic position
+/// is promoted to `double`; integers narrower than `int` are promoted to
+/// `int` (signed) or `unsigned int` (unsigned).  Anything already `int`-wide
+/// or wider passes through unchanged.
+fn promote_vararg(ty: TypeDescriptor) -> TypeDescriptor {
+    debug_assert_eq!(ty.lanes, 1, "FFI args must be vec<1>");
+    match ty.kind {
+        // float → f64
+        TypeKind::Float if ty.bit_width < 64 => TypeDescriptor::scalar(TypeKind::Float, 64),
+        // signed int narrower than i32 → i32
+        TypeKind::Signed if ty.bit_width < 32 => TypeDescriptor::scalar(TypeKind::Signed, 32),
+        // unsigned int narrower than u32 → u32
+        TypeKind::Unsigned if ty.bit_width < 32 => TypeDescriptor::scalar(TypeKind::Unsigned, 32),
+        _ => ty,
+    }
 }

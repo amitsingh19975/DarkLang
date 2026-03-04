@@ -92,7 +92,6 @@ impl LibraryCache {
         extern_id: &ExternId,
         module: &Module,
     ) -> Result<unsafe extern "C" fn(), String> {
-        // FIX 1: check cache before shadowing the id.
         if let Some(ptr) = self.fns.get(extern_id).copied() {
             return Ok(ptr);
         }

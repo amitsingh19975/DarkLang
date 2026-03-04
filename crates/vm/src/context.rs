@@ -33,7 +33,7 @@ const FOOTER_CANARY: u32 = 0xFEED_FACE;
 
 #[repr(transparent)]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub(crate) struct VMPtr(pub usize);
+pub struct VMPtr(pub usize);
 
 impl VMPtr {
     /// Null pointer in the heap domain.
@@ -56,7 +56,7 @@ impl VMPtr {
         (self.0 & DOMAIN_MASK) == 0
     }
     #[inline]
-    pub(crate) fn is_null(self) -> bool {
+    pub fn is_null(self) -> bool {
         (self.0 & !DOMAIN_MASK) == 0
     }
     #[inline]
@@ -64,7 +64,7 @@ impl VMPtr {
         self.0 & !DOMAIN_MASK
     }
 
-    pub(crate) fn resolve(self, ctx: &VMContext) -> *mut u8 {
+    pub fn resolve(self, ctx: &VMContext) -> *mut u8 {
         if self.is_stack() {
             let stack = ctx.stack.read().expect("lock should not fail");
             unsafe { stack.base_ptr().add(self.untagged()) }
@@ -163,7 +163,7 @@ static GLOBAL_ALLOC_LIST: Atomic<DiagnosticHeader> = Atomic::null();
 // MARK: VMContext
 // =============================================================================
 
-pub(crate) struct VMContext {
+pub struct VMContext {
     pub(crate) allocator: Arc<dyn VMAllocator>,
     pub(crate) stack: Arc<RwLock<StackRegion>>,
     #[cfg(debug_assertions)]
@@ -662,7 +662,7 @@ impl VMContext {
     /// magic — catching use-after-free on every load/store in debug builds.
     unsafe fn verify_access(&self, ptr: VMPtr, len: usize) -> Result<*mut u8, TrapCode> {
         let untagged = ptr.untagged();
-        if untagged == 0 {
+        if untagged == 0 && !ptr.is_stack() {
             return Err(TrapCode::NullDeref);
         }
 

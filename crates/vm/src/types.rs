@@ -1,7 +1,5 @@
 use crate::{ids::TypeId, simd::native};
 
-/// Everything is a vector type
-/// Scalar types are defined vector of length 1
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum TypeKind {
     Signed,
@@ -24,7 +22,7 @@ pub struct TypeDescriptor {
 impl TypeDescriptor {
     pub const VOID: Self = Self {
         kind: TypeKind::Bool,
-        bit_width: 8, // We ignore this if lanes are 0
+        bit_width: 8,
         lanes: 0,
     };
 
@@ -34,27 +32,65 @@ impl TypeDescriptor {
     pub const I16: Self = Self::scalar(TypeKind::Signed, 16);
     pub const I32: Self = Self::scalar(TypeKind::Signed, 32);
     pub const I64: Self = Self::scalar(TypeKind::Signed, 64);
+    pub const I128: Self = Self::scalar(TypeKind::Signed, 128);
     pub const U8: Self = Self::scalar(TypeKind::Unsigned, 8);
     pub const U16: Self = Self::scalar(TypeKind::Unsigned, 16);
     pub const U32: Self = Self::scalar(TypeKind::Unsigned, 32);
     pub const U64: Self = Self::scalar(TypeKind::Unsigned, 64);
+    pub const U128: Self = Self::scalar(TypeKind::Unsigned, 128);
     pub const BF16: Self = Self::scalar(TypeKind::BFloat, 16);
     pub const F16: Self = Self::scalar(TypeKind::Float, 16);
     pub const F32: Self = Self::scalar(TypeKind::Float, 32);
     pub const F64: Self = Self::scalar(TypeKind::Float, 64);
+    pub const USIZE: Self = Self::scalar(
+        TypeKind::Unsigned,
+        (std::mem::size_of::<usize>() * 8) as u32,
+    );
+    pub const ISIZE: Self =
+        Self::scalar(TypeKind::Signed, (std::mem::size_of::<isize>() * 8) as u32);
+
+    pub(crate) fn get_basic_types() -> [Self; 21] {
+        [
+            Self::VOID,
+            Self::BOOL,
+            Self::CHAR,
+            Self::I8,
+            Self::I16,
+            Self::I32,
+            Self::I64,
+            Self::I128,
+            Self::U8,
+            Self::U16,
+            Self::U32,
+            Self::U64,
+            Self::U128,
+            Self::BF16,
+            Self::F16,
+            Self::F32,
+            Self::F64,
+            Self::USIZE,
+            Self::ISIZE,
+            Self::I128,
+            Self::U128,
+        ]
+    }
 
     #[inline]
     pub const fn new(bit_width: u32, lanes: u32, kind: TypeKind) -> Self {
         debug_assert!(bit_width >= 8, "bit_width must be at least 8");
-        debug_assert!(bit_width <= 64, "bit_width must be at most 64");
+        debug_assert!(bit_width <= 128, "bit_width must be at most 128"); // 64 → 128
         debug_assert!(
             bit_width.is_power_of_two(),
             "bit_width must be a power of two"
         );
+        // 128-bit scalars are allowed; 128-bit vectors require native SIMD width.
+        // For lanes > 1 the total still must fit in the native vector register.
+        debug_assert!(
+            lanes == 1 || (lanes * bit_width) as usize <= native::BITS,
+            "vector type exceeds native SIMD width"
+        );
 
-        debug_assert!((lanes * bit_width) as usize <= native::BITS);
-
-        unsafe { core::hint::assert_unchecked(bit_width.is_power_of_two() && bit_width <= 64) };
+        unsafe { core::hint::assert_unchecked(bit_width.is_power_of_two() && bit_width <= 128) };
 
         Self {
             bit_width,
@@ -77,6 +113,11 @@ impl TypeDescriptor {
     }
 
     #[inline]
+    pub fn is_128bit(&self) -> bool {
+        self.bit_width == 128
+    }
+
+    #[inline]
     pub(crate) fn hint_bit_width_pow2(self) {
         unsafe { core::hint::assert_unchecked(self.bit_width.is_power_of_two()) };
     }
@@ -84,7 +125,6 @@ impl TypeDescriptor {
     pub fn is_scalar(&self) -> bool {
         self.lanes == 1
     }
-
     pub fn is_vector(&self) -> bool {
         self.lanes > 1
     }
@@ -131,8 +171,9 @@ impl TypeDescriptor {
     pub fn alignment(&self) -> u32 {
         let total_bits = self.bit_width * self.lanes;
         let bytes = (total_bits + 7) / 8;
-
-        bytes.next_power_of_two()
+        // Cap alignment at 16 bytes — i128/u128 need 16-byte alignment,
+        // but wider SIMD vectors should not exceed their natural alignment.
+        bytes.next_power_of_two().min(16)
     }
 }
 

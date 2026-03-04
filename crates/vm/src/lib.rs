@@ -1,5 +1,6 @@
 pub mod context;
 pub mod coroutine;
+pub mod dsl;
 pub mod eval;
 pub mod r#extern;
 pub mod ffi;

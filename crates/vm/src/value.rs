@@ -97,14 +97,32 @@ impl Value {
         unsafe { core::mem::MaybeUninit::uninit().assume_init() }
     }
 
+    pub fn splat_i128(ty: TypeDescriptor, v: i128) -> Self {
+        debug_assert_eq!(ty.bit_width, 128);
+        debug_assert_eq!(ty.lanes, 1, "128-bit SIMD vectors are not supported");
+        let mut bytes = [0u8; native::ALIGN];
+        bytes[..16].copy_from_slice(&v.to_le_bytes());
+        Self { bytes }
+    }
+
+    /// Splat an unsigned 128-bit integer. Only vec<1, u128> is supported.
+    pub fn splat_u128(ty: TypeDescriptor, v: u128) -> Self {
+        debug_assert_eq!(ty.bit_width, 128);
+        debug_assert_eq!(ty.lanes, 1, "128-bit SIMD vectors are not supported");
+        let mut bytes = [0u8; native::ALIGN];
+        bytes[..16].copy_from_slice(&v.to_le_bytes());
+        Self { bytes }
+    }
+
     #[inline]
-    pub fn splat_int(ty: TypeDescriptor, v: i64) -> Self {
+    pub fn splat_int<T: SplatInt>(ty: TypeDescriptor, v: T) -> Self {
         debug_assert!(
             ty.size_bytes() as usize <= native::ALIGN,
             "type too wide for Value buffer"
         );
         let mut bytes = [0u8; native::ALIGN];
         let lane_bytes = (ty.bit_width / 8) as usize;
+        let v = v.to_i128();
         let raw = v.to_le_bytes();
         match (ty.kind, ty.bit_width, ty.lanes) {
             (TypeKind::Signed, 8, 16) => {
@@ -144,16 +162,26 @@ impl Value {
                 bytes[..32].copy_from_slice(bytemuck::bytes_of(&wide::u32x8::splat(v as u32)))
             }
             (TypeKind::Signed, 64, 2) => {
-                bytes[..16].copy_from_slice(bytemuck::bytes_of(&wide::i64x2::splat(v)))
+                bytes[..16].copy_from_slice(bytemuck::bytes_of(&wide::i64x2::splat(v as i64)))
             }
             (TypeKind::Unsigned, 64, 2) => {
                 bytes[..16].copy_from_slice(bytemuck::bytes_of(&wide::u64x2::splat(v as u64)))
             }
             (TypeKind::Signed, 64, 4) => {
-                bytes[..32].copy_from_slice(bytemuck::bytes_of(&wide::i64x4::splat(v)))
+                bytes[..32].copy_from_slice(bytemuck::bytes_of(&wide::i64x4::splat(v as i64)))
             }
             (TypeKind::Unsigned, 64, 4) => {
                 bytes[..32].copy_from_slice(bytemuck::bytes_of(&wide::u64x4::splat(v as u64)))
+            }
+            (TypeKind::Signed, 128, 1) => bytes[..16].copy_from_slice(&(v as i128).to_le_bytes()),
+            (TypeKind::Unsigned, 128, 1) => bytes[..16].copy_from_slice(&(v as u128).to_le_bytes()),
+            (TypeKind::Signed, 128, 2) => {
+                bytes[..16].copy_from_slice(&raw);
+                bytes[16..32].copy_from_slice(&raw);
+            }
+            (TypeKind::Unsigned, 128, 2) => {
+                bytes[..16].copy_from_slice(&raw);
+                bytes[16..32].copy_from_slice(&raw);
             }
             _ => {
                 for i in 0..ty.lanes as usize {
@@ -257,6 +285,7 @@ impl Value {
     pub fn read_i64(&self, lane: usize, ty: TypeDescriptor) -> i64 {
         sign_extend(self.read_u64(lane, ty), ty.bit_width)
     }
+
     pub fn read_f64(&self, lane: usize, ty: TypeDescriptor) -> f64 {
         let lb = Self::lane_bytes(ty);
         read_f64_lane(&self.bytes, lane * lb, lb, ty.kind)
@@ -476,6 +505,27 @@ impl Value {
     pub fn write_bytes(&mut self, v: &[u8]) {
         self.bytes[..v.len()].copy_from_slice(v);
     }
+
+    pub fn as_i128(&self) -> i128 {
+        i128::from_le_bytes(self.bytes[..16].try_into().unwrap())
+    }
+    pub fn as_u128(&self) -> u128 {
+        u128::from_le_bytes(self.bytes[..16].try_into().unwrap())
+    }
+
+    pub fn read_u128(&self, lane: usize, _ty: TypeDescriptor) -> u128 {
+        let off = lane * 16;
+        read_le_u128(&self.bytes[off..off + 16])
+    }
+    pub fn read_i128(&self, lane: usize, ty: TypeDescriptor) -> i128 {
+        self.read_u128(lane, ty) as i128
+    }
+    pub fn write_u128(&mut self, lane: usize, _ty: TypeDescriptor, v: u128) {
+        write_le_u128(&mut self.bytes, lane * 16, v);
+    }
+    pub fn write_i128(&mut self, lane: usize, ty: TypeDescriptor, v: i128) {
+        self.write_u128(lane, ty, v as u128);
+    }
 }
 
 macro_rules! to_le_bytes {
@@ -491,30 +541,56 @@ macro_rules! to_le_bytes {
 impl Value {
     #[inline]
     pub fn add(&self, rhs: &Value, ty: TypeDescriptor) -> Self {
+        if ty.bit_width == 128 {
+            return int_binop_u128(self, rhs, ty, |a, b| a.wrapping_add(b));
+        }
         int_binop_simd!(self, rhs, ty, +)
     }
     #[inline]
     pub fn sub(&self, rhs: &Value, ty: TypeDescriptor) -> Self {
+        if ty.bit_width == 128 {
+            return int_binop_u128(self, rhs, ty, |a, b| a.wrapping_sub(b));
+        }
         int_binop_simd!(self, rhs, ty, -)
     }
     #[inline]
     pub fn mul(&self, rhs: &Value, ty: TypeDescriptor) -> Self {
+        if ty.bit_width == 128 {
+            return int_binop_u128(self, rhs, ty, |a, b| a.wrapping_mul(b));
+        }
         int_binop_simd!(self, rhs, ty, *)
     }
     #[inline]
     pub fn and(&self, rhs: &Value, ty: TypeDescriptor) -> Self {
+        if ty.bit_width == 128 {
+            return int_binop_u128(self, rhs, ty, |a, b| a & b);
+        }
         int_binop_simd!(self, rhs, ty, &)
     }
     #[inline]
     pub fn or(&self, rhs: &Value, ty: TypeDescriptor) -> Self {
+        if ty.bit_width == 128 {
+            return int_binop_u128(self, rhs, ty, |a, b| a | b);
+        }
         int_binop_simd!(self, rhs, ty, |)
     }
     #[inline]
     pub fn xor(&self, rhs: &Value, ty: TypeDescriptor) -> Self {
+        if ty.bit_width == 128 {
+            return int_binop_u128(self, rhs, ty, |a, b| a ^ b);
+        }
         int_binop_simd!(self, rhs, ty, ^)
     }
 
     pub fn sdiv(&self, rhs: &Value, ty: TypeDescriptor) -> Self {
+        if ty.bit_width == 128 {
+            return int_binop_i128(
+                self,
+                rhs,
+                ty,
+                |a, b| if b == 0 { 0 } else { a.wrapping_div(b) },
+            );
+        }
         int_binop_signed(
             self,
             rhs,
@@ -523,6 +599,14 @@ impl Value {
         )
     }
     pub fn udiv(&self, rhs: &Value, ty: TypeDescriptor) -> Self {
+        if ty.bit_width == 128 {
+            return int_binop_u128(
+                self,
+                rhs,
+                ty,
+                |a, b| if b == 0 { 0 } else { a.wrapping_div(b) },
+            );
+        }
         int_binop_scalar(
             self,
             rhs,
@@ -531,6 +615,14 @@ impl Value {
         )
     }
     pub fn srem(&self, rhs: &Value, ty: TypeDescriptor) -> Self {
+        if ty.bit_width == 128 {
+            return int_binop_i128(
+                self,
+                rhs,
+                ty,
+                |a, b| if b == 0 { 0 } else { a.wrapping_rem(b) },
+            );
+        }
         int_binop_signed(
             self,
             rhs,
@@ -539,6 +631,14 @@ impl Value {
         )
     }
     pub fn urem(&self, rhs: &Value, ty: TypeDescriptor) -> Self {
+        if ty.bit_width == 128 {
+            return int_binop_u128(
+                self,
+                rhs,
+                ty,
+                |a, b| if b == 0 { 0 } else { a.wrapping_rem(b) },
+            );
+        }
         int_binop_scalar(
             self,
             rhs,
@@ -548,84 +648,133 @@ impl Value {
     }
 
     pub fn shl(&self, rhs: &Value, ty: TypeDescriptor) -> Self {
-        let mask = (ty.bit_width - 1) as u64;
+        let mask = (ty.bit_width - 1) as u128;
+        if ty.bit_width == 128 {
+            return int_binop_u128(self, rhs, ty, move |a, b| a.wrapping_shl((b & mask) as u32));
+        }
+        let mask = mask as u64;
         int_binop_scalar(self, rhs, ty, move |a, b| a.wrapping_shl((b & mask) as u32))
     }
-
-    /// Logical (zero-fill) right shift. `read_le_u64` zero-extends lanes so
-    /// high bits are always clear — a plain `wrapping_shr` is correct.
     pub fn lshr(&self, rhs: &Value, ty: TypeDescriptor) -> Self {
-        let mask = (ty.bit_width - 1) as u64;
+        let mask = (ty.bit_width - 1) as u128;
+        if ty.bit_width == 128 {
+            return int_binop_u128(self, rhs, ty, move |a, b| a.wrapping_shr((b & mask) as u32));
+        }
+        let mask = mask as u64;
         int_binop_scalar(self, rhs, ty, move |a, b| a.wrapping_shr((b & mask) as u32))
     }
-
     pub fn ashr(&self, rhs: &Value, ty: TypeDescriptor) -> Self {
-        let mask = (ty.bit_width - 1) as u64;
+        let mask = (ty.bit_width - 1) as u128;
+        if ty.bit_width == 128 {
+            return int_binop_i128(self, rhs, ty, move |a, b| {
+                a.wrapping_shr((b as u128 & mask) as u32)
+            });
+        }
+        let mask = mask as u64;
         int_binop_signed(self, rhs, ty, move |a, b| {
             a.wrapping_shr((b as u64 & mask) as u32)
         })
     }
 
     pub fn smin(&self, rhs: &Value, ty: TypeDescriptor) -> Self {
+        if ty.bit_width == 128 {
+            return int_binop_i128(self, rhs, ty, i128::min);
+        }
         int_binop_signed(self, rhs, ty, i64::min)
     }
     pub fn smax(&self, rhs: &Value, ty: TypeDescriptor) -> Self {
+        if ty.bit_width == 128 {
+            return int_binop_i128(self, rhs, ty, i128::max);
+        }
         int_binop_signed(self, rhs, ty, i64::max)
     }
     pub fn umin(&self, rhs: &Value, ty: TypeDescriptor) -> Self {
+        if ty.bit_width == 128 {
+            return int_binop_u128(self, rhs, ty, u128::min);
+        }
         int_binop_scalar(self, rhs, ty, u64::min)
     }
     pub fn umax(&self, rhs: &Value, ty: TypeDescriptor) -> Self {
+        if ty.bit_width == 128 {
+            return int_binop_u128(self, rhs, ty, u128::max);
+        }
         int_binop_scalar(self, rhs, ty, u64::max)
     }
 
-    // -------------------------------------------------------------------------
-    // Saturating arithmetic
-    // -------------------------------------------------------------------------
-
+    // Saturating
     pub fn sadd_sat(&self, rhs: &Value, ty: TypeDescriptor) -> Self {
+        if ty.bit_width == 128 {
+            return int_binop_i128(self, rhs, ty, |a, b| {
+                a.saturating_add(b).clamp(i128::MIN, i128::MAX)
+            });
+        }
         let (lo, hi) = signed_range(ty.bit_width);
         int_binop_signed(self, rhs, ty, move |a, b| a.saturating_add(b).clamp(lo, hi))
     }
     pub fn ssub_sat(&self, rhs: &Value, ty: TypeDescriptor) -> Self {
+        if ty.bit_width == 128 {
+            return int_binop_i128(self, rhs, ty, |a, b| {
+                a.saturating_sub(b).clamp(i128::MIN, i128::MAX)
+            });
+        }
         let (lo, hi) = signed_range(ty.bit_width);
         int_binop_signed(self, rhs, ty, move |a, b| a.saturating_sub(b).clamp(lo, hi))
     }
     pub fn uadd_sat(&self, rhs: &Value, ty: TypeDescriptor) -> Self {
+        if ty.bit_width == 128 {
+            return int_binop_u128(self, rhs, ty, |a, b| a.saturating_add(b));
+        }
         let max = unsigned_max(ty.bit_width);
         int_binop_scalar(self, rhs, ty, move |a, b| a.saturating_add(b).min(max))
     }
     pub fn usub_sat(&self, rhs: &Value, ty: TypeDescriptor) -> Self {
+        if ty.bit_width == 128 {
+            return int_binop_u128(self, rhs, ty, |a, b| a.saturating_sub(b));
+        }
         int_binop_scalar(self, rhs, ty, |a, b| a.saturating_sub(b))
     }
 
-    // -------------------------------------------------------------------------
-    // Overflow-checked arithmetic — returns (result, bool<N> overflow mask)
-    // -------------------------------------------------------------------------
-
-    /// `ov.bytes[lane]` is 0xFF on overflow, 0x00 otherwise.
+    // Overflow-checked — use 256-bit integers via two u128s isn't feasible,
+    // so for 128-bit we detect overflow via checked_* methods directly.
     pub fn sadd_ov(&self, rhs: &Value, ty: TypeDescriptor) -> (Self, Self) {
+        if ty.bit_width == 128 {
+            return ov_i128_binop(self, rhs, ty, i128::checked_add);
+        }
         let (lo, hi) = signed_range_i128(ty.bit_width);
         int_binop_ov_signed(self, rhs, ty, |a, b| a + b, lo, hi)
     }
     pub fn ssub_ov(&self, rhs: &Value, ty: TypeDescriptor) -> (Self, Self) {
+        if ty.bit_width == 128 {
+            return ov_i128_binop(self, rhs, ty, i128::checked_sub);
+        }
         let (lo, hi) = signed_range_i128(ty.bit_width);
         int_binop_ov_signed(self, rhs, ty, |a, b| a - b, lo, hi)
     }
     pub fn smul_ov(&self, rhs: &Value, ty: TypeDescriptor) -> (Self, Self) {
+        if ty.bit_width == 128 {
+            return ov_i128_binop(self, rhs, ty, i128::checked_mul);
+        }
         let (lo, hi) = signed_range_i128(ty.bit_width);
         int_binop_ov_signed(self, rhs, ty, |a, b| a * b, lo, hi)
     }
     pub fn uadd_ov(&self, rhs: &Value, ty: TypeDescriptor) -> (Self, Self) {
+        if ty.bit_width == 128 {
+            return ov_u128_binop(self, rhs, ty, u128::checked_add);
+        }
         let max = unsigned_max_u128(ty.bit_width);
         int_binop_ov_unsigned(self, rhs, ty, |a, b| a + b, max)
     }
     pub fn usub_ov(&self, rhs: &Value, ty: TypeDescriptor) -> (Self, Self) {
-        // Underflow: when a < b, wrapped result exceeds max.
+        if ty.bit_width == 128 {
+            return ov_u128_binop(self, rhs, ty, u128::checked_sub);
+        }
         let max = unsigned_max_u128(ty.bit_width);
         int_binop_ov_unsigned(self, rhs, ty, |a, b| a.wrapping_sub(b), max)
     }
     pub fn umul_ov(&self, rhs: &Value, ty: TypeDescriptor) -> (Self, Self) {
+        if ty.bit_width == 128 {
+            return ov_u128_binop(self, rhs, ty, u128::checked_mul);
+        }
         let max = unsigned_max_u128(ty.bit_width);
         int_binop_ov_unsigned(self, rhs, ty, |a, b| a * b, max)
     }
@@ -637,34 +786,75 @@ impl Value {
 
 impl Value {
     pub fn neg(&self, ty: TypeDescriptor) -> Self {
+        if ty.bit_width == 128 {
+            return int_unop_u128(self, ty, |a| (!a).wrapping_add(1));
+        }
         int_unop(self, ty, |a| (!a).wrapping_add(1))
     }
     pub fn not(&self, ty: TypeDescriptor) -> Self {
+        if ty.bit_width == 128 {
+            return int_unop_u128(self, ty, |a| !a);
+        }
         int_unop(self, ty, |a| !a)
     }
     pub fn popcnt(&self, ty: TypeDescriptor) -> Self {
+        if ty.bit_width == 128 {
+            return int_unop_u128(self, ty, |a| a.count_ones() as u128);
+        }
         int_unop(self, ty, |a| a.count_ones() as u64)
     }
-
-    /// `clz` result is clamped to `bit_width` — `clz(0)` returns `bit_width`,
-    /// not 64. The shift into the high bits of u64 and `.min(bw)` handle this.
     pub fn clz(&self, ty: TypeDescriptor) -> Self {
         let bw = ty.bit_width;
+        if bw == 128 {
+            return int_unop_u128(self, ty, move |a| {
+                (a << (128 - bw)).leading_zeros().min(bw) as u128
+            });
+        }
         int_unop(self, ty, move |a| {
             (a << (64 - bw)).leading_zeros().min(bw) as u64
         })
     }
-
-    /// Fills bits above the lane with 1s so trailing_zeros counts only within bw.
     pub fn ctz(&self, ty: TypeDescriptor) -> Self {
         let bw = ty.bit_width;
+        if bw == 128 {
+            return int_unop_u128(self, ty, move |a| {
+                let fill: u128 = if bw < 128 { u128::MAX << bw } else { 0 };
+                (a | fill).trailing_zeros() as u128
+            });
+        }
         let fill = if bw < 64 { u64::MAX << bw } else { 0 };
         int_unop(self, ty, move |a| (a | fill).trailing_zeros() as u64)
     }
+    pub fn bswap(&self, ty: TypeDescriptor) -> Self {
+        debug_assert!(ty.bit_width >= 16, "bswap: element must be ≥ 16 bits");
+        if ty.bit_width == 128 {
+            return int_unop_u128(self, ty, |a| a.swap_bytes());
+        }
+        let lb = Self::lane_bytes(ty);
+        int_unop(self, ty, move |a| {
+            let src = a.to_le_bytes();
+            let mut dst = [0u8; 8];
+            for i in 0..lb {
+                dst[i] = src[lb - 1 - i];
+            }
+            u64::from_le_bytes(dst)
+        })
+    }
+    pub fn absi(&self, ty: TypeDescriptor) -> Self {
+        if ty.bit_width == 128 {
+            return int_unop_i128(self, ty, |a| a.wrapping_abs());
+        }
+        int_unop_signed(self, ty, |a| a.wrapping_abs())
+    }
 
-    /// Rotate left by rhs % bit_width. Lane values that are 0 are left unchanged.
     pub fn rol(&self, rhs: &Value, ty: TypeDescriptor) -> Self {
         let bw = ty.bit_width;
+        if bw == 128 {
+            return int_binop_u128(self, rhs, ty, move |a, b| {
+                let sh = (b % 128) as u32;
+                if sh == 0 { a } else { a.rotate_left(sh) }
+            });
+        }
         int_binop_scalar(self, rhs, ty, move |a, b| {
             let sh = (b % bw as u64) as u32;
             if sh == 0 {
@@ -677,6 +867,12 @@ impl Value {
 
     pub fn ror(&self, rhs: &Value, ty: TypeDescriptor) -> Self {
         let bw = ty.bit_width;
+        if bw == 128 {
+            return int_binop_u128(self, rhs, ty, move |a, b| {
+                let sh = (b % 128) as u32;
+                if sh == 0 { a } else { a.rotate_right(sh) }
+            });
+        }
         int_binop_scalar(self, rhs, ty, move |a, b| {
             let sh = (b % bw as u64) as u32;
             if sh == 0 {
@@ -685,27 +881,6 @@ impl Value {
             let lane_mask = unsigned_max(bw);
             (((a & lane_mask) >> sh) | (a << (bw - sh))) & lane_mask
         })
-    }
-
-    /// Reverse bytes within each lane. Element must be ≥ 16 bits.
-    pub fn bswap(&self, ty: TypeDescriptor) -> Self {
-        debug_assert!(ty.bit_width >= 16, "bswap: element must be ≥ 16 bits");
-        let lb = Self::lane_bytes(ty);
-        int_unop(self, ty, move |a| {
-            // Extract lb bytes from the LE encoding and reverse them.
-            let src = a.to_le_bytes();
-            let mut dst = [0u8; 8];
-            for i in 0..lb {
-                dst[i] = src[lb - 1 - i];
-            }
-            u64::from_le_bytes(dst)
-        })
-    }
-
-    /// Absolute value. The interpreter must guard against INT_MIN before
-    /// calling this (the op description says AbsI traps on MIN).
-    pub fn absi(&self, ty: TypeDescriptor) -> Self {
-        int_unop_signed(self, ty, |a| a.wrapping_abs())
     }
 }
 
@@ -868,33 +1043,63 @@ impl Value {
 
 impl Value {
     pub fn cmp_eq(&self, rhs: &Value, ty: TypeDescriptor) -> Self {
+        if ty.bit_width == 128 {
+            return cmp_uint_128(self, rhs, ty, |a, b| a == b);
+        }
         cmp_uint(self, rhs, ty, |a, b| a == b)
     }
     pub fn cmp_ne(&self, rhs: &Value, ty: TypeDescriptor) -> Self {
+        if ty.bit_width == 128 {
+            return cmp_uint_128(self, rhs, ty, |a, b| a != b);
+        }
         cmp_uint(self, rhs, ty, |a, b| a != b)
     }
     pub fn cmp_ult(&self, rhs: &Value, ty: TypeDescriptor) -> Self {
+        if ty.bit_width == 128 {
+            return cmp_uint_128(self, rhs, ty, |a, b| a < b);
+        }
         cmp_uint(self, rhs, ty, |a, b| a < b)
     }
     pub fn cmp_ule(&self, rhs: &Value, ty: TypeDescriptor) -> Self {
+        if ty.bit_width == 128 {
+            return cmp_uint_128(self, rhs, ty, |a, b| a <= b);
+        }
         cmp_uint(self, rhs, ty, |a, b| a <= b)
     }
     pub fn cmp_ugt(&self, rhs: &Value, ty: TypeDescriptor) -> Self {
+        if ty.bit_width == 128 {
+            return cmp_uint_128(self, rhs, ty, |a, b| a > b);
+        }
         cmp_uint(self, rhs, ty, |a, b| a > b)
     }
     pub fn cmp_uge(&self, rhs: &Value, ty: TypeDescriptor) -> Self {
+        if ty.bit_width == 128 {
+            return cmp_uint_128(self, rhs, ty, |a, b| a >= b);
+        }
         cmp_uint(self, rhs, ty, |a, b| a >= b)
     }
     pub fn cmp_slt(&self, rhs: &Value, ty: TypeDescriptor) -> Self {
+        if ty.bit_width == 128 {
+            return cmp_sint_128(self, rhs, ty, |a, b| a < b);
+        }
         cmp_sint(self, rhs, ty, |a, b| a < b)
     }
     pub fn cmp_sle(&self, rhs: &Value, ty: TypeDescriptor) -> Self {
+        if ty.bit_width == 128 {
+            return cmp_sint_128(self, rhs, ty, |a, b| a <= b);
+        }
         cmp_sint(self, rhs, ty, |a, b| a <= b)
     }
     pub fn cmp_sgt(&self, rhs: &Value, ty: TypeDescriptor) -> Self {
+        if ty.bit_width == 128 {
+            return cmp_sint_128(self, rhs, ty, |a, b| a > b);
+        }
         cmp_sint(self, rhs, ty, |a, b| a > b)
     }
     pub fn cmp_sge(&self, rhs: &Value, ty: TypeDescriptor) -> Self {
+        if ty.bit_width == 128 {
+            return cmp_sint_128(self, rhs, ty, |a, b| a >= b);
+        }
         cmp_sint(self, rhs, ty, |a, b| a >= b)
     }
 
@@ -1064,24 +1269,41 @@ impl Value {
     pub fn zext(&self, src_ty: TypeDescriptor, dst_ty: TypeDescriptor) -> Self {
         let mut out = Self::zero(dst_ty);
         for i in 0..dst_ty.lanes as usize {
-            out.write_u64(i, dst_ty, self.read_u64(i, src_ty));
+            if src_ty.bit_width == 128 || dst_ty.bit_width == 128 {
+                // u128 → u128 or u64 → u128
+                out.write_u128(i, dst_ty, self.read_u128(i, src_ty));
+            } else {
+                out.write_u64(i, dst_ty, self.read_u64(i, src_ty));
+            }
         }
         out
     }
+
     pub fn sext(&self, src_ty: TypeDescriptor, dst_ty: TypeDescriptor) -> Self {
         let mut out = Self::zero(dst_ty);
         for i in 0..dst_ty.lanes as usize {
-            out.write_i64(i, dst_ty, self.read_i64(i, src_ty));
+            if src_ty.bit_width == 128 || dst_ty.bit_width == 128 {
+                out.write_i128(i, dst_ty, self.read_i128(i, src_ty));
+            } else {
+                out.write_i64(i, dst_ty, self.read_i64(i, src_ty));
+            }
         }
         out
     }
+
     pub fn trunc_int(&self, src_ty: TypeDescriptor, dst_ty: TypeDescriptor) -> Self {
+        // Truncation is the same as zext at the byte level — write the low bytes.
         let mut out = Self::zero(dst_ty);
         for i in 0..dst_ty.lanes as usize {
-            out.write_u64(i, dst_ty, self.read_u64(i, src_ty));
+            if src_ty.bit_width == 128 {
+                out.write_u64(i, dst_ty, self.read_u128(i, src_ty) as u64);
+            } else {
+                out.write_u64(i, dst_ty, self.read_u64(i, src_ty));
+            }
         }
         out
     }
+
     pub fn si_to_fp(&self, src_ty: TypeDescriptor, dst_ty: TypeDescriptor) -> Self {
         let mut out = Self::zero(dst_ty);
         for i in 0..dst_ty.lanes as usize {
@@ -1207,6 +1429,8 @@ macro_rules! int_binop_simd {
                 (TypeKind::Unsigned, 16) => out.write_bytes(to_le_bytes!(($lhs.as_u16() $op $rhs.as_u16()))),
                 (TypeKind::Unsigned, 32) => out.write_bytes(to_le_bytes!(($lhs.as_u32() $op $rhs.as_u32()))),
                 (TypeKind::Unsigned, 64) => out.write_bytes(to_le_bytes!(($lhs.as_u64() $op $rhs.as_u64()))),
+                (TypeKind::Signed,   128) => out.write_bytes(&($lhs.as_i128() $op $rhs.as_i128()).to_le_bytes()),
+                (TypeKind::Unsigned, 128) => out.write_bytes(&($lhs.as_u128() $op $rhs.as_u128()).to_le_bytes()),
                 _ => {}
             }
             return out;
@@ -1337,6 +1561,54 @@ pub fn int_unop_signed(src: &Value, ty: TypeDescriptor, f: impl Fn(i64) -> i64) 
     out
 }
 
+pub fn int_binop_u128(
+    lhs: &Value,
+    rhs: &Value,
+    ty: TypeDescriptor,
+    f: impl Fn(u128, u128) -> u128,
+) -> Value {
+    let mut out = Value::zero(ty);
+    for i in 0..ty.lanes as usize {
+        let a = read_le_u128(&lhs.bytes[i * 16..(i + 1) * 16]);
+        let b = read_le_u128(&rhs.bytes[i * 16..(i + 1) * 16]);
+        write_le_u128(out.as_slice_mut(), i * 16, f(a, b));
+    }
+    out
+}
+
+pub fn int_binop_i128(
+    lhs: &Value,
+    rhs: &Value,
+    ty: TypeDescriptor,
+    f: impl Fn(i128, i128) -> i128,
+) -> Value {
+    let mut out = Value::zero(ty);
+    for i in 0..ty.lanes as usize {
+        let a = read_le_u128(&lhs.bytes[i * 16..(i + 1) * 16]) as i128;
+        let b = read_le_u128(&rhs.bytes[i * 16..(i + 1) * 16]) as i128;
+        write_le_u128(out.as_slice_mut(), i * 16, f(a, b) as u128);
+    }
+    out
+}
+
+pub fn int_unop_u128(src: &Value, ty: TypeDescriptor, f: impl Fn(u128) -> u128) -> Value {
+    let mut out = Value::zero(ty);
+    for i in 0..ty.lanes as usize {
+        let v = read_le_u128(&src.bytes[i * 16..(i + 1) * 16]);
+        write_le_u128(out.as_slice_mut(), i * 16, f(v));
+    }
+    out
+}
+
+pub fn int_unop_i128(src: &Value, ty: TypeDescriptor, f: impl Fn(i128) -> i128) -> Value {
+    let mut out = Value::zero(ty);
+    for i in 0..ty.lanes as usize {
+        let v = read_le_u128(&src.bytes[i * 16..(i + 1) * 16]) as i128;
+        write_le_u128(out.as_slice_mut(), i * 16, f(v) as u128);
+    }
+    out
+}
+
 // -------------------------------------------------------------------------
 // Overflow-checked helpers
 // -------------------------------------------------------------------------
@@ -1384,6 +1656,59 @@ fn int_binop_ov_unsigned(
     (result, ov)
 }
 
+fn ov_i128_binop(
+    lhs: &Value,
+    rhs: &Value,
+    ty: TypeDescriptor,
+    f: impl Fn(i128, i128) -> Option<i128>,
+) -> (Value, Value) {
+    let bool_ty = TypeDescriptor::new(8, ty.lanes, TypeKind::Bool);
+    let mut result = Value::zero(ty);
+    let mut ov = Value::zero(bool_ty);
+    for i in 0..ty.lanes as usize {
+        let a = lhs.read_i128(i, ty);
+        let b = rhs.read_i128(i, ty);
+        match f(a, b) {
+            Some(v) => {
+                result.write_i128(i, ty, v);
+                ov.bytes[i] = 0x00;
+            }
+            None => {
+                result.write_i128(i, ty, a.wrapping_add(b));
+                ov.bytes[i] = 0xFF;
+            }
+        }
+    }
+    (result, ov)
+}
+
+/// Overflow-checked 128-bit unsigned op via checked_*. Returns (result, bool<1>).
+fn ov_u128_binop(
+    lhs: &Value,
+    rhs: &Value,
+    ty: TypeDescriptor,
+    f: impl Fn(u128, u128) -> Option<u128>,
+) -> (Value, Value) {
+    let bool_ty = TypeDescriptor::new(8, ty.lanes, TypeKind::Bool);
+    let mut result = Value::zero(ty);
+    let mut ov = Value::zero(bool_ty);
+    for i in 0..ty.lanes as usize {
+        let a = lhs.read_u128(i, ty);
+        let b = rhs.read_u128(i, ty);
+        match f(a, b) {
+            Some(v) => {
+                result.write_u128(i, ty, v);
+                ov.bytes[i] = 0x00;
+            }
+            None => {
+                result.write_u128(i, ty, a.wrapping_add(b));
+                ov.bytes[i] = 0xFF;
+            }
+        }
+    }
+    (result, ov)
+}
+
 // -------------------------------------------------------------------------
 // Range helpers
 // -------------------------------------------------------------------------
@@ -1404,19 +1729,19 @@ pub fn unsigned_max(bw: u32) -> u64 {
 
 #[inline]
 pub fn signed_range_i128(bw: u32) -> (i128, i128) {
-    if bw >= 64 {
-        (i64::MIN as i128, i64::MAX as i128)
-    } else {
-        (-(1i128 << (bw - 1)), (1i128 << (bw - 1)) - 1)
+    match bw {
+        128 => (i128::MIN, i128::MAX),
+        64 => (i64::MIN as i128, i64::MAX as i128),
+        _ => (-(1i128 << (bw - 1)), (1i128 << (bw - 1)) - 1),
     }
 }
 
 #[inline]
 pub fn unsigned_max_u128(bw: u32) -> u128 {
-    if bw >= 64 {
-        u64::MAX as u128
-    } else {
-        (1u128 << bw) - 1
+    match bw {
+        128 => u128::MAX,
+        64 => u64::MAX as u128,
+        _ => (1u128 << bw) - 1,
     }
 }
 
@@ -1616,6 +1941,40 @@ fn bool_unary_float(src: &Value, ty: TypeDescriptor, f: impl Fn(f64) -> bool) ->
     out
 }
 
+pub fn cmp_uint_128(
+    lhs: &Value,
+    rhs: &Value,
+    ty: TypeDescriptor,
+    f: impl Fn(u128, u128) -> bool,
+) -> Value {
+    let mut out = Value::zero(ty);
+    for i in 0..ty.lanes as usize {
+        out.bytes[i] = if f(lhs.read_u128(i, ty), rhs.read_u128(i, ty)) {
+            0xFF
+        } else {
+            0x00
+        };
+    }
+    out
+}
+
+pub fn cmp_sint_128(
+    lhs: &Value,
+    rhs: &Value,
+    ty: TypeDescriptor,
+    f: impl Fn(i128, i128) -> bool,
+) -> Value {
+    let mut out = Value::zero(ty);
+    for i in 0..ty.lanes as usize {
+        out.bytes[i] = if f(lhs.read_i128(i, ty), rhs.read_i128(i, ty)) {
+            0xFF
+        } else {
+            0x00
+        };
+    }
+    out
+}
+
 // =============================================================================
 // MARK: Reduction kernels
 // =============================================================================
@@ -1658,6 +2017,17 @@ fn read_le_u64(s: &[u8]) -> u64 {
 #[inline(always)]
 fn write_le_u64(out: &mut [u8], off: usize, lb: usize, v: u64) {
     out[off..off + lb].copy_from_slice(&v.to_le_bytes()[..lb]);
+}
+
+#[inline(always)]
+fn read_le_u128(s: &[u8]) -> u128 {
+    debug_assert_eq!(s.len(), 16);
+    u128::from_le_bytes(s.try_into().unwrap())
+}
+
+#[inline(always)]
+fn write_le_u128(out: &mut [u8], off: usize, v: u128) {
+    out[off..off + 16].copy_from_slice(&v.to_le_bytes());
 }
 
 #[inline(always)]
@@ -2033,3 +2403,28 @@ pub enum AtomicRmwOp {
     Xor,
     Swap,
 }
+
+// Marker trait for integer types that can be used with [`Value::splat_int`].
+/// Implemented for all primitive integer types via `as i128` widening.
+pub trait SplatInt: Copy + sealed::Sealed {
+    fn to_i128(self) -> i128;
+}
+
+mod sealed {
+    pub trait Sealed {}
+}
+
+macro_rules! impl_splat_int {
+    ($($t:ty),*) => {
+        $(
+            impl sealed::Sealed for $t {}
+            impl SplatInt for $t {
+                #[inline(always)]
+                fn to_i128(self) -> i128 { self as i128 }
+            }
+        )*
+    }
+}
+impl_splat_int!(
+    i8, i16, i32, i64, i128, u8, u16, u32, u64, u128, isize, usize
+);

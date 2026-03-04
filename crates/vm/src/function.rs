@@ -1092,11 +1092,11 @@ impl Function {
     /// Allocate a frame-scoped stack slot of `size` bytes aligned to `align`.
     /// Both `size` and `align` are runtime register values (vec<1, usize>).
     /// The pointer is invalidated when the function returns; never pass to HeapFree.
-    pub fn alloc_stack(&mut self, span: Option<Span>, dst: RegId, size: RegId, align: RegId) {
+    pub fn alloc_stack(&mut self, span: Option<Span>, dst: RegId, size: u32, align: u32) {
         self.emit_op(Op::AllocStack, span);
         self.emit_reg(dst);
-        self.emit_reg(size);
-        self.emit_reg(align);
+        self.emit_u32(size);
+        self.emit_u32(align);
     }
 
     /// Allocate on the native heap. Returns null on failure — check with is_null or guard_alloc.
@@ -1582,14 +1582,14 @@ impl Function {
         span: Option<Span>,
         dst_ty: TypeId,
         dst: RegId,
-        symbol_id: u32,
+        symbol_id: ExternId,
         cc: CallingConv,
         args: &[RegId],
     ) {
         self.emit_op(Op::CallFfi, span);
         self.emit_type(dst_ty);
         self.emit_reg(dst);
-        self.emit_u32(symbol_id);
+        self.emit_u32(symbol_id.as_unsigned());
         self.emit_u8(cc as u8);
         self.emit_u16(args.len() as u16);
         for &a in args {
@@ -1606,7 +1606,7 @@ impl Function {
         span: Option<Span>,
         dst_ty: TypeId,
         dst: RegId,
-        symbol_id: u32,
+        symbol_id: ExternId,
         cc: CallingConv,
         fixed_args: &[RegId],
         varargs: &[(TypeId, RegId)],
@@ -1614,7 +1614,7 @@ impl Function {
         self.emit_op(Op::CallFfiVarargs, span);
         self.emit_type(dst_ty);
         self.emit_reg(dst);
-        self.emit_u32(symbol_id);
+        self.emit_u32(symbol_id.as_unsigned());
         self.emit_u8(cc as u8);
         self.emit_u16(fixed_args.len() as u16);
         self.emit_u16(varargs.len() as u16);

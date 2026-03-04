@@ -538,7 +538,7 @@ define_ops! {
     /// If ptr is null, behaves like HeapAlloc(size, align).
     /// If size is zero, behaves like HeapFree(ptr) and returns null.
     /// On failure returns null; the original allocation is left intact.
-    HeapRealloc     = 0x93, "dst:Reg ptr:Reg size:Reg align:Reg",
+    HeapRealloc     = 0x93, "dst:Reg ptr:Reg size:Reg align:Reg leak:u8",
 
     /// Allocate `count:usize` elements of `size:usize` bytes each, zero-initialised.
     /// Traps SizeOverflow if count*size overflows usize.
