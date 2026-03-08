@@ -29,6 +29,10 @@ pub enum CpuFeature {
     NEON,
     SVE,
     SVE2,
+    SME,    // Basic Scalable Matrix Extension
+    SME2,   // SME2 (Found on M4/A18)
+    SmeF64, // SME F64F64 support
+    SmeI16, // SME I16I64 support
     ASIMD,
     CRC32,
     CRYPTO,
@@ -79,6 +83,10 @@ impl CpuFeature {
             "neon" => Some(CpuFeature::NEON),
             "sve" => Some(CpuFeature::SVE),
             "sve2" => Some(CpuFeature::SVE2),
+            "sme" => Some(CpuFeature::SME),
+            "sme2" => Some(CpuFeature::SME2),
+            "sme_f64" => Some(CpuFeature::SmeF64),
+            "sme_i16" => Some(CpuFeature::SmeI16),
             "asimd" => Some(CpuFeature::ASIMD),
             "crc32" => Some(CpuFeature::CRC32),
             "crypto" => Some(CpuFeature::CRYPTO),
@@ -194,17 +202,41 @@ pub fn detect_cpu_features() -> CpuFeatures {
             // Try to detect using sysctl
             #[cfg(target_os = "macos")]
             {
-                use std::process::Command;
-
-                // Check for specific CPU features using sysctl
-                if let Ok(output) = Command::new("sysctl")
-                    .arg("-n")
-                    .arg("hw.optional.arm.FEAT_SHA512")
-                    .output()
-                {
-                    if output.stdout.starts_with(b"1") {
-                        features.insert(CpuFeature::SHA512);
+                // Helper for cleaner sysctl checks
+                fn check_sysctl(name: &str) -> bool {
+                    let mut value: i32 = 0;
+                    let mut size = std::mem::size_of::<i32>();
+                    unsafe {
+                        let name_c = std::ffi::CString::new(name).unwrap();
+                        if libc::sysctlbyname(
+                            name_c.as_ptr(),
+                            &mut value as *mut _ as *mut libc::c_void,
+                            &mut size,
+                            std::ptr::null_mut(),
+                            0,
+                        ) == 0
+                        {
+                            return value == 1;
+                        }
                     }
+                    false
+                }
+
+                if check_sysctl("hw.optional.arm.FEAT_SME") {
+                    features.insert(CpuFeature::SME);
+                }
+                if check_sysctl("hw.optional.arm.FEAT_SME2") {
+                    features.insert(CpuFeature::SME2);
+                }
+                if check_sysctl("hw.optional.arm.FEAT_SME_F64F64") {
+                    features.insert(CpuFeature::SmeF64);
+                }
+                if check_sysctl("hw.optional.arm.FEAT_SME_I16I64") {
+                    features.insert(CpuFeature::SmeI16);
+                }
+
+                if check_sysctl("hw.optional.arm.FEAT_SHA512") {
+                    features.insert(CpuFeature::SHA512);
                 }
             }
         }
@@ -249,6 +281,17 @@ pub fn detect_cpu_features() -> CpuFeatures {
                 if hwcap2 & HWCAP2_SVE2 != 0 {
                     features.insert(CpuFeature::SVE2);
                 }
+
+                // SME Detection (Linux Kernel 6.1+)
+                const HWCAP2_SME: libc::c_ulong = 1 << 23;
+                const HWCAP2_SME2: libc::c_ulong = 1 << 37; // Check your specific kernel headers
+
+                if hwcap2 & HWCAP2_SME != 0 {
+                    features.insert(CpuFeature::SME);
+                }
+                if hwcap2 & HWCAP2_SME2 != 0 {
+                    features.insert(CpuFeature::SME2);
+                }
             }
         }
     }
@@ -278,4 +321,83 @@ impl CpuFeatures {
 /// Get all detected features
 pub fn get_features() -> &'static CpuFeatures {
     &DETECTED_FEATURES
+}
+
+pub mod sme {
+    use std::arch::asm;
+
+    use crate::simd::native;
+
+    use super::get_features;
+
+    /// Prolog: Only enable SM (Streaming Mode)
+    #[inline(always)]
+    pub unsafe fn enter_streaming_mode() {
+        #[cfg(target_arch = "aarch64")]
+        {
+            // 1. Enable ONLY Streaming Mode (SM)
+            // This should NOT crash on M4.
+            std::arch::asm!(".inst 0xd503437f", "isb");
+        }
+    }
+
+    /// Epilog: Only disable SM (Streaming Mode)
+    #[inline(always)]
+    pub unsafe fn exit_streaming_mode() {
+        #[cfg(target_arch = "aarch64")]
+        {
+            // msr svcrsm, #0 (Disable only SM)
+            // Opcode: 0xd503427f (Notice the '27' instead of '42')
+            asm!(".inst 0xd503427f", "isb");
+        }
+    }
+
+    /// Returns the Streaming Vector Length (SVL) in bytes.
+    /// Must be called between enter/exit or it may trigger SIGILL.
+    #[inline(always)]
+    pub unsafe fn get_svl() -> usize {
+        // Mock 512-bit for non-ARM testing
+        let default = native::ALIGN;
+
+        if !get_features().has_feature(super::CpuFeature::SME) {
+            return default;
+        }
+
+        #[cfg(target_arch = "aarch64")]
+        {
+            // 1. Enter ONLY for the duration of the instruction
+            enter_streaming_mode();
+
+            let len: u64;
+            // rdsvl x0, #1
+            asm!(".inst 0x04bf5020", out("x0") len);
+
+            // 3. Exit IMMEDIATELY before returning to Rust code
+            exit_streaming_mode();
+            len as usize
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        default
+    }
+
+    pub fn is_streaming_mode_enabled() -> bool {
+        #[cfg(target_arch = "aarch64")]
+        {
+            let svcr: u64;
+            unsafe {
+                // mrs x0, SVCR -> Opcode 0xd53be040
+                // Reading the System Vector Control Register
+                std::arch::asm!(
+                    ".inst 0xd53be040", // mrs x0, SVCR
+                    lateout("x0") svcr,
+                    options(nomem, nostack, preserves_flags)
+                );
+            }
+            // Bit 0 is SM (Streaming Mode)
+            // Bit 1 is ZA (Array Storage)
+            (svcr & 0x1) != 0
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        false
+    }
 }

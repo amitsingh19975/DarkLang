@@ -711,3 +711,78 @@ static CPU_VERSION: Lazy<CpuVersion> = Lazy::new(|| CpuVersion::detect());
 pub fn get_cpu_version() -> &'static CpuVersion {
     &CPU_VERSION
 }
+
+/// Default fallback for modern architectures if detection fails.
+const DEFAULT_CACHE_LINE: usize = 64;
+
+static CACHE_LINE_SIZE: Lazy<usize> = Lazy::new(|| {
+    #[cfg(target_os = "macos")]
+    {
+        // On macOS (Apple Silicon/Intel), sysctlbyname provides the authoritative answer.
+        use std::mem;
+        use std::ptr;
+        let mut line_size: usize = 0;
+        let mut size = mem::size_of::<usize>();
+        unsafe {
+            let name = std::ffi::CString::new("hw.cachelinesize").unwrap();
+            if libc::sysctlbyname(
+                name.as_ptr(),
+                &mut line_size as *mut _ as *mut _,
+                &mut size,
+                ptr::null_mut(),
+                0,
+            ) == 0
+            {
+                return line_size;
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        // On Linux, we check the sysconf API.
+        let val = unsafe { libc::sysconf(libc::_SC_LEVEL1_DCACHE_LINESIZE) };
+        if val > 0 {
+            return val as usize;
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        // Windows requires iterating over Logical Processor Information.
+        use windows_sys::Win32::System::SystemInformation::{
+            GetLogicalProcessorInformation, RelationCache, SYSTEM_LOGICAL_PROCESSOR_INFORMATION,
+        };
+        unsafe {
+            let mut needed_len = 0;
+            GetLogicalProcessorInformation(ptr::null_mut(), &mut needed_len);
+            let mut buffer = vec![
+                mem::zeroed::<SYSTEM_LOGICAL_PROCESSOR_INFORMATION>();
+                needed_len as usize
+                    / mem::size_of::<SYSTEM_LOGICAL_PROCESSOR_INFORMATION>()
+            ];
+            if GetLogicalProcessorInformation(buffer.as_mut_ptr(), &mut needed_len) != 0 {
+                for info in buffer {
+                    if info.Relationship == RelationCache && info.Anonymous.Cache.Level == 1 {
+                        return info.Anonymous.Cache.LineSize as usize;
+                    }
+                }
+            }
+        }
+    }
+
+    // Fallback logic for specialized architectures
+    match CpuArch::current() {
+        CpuArch::ARM64 | CpuArch::AARCH64 => {
+            // Apple M4 is 128 bytes, but M1-M3 and most server chips are 128.
+            // However, 64 is the safe minimum for alignment.
+            128
+        }
+        _ => DEFAULT_CACHE_LINE,
+    }
+});
+
+/// Returns the detected L1 Data Cache line size in bytes.
+pub fn get_cache_line_size() -> usize {
+    *CACHE_LINE_SIZE
+}
