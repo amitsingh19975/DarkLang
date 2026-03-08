@@ -68,8 +68,8 @@ fn value_to_arg<'a>(
             (Unsigned, 32) => (p as *mut u32).write(val.as_u64() as u32),
             (Signed, 32) => (p as *mut i32).write(val.as_u64() as i32),
             (Unsigned | Signed, 64) => (p as *mut u64).write(val.as_u64()),
-            // (Unsigned, 128) => (p as *mut u128).write(val.as_u128()),
-            // (Signed, 128) => (p as *mut i128).write(val.as_u128() as i128),
+            (Unsigned, 128) => (p as *mut u128).write(val.as_u128()),
+            (Signed, 128) => (p as *mut i128).write(val.as_u128() as i128),
             (Float, 32) => (p as *mut f32).write(val.read_f64(0, ty) as f32),
             (Float, 64) => (p as *mut f64).write(val.read_f64(0, ty)),
             (Pointer(_), _) => {
@@ -82,9 +82,9 @@ fn value_to_arg<'a>(
     Arg::new(buf)
 }
 
-unsafe fn read_ffi_result(buf: &u64, ty: TypeDescriptor) -> Value {
+unsafe fn read_ffi_result(buf: &u128, ty: TypeDescriptor) -> Value {
     use crate::types::TypeKind::*;
-    let p = buf as *const u64 as *const u8;
+    let p = buf as *const u128 as *const u8;
     if ty.is_void() {
         return Value::zero(TypeDescriptor::VOID);
     }
@@ -96,13 +96,12 @@ unsafe fn read_ffi_result(buf: &u64, ty: TypeDescriptor) -> Value {
         (Unsigned, 32) => Value::splat_int(ty, (p as *const u32).read() as i64),
         (Signed, 32) => Value::splat_int(ty, (p as *const i32).read() as i64),
         (Unsigned | Signed, 64) => Value::splat_int(ty, (p as *const i64).read()),
+        (Unsigned, 128) => Value::splat_u128(ty, (p as *const u128).read()),
+        (Signed, 128) => Value::splat_i128(ty, (p as *const i128).read()),
         (Float, 32) => Value::splat_float(ty, (p as *const f32).read() as f64),
         (Float, 64) => Value::splat_float(ty, (p as *const f64).read()),
-        (Pointer(_), _) => {
-            let addr = (p as *const usize).read();
-            Value::ptr(VMPtr(addr))
-        }
-        _ => Value::splat_int(ty, *(buf as *const u64) as i64),
+        (Pointer(_), _) => Value::ptr(VMPtr((p as *const usize).read())),
+        _ => Value::splat_int(ty, (p as *const i64).read()),
     }
 }
 
@@ -160,8 +159,8 @@ pub(crate) unsafe fn ffi_dispatch(
         arg_ptrs.push(&raw mut bufs[i] as *mut std::ffi::c_void);
     }
 
-    let raw: u64 =
-        libffi::low::call::<u64>(cif.as_raw_ptr() as *mut _, code_ptr, arg_ptrs.as_mut_ptr());
+    let raw: u128 =
+        libffi::low::call::<u128>(cif.as_raw_ptr() as *mut _, code_ptr, arg_ptrs.as_mut_ptr());
     Ok(read_ffi_result(&raw, ret_ty))
 }
 

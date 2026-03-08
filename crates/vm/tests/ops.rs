@@ -1888,8 +1888,9 @@ fn test_func_addr_call_ffi_vargs() {
     let mut m = Module::new();
     let i32_ty = m.get_or_create_type(TypeDescriptor::I32);
 
-    let mut f = Function::new(1, i32_ty);
+    let mut f = Function::new(2, i32_ty);
     let r0 = f.get_param_reg(0); // n (input)
+    let count_ptr = f.get_param_reg(1);
 
     let (str_ty, str_d) = m.get_c_str_type();
 
@@ -1909,14 +1910,17 @@ fn test_func_addr_call_ffi_vargs() {
 
     let usize_ty = m.get_or_create_type(TypeDescriptor::USIZE);
 
-    let zero = f.zero_reg();
+    let count = f.alloc_reg();
+
+    let i32ptr_ty = m.get_or_create_type(TypeDescriptor::pointer(i32_ty));
 
     vm_code! {f;
         data_addr str_reg = format;
         usize_ty size_reg int(100);
         usize_ty align_reg int(1);
         heap_alloc buff_ptr size_reg align_reg;
-        vcall_ffi i32_ty zero = snprintf C (buff_ptr, size_reg, str_reg) (i32_ty r0);
+        vcall_ffi i32_ty count = snprintf C (buff_ptr, size_reg, str_reg) (i32_ty r0);
+        store i32ptr_ty count_ptr <- count;
         ret str_ty buff_ptr;
     };
 
@@ -1924,8 +1928,17 @@ fn test_func_addr_call_ffi_vargs() {
     let mut eval = m.make_evaluator().expect("seal failed");
 
     let arg = 32i32;
+    let mut out = 0u32;
     let res = eval
-        .eval(id, vec![Value::splat_int(TypeDescriptor::I32, arg as i64)])
+        .eval(
+            id,
+            vec![
+                Value::splat_int(TypeDescriptor::I32, arg as i64),
+                Value::ptr(dark_lang_vm::context::VMPtr::external_mut(
+                    &mut out as *mut u32 as *mut u8,
+                )),
+            ],
+        )
         .expect("eval failed")
         .as_ptr();
 
@@ -1943,9 +1956,13 @@ fn test_func_addr_call_ffi_vargs() {
         tmp = unsafe { tmp.add(1) };
     }
 
+    let expected = format!("The user passed {arg}.");
+    assert_eq!(out as usize, expected.len());
+    assert_eq!(out as usize, len);
+
     let s = std::str::from_utf8(unsafe { std::slice::from_raw_parts(ptr, len) })
         .expect("should parse string properly");
 
-    assert_eq!(s, format!("The user passed {arg}."));
+    assert_eq!(s, expected);
     eval.free_heap_ptr(res).expect("Should not fail");
 }

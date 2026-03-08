@@ -1,9 +1,12 @@
-use std::sync::atomic::{AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering};
+use std::{
+    mem::ManuallyDrop,
+    ptr::NonNull,
+    sync::atomic::{AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering},
+};
 
 use crate::{
     context::VMPtr,
     ops::TrapCode,
-    simd::native,
     types::{TypeDescriptor, TypeKind},
 };
 
@@ -49,10 +52,82 @@ macro_rules! native_align {
     };
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct MatrixValue {
+    pub(crate) ptr: *mut u8,
+    pub(crate) rows: u16,
+    pub(crate) cols: u16,
+}
+
+impl MatrixValue {
+    pub(crate) fn size(&self) -> usize {
+        (self.rows as usize) * (self.cols as usize)
+    }
+}
+
+#[repr(C, align(16))]
+union Inner {
+    bytes: [u8; native::ALIGN],
+    mat: ManuallyDrop<MatrixValue>,
+}
+
+const _: () = assert!(std::mem::size_of::<Inner>() == native::ALIGN);
+
+impl Inner {
+    /// Safety: The caller must ensure the union was initialized as a Matrix.
+    pub unsafe fn as_matrix(&self) -> MatrixValue {
+        *self.mat
+    }
+
+    /// Creates a new ValueInner containing a Matrix pointer and dimensions.
+    pub fn from_matrix(ptr: *mut u8, rows: u16, cols: u16) -> Self {
+        Self {
+            mat: ManuallyDrop::new(MatrixValue { ptr, rows, cols }),
+        }
+    }
+}
+
+impl PartialEq for Inner {
+    fn eq(&self, other: &Self) -> bool {
+        unsafe { self.bytes == other.bytes }
+    }
+}
+
+impl Eq for Inner {}
+
+impl Clone for Inner {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl Copy for Inner {}
+
+impl std::fmt::Debug for Inner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        unsafe {
+            let mut debug_struct = f.debug_struct("ValueInner");
+
+            debug_struct.field("bytes", &format_args!("{:02x?}", self.bytes));
+
+            let m = self.mat;
+            debug_struct.field(
+                "as_mat",
+                &format_args!(
+                    "Matrix {{ ptr: {:p}, rows: {}, cols: {} }}",
+                    m.ptr, m.rows, m.cols
+                ),
+            );
+
+            debug_struct.finish()
+        }
+    }
+}
+
 native_align!(
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub struct Value {
-        pub(crate) bytes: [u8; native::ALIGN],
+        pub(crate) val: Inner,
     }
 );
 
@@ -61,13 +136,33 @@ native_align!(
 // =============================================================================
 
 impl Value {
+    #[inline(always)]
+    pub fn bytes(&self) -> &[u8; native::ALIGN] {
+        unsafe { &self.val.bytes }
+    }
+
+    #[inline(always)]
+    pub fn bytes_mut(&mut self) -> &mut [u8; native::ALIGN] {
+        unsafe { &mut self.val.bytes }
+    }
+
+    #[inline(always)]
+    pub fn bytes_ptr(&self) -> *const u8 {
+        self.bytes().as_ptr()
+    }
+
+    #[inline(always)]
+    pub fn bytes_mut_ptr(&mut self) -> *mut u8 {
+        self.bytes_mut().as_mut_ptr()
+    }
+
     #[inline]
     pub fn as_slice(&self) -> &[u8] {
-        &self.bytes
+        &self.bytes()[..]
     }
     #[inline]
     pub fn as_slice_mut(&mut self) -> &mut [u8] {
-        &mut self.bytes
+        &mut self.bytes_mut()[..]
     }
     #[inline]
     pub fn byte_len(&self) -> usize {
@@ -82,8 +177,24 @@ impl Value {
     #[inline]
     pub fn zero(_ty: TypeDescriptor) -> Self {
         Self {
-            bytes: [0u8; native::ALIGN],
+            val: Inner {
+                bytes: [0u8; native::ALIGN],
+            },
         }
+    }
+
+    #[inline]
+    pub fn new_mat(ptr: *mut u8, rows: u16, cols: u16) -> Self {
+        Self {
+            val: Inner {
+                mat: ManuallyDrop::new(MatrixValue { ptr, rows, cols }),
+            },
+        }
+    }
+
+    #[inline]
+    pub fn as_mat(&self) -> MatrixValue {
+        unsafe { self.val.as_matrix() }
     }
 
     /// Poison value — bytes are intentionally uninitialized.
@@ -102,7 +213,9 @@ impl Value {
         debug_assert_eq!(ty.lanes, 1, "128-bit SIMD vectors are not supported");
         let mut bytes = [0u8; native::ALIGN];
         bytes[..16].copy_from_slice(&v.to_le_bytes());
-        Self { bytes }
+        Self {
+            val: Inner { bytes },
+        }
     }
 
     /// Splat an unsigned 128-bit integer. Only vec<1, u128> is supported.
@@ -111,7 +224,9 @@ impl Value {
         debug_assert_eq!(ty.lanes, 1, "128-bit SIMD vectors are not supported");
         let mut bytes = [0u8; native::ALIGN];
         bytes[..16].copy_from_slice(&v.to_le_bytes());
-        Self { bytes }
+        Self {
+            val: Inner { bytes },
+        }
     }
 
     #[inline]
@@ -189,7 +304,9 @@ impl Value {
                 }
             }
         }
-        Self { bytes }
+        Self {
+            val: Inner { bytes },
+        }
     }
 
     #[inline]
@@ -250,7 +367,9 @@ impl Value {
                 }
             }
         }
-        Self { bytes }
+        Self {
+            val: Inner { bytes },
+        }
     }
 
     #[inline]
@@ -260,7 +379,9 @@ impl Value {
         // Use 0xFF for true so the representation is consistent with write_bool.
         let fill = if v { 0xFF_u8 } else { 0x00 };
         let bytes = [fill as u8; native::ALIGN];
-        Self { bytes }
+        Self {
+            val: Inner { bytes },
+        }
     }
 
     #[inline]
@@ -269,7 +390,9 @@ impl Value {
         let mut bytes = [0u8; native::ALIGN];
         let len = (ty.size_bytes() as usize).min(src.len());
         bytes[..len].copy_from_slice(src);
-        Self { bytes }
+        Self {
+            val: Inner { bytes },
+        }
     }
 }
 
@@ -280,7 +403,7 @@ impl Value {
 impl Value {
     pub fn read_u64(&self, lane: usize, ty: TypeDescriptor) -> u64 {
         let lb = Self::lane_bytes(ty);
-        read_le_u64(&self.bytes[lane * lb..][..lb])
+        read_le_u64(&self.bytes()[lane * lb..][..lb])
     }
     pub fn read_i64(&self, lane: usize, ty: TypeDescriptor) -> i64 {
         sign_extend(self.read_u64(lane, ty), ty.bit_width)
@@ -288,25 +411,25 @@ impl Value {
 
     pub fn read_f64(&self, lane: usize, ty: TypeDescriptor) -> f64 {
         let lb = Self::lane_bytes(ty);
-        read_f64_lane(&self.bytes, lane * lb, lb, ty.kind)
+        read_f64_lane(&self.as_slice(), lane * lb, lb, ty.kind)
     }
     pub fn read_bool(&self, lane: usize) -> bool {
-        self.bytes[lane] != 0
+        self.bytes()[lane] != 0
     }
 
     pub fn write_u64(&mut self, lane: usize, ty: TypeDescriptor, v: u64) {
         let lb = Self::lane_bytes(ty);
-        write_le_u64(&mut self.bytes, lane * lb, lb, v);
+        write_le_u64(self.as_slice_mut(), lane * lb, lb, v);
     }
     pub fn write_i64(&mut self, lane: usize, ty: TypeDescriptor, v: i64) {
         self.write_u64(lane, ty, v as u64);
     }
     pub fn write_f64(&mut self, lane: usize, ty: TypeDescriptor, v: f64) {
         let lb = Self::lane_bytes(ty);
-        write_f64_lane(&mut self.bytes, lane * lb, lb, ty.kind, v);
+        write_f64_lane(self.as_slice_mut(), lane * lb, lb, ty.kind, v);
     }
     pub fn write_bool(&mut self, lane: usize, v: bool) {
-        self.bytes[lane] = if v { 0xFF } else { 0x00 };
+        self.bytes_mut()[lane] = if v { 0xFF } else { 0x00 };
     }
 }
 
@@ -316,10 +439,10 @@ impl Value {
 
 impl Value {
     pub fn all_zero(&self) -> bool {
-        self.bytes.iter().all(|&b| b == 0)
+        self.bytes().iter().all(|&b| b == 0)
     }
     pub fn all_true(&self, lanes: usize) -> bool {
-        self.bytes[..lanes].iter().all(|&b| b != 0)
+        self.bytes()[..lanes].iter().all(|&b| b != 0)
     }
 }
 
@@ -331,14 +454,14 @@ impl Value {
     pub fn extract_lane(&self, lane: usize, ty: TypeDescriptor) -> Self {
         let lb = Self::lane_bytes(ty);
         let mut out = Self::zero(ty);
-        out.bytes[..lb].copy_from_slice(&self.bytes[lane * lb..(lane + 1) * lb]);
+        out.as_slice_mut()[..lb].copy_from_slice(&self.bytes()[lane * lb..(lane + 1) * lb]);
         out
     }
 
     pub fn insert_lane(&self, lane: usize, src: &Value, ty: TypeDescriptor) -> Self {
         let lb = Self::lane_bytes(ty);
         let mut out = *self;
-        out.bytes[lane * lb..(lane + 1) * lb].copy_from_slice(&src.bytes[..lb]);
+        out.as_slice_mut()[lane * lb..(lane + 1) * lb].copy_from_slice(&src.bytes()[..lb]);
         out
     }
 
@@ -348,65 +471,67 @@ impl Value {
         let ob = out.as_slice_mut();
         match (dst_ty.kind, dst_ty.bit_width, dst_ty.lanes) {
             (TypeKind::Float, 64, 2) => {
-                let v = f64::from_bits(u64::from_le_bytes(src.bytes[..8].try_into().unwrap()));
+                let v = f64::from_bits(u64::from_le_bytes(src.bytes()[..8].try_into().unwrap()));
                 ob[..16].copy_from_slice(bytemuck::bytes_of(&wide::f64x2::splat(v)));
             }
             (TypeKind::Float, 64, 4) => {
-                let v = f64::from_bits(u64::from_le_bytes(src.bytes[..8].try_into().unwrap()));
+                let v = f64::from_bits(u64::from_le_bytes(src.bytes()[..8].try_into().unwrap()));
                 ob[..32].copy_from_slice(bytemuck::bytes_of(&wide::f64x4::splat(v)));
             }
             (TypeKind::Float, 32, 4) => {
-                let v = f32::from_bits(u32::from_le_bytes(src.bytes[..4].try_into().unwrap()));
+                let v = f32::from_bits(u32::from_le_bytes(src.bytes()[..4].try_into().unwrap()));
                 ob[..16].copy_from_slice(bytemuck::bytes_of(&wide::f32x4::splat(v)));
             }
             (TypeKind::Float, 32, 8) => {
-                let v = f32::from_bits(u32::from_le_bytes(src.bytes[..4].try_into().unwrap()));
+                let v = f32::from_bits(u32::from_le_bytes(src.bytes()[..4].try_into().unwrap()));
                 ob[..32].copy_from_slice(bytemuck::bytes_of(&wide::f32x8::splat(v)));
             }
             // f16 and bf16 have identical bit widths; splat the 16-bit pattern without conversion.
             (TypeKind::Float | TypeKind::BFloat, 16, 8) => {
-                let v = i16::from_le_bytes(src.bytes[..2].try_into().unwrap());
+                let v = i16::from_le_bytes(src.bytes()[..2].try_into().unwrap());
                 ob[..16].copy_from_slice(bytemuck::bytes_of(&wide::i16x8::splat(v)));
             }
             (TypeKind::Float | TypeKind::BFloat, 16, 16) => {
-                let v = i16::from_le_bytes(src.bytes[..2].try_into().unwrap());
+                let v = i16::from_le_bytes(src.bytes()[..2].try_into().unwrap());
                 ob[..32].copy_from_slice(bytemuck::bytes_of(&wide::i16x16::splat(v)));
             }
             (TypeKind::Signed | TypeKind::Unsigned, 64, 2) => {
-                let v = u64::from_le_bytes(src.bytes[..8].try_into().unwrap());
+                let v = u64::from_le_bytes(src.bytes()[..8].try_into().unwrap());
                 ob[..16].copy_from_slice(bytemuck::bytes_of(&wide::i64x2::splat(v as i64)));
             }
             (TypeKind::Signed | TypeKind::Unsigned, 64, 4) => {
-                let v = u64::from_le_bytes(src.bytes[..8].try_into().unwrap());
+                let v = u64::from_le_bytes(src.bytes()[..8].try_into().unwrap());
                 ob[..32].copy_from_slice(bytemuck::bytes_of(&wide::i64x4::splat(v as i64)));
             }
             (TypeKind::Signed | TypeKind::Unsigned, 32, 4) => {
-                let v = u32::from_le_bytes(src.bytes[..4].try_into().unwrap());
+                let v = u32::from_le_bytes(src.bytes()[..4].try_into().unwrap());
                 ob[..16].copy_from_slice(bytemuck::bytes_of(&wide::i32x4::splat(v as i32)));
             }
             (TypeKind::Signed | TypeKind::Unsigned, 32, 8) => {
-                let v = u32::from_le_bytes(src.bytes[..4].try_into().unwrap());
+                let v = u32::from_le_bytes(src.bytes()[..4].try_into().unwrap());
                 ob[..32].copy_from_slice(bytemuck::bytes_of(&wide::i32x8::splat(v as i32)));
             }
             (TypeKind::Signed | TypeKind::Unsigned, 16, 8) => {
-                let v = u16::from_le_bytes(src.bytes[..2].try_into().unwrap());
+                let v = u16::from_le_bytes(src.bytes()[..2].try_into().unwrap());
                 ob[..16].copy_from_slice(bytemuck::bytes_of(&wide::i16x8::splat(v as i16)));
             }
             (TypeKind::Signed | TypeKind::Unsigned, 16, 16) => {
-                let v = u16::from_le_bytes(src.bytes[..2].try_into().unwrap());
+                let v = u16::from_le_bytes(src.bytes()[..2].try_into().unwrap());
                 ob[..32].copy_from_slice(bytemuck::bytes_of(&wide::i16x16::splat(v as i16)));
             }
             (TypeKind::Signed | TypeKind::Unsigned | TypeKind::Bool, 8, 16) => {
-                ob[..16]
-                    .copy_from_slice(bytemuck::bytes_of(&wide::i8x16::splat(src.bytes[0] as i8)));
+                ob[..16].copy_from_slice(bytemuck::bytes_of(&wide::i8x16::splat(
+                    src.bytes()[0] as i8,
+                )));
             }
             (TypeKind::Signed | TypeKind::Unsigned | TypeKind::Bool, 8, 32) => {
-                ob[..32]
-                    .copy_from_slice(bytemuck::bytes_of(&wide::i8x32::splat(src.bytes[0] as i8)));
+                ob[..32].copy_from_slice(bytemuck::bytes_of(&wide::i8x32::splat(
+                    src.bytes()[0] as i8,
+                )));
             }
             _ => {
                 for i in 0..dst_ty.lanes as usize {
-                    ob[i * lb..(i + 1) * lb].copy_from_slice(&src.bytes[..lb]);
+                    ob[i * lb..(i + 1) * lb].copy_from_slice(&src.bytes()[..lb]);
                 }
             }
         }
@@ -448,49 +573,49 @@ impl Value {
         char::from_u32(self.as_u32()).unwrap_or('\u{FFFD}')
     }
     pub fn as_i8(&self) -> i8 {
-        i8::from_le_bytes(self.bytes[..1].try_into().unwrap())
+        i8::from_le_bytes(self.bytes()[..1].try_into().unwrap())
     }
     pub fn as_i16(&self) -> i16 {
-        i16::from_le_bytes(self.bytes[..2].try_into().unwrap())
+        i16::from_le_bytes(self.bytes()[..2].try_into().unwrap())
     }
     pub fn as_i32(&self) -> i32 {
-        i32::from_le_bytes(self.bytes[..4].try_into().unwrap())
+        i32::from_le_bytes(self.bytes()[..4].try_into().unwrap())
     }
     pub fn as_i64(&self) -> i64 {
-        i64::from_le_bytes(self.bytes[..8].try_into().unwrap())
+        i64::from_le_bytes(self.bytes()[..8].try_into().unwrap())
     }
     pub fn as_u8(&self) -> u8 {
-        u8::from_le_bytes(self.bytes[..1].try_into().unwrap())
+        u8::from_le_bytes(self.bytes()[..1].try_into().unwrap())
     }
     pub fn as_u16(&self) -> u16 {
-        u16::from_le_bytes(self.bytes[..2].try_into().unwrap())
+        u16::from_le_bytes(self.bytes()[..2].try_into().unwrap())
     }
     pub fn as_u32(&self) -> u32 {
-        u32::from_le_bytes(self.bytes[..4].try_into().unwrap())
+        u32::from_le_bytes(self.bytes()[..4].try_into().unwrap())
     }
     pub fn as_u64(&self) -> u64 {
-        u64::from_le_bytes(self.bytes[..8].try_into().unwrap())
+        u64::from_le_bytes(self.bytes()[..8].try_into().unwrap())
     }
     pub fn as_f32(&self) -> f32 {
-        f32::from_le_bytes(self.bytes[..4].try_into().unwrap())
+        f32::from_le_bytes(self.bytes()[..4].try_into().unwrap())
     }
     pub fn as_f64(&self) -> f64 {
-        f64::from_le_bytes(self.bytes[..8].try_into().unwrap())
+        f64::from_le_bytes(self.bytes()[..8].try_into().unwrap())
     }
     pub fn as_f16(&self) -> half::f16 {
-        half::f16::from_le_bytes(self.bytes[..2].try_into().unwrap())
+        half::f16::from_le_bytes(self.bytes()[..2].try_into().unwrap())
     }
     pub fn as_bf16(&self) -> half::bf16 {
-        half::bf16::from_le_bytes(self.bytes[..2].try_into().unwrap())
+        half::bf16::from_le_bytes(self.bytes()[..2].try_into().unwrap())
     }
 
     pub fn as_usize(&self) -> usize {
-        let bytes = &self.bytes[..std::mem::size_of::<usize>()];
+        let bytes = &self.bytes()[..std::mem::size_of::<usize>()];
         usize::from_le_bytes(bytes.try_into().unwrap())
     }
 
     pub fn as_isize(&self) -> isize {
-        let bytes = &self.bytes[..std::mem::size_of::<isize>()];
+        let bytes = &self.bytes()[..std::mem::size_of::<isize>()];
         isize::from_le_bytes(bytes.try_into().unwrap())
     }
 
@@ -503,25 +628,25 @@ impl Value {
     }
 
     pub fn write_bytes(&mut self, v: &[u8]) {
-        self.bytes[..v.len()].copy_from_slice(v);
+        self.bytes_mut()[..v.len()].copy_from_slice(v);
     }
 
     pub fn as_i128(&self) -> i128 {
-        i128::from_le_bytes(self.bytes[..16].try_into().unwrap())
+        i128::from_le_bytes(self.bytes()[..16].try_into().unwrap())
     }
     pub fn as_u128(&self) -> u128 {
-        u128::from_le_bytes(self.bytes[..16].try_into().unwrap())
+        u128::from_le_bytes(self.bytes()[..16].try_into().unwrap())
     }
 
     pub fn read_u128(&self, lane: usize, _ty: TypeDescriptor) -> u128 {
         let off = lane * 16;
-        read_le_u128(&self.bytes[off..off + 16])
+        read_le_u128(&self.bytes()[off..off + 16])
     }
     pub fn read_i128(&self, lane: usize, ty: TypeDescriptor) -> i128 {
         self.read_u128(lane, ty) as i128
     }
     pub fn write_u128(&mut self, lane: usize, _ty: TypeDescriptor, v: u128) {
-        write_le_u128(&mut self.bytes, lane * 16, v);
+        write_le_u128(self.as_slice_mut(), lane * 16, v);
     }
     pub fn write_i128(&mut self, lane: usize, ty: TypeDescriptor, v: i128) {
         self.write_u128(lane, ty, v as u128);
@@ -968,35 +1093,35 @@ impl Value {
             match (ty.kind, ty.bit_width) {
                 (TypeKind::Float, 64) => {
                     let av = f64::from_bits(u64::from_le_bytes(
-                        self.bytes[i..i + 8].try_into().unwrap(),
+                        self.bytes()[i..i + 8].try_into().unwrap(),
                     ));
                     let bv =
-                        f64::from_bits(u64::from_le_bytes(b.bytes[i..i + 8].try_into().unwrap()));
+                        f64::from_bits(u64::from_le_bytes(b.bytes()[i..i + 8].try_into().unwrap()));
                     let cv =
-                        f64::from_bits(u64::from_le_bytes(c.bytes[i..i + 8].try_into().unwrap()));
+                        f64::from_bits(u64::from_le_bytes(c.bytes()[i..i + 8].try_into().unwrap()));
                     ob[i..i + 8].copy_from_slice(&av.mul_add(bv, cv).to_bits().to_le_bytes());
                 }
                 (TypeKind::Float, 32) => {
                     let av = f32::from_bits(u32::from_le_bytes(
-                        self.bytes[i..i + 4].try_into().unwrap(),
+                        self.bytes()[i..i + 4].try_into().unwrap(),
                     ));
                     let bv =
-                        f32::from_bits(u32::from_le_bytes(b.bytes[i..i + 4].try_into().unwrap()));
+                        f32::from_bits(u32::from_le_bytes(b.bytes()[i..i + 4].try_into().unwrap()));
                     let cv =
-                        f32::from_bits(u32::from_le_bytes(c.bytes[i..i + 4].try_into().unwrap()));
+                        f32::from_bits(u32::from_le_bytes(c.bytes()[i..i + 4].try_into().unwrap()));
                     ob[i..i + 4].copy_from_slice(&av.mul_add(bv, cv).to_bits().to_le_bytes());
                 }
                 (TypeKind::Float, 16) => {
                     let av = half::f16::from_bits(u16::from_le_bytes(
-                        self.bytes[i..i + 2].try_into().unwrap(),
+                        self.bytes()[i..i + 2].try_into().unwrap(),
                     ))
                     .to_f32();
                     let bv = half::f16::from_bits(u16::from_le_bytes(
-                        b.bytes[i..i + 2].try_into().unwrap(),
+                        b.bytes()[i..i + 2].try_into().unwrap(),
                     ))
                     .to_f32();
                     let cv = half::f16::from_bits(u16::from_le_bytes(
-                        c.bytes[i..i + 2].try_into().unwrap(),
+                        c.bytes()[i..i + 2].try_into().unwrap(),
                     ))
                     .to_f32();
                     ob[i..i + 2].copy_from_slice(
@@ -1007,15 +1132,15 @@ impl Value {
                 }
                 (TypeKind::BFloat, 16) => {
                     let av = half::bf16::from_bits(u16::from_le_bytes(
-                        self.bytes[i..i + 2].try_into().unwrap(),
+                        self.bytes()[i..i + 2].try_into().unwrap(),
                     ))
                     .to_f32();
                     let bv = half::bf16::from_bits(u16::from_le_bytes(
-                        b.bytes[i..i + 2].try_into().unwrap(),
+                        b.bytes()[i..i + 2].try_into().unwrap(),
                     ))
                     .to_f32();
                     let cv = half::bf16::from_bits(u16::from_le_bytes(
-                        c.bytes[i..i + 2].try_into().unwrap(),
+                        c.bytes()[i..i + 2].try_into().unwrap(),
                     ))
                     .to_f32();
                     ob[i..i + 2].copy_from_slice(
@@ -1025,9 +1150,9 @@ impl Value {
                     );
                 }
                 _ => {
-                    let av = read_f64_lane(&self.bytes, i, lb, ty.kind);
-                    let bv = read_f64_lane(&b.bytes, i, lb, ty.kind);
-                    let cv = read_f64_lane(&c.bytes, i, lb, ty.kind);
+                    let av = read_f64_lane(self.as_slice(), i, lb, ty.kind);
+                    let bv = read_f64_lane(b.as_slice(), i, lb, ty.kind);
+                    let cv = read_f64_lane(c.as_slice(), i, lb, ty.kind);
                     write_f64_lane(ob, i, lb, ty.kind, av.mul_add(bv, cv));
                 }
             }
@@ -1193,17 +1318,17 @@ impl Value {
 
     /// AllTrue: reduce bool<N> → bool<1>. True iff every lane is non-zero.
     pub fn all_true_reduce(&self, ty: TypeDescriptor) -> Self {
-        let result = self.bytes[..ty.lanes as usize].iter().all(|&b| b != 0);
+        let result = self.bytes()[..ty.lanes as usize].iter().all(|&b| b != 0);
         let mut out = Self::zero(TypeDescriptor::BOOL);
-        out.bytes[0] = if result { 0xFF } else { 0x00 };
+        out.bytes_mut()[0] = if result { 0xFF } else { 0x00 };
         out
     }
 
     /// AnyTrue: reduce bool<N> → bool<1>. True iff any lane is non-zero.
     pub fn any_true_reduce(&self, ty: TypeDescriptor) -> Self {
-        let result = self.bytes[..ty.lanes as usize].iter().any(|&b| b != 0);
+        let result = self.bytes()[..ty.lanes as usize].iter().any(|&b| b != 0);
         let mut out = Self::zero(TypeDescriptor::BOOL);
-        out.bytes[0] = if result { 0xFF } else { 0x00 };
+        out.bytes_mut()[0] = if result { 0xFF } else { 0x00 };
         out
     }
 }
@@ -1365,12 +1490,12 @@ impl Value {
     pub fn ptr(addr: VMPtr) -> Self {
         let addr = addr.0 as u64;
         let mut out = Self::zero(TypeDescriptor::U64);
-        out.bytes[..8].copy_from_slice(&addr.to_le_bytes());
+        out.as_slice_mut()[..8].copy_from_slice(&addr.to_le_bytes());
         out
     }
 
     pub fn as_ptr(&self) -> VMPtr {
-        let p = read_le_u64(&self.bytes[..8]);
+        let p = read_le_u64(&self.bytes()[..8]);
         VMPtr(p as usize)
     }
 }
@@ -1437,8 +1562,8 @@ macro_rules! int_binop_simd {
         }
 
         let mut out_bytes = [0u8; native::ALIGN];
-        let a = &$lhs.bytes;
-        let b = &$rhs.bytes;
+        let a = &$lhs.bytes();
+        let b = &$rhs.bytes();
 
         match ($ty.bit_width, $ty.lanes) {
             (64, 4) => {
@@ -1482,9 +1607,10 @@ macro_rules! int_binop_simd {
             }
             _ => return int_binop_scalar($lhs, $rhs, $ty, |a, b| a $op b),
         }
-        Value { bytes: out_bytes }
+        Value { val: Inner { bytes: out_bytes } }
     }};
 }
+use dark_lang_features::simd::native;
 use int_binop_simd;
 
 pub fn int_binop_scalar(
@@ -1504,8 +1630,8 @@ pub fn int_binop_scalar(
             i,
             lb,
             f(
-                read_le_u64(&lhs.bytes[i..i + lb]),
-                read_le_u64(&rhs.bytes[i..i + lb]),
+                read_le_u64(&lhs.bytes()[i..i + lb]),
+                read_le_u64(&rhs.bytes()[i..i + lb]),
             ),
         );
         i += lb;
@@ -1525,8 +1651,8 @@ pub fn int_binop_signed(
     let ob = out.as_slice_mut();
     let mut i = 0;
     while i < total {
-        let a = sign_extend(read_le_u64(&lhs.bytes[i..i + lb]), ty.bit_width);
-        let b = sign_extend(read_le_u64(&rhs.bytes[i..i + lb]), ty.bit_width);
+        let a = sign_extend(read_le_u64(&lhs.bytes()[i..i + lb]), ty.bit_width);
+        let b = sign_extend(read_le_u64(&rhs.bytes()[i..i + lb]), ty.bit_width);
         write_le_u64(ob, i, lb, f(a, b) as u64);
         i += lb;
     }
@@ -1554,7 +1680,7 @@ pub fn int_unop_signed(src: &Value, ty: TypeDescriptor, f: impl Fn(i64) -> i64) 
     let ob = out.as_slice_mut();
     let mut i = 0;
     while i < total {
-        let v = sign_extend(read_le_u64(&src.bytes[i..i + lb]), ty.bit_width);
+        let v = sign_extend(read_le_u64(&src.bytes()[i..i + lb]), ty.bit_width);
         write_le_u64(ob, i, lb, f(v) as u64);
         i += lb;
     }
@@ -1569,8 +1695,8 @@ pub fn int_binop_u128(
 ) -> Value {
     let mut out = Value::zero(ty);
     for i in 0..ty.lanes as usize {
-        let a = read_le_u128(&lhs.bytes[i * 16..(i + 1) * 16]);
-        let b = read_le_u128(&rhs.bytes[i * 16..(i + 1) * 16]);
+        let a = read_le_u128(&lhs.bytes()[i * 16..(i + 1) * 16]);
+        let b = read_le_u128(&rhs.bytes()[i * 16..(i + 1) * 16]);
         write_le_u128(out.as_slice_mut(), i * 16, f(a, b));
     }
     out
@@ -1584,8 +1710,8 @@ pub fn int_binop_i128(
 ) -> Value {
     let mut out = Value::zero(ty);
     for i in 0..ty.lanes as usize {
-        let a = read_le_u128(&lhs.bytes[i * 16..(i + 1) * 16]) as i128;
-        let b = read_le_u128(&rhs.bytes[i * 16..(i + 1) * 16]) as i128;
+        let a = read_le_u128(&lhs.bytes()[i * 16..(i + 1) * 16]) as i128;
+        let b = read_le_u128(&rhs.bytes()[i * 16..(i + 1) * 16]) as i128;
         write_le_u128(out.as_slice_mut(), i * 16, f(a, b) as u128);
     }
     out
@@ -1594,7 +1720,7 @@ pub fn int_binop_i128(
 pub fn int_unop_u128(src: &Value, ty: TypeDescriptor, f: impl Fn(u128) -> u128) -> Value {
     let mut out = Value::zero(ty);
     for i in 0..ty.lanes as usize {
-        let v = read_le_u128(&src.bytes[i * 16..(i + 1) * 16]);
+        let v = read_le_u128(&src.bytes()[i * 16..(i + 1) * 16]);
         write_le_u128(out.as_slice_mut(), i * 16, f(v));
     }
     out
@@ -1603,7 +1729,7 @@ pub fn int_unop_u128(src: &Value, ty: TypeDescriptor, f: impl Fn(u128) -> u128) 
 pub fn int_unop_i128(src: &Value, ty: TypeDescriptor, f: impl Fn(i128) -> i128) -> Value {
     let mut out = Value::zero(ty);
     for i in 0..ty.lanes as usize {
-        let v = read_le_u128(&src.bytes[i * 16..(i + 1) * 16]) as i128;
+        let v = read_le_u128(&src.bytes()[i * 16..(i + 1) * 16]) as i128;
         write_le_u128(out.as_slice_mut(), i * 16, f(v) as u128);
     }
     out
@@ -1630,7 +1756,7 @@ fn int_binop_ov_signed(
         let b = rhs.read_i64(i, ty) as i128;
         let full = f(a, b);
         result.write_i64(i, ty, full as i64); // truncated to lane width
-        ov.bytes[i] = if full < lo || full > hi { 0xFF } else { 0x00 };
+        ov.bytes_mut()[i] = if full < lo || full > hi { 0xFF } else { 0x00 };
     }
     (result, ov)
 }
@@ -1651,7 +1777,7 @@ fn int_binop_ov_unsigned(
         let b = rhs.read_u64(i, ty) as u128;
         let full = f(a, b);
         result.write_u64(i, ty, full as u64); // truncated to lane width
-        ov.bytes[i] = if full > max { 0xFF } else { 0x00 };
+        ov.bytes_mut()[i] = if full > max { 0xFF } else { 0x00 };
     }
     (result, ov)
 }
@@ -1671,11 +1797,11 @@ fn ov_i128_binop(
         match f(a, b) {
             Some(v) => {
                 result.write_i128(i, ty, v);
-                ov.bytes[i] = 0x00;
+                ov.bytes_mut()[i] = 0x00;
             }
             None => {
                 result.write_i128(i, ty, a.wrapping_add(b));
-                ov.bytes[i] = 0xFF;
+                ov.bytes_mut()[i] = 0xFF;
             }
         }
     }
@@ -1698,11 +1824,11 @@ fn ov_u128_binop(
         match f(a, b) {
             Some(v) => {
                 result.write_u128(i, ty, v);
-                ov.bytes[i] = 0x00;
+                ov.bytes_mut()[i] = 0x00;
             }
             None => {
                 result.write_u128(i, ty, a.wrapping_add(b));
-                ov.bytes[i] = 0xFF;
+                ov.bytes_mut()[i] = 0xFF;
             }
         }
     }
@@ -1869,9 +1995,9 @@ pub fn cmp_uint(
     let lb = Value::lane_bytes(ty);
     let mut out = Value::zero(ty);
     for i in 0..ty.lanes as usize {
-        out.bytes[i] = if f(
-            read_le_u64(&lhs.bytes[i * lb..(i + 1) * lb]),
-            read_le_u64(&rhs.bytes[i * lb..(i + 1) * lb]),
+        out.bytes_mut()[i] = if f(
+            read_le_u64(&lhs.bytes()[i * lb..(i + 1) * lb]),
+            read_le_u64(&rhs.bytes()[i * lb..(i + 1) * lb]),
         ) {
             0xFF
         } else {
@@ -1891,9 +2017,15 @@ pub fn cmp_sint(
     let lb = Value::lane_bytes(ty);
     let mut out = Value::zero(ty);
     for i in 0..ty.lanes as usize {
-        out.bytes[i] = if f(
-            sign_extend(read_le_u64(&lhs.bytes[i * lb..(i + 1) * lb]), ty.bit_width),
-            sign_extend(read_le_u64(&rhs.bytes[i * lb..(i + 1) * lb]), ty.bit_width),
+        out.bytes_mut()[i] = if f(
+            sign_extend(
+                read_le_u64(&lhs.bytes()[i * lb..(i + 1) * lb]),
+                ty.bit_width,
+            ),
+            sign_extend(
+                read_le_u64(&rhs.bytes()[i * lb..(i + 1) * lb]),
+                ty.bit_width,
+            ),
         ) {
             0xFF
         } else {
@@ -1913,9 +2045,9 @@ pub fn cmp_float(
     let lb = Value::lane_bytes(ty);
     let mut out = Value::zero(ty);
     for i in 0..ty.lanes as usize {
-        out.bytes[i] = if f(
-            read_f64_lane(&lhs.bytes, i * lb, lb, ty.kind),
-            read_f64_lane(&rhs.bytes, i * lb, lb, ty.kind),
+        out.bytes_mut()[i] = if f(
+            read_f64_lane(lhs.as_slice(), i * lb, lb, ty.kind),
+            read_f64_lane(rhs.as_slice(), i * lb, lb, ty.kind),
         ) {
             0xFF
         } else {
@@ -1932,7 +2064,7 @@ fn bool_unary_float(src: &Value, ty: TypeDescriptor, f: impl Fn(f64) -> bool) ->
     let bool_ty = TypeDescriptor::new(8, ty.lanes, TypeKind::Bool);
     let mut out = Value::zero(bool_ty);
     for i in 0..ty.lanes as usize {
-        out.bytes[i] = if f(read_f64_lane(&src.bytes, i * lb, lb, ty.kind)) {
+        out.bytes_mut()[i] = if f(read_f64_lane(src.as_slice(), i * lb, lb, ty.kind)) {
             0xFF
         } else {
             0x00
@@ -1949,7 +2081,7 @@ pub fn cmp_uint_128(
 ) -> Value {
     let mut out = Value::zero(ty);
     for i in 0..ty.lanes as usize {
-        out.bytes[i] = if f(lhs.read_u128(i, ty), rhs.read_u128(i, ty)) {
+        out.bytes_mut()[i] = if f(lhs.read_u128(i, ty), rhs.read_u128(i, ty)) {
             0xFF
         } else {
             0x00
@@ -1966,7 +2098,7 @@ pub fn cmp_sint_128(
 ) -> Value {
     let mut out = Value::zero(ty);
     for i in 0..ty.lanes as usize {
-        out.bytes[i] = if f(lhs.read_i128(i, ty), rhs.read_i128(i, ty)) {
+        out.bytes_mut()[i] = if f(lhs.read_i128(i, ty), rhs.read_i128(i, ty)) {
             0xFF
         } else {
             0x00
@@ -1982,7 +2114,7 @@ pub fn cmp_sint_128(
 pub fn reduce_uint(src: &Value, ty: TypeDescriptor, f: impl Fn(u64, u64) -> u64, id: u64) -> Value {
     let lb = Value::lane_bytes(ty);
     let res = (0..ty.lanes as usize).fold(id, |acc, i| {
-        f(acc, read_le_u64(&src.bytes[i * lb..(i + 1) * lb]))
+        f(acc, read_le_u64(&src.bytes()[i * lb..(i + 1) * lb]))
     });
     let mut out = Value::zero(ty);
     write_le_u64(out.as_slice_mut(), 0, lb, res);
@@ -1994,7 +2126,10 @@ pub fn reduce_sint(src: &Value, ty: TypeDescriptor, f: impl Fn(i64, i64) -> i64,
     let res = (0..ty.lanes as usize).fold(id, |acc, i| {
         f(
             acc,
-            sign_extend(read_le_u64(&src.bytes[i * lb..(i + 1) * lb]), ty.bit_width),
+            sign_extend(
+                read_le_u64(&src.bytes()[i * lb..(i + 1) * lb]),
+                ty.bit_width,
+            ),
         )
     });
     let mut out = Value::zero(ty);

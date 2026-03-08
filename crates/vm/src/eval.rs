@@ -1,4 +1,4 @@
-use std::{process::exit, sync::Arc};
+use std::sync::Arc;
 
 use ahash::AHashMap;
 
@@ -9,8 +9,10 @@ use crate::{
     ffi::ffi_dispatch,
     function::Function,
     ids::{DataId, FunctionId, TypeId},
+    mat_alloc::{mat_is_local_tile, mat_tile_alloc, mat_tile_free},
+    mat_ops::{mat_mul_acc, outer_product},
     module::Module,
-    ops::{CallingConv, MemOrder, Op, TrapCode},
+    ops::{CallingConv, MatAxis, MatOp, MatSign, MemOrder, Op, TrapCode},
     types::{TypeDescriptor, TypeKind},
     utils::{CallFrame, StackFrame},
     value::{AtomicRmwOp, Value, signed_range, unsigned_max},
@@ -588,6 +590,185 @@ impl<'a> Evaluator<'a> {
                     let (result, f) = lhs.umul_ov(rhs, ty);
                     frame.write(dst, result);
                     frame.write(ov, f);
+                }
+                Op::UAddCarry => {
+                    let ty = read_type(&mut frame.pc, code, &self.module);
+                    let dst_reg = read_reg(&mut frame.pc, code);
+                    let cout_reg = read_reg(&mut frame.pc, code);
+                    let lhs_reg = read_reg(&mut frame.pc, code);
+                    let rhs_reg = read_reg(&mut frame.pc, code);
+                    let cin_reg = read_reg(&mut frame.pc, code);
+
+                    let lhs = frame.read(lhs_reg);
+                    let rhs = frame.read(rhs_reg);
+                    let cin = frame.read(cin_reg);
+
+                    match ty.kind {
+                        TypeKind::Signed | TypeKind::Unsigned => {
+                            let mut res_val = Value::zero(ty);
+                            let mut cout_val = Value::zero(ty);
+
+                            for idx in 0..(ty.lanes as usize) {
+                                match ty.bit_width {
+                                    128 => {
+                                        let l = lhs.read_u128(idx, ty);
+                                        let r = rhs.read_u128(idx, ty);
+                                        let c = cin.read_u128(idx, ty) & 1;
+
+                                        let (sum1, carry1) = l.overflowing_add(r);
+                                        let (final_res, carry2) = sum1.overflowing_add(c);
+
+                                        res_val.write_u128(idx, ty, final_res);
+                                        cout_val.write_u128(idx, ty, (carry1 | carry2) as u128);
+                                    }
+                                    64 | 32 | 16 | 8 => {
+                                        let l = lhs.read_u64(idx, ty);
+                                        let r = rhs.read_u64(idx, ty);
+                                        let c = cin.read_u64(idx, ty) & 1;
+
+                                        let (sum, carry) = match ty.bit_width {
+                                            64 => {
+                                                let (s1, c1) = l.overflowing_add(r);
+                                                let (s2, c2) = s1.overflowing_add(c);
+                                                (s2 as u64, c1 | c2)
+                                            }
+                                            32 => {
+                                                let (s1, c1) = (l as u32).overflowing_add(r as u32);
+                                                let (s2, c2) = s1.overflowing_add(c as u32);
+                                                (s2 as u64, c1 | c2)
+                                            }
+                                            16 => {
+                                                let (s1, c1) = (l as u16).overflowing_add(r as u16);
+                                                let (s2, c2) = s1.overflowing_add(c as u16);
+                                                (s2 as u64, c1 | c2)
+                                            }
+                                            8 => {
+                                                let (s1, c1) = (l as u8).overflowing_add(r as u8);
+                                                let (s2, c2) = s1.overflowing_add(c as u8);
+                                                (s2 as u64, c1 | c2)
+                                            }
+                                            _ => unreachable!(),
+                                        };
+
+                                        res_val.write_u64(idx, ty, sum);
+                                        cout_val.write_u64(idx, ty, carry as u64);
+                                    }
+                                    _ => {
+                                        return Err(self.err_pop(
+                                            id,
+                                            pc,
+                                            EvalErrorKind::TypeError(format!(
+                                                "Unsupported width: {}",
+                                                ty.bit_width
+                                            )),
+                                        ));
+                                    }
+                                }
+                            }
+                            // Commit results to the frame
+                            frame.write(dst_reg, res_val);
+                            frame.write(cout_reg, cout_val);
+                        }
+                        _ => {
+                            return Err(self.err_pop(
+                                id,
+                                pc,
+                                EvalErrorKind::TypeError(format!(
+                                    "Non-integer type: {:?}",
+                                    ty.kind
+                                )),
+                            ));
+                        }
+                    }
+                }
+                Op::USubBorrow => {
+                    let ty = read_type(&mut frame.pc, code, &self.module);
+                    let dst_reg = read_reg(&mut frame.pc, code);
+                    let cout_reg = read_reg(&mut frame.pc, code);
+                    let lhs_reg = read_reg(&mut frame.pc, code);
+                    let rhs_reg = read_reg(&mut frame.pc, code);
+                    let cin_reg = read_reg(&mut frame.pc, code);
+
+                    let lhs = frame.read(lhs_reg);
+                    let rhs = frame.read(rhs_reg);
+                    let cin = frame.read(cin_reg);
+
+                    match ty.kind {
+                        TypeKind::Signed | TypeKind::Unsigned => {
+                            let mut res_val = Value::zero(ty);
+                            let mut cout_val = Value::zero(ty);
+
+                            for idx in 0..(ty.lanes as usize) {
+                                match ty.bit_width {
+                                    128 => {
+                                        let l = lhs.read_u128(idx, ty);
+                                        let r = rhs.read_u128(idx, ty);
+                                        let b = cin.read_u128(idx, ty) & 1;
+
+                                        let (diff1, borrow1) = l.overflowing_sub(r);
+                                        let (final_diff, borrow2) = diff1.overflowing_sub(b);
+
+                                        res_val.write_u128(idx, ty, final_diff);
+                                        cout_val.write_u128(idx, ty, (borrow1 | borrow2) as u128);
+                                    }
+                                    64 | 32 | 16 | 8 => {
+                                        let l = lhs.read_u64(idx, ty);
+                                        let r = rhs.read_u64(idx, ty);
+                                        let b = cin.read_u64(idx, ty) & 1;
+
+                                        let (diff, borrow) = match ty.bit_width {
+                                            64 => {
+                                                let (d1, b1) = l.overflowing_sub(r);
+                                                let (d2, b2) = d1.overflowing_sub(b);
+                                                (d2, b1 | b2)
+                                            }
+                                            32 => {
+                                                let (d1, b1) = (l as u32).overflowing_sub(r as u32);
+                                                let (d2, b2) = d1.overflowing_sub(b as u32);
+                                                (d2 as u64, b1 | b2)
+                                            }
+                                            16 => {
+                                                let (d1, b1) = (l as u16).overflowing_sub(r as u16);
+                                                let (d2, b2) = d1.overflowing_sub(b as u16);
+                                                (d2 as u64, b1 | b2)
+                                            }
+                                            8 => {
+                                                let (d1, b1) = (l as u8).overflowing_sub(r as u8);
+                                                let (d2, b2) = d1.overflowing_sub(b as u8);
+                                                (d2 as u64, b1 | b2)
+                                            }
+                                            _ => unreachable!(),
+                                        };
+
+                                        res_val.write_u64(idx, ty, diff);
+                                        cout_val.write_u64(idx, ty, borrow as u64);
+                                    }
+                                    _ => {
+                                        return Err(self.err_pop(
+                                            id,
+                                            pc,
+                                            EvalErrorKind::TypeError(format!(
+                                                "Unsupported width: {}",
+                                                ty.bit_width
+                                            )),
+                                        ));
+                                    }
+                                }
+                            }
+                            frame.write(dst_reg, res_val);
+                            frame.write(cout_reg, cout_val);
+                        }
+                        _ => {
+                            return Err(self.err_pop(
+                                id,
+                                pc,
+                                EvalErrorKind::TypeError(format!(
+                                    "Non-integer type: {:?}",
+                                    ty.kind
+                                )),
+                            ));
+                        }
+                    }
                 }
                 Op::FAdd => {
                     let ty = read_type(&mut frame.pc, code, &self.module);
@@ -1800,7 +1981,6 @@ impl<'a> Evaluator<'a> {
 
                     frame.write(dst, Value::splat_int(TypeDescriptor::U64, ty.lanes));
                 }
-                Op::OffsetOf => unimplemented!("offsetof"),
                 Op::CallDepth => {
                     let dst = read_reg(&mut frame.pc, code);
                     frame.write(dst, Value::splat_int(TypeDescriptor::U64, call_depth));
@@ -2150,6 +2330,335 @@ impl<'a> Evaluator<'a> {
                 Op::Label => {
                     read_u32(&mut frame.pc, code);
                 }
+                Op::MatTileAlloc => {
+                    let ty = read_type(&mut frame.pc, code, &self.module);
+                    let dst = read_reg(&mut frame.pc, code);
+                    let row_reg = read_reg(&mut frame.pc, code);
+                    let col_reg = read_reg(&mut frame.pc, code);
+
+                    let rows = frame.read(row_reg).as_u32() as u16;
+                    let cols = frame.read(col_reg).as_u32() as u16;
+
+                    let tile = mat_tile_alloc(rows, cols);
+                    frame.write(dst, Value::new_mat(tile, rows, cols));
+                }
+                Op::MatTileFree => {
+                    let tile = read_reg(&mut frame.pc, code);
+                    let val = frame.read(tile).as_mat();
+
+                    if !mat_is_local_tile(val.ptr) {
+                        return Err(self.err_pop(
+                            id,
+                            pc,
+                            EvalErrorKind::Trap((TrapCode::BadTileFree, None)),
+                        ));
+                    }
+
+                    mat_tile_free(val.ptr);
+                }
+                Op::MatTileZero => {
+                    let tile = read_reg(&mut frame.pc, code);
+                    let val = frame.read(tile).as_mat();
+                    if !mat_is_local_tile(val.ptr) {
+                        return Err(self.err_pop(
+                            id,
+                            pc,
+                            EvalErrorKind::Trap((TrapCode::BadTilePtr, None)),
+                        ));
+                    }
+                    let size = val.size();
+                    unsafe {
+                        std::ptr::write_bytes(val.ptr, 0, size);
+                    }
+                }
+                Op::MatTileGetSlice => {
+                    let ty = read_type(&mut frame.pc, code, &self.module);
+                    let dst = read_reg(&mut frame.pc, code);
+                    let tile = read_reg(&mut frame.pc, code);
+                    let mat = frame.read(tile).as_mat();
+                    let axis: MatAxis = read_u8(&mut frame.pc, code)
+                        .try_into()
+                        .map_err(|e| self.err_pop(id, pc, EvalErrorKind::Trap((e, None))))?;
+                    let slice_idx_reg = read_reg(&mut frame.pc, code);
+                    let slice_idx = frame.read(slice_idx_reg).as_u32() as u16;
+
+                    // Bounds check
+                    // Bounds check.
+                    let dim_bound = match axis {
+                        MatAxis::Row => mat.rows,
+                        MatAxis::Column => mat.cols,
+                    };
+                    if slice_idx >= dim_bound {
+                        return Err(self.err_pop(
+                            id,
+                            pc,
+                            EvalErrorKind::Trap((
+                                TrapCode::TileSliceOutOfBounds,
+                                Some(format!(
+                                    "tile {} slice index {} >= dimension {}",
+                                    match axis {
+                                        MatAxis::Row => "row",
+                                        MatAxis::Column => "col",
+                                    },
+                                    slice_idx,
+                                    dim_bound,
+                                )),
+                            )),
+                        ));
+                    }
+
+                    let elem_size = ty.size_bytes() as usize;
+
+                    let ptr = mat.ptr;
+                    let val = unsafe {
+                        match axis {
+                            MatAxis::Row => {
+                                let row_offset =
+                                    (slice_idx as usize) * (mat.cols as usize) * elem_size;
+                                let ptr = ptr.add(row_offset);
+                                let rows = 1;
+                                let cols = mat.cols;
+                                Value::new_mat(ptr, rows, cols)
+                            }
+                            // Column Slice: Non-contiguous. Returns pointer to the first element of the column.
+                            // Note: The caller/JIT must use the stride (info.cols) to iterate.
+                            MatAxis::Column => {
+                                let col_offset = (slice_idx as usize) * elem_size;
+                                let ptr = ptr.add(col_offset);
+                                let rows = mat.rows;
+                                let cols = 1;
+                                Value::new_mat(ptr, rows, cols)
+                            }
+                        }
+                    };
+
+                    frame.write(dst, val)
+                }
+                Op::MatTileSetSlice => {
+                    let ty = read_type(&mut frame.pc, code, &self.module);
+                    let tile = read_reg(&mut frame.pc, code);
+                    let axis: MatAxis = read_u8(&mut frame.pc, code)
+                        .try_into()
+                        .map_err(|e| self.err_pop(id, pc, EvalErrorKind::Trap((e, None))))?;
+                    let slice_idx_reg = read_reg(&mut frame.pc, code);
+                    let val_reg = read_reg(&mut frame.pc, code);
+
+                    let mat = frame.read(tile).as_mat();
+                    let slice_idx = frame.read(slice_idx_reg).as_u32() as u16;
+
+                    // Bounds check.
+                    let dim_bound = match axis {
+                        MatAxis::Row => mat.rows,
+                        MatAxis::Column => mat.cols,
+                    };
+                    if slice_idx >= dim_bound {
+                        return Err(self.err_pop(
+                            id,
+                            pc,
+                            EvalErrorKind::Trap((
+                                TrapCode::TileSliceOutOfBounds,
+                                Some(format!(
+                                    "tile {} slice index {} >= dimension {}",
+                                    match axis {
+                                        MatAxis::Row => "row",
+                                        MatAxis::Column => "col",
+                                    },
+                                    slice_idx,
+                                    dim_bound,
+                                )),
+                            )),
+                        ));
+                    }
+
+                    // Number of lanes to write and per-element byte size.
+                    let len = match axis {
+                        MatAxis::Row => mat.cols,
+                        MatAxis::Column => mat.rows,
+                    } as usize;
+                    let esize = ty.size_bytes() as usize;
+
+                    // val must have at least `len` lanes worth of data.
+                    let val = frame.read(val_reg);
+                    let val_bytes = val.as_slice();
+
+                    unsafe {
+                        let base = mat.ptr;
+                        match axis {
+                            MatAxis::Row => {
+                                // Contiguous: the whole row is at ptr + slice_idx * cols * esize.
+                                let row_off = slice_idx as usize * mat.cols as usize * esize;
+                                std::ptr::copy_nonoverlapping(
+                                    val_bytes.as_ptr(),
+                                    base.add(row_off),
+                                    len * esize,
+                                );
+                            }
+                            MatAxis::Column => {
+                                // Strided: element i is at ptr + (i * cols + slice_idx) * esize.
+                                for i in 0..len {
+                                    let tile_off =
+                                        (i * mat.cols as usize + slice_idx as usize) * esize;
+                                    std::ptr::copy_nonoverlapping(
+                                        val_bytes.as_ptr().add(i * esize),
+                                        base.add(tile_off),
+                                        esize,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                Op::MatTileLoad => {
+                    let ty = read_type(&mut frame.pc, code, &self.module);
+                    let tile_reg = read_reg(&mut frame.pc, code);
+                    let ptr_reg = read_reg(&mut frame.pc, code);
+                    let stride_reg = read_reg(&mut frame.pc, code);
+
+                    let mat = frame.read(tile_reg).as_mat();
+                    let src_base = frame.read(ptr_reg).as_ptr().resolve(&self.context);
+                    let stride_bytes = frame.read(stride_reg).as_u32() as usize;
+                    let rows = mat.rows as usize;
+                    let esize = ty.size_bytes() as usize;
+                    let row_bytes = mat.cols as usize * esize;
+
+                    if stride_bytes < row_bytes {
+                        return Err(self.err_pop(
+                            id,
+                            pc,
+                            EvalErrorKind::Trap((
+                                TrapCode::TileStrideUnderflow,
+                                Some(format!(
+                                    "stride_bytes {} < cols ({}) * esize ({}) = {}",
+                                    stride_bytes, mat.cols, esize, row_bytes,
+                                )),
+                            )),
+                        ));
+                    }
+
+                    unsafe {
+                        for row in 0..rows {
+                            let src = src_base.add(row * stride_bytes);
+                            let dst = mat.ptr.add(row * row_bytes);
+                            std::ptr::copy_nonoverlapping(src, dst, row_bytes);
+                        }
+                    }
+                }
+                Op::MatTileStore => {
+                    let ty = read_type(&mut frame.pc, code, &self.module);
+                    let tile_reg = read_reg(&mut frame.pc, code);
+                    let ptr_reg = read_reg(&mut frame.pc, code);
+                    let stride_reg = read_reg(&mut frame.pc, code);
+
+                    let mat = frame.read(tile_reg).as_mat();
+                    let dst_base = frame.read(ptr_reg).as_ptr().resolve(&self.context);
+                    let stride_bytes = frame.read(stride_reg).as_u32() as usize;
+                    let rows = mat.rows as usize;
+                    let esize = ty.size_bytes() as usize;
+                    let row_bytes = mat.cols as usize * esize;
+
+                    if stride_bytes < row_bytes {
+                        return Err(self.err_pop(
+                            id,
+                            pc,
+                            EvalErrorKind::Trap((
+                                TrapCode::TileStrideUnderflow,
+                                Some(format!(
+                                    "stride_bytes {} < cols ({}) * esize ({}) = {}",
+                                    stride_bytes, mat.cols, esize, row_bytes,
+                                )),
+                            )),
+                        ));
+                    }
+
+                    unsafe {
+                        for row in 0..rows {
+                            let src = mat.ptr.add(row * row_bytes);
+                            let dst = dst_base.add(row * stride_bytes);
+                            std::ptr::copy_nonoverlapping(src, dst, row_bytes);
+                        }
+                    }
+                }
+                Op::OuterProductAcc => {
+                    let acc_ty = read_type(&mut frame.pc, code, &self.module);
+                    let src_ty = read_type(&mut frame.pc, code, &self.module);
+                    let tile_reg = read_reg(&mut frame.pc, code);
+                    let col_vec_reg = read_reg(&mut frame.pc, code);
+                    let row_vec_reg = read_reg(&mut frame.pc, code);
+                    let op: MatOp = read_u8(&mut frame.pc, code)
+                        .try_into()
+                        .map_err(|e| self.err_pop(id, pc, EvalErrorKind::Trap((e, None))))?;
+                    let signed: MatSign = read_u8(&mut frame.pc, code)
+                        .try_into()
+                        .map_err(|e| self.err_pop(id, pc, EvalErrorKind::Trap((e, None))))?;
+
+                    let mat = frame.read(tile_reg).as_mat();
+                    let col_vec = frame.read(col_vec_reg);
+                    let row_vec = frame.read(row_vec_reg);
+
+                    outer_product(
+                        acc_ty,
+                        src_ty,
+                        &mat,
+                        col_vec.as_slice().as_ptr(),
+                        row_vec.as_slice().as_ptr(),
+                        op,
+                        signed,
+                    )
+                    .map_err(|msg| {
+                        self.err_pop(
+                            id,
+                            pc,
+                            EvalErrorKind::Trap((
+                                TrapCode::UnsupportedTypePair,
+                                Some(format!("{} (acc={:?}, src={:?})", msg, acc_ty, src_ty)),
+                            )),
+                        )
+                    })?;
+                }
+                Op::MatMulAcc => {
+                    let acc_ty = read_type(&mut frame.pc, code, &self.module);
+                    let src_ty = read_type(&mut frame.pc, code, &self.module);
+                    let dst_reg = read_reg(&mut frame.pc, code);
+                    let a_reg = read_reg(&mut frame.pc, code);
+                    let b_reg = read_reg(&mut frame.pc, code);
+                    let op: MatOp = read_u8(&mut frame.pc, code)
+                        .try_into()
+                        .map_err(|e| self.err_pop(id, pc, EvalErrorKind::Trap((e, None))))?;
+                    let signed: MatSign = read_u8(&mut frame.pc, code)
+                        .try_into()
+                        .map_err(|e| self.err_pop(id, pc, EvalErrorKind::Trap((e, None))))?;
+
+                    let dst = frame.read(dst_reg).as_mat();
+                    let a = frame.read(a_reg).as_mat();
+                    let b = frame.read(b_reg).as_mat();
+
+                    // Shape check before entering the K-loop.
+                    if a.rows != dst.rows || b.cols != dst.cols || a.cols != b.rows {
+                        return Err(self.err_pop(
+                            id,
+                            pc,
+                            EvalErrorKind::Trap((
+                                TrapCode::MatMulShapeMismatch,
+                                Some(format!(
+                                    "MatMulAcc shape mismatch: a({}x{}), b({}x{}), dst({}x{})",
+                                    a.rows, a.cols, b.rows, b.cols, dst.rows, dst.cols,
+                                )),
+                            )),
+                        ));
+                    }
+
+                    mat_mul_acc(acc_ty, src_ty, &dst, &a, &b, op, signed).map_err(|msg| {
+                        self.err_pop(
+                            id,
+                            pc,
+                            EvalErrorKind::Trap((
+                                TrapCode::UnsupportedTypePair,
+                                Some(format!("{} (acc={:?}, src={:?})", msg, acc_ty, src_ty)),
+                            )),
+                        )
+                    })?;
+                }
+                Op::StreamingMode => {}
             }
         }
     }

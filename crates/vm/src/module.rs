@@ -9,6 +9,7 @@ use crate::{
     r#extern::{ExternId, ExternSymbol},
     function::Function,
     ids::{DataId, FunctionId, StaticId, TypeId},
+    mat_alloc::MatrixBlockAllocator,
     memory::{ModuleMemory, PendingData, PendingStatic, StaticInit},
     types::TypeDescriptor,
     value::Value,

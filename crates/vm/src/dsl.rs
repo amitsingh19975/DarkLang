@@ -430,6 +430,22 @@ macro_rules! vm_code {
         $f.umul_ov(None, $ty, $dst, $ov, $l, $r); $crate::vm_code!(@stmts $f; $($rest)*)
     };
 
+    // =========================================================================
+    // MARK: Carry / borrow arithmetic
+    // =========================================================================
+
+    // ty dst, cout = lhs uadd_carry rhs, cin;
+    (@stmts $f:ident; $ty:ident $dst:ident, $cout:ident = $l:ident uadd_carry $r:ident, $cin:ident; $($rest:tt)*) => {
+        $f.uadd_carry(None, $ty, $dst, $cout, $l, $r, $cin);
+        $crate::vm_code!(@stmts $f; $($rest)*)
+    };
+
+    // ty dst, cout = lhs usub_borrow rhs, cin;
+    (@stmts $f:ident; $ty:ident $dst:ident, $cout:ident = $l:ident usub_borrow $r:ident, $cin:ident; $($rest:tt)*) => {
+        $f.usub_borrow(None, $ty, $dst, $cout, $l, $r, $cin);
+        $crate::vm_code!(@stmts $f; $($rest)*)
+    };
+
     // ── Unary ────────────────────────────────────────────────────────────────
 
     (@stmts $f:ident; $ty:ident $dst:ident = - $src:ident; $($rest:tt)*) => {
@@ -806,5 +822,112 @@ macro_rules! vm_code {
     };
     (@stmts $f:ident; breakpoint; $($rest:tt)*) => {
         $f.breakpoint(None); $crate::vm_code!(@stmts $f; $($rest)*)
+    };
+
+    // =========================================================================
+    // MARK: Matrix tile ops (SME)
+    // =========================================================================
+
+    // mat_tile_alloc ty dst rows cols;
+    (@stmts $f:ident; mat_tile_alloc $ty:ident $dst:ident $rows:ident $cols:ident; $($rest:tt)*) => {
+        $f.mat_tile_alloc(None, $ty, $dst, $rows, $cols);
+        $crate::vm_code!(@stmts $f; $($rest)*)
+    };
+
+    // mat_tile_free tile;
+    (@stmts $f:ident; mat_tile_free $tile:ident; $($rest:tt)*) => {
+        $f.mat_tile_free(None, $tile);
+        $crate::vm_code!(@stmts $f; $($rest)*)
+    };
+
+    // mat_tile_zero tile;
+    (@stmts $f:ident; mat_tile_zero $tile:ident; $($rest:tt)*) => {
+        $f.mat_tile_zero(None, $tile);
+        $crate::vm_code!(@stmts $f; $($rest)*)
+    };
+
+    // mat_tile_get_slice dst_ty dst = tile[Row, idx];
+    // mat_tile_get_slice dst_ty dst = tile[Column, idx];
+    (@stmts $f:ident; mat_tile_get_slice $dty:ident $dst:ident = $tile:ident[$axis:ident, $idx:ident]; $($rest:tt)*) => {
+        $f.mat_tile_get_slice(None, $dty, $dst, $tile, $crate::ops::MatAxis::$axis, $idx);
+        $crate::vm_code!(@stmts $f; $($rest)*)
+    };
+
+    // mat_tile_set_slice val_ty tile[Row, idx] <- val;
+    // mat_tile_set_slice val_ty tile[Column, idx] <- val;
+    (@stmts $f:ident; mat_tile_set_slice $vty:ident $tile:ident[$axis:ident, $idx:ident] <- $val:ident; $($rest:tt)*) => {
+        $f.mat_tile_set_slice(None, $vty, $tile, $crate::ops::MatAxis::$axis, $idx, $val);
+        $crate::vm_code!(@stmts $f; $($rest)*)
+    };
+
+    // mat_tile_load ty tile <- ptr stride stride_reg;
+    (@stmts $f:ident; mat_tile_load $ty:ident $tile:ident <- $ptr:ident stride $stride:ident; $($rest:tt)*) => {
+        $f.mat_tile_load(None, $ty, $tile, $ptr, $stride);
+        $crate::vm_code!(@stmts $f; $($rest)*)
+    };
+
+    // mat_tile_store ty tile -> ptr stride stride_reg;
+    (@stmts $f:ident; mat_tile_store $ty:ident $tile:ident -> $ptr:ident stride $stride:ident; $($rest:tt)*) => {
+        $f.mat_tile_store(None, $ty, $tile, $ptr, $stride);
+        $crate::vm_code!(@stmts $f; $($rest)*)
+    };
+
+    // outer_product_acc acc_ty src_ty tile += col_vec x row_vec [signed];
+    // outer_product_acc acc_ty src_ty tile -= col_vec x row_vec [unsigned];
+    (@stmts $f:ident; outer_product_acc $aty:ident $sty:ident $tile:ident += $cv:ident x $rv:ident [signed]; $($rest:tt)*) => {
+        $f.outer_product_acc(None, $aty, $sty, $tile, $cv, $rv,
+            $crate::ops::MatOp::Accumulate, $crate::ops::MatSign::Signed);
+        $crate::vm_code!(@stmts $f; $($rest)*)
+    };
+    (@stmts $f:ident; outer_product_acc $aty:ident $sty:ident $tile:ident += $cv:ident x $rv:ident [unsigned]; $($rest:tt)*) => {
+        $f.outer_product_acc(None, $aty, $sty, $tile, $cv, $rv,
+            $crate::ops::MatOp::Accumulate, $crate::ops::MatSign::Unsigned);
+        $crate::vm_code!(@stmts $f; $($rest)*)
+    };
+    (@stmts $f:ident; outer_product_acc $aty:ident $sty:ident $tile:ident -= $cv:ident x $rv:ident [signed]; $($rest:tt)*) => {
+        $f.outer_product_acc(None, $aty, $sty, $tile, $cv, $rv,
+            $crate::ops::MatOp::Subtract, $crate::ops::MatSign::Signed);
+        $crate::vm_code!(@stmts $f; $($rest)*)
+    };
+    (@stmts $f:ident; outer_product_acc $aty:ident $sty:ident $tile:ident -= $cv:ident x $rv:ident [unsigned]; $($rest:tt)*) => {
+        $f.outer_product_acc(None, $aty, $sty, $tile, $cv, $rv,
+            $crate::ops::MatOp::Subtract, $crate::ops::MatSign::Unsigned);
+        $crate::vm_code!(@stmts $f; $($rest)*)
+    };
+
+    // mat_mul_acc acc_ty src_ty dst += a * b [signed];
+    // mat_mul_acc acc_ty src_ty dst += a * b [unsigned];
+    // mat_mul_acc acc_ty src_ty dst -= a * b [signed];
+    // mat_mul_acc acc_ty src_ty dst -= a * b [unsigned];
+    (@stmts $f:ident; mat_mul_acc $aty:ident $sty:ident $dst:ident += $a:ident * $b:ident [signed]; $($rest:tt)*) => {
+        $f.mat_mul_acc(None, $aty, $sty, $dst, $a, $b,
+            $crate::ops::MatOp::Accumulate, $crate::ops::MatSign::Signed);
+        $crate::vm_code!(@stmts $f; $($rest)*)
+    };
+    (@stmts $f:ident; mat_mul_acc $aty:ident $sty:ident $dst:ident += $a:ident * $b:ident [unsigned]; $($rest:tt)*) => {
+        $f.mat_mul_acc(None, $aty, $sty, $dst, $a, $b,
+            $crate::ops::MatOp::Accumulate, $crate::ops::MatSign::Unsigned);
+        $crate::vm_code!(@stmts $f; $($rest)*)
+    };
+    (@stmts $f:ident; mat_mul_acc $aty:ident $sty:ident $dst:ident -= $a:ident * $b:ident [signed]; $($rest:tt)*) => {
+        $f.mat_mul_acc(None, $aty, $sty, $dst, $a, $b,
+            $crate::ops::MatOp::Subtract, $crate::ops::MatSign::Signed);
+        $crate::vm_code!(@stmts $f; $($rest)*)
+    };
+    (@stmts $f:ident; mat_mul_acc $aty:ident $sty:ident $dst:ident -= $a:ident * $b:ident [unsigned]; $($rest:tt)*) => {
+        $f.mat_mul_acc(None, $aty, $sty, $dst, $a, $b,
+            $crate::ops::MatOp::Subtract, $crate::ops::MatSign::Unsigned);
+        $crate::vm_code!(@stmts $f; $($rest)*)
+    };
+
+    // streaming_mode flags enable;
+    // streaming_mode flags disable;
+    (@stmts $f:ident; streaming_mode $flags:ident enable; $($rest:tt)*) => {
+        $f.streaming_mode(None, $crate::ops::StreamingFlags::$flags, true);
+        $crate::vm_code!(@stmts $f; $($rest)*)
+    };
+    (@stmts $f:ident; streaming_mode $flags:ident disable; $($rest:tt)*) => {
+        $f.streaming_mode(None, $crate::ops::StreamingFlags::$flags, false);
+        $crate::vm_code!(@stmts $f; $($rest)*)
     };
 }

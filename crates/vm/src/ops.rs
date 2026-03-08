@@ -124,11 +124,38 @@ pub enum TrapCode {
     InvalidAtomic = 0x16,
     /// Bad reallocation
     BadRealloc = 0x17,
+    /// MatTileGetSlice / MatTileSetSlice: slice_idx >= dimension of the tile.
+    TileSliceOutOfBounds = 0x20,
+    /// OuterProductAcc: col_vec lane count does not match tile row count, or
+    /// row_vec lane count does not match tile column count.
+    TileDimMismatch = 0x21,
+    /// MatMulAcc: inner dimensions of a_tile and b_tile are incompatible
+    /// (a_tile.cols != b_tile.rows).
+    MatMulShapeMismatch = 0x22,
+    /// (acc_TypeId, src_TypeId) combination is not supported by any backend
+    /// instruction. E.g. (f64, i8) has no ARM SME counterpart.
+    UnsupportedTypePair = 0x23,
+    /// MatTileLoad / MatTileStore: stride_bytes is less than the tile's row
+    /// byte width (would cause rows to overlap in memory).
+    TileStrideUnderflow = 0x24,
+    /// StreamingMode: attempted to use a ZA tile instruction while ZA was not
+    /// enabled (flags did not include Za or Both).
+    ZaNotEnabled = 0x25,
+    /// MatTileFree called on a tile handle that was already freed or was never
+    /// allocated with MatTileAlloc.
+    BadTileFree = 0x26,
+    // Not a mat tile pointer
+    BadTilePtr = 0x27,
+    // Invalid mat op
+    InvalidMatOp = 0x28,
+    // Invalid mat sign
+    InvalidMatSign = 0x29,
 }
 
 impl TrapCode {
     pub(crate) fn try_from(code: u8) -> Option<TrapCode> {
         match code {
+            // Standard / Arithmetic
             0x00 => Some(TrapCode::Explicit),
             0x01 => Some(TrapCode::DivByZero),
             0x02 => Some(TrapCode::DivOverflow),
@@ -136,6 +163,8 @@ impl TrapCode {
             0x04 => Some(TrapCode::NullDeref),
             0x05 => Some(TrapCode::StackOverflow),
             0x06 => Some(TrapCode::CastOutOfRange),
+
+            // Memory Lifecycle
             0x07 => Some(TrapCode::AllocFailed),
             0x08 => Some(TrapCode::UseOfUndef),
             0x09 => Some(TrapCode::AssertFailed),
@@ -144,15 +173,121 @@ impl TrapCode {
             0x0C => Some(TrapCode::DoubleFree),
             0x0D => Some(TrapCode::HeapCorruption),
             0x0E => Some(TrapCode::UseAfterFree),
+            0x17 => Some(TrapCode::BadRealloc),
+
+            // Concurrency / Coroutines
             0x10 => Some(TrapCode::ThreadSpawnFailed),
             0x11 => Some(TrapCode::ThreadAlreadyDone),
             0x12 => Some(TrapCode::ThreadPanic),
             0x13 => Some(TrapCode::BadCoroState),
             0x14 => Some(TrapCode::CoroYieldOutside),
             0x15 => Some(TrapCode::CoroDestroyRunning),
+            0x16 => Some(TrapCode::InvalidAtomic),
+
+            // SME / Matrix Instructions
+            0x20 => Some(TrapCode::TileSliceOutOfBounds),
+            0x21 => Some(TrapCode::TileDimMismatch),
+            0x22 => Some(TrapCode::MatMulShapeMismatch),
+            0x23 => Some(TrapCode::UnsupportedTypePair),
+            0x24 => Some(TrapCode::TileStrideUnderflow),
+            0x25 => Some(TrapCode::ZaNotEnabled),
+            0x26 => Some(TrapCode::BadTileFree),
+
             _ => None,
         }
     }
+}
+
+/// Axis selector for MatTileGetSlice and MatTileSetSlice.
+/// Controls whether the slice index addresses a row or a column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum MatAxis {
+    /// Horizontal slice: select row `slice_idx`. The resulting vector has
+    /// `cols` elements -- one per column of the tile.
+    Row = 0,
+    /// Vertical slice: select column `slice_idx`. The resulting vector has
+    /// `rows` elements -- one per row of the tile.
+    Column = 1,
+}
+
+impl TryFrom<u8> for MatAxis {
+    type Error = TrapCode;
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        match value {
+            0 => Ok(MatAxis::Row),
+            1 => Ok(MatAxis::Column),
+            _ => Err(TrapCode::OutOfBounds),
+        }
+    }
+}
+
+/// Outer product operation kind. Passed as `op:u8` in OuterProductAcc and MatMulAcc.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum MatOp {
+    /// tile[r][c] += col_vec[r] * row_vec[c]  (maps to FMOPA / SMOPA / UMOPA / BFMOPA).
+    Accumulate = 0,
+    /// tile[r][c] -= col_vec[r] * row_vec[c]  (maps to FMOPS / SMOPS / UMOPS / BFMOPS).
+    Subtract = 1,
+}
+
+impl TryFrom<u8> for MatOp {
+    type Error = TrapCode;
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        match value {
+            0 => Ok(MatOp::Accumulate),
+            1 => Ok(MatOp::Subtract),
+            _ => Err(TrapCode::InvalidMatOp),
+        }
+    }
+}
+
+/// Signedness selector for integer outer product and matrix multiply ops.
+/// Passed as `signed:u8`. Ignored when the source element type is a float or bf16.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum MatSign {
+    /// Unsigned source elements (maps to UMOPA / UMOPS).
+    Unsigned = 0,
+    /// Signed source elements (maps to SMOPA / SMOPS).
+    Signed = 1,
+}
+
+impl TryFrom<u8> for MatSign {
+    type Error = TrapCode;
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        match value {
+            0 => Ok(MatSign::Unsigned),
+            1 => Ok(MatSign::Signed),
+            _ => Err(TrapCode::InvalidMatSign),
+        }
+    }
+}
+
+/// Streaming SVE / ZA mode control flags. Passed as `flags:u8` in StreamingMode.
+///
+/// SME introduces two independently-controllable state bits:
+///
+/// | Bit | Name              | SMSTART/SMSTOP mnemonic |
+/// |-----|-------------------|-------------------------|
+/// |  0  | Streaming SVE     | SMSTART SM / SMSTOP SM  |
+/// |  1  | ZA tile array     | SMSTART ZA / SMSTOP ZA  |
+///
+/// Setting both bits simultaneously corresponds to bare `SMSTART` / `SMSTOP`
+/// (no qualifier), which changes both streaming SVE mode and ZA in one instruction.
+///
+/// The interpreter ignores this instruction. The JIT must not reorder
+/// StreamingMode across any SIMD or memory instruction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum StreamingFlags {
+    /// Affect streaming SVE mode only (SMSTART SM / SMSTOP SM).
+    StreamingSve = 0b01,
+    /// Affect ZA tile storage only (SMSTART ZA / SMSTOP ZA).
+    Za = 0b10,
+    /// Affect both streaming SVE mode and ZA storage (bare SMSTART / SMSTOP).
+    Both = 0b11,
 }
 
 #[macro_export]
@@ -332,6 +467,16 @@ define_ops! {
     SMulOv          = 0x32, "TypeId dst:Reg ov:Reg lhs:Reg rhs:Reg",
     /// Unsigned multiplication with overflow detection.
     UMulOv          = 0x33, "TypeId dst:Reg ov:Reg lhs:Reg rhs:Reg",
+
+    /// Unsigned addition with carry-in and carry-out.
+    /// dst = lhs + rhs + cin. cout receives the carry-out mask.
+    /// All operands share the same TypeId; cin/cout are bool<N>.
+    UAddCarry       = 0x34, "TypeId dst:Reg cout:Reg lhs:Reg rhs:Reg cin:Reg",
+
+    /// Unsigned subtraction with borrow-in and borrow-out.
+    /// dst = lhs - rhs - cin. cout receives the borrow-out mask.
+    /// Maps to ARM64 SBC or x86 SBB.
+    USubBorrow      = 0x35, "TypeId dst:Reg cout:Reg lhs:Reg rhs:Reg cin:Reg",
 
     // =========================================================================
     // MARK: Float arithmetic
@@ -817,11 +962,6 @@ define_ops! {
     /// For a vec<N, _> type this returns N. For vec<1> (scalar) types returns 1.
     LaneCount       = 0xD3, "dst:Reg TypeId",
 
-    /// Byte offset of field `field_idx` within struct type T → vec<1, u64>.
-    /// Equivalent to C offsetof(T, field). T must be a struct type.
-    // TODO: should I support structs or not
-    OffsetOf        = 0xD4, "dst:Reg TypeId field_idx:u32le",
-
     /// Current VM call depth → vec<1, u64>. Use to guard against unbounded
     /// recursion in CTFE. Depth 0 = top-level evaluation entry.
     CallDepth       = 0xD5, "dst:Reg",
@@ -974,6 +1114,235 @@ define_ops! {
     /// The coroutine must be in the Suspended or Done state; traps if Running.
     /// After this call the handle is invalid.
     CoroDestroy     = 0xF4, "handle:Reg",
+
+    // =========================================================================
+    // MARK: Matrix / SME-like operations  (0xF5 – 0xFE)
+    //
+    // These ops model ARM's Scalable Matrix Extension (SME) at the VM level.
+    // The same ops lower to SME instructions on hardware that supports them and
+    // to portable scalar or SIMD software emulation everywhere else.
+    //
+    // # Tile handles
+    //
+    // A tile is an opaque 2D array of elements stored in either:
+    //   - Native ZA tile storage (on SME-capable hardware via the JIT), or
+    //   - A heap-allocated row-major buffer (software emulation path).
+    //
+    // Tiles are allocated with MatTileAlloc and freed with MatTileFree. The
+    // returned handle is vec<1, ptr>; treat it like a thread or coroutine handle.
+    // Do not derive arithmetic from the pointer value or access the backing
+    // memory directly — use MatTileLoad / MatTileStore and the slice ops.
+    //
+    // # Streaming SVE mode
+    //
+    // SME instructions that use ZA storage or scalable vectors in streaming mode
+    // must execute while streaming SVE mode is active. Wrap such instruction
+    // sequences with StreamingMode(Both, enable=1) ... StreamingMode(Both, enable=0).
+    // The JIT emits SMSTART/SMSTOP and ensures the surrounding non-streaming code
+    // uses non-streaming SVE or NEON as appropriate.
+    //
+    // The interpreter treats StreamingMode as a no-op (it emulates tiles in
+    // software, which has no mode distinction).
+    //
+    // # Outer product types
+    //
+    // The (acc_TypeId, src_TypeId) pair in OuterProductAcc selects the backend
+    // instruction. Supported combinations and their ARM counterparts:
+    //
+    //   acc_TypeId   src_TypeId   Backend instruction(s)         ISA gate
+    //   -----------  -----------  -----------------------------  ---------
+    //   f32          f32          FMOPA / FMOPS                  SME
+    //   f64          f64          FMOPA / FMOPS  (double)        SME-F64F64
+    //   f32          bf16         BFMOPA / BFMOPS                SME
+    //   i32          i8           SMOPA/UMOPA / SMOPS/UMOPS      SME-I8I32
+    //   i32          i16          SMOPA/UMOPA / SMOPS/UMOPS      SME-I16I32 (future)
+    //   i64          i16          SMOPA / SMOPS  (64-bit accum)  SME-I16I64
+    //
+    // Any other combination traps UnsupportedTypePair in CTFE and is undefined
+    // behaviour in JIT release mode.
+    //
+    // # Dimension conventions
+    //
+    // col_vec has `rows` lanes — one per tile row. It contributes the column
+    // dimension of the outer product.
+    //
+    // row_vec has `cols` lanes — one per tile column. It contributes the row
+    // dimension of the outer product.
+    //
+    // This matches ARM's FMOPA operand layout: Zn provides rows, Zm provides
+    // columns (the ABI names are slightly counterintuitive but consistent with
+    // the architectural specification).
+    // =========================================================================
+
+    /// Allocate a matrix tile of `rows` x `cols` elements of the given element type.
+    ///
+    /// TypeId encodes the *element* type only; its lane count is ignored (tiles
+    /// are 2D, not vec<N>). Supported element types: f32, f64, bf16, i8, i16, i32, i64.
+    ///
+    /// `rows` and `cols` are vec<1, u32>. Returns vec<1, ptr> tile handle.
+    ///
+    /// On SME hardware the JIT may back this allocation with ZA tile storage
+    /// when rows and cols match the SVL-derived tile dimensions. Otherwise the
+    /// JIT falls back to a heap-allocated row-major buffer.
+    ///
+    /// Must be paired with exactly one MatTileFree.
+    MatTileAlloc    = 0xF5, "TypeId dst:Reg rows:Reg cols:Reg",
+
+    /// Free a tile allocated by MatTileAlloc. The handle is invalidated.
+    /// Traps BadTileFree if the handle was already freed or was not allocated
+    /// by MatTileAlloc. In JIT mode: releases ZA tile reservation or heap buffer.
+    MatTileFree     = 0xF6, "tile:Reg",
+
+    /// Zero all elements of a tile in-place.
+    ///
+    /// Maps to the ZA zeroing instructions (ZERO on SME) in the JIT.
+    /// In the interpreter: fills the backing buffer with element-type zeros.
+    MatTileZero     = 0xF7, "tile:Reg",
+
+    /// Extract a row or column slice of a tile into a vector register.
+    ///
+    /// axis:u8 — 0 = row (MatAxis::Row), 1 = column (MatAxis::Column).
+    /// slice_idx is vec<1, u32> indexing the row or column.
+    ///
+    /// dst_TypeId must have:
+    ///   - Element type matching the tile's element type.
+    ///   - Lane count equal to the slice length:
+    ///       Row slice    → cols lanes.
+    ///       Column slice → rows lanes.
+    ///
+    /// Traps TileSliceOutOfBounds if slice_idx >= dimension.
+    ///
+    /// Maps to LD1 from ZA row/column in the JIT (LDR Za[Rn] equivalents).
+    MatTileGetSlice = 0xF8, "dst_TypeId dst:Reg tile:Reg axis:u8 slice_idx:Reg",
+
+    /// Write a vector register into a row or column slice of a tile.
+    ///
+    /// axis:u8 — 0 = row (MatAxis::Row), 1 = column (MatAxis::Column).
+    /// slice_idx is vec<1, u32>.
+    ///
+    /// val_TypeId must match the tile element type and the slice length,
+    /// using the same convention as MatTileGetSlice.
+    ///
+    /// Traps TileSliceOutOfBounds if slice_idx >= dimension.
+    ///
+    /// Maps to ST1 into ZA row/column in the JIT (STR Za[Rn] equivalents).
+    MatTileSetSlice = 0xF9, "val_TypeId tile:Reg axis:u8 slice_idx:Reg val:Reg",
+
+    /// Load a full tile from row-major memory.
+    ///
+    /// Reads tile.rows × tile.cols elements of the tile's element type from ptr,
+    /// row by row, with `stride_bytes` (vec<1, usize>) between the start of
+    /// consecutive rows. stride_bytes >= tile.cols * sizeof(element) is required;
+    /// traps TileStrideUnderflow if violated.
+    ///
+    /// On SME hardware the JIT emits a loop of LD1 instructions loading one
+    /// ZA row per iteration, which can be predicated and pipelined efficiently.
+    ///
+    /// Use BoundsCheck before MatTileLoad to guard the pointer range.
+    MatTileLoad     = 0xFA, "tile_TypeId tile:Reg ptr:Reg stride_bytes:Reg",
+
+    /// Store a full tile to row-major memory.
+    ///
+    /// Writes tile.rows × tile.cols elements of the tile's element type to ptr,
+    /// row by row, with `stride_bytes` between the start of consecutive rows.
+    /// Traps TileStrideUnderflow if stride_bytes < tile.cols * sizeof(element).
+    ///
+    /// On SME hardware the JIT emits a loop of ST1 instructions storing one ZA
+    /// row per iteration.
+    ///
+    /// Use BoundsCheck before MatTileStore to guard the destination range.
+    MatTileStore    = 0xFB, "tile_TypeId tile:Reg ptr:Reg stride_bytes:Reg",
+
+    /// Outer product accumulate / subtract: tile op= col_vec ⊗ row_vec.
+    ///
+    /// For each row r and column c:
+    ///   tile[r][c] op= col_vec[r] * row_vec[c]    (op = Accumulate)
+    ///   tile[r][c] op= col_vec[r] * row_vec[c]    (op = Subtract: -)
+    ///
+    /// acc_TypeId — element type of the tile (accumulator).
+    /// src_TypeId — element type of col_vec and row_vec (source).
+    ///
+    /// col_vec must have vec<rows, src_type> (rows = tile.rows).
+    /// row_vec must have vec<cols, src_type> (cols = tile.cols).
+    ///
+    /// op:u8    — 0 = Accumulate (+=), 1 = Subtract (-=). See MatOp.
+    /// signed:u8 — 0 = Unsigned, 1 = Signed. See MatSign.
+    ///            Ignored when src element type is f32, f64, or bf16.
+    ///
+    /// (acc_TypeId, src_TypeId) → backend instruction mapping:
+    ///   (f32,  f32)  → FMOPA / FMOPS
+    ///   (f64,  f64)  → FMOPA / FMOPS  (SME-F64F64)
+    ///   (f32,  bf16) → BFMOPA / BFMOPS
+    ///   (i32,  i8)   → SMOPA/UMOPA / SMOPS/UMOPS  (SME-I8I32)
+    ///   (i32,  i16)  → SMOPA/UMOPA / SMOPS/UMOPS
+    ///   (i64,  i16)  → SMOPA / SMOPS  (SME-I16I64)
+    ///
+    /// Any other combination traps UnsupportedTypePair.
+    /// Traps TileDimMismatch if vector lane counts do not match tile dimensions.
+    OuterProductAcc = 0xFC, "acc_TypeId src_TypeId tile:Reg col_vec:Reg row_vec:Reg op:u8 signed:u8",
+
+    /// Matrix multiply-accumulate (GEMM-like): dst_tile op= a_tile * b_tile.
+    ///
+    /// Computes the full matrix product of a_tile (M×K) and b_tile (K×N),
+    /// accumulating into or subtracting from dst_tile (M×N):
+    ///
+    ///   dst_tile[m][n] op= Σ_k  a_tile[m][k] * b_tile[k][n]
+    ///
+    /// acc_TypeId — element type of dst_tile (accumulator / result).
+    /// src_TypeId — element type of a_tile and b_tile (source).
+    ///
+    /// The (acc_TypeId, src_TypeId) combination must be one of the supported
+    /// pairs listed under OuterProductAcc.
+    ///
+    /// op:u8     — 0 = Accumulate (+=), 1 = Subtract (-=). See MatOp.
+    /// signed:u8 — 0 = Unsigned, 1 = Signed. See MatSign.
+    ///
+    /// Shape requirements:
+    ///   a_tile.rows == dst_tile.rows  (M)
+    ///   b_tile.cols == dst_tile.cols  (N)
+    ///   a_tile.cols == b_tile.rows    (K — shared/inner dimension)
+    ///
+    /// Traps MatMulShapeMismatch if K dimensions differ.
+    ///
+    /// The JIT lowers MatMulAcc to a K-deep loop of OuterProductAcc calls,
+    /// iterating one slice pair per outer product step:
+    ///
+    ///   for k in 0..K:
+    ///     col_vec = MatTileGetSlice(a_tile, Column, k)   // M lanes
+    ///     row_vec = MatTileGetSlice(b_tile, Row,    k)   // N lanes
+    ///     OuterProductAcc(dst_tile, col_vec, row_vec, op, signed)
+    ///
+    /// On SME hardware, if K, M, and N match a single ZA tile's dimensions,
+    /// the JIT can emit a single outer product instruction with no loop.
+    /// For larger matrices the JIT tiles the loop in ZA storage automatically.
+    MatMulAcc       = 0xFD, "acc_TypeId src_TypeId dst_tile:Reg a_tile:Reg b_tile:Reg op:u8 signed:u8",
+
+    /// Streaming SVE / ZA mode scope hint.
+    ///
+    /// flags:u8  — bitfield selecting which mode bits to change. See StreamingFlags:
+    ///               0b01 = streaming SVE only   (SMSTART SM / SMSTOP SM)
+    ///               0b10 = ZA array only         (SMSTART ZA / SMSTOP ZA)
+    ///               0b11 = both                  (SMSTART    / SMSTOP)
+    ///
+    /// enable:u8 — 0 = disable (SMSTOP …), 1 = enable (SMSTART …).
+    ///
+    /// In CTFE / interpreter mode: no-op. Tile emulation never requires a mode
+    /// switch because software tiles are always accessible.
+    ///
+    /// In JIT mode: emits SMSTART or SMSTOP with the appropriate qualifier.
+    /// The JIT must not reorder StreamingMode across any instruction that reads
+    /// or writes a SIMD register, a ZA tile, or memory. It is treated as a
+    /// full compiler fence for the purpose of instruction scheduling.
+    ///
+    /// Streaming SVE changes the effective vector length (SVL replaces VL), so
+    /// any SVE vector registers live across a streaming mode boundary must be
+    /// saved and restored by the frontend or the JIT's register allocator.
+    ///
+    /// ZA state must also be preserved across calls to functions that do not
+    /// share ZA (SMZA interface). The JIT is responsible for inserting SMSTOP ZA
+    /// / SMSTART ZA save-restore sequences around such call sites when the ZA
+    /// flag is active in the current scope.
+    StreamingMode   = 0xFE, "flags:u8 enable:u8",
 
     // =========================================================================
     // MARK: Labels (pseudo-instruction — not executable, no runtime behaviour)

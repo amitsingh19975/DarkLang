@@ -4,18 +4,11 @@ use std::sync::{Arc, RwLock, atomic::Ordering};
 
 use crate::{ops::TrapCode, stack::StackRegion};
 
-#[cfg(target_pointer_width = "64")]
-const STACK_TAG: usize = 1 << 63;
-#[cfg(target_pointer_width = "64")]
-const EXTERNAL_TAG: usize = 1 << 62;
-#[cfg(target_pointer_width = "64")]
-const DOMAIN_MASK: usize = STACK_TAG | EXTERNAL_TAG;
+#[cfg(not(target_pointer_width = "64"))]
+compile_error!("This VM requires a 64-bit target.");
 
-#[cfg(target_pointer_width = "32")]
-const STACK_TAG: usize = 1 << 31;
-#[cfg(target_pointer_width = "32")]
-const EXTERNAL_TAG: usize = 1 << 30;
-#[cfg(target_pointer_width = "32")]
+const STACK_TAG: usize = 1 << 63;
+const EXTERNAL_TAG: usize = 1 << 62;
 const DOMAIN_MASK: usize = STACK_TAG | EXTERNAL_TAG;
 
 /// Written to `magic` in every live allocation header.
@@ -96,7 +89,16 @@ impl VMPtr {
     /// and any allocation that has no `DiagnosticHeader`.
     /// The pointer must remain valid for the lifetime of any `VMPtr` derived from it.
     #[inline]
-    pub(crate) fn external(host_ptr: *const u8) -> Self {
+    pub fn external(host_ptr: *const u8) -> Self {
+        debug_assert!(
+            (host_ptr as usize & DOMAIN_MASK) == 0,
+            "external pointer uses domain tag bits"
+        );
+        VMPtr((host_ptr as usize) | EXTERNAL_TAG)
+    }
+
+    #[inline]
+    pub fn external_mut(host_ptr: *mut u8) -> Self {
         debug_assert!(
             (host_ptr as usize & DOMAIN_MASK) == 0,
             "external pointer uses domain tag bits"

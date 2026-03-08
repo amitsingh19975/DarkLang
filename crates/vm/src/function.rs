@@ -5,7 +5,7 @@ use dark_lang_diagnostics::span::Span;
 use crate::{
     r#extern::ExternId,
     ids::{DataId, FunctionId, LabelId, RegId, StaticId, TypeId},
-    ops::{CallingConv, MemOrder, Op, TrapCode},
+    ops::{CallingConv, MatAxis, MatOp, MatSign, MemOrder, Op, StreamingFlags, TrapCode},
 };
 
 // MARK: Bytecode Function
@@ -471,6 +471,44 @@ impl Function {
         rhs: RegId,
     ) {
         self.ovop(Op::UMulOv, span, ty, dst, ov, lhs, rhs);
+    }
+
+    pub fn uadd_carry(
+        &mut self,
+        span: Option<Span>,
+        ty: TypeId,
+        dst: RegId,
+        cout: RegId,
+        lhs: RegId,
+        rhs: RegId,
+        cin: RegId,
+    ) {
+        self.emit_op(Op::UAddCarry, span);
+        self.emit_type(ty);
+        self.emit_reg(dst);
+        self.emit_reg(cout);
+        self.emit_reg(lhs);
+        self.emit_reg(rhs);
+        self.emit_reg(cin);
+    }
+
+    pub fn usub_borrow(
+        &mut self,
+        span: Option<Span>,
+        ty: TypeId,
+        dst: RegId,
+        cout: RegId,
+        lhs: RegId,
+        rhs: RegId,
+        cin: RegId,
+    ) {
+        self.emit_op(Op::USubBorrow, span);
+        self.emit_type(ty);
+        self.emit_reg(dst);
+        self.emit_reg(cout);
+        self.emit_reg(lhs);
+        self.emit_reg(rhs);
+        self.emit_reg(cin);
     }
 
     // =========================================================================
@@ -1676,13 +1714,6 @@ impl Function {
         self.emit_type(query_ty);
     }
 
-    pub fn offset_of(&mut self, span: Option<Span>, dst: RegId, struct_ty: TypeId, field_idx: u32) {
-        self.emit_op(Op::OffsetOf, span);
-        self.emit_reg(dst);
-        self.emit_type(struct_ty);
-        self.emit_u32(field_idx);
-    }
-
     pub fn call_depth(&mut self, span: Option<Span>, dst: RegId) {
         self.emit_op(Op::CallDepth, span);
         self.emit_reg(dst);
@@ -1884,6 +1915,168 @@ impl Function {
         self.emit_reg(dst);
         self.emit_u8(1); // is_extern = true
         self.emit_u32(id.value() as u32);
+    }
+
+    // =========================================================================
+    // MARK: Matrix tile ops (SME / emulated)
+    // =========================================================================
+
+    /// Allocate a tile of `ty` with runtime dimensions `rows` x `cols`.
+    /// Returns a vec<1, ptr> handle. Must be paired with exactly one mat_tile_free.
+    pub fn mat_tile_alloc(
+        &mut self,
+        span: Option<Span>,
+        ty: TypeId,
+        dst: RegId,
+        rows: RegId,
+        cols: RegId,
+    ) {
+        self.emit_op(Op::MatTileAlloc, span);
+        self.emit_type(ty);
+        self.emit_reg(dst);
+        self.emit_reg(rows);
+        self.emit_reg(cols);
+    }
+
+    /// Free a tile allocated by mat_tile_alloc. The handle in `tile` is invalidated.
+    pub fn mat_tile_free(&mut self, span: Option<Span>, tile: RegId) {
+        self.emit_op(Op::MatTileFree, span);
+        self.emit_reg(tile);
+    }
+
+    /// Zero-fill all elements of `tile` in-place.
+    pub fn mat_tile_zero(&mut self, span: Option<Span>, tile: RegId) {
+        self.emit_op(Op::MatTileZero, span);
+        self.emit_reg(tile);
+    }
+
+    /// Extract one row or column slice from a tile into a vector register.
+    /// `axis` is MatAxis::Row (0) or MatAxis::Column (1).
+    /// Result type is vec<dim, ty> where dim = cols (Row) or rows (Column).
+    pub fn mat_tile_get_slice(
+        &mut self,
+        span: Option<Span>,
+        dst_ty: TypeId,
+        dst: RegId,
+        tile: RegId,
+        axis: MatAxis,
+        slice_idx: RegId,
+    ) {
+        self.emit_op(Op::MatTileGetSlice, span);
+        self.emit_type(dst_ty);
+        self.emit_reg(dst);
+        self.emit_reg(tile);
+        self.emit_u8(axis as u8);
+        self.emit_reg(slice_idx);
+    }
+
+    /// Write a vector register into one row or column slice of a tile.
+    /// `val` must have the same element type and lane count as the slice dimension.
+    pub fn mat_tile_set_slice(
+        &mut self,
+        span: Option<Span>,
+        val_ty: TypeId,
+        tile: RegId,
+        axis: MatAxis,
+        slice_idx: RegId,
+        val: RegId,
+    ) {
+        self.emit_op(Op::MatTileSetSlice, span);
+        self.emit_type(val_ty);
+        self.emit_reg(tile);
+        self.emit_u8(axis as u8);
+        self.emit_reg(slice_idx);
+        self.emit_reg(val);
+    }
+
+    /// Load tile contents from row-major memory at `ptr` with `stride_bytes` between rows.
+    /// Use bounds_check before this instruction to guard the pointer range.
+    pub fn mat_tile_load(
+        &mut self,
+        span: Option<Span>,
+        ty: TypeId,
+        tile: RegId,
+        ptr: RegId,
+        stride_bytes: RegId,
+    ) {
+        self.emit_op(Op::MatTileLoad, span);
+        self.emit_type(ty);
+        self.emit_reg(tile);
+        self.emit_reg(ptr);
+        self.emit_reg(stride_bytes);
+    }
+
+    /// Store tile contents to row-major memory at `ptr` with `stride_bytes` between rows.
+    /// Use bounds_check before this instruction to guard the destination range.
+    pub fn mat_tile_store(
+        &mut self,
+        span: Option<Span>,
+        ty: TypeId,
+        tile: RegId,
+        ptr: RegId,
+        stride_bytes: RegId,
+    ) {
+        self.emit_op(Op::MatTileStore, span);
+        self.emit_type(ty);
+        self.emit_reg(tile);
+        self.emit_reg(ptr);
+        self.emit_reg(stride_bytes);
+    }
+
+    /// Outer-product accumulate: tile += col_vec (x) row_vec (or subtract if op = MatOp::Subtract).
+    /// `acc_ty` is the accumulator element type; `src_ty` is the input vector element type.
+    /// `signed` selects SMOPA vs UMOPA for integer types; ignored for float.
+    pub fn outer_product_acc(
+        &mut self,
+        span: Option<Span>,
+        acc_ty: TypeId,
+        src_ty: TypeId,
+        tile: RegId,
+        col_vec: RegId,
+        row_vec: RegId,
+        op: MatOp,
+        signed: MatSign,
+    ) {
+        self.emit_op(Op::OuterProductAcc, span);
+        self.emit_type(acc_ty);
+        self.emit_type(src_ty);
+        self.emit_reg(tile);
+        self.emit_reg(col_vec);
+        self.emit_reg(row_vec);
+        self.emit_u8(op as u8);
+        self.emit_u8(signed as u8);
+    }
+
+    /// Matrix multiply-accumulate: dst_tile += a_tile * b_tile.
+    /// Lowers to a K-loop of outer products in the interpreter; JIT fuses when dims match a ZA tile.
+    pub fn mat_mul_acc(
+        &mut self,
+        span: Option<Span>,
+        acc_ty: TypeId,
+        src_ty: TypeId,
+        dst_tile: RegId,
+        a_tile: RegId,
+        b_tile: RegId,
+        op: MatOp,
+        signed: MatSign,
+    ) {
+        self.emit_op(Op::MatMulAcc, span);
+        self.emit_type(acc_ty);
+        self.emit_type(src_ty);
+        self.emit_reg(dst_tile);
+        self.emit_reg(a_tile);
+        self.emit_reg(b_tile);
+        self.emit_u8(op as u8);
+        self.emit_u8(signed as u8);
+    }
+
+    /// Enable or disable ARM SME streaming mode and/or ZA storage.
+    /// `flags` is a StreamingFlags bitmask; `enable` is 0 = disable, 1 = enable.
+    /// Acts as a scheduling fence in JIT mode; no-op in the interpreter and CTFE.
+    pub fn streaming_mode(&mut self, span: Option<Span>, flags: StreamingFlags, enable: bool) {
+        self.emit_op(Op::StreamingMode, span);
+        self.emit_u8(flags as u8);
+        self.emit_u8(enable as u8);
     }
 }
 

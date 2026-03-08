@@ -1,4 +1,6 @@
-use crate::{ids::TypeId, simd::native};
+use dark_lang_features::simd::native;
+
+use crate::ids::TypeId;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum TypeKind {
@@ -135,6 +137,10 @@ impl TypeDescriptor {
 
     pub fn is_float(&self) -> bool {
         matches!(self.kind, TypeKind::Float | TypeKind::BFloat)
+    }
+
+    pub fn is_bfloat(&self) -> bool {
+        matches!(self.kind, TypeKind::BFloat)
     }
 
     pub fn is_pointer(&self) -> bool {
