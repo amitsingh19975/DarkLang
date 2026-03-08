@@ -245,6 +245,10 @@ version = "0.1.0"
 dependencies = [
  "bumpalo",
  "compact_str",
+ "libc",
+ "memmap2",
+ "region",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -273,6 +277,7 @@ dependencies = [
  "dark-lang-common",
  "dark-lang-diagnostics",
  "dark-lang-driver",
+ "dark-lang-features",
  "dark-lang-vm",
 ]
 
@@ -281,6 +286,7 @@ name = "dark-lang-common"
 version = "0.1.0"
 dependencies = [
  "ahash",
+ "bitflags 2.11.0",
  "bumpalo",
  "compact_str",
  "dark-lang-adt",
@@ -321,6 +327,8 @@ dependencies = [
  "once_cell",
  "os_info",
  "raw-cpuid",
+ "wide",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -341,11 +349,13 @@ dependencies = [
  "crossbeam-epoch",
  "dark-lang-common",
  "dark-lang-diagnostics",
+ "dark-lang-features",
  "half",
  "libc",
  "libffi",
  "libloading",
  "memmap2",
+ "once_cell",
  "paste",
  "region",
  "smallvec",
