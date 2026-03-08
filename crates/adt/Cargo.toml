@@ -6,3 +6,12 @@ edition = "2024"
 [dependencies]
 compact_str.workspace = true
 bumpalo.workspace = true
+memmap2.workspace = true
+region.workspace = true
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = [
+    "Win32_System_Memory",
+    "Win32_Foundation",
+] }
