@@ -7,12 +7,12 @@ use dark_lang_features::{
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum TargetArch {
     X86_64,
-    X86,
+    // X86,
     Arm64,
-    Arm,
+    // Arm,
     RiscV64,
-    RiscV32,
-    Wasm32,
+    // RiscV32,
+    // Wasm32,
     Wasm64,
     Unknown(String),
 }
@@ -21,7 +21,7 @@ impl TargetArch {
     pub fn pointer_width(&self) -> u32 {
         match self {
             TargetArch::X86_64 | TargetArch::Arm64 | TargetArch::RiscV64 | TargetArch::Wasm64 => 64,
-            TargetArch::X86 | TargetArch::Arm | TargetArch::RiscV32 | TargetArch::Wasm32 => 32,
+            // TargetArch::X86 | TargetArch::Arm | TargetArch::RiscV32 | TargetArch::Wasm32 => 32,
             TargetArch::Unknown(_) => 64,
         }
     }
@@ -29,12 +29,12 @@ impl TargetArch {
     fn from_triple_component(s: &str) -> Self {
         match s {
             "x86_64" | "amd64" => TargetArch::X86_64,
-            "x86" | "i686" | "i386" => TargetArch::X86,
+            // "x86" | "i686" | "i386" => TargetArch::X86,
             "aarch64" | "arm64" => TargetArch::Arm64,
-            "arm" | "armv7" | "armv6" => TargetArch::Arm,
+            // "arm" | "armv7" | "armv6" => TargetArch::Arm,
             "riscv64" => TargetArch::RiscV64,
-            "riscv32" => TargetArch::RiscV32,
-            "wasm32" => TargetArch::Wasm32,
+            // "riscv32" => TargetArch::RiscV32,
+            // "wasm32" => TargetArch::Wasm32,
             "wasm64" => TargetArch::Wasm64,
             other => TargetArch::Unknown(other.to_string()),
         }
@@ -47,12 +47,12 @@ impl TargetArch {
     pub fn as_str(&self) -> &str {
         match self {
             TargetArch::X86_64 => "x86_64",
-            TargetArch::X86 => "x86",
+            // TargetArch::X86 => "x86",
             TargetArch::Arm64 => "aarch64",
-            TargetArch::Arm => "arm",
+            // TargetArch::Arm => "arm",
             TargetArch::RiscV64 => "riscv64",
-            TargetArch::RiscV32 => "riscv32",
-            TargetArch::Wasm32 => "wasm32",
+            // TargetArch::RiscV32 => "riscv32",
+            // TargetArch::Wasm32 => "wasm32",
             TargetArch::Wasm64 => "wasm64",
             TargetArch::Unknown(s) => s.as_str(),
         }
@@ -63,19 +63,19 @@ impl From<CpuArch> for TargetArch {
     fn from(value: CpuArch) -> Self {
         match value {
             CpuArch::X86_64 => TargetArch::X86_64,
-            CpuArch::X86_32 => TargetArch::X86,
+            // CpuArch::X86_32 => TargetArch::X86,
             CpuArch::ARM64 | CpuArch::AARCH64 => TargetArch::Arm64, // same arch, two names
-            CpuArch::ARM32 | CpuArch::ARMV7 => TargetArch::Arm,     // ARMV7 is a 32-bit ARM variant
+            // CpuArch::ARM32 | CpuArch::ARMV7 => TargetArch::Arm,     // ARMV7 is a 32-bit ARM variant
             CpuArch::RISCV64 => TargetArch::RiscV64,
-            CpuArch::RISCV32 => TargetArch::RiscV32,
-            CpuArch::WASM32 => TargetArch::Wasm32,
+            // CpuArch::RISCV32 => TargetArch::RiscV32,
+            // CpuArch::WASM32 => TargetArch::Wasm32,
             CpuArch::WASM64 => TargetArch::Wasm64,
             // No TargetArch variants for these — fold into Unknown.
             CpuArch::MIPS64 => TargetArch::Unknown("mips64".into()),
             CpuArch::MIPS32 => TargetArch::Unknown("mips32".into()),
             CpuArch::PowerPC64 => TargetArch::Unknown("powerpc64".into()),
             CpuArch::PowerPC32 => TargetArch::Unknown("powerpc32".into()),
-            CpuArch::Unknown => TargetArch::Unknown("unknown".into()),
+            _ => TargetArch::Unknown("unknown".into()),
         }
     }
 }
@@ -84,12 +84,12 @@ impl From<TargetArch> for CpuArch {
     fn from(value: TargetArch) -> Self {
         match value {
             TargetArch::X86_64 => CpuArch::X86_64,
-            TargetArch::X86 => CpuArch::X86_32,
+            // TargetArch::X86 => CpuArch::X86_32,
             TargetArch::Arm64 => CpuArch::ARM64,
-            TargetArch::Arm => CpuArch::ARM32,
+            // TargetArch::Arm => CpuArch::ARM32,
             TargetArch::RiscV64 => CpuArch::RISCV64,
-            TargetArch::RiscV32 => CpuArch::RISCV32,
-            TargetArch::Wasm32 => CpuArch::WASM32,
+            // TargetArch::RiscV32 => CpuArch::RISCV32,
+            // TargetArch::Wasm32 => CpuArch::WASM32,
             TargetArch::Wasm64 => CpuArch::WASM64,
             TargetArch::Unknown(_) => CpuArch::Unknown,
         }
@@ -142,7 +142,8 @@ impl VecExt {
         match arch {
             TargetArch::X86_64 => VecExt::Sse2, // SSE2 mandatory on x86_64
             TargetArch::Arm64 => VecExt::Neon,  // NEON mandatory on AArch64
-            TargetArch::Wasm32 | TargetArch::Wasm64 => VecExt::Simd128,
+            // TargetArch::Wasm32 |
+            TargetArch::Wasm64 => VecExt::Simd128,
             _ => VecExt::None,
         }
     }
@@ -316,7 +317,7 @@ impl TargetTriple {
             // x86_64 and arm64 support 128-bit via register pairs.
             TargetArch::X86_64 | TargetArch::Arm64 => 128,
             // 32-bit targets top out at 64-bit (register pair).
-            TargetArch::X86 | TargetArch::Arm => 64,
+            // TargetArch::X86 | TargetArch::Arm => 64,
             _ => 64,
         }
     }

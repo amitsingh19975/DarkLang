@@ -1,0 +1,184 @@
+use crate::cpu::regs::{RegClass, RegView};
+
+// ARM64 registers
+
+// 64-bit GPRs (x0-x30)
+pub const X0: RegView = RegView::new(RegClass::GPR, 0, 64);
+pub const X1: RegView = RegView::new(RegClass::GPR, 1, 64);
+pub const X2: RegView = RegView::new(RegClass::GPR, 2, 64);
+pub const X3: RegView = RegView::new(RegClass::GPR, 3, 64);
+pub const X4: RegView = RegView::new(RegClass::GPR, 4, 64);
+pub const X5: RegView = RegView::new(RegClass::GPR, 5, 64);
+pub const X6: RegView = RegView::new(RegClass::GPR, 6, 64);
+pub const X7: RegView = RegView::new(RegClass::GPR, 7, 64);
+pub const X8: RegView = RegView::new(RegClass::GPR, 8, 64);
+pub const X9: RegView = RegView::new(RegClass::GPR, 9, 64);
+pub const X10: RegView = RegView::new(RegClass::GPR, 10, 64);
+pub const X11: RegView = RegView::new(RegClass::GPR, 11, 64);
+pub const X12: RegView = RegView::new(RegClass::GPR, 12, 64);
+pub const X13: RegView = RegView::new(RegClass::GPR, 13, 64);
+pub const X14: RegView = RegView::new(RegClass::GPR, 14, 64);
+pub const X15: RegView = RegView::new(RegClass::GPR, 15, 64);
+pub const X16: RegView = RegView::new(RegClass::GPR, 16, 64); // IP0 / scratch
+pub const X17: RegView = RegView::new(RegClass::GPR, 17, 64); // IP1 / scratch
+pub const X18: RegView = RegView::new(RegClass::GPR, 18, 64); // platform register
+pub const X19: RegView = RegView::new(RegClass::GPR, 19, 64);
+pub const X20: RegView = RegView::new(RegClass::GPR, 20, 64);
+pub const X21: RegView = RegView::new(RegClass::GPR, 21, 64);
+pub const X22: RegView = RegView::new(RegClass::GPR, 22, 64);
+pub const X23: RegView = RegView::new(RegClass::GPR, 23, 64);
+pub const X24: RegView = RegView::new(RegClass::GPR, 24, 64);
+pub const X25: RegView = RegView::new(RegClass::GPR, 25, 64);
+pub const X26: RegView = RegView::new(RegClass::GPR, 26, 64);
+pub const X27: RegView = RegView::new(RegClass::GPR, 27, 64);
+pub const X28: RegView = RegView::new(RegClass::GPR, 28, 64);
+pub const X29: RegView = RegView::new(RegClass::GPR, 29, 64); // FP
+pub const X30: RegView = RegView::new(RegClass::GPR, 30, 64); // LR
+
+// 32-bit GPR views (w0-w30)
+pub const W0: RegView = RegView::new(RegClass::GPR, 0, 32);
+pub const W1: RegView = RegView::new(RegClass::GPR, 1, 32);
+pub const W2: RegView = RegView::new(RegClass::GPR, 2, 32);
+pub const W3: RegView = RegView::new(RegClass::GPR, 3, 32);
+pub const W4: RegView = RegView::new(RegClass::GPR, 4, 32);
+pub const W5: RegView = RegView::new(RegClass::GPR, 5, 32);
+pub const W6: RegView = RegView::new(RegClass::GPR, 6, 32);
+pub const W7: RegView = RegView::new(RegClass::GPR, 7, 32);
+pub const W8: RegView = RegView::new(RegClass::GPR, 8, 32);
+pub const W9: RegView = RegView::new(RegClass::GPR, 9, 32);
+pub const W10: RegView = RegView::new(RegClass::GPR, 10, 32);
+pub const W11: RegView = RegView::new(RegClass::GPR, 11, 32);
+pub const W12: RegView = RegView::new(RegClass::GPR, 12, 32);
+pub const W13: RegView = RegView::new(RegClass::GPR, 13, 32);
+pub const W14: RegView = RegView::new(RegClass::GPR, 14, 32);
+pub const W15: RegView = RegView::new(RegClass::GPR, 15, 32);
+pub const W16: RegView = RegView::new(RegClass::GPR, 16, 32);
+pub const W17: RegView = RegView::new(RegClass::GPR, 17, 32);
+pub const W18: RegView = RegView::new(RegClass::GPR, 18, 32);
+pub const W19: RegView = RegView::new(RegClass::GPR, 19, 32);
+pub const W20: RegView = RegView::new(RegClass::GPR, 20, 32);
+pub const W21: RegView = RegView::new(RegClass::GPR, 21, 32);
+pub const W22: RegView = RegView::new(RegClass::GPR, 22, 32);
+pub const W23: RegView = RegView::new(RegClass::GPR, 23, 32);
+pub const W24: RegView = RegView::new(RegClass::GPR, 24, 32);
+pub const W25: RegView = RegView::new(RegClass::GPR, 25, 32);
+pub const W26: RegView = RegView::new(RegClass::GPR, 26, 32);
+pub const W27: RegView = RegView::new(RegClass::GPR, 27, 32);
+pub const W28: RegView = RegView::new(RegClass::GPR, 28, 32);
+pub const W29: RegView = RegView::new(RegClass::GPR, 29, 32);
+pub const W30: RegView = RegView::new(RegClass::GPR, 30, 32);
+
+// Zero registers
+pub const XZR: RegView = RegView::new(RegClass::GPR, 31, 64);
+pub const WZR: RegView = RegView::new(RegClass::GPR, 31, 32);
+
+// Special registers
+pub const SP: RegView = RegView::new(RegClass::Special, 31, 64);
+pub const LR: RegView = RegView::new(RegClass::GPR, 30, 64); // alias for X30
+pub const FP: RegView = RegView::new(RegClass::GPR, 29, 64); // alias for X29
+pub const PC: RegView = RegView::new(RegClass::Special, 32, 64);
+pub const NZCV: RegView = RegView::new(RegClass::Special, 33, 32);
+pub const FPSR: RegView = RegView::new(RegClass::Special, 34, 32);
+pub const FPCR: RegView = RegView::new(RegClass::Special, 35, 32);
+
+// V registers - 128-bit SIMD (v0-v31)
+pub const V0: RegView = RegView::new(RegClass::Vector, 0, 128);
+pub const V1: RegView = RegView::new(RegClass::Vector, 1, 128);
+pub const V2: RegView = RegView::new(RegClass::Vector, 2, 128);
+pub const V3: RegView = RegView::new(RegClass::Vector, 3, 128);
+pub const V4: RegView = RegView::new(RegClass::Vector, 4, 128);
+pub const V5: RegView = RegView::new(RegClass::Vector, 5, 128);
+pub const V6: RegView = RegView::new(RegClass::Vector, 6, 128);
+pub const V7: RegView = RegView::new(RegClass::Vector, 7, 128);
+pub const V8: RegView = RegView::new(RegClass::Vector, 8, 128);
+pub const V9: RegView = RegView::new(RegClass::Vector, 9, 128);
+pub const V10: RegView = RegView::new(RegClass::Vector, 10, 128);
+pub const V11: RegView = RegView::new(RegClass::Vector, 11, 128);
+pub const V12: RegView = RegView::new(RegClass::Vector, 12, 128);
+pub const V13: RegView = RegView::new(RegClass::Vector, 13, 128);
+pub const V14: RegView = RegView::new(RegClass::Vector, 14, 128);
+pub const V15: RegView = RegView::new(RegClass::Vector, 15, 128);
+pub const V16: RegView = RegView::new(RegClass::Vector, 16, 128);
+pub const V17: RegView = RegView::new(RegClass::Vector, 17, 128);
+pub const V18: RegView = RegView::new(RegClass::Vector, 18, 128);
+pub const V19: RegView = RegView::new(RegClass::Vector, 19, 128);
+pub const V20: RegView = RegView::new(RegClass::Vector, 20, 128);
+pub const V21: RegView = RegView::new(RegClass::Vector, 21, 128);
+pub const V22: RegView = RegView::new(RegClass::Vector, 22, 128);
+pub const V23: RegView = RegView::new(RegClass::Vector, 23, 128);
+pub const V24: RegView = RegView::new(RegClass::Vector, 24, 128);
+pub const V25: RegView = RegView::new(RegClass::Vector, 25, 128);
+pub const V26: RegView = RegView::new(RegClass::Vector, 26, 128);
+pub const V27: RegView = RegView::new(RegClass::Vector, 27, 128);
+pub const V28: RegView = RegView::new(RegClass::Vector, 28, 128);
+pub const V29: RegView = RegView::new(RegClass::Vector, 29, 128);
+pub const V30: RegView = RegView::new(RegClass::Vector, 30, 128);
+pub const V31: RegView = RegView::new(RegClass::Vector, 31, 128);
+
+// D registers - 64-bit float views of V registers
+pub const D0: RegView = RegView::new(RegClass::Float, 0, 64);
+pub const D1: RegView = RegView::new(RegClass::Float, 1, 64);
+pub const D2: RegView = RegView::new(RegClass::Float, 2, 64);
+pub const D3: RegView = RegView::new(RegClass::Float, 3, 64);
+pub const D4: RegView = RegView::new(RegClass::Float, 4, 64);
+pub const D5: RegView = RegView::new(RegClass::Float, 5, 64);
+pub const D6: RegView = RegView::new(RegClass::Float, 6, 64);
+pub const D7: RegView = RegView::new(RegClass::Float, 7, 64);
+pub const D8: RegView = RegView::new(RegClass::Float, 8, 64);
+pub const D9: RegView = RegView::new(RegClass::Float, 9, 64);
+pub const D10: RegView = RegView::new(RegClass::Float, 10, 64);
+pub const D11: RegView = RegView::new(RegClass::Float, 11, 64);
+pub const D12: RegView = RegView::new(RegClass::Float, 12, 64);
+pub const D13: RegView = RegView::new(RegClass::Float, 13, 64);
+pub const D14: RegView = RegView::new(RegClass::Float, 14, 64);
+pub const D15: RegView = RegView::new(RegClass::Float, 15, 64);
+pub const D16: RegView = RegView::new(RegClass::Float, 16, 64);
+pub const D17: RegView = RegView::new(RegClass::Float, 17, 64);
+pub const D18: RegView = RegView::new(RegClass::Float, 18, 64);
+pub const D19: RegView = RegView::new(RegClass::Float, 19, 64);
+pub const D20: RegView = RegView::new(RegClass::Float, 20, 64);
+pub const D21: RegView = RegView::new(RegClass::Float, 21, 64);
+pub const D22: RegView = RegView::new(RegClass::Float, 22, 64);
+pub const D23: RegView = RegView::new(RegClass::Float, 23, 64);
+pub const D24: RegView = RegView::new(RegClass::Float, 24, 64);
+pub const D25: RegView = RegView::new(RegClass::Float, 25, 64);
+pub const D26: RegView = RegView::new(RegClass::Float, 26, 64);
+pub const D27: RegView = RegView::new(RegClass::Float, 27, 64);
+pub const D28: RegView = RegView::new(RegClass::Float, 28, 64);
+pub const D29: RegView = RegView::new(RegClass::Float, 29, 64);
+pub const D30: RegView = RegView::new(RegClass::Float, 30, 64);
+pub const D31: RegView = RegView::new(RegClass::Float, 31, 64);
+
+// S registers - 32-bit float views of V registers
+pub const S0: RegView = RegView::new(RegClass::Float, 0, 32);
+pub const S1: RegView = RegView::new(RegClass::Float, 1, 32);
+pub const S2: RegView = RegView::new(RegClass::Float, 2, 32);
+pub const S3: RegView = RegView::new(RegClass::Float, 3, 32);
+pub const S4: RegView = RegView::new(RegClass::Float, 4, 32);
+pub const S5: RegView = RegView::new(RegClass::Float, 5, 32);
+pub const S6: RegView = RegView::new(RegClass::Float, 6, 32);
+pub const S7: RegView = RegView::new(RegClass::Float, 7, 32);
+pub const S8: RegView = RegView::new(RegClass::Float, 8, 32);
+pub const S9: RegView = RegView::new(RegClass::Float, 9, 32);
+pub const S10: RegView = RegView::new(RegClass::Float, 10, 32);
+pub const S11: RegView = RegView::new(RegClass::Float, 11, 32);
+pub const S12: RegView = RegView::new(RegClass::Float, 12, 32);
+pub const S13: RegView = RegView::new(RegClass::Float, 13, 32);
+pub const S14: RegView = RegView::new(RegClass::Float, 14, 32);
+pub const S15: RegView = RegView::new(RegClass::Float, 15, 32);
+pub const S16: RegView = RegView::new(RegClass::Float, 16, 32);
+pub const S17: RegView = RegView::new(RegClass::Float, 17, 32);
+pub const S18: RegView = RegView::new(RegClass::Float, 18, 32);
+pub const S19: RegView = RegView::new(RegClass::Float, 19, 32);
+pub const S20: RegView = RegView::new(RegClass::Float, 20, 32);
+pub const S21: RegView = RegView::new(RegClass::Float, 21, 32);
+pub const S22: RegView = RegView::new(RegClass::Float, 22, 32);
+pub const S23: RegView = RegView::new(RegClass::Float, 23, 32);
+pub const S24: RegView = RegView::new(RegClass::Float, 24, 32);
+pub const S25: RegView = RegView::new(RegClass::Float, 25, 32);
+pub const S26: RegView = RegView::new(RegClass::Float, 26, 32);
+pub const S27: RegView = RegView::new(RegClass::Float, 27, 32);
+pub const S28: RegView = RegView::new(RegClass::Float, 28, 32);
+pub const S29: RegView = RegView::new(RegClass::Float, 29, 32);
+pub const S30: RegView = RegView::new(RegClass::Float, 30, 32);
+pub const S31: RegView = RegView::new(RegClass::Float, 31, 32);
