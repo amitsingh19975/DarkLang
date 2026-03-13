@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use ahash::AHashMap;
+use dark_lang_features::simd::native;
 
 use crate::{
     context::{VMAllocator, VMContext, VMPtr},
@@ -202,7 +203,7 @@ impl<'a> Evaluator<'a> {
                 Op::ConstInt => {
                     let ty = read_type(&mut frame.pc, code, &self.module);
                     let dst = read_reg(&mut frame.pc, code);
-                    let imm = read_i64(&mut frame.pc, code);
+                    let imm = read_i128(&mut frame.pc, code);
                     frame.write(dst, Value::splat_int(ty, imm));
                 }
                 Op::ConstFloat => {
@@ -2336,11 +2337,17 @@ impl<'a> Evaluator<'a> {
                     let row_reg = read_reg(&mut frame.pc, code);
                     let col_reg = read_reg(&mut frame.pc, code);
 
-                    let rows = frame.read(row_reg).as_u32() as u16;
-                    let cols = frame.read(col_reg).as_u32() as u16;
+                    let rows = frame.read(row_reg).as_u32() as usize;
+                    let mut cols = frame.read(col_reg).as_u32() as usize;
+                    let esize = ty.size_bytes() as usize;
+                    let lanes = native::ALIGN / esize; // elements per vector register
+                    // make multiple of vector length so we can load and store without
+                    // worry.
+                    cols = cols.next_multiple_of(lanes);
+                    let size = rows * cols * ty.size_bytes() as usize;
 
-                    let tile = mat_tile_alloc(rows, cols);
-                    frame.write(dst, Value::new_mat(tile, rows, cols));
+                    let tile = mat_tile_alloc(size);
+                    frame.write(dst, Value::new_mat(tile, rows as u16, cols as u16));
                 }
                 Op::MatTileFree => {
                     let tile = read_reg(&mut frame.pc, code);
@@ -2709,6 +2716,18 @@ fn read_u64(pc: &mut usize, code: &[u8]) -> u64 {
 fn read_i64(pc: &mut usize, code: &[u8]) -> i64 {
     let v = i64::from_le_bytes(code[*pc..*pc + 8].try_into().unwrap());
     *pc += 8;
+    v
+}
+#[inline]
+fn read_i128(pc: &mut usize, code: &[u8]) -> i128 {
+    let v = i128::from_le_bytes(code[*pc..*pc + 16].try_into().unwrap());
+    *pc += 16;
+    v
+}
+#[inline]
+fn read_u128(pc: &mut usize, code: &[u8]) -> u128 {
+    let v = u128::from_le_bytes(code[*pc..*pc + 16].try_into().unwrap());
+    *pc += 16;
     v
 }
 #[inline]

@@ -98,9 +98,7 @@ impl MatrixBlockAllocator {
     }
 
     /// Internal helper to find the best physical memory source
-    fn perform_allocation(&mut self, rows: u16, cols: u16) -> Option<*mut u8> {
-        let size = (rows as usize) * (cols as usize);
-
+    fn perform_allocation(&mut self, size: usize) -> Option<*mut u8> {
         let line_cache = get_cache_line_size();
         // 1. Try Slabs first (Fastest O(1))
         let ptr = match size {
@@ -141,8 +139,8 @@ impl MatrixBlockAllocator {
         }
     }
 
-    pub fn alloc(&mut self, rows: u16, cols: u16) -> Option<*mut u8> {
-        let ptr = self.perform_allocation(rows, cols);
+    pub fn alloc(&mut self, size: usize) -> Option<*mut u8> {
+        let ptr = self.perform_allocation(size);
         ptr
     }
 
@@ -236,11 +234,11 @@ thread_local! {
 }
 
 // Global interface for the VM
-pub(crate) fn mat_tile_alloc(rows: u16, cols: u16) -> *mut u8 {
+pub(crate) fn mat_tile_alloc(size: usize) -> *mut u8 {
     THREAD_ALLOCATOR.with(|alloc| {
         alloc
             .borrow_mut()
-            .alloc(rows, cols)
+            .alloc(size)
             .expect("Dark-VM: Out of memory in MatrixBlockAllocator")
     })
 }

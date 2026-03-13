@@ -282,7 +282,7 @@ macro_rules! vm_code {
     // =========================================================================
 
     (@stmts $f:ident; $ty:ident $dst:ident int($val:literal); $($rest:tt)*) => {
-        $f.const_int(None, $ty, $dst, $val as i64);
+        $f.const_int(None, $ty, $dst, $val as i128);
         $crate::vm_code!(@stmts $f; $($rest)*)
     };
     (@stmts $f:ident; $ty:ident $dst:ident float($val:literal); $($rest:tt)*) => {

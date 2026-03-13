@@ -27,7 +27,7 @@ pub struct Function {
     pub(crate) reg_count: u32,
 
     /// Number of function parameters (first `param_count` regs hold args).
-    pub(crate) param_count: u32,
+    pub(crate) params: Vec<TypeId>,
 
     /// Return type of this function.
     pub(crate) ret_type: TypeId,
@@ -40,17 +40,17 @@ pub struct Function {
 }
 
 impl Function {
-    pub fn new(param_count: u32, ret_type: TypeId) -> Self {
-        Self::new_with_id(FunctionId::INVALID, param_count, ret_type)
+    pub fn new(params: Vec<TypeId>, ret_type: TypeId) -> Self {
+        Self::new_with_id(FunctionId::INVALID, params, ret_type)
     }
 
-    pub fn new_with_id(self_id: FunctionId, param_count: u32, ret_type: TypeId) -> Self {
+    pub fn new_with_id(self_id: FunctionId, params: Vec<TypeId>, ret_type: TypeId) -> Self {
         Self {
             code: Vec::new(),
             label_offsets: Vec::new(),
             pending_patches: Vec::new(),
-            reg_count: param_count + 1,
-            param_count,
+            reg_count: params.len() as u32 + 1,
+            params,
             ret_type,
             self_id,
             location: Default::default(),
@@ -65,7 +65,7 @@ impl Function {
         RegId::new(index as i32 + 1)
     }
 
-    pub fn zero_reg(&mut self) -> RegId {
+    pub fn zero_reg(&self) -> RegId {
         RegId::new(0)
     }
 
@@ -135,6 +135,16 @@ impl Function {
     }
     #[inline]
     fn emit_i64(&mut self, v: i64) {
+        self.code.extend_from_slice(&v.to_le_bytes());
+    }
+
+    #[inline]
+    fn emit_u128(&mut self, v: u128) {
+        self.code.extend_from_slice(&v.to_le_bytes());
+    }
+
+    #[inline]
+    fn emit_i128(&mut self, v: i128) {
         self.code.extend_from_slice(&v.to_le_bytes());
     }
 
@@ -242,11 +252,11 @@ impl Function {
     // MARK: Constants
     // =========================================================================
 
-    pub fn const_int(&mut self, span: Option<Span>, ty: TypeId, dst: RegId, value: i64) {
+    pub fn const_int(&mut self, span: Option<Span>, ty: TypeId, dst: RegId, value: i128) {
         self.emit_op(Op::ConstInt, span);
         self.emit_type(ty);
         self.emit_reg(dst);
-        self.emit_i64(value);
+        self.emit_i128(value);
     }
 
     pub fn const_float(&mut self, span: Option<Span>, ty: TypeId, dst: RegId, value: f64) {
@@ -1464,7 +1474,7 @@ impl Function {
         self.emit_op(Op::Branch, span);
         self.emit_reg(cond);
         self.emit_label_ref(then_label.0, then_label.1);
-        self.emit_label_ref(else_label.0, then_label.1);
+        self.emit_label_ref(else_label.0, else_label.1);
     }
 
     /// cond must be integer vec<1>. Branches on cond == 0.

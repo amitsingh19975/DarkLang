@@ -192,6 +192,9 @@ impl TrapCode {
             0x24 => Some(TrapCode::TileStrideUnderflow),
             0x25 => Some(TrapCode::ZaNotEnabled),
             0x26 => Some(TrapCode::BadTileFree),
+            0x27 => Some(TrapCode::BadTilePtr),
+            0x28 => Some(TrapCode::InvalidMatOp),
+            0x29 => Some(TrapCode::InvalidMatSign),
 
             _ => None,
         }
@@ -361,7 +364,7 @@ define_ops! {
     // =========================================================================
 
     /// Every lane = sign_extend(imm64) to the element integer type.
-    ConstInt        = 0x01, "TypeId dst:Reg imm:i64le",
+    ConstInt        = 0x01, "TypeId dst:Reg imm:i128le",
     /// Every lane = reinterpret(imm_u64) as the element float type.
     ConstFloat      = 0x02, "TypeId dst:Reg imm:u64le",
     /// Every lane = val (must be 0 or 1).
@@ -683,7 +686,7 @@ define_ops! {
     /// If ptr is null, behaves like HeapAlloc(size, align).
     /// If size is zero, behaves like HeapFree(ptr) and returns null.
     /// On failure returns null; the original allocation is left intact.
-    HeapRealloc     = 0x93, "dst:Reg ptr:Reg size:Reg align:Reg leak:u8",
+    HeapRealloc     = 0x93, "dst:Reg ptr:Reg size:Reg align:Reg",
 
     /// Allocate `count:usize` elements of `size:usize` bytes each, zero-initialised.
     /// Traps SizeOverflow if count*size overflows usize.

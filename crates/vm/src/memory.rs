@@ -20,6 +20,7 @@ use crate::{
     ids::{DataId, FunctionId, StaticId, TypeId},
 };
 
+#[derive(Debug)]
 pub(crate) struct ModuleMemory {
     /// Single contiguous backing store for the whole module.
     /// Box<[u8]> guarantees the address never moves.
@@ -61,17 +62,20 @@ impl ModuleMemory {
     }
 }
 
+#[derive(Debug)]
 pub(crate) struct PendingData {
     pub(crate) type_id: TypeId,
     pub(crate) bytes: Vec<u8>,
 }
 
+#[derive(Debug)]
 pub(crate) struct PendingStatic {
     pub(crate) size: usize,
     pub(crate) align: usize,
     pub(crate) init: StaticInit,
 }
 
+#[derive(Debug)]
 pub enum StaticInit {
     /// Zero-fill on module load.
     Zero,

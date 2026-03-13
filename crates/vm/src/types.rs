@@ -1,4 +1,6 @@
+use dark_lang_common::index::Index;
 use dark_lang_features::simd::native;
+use smallvec::{SmallVec, smallvec};
 
 use crate::ids::TypeId;
 
@@ -16,8 +18,8 @@ pub enum TypeKind {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct TypeDescriptor {
-    pub bit_width: u32,
-    pub lanes: u32,
+    pub bit_width: u16,
+    pub lanes: u16,
     pub kind: TypeKind,
 }
 
@@ -27,7 +29,7 @@ impl TypeDescriptor {
         bit_width: 8,
         lanes: 0,
     };
-
+    pub const OPAQUE_PTR: Self = Self::opaque_ptr();
     pub const BOOL: Self = Self::scalar(TypeKind::Bool, 8);
     pub const CHAR: Self = Self::scalar(TypeKind::Char, 32);
     pub const I8: Self = Self::scalar(TypeKind::Signed, 8);
@@ -51,9 +53,10 @@ impl TypeDescriptor {
     pub const ISIZE: Self =
         Self::scalar(TypeKind::Signed, (std::mem::size_of::<isize>() * 8) as u32);
 
-    pub(crate) fn get_basic_types() -> [Self; 21] {
-        [
+    pub(crate) fn get_basic_types() -> SmallVec<[Self; 128]> {
+        let mut tmp = smallvec![
             Self::VOID,
+            Self::OPAQUE_PTR,
             Self::BOOL,
             Self::CHAR,
             Self::I8,
@@ -72,9 +75,60 @@ impl TypeDescriptor {
             Self::F64,
             Self::USIZE,
             Self::ISIZE,
-            Self::I128,
-            Self::U128,
-        ]
+        ];
+        tmp.reserve(TypeId::ISIZE.value() as usize + 1);
+
+        for w in [1, 2, 4, 8, 16] {
+            for (i, _) in (w..native::ALIGN).step_by(w).enumerate() {
+                tmp.push(Self::new(w as u32 * 8, i as u32, TypeKind::Unsigned));
+                tmp.push(Self::new(w as u32 * 8, i as u32, TypeKind::Signed));
+            }
+        }
+
+        for w in [2, 4, 8] {
+            for (i, _) in (w..native::ALIGN).step_by(w).enumerate() {
+                tmp.push(Self::new(w as u32 * 8, i as u32, TypeKind::Float));
+            }
+        }
+
+        for (i, _) in (2..native::ALIGN).step_by(2).enumerate() {
+            tmp.push(Self::new(16, i as u32, TypeKind::BFloat));
+        }
+
+        for (i, _) in (4..native::ALIGN).step_by(4).enumerate() {
+            tmp.push(Self::new(32, i as u32, TypeKind::Char));
+        }
+
+        for (i, _) in (1..native::ALIGN).step_by(1).enumerate() {
+            tmp.push(Self::new(8, i as u32, TypeKind::Bool));
+        }
+
+        debug_assert_eq!(tmp[TypeId::VOID.value() as usize], Self::VOID);
+        debug_assert_eq!(tmp[TypeId::OPAQUE_PTR.value() as usize], Self::OPAQUE_PTR);
+        debug_assert_eq!(tmp[TypeId::BOOL.value() as usize], Self::BOOL);
+        debug_assert_eq!(tmp[TypeId::CHAR.value() as usize], Self::CHAR);
+        debug_assert_eq!(tmp[TypeId::I8.value() as usize], Self::I8);
+        debug_assert_eq!(tmp[TypeId::I16.value() as usize], Self::I16);
+        debug_assert_eq!(tmp[TypeId::I32.value() as usize], Self::I32);
+        debug_assert_eq!(tmp[TypeId::I64.value() as usize], Self::I64);
+        debug_assert_eq!(tmp[TypeId::I128.value() as usize], Self::I128);
+        debug_assert_eq!(tmp[TypeId::U8.value() as usize], Self::U8);
+        debug_assert_eq!(tmp[TypeId::U16.value() as usize], Self::U16);
+        debug_assert_eq!(tmp[TypeId::U32.value() as usize], Self::U32);
+        debug_assert_eq!(tmp[TypeId::U64.value() as usize], Self::U64);
+        debug_assert_eq!(tmp[TypeId::U128.value() as usize], Self::U128);
+        debug_assert_eq!(tmp[TypeId::BF16.value() as usize], Self::BF16);
+        debug_assert_eq!(tmp[TypeId::F16.value() as usize], Self::F16);
+        debug_assert_eq!(tmp[TypeId::F32.value() as usize], Self::F32);
+        debug_assert_eq!(tmp[TypeId::F64.value() as usize], Self::F64);
+        debug_assert_eq!(tmp[TypeId::USIZE.value() as usize], Self::USIZE);
+        debug_assert_eq!(tmp[TypeId::ISIZE.value() as usize], Self::ISIZE);
+
+        return tmp;
+    }
+
+    pub const fn opaque_ptr() -> Self {
+        Self::pointer(TypeId::new(0))
     }
 
     #[inline]
@@ -95,10 +149,15 @@ impl TypeDescriptor {
         unsafe { core::hint::assert_unchecked(bit_width.is_power_of_two() && bit_width <= 128) };
 
         Self {
-            bit_width,
-            lanes,
+            bit_width: bit_width as u16,
+            lanes: lanes as u16,
             kind,
         }
+    }
+
+    #[inline]
+    pub const fn bool_n(lanes: u32) -> Self {
+        Self::new(8, lanes, TypeKind::Bool)
     }
 
     #[inline]
@@ -167,15 +226,18 @@ impl TypeDescriptor {
     }
 
     pub fn with_lanes(&self, lanes: u32) -> Self {
-        Self { lanes, ..*self }
+        Self {
+            lanes: lanes as u16,
+            ..*self
+        }
     }
 
     pub fn size_bytes(&self) -> u32 {
-        ((self.bit_width * self.lanes) + 7) / 8
+        ((self.bit_width as u32 * self.lanes as u32) + 7) / 8
     }
 
     pub fn alignment(&self) -> u32 {
-        let total_bits = self.bit_width * self.lanes;
+        let total_bits = self.bit_width as u32 * self.lanes as u32;
         let bytes = (total_bits + 7) / 8;
         // Cap alignment at 16 bytes — i128/u128 need 16-byte alignment,
         // but wider SIMD vectors should not exceed their natural alignment.

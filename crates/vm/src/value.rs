@@ -1,6 +1,5 @@
 use std::{
     mem::ManuallyDrop,
-    ptr::NonNull,
     sync::atomic::{AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering},
 };
 
@@ -313,7 +312,7 @@ impl Value {
     pub fn splat_char(ty: TypeDescriptor, v: char) -> Self {
         debug_assert!(ty.size_bytes() as usize <= native::ALIGN);
         Self::splat_int(
-            TypeDescriptor::new(32, ty.lanes, TypeKind::Unsigned),
+            TypeDescriptor::new(32, ty.lanes as u32, TypeKind::Unsigned),
             v as i64,
         )
     }
@@ -929,7 +928,7 @@ impl Value {
         int_unop(self, ty, |a| a.count_ones() as u64)
     }
     pub fn clz(&self, ty: TypeDescriptor) -> Self {
-        let bw = ty.bit_width;
+        let bw = ty.bit_width as u32;
         if bw == 128 {
             return int_unop_u128(self, ty, move |a| {
                 (a << (128 - bw)).leading_zeros().min(bw) as u128
@@ -986,6 +985,7 @@ impl Value {
                 return a;
             }
             let lane_mask = unsigned_max(bw);
+            let bw = bw as u32;
             ((a << sh) | ((a & lane_mask) >> (bw - sh))) & lane_mask
         })
     }
@@ -1004,6 +1004,7 @@ impl Value {
                 return a;
             }
             let lane_mask = unsigned_max(bw);
+            let bw = bw as u32;
             (((a & lane_mask) >> sh) | (a << (bw - sh))) & lane_mask
         })
     }
@@ -1350,7 +1351,7 @@ impl Value {
         let half = n / 2;
         let src_bw = dst_ty.bit_width * 2;
         // Construct the source-element type (same lane count per half).
-        let src_ty = TypeDescriptor::new(src_bw, half as u32, TypeKind::Signed);
+        let src_ty = TypeDescriptor::new(src_bw as u32, half as u32, TypeKind::Signed);
         let (lo_bound, hi_bound) = signed_range(dst_ty.bit_width);
         let mut out = Self::zero(dst_ty);
         for i in 0..half {
@@ -1748,7 +1749,7 @@ fn int_binop_ov_signed(
     lo: i128,
     hi: i128,
 ) -> (Value, Value) {
-    let bool_ty = TypeDescriptor::new(8, ty.lanes, TypeKind::Bool);
+    let bool_ty = TypeDescriptor::bool_n(ty.lanes as u32);
     let mut result = Value::zero(ty);
     let mut ov = Value::zero(bool_ty);
     for i in 0..ty.lanes as usize {
@@ -1769,7 +1770,7 @@ fn int_binop_ov_unsigned(
     f: impl Fn(u128, u128) -> u128,
     max: u128,
 ) -> (Value, Value) {
-    let bool_ty = TypeDescriptor::new(8, ty.lanes, TypeKind::Bool);
+    let bool_ty = TypeDescriptor::bool_n(ty.lanes as u32);
     let mut result = Value::zero(ty);
     let mut ov = Value::zero(bool_ty);
     for i in 0..ty.lanes as usize {
@@ -1788,7 +1789,7 @@ fn ov_i128_binop(
     ty: TypeDescriptor,
     f: impl Fn(i128, i128) -> Option<i128>,
 ) -> (Value, Value) {
-    let bool_ty = TypeDescriptor::new(8, ty.lanes, TypeKind::Bool);
+    let bool_ty = TypeDescriptor::bool_n(ty.lanes as u32);
     let mut result = Value::zero(ty);
     let mut ov = Value::zero(bool_ty);
     for i in 0..ty.lanes as usize {
@@ -1815,7 +1816,7 @@ fn ov_u128_binop(
     ty: TypeDescriptor,
     f: impl Fn(u128, u128) -> Option<u128>,
 ) -> (Value, Value) {
-    let bool_ty = TypeDescriptor::new(8, ty.lanes, TypeKind::Bool);
+    let bool_ty = TypeDescriptor::bool_n(ty.lanes as u32);
     let mut result = Value::zero(ty);
     let mut ov = Value::zero(bool_ty);
     for i in 0..ty.lanes as usize {
@@ -1840,7 +1841,7 @@ fn ov_u128_binop(
 // -------------------------------------------------------------------------
 
 #[inline]
-pub fn signed_range(bw: u32) -> (i64, i64) {
+pub fn signed_range(bw: u16) -> (i64, i64) {
     if bw >= 64 {
         (i64::MIN, i64::MAX)
     } else {
@@ -1849,12 +1850,12 @@ pub fn signed_range(bw: u32) -> (i64, i64) {
 }
 
 #[inline]
-pub fn unsigned_max(bw: u32) -> u64 {
+pub fn unsigned_max(bw: u16) -> u64 {
     if bw >= 64 { u64::MAX } else { (1u64 << bw) - 1 }
 }
 
 #[inline]
-pub fn signed_range_i128(bw: u32) -> (i128, i128) {
+pub fn signed_range_i128(bw: u16) -> (i128, i128) {
     match bw {
         128 => (i128::MIN, i128::MAX),
         64 => (i64::MIN as i128, i64::MAX as i128),
@@ -1863,7 +1864,7 @@ pub fn signed_range_i128(bw: u32) -> (i128, i128) {
 }
 
 #[inline]
-pub fn unsigned_max_u128(bw: u32) -> u128 {
+pub fn unsigned_max_u128(bw: u16) -> u128 {
     match bw {
         128 => u128::MAX,
         64 => u64::MAX as u128,
@@ -2061,7 +2062,7 @@ pub fn cmp_float(
 /// Returns 0xFF per true lane, 0x00 per false lane.
 fn bool_unary_float(src: &Value, ty: TypeDescriptor, f: impl Fn(f64) -> bool) -> Value {
     let lb = Value::lane_bytes(ty);
-    let bool_ty = TypeDescriptor::new(8, ty.lanes, TypeKind::Bool);
+    let bool_ty = TypeDescriptor::bool_n(ty.lanes as u32);
     let mut out = Value::zero(bool_ty);
     for i in 0..ty.lanes as usize {
         out.bytes_mut()[i] = if f(read_f64_lane(src.as_slice(), i * lb, lb, ty.kind)) {
@@ -2198,7 +2199,7 @@ fn write_f64_lane(out: &mut [u8], off: usize, lb: usize, kind: TypeKind, v: f64)
 }
 
 #[inline(always)]
-fn sign_extend(v: u64, bit_width: u32) -> i64 {
+fn sign_extend(v: u64, bit_width: u16) -> i64 {
     let shift = 64 - bit_width;
     ((v as i64) << shift) >> shift
 }

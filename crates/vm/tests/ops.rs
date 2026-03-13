@@ -87,7 +87,7 @@ fn f64_module() -> (Module, TypeId) {
 #[test]
 fn test_const_int() {
     let (mut m, ty) = i32_module();
-    let mut f = Function::new(0, ty);
+    let mut f = Function::new(vec![], ty);
     let dst = f.alloc_reg();
     f.const_int(None, ty, dst, 42);
     f.ret(None, ty, dst);
@@ -98,7 +98,7 @@ fn test_const_int() {
 #[test]
 fn test_const_int_negative() {
     let (mut m, ty) = i32_module();
-    let mut f = Function::new(0, ty);
+    let mut f = Function::new(vec![], ty);
     let dst = f.alloc_reg();
     f.const_int(None, ty, dst, -1);
     f.ret(None, ty, dst);
@@ -109,7 +109,7 @@ fn test_const_int_negative() {
 #[test]
 fn test_const_float() {
     let (mut m, ty) = f64_module();
-    let mut f = Function::new(0, ty);
+    let mut f = Function::new(vec![], ty);
     let dst = f.alloc_reg();
     f.const_float(None, ty, dst, 3.14);
     f.ret(None, ty, dst);
@@ -121,7 +121,7 @@ fn test_const_float() {
 fn test_const_bool() {
     let mut m = Module::new();
     let ty = m.get_or_create_type(TypeDescriptor::BOOL);
-    let mut f = Function::new(0, ty);
+    let mut f = Function::new(vec![], ty);
     let dst = f.alloc_reg();
     f.const_bool(None, ty, dst, true);
     f.ret(None, ty, dst);
@@ -133,7 +133,7 @@ fn test_const_bool() {
 fn test_const_char() {
     let mut m = Module::new();
     let ty = m.get_or_create_type(TypeDescriptor::scalar(TypeKind::Unsigned, 32));
-    let mut f = Function::new(0, ty);
+    let mut f = Function::new(vec![], ty);
     let dst = f.alloc_reg();
     f.const_char(None, ty, dst, 'A');
     f.ret(None, ty, dst);
@@ -148,7 +148,7 @@ fn test_const_char() {
 #[test]
 fn test_add() {
     let (mut m, ty) = i32_module();
-    let mut f = Function::new(2, ty);
+    let mut f = Function::new(vec![ty, ty], ty);
     let a = f.get_param_reg(0);
     let b = f.get_param_reg(1);
     let dst = f.alloc_reg();
@@ -171,7 +171,7 @@ fn test_add() {
 #[test]
 fn test_sub() {
     let (mut m, ty) = i32_module();
-    let mut f = Function::new(2, ty);
+    let mut f = Function::new(vec![ty, ty], ty);
     let a = f.get_param_reg(0);
     let b = f.get_param_reg(1);
     let dst = f.alloc_reg();
@@ -194,7 +194,7 @@ fn test_sub() {
 #[test]
 fn test_mul() {
     let (mut m, ty) = i32_module();
-    let mut f = Function::new(2, ty);
+    let mut f = Function::new(vec![ty, ty], ty);
     let a = f.get_param_reg(0);
     let b = f.get_param_reg(1);
     let dst = f.alloc_reg();
@@ -217,7 +217,7 @@ fn test_mul() {
 #[test]
 fn test_sdiv() {
     let (mut m, ty) = i32_module();
-    let mut f = Function::new(2, ty);
+    let mut f = Function::new(vec![ty, ty], ty);
     let a = f.get_param_reg(0);
     let b = f.get_param_reg(1);
     let dst = f.alloc_reg();
@@ -241,7 +241,7 @@ fn test_sdiv() {
 fn test_udiv() {
     let mut m = Module::new();
     let ty = m.get_or_create_type(TypeDescriptor::scalar(TypeKind::Unsigned, 32));
-    let mut f = Function::new(2, ty);
+    let mut f = Function::new(vec![ty, ty], ty);
     let a = f.get_param_reg(0);
     let b = f.get_param_reg(1);
     let dst = f.alloc_reg();
@@ -262,7 +262,7 @@ fn test_udiv() {
 #[test]
 fn test_srem() {
     let (mut m, ty) = i32_module();
-    let mut f = Function::new(2, ty);
+    let mut f = Function::new(vec![ty, ty], ty);
     let a = f.get_param_reg(0);
     let b = f.get_param_reg(1);
     let dst = f.alloc_reg();
@@ -285,7 +285,7 @@ fn test_srem() {
 #[test]
 fn test_neg() {
     let (mut m, ty) = i32_module();
-    let mut f = Function::new(1, ty);
+    let mut f = Function::new(vec![ty], ty);
     let a = f.get_param_reg(0);
     let dst = f.alloc_reg();
     f.neg(None, ty, dst, a);
@@ -300,7 +300,7 @@ fn test_neg() {
 #[test]
 fn test_not() {
     let (mut m, ty) = i32_module();
-    let mut f = Function::new(1, ty);
+    let mut f = Function::new(vec![ty], ty);
     let a = f.get_param_reg(0);
     let dst = f.alloc_reg();
     f.not(None, ty, dst, a);
@@ -315,7 +315,7 @@ fn test_not() {
 #[test]
 fn test_shl() {
     let (mut m, ty) = i32_module();
-    let mut f = Function::new(2, ty);
+    let mut f = Function::new(vec![ty, ty], ty);
     let a = f.get_param_reg(0);
     let b = f.get_param_reg(1);
     let dst = f.alloc_reg();
@@ -339,7 +339,7 @@ fn test_shl() {
 fn test_lshr() {
     let mut m = Module::new();
     let ty = m.get_or_create_type(TypeDescriptor::scalar(TypeKind::Unsigned, 32));
-    let mut f = Function::new(2, ty);
+    let mut f = Function::new(vec![ty, ty], ty);
     let a = f.get_param_reg(0);
     let b = f.get_param_reg(1);
     let dst = f.alloc_reg();
@@ -364,7 +364,7 @@ fn test_lshr() {
 #[test]
 fn test_ashr() {
     let (mut m, ty) = i32_module();
-    let mut f = Function::new(2, ty);
+    let mut f = Function::new(vec![ty, ty], ty);
     let a = f.get_param_reg(0);
     let b = f.get_param_reg(1);
     let dst = f.alloc_reg();
@@ -388,7 +388,7 @@ fn test_ashr() {
 #[test]
 fn test_and() {
     let (mut m, ty) = i32_module();
-    let mut f = Function::new(2, ty);
+    let mut f = Function::new(vec![ty, ty], ty);
     let a = f.get_param_reg(0);
     let b = f.get_param_reg(1);
     let dst = f.alloc_reg();
@@ -411,7 +411,7 @@ fn test_and() {
 #[test]
 fn test_or() {
     let (mut m, ty) = i32_module();
-    let mut f = Function::new(2, ty);
+    let mut f = Function::new(vec![ty, ty], ty);
     let a = f.get_param_reg(0);
     let b = f.get_param_reg(1);
     let dst = f.alloc_reg();
@@ -434,7 +434,7 @@ fn test_or() {
 #[test]
 fn test_xor() {
     let (mut m, ty) = i32_module();
-    let mut f = Function::new(2, ty);
+    let mut f = Function::new(vec![ty, ty], ty);
     let a = f.get_param_reg(0);
     let b = f.get_param_reg(1);
     let dst = f.alloc_reg();
@@ -457,7 +457,7 @@ fn test_xor() {
 #[test]
 fn test_clz() {
     let (mut m, ty) = i32_module();
-    let mut f = Function::new(1, ty);
+    let mut f = Function::new(vec![ty], ty);
     let a = f.get_param_reg(0);
     let dst = f.alloc_reg();
     f.clz(None, ty, dst, a);
@@ -473,7 +473,7 @@ fn test_clz() {
 #[test]
 fn test_ctz() {
     let (mut m, ty) = i32_module();
-    let mut f = Function::new(1, ty);
+    let mut f = Function::new(vec![ty], ty);
     let a = f.get_param_reg(0);
     let dst = f.alloc_reg();
     f.ctz(None, ty, dst, a);
@@ -489,7 +489,7 @@ fn test_ctz() {
 #[test]
 fn test_popcnt() {
     let (mut m, ty) = i32_module();
-    let mut f = Function::new(1, ty);
+    let mut f = Function::new(vec![ty], ty);
     let a = f.get_param_reg(0);
     let dst = f.alloc_reg();
     f.popcnt(None, ty, dst, a);
@@ -505,7 +505,7 @@ fn test_popcnt() {
 #[test]
 fn test_bswap() {
     let (mut m, ty) = i32_module();
-    let mut f = Function::new(1, ty);
+    let mut f = Function::new(vec![ty], ty);
     let a = f.get_param_reg(0);
     let dst = f.alloc_reg();
     f.bswap(None, ty, dst, a);
@@ -524,7 +524,7 @@ fn test_bswap() {
 #[test]
 fn test_absi() {
     let (mut m, ty) = i32_module();
-    let mut f = Function::new(1, ty);
+    let mut f = Function::new(vec![ty], ty);
     let a = f.get_param_reg(0);
     let dst = f.alloc_reg();
     f.absi(None, ty, dst, a);
@@ -539,7 +539,7 @@ fn test_absi() {
 #[test]
 fn test_smin_smax() {
     let (mut m, ty) = i32_module();
-    let mut f = Function::new(2, ty);
+    let mut f = Function::new(vec![ty, ty], ty);
     let a = f.get_param_reg(0);
     let b = f.get_param_reg(1);
     let mn = f.alloc_reg();
@@ -566,7 +566,7 @@ fn test_smin_smax() {
 #[test]
 fn test_sadd_sat() {
     let (mut m, ty) = i32_module();
-    let mut f = Function::new(2, ty);
+    let mut f = Function::new(vec![ty, ty], ty);
     let a = f.get_param_reg(0);
     let b = f.get_param_reg(1);
     let dst = f.alloc_reg();
@@ -590,7 +590,7 @@ fn test_sadd_sat() {
 #[test]
 fn test_ssub_sat() {
     let (mut m, ty) = i32_module();
-    let mut f = Function::new(2, ty);
+    let mut f = Function::new(vec![ty, ty], ty);
     let a = f.get_param_reg(0);
     let b = f.get_param_reg(1);
     let dst = f.alloc_reg();
@@ -618,7 +618,7 @@ fn test_ssub_sat() {
 #[test]
 fn test_fadd() {
     let (mut m, ty) = f32_module();
-    let mut f = Function::new(2, ty);
+    let mut f = Function::new(vec![ty, ty], ty);
     let a = f.get_param_reg(0);
     let b = f.get_param_reg(1);
     let dst = f.alloc_reg();
@@ -640,7 +640,7 @@ fn test_fadd() {
 #[test]
 fn test_fsub() {
     let (mut m, ty) = f32_module();
-    let mut f = Function::new(2, ty);
+    let mut f = Function::new(vec![ty, ty], ty);
     let a = f.get_param_reg(0);
     let b = f.get_param_reg(1);
     let dst = f.alloc_reg();
@@ -662,7 +662,7 @@ fn test_fsub() {
 #[test]
 fn test_fmul() {
     let (mut m, ty) = f32_module();
-    let mut f = Function::new(2, ty);
+    let mut f = Function::new(vec![ty, ty], ty);
     let a = f.get_param_reg(0);
     let b = f.get_param_reg(1);
     let dst = f.alloc_reg();
@@ -684,7 +684,7 @@ fn test_fmul() {
 #[test]
 fn test_fdiv() {
     let (mut m, ty) = f64_module();
-    let mut f = Function::new(2, ty);
+    let mut f = Function::new(vec![ty, ty], ty);
     let a = f.get_param_reg(0);
     let b = f.get_param_reg(1);
     let dst = f.alloc_reg();
@@ -706,7 +706,7 @@ fn test_fdiv() {
 #[test]
 fn test_fneg() {
     let (mut m, ty) = f64_module();
-    let mut f = Function::new(1, ty);
+    let mut f = Function::new(vec![ty], ty);
     let a = f.get_param_reg(0);
     let dst = f.alloc_reg();
     f.fneg(None, ty, dst, a);
@@ -719,7 +719,7 @@ fn test_fneg() {
 #[test]
 fn test_fabs() {
     let (mut m, ty) = f64_module();
-    let mut f = Function::new(1, ty);
+    let mut f = Function::new(vec![ty], ty);
     let a = f.get_param_reg(0);
     let dst = f.alloc_reg();
     f.fabs(None, ty, dst, a);
@@ -732,7 +732,7 @@ fn test_fabs() {
 #[test]
 fn test_fsqrt() {
     let (mut m, ty) = f64_module();
-    let mut f = Function::new(1, ty);
+    let mut f = Function::new(vec![ty], ty);
     let a = f.get_param_reg(0);
     let dst = f.alloc_reg();
     f.fsqrt(None, ty, dst, a);
@@ -746,7 +746,7 @@ fn test_fsqrt() {
 fn test_ffloor_fceil_ftrunc_fround() {
     let (mut m, ty) = f64_module();
     let floor_id = {
-        let mut f = Function::new(1, ty);
+        let mut f = Function::new(vec![ty], ty);
         let a = f.get_param_reg(0);
         let dst = f.alloc_reg();
         f.ffloor(None, ty, dst, a);
@@ -755,7 +755,7 @@ fn test_ffloor_fceil_ftrunc_fround() {
         m.add_function(f)
     };
     let ceil_id = {
-        let mut f = Function::new(1, ty);
+        let mut f = Function::new(vec![ty], ty);
         let a = f.get_param_reg(0);
         let dst = f.alloc_reg();
         f.fceil(None, ty, dst, a);
@@ -764,7 +764,7 @@ fn test_ffloor_fceil_ftrunc_fround() {
         m.add_function(f)
     };
     let trunc_id = {
-        let mut f = Function::new(1, ty);
+        let mut f = Function::new(vec![ty], ty);
         let a = f.get_param_reg(0);
         let dst = f.alloc_reg();
         f.ftrunc(None, ty, dst, a);
@@ -773,7 +773,7 @@ fn test_ffloor_fceil_ftrunc_fround() {
         m.add_function(f)
     };
     let round_id = {
-        let mut f = Function::new(1, ty);
+        let mut f = Function::new(vec![ty], ty);
         let a = f.get_param_reg(0);
         let dst = f.alloc_reg();
         f.fround(None, ty, dst, a);
@@ -797,7 +797,7 @@ fn test_fmin_fmax() {
     let (mut m, ty) = f64_module();
     let td = TypeDescriptor::scalar(TypeKind::Float, 64);
     let min_id = {
-        let mut f = Function::new(2, ty);
+        let mut f = Function::new(vec![ty, ty], ty);
         let a = f.get_param_reg(0);
         let b = f.get_param_reg(1);
         let dst = f.alloc_reg();
@@ -807,7 +807,7 @@ fn test_fmin_fmax() {
         m.add_function(f)
     };
     let max_id = {
-        let mut f = Function::new(2, ty);
+        let mut f = Function::new(vec![ty, ty], ty);
         let a = f.get_param_reg(0);
         let b = f.get_param_reg(1);
         let dst = f.alloc_reg();
@@ -825,7 +825,7 @@ fn test_fmin_fmax() {
 #[test]
 fn test_fma() {
     let (mut m, ty) = f64_module();
-    let mut f = Function::new(3, ty);
+    let mut f = Function::new(vec![ty, ty, ty], ty);
     let a = f.get_param_reg(0);
     let b = f.get_param_reg(1);
     let c = f.get_param_reg(2);
@@ -858,7 +858,7 @@ fn test_fis_nan_inf_finite() {
     let td = TypeDescriptor::scalar(TypeKind::Float, 64);
 
     let nan_id = {
-        let mut f = Function::new(1, bool_ty);
+        let mut f = Function::new(vec![f64_ty], bool_ty);
         let a = f.get_param_reg(0);
         let dst = f.alloc_reg();
         f.fis_nan(None, f64_ty, dst, a);
@@ -867,7 +867,7 @@ fn test_fis_nan_inf_finite() {
         m.add_function(f)
     };
     let inf_id = {
-        let mut f = Function::new(1, bool_ty);
+        let mut f = Function::new(vec![f64_ty], bool_ty);
         let a = f.get_param_reg(0);
         let dst = f.alloc_reg();
         f.fis_inf(None, f64_ty, dst, a);
@@ -876,7 +876,7 @@ fn test_fis_nan_inf_finite() {
         m.add_function(f)
     };
     let fin_id = {
-        let mut f = Function::new(1, bool_ty);
+        let mut f = Function::new(vec![f64_ty], bool_ty);
         let a = f.get_param_reg(0);
         let dst = f.alloc_reg();
         f.fis_finite(None, f64_ty, dst, a);
@@ -909,7 +909,7 @@ fn test_cmp_eq_ne() {
     let bool_ty = m.get_or_create_type(TypeDescriptor::BOOL);
 
     let eq_id = {
-        let mut f = Function::new(2, bool_ty);
+        let mut f = Function::new(vec![i32_ty, i32_ty], bool_ty);
         let a = f.get_param_reg(0);
         let b = f.get_param_reg(1);
         let dst = f.alloc_reg();
@@ -919,7 +919,7 @@ fn test_cmp_eq_ne() {
         m.add_function(f)
     };
     let ne_id = {
-        let mut f = Function::new(2, bool_ty);
+        let mut f = Function::new(vec![i32_ty, i32_ty], bool_ty);
         let a = f.get_param_reg(0);
         let b = f.get_param_reg(1);
         let dst = f.alloc_reg();
@@ -953,7 +953,7 @@ fn test_cmp_slt_sgt_sle_sge() {
 
     macro_rules! cmp_fn {
         ($m:expr, $op:ident, $i32:expr, $bool:expr) => {{
-            let mut f = Function::new(2, $bool);
+            let mut f = Function::new(vec![i32_ty, i32_ty], $bool);
             let a = f.get_param_reg(0);
             let b = f.get_param_reg(1);
             let dst = f.alloc_reg();
@@ -994,7 +994,7 @@ fn test_zext() {
     let mut m = Module::new();
     let i8_ty = m.get_or_create_type(TypeDescriptor::scalar(TypeKind::Unsigned, 8));
     let i32_ty = m.get_or_create_type(TypeDescriptor::scalar(TypeKind::Signed, 32));
-    let mut f = Function::new(1, i32_ty);
+    let mut f = Function::new(vec![i8_ty], i32_ty);
     let a = f.get_param_reg(0);
     let dst = f.alloc_reg();
     f.zext(None, i32_ty, dst, i8_ty, a);
@@ -1010,7 +1010,7 @@ fn test_sext() {
     let mut m = Module::new();
     let i8_ty = m.get_or_create_type(TypeDescriptor::scalar(TypeKind::Signed, 8));
     let i32_ty = m.get_or_create_type(TypeDescriptor::scalar(TypeKind::Signed, 32));
-    let mut f = Function::new(1, i32_ty);
+    let mut f = Function::new(vec![i8_ty], i32_ty);
     let a = f.get_param_reg(0);
     let dst = f.alloc_reg();
     f.sext(None, i32_ty, dst, i8_ty, a);
@@ -1026,7 +1026,7 @@ fn test_trunc() {
     let mut m = Module::new();
     let i32_ty = m.get_or_create_type(TypeDescriptor::scalar(TypeKind::Signed, 32));
     let i8_ty = m.get_or_create_type(TypeDescriptor::scalar(TypeKind::Signed, 8));
-    let mut f = Function::new(1, i8_ty);
+    let mut f = Function::new(vec![i32_ty], i8_ty);
     let a = f.get_param_reg(0);
     let dst = f.alloc_reg();
     f.trunc_int(None, i8_ty, dst, i32_ty, a);
@@ -1044,7 +1044,7 @@ fn test_si_to_fp() {
     let mut m = Module::new();
     let i32_ty = m.get_or_create_type(TypeDescriptor::scalar(TypeKind::Signed, 32));
     let f64_ty = m.get_or_create_type(TypeDescriptor::scalar(TypeKind::Float, 64));
-    let mut f = Function::new(1, f64_ty);
+    let mut f = Function::new(vec![i32_ty], f64_ty);
     let a = f.get_param_reg(0);
     let dst = f.alloc_reg();
     f.si_to_fp(None, f64_ty, dst, i32_ty, a);
@@ -1058,7 +1058,7 @@ fn test_fp_to_si() {
     let mut m = Module::new();
     let f64_ty = m.get_or_create_type(TypeDescriptor::scalar(TypeKind::Float, 64));
     let i32_ty = m.get_or_create_type(TypeDescriptor::scalar(TypeKind::Signed, 32));
-    let mut f = Function::new(1, i32_ty);
+    let mut f = Function::new(vec![f64_ty], i32_ty);
     let a = f.get_param_reg(0);
     let dst = f.alloc_reg();
     f.fp_to_si(None, i32_ty, dst, f64_ty, a);
@@ -1074,7 +1074,7 @@ fn test_fp_ext_trunc() {
     let f32_ty = m.get_or_create_type(TypeDescriptor::scalar(TypeKind::Float, 32));
     let f64_ty = m.get_or_create_type(TypeDescriptor::scalar(TypeKind::Float, 64));
     let ext_id = {
-        let mut f = Function::new(1, f64_ty);
+        let mut f = Function::new(vec![f32_ty], f64_ty);
         let a = f.get_param_reg(0);
         let dst = f.alloc_reg();
         f.fp_ext(None, f64_ty, dst, f32_ty, a);
@@ -1083,7 +1083,7 @@ fn test_fp_ext_trunc() {
         m.add_function(f)
     };
     let trunc_id = {
-        let mut f = Function::new(1, f32_ty);
+        let mut f = Function::new(vec![f64_ty], f32_ty);
         let a = f.get_param_reg(0);
         let dst = f.alloc_reg();
         f.fp_trunc(None, f32_ty, dst, f64_ty, a);
@@ -1122,7 +1122,7 @@ fn test_fp_ext_trunc() {
 fn test_branch_taken() {
     let (mut m, ty) = i32_module();
     let bool_ty = m.get_or_create_type(TypeDescriptor::BOOL);
-    let mut f = Function::new(1, ty);
+    let mut f = Function::new(vec![bool_ty], ty);
     let cond = f.get_param_reg(0);
     let yes = f.alloc_reg();
     let no = f.alloc_reg();
@@ -1163,7 +1163,7 @@ fn test_branch_taken() {
 #[test]
 fn test_switch() {
     let (mut m, ty) = i32_module();
-    let mut f = Function::new(1, ty);
+    let mut f = Function::new(vec![ty], ty);
     let idx = f.get_param_reg(0);
     let dst = f.alloc_reg();
     let lbl0 = f.alloc_label();
@@ -1230,7 +1230,7 @@ fn test_switch() {
 #[test]
 fn test_loop_sum() {
     let (mut m, ty) = i32_module();
-    let mut f = Function::new(1, ty);
+    let mut f = Function::new(vec![ty], ty);
 
     let n = f.get_param_reg(0);
     let acc = f.alloc_reg();
@@ -1296,7 +1296,7 @@ fn test_call() {
 
     // double(x) = x * 2
     let double_fid = FunctionId::new(0);
-    let mut double = Function::new(1, ty);
+    let mut double = Function::new(vec![ty], ty);
     let x = double.get_param_reg(0);
     let two = double.alloc_reg();
     let dst = double.alloc_reg();
@@ -1307,7 +1307,7 @@ fn test_call() {
     m.add_function(double);
 
     // caller(x) = double(x) + 1
-    let mut caller = Function::new(1, ty);
+    let mut caller = Function::new(vec![ty], ty);
     let x2 = caller.get_param_reg(0);
     let res = caller.alloc_reg();
     let one = caller.alloc_reg();
@@ -1335,7 +1335,7 @@ fn test_call_tail() {
 
     // factorial_acc(n, acc): tail-recursive
     let fac_fid = FunctionId::new(0);
-    let mut fac = Function::new(2, ty);
+    let mut fac = Function::new(vec![ty, ty], ty);
     let n = fac.get_param_reg(0);
     let acc = fac.get_param_reg(1);
     let cond = fac.alloc_reg();
@@ -1360,7 +1360,7 @@ fn test_call_tail() {
     m.add_function(fac);
 
     // entry: factorial(n) = factorial_acc(n, 1)
-    let mut entry = Function::new(1, ty);
+    let mut entry = Function::new(vec![ty], ty);
     let n2 = entry.get_param_reg(0);
     let one2 = entry.alloc_reg();
     let dst = entry.alloc_reg();
@@ -1395,7 +1395,7 @@ fn test_heap_alloc_store_load_free() {
     let i32_ty = m.get_or_create_type(TypeDescriptor::scalar(TypeKind::Signed, 32));
     let usize_ty = m.get_or_create_type(TypeDescriptor::scalar(TypeKind::Unsigned, 64));
 
-    let mut f = Function::new(1, i32_ty);
+    let mut f = Function::new(vec![i32_ty], i32_ty);
     let val = f.get_param_reg(0);
     let ptr = f.alloc_reg();
     let sz = f.alloc_reg();
@@ -1423,7 +1423,7 @@ fn test_load_off_store_off() {
     let usize_ty = m.get_or_create_type(TypeDescriptor::scalar(TypeKind::Unsigned, 64));
 
     // Allocate 8 bytes, store two i32s at offset 0 and 4, load them back and add.
-    let mut f = Function::new(2, i32_ty);
+    let mut f = Function::new(vec![i32_ty, i32_ty], i32_ty);
     let a = f.get_param_reg(0);
     let b = f.get_param_reg(1);
     let ptr = f.alloc_reg();
@@ -1463,7 +1463,7 @@ fn test_mem_copy_and_zero() {
     let i32_ty = m.get_or_create_type(TypeDescriptor::scalar(TypeKind::Signed, 32));
     let usize_ty = m.get_or_create_type(TypeDescriptor::scalar(TypeKind::Unsigned, 64));
 
-    let mut f = Function::new(1, i32_ty);
+    let mut f = Function::new(vec![i32_ty], i32_ty);
     let src_val = f.get_param_reg(0);
     let src = f.alloc_reg();
     let dst = f.alloc_reg();
@@ -1500,7 +1500,7 @@ fn test_static_memory_read_write() {
     let i32_ty = m.get_or_create_type(TypeDescriptor::scalar(TypeKind::Signed, 32));
     let s = m.add_static_zeroed(4, 4);
 
-    let mut f = Function::new(1, i32_ty);
+    let mut f = Function::new(vec![i32_ty], i32_ty);
     let val = f.get_param_reg(0);
     let ptr = f.alloc_reg();
     let out = f.alloc_reg();
@@ -1523,7 +1523,7 @@ fn test_static_bytes_init() {
     let init_bytes = 0xDEADBEEFu32.to_le_bytes();
     let s = m.add_static_bytes(&init_bytes, 4);
 
-    let mut f = Function::new(0, i32_ty);
+    let mut f = Function::new(vec![], i32_ty);
     let ptr = f.alloc_reg();
     let out = f.alloc_reg();
 
@@ -1545,7 +1545,7 @@ fn test_const_data() {
     let bytes = 42i32.to_le_bytes();
     let did = m.intern_raw(i32_ty, &bytes);
 
-    let mut f = Function::new(0, i32_ty);
+    let mut f = Function::new(vec![], i32_ty);
     let dst = f.alloc_reg();
     f.const_data(None, i32_ty, dst, did);
     f.ret(None, i32_ty, dst);
@@ -1563,7 +1563,7 @@ fn test_atomic_load_store() {
     let i32_ty = m.get_or_create_type(TypeDescriptor::scalar(TypeKind::Signed, 32));
     // let s = m.add_static_zeroed(4, 4);
 
-    let mut f = Function::new(1, i32_ty);
+    let mut f = Function::new(vec![i32_ty], i32_ty);
     let val = f.get_param_reg(0);
     let ptr = f.alloc_reg();
     let out = f.alloc_reg();
@@ -1585,7 +1585,7 @@ fn test_atomic_add() {
     let i32_ty = m.get_or_create_type(TypeDescriptor::scalar(TypeKind::Signed, 32));
     let s = m.add_static_bytes(&10i32.to_le_bytes(), 4);
 
-    let mut f = Function::new(1, i32_ty);
+    let mut f = Function::new(vec![i32_ty], i32_ty);
     let val = f.get_param_reg(0);
     let ptr = f.alloc_reg();
     let old = f.alloc_reg();
@@ -1611,7 +1611,7 @@ fn test_atomic_cmpxchg_success() {
     let bool_ty = m.get_or_create_type(TypeDescriptor::BOOL);
     let s = m.add_static_bytes(&42i32.to_le_bytes(), 4);
 
-    let mut f = Function::new(2, bool_ty);
+    let mut f = Function::new(vec![i32_ty, i32_ty], bool_ty);
     let expected = f.get_param_reg(0);
     let desired = f.get_param_reg(1);
     let ptr = f.alloc_reg();
@@ -1655,7 +1655,7 @@ fn test_atomic_swap() {
     let i32_ty = m.get_or_create_type(TypeDescriptor::scalar(TypeKind::Signed, 32));
     let s = m.add_static_bytes(&7i32.to_le_bytes(), 4);
 
-    let mut f = Function::new(1, i32_ty);
+    let mut f = Function::new(vec![i32_ty], i32_ty);
     let new_val = f.get_param_reg(0);
     let ptr = f.alloc_reg();
     let old = f.alloc_reg();
@@ -1680,7 +1680,7 @@ fn test_select() {
     let i32_ty = m.get_or_create_type(TypeDescriptor::scalar(TypeKind::Signed, 32));
     let _bool_ty = m.get_or_create_type(TypeDescriptor::BOOL);
 
-    let mut f = Function::new(3, i32_ty);
+    let mut f = Function::new(vec![i32_ty, i32_ty, i32_ty], i32_ty);
     let cond = f.get_param_reg(0);
     let a = f.get_param_reg(1);
     let b = f.get_param_reg(2);
@@ -1719,7 +1719,7 @@ fn test_size_of_align_of() {
     let usize_ty = m.get_or_create_type(TypeDescriptor::scalar(TypeKind::Unsigned, 64));
 
     let sz_id = {
-        let mut f = Function::new(0, usize_ty);
+        let mut f = Function::new(vec![], usize_ty);
         let dst = f.alloc_reg();
         f.size_of(None, dst, i64_ty);
         f.ret(None, usize_ty, dst);
@@ -1727,7 +1727,7 @@ fn test_size_of_align_of() {
         m.add_function(f)
     };
     let al_id = {
-        let mut f = Function::new(0, usize_ty);
+        let mut f = Function::new(vec![], usize_ty);
         let dst = f.alloc_reg();
         f.align_of(None, dst, i32_ty);
         f.ret(None, usize_ty, dst);
@@ -1745,7 +1745,7 @@ fn test_spin_hint_and_breakpoint_no_crash() {
     // These ops should execute without panicking.
     let mut m = Module::new();
     let i32_ty = m.get_or_create_type(TypeDescriptor::scalar(TypeKind::Signed, 32));
-    let mut f = Function::new(0, i32_ty);
+    let mut f = Function::new(vec![], i32_ty);
     let dst = f.alloc_reg();
     f.spin_hint(None);
     // f.breakpoint(None);
@@ -1759,7 +1759,7 @@ fn test_spin_hint_and_breakpoint_no_crash() {
 fn test_fence() {
     let mut m = Module::new();
     let i32_ty = m.get_or_create_type(TypeDescriptor::scalar(TypeKind::Signed, 32));
-    let mut f = Function::new(1, i32_ty);
+    let mut f = Function::new(vec![i32_ty], i32_ty);
     let a = f.get_param_reg(0);
     f.fence(None, MemOrder::SeqCst);
     f.ret(None, i32_ty, a);
@@ -1775,7 +1775,7 @@ fn test_prefetch_no_crash() {
     let mut m = Module::new();
     let i32_ty = m.get_or_create_type(TypeDescriptor::scalar(TypeKind::Signed, 32));
     let s = m.add_static_zeroed(4, 4);
-    let mut f = Function::new(0, i32_ty);
+    let mut f = Function::new(vec![], i32_ty);
     let ptr = f.alloc_reg();
     let dst = f.alloc_reg();
     f.static_addr(None, ptr, s);
@@ -1795,7 +1795,7 @@ fn test_guard_non_null_passes() {
     let mut m = Module::new();
     let i32_ty = m.get_or_create_type(TypeDescriptor::scalar(TypeKind::Signed, 32));
     let usize_ty = m.get_or_create_type(TypeDescriptor::scalar(TypeKind::Unsigned, 64));
-    let mut f = Function::new(0, i32_ty);
+    let mut f = Function::new(vec![], i32_ty);
     let ptr = f.alloc_reg();
     let sz = f.alloc_reg();
     let al = f.alloc_reg();
@@ -1823,7 +1823,7 @@ fn test_func_addr_call_indirect() {
 
     // inc(x) = x + 1
     let inc_fid = FunctionId::new(0);
-    let mut inc = Function::new(1, i32_ty);
+    let mut inc = Function::new(vec![i32_ty], i32_ty);
     let x = inc.get_param_reg(0);
     let one = inc.alloc_reg();
     let dst = inc.alloc_reg();
@@ -1834,7 +1834,7 @@ fn test_func_addr_call_indirect() {
     m.add_function(inc);
 
     // caller: load fn ptr, call indirect
-    let mut caller = Function::new(1, i32_ty);
+    let mut caller = Function::new(vec![i32_ty], i32_ty);
     let arg = caller.get_param_reg(0);
     let fn_ptr = caller.alloc_reg();
     let result = caller.alloc_reg();
@@ -1858,7 +1858,7 @@ fn test_func_addr_call_ffi() {
     let mut m = Module::new();
     let i32_ty = m.get_or_create_type(TypeDescriptor::I32);
 
-    let mut f = Function::new(1, i32_ty);
+    let mut f = Function::new(vec![i32_ty], i32_ty);
     let r0 = f.get_param_reg(0); // n (input)
 
     let abs = m.get_or_create_extern_symbol(
@@ -1888,7 +1888,7 @@ fn test_func_addr_call_ffi_vargs() {
     let mut m = Module::new();
     let i32_ty = m.get_or_create_type(TypeDescriptor::I32);
 
-    let mut f = Function::new(2, i32_ty);
+    let mut f = Function::new(vec![i32_ty, i32_ty], i32_ty);
     let r0 = f.get_param_reg(0); // n (input)
     let count_ptr = f.get_param_reg(1);
 

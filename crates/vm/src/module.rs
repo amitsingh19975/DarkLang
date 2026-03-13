@@ -9,16 +9,16 @@ use crate::{
     r#extern::{ExternId, ExternSymbol},
     function::Function,
     ids::{DataId, FunctionId, StaticId, TypeId},
-    mat_alloc::MatrixBlockAllocator,
     memory::{ModuleMemory, PendingData, PendingStatic, StaticInit},
     types::TypeDescriptor,
     value::Value,
 };
 
+#[derive(Debug)]
 pub struct Module {
     pub(crate) functions: ValueStore<Function, FunctionId>,
     /// Types mapping
-    pub(crate) types: ValueStore<TypeDescriptor, TypeId>,
+    pub(crate) types: UniqueValueStore<TypeDescriptor, TypeId>,
     /// Dedup map for types
     types_dedup: AHashMap<TypeDescriptor, TypeId>,
     /// String store
@@ -71,7 +71,7 @@ impl Module {
         self.functions.get_mut(id)
     }
 
-    pub fn get_types_mapping(&self) -> &[TypeDescriptor] {
+    pub fn get_types_mapping(&self) -> &[Box<TypeDescriptor>] {
         self.types.as_slice()
     }
 
@@ -83,6 +83,20 @@ impl Module {
         let idx = self.types.add(ty);
         self.types_dedup.insert(ty, idx);
         return idx;
+    }
+
+    pub fn get_type(&self, ty: TypeDescriptor) -> Option<TypeId> {
+        self.types_dedup.get(&ty).copied()
+    }
+
+    pub fn void_ty() -> TypeId {
+        // This is '0' by design
+        TypeId::new(0)
+    }
+
+    pub fn opaque_ptr_ty() -> TypeId {
+        // This is '1' by design
+        TypeId::new(1)
     }
 
     pub fn get_c_str_type(&mut self) -> (TypeId, TypeDescriptor) {
