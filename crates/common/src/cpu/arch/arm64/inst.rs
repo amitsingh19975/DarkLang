@@ -743,6 +743,109 @@ pub enum Inst {
     Bfmlalt,
     /// BFMMLA - Matrix Multiply-Add (128-bit only).
     Bfmmla,
+
+    // ── SME: streaming mode control ──────────────────────────────────────────
+    /// SMSTART SM — enable streaming SVE mode (PSTATE.SM = 1).
+    /// Fixed encoding. Alias for MSR SVCR, #1 (SM-only form).
+    /// Requires FEAT_SME.
+    SmstartSm,
+
+    /// SMSTART ZA — enable ZA storage (PSTATE.ZA = 1).
+    /// Fixed encoding. Alias for MSR SVCR, #2.
+    SmstartZa,
+
+    /// SMSTART — enable both streaming SVE mode and ZA.
+    /// Alias for MSR SVCR, #3.
+    SmstartBoth,
+
+    /// SMSTOP SM — disable streaming SVE mode (PSTATE.SM = 0).
+    SmstopSm,
+
+    /// SMSTOP ZA — disable ZA storage (PSTATE.ZA = 0).
+    SmstopZa,
+
+    /// SMSTOP — disable both streaming SVE mode and ZA.
+    SmstopBoth,
+
+    // ── SME: ZA management ───────────────────────────────────────────────────
+    /// ZERO { <mask> } — zero selected ZA tiles.
+    /// base() = 0xC008_0000; OR in `(imm8 as u32) << 8` for the tile mask.
+    /// imm8 = 0xFF zeros all ZA (ZERO { ZA }), individual bits select tiles.
+    ZeroZa,
+
+    // ── SME: FP outer product ─────────────────────────────────────────────────
+    /// FMOPA ZAd.S, Pn/M, Pm/M, Zn.S, Zm.S — FP32 outer product accumulate.
+    /// dst[row][col] += Zn[row] * Zm[col]  (predicated).
+    /// Requires FEAT_SME. Operand fields in base() are zeroed; acc bit [15] is
+    /// controlled by the emitter method (set for MOPA, clear for MOPS).
+    Fmopa,
+
+    /// FMOPS ZAd.S, Pn/M, Pm/M, Zn.S, Zm.S — FP32 outer product subtract.
+    Fmops,
+
+    /// FMOPA ZAd.H, Pn/M, Pm/M, Zn.H, Zm.H — FP16 outer product accumulate.
+    /// Requires FEAT_SME_F16F16.
+    FmopaH,
+
+    /// FMOPS ZAd.H, Pn/M, Pm/M, Zn.H, Zm.H — FP16 outer product subtract.
+    FmopsH,
+
+    /// BFMOPA ZAd.S, Pn/M, Pm/M, Zn.BH, Zm.BH — BF16→FP32 outer product acc.
+    /// Requires FEAT_BF16 + FEAT_SME.
+    Bfmopa,
+
+    /// BFMOPS ZAd.S, Pn/M, Pm/M, Zn.BH, Zm.BH — BF16→FP32 outer product sub.
+    Bfmops,
+
+    // ── SME: integer outer product ────────────────────────────────────────────
+    /// SMOPA ZAd.S, Pn/M, Pm/M, Zn.B, Zm.B — i8×i8→i32 signed outer product acc.
+    /// Requires FEAT_SME.
+    Smopa,
+
+    /// SMOPS ZAd.S, Pn/M, Pm/M, Zn.B, Zm.B — i8×i8→i32 signed outer product sub.
+    Smops,
+
+    /// UMOPA ZAd.S, Pn/M, Pm/M, Zn.B, Zm.B — u8×u8→u32 unsigned outer product acc.
+    Umopa,
+
+    /// UMOPS ZAd.S, Pn/M, Pm/M, Zn.B, Zm.B — u8×u8→u32 unsigned outer product sub.
+    Umops,
+
+    /// SMOPA ZAd.D, Pn/M, Pm/M, Zn.H, Zm.H — i16×i16→i64 signed outer product acc.
+    /// Requires FEAT_SME_I16I64.
+    Smopa16,
+
+    /// SMOPS ZAd.D, Pn/M, Pm/M, Zn.H, Zm.H — i16×i16→i64 signed outer product sub.
+    Smops16,
+
+    /// UMOPA ZAd.D, Pn/M, Pm/M, Zn.H, Zm.H — u16×u16→u64 unsigned outer product acc.
+    Umopa16,
+
+    /// UMOPS ZAd.D, Pn/M, Pm/M, Zn.H, Zm.H — u16×u16→u64 unsigned outer product sub.
+    Umops16,
+
+    // ── SME: ZA tile-slice load/store ─────────────────────────────────────────
+    /// LD1B { ZAd.H[Ws, #off4] }, Pg/Z, [Rn, Rm] — load byte tile slice.
+    ZaLd1B,
+    /// LD1H { ZAd.H[Ws, #off4] }, Pg/Z, [Rn, Rm, LSL #1] — load halfword tile slice.
+    ZaLd1H,
+    /// LD1W { ZAd.H[Ws, #off4] }, Pg/Z, [Rn, Rm, LSL #2] — load word tile slice.
+    ZaLd1W,
+    /// LD1D { ZAd.H[Ws, #off4] }, Pg/Z, [Rn, Rm, LSL #3] — load doubleword tile slice.
+    ZaLd1D,
+    /// LD1Q { ZAd.H[Ws, #off4] }, Pg/Z, [Rn, Rm, LSL #4] — load quadword tile slice.
+    ZaLd1Q,
+
+    /// ST1B { ZAd.H[Ws, #off4] }, Pg, [Rn, Rm]
+    ZaSt1B,
+    /// ST1H { ZAd.H[Ws, #off4] }, Pg, [Rn, Rm, LSL #1]
+    ZaSt1H,
+    /// ST1W { ZAd.H[Ws, #off4] }, Pg, [Rn, Rm, LSL #2]
+    ZaSt1W,
+    /// ST1D { ZAd.H[Ws, #off4] }, Pg, [Rn, Rm, LSL #3]
+    ZaSt1D,
+    /// ST1Q { ZAd.H[Ws, #off4] }, Pg, [Rn, Rm, LSL #4]
+    ZaSt1Q,
 }
 
 impl Inst {
@@ -1022,6 +1125,97 @@ impl Inst {
             Self::Bfmlalb => 0x6EC0_FC00, // Q=1 (Baked), bit 10=0
             Self::Bfmlalt => 0x6EC0_FC08, // Q=1 (Baked), bit 10=1
             Self::Bfmmla => 0x6E40_EC00,  // Q=1 (Baked)
+
+            // -----------------------------------------------------------------
+            // SME: streaming mode (MSR SVCR aliases — fixed encodings)
+            // ARM DDI0487 §C6.2.362 SMSTART / §C6.2.363 SMSTOP
+            // -----------------------------------------------------------------
+            Self::SmstartSm => 0xD503_437F,
+            Self::SmstartZa => 0xD503_477F,
+            Self::SmstartBoth => 0xD503_4B7F,
+            Self::SmstopSm => 0xD503_413F,
+            Self::SmstopZa => 0xD503_453F,
+            Self::SmstopBoth => 0xD503_493F,
+
+            // -----------------------------------------------------------------
+            // SME: ZA zeroing
+            // ZERO — C.4.1.2 "SME ZA tile zeroing"
+            //   [31:24] = 0xC0, [23:16] = 0x08, [15:8] = imm8 (tile mask),
+            //   [7:0] = 0x00.  imm8 ORed in by the emitter (not part of base).
+            // -----------------------------------------------------------------
+            Self::ZeroZa => 0xC008_0000,
+
+            // -----------------------------------------------------------------
+            // SME: outer product instructions
+            //
+            // Common operand field layout (all outer-product forms):
+            //   [20:16] = Zm   (5-bit Z register, col vector)
+            //   [15]    = acc  (1 = MOPA/accumulate, 0 = MOPS/subtract)
+            //   [14:13] = 00   (fixed)
+            //   [12:10] = Pm   (3-bit predicate, col mask P0-P7)
+            //   [9:5]   = Zn   (5-bit Z register, row vector)
+            //   [4:2]   = Pn   (3-bit predicate, row mask P0-P7)
+            //   [1:0]   = ZAd  (tile index; width depends on element size)
+            //
+            // The base() has acc=0 (subtract form); the emitter ORs in (1<<15)
+            // for the accumulate variant so both mopa/mops share one Inst.
+            //
+            // ARM DDI0617 (SME ISA) §C4.1 "Outer product"
+            // -----------------------------------------------------------------
+
+            // FP32 outer product — FMOPA/FMOPS ZAd.S
+            //   [31]=1, [23:22]=10 (size=S), [21]=1 (outer product marker)
+            Self::Fmopa | Self::Fmops => 0x80A0_0000,
+
+            // FP16 outer product — FMOPA/FMOPS ZAd.H (FEAT_SME_F16F16)
+            //   [31]=1, [23:22]=01 (size=H), [21]=1
+            Self::FmopaH | Self::FmopsH => 0x8060_0000,
+
+            // BF16→FP32 outer product — BFMOPA/BFMOPS ZAd.S
+            //   [31]=1, [24]=1 (BF16 variant), [23:22]=10 (acc=S), [21]=1
+            Self::Bfmopa | Self::Bfmops => 0x81A0_0000,
+
+            // Signed i8×i8→i32 outer product — SMOPA/SMOPS ZAd.S
+            //   [31:29]=100, [28:25]=0001 (integer, signed, S-form), [21]=1
+            Self::Smopa | Self::Smops => 0xA0A0_0000,
+
+            // Unsigned u8×u8→u32 outer product — UMOPA/UMOPS ZAd.S
+            //   [28:25]=0000 (unsigned)
+            Self::Umopa | Self::Umops => 0xA8A0_0000,
+
+            // Signed i16×i16→i64 outer product — SMOPA/SMOPS ZAd.D (FEAT_SME_I16I64)
+            //   size=D ([23:22]=11)
+            Self::Smopa16 | Self::Smops16 => 0xC0E0_0000,
+
+            // Unsigned u16×u16→u64 outer product — UMOPA/UMOPS ZAd.D
+            Self::Umopa16 | Self::Umops16 => 0xC8E0_0000,
+
+            // -----------------------------------------------------------------
+            // SME: ZA tile-slice load/store
+            //
+            // Common field layout:
+            //   [31:25] = 1110 000                      (SME memory)
+            //   [24]    = 0=store / 1=load
+            //   [23:22] = sz  (B=00 H=01 W=10 D=11 Q=special)
+            //   [21]    = V   (0=horizontal / 1=vertical)
+            //   [20:16] = Rm  (offset register, scaled by element size)
+            //   [12:10] = Pg  (3-bit SVE predicate P0-P7)
+            //   [9:5]   = Rn  (base address register)
+            //   [4]     = ZAd high bit (for wider tiles)
+            //   [3:0]   = off4 (slice offset within predicate group)
+            //
+            // ARM DDI0617 §C4.1 "ZA tile load and store"
+            // -----------------------------------------------------------------
+            Self::ZaLd1B => 0xE400_0000, // load,  sz=B(00), H-slice
+            Self::ZaLd1H => 0xE440_0000, // load,  sz=H(01)
+            Self::ZaLd1W => 0xE480_0000, // load,  sz=W(10)
+            Self::ZaLd1D => 0xE4C0_0000, // load,  sz=D(11)
+            Self::ZaLd1Q => 0xE4C0_0200, // load,  Q-form (extra bit)
+            Self::ZaSt1B => 0xE410_0000, // store, sz=B
+            Self::ZaSt1H => 0xE450_0000, // store, sz=H (bit[24]=0, bit[20]=1 for ST?)
+            Self::ZaSt1W => 0xE490_0000, // store, sz=W
+            Self::ZaSt1D => 0xE4D0_0000, // store, sz=D
+            Self::ZaSt1Q => 0xE4D0_0200, // store, Q-form
         }
     }
 
@@ -1323,6 +1517,44 @@ impl Inst {
             "bfmlalt" => Self::Bfmlalt,
             "bfmmla" => Self::Bfmmla,
 
+            // -- SME: streaming mode (SMSTART / SMSTOP) -----------------------
+            "smstart" => Self::SmstartBoth,
+            "smstart.sm" => Self::SmstartSm,
+            "smstart.za" => Self::SmstartZa,
+            "smstop" => Self::SmstopBoth,
+            "smstop.sm" => Self::SmstopSm,
+            "smstop.za" => Self::SmstopZa,
+
+            // -- SME: ZA zeroing ----------------------------------------------
+            "zero" => Self::ZeroZa,
+
+            // -- SME: outer product -------------------------------------------
+            "fmopa" => Self::Fmopa,
+            "fmops" => Self::Fmops,
+            "fmopa.h" | "fmopa16" => Self::FmopaH,
+            "fmops.h" | "fmops16" => Self::FmopsH,
+            "bfmopa" => Self::Bfmopa,
+            "bfmops" => Self::Bfmops,
+            "smopa" => Self::Smopa,
+            "smops" => Self::Smops,
+            "umopa" => Self::Umopa,
+            "umops" => Self::Umops,
+            "smopa.d" | "smopa16" => Self::Smopa16,
+            "smops.d" | "smops16" => Self::Smops16,
+            "umopa.d" | "umopa16" => Self::Umopa16,
+            "umops.d" | "umops16" => Self::Umops16,
+
+            // -- SME: ZA tile load / store ------------------------------------
+            "ld1b.za" => Self::ZaLd1B,
+            "ld1h.za" => Self::ZaLd1H,
+            "ld1w.za" => Self::ZaLd1W,
+            "ld1d.za" => Self::ZaLd1D,
+            "ld1q.za" => Self::ZaLd1Q,
+            "st1b.za" => Self::ZaSt1B,
+            "st1h.za" => Self::ZaSt1H,
+            "st1w.za" => Self::ZaSt1W,
+            "st1d.za" => Self::ZaSt1D,
+            "st1q.za" => Self::ZaSt1Q,
             _ => return None,
         })
     }
@@ -1562,6 +1794,45 @@ impl Inst {
             Self::Bfmlalb => "bfmlalb",
             Self::Bfmlalt => "bfmlalt",
             Self::Bfmmla => "bfmmla",
+
+            // -- SME: streaming mode ------------------------------------------
+            Self::SmstartBoth => "smstart",
+            Self::SmstartSm => "smstart.sm",
+            Self::SmstartZa => "smstart.za",
+            Self::SmstopBoth => "smstop",
+            Self::SmstopSm => "smstop.sm",
+            Self::SmstopZa => "smstop.za",
+
+            // -- SME: ZA zeroing ----------------------------------------------
+            Self::ZeroZa => "zero",
+
+            // -- SME: outer product -------------------------------------------
+            Self::Fmopa => "fmopa",
+            Self::Fmops => "fmops",
+            Self::FmopaH => "fmopa.h",
+            Self::FmopsH => "fmops.h",
+            Self::Bfmopa => "bfmopa",
+            Self::Bfmops => "bfmops",
+            Self::Smopa => "smopa",
+            Self::Smops => "smops",
+            Self::Umopa => "umopa",
+            Self::Umops => "umops",
+            Self::Smopa16 => "smopa.d",
+            Self::Smops16 => "smops.d",
+            Self::Umopa16 => "umopa.d",
+            Self::Umops16 => "umops.d",
+
+            // -- SME: ZA tile load / store ------------------------------------
+            Self::ZaLd1B => "ld1b.za",
+            Self::ZaLd1H => "ld1h.za",
+            Self::ZaLd1W => "ld1w.za",
+            Self::ZaLd1D => "ld1d.za",
+            Self::ZaLd1Q => "ld1q.za",
+            Self::ZaSt1B => "st1b.za",
+            Self::ZaSt1H => "st1h.za",
+            Self::ZaSt1W => "st1w.za",
+            Self::ZaSt1D => "st1d.za",
+            Self::ZaSt1Q => "st1q.za",
         }
     }
 }

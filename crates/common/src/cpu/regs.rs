@@ -2,10 +2,15 @@ use crate::target::{TargetArch, TargetTriple};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RegClass {
-    GPR,     // General Purpose
-    Float,   // Floating Point (usually Scalar)
-    Vector,  // SIMD (XMM, YMM, ZMM, Neon, V-Ext)
-    Special, // PC, SP, FLAGS
+    GPR,         // General Purpose
+    Float,       // Floating Point (usually Scalar)
+    Vector,      // SIMD (XMM, YMM, ZMM, Neon, V-Ext)
+    Special,     // PC, SP, FLAGS
+    ScalableVec, // SVE scalable Z registers (Z0-Z31). Width is runtime-determined (SVL).
+
+    /// SVE predicate registers (P0-P15) and FFR (index 16).
+    /// Predicate width = SVL / 8 bits at runtime; stored as 0 here.
+    Predicate,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -26,6 +31,12 @@ impl PhysReg {
     }
     pub fn is_vector(&self) -> bool {
         matches!(self.class, RegClass::Vector)
+    }
+    pub fn is_scalable_vec(&self) -> bool {
+        matches!(self.class, RegClass::ScalableVec)
+    }
+    pub fn is_predicate(&self) -> bool {
+        matches!(self.class, RegClass::Predicate)
     }
 }
 

@@ -3437,7 +3437,7 @@ impl<'a> Arm64Emitter<'a> {
                     return Err(AsmError::ConstantTooWide { dst, value: imm });
                 }
 
-                self.mov_const_gpr(dst, imm as i64)
+                return self.mov_const_gpr(dst, imm as i64);
             }
             crate::cpu::regs::RegClass::Float => {
                 // Transfer the bit-pattern via scratch GPR X16/W16, then FMOV.
@@ -3466,7 +3466,7 @@ impl<'a> Arm64Emitter<'a> {
                         });
                     }
                 };
-                self.fmov_from_gpr(dst, scratch)
+                return self.fmov_from_gpr(dst, scratch);
             }
             crate::cpu::regs::RegClass::Vector => {
                 let lo = (imm as u128 & 0xFFFF_FFFF_FFFF_FFFF) as u64;
@@ -3505,14 +3505,19 @@ impl<'a> Arm64Emitter<'a> {
                 self.emit(Inst::B.base() | 5u32)?; // B +5 instructions = +20 bytes past this word
                 self.buf.push_u64(lo)?;
                 self.buf.push_u64(hi)?;
-
-                Ok(())
+                return Ok(());
             }
-            crate::cpu::regs::RegClass::Special => Err(AsmError::InvalidDst {
-                dst,
-                reason: "cannot mov_const into SP/PC/NZCV -- use mov_sp_to / msr",
-            }),
-        }
+            crate::cpu::regs::RegClass::Special => {
+                return Err(AsmError::InvalidDst {
+                    dst,
+                    reason: "cannot mov_const into SP/PC/NZCV -- use mov_sp_to / msr",
+                });
+            }
+            crate::cpu::regs::RegClass::ScalableVec => self.mov_const_z(dst, imm)?,
+            crate::cpu::regs::RegClass::Predicate => self.mov_const_p(dst, imm)?,
+        };
+
+        Ok(())
     }
 
     /// Materialise a GPR constant using MOVZ + up to three MOVK instructions.
@@ -3594,5 +3599,879 @@ impl<'a> Arm64Emitter<'a> {
         self.ldp_post(X29, LR, SP, 2)?; // imm7=+2 => byte offset=+16
         self.ret()?;
         Ok(())
+    }
+}
+
+// =============================================================================
+// MARK: arm64.rs — new emitter methods
+//        Add a new `impl` block at the end of the file, after the existing
+//        `impl<'a> Arm64Emitter<'a>` blocks.
+// =============================================================================
+
+// =============================================================================
+// SME — Scalable Matrix Extension
+// =============================================================================
+
+impl<'a> Arm64Emitter<'a> {
+    // =========================================================================
+    // MARK: Streaming mode
+    // =========================================================================
+
+    /// SMSTART SM — enter streaming SVE mode.
+    /// Clobbers: PSTATE.SM, all SVE/SIMD registers become unpredictable if
+    /// they were in non-streaming state.  Requires FEAT_SME.
+    pub fn smstart_sm(&mut self) -> Result<(), AsmError> {
+        self.emit(Inst::SmstartSm.base())?;
+        Ok(())
+    }
+
+    /// SMSTART ZA — enable the ZA storage array.
+    /// Must be called in streaming mode or before the first ZA access.
+    pub fn smstart_za(&mut self) -> Result<(), AsmError> {
+        self.emit(Inst::SmstartZa.base())?;
+        Ok(())
+    }
+
+    /// SMSTART — enable both streaming SVE mode and ZA.
+    pub fn smstart(&mut self) -> Result<(), AsmError> {
+        self.emit(Inst::SmstartBoth.base())?;
+        Ok(())
+    }
+
+    /// SMSTOP SM — leave streaming SVE mode, entering non-streaming mode.
+    pub fn smstop_sm(&mut self) -> Result<(), AsmError> {
+        self.emit(Inst::SmstopSm.base())?;
+        Ok(())
+    }
+
+    /// SMSTOP ZA — disable the ZA storage array (contents lost).
+    pub fn smstop_za(&mut self) -> Result<(), AsmError> {
+        self.emit(Inst::SmstopZa.base())?;
+        Ok(())
+    }
+
+    /// SMSTOP — disable both streaming SVE mode and ZA.
+    pub fn smstop(&mut self) -> Result<(), AsmError> {
+        self.emit(Inst::SmstopBoth.base())?;
+        Ok(())
+    }
+
+    // =========================================================================
+    // MARK: ZA management
+    // =========================================================================
+
+    /// ZERO { ZA } — zero the entire ZA array.
+    ///
+    /// Pass `0xFF` to zero all eight S-tile groups simultaneously.
+    /// Individual bits select individual ZA tiles (bit 0 = ZA0.S etc.).
+    pub fn zero_za(&mut self, tile_mask: u8) -> Result<(), AsmError> {
+        self.emit(Inst::ZeroZa.base() | ((tile_mask as u32) << 8))?;
+        Ok(())
+    }
+
+    // =========================================================================
+    // MARK: Outer product helpers
+    // =========================================================================
+
+    /// Encode fields common to all SME outer-product instructions:
+    ///
+    /// ```text
+    /// [20:16] Zm   — column Z register (Z0-Z31)
+    /// [15]    acc  — 1 = accumulate (MOPA), 0 = subtract (MOPS)
+    /// [12:10] Pm   — column predicate (P0-P7)
+    /// [9:5]   Zn   — row Z register (Z0-Z31)
+    /// [4:2]   Pn   — row predicate (P0-P7)
+    /// [1:0]   za   — ZA tile index (width depends on element size)
+    /// ```
+    #[inline]
+    fn sme_op(
+        base: u32,
+        zm: RegView, // col Z-reg
+        pm: u8,      // col predicate 0-7
+        zn: RegView, // row Z-reg
+        pn: u8,      // row predicate 0-7
+        za: u8,      // ZA tile index
+        acc: bool,   // true = MOPA, false = MOPS
+    ) -> u32 {
+        base | ((Self::ri(zm) & 0x1F) << 16)
+            | ((acc as u32) << 15)
+            | (((pm & 0x7) as u32) << 10)
+            | ((Self::ri(zn) & 0x1F) << 5)
+            | (((pn & 0x7) as u32) << 2)
+            | (za as u32 & 0x3)
+    }
+
+    // =========================================================================
+    // MARK: FP outer product
+    // =========================================================================
+
+    /// FMOPA / FMOPS ZAd.S, Pn/M, Pm/M, Zn.S, Zm.S
+    ///
+    /// `za_tile`: 0-3 (four 32-bit tiles in ZA).
+    /// `acc = true` emits FMOPA (+=), `acc = false` emits FMOPS (-=).
+    pub fn fmopa_s(
+        &mut self,
+        za_tile: u8,
+        pn: u8,
+        pm: u8,
+        zn: RegView,
+        zm: RegView,
+        acc: bool,
+    ) -> Result<(), AsmError> {
+        self.emit(Self::sme_op(
+            Inst::Fmopa.base(),
+            zm,
+            pm,
+            zn,
+            pn,
+            za_tile,
+            acc,
+        ))?;
+        Ok(())
+    }
+
+    /// FMOPA / FMOPS ZAd.H, Pn/M, Pm/M, Zn.H, Zm.H  (FEAT_SME_F16F16)
+    ///
+    /// `za_tile`: 0-7 (eight 16-bit tiles).
+    pub fn fmopa_h(
+        &mut self,
+        za_tile: u8,
+        pn: u8,
+        pm: u8,
+        zn: RegView,
+        zm: RegView,
+        acc: bool,
+    ) -> Result<(), AsmError> {
+        // H-tiles use 3 bits for ZAd; reuse sme_op but mask [2:0].
+        let word = Self::sme_op(Inst::FmopaH.base(), zm, pm, zn, pn, za_tile & 0x7, acc)
+            // For H-tiles the extra bit sits at [2] already via the 3-bit za field.
+            // Clear top bit of the 2-bit ZAd and put the overflow into [2].
+            & !0b11   // clear [1:0] kept by sme_op
+            | (za_tile as u32 & 0x7); // write full 3-bit tile index into [2:0]
+        self.emit(word)?;
+        Ok(())
+    }
+
+    // =========================================================================
+    // MARK: BF16 outer product
+    // =========================================================================
+
+    /// BFMOPA / BFMOPS ZAd.S, Pn/M, Pm/M, Zn.BH, Zm.BH  (FEAT_BF16 + FEAT_SME)
+    ///
+    /// Accumulates bf16 outer products into the f32 ZA tile.
+    /// `za_tile`: 0-3.
+    pub fn bfmopa(
+        &mut self,
+        za_tile: u8,
+        pn: u8,
+        pm: u8,
+        zn: RegView,
+        zm: RegView,
+        acc: bool,
+    ) -> Result<(), AsmError> {
+        self.emit(Self::sme_op(
+            Inst::Bfmopa.base(),
+            zm,
+            pm,
+            zn,
+            pn,
+            za_tile,
+            acc,
+        ))?;
+        Ok(())
+    }
+
+    // =========================================================================
+    // MARK: Integer outer product
+    // =========================================================================
+
+    /// SMOPA / SMOPS ZAd.S, Pn/M, Pm/M, Zn.B, Zm.B — signed i8×i8→i32.
+    ///
+    /// `za_tile`: 0-3.
+    pub fn smopa_s(
+        &mut self,
+        za_tile: u8,
+        pn: u8,
+        pm: u8,
+        zn: RegView,
+        zm: RegView,
+        acc: bool,
+    ) -> Result<(), AsmError> {
+        self.emit(Self::sme_op(
+            Inst::Smopa.base(),
+            zm,
+            pm,
+            zn,
+            pn,
+            za_tile,
+            acc,
+        ))?;
+        Ok(())
+    }
+
+    /// UMOPA / UMOPS ZAd.S, Pn/M, Pm/M, Zn.B, Zm.B — unsigned u8×u8→u32.
+    pub fn umopa_s(
+        &mut self,
+        za_tile: u8,
+        pn: u8,
+        pm: u8,
+        zn: RegView,
+        zm: RegView,
+        acc: bool,
+    ) -> Result<(), AsmError> {
+        self.emit(Self::sme_op(
+            Inst::Umopa.base(),
+            zm,
+            pm,
+            zn,
+            pn,
+            za_tile,
+            acc,
+        ))?;
+        Ok(())
+    }
+
+    /// SMOPA / SMOPS ZAd.D, Pn/M, Pm/M, Zn.H, Zm.H — signed i16×i16→i64.
+    ///
+    /// `za_tile`: 0-1 (two 64-bit tiles). Requires FEAT_SME_I16I64.
+    pub fn smopa_d(
+        &mut self,
+        za_tile: u8,
+        pn: u8,
+        pm: u8,
+        zn: RegView,
+        zm: RegView,
+        acc: bool,
+    ) -> Result<(), AsmError> {
+        // D-tiles: za_tile is 1 bit [0]; it sits in [1:0] with [1]=0.
+        self.emit(Self::sme_op(
+            Inst::Smopa16.base(),
+            zm,
+            pm,
+            zn,
+            pn,
+            za_tile & 0x1,
+            acc,
+        ))?;
+        Ok(())
+    }
+
+    /// UMOPA / UMOPS ZAd.D, Pn/M, Pm/M, Zn.H, Zm.H — unsigned u16×u16→u64.
+    pub fn umopa_d(
+        &mut self,
+        za_tile: u8,
+        pn: u8,
+        pm: u8,
+        zn: RegView,
+        zm: RegView,
+        acc: bool,
+    ) -> Result<(), AsmError> {
+        self.emit(Self::sme_op(
+            Inst::Umopa16.base(),
+            zm,
+            pm,
+            zn,
+            pn,
+            za_tile & 0x1,
+            acc,
+        ))?;
+        Ok(())
+    }
+
+    // =========================================================================
+    // MARK: ZA tile-slice load/store
+    // =========================================================================
+
+    /// Encode fields common to all ZA LD1/ST1 instructions:
+    ///
+    /// ```text
+    /// [20:16] Rm   — offset register (scaled by element size by hardware)
+    /// [15]    V    — 0 = horizontal slice, 1 = vertical slice
+    /// [12:10] Pg   — SVE predicate P0-P7 (active lanes)
+    /// [9:5]   Rn   — base address register
+    /// [4]     ZAd  — high tile-index bit (for B-tiles)
+    /// [3:0]   off4 — slice index within the predicate group (0-15)
+    /// ```
+    #[inline]
+    fn za_mem_op(
+        base: u32,
+        rm: RegView, // offset reg (scaled by HW)
+        v: bool,     // false=horizontal, true=vertical
+        pg: u8,      // predicate 0-7
+        rn: RegView, // base address reg
+        za: u8,      // tile index (element-size-dependent bit width)
+        off4: u8,    // within-group slice offset 0-15
+    ) -> u32 {
+        base | ((Self::ri(rm) & 0x1F) << 16)
+            | ((v as u32) << 15)
+            | (((pg & 0x7) as u32) << 10)
+            | ((Self::ri(rn) & 0x1F) << 5)
+            | (((za & 0x1) as u32) << 4)
+            | ((off4 & 0xF) as u32)
+    }
+
+    /// LD1W { ZAd.H[Ws, #off4] }, Pg/Z, [Rn, Rm, LSL #2]
+    ///
+    /// Loads one horizontal slice of a 32-bit ZA tile from memory.
+    /// `za_tile`: 0-3 (S-tile index, bit [4]).
+    /// `off4`: slice index within the 128-bit predicate group (0-3 for S-tiles).
+    /// `pg`: predicate register index 0-7.
+    pub fn za_ld1w(
+        &mut self,
+        za_tile: u8,
+        off4: u8,
+        pg: u8,
+        rn: RegView,
+        rm: RegView,
+        vertical: bool,
+    ) -> Result<(), AsmError> {
+        self.emit(Self::za_mem_op(
+            Inst::ZaLd1W.base(),
+            rm,
+            vertical,
+            pg,
+            rn,
+            za_tile,
+            off4,
+        ))?;
+        Ok(())
+    }
+
+    /// ST1W { ZAd.H[Ws, #off4] }, Pg, [Rn, Rm, LSL #2]
+    ///
+    /// Stores one horizontal or vertical slice of a 32-bit ZA tile to memory.
+    pub fn za_st1w(
+        &mut self,
+        za_tile: u8,
+        off4: u8,
+        pg: u8,
+        rn: RegView,
+        rm: RegView,
+        vertical: bool,
+    ) -> Result<(), AsmError> {
+        self.emit(Self::za_mem_op(
+            Inst::ZaSt1W.base(),
+            rm,
+            vertical,
+            pg,
+            rn,
+            za_tile,
+            off4,
+        ))?;
+        Ok(())
+    }
+
+    /// LD1B { ZAd.H[Ws, #off4] }, Pg/Z, [Rn, Rm]  (byte tiles, za_tile 0-15)
+    pub fn za_ld1b(
+        &mut self,
+        za_tile: u8,
+        off4: u8,
+        pg: u8,
+        rn: RegView,
+        rm: RegView,
+        vertical: bool,
+    ) -> Result<(), AsmError> {
+        self.emit(Self::za_mem_op(
+            Inst::ZaLd1B.base(),
+            rm,
+            vertical,
+            pg,
+            rn,
+            za_tile,
+            off4,
+        ))?;
+        Ok(())
+    }
+
+    /// ST1B { ZAd.H[Ws, #off4] }, Pg, [Rn, Rm]
+    pub fn za_st1b(
+        &mut self,
+        za_tile: u8,
+        off4: u8,
+        pg: u8,
+        rn: RegView,
+        rm: RegView,
+        vertical: bool,
+    ) -> Result<(), AsmError> {
+        self.emit(Self::za_mem_op(
+            Inst::ZaSt1B.base(),
+            rm,
+            vertical,
+            pg,
+            rn,
+            za_tile,
+            off4,
+        ))?;
+        Ok(())
+    }
+
+    /// LD1H { ZAd.H[Ws, #off4] }, Pg/Z, [Rn, Rm, LSL #1]  (za_tile 0-7)
+    pub fn za_ld1h(
+        &mut self,
+        za_tile: u8,
+        off4: u8,
+        pg: u8,
+        rn: RegView,
+        rm: RegView,
+        vertical: bool,
+    ) -> Result<(), AsmError> {
+        self.emit(Self::za_mem_op(
+            Inst::ZaLd1H.base(),
+            rm,
+            vertical,
+            pg,
+            rn,
+            za_tile,
+            off4,
+        ))?;
+        Ok(())
+    }
+
+    /// ST1H { ZAd.H[Ws, #off4] }, Pg, [Rn, Rm, LSL #1]
+    pub fn za_st1h(
+        &mut self,
+        za_tile: u8,
+        off4: u8,
+        pg: u8,
+        rn: RegView,
+        rm: RegView,
+        vertical: bool,
+    ) -> Result<(), AsmError> {
+        self.emit(Self::za_mem_op(
+            Inst::ZaSt1H.base(),
+            rm,
+            vertical,
+            pg,
+            rn,
+            za_tile,
+            off4,
+        ))?;
+        Ok(())
+    }
+
+    /// LD1D { ZAd.H[Ws, #off4] }, Pg/Z, [Rn, Rm, LSL #3]  (za_tile 0-1)
+    pub fn za_ld1d(
+        &mut self,
+        za_tile: u8,
+        off4: u8,
+        pg: u8,
+        rn: RegView,
+        rm: RegView,
+        vertical: bool,
+    ) -> Result<(), AsmError> {
+        self.emit(Self::za_mem_op(
+            Inst::ZaLd1D.base(),
+            rm,
+            vertical,
+            pg,
+            rn,
+            za_tile,
+            off4,
+        ))?;
+        Ok(())
+    }
+
+    /// ST1D { ZAd.H[Ws, #off4] }, Pg, [Rn, Rm, LSL #3]
+    pub fn za_st1d(
+        &mut self,
+        za_tile: u8,
+        off4: u8,
+        pg: u8,
+        rn: RegView,
+        rm: RegView,
+        vertical: bool,
+    ) -> Result<(), AsmError> {
+        self.emit(Self::za_mem_op(
+            Inst::ZaSt1D.base(),
+            rm,
+            vertical,
+            pg,
+            rn,
+            za_tile,
+            off4,
+        ))?;
+        Ok(())
+    }
+
+    /// LD1Q { ZAd.H[Ws, #off4] }, Pg/Z, [Rn, Rm, LSL #4]  (one 128-bit tile)
+    pub fn za_ld1q(
+        &mut self,
+        za_tile: u8,
+        off4: u8,
+        pg: u8,
+        rn: RegView,
+        rm: RegView,
+        vertical: bool,
+    ) -> Result<(), AsmError> {
+        self.emit(Self::za_mem_op(
+            Inst::ZaLd1Q.base(),
+            rm,
+            vertical,
+            pg,
+            rn,
+            za_tile,
+            off4,
+        ))?;
+        Ok(())
+    }
+
+    /// ST1Q { ZAd.H[Ws, #off4] }, Pg, [Rn, Rm, LSL #4]
+    pub fn za_st1q(
+        &mut self,
+        za_tile: u8,
+        off4: u8,
+        pg: u8,
+        rn: RegView,
+        rm: RegView,
+        vertical: bool,
+    ) -> Result<(), AsmError> {
+        self.emit(Self::za_mem_op(
+            Inst::ZaSt1Q.base(),
+            rm,
+            vertical,
+            pg,
+            rn,
+            za_tile,
+            off4,
+        ))?;
+        Ok(())
+    }
+
+    // -------------------------------------------------------------------------
+    // MARK: SVE DUP (immediate)
+    //
+    // DUP Zd.<T>, #imm8{, LSL #8}
+    //
+    // Encoding (ARM DDI0487 Ch.7.2.64):
+    //   [31:24] = 0x25
+    //   [23:22] = sz   (B=00 H=01 S=10 D=11)
+    //   [21:17] = 11000
+    //   [16]    = sh   (0 = no shift, 1 = LSL #8)
+    //   [15:8]  = imm8
+    //   [4:0]   = Zd
+    // -------------------------------------------------------------------------
+
+    const DUP_IMM_BASE: u32 = 0x2530_0000; // sz=B, sh=0, imm8=0, Zd=0
+    const DUP_SZ_B: u32 = 0x0000_0000;
+    const DUP_SZ_H: u32 = 0x0040_0000;
+    const DUP_SZ_S: u32 = 0x0080_0000;
+    const DUP_SZ_D: u32 = 0x00C0_0000;
+    const DUP_SH: u32 = 0x0001_0000; // LSL #8 variant
+
+    /// DUP Zd.B, #imm8 — splat a byte value to every B-lane.
+    pub(super) fn dup_imm_b(&mut self, zd: RegView, imm8: u8) -> Result<CodePtr, AsmError> {
+        self.emit(Self::DUP_IMM_BASE | Self::DUP_SZ_B | ((imm8 as u32) << 8) | Self::ri(zd))
+    }
+
+    /// DUP Zd.H, #imm8{, lsl8} — splat to every H-lane.
+    pub(super) fn dup_imm_h(
+        &mut self,
+        zd: RegView,
+        imm8: u8,
+        lsl8: bool,
+    ) -> Result<CodePtr, AsmError> {
+        self.emit(
+            Self::DUP_IMM_BASE
+                | Self::DUP_SZ_H
+                | Self::sh(lsl8)
+                | ((imm8 as u32) << 8)
+                | Self::ri(zd),
+        )
+    }
+
+    /// DUP Zd.S, #imm8{, lsl8} — splat to every S-lane.
+    pub(super) fn dup_imm_s(
+        &mut self,
+        zd: RegView,
+        imm8: u8,
+        lsl8: bool,
+    ) -> Result<CodePtr, AsmError> {
+        self.emit(
+            Self::DUP_IMM_BASE
+                | Self::DUP_SZ_S
+                | Self::sh(lsl8)
+                | ((imm8 as u32) << 8)
+                | Self::ri(zd),
+        )
+    }
+
+    /// DUP Zd.D, #imm8{, lsl8} — splat to every D-lane.
+    pub(super) fn dup_imm_d(
+        &mut self,
+        zd: RegView,
+        imm8: u8,
+        lsl8: bool,
+    ) -> Result<CodePtr, AsmError> {
+        self.emit(
+            Self::DUP_IMM_BASE
+                | Self::DUP_SZ_D
+                | Self::sh(lsl8)
+                | ((imm8 as u32) << 8)
+                | Self::ri(zd),
+        )
+    }
+
+    #[inline(always)]
+    fn sh(lsl8: bool) -> u32 {
+        if lsl8 { Self::DUP_SH } else { 0 }
+    }
+
+    // -------------------------------------------------------------------------
+    // MARK: SVE DUP (scalar GPR)
+    //
+    // DUP Zd.<T>, Xn / Wn — broadcast a GPR value to every lane.
+    //
+    // Encoding (ARM DDI0487 §C7.2.65):
+    //   [31:24] = 0x05
+    //   [23:22] = sz   (B=00 H=01 S=10 D=11)
+    //   [21:16] = 100000
+    //   [15:10] = 000000
+    //   [9:5]   = Rn
+    //   [4:0]   = Zd
+    // -------------------------------------------------------------------------
+
+    const DUP_GPR_BASE: u32 = 0x0520_2000; // sz=B; Rn=0, Zd=0
+
+    /// DUP Zd.S, Wn — broadcast 32-bit GPR to every S-lane.
+    pub(super) fn dup_gpr_s(&mut self, zd: RegView, wn: RegView) -> Result<CodePtr, AsmError> {
+        self.emit(Self::DUP_GPR_BASE | Self::DUP_SZ_S | Self::gpr_field(wn, 5) | Self::ri(zd))
+    }
+
+    /// DUP Zd.D, Xn — broadcast 64-bit GPR to every D-lane.
+    pub(super) fn dup_gpr_d(&mut self, zd: RegView, xn: RegView) -> Result<CodePtr, AsmError> {
+        self.emit(Self::DUP_GPR_BASE | Self::DUP_SZ_D | Self::gpr_field(xn, 5) | Self::ri(zd))
+    }
+
+    // -------------------------------------------------------------------------
+    // MARK: PFALSE
+    //
+    // PFALSE Pd.B — set every predicate bit to 0.
+    //
+    // Encoding (ARM DDI0487 §C7.2.217):
+    //   Fixed: 00100101_01100000_11100000_0000_Pd
+    // -------------------------------------------------------------------------
+
+    const PFALSE_BASE: u32 = 0x2560_E000;
+
+    /// PFALSE Pd.B — clear all predicate bits.
+    pub(super) fn pfalse(&mut self, pd: RegView) -> Result<CodePtr, AsmError> {
+        self.emit(Self::PFALSE_BASE | Self::preg(pd))
+    }
+
+    // -------------------------------------------------------------------------
+    // MARK: PTRUE
+    //
+    // PTRUE Pd.<T>, <pattern>
+    //
+    // Encoding (ARM DDI0487 §C7.2.231):
+    //   [31:24] = 0x25
+    //   [23:22] = sz
+    //   [21:16] = 011000
+    //   [15]    = 1          (opcode bit)
+    //   [14:10] = pattern    (ALL = 0b11111 = 0x1F)
+    //   [9:5]   = 00000
+    //   [4:0]   = Pd
+    // -------------------------------------------------------------------------
+
+    const PTRUE_BASE: u32 = 0x2518_0000; // sz=B, pattern=0
+    // bit[15]=1 and ALL pattern (0x1F << 10 = 0x7C00) combined:
+    const PTRUE_ALL: u32 = 0x0000_FC00;
+
+    /// PTRUE Pd.B, ALL — activate every predicate bit at B-granularity.
+    pub(super) fn ptrue_b_all(&mut self, pd: RegView) -> Result<CodePtr, AsmError> {
+        self.emit(Self::PTRUE_BASE | Self::PTRUE_ALL | Self::preg(pd))
+    }
+
+    /// PTRUE Pd.D, ALL — activate every D-lane predicate bit.
+    pub(super) fn ptrue_d_all(&mut self, pd: RegView) -> Result<CodePtr, AsmError> {
+        self.emit(Self::PTRUE_BASE | Self::DUP_SZ_D | Self::PTRUE_ALL | Self::preg(pd))
+    }
+
+    // -------------------------------------------------------------------------
+    // MARK: LDR (predicate register)
+    //
+    // LDR Pd, [Rn{, #imm9, MUL VL}]
+    //
+    // Encoding (ARM DDI0487 §C7.2.120):
+    //   [31:24] = 0x85
+    //   [23:22] = 10
+    //   [21:13] = imm9       (byte offset = imm9 * 2)
+    //   [12:10] = 010
+    //   [9:5]   = Rn
+    //   [4:0]   = Pd
+    // -------------------------------------------------------------------------
+
+    const LDR_PRED_BASE: u32 = 0x8580_0800; // imm9=0, Rn=0, Pd=0
+
+    /// LDR Pd, [Rn] — load a predicate register from address Rn.
+    pub(super) fn ldr_pred(&mut self, pd: RegView, rn: RegView) -> Result<CodePtr, AsmError> {
+        self.emit(Self::LDR_PRED_BASE | Self::gpr_field(rn, 5) | Self::preg(pd))
+    }
+
+    /// LDR Pd, [Rn, #imm9*2] — load with a scaled 9-bit signed offset.
+    ///
+    /// Byte offset = `imm9 * 2`. Valid range: -256..=255.
+    pub(super) fn ldr_pred_off(
+        &mut self,
+        pd: RegView,
+        rn: RegView,
+        imm9: i16,
+    ) -> Result<CodePtr, AsmError> {
+        debug_assert!(
+            (-256..=255).contains(&imm9),
+            "ldr_pred_off: imm9 {imm9} out of range"
+        );
+        self.emit(
+            Self::LDR_PRED_BASE
+                | (((imm9 as u32) & 0x1FF) << 13)
+                | Self::gpr_field(rn, 5)
+                | Self::preg(pd),
+        )
+    }
+
+    // -------------------------------------------------------------------------
+    // MARK: STR helpers for the predicate spill sequence
+    //
+    // STR Xt, [Rn, #-16]!  — pre-index, allocates 16 bytes
+    // STR Xt, [Rn, #imm12*8] — unsigned offset
+    // -------------------------------------------------------------------------
+
+    /// STR Xt, [Rn, #-16]! — pre-index store that allocates 16 bytes.
+    ///
+    /// Encoding: §C7.2.315  0xF81F_0C00 | (Rn<<5) | Rt
+    pub(super) fn str_pre_m16(&mut self, rt: RegView, rn: RegView) -> Result<CodePtr, AsmError> {
+        self.emit(0xF81F_0C00 | Self::gpr_field(rn, 5) | Self::gpr_field(rt, 0))
+    }
+
+    /// STR Xt, [Rn, #imm12*8] — unsigned-offset 64-bit store.
+    ///
+    /// Byte offset = `imm12 * 8`. Valid range: 0..=4095.
+    ///
+    /// Encoding: §C7.2.313  0xF900_0000 | (imm12<<10) | (Rn<<5) | Rt
+    pub(super) fn str_gpr_off(
+        &mut self,
+        rt: RegView,
+        rn: RegView,
+        imm12: u16,
+    ) -> Result<CodePtr, AsmError> {
+        debug_assert!(imm12 <= 4095, "str_gpr_off: imm12 {imm12} out of range");
+        self.emit(
+            0xF900_0000 | ((imm12 as u32) << 10) | Self::gpr_field(rn, 5) | Self::gpr_field(rt, 0),
+        )
+    }
+
+    // -------------------------------------------------------------------------
+    // MARK: ADD SP, SP, #imm12
+    //
+    // Encoding (ARM DDI0487 §C7.2.4, 64-bit immediate, sh=0):
+    //   [31:23] = 100100010, [22] = 0, [21:10] = imm12, [9:5] = Rn, [4:0] = Rd
+    // -------------------------------------------------------------------------
+
+    /// ADD SP, SP, #imm12 — restore the stack pointer by `imm12` bytes.
+    ///
+    /// Valid range: 0..=4095.
+    pub(super) fn add_sp_imm(&mut self, imm12: u16) -> Result<CodePtr, AsmError> {
+        debug_assert!(imm12 <= 4095, "add_sp_imm: imm12 {imm12} out of range");
+        const SP: u32 = 31;
+        self.emit(0x9100_0000 | ((imm12 as u32) << 10) | (SP << 5) | SP)
+    }
+
+    // -------------------------------------------------------------------------
+    // MARK: Shared field helpers
+    // -------------------------------------------------------------------------
+
+    /// Encode a GPR register index at the given bit position.
+    #[inline(always)]
+    fn gpr_field(r: RegView, shift: u32) -> u32 {
+        (r.reg.index as u32 & 0x1F) << shift
+    }
+
+    /// Encode a P-register index in bits [3:0].
+    #[inline(always)]
+    fn preg(pd: RegView) -> u32 {
+        pd.reg.index as u32 & 0xF
+    }
+
+    // =========================================================================
+    // MARK: Predicate spill sequence (arbitrary 128-bit mask)
+    //
+    // Materialises an arbitrary predicate mask by spilling through a 16-byte
+    // stack scratch area.  7 encodings emitted total.
+    //
+    // Layout after str_pre_m16 (SP decremented by 16):
+    //   [SP+0]  → lo  (low 64 bits of the predicate mask)
+    //   [SP+8]  → hi  (high 64 bits)
+    //
+    // Sequence:
+    //   mov_const_gpr X16, hi     ; load hi bits
+    //   STR X16, [SP, #-16]!      ; allocate 16 bytes; hi lands at new [SP+0]
+    //   STR X16, [SP, #8]         ; copy hi to [SP+8] (its final slot)
+    //   mov_const_gpr X16, lo     ; load lo bits
+    //   STR X16, [SP, #0]         ; lo to [SP+0]
+    //   LDR Pd, [SP]              ; load predicate
+    //   ADD SP, SP, #16           ; restore stack
+    //
+    // Preconditions (caller's responsibility):
+    //   • SP is 16-byte aligned.
+    //   • Not in streaming mode (LDR Pd uses VL, not SVL).
+    // =========================================================================
+
+    pub(super) fn pred_spill_const(
+        &mut self,
+        pd: RegView,
+        lo: u64,
+        hi: u64,
+    ) -> Result<CodePtr, AsmError> {
+        let x16 = super::regs::X16;
+        let sp = super::regs::SP;
+        self.mov_const_gpr(x16, hi as i64)?; // load hi
+        self.str_pre_m16(x16, sp)?; // STR X16, [SP, #-16]! → hi at [SP]
+        self.str_gpr_off(x16, sp, 1)?; // STR X16, [SP, #8]    → hi to slot 1
+        self.mov_const_gpr(x16, lo as i64)?; // load lo
+        self.str_gpr_off(x16, sp, 0)?; // STR X16, [SP, #0]    → lo to slot 0
+        self.ldr_pred(pd, sp)?; // LDR Pd, [SP]
+        self.add_sp_imm(16) // ADD SP, SP, #16
+    }
+
+    // =========================================================================
+    // MARK: ScalableVec arm  (replaces `todo!()` in mov_const)
+    // =========================================================================
+
+    /// Materialise `imm` into Z register `zd`, splatting to all D-lanes.
+    pub(super) fn mov_const_z(&mut self, zd: RegView, imm: i128) -> Result<CodePtr, AsmError> {
+        if imm == 0 {
+            return self.dup_imm_b(zd, 0);
+        }
+        if (-128..=127).contains(&imm) {
+            return self.dup_imm_d(zd, imm as i8 as u8, false);
+        }
+        if imm % 256 == 0 && (-128..=127).contains(&(imm >> 8)) {
+            return self.dup_imm_d(zd, (imm >> 8) as i8 as u8, true);
+        }
+        // General: broadcast via X16. Reject values that can't be
+        // represented as a uniform 64-bit per-lane splat.
+        let sign_ext = if imm < 0 { -1i128 } else { 0i128 };
+        if imm >> 64 != sign_ext {
+            return Err(AsmError::ConstantTooWide {
+                dst: zd,
+                value: imm,
+            });
+        }
+        let x16 = super::regs::X16;
+        self.mov_const_gpr(x16, imm as i64)?;
+        self.dup_gpr_d(zd, x16)
+    }
+
+    // =========================================================================
+    // MARK: Predicate arm  (replaces `todo!()` in mov_const)
+    // =========================================================================
+
+    /// Materialise `imm` as a predicate mask into P register `pd`.
+    pub(super) fn mov_const_p(&mut self, pd: RegView, imm: i128) -> Result<CodePtr, AsmError> {
+        match imm {
+            0 => self.pfalse(pd),
+            -1 => self.ptrue_b_all(pd),
+            _ => self.pred_spill_const(pd, imm as u64, ((imm as u128) >> 64) as u64),
+        }
     }
 }

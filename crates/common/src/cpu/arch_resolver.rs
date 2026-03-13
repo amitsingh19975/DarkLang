@@ -114,21 +114,53 @@ pub fn resolve_reg(arch: CpuArch, name: &str) -> Option<RegView> {
             _ => None,
         },
         CpuArch::ARM64 | CpuArch::AARCH64 => match n.as_str() {
+            // Special / named
             "sp" => Some(RegView::new(Special, 31, 64)),
             "xzr" => Some(RegView::new(GPR, 31, 64)),
             "wzr" => Some(RegView::new(GPR, 31, 32)),
-            "lr" => Some(RegView::new(Special, 30, 64)),
+            "lr" => Some(RegView::new(GPR, 30, 64)), // alias X30
+            "fp" => Some(RegView::new(GPR, 29, 64)), // alias X29
             "pc" => Some(RegView::new(Special, 32, 64)),
             "nzcv" | "flags" => Some(RegView::new(Special, 33, 32)),
-            "fpsr" => Some(RegView::new(Special, 34, 32)), // float status (exception flags)
-            "fpcr" => Some(RegView::new(Special, 35, 32)), // float control (rounding, enables)
+            "fpsr" => Some(RegView::new(Special, 34, 32)),
+            "fpcr" => Some(RegView::new(Special, 35, 32)),
+            "ffr" => Some(RegView::new(Predicate, 16, 0)),
+
+            // GPR
             name if name.starts_with('x') => Some(RegView::new(GPR, name[1..].parse().ok()?, 64)),
             name if name.starts_with('w') => Some(RegView::new(GPR, name[1..].parse().ok()?, 32)),
+
+            // AdvSIMD — scalar float views
+            name if name.starts_with('h') => Some(RegView::new(Float, name[1..].parse().ok()?, 16)),
+            name if name.starts_with('s') => Some(RegView::new(Float, name[1..].parse().ok()?, 32)),
+            name if name.starts_with('d') => Some(RegView::new(Float, name[1..].parse().ok()?, 64)),
+            name if name.starts_with('q') => {
+                Some(RegView::new(Float, name[1..].parse().ok()?, 128))
+            }
+
+            // AdvSIMD — 128-bit vector
             name if name.starts_with('v') => {
                 Some(RegView::new(Vector, name[1..].parse().ok()?, 128))
             }
-            name if name.starts_with('s') => Some(RegView::new(Float, name[1..].parse().ok()?, 32)),
-            name if name.starts_with('d') => Some(RegView::new(Float, name[1..].parse().ok()?, 64)),
+
+            // SVE — scalable Z registers (Z0-Z31)
+            name if name.starts_with('z') => {
+                let idx: u8 = name[1..].parse().ok()?;
+                if idx > 31 {
+                    return None;
+                }
+                Some(RegView::new(ScalableVec, idx, 0))
+            }
+
+            // SVE — predicate registers (P0-P15)
+            name if name.starts_with('p') => {
+                let idx: u8 = name[1..].parse().ok()?;
+                if idx > 15 {
+                    return None;
+                }
+                Some(RegView::new(Predicate, idx, 0))
+            }
+
             _ => None,
         },
         CpuArch::ARM32 | CpuArch::ARMV7 => match n.as_str() {
@@ -409,10 +441,19 @@ pub fn reg_to_string(arch: CpuArch, view: RegView) -> String {
                     }
                 }
                 RegClass::Float => {
-                    let prefix = if width == 32 { "s" } else { "d" };
+                    // Scalar FP: b(8) h(16) s(32) d(64) q(128)
+                    let prefix = match width {
+                        8 => "b",
+                        16 => "h",
+                        32 => "s",
+                        64 => "d",
+                        128 => "q",
+                        _ => "d",
+                    };
                     format!("{}{}", prefix, idx)
                 }
                 RegClass::Vector => {
+                    // NEON/AdvSIMD: "v" on AArch64, "q" on AArch32
                     let prefix = if is_64 { "v" } else { "q" };
                     format!("{}{}", prefix, idx)
                 }
@@ -430,9 +471,33 @@ pub fn reg_to_string(arch: CpuArch, view: RegView) -> String {
                             13 => "sp".to_string(),
                             14 => "lr".to_string(),
                             15 => "pc".to_string(),
-                            16 => "cpsr".to_string(), // ARM32 Flags
+                            16 => "cpsr".to_string(),
                             _ => format!("spec{}", idx),
                         }
+                    }
+                }
+                RegClass::ScalableVec => {
+                    // SVE Z-registers: z0..z31
+                    // width is the element size in bits; 0 means untyped (full vector).
+                    let base = format!("z{}", idx);
+                    match width {
+                        8 => format!("{}.b", base),
+                        16 => format!("{}.h", base),
+                        32 => format!("{}.s", base),
+                        64 => format!("{}.d", base),
+                        128 => format!("{}.q", base),
+                        _ => base, // width==0 → untyped, just "zN"
+                    }
+                }
+                RegClass::Predicate => {
+                    // SVE P-registers: p0..p15
+                    // idx==16 is the FFR (First-Fault Register).
+                    // merge/zero qualifier ("/m" or "/z") is call-site context,
+                    // not stored on the register itself.
+                    if idx == 16 {
+                        "ffr".to_string()
+                    } else {
+                        format!("p{}", idx)
                     }
                 }
             }

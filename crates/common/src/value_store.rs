@@ -296,6 +296,10 @@ impl<V, I: Index> ValueStore<V, I> {
         &self.values
     }
 
+    pub fn as_mut_slice(&mut self) -> &mut [V] {
+        &mut self.values
+    }
+
     pub fn reserve(&mut self, additional: usize) {
         self.values.reserve(additional);
     }
@@ -400,6 +404,13 @@ impl<V: Hash + Eq, I: Index> UniqueValueStore<V, I> {
     pub fn get(&self, id: &I) -> &V {
         assert!(id.is_valid());
         &self.values[id.value() as usize]
+    }
+
+    pub fn try_get(&self, id: &I) -> Option<&V> {
+        if !id.is_valid() {
+            return None;
+        }
+        self.values.get(id.value() as usize).map(|v| &**v)
     }
 
     pub fn get_mut(&mut self, id: &I) -> &mut V {
