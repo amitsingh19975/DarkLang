@@ -33,6 +33,8 @@ pub enum Origin<K: Clone + Eq + std::hash::Hash> {
     Data(K),
     /// Incoming pointer parameter — may alias anything.
     Param(u32),
+    /// Param with NO_ALIAS attr — distinct indices proven non-aliasing
+    NoAliasParam(u32),
     /// Function / extern address — not writable.
     FuncAddr,
     /// Came from a Load, call return, or anything we can't track.
@@ -132,7 +134,7 @@ pub trait AliasNodes {
     fn nodes_in_rpo(&self) -> Vec<Self::Node>;
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct AliasInfo<V: NodeIndex, K: Clone + Eq + std::hash::Hash + std::fmt::Debug> {
     origins: AHashMap<V, OriginSet<K>>,
 }
@@ -277,17 +279,22 @@ where
     fn pair_no_alias(a: &Origin<K>, b: &Origin<K>) -> bool {
         use Origin::*;
         match (a, b) {
+            (NoAliasParam(_), Param(_)) | (Param(_), NoAliasParam(_)) => false,
+            (Static(_) | Data(_) | AllocStack(_) | AllocHeap(_), FuncAddr)
+            | (Static(_) | Data(_) | FuncAddr, AllocStack(_) | AllocHeap(_)) => true,
             (AllocStack(x), AllocStack(y)) => x != y,
             (AllocHeap(x), AllocHeap(y)) => x != y,
             (AllocStack(_), AllocHeap(_)) | (AllocHeap(_), AllocStack(_)) => true,
-            (AllocStack(_) | AllocHeap(_), Static(_) | Data(_) | FuncAddr) => true,
-            (Static(_) | Data(_) | FuncAddr, AllocStack(_) | AllocHeap(_)) => true,
             (Static(x), Static(y)) => x != y,
             (Data(x), Data(y)) => x != y,
             (Static(_), Data(_)) | (Data(_), Static(_)) => true,
-            (FuncAddr, Static(_) | Data(_) | AllocStack(_) | AllocHeap(_)) => true,
-            (Static(_) | Data(_) | AllocStack(_) | AllocHeap(_), FuncAddr) => true,
             (Param(_), _) | (_, Param(_)) => false,
+            (NoAliasParam(x), NoAliasParam(y)) => x != y,
+            // NoAliasParam vs allocations: never aliases a fresh local alloc.
+            (NoAliasParam(_), AllocStack(_) | AllocHeap(_))
+            | (AllocStack(_) | AllocHeap(_), NoAliasParam(_)) => true,
+            // NoAliasParam vs static/data/func: may alias (could be a pointer to a global).
+            (NoAliasParam(_), _) | (_, NoAliasParam(_)) => false,
             (Unknown, _) | (_, Unknown) => false,
             _ => false,
         }
