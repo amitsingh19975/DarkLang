@@ -5,6 +5,7 @@ use crate::{
     ids::TypeId,
     jit::{
         func_analysis::FuncAnalysis,
+        func_id::FuncId,
         hir::{BlockId, HirAliasInfo, HirFunc, HirId, HirNode, HirOp},
         value::ConstVal,
     },
@@ -27,10 +28,13 @@ impl FuncPass for Mem2RegPass {
 
     fn run(
         &mut self,
-        func: &mut HirFunc,
+        fid: FuncId,
         analysis: &mut FuncAnalysis,
-        _ctx: &super::pass::PassContext,
+        ctx: &super::pass::PassContext,
     ) -> super::pass::PassResult {
+        let mut m = ctx.module.borrow_mut();
+        let func = m.func_info_mut(fid);
+
         let alias = analysis.alias(func);
 
         let promotable = find_promotable(func, &alias);

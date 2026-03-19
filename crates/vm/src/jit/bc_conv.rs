@@ -4,6 +4,7 @@
 
 use ahash::AHashMap;
 use dark_lang_common::index::Index;
+use dark_lang_features::simd::native;
 use smallvec::SmallVec;
 
 use crate::{
@@ -18,8 +19,8 @@ use crate::{
 use super::{
     func_id::FuncId,
     hir::{
-        AllocHint, AtomicOp, BinOp, BlockId, CallTarget, CastOp, CmpOp, HirFunc, HirId, HirNode,
-        HirOp, MemOrder, NodeAux, OverflowOp, UnaryOp,
+        AllocHint, AtomicOp, BinOp, BlockId, CallTarget, CastOp, CmpOp, HirFunc, HirId, HirModule,
+        HirNode, HirOp, MemOrder, NodeAux, OverflowOp, UnaryOp,
     },
     value::ConstVal,
 };
@@ -88,6 +89,12 @@ impl<'a> BytecodeReader<'a> {
         v
     }
 
+    fn read_bytes(&mut self, len: usize) -> &[u8] {
+        let v = &self.buf[self.pos..(self.pos + len)];
+        self.pos += len;
+        v
+    }
+
     fn reg(&mut self) -> RegId {
         RegId::new(self.i32le())
     }
@@ -97,8 +104,8 @@ impl<'a> BytecodeReader<'a> {
     fn label(&mut self) -> u32 {
         self.u32le()
     }
-    fn func_id(&mut self) -> FuncId {
-        FuncId::new(self.i32le())
+    fn func_id(&mut self) -> FunctionId {
+        FunctionId::new(self.i32le())
     }
     fn data_id(&mut self) -> DataId {
         DataId::new(self.i32le())
@@ -147,8 +154,9 @@ struct PhiPatch {
 // MARK: Translator
 // =============================================================================
 
-pub struct Translator<'m> {
+pub struct Translator<'m, 'h> {
     module: &'m Module,
+    hir_module: &'h mut HirModule<'m>,
     label_to_block: AHashMap<u32, BlockId>,
     reg_map: AHashMap<RegId, HirId>,
     block_exit_reg_map: AHashMap<BlockId, AHashMap<RegId, HirId>>,
@@ -156,10 +164,11 @@ pub struct Translator<'m> {
     terminated: bool,
 }
 
-impl<'m> Translator<'m> {
-    pub fn new(module: &'m Module) -> Self {
+impl<'m, 'h> Translator<'m, 'h> {
+    pub fn new(module: &'m Module, hir_module: &'h mut HirModule<'m>) -> Self {
         Self {
             module,
+            hir_module,
             label_to_block: AHashMap::new(),
             reg_map: AHashMap::new(),
             block_exit_reg_map: AHashMap::new(),
@@ -197,7 +206,7 @@ impl<'m> Translator<'m> {
                 let block_id = func.push_block_labelled(format!("bb_{label_id}"));
                 self.label_to_block.insert(offset as u32, block_id);
             } else {
-                skip_operands(r, op)?;
+                skip_operands(r, op, &self.module)?;
             }
         }
         r.seek(start);
@@ -208,25 +217,27 @@ impl<'m> Translator<'m> {
     // MARK: Pass 2 — translate
     // =========================================================================
 
-    pub fn translate(mut self, func_id: FuncId, f: &Function) -> Result<HirFunc> {
+    pub fn translate(&mut self, f: &Function) -> Result<FuncId> {
+        if let Some(id) = self.hir_module.func_mapping.get(&f.self_id) {
+            return Ok(*id);
+        }
+
         let bytecode = f.code.as_slice();
-        let mut func = HirFunc::new(func_id);
+        let mut func = HirFunc::new();
         let mut r = BytecodeReader::new(bytecode);
         self.scan_blocks(&mut r, &mut func)?;
         let mut cur_block = BlockId::BB_ENTRY;
         self.terminated = false;
 
-        {
-            let id = func.emit(cur_block, HirNode::new(HirOp::Param(0), TypeId::INVALID));
-            func.params.push(id);
-            self.def(f.zero_reg(), id);
-        }
-
         for (i, &ty) in f.params.iter().enumerate() {
             let reg = f.get_param_reg(i as u32);
             let id = func.emit(cur_block, HirNode::new(HirOp::Param(i as u32), ty));
-            func.params.push(id);
             self.def(reg, id);
+        }
+
+        {
+            let id = func.const_val(cur_block, TypeId::ZERO_REG, ConstVal::Int(0));
+            self.def(f.zero_reg(), id);
         }
 
         while !r.is_empty() {
@@ -253,7 +264,7 @@ impl<'m> Translator<'m> {
             }
 
             if self.terminated {
-                skip_operands(&mut r, op)?;
+                skip_operands(&mut r, op, &self.module)?;
                 continue;
             }
 
@@ -263,7 +274,10 @@ impl<'m> Translator<'m> {
         self.block_exit_reg_map
             .insert(cur_block, self.reg_map.clone());
         self.apply_phi_patches(&mut func)?;
-        Ok(func)
+
+        let new_id = self.hir_module.add_func(func);
+        self.hir_module.func_mapping.insert(f.self_id, new_id);
+        Ok(new_id)
     }
 
     // =========================================================================
@@ -365,6 +379,21 @@ impl<'m> Translator<'m> {
                         TypeId::OPAQUE_PTR,
                     );
                 }
+            }
+
+            Op::ConstInlineData => {
+                let ty_id = r.type_id();
+                let dst = r.reg();
+                let bytes = r.read_bytes(native::ALIGN); // reads exactly n bytes from stream
+
+                let mut tmp = [0u8; native::ALIGN];
+                tmp.copy_from_slice(bytes);
+
+                let id = func.emit(
+                    *cur_block,
+                    HirNode::new(HirOp::Const(ConstVal::Bytes(tmp)), ty_id),
+                );
+                self.def(dst, id);
             }
 
             // =================================================================
@@ -804,7 +833,7 @@ impl<'m> Translator<'m> {
                 );
             }
 
-            // HeapRealloc = dst ptr size align leak:u8
+            // HeapRealloc = dst ptr size align
             Op::HeapRealloc => {
                 let dst = r.reg();
                 let ptr = self.use_reg(r.reg());
@@ -814,7 +843,9 @@ impl<'m> Translator<'m> {
                     func,
                     *cur_block,
                     dst,
-                    rt_call(FuncId::RT_REALLOC),
+                    HirOp::Alloc {
+                        hint: AllocHint::Realloc,
+                    },
                     TypeId::OPAQUE_PTR,
                     [ptr, size, align],
                 );
@@ -830,7 +861,9 @@ impl<'m> Translator<'m> {
                     func,
                     *cur_block,
                     dst,
-                    rt_call(FuncId::RT_ALLOC_ZEROED),
+                    HirOp::Alloc {
+                        hint: AllocHint::HeapZeroed,
+                    },
                     TypeId::OPAQUE_PTR,
                     [count, size, align],
                 );
@@ -1248,9 +1281,11 @@ impl<'m> Translator<'m> {
                 let dst = r.reg();
                 let fn_id = r.func_id();
                 let args = read_args(r, self);
+                let f = self.module.get_function(&fn_id);
+                let ir_id = self.translate(f)?;
                 let id = func.emit(
                     *cur_block,
-                    call_node(CallTarget::Direct(fn_id), false, dst_ty, args),
+                    call_node(CallTarget::Direct(ir_id), false, dst_ty, args),
                 );
                 self.def(dst, id);
             }
@@ -1272,9 +1307,11 @@ impl<'m> Translator<'m> {
             Op::CallTail => {
                 let fn_id = r.func_id();
                 let args = read_args(r, self);
+                let f = self.module.get_function(&fn_id);
+                let ir_id = self.translate(f)?;
                 func.emit(
                     *cur_block,
-                    call_node(CallTarget::Direct(fn_id), true, TypeId::VOID, args),
+                    call_node(CallTarget::Direct(ir_id), true, TypeId::VOID, args),
                 );
                 self.terminated = true;
             }
@@ -1813,7 +1850,7 @@ impl<'m> Translator<'m> {
 // MARK: skip_operands
 // =============================================================================
 
-fn skip_operands(r: &mut BytecodeReader<'_>, op: Op) -> Result<()> {
+fn skip_operands(r: &mut BytecodeReader<'_>, op: Op, _module: &Module) -> Result<()> {
     macro_rules! s1 {
         () => {
             r.u8();
@@ -1876,6 +1913,13 @@ fn skip_operands(r: &mut BytecodeReader<'_>, op: Op) -> Result<()> {
             s4!();
             s1!();
             s4!();
+        }
+        Op::ConstInlineData => {
+            s4!();
+            rn!(1); // dst:Reg
+            for _ in 0..native::ALIGN {
+                s1!();
+            }
         }
 
         Op::Add
@@ -2249,7 +2293,7 @@ fn skip_operands(r: &mut BytecodeReader<'_>, op: Op) -> Result<()> {
 // MARK: Arg readers
 // =============================================================================
 
-fn read_args(r: &mut BytecodeReader<'_>, xlat: &Translator<'_>) -> SmallVec<[HirId; 4]> {
+fn read_args(r: &mut BytecodeReader<'_>, xlat: &Translator<'_, '_>) -> SmallVec<[HirId; 4]> {
     let n = r.u16le() as usize;
     let mut v = SmallVec::with_capacity(n);
     for _ in 0..n {
@@ -2258,7 +2302,7 @@ fn read_args(r: &mut BytecodeReader<'_>, xlat: &Translator<'_>) -> SmallVec<[Hir
     v
 }
 
-fn read_typed_args(r: &mut BytecodeReader<'_>, xlat: &Translator<'_>) -> SmallVec<[HirId; 4]> {
+fn read_typed_args(r: &mut BytecodeReader<'_>, xlat: &Translator<'_, '_>) -> SmallVec<[HirId; 4]> {
     let n = r.u16le() as usize;
     let mut v = SmallVec::with_capacity(n);
     for _ in 0..n {
@@ -2521,7 +2565,11 @@ fn call_node(target: CallTarget, tail: bool, ty: TypeId, args: SmallVec<[HirId; 
 // MARK: Public entry point
 // =============================================================================
 
-pub fn translate_function(func_id: FunctionId, module: &Module) -> Result<HirFunc> {
+pub fn translate_function<'m, 'h>(
+    func_id: FunctionId,
+    module: &'m Module,
+    hir_module: &'h mut HirModule<'m>,
+) -> Result<FuncId> {
     let f = module.functions.get(&func_id);
-    Translator::new(module).translate(func_id.into(), f)
+    Translator::new(module, hir_module).translate(f)
 }

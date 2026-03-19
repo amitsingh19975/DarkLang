@@ -25,6 +25,10 @@ impl FuncAnalysis {
         self.dom_tree.get_or_insert_with(|| DomTree::compute(func))
     }
 
+    pub fn dom_tree_ref(&self) -> &DomTree<BlockId> {
+        self.dom_tree.as_ref().unwrap()
+    }
+
     pub fn loop_info(&mut self, func: &HirFunc) -> &LoopInfo<BlockId> {
         if self.loop_info.is_none() {
             if self.dom_tree.is_none() {
@@ -36,13 +40,25 @@ impl FuncAnalysis {
         self.loop_info.as_ref().unwrap()
     }
 
+    pub fn loop_info_ref(&self) -> &LoopInfo<BlockId> {
+        self.loop_info.as_ref().unwrap()
+    }
+
     pub fn liveness(&mut self, func: &HirFunc) -> &HirLiveness {
         self.liveness
             .get_or_insert_with(|| HirLiveness(LivenessInfo::compute(func)))
     }
 
+    pub fn liveness_ref(&self) -> &HirLiveness {
+        self.liveness.as_ref().unwrap()
+    }
+
     pub fn alias(&mut self, func: &HirFunc) -> &HirAliasInfo {
         self.alias.get_or_insert_with(|| func.compute_alias())
+    }
+
+    pub fn alias_ref(&self) -> &HirAliasInfo {
+        self.alias.as_ref().unwrap()
     }
 
     /// An edge was added to the CFG.

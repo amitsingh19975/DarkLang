@@ -1,9 +1,9 @@
-use crate::{
-    jit::{
-        func_analysis::FuncAnalysis,
-        hir::{BlockId, HirFunc, HirId, HirModule},
-    },
-    module::Module,
+use std::{cell::RefCell, sync::Arc};
+
+use crate::jit::{
+    func_analysis::FuncAnalysis,
+    func_id::FuncId,
+    hir::{BlockId, HirId, HirModule},
 };
 
 // =============================================================================
@@ -11,9 +11,10 @@ use crate::{
 // =============================================================================
 
 pub struct PassContext<'m> {
-    pub module: &'m Module,
+    pub module: Arc<RefCell<HirModule<'m>>>,
     // pub target: &'m TargetSpec,
     pub opt_level: OptLevel,
+    pub fast_math: bool,
 }
 
 // =============================================================================
@@ -26,12 +27,7 @@ pub trait FuncPass {
     /// `analysis` is per-function and reset before each function runs.
     /// Passes call `analysis.dom_tree(func)` etc. to get cached results,
     /// and call `analysis.on_*` methods when they mutate the IR.
-    fn run(
-        &mut self,
-        func: &mut HirFunc,
-        analysis: &mut FuncAnalysis,
-        ctx: &PassContext,
-    ) -> PassResult;
+    fn run(&mut self, fid: FuncId, analysis: &mut FuncAnalysis, ctx: &PassContext) -> PassResult;
 }
 
 pub trait ModulePass {
@@ -94,12 +90,20 @@ pub struct PassManager<'m> {
 }
 
 impl<'m> PassManager<'m> {
-    pub fn new(module: &'m Module, opt_level: OptLevel) -> Self {
+    pub fn new(module: Arc<RefCell<HirModule<'m>>>, opt_level: OptLevel) -> Self {
         Self {
             func_passes: Vec::new(),
             module_passes: Vec::new(),
-            ctx: PassContext { module, opt_level },
+            ctx: PassContext {
+                module,
+                opt_level,
+                fast_math: false,
+            },
         }
+    }
+
+    pub fn set_fast_math(&mut self, f: bool) {
+        self.ctx.fast_math = f;
     }
 
     pub fn add_func_pass(&mut self, p: impl FuncPass + 'static) -> &mut Self {
@@ -115,12 +119,13 @@ impl<'m> PassManager<'m> {
     pub fn run(&mut self, hir: &mut HirModule) -> Vec<PassError> {
         let mut errors = Vec::new();
 
-        for func in &mut hir.funcs {
+        for i in 0..hir.funcs.len() {
+            let fid = FuncId::new(i as i32);
             // Fresh analysis cache per function — nothing carries over.
             let mut analysis = FuncAnalysis::new();
 
             for pass in &mut self.func_passes {
-                let result = pass.run(func, &mut analysis, &self.ctx);
+                let result = pass.run(fid, &mut analysis, &self.ctx);
 
                 // If the pass mutated the IR, it should have called the
                 // appropriate analysis.on_*() methods itself.  We only

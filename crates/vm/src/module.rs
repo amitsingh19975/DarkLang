@@ -222,7 +222,7 @@ impl Module {
     /// Freeze the module's data and static layout into a single arena.
     /// Must be called before any evaluation. After this point no new
     /// data or static entries can be added.
-    pub(crate) fn seal(&mut self) -> Result<(), EvalError> {
+    pub fn seal(&mut self) -> Result<(), EvalError> {
         // Pass 1: layout data section
         let mut cursor = 0usize;
         let mut data_ranges = Vec::with_capacity(self.pending_data.len());

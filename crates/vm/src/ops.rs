@@ -355,7 +355,6 @@ macro_rules! define_ops {
 // =============================================================================
 
 define_ops! {
-
     // =========================================================================
     // MARK: Constants
     //
@@ -382,6 +381,11 @@ define_ops! {
     FuncAddr        = 0x08, "dst:Reg fn:u32le",
     /// dst = address of a native symbol from the extern symbol table. vec<1, ptr>.
     NativeAddr      = 0x09, "dst:Reg is_static:u8 symbol_id:u32le",
+    /// Encoding:  TypeId  dst:Reg  [byte x (TypeId.lanes * TypeId.bit_width / 8)]
+    ///
+    /// This is the only variable-length constant instruction. The decoder reads
+    /// exactly TypeId.size_bytes() bytes after dst.
+    ConstInlineData = 0x0A, "TypeId dst:Reg [byte x TypeId.size_bytes()]",
 
     // =========================================================================
     // MARK: Integer arithmetic

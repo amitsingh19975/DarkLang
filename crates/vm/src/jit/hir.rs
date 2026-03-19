@@ -16,7 +16,7 @@ use smallvec::SmallVec;
 
 use crate::{
     r#extern::ExternId,
-    ids::{DataId, StaticId, TypeId},
+    ids::{DataId, FunctionId, StaticId, TypeId},
     module::Module,
     ops::{CallingConv, MatAxis, MatOp, MatSign, StreamingFlags, TrapCode},
 };
@@ -110,13 +110,17 @@ pub enum AllocHint {
     Stack,
     /// Pointer escapes or escape analysis was inconclusive — lower to rt_alloc.
     Heap,
+    HeapZeroed,
+
+    // inputs[0] = old_ptr (consumed), inputs[1] = size, inputs[2] = align
+    Realloc,
 }
 
 // =============================================================================
 // MARK: Binary operations
 // =============================================================================
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BinOp {
     // Integer arithmetic
     Add,
@@ -160,7 +164,7 @@ pub enum BinOp {
 // MARK: Unary operations
 // =============================================================================
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum UnaryOp {
     // Integer
     Neg,
@@ -202,7 +206,7 @@ pub enum OverflowOp {
 // MARK: Comparison operations
 // =============================================================================
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CmpOp {
     // Integer
     Eq,
@@ -235,7 +239,7 @@ pub enum CmpOp {
 // MARK: Type conversion operations
 // =============================================================================
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CastOp {
     Zext,
     Sext,
@@ -605,6 +609,101 @@ impl Default for HirOp {
     }
 }
 
+// ── Instruction attributes ────────────────────────────────────────────────────
+
+bitflags::bitflags! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+    pub struct InstrAttrs: u32 {
+        /// No side effects and result depends only on inputs.
+        const PURE          = 1 << 0;
+        /// Cannot cause a runtime trap (safe to speculate).
+        const NO_TRAP       = 1 << 1;
+        /// Loop-invariant: result is the same on every iteration.
+        /// Set by LICMPass, consumed by the hoisting phase.
+        const LOOP_INV      = 1 << 2;
+        /// Marked for CSE by GVNPass — canonical representative exists.
+        const CSE_CANON     = 1 << 3;
+        /// Load from read-only memory (AliasInfo confirmed).
+        const READONLY_LOAD = 1 << 4;
+        /// Instruction is dead — scheduled for removal by DCE.
+        const DEAD          = 1 << 5;
+
+        // ── fast-math flags (float instructions only) ─────────────────────────
+
+        /// Allow reassociation: (a + b) + c  →  a + (b + c).
+        /// Required by ReassociatePass for float ops.
+        const REASSOC       = 1 << 6;
+
+        /// Allow reciprocal: x / y  →  x * (1/y).
+        const ARCP          = 1 << 7;
+
+        /// Assume no NaNs in operands or result.
+        const NO_NANS       = 1 << 8;
+
+        /// Assume no Infs in operands or result.
+        const NO_INFS       = 1 << 9;
+
+        /// Assume no signed zeros: -0.0 treated as 0.0.
+        const NO_SIGNED_ZEROS = 1 << 10;
+
+        /// Allow algebraic transformations that may change rounding.
+        const CONTRACT      = 1 << 11;
+
+        /// Allow approximations (e.g. fast rsqrt instead of 1/sqrt).
+        const APPROX_FUNC   = 1 << 12;
+
+        /// All fast-math flags combined — equivalent to clang's `-ffast-math`.
+        const FAST_MATH     = Self::REASSOC.bits()
+                            | Self::ARCP.bits()
+                            | Self::NO_NANS.bits()
+                            | Self::NO_INFS.bits()
+                            | Self::NO_SIGNED_ZEROS.bits()
+                            | Self::CONTRACT.bits()
+                            | Self::APPROX_FUNC.bits();
+
+        /// The pointer result of this instruction does not alias any other
+        /// pointer reachable at this point.  Safe to assume NoAlias in
+        /// AliasInfo without interprocedural proof.
+        ///
+        /// Set by:
+        ///   - Translator — on Param nodes when the source language guarantees
+        ///     non-aliasing (e.g. Rust &mut, C restrict, noalias annotation).
+        ///   - EscapeAnalysis — never needed; local allocs are already tracked
+        ///     by origin.
+        ///
+        /// Read by:
+        ///   - AliasInfo::node_origin — promotes Param origin to NoAliasParam
+        ///     so pair_no_alias can prove distinct params don't alias.
+        const NO_ALIAS = 1 << 13;
+    }
+}
+
+// ── Function attributes ───────────────────────────────────────────────────────
+
+bitflags::bitflags! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+    pub struct FuncAttrs: u32 {
+        /// No reads or writes to memory through pointer args or globals.
+        /// Two calls with identical scalar args always return the same value.
+        /// Safe for GVN CSE and as an allocator tag.
+        const PURE              = 1 << 0;
+        /// May read through pointer args or globals but never writes.
+        /// Safe to hoist out of loops (LICM).
+        /// Implies result may differ if pointed-to memory changes between calls.
+        const READONLY          = 1 << 2;
+        /// Is a pure allocator — returns a fresh pointer (EscapeAnalysis).
+        const PURE_ALLOCATOR    = 1 << 2;
+        /// Marked as inline candidate by the inliner.
+        const INLINE            = 1 << 3;
+        /// Never inline — e.g. cold error paths.
+        const NO_INLINE         = 1 << 4;
+        /// Uses streaming SVE mode (SME functions).
+        const STREAMING         = 1 << 5;
+        /// Coroutine — has CoroYield instructions.
+        const COROUTINE         = 1 << 6;
+    }
+}
+
 // =============================================================================
 // MARK: NodeAux — side-channel data that doesn't fit cleanly in HirOp
 // =============================================================================
@@ -661,6 +760,9 @@ pub struct HirNode {
 
     /// Side-channel payload; most nodes use `NodeAux::None`.
     pub aux: NodeAux,
+
+    /// stores instruction attributes
+    pub attrs: InstrAttrs,
 }
 
 impl HirNode {
@@ -671,6 +773,7 @@ impl HirNode {
             vreg: None,
             inputs: smallvec::SmallVec::new(),
             aux: NodeAux::None,
+            attrs: InstrAttrs::empty(),
         }
     }
 
@@ -685,6 +788,7 @@ impl HirNode {
             vreg: None,
             inputs: inputs.into(),
             aux: NodeAux::None,
+            attrs: InstrAttrs::empty(),
         }
     }
 
@@ -735,6 +839,14 @@ impl HirBlock {
     pub fn terminator(&self) -> Option<HirId> {
         self.insts.last().copied()
     }
+
+    pub fn block_label(&self) -> &str {
+        self.label.as_deref().unwrap_or("")
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.insts.is_empty() && self.succs.is_empty() && self.preds.is_empty()
+    }
 }
 
 impl Default for HirBlock {
@@ -747,8 +859,10 @@ impl Default for HirBlock {
 // MARK: HirFunc — one function's HIR graph
 // =============================================================================
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct HirFunc {
+    pub name: Option<String>,
+
     /// Flat node arena. Indexed by `HirId::0`.
     nodes: ValueStore<HirNode, HirId>,
 
@@ -773,23 +887,55 @@ pub struct HirFunc {
     ///
     /// Key: `(RegClass, phys_index)`. Value: the locking vreg index.
     pub fixed_regs: AHashMap<(RegClass, u8), u32>,
+
+    /// function attributes
+    pub attrs: FuncAttrs,
+}
+
+impl Default for HirFunc {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl HirFunc {
     // ── Construction ─────────────────────────────────────────────────────────
 
-    pub fn new(func_id: FuncId) -> Self {
+    pub fn new() -> Self {
+        Self::new_with_id(FuncId::INVALID)
+    }
+
+    pub fn new_with_id(id: FuncId) -> Self {
+        Self::new_helper(None, id)
+    }
+
+    pub fn new_with_name(name: impl Into<String>, func_id: FuncId) -> Self {
+        Self::new_helper(Some(name.into()), func_id)
+    }
+
+    fn new_helper(name: Option<String>, func_id: FuncId) -> Self {
         let entry = HirBlock::with_label("entry");
         let mut blocks = ValueStore::new();
         blocks.add(entry);
         Self {
+            name,
             nodes: ValueStore::new(),
             blocks,
             params: Vec::new(),
             func_id,
             vreg_counter: 0,
             fixed_regs: Default::default(),
+            attrs: FuncAttrs::empty(),
         }
+    }
+
+    pub(crate) fn set_id(&mut self, id: FuncId) {
+        if self.func_id.is_valid() {
+            debug_assert_eq!(self.func_id, id, "Function id cannot be reassigned.");
+            return;
+        }
+
+        self.func_id = id;
     }
 
     pub fn node(&self, id: HirId) -> &HirNode {
@@ -808,6 +954,15 @@ impl HirFunc {
         self.blocks.get_mut(&id)
     }
 
+    pub fn block_of(&self, id: HirId) -> Option<BlockId> {
+        self.blocks
+            .as_slice()
+            .iter()
+            .enumerate()
+            .find(|(_, b)| b.insts.contains(&id))
+            .map(|(i, _)| BlockId::new(i as i32))
+    }
+
     pub fn get_block_by_label(&self, label: &str) -> Option<BlockId> {
         self.blocks
             .as_slice()
@@ -815,6 +970,27 @@ impl HirFunc {
             .enumerate()
             .find(|(_, b)| b.label.iter().map(|l| &**l).next() == Some(label))
             .map(|(i, _)| BlockId::new(i as i32))
+    }
+
+    pub fn block_label(&self, id: BlockId) -> &str {
+        self.block(id).block_label()
+    }
+
+    pub fn all_used_nodes(&self) -> impl Iterator<Item = (HirId, &HirNode)> {
+        self.blocks()
+            .flat_map(|(_, b)| b.insts.iter().map(|&id| (id, self.node(id))))
+    }
+
+    /// Iterator over every node that has `id` as a direct input.
+    pub fn users_of(&self, id: HirId) -> impl Iterator<Item = HirId> + '_ {
+        self.all_used_nodes()
+            .filter(move |(_, n)| n.inputs.contains(&id))
+            .map(|(nid, _)| nid)
+    }
+
+    /// Number of nodes that use `id` as a direct input.
+    pub fn use_count(&self, id: HirId) -> usize {
+        self.users_of(id).count()
     }
 
     // ── VReg allocation ───────────────────────────────────────────────────────
@@ -913,10 +1089,10 @@ impl HirFunc {
     pub fn append_to(&mut self, block: BlockId, id: HirId) {
         debug_assert!(
             self.block(block)
-                .terminator()
-                .map(|t| !self.node(t).op.is_terminator())
-                .unwrap_or(true),
-            "appending instruction after terminator in {block}"
+                .insts
+                .last()
+                .map_or(true, |&last| !self.node(last).op.is_terminator()),
+            "appending instruction after terminator in block {block:?}"
         );
         self.block_mut(block).insts.push(id);
 
@@ -932,7 +1108,22 @@ impl HirFunc {
 
     /// Build a node, push it into the arena, append it to `block`, and return its id.
     pub fn emit(&mut self, block: BlockId, node: HirNode) -> HirId {
+        let arg = if let HirOp::Param(idx) = node.op {
+            Some(idx)
+        } else {
+            None
+        };
+
         let id = self.push_node(node);
+        if let Some(idx) = arg {
+            assert!(
+                (idx as usize) <= self.params.len(),
+                "{} <= {}",
+                idx,
+                self.params.len()
+            );
+            self.params.push(id);
+        }
         self.append_to(block, id);
         id
     }
@@ -992,12 +1183,21 @@ impl HirFunc {
             .map(|(i, n)| (HirId::new(i as i32), n))
     }
 
+    pub fn nodes_mut(&mut self) -> impl Iterator<Item = (HirId, &mut HirNode)> {
+        self.nodes
+            .as_mut_slice()
+            .iter_mut()
+            .enumerate()
+            .map(|(i, n)| (HirId::new(i as i32), n))
+    }
+
     /// Iterate all `(BlockId, &HirBlock)` pairs.
     pub fn blocks(&self) -> impl Iterator<Item = (BlockId, &HirBlock)> {
         self.blocks
             .as_slice()
             .iter()
             .enumerate()
+            .filter(|(_, b)| !b.is_empty())
             .map(|(i, b)| (BlockId::new(i as i32), b))
     }
 
@@ -1007,6 +1207,7 @@ impl HirFunc {
             .as_mut_slice()
             .iter_mut()
             .enumerate()
+            .filter(|(_, b)| !b.is_empty())
             .map(|(i, b)| (BlockId::new(i as i32), b))
     }
 
@@ -1041,10 +1242,100 @@ impl HirFunc {
             return;
         }
         visited[b.value() as usize] = true;
+
+        if self.block(b).is_empty() {
+            return;
+        }
+
         for &s in &self.block(b).succs {
             self.dfs_post(s, visited, post);
         }
         post.push(b);
+    }
+
+    pub fn replace_uses(&mut self, old: HirId, new: HirId) {
+        for bid in 0..self.blocks.len() as i32 {
+            let bid = BlockId::new(bid);
+            let ilen = self.blocks.get(&bid).insts.len();
+            for i in 0..ilen {
+                let id = self.blocks.get(&bid).insts[i];
+                for inp in self.node_mut(id).inputs.as_mut_slice() {
+                    if *inp == old {
+                        *inp = new;
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn neuter(&mut self, nid: HirId) {
+        self.node_mut(nid).op = HirOp::Const(ConstVal::Undef);
+        self.node_mut(nid).inputs.clear();
+    }
+
+    pub fn insert_before_terminator(&mut self, block: BlockId, node: HirId) {
+        let insts = &self.block(block).insts;
+        let insert_pos = insts
+            .last()
+            .filter(|&&last| self.node(last).op.is_terminator())
+            .map(|_| insts.len() - 1)
+            .unwrap_or(insts.len());
+        self.block_mut(block).insts.insert(insert_pos, node);
+    }
+
+    pub fn insert_before_node(&mut self, before: HirId, block: BlockId, new_node: HirId) {
+        let insts = &mut self.block_mut(block).insts;
+        let pos = insts
+            .iter()
+            .position(|&id| id == before)
+            .expect("insert_before_node: `before` not found in block");
+        insts.insert(pos, new_node);
+    }
+
+    pub fn insert_after_node(&mut self, after: HirId, block: BlockId, new_node: HirId) {
+        let insts = &mut self.block_mut(block).insts;
+        let pos = insts
+            .iter()
+            .position(|&id| id == after)
+            .expect("insert_after_node: `after` not found in block");
+        insts.insert(pos + 1, new_node);
+    }
+
+    pub fn remove_block(&mut self, id: BlockId) {
+        let block = self.block_mut(id);
+        block.insts.clear();
+        block.succs.clear();
+        block.preds.clear();
+    }
+
+    pub fn phi_preds_mut(&mut self, id: HirId) -> Option<&mut Box<[BlockId]>> {
+        let node = self.nodes.try_get_mut(&id)?;
+        if let NodeAux::PhiPreds(pred) = &mut node.aux {
+            return Some(pred);
+        }
+
+        None
+    }
+
+    pub fn phi_preds_of(&self, id: HirId) -> Option<&Box<[BlockId]>> {
+        let node = self.nodes.try_get(&id)?;
+        if let NodeAux::PhiPreds(pred) = &node.aux {
+            return Some(pred);
+        }
+
+        None
+    }
+}
+
+impl HirFunc {
+    pub fn set_node_attr(&mut self, id: HirId, attr: InstrAttrs) {
+        self.node_mut(id).attrs.insert(attr);
+    }
+    pub fn clear_node_attr(&mut self, id: HirId, attr: InstrAttrs) {
+        self.node_mut(id).attrs.remove(attr);
+    }
+    pub fn has_node_attr(&self, id: HirId, attr: InstrAttrs) -> bool {
+        self.node(id).attrs.contains(attr)
     }
 }
 
@@ -1148,6 +1439,8 @@ pub struct HirModule<'a> {
 
     // type info
     pub module: &'a Module,
+
+    pub func_mapping: AHashMap<FunctionId, FuncId>,
 }
 
 impl<'a> HirModule<'a> {
@@ -1155,10 +1448,34 @@ impl<'a> HirModule<'a> {
         Self {
             funcs: Vec::new(),
             module,
+            func_mapping: AHashMap::new(),
         }
     }
-    pub fn push(&mut self, f: HirFunc) {
+    pub fn add_func(&mut self, mut f: HirFunc) -> FuncId {
+        let id = FuncId::new(self.funcs.len() as i32);
+        f.set_id(id);
         self.funcs.push(f);
+        id
+    }
+
+    pub fn func_info(&self, id: FuncId) -> &HirFunc {
+        debug_assert!(
+            (id.value() as usize) < self.funcs.len(),
+            "{} < {}",
+            id.value(),
+            self.funcs.len()
+        );
+        &self.funcs[id.value() as usize]
+    }
+
+    pub fn func_info_mut(&mut self, id: FuncId) -> &mut HirFunc {
+        debug_assert!(
+            (id.value() as usize) < self.funcs.len(),
+            "{} < {}",
+            id.value(),
+            self.funcs.len()
+        );
+        &mut self.funcs[id.value() as usize]
     }
 }
 
@@ -1265,7 +1582,8 @@ impl AliasNodes for HirFunc {
     fn nodes_in_rpo(&self) -> Vec<HirId> {
         self.rpo()
             .into_iter()
-            .flat_map(|bid| self.block(bid).insts.iter().copied())
+            .flat_map(|bid| self.block(bid).insts.iter())
+            .copied()
             .collect()
     }
 
@@ -1282,11 +1600,19 @@ impl AliasNodes for HirFunc {
 
         match &node.op {
             HirOp::Alloc { hint } => {
-                let o = match hint {
-                    AllocHint::Stack => Origin::AllocStack(nid.as_unsigned()),
-                    AllocHint::Heap | AllocHint::Unknown => Origin::AllocHeap(nid.index() as u32),
-                };
-                NodeOrigin::Fixed(o)
+                match hint {
+                    AllocHint::Stack => NodeOrigin::Fixed(Origin::AllocStack(nid.index() as u32)),
+                    AllocHint::Heap | AllocHint::HeapZeroed => {
+                        NodeOrigin::Fixed(Origin::AllocHeap(nid.index() as u32))
+                    }
+                    AllocHint::Realloc =>
+                    // Result may be the same address as inputs[0] or a new one —
+                    // we can't know at compile time, so treat as Unknown.
+                    {
+                        NodeOrigin::Unknown
+                    }
+                    AllocHint::Unknown => NodeOrigin::Fixed(Origin::AllocHeap(nid.index() as u32)),
+                }
             }
 
             HirOp::AllocStack { .. } => NodeOrigin::Fixed(Origin::AllocStack(nid.index() as u32)),
@@ -1297,7 +1623,13 @@ impl AliasNodes for HirFunc {
 
             HirOp::FuncAddr(_) | HirOp::ExternAddr(_) => NodeOrigin::Fixed(Origin::FuncAddr),
 
-            HirOp::Param(n) => NodeOrigin::Fixed(Origin::Param(*n)),
+            HirOp::Param(n) => {
+                if node.attrs.contains(InstrAttrs::NO_ALIAS) {
+                    NodeOrigin::Fixed(Origin::NoAliasParam(*n))
+                } else {
+                    NodeOrigin::Fixed(Origin::Param(*n))
+                }
+            }
 
             // GEP and compatible casts: inherit base pointer origin.
             HirOp::GetElemPtr => {
@@ -1377,7 +1709,7 @@ mod tests {
     //                |
     //               ret
     fn make_diamond() -> HirFunc {
-        let mut f = HirFunc::new(FuncId::new(0));
+        let mut f = HirFunc::new();
         let bb1 = f.push_block_labelled("bb1");
         let bb2 = f.push_block_labelled("bb2");
         let bb3 = f.push_block_labelled("bb3");
@@ -1441,7 +1773,7 @@ mod tests {
 
     #[test]
     fn loop_back_edge() {
-        let mut func = HirFunc::new(FuncId::new(0));
+        let mut func = HirFunc::new();
         let header = func.push_block_labelled("header");
         let body = func.push_block_labelled("body");
         let exit = func.push_block_labelled("exit");
@@ -1458,7 +1790,7 @@ mod tests {
 
     #[test]
     fn incremental_back_edge_no_idom_change() {
-        let mut func = HirFunc::new(FuncId::new(0));
+        let mut func = HirFunc::new();
         let a = func.push_block_labelled("A");
         let b = func.push_block_labelled("B");
         let exit = func.push_block_labelled("exit");
@@ -1478,7 +1810,7 @@ mod tests {
 
     #[test]
     fn incremental_new_block_gets_idom() {
-        let mut func = HirFunc::new(FuncId::new(0));
+        let mut func = HirFunc::new();
         let a = func.push_block_labelled("A");
         jump(&mut func, BlockId::BB_ENTRY, a);
         ret(&mut func, a);

@@ -19,7 +19,7 @@ fn ret(f: &mut HirFunc, b: BlockId) {
 }
 
 fn make_simple_loop() -> HirFunc {
-    let mut f = HirFunc::new(FuncId::new(0));
+    let mut f = HirFunc::new_with_id(FuncId::new(0));
     let header = f.push_block_labelled("header");
     let body = f.push_block_labelled("body");
     let exit = f.push_block_labelled("exit");
@@ -34,7 +34,7 @@ fn make_simple_loop() -> HirFunc {
 }
 
 fn make_nested_loops() -> HirFunc {
-    let mut f = HirFunc::new(FuncId::new(0));
+    let mut f = HirFunc::new_with_id(FuncId::new(0));
     let outer_h = f.push_block_labelled("outer_h");
     let inner_h = f.push_block_labelled("inner_h");
     let inner_body = f.push_block_labelled("inner_body");

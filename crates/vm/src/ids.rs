@@ -9,6 +9,7 @@ define_index!(RegId {
 });
 /// Index into the canonical TypeStore (maps to a TypeDescriptor).
 define_index!(TypeId {
+    const ZERO_REG = -3;
     const HOLE = -2;
     const VOID = 0;
     const OPAQUE_PTR = 1;

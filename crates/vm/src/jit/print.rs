@@ -8,77 +8,106 @@ use dark_lang_common::index::Index;
 
 use crate::{
     ids::TypeId,
-    jit::hir::{AtomicOp, BinOp, CastOp, CmpOp, MemOrder, NodeAux, OverflowOp, UnaryOp},
-    module::Module,
+    jit::hir::{AtomicOp, BinOp, CastOp, CmpOp, FuncAttrs, MemOrder, NodeAux, OverflowOp, UnaryOp},
     ops::{MatAxis, MatOp, MatSign, StreamingFlags},
-    types::{TypeDescriptor, TypeKind},
+    types::TypeKind,
 };
 
 use super::{
-    hir::{BlockId, HirFunc, HirId, HirNode, HirOp},
+    hir::{BlockId, HirFunc, HirId, HirModule, HirNode, HirOp},
     value::ConstVal,
 };
 
 pub struct HirPrinter<'f, 'm> {
-    func: &'f HirFunc,
-    module: &'m Module,
+    module: &'f HirModule<'m>,
 }
 
 impl Display for HirPrinter<'_, '_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.write_func(f)
+        self.write_to(f)
     }
 }
 
 impl<'f, 'm> HirPrinter<'f, 'm> {
-    pub fn new(func: &'f HirFunc, module: &'m Module) -> Self {
-        Self { func, module }
+    pub fn new(module: &'m HirModule<'m>) -> Self {
+        Self { module }
     }
 
     /// Write the entire function to any `fmt::Write` sink.
     pub fn write_to<W: Write>(&self, w: &mut W) -> fmt::Result {
-        self.write_func(w)
+        for f in self.module.funcs.iter() {
+            self.write_func(w, f)?;
+            writeln!(w)?;
+        }
+
+        Ok(())
     }
 
-    fn write_func<W: Write>(&self, w: &mut W) -> fmt::Result {
-        let f = self.func;
+    fn write_func<W: Write>(&self, w: &mut W, f: &HirFunc) -> fmt::Result {
+        // Function attributes
+        if !f.attrs.is_empty() {
+            write!(w, "@attr(")?;
+            if f.attrs.contains(FuncAttrs::PURE) {
+                write!(w, "pure, ")?;
+            }
+            if f.attrs.contains(FuncAttrs::READONLY) {
+                write!(w, "readonly, ")?;
+            }
+            if f.attrs.contains(FuncAttrs::PURE_ALLOCATOR) {
+                write!(w, "pure_allocator, ")?;
+            }
+            if f.attrs.contains(FuncAttrs::INLINE) {
+                write!(w, "inline, ")?;
+            }
+            if f.attrs.contains(FuncAttrs::NO_INLINE) {
+                write!(w, "noinline, ")?;
+            }
+            if f.attrs.contains(FuncAttrs::STREAMING) {
+                write!(w, "streaming, ")?;
+            }
+            if f.attrs.contains(FuncAttrs::COROUTINE) {
+                write!(w, "coroutine, ")?;
+            }
+            writeln!(w, ")")?;
+        }
 
         // Function signature
         // Params may be empty if the bytecode translator hadn't set them yet.
-        write!(
-            w,
-            "define {} @fn{}(",
-            RetTy(f, self.module),
-            f.func_id.value()
-        )?;
+        if let Some(name) = &f.name {
+            write!(w, "define {} @{}(", RetTy(f, self.module), name)?;
+        } else {
+            debug_assert!(f.func_id.is_valid());
+            write!(
+                w,
+                "define {} @fn{}(",
+                RetTy(f, self.module),
+                f.func_id.value()
+            )?;
+        }
         for (i, &p) in f.params.iter().enumerate() {
             if i > 0 {
                 write!(w, ", ")?;
             }
-            if i == 0 {
-                write!(w, "any %0")?;
-            } else {
-                write!(w, "{} {}", Ty(f[p].ty, self.module), Val(p))?;
-            }
+
+            write!(w, "{} {}", Ty(f[p].ty, self.module), Val(p))?;
         }
         writeln!(w, ") {{")?;
 
         // Blocks in RPO
-        for bid in f.rpo() {
-            self.write_block(w, bid)?;
+        for (bid, _) in f.blocks() {
+            self.write_block(w, f, bid)?;
         }
 
         writeln!(w, "}}")
     }
 
-    fn write_block<W: Write>(&self, w: &mut W, bid: BlockId) -> fmt::Result {
-        let f = self.func;
+    fn write_block<W: Write>(&self, w: &mut W, f: &HirFunc, bid: BlockId) -> fmt::Result {
         let block = f.block(bid);
 
         // Label
         match &block.label {
             Some(lbl) => writeln!(w, "\n{}:", lbl)?,
-            None => writeln!(w, "\nbb{}:", bid)?,
+            None => writeln!(w, "\nbb{}:", bid.value())?,
         }
 
         // Predecessors comment (omit for entry)
@@ -87,7 +116,7 @@ impl<'f, 'm> HirPrinter<'f, 'm> {
             for p in &block.preds {
                 let lbl = f.block(*p).label.as_deref().unwrap_or("");
                 if lbl.is_empty() {
-                    write!(w, " bb{}", p)?;
+                    write!(w, " bb{}", p.value())?;
                 } else {
                     write!(w, " %{lbl}")?;
                 }
@@ -96,14 +125,13 @@ impl<'f, 'm> HirPrinter<'f, 'm> {
         }
 
         for &id in &block.insts {
-            self.write_inst(w, id)?;
+            self.write_inst(w, f, id)?;
         }
 
         Ok(())
     }
 
-    fn write_inst<W: Write>(&self, w: &mut W, id: HirId) -> fmt::Result {
-        let f = self.func;
+    fn write_inst<W: Write>(&self, w: &mut W, f: &HirFunc, id: HirId) -> fmt::Result {
         let node = f.node(id);
         if matches!(node.op, HirOp::Param(_)) {
             return Ok(());
@@ -133,12 +161,17 @@ impl<'f, 'm> HirPrinter<'f, 'm> {
             }
         }
 
-        self.write_op(w, id, node)?;
+        self.write_op(w, f, id, node)?;
         writeln!(w)
     }
 
-    fn write_op<W: Write>(&self, w: &mut W, _id: HirId, node: &HirNode) -> fmt::Result {
-        let f = self.func;
+    fn write_op<W: Write>(
+        &self,
+        w: &mut W,
+        f: &HirFunc,
+        _id: HirId,
+        node: &HirNode,
+    ) -> fmt::Result {
         let inputs = &node.inputs;
 
         macro_rules! inp {
@@ -289,6 +322,8 @@ impl<'f, 'm> HirPrinter<'f, 'm> {
                     super::hir::AllocHint::Unknown => "alloc",
                     super::hir::AllocHint::Stack => "alloca",
                     super::hir::AllocHint::Heap => "heap_alloc",
+                    super::hir::AllocHint::HeapZeroed => "heap_alloc_zero",
+                    super::hir::AllocHint::Realloc => "realloc",
                 };
                 write!(w, "{} size={}, align={}", kw, inp!(0), inp!(1))
             }
@@ -306,8 +341,8 @@ impl<'f, 'm> HirPrinter<'f, 'm> {
                     w,
                     "store {} {}, ptr {}",
                     Ty(f[inputs[1]].ty, self.module),
+                    inp!(0),
                     inp!(1),
-                    inp!(0)
                 )
             }
             HirOp::GetElemPtr => {
@@ -372,11 +407,18 @@ impl<'f, 'm> HirPrinter<'f, 'm> {
                 }
                 write!(w, "call {} ", Ty(node.ty, self.module))?;
                 match target {
-                    super::hir::CallTarget::Direct(fid) => write!(w, "@fn{}", fid.value())?,
+                    super::hir::CallTarget::Direct(fid) => {
+                        let f = self.module.func_info(*fid);
+                        if let Some(name) = &f.name {
+                            write!(w, "@{}", name)?
+                        } else {
+                            write!(w, "@fn{}", fid.value())?
+                        }
+                    }
                     super::hir::CallTarget::Indirect(fp) => write!(w, "{}", Val(*fp))?,
                     super::hir::CallTarget::Ffi { sym, cc } => {
-                        let id = self.module.externs.get(sym).raw;
-                        let name = self.module.strings.get(&id);
+                        let id = self.module.module.externs.get(sym).raw;
+                        let name = self.module.module.strings.get(&id);
                         write!(w, "@extern \"{}\"  ; cc={:?}", name, cc)?
                     }
                 }
@@ -681,16 +723,16 @@ impl<'f, 'm> HirPrinter<'f, 'm> {
 
             // ── Control flow (terminators) ────────────────────────────────────
             HirOp::Jump { target } => {
-                let lbl = self.block_label(*target);
+                let lbl = self.block_label(f, *target);
                 write!(w, "br label %{lbl}")
             }
             HirOp::Branch { t, f: fblock } => {
-                let tl = self.block_label(*t);
-                let fl = self.block_label(*fblock);
+                let tl = self.block_label(f, *t);
+                let fl = self.block_label(f, *fblock);
                 write!(w, "br i1 {}, label %{tl}, label %{fl}", inp!(0))
             }
             HirOp::Switch { default, arms } => {
-                let dl = self.block_label(*default);
+                let dl = self.block_label(f, *default);
                 write!(
                     w,
                     "switch {} {}, label %{dl} [",
@@ -698,7 +740,7 @@ impl<'f, 'm> HirPrinter<'f, 'm> {
                     inp!(0)
                 )?;
                 for (val, bid) in arms.iter() {
-                    let lbl = self.block_label(*bid);
+                    let lbl = self.block_label(f, *bid);
                     write!(
                         w,
                         " {} {val}, label %{lbl};",
@@ -720,8 +762,8 @@ impl<'f, 'm> HirPrinter<'f, 'm> {
         }
     }
 
-    fn block_label(&self, bid: BlockId) -> String {
-        match &self.func.block(bid).label {
+    fn block_label(&self, f: &HirFunc, bid: BlockId) -> String {
+        match &f.block(bid).label {
             Some(l) => l.to_string(),
             None => format!("bb{}", bid.value()),
         }
@@ -733,7 +775,7 @@ impl<'f, 'm> HirPrinter<'f, 'm> {
 // =============================================================================
 
 fn write_atomic<'a, W: Write>(
-    module: &'a Module,
+    module: &'a HirModule<'a>,
     w: &mut W,
     aop: &AtomicOp,
     ty: TypeId,
@@ -835,10 +877,18 @@ impl fmt::Display for Val {
 }
 
 /// Display a `TypeDescriptor` in LLVM-ish notation.
-struct Ty<'m>(TypeId, &'m Module);
+struct Ty<'m>(TypeId, &'m HirModule<'m>);
 impl<'m> fmt::Display for Ty<'m> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Some(d) = self.1.types.try_get(&self.0) else {
+        if self.0 == TypeId::ZERO_REG {
+            return write!(f, "$0");
+        }
+
+        if self.0 == TypeId::HOLE {
+            return write!(f, "<?>");
+        }
+
+        let Some(d) = self.1.module.types.try_get(&self.0) else {
             return Ok(());
         };
 
@@ -867,7 +917,7 @@ impl<'m> fmt::Display for Ty<'m> {
 }
 
 /// The return type of a HirFunc — taken from the first `Ret` node found.
-struct RetTy<'f, 'm>(&'f HirFunc, &'m Module);
+struct RetTy<'f, 'm>(&'f HirFunc, &'m HirModule<'m>);
 impl<'f, 'm> fmt::Display for RetTy<'f, 'm> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let func = self.0;
@@ -901,6 +951,7 @@ impl<'a> fmt::Display for ConstDisplay<'a> {
             }
             ConstVal::Bool(b) => write!(f, "{}", if *b { "true" } else { "false" }),
             ConstVal::Char(c) => write!(f, "{}", *c as u32),
+            ConstVal::Bytes(bytes) => write!(f, "{:?}", bytes),
             ConstVal::Null => write!(f, "null"),
             ConstVal::Undef => write!(f, "undef"),
         }

@@ -264,6 +264,16 @@ impl<'a> Evaluator<'a> {
 
                     frame.write(dst, Value::ptr(ptr));
                 }
+                Op::ConstInlineData => {
+                    let ty = read_type(&mut frame.pc, code, &self.module);
+                    let dst = read_reg(&mut frame.pc, code);
+
+                    let len = ty.size_bytes() as usize;
+                    let bytes = &code[frame.pc..(frame.pc + len)];
+                    frame.pc += len;
+
+                    frame.write(dst, Value::from_bytes(ty, bytes));
+                }
                 Op::Add => {
                     let ty = read_type(&mut frame.pc, code, &self.module);
                     let dst = read_reg(&mut frame.pc, code);

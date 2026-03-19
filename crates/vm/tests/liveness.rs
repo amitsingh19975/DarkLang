@@ -9,7 +9,7 @@ use dark_lang_vm::{
 };
 
 fn func() -> HirFunc {
-    HirFunc::new(FuncId::new(0))
+    HirFunc::new_with_id(FuncId::new(0))
 }
 
 // entry: v0=1, v1=2, v2=v0+v1, ret v2

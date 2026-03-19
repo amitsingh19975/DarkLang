@@ -1,6 +1,7 @@
 use ahash::AHashMap;
 use dark_lang_common::index::Index;
 use dark_lang_diagnostics::span::Span;
+use dark_lang_features::simd::native;
 
 use crate::{
     r#extern::ExternId,
@@ -146,6 +147,11 @@ impl Function {
     #[inline]
     fn emit_i128(&mut self, v: i128) {
         self.code.extend_from_slice(&v.to_le_bytes());
+    }
+
+    #[inline]
+    fn emit_bytes(&mut self, v: &[u8]) {
+        self.code.extend_from_slice(v);
     }
 
     #[inline]
@@ -315,6 +321,20 @@ impl Function {
         self.emit_reg(dst);
         self.emit_u8(is_static as u8);
         self.emit_u32(symbol_id);
+    }
+
+    /// Load simd bytes
+    pub fn const_inline_data(
+        &mut self,
+        span: Option<Span>,
+        ty: TypeId,
+        dst: RegId,
+        bytes: [u8; native::ALIGN],
+    ) {
+        self.emit_op(Op::ConstInlineData, span);
+        self.emit_type(ty);
+        self.emit_reg(dst);
+        self.emit_bytes(&bytes);
     }
 
     // =========================================================================

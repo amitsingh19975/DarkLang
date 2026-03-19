@@ -314,6 +314,258 @@ macro_rules! vm_code {
         $crate::vm_code!(@stmts $f; $($rest)*)
     };
 
+// ── u8 ────────────────────────────────────────────────────────────────────
+
+    (@stmts $f:ident; $ty:ident $dst:ident simd_u8([$($v:expr),* $(,)?]); $($rest:tt)*) => {
+        $f.const_inline_data(None, $ty, $dst,
+            $crate::_vm_simd_literal!($crate::dsl::simd_bytes_u8, u8, [$($v),*]));
+        $crate::vm_code!(@stmts $f; $($rest)*)
+    };
+    (@stmts $f:ident; $ty:ident $dst:ident simd_u8_splat($val:expr); $($rest:tt)*) => {
+        $f.const_inline_data(None, $ty, $dst,
+            $crate::dsl::simd_bytes_u8_splat($val as u8));
+        $crate::vm_code!(@stmts $f; $($rest)*)
+    };
+    (@stmts $f:ident; $ty:ident $dst:ident simd_u8($vals:expr); $($rest:tt)*) => {
+        $f.const_inline_data(None, $ty, $dst,
+            $crate::dsl::simd_bytes_u8(&$vals));
+        $crate::vm_code!(@stmts $f; $($rest)*)
+    };
+
+    // ── i8 ────────────────────────────────────────────────────────────────────
+
+    (@stmts $f:ident; $ty:ident $dst:ident simd_i8([$($v:expr),* $(,)?]); $($rest:tt)*) => {
+        $f.const_inline_data(None, $ty, $dst,
+            $crate::_vm_simd_literal!($crate::dsl::simd_bytes_i8, i8, [$($v),*]));
+        $crate::vm_code!(@stmts $f; $($rest)*)
+    };
+    (@stmts $f:ident; $ty:ident $dst:ident simd_i8_splat($val:expr); $($rest:tt)*) => {
+        $f.const_inline_data(None, $ty, $dst,
+            $crate::dsl::simd_bytes_i8_splat($val as i8));
+        $crate::vm_code!(@stmts $f; $($rest)*)
+    };
+    (@stmts $f:ident; $ty:ident $dst:ident simd_i8($vals:expr); $($rest:tt)*) => {
+        $f.const_inline_data(None, $ty, $dst,
+            $crate::dsl::simd_bytes_i8(&$vals));
+        $crate::vm_code!(@stmts $f; $($rest)*)
+    };
+
+    // ── u16 ───────────────────────────────────────────────────────────────────
+
+    (@stmts $f:ident; $ty:ident $dst:ident simd_u16([$($v:expr),* $(,)?]); $($rest:tt)*) => {
+        $f.const_inline_data(None, $ty, $dst,
+            $crate::_vm_simd_literal!($crate::dsl::simd_bytes_u16, u16, [$($v),*]));
+        $crate::vm_code!(@stmts $f; $($rest)*)
+    };
+    (@stmts $f:ident; $ty:ident $dst:ident simd_u16_splat($val:expr); $($rest:tt)*) => {
+        $f.const_inline_data(None, $ty, $dst,
+            $crate::dsl::simd_bytes_u16_splat($val as u16));
+        $crate::vm_code!(@stmts $f; $($rest)*)
+    };
+    (@stmts $f:ident; $ty:ident $dst:ident simd_u16($vals:expr); $($rest:tt)*) => {
+        $f.const_inline_data(None, $ty, $dst,
+            $crate::dsl::simd_bytes_u16(&$vals));
+        $crate::vm_code!(@stmts $f; $($rest)*)
+    };
+
+    // ── i16 ───────────────────────────────────────────────────────────────────
+
+    (@stmts $f:ident; $ty:ident $dst:ident simd_i16([$($v:expr),* $(,)?]); $($rest:tt)*) => {
+        $f.const_inline_data(None, $ty, $dst,
+            $crate::_vm_simd_literal!($crate::dsl::simd_bytes_i16, i16, [$($v),*]));
+        $crate::vm_code!(@stmts $f; $($rest)*)
+    };
+    (@stmts $f:ident; $ty:ident $dst:ident simd_i16_splat($val:expr); $($rest:tt)*) => {
+        $f.const_inline_data(None, $ty, $dst,
+            $crate::dsl::simd_bytes_i16_splat($val as i16));
+        $crate::vm_code!(@stmts $f; $($rest)*)
+    };
+    (@stmts $f:ident; $ty:ident $dst:ident simd_i16($vals:expr); $($rest:tt)*) => {
+        $f.const_inline_data(None, $ty, $dst,
+            $crate::dsl::simd_bytes_i16(&$vals));
+        $crate::vm_code!(@stmts $f; $($rest)*)
+    };
+
+    // ── u32 ───────────────────────────────────────────────────────────────────
+
+    (@stmts $f:ident; $ty:ident $dst:ident simd_u32([$($v:expr),* $(,)?]); $($rest:tt)*) => {
+        $f.const_inline_data(None, $ty, $dst,
+            $crate::_vm_simd_literal!($crate::dsl::simd_bytes_u32, u32, [$($v),*]));
+        $crate::vm_code!(@stmts $f; $($rest)*)
+    };
+    (@stmts $f:ident; $ty:ident $dst:ident simd_u32_splat($val:expr); $($rest:tt)*) => {
+        $f.const_inline_data(None, $ty, $dst,
+            $crate::dsl::simd_bytes_u32_splat($val as u32));
+        $crate::vm_code!(@stmts $f; $($rest)*)
+    };
+    (@stmts $f:ident; $ty:ident $dst:ident simd_u32($vals:expr); $($rest:tt)*) => {
+        $f.const_inline_data(None, $ty, $dst,
+            $crate::dsl::simd_bytes_u32(&$vals));
+        $crate::vm_code!(@stmts $f; $($rest)*)
+    };
+
+    // ── i32 ───────────────────────────────────────────────────────────────────
+
+    (@stmts $f:ident; $ty:ident $dst:ident simd_i32([$($v:expr),* $(,)?]); $($rest:tt)*) => {
+        $f.const_inline_data(None, $ty, $dst,
+            $crate::_vm_simd_literal!($crate::dsl::simd_bytes_i32, i32, [$($v),*]));
+        $crate::vm_code!(@stmts $f; $($rest)*)
+    };
+    (@stmts $f:ident; $ty:ident $dst:ident simd_i32_splat($val:expr); $($rest:tt)*) => {
+        $f.const_inline_data(None, $ty, $dst,
+            $crate::dsl::simd_bytes_i32_splat($val as i32));
+        $crate::vm_code!(@stmts $f; $($rest)*)
+    };
+    (@stmts $f:ident; $ty:ident $dst:ident simd_i32($vals:expr); $($rest:tt)*) => {
+        $f.const_inline_data(None, $ty, $dst,
+            $crate::dsl::simd_bytes_i32(&$vals));
+        $crate::vm_code!(@stmts $f; $($rest)*)
+    };
+
+    // ── u64 ───────────────────────────────────────────────────────────────────
+
+    (@stmts $f:ident; $ty:ident $dst:ident simd_u64([$($v:expr),* $(,)?]); $($rest:tt)*) => {
+        $f.const_inline_data(None, $ty, $dst,
+            $crate::_vm_simd_literal!($crate::dsl::simd_bytes_u64, u64, [$($v),*]));
+        $crate::vm_code!(@stmts $f; $($rest)*)
+    };
+    (@stmts $f:ident; $ty:ident $dst:ident simd_u64_splat($val:expr); $($rest:tt)*) => {
+        $f.const_inline_data(None, $ty, $dst,
+            $crate::dsl::simd_bytes_u64_splat($val as u64));
+        $crate::vm_code!(@stmts $f; $($rest)*)
+    };
+    (@stmts $f:ident; $ty:ident $dst:ident simd_u64($vals:expr); $($rest:tt)*) => {
+        $f.const_inline_data(None, $ty, $dst,
+            $crate::dsl::simd_bytes_u64(&$vals));
+        $crate::vm_code!(@stmts $f; $($rest)*)
+    };
+
+    // ── i64 ───────────────────────────────────────────────────────────────────
+
+    (@stmts $f:ident; $ty:ident $dst:ident simd_i64([$($v:expr),* $(,)?]); $($rest:tt)*) => {
+        $f.const_inline_data(None, $ty, $dst,
+            $crate::_vm_simd_literal!($crate::dsl::simd_bytes_i64, i64, [$($v),*]));
+        $crate::vm_code!(@stmts $f; $($rest)*)
+    };
+    (@stmts $f:ident; $ty:ident $dst:ident simd_i64_splat($val:expr); $($rest:tt)*) => {
+        $f.const_inline_data(None, $ty, $dst,
+            $crate::dsl::simd_bytes_i64_splat($val as i64));
+        $crate::vm_code!(@stmts $f; $($rest)*)
+    };
+    (@stmts $f:ident; $ty:ident $dst:ident simd_i64($vals:expr); $($rest:tt)*) => {
+        $f.const_inline_data(None, $ty, $dst,
+            $crate::dsl::simd_bytes_i64(&$vals));
+        $crate::vm_code!(@stmts $f; $($rest)*)
+    };
+
+    // ── u128 ──────────────────────────────────────────────────────────────────
+
+    (@stmts $f:ident; $ty:ident $dst:ident simd_u128([$($v:expr),* $(,)?]); $($rest:tt)*) => {
+        $f.const_inline_data(None, $ty, $dst,
+            $crate::_vm_simd_literal!($crate::dsl::simd_bytes_u128, u128, [$($v),*]));
+        $crate::vm_code!(@stmts $f; $($rest)*)
+    };
+    (@stmts $f:ident; $ty:ident $dst:ident simd_u128_splat($val:expr); $($rest:tt)*) => {
+        $f.const_inline_data(None, $ty, $dst,
+            $crate::dsl::simd_bytes_u128_splat($val as u128));
+        $crate::vm_code!(@stmts $f; $($rest)*)
+    };
+    (@stmts $f:ident; $ty:ident $dst:ident simd_u128($vals:expr); $($rest:tt)*) => {
+        $f.const_inline_data(None, $ty, $dst,
+            $crate::dsl::simd_bytes_u128(&$vals));
+        $crate::vm_code!(@stmts $f; $($rest)*)
+    };
+
+    // ── i128 ──────────────────────────────────────────────────────────────────
+
+    (@stmts $f:ident; $ty:ident $dst:ident simd_i128([$($v:expr),* $(,)?]); $($rest:tt)*) => {
+        $f.const_inline_data(None, $ty, $dst,
+            $crate::_vm_simd_literal!($crate::dsl::simd_bytes_i128, i128, [$($v),*]));
+        $crate::vm_code!(@stmts $f; $($rest)*)
+    };
+    (@stmts $f:ident; $ty:ident $dst:ident simd_i128_splat($val:expr); $($rest:tt)*) => {
+        $f.const_inline_data(None, $ty, $dst,
+            $crate::dsl::simd_bytes_i128_splat($val as i128));
+        $crate::vm_code!(@stmts $f; $($rest)*)
+    };
+    (@stmts $f:ident; $ty:ident $dst:ident simd_i128($vals:expr); $($rest:tt)*) => {
+        $f.const_inline_data(None, $ty, $dst,
+            $crate::dsl::simd_bytes_i128(&$vals));
+        $crate::vm_code!(@stmts $f; $($rest)*)
+    };
+
+    // ── usize ─────────────────────────────────────────────────────────────────
+
+    (@stmts $f:ident; $ty:ident $dst:ident simd_usize([$($v:expr),* $(,)?]); $($rest:tt)*) => {
+        $f.const_inline_data(None, $ty, $dst,
+            $crate::_vm_simd_literal!($crate::dsl::simd_bytes_usize, usize, [$($v),*]));
+        $crate::vm_code!(@stmts $f; $($rest)*)
+    };
+    (@stmts $f:ident; $ty:ident $dst:ident simd_usize_splat($val:expr); $($rest:tt)*) => {
+        $f.const_inline_data(None, $ty, $dst,
+            $crate::dsl::simd_bytes_usize_splat($val as usize));
+        $crate::vm_code!(@stmts $f; $($rest)*)
+    };
+    (@stmts $f:ident; $ty:ident $dst:ident simd_usize($vals:expr); $($rest:tt)*) => {
+        $f.const_inline_data(None, $ty, $dst,
+            $crate::dsl::simd_bytes_usize(&$vals));
+        $crate::vm_code!(@stmts $f; $($rest)*)
+    };
+
+    // ── isize ─────────────────────────────────────────────────────────────────
+
+    (@stmts $f:ident; $ty:ident $dst:ident simd_isize([$($v:expr),* $(,)?]); $($rest:tt)*) => {
+        $f.const_inline_data(None, $ty, $dst,
+            $crate::_vm_simd_literal!($crate::dsl::simd_bytes_isize, isize, [$($v),*]));
+        $crate::vm_code!(@stmts $f; $($rest)*)
+    };
+    (@stmts $f:ident; $ty:ident $dst:ident simd_isize_splat($val:expr); $($rest:tt)*) => {
+        $f.const_inline_data(None, $ty, $dst,
+            $crate::dsl::simd_bytes_isize_splat($val as isize));
+        $crate::vm_code!(@stmts $f; $($rest)*)
+    };
+    (@stmts $f:ident; $ty:ident $dst:ident simd_isize($vals:expr); $($rest:tt)*) => {
+        $f.const_inline_data(None, $ty, $dst,
+            $crate::dsl::simd_bytes_isize(&$vals));
+        $crate::vm_code!(@stmts $f; $($rest)*)
+    };
+
+    // ── f32 ───────────────────────────────────────────────────────────────────
+
+    (@stmts $f:ident; $ty:ident $dst:ident simd_f32([$($v:expr),* $(,)?]); $($rest:tt)*) => {
+        $f.const_inline_data(None, $ty, $dst,
+            $crate::_vm_simd_literal!($crate::dsl::simd_bytes_f32, f32, [$($v),*]));
+        $crate::vm_code!(@stmts $f; $($rest)*)
+    };
+    (@stmts $f:ident; $ty:ident $dst:ident simd_f32_splat($val:expr); $($rest:tt)*) => {
+        $f.const_inline_data(None, $ty, $dst,
+            $crate::dsl::simd_bytes_f32_splat($val as f32));
+        $crate::vm_code!(@stmts $f; $($rest)*)
+    };
+    (@stmts $f:ident; $ty:ident $dst:ident simd_f32($vals:expr); $($rest:tt)*) => {
+        $f.const_inline_data(None, $ty, $dst,
+            $crate::dsl::simd_bytes_f32(&$vals));
+        $crate::vm_code!(@stmts $f; $($rest)*)
+    };
+
+    // ── f64 ───────────────────────────────────────────────────────────────────
+
+    (@stmts $f:ident; $ty:ident $dst:ident simd_f64([$($v:expr),* $(,)?]); $($rest:tt)*) => {
+        $f.const_inline_data(None, $ty, $dst,
+            $crate::_vm_simd_literal!($crate::dsl::simd_bytes_f64, f64, [$($v),*]));
+        $crate::vm_code!(@stmts $f; $($rest)*)
+    };
+    (@stmts $f:ident; $ty:ident $dst:ident simd_f64_splat($val:expr); $($rest:tt)*) => {
+        $f.const_inline_data(None, $ty, $dst,
+            $crate::dsl::simd_bytes_f64_splat($val as f64));
+        $crate::vm_code!(@stmts $f; $($rest)*)
+    };
+    (@stmts $f:ident; $ty:ident $dst:ident simd_f64($vals:expr); $($rest:tt)*) => {
+        $f.const_inline_data(None, $ty, $dst,
+            $crate::dsl::simd_bytes_f64(&$vals));
+        $crate::vm_code!(@stmts $f; $($rest)*)
+    };
+
     // =========================================================================
     // MARK: Addresses
     // =========================================================================
@@ -807,11 +1059,11 @@ macro_rules! vm_code {
         $f.call_depth(None, $dst); $crate::vm_code!(@stmts $f; $($rest)*)
     };
     (@stmts $f:ident; prefetch $ptr:ident, read,  $loc:ident; $($rest:tt)*) => {
-        $f.prefetch(None, $ptr, false, $crate::function::PrefetchLocality::$loc);
+        $f.prefetch(None, $ptr, false, $crate::dsl::PrefetchLocality::$loc);
         $crate::vm_code!(@stmts $f; $($rest)*)
     };
     (@stmts $f:ident; prefetch $ptr:ident, write, $loc:ident; $($rest:tt)*) => {
-        $f.prefetch(None, $ptr, true, $crate::function::PrefetchLocality::$loc);
+        $f.prefetch(None, $ptr, true, $crate::dsl::PrefetchLocality::$loc);
         $crate::vm_code!(@stmts $f; $($rest)*)
     };
     (@stmts $f:ident; mem_barrier; $($rest:tt)*) => {
@@ -931,3 +1183,82 @@ macro_rules! vm_code {
         $crate::vm_code!(@stmts $f; $($rest)*)
     };
 }
+
+macro_rules! impl_simd_bytes {
+    ($name:ident, $t:ty) => {
+        #[inline]
+        pub fn $name(vals: &[$t]) -> [u8; dark_lang_features::simd::native::ALIGN] {
+            use dark_lang_features::simd::native;
+            let src: &[u8] = bytemuck::cast_slice(vals);
+            debug_assert!(
+                src.len() <= native::ALIGN,
+                concat!(stringify!($name), ": {} bytes exceeds native::BITS ({})"),
+                src.len(),
+                native::ALIGN,
+            );
+            let mut out = [0u8; native::ALIGN];
+            let len = src.len().min(native::ALIGN);
+            out[..len].copy_from_slice(&src[..len]);
+            out
+        }
+    };
+}
+
+impl_simd_bytes!(simd_bytes_u8, u8);
+impl_simd_bytes!(simd_bytes_i8, i8);
+impl_simd_bytes!(simd_bytes_u16, u16);
+impl_simd_bytes!(simd_bytes_i16, i16);
+impl_simd_bytes!(simd_bytes_u32, u32);
+impl_simd_bytes!(simd_bytes_i32, i32);
+impl_simd_bytes!(simd_bytes_u64, u64);
+impl_simd_bytes!(simd_bytes_i64, i64);
+impl_simd_bytes!(simd_bytes_u128, u128);
+impl_simd_bytes!(simd_bytes_i128, i128);
+impl_simd_bytes!(simd_bytes_usize, usize);
+impl_simd_bytes!(simd_bytes_isize, isize);
+impl_simd_bytes!(simd_bytes_f32, f32);
+impl_simd_bytes!(simd_bytes_f64, f64);
+
+// Internal helper rule — do not call directly.
+// Converts a typed literal array [$($v:expr),*] of type $rust_ty into
+// [u8; native::BITS] using the appropriate simd_bytes_* helper.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! _vm_simd_literal {
+    ($helper:path, $rust_ty:ty, [$($v:expr),* $(,)?]) => {{
+        let vals: &[$rust_ty] = &[$($v as $rust_ty),*];
+        $helper(vals)
+    }};
+}
+
+macro_rules! impl_simd_bytes_splat {
+    ($name:ident, $t:ty) => {
+        #[inline]
+        pub fn $name(val: $t) -> [u8; dark_lang_features::simd::native::ALIGN] {
+            use dark_lang_features::simd::native;
+            let lane: [u8; std::mem::size_of::<$t>()] = bytemuck::cast(val);
+            let lane_size = std::mem::size_of::<$t>();
+            let lanes = native::ALIGN / lane_size;
+            let mut out = [0u8; native::ALIGN];
+            for i in 0..lanes {
+                out[i * lane_size..(i + 1) * lane_size].copy_from_slice(&lane);
+            }
+            out
+        }
+    };
+}
+
+impl_simd_bytes_splat!(simd_bytes_u8_splat, u8);
+impl_simd_bytes_splat!(simd_bytes_i8_splat, i8);
+impl_simd_bytes_splat!(simd_bytes_u16_splat, u16);
+impl_simd_bytes_splat!(simd_bytes_i16_splat, i16);
+impl_simd_bytes_splat!(simd_bytes_u32_splat, u32);
+impl_simd_bytes_splat!(simd_bytes_i32_splat, i32);
+impl_simd_bytes_splat!(simd_bytes_u64_splat, u64);
+impl_simd_bytes_splat!(simd_bytes_i64_splat, i64);
+impl_simd_bytes_splat!(simd_bytes_u128_splat, u128);
+impl_simd_bytes_splat!(simd_bytes_i128_splat, i128);
+impl_simd_bytes_splat!(simd_bytes_usize_splat, usize);
+impl_simd_bytes_splat!(simd_bytes_isize_splat, isize);
+impl_simd_bytes_splat!(simd_bytes_f32_splat, f32);
+impl_simd_bytes_splat!(simd_bytes_f64_splat, f64);
