@@ -345,6 +345,7 @@ name = "dark-lang-vm"
 version = "0.1.0"
 dependencies = [
  "ahash",
+ "bitflags 2.11.0",
  "bumpalo",
  "bytemuck",
  "crossbeam-epoch",
