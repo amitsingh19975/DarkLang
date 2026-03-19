@@ -1,5 +1,5 @@
 use ahash::{AHashMap, AHashSet};
-use dark_lang_adt::dom_tree::{BackEdge, Cfg, DomTree, NodeIndex};
+use dark_lang_adt::dom_tree::{Cfg, DomTree, NodeIndex};
 
 use crate::{define_index, index::Index};
 
@@ -274,6 +274,23 @@ impl<I: NodeIndex> LoopInfo<I> {
                 None => return false,
             }
         }
+    }
+
+    /// All loops ordered innermost-first (greatest depth first).
+    /// This is the correct order for LICM — hoist from inner loops before outer
+    /// loops so that an invariant hoisted into an outer loop's body can be
+    /// hoisted again into the outer loop's preheader on the same pass.
+    pub fn loops_innermost_first(&self) -> impl Iterator<Item = (LoopId, &Loop<I>)> {
+        let mut order: Vec<usize> = (0..self.loops.len()).collect();
+        order.sort_by(|&a, &b| self.loops[b].depth.cmp(&self.loops[a].depth));
+        order
+            .into_iter()
+            .map(|i| (LoopId::new(i as i32), &self.loops[i]))
+    }
+
+    /// Leaf loops (innermost — no children).
+    pub fn leaf_loops(&self) -> impl Iterator<Item = (LoopId, &Loop<I>)> {
+        self.loops().filter(|(_, l)| l.children.is_empty())
     }
 }
 
