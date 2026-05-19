@@ -81,6 +81,7 @@ impl AffineDialect {
 
                 // (result_expr, ...)
                 if !p.at(IrTokenKind::LParen) {
+                    p.mark_error();
                     let got = p.peek_text().to_string();
                     e.error(
                         p.pos(),
@@ -169,6 +170,7 @@ impl AffineDialect {
 
             _ => {
                 let got = p.peek_text().to_string();
+                p.mark_error();
                 e.error(
                     p.pos(),
                     AnnotatedString::builder()
@@ -221,6 +223,7 @@ impl AffineDialect {
         loop {
             if !p.at(IrTokenKind::Identifier) {
                 let got = p.peek_text().to_string();
+                p.mark_error();
                 e.error(
                     p.pos(),
                     AnnotatedString::builder()
@@ -274,6 +277,7 @@ impl AffineDialect {
         loop {
             if !p.at(IrTokenKind::Identifier) {
                 let got = p.peek_text().to_string();
+                p.mark_error();
                 e.error(
                     p.pos(),
                     AnnotatedString::builder()
@@ -341,6 +345,7 @@ impl AffineDialect {
 
             _ => {
                 let got = p.peek_text().to_string();
+                p.mark_error();
                 e.error(
                     p.pos(),
                     AnnotatedString::builder()
@@ -455,6 +460,7 @@ impl AffineDialect {
             }
             _ => {
                 let got = p.peek_text().to_string();
+                p.mark_error();
                 e.error(
                     p.pos(),
                     AnnotatedString::builder()
@@ -621,6 +627,21 @@ impl AffineDialect {
             p.parse_native(State::Type, e);
         }
     }
+
+    // == Optional label %outer
+    fn parse_label(&self, p: &mut Parser, e: &Emitter<'_, TokenIndex>) -> bool {
+        if !p.at_keyword("label") {
+            return true;
+        }
+
+        p.advance();
+
+        if !p.eat_value_id(e) {
+            return false;
+        }
+
+        true
+    }
 }
 
 impl IrDialect for AffineDialect {
@@ -747,6 +768,9 @@ impl IrDialect for AffineDialect {
                     return false;
                 }
                 if !self.parse_iter_args(p, e) {
+                    return false;
+                }
+                if !self.parse_label(p, e) {
                     return false;
                 }
 
@@ -992,7 +1016,7 @@ impl IrDialect for AffineDialect {
             }
 
             _ => {
-                p.emit_unknown_op(name, name_span, "affine", self.valid_ops(), e);
+                p.emit_unknown_op(name, name_span, self.name(), self.valid_ops(), e);
                 return false;
             }
         }

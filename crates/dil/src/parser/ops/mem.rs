@@ -1,10 +1,10 @@
-use dark_lang_diagnostics::span::Span;
+use dark_lang_diagnostics::{annotated_string::AnnotatedString, span::Span};
 
 use crate::{
     lexer::tokens::IrTokenKind,
     parser::{
         op::{IrDialect, MatchRule},
-        state::State,
+        state::{State, diag},
     },
     register_dialect,
 };
@@ -26,6 +26,7 @@ impl IrDialect for MemDialect {
             "mem.alloc",
             "mem.alloc.gc",
             "mem.free",
+            "mem.gep",
             "mem.load",
             "mem.store",
             "mem.copy",
@@ -68,6 +69,68 @@ impl IrDialect for MemDialect {
                     return false;
                 }
                 p.close_op_body();
+            }
+
+            // mem.gep %base, [idx, ...] [ { inbounds = true } ]
+            //   : (!ptr<!T>, !idx_type, ...) -> !ptr<!U>
+            //
+            "mem.gep" => {
+                // Base pointer
+                if !p.eat_value_id(e) {
+                    return false;
+                }
+                if !p.expect(IrTokenKind::Comma, e) {
+                    return false;
+                }
+
+                // [ idx, idx, ... ] — one or more indices, lexer-balanced
+                if !p.expect(IrTokenKind::LBracket, e) {
+                    return false;
+                }
+                if p.eat(IrTokenKind::RBracket) {
+                    p.mark_error();
+                    // Empty index list [] — emit error, GEP needs at least one index
+                    e.error(
+                        p.pos(),
+                        AnnotatedString::builder()
+                            .plain("expected at least one index in ")
+                            .styled("`mem.gep`", diag::KW)
+                            .plain(" index list")
+                            .build(),
+                    )
+                    .begin_annotation()
+                    .help(
+                        None,
+                        AnnotatedString::builder()
+                            .plain("Example: ")
+                            .styled(
+                                "`mem.gep %base, [%i] : (!ptr<!f32>, !i64) -> !ptr<!f32>`",
+                                diag::EXAMPLE,
+                            )
+                            .build(),
+                    )
+                    .end_annotation()
+                    .emit()
+                    .ok();
+                    return false;
+                }
+                loop {
+                    if !p.expect_value_or_int_const(e) {
+                        return false;
+                    }
+                    if !p.eat(IrTokenKind::Comma) {
+                        break;
+                    }
+                    if p.at(IrTokenKind::RBracket) {
+                        break;
+                    } // trailing comma
+                }
+                if !p.expect(IrTokenKind::RBracket, e) {
+                    return false;
+                }
+
+                // [ { inbounds = true } ]  : ( !ptr<!T>, !i64, ... ) -> !ptr<!U>
+                self.parse_tail(p, true, true, false, e);
             }
 
             // mem.load %ptr : !T
@@ -213,7 +276,7 @@ impl IrDialect for MemDialect {
             }
 
             _ => {
-                p.emit_unknown_op(name, name_span, "mem", self.valid_ops(), e);
+                p.emit_unknown_op(name, name_span, self.name(), self.valid_ops(), e);
                 return false;
             }
         }

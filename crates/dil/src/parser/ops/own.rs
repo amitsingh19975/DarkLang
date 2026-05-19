@@ -69,6 +69,7 @@ impl IrDialect for OpOwnParser {
                     }
                     _ => {
                         let got = p.peek_text().to_string();
+                        p.mark_error();
                         e.error(
                             p.pos(),
                             AnnotatedString::builder()
@@ -199,7 +200,7 @@ impl IrDialect for OpOwnParser {
             }
 
             _ => {
-                p.emit_unknown_op(name, name_span, "own", self.valid_ops(), e);
+                p.emit_unknown_op(name, name_span, self.name(), self.valid_ops(), e);
                 return false;
             }
         }

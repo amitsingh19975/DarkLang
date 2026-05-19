@@ -159,6 +159,10 @@ impl Cst {
         &self.nodes[id.0 as usize]
     }
 
+    pub fn node_mut(&mut self, id: IrNodeIndex) -> &mut CstNode {
+        &mut self.nodes[id.0 as usize]
+    }
+
     pub fn children_of(&self, id: IrNodeIndex) -> &[CstChild] {
         let n = self.node(id);
         &self.children[n.children_span.as_range()]
