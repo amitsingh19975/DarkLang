@@ -311,6 +311,10 @@ impl<V, I: Index> ValueStore<V, I> {
     pub fn is_empty(&self) -> bool {
         self.values.is_empty()
     }
+
+    pub fn iter(&self) -> impl Iterator<Item = &V> {
+        self.as_slice().iter()
+    }
 }
 
 const TRANSITION_THRESHOLD: usize = 32;
@@ -704,6 +708,10 @@ impl<'a, I: Index> StringStoreViewRef<'a, I> {
 
     pub fn is_empty(&self) -> bool {
         self.store.is_empty()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &str> {
+        self.store.as_slice().iter().map(|s| &**s)
     }
 }
 
