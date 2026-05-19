@@ -6,10 +6,9 @@ members = [
     "crates/cli",
     "crates/adt",
     "crates/frontend",
-    "crates/asm",
     "crates/common",
     "crates/features",
-    "crates/vm",
+    "crates/dil",
 ]
 
 [workspace.dependencies]
@@ -18,7 +17,7 @@ compact_str = "0.9.0"
 clap = { version = "4.5.57", features = ["derive"] }
 fs2 = "0.4.3"
 lazy_static = "1.5.0"
-bumpalo = "3.19.1"
+bumpalo = { version = "3.19.1", features = ["collections"] }
 wide = "1.1.1"
 memchr = "2.8.0"
 ahash = "0.8.12"
@@ -30,6 +29,9 @@ memmap2 = "0.9.9"
 libc = "0.2.182"
 bitflags = "2.11.0"
 once_cell = "1.21.3"
+parking_lot = "0.12.5"
+thiserror = "2.0.18"
+llvm-sys = "221"
 
 [profile.dev]
 opt-level = 0
