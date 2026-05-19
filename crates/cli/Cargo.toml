@@ -11,7 +11,7 @@ path = "src/main.rs"
 dark-lang-driver = { path = "../driver/" }
 dark-lang-diagnostics = { path = "../diagnostics/" }
 dark-lang-common = { path = "../common/" }
-dark-lang-asm = { path = "../asm/" }
-dark-lang-vm = { path = "../vm/" }
+dark-lang-features = { path = "../features/" }
+dark-lang-dil = { path = "../dil/" }
 bumpalo.workspace = true
 clap.workspace = true

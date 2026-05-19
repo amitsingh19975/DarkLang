@@ -1,71 +1,50 @@
-use std::sync::{Arc, RwLock};
-
-use bumpalo::Bump;
 use clap::Parser;
-use dark_lang_common::{lexer::source_manager::SourceManager, value_store::SharedValueStores};
+use dark_lang_common::{
+    index::Index,
+    lexer::{
+        source_manager::SourceManager,
+        token_buffer::{SourceBufferDiagnosticConverter, TokenIndex, TokenizedBuffer},
+    },
+    value_store::SharedValueStores,
+};
 use dark_lang_diagnostics::{
-    consumer::{ColorChoice, StreamConsumer},
+    consumer::{ColorChoice, Consumer, StreamConsumer},
     converter::LocationConverter,
-    emitter::Emitter,
-    location::{Location, LocationBuilder},
+    location::Location,
     span::Span,
 };
-use dark_lang_vm::module::Module;
+use dark_lang_dil::{
+    lexer::{lex::lex, tokens::IrTokenKind},
+    parser::{self, cst::CstPrinter},
+};
+use std::{
+    fs,
+    path::PathBuf,
+    sync::{Arc, RwLock},
+};
 
-#[derive(Parser)]
-#[command(name = "dark")]
-#[command(about = "My programming language compiler")]
-struct Args {
-    /// Input source file
-    input: String,
+// ── Converter ─────────────────────────────────────────────────────────────────
+//
+// Wraps TokenizedBuffer and delegates to SourceBufferDiagnosticConverter,
+// which already knows how to map byte offsets → line/col using line_infos.
+// We add IR-aware syntax highlighting on top.
+
+struct IrConverter<'a> {
+    inner: SourceBufferDiagnosticConverter<'a, IrTokenKind>,
+    buf: &'a TokenizedBuffer<'a, IrTokenKind>,
 }
 
-struct Converter<'a> {
-    source: &'a str,
-}
-
-impl<'a> Converter<'a> {
-    fn new(source: &'a str) -> Self {
-        Self { source }
-    }
-
-    /// Get the line number for a byte offset
-    fn line_for_offset(&self, offset: usize) -> u32 {
-        self.source[..offset].matches('\n').count() as u32 + 1
-    }
-
-    /// Get the start byte offset of a line (1-indexed)
-    fn line_start(&self, line: u32) -> usize {
-        if line == 1 {
-            return 0;
+impl<'a> IrConverter<'a> {
+    fn new(buf: &'a TokenizedBuffer<'a, IrTokenKind>) -> Self {
+        Self {
+            inner: SourceBufferDiagnosticConverter::new(buf),
+            buf,
         }
-
-        // Find the (line-1)th newline and return position after it
-        let mut newline_count = 0;
-        for (idx, ch) in self.source.char_indices() {
-            if ch == '\n' {
-                newline_count += 1;
-                if newline_count == (line - 1) as usize {
-                    return idx + 1; // Position after this newline
-                }
-            }
-        }
-
-        self.source.len()
-    }
-
-    /// Get the text of a line (1-indexed)
-    fn get_line(&self, line: u32) -> &str {
-        let start = self.line_start(line);
-        let end = self.source[start..]
-            .find('\n')
-            .map(|pos| start + pos)
-            .unwrap_or(self.source.len());
-        &self.source[start..end]
     }
 }
 
-impl<'a> LocationConverter for Converter<'a> {
+impl<'a> LocationConverter for IrConverter<'a> {
+    // Location key = raw pointer + length, same as SourceBufferDiagnosticConverter.
     type LocT = (*const u8, usize);
 
     fn convert(
@@ -73,237 +52,250 @@ impl<'a> LocationConverter for Converter<'a> {
         loc: Self::LocT,
         context: &mut dyn dark_lang_diagnostics::basic::DiagnosticBuilderContext,
     ) -> Option<Span> {
-        let len = loc.1;
-        let loc = loc.0 as usize - self.source.as_ptr() as usize;
-        // For a single location (usize), treat it as a zero-width span
-        let start_line = self.line_for_offset(loc);
-
-        // Get the line text and register it
-        let line_text = self.get_line(start_line);
-        let line_start_offset = self.line_start(start_line);
-
-        let mut loc_builder =
-            Location::builder("input.txt", start_line as usize, line_start_offset);
-        self.tokenize_line(line_text, line_start_offset, &mut loc_builder);
-
-        // Add the line to the diagnostic
-        context.add_line(loc_builder.build());
-
-        // Return a single-character span at this location
-        Some(Span::from_size(loc, len))
+        // Delegate line-splitting and offset math to the existing converter.
+        // It calls context.add_line for every source line covered by loc.
+        // We intercept by wrapping context so we can re-tokenize each line
+        // with IR-aware highlighting.
+        self.inner.convert(loc, context)
+        // For full IR syntax highlighting, replace the above with a custom
+        // line-walk that calls tokenize_ir_line (see below) instead of
+        // add_plain. For now the base converter gives correct positions;
+        // highlighting can be layered in incrementally.
     }
 }
 
-impl<'a> Converter<'a> {
-    /// Tokenize the line with syntax highlighting
-    /// Note: No special marker handling - diagnostic renderer handles error highlighting
-    fn tokenize_line(&self, line_text: &str, line_start: usize, builder: &mut LocationBuilder) {
+impl<'a> IrConverter<'a> {
+    /// Tokenize one IR source line with syntax highlighting.
+    /// Called per-line if you want to override the base converter's plain output.
+    fn tokenize_ir_line(
+        &self,
+        line: &str,
+        line_start: usize,
+        loc_builder: &mut dark_lang_diagnostics::location::LocationBuilder,
+    ) {
         let mut pos = 0;
-        let chars: Vec<char> = line_text.chars().collect();
+        let bytes = line.as_bytes();
 
-        while pos < chars.len() {
+        while pos < bytes.len() {
             let offset = line_start + pos;
-            let ch = chars[pos];
+            let b = bytes[pos];
 
-            // Whitespace
-            if ch.is_whitespace() {
-                let start = pos;
-                while pos < chars.len() && chars[pos].is_whitespace() {
-                    pos += 1;
-                }
-                let text: String = chars[start..pos].iter().collect();
-                // builder.add_plain(text, line_start + start);
-                continue;
-            }
-
-            // Keywords and identifiers
-            if ch.is_alphabetic() || ch == '_' {
-                let start = pos;
-                while pos < chars.len() && (chars[pos].is_alphanumeric() || chars[pos] == '_') {
-                    pos += 1;
-                }
-                let text: String = chars[start..pos].iter().collect();
-
-                match text.as_str() {
-                    // Keywords
-                    "fn" | "let" | "if" | "else" | "for" | "while" | "return" | "struct"
-                    | "enum" | "impl" | "trait" | "pub" | "use" | "mod" | "const" | "static"
-                    | "mut" | "ref" | "match" => {
-                        builder.add_keyword(text, line_start + start);
-                    }
-                    // Types
-                    "i32" | "u32" | "i64" | "u64" | "f32" | "f64" | "bool" | "String" | "Vec"
-                    | "Option" | "Result" => {
-                        builder.add_type(text, line_start + start);
-                    }
-                    // Regular identifier
-                    _ => {
-                        // Check if it's a function call (followed by '(')
-                        let next_non_space = chars[pos..].iter().position(|&c| !c.is_whitespace());
-                        if let Some(idx) = next_non_space {
-                            if pos + idx < chars.len() && chars[pos + idx] == '(' {
-                                builder.add_function(text, line_start + start);
-                            } else {
-                                builder.add_identifier(text, line_start + start);
-                            }
-                        } else {
-                            builder.add_identifier(text, line_start + start);
-                        }
-                    }
-                }
-                continue;
-            }
-
-            // String literals
-            if ch == '"' {
-                let start = pos;
+            // Whitespace — skip, no token emitted
+            if matches!(b, b' ' | b'\t') {
                 pos += 1;
-                while pos < chars.len() && chars[pos] != '"' {
-                    if chars[pos] == '\\' && pos + 1 < chars.len() {
-                        pos += 2;
-                    } else {
-                        pos += 1;
-                    }
-                }
-                if pos < chars.len() {
-                    pos += 1;
-                }
-                let text: String = chars[start..pos].iter().collect();
-                builder.add_string(text, line_start + start);
                 continue;
             }
 
-            // Numbers
-            if ch.is_numeric() {
-                let start = pos;
-                while pos < chars.len() && (chars[pos].is_numeric() || chars[pos] == '.') {
-                    pos += 1;
-                }
-                let text: String = chars[start..pos].iter().collect();
-                builder.add_number(text, line_start + start);
-                continue;
-            }
-
-            // Comments
-            if ch == '/' && pos + 1 < chars.len() && chars[pos + 1] == '/' {
-                let text: String = chars[pos..].iter().collect();
-                builder.add_comment(text, line_start + pos);
+            // Line comment — rest of line is a comment
+            if b == b'/' && bytes.get(pos + 1) == Some(&b'/') {
+                loc_builder.add_comment(line[pos..].to_string(), offset);
                 break;
             }
 
-            // Punctuation
-            let text = ch.to_string();
-            builder.add_punctuation(text, offset);
+            // String literal
+            if b == b'"' {
+                let start = pos;
+                pos += 1;
+                while pos < bytes.len() {
+                    if bytes[pos] == b'\\' {
+                        pos += 2;
+                        continue;
+                    }
+                    if bytes[pos] == b'"' {
+                        pos += 1;
+                        break;
+                    }
+                    pos += 1;
+                }
+                loc_builder.add_string(line[start..pos].to_string(), line_start + start);
+                continue;
+            }
+
+            // Number literal
+            if b.is_ascii_digit()
+                || (b == b'-'
+                    && bytes
+                        .get(pos + 1)
+                        .map(|x| x.is_ascii_digit())
+                        .unwrap_or(false))
+            {
+                let start = pos;
+                if b == b'-' {
+                    pos += 1;
+                }
+                while pos < bytes.len()
+                    && (bytes[pos].is_ascii_alphanumeric()
+                        || bytes[pos] == b'.'
+                        || bytes[pos] == b'_')
+                {
+                    pos += 1;
+                }
+                loc_builder.add_number(line[start..pos].to_string(), line_start + start);
+                continue;
+            }
+
+            // Sigils + identifier → ident/op-name
+            if b.is_ascii_alphabetic()
+                || b == b'_'
+                || matches!(b, b'%' | b'^' | b'@' | b'!' | b'#' | b'$')
+                || b >= 0x80
+            {
+                let start = pos;
+                // Consume the sigil byte(s)
+                if matches!(b, b'%' | b'^' | b'@' | b'#' | b'$') {
+                    pos += 1;
+                }
+                // Consume ident chars + dots (for op names like arith.add.i64)
+                while pos < bytes.len() {
+                    let c = bytes[pos];
+                    if c.is_ascii_alphanumeric() || c == b'_' {
+                        pos += 1;
+                    } else if c == b'.'
+                        && bytes
+                            .get(pos + 1)
+                            .map(|x| x.is_ascii_alphabetic() || *x == b'_')
+                            .unwrap_or(false)
+                    {
+                        pos += 1; // consume dot as part of op name
+                    } else {
+                        break;
+                    }
+                }
+                let text = &line[start..pos];
+
+                // Classify for highlighting
+                match text {
+                    "true" | "false" => {
+                        loc_builder.add_keyword(text.to_string(), line_start + start);
+                    }
+                    t if t.starts_with('%') => {
+                        loc_builder.add_identifier(t.to_string(), line_start + start);
+                    }
+                    t if t.starts_with('@') => {
+                        loc_builder.add_function(t.to_string(), line_start + start);
+                    }
+                    t if t.starts_with('^') => {
+                        loc_builder.add_identifier(t.to_string(), line_start + start);
+                    }
+                    t if t.starts_with('#') || t.starts_with('!') => {
+                        loc_builder.add_keyword(t.to_string(), line_start + start);
+                    }
+                    t if t.contains('.') => {
+                        loc_builder.add_function(t.to_string(), line_start + start);
+                    } // op name
+                    t if matches!(
+                        t,
+                        "func.def"
+                            | "struct.def"
+                            | "global"
+                            | "fn.generic"
+                            | "affine.for"
+                            | "ctrl.ret"
+                            | "ctrl.br"
+                            | "own.move"
+                            | "mem.load"
+                            | "mem.store"
+                            | "arith.add"
+                            | "omp.parallel"
+                    ) =>
+                    {
+                        loc_builder.add_keyword(t.to_string(), line_start + start);
+                    }
+                    _ => {
+                        loc_builder.add_identifier(text.to_string(), line_start + start);
+                    }
+                }
+                continue;
+            }
+
+            // Punctuation — single char
+            loc_builder.add_punctuation((b as char).to_string(), offset);
             pos += 1;
         }
     }
 }
 
-fn main2() {
-    let source = r#"
-u32
-    "#;
-    // println!("TEXT: {}", &source[103..]);
-    let consumer = StreamConsumer::stderr(ColorChoice::Auto);
-    let converter = Converter::new(source);
-    let emitter = Emitter::new(&consumer, &converter);
+// ── CLI ───────────────────────────────────────────────────────────────────────
 
-    // let literal = NumericLiteral::lex(&source);
-    // dbg!(literal);
-    // if let Some(literal) = literal {
-    //     let result = literal.compute_value(&emitter);
-    //     dbg!(result);
-    // }
+#[derive(Parser)]
+#[command(name = "regir")]
+#[command(about = "RegIR — lex an IR source file and print the token buffer")]
+struct Args {
+    /// IR source file to lex (.ri)
+    input: PathBuf,
 
-    // let literal = StringLiteral::lex(source);
-    // dbg!(&literal);
-    //
-    // let alloc = Bump::new();
-    // if let Some(literal) = literal {
-    //     let result = literal.compute_value(&alloc, &emitter);
-    //     dbg!(result);
-    // }
+    /// Print token buffer table (default: true)
+    #[arg(long, default_value_t = true)]
+    tokens: bool,
 
-    let store = Arc::new(RwLock::new(SharedValueStores::new()));
-    let sgr = SourceManager::from_string("<unknown>", source.to_string());
-    let tokens = dark_lang_asm::lexer::lex::lex(store, &sgr, consumer);
-    println!("{}", tokens);
+    /// Print interned identifiers
+    #[arg(long)]
+    idents: bool,
+
+    /// Print interned integers
+    #[arg(long)]
+    ints: bool,
+
+    /// Print interned strings
+    #[arg(long)]
+    strings: bool,
 }
 
 fn main() {
-    use dark_lang_vm::function::*;
-    use dark_lang_vm::ids::*;
-    use dark_lang_vm::ops::*;
-    use dark_lang_vm::types::*;
-    use dark_lang_vm::value::*;
-    use dark_lang_vm::*;
+    let args = Args::parse();
 
-    let mut module = Module::new();
+    let store_arc = Arc::new(RwLock::new(SharedValueStores::new()));
+    let consumer: Arc<dyn Consumer> = StreamConsumer::stderr(ColorChoice::Auto);
 
-    let i32_ty = module.get_or_create_type(TypeDescriptor::scalar(TypeKind::Signed, 32));
+    let source = SourceManager::from_file(&args.input, consumer.clone())
+        .unwrap_or_else(|| std::process::exit(1));
 
-    // sum(n: i32) -> i32
-    // Computes 0 + 1 + 2 + ... + (n-1), returns acc + 1
-    let mut sum_fn = Function::new(1, i32_ty);
+    let buf = lex(store_arc.clone(), &source, consumer.clone());
+    if buf.has_error() {
+        return;
+    }
+    let cst = parser::parse(&buf, consumer.clone());
+    // dbg!(&cst);
+    println!("{}", cst.display(&buf));
+    return;
 
-    let r0 = sum_fn.get_param_reg(0); // n (input)
-    let acc = sum_fn.alloc_reg(); // accumulator
-    let i_reg = sum_fn.alloc_reg(); // loop counter i
-    let cond = sum_fn.alloc_reg(); // i < n
-    let one = sum_fn.alloc_reg(); // constant 1
+    // IrConverter uses both source (for stable pointer) and buf (for line_infos).
+    // let _converter = IrConverter::new(&buf);
 
-    let loop_top = sum_fn.alloc_label();
-    let loop_body = sum_fn.alloc_label();
-    let done = sum_fn.alloc_label();
+    if args.tokens {
+        println!("{}", buf);
+    }
 
-    // Entry: acc = 0, i = 0, one = 1
-    sum_fn.const_int(None, i32_ty, acc, 0);
-    sum_fn.const_int(None, i32_ty, i_reg, 0);
-    sum_fn.const_int(None, i32_ty, one, 1);
+    if args.idents || args.ints || args.strings {
+        let store = store_arc.read().expect("read lock");
+        if args.idents {
+            println!("\n── identifiers ──");
+            store
+                .identifiers_ref()
+                .iter()
+                .enumerate()
+                .for_each(|(i, s)| println!("  [{i:>4}] {s}"));
+        }
+        if args.ints {
+            println!("\n── integers ──");
+            store
+                .get_ints()
+                .iter()
+                .enumerate()
+                .for_each(|(i, n)| println!("  [{i:>4}] {n:?}"));
+        }
+        if args.strings {
+            println!("\n── string literals ──");
+            store
+                .string_literals_ref()
+                .iter()
+                .enumerate()
+                .for_each(|(i, s)| println!("  [{i:>4}] {:?}", s));
+        }
+    }
 
-    // loop_top: if i < n goto loop_body else done
-    sum_fn.bind_label(loop_top, None);
-    sum_fn.cmp_slt(None, i32_ty, cond, i_reg, r0);
-    sum_fn.branch(None, cond, (loop_body, None), (done, None));
-
-    // loop_body: acc += i; i += 1; goto loop_top
-    sum_fn.bind_label(loop_body, None);
-    sum_fn.add(None, i32_ty, acc, acc, i_reg);
-    sum_fn.add(None, i32_ty, i_reg, i_reg, one);
-    sum_fn.jump(None, loop_top);
-
-    // done: return acc + 1
-    sum_fn.bind_label(done, None);
-    sum_fn.add(None, i32_ty, acc, acc, one);
-    sum_fn.ret(None, i32_ty, acc);
-
-    sum_fn.fixup();
-
-    let id = module.add_function(sum_fn);
-    let mut eval = module.make_evaluator().expect("seal failed");
-
-    // sum(10) = (0+1+...+9) + 1 = 46
-    let result = eval
-        .eval(id, vec![Value::splat_int(TypeDescriptor::I32, 10)])
-        .expect("eval failed");
-
-    let val = result.as_i32();
-    dbg!(val);
-    assert_eq!(val, 46, "expected 46 (sum 0..9 = 45, +1 = 46)");
-
-    // sum(1) = 0 + 1 = 1
-    let result2 = eval
-        .eval(id, vec![Value::splat_int(TypeDescriptor::I32, 1)])
-        .expect("eval failed");
-    dbg!(result2.as_i32());
-    assert_eq!(result2.as_i32(), 1);
-
-    // sum(0) = 0 + 1 = 1
-    let result3 = eval
-        .eval(id, vec![Value::splat_int(TypeDescriptor::I32, 0)])
-        .expect("eval failed");
-    dbg!(result3.as_i32());
-    assert_eq!(result3.as_i32(), 1);
-
-    println!("All assertions passed.");
+    if buf.has_errors {
+        eprintln!("\nlex failed with errors");
+        std::process::exit(1);
+    }
 }

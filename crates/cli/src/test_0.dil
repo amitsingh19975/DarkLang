@@ -1,0 +1,34 @@
+
+// func.def @add(%a: !i64, %b: !i64) -> !i64
+// {
+//   ^entry:
+//     // %r = arith.add.i64 %a, %b : (!i64, !i64) -> !i64 !meta { range = [0, 1024], nsw = true } #loc($main, 42, 8)
+//     // %r = some.unknown.op %a, %b { pure = true } : (!i64, !i64) -> !i64 !meta { nsw = true } #loc($f, 42) { ^entry: ctrl.ret %r }
+//     // ctrl.ret %r !meta { nsw = true } #loc($f, 42)
+//     // ctrl.br ^entry (%a, %b)
+//     // ctrl.unreachable
+//     // ctrl.cond_br %cond, ^true_label, ^false_label
+//     // own.alloca 32 :!i64
+//     call @File::write, %f, %data !meta { borrow.mut = [%f] }
+// }
+
+// alias f = affine_map<(d0) -> (d0 * 4)>;
+
+ func.def @sum_array(%arr: !ptr<!f32>, %n: !i64) -> !f64
+     { cc = "sysv_amd64" } {
+   ^entry:
+     %result = affine.for %i = 0 to %n step 1
+         iter_args(%acc = 0.0!f64) -> !f64
+         // break_default(%acc) -> !f64
+         // label %outer
+     {
+       ^body:
+         // %gep  = mem.gep %arr, [%i] : (!ptr<!f32>, !i64) -> !ptr<!f32>
+         // %v    = mem.load %gep : !f32
+         // %vd   = arith.fpext.f32.f64 %v
+         // %acc2 = arith.add.f64 %acc, %vd
+         // affine.yield %acc2 : !f64
+     }
+     // ctrl.ret %result
+ }
+

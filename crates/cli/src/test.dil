@@ -1,0 +1,159 @@
+// test.ri — exercises every IrTokenKind
+
+// ── file alias + named metadata ───────────────────────────────────────────────
+#file $main = "test.ri"
+
+!module.flags = !{ { key = "min_opt_level", val = 2 } }
+
+// ── struct ────────────────────────────────────────────────────────────────────
+struct.def @Point {
+    x: !f32,
+    y: !f32,
+}
+
+// ── global ────────────────────────────────────────────────────────────────────
+global @PI : !f64 = 3.14159265358979
+global @msg : !ptr<!u8> = "hello\nworld"
+global @flag : !bool = true
+
+// ── function — exercises sigils, types, blocks, ops ──────────────────────────
+func.def @add(%a: !i64, %b: !i64) -> !i64
+    { cc = "sysv_amd64" }
+    !meta { pure = true }
+    #loc($main, 0, 4)
+{
+  ^entry:
+    %r = arith.add.i64 %a, %b
+         !meta { range = [0, 1024], nsw = true }
+         #loc($main, 42, 8)
+    ctrl.ret %r
+}
+
+// ── affine loop — iter_args, break_default, label ────────────────────────────
+func.def @sum_array(%arr: !ptr<!f32>, %n: !i64) -> !f64
+    { cc = "sysv_amd64" } {
+  ^entry:
+    %result = affine.for %i = 0 to %n step 1
+        iter_args(%acc = 0.0f64) -> !f64
+        break_default(%acc) -> !f64
+        label %outer
+    {
+      ^body(%i: !i64, %acc: !f64):
+        %gep  = mem.gep %arr, [%i] : (!ptr<!f32>, !i64) -> !ptr<!f32>
+        %v    = mem.load %gep : !f32
+        %vd   = arith.fpext.f32.f64 %v
+        %acc2 = arith.add.f64 %acc, %vd
+        affine.yield %acc2 : !f64
+    }
+    ctrl.ret %result
+}
+
+// ── register binding — exercises % : reg_name syntax ─────────────────────────
+func.def @dot_product(%a: !ptr<!f32>, %b: !ptr<!f32>, %n: !i64) -> !f64
+    { cc = "sysv_amd64" }
+    !meta { profile_weight = 9800 }
+{
+  ^entry:
+    ctrl.br ^header(0i64, 0.0f64)
+
+  ^header(%i:rcx : !reg<gpr64>, %acc:xmm0 : !reg<xmm>):
+    %cond = arith.cmp.lt %i, %n
+    ctrl.cond_br %cond, ^body(%i:rcx, %acc:xmm0), ^exit(%acc:xmm0)
+
+  ^body(%i:rcx : !reg<gpr64>, %acc:xmm0 : !reg<xmm>):
+    %ga   = mem.gep %a, [%i]
+    %gb   = mem.gep %b, [%i]
+    %va   = mem.load %ga : !f32
+    %vb   = mem.load %gb : !f32
+    %prod = arith.mul.f32 %va, %vb
+    %promd = arith.fpext.f32.f64 %prod
+    %acc2 = arith.add.f64 reg.unbind %acc, %promd
+    %i2   = arith.add.i64 reg.unbind %i, 1i64
+    ctrl.br ^header(%i2:rcx, %acc2:xmm0)
+
+  ^exit(%result:xmm0 : !reg<xmm>):
+    ctrl.ret reg.unbind %result
+}
+
+// ── generics + where clause ───────────────────────────────────────────────────
+fn.generic @identity(%val: !ptr<%T>)
+    -> !ptr<%T>
+    where %T = @std::Copyable(%T)
+{
+  ^entry:
+    ctrl.ret %val
+}
+
+// ── ownership ops ─────────────────────────────────────────────────────────────
+func.def @transfer(%src: !ptr<!@Point>) -> !ptr<!@Point>
+    { cc = "sysv_amd64" } {
+  ^entry:
+    %dst = own.move %src : !ptr<!@Point>
+    ctrl.ret %dst
+}
+
+// ── inline asm ────────────────────────────────────────────────────────────────
+func.def @cpuid(%leaf: !u32) -> !u32
+    { cc = "sysv_amd64" } {
+  ^entry:
+    %eax = asm.inline "cpuid"
+           in  (%leaf)
+           out [eax]
+           clobbers [ebx, ecx, edx]
+    ctrl.ret %eax
+}
+
+// ── target dispatch + meta ────────────────────────────────────────────────────
+func.def @fast_memcpy(%dst: !ptr<!u8>, %src: !ptr<!u8>, %n: !i64)
+    { cc = "sysv_amd64" } {
+  ^entry:
+    %r = target.dispatch {
+        "avx512" => {
+          ^avx512_body:
+            %v = x86_64.avx512.vmovdqu64 %src
+            ctrl.ret %v
+        },
+        default => {
+          ^scalar_body:
+            mem.memcpy %dst, %src, %n
+            ctrl.ret 0i64
+        },
+    } : !i64
+    ctrl.ret %r
+}
+
+// ── varargs + extern ──────────────────────────────────────────────────────────
+func.extern @printf(%fmt: !ptr<!u8>, ...) -> !i32
+    { lib = "libc", cc = "sysv_amd64" }
+
+// ── named metadata tables ─────────────────────────────────────────────────────
+!profile.data = !{
+    { func = "@sum_array",   weight = 5000 },
+    { func = "@dot_product", weight = 9800 },
+    { func = "@add",         weight = 100  }
+}
+
+!dbg.cu = !{
+    { file = $main, language = "regir", optimized = false }
+}
+
+// ── data section ──────────────────────────────────────────────────────────────
+.rodata {
+    @ZERO_F64 : !f64 = 0.0
+    @MAX_I32  : !i32 = 2147483647
+}
+
+// ── omp parallel ──────────────────────────────────────────────────────────────
+func.def @parallel_sum(%data: !ptr<!f64>, %n: !i64) -> !f64
+    { cc = "sysv_amd64" } {
+  ^entry:
+    %result = omp.parallel
+        num_threads(8)
+        reduction(add: %acc = 0.0f64)
+        -> !f64
+    {
+      ^body(%acc: !f64):
+        omp.yield %acc : !f64
+    }
+    ctrl.ret %result
+}
