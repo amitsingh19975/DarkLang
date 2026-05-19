@@ -288,6 +288,10 @@ impl<'a, K: Copy> TokenizedBuffer<'a, K> {
     pub fn get_kind(&self, index: TokenIndex) -> K {
         self.get_token_info(index).kind
     }
+
+    pub fn try_get_kind(&self, index: TokenIndex) -> Option<K> {
+        self.try_get_token_info(index).map(|t| t.kind)
+    }
 }
 
 impl<'a, K> TokenizedBuffer<'a, K> {
@@ -471,57 +475,55 @@ impl<'a, K> LocationConverter for SourceBufferDiagnosticConverter<'a, K> {
         &self,
         loc: Self::LocT,
         context: &mut dyn dark_lang_diagnostics::basic::DiagnosticBuilderContext,
-    ) -> Option<dark_lang_diagnostics::span::Span /*marker*/> {
+    ) -> Option<dark_lang_diagnostics::span::Span> {
         let (loc, len) = loc;
         let len = len.max(1);
-
         debug_assert!(
             string_contains_ptr(self.0.source.as_ref(), loc),
             "location is not in the buffer"
         );
         let offset = (loc as usize - self.0.source.as_ptr() as usize) as u32;
         let line_end = self.0.line_infos.partition_point(|l| l.start <= offset);
-
         debug_assert_ne!(line_end, 0, "location preceeds the start of the first line");
-
         let line_start = line_end - 1;
-
         let line_number = line_start;
-        let line_offset = self.0.line_infos[line_start].start;
-
+        let line_offset = self.0.line_infos[line_start].start as usize;
         let text: &str = self.0.source.as_ref();
 
-        let (len, end_offset) = if line_end == self.0.line_infos.len() {
-            let len = (text.len() - self.0.line_infos[line_start].start as usize).min(len);
-            (len, text.len())
+        // Clamp end to the current line only — renderer computes span.start - line.byte_offset
+        // for every Location entry; subsequent lines would have byte_offset > span.start → underflow.
+        let line_end_offset = if line_end < self.0.line_infos.len() {
+            self.0.line_infos[line_end].start as usize
         } else {
-            let len = (line_offset as usize + len).min(text.len()) - line_offset as usize;
-            let end_offset = (self.0.line_infos[line_end]
-                .start
-                .max(line_offset + len as u32) as usize)
-                .min(text.len());
-            (len, end_offset)
+            text.len()
         };
+        let line_text = &text[line_offset..line_end_offset];
 
-        let text: &str = &text[line_offset as usize..end_offset];
-        let mut filename = self.0.source.id();
-        let mut prev_end_offset = 0usize;
-        for (index, line) in text.split('\n').enumerate() {
-            let offset = line.as_ptr() as usize - self.0.source.as_ptr() as usize;
-            context.add_line(
-                Location::builder(
-                    filename,
-                    (line_number + index) + 1,
-                    line_offset as usize + prev_end_offset,
-                )
-                .with_plain(line.trim(), offset)
-                .build(),
-            );
-            filename = "";
-            prev_end_offset += line.len() + 1;
-        }
+        // Take only the first (and typically only) line
+        let line = line_text.lines().next().unwrap_or("");
+        let trimmed = line.trim();
+        let leading_ws = line.len() - line.trim_start().len();
+        // byte_offset of the trimmed text start — renderer does span.start - byte_offset = col
+        let trimmed_abs_start = line_offset + leading_ws;
+        let col = (offset as usize)
+            .saturating_sub(trimmed_abs_start)
+            .min(trimmed.len());
+        // Clamp len to not exceed the trimmed line from col
+        let clamped_len = len.min(trimmed.len().saturating_sub(col));
 
-        Some(Span::from_size(offset as usize, len))
+        context.add_line(
+            Location::builder(
+                self.0.source.id(),
+                line_number + 1,
+                trimmed_abs_start,
+            )
+            // tok.caret must be absolute: renderer draws marker where span overlaps [tok.caret, tok.caret+len).
+            // col is relative — passing it here made the token span [0..n] miss the span [offset..offset+len).
+            .with_plain(trimmed, trimmed_abs_start)
+            .build(),
+        );
+
+        Some(Span::from_size(offset as usize, clamped_len))
     }
 }
 

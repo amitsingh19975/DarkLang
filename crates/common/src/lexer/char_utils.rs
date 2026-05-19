@@ -1,4 +1,4 @@
-use wide::{CmpEq, u8x16};
+use wide::u8x16;
 
 const BIT_SET_SIZE: usize = 1024;
 

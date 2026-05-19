@@ -36,8 +36,8 @@ impl<'a> NumberLiteral<'a> {
         let mut exponent = None;
         let mut seen_radix_point = false;
         let mut seen_potential_exponent = false;
+        let mut radix_prefix_end = None; // position after 0x / 0b / 0o prefix
 
-        // Must start with a digit
         if input.is_empty() || !input.as_bytes()[0].is_ascii_digit() {
             return None;
         }
@@ -45,26 +45,54 @@ impl<'a> NumberLiteral<'a> {
         let bytes = input.as_bytes();
         let mut i = 0;
 
+        // Detect 0x / 0b / 0o prefix
+        if bytes[0] == b'0' && bytes.len() > 1 {
+            match bytes[1] {
+                b'x' | b'X' | b'b' | b'B' | b'o' | b'O' => {
+                    i = 2;
+                    radix_prefix_end = Some(2);
+                }
+                _ => {}
+            }
+        }
+
         while i < bytes.len() {
             let c = bytes[i];
 
-            // Handle alphanumeric characters and underscores (digit separators)
             if c.is_ascii_alphanumeric() || c == b'_' {
-                // Check for exponent marker (e or E) after radix point
-                if matches!(c, b'e' | b'E' | b'p' | b'P')
-                    && seen_radix_point
-                    && !seen_potential_exponent
-                {
-                    exponent = Some(i);
-                    seen_potential_exponent = true;
+                // Alphabetic that is not a valid digit or exponent marker
+                // = type suffix (i32, u64, f32, f64, i64, usize, …) → stop.
+                //
+                // Valid alphabetics inside a literal:
+                //   hex prefix context: a-f A-F are digits
+                //   exponent marker:    e E p P (only after radix point)
+                //   exponent sign:      handled separately
+                // Everything else after a digit run = suffix → stop.
+
+                if c.is_ascii_alphabetic() {
+                    let is_hex_digit = matches!(c, b'a'..=b'f' | b'A'..=b'F')
+                        && radix_prefix_end.is_some()
+                        && !seen_radix_point;
+
+                    let is_exponent_marker = matches!(c, b'e' | b'E' | b'p' | b'P')
+                        && seen_radix_point
+                        && !seen_potential_exponent;
+
+                    if !is_hex_digit && !is_exponent_marker {
+                        break; // type suffix
+                    }
+
+                    if is_exponent_marker {
+                        exponent = Some(i);
+                        seen_potential_exponent = true;
+                    }
                 }
+
                 i += 1;
                 continue;
             }
 
-            // Handle radix point (decimal point)
             if c == b'.' && !seen_radix_point && can_form_real_literal {
-                // Must have a digit or underscore after the '.'
                 if i + 1 < bytes.len()
                     && (bytes[i + 1].is_ascii_alphanumeric() || bytes[i + 1] == b'_')
                 {
@@ -73,32 +101,25 @@ impl<'a> NumberLiteral<'a> {
                     i += 1;
                     continue;
                 } else {
-                    // '.' not followed by valid character - stop here
                     break;
                 }
             }
 
-            // Handle exponent sign (+ or -)
             if matches!(c, b'-' | b'+') && seen_potential_exponent {
-                // Must immediately follow the exponent marker
                 if let Some(exp_pos) = exponent {
                     if exp_pos == i - 1 {
-                        // Must have a digit after the sign
                         if i + 1 < bytes.len() && bytes[i + 1].is_ascii_alphanumeric() {
                             i += 1;
                             continue;
                         }
                     }
                 }
-                // If we get here, the +/- is not part of the exponent
                 break;
             }
 
-            // Any other character stops the lexing
             break;
         }
 
-        // Don't return empty literal
         if i == 0 {
             return None;
         }
