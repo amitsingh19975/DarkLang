@@ -71,13 +71,15 @@ impl DualMappedArena {
         }
     }
 
-    pub fn rw_slice(&mut self) -> &mut [u8] {
-        unsafe { std::slice::from_raw_parts_mut(self.rw, self.len()) }
+    pub fn rw_slice(&self) -> &mut [u8] {
+        unsafe { std::slice::from_raw_parts_mut(self.rw, self.capacity) }
     }
 
     pub unsafe fn as_fn<F: Copy>(&self) -> F {
         assert_eq!(std::mem::size_of::<F>(), std::mem::size_of::<*const ()>());
-        std::mem::transmute_copy(&self.rx)
+        // Ensure memory is synchronized before execution
+        std::sync::atomic::fence(Ordering::SeqCst);
+        std::ptr::read(&self.rx as *const *const u8 as *const F)
     }
 
     pub fn push(&self, byte: u8) -> Result<(), ArenaError> {
@@ -94,19 +96,22 @@ impl DualMappedArena {
     }
 
     pub fn extend_from_slice(&self, bytes: &[u8]) -> Result<usize, ArenaError> {
-        let offset = self.cursor.fetch_add(bytes.len(), Ordering::Relaxed);
-        let end = offset + bytes.len();
-        if end > self.capacity {
-            self.cursor.fetch_sub(bytes.len(), Ordering::Relaxed);
+        let len = bytes.len();
+        let offset = self.cursor.fetch_add(len, Ordering::AcqRel); // Changed to AcqRel for memory visibility
+
+        if offset + len > self.capacity {
+            // Revert the allocation if it failed
+            self.cursor.fetch_sub(len, Ordering::AcqRel);
             return Err(ArenaError::Full {
                 capacity: self.capacity,
-                needed: end,
+                needed: offset + len,
             });
         }
+
         unsafe {
-            std::ptr::copy_nonoverlapping(bytes.as_ptr(), self.rw.add(offset), bytes.len());
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), self.rw.add(offset), len);
         }
-        Ok(offset) // returns the offset where bytes were written — useful for patching
+        Ok(offset)
     }
 
     /// Append a u32 little-endian. Returns the offset it was written at.
@@ -192,9 +197,10 @@ impl DualMappedArena {
         self.cursor.store(0, Ordering::Relaxed);
     }
 
-    /// Writable view of everything written so far.
+    /// Returns a mutable slice of the memory actually written so far.
     pub fn as_rw_slice(&self) -> &mut [u8] {
-        unsafe { std::slice::from_raw_parts_mut(self.rw, self.len()) }
+        let len = self.len();
+        unsafe { std::slice::from_raw_parts_mut(self.rw, len) }
     }
 
     /// Writable view of a specific byte range.
@@ -218,9 +224,10 @@ impl DualMappedArena {
 
     /// Cast the executable pointer at `offset` to a typed function pointer.
     pub unsafe fn fn_ptr_at<F: Copy>(&self, offset: usize) -> F {
+        assert!(offset <= self.len());
         assert_eq!(std::mem::size_of::<F>(), std::mem::size_of::<*const ()>());
-        let ptr = self.rx_at(offset);
-        std::mem::transmute_copy(&ptr)
+        let ptr = self.rx.add(offset);
+        std::ptr::read(&ptr as *const *const u8 as *const F)
     }
 
     /// Current write position — snapshot before writing a function,
@@ -250,38 +257,41 @@ impl DualMappedArena {
 
     /// Flush icache for a specific byte range (e.g. just one compiled function).
     pub fn flush_icache_range(&self, offset: usize, len: usize) {
+        if len == 0 {
+            return;
+        }
+
+        #[cfg(target_arch = "x86_64")]
+        {
+            // x86_64 is hardware coherent between JIT writes and execution.
+            // A simple compiler fence is enough to prevent reordering.
+            std::sync::atomic::fence(Ordering::SeqCst);
+        }
+
         #[cfg(target_arch = "aarch64")]
         unsafe {
             let start = self.rw.add(offset) as usize;
             let end = start + len;
-            let mut addr = start & !63;
+
+            // 1. Clean Data Cache to Point of Unification (PoU)
+            let mut addr = start & !63; // Assuming 64-byte line size
             while addr < end {
                 std::arch::asm!("dc cvau, {x}", x = in(reg) addr);
                 addr += 64;
             }
-            std::arch::asm!("dsb ish");
+            std::arch::asm!("dsb ish"); // Data Sync Barrier
+
+            // 2. Invalidate Instruction Cache to PoU
             addr = start & !63;
             while addr < end {
                 std::arch::asm!("ic ivau, {x}", x = in(reg) addr);
                 addr += 64;
             }
+
+            // 3. Final barriers to ensure execution waits for cache ops
             std::arch::asm!("dsb ish");
-            std::arch::asm!("isb");
+            std::arch::asm!("isb"); // Instruction Sync Barrier (CRITICAL)
         }
-
-        #[cfg(target_arch = "riscv64")]
-        unsafe {
-            std::arch::asm!("fence.i");
-        }
-
-        #[cfg(all(target_arch = "aarch64", windows))]
-        unsafe {
-            use windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache;
-            use windows_sys::Win32::System::Threading::GetCurrentProcess;
-            FlushInstructionCache(GetCurrentProcess(), self.rw.add(offset) as *const _, len);
-        }
-
-        // x86_64: no-op
     }
 }
 
@@ -315,12 +325,12 @@ impl std::fmt::Display for ArenaError {
 }
 impl std::error::Error for ArenaError {}
 
-fn page_size() -> usize {
+pub fn page_size() -> usize {
     // `region` crate exposes this cleanly.
     region::page::size()
 }
 
-fn align_up(n: usize, align: usize) -> usize {
+pub fn align_up(n: usize, align: usize) -> usize {
     (n + align - 1) & !(align - 1)
 }
 

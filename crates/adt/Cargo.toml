@@ -10,6 +10,8 @@ bumpalo.workspace = true
 memmap2.workspace = true
 region.workspace = true
 libc.workspace = true
+wide.workspace = true
+smallvec.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = [
