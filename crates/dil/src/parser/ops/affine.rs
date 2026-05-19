@@ -1,0 +1,1004 @@
+use dark_lang_common::lexer::token_buffer::TokenIndex;
+use dark_lang_diagnostics::{
+    Color, Style, annotated_string::AnnotatedString, emitter::Emitter, span::Span,
+};
+
+use crate::{
+    lexer::tokens::IrTokenKind,
+    parser::{
+        op::{IrDialect, MatchRule, OpFlags},
+        state::{Parser, State},
+    },
+    register_dialect,
+};
+
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct AffineDialect;
+
+impl AffineDialect {
+    //
+    // Consumes a balanced parenthesised affine expression.
+    // Full affine map validation belongs in the semantic pass — the parser
+    // only records the token span.
+    //
+    // Forms:
+    //   (0)
+    //   (%n)
+    //   (%offset + %stride * 4)
+    //   (affine_map<(d0) -> (d0 * 4)>(%n))   — nested inline map
+
+    fn parse_affine_map(&self, p: &mut Parser, e: &Emitter<'_, TokenIndex>) -> bool {
+        match p.peek() {
+            // Form: (d0 + s0 * 4, d1)
+            IrTokenKind::LParen => {
+                p.advance(); // (
+
+                // Empty: ()
+                if p.eat(IrTokenKind::RParen) {
+                    return true;
+                }
+
+                loop {
+                    if !self.parse_affine_expr(p, e) {
+                        return false;
+                    }
+                    if !p.eat(IrTokenKind::Comma) {
+                        break;
+                    }
+                    if p.at(IrTokenKind::RParen) {
+                        break;
+                    } // trailing comma
+                }
+
+                p.expect(IrTokenKind::RParen, e)
+            }
+            // Form: affine_map<(dims)[syms] -> (exprs)>(operands)
+            IrTokenKind::Identifier if p.peek_text() == "affine_map" => {
+                p.eat_name(e);
+
+                if !p.expect(IrTokenKind::LAngle, e) {
+                    return false;
+                }
+
+                // (d0, d1, ...)
+                if p.at(IrTokenKind::LParen) {
+                    if !self.parse_dim_ids(p, e) {
+                        return false;
+                    }
+                }
+
+                // [s0, s1, ...] => optional
+                if p.at(IrTokenKind::LBracket) {
+                    if !self.parse_symbol_ids(p, e) {
+                        return false;
+                    }
+                }
+
+                // ->
+                if !p.expect(IrTokenKind::Arrow, e) {
+                    return false;
+                }
+
+                // (result_expr, ...)
+                if !p.at(IrTokenKind::LParen) {
+                    let got = p.peek_text().to_string();
+                    e.error(
+                        p.pos(),
+                        AnnotatedString::builder()
+                            .plain("expected result expression list ")
+                            .styled(
+                                "`(...)`",
+                                Style::new().with_fg(Some(Color::Cyan)).with_italic(true),
+                            )
+                            .plain(" after `->` but found ")
+                            .styled(
+                                format!("`{got}`"),
+                                Style::new().with_fg(Some(Color::Red)).with_bold(true),
+                            )
+                            .build(),
+                    )
+                    .emit()
+                    .ok();
+                    return false;
+                }
+
+                if !self.parse_affine_map(p, e) {
+                    return false;
+                }
+
+                if !p.expect(IrTokenKind::RAngle, e) {
+                    return false;
+                }
+
+                // Optional (operands) at use site => affine_map<...>(%n, %m)
+                if p.at(IrTokenKind::LParen) {
+                    p.advance(); // (
+                    if !p.at(IrTokenKind::RParen) {
+                        // Operands are SSA values or integer constants
+                        loop {
+                            if !p.expect_value_or_int_const(e) {
+                                return false;
+                            }
+                            if !p.eat(IrTokenKind::Comma) {
+                                break;
+                            }
+                            if p.at(IrTokenKind::RParen) {
+                                break;
+                            }
+                        }
+                    }
+                    if !p.expect(IrTokenKind::RParen, e) {
+                        return false;
+                    }
+                }
+                true
+            }
+
+            // Form: @AliasName(operands)
+            //   alias MyMap = affine_map<(d0) -> (d0 * 4)>
+            //   affine.for %i = @MyMap(%n) to @MyMap(%m) step 1
+            IrTokenKind::At => {
+                // @AliasName or @"string.name"
+                if !p.eat_global_ref(e) {
+                    return false;
+                }
+
+                // Optional operands
+                if p.at(IrTokenKind::LParen) {
+                    p.advance(); // (
+                    if !p.at(IrTokenKind::RParen) {
+                        loop {
+                            if !p.expect_value_or_int_const(e) {
+                                return false;
+                            }
+                            if !p.eat(IrTokenKind::Comma) {
+                                break;
+                            }
+                            if p.at(IrTokenKind::RParen) {
+                                break;
+                            }
+                        }
+                    }
+                    if !p.expect(IrTokenKind::RParen, e) {
+                        return false;
+                    }
+                }
+
+                true
+            }
+
+            _ => {
+                let got = p.peek_text().to_string();
+                e.error(
+                    p.pos(),
+                    AnnotatedString::builder()
+                        .plain("expected an affine map but found ")
+                        .styled(
+                            format!("`{got}`"),
+                            Style::new().with_fg(Some(Color::Red)).with_bold(true),
+                        )
+                        .build(),
+                )
+                .begin_annotation()
+                .help(
+                    None,
+                    AnnotatedString::builder()
+                        .plain("Affine maps have three forms:\n")
+                        .styled("  bare expression  ", Style::new().with_dimmed(true))
+                        .styled(
+                            "`(d0 + s0 * 4)`",
+                            Style::new().with_fg(Some(Color::Cyan)).with_italic(true),
+                        )
+                        .plain("\n")
+                        .styled("  inline map       ", Style::new().with_dimmed(true))
+                        .styled(
+                            "`affine_map<(d0)[s0] -> (d0 * s0)>(%n, %stride)`",
+                            Style::new().with_fg(Some(Color::Cyan)).with_italic(true),
+                        )
+                        .plain("\n")
+                        .styled("  alias reference  ", Style::new().with_dimmed(true))
+                        .styled(
+                            "`@MyMap(%n)`",
+                            Style::new().with_fg(Some(Color::Cyan)).with_italic(true),
+                        )
+                        .build(),
+                )
+                .end_annotation()
+                .emit()
+                .ok();
+                false
+            }
+        }
+    }
+
+    // == Dimension id list: (d0, d1, ...)
+    fn parse_dim_ids(&self, p: &mut Parser, e: &Emitter<'_, TokenIndex>) -> bool {
+        p.advance(); // (
+        if p.eat(IrTokenKind::RParen) {
+            return true;
+        } // empty ()
+
+        loop {
+            if !p.at(IrTokenKind::Identifier) {
+                let got = p.peek_text().to_string();
+                e.error(
+                    p.pos(),
+                    AnnotatedString::builder()
+                        .plain("expected a dimension identifier but found ")
+                        .styled(
+                            format!("`{got}`"),
+                            Style::new().with_fg(Some(Color::Red)).with_bold(true),
+                        )
+                        .build(),
+                )
+                .begin_annotation()
+                .help(
+                    None,
+                    AnnotatedString::builder()
+                        .plain("Dimension ids are identifiers: ")
+                        .styled(
+                            "`d0`",
+                            Style::new().with_fg(Some(Color::Cyan)).with_italic(true),
+                        )
+                        .plain(", ")
+                        .styled(
+                            "`d1`",
+                            Style::new().with_fg(Some(Color::Cyan)).with_italic(true),
+                        )
+                        .plain(", ...")
+                        .build(),
+                )
+                .end_annotation()
+                .emit()
+                .ok();
+                return false;
+            }
+            p.eat_name(e); // dim identifier
+            if !p.eat(IrTokenKind::Comma) {
+                break;
+            }
+            if p.at(IrTokenKind::RParen) {
+                break;
+            } // trailing comma
+        }
+
+        p.expect(IrTokenKind::RParen, e)
+    }
+
+    // == Symbol id list: [s0, s1, ...]
+    fn parse_symbol_ids(&self, p: &mut Parser, e: &Emitter<'_, TokenIndex>) -> bool {
+        p.advance(); // [
+        if p.eat(IrTokenKind::RBracket) {
+            return true;
+        } // empty []
+        loop {
+            if !p.at(IrTokenKind::Identifier) {
+                let got = p.peek_text().to_string();
+                e.error(
+                    p.pos(),
+                    AnnotatedString::builder()
+                        .plain("expected a symbol identifier but found ")
+                        .styled(
+                            format!("`{got}`"),
+                            Style::new().with_fg(Some(Color::Red)).with_bold(true),
+                        )
+                        .build(),
+                )
+                .begin_annotation()
+                .help(
+                    None,
+                    AnnotatedString::builder()
+                        .plain("Symbol ids are identifiers: ")
+                        .styled(
+                            "`s0`",
+                            Style::new().with_fg(Some(Color::Cyan)).with_italic(true),
+                        )
+                        .plain(", ")
+                        .styled(
+                            "`s1`",
+                            Style::new().with_fg(Some(Color::Cyan)).with_italic(true),
+                        )
+                        .plain(", ...")
+                        .build(),
+                )
+                .end_annotation()
+                .emit()
+                .ok();
+                return false;
+            }
+            p.eat_name(e); // symbol identifier
+            if !p.eat(IrTokenKind::Comma) {
+                break;
+            }
+            if p.at(IrTokenKind::RBracket) {
+                break;
+            } // trailing comma
+        }
+        p.expect(IrTokenKind::RBracket, e)
+    }
+
+    // A loop bound is one of:
+    //   integer constant     0   128
+    //   SSA value            %n  %start
+    //   affine map           (%offset + %stride * 4)
+    //   inline affine_map    affine_map<(d0) -> (d0 * 4)>(%n)
+    //   aliased map          @MyMap(%n)
+    fn parse_loop_bound(&self, p: &mut Parser, e: &Emitter<'_, TokenIndex>) -> bool {
+        match p.peek() {
+            // Simple scalar — no affine map syntax
+            IrTokenKind::IntLiteral => {
+                p.eat_literal(e);
+                true
+            }
+            IrTokenKind::Percentage => p.expect_value_or_int_const(e),
+
+            // All three affine map forms dispatched through parse_affine_map
+            IrTokenKind::LParen | IrTokenKind::At | IrTokenKind::Identifier
+                if p.peek_text() == "affine_map" =>
+            {
+                self.parse_affine_map(p, e)
+            }
+
+            _ => {
+                let got = p.peek_text().to_string();
+                e.error(
+                    p.pos(),
+                    AnnotatedString::builder()
+                        .plain("expected a loop bound but found ")
+                        .styled(
+                            format!("`{got}`"),
+                            Style::new().with_fg(Some(Color::Red)).with_bold(true),
+                        )
+                        .build(),
+                )
+                .begin_annotation()
+                .help(
+                    None,
+                    AnnotatedString::builder()
+                        .plain("Loop bounds can be:\n")
+                        .styled("  integer constant  ", Style::new().with_dimmed(true))
+                        .styled(
+                            "`0`",
+                            Style::new().with_fg(Some(Color::Cyan)).with_italic(true),
+                        )
+                        .plain(", ")
+                        .styled(
+                            "`128`",
+                            Style::new().with_fg(Some(Color::Cyan)).with_italic(true),
+                        )
+                        .plain("\n")
+                        .styled("  SSA value         ", Style::new().with_dimmed(true))
+                        .styled(
+                            "`%n`",
+                            Style::new().with_fg(Some(Color::Cyan)).with_italic(true),
+                        )
+                        .plain(", ")
+                        .styled(
+                            "`%start`",
+                            Style::new().with_fg(Some(Color::Cyan)).with_italic(true),
+                        )
+                        .plain("\n")
+                        .styled("  affine map        ", Style::new().with_dimmed(true))
+                        .styled(
+                            "`(d0 + s0 * 4)`",
+                            Style::new().with_fg(Some(Color::Cyan)).with_italic(true),
+                        )
+                        .plain("\n")
+                        .styled("  inline affine_map ", Style::new().with_dimmed(true))
+                        .styled(
+                            "`affine_map<(d0)[s0] -> (d0 * s0)>(%n, %stride)`",
+                            Style::new().with_fg(Some(Color::Cyan)).with_italic(true),
+                        )
+                        .plain("\n")
+                        .styled("  alias reference   ", Style::new().with_dimmed(true))
+                        .styled(
+                            "`@MyMap(%n)`",
+                            Style::new().with_fg(Some(Color::Cyan)).with_italic(true),
+                        )
+                        .build(),
+                )
+                .end_annotation()
+                .emit()
+                .ok();
+                false
+            }
+        }
+    }
+
+    // Single affine expression
+    // affine_expr ::= primary (op primary)*
+    // op          ::= '+' | '-' | '*' | 'floordiv' | 'ceildiv' | 'mod'
+    fn parse_affine_expr(&self, p: &mut Parser, e: &Emitter<'_, TokenIndex>) -> bool {
+        if !self.parse_affine_primary(p, e) {
+            return false;
+        }
+        loop {
+            match p.peek() {
+                IrTokenKind::Plus | IrTokenKind::Minus | IrTokenKind::Star => {
+                    p.advance();
+                    if !self.parse_affine_primary(p, e) {
+                        return false;
+                    }
+                }
+                IrTokenKind::Identifier
+                    if matches!(p.peek_text().as_ref(), "floordiv" | "ceildiv" | "mod") =>
+                {
+                    p.advance(); // keyword operator
+                    if !self.parse_affine_primary(p, e) {
+                        return false;
+                    }
+                }
+                _ => break,
+            }
+        }
+        true
+    }
+
+    fn parse_affine_primary(&self, p: &mut Parser, e: &Emitter<'_, TokenIndex>) -> bool {
+        match p.peek() {
+            IrTokenKind::IntLiteral => {
+                p.eat_literal(e);
+                true
+            }
+            IrTokenKind::Minus => {
+                p.advance(); // unary -
+                self.parse_affine_primary(p, e)
+            }
+            IrTokenKind::Identifier => p.eat_name(e),
+            IrTokenKind::Percentage => p.eat_value_id(e),
+            IrTokenKind::LParen => {
+                p.advance(); // (
+                if !self.parse_affine_expr(p, e) {
+                    return false;
+                }
+                p.expect(IrTokenKind::RParen, e)
+            }
+            _ => {
+                let got = p.peek_text().to_string();
+                e.error(
+                    p.pos(),
+                    AnnotatedString::builder()
+                        .plain("invalid token ")
+                        .styled(
+                            format!("`{got}`"),
+                            Style::new().with_fg(Some(Color::Red)).with_bold(true),
+                        )
+                        .plain(" inside affine expression")
+                        .build(),
+                )
+                .begin_annotation()
+                .help(
+                    None,
+                    AnnotatedString::builder()
+                        .plain("Affine expressions may contain:\n")
+                        .styled("  dimension vars  ", Style::new().with_dimmed(true))
+                        .styled(
+                            "`d0`",
+                            Style::new().with_fg(Some(Color::Cyan)).with_italic(true),
+                        )
+                        .plain(", ")
+                        .styled(
+                            "`d1`",
+                            Style::new().with_fg(Some(Color::Cyan)).with_italic(true),
+                        )
+                        .plain("\n")
+                        .styled("  symbol vars     ", Style::new().with_dimmed(true))
+                        .styled(
+                            "`s0`",
+                            Style::new().with_fg(Some(Color::Cyan)).with_italic(true),
+                        )
+                        .plain(", ")
+                        .styled(
+                            "`s1`",
+                            Style::new().with_fg(Some(Color::Cyan)).with_italic(true),
+                        )
+                        .plain("\n")
+                        .styled("  SSA values      ", Style::new().with_dimmed(true))
+                        .styled(
+                            "`%n`",
+                            Style::new().with_fg(Some(Color::Cyan)).with_italic(true),
+                        )
+                        .plain(", ")
+                        .styled(
+                            "`%stride`",
+                            Style::new().with_fg(Some(Color::Cyan)).with_italic(true),
+                        )
+                        .plain("\n")
+                        .styled("  integer literals ", Style::new().with_dimmed(true))
+                        .styled(
+                            "`0`",
+                            Style::new().with_fg(Some(Color::Cyan)).with_italic(true),
+                        )
+                        .plain(", ")
+                        .styled(
+                            "`128`",
+                            Style::new().with_fg(Some(Color::Cyan)).with_italic(true),
+                        )
+                        .plain("\n")
+                        .styled("  operators       ", Style::new().with_dimmed(true))
+                        .styled(
+                            "`+ - * floordiv ceildiv mod`",
+                            Style::new().with_fg(Some(Color::Cyan)).with_italic(true),
+                        )
+                        .build(),
+                )
+                .end_annotation()
+                .emit()
+                .ok();
+                false
+            }
+        }
+    }
+
+    // == Optional memref index: [affine_map]
+    fn parse_memref_index(&self, p: &mut Parser, e: &Emitter<'_, TokenIndex>) -> bool {
+        if !p.at(IrTokenKind::LBracket) {
+            return true;
+        }
+
+        p.advance(); // [
+
+        if p.eat(IrTokenKind::RBracket) {
+            return true;
+        }
+
+        loop {
+            if !self.parse_affine_expr(p, e) {
+                return false;
+            }
+            if !p.eat(IrTokenKind::Comma) {
+                break;
+            }
+            if p.at(IrTokenKind::RBracket) {
+                break;
+            }
+        }
+
+        p.expect(IrTokenKind::RBracket, e)
+    }
+
+    // == Optional iter_args(%acc = %init, ...)
+    fn parse_iter_args(&self, p: &mut Parser, e: &Emitter<'_, TokenIndex>) -> bool {
+        if !p.at_keyword("iter_args") {
+            return true;
+        }
+
+        p.advance(); // iter_args
+
+        if !p.expect(IrTokenKind::LParen, e) {
+            return false;
+        }
+
+        if p.eat(IrTokenKind::RParen) {
+            return true;
+        }
+
+        loop {
+            // %acc = %init
+            if !p.eat_value_id(e) {
+                return false;
+            }
+
+            if !p.expect(IrTokenKind::Eq, e) {
+                return false;
+            }
+
+            if !p.expect_value_or_numerical_const(e) {
+                return false;
+            }
+
+            if !p.eat(IrTokenKind::Comma) {
+                break;
+            }
+
+            if p.at(IrTokenKind::RParen) {
+                break;
+            }
+        }
+
+        p.expect(IrTokenKind::RParen, e)
+    }
+
+    // Optional -> !T  or  -> (!T, !T)
+    fn parse_return_types(&self, p: &mut Parser, e: &Emitter<'_, TokenIndex>) {
+        if !p.eat(IrTokenKind::Arrow) {
+            return;
+        }
+        if p.eat(IrTokenKind::LParen) {
+            if !p.at(IrTokenKind::RParen) {
+                loop {
+                    p.parse_native(State::Type, e);
+                    if !p.eat(IrTokenKind::Comma) {
+                        break;
+                    }
+                    if p.at(IrTokenKind::RParen) {
+                        break;
+                    }
+                }
+            }
+            p.expect(IrTokenKind::RParen, e);
+        } else {
+            p.parse_native(State::Type, e);
+        }
+    }
+}
+
+impl IrDialect for AffineDialect {
+    fn name(&self) -> &'static str {
+        "affine"
+    }
+
+    fn match_rules(&self) -> &'static [MatchRule] {
+        &[MatchRule::Prefix("affine.")]
+    }
+
+    fn valid_ops(&self) -> &'static [&'static str] {
+        &[
+            "affine.for",
+            "affine.if",
+            "affine.parallel",
+            "affine.yield",
+            "affine.store",
+            "affine.load",
+            "affine.apply",
+            "affine.min",
+            "affine.max",
+            "affine.prefetch",
+            "affine.dma_start",
+            "affine.dma_wait",
+            "affine.vector_load",
+            "affine.vector_store",
+        ]
+    }
+
+    fn matches(&self, name: &str) -> bool {
+        self.valid_ops().contains(&name)
+    }
+
+    fn flags(&self, name: &str) -> OpFlags {
+        match name {
+            // Ops with a body region
+            "affine.for" | "affine.if" | "affine.parallel" => OpFlags::HAS_REGION,
+            _ => OpFlags::empty(),
+        }
+    }
+
+    fn can_parse_alias_rhs(&self, p: &Parser) -> bool {
+        p.at(IrTokenKind::Identifier) && p.peek_text() == "affine_map"
+    }
+
+    fn parse_alias_rhs(&self, p: &mut Parser, e: &Emitter<'_, TokenIndex>) {
+        debug_assert!(p.peek_text() == "affine_map");
+        p.advance();
+
+        if !p.expect(IrTokenKind::LAngle, e) {
+            p.recover_to_module_boundary();
+            return;
+        }
+
+        // (dim_ids)
+        if p.at(IrTokenKind::LParen) {
+            if !self.parse_affine_map(p, e) {
+                p.recover_to_module_boundary();
+                return;
+            }
+        }
+        // optional [sym_ids]
+        if p.at(IrTokenKind::LBracket) {
+            if !self.parse_symbol_ids(p, e) {
+                p.recover_to_module_boundary();
+                return;
+            }
+        }
+        // ->
+        if !p.expect(IrTokenKind::Arrow, e) {
+            p.recover_to_module_boundary();
+            return;
+        }
+        // (result_exprs)
+        if p.at(IrTokenKind::LParen) {
+            if !self.parse_affine_map(p, e) {
+                p.recover_to_module_boundary();
+                return;
+            }
+        }
+        // >
+        p.expect(IrTokenKind::RAngle, e);
+    }
+
+    fn parse_op(
+        &self,
+        p: &mut Parser,
+        name: &str,
+        name_span: Span,
+        e: &Emitter<'_, TokenIndex>,
+    ) -> bool {
+        match name {
+            // affine.for %i = lower_bound to upper_bound step N
+            //   [ iter_args(%acc = %init) ]
+            //   [ -> ret_types ]
+            //   { region }
+            // lower / upper / step:
+            //   0 | 128          integer constant
+            //   %n               SSA value
+            //   (d0 + s0 * 4)   affine map
+            //   affine_map<...>  inline map
+            //   @Alias(%n)       aliased map
+            "affine.for" => {
+                if !p.eat_value_id(e) {
+                    return false;
+                }
+                if !p.expect(IrTokenKind::Eq, e) {
+                    return false;
+                }
+                if !self.parse_loop_bound(p, e) {
+                    return false;
+                }
+                if !p.expect_keyword("to", e) {
+                    return false;
+                }
+                if !self.parse_loop_bound(p, e) {
+                    return false;
+                }
+                if !p.expect_keyword("step", e) {
+                    return false;
+                }
+                if !self.parse_loop_bound(p, e) {
+                    return false;
+                }
+                if !self.parse_iter_args(p, e) {
+                    return false;
+                }
+
+                self.parse_return_types(p, e);
+
+                p.parse_native(State::Region, e);
+                p.close_op_body();
+            }
+
+            // affine.if (constraint_set)(%operands)
+            //   { then_region }
+            //   [ else { else_region } ]
+            //   [ -> ret_types ]
+            "affine.if" => {
+                if !self.parse_affine_map(p, e) {
+                    return false;
+                }
+
+                p.eat_value_operand_list(e);
+
+                p.parse_native(State::Region, e);
+
+                if p.at_keyword("else") {
+                    p.advance();
+                    p.parse_native(State::Region, e);
+                }
+                self.parse_return_types(p, e);
+                p.close_op_body();
+            }
+
+            // affine.parallel (%i, %j) = lower to upper
+            //   [ step step_map
+            //   [ iter_args(...) ]
+            //   [ -> ret_types ]
+            //   { region }
+            "affine.parallel" => {
+                // Induction variable list: (%i, %j) — lexer verified ( ) balanced
+                if !self.parse_affine_map(p, e) {
+                    return false;
+                }
+                if !p.expect(IrTokenKind::Eq, e) {
+                    return false;
+                }
+                if !self.parse_loop_bound(p, e) {
+                    return false;
+                }
+                if !p.expect_keyword("to", e) {
+                    return false;
+                }
+                if !self.parse_loop_bound(p, e) {
+                    return false;
+                }
+                if p.at_keyword("step") {
+                    p.advance();
+                    if !self.parse_loop_bound(p, e) {
+                        return false;
+                    }
+                }
+                if !self.parse_iter_args(p, e) {
+                    return false;
+                }
+
+                self.parse_return_types(p, e);
+
+                p.parse_native(State::Region, e);
+                p.close_op_body();
+            }
+
+            // affine.yield [ %val, ... [ : !T, ... ] ]
+            "affine.yield" => {
+                p.eat_value_operand_list(e);
+
+                if p.eat(IrTokenKind::Colon) {
+                    loop {
+                        p.parse_native(State::Type, e);
+                        if !p.eat(IrTokenKind::Comma) {
+                            break;
+                        }
+                    }
+                }
+
+                p.close_op_body();
+            }
+
+            // affine.store %val, %memref [ [index_expr, ...] ] : !memref<...>
+            "affine.store" => {
+                if !p.eat_value_id(e) {
+                    return false;
+                }
+                if !p.expect(IrTokenKind::Comma, e) {
+                    return false;
+                }
+                if !p.eat_value_id(e) {
+                    return false;
+                }
+                if !self.parse_memref_index(p, e) {
+                    return false;
+                }
+
+                self.parse_tail(p, false, true, false, e);
+            }
+
+            // affine.load %memref [ [index_expr, ...] ] : !memref<...>
+            "affine.load" => {
+                if !p.eat_value_id(e) {
+                    return false;
+                }
+                if !self.parse_memref_index(p, e) {
+                    return false;
+                }
+
+                self.parse_tail(p, false, true, false, e);
+            }
+
+            // affine.apply affine_map(%operands) : !index
+            "affine.apply" => {
+                if !self.parse_loop_bound(p, e) {
+                    return false;
+                }
+
+                self.parse_tail(p, false, true, false, e);
+            }
+
+            // affine.min affine_map(%operands) : !index
+            // affine.max affine_map(%operands) : !index
+            "affine.min" | "affine.max" => {
+                if !self.parse_loop_bound(p, e) {
+                    return false;
+                }
+
+                self.parse_tail(p, false, true, false, e);
+            }
+
+            // affine.prefetch %memref [ [index_expr, ...] ],
+            //   isWrite, localityHint, isDataCache : !memref<...>
+            //
+            // isWrite:      0 = read,  1 = write
+            // localityHint: 0..3  (0 = no locality, 3 = highest)
+            // isDataCache:  0 = instruction cache,  1 = data cache
+            "affine.prefetch" => {
+                if !p.eat_value_id(e) {
+                    return false;
+                }
+                if !self.parse_memref_index(p, e) {
+                    return false;
+                }
+                for _ in 0..3 {
+                    if !p.expect(IrTokenKind::Comma, e) {
+                        return false;
+                    }
+                    if !p.expect_scalar_value(e) {
+                        return false;
+                    }
+                }
+
+                self.parse_tail(p, false, true, false, e);
+            }
+
+            // affine.dma_start %src[[src_map]], %dst[[dst_map]], %num_elements,
+            //   %tag[[tag_map]] : !memref<...>, !memref<...>, !memref<...>
+            "affine.dma_start" => {
+                if !p.eat_value_id(e) {
+                    return false;
+                }
+                if !self.parse_memref_index(p, e) {
+                    return false;
+                }
+                if !p.expect(IrTokenKind::Comma, e) {
+                    return false;
+                }
+                if !p.eat_value_id(e) {
+                    return false;
+                }
+                if !self.parse_memref_index(p, e) {
+                    return false;
+                }
+                if !p.expect(IrTokenKind::Comma, e) {
+                    return false;
+                }
+                if !p.expect_value_or_int_const(e) {
+                    return false;
+                }
+                if !p.expect(IrTokenKind::Comma, e) {
+                    return false;
+                }
+                if !p.eat_value_id(e) {
+                    return false;
+                }
+                if !self.parse_memref_index(p, e) {
+                    return false;
+                }
+
+                self.parse_tail(p, false, true, false, e);
+            }
+
+            // affine.dma_wait %tag[[tag_map]], %num_elements : !memref<...>
+            "affine.dma_wait" => {
+                if !p.eat_value_id(e) {
+                    return false;
+                }
+                if !self.parse_memref_index(p, e) {
+                    return false;
+                }
+                if !p.expect(IrTokenKind::Comma, e) {
+                    return false;
+                }
+                if !p.expect_value_or_int_const(e) {
+                    return false;
+                }
+
+                self.parse_tail(p, false, true, false, e);
+            }
+
+            // affine.vector_load %memref[[index_map]] : !memref<...>, !vector<...>
+            "affine.vector_load" => {
+                if !p.eat_value_id(e) {
+                    return false;
+                }
+                if !self.parse_memref_index(p, e) {
+                    return false;
+                }
+
+                self.parse_tail(p, false, true, false, e);
+            }
+
+            // affine.vector_store %val, %memref[[index_map]]
+            //   : !vector<...>, !memref<...>
+            "affine.vector_store" => {
+                if !p.eat_value_id(e) {
+                    return false;
+                }
+                if !p.expect(IrTokenKind::Comma, e) {
+                    return false;
+                }
+                if !p.eat_value_id(e) {
+                    return false;
+                }
+                if !self.parse_memref_index(p, e) {
+                    return false;
+                }
+
+                self.parse_tail(p, false, true, false, e);
+            }
+
+            _ => {
+                p.emit_unknown_op(name, name_span, "affine", self.valid_ops(), e);
+                return false;
+            }
+        }
+
+        true
+    }
+}
+
+register_dialect!(AffineDialect);

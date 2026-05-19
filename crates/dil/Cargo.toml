@@ -1,0 +1,18 @@
+[package]
+name = "dark-lang-dil"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+dark-lang-diagnostics = { path = "../diagnostics/" }
+dark-lang-adt = { path = "../adt/" }
+dark-lang-common = { path = "../common/" }
+smallvec.workspace = true
+wide.workspace = true
+memchr.workspace = true
+rapidfuzz = "0.5"
+bumpalo.workspace = true
+bitflags.workspace = true
+parking_lot.workspace = true
+ahash.workspace = true
+ctor = "1.0.6"
