@@ -15,8 +15,19 @@ impl Span {
         }
     }
 
+    pub fn new_u32(start: u32, end: u32) -> Self {
+        Self {
+            start: start.min(end),
+            end: end.max(start),
+        }
+    }
+
     pub fn from_size(start: usize, size: usize) -> Self {
         Self::new(start, start + size)
+    }
+
+    pub fn from_size_u32(start: u32, size: u32) -> Self {
+        Self::new_u32(start, start + size)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -80,9 +91,9 @@ impl Span {
         if self.is_empty() {
             return Self::default();
         }
-        let start = self.start().max(start) - start;
-        let end = self.end().max(start) - start;
-        return Self::new(start, end);
+        let rel_start = self.start().saturating_sub(start);
+        let rel_end = self.end().saturating_sub(start);
+        Self::new(rel_start, rel_end)
     }
 
     pub fn resolve_relative(&self, start: usize) -> Span {

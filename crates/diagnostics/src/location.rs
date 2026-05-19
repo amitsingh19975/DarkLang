@@ -18,7 +18,7 @@ pub(crate) struct Token {
 
 impl Token {
     pub(super) fn col(&self, line: u32) -> u32 {
-        self.caret - line
+        self.caret.saturating_sub(line)
     }
 
     pub(super) fn span(&self) -> Span {
@@ -69,7 +69,7 @@ impl Location {
     }
 
     pub(super) fn col(&self) -> u32 {
-        self.line_caret - self.span().start() as u32
+        (self.span().start() as u32).saturating_sub(self.line_caret)
     }
 
     pub fn builder(filename: impl AsRef<str>, line: usize, line_caret: usize) -> LocationBuilder {

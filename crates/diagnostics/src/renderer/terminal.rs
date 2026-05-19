@@ -273,6 +273,7 @@ impl Terminal {
             }
         }
 
+        w.reset()?;
         Ok(())
     }
 

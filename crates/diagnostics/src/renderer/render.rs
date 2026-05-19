@@ -289,7 +289,7 @@ pub(crate) fn render_diagnostic(term: &mut Terminal, mut d: Diagnostic) -> std::
                 match m {
                     Marker::Primary { .. } => {
                         line_number = line.line;
-                        col_number = t.caret - line.line_caret + 1;
+                        col_number = t.caret.saturating_sub(line.line_caret) + 1;
                         break 'outer;
                     }
                     _ => {}
@@ -909,7 +909,7 @@ impl ComputedLocation {
     }
 
     pub(super) fn col(&self) -> u32 {
-        self.line_caret - self.span().start() as u32 + 1
+        (self.span().start() as u32).saturating_sub(self.line_caret) + 1
     }
 }
 
@@ -1516,7 +1516,7 @@ impl Terminal {
         let token_columns: Vec<usize> = tokens
             .iter()
             .map(|tok| {
-                let col = (tok.caret - line_caret) as usize + insert_offset;
+                let col = tok.caret.saturating_sub(line_caret) as usize + insert_offset;
                 if tok.kind == TokenKind::Inserted {
                     insert_offset += tok.token_width()
                 }

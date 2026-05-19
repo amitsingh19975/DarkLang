@@ -227,6 +227,7 @@ impl Consumer for StreamConsumer {
         let mut term = Terminal::new();
         render_diagnostic(&mut term, d)?;
         term.flush(&mut guard)?;
+        guard.reset()?;
         writeln!(guard)
     }
 

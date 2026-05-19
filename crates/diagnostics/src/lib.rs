@@ -7,3 +7,7 @@ pub mod errors;
 pub mod location;
 pub mod renderer;
 pub mod span;
+pub mod stacktrace;
+
+pub type Style = renderer::style::Style;
+pub type Color = renderer::style::Color;

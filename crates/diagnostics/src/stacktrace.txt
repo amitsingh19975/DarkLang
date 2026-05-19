@@ -1,0 +1,84 @@
+╔══════════════════════════════════════════════════════════════════════╗
+  ║  ●  NullPointerException                                             ║
+  ║     Cannot invoke getId() on a null object reference                 ║
+  ║                                                                      ║
+  ║     thread   main                                                    ║
+  ║     time     2026-02-25 22:14:08.412                                 ║
+  ║     uptime   4.2s after start                                        ║
+  ╚══════════════════════════════════════════════════════════════════════╝
+
+  ┌─ trace ──────────────────────────────────────────────────────────────
+  │
+  │  ▶  0  com.app.UserService     getUser(id="usr_404")   :42    ← boom
+  │     1  com.app.ApiController   handleGet(id="usr_404")  :91
+  │     2  com.app.Router          dispatch(req=GET /user)  :14
+  │     ·  ·· 13 spring/javax frames  ··
+  │
+  └──────────────────────────────────────────────────────────────────────
+
+
+─── frame 0 ─────────────────────────────────────────── UserService.java ───
+                                                                       :42
+   38 │
+   39 │  public User getUser(String id) {
+   40 │      User user = cache.get(id);
+   41 │
+   42 │▶     return user.getId();
+   43 │  }
+   44 │
+
+  locals at crash:
+    id    =  "usr_404"    (String)
+    user  =  null         ← null!  cache.get() returned nothing
+
+  ╰─ why: cache.get() returns null for unknown or expired keys.
+          user was never populated before getId() was called.
+
+  fix:
+  - return user.getId();
+  + if (user == null) throw new UserNotFoundException(id);
+  + return user.getId();
+
+  or more idiomatically:
+  + return Optional.ofNullable(cache.get(id))
+  +            .map(User::getId)
+  +            .orElseThrow(() -> new UserNotFoundException(id));
+
+
+─── frame 1 ────────────────────────────────────────── ApiController.java ──
+                                                                       :91
+   89 │  @GetMapping("/user")
+   90 │  public Response handle(@RequestParam String id) {
+   91 │▶     return Response.ok(service.getUser(id));
+   92 │  }
+
+  locals at crash:
+    id  =  "usr_404"    (String, from query param)
+
+  ╰─ why: id came in from the HTTP query string with no validation.
+          "usr_404" did not match any user in the cache or database.
+
+
+─── frame 2 ──────────────────────────────────────────────── Router.java ───
+                                                                       :14
+   12 │  public void dispatch(HttpRequest req) {
+   13 │      String path = req.getPath();              // "/user"
+   14 │▶     controller.handleGet(req.getParam("id"));
+   15 │  }
+
+  ╰─ why: no null/missing check on req.getParam("id") before passing
+          downstream. if the param is absent, this propagates null.
+
+
+─── hidden frames ────────────────────────────────────────── [spring/javax] ─
+
+   · org.springframework.web.servlet.DispatcherServlet.doDispatch    :1089
+   · org.springframework.web.servlet.FrameworkServlet.service        :897
+   · javax.servlet.http.HttpServlet.service                          :764
+   ·· 10 more  ··  run with --verbose to expand
+
+
+────────────────────────────────────────────────────────────────────────────
+  ●  1 exception     3 user frames     ◌  3 hints     ··  13 hidden
+  ✦  fix available at frame 0
+────────────────────────────────────────────────────────────────────────────

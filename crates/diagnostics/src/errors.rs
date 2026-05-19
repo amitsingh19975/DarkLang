@@ -86,5 +86,11 @@ pub mod diganostic_error {
         UnrecognizedCharacters("E040", "Encountered unrecognized characters while parsing.");
         UnexpectedCharWidth("E041", "Unexpected character width '{}'. 'char' type does not support width.", w: u16);
         UnexpectedBoolWidth("E042", "Unexpected bool width '{}'. 'bool' type does not support width.", w: u16);
+        UnexpectedToken("E043", "Unexpected token `{}` here.", token: &str);
+        ExpectedToken("E044", "Expected `{}`, found `{}`.", expected: &str, found: &str);
+        ExpectedKeyword("E045", "Expected keyword `{}`.", keyword: &str);
+        UnknownOp("E046", "Unknown op `{}`; no handler registered for this dialect.", name: &str);
+        UnterminatedRegion("E047", "Unterminated region; expected closing `}`.");
+        UnterminatedBlock("E048", "Block has no terminator op.");
     }
 }
