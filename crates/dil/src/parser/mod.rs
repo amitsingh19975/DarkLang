@@ -8,6 +8,7 @@ use state::Parser;
 use crate::lexer::lex::TokenizedBuffer;
 
 pub mod cst;
+pub mod ir;
 pub mod op;
 pub mod op_registry;
 pub mod ops;

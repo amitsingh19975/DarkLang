@@ -107,15 +107,15 @@ pub enum State {
     GenericParams,
     GenericParamsNext,
     GenericParam,
-    GenericParamConstDefault,
-    GenericParamClose,
     GenericArgs,
     GenericArg,
     GenericArgsNext,
     GenericArgClose,
-    ComptimeType,
     GenericTypeClose,
     GenericParamDefault,
+    TypeParam,
+    TypeParamFinish,
+    ConstAnnot,
 
     // == Attrs / Metadata
     AttrDict,
@@ -256,7 +256,9 @@ impl<'buf> Parser<'buf> {
             State::RegTypeClose => self.handle_reg_type_close(emitter),
             State::FuncTypeClose => self.handle_func_type_close(emitter),
             State::AngleClose => self.handle_angle_close(emitter),
-            State::ComptimeType => self.handle_comptime_type(emitter),
+            State::TypeParam => self.handle_type_param(emitter),
+            State::TypeParamFinish => self.handle_type_param_finish(emitter),
+            State::ConstAnnot => self.handle_const_annot(emitter),
             State::GenericParams => self.handle_generic_params(emitter),
             State::GenericParamsNext => self.handle_generic_params_next(emitter),
             State::GenericParam => self.handle_generic_param(emitter),
@@ -1342,6 +1344,18 @@ impl<'buf> Parser<'buf> {
                 self.push(State::FileDecl);
             }
 
+            // #const func.def / #const fn.generic — forced compile-time function
+            IrTokenKind::Hash
+                if self.peek_kind_at(1) == IrTokenKind::Identifier
+                    && self.peek_text_at(1) == "const"
+                    && (self.peek_kind_at(2) == IrTokenKind::Identifier) =>
+            {
+                self.open_node(NodeKind::ConstAnnot);
+                self.advance(); // #
+                self.advance(); // const
+                self.close_and_add_child();
+            }
+
             // .rodata / .data / .bss
             IrTokenKind::Dot
                 if matches!(self.peek_text_at(1).borrow(), "rodata" | "data" | "bss") =>
@@ -1975,7 +1989,12 @@ impl<'buf> Parser<'buf> {
             return;
         }
 
-        self.push_then(State::Param, State::ParamListNext);
+        let first_state = if self.at(IrTokenKind::Dollar) {
+            State::TypeParam
+        } else {
+            State::Param
+        };
+        self.push_then(first_state, State::ParamListNext);
     }
 
     fn handle_param_list_next(&mut self, emitter: &Emitter<'_, TokenIndex>) {
@@ -1996,7 +2015,7 @@ impl<'buf> Parser<'buf> {
 
         // Missing separator — recover and continue if next looks like a param
         if !self.at(IrTokenKind::Comma) {
-            if self.at(IrTokenKind::Percentage) {
+            if self.at(IrTokenKind::Percentage) || self.at(IrTokenKind::Dollar) {
                 // Looks like next param — emit missing comma error but keep going
                 emitter
                     .error(self.pos, "missing `,` between parameters")
@@ -2043,11 +2062,24 @@ impl<'buf> Parser<'buf> {
             return;
         }
 
-        self.push_then(State::Param, State::ParamListNext);
+        let next = if self.at(IrTokenKind::Dollar) {
+            State::TypeParam
+        } else {
+            State::Param
+        };
+        self.push_then(next, State::ParamListNext);
     }
 
     fn handle_param(&mut self, emitter: &Emitter<'_, TokenIndex>) {
         self.open_node(NodeKind::Param);
+
+        // Optional #const prefix: #const %name : !type
+        if self.at(IrTokenKind::Hash) && self.peek_text_at(1) == "const" {
+            self.open_node(NodeKind::ConstAnnot);
+            self.advance(); // #
+            self.advance(); // const
+            self.close_and_add_child();
+        }
 
         // %name
         if !self.eat_value_id(emitter) {
@@ -2079,6 +2111,26 @@ impl<'buf> Parser<'buf> {
     }
 
     fn handle_param_type_annot(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        // #type — shorthand for !type #const (compile-time type value)
+        if self.at(IrTokenKind::Hash) && self.peek_text_at(1) == "type" {
+            // The type was already parsed — replace it with a #type constraint node
+            // #type means: the value IS a type and must be compile-time
+            self.open_node(NodeKind::TypeConstraint);
+            self.advance(); // #
+            self.advance(); // type
+            self.close_and_add_child();
+            self.push(State::ParamFinish);
+            return;
+        }
+
+        // #const suffix — forces compile-time value
+        if self.at(IrTokenKind::Hash) && self.peek_text_at(1) == "const" {
+            self.open_node(NodeKind::ConstAnnot);
+            self.advance(); // #
+            self.advance(); // const
+            self.close_and_add_child();
+        }
+
         // Optional default value: = literal | %name | @global
         if self.eat(IrTokenKind::Eq) {
             match self.peek() {
@@ -2121,7 +2173,7 @@ impl<'buf> Parser<'buf> {
             }
         }
 
-        if self.at(IrTokenKind::Bang) {
+        if self.at(IrTokenKind::Bang) && self.peek_text_at(1) == "meta" {
             self.push_then(State::MetaAnnot, State::ParamFinish);
             return;
         }
@@ -2613,6 +2665,14 @@ impl<'buf> Parser<'buf> {
     fn handle_op(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
         self.open_node(NodeKind::Op);
 
+        // Optional #const prefix — forced compile-time evaluation
+        if self.at(IrTokenKind::Hash) && self.peek_text_at(1) == "const" {
+            self.open_node(NodeKind::ConstAnnot);
+            self.advance(); // #
+            self.advance(); // const
+            self.close_and_add_child();
+        }
+
         if self.at(IrTokenKind::Percentage) && self.is_result_bind() {
             self.push_seq(State::OpResultBind, State::OpBody, State::OpFinish);
             return;
@@ -2979,17 +3039,29 @@ impl<'buf> Parser<'buf> {
                 self.push(State::FuncTypeClose);
             }
 
-            "const" => {
-                self.push(State::ComptimeType);
+            "type" => {
+                self.set_kind(NodeKind::TypeVal);
+                self.advance();
+                self.close_and_add_child();
+            }
+            "any" => {
+                self.set_kind(NodeKind::AnyType);
+                self.advance();
+                self.close_and_add_child();
             }
 
             "unit" | "()" => {
-                self.set_kind(NodeKind::Unit);
+                self.set_kind(NodeKind::UnitType);
                 self.advance();
                 self.close_and_add_child();
             }
             "bool" => {
-                self.set_kind(NodeKind::Bool);
+                self.set_kind(NodeKind::BoolType);
+                self.advance();
+                self.close_and_add_child();
+            }
+            "never" => {
+                self.set_kind(NodeKind::NeverType);
                 self.advance();
                 self.close_and_add_child();
             }
@@ -3119,98 +3191,54 @@ impl<'buf> Parser<'buf> {
         self.close_and_add_child();
     }
 
-    fn handle_comptime_type(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        self.set_kind(NodeKind::Type); // overridden below if specific kind known
-
-        self.advance(); // const
-        if !self.expect(IrTokenKind::Dot, emitter) {
-            self.error_and_recover(State::RecoverToBlock);
-            return;
-        }
-
-        if !self.at(IrTokenKind::Identifier) {
+    fn handle_const_annot(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        self.open_node(NodeKind::ConstAnnot);
+        if !self.expect(IrTokenKind::Hash, emitter) {
             self.mark_error();
-            let other = self.peek_text();
-            emitter
-                .error(
-                    self.pos,
-                    AnnotatedString::builder()
-                        .plain("expected a compile-time kind after ")
-                        .styled("`!const.`", diag::TYPE)
-                        .plain(" but found ")
-                        .styled(format!("`{other}`"), diag::OP)
-                        .build(),
-                )
-                .begin_annotation()
-                .help(
-                    None,
-                    AnnotatedString::builder()
-                        .plain("Valid kinds: ")
-                        .styled("`!const.type`", diag::TYPE)
-                        .plain(", ")
-                        .styled("`!const.any`", diag::TYPE)
-                        .plain(", ")
-                        .styled("`!const.i64`", diag::TYPE)
-                        .plain(", ")
-                        .styled("`!const.bool`", diag::TYPE)
-                        .plain(", ")
-                        .styled("`!const.region`", diag::TYPE)
-                        .build(),
-                )
-                .end_annotation()
-                .emit()
-                .ok();
-            self.error_and_recover(State::RecoverToBlock);
+            self.close_and_add_child();
+            return;
+        }
+        if !self.expect_keyword("const", emitter) {
+            self.mark_error();
+            self.close_and_add_child();
+            return;
+        }
+        self.close_and_add_child();
+    }
+
+    // $T [ : Constraint ] [ = !default_type ]
+    fn handle_type_param(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        self.open_node(NodeKind::TypeParam);
+
+        if !self.expect(IrTokenKind::Dollar, emitter) {
+            self.error_and_recover(State::RecoverToModule);
             return;
         }
 
-        const VALID: &[&str] = &[
-            "type", "any", "region", "i8", "i16", "i32", "u64", "u8", "u16", "u32", "u64", "u32",
-            "bool", "f16", "bf16", "f32", "f64", "f80", "f128",
-        ];
+        if !self.expect(IrTokenKind::Identifier, emitter) {
+            self.error_and_recover(State::RecoverToModule);
+            return;
+        }
 
-        // SAFETY: token buffer is readonly and no parser op could modify it.
-        let kind_text: Cow<'static, str> = unsafe { std::mem::transmute(self.peek_text()) };
-        match kind_text.borrow() {
-            "type" | "any" | "region" => {
-                self.advance();
-                self.close_and_add_child();
-            }
-            t if t.starts_with('i') && t[1..].chars().all(|c| c.is_ascii_digit())
-                || t.starts_with('u') && t[1..].chars().all(|c| c.is_ascii_digit())
-                || matches!(t, "bool" | "f16" | "f32" | "f64" | "f80" | "f128" | "bf16") =>
-            {
-                self.advance(); // type name
-                self.close_and_add_child();
-            }
-            other => {
-                self.mark_error();
-                let mut b = emitter.error(
-                    self.pos,
-                    format!("unknown compile-time kind `!const.{}`", other),
-                );
-                if let Some((s, _)) = closest_match(other, VALID, 2) {
-                    b = b
-                        .begin_annotation()
-                        .help_rel_span(
-                            Span::new(0, other.len()),
-                            format!("Did you mean `!const.{s}`?"),
-                        )
-                        .end_annotation();
-                } else {
-                    b = b
-                        .begin_annotation()
-                        .help(
-                            None,
-                            "Valid kinds: `!const.type`, `!const.any`, \
-                             `!const.i64`, `!const.bool`, `!const.region`",
-                        )
-                        .end_annotation();
-                }
-                b.emit().ok();
-                self.error_and_recover(State::RecoverToBlock);
+        // Optional constraint: $T: Copyable
+        if self.eat(IrTokenKind::Colon) {
+            if !self.eat_name(emitter) {
+                self.error_and_recover(State::RecoverToModule);
+                return;
             }
         }
+
+        // Optional default: $T = !i32
+        if self.eat(IrTokenKind::Eq) {
+            self.push_then(State::Type, State::TypeParamFinish);
+            return;
+        }
+
+        self.close_and_add_child();
+    }
+
+    fn handle_type_param_finish(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
+        self.close_and_add_child(); // TypeParam
     }
 
     fn handle_generic_type_close(&mut self, _emitter: &Emitter<'_, TokenIndex>) {

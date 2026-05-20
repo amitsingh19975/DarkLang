@@ -44,8 +44,10 @@ pub enum NodeKind {
 
     // == Types
     Type,                // Any type
-    Unit,                // unit or void
-    Bool,                // false or true
+    AnyType,             // any value type
+    UnitType,            // unit or void
+    BoolType,            // false or true
+    NeverType,           // never
     SignedIntegerType,   // i1, i2, ...
     UnsignedIntegerType, // u1, u2, ...
     FloatType,           // f16, bf16, ...
@@ -58,6 +60,11 @@ pub enum NodeKind {
     FuncType,
     NamedType,
     GenericType,
+    TypeConstraint,
+    TypeParam,
+
+    // == Value
+    TypeVal, // type as argument
 
     // == Attributes & metadata
     AttrDict,
@@ -91,6 +98,7 @@ pub enum NodeKind {
     TypeSig,
     HoleDiclList,
     HoleDecl,
+    ConstAnnot,
 
     // == Error recovery node
     Error,

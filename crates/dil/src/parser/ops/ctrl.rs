@@ -151,10 +151,11 @@ impl IrDialect for CtrlDialect {
     fn flags(&self, name: &str) -> OpFlags {
         match name {
             // All terminators end a block
-            "ctrl.br" | "ctrl.cond_br" | "ctrl.switch" | "ctrl.return" | "ctrl.unreachable"
-            | "ctrl.trap" => OpFlags::IS_TERMINATOR,
+            "ctrl.br" | "ctrl.cond_br" | "ctrl.switch" | "ctrl.return" => OpFlags::IS_TERMINATOR,
 
-            "ctrl.phi" => OpFlags::PURE,
+            "ctrl.unreachable" | "ctrl.trap" => OpFlags::IS_TERMINATOR | OpFlags::NORETURN,
+
+            "ctrl.phi" => OpFlags::PURE | OpFlags::PHI,
 
             _ => OpFlags::empty(),
         }

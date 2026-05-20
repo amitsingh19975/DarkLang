@@ -58,6 +58,10 @@ bitflags::bitflags! {
         const PURE          = 1 << 4;
         /// Op takes variadic operands
         const VARIADIC      = 1 << 5;
+        /// Op is a phi node
+        const PHI           = 1 << 6;
+        /// Op never returns
+        const NORETURN      = 1 << 7;
     }
 }
 
