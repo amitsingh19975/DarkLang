@@ -32,6 +32,9 @@ once_cell = "1.21.3"
 parking_lot = "0.12.5"
 thiserror = "2.0.18"
 llvm-sys = "221"
+rug = "1.28.1"
+boxcar = "0.2.14"
+dashmap = "6.2.1"
 
 [profile.dev]
 opt-level = 0
