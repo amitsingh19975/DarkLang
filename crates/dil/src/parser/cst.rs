@@ -17,10 +17,12 @@ use super::{TokenizedBuffer, op::OpFlags};
 ///     `NodeKind::Op` with `OpKind::Unknown` and the registry resolves it later.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NodeKind {
+    // == Module
     Module,
     FileDecl,
     AliasDecl,
     ImportDecl,
+    DialectDecl,
     NamedMetadata,
     StructDef,
     StructField,
@@ -35,38 +37,48 @@ pub enum NodeKind {
     GlobalExtern,
 
     // == Terminal
-    ValueId,    // %name — SSA value reference or definition
-    GlobalRef,  // @name / @"string" / @ns::Name — global or function reference
-    BlockLabel, // ^label — block label reference
-    Name,       // A plain identifier: field name, keyword name, type name
-    Literal,    // An integer, float, bool, or string literal,
-    RegHint,    // %name:rcx
+    ValueId,    // %name or %name.dotted — SSA def or use
+    GlobalRef,  // @name / @"string" / @ns::name — global or function reference
+    BlockLabel, // ^label — block label definition or branch target
+    Name,       // plain or dotted identifier — field names, meta keys, affine vars
+    Literal,    // integer / float / bool / string literal
+    NegLiteral, // -42 or -3.14 — minus sign paired with a number token
+    RegHint,    // :rcx inside a param or block arg — register allocation hint
 
     // == Types
-    Type,                // Any type
-    AnyType,             // any value type
-    UnitType,            // unit or void
-    BoolType,            // false or true
-    NeverType,           // never
-    SignedIntegerType,   // i1, i2, ...
-    UnsignedIntegerType, // u1, u2, ...
-    FloatType,           // f16, bf16, ...
-    PtrType,
-    ArrayType,
-    MemrefType,
-    VecType,
-    RegType,
-    TupleType,
-    FuncType,
-    NamedType,
-    GenericType,
-    TypeConstraint,
-    TypeParam,
+    Type,                // ! + inner — wrapper node for any type expression
+    UnitType,            // !unit  !()
+    BoolType,            // !bool
+    NeverType,           // !never — bottom type, return of diverging functions
+    SignedIntegerType,   // !i8 !i16 !i32 !i64 ...
+    UnsignedIntegerType, // !u8 !u16 !u32 !u64 ...
+    FloatType,           // !f16 !bf16 !f32 !f64 !f80 !f128 !ppc_f128
+    PtrType,             // !ptr<!T>
+    ArrayType,           // !array<!T, N>  or  !array<!T, ?>
+    MemrefType,          // !memref<!T, dim, ...>
+    VecType,             // !vec<!T, N>
+    RegType,             // !reg<class>
+    TupleType,           // !tuple<!T, !U>
+    FuncType,            // !fn<(!T, !U) -> !V>
+    NamedType,           // !MyType — opaque named type
+    GenericType,         // !Vec<!i32>  !Map<!str, !i64> — use site instantiation
+    TypeVal,             // !type — first-class type value (runtime or compile-time)
 
-    // == Value
-    TypeVal, // type as argument
+    // == Generic args (use site)
+    GenericParams, // <T, U> — type arguments at a use site
+    GenericParam,  // single argument inside GenericParams
 
-    // == Attributes & metadata
+    // == Type params (definition site)
+    TypeParamList,    // ($T, $U, #const $N: !i64) — definition site param list
+    TypeParam,        // single $T or #const $N entry
+    TypeParamDefault, // = !i32  or  = 64  — optional default value or type
+    TypeConstraint,   // #type — shorthand for !type #const
+
+    // == Annotations
+    ConstAnnot, // #const — forced compile-time annotation on op, param, or function
+    PassAnnot,  // #pass { ... } — pass-specific annotation
+
+    // == Attributes / Metadata
     AttrDict,
     AttrEntry,
     MetaAnnot,
@@ -78,29 +90,15 @@ pub enum NodeKind {
     Block,
     BlockArgs,
     BlockArg,
-    BlockRef,
+    BlockRef, // ^label [ (%args) ] — branch target with optional block arguments
 
     // == Operations
     Op,
-    ResultBind,
+    ResultBind, // %a, %b, %c = ...
     OpBody,
+    TypeSig, // : (!T, !U) -> !V
 
-    // == Operands
-    OperandList,
-    Operand,
-    ValueRef,
-    RegLiteral,
-    Liternal,
-
-    // == Misc
-    GenericParams,
-    GenericParam,
-    TypeSig,
-    HoleDiclList,
-    HoleDecl,
-    ConstAnnot,
-
-    // == Error recovery node
+    // == Error
     Error,
 }
 
@@ -113,7 +111,10 @@ pub enum OpKind {
     Resolved(StringLiteralId),
 
     /// A user-registered plugin op.
-    Plugin(StringLiteralId),
+    Plugin {
+        op: StringLiteralId,
+        dialect: &'static str,
+    },
 }
 
 impl OpKind {
@@ -121,7 +122,13 @@ impl OpKind {
         match self {
             OpKind::Unknown => "?".to_string(),
             OpKind::Resolved(id) => format!("Resolved(`{}`)", store.string_literals_ref().get(*id)),
-            OpKind::Plugin(id) => format!("Plugin(`{}`)", store.string_literals_ref().get(*id)),
+            OpKind::Plugin { op, dialect } => {
+                format!(
+                    "Plugin(op: `{}`, dialect: `{}`)",
+                    store.string_literals_ref().get(*op),
+                    dialect
+                )
+            }
         }
     }
 }
@@ -179,7 +186,7 @@ impl Cst {
     pub fn print(
         &self,
         f: &mut std::fmt::Formatter<'_>,
-        buf: &TokenizedBuffer<'_>,
+        buf: &TokenizedBuffer,
     ) -> std::fmt::Result {
         self.print_node(self.root, f, buf, 0)
     }
@@ -188,7 +195,7 @@ impl Cst {
         &self,
         node_id: IrNodeIndex,
         f: &mut std::fmt::Formatter<'_>,
-        buf: &TokenizedBuffer<'_>,
+        buf: &TokenizedBuffer,
         indent: usize,
     ) -> std::fmt::Result {
         let node = self.node(node_id);
@@ -223,7 +230,7 @@ impl Cst {
 
 pub struct CstPrinter<'a> {
     cst: &'a Cst,
-    buf: &'a TokenizedBuffer<'a>, // Adjust lifetime bounds to match your buffer
+    buf: &'a TokenizedBuffer, // Adjust lifetime bounds to match your buffer
 }
 
 impl<'a> std::fmt::Display for CstPrinter<'a> {
@@ -235,7 +242,7 @@ impl<'a> std::fmt::Display for CstPrinter<'a> {
 
 // Add a helper method to Cst to make creating the wrapper clean
 impl Cst {
-    pub fn display<'a>(&'a self, buf: &'a TokenizedBuffer<'a>) -> CstPrinter<'a> {
+    pub fn display<'a>(&'a self, buf: &'a TokenizedBuffer) -> CstPrinter<'a> {
         CstPrinter { cst: self, buf }
     }
 }

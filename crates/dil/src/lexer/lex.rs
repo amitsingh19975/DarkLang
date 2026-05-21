@@ -30,20 +30,20 @@ use smallvec::{SmallVec, smallvec};
 
 use super::tokens::IrTokenKind;
 
-pub(crate) type TokenizedBuffer<'a> =
-    dark_lang_common::lexer::token_buffer::TokenizedBuffer<'a, IrTokenKind>;
+pub(crate) type TokenizedBuffer =
+    dark_lang_common::lexer::token_buffer::TokenizedBuffer<IrTokenKind>;
 pub(crate) type TokenInfo = dark_lang_common::lexer::token_info::TokenInfo<IrTokenKind>;
 
 pub fn lex<'a>(
     store: Arc<RwLock<SharedValueStores>>,
-    source_buffer: &'a SourceManager,
+    source_buffer: Arc<SourceManager>,
     consumer: Arc<dyn Consumer>,
-) -> TokenizedBuffer<'a> {
+) -> TokenizedBuffer {
     let tokens = Lexer::new(store, source_buffer, consumer).lex();
     tokens
 }
 
-type LexFn<'a> = fn(&mut Lexer<'a>, &'a str, &mut usize) -> LexResult;
+type LexFn<'a> = fn(&mut Lexer, &'a str, &mut usize) -> LexResult;
 
 const fn build_dispatch<'a>() -> [LexFn<'a>; 256] {
     let mut t: [LexFn<'a>; 256] = [Lexer::lex_error; 256];
@@ -115,8 +115,8 @@ const fn build_dispatch<'a>() -> [LexFn<'a>; 256] {
 
 static DISPATCH: [LexFn<'static>; 256] = build_dispatch();
 
-struct Lexer<'a> {
-    buffer: TokenizedBuffer<'a>,
+struct Lexer {
+    buffer: TokenizedBuffer,
     line_index: LineIndex,
     has_leading_space: bool,
     open_groups: SmallVec<[TokenIndex; 2]>,
@@ -124,10 +124,10 @@ struct Lexer<'a> {
     consumer: Arc<ErrorTrackingConsumer>,
 }
 
-impl<'a> Lexer<'a> {
+impl Lexer {
     fn new(
         value_store: Arc<RwLock<SharedValueStores>>,
-        source: &'a SourceManager,
+        source: Arc<SourceManager>,
         consumer: Arc<dyn Consumer>,
     ) -> Self {
         let buffer = TokenizedBuffer::new(value_store, source);
@@ -149,7 +149,7 @@ impl<'a> Lexer<'a> {
 
     fn use_token_emitter<R>(
         consumer: &Arc<ErrorTrackingConsumer>,
-        buffer: &TokenizedBuffer<'a>,
+        buffer: &TokenizedBuffer,
         f: impl FnOnce(&Emitter<'_, TokenIndex>) -> R,
     ) -> R {
         let converter = TokenDiagnosticConverter::new(buffer);
@@ -157,7 +157,7 @@ impl<'a> Lexer<'a> {
         return f(&Emitter::new(&consumer, &converter));
     }
 
-    fn make_line(&mut self, source: &'a str) {
+    fn make_line(&mut self, source: &str) {
         if source.is_empty() {
             let info = LineInfo::default();
             self.line_index = self.buffer.add_line(info);
@@ -265,14 +265,14 @@ impl<'a> Lexer<'a> {
         self.add_lexed_token(info)
     }
 
-    fn skip_horizontal_whitespace(&mut self, source: &'a str, position: &mut usize) {
+    fn skip_horizontal_whitespace(&mut self, source: &str, position: &mut usize) {
         let bytes = source.as_bytes();
         while *position < bytes.len() && matches!(bytes[*position as usize], b' ' | b'\t') {
             *position += 1
         }
     }
 
-    fn advance_to_line(&mut self, source: &'a str, position: &mut usize, to_line_index: LineIndex) {
+    fn advance_to_line(&mut self, source: &str, position: &mut usize, to_line_index: LineIndex) {
         debug_assert!(to_line_index >= self.current_line());
         self.line_index = to_line_index;
 
@@ -285,7 +285,7 @@ impl<'a> Lexer<'a> {
         info.indent = (*position - offset as usize) as u32;
     }
 
-    fn lex_horizontal_whitespace(&mut self, source: &'a str, position: &mut usize) -> LexResult {
+    fn lex_horizontal_whitespace(&mut self, source: &str, position: &mut usize) -> LexResult {
         let bytes = source.as_bytes();
         debug_assert!(matches!(bytes[*position], b' ' | b'\t'));
         self.note_whitespace();
@@ -293,13 +293,13 @@ impl<'a> Lexer<'a> {
         LexResult::no_match()
     }
 
-    fn lex_vertical_whitespace(&mut self, source: &'a str, position: &mut usize) -> LexResult {
+    fn lex_vertical_whitespace(&mut self, source: &str, position: &mut usize) -> LexResult {
         self.note_whitespace();
         self.advance_to_line(source, position, self.next_line());
         LexResult::no_match()
     }
 
-    fn lex_cr(&mut self, source: &'a str, position: &mut usize) -> LexResult {
+    fn lex_cr(&mut self, source: &str, position: &mut usize) -> LexResult {
         let bytes = source.as_bytes();
         if likely(*position + 1 < bytes.len()) && likely(bytes[*position + 1] == b'\n') {
             return self.lex_vertical_whitespace(source, position);
@@ -328,7 +328,7 @@ impl<'a> Lexer<'a> {
         LexResult::no_match()
     }
 
-    fn lex_comment_or_slash(&mut self, source: &'a str, position: &mut usize) -> LexResult {
+    fn lex_comment_or_slash(&mut self, source: &str, position: &mut usize) -> LexResult {
         let bytes = source.as_bytes();
         debug_assert!(bytes[*position] == b'/');
 
@@ -339,7 +339,7 @@ impl<'a> Lexer<'a> {
         return self.lex_symbol_token(source, position);
     }
 
-    fn lex_comment(&mut self, source: &'a str, position: &mut usize) -> LexResult {
+    fn lex_comment(&mut self, source: &str, position: &mut usize) -> LexResult {
         let bytes = source.as_bytes();
         debug_assert!(bytes[*position] == b'/');
         match bytes.get(*position + 1) {
@@ -349,7 +349,7 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    fn lex_line_comment(&mut self, source: &'a str, position: &mut usize) -> LexResult {
+    fn lex_line_comment(&mut self, source: &str, position: &mut usize) -> LexResult {
         let bytes = source.as_bytes();
         debug_assert!(bytes[*position] == b'/' && bytes[*position + 1] == b'/');
 
@@ -404,7 +404,7 @@ impl<'a> Lexer<'a> {
         LineIndex::new(line.value() + 1)
     }
 
-    fn lex_block_comment(&mut self, source: &'a str, position: &mut usize) -> LexResult {
+    fn lex_block_comment(&mut self, source: &str, position: &mut usize) -> LexResult {
         let bytes = source.as_bytes();
         debug_assert!(bytes[*position] == b'/' && bytes[*position + 1] == b'*');
 
@@ -479,7 +479,7 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    fn lex_number_literal(&mut self, source: &'a str, position: &mut usize) -> LexResult {
+    fn lex_number_literal(&mut self, source: &str, position: &mut usize) -> LexResult {
         let Some(literal) = NumberLiteral::lex(&source[*position..], self.can_form_real_literal())
         else {
             return self.lex_error(source, position);
@@ -544,7 +544,7 @@ impl<'a> Lexer<'a> {
         })
     }
 
-    fn lex_string_literal(&mut self, source: &'a str, position: &mut usize) -> LexResult {
+    fn lex_string_literal(&mut self, source: &str, position: &mut usize) -> LexResult {
         let Some(literal) = StringLiteral::lex(&source[*position..]) else {
             return self.lex_error(source, position);
         };
@@ -603,7 +603,7 @@ impl<'a> Lexer<'a> {
 
     fn lex_one_char_symbol_token(
         &mut self,
-        source: &'a str,
+        source: &str,
         kind: IrTokenKind,
         position: &mut usize,
     ) -> LexResult {
@@ -625,7 +625,7 @@ impl<'a> Lexer<'a> {
 
     fn lex_opening_symbol_token(
         &mut self,
-        source: &'a str,
+        source: &str,
         kind: IrTokenKind,
         position: &mut usize,
     ) -> LexResult {
@@ -648,7 +648,7 @@ impl<'a> Lexer<'a> {
 
     fn lex_closing_symbol_token(
         &mut self,
-        source: &'a str,
+        source: &str,
         kind: IrTokenKind,
         position: &mut usize,
     ) -> LexResult {
@@ -690,7 +690,7 @@ impl<'a> Lexer<'a> {
         return LexResult::from_token(token);
     }
 
-    fn lex_file_start(&mut self, source: &'a str, position: &mut usize) {
+    fn lex_file_start(&mut self, source: &str, position: &mut usize) {
         debug_assert_eq!(*position, 0);
         self.lex_token(IrTokenKind::FileStart, 0);
         self.note_whitespace();
@@ -699,7 +699,7 @@ impl<'a> Lexer<'a> {
         self.advance_to_line(source, position, LineIndex::new(0));
     }
 
-    fn lex_file_end(&mut self, source: &'a str, position: &mut usize) {
+    fn lex_file_end(&mut self, source: &str, position: &mut usize) {
         debug_assert_eq!(*position, source.len());
 
         if self.current_line_info().start == *position as u32 && self.current_line().value() != 0 {
@@ -729,7 +729,7 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    fn lex_symbol_token(&mut self, source: &'a str, position: &mut usize) -> LexResult {
+    fn lex_symbol_token(&mut self, source: &str, position: &mut usize) -> LexResult {
         let remaining: &str = &source[*position..];
 
         let (kind, len) = if remaining.starts_with("->") {
@@ -788,7 +788,7 @@ impl<'a> Lexer<'a> {
         self.lex_token(kind, offset).into()
     }
 
-    fn lex_keyword_or_identifier(&mut self, source: &'a str, position: &mut usize) -> LexResult {
+    fn lex_keyword_or_identifier(&mut self, source: &str, position: &mut usize) -> LexResult {
         let bytes: &[u8] = source[*position..].as_bytes();
         if !is_valid_id_start_byte_seq(bytes) {
             return self.lex_error(source, position).into();
@@ -821,7 +821,7 @@ impl<'a> Lexer<'a> {
             .into();
     }
 
-    fn lex_error(&mut self, source: &'a str, position: &mut usize) -> LexResult {
+    fn lex_error(&mut self, source: &str, position: &mut usize) -> LexResult {
         let bytes = source.as_bytes();
         let start = *position;
 
@@ -891,8 +891,9 @@ impl<'a> Lexer<'a> {
         token.into()
     }
 
-    fn lex(mut self) -> TokenizedBuffer<'a> {
-        let source = self.buffer.source.as_str();
+    fn lex(mut self) -> TokenizedBuffer {
+        // SAFETY: Lexer cannot modify the token buffer and buffer should be pined stable address.
+        let source: &'static str = unsafe { std::mem::transmute(self.buffer.source.as_str()) };
         debug_assert!(source.len() < i32::MAX as usize);
 
         self.make_line(source);
@@ -926,15 +927,14 @@ impl<'a> Lexer<'a> {
         self.buffer
     }
 
-    fn lex_helper(&mut self, source: &'a str, position: &mut usize) {
+    fn lex_helper(&mut self, source: &str, position: &mut usize) {
         let bytes = source.as_bytes();
         while *position < bytes.len() {
             let byte = bytes[*position];
 
             // SAFETY: table has 256 entries; byte 0..=255.
             // transmute: 'static fn → 'a fn, safe — handlers only use 'a data.
-            let f: LexFn<'a> =
-                unsafe { std::mem::transmute(*DISPATCH.get_unchecked(byte as usize)) };
+            let f: LexFn = unsafe { std::mem::transmute(*DISPATCH.get_unchecked(byte as usize)) };
             f(self, source, position);
         }
 
@@ -1031,7 +1031,7 @@ impl<'a> Lexer<'a> {
 
     fn diagnose_unmatched_opening(
         consumer: &Arc<ErrorTrackingConsumer>,
-        buffer: &TokenizedBuffer<'a>,
+        buffer: &TokenizedBuffer,
         opening_token: TokenIndex,
     ) {
         Self::use_token_emitter(consumer, buffer, |e| {
@@ -1044,7 +1044,7 @@ impl<'a> Lexer<'a> {
 
     fn diagnose_unmatched_closing(
         consumer: &Arc<ErrorTrackingConsumer>,
-        buffer: &TokenizedBuffer<'a>,
+        buffer: &TokenizedBuffer,
         opening_token: TokenIndex,
     ) {
         Self::use_token_emitter(consumer, buffer, |e| {
@@ -1085,13 +1085,13 @@ impl From<TokenIndex> for LexResult {
     }
 }
 
-struct ErrorRecoveryBuffer<'a, 'b> {
-    buffer: &'a mut TokenizedBuffer<'b>,
+struct ErrorRecoveryBuffer<'a> {
+    buffer: &'a mut TokenizedBuffer,
     new_tokens: SmallVec<[(TokenIndex, TokenInfo); 2]>,
     any_error_token: bool,
 }
 
-impl<'a, 'b> ErrorRecoveryBuffer<'a, 'b> {
+impl<'a> ErrorRecoveryBuffer<'a> {
     fn is_empty(&self) -> bool {
         self.new_tokens.is_empty() && !self.any_error_token
     }

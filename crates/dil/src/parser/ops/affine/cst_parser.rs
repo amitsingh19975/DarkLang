@@ -6,14 +6,12 @@ use dark_lang_diagnostics::{
 use crate::{
     lexer::tokens::IrTokenKind,
     parser::{
-        op::{IrDialect, MatchRule, OpFlags},
+        op::{IrCstParser, IrDialect},
         state::{Parser, State},
     },
-    register_dialect,
 };
 
-#[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct AffineDialect;
+use super::AffineDialect;
 
 impl AffineDialect {
     //
@@ -610,22 +608,7 @@ impl AffineDialect {
         if !p.eat(IrTokenKind::Arrow) {
             return;
         }
-        if p.eat(IrTokenKind::LParen) {
-            if !p.at(IrTokenKind::RParen) {
-                loop {
-                    p.parse_native(State::Type, e);
-                    if !p.eat(IrTokenKind::Comma) {
-                        break;
-                    }
-                    if p.at(IrTokenKind::RParen) {
-                        break;
-                    }
-                }
-            }
-            p.expect(IrTokenKind::RParen, e);
-        } else {
-            p.parse_native(State::Type, e);
-        }
+        p.parse_native(State::GenericOpTypeSig, e);
     }
 
     // == Optional label %outer
@@ -644,46 +627,7 @@ impl AffineDialect {
     }
 }
 
-impl IrDialect for AffineDialect {
-    fn name(&self) -> &'static str {
-        "affine"
-    }
-
-    fn match_rules(&self) -> &'static [MatchRule] {
-        &[MatchRule::Prefix("affine.")]
-    }
-
-    fn valid_ops(&self) -> &'static [&'static str] {
-        &[
-            "affine.for",
-            "affine.if",
-            "affine.parallel",
-            "affine.yield",
-            "affine.store",
-            "affine.load",
-            "affine.apply",
-            "affine.min",
-            "affine.max",
-            "affine.prefetch",
-            "affine.dma_start",
-            "affine.dma_wait",
-            "affine.vector_load",
-            "affine.vector_store",
-        ]
-    }
-
-    fn matches(&self, name: &str) -> bool {
-        self.valid_ops().contains(&name)
-    }
-
-    fn flags(&self, name: &str) -> OpFlags {
-        match name {
-            // Ops with a body region
-            "affine.for" | "affine.if" | "affine.parallel" => OpFlags::HAS_REGION,
-            _ => OpFlags::empty(),
-        }
-    }
-
+impl IrCstParser for AffineDialect {
     fn can_parse_alias_rhs(&self, p: &Parser) -> bool {
         p.at(IrTokenKind::Identifier) && p.peek_text() == "affine_map"
     }
@@ -845,7 +789,7 @@ impl IrDialect for AffineDialect {
 
                 if p.eat(IrTokenKind::Colon) {
                     loop {
-                        p.parse_native(State::Type, e);
+                        p.parse_native(State::GenericOpTypeSig, e);
                         if !p.eat(IrTokenKind::Comma) {
                             break;
                         }
@@ -1025,4 +969,28 @@ impl IrDialect for AffineDialect {
     }
 }
 
-register_dialect!(AffineDialect);
+// impl IrDialectConverter for AffineDialect {
+//     fn dialect_name(&self) -> &'static str {
+//         self.name()
+//     }
+//
+//     fn convert_operand(
+//         &self,
+//         kind: dark_lang_common::value_store::StringLiteralId,
+//         first_token: i32,
+//         last_token: i32,
+//         module: &mut crate::parser::ir::module::IrModule,
+//     ) -> u64 {
+//         todo!()
+//     }
+//
+//     fn convert_alias_rhs(
+//         &self,
+//         kind: dark_lang_common::value_store::StringLiteralId,
+//         first_token: i32,
+//         last_token: i32,
+//         module: &mut crate::parser::ir::module::IrModule,
+//     ) -> u64 {
+//         todo!()
+//     }
+// }

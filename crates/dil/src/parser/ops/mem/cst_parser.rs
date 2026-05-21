@@ -1,60 +1,23 @@
-use dark_lang_diagnostics::{annotated_string::AnnotatedString, span::Span};
+use dark_lang_common::lexer::token_buffer::TokenIndex;
+use dark_lang_diagnostics::{annotated_string::AnnotatedString, emitter::Emitter, span::Span};
 
 use crate::{
     lexer::tokens::IrTokenKind,
     parser::{
-        op::{IrDialect, MatchRule},
+        op::{IrCstParser, IrDialect},
         state::{State, diag},
     },
-    register_dialect,
 };
 
-#[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct MemDialect;
+use super::MemDialect;
 
-impl IrDialect for MemDialect {
-    fn name(&self) -> &'static str {
-        "mem"
-    }
-
-    fn match_rules(&self) -> &'static [MatchRule] {
-        &[MatchRule::Prefix("mem.")]
-    }
-
-    fn valid_ops(&self) -> &'static [&'static str] {
-        &[
-            "mem.alloc",
-            "mem.alloc.gc",
-            "mem.free",
-            "mem.gep",
-            "mem.load",
-            "mem.store",
-            "mem.copy",
-            "mem.move",
-            "mem.realloc",
-            "mem.realloc.safe",
-            "mem.prefetch",
-            "mem.fence",
-            "mem.atomic.load",
-            "mem.atomic.store",
-            "mem.atomic.cas",
-            "mem.atomic.rmw",
-        ]
-    }
-
-    fn matches(&self, name: &str) -> bool {
-        self.valid_ops().contains(&name)
-    }
-
+impl IrCstParser for MemDialect {
     fn parse_op(
         &self,
         p: &mut crate::parser::state::Parser,
         name: &str,
         name_span: Span,
-        e: &dark_lang_diagnostics::emitter::Emitter<
-            '_,
-            dark_lang_common::lexer::token_buffer::TokenIndex,
-        >,
+        e: &Emitter<'_, TokenIndex>,
     ) -> bool {
         match name {
             // mem.alloc [ { size = N, align = A } ] : !ptr<!T>
@@ -73,9 +36,7 @@ impl IrDialect for MemDialect {
 
             // mem.gep %base, [idx, ...] [ { inbounds = true } ]
             //   : (!ptr<!T>, !idx_type, ...) -> !ptr<!U>
-            //
             "mem.gep" => {
-                // Base pointer
                 if !p.eat_value_id(e) {
                     return false;
                 }
@@ -83,13 +44,11 @@ impl IrDialect for MemDialect {
                     return false;
                 }
 
-                // [ idx, idx, ... ] — one or more indices, lexer-balanced
                 if !p.expect(IrTokenKind::LBracket, e) {
                     return false;
                 }
                 if p.eat(IrTokenKind::RBracket) {
                     p.mark_error();
-                    // Empty index list [] — emit error, GEP needs at least one index
                     e.error(
                         p.pos(),
                         AnnotatedString::builder()
@@ -122,14 +81,13 @@ impl IrDialect for MemDialect {
                         break;
                     }
                     if p.at(IrTokenKind::RBracket) {
-                        break;
-                    } // trailing comma
+                        break; // trailing comma
+                    }
                 }
                 if !p.expect(IrTokenKind::RBracket, e) {
                     return false;
                 }
 
-                // [ { inbounds = true } ]  : ( !ptr<!T>, !i64, ... ) -> !ptr<!U>
                 self.parse_tail(p, true, true, false, e);
             }
 
@@ -190,40 +148,7 @@ impl IrDialect for MemDialect {
                 if !p.eat_value_id(e) {
                     return false;
                 }
-                if p.eat(IrTokenKind::Colon) {
-                    // ( !input_type , !input_type ) -> !result_type
-                    if !p.expect(IrTokenKind::LParen, e) {
-                        return false;
-                    }
-                    p.parse_native(State::Type, e); // !ptr<!u8>
-                    if !p.expect(IrTokenKind::Comma, e) {
-                        return false;
-                    }
-                    p.parse_native(State::Type, e); // !i64
-                    if !p.expect(IrTokenKind::RParen, e) {
-                        return false;
-                    }
-                    if !p.expect(IrTokenKind::Arrow, e) {
-                        return false;
-                    }
-                    if name == "mem.realloc.safe" {
-                        // -> (!ptr<!u8>, !i1)  — result ptr + success flag
-                        if !p.expect(IrTokenKind::LParen, e) {
-                            return false;
-                        }
-                        p.parse_native(State::Type, e); // !ptr<!u8>
-                        if !p.expect(IrTokenKind::Comma, e) {
-                            return false;
-                        }
-                        p.parse_native(State::Type, e); // !i1
-                        if !p.expect(IrTokenKind::RParen, e) {
-                            return false;
-                        }
-                    } else {
-                        p.parse_native(State::Type, e); // -> !ptr<!u8>
-                    }
-                }
-                p.close_op_body();
+                self.parse_tail(p, false, true, false, e);
             }
 
             // mem.prefetch %ptr [ { locality = 3, rw = "read" } ]
@@ -284,5 +209,3 @@ impl IrDialect for MemDialect {
         true
     }
 }
-
-register_dialect!(MemDialect);
