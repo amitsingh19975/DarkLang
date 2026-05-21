@@ -678,7 +678,12 @@ impl IrCstParser for AffineDialect {
         name_span: Span,
         e: &Emitter<'_, TokenIndex>,
     ) -> bool {
-        match name {
+        let Some(op) = super::AffineOp::parse(name) else {
+            p.emit_unknown_op(name, name_span, self.name(), self.valid_ops(), e);
+            return false;
+        };
+
+        match op {
             // affine.for %i = lower_bound to upper_bound step N
             //   [ iter_args(%acc = %init) ]
             //   [ -> ret_types ]
@@ -689,7 +694,7 @@ impl IrCstParser for AffineDialect {
             //   (d0 + s0 * 4)   affine map
             //   affine_map<...>  inline map
             //   @Alias(%n)       aliased map
-            "affine.for" => {
+            super::AffineOp::For => {
                 if !p.eat_value_id(e) {
                     return false;
                 }
@@ -728,7 +733,7 @@ impl IrCstParser for AffineDialect {
             //   { then_region }
             //   [ else { else_region } ]
             //   [ -> ret_types ]
-            "affine.if" => {
+            super::AffineOp::If => {
                 if !self.parse_affine_map(p, e) {
                     return false;
                 }
@@ -750,7 +755,7 @@ impl IrCstParser for AffineDialect {
             //   [ iter_args(...) ]
             //   [ -> ret_types ]
             //   { region }
-            "affine.parallel" => {
+            super::AffineOp::Parallel => {
                 // Induction variable list: (%i, %j) — lexer verified ( ) balanced
                 if !self.parse_affine_map(p, e) {
                     return false;
@@ -784,7 +789,7 @@ impl IrCstParser for AffineDialect {
             }
 
             // affine.yield [ %val, ... [ : !T, ... ] ]
-            "affine.yield" => {
+            super::AffineOp::Yield => {
                 p.eat_value_operand_list(e);
 
                 if p.eat(IrTokenKind::Colon) {
@@ -800,7 +805,7 @@ impl IrCstParser for AffineDialect {
             }
 
             // affine.store %val, %memref [ [index_expr, ...] ] : !memref<...>
-            "affine.store" => {
+            super::AffineOp::Store => {
                 if !p.eat_value_id(e) {
                     return false;
                 }
@@ -818,7 +823,7 @@ impl IrCstParser for AffineDialect {
             }
 
             // affine.load %memref [ [index_expr, ...] ] : !memref<...>
-            "affine.load" => {
+            super::AffineOp::Load => {
                 if !p.eat_value_id(e) {
                     return false;
                 }
@@ -830,7 +835,7 @@ impl IrCstParser for AffineDialect {
             }
 
             // affine.apply affine_map(%operands) : !index
-            "affine.apply" => {
+            super::AffineOp::Apply => {
                 if !self.parse_loop_bound(p, e) {
                     return false;
                 }
@@ -840,7 +845,7 @@ impl IrCstParser for AffineDialect {
 
             // affine.min affine_map(%operands) : !index
             // affine.max affine_map(%operands) : !index
-            "affine.min" | "affine.max" => {
+            super::AffineOp::Min | super::AffineOp::Max => {
                 if !self.parse_loop_bound(p, e) {
                     return false;
                 }
@@ -854,7 +859,7 @@ impl IrCstParser for AffineDialect {
             // isWrite:      0 = read,  1 = write
             // localityHint: 0..3  (0 = no locality, 3 = highest)
             // isDataCache:  0 = instruction cache,  1 = data cache
-            "affine.prefetch" => {
+            super::AffineOp::Prefetch => {
                 if !p.eat_value_id(e) {
                     return false;
                 }
@@ -875,7 +880,7 @@ impl IrCstParser for AffineDialect {
 
             // affine.dma_start %src[[src_map]], %dst[[dst_map]], %num_elements,
             //   %tag[[tag_map]] : !memref<...>, !memref<...>, !memref<...>
-            "affine.dma_start" => {
+            super::AffineOp::DmaStart => {
                 if !p.eat_value_id(e) {
                     return false;
                 }
@@ -911,7 +916,7 @@ impl IrCstParser for AffineDialect {
             }
 
             // affine.dma_wait %tag[[tag_map]], %num_elements : !memref<...>
-            "affine.dma_wait" => {
+            super::AffineOp::DmaWait => {
                 if !p.eat_value_id(e) {
                     return false;
                 }
@@ -929,7 +934,7 @@ impl IrCstParser for AffineDialect {
             }
 
             // affine.vector_load %memref[[index_map]] : !memref<...>, !vector<...>
-            "affine.vector_load" => {
+            super::AffineOp::VectorLoad => {
                 if !p.eat_value_id(e) {
                     return false;
                 }
@@ -942,7 +947,7 @@ impl IrCstParser for AffineDialect {
 
             // affine.vector_store %val, %memref[[index_map]]
             //   : !vector<...>, !memref<...>
-            "affine.vector_store" => {
+            super::AffineOp::VectorStore => {
                 if !p.eat_value_id(e) {
                     return false;
                 }
@@ -959,10 +964,6 @@ impl IrCstParser for AffineDialect {
                 self.parse_tail(p, false, true, false, e);
             }
 
-            _ => {
-                p.emit_unknown_op(name, name_span, self.name(), self.valid_ops(), e);
-                return false;
-            }
         }
 
         true

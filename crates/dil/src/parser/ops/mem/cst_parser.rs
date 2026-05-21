@@ -19,15 +19,20 @@ impl IrCstParser for MemDialect {
         name_span: Span,
         e: &Emitter<'_, TokenIndex>,
     ) -> bool {
-        match name {
+        let Some(op) = super::MemOp::parse(name) else {
+            p.emit_unknown_op(name, name_span, self.name(), self.valid_ops(), e);
+            return false;
+        };
+
+        match op {
             // mem.alloc [ { size = N, align = A } ] : !ptr<!T>
             // mem.alloc.gc [ { size = N, align = A } ] : !ptr<!T>
-            "mem.alloc" | "mem.alloc.gc" => {
+            super::MemOp::Alloc | super::MemOp::AllocGc => {
                 self.parse_tail(p, true, true, false, e);
             }
 
             // mem.free %ptr
-            "mem.free" => {
+            super::MemOp::Free => {
                 if !p.eat_value_id(e) {
                     return false;
                 }
@@ -36,7 +41,7 @@ impl IrCstParser for MemDialect {
 
             // mem.gep %base, [idx, ...] [ { inbounds = true } ]
             //   : (!ptr<!T>, !idx_type, ...) -> !ptr<!U>
-            "mem.gep" => {
+            super::MemOp::Gep => {
                 if !p.eat_value_id(e) {
                     return false;
                 }
@@ -93,7 +98,7 @@ impl IrCstParser for MemDialect {
 
             // mem.load %ptr : !T
             // mem.atomic.load %ptr : !T
-            "mem.load" | "mem.atomic.load" => {
+            super::MemOp::Load | super::MemOp::AtomicLoad => {
                 if !p.eat_value_id(e) {
                     return false;
                 }
@@ -102,7 +107,7 @@ impl IrCstParser for MemDialect {
 
             // mem.store %val, %ptr
             // mem.atomic.store %val, %ptr
-            "mem.store" | "mem.atomic.store" => {
+            super::MemOp::Store | super::MemOp::AtomicStore => {
                 if !p.eat_value_id(e) {
                     return false;
                 }
@@ -117,7 +122,7 @@ impl IrCstParser for MemDialect {
 
             // mem.copy %dst, %src, %size
             // mem.move %dst, %src, %size
-            "mem.copy" | "mem.move" => {
+            super::MemOp::Copy | super::MemOp::Move => {
                 if !p.eat_value_id(e) {
                     return false;
                 }
@@ -138,7 +143,7 @@ impl IrCstParser for MemDialect {
 
             // mem.realloc %ptr, %size : (!ptr<!u8>, !i64) -> !ptr<!u8>
             // mem.realloc.safe %ptr, %size : (!ptr<!u8>, !i64) -> (!ptr<!u8>, !i1)
-            "mem.realloc" | "mem.realloc.safe" => {
+            super::MemOp::Realloc | super::MemOp::ReallocSafe => {
                 if !p.eat_value_id(e) {
                     return false;
                 }
@@ -152,7 +157,7 @@ impl IrCstParser for MemDialect {
             }
 
             // mem.prefetch %ptr [ { locality = 3, rw = "read" } ]
-            "mem.prefetch" => {
+            super::MemOp::Prefetch => {
                 if !p.eat_value_id(e) {
                     return false;
                 }
@@ -160,13 +165,13 @@ impl IrCstParser for MemDialect {
             }
 
             // mem.fence [ { ordering = "seq_cst" } ]
-            "mem.fence" => {
+            super::MemOp::Fence => {
                 self.parse_tail(p, true, false, false, e);
             }
 
             // mem.atomic.cas %ptr, %expected, %desired
             //   [ { ordering = "seq_cst" } ] : !T -> (!T, !i1)
-            "mem.atomic.cas" => {
+            super::MemOp::AtomicCas => {
                 if !p.eat_value_id(e) {
                     return false;
                 }
@@ -187,7 +192,7 @@ impl IrCstParser for MemDialect {
 
             // mem.atomic.rmw %ptr, %val
             //   [ { op = "add", ordering = "seq_cst" } ] : !T -> !T
-            "mem.atomic.rmw" => {
+            super::MemOp::AtomicRmw => {
                 if !p.eat_value_id(e) {
                     return false;
                 }
@@ -200,10 +205,6 @@ impl IrCstParser for MemDialect {
                 self.parse_tail(p, true, true, false, e);
             }
 
-            _ => {
-                p.emit_unknown_op(name, name_span, self.name(), self.valid_ops(), e);
-                return false;
-            }
         }
 
         true

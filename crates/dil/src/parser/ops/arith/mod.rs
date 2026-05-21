@@ -1,4 +1,7 @@
-use crate::parser::op::{IrDialect, MatchRule, OpFlags};
+use crate::parser::{
+    ir::{block::IrOp, context::Context, dumper::Writer, module::IrModule},
+    op::{IrDialect, MatchRule, OpFlags},
+};
 
 pub mod cst_parser;
 
@@ -20,5 +23,16 @@ impl IrDialect for ArithDialect {
 
     fn get_cst_parser(&self) -> Option<&dyn crate::parser::op::IrCstParser> {
         Some(self)
+    }
+
+    fn dump_op(
+        &self,
+        writer: &mut Writer<'_, '_>,
+        ctx: &Context,
+        module: &IrModule,
+        op: &IrOp,
+        func: &crate::parser::ir::func::IrFunction,
+    ) -> std::fmt::Result {
+        writer.write_generic_op(ctx, module, op, func)
     }
 }

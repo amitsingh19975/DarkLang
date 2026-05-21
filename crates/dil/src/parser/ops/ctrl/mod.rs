@@ -9,6 +9,48 @@ use crate::parser::{
 
 pub mod cst_parser;
 
+// ── Op enum ──────────────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CtrlOp {
+    Ret,
+    Br,
+    CondBr,
+    Switch,
+    Unreachable,
+    Trap,
+    Phi,
+}
+
+impl CtrlOp {
+    pub(crate) fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "ctrl.ret" => Self::Ret,
+            "ctrl.br" => Self::Br,
+            "ctrl.cond_br" => Self::CondBr,
+            "ctrl.switch" => Self::Switch,
+            "ctrl.unreachable" => Self::Unreachable,
+            "ctrl.trap" => Self::Trap,
+            "ctrl.phi" => Self::Phi,
+            _ => return None,
+        })
+    }
+
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ret => "ctrl.ret",
+            Self::Br => "ctrl.br",
+            Self::CondBr => "ctrl.cond_br",
+            Self::Switch => "ctrl.switch",
+            Self::Unreachable => "ctrl.unreachable",
+            Self::Trap => "ctrl.trap",
+            Self::Phi => "ctrl.phi",
+        }
+    }
+}
+
+// ── Dialect ───────────────────────────────────────────────────────────────────
+
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct CtrlDialect;
 
@@ -22,27 +64,32 @@ impl IrDialect for CtrlDialect {
     }
 
     fn valid_ops(&self) -> &'static [&'static str] {
-        &[
-            "ctrl.ret",
-            "ctrl.br",
-            "ctrl.cond_br",
-            "ctrl.switch",
-            "ctrl.unreachable",
-            "ctrl.trap",
-            "ctrl.phi",
-        ]
+        const OPS: &[&str] = &[
+            CtrlOp::Ret.as_str(),
+            CtrlOp::Br.as_str(),
+            CtrlOp::CondBr.as_str(),
+            CtrlOp::Switch.as_str(),
+            CtrlOp::Unreachable.as_str(),
+            CtrlOp::Trap.as_str(),
+            CtrlOp::Phi.as_str(),
+        ];
+        OPS
     }
 
     fn matches(&self, name: &str) -> bool {
-        self.valid_ops().contains(&name)
+        CtrlOp::parse(name).is_some()
     }
 
     fn flags(&self, name: &str) -> OpFlags {
-        match name {
-            "ctrl.br" | "ctrl.cond_br" | "ctrl.switch" | "ctrl.ret" => OpFlags::IS_TERMINATOR,
-            "ctrl.unreachable" | "ctrl.trap" => OpFlags::IS_TERMINATOR | OpFlags::NORETURN,
-            "ctrl.phi" => OpFlags::PURE | OpFlags::PHI,
-            _ => OpFlags::empty(),
+        match CtrlOp::parse(name) {
+            Some(CtrlOp::Br | CtrlOp::CondBr | CtrlOp::Switch | CtrlOp::Ret) => {
+                OpFlags::IS_TERMINATOR
+            }
+            Some(CtrlOp::Unreachable | CtrlOp::Trap) => {
+                OpFlags::IS_TERMINATOR | OpFlags::NORETURN
+            }
+            Some(CtrlOp::Phi) => OpFlags::PURE | OpFlags::PHI,
+            None => OpFlags::empty(),
         }
     }
 
@@ -58,17 +105,14 @@ impl IrDialect for CtrlDialect {
         op: &IrOp,
         func: &crate::parser::ir::func::IrFunction,
     ) -> std::fmt::Result {
-        let op_name = Writer::string(module, op.op_name);
-
-        // ctrl.phi has non-standard operand syntax: `[^bb: %val, ...]`
-        // All other ctrl ops use generic operand layout (block refs dump as `^label(args)`).
-        if op_name == "ctrl.phi" {
-            write_phi_op(writer, ctx, module, op)
-        } else {
-            writer.write_generic_op(ctx, module, op, func)
+        match CtrlOp::parse(Writer::string(module, op.op_name)) {
+            Some(CtrlOp::Phi) => write_phi_op(writer, ctx, module, op),
+            _ => writer.write_generic_op(ctx, module, op, func),
         }
     }
 }
+
+// ── Phi dump helper ───────────────────────────────────────────────────────────
 
 /// Dump `ctrl.phi [^bb1: %val1, ^bb2: %val2, ...] : !T`
 fn write_phi_op(

@@ -34,7 +34,12 @@ impl IrCstParser for CoroDialect {
         name_span: Span,
         e: &Emitter<'_, TokenIndex>,
     ) -> bool {
-        match name {
+        let Some(op) = super::CoroOp::parse(name) else {
+            p.emit_unknown_op(name, name_span, self.name(), self.valid_ops(), e);
+            return false;
+        };
+
+        match op {
             // Stackless:
             //   %handle = coro.begin : !ptr<!@MyFrame>
             //     [ { coro.id = @unique_id } ]
@@ -45,7 +50,7 @@ impl IrCstParser for CoroDialect {
             //     [ { stack_size = 65536, stack_allocator = "pool" } ]
             //     [ !meta { coro.kind = "stackful" } ]
             //     : !ptr<!@MyFrame>
-            "coro.begin" => {
+            super::CoroOp::Begin => {
                 // Optional entry function for stackful: @entry_fn
                 if p.at(IrTokenKind::At) {
                     if !p.eat_global_ref(e) {
@@ -72,7 +77,7 @@ impl IrCstParser for CoroDialect {
             // Stackful:
             //   coro.suspend %handle
             //     !meta { coro.kind = "stackful" }
-            "coro.suspend" => {
+            super::CoroOp::Suspend => {
                 if !p.eat_value_id(e) {
                     return false;
                 }
@@ -81,7 +86,7 @@ impl IrCstParser for CoroDialect {
 
             // coro.resume %handle
             //   !meta { coro.kind = "stackless" | "stackful" }
-            "coro.resume" => {
+            super::CoroOp::Resume => {
                 if !p.eat_value_id(e) {
                     return false;
                 }
@@ -94,7 +99,7 @@ impl IrCstParser for CoroDialect {
             // Passing %from = coro.current is the common case:
             //   %self = coro.current : !ptr<!@Frame>
             //   coro.transfer %self, %next_task
-            "coro.transfer" => {
+            super::CoroOp::Transfer => {
                 if !p.eat_value_id(e) {
                     return false;
                 }
@@ -118,7 +123,7 @@ impl IrCstParser for CoroDialect {
 
             // coro.end %handle [ { unwind = true } ]
             //   !meta { coro.kind = "stackless" | "stackful" }
-            "coro.end" => {
+            super::CoroOp::End => {
                 if !p.eat_value_id(e) {
                     return false;
                 }
@@ -128,7 +133,7 @@ impl IrCstParser for CoroDialect {
 
             // %done = coro.done %handle : !bool
             //   !meta { coro.kind = "stackless" | "stackful" }
-            "coro.done" => {
+            super::CoroOp::Done => {
                 if !p.eat_value_id(e) {
                     return false;
                 }
@@ -136,7 +141,7 @@ impl IrCstParser for CoroDialect {
             }
 
             // %ptr = coro.promise %handle : !ptr<!@Frame> -> !ptr<!T>
-            "coro.promise" => {
+            super::CoroOp::Promise => {
                 if !p.eat_value_id(e) {
                     return false;
                 }
@@ -144,13 +149,13 @@ impl IrCstParser for CoroDialect {
             }
 
             // %self = coro.current : !ptr<!@Frame>
-            "coro.current" => {
+            super::CoroOp::Current => {
                 self.parse_tail(p, false, true, false, e);
             }
 
             // coro.destroy %handle
             //   !meta { coro.kind = "stackless" | "stackful" }
-            "coro.destroy" => {
+            super::CoroOp::Destroy => {
                 if !p.eat_value_id(e) {
                     return false;
                 }
@@ -159,13 +164,13 @@ impl IrCstParser for CoroDialect {
 
             // %stack = coro.stack.alloc { size = 65536, allocator = "mmap" }
             //   : !ptr<!u8>
-            "coro.stack.alloc" => {
+            super::CoroOp::StackAlloc => {
                 // { size = N, allocator = "mmap" | "pool" | "custom" }
                 self.parse_tail(p, true, true, false, e);
             }
 
             // coro.stack.free %stack { allocator = "mmap" }
-            "coro.stack.free" => {
+            super::CoroOp::StackFree => {
                 if !p.eat_value_id(e) {
                     return false;
                 }
@@ -175,7 +180,7 @@ impl IrCstParser for CoroDialect {
             // coro.yield %handle, %value
             //   [ { final = false } ]
             //   [ !meta { coro.kind = "stackless" | "stackful" } ]
-            "coro.yield" => {
+            super::CoroOp::Yield => {
                 if !p.eat_value_id(e) {
                     return false;
                 }
@@ -233,17 +238,13 @@ impl IrCstParser for CoroDialect {
 
             // %val = coro.await %handle : !T
             //   [ !meta { coro.kind = "stackless" | "stackful" } ]
-            "coro.await" => {
+            super::CoroOp::Await => {
                 if !p.eat_value_id(e) {
                     return false;
                 }
                 self.parse_tail(p, false, true, false, e);
             }
 
-            _ => {
-                p.emit_unknown_op(name, name_span, self.name(), self.valid_ops(), e);
-                return false;
-            }
         }
         true
     }

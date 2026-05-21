@@ -140,9 +140,14 @@ impl IrCstParser for CtrlDialect {
         name_span: Span,
         e: &Emitter<'_, TokenIndex>,
     ) -> bool {
-        match name {
+        let Some(op) = super::CtrlOp::parse(name) else {
+            p.emit_unknown_op(name, name_span, self.name(), self.valid_ops(), e);
+            return false;
+        };
+
+        match op {
             // ctrl.ret [ %val [ : !type ] ]
-            "ctrl.ret" => {
+            super::CtrlOp::Ret => {
                 if p.at(IrTokenKind::Percentage) {
                     if !p.eat_value_id(e) {
                         return false;
@@ -152,7 +157,7 @@ impl IrCstParser for CtrlDialect {
             }
 
             // ctrl.br ^label [ ( %arg, ... ) ]
-            "ctrl.br" => {
+            super::CtrlOp::Br => {
                 if !self.parse_block_ref(p, e) {
                     return false;
                 }
@@ -160,7 +165,7 @@ impl IrCstParser for CtrlDialect {
             }
 
             // ctrl.cond_br %cond, ^true [ ( args ) ], ^false [ ( args ) ]
-            "ctrl.cond_br" => {
+            super::CtrlOp::CondBr => {
                 if !p.eat_value_id(e) {
                     return false;
                 }
@@ -180,7 +185,7 @@ impl IrCstParser for CtrlDialect {
             }
 
             // ctrl.switch %val, ^default, [ (cst, ^label), ... ]
-            "ctrl.switch" => {
+            super::CtrlOp::Switch => {
                 if !p.eat_value_id(e) {
                     return false;
                 }
@@ -214,17 +219,17 @@ impl IrCstParser for CtrlDialect {
             }
 
             // ctrl.unreachable
-            "ctrl.unreachable" => {
+            super::CtrlOp::Unreachable => {
                 self.parse_tail(p, false, false, false, e);
             }
 
             // ctrl.trap [ { message = "..." } ]
-            "ctrl.trap" => {
+            super::CtrlOp::Trap => {
                 self.parse_tail(p, true, false, false, e);
             }
 
             // %result = ctrl.phi [ ^bb1: %val1, ... ] : !T
-            "ctrl.phi" => {
+            super::CtrlOp::Phi => {
                 if !self.parse_phi_entries(p, e) {
                     return false;
                 }
@@ -235,10 +240,6 @@ impl IrCstParser for CtrlDialect {
                 p.close_op_body();
             }
 
-            _ => {
-                p.emit_unknown_op(name, name_span, self.name(), self.valid_ops(), e);
-                return false;
-            }
         }
 
         true

@@ -21,10 +21,15 @@ impl IrCstParser for OwnDialect {
         name_span: Span,
         e: &Emitter<'_, TokenIndex>,
     ) -> bool {
-        match name {
+        let Some(op) = super::OwnOp::parse(name) else {
+            p.emit_unknown_op(name, name_span, self.name(), self.valid_ops(), e);
+            return false;
+        };
+
+        match op {
             // %buf = own.alloca %n : !T [ { align = N } ] -> !ptr<!T>
             // %buf = own.alloca 64 : !T [ { align = N } ] -> !ptr<!T>
-            "own.alloca" => {
+            super::OwnOp::Alloca => {
                 match p.peek() {
                     IrTokenKind::Percentage => {
                         if !p.eat_value_id(e) {
@@ -78,7 +83,7 @@ impl IrCstParser for OwnDialect {
             }
 
             // own.move %src [ : !ptr<!T> ] [ -> !ptr<!T> ]
-            "own.move" => {
+            super::OwnOp::Move => {
                 if !p.eat_value_id(e) {
                     return false;
                 }
@@ -86,7 +91,7 @@ impl IrCstParser for OwnDialect {
             }
 
             // own.copy %src [ : !ptr<!T> ] [ -> !ptr<!T> ]
-            "own.copy" => {
+            super::OwnOp::Copy => {
                 if !p.eat_value_id(e) {
                     return false;
                 }
@@ -94,7 +99,7 @@ impl IrCstParser for OwnDialect {
             }
 
             // own.borrow %src [ : !ptr<!T> ] [ -> !ptr<!T> ]
-            "own.borrow" => {
+            super::OwnOp::Borrow => {
                 if !p.eat_value_id(e) {
                     return false;
                 }
@@ -102,7 +107,7 @@ impl IrCstParser for OwnDialect {
             }
 
             // own.borrow.mut %src [ : !ptr<!T> ] [ -> !ptr<!T> ]
-            "own.borrow.mut" => {
+            super::OwnOp::BorrowMut => {
                 if !p.eat_value_id(e) {
                     return false;
                 }
@@ -110,7 +115,7 @@ impl IrCstParser for OwnDialect {
             }
 
             // own.reborrow %src [ : !ptr<!T> ] [ -> !ptr<!T> ]
-            "own.reborrow" => {
+            super::OwnOp::Reborrow => {
                 if !p.eat_value_id(e) {
                     return false;
                 }
@@ -118,7 +123,7 @@ impl IrCstParser for OwnDialect {
             }
 
             // own.end.borrow %borrow
-            "own.end.borrow" => {
+            super::OwnOp::EndBorrow => {
                 if !p.eat_value_id(e) {
                     return false;
                 }
@@ -126,7 +131,7 @@ impl IrCstParser for OwnDialect {
             }
 
             // own.drop %value
-            "own.drop" => {
+            super::OwnOp::Drop => {
                 if !p.eat_value_id(e) {
                     return false;
                 }
@@ -134,17 +139,13 @@ impl IrCstParser for OwnDialect {
             }
 
             // own.consume %value
-            "own.consume" => {
+            super::OwnOp::Consume => {
                 if !p.eat_value_id(e) {
                     return false;
                 }
                 p.close_op_body();
             }
 
-            _ => {
-                p.emit_unknown_op(name, name_span, self.name(), self.valid_ops(), e);
-                return false;
-            }
         }
 
         true
