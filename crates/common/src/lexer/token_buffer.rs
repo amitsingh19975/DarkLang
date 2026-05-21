@@ -92,10 +92,10 @@ impl PrintWidths {
 }
 
 #[derive(Debug)]
-pub struct TokenizedBuffer<'a, K> {
+pub struct TokenizedBuffer<K> {
     pub allocator: Bump,
     pub value_store: Arc<RwLock<SharedValueStores>>,
-    pub source: &'a SourceManager,
+    pub source: Arc<SourceManager>,
     pub computed_strings: SmallVec<[Box<str>; 2]>,
     pub token_infos: SmallVec<[TokenInfo<K>; 2]>,
     pub line_infos: SmallVec<[LineInfo; 2]>,
@@ -105,8 +105,8 @@ pub struct TokenizedBuffer<'a, K> {
     pub comments: SmallVec<[Span; 2]>,
 }
 
-impl<'a, K> TokenizedBuffer<'a, K> {
-    pub fn new(value_store: Arc<RwLock<SharedValueStores>>, source: &'a SourceManager) -> Self {
+impl<K> TokenizedBuffer<K> {
+    pub fn new(value_store: Arc<RwLock<SharedValueStores>>, source: Arc<SourceManager>) -> Self {
         Self {
             allocator: Bump::new(),
             value_store,
@@ -122,7 +122,7 @@ impl<'a, K> TokenizedBuffer<'a, K> {
     }
 }
 
-impl<'a, K: TokenKind> TokenizedBuffer<'a, K> {
+impl<K: TokenKind> TokenizedBuffer<K> {
     pub fn get_identifier(&self, index: TokenIndex) -> IdentifierId {
         debug_assert!(self.get_token_info(index).kind.is_identifier());
         let idx = self.get_token_info(index).payload;
@@ -180,7 +180,7 @@ impl<'a, K: TokenKind> TokenizedBuffer<'a, K> {
         TokenIndex::new(idx)
     }
 
-    pub fn get_token_text(&self, index: TokenIndex) -> Cow<'a, str> {
+    pub fn get_token_text<'a>(&'a self, index: TokenIndex) -> Cow<'a, str> {
         let info = self.get_token_info(index);
         let spelling = info.kind.fixed_spelling();
 
@@ -196,7 +196,7 @@ impl<'a, K: TokenKind> TokenizedBuffer<'a, K> {
             );
         }
 
-        let text: &str = self.source.as_ref();
+        let text: &str = self.source.as_ref().as_ref();
         if info.kind.is_integer_literal() || info.kind.is_real_literal() {
             let text = &text[info.offset as usize..];
             let relaxed_token = NumberLiteral::lex(text, info.kind.is_real_literal())
@@ -284,7 +284,7 @@ impl<'a, K: TokenKind> TokenizedBuffer<'a, K> {
     }
 }
 
-impl<'a, K: Copy> TokenizedBuffer<'a, K> {
+impl<K: Copy> TokenizedBuffer<K> {
     pub fn get_kind(&self, index: TokenIndex) -> K {
         self.get_token_info(index).kind
     }
@@ -294,7 +294,7 @@ impl<'a, K: Copy> TokenizedBuffer<'a, K> {
     }
 }
 
-impl<'a, K> TokenizedBuffer<'a, K> {
+impl<K> TokenizedBuffer<K> {
     pub fn get_line(&self, index: TokenIndex) -> LineIndex {
         self.find_line(self.get_token_info(index).offset)
     }
@@ -371,7 +371,7 @@ impl<'a, K> TokenizedBuffer<'a, K> {
     }
 
     pub fn source(&self) -> &SourceManager {
-        self.source
+        &self.source
     }
 
     pub fn add_line(&mut self, info: LineInfo) -> LineIndex {
@@ -388,7 +388,7 @@ impl<'a, K> TokenizedBuffer<'a, K> {
         info.offset >= data.start_u32()
     }
 
-    pub fn get_comment_text(&self, index: CommentIndex) -> &'a str {
+    pub fn get_comment_text(&self, index: CommentIndex) -> &str {
         debug_assert!(index.is_valid());
         let data = &self.comments[index.value() as usize];
         self.source
@@ -451,7 +451,7 @@ impl<'a, K> TokenizedBuffer<'a, K> {
     }
 }
 
-impl<'a, K: TokenKind> TokenizedBuffer<'a, K> {
+impl<K: TokenKind> TokenizedBuffer<K> {
     pub fn add_token(&mut self, info: TokenInfo<K>) -> TokenIndex {
         let idx = self.token_infos.len() as i32;
         self.expected_parse_tree_size += info.kind.expected_max_parse_tree_size();
@@ -460,10 +460,10 @@ impl<'a, K: TokenKind> TokenizedBuffer<'a, K> {
     }
 }
 
-pub struct SourceBufferDiagnosticConverter<'a, K>(&'a TokenizedBuffer<'a, K>);
+pub struct SourceBufferDiagnosticConverter<'a, K>(&'a TokenizedBuffer<K>);
 
 impl<'a, K> SourceBufferDiagnosticConverter<'a, K> {
-    pub fn new(buffer: &'a TokenizedBuffer<'a, K>) -> Self {
+    pub fn new(buffer: &'a TokenizedBuffer<K>) -> Self {
         Self(buffer)
     }
 }
@@ -479,7 +479,7 @@ impl<'a, K> LocationConverter for SourceBufferDiagnosticConverter<'a, K> {
         let (loc, len) = loc;
         let len = len.max(1);
         debug_assert!(
-            string_contains_ptr(self.0.source.as_ref(), loc),
+            string_contains_ptr(self.0.source.as_ref().as_ref(), loc),
             "location is not in the buffer"
         );
         let offset = (loc as usize - self.0.source.as_ptr() as usize) as u32;
@@ -488,7 +488,7 @@ impl<'a, K> LocationConverter for SourceBufferDiagnosticConverter<'a, K> {
         let line_start = line_end - 1;
         let line_number = line_start;
         let line_offset = self.0.line_infos[line_start].start as usize;
-        let text: &str = self.0.source.as_ref();
+        let text: &str = self.0.source.as_ref().as_ref();
 
         // Clamp end to the current line only — renderer computes span.start - line.byte_offset
         // for every Location entry; subsequent lines would have byte_offset > span.start → underflow.
@@ -512,25 +512,21 @@ impl<'a, K> LocationConverter for SourceBufferDiagnosticConverter<'a, K> {
         let clamped_len = len.min(trimmed.len().saturating_sub(col));
 
         context.add_line(
-            Location::builder(
-                self.0.source.id(),
-                line_number + 1,
-                trimmed_abs_start,
-            )
-            // tok.caret must be absolute: renderer draws marker where span overlaps [tok.caret, tok.caret+len).
-            // col is relative — passing it here made the token span [0..n] miss the span [offset..offset+len).
-            .with_plain(trimmed, trimmed_abs_start)
-            .build(),
+            Location::builder(self.0.source.id(), line_number + 1, trimmed_abs_start)
+                // tok.caret must be absolute: renderer draws marker where span overlaps [tok.caret, tok.caret+len).
+                // col is relative — passing it here made the token span [0..n] miss the span [offset..offset+len).
+                .with_plain(trimmed, trimmed_abs_start)
+                .build(),
         );
 
         Some(Span::from_size(offset as usize, clamped_len))
     }
 }
 
-pub struct TokenDiagnosticConverter<'a, K>(&'a TokenizedBuffer<'a, K>);
+pub struct TokenDiagnosticConverter<'a, K>(&'a TokenizedBuffer<K>);
 
 impl<'a, K> TokenDiagnosticConverter<'a, K> {
-    pub fn new(buffer: &'a TokenizedBuffer<'a, K>) -> Self {
+    pub fn new(buffer: &'a TokenizedBuffer<K>) -> Self {
         Self(buffer)
     }
 }
@@ -557,7 +553,7 @@ pub struct CommentInfo<'a> {
     pub start_line: LineIndex,
 }
 
-impl<'a, K: TokenKind> Display for TokenizedBuffer<'a, K> {
+impl<K: TokenKind> Display for TokenizedBuffer<K> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // Pre-format every row so we can measure column widths accurately.
         struct Row {

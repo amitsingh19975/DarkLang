@@ -1,4 +1,5 @@
 pub mod analysis;
+pub mod concurrent_pool;
 pub mod cpu;
 pub mod index;
 pub mod lexer;
