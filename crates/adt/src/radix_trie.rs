@@ -1,7 +1,7 @@
 use smallvec::SmallVec;
 use wide::{CmpEq, u8x16, u8x32};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RadixTrie<D> {
     /// Single place where all the nodes are stored and can be accessed through
     /// index.
