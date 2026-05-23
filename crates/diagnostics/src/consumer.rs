@@ -237,6 +237,45 @@ impl Consumer for StreamConsumer {
     }
 }
 
+/// Captures all diagnostics rendered as plain text (no color).
+/// Use in tests: `consumer.take()` → collected output.
+pub struct StringConsumer {
+    buf: std::sync::Mutex<Vec<u8>>,
+}
+
+impl StringConsumer {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            buf: std::sync::Mutex::new(Vec::new()),
+        })
+    }
+
+    /// Drain accumulated output as a UTF-8 string.
+    pub fn take(&self) -> String {
+        let bytes = std::mem::take(&mut *self.buf.lock().expect("lock"));
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    /// Peek without draining.
+    pub fn snapshot(&self) -> String {
+        String::from_utf8_lossy(&self.buf.lock().expect("lock")).into_owned()
+    }
+}
+
+impl Consumer for StringConsumer {
+    fn consume(&self, d: Diagnostic) -> std::io::Result<()> {
+        let mut term = Terminal::new();
+        render_diagnostic(&mut term, d)?;
+        // Flush to a no-color buffer → plain text
+        let mut buf_writer = termcolor::Buffer::no_color();
+        term.flush(&mut buf_writer)?;
+        let mut guard = self.buf.lock().expect("lock");
+        guard.extend_from_slice(buf_writer.as_slice());
+        guard.push(b'\n');
+        Ok(())
+    }
+}
+
 pub struct ErrorTrackingConsumer {
     consumer: Arc<dyn Consumer>,
     seen_error: AtomicBool,
