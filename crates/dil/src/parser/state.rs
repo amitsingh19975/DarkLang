@@ -3121,6 +3121,7 @@ impl<'buf> Parser<'buf> {
         }
         self.push(State::GenericOpOperands);
     }
+
 }
 
 // MARK: Generic op operands / tail / type sig

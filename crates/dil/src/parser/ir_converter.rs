@@ -969,7 +969,7 @@ impl<'buf> IrConverter<'buf> {
             .collect();
 
         let operands = self.convert_operands(body, dialect_opt, emitter);
-        let attrs = self.extract_attrs(body, emitter);
+        let attrs = self.extract_attrs_with_predicate(body, emitter);
         let type_sig = self.convert_type_sig(body, emitter);
         let loc = self.extract_loc(node);
         let fast_math = self.extract_fast_math(body);
@@ -1115,6 +1115,8 @@ impl<'buf> IrConverter<'buf> {
                 }
                 NodeKind::AttrDict
                 | NodeKind::TypeSig
+                | NodeKind::CastTypeSig
+                | NodeKind::ArithPredicate  // extracted separately into attrs
                 | NodeKind::Region
                 | NodeKind::GraphRegion
                 | NodeKind::CallableRegion
@@ -1160,15 +1162,24 @@ impl<'buf> IrConverter<'buf> {
             .map(|t| self.convert_type(t, emitter))
             .unwrap_or(TypeId::INVALID);
 
+        // `eat_literal` embeds negative literals as Literal nodes where
+        // first_token == Minus and first_token+1 == the actual number.
+        // Delegate to convert_neg_literal for this case.
+        if self.token_kind(n.first_token) == IrTokenKind::Minus {
+            return self.convert_neg_literal(node, emitter);
+        }
+
         let payload = self.token_info_payload(n.first_token);
         match self.token_kind(n.first_token) {
             IrTokenKind::IntLiteral => Some(IrOperand::IntLit {
                 id: IntId::new(payload),
                 ty,
+                neg: false,
             }),
             IrTokenKind::FloatLiteral => Some(IrOperand::RealLit {
                 id: RealId::new(payload),
                 ty,
+                neg: false,
             }),
             IrTokenKind::TrueBoolLiteral => Some(IrOperand::BoolLit(true)),
             IrTokenKind::FalseBoolLiteral => Some(IrOperand::BoolLit(false)),
@@ -1195,10 +1206,12 @@ impl<'buf> IrConverter<'buf> {
             IrTokenKind::IntLiteral => Some(IrOperand::IntLit {
                 id: IntId::new(payload),
                 ty,
+                neg: true,
             }),
             IrTokenKind::FloatLiteral => Some(IrOperand::RealLit {
                 id: RealId::new(payload),
                 ty,
+                neg: true,
             }),
             _ => None,
         }
@@ -1520,6 +1533,10 @@ impl<'buf> IrConverter<'buf> {
         body: IrNodeIndex,
         emitter: &Emitter<'_, TokenIndex>,
     ) -> Option<IrTypeSig> {
+        // CastTypeSig: `: !src to !dst` — first Type = input, second = output.
+        if let Some(cast_node) = self.first_child_of_kind(body, NodeKind::CastTypeSig) {
+            return self.build_cast_type_sig(cast_node, emitter);
+        }
         if let Some(sig_node) = self.first_child_of_kind(body, NodeKind::TypeSig) {
             return self.build_type_sig_from_node(sig_node, emitter);
         }
@@ -1593,12 +1610,76 @@ impl<'buf> IrConverter<'buf> {
         })
     }
 
+    /// Build a type sig from a `CastTypeSig` node (`: !src to !dst`).
+    /// First child Type = input (src), second child Type = output (dst).
+    fn build_cast_type_sig(
+        &mut self,
+        node: IrNodeIndex,
+        emitter: &Emitter<'_, TokenIndex>,
+    ) -> Option<IrTypeSig> {
+        let type_nodes: Vec<_> = self
+            .children_of(node)
+            .filter(|&c| self.is_type_node(c))
+            .collect();
+
+        match type_nodes.as_slice() {
+            [src, dst] => Some(IrTypeSig {
+                inputs:  vec![self.convert_type(*src, emitter)],
+                outputs: vec![self.convert_type(*dst, emitter)],
+            }),
+            [single] => Some(IrTypeSig {
+                inputs:  Vec::new(),
+                outputs: vec![self.convert_type(*single, emitter)],
+            }),
+            _ => None,
+        }
+    }
+
     // == Attr / Meta / Loc
     fn extract_attrs(&self, node: IrNodeIndex, emitter: &Emitter<'_, TokenIndex>) -> AttrId {
         let Some(dict) = self.first_child_of_kind(node, NodeKind::AttrDict) else {
             return AttrId::INVALID;
         };
         self.extract_attrs_from_dict(dict, emitter)
+    }
+
+    /// Like `extract_attrs` but also folds an `ArithPredicate` child node
+    /// into the attr dict as `predicate = "<keyword>"`.
+    fn extract_attrs_with_predicate(
+        &self,
+        body: IrNodeIndex,
+        emitter: &Emitter<'_, TokenIndex>,
+    ) -> AttrId {
+        // Collect base attrs from AttrDict (may be none).
+        let mut entries: Vec<(IrAttrKey, IrAttrValue)> =
+            if let Some(dict) = self.first_child_of_kind(body, NodeKind::AttrDict) {
+                let base = self.extract_attrs_from_dict(dict, emitter);
+                if base.is_valid() {
+                    self.ctx
+                        .get_attr(base)
+                        .map(|d| d.iter().cloned().collect())
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                }
+            } else {
+                Vec::new()
+            };
+
+        // If there is an ArithPredicate child, add "predicate" = Str(keyword).
+        if let Some(pred_node) = self.first_child_of_kind(body, NodeKind::ArithPredicate) {
+            let cn = self.cst.node(pred_node);
+            let text = self.token_text(cn.first_token);
+            let key = IrAttrKey::Ident(self.intern_ident("predicate"));
+            let val = IrAttrValue::Str(self.intern_string_lit(&text));
+            entries.push((key, val));
+        }
+
+        if entries.is_empty() {
+            AttrId::INVALID
+        } else {
+            self.ctx.intern_attr(entries.into_boxed_slice())
+        }
     }
 
     /// Walk an `AttrDict` node directly, pairing key siblings with their

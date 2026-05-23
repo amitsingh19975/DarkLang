@@ -1,6 +1,10 @@
-use dark_lang_common::value_store::{IdentifierId, StringLiteralId, UniqueValueStore};
+use dark_lang_common::value_store::{IdentifierId, StringLiteralId};
 
-use super::{attr::IrAttrValue, ids::{AttrId, TypeId}, operand::IrOperand};
+use super::{
+    attr::IrAttrValue,
+    ids::{AttrId, TypeId},
+    operand::IrOperand,
+};
 
 /// A single argument to a generic type: either a type or an attribute value.
 ///

@@ -630,18 +630,20 @@ impl<'a, 'f> Writer<'a, 'f> {
                 )
             }
             IrOperand::Global(id) => self.write_global_name(module, *id),
-            IrOperand::IntLit { id, ty } => {
+            IrOperand::IntLit { id, ty, neg } => {
+                if *neg { write!(self.f, "-")?; }
                 write!(self.f, "{}", Self::int_str(module, *id))?;
                 if ty.is_valid() {
-                    write!(self.f, "!")?;
+                    write!(self.f, " : !")?;
                     self.write_type_inline(ctx, module, *ty)?;
                 }
                 Ok(())
             }
-            IrOperand::RealLit { id, ty } => {
+            IrOperand::RealLit { id, ty, neg } => {
+                if *neg { write!(self.f, "-")?; }
                 write!(self.f, "{}", Self::real_str(module, *id))?;
                 if ty.is_valid() {
-                    write!(self.f, "!")?;
+                    write!(self.f, " : !")?;
                     self.write_type_inline(ctx, module, *ty)?;
                 }
                 Ok(())

@@ -9,10 +9,14 @@ pub enum IrOperand {
     IntLit {
         id: IntId,
         ty: TypeId,
+        /// True when the literal was written as `-N` (negative).
+        neg: bool,
     },
     RealLit {
         id: RealId,
         ty: TypeId,
+        /// True when the literal was written as `-N` (negative).
+        neg: bool,
     },
     BoolLit(bool),
     StrLit(StringLiteralId),

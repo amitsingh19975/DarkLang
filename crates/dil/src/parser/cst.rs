@@ -1,8 +1,7 @@
 use dark_lang_common::{
     define_index,
-    index::Index,
     lexer::token_buffer::TokenIndex,
-    value_store::{IdentifierId, SharedValueStores, StringLiteralId},
+    value_store::{SharedValueStores, StringLiteralId},
 };
 use dark_lang_diagnostics::span::Span;
 
@@ -76,7 +75,7 @@ pub enum NodeKind {
     TypeCall,    // !@Func(%T, %U) — compile-time type transformer call
 
     // == Generic args (use site — for dialect-defined generic types like !Vec<!i32>)
-    GenericArgs,    // < Type, Type, ... >
+    GenericArgs,     // < Type, Type, ... >
     GenericArgClose, // shared > consumer
 
     // == Annotations
@@ -127,7 +126,13 @@ pub enum NodeKind {
     Op,
     ResultBind, // %a, %b, %c = ...
     OpBody,
-    TypeSig, // : (!T, !U) -> !V
+    TypeSig,     // : (!T, !U) -> !V
+    CastTypeSig, // : !src to !dst  — arith cast ops
+
+    // == Arith-dialect CST nodes
+    /// Predicate keyword in `arith.cmpi <pred>, %a, %b : !type`.
+    /// Single identifier token child (eq / ne / slt / …).
+    ArithPredicate,
 
     // == Error
     Error,
@@ -261,17 +266,15 @@ impl Cst {
 
 pub struct CstPrinter<'a> {
     cst: &'a Cst,
-    buf: &'a TokenizedBuffer, // Adjust lifetime bounds to match your buffer
+    buf: &'a TokenizedBuffer,
 }
 
 impl<'a> std::fmt::Display for CstPrinter<'a> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // Forward the formatting duties to your existing print fn
         self.cst.print(f, self.buf)
     }
 }
 
-// Add a helper method to Cst to make creating the wrapper clean
 impl Cst {
     pub fn display<'a>(&'a self, buf: &'a TokenizedBuffer) -> CstPrinter<'a> {
         CstPrinter { cst: self, buf }
