@@ -5,8 +5,7 @@ use crate::parser::{
 
 pub mod cst_parser;
 
-// ── Op enum ──────────────────────────────────────────────────────────────────
-
+// == Op enum
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CoroOp {
     Begin,
@@ -63,8 +62,7 @@ impl CoroOp {
     }
 }
 
-// ── Dialect ───────────────────────────────────────────────────────────────────
-
+// == Dialect
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct CoroDialect;
 

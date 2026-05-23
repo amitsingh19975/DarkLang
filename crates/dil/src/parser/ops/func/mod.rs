@@ -5,8 +5,7 @@ use crate::parser::{
 
 pub mod cst_parser;
 
-// ── Op enum ──────────────────────────────────────────────────────────────────
-
+// == Op enum
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FuncOp {
     /// Module-level function definition: `func.def @name(...) -> !T { ... }`
@@ -40,8 +39,7 @@ impl FuncOp {
     }
 }
 
-// ── Dialect ───────────────────────────────────────────────────────────────────
-
+// == Dialect
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct FuncDialect;
 

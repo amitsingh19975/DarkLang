@@ -50,70 +50,40 @@ impl AffineDialect {
 
                 p.expect(IrTokenKind::RParen, e)
             }
-            // Form: affine.map<(dims)[syms] -> (exprs)>(operands)
-            IrTokenKind::Identifier if p.peek_text() == "affine.map" => {
-                p.eat_name(e);
+            // Form: #affine.map(dims; syms) -> result_expr [(%operands)]
+            // Map structure wrapped in DialectAttr node so the IR converter
+            // can dispatch to AffineDialect::convert_attr_value.
+            // SSA operands are parsed as siblings AFTER the DialectAttr node closes.
+            IrTokenKind::Hash => {
+                p.open_node(crate::parser::cst::NodeKind::DialectAttr);
+                p.advance(); // #
+                p.eat_dotted_name(e); // affine.map
 
-                if !p.expect(IrTokenKind::LAngle, e) {
+                // (d0, d1; s0, s1)
+                if !self.parse_dim_sym_ids(p, e) {
+                    p.close_and_add_child();
                     return false;
-                }
-
-                // (d0, d1, ...)
-                if p.at(IrTokenKind::LParen) {
-                    if !self.parse_dim_ids(p, e) {
-                        return false;
-                    }
-                }
-
-                // [s0, s1, ...] => optional
-                if p.at(IrTokenKind::LBracket) {
-                    if !self.parse_symbol_ids(p, e) {
-                        return false;
-                    }
                 }
 
                 // ->
                 if !p.expect(IrTokenKind::Arrow, e) {
+                    p.close_and_add_child();
                     return false;
                 }
 
-                // (result_expr, ...)
-                if !p.at(IrTokenKind::LParen) {
-                    p.mark_error();
-                    let got = p.peek_text().to_string();
-                    e.error(
-                        p.pos(),
-                        AnnotatedString::builder()
-                            .plain("expected result expression list ")
-                            .styled(
-                                "`(...)`",
-                                Style::new().with_fg(Some(Color::Cyan)).with_italic(true),
-                            )
-                            .plain(" after `->` but found ")
-                            .styled(
-                                format!("`{got}`"),
-                                Style::new().with_fg(Some(Color::Red)).with_bold(true),
-                            )
-                            .build(),
-                    )
-                    .emit()
-                    .ok();
+                // result_expr | (e0, e1, ...)
+                if !self.parse_result_exprs(p, e) {
+                    p.close_and_add_child();
                     return false;
                 }
 
-                if !self.parse_affine_map(p, e) {
-                    return false;
-                }
+                // Close DialectAttr — map structure complete
+                p.close_and_add_child();
 
-                if !p.expect(IrTokenKind::RAngle, e) {
-                    return false;
-                }
-
-                // Optional (operands) at use site => affine.map<...>(%n, %m)
+                // Optional SSA operands at use site (siblings, not inside DialectAttr)
                 if p.at(IrTokenKind::LParen) {
                     p.advance(); // (
                     if !p.at(IrTokenKind::RParen) {
-                        // Operands are SSA values or integer constants
                         loop {
                             if !p.expect_value_or_int_const(e) {
                                 return false;
@@ -192,7 +162,7 @@ impl AffineDialect {
                         .plain("\n")
                         .styled("  inline map       ", Style::new().with_dimmed(true))
                         .styled(
-                            "`affine.map<(d0)[s0] -> (d0 * s0)>(%n, %stride)`",
+                            "`#affine.map(d0; s0) -> d0 * s0`",
                             Style::new().with_fg(Some(Color::Cyan)).with_italic(true),
                         )
                         .plain("\n")
@@ -211,114 +181,6 @@ impl AffineDialect {
         }
     }
 
-    // == Dimension id list: (d0, d1, ...)
-    fn parse_dim_ids(&self, p: &mut Parser, e: &Emitter<'_, TokenIndex>) -> bool {
-        p.advance(); // (
-        if p.eat(IrTokenKind::RParen) {
-            return true;
-        } // empty ()
-
-        loop {
-            if !p.at(IrTokenKind::Identifier) {
-                let got = p.peek_text().to_string();
-                p.mark_error();
-                e.error(
-                    p.pos(),
-                    AnnotatedString::builder()
-                        .plain("expected a dimension identifier but found ")
-                        .styled(
-                            format!("`{got}`"),
-                            Style::new().with_fg(Some(Color::Red)).with_bold(true),
-                        )
-                        .build(),
-                )
-                .begin_annotation()
-                .help(
-                    None,
-                    AnnotatedString::builder()
-                        .plain("Dimension ids are identifiers: ")
-                        .styled(
-                            "`d0`",
-                            Style::new().with_fg(Some(Color::Cyan)).with_italic(true),
-                        )
-                        .plain(", ")
-                        .styled(
-                            "`d1`",
-                            Style::new().with_fg(Some(Color::Cyan)).with_italic(true),
-                        )
-                        .plain(", ...")
-                        .build(),
-                )
-                .end_annotation()
-                .emit()
-                .ok();
-                return false;
-            }
-            p.eat_name(e); // dim identifier
-            if !p.eat(IrTokenKind::Comma) {
-                break;
-            }
-            if p.at(IrTokenKind::RParen) {
-                break;
-            } // trailing comma
-        }
-
-        p.expect(IrTokenKind::RParen, e)
-    }
-
-    // == Symbol id list: [s0, s1, ...]
-    fn parse_symbol_ids(&self, p: &mut Parser, e: &Emitter<'_, TokenIndex>) -> bool {
-        p.advance(); // [
-        if p.eat(IrTokenKind::RBracket) {
-            return true;
-        } // empty []
-        loop {
-            if !p.at(IrTokenKind::Identifier) {
-                let got = p.peek_text().to_string();
-                p.mark_error();
-                e.error(
-                    p.pos(),
-                    AnnotatedString::builder()
-                        .plain("expected a symbol identifier but found ")
-                        .styled(
-                            format!("`{got}`"),
-                            Style::new().with_fg(Some(Color::Red)).with_bold(true),
-                        )
-                        .build(),
-                )
-                .begin_annotation()
-                .help(
-                    None,
-                    AnnotatedString::builder()
-                        .plain("Symbol ids are identifiers: ")
-                        .styled(
-                            "`s0`",
-                            Style::new().with_fg(Some(Color::Cyan)).with_italic(true),
-                        )
-                        .plain(", ")
-                        .styled(
-                            "`s1`",
-                            Style::new().with_fg(Some(Color::Cyan)).with_italic(true),
-                        )
-                        .plain(", ...")
-                        .build(),
-                )
-                .end_annotation()
-                .emit()
-                .ok();
-                return false;
-            }
-            p.eat_name(e); // symbol identifier
-            if !p.eat(IrTokenKind::Comma) {
-                break;
-            }
-            if p.at(IrTokenKind::RBracket) {
-                break;
-            } // trailing comma
-        }
-        p.expect(IrTokenKind::RBracket, e)
-    }
-
     // A loop bound is one of:
     //   integer constant     0   128
     //   SSA value            %n  %start
@@ -334,10 +196,8 @@ impl AffineDialect {
             }
             IrTokenKind::Percentage => p.expect_value_or_int_const(e),
 
-            // All three affine map forms dispatched through parse_affine.map
-            IrTokenKind::LParen | IrTokenKind::At | IrTokenKind::Identifier
-                if p.peek_text() == "affine.map" =>
-            {
+            // All affine map forms dispatched through parse_affine_map
+            IrTokenKind::LParen | IrTokenKind::At | IrTokenKind::Hash => {
                 self.parse_affine_map(p, e)
             }
 
@@ -389,7 +249,7 @@ impl AffineDialect {
                         .plain("\n")
                         .styled("  inline affine.map ", Style::new().with_dimmed(true))
                         .styled(
-                            "`affine.map<(d0)[s0] -> (d0 * s0)>(%n, %stride)`",
+                            "`#affine.map(d0; s0) -> d0 * s0`",
                             Style::new().with_fg(Some(Color::Cyan)).with_italic(true),
                         )
                         .plain("\n")
@@ -637,7 +497,7 @@ impl IrCstParser for AffineDialect {
             }
             ParseContext::AttrAlias => {
                 match p.op_name() {
-                    // affine.map<(dims)[syms] -> (exprs)>
+                    // #affine.map(dims; syms) -> result_expr
                     "affine.map" => {
                         self.parse_alias_rhs_inner(p, e);
                         true
@@ -651,40 +511,136 @@ impl IrCstParser for AffineDialect {
 }
 
 impl AffineDialect {
+    // Parse the RHS of an affine map alias:
+    //   #affine.map(d0, d1; s0, s1) -> d0 * s0 + d1 * s1
+    //   #affine.map(d0, d1) -> d0
+    //   #affine.map(; s0) -> s0 + 1
+    //   #affine.map(d0, d1) -> (d0, d1)   -- multi-result wrapped in ()
+    //
+    // Called after op_name "affine.map" has been consumed.
     fn parse_alias_rhs_inner(&self, p: &mut Parser, e: &Emitter<'_, TokenIndex>) {
-        if !p.expect(IrTokenKind::LAngle, e) {
+        p.set_kind(crate::parser::cst::NodeKind::DialectAttr);
+
+        // (d0, d1; s0, s1)
+        if !self.parse_dim_sym_ids(p, e) {
             p.recover_to_module_boundary();
             return;
         }
 
-        // (dim_ids)
-        if p.at(IrTokenKind::LParen) {
-            if !self.parse_affine_map(p, e) {
-                p.recover_to_module_boundary();
-                return;
-            }
-        }
-        // optional [sym_ids]
-        if p.at(IrTokenKind::LBracket) {
-            if !self.parse_symbol_ids(p, e) {
-                p.recover_to_module_boundary();
-                return;
-            }
-        }
         // ->
         if !p.expect(IrTokenKind::Arrow, e) {
             p.recover_to_module_boundary();
             return;
         }
-        // (result_exprs)
-        if p.at(IrTokenKind::LParen) {
-            if !self.parse_affine_map(p, e) {
-                p.recover_to_module_boundary();
-                return;
+
+        // result: bare expr | (e0, e1, ...)
+        if !self.parse_result_exprs(p, e) {
+            p.recover_to_module_boundary();
+            return;
+        }
+
+        p.close_op_body();
+    }
+
+    // == (d0, d1; s0, s1)  — unified dim/sym id list
+    // Semicolon separates dims from symbols. Both sides optional.
+    // Examples: (d0, d1; s0, s1)  (d0, d1)  (;s0)  ()
+    fn parse_dim_sym_ids(&self, p: &mut Parser, e: &Emitter<'_, TokenIndex>) -> bool {
+        if !p.expect(IrTokenKind::LParen, e) {
+            return false;
+        }
+        if p.eat(IrTokenKind::RParen) {
+            return true; // ()
+        }
+
+        // Dims: identifiers until ';' or ')'
+        if !p.at(IrTokenKind::Semi) {
+            loop {
+                if !p.at(IrTokenKind::Identifier) {
+                    let got = p.peek_text().to_string();
+                    p.mark_error();
+                    e.error(
+                        p.pos(),
+                        AnnotatedString::builder()
+                            .plain("expected dimension identifier but found ")
+                            .styled(
+                                format!("`{got}`"),
+                                Style::new().with_fg(Some(Color::Red)).with_bold(true),
+                            )
+                            .build(),
+                    )
+                    .begin_annotation()
+                    .help(
+                        None,
+                        AnnotatedString::builder()
+                            .plain("Dimension ids: ")
+                            .styled(
+                                "`d0`",
+                                Style::new().with_fg(Some(Color::Cyan)).with_italic(true),
+                            )
+                            .plain(", ")
+                            .styled(
+                                "`d1`",
+                                Style::new().with_fg(Some(Color::Cyan)).with_italic(true),
+                            )
+                            .plain(", ...")
+                            .build(),
+                    )
+                    .end_annotation()
+                    .emit()
+                    .ok();
+                    return false;
+                }
+                p.eat_name(e);
+                if p.at(IrTokenKind::Semi) || p.at(IrTokenKind::RParen) {
+                    break;
+                }
+                if !p.eat(IrTokenKind::Comma) {
+                    break;
+                }
             }
         }
-        // >
-        p.expect(IrTokenKind::RAngle, e);
+
+        // Optional symbols after ';'
+        if p.eat(IrTokenKind::Semi) {
+            while p.at(IrTokenKind::Identifier) {
+                p.eat_name(e);
+                if p.at(IrTokenKind::RParen) {
+                    break;
+                }
+                if !p.eat(IrTokenKind::Comma) {
+                    break;
+                }
+            }
+        }
+
+        p.expect(IrTokenKind::RParen, e)
+    }
+
+    // == Result expression(s): bare expr | (e0, e1, ...)
+    fn parse_result_exprs(&self, p: &mut Parser, e: &Emitter<'_, TokenIndex>) -> bool {
+        if p.at(IrTokenKind::LParen) {
+            // multi-result wrapped in parens
+            p.advance(); // (
+            if p.eat(IrTokenKind::RParen) {
+                return true; // empty ()
+            }
+            loop {
+                if !self.parse_affine_expr(p, e) {
+                    return false;
+                }
+                if !p.eat(IrTokenKind::Comma) {
+                    break;
+                }
+                if p.at(IrTokenKind::RParen) {
+                    break; // trailing comma
+                }
+            }
+            p.expect(IrTokenKind::RParen, e)
+        } else {
+            // single bare expression
+            self.parse_affine_expr(p, e)
+        }
     }
 
     fn parse_block_op(

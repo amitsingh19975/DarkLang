@@ -5,8 +5,7 @@ use crate::parser::{
 
 pub mod cst_parser;
 
-// ── Op enum ──────────────────────────────────────────────────────────────────
-
+// == Op enum
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TensorOp {
     Empty,
@@ -90,8 +89,7 @@ impl TensorOp {
     }
 }
 
-// ── Dialect ───────────────────────────────────────────────────────────────────
-
+// == Dialect
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct TensorDialect;
 

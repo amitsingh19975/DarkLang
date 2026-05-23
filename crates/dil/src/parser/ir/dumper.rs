@@ -17,8 +17,8 @@ use super::{
     module::{IrAlias, IrAliasValue, IrGlobal, IrModule, IrSubModule},
     operand::IrOperand,
     types::{
-        ArrayDim, FloatKind, IrType, IrTypeArg, IrTypeParam, IrTypeSig, MemrefMemorySpace, TensorDim,
-        TypeParamKind, VecDim,
+        ArrayDim, FloatKind, IrType, IrTypeArg, IrTypeParam, IrTypeSig, TensorDim, TypeParamKind,
+        VecDim,
     },
 };
 
@@ -37,6 +37,9 @@ impl<'a> std::fmt::Display for IrModuleDisplay<'a> {
 pub(crate) struct Writer<'a, 'f> {
     f: &'f mut std::fmt::Formatter<'a>,
     indent: usize,
+    /// Index into `module.functions` of the function currently being dumped.
+    /// `None` outside a function (globals, type params, etc.).
+    current_func: Option<usize>,
 }
 
 impl<'a, 'f> std::fmt::Write for Writer<'a, 'f> {
@@ -47,7 +50,7 @@ impl<'a, 'f> std::fmt::Write for Writer<'a, 'f> {
 
 impl<'a, 'f> Writer<'a, 'f> {
     fn new(f: &'f mut std::fmt::Formatter<'a>) -> Self {
-        Self { f, indent: 0 }
+        Self { f, indent: 0, current_func: None }
     }
 
     pub(crate) fn indent(&mut self) {
@@ -176,6 +179,7 @@ impl<'a, 'f> Writer<'a, 'f> {
         }
         for (i, func) in module.functions.iter().enumerate() {
             if !in_func[i] {
+                self.current_func = Some(i);
                 self.write_function(ctx, module, func)?;
                 writeln!(self.f)?;
             }
@@ -230,7 +234,8 @@ impl<'a, 'f> Writer<'a, 'f> {
             self.write_global(ctx, module, g)?;
             writeln!(self.f)?;
         }
-        for func in &module.functions[sm.func_range.clone()] {
+        for (i, func) in module.functions[sm.func_range.clone()].iter().enumerate() {
+            self.current_func = Some(sm.func_range.start + i);
             write!(self.f, "    ")?;
             self.write_function(ctx, module, func)?;
             writeln!(self.f)?;
@@ -245,7 +250,11 @@ impl<'a, 'f> Writer<'a, 'f> {
         module: &IrModule,
         alias: &IrAlias,
     ) -> std::fmt::Result {
-        write!(self.f, "alias {} = ", Self::ident(module, alias.name))?;
+        let sigil = match &alias.value {
+            IrAliasValue::Type(_) => "!",
+            _ => "#",
+        };
+        write!(self.f, "{}{} = ", sigil, Self::ident(module, alias.name))?;
         self.write_alias_value(ctx, module, &alias.value)?;
         writeln!(self.f, ";")
     }
@@ -258,9 +267,8 @@ impl<'a, 'f> Writer<'a, 'f> {
     ) -> std::fmt::Result {
         match val {
             IrAliasValue::Type(id) => self.write_type(ctx, module, *id),
-            IrAliasValue::Int(id) => write!(self.f, "{}", Self::int_str(module, *id)),
-            IrAliasValue::Real(id) => write!(self.f, "{}", Self::real_str(module, *id)),
             IrAliasValue::StrLit(id) => write!(self.f, "\"{}\"", Self::string(module, *id)),
+            IrAliasValue::AttrValue(val) => self.write_attr_value(ctx, module, val),
             IrAliasValue::Global(id) => self.write_global_name(module, *id),
             IrAliasValue::Dialect {
                 kind,
@@ -656,14 +664,20 @@ impl<'a, 'f> Writer<'a, 'f> {
             }
             IrOperand::Dialect {
                 kind,
+                dialect,
                 payload,
                 resolved,
                 ..
             } => {
                 let k = Self::string(module, *kind);
                 if *resolved {
-                    let (f, s) = unpack_ids(*payload);
-                    write!(self.f, "<dialect:{} ({}, {})>", k, f, s)
+                    // Dispatch to dialect dumper so e.g. affine maps render properly.
+                    let dialects = ctx.dialects.read();
+                    if let Some(d) = dialects.find_dialect(dialect) {
+                        d.dump_attr_value(self, ctx, module, k, *payload)
+                    } else {
+                        write!(self.f, "<dialect:{} unresolved>", k)
+                    }
                 } else {
                     write!(self.f, "<dialect:{} unresolved>", k)
                 }
@@ -672,6 +686,15 @@ impl<'a, 'f> Writer<'a, 'f> {
     }
 
     pub(crate) fn get_value_name(&self, module: &IrModule, id: ValueId) -> IdentifierId {
+        // Look in the current function first — avoids cross-function index collisions.
+        if let Some(fi) = self.current_func {
+            if let Some(func) = module.functions.get(fi) {
+                if let Some(val) = func.values.get(id.value() as usize) {
+                    return val.name;
+                }
+            }
+        }
+        // Fallback: search all functions (e.g. globals, type params).
         for func in &module.functions {
             if let Some(val) = func.values.get(id.value() as usize) {
                 return val.name;
@@ -787,7 +810,7 @@ impl<'a, 'f> Writer<'a, 'f> {
                     VecDim::Scalable(n) => write!(self.f, ", [{}]>", n),
                 }
             }
-            IrType::Memref(elem, dims, mem_space) => {
+            IrType::Memref(elem, dims, attrs) => {
                 write!(self.f, "mem.ref<")?;
                 self.write_type(ctx, module, *elem)?;
                 for dim in dims.iter() {
@@ -797,12 +820,14 @@ impl<'a, 'f> Writer<'a, 'f> {
                         MemrefDim::Symbol(id) => write!(self.f, ", {}", Self::ident(module, *id))?,
                     }
                 }
-                if let Some(ms) = mem_space {
-                    match ms {
-                        MemrefMemorySpace::Integer(n) => write!(self.f, ", {}", n)?,
-                        MemrefMemorySpace::Attr(id) => {
-                            write!(self.f, ", \"{}\"", Self::string(module, *id))?
-                        }
+                // Named attrs: `layout = #map, space = 1`
+                if let Some(dict) = ctx.get_attr(*attrs) {
+                    let dict: Vec<_> = dict.iter().cloned().collect();
+                    for (key, val) in &dict {
+                        write!(self.f, ", ")?;
+                        self.write_attr_key(module, key)?;
+                        write!(self.f, " = ")?;
+                        self.write_attr_value(ctx, module, val)?;
                     }
                 }
                 write!(self.f, ">")
@@ -978,16 +1003,22 @@ impl<'a, 'f> Writer<'a, 'f> {
                 write!(self.f, "]")
             }
             IrAttrValue::Dict(id) => self.write_attrs(ctx, module, *id),
-            IrAttrValue::Dialect { name, dialect, body } => {
-                // Try dialect dumper first (for resolved/registered dialects).
+            IrAttrValue::Dialect {
+                name,
+                dialect,
+                body,
+                payload,
+            } => {
+                // Dialect owns the data (payload is valid) — must go through dumper.
+                // Also call dumper for native-body attrs so dialects can customise output.
                 {
                     let dialects = ctx.dialects.read();
                     if let Some(p) = dialects.find_dialect(dialect) {
                         let name_str = Self::string(module, *name);
-                        return p.dump_attr_value(self, ctx, module, name_str, 0);
+                        return p.dump_attr_value(self, ctx, module, name_str, *payload);
                     }
                 }
-                // Fallback: `#dialect.name { key = val, ... }` (native round-trip).
+                // Fallback: dialect not registered — native round-trip.
                 write!(self.f, "#{}", Self::string(module, *name))?;
                 if body.is_valid() {
                     write!(self.f, " ")?;

@@ -63,6 +63,12 @@ pub enum State {
     OpResultBind,         // %name = ...
     OpBody,               // dispatch by dialect prefix
     OpFinish,             // fold body + tail into Op node
+
+    // == Module-level ops  (`%c = arith.constant 0 : i32` outside functions)
+    ModuleOp,             // entry: open Op node, handle optional %result =
+    ModuleOpResultBind,   // %name = at module level (recovers to RecoverToModule)
+    ModuleOpBody,         // dispatch by dialect prefix with ParseContext::ModuleOp
+
     GenericOpOperands,    // %a, %b, ...
     GenericOpTail,        // attr_dict → type_sig → !meta → #loc → regions → close
     GenericOpTypeSig,     // : (T, T) -> T  or  : T
@@ -80,6 +86,7 @@ pub enum State {
     ArrayTypeDim, // runs after element type pops → , dim >
     MemrefTypeDims,
     MemrefTypeNextDim,
+    MemrefTypeAttrList,
     TensorTypeDims,
     TensorTypeNextDim,
     ComplexTypeClose,
@@ -230,6 +237,9 @@ impl<'buf> Parser<'buf> {
             State::OpResultBind => self.handle_op_result_bind(emitter),
             State::OpBody => self.handle_op_body(emitter),
             State::OpFinish => self.handle_op_finish(emitter),
+            State::ModuleOp => self.handle_module_op(emitter),
+            State::ModuleOpResultBind => self.handle_module_op_result_bind(emitter),
+            State::ModuleOpBody => self.handle_module_op_body(emitter),
             State::GenericOpOperands => self.handle_generic_op_operands(emitter),
             State::GenericOpTail => self.handle_generic_op_tail(emitter),
             State::GenericOpTypeSig => self.handle_generic_op_type_sig(emitter),
@@ -247,6 +257,7 @@ impl<'buf> Parser<'buf> {
             State::ArrayTypeDim => self.handle_array_type_dim(emitter),
             State::MemrefTypeDims => self.handle_memref_type_dims(emitter),
             State::MemrefTypeNextDim => self.handle_memref_type_next_dim(emitter),
+            State::MemrefTypeAttrList => self.handle_memref_type_attr_list(emitter),
             State::TensorTypeDims => self.handle_tensor_type_dims(emitter),
             State::TensorTypeNextDim => self.handle_tensor_type_next_dim(emitter),
             State::ComplexTypeClose => self.handle_complex_type_close(emitter),
@@ -550,6 +561,7 @@ impl<'buf> Parser<'buf> {
     }
 
     pub fn close_op_body(&mut self) -> IrNodeIndex {
+        self.eat_semi();
         self.close_and_add_child()
     }
 
@@ -1527,6 +1539,11 @@ impl<'buf> Parser<'buf> {
                 self.close_and_add_child();
             }
 
+            // Module-level op with result binding: `%c0 = arith.constant 0 : i32`
+            IrTokenKind::Percentage => {
+                self.push(State::ModuleOp);
+            }
+
             IrTokenKind::Identifier if self.peek_text() == "import" => {
                 self.push(State::ImportDecl);
             }
@@ -1547,7 +1564,7 @@ impl<'buf> Parser<'buf> {
                     self.error_and_recover(State::RecoverToModule);
                     return;
                 }
-                self.push_then(State::NestedModuleItems, State::NestedModuleClose);
+                self.push(State::NestedModuleItems);
             }
 
             IrTokenKind::Identifier => {
@@ -1564,7 +1581,17 @@ impl<'buf> Parser<'buf> {
 
                 let (item_name, span) = self.assemble_op_name(start_token, end_token);
 
-                let handler = self.lookup_op(&item_name, ParseContext::ModuleItem);
+                // Try ModuleItem first (func.def, memref.global, etc.), then
+                // fall through to ModuleOp for executable ops without a result bind
+                // (e.g. `arith.store %val, %ref : i32`).
+                let (handler, ctx) =
+                    if let Some(h) = self.lookup_op(&item_name, ParseContext::ModuleItem) {
+                        (Some(h), ParseContext::ModuleItem)
+                    } else if let Some(h) = self.lookup_op(&item_name, ParseContext::ModuleOp) {
+                        (Some(h), ParseContext::ModuleOp)
+                    } else {
+                        (None, ParseContext::ModuleItem)
+                    };
 
                 if let Some(parser) = handler.as_ref().and_then(|h| h.get_cst_parser()) {
                     let item = self.alloc_str(&item_name);
@@ -1572,7 +1599,7 @@ impl<'buf> Parser<'buf> {
                         Some(unsafe { std::mem::transmute::<&str, &'buf str>(item) });
                     self.current_op_span = span;
                     // Dialect stamps hint on its own node via set_node_dialect()
-                    parser.parse(self, ParseContext::ModuleItem, emitter);
+                    parser.parse(self, ctx, emitter);
                     self.current_op_name = None;
                     self.current_op_span = Span::new(0, 0);
                     return;
@@ -1595,6 +1622,7 @@ impl<'buf> Parser<'buf> {
     /// Loop body for nested `module { ... }`: dispatch items until `}` or EOF.
     fn handle_nested_module_items(&mut self, emitter: &Emitter<'_, TokenIndex>) {
         if self.at_eof() || self.at(IrTokenKind::RBrace) {
+            self.push(State::NestedModuleClose);
             return; // NestedModuleClose will consume }
         }
         self.push(State::NestedModuleItems); // re-push loop
@@ -2364,9 +2392,13 @@ impl<'buf> Parser<'buf> {
     }
 
     fn handle_memref_type_dims(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
-        // After element type: eat comma + dims loop, or close
-        if self.eat(IrTokenKind::Comma) {
-            self.push(State::MemrefTypeNextDim);
+        // After element type: comma then dim or named attr, or close.
+        if self.eat(IrTokenKind::Comma) && !self.at(IrTokenKind::RAngle) {
+            if self.at(IrTokenKind::Identifier) {
+                self.push(State::MemrefTypeAttrList);
+            } else {
+                self.push(State::MemrefTypeNextDim);
+            }
         } else {
             self.push(State::AngleClose);
         }
@@ -2385,9 +2417,94 @@ impl<'buf> Parser<'buf> {
             _ => {}
         }
         if self.eat(IrTokenKind::Comma) && !self.at(IrTokenKind::RAngle) {
-            self.push(State::MemrefTypeNextDim);
+            if self.at(IrTokenKind::Identifier) {
+                // Named attr — switch to attr list mode
+                self.push(State::MemrefTypeAttrList);
+            } else {
+                self.push(State::MemrefTypeNextDim);
+            }
         } else {
             self.push(State::AngleClose);
+        }
+    }
+
+    // == Named attrs after dims: `layout = #map, space = 1`
+    fn handle_memref_type_attr_list(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        self.open_node(NodeKind::AttrDict);
+        loop {
+            if !self.at(IrTokenKind::Identifier) {
+                break;
+            }
+            // Key as Name node
+            self.open_node(NodeKind::Name);
+            self.advance();
+            self.close_and_add_child();
+            if !self.expect(IrTokenKind::Eq, emitter) {
+                break;
+            }
+            // Value as AttrEntry node wrapping a typed child
+            self.open_node(NodeKind::AttrEntry);
+            if self.at(IrTokenKind::Hash) {
+                // `#alias` or `#dialect.name(...)` → DialectAttr child
+                self.open_node(NodeKind::DialectAttr);
+                self.advance(); // #
+                self.eat_generic_attr_value_tokens(); // name + optional body
+                self.close_and_add_child();
+            } else if !self.eat_literal(emitter) {
+                // fallback: eat raw tokens (no structured node)
+                self.eat_generic_attr_value_tokens();
+            }
+            self.close_and_add_child(); // AttrEntry
+
+            if !self.eat(IrTokenKind::Comma) {
+                break;
+            }
+            if self.at(IrTokenKind::RAngle) {
+                break;
+            }
+        }
+        self.close_and_add_child(); // AttrDict
+        self.push(State::AngleClose);
+    }
+
+    /// Eat an attr value as balanced tokens — stops at unmatched `,` or `>`.
+    /// Handles: `#alias`, `#affine.map(...) -> expr`, integers, strings, etc.
+    fn eat_generic_attr_value_tokens(&mut self) {
+        let mut depth: usize = 0;
+        loop {
+            match self.peek() {
+                IrTokenKind::FileStart => break,
+                IrTokenKind::LParen
+                | IrTokenKind::LBracket
+                | IrTokenKind::LBrace
+                | IrTokenKind::LAngle => {
+                    depth += 1;
+                    self.advance();
+                }
+                IrTokenKind::RParen | IrTokenKind::RBracket | IrTokenKind::RBrace => {
+                    if depth == 0 {
+                        break;
+                    }
+                    depth -= 1;
+                    self.advance();
+                }
+                IrTokenKind::RAngle => {
+                    if depth == 0 {
+                        break;
+                    }
+                    depth -= 1;
+                    self.advance();
+                }
+                IrTokenKind::Comma => {
+                    if depth == 0 {
+                        break;
+                    }
+                    self.advance();
+                }
+                _ => {
+                    self.advance();
+                }
+            }
         }
     }
 
@@ -2921,6 +3038,71 @@ impl<'buf> Parser<'buf> {
     fn handle_op_finish(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
         self.eat_semi();
         self.close_and_add_child(); // Op
+    }
+
+    // == Module-level op handlers
+
+    /// Entry for a module-level op.  Mirrors `handle_op` but uses module-level
+    /// recovery and `ModuleOpBody` (which dispatches with `ParseContext::ModuleOp`).
+    fn handle_module_op(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        self.open_node(NodeKind::Op);
+        if self.at(IrTokenKind::Percentage) {
+            self.push_seq(State::ModuleOpResultBind, State::ModuleOpBody, State::OpFinish);
+        } else {
+            self.push_then(State::ModuleOpBody, State::OpFinish);
+        }
+    }
+
+    /// Result bind for module-level ops: `%name [, %name2] =`.
+    /// Identical logic to `handle_op_result_bind` but recovers to `RecoverToModule`.
+    fn handle_module_op_result_bind(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        self.open_node(NodeKind::ResultBind);
+        if !self.eat_value_id(emitter) {
+            self.mark_error();
+            self.close_and_add_child();
+            self.error_and_recover(State::RecoverToModule);
+            return;
+        }
+        while self.at(IrTokenKind::Comma) && self.peek_kind_at(1) == IrTokenKind::Percentage {
+            self.advance(); // ,
+            self.eat_value_id(emitter);
+        }
+        if !self.expect(IrTokenKind::Eq, emitter) {
+            self.close_and_add_child();
+            self.error_and_recover(State::RecoverToModule);
+            return;
+        }
+        self.close_and_add_child(); // ResultBind
+    }
+
+    /// Op body dispatch for module-level ops — uses `ParseContext::ModuleOp`.
+    /// Falls back to generic op parsing if no dialect handler is found.
+    fn handle_module_op_body(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        self.open_node(NodeKind::OpBody);
+        let start_token = self.pos();
+        if self.eat_op_name(emitter) == 0 {
+            self.mark_error();
+            self.close_and_add_child();
+            self.error_and_recover(State::RecoverToModule);
+            return;
+        }
+        let end_token = self.pos();
+        let (op_name, span) = self.assemble_op_name(start_token, end_token);
+
+        let handler = self.lookup_op(&op_name, ParseContext::ModuleOp)
+            .or_else(|| self.lookup_op(&op_name, ParseContext::BlockOp));
+
+        if let Some(parser) = handler.as_ref().and_then(|h| h.get_cst_parser()) {
+            let item = self.alloc_str(&op_name);
+            self.current_op_name = Some(unsafe { std::mem::transmute::<&str, &'buf str>(item) });
+            self.current_op_span = span;
+            self.set_op_plugin_hint(Some(item), parser.name(), parser.flags(item));
+            parser.parse(self, ParseContext::ModuleOp, emitter);
+            self.current_op_name = None;
+            self.current_op_span = Span::new(0, 0);
+        } else {
+            self.parse_generic_op(&op_name, emitter);
+        }
     }
 
     /// Register the op name hint and push GenericOpOperands.

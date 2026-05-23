@@ -26,9 +26,19 @@ pub enum IrAttrValue {
     Dialect {
         name: StringLiteralId,
         dialect: &'static str,
+        /// Native `{ key = val }` body — `AttrId::INVALID` if dialect owns the
+        /// data via `payload` instead.
         body: AttrId,
+        /// Dialect-specific index into the dialect's `IrContextStore`.
+        /// `INVALID_PAYLOAD` when unused (dialect uses `body` instead).
+        payload: u64,
     },
+}
 
+impl IrAttrValue {
+    /// Sentinel `payload` value — both halves are `-1` (packed as two `i32`s).
+    /// Matches the `pack_ids(-1, -1)` convention used elsewhere.
+    pub const INVALID_PAYLOAD: u64 = 0xFFFF_FFFF_FFFF_FFFF;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

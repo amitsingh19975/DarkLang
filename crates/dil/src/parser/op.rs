@@ -1,9 +1,9 @@
 use std::{cell::RefCell, sync::Arc};
 
-use ahash::{AHashMap, HashSet, HashSetExt};
+use ahash::AHashMap;
 use dark_lang_adt::radix_trie::RadixTrie;
 use dark_lang_common::lexer::token_buffer::TokenIndex;
-use dark_lang_diagnostics::{emitter::Emitter, span::Span};
+use dark_lang_diagnostics::emitter::Emitter;
 use smallvec::SmallVec;
 
 use crate::lexer::tokens::IrTokenKind;
@@ -23,6 +23,11 @@ pub enum ParseContext {
     /// Inside `module { }` or the implicit top-level module.
     /// e.g. `func.def`, `memref.global`, `module @name { }`
     ModuleItem,
+
+    /// An executable op at module level, outside any function.
+    /// e.g. `arith.constant`, `memref.alloc` used as module-level initializers.
+    /// Dialects opt in by returning `true` for this context in `matches`.
+    ModuleOp,
 
     /// Inside a `^block:` body.
     /// e.g. `arith.addi`, `cf.br`, `affine.for`
@@ -166,6 +171,11 @@ pub trait IrDialect: std::fmt::Debug + Send + Sync + 'static {
         None
     }
 
+    /// Called once when the dialect is registered into a `Context`.
+    /// Dialects that need a per-context store should initialise it here.
+    /// Default: no-op.
+    fn init_store(&self, _ctx: &Context) {}
+
     fn dump_alias(
         &self,
         writer: &mut Writer<'_, '_>,
@@ -207,7 +217,7 @@ pub trait IrDialect: std::fmt::Debug + Send + Sync + 'static {
         kind: &str,
         payload: u64,
     ) -> std::fmt::Result {
-        writer.write_generic_alias_value(ctx, module, kind, payload)
+        writer.write_generic_attr_value(ctx, module, kind, payload)
     }
 }
 

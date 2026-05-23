@@ -5,8 +5,7 @@ use crate::parser::{
 
 pub mod cst_parser;
 
-// ── Op enum ──────────────────────────────────────────────────────────────────
-
+// == Op enum
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TosaOp {
     Abs,
@@ -237,8 +236,7 @@ impl TosaOp {
     }
 }
 
-// ── Dialect ───────────────────────────────────────────────────────────────────
-
+// == Dialect
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct TosaDialect;
 

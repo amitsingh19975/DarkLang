@@ -13,7 +13,7 @@ use super::{
 /// All methods have a default no-op / `false` / `None` implementation so
 /// dialects only need to override the contexts they actually handle.
 pub trait IrDialectConverter: IrDialect {
-    // ── ParseContext::ModuleItem ─────────────────────────────────────────────
+    // == ParseContext::ModuleItem
     /// Convert a dialect-owned module-level item (e.g. `affine.map @m = ...`).
     ///
     /// Return `true` if handled; `false` falls back to a generic
@@ -29,7 +29,7 @@ pub trait IrDialectConverter: IrDialect {
         false
     }
 
-    // ── ParseContext::BlockOp ────────────────────────────────────────────────
+    // == ParseContext::BlockOp
     /// Convert a dialect op that appears inside a function block.
     ///
     /// Return `true` if handled; `false` falls back to generic op lowering.
@@ -44,7 +44,7 @@ pub trait IrDialectConverter: IrDialect {
         false
     }
 
-    // ── ParseContext::AttrAlias ──────────────────────────────────────────────
+    // == ParseContext::AttrAlias
     /// Convert the RHS of `#name = <dialect-defined-value>`.
     ///
     /// Return `true` if handled; `false` falls back to
@@ -60,7 +60,7 @@ pub trait IrDialectConverter: IrDialect {
         false
     }
 
-    // ── ParseContext::TypeAlias ──────────────────────────────────────────────
+    // == ParseContext::TypeAlias
     /// Convert the RHS of `!name = <dialect-defined-type>`.
     ///
     /// Return `true` if handled; `false` falls back to `TypeId::INVALID`.
@@ -75,7 +75,7 @@ pub trait IrDialectConverter: IrDialect {
         false
     }
 
-    // ── ParseContext::AttrValue ──────────────────────────────────────────────
+    // == ParseContext::AttrValue
     /// Convert a dialect-defined attribute value inside `{ key = <here> }`.
     ///
     /// Return `Some(val)` if handled; `None` falls back to
@@ -93,7 +93,7 @@ pub trait IrDialectConverter: IrDialect {
         None
     }
 
-    // ── ParseContext::TypeInner ──────────────────────────────────────────────
+    // == ParseContext::TypeInner
     /// Convert a dialect-defined type after `!`.
     ///
     /// Return `Some(id)` if handled; `None` falls back to `TypeId::INVALID`.

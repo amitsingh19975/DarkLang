@@ -5,6 +5,7 @@ use dark_lang_common::value_store::{IdentifierId, IntId, RealId, StringLiteralId
 use crate::parser::{TokenizedBuffer, op::DialectRegistry};
 
 use super::{
+    attr::IrAttrValue,
     block::IrStructDef,
     dialect::IrDialectDecl,
     func::IrFunction,
@@ -23,20 +24,17 @@ pub struct IrGlobal {
 
 #[derive(Debug, Clone)]
 pub enum IrAliasValue {
-    /// alias Vec3 = !array<!f32, 3>
+    /// !Vec3 = !array<!f32, 3>
     Type(TypeId),
 
-    /// alias MaxSize = 1024
-    Int(IntId),
-
-    /// alias Pi = 3.14159
-    Real(RealId),
-
-    /// alias Main = @main
+    /// @Main = @main
     Global(IdentifierId),
 
-    /// alias Message = "Hello"
+    /// #Message = "Hello"
     StrLit(StringLiteralId),
+
+    /// #attr = { cpu = "x86" }
+    AttrValue(IrAttrValue),
 
     /// A dialect-defined value whose structure the native IR does not interpret.
     ///
@@ -49,7 +47,7 @@ pub enum IrAliasValue {
     /// semantic pass knows which pool to look up:
     ///
     /// ```text
-    /// alias MyMap  = affine_map<(d0)[s0] -> (d0 * s0)>
+    /// alias MyMap  = affine.map<(d0)[s0] -> (d0 * s0)>
     ///   → kind    = "affine.map"
     ///   → payload = AffineMapPool index
     ///

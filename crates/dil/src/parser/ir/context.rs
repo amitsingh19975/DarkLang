@@ -1,4 +1,7 @@
+use std::any::{Any, TypeId as StdTypeId};
+
 use dark_lang_common::concurrent_pool::ConcurrentPool;
+use dashmap::DashMap;
 use parking_lot::RwLock;
 
 use crate::parser::op::{ArcDialect, DialectRegistry};
@@ -14,6 +17,10 @@ pub struct Context {
     pub dialects: RwLock<DialectRegistry>,
     pub types: ConcurrentPool<IrType, TypeId>,
     pub attrs: ConcurrentPool<IrAttrDict, AttrId>,
+    /// Per-dialect extension stores, keyed by the store's concrete `TypeId`.
+    /// Each value is an `Arc<T>` where `T: Default + Any + Send + Sync`.
+    /// Access via `ctx.extension::<T>()` — lazily created on first call.
+    pub extensions: DashMap<StdTypeId, std::sync::Arc<dyn Any + Send + Sync>>,
 }
 
 impl Context {
@@ -23,7 +30,22 @@ impl Context {
             dialects: Default::default(),
             types: ConcurrentPool::new(),
             attrs: ConcurrentPool::new(),
+            extensions: DashMap::new(),
         }
+    }
+
+    /// Get (or lazily create) a dialect extension store.
+    ///
+    /// `T` must implement `Default + Any + Send + Sync`.
+    /// Two callers racing on the same `T` both get the same `Arc<T>`.
+    pub fn extension<T: Default + Any + Send + Sync + 'static>(&self) -> std::sync::Arc<T> {
+        let key = StdTypeId::of::<T>();
+        self.extensions
+            .entry(key)
+            .or_insert_with(|| std::sync::Arc::new(T::default()))
+            .clone()
+            .downcast::<T>()
+            .expect("extension TypeId mismatch — impossible")
     }
 
     pub fn intern_type(&self, ty: IrType) -> TypeId {
@@ -61,10 +83,14 @@ impl Context {
     }
 
     pub fn register_dialect(&self, dialect: ArcDialect) {
+        dialect.init_store(self);
         self.dialects.write().register(dialect);
     }
 
     pub fn register_dialects(&self, dialects: Vec<ArcDialect>) {
+        for d in &dialects {
+            d.init_store(self);
+        }
         self.dialects.write().register_all(dialects);
     }
 }

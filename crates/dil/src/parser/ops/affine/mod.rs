@@ -1,12 +1,151 @@
+use std::fmt::Write as _;
+
+use dark_lang_common::{concurrent_pool::ConcurrentPool, define_index};
+
 use crate::parser::{
     ir::{block::IrOp, context::Context, dumper::Writer, module::IrModule},
     op::{IrCstParser, IrDialect, MatchRule, OpFlags},
 };
 
 pub mod cst_parser;
+pub mod elaborate;
 
-// ── Op enum ──────────────────────────────────────────────────────────────────
+// == AffineMapId
+define_index!(AffineMapId {});
+impl From<i32> for AffineMapId {
+    fn from(v: i32) -> Self {
+        Self::new(v)
+    }
+}
 
+// == AffineExprId
+define_index!(AffineExprId {});
+impl From<i32> for AffineExprId {
+    fn from(v: i32) -> Self {
+        Self::new(v)
+    }
+}
+
+// == AffineExpr
+/// Structured affine expression — pool-allocated, no heap boxes.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum AffineExpr {
+    Dim(u32),
+    Symbol(u32),
+    Const(i64),
+    Add(AffineExprId, AffineExprId),
+    Mul(AffineExprId, AffineExprId),
+    /// `expr ceildiv divisor`
+    CeilDiv(AffineExprId, i64),
+    /// `expr floordiv divisor`
+    FloorDiv(AffineExprId, i64),
+    /// `expr mod divisor`
+    Mod(AffineExprId, i64),
+}
+
+impl AffineExpr {
+    fn fmt(
+        &self,
+        f: &mut String,
+        exprs: &ConcurrentPool<AffineExpr, AffineExprId>,
+        needs_parens: bool,
+    ) {
+        match self {
+            Self::Dim(d) => write!(f, "d{d}").unwrap(),
+            Self::Symbol(s) => write!(f, "s{s}").unwrap(),
+            Self::Const(c) => write!(f, "{c}").unwrap(),
+            Self::Add(a, b) => {
+                if needs_parens {
+                    f.push('(');
+                }
+                exprs.get(*a).fmt(f, exprs, false);
+                f.push_str(" + ");
+                exprs.get(*b).fmt(f, exprs, false);
+                if needs_parens {
+                    f.push(')');
+                }
+            }
+            Self::Mul(a, b) => {
+                if needs_parens {
+                    f.push('(');
+                }
+                exprs.get(*a).fmt(f, exprs, true);
+                f.push_str(" * ");
+                exprs.get(*b).fmt(f, exprs, true);
+                if needs_parens {
+                    f.push(')');
+                }
+            }
+            Self::CeilDiv(a, d) => {
+                exprs.get(*a).fmt(f, exprs, true);
+                write!(f, " ceildiv {d}").unwrap();
+            }
+            Self::FloorDiv(a, d) => {
+                exprs.get(*a).fmt(f, exprs, true);
+                write!(f, " floordiv {d}").unwrap();
+            }
+            Self::Mod(a, d) => {
+                exprs.get(*a).fmt(f, exprs, true);
+                write!(f, " mod {d}").unwrap();
+            }
+        }
+    }
+}
+
+// == AffineMap
+/// `affine_map<(d0, d1, ...)[s0, ...] -> (expr, ...)>`
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct AffineMap {
+    pub dims: u32,
+    pub symbols: u32,
+    pub results: Vec<AffineExprId>,
+}
+
+impl AffineMap {
+    pub fn write_mlir(&self, f: &mut String, exprs: &ConcurrentPool<AffineExpr, AffineExprId>) {
+        // Syntax: #affine.map(d0, d1; s0, s1) -> expr
+        //         #affine.map(d0, d1; s0, s1) -> (e0, e1)  — multi-result
+        f.push_str("#affine.map(");
+        for i in 0..self.dims {
+            if i > 0 {
+                f.push_str(", ");
+            }
+            write!(f, "d{i}").unwrap();
+        }
+        if self.symbols > 0 {
+            f.push(';');
+            for i in 0..self.symbols {
+                if i > 0 { f.push_str(", "); } else { f.push(' '); }
+                write!(f, "s{i}").unwrap();
+            }
+        }
+        f.push(')');
+        f.push_str(" -> ");
+        if self.results.len() == 1 {
+            exprs.get(self.results[0]).fmt(f, exprs, false);
+        } else {
+            f.push('(');
+            for (i, id) in self.results.iter().enumerate() {
+                if i > 0 {
+                    f.push_str(", ");
+                }
+                exprs.get(*id).fmt(f, exprs, false);
+            }
+            f.push(')');
+        }
+    }
+}
+
+// == AffineStore
+/// Per-context store for interned affine maps and expressions.
+/// Accessible via `ctx.extension::<AffineStore>()`.
+#[derive(Default)]
+pub struct AffineStore {
+    pub maps: ConcurrentPool<AffineMap, AffineMapId>,
+    pub exprs: ConcurrentPool<AffineExpr, AffineExprId>,
+}
+
+// == Op enum
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AffineOp {
     For,
@@ -72,8 +211,7 @@ impl AffineOp {
     }
 }
 
-// ── Dialect ───────────────────────────────────────────────────────────────────
-
+// == Dialect
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct AffineDialect;
 
@@ -132,8 +270,39 @@ impl IrDialect for AffineDialect {
         }
     }
 
+    fn init_store(&self, ctx: &Context) {
+        // Pre-initialise AffineStore so convert/dump never races on creation.
+        let _ = ctx.extension::<AffineStore>();
+    }
+
     fn get_cst_parser(&self) -> Option<&dyn IrCstParser> {
         Some(self)
+    }
+
+    fn get_ir_converter(&self) -> Option<&dyn crate::parser::ir_op_conv::IrDialectConverter> {
+        Some(self)
+    }
+
+    fn dump_attr_value(
+        &self,
+        writer: &mut Writer<'_, '_>,
+        ctx: &Context,
+        _module: &IrModule,
+        kind: &str,
+        payload: u64,
+    ) -> std::fmt::Result {
+        use dark_lang_common::index::Index as _;
+        use std::fmt::Write as _;
+        let id = AffineMapId::new(payload as i32);
+        if !id.is_valid() {
+            // No structured data — raw name round-trip (e.g. alias reference).
+            return write!(writer, "#{kind}");
+        }
+        let store = ctx.extension::<AffineStore>();
+        let map = store.maps.get(id);
+        let mut s = String::new();
+        map.write_mlir(&mut s, &store.exprs);
+        write!(writer, "{s}")
     }
 
     fn dump_op(
@@ -144,9 +313,6 @@ impl IrDialect for AffineDialect {
         op: &IrOp,
         func: &crate::parser::ir::func::IrFunction,
     ) -> std::fmt::Result {
-        // Affine map expressions (loop bounds, index maps) are stored as
-        // unresolved `IrOperand::Dialect` until an AffineDialectConverter is
-        // implemented. SSA operands and type sigs are emitted correctly.
         let _ = AffineOp::parse(Writer::string(module, op.op_name));
         writer.write_generic_op(ctx, module, op, func)
     }

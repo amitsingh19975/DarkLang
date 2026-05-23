@@ -1,6 +1,6 @@
 use dark_lang_common::value_store::{IdentifierId, StringLiteralId, UniqueValueStore};
 
-use super::{attr::IrAttrValue, ids::TypeId, operand::IrOperand};
+use super::{attr::IrAttrValue, ids::{AttrId, TypeId}, operand::IrOperand};
 
 /// A single argument to a generic type: either a type or an attribute value.
 ///
@@ -27,7 +27,9 @@ pub enum IrType {
     Ptr(TypeId),
     Array(TypeId, ArrayDim),
     Vec(TypeId, VecDim),
-    Memref(TypeId, Vec<MemrefDim>, Option<MemrefMemorySpace>),
+    /// `!mem.ref<!i32, ?, ?, layout = #map, space = 1>`
+    /// Third field: named attrs dict (layout, space, …). `AttrId::INVALID` = none.
+    Memref(TypeId, Vec<MemrefDim>, AttrId),
     Tensor(TypeId, Vec<TensorDim>),
     Tuple(Vec<TypeId>),
     Complex(TypeId),

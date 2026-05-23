@@ -1,6 +1,6 @@
 use crate::parser::{
     ir::{block::IrOp, context::Context, dumper::Writer, module::IrModule},
-    op::{IrDialect, MatchRule, OpFlags},
+    op::{IrDialect, MatchRule, OpFlags, ParseContext},
 };
 
 pub mod cst_parser;
@@ -20,7 +20,7 @@ impl IrDialect for ArithDialect {
     fn valid_ops(&self) -> &'static [&'static str] {
         const OPS: &[&str] = &[
             // Integer arithmetic
-            "arith.constant",
+            "arith.const",
             "arith.addi",
             "arith.subi",
             "arith.muli",
@@ -80,6 +80,15 @@ impl IrDialect for ArithDialect {
             "arith.select",
         ];
         OPS
+    }
+
+    fn matches(&self, op_name: &str, ctx: ParseContext) -> bool {
+        match ctx {
+            // Arith ops are executable — not structural module items.
+            ParseContext::ModuleItem => false,
+            // All other contexts: prefix match.
+            _ => op_name.starts_with("arith."),
+        }
     }
 
     fn flags(&self, _name: &str) -> crate::parser::op::OpFlags {
