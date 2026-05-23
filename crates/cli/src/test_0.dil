@@ -1,34 +1,49 @@
+// == Attr aliases
 
-// func.def @add(%a: !i64, %b: !i64) -> !i64
-// {
-//   ^entry:
-//     // %r = arith.add.i64 %a, %b : (!i64, !i64) -> !i64 !meta { range = [0, 1024], nsw = true } #loc($main, 42, 8)
-//     // %r = some.unknown.op %a, %b { pure = true } : (!i64, !i64) -> !i64 !meta { nsw = true } #loc($f, 42) { ^entry: ctrl.ret %r }
-//     // ctrl.ret %r !meta { nsw = true } #loc($f, 42)
-//     // ctrl.br ^entry (%a, %b)
-//     // ctrl.unreachable
-//     // ctrl.cond_br %cond, ^true_label, ^false_label
-//     // own.alloca 32 :!i64
-//     call @File::write, %f, %data !meta { borrow.mut = [%f] }
-// }
+#id_map   = #affine.map(d0, d1; s0, s1) -> d0 * s0 + d1 * s1;
+#id_map2  = #affine.map(d0, d1; s0, s1) -> d0 * s0 + d1 * s1;
+#row_map  = #affine.map(d0, d1) -> d0;
+#col_map  = #affine.map(d0, d1) -> d1;
+#sym_map  = #affine.map(; s0) -> s0 + 1;
+#identity = #affine.map(d0) -> d0;
 
-// alias f = affine_map<(d0) -> (d0 * 4)>;
+// string alias
+#msg = "hello";
 
- func.def @sum_array(%arr: !ptr<!f32>, %n: !i64) -> !f64
-     { cc = "sysv_amd64" } {
-   ^entry:
-     %result = affine.for %i = 0 to %n step 1
-         iter_args(%acc = 0.0!f64) -> !f64
-         // break_default(%acc) -> !f64
-         // label %outer
-     {
-       ^body:
-         // %gep  = mem.gep %arr, [%i] : (!ptr<!f32>, !i64) -> !ptr<!f32>
-         // %v    = mem.load %gep : !f32
-         // %vd   = arith.fpext.f32.f64 %v
-         // %acc2 = arith.add.f64 %acc, %vd
-         // affine.yield %acc2 : !f64
-     }
-     // ctrl.ret %result
- }
+// == Module-level ops (arith)
 
+%c0    = arith.const 0 : !i32;
+%c1    = arith.const 1 : !i32;
+%c42   = arith.const 42 : !i64;
+%ftrue = arith.const true;
+%pi_f  = arith.const 3.14 : !f64;
+
+// == Inline affine map invocation
+
+func.def @affine_examples(%A : !mem.ref<!i32, ?, ?, layout = #id_map, space = 1>, %n : !i32, %stride : !i32) -> !i32 {
+    ^entry:
+        // bare result, operands follow
+        %i0 = affine.apply #affine.map(d0; s0) -> d0 * s0 (%n, %stride) : !i32;
+
+        // parens-wrapped result, operands follow
+        %i1 = affine.apply #affine.map(d0; s0) -> (d0 * s0)(%n, %stride) : !i32;
+
+        // alias reference — same map, named
+        %i2 = affine.apply @id_map(%n, %stride) : !i32;
+
+        ctrl.ret %i0 : !i32;
+}
+
+// == Functions
+
+func.def @add(%a : !i32, %b : !i32) -> !i32 {
+    ^entry:
+        %res = arith.addi %a, %b : !i32;
+        ctrl.ret %res : !i32;
+}
+
+func.def @mul(%a : !i32, %b : !i32) -> !i32 {
+    ^entry:
+        %res = arith.muli %a, %b : !i32;
+        ctrl.ret %res : !i32;
+}

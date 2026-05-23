@@ -15,7 +15,12 @@ use dark_lang_diagnostics::{
 };
 use dark_lang_dil::{
     lexer::{lex::lex, tokens::IrTokenKind},
-    parser::{self, cst::CstPrinter},
+    parser::{
+        self,
+        cst::CstPrinter,
+        ir::{context::Context, dumper::IrModuleDisplay},
+        ops::register_all_dialects,
+    },
 };
 use std::{
     fs,
@@ -31,11 +36,11 @@ use std::{
 
 struct IrConverter<'a> {
     inner: SourceBufferDiagnosticConverter<'a, IrTokenKind>,
-    buf: &'a TokenizedBuffer<'a, IrTokenKind>,
+    buf: &'a TokenizedBuffer<IrTokenKind>,
 }
 
 impl<'a> IrConverter<'a> {
-    fn new(buf: &'a TokenizedBuffer<'a, IrTokenKind>) -> Self {
+    fn new(buf: &'a TokenizedBuffer<IrTokenKind>) -> Self {
         Self {
             inner: SourceBufferDiagnosticConverter::new(buf),
             buf,
@@ -247,16 +252,32 @@ fn main() {
     let store_arc = Arc::new(RwLock::new(SharedValueStores::new()));
     let consumer: Arc<dyn Consumer> = StreamConsumer::stderr(ColorChoice::Auto);
 
-    let source = SourceManager::from_file(&args.input, consumer.clone())
-        .unwrap_or_else(|| std::process::exit(1));
+    let source = Arc::new(
+        SourceManager::from_file(&args.input, consumer.clone())
+            .unwrap_or_else(|| std::process::exit(1)),
+    );
 
-    let buf = lex(store_arc.clone(), &source, consumer.clone());
+    let buf = lex(store_arc.clone(), source, consumer.clone());
     if buf.has_error() {
         return;
     }
-    let cst = parser::parse(&buf, consumer.clone());
+
+    let context = Arc::new(Context::new());
+    register_all_dialects(&context);
+
+    let result = parser::parse(context.clone(), buf, consumer.clone());
+    if let Some(buf) = result.buf {
+        println!("{}", result.cst.display(&buf));
+    } else {
+        let module = result.module.unwrap();
+        println!("{}", result.cst.display(&module.buf));
+        let tmp = IrModuleDisplay {
+            module: &module,
+            ctx: &context,
+        };
+        println!("{}", tmp);
+    }
     // dbg!(&cst);
-    println!("{}", cst.display(&buf));
     return;
 
     // IrConverter uses both source (for stable pointer) and buf (for line_infos).
