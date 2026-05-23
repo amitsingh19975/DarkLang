@@ -224,13 +224,44 @@ impl Real {
 
 impl Display for Real {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "{} * {}^{}",
-            self.mantissa,
-            if self.is_decimal { "10" } else { "2" },
-            self.exponent
-        )
+        if !self.is_decimal {
+            // Binary float — keep scientific notation
+            return write!(f, "{} * 2^{}", self.mantissa, self.exponent);
+        }
+
+        let neg = self.mantissa < 0;
+        let digits = if neg {
+            (-self.mantissa.clone()).to_string()
+        } else {
+            self.mantissa.to_string()
+        };
+
+        let exp = self.exponent.to_i64().unwrap_or(0);
+        let result = if exp >= 0 {
+            // e.g. mantissa=314, exp=2 → "31400"
+            let mut s = digits;
+            for _ in 0..exp {
+                s.push('0');
+            }
+            s
+        } else {
+            let shift = (-exp) as usize;
+            if shift < digits.len() {
+                // Insert decimal point
+                let (int_part, frac_part) = digits.split_at(digits.len() - shift);
+                format!("{}.{}", int_part, frac_part)
+            } else {
+                // Need leading zeros: e.g. mantissa=314, exp=-5 → "0.00314"
+                let zeros = shift - digits.len();
+                format!("0.{}{}", "0".repeat(zeros), digits)
+            }
+        };
+
+        if neg {
+            write!(f, "-{}", result)
+        } else {
+            write!(f, "{}", result)
+        }
     }
 }
 
