@@ -38,8 +38,12 @@ where
     }
 
     /// O(1) lock-free read — stable pointer into AppendVec.
-    pub fn get(&self, id: I) -> Option<&V> {
+    pub fn get(&self, id: I) -> &V {
         debug_assert!(id.is_valid());
+        self.storage.get(id.value() as usize).unwrap()
+    }
+
+    pub fn try_get(&self, id: I) -> Option<&V> {
         self.storage.get(id.value() as usize)
     }
 
