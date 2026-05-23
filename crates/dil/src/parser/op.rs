@@ -14,6 +14,37 @@ use super::{
     state::{Parser, State},
 };
 
+/// Where in the grammar a dialect is being asked to parse.
+///
+/// Passed to both `IrDialect::matches` and `IrCstParser::parse` so dialects
+/// can restrict themselves to specific grammatical positions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ParseContext {
+    /// Inside `module { }` or the implicit top-level module.
+    /// e.g. `func.def`, `memref.global`, `module @name { }`
+    ModuleItem,
+
+    /// Inside a `^block:` body.
+    /// e.g. `arith.addi`, `cf.br`, `affine.for`
+    BlockOp,
+
+    /// RHS of a `#name = HERE` attribute alias definition.
+    /// e.g. `dense<[1,2,3]>`, `#llvm.tbaa_root<"custom">`
+    AttrAlias,
+
+    /// RHS of a `!name = HERE` type alias definition.
+    /// Full type expressions allowed, including CT calls.
+    TypeAlias,
+
+    /// A value inside `{ key = HERE }` in an attr dict.
+    /// e.g. `dense<...>`, `affine.map<...>`, `42`, `"str"`
+    AttrValue,
+
+    /// After `!` in a type position.
+    /// e.g. `!llvm.ptr`, `!gpu.async.token`, `!@Slice(%T)`
+    TypeInner,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MatchRule {
     /// Exact match — only "ctrl.ret" matches Ctrl::Ret.
@@ -102,11 +133,16 @@ pub trait IrDialect: std::fmt::Debug + Send + Sync + 'static {
 
     fn match_rules(&self) -> &'static [MatchRule];
 
-    fn matches(&self, op_name: &str) -> bool {
+    /// Whether this dialect handles `op_name` in `ctx`.
+    ///
+    /// Default implementation: context-agnostic string match against `match_rules()`.
+    /// Override to restrict handling to specific `ParseContext` values.
+    fn matches(&self, op_name: &str, _ctx: ParseContext) -> bool {
         self.match_rules().iter().any(|rule| {
-            rule.keys()
-                .iter()
-                .any(|k| op_name.starts_with(k) || op_name == *k)
+            rule.keys().iter().any(|k| match rule {
+                MatchRule::Exact(_) | MatchRule::Exacts(_) => op_name == *k,
+                MatchRule::Prefix(_) | MatchRule::Prefixes(_) => op_name.starts_with(k),
+            })
         })
     }
 
@@ -117,19 +153,9 @@ pub trait IrDialect: std::fmt::Debug + Send + Sync + 'static {
     }
 
     /// Structural hints — lets the state machine optimise without
-    /// calling parse_batch at all in some contexts.
+    /// calling parse at all in some contexts.
     fn flags(&self, _name: &str) -> OpFlags {
         OpFlags::empty()
-    }
-
-    // Dotted keyword pairs this dialect adds to the module dispatch table.
-    // Format: &[("prefix", "suffix")] — e.g. &[("omp", "declare_reduction")]
-    //
-    // The parser's DOTTED table is extended at registry time.
-    // Each pair maps to State::DialectModuleItem which calls
-    // parse_module_item on the owning dialect.
-    fn module_items(&self) -> &'static [(&'static str, &'static str)] {
-        &[]
     }
 
     fn get_cst_parser(&self) -> Option<&dyn IrCstParser> {
@@ -186,132 +212,71 @@ pub trait IrDialect: std::fmt::Debug + Send + Sync + 'static {
 }
 
 pub trait IrCstParser: IrDialect {
-    /// Batch mode — may call parse_native (blocking)
-    fn parse_op(
-        &self,
-        p: &mut Parser,
-        name: &str,
-        name_span: Span,
-        e: &Emitter<'_, TokenIndex>,
-    ) -> bool;
+    /// Parse the current grammar position described by `ctx`.
+    ///
+    /// The parser position is AFTER the op/attr/type name has been consumed by
+    /// the state machine.  Use `p.current_op_name()` to retrieve the name.
+    ///
+    /// Returns `true` if handled successfully, `false` on error (caller
+    /// may then attempt recovery).
+    fn parse(&self, p: &mut Parser, ctx: ParseContext, e: &Emitter<'_, TokenIndex>) -> bool;
 
+    /// Consume optional tail tokens after the op-specific body, then close
+    /// the `OpBody` node.
+    ///
+    /// Each boolean flag says whether this op *can* carry that construct.
+    /// Annotations (`!meta`, `#loc`) are always checked regardless of flags.
+    ///
+    /// Call at the end of `parse()` instead of pushing `GenericOpTail`.
     fn parse_tail(
         &self,
         p: &mut Parser,
-        has_attr: bool,
         has_type_sig: bool,
         has_regions: bool,
         e: &Emitter<'_, TokenIndex>,
     ) {
-        let mut has_parsed = HashSet::new();
-        if !has_attr {
-            has_parsed.insert(State::AttrDict);
-        }
-
-        if !has_type_sig {
-            has_parsed.insert(State::GenericOpTypeSig);
-        }
-
+        let mut type_sig_remaining = has_type_sig;
         loop {
-            let mut has_changed = false;
-
-            // 1. Attr dict
-            if !has_parsed.contains(&State::AttrDict)
-                && p.at(IrTokenKind::LBrace)
-                && p.looks_like_attr_dict()
-            {
+            // Attr dict: `{ key = val }` or `#{ key = val }` — always checked
+            if p.at_attr_dict() {
                 p.parse_native(State::AttrDict, e);
-                has_parsed.insert(State::AttrDict);
-                has_changed = true;
+                continue;
             }
-
-            // 2. Type sig
-            if has_type_sig && p.at(IrTokenKind::Colon) {
+            // Type sig: : T  or  : (T, T) -> T  (only once)
+            if type_sig_remaining && p.at(IrTokenKind::Colon) {
                 p.parse_native(State::GenericOpTypeSig, e);
-                has_parsed.insert(State::GenericOpTypeSig);
-                has_changed = true;
+                type_sig_remaining = false;
+                continue;
             }
-
-            // 3. !meta
-            if p.at(IrTokenKind::Bang) && p.peek_text_at(1) == "meta" {
-                p.parse_native(State::MetaAnnot, e);
-                has_parsed.insert(State::MetaAnnot);
-                has_changed = true;
+            // fastmath<...>
+            if p.at(IrTokenKind::Identifier) && p.peek_text() == "fastmath" {
+                p.parse_native(State::FastMathAnnot, e);
+                continue;
             }
-
-            // 4. #loc
+            // #loc(...)
             if p.at(IrTokenKind::Hash) && p.peek_text_at(1) == "loc" {
                 p.parse_native(State::LocAnnot, e);
-                has_parsed.insert(State::LocAnnot);
-                has_changed = true;
+                continue;
             }
-
-            // 5. Regions
-            if has_regions && p.at(IrTokenKind::LBrace) && !p.looks_like_attr_dict() {
-                p.parse_native(State::GenericOpRegions, e);
-                has_parsed.insert(State::GenericOpRegions);
-                has_changed = true;
+            // Region: { ^label: ... }  or  #graph { }  or  #callable { }
+            if has_regions {
+                if p.at(IrTokenKind::LBrace) && !p.at_attr_dict() {
+                    p.parse_native(State::GenericOpRegions, e);
+                    continue;
+                }
+                if p.at(IrTokenKind::Hash)
+                    && matches!(p.peek_text_at(1).as_ref(), "graph" | "callable")
+                {
+                    p.parse_native(State::GenericOpRegions, e);
+                    continue;
+                }
             }
-
-            if !has_changed {
-                break;
-            }
+            break;
         }
-
         p.eat_semi();
-        p.close_op_body();
-    }
-
-    // == Alias parser
-
-    fn can_parse_alias_rhs(&self, _p: &Parser) -> bool {
-        false
-    }
-
-    fn parse_alias_rhs(&self, _p: &mut Parser, _e: &Emitter<'_, TokenIndex>) {
-        // Default: no-op — only called when can_parse_alias_rhs returned true
-    }
-
-    // == Type parser
-
-    fn can_parse_type(&self, _p: &Parser) -> bool {
-        false
-    }
-
-    fn parse_type(&self, _p: &mut Parser, _e: &Emitter<'_, TokenIndex>) {
-        // Default: no-op
-    }
-
-    // == custome attribute parser
-
-    fn can_parse_attr_value(&self, _p: &Parser) -> bool {
-        false
-    }
-
-    fn parse_attr_value(&self, _p: &mut Parser, _e: &Emitter<'_, TokenIndex>) {
-        // Default: no-op
-    }
-
-    // == Module level items
-
-    fn parse_module_item(&self, p: &mut Parser, _item: &str, _e: &Emitter<'_, TokenIndex>) -> bool {
-        // Default: treat as generic — skip to next module boundary
-        p.recover_to_module_boundary();
-        false
-    }
-
-    /// Called after the full op CST node is built.
-    /// Returns error messages to emit.  Default: no checks.
-    fn verify(&self, _op_name: &str, _e: &Emitter<'_, TokenIndex>) -> bool {
-        true
+        p.close_and_add_child(); // OpBody
     }
 }
-
-const TAIL_ATTR: u8 = 0;
-const TAIL_TYPE_SIG: u8 = 1;
-const TAIL_META: u8 = 2;
-const TAIL_LOC: u8 = 3;
-const TAIL_REGION: u8 = 4;
 
 pub type ArcDialect = Arc<dyn IrDialect + Send + Sync>;
 
@@ -325,12 +290,9 @@ pub struct DialectRegistry {
 
     /// Cache: interned op name string → handler index.
     /// Populated on first lookup — O(1) on subsequent calls.
-    /// Uses the raw string as key since IdentifierId varies per file.
+    /// Context is NOT included in the cache key; `matches(name, ctx)` is
+    /// re-checked on each call to handle context-sensitive overrides.
     op_cache: RefCell<AHashMap<String, Option<usize>>>,
-
-    /// Module item dispatch: (prefix, suffix) → dialect index
-    /// e.g. ("omp", "declare_reduction") → OmpDialect
-    module_items: AHashMap<(&'static str, &'static str), usize>,
 }
 
 impl DialectRegistry {
@@ -339,7 +301,6 @@ impl DialectRegistry {
             dialects: Vec::new(),
             op_trie: RadixTrie::new(),
             op_cache: Default::default(),
-            module_items: AHashMap::new(),
         }
     }
 
@@ -350,10 +311,6 @@ impl DialectRegistry {
             for &key in rule.keys() {
                 self.op_trie.insert_str(key, idx);
             }
-        }
-
-        for &(prefix, suffix) in handler.module_items() {
-            self.module_items.insert((prefix, suffix), idx);
         }
 
         self.dialects.push(handler);
@@ -368,22 +325,38 @@ impl DialectRegistry {
 
     pub fn drain(&mut self) -> Vec<ArcDialect> {
         self.op_trie = RadixTrie::new();
-        self.module_items.clear();
         self.op_cache.borrow_mut().clear();
         std::mem::take(&mut self.dialects)
     }
 
-    pub fn lookup(&self, op_name: &str) -> Option<ArcDialect> {
+    /// Look up a dialect by op name and parse context.
+    ///
+    /// Uses the trie for O(prefix-length) candidate narrowing, then checks
+    /// `dialect.matches(name, ctx)` for context filtering.
+    pub fn lookup(&self, op_name: &str, ctx: ParseContext) -> Option<ArcDialect> {
+        // Strip leading sigils (`#` for attrs, `!` for types) — always trimmed
+        // before dialect lookup regardless of context.
+        let op_name = op_name.trim_start_matches(['#', '!']);
+        // Check cache — but re-validate ctx since cache ignores it
         {
-            if let Some(&idx) = self.op_cache.borrow().get(op_name) {
-                return idx.map(|i| self.dialects[i].clone());
+            if let Some(&cached_idx) = self.op_cache.borrow().get(op_name) {
+                if let Some(i) = cached_idx {
+                    let d = &self.dialects[i];
+                    if d.matches(op_name, ctx) {
+                        return Some(d.clone());
+                    }
+                    // Cached dialect doesn't match this ctx — fall through to full search
+                } else {
+                    // Cached as "no dialect" — still re-check with ctx in case a different
+                    // dialect handles this context (rare but correct)
+                }
             }
         }
 
         let mut buf = SmallVec::new();
         for &id in self.op_trie.longest_prefix_str(op_name, &mut buf) {
             let handler = self.dialects[id as usize].clone();
-            if handler.matches(op_name) {
+            if handler.matches(op_name, ctx) {
                 self.op_cache
                     .borrow_mut()
                     .insert(op_name.to_string(), Some(id));
@@ -391,7 +364,20 @@ impl DialectRegistry {
             }
         }
 
+        self.op_cache.borrow_mut().insert(op_name.to_string(), None);
         None
+    }
+
+    /// Linear scan: find first dialect that matches `name` in `ctx`.
+    ///
+    /// Used as fallback when a name-based trie lookup is insufficient
+    /// (e.g. attr values, type inner, where the name is a keyword not in trie).
+    pub fn scan_for_handler(&self, name: &str, ctx: ParseContext) -> Option<ArcDialect> {
+        let name = name.trim_start_matches(['#', '!']);
+        self.dialects
+            .iter()
+            .find(|d| d.matches(name, ctx))
+            .map(Arc::clone)
     }
 
     pub fn find_dialect(&self, dialect_name: &str) -> Option<ArcDialect> {
@@ -401,54 +387,8 @@ impl DialectRegistry {
             .cloned()
     }
 
-    // == Extension point lookups
-    // Since dialects are small, linear scan makes sense here.
+    // == Converter lookups
 
-    /// Find the first dialect that can parse an alias rhs at the current position.
-    pub fn find_alias_handler(&self, p: &Parser) -> Option<ArcDialect> {
-        self.dialects
-            .iter()
-            .find(|d| {
-                d.get_cst_parser()
-                    .map(|d| d.can_parse_alias_rhs(p))
-                    .unwrap_or(false)
-            })
-            .map(Arc::clone)
-    }
-
-    /// Find the first dialect that can parse a custom type at the current position.
-    pub fn find_type_handler(&self, p: &Parser) -> Option<ArcDialect> {
-        self.dialects
-            .iter()
-            .find(|d| {
-                d.get_cst_parser()
-                    .map(|d| d.can_parse_type(p))
-                    .unwrap_or(false)
-            })
-            .map(Arc::clone)
-    }
-
-    /// Find the first dialect that can parse a custom attr value at the current position.
-    pub fn find_attr_handler(&self, p: &Parser) -> Option<ArcDialect> {
-        self.dialects
-            .iter()
-            .find(|d| {
-                d.get_cst_parser()
-                    .map(|d| d.can_parse_attr_value(p))
-                    .unwrap_or(false)
-            })
-            .map(Arc::clone)
-    }
-
-    /// Look up a module-level item by (prefix, suffix).
-    /// e.g. ("omp", "declare_reduction") → OmpDialect
-    pub fn find_module_item(&self, prefix: &str, suffix: &str) -> Option<ArcDialect> {
-        self.module_items
-            .get(&(prefix, suffix))
-            .map(|&i| Arc::clone(&self.dialects[i]))
-    }
-
-    // == Converter
     pub fn find_converter(&self, dialect_name: &str) -> Option<&dyn IrDialectConverter> {
         self.dialects
             .iter()
@@ -456,24 +396,8 @@ impl DialectRegistry {
             .and_then(|d| d.get_ir_converter())
     }
 
-    pub fn find_converter_for_module_item(
-        &self,
-        prefix: &str,
-        suffix: &str,
-    ) -> Option<&dyn IrDialectConverter> {
-        self.module_items
-            .get(&(prefix, suffix))
-            .and_then(|&i| self.dialects[i].get_ir_converter())
-    }
-
     pub fn all_converters(&self) -> impl Iterator<Item = &dyn IrDialectConverter> {
         self.dialects.iter().filter_map(|d| d.get_ir_converter())
-    }
-
-    /// All (prefix, suffix) pairs registered as module items.
-    /// Used by handle_module to extend the DOTTED dispatch table.
-    pub fn all_module_items(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.module_items.keys().map(|&(p, s)| (p, s))
     }
 
     pub fn len(&self) -> usize {

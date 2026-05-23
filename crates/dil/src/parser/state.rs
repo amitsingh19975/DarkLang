@@ -13,16 +13,14 @@ use dark_lang_diagnostics::{
     span::Span,
 };
 
-use crate::{
-    lexer::{lex::TokenizedBuffer, tokens::IrTokenKind},
-    parser::utils::{ListKind, closest_match},
-};
+use crate::lexer::tokens::IrTokenKind;
 
 use super::{
+    TokenizedBuffer,
     cst::{Cst, CstChild, CstNode, IrNodeIndex, NodeKind, OpKind},
     ir::context::Context,
-    op::{ArcDialect, DialectRegistry, IrDialect, OpFlags},
-    utils::humanize_list_truncated,
+    op::{ArcDialect, DialectRegistry, IrDialect, OpFlags, ParseContext},
+    utils::{ListKind, closest_match, humanize_list_truncated},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -31,45 +29,25 @@ pub enum State {
 
     // == Decls
     FileDecl,
-    AliasDecl,
-    AliasDeclRhs,
-    AliasDeclFinish,
+    TypeAlias,   // !name = !type
+    AttrAlias,   // #name = <attr>
+    AliasFinish, // shared close: eat ';', close node
     ImportDecl,
-    SuppressDecl,
-    NamedMetadata,
     StructDef,
     StructFields,
     StructFieldAnnot,
     StructFieldFinish,
 
     // == Functions
-    FuncDef,
     FuncDefAfterParams, // runs after param list pops
     FuncDefFinish,      // runs after optional return type pops
     FuncDefClose,
-
-    FuncExtern,
-    FuncExternFinish,
-
-    FuncGeneric,
-    FuncConstraint,
 
     ParamList,
     ParamListNext,
     Param,
     ParamTypeAnnot,
     ParamFinish,
-
-    // == Misc decls
-    GlobalVar,
-    GlobalExtern,
-    GlobalVarFinish,
-    GlobalVarInitializer,
-    GlobalVarAggregateItems,
-    GlobalVarArrayItems,
-    DialectDecl,
-    DataSection,
-    DataItems,
 
     // == Block / Region
     Region,
@@ -84,7 +62,6 @@ pub enum State {
     Op,
     OpResultBind,         // %name = ...
     OpBody,               // dispatch by dialect prefix
-    OpTail,               // optional attrs / !meta / #loc after body
     OpFinish,             // fold body + tail into Op node
     GenericOpOperands,    // %a, %b, ...
     GenericOpTail,        // attr_dict → type_sig → !meta → #loc → regions → close
@@ -101,31 +78,23 @@ pub enum State {
     TypeInner,    // dispatches on type name
     PtrTypeClose, // runs after inner type pops → expect >
     ArrayTypeDim, // runs after element type pops → , dim >
-    ArrayTypeClose,
     MemrefTypeDims,
     MemrefTypeNextDim,
+    TensorTypeDims,
+    TensorTypeNextDim,
+    ComplexTypeClose,
+    TupleTypeNext,
+    OpaqueTypeComma,
+    OpaqueTypeClose,
     VecTypeClose,
     RegTypeClose,
     FuncTypeClose,
-    AngleClose, // shared > consumer for simple types
-    GenericParams,
-    GenericParamsNext,
-    GenericParam,
+    FuncTypeNext, // loop over !fn<T1, T2, ...> args
+    AngleClose,   // shared > consumer for simple types
     GenericArgs,
     GenericArg,
     GenericArgsNext,
-    GenericArgClose,
     GenericTypeClose,
-    GenericParamDefault,
-    TypeParam,
-    TypeParamDefault,
-    TypeParamFinish,
-    TypeParamClose,
-    ConstAnnot,
-    StructTypeParams,
-    StructTypeParamsNext,
-    StructTypeParam,
-    StructBody,
 
     // == Attrs / Metadata
     AttrDict,
@@ -137,10 +106,15 @@ pub enum State {
     AttrValue,
     AttrEntryFinish,
     AttrValueClose,
-    MetaAnnot,
-    MetaEntries,
-    MetaEntryFinish,
     LocAnnot,
+    FastMathAnnot,
+
+    // == Nested module  (`module @name { attrs } { ... }`)
+    NestedModuleItems, // loop: module items until } or EOF
+    NestedModuleClose, // expect }, eat ;, close_and_add_child
+
+    // == Extend attr alias  (`#new = extend(#base) { extra = val }`)
+    ExtendAttr, // parse extend(...) { ... } RHS
 
     // == Error Recovery
     RecoverToModule,
@@ -169,6 +143,14 @@ pub struct Parser<'buf> {
     arena: bumpalo::Bump,
 
     pub has_error: bool,
+
+    /// Name of the op currently being dispatched — set by handle_op_body and
+    /// handle_module before calling `IrCstParser::parse`.  Dialects read this
+    /// via `Parser::op_name()`.
+    current_op_name: Option<&'buf str>,
+
+    /// Source span of the op name tokens (for diagnostics).
+    current_op_span: Span,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -195,7 +177,20 @@ impl<'buf> Parser<'buf> {
             local_registry: DialectRegistry::new(),
             arena: bumpalo::Bump::new(),
             has_error: false,
+            current_op_name: None,
+            current_op_span: Span::new(0, 0),
         }
+    }
+
+    /// Name of the op currently being dispatched to a dialect.
+    /// Valid only inside `IrCstParser::parse`.
+    pub fn op_name(&self) -> &str {
+        self.current_op_name.unwrap_or("")
+    }
+
+    /// Source span covering the op name tokens — for diagnostics.
+    pub fn op_span(&self) -> Span {
+        self.current_op_span
     }
 
     fn dispatch(&mut self, state: State, emitter: &Emitter<'_, TokenIndex>) {
@@ -207,42 +202,23 @@ impl<'buf> Parser<'buf> {
         match state {
             State::Module => self.handle_module(emitter),
             State::FileDecl => self.handle_file_decl(emitter),
-            State::AliasDecl => self.handle_alias_decl(emitter),
-            State::AliasDeclRhs => self.handle_alias_decl_rhs(emitter),
-            State::AliasDeclFinish => self.handle_alias_decl_finish(emitter),
+            State::TypeAlias => self.handle_type_alias(emitter),
+            State::AttrAlias => self.handle_attr_alias(emitter),
+            State::AliasFinish => self.handle_alias_finish(emitter),
             State::ImportDecl => self.handle_import_decl(emitter),
-            // State::SuppressDecl => self.handle_suppress_decl(emitter),
-            State::NamedMetadata => self.handle_named_metadata(emitter),
             State::StructDef => self.handle_struct_def(emitter),
             State::StructFields => self.handle_struct_fields(emitter),
             State::StructFieldAnnot => self.handle_struct_field_annot(emitter),
             State::StructFieldFinish => self.handle_struct_field_finish(emitter),
-            State::StructTypeParams => self.handle_struct_type_params(emitter),
-            State::StructTypeParamsNext => self.handle_struct_type_params_next(emitter),
-            State::StructTypeParam => self.handle_struct_type_param(emitter),
-            State::StructBody => self.handle_struct_body(emitter),
-            State::FuncDef => self.handle_func_def(emitter),
             State::FuncDefAfterParams => self.handle_func_def_after_params(emitter),
             State::FuncDefFinish => self.handle_func_def_finish(emitter),
             State::FuncDefClose => self.handle_func_def_close(emitter),
-            State::FuncExtern => self.handle_func_extern(emitter),
-            State::FuncExternFinish => self.handle_func_extern_finish(emitter),
-            State::FuncGeneric => self.handle_func_generic(emitter),
-            State::FuncConstraint => self.handle_func_constraint(emitter),
             State::ParamList => self.handle_param_list(emitter),
             State::ParamListNext => self.handle_param_list_next(emitter),
             State::Param => self.handle_param(emitter),
             State::ParamTypeAnnot => self.handle_param_type_annot(emitter),
             State::ParamFinish => self.handle_param_finish(emitter),
-            State::GlobalVar => self.handle_global_var(emitter),
-            State::GlobalExtern => self.handle_global_extern(emitter),
-            State::GlobalVarFinish => self.handle_global_var_finish(emitter),
-            State::GlobalVarInitializer => self.handle_global_var_initializer(emitter),
-            State::GlobalVarAggregateItems => self.handle_global_var_aggregate_items(emitter),
-            State::GlobalVarArrayItems => self.handle_global_var_array_items(emitter),
-            // State::DialectDecl => self.handle_dialect_decl(emitter),
-            State::DataSection => self.handle_data_section(emitter),
-            State::DataItems => self.handle_data_items(emitter),
+
             State::Region => self.handle_region(emitter),
             State::RegionBody => self.handle_region_body(emitter),
             State::Block => self.handle_block(emitter),
@@ -253,7 +229,6 @@ impl<'buf> Parser<'buf> {
             State::Op => self.handle_op(emitter),
             State::OpResultBind => self.handle_op_result_bind(emitter),
             State::OpBody => self.handle_op_body(emitter),
-            State::OpTail => self.handle_op_tail(emitter),
             State::OpFinish => self.handle_op_finish(emitter),
             State::GenericOpOperands => self.handle_generic_op_operands(emitter),
             State::GenericOpTail => self.handle_generic_op_tail(emitter),
@@ -270,25 +245,22 @@ impl<'buf> Parser<'buf> {
             State::TypeInner => self.handle_type_inner(emitter),
             State::PtrTypeClose => self.handle_ptr_type_close(emitter),
             State::ArrayTypeDim => self.handle_array_type_dim(emitter),
-            State::ArrayTypeClose => self.handle_array_type_close(emitter),
             State::MemrefTypeDims => self.handle_memref_type_dims(emitter),
             State::MemrefTypeNextDim => self.handle_memref_type_next_dim(emitter),
+            State::TensorTypeDims => self.handle_tensor_type_dims(emitter),
+            State::TensorTypeNextDim => self.handle_tensor_type_next_dim(emitter),
+            State::ComplexTypeClose => self.handle_complex_type_close(emitter),
+            State::TupleTypeNext => self.handle_tuple_type_next(emitter),
+            State::OpaqueTypeComma => self.handle_opaque_type_comma(emitter),
+            State::OpaqueTypeClose => self.handle_opaque_type_close(emitter),
             State::VecTypeClose => self.handle_vec_type_close(emitter),
             State::RegTypeClose => self.handle_reg_type_close(emitter),
             State::FuncTypeClose => self.handle_func_type_close(emitter),
+            State::FuncTypeNext => self.handle_func_type_next(emitter),
             State::AngleClose => self.handle_angle_close(emitter),
-            State::TypeParam => self.handle_type_param(emitter),
-            State::TypeParamDefault => self.handle_type_param_default(emitter),
-            State::TypeParamFinish => self.handle_type_param_finish(emitter),
-            State::TypeParamClose => self.handle_type_param_close(emitter),
-            State::ConstAnnot => self.handle_const_annot(emitter),
-            State::GenericParams => self.handle_generic_params(emitter),
-            State::GenericParamsNext => self.handle_generic_params_next(emitter),
-            State::GenericParam => self.handle_generic_param(emitter),
-            State::GenericParamDefault => self.handle_generic_param_default(emitter),
             State::GenericArgs => self.handle_generic_args(emitter),
+            State::GenericArg => self.handle_generic_arg(emitter),
             State::GenericArgsNext => self.handle_generic_args_next(emitter),
-            State::GenericArgClose => self.handle_generic_arg_close(emitter),
             State::GenericTypeClose => self.handle_generic_type_close(emitter),
             State::AttrDict => self.handle_attr_dict(emitter),
             State::AttrDictEntries => self.handle_attr_dict_entries(emitter),
@@ -299,14 +271,14 @@ impl<'buf> Parser<'buf> {
             State::AttrValue => self.handle_attr_value(emitter),
             State::AttrEntryFinish => self.handle_attr_entry_finish(emitter),
             State::AttrValueClose => self.handle_attr_value_close(emitter),
-            State::MetaAnnot => self.handle_meta_annot(emitter),
-            State::MetaEntries => self.handle_meta_entries(emitter),
-            State::MetaEntryFinish => self.handle_meta_entry_finish(emitter),
+
             State::LocAnnot => self.handle_loc_annot(emitter),
-            // State::PassAnnot => self.handle_pass_annot(emitter),
-            State::RecoverToModule => self.recover_to_module_boundary(),
-            State::RecoverToBlock => self.recover_to_block_boundary(),
-            _ => {}
+            State::FastMathAnnot => self.handle_fast_math_annot(emitter),
+            State::NestedModuleItems => self.handle_nested_module_items(emitter),
+            State::NestedModuleClose => self.handle_nested_module_close(emitter),
+            State::ExtendAttr => self.handle_extend_attr(emitter),
+            State::RecoverToModule => self.handle_recover_to_module(emitter),
+            State::RecoverToBlock => self.handle_recover_to_block(emitter),
         }
     }
 
@@ -584,6 +556,7 @@ impl<'buf> Parser<'buf> {
     /// Mark the current checkpoint's node as an error node.
     pub fn mark_error(&mut self) {
         self.has_error = true;
+        self.advance();
         if let Some(cp) = self.checkpoints.last_mut() {
             cp.kind = NodeKind::Error;
         }
@@ -670,6 +643,50 @@ impl<'buf> Parser<'buf> {
         self.eat(IrTokenKind::Semi);
     }
 
+    /// Consume `<` ... `>` with balanced nesting.
+    ///
+    /// Handles nested `<>`, `()`, `[]`, `{}` inside the angle body so that
+    /// dialect attr values like `#affine.map<(d0)[s0] -> (d0 * s0)>` are
+    /// consumed in one go without mis-closing on an inner `>`.
+    ///
+    /// Returns `true` if the opening `<` was present, `false` otherwise.
+    pub fn eat_balanced_angles(&mut self) -> bool {
+        if !self.at(IrTokenKind::LAngle) {
+            return false;
+        }
+        self.advance(); // <
+        let mut depth: usize = 1;
+        while depth > 0 && !self.at_eof() {
+            match self.peek() {
+                IrTokenKind::LAngle
+                | IrTokenKind::LParen
+                | IrTokenKind::LBracket
+                | IrTokenKind::LBrace => {
+                    depth += 1;
+                    self.advance();
+                }
+                IrTokenKind::RAngle => {
+                    depth -= 1;
+                    self.advance();
+                }
+                IrTokenKind::RParen | IrTokenKind::RBracket | IrTokenKind::RBrace => {
+                    // Close bracket inside angle body — could be inner `(d0)` etc.
+                    // Only decrement if we opened a matching bracket.
+                    // Simple heuristic: treat all closes as depth reducers so we
+                    // don't loop forever on malformed input.
+                    if depth > 1 {
+                        depth -= 1;
+                    }
+                    self.advance();
+                }
+                _ => {
+                    self.advance();
+                }
+            }
+        }
+        true
+    }
+
     pub fn eat_keyword(&mut self, kw: &str) -> bool {
         if self.at_keyword(kw) {
             self.advance();
@@ -682,9 +699,9 @@ impl<'buf> Parser<'buf> {
     /// Consume a dotted identifier or a string literal op name.
     ///
     /// Dotted form:   ident ( . ( ident | int_literal ) )*
-    ///   arith.add.i64         → 3 components
-    ///   own.end.borrow        → 3 components
-    ///   meta.flag.1           → 3 components
+    ///   arith.add             -> 3 components
+    ///   own.end.borrow        -> 3 components
+    ///   meta.flag.1           -> 3 components
     ///
     /// String form:   string_literal
     ///   "x86_64.avx512.vfmadd213ps"  → 1 token, raw string
@@ -718,7 +735,7 @@ impl<'buf> Parser<'buf> {
                 None,
                 AnnotatedString::builder()
                     .plain("Op names are a dotted identifier ")
-                    .styled("`arith.add.i64`", diag::EXAMPLE)
+                    .styled("`arith.addi`", diag::EXAMPLE)
                     .plain(" or a quoted string ")
                     .styled("`\"x86_64.avx.fmadd\"`", diag::EXAMPLE)
                     .build(),
@@ -768,11 +785,333 @@ impl<'buf> Parser<'buf> {
         count
     }
 
+    pub fn eat_dotted_name(&mut self, emitter: &Emitter<'_, TokenIndex>) -> bool {
+        self.open_node(NodeKind::Name);
+        if !self.at(IrTokenKind::Identifier) {
+            let got = self.peek_text().to_string();
+            emitter
+                .error(
+                    self.pos,
+                    AnnotatedString::builder()
+                        .plain("expected a name but found ")
+                        .styled(format!("`{got}`"), diag::OP)
+                        .build(),
+                )
+                .emit()
+                .ok();
+            self.mark_error();
+            self.close_and_add_child();
+            return false;
+        }
+        self.eat_dotted_ident();
+        self.close_and_add_child();
+        true
+    }
+
+    pub fn expect_int_literal(&mut self, emitter: &Emitter<'_, TokenIndex>) -> bool {
+        if self.at(IrTokenKind::IntLiteral) {
+            self.advance();
+            true
+        } else {
+            emitter
+                .error(
+                    self.pos(),
+                    format!("expected an integer constant, found `{}`", self.peek_text()),
+                )
+                .begin_annotation()
+                .help(
+                    None,
+                    "Expected a literal integer value such as `0`, `128`, or `-4`",
+                )
+                .end_annotation()
+                .emit()
+                .ok();
+            false
+        }
+    }
+
+    pub fn eat_value_id(&mut self, emitter: &Emitter<'_, TokenIndex>) -> bool {
+        self.open_node(NodeKind::ValueId);
+        if !self.expect(IrTokenKind::Percentage, emitter) {
+            self.mark_error();
+            self.close_and_add_child();
+            return false;
+        }
+        if !self.expect(IrTokenKind::Identifier, emitter) {
+            self.mark_error();
+            self.close_and_add_child();
+            return false;
+        }
+
+        // Consume optional dotted suffix: %loop.iv  %result.0  %my.var.2
+        // Same rules as eat_dotted_ident — dot followed by ident or int
+        loop {
+            if !self.at(IrTokenKind::Dot) {
+                break;
+            }
+            let next = self.peek_kind_at(1);
+            if !matches!(next, IrTokenKind::Identifier | IrTokenKind::IntLiteral) {
+                break;
+            }
+            self.advance(); // .
+            self.advance(); // component
+        }
+
+        self.close_and_add_child();
+        true
+    }
+
+    pub fn expect_ssa_value(&mut self, emitter: &Emitter<'_, TokenIndex>) -> bool {
+        self.eat_value_id(emitter)
+    }
+
+    pub fn expect_value_or_int_const(&mut self, emitter: &Emitter<'_, TokenIndex>) -> bool {
+        match self.peek() {
+            IrTokenKind::Percentage => self.expect_ssa_value(emitter),
+            IrTokenKind::IntLiteral => self.eat_literal(emitter),
+            _ => {
+                let got = self.peek_text().to_string();
+                emitter
+                    .error(
+                        self.pos,
+                        AnnotatedString::builder()
+                            .plain("expected an SSA value, floating-point or integer constant but found ")
+                            .styled(format!("`{got}`"), diag::OP)
+                            .build(),
+                    )
+                    .begin_annotation()
+                    .help(
+                        None,
+                        AnnotatedString::builder()
+                            .plain("Valid forms: SSA value ")
+                            .styled("`%n`", diag::EXAMPLE)
+                            .styled("`1.2`", diag::EXAMPLE)
+                            .plain(" or integer constant ")
+                            .styled("`128`", diag::EXAMPLE)
+                            .build(),
+                    )
+                    .end_annotation()
+                    .emit()
+                    .ok();
+                false
+            }
+        }
+    }
+
+    pub fn expect_value_or_numerical_const(&mut self, emitter: &Emitter<'_, TokenIndex>) -> bool {
+        match self.peek() {
+            IrTokenKind::Percentage => self.expect_ssa_value(emitter),
+            IrTokenKind::IntLiteral | IrTokenKind::FloatLiteral => self.eat_literal(emitter),
+            _ => {
+                let got = self.peek_text().to_string();
+                emitter
+                    .error(
+                        self.pos,
+                        AnnotatedString::builder()
+                            .plain("expected an SSA value or integer constant but found ")
+                            .styled(format!("`{got}`"), diag::OP)
+                            .build(),
+                    )
+                    .begin_annotation()
+                    .help(
+                        None,
+                        AnnotatedString::builder()
+                            .plain("Valid forms: SSA value ")
+                            .styled("`%n`", diag::EXAMPLE)
+                            .plain(" or integer constant ")
+                            .styled("`128`", diag::EXAMPLE)
+                            .build(),
+                    )
+                    .end_annotation()
+                    .emit()
+                    .ok();
+                false
+            }
+        }
+    }
+
+    pub fn eat_literal(&mut self, emitter: &Emitter<'_, TokenIndex>) -> bool {
+        // Optional leading minus for negative literals: -42, -3.14
+        // Only treat `-` as negation when followed by a numeric literal,
+        // not when it's a binary subtraction operator.
+        let neg = self.at(IrTokenKind::Minus)
+            && matches!(
+                self.peek_kind_at(1),
+                IrTokenKind::IntLiteral | IrTokenKind::FloatLiteral
+            );
+
+        match self.peek() {
+            IrTokenKind::Minus if neg => {
+                self.open_node(NodeKind::Literal);
+                self.advance(); // -
+                self.advance(); // number
+                if self.at(IrTokenKind::Bang) {
+                    self.parse_native(State::Type, emitter);
+                }
+                self.close_and_add_child();
+                true
+            }
+            IrTokenKind::IntLiteral
+            | IrTokenKind::FloatLiteral
+            | IrTokenKind::TrueBoolLiteral
+            | IrTokenKind::FalseBoolLiteral
+            | IrTokenKind::StringLiteral => {
+                self.open_node(NodeKind::Literal);
+                self.advance();
+                if self.at(IrTokenKind::Bang) {
+                    self.parse_native(State::Type, emitter);
+                }
+                self.close_and_add_child();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub fn expect_scalar_value(&mut self, emitter: &Emitter<'_, TokenIndex>) -> bool {
+        match self.peek() {
+            IrTokenKind::Percentage => self.expect_ssa_value(emitter),
+            _ if self.eat_literal(emitter) => true,
+            _ => {
+                let got = self.peek_text().to_string();
+                emitter
+                    .error(
+                        self.pos,
+                        AnnotatedString::builder()
+                            .plain("expected a scalar value but found ")
+                            .styled(format!("`{got}`"), diag::OP)
+                            .build(),
+                    )
+                    .begin_annotation()
+                    .help(
+                        None,
+                        AnnotatedString::builder()
+                            .plain("Valid forms: ")
+                            .styled("`%ssa`", diag::EXAMPLE)
+                            .plain(", ")
+                            .styled("`42`", diag::EXAMPLE)
+                            .plain(", ")
+                            .styled("`3.14`", diag::EXAMPLE)
+                            .plain(", ")
+                            .styled("`true`", diag::EXAMPLE)
+                            .plain(", ")
+                            .styled("`false`", diag::EXAMPLE)
+                            .build(),
+                    )
+                    .end_annotation()
+                    .emit()
+                    .ok();
+                false
+            }
+        }
+    }
+
+    pub fn eat_global_ref(&mut self, emitter: &Emitter<'_, TokenIndex>) -> bool {
+        self.open_node(NodeKind::GlobalRef);
+        if !self.expect(IrTokenKind::At, emitter) {
+            self.mark_error();
+            self.close_and_add_child();
+            return false;
+        }
+
+        match self.peek() {
+            IrTokenKind::Identifier => {
+                self.eat_dotted_ident();
+                while self.at(IrTokenKind::ColonColon)
+                    && self.peek_kind_at(1) == IrTokenKind::Identifier
+                {
+                    self.advance(); // ::
+                    self.eat_dotted_ident();
+                }
+            }
+            IrTokenKind::StringLiteral => {
+                self.advance();
+            }
+            _ => {
+                let got = self.peek_text().to_string();
+                emitter
+                    .error(
+                        self.pos,
+                        AnnotatedString::builder()
+                            .plain("expected a name after ")
+                            .styled("`@`", diag::KW)
+                            .plain(" but found ")
+                            .styled(format!("`{got}`"), diag::OP)
+                            .build(),
+                    )
+                    .begin_annotation()
+                    .help(
+                        None,
+                        AnnotatedString::builder()
+                            .plain("Valid forms: ")
+                            .styled("`@main`", diag::EXAMPLE)
+                            .plain(", ")
+                            .styled("`@std::sort`", diag::EXAMPLE)
+                            .plain(", or ")
+                            .styled("`@\"my.external.fn\"`", diag::EXAMPLE)
+                            .build(),
+                    )
+                    .end_annotation()
+                    .emit()
+                    .ok();
+                self.mark_error();
+                self.close_and_add_child();
+                return false;
+            }
+        }
+        self.close_and_add_child();
+        true
+    }
+
     /// Consume a function or global name: @ident  or  @"string literal"
     /// Covers:  @main  @std::Vec  @"my.external.fn"
     /// The @ is consumed first, then either form.
     pub fn eat_func_name(&mut self, emitter: &Emitter<'_, TokenIndex>) -> bool {
         self.eat_global_ref(emitter)
+    }
+
+    pub fn eat_name(&mut self, emitter: &Emitter<'_, TokenIndex>) -> bool {
+        self.open_node(NodeKind::Name);
+        if !self.at(IrTokenKind::Identifier) {
+            let got = self.peek_text().to_string();
+            emitter
+                .error(
+                    self.pos,
+                    AnnotatedString::builder()
+                        .plain("expected a name but found ")
+                        .styled(format!("`{got}`"), diag::OP)
+                        .build(),
+                )
+                .emit()
+                .ok();
+            self.mark_error();
+            self.close_and_add_child();
+            return false;
+        }
+        self.advance();
+        self.close_and_add_child();
+        true
+    }
+
+    pub fn eat_value_operand_list(&mut self, emitter: &Emitter<'_, TokenIndex>) -> bool {
+        self.eat(IrTokenKind::LParen);
+
+        loop {
+            if !self.eat_value_id(emitter) {
+                break;
+            }
+
+            if !self.eat(IrTokenKind::Comma) {
+                break;
+            }
+
+            if self.at(IrTokenKind::RParen) {
+                break;
+            }
+        }
+
+        self.eat(IrTokenKind::RParen);
+        true
     }
 
     pub fn expect(&mut self, kind: IrTokenKind, emitter: &Emitter<'_, TokenIndex>) -> bool {
@@ -917,6 +1256,15 @@ impl<'buf> Parser<'buf> {
         }
     }
 
+    pub fn alloc_context_str(&self, s: &str) -> &'buf str {
+        // SAFETY: the bump allocator lives as long as Parser ('buf).
+        // The returned reference is valid for the parser's lifetime.
+        unsafe {
+            let allocated = self.ctx.arena.alloc_str(s);
+            std::mem::transmute::<&str, &'buf str>(allocated)
+        }
+    }
+
     pub fn concat_str(&self, a: &str, b: &str) -> &'buf str {
         let mut s = bumpalo::collections::String::new_in(&self.arena);
         s.push_str(a);
@@ -945,346 +1293,120 @@ impl<'buf> Parser<'buf> {
     }
 }
 
-// MARK: Helpers
-
+// MARK: Registry helpers
 impl<'buf> Parser<'buf> {
-    pub fn expect_int_literal(&mut self, emitter: &Emitter<'_, TokenIndex>) -> bool {
-        if self.at(IrTokenKind::IntLiteral) {
-            self.advance();
-            true
-        } else {
-            emitter
-                .error(
-                    self.pos(),
-                    format!("expected an integer constant, found `{}`", self.peek_text()),
-                )
-                .begin_annotation()
-                .help(
-                    None,
-                    "Expected a literal integer value such as `0`, `128`, or `-4`",
-                )
-                .end_annotation()
-                .emit()
-                .ok();
-            false
-        }
+    /// Two-level op lookup — local shadows global.
+    ///
+    ///   1. local_registry  — per-file/scope extensions, dialect declarations
+    ///   2. global_registry — built-in dialects, registered at program start
+    ///   3. None            — parse_generic_op handles the fallback
+    fn lookup_op(&self, op_name: &str, ctx: ParseContext) -> Option<ArcDialect> {
+        self.local_registry
+            .lookup(op_name, ctx)
+            .or_else(|| self.ctx.dialects.read().lookup(op_name, ctx))
     }
 
-    pub fn expect_ssa_value(&mut self, emitter: &Emitter<'_, TokenIndex>) -> bool {
-        self.eat_value_id(emitter)
+    /// Scan all dialects for one that can handle the current parser position
+    /// in the given context.  Uses current token text as the name hint.
+    fn scan_for_handler(&self, name: &str, ctx: ParseContext) -> Option<ArcDialect> {
+        self.local_registry
+            .scan_for_handler(&name, ctx)
+            .or_else(|| self.ctx.dialects.read().scan_for_handler(&name, ctx))
     }
 
-    pub fn expect_value_or_int_const(&mut self, emitter: &Emitter<'_, TokenIndex>) -> bool {
-        match self.peek() {
-            IrTokenKind::Percentage => self.expect_ssa_value(emitter),
-            IrTokenKind::IntLiteral => self.eat_literal(emitter),
-            _ => {
-                let got = self.peek_text().to_string();
-                emitter
-                    .error(
-                        self.pos,
-                        AnnotatedString::builder()
-                            .plain("expected an SSA value, floating-point or integer constant but found ")
-                            .styled(format!("`{got}`"), diag::OP)
-                            .build(),
-                    )
-                    .begin_annotation()
-                    .help(
-                        None,
-                        AnnotatedString::builder()
-                            .plain("Valid forms: SSA value ")
-                            .styled("`%n`", diag::EXAMPLE)
-                            .styled("`1.2`", diag::EXAMPLE)
-                            .plain(" or integer constant ")
-                            .styled("`128`", diag::EXAMPLE)
-                            .build(),
-                    )
-                    .end_annotation()
-                    .emit()
-                    .ok();
-                false
-            }
-        }
+    /// Register a local op handler — shadows global for this parse session.
+    pub fn add_local_op(&mut self, handler: Arc<dyn IrDialect>) {
+        self.local_registry.register(handler);
     }
 
-    pub fn expect_value_or_numerical_const(&mut self, emitter: &Emitter<'_, TokenIndex>) -> bool {
-        match self.peek() {
-            IrTokenKind::Percentage => self.expect_ssa_value(emitter),
-            IrTokenKind::IntLiteral | IrTokenKind::FloatLiteral => self.eat_literal(emitter),
-            _ => {
-                let got = self.peek_text().to_string();
-                emitter
-                    .error(
-                        self.pos,
-                        AnnotatedString::builder()
-                            .plain("expected an SSA value or integer constant but found ")
-                            .styled(format!("`{got}`"), diag::OP)
-                            .build(),
-                    )
-                    .begin_annotation()
-                    .help(
-                        None,
-                        AnnotatedString::builder()
-                            .plain("Valid forms: SSA value ")
-                            .styled("`%n`", diag::EXAMPLE)
-                            .plain(" or integer constant ")
-                            .styled("`128`", diag::EXAMPLE)
-                            .build(),
-                    )
-                    .end_annotation()
-                    .emit()
-                    .ok();
-                false
-            }
-        }
+    /// Clear local registry — call when leaving a dialect scope.
+    pub fn clear_local_ops(&mut self) {
+        self.local_registry = DialectRegistry::new();
+    }
+}
+
+// MARK: Helper
+impl<'buf> Parser<'buf> {
+    fn emit_unknown_module_item(&mut self, emitter: &Emitter<'_, TokenIndex>, prefix: &str) {
+        self.mark_error();
+        emitter
+            .error(
+                self.pos,
+                AnnotatedString::builder()
+                    .plain("unexpected module-level item ")
+                    .styled(format!("`{prefix}`"), diag::OP)
+                    .build(),
+            )
+            .begin_annotation()
+            .help(
+                None,
+                AnnotatedString::builder()
+                    .plain("Valid module-level items: ")
+                    .styled("`func.def`", diag::EXAMPLE)
+                    .plain(", ")
+                    .styled("`struct.def`", diag::EXAMPLE)
+                    .plain(", ")
+                    .styled("`!type_alias = !type`", diag::EXAMPLE)
+                    .plain(", ")
+                    .styled("`#attr_alias = value`", diag::EXAMPLE)
+                    .build(),
+            )
+            .end_annotation()
+            .emit()
+            .ok();
     }
 
-    pub fn expect_scalar_value(&mut self, emitter: &Emitter<'_, TokenIndex>) -> bool {
-        match self.peek() {
-            IrTokenKind::Percentage => self.expect_ssa_value(emitter),
-            _ if self.eat_literal(emitter) => true,
-            _ => {
-                let got = self.peek_text().to_string();
-                emitter
-                    .error(
-                        self.pos,
-                        AnnotatedString::builder()
-                            .plain("expected a scalar value but found ")
-                            .styled(format!("`{got}`"), diag::OP)
-                            .build(),
-                    )
-                    .begin_annotation()
-                    .help(
-                        None,
-                        AnnotatedString::builder()
-                            .plain("Valid forms: ")
-                            .styled("`%ssa`", diag::EXAMPLE)
-                            .plain(", ")
-                            .styled("`42`", diag::EXAMPLE)
-                            .plain(", ")
-                            .styled("`3.14`", diag::EXAMPLE)
-                            .plain(", ")
-                            .styled("`true`", diag::EXAMPLE)
-                            .plain(", ")
-                            .styled("`false`", diag::EXAMPLE)
-                            .build(),
-                    )
-                    .end_annotation()
-                    .emit()
-                    .ok();
-                false
+    /// Mark the current open node as belonging to `dialect`.
+    ///
+    /// Dialects call this immediately after `open_node(...)` inside their
+    /// `IrCstParser::parse` implementation so the node knows its origin.
+    ///
+    /// `name`    — op/item name as it appears in source (e.g. "func.def")
+    /// `dialect` — static dialect name (e.g. "func")
+    /// `flags`   — `OpFlags` bitmask from `IrDialect::flags(name)`
+    pub fn set_node_dialect(&mut self, name: &str, dialect: &'static str, flags: OpFlags) {
+        self.set_op_plugin_hint(Some(name), dialect, flags);
+    }
+
+    fn set_op_plugin_hint(&mut self, name: Option<&str>, dialect: &'static str, flag: OpFlags) {
+        if let Some(cp) = self.checkpoints.last_mut() {
+            if let Some(name) = name {
+                let id = self
+                    .buf
+                    .value_store
+                    .write()
+                    .expect("write lock")
+                    .string_literals()
+                    .intern(name);
+                cp.op_name_hint = Some(OpKind::Plugin { op: id, dialect });
+            } else {
+                cp.op_name_hint = None;
+                cp.op_flags_hint = flag;
             }
         }
     }
 
-    pub fn eat_value_id(&mut self, emitter: &Emitter<'_, TokenIndex>) -> bool {
-        self.open_node(NodeKind::ValueId);
-        if !self.expect(IrTokenKind::Percentage, emitter) {
-            self.mark_error();
-            self.close_and_add_child();
-            return false;
-        }
-        if !self.expect(IrTokenKind::Identifier, emitter) {
-            self.mark_error();
-            self.close_and_add_child();
-            return false;
-        }
-
-        // Consume optional dotted suffix: %loop.iv  %result.0  %my.var.2
-        // Same rules as eat_dotted_ident — dot followed by ident or int
-        loop {
-            if !self.at(IrTokenKind::Dot) {
-                break;
-            }
-            let next = self.peek_kind_at(1);
-            if !matches!(next, IrTokenKind::Identifier | IrTokenKind::IntLiteral) {
-                break;
-            }
-            self.advance(); // .
-            self.advance(); // component
-        }
-
-        self.close_and_add_child();
-        true
-    }
-
-    pub fn eat_global_ref(&mut self, emitter: &Emitter<'_, TokenIndex>) -> bool {
-        self.open_node(NodeKind::GlobalRef);
-        if !self.expect(IrTokenKind::At, emitter) {
-            self.mark_error();
-            self.close_and_add_child();
-            return false;
-        }
-
-        match self.peek() {
-            IrTokenKind::Identifier => {
-                self.eat_dotted_ident();
-                while self.at(IrTokenKind::ColonColon)
-                    && self.peek_kind_at(1) == IrTokenKind::Identifier
-                {
-                    self.advance(); // ::
-                    self.eat_dotted_ident();
-                }
-            }
-            IrTokenKind::StringLiteral => {
-                self.advance();
-            }
-            _ => {
-                let got = self.peek_text().to_string();
-                emitter
-                    .error(
-                        self.pos,
-                        AnnotatedString::builder()
-                            .plain("expected a name after ")
-                            .styled("`@`", diag::KW)
-                            .plain(" but found ")
-                            .styled(format!("`{got}`"), diag::OP)
-                            .build(),
-                    )
-                    .begin_annotation()
-                    .help(
-                        None,
-                        AnnotatedString::builder()
-                            .plain("Valid forms: ")
-                            .styled("`@main`", diag::EXAMPLE)
-                            .plain(", ")
-                            .styled("`@std::sort`", diag::EXAMPLE)
-                            .plain(", or ")
-                            .styled("`@\"my.external.fn\"`", diag::EXAMPLE)
-                            .build(),
-                    )
-                    .end_annotation()
-                    .emit()
-                    .ok();
-                self.mark_error();
-                self.close_and_add_child();
-                return false;
+    fn set_op_resolved_hint(&mut self, name: Option<&str>, flag: OpFlags) {
+        if let Some(cp) = self.checkpoints.last_mut() {
+            if let Some(name) = name {
+                let id = self
+                    .buf
+                    .value_store
+                    .write()
+                    .expect("write lock")
+                    .string_literals()
+                    .intern(name);
+                cp.op_name_hint = Some(OpKind::Resolved(id));
+            } else {
+                cp.op_name_hint = None;
+                cp.op_flags_hint = flag;
             }
         }
-        self.close_and_add_child();
-        true
-    }
-
-    pub fn eat_block_label(&mut self, emitter: &Emitter<'_, TokenIndex>) -> bool {
-        self.open_node(NodeKind::BlockLabel);
-        if !self.expect(IrTokenKind::Caret, emitter) {
-            self.mark_error();
-            self.close_and_add_child();
-            return false;
-        }
-        if !self.expect(IrTokenKind::Identifier, emitter) {
-            self.mark_error();
-            self.close_and_add_child();
-            return false;
-        }
-        self.close_and_add_child();
-        true
-    }
-
-    pub fn eat_literal(&mut self, emitter: &Emitter<'_, TokenIndex>) -> bool {
-        match self.peek() {
-            IrTokenKind::IntLiteral
-            | IrTokenKind::FloatLiteral
-            | IrTokenKind::TrueBoolLiteral
-            | IrTokenKind::FalseBoolLiteral
-            | IrTokenKind::StringLiteral => {
-                self.open_node(NodeKind::Literal);
-                self.advance();
-                if self.at(IrTokenKind::Bang) {
-                    self.parse_native(State::Type, emitter);
-                }
-                self.close_and_add_child();
-                true
-            }
-            _ => false,
-        }
-    }
-
-    pub fn eat_name(&mut self, emitter: &Emitter<'_, TokenIndex>) -> bool {
-        self.open_node(NodeKind::Name);
-        if !self.at(IrTokenKind::Identifier) {
-            let got = self.peek_text().to_string();
-            emitter
-                .error(
-                    self.pos,
-                    AnnotatedString::builder()
-                        .plain("expected a name but found ")
-                        .styled(format!("`{got}`"), diag::OP)
-                        .build(),
-                )
-                .emit()
-                .ok();
-            self.mark_error();
-            self.close_and_add_child();
-            return false;
-        }
-        self.advance();
-        self.close_and_add_child();
-        true
-    }
-
-    pub fn eat_dotted_name(&mut self, emitter: &Emitter<'_, TokenIndex>) -> bool {
-        self.open_node(NodeKind::Name);
-        if !self.at(IrTokenKind::Identifier) {
-            let got = self.peek_text().to_string();
-            emitter
-                .error(
-                    self.pos,
-                    AnnotatedString::builder()
-                        .plain("expected a name but found ")
-                        .styled(format!("`{got}`"), diag::OP)
-                        .build(),
-                )
-                .emit()
-                .ok();
-            self.mark_error();
-            self.close_and_add_child();
-            return false;
-        }
-        self.eat_dotted_ident();
-        self.close_and_add_child();
-        true
-    }
-
-    pub fn eat_value_operand_list(&mut self, emitter: &Emitter<'_, TokenIndex>) -> bool {
-        self.eat(IrTokenKind::LParen);
-
-        loop {
-            if !self.eat_value_id(emitter) {
-                break;
-            }
-
-            if !self.eat(IrTokenKind::Comma) {
-                break;
-            }
-
-            if self.at(IrTokenKind::RParen) {
-                break;
-            }
-        }
-
-        self.eat(IrTokenKind::RParen);
-        true
     }
 }
 
 // MARK: Handlers
 impl<'buf> Parser<'buf> {
-    const DOTTED: &'static [(&'static str, &'static str, State)] = &[
-        ("struct", "def", State::StructDef),
-        ("func", "def", State::FuncDef),
-        ("func", "extern", State::FuncExtern),
-        ("fn", "generic", State::FuncGeneric),
-        ("fn", "constraint", State::FuncConstraint),
-        ("global", "extern", State::GlobalExtern),
-    ];
-
-    const SIMPLE: &'static [(&'static str, State)] = &[
-        ("alias", State::AliasDecl),
-        ("import", State::ImportDecl),
-        ("global", State::GlobalVar),
-    ];
-
     /// Heuristic: is the `{` at the current position an attr dict or a region?
     ///
     /// Attr dict:  { key = val, ... }
@@ -1344,30 +1466,56 @@ impl<'buf> Parser<'buf> {
         }
     }
 
+    /// True if the current position starts an attr dict in either form:
+    ///   - Explicit: `#{` — unambiguous, no heuristic needed
+    ///   - Implicit: `{`  — heuristic `looks_like_attr_dict()` applied
+    pub fn at_attr_dict(&self) -> bool {
+        if self.at(IrTokenKind::Hash) && self.try_peek_kind_at(1) == Some(IrTokenKind::LBrace) {
+            return true;
+        }
+        self.at(IrTokenKind::LBrace) && self.looks_like_attr_dict()
+    }
+
+    /// True if the current position starts a region `{` that is NOT an attr dict.
+    pub fn at_region(&self) -> bool {
+        self.at(IrTokenKind::LBrace) && !self.looks_like_attr_dict()
+    }
+
     fn handle_module(&mut self, emitter: &Emitter<'_, TokenIndex>) {
         if self.at_eof() {
             self.children.push(CstChild::Token(self.pos));
-            self.close_and_add_child();
+            self.close_node(); // close Module checkpoint opened in parse()
             return;
         }
 
         self.push(State::Module);
+        self.handle_module_item(emitter);
+    }
 
+    /// Dispatch one module-level item.
+    ///
+    /// Called from both `handle_module` (top-level loop) and
+    /// `handle_nested_module_items` (nested `module { }` loop).
+    fn handle_module_item(&mut self, emitter: &Emitter<'_, TokenIndex>) {
         match self.peek() {
-            // !name = !{ ... }
+            // !name = !type
             IrTokenKind::Bang => {
-                self.push(State::NamedMetadata);
+                self.push(State::TypeAlias);
             }
 
-            // #file $alias = "path"
+            // #attr = ..., #file = loc(...)
             IrTokenKind::Hash
                 if self.peek_kind_at(1) == IrTokenKind::Identifier
-                    && self.peek_text_at(1) == "file" =>
+                    && !matches!(self.peek_text_at(1).borrow(), "const")
+                    && self.try_peek_kind_at(2) == Some(IrTokenKind::Eq) =>
             {
-                self.push(State::FileDecl);
+                if self.peek_text_at(3) == "loc" {
+                    self.push(State::FileDecl);
+                } else {
+                    self.push(State::AttrAlias);
+                }
             }
 
-            // #const func.def / #const fn.generic — forced compile-time function
             IrTokenKind::Hash
                 if self.peek_kind_at(1) == IrTokenKind::Identifier
                     && self.peek_text_at(1) == "const"
@@ -1379,11 +1527,27 @@ impl<'buf> Parser<'buf> {
                 self.close_and_add_child();
             }
 
-            // .rodata / .data / .bss
-            IrTokenKind::Dot
-                if matches!(self.peek_text_at(1).borrow(), "rodata" | "data" | "bss") =>
-            {
-                self.push(State::DataSection);
+            IrTokenKind::Identifier if self.peek_text() == "import" => {
+                self.push(State::ImportDecl);
+            }
+
+            // `module @optName { attr_dict } { body }`  — nested module block
+            // The attr dict is optional; functions inside inherit its entries.
+            IrTokenKind::Identifier if self.peek_text() == "module" => {
+                self.open_node(NodeKind::Module);
+                self.advance(); // module
+                if self.at(IrTokenKind::At) {
+                    self.eat_global_ref(emitter); // optional @name
+                }
+                // Optional attr dict: `{ linkage = "..." }` or `#{ ... }` before the body
+                if self.at_attr_dict() {
+                    self.parse_native(State::AttrDict, emitter);
+                }
+                if !self.expect(IrTokenKind::LBrace, emitter) {
+                    self.error_and_recover(State::RecoverToModule);
+                    return;
+                }
+                self.push_then(State::NestedModuleItems, State::NestedModuleClose);
             }
 
             IrTokenKind::Identifier => {
@@ -1391,56 +1555,32 @@ impl<'buf> Parser<'buf> {
                 // token buffer.
                 let prefix: Cow<'static, str> = unsafe { std::mem::transmute(self.peek_text()) };
 
-                // Exact dotted match
-                if let Some(&(_, _, state)) =
-                    Self::DOTTED.iter().find(|(p, s, _)| self.at_dotted(p, s))
-                {
-                    self.push(state);
+                let start_token = self.pos();
+                if self.eat_op_name(emitter) == 0 {
+                    self.push(State::RecoverToModule);
                     return;
                 }
+                let end_token = self.pos();
 
-                // Exact simple match
-                if let Some(&(_, state)) =
-                    Self::SIMPLE.iter().find(|(kw, _)| *kw == self.peek_text())
-                {
-                    self.push(state);
-                    return;
-                }
+                let (item_name, span) = self.assemble_op_name(start_token, end_token);
 
-                // Check dialect-registerd module items
-                let suffix_text = if self.peek_kind_at(1) == IrTokenKind::Dot
-                    && self.peek_kind_at(2) == IrTokenKind::Identifier
-                {
-                    self.peek_text_at(2).to_string()
-                } else {
-                    String::new()
-                };
+                let handler = self.lookup_op(&item_name, ParseContext::ModuleItem);
 
-                let handler = { self.lookup_module_item(&prefix, &suffix_text) };
-
-                if let Some(dialect) = handler.as_ref().map(|h| h.get_cst_parser()).flatten() {
-                    self.advance(); // prefix
-                    if !suffix_text.is_empty() {
-                        self.advance(); // '.'
-                        self.advance(); // suffix
-                    }
-
-                    let item_name = if suffix_text.is_empty() {
-                        prefix.to_string()
-                    } else {
-                        format!("{}.{}", prefix, suffix_text)
-                    };
-
+                if let Some(parser) = handler.as_ref().and_then(|h| h.get_cst_parser()) {
                     let item = self.alloc_str(&item_name);
-                    dialect.parse_module_item(self, item, emitter);
+                    self.current_op_name =
+                        Some(unsafe { std::mem::transmute::<&str, &'buf str>(item) });
+                    self.current_op_span = span;
+                    // Dialect stamps hint on its own node via set_node_dialect()
+                    parser.parse(self, ParseContext::ModuleItem, emitter);
+                    self.current_op_name = None;
+                    self.current_op_span = Span::new(0, 0);
                     return;
                 }
 
-                // No exact match - contextual error
                 self.emit_unknown_module_item(emitter, prefix.borrow());
                 self.error_and_recover(State::RecoverToModule);
             }
-
             _ => {
                 emitter
                     .error(self.pos, UnexpectedToken::message(&self.peek_text()))
@@ -1452,1741 +1592,76 @@ impl<'buf> Parser<'buf> {
         }
     }
 
-    /// Emit a contextual error for an unknown module-level identifier.
-    /// Narrows candidates to the matched prefix's suffixes when possible.
-    fn emit_unknown_module_item(&self, emitter: &Emitter<'_, TokenIndex>, prefix: &str) {
-        let prefix_suffixes: Vec<&str> = Self::DOTTED
-            .iter()
-            .filter(|(p, _, _)| *p == prefix)
-            .map(|(_, s, _)| *s)
-            .collect();
-
-        if !prefix_suffixes.is_empty() {
-            // Known prefix — unknown or misspelled suffix
-            let suffix = if self.peek_kind_at(1) == IrTokenKind::Dot
-                && self.peek_kind_at(2) == IrTokenKind::Identifier
-            {
-                self.peek_text_at(2)
-            } else {
-                Cow::Borrowed("")
-            };
-
-            let msg = AnnotatedString::builder()
-                .plain("unknown module item ")
-                .styled(format!("`{}.{}`", prefix, suffix), diag::OP)
-                .build();
-
-            let mut b = emitter.error(self.pos, msg);
-
-            if let Some((suggested, dist)) = closest_match(&suffix, &prefix_suffixes, 3) {
-                let confidence = match dist {
-                    1 => AnnotatedString::builder()
-                        .styled("1 character off", diag::DIM)
-                        .build(),
-                    2 => AnnotatedString::builder()
-                        .styled("2 characters off", diag::DIM)
-                        .build(),
-                    _ => AnnotatedString::builder()
-                        .styled("similar name", diag::DIM)
-                        .build(),
-                };
-                b = b
-                    .begin_annotation()
-                    .help_rel_span(
-                        Span::new(0, suffix.len()),
-                        AnnotatedString::builder()
-                            .plain("Did you mean ")
-                            .styled(format!("`{prefix}.{suggested}`"), diag::GOOD)
-                            .plain("? (")
-                            .extend(confidence)
-                            .plain(")")
-                            .build(),
-                    )
-                    .end_annotation();
-            } else {
-                b = b
-                    .begin_annotation()
-                    .help_rel_span(
-                        Span::new(0, prefix.len()),
-                        AnnotatedString::builder()
-                            .plain("Valid forms for ")
-                            .styled(format!("`{prefix}`"), diag::KW)
-                            .plain(": ")
-                            .styled(
-                                humanize_list_truncated(
-                                    prefix_suffixes.iter().map(|s| format!("`{prefix}.{s}`")),
-                                    ListKind::Disjunction,
-                                    6,
-                                    3,
-                                    2,
-                                ),
-                                diag::GOOD,
-                            )
-                            .build(),
-                    )
-                    .end_annotation();
-            }
-
-            b.emit().ok();
-        } else {
-            // Completely unknown prefix
-            let dotted_full: Vec<String> = Self::DOTTED
-                .iter()
-                .map(|(p, s, _)| format!("{p}.{s}"))
-                .collect();
-            let simple_full: Vec<String> =
-                Self::SIMPLE.iter().map(|(kw, _)| kw.to_string()).collect();
-
-            let typed = if self.peek_kind_at(1) == IrTokenKind::Dot
-                && self.peek_kind_at(2) == IrTokenKind::Identifier
-            {
-                format!("{}.{}", prefix, self.peek_text_at(2))
-            } else {
-                prefix.to_string()
-            };
-
-            let msg = AnnotatedString::builder()
-                .plain("unexpected module-level item ")
-                .styled(format!("`{typed}`"), diag::OP)
-                .build();
-
-            let mut b = emitter.error(self.pos, msg).code(UnexpectedToken::CODE);
-
-            let all_cands: Vec<&str> = dotted_full
-                .iter()
-                .chain(simple_full.iter())
-                .map(|s| s.as_str())
-                .collect();
-
-            if let Some((suggested, dist)) = closest_match(&typed, &all_cands, 4) {
-                let confidence = match dist {
-                    1 => AnnotatedString::builder()
-                        .styled("1 character off", diag::DIM)
-                        .build(),
-                    2 => AnnotatedString::builder()
-                        .styled("2 characters off", diag::DIM)
-                        .build(),
-                    _ => AnnotatedString::builder()
-                        .styled("similar name", diag::DIM)
-                        .build(),
-                };
-                b = b
-                    .begin_annotation()
-                    .help_rel_span(
-                        Span::new(0, typed.len()),
-                        AnnotatedString::builder()
-                            .plain("Did you mean ")
-                            .styled(format!("`{suggested}`"), diag::GOOD)
-                            .plain("? (")
-                            .extend(confidence)
-                            .plain(")")
-                            .build(),
-                    )
-                    .end_annotation();
-            } else {
-                // No close match — show all valid module items truncated
-                let all_items: Vec<String> = dotted_full
-                    .iter()
-                    .chain(simple_full.iter())
-                    .map(|s| format!("`{s}`"))
-                    .collect();
-
-                b = b
-                    .begin_annotation()
-                    .help_rel_span(
-                        Span::new(0, typed.len()),
-                        AnnotatedString::builder()
-                            .plain("Expected a module-level item: ")
-                            .styled(
-                                humanize_list_truncated(
-                                    all_items.iter().map(|s| s.as_str()),
-                                    ListKind::Disjunction,
-                                    8,
-                                    4,
-                                    2,
-                                ),
-                                diag::GOOD,
-                            )
-                            .build(),
-                    )
-                    .end_annotation();
-            }
-
-            b.emit().ok();
+    /// Loop body for nested `module { ... }`: dispatch items until `}` or EOF.
+    fn handle_nested_module_items(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        if self.at_eof() || self.at(IrTokenKind::RBrace) {
+            return; // NestedModuleClose will consume }
         }
+        self.push(State::NestedModuleItems); // re-push loop
+        self.handle_module_item(emitter);
     }
 
-    fn handle_file_decl(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        self.open_node(NodeKind::FileDecl);
-
-        self.advance(); // #
-        self.advance(); // file
-
-        // #file = "./main.rs"
-        self.expect(IrTokenKind::Dollar, emitter);
-        self.expect(IrTokenKind::Identifier, emitter);
-        self.expect(IrTokenKind::Eq, emitter);
-        self.expect(IrTokenKind::StringLiteral, emitter);
+    /// Close a nested `module { ... }` block: consume `}`, optional `;`,
+    /// then commit the `NodeKind::Module` checkpoint as a child.
+    fn handle_nested_module_close(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        self.expect(IrTokenKind::RBrace, emitter);
         self.eat_semi();
-        self.close_and_add_child();
+        self.close_and_add_child(); // NodeKind::Module
     }
 
-    fn handle_alias_decl(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        self.open_node(NodeKind::AliasDecl);
+    /// Parse `extend(#base) { key = val, ... }`.
+    ///
+    /// Called after `=` in an attr alias; `AliasFinish` follows on the stack.
+    /// Produces a `NodeKind::ExtendAttr` child with:
+    ///   - a `Name` child for the base attr (`#base`)
+    ///   - an `AttrDict` child for the extra entries
+    fn handle_extend_attr(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        self.open_node(NodeKind::ExtendAttr);
+        self.advance(); // extend
 
-        self.advance(); // alias
-        self.expect(IrTokenKind::Identifier, emitter);
+        self.expect(IrTokenKind::LParen, emitter); // (
 
-        if self.eat(IrTokenKind::LAngle) {
-            self.push_then(State::GenericParams, State::AliasDeclRhs);
+        // Base attr reference: #name
+        if self.at(IrTokenKind::Hash) {
+            self.advance(); // #
+            if !self.eat_dotted_name(emitter) {
+                emitter
+                    .error(self.pos, "expected attribute name after `#` in `extend`")
+                    .emit()
+                    .ok();
+                self.has_error = true;
+            }
         } else {
-            self.push(State::AliasDeclRhs);
-        }
-    }
-
-    fn handle_alias_decl_rhs(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        self.expect(IrTokenKind::Eq, emitter);
-
-        // check if a dialect claims this alias otherwise fallback to types for now.
-
-        let handler = self.lookup_alias_handler();
-
-        if let Some(handler) = handler.as_ref().map(|h| h.get_cst_parser()).flatten() {
-            handler.parse_alias_rhs(self, emitter);
-            self.push(State::AliasDeclFinish);
-        } else {
-            self.push_then(State::Type, State::AliasDeclFinish);
-        }
-    }
-
-    fn handle_alias_decl_finish(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
-        self.eat_semi();
-        self.close_and_add_child();
-    }
-
-    fn handle_import_decl(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
-        self.open_node(NodeKind::ImportDecl);
-
-        self.advance(); // import
-        // @Name [ as @Alias ] | @Name::*
-        while self.at(IrTokenKind::At)
-            || self.at(IrTokenKind::Identifier)
-            || self.at(IrTokenKind::ColonColon)
-        {
-            self.advance();
+            emitter
+                .error(self.pos, "expected `#attr` as base in `extend(...)`")
+                .emit()
+                .ok();
+            self.has_error = true;
         }
 
-        // optional { from = "..." }
+        self.expect(IrTokenKind::RParen, emitter); // )
+
+        // Extra entries: { key = val, ... }
         if self.at(IrTokenKind::LBrace) {
-            self.advance();
-            let mut d = 1usize;
-            while d > 0 && !self.at_eof() {
-                if self.at(IrTokenKind::LBrace) {
-                    d += 1;
-                }
-                if self.at(IrTokenKind::RBrace) {
-                    d -= 1;
-                }
-                self.advance();
-            }
+            self.parse_native(State::AttrDict, emitter);
+        } else {
+            emitter
+                .error(self.pos, "expected `{ ... }` after `extend(#base)`")
+                .emit()
+                .ok();
+            self.has_error = true;
         }
 
-        self.eat_semi();
-        self.close_and_add_child();
+        self.close_and_add_child(); // ExtendAttr
     }
 
-    fn handle_named_metadata(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        self.open_node(NodeKind::NamedMetadata);
-
+    // `!name = !type`
+    fn handle_type_alias(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        self.open_node(NodeKind::TypeAlias);
         self.advance(); // !
-        self.eat_dotted_ident();
-        self.expect(IrTokenKind::Eq, emitter);
-        self.expect(IrTokenKind::Bang, emitter);
-        self.expect(IrTokenKind::LBrace, emitter);
-        let mut d = 1usize;
-        while d > 0 && !self.at_eof() {
-            if self.at(IrTokenKind::LBrace) {
-                d += 1;
-            }
-            if self.at(IrTokenKind::RBrace) {
-                d -= 1;
-            }
-            self.advance();
-        }
-        self.eat_semi();
-        self.close_and_add_child();
-    }
-
-    fn handle_struct_def(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        self.open_node(NodeKind::StructDef);
-        self.advance(); // struct
-        self.advance(); // .
-        self.advance(); // def
-
-        // @Name
-        if !self.eat_global_ref(emitter) {
-            self.error_and_recover(State::RecoverToModule);
-            return;
-        }
-
-        if self.at(IrTokenKind::LParen) {
-            self.push_then(State::StructTypeParams, State::StructBody);
-            return;
-        }
-
-        if !self.expect(IrTokenKind::LBrace, emitter) {
-            self.error_and_recover(State::RecoverToModule);
-            return;
-        }
-        self.push(State::StructFields);
-    }
-
-    fn handle_struct_fields(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        if self.eat(IrTokenKind::RBrace) {
-            self.close_and_add_child();
-            return;
-        }
-
-        if self.at_eof() {
-            emitter
-                .error(self.pos, "unterminated struct body; expected `}`")
-                .emit()
-                .ok();
-            self.error_and_recover(State::RecoverToModule);
-            return;
-        }
-
-        // field: name : !type [ !meta { ... } ] [ #loc(...) ]
-        self.open_node(NodeKind::StructField);
-
-        if !self.at(IrTokenKind::Identifier) {
-            emitter
-                .error(
-                    self.pos,
-                    AnnotatedString::builder()
-                        .plain("expected a field name but found ")
-                        .styled(format!("`{}`", self.peek_text()), diag::OP)
-                        .build(),
-                )
-                .begin_annotation()
-                .help(
-                    None,
-                    AnnotatedString::builder()
-                        .plain("Struct fields start with an identifier: ")
-                        .styled("`my_field : !i32`", diag::EXAMPLE)
-                        .build(),
-                )
-                .end_annotation()
-                .emit()
-                .ok();
-            self.error_and_recover(State::RecoverToModule);
-            return;
-        }
-
-        if !self.eat_dotted_name(emitter) {
-            self.error_and_recover(State::RecoverToModule);
-            return;
-        }
-
-        if !self.expect(IrTokenKind::Colon, emitter) {
-            self.error_and_recover(State::RecoverToModule);
-            return;
-        }
-
-        self.push_then(State::Type, State::StructFieldAnnot);
-    }
-
-    fn handle_struct_field_annot(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
-        // Optional !meta { ... }
-        if self.at(IrTokenKind::Bang) {
-            self.push_then(State::MetaAnnot, State::StructFieldAnnot);
-            return;
-        }
-
-        // Optional #loc(...)
-        if self.at(IrTokenKind::Hash) && self.peek_text_at(1) == "loc" {
-            self.push_then(State::LocAnnot, State::StructFieldAnnot);
-            return;
-        }
-
-        self.push(State::StructFieldFinish);
-    }
-
-    fn handle_struct_field_finish(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        let had_comma = self.eat(IrTokenKind::Comma);
-        self.close_and_add_child(); // Struct field
-
-        if self.eat(IrTokenKind::RBrace) {
-            self.close_and_add_child(); // StructDef node
-            return;
-        }
-
-        if self.at_eof() {
-            emitter
-                .error(self.pos, "unterminated struct body; expected `}`")
-                .fixit(Fix::rel_insert(0, "}", Some("Insert closing `}`")))
-                .emit()
-                .ok();
-            self.error_and_recover(State::RecoverToModule);
-            return;
-        }
-
-        if !had_comma && self.at(IrTokenKind::Identifier) {
-            emitter
-                .error(self.pos, "missing `,` between struct fields")
-                .fixit(Fix::rel_insert(0, ",", Some("Insert `,`")))
-                .emit()
-                .ok();
-            // Don't push RecoverToModule — continue parsing fields
-        }
-
-        self.push(State::StructFields);
-    }
-
-    fn handle_struct_type_params(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        self.open_node(NodeKind::TypeParamList);
-
-        if !self.expect(IrTokenKind::LParen, emitter) {
-            self.error_and_recover(State::RecoverToModule);
-            return;
-        }
-
-        if self.eat(IrTokenKind::RParen) {
-            // Empty () — error, struct needs at least one type param if parens present
-            emitter
-                .error(
-                    self.pos,
-                    AnnotatedString::builder()
-                        .plain("empty type parameter list — remove ")
-                        .styled("`()`", diag::KW)
-                        .plain(" if the struct has no type parameters")
-                        .build(),
-                )
-                .emit()
-                .ok();
-            self.close_and_add_child();
-            return;
-        }
-
-        self.push_then(State::StructTypeParam, State::StructTypeParamsNext);
-    }
-
-    fn handle_struct_type_param(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        self.handle_type_param(emitter);
-    }
-
-    fn handle_struct_type_params_next(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        if self.eat(IrTokenKind::RParen) {
-            self.close_and_add_child(); // TypeParamList
-            return;
-        }
-
-        if self.at_eof() {
-            emitter
-                .error(
-                    self.pos,
-                    AnnotatedString::builder()
-                        .plain("unterminated type parameter list; expected ")
-                        .styled("`)`", diag::KW)
-                        .build(),
-                )
-                .fixit(Fix::rel_insert(0, ")", Some("Insert closing `)`")))
-                .emit()
-                .ok();
-            self.error_and_recover(State::RecoverToModule);
-            return;
-        }
-
-        if !self.at(IrTokenKind::Comma) {
-            if self.at(IrTokenKind::Dollar) {
-                emitter
-                    .error(self.pos, "missing `,` between type parameters")
-                    .fixit(Fix::rel_insert(0, ", ", Some("Insert `,`")))
-                    .emit()
-                    .ok();
-                self.push_then(State::StructTypeParam, State::StructTypeParamsNext);
-                return;
-            }
-            emitter
-                .error(
-                    self.pos,
-                    AnnotatedString::builder()
-                        .plain("expected ")
-                        .styled("`,`", diag::KW)
-                        .plain(" or ")
-                        .styled("`)`", diag::KW)
-                        .plain(" in type parameter list but found ")
-                        .styled(format!("`{}`", self.peek_text()), diag::OP)
-                        .build(),
-                )
-                .emit()
-                .ok();
-            self.error_and_recover(State::RecoverToModule);
-            return;
-        }
-
-        self.advance(); // ,
-
-        if self.eat(IrTokenKind::RParen) {
-            self.close_and_add_child(); // trailing comma
-            return;
-        }
-
-        self.push_then(State::StructTypeParam, State::StructTypeParamsNext);
-    }
-
-    fn handle_struct_body(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        if !self.expect(IrTokenKind::LBrace, emitter) {
-            self.error_and_recover(State::RecoverToModule);
-            return;
-        }
-        self.push(State::StructFields);
-    }
-
-    fn handle_func_def(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        self.open_node(NodeKind::FuncDef);
-        self.advance(); // func
-        self.advance(); // .
-        self.advance(); // def
-
-        if !self.eat_func_name(emitter) {
-            self.error_and_recover(State::RecoverToModule);
-            return;
-        }
-
-        self.push_then(State::ParamList, State::FuncDefAfterParams);
-    }
-
-    fn handle_func_extern(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        self.open_node(NodeKind::FuncExtern);
-        self.advance(); // func
-        self.advance(); // .
-        self.advance(); // extern
-
-        if !self.eat_func_name(emitter) {
-            self.error_and_recover(State::RecoverToModule);
-            return;
-        }
-
-        self.push_then(State::ParamList, State::FuncExternFinish);
-    }
-
-    fn handle_func_extern_finish(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
-        if self.at(IrTokenKind::Arrow) {
-            self.advance();
-            self.push_then(State::Type, State::FuncExternFinish);
-            return;
-        }
-
-        if self.at(IrTokenKind::LBrace) && self.looks_like_attr_dict() {
-            self.push_then(State::AttrDict, State::FuncExternFinish);
-            return;
-        }
-        if self.at(IrTokenKind::Bang) {
-            self.push_then(State::MetaAnnot, State::FuncExternFinish);
-            return;
-        }
-        self.eat_semi();
-        self.close_and_add_child();
-    }
-
-    fn handle_func_generic(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        self.open_node(NodeKind::FuncGeneric);
-        self.advance(); // func
-        self.advance(); // .
-        self.advance(); // generic
-
-        if !self.eat_func_name(emitter) {
-            self.error_and_recover(State::RecoverToModule);
-            return;
-        }
-        self.push_then(State::ParamList, State::FuncDefAfterParams);
-    }
-
-    fn handle_func_constraint(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        self.open_node(NodeKind::FuncConstraint);
-        self.advance(); // func
-        self.advance(); // .
-        self.advance(); // constraint
-
-        if !self.eat_func_name(emitter) {
-            self.error_and_recover(State::RecoverToModule);
-            return;
-        }
-        self.push_then(State::ParamList, State::FuncDefAfterParams);
-    }
-
-    fn handle_func_def_after_params(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
-        // Optional return type: -> !type
-        if self.eat(IrTokenKind::Arrow) {
-            self.push_then(State::Type, State::FuncDefFinish);
-            return;
-        }
-
-        self.push(State::FuncDefFinish);
-    }
-
-    fn handle_func_def_finish(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        // Optional attr dict: { cc = "sysv_amd64", linkage = "external" }
-        if self.at(IrTokenKind::LBrace) && self.looks_like_attr_dict() {
-            self.push_then(State::AttrDict, State::FuncDefFinish);
-            return;
-        }
-
-        // Optional !meta { ... }
-        if self.at(IrTokenKind::Bang) {
-            self.push_then(State::MetaAnnot, State::FuncDefFinish);
-            return;
-        }
-
-        // Optional #loc(...)
-        if self.at(IrTokenKind::Hash) && self.peek_text_at(1) == "loc" {
-            self.push_then(State::LocAnnot, State::FuncDefFinish);
-            return;
-        }
-
-        // Body region: { ^entry: ... }
-        if self.at(IrTokenKind::LBrace) {
-            self.push_then(State::Region, State::FuncDefClose);
-            return;
-        }
-
-        // No body — forward declaration ends here
-        if self.at(IrTokenKind::Semi)
-            || self.at(IrTokenKind::FileEnd)
-            || self.at(IrTokenKind::Identifier)
-            || self.at(IrTokenKind::Hash)
-            || self.at(IrTokenKind::Bang)
-        {
-            self.eat_semi();
-            self.close_and_add_child();
-            return;
-        }
-
-        // Unexpected token — emit contextual error
-        emitter
-            .error(
-                self.pos,
-                AnnotatedString::builder()
-                    .plain("expected function body ")
-                    .styled("`{`", diag::KW)
-                    .plain(", attribute dict, ")
-                    .styled("`!meta`", diag::KW)
-                    .plain(", or ")
-                    .styled("`#loc`", diag::KW)
-                    .plain(" but found ")
-                    .styled(format!("`{}`", self.peek_text()), diag::OP)
-                    .build(),
-            )
-            .begin_annotation()
-            .help(
-                None,
-                AnnotatedString::builder()
-                    .plain("A function ends with a body ")
-                    .styled("`{ ^entry: ... }`", diag::EXAMPLE)
-                    .plain(" or ")
-                    .styled("`;`", diag::KW)
-                    .plain(" for a forward declaration")
-                    .build(),
-            )
-            .end_annotation()
-            .emit()
-            .ok();
-        self.error_and_recover(State::RecoverToModule);
-    }
-
-    fn handle_param_list(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        self.open_node(NodeKind::ParamList);
-
-        if !self.expect(IrTokenKind::LParen, emitter) {
-            self.error_and_recover(State::RecoverToModule);
-            return;
-        }
-
-        // Empty: ()
-        if self.eat(IrTokenKind::RParen) {
-            self.close_and_add_child();
-            return;
-        }
-
-        // Varargs only: (...)
-        if self.at(IrTokenKind::DotDotDot) {
-            self.advance();
-            self.expect(IrTokenKind::RParen, emitter);
-            self.close_and_add_child();
-            return;
-        }
-
-        let first_state = if self.at(IrTokenKind::Dollar) {
-            State::TypeParam
-        } else {
-            State::Param
-        };
-        self.push_then(first_state, State::ParamListNext);
-    }
-
-    fn handle_param_list_next(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        if self.eat(IrTokenKind::RParen) {
-            self.close_and_add_child();
-            return;
-        }
-
-        if self.at_eof() {
-            emitter
-                .error(self.pos, "unterminated parameter list; expected `)`")
-                .fixit(Fix::rel_insert(0, ")", Some("Insert closing `)`")))
-                .emit()
-                .ok();
-            self.error_and_recover(State::RecoverToModule);
-            return;
-        }
-
-        // Missing separator — recover and continue if next looks like a param
-        if !self.at(IrTokenKind::Comma) {
-            if self.at(IrTokenKind::Percentage) || self.at(IrTokenKind::Dollar) {
-                // Looks like next param — emit missing comma error but keep going
-                emitter
-                    .error(self.pos, "missing `,` between parameters")
-                    .fixit(Fix::rel_insert(0, ", ", Some("Insert `,`")))
-                    .emit()
-                    .ok();
-                self.push_then(State::Param, State::ParamListNext);
-                return;
-            }
-
-            emitter
-                .error(
-                    self.pos,
-                    format!(
-                        "expected `,` or `)` in parameter list, found `{}`",
-                        self.peek_text()
-                    ),
-                )
-                .begin_annotation()
-                .help(
-                    None,
-                    "Parameters are separated by commas: `(%a: !i64, %b: !i32)`",
-                )
-                .end_annotation()
-                .emit()
-                .ok();
-            self.error_and_recover(State::RecoverToModule);
-            return;
-        }
-
-        self.advance(); // consume ,
-
-        // Trailing comma before ) is allowed
-        if self.eat(IrTokenKind::RParen) {
-            self.close_and_add_child();
-            return;
-        }
-
-        // C-style varargs at end: (%fmt: !ptr<!u8>, ...)
-        if self.at(IrTokenKind::DotDotDot) {
-            self.advance();
-            self.expect(IrTokenKind::RParen, emitter);
-            self.close_and_add_child();
-            return;
-        }
-
-        let next = if self.at(IrTokenKind::Dollar) {
-            State::TypeParam
-        } else {
-            State::Param
-        };
-        self.push_then(next, State::ParamListNext);
-    }
-
-    fn handle_param(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        self.open_node(NodeKind::Param);
-
-        // Optional #const prefix: #const %name : !type
-        if self.at(IrTokenKind::Hash) && self.peek_text_at(1) == "const" {
-            self.open_node(NodeKind::ConstAnnot);
-            self.advance(); // #
-            self.advance(); // const
-            self.close_and_add_child();
-        }
-
-        // %name
-        if !self.eat_value_id(emitter) {
-            self.error_and_recover(State::RecoverToModule);
-            return;
-        }
-
-        // Optional register hint before type colon: %name:rcx : !type
-        // Disambiguate: :rcx (hint) vs : !type (type annotation)
-        // Hint = Colon + Identifier (no Bang after)
-        // Type = Colon + Bang
-        if self.at(IrTokenKind::Colon)
-            && self.try_peek_kind_at(1) == Some(IrTokenKind::Identifier)
-            && self.try_peek_kind_at(2) == Some(IrTokenKind::Colon)
-        {
-            self.advance(); // :
-            self.open_node(NodeKind::RegHint);
-            self.advance(); // reg name
-            self.close_and_add_child();
-        }
-
-        // Type annotation: : !type
-        if !self.expect(IrTokenKind::Colon, emitter) {
-            self.error_and_recover(State::RecoverToModule);
-            return;
-        }
-
-        self.push_then(State::Type, State::ParamTypeAnnot);
-    }
-
-    fn handle_param_type_annot(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        // #type — shorthand for !type #const (compile-time type value)
-        if self.at(IrTokenKind::Hash) && self.peek_text_at(1) == "type" {
-            // The type was already parsed — replace it with a #type constraint node
-            // #type means: the value IS a type and must be compile-time
-            self.open_node(NodeKind::TypeConstraint);
-            self.advance(); // #
-            self.advance(); // type
-            self.close_and_add_child();
-            self.push(State::ParamFinish);
-            return;
-        }
-
-        // #const suffix — forces compile-time value
-        if self.at(IrTokenKind::Hash) && self.peek_text_at(1) == "const" {
-            self.open_node(NodeKind::ConstAnnot);
-            self.advance(); // #
-            self.advance(); // const
-            self.close_and_add_child();
-        }
-
-        // Optional default value: = literal | %name | @global
-        if self.eat(IrTokenKind::Eq) {
-            match self.peek() {
-                IrTokenKind::IntLiteral
-                | IrTokenKind::FloatLiteral
-                | IrTokenKind::TrueBoolLiteral
-                | IrTokenKind::FalseBoolLiteral
-                | IrTokenKind::StringLiteral => {
-                    self.advance();
-                }
-                IrTokenKind::Percentage => {
-                    self.advance(); // %
-                    self.advance(); // name
-                }
-                IrTokenKind::At => {
-                    self.eat_func_name(emitter);
-                }
-                IrTokenKind::Identifier
-                    if matches!(self.peek_text().borrow(), "zeroinit" | "undef" | "null") =>
-                {
-                    self.advance();
-                }
-                _ => {
-                    emitter
-                        .error(
-                            self.pos,
-                            format!("expected default value, found `{}`", self.peek_text()),
-                        )
-                        .begin_annotation()
-                        .help(
-                            None,
-                            "Default values can be literals (`42`, `3.14`, `true`), \
-                         SSA values (`%x`), globals (`@CONST`), \
-                         or `zeroinit` / `undef` / `null`",
-                        )
-                        .end_annotation()
-                        .emit()
-                        .ok();
-                }
-            }
-        }
-
-        if self.at(IrTokenKind::Bang) && self.peek_text_at(1) == "meta" {
-            self.push_then(State::MetaAnnot, State::ParamFinish);
-            return;
-        }
-
-        self.push(State::ParamFinish);
-    }
-
-    fn handle_param_finish(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
-        self.close_and_add_child();
-    }
-
-    fn handle_func_def_close(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
-        self.eat_semi();
-        self.close_and_add_child(); // FuncDef node
-    }
-
-    fn handle_global_var(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        self.open_node(NodeKind::GlobalVar);
-        self.advance(); // global
-        if !self.eat_func_name(emitter) {
-            self.error_and_recover(State::RecoverToModule);
-            return;
-        }
-        self.expect(IrTokenKind::Colon, emitter);
-        self.push_then(State::Type, State::GlobalVarFinish);
-    }
-
-    fn handle_global_extern(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        self.open_node(NodeKind::GlobalExtern);
-        self.advance(); // global
-        self.advance(); // .
-        self.advance(); // extern
-        if !self.eat_func_name(emitter) {
-            self.error_and_recover(State::RecoverToModule);
-            return;
-        }
-        self.expect(IrTokenKind::Colon, emitter);
-        self.push_then(State::Type, State::FuncExternFinish);
-    }
-
-    fn handle_global_var_finish(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
-        // Optional attr dict { linkage = "external", ... }
-        if self.at(IrTokenKind::LBrace) && self.looks_like_attr_dict() {
-            self.push_then(State::AttrDict, State::GlobalVarFinish);
-            return;
-        }
-
-        // Optional initializer: = value
-        if self.eat(IrTokenKind::Eq) {
-            self.push(State::GlobalVarInitializer);
-            return;
-        }
-
-        // Optional !meta
-        if self.at(IrTokenKind::Bang) {
-            self.push_then(State::MetaAnnot, State::GlobalVarFinish);
-            return;
-        }
-
-        // Optional #loc(...)
-        if self.at(IrTokenKind::Hash) && self.peek_text_at(1) == "loc" {
-            self.push_then(State::LocAnnot, State::StructFieldAnnot);
-            return;
-        }
-
-        self.eat_semi();
-        self.close_and_add_child();
-    }
-
-    fn handle_global_var_initializer(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        // Initializer is one of:
-        //   literal:        42  3.14  true  "hello"
-        //   zeroinit:       zeroinit
-        //   undef:          undef
-        //   null:           null
-        //   aggregate:      { val, val, ... }  or  [ val, val, ... ]
-        //   global ref:     @other_global
-        //   nested region:  { ^entry: ... }  — for func-like globals (rare)
-
-        match self.peek() {
-            IrTokenKind::IntLiteral
-            | IrTokenKind::FloatLiteral
-            | IrTokenKind::TrueBoolLiteral
-            | IrTokenKind::FalseBoolLiteral
-            | IrTokenKind::StringLiteral => {
-                self.advance();
-                self.push(State::GlobalVarFinish);
-            }
-
-            // Keyword constants: zeroinit  undef  null
-            IrTokenKind::Identifier
-                if matches!(self.peek_text().borrow(), "zeroinit" | "undef" | "null") =>
-            {
-                self.advance();
-                self.push(State::GlobalVarFinish);
-            }
-
-            // Global reference: @other_global
-            IrTokenKind::At => {
-                self.eat_func_name(emitter);
-                self.push(State::GlobalVarFinish);
-            }
-
-            // Struct / array aggregate initializer: { val, val, ... }
-            IrTokenKind::LBrace => {
-                self.advance(); // {
-                self.push_then(State::GlobalVarAggregateItems, State::GlobalVarFinish);
-            }
-
-            // Array initializer: [ val, val, ... ]
-            IrTokenKind::LBracket => {
-                self.advance(); // [
-                self.push_then(State::GlobalVarArrayItems, State::GlobalVarFinish);
-            }
-
-            _ => {
-                emitter
-                    .error(
-                        self.pos,
-                        format!("expected initializer value, found `{}`", self.peek_text()),
-                    )
-                    .begin_annotation()
-                    .help(
-                        None,
-                        "Valid initializers: literals (`42`, `3.14`, `true`, `\"str\"`), \
-                     `zeroinit`, `undef`, `null`, struct `{ v, v }`, \
-                     array `[ v, v ]`, or `@global`",
-                    )
-                    .end_annotation()
-                    .emit()
-                    .ok();
-                self.error_and_recover(State::RecoverToModule);
-            }
-        }
-    }
-
-    fn handle_global_var_aggregate_items(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        if self.eat(IrTokenKind::RBrace) {
-            // parent will handle the close
-            return;
-        }
-
-        if self.at_eof() {
-            emitter
-                .error(self.pos, "unterminated aggregate initializer; expected `}`")
-                .fixit(Fix::rel_insert(0, "}", Some("Insert closing `}`")))
-                .emit()
-                .ok();
-            self.error_and_recover(State::RecoverToModule);
-            return;
-        }
-
-        self.consume_initializer_value(emitter);
-        self.eat(IrTokenKind::Comma);
-        self.push(State::GlobalVarAggregateItems);
-    }
-
-    fn handle_global_var_array_items(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        if self.eat(IrTokenKind::RBracket) {
-            return;
-        }
-        if self.at_eof() {
-            emitter
-                .error(self.pos, "unterminated array initializer; expected `]`")
-                .fixit(Fix::rel_insert(0, "]", Some("Insert closing `]`")))
-                .emit()
-                .ok();
-            self.error_and_recover(State::RecoverToModule);
-            return;
-        }
-
-        self.consume_initializer_value(emitter);
-        self.eat(IrTokenKind::Comma);
-        self.push(State::GlobalVarArrayItems);
-    }
-
-    fn consume_initializer_value(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        match self.peek() {
-            IrTokenKind::IntLiteral
-            | IrTokenKind::FloatLiteral
-            | IrTokenKind::TrueBoolLiteral
-            | IrTokenKind::FalseBoolLiteral
-            | IrTokenKind::StringLiteral => {
-                self.advance();
-            }
-
-            IrTokenKind::Identifier
-                if matches!(self.peek_text().borrow(), "zeroinit" | "undef" | "null") =>
-            {
-                self.advance();
-            }
-
-            IrTokenKind::At => {
-                self.eat_func_name(emitter);
-            }
-
-            IrTokenKind::LBrace => {
-                self.advance();
-                let mut depth = 1usize;
-                while depth > 0 && !self.at_eof() {
-                    if self.at(IrTokenKind::LBrace) {
-                        depth += 1;
-                    }
-                    if self.at(IrTokenKind::RBrace) {
-                        depth -= 1;
-                    }
-                    self.advance();
-                }
-            }
-
-            IrTokenKind::LBracket => {
-                self.advance();
-                let mut depth = 1usize;
-                while depth > 0 && !self.at_eof() {
-                    if self.at(IrTokenKind::LBracket) {
-                        depth += 1;
-                    }
-                    if self.at(IrTokenKind::RBracket) {
-                        depth -= 1;
-                    }
-                    self.advance();
-                }
-            }
-
-            _ => {
-                emitter
-                    .error(
-                        self.pos,
-                        format!("expected aggregate element, found `{}`", self.peek_text()),
-                    )
-                    .emit()
-                    .ok();
-                // Advance one token to avoid infinite loop
-                self.advance();
-            }
-        }
-    }
-
-    fn handle_data_section(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        self.open_node(NodeKind::DataSection);
-        self.advance(); // '.'
-        self.advance(); // rodata, data, or bss
-        self.expect(IrTokenKind::LBrace, emitter);
-        self.push(State::DataItems);
-    }
-
-    fn handle_data_items(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        if self.eat(IrTokenKind::RBrace) {
-            self.eat_semi();
-            self.close_and_add_child();
-            return;
-        }
-
-        if self.at_eof() {
-            self.close_and_add_child();
-            return;
-        }
-
-        if !self.expect(IrTokenKind::At, emitter) {
-            self.recover_to_module_boundary();
-            return;
-        }
-
-        self.expect(IrTokenKind::Identifier, emitter);
-        self.expect(IrTokenKind::Colon, emitter);
-        self.skip_until(&[IrTokenKind::At, IrTokenKind::RBrace, IrTokenKind::FileEnd]);
-        self.push(State::DataItems);
-    }
-
-    fn handle_region(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        self.open_node(NodeKind::Region);
-
-        if !self.expect(IrTokenKind::LBrace, emitter) {
-            self.error_and_recover(State::RecoverToBlock);
-            return;
-        }
-
-        self.push(State::RegionBody);
-    }
-
-    fn handle_region_body(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        if self.eat(IrTokenKind::RBrace) {
-            self.close_and_add_child();
-            return;
-        }
-
-        if self.at_eof() {
-            emitter
-                .error(self.pos, "unterminated region; expected `}`")
-                .fixit(Fix::rel_insert(0, "}", Some("Insert closing `}`")))
-                .emit()
-                .ok();
-            self.error_and_recover(State::RecoverToBlock);
-            return;
-        }
-
-        if self.at(IrTokenKind::Caret) {
-            self.push_then(State::Block, State::RegionBody);
-            return;
-        }
-
-        emitter
-            .error(
-                self.pos,
-                AnnotatedString::builder()
-                    .plain("unexpected ")
-                    .styled(format!("`{}`", self.peek_text()), diag::OP)
-                    .plain(" inside a region")
-                    .build(),
-            )
-            .begin_annotation()
-            .help(
-                None,
-                AnnotatedString::builder()
-                    .plain("Regions contain blocks. Each block starts with ")
-                    .styled("`^label:`", diag::EXAMPLE)
-                    .build(),
-            )
-            .end_annotation()
-            .emit()
-            .ok();
-        self.error_and_recover(State::RecoverToBlock);
-    }
-
-    fn handle_block(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        self.open_node(NodeKind::Block);
-
-        // ^label
-        if !self.eat_block_label(emitter) {
-            self.error_and_recover(State::RecoverToBlock);
-            return;
-        }
-
-        // Optional block argument list: (%a: !T, %b: !U)
-        if self.eat(IrTokenKind::LParen) {
-            self.open_node(NodeKind::BlockArgs);
-            if self.eat(IrTokenKind::RParen) {
-                // Empty: ()
-                self.close_and_add_child(); // BlockArgs
-            } else {
-                self.push_then(State::BlockArg, State::BlockArgNext);
-                return;
-            }
-        }
-
-        // : [ !meta { ... } ] ops...
-        self.expect(IrTokenKind::Colon, emitter);
-        if self.at(IrTokenKind::Bang) && self.peek_text_at(1) == "meta" {
-            self.push_then(State::MetaAnnot, State::BlockOps);
-            return;
-        }
-        self.push(State::BlockOps);
-    }
-
-    fn handle_block_arg(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        self.open_node(NodeKind::BlockArg);
-
-        // %name — ValueId node
-        if !self.eat_value_id(emitter) {
-            self.error_and_recover(State::RecoverToBlock);
-            return;
-        }
-
-        // Optional register hint: %name:rcx : !type
-        // Hint = Colon + Identifier NOT followed by another Colon
-        // Type = Colon + Bang
-        if self.at(IrTokenKind::Colon)
-            && self.try_peek_kind_at(1) == Some(IrTokenKind::Identifier)
-            && self.try_peek_kind_at(2) == Some(IrTokenKind::Colon)
-        {
-            self.advance(); // :
-            self.open_node(NodeKind::RegHint);
-            self.advance(); // register name e.g. rcx, xmm0
-            self.close_and_add_child(); // RegHint
-        }
-
-        // : !type  — mandatory type annotation
-        if !self.expect(IrTokenKind::Colon, emitter) {
-            self.error_and_recover(State::RecoverToBlock);
-            return;
-        }
-
-        self.push_then(State::Type, State::BlockArgFinish);
-    }
-
-    fn handle_block_arg_finish(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
-        // Type node was just parsed — it is already a child via close_and_add_child
-        self.close_and_add_child(); // BlockArg — adopts %name [RegHint] Type
-    }
-
-    fn handle_block_arg_next(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        if self.eat(IrTokenKind::RParen) {
-            // Arg list done — close BlockArgs, then parse block body
-            self.close_and_add_child(); // BlockArgs
-            if !self.expect(IrTokenKind::Colon, emitter) {
-                self.error_and_recover(State::RecoverToBlock);
-                return;
-            }
-            if self.at(IrTokenKind::Bang) && self.peek_text_at(1) == "meta" {
-                self.push_then(State::MetaAnnot, State::BlockOps);
-                return;
-            }
-            self.push(State::BlockOps);
-            return;
-        }
-
-        if self.at_eof() {
-            self.mark_error();
-            emitter
-                .error(
-                    self.pos,
-                    AnnotatedString::builder()
-                        .plain("unterminated block argument list; expected ")
-                        .styled("`)`", diag::KW)
-                        .build(),
-                )
-                .fixit(Fix::rel_insert(0, ")", Some("Insert closing `)`")))
-                .emit()
-                .ok();
-            self.error_and_recover(State::RecoverToBlock);
-            return;
-        }
-
-        if !self.at(IrTokenKind::Comma) {
-            self.mark_error();
-            if self.at(IrTokenKind::Percentage) {
-                // Looks like another arg — emit missing comma and recover
-                emitter
-                    .error(
-                        self.pos,
-                        AnnotatedString::builder()
-                            .plain("missing ")
-                            .styled("`,`", diag::KW)
-                            .plain(" between block arguments")
-                            .build(),
-                    )
-                    .fixit(Fix::rel_insert(0, ", ", Some("Insert `,`")))
-                    .emit()
-                    .ok();
-                self.push_then(State::BlockArg, State::BlockArgNext); // ← include continuation
-                return;
-            }
-            emitter
-                .error(
-                    self.pos,
-                    AnnotatedString::builder()
-                        .plain("expected ")
-                        .styled("`,`", diag::KW)
-                        .plain(" or ")
-                        .styled("`)`", diag::KW)
-                        .plain(" in block argument list but found ")
-                        .styled(format!("`{}`", self.peek_text()), diag::OP)
-                        .build(),
-                )
-                .emit()
-                .ok();
-            self.error_and_recover(State::RecoverToBlock);
-            return;
-        }
-
-        self.advance(); // ,
-
-        // Trailing comma before ) is allowed
-        if self.eat(IrTokenKind::RParen) {
-            self.close_and_add_child(); // BlockArgs
-            if !self.expect(IrTokenKind::Colon, emitter) {
-                self.error_and_recover(State::RecoverToBlock);
-                return;
-            }
-            if self.at(IrTokenKind::Bang) && self.peek_text_at(1) == "meta" {
-                self.push_then(State::MetaAnnot, State::BlockOps);
-                return;
-            }
-            self.push(State::BlockOps);
-            return;
-        }
-
-        self.push_then(State::BlockArg, State::BlockArgNext); // ← was missing continuation
-    }
-
-    fn handle_block_ops(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
-        if self.at(IrTokenKind::Caret) || self.at(IrTokenKind::RBrace) || self.at_eof() {
-            self.close_and_add_child();
-            return;
-        }
-        self.push_then(State::Op, State::BlockOps);
-    }
-
-    fn handle_op(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
-        self.open_node(NodeKind::Op);
-
-        // Optional #const prefix — forced compile-time evaluation
-        if self.at(IrTokenKind::Hash) && self.peek_text_at(1) == "const" {
-            self.open_node(NodeKind::ConstAnnot);
-            self.advance(); // #
-            self.advance(); // const
-            self.close_and_add_child();
-        }
-
-        if self.at(IrTokenKind::Percentage) && self.is_result_bind() {
-            self.push_seq(State::OpResultBind, State::OpBody, State::OpFinish);
-            return;
-        }
-
-        self.push_then(State::OpBody, State::OpFinish);
-    }
-
-    fn is_result_bind(&self) -> bool {
-        let mut offset = 0u32;
-        loop {
-            // Expect %
-            if self.peek_kind_at(offset) != IrTokenKind::Percentage {
-                return false;
-            }
-            offset += 1;
-
-            // Expect identifier (first component of possibly dotted name)
-            if self.peek_kind_at(offset) != IrTokenKind::Identifier {
-                return false;
-            }
-            offset += 1;
-
-            // Consume optional dotted suffix: .component (.component)*
-            // e.g. %result.0  %loop.iv  %my.var.2
-            loop {
-                if self.peek_kind_at(offset) != IrTokenKind::Dot {
-                    break;
-                }
-                let next = self.peek_kind_at(offset + 1);
-                if !matches!(next, IrTokenKind::Identifier | IrTokenKind::IntLiteral) {
-                    break;
-                }
-                offset += 2; // consume . and component
-            }
-
-            // = confirms it is a result bind
-            if self.peek_kind_at(offset) == IrTokenKind::Eq {
-                return true;
-            }
-
-            // , continues the result list: %a, %b, %c.0 =
-            if self.peek_kind_at(offset) == IrTokenKind::Comma {
-                offset += 1;
-                continue;
-            }
-
-            // Anything else — not a result bind
-            return false;
-        }
-    }
-
-    /// %a, %b, ... =
-    fn handle_op_result_bind(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        self.open_node(NodeKind::ResultBind);
-        loop {
-            if !self.eat_value_id(emitter) {
-                self.error_and_recover(State::RecoverToBlock);
-                return;
-            }
-            if !self.eat(IrTokenKind::Comma) {
-                break;
-            }
-            if !self.at(IrTokenKind::Percentage) {
-                break;
-            }
-        }
-        if !self.expect(IrTokenKind::Eq, emitter) {
-            self.error_and_recover(State::RecoverToBlock);
-            return;
-        }
-        self.close_and_add_child();
-    }
-
-    pub fn parse_generic_op(&mut self, op_name: &str, _emitter: &Emitter<'_, TokenIndex>) {
-        if let Some(cp) = self.checkpoints.last_mut() {
-            if cp.op_name_hint.is_none() {
-                let id = self
-                    .buf
-                    .value_store
-                    .write()
-                    .expect("write lock")
-                    .string_literals()
-                    .intern(op_name);
-
-                cp.op_name_hint = Some(OpKind::Resolved(id));
-            }
-        }
-        self.push(State::GenericOpOperands);
-    }
-
-    fn handle_generic_op_operands(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        // Operands: %ssa_value  or  @global_ref
-        // Stops at anything else — next token belongs to tail
-        match self.peek() {
-            IrTokenKind::Percentage => {
-                if !self.eat_value_id(emitter) {
-                    self.error_and_recover(State::RecoverToBlock);
-                    return;
-                }
-            }
-            IrTokenKind::At => {
-                // @global  @"external.name"  @ns::func
-                if !self.eat_global_ref(emitter) {
-                    self.error_and_recover(State::RecoverToBlock);
-                    return;
-                }
-            }
-            // Literals are also valid operands in some ops
-            IrTokenKind::IntLiteral
-            | IrTokenKind::FloatLiteral
-            | IrTokenKind::TrueBoolLiteral
-            | IrTokenKind::FalseBoolLiteral
-            | IrTokenKind::StringLiteral => {
-                self.eat_literal(emitter);
-            }
-            // Nothing recognisable — operand list is done
-            _ => {
-                self.push(State::GenericOpTail);
-                return;
-            }
-        }
-
-        if self.eat(IrTokenKind::Comma) {
-            // Peek to decide whether another operand follows
-            // or the comma was a separator before { : ! #
-            if matches!(
-                self.peek(),
-                IrTokenKind::Percentage
-                    | IrTokenKind::At
-                    | IrTokenKind::IntLiteral
-                    | IrTokenKind::FloatLiteral
-                    | IrTokenKind::TrueBoolLiteral
-                    | IrTokenKind::FalseBoolLiteral
-                    | IrTokenKind::StringLiteral
-            ) {
-                self.push(State::GenericOpOperands);
-                return;
-            }
-        }
-
-        self.push(State::GenericOpTail);
-    }
-
-    fn handle_generic_op_tail(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
-        // 1. Attr dict
-        if self.at(IrTokenKind::LBrace) && self.looks_like_attr_dict() {
-            self.push_then(State::AttrDict, State::GenericOpTail);
-            return;
-        }
-
-        // 2. Type sig
-        if self.at(IrTokenKind::Colon) {
-            self.push_then(State::GenericOpTypeSig, State::GenericOpTail);
-            return;
-        }
-
-        // 3. !meta
-        if self.at(IrTokenKind::Bang) && self.peek_text_at(1) == "meta" {
-            self.push_then(State::MetaAnnot, State::GenericOpTail);
-            return;
-        }
-
-        // 4. #loc
-        if self.at(IrTokenKind::Hash) && self.peek_text_at(1) == "loc" {
-            self.push_then(State::LocAnnot, State::GenericOpTail);
-            return;
-        }
-
-        // 5. Regions
-        if self.at(IrTokenKind::LBrace) && !self.looks_like_attr_dict() {
-            self.push_then(State::GenericOpRegions, State::GenericOpTail);
-            return;
-        }
-
-        self.eat_semi();
-        self.close_and_add_child();
-    }
-
-    fn handle_generic_op_type_sig(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
-        self.eat(IrTokenKind::Colon); // :
-        self.open_node(NodeKind::TypeSig);
-
-        if self.at(IrTokenKind::LParen) {
-            self.advance(); // (
-            if self.eat(IrTokenKind::RParen) {
-                if self.eat(IrTokenKind::Arrow) {
-                    self.push(State::GenericOpTypeSigOutput);
-                } else {
-                    self.close_and_add_child();
-                }
-                return;
-            }
-            self.push_then(State::Type, State::GenericOpTypeSigNext);
-            return;
-        }
-
-        self.push_then(State::Type, State::GenericOpTypeSigClose);
-    }
-
-    // Reached after a single : !T — checks for optional ->
-    fn handle_generic_op_type_sig_close(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
-        if self.eat(IrTokenKind::Arrow) {
-            // Has output — dispatch on ( vs !
-            if self.at(IrTokenKind::LParen) {
-                self.advance(); // (
-                if self.eat(IrTokenKind::RParen) {
-                    self.close_and_add_child(); // -> () empty output
-                    return;
-                }
-                self.push_then(State::Type, State::GenericOpTypeSigOutputNext);
-                return;
-            }
-            // Single output type
-            self.push_then(State::Type, State::GenericOpTypeSigDone);
-            return;
-        }
-        // No arrow — the single type is the only annotation
-        self.close_and_add_child(); // TypeSig
-    }
-
-    // Reached after -> was already consumed — parse output type(s)
-    fn handle_generic_op_type_sig_output(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
-        if self.at(IrTokenKind::LParen) {
-            self.advance(); // (
-            if self.eat(IrTokenKind::RParen) {
-                self.close_and_add_child(); // -> () empty output
-                return;
-            }
-            self.push_then(State::Type, State::GenericOpTypeSigOutputNext);
-            return;
-        }
-        // Single output: -> !T
-        self.push_then(State::Type, State::GenericOpTypeSigDone);
-    }
-
-    fn handle_generic_op_type_sig_next(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        if self.eat(IrTokenKind::Comma) {
-            if self.at(IrTokenKind::RParen) {
-                self.advance(); // trailing comma
-                if self.eat(IrTokenKind::Arrow) {
-                    self.push(State::GenericOpTypeSigOutput);
-                    return;
-                }
-                self.close_and_add_child();
-                return;
-            }
-            self.push_then(State::Type, State::GenericOpTypeSigNext);
-            return;
-        }
-        if self.eat(IrTokenKind::RParen) {
-            if self.eat(IrTokenKind::Arrow) {
-                self.push(State::GenericOpTypeSigOutput);
-                return;
-            }
-            self.close_and_add_child();
-            return;
-        }
-        self.mark_error();
-        emitter
-            .error(
-                self.pos,
-                AnnotatedString::builder()
-                    .plain("expected ")
-                    .styled("`,`", diag::KW)
-                    .plain(" or ")
-                    .styled("`)`", diag::KW)
-                    .plain(" in type signature but found ")
-                    .styled(format!("`{}`", self.peek_text()), diag::OP)
-                    .build(),
-            )
-            .emit()
-            .ok();
-        self.skip_until(&[
-            IrTokenKind::Bang,
-            IrTokenKind::Hash,
-            IrTokenKind::LBrace,
-            IrTokenKind::Caret,
-            IrTokenKind::RBrace,
-            IrTokenKind::Semi,
-            IrTokenKind::FileEnd,
-        ]);
-        self.close_and_add_child();
-    }
-
-    fn handle_generic_op_type_sig_output_next(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        if self.eat(IrTokenKind::Comma) {
-            if self.at(IrTokenKind::RParen) {
-                self.advance(); // trailing comma
-                self.close_and_add_child(); // TypeSig
-                return;
-            }
-            self.push_then(State::Type, State::GenericOpTypeSigOutputNext);
-            return;
-        }
-        if self.eat(IrTokenKind::RParen) {
-            self.close_and_add_child(); // TypeSig
-            return;
-        }
-        self.mark_error();
-        emitter
-            .error(
-                self.pos,
-                AnnotatedString::builder()
-                    .plain("expected ")
-                    .styled("`,`", diag::KW)
-                    .plain(" or ")
-                    .styled("`)`", diag::KW)
-                    .plain(" in output type list but found ")
-                    .styled(format!("`{}`", self.peek_text()), diag::OP)
-                    .build(),
-            )
-            .emit()
-            .ok();
-        self.close_and_add_child();
-    }
-
-    fn handle_generic_op_type_sig_done(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
-        self.close_and_add_child(); // TypeSig
-    }
-
-    fn handle_generic_op_regions(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
-        if self.at(IrTokenKind::LBrace) && !self.looks_like_attr_dict() {
-            self.push(State::Region);
-        }
-    }
-
-    fn handle_op_body(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        self.open_node(NodeKind::OpBody);
-
-        let old_pos = self.pos;
-
-        if self.eat_op_name(emitter) == 0 {
-            self.error_and_recover(State::RecoverToBlock);
-            return;
-        }
-
-        let (op_name, op_span) = self.assemble_op_name(old_pos, self.pos());
-        if let Some(p) = self
-            .lookup_op(op_name)
-            .as_ref()
-            .map(|h| h.get_cst_parser())
-            .flatten()
-        {
-            if let Some(cp) = self.checkpoints.last_mut() {
-                let id = self
-                    .buf
-                    .value_store
-                    .write()
-                    .expect("write lock")
-                    .string_literals()
-                    .intern(op_name);
-
-                cp.op_name_hint = Some(OpKind::Plugin {
-                    op: id,
-                    dialect: p.name(),
-                });
-                cp.op_flags_hint = p.flags(op_name);
-                // op_flag = cp.op_flags_hint;
-            }
-
-            self.save_token(old_pos);
-            if !p.parse_op(self, op_name, op_span, emitter) {
-                self.error_and_recover(State::RecoverToBlock);
-            }
-            self.restore_token();
-        } else {
-            self.parse_generic_op(op_name, emitter);
-            return;
-        };
-    }
-
-    fn handle_op_tail(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
-        if self.at(IrTokenKind::Bang) {
-            self.push_then(State::MetaAnnot, State::OpTail);
-            return;
-        }
-        if self.at(IrTokenKind::Hash) && self.peek_text_at(1) == "loc" {
-            self.push_then(State::LocAnnot, State::OpTail);
-            return;
-        }
-    }
-
-    fn handle_op_finish(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
-        self.eat_semi();
-        self.close_and_add_child();
+        self.expect(IrTokenKind::Identifier, emitter); // name
+        self.expect(IrTokenKind::Eq, emitter); // =
+        self.push_then(State::Type, State::AliasFinish);
     }
 
     fn handle_type(&mut self, emitter: &Emitter<'_, TokenIndex>) {
@@ -3217,11 +1692,11 @@ impl<'buf> Parser<'buf> {
                 self.expect(IrTokenKind::LAngle, emitter);
                 self.push_then(State::Type, State::ArrayTypeDim);
             }
-            "memref" => {
-                self.set_kind(NodeKind::MemrefType);
+            "tensor" => {
+                self.set_kind(NodeKind::TensorType);
                 self.advance();
                 self.expect(IrTokenKind::LAngle, emitter);
-                self.push_then(State::Type, State::MemrefTypeDims);
+                self.push_then(State::Type, State::TensorTypeDims);
             }
             "vec" => {
                 self.set_kind(NodeKind::VecType);
@@ -3242,6 +1717,64 @@ impl<'buf> Parser<'buf> {
                 self.push(State::FuncTypeClose);
             }
 
+            "index" => {
+                self.set_kind(NodeKind::IndexType);
+                self.advance();
+                self.close_and_add_child();
+            }
+            "none" => {
+                self.set_kind(NodeKind::NoneType);
+                self.advance();
+                self.close_and_add_child();
+            }
+            "complex" => {
+                self.set_kind(NodeKind::ComplexType);
+                self.advance();
+                self.expect(IrTokenKind::LAngle, emitter);
+                self.push_then(State::Type, State::ComplexTypeClose);
+            }
+            "tuple" => {
+                self.set_kind(NodeKind::TupleType);
+                self.advance();
+                if self.at(IrTokenKind::LAngle) {
+                    self.advance(); // <
+                    if self.eat(IrTokenKind::RAngle) {
+                        // !tuple<> — empty tuple, valid
+                        self.close_and_add_child();
+                    } else {
+                        self.push_then(State::Type, State::TupleTypeNext);
+                    }
+                } else {
+                    // bare !tuple with no args — valid (empty tuple)
+                    self.close_and_add_child();
+                }
+            }
+            // opaque<"Namespace", "Data">
+            "opaque" => {
+                self.set_kind(NodeKind::OpaqueType);
+                self.advance();
+                self.expect(IrTokenKind::LAngle, emitter);
+                // namespace string
+                if !self.at(IrTokenKind::StringLiteral) {
+                    emitter
+                        .error(
+                            self.pos,
+                            AnnotatedString::builder()
+                                .plain("expected dialect namespace string in ")
+                                .styled("`!opaque<\"ns\", \"data\">`", diag::EXAMPLE)
+                                .plain(" but found ")
+                                .styled(format!("`{}`", self.peek_text()), diag::OP)
+                                .build(),
+                        )
+                        .emit()
+                        .ok();
+                    self.mark_error();
+                    self.close_and_add_child();
+                } else {
+                    self.advance(); // "namespace"
+                    self.push(State::OpaqueTypeComma);
+                }
+            }
             "type" => {
                 self.set_kind(NodeKind::TypeVal);
                 self.advance();
@@ -3268,19 +1801,12 @@ impl<'buf> Parser<'buf> {
                 self.advance();
                 self.close_and_add_child();
             }
+            // Signless integers: i8, i16, i32, i64, i128, i1, ...
             t if t.starts_with('i')
                 && t.len() > 1
                 && t[1..].chars().all(|c| c.is_ascii_digit()) =>
             {
-                self.set_kind(NodeKind::SignedIntegerType);
-                self.advance();
-                self.close_and_add_child();
-            }
-            t if t.starts_with('u')
-                && t.len() > 1
-                && t[1..].chars().all(|c| c.is_ascii_digit()) =>
-            {
-                self.set_kind(NodeKind::UnsignedIntegerType);
+                self.set_kind(NodeKind::IntegerType);
                 self.advance();
                 self.close_and_add_child();
             }
@@ -3289,19 +1815,68 @@ impl<'buf> Parser<'buf> {
                 self.advance();
                 self.close_and_add_child();
             }
+            // Type transformer call: !@Func(%T, %U)
+            _ if self.at(IrTokenKind::At) => {
+                self.set_kind(NodeKind::TypeCall);
+                self.eat_global_ref(emitter); // @FuncName
+                // Optional CT arg list: (%T, %val, ...)
+                if self.at(IrTokenKind::LParen) {
+                    self.advance(); // (
+                    while !self.at(IrTokenKind::RParen) && !self.at_eof() {
+                        // Each arg is an SSA value or type
+                        match self.peek() {
+                            IrTokenKind::Percentage => {
+                                self.eat_value_id(emitter);
+                            }
+                            IrTokenKind::Bang => {
+                                self.parse_native(State::Type, emitter);
+                            }
+                            _ => {
+                                self.advance();
+                            }
+                        }
+                        if !self.eat(IrTokenKind::Comma) {
+                            break;
+                        }
+                    }
+                    self.expect(IrTokenKind::RParen, emitter);
+                }
+                self.close_and_add_child();
+            }
 
             _ => {
-                let type_handler = self.lookup_type_handler();
-                if let Some(h) = type_handler.as_ref().map(|h| h.get_cst_parser()).flatten() {
-                    h.parse_type(self, emitter);
-                    return;
+                // Try dialect dispatch on the FIRST identifier (stem) BEFORE
+                // eating anything.  Dialects own their token consumption and
+                // start at the first token (e.g. MemDialect starts at "mem"
+                // and eats "mem", ".", "ref", "<" itself).
+                let first = self.peek_text().to_string();
+                let start_token = self.pos();
+                if let Some(handler) = self.scan_for_handler(&first, ParseContext::TypeInner) {
+                    if let Some(parser) = handler.get_cst_parser() {
+                        let item = self.alloc_str(&first);
+                        self.current_op_name =
+                            Some(unsafe { std::mem::transmute::<&str, &'buf str>(item) });
+                        self.current_op_span = Span::new(start_token.value() as usize, first.len());
+                        self.set_op_plugin_hint(Some(item), parser.name(), parser.flags(item));
+                        parser.parse(self, ParseContext::TypeInner, emitter);
+                        self.current_op_name = None;
+                        self.current_op_span = Span::new(0, 0);
+                        return;
+                    }
                 }
 
+                // No dialect handler — eat the full dotted ident as a
+                // NamedType or GenericType.
+                if self.eat_dotted_ident() == 0 {
+                    self.push(State::RecoverToModule);
+                    return;
+                }
                 self.set_kind(NodeKind::NamedType);
-                self.advance(); // name (may start with @)
                 if self.eat(IrTokenKind::LAngle) {
                     self.set_kind(NodeKind::GenericType);
-                    self.push_then(State::GenericArgs, State::GenericTypeClose);
+                    // GenericArgs / GenericArgsNext already consume `>` and close
+                    // the node — GenericTypeClose would be a redundant double-close.
+                    self.push(State::GenericArgs);
                 } else {
                     self.close_and_add_child();
                 }
@@ -3309,396 +1884,87 @@ impl<'buf> Parser<'buf> {
         }
     }
 
-    fn handle_ptr_type_close(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        self.expect(IrTokenKind::RAngle, emitter);
-        self.close_and_add_child();
-    }
-
-    fn handle_array_type_dim(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        self.expect(IrTokenKind::Comma, emitter);
-
-        match self.peek() {
-            IrTokenKind::IntLiteral | IrTokenKind::Question => {
-                self.advance();
-            }
-            IrTokenKind::Percentage => {
-                self.advance();
-                self.advance();
-            }
-            _ => {
-                self.mark_error();
-                emitter
-                    .error(
-                        self.pos,
-                        "expected array dimension: integer, `?`, or `%name`",
-                    )
-                    .emit()
-                    .ok();
-            }
-        }
-        self.push(State::AngleClose);
-    }
-
-    fn handle_array_type_close(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        self.expect(IrTokenKind::RAngle, emitter);
-        self.close_and_add_child();
-    }
-
-    fn handle_memref_type_dims(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
-        if self.eat(IrTokenKind::Comma) {
-            self.push(State::MemrefTypeNextDim);
-        } else {
-            self.push(State::AngleClose);
-        }
-    }
-
-    fn handle_memref_type_next_dim(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
-        match self.peek() {
-            IrTokenKind::IntLiteral | IrTokenKind::Question => {
-                self.advance();
-            }
-            IrTokenKind::Percentage => {
-                self.advance();
-                self.advance();
-            }
-            _ => {}
-        }
-        if self.eat(IrTokenKind::Comma) && !self.at(IrTokenKind::RAngle) {
-            self.push(State::MemrefTypeNextDim);
-        } else {
-            self.push(State::AngleClose);
-        }
-    }
-
-    fn handle_vec_type_close(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        self.expect(IrTokenKind::Comma, emitter);
-        self.advance(); // dimension
-        self.expect(IrTokenKind::RAngle, emitter);
-        self.close_and_add_child();
-    }
-
-    fn handle_reg_type_close(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        self.advance(); // reg class name
-        self.expect(IrTokenKind::RAngle, emitter);
-        self.close_and_add_child();
-    }
-
-    fn handle_func_type_close(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
-        self.skip_until(&[IrTokenKind::RAngle, IrTokenKind::FileEnd]);
-        self.eat(IrTokenKind::RAngle);
-        self.close_and_add_child();
-    }
-
-    fn handle_angle_close(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        self.expect(IrTokenKind::RAngle, emitter);
-        self.close_and_add_child();
-    }
-
-    fn handle_const_annot(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        self.open_node(NodeKind::ConstAnnot);
-        if !self.expect(IrTokenKind::Hash, emitter) {
-            self.mark_error();
-            self.close_and_add_child();
-            return;
-        }
-        if !self.expect_keyword("const", emitter) {
-            self.mark_error();
-            self.close_and_add_child();
-            return;
-        }
-        self.close_and_add_child();
-    }
-
-    // $T [ : Constraint ] [ = !default_type ]
-    fn handle_type_param(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        self.open_node(NodeKind::TypeParam);
-
-        // Optional #const prefix — makes this a const value param: #const $N : !i64
-        let is_const = self.at(IrTokenKind::Hash) && self.peek_text_at(1) == "const";
-        if is_const {
-            self.open_node(NodeKind::ConstAnnot);
-            self.advance(); // #
-            self.advance(); // const
-            self.close_and_add_child();
-        }
-
-        if !self.expect(IrTokenKind::Dollar, emitter) {
-            self.error_and_recover(State::RecoverToModule);
-            return;
-        }
-
-        if !self.expect(IrTokenKind::Identifier, emitter) {
-            self.error_and_recover(State::RecoverToModule);
-            return;
-        }
-
-        if is_const {
-            // #const $N : !type - type is mandatory
-            if !self.expect(IrTokenKind::Colon, emitter) {
-                self.error_and_recover(State::RecoverToModule);
-                return;
-            }
-            self.push_then(State::Type, State::TypeParamFinish);
-            return;
-        }
-
-        // Optional constraint: $T: Copyable
-        if self.eat(IrTokenKind::Colon) {
-            if !self.eat_name(emitter) {
-                self.error_and_recover(State::RecoverToModule);
-                return;
-            }
-        }
-
-        // Optional default: $T = !i32
-        if self.eat(IrTokenKind::Eq) {
-            self.push_then(State::TypeParamDefault, State::TypeParamFinish);
-            return;
-        }
-
-        self.close_and_add_child();
-    }
-
-    fn handle_type_param_default(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        match self.peek() {
-            // Type default: $T = !i32
-            IrTokenKind::Bang => {
-                self.push(State::Type);
-            }
-            IrTokenKind::IntLiteral
-            | IrTokenKind::FloatLiteral
-            | IrTokenKind::TrueBoolLiteral
-            | IrTokenKind::FalseBoolLiteral => {
-                self.eat_literal(emitter);
-            }
-            // Global constant reference: $N = @MAX_SIZE
-            IrTokenKind::At => {
-                self.eat_global_ref(emitter);
-            }
-            _ => {
-                let got = self.peek_text().to_string();
-                emitter
-                    .error(
-                        self.pos,
-                        AnnotatedString::builder()
-                            .plain("expected a default value for type parameter but found ")
-                            .styled(format!("`{got}`"), diag::OP)
-                            .build(),
-                    )
-                    .begin_annotation()
-                    .help(
-                        None,
-                        AnnotatedString::builder()
-                            .plain("Default values can be a type ")
-                            .styled("`!i32`", diag::TYPE)
-                            .plain(", integer ")
-                            .styled("`64`", diag::EXAMPLE)
-                            .plain(", float ")
-                            .styled("`3.14`", diag::EXAMPLE)
-                            .plain(", bool ")
-                            .styled("`true`", diag::EXAMPLE)
-                            .plain(", or global constant ")
-                            .styled("`@MAX`", diag::EXAMPLE)
-                            .build(),
-                    )
-                    .end_annotation()
-                    .emit()
-                    .ok();
-                self.mark_error();
-            }
-        }
-    }
-
-    fn handle_type_param_finish(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
-        if self.eat(IrTokenKind::Eq) {
-            self.push_then(State::TypeParamDefault, State::TypeParamClose);
-            return;
-        }
-        self.close_and_add_child(); // TypeParam
-    }
-
-    fn handle_type_param_close(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
-        self.close_and_add_child(); // TypeParam
-    }
-
-    fn handle_generic_type_close(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
-        self.close_and_add_child(); // GenericType
-    }
-
-    fn handle_generic_params(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        self.open_node(NodeKind::GenericParams);
-
-        if self.eat(IrTokenKind::RAngle) {
-            self.mark_error();
-            emitter
-                .error(self.pos, "empty generic parameter list")
-                .begin_annotation()
-                .help(None, "Remove `<>` if no generic parameters are needed")
-                .end_annotation()
-                .emit()
-                .ok();
-            self.close_and_add_child();
-            return;
-        }
-        self.push_then(State::GenericParam, State::GenericParamsNext);
-    }
-
-    fn handle_generic_params_next(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        if self.eat(IrTokenKind::RAngle) {
-            self.close_and_add_child();
-            return;
-        }
-        if self.at_eof() {
-            self.mark_error();
+    // #attr = <attr>  |  #attr = extend(#base) { extra }
+    fn handle_attr_alias(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        self.open_node(NodeKind::AttrAlias);
+        self.advance(); // #
+        if self.eat_dotted_ident() == 0 {
             emitter
                 .error(
                     self.pos,
-                    "unterminated generic parameter list; expected `>`",
+                    AnnotatedString::builder()
+                        .plain("expected attribute alias name after ")
+                        .styled("`#`", diag::OP)
+                        .plain("; found ")
+                        .styled(format!("`{}`", self.peek_text()), diag::OP)
+                        .build(),
                 )
-                .fixit(Fix::rel_insert(0, ">", Some("Insert closing `>`")))
+                .code(ExpectedToken::CODE)
                 .emit()
                 .ok();
-            self.error_and_recover(State::RecoverToModule);
+            self.has_error = true;
+            self.push(State::RecoverToModule);
             return;
         }
-        if !self.expect(IrTokenKind::Comma, emitter) {
-            self.error_and_recover(State::RecoverToModule);
+        self.expect(IrTokenKind::Eq, emitter); // =
+
+        // `extend(#base) { extra }` form
+        if self.peek_text() == "extend" {
+            self.push_then(State::ExtendAttr, State::AliasFinish);
             return;
         }
-        if self.eat(IrTokenKind::RAngle) {
-            self.close_and_add_child();
+
+        // Hash is optional since we're inside the attribute alias context.
+        self.eat(IrTokenKind::Hash);
+
+        // RHS doesn't start with an identifier — could be `{ }`, `[...]`, literal, etc.
+        // Delegate entirely to AttrValue.
+        let start_token = self.pos();
+        if self.eat_dotted_ident() == 0 {
+            self.push_then(State::AttrValue, State::AliasFinish);
             return;
         }
-        self.push_then(State::GenericParam, State::GenericParamsNext);
+        let end_token = self.pos();
+
+        let (item_name, span) = self.assemble_op_name(start_token, end_token);
+
+        if let Some(handler) = self.scan_for_handler(item_name, ParseContext::AttrAlias) {
+            if let Some(parser) = handler.get_cst_parser() {
+                let item = self.alloc_str(&item_name);
+                self.current_op_name =
+                    Some(unsafe { std::mem::transmute::<&str, &'buf str>(item) });
+                self.current_op_span = span;
+                // AttrAlias node is open — stamp dialect on it
+                self.set_op_plugin_hint(Some(item), parser.name(), parser.flags(item));
+                parser.parse(self, ParseContext::AttrAlias, emitter);
+                self.current_op_name = None;
+                self.current_op_span = Span::new(0, 0);
+                return;
+            }
+        }
+
+        self.push_then(State::AttrValue, State::AliasFinish);
     }
 
-    fn handle_generic_param(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        self.open_node(NodeKind::GenericParam);
-        if !self.expect(IrTokenKind::Percentage, emitter) {
-            self.error_and_recover(State::RecoverToModule);
-            return;
-        }
-        if !self.expect(IrTokenKind::Identifier, emitter) {
-            self.error_and_recover(State::RecoverToModule);
-            return;
-        }
-        if !self.expect(IrTokenKind::Colon, emitter) {
-            self.error_and_recover(State::RecoverToModule);
-            return;
-        }
-        // Kind is a type: !const.type  !const.i64  !type  etc.
-        self.push_then(State::Type, State::GenericParamDefault);
-    }
-
-    fn handle_generic_param_default(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
-        // Optional variadic: ...
-        if self.at(IrTokenKind::DotDotDot) {
-            self.advance();
-        }
-        self.close_and_add_child(); // GenericParam
-    }
-
-    fn handle_generic_args(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        self.open_node(NodeKind::GenericParams); // reuse
-
-        if self.eat(IrTokenKind::RAngle) {
-            self.mark_error();
-            emitter
-                .error(self.pos, "empty generic argument list")
-                .begin_annotation()
-                .help(None, "Remove `<>` or provide type arguments")
-                .end_annotation()
-                .emit()
-                .ok();
-            self.close_and_add_child();
-            return;
-        }
-        self.push_then(State::GenericArg, State::GenericArgsNext);
-    }
-
-    fn handle_generic_args_next(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        if self.eat(IrTokenKind::RAngle) {
-            self.close_and_add_child();
-            return;
-        }
-        if self.at_eof() {
-            self.mark_error();
-            emitter
-                .error(self.pos, "unterminated generic argument list; expected `>`")
-                .fixit(Fix::rel_insert(0, ">", Some("Insert closing `>`")))
-                .emit()
-                .ok();
-            self.error_and_recover(State::RecoverToBlock);
-            return;
-        }
-        if !self.expect(IrTokenKind::Comma, emitter) {
-            self.error_and_recover(State::RecoverToBlock);
-            return;
-        }
-        if self.eat(IrTokenKind::RAngle) {
-            self.close_and_add_child();
-            return;
-        }
-        self.push_then(State::GenericArg, State::GenericArgsNext);
-    }
-
-    fn handle_generic_arg_close(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
+    fn handle_alias_finish(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
+        self.eat_semi();
         self.close_and_add_child();
     }
 
-    fn handle_attr_dict(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        self.open_node(NodeKind::AttrDict);
-        self.expect(IrTokenKind::LBrace, emitter);
-        self.push(State::AttrDictEntries);
-    }
-
-    fn handle_attr_dict_entries(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        if self.eat(IrTokenKind::RBrace) {
-            self.close_and_add_child();
-            return;
-        }
-        if self.at_eof() {
-            self.close_and_add_child();
-            return;
-        }
-        self.open_node(NodeKind::AttrEntry);
-
-        match self.peek() {
-            IrTokenKind::StringLiteral => {
-                self.open_node(NodeKind::Literal);
-                self.advance();
-                self.close_and_add_child();
-            }
-            IrTokenKind::At => {
-                self.eat_global_ref(emitter);
-            }
-            _ => {
-                self.eat_dotted_name(emitter);
-            }
-        }
-
-        self.expect(IrTokenKind::Eq, emitter);
-
-        self.push_then(State::AttrValue, State::AttrEntryFinish);
-    }
-
-    fn handle_attr_entry_finish(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
-        self.eat(IrTokenKind::Comma);
-        self.close_and_add_child(); // AttrEntry
-        self.push(State::AttrDictEntries); // loop
-    }
-
     fn handle_attr_value(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        // All sync paths close AttrEntry before returning.
+        // Async paths push AttrValueClose which closes it.
         self.open_node(NodeKind::AttrEntry);
 
         match self.peek() {
-            // Literals
+            // Literals (including -42, -3.14 via eat_literal's minus handling)
             _ if self.eat_literal(emitter) => {
-                // Literal node already closed and added
+                self.close_and_add_child(); // close AttrEntry
             }
 
             IrTokenKind::Percentage => {
                 self.eat_value_id(emitter);
+                self.close_and_add_child();
             }
 
             // Keyword constants
@@ -3720,17 +1986,6 @@ impl<'buf> Parser<'buf> {
             // Global reference: @name
             IrTokenKind::At => {
                 self.eat_global_ref(emitter);
-            }
-
-            // Negative number: -42  -3.14
-            IrTokenKind::Identifier
-                if self.peek_text() == "-"
-                    || matches!(
-                        self.peek_kind_at(0),
-                        IrTokenKind::IntLiteral | IrTokenKind::FloatLiteral
-                    ) =>
-            {
-                self.advance();
                 self.close_and_add_child();
             }
 
@@ -3752,19 +2007,83 @@ impl<'buf> Parser<'buf> {
                 self.push_then(State::AttrArrayItems, State::AttrValueClose);
             }
 
+            // Dialect attribute value: `#dialect.name<...>` or `#dialect.name`
+            //
+            // Excluded sigils that mean something else at this position:
+            //   #loc(...)           → handled upstream (LocAnnot)
+            //   #graph / #callable  → region sigils, not attr values
+            //   #const              → compile-time annotation, not a value
+            //   #{                  → explicit attr dict (at_attr_dict handled above)
+            IrTokenKind::Hash
+                if self.peek_kind_at(1) == IrTokenKind::Identifier
+                    && !matches!(
+                        self.peek_text_at(1).borrow(),
+                        "loc" | "graph" | "callable" | "const"
+                    ) =>
+            {
+                // Repurpose the open AttrEntry checkpoint as DialectAttr so all
+                // consumed tokens (#, name, <...>) land inside the correct node.
+                self.set_kind(NodeKind::DialectAttr);
+
+                let name_start = self.pos();
+                self.advance(); // #
+                self.eat_dotted_ident(); // dialect.name (e.g. "llvm.tbaa")
+                let name_end = self.pos();
+                let (item_name, span) = self.assemble_op_name(name_start, name_end);
+
+                // Try dialect CST handler for ParseContext::AttrValue.
+                if let Some(handler) = self.scan_for_handler(&item_name, ParseContext::AttrValue) {
+                    if let Some(parser) = handler.get_cst_parser() {
+                        let item = self.alloc_str(&item_name);
+                        self.current_op_name =
+                            Some(unsafe { std::mem::transmute::<&str, &'buf str>(item) });
+                        self.current_op_span = span;
+                        self.set_op_plugin_hint(Some(item), parser.name(), parser.flags(item));
+                        parser.parse(self, ParseContext::AttrValue, emitter);
+                        self.current_op_name = None;
+                        self.current_op_span = Span::new(0, 0);
+                        // dialect closes DialectAttr (was AttrEntry) via AttrValueClose
+                        return;
+                    }
+                }
+
+                // Generic fallback: consume optional `{ key = val, ... }` body.
+                // Dialects can parse anything they want above; unrecognised attrs
+                // fall back to a structured attr-dict body for lossless round-trip.
+                if self.at(IrTokenKind::LBrace) {
+                    // Push AttrValueClose FIRST (runs last) so it closes DialectAttr.
+                    self.push(State::AttrValueClose);
+                    self.parse_native(State::AttrDict, emitter);
+                } else {
+                    self.close_and_add_child(); // DialectAttr — no body
+                }
+            }
+
             // Plain identifier — op name, enum variant, or named constant
             IrTokenKind::Identifier => {
+                let name_start = self.pos();
                 self.eat_dotted_ident();
+                let name_end = self.pos();
+                let (item_name, span) = self.assemble_op_name(name_start, name_end);
+                if let Some(handler) = self.scan_for_handler(&item_name, ParseContext::AttrValue) {
+                    if let Some(parser) = handler.get_cst_parser() {
+                        let item = self.alloc_str(&item_name);
+                        self.current_op_name =
+                            Some(unsafe { std::mem::transmute::<&str, &'buf str>(item) });
+                        self.current_op_span = span;
+                        // AttrEntry is open — stamp dialect on it
+                        self.set_op_plugin_hint(Some(item), parser.name(), parser.flags(item));
+                        parser.parse(self, ParseContext::AttrValue, emitter);
+                        self.current_op_name = None;
+                        self.current_op_span = Span::new(0, 0);
+                        // dialect is responsible for closing AttrEntry via AttrValueClose
+                        return;
+                    }
+                }
                 self.close_and_add_child();
             }
 
             _ => {
-                let attr_handler = self.lookup_attr_handler();
-                if let Some(h) = attr_handler.as_ref().map(|h| h.get_cst_parser()).flatten() {
-                    h.parse_attr_value(self, emitter);
-                    return;
-                }
-
                 self.mark_error();
                 emitter
                     .error(
@@ -3795,17 +2114,18 @@ impl<'buf> Parser<'buf> {
                     .end_annotation()
                     .emit()
                     .ok();
-                // Advance one token to avoid infinite loop
-                self.advance();
+                self.advance(); // skip bad token to avoid infinite loop
                 self.close_and_add_child();
             }
         }
     }
 
     fn handle_attr_dict_nested(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        // parent close handles node
         if self.eat(IrTokenKind::RBrace) {
             return;
-        } // parent close handles node
+        }
+
         if self.at_eof() {
             return;
         }
@@ -3828,167 +2148,979 @@ impl<'buf> Parser<'buf> {
         self.push_then(State::AttrValue, State::AttrDictNestedNext);
     }
 
-    fn handle_attr_dict_nested_next(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
+    fn handle_attr_entry_finish(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
+        // AttrEntry was already closed by handle_attr_value (sync) or AttrValueClose (async).
+        // Just eat optional comma and loop back.
         self.eat(IrTokenKind::Comma);
-        self.push(State::AttrDictNested); // loop
+        self.push(State::AttrDictEntries);
+    }
+}
+
+// MARK: Attr dict / array / meta / loc / fastmath
+impl<'buf> Parser<'buf> {
+    fn handle_attr_value_close(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
+        self.close_and_add_child(); // closes AttrEntry opened by handle_attr_value
     }
 
-    fn handle_attr_array_items(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
-        // Check all three possible closers
+    fn handle_attr_dict(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        self.open_node(NodeKind::AttrDict);
+        if self.at(IrTokenKind::Hash) {
+            self.advance(); // consume optional `#` sigil in `#{ key = val }`
+        }
+        self.expect(IrTokenKind::LBrace, emitter);
+        self.push(State::AttrDictEntries);
+    }
+
+    fn handle_attr_dict_entries(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        if self.eat(IrTokenKind::RBrace) {
+            self.close_and_add_child(); // close AttrDict
+            return;
+        }
+        if self.at_eof() {
+            emitter
+                .error(self.pos, "unterminated attribute dict; expected `}`")
+                .emit()
+                .ok();
+            self.close_and_add_child();
+            return;
+        }
+        // key = value
+        let key_ok = match self.peek() {
+            IrTokenKind::StringLiteral => {
+                self.open_node(NodeKind::Literal);
+                self.advance();
+                self.close_and_add_child();
+                true
+            }
+            IrTokenKind::At => self.eat_global_ref(emitter),
+            _ => self.eat_dotted_name(emitter),
+        };
+        if !key_ok {
+            // Key parse failed; mark_error was already set by the helper.
+            // Re-push ourselves so the loop continues; stuck_guard will
+            // advance past the bad token before we run again.
+            self.push(State::AttrDictEntries);
+            return;
+        }
+        self.expect(IrTokenKind::Eq, emitter);
+        self.push_then(State::AttrValue, State::AttrEntryFinish);
+    }
+
+    fn handle_attr_dict_nested_next(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
+        self.eat(IrTokenKind::Comma);
+        self.push(State::AttrDictNested);
+    }
+
+    fn handle_attr_array_items(&mut self, emitter: &Emitter<'_, TokenIndex>) {
         if self.eat(IrTokenKind::RBracket)
             || self.eat(IrTokenKind::RParen)
             || self.eat(IrTokenKind::RBrace)
         {
-            return; // parent close handles node
+            return; // closer consumed; AttrValueClose closes parent AttrEntry
         }
         if self.at_eof() {
+            emitter
+                .error(self.pos, "unterminated array literal")
+                .emit()
+                .ok();
             return;
         }
         self.push_then(State::AttrValue, State::AttrArrayItemNext);
     }
 
     fn handle_attr_array_item_next(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
-        self.eat(IrTokenKind::Comma);
-        self.push(State::AttrArrayItems); // loop
-    }
-
-    fn handle_attr_value_close(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
-        self.close_and_add_child();
-    }
-
-    fn handle_meta_annot(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        self.open_node(NodeKind::MetaAnnot);
-        self.advance(); // !
-        self.expect_keyword("meta", emitter);
-        self.expect(IrTokenKind::LBrace, emitter);
-        self.push(State::MetaEntries);
-    }
-
-    fn handle_meta_entries(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        if self.eat(IrTokenKind::RBrace) {
-            self.close_and_add_child();
-            return;
-        }
-        if self.at_eof() {
-            self.close_and_add_child();
-            return;
-        }
-
-        self.open_node(NodeKind::MetaEntry);
-
-        match self.peek() {
-            IrTokenKind::StringLiteral => {
-                self.open_node(NodeKind::Literal);
-                self.advance();
-                self.close_and_add_child();
-            }
-            IrTokenKind::At => {
-                self.eat_global_ref(emitter);
-            }
-            IrTokenKind::Identifier => {
-                self.eat_dotted_name(emitter);
-            }
-            _ => {
-                self.mark_error();
-                emitter
-                    .error(
-                        self.pos,
-                        AnnotatedString::builder()
-                            .plain("expected a meta key but found ")
-                            .styled(format!("`{}`", self.peek_text()), diag::OP)
-                            .build(),
-                    )
-                    .begin_annotation()
-                    .help(
-                        None,
-                        AnnotatedString::builder()
-                            .plain("Meta keys can be a dotted identifier ")
-                            .styled("`own.mut`", diag::EXAMPLE)
-                            .plain(", a string ")
-                            .styled("`\"my-key\"`", diag::EXAMPLE)
-                            .plain(", or a global ref ")
-                            .styled("`@name`", diag::EXAMPLE)
-                            .build(),
-                    )
-                    .end_annotation()
-                    .emit()
-                    .ok();
-                self.error_and_recover(State::RecoverToBlock);
-                return;
-            }
-        }
-
-        self.expect(IrTokenKind::Eq, emitter);
-        self.push_then(State::AttrValue, State::MetaEntryFinish);
-    }
-
-    fn handle_meta_entry_finish(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
-        self.eat(IrTokenKind::Comma);
-        self.close_and_add_child(); // MetaEntry
-        self.push(State::MetaEntries);
+        self.eat(IrTokenKind::Comma); // optional trailing comma
+        self.push(State::AttrArrayItems);
     }
 
     fn handle_loc_annot(&mut self, emitter: &Emitter<'_, TokenIndex>) {
         self.open_node(NodeKind::LocAnnot);
         self.advance(); // #
-        self.advance(); // loc
+        self.expect_keyword("loc", emitter);
         self.expect(IrTokenKind::LParen, emitter);
-        self.eat(IrTokenKind::Dollar);
-        self.advance(); // file alias or string literal
-        self.expect(IrTokenKind::Comma, emitter);
-        self.advance(); // offset
+        // file reference: $alias or "string"
+        match self.peek() {
+            IrTokenKind::Dollar => {
+                self.advance(); // $
+                self.eat_dotted_ident(); // alias name
+            }
+            IrTokenKind::StringLiteral => {
+                self.advance();
+            }
+            _ => {
+                emitter
+                    .error(
+                        self.pos,
+                        AnnotatedString::builder()
+                            .plain("expected file reference ")
+                            .styled("`$alias`", diag::EXAMPLE)
+                            .plain(" or ")
+                            .styled("`\"path\"`", diag::EXAMPLE)
+                            .plain(" in `#loc(...)`")
+                            .build(),
+                    )
+                    .emit()
+                    .ok();
+                self.mark_error();
+            }
+        }
         if self.eat(IrTokenKind::Comma) {
-            self.advance();
-        } // length
+            // line
+            self.eat(IrTokenKind::IntLiteral);
+            if self.eat(IrTokenKind::Comma) {
+                // col
+                self.eat(IrTokenKind::IntLiteral);
+            }
+        }
         self.expect(IrTokenKind::RParen, emitter);
+        self.close_and_add_child();
+    }
+
+    fn handle_fast_math_annot(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        self.open_node(NodeKind::FastMathAnnot);
+        self.advance(); // fastmath identifier
+        self.expect(IrTokenKind::LAngle, emitter);
+        loop {
+            if self.at(IrTokenKind::RAngle) || self.at_eof() {
+                break;
+            }
+            self.eat_dotted_ident(); // flag: reassoc, nnan, ninf, ...
+            if !self.eat(IrTokenKind::Comma) {
+                break;
+            }
+        }
+        self.expect(IrTokenKind::RAngle, emitter);
         self.close_and_add_child();
     }
 }
 
+// MARK: Type handlers
 impl<'buf> Parser<'buf> {
-    /// Two-level op lookup — local shadows global.
-    ///
-    ///   1. local_registry  — per-file/scope extensions, dialect declarations
-    ///   2. global_registry — built-in dialects, registered at program start
-    ///   3. None            — parse_generic_op handles the fallback
-    fn lookup_op(&self, op_name: &str) -> Option<ArcDialect> {
-        self.local_registry
-            .lookup(op_name)
-            .or_else(|| self.ctx.dialects.read().lookup(op_name))
+    fn handle_ptr_type_close(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        self.expect(IrTokenKind::RAngle, emitter);
+        self.close_and_add_child();
     }
 
-    fn lookup_alias_handler(&self) -> Option<ArcDialect> {
-        self.local_registry
-            .find_alias_handler(self)
-            .or_else(|| self.ctx.dialects.read().find_alias_handler(self))
+    fn handle_angle_close(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        self.expect(IrTokenKind::RAngle, emitter);
+        self.close_and_add_child();
     }
 
-    fn lookup_type_handler(&self) -> Option<ArcDialect> {
-        self.local_registry
-            .find_type_handler(self)
-            .or_else(|| self.ctx.dialects.read().find_type_handler(self))
+    fn handle_complex_type_close(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        self.expect(IrTokenKind::RAngle, emitter);
+        self.close_and_add_child();
     }
 
-    fn lookup_attr_handler(&self) -> Option<ArcDialect> {
-        self.local_registry
-            .find_attr_handler(self)
-            .or_else(|| self.ctx.dialects.read().find_attr_handler(self))
+    fn handle_reg_type_close(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        // !reg<class_name>  where class_name is an identifier
+        if self.at(IrTokenKind::Identifier) {
+            self.advance(); // register class name
+        }
+        self.expect(IrTokenKind::RAngle, emitter);
+        self.close_and_add_child();
     }
 
-    fn lookup_module_item(&self, prefix: &str, suffix: &str) -> Option<ArcDialect> {
-        self.local_registry
-            .find_module_item(prefix, suffix)
-            .or_else(|| self.ctx.dialects.read().find_module_item(prefix, suffix))
+    fn handle_vec_type_close(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        // After element type: expect `, N >`
+        if self.expect(IrTokenKind::Comma, emitter) {
+            match self.peek() {
+                IrTokenKind::IntLiteral | IrTokenKind::Question => {
+                    self.advance();
+                }
+                _ => {
+                    emitter
+                        .error(self.pos, "expected integer dimension in `!vec<T, N>`")
+                        .emit()
+                        .ok();
+                    self.mark_error();
+                }
+            }
+        }
+        self.expect(IrTokenKind::RAngle, emitter);
+        self.close_and_add_child();
     }
 
-    /// Register a local op handler — shadows global for this parse session.
-    pub fn add_local_op(&mut self, handler: Arc<dyn IrDialect>) {
-        self.local_registry.register(handler);
+    fn handle_array_type_dim(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        // After element type: expect `, N >`  where N is int or `?`
+        if self.expect(IrTokenKind::Comma, emitter) {
+            match self.peek() {
+                IrTokenKind::IntLiteral | IrTokenKind::Question => {
+                    self.advance();
+                }
+                _ => {
+                    emitter
+                        .error(
+                            self.pos,
+                            "expected integer or `?` dimension in `!array<T, N>`",
+                        )
+                        .emit()
+                        .ok();
+                    self.mark_error();
+                }
+            }
+        }
+        self.expect(IrTokenKind::RAngle, emitter);
+        self.close_and_add_child();
     }
 
-    /// Clear local registry — call when leaving a dialect scope.
-    pub fn clear_local_ops(&mut self) {
-        self.local_registry = DialectRegistry::new();
+    fn handle_memref_type_dims(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
+        // After element type: eat comma + dims loop, or close
+        if self.eat(IrTokenKind::Comma) {
+            self.push(State::MemrefTypeNextDim);
+        } else {
+            self.push(State::AngleClose);
+        }
+    }
+
+    fn handle_memref_type_next_dim(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
+        match self.peek() {
+            IrTokenKind::IntLiteral | IrTokenKind::Question => {
+                self.advance();
+            }
+            IrTokenKind::Percentage => {
+                // %ssa dim
+                self.advance(); // %
+                self.advance(); // name
+            }
+            _ => {}
+        }
+        if self.eat(IrTokenKind::Comma) && !self.at(IrTokenKind::RAngle) {
+            self.push(State::MemrefTypeNextDim);
+        } else {
+            self.push(State::AngleClose);
+        }
+    }
+
+    fn handle_tensor_type_dims(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
+        if self.eat(IrTokenKind::Comma) {
+            self.push(State::TensorTypeNextDim);
+        } else {
+            self.push(State::AngleClose);
+        }
+    }
+
+    fn handle_tensor_type_next_dim(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
+        match self.peek() {
+            IrTokenKind::IntLiteral | IrTokenKind::Question => {
+                self.advance();
+            }
+            _ => {}
+        }
+        if self.eat(IrTokenKind::Comma) && !self.at(IrTokenKind::RAngle) {
+            self.push(State::TensorTypeNextDim);
+        } else {
+            self.push(State::AngleClose);
+        }
+    }
+
+    fn handle_tuple_type_next(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        if self.eat(IrTokenKind::Comma) && !self.at(IrTokenKind::RAngle) {
+            self.push_then(State::Type, State::TupleTypeNext);
+        } else {
+            self.expect(IrTokenKind::RAngle, emitter);
+            self.close_and_add_child();
+        }
+    }
+
+    fn handle_opaque_type_comma(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        self.expect(IrTokenKind::Comma, emitter);
+        if self.at(IrTokenKind::StringLiteral) {
+            self.advance(); // "data"
+        } else {
+            emitter
+                .error(self.pos, "expected string literal for opaque type data")
+                .emit()
+                .ok();
+            self.mark_error();
+        }
+        self.push(State::OpaqueTypeClose);
+    }
+
+    fn handle_opaque_type_close(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        self.expect(IrTokenKind::RAngle, emitter);
+        self.close_and_add_child();
+    }
+
+    // !fn<T1, T2, ..., TN>  — all types listed, no arrow syntax required
+    fn handle_func_type_close(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        if self.eat(IrTokenKind::RAngle) {
+            // !fn<> — zero-arg void fn
+            self.close_and_add_child();
+            return;
+        }
+        self.push_then(State::Type, State::FuncTypeNext);
+    }
+
+    fn handle_generic_type_close(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        self.expect(IrTokenKind::RAngle, emitter);
+        self.close_and_add_child();
+    }
+
+    fn handle_generic_args(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        if self.eat(IrTokenKind::RAngle) {
+            self.close_and_add_child();
+            return;
+        }
+        self.push_then(State::GenericArg, State::GenericArgsNext);
+    }
+
+    fn handle_generic_arg(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        // A generic arg can be a type, a literal constant, or an attribute value.
+        match self.peek() {
+            IrTokenKind::Bang => {
+                self.parse_native(State::Type, emitter);
+            }
+            // Attribute arg: `#dialect.name { ... }` or `#alias`
+            IrTokenKind::Hash => {
+                self.parse_native(State::AttrValue, emitter);
+            }
+            _ if self.eat_literal(emitter) => {}
+            IrTokenKind::Identifier => {
+                self.eat_dotted_ident();
+            }
+            _ => {
+                self.parse_native(State::Type, emitter);
+            }
+        }
+    }
+
+    fn handle_generic_args_next(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        if self.eat(IrTokenKind::Comma) && !self.at(IrTokenKind::RAngle) {
+            self.push_then(State::GenericArg, State::GenericArgsNext);
+        } else {
+            self.expect(IrTokenKind::RAngle, emitter);
+            self.close_and_add_child();
+        }
+    }
+}
+
+// MARK: FuncTypeNext (helper state for !fn<...>)
+impl<'buf> Parser<'buf> {
+    fn handle_func_type_next(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        if self.eat(IrTokenKind::Comma) && !self.at(IrTokenKind::RAngle) {
+            self.push_then(State::Type, State::FuncTypeNext);
+        } else {
+            self.expect(IrTokenKind::RAngle, emitter);
+            self.close_and_add_child();
+        }
+    }
+}
+
+// MARK: File / Import / Struct / Func decls
+impl<'buf> Parser<'buf> {
+    // #name = loc("filepath")
+    fn handle_file_decl(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        self.open_node(NodeKind::FileDecl);
+        self.advance(); // #
+        self.eat_dotted_ident(); // alias name
+        self.expect(IrTokenKind::Eq, emitter);
+        self.expect_keyword("loc", emitter);
+        self.expect(IrTokenKind::LParen, emitter);
+        match self.peek() {
+            IrTokenKind::StringLiteral => {
+                self.advance();
+            }
+            IrTokenKind::Dollar => {
+                self.advance();
+                self.eat_dotted_ident();
+            }
+            _ => {
+                emitter
+                    .error(self.pos, "expected file path string in `loc(...)`")
+                    .emit()
+                    .ok();
+                self.mark_error();
+            }
+        }
+        self.expect(IrTokenKind::RParen, emitter);
+        self.eat_semi();
+        self.close_and_add_child();
+    }
+
+    fn handle_import_decl(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        self.open_node(NodeKind::ImportDecl);
+        self.advance(); // import
+        // module path: "path/to/module"  or  @name
+        match self.peek() {
+            IrTokenKind::StringLiteral => {
+                self.advance();
+            }
+            IrTokenKind::At => {
+                self.eat_global_ref(emitter);
+            }
+            _ => {
+                emitter
+                    .error(
+                        self.pos,
+                        AnnotatedString::builder()
+                            .plain("expected module path after ")
+                            .styled("`import`", diag::KW)
+                            .build(),
+                    )
+                    .emit()
+                    .ok();
+                self.mark_error();
+            }
+        }
+        self.eat_semi();
+        self.close_and_add_child();
+    }
+
+    fn handle_struct_def(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        self.open_node(NodeKind::StructDef);
+        self.advance(); // struct
+        self.advance(); // .
+        self.advance(); // def
+        if !self.eat_global_ref(emitter) {
+            self.error_and_recover(State::RecoverToModule);
+            return;
+        }
+        // Optional generic params: <T, U>
+        if self.at(IrTokenKind::LAngle) {
+            self.advance();
+            while !self.at(IrTokenKind::RAngle) && !self.at_eof() {
+                self.eat_dotted_ident();
+                if !self.eat(IrTokenKind::Comma) {
+                    break;
+                }
+            }
+            self.expect(IrTokenKind::RAngle, emitter);
+        }
+        if !self.expect(IrTokenKind::LBrace, emitter) {
+            self.error_and_recover(State::RecoverToModule);
+            return;
+        }
+        self.push(State::StructFields);
+    }
+
+    fn handle_struct_fields(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        if self.eat(IrTokenKind::RBrace) {
+            self.eat_semi();
+            self.close_and_add_child();
+            return;
+        }
+        if self.at_eof() {
+            emitter
+                .error(self.pos, "unterminated struct body; expected `}`")
+                .emit()
+                .ok();
+            self.error_and_recover(State::RecoverToModule);
+            return;
+        }
+        // field_name : !type [optional meta/loc] ,
+        self.open_node(NodeKind::StructField);
+        if !self.eat_name(emitter) {
+            self.mark_error();
+            self.close_and_add_child();
+            self.error_and_recover(State::RecoverToModule);
+            return;
+        }
+        if !self.expect(IrTokenKind::Colon, emitter) {
+            self.close_and_add_child();
+            self.push(State::StructFields);
+            return;
+        }
+        self.push_then(State::Type, State::StructFieldAnnot);
+    }
+
+    fn handle_struct_field_annot(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        // Optional attr dict: `#{ align = 8 }` or `{ align = 8 }`
+        if self.at_attr_dict() {
+            self.parse_native(State::AttrDict, emitter);
+        }
+        // Optional #loc(...)
+        if self.at(IrTokenKind::Hash) && self.peek_text_at(1) == "loc" {
+            self.push_then(State::LocAnnot, State::StructFieldFinish);
+            return;
+        }
+        self.push(State::StructFieldFinish);
+    }
+
+    fn handle_struct_field_finish(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
+        self.eat(IrTokenKind::Comma);
+        self.close_and_add_child(); // StructField
+        self.push(State::StructFields);
+    }
+
+    // Called after ParamList pops
+    fn handle_func_def_after_params(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
+        if self.eat(IrTokenKind::Arrow) {
+            self.push_then(State::Type, State::FuncDefFinish);
+        } else {
+            self.push(State::FuncDefFinish);
+        }
+    }
+
+    fn handle_func_def_finish(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        // Optional attr dict: `{ cc = "..." }` or `#{ cc = "..." }`
+        if self.at_attr_dict() {
+            self.push_then(State::AttrDict, State::FuncDefFinish);
+            return;
+        }
+        // Optional #loc(...)
+        if self.at(IrTokenKind::Hash) && self.peek_text_at(1) == "loc" {
+            self.push_then(State::LocAnnot, State::FuncDefFinish);
+            return;
+        }
+        // Body region
+        if self.at(IrTokenKind::LBrace) {
+            self.push_then(State::Region, State::FuncDefClose);
+            return;
+        }
+        // Forward declaration (no body)
+        self.eat_semi();
+        self.close_and_add_child();
+    }
+
+    fn handle_func_def_close(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
+        self.eat_semi();
+        self.close_and_add_child(); // FuncDef
+    }
+
+    fn handle_param_list(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        self.open_node(NodeKind::ParamList);
+        if !self.expect(IrTokenKind::LParen, emitter) {
+            self.close_and_add_child();
+            self.push(State::FuncDefAfterParams);
+            return;
+        }
+        self.push(State::ParamListNext);
+    }
+
+    fn handle_param_list_next(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        if self.eat(IrTokenKind::RParen) {
+            self.close_and_add_child(); // ParamList
+            self.push(State::FuncDefAfterParams);
+            return;
+        }
+        if self.at_eof() {
+            emitter
+                .error(self.pos, "unterminated parameter list; expected `)`")
+                .emit()
+                .ok();
+            self.close_and_add_child();
+            self.push(State::FuncDefAfterParams);
+            return;
+        }
+        self.push_then(State::Param, State::ParamFinish);
+    }
+
+    fn handle_param(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        self.open_node(NodeKind::Param);
+        // varargs: ...  (single DotDotDot token from lexer)
+        if self.at(IrTokenKind::DotDotDot) {
+            self.advance();
+            self.close_and_add_child();
+            return;
+        }
+        // %name : !type
+        if !self.eat_value_id(emitter) {
+            self.mark_error();
+            self.close_and_add_child();
+            return; // stuck_guard in dispatch loop advances past bad token
+        }
+        if self.eat(IrTokenKind::Colon) {
+            self.push_then(State::Type, State::ParamTypeAnnot);
+        } else {
+            // Missing `:` — mark error; stuck_guard will advance if pos is unchanged
+            self.mark_error();
+            self.close_and_add_child();
+        }
+    }
+
+    fn handle_param_type_annot(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        // Optional attr dict: `#{ range = [0, 100] }` or `{ range = [0, 100] }`
+        if self.at_attr_dict() {
+            self.parse_native(State::AttrDict, emitter);
+        }
+        // Optional #loc after the param type
+        if self.at(IrTokenKind::Hash) && self.peek_text_at(1) == "loc" {
+            self.push_then(State::LocAnnot, State::ParamTypeAnnot);
+            return;
+        }
+        self.close_and_add_child(); // Param
+    }
+
+    fn handle_param_finish(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
+        self.eat(IrTokenKind::Comma);
+        self.push(State::ParamListNext);
+    }
+}
+
+// MARK: Block / Region
+impl<'buf> Parser<'buf> {
+    pub fn eat_block_label(&mut self, emitter: &Emitter<'_, TokenIndex>) -> bool {
+        self.open_node(NodeKind::BlockLabel);
+        if !self.expect(IrTokenKind::Caret, emitter) {
+            self.mark_error();
+            self.close_and_add_child();
+            return false;
+        }
+        if !self.expect(IrTokenKind::Identifier, emitter) {
+            self.mark_error();
+            self.close_and_add_child();
+            return false;
+        }
+        self.close_and_add_child();
+        true
+    }
+
+    fn handle_region(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        self.open_node(NodeKind::Region);
+        if !self.expect(IrTokenKind::LBrace, emitter) {
+            self.mark_error();
+            self.close_and_add_child();
+            return;
+        }
+        self.push(State::RegionBody);
+    }
+
+    fn handle_region_body(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
+        if self.eat(IrTokenKind::RBrace) || self.at_eof() {
+            self.close_and_add_child(); // Region
+            return;
+        }
+        self.push_then(State::Block, State::RegionBody);
+    }
+
+    fn handle_block(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        self.open_node(NodeKind::Block);
+        if !self.eat_block_label(emitter) {
+            self.error_and_recover(State::RecoverToBlock);
+            return;
+        }
+        if self.at(IrTokenKind::LParen) {
+            self.advance(); // (
+            self.open_node(NodeKind::BlockArgs); // wrap all BlockArg nodes
+            self.push(State::BlockArg);
+        } else {
+            self.push(State::BlockArgFinish);
+        }
+    }
+
+    fn handle_block_arg(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        if self.at(IrTokenKind::RParen) {
+            // close BlockArgs container, then finish
+            self.close_and_add_child(); // BlockArgs
+            self.push(State::BlockArgFinish);
+            return;
+        }
+        self.open_node(NodeKind::BlockArg);
+        if !self.eat_value_id(emitter) {
+            self.mark_error();
+            self.close_and_add_child(); // BlockArg (error)
+            self.close_and_add_child(); // BlockArgs
+            self.push(State::BlockArgFinish);
+            return;
+        }
+        if self.expect(IrTokenKind::Colon, emitter) {
+            self.push_then(State::Type, State::BlockArgNext);
+        } else {
+            self.close_and_add_child(); // BlockArg
+            self.close_and_add_child(); // BlockArgs
+            self.push(State::BlockArgFinish);
+        }
+    }
+
+    fn handle_block_arg_next(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        // Optional attr dict after block arg type: `%i: !i64 #{ range = [0, n] }`
+        if self.at_attr_dict() {
+            self.parse_native(State::AttrDict, emitter);
+        }
+        self.close_and_add_child(); // BlockArg
+        if self.eat(IrTokenKind::Comma) && !self.at(IrTokenKind::RParen) {
+            self.push(State::BlockArg); // still inside BlockArgs container
+        } else {
+            // close BlockArgs and go to finish
+            self.close_and_add_child(); // BlockArgs
+            self.push(State::BlockArgFinish);
+        }
+    }
+
+    fn handle_block_arg_finish(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        self.eat(IrTokenKind::RParen); // ) — may be absent if no args
+        self.expect(IrTokenKind::Colon, emitter); // : ending the block header
+        // Optional #loc on the block itself
+        if self.at(IrTokenKind::Hash) && self.peek_text_at(1) == "loc" {
+            self.push_then(State::LocAnnot, State::BlockOps);
+            return;
+        }
+        self.push(State::BlockOps);
+    }
+
+    fn handle_block_ops(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
+        // Stop at next block label or end of region
+        if self.at(IrTokenKind::Caret) || self.at(IrTokenKind::RBrace) || self.at_eof() {
+            self.close_and_add_child(); // Block
+            return;
+        }
+        self.push_then(State::Op, State::BlockOps);
+    }
+}
+
+// MARK: Op dispatch
+impl<'buf> Parser<'buf> {
+    fn handle_op(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        self.open_node(NodeKind::Op);
+        if self.at(IrTokenKind::Percentage) {
+            // %result [, %result2] = op.name ...
+            self.push_seq(State::OpResultBind, State::OpBody, State::OpFinish);
+        } else {
+            self.push_then(State::OpBody, State::OpFinish);
+        }
+    }
+
+    fn handle_op_result_bind(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        self.open_node(NodeKind::ResultBind);
+        if !self.eat_value_id(emitter) {
+            self.mark_error();
+            self.close_and_add_child();
+            self.error_and_recover(State::RecoverToBlock);
+            return;
+        }
+        // Multi-result: , %b, %c (only if followed by another %)
+        while self.at(IrTokenKind::Comma) && self.peek_kind_at(1) == IrTokenKind::Percentage {
+            self.advance(); // ,
+            self.eat_value_id(emitter);
+        }
+        if !self.expect(IrTokenKind::Eq, emitter) {
+            self.close_and_add_child();
+            self.error_and_recover(State::RecoverToBlock);
+            return;
+        }
+        self.close_and_add_child(); // ResultBind
+    }
+
+    fn handle_op_body(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        self.open_node(NodeKind::OpBody);
+        let start_token = self.pos();
+        if self.eat_op_name(emitter) == 0 {
+            self.mark_error();
+            self.close_and_add_child();
+            self.error_and_recover(State::RecoverToBlock);
+            return;
+        }
+        let end_token = self.pos();
+        let (op_name, span) = self.assemble_op_name(start_token, end_token);
+
+        let handler = self.lookup_op(&op_name, ParseContext::BlockOp);
+        if let Some(parser) = handler.as_ref().and_then(|h| h.get_cst_parser()) {
+            let item = self.alloc_str(&op_name);
+            self.current_op_name = Some(unsafe { std::mem::transmute::<&str, &'buf str>(item) });
+            self.current_op_span = span;
+            self.set_op_plugin_hint(Some(item), parser.name(), parser.flags(item));
+            parser.parse(self, ParseContext::BlockOp, emitter);
+            self.current_op_name = None;
+            self.current_op_span = Span::new(0, 0);
+        } else {
+            self.parse_generic_op(&op_name, emitter);
+        }
+        // Dialect or GenericOpTail closes OpBody via close_and_add_child / close_op_body
+    }
+
+    fn handle_op_finish(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
+        self.eat_semi();
+        self.close_and_add_child(); // Op
+    }
+
+    /// Register the op name hint and push GenericOpOperands.
+    pub fn parse_generic_op(&mut self, op_name: &str, _emitter: &Emitter<'_, TokenIndex>) {
+        if let Some(cp) = self.checkpoints.last_mut() {
+            if cp.op_name_hint.is_none() {
+                let id = self
+                    .buf
+                    .value_store
+                    .write()
+                    .expect("write lock")
+                    .string_literals()
+                    .intern(op_name);
+                cp.op_name_hint = Some(OpKind::Resolved(id));
+            }
+        }
+        self.push(State::GenericOpOperands);
+    }
+}
+
+// MARK: Generic op operands / tail / type sig
+impl<'buf> Parser<'buf> {
+    fn handle_generic_op_operands(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        // Operands: %ssa_value | @global | literal (including -N)
+        // Stop at anything else — it belongs to the tail.
+        match self.peek() {
+            IrTokenKind::Percentage => {
+                if !self.eat_value_id(emitter) {
+                    self.error_and_recover(State::RecoverToBlock);
+                    return;
+                }
+            }
+            IrTokenKind::At => {
+                if !self.eat_global_ref(emitter) {
+                    self.error_and_recover(State::RecoverToBlock);
+                    return;
+                }
+            }
+            IrTokenKind::Minus
+                if matches!(
+                    self.peek_kind_at(1),
+                    IrTokenKind::IntLiteral | IrTokenKind::FloatLiteral
+                ) =>
+            {
+                self.eat_literal(emitter);
+            }
+            IrTokenKind::IntLiteral
+            | IrTokenKind::FloatLiteral
+            | IrTokenKind::TrueBoolLiteral
+            | IrTokenKind::FalseBoolLiteral
+            | IrTokenKind::StringLiteral => {
+                self.eat_literal(emitter);
+            }
+            _ => {
+                self.push(State::GenericOpTail);
+                return;
+            }
+        }
+
+        if self.eat(IrTokenKind::Comma) {
+            // Peek — continue if another operand follows
+            if matches!(
+                self.peek(),
+                IrTokenKind::Percentage
+                    | IrTokenKind::At
+                    | IrTokenKind::Minus
+                    | IrTokenKind::IntLiteral
+                    | IrTokenKind::FloatLiteral
+                    | IrTokenKind::TrueBoolLiteral
+                    | IrTokenKind::FalseBoolLiteral
+                    | IrTokenKind::StringLiteral
+            ) {
+                self.push(State::GenericOpOperands);
+                return;
+            }
+        }
+        self.push(State::GenericOpTail);
+    }
+
+    fn handle_generic_op_tail(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
+        // 0. fastmath<flags>
+        if self.at(IrTokenKind::Identifier) && self.peek_text() == "fastmath" {
+            self.push_then(State::FastMathAnnot, State::GenericOpTail);
+            return;
+        }
+        // 1. Attr dict `{ key = val }` or `#{ key = val }`
+        if self.at_attr_dict() {
+            self.push_then(State::AttrDict, State::GenericOpTail);
+            return;
+        }
+        // 2. Type sig : T  or  : (T, T) -> T
+        if self.at(IrTokenKind::Colon) {
+            self.push_then(State::GenericOpTypeSig, State::GenericOpTail);
+            return;
+        }
+        // 3. #loc(...)
+        if self.at(IrTokenKind::Hash) && self.peek_text_at(1) == "loc" {
+            self.push_then(State::LocAnnot, State::GenericOpTail);
+            return;
+        }
+        // 5a. Named region: #graph { } or #callable { }
+        if self.at(IrTokenKind::Hash)
+            && matches!(self.peek_text_at(1).borrow(), "graph" | "callable")
+        {
+            self.push_then(State::GenericOpRegions, State::GenericOpTail);
+            return;
+        }
+        // 5b. Plain region: { ^label: ... }  (not an attr dict)
+        if self.at(IrTokenKind::LBrace) && !self.at_attr_dict() {
+            self.push_then(State::GenericOpRegions, State::GenericOpTail);
+            return;
+        }
+        // Done — close OpBody
+        self.eat_semi();
+        self.close_and_add_child(); // OpBody
+    }
+
+    fn handle_generic_op_type_sig(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        self.open_node(NodeKind::TypeSig);
+        self.advance(); // :
+        if self.eat(IrTokenKind::LParen) {
+            if self.eat(IrTokenKind::RParen) {
+                // () — empty input list, check for ->
+                self.push(State::GenericOpTypeSigOutput);
+            } else {
+                self.push_then(State::Type, State::GenericOpTypeSigNext);
+            }
+        } else {
+            // Single type — may optionally be followed by `-> !RetTy`
+            // e.g.  : !i8 -> !ptr<!i8>   or just   : !i64
+            self.push_then(State::Type, State::GenericOpTypeSigOutput);
+        }
+    }
+
+    fn handle_generic_op_type_sig_next(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
+        if self.eat(IrTokenKind::Comma) && !self.at(IrTokenKind::RParen) {
+            self.push_then(State::Type, State::GenericOpTypeSigNext);
+        } else {
+            self.push(State::GenericOpTypeSigClose);
+        }
+    }
+
+    fn handle_generic_op_type_sig_close(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        self.eat(IrTokenKind::Comma); // trailing comma
+        self.expect(IrTokenKind::RParen, emitter);
+        self.push(State::GenericOpTypeSigOutput);
+    }
+
+    fn handle_generic_op_type_sig_output(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        if !self.eat(IrTokenKind::Arrow) {
+            // No return type
+            self.close_and_add_child(); // TypeSig
+            return;
+        }
+        // Return type: T  or  (T1, T2, ...)
+        if self.eat(IrTokenKind::LParen) {
+            if self.eat(IrTokenKind::RParen) {
+                self.push(State::GenericOpTypeSigDone);
+            } else {
+                self.push_then(State::Type, State::GenericOpTypeSigOutputNext);
+            }
+        } else {
+            self.push_then(State::Type, State::GenericOpTypeSigDone);
+        }
+    }
+
+    fn handle_generic_op_type_sig_output_next(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        if self.eat(IrTokenKind::Comma) && !self.at(IrTokenKind::RParen) {
+            self.push_then(State::Type, State::GenericOpTypeSigOutputNext);
+        } else {
+            self.eat(IrTokenKind::Comma); // trailing
+            self.expect(IrTokenKind::RParen, emitter);
+            self.push(State::GenericOpTypeSigDone);
+        }
+    }
+
+    fn handle_generic_op_type_sig_done(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
+        self.close_and_add_child(); // TypeSig
+    }
+
+    fn handle_generic_op_regions(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        // Named: #graph { }  #callable { }
+        if self.at(IrTokenKind::Hash)
+            && matches!(self.peek_text_at(1).borrow(), "graph" | "callable")
+        {
+            self.advance(); // #
+            self.advance(); // graph/callable
+        }
+        self.parse_native(State::Region, emitter);
+    }
+}
+
+// MARK: Recovery
+impl<'buf> Parser<'buf> {
+    fn handle_recover_to_module(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
+        self.recover_to_module_boundary();
+    }
+
+    fn handle_recover_to_block(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
+        self.recover_to_block_boundary();
     }
 }
 

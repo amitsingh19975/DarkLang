@@ -23,6 +23,8 @@ pub(crate) enum AffineOp {
     DmaWait,
     VectorLoad,
     VectorStore,
+    DelinearizeIndex,
+    LinearizeIndex,
 }
 
 impl AffineOp {
@@ -42,6 +44,8 @@ impl AffineOp {
             "affine.dma_wait" => Self::DmaWait,
             "affine.vector_load" => Self::VectorLoad,
             "affine.vector_store" => Self::VectorStore,
+            "affine.delinearize_index" => Self::DelinearizeIndex,
+            "affine.linearize_index" => Self::LinearizeIndex,
             _ => return None,
         })
     }
@@ -62,6 +66,8 @@ impl AffineOp {
             Self::DmaWait => "affine.dma_wait",
             Self::VectorLoad => "affine.vector_load",
             Self::VectorStore => "affine.vector_store",
+            Self::DelinearizeIndex => "affine.delinearize_index",
+            Self::LinearizeIndex => "affine.linearize_index",
         }
     }
 }
@@ -96,17 +102,32 @@ impl IrDialect for AffineDialect {
             AffineOp::DmaWait.as_str(),
             AffineOp::VectorLoad.as_str(),
             AffineOp::VectorStore.as_str(),
+            AffineOp::DelinearizeIndex.as_str(),
+            AffineOp::LinearizeIndex.as_str(),
         ];
         OPS
     }
 
-    fn matches(&self, name: &str) -> bool {
-        AffineOp::parse(name).is_some()
+    fn matches(&self, name: &str, ctx: crate::parser::op::ParseContext) -> bool {
+        use crate::parser::op::ParseContext;
+        match ctx {
+            ParseContext::AttrAlias => name == "affine.map",
+            _ => AffineOp::parse(name).is_some(),
+        }
     }
 
     fn flags(&self, name: &str) -> OpFlags {
         match AffineOp::parse(name) {
             Some(AffineOp::For | AffineOp::If | AffineOp::Parallel) => OpFlags::HAS_REGION,
+            Some(
+                AffineOp::Load
+                | AffineOp::Apply
+                | AffineOp::Min
+                | AffineOp::Max
+                | AffineOp::DelinearizeIndex
+                | AffineOp::LinearizeIndex,
+            ) => OpFlags::PURE,
+            Some(AffineOp::Yield) => OpFlags::IS_TERMINATOR,
             _ => OpFlags::empty(),
         }
     }

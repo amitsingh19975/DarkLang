@@ -96,7 +96,7 @@ impl IrDialect for CoroDialect {
         OPS
     }
 
-    fn matches(&self, name: &str) -> bool {
+    fn matches(&self, name: &str, _ctx: crate::parser::op::ParseContext) -> bool {
         CoroOp::parse(name).is_some() || name.starts_with("coro.")
     }
 

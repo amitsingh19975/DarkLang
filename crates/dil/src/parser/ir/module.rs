@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use dark_lang_common::value_store::{IdentifierId, IntId, RealId, StringLiteralId};
 
 use crate::parser::{TokenizedBuffer, op::DialectRegistry};
@@ -6,7 +8,7 @@ use super::{
     block::IrStructDef,
     dialect::IrDialectDecl,
     func::IrFunction,
-    ids::{AttrId, MetaId, TypeId},
+    ids::{AttrId, TypeId},
     operand::IrOperand,
 };
 
@@ -16,7 +18,6 @@ pub struct IrGlobal {
     pub ty: TypeId,
     pub initializer: Option<IrOperand>,
     pub attrs: AttrId,
-    pub meta: MetaId,
     pub is_extern: bool,
 }
 
@@ -88,6 +89,26 @@ pub struct IrAlias {
     pub value: IrAliasValue,
 }
 
+/// A named, attributed sub-module block: `module @name #{ attrs } { items }`.
+///
+/// Items (functions, structs, globals) are stored contiguously in the parent
+/// `IrModule`'s flat vectors.  The ranges record which slice belongs here,
+/// enabling the dumper to reconstruct the original grouping and the backend to
+/// apply inherited attributes without re-scanning every item.
+#[derive(Debug)]
+pub struct IrSubModule {
+    /// Optional `@name` after the `module` keyword.
+    pub name: IdentifierId,
+    /// Inherited attr dict (e.g. `{ linkage = "external" }`).
+    pub attrs: AttrId,
+    /// Slice into `IrModule::functions`.
+    pub func_range: Range<usize>,
+    /// Slice into `IrModule::structs`.
+    pub struct_range: Range<usize>,
+    /// Slice into `IrModule::globals`.
+    pub global_range: Range<usize>,
+}
+
 #[derive(Debug)]
 pub struct IrModule {
     pub buf: TokenizedBuffer,
@@ -102,6 +123,12 @@ pub struct IrModule {
     /// Populated for module items that belong to a registered dialect
     /// but are not functions, structs, globals, or aliases.
     pub dialect_decls: Vec<IrDialectDecl>,
+
+    /// Named/attributed sub-module blocks (`module @name #{ } { }`).
+    /// Each records index ranges into the flat `functions`/`structs`/`globals`
+    /// vecs so the dumper can reconstruct grouping and the backend can query
+    /// which items inherit a sub-module's attrs.
+    pub sub_modules: Vec<IrSubModule>,
 }
 
 impl IrModule {
@@ -114,6 +141,7 @@ impl IrModule {
             globals: Vec::new(),
             aliases: Vec::new(),
             dialect_decls: Vec::new(),
+            sub_modules: Vec::new(),
         }
     }
 

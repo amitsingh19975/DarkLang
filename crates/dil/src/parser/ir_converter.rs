@@ -1,8 +1,4 @@
-use std::{
-    borrow::Borrow,
-    cell::{Cell, RefCell},
-    sync::Arc,
-};
+use std::{borrow::Borrow, cell::RefCell, sync::Arc};
 
 use ahash::AHashMap;
 use dark_lang_common::{
@@ -20,17 +16,21 @@ use crate::lexer::tokens::IrTokenKind;
 use super::{
     TokenizedBuffer,
     cst::{Cst, IrNodeIndex, NodeKind, OpKind},
+    ir::module::IrSubModule,
     ir::{
         attr::{IrAttrDict, IrAttrKey, IrAttrValue},
-        block::{IrBlock, IrOp, IrParam, IrRegion, IrStructDef, IrStructField},
+        block::RegionKind,
+        block::{FastMathFlags, IrBlock, IrOp, IrParam, IrRegion, IrStructDef, IrStructField},
         context::Context,
         dialect::IrDialectDecl,
-        func::{FuncFlags, IrFunction},
-        ids::{AttrId, BlockId, MetaId, OpId, TypeId, ValueId},
+        func::{FuncFlags, IrFunction, Visibility},
+        ids::{AttrId, BlockId, OpId, TypeId, ValueId},
         loc::IrLoc,
         module::{IrAlias, IrAliasValue, IrGlobal, IrModule},
         operand::IrOperand,
-        types::{ArrayDim, FloatKind, IrType, IrTypeParam, IrTypeSig, MemrefDim},
+        types::{
+            ArrayDim, FloatKind, IrType, IrTypeArg, IrTypeParam, IrTypeSig, MemrefDim, TensorDim, VecDim,
+        },
         value::{IrValue, ValueDef},
     },
     ir_op_conv::IrDialectConverter,
@@ -189,7 +189,7 @@ impl<'buf> IrConverter<'buf> {
             args: Vec::new(),
             ops: Vec::new(),
             preds: Vec::new(),
-            meta: MetaId::INVALID,
+            attrs: AttrId::INVALID,
         });
         id
     }
@@ -366,15 +366,19 @@ impl<'buf> IrConverter<'buf> {
                 | NodeKind::UnitType
                 | NodeKind::BoolType
                 | NodeKind::NeverType
-                | NodeKind::SignedIntegerType
-                | NodeKind::UnsignedIntegerType
+                | NodeKind::IntegerType
                 | NodeKind::FloatType
                 | NodeKind::PtrType
                 | NodeKind::ArrayType
                 | NodeKind::MemrefType
+                | NodeKind::TensorType
                 | NodeKind::VecType
                 | NodeKind::RegType
                 | NodeKind::TupleType
+                | NodeKind::ComplexType
+                | NodeKind::IndexType
+                | NodeKind::NoneType
+                | NodeKind::OpaqueType
                 | NodeKind::FuncType
                 | NodeKind::NamedType
                 | NodeKind::GenericType
@@ -408,7 +412,10 @@ impl<'buf> IrConverter<'buf> {
         // Dialect names are always 'static — look up from the registered dialect
         // whose name is a prefix of the token text.
         // Fall back to a leaked string only if no dialect claims it.
-        let text = self.token_text(token);
+        let raw = self.token_text(token);
+        // Strip leading '#' (attr sigil) or '!' (type sigil) — always trimmed
+        // before dialect lookup regardless of context.
+        let text = raw.trim_start_matches(['#', '!']);
         let prefix = if let Some(dot) = text.find('.') {
             &text[..dot]
         } else if let Some(under) = text.find('_') {
@@ -441,6 +448,8 @@ impl<'buf> IrConverter<'buf> {
         for child in self.children_of(node).collect::<Vec<_>>() {
             match self.cst.node(child).kind {
                 NodeKind::FuncDef => {
+                    // No body = extern declaration; body = definition.
+                    // GENERIC/CONST_EVAL flags derived from attributes after lowering.
                     let is_const = self.has_child_of_kind(child, NodeKind::ConstAnnot);
                     let mut flags = FuncFlags::empty();
                     if is_const {
@@ -448,35 +457,57 @@ impl<'buf> IrConverter<'buf> {
                     }
                     self.convert_function(child, flags, emitter);
                 }
-                NodeKind::FuncGeneric | NodeKind::FuncConstraint => {
-                    let is_const = self.has_child_of_kind(child, NodeKind::ConstAnnot);
-                    let mut flags = FuncFlags::GENERIC;
-                    if is_const {
-                        flags |= FuncFlags::CONST_EVAL;
-                    }
-                    self.convert_function(child, flags, emitter);
-                }
-                NodeKind::FuncExtern => {
-                    self.convert_function(child, FuncFlags::EXTERN, emitter);
-                }
                 NodeKind::StructDef => {
                     self.convert_struct(child, emitter);
                 }
-                NodeKind::GlobalVar => {
-                    self.convert_global(child, false, emitter);
-                }
-                NodeKind::GlobalExtern => {
-                    self.convert_global(child, true, emitter);
-                }
-                NodeKind::AliasDecl => {
+                NodeKind::AttrAlias | NodeKind::TypeAlias => {
                     self.convert_alias(child, emitter);
                 }
+                // Nested `module @name #{ attrs } { items }` — recurse and record ranges.
+                NodeKind::Module => {
+                    self.convert_sub_module(child, emitter);
+                }
                 NodeKind::Error => {}
+                // Module metadata nodes — name (@ref) and inherited attr dict.
+                // Appear as children of nested `module @name #{ } { }` blocks;
+                // already consumed by `convert_sub_module`. Skip here.
+                NodeKind::GlobalRef | NodeKind::AttrDict | NodeKind::ConstAnnot => {}
                 _ => {
                     self.convert_dialect_module_item(child, emitter);
                 }
             }
         }
+    }
+
+    fn convert_sub_module(&mut self, node: IrNodeIndex, emitter: &Emitter<'_, TokenIndex>) {
+        // Snapshot flat-vec lengths before recursing.
+        let func_start = self.module.borrow().functions.len();
+        let struct_start = self.module.borrow().structs.len();
+        let global_start = self.module.borrow().globals.len();
+
+        // Optional @name.
+        let name = self
+            .first_child_of_kind(node, NodeKind::GlobalRef)
+            .map(|n| self.global_ref_name(n).0)
+            .unwrap_or(IdentifierId::INVALID);
+
+        // Optional inherited attr dict (first AttrDict child of this Module node).
+        let attrs = self.extract_attrs(node, emitter);
+
+        // Recurse — fills functions/structs/globals in order.
+        self.convert_module(node, emitter);
+
+        let func_end = self.module.borrow().functions.len();
+        let struct_end = self.module.borrow().structs.len();
+        let global_end = self.module.borrow().globals.len();
+
+        self.module.borrow_mut().sub_modules.push(IrSubModule {
+            name,
+            attrs,
+            func_range: func_start..func_end,
+            struct_range: struct_start..struct_end,
+            global_range: global_start..global_end,
+        });
     }
 
     fn convert_dialect_module_item(
@@ -524,19 +555,11 @@ impl<'buf> IrConverter<'buf> {
 
     fn convert_type_params(
         &mut self,
-        node: IrNodeIndex,
-        emitter: &Emitter<'_, TokenIndex>,
+        _node: IrNodeIndex,
+        _emitter: &Emitter<'_, TokenIndex>,
     ) -> Vec<IrTypeParam> {
-        let Some(list) = self.first_child_of_kind(node, NodeKind::TypeParamList) else {
-            return Vec::new();
-        };
-
-        self.children_of(list)
-            .filter(|&c| self.cst.node(c).kind == NodeKind::TypeParam)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .map(|p| self.convert_type_param(p, emitter))
-            .collect()
+        // Type params removed — compile-time types use %T: !type #const params instead.
+        Vec::new()
     }
 
     fn convert_type_param(
@@ -576,16 +599,12 @@ impl<'buf> IrConverter<'buf> {
                 .children_of(node)
                 .filter(|&c| self.is_type_node(c))
                 .next()
-                .map(|t| self.convert_type(t))
+                .map(|t| self.convert_type(t, emitter))
                 .unwrap_or(TypeId::INVALID);
-
-            let default = self
-                .first_child_of_kind(node, NodeKind::TypeParamDefault)
-                .and_then(|d| self.convert_type_param_default_value(d, emitter));
 
             IrTypeParam {
                 name,
-                kind: super::ir::types::TypeParamKind::Const { ty, default },
+                kind: super::ir::types::TypeParamKind::Const { ty, default: None },
             }
         } else {
             // $T [ : Constraint ] [ = !default_type ]
@@ -599,10 +618,7 @@ impl<'buf> IrConverter<'buf> {
                         .0
                 });
 
-            let default = self
-                .first_child_of_kind(node, NodeKind::TypeParamDefault)
-                .and_then(|d| self.first_type_child(d))
-                .map(|t| self.convert_type(t));
+            let default = None; // TypeParamDefault removed — CT params use regular param defaults
 
             IrTypeParam {
                 name,
@@ -617,12 +633,12 @@ impl<'buf> IrConverter<'buf> {
     fn convert_type_param_default_value(
         &mut self,
         default_node: IrNodeIndex,
-        _emitter: &Emitter<'_, TokenIndex>,
+        emitter: &Emitter<'_, TokenIndex>,
     ) -> Option<IrOperand> {
         for child in self.children_of(default_node).collect::<Vec<_>>() {
             match self.cst.node(child).kind {
-                NodeKind::Literal => return self.convert_literal_node(child),
-                NodeKind::NegLiteral => return self.convert_neg_literal(child),
+                NodeKind::Literal => return self.convert_literal_node(child, emitter),
+                NodeKind::NegLiteral => return self.convert_neg_literal(child, emitter),
                 NodeKind::GlobalRef => {
                     return Some(IrOperand::Global(self.global_ref_name(child).0));
                 }
@@ -647,9 +663,10 @@ impl<'buf> IrConverter<'buf> {
             .unwrap_or_else(|| self.intern_ident("<unnamed>"));
 
         let type_params = self.convert_type_params(node, emitter);
-        let ret_ty = self.extract_return_types(node);
-        let meta = self.extract_meta(node, emitter);
+        let ret_ty = self.extract_return_types(node, emitter);
         let attrs = self.extract_attrs(node, emitter);
+
+        let visibility = self.extract_func_visibility(node);
 
         self.func_idx = self.module.borrow().functions.len();
         self.module.borrow_mut().functions.push(IrFunction {
@@ -657,7 +674,7 @@ impl<'buf> IrConverter<'buf> {
             type_params,
             ret_ty,
             flags,
-            meta,
+            visibility,
             attrs,
             params: Vec::new(),
             blocks: Vec::new(),
@@ -673,21 +690,20 @@ impl<'buf> IrConverter<'buf> {
         }
     }
 
-    fn extract_return_types(&mut self, func_node: IrNodeIndex) -> Vec<TypeId> {
+    fn extract_return_types(&mut self, func_node: IrNodeIndex, emitter: &Emitter<'_, TokenIndex>) -> Vec<TypeId> {
         let mut types = Vec::new();
         for child in self.children_of(func_node).collect::<Vec<_>>() {
             match self.cst.node(child).kind {
                 NodeKind::ParamList
                 | NodeKind::Region
                 | NodeKind::AttrDict
-                | NodeKind::MetaAnnot
                 | NodeKind::LocAnnot
-                | NodeKind::PassAnnot
                 | NodeKind::GlobalRef
-                | NodeKind::TypeParamList
+                | NodeKind::Visibility
+                | NodeKind::FuncAttrs
                 | NodeKind::ConstAnnot => continue,
                 _ if self.is_type_node(child) => {
-                    types.push(self.convert_type(child));
+                    types.push(self.convert_type(child, emitter));
                 }
                 _ => continue,
             }
@@ -730,7 +746,7 @@ impl<'buf> IrConverter<'buf> {
 
         let ty = self
             .first_type_child(node)
-            .map(|t| self.convert_type(t))
+            .map(|t| self.convert_type(t, emitter))
             .unwrap_or(TypeId::INVALID);
 
         let reg_hint = self.first_child_of_kind(node, NodeKind::RegHint).map(|rh| {
@@ -766,7 +782,6 @@ impl<'buf> IrConverter<'buf> {
             .unwrap_or_else(|| (self.intern_ident("<struct>"), 0));
 
         let type_params = self.convert_type_params(node, emitter);
-        let meta = self.extract_meta(node, emitter);
         let attrs = self.extract_attrs(node, emitter);
 
         let fields: Vec<IrStructField> = self
@@ -781,7 +796,6 @@ impl<'buf> IrConverter<'buf> {
             name,
             type_params,
             fields,
-            meta,
             attrs,
         });
     }
@@ -797,16 +811,24 @@ impl<'buf> IrConverter<'buf> {
 
         let ty = self
             .first_type_child(node)
-            .map(|t| self.convert_type(t))
+            .map(|t| self.convert_type(t, emitter))
             .unwrap_or(TypeId::INVALID);
 
-        let meta = self.extract_meta(node, emitter);
-
-        IrStructField { name, ty, meta }
+        IrStructField {
+            name,
+            ty,
+            attrs: AttrId::INVALID,
+        }
     }
 
     // == Region
     fn convert_region(&mut self, node: IrNodeIndex, emitter: &Emitter<'_, TokenIndex>) -> IrRegion {
+        let kind = match self.cst.node(node).kind {
+            NodeKind::GraphRegion => RegionKind::Graph,
+            NodeKind::CallableRegion => RegionKind::Callable,
+            _ => RegionKind::SsaCfg,
+        };
+
         let block_nodes: Vec<IrNodeIndex> = self
             .children_of(node)
             .filter(|&c| self.cst.node(c).kind == NodeKind::Block)
@@ -831,7 +853,10 @@ impl<'buf> IrConverter<'buf> {
             self.convert_block(block_node, block_id, emitter);
         }
 
-        IrRegion { blocks: block_ids }
+        IrRegion {
+            blocks: block_ids,
+            kind,
+        }
     }
 
     // == Block
@@ -848,10 +873,6 @@ impl<'buf> IrConverter<'buf> {
             let args = self.convert_block_args(args_node, block_id, emitter);
             self.func_mut().blocks[block_id.value() as usize].args = args;
         }
-
-        // Block-level !meta
-        let meta = self.extract_meta(node, emitter);
-        self.func_mut().blocks[block_id.value() as usize].meta = meta;
 
         // Ops
         let op_nodes: Vec<IrNodeIndex> = self
@@ -887,7 +908,7 @@ impl<'buf> IrConverter<'buf> {
 
                 let ty = self
                     .first_type_child(arg)
-                    .map(|t| self.convert_type(t))
+                    .map(|t| self.convert_type(t, emitter))
                     .unwrap_or(TypeId::INVALID);
 
                 let id = self.alloc_value(
@@ -944,13 +965,18 @@ impl<'buf> IrConverter<'buf> {
 
         let operands = self.convert_operands(body, dialect_opt, emitter);
         let attrs = self.extract_attrs(body, emitter);
-        let type_sig = self.convert_type_sig(body);
-        let meta = self.extract_meta(node, emitter);
+        let type_sig = self.convert_type_sig(body, emitter);
         let loc = self.extract_loc(node);
+        let fast_math = self.extract_fast_math(body);
 
         let regions: Vec<IrRegion> = self
             .children_of(body)
-            .filter(|&c| self.cst.node(c).kind == NodeKind::Region)
+            .filter(|&c| {
+                matches!(
+                    self.cst.node(c).kind,
+                    NodeKind::Region | NodeKind::GraphRegion | NodeKind::CallableRegion
+                )
+            })
             .collect::<Vec<_>>()
             .into_iter()
             .map(|r| {
@@ -970,8 +996,8 @@ impl<'buf> IrConverter<'buf> {
             attrs,
             type_sig,
             regions,
-            meta,
             loc,
+            fast_math,
             is_const,
         };
         let op_id = self.alloc_op(op);
@@ -1025,8 +1051,8 @@ impl<'buf> IrConverter<'buf> {
                         .map(IrOperand::Ssa)
                 }
                 NodeKind::GlobalRef => Some(IrOperand::Global(self.global_ref_name(c).0)),
-                NodeKind::Literal => self.convert_literal_node(c),
-                NodeKind::NegLiteral => self.convert_neg_literal(c),
+                NodeKind::Literal => self.convert_literal_node(c, emitter),
+                NodeKind::NegLiteral => self.convert_neg_literal(c, emitter),
                 // BlockRef: `^label` or `^label(%args...)` or `^label: val` (phi).
                 // The BlockLabel child holds the name; remaining children are args.
                 NodeKind::BlockRef => {
@@ -1047,8 +1073,8 @@ impl<'buf> IrConverter<'buf> {
                             NodeKind::GlobalRef => {
                                 Some(IrOperand::Global(self.global_ref_name(cc).0))
                             }
-                            NodeKind::Literal => self.convert_literal_node(cc),
-                            NodeKind::NegLiteral => self.convert_neg_literal(cc),
+                            NodeKind::Literal => self.convert_literal_node(cc, emitter),
+                            NodeKind::NegLiteral => self.convert_neg_literal(cc, emitter),
                             _ => None, // BlockLabel itself and syntax tokens
                         })
                         .collect();
@@ -1058,9 +1084,11 @@ impl<'buf> IrConverter<'buf> {
                 NodeKind::AttrDict
                 | NodeKind::TypeSig
                 | NodeKind::Region
+                | NodeKind::GraphRegion
+                | NodeKind::CallableRegion
                 | NodeKind::ConstAnnot
-                | NodeKind::MetaAnnot
-                | NodeKind::LocAnnot => None,
+                | NodeKind::LocAnnot
+                | NodeKind::FastMathAnnot => None,
                 _ => {
                     let cn = self.cst.node(c);
 
@@ -1088,12 +1116,12 @@ impl<'buf> IrConverter<'buf> {
 
     // == Literals
 
-    fn convert_literal_node(&self, node: IrNodeIndex) -> Option<IrOperand> {
+    fn convert_literal_node(&self, node: IrNodeIndex, emitter: &Emitter<'_, TokenIndex>) -> Option<IrOperand> {
         let n = self.cst.node(node);
 
         let ty = self
             .first_type_child(node)
-            .map(|t| self.convert_type(t))
+            .map(|t| self.convert_type(t, emitter))
             .unwrap_or(TypeId::INVALID);
 
         let payload = self.token_info_payload(n.first_token);
@@ -1113,13 +1141,13 @@ impl<'buf> IrConverter<'buf> {
         }
     }
 
-    fn convert_neg_literal(&self, node: IrNodeIndex) -> Option<IrOperand> {
+    fn convert_neg_literal(&self, node: IrNodeIndex, emitter: &Emitter<'_, TokenIndex>) -> Option<IrOperand> {
         let n = self.cst.node(node);
         let num_token = TokenIndex::new(n.first_token.value() + 1);
 
         let ty = self
             .first_type_child(node)
-            .map(|t| self.convert_type(t))
+            .map(|t| self.convert_type(t, emitter))
             .unwrap_or(TypeId::INVALID);
 
         let payload = self.token_info_payload(num_token);
@@ -1138,15 +1166,15 @@ impl<'buf> IrConverter<'buf> {
 
     // == Types
 
-    fn convert_type(&self, node: IrNodeIndex) -> TypeId {
-        if let Some(ty) = self.build_ir_type(node) {
+    fn convert_type(&self, node: IrNodeIndex, emitter: &Emitter<'_, TokenIndex>) -> TypeId {
+        if let Some(ty) = self.build_ir_type(node, emitter) {
             self.ctx.intern_type(ty)
         } else {
             TypeId::INVALID
         }
     }
 
-    fn build_ir_type(&self, node: IrNodeIndex) -> Option<IrType> {
+    fn build_ir_type(&self, node: IrNodeIndex, emitter: &Emitter<'_, TokenIndex>) -> Option<IrType> {
         let kind = self.cst.node(node).kind;
 
         Some(match kind {
@@ -1155,25 +1183,19 @@ impl<'buf> IrConverter<'buf> {
             NodeKind::NeverType => IrType::Never,
             NodeKind::TypeVal => IrType::TypeVal,
 
-            NodeKind::SignedIntegerType => {
+            NodeKind::IntegerType => {
+                // first_token is '!' (Bang); the type name identifier is at first_token + 1.
                 let n = self.cst.node(node);
-                let text = self.token_text(n.first_token);
+                let name_tok = TokenIndex::new(n.first_token.value() + 1);
+                let text = self.token_text(name_tok);
                 let bits = text.trim_start_matches('i').parse::<u32>().unwrap_or(32);
-                IrType::SignedInt(bits)
-            }
-            NodeKind::UnsignedIntegerType => {
-                let n = self.cst.node(node);
-                let text = self.token_text(n.first_token);
-                let bits = if text == "bool" {
-                    1
-                } else {
-                    text.trim_start_matches('u').parse::<u32>().unwrap_or(32)
-                };
-                IrType::UnsignedInt(bits)
+                IrType::Integer(bits)
             }
             NodeKind::FloatType => {
+                // first_token is '!' (Bang); the type name identifier is at first_token + 1.
                 let n = self.cst.node(node);
-                let text = self.token_text(n.first_token);
+                let name_tok = TokenIndex::new(n.first_token.value() + 1);
+                let text = self.token_text(name_tok);
                 let fk = match text.as_str() {
                     "f16" => FloatKind::F16,
                     "bf16" => FloatKind::BF16,
@@ -1189,14 +1211,14 @@ impl<'buf> IrConverter<'buf> {
             NodeKind::PtrType => {
                 let inner = self
                     .first_type_child(node)
-                    .map(|t| self.convert_type(t))
+                    .map(|t| self.convert_type(t, emitter))
                     .unwrap_or(TypeId::INVALID);
                 IrType::Ptr(inner)
             }
             NodeKind::ArrayType => {
                 let elem = self
                     .first_type_child(node)
-                    .map(|t| self.convert_type(t))
+                    .map(|t| self.convert_type(t, emitter))
                     .unwrap_or(TypeId::INVALID);
                 let dim = self.scan_array_dim(node);
                 IrType::Array(elem, dim)
@@ -1204,7 +1226,7 @@ impl<'buf> IrConverter<'buf> {
             NodeKind::VecType => {
                 let elem = self
                     .first_type_child(node)
-                    .map(|t| self.convert_type(t))
+                    .map(|t| self.convert_type(t, emitter))
                     .unwrap_or(TypeId::INVALID);
                 let dim = self.scan_vec_dim(node);
                 IrType::Vec(elem, dim)
@@ -1215,11 +1237,40 @@ impl<'buf> IrConverter<'buf> {
                     .filter(|&c| self.is_type_node(c))
                     .collect::<Vec<_>>()
                     .into_iter()
-                    .map(|c| self.convert_type(c))
+                    .map(|c| self.convert_type(c, emitter))
                     .collect();
-
-                let name = self.intern_ident("tuple");
-                IrType::Generic(name, elems)
+                IrType::Tuple(elems)
+            }
+            NodeKind::ComplexType => {
+                let inner = self
+                    .first_type_child(node)
+                    .map(|t| self.convert_type(t, emitter))
+                    .unwrap_or(TypeId::INVALID);
+                IrType::Complex(inner)
+            }
+            NodeKind::IndexType => IrType::Index,
+            NodeKind::NoneType => IrType::None,
+            NodeKind::OpaqueType => {
+                // Token layout: opaque < "namespace" , "data" >
+                // Scan tokens for the two string literals.
+                let n = self.cst.node(node);
+                let mut strings: Vec<StringLiteralId> = Vec::new();
+                for i in n.first_token.value()..=n.last_token.value() {
+                    let t = TokenIndex::new(i);
+                    if self.token_kind(t) == IrTokenKind::StringLiteral {
+                        let payload = self.token_info_payload(t);
+                        strings.push(StringLiteralId::new(payload));
+                    }
+                }
+                let namespace = strings
+                    .first()
+                    .copied()
+                    .unwrap_or_else(|| self.intern_string_lit(""));
+                let data = strings
+                    .get(1)
+                    .copied()
+                    .unwrap_or_else(|| self.intern_string_lit(""));
+                IrType::Opaque { namespace, data }
             }
 
             NodeKind::FuncType => {
@@ -1236,8 +1287,8 @@ impl<'buf> IrConverter<'buf> {
                     .iter()
                     .partition(|&&t| self.cst.node(t).first_token.value() < arrow_pos);
 
-                let inputs: Vec<TypeId> = ins.iter().map(|&&t| self.convert_type(t)).collect();
-                let outputs: Vec<TypeId> = outs.iter().map(|&&t| self.convert_type(t)).collect();
+                let inputs: Vec<TypeId> = ins.iter().map(|&&t| self.convert_type(t, emitter)).collect();
+                let outputs: Vec<TypeId> = outs.iter().map(|&&t| self.convert_type(t, emitter)).collect();
 
                 IrType::FuncType { inputs, outputs }
             }
@@ -1250,59 +1301,58 @@ impl<'buf> IrConverter<'buf> {
                 let name = self.intern_ident(&text);
                 // Store as Generic with the class name — no special IrType variant needed
                 let class_ty = self.ctx.intern_type(IrType::Named(name));
-                IrType::Generic(self.intern_ident("reg"), vec![class_ty])
+                IrType::Generic(self.intern_ident("reg"), vec![IrTypeArg::Type(class_ty)])
             }
             NodeKind::MemrefType => {
                 let elem = self
                     .first_type_child(node)
-                    .map(|t| self.convert_type(t))
+                    .map(|t| self.convert_type(t, emitter))
                     .unwrap_or(TypeId::INVALID);
                 let dims = self.scan_memref_dims(node);
-                IrType::Memref(elem, dims)
+                IrType::Memref(elem, dims, None)
+            }
+            NodeKind::TensorType => {
+                let elem = self
+                    .first_type_child(node)
+                    .map(|t| self.convert_type(t, emitter))
+                    .unwrap_or(TypeId::INVALID);
+                let dims = self.scan_tensor_dims(node);
+                IrType::Tensor(elem, dims)
             }
             NodeKind::NamedType => {
                 let n = self.cst.node(node);
-                let text = self.token_text(n.first_token);
+                // first_token is `!` (Bang); name is the next token
+                let name_tok = TokenIndex::new(n.first_token.value() + 1);
+                let text = self.token_text(name_tok);
                 let name = self.intern_ident(&text);
                 IrType::Named(name)
             }
             NodeKind::GenericType => {
-                // !Vec<!i32>  — first token is the name, children are type args
+                // !Name<arg, ...> — first token is `!` (Bang), name is first_token + 1
                 let n = self.cst.node(node);
-                let name_text = self.token_text(n.first_token);
+                let name_tok = TokenIndex::new(n.first_token.value() + 1);
+                let name_text = self.token_text(name_tok);
                 let name = self.intern_ident(&name_text);
-                let args: Vec<TypeId> = self
-                    .children_of(node)
-                    .filter(|&c| self.is_type_node(c))
-                    .collect::<Vec<_>>()
+                let children: Vec<_> = self.children_of(node).collect();
+                let args: Vec<IrTypeArg> = children
                     .into_iter()
-                    .map(|c| self.convert_type(c))
+                    .filter_map(|c| {
+                        let ck = self.cst.node(c).kind;
+                        if self.is_type_node(c) {
+                            Some(IrTypeArg::Type(self.convert_type(c, emitter)))
+                        } else if matches!(ck, NodeKind::AttrEntry | NodeKind::DialectAttr) {
+                            Some(IrTypeArg::Attr(self.convert_attr_value(c, emitter)))
+                        } else {
+                            None
+                        }
+                    })
                     .collect();
                 IrType::Generic(name, args)
-            }
-            NodeKind::TypeParam => {
-                let n = self.cst.node(node);
-                let mut found_dollar = false;
-                let mut param_name = IdentifierId::INVALID;
-                for i in n.first_token.value()..=n.last_token.value() {
-                    let t = TokenIndex::new(i);
-                    match self.token_kind(t) {
-                        IrTokenKind::Dollar => {
-                            found_dollar = true;
-                        }
-                        IrTokenKind::Identifier if found_dollar => {
-                            param_name = self.intern_ident(&self.token_text(t));
-                            break;
-                        }
-                        _ => {}
-                    }
-                }
-                IrType::TypeParam(param_name)
             }
             NodeKind::Type => {
                 return self
                     .first_type_child(node)
-                    .and_then(|t| self.build_ir_type(t));
+                    .and_then(|t| self.build_ir_type(t, emitter));
             }
             _ => {
                 let dialect = self.dialect_from_node(node);
@@ -1344,15 +1394,27 @@ impl<'buf> IrConverter<'buf> {
         ArrayDim::Dynamic
     }
 
-    fn scan_vec_dim(&self, node: IrNodeIndex) -> u32 {
+    fn scan_vec_dim(&self, node: IrNodeIndex) -> VecDim {
         let n = self.cst.node(node);
+        let mut scalable = false;
         for i in n.first_token.value()..=n.last_token.value() {
             let t = TokenIndex::new(i);
-            if self.token_kind(t) == IrTokenKind::IntLiteral {
-                return self.token_text(t).parse::<u32>().unwrap_or(0);
+            match self.token_kind(t) {
+                IrTokenKind::LBracket => {
+                    scalable = true;
+                }
+                IrTokenKind::IntLiteral => {
+                    let v = self.token_text(t).parse::<u32>().unwrap_or(0);
+                    if scalable {
+                        return VecDim::Scalable(v);
+                    } else {
+                        return VecDim::Fixed(v);
+                    }
+                }
+                _ => {}
             }
         }
-        0
+        VecDim::Fixed(0)
     }
 
     fn scan_memref_dims(&self, node: IrNodeIndex) -> Vec<MemrefDim> {
@@ -1374,10 +1436,29 @@ impl<'buf> IrConverter<'buf> {
         dims
     }
 
+    fn scan_tensor_dims(&self, node: IrNodeIndex) -> Vec<TensorDim> {
+        let mut dims = Vec::new();
+        let n = self.cst.node(node);
+        for i in n.first_token.value()..=n.last_token.value() {
+            let t = TokenIndex::new(i);
+            match self.token_kind(t) {
+                IrTokenKind::IntLiteral => {
+                    let v = self.token_text(t).parse::<u64>().unwrap_or(0);
+                    dims.push(TensorDim::Fixed(v));
+                }
+                IrTokenKind::Question => {
+                    dims.push(TensorDim::Dynamic);
+                }
+                _ => {}
+            }
+        }
+        dims
+    }
+
     // == Type signature
-    fn convert_type_sig(&mut self, body: IrNodeIndex) -> Option<IrTypeSig> {
+    fn convert_type_sig(&mut self, body: IrNodeIndex, emitter: &Emitter<'_, TokenIndex>) -> Option<IrTypeSig> {
         if let Some(sig_node) = self.first_child_of_kind(body, NodeKind::TypeSig) {
-            return self.build_type_sig_from_node(sig_node);
+            return self.build_type_sig_from_node(sig_node, emitter);
         }
 
         let type_nodes: Vec<IrNodeIndex> = self
@@ -1397,18 +1478,18 @@ impl<'buf> IrConverter<'buf> {
                 .partition(|&&t| self.cst.node(t).first_token.value() < arrow_pos);
 
             Some(IrTypeSig {
-                inputs: before.iter().map(|&&t| self.convert_type(t)).collect(),
-                outputs: after.iter().map(|&&t| self.convert_type(t)).collect(),
+                inputs: before.iter().map(|&&t| self.convert_type(t, emitter)).collect(),
+                outputs: after.iter().map(|&&t| self.convert_type(t, emitter)).collect(),
             })
         } else {
             Some(IrTypeSig {
                 inputs: Vec::new(),
-                outputs: type_nodes.iter().map(|&t| self.convert_type(t)).collect(),
+                outputs: type_nodes.iter().map(|&t| self.convert_type(t, emitter)).collect(),
             })
         }
     }
 
-    fn build_type_sig_from_node(&mut self, node: IrNodeIndex) -> Option<IrTypeSig> {
+    fn build_type_sig_from_node(&mut self, node: IrNodeIndex, emitter: &Emitter<'_, TokenIndex>) -> Option<IrTypeSig> {
         let arrow_pos = self.find_arrow_pos(node).unwrap_or(i32::MAX);
 
         let type_nodes: Vec<_> = self
@@ -1425,54 +1506,84 @@ impl<'buf> IrConverter<'buf> {
             .partition(|&&t| self.cst.node(t).first_token.value() < arrow_pos);
 
         Some(IrTypeSig {
-            inputs: before.iter().map(|&&t| self.convert_type(t)).collect(),
-            outputs: after.iter().map(|&&t| self.convert_type(t)).collect(),
+            inputs: before.iter().map(|&&t| self.convert_type(t, emitter)).collect(),
+            outputs: after.iter().map(|&&t| self.convert_type(t, emitter)).collect(),
         })
     }
 
     // == Attr / Meta / Loc
-    fn extract_attrs(&mut self, node: IrNodeIndex, emitter: &Emitter<'_, TokenIndex>) -> AttrId {
+    fn extract_attrs(&self, node: IrNodeIndex, emitter: &Emitter<'_, TokenIndex>) -> AttrId {
         let Some(dict) = self.first_child_of_kind(node, NodeKind::AttrDict) else {
             return AttrId::INVALID;
         };
+        self.extract_attrs_from_dict(dict, emitter)
+    }
 
-        let entries: IrAttrDict = self
-            .children_of(dict)
-            .filter(|&c| self.cst.node(c).kind == NodeKind::AttrEntry)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .filter_map(|e| self.convert_attr_entry(e, emitter))
-            .collect();
+    /// Walk an `AttrDict` node directly, pairing key siblings with their
+    /// following `AttrEntry` / `DialectAttr` siblings.
+    ///
+    /// CST layout inside `AttrDict`:
+    /// ```text
+    ///   Name "cc"  AttrEntry { Literal "sysv_amd64" }
+    ///   Name "pure" AttrEntry { Literal "true" }
+    ///   DialectAttr { ... }   ← standalone (key derived from name inside)
+    /// ```
+    fn extract_attrs_from_dict(
+        &self,
+        dict: IrNodeIndex,
+        emitter: &Emitter<'_, TokenIndex>,
+    ) -> AttrId {
+        let dict_children: Vec<_> = self.children_of(dict).collect();
+        let mut entries: Vec<(IrAttrKey, IrAttrValue)> = Vec::new();
+        let mut i = 0;
+        while i < dict_children.len() {
+            let child = dict_children[i];
+            let ck = self.cst.node(child).kind;
+            match ck {
+                // Key node — next sibling should be the AttrEntry value.
+                NodeKind::Name | NodeKind::Literal | NodeKind::GlobalRef => {
+                    let key = self.node_as_attr_key(child);
+                    let value = if i + 1 < dict_children.len() {
+                        let next = dict_children[i + 1];
+                        let nk = self.cst.node(next).kind;
+                        if matches!(nk, NodeKind::AttrEntry | NodeKind::DialectAttr) {
+                            i += 1; // consume value node
+                            self.convert_attr_value(next, emitter)
+                        } else {
+                            IrAttrValue::Unit
+                        }
+                    } else {
+                        IrAttrValue::Unit
+                    };
+                    entries.push((key, value));
+                }
+                // Standalone DialectAttr without a separate key — derive key from name.
+                NodeKind::DialectAttr => {
+                    let cn = self.cst.node(child);
+                    // Token after `#` is the dotted name.
+                    let name_start = TokenIndex::new(cn.first_token.value() + 1);
+                    let name_end = self
+                        .first_child_of_kind(child, NodeKind::AttrDict)
+                        .map(|c| self.cst.node(c).first_token)
+                        .unwrap_or(TokenIndex::new(cn.last_token.value() + 1));
+                    let (name_str, _) = self.normalize_ident(name_start, name_end);
+                    let key = IrAttrKey::Str(self.intern_string_lit(name_str));
+                    let value = self.convert_attr_value(child, emitter);
+                    entries.push((key, value));
+                }
+                _ => {} // tokens (commas, braces) — skip
+            }
+            i += 1;
+        }
 
         if entries.is_empty() {
             return AttrId::INVALID;
         }
-
-        self.ctx.intern_attr(entries)
-    }
-
-    fn extract_meta(&mut self, node: IrNodeIndex, emitter: &Emitter<'_, TokenIndex>) -> MetaId {
-        let Some(meta) = self.first_child_of_kind(node, NodeKind::MetaAnnot) else {
-            return MetaId::INVALID;
-        };
-
-        let entries: IrAttrDict = self
-            .children_of(meta)
-            .filter(|&c| self.cst.node(c).kind == NodeKind::MetaEntry)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .filter_map(|e| self.convert_attr_entry(e, emitter))
-            .collect();
-
-        if entries.is_empty() {
-            return MetaId::INVALID;
-        }
-
-        self.ctx.intern_meta(entries)
+        self.ctx.intern_attr(entries.into_boxed_slice())
     }
 
     fn convert_attr_entry(
-        &mut self,
+        &self,
         node: IrNodeIndex,
         emitter: &Emitter<'_, TokenIndex>,
     ) -> Option<(IrAttrKey, IrAttrValue)> {
@@ -1510,21 +1621,44 @@ impl<'buf> IrConverter<'buf> {
         Some((key, value))
     }
 
+    /// Convert a key node (Name / Literal / GlobalRef) into an `IrAttrKey`.
+    fn node_as_attr_key(&self, node: IrNodeIndex) -> IrAttrKey {
+        let cn = self.cst.node(node);
+        match cn.kind {
+            NodeKind::Name => {
+                let id = self
+                    .assemble_ident(cn.first_token, TokenIndex::new(cn.last_token.value() + 1))
+                    .0;
+                IrAttrKey::Ident(id)
+            }
+            NodeKind::Literal => {
+                let text = self.token_text(cn.first_token);
+                let trimmed = text.trim_matches('"');
+                IrAttrKey::Str(self.intern_string_lit(trimmed))
+            }
+            NodeKind::GlobalRef => IrAttrKey::Global(self.global_ref_name(node).0),
+            _ => {
+                let text = self.token_text(cn.first_token);
+                IrAttrKey::Ident(self.intern_ident(&text))
+            }
+        }
+    }
+
     fn convert_attr_value(
-        &mut self,
+        &self,
         node: IrNodeIndex,
         emitter: &Emitter<'_, TokenIndex>,
     ) -> IrAttrValue {
         let kind = self.cst.node(node).kind;
         match kind {
-            NodeKind::Literal => match self.convert_literal_node(node) {
+            NodeKind::Literal => match self.convert_literal_node(node, emitter) {
                 Some(IrOperand::IntLit { id, .. }) => IrAttrValue::Int(id),
                 Some(IrOperand::RealLit { id, .. }) => IrAttrValue::Real(id),
                 Some(IrOperand::BoolLit(v)) => IrAttrValue::Bool(v),
                 Some(IrOperand::StrLit(id)) => IrAttrValue::Str(id),
                 _ => IrAttrValue::Unit,
             },
-            NodeKind::NegLiteral => match self.convert_neg_literal(node) {
+            NodeKind::NegLiteral => match self.convert_neg_literal(node, emitter) {
                 Some(IrOperand::IntLit { id, .. }) => IrAttrValue::Int(id),
                 Some(IrOperand::RealLit { id, .. }) => IrAttrValue::Real(id),
                 _ => IrAttrValue::Unit,
@@ -1542,16 +1676,42 @@ impl<'buf> IrConverter<'buf> {
                 IrAttrValue::Id(name)
             }
 
-            NodeKind::AttrDict => {
-                let entries: Vec<_> = self
-                    .children_of(node)
-                    .filter(|&c| self.cst.node(c).kind == NodeKind::AttrEntry)
-                    .collect::<Vec<_>>()
-                    .into_iter()
-                    .filter_map(|e| self.convert_attr_entry(e, emitter))
-                    .collect();
+            NodeKind::DialectAttr => {
+                let cn = self.cst.node(node);
+                let dialect = self.dialect_from_node(node);
 
-                IrAttrValue::Dict(self.ctx.intern_attr(entries.into_boxed_slice()))
+                // Try dialect converter first.
+                if !dialect.is_empty() {
+                    if let Some(c) = self.find_converter(dialect) {
+                        if let Some(val) = c.convert_attr_value(
+                            node,
+                            self.cst,
+                            &self.ctx,
+                            &mut self.module.borrow_mut(),
+                        ) {
+                            return val;
+                        }
+                    }
+                }
+
+                // Fallback: reconstruct "#dialect.name" from tokens after `#`.
+                // Tokens: first_token=#  then dotted ident  then optional AttrDict child.
+                let name_start = TokenIndex::new(cn.first_token.value() + 1); // skip #
+                let name_end = self
+                    .first_child_of_kind(node, NodeKind::AttrDict)
+                    .map(|child| self.cst.node(child).first_token)
+                    .unwrap_or(TokenIndex::new(cn.last_token.value() + 1));
+                let (name_str, _) = self.normalize_ident(name_start, name_end);
+                let name = self.intern_string_lit(name_str);
+
+                let body = self.extract_attrs(node, emitter);
+
+                return IrAttrValue::Dialect { name, dialect, body };
+            }
+
+            NodeKind::AttrDict => {
+                let id = self.extract_attrs_from_dict(node, emitter);
+                IrAttrValue::Dict(id)
             }
             NodeKind::AttrEntry => {
                 let children: Vec<_> = self.children_of(node).collect();
@@ -1566,11 +1726,10 @@ impl<'buf> IrConverter<'buf> {
                 }
             }
             _ if self.is_type_node(node) => {
-                let ty = self.convert_type(node);
+                let ty = self.convert_type(node, emitter);
                 IrAttrValue::Type(ty)
             }
             _ => {
-                let cn = self.cst.node(node);
                 let dialect = self.dialect_from_node(node);
                 if !dialect.is_empty() {
                     if let Some(c) = self.find_converter(dialect) {
@@ -1584,29 +1743,54 @@ impl<'buf> IrConverter<'buf> {
                         }
                     }
                 }
-                let kind = self.intern_string_lit(&format!("{}.attr", dialect));
+                let name = self.intern_string_lit(&format!("{}.attr", dialect));
                 IrAttrValue::Dialect {
-                    kind,
+                    name,
                     dialect,
-                    first_token: cn.first_token.value(),
-                    last_token: cn.last_token.value(),
-                    payload: 0,
-                    resolved: false,
+                    body: AttrId::INVALID,
                 }
             }
         }
     }
 
+    fn extract_fast_math(&self, body: IrNodeIndex) -> FastMathFlags {
+        // FastMathAnnot is a child of OpBody with token children: `fastmath` `<` flags... `>`
+        let Some(annot) = self.first_child_of_kind(body, NodeKind::FastMathAnnot) else {
+            return FastMathFlags::empty();
+        };
+        let n = self.cst.node(annot);
+        let mut flags = FastMathFlags::empty();
+        // Walk tokens between first_token+2 (skip `fastmath` and `<`) and last_token-1 (skip `>`).
+        let start = n.first_token.value() + 2; // past `fastmath` and `<`
+        let end = n.last_token.value(); // stop before `>`
+        for i in start..end {
+            let tok = TokenIndex::new(i);
+            if self.token_kind(tok) == IrTokenKind::Identifier {
+                let text = self.token_text(tok);
+                if let Some(f) = FastMathFlags::from_flag_name(&text) {
+                    flags |= f;
+                }
+            }
+        }
+        flags
+    }
+
     fn extract_loc(&self, node: IrNodeIndex) -> Option<IrLoc> {
-        let loc = self.first_child_of_kind(node, NodeKind::LocAnnot)?;
-        let n = self.cst.node(loc);
-        let file = self.intern_ident("<loc>");
-        let offset = self.buf().get_token_info(n.first_token).offset();
-        Some(IrLoc {
-            file,
-            offset,
-            len: 0,
-        })
+        // Return an Unknown loc as placeholder — full loc parsing happens in a later pass.
+        self.first_child_of_kind(node, NodeKind::LocAnnot)?;
+        Some(IrLoc::Unknown)
+    }
+
+    fn extract_func_visibility(&self, node: IrNodeIndex) -> Visibility {
+        if let Some(vis) = self.first_child_of_kind(node, NodeKind::Visibility) {
+            let vn = self.cst.node(vis);
+            match self.token_text(vn.first_token).as_ref() {
+                "private" => return Visibility::Private,
+                "nested" => return Visibility::Nested,
+                _ => {}
+            }
+        }
+        Visibility::Public
     }
 
     // == Globals / Aliases
@@ -1624,17 +1808,15 @@ impl<'buf> IrConverter<'buf> {
 
         let ty = self
             .first_type_child(node)
-            .map(|t| self.convert_type(t))
+            .map(|t| self.convert_type(t, emitter))
             .unwrap_or(TypeId::INVALID);
 
         let attrs = self.extract_attrs(node, emitter);
-        let meta = self.extract_meta(node, emitter);
 
         self.module.borrow_mut().globals.push(IrGlobal {
             name,
             ty,
             attrs,
-            meta,
             is_extern,
             initializer: None,
         });
@@ -1660,18 +1842,18 @@ impl<'buf> IrConverter<'buf> {
     fn convert_alias_rhs(
         &mut self,
         node: IrNodeIndex,
-        _emitter: &Emitter<'_, TokenIndex>,
+        emitter: &Emitter<'_, TokenIndex>,
     ) -> IrAliasValue {
         // Type rhs
         if let Some(ty_node) = self.first_type_child(node) {
-            return IrAliasValue::Type(self.convert_type(ty_node));
+            return IrAliasValue::Type(self.convert_type(ty_node, emitter));
         }
 
         // Literal rhs
         for child in self.children_of(node) {
             match self.cst.node(child).kind {
                 NodeKind::Literal => {
-                    if let Some(op) = self.convert_literal_node(child) {
+                    if let Some(op) = self.convert_literal_node(child, emitter) {
                         return match op {
                             IrOperand::IntLit { id, .. } => IrAliasValue::Int(id),
                             IrOperand::RealLit { id, .. } => IrAliasValue::Real(id),
@@ -1697,7 +1879,7 @@ impl<'buf> IrConverter<'buf> {
                     }
                 }
                 NodeKind::NegLiteral => {
-                    if let Some(op) = self.convert_neg_literal(child) {
+                    if let Some(op) = self.convert_neg_literal(child, emitter) {
                         return match op {
                             IrOperand::IntLit { id, .. } => IrAliasValue::Int(id),
                             IrOperand::RealLit { id, .. } => IrAliasValue::Real(id),
@@ -1718,7 +1900,7 @@ impl<'buf> IrConverter<'buf> {
 
             if matches!(
                 cn.kind,
-                NodeKind::Name | NodeKind::ConstAnnot | NodeKind::TypeParamList | NodeKind::Error
+                NodeKind::Name | NodeKind::ConstAnnot | NodeKind::Error
             ) {
                 continue;
             }

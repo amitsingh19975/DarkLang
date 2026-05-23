@@ -17,6 +17,71 @@ impl IrDialect for ArithDialect {
         &[MatchRule::Prefix("arith.")]
     }
 
+    fn valid_ops(&self) -> &'static [&'static str] {
+        const OPS: &[&str] = &[
+            // Integer arithmetic
+            "arith.constant",
+            "arith.addi",
+            "arith.subi",
+            "arith.muli",
+            "arith.divui",
+            "arith.divsi",
+            "arith.remui",
+            "arith.remsi",
+            "arith.ceildivsi",
+            "arith.ceildivui",
+            "arith.floordivsi",
+            "arith.muli_extended",
+            "arith.mulsi_extended",
+            "arith.addui_extended",
+            // Integer bitwise
+            "arith.andi",
+            "arith.ori",
+            "arith.xori",
+            "arith.shli",
+            "arith.shrui",
+            "arith.shrsi",
+            // Integer comparisons
+            "arith.cmpi",
+            // Integer min/max
+            "arith.maxsi",
+            "arith.maxui",
+            "arith.minsi",
+            "arith.minui",
+            // Floating-point arithmetic
+            "arith.addf",
+            "arith.subf",
+            "arith.mulf",
+            "arith.divf",
+            "arith.remf",
+            "arith.negf",
+            "arith.maximumf",
+            "arith.minimumf",
+            "arith.maxnumf",
+            "arith.minnumf",
+            // Floating-point comparisons
+            "arith.cmpf",
+            // Casts
+            "arith.extsi",
+            "arith.extui",
+            "arith.extf",
+            "arith.truncf",
+            "arith.trunci",
+            "arith.sitofp",
+            "arith.uitofp",
+            "arith.fptosi",
+            "arith.fptoui",
+            "arith.bitcast",
+            "arith.index_cast",
+            "arith.index_castui",
+            "arith.scaling_extf",
+            "arith.scaling_truncf",
+            // Misc
+            "arith.select",
+        ];
+        OPS
+    }
+
     fn flags(&self, _name: &str) -> crate::parser::op::OpFlags {
         OpFlags::PURE
     }

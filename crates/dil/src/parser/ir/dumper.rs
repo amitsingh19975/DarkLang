@@ -8,14 +8,18 @@ use crate::parser::{ir::types::MemrefDim, utils::unpack_ids};
 
 use super::{
     attr::{IrAttrKey, IrAttrValue},
-    block::{IrBlock, IrOp, IrParam, IrStructDef},
+    block::{FastMathFlags, IrBlock, IrOp, IrParam, IrStructDef, RegionKind},
     context::Context,
     dialect::IrDialectDecl,
     func::{FuncFlags, IrFunction},
-    ids::{AttrId, MetaId, TypeId, ValueId},
-    module::{IrAlias, IrAliasValue, IrGlobal, IrModule},
+    ids::{AttrId, TypeId, ValueId},
+    loc::IrLoc,
+    module::{IrAlias, IrAliasValue, IrGlobal, IrModule, IrSubModule},
     operand::IrOperand,
-    types::{ArrayDim, FloatKind, IrType, IrTypeParam, IrTypeSig, TypeParamKind},
+    types::{
+        ArrayDim, FloatKind, IrType, IrTypeArg, IrTypeParam, IrTypeSig, MemrefMemorySpace, TensorDim,
+        TypeParamKind, VecDim,
+    },
 };
 
 pub struct IrModuleDisplay<'a> {
@@ -130,23 +134,56 @@ impl<'a, 'f> Writer<'a, 'f> {
     }
 
     pub(crate) fn write_module(mut self, ctx: &Context, module: &IrModule) -> std::fmt::Result {
+        // Aliases are always top-level (no sub-module range tracking for them).
         for alias in &module.aliases {
             self.write_alias(ctx, module, alias)?;
             writeln!(self.f)?;
         }
 
-        for s in &module.structs {
-            self.write_struct(ctx, module, s)?;
-            writeln!(self.f)?;
+        // Build a set of indices owned by sub-modules for each item kind.
+        // Items whose index falls in no sub-module range are top-level.
+        let in_sub: [Vec<bool>; 3] = {
+            let mut funcs = vec![false; module.functions.len()];
+            let mut structs = vec![false; module.structs.len()];
+            let mut globals = vec![false; module.globals.len()];
+            for sm in &module.sub_modules {
+                for i in sm.func_range.clone() {
+                    funcs[i] = true;
+                }
+                for i in sm.struct_range.clone() {
+                    structs[i] = true;
+                }
+                for i in sm.global_range.clone() {
+                    globals[i] = true;
+                }
+            }
+            [funcs, structs, globals]
+        };
+        let (in_func, in_struct, in_global) = (&in_sub[0], &in_sub[1], &in_sub[2]);
+
+        // Top-level structs / globals / functions.
+        for (i, s) in module.structs.iter().enumerate() {
+            if !in_struct[i] {
+                self.write_struct(ctx, module, s)?;
+                writeln!(self.f)?;
+            }
+        }
+        for (i, g) in module.globals.iter().enumerate() {
+            if !in_global[i] {
+                self.write_global(ctx, module, g)?;
+                writeln!(self.f)?;
+            }
+        }
+        for (i, func) in module.functions.iter().enumerate() {
+            if !in_func[i] {
+                self.write_function(ctx, module, func)?;
+                writeln!(self.f)?;
+            }
         }
 
-        for global in &module.globals {
-            self.write_global(ctx, module, global)?;
-            writeln!(self.f)?;
-        }
-
-        for func in &module.functions {
-            self.write_function(ctx, module, func)?;
+        // Sub-module blocks — each emits its own header and braces.
+        for sm in &module.sub_modules {
+            self.write_sub_module(ctx, module, sm)?;
             writeln!(self.f)?;
         }
 
@@ -156,6 +193,50 @@ impl<'a, 'f> Writer<'a, 'f> {
         }
 
         Ok(())
+    }
+
+    fn write_sub_module(
+        &mut self,
+        ctx: &Context,
+        module: &IrModule,
+        sm: &IrSubModule,
+    ) -> std::fmt::Result {
+        write!(self.f, "module")?;
+
+        // Optional @name
+        if sm.name.is_valid() {
+            write!(self.f, " ")?;
+            self.write_global_name(module, sm.name)?;
+        }
+
+        // Inherited attr dict (only if non-empty)
+        if let Some(dict) = ctx.get_attr(sm.attrs) {
+            if !dict.is_empty() {
+                let dict: Vec<_> = dict.iter().cloned().collect();
+                write!(self.f, " ")?;
+                self.write_attr_dict_entries(ctx, module, &dict)?;
+            }
+        }
+
+        writeln!(self.f, " {{")?;
+
+        for s in &module.structs[sm.struct_range.clone()] {
+            write!(self.f, "    ")?;
+            self.write_struct(ctx, module, s)?;
+            writeln!(self.f)?;
+        }
+        for g in &module.globals[sm.global_range.clone()] {
+            write!(self.f, "    ")?;
+            self.write_global(ctx, module, g)?;
+            writeln!(self.f)?;
+        }
+        for func in &module.functions[sm.func_range.clone()] {
+            write!(self.f, "    ")?;
+            self.write_function(ctx, module, func)?;
+            writeln!(self.f)?;
+        }
+
+        write!(self.f, "}}")
     }
 
     pub(crate) fn write_alias(
@@ -239,9 +320,9 @@ impl<'a, 'f> Writer<'a, 'f> {
             self.pad()?;
             write!(self.f, "{} : ", Self::ident(module, field.name))?;
             self.write_type(ctx, module, field.ty)?;
-            if field.meta.is_valid() {
+            if field.attrs.is_valid() {
                 write!(self.f, " ")?;
-                self.write_meta(ctx, module, field.meta)?;
+                self.write_attrs(ctx, module, field.attrs)?;
             }
             writeln!(self.f, ",")?;
         }
@@ -341,14 +422,10 @@ impl<'a, 'f> Writer<'a, 'f> {
             }
         }
 
-        // Attrs / meta
+        // Attrs
         if func.attrs.is_valid() {
             write!(self.f, " ")?;
             self.write_attrs(ctx, module, func.attrs)?;
-        }
-        if func.meta.is_valid() {
-            write!(self.f, " ")?;
-            self.write_meta(ctx, module, func.meta)?;
         }
 
         // Body or forward decl
@@ -409,9 +486,9 @@ impl<'a, 'f> Writer<'a, 'f> {
 
         write!(self.f, ":")?;
 
-        if block.meta.is_valid() {
+        if block.attrs.is_valid() {
             write!(self.f, " ")?;
-            self.write_meta(ctx, module, block.meta)?;
+            self.write_attrs(ctx, module, block.attrs)?;
         }
 
         writeln!(self.f)?;
@@ -481,6 +558,13 @@ impl<'a, 'f> Writer<'a, 'f> {
             self.write_operand(ctx, module, operand)?;
         }
 
+        // Fast-math flags: fastmath<reassoc,nnan,...>
+        if !op.fast_math.is_empty() {
+            write!(self.f, " fastmath<")?;
+            Self::write_fast_math_flags(self.f, op.fast_math)?;
+            write!(self.f, ">")?;
+        }
+
         // Attr dict
         if op.attrs.is_valid() {
             write!(self.f, " ")?;
@@ -492,26 +576,20 @@ impl<'a, 'f> Writer<'a, 'f> {
             self.write_type_sig(ctx, module, sig)?;
         }
 
-        // Meta
-        if op.meta.is_valid() {
-            write!(self.f, " ")?;
-            self.write_meta(ctx, module, op.meta)?;
-        }
-
         // Loc
         if let Some(loc) = &op.loc {
-            write!(
-                self.f,
-                " #loc({}, {}, {})",
-                Self::ident(module, loc.file),
-                loc.offset,
-                loc.len,
-            )?;
+            write!(self.f, " ")?;
+            self.write_loc(ctx, module, loc)?;
         }
 
         // Regions
         for region in &op.regions {
-            writeln!(self.f, " {{")?;
+            match region.kind {
+                RegionKind::Graph => write!(self.f, " #graph {{")?,
+                RegionKind::Callable => write!(self.f, " #callable {{")?,
+                RegionKind::SsaCfg => write!(self.f, " {{")?,
+            }
+            writeln!(self.f)?;
             self.indent();
             let blocks: Vec<&IrBlock> = region
                 .blocks
@@ -683,8 +761,7 @@ impl<'a, 'f> Writer<'a, 'f> {
             IrType::Bool => write!(self.f, "bool"),
             IrType::Never => write!(self.f, "never"),
             IrType::TypeVal => write!(self.f, "type"),
-            IrType::SignedInt(bits) => write!(self.f, "i{}", bits),
-            IrType::UnsignedInt(bits) => write!(self.f, "u{}", bits),
+            IrType::Integer(bits) => write!(self.f, "i{}", bits),
             IrType::Float(fk) => write!(self.f, "{}", float_kind_str(fk)),
             IrType::Pending => write!(self.f, "<pending>"),
             IrType::Poison => write!(self.f, "<poison>"),
@@ -702,13 +779,16 @@ impl<'a, 'f> Writer<'a, 'f> {
                     ArrayDim::Dynamic => write!(self.f, ", ?>"),
                 }
             }
-            IrType::Vec(elem, n) => {
+            IrType::Vec(elem, dim) => {
                 write!(self.f, "vec<")?;
                 self.write_type(ctx, module, *elem)?;
-                write!(self.f, ", {}>", n)
+                match dim {
+                    VecDim::Fixed(n) => write!(self.f, ", {}>", n),
+                    VecDim::Scalable(n) => write!(self.f, ", [{}]>", n),
+                }
             }
-            IrType::Memref(elem, dims) => {
-                write!(self.f, "memref<")?;
+            IrType::Memref(elem, dims, mem_space) => {
+                write!(self.f, "mem.ref<")?;
                 self.write_type(ctx, module, *elem)?;
                 for dim in dims.iter() {
                     match dim {
@@ -717,7 +797,51 @@ impl<'a, 'f> Writer<'a, 'f> {
                         MemrefDim::Symbol(id) => write!(self.f, ", {}", Self::ident(module, *id))?,
                     }
                 }
+                if let Some(ms) = mem_space {
+                    match ms {
+                        MemrefMemorySpace::Integer(n) => write!(self.f, ", {}", n)?,
+                        MemrefMemorySpace::Attr(id) => {
+                            write!(self.f, ", \"{}\"", Self::string(module, *id))?
+                        }
+                    }
+                }
                 write!(self.f, ">")
+            }
+            IrType::Tensor(elem, dims) => {
+                write!(self.f, "tensor<")?;
+                self.write_type(ctx, module, *elem)?;
+                for dim in dims.iter() {
+                    match dim {
+                        TensorDim::Fixed(n) => write!(self.f, ", {}", n)?,
+                        TensorDim::Dynamic => write!(self.f, ", ?")?,
+                    }
+                }
+                write!(self.f, ">")
+            }
+            IrType::Tuple(elems) => {
+                write!(self.f, "tuple<")?;
+                for (i, &ty) in elems.iter().enumerate() {
+                    if i > 0 {
+                        write!(self.f, ", ")?;
+                    }
+                    self.write_type(ctx, module, ty)?;
+                }
+                write!(self.f, ">")
+            }
+            IrType::Complex(inner) => {
+                write!(self.f, "complex<")?;
+                self.write_type(ctx, module, *inner)?;
+                write!(self.f, ">")
+            }
+            IrType::Index => write!(self.f, "index"),
+            IrType::None => write!(self.f, "none"),
+            IrType::Opaque { namespace, data } => {
+                write!(
+                    self.f,
+                    "opaque<\"{}\", \"{}\">",
+                    Self::string(module, *namespace),
+                    Self::string(module, *data),
+                )
             }
             IrType::FuncType { inputs, outputs } => {
                 write!(self.f, "fn<(")?;
@@ -741,11 +865,14 @@ impl<'a, 'f> Writer<'a, 'f> {
             }
             IrType::Generic(name, args) => {
                 write!(self.f, "{}<", Self::ident(module, *name))?;
-                for (i, &ty) in args.iter().enumerate() {
+                for (i, arg) in args.iter().enumerate() {
                     if i > 0 {
                         write!(self.f, ", ")?;
                     }
-                    self.write_type(ctx, module, ty)?;
+                    match arg {
+                        IrTypeArg::Type(ty) => self.write_type(ctx, module, *ty)?,
+                        IrTypeArg::Attr(val) => self.write_attr_value(ctx, module, val)?,
+                    }
                 }
                 write!(self.f, ">")
             }
@@ -851,24 +978,22 @@ impl<'a, 'f> Writer<'a, 'f> {
                 write!(self.f, "]")
             }
             IrAttrValue::Dict(id) => self.write_attrs(ctx, module, *id),
-            IrAttrValue::Dialect {
-                kind,
-                payload,
-                dialect,
-                resolved,
-                ..
-            } => {
-                let k = Self::string(module, *kind);
-                if *resolved {
-                    let kind = Self::string(module, *kind);
+            IrAttrValue::Dialect { name, dialect, body } => {
+                // Try dialect dumper first (for resolved/registered dialects).
+                {
                     let dialects = ctx.dialects.read();
-                    if let Some(p) = dialects.find_dialect(&dialect) {
-                        return p.dump_attr_value(self, ctx, module, kind, *payload);
+                    if let Some(p) = dialects.find_dialect(dialect) {
+                        let name_str = Self::string(module, *name);
+                        return p.dump_attr_value(self, ctx, module, name_str, 0);
                     }
-                    self.write_generic_attr_value(ctx, module, k, *payload)
-                } else {
-                    write!(self.f, "<dialect:{} unresolved>", k)
                 }
+                // Fallback: `#dialect.name { key = val, ... }` (native round-trip).
+                write!(self.f, "#{}", Self::string(module, *name))?;
+                if body.is_valid() {
+                    write!(self.f, " ")?;
+                    self.write_attrs(ctx, module, *body)?;
+                }
+                Ok(())
             }
         }
     }
@@ -909,27 +1034,33 @@ impl<'a, 'f> Writer<'a, 'f> {
         write!(self.f, "]")
     }
 
-    pub(crate) fn write_meta(
-        &mut self,
-        ctx: &Context,
-        module: &IrModule,
-        id: MetaId,
+    fn write_fast_math_flags(
+        f: &mut dyn std::fmt::Write,
+        flags: FastMathFlags,
     ) -> std::fmt::Result {
-        if let Some(dict) = ctx.get_meta(id) {
-            let dict: Vec<_> = dict.iter().cloned().collect();
-            write!(self.f, "!meta {{")?;
-            for (i, (key, val)) in dict.iter().enumerate() {
-                if i > 0 {
-                    write!(self.f, ", ")?;
-                }
-                self.write_attr_key(module, key)?;
-                write!(self.f, " = ")?;
-                self.write_attr_value(ctx, module, val)?;
-            }
-            write!(self.f, "}}")
-        } else {
-            Ok(())
+        if flags.contains(FastMathFlags::FAST) {
+            return write!(f, "fast");
         }
+        const ALL: &[(FastMathFlags, &str)] = &[
+            (FastMathFlags::REASSOC, "reassoc"),
+            (FastMathFlags::NNAN, "nnan"),
+            (FastMathFlags::NINF, "ninf"),
+            (FastMathFlags::NSZ, "nsz"),
+            (FastMathFlags::ARCP, "arcp"),
+            (FastMathFlags::CONTRACT, "contract"),
+            (FastMathFlags::AFN, "afn"),
+        ];
+        let mut first = true;
+        for &(bit, name) in ALL {
+            if flags.contains(bit) {
+                if !first {
+                    write!(f, ",")?;
+                }
+                write!(f, "{}", name)?;
+                first = false;
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn write_type_param(
@@ -965,6 +1096,48 @@ impl<'a, 'f> Writer<'a, 'f> {
             }
         }
         Ok(())
+    }
+
+    pub(crate) fn write_loc(
+        &mut self,
+        ctx: &Context,
+        module: &IrModule,
+        loc: &IrLoc,
+    ) -> std::fmt::Result {
+        match loc {
+            IrLoc::File { file, line, col } => {
+                write!(
+                    self.f,
+                    "#loc(\"{}\":{}:{})",
+                    Self::string(module, *file),
+                    line,
+                    col
+                )
+            }
+            IrLoc::Unknown => write!(self.f, "#loc(unknown)"),
+            IrLoc::Name(id) => write!(self.f, "#loc(\"{}\")", Self::string(module, *id)),
+            IrLoc::Callsite { callee, caller } => {
+                write!(self.f, "#loc(callsite(")?;
+                self.write_loc(ctx, module, callee)?;
+                write!(self.f, " at ")?;
+                self.write_loc(ctx, module, caller)?;
+                write!(self.f, "))")
+            }
+            IrLoc::Fused { locs, metadata } => {
+                if let Some(meta) = metadata {
+                    write!(self.f, "#loc(fused<\"{}\">[", Self::string(module, *meta))?;
+                } else {
+                    write!(self.f, "#loc(fused[")?;
+                }
+                for (i, l) in locs.iter().enumerate() {
+                    if i > 0 {
+                        write!(self.f, ", ")?;
+                    }
+                    self.write_loc(ctx, module, l)?;
+                }
+                write!(self.f, "])")
+            }
+        }
     }
 
     pub(crate) fn write_dialect_decl(

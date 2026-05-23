@@ -1,12 +1,12 @@
 use dark_lang_common::lexer::token_buffer::TokenIndex;
 use dark_lang_diagnostics::{
-    Color, Style, annotated_string::AnnotatedString, emitter::Emitter, span::Span,
+    Color, Style, annotated_string::AnnotatedString, emitter::Emitter,
 };
 
 use crate::{
     lexer::tokens::IrTokenKind,
     parser::{
-        op::{IrCstParser, IrDialect},
+        op::{IrCstParser, IrDialect, ParseContext},
         state::Parser,
     },
 };
@@ -14,15 +14,20 @@ use crate::{
 use super::OwnDialect;
 
 impl IrCstParser for OwnDialect {
-    fn parse_op(
-        &self,
-        p: &mut Parser,
-        name: &str,
-        name_span: Span,
-        e: &Emitter<'_, TokenIndex>,
-    ) -> bool {
-        let Some(op) = super::OwnOp::parse(name) else {
-            p.emit_unknown_op(name, name_span, self.name(), self.valid_ops(), e);
+    fn parse(&self, p: &mut Parser, ctx: ParseContext, e: &Emitter<'_, TokenIndex>) -> bool {
+        match ctx {
+            ParseContext::BlockOp => self.parse_block_op(p, e),
+            _ => false,
+        }
+    }
+}
+
+impl OwnDialect {
+    fn parse_block_op(&self, p: &mut Parser, e: &Emitter<'_, TokenIndex>) -> bool {
+        let name = p.op_name().to_owned();
+        let name_span = p.op_span();
+        let Some(op) = super::OwnOp::parse(&name) else {
+            p.emit_unknown_op(&name, name_span, self.name(), self.valid_ops(), e);
             return false;
         };
 
@@ -79,7 +84,7 @@ impl IrCstParser for OwnDialect {
                         return false;
                     }
                 }
-                self.parse_tail(p, true, true, true, e);
+                self.parse_tail(p, true, true, e);
             }
 
             // own.move %src [ : !ptr<!T> ] [ -> !ptr<!T> ]
@@ -87,7 +92,7 @@ impl IrCstParser for OwnDialect {
                 if !p.eat_value_id(e) {
                     return false;
                 }
-                self.parse_tail(p, false, true, true, e);
+                self.parse_tail(p, true, true, e);
             }
 
             // own.copy %src [ : !ptr<!T> ] [ -> !ptr<!T> ]
@@ -95,7 +100,7 @@ impl IrCstParser for OwnDialect {
                 if !p.eat_value_id(e) {
                     return false;
                 }
-                self.parse_tail(p, false, true, true, e);
+                self.parse_tail(p, true, true, e);
             }
 
             // own.borrow %src [ : !ptr<!T> ] [ -> !ptr<!T> ]
@@ -103,7 +108,7 @@ impl IrCstParser for OwnDialect {
                 if !p.eat_value_id(e) {
                     return false;
                 }
-                self.parse_tail(p, false, true, true, e);
+                self.parse_tail(p, true, true, e);
             }
 
             // own.borrow.mut %src [ : !ptr<!T> ] [ -> !ptr<!T> ]
@@ -111,7 +116,7 @@ impl IrCstParser for OwnDialect {
                 if !p.eat_value_id(e) {
                     return false;
                 }
-                self.parse_tail(p, false, true, true, e);
+                self.parse_tail(p, true, true, e);
             }
 
             // own.reborrow %src [ : !ptr<!T> ] [ -> !ptr<!T> ]
@@ -119,7 +124,7 @@ impl IrCstParser for OwnDialect {
                 if !p.eat_value_id(e) {
                     return false;
                 }
-                self.parse_tail(p, false, true, true, e);
+                self.parse_tail(p, true, true, e);
             }
 
             // own.end.borrow %borrow

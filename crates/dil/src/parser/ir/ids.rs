@@ -6,4 +6,3 @@ define_index!(ValueId {});
 define_index!(OpId {});
 define_index!(TypeId {});
 define_index!(AttrId {});
-define_index!(MetaId {});

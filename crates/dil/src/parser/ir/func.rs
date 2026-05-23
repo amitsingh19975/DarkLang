@@ -2,10 +2,19 @@ use dark_lang_common::value_store::IdentifierId;
 
 use super::{
     block::{IrBlock, IrOp, IrParam},
-    ids::{AttrId, MetaId, TypeId},
+    ids::{AttrId, TypeId},
     types::IrTypeParam,
     value::IrValue,
 };
+
+/// Symbol visibility on `func.def`, `func.extern`, and `global`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Visibility {
+    #[default]
+    Public,
+    Private,
+    Nested,
+}
 
 bitflags::bitflags! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
@@ -25,7 +34,7 @@ pub struct IrFunction {
     pub params: Vec<IrParam>,
     pub ret_ty: Vec<TypeId>,
     pub flags: FuncFlags,
-    pub meta: MetaId,
+    pub visibility: Visibility,
     pub attrs: AttrId,
 
     // Flat storage

@@ -1,27 +1,64 @@
 use dark_lang_common::value_store::{IdentifierId, StringLiteralId, UniqueValueStore};
 
-use super::{ids::TypeId, operand::IrOperand};
+use super::{attr::IrAttrValue, ids::TypeId, operand::IrOperand};
+
+/// A single argument to a generic type: either a type or an attribute value.
+///
+/// Used in `IrType::Generic` to allow mixed params like
+/// `mem.ref<!i32, #layout { stride = 1 }>` or `!Foo<!i32, #my_alias>`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum IrTypeArg {
+    Type(TypeId),
+    /// An attribute type arg — `#name { ... }` or `#alias`.
+    /// The name and body are encoded in the `IrAttrValue::Dialect` variant.
+    Attr(IrAttrValue),
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum IrType {
     Unit,
     Bool,
     Never,
-    SignedInt(u32),
-    UnsignedInt(u32),
+    /// Signless integer — `i8`, `i16`, `i32`, `i64`, `i128`, etc.
+    /// Sign semantics are carried by ops (`arith.divsi` vs `arith.divui`).
+    Integer(u32),
     Float(FloatKind),
 
     Ptr(TypeId),
     Array(TypeId, ArrayDim),
-    Vec(TypeId, u32),
-    Memref(TypeId, Vec<MemrefDim>),
+    Vec(TypeId, VecDim),
+    Memref(TypeId, Vec<MemrefDim>, Option<MemrefMemorySpace>),
+    Tensor(TypeId, Vec<TensorDim>),
+    Tuple(Vec<TypeId>),
+    Complex(TypeId),
     FuncType {
         inputs: Vec<TypeId>,
         outputs: Vec<TypeId>,
     },
 
+    // == Indexing integer
+    // !index — platform-width integer used for indexing.
+    // Equivalent to MLIR's `index` type.
+    Index,
+
+    // == None type
+    // !none — absence of a value (distinct from !unit).
+    // Used by ML frameworks to represent "no tensor".
+    None,
+
+    // == Opaque dialect type
+    // !opaque<"dialect_namespace", "type_data">
+    // Escape hatch that lets a dialect embed an arbitrary type string
+    // without a full type parser, similar to MLIR's OpaqueType.
+    Opaque {
+        namespace: StringLiteralId,
+        data: StringLiteralId,
+    },
+
     Named(IdentifierId),
-    Generic(IdentifierId, Vec<TypeId>),
+    /// `!Name<arg, arg, ...>` where each arg is a type or an attribute.
+    /// e.g. `!Vec<!i32>`, `!mem.ref<!f32, #layout { stride = 1 }>`
+    Generic(IdentifierId, Vec<IrTypeArg>),
 
     // == Type Values
     // !type — a value whose content IS a type.
@@ -73,11 +110,35 @@ pub enum ArrayDim {
     Dynamic,    // !array<!i32, ?>
 }
 
+/// A vector dimension: fixed `N` or scalable `[N]` (SVE/SME).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum VecDim {
+    Fixed(u32),
+    Scalable(u32),
+}
+
+/// Optional memory space qualifier on a memref type.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum MemrefMemorySpace {
+    Integer(u64),
+    Attr(StringLiteralId),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MemrefDim {
     Fixed(u64),
     Dynamic,
     Symbol(IdentifierId),
+}
+
+/// A single dimension of a tensor shape.
+/// `!tensor<!f32, 4, ?, 16>` → `[Fixed(4), Dynamic, Fixed(16)]`
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TensorDim {
+    /// A statically-known extent, e.g. `128`.
+    Fixed(u64),
+    /// A dynamically-determined extent, spelled `?`.
+    Dynamic,
 }
 
 #[derive(Debug, Clone)]

@@ -13,13 +13,13 @@
 
 use dark_lang_common::lexer::token_buffer::TokenIndex;
 use dark_lang_diagnostics::{
-    Color, Style, annotated_string::AnnotatedString, emitter::Emitter, span::Span,
+    Color, Style, annotated_string::AnnotatedString, emitter::Emitter,
 };
 
 use crate::{
     lexer::tokens::IrTokenKind,
     parser::{
-        op::{IrCstParser, IrDialect},
+        op::{IrCstParser, IrDialect, ParseContext},
         state::Parser,
     },
 };
@@ -27,15 +27,20 @@ use crate::{
 use super::CoroDialect;
 
 impl IrCstParser for CoroDialect {
-    fn parse_op(
-        &self,
-        p: &mut Parser,
-        name: &str,
-        name_span: Span,
-        e: &Emitter<'_, TokenIndex>,
-    ) -> bool {
-        let Some(op) = super::CoroOp::parse(name) else {
-            p.emit_unknown_op(name, name_span, self.name(), self.valid_ops(), e);
+    fn parse(&self, p: &mut Parser, ctx: ParseContext, e: &Emitter<'_, TokenIndex>) -> bool {
+        match ctx {
+            ParseContext::BlockOp => self.parse_block_op(p, e),
+            _ => false,
+        }
+    }
+}
+
+impl CoroDialect {
+    fn parse_block_op(&self, p: &mut Parser, e: &Emitter<'_, TokenIndex>) -> bool {
+        let name = p.op_name().to_owned();
+        let name_span = p.op_span();
+        let Some(op) = super::CoroOp::parse(&name) else {
+            p.emit_unknown_op(&name, name_span, self.name(), self.valid_ops(), e);
             return false;
         };
 
@@ -63,7 +68,7 @@ impl IrCstParser for CoroDialect {
                     p.eat_value_operand_list(e);
                 }
 
-                self.parse_tail(p, true, true, false, e);
+                self.parse_tail(p, true, false, e);
             }
 
             // Stackless:
@@ -81,7 +86,7 @@ impl IrCstParser for CoroDialect {
                 if !p.eat_value_id(e) {
                     return false;
                 }
-                self.parse_tail(p, true, false, false, e);
+                self.parse_tail(p, false, false, e);
             }
 
             // coro.resume %handle
@@ -90,7 +95,7 @@ impl IrCstParser for CoroDialect {
                 if !p.eat_value_id(e) {
                     return false;
                 }
-                self.parse_tail(p, false, false, false, e);
+                self.parse_tail(p, false, false, e);
             }
 
             // coro.transfer %from, %to
@@ -118,7 +123,7 @@ impl IrCstParser for CoroDialect {
                     }
                 }
 
-                self.parse_tail(p, false, false, false, e);
+                self.parse_tail(p, false, false, e);
             }
 
             // coro.end %handle [ { unwind = true } ]
@@ -128,7 +133,7 @@ impl IrCstParser for CoroDialect {
                     return false;
                 }
                 // { unwind = true }
-                self.parse_tail(p, true, false, false, e);
+                self.parse_tail(p, false, false, e);
             }
 
             // %done = coro.done %handle : !bool
@@ -137,7 +142,7 @@ impl IrCstParser for CoroDialect {
                 if !p.eat_value_id(e) {
                     return false;
                 }
-                self.parse_tail(p, false, true, false, e);
+                self.parse_tail(p, true, false, e);
             }
 
             // %ptr = coro.promise %handle : !ptr<!@Frame> -> !ptr<!T>
@@ -145,12 +150,12 @@ impl IrCstParser for CoroDialect {
                 if !p.eat_value_id(e) {
                     return false;
                 }
-                self.parse_tail(p, false, true, false, e);
+                self.parse_tail(p, true, false, e);
             }
 
             // %self = coro.current : !ptr<!@Frame>
             super::CoroOp::Current => {
-                self.parse_tail(p, false, true, false, e);
+                self.parse_tail(p, true, false, e);
             }
 
             // coro.destroy %handle
@@ -159,14 +164,14 @@ impl IrCstParser for CoroDialect {
                 if !p.eat_value_id(e) {
                     return false;
                 }
-                self.parse_tail(p, false, false, false, e);
+                self.parse_tail(p, false, false, e);
             }
 
             // %stack = coro.stack.alloc { size = 65536, allocator = "mmap" }
             //   : !ptr<!u8>
             super::CoroOp::StackAlloc => {
                 // { size = N, allocator = "mmap" | "pool" | "custom" }
-                self.parse_tail(p, true, true, false, e);
+                self.parse_tail(p, true, false, e);
             }
 
             // coro.stack.free %stack { allocator = "mmap" }
@@ -174,7 +179,7 @@ impl IrCstParser for CoroDialect {
                 if !p.eat_value_id(e) {
                     return false;
                 }
-                self.parse_tail(p, true, false, false, e);
+                self.parse_tail(p, false, false, e);
             }
 
             // coro.yield %handle, %value
@@ -233,7 +238,7 @@ impl IrCstParser for CoroDialect {
                     }
                 }
 
-                self.parse_tail(p, true, false, false, e);
+                self.parse_tail(p, false, false, e);
             }
 
             // %val = coro.await %handle : !T
@@ -242,10 +247,11 @@ impl IrCstParser for CoroDialect {
                 if !p.eat_value_id(e) {
                     return false;
                 }
-                self.parse_tail(p, false, true, false, e);
+                self.parse_tail(p, true, false, e);
             }
 
         }
         true
     }
 }
+

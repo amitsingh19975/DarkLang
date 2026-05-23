@@ -6,7 +6,7 @@ use dark_lang_diagnostics::{
 use crate::{
     lexer::tokens::IrTokenKind,
     parser::{
-        op::{IrCstParser, IrDialect},
+        op::{IrCstParser, IrDialect, ParseContext},
         state::{Parser, State},
     },
 };
@@ -23,7 +23,7 @@ impl AffineDialect {
     //   (0)
     //   (%n)
     //   (%offset + %stride * 4)
-    //   (affine_map<(d0) -> (d0 * 4)>(%n))   — nested inline map
+    //   (affine.map<(d0) -> (d0 * 4)>(%n))   — nested inline map
 
     fn parse_affine_map(&self, p: &mut Parser, e: &Emitter<'_, TokenIndex>) -> bool {
         match p.peek() {
@@ -50,8 +50,8 @@ impl AffineDialect {
 
                 p.expect(IrTokenKind::RParen, e)
             }
-            // Form: affine_map<(dims)[syms] -> (exprs)>(operands)
-            IrTokenKind::Identifier if p.peek_text() == "affine_map" => {
+            // Form: affine.map<(dims)[syms] -> (exprs)>(operands)
+            IrTokenKind::Identifier if p.peek_text() == "affine.map" => {
                 p.eat_name(e);
 
                 if !p.expect(IrTokenKind::LAngle, e) {
@@ -109,7 +109,7 @@ impl AffineDialect {
                     return false;
                 }
 
-                // Optional (operands) at use site => affine_map<...>(%n, %m)
+                // Optional (operands) at use site => affine.map<...>(%n, %m)
                 if p.at(IrTokenKind::LParen) {
                     p.advance(); // (
                     if !p.at(IrTokenKind::RParen) {
@@ -134,7 +134,7 @@ impl AffineDialect {
             }
 
             // Form: @AliasName(operands)
-            //   alias MyMap = affine_map<(d0) -> (d0 * 4)>
+            //   alias MyMap = affine.map<(d0) -> (d0 * 4)>
             //   affine.for %i = @MyMap(%n) to @MyMap(%m) step 1
             IrTokenKind::At => {
                 // @AliasName or @"string.name"
@@ -192,7 +192,7 @@ impl AffineDialect {
                         .plain("\n")
                         .styled("  inline map       ", Style::new().with_dimmed(true))
                         .styled(
-                            "`affine_map<(d0)[s0] -> (d0 * s0)>(%n, %stride)`",
+                            "`affine.map<(d0)[s0] -> (d0 * s0)>(%n, %stride)`",
                             Style::new().with_fg(Some(Color::Cyan)).with_italic(true),
                         )
                         .plain("\n")
@@ -323,7 +323,7 @@ impl AffineDialect {
     //   integer constant     0   128
     //   SSA value            %n  %start
     //   affine map           (%offset + %stride * 4)
-    //   inline affine_map    affine_map<(d0) -> (d0 * 4)>(%n)
+    //   inline affine.map    affine.map<(d0) -> (d0 * 4)>(%n)
     //   aliased map          @MyMap(%n)
     fn parse_loop_bound(&self, p: &mut Parser, e: &Emitter<'_, TokenIndex>) -> bool {
         match p.peek() {
@@ -334,9 +334,9 @@ impl AffineDialect {
             }
             IrTokenKind::Percentage => p.expect_value_or_int_const(e),
 
-            // All three affine map forms dispatched through parse_affine_map
+            // All three affine map forms dispatched through parse_affine.map
             IrTokenKind::LParen | IrTokenKind::At | IrTokenKind::Identifier
-                if p.peek_text() == "affine_map" =>
+                if p.peek_text() == "affine.map" =>
             {
                 self.parse_affine_map(p, e)
             }
@@ -387,9 +387,9 @@ impl AffineDialect {
                             Style::new().with_fg(Some(Color::Cyan)).with_italic(true),
                         )
                         .plain("\n")
-                        .styled("  inline affine_map ", Style::new().with_dimmed(true))
+                        .styled("  inline affine.map ", Style::new().with_dimmed(true))
                         .styled(
-                            "`affine_map<(d0)[s0] -> (d0 * s0)>(%n, %stride)`",
+                            "`affine.map<(d0)[s0] -> (d0 * s0)>(%n, %stride)`",
                             Style::new().with_fg(Some(Color::Cyan)).with_italic(true),
                         )
                         .plain("\n")
@@ -534,7 +534,7 @@ impl AffineDialect {
         }
     }
 
-    // == Optional memref index: [affine_map]
+    // == Optional memref index: [affine.map]
     fn parse_memref_index(&self, p: &mut Parser, e: &Emitter<'_, TokenIndex>) -> bool {
         if !p.at(IrTokenKind::LBracket) {
             return true;
@@ -628,14 +628,30 @@ impl AffineDialect {
 }
 
 impl IrCstParser for AffineDialect {
-    fn can_parse_alias_rhs(&self, p: &Parser) -> bool {
-        p.at(IrTokenKind::Identifier) && p.peek_text() == "affine_map"
+    fn parse(&self, p: &mut Parser, ctx: ParseContext, e: &Emitter<'_, TokenIndex>) -> bool {
+        match ctx {
+            ParseContext::BlockOp => {
+                let name = p.op_name().to_owned();
+                let name_span = p.op_span();
+                self.parse_block_op(p, &name, name_span, e)
+            }
+            ParseContext::AttrAlias => {
+                match p.op_name() {
+                    // affine.map<(dims)[syms] -> (exprs)>
+                    "affine.map" => {
+                        self.parse_alias_rhs_inner(p, e);
+                        true
+                    }
+                    _ => false,
+                }
+            }
+            _ => false,
+        }
     }
+}
 
-    fn parse_alias_rhs(&self, p: &mut Parser, e: &Emitter<'_, TokenIndex>) {
-        debug_assert!(p.peek_text() == "affine_map");
-        p.advance();
-
+impl AffineDialect {
+    fn parse_alias_rhs_inner(&self, p: &mut Parser, e: &Emitter<'_, TokenIndex>) {
         if !p.expect(IrTokenKind::LAngle, e) {
             p.recover_to_module_boundary();
             return;
@@ -671,7 +687,7 @@ impl IrCstParser for AffineDialect {
         p.expect(IrTokenKind::RAngle, e);
     }
 
-    fn parse_op(
+    fn parse_block_op(
         &self,
         p: &mut Parser,
         name: &str,
@@ -692,7 +708,7 @@ impl IrCstParser for AffineDialect {
             //   0 | 128          integer constant
             //   %n               SSA value
             //   (d0 + s0 * 4)   affine map
-            //   affine_map<...>  inline map
+            //   affine.map<...>  inline map
             //   @Alias(%n)       aliased map
             super::AffineOp::For => {
                 if !p.eat_value_id(e) {
@@ -819,7 +835,7 @@ impl IrCstParser for AffineDialect {
                     return false;
                 }
 
-                self.parse_tail(p, false, true, false, e);
+                self.parse_tail(p, true, false, e);
             }
 
             // affine.load %memref [ [index_expr, ...] ] : !memref<...>
@@ -831,26 +847,26 @@ impl IrCstParser for AffineDialect {
                     return false;
                 }
 
-                self.parse_tail(p, false, true, false, e);
+                self.parse_tail(p, true, false, e);
             }
 
-            // affine.apply affine_map(%operands) : !index
+            // affine.apply affine.map(%operands) : !index
             super::AffineOp::Apply => {
                 if !self.parse_loop_bound(p, e) {
                     return false;
                 }
 
-                self.parse_tail(p, false, true, false, e);
+                self.parse_tail(p, true, false, e);
             }
 
-            // affine.min affine_map(%operands) : !index
-            // affine.max affine_map(%operands) : !index
+            // affine.min affine.map(%operands) : !index
+            // affine.max affine.map(%operands) : !index
             super::AffineOp::Min | super::AffineOp::Max => {
                 if !self.parse_loop_bound(p, e) {
                     return false;
                 }
 
-                self.parse_tail(p, false, true, false, e);
+                self.parse_tail(p, true, false, e);
             }
 
             // affine.prefetch %memref [ [index_expr, ...] ],
@@ -875,7 +891,7 @@ impl IrCstParser for AffineDialect {
                     }
                 }
 
-                self.parse_tail(p, false, true, false, e);
+                self.parse_tail(p, true, false, e);
             }
 
             // affine.dma_start %src[[src_map]], %dst[[dst_map]], %num_elements,
@@ -912,7 +928,7 @@ impl IrCstParser for AffineDialect {
                     return false;
                 }
 
-                self.parse_tail(p, false, true, false, e);
+                self.parse_tail(p, true, false, e);
             }
 
             // affine.dma_wait %tag[[tag_map]], %num_elements : !memref<...>
@@ -930,7 +946,7 @@ impl IrCstParser for AffineDialect {
                     return false;
                 }
 
-                self.parse_tail(p, false, true, false, e);
+                self.parse_tail(p, true, false, e);
             }
 
             // affine.vector_load %memref[[index_map]] : !memref<...>, !vector<...>
@@ -942,7 +958,7 @@ impl IrCstParser for AffineDialect {
                     return false;
                 }
 
-                self.parse_tail(p, false, true, false, e);
+                self.parse_tail(p, true, false, e);
             }
 
             // affine.vector_store %val, %memref[[index_map]]
@@ -961,9 +977,14 @@ impl IrCstParser for AffineDialect {
                     return false;
                 }
 
-                self.parse_tail(p, false, true, false, e);
+                self.parse_tail(p, true, false, e);
             }
 
+            // affine.delinearize_index %linear_index into (%d0, %d1, ...) : index
+            // affine.linearize_index disjoint %idx0, %idx1, ... by (%d0, %d1, ...) : index
+            super::AffineOp::DelinearizeIndex | super::AffineOp::LinearizeIndex => {
+                p.parse_generic_op(name, e);
+            }
         }
 
         true

@@ -1,26 +1,35 @@
 use dark_lang_common::lexer::token_buffer::TokenIndex;
-use dark_lang_diagnostics::{annotated_string::AnnotatedString, emitter::Emitter, span::Span};
+use dark_lang_diagnostics::{annotated_string::AnnotatedString, emitter::Emitter};
 
 use crate::{
     lexer::tokens::IrTokenKind,
     parser::{
-        op::{IrCstParser, IrDialect},
-        state::{State, diag},
+        cst::NodeKind,
+        op::{IrCstParser, IrDialect, ParseContext},
+        state::{Parser, State, diag},
     },
 };
 
 use super::MemDialect;
 
 impl IrCstParser for MemDialect {
-    fn parse_op(
-        &self,
-        p: &mut crate::parser::state::Parser,
-        name: &str,
-        name_span: Span,
-        e: &Emitter<'_, TokenIndex>,
-    ) -> bool {
-        let Some(op) = super::MemOp::parse(name) else {
-            p.emit_unknown_op(name, name_span, self.name(), self.valid_ops(), e);
+    fn parse(&self, p: &mut Parser, ctx: ParseContext, e: &Emitter<'_, TokenIndex>) -> bool {
+        match ctx {
+            ParseContext::BlockOp => self.parse_block_op(p, e),
+            // !mem.ref<elem, dim1, dim2, ...> — replaces !memref<...>
+            // Parser is positioned at "mem" token when called.
+            ParseContext::TypeInner => self.parse_type_inner(p, e),
+            _ => false,
+        }
+    }
+}
+
+impl MemDialect {
+    fn parse_block_op(&self, p: &mut Parser, e: &Emitter<'_, TokenIndex>) -> bool {
+        let name = p.op_name().to_owned();
+        let name_span = p.op_span();
+        let Some(op) = super::MemOp::parse(&name) else {
+            p.emit_unknown_op(&name, name_span, self.name(), self.valid_ops(), e);
             return false;
         };
 
@@ -28,7 +37,7 @@ impl IrCstParser for MemDialect {
             // mem.alloc [ { size = N, align = A } ] : !ptr<!T>
             // mem.alloc.gc [ { size = N, align = A } ] : !ptr<!T>
             super::MemOp::Alloc | super::MemOp::AllocGc => {
-                self.parse_tail(p, true, true, false, e);
+                self.parse_tail(p, true, false, e);
             }
 
             // mem.free %ptr
@@ -93,7 +102,7 @@ impl IrCstParser for MemDialect {
                     return false;
                 }
 
-                self.parse_tail(p, true, true, false, e);
+                self.parse_tail(p, true, false, e);
             }
 
             // mem.load %ptr : !T
@@ -102,7 +111,7 @@ impl IrCstParser for MemDialect {
                 if !p.eat_value_id(e) {
                     return false;
                 }
-                self.parse_tail(p, false, true, false, e);
+                self.parse_tail(p, true, false, e);
             }
 
             // mem.store %val, %ptr
@@ -117,7 +126,7 @@ impl IrCstParser for MemDialect {
                 if !p.eat_value_id(e) {
                     return false;
                 }
-                self.parse_tail(p, false, false, false, e);
+                self.parse_tail(p, false, false, e);
             }
 
             // mem.copy %dst, %src, %size
@@ -138,7 +147,7 @@ impl IrCstParser for MemDialect {
                 if !p.eat_value_id(e) {
                     return false;
                 }
-                self.parse_tail(p, false, false, false, e);
+                self.parse_tail(p, false, false, e);
             }
 
             // mem.realloc %ptr, %size : (!ptr<!u8>, !i64) -> !ptr<!u8>
@@ -153,7 +162,7 @@ impl IrCstParser for MemDialect {
                 if !p.eat_value_id(e) {
                     return false;
                 }
-                self.parse_tail(p, false, true, false, e);
+                self.parse_tail(p, true, false, e);
             }
 
             // mem.prefetch %ptr [ { locality = 3, rw = "read" } ]
@@ -161,12 +170,12 @@ impl IrCstParser for MemDialect {
                 if !p.eat_value_id(e) {
                     return false;
                 }
-                self.parse_tail(p, true, false, false, e);
+                self.parse_tail(p, false, false, e);
             }
 
             // mem.fence [ { ordering = "seq_cst" } ]
             super::MemOp::Fence => {
-                self.parse_tail(p, true, false, false, e);
+                self.parse_tail(p, false, false, e);
             }
 
             // mem.atomic.cas %ptr, %expected, %desired
@@ -187,7 +196,7 @@ impl IrCstParser for MemDialect {
                 if !p.eat_value_id(e) {
                     return false;
                 }
-                self.parse_tail(p, true, true, false, e);
+                self.parse_tail(p, true, false, e);
             }
 
             // mem.atomic.rmw %ptr, %val
@@ -202,11 +211,58 @@ impl IrCstParser for MemDialect {
                 if !p.eat_value_id(e) {
                     return false;
                 }
-                self.parse_tail(p, true, true, false, e);
+                self.parse_tail(p, true, false, e);
             }
 
         }
 
+        true
+    }
+
+    /// Parse `!mem.ref<elem_type, dim, dim, ...>` in a type position.
+    ///
+    /// Parser is positioned at the "mem" identifier token on entry.
+    /// Equivalent to the old built-in `!memref<...>` syntax.
+    fn parse_type_inner(&self, p: &mut Parser, e: &Emitter<'_, TokenIndex>) -> bool {
+        // Consume "mem"
+        p.advance();
+        // Expect "."
+        if !p.expect(IrTokenKind::Dot, e) {
+            p.mark_error();
+            p.close_and_add_child();
+            return false;
+        }
+        // Expect "ref"
+        if p.peek_text() != "ref" {
+            let got = p.peek_text().to_string();
+            p.mark_error();
+            e.error(
+                p.pos(),
+                AnnotatedString::builder()
+                    .plain("expected `ref` after `mem.` in type position but found ")
+                    .styled(format!("`{got}`"), diag::OP)
+                    .plain(" — did you mean ")
+                    .styled("`!mem.ref<...>`", diag::EXAMPLE)
+                    .plain("?")
+                    .build(),
+            )
+            .emit()
+            .ok();
+            p.close_and_add_child();
+            return false;
+        }
+        p.advance(); // "ref"
+
+        p.set_kind(NodeKind::MemrefType);
+
+        if !p.expect(IrTokenKind::LAngle, e) {
+            p.mark_error();
+            p.close_and_add_child();
+            return false;
+        }
+
+        // Element type + dim list handled by existing state machine continuations
+        p.push_then(State::Type, State::MemrefTypeDims);
         true
     }
 }

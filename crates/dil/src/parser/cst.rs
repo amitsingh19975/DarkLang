@@ -20,21 +20,27 @@ pub enum NodeKind {
     // == Module
     Module,
     FileDecl,
+
+    /// `#name = attr_value ;`  — named attribute alias
+    AttrAlias,
+
+    /// `!name = type_expr ;`   — named type alias
+    TypeAlias,
+
     AliasDecl,
     ImportDecl,
     DialectDecl,
-    NamedMetadata,
     StructDef,
     StructField,
+
+    /// `func.def [visibility] @name(%p: !T) -> !T [attributes { }] [{ body }]`
+    ///
+    /// No body = forward declaration (formerly func.extern).
+    /// Visibility keyword (`public`/`private`/`nested`) appears as child `Visibility` node.
     FuncDef,
-    FuncExtern,
-    FuncGeneric,
-    FuncConstraint,
+
     ParamList,
     Param,
-    DataSection,
-    GlobalVar,
-    GlobalExtern,
 
     // == Terminal
     ValueId,    // %name or %name.dotted — SSA def or use
@@ -46,51 +52,76 @@ pub enum NodeKind {
     RegHint,    // :rcx inside a param or block arg — register allocation hint
 
     // == Types
-    Type,                // ! + inner — wrapper node for any type expression
-    UnitType,            // !unit  !()
-    BoolType,            // !bool
-    NeverType,           // !never — bottom type, return of diverging functions
-    SignedIntegerType,   // !i8 !i16 !i32 !i64 ...
-    UnsignedIntegerType, // !u8 !u16 !u32 !u64 ...
-    FloatType,           // !f16 !bf16 !f32 !f64 !f80 !f128 !ppc_f128
-    PtrType,             // !ptr<!T>
-    ArrayType,           // !array<!T, N>  or  !array<!T, ?>
-    MemrefType,          // !memref<!T, dim, ...>
-    VecType,             // !vec<!T, N>
-    RegType,             // !reg<class>
-    TupleType,           // !tuple<!T, !U>
-    FuncType,            // !fn<(!T, !U) -> !V>
-    NamedType,           // !MyType — opaque named type
-    GenericType,         // !Vec<!i32>  !Map<!str, !i64> — use site instantiation
-    TypeVal,             // !type — first-class type value (runtime or compile-time)
+    Type,        // ! + inner — wrapper node for any type expression
+    UnitType,    // !unit  !()
+    BoolType,    // !bool
+    NeverType,   // !never — bottom type, return of diverging functions
+    IntegerType, // i8 i16 i32 i64 i128 — signless; sign carried by ops
+    FloatType,   // f16 bf16 f32 f64 f80 f128 ppc_f128
+    PtrType,     // !ptr<!T>
+    ArrayType,   // !array<!T, N>  or  !array<!T, ?>
+    MemrefType,  // !memref<!T, dim, ...>
+    TensorType,  // !tensor<!T, d0, d1, ...>
+    VecType,     // !vec<!T, N>
+    RegType,     // !reg<class>
+    TupleType,   // !tuple<!T, !U>
+    ComplexType, // !complex<!f32>
+    IndexType,   // !index — platform-width indexing integer
+    NoneType,    // !none — absence-of-value (ML none)
+    OpaqueType,  // !opaque<"dialect", "type_data">
+    FuncType,    // !fn<(!T, !U) -> !V>
+    NamedType,   // !MyType — opaque named type
+    GenericType, // !Vec<!i32>  !Map<!str, !i64> — dialect-defined generic type
+    TypeVal,     // !type — first-class type value (runtime or compile-time)
+    TypeCall,    // !@Func(%T, %U) — compile-time type transformer call
 
-    // == Generic args (use site)
-    GenericParams, // <T, U> — type arguments at a use site
-    GenericParam,  // single argument inside GenericParams
-
-    // == Type params (definition site)
-    TypeParamList,    // ($T, $U, #const $N: !i64) — definition site param list
-    TypeParam,        // single $T or #const $N entry
-    TypeParamDefault, // = !i32  or  = 64  — optional default value or type
-    TypeConstraint,   // #type — shorthand for !type #const
+    // == Generic args (use site — for dialect-defined generic types like !Vec<!i32>)
+    GenericArgs,    // < Type, Type, ... >
+    GenericArgClose, // shared > consumer
 
     // == Annotations
-    ConstAnnot, // #const — forced compile-time annotation on op, param, or function
-    PassAnnot,  // #pass { ... } — pass-specific annotation
+    ConstAnnot,    // #const — forced compile-time annotation on op, param, or function
+    FastMathAnnot, // fastmath<flags> — IEEE 754 relaxation flags on float ops
+
+    // == Visibility
+    Visibility, // public / private / nested on func.def
+
+    // == Func attributes
+    FuncAttrs, // `attributes { ... }` on func.def
 
     // == Attributes / Metadata
     AttrDict,
     AttrEntry,
-    MetaAnnot,
-    MetaEntry,
     LocAnnot,
 
+    // == Dialect attribute
+    DialectAttr, // `#dialect.name<...>`
+
+    // == Dense / Sparse attributes
+    DenseAttr,  // `dense<...> : !type`
+    SparseAttr, // `sparse<...> : !type`
+
+    // == Extend attr alias  (`extend(#base) { key = val, ... }`)
+    ExtendAttr, // base attr ref + extra AttrDict entries
+
+    // == Affine map attribute
+    AffineMapAttr, // `affine_map<...>` or `affine_set<...>`
+
+    // == Location sub-kinds
+    LocFile,     // loc("file":line:col)
+    LocUnknown,  // loc(unknown)
+    LocName,     // loc("name")
+    LocCallsite, // loc(callsite(inner at outer))
+    LocFused,    // loc(fused[...]) or loc(fused<"meta">[...])
+
     // == Region / Blocks
-    Region,
+    Region,         // { ^label: ... }*   — SSACFG (default)
+    GraphRegion,    // #graph { ... }     — no dominance, dataflow/module-level ops
+    CallableRegion, // #callable { ... }  — first-class function body (closure/coro)
     Block,
     BlockArgs,
     BlockArg,
-    BlockRef, // ^label [ (%args) ] — branch target with optional block arguments
+    BlockRef, // ^label(%args) — branch target with block arguments (parens, no phi)
 
     // == Operations
     Op,

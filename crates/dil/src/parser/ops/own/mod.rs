@@ -80,7 +80,7 @@ impl IrDialect for OwnDialect {
         OPS
     }
 
-    fn matches(&self, name: &str) -> bool {
+    fn matches(&self, name: &str, _ctx: crate::parser::op::ParseContext) -> bool {
         OwnOp::parse(name).is_some()
     }
 

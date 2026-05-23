@@ -1,14 +1,14 @@
 use dark_lang_common::lexer::token_buffer::TokenIndex;
 use dark_lang_diagnostics::{
-    Color, Style, annotated_string::AnnotatedString, emitter::Emitter, span::Span,
+    Color, Style, annotated_string::AnnotatedString, emitter::Emitter,
 };
 
 use crate::{
     lexer::tokens::IrTokenKind,
     parser::{
         cst::NodeKind,
-        op::{IrCstParser, IrDialect},
-        state::{Parser, State},
+        op::{IrCstParser, IrDialect, ParseContext},
+        state::Parser,
     },
 };
 
@@ -133,15 +133,20 @@ impl CtrlDialect {
 }
 
 impl IrCstParser for CtrlDialect {
-    fn parse_op(
-        &self,
-        p: &mut Parser,
-        name: &str,
-        name_span: Span,
-        e: &Emitter<'_, TokenIndex>,
-    ) -> bool {
-        let Some(op) = super::CtrlOp::parse(name) else {
-            p.emit_unknown_op(name, name_span, self.name(), self.valid_ops(), e);
+    fn parse(&self, p: &mut Parser, ctx: ParseContext, e: &Emitter<'_, TokenIndex>) -> bool {
+        match ctx {
+            ParseContext::BlockOp => self.parse_block_op(p, e),
+            _ => false,
+        }
+    }
+}
+
+impl CtrlDialect {
+    fn parse_block_op(&self, p: &mut Parser, e: &Emitter<'_, TokenIndex>) -> bool {
+        let name = p.op_name().to_owned();
+        let name_span = p.op_span();
+        let Some(op) = super::CtrlOp::parse(&name) else {
+            p.emit_unknown_op(&name, name_span, self.name(), self.valid_ops(), e);
             return false;
         };
 
@@ -153,7 +158,7 @@ impl IrCstParser for CtrlDialect {
                         return false;
                     }
                 }
-                self.parse_tail(p, false, true, false, e);
+                self.parse_tail(p, true, false, e);
             }
 
             // ctrl.br ^label [ ( %arg, ... ) ]
@@ -161,7 +166,7 @@ impl IrCstParser for CtrlDialect {
                 if !self.parse_block_ref(p, e) {
                     return false;
                 }
-                self.parse_tail(p, false, false, false, e);
+                self.parse_tail(p, false, false, e);
             }
 
             // ctrl.cond_br %cond, ^true [ ( args ) ], ^false [ ( args ) ]
@@ -181,12 +186,15 @@ impl IrCstParser for CtrlDialect {
                 if !self.parse_block_ref(p, e) {
                     return false;
                 }
-                self.parse_tail(p, false, false, false, e);
+                self.parse_tail(p, false, false, e);
             }
 
             // ctrl.switch %val, ^default, [ (cst, ^label), ... ]
             super::CtrlOp::Switch => {
                 if !p.eat_value_id(e) {
+                    return false;
+                }
+                if !p.expect(IrTokenKind::Comma, e) {
                     return false;
                 }
                 if !self.parse_block_ref(p, e) {
@@ -215,31 +223,18 @@ impl IrCstParser for CtrlDialect {
                     }
                     p.expect(IrTokenKind::RBracket, e);
                 }
-                self.parse_tail(p, false, false, false, e);
+                self.parse_tail(p, false, false, e);
             }
 
             // ctrl.unreachable
             super::CtrlOp::Unreachable => {
-                self.parse_tail(p, false, false, false, e);
+                self.parse_tail(p, false, false, e);
             }
 
             // ctrl.trap [ { message = "..." } ]
             super::CtrlOp::Trap => {
-                self.parse_tail(p, true, false, false, e);
+                self.parse_tail(p, false, false, e);
             }
-
-            // %result = ctrl.phi [ ^bb1: %val1, ... ] : !T
-            super::CtrlOp::Phi => {
-                if !self.parse_phi_entries(p, e) {
-                    return false;
-                }
-                if !p.expect(IrTokenKind::Colon, e) {
-                    return false;
-                }
-                p.parse_native(State::GenericOpTypeSig, e);
-                p.close_op_body();
-            }
-
         }
 
         true

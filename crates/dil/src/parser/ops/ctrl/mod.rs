@@ -1,9 +1,5 @@
-use std::fmt::Write as _;
-
-use dark_lang_common::index::Index as _;
-
 use crate::parser::{
-    ir::{block::IrOp, context::Context, dumper::Writer, module::IrModule},
+    ir::{block::IrOp, context::Context, dumper::Writer, func::IrFunction, module::IrModule},
     op::{IrCstParser, IrDialect, MatchRule, OpFlags},
 };
 
@@ -19,7 +15,6 @@ pub(crate) enum CtrlOp {
     Switch,
     Unreachable,
     Trap,
-    Phi,
 }
 
 impl CtrlOp {
@@ -31,7 +26,6 @@ impl CtrlOp {
             "ctrl.switch" => Self::Switch,
             "ctrl.unreachable" => Self::Unreachable,
             "ctrl.trap" => Self::Trap,
-            "ctrl.phi" => Self::Phi,
             _ => return None,
         })
     }
@@ -44,7 +38,6 @@ impl CtrlOp {
             Self::Switch => "ctrl.switch",
             Self::Unreachable => "ctrl.unreachable",
             Self::Trap => "ctrl.trap",
-            Self::Phi => "ctrl.phi",
         }
     }
 }
@@ -71,12 +64,11 @@ impl IrDialect for CtrlDialect {
             CtrlOp::Switch.as_str(),
             CtrlOp::Unreachable.as_str(),
             CtrlOp::Trap.as_str(),
-            CtrlOp::Phi.as_str(),
         ];
         OPS
     }
 
-    fn matches(&self, name: &str) -> bool {
+    fn matches(&self, name: &str, _ctx: crate::parser::op::ParseContext) -> bool {
         CtrlOp::parse(name).is_some()
     }
 
@@ -88,7 +80,6 @@ impl IrDialect for CtrlDialect {
             Some(CtrlOp::Unreachable | CtrlOp::Trap) => {
                 OpFlags::IS_TERMINATOR | OpFlags::NORETURN
             }
-            Some(CtrlOp::Phi) => OpFlags::PURE | OpFlags::PHI,
             None => OpFlags::empty(),
         }
     }
@@ -105,43 +96,7 @@ impl IrDialect for CtrlDialect {
         op: &IrOp,
         func: &crate::parser::ir::func::IrFunction,
     ) -> std::fmt::Result {
-        match CtrlOp::parse(Writer::string(module, op.op_name)) {
-            Some(CtrlOp::Phi) => write_phi_op(writer, ctx, module, op),
-            _ => writer.write_generic_op(ctx, module, op, func),
-        }
+        writer.write_generic_op(ctx, module, op, func)
     }
 }
 
-// ── Phi dump helper ───────────────────────────────────────────────────────────
-
-/// Dump `ctrl.phi [^bb1: %val1, ^bb2: %val2, ...] : !T`
-fn write_phi_op(
-    writer: &mut Writer<'_, '_>,
-    ctx: &Context,
-    module: &IrModule,
-    op: &IrOp,
-) -> std::fmt::Result {
-    write!(writer, "ctrl.phi")?;
-    writer.write_phi_entries(ctx, module, &op.operands)?;
-    if let Some(sig) = &op.type_sig {
-        writer.write_type_sig(ctx, module, sig)?;
-    }
-    if op.attrs.is_valid() {
-        write!(writer, " ")?;
-        writer.write_attrs(ctx, module, op.attrs)?;
-    }
-    if op.meta.is_valid() {
-        write!(writer, " ")?;
-        writer.write_meta(ctx, module, op.meta)?;
-    }
-    if let Some(loc) = &op.loc {
-        write!(
-            writer,
-            " #loc({}, {}, {})",
-            Writer::ident(module, loc.file),
-            loc.offset,
-            loc.len,
-        )?;
-    }
-    Ok(())
-}

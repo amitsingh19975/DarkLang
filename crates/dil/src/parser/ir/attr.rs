@@ -16,14 +16,19 @@ pub enum IrAttrValue {
     #[default]
     Unit,
 
+    /// `#dialect.name { key = val, ... }` — named dialect attribute.
+    ///
+    /// `name` is the interned string `"dialect.name"` (without `#`).
+    /// `body` is the parsed attr dict contents (`AttrId::INVALID` if no body).
+    /// Dialects that register a `convert_attr_value` hook receive this node and
+    /// can produce a fully-resolved `IrAttrValue`; if they don't, this variant
+    /// is stored as-is and the dumper reconstructs `#name { ... }` from it.
     Dialect {
-        kind: StringLiteralId,
+        name: StringLiteralId,
         dialect: &'static str,
-        first_token: i32,
-        last_token: i32,
-        payload: u64,
-        resolved: bool,
+        body: AttrId,
     },
+
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
