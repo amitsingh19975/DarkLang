@@ -19,3 +19,7 @@ rug.workspace = true
 ctor = "1.0.6"
 boxcar.workspace = true
 dashmap.workspace = true
+
+[dev-dependencies]
+expect-test.workspace = true
+insta.workspace = true
