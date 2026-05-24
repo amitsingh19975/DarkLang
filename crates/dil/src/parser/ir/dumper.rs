@@ -8,7 +8,7 @@ use crate::parser::{ir::types::MemrefDim, utils::unpack_ids};
 
 use super::{
     attr::{IrAttrKey, IrAttrValue},
-    block::{FastMathFlags, IrBlock, IrOp, IrParam, IrStructDef, RegionKind},
+    block::{IrBlock, IrOp, IrParam, IrStructDef, RegionKind},
     context::Context,
     dialect::IrDialectDecl,
     func::{FuncFlags, IrFunction},
@@ -50,7 +50,11 @@ impl<'a, 'f> std::fmt::Write for Writer<'a, 'f> {
 
 impl<'a, 'f> Writer<'a, 'f> {
     fn new(f: &'f mut std::fmt::Formatter<'a>) -> Self {
-        Self { f, indent: 0, current_func: None }
+        Self {
+            f,
+            indent: 0,
+            current_func: None,
+        }
     }
 
     pub(crate) fn indent(&mut self) {
@@ -437,14 +441,14 @@ impl<'a, 'f> Writer<'a, 'f> {
         }
 
         // Body or forward decl
-        if func.blocks.is_empty() {
+        if func.body.blocks.is_empty() {
             writeln!(self.f, ";")?;
             return Ok(());
         }
 
         writeln!(self.f, " {{")?;
         self.indent();
-        for block in &func.blocks {
+        for block in &func.body.blocks {
             self.write_block(ctx, module, block, func)?;
         }
         self.dedent();
@@ -566,13 +570,6 @@ impl<'a, 'f> Writer<'a, 'f> {
             self.write_operand(ctx, module, operand)?;
         }
 
-        // Fast-math flags: fastmath<reassoc,nnan,...>
-        if !op.fast_math.is_empty() {
-            write!(self.f, " fastmath<")?;
-            Self::write_fast_math_flags(self.f, op.fast_math)?;
-            write!(self.f, ">")?;
-        }
-
         // Attr dict
         if op.attrs.is_valid() {
             write!(self.f, " ")?;
@@ -592,19 +589,21 @@ impl<'a, 'f> Writer<'a, 'f> {
 
         // Regions
         for region in &op.regions {
-            match region.kind {
-                RegionKind::Graph => write!(self.f, " #graph {{")?,
-                RegionKind::Callable => write!(self.f, " #callable {{")?,
-                RegionKind::SsaCfg => write!(self.f, " {{")?,
+            // Callable regions carry an explicit parameter list: `(%x: !i32, %y: !i32)`
+            if region.kind == RegionKind::Callable {
+                write!(self.f, " (")?;
+                for (i, p) in region.params.iter().enumerate() {
+                    if i > 0 {
+                        write!(self.f, ", ")?;
+                    }
+                    self.write_param(ctx, module, p)?;
+                }
+                write!(self.f, ")")?;
             }
+            write!(self.f, " {{")?;
             writeln!(self.f)?;
             self.indent();
-            let blocks: Vec<&IrBlock> = region
-                .blocks
-                .iter()
-                .map(|&bid| &func.blocks[bid.value() as usize])
-                .collect();
-            for block in blocks {
+            for block in &region.blocks {
                 self.write_block(ctx, module, block, func)?;
             }
             self.dedent();
@@ -631,7 +630,9 @@ impl<'a, 'f> Writer<'a, 'f> {
             }
             IrOperand::Global(id) => self.write_global_name(module, *id),
             IrOperand::IntLit { id, ty, neg } => {
-                if *neg { write!(self.f, "-")?; }
+                if *neg {
+                    write!(self.f, "-")?;
+                }
                 write!(self.f, "{}", Self::int_str(module, *id))?;
                 if ty.is_valid() {
                     write!(self.f, " : !")?;
@@ -640,7 +641,9 @@ impl<'a, 'f> Writer<'a, 'f> {
                 Ok(())
             }
             IrOperand::RealLit { id, ty, neg } => {
-                if *neg { write!(self.f, "-")?; }
+                if *neg {
+                    write!(self.f, "-")?;
+                }
                 write!(self.f, "{}", Self::real_str(module, *id))?;
                 if ty.is_valid() {
                     write!(self.f, " : !")?;
@@ -1065,35 +1068,6 @@ impl<'a, 'f> Writer<'a, 'f> {
             }
         }
         write!(self.f, "]")
-    }
-
-    fn write_fast_math_flags(
-        f: &mut dyn std::fmt::Write,
-        flags: FastMathFlags,
-    ) -> std::fmt::Result {
-        if flags.contains(FastMathFlags::FAST) {
-            return write!(f, "fast");
-        }
-        const ALL: &[(FastMathFlags, &str)] = &[
-            (FastMathFlags::REASSOC, "reassoc"),
-            (FastMathFlags::NNAN, "nnan"),
-            (FastMathFlags::NINF, "ninf"),
-            (FastMathFlags::NSZ, "nsz"),
-            (FastMathFlags::ARCP, "arcp"),
-            (FastMathFlags::CONTRACT, "contract"),
-            (FastMathFlags::AFN, "afn"),
-        ];
-        let mut first = true;
-        for &(bit, name) in ALL {
-            if flags.contains(bit) {
-                if !first {
-                    write!(f, ",")?;
-                }
-                write!(f, "{}", name)?;
-                first = false;
-            }
-        }
-        Ok(())
     }
 
     pub(crate) fn write_type_param(

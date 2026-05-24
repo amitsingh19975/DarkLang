@@ -55,6 +55,11 @@ impl IrCstParser for FuncDialect {
                         self.parse_tail(p, true, false, e);
                     }
 
+                    // func.closure (%x: !i32, %y: !i32) -> !i32 { ^entry: ... }
+                    Some(FuncOp::Closure) => {
+                        p.push(State::ClosureParamList);
+                    }
+
                     // func.call_indirect %f, %arg, ... : (!fn<...>, ...) -> !ret
                     // Generic operand parser handles comma-separated %values.
                     Some(FuncOp::CallIndirect) | _ => {

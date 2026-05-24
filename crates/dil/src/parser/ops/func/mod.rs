@@ -16,6 +16,8 @@ pub(crate) enum FuncOp {
     Ref,
     /// Indirect call through a function value: `func.call_indirect %f, %x : (...) -> !T`
     CallIndirect,
+    /// First-class closure value: `%f = func.closure (%x: !i32) -> !i32 { ... }`
+    Closure,
 }
 
 impl FuncOp {
@@ -25,6 +27,7 @@ impl FuncOp {
             "func.call" => Self::Call,
             "func.ref" => Self::Ref,
             "func.call_indirect" => Self::CallIndirect,
+            "func.closure" => Self::Closure,
             _ => return None,
         })
     }
@@ -35,6 +38,7 @@ impl FuncOp {
             Self::Call => "func.call",
             Self::Ref => "func.ref",
             Self::CallIndirect => "func.call_indirect",
+            Self::Closure => "func.closure",
         }
     }
 }
@@ -58,6 +62,7 @@ impl IrDialect for FuncDialect {
             FuncOp::Call.as_str(),
             FuncOp::Ref.as_str(),
             FuncOp::CallIndirect.as_str(),
+            FuncOp::Closure.as_str(),
         ];
         OPS
     }
@@ -67,7 +72,7 @@ impl IrDialect for FuncDialect {
             ParseContext::ModuleItem => name == "func.def",
             ParseContext::BlockOp => matches!(
                 FuncOp::parse(name),
-                Some(FuncOp::Call | FuncOp::Ref | FuncOp::CallIndirect)
+                Some(FuncOp::Call | FuncOp::Ref | FuncOp::CallIndirect | FuncOp::Closure)
             ),
             _ => false,
         }
@@ -76,6 +81,7 @@ impl IrDialect for FuncDialect {
     fn flags(&self, name: &str) -> OpFlags {
         match FuncOp::parse(name) {
             Some(FuncOp::Ref) => OpFlags::PURE,
+            Some(FuncOp::Closure) => OpFlags::HAS_CALLABLE_REGION,
             Some(FuncOp::Call | FuncOp::CallIndirect) => OpFlags::empty(),
             Some(FuncOp::Def) | None => OpFlags::empty(),
         }

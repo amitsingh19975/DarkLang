@@ -85,8 +85,12 @@ impl MatchRule {
 bitflags::bitflags! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
     pub struct OpFlags: u32 {
-        /// Op has one or more regions: { ^entry: ... }
-        const HAS_REGION    = 1 << 0;
+        /// Op has one or more SsaCfg regions: { ^entry: ... }
+        const HAS_REGION         = 1 << 0;
+        /// Op has one or more Graph regions (no dominance, dataflow)
+        const HAS_GRAPH_REGION   = 1 << 8;
+        /// Op has one or more Callable regions (first-class function body)
+        const HAS_CALLABLE_REGION = 1 << 9;
         /// Op has a type signature: : (!T, !U) -> !V
         const HAS_TYPE_SIG  = 1 << 1;
         /// Op has an attr dict: { key = val }
@@ -112,6 +116,8 @@ impl std::fmt::Display for OpFlags {
 
         const NAMES: &[(OpFlags, &str)] = &[
             (OpFlags::HAS_REGION, "has_region"),
+            (OpFlags::HAS_GRAPH_REGION, "has_graph_region"),
+            (OpFlags::HAS_CALLABLE_REGION, "has_callable_region"),
             (OpFlags::HAS_TYPE_SIG, "has_type_sig"),
             (OpFlags::HAS_ATTR_DICT, "has_attr_dict"),
             (OpFlags::IS_TERMINATOR, "is_terminator"),
@@ -256,11 +262,6 @@ pub trait IrCstParser: IrDialect {
             if type_sig_remaining && p.at(IrTokenKind::Colon) {
                 p.parse_native(State::GenericOpTypeSig, e);
                 type_sig_remaining = false;
-                continue;
-            }
-            // fastmath<...>
-            if p.at(IrTokenKind::Identifier) && p.peek_text() == "fastmath" {
-                p.parse_native(State::FastMathAnnot, e);
                 continue;
             }
             // #loc(...)

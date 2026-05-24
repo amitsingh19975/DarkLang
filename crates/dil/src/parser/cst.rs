@@ -80,7 +80,6 @@ pub enum NodeKind {
 
     // == Annotations
     ConstAnnot,    // #const — forced compile-time annotation on op, param, or function
-    FastMathAnnot, // fastmath<flags> — IEEE 754 relaxation flags on float ops
 
     // == Visibility
     Visibility, // public / private / nested on func.def
@@ -115,8 +114,6 @@ pub enum NodeKind {
 
     // == Region / Blocks
     Region,         // { ^label: ... }*   — SSACFG (default)
-    GraphRegion,    // #graph { ... }     — no dominance, dataflow/module-level ops
-    CallableRegion, // #callable { ... }  — first-class function body (closure/coro)
     Block,
     BlockArgs,
     BlockArg,
@@ -151,6 +148,39 @@ pub enum OpKind {
         op: StringLiteralId,
         dialect: &'static str,
     },
+}
+
+impl NodeKind {
+    /// Returns `true` for any type-expression node kind.
+    /// `NodeKind::Type` is transient (parser mutates it to a concrete kind);
+    /// this covers all concrete type kinds that may appear in the CST.
+    pub fn is_type(self) -> bool {
+        matches!(
+            self,
+            NodeKind::Type
+                | NodeKind::UnitType
+                | NodeKind::BoolType
+                | NodeKind::NeverType
+                | NodeKind::IntegerType
+                | NodeKind::FloatType
+                | NodeKind::PtrType
+                | NodeKind::ArrayType
+                | NodeKind::MemrefType
+                | NodeKind::TensorType
+                | NodeKind::VecType
+                | NodeKind::RegType
+                | NodeKind::TupleType
+                | NodeKind::ComplexType
+                | NodeKind::IndexType
+                | NodeKind::NoneType
+                | NodeKind::OpaqueType
+                | NodeKind::FuncType
+                | NodeKind::NamedType
+                | NodeKind::GenericType
+                | NodeKind::TypeVal
+                | NodeKind::TypeCall
+        )
+    }
 }
 
 impl OpKind {

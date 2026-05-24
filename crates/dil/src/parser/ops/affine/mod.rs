@@ -1,9 +1,9 @@
 use std::fmt::Write as _;
 
-use dark_lang_common::{concurrent_pool::ConcurrentPool, define_index};
+use dark_lang_common::{concurrent_pool::ConcurrentPool, define_index, index::Index as _};
 
 use crate::parser::{
-    ir::{block::IrOp, context::Context, dumper::Writer, module::IrModule},
+    ir::{block::IrOp, context::Context, dumper::Writer, module::IrModule, operand::IrOperand},
     op::{IrCstParser, IrDialect, MatchRule, OpFlags},
 };
 
@@ -115,7 +115,11 @@ impl AffineMap {
         if self.symbols > 0 {
             f.push(';');
             for i in 0..self.symbols {
-                if i > 0 { f.push_str(", "); } else { f.push(' '); }
+                if i > 0 {
+                    f.push_str(", ");
+                } else {
+                    f.push(' ');
+                }
                 write!(f, "s{i}").unwrap();
             }
         }
@@ -313,7 +317,62 @@ impl IrDialect for AffineDialect {
         op: &IrOp,
         func: &crate::parser::ir::func::IrFunction,
     ) -> std::fmt::Result {
-        let _ = AffineOp::parse(Writer::string(module, op.op_name));
-        writer.write_generic_op(ctx, module, op, func)
+        match AffineOp::parse(Writer::string(module, op.op_name)) {
+            Some(AffineOp::Apply | AffineOp::Min | AffineOp::Max) => {
+                dump_affine_apply(writer, ctx, module, op, func)
+            }
+            _ => writer.write_generic_op(ctx, module, op, func),
+        }
     }
+}
+
+// == Affine apply/min/max dump helper
+
+/// Emit `affine.apply <map> (%ssa0, %ssa1) : !type`
+///
+/// operands[0]  = the affine map (IrOperand::Dialect) or alias (IrOperand::Global)
+/// operands[1..] = SSA arguments passed to the map
+fn dump_affine_apply(
+    writer: &mut Writer<'_, '_>,
+    ctx: &Context,
+    module: &IrModule,
+    op: &IrOp,
+    _func: &crate::parser::ir::func::IrFunction,
+) -> std::fmt::Result {
+    write!(writer, "{}", Writer::string(module, op.op_name))?;
+
+    let mut operands = op.operands.iter();
+
+    // First operand is the map or alias reference.
+    if let Some(map_operand) = operands.next() {
+        write!(writer, " ")?;
+        writer.write_operand(ctx, module, map_operand)?;
+        write!(writer, " ")?;
+    }
+
+    // Remaining operands are the SSA arguments — wrap in parens.
+    let ssa_args: Vec<&IrOperand> = operands.collect();
+    if !ssa_args.is_empty() {
+        write!(writer, "(")?;
+        for (i, arg) in ssa_args.iter().enumerate() {
+            if i > 0 {
+                write!(writer, ", ")?;
+            }
+            writer.write_operand(ctx, module, arg)?;
+        }
+        write!(writer, ")")?;
+    }
+
+    // Attr dict (if any extras beyond the map).
+    if op.attrs.is_valid() {
+        write!(writer, " ")?;
+        writer.write_attrs(ctx, module, op.attrs)?;
+    }
+
+    // Type sig.
+    if let Some(sig) = &op.type_sig {
+        writer.write_type_sig(ctx, module, sig)?;
+    }
+
+    Ok(())
 }

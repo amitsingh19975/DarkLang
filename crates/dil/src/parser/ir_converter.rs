@@ -19,7 +19,7 @@ use super::{
     ir::{
         attr::{IrAttrKey, IrAttrValue},
         block::{
-            FastMathFlags, IrBlock, IrOp, IrParam, IrRegion, IrStructDef, IrStructField, RegionKind,
+            IrBlock, IrOp, IrParam, IrRegion, IrStructDef, IrStructField, RegionKind,
         },
         context::Context,
         dialect::IrDialectDecl,
@@ -35,7 +35,7 @@ use super::{
         value::{IrValue, ValueDef},
     },
     ir_op_conv::IrDialectConverter,
-    op::DialectRegistry,
+    op::{DialectRegistry, OpFlags},
     utils::pack_ids,
 };
 
@@ -184,9 +184,10 @@ impl<'buf> IrConverter<'buf> {
         id
     }
 
-    fn alloc_block(&mut self, label: IdentifierId) -> BlockId {
-        let id = BlockId::new(self.func().blocks.len() as i32);
-        self.func_mut().blocks.push(IrBlock {
+    /// Append a blank block to `region_blocks` and return its region-local `BlockId`.
+    fn alloc_block_in(region_blocks: &mut Vec<IrBlock>, label: IdentifierId) -> BlockId {
+        let id = BlockId::new(region_blocks.len() as i32);
+        region_blocks.push(IrBlock {
             label,
             args: Vec::new(),
             ops: Vec::new(),
@@ -506,14 +507,10 @@ impl<'buf> IrConverter<'buf> {
                     let body_func = self.get_or_create_module_body();
                     let saved_func = self.func_idx;
                     self.func_idx = body_func;
-                    let block_id = {
-                        let func = self.func();
-                        // First (and only) block of the sentinel function.
-                        BlockId::new(func.blocks.len() as i32 - 1)
-                    };
+                    // Module body has exactly one block at index 0.
+                    let block_id = BlockId::new(0);
                     if let Some(op_id) = self.convert_op(child, block_id, emitter) {
-                        let blk = block_id.value() as usize;
-                        self.func_mut().blocks[blk].ops.push(op_id);
+                        self.func_mut().body.blocks[0].ops.push(op_id);
                     }
                     self.func_idx = saved_func;
                 }
@@ -544,23 +541,16 @@ impl<'buf> IrConverter<'buf> {
         }
 
         let name = self.intern_ident("<module_body>");
+        let entry_label = self.intern_ident("<entry>");
         let saved = self.func_idx;
         self.func_idx = self.module.borrow().functions.len();
-        self.module.borrow_mut().functions.push(IrFunction {
-            name,
-            type_params: Vec::new(),
-            ret_ty: Vec::new(),
-            flags: FuncFlags::empty(),
-            visibility: super::ir::func::Visibility::Private,
-            attrs: AttrId::INVALID,
-            params: Vec::new(),
-            blocks: Vec::new(),
-            values: Vec::new(),
-            ops: Vec::new(),
-        });
-        // Allocate the single entry block.
-        let entry_label = self.intern_ident("<entry>");
-        self.alloc_block(entry_label);
+
+        let mut func = IrFunction::new_empty(name, AttrId::INVALID);
+        func.visibility = super::ir::func::Visibility::Private;
+        // Pre-allocate the single entry block.
+        Self::alloc_block_in(&mut func.body.blocks, entry_label);
+        self.module.borrow_mut().functions.push(func);
+
         let idx = self.func_idx;
         self.func_idx = saved;
         idx
@@ -670,24 +660,19 @@ impl<'buf> IrConverter<'buf> {
         let visibility = self.extract_func_visibility(node);
 
         self.func_idx = self.module.borrow().functions.len();
-        self.module.borrow_mut().functions.push(IrFunction {
-            name,
-            type_params,
-            ret_ty,
-            flags,
-            visibility,
-            attrs,
-            params: Vec::new(),
-            blocks: Vec::new(),
-            values: Vec::new(),
-            ops: Vec::new(),
-        });
+        let mut func = IrFunction::new_empty(name, attrs);
+        func.type_params = type_params;
+        func.ret_ty = ret_ty;
+        func.flags = flags;
+        func.visibility = visibility;
+        self.module.borrow_mut().functions.push(func);
 
         let params = self.convert_params(node, emitter);
         self.func_mut().params = params;
 
         if let Some(region) = self.first_child_of_kind(node, NodeKind::Region) {
-            self.convert_region(region, emitter);
+            let ir_region = self.convert_region(region, RegionKind::SsaCfg, emitter);
+            self.func_mut().body = ir_region;
         }
     }
 
@@ -827,46 +812,41 @@ impl<'buf> IrConverter<'buf> {
     }
 
     // == Region
-    fn convert_region(&mut self, node: IrNodeIndex, emitter: &Emitter<'_, TokenIndex>) -> IrRegion {
-        let kind = match self.cst.node(node).kind {
-            NodeKind::GraphRegion => RegionKind::Graph,
-            NodeKind::CallableRegion => RegionKind::Callable,
-            _ => RegionKind::SsaCfg,
-        };
-
+    fn convert_region(
+        &mut self,
+        node: IrNodeIndex,
+        kind: RegionKind,
+        emitter: &Emitter<'_, TokenIndex>,
+    ) -> IrRegion {
         let block_nodes: Vec<IrNodeIndex> = self
             .children_of(node)
             .filter(|&c| self.cst.node(c).kind == NodeKind::Block)
             .collect();
 
-        // Pass 1: allocate BlockIds, register labels - enables forward refs
-        let block_ids: Vec<BlockId> = block_nodes
-            .iter()
-            .map(|&b| {
-                let label = self
-                    .first_child_of_kind(b, NodeKind::BlockLabel)
-                    .map(|l| self.block_label_name(l))
-                    .unwrap_or_else(|| self.intern_ident("<block>"));
-                let id = self.alloc_block(label);
-                self.block_map.insert(label, id);
-                id
-            })
-            .collect();
-
-        // Pass 2: fill block contents
-        for (&block_node, &block_id) in block_nodes.iter().zip(block_ids.iter()) {
-            self.convert_block(block_node, block_id, emitter);
+        // Pass 1: allocate IrBlocks and register labels → forward refs work.
+        let mut blocks: Vec<IrBlock> = Vec::with_capacity(block_nodes.len());
+        for &b in &block_nodes {
+            let label = self
+                .first_child_of_kind(b, NodeKind::BlockLabel)
+                .map(|l| self.block_label_name(l))
+                .unwrap_or_else(|| self.intern_ident("<block>"));
+            let id = Self::alloc_block_in(&mut blocks, label);
+            self.block_map.insert(label, id);
         }
 
-        IrRegion {
-            blocks: block_ids,
-            kind,
+        // Pass 2: fill block contents.
+        for (i, &block_node) in block_nodes.iter().enumerate() {
+            let block_id = BlockId::new(i as i32);
+            self.convert_block_into(&mut blocks, block_node, block_id, emitter);
         }
+
+        IrRegion { blocks, kind, params: Vec::new() }
     }
 
     // == Block
-    fn convert_block(
+    fn convert_block_into(
         &mut self,
+        region_blocks: &mut Vec<IrBlock>, // region being built — NOT part of self
         node: IrNodeIndex,
         block_id: BlockId,
         emitter: &Emitter<'_, TokenIndex>,
@@ -876,21 +856,21 @@ impl<'buf> IrConverter<'buf> {
         // Block args
         if let Some(args_node) = self.first_child_of_kind(node, NodeKind::BlockArgs) {
             let args = self.convert_block_args(args_node, block_id, emitter);
-            self.func_mut().blocks[block_id.value() as usize].args = args;
+            region_blocks[block_id.value() as usize].args = args;
         }
 
-        // Ops
+        // Ops — collect first (convert_op needs &mut self), then assign.
         let op_nodes: Vec<IrNodeIndex> = self
             .children_of(node)
             .filter(|&c| self.cst.node(c).kind == NodeKind::Op)
             .collect();
+        let mut op_ids: Vec<OpId> = Vec::new();
         for op_node in op_nodes {
             if let Some(op_id) = self.convert_op(op_node, block_id, emitter) {
-                self.func_mut().blocks[block_id.value() as usize]
-                    .ops
-                    .push(op_id);
+                op_ids.push(op_id);
             }
         }
+        region_blocks[block_id.value() as usize].ops = op_ids;
     }
 
     fn convert_block_args(
@@ -972,22 +952,47 @@ impl<'buf> IrConverter<'buf> {
         let attrs = self.extract_attrs_with_predicate(body, emitter);
         let type_sig = self.convert_type_sig(body, emitter);
         let loc = self.extract_loc(node);
-        let fast_math = self.extract_fast_math(body);
-
+        let op_name_str = self.module.borrow().get_string(op_name).to_owned();
+        let region_kind = dialect_opt
+            .and_then(|d| {
+                self.local_registry
+                    .find_dialect(d)
+                    .or_else(|| self.ctx.dialects.read().find_dialect(d))
+            })
+            .map(|d| {
+                let flags = d.flags(&op_name_str);
+                if flags.contains(OpFlags::HAS_GRAPH_REGION) {
+                    RegionKind::Graph
+                } else if flags.contains(OpFlags::HAS_CALLABLE_REGION) {
+                    RegionKind::Callable
+                } else {
+                    RegionKind::SsaCfg
+                }
+            })
+            .unwrap_or(RegionKind::SsaCfg);
         let regions: Vec<IrRegion> = self
             .children_of(body)
-            .filter(|&c| {
-                matches!(
-                    self.cst.node(c).kind,
-                    NodeKind::Region | NodeKind::GraphRegion | NodeKind::CallableRegion
-                )
-            })
+            .filter(|&c| self.cst.node(c).kind == NodeKind::Region)
             .collect::<Vec<_>>()
             .into_iter()
             .map(|r| {
-                let saved = std::mem::take(&mut self.block_map);
-                let region = self.convert_region(r, emitter);
-                self.block_map = saved;
+                let saved_blocks = std::mem::take(&mut self.block_map);
+                // For callable regions: extract closure params from the OpBody's
+                // ParamList, register them in ssa_map so inner ops can resolve them,
+                // then restore ssa_map after the region so params don't leak out.
+                let (params, saved_ssa) = if region_kind == RegionKind::Callable {
+                    let saved = self.ssa_map.clone();
+                    let p = self.convert_params(body, emitter);
+                    (p, Some(saved))
+                } else {
+                    (Vec::new(), None)
+                };
+                let mut region = self.convert_region(r, region_kind, emitter);
+                region.params = params;
+                self.block_map = saved_blocks;
+                if let Some(s) = saved_ssa {
+                    self.ssa_map = s;
+                }
                 region
             })
             .collect();
@@ -1002,7 +1007,6 @@ impl<'buf> IrConverter<'buf> {
             type_sig,
             regions,
             loc,
-            fast_math,
             is_const,
         };
         let op_id = self.alloc_op(op);
@@ -1118,11 +1122,10 @@ impl<'buf> IrConverter<'buf> {
                 | NodeKind::CastTypeSig
                 | NodeKind::ArithPredicate  // extracted separately into attrs
                 | NodeKind::Region
-                | NodeKind::GraphRegion
-                | NodeKind::CallableRegion
+                | NodeKind::ParamList       // closure params — stored in IrRegion::params
                 | NodeKind::ConstAnnot
-                | NodeKind::LocAnnot
-                | NodeKind::FastMathAnnot => None,
+                | NodeKind::LocAnnot => None,
+                k if k.is_type() => None, // bare type nodes (e.g. `-> !i32` return annotation on func.closure)
                 _ => {
                     let cn = self.cst.node(c);
 
@@ -1541,6 +1544,14 @@ impl<'buf> IrConverter<'buf> {
             return self.build_type_sig_from_node(sig_node, emitter);
         }
 
+        // Callable ops (e.g. `func.closure`) have a `ParamList` child and a bare
+        // return-type annotation node directly under OpBody.  That node is NOT a
+        // type-sig — it belongs to the callable region signature.  Skip the
+        // fallback inference to avoid producing a spurious `: () -> !T` type-sig.
+        if self.first_child_of_kind(body, NodeKind::ParamList).is_some() {
+            return None;
+        }
+
         let type_nodes: Vec<IrNodeIndex> = self
             .children_of(body)
             .filter(|&c| self.is_type_node(c))
@@ -1881,28 +1892,6 @@ impl<'buf> IrConverter<'buf> {
                 }
             }
         }
-    }
-
-    fn extract_fast_math(&self, body: IrNodeIndex) -> FastMathFlags {
-        // FastMathAnnot is a child of OpBody with token children: `fastmath` `<` flags... `>`
-        let Some(annot) = self.first_child_of_kind(body, NodeKind::FastMathAnnot) else {
-            return FastMathFlags::empty();
-        };
-        let n = self.cst.node(annot);
-        let mut flags = FastMathFlags::empty();
-        // Walk tokens between first_token+2 (skip `fastmath` and `<`) and last_token-1 (skip `>`).
-        let start = n.first_token.value() + 2; // past `fastmath` and `<`
-        let end = n.last_token.value(); // stop before `>`
-        for i in start..end {
-            let tok = TokenIndex::new(i);
-            if self.token_kind(tok) == IrTokenKind::Identifier {
-                let text = self.token_text(tok);
-                if let Some(f) = FastMathFlags::from_flag_name(&text) {
-                    flags |= f;
-                }
-            }
-        }
-        flags
     }
 
     fn extract_loc(&self, node: IrNodeIndex) -> Option<IrLoc> {

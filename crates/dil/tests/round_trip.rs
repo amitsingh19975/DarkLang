@@ -2,6 +2,7 @@
 /// No expected strings: the IR is its own spec.
 use dark_lang_dil::testing::round_trip;
 
+
 #[test]
 fn round_trip_arith_constants() {
     // Module-level ops produce synthetic `<module_body>`/`<entry>` names that
@@ -76,6 +77,39 @@ fn round_trip_multiple_funcs() {
             ^entry:
                 %r = arith.muli %a, %b : !i32;
                 ctrl.ret %r : !i32;
+        }
+        "#,
+    );
+}
+
+#[test]
+fn round_trip_func_closure_no_capture() {
+    round_trip(
+        r#"
+        func.def @make_adder() {
+            ^entry:
+                %f = func.closure (%x: !i32, %y: !i32) -> !i32 {
+                    ^entry:
+                        %r = arith.addi %x, %y : !i32;
+                        ctrl.ret %r : !i32;
+                };
+                ctrl.ret;
+        }
+        "#,
+    );
+}
+
+#[test]
+fn round_trip_func_closure_unit_return() {
+    round_trip(
+        r#"
+        func.def @f() {
+            ^entry:
+                %g = func.closure (%x: !i32) {
+                    ^entry:
+                        ctrl.ret;
+                };
+                ctrl.ret;
         }
         "#,
     );

@@ -49,6 +49,12 @@ pub enum State {
     ParamTypeAnnot,
     ParamFinish,
 
+    // == func.closure params (same shape as ParamList* but chains to ClosureAfterParams)
+    ClosureParamList,
+    ClosureParamListNext,
+    ClosureParamFinish,
+    ClosureAfterParams, // handles `-> !RetType` then chains to GenericOpTail
+
     // == Block / Region
     Region,
     RegionBody, // loop: block* until }
@@ -60,14 +66,14 @@ pub enum State {
 
     // == Ops
     Op,
-    OpResultBind,         // %name = ...
-    OpBody,               // dispatch by dialect prefix
-    OpFinish,             // fold body + tail into Op node
+    OpResultBind, // %name = ...
+    OpBody,       // dispatch by dialect prefix
+    OpFinish,     // fold body + tail into Op node
 
     // == Module-level ops  (`%c = arith.constant 0 : i32` outside functions)
-    ModuleOp,             // entry: open Op node, handle optional %result =
-    ModuleOpResultBind,   // %name = at module level (recovers to RecoverToModule)
-    ModuleOpBody,         // dispatch by dialect prefix with ParseContext::ModuleOp
+    ModuleOp,           // entry: open Op node, handle optional %result =
+    ModuleOpResultBind, // %name = at module level (recovers to RecoverToModule)
+    ModuleOpBody,       // dispatch by dialect prefix with ParseContext::ModuleOp
 
     GenericOpOperands,    // %a, %b, ...
     GenericOpTail,        // attr_dict → type_sig → !meta → #loc → regions → close
@@ -114,7 +120,6 @@ pub enum State {
     AttrEntryFinish,
     AttrValueClose,
     LocAnnot,
-    FastMathAnnot,
 
     // == Nested module  (`module @name { attrs } { ... }`)
     NestedModuleItems, // loop: module items until } or EOF
@@ -225,6 +230,10 @@ impl<'buf> Parser<'buf> {
             State::Param => self.handle_param(emitter),
             State::ParamTypeAnnot => self.handle_param_type_annot(emitter),
             State::ParamFinish => self.handle_param_finish(emitter),
+            State::ClosureParamList => self.handle_closure_param_list(emitter),
+            State::ClosureParamListNext => self.handle_closure_param_list_next(emitter),
+            State::ClosureParamFinish => self.handle_closure_param_finish(emitter),
+            State::ClosureAfterParams => self.handle_closure_after_params(emitter),
 
             State::Region => self.handle_region(emitter),
             State::RegionBody => self.handle_region_body(emitter),
@@ -284,7 +293,6 @@ impl<'buf> Parser<'buf> {
             State::AttrValueClose => self.handle_attr_value_close(emitter),
 
             State::LocAnnot => self.handle_loc_annot(emitter),
-            State::FastMathAnnot => self.handle_fast_math_annot(emitter),
             State::NestedModuleItems => self.handle_nested_module_items(emitter),
             State::NestedModuleClose => self.handle_nested_module_close(emitter),
             State::ExtendAttr => self.handle_extend_attr(emitter),
@@ -2038,16 +2046,12 @@ impl<'buf> Parser<'buf> {
             // Dialect attribute value: `#dialect.name<...>` or `#dialect.name`
             //
             // Excluded sigils that mean something else at this position:
-            //   #loc(...)           → handled upstream (LocAnnot)
-            //   #graph / #callable  → region sigils, not attr values
-            //   #const              → compile-time annotation, not a value
-            //   #{                  → explicit attr dict (at_attr_dict handled above)
+            //   #loc(...)  → handled upstream (LocAnnot)
+            //   #const     → compile-time annotation, not a value
+            //   #{         → explicit attr dict (at_attr_dict handled above)
             IrTokenKind::Hash
                 if self.peek_kind_at(1) == IrTokenKind::Identifier
-                    && !matches!(
-                        self.peek_text_at(1).borrow(),
-                        "loc" | "graph" | "callable" | "const"
-                    ) =>
+                    && !matches!(self.peek_text_at(1).borrow(), "loc" | "const") =>
             {
                 // Repurpose the open AttrEntry checkpoint as DialectAttr so all
                 // consumed tokens (#, name, <...>) land inside the correct node.
@@ -2301,23 +2305,6 @@ impl<'buf> Parser<'buf> {
             }
         }
         self.expect(IrTokenKind::RParen, emitter);
-        self.close_and_add_child();
-    }
-
-    fn handle_fast_math_annot(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        self.open_node(NodeKind::FastMathAnnot);
-        self.advance(); // fastmath identifier
-        self.expect(IrTokenKind::LAngle, emitter);
-        loop {
-            if self.at(IrTokenKind::RAngle) || self.at_eof() {
-                break;
-            }
-            self.eat_dotted_ident(); // flag: reassoc, nnan, ninf, ...
-            if !self.eat(IrTokenKind::Comma) {
-                break;
-            }
-        }
-        self.expect(IrTokenKind::RAngle, emitter);
         self.close_and_add_child();
     }
 }
@@ -2862,6 +2849,50 @@ impl<'buf> Parser<'buf> {
         self.eat(IrTokenKind::Comma);
         self.push(State::ParamListNext);
     }
+
+    fn handle_closure_param_list(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        self.open_node(NodeKind::ParamList);
+        if !self.expect(IrTokenKind::LParen, emitter) {
+            self.close_and_add_child();
+            self.push(State::ClosureAfterParams);
+            return;
+        }
+        self.push(State::ClosureParamListNext);
+    }
+
+    fn handle_closure_param_list_next(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        if self.eat(IrTokenKind::RParen) {
+            self.close_and_add_child(); // ParamList
+            self.push(State::ClosureAfterParams);
+            return;
+        }
+        if self.at_eof() {
+            emitter
+                .error(
+                    self.pos,
+                    "unterminated closure parameter list; expected `)`",
+                )
+                .emit()
+                .ok();
+            self.close_and_add_child();
+            self.push(State::ClosureAfterParams);
+            return;
+        }
+        self.push_then(State::Param, State::ClosureParamFinish);
+    }
+
+    fn handle_closure_param_finish(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
+        self.eat(IrTokenKind::Comma);
+        self.push(State::ClosureParamListNext);
+    }
+
+    fn handle_closure_after_params(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
+        if self.eat(IrTokenKind::Arrow) {
+            self.push_then(State::Type, State::GenericOpTail);
+        } else {
+            self.push(State::GenericOpTail);
+        }
+    }
 }
 
 // MARK: Block / Region
@@ -3047,7 +3078,11 @@ impl<'buf> Parser<'buf> {
     fn handle_module_op(&mut self, emitter: &Emitter<'_, TokenIndex>) {
         self.open_node(NodeKind::Op);
         if self.at(IrTokenKind::Percentage) {
-            self.push_seq(State::ModuleOpResultBind, State::ModuleOpBody, State::OpFinish);
+            self.push_seq(
+                State::ModuleOpResultBind,
+                State::ModuleOpBody,
+                State::OpFinish,
+            );
         } else {
             self.push_then(State::ModuleOpBody, State::OpFinish);
         }
@@ -3089,7 +3124,8 @@ impl<'buf> Parser<'buf> {
         let end_token = self.pos();
         let (op_name, span) = self.assemble_op_name(start_token, end_token);
 
-        let handler = self.lookup_op(&op_name, ParseContext::ModuleOp)
+        let handler = self
+            .lookup_op(&op_name, ParseContext::ModuleOp)
             .or_else(|| self.lookup_op(&op_name, ParseContext::BlockOp));
 
         if let Some(parser) = handler.as_ref().and_then(|h| h.get_cst_parser()) {
@@ -3121,7 +3157,6 @@ impl<'buf> Parser<'buf> {
         }
         self.push(State::GenericOpOperands);
     }
-
 }
 
 // MARK: Generic op operands / tail / type sig
@@ -3184,12 +3219,7 @@ impl<'buf> Parser<'buf> {
     }
 
     fn handle_generic_op_tail(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
-        // 0. fastmath<flags>
-        if self.at(IrTokenKind::Identifier) && self.peek_text() == "fastmath" {
-            self.push_then(State::FastMathAnnot, State::GenericOpTail);
-            return;
-        }
-        // 1. Attr dict `{ key = val }` or `#{ key = val }`
+        // 0. Attr dict `{ key = val }` or `#{ key = val }`
         if self.at_attr_dict() {
             self.push_then(State::AttrDict, State::GenericOpTail);
             return;
@@ -3204,14 +3234,7 @@ impl<'buf> Parser<'buf> {
             self.push_then(State::LocAnnot, State::GenericOpTail);
             return;
         }
-        // 5a. Named region: #graph { } or #callable { }
-        if self.at(IrTokenKind::Hash)
-            && matches!(self.peek_text_at(1).borrow(), "graph" | "callable")
-        {
-            self.push_then(State::GenericOpRegions, State::GenericOpTail);
-            return;
-        }
-        // 5b. Plain region: { ^label: ... }  (not an attr dict)
+        // 5. Plain region: { ^label: ... }  (not an attr dict)
         if self.at(IrTokenKind::LBrace) && !self.at_attr_dict() {
             self.push_then(State::GenericOpRegions, State::GenericOpTail);
             return;
@@ -3285,13 +3308,6 @@ impl<'buf> Parser<'buf> {
     }
 
     fn handle_generic_op_regions(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        // Named: #graph { }  #callable { }
-        if self.at(IrTokenKind::Hash)
-            && matches!(self.peek_text_at(1).borrow(), "graph" | "callable")
-        {
-            self.advance(); // #
-            self.advance(); // graph/callable
-        }
         self.parse_native(State::Region, emitter);
     }
 }
