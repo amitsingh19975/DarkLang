@@ -154,6 +154,8 @@ impl IrDialect for MemrefDialect {
         match MemrefOp::parse(name) {
             Some(MemrefOp::AtomicYield | MemrefOp::AllocaScopeReturn) => OpFlags::IS_TERMINATOR,
             Some(MemrefOp::Load | MemrefOp::Dim | MemrefOp::Rank) => OpFlags::PURE,
+            // memref.alloca_scope has an SSA CFG body region.
+            Some(MemrefOp::AllocaScope) => OpFlags::HAS_REGION,
             _ => OpFlags::empty(),
         }
     }

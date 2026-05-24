@@ -180,6 +180,15 @@ impl IrDialect for GpuDialect {
                 | GpuOp::SubgroupSize
                 | GpuOp::NumSubgroups,
             ) => OpFlags::PURE,
+            // gpu.module is a graph region — function defs inside can
+            // reference each other regardless of textual order.
+            Some(GpuOp::Module) => OpFlags::HAS_GRAPH_REGION,
+            // gpu.func is a callable region — has explicit param list.
+            Some(GpuOp::Func) => OpFlags::HAS_CALLABLE_REGION,
+            // gpu.launch body is an SSA CFG (kernel body).
+            Some(GpuOp::Launch) => OpFlags::HAS_REGION,
+            // Warp-collective region — SSA CFG.
+            Some(GpuOp::WarpExecuteOnLane0) => OpFlags::HAS_REGION,
             _ => OpFlags::empty(),
         }
     }

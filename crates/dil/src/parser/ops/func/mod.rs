@@ -18,6 +18,10 @@ pub(crate) enum FuncOp {
     CallIndirect,
     /// First-class closure value: `%f = func.closure (%x: !i32) -> !i32 { ... }`
     Closure,
+    /// Dataflow graph region: `%r = func.graph { ^n1: ... ^n2: ... }`
+    /// Blocks inside a graph region may reference values defined in any other
+    /// block — no SSA dominance required (unlike `SsaCfg` regions).
+    Graph,
 }
 
 impl FuncOp {
@@ -28,6 +32,7 @@ impl FuncOp {
             "func.ref" => Self::Ref,
             "func.call_indirect" => Self::CallIndirect,
             "func.closure" => Self::Closure,
+            "func.graph" => Self::Graph,
             _ => return None,
         })
     }
@@ -39,6 +44,7 @@ impl FuncOp {
             Self::Ref => "func.ref",
             Self::CallIndirect => "func.call_indirect",
             Self::Closure => "func.closure",
+            Self::Graph => "func.graph",
         }
     }
 }
@@ -63,6 +69,7 @@ impl IrDialect for FuncDialect {
             FuncOp::Ref.as_str(),
             FuncOp::CallIndirect.as_str(),
             FuncOp::Closure.as_str(),
+            FuncOp::Graph.as_str(),
         ];
         OPS
     }
@@ -72,7 +79,13 @@ impl IrDialect for FuncDialect {
             ParseContext::ModuleItem => name == "func.def",
             ParseContext::BlockOp => matches!(
                 FuncOp::parse(name),
-                Some(FuncOp::Call | FuncOp::Ref | FuncOp::CallIndirect | FuncOp::Closure)
+                Some(
+                    FuncOp::Call
+                        | FuncOp::Ref
+                        | FuncOp::CallIndirect
+                        | FuncOp::Closure
+                        | FuncOp::Graph
+                )
             ),
             _ => false,
         }
@@ -82,6 +95,7 @@ impl IrDialect for FuncDialect {
         match FuncOp::parse(name) {
             Some(FuncOp::Ref) => OpFlags::PURE,
             Some(FuncOp::Closure) => OpFlags::HAS_CALLABLE_REGION,
+            Some(FuncOp::Graph) => OpFlags::HAS_GRAPH_REGION,
             Some(FuncOp::Call | FuncOp::CallIndirect) => OpFlags::empty(),
             Some(FuncOp::Def) | None => OpFlags::empty(),
         }

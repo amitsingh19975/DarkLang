@@ -60,6 +60,12 @@ impl IrCstParser for FuncDialect {
                         p.push(State::ClosureParamList);
                     }
 
+                    // func.graph { ^node1: ... ^node2: ... }
+                    // No special params — generic op parser handles the region.
+                    Some(FuncOp::Graph) => {
+                        p.parse_generic_op(&name, e);
+                    }
+
                     // func.call_indirect %f, %arg, ... : (!fn<...>, ...) -> !ret
                     // Generic operand parser handles comma-separated %values.
                     Some(FuncOp::CallIndirect) | _ => {

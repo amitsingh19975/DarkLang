@@ -146,6 +146,8 @@ impl IrDialect for TensorDialect {
                 | TensorOp::Cast
                 | TensorOp::Splat,
             ) => OpFlags::PURE,
+            // tensor.generate and tensor.pad have SSA CFG body regions.
+            Some(TensorOp::Generate | TensorOp::Pad) => OpFlags::HAS_REGION,
             _ => OpFlags::empty(),
         }
     }

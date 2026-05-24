@@ -222,6 +222,8 @@ impl IrDialect for VectorDialect {
                 | VectorOp::Interleave
                 | VectorOp::Deinterleave,
             ) => OpFlags::PURE,
+            // vector.warp_execute_on_lane_0 has an SSA CFG warp body region.
+            Some(VectorOp::WarpExecuteOnLane0) => OpFlags::HAS_REGION,
             _ => OpFlags::empty(),
         }
     }

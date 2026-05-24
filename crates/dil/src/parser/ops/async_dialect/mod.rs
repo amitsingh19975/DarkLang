@@ -113,6 +113,10 @@ impl IrDialect for AsyncDialect {
     fn flags(&self, name: &str) -> OpFlags {
         match AsyncOp::parse(name) {
             Some(AsyncOp::Return | AsyncOp::Yield) => OpFlags::IS_TERMINATOR,
+            // async.execute body is an SSA CFG region.
+            Some(AsyncOp::Execute) => OpFlags::HAS_REGION,
+            // async.func is a callable region (has params + body).
+            Some(AsyncOp::Func) => OpFlags::HAS_CALLABLE_REGION,
             _ => OpFlags::empty(),
         }
     }

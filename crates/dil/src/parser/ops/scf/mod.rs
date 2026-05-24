@@ -99,6 +99,17 @@ impl IrDialect for ScfDialect {
             Some(ScfOp::Yield | ScfOp::Condition | ScfOp::ReduceReturn) => {
                 OpFlags::IS_TERMINATOR
             }
+            Some(
+                ScfOp::For
+                | ScfOp::If
+                | ScfOp::While
+                | ScfOp::Parallel
+                | ScfOp::Forall
+                | ScfOp::ForallInParallel
+                | ScfOp::ExecuteRegion
+                | ScfOp::IndexSwitch
+                | ScfOp::Reduce,
+            ) => OpFlags::HAS_REGION,
             _ => OpFlags::empty(),
         }
     }

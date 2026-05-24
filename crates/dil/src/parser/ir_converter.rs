@@ -50,6 +50,10 @@ pub struct IrConverter<'buf> {
     func_idx: usize,
     ssa_map: AHashMap<IdentifierId, ValueId>,
     block_map: AHashMap<IdentifierId, BlockId>,
+    /// Nesting depth of graph regions currently being converted.
+    /// When > 0, `convert_op` skips re-allocating result ValueIds that were
+    /// pre-allocated by `prealloc_graph_results`.
+    graph_depth: usize,
 }
 
 impl<'buf> IrConverter<'buf> {
@@ -70,6 +74,7 @@ impl<'buf> IrConverter<'buf> {
             func_idx: 0,
             ssa_map: Default::default(),
             block_map: Default::default(),
+            graph_depth: 0,
         };
 
         {
@@ -476,7 +481,32 @@ impl<'buf> IrConverter<'buf> {
 // MARK: Converters
 impl<'buf> IrConverter<'buf> {
     fn convert_module(&mut self, node: IrNodeIndex, emitter: &Emitter<'_, TokenIndex>) {
-        for child in self.children_of(node).collect::<Vec<_>>() {
+        let children: Vec<IrNodeIndex> = self.children_of(node).collect();
+
+        // Module is a graph region (like MLIR's builtin.module).
+        // Pass 1 — pre-allocate SSA results for every module-level op so that
+        // forward references between module-level ops resolve correctly.
+        let module_ops: Vec<IrNodeIndex> = children
+            .iter()
+            .copied()
+            .filter(|&c| self.cst.node(c).kind == NodeKind::Op)
+            .collect();
+
+        if !module_ops.is_empty() {
+            let body_func = self.get_or_create_module_body();
+            let saved_func = self.func_idx;
+            self.func_idx = body_func;
+            // Treat the module body block as a single-element "block list"
+            // for the pre-alloc helper.
+            self.graph_depth += 1;
+            self.prealloc_graph_results(&module_ops, emitter);
+            self.func_idx = saved_func;
+            // graph_depth stays elevated for Pass 2 so convert_op reuses the
+            // pre-allocated ValueIds.
+        }
+
+        // Pass 2 — convert all module items in declaration order.
+        for child in children {
             match self.cst.node(child).kind {
                 NodeKind::FuncDef => {
                     // No body = extern declaration; body = definition.
@@ -501,13 +531,11 @@ impl<'buf> IrConverter<'buf> {
                 NodeKind::Module => {
                     self.convert_sub_module(child, emitter);
                 }
-                // Module-level ops (`%c0 = arith.constant 0 : i32`) — routed into
-                // the implicit `@<module_body>` sentinel function/block.
+                // Module-level ops — routed into the `@<module_body>` sentinel.
                 NodeKind::Op => {
                     let body_func = self.get_or_create_module_body();
                     let saved_func = self.func_idx;
                     self.func_idx = body_func;
-                    // Module body has exactly one block at index 0.
                     let block_id = BlockId::new(0);
                     if let Some(op_id) = self.convert_op(child, block_id, emitter) {
                         self.func_mut().body.blocks[0].ops.push(op_id);
@@ -515,15 +543,37 @@ impl<'buf> IrConverter<'buf> {
                     self.func_idx = saved_func;
                 }
                 NodeKind::Error => {}
-                // Module metadata nodes — name (@ref) and inherited attr dict.
-                // Appear as children of nested `module @name #{ } { }` blocks;
-                // already consumed by `convert_sub_module`. Skip here.
+                // Module metadata nodes (name @ref, attr dict) — consumed by
+                // convert_sub_module; skip here.
                 NodeKind::GlobalRef | NodeKind::AttrDict | NodeKind::ConstAnnot => {}
                 _ => {
                     self.convert_dialect_module_item(child, emitter);
                 }
             }
         }
+
+        if !module_ops.is_empty() {
+            self.graph_depth -= 1;
+        }
+
+        // Tag the module body sentinel as a graph region so any later pass
+        // knows the semantics of its single block.
+        if let Some(body_idx) = self.find_module_body_idx() {
+            let saved = self.func_idx;
+            self.func_idx = body_idx;
+            self.func_mut().body.kind = RegionKind::Graph;
+            self.func_idx = saved;
+        }
+    }
+
+    /// Returns the index of the `@<module_body>` sentinel if it exists.
+    fn find_module_body_idx(&self) -> Option<usize> {
+        let name = self.intern_ident("<module_body>");
+        self.module
+            .borrow()
+            .functions
+            .iter()
+            .position(|f| f.name == name)
     }
 
     /// Get the index of the implicit `@<module_body>` sentinel function,
@@ -834,13 +884,55 @@ impl<'buf> IrConverter<'buf> {
             self.block_map.insert(label, id);
         }
 
+        // Graph regions: pre-pass registers every result-bind in ssa_map before
+        // any block is processed, so forward references across blocks resolve.
+        if kind == RegionKind::Graph {
+            self.graph_depth += 1;
+            self.prealloc_graph_results(&block_nodes, emitter);
+        }
+
         // Pass 2: fill block contents.
         for (i, &block_node) in block_nodes.iter().enumerate() {
             let block_id = BlockId::new(i as i32);
             self.convert_block_into(&mut blocks, block_node, block_id, emitter);
         }
 
+        if kind == RegionKind::Graph {
+            self.graph_depth -= 1;
+        }
+
         IrRegion { blocks, kind, params: Vec::new() }
+    }
+
+    /// Pre-pass for graph regions: walk every direct-child op of every block,
+    /// allocate a `ValueId` for each result bind, and register it in `ssa_map`.
+    ///
+    /// Only processes ops at the top level of each block — nested region ops
+    /// (e.g. a `func.closure` inside a graph block) have their own scope and
+    /// are handled when that inner region is converted.
+    fn prealloc_graph_results(
+        &mut self,
+        block_nodes: &[IrNodeIndex],
+        emitter: &Emitter<'_, TokenIndex>,
+    ) {
+        for &block_node in block_nodes {
+            let op_nodes: Vec<IrNodeIndex> = self
+                .children_of(block_node)
+                .filter(|&c| self.cst.node(c).kind == NodeKind::Op)
+                .collect();
+            for op_node in op_nodes {
+                let binds = self.extract_result_binds(op_node);
+                for (i, ((name, size), token)) in binds.into_iter().enumerate() {
+                    let id = self.alloc_value(
+                        TypeId::INVALID,
+                        ValueDef::OpResult { op: OpId::INVALID, index: i as u32 },
+                        name,
+                        false,
+                    );
+                    self.define_ssa(name, id, (token, size), emitter);
+                }
+            }
+        }
     }
 
     // == Block
@@ -934,6 +1026,14 @@ impl<'buf> IrConverter<'buf> {
             .into_iter()
             .enumerate()
             .map(|(i, ((name, size), token))| {
+                // Inside a graph region the pre-pass already allocated this
+                // ValueId and registered it in ssa_map — reuse it so the
+                // index stays stable and the op-fixup below works correctly.
+                if self.graph_depth > 0 {
+                    if let Some(&id) = self.ssa_map.get(&name) {
+                        return id;
+                    }
+                }
                 let id = self.alloc_value(
                     TypeId::INVALID, // filled by type inference pass
                     ValueDef::OpResult {

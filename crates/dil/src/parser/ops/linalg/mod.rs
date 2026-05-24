@@ -218,6 +218,14 @@ impl IrDialect for LinalgDialect {
         match LinalgOp::parse(name) {
             Some(LinalgOp::Yield) => OpFlags::IS_TERMINATOR,
             Some(LinalgOp::Index) => OpFlags::PURE,
+            // Structured ops with a computation body region (SsaCfg).
+            Some(
+                LinalgOp::Generic
+                | LinalgOp::Map
+                | LinalgOp::Reduce
+                | LinalgOp::ElemwiseUnary
+                | LinalgOp::ElemwiseBinary,
+            ) => OpFlags::HAS_REGION,
             _ => OpFlags::empty(),
         }
     }

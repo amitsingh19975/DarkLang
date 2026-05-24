@@ -608,6 +608,8 @@ impl IrDialect for LlvmDialect {
                 | LlvmOp::Insertelement
                 | LlvmOp::Shufflevector,
             ) => OpFlags::PURE,
+            // llvm.func has a callable region (params + SSA body).
+            Some(LlvmOp::Func) => OpFlags::HAS_CALLABLE_REGION,
             _ => OpFlags::empty(),
         }
     }
