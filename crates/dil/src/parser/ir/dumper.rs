@@ -849,7 +849,7 @@ impl<'a, 'f> Writer<'a, 'f> {
                 }
             }
             IrType::Memref(elem, dims, attrs) => {
-                write!(self.f, "mem.ref<")?;
+                write!(self.f, "memref<")?;
                 self.write_type(ctx, module, *elem)?;
                 for dim in dims.iter() {
                     match dim {

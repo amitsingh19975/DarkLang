@@ -51,7 +51,7 @@ fn round_trip_memref_named_attrs() {
     round_trip(
         r#"
         #layout = #affine.map(d0, d1; s0, s1) -> d0 * s0 + d1 * s1;
-        func.def @f(%A : !mem.ref<!i32, ?, ?, layout = #layout, space = 1>) {
+        func.def @f(%A : !memref<!i32, ?, ?, layout = #layout, space = 1>) {
             ^entry:
                 ctrl.ret;
         }

@@ -111,7 +111,7 @@ impl IrDialect for MemrefDialect {
     }
 
     fn match_rules(&self) -> &'static [MatchRule] {
-        &[MatchRule::Prefix("memref.")]
+        &[MatchRule::Prefix("memref")]
     }
 
     fn valid_ops(&self) -> &'static [&'static str] {
@@ -146,32 +146,36 @@ impl IrDialect for MemrefDialect {
         OPS
     }
 
-    fn matches(&self, name: &str, _ctx: crate::parser::op::ParseContext) -> bool {
-        MemrefOp::parse(name).is_some()
+    fn matches(&self, name: &str, ctx: crate::parser::op::ParseContext) -> bool {
+        use crate::parser::op::ParseContext;
+        match ctx {
+            ParseContext::TypeInner => name == "memref",
+            _ => MemrefOp::parse(name).is_some(),
+        }
     }
 
     fn flags(&self, name: &str) -> OpFlags {
         match MemrefOp::parse(name) {
-            // ── Terminators ───────────────────────────────────────────────────
+            // MARK: Terminators
             Some(MemrefOp::AtomicYield) => OpFlags::IS_TERMINATOR,
             Some(MemrefOp::AllocaScopeReturn) => OpFlags::IS_TERMINATOR | OpFlags::IS_RETURN,
 
-            // ── Memory reads ──────────────────────────────────────────────────
+            // MARK: Memory reads
             Some(MemrefOp::Load) => OpFlags::MAY_LOAD,
             Some(MemrefOp::Prefetch) => OpFlags::MAY_LOAD,
 
-            // ── Memory writes ─────────────────────────────────────────────────
+            // MARK: Memory writes
             Some(MemrefOp::Store) => OpFlags::MAY_STORE,
             // Allocation ops mutate memory layout (stack / heap).
             Some(MemrefOp::Alloc | MemrefOp::Alloca) => OpFlags::MAY_STORE,
             Some(MemrefOp::Dealloc) => OpFlags::MAY_STORE,
 
-            // ── Read + write ──────────────────────────────────────────────────
+            // MARK: Read + write
             Some(MemrefOp::AtomicRmw) => OpFlags::MAY_LOAD | OpFlags::MAY_STORE,
             Some(MemrefOp::Copy) => OpFlags::MAY_LOAD | OpFlags::MAY_STORE,
             Some(MemrefOp::DmaStart | MemrefOp::DmaWait) => OpFlags::MAY_LOAD | OpFlags::MAY_STORE,
 
-            // ── Pure shape / metadata ops ─────────────────────────────────────
+            // MARK: Pure shape / metadata ops
             // Dim and Rank query shape metadata — no data read.
             Some(MemrefOp::Dim | MemrefOp::Rank) => OpFlags::PURE,
             // View / cast ops produce a new view without touching data.
@@ -187,7 +191,7 @@ impl IrDialect for MemrefDialect {
                 | MemrefOp::GetGlobal,
             ) => OpFlags::PURE,
 
-            // ── Structural ────────────────────────────────────────────────────
+            // MARK: Structural
             // memref.alloca_scope has an SSA CFG body region.
             Some(MemrefOp::AllocaScope) => OpFlags::HAS_REGION,
 

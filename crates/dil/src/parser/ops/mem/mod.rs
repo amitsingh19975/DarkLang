@@ -106,14 +106,8 @@ impl IrDialect for MemDialect {
         OPS
     }
 
-    fn matches(&self, name: &str, ctx: crate::parser::op::ParseContext) -> bool {
-        use crate::parser::op::ParseContext;
-        match ctx {
-            // "mem" is the first token of `!mem.ref<...>` — match it so
-            // scan_for_handler dispatches TypeInner to this dialect.
-            ParseContext::TypeInner => name == "mem",
-            _ => MemOp::parse(name).is_some(),
-        }
+    fn matches(&self, name: &str, _ctx: crate::parser::op::ParseContext) -> bool {
+        MemOp::parse(name).is_some()
     }
 
     fn get_cst_parser(&self) -> Option<&dyn IrCstParser> {

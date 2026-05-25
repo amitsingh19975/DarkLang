@@ -176,7 +176,8 @@ impl Arm64Dialect {
     ) -> (bool, usize, ArchOpKind, Option<String>) {
         match p.peek() {
             IrTokenKind::LBrace => {
-                let ok = self.parse_reg_list(p, e);
+                let (ok, _n) = self.parse_reg_list(p, e);
+                // The entire register list is a single VecList operand in LLVM MC.
                 (ok, 1, ArchOpKind::RegList, None)
             }
             IrTokenKind::LBracket => {
@@ -273,40 +274,44 @@ impl Arm64Dialect {
     /// Parse a register list operand: `{v0.2d, v1.2d, v2.2d}`.
     ///
     /// Emits an `AsmRegList` CST node with one `RegName` child per register.
-    /// Returns `true` on success, `false` if parsing fails.
-    fn parse_reg_list(&self, p: &mut Parser, e: &Emitter<'_, TokenIndex>) -> bool {
+    /// Returns `(success, register_count)`.  In LLVM MC each register in the
+    /// list is a separate explicit operand, so the count must reflect how many
+    /// registers were parsed rather than treating the whole list as one operand.
+    fn parse_reg_list(&self, p: &mut Parser, e: &Emitter<'_, TokenIndex>) -> (bool, usize) {
         p.open_node(NodeKind::AsmRegList);
 
         if !p.expect(IrTokenKind::LBrace, e) {
             p.mark_error();
             p.close_and_add_child();
-            return false;
+            return (false, 0);
         }
 
         // Must have at least one register.
         if !self.parse_phys_reg(p, e) {
             p.mark_error();
             p.close_and_add_child();
-            return false;
+            return (false, 0);
         }
+        let mut count = 1usize;
 
         while p.at(IrTokenKind::Comma) {
             p.advance(); // eat `,`
             if !self.parse_phys_reg(p, e) {
                 p.mark_error();
                 p.close_and_add_child();
-                return false;
+                return (false, 0);
             }
+            count += 1;
         }
 
         if !p.expect(IrTokenKind::RBrace, e) {
             p.mark_error();
             p.close_and_add_child();
-            return false;
+            return (false, 0);
         }
 
         p.close_and_add_child();
-        true
+        (true, count)
     }
 
     /// Parse a memory address operand:
@@ -343,13 +348,14 @@ impl Arm64Dialect {
             return 0;
         }
 
-        let mut llvm_count = 2usize; // base + offset slot (even if offset = 0)
+        let mut llvm_count = 1usize; // base register only; incremented when an explicit offset is present
 
         // Optional offset: `, #imm` | `, Rm` | `+ #imm` | `+ Rm` | `+ %val`
         let has_offset = p.at(IrTokenKind::Comma) || p.at(IrTokenKind::Plus);
 
         if has_offset {
             p.advance(); // eat `,` or `+`
+            llvm_count += 1; // explicit offset operand
 
             if p.at(IrTokenKind::Hash) {
                 // Optional `#` prefix (ARM assembly convention) — eat and ignore.
@@ -703,14 +709,22 @@ impl Arm64Dialect {
         matches!(
             name,
             "eq" | "ne"
-                | "cs" | "hs"
-                | "cc" | "lo"
-                | "mi" | "pl"
-                | "vs" | "vc"
-                | "hi" | "ls"
-                | "ge" | "lt"
-                | "gt" | "le"
-                | "al" | "nv"
+                | "cs"
+                | "hs"
+                | "cc"
+                | "lo"
+                | "mi"
+                | "pl"
+                | "vs"
+                | "vc"
+                | "hi"
+                | "ls"
+                | "ge"
+                | "lt"
+                | "gt"
+                | "le"
+                | "al"
+                | "nv"
         )
     }
 
@@ -722,9 +736,15 @@ impl Arm64Dialect {
             name,
             "sy" | "st"
                 | "ld"
-                | "ish" | "ishst" | "ishld"
-                | "nsh" | "nshst" | "nshld"
-                | "osh" | "oshst" | "oshld"
+                | "ish"
+                | "ishst"
+                | "ishld"
+                | "nsh"
+                | "nshst"
+                | "nshld"
+                | "osh"
+                | "oshst"
+                | "oshld"
                 | "oshnshst"
         )
     }

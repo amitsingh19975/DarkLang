@@ -300,8 +300,7 @@ impl McInstrDesc {
         self.implicit_defs.iter().any(|r| {
             matches!(
                 *r,
-                "NZCV" | "FPSR" | "FPCR" | "EFLAGS" | "CPSR" | "SPSR"
-                    | "FRM" | "FFLAGS"
+                "NZCV" | "FPSR" | "FPCR" | "EFLAGS" | "CPSR" | "SPSR" | "FRM" | "FFLAGS"
             )
         })
     }
@@ -569,7 +568,9 @@ impl McContext {
         let Some(forms) = self.mnemonic_forms.get(mnemonic) else {
             return false;
         };
-        forms.iter().any(|&opc| self.instrs[opc].operands.len() == operand_count)
+        forms
+            .iter()
+            .any(|&opc| self.instrs[opc].operands.len() == operand_count)
     }
 
     /// Collect all distinct explicit-operand-counts across every encoding

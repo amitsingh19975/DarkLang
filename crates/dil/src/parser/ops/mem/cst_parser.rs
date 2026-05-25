@@ -1,15 +1,12 @@
 use dark_lang_common::lexer::token_buffer::TokenIndex;
-use dark_lang_diagnostics::{
-    annotated_string::AnnotatedString, emitter::Emitter,
-    errors::diganostic_error::ExpectedToken,
-};
+use dark_lang_diagnostics::{annotated_string::AnnotatedString, emitter::Emitter,
+    errors::diganostic_error::ExpectedToken};
 
 use crate::{
     lexer::tokens::IrTokenKind,
     parser::{
-        cst::NodeKind,
         op::{IrCstParser, IrDialect, ParseContext},
-        state::{Parser, State, diag},
+        state::{Parser, diag},
     },
 };
 
@@ -19,9 +16,6 @@ impl IrCstParser for MemDialect {
     fn parse(&self, p: &mut Parser, ctx: ParseContext, e: &Emitter<'_, TokenIndex>) -> bool {
         match ctx {
             ParseContext::BlockOp => self.parse_block_op(p, e),
-            // !mem.ref<elem, dim1, dim2, ...> — replaces !memref<...>
-            // Parser is positioned at "mem" token when called.
-            ParseContext::TypeInner => self.parse_type_inner(p, e),
             _ => false,
         }
     }
@@ -216,55 +210,6 @@ impl MemDialect {
 
         }
 
-        true
-    }
-
-    /// Parse `!mem.ref<elem_type, dim, dim, ...>` in a type position.
-    ///
-    /// Parser is positioned at the "mem" identifier token on entry.
-    /// Equivalent to the old built-in `!memref<...>` syntax.
-    fn parse_type_inner(&self, p: &mut Parser, e: &Emitter<'_, TokenIndex>) -> bool {
-        // Consume "mem"
-        p.advance();
-        // Expect "."
-        if !p.expect(IrTokenKind::Dot, e) {
-            p.mark_error();
-            p.close_and_add_child();
-            return false;
-        }
-        // Expect "ref"
-        if p.peek_text() != "ref" {
-            let got = p.peek_text().to_string();
-            p.mark_error();
-            e.error(
-                p.pos(),
-                ExpectedToken::message("`ref` after `mem.` in type position", &got),
-            )
-            .code(ExpectedToken::CODE)
-            .begin_annotation()
-            .help(None, AnnotatedString::builder()
-                .plain("Did you mean ")
-                .styled("`!mem.ref<...>`", diag::EXAMPLE)
-                .plain("?")
-                .build())
-            .end_annotation()
-            .emit()
-            .ok();
-            p.close_and_add_child();
-            return false;
-        }
-        p.advance(); // "ref"
-
-        p.set_kind(NodeKind::MemrefType);
-
-        if !p.expect(IrTokenKind::LAngle, e) {
-            p.mark_error();
-            p.close_and_add_child();
-            return false;
-        }
-
-        // Element type + dim list handled by existing state machine continuations
-        p.push_then(State::Type, State::MemrefTypeDims);
         true
     }
 }
