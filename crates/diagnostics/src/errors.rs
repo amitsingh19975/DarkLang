@@ -92,5 +92,12 @@ pub mod diganostic_error {
         UnknownOp("E046", "Unknown op `{}`; no handler registered for this dialect.", name: &str);
         UnterminatedRegion("E047", "Unterminated region; expected closing `}`.");
         UnterminatedBlock("E048", "Block has no terminator op.");
+        Unterminated("E049", "Unterminated {}; expected closing `{}`.", what: &str, closing: &str);
+        InvalidRegisterName("E050", "`{}` is not a valid {} register.", name: &str, arch: &str);
+        OperandTypeMismatch("E051", "Operand {} of `{}` must be {}, found {}.", idx: usize, op: &str, expected: &str, found: &str);
+        UnexpectedOperandCount("E052", "`{}` expects {} operand(s), got {}.", op: &str, expected: &str, got: usize);
+        DuplicateSsaDefinition("E053", "Duplicate SSA value definition `%{}`.", name: &str);
+        UndefinedSsaValue("E054", "Use of undefined SSA value `%{}`.", name: &str);
+        UnexpectedModuleItem("E055", "Unexpected module-level item `{}`.", item: &str);
     }
 }
