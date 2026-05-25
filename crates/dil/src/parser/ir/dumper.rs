@@ -626,6 +626,17 @@ impl<'a, 'f> Writer<'a, 'f> {
                 )
             }
             IrOperand::PhysReg(id) => write!(self.f, "{}", Self::ident(module, *id)),
+            IrOperand::SymImm(id) => write!(self.f, "{}", Self::ident(module, *id)),
+            IrOperand::RegList(regs) => {
+                write!(self.f, "{{")?;
+                for (i, reg) in regs.iter().enumerate() {
+                    if i > 0 {
+                        write!(self.f, ", ")?;
+                    }
+                    write!(self.f, "{}", Self::ident(module, *reg))?;
+                }
+                write!(self.f, "}}")
+            }
             IrOperand::MemAddr { base, imm_offset, reg_offset, reg_shift, ssa_offset, pre_index } => {
                 write!(self.f, "[{}", Self::ident(module, *base))?;
                 if let Some((id, neg)) = imm_offset {

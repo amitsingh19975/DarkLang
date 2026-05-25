@@ -53,10 +53,19 @@ pub enum NodeKind {
     AsmMemAddr,
     /// Marker child of AsmMemAddr when `!` writeback is present.
     AsmPreIndex,
+    /// Register list operand: `{v0.2d, v1.2d, v2.2d}`.
+    ///
+    /// Children: one `RegName` per register in list order.
+    AsmRegList,
     /// Shift/extend modifier inside a memory address: `LSL #n`, `SXTW #n`, …
     ///
     /// Children tokens: shift-keyword Identifier, optional `#`, IntLiteral amount.
     AsmShift,
+    /// Symbolic immediate operand: a bare identifier that represents a named
+    /// constant in AArch64 assembly (condition code, barrier operand, etc.).
+    ///
+    /// Examples: `eq`, `ne`, `ish`, `sy`.  Carries one Identifier token.
+    AsmSymImm,
     Literal,    // integer / float / bool / string literal
     NegLiteral, // -42 or -3.14 - minus sign paired with a number token
 

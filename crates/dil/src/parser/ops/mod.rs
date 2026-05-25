@@ -3,7 +3,7 @@ use std::sync::Arc;
 use super::ir::context::Context;
 
 pub(crate) mod affine;
-pub(crate) mod arm64;
+pub mod arm64;
 pub(crate) mod arith;
 pub(crate) mod async_dialect;
 pub(crate) mod bufferization;

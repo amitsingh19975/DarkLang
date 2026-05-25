@@ -18,7 +18,12 @@ impl IrDialect for MathDialect {
     }
 
     fn flags(&self, _name: &str) -> OpFlags {
-        OpFlags::PURE
+        // All math ops are pure (no memory, no control-flow side effects).
+        // Conservatively set MAY_RAISE_FP_EXC — the dialect is dominated by
+        // transcendental functions (sqrt, sin, exp, …) that can raise IEEE 754
+        // exceptions for out-of-domain inputs.  Integer ops (ctpop, ctlz, …)
+        // are over-approximated, which is safe.
+        OpFlags::PURE | OpFlags::MAY_RAISE_FP_EXC
     }
 
     fn get_cst_parser(&self) -> Option<&dyn IrCstParser> {

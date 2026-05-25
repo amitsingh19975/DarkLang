@@ -64,8 +64,12 @@ impl IrDialect for CfDialect {
 
     fn flags(&self, name: &str) -> OpFlags {
         match CfOp::parse(name) {
-            Some(CfOp::Br | CfOp::CondBr | CfOp::Switch) => OpFlags::IS_TERMINATOR,
-            Some(CfOp::Assert) => OpFlags::empty(),
+            Some(CfOp::Br | CfOp::CondBr | CfOp::Switch) => {
+                OpFlags::IS_TERMINATOR | OpFlags::IS_BRANCH
+            }
+            // cf.assert may trap if condition is false; control falls through
+            // when the condition holds — IS_TRAP but NOT IS_TERMINATOR.
+            Some(CfOp::Assert) => OpFlags::IS_TRAP,
             None => OpFlags::empty(),
         }
     }

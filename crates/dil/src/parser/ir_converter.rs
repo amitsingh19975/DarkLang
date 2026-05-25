@@ -1,6 +1,7 @@
 use std::{borrow::Borrow, cell::RefCell, sync::Arc};
 
 use ahash::AHashMap;
+use smallvec::SmallVec;
 use dark_lang_common::{
     index::Index,
     lexer::token_buffer::{TokenDiagnosticConverter, TokenIndex},
@@ -1145,6 +1146,31 @@ impl<'buf> IrConverter<'buf> {
                     let end = TokenIndex::new(cn.last_token.value() + 1);
                     let (id, _) = self.assemble_ident(cn.first_token, end);
                     Some(IrOperand::PhysReg(id))
+                }
+                // Register list operand — `{v0.2d, v1.2d, v2.2d}`
+                NodeKind::AsmRegList => {
+                    let regs: SmallVec<[IdentifierId; 4]> = self
+                        .children_of(c)
+                        .filter_map(|rc| {
+                            if self.cst.node(rc).kind != NodeKind::RegName {
+                                return None;
+                            }
+                            let rn = self.cst.node(rc);
+                            let end = TokenIndex::new(rn.last_token.value() + 1);
+                            let (id, _) = self.assemble_ident(rn.first_token, end);
+                            Some(id)
+                        })
+                        .collect();
+                    Some(IrOperand::RegList(regs))
+                }
+                // Symbolic immediate — condition code (`eq`, `ne`, …) or barrier
+                // option (`ish`, `sy`, …).  Carries a single Identifier token;
+                // intern it and store as `IrOperand::SymImm`.
+                NodeKind::AsmSymImm => {
+                    let cn = self.cst.node(c);
+                    let end = TokenIndex::new(cn.last_token.value() + 1);
+                    let (id, _) = self.assemble_ident(cn.first_token, end);
+                    Some(IrOperand::SymImm(id))
                 }
                 // Memory address operand — `[Rn]`, `[Rn, #imm]`, `[Rn, Rm]`, `[Rn, #imm]!`
                 NodeKind::AsmMemAddr => {

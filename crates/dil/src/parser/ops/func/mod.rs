@@ -96,7 +96,10 @@ impl IrDialect for FuncDialect {
             Some(FuncOp::Ref) => OpFlags::PURE,
             Some(FuncOp::Closure) => OpFlags::HAS_CALLABLE_REGION,
             Some(FuncOp::Graph) => OpFlags::HAS_GRAPH_REGION,
-            Some(FuncOp::Call | FuncOp::CallIndirect) => OpFlags::empty(),
+            // Conservatively: calls may read/write memory through the callee.
+            Some(FuncOp::Call | FuncOp::CallIndirect) => {
+                OpFlags::IS_CALL | OpFlags::MAY_LOAD | OpFlags::MAY_STORE
+            }
             Some(FuncOp::Def) | None => OpFlags::empty(),
         }
     }

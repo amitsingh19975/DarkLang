@@ -230,14 +230,20 @@ impl McInstrFlags {
                 | Self::IS_CONVERGENT)
             != 0
     }
-    pub fn is_pure(self) -> bool {
+
+    /// Flag-only purity check — does not consider implicit defs (e.g. NZCV).
+    /// Prefer `McInstrDesc::is_pure()` which also checks implicit writes.
+    pub fn is_pure_flags(self) -> bool {
         self.0
             & (Self::MAY_LOAD
                 | Self::MAY_STORE
                 | Self::IS_CALL
                 | Self::IS_TERM
                 | Self::IS_BRANCH
-                | Self::UNMODELED)
+                | Self::UNMODELED
+                | Self::IS_COMPARE
+                | Self::IS_TRAP
+                | Self::MAY_RAISE_FP_EXC)
             == 0
     }
 }
@@ -275,6 +281,44 @@ impl McInstrDesc {
     pub fn srcs(&self) -> &[McOperandInfo] {
         &self.operands[self.num_defs as usize..]
     }
+
+    /// True if this instruction implicitly writes a processor flag register.
+    ///
+    /// Covers architectures' condition-flag registers that are NOT represented
+    /// as ordinary explicit operands:
+    ///
+    /// | Arch        | Flag register |
+    /// |-------------|---------------|
+    /// | AArch64     | `NZCV`, `FPSR` |
+    /// | x86-64      | `EFLAGS` |
+    /// | RISC-V      | `FRM`, `FFLAGS` |
+    /// | ARM (32-bit)| `CPSR` |
+    ///
+    /// `adds x0, x1, x2` has `NZCV` in its implicit_defs → returns `true`.
+    /// `add  x0, x1, x2` does not → returns `false`.
+    pub fn writes_flags(&self) -> bool {
+        self.implicit_defs.iter().any(|r| {
+            matches!(
+                *r,
+                "NZCV" | "FPSR" | "FPCR" | "EFLAGS" | "CPSR" | "SPSR"
+                    | "FRM" | "FFLAGS"
+            )
+        })
+    }
+
+    /// True if this instruction has no observable side effects.
+    ///
+    /// An instruction is pure when it:
+    /// - does not read or write memory (`!may_load && !may_store`)
+    /// - does not perform a call, branch, or trap
+    /// - has no unmodeled side effects (`!UNMODELED`)
+    /// - does not write a condition-flag register implicitly (e.g. NZCV, EFLAGS)
+    /// - cannot raise an FP exception
+    ///
+    /// Use this when deciding whether to set `OpFlags::PURE`.
+    pub fn is_pure(&self) -> bool {
+        self.flags.is_pure_flags() && !self.writes_flags()
+    }
 }
 
 /// Mirrors MCRegisterClass.
@@ -304,6 +348,12 @@ pub struct McContext {
     /// conventionally uses lowercase (`x0`, `w0`, `sp`).  This set normalises
     /// both to lowercase so `is_valid_reg` accepts either form.
     pub valid_reg_set: AHashSet<String>,
+
+    /// Per-register-class lowercase register name sets.
+    ///
+    /// Indexed by register-class index (same order as `reg_classes`).
+    /// Used by `is_reg_in_class` for O(1) membership tests.
+    pub reg_class_sets: Vec<AHashSet<String>>,
 
     /// Mnemonic → single representative opcode index (used for existence checks).
     pub supported_mnemonics: AHashMap<&'static str, usize>,
@@ -444,6 +494,12 @@ impl McContext {
             }
         }
 
+        // Build per-class lowercase register sets for O(1) regclass membership checks.
+        let reg_class_sets: Vec<AHashSet<String>> = reg_classes
+            .iter()
+            .map(|rc| rc.regs.iter().map(|r| r.to_ascii_lowercase()).collect())
+            .collect();
+
         McContext {
             triple,
             cpu,
@@ -452,6 +508,7 @@ impl McContext {
             instrs,
             reg_classes,
             valid_reg_set,
+            reg_class_sets,
             supported_mnemonics,
             mnemonic_forms,
         }
@@ -468,6 +525,39 @@ impl McContext {
         let base = name.split('.').next().unwrap_or(name);
         let lower = base.to_ascii_lowercase();
         self.valid_reg_set.contains(&lower)
+    }
+
+    /// Returns `true` if `reg` belongs to the register class at `class_idx`.
+    ///
+    /// Case-insensitive; strips arrangement suffixes (`.2d`, `.8b`, …) before
+    /// lookup.  Returns `false` for out-of-bounds indices.
+    ///
+    /// AArch64 alias: `v0`–`v31` are accepted as equivalents of the LLVM MC
+    /// names `q0`–`q31` (FPR128), `d0`–`d31` (FPR64), `s0`–`s31` (FPR32),
+    /// `h0`–`h31` (FPR16), and `b0`–`b31` (FPR8) so that NEON vector register
+    /// syntax (`v0.2d`, `v1.4s`, …) passes register-class checks.
+    pub fn is_reg_in_class(&self, reg: &str, class_idx: u32) -> bool {
+        let base = reg.split('.').next().unwrap_or(reg);
+        let lower = base.to_ascii_lowercase();
+        let set = match self.reg_class_sets.get(class_idx as usize) {
+            Some(s) => s,
+            None => return false,
+        };
+        if set.contains(&lower) {
+            return true;
+        }
+        // v-register aliases: v0 → q0/d0/s0/h0/b0 (LLVM stores these in
+        // uppercase; reg_class_sets contains lowercased versions).
+        if let Some(n) = lower.strip_prefix('v') {
+            if n.parse::<u8>().is_ok() {
+                for prefix in ["q", "d", "s", "h", "b"] {
+                    if set.contains(&format!("{prefix}{n}")) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
     }
 
     /// Returns `true` if any encoding variant of `mnemonic` has exactly

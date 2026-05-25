@@ -168,8 +168,36 @@ impl IrDialect for GpuDialect {
 
     fn flags(&self, name: &str) -> OpFlags {
         match GpuOp::parse(name) {
-            Some(GpuOp::Return) => OpFlags::IS_TERMINATOR | OpFlags::NORETURN,
+            // ── Terminators ───────────────────────────────────────────────────
+            // gpu.return terminates a GPU kernel function — IS_RETURN, not NORETURN.
+            Some(GpuOp::Return) => OpFlags::IS_TERMINATOR | OpFlags::IS_RETURN,
             Some(GpuOp::Terminator | GpuOp::Yield) => OpFlags::IS_TERMINATOR,
+
+            // ── Calls / launches ──────────────────────────────────────────────
+            // gpu.launch / gpu.launch_func dispatch a kernel — treated as calls
+            // that may read/write any device memory.
+            Some(GpuOp::Launch | GpuOp::LaunchFunc) => {
+                OpFlags::HAS_REGION | OpFlags::IS_CALL | OpFlags::MAY_LOAD | OpFlags::MAY_STORE
+            }
+
+            // ── Memory ────────────────────────────────────────────────────────
+            Some(GpuOp::Alloc) => OpFlags::MAY_STORE,
+            Some(GpuOp::Dealloc) => OpFlags::MAY_STORE,
+            Some(GpuOp::Memcpy) => OpFlags::MAY_LOAD | OpFlags::MAY_STORE,
+            Some(GpuOp::MemPrefetch) => OpFlags::MAY_LOAD,
+            Some(GpuOp::HostRegister | GpuOp::HostUnregister) => {
+                OpFlags::MAY_LOAD | OpFlags::MAY_STORE
+            }
+            Some(GpuOp::SetCsrPointers) => OpFlags::MAY_STORE,
+            // gpu.wait synchronises pending async ops — conservatively may_load.
+            Some(GpuOp::Wait) => OpFlags::MAY_LOAD | OpFlags::MAY_STORE,
+            // Printf writes to output — MAY_STORE.
+            Some(GpuOp::Printf) => OpFlags::MAY_STORE,
+            Some(GpuOp::SetDefaultDevice | GpuOp::CreateBlasHandle | GpuOp::DestroyBlasHandle) => {
+                OpFlags::MAY_STORE
+            }
+
+            // ── Pure query ops ────────────────────────────────────────────────
             Some(
                 GpuOp::BlockId
                 | GpuOp::ThreadId
@@ -180,15 +208,16 @@ impl IrDialect for GpuDialect {
                 | GpuOp::SubgroupSize
                 | GpuOp::NumSubgroups,
             ) => OpFlags::PURE,
-            // gpu.module is a graph region — function defs inside can
-            // reference each other regardless of textual order.
+
+            // ── Shuffle — pure warp-level exchange ────────────────────────────
+            Some(GpuOp::Shuffle) => OpFlags::PURE,
+
+            // ── Structural ────────────────────────────────────────────────────
             Some(GpuOp::Module) => OpFlags::HAS_GRAPH_REGION,
-            // gpu.func is a callable region — has explicit param list.
             Some(GpuOp::Func) => OpFlags::HAS_CALLABLE_REGION,
-            // gpu.launch body is an SSA CFG (kernel body).
-            Some(GpuOp::Launch) => OpFlags::HAS_REGION,
-            // Warp-collective region — SSA CFG.
             Some(GpuOp::WarpExecuteOnLane0) => OpFlags::HAS_REGION,
+
+            // gpu.barrier — synchronisation point; no memory classification here.
             _ => OpFlags::empty(),
         }
     }

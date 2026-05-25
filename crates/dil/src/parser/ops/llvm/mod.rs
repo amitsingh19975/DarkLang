@@ -556,10 +556,51 @@ impl IrDialect for LlvmDialect {
 
     fn flags(&self, name: &str) -> OpFlags {
         match LlvmOp::parse(name) {
-            Some(LlvmOp::Unreachable) => OpFlags::IS_TERMINATOR | OpFlags::NORETURN,
+            // ── Terminators ───────────────────────────────────────────────────
+            Some(LlvmOp::Unreachable) => {
+                OpFlags::IS_TERMINATOR | OpFlags::NORETURN | OpFlags::IS_TRAP
+            }
+            Some(LlvmOp::Return) => OpFlags::IS_TERMINATOR | OpFlags::IS_RETURN,
+            Some(LlvmOp::Br | LlvmOp::CondBr | LlvmOp::Switch) => {
+                OpFlags::IS_TERMINATOR | OpFlags::IS_BRANCH
+            }
+            // llvm.resume terminates a landing-pad block (EH resume).
+            Some(LlvmOp::Resume) => OpFlags::IS_TERMINATOR,
+            // llvm.invoke is a call that branches to a normal or unwind successor.
+            Some(LlvmOp::Invoke) => {
+                OpFlags::IS_TERMINATOR
+                    | OpFlags::IS_BRANCH
+                    | OpFlags::IS_CALL
+                    | OpFlags::MAY_LOAD
+                    | OpFlags::MAY_STORE
+            }
+
+            // ── Calls ─────────────────────────────────────────────────────────
+            Some(LlvmOp::Call) => OpFlags::IS_CALL | OpFlags::MAY_LOAD | OpFlags::MAY_STORE,
+
+            // ── Memory ────────────────────────────────────────────────────────
+            Some(LlvmOp::Load) => OpFlags::MAY_LOAD,
+            Some(LlvmOp::Store) => OpFlags::MAY_STORE,
+            // Stack allocation — side-effectful (mutates the stack frame).
+            Some(LlvmOp::Alloca) => OpFlags::MAY_STORE,
+            // Atomic RMW and CAS always do a load and a store.
+            Some(LlvmOp::Atomicrmw | LlvmOp::Cmpxchg) => {
+                OpFlags::MAY_LOAD | OpFlags::MAY_STORE
+            }
+            // Memory intrinsics that touch arbitrary memory.
             Some(
-                LlvmOp::Return | LlvmOp::Br | LlvmOp::CondBr | LlvmOp::Switch | LlvmOp::Resume,
-            ) => OpFlags::IS_TERMINATOR,
+                LlvmOp::IntrMemcpy
+                | LlvmOp::IntrMemmove
+                | LlvmOp::IntrMemset
+                | LlvmOp::IntrVaStart
+                | LlvmOp::IntrVaEnd
+                | LlvmOp::IntrVaCopy
+                | LlvmOp::IntrStacksave
+                | LlvmOp::IntrStackrestore,
+            ) => OpFlags::MAY_LOAD | OpFlags::MAY_STORE,
+            Some(LlvmOp::IntrPrefetch) => OpFlags::MAY_LOAD,
+
+            // ── Pure integer arithmetic & logic ───────────────────────────────
             Some(
                 LlvmOp::Add
                 | LlvmOp::Sub
@@ -574,28 +615,41 @@ impl IrDialect for LlvmDialect {
                 | LlvmOp::Shl
                 | LlvmOp::Lshr
                 | LlvmOp::Ashr
-                | LlvmOp::Fadd
+                | LlvmOp::Icmp,
+            ) => OpFlags::PURE,
+
+            // ── Pure FP arithmetic (may raise IEEE exception) ─────────────────
+            Some(
+                LlvmOp::Fadd
                 | LlvmOp::Fsub
                 | LlvmOp::Fmul
                 | LlvmOp::Fdiv
                 | LlvmOp::Frem
                 | LlvmOp::Fneg
-                | LlvmOp::Icmp
                 | LlvmOp::Fcmp
-                | LlvmOp::Bitcast
+                | LlvmOp::Fpext
+                | LlvmOp::Fptrunc,
+            ) => OpFlags::PURE | OpFlags::MAY_RAISE_FP_EXC,
+
+            // ── Pure casts & GEP ──────────────────────────────────────────────
+            Some(
+                LlvmOp::Bitcast
                 | LlvmOp::Addrspacecast
                 | LlvmOp::Ptrtoint
                 | LlvmOp::Inttoptr
                 | LlvmOp::Zext
                 | LlvmOp::Sext
                 | LlvmOp::Trunc
-                | LlvmOp::Fpext
-                | LlvmOp::Fptrunc
                 | LlvmOp::Fptosi
                 | LlvmOp::Fptoui
                 | LlvmOp::Sitofp
                 | LlvmOp::Uitofp
-                | LlvmOp::Select
+                | LlvmOp::Getelementptr,
+            ) => OpFlags::PURE,
+
+            // ── Pure value construction / selection ───────────────────────────
+            Some(
+                LlvmOp::Select
                 | LlvmOp::Insertvalue
                 | LlvmOp::Extractvalue
                 | LlvmOp::MlirConstant
@@ -608,8 +662,68 @@ impl IrDialect for LlvmDialect {
                 | LlvmOp::Insertelement
                 | LlvmOp::Shufflevector,
             ) => OpFlags::PURE,
+
+            // ── Pure integer intrinsics ───────────────────────────────────────
+            Some(
+                LlvmOp::IntrBitreverse
+                | LlvmOp::IntrBswap
+                | LlvmOp::IntrCtpop
+                | LlvmOp::IntrCtlz
+                | LlvmOp::IntrCttz
+                | LlvmOp::IntrFshl
+                | LlvmOp::IntrFshr
+                | LlvmOp::IntrVscale
+                | LlvmOp::IntrSaddWithOverflow
+                | LlvmOp::IntrUaddWithOverflow
+                | LlvmOp::IntrSsubWithOverflow
+                | LlvmOp::IntrUsubWithOverflow
+                | LlvmOp::IntrSmulWithOverflow
+                | LlvmOp::IntrUmulWithOverflow
+                | LlvmOp::IntrSaddSat
+                | LlvmOp::IntrUaddSat
+                | LlvmOp::IntrSsubSat
+                | LlvmOp::IntrUsubSat
+                | LlvmOp::IntrExpect,
+            ) => OpFlags::PURE,
+
+            // ── Pure FP intrinsics (may raise IEEE exception) ─────────────────
+            Some(
+                LlvmOp::IntrSqrt
+                | LlvmOp::IntrPowi
+                | LlvmOp::IntrSin
+                | LlvmOp::IntrCos
+                | LlvmOp::IntrPow
+                | LlvmOp::IntrExp
+                | LlvmOp::IntrExp2
+                | LlvmOp::IntrLog
+                | LlvmOp::IntrLog10
+                | LlvmOp::IntrLog2
+                | LlvmOp::IntrFabs
+                | LlvmOp::IntrMinnum
+                | LlvmOp::IntrMaxnum
+                | LlvmOp::IntrMinimum
+                | LlvmOp::IntrMaximum
+                | LlvmOp::IntrCopysign
+                | LlvmOp::IntrFloor
+                | LlvmOp::IntrCeil
+                | LlvmOp::IntrTrunc
+                | LlvmOp::IntrRint
+                | LlvmOp::IntrRound
+                | LlvmOp::IntrRoundeven
+                | LlvmOp::IntrFma
+                | LlvmOp::IntrFmuladd,
+            ) => OpFlags::PURE | OpFlags::MAY_RAISE_FP_EXC,
+
+            // ── Hints / metadata — no observable effect ───────────────────────
+            Some(LlvmOp::IntrAssume | LlvmOp::IntrLifetimeStart | LlvmOp::IntrLifetimeEnd) => {
+                OpFlags::empty()
+            }
+
+            // ── Structural ────────────────────────────────────────────────────
             // llvm.func has a callable region (params + SSA body).
             Some(LlvmOp::Func) => OpFlags::HAS_CALLABLE_REGION,
+
+            // llvm.fence, landingpad, module-level globals, and anything else.
             _ => OpFlags::empty(),
         }
     }

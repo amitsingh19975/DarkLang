@@ -16,7 +16,7 @@ pub mod cst_parser;
 
 static AARCH64: OnceLock<McContext> = OnceLock::new();
 
-pub(crate) fn mc() -> &'static McContext {
+pub fn mc() -> &'static McContext {
     AARCH64.get_or_init(|| {
         Target::AArch64.init();
         McContext::open(Target::AArch64, "generic", "").unwrap()
@@ -52,7 +52,7 @@ impl Arm64Op {
 //  MARK: Dialect
 
 #[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct Arm64Dialect;
+pub struct Arm64Dialect;
 
 impl IrDialect for Arm64Dialect {
     fn name(&self) -> &'static str {
@@ -71,8 +71,96 @@ impl IrDialect for Arm64Dialect {
         Arm64Op::parse(name, mc()).is_some()
     }
 
-    fn flags(&self, _name: &str) -> OpFlags {
-        OpFlags::default()
+    fn flags(&self, name: &str) -> OpFlags {
+        let suffix = name.strip_prefix("arm64.").unwrap_or(name);
+        let ctx = mc();
+
+        let Some(forms) = ctx.mnemonic_forms.get(suffix) else {
+            return OpFlags::empty();
+        };
+
+        let mut result = OpFlags::empty();
+
+        // Helper: true if ANY form has the predicate.
+        let any = |pred: &dyn Fn(&crate::isa::mc::McInstrDesc) -> bool| {
+            forms.iter().any(|&opc| pred(&ctx.instrs[opc]))
+        };
+        // Helper: true if ALL forms have the predicate.
+        let all = |pred: &dyn Fn(&crate::isa::mc::McInstrDesc) -> bool| {
+            forms.iter().all(|&opc| pred(&ctx.instrs[opc]))
+        };
+
+        // ── Control flow ──────────────────────────────────────────────────────
+
+        // IS_TERMINATOR: terminates a basic block (branch, return, trap).
+        if any(&|d| d.flags.is_term()) {
+            result |= OpFlags::IS_TERMINATOR;
+        }
+        // IS_BRANCH: transfers control to another block (conditional or unconditional).
+        if any(&|d| d.flags.is_branch()) {
+            result |= OpFlags::IS_BRANCH;
+        }
+        // IS_RETURN: returns from the current function to its caller.
+        if any(&|d| d.flags.is_return()) {
+            result |= OpFlags::IS_RETURN;
+        }
+        // IS_CALL: calls a function and returns.
+        if any(&|d| d.flags.is_call()) {
+            result |= OpFlags::IS_CALL;
+        }
+        // IS_INDIRECT_BRANCH: branch target computed at runtime (br x1, blr x3, …).
+        if any(&|d| d.flags.is_indirect_br()) {
+            result |= OpFlags::IS_INDIRECT_BRANCH;
+        }
+        // IS_TRAP | NORETURN: undefined/halt/syscall — control never resumes.
+        if any(&|d| d.flags.is_trap()) {
+            result |= OpFlags::IS_TRAP | OpFlags::IS_TERMINATOR | OpFlags::NORETURN;
+        }
+
+        // ── Memory ────────────────────────────────────────────────────────────
+        if any(&|d| d.flags.may_load()) {
+            result |= OpFlags::MAY_LOAD;
+        }
+        if any(&|d| d.flags.may_store()) {
+            result |= OpFlags::MAY_STORE;
+        }
+
+        // ── Side effects ──────────────────────────────────────────────────────
+
+        // WRITES_FLAGS: writes a condition-flag register (NZCV).
+        // Covers IS_COMPARE (cmp/tst) and flag-setting arithmetic (adds/subs/…).
+        if any(&|d| d.flags.is_compare() || d.writes_flags()) {
+            result |= OpFlags::WRITES_FLAGS;
+        }
+        // MAY_RAISE_FP_EXC: can raise an IEEE 754 FP exception.
+        if any(&|d| d.flags.may_raise_fp_exc()) {
+            result |= OpFlags::MAY_RAISE_FP_EXC;
+        }
+
+        // ── Optimisation hints ────────────────────────────────────────────────
+
+        // IS_COMMUTABLE: source operands commutable in ALL forms.
+        if all(&|d| d.flags.is_commutable()) {
+            result |= OpFlags::IS_COMMUTABLE;
+        }
+        // PURE: no side effects in ALL forms, and not a terminator.
+        // An op is pure only when every encoding variant is safe to
+        // eliminate, duplicate, or reorder freely.
+        if !result.contains(OpFlags::IS_TERMINATOR)
+            && !result.intersects(
+                OpFlags::MAY_LOAD
+                    | OpFlags::MAY_STORE
+                    | OpFlags::IS_CALL
+                    | OpFlags::WRITES_FLAGS
+                    | OpFlags::IS_TRAP
+                    | OpFlags::MAY_RAISE_FP_EXC,
+            )
+            && all(&|d| d.is_pure())
+        {
+            result |= OpFlags::PURE;
+        }
+
+        result
     }
 
     fn get_cst_parser(&self) -> Option<&dyn IrCstParser> {
@@ -135,6 +223,16 @@ impl IrDialect for Arm64Dialect {
                         IrOperand::PhysReg(reg) => {
                             write!(writer, "{}", Writer::ident(module, *reg))?;
                         }
+                        IrOperand::RegList(regs) => {
+                            write!(writer, "{{")?;
+                            for (j, reg) in regs.iter().enumerate() {
+                                if j > 0 {
+                                    write!(writer, ", ")?;
+                                }
+                                write!(writer, "{}", Writer::ident(module, *reg))?;
+                            }
+                            write!(writer, "}}")?;
+                        }
                         IrOperand::IntLit { id, neg, .. } => {
                             let sign = if *neg { "-" } else { "" };
                             write!(writer, "{sign}{}", Writer::int_str(module, *id))?;
@@ -142,6 +240,18 @@ impl IrDialect for Arm64Dialect {
                         IrOperand::RealLit { id, neg, .. } => {
                             let sign = if *neg { "-" } else { "" };
                             write!(writer, "{sign}{}", Writer::real_str(module, *id))?;
+                        }
+                        // Symbolic immediate (condition code / barrier): bare name.
+                        IrOperand::SymImm(id) => {
+                            write!(writer, "{}", Writer::ident(module, *id))?;
+                        }
+                        // Global function reference: `@name`.
+                        IrOperand::Global(id) => {
+                            write!(writer, "@{}", Writer::ident(module, *id))?;
+                        }
+                        // Block-label branch target: `^label`.
+                        IrOperand::BlockRef { label, .. } => {
+                            write!(writer, "^{}", Writer::ident(module, *label))?;
                         }
                         other => writer.write_operand(ctx, module, other)?,
                     }

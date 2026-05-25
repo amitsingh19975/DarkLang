@@ -260,16 +260,29 @@ impl IrDialect for AffineDialect {
 
     fn flags(&self, name: &str) -> OpFlags {
         match AffineOp::parse(name) {
+            Some(AffineOp::Yield) => OpFlags::IS_TERMINATOR,
             Some(AffineOp::For | AffineOp::If | AffineOp::Parallel) => OpFlags::HAS_REGION,
+
+            // affine.load reads from memory.
+            Some(AffineOp::Load | AffineOp::VectorLoad) => OpFlags::MAY_LOAD,
+            // affine.store / vector_store write to memory.
+            Some(AffineOp::Store | AffineOp::VectorStore) => OpFlags::MAY_STORE,
+            // DMA ops touch memory on both ends.
+            Some(AffineOp::DmaStart | AffineOp::DmaWait) => {
+                OpFlags::MAY_LOAD | OpFlags::MAY_STORE
+            }
+            // Prefetch is a read hint.
+            Some(AffineOp::Prefetch) => OpFlags::MAY_LOAD,
+
+            // Pure index / map computation — no memory access.
             Some(
-                AffineOp::Load
-                | AffineOp::Apply
+                AffineOp::Apply
                 | AffineOp::Min
                 | AffineOp::Max
                 | AffineOp::DelinearizeIndex
                 | AffineOp::LinearizeIndex,
             ) => OpFlags::PURE,
-            Some(AffineOp::Yield) => OpFlags::IS_TERMINATOR,
+
             _ => OpFlags::empty(),
         }
     }

@@ -85,26 +85,66 @@ impl MatchRule {
 bitflags::bitflags! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
     pub struct OpFlags: u32 {
+        // ── Structural ────────────────────────────────────────────────────────
         /// Op has one or more SsaCfg regions: { ^entry: ... }
-        const HAS_REGION         = 1 << 0;
-        /// Op has one or more Graph regions (no dominance, dataflow)
-        const HAS_GRAPH_REGION   = 1 << 8;
-        /// Op has one or more Callable regions (first-class function body)
-        const HAS_CALLABLE_REGION = 1 << 9;
+        const HAS_REGION          = 1 << 0;
         /// Op has a type signature: : (!T, !U) -> !V
-        const HAS_TYPE_SIG  = 1 << 1;
+        const HAS_TYPE_SIG        = 1 << 1;
         /// Op has an attr dict: { key = val }
-        const HAS_ATTR_DICT = 1 << 2;
-        /// Op is a block terminator — must be last in its block
-        const IS_TERMINATOR = 1 << 3;
-        /// Op has no side effects — may be reordered/eliminated
-        const PURE          = 1 << 4;
-        /// Op takes variadic operands
-        const VARIADIC      = 1 << 5;
-        /// Op is a phi node
-        const PHI           = 1 << 6;
-        /// Op never returns
-        const NORETURN      = 1 << 7;
+        const HAS_ATTR_DICT       = 1 << 2;
+        /// Op is a block terminator — must be last in its block.
+        const IS_TERMINATOR       = 1 << 3;
+        /// Op has no observable side effects — may be freely reordered/DCE'd.
+        /// Implies !MAY_LOAD && !MAY_STORE && !WRITES_FLAGS && !IS_CALL &&
+        ///          !IS_TRAP && !MAY_RAISE_FP_EXC.
+        const PURE                = 1 << 4;
+        /// Op takes variadic operands.
+        const VARIADIC            = 1 << 5;
+        /// Op is a phi node.
+        const PHI                 = 1 << 6;
+        /// Op never returns to any continuation (trap / diverge / unreachable).
+        /// Distinct from IS_RETURN — `ret` returns to caller, not NORETURN.
+        const NORETURN            = 1 << 7;
+        /// Op has one or more Graph regions (no dominance, dataflow).
+        const HAS_GRAPH_REGION    = 1 << 8;
+        /// Op has one or more Callable regions (first-class function body).
+        const HAS_CALLABLE_REGION = 1 << 9;
+
+        // ── Memory ────────────────────────────────────────────────────────────
+        /// Op may read from memory.
+        /// Essential for alias analysis, LICM, and instruction scheduling.
+        const MAY_LOAD            = 1 << 10;
+        /// Op may write to memory.
+        /// Essential for alias analysis, store-to-load forwarding, scheduling.
+        const MAY_STORE           = 1 << 11;
+
+        // ── Control flow ──────────────────────────────────────────────────────
+        /// Op is a function call — transfers control and returns.
+        const IS_CALL             = 1 << 12;
+        /// Op is a branch (conditional or unconditional) to another block.
+        const IS_BRANCH           = 1 << 13;
+        /// Op is a function return — transfers control back to caller.
+        const IS_RETURN           = 1 << 14;
+        /// Op is an indirect branch — target computed at runtime (br x1, jalr, …).
+        const IS_INDIRECT_BRANCH  = 1 << 15;
+
+        // ── Side effects ──────────────────────────────────────────────────────
+        /// Op implicitly writes a condition-flag register (NZCV, EFLAGS, CPSR).
+        /// Covers both pure-comparison ops (`cmp`, `tst`) and flag-setting
+        /// arithmetic (`adds`, `subs`, `ands`, …).
+        const WRITES_FLAGS        = 1 << 16;
+        /// Op is a trap, syscall, or undefined-behaviour instruction.
+        /// Control never reaches the next op — implies IS_TERMINATOR | NORETURN.
+        const IS_TRAP             = 1 << 17;
+        /// Op may raise an IEEE 754 floating-point exception
+        /// (invalid operand, division by zero, overflow, …).
+        const MAY_RAISE_FP_EXC   = 1 << 18;
+
+        // ── Optimisation hints ────────────────────────────────────────────────
+        /// Op's source operands may be swapped without changing semantics
+        /// (e.g. `add x0, x1, x2` ↔ `add x0, x2, x1`).
+        /// Used by canonicalisation and instruction-selection passes.
+        const IS_COMMUTABLE       = 1 << 19;
     }
 }
 
@@ -123,6 +163,18 @@ impl std::fmt::Display for OpFlags {
             (OpFlags::IS_TERMINATOR, "is_terminator"),
             (OpFlags::PURE, "pure"),
             (OpFlags::VARIADIC, "variadic"),
+            (OpFlags::PHI, "phi"),
+            (OpFlags::NORETURN, "noreturn"),
+            (OpFlags::MAY_LOAD, "may_load"),
+            (OpFlags::MAY_STORE, "may_store"),
+            (OpFlags::IS_CALL, "is_call"),
+            (OpFlags::IS_BRANCH, "is_branch"),
+            (OpFlags::IS_RETURN, "is_return"),
+            (OpFlags::IS_INDIRECT_BRANCH, "is_indirect_branch"),
+            (OpFlags::WRITES_FLAGS, "writes_flags"),
+            (OpFlags::IS_TRAP, "is_trap"),
+            (OpFlags::MAY_RAISE_FP_EXC, "may_raise_fp_exc"),
+            (OpFlags::IS_COMMUTABLE, "is_commutable"),
         ];
 
         let mut first = true;

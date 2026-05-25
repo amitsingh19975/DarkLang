@@ -72,11 +72,12 @@ impl IrDialect for CtrlDialect {
 
     fn flags(&self, name: &str) -> OpFlags {
         match CtrlOp::parse(name) {
-            Some(CtrlOp::Br | CtrlOp::CondBr | CtrlOp::Switch | CtrlOp::Ret) => {
-                OpFlags::IS_TERMINATOR
+            Some(CtrlOp::Br | CtrlOp::CondBr | CtrlOp::Switch) => {
+                OpFlags::IS_TERMINATOR | OpFlags::IS_BRANCH
             }
+            Some(CtrlOp::Ret) => OpFlags::IS_TERMINATOR | OpFlags::IS_RETURN,
             Some(CtrlOp::Unreachable | CtrlOp::Trap) => {
-                OpFlags::IS_TERMINATOR | OpFlags::NORETURN
+                OpFlags::IS_TERMINATOR | OpFlags::NORETURN | OpFlags::IS_TRAP
             }
             None => OpFlags::empty(),
         }

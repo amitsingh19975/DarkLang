@@ -1,4 +1,5 @@
 use dark_lang_common::value_store::{IdentifierId, IntId, RealId, StringLiteralId};
+use smallvec::SmallVec;
 
 use super::ids::{TypeId, ValueId};
 
@@ -12,6 +13,12 @@ pub enum IrOperand {
     /// …) to refer to machine registers.  Printed as a bare identifier (no `%`
     /// prefix) so the round-tripped source is valid assembly syntax.
     PhysReg(IdentifierId),
+    /// Register list operand, e.g. `{v0.2d, v1.2d, v2.2d}`.
+    ///
+    /// Used by NEON/SVE load-store-multiple ops (`ld1`, `st1`, …).
+    /// Each element is an interned register name (arrangement suffixes included).
+    /// Inline capacity of 4 covers all AArch64 multi-register forms without heap.
+    RegList(SmallVec<[IdentifierId; 4]>),
     /// Memory address operand: `[Rn]`, `[Rn, #imm]`, `[Rn, Rm]`, `[Rn, #imm]!`.
     ///
     /// Post-index form `[Rn], #imm` is represented as two separate operands:
@@ -59,6 +66,10 @@ pub enum IrOperand {
         /// Jump args (`^label(%a, %b)`) or phi incoming value (`^label: %v`).
         args: Vec<IrOperand>,
     },
+    /// A symbolic immediate: a bare identifier that encodes a named constant
+    /// in AArch64 assembly, e.g. a condition code (`eq`, `ne`, …) or a barrier
+    /// option (`ish`, `sy`, …).  Printed without prefix or brackets.
+    SymImm(IdentifierId),
     Dialect {
         kind: StringLiteralId,
         dialect: &'static str,
