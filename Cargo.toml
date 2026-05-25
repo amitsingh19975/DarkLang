@@ -35,6 +35,8 @@ llvm-sys = "221"
 rug = "1.28.1"
 boxcar = "0.2.14"
 dashmap = "6.2.1"
+expect-test = "1.5"
+insta = { version = "1.42", features = ["filters"] }
 
 [profile.dev]
 opt-level = 0
