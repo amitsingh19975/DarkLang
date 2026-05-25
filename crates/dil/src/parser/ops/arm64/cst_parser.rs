@@ -164,7 +164,7 @@ impl Arm64Dialect {
             }
             IrTokenKind::Hash => {
                 // ARM assembly `#` prefix — eat and ignore, then parse literal.
-                p.advance();
+                p.eat(IrTokenKind::Hash);
                 if !p.eat_literal(e) {
                     return (false, 0, ArchOpKind::Imm);
                 }
