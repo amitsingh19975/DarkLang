@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use dark_lang_common::value_store::{IdentifierId, IntId, RealId, StringLiteralId};
+use dark_lang_common::value_store::{IdentifierId, StringLiteralId};
 
 use crate::parser::{TokenizedBuffer, op::DialectRegistry};
 

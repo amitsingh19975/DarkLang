@@ -1,5 +1,5 @@
 use crate::parser::{
-    ir::{block::IrOp, context::Context, dumper::Writer, func::IrFunction, module::IrModule},
+    ir::{block::IrOp, context::Context, dumper::Writer, module::IrModule},
     op::{IrCstParser, IrDialect, MatchRule, OpFlags},
 };
 

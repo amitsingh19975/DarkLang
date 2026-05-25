@@ -1,6 +1,6 @@
 use dark_lang_common::lexer::token_buffer::TokenIndex;
 use dark_lang_diagnostics::{
-    Color, Style, annotated_string::AnnotatedString, emitter::Emitter, span::Span,
+    Color, Style, annotated_string::AnnotatedString, emitter::Emitter, errors::diganostic_error::ExpectedToken, span::Span,
 };
 
 use crate::{
@@ -139,18 +139,10 @@ impl AffineDialect {
             _ => {
                 let got = p.peek_text().to_string();
                 p.mark_error();
-                e.error(
-                    p.pos(),
-                    AnnotatedString::builder()
-                        .plain("expected an affine map but found ")
-                        .styled(
-                            format!("`{got}`"),
-                            Style::new().with_fg(Some(Color::Red)).with_bold(true),
-                        )
-                        .build(),
-                )
-                .begin_annotation()
-                .help(
+                e.error(p.pos(), ExpectedToken::message("an affine map", &got))
+                    .code(ExpectedToken::CODE)
+                    .begin_annotation()
+                    .help(
                     None,
                     AnnotatedString::builder()
                         .plain("Affine maps have three forms:\n")
@@ -204,18 +196,10 @@ impl AffineDialect {
             _ => {
                 let got = p.peek_text().to_string();
                 p.mark_error();
-                e.error(
-                    p.pos(),
-                    AnnotatedString::builder()
-                        .plain("expected a loop bound but found ")
-                        .styled(
-                            format!("`{got}`"),
-                            Style::new().with_fg(Some(Color::Red)).with_bold(true),
-                        )
-                        .build(),
-                )
-                .begin_annotation()
-                .help(
+                e.error(p.pos(), ExpectedToken::message("a loop bound", &got))
+                    .code(ExpectedToken::CODE)
+                    .begin_annotation()
+                    .help(
                     None,
                     AnnotatedString::builder()
                         .plain("Loop bounds can be:\n")
@@ -319,19 +303,10 @@ impl AffineDialect {
             _ => {
                 let got = p.peek_text().to_string();
                 p.mark_error();
-                e.error(
-                    p.pos(),
-                    AnnotatedString::builder()
-                        .plain("invalid token ")
-                        .styled(
-                            format!("`{got}`"),
-                            Style::new().with_fg(Some(Color::Red)).with_bold(true),
-                        )
-                        .plain(" inside affine expression")
-                        .build(),
-                )
-                .begin_annotation()
-                .help(
+                e.error(p.pos(), ExpectedToken::message("a valid token inside affine expression", &got))
+                    .code(ExpectedToken::CODE)
+                    .begin_annotation()
+                    .help(
                     None,
                     AnnotatedString::builder()
                         .plain("Affine expressions may contain:\n")
@@ -559,18 +534,10 @@ impl AffineDialect {
                 if !p.at(IrTokenKind::Identifier) {
                     let got = p.peek_text().to_string();
                     p.mark_error();
-                    e.error(
-                        p.pos(),
-                        AnnotatedString::builder()
-                            .plain("expected dimension identifier but found ")
-                            .styled(
-                                format!("`{got}`"),
-                                Style::new().with_fg(Some(Color::Red)).with_bold(true),
-                            )
-                            .build(),
-                    )
-                    .begin_annotation()
-                    .help(
+                    e.error(p.pos(), ExpectedToken::message("a dimension identifier", &got))
+                        .code(ExpectedToken::CODE)
+                        .begin_annotation()
+                        .help(
                         None,
                         AnnotatedString::builder()
                             .plain("Dimension ids: ")

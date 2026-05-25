@@ -7,7 +7,9 @@ use dark_lang_common::{
     value_store::{IdentifierId, IntId, RealId, StringLiteralId},
 };
 use dark_lang_diagnostics::{
-    Color, Style, annotated_string::AnnotatedString, consumer::Consumer, emitter::Emitter,
+    consumer::Consumer,
+    emitter::Emitter,
+    errors::diganostic_error::{DuplicateSsaDefinition, UndefinedSsaValue},
     span::Span,
 };
 
@@ -253,22 +255,11 @@ impl<'buf> IrConverter<'buf> {
         if self.ssa_map.insert(name, id).is_some() {
             let s = self.get_ident(name).to_string();
             emitter
-                .error(
-                    span.0,
-                    AnnotatedString::builder()
-                        .plain("duplicate SSA value definition ")
-                        .styled(
-                            format!("`%{s}`"),
-                            Style::new().with_fg(Some(Color::Red)).with_bold(true),
-                        )
-                        .build(),
-                )
+                .error(span.0, DuplicateSsaDefinition::message(&s))
+                .code(DuplicateSsaDefinition::CODE)
                 .set_primary_marker_len(span.1)
                 .begin_annotation()
-                .help(
-                    None,
-                    "Each SSA value may only be defined once per function.",
-                )
+                .help(None, "Each SSA value may only be defined once per function.")
                 .end_annotation()
                 .emit()
                 .ok();
@@ -286,16 +277,8 @@ impl<'buf> IrConverter<'buf> {
             None => {
                 let s = self.get_ident(name).to_string();
                 emitter
-                    .error(
-                        span.0,
-                        AnnotatedString::builder()
-                            .plain("use of undefined SSA value ")
-                            .styled(
-                                format!("`%{s}`"),
-                                Style::new().with_fg(Some(Color::Red)).with_bold(true),
-                            )
-                            .build(),
-                    )
+                    .error(span.0, UndefinedSsaValue::message(&s))
+                    .code(UndefinedSsaValue::CODE)
                     .set_primary_marker_len(span.1)
                     .begin_annotation()
                     .help(
@@ -789,12 +772,6 @@ impl<'buf> IrConverter<'buf> {
             .map(|t| self.convert_type(t, emitter))
             .unwrap_or(TypeId::INVALID);
 
-        let reg_hint = self.first_child_of_kind(node, NodeKind::RegHint).map(|rh| {
-            let n = self.cst.node(rh);
-            let text = self.token_text(n.first_token);
-            self.intern_ident(&text)
-        });
-
         let id = self.alloc_value(
             ty,
             ValueDef::FuncParam {
@@ -809,7 +786,6 @@ impl<'buf> IrConverter<'buf> {
             value: id,
             ty,
             name,
-            reg_hint,
             is_const,
         }
     }
@@ -1160,6 +1136,20 @@ impl<'buf> IrConverter<'buf> {
                         .map(IrOperand::Ssa)
                 }
                 NodeKind::GlobalRef => Some(IrOperand::Global(self.global_ref_name(c).0)),
+                // Physical register name — arm64.from_ir x0, arm64.add x0 x1 …
+                //
+                // RegName has one Identifier token (no prefix).  normalize_ident
+                // iterates start..end exclusive, so end must be last_token + 1.
+                NodeKind::RegName => {
+                    let cn = self.cst.node(c);
+                    let end = TokenIndex::new(cn.last_token.value() + 1);
+                    let (id, _) = self.assemble_ident(cn.first_token, end);
+                    Some(IrOperand::PhysReg(id))
+                }
+                // Memory address operand — `[Rn]`, `[Rn, #imm]`, `[Rn, Rm]`, `[Rn, #imm]!`
+                NodeKind::AsmMemAddr => {
+                    self.convert_mem_addr(c, emitter)
+                }
                 NodeKind::Literal => self.convert_literal_node(c, emitter),
                 NodeKind::NegLiteral => self.convert_neg_literal(c, emitter),
                 // BlockRef: `^label` or `^label(%args...)` or `^label: val` (phi).
@@ -1252,6 +1242,80 @@ impl<'buf> IrConverter<'buf> {
     }
 
     // == Literals
+
+    /// Convert an `AsmMemAddr` CST node to `IrOperand::MemAddr`.
+    ///
+    /// Children (in order):
+    ///   - `RegName`   — base register (required)
+    ///   - `Literal` / `NegLiteral`  — immediate offset (optional)
+    ///   - `RegName`   — register offset (optional)
+    ///   - `ValueId`   — SSA value offset, IR form `[x0 + %val]` (optional)
+    ///   - `AsmShift`  — shift/extend on reg_offset, e.g. `LSL #2` (optional)
+    ///   - `AsmPreIndex` — `!` writeback marker (optional)
+    fn convert_mem_addr(
+        &mut self,
+        node: IrNodeIndex,
+        emitter: &Emitter<'_, TokenIndex>,
+    ) -> Option<IrOperand> {
+        let mut children = self.children_of(node).collect::<Vec<_>>();
+        let mut iter = children.drain(..);
+
+        // Base register — first RegName child.
+        let base_node = iter.next()?;
+        if self.cst.node(base_node).kind != NodeKind::RegName {
+            return None;
+        }
+        let cn = self.cst.node(base_node);
+        let end = TokenIndex::new(cn.last_token.value() + 1);
+        let (base, _) = self.assemble_ident(cn.first_token, end);
+
+        let mut imm_offset: Option<(IntId, bool)> = None;
+        let mut reg_offset: Option<IdentifierId> = None;
+        let mut reg_shift: Option<(IdentifierId, IntId)> = None;
+        let mut ssa_offset: Option<ValueId> = None;
+        let mut pre_index = false;
+
+        for child in iter {
+            match self.cst.node(child).kind {
+                NodeKind::Literal | NodeKind::NegLiteral => {
+                    if let Some(op) = self.convert_literal_node(child, emitter) {
+                        if let IrOperand::IntLit { id, neg, .. } = op {
+                            imm_offset = Some((id, neg));
+                        }
+                    }
+                }
+                NodeKind::RegName => {
+                    let cn = self.cst.node(child);
+                    let end = TokenIndex::new(cn.last_token.value() + 1);
+                    let (id, _) = self.assemble_ident(cn.first_token, end);
+                    reg_offset = Some(id);
+                }
+                NodeKind::ValueId => {
+                    let (name, size) = self.value_id_name(child);
+                    let token = self.cst.node(child).first_token;
+                    ssa_offset = self.use_ssa(name, (token, size), emitter);
+                }
+                NodeKind::AsmShift => {
+                    // Tokens inside the node: <keyword> [#] <int_literal>
+                    // first_token = shift keyword identifier
+                    // last_token  = integer literal (shift amount)
+                    let cn = self.cst.node(child);
+                    let kw_tok = cn.first_token;
+                    let (kind_id, _) =
+                        self.assemble_ident(kw_tok, TokenIndex::new(kw_tok.value() + 1));
+                    let amt_payload = self.token_info_payload(cn.last_token);
+                    let amount_id = IntId::new(amt_payload);
+                    reg_shift = Some((kind_id, amount_id));
+                }
+                NodeKind::AsmPreIndex => {
+                    pre_index = true;
+                }
+                _ => {}
+            }
+        }
+
+        Some(IrOperand::MemAddr { base, imm_offset, reg_offset, reg_shift, ssa_offset, pre_index })
+    }
 
     fn convert_literal_node(
         &self,

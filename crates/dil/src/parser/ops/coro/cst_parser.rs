@@ -14,6 +14,7 @@
 use dark_lang_common::lexer::token_buffer::TokenIndex;
 use dark_lang_diagnostics::{
     Color, Style, annotated_string::AnnotatedString, emitter::Emitter,
+    errors::diganostic_error::ExpectedToken,
 };
 
 use crate::{
@@ -210,30 +211,22 @@ impl CoroDialect {
                     }
                     _ => {
                         let got = p.peek_text().to_string();
-                        e.error(
-                            p.pos(),
-                            AnnotatedString::builder()
-                                .plain("expected a yield value but found ")
-                                .styled(
-                                    format!("`{got}`"),
-                                    Style::new().with_fg(Some(Color::Red)).with_bold(true),
-                                )
-                                .build(),
-                        )
-                        .begin_annotation()
-                        .help(
-                            None,
-                            AnnotatedString::builder()
-                                .plain("coro.yield takes a coroutine handle and a value: ")
-                                .styled(
-                                    "`coro.yield %handle, %val`",
-                                    Style::new().with_fg(Some(Color::Cyan)).with_italic(true),
-                                )
-                                .build(),
-                        )
-                        .end_annotation()
-                        .emit()
-                        .ok();
+                        e.error(p.pos(), ExpectedToken::message("a yield value", &got))
+                            .code(ExpectedToken::CODE)
+                            .begin_annotation()
+                            .help(
+                                None,
+                                AnnotatedString::builder()
+                                    .plain("coro.yield takes a coroutine handle and a value: ")
+                                    .styled(
+                                        "`coro.yield %handle, %val`",
+                                        Style::new().with_fg(Some(Color::Cyan)).with_italic(true),
+                                    )
+                                    .build(),
+                            )
+                            .end_annotation()
+                            .emit()
+                            .ok();
                         return false;
                     }
                 }

@@ -69,7 +69,6 @@ pub struct IrParam {
     pub value: ValueId,
     pub ty: TypeId,
     pub name: IdentifierId,
-    pub reg_hint: Option<IdentifierId>,
     pub is_const: bool,
 }
 

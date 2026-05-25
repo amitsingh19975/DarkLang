@@ -1,6 +1,7 @@
 use dark_lang_common::lexer::token_buffer::TokenIndex;
 use dark_lang_diagnostics::{
-    Color, Style, annotated_string::AnnotatedString, emitter::Emitter,
+    emitter::Emitter,
+    errors::diganostic_error::ExpectedToken,
 };
 
 use crate::{
@@ -100,14 +101,11 @@ impl ArithDialect {
     // arith.cmpi <pred>, %a, %b : !type
     fn parse_cmp_op(&self, p: &mut Parser, e: &Emitter<'_, TokenIndex>) -> bool {
         if !p.at(IrTokenKind::Identifier) {
-            e.error(
-                p.pos(),
-                AnnotatedString::builder()
-                    .plain("expected comparison predicate (eq, ne, slt, …)")
-                    .build(),
-            )
-            .emit()
-            .ok();
+            let found = p.peek_text().to_string();
+            e.error(p.pos(), ExpectedToken::message("a comparison predicate (eq, ne, slt, …)", &found))
+                .code(ExpectedToken::CODE)
+                .emit()
+                .ok();
             return false;
         }
         p.open_node(NodeKind::ArithPredicate);
@@ -134,14 +132,9 @@ impl ArithDialect {
             p.advance(); // eat `:`
             p.parse_native(State::Type, e);
             if !(p.at(IrTokenKind::Identifier) && p.peek_text() == "to") {
-                e.error(
-                    p.pos(),
-                    AnnotatedString::builder()
-                        .plain("expected ")
-                        .styled("`to`", Style::new().with_fg(Some(Color::Cyan)).with_italic(true))
-                        .plain(" in cast type signature")
-                        .build(),
-                )
+                let found = p.peek_text().to_string();
+            e.error(p.pos(), ExpectedToken::message("`to` in cast type signature", &found))
+                .code(ExpectedToken::CODE)
                 .emit()
                 .ok();
                 p.close_and_add_child(); // CastTypeSig (partial)

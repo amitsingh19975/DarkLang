@@ -11,7 +11,7 @@ pub mod cst_parser;
 ///
 /// Unlike the `cf` dialect (runtime branches), `cfg` ops are evaluated at
 /// compile time — their predicates must be `#const`.  They drive the
-/// JIT-vs-native decision and reg-hint validation before lowering.
+/// JIT-vs-native decision before lowering.
 ///
 /// Rule: a `cfg.*` op's condition operand must provably be `#const` by the
 /// time the elaboration pass runs; violating this is a compile-time error.

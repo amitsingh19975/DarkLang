@@ -465,9 +465,6 @@ impl<'a, 'f> Writer<'a, 'f> {
             write!(self.f, "#const ")?;
         }
         write!(self.f, "%{}", Self::ident(module, p.name))?;
-        if let Some(hint) = p.reg_hint {
-            write!(self.f, ":{}", Self::ident(module, hint))?;
-        }
         write!(self.f, " : ")?;
         self.write_type(ctx, module, p.ty)
     }
@@ -627,6 +624,31 @@ impl<'a, 'f> Writer<'a, 'f> {
                     "%{}",
                     Self::ident(module, self.get_value_name(module, *id))
                 )
+            }
+            IrOperand::PhysReg(id) => write!(self.f, "{}", Self::ident(module, *id)),
+            IrOperand::MemAddr { base, imm_offset, reg_offset, reg_shift, ssa_offset, pre_index } => {
+                write!(self.f, "[{}", Self::ident(module, *base))?;
+                if let Some((id, neg)) = imm_offset {
+                    let sign = if *neg { "-" } else { "" };
+                    write!(self.f, ", {sign}{}", Self::int_str(module, *id))?;
+                } else if let Some(reg) = reg_offset {
+                    write!(self.f, ", {}", Self::ident(module, *reg))?;
+                    if let Some((kind, amount)) = reg_shift {
+                        write!(
+                            self.f,
+                            ", {} {}",
+                            Self::ident(module, *kind),
+                            Self::int_str(module, *amount)
+                        )?;
+                    }
+                } else if let Some(val) = ssa_offset {
+                    write!(self.f, " + %{}", Self::ident(module, self.get_value_name(module, *val)))?;
+                }
+                write!(self.f, "]")?;
+                if *pre_index {
+                    write!(self.f, "!")?;
+                }
+                Ok(())
             }
             IrOperand::Global(id) => self.write_global_name(module, *id),
             IrOperand::IntLit { id, ty, neg } => {

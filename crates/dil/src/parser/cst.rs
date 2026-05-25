@@ -10,7 +10,7 @@ use super::{TokenizedBuffer, op::OpFlags};
 /// Structural grammar rule that a CST node represents.
 ///
 /// Rules of thumb:
-///   - Only grammar structure lives here — never op identity.
+///   - Only grammar structure lives here - never op identity.
 ///   - Op identity (arith.add, ctrl.ret, …) is carried by `OpKind` in `CstNode`.
 ///   - Plugins and the registry fill in `OpKind`; the parser only produces
 ///     `NodeKind::Op` with `OpKind::Unknown` and the registry resolves it later.
@@ -20,10 +20,10 @@ pub enum NodeKind {
     Module,
     FileDecl,
 
-    /// `#name = attr_value ;`  — named attribute alias
+    /// `#name = attr_value ;`  - named attribute alias
     AttrAlias,
 
-    /// `!name = type_expr ;`   — named type alias
+    /// `!name = type_expr ;`   - named type alias
     TypeAlias,
 
     AliasDecl,
@@ -42,20 +42,30 @@ pub enum NodeKind {
     Param,
 
     // == Terminal
-    ValueId,    // %name or %name.dotted — SSA def or use
-    GlobalRef,  // @name / @"string" / @ns::name — global or function reference
-    BlockLabel, // ^label — block label definition or branch target
-    Name,       // plain or dotted identifier — field names, meta keys, affine vars
+    ValueId,    // %name or %name.dotted - SSA def or use
+    GlobalRef,  // @name / @"string" / @ns::name - global or function reference
+    BlockLabel, // ^label - block label definition or branch target
+    Name,       // plain or dotted identifier - field names, meta keys, affine vars
+    RegName,    // Register name as operand - arm64.from_ir x0 = %a
+    /// `[Rn]`, `[Rn, #imm]`, `[Rn, Rm]`, `[Rn, #imm]!`
+    /// Children: RegName (base), optionally Literal or RegName (offset),
+    ///           optionally AsmPreIndex for `!`.
+    AsmMemAddr,
+    /// Marker child of AsmMemAddr when `!` writeback is present.
+    AsmPreIndex,
+    /// Shift/extend modifier inside a memory address: `LSL #n`, `SXTW #n`, …
+    ///
+    /// Children tokens: shift-keyword Identifier, optional `#`, IntLiteral amount.
+    AsmShift,
     Literal,    // integer / float / bool / string literal
-    NegLiteral, // -42 or -3.14 — minus sign paired with a number token
-    RegHint,    // :rcx inside a param or block arg — register allocation hint
+    NegLiteral, // -42 or -3.14 - minus sign paired with a number token
 
     // == Types
-    Type,        // ! + inner — wrapper node for any type expression
+    Type,        // ! + inner - wrapper node for any type expression
     UnitType,    // !unit  !()
     BoolType,    // !bool
-    NeverType,   // !never — bottom type, return of diverging functions
-    IntegerType, // i8 i16 i32 i64 i128 — signless; sign carried by ops
+    NeverType,   // !never - bottom type, return of diverging functions
+    IntegerType, // i8 i16 i32 i64 i128 - signless; sign carried by ops
     FloatType,   // f16 bf16 f32 f64 f80 f128 ppc_f128
     PtrType,     // !ptr<!T>
     ArrayType,   // !array<!T, N>  or  !array<!T, ?>
@@ -65,21 +75,21 @@ pub enum NodeKind {
     RegType,     // !reg<class>
     TupleType,   // !tuple<!T, !U>
     ComplexType, // !complex<!f32>
-    IndexType,   // !index — platform-width indexing integer
-    NoneType,    // !none — absence-of-value (ML none)
+    IndexType,   // !index - platform-width indexing integer
+    NoneType,    // !none - absence-of-value (ML none)
     OpaqueType,  // !opaque<"dialect", "type_data">
     FuncType,    // !fn<(!T, !U) -> !V>
-    NamedType,   // !MyType — opaque named type
-    GenericType, // !Vec<!i32>  !Map<!str, !i64> — dialect-defined generic type
-    TypeVal,     // !type — first-class type value (runtime or compile-time)
-    TypeCall,    // !@Func(%T, %U) — compile-time type transformer call
+    NamedType,   // !MyType - opaque named type
+    GenericType, // !Vec<!i32>  !Map<!str, !i64> - dialect-defined generic type
+    TypeVal,     // !type - first-class type value (runtime or compile-time)
+    TypeCall,    // !@Func(%T, %U) - compile-time type transformer call
 
-    // == Generic args (use site — for dialect-defined generic types like !Vec<!i32>)
+    // == Generic args (use site - for dialect-defined generic types like !Vec<!i32>)
     GenericArgs,     // < Type, Type, ... >
     GenericArgClose, // shared > consumer
 
     // == Annotations
-    ConstAnnot,    // #const — forced compile-time annotation on op, param, or function
+    ConstAnnot, // #const - forced compile-time annotation on op, param, or function
 
     // == Visibility
     Visibility, // public / private / nested on func.def
@@ -113,18 +123,18 @@ pub enum NodeKind {
     LocFused,    // loc(fused[...]) or loc(fused<"meta">[...])
 
     // == Region / Blocks
-    Region,         // { ^label: ... }*   — SSACFG (default)
+    Region, // { ^label: ... }*   - SSACFG (default)
     Block,
     BlockArgs,
     BlockArg,
-    BlockRef, // ^label(%args) — branch target with block arguments (parens, no phi)
+    BlockRef, // ^label(%args) - branch target with block arguments (parens, no phi)
 
     // == Operations
     Op,
     ResultBind, // %a, %b, %c = ...
     OpBody,
     TypeSig,     // : (!T, !U) -> !V
-    CastTypeSig, // : !src to !dst  — arith cast ops
+    CastTypeSig, // : !src to !dst  - arith cast ops
 
     // == Arith-dialect CST nodes
     /// Predicate keyword in `arith.cmpi <pred>, %a, %b : !type`.

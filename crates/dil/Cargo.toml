@@ -20,6 +20,9 @@ ctor = "1.0.6"
 boxcar.workspace = true
 dashmap.workspace = true
 
+[build-dependencies]
+cc = "1"
+
 [dev-dependencies]
 expect-test.workspace = true
 insta.workspace = true

@@ -1,6 +1,7 @@
 use dark_lang_common::lexer::token_buffer::TokenIndex;
 use dark_lang_diagnostics::{
     Color, Style, annotated_string::AnnotatedString, emitter::Emitter,
+    errors::diganostic_error::ExpectedToken,
 };
 
 use crate::{
@@ -47,40 +48,23 @@ impl OwnDialect {
                     _ => {
                         let got = p.peek_text().to_string();
                         p.mark_error();
-                        e.error(
-                            p.pos(),
-                            AnnotatedString::builder()
-                                .plain("expected a stack allocation size but found ")
-                                .styled(
-                                    format!("`{got}`"),
-                                    Style::new().with_fg(Some(Color::Red)).with_bold(true),
-                                )
-                                .build(),
-                        )
-                        .begin_annotation()
-                        .help(
-                            None,
-                            AnnotatedString::builder()
-                                .plain("Size must be a runtime SSA value ")
-                                .styled(
-                                    "`%n`",
-                                    Style::new().with_fg(Some(Color::Cyan)).with_italic(true),
-                                )
-                                .plain(" or a compile-time integer constant ")
-                                .styled(
-                                    "`64`",
-                                    Style::new().with_fg(Some(Color::Cyan)).with_italic(true),
-                                )
-                                .plain(". Example: ")
-                                .styled(
-                                    "`%buf = own.alloca %n : !u8`",
-                                    Style::new().with_fg(Some(Color::Cyan)).with_italic(true),
-                                )
-                                .build(),
-                        )
-                        .end_annotation()
-                        .emit()
-                        .ok();
+                        e.error(p.pos(), ExpectedToken::message("a stack allocation size", &got))
+                            .code(ExpectedToken::CODE)
+                            .begin_annotation()
+                            .help(
+                                None,
+                                AnnotatedString::builder()
+                                    .plain("Size must be a runtime SSA value ")
+                                    .styled("`%n`", Style::new().with_fg(Some(Color::Cyan)).with_italic(true))
+                                    .plain(" or a compile-time integer constant ")
+                                    .styled("`64`", Style::new().with_fg(Some(Color::Cyan)).with_italic(true))
+                                    .plain(". Example: ")
+                                    .styled("`%buf = own.alloca %n : !u8`", Style::new().with_fg(Some(Color::Cyan)).with_italic(true))
+                                    .build(),
+                            )
+                            .end_annotation()
+                            .emit()
+                            .ok();
                         return false;
                     }
                 }

@@ -1,5 +1,8 @@
 use dark_lang_common::lexer::token_buffer::TokenIndex;
-use dark_lang_diagnostics::{annotated_string::AnnotatedString, emitter::Emitter};
+use dark_lang_diagnostics::{
+    annotated_string::AnnotatedString, emitter::Emitter,
+    errors::diganostic_error::ExpectedToken,
+};
 
 use crate::{
     lexer::tokens::IrTokenKind,
@@ -65,12 +68,9 @@ impl MemDialect {
                     p.mark_error();
                     e.error(
                         p.pos(),
-                        AnnotatedString::builder()
-                            .plain("expected at least one index in ")
-                            .styled("`mem.gep`", diag::KW)
-                            .plain(" index list")
-                            .build(),
+                        ExpectedToken::message("at least one index in `mem.gep` index list", "`]`"),
                     )
+                    .code(ExpectedToken::CODE)
                     .begin_annotation()
                     .help(
                         None,
@@ -238,14 +238,16 @@ impl MemDialect {
             p.mark_error();
             e.error(
                 p.pos(),
-                AnnotatedString::builder()
-                    .plain("expected `ref` after `mem.` in type position but found ")
-                    .styled(format!("`{got}`"), diag::OP)
-                    .plain(" — did you mean ")
-                    .styled("`!mem.ref<...>`", diag::EXAMPLE)
-                    .plain("?")
-                    .build(),
+                ExpectedToken::message("`ref` after `mem.` in type position", &got),
             )
+            .code(ExpectedToken::CODE)
+            .begin_annotation()
+            .help(None, AnnotatedString::builder()
+                .plain("Did you mean ")
+                .styled("`!mem.ref<...>`", diag::EXAMPLE)
+                .plain("?")
+                .build())
+            .end_annotation()
             .emit()
             .ok();
             p.close_and_add_child();

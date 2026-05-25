@@ -6,6 +6,35 @@ use super::ids::{TypeId, ValueId};
 pub enum IrOperand {
     Ssa(ValueId),
     Global(IdentifierId),
+    /// Physical register reference, e.g. `x0`, `w1`, `sp`.
+    ///
+    /// Used by arch-specific ops (`arm64.from_ir`, `arm64.to_ir`, `arm64.add`,
+    /// …) to refer to machine registers.  Printed as a bare identifier (no `%`
+    /// prefix) so the round-tripped source is valid assembly syntax.
+    PhysReg(IdentifierId),
+    /// Memory address operand: `[Rn]`, `[Rn, #imm]`, `[Rn, Rm]`, `[Rn, #imm]!`.
+    ///
+    /// Post-index form `[Rn], #imm` is represented as two separate operands:
+    /// `MemAddr { base: Rn, .. }` followed by an `IntLit` immediate.
+    MemAddr {
+        /// Base register.
+        base: IdentifierId,
+        /// Immediate byte offset and sign flag, if any.
+        imm_offset: Option<(IntId, bool)>,
+        /// Register offset, if any (mutually exclusive with `imm_offset` and `ssa_offset`).
+        reg_offset: Option<IdentifierId>,
+        /// Shift/extend applied to `reg_offset`: `LSL #n`, `SXTW #n`, …
+        ///
+        /// `(kind_name, amount)` where `kind_name` is the interned lowercase
+        /// shift keyword (e.g. `"lsl"`) and `amount` is the interned shift value.
+        reg_shift: Option<(IdentifierId, IntId)>,
+        /// SSA value used as address offset in IR form: `[x0 + %val]`.
+        ///
+        /// Mutually exclusive with `imm_offset` and `reg_offset`.
+        ssa_offset: Option<ValueId>,
+        /// Pre-index writeback — `[Rn, #x]!`.
+        pre_index: bool,
+    },
     IntLit {
         id: IntId,
         ty: TypeId,

@@ -9,7 +9,9 @@ use dark_lang_diagnostics::{
     annotated_string::AnnotatedString,
     basic::Fix,
     emitter::Emitter,
-    errors::diganostic_error::{ExpectedToken, UnexpectedToken},
+    errors::diganostic_error::{
+        ExpectedToken, UnexpectedToken, UnknownOp, Unterminated, UnexpectedModuleItem,
+    },
     span::Span,
 };
 
@@ -370,7 +372,7 @@ impl<'buf> Parser<'buf> {
             )
             .build();
 
-        let mut b = emitter.error(pos, message);
+        let mut b = emitter.error(pos, message).code(UnknownOp::CODE);
         b = b.set_primary_marker_len(name_span.size());
 
         if let Some((suggested, dist)) = closest_match(name, valid, 3) {
@@ -743,13 +745,8 @@ impl<'buf> Parser<'buf> {
         // Neither — emit error
         let got = self.peek_text().to_string();
         emitter
-            .error(
-                self.pos,
-                AnnotatedString::builder()
-                    .plain("expected an op name but found ")
-                    .styled(format!("`{got}`"), diag::OP)
-                    .build(),
-            )
+            .error(self.pos, ExpectedToken::message("an op name", &got))
+            .code(ExpectedToken::CODE)
             .begin_annotation()
             .help(
                 None,
@@ -810,13 +807,8 @@ impl<'buf> Parser<'buf> {
         if !self.at(IrTokenKind::Identifier) {
             let got = self.peek_text().to_string();
             emitter
-                .error(
-                    self.pos,
-                    AnnotatedString::builder()
-                        .plain("expected a name but found ")
-                        .styled(format!("`{got}`"), diag::OP)
-                        .build(),
-                )
+                .error(self.pos, ExpectedToken::message("a name", &got))
+                .code(ExpectedToken::CODE)
                 .emit()
                 .ok();
             self.mark_error();
@@ -833,16 +825,12 @@ impl<'buf> Parser<'buf> {
             self.advance();
             true
         } else {
+            let found = self.peek_text().to_string();
             emitter
-                .error(
-                    self.pos(),
-                    format!("expected an integer constant, found `{}`", self.peek_text()),
-                )
+                .error(self.pos(), ExpectedToken::message("an integer constant", &found))
+                .code(ExpectedToken::CODE)
                 .begin_annotation()
-                .help(
-                    None,
-                    "Expected a literal integer value such as `0`, `128`, or `-4`",
-                )
+                .help(None, "Expected a literal integer value such as `0`, `128`, or `-4`")
                 .end_annotation()
                 .emit()
                 .ok();
@@ -894,11 +882,9 @@ impl<'buf> Parser<'buf> {
                 emitter
                     .error(
                         self.pos,
-                        AnnotatedString::builder()
-                            .plain("expected an SSA value, floating-point or integer constant but found ")
-                            .styled(format!("`{got}`"), diag::OP)
-                            .build(),
+                        ExpectedToken::message("an SSA value, floating-point or integer constant", &got),
                     )
+                    .code(ExpectedToken::CODE)
                     .begin_annotation()
                     .help(
                         None,
@@ -927,11 +913,9 @@ impl<'buf> Parser<'buf> {
                 emitter
                     .error(
                         self.pos,
-                        AnnotatedString::builder()
-                            .plain("expected an SSA value or integer constant but found ")
-                            .styled(format!("`{got}`"), diag::OP)
-                            .build(),
+                        ExpectedToken::message("an SSA value or integer constant", &got),
                     )
+                    .code(ExpectedToken::CODE)
                     .begin_annotation()
                     .help(
                         None,
@@ -995,13 +979,8 @@ impl<'buf> Parser<'buf> {
             _ => {
                 let got = self.peek_text().to_string();
                 emitter
-                    .error(
-                        self.pos,
-                        AnnotatedString::builder()
-                            .plain("expected a scalar value but found ")
-                            .styled(format!("`{got}`"), diag::OP)
-                            .build(),
-                    )
+                    .error(self.pos, ExpectedToken::message("a scalar value", &got))
+                    .code(ExpectedToken::CODE)
                     .begin_annotation()
                     .help(
                         None,
@@ -1050,15 +1029,8 @@ impl<'buf> Parser<'buf> {
             _ => {
                 let got = self.peek_text().to_string();
                 emitter
-                    .error(
-                        self.pos,
-                        AnnotatedString::builder()
-                            .plain("expected a name after ")
-                            .styled("`@`", diag::KW)
-                            .plain(" but found ")
-                            .styled(format!("`{got}`"), diag::OP)
-                            .build(),
-                    )
+                    .error(self.pos, ExpectedToken::message("a global name after `@`", &got))
+                    .code(ExpectedToken::CODE)
                     .begin_annotation()
                     .help(
                         None,
@@ -1095,13 +1067,8 @@ impl<'buf> Parser<'buf> {
         if !self.at(IrTokenKind::Identifier) {
             let got = self.peek_text().to_string();
             emitter
-                .error(
-                    self.pos,
-                    AnnotatedString::builder()
-                        .plain("expected a name but found ")
-                        .styled(format!("`{got}`"), diag::OP)
-                        .build(),
-                )
+                .error(self.pos, ExpectedToken::message("a name", &got))
+                .code(ExpectedToken::CODE)
                 .emit()
                 .ok();
             self.mark_error();
@@ -1109,6 +1076,43 @@ impl<'buf> Parser<'buf> {
             return false;
         }
         self.advance();
+        self.close_and_add_child();
+        true
+    }
+
+    pub fn eat_reg_name(&mut self, emitter: &Emitter<'_, TokenIndex>) -> bool {
+        self.open_node(NodeKind::RegName);
+        if !self.at(IrTokenKind::Identifier) {
+            let got = self.peek_text().to_string();
+            emitter
+                .error(self.pos, ExpectedToken::message("a register name", &got))
+                .code(ExpectedToken::CODE)
+                .emit()
+                .ok();
+            self.mark_error();
+            self.close_and_add_child();
+            return false;
+        }
+        self.advance(); // base name: x0, v0, w1, …
+
+        // Consume optional dotted arrangement suffix: v0.2d  v0.4s  v0.8b
+        // Dot followed by an integer, an identifier, or both (e.g. `.2d` = `.` `2` `d`).
+        loop {
+            if !self.at(IrTokenKind::Dot) {
+                break;
+            }
+            let next = self.peek_kind_at(1);
+            if !matches!(next, IrTokenKind::Identifier | IrTokenKind::IntLiteral) {
+                break;
+            }
+            self.advance(); // .
+            self.advance(); // first component (int or ident)
+            // A second component right after (no dot): e.g. `2` then `d` in `.2d`
+            if self.at(IrTokenKind::Identifier) {
+                self.advance();
+            }
+        }
+
         self.close_and_add_child();
         true
     }
@@ -1350,13 +1354,8 @@ impl<'buf> Parser<'buf> {
     fn emit_unknown_module_item(&mut self, emitter: &Emitter<'_, TokenIndex>, prefix: &str) {
         self.mark_error();
         emitter
-            .error(
-                self.pos,
-                AnnotatedString::builder()
-                    .plain("unexpected module-level item ")
-                    .styled(format!("`{prefix}`"), diag::OP)
-                    .build(),
-            )
+            .error(self.pos, UnexpectedModuleItem::message(prefix))
+            .code(UnexpectedModuleItem::CODE)
             .begin_annotation()
             .help(
                 None,
@@ -1661,15 +1660,19 @@ impl<'buf> Parser<'buf> {
         if self.at(IrTokenKind::Hash) {
             self.advance(); // #
             if !self.eat_dotted_name(emitter) {
+                let found = self.peek_text().to_string();
                 emitter
-                    .error(self.pos, "expected attribute name after `#` in `extend`")
+                    .error(self.pos, ExpectedToken::message("an attribute name after `#` in `extend`", &found))
+                    .code(ExpectedToken::CODE)
                     .emit()
                     .ok();
                 self.has_error = true;
             }
         } else {
+            let found = self.peek_text().to_string();
             emitter
-                .error(self.pos, "expected `#attr` as base in `extend(...)`")
+                .error(self.pos, ExpectedToken::message("`#attr` as base in `extend(...)`", &found))
+                .code(ExpectedToken::CODE)
                 .emit()
                 .ok();
             self.has_error = true;
@@ -1681,8 +1684,10 @@ impl<'buf> Parser<'buf> {
         if self.at(IrTokenKind::LBrace) {
             self.parse_native(State::AttrDict, emitter);
         } else {
+            let found = self.peek_text().to_string();
             emitter
-                .error(self.pos, "expected `{ ... }` after `extend(#base)`")
+                .error(self.pos, ExpectedToken::message("`{ ... }` after `extend(#base)`", &found))
+                .code(ExpectedToken::CODE)
                 .emit()
                 .ok();
             self.has_error = true;
@@ -1792,16 +1797,16 @@ impl<'buf> Parser<'buf> {
                 self.expect(IrTokenKind::LAngle, emitter);
                 // namespace string
                 if !self.at(IrTokenKind::StringLiteral) {
+                    let found = self.peek_text().to_string();
                     emitter
                         .error(
                             self.pos,
-                            AnnotatedString::builder()
-                                .plain("expected dialect namespace string in ")
-                                .styled("`!opaque<\"ns\", \"data\">`", diag::EXAMPLE)
-                                .plain(" but found ")
-                                .styled(format!("`{}`", self.peek_text()), diag::OP)
-                                .build(),
+                            ExpectedToken::message(
+                                "a dialect namespace string in `!opaque<\"ns\", \"data\">`",
+                                &found,
+                            ),
                         )
+                        .code(ExpectedToken::CODE)
                         .emit()
                         .ok();
                     self.mark_error();
@@ -1925,16 +1930,9 @@ impl<'buf> Parser<'buf> {
         self.open_node(NodeKind::AttrAlias);
         self.advance(); // #
         if self.eat_dotted_ident() == 0 {
+            let found = self.peek_text().to_string();
             emitter
-                .error(
-                    self.pos,
-                    AnnotatedString::builder()
-                        .plain("expected attribute alias name after ")
-                        .styled("`#`", diag::OP)
-                        .plain("; found ")
-                        .styled(format!("`{}`", self.peek_text()), diag::OP)
-                        .build(),
-                )
+                .error(self.pos, ExpectedToken::message("an attribute alias name after `#`", &found))
                 .code(ExpectedToken::CODE)
                 .emit()
                 .ok();
@@ -2116,15 +2114,11 @@ impl<'buf> Parser<'buf> {
             }
 
             _ => {
+                let found = self.peek_text().to_string();
                 self.mark_error();
                 emitter
-                    .error(
-                        self.pos,
-                        AnnotatedString::builder()
-                            .plain("expected an attribute value but found ")
-                            .styled(format!("`{}`", self.peek_text()), diag::OP)
-                            .build(),
-                    )
+                    .error(self.pos, ExpectedToken::message("an attribute value", &found))
+                    .code(ExpectedToken::CODE)
                     .begin_annotation()
                     .help(
                         None,
@@ -2210,7 +2204,8 @@ impl<'buf> Parser<'buf> {
         }
         if self.at_eof() {
             emitter
-                .error(self.pos, "unterminated attribute dict; expected `}`")
+                .error(self.pos, Unterminated::message("attribute dict", "`}`"))
+                .code(Unterminated::CODE)
                 .emit()
                 .ok();
             self.close_and_add_child();
@@ -2252,7 +2247,8 @@ impl<'buf> Parser<'buf> {
         }
         if self.at_eof() {
             emitter
-                .error(self.pos, "unterminated array literal")
+                .error(self.pos, Unterminated::message("array literal", "`]`"))
+                .code(Unterminated::CODE)
                 .emit()
                 .ok();
             return;
@@ -2280,17 +2276,13 @@ impl<'buf> Parser<'buf> {
                 self.advance();
             }
             _ => {
+                let found = self.peek_text().to_string();
                 emitter
                     .error(
                         self.pos,
-                        AnnotatedString::builder()
-                            .plain("expected file reference ")
-                            .styled("`$alias`", diag::EXAMPLE)
-                            .plain(" or ")
-                            .styled("`\"path\"`", diag::EXAMPLE)
-                            .plain(" in `#loc(...)`")
-                            .build(),
+                        ExpectedToken::message("a file reference `$alias` or `\"path\"` in `#loc(...)`", &found),
                     )
+                    .code(ExpectedToken::CODE)
                     .emit()
                     .ok();
                 self.mark_error();
@@ -2343,8 +2335,10 @@ impl<'buf> Parser<'buf> {
                     self.advance();
                 }
                 _ => {
+                    let found = self.peek_text().to_string();
                     emitter
-                        .error(self.pos, "expected integer dimension in `!vec<T, N>`")
+                        .error(self.pos, ExpectedToken::message("an integer dimension in `!vec<T, N>`", &found))
+                        .code(ExpectedToken::CODE)
                         .emit()
                         .ok();
                     self.mark_error();
@@ -2363,11 +2357,10 @@ impl<'buf> Parser<'buf> {
                     self.advance();
                 }
                 _ => {
+                    let found = self.peek_text().to_string();
                     emitter
-                        .error(
-                            self.pos,
-                            "expected integer or `?` dimension in `!array<T, N>`",
-                        )
+                        .error(self.pos, ExpectedToken::message("an integer or `?` dimension in `!array<T, N>`", &found))
+                        .code(ExpectedToken::CODE)
                         .emit()
                         .ok();
                     self.mark_error();
@@ -2531,8 +2524,10 @@ impl<'buf> Parser<'buf> {
         if self.at(IrTokenKind::StringLiteral) {
             self.advance(); // "data"
         } else {
+            let found = self.peek_text().to_string();
             emitter
-                .error(self.pos, "expected string literal for opaque type data")
+                .error(self.pos, ExpectedToken::message("a string literal for opaque type data", &found))
+                .code(ExpectedToken::CODE)
                 .emit()
                 .ok();
             self.mark_error();
@@ -2629,8 +2624,10 @@ impl<'buf> Parser<'buf> {
                 self.eat_dotted_ident();
             }
             _ => {
+                let found = self.peek_text().to_string();
                 emitter
-                    .error(self.pos, "expected file path string in `loc(...)`")
+                    .error(self.pos, ExpectedToken::message("a file path string in `loc(...)`", &found))
+                    .code(ExpectedToken::CODE)
                     .emit()
                     .ok();
                 self.mark_error();
@@ -2653,14 +2650,10 @@ impl<'buf> Parser<'buf> {
                 self.eat_global_ref(emitter);
             }
             _ => {
+                let found = self.peek_text().to_string();
                 emitter
-                    .error(
-                        self.pos,
-                        AnnotatedString::builder()
-                            .plain("expected module path after ")
-                            .styled("`import`", diag::KW)
-                            .build(),
-                    )
+                    .error(self.pos, ExpectedToken::message("a module path after `import`", &found))
+                    .code(ExpectedToken::CODE)
                     .emit()
                     .ok();
                 self.mark_error();
@@ -2705,7 +2698,8 @@ impl<'buf> Parser<'buf> {
         }
         if self.at_eof() {
             emitter
-                .error(self.pos, "unterminated struct body; expected `}`")
+                .error(self.pos, Unterminated::message("struct body", "`}`"))
+                .code(Unterminated::CODE)
                 .emit()
                 .ok();
             self.error_and_recover(State::RecoverToModule);
@@ -2799,7 +2793,8 @@ impl<'buf> Parser<'buf> {
         }
         if self.at_eof() {
             emitter
-                .error(self.pos, "unterminated parameter list; expected `)`")
+                .error(self.pos, Unterminated::message("parameter list", "`)`"))
+                .code(Unterminated::CODE)
                 .emit()
                 .ok();
             self.close_and_add_child();
@@ -2868,10 +2863,8 @@ impl<'buf> Parser<'buf> {
         }
         if self.at_eof() {
             emitter
-                .error(
-                    self.pos,
-                    "unterminated closure parameter list; expected `)`",
-                )
+                .error(self.pos, Unterminated::message("closure parameter list", "`)`"))
+                .code(Unterminated::CODE)
                 .emit()
                 .ok();
             self.close_and_add_child();
