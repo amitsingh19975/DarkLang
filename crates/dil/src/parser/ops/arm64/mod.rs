@@ -33,6 +33,8 @@ pub(crate) enum Arm64Op {
     FromIr,
     /// `arm64.to_ir reg : !type`  — move physical register into SSA result.
     ToIr,
+    /// `arm64.inst 0xNNNNNNNN`  — raw 32-bit encoded instruction word.
+    Inst,
     /// Any LLVM-backed mnemonic (`add`, `ldr`, `mul`, …).
     Arch,
 }
@@ -43,6 +45,7 @@ impl Arm64Op {
         match suffix {
             "from_ir" => Some(Self::FromIr),
             "to_ir" => Some(Self::ToIr),
+            "inst" => Some(Self::Inst),
             s if mc.supported_mnemonics.contains_key(s) => Some(Self::Arch),
             _ => None,
         }
@@ -64,7 +67,7 @@ impl IrDialect for Arm64Dialect {
     }
 
     fn valid_ops(&self) -> &'static [&'static str] {
-        &["arm64.from_ir", "arm64.to_ir"]
+        &["arm64.from_ir", "arm64.to_ir", "arm64.inst"]
     }
 
     fn matches(&self, name: &str, _ctx: crate::parser::op::ParseContext) -> bool {
@@ -73,6 +76,15 @@ impl IrDialect for Arm64Dialect {
 
     fn flags(&self, name: &str) -> OpFlags {
         let suffix = name.strip_prefix("arm64.").unwrap_or(name);
+
+        // arm64.inst — raw encoded word, semantics unknown; conservatively dirty.
+        if suffix == "inst" {
+            return OpFlags::MAY_LOAD
+                | OpFlags::MAY_STORE
+                | OpFlags::WRITES_FLAGS
+                | OpFlags::MAY_RAISE_FP_EXC;
+        }
+
         let ctx = mc();
 
         let Some(forms) = ctx.mnemonic_forms.get(suffix) else {
@@ -90,7 +102,7 @@ impl IrDialect for Arm64Dialect {
             forms.iter().all(|&opc| pred(&ctx.instrs[opc]))
         };
 
-        // ── Control flow ──────────────────────────────────────────────────────
+        //  MARK: Control flow
 
         // IS_TERMINATOR: terminates a basic block (branch, return, trap).
         if any(&|d| d.flags.is_term()) {
@@ -117,7 +129,7 @@ impl IrDialect for Arm64Dialect {
             result |= OpFlags::IS_TRAP | OpFlags::IS_TERMINATOR | OpFlags::NORETURN;
         }
 
-        // ── Memory ────────────────────────────────────────────────────────────
+        //  MARK: Memory
         if any(&|d| d.flags.may_load()) {
             result |= OpFlags::MAY_LOAD;
         }
@@ -125,7 +137,7 @@ impl IrDialect for Arm64Dialect {
             result |= OpFlags::MAY_STORE;
         }
 
-        // ── Side effects ──────────────────────────────────────────────────────
+        //  MARK: Side effects
 
         // WRITES_FLAGS: writes a condition-flag register (NZCV).
         // Covers IS_COMPARE (cmp/tst) and flag-setting arithmetic (adds/subs/…).
@@ -137,7 +149,7 @@ impl IrDialect for Arm64Dialect {
             result |= OpFlags::MAY_RAISE_FP_EXC;
         }
 
-        // ── Optimisation hints ────────────────────────────────────────────────
+        //  MARK: Optimisation hints
 
         // IS_COMMUTABLE: source operands commutable in ALL forms.
         if all(&|d| d.flags.is_commutable()) {
@@ -181,6 +193,35 @@ impl IrDialect for Arm64Dialect {
         let suffix = name.strip_prefix("arm64.").unwrap_or(name);
 
         match suffix {
+            // arm64.inst 0xNNNNNNNN  |  arm64.inst %val
+            "inst" => {
+                write!(writer, "{name}")?;
+                match op.operands.first() {
+                    Some(IrOperand::IntLit { id, neg, .. }) => {
+                        let sign = if *neg { "-" } else { "" };
+                        let raw = Writer::int_str(module, *id);
+                        // Normalise to 0x… hex when value fits in u32.
+                        if !*neg {
+                            if let Ok(v) = raw.parse::<u32>() {
+                                write!(writer, " 0x{v:08x}")?;
+                            } else {
+                                write!(writer, " {raw}")?;
+                            }
+                        } else {
+                            write!(writer, " {sign}{raw}")?;
+                        }
+                    }
+                    Some(other) => {
+                        write!(writer, " ")?;
+                        writer.write_operand(ctx, module, other)?;
+                    }
+                    None => {}
+                }
+                if let Some(sig) = &op.type_sig {
+                    writer.write_type_sig(ctx, module, sig)?;
+                }
+            }
+
             // arm64.from_ir x0 = %a : !type
             "from_ir" => {
                 write!(writer, "{name}")?;

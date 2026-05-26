@@ -34,7 +34,7 @@ impl<'a> std::fmt::Display for IrModuleDisplay<'a> {
     }
 }
 
-pub(crate) struct Writer<'a, 'f> {
+pub struct Writer<'a, 'f> {
     f: &'f mut std::fmt::Formatter<'a>,
     indent: usize,
     /// Index into `module.functions` of the function currently being dumped.
@@ -57,22 +57,22 @@ impl<'a, 'f> Writer<'a, 'f> {
         }
     }
 
-    pub(crate) fn indent(&mut self) {
+    pub fn indent(&mut self) {
         self.indent += 2;
     }
 
-    pub(crate) fn dedent(&mut self) {
+    pub fn dedent(&mut self) {
         self.indent = self.indent.saturating_sub(2);
     }
 
-    pub(crate) fn pad(&mut self) -> std::fmt::Result {
+    pub fn pad(&mut self) -> std::fmt::Result {
         for _ in 0..self.indent {
             write!(self.f, " ")?;
         }
         Ok(())
     }
 
-    pub(crate) fn ident(module: &IrModule, id: IdentifierId) -> &str {
+    pub fn ident(module: &IrModule, id: IdentifierId) -> &str {
         module
             .buf
             .value_store
@@ -82,7 +82,7 @@ impl<'a, 'f> Writer<'a, 'f> {
             .get(id)
     }
 
-    pub(crate) fn string(module: &IrModule, id: StringLiteralId) -> &str {
+    pub fn string(module: &IrModule, id: StringLiteralId) -> &str {
         module
             .buf
             .value_store
@@ -92,7 +92,7 @@ impl<'a, 'f> Writer<'a, 'f> {
             .get(id)
     }
 
-    pub(crate) fn int_str(module: &IrModule, id: IntId) -> String {
+    pub fn int_str(module: &IrModule, id: IntId) -> String {
         module
             .buf
             .value_store
@@ -103,7 +103,7 @@ impl<'a, 'f> Writer<'a, 'f> {
             .to_string()
     }
 
-    pub(crate) fn real_str(module: &IrModule, id: RealId) -> String {
+    pub fn real_str(module: &IrModule, id: RealId) -> String {
         module
             .buf
             .value_store
@@ -140,7 +140,7 @@ impl<'a, 'f> Writer<'a, 'f> {
         }
     }
 
-    pub(crate) fn write_module(mut self, ctx: &Context, module: &IrModule) -> std::fmt::Result {
+    pub fn write_module(mut self, ctx: &Context, module: &IrModule) -> std::fmt::Result {
         // Aliases are always top-level (no sub-module range tracking for them).
         for alias in &module.aliases {
             self.write_alias(ctx, module, alias)?;
@@ -248,7 +248,7 @@ impl<'a, 'f> Writer<'a, 'f> {
         write!(self.f, "}}")
     }
 
-    pub(crate) fn write_alias(
+    pub fn write_alias(
         &mut self,
         ctx: &Context,
         module: &IrModule,
@@ -263,7 +263,7 @@ impl<'a, 'f> Writer<'a, 'f> {
         writeln!(self.f, ";")
     }
 
-    pub(crate) fn write_alias_value(
+    pub fn write_alias_value(
         &mut self,
         ctx: &Context,
         module: &IrModule,
@@ -295,7 +295,7 @@ impl<'a, 'f> Writer<'a, 'f> {
         }
     }
 
-    pub(crate) fn write_generic_alias_value(
+    pub fn write_generic_alias_value(
         &mut self,
         _ctx: &Context,
         _module: &IrModule,
@@ -306,7 +306,7 @@ impl<'a, 'f> Writer<'a, 'f> {
         write!(self.f, "<dialect:{} payload=({}, {})>", kind, f, s)
     }
 
-    pub(crate) fn write_struct(
+    pub fn write_struct(
         &mut self,
         ctx: &Context,
         module: &IrModule,
@@ -343,7 +343,7 @@ impl<'a, 'f> Writer<'a, 'f> {
         writeln!(self.f, " }}")
     }
 
-    pub(crate) fn write_global(
+    pub fn write_global(
         &mut self,
         ctx: &Context,
         module: &IrModule,
@@ -374,7 +374,7 @@ impl<'a, 'f> Writer<'a, 'f> {
         writeln!(self.f, ";")
     }
 
-    pub(crate) fn write_function(
+    pub fn write_function(
         &mut self,
         ctx: &Context,
         module: &IrModule,
@@ -455,7 +455,7 @@ impl<'a, 'f> Writer<'a, 'f> {
         writeln!(self.f, "}}")
     }
 
-    pub(crate) fn write_param(
+    pub fn write_param(
         &mut self,
         ctx: &Context,
         module: &IrModule,
@@ -469,7 +469,7 @@ impl<'a, 'f> Writer<'a, 'f> {
         self.write_type(ctx, module, p.ty)
     }
 
-    pub(crate) fn write_block(
+    pub fn write_block(
         &mut self,
         ctx: &Context,
         module: &IrModule,
@@ -513,7 +513,7 @@ impl<'a, 'f> Writer<'a, 'f> {
         Ok(())
     }
 
-    pub(crate) fn write_op(
+    pub fn write_op(
         &mut self,
         ctx: &Context,
         module: &IrModule,
@@ -547,7 +547,7 @@ impl<'a, 'f> Writer<'a, 'f> {
         self.write_generic_op(ctx, module, op, func)
     }
 
-    pub(crate) fn write_generic_op(
+    pub fn write_generic_op(
         &mut self,
         ctx: &Context,
         module: &IrModule,
@@ -611,7 +611,7 @@ impl<'a, 'f> Writer<'a, 'f> {
         Ok(())
     }
 
-    pub(crate) fn write_operand(
+    pub fn write_operand(
         &mut self,
         ctx: &Context,
         module: &IrModule,
@@ -637,7 +637,14 @@ impl<'a, 'f> Writer<'a, 'f> {
                 }
                 write!(self.f, "}}")
             }
-            IrOperand::MemAddr { base, imm_offset, reg_offset, reg_shift, ssa_offset, pre_index } => {
+            IrOperand::MemAddr {
+                base,
+                imm_offset,
+                reg_offset,
+                reg_shift,
+                ssa_offset,
+                pre_index,
+            } => {
                 write!(self.f, "[{}", Self::ident(module, *base))?;
                 if let Some((id, neg)) = imm_offset {
                     let sign = if *neg { "-" } else { "" };
@@ -653,7 +660,11 @@ impl<'a, 'f> Writer<'a, 'f> {
                         )?;
                     }
                 } else if let Some(val) = ssa_offset {
-                    write!(self.f, " + %{}", Self::ident(module, self.get_value_name(module, *val)))?;
+                    write!(
+                        self.f,
+                        " + %{}",
+                        Self::ident(module, self.get_value_name(module, *val))
+                    )?;
                 }
                 write!(self.f, "]")?;
                 if *pre_index {
@@ -723,7 +734,7 @@ impl<'a, 'f> Writer<'a, 'f> {
         }
     }
 
-    pub(crate) fn get_value_name(&self, module: &IrModule, id: ValueId) -> IdentifierId {
+    pub fn get_value_name(&self, module: &IrModule, id: ValueId) -> IdentifierId {
         // Look in the current function first — avoids cross-function index collisions.
         if let Some(fi) = self.current_func {
             if let Some(func) = module.functions.get(fi) {
@@ -741,7 +752,7 @@ impl<'a, 'f> Writer<'a, 'f> {
         IdentifierId::INVALID
     }
 
-    pub(crate) fn write_type_sig(
+    pub fn write_type_sig(
         &mut self,
         ctx: &Context,
         module: &IrModule,
@@ -782,12 +793,7 @@ impl<'a, 'f> Writer<'a, 'f> {
         Ok(())
     }
 
-    pub(crate) fn write_type(
-        &mut self,
-        ctx: &Context,
-        module: &IrModule,
-        id: TypeId,
-    ) -> std::fmt::Result {
+    pub fn write_type(&mut self, ctx: &Context, module: &IrModule, id: TypeId) -> std::fmt::Result {
         if !id.is_valid() {
             return write!(self.f, "!<invalid>");
         }
@@ -799,7 +805,7 @@ impl<'a, 'f> Writer<'a, 'f> {
         }
     }
 
-    pub(crate) fn write_type_inline(
+    pub fn write_type_inline(
         &mut self,
         ctx: &Context,
         module: &IrModule,
@@ -958,7 +964,7 @@ impl<'a, 'f> Writer<'a, 'f> {
         }
     }
 
-    pub(crate) fn write_generic_type_inner(
+    pub fn write_generic_type_inner(
         &mut self,
         _ctx: &Context,
         _module: &IrModule,
@@ -969,7 +975,7 @@ impl<'a, 'f> Writer<'a, 'f> {
         write!(self.f, "<dialect:{} ({}, {})>", kind, f, s)
     }
 
-    pub(crate) fn write_attrs(
+    pub fn write_attrs(
         &mut self,
         ctx: &Context,
         module: &IrModule,
@@ -984,7 +990,7 @@ impl<'a, 'f> Writer<'a, 'f> {
         }
     }
 
-    pub(crate) fn write_attr_dict_entries(
+    pub fn write_attr_dict_entries(
         &mut self,
         ctx: &Context,
         module: &IrModule,
@@ -1002,11 +1008,7 @@ impl<'a, 'f> Writer<'a, 'f> {
         write!(self.f, "}}")
     }
 
-    pub(crate) fn write_attr_key(
-        &mut self,
-        module: &IrModule,
-        key: &IrAttrKey,
-    ) -> std::fmt::Result {
+    pub fn write_attr_key(&mut self, module: &IrModule, key: &IrAttrKey) -> std::fmt::Result {
         match key {
             IrAttrKey::Ident(id) => write!(self.f, "{}", Self::ident(module, *id)),
             IrAttrKey::Str(id) => write!(self.f, "\"{}\"", Self::string(module, *id)),
@@ -1014,7 +1016,7 @@ impl<'a, 'f> Writer<'a, 'f> {
         }
     }
 
-    pub(crate) fn write_attr_value(
+    pub fn write_attr_value(
         &mut self,
         ctx: &Context,
         module: &IrModule,
@@ -1067,7 +1069,7 @@ impl<'a, 'f> Writer<'a, 'f> {
         }
     }
 
-    pub(crate) fn write_generic_attr_value(
+    pub fn write_generic_attr_value(
         &mut self,
         _ctx: &Context,
         _module: &IrModule,
@@ -1082,7 +1084,7 @@ impl<'a, 'f> Writer<'a, 'f> {
     ///
     /// Expects each operand in `operands` to be `IrOperand::BlockRef` where
     /// `args[0]` is the incoming value for that predecessor block.
-    pub(crate) fn write_phi_entries(
+    pub fn write_phi_entries(
         &mut self,
         ctx: &Context,
         module: &IrModule,
@@ -1103,7 +1105,7 @@ impl<'a, 'f> Writer<'a, 'f> {
         write!(self.f, "]")
     }
 
-    pub(crate) fn write_type_param(
+    pub fn write_type_param(
         &mut self,
         ctx: &Context,
         module: &IrModule,
@@ -1138,12 +1140,7 @@ impl<'a, 'f> Writer<'a, 'f> {
         Ok(())
     }
 
-    pub(crate) fn write_loc(
-        &mut self,
-        ctx: &Context,
-        module: &IrModule,
-        loc: &IrLoc,
-    ) -> std::fmt::Result {
+    pub fn write_loc(&mut self, ctx: &Context, module: &IrModule, loc: &IrLoc) -> std::fmt::Result {
         match loc {
             IrLoc::File { file, line, col } => {
                 write!(
@@ -1180,7 +1177,7 @@ impl<'a, 'f> Writer<'a, 'f> {
         }
     }
 
-    pub(crate) fn write_dialect_decl(
+    pub fn write_dialect_decl(
         &mut self,
         _ctx: &Context,
         module: &IrModule,

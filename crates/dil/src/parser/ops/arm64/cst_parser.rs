@@ -69,6 +69,26 @@ impl Arm64Dialect {
         };
 
         match op {
+            // arm64.inst 0xNNNNNNNN  |  arm64.inst %val
+            // Raw 32-bit encoded instruction word.  Accepts a compile-time
+            // integer literal (hex or decimal) or an SSA value for cases where
+            // the encoding is computed at IR level.
+            Arm64Op::Inst => {
+                if p.at(IrTokenKind::Percentage) {
+                    // SSA value operand — resolved by a later lowering pass.
+                    if !p.eat_value_id(e) {
+                        return false;
+                    }
+                } else {
+                    // Optional `#` prefix — eat and ignore (some assembler styles).
+                    p.eat(IrTokenKind::Hash);
+                    if !p.eat_literal(e) {
+                        return false;
+                    }
+                }
+                self.parse_tail(p, false, false, e);
+            }
+
             // arm64.from_ir x0 = %a : !type
             Arm64Op::FromIr => {
                 if !self.parse_phys_reg(p, e) {

@@ -668,3 +668,59 @@ fn opflags_brk_is_trap_noreturn() {
         assert!(f.contains(OpFlags::IS_TERMINATOR), "brk must be IS_TERMINATOR");
     }
 }
+
+// ── arm64.inst ────────────────────────────────────────────────────────────────
+
+#[test]
+fn round_trip_arm64_inst_hex() {
+    // 0xd2800000 = mov x0, #0
+    round_trip(
+        r#"
+        func.def @f() {
+            ^entry:
+                arm64.inst 0xd2800000;
+                ctrl.ret;
+        }
+        "#,
+    );
+}
+
+#[test]
+fn round_trip_arm64_inst_decimal() {
+    // Decimal literal — dumper normalises to 0x… hex on output.
+    round_trip(
+        r#"
+        func.def @f() {
+            ^entry:
+                arm64.inst 0xd65f03c0;
+                ctrl.ret;
+        }
+        "#,
+    );
+}
+
+#[test]
+fn round_trip_arm64_inst_ssa() {
+    round_trip(
+        r#"
+        func.def @f(%enc : !i32) {
+            ^entry:
+                arm64.inst %enc;
+                ctrl.ret;
+        }
+        "#,
+    );
+}
+
+#[test]
+fn opflags_inst_conservative() {
+    use dark_lang_dil::parser::op::OpFlags;
+    use dark_lang_dil::parser::ops::arm64::Arm64Dialect;
+    use dark_lang_dil::parser::op::IrDialect;
+    let f = Arm64Dialect.flags("arm64.inst");
+    assert!(f.contains(OpFlags::MAY_LOAD),      "arm64.inst must MAY_LOAD");
+    assert!(f.contains(OpFlags::MAY_STORE),     "arm64.inst must MAY_STORE");
+    assert!(f.contains(OpFlags::WRITES_FLAGS),  "arm64.inst must WRITES_FLAGS");
+    assert!(f.contains(OpFlags::MAY_RAISE_FP_EXC), "arm64.inst must MAY_RAISE_FP_EXC");
+    assert!(!f.contains(OpFlags::PURE),         "arm64.inst must not be PURE");
+}
