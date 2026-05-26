@@ -1,0 +1,8 @@
+[package]
+name = "dark-lang-frontend"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+dark-lang-diagnostics = { path = "../diagnostics/" }
+dark-lang-adt = { path = "../adt/" }

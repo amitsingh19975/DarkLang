@@ -99,5 +99,6 @@ pub mod diganostic_error {
         DuplicateSsaDefinition("E053", "Duplicate SSA value definition `%{}`.", name: &str);
         UndefinedSsaValue("E054", "Use of undefined SSA value `%{}`.", name: &str);
         UnexpectedModuleItem("E055", "Unexpected module-level item `{}`.", item: &str);
+        ImmediateOutOfRange("E056", "Immediate value `{}` is out of range for a {}-bit instruction encoding.", value: &str, bits: u32);
     }
 }
