@@ -82,7 +82,7 @@ impl Arm64Dialect {
                 } else {
                     // Optional `#` prefix — eat and ignore (some assembler styles).
                     p.eat(IrTokenKind::Hash);
-                    if !p.eat_literal(e) {
+                    if !self.parse_inst_encoding(p, e) {
                         return false;
                     }
                 }
@@ -767,6 +767,19 @@ impl Arm64Dialect {
                 | "oshld"
                 | "oshnshst"
         )
+    }
+
+    /// Parse an `arm64.inst` encoding immediate.
+    ///
+    /// Accepts any numeric literal — integer (hex or decimal), negative
+    /// (2's complement), or float (bit-reinterpreted as `f32`).
+    /// Range validation is deferred to the IR validation pass.
+    fn parse_inst_encoding(
+        &self,
+        p: &mut Parser,
+        e: &Emitter<'_, TokenIndex>,
+    ) -> bool {
+        p.eat_literal(e)
     }
 
     /// True if `name` (case-insensitive) is an AArch64 shift/extend modifier.

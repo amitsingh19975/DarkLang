@@ -106,7 +106,7 @@ fn affine_apply_inline() {
     expect![[r#"
         func.def @f(%n : !i32, %stride : !i32) -> !i32 {
           ^entry:
-            %r = affine.apply #affine.map(d0; s0) -> d0 * s0, %n, %stride : !i32
+            %r = affine.apply #affine.map(d0; s0) -> d0 * s0 (%n, %stride) : !i32
             ctrl.ret %r : !i32
         }"#]]
     .assert_eq(ir.trim());
@@ -119,7 +119,7 @@ fn memref_with_attrs() {
     let ir = compile_dump(
         r#"
         #layout = #affine.map(d0, d1; s0, s1) -> d0 * s0 + d1 * s1;
-        func.def @f(%A : !mem.ref<!i32, ?, ?, layout = #layout, space = 1>) {
+        func.def @f(%A : !memref<!i32, ?, ?, layout = #layout, space = 1>) {
             ^entry:
                 ctrl.ret;
         }
@@ -128,7 +128,7 @@ fn memref_with_attrs() {
     expect![[r#"
         #layout = #affine.map(d0, d1; s0, s1) -> d0 * s0 + d1 * s1;
 
-        func.def @f(%A : !mem.ref<!i32, ?, ?, layout = #layout, space = 1>) {
+        func.def @f(%A : !memref<!i32, ?, ?, layout = #layout, space = 1>) {
           ^entry:
             ctrl.ret
         }"#]]

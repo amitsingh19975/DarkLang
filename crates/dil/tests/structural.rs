@@ -106,7 +106,7 @@ fn module_body_op_count() {
         .iter()
         .find(|f| module.get_ident(f.name) == "<module_body>")
         .expect("module_body not found");
-    let total_ops: usize = body.blocks.iter().map(|b| b.ops.len()).sum();
+    let total_ops: usize = body.body.blocks.iter().map(|b| b.ops.len()).sum();
     assert_eq!(total_ops, 3, "expected 3 arith.const ops");
 }
 
@@ -143,7 +143,7 @@ fn integer_type_widths() {
 fn memref_dim_count() {
     let r = compile(
         r#"
-        func.def @f(%A : !mem.ref<!i32, ?, ?, ?>) {
+        func.def @f(%A : !memref<!i32, ?, ?, ?>) {
             ^entry: ctrl.ret;
         }
         "#,

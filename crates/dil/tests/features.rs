@@ -130,7 +130,7 @@ fn type_vec() {
 #[test]
 fn type_memref_dynamic_dims() {
     ok(r#"
-        func.def @f(%A: !mem.ref<!f32, ?, ?>) {
+        func.def @f(%A: !memref<!f32, ?, ?>) {
             ^entry: ctrl.ret;
         }
     "#);
@@ -139,7 +139,7 @@ fn type_memref_dynamic_dims() {
 #[test]
 fn type_memref_fixed_dims() {
     ok(r#"
-        func.def @f(%A: !mem.ref<!i32, 4, 8>) {
+        func.def @f(%A: !memref<!i32, 4, 8>) {
             ^entry: ctrl.ret;
         }
     "#);
@@ -150,7 +150,7 @@ fn type_memref_named_attrs() {
     let ir = compile_dump(
         r#"
         #layout = #affine.map(d0, d1; s0, s1) -> d0 * s0 + d1 * s1;
-        func.def @f(%A: !mem.ref<!i32, ?, ?, layout = #layout, space = 1>) {
+        func.def @f(%A: !memref<!i32, ?, ?, layout = #layout, space = 1>) {
             ^entry: ctrl.ret;
         }
     "#,
@@ -681,7 +681,7 @@ fn module_level_constants() {
         .iter()
         .find(|f| r.module.get_ident(f.name) == "<module_body>")
         .expect("module_body");
-    let ops: usize = body.blocks.iter().map(|b| b.ops.len()).sum();
+    let ops: usize = body.body.blocks.iter().map(|b| b.ops.len()).sum();
     assert_eq!(ops, 3);
 }
 
@@ -749,9 +749,9 @@ fn roundtrip_memref_variants() {
     round_trip(
         r#"
         func.def @f(
-            %a: !mem.ref<!i32, ?>,
-            %b: !mem.ref<!f64, ?, ?>,
-            %c: !mem.ref<!i8, 4, 8>
+            %a: !memref<!i32, ?>,
+            %b: !memref<!f64, ?, ?>,
+            %c: !memref<!i8, 4, 8>
         ) {
             ^entry: ctrl.ret;
         }

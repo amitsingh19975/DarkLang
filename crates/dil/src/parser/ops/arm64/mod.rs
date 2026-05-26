@@ -211,6 +211,10 @@ impl IrDialect for Arm64Dialect {
                             write!(writer, " {sign}{raw}")?;
                         }
                     }
+                    Some(IrOperand::RealLit { id, neg, .. }) => {
+                        let sign = if *neg { "-" } else { "" };
+                        write!(writer, " {sign}{}", Writer::real_str(module, *id))?;
+                    }
                     Some(other) => {
                         write!(writer, " ")?;
                         writer.write_operand(ctx, module, other)?;

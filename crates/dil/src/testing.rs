@@ -4,12 +4,9 @@
 /// ```rust
 /// use dark_lang_dil::testing::{compile, compile_errors};
 ///
-/// let (module, ctx) = compile("
+/// let r = compile("
 ///     %c0 = arith.const 0 : !i32;
 /// ").expect("parse ok");
-///
-/// let errors = compile_errors("bad source %%%");
-/// assert!(errors.contains("unexpected token"));
 /// ```
 use std::sync::{Arc, RwLock};
 

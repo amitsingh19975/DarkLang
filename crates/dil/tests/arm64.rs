@@ -7,7 +7,7 @@
 ///   - NEON vector registers with arrangement suffix (`v0.2d`)
 ///   - Multi-instruction sequences
 ///   - Zero-operand instructions (`ret`)
-use dark_lang_dil::testing::round_trip;
+use dark_lang_dil::testing::{compile_errors, round_trip};
 
 // ── from_ir / to_ir ───────────────────────────────────────────────────────────
 
@@ -711,6 +711,36 @@ fn round_trip_arm64_inst_ssa() {
         "#,
     );
 }
+
+
+#[test]
+fn round_trip_arm64_inst_negative_twos_complement() {
+    // -1 = 0xFFFFFFFF in 2's complement — valid 32-bit encoding.
+    round_trip(
+        r#"
+        func.def @f() {
+            ^entry:
+                arm64.inst -1;
+                ctrl.ret;
+        }
+        "#,
+    );
+}
+
+#[test]
+fn round_trip_arm64_inst_float_reinterpret() {
+    // Float literal — reinterpreted as f32 bit pattern at lowering time.
+    round_trip(
+        r#"
+        func.def @f() {
+            ^entry:
+                arm64.inst 3.14;
+                ctrl.ret;
+        }
+        "#,
+    );
+}
+
 
 #[test]
 fn opflags_inst_conservative() {

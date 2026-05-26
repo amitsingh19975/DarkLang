@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use dark_lang_common::value_store::{IdentifierId, StringLiteralId};
+use dark_lang_common::{lexer::token_buffer::TokenIndex, value_store::{IdentifierId, StringLiteralId}};
 
 use crate::parser::{TokenizedBuffer, op::DialectRegistry};
 
@@ -85,6 +85,9 @@ impl IrAliasValue {
 pub struct IrAlias {
     pub name: IdentifierId,
     pub value: IrAliasValue,
+    /// Source token of the alias name (first identifier token after the sigil).
+    /// `TokenIndex::INVALID` for synthetic aliases.
+    pub name_token: TokenIndex,
 }
 
 /// A named, attributed sub-module block: `module @name #{ attrs } { items }`.
@@ -105,6 +108,11 @@ pub struct IrSubModule {
     pub struct_range: Range<usize>,
     /// Slice into `IrModule::globals`.
     pub global_range: Range<usize>,
+    /// First source token of the `module` keyword.
+    pub src_token: TokenIndex,
+    /// Source token of the `@name` sigil (the `@` token).
+    /// `TokenIndex::INVALID` for anonymous sub-modules.
+    pub name_token: TokenIndex,
 }
 
 #[derive(Debug)]
@@ -127,6 +135,10 @@ pub struct IrModule {
     /// vecs so the dumper can reconstruct grouping and the backend can query
     /// which items inherit a sub-module's attrs.
     pub sub_modules: Vec<IrSubModule>,
+
+    /// First source token of the root CST node (token 0 for top-level modules).
+    /// Used as a fallback anchor for module-level diagnostics.
+    pub src_token: TokenIndex,
 }
 
 impl IrModule {
@@ -140,6 +152,7 @@ impl IrModule {
             aliases: Vec::new(),
             dialect_decls: Vec::new(),
             sub_modules: Vec::new(),
+            src_token: TokenIndex::INVALID,
         }
     }
 

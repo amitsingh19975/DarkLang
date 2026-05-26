@@ -1,4 +1,4 @@
-use dark_lang_common::value_store::{IdentifierId, StringLiteralId};
+use dark_lang_common::{lexer::token_buffer::TokenIndex, value_store::{IdentifierId, StringLiteralId}};
 
 use super::{
     ids::{AttrId, BlockId, OpId, TypeId, ValueId},
@@ -10,6 +10,9 @@ use super::{
 #[derive(Debug)]
 pub struct IrBlock {
     pub label: IdentifierId,
+    /// Source token of the `^label` definition (the `^` sigil token).
+    /// `TokenIndex::INVALID` for synthetic blocks (e.g. `<entry>`).
+    pub label_token: TokenIndex,
     pub args: Vec<ValueId>,
     pub ops: Vec<OpId>,
     /// Predecessor block IDs — region-local indices into the owning `IrRegion::blocks`.
@@ -24,10 +27,16 @@ pub struct IrOp {
     pub op_name: StringLiteralId,
     pub dialect: Option<&'static str>,
     pub operands: Vec<IrOperand>,
+    /// Source token of each operand (parallel to `operands`).
+    /// `TokenIndex::INVALID` for operands without known source position.
+    pub operand_spans: Vec<TokenIndex>,
     pub attrs: AttrId,
     pub type_sig: Option<IrTypeSig>,
     pub regions: Vec<IrRegion>,
     pub loc: Option<IrLoc>,
+    /// First source token of the op-name — used by validation passes for diagnostics.
+    /// `TokenIndex::INVALID` for synthetic ops with no source position.
+    pub src_token: TokenIndex,
     pub is_const: bool,
 }
 
@@ -70,6 +79,12 @@ pub struct IrParam {
     pub ty: TypeId,
     pub name: IdentifierId,
     pub is_const: bool,
+    /// Source token of the `%name` sigil (the `%` token).
+    /// `TokenIndex::INVALID` when the parameter has no source position.
+    pub name_token: TokenIndex,
+    /// Source token of the type annotation (first token of the type node).
+    /// `TokenIndex::INVALID` when no type is written.
+    pub ty_token: TokenIndex,
 }
 
 #[derive(Debug)]
@@ -77,6 +92,11 @@ pub struct IrStructField {
     pub name: IdentifierId,
     pub ty: TypeId,
     pub attrs: AttrId,
+    /// Source token of the field name identifier.
+    pub name_token: TokenIndex,
+    /// Source token of the field type annotation (first token of the type node).
+    /// `TokenIndex::INVALID` when no type is written.
+    pub ty_token: TokenIndex,
 }
 
 #[derive(Debug)]
@@ -85,4 +105,7 @@ pub struct IrStructDef {
     pub type_params: Vec<IrTypeParam>,
     pub fields: Vec<IrStructField>,
     pub attrs: AttrId,
+    /// Source token of the struct name (`@name` — the `@` sigil token).
+    /// `TokenIndex::INVALID` for anonymous structs.
+    pub name_token: TokenIndex,
 }

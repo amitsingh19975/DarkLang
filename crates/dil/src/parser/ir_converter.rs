@@ -193,10 +193,15 @@ impl<'buf> IrConverter<'buf> {
     }
 
     /// Append a blank block to `region_blocks` and return its region-local `BlockId`.
-    fn alloc_block_in(region_blocks: &mut Vec<IrBlock>, label: IdentifierId) -> BlockId {
+    fn alloc_block_in(
+        region_blocks: &mut Vec<IrBlock>,
+        label: IdentifierId,
+        label_token: TokenIndex,
+    ) -> BlockId {
         let id = BlockId::new(region_blocks.len() as i32);
         region_blocks.push(IrBlock {
             label,
+            label_token,
             args: Vec::new(),
             ops: Vec::new(),
             preds: Vec::new(),
@@ -465,6 +470,7 @@ impl<'buf> IrConverter<'buf> {
 // MARK: Converters
 impl<'buf> IrConverter<'buf> {
     fn convert_module(&mut self, node: IrNodeIndex, emitter: &Emitter<'_, TokenIndex>) {
+        self.module.borrow_mut().src_token = self.cst.node(node).first_token;
         let children: Vec<IrNodeIndex> = self.children_of(node).collect();
 
         // Module is a graph region (like MLIR's builtin.module).
@@ -582,7 +588,7 @@ impl<'buf> IrConverter<'buf> {
         let mut func = IrFunction::new_empty(name, AttrId::INVALID);
         func.visibility = super::ir::func::Visibility::Private;
         // Pre-allocate the single entry block.
-        Self::alloc_block_in(&mut func.body.blocks, entry_label);
+        Self::alloc_block_in(&mut func.body.blocks, entry_label, TokenIndex::INVALID);
         self.module.borrow_mut().functions.push(func);
 
         let idx = self.func_idx;
@@ -597,10 +603,10 @@ impl<'buf> IrConverter<'buf> {
         let global_start = self.module.borrow().globals.len();
 
         // Optional @name.
-        let name = self
+        let (name, name_token) = self
             .first_child_of_kind(node, NodeKind::GlobalRef)
-            .map(|n| self.global_ref_name(n).0)
-            .unwrap_or(IdentifierId::INVALID);
+            .map(|n| (self.global_ref_name(n).0, self.cst.node(n).first_token))
+            .unwrap_or((IdentifierId::INVALID, TokenIndex::INVALID));
 
         // Optional inherited attr dict (first AttrDict child of this Module node).
         let attrs = self.extract_attrs(node, emitter);
@@ -618,6 +624,8 @@ impl<'buf> IrConverter<'buf> {
             func_range: func_start..func_end,
             struct_range: struct_start..struct_end,
             global_range: global_start..global_end,
+            src_token: self.cst.node(node).first_token,
+            name_token,
         });
     }
 
@@ -682,13 +690,16 @@ impl<'buf> IrConverter<'buf> {
         self.ssa_map.clear();
         self.block_map.clear();
 
-        let name = self
-            .first_child_of_kind(node, NodeKind::GlobalRef)
+        let name_ref = self.first_child_of_kind(node, NodeKind::GlobalRef);
+        let name = name_ref
             .map(|n| self.global_ref_name(n).0)
             .unwrap_or_else(|| self.intern_ident("<unnamed>"));
+        let name_token = name_ref
+            .map(|n| self.cst.node(n).first_token)
+            .unwrap_or(TokenIndex::INVALID);
 
         let type_params = self.convert_type_params(node, emitter);
-        let ret_ty = self.extract_return_types(node, emitter);
+        let (ret_ty, ret_type_tokens) = self.extract_return_types(node, emitter);
         let attrs = self.extract_attrs(node, emitter);
 
         let visibility = self.extract_func_visibility(node);
@@ -697,8 +708,11 @@ impl<'buf> IrConverter<'buf> {
         let mut func = IrFunction::new_empty(name, attrs);
         func.type_params = type_params;
         func.ret_ty = ret_ty;
+        func.ret_type_tokens = ret_type_tokens;
         func.flags = flags;
         func.visibility = visibility;
+        func.src_token = self.cst.node(node).first_token;
+        func.name_token = name_token;
         self.module.borrow_mut().functions.push(func);
 
         let params = self.convert_params(node, emitter);
@@ -714,8 +728,9 @@ impl<'buf> IrConverter<'buf> {
         &mut self,
         func_node: IrNodeIndex,
         emitter: &Emitter<'_, TokenIndex>,
-    ) -> Vec<TypeId> {
+    ) -> (Vec<TypeId>, Vec<TokenIndex>) {
         let mut types = Vec::new();
+        let mut spans = Vec::new();
         for child in self.children_of(func_node).collect::<Vec<_>>() {
             match self.cst.node(child).kind {
                 NodeKind::ParamList
@@ -727,12 +742,13 @@ impl<'buf> IrConverter<'buf> {
                 | NodeKind::FuncAttrs
                 | NodeKind::ConstAnnot => continue,
                 _ if self.is_type_node(child) => {
+                    spans.push(self.cst.node(child).first_token);
                     types.push(self.convert_type(child, emitter));
                 }
                 _ => continue,
             }
         }
-        types
+        (types, spans)
     }
 
     // == Params
@@ -763,13 +779,19 @@ impl<'buf> IrConverter<'buf> {
         let first_token = self.cst.node(node).first_token;
         let is_const = self.has_child_of_kind(node, NodeKind::ConstAnnot);
 
-        let (name, size) = self
-            .first_child_of_kind(node, NodeKind::ValueId)
+        let name_node = self.first_child_of_kind(node, NodeKind::ValueId);
+        let name_token = name_node
+            .map(|v| self.cst.node(v).first_token)
+            .unwrap_or(TokenIndex::INVALID);
+        let (name, size) = name_node
             .map(|v| self.value_id_name(v))
             .unwrap_or_else(|| (self.intern_ident(&format!("param.{index}")), 0));
 
-        let ty = self
-            .first_type_child(node)
+        let ty_node = self.first_type_child(node);
+        let ty_token = ty_node
+            .map(|t| self.cst.node(t).first_token)
+            .unwrap_or(TokenIndex::INVALID);
+        let ty = ty_node
             .map(|t| self.convert_type(t, emitter))
             .unwrap_or(TypeId::INVALID);
 
@@ -788,15 +810,20 @@ impl<'buf> IrConverter<'buf> {
             ty,
             name,
             is_const,
+            name_token,
+            ty_token,
         }
     }
 
     // == Struct
     fn convert_struct(&mut self, node: IrNodeIndex, emitter: &Emitter<'_, TokenIndex>) {
-        let (name, _) = self
-            .first_child_of_kind(node, NodeKind::GlobalRef)
+        let name_ref = self.first_child_of_kind(node, NodeKind::GlobalRef);
+        let (name, _) = name_ref
             .map(|n| self.global_ref_name(n))
             .unwrap_or_else(|| (self.intern_ident("<struct>"), 0));
+        let name_token = name_ref
+            .map(|n| self.cst.node(n).first_token)
+            .unwrap_or(TokenIndex::INVALID);
 
         let type_params = self.convert_type_params(node, emitter);
         let attrs = self.extract_attrs(node, emitter);
@@ -814,6 +841,7 @@ impl<'buf> IrConverter<'buf> {
             type_params,
             fields,
             attrs,
+            name_token,
         });
     }
 
@@ -823,11 +851,15 @@ impl<'buf> IrConverter<'buf> {
         emitter: &Emitter<'_, TokenIndex>,
     ) -> IrStructField {
         let n = self.cst.node(node);
-        let text = self.token_text(n.first_token);
+        let name_token = n.first_token;
+        let text = self.token_text(name_token);
         let name = self.intern_ident(&text);
 
-        let ty = self
-            .first_type_child(node)
+        let ty_node = self.first_type_child(node);
+        let ty_token = ty_node
+            .map(|t| self.cst.node(t).first_token)
+            .unwrap_or(TokenIndex::INVALID);
+        let ty = ty_node
             .map(|t| self.convert_type(t, emitter))
             .unwrap_or(TypeId::INVALID);
 
@@ -835,6 +867,8 @@ impl<'buf> IrConverter<'buf> {
             name,
             ty,
             attrs: AttrId::INVALID,
+            name_token,
+            ty_token,
         }
     }
 
@@ -853,11 +887,11 @@ impl<'buf> IrConverter<'buf> {
         // Pass 1: allocate IrBlocks and register labels → forward refs work.
         let mut blocks: Vec<IrBlock> = Vec::with_capacity(block_nodes.len());
         for &b in &block_nodes {
-            let label = self
+            let (label, label_token) = self
                 .first_child_of_kind(b, NodeKind::BlockLabel)
-                .map(|l| self.block_label_name(l))
-                .unwrap_or_else(|| self.intern_ident("<block>"));
-            let id = Self::alloc_block_in(&mut blocks, label);
+                .map(|l| (self.block_label_name(l), self.cst.node(l).first_token))
+                .unwrap_or_else(|| (self.intern_ident("<block>"), TokenIndex::INVALID));
+            let id = Self::alloc_block_in(&mut blocks, label, label_token);
             self.block_map.insert(label, id);
         }
 
@@ -1025,7 +1059,9 @@ impl<'buf> IrConverter<'buf> {
             })
             .collect();
 
-        let operands = self.convert_operands(body, dialect_opt, emitter);
+        let operands_with_spans = self.convert_operands(body, dialect_opt, emitter);
+        let operand_spans: Vec<TokenIndex> = operands_with_spans.iter().map(|(_, s)| *s).collect();
+        let operands: Vec<IrOperand> = operands_with_spans.into_iter().map(|(op, _)| op).collect();
         let attrs = self.extract_attrs_with_predicate(body, emitter);
         let type_sig = self.convert_type_sig(body, emitter);
         let loc = self.extract_loc(node);
@@ -1074,16 +1110,19 @@ impl<'buf> IrConverter<'buf> {
             })
             .collect();
 
+        let src_token = self.cst.node(body).first_token;
         let op = IrOp {
             block: block_id,
             results: results.clone(),
             op_name,
             dialect: dialect_opt,
             operands,
+            operand_spans,
             attrs,
             type_sig,
             regions,
             loc,
+            src_token,
             is_const,
         };
         let op_id = self.alloc_op(op);
@@ -1125,11 +1164,13 @@ impl<'buf> IrConverter<'buf> {
         body: IrNodeIndex,
         parent_dialect: Option<&'static str>,
         emitter: &Emitter<'_, TokenIndex>,
-    ) -> Vec<IrOperand> {
+    ) -> Vec<(IrOperand, TokenIndex)> {
         self.children_of(body)
             .collect::<Vec<_>>()
             .into_iter()
-            .filter_map(|c| match self.cst.node(c).kind {
+            .filter_map(|c| {
+                let span = self.cst.node(c).first_token;
+                let operand = match self.cst.node(c).kind {
                 NodeKind::ValueId => {
                     let (name, size) = self.value_id_name(c);
                     let token = self.cst.node(c).first_token;
@@ -1263,6 +1304,8 @@ impl<'buf> IrConverter<'buf> {
                         resolved: false,
                     })
                 }
+                }; // end match on node kind
+                operand.map(|op| (op, span))
             })
             .collect()
     }
@@ -2106,21 +2149,24 @@ impl<'buf> IrConverter<'buf> {
 
     fn convert_alias(&mut self, node: IrNodeIndex, emitter: &Emitter<'_, TokenIndex>) {
         let name = self.alias_name_from_tokens(node);
+        let name_token = TokenIndex::new(self.cst.node(node).first_token.value() + 1);
 
         let value = self.convert_alias_rhs(node, emitter);
         self.module
             .borrow_mut()
             .aliases
-            .push(IrAlias { name, value });
+            .push(IrAlias { name, value, name_token });
     }
 
     fn convert_dialect_alias(&mut self, node: IrNodeIndex, emitter: &Emitter<'_, TokenIndex>) {
         let name = self.alias_name_from_tokens(node);
+        let name_token = TokenIndex::new(self.cst.node(node).first_token.value() + 1);
 
         let value = self.convert_attr_value(node, emitter);
         self.module.borrow_mut().aliases.push(IrAlias {
             name,
             value: IrAliasValue::AttrValue(value),
+            name_token,
         });
     }
 
