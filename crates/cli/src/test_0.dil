@@ -1,49 +1,50 @@
-// == Attr aliases
+// ── Exercises: () type syntax, generic struct alias, type inference ──────────
 
-#id_map   = #affine.map(d0, d1; s0, s1) -> d0 * s0 + d1 * s1;
-#id_map2  = #affine.map(d0, d1; s0, s1) -> d0 * s0 + d1 * s1;
-#row_map  = #affine.map(d0, d1) -> d0;
-#col_map  = #affine.map(d0, d1) -> d1;
-#sym_map  = #affine.map(; s0) -> s0 + 1;
-#identity = #affine.map(d0) -> d0;
+// Type aliases with the new paren type syntax.
+// NB: `!T` here is a plain alias — distinct from a generic param `$T`.
+!T = !ptr(!i32);
+!F32x4  = !vec(!f32, 4);
 
-// string alias
-#msg = "hello";
+// Parameterized type alias: transparent type-level function. Uses like
+// `!PairT(!i32, !f32)` substitute+inline to `!tuple(!i32, !f32)` at resolve.
+!PairT(%A: !type, %B: !type) = !tuple(%A, %B);
 
-// == Module-level ops (arith)
-
-%c0    = arith.const 0 : !i32;
-%c1    = arith.const 1 : !i32;
-%c42   = arith.const 42 : !i64;
-%ftrue = arith.const true;
-%pi_f  = arith.const 3.14 : !f64;
-
-// == Inline affine map invocation
-
-func.def @affine_examples(%A : !mem.ref<!i32, ?, ?, layout = #id_map, space = 1>, %n : !i32, %stride : !i32) -> !i32 {
-    ^entry:
-        // bare result, operands follow
-        %i0 = affine.apply #affine.map(d0; s0) -> d0 * s0 (%n, %stride) : !i32;
-
-        // parens-wrapped result, operands follow
-        %i1 = affine.apply #affine.map(d0; s0) -> (d0 * s0)(%n, %stride) : !i32;
-
-        // alias reference — same map, named
-        %i2 = affine.apply @id_map(%n, %stride) : !i32;
-
-        ctrl.ret %i0 : !i32;
+// Generic struct: params declared `%T: !type`, referenced in fields as `%T`.
+// Type params are values of `!type` — single syntax, no `$` sigil.
+!Pair(%T: !type, %U: !type) = struct.def {
+    first:  %T,
+    second: %U,
 }
 
-// == Functions
-
-func.def @add(%a : !i32, %b : !i32) -> !i32 {
-    ^entry:
-        %res = arith.addi %a, %b : !i32;
-        ctrl.ret %res : !i32;
+// Recursive + nested generic struct.
+!Node(%T: !type) = struct.def {
+    value: %T,
+    next:  !ptr(!Node(%T)),
 }
 
-func.def @mul(%a : !i32, %b : !i32) -> !i32 {
-    ^entry:
-        %res = arith.muli %a, %b : !i32;
-        ctrl.ret %res : !i32;
+// Type inference: arith ops carry no `: !type` — results inferred by the
+// dialect hook. Block args (`%acc : !i32`) seed cross-block flow.
+func.def @sum(%n: !i32) -> !i32 {
+^entry:
+    %0 = arith.const 0 : !i32
+    ctrl.br ^body(%0)
+^body(%acc: !i32):
+    %1 = arith.addi %acc, %n        // inferred: !i32
+    ctrl.ret %1
+}
+
+func.def @clamp(%x: !i32, %lo: !i32) -> !i32 {
+^entry:
+    %c = arith.cmpi slt, %x, %lo    // inferred: !bool
+    %r = arith.select %c, %lo, %x   // inferred: !i32
+    ctrl.ret %r
+}
+
+// Param uses a paren-type alias + a generic type instantiation.
+// `#const %T: !type` = consteval type param (must resolve at compile time,
+// monomorphized). A bare `%rt: !type` would be a constexpr/runtime type value.
+func.def @use_types(#const %T: !type, %p: !T, %pair: !Pair(!i32, !f32), %tup: !PairT(!i32, !f32)) -> !T {
+^entry:
+    %v = arith.const 1 : %T
+    ctrl.ret %p
 }

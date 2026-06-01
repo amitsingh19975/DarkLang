@@ -1,29 +1,27 @@
 use clap::Parser;
 use dark_lang_common::{
-    index::Index,
     lexer::{
         source_manager::SourceManager,
-        token_buffer::{SourceBufferDiagnosticConverter, TokenIndex, TokenizedBuffer},
+        token_buffer::{SourceBufferDiagnosticConverter, TokenizedBuffer},
     },
     value_store::SharedValueStores,
 };
 use dark_lang_diagnostics::{
     consumer::{ColorChoice, Consumer, StreamConsumer},
     converter::LocationConverter,
-    location::Location,
     span::Span,
 };
 use dark_lang_dil::{
     lexer::{lex::lex, tokens::IrTokenKind},
     parser::{
         self,
-        cst::CstPrinter,
         ir::{context::Context, dumper::IrModuleDisplay},
         ops::register_all_dialects,
+        pass::{context::PassContext, manager::PassManager, result::PassResult},
+        passes::{ResolveAliasPass, TypeInferencePass},
     },
 };
 use std::{
-    fs,
     path::PathBuf,
     sync::{Arc, RwLock},
 };
@@ -269,11 +267,23 @@ fn main() {
     if let Some(buf) = result.buf {
         println!("{}", result.cst.display(&buf));
     } else {
-        let module = result.module.unwrap();
+        let mut module = result.module.unwrap();
+
+        let pass_ctx = PassContext::new(context.clone(), consumer.clone());
+        let mut pm = PassManager::new(pass_ctx);
+        pm.add_pass(ResolveAliasPass);
+        pm.add_pass(TypeInferencePass);
+        let pass_result = pm.run(&mut module);
+
+        if pass_result == PassResult::Failure {
+            std::process::exit(1);
+        }
+
         println!("{}", result.cst.display(&module.buf));
         let tmp = IrModuleDisplay {
             module: &module,
             ctx: &context,
+            show_types: true,
         };
         println!("{}", tmp);
     }
