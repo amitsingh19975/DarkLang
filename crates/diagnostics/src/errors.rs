@@ -100,5 +100,11 @@ pub mod diganostic_error {
         UndefinedSsaValue("E054", "Use of undefined SSA value `%{}`.", name: &str);
         UnexpectedModuleItem("E055", "Unexpected module-level item `{}`.", item: &str);
         ImmediateOutOfRange("E056", "Immediate value `{}` is out of range for a {}-bit instruction encoding.", value: &str, bits: u32);
+        ReturnTypeMismatch("E057", "`ctrl.ret` value type `{}` does not match function return type `{}`.", found: &str, expected: &str);
+        ReturnArityMismatch("E058", "`ctrl.ret` returns {} value(s) but function signature expects {}.", got: usize, expected: usize);
+        TypeMismatch("E059", "Type mismatch: operand {} of `{}` has type `{}` but expected `{}`.", idx: usize, op: &str, found: &str, expected: &str);
+        CannotInferType("E060", "Cannot infer type for result `%{}` of `{}`; add an explicit type annotation.", name: &str, op: &str);
+        DuplicateAggregateField("E061", "Duplicate member `{}` in `{}`; member names must be unique.", name: &str, agg: &str);
+        InfiniteType("E062", "Infinitely-sized recursive type `{}`; recursion must pass through a pointer (`!ptr`).", name: &str);
     }
 }
