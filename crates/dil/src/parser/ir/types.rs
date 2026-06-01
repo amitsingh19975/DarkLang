@@ -2,7 +2,7 @@ use dark_lang_common::value_store::{IdentifierId, StringLiteralId};
 
 use super::{
     attr::IrAttrValue,
-    ids::{AttrId, TypeId},
+    ids::{AttrId, AggregateId, TypeId},
     operand::IrOperand,
 };
 
@@ -66,6 +66,13 @@ pub enum IrType {
     /// e.g. `!Vec<!i32>`, `!mem.ref<!f32, #layout { stride = 1 }>`
     Generic(IdentifierId, Vec<IrTypeArg>),
 
+    /// A nominal aggregate type — `struct.def`/`union.def` (`!Pair = struct.def
+    /// {...}`). Identity is the `AggregateId` (by-name/nominal), NOT structural
+    /// over fields, so recursive aggregates (`!Node` containing `!ptr(!Node)`)
+    /// intern finitely. The body (fields, type params, kind) lives in
+    /// `IrModule::aggregates`.
+    Aggregate(AggregateId),
+
     // == Type Values
     // !type — a value whose content IS a type.
     // Examples:
@@ -99,6 +106,28 @@ pub enum IrType {
     Poison,
 }
 
+impl IrType {
+    /// True if a value of this type lives behind a pointer/descriptor, so
+    /// containing it by-value does NOT pull in the inner type's full size — it
+    /// **breaks size-recursion** (a recursive type may legally pass through it,
+    /// and it's the basis for the alias pass's infinite-type check).
+    ///
+    /// Indirection: pointers, function values, memref descriptors, and
+    /// *dynamically*-sized arrays/tensors (a `?` extent ⇒ runtime/heap-backed).
+    /// NOT static- or `%N`-sized arrays, SIMD vectors, complex, tuples, etc.
+    /// (those are inline by-value).
+    ///
+    /// Note: this is "behind a pointer", a stronger claim than merely "sized".
+    pub fn is_indirection(&self) -> bool {
+        match self {
+            IrType::Ptr(_) | IrType::FuncType { .. } | IrType::Memref(..) => true,
+            IrType::Array(_, ArrayDim::Dynamic) => true,
+            IrType::Tensor(_, dims) => dims.iter().any(|d| matches!(d, TensorDim::Dynamic)),
+            _ => false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FloatKind {
     F16,     // half
@@ -112,15 +141,18 @@ pub enum FloatKind {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ArrayDim {
-    Fixed(u64), // !array<!i32, 128>
-    Dynamic,    // !array<!i32, ?>
+    Fixed(u64),            // !array(!i32, 128)
+    Dynamic,               // !array(!i32, ?)
+    Param(IdentifierId),   // !array(!i32, %N) — const-generic dim
 }
 
-/// A vector dimension: fixed `N` or scalable `[N]` (SVE/SME).
+/// A vector dimension: fixed `N`, scalable `[N]` (SVE/SME), or a `%N`
+/// const-generic dim.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum VecDim {
     Fixed(u32),
     Scalable(u32),
+    Param(IdentifierId),
 }
 
 /// Optional memory space qualifier on a memref type.
@@ -145,13 +177,24 @@ pub enum TensorDim {
     Fixed(u64),
     /// A dynamically-determined extent, spelled `?`.
     Dynamic,
+    /// A `%N` const-generic extent.
+    Param(IdentifierId),
 }
 
 #[derive(Debug, Clone)]
 pub enum TypeParamKind {
-    /// $T [ : Constraint ] [ = !default_type ]
+    /// `%T : !type` or `%T : @P + @Q` — a type param, optionally elaborated.
+    /// `elaborators` are `fn(!type) -> !type` symbols (by name, resolved later),
+    /// applied left-to-right to the param at instantiation: the result is the
+    /// param's type, and each may `type.assert` internally to reject (so a pure
+    /// check returns its arg unchanged). Empty = plain `!type`.
+    ///
+    /// They are ordinary functions, NOT required to be `#const`: in this
+    /// (consteval / monomorphization) position they MUST comptime-fold, which
+    /// requires the evaluated path to be pure, deterministic, and terminating —
+    /// checked at the fold attempt, not declared on the function.
     Type {
-        constraint: Option<IdentifierId>,
+        elaborators: Vec<IdentifierId>,
         default: Option<TypeId>,
     },
 

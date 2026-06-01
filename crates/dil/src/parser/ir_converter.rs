@@ -1,6 +1,6 @@
 use std::{borrow::Borrow, cell::RefCell, sync::Arc};
 
-use ahash::AHashMap;
+use ahash::{AHashMap, AHashSet};
 use smallvec::SmallVec;
 use dark_lang_common::{
     index::Index,
@@ -10,7 +10,9 @@ use dark_lang_common::{
 use dark_lang_diagnostics::{
     consumer::Consumer,
     emitter::Emitter,
-    errors::diganostic_error::{DuplicateSsaDefinition, UndefinedSsaValue},
+    errors::diganostic_error::{
+        DuplicateAggregateField, DuplicateSsaDefinition, UndefinedSsaValue,
+    },
     span::Span,
 };
 
@@ -22,14 +24,15 @@ use super::{
     ir::{
         attr::{IrAttrKey, IrAttrValue},
         block::{
-            IrBlock, IrOp, IrParam, IrRegion, IrStructDef, IrStructField, RegionKind,
+            AggregateKind, Block, IrParam, IrAggregateDef, IrAggregateField, Op, OpDetail, Region,
+            RegionKind,
         },
         context::Context,
         dialect::IrDialectDecl,
-        func::{FuncFlags, IrFunction, Visibility},
-        ids::{AttrId, BlockId, OpId, TypeId, ValueId},
-        loc::IrLoc,
-        module::{IrAlias, IrAliasValue, IrModule, IrSubModule},
+        func::{FuncFlags, FuncInfo, Visibility},
+        ids::{AttrId, BlockId, OpId, RegionId, TypeId, ValueId},
+        loc::{IrLoc, TokenSpan, TokenSpanIndex},
+        module::{IrAlias, IrAliasValue, IrModule},
         operand::IrOperand,
         types::{
             ArrayDim, FloatKind, IrType, IrTypeArg, IrTypeParam, IrTypeSig, MemrefDim, TensorDim,
@@ -50,7 +53,6 @@ pub struct IrConverter<'buf> {
 
     arena: bumpalo::Bump,
 
-    func_idx: usize,
     ssa_map: AHashMap<IdentifierId, ValueId>,
     block_map: AHashMap<IdentifierId, BlockId>,
     /// Nesting depth of graph regions currently being converted.
@@ -74,7 +76,6 @@ impl<'buf> IrConverter<'buf> {
             module: RefCell::new(module),
             local_registry: registry,
             arena: bumpalo::Bump::new(),
-            func_idx: 0,
             ssa_map: Default::default(),
             block_map: Default::default(),
             graph_depth: 0,
@@ -103,26 +104,6 @@ impl<'buf> IrConverter<'buf> {
         unsafe {
             let ptr = self.module.as_ptr();
             &*std::ptr::addr_of!((*ptr).buf)
-        }
-    }
-
-    fn func(&self) -> &IrFunction {
-        // SAFETY: func_idx is always a valid index — set to functions.len()
-        // before the function is pushed. &self prevents concurrent mutation.
-        unsafe {
-            let ptr = self.module.as_ptr();
-            let functions = &*std::ptr::addr_of!((*ptr).functions);
-            &functions[self.func_idx]
-        }
-    }
-
-    fn func_mut(&mut self) -> &mut IrFunction {
-        // SAFETY: &mut self guarantees exclusive access — no other borrow of
-        // self.module can exist while this reference is alive.
-        unsafe {
-            let ptr = self.module.as_ptr();
-            let functions = &mut *std::ptr::addr_of_mut!((*ptr).functions);
-            &mut functions[self.func_idx]
         }
     }
 
@@ -175,39 +156,79 @@ impl<'buf> IrConverter<'buf> {
         def: ValueDef,
         name: IdentifierId,
         is_const: bool,
+        name_token: TokenSpanIndex,
     ) -> ValueId {
-        let id = ValueId::new(self.func().values.len() as i32);
-        self.func_mut().values.push(IrValue {
+        self.module.borrow_mut().add_value(IrValue {
             ty,
             def,
             name,
             is_const,
-        });
-        id
+            name_token,
+        })
     }
 
-    fn alloc_op(&mut self, op: IrOp) -> OpId {
-        let id = OpId::new(self.func().ops.len() as i32);
-        self.func_mut().ops.push(op);
-        id
+    fn alloc_op(&mut self, op: Op) -> OpId {
+        self.module.borrow_mut().add_op(op)
     }
 
-    /// Append a blank block to `region_blocks` and return its region-local `BlockId`.
-    fn alloc_block_in(
-        region_blocks: &mut Vec<IrBlock>,
+    /// Allocate a blank block in `region` (arena), append it to the region's
+    /// block list, and return its `BlockId`.
+    fn alloc_block(
+        &mut self,
+        region: RegionId,
         label: IdentifierId,
-        label_token: TokenIndex,
+        label_token: TokenSpanIndex,
     ) -> BlockId {
-        let id = BlockId::new(region_blocks.len() as i32);
-        region_blocks.push(IrBlock {
+        let mut m = self.module.borrow_mut();
+        let id = m.add_block(Block {
             label,
             label_token,
             args: Vec::new(),
             ops: Vec::new(),
             preds: Vec::new(),
             attrs: AttrId::INVALID,
+            parent: region,
         });
+        m.region_mut(region).blocks.push(id);
         id
+    }
+
+    /// Intern a single source token as a length-1 `TokenSpan`, returning its
+    /// `TokenSpanIndex`. Maps `TokenIndex::INVALID` → `TokenSpanIndex::INVALID`
+    /// without interning.
+    fn span(&self, tok: TokenIndex) -> TokenSpanIndex {
+        if !tok.is_valid() {
+            return TokenSpanIndex::INVALID;
+        }
+        self.module
+            .borrow_mut()
+            .intern_token_span(TokenSpan::new(tok, 1))
+    }
+
+    /// Intern a `[start, len]` token span.
+    fn span_len(&self, tok: TokenIndex, len: usize) -> TokenSpanIndex {
+        if !tok.is_valid() {
+            return TokenSpanIndex::INVALID;
+        }
+        self.module
+            .borrow_mut()
+            .intern_token_span(TokenSpan::new(tok, len))
+    }
+
+    /// Intern a span covering a whole CST node, starting at its `first_token`
+    /// with a byte length equal to the summed source width of every token in
+    /// `first_token..=last_token`. Exact (whitespace-free) — a value `%x`
+    /// yields `%`+`x` = 2 bytes, `%foo` yields 4.
+    fn node_text_span(&self, node: IrNodeIndex) -> TokenSpanIndex {
+        let n = self.cst.node(node);
+        let first = n.first_token;
+        if !first.is_valid() {
+            return TokenSpanIndex::INVALID;
+        }
+        let width: usize = (first.value()..=n.last_token.value())
+            .map(|i| self.buf().get_token_text(TokenIndex::new(i)).len())
+            .sum();
+        self.span_len(first, width.max(1))
     }
 
     fn intern_ident(&self, s: &str) -> IdentifierId {
@@ -298,6 +319,82 @@ impl<'buf> IrConverter<'buf> {
                 None
             }
         }
+    }
+
+    /// Walk a type CST subtree and record every type-param use (`%T` in type
+    /// position) as an SSA use. A type param is a value of `!type`; using it in
+    /// a type is a use of that value, so it must be defined (declared) first.
+    /// Emits `UndefinedSsaValue` (E…) for an undeclared `%T`.
+    fn record_type_uses(&mut self, node: IrNodeIndex, emitter: &Emitter<'_, TokenIndex>) {
+        if self.cst.node(node).kind == NodeKind::TypeParam {
+            let pct = self.cst.node(node).first_token; // `%`
+            let ident_tok = TokenIndex::new(pct.value() + 1);
+            let text = self.token_text(ident_tok);
+            let name = self.intern_ident(&text);
+            // `%T` spans sigil + ident → marker length 2.
+            self.use_ssa(name, (pct, 2), emitter);
+            return;
+        }
+
+        // Const-generic dim refs (`!array(!f32, %N)`) are raw `%name` tokens
+        // directly inside this type node — not their own sub-node. Scan the
+        // node's own tokens (skipping any covered by child nodes, which are
+        // recursed below) and record each `%name` as a use.
+        let children: Vec<IrNodeIndex> = self.children_of(node).collect();
+        let child_ranges: Vec<(i32, i32)> = children
+            .iter()
+            .map(|&c| {
+                let cn = self.cst.node(c);
+                (cn.first_token.value(), cn.last_token.value())
+            })
+            .collect();
+        let n = self.cst.node(node);
+        let (first, last) = (n.first_token.value(), n.last_token.value());
+        let mut i = first;
+        while i <= last {
+            if let Some(&(_, end)) = child_ranges.iter().find(|&&(s, e)| i >= s && i <= e) {
+                i = end + 1;
+                continue;
+            }
+            let t = TokenIndex::new(i);
+            if self.token_kind(t) == IrTokenKind::Percentage
+                && i + 1 <= last
+                && self.token_kind(TokenIndex::new(i + 1)) == IrTokenKind::Identifier
+            {
+                let name = self.intern_ident(&self.token_text(TokenIndex::new(i + 1)));
+                self.use_ssa(name, (t, 2), emitter);
+            }
+            i += 1;
+        }
+
+        for c in children {
+            self.record_type_uses(c, emitter);
+        }
+    }
+
+    /// Define `params` as type-param values (`%T : !type`) in a fresh SSA scope,
+    /// returning the saved scope to restore afterwards. Used for aggregate/alias
+    /// bodies, where the params are declared on the alias LHS and referenced in
+    /// the fields / RHS. Each param gets a real `ValueId` (a value of `!type`).
+    fn push_type_param_scope(
+        &mut self,
+        params: &[IrTypeParam],
+    ) -> AHashMap<IdentifierId, ValueId> {
+        let saved = self.ssa_map.clone();
+        let tv = self.ctx.intern_type(IrType::TypeVal);
+        for (i, p) in params.iter().enumerate() {
+            let id = self.alloc_value(
+                tv,
+                ValueDef::FuncParam { index: i as u32 },
+                p.name,
+                true,
+                TokenSpanIndex::INVALID,
+            );
+            // Insert directly (not define_ssa): params come from already-parsed
+            // IrTypeParams without per-param tokens for duplicate diagnostics.
+            self.ssa_map.insert(p.name, id);
+        }
+        saved
     }
 
     fn token_text(&self, t: TokenIndex) -> String {
@@ -408,6 +505,7 @@ impl<'buf> IrConverter<'buf> {
                 | NodeKind::NamedType
                 | NodeKind::GenericType
                 | NodeKind::TypeVal
+                | NodeKind::TypeParam
         )
     }
 
@@ -470,12 +568,12 @@ impl<'buf> IrConverter<'buf> {
 // MARK: Converters
 impl<'buf> IrConverter<'buf> {
     fn convert_module(&mut self, node: IrNodeIndex, emitter: &Emitter<'_, TokenIndex>) {
-        self.module.borrow_mut().src_token = self.cst.node(node).first_token;
         let children: Vec<IrNodeIndex> = self.children_of(node).collect();
 
-        // Module is a graph region (like MLIR's builtin.module).
-        // Pass 1 — pre-allocate SSA results for every module-level op so that
-        // forward references between module-level ops resolve correctly.
+        // Module-level executable ops live directly in the root module op's
+        // block (a Graph region). Pass 1 pre-allocates their SSA results so
+        // forward references between module-level ops resolve.
+        let module_block = self.module.borrow().module_block();
         let module_ops: Vec<IrNodeIndex> = children
             .iter()
             .copied()
@@ -483,14 +581,8 @@ impl<'buf> IrConverter<'buf> {
             .collect();
 
         if !module_ops.is_empty() {
-            let body_func = self.get_or_create_module_body();
-            let saved_func = self.func_idx;
-            self.func_idx = body_func;
-            // Treat the module body block as a single-element "block list"
-            // for the pre-alloc helper.
             self.graph_depth += 1;
             self.prealloc_graph_results(&module_ops, emitter);
-            self.func_idx = saved_func;
             // graph_depth stays elevated for Pass 2 so convert_op reuses the
             // pre-allocated ValueIds.
         }
@@ -499,8 +591,6 @@ impl<'buf> IrConverter<'buf> {
         for child in children {
             match self.cst.node(child).kind {
                 NodeKind::FuncDef => {
-                    // No body = extern declaration; body = definition.
-                    // GENERIC/CONST_EVAL flags derived from attributes after lowering.
                     let is_const = self.has_child_of_kind(child, NodeKind::ConstAnnot);
                     let mut flags = FuncFlags::empty();
                     if is_const {
@@ -508,33 +598,24 @@ impl<'buf> IrConverter<'buf> {
                     }
                     self.convert_function(child, flags, emitter);
                 }
-                NodeKind::StructDef => {
-                    self.convert_struct(child, emitter);
-                }
                 NodeKind::AttrAlias | NodeKind::TypeAlias => {
                     self.convert_alias(child, emitter);
                 }
                 NodeKind::DialectAttr => {
                     self.convert_dialect_alias(child, emitter);
                 }
-                // Nested `module @name #{ attrs } { items }` — recurse and record ranges.
+                // Nested `module { ... }` — recurse, flattening items into the
+                // same arena. (Sub-module grouping not yet modelled as a nested op.)
                 NodeKind::Module => {
-                    self.convert_sub_module(child, emitter);
+                    self.convert_module(child, emitter);
                 }
-                // Module-level ops — routed into the `@<module_body>` sentinel.
+                // Module-level ops — appended to the root module op's block.
                 NodeKind::Op => {
-                    let body_func = self.get_or_create_module_body();
-                    let saved_func = self.func_idx;
-                    self.func_idx = body_func;
-                    let block_id = BlockId::new(0);
-                    if let Some(op_id) = self.convert_op(child, block_id, emitter) {
-                        self.func_mut().body.blocks[0].ops.push(op_id);
+                    if let Some(op_id) = self.convert_op(child, module_block, emitter) {
+                        self.module.borrow_mut().block_mut(module_block).ops.push(op_id);
                     }
-                    self.func_idx = saved_func;
                 }
                 NodeKind::Error => {}
-                // Module metadata nodes (name @ref, attr dict) — consumed by
-                // convert_sub_module; skip here.
                 NodeKind::GlobalRef | NodeKind::AttrDict | NodeKind::ConstAnnot => {}
                 _ => {
                     self.convert_dialect_module_item(child, emitter);
@@ -545,88 +626,6 @@ impl<'buf> IrConverter<'buf> {
         if !module_ops.is_empty() {
             self.graph_depth -= 1;
         }
-
-        // Tag the module body sentinel as a graph region so any later pass
-        // knows the semantics of its single block.
-        if let Some(body_idx) = self.find_module_body_idx() {
-            let saved = self.func_idx;
-            self.func_idx = body_idx;
-            self.func_mut().body.kind = RegionKind::Graph;
-            self.func_idx = saved;
-        }
-    }
-
-    /// Returns the index of the `@<module_body>` sentinel if it exists.
-    fn find_module_body_idx(&self) -> Option<usize> {
-        let name = self.intern_ident("<module_body>");
-        self.module
-            .borrow()
-            .functions
-            .iter()
-            .position(|f| f.name == name)
-    }
-
-    /// Get the index of the implicit `@<module_body>` sentinel function,
-    /// creating it (with one entry block) on first call.
-    fn get_or_create_module_body(&mut self) -> usize {
-        // Sentinel is always the last function — check if it already exists.
-        {
-            let m = self.module.borrow();
-            if let Some(f) = m.functions.last() {
-                let name = self.intern_ident("<module_body>");
-                if f.name == name {
-                    return m.functions.len() - 1;
-                }
-            }
-        }
-
-        let name = self.intern_ident("<module_body>");
-        let entry_label = self.intern_ident("<entry>");
-        let saved = self.func_idx;
-        self.func_idx = self.module.borrow().functions.len();
-
-        let mut func = IrFunction::new_empty(name, AttrId::INVALID);
-        func.visibility = super::ir::func::Visibility::Private;
-        // Pre-allocate the single entry block.
-        Self::alloc_block_in(&mut func.body.blocks, entry_label, TokenIndex::INVALID);
-        self.module.borrow_mut().functions.push(func);
-
-        let idx = self.func_idx;
-        self.func_idx = saved;
-        idx
-    }
-
-    fn convert_sub_module(&mut self, node: IrNodeIndex, emitter: &Emitter<'_, TokenIndex>) {
-        // Snapshot flat-vec lengths before recursing.
-        let func_start = self.module.borrow().functions.len();
-        let struct_start = self.module.borrow().structs.len();
-        let global_start = self.module.borrow().globals.len();
-
-        // Optional @name.
-        let (name, name_token) = self
-            .first_child_of_kind(node, NodeKind::GlobalRef)
-            .map(|n| (self.global_ref_name(n).0, self.cst.node(n).first_token))
-            .unwrap_or((IdentifierId::INVALID, TokenIndex::INVALID));
-
-        // Optional inherited attr dict (first AttrDict child of this Module node).
-        let attrs = self.extract_attrs(node, emitter);
-
-        // Recurse — fills functions/structs/globals in order.
-        self.convert_module(node, emitter);
-
-        let func_end = self.module.borrow().functions.len();
-        let struct_end = self.module.borrow().structs.len();
-        let global_end = self.module.borrow().globals.len();
-
-        self.module.borrow_mut().sub_modules.push(IrSubModule {
-            name,
-            attrs,
-            func_range: func_start..func_end,
-            struct_range: struct_start..struct_end,
-            global_range: global_start..global_end,
-            src_token: self.cst.node(node).first_token,
-            name_token,
-        });
     }
 
     fn convert_dialect_module_item(
@@ -672,21 +671,15 @@ impl<'buf> IrConverter<'buf> {
             ));
     }
 
-    fn convert_type_params(
-        &mut self,
-        _node: IrNodeIndex,
-        _emitter: &Emitter<'_, TokenIndex>,
-    ) -> Vec<IrTypeParam> {
-        // Type params removed — compile-time types use %T: !type #const params instead.
-        Vec::new()
-    }
-
     fn convert_function(
         &mut self,
         node: IrNodeIndex,
         flags: FuncFlags,
         emitter: &Emitter<'_, TokenIndex>,
     ) {
+        // Fresh, isolated scope — module-level SSA values are NOT visible inside
+        // a function body (IsolatedFromAbove). This is what prevents module
+        // value-ids leaking into functions.
         self.ssa_map.clear();
         self.block_map.clear();
 
@@ -698,37 +691,68 @@ impl<'buf> IrConverter<'buf> {
             .map(|n| self.cst.node(n).first_token)
             .unwrap_or(TokenIndex::INVALID);
 
-        let type_params = self.convert_type_params(node, emitter);
         let (ret_ty, ret_type_tokens) = self.extract_return_types(node, emitter);
         let attrs = self.extract_attrs(node, emitter);
-
         let visibility = self.extract_func_visibility(node);
 
-        self.func_idx = self.module.borrow().functions.len();
-        let mut func = IrFunction::new_empty(name, attrs);
-        func.type_params = type_params;
-        func.ret_ty = ret_ty;
-        func.ret_type_tokens = ret_type_tokens;
-        func.flags = flags;
-        func.visibility = visibility;
-        func.src_token = self.cst.node(node).first_token;
-        func.name_token = name_token;
-        self.module.borrow_mut().functions.push(func);
+        // Build the FuncInfo detail record. Type params (`$T`) are NOT stored
+        // separately — they're sugar for `%T : !type` params and live in
+        // `params` (in source order). `type_params` stays empty for functions.
+        let mut info = FuncInfo::new_empty(name, attrs);
+        info.ret_ty = ret_ty;
+        info.ret_type_tokens = ret_type_tokens;
+        info.flags = flags;
+        info.visibility = visibility;
+        info.src_token = self.span(self.cst.node(node).first_token);
+        info.name_token = self.span(name_token);
+        let fid = self.module.borrow_mut().add_func(info);
+
+        // Build the func op, register its symbol, append to the module block.
+        // Flags (incl. ISOLATED_FROM_ABOVE) come from the func dialect, not
+        // hardcoded here — same source as every other op's flags.
+        let op_name = self.intern_string_lit("func.def");
+        let op_flags = self
+            .local_registry
+            .find_dialect("func")
+            .or_else(|| self.ctx.dialects.read().find_dialect("func"))
+            .map(|d| d.flags("func.def"))
+            .unwrap_or(OpFlags::empty());
+        let module_block = self.module.borrow().module_block();
+        let mut op = Op::new(op_name);
+        op.detail = OpDetail::Func(fid);
+        op.flags = op_flags;
+        op.parent = module_block;
+        op.src_token = self.span(self.cst.node(node).first_token);
+        let op_id = self.alloc_op(op);
+        {
+            let mut m = self.module.borrow_mut();
+            m.func_mut(fid).op = op_id;
+            m.define_symbol(name, op_id);
+            m.block_mut(module_block).ops.push(op_id);
+        }
 
         let params = self.convert_params(node, emitter);
-        self.func_mut().params = params;
+        self.module.borrow_mut().func_mut(fid).params = params;
 
         if let Some(region) = self.first_child_of_kind(node, NodeKind::Region) {
-            let ir_region = self.convert_region(region, RegionKind::SsaCfg, emitter);
-            self.func_mut().body = ir_region;
+            let body = self.convert_region(region, RegionKind::SsaCfg, op_id, emitter);
+            let mut m = self.module.borrow_mut();
+            m.func_mut(fid).body = body;
+            m.op_mut(op_id).regions.push(body);
         }
+
+        // Record type-param uses across the whole function (param types, return
+        // types, body op type sigs). Done last so every `%T : !type` param and
+        // body SSA def is already registered — `%T` in type position resolves
+        // as a use, and an undeclared `%T` is reported.
+        self.record_type_uses(node, emitter);
     }
 
     fn extract_return_types(
         &mut self,
         func_node: IrNodeIndex,
         emitter: &Emitter<'_, TokenIndex>,
-    ) -> (Vec<TypeId>, Vec<TokenIndex>) {
+    ) -> (Vec<TypeId>, Vec<TokenSpanIndex>) {
         let mut types = Vec::new();
         let mut spans = Vec::new();
         for child in self.children_of(func_node).collect::<Vec<_>>() {
@@ -742,7 +766,8 @@ impl<'buf> IrConverter<'buf> {
                 | NodeKind::FuncAttrs
                 | NodeKind::ConstAnnot => continue,
                 _ if self.is_type_node(child) => {
-                    spans.push(self.cst.node(child).first_token);
+                    let span = self.span(self.cst.node(child).first_token);
+                    spans.push(span);
                     types.push(self.convert_type(child, emitter));
                 }
                 _ => continue,
@@ -761,6 +786,9 @@ impl<'buf> IrConverter<'buf> {
             return Vec::new();
         };
 
+        // One ordered list. Every param is `%name : !ty`. A param typed `!type`
+        // is a type param (identified later by `ty == TypeVal`); order is
+        // preserved so `(%T: !type, %x: %T)` (dependent) works.
         self.children_of(list)
             .filter(|&c| self.cst.node(c).kind == NodeKind::Param)
             .collect::<Vec<_>>()
@@ -776,24 +804,48 @@ impl<'buf> IrConverter<'buf> {
         index: usize,
         emitter: &Emitter<'_, TokenIndex>,
     ) -> IrParam {
-        let first_token = self.cst.node(node).first_token;
         let is_const = self.has_child_of_kind(node, NodeKind::ConstAnnot);
 
         let name_node = self.first_child_of_kind(node, NodeKind::ValueId);
-        let name_token = name_node
-            .map(|v| self.cst.node(v).first_token)
-            .unwrap_or(TokenIndex::INVALID);
         let (name, size) = name_node
             .map(|v| self.value_id_name(v))
             .unwrap_or_else(|| (self.intern_ident(&format!("param.{index}")), 0));
+        // SSA-def diagnostic points at `%name` (the ValueId), not a leading
+        // `#const`; fall back to the param node's first token if name absent.
+        let name_first = name_node
+            .map(|v| self.cst.node(v).first_token)
+            .unwrap_or_else(|| self.cst.node(node).first_token);
+        let name_token = name_node
+            .map(|v| self.node_text_span(v))
+            .unwrap_or(TokenSpanIndex::INVALID);
+
+        // `%a : @P + @Q` — elaborated type param. The bound implies a `!type`
+        // kind; the elaborator symbols are stored, applied/checked at mono.
+        let bound = self.first_child_of_kind(node, NodeKind::ParamBound);
+        let elaborators: Vec<IdentifierId> = bound
+            .map(|b| {
+                self.children_of(b)
+                    .filter(|&c| self.cst.node(c).kind == NodeKind::GlobalRef)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .map(|g| self.global_ref_name(g).0)
+                    .collect()
+            })
+            .unwrap_or_default();
 
         let ty_node = self.first_type_child(node);
-        let ty_token = ty_node
-            .map(|t| self.cst.node(t).first_token)
-            .unwrap_or(TokenIndex::INVALID);
-        let ty = ty_node
-            .map(|t| self.convert_type(t, emitter))
-            .unwrap_or(TypeId::INVALID);
+        let ty_token = self.span(
+            ty_node
+                .map(|t| self.cst.node(t).first_token)
+                .unwrap_or(TokenIndex::INVALID),
+        );
+        let ty = if bound.is_some() {
+            self.ctx.intern_type(IrType::TypeVal)
+        } else {
+            ty_node
+                .map(|t| self.convert_type(t, emitter))
+                .unwrap_or(TypeId::INVALID)
+        };
 
         let id = self.alloc_value(
             ty,
@@ -802,68 +854,116 @@ impl<'buf> IrConverter<'buf> {
             },
             name,
             is_const,
+            name_token,
         );
-        self.define_ssa(name, id, (first_token, size), emitter);
+        self.define_ssa(name, id, (name_first, size), emitter);
 
         IrParam {
             value: id,
             ty,
             name,
             is_const,
+            elaborators,
             name_token,
             ty_token,
         }
     }
 
     // == Struct
-    fn convert_struct(&mut self, node: IrNodeIndex, emitter: &Emitter<'_, TokenIndex>) {
-        let name_ref = self.first_child_of_kind(node, NodeKind::GlobalRef);
-        let (name, _) = name_ref
-            .map(|n| self.global_ref_name(n))
-            .unwrap_or_else(|| (self.intern_ident("<struct>"), 0));
-        let name_token = name_ref
-            .map(|n| self.cst.node(n).first_token)
-            .unwrap_or(TokenIndex::INVALID);
-
-        let type_params = self.convert_type_params(node, emitter);
+    /// Build an `IrAggregateDef` from a `StructDef` CST node. `name`/`name_token`
+    /// and generic `type_params` come from the alias LHS
+    /// (`!Node(%T: !type) = struct.def {...}`).
+    fn build_aggregate_def(
+        &mut self,
+        node: IrNodeIndex,
+        name: IdentifierId,
+        name_token: TokenSpanIndex,
+        type_params: Vec<IrTypeParam>,
+        emitter: &Emitter<'_, TokenIndex>,
+    ) -> IrAggregateDef {
         let attrs = self.extract_attrs(node, emitter);
 
-        let fields: Vec<IrStructField> = self
-            .children_of(node)
-            .filter(|&c| self.cst.node(c).kind == NodeKind::StructField)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .map(|f| self.convert_struct_field(f, emitter))
-            .collect();
+        // Kind comes from the owning dialect (`struct`/`union`/…), keyed off the
+        // def's keyword token — no hardcoded mapping here.
+        let kw = self.token_text(self.cst.node(node).first_token);
+        let op = format!("{kw}.def");
+        let kind = self
+            .local_registry
+            .find_dialect(&kw)
+            .or_else(|| self.ctx.dialects.read().find_dialect(&kw))
+            .and_then(|d| d.aggregate_kind(&op))
+            .unwrap_or(AggregateKind::Struct);
 
-        self.module.borrow_mut().structs.push(IrStructDef {
+        // Field types reference the generic params (`%T`) declared on the LHS —
+        // define them in a temporary scope so field-type `%T` uses resolve, then
+        // restore (params don't leak past the aggregate body).
+        let saved = self.push_type_param_scope(&type_params);
+        let field_nodes: Vec<IrNodeIndex> = self
+            .children_of(node)
+            .filter(|&c| self.cst.node(c).kind == NodeKind::AggregateField)
+            .collect();
+        let fields: Vec<IrAggregateField> = field_nodes
+            .iter()
+            .map(|&f| {
+                if let Some(ty_node) = self.first_type_child(f) {
+                    self.record_type_uses(ty_node, emitter);
+                }
+                self.convert_aggregate_field(f, emitter)
+            })
+            .collect();
+        self.ssa_map = saved;
+
+        // Member names must be unique — `union.def`/`struct.def` access is by
+        // name, so a duplicate is ambiguous. (Repeated member *types* are fine,
+        // e.g. two `!i32` views of a union.)
+        let agg_name = self.get_ident(name).to_string();
+        let mut seen: AHashSet<IdentifierId> = AHashSet::with_capacity(fields.len());
+        for &fnode in &field_nodes {
+            let tok = self.cst.node(fnode).first_token;
+            let text = self.token_text(tok);
+            let fname = self.intern_ident(&text);
+            if !seen.insert(fname) {
+                emitter
+                    .error(tok, DuplicateAggregateField::message(&text, &agg_name))
+                    .code(DuplicateAggregateField::CODE)
+                    .set_primary_marker_len(text.len())
+                    .emit()
+                    .ok();
+            }
+        }
+
+        IrAggregateDef {
             name,
+            kind,
             type_params,
             fields,
             attrs,
             name_token,
-        });
+        }
     }
 
-    fn convert_struct_field(
+    fn convert_aggregate_field(
         &mut self,
         node: IrNodeIndex,
         emitter: &Emitter<'_, TokenIndex>,
-    ) -> IrStructField {
+    ) -> IrAggregateField {
         let n = self.cst.node(node);
-        let name_token = n.first_token;
-        let text = self.token_text(name_token);
+        let name_tok = n.first_token;
+        let text = self.token_text(name_tok);
         let name = self.intern_ident(&text);
+        let name_token = self.span(name_tok);
 
         let ty_node = self.first_type_child(node);
+        // Span the whole type (`!Node(%T)`), not just its first token, so
+        // diagnostics underline the full type reference.
         let ty_token = ty_node
-            .map(|t| self.cst.node(t).first_token)
-            .unwrap_or(TokenIndex::INVALID);
+            .map(|t| self.node_text_span(t))
+            .unwrap_or(TokenSpanIndex::INVALID);
         let ty = ty_node
             .map(|t| self.convert_type(t, emitter))
             .unwrap_or(TypeId::INVALID);
 
-        IrStructField {
+        IrAggregateField {
             name,
             ty,
             attrs: AttrId::INVALID,
@@ -877,22 +977,32 @@ impl<'buf> IrConverter<'buf> {
         &mut self,
         node: IrNodeIndex,
         kind: RegionKind,
+        parent_op: OpId,
         emitter: &Emitter<'_, TokenIndex>,
-    ) -> IrRegion {
+    ) -> RegionId {
         let block_nodes: Vec<IrNodeIndex> = self
             .children_of(node)
             .filter(|&c| self.cst.node(c).kind == NodeKind::Block)
             .collect();
 
-        // Pass 1: allocate IrBlocks and register labels → forward refs work.
-        let mut blocks: Vec<IrBlock> = Vec::with_capacity(block_nodes.len());
+        let region = self.module.borrow_mut().add_region(Region {
+            blocks: Vec::new(),
+            kind,
+            parent: parent_op,
+            params: Vec::new(),
+        });
+
+        // Pass 1: allocate blocks (arena) and register labels → forward refs work.
+        let mut block_ids: Vec<BlockId> = Vec::with_capacity(block_nodes.len());
         for &b in &block_nodes {
-            let (label, label_token) = self
+            let (label, label_tok) = self
                 .first_child_of_kind(b, NodeKind::BlockLabel)
                 .map(|l| (self.block_label_name(l), self.cst.node(l).first_token))
                 .unwrap_or_else(|| (self.intern_ident("<block>"), TokenIndex::INVALID));
-            let id = Self::alloc_block_in(&mut blocks, label, label_token);
+            let label_token = self.span(label_tok);
+            let id = self.alloc_block(region, label, label_token);
             self.block_map.insert(label, id);
+            block_ids.push(id);
         }
 
         // Graph regions: pre-pass registers every result-bind in ssa_map before
@@ -904,15 +1014,14 @@ impl<'buf> IrConverter<'buf> {
 
         // Pass 2: fill block contents.
         for (i, &block_node) in block_nodes.iter().enumerate() {
-            let block_id = BlockId::new(i as i32);
-            self.convert_block_into(&mut blocks, block_node, block_id, emitter);
+            self.convert_block_into(block_ids[i], block_node, emitter);
         }
 
         if kind == RegionKind::Graph {
             self.graph_depth -= 1;
         }
 
-        IrRegion { blocks, kind, params: Vec::new() }
+        region
     }
 
     /// Pre-pass for graph regions: walk every direct-child op of every block,
@@ -933,12 +1042,14 @@ impl<'buf> IrConverter<'buf> {
                 .collect();
             for op_node in op_nodes {
                 let binds = self.extract_result_binds(op_node);
-                for (i, ((name, size), token)) in binds.into_iter().enumerate() {
+                for (i, ((name, size), token, vnode)) in binds.into_iter().enumerate() {
+                    let name_token = self.node_text_span(vnode);
                     let id = self.alloc_value(
                         TypeId::INVALID,
                         ValueDef::OpResult { op: OpId::INVALID, index: i as u32 },
                         name,
                         false,
+                        name_token,
                     );
                     self.define_ssa(name, id, (token, size), emitter);
                 }
@@ -949,9 +1060,8 @@ impl<'buf> IrConverter<'buf> {
     // == Block
     fn convert_block_into(
         &mut self,
-        region_blocks: &mut Vec<IrBlock>, // region being built — NOT part of self
-        node: IrNodeIndex,
         block_id: BlockId,
+        node: IrNodeIndex,
         emitter: &Emitter<'_, TokenIndex>,
     ) {
         debug_assert!(block_id.is_valid());
@@ -959,21 +1069,19 @@ impl<'buf> IrConverter<'buf> {
         // Block args
         if let Some(args_node) = self.first_child_of_kind(node, NodeKind::BlockArgs) {
             let args = self.convert_block_args(args_node, block_id, emitter);
-            region_blocks[block_id.value() as usize].args = args;
+            self.module.borrow_mut().block_mut(block_id).args = args;
         }
 
-        // Ops — collect first (convert_op needs &mut self), then assign.
+        // Ops — collect first (convert_op needs &mut self), then append.
         let op_nodes: Vec<IrNodeIndex> = self
             .children_of(node)
             .filter(|&c| self.cst.node(c).kind == NodeKind::Op)
             .collect();
-        let mut op_ids: Vec<OpId> = Vec::new();
         for op_node in op_nodes {
             if let Some(op_id) = self.convert_op(op_node, block_id, emitter) {
-                op_ids.push(op_id);
+                self.module.borrow_mut().block_mut(block_id).ops.push(op_id);
             }
         }
-        region_blocks[block_id.value() as usize].ops = op_ids;
     }
 
     fn convert_block_args(
@@ -989,8 +1097,8 @@ impl<'buf> IrConverter<'buf> {
             .enumerate()
             .map(|(i, arg)| {
                 let first_token = self.cst.node(arg).first_token;
-                let (name, size) = self
-                    .first_child_of_kind(arg, NodeKind::ValueId)
+                let value_node = self.first_child_of_kind(arg, NodeKind::ValueId);
+                let (name, size) = value_node
                     .map(|v| self.value_id_name(v))
                     .unwrap_or_else(|| (self.intern_ident(&format!("arg.{i}")), 0));
 
@@ -999,6 +1107,9 @@ impl<'buf> IrConverter<'buf> {
                     .map(|t| self.convert_type(t, emitter))
                     .unwrap_or(TypeId::INVALID);
 
+                let name_token = value_node
+                    .map(|v| self.node_text_span(v))
+                    .unwrap_or(TokenSpanIndex::INVALID);
                 let id = self.alloc_value(
                     ty,
                     ValueDef::BlockArg {
@@ -1007,6 +1118,7 @@ impl<'buf> IrConverter<'buf> {
                     },
                     name,
                     false,
+                    name_token,
                 );
                 self.define_ssa(name, id, (first_token, size), emitter);
                 id
@@ -1032,58 +1144,73 @@ impl<'buf> IrConverter<'buf> {
                 OpKind::Unknown => (self.reconstruct_op_name(body), None),
             };
 
+        // Allocate the op id up front so result values and child regions can
+        // reference it (no post-hoc fixup of OpResult.op needed for fresh values).
+        let op_id = self.alloc_op(Op::new(op_name));
+
         let result_binds = self.extract_result_binds(node);
         let results: Vec<ValueId> = result_binds
             .into_iter()
             .enumerate()
-            .map(|(i, ((name, size), token))| {
+            .map(|(i, ((name, size), token, vnode))| {
                 // Inside a graph region the pre-pass already allocated this
-                // ValueId and registered it in ssa_map — reuse it so the
-                // index stays stable and the op-fixup below works correctly.
+                // ValueId and registered it in ssa_map — reuse it.
                 if self.graph_depth > 0 {
                     if let Some(&id) = self.ssa_map.get(&name) {
                         return id;
                     }
                 }
+                let name_token = self.node_text_span(vnode);
                 let id = self.alloc_value(
                     TypeId::INVALID, // filled by type inference pass
                     ValueDef::OpResult {
-                        op: OpId::INVALID,
+                        op: op_id,
                         index: i as u32,
                     },
                     name,
                     false,
+                    name_token,
                 );
                 self.define_ssa(name, id, (token, size), emitter);
                 id
             })
             .collect();
 
+        // Point every result value at this op (covers graph-region reuse where
+        // the pre-pass left `op = INVALID`).
+        for &val_id in &results {
+            if let ValueDef::OpResult { op, .. } =
+                &mut self.module.borrow_mut().value_mut(val_id).def
+            {
+                *op = op_id;
+            }
+        }
+
         let operands_with_spans = self.convert_operands(body, dialect_opt, emitter);
-        let operand_spans: Vec<TokenIndex> = operands_with_spans.iter().map(|(_, s)| *s).collect();
+        let operand_spans: Vec<TokenSpanIndex> =
+            operands_with_spans.iter().map(|(_, s)| *s).collect();
         let operands: Vec<IrOperand> = operands_with_spans.into_iter().map(|(op, _)| op).collect();
         let attrs = self.extract_attrs_with_predicate(body, emitter);
         let type_sig = self.convert_type_sig(body, emitter);
         let loc = self.extract_loc(node);
         let op_name_str = self.module.borrow().get_string(op_name).to_owned();
-        let region_kind = dialect_opt
+        // Structural/semantic flags for this op, from its dialect.
+        let op_flags = dialect_opt
             .and_then(|d| {
                 self.local_registry
                     .find_dialect(d)
                     .or_else(|| self.ctx.dialects.read().find_dialect(d))
             })
-            .map(|d| {
-                let flags = d.flags(&op_name_str);
-                if flags.contains(OpFlags::HAS_GRAPH_REGION) {
-                    RegionKind::Graph
-                } else if flags.contains(OpFlags::HAS_CALLABLE_REGION) {
-                    RegionKind::Callable
-                } else {
-                    RegionKind::SsaCfg
-                }
-            })
-            .unwrap_or(RegionKind::SsaCfg);
-        let regions: Vec<IrRegion> = self
+            .map(|d| d.flags(&op_name_str))
+            .unwrap_or(OpFlags::empty());
+        let region_kind = if op_flags.contains(OpFlags::HAS_GRAPH_REGION) {
+            RegionKind::Graph
+        } else if op_flags.contains(OpFlags::HAS_CALLABLE_REGION) {
+            RegionKind::Callable
+        } else {
+            RegionKind::SsaCfg
+        };
+        let regions: Vec<RegionId> = self
             .children_of(body)
             .filter(|&c| self.cst.node(c).kind == NodeKind::Region)
             .collect::<Vec<_>>()
@@ -1100,39 +1227,33 @@ impl<'buf> IrConverter<'buf> {
                 } else {
                     (Vec::new(), None)
                 };
-                let mut region = self.convert_region(r, region_kind, emitter);
-                region.params = params;
+                let rid = self.convert_region(r, region_kind, op_id, emitter);
+                self.module.borrow_mut().region_mut(rid).params = params;
                 self.block_map = saved_blocks;
                 if let Some(s) = saved_ssa {
                     self.ssa_map = s;
                 }
-                region
+                rid
             })
             .collect();
 
-        let src_token = self.cst.node(body).first_token;
-        let op = IrOp {
-            block: block_id,
-            results: results.clone(),
-            op_name,
-            dialect: dialect_opt,
-            operands,
-            operand_spans,
-            attrs,
-            type_sig,
-            regions,
-            loc,
-            src_token,
-            is_const,
-        };
-        let op_id = self.alloc_op(op);
-
-        for &val_id in &results {
-            if let ValueDef::OpResult { op, .. } =
-                &mut self.func_mut().values[val_id.value() as usize].def
-            {
-                *op = op_id;
-            }
+        let src_token = self.span(self.cst.node(body).first_token);
+        {
+            let mut m = self.module.borrow_mut();
+            let op = m.op_mut(op_id);
+            op.dialect = dialect_opt;
+            op.operands = operands;
+            op.operand_spans = operand_spans;
+            op.results = results;
+            op.regions = regions;
+            op.attrs = attrs;
+            op.type_sig = type_sig;
+            op.loc = loc;
+            op.src_token = src_token;
+            op.op_name_token = src_token;
+            op.parent = block_id;
+            op.is_const = is_const;
+            op.flags = op_flags;
         }
 
         Some(op_id)
@@ -1147,13 +1268,13 @@ impl<'buf> IrConverter<'buf> {
     fn extract_result_binds(
         &self,
         op_node: IrNodeIndex,
-    ) -> Vec<((IdentifierId, usize), TokenIndex)> {
+    ) -> Vec<((IdentifierId, usize), TokenIndex, IrNodeIndex)> {
         let Some(bind) = self.first_child_of_kind(op_node, NodeKind::ResultBind) else {
             return Vec::new();
         };
         self.children_of(bind)
             .filter(|&c| self.cst.node(c).kind == NodeKind::ValueId)
-            .map(|c| (self.value_id_name(c), self.cst.node(c).first_token))
+            .map(|c| (self.value_id_name(c), self.cst.node(c).first_token, c))
             .collect()
     }
 
@@ -1164,17 +1285,16 @@ impl<'buf> IrConverter<'buf> {
         body: IrNodeIndex,
         parent_dialect: Option<&'static str>,
         emitter: &Emitter<'_, TokenIndex>,
-    ) -> Vec<(IrOperand, TokenIndex)> {
+    ) -> Vec<(IrOperand, TokenSpanIndex)> {
         self.children_of(body)
             .collect::<Vec<_>>()
             .into_iter()
             .filter_map(|c| {
-                let span = self.cst.node(c).first_token;
+                let first_token = self.cst.node(c).first_token;
                 let operand = match self.cst.node(c).kind {
                 NodeKind::ValueId => {
                     let (name, size) = self.value_id_name(c);
-                    let token = self.cst.node(c).first_token;
-                    self.use_ssa(name, (token, size), emitter)
+                    self.use_ssa(name, (first_token, size), emitter)
                         .map(IrOperand::Ssa)
                 }
                 NodeKind::GlobalRef => Some(IrOperand::Global(self.global_ref_name(c).0)),
@@ -1279,7 +1399,7 @@ impl<'buf> IrConverter<'buf> {
                 | NodeKind::CastTypeSig
                 | NodeKind::ArithPredicate  // extracted separately into attrs
                 | NodeKind::Region
-                | NodeKind::ParamList       // closure params — stored in IrRegion::params
+                | NodeKind::ParamList       // closure params — stored in Region::params
                 | NodeKind::ConstAnnot
                 | NodeKind::LocAnnot => None,
                 k if k.is_type() => None, // bare type nodes (e.g. `-> !i32` return annotation on func.closure)
@@ -1305,7 +1425,8 @@ impl<'buf> IrConverter<'buf> {
                     })
                 }
                 }; // end match on node kind
-                operand.map(|op| (op, span))
+                let _ = first_token;
+                operand.map(|op| (op, self.node_text_span(c)))
             })
             .collect()
     }
@@ -1475,6 +1596,15 @@ impl<'buf> IrConverter<'buf> {
             NodeKind::BoolType => IrType::Bool,
             NodeKind::NeverType => IrType::Never,
             NodeKind::TypeVal => IrType::TypeVal,
+
+            // `%T` — type-param reference (value of `!type` in type position).
+            // first_token is `%`; ident at +1.
+            NodeKind::TypeParam => {
+                let n = self.cst.node(node);
+                let ident_tok = TokenIndex::new(n.first_token.value() + 1);
+                let text = self.token_text(ident_tok);
+                IrType::TypeParam(self.intern_ident(&text))
+            }
 
             NodeKind::IntegerType => {
                 // first_token is '!' (Bang); the type name identifier is at first_token + 1.
@@ -1691,6 +1821,11 @@ impl<'buf> IrConverter<'buf> {
                     return ArrayDim::Fixed(v);
                 }
                 IrTokenKind::Question => return ArrayDim::Dynamic,
+                // `%N` const-generic dim — ident follows the sigil.
+                IrTokenKind::Percentage => {
+                    let name = self.intern_ident(&self.token_text(TokenIndex::new(i + 1)));
+                    return ArrayDim::Param(name);
+                }
                 _ => {}
             }
         }
@@ -1713,6 +1848,10 @@ impl<'buf> IrConverter<'buf> {
                     } else {
                         return VecDim::Fixed(v);
                     }
+                }
+                IrTokenKind::Percentage => {
+                    let name = self.intern_ident(&self.token_text(TokenIndex::new(i + 1)));
+                    return VecDim::Param(name);
                 }
                 _ => {}
             }
@@ -1756,6 +1895,10 @@ impl<'buf> IrConverter<'buf> {
                 }
                 IrTokenKind::Question => {
                     dims.push(TensorDim::Dynamic);
+                }
+                IrTokenKind::Percentage => {
+                    let name = self.intern_ident(&self.token_text(TokenIndex::new(i + 1)));
+                    dims.push(TensorDim::Param(name));
                 }
                 _ => {}
             }
@@ -1913,9 +2056,10 @@ impl<'buf> IrConverter<'buf> {
         // If there is an ArithPredicate child, add "predicate" = Str(keyword).
         if let Some(pred_node) = self.first_child_of_kind(body, NodeKind::ArithPredicate) {
             let cn = self.cst.node(pred_node);
+            let span = self.span(cn.first_token);
             let text = self.token_text(cn.first_token);
-            let key = IrAttrKey::Ident(self.intern_ident("predicate"));
-            let val = IrAttrValue::Str(self.intern_string_lit(&text));
+            let key = IrAttrKey::Ident(self.intern_ident("predicate"), span);
+            let val = IrAttrValue::Str(self.intern_string_lit(&text), span);
             entries.push((key, val));
         }
 
@@ -1957,10 +2101,10 @@ impl<'buf> IrConverter<'buf> {
                             i += 1; // consume value node
                             self.convert_attr_value(next, emitter)
                         } else {
-                            IrAttrValue::Unit
+                            IrAttrValue::Unit(self.span(self.cst.node(next).first_token))
                         }
                     } else {
-                        IrAttrValue::Unit
+                        IrAttrValue::Unit(TokenSpanIndex::INVALID)
                     };
                     entries.push((key, value));
                 }
@@ -1974,7 +2118,7 @@ impl<'buf> IrConverter<'buf> {
                         .map(|c| self.cst.node(c).first_token)
                         .unwrap_or(TokenIndex::new(cn.last_token.value() + 1));
                     let (name_str, _) = self.normalize_ident(name_start, name_end);
-                    let key = IrAttrKey::Str(self.intern_string_lit(name_str));
+                    let key = IrAttrKey::Str(self.intern_string_lit(name_str), self.span(name_start));
                     let value = self.convert_attr_value(child, emitter);
                     entries.push((key, value));
                 }
@@ -1992,22 +2136,23 @@ impl<'buf> IrConverter<'buf> {
     /// Convert a key node (Name / Literal / GlobalRef) into an `IrAttrKey`.
     fn node_as_attr_key(&self, node: IrNodeIndex) -> IrAttrKey {
         let cn = self.cst.node(node);
+        let span = self.span(cn.first_token);
         match cn.kind {
             NodeKind::Name => {
                 let id = self
                     .assemble_ident(cn.first_token, TokenIndex::new(cn.last_token.value() + 1))
                     .0;
-                IrAttrKey::Ident(id)
+                IrAttrKey::Ident(id, span)
             }
             NodeKind::Literal => {
                 let text = self.token_text(cn.first_token);
                 let trimmed = text.trim_matches('"');
-                IrAttrKey::Str(self.intern_string_lit(trimmed))
+                IrAttrKey::Str(self.intern_string_lit(trimmed), span)
             }
-            NodeKind::GlobalRef => IrAttrKey::Global(self.global_ref_name(node).0),
+            NodeKind::GlobalRef => IrAttrKey::Global(self.global_ref_name(node).0, span),
             _ => {
                 let text = self.token_text(cn.first_token);
-                IrAttrKey::Ident(self.intern_ident(&text))
+                IrAttrKey::Ident(self.intern_ident(&text), span)
             }
         }
     }
@@ -2018,30 +2163,31 @@ impl<'buf> IrConverter<'buf> {
         emitter: &Emitter<'_, TokenIndex>,
     ) -> IrAttrValue {
         let kind = self.cst.node(node).kind;
+        let span = self.span(self.cst.node(node).first_token);
         match kind {
             NodeKind::Literal => match self.convert_literal_node(node, emitter) {
-                Some(IrOperand::IntLit { id, .. }) => IrAttrValue::Int(id),
-                Some(IrOperand::RealLit { id, .. }) => IrAttrValue::Real(id),
-                Some(IrOperand::BoolLit(v)) => IrAttrValue::Bool(v),
-                Some(IrOperand::StrLit(id)) => IrAttrValue::Str(id),
-                _ => IrAttrValue::Unit,
+                Some(IrOperand::IntLit { id, .. }) => IrAttrValue::Int(id, span),
+                Some(IrOperand::RealLit { id, .. }) => IrAttrValue::Real(id, span),
+                Some(IrOperand::BoolLit(v)) => IrAttrValue::Bool(v, span),
+                Some(IrOperand::StrLit(id)) => IrAttrValue::Str(id, span),
+                _ => IrAttrValue::Unit(span),
             },
             NodeKind::NegLiteral => match self.convert_neg_literal(node, emitter) {
-                Some(IrOperand::IntLit { id, .. }) => IrAttrValue::Int(id),
-                Some(IrOperand::RealLit { id, .. }) => IrAttrValue::Real(id),
-                _ => IrAttrValue::Unit,
+                Some(IrOperand::IntLit { id, .. }) => IrAttrValue::Int(id, span),
+                Some(IrOperand::RealLit { id, .. }) => IrAttrValue::Real(id, span),
+                _ => IrAttrValue::Unit(span),
             },
-            NodeKind::GlobalRef => IrAttrValue::Global(self.global_ref_name(node).0),
+            NodeKind::GlobalRef => IrAttrValue::Global(self.global_ref_name(node).0, span),
             NodeKind::Name => {
                 let n = self.cst.node(node);
                 let name = self
                     .assemble_ident(n.first_token, TokenIndex::new(n.last_token.value() + 1))
                     .0;
-                IrAttrValue::Id(name)
+                IrAttrValue::Id(name, span)
             }
             NodeKind::ValueId => {
                 let name = self.value_id_name(node).0;
-                IrAttrValue::Id(name)
+                IrAttrValue::Id(name, span)
             }
 
             NodeKind::DialectAttr => {
@@ -2084,7 +2230,7 @@ impl<'buf> IrConverter<'buf> {
 
             NodeKind::AttrDict => {
                 let id = self.extract_attrs_from_dict(node, emitter);
-                IrAttrValue::Dict(id)
+                IrAttrValue::Dict(id, span)
             }
             NodeKind::AttrEntry => {
                 let children: Vec<_> = self.children_of(node).collect();
@@ -2095,12 +2241,12 @@ impl<'buf> IrConverter<'buf> {
                         .into_iter()
                         .map(|c| self.convert_attr_value(c, emitter))
                         .collect();
-                    IrAttrValue::List(items)
+                    IrAttrValue::List(items, span)
                 }
             }
             _ if self.is_type_node(node) => {
                 let ty = self.convert_type(node, emitter);
-                IrAttrValue::Type(ty)
+                IrAttrValue::Type(ty, span)
             }
             _ => {
                 let dialect = self.dialect_from_node(node);
@@ -2149,24 +2295,93 @@ impl<'buf> IrConverter<'buf> {
 
     fn convert_alias(&mut self, node: IrNodeIndex, emitter: &Emitter<'_, TokenIndex>) {
         let name = self.alias_name_from_tokens(node);
-        let name_token = TokenIndex::new(self.cst.node(node).first_token.value() + 1);
+        let name_token = self.span(TokenIndex::new(self.cst.node(node).first_token.value() + 1));
 
+        // Parameterized type params live on the alias LHS for both aggregate and
+        // plain aliases: `!Node(%T: !type) = struct.def {...}`,
+        // `!Pair(%T: !type, %U: !type) = !tuple(%T, %U)`.
+        let params = self.convert_alias_params(node);
+
+        // `!Name(...) = struct.def { ... }` — a nominal aggregate *type* bound to a
+        // name, with the generic params from the LHS.
+        if let Some(struct_node) = self.first_child_of_kind(node, NodeKind::AggregateDef) {
+            let def = self.build_aggregate_def(struct_node, name, name_token, params, emitter);
+            let sid = self.module.borrow_mut().add_aggregate(def);
+            let tid = self.ctx.intern_type(IrType::Aggregate(sid));
+            self.module.borrow_mut().aliases.push(IrAlias {
+                name,
+                value: IrAliasValue::Type(tid, name_token),
+                name_token,
+                // Struct params live on the IrAggregateDef; the alias stays
+                // un-parameterized (aggregate is nominal — never inlined).
+                params: Vec::new(),
+            });
+            return;
+        }
+
+        // Define the params in a temporary scope so RHS `%T` uses resolve
+        // (`!Pair(%T: !type, %U: !type) = !tuple(%T, %U)`), record uses, restore.
+        let saved = self.push_type_param_scope(&params);
+        if let Some(ty_node) = self.first_type_child(node) {
+            self.record_type_uses(ty_node, emitter);
+        }
         let value = self.convert_alias_rhs(node, emitter);
-        self.module
-            .borrow_mut()
-            .aliases
-            .push(IrAlias { name, value, name_token });
+        self.ssa_map = saved;
+
+        self.module.borrow_mut().aliases.push(IrAlias {
+            name,
+            value,
+            name_token,
+            params,
+        });
+    }
+
+    /// Read `(%T: !type, %U: !type)` from a `TypeAlias` node's `AliasParams`
+    /// child into `IrTypeParam`s. Empty if the alias is not parameterized.
+    fn convert_alias_params(&mut self, alias_node: IrNodeIndex) -> Vec<IrTypeParam> {
+        use crate::parser::ir::types::TypeParamKind;
+        let Some(params_node) = self.first_child_of_kind(alias_node, NodeKind::AliasParams) else {
+            return Vec::new();
+        };
+        self.children_of(params_node)
+            .filter(|&c| self.cst.node(c).kind == NodeKind::Param)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .filter_map(|p| {
+                let name_node = self.first_child_of_kind(p, NodeKind::ValueId)?;
+                let (name, _) = self.value_id_name(name_node);
+                let elaborators: Vec<_> = self
+                    .first_child_of_kind(p, NodeKind::ParamBound)
+                    .map(|b| {
+                        self.children_of(b)
+                            .filter(|&c| self.cst.node(c).kind == NodeKind::GlobalRef)
+                            .collect::<Vec<_>>()
+                            .into_iter()
+                            .map(|g| self.global_ref_name(g).0)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                Some(IrTypeParam {
+                    name,
+                    kind: TypeParamKind::Type {
+                        elaborators,
+                        default: None,
+                    },
+                })
+            })
+            .collect()
     }
 
     fn convert_dialect_alias(&mut self, node: IrNodeIndex, emitter: &Emitter<'_, TokenIndex>) {
         let name = self.alias_name_from_tokens(node);
-        let name_token = TokenIndex::new(self.cst.node(node).first_token.value() + 1);
+        let name_token = self.span(TokenIndex::new(self.cst.node(node).first_token.value() + 1));
 
         let value = self.convert_attr_value(node, emitter);
         self.module.borrow_mut().aliases.push(IrAlias {
             name,
-            value: IrAliasValue::AttrValue(value),
+            value: IrAliasValue::AttrValue(value, name_token),
             name_token,
+            params: Vec::new(),
         });
     }
 
@@ -2175,9 +2390,11 @@ impl<'buf> IrConverter<'buf> {
         node: IrNodeIndex,
         emitter: &Emitter<'_, TokenIndex>,
     ) -> IrAliasValue {
-        // Type rhs — `!Vec3 = !array<!f32, 3>`
+        let span = self.span(self.cst.node(node).first_token);
+
+        // Type rhs — `!Vec3 = !array(!f32, 3)`
         if let Some(ty_node) = self.first_type_child(node) {
-            return IrAliasValue::Type(self.convert_type(ty_node, emitter));
+            return IrAliasValue::Type(self.convert_type(ty_node, emitter), span);
         }
 
         // Walk children in order; first matching arm wins.
@@ -2191,26 +2408,28 @@ impl<'buf> IrConverter<'buf> {
                 // Literal rhs — `#Pi = 3.14`, `#MaxSize = 1024`, `#Msg = "hello"`.
                 // Produces AttrValue so Int/Real/Str/Bool are all unified under one variant.
                 NodeKind::Literal => {
+                    let span = self.span(self.cst.node(child).first_token);
                     if let Some(op) = self.convert_literal_node(child, emitter) {
                         let val = match op {
-                            IrOperand::IntLit { id, .. } => IrAttrValue::Int(id),
-                            IrOperand::RealLit { id, .. } => IrAttrValue::Real(id),
-                            IrOperand::StrLit(id) => IrAttrValue::Str(id),
-                            IrOperand::BoolLit(v) => IrAttrValue::Bool(v),
+                            IrOperand::IntLit { id, .. } => IrAttrValue::Int(id, span),
+                            IrOperand::RealLit { id, .. } => IrAttrValue::Real(id, span),
+                            IrOperand::StrLit(id) => IrAttrValue::Str(id, span),
+                            IrOperand::BoolLit(v) => IrAttrValue::Bool(v, span),
                             _ => continue,
                         };
-                        return IrAliasValue::AttrValue(val);
+                        return IrAliasValue::AttrValue(val, span);
                     }
                 }
 
                 NodeKind::NegLiteral => {
+                    let span = self.span(self.cst.node(child).first_token);
                     if let Some(op) = self.convert_neg_literal(child, emitter) {
                         let val = match op {
-                            IrOperand::IntLit { id, .. } => IrAttrValue::Int(id),
-                            IrOperand::RealLit { id, .. } => IrAttrValue::Real(id),
+                            IrOperand::IntLit { id, .. } => IrAttrValue::Int(id, span),
+                            IrOperand::RealLit { id, .. } => IrAttrValue::Real(id, span),
                             _ => continue,
                         };
-                        return IrAliasValue::AttrValue(val);
+                        return IrAliasValue::AttrValue(val, span);
                     }
                 }
 
@@ -2218,12 +2437,12 @@ impl<'buf> IrConverter<'buf> {
                 // Unwrap via convert_attr_value which already handles this node kind.
                 NodeKind::AttrEntry => {
                     let val = self.convert_attr_value(child, emitter);
-                    return IrAliasValue::AttrValue(val);
+                    return IrAliasValue::AttrValue(val, span);
                 }
 
                 // Global ref rhs — `@Main = @main`
                 NodeKind::GlobalRef => {
-                    return IrAliasValue::Global(self.global_ref_name(child).0);
+                    return IrAliasValue::Global(self.global_ref_name(child).0, span);
                 }
 
                 // DialectAttr rhs — `#id_map = #affine.map<...>`.
@@ -2239,7 +2458,7 @@ impl<'buf> IrConverter<'buf> {
                                 &self.ctx,
                                 &mut self.module.borrow_mut(),
                             ) {
-                                return IrAliasValue::AttrValue(val);
+                                return IrAliasValue::AttrValue(val, span);
                             }
                         }
                     }
@@ -2249,8 +2468,7 @@ impl<'buf> IrConverter<'buf> {
                     return IrAliasValue::Dialect {
                         kind,
                         dialect,
-                        first_token: cn.first_token.value(),
-                        last_token: cn.last_token.value(),
+                        token: self.span(cn.first_token),
                         payload: pack_ids(-1, -1),
                         resolved: false,
                     };
@@ -2267,8 +2485,7 @@ impl<'buf> IrConverter<'buf> {
                     return IrAliasValue::Dialect {
                         kind,
                         dialect,
-                        first_token: cn.first_token.value(),
-                        last_token: cn.last_token.value(),
+                        token: self.span(cn.first_token),
                         payload: pack_ids(-1, -1),
                         resolved: false,
                     };
@@ -2281,8 +2498,7 @@ impl<'buf> IrConverter<'buf> {
         IrAliasValue::Dialect {
             kind: unknown,
             dialect: "<unknown>",
-            first_token: n.first_token.value(),
-            last_token: n.last_token.value(),
+            token: self.span(n.first_token),
             payload: pack_ids(-1, -1),
             resolved: false,
         }

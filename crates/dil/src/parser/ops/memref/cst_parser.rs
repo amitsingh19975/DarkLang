@@ -37,7 +37,7 @@ impl MemrefDialect {
 
         p.set_kind(NodeKind::MemrefType);
 
-        if !p.expect(IrTokenKind::LAngle, e) {
+        if !p.expect(IrTokenKind::LParen, e) {
             p.mark_error();
             p.close_and_add_child();
             return false;

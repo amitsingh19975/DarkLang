@@ -1,5 +1,5 @@
 use crate::parser::{
-    ir::{block::IrOp, context::Context, dumper::Writer, module::IrModule},
+    ir::{block::Op, context::Context, dumper::Writer, module::IrModule},
     op::{IrCstParser, IrDialect, MatchRule, OpFlags},
 };
 
@@ -106,9 +106,8 @@ impl IrDialect for CfgDialect {
         writer: &mut Writer<'_, '_>,
         ctx: &Context,
         module: &IrModule,
-        op: &IrOp,
-        func: &crate::parser::ir::func::IrFunction,
+        op: &Op,
     ) -> std::fmt::Result {
-        writer.write_generic_op(ctx, module, op, func)
+        writer.write_generic_op(ctx, module, op)
     }
 }

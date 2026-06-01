@@ -437,13 +437,13 @@ fn round_trip_arm64_reg_list_single() {
 fn round_trip_arm64_vec_from_to_ir() {
     round_trip(
         r#"
-        func.def @vadd(%a : !vec<!f32, 4>, %b : !vec<!f32, 4>) -> !vec<!f32, 4> {
+        func.def @vadd(%a : !vec(!f32, 4), %b : !vec(!f32, 4)) -> !vec(!f32, 4) {
             ^entry:
-                arm64.from_ir v0.4s = %a : !vec<!f32, 4>;
-                arm64.from_ir v1.4s = %b : !vec<!f32, 4>;
-                arm64.fadd v0.4s, v0.4s, v1.4s : !vec<!f32, 4>;
-                %r = arm64.to_ir v0.4s : !vec<!f32, 4>;
-                ctrl.ret %r : !vec<!f32, 4>;
+                arm64.from_ir v0.4s = %a : !vec(!f32, 4);
+                arm64.from_ir v1.4s = %b : !vec(!f32, 4);
+                arm64.fadd v0.4s, v0.4s, v1.4s : !vec(!f32, 4);
+                %r = arm64.to_ir v0.4s : !vec(!f32, 4);
+                ctrl.ret %r : !vec(!f32, 4);
         }
         "#,
     );

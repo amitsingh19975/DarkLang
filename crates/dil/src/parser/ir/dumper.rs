@@ -8,13 +8,13 @@ use crate::parser::{ir::types::MemrefDim, utils::unpack_ids};
 
 use super::{
     attr::{IrAttrKey, IrAttrValue},
-    block::{IrBlock, IrOp, IrParam, IrStructDef, RegionKind},
+    block::{AggregateKind, IrParam, IrAggregateDef, Op, OpDetail, RegionKind},
     context::Context,
     dialect::IrDialectDecl,
-    func::{FuncFlags, IrFunction},
-    ids::{AttrId, TypeId, ValueId},
+    func::{FuncFlags, FuncInfo},
+    ids::{AttrId, BlockId, OpId, TypeId, ValueId},
     loc::IrLoc,
-    module::{IrAlias, IrAliasValue, IrGlobal, IrModule, IrSubModule},
+    module::{IrAlias, IrAliasValue, IrModule},
     operand::IrOperand,
     types::{
         ArrayDim, FloatKind, IrType, IrTypeArg, IrTypeParam, IrTypeSig, TensorDim, TypeParamKind,
@@ -25,12 +25,29 @@ use super::{
 pub struct IrModuleDisplay<'a> {
     pub module: &'a IrModule,
     pub ctx: &'a Context,
+    /// When `true`, print each op result's resolved type (`%r : !i32 = ...`).
+    /// Off by default so the dump round-trips byte-for-byte with the source.
+    pub show_types: bool,
 }
 
 impl<'a> std::fmt::Display for IrModuleDisplay<'a> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let w = Writer::new(f);
+        let mut w = Writer::new(f);
+        w.show_types = self.show_types;
         w.write_module(self.ctx, self.module)
+    }
+}
+
+pub struct IrFunctionDisplay<'a> {
+    pub func: &'a FuncInfo,
+    pub module: &'a IrModule,
+    pub ctx: &'a Context,
+}
+
+impl<'a> std::fmt::Display for IrFunctionDisplay<'a> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut w = Writer::new(f);
+        w.write_function(self.ctx, self.module, self.func)
     }
 }
 
@@ -40,6 +57,8 @@ pub struct Writer<'a, 'f> {
     /// Index into `module.functions` of the function currently being dumped.
     /// `None` outside a function (globals, type params, etc.).
     current_func: Option<usize>,
+    /// Print resolved result types inline (`%r : !i32 = ...`). Off by default.
+    show_types: bool,
 }
 
 impl<'a, 'f> std::fmt::Write for Writer<'a, 'f> {
@@ -54,6 +73,7 @@ impl<'a, 'f> Writer<'a, 'f> {
             f,
             indent: 0,
             current_func: None,
+            show_types: false,
         }
     }
 
@@ -141,58 +161,25 @@ impl<'a, 'f> Writer<'a, 'f> {
     }
 
     pub fn write_module(mut self, ctx: &Context, module: &IrModule) -> std::fmt::Result {
-        // Aliases are always top-level (no sub-module range tracking for them).
+        // Structs are alias-bound (`!Pair = struct.def {...}`) → dumped via aliases.
         for alias in &module.aliases {
             self.write_alias(ctx, module, alias)?;
             writeln!(self.f)?;
         }
-
-        // Build a set of indices owned by sub-modules for each item kind.
-        // Items whose index falls in no sub-module range are top-level.
-        let in_sub: [Vec<bool>; 3] = {
-            let mut funcs = vec![false; module.functions.len()];
-            let mut structs = vec![false; module.structs.len()];
-            let mut globals = vec![false; module.globals.len()];
-            for sm in &module.sub_modules {
-                for i in sm.func_range.clone() {
-                    funcs[i] = true;
+        // Walk the root module op's block: func ops and module-level ops.
+        let mb = module.module_block();
+        let op_ids = module.block(mb).ops.clone();
+        for op_id in op_ids {
+            match module.op(op_id).detail {
+                OpDetail::Func(fid) => {
+                    self.write_function(ctx, module, module.func(fid))?;
+                    writeln!(self.f)?;
                 }
-                for i in sm.struct_range.clone() {
-                    structs[i] = true;
-                }
-                for i in sm.global_range.clone() {
-                    globals[i] = true;
+                OpDetail::None => {
+                    self.write_op(ctx, module, op_id)?;
+                    writeln!(self.f)?;
                 }
             }
-            [funcs, structs, globals]
-        };
-        let (in_func, in_struct, in_global) = (&in_sub[0], &in_sub[1], &in_sub[2]);
-
-        // Top-level structs / globals / functions.
-        for (i, s) in module.structs.iter().enumerate() {
-            if !in_struct[i] {
-                self.write_struct(ctx, module, s)?;
-                writeln!(self.f)?;
-            }
-        }
-        for (i, g) in module.globals.iter().enumerate() {
-            if !in_global[i] {
-                self.write_global(ctx, module, g)?;
-                writeln!(self.f)?;
-            }
-        }
-        for (i, func) in module.functions.iter().enumerate() {
-            if !in_func[i] {
-                self.current_func = Some(i);
-                self.write_function(ctx, module, func)?;
-                writeln!(self.f)?;
-            }
-        }
-
-        // Sub-module blocks — each emits its own header and braces.
-        for sm in &module.sub_modules {
-            self.write_sub_module(ctx, module, sm)?;
-            writeln!(self.f)?;
         }
 
         for decl in &module.dialect_decls {
@@ -203,51 +190,6 @@ impl<'a, 'f> Writer<'a, 'f> {
         Ok(())
     }
 
-    fn write_sub_module(
-        &mut self,
-        ctx: &Context,
-        module: &IrModule,
-        sm: &IrSubModule,
-    ) -> std::fmt::Result {
-        write!(self.f, "module")?;
-
-        // Optional @name
-        if sm.name.is_valid() {
-            write!(self.f, " ")?;
-            self.write_global_name(module, sm.name)?;
-        }
-
-        // Inherited attr dict (only if non-empty)
-        if let Some(dict) = ctx.get_attr(sm.attrs) {
-            if !dict.is_empty() {
-                let dict: Vec<_> = dict.iter().cloned().collect();
-                write!(self.f, " ")?;
-                self.write_attr_dict_entries(ctx, module, &dict)?;
-            }
-        }
-
-        writeln!(self.f, " {{")?;
-
-        for s in &module.structs[sm.struct_range.clone()] {
-            write!(self.f, "    ")?;
-            self.write_struct(ctx, module, s)?;
-            writeln!(self.f)?;
-        }
-        for g in &module.globals[sm.global_range.clone()] {
-            write!(self.f, "    ")?;
-            self.write_global(ctx, module, g)?;
-            writeln!(self.f)?;
-        }
-        for (i, func) in module.functions[sm.func_range.clone()].iter().enumerate() {
-            self.current_func = Some(sm.func_range.start + i);
-            write!(self.f, "    ")?;
-            self.write_function(ctx, module, func)?;
-            writeln!(self.f)?;
-        }
-
-        write!(self.f, "}}")
-    }
-
     pub fn write_alias(
         &mut self,
         ctx: &Context,
@@ -255,10 +197,34 @@ impl<'a, 'f> Writer<'a, 'f> {
         alias: &IrAlias,
     ) -> std::fmt::Result {
         let sigil = match &alias.value {
-            IrAliasValue::Type(_) => "!",
+            IrAliasValue::Type(..) => "!",
             _ => "#",
         };
-        write!(self.f, "{}{} = ", sigil, Self::ident(module, alias.name))?;
+        write!(self.f, "{}{}", sigil, Self::ident(module, alias.name))?;
+        // Generic params print on the LHS for both forms:
+        //   `!Pair(%T : !type, %U : !type) = !tuple(%T, %U)`     (plain alias)
+        //   `!Node(%T : !type) = struct.def { ... }`             (struct)
+        // Plain-alias params live on `alias.params`; aggregate params live on the
+        // `IrAggregateDef` (alias.params is empty for aggregates).
+        let struct_params = match &alias.value {
+            IrAliasValue::Type(id, _) => match ctx.get_type(*id) {
+                Some(IrType::Aggregate(s)) => Some(module.aggregate_info(*s).type_params.as_slice()),
+                _ => None,
+            },
+            _ => None,
+        };
+        let params = struct_params.unwrap_or(alias.params.as_slice());
+        if !params.is_empty() {
+            write!(self.f, "(")?;
+            for (i, p) in params.iter().enumerate() {
+                if i > 0 {
+                    write!(self.f, ", ")?;
+                }
+                self.write_type_param(ctx, module, p)?;
+            }
+            write!(self.f, ")")?;
+        }
+        write!(self.f, " = ")?;
         self.write_alias_value(ctx, module, &alias.value)?;
         writeln!(self.f, ";")
     }
@@ -270,10 +236,22 @@ impl<'a, 'f> Writer<'a, 'f> {
         val: &IrAliasValue,
     ) -> std::fmt::Result {
         match val {
-            IrAliasValue::Type(id) => self.write_type(ctx, module, *id),
-            IrAliasValue::StrLit(id) => write!(self.f, "\"{}\"", Self::string(module, *id)),
-            IrAliasValue::AttrValue(val) => self.write_attr_value(ctx, module, val),
-            IrAliasValue::Global(id) => self.write_global_name(module, *id),
+            IrAliasValue::Type(id, _) => {
+                // Struct alias def prints the full body; everything else the type.
+                let sid = match ctx.get_type(*id) {
+                    Some(IrType::Aggregate(s)) => Some(*s),
+                    _ => None,
+                };
+                if let Some(sid) = sid {
+                    let s = module.aggregate_info(sid);
+                    self.write_aggregate_def_body(ctx, module, s)
+                } else {
+                    self.write_type(ctx, module, *id)
+                }
+            }
+            IrAliasValue::StrLit(id, _) => write!(self.f, "\"{}\"", Self::string(module, *id)),
+            IrAliasValue::AttrValue(val, _) => self.write_attr_value(ctx, module, val),
+            IrAliasValue::Global(id, _) => self.write_global_name(module, *id),
             IrAliasValue::Dialect {
                 kind,
                 payload,
@@ -306,28 +284,27 @@ impl<'a, 'f> Writer<'a, 'f> {
         write!(self.f, "<dialect:{} payload=({}, {})>", kind, f, s)
     }
 
-    pub fn write_struct(
+    /// Dump an aggregate as an alias RHS: `struct.def { field : !ty, ... }` or
+    /// `union.def { member : !ty, ... }`.
+    pub fn write_aggregate_def_body(
         &mut self,
         ctx: &Context,
         module: &IrModule,
-        s: &IrStructDef,
+        s: &IrAggregateDef,
     ) -> std::fmt::Result {
-        self.write_global_name(module, s.name)?;
-
-        if !s.type_params.is_empty() {
-            write!(self.f, "(")?;
-            for (i, p) in s.type_params.iter().enumerate() {
-                if i > 0 {
-                    write!(self.f, ", ")?;
-                }
-                self.write_type_param(ctx, module, p)?;
-            }
-            write!(self.f, ")")?;
+        // Generic params print on the alias LHS (see `write_alias`), not here.
+        let keyword = match s.kind {
+            AggregateKind::Struct => "struct.def",
+            AggregateKind::Union => "union.def",
+        };
+        write!(self.f, "{}", keyword)?;
+        // Optional def-header attr dict: `union.def #{ repr = "C" } { ... }`.
+        if s.attrs.is_valid() {
+            write!(self.f, " ")?;
+            self.write_attrs(ctx, module, s.attrs)?;
         }
-
         writeln!(self.f, " {{")?;
         self.indent();
-
         for field in &s.fields {
             self.pad()?;
             write!(self.f, "{} : ", Self::ident(module, field.name))?;
@@ -338,47 +315,16 @@ impl<'a, 'f> Writer<'a, 'f> {
             }
             writeln!(self.f, ",")?;
         }
-
         self.dedent();
-        writeln!(self.f, " }}")
-    }
-
-    pub fn write_global(
-        &mut self,
-        ctx: &Context,
-        module: &IrModule,
-        g: &IrGlobal,
-    ) -> std::fmt::Result {
-        if g.is_extern {
-            write!(self.f, "global.extern ")?;
-            self.write_global_name(module, g.name)?;
-            write!(self.f, " : ")?;
-        } else {
-            write!(self.f, "global ")?;
-            self.write_global_name(module, g.name)?;
-            write!(self.f, " : ")?;
-        }
-
-        self.write_type(ctx, module, g.ty)?;
-
-        if let Some(init) = &g.initializer {
-            write!(self.f, " = ")?;
-            self.write_operand(ctx, module, init)?;
-        }
-
-        if g.attrs.is_valid() {
-            write!(self.f, " ")?;
-            self.write_attrs(ctx, module, g.attrs)?;
-        }
-
-        writeln!(self.f, ";")
+        self.pad()?;
+        write!(self.f, "}}")
     }
 
     pub fn write_function(
         &mut self,
         ctx: &Context,
         module: &IrModule,
-        func: &IrFunction,
+        func: &FuncInfo,
     ) -> std::fmt::Result {
         if func.flags.contains(FuncFlags::CONST_EVAL) {
             write!(self.f, "#const ")?;
@@ -395,24 +341,21 @@ impl<'a, 'f> Writer<'a, 'f> {
         write!(self.f, " ")?;
         self.write_global_name(module, func.name)?;
 
-        // Type params
-        if !func.type_params.is_empty() {
-            write!(self.f, "(")?;
-            for (i, p) in func.type_params.iter().enumerate() {
-                if i > 0 {
-                    write!(self.f, ", ")?;
-                }
-                self.write_type_param(ctx, module, p)?;
-            }
-            write!(self.f, ")")?;
-        }
-
-        // Params
+        // One param list: generic type params (`$T`) first, then value params.
         write!(self.f, "(")?;
-        for (i, p) in func.params.iter().enumerate() {
-            if i > 0 {
+        let mut first = true;
+        for p in func.type_params.iter() {
+            if !first {
                 write!(self.f, ", ")?;
             }
+            first = false;
+            self.write_type_param(ctx, module, p)?;
+        }
+        for p in func.params.iter() {
+            if !first {
+                write!(self.f, ", ")?;
+            }
+            first = false;
             self.write_param(ctx, module, p)?;
         }
         write!(self.f, ")")?;
@@ -441,15 +384,20 @@ impl<'a, 'f> Writer<'a, 'f> {
         }
 
         // Body or forward decl
-        if func.body.blocks.is_empty() {
+        let block_ids: Vec<BlockId> = if func.body.is_valid() {
+            module.region(func.body).blocks.clone()
+        } else {
+            Vec::new()
+        };
+        if block_ids.is_empty() {
             writeln!(self.f, ";")?;
             return Ok(());
         }
 
         writeln!(self.f, " {{")?;
         self.indent();
-        for block in &func.body.blocks {
-            self.write_block(ctx, module, block, func)?;
+        for block_id in block_ids {
+            self.write_block(ctx, module, block_id)?;
         }
         self.dedent();
         writeln!(self.f, "}}")
@@ -466,16 +414,31 @@ impl<'a, 'f> Writer<'a, 'f> {
         }
         write!(self.f, "%{}", Self::ident(module, p.name))?;
         write!(self.f, " : ")?;
+        // Elaborated type param: `%a : @P + @Q` (the bound replaces `!type`).
+        if !p.elaborators.is_empty() {
+            return self.write_bounds(module, &p.elaborators);
+        }
         self.write_type(ctx, module, p.ty)
+    }
+
+    /// Write an elaborator bound list: `@P + @Q`.
+    fn write_bounds(&mut self, module: &IrModule, bounds: &[IdentifierId]) -> std::fmt::Result {
+        for (i, b) in bounds.iter().enumerate() {
+            if i > 0 {
+                write!(self.f, " + ")?;
+            }
+            write!(self.f, "@{}", Self::ident(module, *b))?;
+        }
+        Ok(())
     }
 
     pub fn write_block(
         &mut self,
         ctx: &Context,
         module: &IrModule,
-        block: &IrBlock,
-        func: &IrFunction,
+        block_id: BlockId,
     ) -> std::fmt::Result {
+        let block = module.block(block_id);
         self.pad()?;
         write!(self.f, "^{}", Self::ident(module, block.label))?;
 
@@ -486,7 +449,7 @@ impl<'a, 'f> Writer<'a, 'f> {
                 if i > 0 {
                     write!(self.f, ", ")?;
                 }
-                let val = &func.values[val_id.value() as usize];
+                let val = module.value(val_id);
                 write!(self.f, "%{} : ", Self::ident(module, val.name))?;
                 self.write_type(ctx, module, val.ty)?;
             }
@@ -503,9 +466,10 @@ impl<'a, 'f> Writer<'a, 'f> {
         writeln!(self.f)?;
 
         self.indent();
-        for &op_id in &block.ops {
+        let op_ids = block.ops.clone();
+        for op_id in op_ids {
             self.pad()?;
-            self.write_op(ctx, module, &func.ops[op_id.value() as usize], func)?;
+            self.write_op(ctx, module, op_id)?;
             writeln!(self.f)?;
         }
         self.dedent();
@@ -517,9 +481,10 @@ impl<'a, 'f> Writer<'a, 'f> {
         &mut self,
         ctx: &Context,
         module: &IrModule,
-        op: &IrOp,
-        func: &IrFunction,
+        op_id: OpId,
     ) -> std::fmt::Result {
+        let op = module.op(op_id);
+
         // #const prefix
         if op.is_const {
             write!(self.f, "#const ")?;
@@ -531,8 +496,13 @@ impl<'a, 'f> Writer<'a, 'f> {
                 if i > 0 {
                     write!(self.f, ", ")?;
                 }
-                let val = &func.values[val_id.value() as usize];
+                let val = module.value(val_id);
                 write!(self.f, "%{}", Self::ident(module, val.name))?;
+                // Inferred-type annotation: `%r : !i32`.
+                if self.show_types && val.ty.is_valid() {
+                    write!(self.f, " : ")?;
+                    self.write_type(ctx, module, val.ty)?;
+                }
             }
             write!(self.f, " = ")?;
         }
@@ -540,19 +510,18 @@ impl<'a, 'f> Writer<'a, 'f> {
         if let Some(dialect) = op.dialect {
             let dialects = ctx.dialects.read();
             if let Some(p) = dialects.find_dialect(dialect) {
-                return p.dump_op(self, ctx, module, op, func);
+                return p.dump_op(self, ctx, module, op);
             }
         }
 
-        self.write_generic_op(ctx, module, op, func)
+        self.write_generic_op(ctx, module, op)
     }
 
     pub fn write_generic_op(
         &mut self,
         ctx: &Context,
         module: &IrModule,
-        op: &IrOp,
-        func: &IrFunction,
+        op: &Op,
     ) -> std::fmt::Result {
         // Op name
         write!(self.f, "{}", Self::string(module, op.op_name))?;
@@ -585,23 +554,37 @@ impl<'a, 'f> Writer<'a, 'f> {
         }
 
         // Regions
-        for region in &op.regions {
-            // Callable regions carry an explicit parameter list: `(%x: !i32, %y: !i32)`
+        let region_ids = op.regions.clone();
+        for rid in region_ids {
+            let region = module.region(rid);
+            // Callable regions carry an explicit parameter list.
             if region.kind == RegionKind::Callable {
+                // Snapshot param fields to avoid holding the region borrow across
+                // the `&mut self` write calls.
+                let params: Vec<(IdentifierId, TypeId, bool)> = region
+                    .params
+                    .iter()
+                    .map(|p| (p.name, p.ty, p.is_const))
+                    .collect();
                 write!(self.f, " (")?;
-                for (i, p) in region.params.iter().enumerate() {
+                for (i, (name, ty, is_const)) in params.into_iter().enumerate() {
                     if i > 0 {
                         write!(self.f, ", ")?;
                     }
-                    self.write_param(ctx, module, p)?;
+                    if is_const {
+                        write!(self.f, "#const ")?;
+                    }
+                    write!(self.f, "%{} : ", Self::ident(module, name))?;
+                    self.write_type(ctx, module, ty)?;
                 }
                 write!(self.f, ")")?;
             }
             write!(self.f, " {{")?;
             writeln!(self.f)?;
             self.indent();
-            for block in &region.blocks {
-                self.write_block(ctx, module, block, func)?;
+            let block_ids = module.region(rid).blocks.clone();
+            for block_id in block_ids {
+                self.write_block(ctx, module, block_id)?;
             }
             self.dedent();
             self.pad()?;
@@ -735,21 +718,14 @@ impl<'a, 'f> Writer<'a, 'f> {
     }
 
     pub fn get_value_name(&self, module: &IrModule, id: ValueId) -> IdentifierId {
-        // Look in the current function first — avoids cross-function index collisions.
-        if let Some(fi) = self.current_func {
-            if let Some(func) = module.functions.get(fi) {
-                if let Some(val) = func.values.get(id.value() as usize) {
-                    return val.name;
-                }
-            }
+        if !id.is_valid() {
+            return IdentifierId::INVALID;
         }
-        // Fallback: search all functions (e.g. globals, type params).
-        for func in &module.functions {
-            if let Some(val) = func.values.get(id.value() as usize) {
-                return val.name;
-            }
-        }
-        IdentifierId::INVALID
+        module
+            .values
+            .try_get(&id)
+            .map(|v| v.name)
+            .unwrap_or(IdentifierId::INVALID)
     }
 
     pub fn write_type_sig(
@@ -798,6 +774,11 @@ impl<'a, 'f> Writer<'a, 'f> {
             return write!(self.f, "!<invalid>");
         }
 
+        // Type params carry their own `%` sigil — no leading `!`.
+        if let Some(IrType::TypeParam(_)) = ctx.get_type(id) {
+            return self.write_type_inner(ctx, module, ctx.get_type(id).unwrap());
+        }
+
         write!(self.f, "!")?;
         match ctx.get_type(id) {
             None => write!(self.f, "<missing {}>", id),
@@ -834,28 +815,30 @@ impl<'a, 'f> Writer<'a, 'f> {
             IrType::Poison => write!(self.f, "<poison>"),
 
             IrType::Ptr(inner) => {
-                write!(self.f, "ptr<")?;
+                write!(self.f, "ptr(")?;
                 self.write_type(ctx, module, *inner)?;
-                write!(self.f, ">")
+                write!(self.f, ")")
             }
             IrType::Array(elem, dim) => {
-                write!(self.f, "array<")?;
+                write!(self.f, "array(")?;
                 self.write_type(ctx, module, *elem)?;
                 match dim {
-                    ArrayDim::Fixed(n) => write!(self.f, ", {}>", n),
-                    ArrayDim::Dynamic => write!(self.f, ", ?>"),
+                    ArrayDim::Fixed(n) => write!(self.f, ", {})", n),
+                    ArrayDim::Dynamic => write!(self.f, ", ?)"),
+                    ArrayDim::Param(id) => write!(self.f, ", %{})", Self::ident(module, *id)),
                 }
             }
             IrType::Vec(elem, dim) => {
-                write!(self.f, "vec<")?;
+                write!(self.f, "vec(")?;
                 self.write_type(ctx, module, *elem)?;
                 match dim {
-                    VecDim::Fixed(n) => write!(self.f, ", {}>", n),
-                    VecDim::Scalable(n) => write!(self.f, ", [{}]>", n),
+                    VecDim::Fixed(n) => write!(self.f, ", {})", n),
+                    VecDim::Scalable(n) => write!(self.f, ", [{}])", n),
+                    VecDim::Param(id) => write!(self.f, ", %{})", Self::ident(module, *id)),
                 }
             }
             IrType::Memref(elem, dims, attrs) => {
-                write!(self.f, "memref<")?;
+                write!(self.f, "memref(")?;
                 self.write_type(ctx, module, *elem)?;
                 for dim in dims.iter() {
                     match dim {
@@ -874,46 +857,49 @@ impl<'a, 'f> Writer<'a, 'f> {
                         self.write_attr_value(ctx, module, val)?;
                     }
                 }
-                write!(self.f, ">")
+                write!(self.f, ")")
             }
             IrType::Tensor(elem, dims) => {
-                write!(self.f, "tensor<")?;
+                write!(self.f, "tensor(")?;
                 self.write_type(ctx, module, *elem)?;
                 for dim in dims.iter() {
                     match dim {
                         TensorDim::Fixed(n) => write!(self.f, ", {}", n)?,
                         TensorDim::Dynamic => write!(self.f, ", ?")?,
+                        TensorDim::Param(id) => {
+                            write!(self.f, ", %{}", Self::ident(module, *id))?
+                        }
                     }
                 }
-                write!(self.f, ">")
+                write!(self.f, ")")
             }
             IrType::Tuple(elems) => {
-                write!(self.f, "tuple<")?;
+                write!(self.f, "tuple(")?;
                 for (i, &ty) in elems.iter().enumerate() {
                     if i > 0 {
                         write!(self.f, ", ")?;
                     }
                     self.write_type(ctx, module, ty)?;
                 }
-                write!(self.f, ">")
+                write!(self.f, ")")
             }
             IrType::Complex(inner) => {
-                write!(self.f, "complex<")?;
+                write!(self.f, "complex(")?;
                 self.write_type(ctx, module, *inner)?;
-                write!(self.f, ">")
+                write!(self.f, ")")
             }
             IrType::Index => write!(self.f, "index"),
             IrType::None => write!(self.f, "none"),
             IrType::Opaque { namespace, data } => {
                 write!(
                     self.f,
-                    "opaque<\"{}\", \"{}\">",
+                    "opaque(\"{}\", \"{}\")",
                     Self::string(module, *namespace),
                     Self::string(module, *data),
                 )
             }
             IrType::FuncType { inputs, outputs } => {
-                write!(self.f, "fn<(")?;
+                write!(self.f, "fn((")?;
                 for (i, &ty) in inputs.iter().enumerate() {
                     if i > 0 {
                         write!(self.f, ", ")?;
@@ -927,13 +913,13 @@ impl<'a, 'f> Writer<'a, 'f> {
                     }
                     self.write_type(ctx, module, ty)?;
                 }
-                write!(self.f, ")>")
+                write!(self.f, "))")
             }
             IrType::Named(id) => {
                 write!(self.f, "{}", Self::ident(module, *id))
             }
             IrType::Generic(name, args) => {
-                write!(self.f, "{}<", Self::ident(module, *name))?;
+                write!(self.f, "{}(", Self::ident(module, *name))?;
                 for (i, arg) in args.iter().enumerate() {
                     if i > 0 {
                         write!(self.f, ", ")?;
@@ -943,10 +929,16 @@ impl<'a, 'f> Writer<'a, 'f> {
                         IrTypeArg::Attr(val) => self.write_attr_value(ctx, module, val)?,
                     }
                 }
-                write!(self.f, ">")
+                write!(self.f, ")")
             }
             IrType::TypeParam(id) => {
-                write!(self.f, "${}", Self::ident(module, *id))
+                write!(self.f, "%{}", Self::ident(module, *id))
+            }
+            // Use site: nominal aggregate prints by NAME (body printed only at the
+            // alias definition). Keeps recursive aggregates finite.
+            IrType::Aggregate(sid) => {
+                let name = module.aggregate_info(*sid).name;
+                write!(self.f, "{}", Self::ident(module, name))
             }
             IrType::Dialect {
                 kind,
@@ -1010,9 +1002,9 @@ impl<'a, 'f> Writer<'a, 'f> {
 
     pub fn write_attr_key(&mut self, module: &IrModule, key: &IrAttrKey) -> std::fmt::Result {
         match key {
-            IrAttrKey::Ident(id) => write!(self.f, "{}", Self::ident(module, *id)),
-            IrAttrKey::Str(id) => write!(self.f, "\"{}\"", Self::string(module, *id)),
-            IrAttrKey::Global(id) => self.write_global_name(module, *id),
+            IrAttrKey::Ident(id, _) => write!(self.f, "{}", Self::ident(module, *id)),
+            IrAttrKey::Str(id, _) => write!(self.f, "\"{}\"", Self::string(module, *id)),
+            IrAttrKey::Global(id, _) => self.write_global_name(module, *id),
         }
     }
 
@@ -1023,15 +1015,15 @@ impl<'a, 'f> Writer<'a, 'f> {
         val: &IrAttrValue,
     ) -> std::fmt::Result {
         match val {
-            IrAttrValue::Int(id) => write!(self.f, "{}", Self::int_str(module, *id)),
-            IrAttrValue::Real(id) => write!(self.f, "{}", Self::real_str(module, *id)),
-            IrAttrValue::Bool(v) => write!(self.f, "{}", v),
-            IrAttrValue::Str(id) => write!(self.f, "\"{}\"", Self::string(module, *id)),
-            IrAttrValue::Id(id) => write!(self.f, "{}", Self::ident(module, *id)),
-            IrAttrValue::Type(id) => self.write_type(ctx, module, *id),
-            IrAttrValue::Global(id) => self.write_global_name(module, *id),
-            IrAttrValue::Unit => write!(self.f, "()"),
-            IrAttrValue::List(items) => {
+            IrAttrValue::Int(id, _) => write!(self.f, "{}", Self::int_str(module, *id)),
+            IrAttrValue::Real(id, _) => write!(self.f, "{}", Self::real_str(module, *id)),
+            IrAttrValue::Bool(v, _) => write!(self.f, "{}", v),
+            IrAttrValue::Str(id, _) => write!(self.f, "\"{}\"", Self::string(module, *id)),
+            IrAttrValue::Id(id, _) => write!(self.f, "{}", Self::ident(module, *id)),
+            IrAttrValue::Type(id, _) => self.write_type(ctx, module, *id),
+            IrAttrValue::Global(id, _) => self.write_global_name(module, *id),
+            IrAttrValue::Unit(_) => write!(self.f, "()"),
+            IrAttrValue::List(items, _) => {
                 let items: Vec<_> = items.iter().cloned().collect();
                 write!(self.f, "[")?;
                 for (i, item) in items.iter().enumerate() {
@@ -1042,7 +1034,7 @@ impl<'a, 'f> Writer<'a, 'f> {
                 }
                 write!(self.f, "]")
             }
-            IrAttrValue::Dict(id) => self.write_attrs(ctx, module, *id),
+            IrAttrValue::Dict(id, _) => self.write_attrs(ctx, module, *id),
             IrAttrValue::Dialect {
                 name,
                 dialect,
@@ -1113,12 +1105,15 @@ impl<'a, 'f> Writer<'a, 'f> {
     ) -> std::fmt::Result {
         match &p.kind {
             TypeParamKind::Type {
-                constraint,
+                elaborators,
                 default,
             } => {
-                write!(self.f, "${}", Self::ident(module, p.name))?;
-                if let Some(c) = constraint {
-                    write!(self.f, ": {}", Self::ident(module, *c))?;
+                // `%T : @P + @Q` when elaborated, else plain `%T : !type`.
+                write!(self.f, "%{} : ", Self::ident(module, p.name))?;
+                if elaborators.is_empty() {
+                    write!(self.f, "!type")?;
+                } else {
+                    self.write_bounds(module, elaborators)?;
                 }
                 if let Some(d) = default {
                     write!(self.f, " = ")?;
@@ -1126,7 +1121,7 @@ impl<'a, 'f> Writer<'a, 'f> {
                 }
             }
             TypeParamKind::Const { ty, default } => {
-                write!(self.f, "#const ${}", Self::ident(module, p.name))?;
+                write!(self.f, "#const %{}", Self::ident(module, p.name))?;
                 if ty.is_valid() {
                     write!(self.f, " : ")?;
                     self.write_type(ctx, module, *ty)?;

@@ -40,6 +40,7 @@ impl CompileResult {
             IrModuleDisplay {
                 module: &self.module,
                 ctx: &self.ctx,
+                show_types: false,
             }
         )
     }

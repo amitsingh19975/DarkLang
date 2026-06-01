@@ -3,7 +3,7 @@ use std::fmt::Write as _;
 use dark_lang_common::{concurrent_pool::ConcurrentPool, define_index, index::Index as _};
 
 use crate::parser::{
-    ir::{block::IrOp, context::Context, dumper::Writer, module::IrModule, operand::IrOperand},
+    ir::{block::Op, context::Context, dumper::Writer, module::IrModule, operand::IrOperand},
     op::{IrCstParser, IrDialect, MatchRule, OpFlags},
 };
 
@@ -327,14 +327,13 @@ impl IrDialect for AffineDialect {
         writer: &mut Writer<'_, '_>,
         ctx: &Context,
         module: &IrModule,
-        op: &IrOp,
-        func: &crate::parser::ir::func::IrFunction,
+        op: &Op,
     ) -> std::fmt::Result {
         match AffineOp::parse(Writer::string(module, op.op_name)) {
             Some(AffineOp::Apply | AffineOp::Min | AffineOp::Max) => {
-                dump_affine_apply(writer, ctx, module, op, func)
+                dump_affine_apply(writer, ctx, module, op)
             }
-            _ => writer.write_generic_op(ctx, module, op, func),
+            _ => writer.write_generic_op(ctx, module, op),
         }
     }
 }
@@ -349,8 +348,7 @@ fn dump_affine_apply(
     writer: &mut Writer<'_, '_>,
     ctx: &Context,
     module: &IrModule,
-    op: &IrOp,
-    _func: &crate::parser::ir::func::IrFunction,
+    op: &Op,
 ) -> std::fmt::Result {
     write!(writer, "{}", Writer::string(module, op.op_name))?;
 

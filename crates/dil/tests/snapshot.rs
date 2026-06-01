@@ -18,14 +18,11 @@ fn arith_constants() {
         "#,
     );
     expect![[r#"
-        func.def @"<module_body>"() {
-          ^<entry>:
-            %c0 = arith.const 0 : !i32
-            %c1 = arith.const 1 : !i32
-            %c42 = arith.const 42 : !i64
-            %ftrue = arith.const true
-            %pi_f = arith.const 3.14 : !f64
-        }"#]]
+        %c0 = arith.const 0 : !i32
+        %c1 = arith.const 1 : !i32
+        %c42 = arith.const 42 : !i64
+        %ftrue = arith.const true
+        %pi_f = arith.const 3.14 : !f64"#]]
     .assert_eq(ir.trim());
 }
 
@@ -119,7 +116,7 @@ fn memref_with_attrs() {
     let ir = compile_dump(
         r#"
         #layout = #affine.map(d0, d1; s0, s1) -> d0 * s0 + d1 * s1;
-        func.def @f(%A : !memref<!i32, ?, ?, layout = #layout, space = 1>) {
+        func.def @f(%A : !memref(!i32, ?, ?, layout = #layout, space = 1)) {
             ^entry:
                 ctrl.ret;
         }
@@ -128,7 +125,7 @@ fn memref_with_attrs() {
     expect![[r#"
         #layout = #affine.map(d0, d1; s0, s1) -> d0 * s0 + d1 * s1;
 
-        func.def @f(%A : !memref<!i32, ?, ?, layout = #layout, space = 1>) {
+        func.def @f(%A : !memref(!i32, ?, ?, layout = #layout, space = 1)) {
           ^entry:
             ctrl.ret
         }"#]]

@@ -5,7 +5,7 @@ use dark_lang_common::index::Index;
 use crate::{
     isa::{mc::McContext, target::Target},
     parser::{
-        ir::{block::IrOp, context::Context, dumper::Writer, module::IrModule, operand::IrOperand},
+        ir::{block::Op, context::Context, dumper::Writer, module::IrModule, operand::IrOperand},
         op::{IrCstParser, IrDialect, MatchRule, OpFlags},
     },
 };
@@ -184,8 +184,7 @@ impl IrDialect for Arm64Dialect {
         writer: &mut Writer<'_, '_>,
         ctx: &Context,
         module: &IrModule,
-        op: &IrOp,
-        _func: &crate::parser::ir::func::IrFunction,
+        op: &Op,
     ) -> std::fmt::Result {
         use std::fmt::Write as _;
 

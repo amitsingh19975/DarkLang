@@ -1,14 +1,18 @@
-use dark_lang_common::index::Index;
+use dark_lang_common::{index::Index, lexer::token_buffer::TokenIndex};
+use dark_lang_diagnostics::emitter::Emitter;
+use smallvec::smallvec;
 
 use crate::parser::{
     ir::{
         attr::{IrAttrKey, IrAttrValue},
-        block::IrOp,
+        block::Op,
         context::Context,
         dumper::Writer,
+        ids::TypeId,
         module::IrModule,
+        types::IrType,
     },
-    op::{IrDialect, MatchRule, OpFlags, ParseContext},
+    op::{InferResult, IrDialect, IrTypeInfer, MatchRule, OpFlags, ParseContext},
 };
 
 pub mod cst_parser;
@@ -21,27 +25,62 @@ pub(crate) enum ArithOp {
     // Const
     Const,
     // Integer arithmetic (binary)
-    Addi, Subi, Muli, Divui, Divsi, Remui, Remsi,
-    Ceildivsi, Ceildivui, Floordivsi,
-    MuliExtended, MulsiExtended, AdduiExtended,
+    Addi,
+    Subi,
+    Muli,
+    Divui,
+    Divsi,
+    Remui,
+    Remsi,
+    Ceildivsi,
+    Ceildivui,
+    Floordivsi,
+    MuliExtended,
+    MulsiExtended,
+    AdduiExtended,
     // Integer bitwise (binary)
-    Andi, Ori, Xori, Shli, Shrui, Shrsi,
+    Andi,
+    Ori,
+    Xori,
+    Shli,
+    Shrui,
+    Shrsi,
     // Integer comparison
     CmpI,
     // Integer min/max (binary)
-    Maxsi, Maxui, Minsi, Minui,
+    Maxsi,
+    Maxui,
+    Minsi,
+    Minui,
     // Float arithmetic (binary)
-    Addf, Subf, Mulf, Divf, Remf,
-    Maximumf, Minimumf, Maxnumf, Minnumf,
+    Addf,
+    Subf,
+    Mulf,
+    Divf,
+    Remf,
+    Maximumf,
+    Minimumf,
+    Maxnumf,
+    Minnumf,
     // Float unary
     Negf,
     // Float comparison
     CmpF,
     // Casts
-    Extsi, Extui, Extf, Truncf, Trunci,
-    Sitofp, Uitofp, Fptosi, Fptoui,
-    Bitcast, IndexCast, IndexCastui,
-    ScalingExtf, ScalingTruncf,
+    Extsi,
+    Extui,
+    Extf,
+    Truncf,
+    Trunci,
+    Sitofp,
+    Uitofp,
+    Fptosi,
+    Fptoui,
+    Bitcast,
+    IndexCast,
+    IndexCastui,
+    ScalingExtf,
+    ScalingTruncf,
     // Misc
     Select,
 }
@@ -49,114 +88,231 @@ pub(crate) enum ArithOp {
 impl ArithOp {
     pub(crate) fn parse(s: &str) -> Option<Self> {
         Some(match s {
-            "arith.const"           => Self::Const,
-            "arith.addi"            => Self::Addi,
-            "arith.subi"            => Self::Subi,
-            "arith.muli"            => Self::Muli,
-            "arith.divui"           => Self::Divui,
-            "arith.divsi"           => Self::Divsi,
-            "arith.remui"           => Self::Remui,
-            "arith.remsi"           => Self::Remsi,
-            "arith.ceildivsi"       => Self::Ceildivsi,
-            "arith.ceildivui"       => Self::Ceildivui,
-            "arith.floordivsi"      => Self::Floordivsi,
-            "arith.muli_extended"   => Self::MuliExtended,
-            "arith.mulsi_extended"  => Self::MulsiExtended,
-            "arith.addui_extended"  => Self::AdduiExtended,
-            "arith.andi"            => Self::Andi,
-            "arith.ori"             => Self::Ori,
-            "arith.xori"            => Self::Xori,
-            "arith.shli"            => Self::Shli,
-            "arith.shrui"           => Self::Shrui,
-            "arith.shrsi"           => Self::Shrsi,
-            "arith.cmpi"            => Self::CmpI,
-            "arith.maxsi"           => Self::Maxsi,
-            "arith.maxui"           => Self::Maxui,
-            "arith.minsi"           => Self::Minsi,
-            "arith.minui"           => Self::Minui,
-            "arith.addf"            => Self::Addf,
-            "arith.subf"            => Self::Subf,
-            "arith.mulf"            => Self::Mulf,
-            "arith.divf"            => Self::Divf,
-            "arith.remf"            => Self::Remf,
-            "arith.negf"            => Self::Negf,
-            "arith.maximumf"        => Self::Maximumf,
-            "arith.minimumf"        => Self::Minimumf,
-            "arith.maxnumf"         => Self::Maxnumf,
-            "arith.minnumf"         => Self::Minnumf,
-            "arith.cmpf"            => Self::CmpF,
-            "arith.extsi"           => Self::Extsi,
-            "arith.extui"           => Self::Extui,
-            "arith.extf"            => Self::Extf,
-            "arith.truncf"          => Self::Truncf,
-            "arith.trunci"          => Self::Trunci,
-            "arith.sitofp"          => Self::Sitofp,
-            "arith.uitofp"          => Self::Uitofp,
-            "arith.fptosi"          => Self::Fptosi,
-            "arith.fptoui"          => Self::Fptoui,
-            "arith.bitcast"         => Self::Bitcast,
-            "arith.index_cast"      => Self::IndexCast,
-            "arith.index_castui"    => Self::IndexCastui,
-            "arith.scaling_extf"    => Self::ScalingExtf,
-            "arith.scaling_truncf"  => Self::ScalingTruncf,
-            "arith.select"          => Self::Select,
+            "arith.const" => Self::Const,
+            "arith.addi" => Self::Addi,
+            "arith.subi" => Self::Subi,
+            "arith.muli" => Self::Muli,
+            "arith.divui" => Self::Divui,
+            "arith.divsi" => Self::Divsi,
+            "arith.remui" => Self::Remui,
+            "arith.remsi" => Self::Remsi,
+            "arith.ceildivsi" => Self::Ceildivsi,
+            "arith.ceildivui" => Self::Ceildivui,
+            "arith.floordivsi" => Self::Floordivsi,
+            "arith.muli_extended" => Self::MuliExtended,
+            "arith.mulsi_extended" => Self::MulsiExtended,
+            "arith.addui_extended" => Self::AdduiExtended,
+            "arith.andi" => Self::Andi,
+            "arith.ori" => Self::Ori,
+            "arith.xori" => Self::Xori,
+            "arith.shli" => Self::Shli,
+            "arith.shrui" => Self::Shrui,
+            "arith.shrsi" => Self::Shrsi,
+            "arith.cmpi" => Self::CmpI,
+            "arith.maxsi" => Self::Maxsi,
+            "arith.maxui" => Self::Maxui,
+            "arith.minsi" => Self::Minsi,
+            "arith.minui" => Self::Minui,
+            "arith.addf" => Self::Addf,
+            "arith.subf" => Self::Subf,
+            "arith.mulf" => Self::Mulf,
+            "arith.divf" => Self::Divf,
+            "arith.remf" => Self::Remf,
+            "arith.negf" => Self::Negf,
+            "arith.maximumf" => Self::Maximumf,
+            "arith.minimumf" => Self::Minimumf,
+            "arith.maxnumf" => Self::Maxnumf,
+            "arith.minnumf" => Self::Minnumf,
+            "arith.cmpf" => Self::CmpF,
+            "arith.extsi" => Self::Extsi,
+            "arith.extui" => Self::Extui,
+            "arith.extf" => Self::Extf,
+            "arith.truncf" => Self::Truncf,
+            "arith.trunci" => Self::Trunci,
+            "arith.sitofp" => Self::Sitofp,
+            "arith.uitofp" => Self::Uitofp,
+            "arith.fptosi" => Self::Fptosi,
+            "arith.fptoui" => Self::Fptoui,
+            "arith.bitcast" => Self::Bitcast,
+            "arith.index_cast" => Self::IndexCast,
+            "arith.index_castui" => Self::IndexCastui,
+            "arith.scaling_extf" => Self::ScalingExtf,
+            "arith.scaling_truncf" => Self::ScalingTruncf,
+            "arith.select" => Self::Select,
             _ => return None,
         })
     }
 
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
-            Self::Const          => "arith.const",
-            Self::Addi           => "arith.addi",
-            Self::Subi           => "arith.subi",
-            Self::Muli           => "arith.muli",
-            Self::Divui          => "arith.divui",
-            Self::Divsi          => "arith.divsi",
-            Self::Remui          => "arith.remui",
-            Self::Remsi          => "arith.remsi",
-            Self::Ceildivsi      => "arith.ceildivsi",
-            Self::Ceildivui      => "arith.ceildivui",
-            Self::Floordivsi     => "arith.floordivsi",
-            Self::MuliExtended   => "arith.muli_extended",
-            Self::MulsiExtended  => "arith.mulsi_extended",
-            Self::AdduiExtended  => "arith.addui_extended",
-            Self::Andi           => "arith.andi",
-            Self::Ori            => "arith.ori",
-            Self::Xori           => "arith.xori",
-            Self::Shli           => "arith.shli",
-            Self::Shrui          => "arith.shrui",
-            Self::Shrsi          => "arith.shrsi",
-            Self::CmpI           => "arith.cmpi",
-            Self::Maxsi          => "arith.maxsi",
-            Self::Maxui          => "arith.maxui",
-            Self::Minsi          => "arith.minsi",
-            Self::Minui          => "arith.minui",
-            Self::Addf           => "arith.addf",
-            Self::Subf           => "arith.subf",
-            Self::Mulf           => "arith.mulf",
-            Self::Divf           => "arith.divf",
-            Self::Remf           => "arith.remf",
-            Self::Negf           => "arith.negf",
-            Self::Maximumf       => "arith.maximumf",
-            Self::Minimumf       => "arith.minimumf",
-            Self::Maxnumf        => "arith.maxnumf",
-            Self::Minnumf        => "arith.minnumf",
-            Self::CmpF           => "arith.cmpf",
-            Self::Extsi          => "arith.extsi",
-            Self::Extui          => "arith.extui",
-            Self::Extf           => "arith.extf",
-            Self::Truncf         => "arith.truncf",
-            Self::Trunci         => "arith.trunci",
-            Self::Sitofp         => "arith.sitofp",
-            Self::Uitofp         => "arith.uitofp",
-            Self::Fptosi         => "arith.fptosi",
-            Self::Fptoui         => "arith.fptoui",
-            Self::Bitcast        => "arith.bitcast",
-            Self::IndexCast      => "arith.index_cast",
-            Self::IndexCastui    => "arith.index_castui",
-            Self::ScalingExtf    => "arith.scaling_extf",
-            Self::ScalingTruncf  => "arith.scaling_truncf",
-            Self::Select         => "arith.select",
+            Self::Const => "arith.const",
+            Self::Addi => "arith.addi",
+            Self::Subi => "arith.subi",
+            Self::Muli => "arith.muli",
+            Self::Divui => "arith.divui",
+            Self::Divsi => "arith.divsi",
+            Self::Remui => "arith.remui",
+            Self::Remsi => "arith.remsi",
+            Self::Ceildivsi => "arith.ceildivsi",
+            Self::Ceildivui => "arith.ceildivui",
+            Self::Floordivsi => "arith.floordivsi",
+            Self::MuliExtended => "arith.muli_extended",
+            Self::MulsiExtended => "arith.mulsi_extended",
+            Self::AdduiExtended => "arith.addui_extended",
+            Self::Andi => "arith.andi",
+            Self::Ori => "arith.ori",
+            Self::Xori => "arith.xori",
+            Self::Shli => "arith.shli",
+            Self::Shrui => "arith.shrui",
+            Self::Shrsi => "arith.shrsi",
+            Self::CmpI => "arith.cmpi",
+            Self::Maxsi => "arith.maxsi",
+            Self::Maxui => "arith.maxui",
+            Self::Minsi => "arith.minsi",
+            Self::Minui => "arith.minui",
+            Self::Addf => "arith.addf",
+            Self::Subf => "arith.subf",
+            Self::Mulf => "arith.mulf",
+            Self::Divf => "arith.divf",
+            Self::Remf => "arith.remf",
+            Self::Negf => "arith.negf",
+            Self::Maximumf => "arith.maximumf",
+            Self::Minimumf => "arith.minimumf",
+            Self::Maxnumf => "arith.maxnumf",
+            Self::Minnumf => "arith.minnumf",
+            Self::CmpF => "arith.cmpf",
+            Self::Extsi => "arith.extsi",
+            Self::Extui => "arith.extui",
+            Self::Extf => "arith.extf",
+            Self::Truncf => "arith.truncf",
+            Self::Trunci => "arith.trunci",
+            Self::Sitofp => "arith.sitofp",
+            Self::Uitofp => "arith.uitofp",
+            Self::Fptosi => "arith.fptosi",
+            Self::Fptoui => "arith.fptoui",
+            Self::Bitcast => "arith.bitcast",
+            Self::IndexCast => "arith.index_cast",
+            Self::IndexCastui => "arith.index_castui",
+            Self::ScalingExtf => "arith.scaling_extf",
+            Self::ScalingTruncf => "arith.scaling_truncf",
+            Self::Select => "arith.select",
+        }
+    }
+}
+
+// == Type inference
+
+/// Arith type-inference hook, parameterised by op kind.
+/// Stored as `'static` singletons - zero allocation per call.
+struct ArithTypeInfer(ir::ArithOpKind);
+
+// Safety: ArithOpKind is Copy + no interior mutability → Send + Sync.
+unsafe impl Send for ArithTypeInfer {}
+unsafe impl Sync for ArithTypeInfer {}
+
+static INFER_CONST: ArithTypeInfer = ArithTypeInfer(ir::ArithOpKind::Const);
+static INFER_CAST: ArithTypeInfer = ArithTypeInfer(ir::ArithOpKind::Cast);
+static INFER_BINARY: ArithTypeInfer = ArithTypeInfer(ir::ArithOpKind::Binary);
+static INFER_BINARY_EXT: ArithTypeInfer = ArithTypeInfer(ir::ArithOpKind::BinaryExtended);
+static INFER_ADDUI_EXT: ArithTypeInfer = ArithTypeInfer(ir::ArithOpKind::AdduiExtended);
+static INFER_UNARY: ArithTypeInfer = ArithTypeInfer(ir::ArithOpKind::Unary);
+static INFER_CMPI: ArithTypeInfer = ArithTypeInfer(ir::ArithOpKind::CmpI);
+static INFER_CMPF: ArithTypeInfer = ArithTypeInfer(ir::ArithOpKind::CmpF);
+static INFER_SELECT: ArithTypeInfer = ArithTypeInfer(ir::ArithOpKind::Select);
+
+impl IrTypeInfer for ArithTypeInfer {
+    fn infer(
+        &self,
+        op: &Op,
+        operand_types: &[TypeId],
+        ctx: &Context,
+        _emitter: &Emitter<'_, TokenIndex>,
+    ) -> InferResult {
+        match self.0 {
+            // Homogeneous binary ops: result type = operand type.
+            ir::ArithOpKind::Binary => {
+                let ty = operand_types.first().copied().unwrap_or(TypeId::INVALID);
+                if !ty.is_valid() {
+                    return InferResult::Deferred;
+                }
+                InferResult::Inferred(smallvec![ty])
+            }
+
+            // Unary ops: result type = operand type.
+            ir::ArithOpKind::Unary => {
+                let ty = operand_types.first().copied().unwrap_or(TypeId::INVALID);
+                if !ty.is_valid() {
+                    return InferResult::Deferred;
+                }
+                InferResult::Inferred(smallvec![ty])
+            }
+
+            // Comparison ops: operands must be resolved; result is always !bool.
+            ir::ArithOpKind::CmpI | ir::ArithOpKind::CmpF => {
+                if operand_types.iter().any(|t| !t.is_valid()) {
+                    return InferResult::Deferred;
+                }
+                let bool_ty = ctx.intern_type(IrType::Bool);
+                InferResult::Inferred(smallvec![bool_ty])
+            }
+
+            // Select: operands are [cond, a, b]; result type = type of `a`.
+            ir::ArithOpKind::Select => {
+                let ty = operand_types.get(1).copied().unwrap_or(TypeId::INVALID);
+                if !ty.is_valid() {
+                    return InferResult::Deferred;
+                }
+                InferResult::Inferred(smallvec![ty])
+            }
+
+            // muli_extended / mulsi_extended: two results, both = operand type.
+            ir::ArithOpKind::BinaryExtended => {
+                let ty = operand_types.first().copied().unwrap_or(TypeId::INVALID);
+                if !ty.is_valid() {
+                    return InferResult::Deferred;
+                }
+                InferResult::Inferred(smallvec![ty, ty])
+            }
+
+            // addui_extended: result0 = operand type, result1 = !bool (overflow).
+            ir::ArithOpKind::AdduiExtended => {
+                let ty = operand_types.first().copied().unwrap_or(TypeId::INVALID);
+                if !ty.is_valid() {
+                    return InferResult::Deferred;
+                }
+                let bool_ty = ctx.intern_type(IrType::Bool);
+                InferResult::Inferred(smallvec![ty, bool_ty])
+            }
+
+            // `arith.const <lit> : !T` — `!T` is the result type. A bare `: !T`
+            // sig (no `->`) lands entirely in `inputs`, so read it from there.
+            ir::ArithOpKind::Const => {
+                let ty = op
+                    .type_sig
+                    .as_ref()
+                    .and_then(|s| s.inputs.first().or_else(|| s.outputs.first()))
+                    .copied()
+                    .unwrap_or(TypeId::INVALID);
+                if !ty.is_valid() {
+                    return InferResult::Deferred;
+                }
+                InferResult::Inferred(smallvec![ty])
+            }
+
+            // `arith.extsi %a : !src to !dst` — CastTypeSig stores src in inputs,
+            // dst in outputs. Result = dst.
+            ir::ArithOpKind::Cast => {
+                let ty = op
+                    .type_sig
+                    .as_ref()
+                    .and_then(|s| s.outputs.first())
+                    .copied()
+                    .unwrap_or(TypeId::INVALID);
+                if !ty.is_valid() {
+                    return InferResult::Deferred;
+                }
+                InferResult::Inferred(smallvec![ty])
+            }
         }
     }
 }
@@ -247,36 +403,47 @@ impl IrDialect for ArithDialect {
         Some(self)
     }
 
+    fn get_type_infer(&self, op_name: &str) -> Option<&'static dyn IrTypeInfer> {
+        match ir::ArithOpKind::classify(op_name) {
+            ir::ArithOpKind::Binary => Some(&INFER_BINARY),
+            ir::ArithOpKind::BinaryExtended => Some(&INFER_BINARY_EXT),
+            ir::ArithOpKind::AdduiExtended => Some(&INFER_ADDUI_EXT),
+            ir::ArithOpKind::Unary => Some(&INFER_UNARY),
+            ir::ArithOpKind::CmpI => Some(&INFER_CMPI),
+            ir::ArithOpKind::CmpF => Some(&INFER_CMPF),
+            ir::ArithOpKind::Select => Some(&INFER_SELECT),
+            ir::ArithOpKind::Const => Some(&INFER_CONST),
+            ir::ArithOpKind::Cast => Some(&INFER_CAST),
+        }
+    }
+
     fn dump_op(
         &self,
         writer: &mut Writer<'_, '_>,
         ctx: &Context,
         module: &IrModule,
-        op: &IrOp,
-        func: &crate::parser::ir::func::IrFunction,
+        op: &Op,
     ) -> std::fmt::Result {
         use ir::ArithOpKind;
 
         let op_str = Writer::string(module, op.op_name);
         match ArithOpKind::classify(op_str) {
-            ArithOpKind::CmpI | ArithOpKind::CmpF => {
-                dump_arith_cmp(writer, ctx, module, op, func)
-            }
-            ArithOpKind::Cast => dump_arith_cast(writer, ctx, module, op, func),
-            _ => writer.write_generic_op(ctx, module, op, func),
+            ArithOpKind::CmpI | ArithOpKind::CmpF => dump_arith_cmp(writer, ctx, module, op),
+            ArithOpKind::Cast => dump_arith_cast(writer, ctx, module, op),
+            _ => writer.write_generic_op(ctx, module, op),
         }
     }
 }
 
 // == Arith-specific dump helpers
 
-fn get_predicate<'a>(ctx: &'a Context, module: &'a IrModule, op: &IrOp) -> Option<&'a str> {
+fn get_predicate<'a>(ctx: &'a Context, module: &'a IrModule, op: &Op) -> Option<&'a str> {
     if !op.attrs.is_valid() {
         return None;
     }
     ctx.get_attr(op.attrs)?.iter().find_map(|(k, v)| {
-        if matches!(k, IrAttrKey::Ident(id) if module.get_ident(*id) == "predicate") {
-            if let IrAttrValue::Str(s) = v {
+        if matches!(k, IrAttrKey::Ident(id, _) if module.get_ident(*id) == "predicate") {
+            if let IrAttrValue::Str(s, _) = v {
                 Some(Writer::string(module, *s))
             } else {
                 None
@@ -291,8 +458,7 @@ fn dump_arith_cmp(
     writer: &mut Writer<'_, '_>,
     ctx: &Context,
     module: &IrModule,
-    op: &IrOp,
-    _func: &crate::parser::ir::func::IrFunction,
+    op: &Op,
 ) -> std::fmt::Result {
     use std::fmt::Write as _;
 
@@ -303,7 +469,11 @@ fn dump_arith_cmp(
     }
 
     for (i, operand) in op.operands.iter().enumerate() {
-        if i == 0 { write!(writer, " ")?; } else { write!(writer, ", ")?; }
+        if i == 0 {
+            write!(writer, " ")?;
+        } else {
+            write!(writer, ", ")?;
+        }
         writer.write_operand(ctx, module, operand)?;
     }
 
@@ -312,7 +482,7 @@ fn dump_arith_cmp(
             let entries: Vec<_> = dict
                 .iter()
                 .filter(|(k, _)| {
-                    !matches!(k, IrAttrKey::Ident(id) if module.get_ident(*id) == "predicate")
+                    !matches!(k, IrAttrKey::Ident(id, _) if module.get_ident(*id) == "predicate")
                 })
                 .cloned()
                 .collect();
@@ -334,15 +504,18 @@ fn dump_arith_cast(
     writer: &mut Writer<'_, '_>,
     ctx: &Context,
     module: &IrModule,
-    op: &IrOp,
-    _func: &crate::parser::ir::func::IrFunction,
+    op: &Op,
 ) -> std::fmt::Result {
     use std::fmt::Write as _;
 
     write!(writer, "{}", Writer::string(module, op.op_name))?;
 
     for (i, operand) in op.operands.iter().enumerate() {
-        if i == 0 { write!(writer, " ")?; } else { write!(writer, ", ")?; }
+        if i == 0 {
+            write!(writer, " ")?;
+        } else {
+            write!(writer, ", ")?;
+        }
         writer.write_operand(ctx, module, operand)?;
     }
 

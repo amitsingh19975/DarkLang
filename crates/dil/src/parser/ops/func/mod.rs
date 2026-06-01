@@ -1,5 +1,5 @@
 use crate::parser::{
-    ir::{block::IrOp, context::Context, dumper::Writer, module::IrModule},
+    ir::{block::Op, context::Context, dumper::Writer, module::IrModule},
     op::{IrCstParser, IrDialect, MatchRule, OpFlags, ParseContext},
 };
 
@@ -100,7 +100,10 @@ impl IrDialect for FuncDialect {
             Some(FuncOp::Call | FuncOp::CallIndirect) => {
                 OpFlags::IS_CALL | OpFlags::MAY_LOAD | OpFlags::MAY_STORE
             }
-            Some(FuncOp::Def) | None => OpFlags::empty(),
+            // `func.def` is a function boundary: IsolatedFromAbove — SSA values
+            // from enclosing regions are not visible inside the body.
+            Some(FuncOp::Def) => OpFlags::ISOLATED_FROM_ABOVE,
+            None => OpFlags::empty(),
         }
     }
 
@@ -113,9 +116,8 @@ impl IrDialect for FuncDialect {
         writer: &mut Writer<'_, '_>,
         ctx: &Context,
         module: &IrModule,
-        op: &IrOp,
-        func: &crate::parser::ir::func::IrFunction,
+        op: &Op,
     ) -> std::fmt::Result {
-        writer.write_generic_op(ctx, module, op, func)
+        writer.write_generic_op(ctx, module, op)
     }
 }

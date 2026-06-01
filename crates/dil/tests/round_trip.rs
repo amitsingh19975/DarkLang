@@ -51,7 +51,7 @@ fn round_trip_memref_named_attrs() {
     round_trip(
         r#"
         #layout = #affine.map(d0, d1; s0, s1) -> d0 * s0 + d1 * s1;
-        func.def @f(%A : !memref<!i32, ?, ?, layout = #layout, space = 1>) {
+        func.def @f(%A : !memref(!i32, ?, ?, layout = #layout, space = 1)) {
             ^entry:
                 ctrl.ret;
         }
@@ -109,6 +109,168 @@ fn round_trip_func_closure_unit_return() {
                     ^entry:
                         ctrl.ret;
                 };
+                ctrl.ret;
+        }
+        "#,
+    );
+}
+
+#[test]
+fn round_trip_generic_struct() {
+    round_trip(
+        r#"
+        !Pair(%T: !type, %U: !type) = struct.def {
+            first: %T,
+            second: %U,
+        }
+        !Node(%T: !type) = struct.def {
+            value: %T,
+            next: !ptr(!Node(%T)),
+        }
+        func.def @f(%p: !Pair(!i32, !f32)) -> !i32 {
+            ^entry:
+                ctrl.ret;
+        }
+        "#,
+    );
+}
+
+#[test]
+fn round_trip_consteval_type_param() {
+    // `#const %T: !type` = consteval type param; bare `%rt: !type` = constexpr
+    // (runtime-capable) type value. Both round-trip.
+    round_trip(
+        r#"
+        func.def @id(#const %T: !type, %x: %T, %rt: !type) -> %T {
+            ^entry:
+                ctrl.ret %x;
+        }
+        "#,
+    );
+}
+
+#[test]
+fn round_trip_aggregate_def_attrs() {
+    // Attr dict on the aggregate def header (layout/repr metadata).
+    round_trip(
+        r#"
+        !S = union.def #{ repr = "C" } {
+            i: !i32,
+            f: !f32,
+        }
+        !P(%T: !type) = struct.def #{ packed = true } {
+            a: %T,
+        }
+        "#,
+    );
+}
+
+#[test]
+fn round_trip_type_param_elaborators() {
+    // Elaborator bounds on type params: `%a: @P + @Q` (func) and alias params.
+    // The elaborators are `#const fn(!type) -> !type` applied at instantiation.
+    round_trip(
+        r#"
+        func.def @to_int(%t: !type) -> !type {
+            ^entry:
+                ctrl.ret %t;
+        }
+        func.def @Number(%t: !type) -> !type {
+            ^entry:
+                ctrl.ret %t;
+        }
+        func.def @add(%a: @to_int + @Number, %b: !type) -> !i32 {
+            ^entry:
+                ctrl.ret;
+        }
+        "#,
+    );
+}
+
+#[test]
+fn round_trip_recursive_ptr_alias() {
+    // Recursive plain alias guarded by `!ptr` is legal — kept nominal (not
+    // inlined), references stay `!Node`.
+    round_trip(
+        r#"
+        !Node = !tuple(!i32, !ptr(!Node));
+        func.def @f(%n: !Node) -> !i32 {
+            ^entry:
+                ctrl.ret;
+        }
+        "#,
+    );
+}
+
+#[test]
+fn round_trip_struct_accessors() {
+    // struct dialect: extract / insert / build over a nominal struct.
+    round_trip(
+        r#"
+        !Point = struct.def {
+            x: !i32,
+            y: !i32,
+        }
+        func.def @go(%p: !Point, %v: !i32) -> !i32 {
+            ^entry:
+                %x = struct.extract %p #{ field = "x" } : !Point -> !i32;
+                %p2 = struct.insert %p, %v #{ field = "y" } : !Point -> !Point;
+                %z = struct.build %x, %v : (!i32, !i32) -> !Point;
+                ctrl.ret %x;
+        }
+        "#,
+    );
+}
+
+#[test]
+fn round_trip_union_def_and_ops() {
+    // Untagged union type + the union dialect's reinterpret ops.
+    round_trip(
+        r#"
+        !Scalar = union.def {
+            i: !i32,
+            f: !f32,
+        }
+        !Boxed(%T: !type) = union.def {
+            val: %T,
+            raw: !ptr(!i8),
+        }
+        func.def @use(%s: !Scalar) -> !i32 {
+            ^entry:
+                %v = union.extract %s : !Scalar -> !i32;
+                %u = union.build %v : !i32 -> !Scalar;
+                %c = union.cast %u : !Scalar -> !f32;
+                ctrl.ret %v;
+        }
+        "#,
+    );
+}
+
+#[test]
+fn round_trip_const_generic_dims() {
+    // `#const %N: !i32` const value param, used as array/vec/tensor dims.
+    round_trip(
+        r#"
+        func.def @mk(#const %N: !i32, %x: !f32) -> !array(!f32, %N) {
+            ^entry:
+                ctrl.ret;
+        }
+        func.def @vm(#const %N: !i32) -> !tensor(!f32, %N, 4, %N) {
+            ^entry:
+                ctrl.ret;
+        }
+        "#,
+    );
+}
+
+#[test]
+fn round_trip_parameterized_alias() {
+    round_trip(
+        r#"
+        !PairT(%A: !type, %B: !type) = !tuple(%A, %B);
+        !Boxed(%T: !type) = !ptr(%T);
+        func.def @g(%x: !PairT(!i32, !f32), %y: !Boxed(!i64)) -> !i32 {
+            ^entry:
                 ctrl.ret;
         }
         "#,

@@ -103,7 +103,7 @@ fn type_bool_index_unit_never() {
 #[test]
 fn type_ptr() {
     ok(r#"
-        func.def @f(%p: !ptr<!i32>) {
+        func.def @f(%p: !ptr(!i32)) {
             ^entry: ctrl.ret;
         }
     "#);
@@ -112,7 +112,7 @@ fn type_ptr() {
 #[test]
 fn type_array_fixed() {
     ok(r#"
-        func.def @f(%a: !array<!i32, 128>) {
+        func.def @f(%a: !array(!i32, 128)) {
             ^entry: ctrl.ret;
         }
     "#);
@@ -121,7 +121,7 @@ fn type_array_fixed() {
 #[test]
 fn type_vec() {
     ok(r#"
-        func.def @f(%v: !vec<!f32, 4>) {
+        func.def @f(%v: !vec(!f32, 4)) {
             ^entry: ctrl.ret;
         }
     "#);
@@ -130,7 +130,7 @@ fn type_vec() {
 #[test]
 fn type_memref_dynamic_dims() {
     ok(r#"
-        func.def @f(%A: !memref<!f32, ?, ?>) {
+        func.def @f(%A: !memref(!f32, ?, ?)) {
             ^entry: ctrl.ret;
         }
     "#);
@@ -139,7 +139,7 @@ fn type_memref_dynamic_dims() {
 #[test]
 fn type_memref_fixed_dims() {
     ok(r#"
-        func.def @f(%A: !memref<!i32, 4, 8>) {
+        func.def @f(%A: !memref(!i32, 4, 8)) {
             ^entry: ctrl.ret;
         }
     "#);
@@ -150,7 +150,7 @@ fn type_memref_named_attrs() {
     let ir = compile_dump(
         r#"
         #layout = #affine.map(d0, d1; s0, s1) -> d0 * s0 + d1 * s1;
-        func.def @f(%A: !memref<!i32, ?, ?, layout = #layout, space = 1>) {
+        func.def @f(%A: !memref(!i32, ?, ?, layout = #layout, space = 1)) {
             ^entry: ctrl.ret;
         }
     "#,
@@ -175,7 +175,7 @@ fn type_alias() {
 #[test]
 fn type_tuple() {
     ok(r#"
-        func.def @f(%t: !tuple<!i32, !f64>) {
+        func.def @f(%t: !tuple(!i32, !f64)) {
             ^entry: ctrl.ret;
         }
     "#);
@@ -675,13 +675,9 @@ fn module_level_constants() {
     "#,
     )
     .unwrap();
-    let body = r
-        .module
-        .functions
-        .iter()
-        .find(|f| r.module.get_ident(f.name) == "<module_body>")
-        .expect("module_body");
-    let ops: usize = body.body.blocks.iter().map(|b| b.ops.len()).sum();
+    // Module-level ops live in the root module op's block.
+    let mb = r.module.module_block();
+    let ops = r.module.block(mb).ops.len();
     assert_eq!(ops, 3);
 }
 
@@ -749,9 +745,9 @@ fn roundtrip_memref_variants() {
     round_trip(
         r#"
         func.def @f(
-            %a: !memref<!i32, ?>,
-            %b: !memref<!f64, ?, ?>,
-            %c: !memref<!i8, 4, 8>
+            %a: !memref(!i32, ?),
+            %b: !memref(!f64, ?, ?),
+            %c: !memref(!i8, 4, 8)
         ) {
             ^entry: ctrl.ret;
         }
@@ -838,16 +834,16 @@ fn snap_type_ptr_array_vec() {
     let ir = compile_dump(
         r#"
         func.def @f(
-            %p: !ptr<!i32>,
-            %a: !array<!f64, 16>,
-            %v: !vec<!f32, 4>
+            %p: !ptr(!i32),
+            %a: !array(!f64, 16),
+            %v: !vec(!f32, 4)
         ) {
             ^entry: ctrl.ret;
         }
     "#,
     );
     expect![[r#"
-        func.def @f(%p : !ptr<!i32>, %a : !array<!f64, 16>, %v : !vec<!f32, 4>) {
+        func.def @f(%p : !ptr(!i32), %a : !array(!f64, 16), %v : !vec(!f32, 4)) {
           ^entry:
             ctrl.ret
         }"#]]

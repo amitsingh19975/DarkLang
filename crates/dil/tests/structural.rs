@@ -14,7 +14,7 @@ fn func_count(src: &str) -> usize {
     let r = compile(src).unwrap();
     // exclude synthetic <module_body> if present
     r.module
-        .functions
+        .funcs
         .iter()
         .filter(|f| r.module.get_ident(f.name) != "<module_body>")
         .count()
@@ -34,7 +34,7 @@ fn func_param_count() {
     .unwrap();
     let module = &r.module;
     let func = module
-        .functions
+        .funcs
         .iter()
         .find(|f| {
             let name = module.get_ident(f.name);
@@ -56,7 +56,7 @@ fn func_return_type_i32() {
     .unwrap();
     let module = &r.module;
     let func = module
-        .functions
+        .funcs
         .iter()
         .find(|f| module.get_ident(f.name) == "f")
         .unwrap();
@@ -101,12 +101,9 @@ fn module_body_op_count() {
     )
     .unwrap();
     let module = &r.module;
-    let body = module
-        .functions
-        .iter()
-        .find(|f| module.get_ident(f.name) == "<module_body>")
-        .expect("module_body not found");
-    let total_ops: usize = body.body.blocks.iter().map(|b| b.ops.len()).sum();
+    // Module-level ops live directly in the root module op's block.
+    let mb = module.module_block();
+    let total_ops = module.block(mb).ops.len();
     assert_eq!(total_ops, 3, "expected 3 arith.const ops");
 }
 
@@ -124,7 +121,7 @@ fn integer_type_widths() {
     .unwrap();
     let module = &r.module;
     let func = module
-        .functions
+        .funcs
         .iter()
         .find(|f| module.get_ident(f.name) == "f")
         .unwrap();
@@ -143,7 +140,7 @@ fn integer_type_widths() {
 fn memref_dim_count() {
     let r = compile(
         r#"
-        func.def @f(%A : !memref<!i32, ?, ?, ?>) {
+        func.def @f(%A : !memref(!i32, ?, ?, ?)) {
             ^entry: ctrl.ret;
         }
         "#,
@@ -151,7 +148,7 @@ fn memref_dim_count() {
     .unwrap();
     let module = &r.module;
     let func = module
-        .functions
+        .funcs
         .iter()
         .find(|f| module.get_ident(f.name) == "f")
         .unwrap();
@@ -178,7 +175,7 @@ fn string_alias_stored() {
     use dark_lang_dil::parser::ir::module::IrAliasValue;
     assert!(matches!(
         &alias.value,
-        IrAliasValue::AttrValue(IrAttrValue::Str(_))
+        IrAliasValue::AttrValue(IrAttrValue::Str(_, _), _)
     ));
 }
 

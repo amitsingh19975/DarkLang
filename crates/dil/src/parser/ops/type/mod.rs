@@ -1,7 +1,7 @@
 use dark_lang_common::index::Index;
 
 use crate::parser::{
-    ir::{block::IrOp, context::Context, dumper::Writer, module::IrModule},
+    ir::{block::Op, context::Context, dumper::Writer, module::IrModule},
     op::{IrCstParser, IrDialect, MatchRule, OpFlags},
 };
 
@@ -264,8 +264,7 @@ impl IrDialect for TypeDialect {
         writer: &mut Writer<'_, '_>,
         ctx: &Context,
         module: &IrModule,
-        op: &IrOp,
-        func: &crate::parser::ir::func::IrFunction,
+        op: &Op,
     ) -> std::fmt::Result {
         use std::fmt::Write as _;
 
@@ -275,7 +274,7 @@ impl IrDialect for TypeDialect {
         // a region / no special type-arg shape.
         match TypeOp::parse(op_name) {
             Some(TypeOp::For | TypeOp::Yield) => {
-                return writer.write_generic_op(ctx, module, op, func);
+                return writer.write_generic_op(ctx, module, op);
             }
             _ => {}
         }

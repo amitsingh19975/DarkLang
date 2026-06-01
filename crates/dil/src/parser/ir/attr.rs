@@ -1,20 +1,22 @@
 use dark_lang_common::value_store::{IdentifierId, IntId, RealId, StringLiteralId};
 
-use super::ids::{AttrId, TypeId};
+use super::{
+    ids::{AttrId, TypeId},
+    loc::TokenSpanIndex,
+};
 
-#[derive(Debug, Clone, PartialEq, Eq, Default, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum IrAttrValue {
-    Int(IntId),
-    Real(RealId),
-    Bool(bool),
-    Str(StringLiteralId),
-    Id(IdentifierId),
-    Type(TypeId),
-    Global(IdentifierId),
-    List(Vec<IrAttrValue>),
-    Dict(AttrId),
-    #[default]
-    Unit,
+    Int(IntId, TokenSpanIndex),
+    Real(RealId, TokenSpanIndex),
+    Bool(bool, TokenSpanIndex),
+    Str(StringLiteralId, TokenSpanIndex),
+    Id(IdentifierId, TokenSpanIndex),
+    Type(TypeId, TokenSpanIndex),
+    Global(IdentifierId, TokenSpanIndex),
+    List(Vec<IrAttrValue>, TokenSpanIndex),
+    Dict(AttrId, TokenSpanIndex),
+    Unit(TokenSpanIndex),
 
     /// `#dialect.name { key = val, ... }` — named dialect attribute.
     ///
@@ -35,6 +37,12 @@ pub enum IrAttrValue {
     },
 }
 
+impl Default for IrAttrValue {
+    fn default() -> Self {
+        IrAttrValue::Unit(TokenSpanIndex::INVALID)
+    }
+}
+
 impl IrAttrValue {
     /// Sentinel `payload` value — both halves are `-1` (packed as two `i32`s).
     /// Matches the `pack_ids(-1, -1)` convention used elsewhere.
@@ -44,11 +52,11 @@ impl IrAttrValue {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum IrAttrKey {
     /// Plain or dotted identifier key: nsw  own.mut  dbg.var
-    Ident(IdentifierId),
+    Ident(IdentifierId, TokenSpanIndex),
     /// String literal key: "my-key"  "min_opt_level"
-    Str(StringLiteralId),
+    Str(StringLiteralId, TokenSpanIndex),
     /// Global reference key: @handler  @MyFn
-    Global(IdentifierId),
+    Global(IdentifierId, TokenSpanIndex),
 }
 
 pub type IrAttrDict = Box<[(IrAttrKey, IrAttrValue)]>;

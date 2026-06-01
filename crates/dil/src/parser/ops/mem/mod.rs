@@ -1,5 +1,5 @@
 use crate::parser::{
-    ir::{block::IrOp, context::Context, dumper::Writer, module::IrModule},
+    ir::{block::Op, context::Context, dumper::Writer, module::IrModule},
     op::{IrCstParser, IrDialect, MatchRule},
 };
 
@@ -119,12 +119,11 @@ impl IrDialect for MemDialect {
         writer: &mut Writer<'_, '_>,
         ctx: &Context,
         module: &IrModule,
-        op: &IrOp,
-        func: &crate::parser::ir::func::IrFunction,
+        op: &Op,
     ) -> std::fmt::Result {
         // All mem ops use standard SSA operands + attrs + type sig.
         // The generic writer handles every variant correctly.
         let _ = MemOp::parse(Writer::string(module, op.op_name)); // parsed for future specialisation
-        writer.write_generic_op(ctx, module, op, func)
+        writer.write_generic_op(ctx, module, op)
     }
 }

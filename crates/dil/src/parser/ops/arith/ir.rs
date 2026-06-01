@@ -1,4 +1,4 @@
-/// Arith dialect IR types — predicates, op categories.
+/// Arith dialect IR types - predicates, op categories.
 /// Kept separate from `mod.rs` (dialect registration) and `cst_parser.rs` (parsing).
 
 // == Comparison predicates
@@ -6,23 +6,23 @@
 /// Integer comparison predicates for `arith.cmpi`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CmpIPredicate {
-    Eq,   // ==
-    Ne,   // !=
-    Slt,  // signed <
-    Sle,  // signed <=
-    Sgt,  // signed >
-    Sge,  // signed >=
-    Ult,  // unsigned <
-    Ule,  // unsigned <=
-    Ugt,  // unsigned >
-    Uge,  // unsigned >=
+    Eq,  // ==
+    Ne,  // !=
+    Slt, // signed <
+    Sle, // signed <=
+    Sgt, // signed >
+    Sge, // signed >=
+    Ult, // unsigned <
+    Ule, // unsigned <=
+    Ugt, // unsigned >
+    Uge, // unsigned >=
 }
 
 impl CmpIPredicate {
     pub fn from_str(s: &str) -> Option<Self> {
         Some(match s {
-            "eq"  => Self::Eq,
-            "ne"  => Self::Ne,
+            "eq" => Self::Eq,
+            "ne" => Self::Ne,
             "slt" => Self::Slt,
             "sle" => Self::Sle,
             "sgt" => Self::Sgt,
@@ -37,8 +37,8 @@ impl CmpIPredicate {
 
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Eq  => "eq",
-            Self::Ne  => "ne",
+            Self::Eq => "eq",
+            Self::Ne => "ne",
             Self::Slt => "slt",
             Self::Sle => "sle",
             Self::Sgt => "sgt",
@@ -76,21 +76,21 @@ impl CmpFPredicate {
     pub fn from_str(s: &str) -> Option<Self> {
         Some(match s {
             "false" => Self::False,
-            "oeq"   => Self::Oeq,
-            "ogt"   => Self::Ogt,
-            "oge"   => Self::Oge,
-            "olt"   => Self::Olt,
-            "ole"   => Self::Ole,
-            "one"   => Self::One,
-            "ord"   => Self::Ord,
-            "ueq"   => Self::Ueq,
-            "ugt"   => Self::Ugt,
-            "uge"   => Self::Uge,
-            "ult"   => Self::Ult,
-            "ule"   => Self::Ule,
-            "une"   => Self::Une,
-            "uno"   => Self::Uno,
-            "true"  => Self::True,
+            "oeq" => Self::Oeq,
+            "ogt" => Self::Ogt,
+            "oge" => Self::Oge,
+            "olt" => Self::Olt,
+            "ole" => Self::Ole,
+            "one" => Self::One,
+            "ord" => Self::Ord,
+            "ueq" => Self::Ueq,
+            "ugt" => Self::Ugt,
+            "uge" => Self::Uge,
+            "ult" => Self::Ult,
+            "ule" => Self::Ule,
+            "une" => Self::Une,
+            "uno" => Self::Uno,
+            "true" => Self::True,
             _ => return None,
         })
     }
@@ -98,21 +98,21 @@ impl CmpFPredicate {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::False => "false",
-            Self::Oeq   => "oeq",
-            Self::Ogt   => "ogt",
-            Self::Oge   => "oge",
-            Self::Olt   => "olt",
-            Self::Ole   => "ole",
-            Self::One   => "one",
-            Self::Ord   => "ord",
-            Self::Ueq   => "ueq",
-            Self::Ugt   => "ugt",
-            Self::Uge   => "uge",
-            Self::Ult   => "ult",
-            Self::Ule   => "ule",
-            Self::Une   => "une",
-            Self::Uno   => "uno",
-            Self::True  => "true",
+            Self::Oeq => "oeq",
+            Self::Ogt => "ogt",
+            Self::Oge => "oge",
+            Self::Olt => "olt",
+            Self::Ole => "ole",
+            Self::One => "one",
+            Self::Ord => "ord",
+            Self::Ueq => "ueq",
+            Self::Ugt => "ugt",
+            Self::Uge => "uge",
+            Self::Ult => "ult",
+            Self::Ule => "ule",
+            Self::Une => "une",
+            Self::Uno => "uno",
+            Self::True => "true",
         }
     }
 }
@@ -124,9 +124,15 @@ impl CmpFPredicate {
 pub enum ArithOpKind {
     /// `%r = arith.const <literal> [: !type]`
     Const,
-    /// `%r = arith.addi %a, %b : !type`  — two SSA operands, one type
+    /// `%r = arith.addi %a, %b : !type`  - two SSA operands, one result, same type
     Binary,
-    /// `%r = arith.negf %a : !type`       — one SSA operand, one type
+    /// `%r0, %r1 = arith.muli_extended %a, %b : !type`
+    /// Two results, both same type as operands.
+    BinaryExtended,
+    /// `%r0, %r1 = arith.addui_extended %a, %b : !type`
+    /// Two results: result0 = operand type, result1 = !bool (overflow bit).
+    AdduiExtended,
+    /// `%r = arith.negf %a : !type`       - one SSA operand, one type
     Unary,
     /// `%r = arith.cmpi <pred>, %a, %b : !type`
     CmpI,
@@ -144,24 +150,22 @@ impl ArithOpKind {
         match name {
             "const" => Self::Const,
 
-            "addi" | "subi" | "muli" | "divui" | "divsi"
-            | "remui" | "remsi" | "ceildivsi" | "ceildivui" | "floordivsi"
-            | "muli_extended" | "mulsi_extended" | "addui_extended"
-            | "andi" | "ori" | "xori" | "shli" | "shrui" | "shrsi"
-            | "maxsi" | "maxui" | "minsi" | "minui"
-            | "addf" | "subf" | "mulf" | "divf" | "remf"
-            | "maximumf" | "minimumf" | "maxnumf" | "minnumf" => Self::Binary,
+            "addi" | "subi" | "muli" | "divui" | "divsi" | "remui" | "remsi" | "ceildivsi"
+            | "ceildivui" | "floordivsi" | "andi" | "ori" | "xori" | "shli" | "shrui" | "shrsi"
+            | "maxsi" | "maxui" | "minsi" | "minui" | "addf" | "subf" | "mulf" | "divf"
+            | "remf" | "maximumf" | "minimumf" | "maxnumf" | "minnumf" => Self::Binary,
+
+            "muli_extended" | "mulsi_extended" => Self::BinaryExtended,
+            "addui_extended" => Self::AdduiExtended,
 
             "negf" => Self::Unary,
 
             "cmpi" => Self::CmpI,
             "cmpf" => Self::CmpF,
 
-            "extsi" | "extui" | "extf"
-            | "truncf" | "trunci"
-            | "sitofp" | "uitofp" | "fptosi" | "fptoui"
-            | "bitcast" | "index_cast" | "index_castui"
-            | "scaling_extf" | "scaling_truncf" => Self::Cast,
+            "extsi" | "extui" | "extf" | "truncf" | "trunci" | "sitofp" | "uitofp" | "fptosi"
+            | "fptoui" | "bitcast" | "index_cast" | "index_castui" | "scaling_extf"
+            | "scaling_truncf" => Self::Cast,
 
             "select" => Self::Select,
 

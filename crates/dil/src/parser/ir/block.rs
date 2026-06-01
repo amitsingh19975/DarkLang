@@ -1,76 +1,109 @@
-use dark_lang_common::{lexer::token_buffer::TokenIndex, value_store::{IdentifierId, StringLiteralId}};
+use dark_lang_common::value_store::{IdentifierId, StringLiteralId};
 
 use super::{
-    ids::{AttrId, BlockId, OpId, TypeId, ValueId},
-    loc::IrLoc,
+    ids::{AttrId, BlockId, FuncId, OpId, RegionId, TypeId, ValueId},
+    loc::{IrLoc, TokenSpanIndex},
     operand::IrOperand,
     types::{IrTypeParam, IrTypeSig},
 };
+use crate::parser::op::OpFlags;
 
+/// A single operation in the arena. Uniform — module, function, global, and
+/// leaf ops are all `Op`. Children (regions) and the parent block are stored as
+/// arena ids, not owned inline.
 #[derive(Debug)]
-pub struct IrBlock {
-    pub label: IdentifierId,
-    /// Source token of the `^label` definition (the `^` sigil token).
-    /// `TokenIndex::INVALID` for synthetic blocks (e.g. `<entry>`).
-    pub label_token: TokenIndex,
-    pub args: Vec<ValueId>,
-    pub ops: Vec<OpId>,
-    /// Predecessor block IDs — region-local indices into the owning `IrRegion::blocks`.
-    pub preds: Vec<BlockId>,
-    pub attrs: AttrId,
-}
-
-#[derive(Debug)]
-pub struct IrOp {
-    pub block: BlockId,
-    pub results: Vec<ValueId>,
+pub struct Op {
     pub op_name: StringLiteralId,
     pub dialect: Option<&'static str>,
     pub operands: Vec<IrOperand>,
-    /// Source token of each operand (parallel to `operands`).
-    /// `TokenIndex::INVALID` for operands without known source position.
-    pub operand_spans: Vec<TokenIndex>,
+    /// Source span of each operand (parallel to `operands`).
+    pub operand_spans: Vec<TokenSpanIndex>,
+    pub results: Vec<ValueId>,
+    /// Child regions — arena ids into `Module::regions`.
+    pub regions: Vec<RegionId>,
     pub attrs: AttrId,
     pub type_sig: Option<IrTypeSig>,
-    pub regions: Vec<IrRegion>,
     pub loc: Option<IrLoc>,
-    /// First source token of the op-name — used by validation passes for diagnostics.
-    /// `TokenIndex::INVALID` for synthetic ops with no source position.
-    pub src_token: TokenIndex,
+    /// First source token of the op-name.
+    pub src_token: TokenSpanIndex,
+    pub op_name_token: TokenSpanIndex,
+    /// Owning block (`BlockId::INVALID` for the root module op).
+    pub parent: BlockId,
+    /// Op-kind detail — typed metadata for func-like ops.
+    pub detail: OpDetail,
     pub is_const: bool,
+    /// Structural / semantic flags (terminator, isolated-from-above, …).
+    pub flags: OpFlags,
+}
+
+impl Op {
+    /// A bare op with only its name set — fill remaining fields after.
+    pub fn new(op_name: StringLiteralId) -> Self {
+        Self {
+            op_name,
+            dialect: None,
+            operands: Vec::new(),
+            operand_spans: Vec::new(),
+            results: Vec::new(),
+            regions: Vec::new(),
+            attrs: AttrId::INVALID,
+            type_sig: None,
+            loc: None,
+            src_token: TokenSpanIndex::INVALID,
+            op_name_token: TokenSpanIndex::INVALID,
+            parent: BlockId::INVALID,
+            detail: OpDetail::None,
+            is_const: false,
+            flags: OpFlags::empty(),
+        }
+    }
+}
+
+/// Typed, dense detail for ops that carry more than the generic shape.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OpDetail {
+    #[default]
+    None,
+    /// Func-like op (`func.def`, `func.extern`, `<module_body>`): index into
+    /// `Module::funcs`.
+    Func(FuncId),
 }
 
 /// Determines how a region's blocks relate to each other.
-///
-/// | Kind    | Dominance | Multiple blocks | Used by              |
-/// |---------|-----------|-----------------|----------------------|
-/// | SSACFG  | required  | yes             | func bodies, loops   |
-/// | Graph   | none      | yes             | modules, dataflow    |
-/// | Callable| required  | yes             | closures, coroutines |
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum RegionKind {
     /// Standard SSA CFG — values must dominate uses. Default.
     #[default]
     SsaCfg,
-    /// Graph region — no dominance requirement; ops may reference
-    /// values defined anywhere within the region. Used for dataflow,
-    /// module-level ops, and hardware design dialects.
+    /// Graph region — no dominance requirement.
     Graph,
-    /// Callable region — a first-class function body that can be
-    /// passed as a value. Implies SSA dominance.
+    /// Callable region — first-class function body.
     Callable,
 }
 
 #[derive(Debug)]
-pub struct IrRegion {
-    /// Blocks belonging to this region, in order.  `BlockId` values are
-    /// region-local indices into this `Vec` — they do NOT index any flat
-    /// function-level block store.
-    pub blocks: Vec<IrBlock>,
+pub struct Region {
+    /// Blocks belonging to this region, in order — arena ids.
+    pub blocks: Vec<BlockId>,
     pub kind: RegionKind,
+    /// Owning op (`OpId::INVALID` only transiently during construction).
+    pub parent: OpId,
     /// For `Callable` regions: the closure / coroutine parameter list.
-    /// Empty for `SsaCfg` and `Graph` regions.
     pub params: Vec<IrParam>,
+}
+
+#[derive(Debug)]
+pub struct Block {
+    pub label: IdentifierId,
+    /// Source span of the `^label` definition.
+    pub label_token: TokenSpanIndex,
+    pub args: Vec<ValueId>,
+    pub ops: Vec<OpId>,
+    /// Predecessor block ids — region-local indices into the owning region.
+    pub preds: Vec<BlockId>,
+    pub attrs: AttrId,
+    /// Owning region.
+    pub parent: RegionId,
 }
 
 #[derive(Debug)]
@@ -79,33 +112,48 @@ pub struct IrParam {
     pub ty: TypeId,
     pub name: IdentifierId,
     pub is_const: bool,
-    /// Source token of the `%name` sigil (the `%` token).
-    /// `TokenIndex::INVALID` when the parameter has no source position.
-    pub name_token: TokenIndex,
-    /// Source token of the type annotation (first token of the type node).
-    /// `TokenIndex::INVALID` when no type is written.
-    pub ty_token: TokenIndex,
+    /// Elaborators on a type param (`%a: @P + @Q`) — `fn(!type) -> !type`
+    /// symbols by name, applied left-to-right to the param at instantiation
+    /// (result = the param's type; each may `type.assert` to reject). Ordinary
+    /// functions (not required to be `#const`); they must comptime-fold here,
+    /// which requires purity/determinism/termination on the evaluated path.
+    /// Empty for a plain `!type` param or a non-type param.
+    pub elaborators: Vec<IdentifierId>,
+    /// Source span of the `%name`.
+    pub name_token: TokenSpanIndex,
+    /// Source span of the type annotation.
+    pub ty_token: TokenSpanIndex,
 }
 
-#[derive(Debug)]
-pub struct IrStructField {
+#[derive(Debug, Clone)]
+pub struct IrAggregateField {
     pub name: IdentifierId,
     pub ty: TypeId,
     pub attrs: AttrId,
-    /// Source token of the field name identifier.
-    pub name_token: TokenIndex,
-    /// Source token of the field type annotation (first token of the type node).
-    /// `TokenIndex::INVALID` when no type is written.
-    pub ty_token: TokenIndex,
+    pub name_token: TokenSpanIndex,
+    pub ty_token: TokenSpanIndex,
 }
 
-#[derive(Debug)]
-pub struct IrStructDef {
-    pub name: IdentifierId,
-    pub type_params: Vec<IrTypeParam>,
-    pub fields: Vec<IrStructField>,
-    pub attrs: AttrId,
-    /// Source token of the struct name (`@name` — the `@` sigil token).
-    /// `TokenIndex::INVALID` for anonymous structs.
-    pub name_token: TokenIndex,
+/// Which nominal aggregate a `*.def` declares. All share storage
+/// (`IrAggregateDef`), identity (`IrType::Aggregate(AggregateId)`), recursion handling,
+/// and the LHS-param machinery — only layout semantics differ.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AggregateKind {
+    /// `struct.def` — product; all fields coexist, layout = Σ sizes.
+    Struct,
+    /// `union.def` — untagged union; fields overlap, layout = max size,
+    /// access is unchecked (no discriminant).
+    Union,
 }
+
+#[derive(Debug, Clone)]
+pub struct IrAggregateDef {
+    pub name: IdentifierId,
+    /// Struct (product) vs untagged union (overlap).
+    pub kind: AggregateKind,
+    pub type_params: Vec<IrTypeParam>,
+    pub fields: Vec<IrAggregateField>,
+    pub attrs: AttrId,
+    pub name_token: TokenSpanIndex,
+}
+

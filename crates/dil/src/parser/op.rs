@@ -9,10 +9,43 @@ use smallvec::SmallVec;
 use crate::lexer::tokens::IrTokenKind;
 
 use super::{
-    ir::{block::IrOp, context::Context, dumper::Writer, func::IrFunction, module::IrModule},
+    ir::{block::Op, context::Context, dumper::Writer, ids::TypeId, module::IrModule},
     ir_op_conv::IrDialectConverter,
     state::{Parser, State},
 };
+
+// ── Dialect type-inference hook ───────────────────────────────────────────────
+
+/// Result returned by a dialect's type-inference hook.
+#[derive(Debug)]
+pub enum InferResult {
+    /// Result types were inferred — store these.
+    Inferred(SmallVec<[TypeId; 1]>),
+    /// Operand types not yet resolved — retry on next fixed-point iteration.
+    Deferred,
+    /// Inference failed — error already emitted, do not retry.
+    Failed,
+}
+
+/// Per-op hook for inferring result types from operand types.
+///
+/// Returned by `IrDialect::get_type_infer`. Implementations are typically
+/// zero-sized structs stored as `'static` references so no allocation occurs.
+pub trait IrTypeInfer: Send + Sync {
+    /// Given the resolved types of SSA operands, infer result types.
+    ///
+    /// `operand_types` contains one entry per `IrOperand::Ssa` in `op.operands`,
+    /// in order. Non-SSA operands (immediates, labels) are excluded.
+    fn infer(
+        &self,
+        op: &Op,
+        operand_types: &[TypeId],
+        ctx: &Context,
+        emitter: &Emitter<'_, TokenIndex>,
+    ) -> InferResult;
+}
+
+// ── ParseContext ───────────────────────────────────────────────────────────────
 
 /// Where in the grammar a dialect is being asked to parse.
 ///
@@ -145,6 +178,13 @@ bitflags::bitflags! {
         /// (e.g. `add x0, x1, x2` ↔ `add x0, x2, x1`).
         /// Used by canonicalisation and instruction-selection passes.
         const IS_COMMUTABLE       = 1 << 19;
+
+        // ── Scoping ─────────────────────────────────────────────────────────────
+        /// Op is `IsolatedFromAbove`: SSA values defined in enclosing regions are
+        /// NOT visible inside this op's regions (the function boundary). Used by
+        /// SSA-scope verification, pass nesting, parallel scheduling, and to stop
+        /// code motion / hoisting at the boundary.
+        const ISOLATED_FROM_ABOVE = 1 << 20;
     }
 }
 
@@ -175,6 +215,7 @@ impl std::fmt::Display for OpFlags {
             (OpFlags::IS_TRAP, "is_trap"),
             (OpFlags::MAY_RAISE_FP_EXC, "may_raise_fp_exc"),
             (OpFlags::IS_COMMUTABLE, "is_commutable"),
+            (OpFlags::ISOLATED_FROM_ABOVE, "isolated_from_above"),
         ];
 
         let mut first = true;
@@ -229,6 +270,43 @@ pub trait IrDialect: std::fmt::Debug + Send + Sync + 'static {
         None
     }
 
+    /// Return a type-inference hook for `op_name`, or `None` if the dialect
+    /// cannot infer result types for that op without explicit annotation.
+    ///
+    /// Implementations should return `'static` references to zero-sized
+    /// structs to avoid allocation on every call.
+    fn get_type_infer(&self, _op_name: &str) -> Option<&'static dyn IrTypeInfer> {
+        None
+    }
+
+    /// If `op_name` (e.g. `"union.def"`) is a nominal-aggregate type definition
+    /// this dialect owns, return its `AggregateKind`. The core type-alias parser
+    /// consults this — instead of hardcoding `struct`/`union` — to decide
+    /// whether `!Name(...) = <op> { ... }` is an aggregate def, and the
+    /// converter uses it to set the kind. Default: not an aggregate.
+    fn aggregate_kind(&self, _op_name: &str) -> Option<crate::parser::ir::block::AggregateKind> {
+        None
+    }
+
+    /// For a dialect-defined type (`IrType::Dialect`) this dialect owns: does a
+    /// value live behind a pointer/descriptor — i.e. is it **indirection** that
+    /// breaks size-recursion? (The core `IrType::is_indirection` covers built-in
+    /// types; this is its dialect-type counterpart, consulted by the alias /
+    /// recursion pass.) Default: not indirection (opaque inline leaf).
+    fn type_is_indirection(&self, _ty: &crate::parser::ir::types::IrType) -> bool {
+        false
+    }
+
+    /// Inner types a dialect-defined type references (the dialect decodes its
+    /// own `payload`), so the recursion/alias pass can descend into them.
+    /// Default: none (opaque leaf — no reachable inner types).
+    fn type_inner_types(
+        &self,
+        _ty: &crate::parser::ir::types::IrType,
+    ) -> Vec<crate::parser::ir::ids::TypeId> {
+        Vec::new()
+    }
+
     /// Called once when the dialect is registered into a `Context`.
     /// Dialects that need a per-context store should initialise it here.
     /// Default: no-op.
@@ -250,10 +328,9 @@ pub trait IrDialect: std::fmt::Debug + Send + Sync + 'static {
         writer: &mut Writer<'_, '_>,
         ctx: &Context,
         module: &IrModule,
-        op: &IrOp,
-        func: &IrFunction,
+        op: &Op,
     ) -> std::fmt::Result {
-        writer.write_generic_op(ctx, module, op, func)
+        writer.write_generic_op(ctx, module, op)
     }
 
     fn dump_ty(

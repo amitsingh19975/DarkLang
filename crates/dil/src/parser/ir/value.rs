@@ -1,6 +1,9 @@
 use dark_lang_common::value_store::IdentifierId;
 
-use super::ids::{BlockId, OpId, TypeId};
+use super::{
+    ids::{BlockId, OpId, TypeId},
+    loc::TokenSpanIndex,
+};
 
 #[derive(Debug, Clone, Copy)]
 pub enum ValueDef {
@@ -20,4 +23,6 @@ pub struct IrValue {
 
     /// True if this param or value is annotated with `#const`
     pub is_const: bool,
+
+    pub name_token: TokenSpanIndex,
 }

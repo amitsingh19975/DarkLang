@@ -15,6 +15,8 @@ pub mod ir_converter;
 pub mod ir_op_conv;
 pub mod op;
 pub mod ops;
+pub mod pass;
+pub mod passes;
 pub mod state;
 pub mod utils;
 

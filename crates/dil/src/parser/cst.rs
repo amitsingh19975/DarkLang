@@ -29,8 +29,19 @@ pub enum NodeKind {
     AliasDecl,
     ImportDecl,
     DialectDecl,
-    StructDef,
-    StructField,
+    /// Body of a nominal aggregate def — `struct.def`/`union.def { fields }`.
+    AggregateDef,
+    /// A single `name: !ty` member of an aggregate def.
+    AggregateField,
+    /// `(%T: !type, %U: !type)` parameter list on a parameterized type alias or
+    /// struct def (`!Pair(%T: !type, %U: !type) = !tuple(%T, %U)`,
+    /// `!Node(%T: !type) = struct.def {...}`).
+    AliasParams,
+    /// A single `%T` type-param reference used in type position.
+    TypeParam,
+    /// Elaborator bound on a type param: `@P + @Q` after `%a :`. Children are
+    /// `GlobalRef` nodes (`fn(!type) -> !type` symbols, comptime-folded here).
+    ParamBound,
 
     /// `func.def [visibility] @name(%p: !T) -> !T [attributes { }] [{ body }]`
     ///

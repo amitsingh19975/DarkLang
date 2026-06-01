@@ -10,7 +10,7 @@ use dark_lang_diagnostics::{
     basic::Fix,
     emitter::Emitter,
     errors::diganostic_error::{
-        ExpectedToken, UnexpectedToken, UnknownOp, Unterminated, UnexpectedModuleItem,
+        ExpectedToken, UnexpectedModuleItem, UnexpectedToken, UnknownOp, Unterminated,
     },
     span::Span,
 };
@@ -35,8 +35,9 @@ pub enum State {
     AttrAlias,   // #name = <attr>
     AliasFinish, // shared close: eat ';', close node
     ImportDecl,
-    StructDef,
-    StructFields,
+    AggregateDefBody, // `struct.def { ... }` / `union.def #{..} { ... }` as alias RHS
+    AggregateDefAfterAttrs, // body `{` after an optional def-header attr dict
+    AggregateFields,
     StructFieldAnnot,
     StructFieldFinish,
 
@@ -220,8 +221,9 @@ impl<'buf> Parser<'buf> {
             State::AttrAlias => self.handle_attr_alias(emitter),
             State::AliasFinish => self.handle_alias_finish(emitter),
             State::ImportDecl => self.handle_import_decl(emitter),
-            State::StructDef => self.handle_struct_def(emitter),
-            State::StructFields => self.handle_struct_fields(emitter),
+            State::AggregateDefBody => self.handle_aggregate_def_body(emitter),
+            State::AggregateDefAfterAttrs => self.handle_aggregate_def_after_attrs(emitter),
+            State::AggregateFields => self.handle_aggregate_fields(emitter),
             State::StructFieldAnnot => self.handle_struct_field_annot(emitter),
             State::StructFieldFinish => self.handle_struct_field_finish(emitter),
             State::FuncDefAfterParams => self.handle_func_def_after_params(emitter),
@@ -827,15 +829,37 @@ impl<'buf> Parser<'buf> {
         } else {
             let found = self.peek_text().to_string();
             emitter
-                .error(self.pos(), ExpectedToken::message("an integer constant", &found))
+                .error(
+                    self.pos(),
+                    ExpectedToken::message("an integer constant", &found),
+                )
                 .code(ExpectedToken::CODE)
                 .begin_annotation()
-                .help(None, "Expected a literal integer value such as `0`, `128`, or `-4`")
+                .help(
+                    None,
+                    "Expected a literal integer value such as `0`, `128`, or `-4`",
+                )
                 .end_annotation()
                 .emit()
                 .ok();
             false
         }
+    }
+
+    /// A token kind valid as a value-id component (head or dotted suffix).
+    ///
+    /// Identifiers (`%acc`), numeric literals (`%0`, `%3.0`), and bool keywords
+    /// (`%true`, `%false`) all name SSA values. `true`/`false` lex as bool
+    /// tokens and numbers as int/float tokens, so each must be accepted here.
+    fn is_value_id_component(kind: IrTokenKind) -> bool {
+        matches!(
+            kind,
+            IrTokenKind::Identifier
+                | IrTokenKind::IntLiteral
+                | IrTokenKind::FloatLiteral
+                | IrTokenKind::TrueBoolLiteral
+                | IrTokenKind::FalseBoolLiteral
+        )
     }
 
     pub fn eat_value_id(&mut self, emitter: &Emitter<'_, TokenIndex>) -> bool {
@@ -845,20 +869,22 @@ impl<'buf> Parser<'buf> {
             self.close_and_add_child();
             return false;
         }
-        if !self.expect(IrTokenKind::Identifier, emitter) {
+        // Value-id head — see `is_value_id_component`.
+        if Self::is_value_id_component(self.peek()) {
+            self.advance();
+        } else if !self.expect(IrTokenKind::Identifier, emitter) {
             self.mark_error();
             self.close_and_add_child();
             return false;
         }
 
         // Consume optional dotted suffix: %loop.iv  %result.0  %my.var.2
-        // Same rules as eat_dotted_ident — dot followed by ident or int
+        // Same rules as eat_dotted_ident — dot followed by a component token.
         loop {
             if !self.at(IrTokenKind::Dot) {
                 break;
             }
-            let next = self.peek_kind_at(1);
-            if !matches!(next, IrTokenKind::Identifier | IrTokenKind::IntLiteral) {
+            if !Self::is_value_id_component(self.peek_kind_at(1)) {
                 break;
             }
             self.advance(); // .
@@ -882,7 +908,10 @@ impl<'buf> Parser<'buf> {
                 emitter
                     .error(
                         self.pos,
-                        ExpectedToken::message("an SSA value, floating-point or integer constant", &got),
+                        ExpectedToken::message(
+                            "an SSA value, floating-point or integer constant",
+                            &got,
+                        ),
                     )
                     .code(ExpectedToken::CODE)
                     .begin_annotation()
@@ -1029,7 +1058,10 @@ impl<'buf> Parser<'buf> {
             _ => {
                 let got = self.peek_text().to_string();
                 emitter
-                    .error(self.pos, ExpectedToken::message("a global name after `@`", &got))
+                    .error(
+                        self.pos,
+                        ExpectedToken::message("a global name after `@`", &got),
+                    )
                     .code(ExpectedToken::CODE)
                     .begin_annotation()
                     .help(
@@ -1336,6 +1368,26 @@ impl<'buf> Parser<'buf> {
         self.local_registry
             .scan_for_handler(&name, ctx)
             .or_else(|| self.ctx.dialects.read().scan_for_handler(&name, ctx))
+    }
+
+    /// If the current position is a nominal-aggregate type def `<dialect>.def`
+    /// (e.g. `struct.def`, `union.def`), return the owning dialect — else `None`.
+    /// Asks the dialect via `aggregate_kind` (no hardcoded keyword list). Used
+    /// for the type-alias RHS: `!Name(...) = <dialect>.def { ... }`.
+    fn aggregate_def_dialect(&self) -> Option<ArcDialect> {
+        if !(self.at(IrTokenKind::Identifier)
+            && self.peek_kind_at(1) == IrTokenKind::Dot
+            && self.peek_kind_at(2) == IrTokenKind::Identifier)
+        {
+            return None;
+        }
+        let dialect = self.peek_text_at(0).to_string();
+        let op = format!("{}.{}", dialect, self.peek_text_at(2));
+        let d = self
+            .local_registry
+            .find_dialect(&dialect)
+            .or_else(|| self.ctx.dialects.read().find_dialect(&dialect))?;
+        d.aggregate_kind(&op).map(|_| d)
     }
 
     /// Register a local op handler — shadows global for this parse session.
@@ -1662,7 +1714,10 @@ impl<'buf> Parser<'buf> {
             if !self.eat_dotted_name(emitter) {
                 let found = self.peek_text().to_string();
                 emitter
-                    .error(self.pos, ExpectedToken::message("an attribute name after `#` in `extend`", &found))
+                    .error(
+                        self.pos,
+                        ExpectedToken::message("an attribute name after `#` in `extend`", &found),
+                    )
                     .code(ExpectedToken::CODE)
                     .emit()
                     .ok();
@@ -1671,7 +1726,10 @@ impl<'buf> Parser<'buf> {
         } else {
             let found = self.peek_text().to_string();
             emitter
-                .error(self.pos, ExpectedToken::message("`#attr` as base in `extend(...)`", &found))
+                .error(
+                    self.pos,
+                    ExpectedToken::message("`#attr` as base in `extend(...)`", &found),
+                )
                 .code(ExpectedToken::CODE)
                 .emit()
                 .ok();
@@ -1686,7 +1744,10 @@ impl<'buf> Parser<'buf> {
         } else {
             let found = self.peek_text().to_string();
             emitter
-                .error(self.pos, ExpectedToken::message("`{ ... }` after `extend(#base)`", &found))
+                .error(
+                    self.pos,
+                    ExpectedToken::message("`{ ... }` after `extend(#base)`", &found),
+                )
                 .code(ExpectedToken::CODE)
                 .emit()
                 .ok();
@@ -1701,11 +1762,118 @@ impl<'buf> Parser<'buf> {
         self.open_node(NodeKind::TypeAlias);
         self.advance(); // !
         self.expect(IrTokenKind::Identifier, emitter); // name
+
+        // Optional parameters: `!Pair(%T: !type, %U: !type) = ...`. A
+        // parameterized alias is a transparent type-level function — the body
+        // references these params and is substituted+inlined at resolve time.
+        if self.at(IrTokenKind::LParen) {
+            self.open_node(NodeKind::AliasParams);
+            self.advance(); // (
+            while !self.at(IrTokenKind::RParen) && !self.at_eof() {
+                self.parse_type_param_decl(emitter);
+                if !self.eat(IrTokenKind::Comma) {
+                    break;
+                }
+            }
+            self.expect(IrTokenKind::RParen, emitter);
+            self.close_and_add_child(); // AliasParams
+        }
+
         self.expect(IrTokenKind::Eq, emitter); // =
-        self.push_then(State::Type, State::AliasFinish);
+
+        // RHS may be a nominal aggregate def (`struct.def {...}`, `union.def
+        // {...}`, …) or a plain type. An aggregate is dialect-owned: dispatch to
+        // the dialect's `cst_parser` (TypeAlias context), which drives the
+        // body-parse (reusing a shared state fn). `AliasFinish` closes the
+        // alias after the body completes.
+        if let Some(dialect) = self.aggregate_def_dialect() {
+            self.push(State::AliasFinish);
+            if let Some(cp) = dialect.get_cst_parser() {
+                cp.parse(self, ParseContext::TypeAlias, emitter);
+            }
+        } else {
+            self.push_then(State::Type, State::AliasFinish);
+        }
+    }
+
+    /// `(struct|union).def { field: !ty, ... }` — the RHS of `!Name(params) = ...`.
+    /// The name AND generic params live on the alias LHS (`!Node(%T: !type) =
+    /// struct.def {...}`); this parses fields only.
+    fn handle_aggregate_def_body(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        self.open_node(NodeKind::AggregateDef);
+        self.advance(); // struct | union
+        self.advance(); // .
+        self.advance(); // def
+
+        // Optional attribute dict on the def header, before the body braces:
+        // `union.def #{ repr = "C" } { ... }`. Carries layout/repr/`#sum`-style
+        // metadata for later passes.
+        if self.at_attr_dict() {
+            self.push_then(State::AttrDict, State::AggregateDefAfterAttrs);
+            return;
+        }
+
+        if !self.expect(IrTokenKind::LBrace, emitter) {
+            self.error_and_recover(State::RecoverToModule);
+            return;
+        }
+        self.push(State::AggregateFields);
+    }
+
+    /// Continuation after an optional def-header attr dict: expect the `{` body.
+    fn handle_aggregate_def_after_attrs(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        if !self.expect(IrTokenKind::LBrace, emitter) {
+            self.error_and_recover(State::RecoverToModule);
+            return;
+        }
+        self.push(State::AggregateFields);
+    }
+
+    /// Parse one type-param declaration `%T : !type` into a `Param` node.
+    /// Shared by struct-def params and parameterized type aliases. A type param
+    /// is just a value whose type is `!type`.
+    fn parse_type_param_decl(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        self.open_node(NodeKind::Param);
+        self.eat_value_id(emitter); // %T
+        self.expect(IrTokenKind::Colon, emitter); // :
+        if self.at(IrTokenKind::At) {
+            // `%T : @P + @Q` — elaborated type param.
+            self.parse_param_bound(emitter);
+        } else {
+            self.open_node(NodeKind::TypeVal); // !type
+            self.expect(IrTokenKind::Bang, emitter);
+            self.expect_keyword("type", emitter);
+            self.close_and_add_child(); // TypeVal
+        }
+        self.close_and_add_child(); // Param
+    }
+
+    /// Parse a type-param elaborator bound: `@P [+ @Q]*` into a `ParamBound`
+    /// node of `GlobalRef`s. Each is a `fn(!type) -> !type` applied to the param
+    /// (transform and/or `type.assert`-based check), comptime-folded here.
+    fn parse_param_bound(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        self.open_node(NodeKind::ParamBound);
+        loop {
+            self.eat_global_ref(emitter); // @P
+            if !self.eat(IrTokenKind::Plus) {
+                break;
+            }
+        }
+        self.close_and_add_child(); // ParamBound
     }
 
     fn handle_type(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        // A type can be a value of type `!type` used in type position
+        // (dependent types): `%T` references such a value. `!T` is a concrete
+        // type/alias.
+        if self.at(IrTokenKind::Percentage) {
+            self.open_node(NodeKind::TypeParam);
+            self.advance(); // %
+            self.expect(IrTokenKind::Identifier, emitter); // T
+            self.close_and_add_child();
+            return;
+        }
+
         self.open_node(NodeKind::Type);
         if !self.expect(IrTokenKind::Bang, emitter) {
             self.error_and_recover(State::RecoverToBlock);
@@ -1724,37 +1892,37 @@ impl<'buf> Parser<'buf> {
             "ptr" => {
                 self.set_kind(NodeKind::PtrType);
                 self.advance();
-                self.expect(IrTokenKind::LAngle, emitter);
+                self.expect(IrTokenKind::LParen, emitter);
                 self.push_then(State::Type, State::PtrTypeClose);
             }
             "array" => {
                 self.set_kind(NodeKind::ArrayType);
                 self.advance();
-                self.expect(IrTokenKind::LAngle, emitter);
+                self.expect(IrTokenKind::LParen, emitter);
                 self.push_then(State::Type, State::ArrayTypeDim);
             }
             "tensor" => {
                 self.set_kind(NodeKind::TensorType);
                 self.advance();
-                self.expect(IrTokenKind::LAngle, emitter);
+                self.expect(IrTokenKind::LParen, emitter);
                 self.push_then(State::Type, State::TensorTypeDims);
             }
             "vec" => {
                 self.set_kind(NodeKind::VecType);
                 self.advance();
-                self.expect(IrTokenKind::LAngle, emitter);
+                self.expect(IrTokenKind::LParen, emitter);
                 self.push_then(State::Type, State::VecTypeClose);
             }
             "reg" => {
                 self.set_kind(NodeKind::RegType);
                 self.advance();
-                self.expect(IrTokenKind::LAngle, emitter);
+                self.expect(IrTokenKind::LParen, emitter);
                 self.push(State::RegTypeClose);
             }
             "fn" => {
                 self.set_kind(NodeKind::FuncType);
                 self.advance();
-                self.expect(IrTokenKind::LAngle, emitter);
+                self.expect(IrTokenKind::LParen, emitter);
                 self.push(State::FuncTypeClose);
             }
 
@@ -1771,16 +1939,16 @@ impl<'buf> Parser<'buf> {
             "complex" => {
                 self.set_kind(NodeKind::ComplexType);
                 self.advance();
-                self.expect(IrTokenKind::LAngle, emitter);
+                self.expect(IrTokenKind::LParen, emitter);
                 self.push_then(State::Type, State::ComplexTypeClose);
             }
             "tuple" => {
                 self.set_kind(NodeKind::TupleType);
                 self.advance();
-                if self.at(IrTokenKind::LAngle) {
+                if self.at(IrTokenKind::LParen) {
                     self.advance(); // <
-                    if self.eat(IrTokenKind::RAngle) {
-                        // !tuple<> — empty tuple, valid
+                    if self.eat(IrTokenKind::RParen) {
+                        // !tuple() — empty tuple, valid
                         self.close_and_add_child();
                     } else {
                         self.push_then(State::Type, State::TupleTypeNext);
@@ -1794,7 +1962,7 @@ impl<'buf> Parser<'buf> {
             "opaque" => {
                 self.set_kind(NodeKind::OpaqueType);
                 self.advance();
-                self.expect(IrTokenKind::LAngle, emitter);
+                self.expect(IrTokenKind::LParen, emitter);
                 // namespace string
                 if !self.at(IrTokenKind::StringLiteral) {
                     let found = self.peek_text().to_string();
@@ -1802,7 +1970,7 @@ impl<'buf> Parser<'buf> {
                         .error(
                             self.pos,
                             ExpectedToken::message(
-                                "a dialect namespace string in `!opaque<\"ns\", \"data\">`",
+                                "a dialect namespace string in `!opaque(\"ns\", \"data\")`",
                                 &found,
                             ),
                         )
@@ -1913,7 +2081,7 @@ impl<'buf> Parser<'buf> {
                     return;
                 }
                 self.set_kind(NodeKind::NamedType);
-                if self.eat(IrTokenKind::LAngle) {
+                if self.eat(IrTokenKind::LParen) {
                     self.set_kind(NodeKind::GenericType);
                     // GenericArgs / GenericArgsNext already consume `>` and close
                     // the node — GenericTypeClose would be a redundant double-close.
@@ -1932,7 +2100,10 @@ impl<'buf> Parser<'buf> {
         if self.eat_dotted_ident() == 0 {
             let found = self.peek_text().to_string();
             emitter
-                .error(self.pos, ExpectedToken::message("an attribute alias name after `#`", &found))
+                .error(
+                    self.pos,
+                    ExpectedToken::message("an attribute alias name after `#`", &found),
+                )
                 .code(ExpectedToken::CODE)
                 .emit()
                 .ok();
@@ -2012,7 +2183,7 @@ impl<'buf> Parser<'buf> {
                 self.close_and_add_child();
             }
 
-            // Type value: !i64  !ptr<!u8>  etc.
+            // Type value: !i64  !ptr(!u8)  etc.
             IrTokenKind::Bang => {
                 self.push_then(State::Type, State::AttrValueClose);
             }
@@ -2117,7 +2288,10 @@ impl<'buf> Parser<'buf> {
                 let found = self.peek_text().to_string();
                 self.mark_error();
                 emitter
-                    .error(self.pos, ExpectedToken::message("an attribute value", &found))
+                    .error(
+                        self.pos,
+                        ExpectedToken::message("an attribute value", &found),
+                    )
                     .code(ExpectedToken::CODE)
                     .begin_annotation()
                     .help(
@@ -2280,7 +2454,10 @@ impl<'buf> Parser<'buf> {
                 emitter
                     .error(
                         self.pos,
-                        ExpectedToken::message("a file reference `$alias` or `\"path\"` in `#loc(...)`", &found),
+                        ExpectedToken::message(
+                            "a file reference `$alias` or `\"path\"` in `#loc(...)`",
+                            &found,
+                        ),
                     )
                     .code(ExpectedToken::CODE)
                     .emit()
@@ -2304,17 +2481,17 @@ impl<'buf> Parser<'buf> {
 // MARK: Type handlers
 impl<'buf> Parser<'buf> {
     fn handle_ptr_type_close(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        self.expect(IrTokenKind::RAngle, emitter);
+        self.expect(IrTokenKind::RParen, emitter);
         self.close_and_add_child();
     }
 
     fn handle_angle_close(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        self.expect(IrTokenKind::RAngle, emitter);
+        self.expect(IrTokenKind::RParen, emitter);
         self.close_and_add_child();
     }
 
     fn handle_complex_type_close(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        self.expect(IrTokenKind::RAngle, emitter);
+        self.expect(IrTokenKind::RParen, emitter);
         self.close_and_add_child();
     }
 
@@ -2323,21 +2500,29 @@ impl<'buf> Parser<'buf> {
         if self.at(IrTokenKind::Identifier) {
             self.advance(); // register class name
         }
-        self.expect(IrTokenKind::RAngle, emitter);
+        self.expect(IrTokenKind::RParen, emitter);
         self.close_and_add_child();
     }
 
     fn handle_vec_type_close(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        // After element type: expect `, N >`
+        // After element type: expect `, N >` where N is an int, `[N]`, or a
+        // `%name` const-generic dim.
         if self.expect(IrTokenKind::Comma, emitter) {
             match self.peek() {
                 IrTokenKind::IntLiteral | IrTokenKind::Question => {
                     self.advance();
                 }
+                IrTokenKind::Percentage => {
+                    self.advance(); // %
+                    self.advance(); // name
+                }
                 _ => {
                     let found = self.peek_text().to_string();
                     emitter
-                        .error(self.pos, ExpectedToken::message("an integer dimension in `!vec<T, N>`", &found))
+                        .error(
+                            self.pos,
+                            ExpectedToken::message("an integer dimension in `!vec(T, N)`", &found),
+                        )
                         .code(ExpectedToken::CODE)
                         .emit()
                         .ok();
@@ -2345,21 +2530,31 @@ impl<'buf> Parser<'buf> {
                 }
             }
         }
-        self.expect(IrTokenKind::RAngle, emitter);
+        self.expect(IrTokenKind::RParen, emitter);
         self.close_and_add_child();
     }
 
     fn handle_array_type_dim(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        // After element type: expect `, N >`  where N is int or `?`
+        // After element type: expect `, N >`  where N is int, `?`, or `%name`.
         if self.expect(IrTokenKind::Comma, emitter) {
             match self.peek() {
                 IrTokenKind::IntLiteral | IrTokenKind::Question => {
                     self.advance();
                 }
+                IrTokenKind::Percentage => {
+                    self.advance(); // %
+                    self.advance(); // name
+                }
                 _ => {
                     let found = self.peek_text().to_string();
                     emitter
-                        .error(self.pos, ExpectedToken::message("an integer or `?` dimension in `!array<T, N>`", &found))
+                        .error(
+                            self.pos,
+                            ExpectedToken::message(
+                                "an integer or `?` dimension in `!array(T, N)`",
+                                &found,
+                            ),
+                        )
                         .code(ExpectedToken::CODE)
                         .emit()
                         .ok();
@@ -2367,13 +2562,13 @@ impl<'buf> Parser<'buf> {
                 }
             }
         }
-        self.expect(IrTokenKind::RAngle, emitter);
+        self.expect(IrTokenKind::RParen, emitter);
         self.close_and_add_child();
     }
 
     fn handle_memref_type_dims(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
         // After element type: comma then dim or named attr, or close.
-        if self.eat(IrTokenKind::Comma) && !self.at(IrTokenKind::RAngle) {
+        if self.eat(IrTokenKind::Comma) && !self.at(IrTokenKind::RParen) {
             if self.at(IrTokenKind::Identifier) {
                 self.push(State::MemrefTypeAttrList);
             } else {
@@ -2396,7 +2591,7 @@ impl<'buf> Parser<'buf> {
             }
             _ => {}
         }
-        if self.eat(IrTokenKind::Comma) && !self.at(IrTokenKind::RAngle) {
+        if self.eat(IrTokenKind::Comma) && !self.at(IrTokenKind::RParen) {
             if self.at(IrTokenKind::Identifier) {
                 // Named attr — switch to attr list mode
                 self.push(State::MemrefTypeAttrList);
@@ -2439,7 +2634,7 @@ impl<'buf> Parser<'buf> {
             if !self.eat(IrTokenKind::Comma) {
                 break;
             }
-            if self.at(IrTokenKind::RAngle) {
+            if self.at(IrTokenKind::RParen) {
                 break;
             }
         }
@@ -2457,7 +2652,7 @@ impl<'buf> Parser<'buf> {
                 IrTokenKind::LParen
                 | IrTokenKind::LBracket
                 | IrTokenKind::LBrace
-                | IrTokenKind::LAngle => {
+                | IrTokenKind::LParen => {
                     depth += 1;
                     self.advance();
                 }
@@ -2468,7 +2663,7 @@ impl<'buf> Parser<'buf> {
                     depth -= 1;
                     self.advance();
                 }
-                IrTokenKind::RAngle => {
+                IrTokenKind::RParen => {
                     if depth == 0 {
                         break;
                     }
@@ -2501,9 +2696,13 @@ impl<'buf> Parser<'buf> {
             IrTokenKind::IntLiteral | IrTokenKind::Question => {
                 self.advance();
             }
+            IrTokenKind::Percentage => {
+                self.advance(); // %
+                self.advance(); // name
+            }
             _ => {}
         }
-        if self.eat(IrTokenKind::Comma) && !self.at(IrTokenKind::RAngle) {
+        if self.eat(IrTokenKind::Comma) && !self.at(IrTokenKind::RParen) {
             self.push(State::TensorTypeNextDim);
         } else {
             self.push(State::AngleClose);
@@ -2511,10 +2710,10 @@ impl<'buf> Parser<'buf> {
     }
 
     fn handle_tuple_type_next(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        if self.eat(IrTokenKind::Comma) && !self.at(IrTokenKind::RAngle) {
+        if self.eat(IrTokenKind::Comma) && !self.at(IrTokenKind::RParen) {
             self.push_then(State::Type, State::TupleTypeNext);
         } else {
-            self.expect(IrTokenKind::RAngle, emitter);
+            self.expect(IrTokenKind::RParen, emitter);
             self.close_and_add_child();
         }
     }
@@ -2526,7 +2725,10 @@ impl<'buf> Parser<'buf> {
         } else {
             let found = self.peek_text().to_string();
             emitter
-                .error(self.pos, ExpectedToken::message("a string literal for opaque type data", &found))
+                .error(
+                    self.pos,
+                    ExpectedToken::message("a string literal for opaque type data", &found),
+                )
                 .code(ExpectedToken::CODE)
                 .emit()
                 .ok();
@@ -2536,13 +2738,13 @@ impl<'buf> Parser<'buf> {
     }
 
     fn handle_opaque_type_close(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        self.expect(IrTokenKind::RAngle, emitter);
+        self.expect(IrTokenKind::RParen, emitter);
         self.close_and_add_child();
     }
 
     // !fn<T1, T2, ..., TN>  — all types listed, no arrow syntax required
-    fn handle_func_type_close(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        if self.eat(IrTokenKind::RAngle) {
+    fn handle_func_type_close(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
+        if self.eat(IrTokenKind::RParen) {
             // !fn<> — zero-arg void fn
             self.close_and_add_child();
             return;
@@ -2551,12 +2753,12 @@ impl<'buf> Parser<'buf> {
     }
 
     fn handle_generic_type_close(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        self.expect(IrTokenKind::RAngle, emitter);
+        self.expect(IrTokenKind::RParen, emitter);
         self.close_and_add_child();
     }
 
-    fn handle_generic_args(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        if self.eat(IrTokenKind::RAngle) {
+    fn handle_generic_args(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
+        if self.eat(IrTokenKind::RParen) {
             self.close_and_add_child();
             return;
         }
@@ -2584,10 +2786,10 @@ impl<'buf> Parser<'buf> {
     }
 
     fn handle_generic_args_next(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        if self.eat(IrTokenKind::Comma) && !self.at(IrTokenKind::RAngle) {
+        if self.eat(IrTokenKind::Comma) && !self.at(IrTokenKind::RParen) {
             self.push_then(State::GenericArg, State::GenericArgsNext);
         } else {
-            self.expect(IrTokenKind::RAngle, emitter);
+            self.expect(IrTokenKind::RParen, emitter);
             self.close_and_add_child();
         }
     }
@@ -2596,10 +2798,10 @@ impl<'buf> Parser<'buf> {
 // MARK: FuncTypeNext (helper state for !fn<...>)
 impl<'buf> Parser<'buf> {
     fn handle_func_type_next(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        if self.eat(IrTokenKind::Comma) && !self.at(IrTokenKind::RAngle) {
+        if self.eat(IrTokenKind::Comma) && !self.at(IrTokenKind::RParen) {
             self.push_then(State::Type, State::FuncTypeNext);
         } else {
-            self.expect(IrTokenKind::RAngle, emitter);
+            self.expect(IrTokenKind::RParen, emitter);
             self.close_and_add_child();
         }
     }
@@ -2626,7 +2828,10 @@ impl<'buf> Parser<'buf> {
             _ => {
                 let found = self.peek_text().to_string();
                 emitter
-                    .error(self.pos, ExpectedToken::message("a file path string in `loc(...)`", &found))
+                    .error(
+                        self.pos,
+                        ExpectedToken::message("a file path string in `loc(...)`", &found),
+                    )
                     .code(ExpectedToken::CODE)
                     .emit()
                     .ok();
@@ -2652,7 +2857,10 @@ impl<'buf> Parser<'buf> {
             _ => {
                 let found = self.peek_text().to_string();
                 emitter
-                    .error(self.pos, ExpectedToken::message("a module path after `import`", &found))
+                    .error(
+                        self.pos,
+                        ExpectedToken::message("a module path after `import`", &found),
+                    )
                     .code(ExpectedToken::CODE)
                     .emit()
                     .ok();
@@ -2663,34 +2871,7 @@ impl<'buf> Parser<'buf> {
         self.close_and_add_child();
     }
 
-    fn handle_struct_def(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        self.open_node(NodeKind::StructDef);
-        self.advance(); // struct
-        self.advance(); // .
-        self.advance(); // def
-        if !self.eat_global_ref(emitter) {
-            self.error_and_recover(State::RecoverToModule);
-            return;
-        }
-        // Optional generic params: <T, U>
-        if self.at(IrTokenKind::LAngle) {
-            self.advance();
-            while !self.at(IrTokenKind::RAngle) && !self.at_eof() {
-                self.eat_dotted_ident();
-                if !self.eat(IrTokenKind::Comma) {
-                    break;
-                }
-            }
-            self.expect(IrTokenKind::RAngle, emitter);
-        }
-        if !self.expect(IrTokenKind::LBrace, emitter) {
-            self.error_and_recover(State::RecoverToModule);
-            return;
-        }
-        self.push(State::StructFields);
-    }
-
-    fn handle_struct_fields(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+    fn handle_aggregate_fields(&mut self, emitter: &Emitter<'_, TokenIndex>) {
         if self.eat(IrTokenKind::RBrace) {
             self.eat_semi();
             self.close_and_add_child();
@@ -2698,7 +2879,7 @@ impl<'buf> Parser<'buf> {
         }
         if self.at_eof() {
             emitter
-                .error(self.pos, Unterminated::message("struct body", "`}`"))
+                .error(self.pos, Unterminated::message("aggregate body", "`}`"))
                 .code(Unterminated::CODE)
                 .emit()
                 .ok();
@@ -2706,7 +2887,7 @@ impl<'buf> Parser<'buf> {
             return;
         }
         // field_name : !type [optional meta/loc] ,
-        self.open_node(NodeKind::StructField);
+        self.open_node(NodeKind::AggregateField);
         if !self.eat_name(emitter) {
             self.mark_error();
             self.close_and_add_child();
@@ -2715,7 +2896,7 @@ impl<'buf> Parser<'buf> {
         }
         if !self.expect(IrTokenKind::Colon, emitter) {
             self.close_and_add_child();
-            self.push(State::StructFields);
+            self.push(State::AggregateFields);
             return;
         }
         self.push_then(State::Type, State::StructFieldAnnot);
@@ -2737,7 +2918,7 @@ impl<'buf> Parser<'buf> {
     fn handle_struct_field_finish(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
         self.eat(IrTokenKind::Comma);
         self.close_and_add_child(); // StructField
-        self.push(State::StructFields);
+        self.push(State::AggregateFields);
     }
 
     // Called after ParamList pops
@@ -2749,7 +2930,7 @@ impl<'buf> Parser<'buf> {
         }
     }
 
-    fn handle_func_def_finish(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+    fn handle_func_def_finish(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
         // Optional attr dict: `{ cc = "..." }` or `#{ cc = "..." }`
         if self.at_attr_dict() {
             self.push_then(State::AttrDict, State::FuncDefFinish);
@@ -2806,6 +2987,15 @@ impl<'buf> Parser<'buf> {
 
     fn handle_param(&mut self, emitter: &Emitter<'_, TokenIndex>) {
         self.open_node(NodeKind::Param);
+        // Optional `#const` prefix: a consteval param (must resolve at compile
+        // time). On a `!type` param this marks a consteval type param, e.g.
+        // `#const %T: !type`. Bare `%T: !type` is a constexpr type value.
+        if self.at(IrTokenKind::Hash) && self.peek_text_at(1) == "const" {
+            self.open_node(NodeKind::ConstAnnot);
+            self.advance(); // #
+            self.advance(); // const
+            self.close_and_add_child();
+        }
         // varargs: ...  (single DotDotDot token from lexer)
         if self.at(IrTokenKind::DotDotDot) {
             self.advance();
@@ -2819,7 +3009,14 @@ impl<'buf> Parser<'buf> {
             return; // stuck_guard in dispatch loop advances past bad token
         }
         if self.eat(IrTokenKind::Colon) {
-            self.push_then(State::Type, State::ParamTypeAnnot);
+            if self.at(IrTokenKind::At) {
+                // `%a : @P + @Q` — elaborated type param (bound applies a
+                // `fn(!type) -> !type` to the param, comptime-folded).
+                self.parse_param_bound(emitter);
+                self.push(State::ParamTypeAnnot);
+            } else {
+                self.push_then(State::Type, State::ParamTypeAnnot);
+            }
         } else {
             // Missing `:` — mark error; stuck_guard will advance if pos is unchanged
             self.mark_error();
@@ -2863,7 +3060,10 @@ impl<'buf> Parser<'buf> {
         }
         if self.at_eof() {
             emitter
-                .error(self.pos, Unterminated::message("closure parameter list", "`)`"))
+                .error(
+                    self.pos,
+                    Unterminated::message("closure parameter list", "`)`"),
+                )
                 .code(Unterminated::CODE)
                 .emit()
                 .ok();
@@ -3001,7 +3201,7 @@ impl<'buf> Parser<'buf> {
 
 // MARK: Op dispatch
 impl<'buf> Parser<'buf> {
-    fn handle_op(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+    fn handle_op(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
         self.open_node(NodeKind::Op);
         if self.at(IrTokenKind::Percentage) {
             // %result [, %result2] = op.name ...
@@ -3068,7 +3268,7 @@ impl<'buf> Parser<'buf> {
 
     /// Entry for a module-level op.  Mirrors `handle_op` but uses module-level
     /// recovery and `ModuleOpBody` (which dispatches with `ParseContext::ModuleOp`).
-    fn handle_module_op(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+    fn handle_module_op(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
         self.open_node(NodeKind::Op);
         if self.at(IrTokenKind::Percentage) {
             self.push_seq(
@@ -3149,6 +3349,14 @@ impl<'buf> Parser<'buf> {
             }
         }
         self.push(State::GenericOpOperands);
+    }
+
+    /// Drive the shared nominal-aggregate body parse (`<kw>.def { fields }`).
+    /// Called by a dialect's `cst_parser` for `ParseContext::TypeAlias`, so the
+    /// dialect owns the dispatch while the parse logic stays here (shared by
+    /// `struct.def`, `union.def`, …).
+    pub fn parse_aggregate_def(&mut self) {
+        self.push(State::AggregateDefBody);
     }
 }
 
@@ -3237,7 +3445,7 @@ impl<'buf> Parser<'buf> {
         self.close_and_add_child(); // OpBody
     }
 
-    fn handle_generic_op_type_sig(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+    fn handle_generic_op_type_sig(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
         self.open_node(NodeKind::TypeSig);
         self.advance(); // :
         if self.eat(IrTokenKind::LParen) {
@@ -3249,7 +3457,7 @@ impl<'buf> Parser<'buf> {
             }
         } else {
             // Single type — may optionally be followed by `-> !RetTy`
-            // e.g.  : !i8 -> !ptr<!i8>   or just   : !i64
+            // e.g.  : !i8 -> !ptr(!i8)   or just   : !i64
             self.push_then(State::Type, State::GenericOpTypeSigOutput);
         }
     }
@@ -3268,7 +3476,7 @@ impl<'buf> Parser<'buf> {
         self.push(State::GenericOpTypeSigOutput);
     }
 
-    fn handle_generic_op_type_sig_output(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+    fn handle_generic_op_type_sig_output(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
         if !self.eat(IrTokenKind::Arrow) {
             // No return type
             self.close_and_add_child(); // TypeSig
