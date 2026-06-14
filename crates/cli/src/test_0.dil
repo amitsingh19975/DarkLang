@@ -1,50 +1,217 @@
-// ── Exercises: () type syntax, generic struct alias, type inference ──────────
+// ── Comptime marking + blockers demo ────────────────────────────────────────
+// Run:  cargo run -p dark-lang-cli -- crates/cli/src/test_0.dil
+// Prints `== comptime functions ==` (which funcs need a vm.func clone) and
+// `== comptime blockers ==` (comptime-required funcs that can't be evaluated).
+//
+// Seeds that mark a function comptime:
+//   1. #const func.def                      → @ct_root
+//   2. returns !type                        → @make_type
+//   3. callee of a marked fn (forward)      → @ct_helper (called by @ct_root)
+//   4. producer of a #const / !type arg     → @gen (feeds @needs_const's #const param)
+// A runtime function with none of these stays out (@plain).
 
-// Type aliases with the new paren type syntax.
-// NB: `!T` here is a plain alias — distinct from a generic param `$T`.
-!T = !ptr(!i32);
-!F32x4  = !vec(!f32, 4);
-
-// Parameterized type alias: transparent type-level function. Uses like
-// `!PairT(!i32, !f32)` substitute+inline to `!tuple(!i32, !f32)` at resolve.
-!PairT(%A: !type, %B: !type) = !tuple(%A, %B);
-
-// Generic struct: params declared `%T: !type`, referenced in fields as `%T`.
-// Type params are values of `!type` — single syntax, no `$` sigil.
-!Pair(%T: !type, %U: !type) = struct.def {
-    first:  %T,
-    second: %U,
-}
-
-// Recursive + nested generic struct.
-!Node(%T: !type) = struct.def {
-    value: %T,
-    next:  !ptr(!Node(%T)),
-}
-
-// Type inference: arith ops carry no `: !type` — results inferred by the
-// dialect hook. Block args (`%acc : !i32`) seed cross-block flow.
-func.def @sum(%n: !i32) -> !i32 {
+// 1 + 3: #const fn and its callee both comptime.
+#const func.def @ct_root() -> !i32 {
 ^entry:
-    %0 = arith.const 0 : !i32
-    ctrl.br ^body(%0)
-^body(%acc: !i32):
-    %1 = arith.addi %acc, %n        // inferred: !i32
-    ctrl.ret %1
+    %v = func.call @ct_helper() : () -> !i32;
+    ctrl.ret %v : !i32;
+}
+func.def @ct_helper() -> !i32 {
+^entry:
+    %c = arith.const 1 : !i32;
+    ctrl.ret %c : !i32;
 }
 
-func.def @clamp(%x: !i32, %lo: !i32) -> !i32 {
+// 2: returns a compile-time type → comptime.
+func.def @make_type(%seed : !type) -> !type {
 ^entry:
-    %c = arith.cmpi slt, %x, %lo    // inferred: !bool
-    %r = arith.select %c, %lo, %x   // inferred: !i32
-    ctrl.ret %r
+    ctrl.ret %seed : !type;
 }
 
-// Param uses a paren-type alias + a generic type instantiation.
-// `#const %T: !type` = consteval type param (must resolve at compile time,
-// monomorphized). A bare `%rt: !type` would be a constexpr/runtime type value.
-func.def @use_types(#const %T: !type, %p: !T, %pair: !Pair(!i32, !f32), %tup: !PairT(!i32, !f32)) -> !T {
+// 4: @needs_const has a #const param; its argument is produced by @gen, so @gen
+// must run at comptime. @needs_const itself stays runtime (baked-in constant).
+func.def @needs_const(#const %n : !i32) -> !i32 {
 ^entry:
-    %v = arith.const 1 : %T
-    ctrl.ret %p
+    ctrl.ret %n : !i32;
 }
+func.def @gen() -> !i32 {
+^entry:
+    %c = arith.const 42 : !i32;
+    ctrl.ret %c : !i32;
+}
+func.def @caller() -> !i32 {
+^entry:
+    %g = func.call @gen() : () -> !i32;
+    %r = func.call @needs_const(%g) : (!i32) -> !i32;
+    ctrl.ret %r : !i32;
+}
+
+// Plain runtime function — NOT marked.
+func.def @plain() -> !i32 {
+^entry:
+    %c = arith.const 7 : !i32;
+    ctrl.ret %c : !i32;
+}
+
+// ── Compile-time branch selection: scf.if with a const condition ─────────────
+// FoldConstScfIfPass (after verify) evaluates the const condition and inlines
+// the taken branch — the scf.if + dead branch vanish from the dumped IR.
+func.def @select() -> !i32 {
+^entry:
+    %t = arith.const true : !bool;
+    %r = scf.if %t : !bool {
+        ^then:
+            %a = arith.const 100 : !i32;
+            scf.yield %a : !i32;
+    } {
+        ^else:
+            %b = arith.const 200 : !i32;
+            scf.yield %b : !i32;
+    } : !i32;
+    ctrl.ret %r : !i32;
+}
+
+// ── Triplet branch selection: scf.if on a target predicate ───────────────────
+// TargetEvalPass folds `target.has_feature` against the host triple → arith.const
+// bool; FoldConstScfIfPass then selects the branch. On an aarch64 host `neon` is
+// present → the `then` branch (const 10) survives; the `else` vanishes.
+func.def @feat_select() -> !i32 {
+^entry:
+    %h = target.has_feature #{ feature = "neon" };
+    %r = scf.if %h : !bool {
+        ^then:
+            %a = arith.const 10 : !i32;
+            scf.yield %a : !i32;
+    } {
+        ^else:
+            %b = arith.const 20 : !i32;
+            scf.yield %b : !i32;
+    } : !i32;
+    ctrl.ret %r : !i32;
+}
+
+// Every target query folds against the host triple (TargetEvalPass → arith.const).
+// `target.vendor` is the one exception — left as-is (the triple has no vendor yet).
+func.def @target_info() -> !index {
+^entry:
+    %pw = target.pointer_width;
+    %ws = target.word_size;
+    %en = target.endianness;
+    %ar = target.arch;
+    %os = target.os;
+    %cl = target.cache_line_size;
+    %nc = target.num_cores;
+    %vn = target.vendor;
+    %hf = target.has_feature #{ feature = "neon" };
+    ctrl.ret %pw : !index;
+}
+
+// ── Combined predicates: target ops → const-fold → branch select ─────────────
+// has_feature(neon) AND has_feature(fp) → arith.andi on two consts → ConstFold
+// collapses it → FoldConstScfIf picks the branch. The whole body becomes one ret.
+func.def @combo() -> !i32 {
+^entry:
+    %a = target.has_feature #{ feature = "neon" };
+    %b = target.has_feature #{ feature = "fp" };
+    %ok = arith.andi %a, %b : !bool;
+    %r = scf.if %ok : !bool {
+        ^then:
+            %x = arith.const 1 : !i32;
+            scf.yield %x : !i32;
+    } {
+        ^else:
+            %y = arith.const 0 : !i32;
+            scf.yield %y : !i32;
+    } : !i32;
+    ctrl.ret %r : !i32;
+}
+
+// ── Inline assembly: asm.block (RegionKind::Asm, no SSA/terminator) ──────────
+// Body holds arm64 machine instructions (physical registers). The region is an
+// Asm region — verify skips SSA dominance + terminator checks. A later pass
+// computes clobbers (LLVM-MC implicit defs ∪ a user `clobbers` attr) for the
+// register allocator. Bare mnemonics (`add`) come once the parser threads the
+// AsmBody context; for now body ops are `arm64.`-prefixed.
+func.def @asm_demo(%a : !i64, %b : !i64) -> !i64 {
+^entry:
+    %r = asm.block %a, %b #{
+        arch     = "aarch64",
+        in       = [x0, x1],
+        out      = [x0],
+        clobbers = [x10, x11, memory]
+    } : (!i64, !i64) -> !i64 {
+        ^body:
+            // bare mnemonics, no type annotations — arch known from the block
+            adds x0, x0, x1
+            eor x9, x9, x9
+    }
+    ctrl.ret %r : !i64
+}
+
+// ── vm.func cloning: comptime specialization (clone only when needed) ────────
+// `clone_comptime_functions` clones a function for the comptime path ONLY when it
+// genuinely coexists — reachable at BOTH comptime and runtime. A comptime-only
+// function (a #const fn, or one reached solely through comptime edges) has no
+// runtime version, so it is lowered IN PLACE (keeps its name), never cloned.
+//
+//   @ct_add   #const → comptime-only → IN PLACE (still @ct_add).
+//   @helper   called only by @ct_add (comptime) → comptime-only → IN PLACE.
+//   @shared   called by @ct_add (comptime) AND @rt (runtime) → COEXISTS → CLONED
+//             into @shared$comptime; @ct_add's call rewrites to the clone, @rt's
+//             stays @shared.
+//   @rt       pure runtime → untouched.
+//
+// Watch the `== vm.func clones ==` report on stderr (only @shared) and the dump:
+// @ct_add calls @shared$comptime, @rt calls @shared.
+#const func.def @ct_add(%a : !i32, %b : !i32) -> !i32 {
+^entry:
+    %s = arith.addi %a, %b : !i32;
+    %h = func.call @helper(%s) : (!i32) -> !i32;
+    %d = func.call @shared(%h) : (!i32) -> !i32;
+    ctrl.ret %d : !i32;
+}
+func.def @helper(%x : !i32) -> !i32 {
+^entry:
+    %two = arith.const 2 : !i32;
+    %r = arith.muli %x, %two : !i32;
+    ctrl.ret %r : !i32;
+}
+func.def @shared(%x : !i32) -> !i32 {
+^entry:
+    %one = arith.const 1 : !i32;
+    %r = arith.addi %x, %one : !i32;
+    ctrl.ret %r : !i32;
+}
+func.def @rt(%y : !i32) -> !i32 {
+^entry:
+    %v = func.call @shared(%y) : (!i32) -> !i32;
+    ctrl.ret %v : !i32;
+}
+
+// ── Blocker: a #const fn that cannot be evaluated ────────────────────────────
+// Indirect call through a function-pointer PARAM — target unknowable → E074.
+#const func.def @blocked(%f : !fn()) -> !i32 {
+^entry:
+    %v = func.call_indirect %f : (!fn()) -> !i32;
+    ctrl.ret %v : !i32;
+}
+
+#const func.def @compute_type() -> !type {
+^entry:
+    %t = type.const !i32;
+    ctrl.ret %t;
+}
+
+#const func.def @add(%T: !type, %a: %T, %b: %T) -> %T {
+^entry:
+    %r = arith.add %a, %b: %T;
+    ctrl.ret %r;
+}
+
+#const func.def @helper2(%a: !i32, %b: !i32) -> !i32 {
+^entry:
+    %t = func.call @compute_type: !() -> !type;
+    %r = func.call @add(%t, %a, %b): (!type, %t, %t) -> %t;
+    ctrl.ret %t;
+}
+

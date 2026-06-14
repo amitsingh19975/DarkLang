@@ -18,7 +18,12 @@ use dark_lang_dil::{
         ir::{context::Context, dumper::IrModuleDisplay},
         ops::register_all_dialects,
         pass::{context::PassContext, manager::PassManager, result::PassResult},
-        passes::{ResolveAliasPass, TypeInferencePass},
+        passes::{
+            AsmClobbersPass, FoldConstScfIfPass, PrimitiveConstFoldPass, ResolveAliasPass,
+            SymbolResolutionPass, TargetEvalPass, TypeInferencePass, VerifyPass,
+            VerifyReturnsPass, lower_to_vm,
+        },
+        rewrite::{DeadCodeEliminationPass, clone_comptime_functions},
     },
 };
 use std::{
@@ -244,6 +249,115 @@ struct Args {
     strings: bool,
 }
 
+/// Build `UseDefInfo` over the module and print a per-value use report:
+/// definition kind, use count, and a `[DEAD]` marker for trivially-dead ops.
+/// Report which functions must run at comptime (need a `vm.func` clone) and any
+/// E074-style blockers (a comptime-required fn that can't be evaluated).
+fn print_comptime(
+    module: &dark_lang_dil::parser::ir::module::IrModule,
+    ctx: &dark_lang_dil::parser::ir::context::Context,
+) {
+    use dark_lang_dil::parser::rewrite::{find_comptime_blockers, mark_comptime_functions};
+    use dark_lang_features::cpu::CpuArch;
+
+    let marked = mark_comptime_functions(module, ctx);
+    println!("== comptime functions ==");
+    let mut names: Vec<&str> = marked
+        .iter()
+        .map(|&op| module.get_ident(module.op(op).sym_name))
+        .collect();
+    names.sort();
+    for n in &names {
+        println!("  @{n}");
+    }
+    if names.is_empty() {
+        println!("  (none)");
+    }
+
+    let blockers = find_comptime_blockers(module, &marked, CpuArch::current());
+    if !blockers.is_empty() {
+        println!("== comptime blockers (host {}) ==", CpuArch::current());
+        for b in &blockers {
+            let fname = module.get_ident(module.op(b.func).sym_name);
+            println!("  @{fname}: {}", b.blocker.reason());
+        }
+    }
+}
+
+/// For each `asm.block`, print the detected clobber set (regs the body writes —
+/// what register allocation must keep free across the block).
+fn print_asm_clobbers(
+    module: &dark_lang_dil::parser::ir::module::IrModule,
+    ctx: &dark_lang_dil::parser::ir::context::Context,
+) {
+    use dark_lang_dil::parser::ir::attr::{IrAttrKey, IrAttrValue};
+    let blocks: Vec<_> = module
+        .ops
+        .iter()
+        .filter(|(_, o)| module.get_string(o.op_name) == "asm.block")
+        .map(|(id, _)| id)
+        .collect();
+    if blocks.is_empty() {
+        return;
+    }
+    // Read the `clobbers` attr the AsmClobbersPass materialized (detected ∪ user).
+    let key = module.intern_ident("clobbers");
+    println!("== asm.block clobbers ==");
+    for blk in blocks {
+        let regs: Vec<String> = ctx
+            .get_attr(module.op(blk).attrs)
+            .and_then(|dict| {
+                dict.iter().find_map(|(k, v)| match (k, v) {
+                    (IrAttrKey::Ident(id, _), IrAttrValue::List(items, _)) if *id == key => {
+                        Some(items)
+                    }
+                    _ => None,
+                })
+            })
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|i| match i {
+                        IrAttrValue::Id(name, _) => Some(module.get_ident(*name).to_string()),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        println!("  clobbers = [{}]", regs.join(", "));
+    }
+}
+
+fn print_use_def(module: &dark_lang_dil::parser::ir::module::IrModule) {
+    use dark_lang_common::index::Index;
+    use dark_lang_dil::parser::ir::value::ValueDef;
+    use dark_lang_dil::parser::pass::use_def::UseDefInfo;
+
+    let ud = UseDefInfo::build(module);
+    println!("== use-def ==");
+    for (vid, v) in module.values.iter() {
+        if !v.name.is_valid() {
+            continue;
+        }
+        let name = module.get_ident(v.name);
+        let uses = ud.use_count(vid);
+        let def = match v.def {
+            ValueDef::OpResult { .. } => "op-result",
+            ValueDef::BlockArg { .. } => "block-arg",
+            ValueDef::FuncParam { .. } => "func-param",
+            ValueDef::Undefined => "undefined",
+        };
+        let dead = matches!(
+            v.def,
+            ValueDef::OpResult { op, .. } if ud.is_trivially_dead(module, op)
+        );
+        println!(
+            "  %{name:<6} {def:<10} uses={uses}{}",
+            if dead { "  [DEAD]" } else { "" }
+        );
+    }
+}
+
 fn main() {
     let args = Args::parse();
 
@@ -265,27 +379,82 @@ fn main() {
 
     let result = parser::parse(context.clone(), buf, consumer.clone());
     if let Some(buf) = result.buf {
-        println!("{}", result.cst.display(&buf));
+        // println!("{}", result.cst.display(&buf));
     } else {
         let mut module = result.module.unwrap();
 
         let pass_ctx = PassContext::new(context.clone(), consumer.clone());
         let mut pm = PassManager::new(pass_ctx);
         pm.add_pass(ResolveAliasPass);
+        // Type inference first: call-check (inside symbol resolution) + verify
+        // need committed types.
         pm.add_pass(TypeInferencePass);
+        pm.add_pass(SymbolResolutionPass);
+        pm.add_pass(VerifyPass);
+        // Check `ctrl.ret` value types against each function's return type (E057/
+        // E058) — catches unannotated returns the operand/sig check misses.
+        pm.add_pass(VerifyReturnsPass);
+        // Materialize each asm.block's full clobber set (detected ∪ user) into its
+        // `clobbers` attr — after verify (so bad regs/arity are already reported).
+        pm.add_pass(AsmClobbersPass);
+        // Conditional compilation: fold target/triplet predicates to constants,
+        // then resolve the compile-time `scf.if`s they drive — before comptime
+        // marking, so pruned branches never reach it.
+        pm.add_pass(TargetEvalPass);
+        // Combine the resulting constants (e.g. `has_feature(a) and has_feature(b)`)
+        // before selecting branches.
+        pm.add_pass(PrimitiveConstFoldPass);
+        pm.add_pass(FoldConstScfIfPass);
+        // Sweep values left unused by the folds above (and any other dead code).
+        pm.add_pass(DeadCodeEliminationPass);
         let pass_result = pm.run(&mut module);
 
         if pass_result == PassResult::Failure {
             std::process::exit(1);
         }
 
-        println!("{}", result.cst.display(&module.buf));
+        // Specialize comptime-required functions: a coexisting fn gets a
+        // `#const func.def @<name>$comptime` clone (verbatim copy; vm-dialect body
+        // lowering is a later pass). Original and clone coexist in the dump below.
+        let clones = clone_comptime_functions(&mut module, &context);
+        if !clones.is_empty() {
+            eprintln!("== comptime func clones ==");
+            for (orig, clone) in &clones {
+                eprintln!(
+                    "  @{} → @{}",
+                    module.get_ident(module.op(*orig).sym_name),
+                    module.get_ident(module.op(*clone).sym_name),
+                );
+            }
+        }
+
+        // Lower comptime (`#const`) function bodies to the `vm` dialect (in-place
+        // op→vm.* swap where the owning dialect provides a mapping).
+        let lowered = lower_to_vm(&mut module, &context);
+        if lowered > 0 {
+            eprintln!("== vm-lowered {lowered} op(s) in comptime bodies ==");
+        }
+
+        // println!("{}", result.cst.display(&module.buf));
         let tmp = IrModuleDisplay {
             module: &module,
             ctx: &context,
             show_types: true,
         };
         println!("{}", tmp);
+
+        let stats = pm.stats();
+        if !stats.is_empty() {
+            eprintln!("== pass timings ==");
+            for (name, dur) in stats.report() {
+                eprintln!("  {name:<22} {dur:>12?}");
+            }
+            eprintln!("  ({} pass runs)", stats.total_runs());
+        }
+
+        print_use_def(&module);
+        print_comptime(&module, &context);
+        print_asm_clobbers(&module, &context);
     }
     // dbg!(&cst);
     return;
