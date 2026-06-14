@@ -13,6 +13,10 @@ pub trait Index: std::fmt::Debug + PartialEq + Eq + Clone + Default {
     fn value(&self) -> IndexType;
 
     fn from_raw(value: IndexType) -> Self;
+
+    fn index(&self) -> usize {
+        self.value() as usize
+    }
 }
 
 #[macro_export]

@@ -271,9 +271,12 @@ pub struct ValueStore<V, I> {
     _dummy: PhantomData<I>,
 }
 
-impl<V: Default, I: Index> ValueStore<V, I> {
+impl<V, I: Index> ValueStore<V, I> {
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            values: SmallVec::new(),
+            _dummy: PhantomData,
+        }
     }
 }
 
