@@ -22,6 +22,12 @@ pub enum OperatingSystem {
 }
 
 impl OperatingSystem {
+    /// Stable numeric ID for the `target.os` query (declaration order). ABI
+    /// between the compiler and the runtime target-info table — do not reorder.
+    pub const fn target_id(self) -> u32 {
+        self as u32
+    }
+
     /// Get the current OS at compile time
     pub const fn current() -> Self {
         #[cfg(target_os = "linux")]

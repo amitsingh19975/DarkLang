@@ -6,3 +6,4 @@ pub mod features;
 pub mod os;
 pub mod predicate;
 pub mod simd;
+pub mod triple;
