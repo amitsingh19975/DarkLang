@@ -320,6 +320,7 @@ dependencies = [
  "dark-lang-adt",
  "dark-lang-common",
  "dark-lang-diagnostics",
+ "dark-lang-features",
  "dashmap",
  "expect-test",
  "insta",
