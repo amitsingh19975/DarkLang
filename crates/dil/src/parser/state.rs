@@ -76,7 +76,7 @@ pub enum State {
     // == Module-level ops  (`%c = arith.constant 0 : i32` outside functions)
     ModuleOp,           // entry: open Op node, handle optional %result =
     ModuleOpResultBind, // %name = at module level (recovers to RecoverToModule)
-    ModuleOpBody,       // dispatch by dialect prefix with ParseContext::ModuleOp
+    ModuleOpBody,       // dispatch by dialect prefix with ParseContext::Op
 
     GenericOpOperands,    // %a, %b, ...
     GenericOpTail,        // attr_dict → type_sig → !meta → #loc → regions → close
@@ -139,6 +139,15 @@ pub enum State {
 #[derive(Clone, Copy, Debug)]
 pub struct SavedToken(pub TokenIndex);
 
+/// Dialect that owns an arch's bare-mnemonic grammar inside an `asm.block` body.
+fn asm_arch_dialect(arch: dark_lang_features::cpu::CpuArch) -> &'static str {
+    use dark_lang_features::cpu::CpuArch;
+    match arch {
+        CpuArch::AArch64 => "arm64",
+        _ => "arm64",
+    }
+}
+
 pub struct Parser<'buf> {
     pub ctx: Arc<Context>,
     pub buf: &'buf TokenizedBuffer,
@@ -166,6 +175,15 @@ pub struct Parser<'buf> {
 
     /// Source span of the op name tokens (for diagnostics).
     current_op_span: Span,
+
+    /// First token of the op name currently being dispatched — for diagnostics
+    /// that should point at the op (e.g. arm64 operand-count errors).
+    current_op_token: TokenIndex,
+
+    /// Set while parsing an `asm.block` body region: bare body mnemonics (`add`)
+    /// dispatch to this arch's dialect (`ParseContext::AsmBody`) and canonicalize
+    /// to `arm64.add`. `None` everywhere else.
+    asm_arch: Option<dark_lang_features::cpu::CpuArch>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -194,6 +212,8 @@ impl<'buf> Parser<'buf> {
             has_error: false,
             current_op_name: None,
             current_op_span: Span::new(0, 0),
+            current_op_token: TokenIndex::new(0),
+            asm_arch: None,
         }
     }
 
@@ -206,6 +226,12 @@ impl<'buf> Parser<'buf> {
     /// Source span covering the op name tokens — for diagnostics.
     pub fn op_span(&self) -> Span {
         self.current_op_span
+    }
+
+    /// First token of the op currently being dispatched — point diagnostics at
+    /// the op itself (the mnemonic), not whatever the cursor reached.
+    pub fn op_name_token(&self) -> TokenIndex {
+        self.current_op_token
     }
 
     fn dispatch(&mut self, state: State, emitter: &Emitter<'_, TokenIndex>) {
@@ -1357,6 +1383,23 @@ impl<'buf> Parser<'buf> {
     ///   2. global_registry — built-in dialects, registered at program start
     ///   3. None            — parse_generic_op handles the fallback
     fn lookup_op(&self, op_name: &str, ctx: ParseContext) -> Option<ArcDialect> {
+        // Dialect scope (e.g. inside an `asm.block` body): consult the scoped
+        // arch dialect DIRECTLY by name, bypassing the prefix-based registry
+        // pre-filter — bare mnemonics (`adds`) don't carry the `arm64.` prefix
+        // the registry filters on, but the dialect's `matches` accepts them in
+        // `AsmBody` context.
+        if let ParseContext::AsmBody(arch) = ctx {
+            let dname = asm_arch_dialect(arch);
+            if let Some(d) = self
+                .local_registry
+                .find_dialect(dname)
+                .or_else(|| self.ctx.dialects.read().find_dialect(dname))
+            {
+                if d.matches(op_name, ctx) {
+                    return Some(d);
+                }
+            }
+        }
         self.local_registry
             .lookup(op_name, ctx)
             .or_else(|| self.ctx.dialects.read().lookup(op_name, ctx))
@@ -1641,13 +1684,13 @@ impl<'buf> Parser<'buf> {
                 let (item_name, span) = self.assemble_op_name(start_token, end_token);
 
                 // Try ModuleItem first (func.def, memref.global, etc.), then
-                // fall through to ModuleOp for executable ops without a result bind
-                // (e.g. `arith.store %val, %ref : i32`).
+                // fall through to a generic op (`Op`) for executable ops without
+                // a result bind (e.g. `arith.store %val, %ref : i32`).
                 let (handler, ctx) =
                     if let Some(h) = self.lookup_op(&item_name, ParseContext::ModuleItem) {
                         (Some(h), ParseContext::ModuleItem)
-                    } else if let Some(h) = self.lookup_op(&item_name, ParseContext::ModuleOp) {
-                        (Some(h), ParseContext::ModuleOp)
+                    } else if let Some(h) = self.lookup_op(&item_name, ParseContext::Op) {
+                        (Some(h), ParseContext::Op)
                     } else {
                         (None, ParseContext::ModuleItem)
                     };
@@ -1836,30 +1879,11 @@ impl<'buf> Parser<'buf> {
         self.open_node(NodeKind::Param);
         self.eat_value_id(emitter); // %T
         self.expect(IrTokenKind::Colon, emitter); // :
-        if self.at(IrTokenKind::At) {
-            // `%T : @P + @Q` — elaborated type param.
-            self.parse_param_bound(emitter);
-        } else {
-            self.open_node(NodeKind::TypeVal); // !type
-            self.expect(IrTokenKind::Bang, emitter);
-            self.expect_keyword("type", emitter);
-            self.close_and_add_child(); // TypeVal
-        }
+        self.open_node(NodeKind::TypeVal); // !type
+        self.expect(IrTokenKind::Bang, emitter);
+        self.expect_keyword("type", emitter);
+        self.close_and_add_child(); // TypeVal
         self.close_and_add_child(); // Param
-    }
-
-    /// Parse a type-param elaborator bound: `@P [+ @Q]*` into a `ParamBound`
-    /// node of `GlobalRef`s. Each is a `fn(!type) -> !type` applied to the param
-    /// (transform and/or `type.assert`-based check), comptime-folded here.
-    fn parse_param_bound(&mut self, emitter: &Emitter<'_, TokenIndex>) {
-        self.open_node(NodeKind::ParamBound);
-        loop {
-            self.eat_global_ref(emitter); // @P
-            if !self.eat(IrTokenKind::Plus) {
-                break;
-            }
-        }
-        self.close_and_add_child(); // ParamBound
     }
 
     fn handle_type(&mut self, emitter: &Emitter<'_, TokenIndex>) {
@@ -1883,6 +1907,16 @@ impl<'buf> Parser<'buf> {
     }
 
     fn handle_type_inner(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        // `!()` — the unit type. The lexer splits `(` `)` into separate tokens, so
+        // match the pair here (the `"()"` string arm below can never fire).
+        if self.at(IrTokenKind::LParen) && self.peek_kind_at(1) == IrTokenKind::RParen {
+            self.set_kind(NodeKind::UnitType);
+            self.advance(); // (
+            self.advance(); // )
+            self.close_and_add_child();
+            return;
+        }
+
         if !self.at(IrTokenKind::Identifier) {
             self.close_and_add_child();
             return;
@@ -1990,7 +2024,7 @@ impl<'buf> Parser<'buf> {
                 self.close_and_add_child();
             }
             "any" => {
-                self.set_kind(NodeKind::NamedType);
+                self.set_kind(NodeKind::AnyType);
                 self.advance();
                 self.close_and_add_child();
             }
@@ -2281,6 +2315,10 @@ impl<'buf> Parser<'buf> {
                         return;
                     }
                 }
+                // A bare identifier with no dialect handler is an identifier
+                // attribute value (e.g. a register name `x0` in `in = [x0, x1]`).
+                // Repurpose the AttrEntry as a Name node → `IrAttrValue::Id`.
+                self.set_kind(NodeKind::Name);
                 self.close_and_add_child();
             }
 
@@ -2996,8 +3034,10 @@ impl<'buf> Parser<'buf> {
             self.advance(); // const
             self.close_and_add_child();
         }
-        // varargs: ...  (single DotDotDot token from lexer)
+        // varargs: ...  (single DotDotDot token from lexer). Retag the node so
+        // the converter can flip `FuncFlags::VARIADIC`.
         if self.at(IrTokenKind::DotDotDot) {
+            self.set_kind(NodeKind::VariadicMarker);
             self.advance();
             self.close_and_add_child();
             return;
@@ -3009,14 +3049,7 @@ impl<'buf> Parser<'buf> {
             return; // stuck_guard in dispatch loop advances past bad token
         }
         if self.eat(IrTokenKind::Colon) {
-            if self.at(IrTokenKind::At) {
-                // `%a : @P + @Q` — elaborated type param (bound applies a
-                // `fn(!type) -> !type` to the param, comptime-folded).
-                self.parse_param_bound(emitter);
-                self.push(State::ParamTypeAnnot);
-            } else {
-                self.push_then(State::Type, State::ParamTypeAnnot);
-            }
+            self.push_then(State::Type, State::ParamTypeAnnot);
         } else {
             // Missing `:` — mark error; stuck_guard will advance if pos is unchanged
             self.mark_error();
@@ -3107,6 +3140,16 @@ impl<'buf> Parser<'buf> {
     }
 
     fn handle_region(&mut self, emitter: &Emitter<'_, TokenIndex>) {
+        // Check the *owning op's* checkpoint BEFORE `open_node` pushes the
+        // Region's own (hint-less) checkpoint. An `asm.block`'s body is
+        // bare-mnemonic machine code → switch body-op dispatch to the arch's
+        // `AsmBody` context for this region.
+        if matches!(
+            self.checkpoints.last().and_then(|c| c.op_name_hint),
+            Some(OpKind::Plugin { dialect, .. }) if dialect == "asm"
+        ) {
+            self.asm_arch = Some(dark_lang_features::cpu::CpuArch::AArch64);
+        }
         self.open_node(NodeKind::Region);
         if !self.expect(IrTokenKind::LBrace, emitter) {
             self.mark_error();
@@ -3118,6 +3161,7 @@ impl<'buf> Parser<'buf> {
 
     fn handle_region_body(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
         if self.eat(IrTokenKind::RBrace) || self.at_eof() {
+            self.asm_arch = None; // leave any asm.block body context
             self.close_and_add_child(); // Region
             return;
         }
@@ -3243,14 +3287,22 @@ impl<'buf> Parser<'buf> {
         }
         let end_token = self.pos();
         let (op_name, span) = self.assemble_op_name(start_token, end_token);
+        self.current_op_token = start_token;
 
-        let handler = self.lookup_op(&op_name, ParseContext::BlockOp);
+        // Inside an `asm.block` body, bare mnemonics (`adds`) dispatch with the
+        // `AsmBody` context. The name is kept bare (no canonicalization).
+        let op_ctx = match self.asm_arch {
+            Some(arch) => ParseContext::AsmBody(arch),
+            None => ParseContext::Op,
+        };
+
+        let handler = self.lookup_op(&op_name, op_ctx);
         if let Some(parser) = handler.as_ref().and_then(|h| h.get_cst_parser()) {
             let item = self.alloc_str(&op_name);
             self.current_op_name = Some(unsafe { std::mem::transmute::<&str, &'buf str>(item) });
             self.current_op_span = span;
             self.set_op_plugin_hint(Some(item), parser.name(), parser.flags(item));
-            parser.parse(self, ParseContext::BlockOp, emitter);
+            parser.parse(self, op_ctx, emitter);
             self.current_op_name = None;
             self.current_op_span = Span::new(0, 0);
         } else {
@@ -3267,7 +3319,7 @@ impl<'buf> Parser<'buf> {
     // == Module-level op handlers
 
     /// Entry for a module-level op.  Mirrors `handle_op` but uses module-level
-    /// recovery and `ModuleOpBody` (which dispatches with `ParseContext::ModuleOp`).
+    /// recovery and `ModuleOpBody` (which dispatches with `ParseContext::Op`).
     fn handle_module_op(&mut self, _emitter: &Emitter<'_, TokenIndex>) {
         self.open_node(NodeKind::Op);
         if self.at(IrTokenKind::Percentage) {
@@ -3303,7 +3355,7 @@ impl<'buf> Parser<'buf> {
         self.close_and_add_child(); // ResultBind
     }
 
-    /// Op body dispatch for module-level ops — uses `ParseContext::ModuleOp`.
+    /// Op body dispatch for module-level ops — uses `ParseContext::Op`.
     /// Falls back to generic op parsing if no dialect handler is found.
     fn handle_module_op_body(&mut self, emitter: &Emitter<'_, TokenIndex>) {
         self.open_node(NodeKind::OpBody);
@@ -3317,16 +3369,14 @@ impl<'buf> Parser<'buf> {
         let end_token = self.pos();
         let (op_name, span) = self.assemble_op_name(start_token, end_token);
 
-        let handler = self
-            .lookup_op(&op_name, ParseContext::ModuleOp)
-            .or_else(|| self.lookup_op(&op_name, ParseContext::BlockOp));
+        let handler = self.lookup_op(&op_name, ParseContext::Op);
 
         if let Some(parser) = handler.as_ref().and_then(|h| h.get_cst_parser()) {
             let item = self.alloc_str(&op_name);
             self.current_op_name = Some(unsafe { std::mem::transmute::<&str, &'buf str>(item) });
             self.current_op_span = span;
             self.set_op_plugin_hint(Some(item), parser.name(), parser.flags(item));
-            parser.parse(self, ParseContext::ModuleOp, emitter);
+            parser.parse(self, ParseContext::Op, emitter);
             self.current_op_name = None;
             self.current_op_span = Span::new(0, 0);
         } else {

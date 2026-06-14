@@ -43,6 +43,18 @@ impl PassStatistics {
         self.timings.get(name).copied()
     }
 
+    /// Cumulative per-pass timings, sorted slowest-first.
+    pub fn report(&self) -> Vec<(&'static str, Duration)> {
+        let mut v: Vec<(&'static str, Duration)> =
+            self.timings.iter().map(|(&n, &d)| (n, d)).collect();
+        v.sort_by(|a, b| b.1.cmp(&a.1));
+        v
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.timings.is_empty()
+    }
+
     pub fn total_runs(&self) -> usize {
         self.pass_runs
     }

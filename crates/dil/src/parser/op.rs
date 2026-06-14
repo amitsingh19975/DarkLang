@@ -2,14 +2,21 @@ use std::{cell::RefCell, sync::Arc};
 
 use ahash::AHashMap;
 use dark_lang_adt::radix_trie::RadixTrie;
-use dark_lang_common::lexer::token_buffer::TokenIndex;
+use dark_lang_common::{lexer::token_buffer::TokenIndex, value_store::IdentifierId};
 use dark_lang_diagnostics::emitter::Emitter;
 use smallvec::SmallVec;
 
 use crate::lexer::tokens::IrTokenKind;
 
 use super::{
-    ir::{block::Op, context::Context, dumper::Writer, ids::TypeId, module::IrModule},
+    ir::{
+        block::Op,
+        context::Context,
+        dumper::Writer,
+        ids::{TypeId, ValueId},
+        module::IrModule,
+        operand::IrOperand,
+    },
     ir_op_conv::IrDialectConverter,
     state::{Parser, State},
 };
@@ -39,6 +46,7 @@ pub trait IrTypeInfer: Send + Sync {
     fn infer(
         &self,
         op: &Op,
+        module: &IrModule,
         operand_types: &[TypeId],
         ctx: &Context,
         emitter: &Emitter<'_, TokenIndex>,
@@ -53,18 +61,14 @@ pub trait IrTypeInfer: Send + Sync {
 /// can restrict themselves to specific grammatical positions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ParseContext {
-    /// Inside `module { }` or the implicit top-level module.
-    /// e.g. `func.def`, `memref.global`, `module @name { }`
+    /// A declaration-shaped top-level item with bespoke syntax (not generic op
+    /// form): `func.def`, `memref.global`, `module @name { }`.
     ModuleItem,
 
-    /// An executable op at module level, outside any function.
-    /// e.g. `arith.constant`, `memref.alloc` used as module-level initializers.
-    /// Dialects opt in by returning `true` for this context in `matches`.
-    ModuleOp,
-
-    /// Inside a `^block:` body.
-    /// e.g. `arith.addi`, `cf.br`, `affine.for`
-    BlockOp,
+    /// An op in generic form — `%r = dialect.op operands : types` — anywhere ops
+    /// live: a `^block:` body OR module level. Scope (module vs block) does not
+    /// change parsing; it's a verification concern, decided by the container.
+    Op,
 
     /// RHS of a `#name = HERE` attribute alias definition.
     /// e.g. `dense<[1,2,3]>`, `#llvm.tbaa_root<"custom">`
@@ -81,6 +85,10 @@ pub enum ParseContext {
     /// After `!` in a type position.
     /// e.g. `!llvm.ptr`, `!gpu.async.token`, `!@Slice(%T)`
     TypeInner,
+
+    /// Inside an `asm.block` body of the given target arch. Bare mnemonics
+    /// (`add`, `ldr`) dispatch to that arch's dialect (no `arm64.` prefix).
+    AsmBody(dark_lang_features::cpu::CpuArch),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -185,7 +193,46 @@ bitflags::bitflags! {
         /// SSA-scope verification, pass nesting, parallel scheduling, and to stop
         /// code motion / hoisting at the boundary.
         const ISOLATED_FROM_ABOVE = 1 << 20;
+
+        /// Op is a region-result terminator — hands values to the **enclosing
+        /// op** (loop iter-args, `scf.if` merge, comptime-region result), NOT to
+        /// a caller. Distinct from IS_RETURN: yield → parent op, ret → function
+        /// caller. Operands must match the enclosing op's result types.
+        const IS_YIELD            = 1 << 21;
+
+        /// Op defines a **symbol scope** (MLIR `SymbolTable`): its region holds
+        /// named `IS_SYMBOL` children keyed by `Op::sym_name`. Lookup walks up to
+        /// the nearest `IS_SYMBOL_TABLE` ancestor; inner shadows outer. Set on the
+        /// root `builtin.module` and nested `module` ops — NOT on every region.
+        const IS_SYMBOL_TABLE     = 1 << 22;
+
+        /// Op **is a symbol**: name-addressable (`@name`) within its enclosing
+        /// `IS_SYMBOL_TABLE`. Name lives in `Op::sym_name`. Set per-dialect by any
+        /// op that declares a symbol (`func.def`, global ops, nested `module`).
+        const IS_SYMBOL           = 1 << 23;
+
+        /// Op has an inline-assembly region (`asm.block`): physical-register
+        /// machine code, not SSA. Region becomes `RegionKind::Asm`.
+        const HAS_ASM_REGION      = 1 << 24;
     }
+}
+
+impl OpFlags {
+    /// Effects that make an op unsafe to erase even when none of its results are
+    /// used — stores, calls, traps, flag writes, FP exceptions, and anything
+    /// control-flow (terminators/branches/returns/noreturn). A loitering `MAY_LOAD`
+    /// is *not* here: a load whose result is dead is removable. The greedy DCE
+    /// predicate is "no `SIDE_EFFECTING` flag AND no live results".
+    pub const SIDE_EFFECTING: OpFlags = OpFlags::MAY_STORE
+        .union(OpFlags::IS_CALL)
+        .union(OpFlags::IS_TRAP)
+        .union(OpFlags::WRITES_FLAGS)
+        .union(OpFlags::MAY_RAISE_FP_EXC)
+        .union(OpFlags::IS_TERMINATOR)
+        .union(OpFlags::IS_BRANCH)
+        .union(OpFlags::IS_RETURN)
+        .union(OpFlags::IS_INDIRECT_BRANCH)
+        .union(OpFlags::NORETURN);
 }
 
 impl std::fmt::Display for OpFlags {
@@ -216,6 +263,9 @@ impl std::fmt::Display for OpFlags {
             (OpFlags::MAY_RAISE_FP_EXC, "may_raise_fp_exc"),
             (OpFlags::IS_COMMUTABLE, "is_commutable"),
             (OpFlags::ISOLATED_FROM_ABOVE, "isolated_from_above"),
+            (OpFlags::IS_YIELD, "is_yield"),
+            (OpFlags::IS_SYMBOL_TABLE, "is_symbol_table"),
+            (OpFlags::IS_SYMBOL, "is_symbol"),
         ];
 
         let mut first = true;
@@ -229,6 +279,42 @@ impl std::fmt::Display for OpFlags {
             }
         }
         Ok(())
+    }
+}
+
+pub struct CallInterface {
+    /// Indices into `op.operands` that are call arguments (excl. callee).
+    pub callee: CallTarget,
+
+    // returns: read from op.results' types or op.type_sig.outputs
+    pub arg_operands: SmallVec<[usize; 4]>,
+}
+
+pub enum CallTarget {
+    Direct(IdentifierId), // `@callee` / `@a::b` — resolve via symbol table
+    Indirect(ValueId),    // `func.call_indirect %f` — sig from %f's FuncType
+}
+
+impl CallInterface {
+    /// Decode a generic-form call op: `operands[0]` = callee (`@g` → Direct,
+    /// `%v` → Indirect); the remaining **SSA** operands are arguments. Non-SSA
+    /// trailing operands (e.g. `llvm.invoke`'s `^normal`/`^unwind` block refs)
+    /// are skipped. Shared by every dialect whose call lowers to this shape.
+    pub fn from_generic(op: &Op) -> Option<Self> {
+        let callee = match op.operands.first()? {
+            IrOperand::Global(n) => CallTarget::Direct(*n),
+            IrOperand::Ssa(v) => CallTarget::Indirect(*v),
+            _ => return None,
+        };
+        let arg_operands = op
+            .operands
+            .iter()
+            .enumerate()
+            .skip(1)
+            .filter(|(_, o)| matches!(o, IrOperand::Ssa(_)))
+            .map(|(i, _)| i)
+            .collect();
+        Some(Self { callee, arg_operands })
     }
 }
 
@@ -279,6 +365,22 @@ pub trait IrDialect: std::fmt::Debug + Send + Sync + 'static {
         None
     }
 
+    /// Comptime lowering: map this op to its `vm` opcode, or `None` to leave it
+    /// unchanged. Called by the vm-lowering pass on `#const` (comptime) function
+    /// bodies — the result swaps the op in place (`OpDetail::Vm`, `vm.*` name,
+    /// vm flags); operands/results/type_sig are untouched. Given the whole op +
+    /// module + ctx so a dialect can consult operand types (e.g. to pick a
+    /// fast-vs-bignum variant) — though most mappings key only on the op name.
+    /// Default: not vm-lowerable.
+    fn to_vm(
+        &self,
+        _op: &crate::parser::ir::block::Op,
+        _module: &crate::parser::ir::module::IrModule,
+        _ctx: &crate::parser::ir::context::Context,
+    ) -> Option<crate::parser::ops::vm::VmOp> {
+        None
+    }
+
     /// If `op_name` (e.g. `"union.def"`) is a nominal-aggregate type definition
     /// this dialect owns, return its `AggregateKind`. The core type-alias parser
     /// consults this — instead of hardcoding `struct`/`union` — to decide
@@ -305,6 +407,27 @@ pub trait IrDialect: std::fmt::Debug + Send + Sync + 'static {
         _ty: &crate::parser::ir::types::IrType,
     ) -> Vec<crate::parser::ir::ids::TypeId> {
         Vec::new()
+    }
+
+    /// MLIR `CallOpInterface` analog. If `op` is a call this dialect owns, decode
+    /// it into callee + arg-operand indices. Lets call-check stay
+    /// dialect-agnostic: filter on `IS_CALL`, then ask the owning dialect.
+    /// `module` is needed to resolve `op.op_name` to a string. Default: not a call.
+    fn call_info(&self, _module: &crate::parser::ir::module::IrModule, _op: &Op) -> Option<CallInterface> {
+        None
+    }
+
+    /// Dialect-specific structural verification for one of this dialect's ops
+    /// (e.g. struct/union accessor field/member checks). Called by the verify
+    /// pass for every op. Emit diagnostics and bump `errors`. Default: no checks.
+    fn verify_op(
+        &self,
+        _op: &Op,
+        _module: &crate::parser::ir::module::IrModule,
+        _ctx: &Context,
+        _emitter: &Emitter<'_, TokenIndex>,
+        _errors: &mut usize,
+    ) {
     }
 
     /// Called once when the dialect is registered into a `Context`.

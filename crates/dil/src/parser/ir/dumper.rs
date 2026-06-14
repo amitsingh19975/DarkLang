@@ -4,7 +4,7 @@ use dark_lang_common::{
     value_store::{IdentifierId, IntId, RealId, StringLiteralId},
 };
 
-use crate::parser::{ir::types::MemrefDim, utils::unpack_ids};
+use crate::parser::{ir::types::MemrefDim, op::OpFlags, utils::unpack_ids};
 
 use super::{
     attr::{IrAttrKey, IrAttrValue},
@@ -166,21 +166,9 @@ impl<'a, 'f> Writer<'a, 'f> {
             self.write_alias(ctx, module, alias)?;
             writeln!(self.f)?;
         }
-        // Walk the root module op's block: func ops and module-level ops.
+        // Walk the root module op's block: func ops, nested modules, ops.
         let mb = module.module_block();
-        let op_ids = module.block(mb).ops.clone();
-        for op_id in op_ids {
-            match module.op(op_id).detail {
-                OpDetail::Func(fid) => {
-                    self.write_function(ctx, module, module.func(fid))?;
-                    writeln!(self.f)?;
-                }
-                OpDetail::None => {
-                    self.write_op(ctx, module, op_id)?;
-                    writeln!(self.f)?;
-                }
-            }
-        }
+        self.write_module_block(ctx, module, mb)?;
 
         for decl in &module.dialect_decls {
             self.write_dialect_decl(ctx, module, decl)?;
@@ -188,6 +176,65 @@ impl<'a, 'f> Writer<'a, 'f> {
         }
 
         Ok(())
+    }
+
+    /// Dump the items of a module-body block (root or a nested `module`),
+    /// dispatching funcs, nested modules, and generic ops. Recurses for nested
+    /// modules. `self`'s indent state controls leading padding.
+    fn write_module_block(
+        &mut self,
+        ctx: &Context,
+        module: &IrModule,
+        block_id: BlockId,
+    ) -> std::fmt::Result {
+        let op_ids: Vec<OpId> = module.block_ops(block_id).collect();
+        for op_id in op_ids {
+            let op = module.op(op_id);
+            if op.flags.contains(OpFlags::IS_SYMBOL_TABLE) {
+                self.write_nested_module(ctx, module, op_id)?;
+                writeln!(self.f)?;
+                continue;
+            }
+            match op.detail {
+                OpDetail::Func(fid) => {
+                    self.pad()?;
+                    self.write_function(ctx, module, module.func(fid))?;
+                    writeln!(self.f)?;
+                }
+                OpDetail::None | OpDetail::Vm(_) => {
+                    self.pad()?;
+                    self.write_op(ctx, module, op_id)?;
+                    writeln!(self.f)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Dump a nested `module @name { ... }` op.
+    fn write_nested_module(
+        &mut self,
+        ctx: &Context,
+        module: &IrModule,
+        op_id: OpId,
+    ) -> std::fmt::Result {
+        let op = module.op(op_id);
+        self.pad()?;
+        write!(self.f, "module")?;
+        if op.sym_name.is_valid() {
+            write!(self.f, " @{}", Self::ident(module, op.sym_name))?;
+        }
+        writeln!(self.f, " {{")?;
+        self.indent();
+        // A nested module op owns one region with one body block.
+        if let Some(&rid) = op.regions.first() {
+            if let Some(&body) = module.region(rid).blocks.first() {
+                self.write_module_block(ctx, module, body)?;
+            }
+        }
+        self.dedent();
+        self.pad()?;
+        write!(self.f, "}}")
     }
 
     pub fn write_alias(
@@ -358,6 +405,13 @@ impl<'a, 'f> Writer<'a, 'f> {
             first = false;
             self.write_param(ctx, module, p)?;
         }
+        // Trailing `...` for a variadic signature.
+        if func.flags.contains(FuncFlags::VARIADIC) {
+            if !first {
+                write!(self.f, ", ")?;
+            }
+            write!(self.f, "...")?;
+        }
         write!(self.f, ")")?;
 
         // Return type(s)
@@ -400,6 +454,7 @@ impl<'a, 'f> Writer<'a, 'f> {
             self.write_block(ctx, module, block_id)?;
         }
         self.dedent();
+        self.pad()?;
         writeln!(self.f, "}}")
     }
 
@@ -414,22 +469,7 @@ impl<'a, 'f> Writer<'a, 'f> {
         }
         write!(self.f, "%{}", Self::ident(module, p.name))?;
         write!(self.f, " : ")?;
-        // Elaborated type param: `%a : @P + @Q` (the bound replaces `!type`).
-        if !p.elaborators.is_empty() {
-            return self.write_bounds(module, &p.elaborators);
-        }
         self.write_type(ctx, module, p.ty)
-    }
-
-    /// Write an elaborator bound list: `@P + @Q`.
-    fn write_bounds(&mut self, module: &IrModule, bounds: &[IdentifierId]) -> std::fmt::Result {
-        for (i, b) in bounds.iter().enumerate() {
-            if i > 0 {
-                write!(self.f, " + ")?;
-            }
-            write!(self.f, "@{}", Self::ident(module, *b))?;
-        }
-        Ok(())
     }
 
     pub fn write_block(
@@ -466,7 +506,7 @@ impl<'a, 'f> Writer<'a, 'f> {
         writeln!(self.f)?;
 
         self.indent();
-        let op_ids = block.ops.clone();
+        let op_ids: Vec<OpId> = module.block_ops(block_id).collect();
         for op_id in op_ids {
             self.pad()?;
             self.write_op(ctx, module, op_id)?;
@@ -566,6 +606,7 @@ impl<'a, 'f> Writer<'a, 'f> {
                     .iter()
                     .map(|p| (p.name, p.ty, p.is_const))
                     .collect();
+                let ret: Vec<TypeId> = region.ret.clone();
                 write!(self.f, " (")?;
                 for (i, (name, ty, is_const)) in params.into_iter().enumerate() {
                     if i > 0 {
@@ -578,6 +619,22 @@ impl<'a, 'f> Writer<'a, 'f> {
                     self.write_type(ctx, module, ty)?;
                 }
                 write!(self.f, ")")?;
+                // Declared return signature `-> !Ret`.
+                if !ret.is_empty() {
+                    write!(self.f, " -> ")?;
+                    if ret.len() == 1 {
+                        self.write_type(ctx, module, ret[0])?;
+                    } else {
+                        write!(self.f, "(")?;
+                        for (i, &ty) in ret.iter().enumerate() {
+                            if i > 0 {
+                                write!(self.f, ", ")?;
+                            }
+                            self.write_type(ctx, module, ty)?;
+                        }
+                        write!(self.f, ")")?;
+                    }
+                }
             }
             write!(self.f, " {{")?;
             writeln!(self.f)?;
@@ -680,7 +737,7 @@ impl<'a, 'f> Writer<'a, 'f> {
             }
             IrOperand::BoolLit(v) => write!(self.f, "{}", v),
             IrOperand::StrLit(id) => write!(self.f, "\"{}\"", Self::string(module, *id)),
-            IrOperand::BlockRef { label, args } => {
+            IrOperand::BlockRef { label, args, .. } => {
                 write!(self.f, "^{}", Self::ident(module, *label))?;
                 if !args.is_empty() {
                     write!(self.f, "(")?;
@@ -723,7 +780,7 @@ impl<'a, 'f> Writer<'a, 'f> {
         }
         module
             .values
-            .try_get(&id)
+            .get(id)
             .map(|v| v.name)
             .unwrap_or(IdentifierId::INVALID)
     }
@@ -809,6 +866,7 @@ impl<'a, 'f> Writer<'a, 'f> {
             IrType::Bool => write!(self.f, "bool"),
             IrType::Never => write!(self.f, "never"),
             IrType::TypeVal => write!(self.f, "type"),
+            IrType::Any => write!(self.f, "any"),
             IrType::Integer(bits) => write!(self.f, "i{}", bits),
             IrType::Float(fk) => write!(self.f, "{}", float_kind_str(fk)),
             IrType::Pending => write!(self.f, "<pending>"),
@@ -1087,7 +1145,7 @@ impl<'a, 'f> Writer<'a, 'f> {
             if i > 0 {
                 write!(self.f, ", ")?;
             }
-            if let IrOperand::BlockRef { label, args } = operand {
+            if let IrOperand::BlockRef { label, args, .. } = operand {
                 write!(self.f, "^{}: ", Self::ident(module, *label))?;
                 if let Some(val) = args.first() {
                     self.write_operand(ctx, module, val)?;
@@ -1104,17 +1162,8 @@ impl<'a, 'f> Writer<'a, 'f> {
         p: &IrTypeParam,
     ) -> std::fmt::Result {
         match &p.kind {
-            TypeParamKind::Type {
-                elaborators,
-                default,
-            } => {
-                // `%T : @P + @Q` when elaborated, else plain `%T : !type`.
-                write!(self.f, "%{} : ", Self::ident(module, p.name))?;
-                if elaborators.is_empty() {
-                    write!(self.f, "!type")?;
-                } else {
-                    self.write_bounds(module, elaborators)?;
-                }
+            TypeParamKind::Type { default } => {
+                write!(self.f, "%{} : !type", Self::ident(module, p.name))?;
                 if let Some(d) = default {
                     write!(self.f, " = ")?;
                     self.write_type(ctx, module, *d)?;

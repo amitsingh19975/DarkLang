@@ -30,7 +30,7 @@ use super::CoroDialect;
 impl IrCstParser for CoroDialect {
     fn parse(&self, p: &mut Parser, ctx: ParseContext, e: &Emitter<'_, TokenIndex>) -> bool {
         match ctx {
-            ParseContext::BlockOp => self.parse_block_op(p, e),
+            ParseContext::Op => self.parse_block_op(p, e),
             _ => false,
         }
     }

@@ -29,8 +29,16 @@ pub struct Op {
     pub op_name_token: TokenSpanIndex,
     /// Owning block (`BlockId::INVALID` for the root module op).
     pub parent: BlockId,
+    /// Intrusive sibling links within `parent`'s op list (`INVALID` at the
+    /// ends). Order lives here, not in a `Vec` — O(1) splice/erase for the
+    /// rewriter. Walk via `IrModule::block_ops`.
+    pub prev: OpId,
+    pub next: OpId,
     /// Op-kind detail — typed metadata for func-like ops.
     pub detail: OpDetail,
+    /// Symbol name for `IS_SYMBOL` ops (`@name`), read uniformly by the symbol
+    /// resolution pass. `IdentifierId::INVALID` for non-symbol ops.
+    pub sym_name: IdentifierId,
     pub is_const: bool,
     /// Structural / semantic flags (terminator, isolated-from-above, …).
     pub flags: OpFlags,
@@ -52,10 +60,19 @@ impl Op {
             src_token: TokenSpanIndex::INVALID,
             op_name_token: TokenSpanIndex::INVALID,
             parent: BlockId::INVALID,
+            prev: OpId::INVALID,
+            next: OpId::INVALID,
             detail: OpDetail::None,
+            sym_name: IdentifierId::INVALID,
             is_const: false,
             flags: OpFlags::empty(),
         }
+    }
+
+    /// True if the op has an effect that forbids erasing it even with no live
+    /// results (store/call/trap/flag-write/FP-exc/control-flow). Used by DCE.
+    pub fn has_side_effects(&self) -> bool {
+        self.flags.intersects(OpFlags::SIDE_EFFECTING)
     }
 }
 
@@ -67,6 +84,9 @@ pub enum OpDetail {
     /// Func-like op (`func.def`, `func.extern`, `<module_body>`): index into
     /// `Module::funcs`.
     Func(FuncId),
+    /// `vm.*` op: its integer opcode, for `strcmp`-free interpreter / encoder /
+    /// lowering dispatch. The op-name string is kept only for round-tripping.
+    Vm(crate::parser::ops::vm::VmOp),
 }
 
 /// Determines how a region's blocks relate to each other.
@@ -79,6 +99,9 @@ pub enum RegionKind {
     Graph,
     /// Callable region — first-class function body.
     Callable,
+    /// Inline-assembly body (`asm.block`): physical-register machine
+    /// instructions, NOT SSA. No dominance; verify skips SSA checks here.
+    Asm,
 }
 
 #[derive(Debug)]
@@ -90,6 +113,10 @@ pub struct Region {
     pub parent: OpId,
     /// For `Callable` regions: the closure / coroutine parameter list.
     pub params: Vec<IrParam>,
+    /// For `Callable` regions: the declared return types (`-> !Ret`). Combined
+    /// with `params` this is the region's function signature — the basis for the
+    /// closure value's `!fn(...)` type.
+    pub ret: Vec<TypeId>,
 }
 
 #[derive(Debug)]
@@ -98,7 +125,10 @@ pub struct Block {
     /// Source span of the `^label` definition.
     pub label_token: TokenSpanIndex,
     pub args: Vec<ValueId>,
-    pub ops: Vec<OpId>,
+    /// Head/tail of the intrusive op list (`INVALID` when empty). Ops thread
+    /// through `Op::prev`/`Op::next`; iterate via `IrModule::block_ops`.
+    pub first: OpId,
+    pub last: OpId,
     /// Predecessor block ids — region-local indices into the owning region.
     pub preds: Vec<BlockId>,
     pub attrs: AttrId,
@@ -106,19 +136,12 @@ pub struct Block {
     pub parent: RegionId,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct IrParam {
     pub value: ValueId,
     pub ty: TypeId,
     pub name: IdentifierId,
     pub is_const: bool,
-    /// Elaborators on a type param (`%a: @P + @Q`) — `fn(!type) -> !type`
-    /// symbols by name, applied left-to-right to the param at instantiation
-    /// (result = the param's type; each may `type.assert` to reject). Ordinary
-    /// functions (not required to be `#const`); they must comptime-fold here,
-    /// which requires purity/determinism/termination on the evaluated path.
-    /// Empty for a plain `!type` param or a non-type param.
-    pub elaborators: Vec<IdentifierId>,
     /// Source span of the `%name`.
     pub name_token: TokenSpanIndex,
     /// Source span of the type annotation.

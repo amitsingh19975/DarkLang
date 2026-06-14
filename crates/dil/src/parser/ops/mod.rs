@@ -4,11 +4,10 @@ use super::ir::context::Context;
 
 pub(crate) mod affine;
 pub(crate) mod arith;
+pub mod asm;
 pub mod arm64;
 pub(crate) mod r#async;
 pub(crate) mod bufferization;
-pub(crate) mod cf;
-pub(crate) mod cfg;
 pub(crate) mod complex;
 pub(crate) mod coro;
 pub(crate) mod ctrl;
@@ -32,16 +31,16 @@ pub(crate) mod tosa;
 pub(crate) mod r#type;
 pub(crate) mod union;
 pub(crate) mod vector;
+pub(crate) mod vm;
 
 pub fn register_all_dialects(context: &Arc<Context>) {
     context.register_dialects(vec![
         Arc::new(affine::AffineDialect::default()),
         Arc::new(arm64::Arm64Dialect::default()),
         Arc::new(arith::ArithDialect::default()),
+        Arc::new(asm::AsmDialect::default()),
         Arc::new(r#async::AsyncDialect::default()),
         Arc::new(bufferization::BufferizationDialect::default()),
-        Arc::new(cf::CfDialect::default()),
-        Arc::new(cfg::CfgDialect::default()),
         Arc::new(complex::ComplexDialect::default()),
         Arc::new(coro::CoroDialect::default()),
         Arc::new(ctrl::CtrlDialect::default()),
@@ -65,5 +64,6 @@ pub fn register_all_dialects(context: &Arc<Context>) {
         Arc::new(r#type::TypeDialect::default()),
         Arc::new(union::UnionDialect::default()),
         Arc::new(vector::VectorDialect::default()),
+        Arc::new(vm::VmDialect::default()),
     ]);
 }

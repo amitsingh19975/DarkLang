@@ -11,7 +11,7 @@ use dark_lang_diagnostics::{
     consumer::Consumer,
     emitter::Emitter,
     errors::diganostic_error::{
-        DuplicateAggregateField, DuplicateSsaDefinition, UndefinedSsaValue,
+        DuplicateAggregateField, DuplicateSsaDefinition,
     },
     span::Span,
 };
@@ -59,6 +59,10 @@ pub struct IrConverter<'buf> {
     /// When > 0, `convert_op` skips re-allocating result ValueIds that were
     /// pre-allocated by `prealloc_graph_results`.
     graph_depth: usize,
+    /// Block that module-level items (funcs, nested modules, ops) are inserted
+    /// into. Root module block by default; a nested `module` op swaps it to its
+    /// own block while converting its body, then restores.
+    cur_block: BlockId,
 }
 
 impl<'buf> IrConverter<'buf> {
@@ -79,6 +83,7 @@ impl<'buf> IrConverter<'buf> {
             ssa_map: Default::default(),
             block_map: Default::default(),
             graph_depth: 0,
+            cur_block: BlockId::INVALID,
         };
 
         {
@@ -87,7 +92,8 @@ impl<'buf> IrConverter<'buf> {
                 unsafe { std::mem::transmute(&c.module.borrow().buf) };
             let converter = TokenDiagnosticConverter::new(buf);
             let emitter = Emitter::new(&consumer, &converter);
-            c.convert_module(cst.root, &emitter);
+            let root_block = c.module.borrow().module_block();
+            c.convert_module(cst.root, root_block, &emitter);
         }
 
         c.module.borrow_mut().dialects = std::mem::take(&mut c.local_registry);
@@ -184,7 +190,8 @@ impl<'buf> IrConverter<'buf> {
             label,
             label_token,
             args: Vec::new(),
-            ops: Vec::new(),
+            first: OpId::INVALID,
+            last: OpId::INVALID,
             preds: Vec::new(),
             attrs: AttrId::INVALID,
             parent: region,
@@ -279,7 +286,15 @@ impl<'buf> IrConverter<'buf> {
         span: (TokenIndex, usize), // start token and length
         emitter: &Emitter<'_, TokenIndex>,
     ) {
-        if self.ssa_map.insert(name, id).is_some() {
+        // Overwriting a use-before-def placeholder (`ValueDef::Undefined`,
+        // inserted by `use_ssa`) is NOT a redefinition — only a real prior def is.
+        let prev_is_real = self
+            .ssa_map
+            .get(&name)
+            .copied()
+            .is_some_and(|p| !matches!(self.module.borrow().value(p).def, ValueDef::Undefined));
+        self.ssa_map.insert(name, id);
+        if prev_is_real {
             let s = self.get_ident(name).to_string();
             emitter
                 .error(span.0, DuplicateSsaDefinition::message(&s))
@@ -293,38 +308,29 @@ impl<'buf> IrConverter<'buf> {
         }
     }
 
+    /// Resolve `%name` to its `ValueId`. The converter does NOT enforce use-def:
+    /// an unknown name yields a `ValueDef::Undefined` placeholder (registered so
+    /// repeated uses share it) instead of an error. The verify pass owns
+    /// undefined-SSA (E054) and dominance (E070), where the CFG is available.
     fn use_ssa(
         &mut self,
         name: IdentifierId,
         span: (TokenIndex, usize), // start token and length
-        emitter: &Emitter<'_, TokenIndex>,
+        _emitter: &Emitter<'_, TokenIndex>,
     ) -> Option<ValueId> {
-        match self.ssa_map.get(&name).copied() {
-            Some(id) => Some(id),
-            None => {
-                let s = self.get_ident(name).to_string();
-                emitter
-                    .error(span.0, UndefinedSsaValue::message(&s))
-                    .code(UndefinedSsaValue::CODE)
-                    .set_primary_marker_len(span.1)
-                    .begin_annotation()
-                    .help(
-                        None,
-                        "SSA values must be defined before use. \
-                         Check for a missing result bind or a misspelled name.",
-                    )
-                    .end_annotation()
-                    .emit()
-                    .ok();
-                None
-            }
+        if let Some(id) = self.ssa_map.get(&name).copied() {
+            return Some(id);
         }
+        let name_token = self.span_len(span.0, span.1);
+        let id = self.alloc_value(TypeId::INVALID, ValueDef::Undefined, name, false, name_token);
+        self.ssa_map.insert(name, id);
+        Some(id)
     }
 
     /// Walk a type CST subtree and record every type-param use (`%T` in type
     /// position) as an SSA use. A type param is a value of `!type`; using it in
-    /// a type is a use of that value, so it must be defined (declared) first.
-    /// Emits `UndefinedSsaValue` (E…) for an undeclared `%T`.
+    /// a type is a use of that value. Undeclared uses get a `ValueDef::Undefined`
+    /// placeholder — the verify pass reports them (E054), not the converter.
     fn record_type_uses(&mut self, node: IrNodeIndex, emitter: &Emitter<'_, TokenIndex>) {
         if self.cst.node(node).kind == NodeKind::TypeParam {
             let pct = self.cst.node(node).first_token; // `%`
@@ -488,6 +494,7 @@ impl<'buf> IrConverter<'buf> {
                 | NodeKind::UnitType
                 | NodeKind::BoolType
                 | NodeKind::NeverType
+                | NodeKind::AnyType
                 | NodeKind::IntegerType
                 | NodeKind::FloatType
                 | NodeKind::PtrType
@@ -567,13 +574,20 @@ impl<'buf> IrConverter<'buf> {
 
 // MARK: Converters
 impl<'buf> IrConverter<'buf> {
-    fn convert_module(&mut self, node: IrNodeIndex, emitter: &Emitter<'_, TokenIndex>) {
+    fn convert_module(
+        &mut self,
+        node: IrNodeIndex,
+        block: BlockId,
+        emitter: &Emitter<'_, TokenIndex>,
+    ) {
+        let prev_block = self.cur_block;
+        self.cur_block = block;
         let children: Vec<IrNodeIndex> = self.children_of(node).collect();
 
-        // Module-level executable ops live directly in the root module op's
+        // Module-level executable ops live directly in the enclosing module op's
         // block (a Graph region). Pass 1 pre-allocates their SSA results so
         // forward references between module-level ops resolve.
-        let module_block = self.module.borrow().module_block();
+        let module_block = block;
         let module_ops: Vec<IrNodeIndex> = children
             .iter()
             .copied()
@@ -587,11 +601,16 @@ impl<'buf> IrConverter<'buf> {
             // pre-allocated ValueIds.
         }
 
-        // Pass 2 — convert all module items in declaration order.
+        // Pass 2 — convert all module items in declaration order. A top-level
+        // `#const` parses as a `ConstAnnot` sibling *before* the `func.def` it
+        // qualifies, so carry it forward to the next FuncDef.
+        let mut pending_const = false;
         for child in children {
             match self.cst.node(child).kind {
                 NodeKind::FuncDef => {
-                    let is_const = self.has_child_of_kind(child, NodeKind::ConstAnnot);
+                    let is_const = pending_const
+                        || self.has_child_of_kind(child, NodeKind::ConstAnnot);
+                    pending_const = false;
                     let mut flags = FuncFlags::empty();
                     if is_const {
                         flags |= FuncFlags::CONST_EVAL;
@@ -604,19 +623,21 @@ impl<'buf> IrConverter<'buf> {
                 NodeKind::DialectAttr => {
                     self.convert_dialect_alias(child, emitter);
                 }
-                // Nested `module { ... }` — recurse, flattening items into the
-                // same arena. (Sub-module grouping not yet modelled as a nested op.)
+                // Nested `module @name { ... }` — a real op with its own symbol
+                // table. Body items go into the nested module's block, not root.
                 NodeKind::Module => {
-                    self.convert_module(child, emitter);
+                    let nested_block = self.build_nested_module(child, module_block);
+                    self.convert_module(child, nested_block, emitter);
                 }
                 // Module-level ops — appended to the root module op's block.
                 NodeKind::Op => {
                     if let Some(op_id) = self.convert_op(child, module_block, emitter) {
-                        self.module.borrow_mut().block_mut(module_block).ops.push(op_id);
+                        self.module.borrow_mut().append_op(module_block, op_id);
                     }
                 }
                 NodeKind::Error => {}
-                NodeKind::GlobalRef | NodeKind::AttrDict | NodeKind::ConstAnnot => {}
+                NodeKind::ConstAnnot => pending_const = true,
+                NodeKind::GlobalRef | NodeKind::AttrDict => {}
                 _ => {
                     self.convert_dialect_module_item(child, emitter);
                 }
@@ -626,6 +647,64 @@ impl<'buf> IrConverter<'buf> {
         if !module_ops.is_empty() {
             self.graph_depth -= 1;
         }
+
+        self.cur_block = prev_block;
+    }
+
+    /// Build a nested `module` op (own Graph region + block) under `parent_block`,
+    /// flag it as a symbol table + symbol, and return its body block. The caller
+    /// recurses into the returned block to convert the nested items.
+    fn build_nested_module(
+        &mut self,
+        node: IrNodeIndex,
+        parent_block: BlockId,
+    ) -> BlockId {
+        use crate::parser::op::OpFlags;
+
+        let name_ref = self.first_child_of_kind(node, NodeKind::GlobalRef);
+        let (name, name_token) = match name_ref {
+            Some(n) => (self.global_ref_name(n).0, self.cst.node(n).first_token),
+            None => (IdentifierId::INVALID, TokenIndex::INVALID),
+        };
+
+        let op_name = self.intern_string_lit("module");
+        let mut op = Op::new(op_name);
+        op.flags = OpFlags::ISOLATED_FROM_ABOVE
+            | OpFlags::IS_SYMBOL_TABLE
+            | OpFlags::IS_SYMBOL
+            | OpFlags::HAS_GRAPH_REGION;
+        op.sym_name = name;
+        op.parent = parent_block;
+        op.src_token = self.span(self.cst.node(node).first_token);
+        op.op_name_token = self.span(name_token);
+        let op_id = self.alloc_op(op);
+
+        // Own Graph region + entry block — items insert here, not the root block.
+        let region = self.module.borrow_mut().add_region(Region {
+            blocks: Vec::new(),
+            kind: RegionKind::Graph,
+            parent: op_id,
+            params: Vec::new(),
+            ret: Vec::new(),
+        });
+        let label = self.intern_ident("<module>");
+        let block = self.module.borrow_mut().add_block(Block {
+            label,
+            label_token: TokenSpanIndex::INVALID,
+            args: Vec::new(),
+            first: OpId::INVALID,
+            last: OpId::INVALID,
+            preds: Vec::new(),
+            attrs: AttrId::INVALID,
+            parent: region,
+        });
+        {
+            let mut m = self.module.borrow_mut();
+            m.region_mut(region).blocks.push(block);
+            m.op_mut(op_id).regions.push(region);
+            m.append_op(parent_block, op_id);
+        }
+        block
     }
 
     fn convert_dialect_module_item(
@@ -717,22 +796,39 @@ impl<'buf> IrConverter<'buf> {
             .or_else(|| self.ctx.dialects.read().find_dialect("func"))
             .map(|d| d.flags("func.def"))
             .unwrap_or(OpFlags::empty());
-        let module_block = self.module.borrow().module_block();
+        // Insert into the enclosing module's block (root or a nested `module`).
+        let module_block = self.cur_block;
         let mut op = Op::new(op_name);
         op.detail = OpDetail::Func(fid);
         op.flags = op_flags;
+        op.sym_name = name;
         op.parent = module_block;
         op.src_token = self.span(self.cst.node(node).first_token);
+        // Point diagnostics (e.g. duplicate-symbol) at the full `@name`, not just
+        // the leading `@` token.
+        op.op_name_token = name_ref
+            .map(|n| self.node_text_span(n))
+            .unwrap_or_else(|| self.span(name_token));
         let op_id = self.alloc_op(op);
         {
             let mut m = self.module.borrow_mut();
             m.func_mut(fid).op = op_id;
-            m.define_symbol(name, op_id);
-            m.block_mut(module_block).ops.push(op_id);
+            m.append_op(module_block, op_id);
         }
 
         let params = self.convert_params(node, emitter);
-        self.module.borrow_mut().func_mut(fid).params = params;
+        // Trailing `...` in the param list → variadic signature.
+        let variadic = self
+            .first_child_of_kind(node, NodeKind::ParamList)
+            .is_some_and(|list| self.has_child_of_kind(list, NodeKind::VariadicMarker));
+        {
+            let mut m = self.module.borrow_mut();
+            let f = m.func_mut(fid);
+            f.params = params;
+            if variadic {
+                f.flags |= FuncFlags::VARIADIC;
+            }
+        }
 
         if let Some(region) = self.first_child_of_kind(node, NodeKind::Region) {
             let body = self.convert_region(region, RegionKind::SsaCfg, op_id, emitter);
@@ -819,33 +915,15 @@ impl<'buf> IrConverter<'buf> {
             .map(|v| self.node_text_span(v))
             .unwrap_or(TokenSpanIndex::INVALID);
 
-        // `%a : @P + @Q` — elaborated type param. The bound implies a `!type`
-        // kind; the elaborator symbols are stored, applied/checked at mono.
-        let bound = self.first_child_of_kind(node, NodeKind::ParamBound);
-        let elaborators: Vec<IdentifierId> = bound
-            .map(|b| {
-                self.children_of(b)
-                    .filter(|&c| self.cst.node(c).kind == NodeKind::GlobalRef)
-                    .collect::<Vec<_>>()
-                    .into_iter()
-                    .map(|g| self.global_ref_name(g).0)
-                    .collect()
-            })
-            .unwrap_or_default();
-
         let ty_node = self.first_type_child(node);
         let ty_token = self.span(
             ty_node
                 .map(|t| self.cst.node(t).first_token)
                 .unwrap_or(TokenIndex::INVALID),
         );
-        let ty = if bound.is_some() {
-            self.ctx.intern_type(IrType::TypeVal)
-        } else {
-            ty_node
-                .map(|t| self.convert_type(t, emitter))
-                .unwrap_or(TypeId::INVALID)
-        };
+        let ty = ty_node
+            .map(|t| self.convert_type(t, emitter))
+            .unwrap_or(TypeId::INVALID);
 
         let id = self.alloc_value(
             ty,
@@ -863,7 +941,6 @@ impl<'buf> IrConverter<'buf> {
             ty,
             name,
             is_const,
-            elaborators,
             name_token,
             ty_token,
         }
@@ -990,6 +1067,7 @@ impl<'buf> IrConverter<'buf> {
             kind,
             parent: parent_op,
             params: Vec::new(),
+            ret: Vec::new(),
         });
 
         // Pass 1: allocate blocks (arena) and register labels → forward refs work.
@@ -1079,7 +1157,7 @@ impl<'buf> IrConverter<'buf> {
             .collect();
         for op_node in op_nodes {
             if let Some(op_id) = self.convert_op(op_node, block_id, emitter) {
-                self.module.borrow_mut().block_mut(block_id).ops.push(op_id);
+                self.module.borrow_mut().append_op(block_id, op_id);
             }
         }
     }
@@ -1194,6 +1272,18 @@ impl<'buf> IrConverter<'buf> {
         let type_sig = self.convert_type_sig(body, emitter);
         let loc = self.extract_loc(node);
         let op_name_str = self.module.borrow().get_string(op_name).to_owned();
+        // `type.const !i32` carries its type ARGUMENT (not a result type) after the
+        // op name, which the generic sig builder places in `outputs`. Move it to
+        // `inputs` so Pass-1 inference doesn't mistake it for the result type — the
+        // type dialect's infer hook types the result as `!type`.
+        let type_sig = if op_name_str == "type.const" {
+            type_sig.map(|sig| crate::parser::ir::types::IrTypeSig {
+                inputs: sig.outputs,
+                outputs: Vec::new(),
+            })
+        } else {
+            type_sig
+        };
         // Structural/semantic flags for this op, from its dialect.
         let op_flags = dialect_opt
             .and_then(|d| {
@@ -1203,7 +1293,9 @@ impl<'buf> IrConverter<'buf> {
             })
             .map(|d| d.flags(&op_name_str))
             .unwrap_or(OpFlags::empty());
-        let region_kind = if op_flags.contains(OpFlags::HAS_GRAPH_REGION) {
+        let region_kind = if op_flags.contains(OpFlags::HAS_ASM_REGION) {
+            RegionKind::Asm
+        } else if op_flags.contains(OpFlags::HAS_GRAPH_REGION) {
             RegionKind::Graph
         } else if op_flags.contains(OpFlags::HAS_CALLABLE_REGION) {
             RegionKind::Callable
@@ -1220,15 +1312,27 @@ impl<'buf> IrConverter<'buf> {
                 // For callable regions: extract closure params from the OpBody's
                 // ParamList, register them in ssa_map so inner ops can resolve them,
                 // then restore ssa_map after the region so params don't leak out.
-                let (params, saved_ssa) = if region_kind == RegionKind::Callable {
+                let (params, ret, saved_ssa) = if region_kind == RegionKind::Callable {
                     let saved = self.ssa_map.clone();
                     let p = self.convert_params(body, emitter);
-                    (p, Some(saved))
+                    // The bare `-> !Ret` type node(s) under OpBody = the region's
+                    // declared return signature.
+                    let ret: Vec<TypeId> = self
+                        .children_of(body)
+                        .filter(|&c| self.is_type_node(c))
+                        .map(|c| self.convert_type(c, emitter))
+                        .collect();
+                    (p, ret, Some(saved))
                 } else {
-                    (Vec::new(), None)
+                    (Vec::new(), Vec::new(), None)
                 };
                 let rid = self.convert_region(r, region_kind, op_id, emitter);
-                self.module.borrow_mut().region_mut(rid).params = params;
+                {
+                    let mut m = self.module.borrow_mut();
+                    let region = m.region_mut(rid);
+                    region.params = params;
+                    region.ret = ret;
+                }
                 self.block_map = saved_blocks;
                 if let Some(s) = saved_ssa {
                     self.ssa_map = s;
@@ -1345,16 +1449,14 @@ impl<'buf> IrConverter<'buf> {
                     let label_node = self.first_child_of_kind(c, NodeKind::BlockLabel)?;
                     let label = self.block_label_name(label_node);
 
-                    let args: Vec<IrOperand> = self
-                        .children_of(c)
-                        .collect::<Vec<_>>()
-                        .into_iter()
-                        .filter_map(|cc| match self.cst.node(cc).kind {
+                    let mut args: Vec<IrOperand> = Vec::new();
+                    let mut arg_spans: Vec<TokenSpanIndex> = Vec::new();
+                    for cc in self.children_of(c).collect::<Vec<_>>() {
+                        let operand = match self.cst.node(cc).kind {
                             NodeKind::ValueId => {
                                 let (name, size) = self.value_id_name(cc);
                                 let token = self.cst.node(cc).first_token;
-                                self.use_ssa(name, (token, size), emitter)
-                                    .map(IrOperand::Ssa)
+                                self.use_ssa(name, (token, size), emitter).map(IrOperand::Ssa)
                             }
                             NodeKind::GlobalRef => {
                                 Some(IrOperand::Global(self.global_ref_name(cc).0))
@@ -1362,10 +1464,14 @@ impl<'buf> IrConverter<'buf> {
                             NodeKind::Literal => self.convert_literal_node(cc, emitter),
                             NodeKind::NegLiteral => self.convert_neg_literal(cc, emitter),
                             _ => None, // BlockLabel itself and syntax tokens
-                        })
-                        .collect();
+                        };
+                        if let Some(operand) = operand {
+                            args.push(operand);
+                            arg_spans.push(self.node_text_span(cc));
+                        }
+                    }
 
-                    Some(IrOperand::BlockRef { label, args })
+                    Some(IrOperand::BlockRef { label, args, arg_spans })
                 }
                 // Inline dialect attr used as an operand — e.g. `#affine.map(...) -> expr`
                 // appearing inside `affine.apply`, loop bounds, etc.
@@ -1595,6 +1701,7 @@ impl<'buf> IrConverter<'buf> {
             NodeKind::UnitType => IrType::Unit,
             NodeKind::BoolType => IrType::Bool,
             NodeKind::NeverType => IrType::Never,
+            NodeKind::AnyType => IrType::Any,
             NodeKind::TypeVal => IrType::TypeVal,
 
             // `%T` — type-param reference (value of `!type` in type position).
@@ -1920,10 +2027,11 @@ impl<'buf> IrConverter<'buf> {
             return self.build_type_sig_from_node(sig_node, emitter);
         }
 
-        // Callable ops (e.g. `func.closure`) have a `ParamList` child and a bare
-        // return-type annotation node directly under OpBody.  That node is NOT a
-        // type-sig — it belongs to the callable region signature.  Skip the
-        // fallback inference to avoid producing a spurious `: () -> !T` type-sig.
+        // Callable ops (e.g. `func.closure`) carry their params in `ParamList`
+        // (→ `Region::params`) and a bare `-> !Ret` type node under OpBody. That
+        // return type is recorded on the region (`Region::ret`), NOT as a
+        // type-sig — a closure op's *result* is the `!fn(...)` value, not its
+        // return type, so it must not flow through the generic result-typing path.
         if self.first_child_of_kind(body, NodeKind::ParamList).is_some() {
             return None;
         }
@@ -2350,23 +2458,9 @@ impl<'buf> IrConverter<'buf> {
             .filter_map(|p| {
                 let name_node = self.first_child_of_kind(p, NodeKind::ValueId)?;
                 let (name, _) = self.value_id_name(name_node);
-                let elaborators: Vec<_> = self
-                    .first_child_of_kind(p, NodeKind::ParamBound)
-                    .map(|b| {
-                        self.children_of(b)
-                            .filter(|&c| self.cst.node(c).kind == NodeKind::GlobalRef)
-                            .collect::<Vec<_>>()
-                            .into_iter()
-                            .map(|g| self.global_ref_name(g).0)
-                            .collect()
-                    })
-                    .unwrap_or_default();
                 Some(IrTypeParam {
                     name,
-                    kind: TypeParamKind::Type {
-                        elaborators,
-                        default: None,
-                    },
+                    kind: TypeParamKind::Type { default: None },
                 })
             })
             .collect()

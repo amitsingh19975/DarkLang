@@ -76,6 +76,11 @@ impl PassManager {
         self
     }
 
+    /// Per-pass timing statistics accumulated during `run`.
+    pub fn stats(&self) -> &super::context::PassStatistics {
+        &self.ctx.stats
+    }
+
     pub fn run(&mut self, module: &mut IrModule) -> PassResult {
         // SAFETY: module.buf is source metadata — no pass ever mutates it.
         // Transmuting to 'static matches the pattern used in ir_converter.rs.

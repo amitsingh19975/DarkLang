@@ -103,12 +103,12 @@ impl Pass for ResolveAliasPass {
         // `table`, so `Named(rec)` stays `Named` (nominal), terminating.
 
         // Replace all the value types.
-        for v in module.values.as_mut_slice() {
+        for v in module.values.values_mut() {
             v.ty = resolve(&ctx_ref, &env, &mut memo, v.ty);
         }
 
         // Replace ops' type signature
-        for o in module.ops.as_mut_slice() {
+        for o in module.ops.values_mut() {
             if let Some(sig) = o.type_sig.as_mut() {
                 for t in sig.inputs.iter_mut().chain(sig.outputs.iter_mut()) {
                     *t = resolve(&ctx_ref, &env, &mut memo, *t);
@@ -128,7 +128,7 @@ impl Pass for ResolveAliasPass {
         }
 
         // Replace region param types
-        for r in module.regions.as_mut_slice() {
+        for r in module.regions.values_mut() {
             for p in r.params.iter_mut() {
                 p.ty = resolve(&ctx_ref, &env, &mut memo, p.ty);
             }

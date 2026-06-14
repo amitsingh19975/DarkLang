@@ -114,6 +114,38 @@ impl IrDialect for MemDialect {
         Some(self)
     }
 
+    /// Comptime lowering: `mem.* → vm.*`.
+    ///   alloc/alloc.gc → vm.alloc (heap; comptime is no-GC)   free → vm.drop
+    ///   load/store → vm.load/store   fence → vm.fence
+    ///   copy/move → vm.memcpy/memmove   atomic.* → vm.atomic_*
+    /// `mem.gep` (None): folded into the consuming `vm.array_load`/field by a later
+    /// peephole, not a standalone vm op. `prefetch` (None): a perf hint, dropped at
+    /// comptime. `realloc`/`realloc.safe` (None): no vm realloc yet — deferred.
+    fn to_vm(
+        &self,
+        op: &Op,
+        module: &IrModule,
+        _ctx: &Context,
+    ) -> Option<crate::parser::ops::vm::VmOp> {
+        use crate::parser::ops::vm::VmOp;
+        Some(match MemOp::parse(module.get_string(op.op_name))? {
+            MemOp::Alloc | MemOp::AllocGc => VmOp::Alloc,
+            MemOp::Free => VmOp::Drop,
+            MemOp::Load => VmOp::Load,
+            MemOp::Store => VmOp::Store,
+            MemOp::Copy => VmOp::MemCpy,
+            MemOp::Move => VmOp::MemMove,
+            MemOp::Fence => VmOp::Fence,
+            MemOp::AtomicLoad => VmOp::AtomicLoad,
+            MemOp::AtomicStore => VmOp::AtomicStore,
+            MemOp::AtomicRmw => VmOp::AtomicRmw,
+            MemOp::AtomicCas => VmOp::AtomicCas,
+            // gep → folded into array_load/field; prefetch → dropped (hint);
+            // realloc(.safe) → deferred (no vm realloc).
+            MemOp::Gep | MemOp::Prefetch | MemOp::Realloc | MemOp::ReallocSafe => return None,
+        })
+    }
+
     fn dump_op(
         &self,
         writer: &mut Writer<'_, '_>,

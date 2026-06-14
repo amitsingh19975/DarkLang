@@ -1,9 +1,36 @@
+use dark_lang_common::lexer::token_buffer::TokenIndex;
+use dark_lang_diagnostics::emitter::Emitter;
+use smallvec::smallvec;
+
 use crate::parser::{
-    ir::{block::Op, context::Context, dumper::Writer, module::IrModule},
-    op::{IrCstParser, IrDialect, MatchRule, OpFlags},
+    ir::{block::Op, context::Context, dumper::Writer, ids::TypeId, module::IrModule, types::IrType},
+    op::{InferResult, IrCstParser, IrDialect, IrTypeInfer, MatchRule, OpFlags},
 };
 
 pub mod cst_parser;
+
+/// Result types: `target.has_feature` → `!bool`; all other queries → `!index`.
+#[derive(Debug)]
+struct TargetTypeInfer;
+static INFER: TargetTypeInfer = TargetTypeInfer;
+
+impl IrTypeInfer for TargetTypeInfer {
+    fn infer(
+        &self,
+        op: &Op,
+        module: &IrModule,
+        _operand_types: &[TypeId],
+        ctx: &Context,
+        _emitter: &Emitter<'_, TokenIndex>,
+    ) -> InferResult {
+        let ty = match TargetOp::parse(module.get_string(op.op_name)) {
+            Some(TargetOp::HasFeature) => ctx.intern_type(IrType::Bool),
+            Some(_) => ctx.intern_type(IrType::Index),
+            None => return InferResult::Deferred,
+        };
+        InferResult::Inferred(smallvec![ty])
+    }
+}
 
 // == Op enum
 
@@ -128,6 +155,10 @@ impl IrDialect for TargetDialect {
 
     fn flags(&self, _name: &str) -> OpFlags {
         OpFlags::PURE
+    }
+
+    fn get_type_infer(&self, _op_name: &str) -> Option<&'static dyn IrTypeInfer> {
+        Some(&INFER)
     }
 
     fn get_cst_parser(&self) -> Option<&dyn IrCstParser> {

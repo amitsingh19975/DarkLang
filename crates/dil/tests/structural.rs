@@ -103,7 +103,7 @@ fn module_body_op_count() {
     let module = &r.module;
     // Module-level ops live directly in the root module op's block.
     let mb = module.module_block();
-    let total_ops = module.block(mb).ops.len();
+    let total_ops = module.block_ops(mb).count();
     assert_eq!(total_ops, 3, "expected 3 arith.const ops");
 }
 

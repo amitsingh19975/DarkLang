@@ -2,6 +2,7 @@ use dark_lang_common::value_store::{IdentifierId, IntId, RealId, StringLiteralId
 use smallvec::SmallVec;
 
 use super::ids::{TypeId, ValueId};
+use super::loc::TokenSpanIndex;
 
 #[derive(Debug, Clone)]
 pub enum IrOperand {
@@ -65,6 +66,9 @@ pub enum IrOperand {
         label: IdentifierId,
         /// Jump args (`^label(%a, %b)`) or phi incoming value (`^label: %v`).
         args: Vec<IrOperand>,
+        /// Source span of each arg, parallel to `args` — for per-arg diagnostics
+        /// (e.g. branch-arg type mismatch points at the offending value).
+        arg_spans: Vec<TokenSpanIndex>,
     },
     /// A symbolic immediate: a bare identifier that encodes a named constant
     /// in AArch64 assembly, e.g. a condition code (`eq`, `ne`, …) or a barrier

@@ -166,28 +166,6 @@ fn round_trip_aggregate_def_attrs() {
 }
 
 #[test]
-fn round_trip_type_param_elaborators() {
-    // Elaborator bounds on type params: `%a: @P + @Q` (func) and alias params.
-    // The elaborators are `#const fn(!type) -> !type` applied at instantiation.
-    round_trip(
-        r#"
-        func.def @to_int(%t: !type) -> !type {
-            ^entry:
-                ctrl.ret %t;
-        }
-        func.def @Number(%t: !type) -> !type {
-            ^entry:
-                ctrl.ret %t;
-        }
-        func.def @add(%a: @to_int + @Number, %b: !type) -> !i32 {
-            ^entry:
-                ctrl.ret;
-        }
-        "#,
-    );
-}
-
-#[test]
 fn round_trip_recursive_ptr_alias() {
     // Recursive plain alias guarded by `!ptr` is legal — kept nominal (not
     // inlined), references stay `!Node`.
@@ -264,6 +242,26 @@ fn round_trip_const_generic_dims() {
 }
 
 #[test]
+fn round_trip_ctrl_yield() {
+    // `ctrl.yield` — region-result terminator (single + multi value).
+    round_trip(
+        r#"
+        func.def @one() -> !i32 {
+            ^entry:
+                %a = arith.const 10 : !i32;
+                ctrl.yield %a : !i32;
+        }
+        func.def @many() {
+            ^entry:
+                %a = arith.const 10 : !i32;
+                %b = arith.const 20 : !i32;
+                ctrl.yield %a, %b;
+        }
+        "#,
+    );
+}
+
+#[test]
 fn round_trip_parameterized_alias() {
     round_trip(
         r#"
@@ -272,6 +270,101 @@ fn round_trip_parameterized_alias() {
         func.def @g(%x: !PairT(!i32, !f32), %y: !Boxed(!i64)) -> !i32 {
             ^entry:
                 ctrl.ret;
+        }
+        "#,
+    );
+}
+
+#[test]
+fn round_trip_nested_module() {
+    // Nested `module @name { ... }` is a real op with its own symbol table.
+    round_trip(
+        r#"
+        module @inner {
+            func.def @bar() {
+                ^entry:
+                    ctrl.ret;
+            }
+        }
+        func.def @foo() {
+            ^entry:
+                ctrl.ret;
+        }
+        "#,
+    );
+}
+
+#[test]
+fn round_trip_func_call_forms() {
+    // `func.call` accepts paren and comma arg forms; the dumper emits comma
+    // form, so this also pins round-trip stability.
+    round_trip(
+        r#"
+        func.def @add(%a : !i32, %b : !i32) -> !i32 {
+            ^entry:
+                %p = func.call @add(%a, %b) : (!i32, !i32) -> !i32;
+                %c = func.call @add, %a, %b : (!i32, !i32) -> !i32;
+                ctrl.ret %a : !i32;
+        }
+        "#,
+    );
+}
+
+#[test]
+fn round_trip_any_type() {
+    round_trip(
+        r#"
+        func.def @dyn(%x : !any) -> !any {
+            ^entry:
+                ctrl.ret %x : !any;
+        }
+        "#,
+    );
+}
+
+#[test]
+fn round_trip_variadic() {
+    round_trip(
+        r#"
+        func.def @printf(%fmt : !ptr(!i8), ...) -> !i32 {
+            ^entry:
+                %z = arith.const 0 : !i32;
+                ctrl.ret %z : !i32;
+        }
+        "#,
+    );
+}
+
+#[test]
+fn round_trip_closure_with_return() {
+    round_trip(
+        r#"
+        func.def @make() {
+            ^entry:
+                %f = func.closure (%x : !i32, %y : !i32) -> !i32 {
+                    ^entry:
+                        %r = arith.addi %x, %y : !i32;
+                        ctrl.ret %r : !i32;
+                };
+                ctrl.ret;
+        }
+        "#,
+    );
+}
+
+#[test]
+fn round_trip_graph_yield() {
+    // `func.graph` result type inferred from `ctrl.yield`.
+    round_trip(
+        r#"
+        func.def @g() -> !i32 {
+            ^entry:
+                %r = func.graph {
+                    ^n1:
+                        %a = arith.const 5 : !i32;
+                        ctrl.yield %a : !i32;
+                };
+                ctrl.ret %r : !i32;
         }
         "#,
     );

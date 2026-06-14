@@ -128,7 +128,7 @@ impl CtrlDialect {
 impl IrCstParser for CtrlDialect {
     fn parse(&self, p: &mut Parser, ctx: ParseContext, e: &Emitter<'_, TokenIndex>) -> bool {
         match ctx {
-            ParseContext::BlockOp => self.parse_block_op(p, e),
+            ParseContext::Op => self.parse_block_op(p, e),
             _ => false,
         }
     }
@@ -149,6 +149,20 @@ impl CtrlDialect {
                 if p.at(IrTokenKind::Percentage) {
                     if !p.eat_value_id(e) {
                         return false;
+                    }
+                }
+                self.parse_tail(p, true, false, e);
+            }
+
+            // ctrl.yield [ %v [, %v ]* [ : types ] ] — region results to the
+            // enclosing op (may yield several values).
+            super::CtrlOp::Yield => {
+                while p.at(IrTokenKind::Percentage) {
+                    if !p.eat_value_id(e) {
+                        return false;
+                    }
+                    if !p.eat(IrTokenKind::Comma) {
+                        break;
                     }
                 }
                 self.parse_tail(p, true, false, e);
@@ -227,6 +241,11 @@ impl CtrlDialect {
             // ctrl.trap [ { message = "..." } ]
             super::CtrlOp::Trap => {
                 self.parse_tail(p, false, false, e);
+            }
+
+            // ctrl.assert %cond [, "msg"] [ { ... } ] — generic operand form.
+            super::CtrlOp::Assert => {
+                p.parse_generic_op(&name, e);
             }
         }
 

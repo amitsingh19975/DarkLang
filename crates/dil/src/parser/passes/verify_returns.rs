@@ -1,25 +1,20 @@
 use std::fmt;
 
 use dark_lang_common::{index::Index, lexer::token_buffer::TokenIndex};
-use dark_lang_diagnostics::{emitter::Emitter, errors::diganostic_error::{ReturnArityMismatch, ReturnTypeMismatch}};
+use dark_lang_diagnostics::{
+    emitter::Emitter,
+    errors::diganostic_error::{ReturnArityMismatch, ReturnTypeMismatch},
+};
 
 use crate::parser::{
     ir::{
-        block::Op,
-        context::Context,
-        func::FuncInfo,
-        ids::TypeId,
-        module::IrModule,
+        block::Op, context::Context, func::FuncInfo, ids::TypeId, module::IrModule,
         operand::IrOperand,
     },
+    op::OpFlags,
     pass::{
-        analysis::AnalysisManager,
-        anchor::OpAnchor,
-        context::PassContext,
-        op_ref::OpRefMut,
-        pass::Pass,
-        preservation::AnalysisPreservation,
-        result::PassResult,
+        analysis::AnalysisManager, anchor::OpAnchor, context::PassContext, op_ref::OpRefMut,
+        pass::Pass, preservation::AnalysisPreservation, result::PassResult,
     },
 };
 
@@ -50,12 +45,11 @@ impl Pass for VerifyReturnsPass {
 
         let body = func.body;
         if body.is_valid() {
-            let block_ids = module.region(body).blocks.clone();
-            for bid in block_ids {
-                let op_ids = module.block(bid).ops.clone();
-                for oid in op_ids {
+            for &bid in module.region(body).blocks.iter() {
+                for oid in module.block_ops(bid) {
                     let ir_op = module.op(oid);
-                    if module.get_string(ir_op.op_name) != "ctrl.ret" {
+                    // Any return terminator (dialect-agnostic), not just `ctrl.ret`.
+                    if !ir_op.flags.contains(OpFlags::IS_RETURN) {
                         continue;
                     }
                     if !check_ret(ir_op, func, module, &ctx.ir_ctx, emitter) {
@@ -65,7 +59,11 @@ impl Pass for VerifyReturnsPass {
             }
         }
 
-        if failed { PassResult::Failure } else { PassResult::Success }
+        if failed {
+            PassResult::Failure
+        } else {
+            PassResult::Success
+        }
     }
 
     fn preserved_analyses(&self) -> AnalysisPreservation {
@@ -108,7 +106,9 @@ fn check_ret(
     // Type check each operand against the parallel ret_ty entry.
     let mut ok = true;
     for (i, operand) in ssa_operands.iter().enumerate() {
-        let IrOperand::Ssa(val_id) = operand else { continue };
+        let IrOperand::Ssa(val_id) = operand else {
+            continue;
+        };
         let val = module.value(*val_id);
         let actual_ty = val.ty;
         let expected_ty = func.ret_ty[i];
@@ -139,6 +139,8 @@ fn check_ret(
         } else {
             TokenIndex::INVALID
         };
+        // Marker covers the returned value `%name` (sigil + name).
+        let marker_len = module.get_ident(val.name).chars().count() + 1;
 
         let found_str = format_type(ctx, module, actual_ty);
         let expected_str = format_type(ctx, module, expected_ty);
@@ -146,6 +148,7 @@ fn check_ret(
         emitter
             .error(span, ReturnTypeMismatch::message(&found_str, &expected_str))
             .code(ReturnTypeMismatch::CODE)
+            .set_primary_marker_len(marker_len)
             .emit()
             .ok();
         ok = false;
@@ -209,7 +212,9 @@ fn write_type_inner(
         IrType::Tuple(elems) => {
             write!(f, "tuple<")?;
             for (i, &e) in elems.iter().enumerate() {
-                if i > 0 { write!(f, ", ")?; }
+                if i > 0 {
+                    write!(f, ", ")?;
+                }
                 write_type_ref(f, ctx, module, e)?;
             }
             write!(f, ">")
@@ -220,7 +225,9 @@ fn write_type_inner(
             if !args.is_empty() {
                 write!(f, "<")?;
                 for (i, arg) in args.iter().enumerate() {
-                    if i > 0 { write!(f, ", ")?; }
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
                     match arg {
                         IrTypeArg::Type(tid) => write_type_ref(f, ctx, module, *tid)?,
                         IrTypeArg::Attr(_) => write!(f, "#<attr>")?,

@@ -50,6 +50,24 @@ impl OwnOp {
     }
 }
 
+/// Is `own.alloca`'s size statically known? Its size is the first operand — a
+/// literal, or an SSA value defined by a `const` op. Known → stack (`vm.alloca`),
+/// unknown/dynamic → heap (`vm.alloc`).
+fn alloca_size_is_known(op: &Op, module: &IrModule) -> bool {
+    use crate::parser::ir::operand::IrOperand;
+    use crate::parser::ir::value::ValueDef;
+    match op.operands.first() {
+        Some(IrOperand::IntLit { .. }) => true,
+        Some(IrOperand::Ssa(v)) => match module.value(*v).def {
+            ValueDef::OpResult { op: def, .. } => {
+                matches!(module.get_string(module.op(def).op_name), "arith.const" | "vm.const")
+            }
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 // == Dialect
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct OwnDialect;
@@ -84,6 +102,37 @@ impl IrDialect for OwnDialect {
 
     fn get_cst_parser(&self) -> Option<&dyn IrCstParser> {
         Some(self)
+    }
+
+    /// Comptime lowering: `own.* → vm.*` (the vm 0x800 range mirrors the `own`
+    /// dialect). The interp executes these against the generational descriptors
+    /// (ownership / use-after-free / bounds tracking). `own.alloca` lowers to
+    /// `vm.alloca` (stack, frame-scoped) when its size is statically known,
+    /// otherwise `vm.alloc` (heap, block allocator).
+    fn to_vm(
+        &self,
+        op: &Op,
+        module: &IrModule,
+        _ctx: &Context,
+    ) -> Option<crate::parser::ops::vm::VmOp> {
+        use crate::parser::ops::vm::VmOp;
+        Some(match OwnOp::parse(module.get_string(op.op_name))? {
+            OwnOp::Alloca => {
+                if alloca_size_is_known(op, module) {
+                    VmOp::Alloca
+                } else {
+                    VmOp::Alloc
+                }
+            }
+            OwnOp::Move => VmOp::Move,
+            OwnOp::Copy => VmOp::Copy,
+            OwnOp::Borrow => VmOp::Borrow,
+            OwnOp::BorrowMut => VmOp::BorrowMut,
+            OwnOp::Reborrow => VmOp::Reborrow,
+            OwnOp::EndBorrow => VmOp::EndBorrow,
+            OwnOp::Drop => VmOp::Drop,
+            OwnOp::Consume => VmOp::Consume,
+        })
     }
 
     fn dump_op(

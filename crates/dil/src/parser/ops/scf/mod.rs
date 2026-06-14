@@ -96,9 +96,11 @@ impl IrDialect for ScfDialect {
 
     fn flags(&self, name: &str) -> OpFlags {
         match ScfOp::parse(name) {
-            Some(ScfOp::Yield | ScfOp::Condition | ScfOp::ReduceReturn) => {
-                OpFlags::IS_TERMINATOR
-            }
+            // `scf.yield` hands values to the enclosing op (scf.if/for/… result) —
+            // a region-result yield, so type inference can read the op's result
+            // type from it.
+            Some(ScfOp::Yield) => OpFlags::IS_TERMINATOR | OpFlags::IS_YIELD,
+            Some(ScfOp::Condition | ScfOp::ReduceReturn) => OpFlags::IS_TERMINATOR,
             Some(
                 ScfOp::For
                 | ScfOp::If

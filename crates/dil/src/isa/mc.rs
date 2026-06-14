@@ -568,9 +568,17 @@ impl McContext {
         let Some(forms) = self.mnemonic_forms.get(mnemonic) else {
             return false;
         };
-        forms
-            .iter()
-            .any(|&opc| self.instrs[opc].operands.len() == operand_count)
+        forms.iter().any(|&opc| {
+            let ops = &self.instrs[opc].operands;
+            // Exact match, OR exactly one trailing modifier omitted: written
+            // `add x0, x0, x1` (3) maps to the 4-operand `ADDXrs` with an
+            // implicit `LSL #0`. Only the single last operand may be dropped, and
+            // only if it's a target-specific modifier (shift/extend) — required
+            // registers/immediates (or omitting two operands) are still rejected.
+            ops.len() == operand_count
+                || (operand_count + 1 == ops.len()
+                    && ops.last().is_some_and(|o| o.is_target_specific(self)))
+        })
     }
 
     /// Collect all distinct explicit-operand-counts across every encoding
@@ -583,6 +591,29 @@ impl McContext {
             .iter()
             .map(|&opc| self.instrs[opc].operands.len())
             .collect();
+        counts.sort_unstable();
+        counts.dedup();
+        counts
+    }
+
+    /// Operand counts acceptable in *assembly syntax* for `mnemonic` — the same
+    /// counts `mnemonic_accepts_operand_count` allows: each form's full count,
+    /// plus its count minus a single trailing modifier (shift/extend). Used for
+    /// diagnostics so the hint matches what the user actually writes.
+    pub fn mnemonic_asm_operand_counts(&self, mnemonic: &str) -> Vec<usize> {
+        let Some(forms) = self.mnemonic_forms.get(mnemonic) else {
+            return vec![];
+        };
+        let mut counts: Vec<usize> = Vec::new();
+        for &opc in forms {
+            let ops = &self.instrs[opc].operands;
+            counts.push(ops.len());
+            if let Some(last) = ops.last() {
+                if last.is_target_specific(self) && ops.len() > 0 {
+                    counts.push(ops.len() - 1);
+                }
+            }
+        }
         counts.sort_unstable();
         counts.dedup();
         counts

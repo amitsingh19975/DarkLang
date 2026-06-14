@@ -17,6 +17,7 @@ pub mod op;
 pub mod ops;
 pub mod pass;
 pub mod passes;
+pub mod rewrite;
 pub mod state;
 pub mod utils;
 

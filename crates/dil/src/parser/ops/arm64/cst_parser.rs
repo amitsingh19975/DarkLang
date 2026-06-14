@@ -50,7 +50,9 @@ enum ArchOpKind {
 impl IrCstParser for Arm64Dialect {
     fn parse(&self, p: &mut Parser, ctx: ParseContext, e: &Emitter<'_, TokenIndex>) -> bool {
         match ctx {
-            ParseContext::BlockOp | ParseContext::ModuleOp => self.parse_block_op(p, e),
+            // `AsmBody` body op-names are canonicalized to `arm64.*` by the
+            // parser, so they parse exactly like a normal `Op` — same validation.
+            ParseContext::Op | ParseContext::AsmBody(_) => self.parse_block_op(p, e),
             _ => false,
         }
     }
@@ -115,9 +117,12 @@ impl Arm64Dialect {
             Arm64Op::Arch => {
                 let mnemonic = name.strip_prefix("arm64.").unwrap_or(&name).to_owned();
 
+                // Diagnostics point at the op (mnemonic), not the cursor.
+                let op_at = p.op_name_token();
+
                 // Zero-operand (e.g. `arm64.ret`).
                 if !self.at_arch_operand(p) {
-                    self.validate_operand_count(&mnemonic, 0, p, e);
+                    self.validate_operand_count(&mnemonic, 0, op_at, e);
                     self.parse_tail(p, true, false, e);
                     return true;
                 }
@@ -146,7 +151,7 @@ impl Arm64Dialect {
                     llvm_count += n;
                 }
 
-                self.validate_operand_count(&mnemonic, llvm_count, p, e);
+                self.validate_operand_count(&mnemonic, llvm_count, op_at, e);
                 self.validate_operand_forms(&mnemonic, &op_kinds, llvm_count, p, e);
                 self.parse_tail(p, true, false, e);
             }
@@ -840,14 +845,16 @@ impl Arm64Dialect {
         &self,
         mnemonic: &str,
         llvm_count: usize,
-        p: &mut Parser,
+        at: TokenIndex,
         e: &Emitter<'_, TokenIndex>,
     ) {
         if mc().mnemonic_accepts_operand_count(mnemonic, llvm_count) {
             return;
         }
 
-        let valid_counts = mc().mnemonic_operand_counts(mnemonic);
+        // Counts as written in assembly (shift/extend modifiers optional), so the
+        // hint matches the user's syntax — not the raw MCInstrDesc counts.
+        let valid_counts = mc().mnemonic_asm_operand_counts(mnemonic);
         if valid_counts.is_empty() {
             return;
         }
@@ -858,19 +865,16 @@ impl Arm64Dialect {
             .collect::<Vec<_>>()
             .join(", ");
 
-        // Soft warning — arity mismatches are common because backend operand
-        // counts differ from assembly syntax (pseudo-ops, implicit operands,
-        // memory address decomposition).  Do NOT call mark_error(): the
-        // instruction may still lower correctly via a later target-specific pass.
+        // Soft warning — a later target-specific pass may still resolve it.
         e.warn(
-            p.pos(),
-            UnexpectedOperandCount::message(&format!("arm64.{mnemonic}"), &counts_str, llvm_count),
+            at,
+            UnexpectedOperandCount::message(mnemonic, &counts_str, llvm_count),
         )
         .code(UnexpectedOperandCount::CODE)
         .begin_annotation()
         .help(
             None,
-            "memory address `[Rn, #x]` counts as 2 operands (base + offset)",
+            "a required register or immediate operand is missing (trailing shift/extend modifiers may be omitted)",
         )
         .end_annotation()
         .emit()

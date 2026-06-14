@@ -30,10 +30,15 @@ impl IrCstParser for FuncDialect {
                 true
             }
 
-            ParseContext::BlockOp => {
+            ParseContext::Op => {
                 let name = p.op_name().to_owned();
                 match FuncOp::parse(&name) {
-                    // func.call @callee(%a, %b) : (!i32, !i32) -> !i32
+                    // func.call accepts every arg form (no ambiguity: callee is
+                    // `@global`, args are `%ssa`, sig follows `:`):
+                    //   func.call @callee(%a, %b) : (!i32, !i32) -> !i32   parens
+                    //   func.call @callee, %a, %b : (!i32, !i32) -> !i32   comma
+                    //   func.call @callee %a, %b  : (!i32, !i32) -> !i32   bare
+                    //   func.call @callee : () -> !i32                     no args
                     Some(FuncOp::Call) => {
                         p.eat_global_ref(e); // @callee
                         if p.at(IrTokenKind::LParen) {
@@ -45,6 +50,16 @@ impl IrCstParser for FuncDialect {
                                 }
                             }
                             p.expect(IrTokenKind::RParen, e);
+                        } else {
+                            // Bare / comma form: optional leading comma, then a
+                            // space- or comma-separated `%value` list.
+                            p.eat(IrTokenKind::Comma); // optional leading `,`
+                            while p.at(IrTokenKind::Percentage) {
+                                p.eat_value_id(e);
+                                if !p.eat(IrTokenKind::Comma) {
+                                    break;
+                                }
+                            }
                         }
                         self.parse_tail(p, true, false, e);
                     }

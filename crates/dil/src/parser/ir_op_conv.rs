@@ -29,7 +29,7 @@ pub trait IrDialectConverter: IrDialect {
         false
     }
 
-    // == ParseContext::BlockOp
+    // == ParseContext::Op
     /// Convert a dialect op that appears inside a function block.
     ///
     /// Return `true` if handled; `false` falls back to generic op lowering.

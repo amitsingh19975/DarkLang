@@ -11,7 +11,7 @@ use super::{TargetDialect, TargetOp};
 impl IrCstParser for TargetDialect {
     fn parse(&self, p: &mut Parser, ctx: ParseContext, e: &Emitter<'_, TokenIndex>) -> bool {
         match ctx {
-            ParseContext::BlockOp | ParseContext::ModuleOp => self.parse_block_op(p, e),
+            ParseContext::Op => self.parse_block_op(p, e),
             _ => false,
         }
     }

@@ -24,6 +24,7 @@ bitflags::bitflags! {
         const INLINE     = 1 << 2;
         const NORETURN   = 1 << 3;
         const CONST_EVAL = 1 << 4;  // #const func.def — all calls must be CT
+        const VARIADIC   = 1 << 5;  // trailing `...` — accepts ≥ params.len() args
     }
 }
 

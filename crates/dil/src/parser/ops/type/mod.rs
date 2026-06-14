@@ -1,8 +1,11 @@
 use dark_lang_common::index::Index;
+use dark_lang_common::lexer::token_buffer::TokenIndex;
+use dark_lang_diagnostics::emitter::Emitter;
+use smallvec::smallvec;
 
 use crate::parser::{
-    ir::{block::Op, context::Context, dumper::Writer, module::IrModule},
-    op::{IrCstParser, IrDialect, MatchRule, OpFlags},
+    ir::{block::Op, context::Context, dumper::Writer, ids::TypeId, module::IrModule, types::IrType},
+    op::{InferResult, IrCstParser, IrDialect, IrTypeInfer, MatchRule, OpFlags},
 };
 
 pub mod cst_parser;
@@ -22,6 +25,21 @@ pub mod cst_parser;
 ///                 or folded to a type constant in JIT context.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TypeOp {
+    // ── Materialization ───────────────────────────────────────────────────
+
+    /// `%t = type.const !i32`  →  a type LITERAL as a `!type` value.
+    ///
+    /// Materializes a type into a first-class SSA value (result type `!type`), so
+    /// a type can be passed where a value is expected — e.g. an argument to a
+    /// `!type` parameter: `func.call @add(%t, %a, %b)`. Mirrors `arith.const`.
+    ///
+    /// Also the REIFICATION form of a comptime-computed type: the
+    /// inference⊗comptime engine replaces an evaluated type-returning `#const`
+    /// call with `%t = type.const <result>`. The VM keeps it as-is (a concrete
+    /// TypeId constant — a `!type` value IS a TypeId); it is DCE-able and read by
+    /// monomorphization to bind a type parameter.
+    Const,
+
     // ── Layout ────────────────────────────────────────────────────────────
 
     /// `%n = type.sizeof !T`  →  size of `T` in bytes (`!index`)
@@ -130,6 +148,7 @@ pub(crate) enum TypeOp {
 impl TypeOp {
     pub(crate) fn parse(s: &str) -> Option<Self> {
         Some(match s {
+            "type.const"         => Self::Const,
             "type.sizeof"        => Self::Sizeof,
             "type.alignof"       => Self::Alignof,
             "type.bitwidth"      => Self::Bitwidth,
@@ -163,6 +182,7 @@ impl TypeOp {
 
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
+            Self::Const        => "type.const",
             Self::Sizeof       => "type.sizeof",
             Self::Alignof      => "type.alignof",
             Self::Bitwidth     => "type.bitwidth",
@@ -194,6 +214,29 @@ impl TypeOp {
     }
 }
 
+// == Type inference
+
+/// Result-type hook for `type.const`: its result is always `!type` (a `!type`
+/// value IS a TypeId). Other `type.*` ops have no hook yet (their result typing
+/// lands with the type-dialect rework), so `get_type_infer` returns `None` for
+/// them — unchanged from today.
+struct TypeConstInfer;
+
+impl IrTypeInfer for TypeConstInfer {
+    fn infer(
+        &self,
+        _op: &Op,
+        _module: &IrModule,
+        _operand_types: &[TypeId],
+        ctx: &Context,
+        _emitter: &Emitter<'_, TokenIndex>,
+    ) -> InferResult {
+        InferResult::Inferred(smallvec![ctx.intern_type(IrType::TypeVal)])
+    }
+}
+
+static INFER_TYPE_CONST: TypeConstInfer = TypeConstInfer;
+
 // == Dialect
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -210,6 +253,7 @@ impl IrDialect for TypeDialect {
 
     fn valid_ops(&self) -> &'static [&'static str] {
         const OPS: &[&str] = &[
+            TypeOp::Const.as_str(),
             TypeOp::Sizeof.as_str(),
             TypeOp::Alignof.as_str(),
             TypeOp::Bitwidth.as_str(),
@@ -259,6 +303,14 @@ impl IrDialect for TypeDialect {
         Some(self)
     }
 
+    fn get_type_infer(&self, op_name: &str) -> Option<&'static dyn IrTypeInfer> {
+        match TypeOp::parse(op_name) {
+            Some(TypeOp::Const) => Some(&INFER_TYPE_CONST),
+            // Other type ops have no inference hook yet (type-dialect rework).
+            _ => None,
+        }
+    }
+
     fn dump_op(
         &self,
         writer: &mut Writer<'_, '_>,
@@ -277,6 +329,19 @@ impl IrDialect for TypeDialect {
                 return writer.write_generic_op(ctx, module, op);
             }
             _ => {}
+        }
+
+        // `type.const` carries its type in `type_sig.inputs` (moved off `outputs`
+        // so inference doesn't read it as the result type). Write `type.const !T`.
+        if let Some(TypeOp::Const) = TypeOp::parse(op_name) {
+            write!(writer, "{op_name}")?;
+            if let Some(sig) = &op.type_sig {
+                for &ty in &sig.inputs {
+                    write!(writer, " ")?;
+                    writer.write_type(ctx, module, ty)?;
+                }
+            }
+            return Ok(());
         }
 
         // All other type ops: write `op_name [attrs] !T [!U ...]`
@@ -299,5 +364,82 @@ impl IrDialect for TypeDialect {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::compile;
+
+    /// `type.const !i32` parses, routes its type ARG into `type_sig.inputs`
+    /// (not `outputs`, which Pass-1 inference would mistake for the result type),
+    /// and round-trips through the dumper.
+    #[test]
+    fn type_const_routes_type_arg_to_inputs_and_round_trips() {
+        let r = compile(
+            r#"
+            func.def @f() -> !i32 {
+            ^entry:
+                %t = type.const !i32;
+                %c = arith.const 0 : !i32;
+                ctrl.ret %c : !i32;
+            }
+            "#,
+        )
+        .expect("parse ok");
+
+        let op = r
+            .module
+            .ops
+            .iter()
+            .find(|(_, o)| r.module.get_string(o.op_name) == "type.const")
+            .map(|(id, _)| id)
+            .expect("type.const present");
+
+        let sig = r.module.op(op).type_sig.as_ref().expect("type_sig");
+        assert_eq!(sig.inputs.len(), 1, "type arg lives in inputs");
+        assert!(sig.outputs.is_empty(), "no outputs (else read as result type)");
+        assert!(
+            matches!(r.ctx.get_type(sig.inputs[0]), Some(IrType::Integer(32))),
+            "the carried type is !i32"
+        );
+        assert_eq!(r.module.op(op).results.len(), 1, "one !type result");
+
+        // Round-trips: the dump contains `type.const !i32`.
+        assert!(
+            r.dump().contains("type.const !i32"),
+            "dump round-trips: {}",
+            r.dump()
+        );
+    }
+
+    /// The dependent-type call shape parses + converts without error: a `!type`
+    /// param fed by a `type.const`, and value-typed params (`%a : %T`).
+    #[test]
+    fn dependent_call_with_type_const_parses() {
+        let r = compile(
+            r#"
+            func.def @add(%T : !type, %a : %T, %b : %T) -> %T {
+            ^entry:
+                %r = arith.addi %a, %b : %T;
+                ctrl.ret %r : %T;
+            }
+            func.def @rt(%a : !i32, %b : !i32) -> !i32 {
+            ^entry:
+                %t = type.const !i32;
+                %r = func.call @add(%t, %a, %b) : (!type, !i32, !i32) -> !i32;
+                ctrl.ret %r : !i32;
+            }
+            "#,
+        )
+        .expect("parse ok");
+        assert!(
+            r.module
+                .ops
+                .iter()
+                .any(|(_, o)| r.module.get_string(o.op_name) == "type.const"),
+            "type.const materialized the type argument"
+        );
     }
 }

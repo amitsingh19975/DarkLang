@@ -23,6 +23,43 @@ pub fn mc() -> &'static McContext {
     })
 }
 
+/// Max number of leading operands a bare `mnemonic` *writes* (defs), across its
+/// encoding forms. The first `max_defs` register operands of an instruction are
+/// (conservatively) written — so for `asm.block` clobber tracking the allocator
+/// treats them as modified. `0` for stores/branches (no explicit def).
+pub fn max_defs(mnemonic: &str) -> usize {
+    let ctx = mc();
+    ctx.mnemonic_forms
+        .get(mnemonic)
+        .map(|forms| {
+            forms
+                .iter()
+                .map(|&opc| ctx.instrs[opc].num_defs as usize)
+                .max()
+                .unwrap_or(0)
+        })
+        .unwrap_or(0)
+}
+
+/// Physical registers a bare `mnemonic` *implicitly* writes (e.g. `adds`/`subs`
+/// → `NZCV`; `bl` → `LR`), unioned across all of its encoding forms. These are
+/// the clobbers an `asm.block` body forces — the register allocator must keep
+/// them free across the block. `mnemonic` is the bare form (no `arm64.` prefix).
+pub fn implicit_clobbers(mnemonic: &str) -> Vec<&'static str> {
+    let ctx = mc();
+    let mut out: Vec<&'static str> = Vec::new();
+    if let Some(forms) = ctx.mnemonic_forms.get(mnemonic) {
+        for &opc in forms {
+            for &r in &ctx.instrs[opc].implicit_defs {
+                if !out.contains(&r) {
+                    out.push(r);
+                }
+            }
+        }
+    }
+    out
+}
+
 //  MARK: Op kind
 
 /// Known arm64 ops.  Arch ops (add, ldr, …) are looked up dynamically
@@ -41,7 +78,9 @@ pub(crate) enum Arm64Op {
 
 impl Arm64Op {
     pub(crate) fn parse(full_name: &str, mc: &McContext) -> Option<Self> {
-        let suffix = full_name.strip_prefix("arm64.")?;
+        // Accept both prefixed (`arm64.adds`, normal ops) and bare (`adds`,
+        // `asm.block` bodies) forms — the caller's context gates which is allowed.
+        let suffix = full_name.strip_prefix("arm64.").unwrap_or(full_name);
         match suffix {
             "from_ir" => Some(Self::FromIr),
             "to_ir" => Some(Self::ToIr),
@@ -70,8 +109,16 @@ impl IrDialect for Arm64Dialect {
         &["arm64.from_ir", "arm64.to_ir", "arm64.inst"]
     }
 
-    fn matches(&self, name: &str, _ctx: crate::parser::op::ParseContext) -> bool {
-        Arm64Op::parse(name, mc()).is_some()
+    fn matches(&self, name: &str, ctx: crate::parser::op::ParseContext) -> bool {
+        use dark_lang_features::cpu::CpuArch;
+        // Inside an aarch64 `asm.block`, body mnemonics are BARE (`adds`).
+        // Elsewhere they must carry the `arm64.` prefix.
+        match ctx {
+            crate::parser::op::ParseContext::AsmBody(arch) => {
+                arch == CpuArch::AArch64 && Arm64Op::parse(name, mc()).is_some()
+            }
+            _ => name.starts_with("arm64.") && Arm64Op::parse(name, mc()).is_some(),
+        }
     }
 
     fn flags(&self, name: &str) -> OpFlags {
@@ -318,5 +365,23 @@ impl IrDialect for Arm64Dialect {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod clobber_tests {
+    use super::implicit_clobbers;
+
+    #[test]
+    fn flag_setting_ops_clobber_flags() {
+        // `adds`/`subs` write the condition flags; `add` does not.
+        assert!(
+            !implicit_clobbers("adds").is_empty(),
+            "adds implicitly writes the flag register"
+        );
+        assert!(
+            implicit_clobbers("add").is_empty(),
+            "plain add has no implicit clobbers"
+        );
     }
 }

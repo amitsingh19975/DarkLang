@@ -18,7 +18,7 @@ use super::{ArithDialect, ArithOp};
 impl IrCstParser for ArithDialect {
     fn parse(&self, p: &mut Parser, ctx: ParseContext, e: &Emitter<'_, TokenIndex>) -> bool {
         match ctx {
-            ParseContext::BlockOp | ParseContext::ModuleOp => self.parse_block_op(p, e),
+            ParseContext::Op => self.parse_block_op(p, e),
             _ => false,
         }
     }
@@ -61,7 +61,7 @@ impl ArithDialect {
             }
 
             // arith.negf %a : !type  (unary)
-            ArithOp::Negf => {
+            ArithOp::Negf | ArithOp::Neg => {
                 if !p.eat_value_id(e) {
                     return false;
                 }
@@ -79,7 +79,9 @@ impl ArithDialect {
             }
 
             // All binary ops: %a, %b : !type
-            ArithOp::Addi | ArithOp::Subi | ArithOp::Muli
+            ArithOp::Add | ArithOp::Sub | ArithOp::Mul | ArithOp::Div
+            | ArithOp::Rem | ArithOp::Max | ArithOp::Min
+            | ArithOp::Addi | ArithOp::Subi | ArithOp::Muli
             | ArithOp::Divui | ArithOp::Divsi | ArithOp::Remui | ArithOp::Remsi
             | ArithOp::Ceildivsi | ArithOp::Ceildivui | ArithOp::Floordivsi
             | ArithOp::MuliExtended | ArithOp::MulsiExtended | ArithOp::AdduiExtended

@@ -1,6 +1,6 @@
 use crate::parser::{
     ir::{block::Op, context::Context, dumper::Writer, module::IrModule},
-    op::{IrCstParser, IrDialect, MatchRule, OpFlags},
+    op::{CallInterface, IrCstParser, IrDialect, MatchRule, OpFlags},
 };
 
 pub mod cst_parser;
@@ -133,5 +133,12 @@ impl IrDialect for AsyncDialect {
         op: &Op,
     ) -> std::fmt::Result {
         writer.write_generic_op(ctx, module, op)
+    }
+
+    fn call_info(&self, module: &IrModule, op: &Op) -> Option<CallInterface> {
+        match AsyncOp::parse(module.get_string(op.op_name))? {
+            AsyncOp::Call => CallInterface::from_generic(op),
+            _ => None,
+        }
     }
 }

@@ -39,9 +39,6 @@ pub enum NodeKind {
     AliasParams,
     /// A single `%T` type-param reference used in type position.
     TypeParam,
-    /// Elaborator bound on a type param: `@P + @Q` after `%a :`. Children are
-    /// `GlobalRef` nodes (`fn(!type) -> !type` symbols, comptime-folded here).
-    ParamBound,
 
     /// `func.def [visibility] @name(%p: !T) -> !T [attributes { }] [{ body }]`
     ///
@@ -51,6 +48,7 @@ pub enum NodeKind {
 
     ParamList,
     Param,
+    VariadicMarker, // trailing `...` in a param list — sets FuncFlags::VARIADIC
 
     // == Terminal
     ValueId,    // %name or %name.dotted - SSA def or use
@@ -85,6 +83,7 @@ pub enum NodeKind {
     UnitType,    // !unit  !()
     BoolType,    // !bool
     NeverType,   // !never - bottom type, return of diverging functions
+    AnyType,     // !any   - top type; every type is assignable to it
     IntegerType, // i8 i16 i32 i64 i128 - signless; sign carried by ops
     FloatType,   // f16 bf16 f32 f64 f80 f128 ppc_f128
     PtrType,     // !ptr<!T>
@@ -101,7 +100,7 @@ pub enum NodeKind {
     FuncType,    // !fn<(!T, !U) -> !V>
     NamedType,   // !MyType - opaque named type
     GenericType, // !Vec<!i32>  !Map<!str, !i64> - dialect-defined generic type
-    TypeVal,     // !type - first-class type value (runtime or compile-time)
+    TypeVal,     // !type - compile-time type value (runtime RTTI is !ptr<!TypeInfo>)
     TypeCall,    // !@Func(%T, %U) - compile-time type transformer call
 
     // == Generic args (use site - for dialect-defined generic types like !Vec<!i32>)
@@ -191,6 +190,7 @@ impl NodeKind {
                 | NodeKind::UnitType
                 | NodeKind::BoolType
                 | NodeKind::NeverType
+                | NodeKind::AnyType
                 | NodeKind::IntegerType
                 | NodeKind::FloatType
                 | NodeKind::PtrType

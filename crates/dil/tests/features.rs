@@ -677,7 +677,7 @@ fn module_level_constants() {
     .unwrap();
     // Module-level ops live in the root module op's block.
     let mb = r.module.module_block();
-    let ops = r.module.block(mb).ops.len();
+    let ops = r.module.block_ops(mb).count();
     assert_eq!(ops, 3);
 }
 

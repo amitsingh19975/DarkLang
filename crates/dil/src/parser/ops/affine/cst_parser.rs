@@ -465,7 +465,7 @@ impl AffineDialect {
 impl IrCstParser for AffineDialect {
     fn parse(&self, p: &mut Parser, ctx: ParseContext, e: &Emitter<'_, TokenIndex>) -> bool {
         match ctx {
-            ParseContext::BlockOp => {
+            ParseContext::Op => {
                 let name = p.op_name().to_owned();
                 let name_span = p.op_span();
                 self.parse_block_op(p, &name, name_span, e)

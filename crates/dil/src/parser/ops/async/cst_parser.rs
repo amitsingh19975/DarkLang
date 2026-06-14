@@ -11,7 +11,7 @@ use super::AsyncDialect;
 impl IrCstParser for AsyncDialect {
     fn parse(&self, p: &mut Parser, ctx: ParseContext, e: &Emitter<'_, TokenIndex>) -> bool {
         match ctx {
-            ParseContext::BlockOp => {
+            ParseContext::Op => {
                 let name = p.op_name().to_owned();
                 p.parse_generic_op(&name, e);
                 true

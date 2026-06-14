@@ -14,7 +14,7 @@ use super::{TypeDialect, TypeOp};
 impl IrCstParser for TypeDialect {
     fn parse(&self, p: &mut Parser, ctx: ParseContext, e: &Emitter<'_, TokenIndex>) -> bool {
         match ctx {
-            ParseContext::BlockOp | ParseContext::ModuleOp => self.parse_block_op(p, e),
+            ParseContext::Op => self.parse_block_op(p, e),
             _ => false,
         }
     }
@@ -44,7 +44,9 @@ impl TypeDialect {
             //   type.is_int !T    type.is_float !T
             //   type.is_ptr !T    type.is_func !T
             //   type.is_generic !T  type.is_concrete !T
-            TypeOp::Sizeof
+            //   type.const !i32     — materialize a type literal as a !type value
+            TypeOp::Const
+            | TypeOp::Sizeof
             | TypeOp::Alignof
             | TypeOp::Bitwidth
             | TypeOp::NumFields

@@ -52,6 +52,13 @@ pub enum IrType {
     // Used by ML frameworks to represent "no tensor".
     None,
 
+    // == Top type
+    // !any — top of the assignability lattice: `T <: any` for every T.
+    // Dynamic / type-erased slot; at runtime a `(type_id, payload)` fat value
+    // (erased-config box). Distinct from `TypeVal` (`!type` = a value that IS a
+    // type) — `any` = a value of unknown type.
+    Any,
+
     // == Opaque dialect type
     // !opaque<"dialect_namespace", "type_data">
     // Escape hatch that lets a dialect embed an arbitrary type string
@@ -74,11 +81,11 @@ pub enum IrType {
     Aggregate(AggregateId),
 
     // == Type Values
-    // !type — a value whose content IS a type.
-    // Examples:
-    //   %T : !type            - runtime type value (reflection, RTTI)
-    //   %T : !type #const     - forced compile-time type value
-    //   #type                 - shorthand for !type #const
+    // !type — a compile-time type value. ALWAYS comptime: a `!type` never exists
+    // at runtime, so any computation over one runs at compile time.
+    // Runtime reflection / RTTI is a separate, explicit `!ptr<!TypeInfo>` — a
+    // pointer to a materialised type-info struct, not a `!type`.
+    //   %T : !type            - compile-time type value (monomorphization, type computation)
     TypeVal,
 
     // == Generic type parameter
@@ -183,18 +190,10 @@ pub enum TensorDim {
 
 #[derive(Debug, Clone)]
 pub enum TypeParamKind {
-    /// `%T : !type` or `%T : @P + @Q` — a type param, optionally elaborated.
-    /// `elaborators` are `fn(!type) -> !type` symbols (by name, resolved later),
-    /// applied left-to-right to the param at instantiation: the result is the
-    /// param's type, and each may `type.assert` internally to reject (so a pure
-    /// check returns its arg unchanged). Empty = plain `!type`.
-    ///
-    /// They are ordinary functions, NOT required to be `#const`: in this
-    /// (consteval / monomorphization) position they MUST comptime-fold, which
-    /// requires the evaluated path to be pure, deterministic, and terminating —
-    /// checked at the fold attempt, not declared on the function.
+    /// `%T : !type` — a type param. Constraints are NOT carried here: the
+    /// surface language's bounds lower to comptime preconditions (`type.assert`)
+    /// in the function body, not to param metadata.
     Type {
-        elaborators: Vec<IdentifierId>,
         default: Option<TypeId>,
     },
 

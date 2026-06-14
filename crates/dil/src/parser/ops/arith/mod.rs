@@ -24,6 +24,17 @@ pub mod ir;
 pub(crate) enum ArithOp {
     // Const
     Const,
+    // Generic arithmetic (binary) — polymorphic over numeric T (no i/f suffix).
+    // Result type = operand type; resolved to the concrete op (addi/addf/…) at
+    // monomorphization once T is known. Used in generic/`!type`-param bodies.
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+    Max,
+    Min,
+    Neg, // generic unary negation
     // Integer arithmetic (binary)
     Addi,
     Subi,
@@ -89,6 +100,14 @@ impl ArithOp {
     pub(crate) fn parse(s: &str) -> Option<Self> {
         Some(match s {
             "arith.const" => Self::Const,
+            "arith.add" => Self::Add,
+            "arith.sub" => Self::Sub,
+            "arith.mul" => Self::Mul,
+            "arith.div" => Self::Div,
+            "arith.rem" => Self::Rem,
+            "arith.max" => Self::Max,
+            "arith.min" => Self::Min,
+            "arith.neg" => Self::Neg,
             "arith.addi" => Self::Addi,
             "arith.subi" => Self::Subi,
             "arith.muli" => Self::Muli,
@@ -146,6 +165,14 @@ impl ArithOp {
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Const => "arith.const",
+            Self::Add => "arith.add",
+            Self::Sub => "arith.sub",
+            Self::Mul => "arith.mul",
+            Self::Div => "arith.div",
+            Self::Rem => "arith.rem",
+            Self::Max => "arith.max",
+            Self::Min => "arith.min",
+            Self::Neg => "arith.neg",
             Self::Addi => "arith.addi",
             Self::Subi => "arith.subi",
             Self::Muli => "arith.muli",
@@ -224,6 +251,7 @@ impl IrTypeInfer for ArithTypeInfer {
     fn infer(
         &self,
         op: &Op,
+        _module: &IrModule,
         operand_types: &[TypeId],
         ctx: &Context,
         _emitter: &Emitter<'_, TokenIndex>,
@@ -334,6 +362,14 @@ impl IrDialect for ArithDialect {
     fn valid_ops(&self) -> &'static [&'static str] {
         const OPS: &[&str] = &[
             ArithOp::Const.as_str(),
+            ArithOp::Add.as_str(),
+            ArithOp::Sub.as_str(),
+            ArithOp::Mul.as_str(),
+            ArithOp::Div.as_str(),
+            ArithOp::Rem.as_str(),
+            ArithOp::Max.as_str(),
+            ArithOp::Min.as_str(),
+            ArithOp::Neg.as_str(),
             ArithOp::Addi.as_str(),
             ArithOp::Subi.as_str(),
             ArithOp::Muli.as_str(),
@@ -415,6 +451,79 @@ impl IrDialect for ArithDialect {
             ir::ArithOpKind::Const => Some(&INFER_CONST),
             ir::ArithOpKind::Cast => Some(&INFER_CAST),
         }
+    }
+
+    /// Comptime lowering: `arith.* → vm.*` (fixed-width / "fast" ops). Signedness
+    /// is encoded in the op name (signless integer types), so it maps 1:1 onto the
+    /// sign-split vm opcodes. Bignum dispatch (comptime_int → `vm.*big`) is future
+    /// (no comptime_int type yet), so everything maps to the fast variant.
+    fn to_vm(
+        &self,
+        op: &crate::parser::ir::block::Op,
+        module: &IrModule,
+        _ctx: &Context,
+    ) -> Option<crate::parser::ops::vm::VmOp> {
+        use crate::parser::ops::vm::VmOp::*;
+        let name = module.get_string(op.op_name);
+        let s = name.strip_prefix("arith.")?;
+        Some(match s {
+            "addi" => AddI,
+            "subi" => SubI,
+            "muli" => MulI,
+            "divsi" => DivSI,
+            "divui" => DivUI,
+            "remsi" => RemSI,
+            "remui" => RemUI,
+            "andi" => AndI,
+            "ori" => OrI,
+            "xori" => XorI,
+            "shli" => ShlI,
+            "shrui" => ShrLI,
+            "shrsi" => ShrAI,
+            "ceildivsi" => CeilDivSI,
+            "ceildivui" => CeilDivUI,
+            "floordivsi" => FloorDivSI,
+            "maxsi" => MaxSI,
+            "maxui" => MaxUI,
+            "minsi" => MinSI,
+            "minui" => MinUI,
+            "addui_extended" => AddUIExt,
+            "muli_extended" => MulUIExt,
+            "mulsi_extended" => MulSIExt,
+
+            "addf" => AddF,
+            "subf" => SubF,
+            "mulf" => MulF,
+            "divf" => DivF,
+            "remf" => RemF,
+            "negf" => NegF,
+            "maximumf" => MaximumF,
+            "minimumf" => MinimumF,
+            "maxnumf" => MaxNumF,
+            "minnumf" => MinNumF,
+
+            "const" => Const,
+            "trunci" => TruncI,
+            "extsi" => ExtSI,
+            "extui" => ExtUI,
+            "bitcast" => BitCast,
+            "sitofp" => SIToF,
+            "uitofp" => UIToF,
+            "fptosi" => FToSI,
+            "fptoui" => FToUI,
+            "truncf" => TruncF,
+            "extf" => ExtF,
+            "index_cast" => IndexCast,
+            "index_castui" => IndexCastUI,
+            "scaling_extf" => ScalingExtF,
+            "scaling_truncf" => ScalingTruncF,
+
+            "cmpi" => CmpI,
+            "cmpf" => CmpF,
+            "select" => Select,
+
+            _ => return None,
+        })
     }
 
     fn dump_op(

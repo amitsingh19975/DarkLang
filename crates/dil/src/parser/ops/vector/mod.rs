@@ -232,6 +232,28 @@ impl IrDialect for VectorDialect {
         Some(self)
     }
 
+    /// Comptime lowering: only the DIRECT vector primitives → vm. The rest of the
+    /// MLIR vector dialect (contract/reductions/transfer/gather/scatter/strided/
+    /// masks/shape ops) is structural — legalized to simpler vector+scalar ops,
+    /// not a 1:1 swap → `None`. Vector *arithmetic* is `arith.*` on vector TYPES,
+    /// lowered by arith's `to_vm` (operand-type dispatch), not here.
+    fn to_vm(
+        &self,
+        op: &Op,
+        module: &IrModule,
+        _ctx: &Context,
+    ) -> Option<crate::parser::ops::vm::VmOp> {
+        use crate::parser::ops::vm::VmOp;
+        Some(match VectorOp::parse(module.get_string(op.op_name))? {
+            VectorOp::Splat | VectorOp::Broadcast => VmOp::Splat,
+            VectorOp::Load => VmOp::VLoad,
+            VectorOp::Store => VmOp::VStore,
+            VectorOp::ExtractElement => VmOp::Extract,
+            VectorOp::InsertElement => VmOp::Insert,
+            _ => return None,
+        })
+    }
+
     fn dump_op(
         &self,
         writer: &mut Writer<'_, '_>,

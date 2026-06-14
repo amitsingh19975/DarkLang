@@ -1,6 +1,7 @@
 pub mod analysis;
 pub mod anchor;
 pub mod context;
+pub mod dominance;
 pub mod instrumentation;
 pub mod manager;
 pub mod op_ref;
@@ -8,6 +9,7 @@ pub mod pass;
 pub mod pipeline;
 pub mod preservation;
 pub mod result;
+pub mod use_def;
 
 pub use anchor::OpAnchor;
 pub use context::PassContext;

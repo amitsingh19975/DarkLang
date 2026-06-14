@@ -1,9 +1,49 @@
+use dark_lang_common::{index::Index, lexer::token_buffer::TokenIndex};
+use dark_lang_diagnostics::emitter::Emitter;
+use smallvec::smallvec;
+
 use crate::parser::{
-    ir::{block::Op, context::Context, dumper::Writer, module::IrModule},
-    op::{IrCstParser, IrDialect, MatchRule, OpFlags, ParseContext},
+    ir::{block::Op, context::Context, dumper::Writer, ids::TypeId, module::IrModule, types::IrType},
+    op::{
+        CallInterface, InferResult, IrCstParser, IrDialect, IrTypeInfer, MatchRule, OpFlags,
+        ParseContext,
+    },
 };
 
 pub mod cst_parser;
+
+/// `func.closure` result type = the closure's function type, built from its
+/// Callable-region params (inputs) and return signature (outputs).
+struct ClosureTypeInfer;
+
+impl IrTypeInfer for ClosureTypeInfer {
+    fn infer(
+        &self,
+        op: &Op,
+        module: &IrModule,
+        _operand_types: &[TypeId],
+        ctx: &Context,
+        _emitter: &Emitter<'_, TokenIndex>,
+    ) -> InferResult {
+        let (inputs, outputs): (Vec<TypeId>, Vec<TypeId>) = op
+            .regions
+            .first()
+            .map(|&r| {
+                let region = module.region(r);
+                (
+                    region.params.iter().map(|p| p.ty).collect(),
+                    region.ret.clone(),
+                )
+            })
+            .unwrap_or_default();
+        // Params carry explicit annotations; defer only if something is unresolved.
+        if inputs.iter().chain(&outputs).any(|t| !t.is_valid()) {
+            return InferResult::Deferred;
+        }
+        let ft = ctx.intern_type(IrType::FuncType { inputs, outputs });
+        InferResult::Inferred(smallvec![ft])
+    }
+}
 
 // == Op enum
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,7 +117,7 @@ impl IrDialect for FuncDialect {
     fn matches(&self, name: &str, ctx: ParseContext) -> bool {
         match ctx {
             ParseContext::ModuleItem => name == "func.def",
-            ParseContext::BlockOp => matches!(
+            ParseContext::Op => matches!(
                 FuncOp::parse(name),
                 Some(
                     FuncOp::Call
@@ -101,14 +141,42 @@ impl IrDialect for FuncDialect {
                 OpFlags::IS_CALL | OpFlags::MAY_LOAD | OpFlags::MAY_STORE
             }
             // `func.def` is a function boundary: IsolatedFromAbove — SSA values
-            // from enclosing regions are not visible inside the body.
-            Some(FuncOp::Def) => OpFlags::ISOLATED_FROM_ABOVE,
+            // from enclosing regions are not visible inside the body. It is also
+            // a named symbol (`@name`) in its enclosing symbol table.
+            Some(FuncOp::Def) => OpFlags::ISOLATED_FROM_ABOVE | OpFlags::IS_SYMBOL,
             None => OpFlags::empty(),
         }
     }
 
     fn get_cst_parser(&self) -> Option<&dyn IrCstParser> {
         Some(self)
+    }
+
+    fn get_type_infer(&self, op_name: &str) -> Option<&'static dyn IrTypeInfer> {
+        match FuncOp::parse(op_name) {
+            Some(FuncOp::Closure) => Some(&ClosureTypeInfer),
+            _ => None,
+        }
+    }
+
+    /// Comptime lowering: `func.call/call_indirect/ref → vm.*`. `func.def` is NOT
+    /// lowered — the comptime function stays a `#const func.def` with a vm body
+    /// (no vm.func container). `func.closure` (capture region) and `func.graph`
+    /// (dataflow region) need structural lowering, so they're left for that pass.
+    fn to_vm(
+        &self,
+        op: &Op,
+        module: &IrModule,
+        _ctx: &Context,
+    ) -> Option<crate::parser::ops::vm::VmOp> {
+        use crate::parser::ops::vm::VmOp;
+        Some(match FuncOp::parse(module.get_string(op.op_name))? {
+            FuncOp::Call => VmOp::Call,
+            FuncOp::CallIndirect => VmOp::CallIndirect,
+            FuncOp::Ref => VmOp::Ref,
+            // Container / structural — not 1:1 lowered.
+            FuncOp::Def | FuncOp::Closure | FuncOp::Graph => return None,
+        })
     }
 
     fn dump_op(
@@ -119,5 +187,14 @@ impl IrDialect for FuncDialect {
         op: &Op,
     ) -> std::fmt::Result {
         writer.write_generic_op(ctx, module, op)
+    }
+
+    fn call_info(&self, module: &IrModule, op: &Op) -> Option<CallInterface> {
+        debug_assert!(op.dialect == Some(self.name()));
+        // `func.call` (direct `@callee`) + `func.call_indirect` (`%fn` value).
+        match FuncOp::parse(module.get_string(op.op_name))? {
+            FuncOp::Call | FuncOp::CallIndirect => CallInterface::from_generic(op),
+            _ => None,
+        }
     }
 }
