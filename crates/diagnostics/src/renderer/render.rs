@@ -253,9 +253,25 @@ pub(crate) fn render_diagnostic(term: &mut Terminal, mut d: Diagnostic) -> std::
 
     assert_eq!(primary.is_primary, true);
 
+    // Byte offset of the primary label, used to render its line first.
+    let primary_start = primary.span.map(|s| s.start());
+
     // Take the ownership of the vector so we can consume it.
     let mut tmp = std::mem::take(&mut d.lines);
     tmp.sort_by_key(|l| l.line_caret);
+
+    // Always render the primary (error) line first, then the remaining lines in
+    // source order. Without this, an earlier-line secondary (e.g. a "first
+    // defined here" note) would print above the error itself.
+    let primary_line = primary_start.and_then(|ps| {
+        tmp.iter()
+            .rev()
+            .find(|l| (l.line_caret as usize) <= ps)
+            .map(|l| l.line)
+    });
+    if let Some(pl) = primary_line {
+        tmp.sort_by_key(|l| (l.line != pl, l.line_caret));
+    }
     // Split the lines if newline is present
     let lines = normalize_newlines(tmp);
     // Get the max number of digits so we can pad the ruler with.
@@ -333,7 +349,9 @@ fn render_content(
 
     for mut line in lines.into_iter() {
         let current_line_number = line.line;
-        let gap_size = current_line_number - last_line_number;
+        // Saturating: lines may be emitted out of source order (the primary line
+        // is rendered first), so a later line number can be smaller.
+        let gap_size = current_line_number.saturating_sub(last_line_number);
         let has_markers = line.tokens.iter().any(|t| !t.markers.is_empty());
         if gap_size > MIN_GAP_FOR_ELLIPSIS && !has_markers {
             render_ruler(term, None, None, cursor, RulerKind::Dotted)?;
@@ -2611,5 +2629,52 @@ impl Terminal {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::render_diagnostic;
+    use crate::basic::{Diagnostic, Label, Level};
+    use crate::location::{Location, TokenKind};
+    use crate::renderer::terminal::Terminal;
+    use crate::span::Span;
+
+    /// Render a Diagnostic to plain text (no color).
+    fn render_to_string(d: Diagnostic) -> String {
+        let mut term = Terminal::with_width(80);
+        render_diagnostic(&mut term, d).unwrap();
+        let mut buf = termcolor::Buffer::no_color();
+        term.flush(&mut buf).unwrap();
+        String::from_utf8(buf.into_inner()).unwrap()
+    }
+
+    /// The primary (error) line must render before an earlier-line secondary
+    /// (e.g. a "first defined here" note), regardless of source order.
+    #[test]
+    fn primary_line_renders_before_earlier_secondary() {
+        // line 1 holds `alpha` (the secondary), line 5 holds `beta` (primary).
+        let line1 = Location::builder("t.dl", 1, 0)
+            .with_token("alpha", 0, TokenKind::Plain)
+            .build();
+        let line5 = Location::builder("t.dl", 5, 20)
+            .with_token("beta", 20, TokenKind::Plain)
+            .build();
+
+        let mut d = Diagnostic::default();
+        d.lines.push(line1);
+        d.lines.push(line5);
+        d.labels
+            .push(Label::primary(Some(Span::from_size(20, 4)), "redefinition", Level::Error));
+        d.labels
+            .push(Label::secondary(Some(Span::from_size(0, 5)), "first defined here", Level::Note));
+
+        let out = render_to_string(d);
+        let beta = out.find("beta").expect("primary line rendered");
+        let alpha = out.find("alpha").expect("secondary line rendered");
+        assert!(
+            beta < alpha,
+            "primary line (5/`beta`) must render before earlier secondary (1/`alpha`):\n{out}"
+        );
     }
 }

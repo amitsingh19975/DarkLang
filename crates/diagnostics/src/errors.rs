@@ -106,5 +106,19 @@ pub mod diganostic_error {
         CannotInferType("E060", "Cannot infer type for result `%{}` of `{}`; add an explicit type annotation.", name: &str, op: &str);
         DuplicateAggregateField("E061", "Duplicate member `{}` in `{}`; member names must be unique.", name: &str, agg: &str);
         InfiniteType("E062", "Infinitely-sized recursive type `{}`; recursion must pass through a pointer (`!ptr`).", name: &str);
+        UnresolvedSymbol("E063", "Unresolved symbol `@{}`; no such symbol in scope.", name: &str);
+        DuplicateSymbol("E064", "Duplicate symbol `@{}` in this scope; symbol names must be unique.", name: &str);
+        CallArityMismatch("E065", "`@{}` expects {} argument(s), got {}.", callee: &str, expected: &str, got: usize);
+        CallTypeMismatch("E066", "`{}` in call to `@{}`: expected `{}`, found `{}`.", what: &str, callee: &str, expected: &str, found: &str);
+        MissingTerminator("E067", "block `^{}` does not end in a terminator.", label: &str);
+        BranchArgArity("E068", "branch to `^{}` passes {} argument(s), but the block declares {}.", label: &str, got: usize, expected: usize);
+        BranchArgType("E069", "branch argument `{}` to `^{}`: expected `{}`, found `{}`.", arg: &str, label: &str, expected: &str, found: &str);
+        SsaNotDominated("E070", "use of `{}` is not dominated by its definition.", name: &str);
+        UnknownField("E071", "no field `{}` on `{}`.", field: &str, agg: &str);
+        FieldTypeMismatch("E072", "field `{}` of `{}` has type `{}`, not `{}`.", field: &str, agg: &str, actual: &str, expected: &str);
+        NotAUnionMember("E073", "`{}` is not a member of union `{}`.", ty: &str, agg: &str);
+        ComptimeNotEvaluable("E074", "`@{}` is required at compile time but cannot be evaluated: {}.", func: &str, reason: &str);
+        AsmBindingArity("E075", "`asm.block` `{}` binds {} register(s) but the op has {} {}.", binding: &str, listed: usize, actual: usize, kind: &str);
+        AsmBlockArgs("E076", "`asm.block` body block `^{}` cannot declare arguments; pass values through the `in` register interface instead.", label: &str);
     }
 }

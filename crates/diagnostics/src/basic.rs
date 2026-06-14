@@ -588,6 +588,18 @@ impl<'a, L> AnnotationBuilder<'a, L> {
         self
     }
 
+    /// Set the marker length of the most recently added annotation, widening its
+    /// span from its start (e.g. to underline a whole `@name`, not just one
+    /// char). No-op if the last annotation has no span.
+    pub fn set_marker_len(mut self, len: usize) -> Self {
+        if let Some(label) = self.0.0.labels.last_mut() {
+            if let Some(span) = label.span {
+                label.span = Some(Span::from_size(span.start(), len));
+            }
+        }
+        self
+    }
+
     /// Finish adding annotations and return to the diagnostic builder
     pub fn end_annotation(self) -> DiagnosticBuilder<'a, L> {
         self.0
