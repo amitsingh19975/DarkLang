@@ -1,3 +1,4 @@
+pub mod arena;
 pub mod bit_vec;
 pub mod data_region;
 pub mod dom_tree;
