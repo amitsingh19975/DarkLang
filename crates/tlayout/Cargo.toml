@@ -1,0 +1,16 @@
+[package]
+name = "dark-lang-tlayout"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+compact_str.workspace = true
+smallvec.workspace = true
+bitflags.workspace = true
+unicode-segmentation.workspace = true
+unicode-width.workspace = true
+unicode-linebreak.workspace = true
+anstyle.workspace = true
+
+[dev-dependencies]
+expect-test.workspace = true
