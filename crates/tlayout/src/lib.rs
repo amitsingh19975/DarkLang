@@ -11,18 +11,24 @@
 //! NOTE: all pass bodies are `todo!()` stubs pending implementation.
 #![allow(dead_code)]
 
+pub mod anim;
 pub mod annotated;
 pub mod backend;
 pub mod cell;
 pub mod config;
 pub mod engine;
+pub mod events;
 pub mod geom;
 pub mod layout;
+#[cfg(feature = "live")]
+pub mod live;
 pub mod measure;
+pub mod reactive;
 pub mod render;
 pub mod source;
 pub mod style;
 pub mod text_style;
+pub mod view;
 pub mod wrap;
 
 pub use annotated::{Builder as AnnotatedBuilder, SpanStyle, annotated};

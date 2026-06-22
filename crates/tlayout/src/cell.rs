@@ -209,20 +209,20 @@ mod tests {
     #[test]
     fn alpha_blends_bg_over_existing() {
         let mut b = Buffer::new(2, 1);
-        let black = Style { bg: Color::Rgb(0, 0, 0), ..Style::default() };
+        let black = Style { bg: Color::rgb(0, 0, 0), ..Style::default() };
         b.set_grapheme(0, 0, "x", 1, black);
         let half_white = Style { bg: Color::Rgba(255, 255, 255, 128), ..Style::default() };
         b.set_grapheme(0, 0, "y", 1, half_white);
         // 255·(128/255) + 0·(127/255) ≈ 128
-        assert_eq!(b.get(0, 0).unwrap().style.bg, Color::Rgb(128, 128, 128));
+        assert_eq!(b.get(0, 0).unwrap().style.bg, Color::rgb(128, 128, 128));
     }
 
     #[test]
     fn opaque_color_overwrites() {
         let mut b = Buffer::new(2, 1);
-        b.set_grapheme(0, 0, "x", 1, Style { bg: Color::Rgb(255, 0, 0), ..Style::default() });
-        b.set_grapheme(0, 0, "y", 1, Style { bg: Color::Rgb(0, 0, 255), ..Style::default() });
-        assert_eq!(b.get(0, 0).unwrap().style.bg, Color::Rgb(0, 0, 255)); // overwrite, no blend
+        b.set_grapheme(0, 0, "x", 1, Style { bg: Color::rgb(255, 0, 0), ..Style::default() });
+        b.set_grapheme(0, 0, "y", 1, Style { bg: Color::rgb(0, 0, 255), ..Style::default() });
+        assert_eq!(b.get(0, 0).unwrap().style.bg, Color::rgb(0, 0, 255)); // overwrite, no blend
     }
 
     #[test]

@@ -37,6 +37,31 @@ impl Rect {
     pub const fn new(origin: Point, size: Size) -> Self {
         Self { origin, size }
     }
+
+    /// Exclusive right / bottom edges (origin + size).
+    pub fn right(self) -> u16 {
+        self.origin.x + self.size.w
+    }
+    pub fn bottom(self) -> u16 {
+        self.origin.y + self.size.h
+    }
+
+    /// Is `(x, y)` inside this rect? (half-open: `[origin, origin+size)`.)
+    pub fn contains(self, x: u16, y: u16) -> bool {
+        x >= self.origin.x && x < self.right() && y >= self.origin.y && y < self.bottom()
+    }
+
+    /// The overlap of two rects. Empty (zero-size) when they don't overlap.
+    pub fn intersect(self, o: Rect) -> Rect {
+        let x0 = self.origin.x.max(o.origin.x);
+        let y0 = self.origin.y.max(o.origin.y);
+        let x1 = self.right().min(o.right());
+        let y1 = self.bottom().min(o.bottom());
+        if x1 <= x0 || y1 <= y0 {
+            return Rect::default();
+        }
+        Rect::new(Point::new(x0, y0), Size::new(x1 - x0, y1 - y0))
+    }
 }
 
 #[cfg(test)]

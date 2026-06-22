@@ -241,7 +241,9 @@ struct BreakAt {
     resume: u32,   // flat index the next line resumes at (dropped glue is skipped over)
 }
 
-/// Greedy wrap to `avail` columns at the given line height.
+/// Wrap to `avail` columns at the given line height. Dispatches to the greedy or optimal
+/// line-breaker per `style.wrap`, then applies the shared post-processing (height/`max_lines`
+/// limit, ellipsis, size).
 pub(crate) fn wrap(
     measured: &Measured,
     style: &TextStyle,
@@ -249,13 +251,292 @@ pub(crate) fn wrap(
     avail_h: Option<u16>,
     line_height: u16,
 ) -> LineLayout {
+    let mut lines = match style.wrap {
+        Wrap::Balanced => optimal_lines(measured, style, avail),
+        _ => greedy_lines(measured, style, avail),
+    };
+
+    // Effective line limit = the tighter of explicit `max_lines` and the available height.
+    let from_height = avail_h.map(|h| (h / line_height.max(1)).max(1));
+    let limit = match (style.max_lines, from_height) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, None) => a,
+        (None, b) => b,
+    };
+
+    let mut truncated = false;
+    if let Some(n) = limit {
+        if lines.len() > n as usize {
+            lines.truncate(n as usize);
+            truncated = true;
+        }
+    }
+
+    // On truncation, ellipsize the last kept line (grapheme/wide-char safe via fit_count*).
+    let mut ellipsis = None;
+    if truncated {
+        if let TextOverflow::Ellipsis { pos, marker } = &style.overflow {
+            let marker_w = UnicodeWidthStr::width(marker.as_str()) as u16;
+
+            if let Some(last) = lines.last_mut() {
+                let (start, end) = (last.clusters.start, last.clusters.end);
+                let cs = &measured.clusters[start as usize..end as usize];
+                let budget = avail.saturating_sub(marker_w);
+
+                let (cut, w) = match pos {
+                    EllipsisPos::End => {
+                        let (n, w) = fit_count(cs, budget);
+                        (
+                            EllipsisCut {
+                                head_end: start + n,
+                                tail_start: end,
+                            },
+                            w + marker_w,
+                        )
+                    }
+                    EllipsisPos::Start => {
+                        let (n, w) = fit_count_rev(cs, budget);
+                        (
+                            EllipsisCut {
+                                head_end: start,
+                                tail_start: end - n,
+                            },
+                            marker_w + w,
+                        )
+                    }
+                    EllipsisPos::Middle => {
+                        let (l, r) = (budget / 2, budget - budget / 2);
+                        let (nl, wl) = fit_count(cs, l);
+                        // tail from the clusters *after* the head → head/tail never overlap
+                        let (nr, wr) = fit_count_rev(&cs[nl as usize..], r);
+                        (
+                            EllipsisCut {
+                                head_end: start + nl,
+                                tail_start: end - nr,
+                            },
+                            wl + marker_w + wr,
+                        )
+                    }
+                };
+
+                last.ellipsis = Some(cut);
+                last.width = w;
+            }
+
+            ellipsis = Some((*pos, marker.clone()));
+        }
+    }
+
+    let lines_len = lines.len();
+    let max_w = lines.iter().map(|l| l.width).max().unwrap_or(0);
+    LineLayout {
+        lines,
+        size: Size::new(max_w, (lines_len as u16) * line_height),
+        truncated,
+        ellipsis,
+    }
+}
+
+/// OPTIMAL (Knuth-Plass, ragged-right) line breaking — minimizes total raggedness
+/// `Σ (avail − line_width)²` over every line except the last (the last line is free, so we
+/// don't penalize a short final line). Produces the same `Line` shape as [`greedy_lines`].
+///
+/// Pipeline to implement (the DP is yours — say "write it" and I'll fill it):
+///  1. `itemize(&measured.clusters, style)` → box / glue / hard-break stream (done).
+///  2. Collect BREAK POINTS `b_0..b_n`: positions a line may end — after each `Glue` (the glue
+///     is dropped at the break), before a `Box` with `break_before == Allowed`, mandatory at
+///     each `HardBreak`, and the paragraph end. Record each point's flat cluster index +
+///     resume index (glue skipped).
+///  3. `width(i, j)` = content width between break points `i` and `j` with trailing glue
+///     dropped. Precompute prefix sums of box+glue widths for O(1) lookup.
+///  4. DP: `best[j] = min over feasible i<j of best[i] + cost(i, j)`, where
+///     `cost(i, j) = ∞` if `width(i,j) > avail` (infeasible — unless a single over-long box
+///     forces an emergency split), `0` if `j == n` (last line), else `(avail − width)²`.
+///     Track `prev[j] = argmin` to reconstruct.
+///  5. Walk `prev[]` back from `n` → the chosen break points → emit `Line`s (mind `hard_break`
+///     on mandatory breaks; mirror greedy's cluster ranges).
+///  6. Over-long boxes (`width > avail`): pre-split into `avail`-wide chunks with forced breaks,
+///     exactly like greedy's emergency split, so the DP always has a feasible path.
+///
+fn optimal_lines(measured: &Measured, style: &TextStyle, avail: u16) -> Vec<Line> {
+    let items = itemize(&measured.clusters, style);
+    let avail = avail.max(1);
+    let soft = style.wrap != Wrap::NoWrap; // Balanced is a soft-wrap mode
+    let mut out: Vec<Line> = Vec::new();
+
+    // Break each paragraph (run of items between hard breaks) independently — a hard break is a
+    // forced line end, and the line before it carries no raggedness penalty.
+    let mut para: Vec<Item> = Vec::new();
+    let mut i = 0usize;
+    loop {
+        let at_end = i == items.len();
+        let hb_at = match items.get(i) {
+            Some(Item::HardBreak { clusters }) => Some(clusters.start),
+            _ => None,
+        };
+
+        if at_end || hb_at.is_some() {
+            if para.is_empty() {
+                // A hard break with no preceding content → a blank line (survives reflow).
+                if let Some(at) = hb_at {
+                    out.push(Line { clusters: at..at, width: 0, hard_break: true, ellipsis: None });
+                }
+            } else {
+                let pls = break_paragraph(&para, avail);
+                let n = pls.len();
+                for (k, (clusters, width)) in pls.into_iter().enumerate() {
+                    out.push(Line {
+                        clusters,
+                        width,
+                        hard_break: hb_at.is_some() && k + 1 == n, // last line ends the paragraph
+                        ellipsis: None,
+                    });
+                }
+                para.clear();
+            }
+            if at_end {
+                break;
+            }
+            i += 1; // skip the hard-break cluster
+            continue;
+        }
+
+        // Accumulate the item, pre-splitting an over-long box into ≤avail chunks (forced breaks)
+        // so the DP always has a feasible path — mirrors greedy's emergency split.
+        match &items[i] {
+            Item::Box { clusters, width, break_before } if soft && *width > avail => {
+                let cs = &measured.clusters[clusters.start as usize..clusters.end as usize];
+                let (mut off, mut idx, mut first) = (clusters.start, 0usize, true);
+                while idx < cs.len() {
+                    let (mut n, mut w) = fit_count(&cs[idx..], avail);
+                    if n == 0 {
+                        n = 1; // force ≥1 cluster (a single cluster wider than avail overflows by ≤1)
+                        w = cs[idx].width() as u16;
+                    }
+                    para.push(Item::Box {
+                        clusters: off..off + n,
+                        width: w,
+                        break_before: if first { *break_before } else { BreakKind::Allowed },
+                    });
+                    off += n;
+                    idx += n as usize;
+                    first = false;
+                }
+            }
+            other => para.push(other.clone()),
+        }
+        i += 1;
+    }
+
+    out
+}
+
+/// Optimal break of ONE paragraph (Box/Glue items, no hard breaks). Returns each line's flat
+/// cluster range + width. Minimizes `Σ (avail − width)²` over all lines but the last via DP.
+fn break_paragraph(items: &[Item], avail: u16) -> Vec<(Range<u32>, u16)> {
+    const INF: u64 = u64::MAX / 4;
+    let m = items.len();
+
+    // Per-item width + glue flag + prefix sum of widths (for O(1) line width).
+    let item_w = |it: &Item| -> u16 {
+        match it {
+            Item::Box { width, .. } | Item::Glue { width, .. } => *width,
+            Item::HardBreak { .. } => 0,
+        }
+    };
+    let is_glue = |it: &Item| matches!(it, Item::Glue { .. });
+    let mut prefix = vec![0u32; m + 1]; // prefix[k] = Σ widths items[0..k]
+    for k in 0..m {
+        prefix[k + 1] = prefix[k] + item_w(&items[k]) as u32;
+    }
+
+    // Legal break points b in 0..=m: a line may END before item `b`.
+    //   b == 0 / b == m always; after a Glue (items[b-1] is glue → glue hangs);
+    //   before a Box flagged `break_before == Allowed`.
+    let legal = |b: usize| -> bool {
+        b == 0
+            || b == m
+            || is_glue(&items[b - 1])
+            || matches!(items[b], Item::Box { break_before: BreakKind::Allowed, .. })
+    };
+    let pos: Vec<usize> = (0..=m).filter(|&b| legal(b)).collect();
+
+    // Line content [s..e): width drops a trailing glue; clusters span the kept items.
+    let line_width = |s: usize, e: usize| -> u32 {
+        let mut w = prefix[e] - prefix[s];
+        if e > s && is_glue(&items[e - 1]) {
+            w -= item_w(&items[e - 1]) as u32;
+        }
+        w
+    };
+    let line_clusters = |s: usize, e: usize| -> Range<u32> {
+        let start = match &items[s] {
+            Item::Box { clusters, .. } | Item::Glue { clusters, .. } | Item::HardBreak { clusters } => clusters.start,
+        };
+        let end = match &items[e - 1] {
+            // Drop a trailing glue from the cluster range too (resume after it next line).
+            Item::Glue { clusters, .. } => clusters.start,
+            Item::Box { clusters, .. } | Item::HardBreak { clusters } => clusters.end,
+        };
+        start..end
+    };
+
+    // cost(s,e): ∞ if it can't fit (unless a lone over-wide item, which must overflow); the
+    // last line (e==m) is free; otherwise squared slack.
+    let cost = |s: usize, e: usize| -> u64 {
+        let w = line_width(s, e);
+        if w <= avail as u32 {
+            if e == m {
+                0
+            } else {
+                let slack = avail as u64 - w as u64;
+                slack * slack
+            }
+        } else if e - s == 1 {
+            INF / 2 + (w as u64 - avail as u64) // unbreakable & over-wide: allow, big penalty
+        } else {
+            INF
+        }
+    };
+
+    // DP over break points. best[j] = min cost to reach pos[j]; prev[j] = chosen predecessor.
+    let k = pos.len();
+    let mut best = vec![INF; k];
+    let mut prev = vec![0usize; k];
+    best[0] = 0;
+    for j in 1..k {
+        for p in 0..j {
+            let c = best[p].saturating_add(cost(pos[p], pos[j]));
+            if c < best[j] {
+                best[j] = c;
+                prev[j] = p;
+            }
+        }
+    }
+
+    // Walk predecessors back from the end → ordered line segments.
+    let mut segs: Vec<(Range<u32>, u16)> = Vec::new();
+    let mut j = k - 1;
+    while j > 0 {
+        let p = prev[j];
+        let (s, e) = (pos[p], pos[j]);
+        segs.push((line_clusters(s, e), line_width(s, e).min(u16::MAX as u32) as u16));
+        j = p;
+    }
+    segs.reverse();
+    segs
+}
+
+/// GREEDY line breaking: each line takes as many items as fit, breaking at the last opportunity
+/// (or emergency-splitting an over-long box). Fast, single pass.
+fn greedy_lines(measured: &Measured, style: &TextStyle, avail: u16) -> Vec<Line> {
     let items = itemize(&measured.clusters, style);
     let mut lines = vec![];
     let mut width = 0u16;
     let mut trailing_glue = 0u16;
     let mut last_break: Option<BreakAt> = None;
     let mut i = 0usize;
-    let soft_wrap = style.wrap == Wrap::Wrap;
+    let soft_wrap = style.wrap != Wrap::NoWrap;
     let mut box_offset: u32 = 0;
     let mut line_start: u32 = 0; // flat index where the current line begins
 
@@ -367,85 +648,7 @@ pub(crate) fn wrap(
         });
     }
 
-    // Effective line limit = the tighter of explicit `max_lines` and the available height.
-    let from_height = avail_h.map(|h| (h / line_height.max(1)).max(1));
-    let limit = match (style.max_lines, from_height) {
-        (Some(a), Some(b)) => Some(a.min(b)),
-        (a, None) => a,
-        (None, b) => b,
-    };
-
-    let mut truncated = false;
-    if let Some(n) = limit {
-        if lines.len() > n as usize {
-            lines.truncate(n as usize);
-            truncated = true;
-        }
-    }
-
-    // On truncation, ellipsize the last kept line (grapheme/wide-char safe via fit_count*).
-    let mut ellipsis = None;
-    if truncated {
-        if let TextOverflow::Ellipsis { pos, marker } = &style.overflow {
-            let marker_w = UnicodeWidthStr::width(marker.as_str()) as u16;
-
-            if let Some(last) = lines.last_mut() {
-                let (start, end) = (last.clusters.start, last.clusters.end);
-                let cs = &measured.clusters[start as usize..end as usize];
-                let budget = avail.saturating_sub(marker_w);
-
-                let (cut, w) = match pos {
-                    EllipsisPos::End => {
-                        let (n, w) = fit_count(cs, budget);
-                        (
-                            EllipsisCut {
-                                head_end: start + n,
-                                tail_start: end,
-                            },
-                            w + marker_w,
-                        )
-                    }
-                    EllipsisPos::Start => {
-                        let (n, w) = fit_count_rev(cs, budget);
-                        (
-                            EllipsisCut {
-                                head_end: start,
-                                tail_start: end - n,
-                            },
-                            marker_w + w,
-                        )
-                    }
-                    EllipsisPos::Middle => {
-                        let (l, r) = (budget / 2, budget - budget / 2);
-                        let (nl, wl) = fit_count(cs, l);
-                        // tail from the clusters *after* the head → head/tail never overlap
-                        let (nr, wr) = fit_count_rev(&cs[nl as usize..], r);
-                        (
-                            EllipsisCut {
-                                head_end: start + nl,
-                                tail_start: end - nr,
-                            },
-                            wl + marker_w + wr,
-                        )
-                    }
-                };
-
-                last.ellipsis = Some(cut);
-                last.width = w;
-            }
-
-            ellipsis = Some((*pos, marker.clone()));
-        }
-    }
-
-    let lines_len = lines.len();
-    let max_w = lines.iter().map(|l| l.width).max().unwrap_or(0);
-    LineLayout {
-        lines,
-        size: Size::new(max_w, (lines_len as u16) * line_height),
-        truncated,
-        ellipsis,
-    }
+    lines
 }
 
 #[cfg(test)]
@@ -455,6 +658,79 @@ mod tests {
     use crate::measure::{Measured, measure};
     use crate::source::StaticText;
     use crate::text_style::{EllipsisPos, TextOverflow, TextStyle};
+
+    use crate::text_style::Wrap;
+
+    fn balanced(text: &str, avail: u16) -> LineLayout {
+        let style = TextStyle { wrap: Wrap::Balanced, ..TextStyle::default() };
+        wrap(&measure(&StaticText::new(text), &RenderConfig::default()), &style, avail, None, 1)
+    }
+
+    /// Total raggedness = Σ (avail − width)² over every line but the last (matches the DP cost).
+    fn raggedness(ll: &LineLayout, avail: u16) -> u64 {
+        let n = ll.lines.len();
+        ll.lines
+            .iter()
+            .take(n.saturating_sub(1))
+            .map(|l| {
+                let s = avail.saturating_sub(l.width) as u64;
+                s * s
+            })
+            .sum()
+    }
+
+    #[test]
+    fn balanced_simple_matches_greedy() {
+        let ll = balanced("hello world", 7);
+        assert_eq!(ll.lines.iter().map(|l| l.width).collect::<Vec<_>>(), vec![5, 5]);
+    }
+
+    #[test]
+    fn balanced_never_overflows_and_covers_text() {
+        let ll = balanced("the quick brown fox jumps over", 10);
+        assert!(ll.lines.iter().all(|l| l.width <= 10), "a line overflowed avail");
+        // Lines partition the clusters left-to-right (gaps = dropped break glue, never overlap).
+        for w in ll.lines.windows(2) {
+            assert!(w[0].clusters.end <= w[1].clusters.start);
+        }
+    }
+
+    #[test]
+    fn balanced_never_worse_than_greedy() {
+        // The DP is optimal → its raggedness must be ≤ greedy's on any input.
+        for text in ["aa bb cc dd", "aaaa b cccc dd", "x yy zzz wwww v", "ab cd ef gh ij kl"] {
+            for avail in [5u16, 6, 7, 8, 9] {
+                let g = wrap(
+                    &measure(&StaticText::new(text), &RenderConfig::default()),
+                    &TextStyle::default(),
+                    avail,
+                    None,
+                    1,
+                );
+                let b = balanced(text, avail);
+                assert!(
+                    raggedness(&b, avail) <= raggedness(&g, avail),
+                    "balanced worse than greedy for {text:?}@{avail}: {} > {}",
+                    raggedness(&b, avail),
+                    raggedness(&g, avail)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn balanced_emergency_splits_long_word() {
+        let ll = balanced("abcdef", 3);
+        assert_eq!(ll.lines.iter().map(|l| l.width).collect::<Vec<_>>(), vec![3, 3]);
+    }
+
+    #[test]
+    fn balanced_keeps_hard_breaks_and_blank_lines() {
+        let ll = balanced("a\n\nb", 80);
+        assert_eq!(ll.lines.len(), 3);
+        assert_eq!(ll.lines[1].width, 0); // blank line survives
+        assert!(ll.lines[0].hard_break);
+    }
 
     #[test]
     fn intrinsic_of_empty_is_zero() {

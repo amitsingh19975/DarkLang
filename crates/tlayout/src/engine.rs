@@ -55,6 +55,19 @@ impl TextEngine {
         scroll: Point,
         line_height: u16,
     ) {
-        crate::render::render(layout, measured, buf, origin, clip, scroll, line_height)
+        // This low-level API has no cascade; render left-aligned with terminal-default inheritance.
+        crate::render::render(
+            layout,
+            measured,
+            buf,
+            origin,
+            clip,
+            scroll,
+            line_height,
+            crate::text_style::Align::Start,
+            layout.size.w,
+            crate::style::Color::Default,
+            crate::style::Color::Default,
+        )
     }
 }

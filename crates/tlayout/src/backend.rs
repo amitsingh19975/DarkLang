@@ -72,6 +72,17 @@ impl Backend for AnsiBackend {
     }
 }
 
+/// SGR sequence that switches the terminal to `style` (resets first, so no prior state bleeds).
+/// Used by the live diff renderer.
+pub fn sgr(style: &Style) -> String {
+    format!("{}{}", anstyle::Reset.render(), to_anstyle(style).render())
+}
+
+/// SGR reset (clears all attributes).
+pub fn sgr_reset() -> String {
+    anstyle::Reset.render().to_string()
+}
+
 /// Map a tlayout [`Style`] to an `anstyle::Style` (colors + effects → SGR).
 fn to_anstyle(s: &Style) -> anstyle::Style {
     let mut e = anstyle::Effects::new();
@@ -104,10 +115,12 @@ fn to_anstyle(s: &Style) -> anstyle::Style {
 
 fn to_anstyle_color(c: Color) -> Option<anstyle::Color> {
     match c {
-        Color::Default => None,
+        // CurrentFg/CurrentBg are resolved away in the cascade; if one reaches here it had
+        // no concrete inherited value → treat as terminal default.
+        Color::Default | Color::CurrentFg | Color::CurrentBg => None,
         // 0..16 are valid 256-palette indices too — keeps the mapping simple.
         Color::Ansi(n) | Color::Indexed(n) => Some(anstyle::Ansi256Color(n).into()),
-        Color::Rgb(r, g, b) | Color::Rgba(r, g, b, _) => Some(anstyle::RgbColor(r, g, b).into()),
+        Color::Rgba(r, g, b, _) => Some(anstyle::RgbColor(r, g, b).into()),
     }
 }
 
@@ -148,6 +161,10 @@ mod tests {
             Rect::new(Point::new(0, 0), Size::new(7, 2)),
             Point::new(0, 0),
             1,
+            crate::text_style::Align::Start,
+            7,
+            crate::style::Color::Default,
+            crate::style::Color::Default,
         );
 
         let mut be = PlainBackend;
@@ -157,7 +174,7 @@ mod tests {
     #[test]
     fn ansi_emits_color_and_reset() {
         let mut b = Buffer::new(2, 1);
-        b.set_grapheme(0, 0, "x", 1, Style { fg: Color::Rgb(255, 0, 0), ..Style::default() });
+        b.set_grapheme(0, 0, "x", 1, Style { fg: Color::rgb(255, 0, 0), ..Style::default() });
         let mut be = AnsiBackend;
         let out = be.render(&b);
         assert!(out.contains("38;2;255;0;0")); // red fg SGR

@@ -11,10 +11,13 @@ pub enum Color {
     Ansi(u8),
     /// 256-color palette index.
     Indexed(u8),
-    /// 24-bit truecolor.
-    Rgb(u8, u8, u8),
-    /// 24-bit truecolor with alpha
+    /// 24-bit truecolor with alpha (alpha 255 = opaque; use [`Color::rgb`] for that).
     Rgba(u8, u8, u8, u8),
+    /// Inheritance placeholder: the inherited FOREGROUND (CSS `currentColor`). Resolved
+    /// away during the render cascade; never reaches a cell.
+    CurrentFg,
+    /// Inheritance placeholder: the inherited BACKGROUND. Resolved during the cascade.
+    CurrentBg,
 }
 
 impl Default for Color {
@@ -24,6 +27,11 @@ impl Default for Color {
 }
 
 impl Color {
+    /// Opaque 24-bit truecolor (`Rgba` with alpha 255).
+    pub const fn rgb(r: u8, g: u8, b: u8) -> Color {
+        Color::Rgba(r, g, b, 255)
+    }
+
     /// RGB with a **float** alpha in `0.0..=1.0` (clamped). Stored as 8-bit internally.
     pub fn rgba(r: u8, g: u8, b: u8, alpha: f32) -> Color {
         Color::Rgba(r, g, b, (alpha.clamp(0.0, 1.0) * 255.0).round() as u8)
@@ -34,21 +42,41 @@ impl Color {
         Self::rgba(r, g, b, pct / 100.0)
     }
 
+    /// Resolve this color for a FOREGROUND slot against the inherited pair. `Default` and
+    /// `CurrentFg` → inherited fg; `CurrentBg` → inherited bg (cross-channel); else concrete.
+    pub fn resolve_fg(self, in_fg: Color, in_bg: Color) -> Color {
+        match self {
+            Color::CurrentFg | Color::Default => in_fg,
+            Color::CurrentBg => in_bg,
+            other => other,
+        }
+    }
+
+    /// Resolve this color for a BACKGROUND slot. `Default`/`CurrentBg` → inherited bg;
+    /// `CurrentFg` → inherited fg (paint a background with the inherited text color).
+    pub fn resolve_bg(self, in_fg: Color, in_bg: Color) -> Color {
+        match self {
+            Color::CurrentBg | Color::Default => in_bg,
+            Color::CurrentFg => in_fg,
+            other => other,
+        }
+    }
+
     /// Composite `self` (top) over `bottom`, returning an **opaque** color (terminals have
-    /// no alpha). Only `Rgba` blends; opaque tops overwrite. Blending needs an `Rgb` bottom
-    /// (truecolor) — over a palette/`Default` bottom it falls back to the top's solid color.
+    /// no alpha). Only translucent `Rgba` blends; opaque tops overwrite. Blending needs a
+    /// truecolor bottom — over a palette/`Default` bottom it falls back to the top's solid color.
     pub fn over(self, bottom: Color) -> Color {
         match self {
-            Color::Rgba(r, g, b, 255) => Color::Rgb(r, g, b),
             Color::Rgba(_, _, _, 0) => bottom,
+            Color::Rgba(r, g, b, 255) => Color::Rgba(r, g, b, 255),
             Color::Rgba(tr, tg, tb, a) => match bottom {
-                Color::Rgb(br, bg, bb) => {
-                    Color::Rgb(mix(tr, br, a), mix(tg, bg, a), mix(tb, bb, a))
+                Color::Rgba(br, bg, bb, _) => {
+                    Color::Rgba(mix(tr, br, a), mix(tg, bg, a), mix(tb, bb, a), 255)
                 }
-                // TODO: resolve palette/Default to Rgb so they can blend too.
-                _ => Color::Rgb(tr, tg, tb),
+                // TODO: resolve palette/Default to truecolor so they can blend too.
+                _ => Color::Rgba(tr, tg, tb, 255),
             },
-            opaque => opaque, // Default / Ansi / Indexed / Rgb → straight overwrite
+            opaque => opaque, // Default / Ansi / Indexed → straight overwrite
         }
     }
 }

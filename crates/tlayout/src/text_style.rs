@@ -8,8 +8,12 @@ use compact_str::CompactString;
 /// Whether text wraps to fit its box.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Wrap {
+    /// Greedy: each line takes as much as fits (fast, streaming).
     #[default]
     Wrap,
+    /// Optimal (Knuth-Plass, ragged-right): minimize total raggedness across lines so no line
+    /// is left awkwardly short. Slower (DP over break points).
+    Balanced,
     NoWrap,
 }
 
