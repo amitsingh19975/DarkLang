@@ -9,6 +9,7 @@ members = [
     "crates/common",
     "crates/features",
     "crates/dil",
+    "crates/tlayout",
 ]
 
 [workspace.dependencies]
@@ -37,6 +38,10 @@ boxcar = "0.2.14"
 dashmap = "6.2.1"
 expect-test = "1.5"
 insta = { version = "1.42", features = ["filters"] }
+unicode-segmentation = "1.13.3"
+unicode-width = "0.2.2"
+unicode-linebreak = "0.1.5"
+anstyle = "1.0.13"
 
 [profile.dev]
 opt-level = 0
