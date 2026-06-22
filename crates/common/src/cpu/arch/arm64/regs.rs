@@ -80,8 +80,8 @@ pub const SP: RegView = RegView::new(RegClass::Special, 31, 64);
 pub const LR: RegView = RegView::new(RegClass::GPR, 30, 64); // alias X30
 pub const FP: RegView = RegView::new(RegClass::GPR, 29, 64); // alias X29
 pub const PC: RegView = RegView::new(RegClass::Special, 32, 64);
-pub const NZCV: RegView = RegView::new(RegClass::Special, 33, 32);
-pub const FPSR: RegView = RegView::new(RegClass::Special, 34, 32);
+pub const NZCV: RegView = RegView::new(RegClass::Flags, 0, 32);
+pub const FPSR: RegView = RegView::new(RegClass::Flags, 1, 32);
 pub const FPCR: RegView = RegView::new(RegClass::Special, 35, 32);
 
 // =============================================================================

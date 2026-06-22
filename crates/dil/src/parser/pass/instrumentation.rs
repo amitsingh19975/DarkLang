@@ -66,11 +66,11 @@ impl PassInstrumentation for IrPrintInstrumentation {
             }
             OpRef::Module(module) => {
                 use crate::parser::ir::dumper::IrModuleDisplay;
-                eprintln!("{}", IrModuleDisplay { module, ctx, show_types: true });
+                eprintln!("{}", IrModuleDisplay { module, ctx, show_types: true, show_vm_bytecode: false });
             }
             OpRef::Op(_, module) => {
                 use crate::parser::ir::dumper::IrModuleDisplay;
-                eprintln!("{}", IrModuleDisplay { module, ctx, show_types: true });
+                eprintln!("{}", IrModuleDisplay { module, ctx, show_types: true, show_vm_bytecode: false });
             }
         }
     }

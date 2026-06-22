@@ -27,3 +27,4 @@ define_index!(FuncId {});
 define_index!(AggregateId {});
 define_index!(TypeId {});
 define_index!(AttrId {});
+define_index!(VmFunctionIndex {});

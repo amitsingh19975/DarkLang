@@ -2441,8 +2441,13 @@ impl<'buf> Parser<'buf> {
             self.push(State::AttrDictEntries);
             return;
         }
-        self.expect(IrTokenKind::Eq, emitter);
-        self.push_then(State::AttrValue, State::AttrEntryFinish);
+        // `key = value` — or a bare marker `key` (no `=`), which the converter
+        // records with a `Unit` value (e.g. `#{ show_vm_bytecode }`).
+        if self.eat(IrTokenKind::Eq) {
+            self.push_then(State::AttrValue, State::AttrEntryFinish);
+        } else {
+            self.push(State::AttrEntryFinish);
+        }
     }
 
     fn handle_attr_dict_nested_next(&mut self, _emitter: &Emitter<'_, TokenIndex>) {

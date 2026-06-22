@@ -48,6 +48,11 @@ pub struct FuncInfo {
     pub body: RegionId,
     /// Back-reference to the defining op.
     pub op: OpId,
+    /// Once a `#const` body is lowered to flat register bytecode, the SSA `body`
+    /// region is freed and replaced by the `VmFunction` stored at this index in
+    /// `Context::vm_funcs` — the dumper then prints the disassembly instead of the
+    /// IR ops. `None` while still in SSA form.
+    pub vm: Option<crate::parser::ir::ids::VmFunctionIndex>,
 }
 
 
@@ -66,6 +71,7 @@ impl FuncInfo {
             name_token: TokenSpanIndex::INVALID,
             body: RegionId::INVALID,
             op: OpId::INVALID,
+            vm: None,
         }
     }
 }

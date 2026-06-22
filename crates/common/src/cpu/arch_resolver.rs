@@ -73,9 +73,9 @@ pub fn resolve_reg(arch: CpuArch, name: &str) -> Option<RegView> {
                     32
                 },
             )),
-            "rflags" => Some(RegView::new(Special, 0, 64)),
-            "eflags" => Some(RegView::new(Special, 0, 32)),
-            "flags" => Some(RegView::new(Special, 0, 16)),
+            "rflags" => Some(RegView::new(Flags, 0, 64)),
+            "eflags" => Some(RegView::new(Flags, 0, 32)),
+            "flags" => Some(RegView::new(Flags, 0, 16)),
             "rip" => Some(RegView::new(Special, 1, 64)),
             "eip" => Some(RegView::new(Special, 1, 32)),
             "ip" => Some(RegView::new(Special, 1, 16)),
@@ -84,7 +84,7 @@ pub fn resolve_reg(arch: CpuArch, name: &str) -> Option<RegView> {
                 1,
                 if arch == CpuArch::X86_64 { 64 } else { 32 },
             )),
-            "mxcsr" => Some(RegView::new(Special, 2, 32)),
+            "mxcsr" => Some(RegView::new(Flags, 1, 32)),
 
             // x64 Extended GPRs (r8-r15)
             name if name.starts_with('r')
@@ -113,7 +113,7 @@ pub fn resolve_reg(arch: CpuArch, name: &str) -> Option<RegView> {
             }
             _ => None,
         },
-        CpuArch::ARM64 | CpuArch::AARCH64 => match n.as_str() {
+        CpuArch::AArch64 => match n.as_str() {
             // Special / named
             "sp" => Some(RegView::new(Special, 31, 64)),
             "xzr" => Some(RegView::new(GPR, 31, 64)),
@@ -121,9 +121,9 @@ pub fn resolve_reg(arch: CpuArch, name: &str) -> Option<RegView> {
             "lr" => Some(RegView::new(GPR, 30, 64)), // alias X30
             "fp" => Some(RegView::new(GPR, 29, 64)), // alias X29
             "pc" => Some(RegView::new(Special, 32, 64)),
-            "nzcv" | "flags" => Some(RegView::new(Special, 33, 32)),
-            "fpsr" => Some(RegView::new(Special, 34, 32)),
-            "fpcr" => Some(RegView::new(Special, 35, 32)),
+            "nzcv" | "flags" => Some(RegView::new(Flags, 0, 64)),
+            "fpsr" => Some(RegView::new(Flags, 1, 64)),
+            "fpcr" => Some(RegView::new(Special, 35, 64)),
             "ffr" => Some(RegView::new(Predicate, 16, 0)),
 
             // GPR
@@ -163,13 +163,13 @@ pub fn resolve_reg(arch: CpuArch, name: &str) -> Option<RegView> {
 
             _ => None,
         },
-        CpuArch::ARM32 | CpuArch::ARMV7 => match n.as_str() {
+        CpuArch::AArch32 => match n.as_str() {
             // Special Registers
             "r13" | "sp" => Some(RegView::new(Special, 13, 32)),
             "r14" | "lr" => Some(RegView::new(Special, 14, 32)),
             "r15" | "pc" => Some(RegView::new(Special, 15, 32)),
-            "cpsr" => Some(RegView::new(Special, 16, 32)), // integer flags
-            "fpscr" => Some(RegView::new(Special, 17, 32)), // float status AND control combined
+            "cpsr" => Some(RegView::new(Flags, 0, 32)), // integer flags
+            "fpscr" => Some(RegView::new(Flags, 1, 32)), // float status AND control combined
 
             // GPRs: r0 - r12 are general purpose
             n if n.starts_with('r') => {
@@ -200,8 +200,8 @@ pub fn resolve_reg(arch: CpuArch, name: &str) -> Option<RegView> {
             }
             _ => None,
         },
-        CpuArch::RISCV64 | CpuArch::RISCV32 => {
-            let width = if arch == CpuArch::RISCV64 { 64 } else { 32 };
+        CpuArch::RiscV64 | CpuArch::RiscV32 => {
+            let width = if arch == CpuArch::RiscV64 { 64 } else { 32 };
             match n.as_str() {
                 "pc" => return Some(RegView::new(Special, 0, width)),
                 "fcsr" => return Some(RegView::new(Special, 1, 32)),
@@ -217,8 +217,8 @@ pub fn resolve_reg(arch: CpuArch, name: &str) -> Option<RegView> {
                 None
             }
         }
-        CpuArch::MIPS64 | CpuArch::MIPS32 => {
-            let width = if arch == CpuArch::MIPS64 { 64 } else { 32 };
+        CpuArch::Mips64 | CpuArch::Mips32 => {
+            let width = if arch == CpuArch::Mips64 { 64 } else { 32 };
             let n = n.trim_start_matches('$');
 
             if let Some(idx) = resolve_mips_int_abi(n) {
@@ -239,8 +239,8 @@ pub fn resolve_reg(arch: CpuArch, name: &str) -> Option<RegView> {
                 }
             }
         }
-        CpuArch::PowerPC64 | CpuArch::PowerPC32 => {
-            let width = if arch == CpuArch::PowerPC64 { 64 } else { 32 };
+        CpuArch::Ppc64 | CpuArch::Ppc32 => {
+            let width = if arch == CpuArch::Ppc64 { 64 } else { 32 };
 
             match n.as_str() {
                 // Fixed Special Names
@@ -271,12 +271,12 @@ pub fn resolve_reg(arch: CpuArch, name: &str) -> Option<RegView> {
                 _ => None,
             }
         }
-        CpuArch::WASM32 | CpuArch::WASM64 => {
+        CpuArch::Wasm32 | CpuArch::Wasm64 => {
             let idx = n.trim_start_matches("local").parse().ok()?;
             Some(RegView::new(
                 GPR,
                 idx,
-                if arch == CpuArch::WASM64 { 64 } else { 32 },
+                if arch == CpuArch::Wasm64 { 64 } else { 32 },
             ))
         }
         CpuArch::Unknown => None,
@@ -411,12 +411,25 @@ pub fn reg_to_string(arch: CpuArch, view: RegView) -> String {
                     };
                     format!("{}{}", prefix, idx)
                 }
+                RegClass::Flags => {
+                    if idx == 0 {
+                        let reg = match width {
+                            64 => "rflags",
+                            32 => "eflags",
+                            16 => "flags",
+                            _ => unreachable!(),
+                        };
+                        reg.to_owned()
+                    } else {
+                        format!("mxcsr")
+                    }
+                }
                 _ => format!("reg{}", idx),
             }
         }
 
-        CpuArch::ARM64 | CpuArch::AARCH64 | CpuArch::ARM32 | CpuArch::ARMV7 => {
-            let is_64 = matches!(arch, CpuArch::ARM64 | CpuArch::AARCH64);
+        CpuArch::AArch64 | CpuArch::AArch32 => {
+            let is_64 = matches!(arch, CpuArch::AArch64);
 
             match reg.class {
                 RegClass::GPR => {
@@ -500,10 +513,17 @@ pub fn reg_to_string(arch: CpuArch, view: RegView) -> String {
                         format!("p{}", idx)
                     }
                 }
+                RegClass::Flags => {
+                    if idx == 0 {
+                        format!("{}", if width == 64 { "ncvz" } else { "cpsr" })
+                    } else {
+                        format!("{}", if width == 64 { "fpsr" } else { "fpscr" })
+                    }
+                }
             }
         }
 
-        CpuArch::RISCV64 | CpuArch::RISCV32 => match reg.class {
+        CpuArch::RiscV64 | CpuArch::RiscV32 => match reg.class {
             RegClass::GPR => match idx {
                 0 => "zero".to_string(),
                 1 => "ra".to_string(),
@@ -514,10 +534,11 @@ pub fn reg_to_string(arch: CpuArch, view: RegView) -> String {
             },
             RegClass::Float => format!("f{}", idx),
             RegClass::Vector => format!("v{}", idx),
+            RegClass::Flags => unreachable!("risc{} does not have flag register", width),
             _ => format!("x{}", idx),
         },
 
-        CpuArch::MIPS64 | CpuArch::MIPS32 => match reg.class {
+        CpuArch::Mips64 | CpuArch::Mips32 => match reg.class {
             RegClass::GPR => match idx {
                 0 => "zero".to_string(),
                 2..=3 => format!("v{}", idx - 2),
@@ -534,10 +555,17 @@ pub fn reg_to_string(arch: CpuArch, view: RegView) -> String {
                 _ => "spec",
             }
             .to_string(),
+            RegClass::Flags => unreachable!("mips{} does not have flag register", width),
             _ => format!("${}", idx),
         },
 
-        CpuArch::WASM32 | CpuArch::WASM64 => format!("local{}", idx),
+        CpuArch::Wasm64 | CpuArch::Wasm32 => {
+            if reg.class == RegClass::Flags {
+                unreachable!("wasm{} does not have flag register", width)
+            } else {
+                format!("local{}", idx)
+            }
+        }
 
         _ => format!("reg{}", idx),
     }
@@ -570,7 +598,7 @@ mod tests {
 
     #[test]
     fn test_arm_aliasing() {
-        let arch = CpuArch::ARMV7;
+        let arch = CpuArch::AArch64;
         // Test that s0/d0/q0 all share index 0 but have different widths
         let s0 = resolve_reg(arch, "s0").unwrap();
         let d0 = resolve_reg(arch, "d0").unwrap();
@@ -587,7 +615,7 @@ mod tests {
 
     #[test]
     fn test_riscv_abi_names() {
-        let arch = CpuArch::RISCV64;
+        let arch = CpuArch::RiscV64;
         let sp = resolve_reg(arch, "sp").unwrap();
         assert_eq!(sp.reg.index, 2);
         assert_eq!(reg_to_string(arch, sp), "sp");

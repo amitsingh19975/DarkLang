@@ -21,6 +21,10 @@ pub struct Context {
     /// Each value is an `Arc<T>` where `T: Default + Any + Send + Sync`.
     /// Access via `ctx.extension::<T>()` — lazily created on first call.
     pub extensions: DashMap<StdTypeId, std::sync::Arc<dyn Any + Send + Sync>>,
+    /// Lowered register-bytecode functions, indexed by `VmFunctionIndex`. A
+    /// `#const` `FuncInfo` whose SSA body was replaced points here (no dedup —
+    /// each instance is distinct).
+    pub vm_funcs: boxcar::Vec<crate::vm::VmFunction>,
 }
 
 impl Context {
@@ -31,7 +35,20 @@ impl Context {
             types: ConcurrentPool::new(),
             attrs: ConcurrentPool::new(),
             extensions: DashMap::new(),
+            vm_funcs: boxcar::Vec::new(),
         }
+    }
+
+    /// Store a lowered `VmFunction`, returning its `VmFunctionIndex`.
+    pub fn add_vm_func(&self, f: crate::vm::VmFunction) -> super::ids::VmFunctionIndex {
+        use dark_lang_common::index::Index;
+        super::ids::VmFunctionIndex::from_raw(self.vm_funcs.push(f) as i32)
+    }
+
+    /// The `VmFunction` at `idx`.
+    pub fn vm_func(&self, idx: super::ids::VmFunctionIndex) -> &crate::vm::VmFunction {
+        use dark_lang_common::index::Index;
+        self.vm_funcs.get(idx.index()).expect("valid VmFunctionIndex")
     }
 
     /// Get (or lazily create) a dialect extension store.

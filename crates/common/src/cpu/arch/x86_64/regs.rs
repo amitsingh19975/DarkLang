@@ -82,11 +82,11 @@ pub const RIP: RegView = RegView::new(RegClass::Special, 1, 64);
 pub const EIP: RegView = RegView::new(RegClass::Special, 1, 32);
 pub const IP: RegView = RegView::new(RegClass::Special, 1, 16);
 
-pub const RFLAGS: RegView = RegView::new(RegClass::Special, 0, 64);
-pub const EFLAGS: RegView = RegView::new(RegClass::Special, 0, 32);
-pub const FLAGS: RegView = RegView::new(RegClass::Special, 0, 16);
+pub const RFLAGS: RegView = RegView::new(RegClass::Flags, 0, 64);
+pub const EFLAGS: RegView = RegView::new(RegClass::Flags, 0, 32);
+pub const FLAGS: RegView = RegView::new(RegClass::Flags, 0, 16);
 
-pub const MXCSR: RegView = RegView::new(RegClass::Special, 2, 32);
+pub const MXCSR: RegView = RegView::new(RegClass::Flags, 1, 32);
 
 // XMM (128-bit)
 pub const XMM0: RegView = RegView::new(RegClass::Vector, 0, 128);

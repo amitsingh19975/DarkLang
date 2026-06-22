@@ -41,6 +41,7 @@ impl CompileResult {
                 module: &self.module,
                 ctx: &self.ctx,
                 show_types: false,
+                show_vm_bytecode: false,
             }
         )
     }

@@ -28,12 +28,16 @@ pub struct IrModuleDisplay<'a> {
     /// When `true`, print each op result's resolved type (`%r : !i32 = ...`).
     /// Off by default so the dump round-trips byte-for-byte with the source.
     pub show_types: bool,
+    /// When `true`, a lowered `#const` function prints its register-bytecode
+    /// disassembly instead of the SSA body. Off by default (SSA is round-trippable).
+    pub show_vm_bytecode: bool,
 }
 
 impl<'a> std::fmt::Display for IrModuleDisplay<'a> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut w = Writer::new(f);
         w.show_types = self.show_types;
+        w.show_vm_bytecode = self.show_vm_bytecode;
         w.write_module(self.ctx, self.module)
     }
 }
@@ -59,6 +63,8 @@ pub struct Writer<'a, 'f> {
     current_func: Option<usize>,
     /// Print resolved result types inline (`%r : !i32 = ...`). Off by default.
     show_types: bool,
+    /// Print lowered functions as register-bytecode disassembly. Off by default.
+    show_vm_bytecode: bool,
 }
 
 impl<'a, 'f> std::fmt::Write for Writer<'a, 'f> {
@@ -74,6 +80,7 @@ impl<'a, 'f> Writer<'a, 'f> {
             indent: 0,
             current_func: None,
             show_types: false,
+            show_vm_bytecode: false,
         }
     }
 
@@ -90,6 +97,23 @@ impl<'a, 'f> Writer<'a, 'f> {
             write!(self.f, " ")?;
         }
         Ok(())
+    }
+
+    /// True if the attr dict `attrs` carries a bare identifier marker `name`
+    /// (e.g. `#{ show_vm_bytecode }`).
+    fn attrs_have_marker(
+        ctx: &Context,
+        module: &IrModule,
+        attrs: super::ids::AttrId,
+        name: &str,
+    ) -> bool {
+        use super::attr::IrAttrKey;
+        if !attrs.is_valid() {
+            return false;
+        }
+        ctx.attrs.get(attrs).iter().any(|(k, _)| {
+            matches!(k, IrAttrKey::Ident(id, _) if module.get_ident(*id) == name)
+        })
     }
 
     pub fn ident(module: &IrModule, id: IdentifierId) -> &str {
@@ -435,6 +459,32 @@ impl<'a, 'f> Writer<'a, 'f> {
         if func.attrs.is_valid() {
             write!(self.f, " ")?;
             self.write_attrs(ctx, module, func.attrs)?;
+        }
+
+        // Lowered + bytecode requested: dump the disassembly instead of the SSA
+        // body. Requested either globally (`Writer::show_vm_bytecode`, e.g. a CLI
+        // flag) or per-function via a `#{ show_vm_bytecode }` attr marker.
+        let want_vm = self.show_vm_bytecode
+            || Self::attrs_have_marker(ctx, module, func.attrs, "show_vm_bytecode");
+        if let (true, Some(idx)) = (want_vm, func.vm) {
+            let vmfn = ctx.vm_func(idx);
+            writeln!(self.f, " {{")?;
+            self.indent();
+            // Param→slot legend (valid at entry; slots are later reused).
+            if !vmfn.params.is_empty() {
+                self.pad()?;
+                write!(self.f, "; params:")?;
+                for p in &vmfn.params {
+                    write!(self.f, " %{}=s{}", Self::ident(module, p.name), p.slot.0)?;
+                }
+                writeln!(self.f)?;
+            }
+            let ind = self.indent;
+            let resolve = |id| module.get_ident(id).to_string();
+            vmfn.fmt_body(&mut *self.f, ind, Some(&resolve))?;
+            self.dedent();
+            self.pad()?;
+            return writeln!(self.f, "}}");
         }
 
         // Body or forward decl
@@ -1052,8 +1102,11 @@ impl<'a, 'f> Writer<'a, 'f> {
                 write!(self.f, ", ")?;
             }
             self.write_attr_key(module, key)?;
-            write!(self.f, " = ")?;
-            self.write_attr_value(ctx, module, val)?;
+            // Bare marker (`#{ show_vm_bytecode }`) — Unit value prints no `= …`.
+            if !matches!(val, IrAttrValue::Unit(_)) {
+                write!(self.f, " = ")?;
+                self.write_attr_value(ctx, module, val)?;
+            }
         }
         write!(self.f, "}}")
     }

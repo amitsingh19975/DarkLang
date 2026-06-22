@@ -20,11 +20,16 @@ use dark_lang_dil::{
         pass::{context::PassContext, manager::PassManager, result::PassResult},
         passes::{
             AsmClobbersPass, FoldConstScfIfPass, PrimitiveConstFoldPass, ResolveAliasPass,
-            SymbolResolutionPass, TargetEvalPass, TypeInferencePass, VerifyPass,
-            VerifyReturnsPass, lower_to_vm,
+            SymbolResolutionPass, TargetEvalPass, TypeInferencePass, VerifyPass, VerifyReturnsPass,
+            lower_to_vm,
         },
         rewrite::{DeadCodeEliminationPass, clone_comptime_functions},
     },
+};
+use dark_lang_tlayout::{
+    Color,
+    layout::Length,
+    view::{ScrollState, lazy_vstack},
 };
 use std::{
     path::PathBuf,
@@ -240,6 +245,11 @@ struct Args {
     #[arg(long)]
     idents: bool,
 
+    /// Lower `#const` functions to register bytecode and print the disassembly
+    /// (also enabled per-function by a `#{ show_vm_bytecode }` attr).
+    #[arg(long)]
+    show_vm_bytecode: bool,
+
     /// Print interned integers
     #[arg(long)]
     ints: bool,
@@ -358,7 +368,137 @@ fn print_use_def(module: &dark_lang_dil::parser::ir::module::IrModule) {
     }
 }
 
-fn main() {
+/// Render a horizontal bar of (fractional) width `w` cells with SUB-CELL precision: full blocks
+/// plus one trailing 1/8-block for the fraction. Smooth even on the discrete cell grid.
+fn bar(w: f32) -> String {
+    const EIGHTHS: [&str; 8] = ["", "▏", "▎", "▍", "▌", "▋", "▊", "▉"];
+    let w = w.max(0.0);
+    let full = w.floor() as usize;
+    let frac = ((w - w.floor()) * 8.0).round() as usize;
+    let mut s = "█".repeat(full);
+    if frac >= 8 {
+        s.push('█');
+    } else if frac > 0 {
+        s.push_str(EIGHTHS[frac]);
+    }
+    s
+}
+
+fn main() -> std::io::Result<()> {
+    use dark_lang_tlayout::anim::{self, Easing};
+    use dark_lang_tlayout::events::{Event, KeyCode, Mods};
+    use dark_lang_tlayout::layout::{
+        Border, BorderKind, BorderStyle, ScrollbarStyle, StackLayout, ThumbStyle,
+    };
+    use dark_lang_tlayout::live;
+    use dark_lang_tlayout::reactive::create_signal;
+    use dark_lang_tlayout::text_style::Align;
+    use dark_lang_tlayout::view::{
+        App, View, button, dyn_children, dyn_if, dyn_text, hstack, rx, stack, text,
+    };
+
+    // Live reactive TUI: a counter that drives a conditional message + a reactive list.
+    // Tab to focus a button, Enter/click to change `count`; `q` / Ctrl-C quit.
+    let count = create_signal(0i32);
+    let scroll = ScrollState::new();
+    let (top, mid, bot, down) = (
+        scroll.clone(),
+        scroll.clone(),
+        scroll.clone(),
+        scroll.clone(),
+    );
+    // Text-alignment showcase: the same wrapping sentence in a fixed-width bordered box, one
+    // box per `Align`. Justify stretches inter-word gaps to fill the width (last line ragged).
+    let demo = "the quick brown fox jumps over the lazy dog";
+    let aligned = |label: &str, a: Align| -> View {
+        stack(
+            StackLayout::vertical(),
+            vec![
+                text(label.to_string()),
+                text(demo)
+                    .align(a)
+                    .width(Length::Cells(20))
+                    .border(Border::new(BorderStyle::Plain(BorderKind::Light), 1)),
+            ],
+        )
+        // Fixed column width — else the label text auto-fills the row and pushes the next
+        // column off-screen (block text fills available width by default).
+        .width(Length::Cells(22))
+    };
+    let align_row = stack(
+        StackLayout::horizontal().gap(2),
+        vec![
+            aligned("Start", Align::Start),
+            aligned("Center", Align::Center),
+            aligned("End", Align::End),
+            aligned("Justify", Align::Justify),
+        ],
+    );
+
+    // Animation: a colored bar whose FRACTIONAL width is animated. `w` is an f32 signal; the bar
+    // renders sub-cell (1/8-block glyphs) so spring overshoot looks smooth, not 1-cell jittery.
+    let w = create_signal(10f32);
+    let (wg, ws, wsp) = (w, w, w);
+    let anim_row = stack(
+        StackLayout::vertical(),
+        vec![
+            text("animation — grow / shrink (tween) · spring (bounce)"),
+            hstack(vec![
+                button("grow", move |_| anim::animate(wg, 40.0, 400, Easing::EaseOut)),
+                button("shrink", move |_| anim::animate(ws, 6.0, 400, Easing::EaseInOut)),
+                button("spring", move |_| anim::spring_to(wsp, 40.0)),
+            ]),
+            // Sub-cell bar: full blocks + a fractional trailing block → smooth width.
+            text(rx(move || bar(w.get()))).fg(Color::Ansi(4)),
+        ],
+    );
+
+    let mut app = App::new(stack(
+        StackLayout::vertical().gap(1),
+        vec![
+            anim_row,
+            text("text alignment ↓"),
+            align_row,
+            text("lazy list — 1000 rows · wheel to scroll · q quit"),
+            hstack(vec![
+                button("top", move |_| top.scroll_to_item(0)),
+                button("middle", move |_| mid.scroll_to_item(500)),
+                button("bottom", move |_| bot.scroll_to_item(999)),
+                button("+10", move |_| down.scroll_by(10)),
+            ]),
+            lazy_vstack(1000, 1, |i| text(format!("line {i} asdf asdfads")))
+                .focusable() // Tab to focus the list, then arrows / PageUp-Down / Home-End scroll
+                .scroll_state(scroll.clone())
+            .height(Length::Cells(12))
+            .width(Length::Cells(24))
+            .border(dark_lang_tlayout::layout::Border::new(
+                dark_lang_tlayout::layout::BorderStyle::Plain(
+                    dark_lang_tlayout::layout::BorderKind::Light,
+                ),
+                1,
+            ))
+            .scroll_padding(1, 1),
+        ],
+    ));
+
+    app.set_scrollbar_style(ScrollbarStyle {
+        thumb: ThumbStyle::Smooth,
+        ..Default::default()
+    });
+
+    // No auto-focus: nothing is focused on load (no ring), like a browser. Tab to focus
+    // (ring appears), or just click the button.
+    live::run(&app, |ev| {
+        matches!(
+            ev,
+            Event::Key(k)
+                if k.code == KeyCode::Char('q')
+                    || (k.code == KeyCode::Char('c') && k.mods.contains(Mods::CTRL))
+        )
+    })
+}
+
+fn main2() {
     let args = Args::parse();
 
     let store_arc = Arc::new(RwLock::new(SharedValueStores::new()));
@@ -435,11 +575,55 @@ fn main() {
             eprintln!("== vm-lowered {lowered} op(s) in comptime bodies ==");
         }
 
+        // Build register bytecode (VmFunction) for each concrete `#const` fn so
+        // the dumper can show its disassembly (`--show-vm-bytecode` /
+        // `#{ show_vm_bytecode }`). Skip generic fns (need monomorphization) and
+        // any body not fully `vm.*`/`ctrl`-branch (the naive lowerer can't emit it).
+        {
+            use dark_lang_dil::parser::ir::block::OpDetail;
+            use dark_lang_dil::parser::ir::func::FuncFlags;
+            use dark_lang_dil::parser::op::OpFlags;
+            use dark_lang_dil::parser::rewrite::callgraph::top_level_functions;
+            use dark_lang_dil::vm::lower_and_attach;
+
+            let mut targets = Vec::new();
+            for (op, _) in top_level_functions(&module) {
+                let Some(f) = module.op_func(op) else {
+                    continue;
+                };
+                if !f.flags.contains(FuncFlags::CONST_EVAL)
+                    || !f.type_params.is_empty()
+                    || !f.body.is_valid()
+                {
+                    continue;
+                }
+                let body = f.body;
+                let ok = module.region(body).blocks.iter().all(|&bid| {
+                    module.block_ops(bid).all(|oid| {
+                        let o = module.op(oid);
+                        matches!(o.detail, OpDetail::Vm(_))
+                            || (o.flags.contains(OpFlags::IS_TERMINATOR)
+                                && matches!(
+                                    module.get_string(o.op_name),
+                                    "ctrl.br" | "ctrl.cond_br"
+                                ))
+                    })
+                });
+                if ok {
+                    targets.push(op);
+                }
+            }
+            for op in targets {
+                lower_and_attach(&mut module, &context, op);
+            }
+        }
+
         // println!("{}", result.cst.display(&module.buf));
         let tmp = IrModuleDisplay {
             module: &module,
             ctx: &context,
             show_types: true,
+            show_vm_bytecode: args.show_vm_bytecode,
         };
         println!("{}", tmp);
 

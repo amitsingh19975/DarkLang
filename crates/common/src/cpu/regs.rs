@@ -5,12 +5,32 @@ pub enum RegClass {
     GPR,         // General Purpose
     Float,       // Floating Point (usually Scalar)
     Vector,      // SIMD (XMM, YMM, ZMM, Neon, V-Ext)
-    Special,     // PC, SP, FLAGS
+    Special,     // PC, SP
     ScalableVec, // SVE scalable Z registers (Z0-Z31). Width is runtime-determined (SVL).
 
     /// SVE predicate registers (P0-P15) and FFR (index 16).
     /// Predicate width = SVL / 8 bits at runtime; stored as 0 here.
     Predicate,
+
+    /// Condition flags register (RFLAGS on x86-64, NZCV on ARM64).
+    /// Never freely allocated — always locked to the physical flags register.
+    /// Produced by ICmp/FCmp, consumed by SetCC/CondBranch.
+    Flags,
+}
+
+impl RegClass {
+    pub fn from_u32(v: u32) -> Option<Self> {
+        match v {
+            0 => Some(Self::GPR),
+            1 => Some(Self::Float),
+            2 => Some(Self::Vector),
+            3 => Some(Self::Special),
+            4 => Some(Self::ScalableVec),
+            5 => Some(Self::Predicate),
+            6 => Some(Self::Flags),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -37,6 +57,9 @@ impl PhysReg {
     }
     pub fn is_predicate(&self) -> bool {
         matches!(self.class, RegClass::Predicate)
+    }
+    pub fn is_flags(&self) -> bool {
+        matches!(self.class, RegClass::Flags)
     }
 }
 

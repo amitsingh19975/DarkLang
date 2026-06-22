@@ -13,5 +13,6 @@ dark-lang-diagnostics = { path = "../diagnostics/" }
 dark-lang-common = { path = "../common/" }
 dark-lang-features = { path = "../features/" }
 dark-lang-dil = { path = "../dil/" }
+dark-lang-tlayout = { path = "../tlayout/", features = ["live"] }
 bumpalo.workspace = true
 clap.workspace = true

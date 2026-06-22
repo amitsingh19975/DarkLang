@@ -122,6 +122,14 @@ fn check_ret(
             continue;
         }
 
+        // Dependent return: a `!type` value used in type position (`-> %t`) is a
+        // `TypeParam`, whose concrete type is known only after monomorphization
+        // evaluates the comptime value. Defer — like `is_param_vs_concrete` for
+        // input types. (Two equal params already passed the `==` check above.)
+        if is_dependent(ctx, actual_ty) || is_dependent(ctx, expected_ty) {
+            continue;
+        }
+
         // Find a reasonable source position: prefer the operand span, fall back to the op.
         let span_idx = op
             .operand_spans
@@ -155,6 +163,22 @@ fn check_ret(
     }
 
     ok
+}
+
+/// A type that involves an unresolved `TypeParam` (dependent on a `!type` value),
+/// resolved only at monomorphization. Checked one level into composites.
+fn is_dependent(ctx: &Context, id: TypeId) -> bool {
+    use crate::parser::ir::types::{IrType, IrTypeArg};
+    match ctx.get_type(id) {
+        Some(IrType::TypeParam(_)) => true,
+        Some(IrType::Ptr(inner)) => is_dependent(ctx, *inner),
+        Some(IrType::Tuple(elems)) => elems.iter().any(|&e| is_dependent(ctx, e)),
+        Some(IrType::Generic(_, args)) => args.iter().any(|a| match a {
+            IrTypeArg::Type(t) => is_dependent(ctx, *t),
+            IrTypeArg::Attr(_) => false,
+        }),
+        _ => false,
+    }
 }
 
 /// Format a `TypeId` as the canonical IR text (e.g. `!i32`, `!ptr<!i32>`).

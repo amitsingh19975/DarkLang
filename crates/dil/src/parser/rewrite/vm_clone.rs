@@ -358,6 +358,7 @@ fn clone_function(
         name_token,
         body: new_body,
         op: OpId::INVALID,
+        vm: None,
     });
 
     let mut op = Op::new(op_name);

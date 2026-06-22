@@ -3507,7 +3507,7 @@ impl<'a> Arm64Emitter<'a> {
                 self.buf.push_u64(hi)?;
                 return Ok(());
             }
-            crate::cpu::regs::RegClass::Special => {
+            crate::cpu::regs::RegClass::Special | crate::cpu::regs::RegClass::Flags => {
                 return Err(AsmError::InvalidDst {
                     dst,
                     reason: "cannot mov_const into SP/PC/NZCV -- use mov_sp_to / msr",

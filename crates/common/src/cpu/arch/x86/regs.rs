@@ -34,9 +34,9 @@ pub const BH: RegView = RegView::new_with_offset(RegClass::GPR, 3, 8, 8);
 // Special registers
 pub const EIP: RegView = RegView::new(RegClass::Special, 1, 32);
 pub const IP: RegView = RegView::new(RegClass::Special, 1, 16);
-pub const EFLAGS: RegView = RegView::new(RegClass::Special, 0, 32);
-pub const FLAGS: RegView = RegView::new(RegClass::Special, 0, 16);
-pub const MXCSR: RegView = RegView::new(RegClass::Special, 2, 32);
+pub const EFLAGS: RegView = RegView::new(RegClass::Flags, 0, 32);
+pub const FLAGS: RegView = RegView::new(RegClass::Flags, 0, 16);
+pub const MXCSR: RegView = RegView::new(RegClass::Flags, 1, 32);
 
 // XMM (128-bit, 8 registers only — no REX, no XMM8-15)
 pub const XMM0: RegView = RegView::new(RegClass::Vector, 0, 128);

@@ -101,9 +101,15 @@ impl IrDialect for CtrlDialect {
         Some(self)
     }
 
-    /// Comptime lowering: `ctrl.* → vm.*` terminators (1:1). `ctrl.yield` (a
-    /// region-result terminator) is NOT mapped — the scf→cf structural lowering
-    /// dissolves it into `cond_br` + block-arg passing, so it never becomes a vm op.
+    /// Comptime lowering: only the terminal control ops (`ret`/`trap`/
+    /// `unreachable`) lower early to `vm.*` — they carry no block args.
+    ///
+    /// The BRANCHES (`br`/`cond_br`/`switch`) are kept as `ctrl.*` through the
+    /// backend: they carry block args, which the **out-of-SSA + register-alloc**
+    /// passes eliminate into register copies on the edges. Only afterwards does a
+    /// late pass convert `ctrl.br → vm.br` with a SIMPLE target (label/PC, no
+    /// args) — so `vm.br` is born flat, never holding block args it would just
+    /// strip. `ctrl.yield`/`assert` are structural (→ `None`) as before.
     fn to_vm(
         &self,
         op: &Op,
@@ -113,16 +119,13 @@ impl IrDialect for CtrlDialect {
         use crate::parser::ops::vm::VmOp;
         Some(match CtrlOp::parse(module.get_string(op.op_name))? {
             CtrlOp::Ret => VmOp::Ret,
-            CtrlOp::Br => VmOp::Br,
-            CtrlOp::CondBr => VmOp::CondBr,
-            CtrlOp::Switch => VmOp::Switch,
             CtrlOp::Trap => VmOp::Trap,
             CtrlOp::Unreachable => VmOp::Unreachable,
-            // Region-result yield — eliminated by scf→cf, not translated.
-            CtrlOp::Yield => return None,
-            // Conditional trap — lowered to cond_br + a trap block (structural),
-            // not a single vm op.
-            CtrlOp::Assert => return None,
+            // Branches keep block args → stay `ctrl.*` until out-of-SSA + regalloc;
+            // a late pass then emits arg-less `vm.br`/`cond_br`/`switch`.
+            CtrlOp::Br | CtrlOp::CondBr | CtrlOp::Switch => return None,
+            // Region-result yield / conditional trap — structural.
+            CtrlOp::Yield | CtrlOp::Assert => return None,
         })
     }
 

@@ -19,8 +19,8 @@ pub const R12: RegView = RegView::new(RegClass::GPR, 12, 32); // IP (scratch)
 pub const SP: RegView = RegView::new(RegClass::Special, 13, 32); // r13
 pub const LR: RegView = RegView::new(RegClass::Special, 14, 32); // r14
 pub const PC: RegView = RegView::new(RegClass::Special, 15, 32); // r15
-pub const CPSR: RegView = RegView::new(RegClass::Special, 16, 32); // integer flags
-pub const FPSCR: RegView = RegView::new(RegClass::Special, 17, 32); // float status+control
+pub const CPSR: RegView = RegView::new(RegClass::Flags, 0, 32); // integer flags
+pub const FPSCR: RegView = RegView::new(RegClass::Flags, 1, 32); // float status+control
 
 // Aliases
 pub const FP: RegView = RegView::new(RegClass::GPR, 11, 32); // alias for R11

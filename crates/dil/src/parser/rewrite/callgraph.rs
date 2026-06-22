@@ -29,7 +29,7 @@ pub(crate) fn collect_global_refs(operand: &IrOperand, out: &mut AHashSet<Identi
 
 /// Top-level function symbols: module-body ops that are symbols (`@name`) but
 /// not symbol *tables* (nested modules). Returns `(op, name)`.
-pub(crate) fn top_level_functions(module: &IrModule) -> Vec<(OpId, IdentifierId)> {
+pub fn top_level_functions(module: &IrModule) -> Vec<(OpId, IdentifierId)> {
     module
         .body_ops(module.root)
         .filter_map(|op| {

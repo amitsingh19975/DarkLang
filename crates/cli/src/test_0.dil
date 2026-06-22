@@ -208,10 +208,10 @@ func.def @rt(%y : !i32) -> !i32 {
     ctrl.ret %r;
 }
 
-#const func.def @helper2(%a: !i32, %b: !i32) -> !i32 {
+#const func.def @helper3(%a: !i32, %b: !i32) -> !i32 #{ show_vm_bytecode } {
 ^entry:
     %t = func.call @compute_type: !() -> !type;
     %r = func.call @add(%t, %a, %b): (!type, %t, %t) -> %t;
-    ctrl.ret %t;
+    ctrl.ret %r;
 }
 
