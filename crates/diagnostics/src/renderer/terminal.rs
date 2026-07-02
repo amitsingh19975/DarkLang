@@ -1,6 +1,10 @@
-use super::style::Style;
+use super::{display::DEFAULT_TAB_WIDTH, style::Style};
 use termcolor::{ColorSpec, WriteColor};
 use terminal_size::{Width, terminal_size};
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
+
+use crate::config::{CharacterSet, DiffStyle, RendererConfig};
 
 /// Terminal buffer for rendering diagnostics with layered content
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -8,12 +12,19 @@ pub(crate) struct Terminal {
     buf: Vec<Cell>,
     cols: u16,
     rows: u16,
+    tab_width: u8,
+    max_message_width: u16,
+    context_lines: u8,
+    character_set: CharacterSet,
+    diff_style: DiffStyle,
 }
 
 /// A single cell in the terminal buffer
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Cell {
     pub(crate) c: char,
+    suffix: String,
+    continuation: bool,
     pub(crate) z_index: u8,
     pub(crate) style: ColorSpec,
 }
@@ -44,6 +55,8 @@ impl Default for Cell {
     fn default() -> Self {
         Self {
             c: 0 as char,
+            suffix: String::new(),
+            continuation: false,
             z_index: 0,
             style: ColorSpec::default(),
         }
@@ -54,6 +67,8 @@ impl Cell {
     fn new(c: char, z_index: u8, style: Style) -> Self {
         Self {
             c,
+            suffix: String::new(),
+            continuation: false,
             z_index,
             style: style.into(),
         }
@@ -68,11 +83,28 @@ impl Cell {
 
     /// Check if this cell is empty (default/space)
     pub(crate) fn is_empty(&self) -> bool {
-        self.c == 0 as char
+        self.c == 0 as char && !self.continuation
     }
 }
 
 impl Terminal {
+    fn output_char(&self, character: char) -> char {
+        if self.character_set == CharacterSet::Unicode {
+            return character;
+        }
+        match character {
+            '│' | '┃' | '┆' => '|',
+            '─' | '−' => '-',
+            '╭' | '╮' | '╯' | '╰' | '├' | '┤' | '┬' | '┴' | '┽' | '╳' => '+',
+            '▲' => '^',
+            '▼' => 'v',
+            '◀' => '<',
+            '▶' => '>',
+            '●' | '◼' => '*',
+            other => other,
+        }
+    }
+
     /// Minimum terminal width
     const MIN_COLS: u16 = 40;
     /// Maximum terminal width (prevent excessive memory)
@@ -84,13 +116,23 @@ impl Terminal {
 
     /// Create a new terminal buffer with detected or default width
     pub(crate) fn new() -> Self {
-        let cols = Self::detect_width();
+        Self::with_config(&RendererConfig::default())
+    }
+
+    pub(crate) fn with_config(config: &RendererConfig) -> Self {
+        let config = config.clone().normalized();
+        let cols = config.width.unwrap_or_else(Self::detect_width);
         let capacity = (Self::INITIAL_ROWS as usize) * (cols as usize);
 
         Self {
             buf: vec![Cell::default(); capacity],
             cols,
             rows: 0,
+            tab_width: config.tab_width,
+            max_message_width: config.max_message_width,
+            context_lines: config.context_lines,
+            character_set: config.character_set,
+            diff_style: config.diff_style,
         }
     }
 
@@ -103,6 +145,11 @@ impl Terminal {
             buf: vec![Cell::default(); capacity],
             cols,
             rows: 0,
+            tab_width: DEFAULT_TAB_WIDTH as u8,
+            max_message_width: 80,
+            context_lines: 2,
+            character_set: CharacterSet::Unicode,
+            diff_style: DiffStyle::Auto,
         }
     }
 
@@ -121,6 +168,26 @@ impl Terminal {
     /// Get column width
     pub(crate) fn cols(&self) -> usize {
         self.cols as usize
+    }
+
+    pub(crate) fn tab_width(&self) -> usize {
+        self.tab_width as usize
+    }
+
+    pub(crate) fn set_tab_width(&mut self, tab_width: usize) {
+        self.tab_width = tab_width.clamp(1, u8::MAX as usize) as u8;
+    }
+
+    pub(crate) fn max_message_width(&self) -> usize {
+        self.max_message_width as usize
+    }
+
+    pub(crate) fn context_lines(&self) -> u32 {
+        self.context_lines as u32
+    }
+
+    pub(crate) fn diff_style(&self) -> DiffStyle {
+        self.diff_style
     }
 
     /// Get buffer capacity in rows
@@ -163,10 +230,23 @@ impl Terminal {
         z_index: u8,
         style: Style,
     ) -> usize {
-        let mut current_col = col;
+        self.put_str_at_column(col, row, s, z_index, style, col)
+    }
 
-        for c in s.chars() {
-            if c == '\n' {
+    pub(crate) fn put_str_at_column(
+        &mut self,
+        col: usize,
+        row: usize,
+        s: &str,
+        z_index: u8,
+        style: Style,
+        source_column: usize,
+    ) -> usize {
+        let mut current_col = col;
+        let mut visual_column = source_column;
+
+        for grapheme in UnicodeSegmentation::graphemes(s, true) {
+            if grapheme == "\n" || grapheme == "\r\n" {
                 // Skip newlines - caller should handle multi-line text
                 continue;
             }
@@ -175,11 +255,72 @@ impl Terminal {
                 break; // Don't overflow line
             }
 
-            self.put(current_col, row, c, z_index, style.clone());
-            current_col += 1;
+            let width = if grapheme == "\t" {
+                self.tab_width() - (visual_column % self.tab_width())
+            } else {
+                UnicodeWidthStr::width(grapheme).max(1)
+            };
+            if current_col + width > self.cols() {
+                break;
+            }
+            if grapheme == "\t" {
+                self.fill_range(
+                    current_col,
+                    current_col + width,
+                    row,
+                    ' ',
+                    z_index,
+                    style.clone(),
+                );
+                current_col += width;
+            } else {
+                current_col =
+                    self.put_grapheme(current_col, row, grapheme, width, z_index, style.clone());
+            }
+            visual_column += width;
         }
 
         current_col
+    }
+
+    /// Put one grapheme cluster at a terminal-cell position. Combining code
+    /// points are retained in the leading cell; wide graphemes reserve their
+    /// continuation cells without emitting extra spaces when flushed.
+    pub(crate) fn put_grapheme(
+        &mut self,
+        col: usize,
+        row: usize,
+        grapheme: &str,
+        width: usize,
+        z_index: u8,
+        style: Style,
+    ) -> usize {
+        if col >= self.cols() || grapheme.is_empty() {
+            return col;
+        }
+        let mut chars = grapheme.chars();
+        let Some(first) = chars.next() else {
+            return col;
+        };
+        self.put(col, row, first, z_index, style.clone());
+        let index = row * self.cols() + col;
+        self.buf[index].suffix.extend(chars);
+
+        let width = width.max(1).min(self.cols() - col);
+        for offset in 1..width {
+            self.ensure_capacity(row + 1);
+            let index = row * self.cols() + col + offset;
+            if z_index >= self.buf[index].z_index {
+                self.buf[index] = Cell {
+                    c: 0 as char,
+                    suffix: String::new(),
+                    continuation: true,
+                    z_index,
+                    style: style.clone().into(),
+                };
+            }
+        }
+        col + width
     }
 
     /// Fill a range with a character (useful for lines, underlines, etc.)
@@ -239,10 +380,20 @@ impl Terminal {
     /// Flush the buffer to output, only rendering up to max column per row
     pub(crate) fn flush(self, w: &mut impl WriteColor) -> std::io::Result<()> {
         let rows = self.rows();
+        let default_style = ColorSpec::default();
+        let mut active_style = default_style.clone();
 
         for row in 0..rows {
             // Calculate actual content width for this row
-            let max_col = self.find_max_col(row);
+            let mut max_col = self.find_max_col(row);
+            // Background-tinted diff rows intentionally fill the terminal in
+            // color mode. Plain logs should not acquire trailing whitespace.
+            if !w.supports_color() {
+                let row_start = row * self.cols();
+                while max_col > 0 && self.buf[row_start + max_col - 1].c == ' ' {
+                    max_col -= 1;
+                }
+            }
 
             if max_col == 0 {
                 // Empty row - just newline
@@ -257,23 +408,41 @@ impl Terminal {
             // Render only up to max_col (don't render trailing spaces)
             for col in 0..max_col {
                 let cell = &self.buf[row_start + col];
+                if cell.continuation {
+                    continue;
+                }
                 if cell.is_empty() {
-                    w.reset()?;
+                    if active_style != default_style {
+                        w.reset()?;
+                        active_style = default_style.clone();
+                    }
                     write!(w, " ")?;
                     continue;
                 }
 
-                w.set_color(&cell.style)?;
-                write!(w, "{}", cell.c)?;
+                if active_style != cell.style {
+                    w.set_color(&cell.style)?;
+                    active_style = cell.style.clone();
+                }
+                write!(w, "{}{}", self.output_char(cell.c), cell.suffix)?;
             }
 
             // Newline after each row (except last)
             if row < rows - 1 {
+                // Never carry foreground/background state across a newline.
+                // Some terminals extend an active background to the edge of
+                // the viewport, which turns compact diff rows into banners.
+                if active_style != default_style {
+                    w.reset()?;
+                    active_style = default_style.clone();
+                }
                 writeln!(w)?;
             }
         }
 
-        w.reset()?;
+        if active_style != default_style {
+            w.reset()?;
+        }
         Ok(())
     }
 
@@ -324,6 +493,51 @@ mod tests {
 
         // Should find max at column 2 (exclusive end after 'i')
         assert_eq!(term.find_max_col(0), 2);
+    }
+
+    #[test]
+    fn colored_rows_reset_before_newline() {
+        let mut term = Terminal::with_width(40);
+        term.put(
+            0,
+            0,
+            'x',
+            layer::TEXT,
+            Style::default().with_bg(Some(super::super::style::Color::Red)),
+        );
+        term.put(0, 1, 'y', layer::TEXT, Style::default());
+
+        let mut output = termcolor::Buffer::ansi();
+        term.flush(&mut output).unwrap();
+        let output = String::from_utf8(output.into_inner()).unwrap();
+        assert!(output.contains("\x1b[0m\n"), "{output:?}");
+    }
+
+    #[test]
+    fn adjacent_cells_with_same_style_share_one_ansi_transition() {
+        let mut term = Terminal::with_width(40);
+        let style = Style::default().with_fg(Some(super::super::style::Color::Red));
+        term.put(0, 0, 'a', layer::TEXT, style.clone());
+        term.put(1, 0, 'b', layer::TEXT, style);
+
+        let mut output = termcolor::Buffer::ansi();
+        term.flush(&mut output).unwrap();
+        let output = String::from_utf8(output.into_inner()).unwrap();
+        assert_eq!(output.matches("[31m").count(), 1, "{output:?}");
+    }
+
+    #[test]
+    fn ascii_configuration_transliterates_ui_glyphs() {
+        let mut terminal = Terminal::with_config(&RendererConfig {
+            character_set: CharacterSet::Ascii,
+            ..RendererConfig::default()
+        });
+        terminal.put(0, 0, '╭', layer::TEXT, Style::default());
+        terminal.put(1, 0, '─', layer::TEXT, Style::default());
+        terminal.put(2, 0, '│', layer::TEXT, Style::default());
+        let mut output = termcolor::Buffer::no_color();
+        terminal.flush(&mut output).unwrap();
+        assert_eq!(String::from_utf8(output.into_inner()).unwrap(), "+-|");
     }
 
     #[test]

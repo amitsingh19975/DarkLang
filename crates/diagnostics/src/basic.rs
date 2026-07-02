@@ -47,19 +47,46 @@ impl Level {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Label {
+    pub(crate) source: Option<ImmutableStr>,
     pub(crate) span: Option<Span>,
     pub(crate) message: AnnotatedString,
     pub(crate) level: Level,
     pub(crate) is_primary: bool,
+    pub(crate) group: Option<LabelGroupId>,
+    pub(crate) relation: LabelRelation,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct LabelGroupId(u16);
+
+impl LabelGroupId {
+    pub fn new(id: u16) -> Self {
+        Self(id)
+    }
+
+    pub fn get(self) -> u16 {
+        self.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum LabelRelation {
+    #[default]
+    Standalone,
+    GroupAnchor,
+    GroupChild,
 }
 
 impl Label {
     pub fn primary(span: Option<Span>, message: impl Into<AnnotatedString>, level: Level) -> Self {
         Self {
+            source: None,
             span,
             message: message.into(),
             level,
             is_primary: true,
+            group: None,
+            relation: LabelRelation::Standalone,
         }
     }
 
@@ -69,19 +96,124 @@ impl Label {
         level: Level,
     ) -> Self {
         Self {
+            source: None,
             span,
             message: message.into(),
             level,
             is_primary: false,
+            group: None,
+            relation: LabelRelation::Standalone,
         }
+    }
+
+    pub fn span(&self) -> Option<Span> {
+        self.span
+    }
+
+    pub fn source(&self) -> Option<&str> {
+        self.source.as_ref().map(ImmutableStr::as_str)
+    }
+
+    pub fn primary_in(
+        source: impl Into<ImmutableStr>,
+        span: Span,
+        message: impl Into<AnnotatedString>,
+        level: Level,
+    ) -> Self {
+        let mut label = Self::primary(Some(span), message, level);
+        label.source = Some(source.into());
+        label
+    }
+
+    pub fn secondary_in(
+        source: impl Into<ImmutableStr>,
+        span: Span,
+        message: impl Into<AnnotatedString>,
+        level: Level,
+    ) -> Self {
+        let mut label = Self::secondary(Some(span), message, level);
+        label.source = Some(source.into());
+        label
+    }
+
+    pub fn message(&self) -> &AnnotatedString {
+        &self.message
+    }
+
+    pub fn level(&self) -> Level {
+        self.level
+    }
+
+    pub fn is_primary(&self) -> bool {
+        self.is_primary
+    }
+
+    pub fn group(&self) -> Option<LabelGroupId> {
+        self.group
+    }
+
+    pub fn relation(&self) -> LabelRelation {
+        self.relation
+    }
+
+    pub(crate) fn grouped(mut self, group: LabelGroupId, relation: LabelRelation) -> Self {
+        self.group = Some(group);
+        self.relation = relation;
+        self
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fix {
     pub(super) description: Option<AnnotatedString>,
-    pub(super) edits: SmallVec<[Edit; 1]>,
+    pub(super) edits: SmallVec<[SourceEdit; 1]>,
     pub(super) confidence: Confidence,
+    pub(super) applicability: Applicability,
+}
+
+/// One text edit together with the source file it targets.
+///
+/// An absent source means "the diagnostic's primary source". Keeping these
+/// values together makes it impossible for source metadata and edits to get
+/// out of sync.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceEdit {
+    source: Option<ImmutableStr>,
+    edit: Edit,
+}
+
+impl SourceEdit {
+    pub fn primary(edit: Edit) -> Self {
+        Self { source: None, edit }
+    }
+
+    pub fn in_source(source: impl Into<ImmutableStr>, edit: Edit) -> Self {
+        Self {
+            source: Some(source.into()),
+            edit,
+        }
+    }
+
+    pub fn source(&self) -> Option<&str> {
+        self.source.as_deref()
+    }
+
+    pub fn edit(&self) -> &Edit {
+        &self.edit
+    }
+
+    pub fn into_edit(self) -> Edit {
+        self.edit
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub enum Applicability {
+    MachineApplicable,
+    MaybeIncorrect,
+    HasPlaceholders,
+    #[default]
+    Unspecified,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -137,10 +269,55 @@ pub enum Edit {
     Delete { span: Span, relative: bool },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EditValidationError {
+    EmptyFix,
+    MissingPrimarySpan,
+    OffsetOverflow,
+    OutOfBounds { span: Span, source_len: usize },
+    NotCharBoundary { offset: usize },
+    OverlappingEdits { first: Span, second: Span },
+    MissingEditSource,
+    UnknownSource { source: String },
+}
+
+impl std::fmt::Display for EditValidationError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::EmptyFix => formatter.write_str("fix contains no edits"),
+            Self::MissingPrimarySpan => {
+                formatter.write_str("relative edit requires a primary span")
+            }
+            Self::OffsetOverflow => formatter.write_str("relative edit offset overflowed"),
+            Self::OutOfBounds { span, source_len } => write!(
+                formatter,
+                "edit span {}..{} is outside source length {source_len}",
+                span.start(),
+                span.end()
+            ),
+            Self::NotCharBoundary { offset } => {
+                write!(formatter, "edit offset {offset} is not a UTF-8 boundary")
+            }
+            Self::OverlappingEdits { first, second } => write!(
+                formatter,
+                "edit spans {}..{} and {}..{} overlap",
+                first.start(),
+                first.end(),
+                second.start(),
+                second.end()
+            ),
+            Self::MissingEditSource => formatter.write_str("multi-file edit has no source"),
+            Self::UnknownSource { source } => write!(formatter, "unknown edit source `{source}`"),
+        }
+    }
+}
+
+impl std::error::Error for EditValidationError {}
+
 impl Edit {
     pub(crate) fn span(&self) -> Span {
         match self {
-            Edit::Insert { at, .. } => Span::from_size(*at as usize, 1),
+            Edit::Insert { at, .. } => Span::from_size(*at as usize, 0),
             Edit::Replace { span, .. } => *span,
             Edit::Delete { span, .. } => *span,
         }
@@ -162,11 +339,17 @@ impl Fix {
             description: description.map(Into::into),
             edits: SmallVec::new(),
             confidence,
+            applicability: Applicability::Unspecified,
         }
     }
 
     pub fn with_edit(mut self, edit: Edit) -> Self {
-        self.edits.push(edit);
+        self.edits.push(SourceEdit::primary(edit));
+        self
+    }
+
+    pub fn with_edit_in(mut self, source: impl Into<ImmutableStr>, edit: Edit) -> Self {
+        self.edits.push(SourceEdit::in_source(source, edit));
         self
     }
 
@@ -176,13 +359,227 @@ impl Fix {
             Edit::Replace { relative, .. } => *relative = true,
             Edit::Delete { relative, .. } => *relative = true,
         };
-        self.edits.push(edit);
+        self.edits.push(SourceEdit::primary(edit));
         self
     }
 
     pub fn with_confidence(mut self, confidence: Confidence) -> Self {
         self.confidence = confidence;
         self
+    }
+
+    pub fn with_applicability(mut self, applicability: Applicability) -> Self {
+        self.applicability = applicability;
+        self
+    }
+
+    pub fn description(&self) -> Option<&AnnotatedString> {
+        self.description.as_ref()
+    }
+
+    pub fn edits(&self) -> impl ExactSizeIterator<Item = &Edit> + DoubleEndedIterator {
+        self.edits.iter().map(SourceEdit::edit)
+    }
+
+    pub fn source_edits(&self) -> &[SourceEdit] {
+        &self.edits
+    }
+
+    pub fn edit_source(&self, index: usize) -> Option<&str> {
+        self.edits.get(index).and_then(SourceEdit::source)
+    }
+
+    pub fn confidence(&self) -> Confidence {
+        self.confidence
+    }
+
+    pub fn applicability(&self) -> Applicability {
+        self.applicability
+    }
+
+    pub fn validate_against(
+        &self,
+        source: &str,
+        primary: Option<Span>,
+    ) -> Result<(), EditValidationError> {
+        if self.edits.is_empty() {
+            return Err(EditValidationError::EmptyFix);
+        }
+
+        let mut spans = Vec::with_capacity(self.edits.len());
+        for source_edit in &self.edits {
+            let edit = source_edit.edit();
+            let span = match edit {
+                Edit::Insert { at, relative, .. } => {
+                    let at = if *relative {
+                        primary
+                            .ok_or(EditValidationError::MissingPrimarySpan)?
+                            .start_u32()
+                            .checked_add(*at)
+                            .ok_or(EditValidationError::OffsetOverflow)?
+                    } else {
+                        *at
+                    };
+                    Span::from_size(at as usize, 0)
+                }
+                Edit::Replace { span, relative, .. } | Edit::Delete { span, relative } => {
+                    if *relative {
+                        let base = primary
+                            .ok_or(EditValidationError::MissingPrimarySpan)?
+                            .start();
+                        let start = base
+                            .checked_add(span.start())
+                            .ok_or(EditValidationError::OffsetOverflow)?;
+                        let end = base
+                            .checked_add(span.end())
+                            .ok_or(EditValidationError::OffsetOverflow)?;
+                        Span::new(start, end)
+                    } else {
+                        *span
+                    }
+                }
+            };
+            if span.end() > source.len() {
+                return Err(EditValidationError::OutOfBounds {
+                    span,
+                    source_len: source.len(),
+                });
+            }
+            for offset in [span.start(), span.end()] {
+                if !source.is_char_boundary(offset) {
+                    return Err(EditValidationError::NotCharBoundary { offset });
+                }
+            }
+            spans.push(span);
+        }
+
+        spans.sort_by_key(|span| (span.start(), span.end()));
+        for pair in spans.windows(2) {
+            let first = pair[0];
+            let second = pair[1];
+            if first.end() > second.start()
+                || (first.is_empty() && second.is_empty() && first.start() == second.start())
+            {
+                return Err(EditValidationError::OverlappingEdits { first, second });
+            }
+        }
+        Ok(())
+    }
+
+    pub fn is_machine_applicable(&self) -> bool {
+        self.applicability == Applicability::MachineApplicable
+    }
+
+    pub fn apply_to(
+        &self,
+        source: &str,
+        primary: Option<Span>,
+    ) -> Result<String, EditValidationError> {
+        self.validate_against(source, primary)?;
+        let mut edits: Vec<(Span, Option<&str>)> = self
+            .edits
+            .iter()
+            .map(|source_edit| match source_edit.edit() {
+                Edit::Insert {
+                    at, text, relative, ..
+                } => {
+                    let at = if *relative {
+                        primary.unwrap().start_u32() + *at
+                    } else {
+                        *at
+                    };
+                    (Span::from_size(at as usize, 0), Some(text.as_str()))
+                }
+                Edit::Replace {
+                    span,
+                    text,
+                    relative,
+                } => (
+                    if *relative {
+                        span.resolve_relative(primary.unwrap().start())
+                    } else {
+                        *span
+                    },
+                    Some(text.as_str()),
+                ),
+                Edit::Delete { span, relative } => (
+                    if *relative {
+                        span.resolve_relative(primary.unwrap().start())
+                    } else {
+                        *span
+                    },
+                    None,
+                ),
+            })
+            .collect();
+        edits.sort_by_key(|(span, _)| std::cmp::Reverse((span.start(), span.end())));
+
+        let mut output = source.to_owned();
+        for (span, replacement) in edits {
+            output.replace_range(span.as_range(), replacement.unwrap_or_default());
+        }
+        Ok(output)
+    }
+
+    pub fn validate_sources(
+        &self,
+        sources: &std::collections::BTreeMap<String, String>,
+        primary_source: Option<&str>,
+        primary: Option<Span>,
+    ) -> Result<(), EditValidationError> {
+        let grouped = self.edits_by_source(primary_source)?;
+        for (source, fix) in grouped {
+            let text = sources
+                .get(&source)
+                .ok_or_else(|| EditValidationError::UnknownSource {
+                    source: source.clone(),
+                })?;
+            let relative_primary = (Some(source.as_str()) == primary_source)
+                .then_some(primary)
+                .flatten();
+            fix.validate_against(text, relative_primary)?;
+        }
+        Ok(())
+    }
+
+    pub fn apply_to_sources(
+        &self,
+        sources: &std::collections::BTreeMap<String, String>,
+        primary_source: Option<&str>,
+        primary: Option<Span>,
+    ) -> Result<std::collections::BTreeMap<String, String>, EditValidationError> {
+        self.validate_sources(sources, primary_source, primary)?;
+        let mut output = sources.clone();
+        for (source, fix) in self.edits_by_source(primary_source)? {
+            let text = output.get(&source).expect("source was validated").clone();
+            let relative_primary = (Some(source.as_str()) == primary_source)
+                .then_some(primary)
+                .flatten();
+            output.insert(source, fix.apply_to(&text, relative_primary)?);
+        }
+        Ok(output)
+    }
+
+    fn edits_by_source(
+        &self,
+        primary_source: Option<&str>,
+    ) -> Result<std::collections::BTreeMap<String, Fix>, EditValidationError> {
+        let mut grouped = std::collections::BTreeMap::<String, Fix>::new();
+        for source_edit in self.edits.iter().cloned() {
+            let source = source_edit
+                .source()
+                .or(primary_source)
+                .ok_or(EditValidationError::MissingEditSource)?
+                .to_owned();
+            let target = grouped.entry(source).or_insert_with(|| {
+                Fix::new(self.description.clone(), self.confidence)
+                    .with_applicability(self.applicability)
+            });
+            target
+                .edits
+                .push(SourceEdit::primary(source_edit.into_edit()));
+        }
+        Ok(grouped)
     }
 
     pub fn insert_with_padding(
@@ -270,6 +667,12 @@ pub struct Diagnostic {
 }
 
 impl Diagnostic {
+    pub fn message(level: Level, message: impl Into<AnnotatedString>) -> Self {
+        let mut diagnostic = Self::default();
+        diagnostic.labels.push(Label::primary(None, message, level));
+        diagnostic
+    }
+
     pub fn builder<'a, L>(
         emitter: &'a Emitter<L>,
         loc: L,
@@ -293,8 +696,20 @@ impl Diagnostic {
     }
 
     pub fn is_error(&self) -> bool {
-        assert_eq!(self.labels[0].is_primary, true);
-        matches!(self.labels[0].level, Level::Error | Level::Fatal)
+        self.primary_label()
+            .is_some_and(|label| matches!(label.level, Level::Error | Level::Fatal))
+    }
+
+    pub fn primary_label(&self) -> Option<&Label> {
+        self.labels.iter().find(|label| label.is_primary)
+    }
+
+    pub fn labels(&self) -> &[Label] {
+        &self.labels
+    }
+
+    pub fn fixes(&self) -> &[Fix] {
+        &self.fixit
     }
 }
 
@@ -318,7 +733,16 @@ impl<'a, L> DiagnosticBuilder<'a, L> {
         level: Level,
         message: impl Into<AnnotatedString>,
     ) {
-        self.0.labels.push(Label::primary(span, message, level));
+        let mut label = Label::primary(span, message, level);
+        label.source = span.and_then(|span| {
+            self.0
+                .lines
+                .iter()
+                .rev()
+                .find(|line| line.span().contains(&span))
+                .map(|line| line.filename.clone())
+        });
+        self.0.labels.push(label);
     }
 
     pub fn emit(self) -> std::io::Result<()> {
@@ -345,8 +769,55 @@ impl<'a, L> DiagnosticBuilder<'a, L> {
         self
     }
 
+    /// Attach a code only when it is present in the supplied registry.
+    pub fn registered_code(
+        self,
+        registry: &crate::code_registry::DiagnosticCodeRegistry,
+        code: impl Into<String>,
+    ) -> Result<Self, crate::code_registry::CodeRegistryError> {
+        let code = code.into();
+        registry.require(&code)?;
+        Ok(self.code(code))
+    }
+
     pub fn begin_annotation(self) -> AnnotationBuilder<'a, L> {
         AnnotationBuilder(self)
+    }
+
+    pub fn label_in(
+        mut self,
+        source: impl Into<ImmutableStr>,
+        span: Span,
+        message: impl Into<AnnotatedString>,
+        level: Level,
+    ) -> Self {
+        self.0
+            .labels
+            .push(Label::secondary_in(source, span, message, level));
+        self
+    }
+
+    /// Start a group whose anchor is the primary label. Child annotations in
+    /// the group describe related parts of the same source construct.
+    pub fn begin_group(mut self) -> GroupAnnotationBuilder<'a, L> {
+        let id = self.next_group_id();
+        if let Some(primary) = self.0.labels.iter_mut().find(|label| label.is_primary) {
+            primary.group = Some(id);
+            primary.relation = LabelRelation::GroupAnchor;
+        }
+        GroupAnnotationBuilder { builder: self, id }
+    }
+
+    fn next_group_id(&self) -> LabelGroupId {
+        let next = self
+            .0
+            .labels
+            .iter()
+            .filter_map(|label| label.group)
+            .map(LabelGroupId::get)
+            .max()
+            .map_or(0, |id| id.saturating_add(1));
+        LabelGroupId(next)
     }
 
     /// Add a note.
@@ -416,6 +887,96 @@ impl<'a, L> DiagnosticBuilderContext for DiagnosticBuilder<'a, L> {
 }
 
 pub struct AnnotationBuilder<'a, L>(DiagnosticBuilder<'a, L>);
+
+pub struct GroupAnnotationBuilder<'a, L> {
+    builder: DiagnosticBuilder<'a, L>,
+    id: LabelGroupId,
+}
+
+impl<'a, L> GroupAnnotationBuilder<'a, L> {
+    fn resolve_relative_span(&self, span: Span) -> Span {
+        let primary = self
+            .builder
+            .0
+            .labels
+            .iter()
+            .find(|label| label.is_primary)
+            .and_then(|label| label.span)
+            .expect("primary label must have a span before adding relative group children");
+        span.resolve_relative(primary.start())
+    }
+
+    fn push(
+        mut self,
+        span: Option<Span>,
+        message: impl Into<AnnotatedString>,
+        level: Level,
+    ) -> Self {
+        self.builder.0.labels.push(
+            Label::secondary(span, message, level).grouped(self.id, LabelRelation::GroupChild),
+        );
+        self
+    }
+
+    pub fn child(mut self, loc: L, message: impl Into<AnnotatedString>, level: Level) -> Self {
+        let span = self.builder.1.converter.convert(loc, &mut self.builder);
+        self.push(span, message, level)
+    }
+
+    pub fn child_span(self, span: Span, message: impl Into<AnnotatedString>, level: Level) -> Self {
+        self.push(Some(span), message, level)
+    }
+
+    pub fn child_rel_span(
+        self,
+        span: Span,
+        message: impl Into<AnnotatedString>,
+        level: Level,
+    ) -> Self {
+        let span = self.resolve_relative_span(span);
+        self.push(Some(span), message, level)
+    }
+
+    pub fn error(self, loc: L, message: impl Into<AnnotatedString>) -> Self {
+        self.child(loc, message, Level::Error)
+    }
+
+    pub fn warn(self, loc: L, message: impl Into<AnnotatedString>) -> Self {
+        self.child(loc, message, Level::Warning)
+    }
+
+    pub fn warning(self, loc: L, message: impl Into<AnnotatedString>) -> Self {
+        self.warn(loc, message)
+    }
+
+    pub fn note(self, loc: L, message: impl Into<AnnotatedString>) -> Self {
+        self.child(loc, message, Level::Note)
+    }
+
+    pub fn help(self, loc: L, message: impl Into<AnnotatedString>) -> Self {
+        self.child(loc, message, Level::Help)
+    }
+
+    pub fn error_span(self, span: Span, message: impl Into<AnnotatedString>) -> Self {
+        self.child_span(span, message, Level::Error)
+    }
+
+    pub fn warn_span(self, span: Span, message: impl Into<AnnotatedString>) -> Self {
+        self.child_span(span, message, Level::Warning)
+    }
+
+    pub fn note_span(self, span: Span, message: impl Into<AnnotatedString>) -> Self {
+        self.child_span(span, message, Level::Note)
+    }
+
+    pub fn help_span(self, span: Span, message: impl Into<AnnotatedString>) -> Self {
+        self.child_span(span, message, Level::Help)
+    }
+
+    pub fn end_group(self) -> DiagnosticBuilder<'a, L> {
+        self.builder
+    }
+}
 
 impl<'a, L> AnnotationBuilder<'a, L> {
     /// Helper to resolve a relative span against the primary label's span
@@ -603,5 +1164,200 @@ impl<'a, L> AnnotationBuilder<'a, L> {
     /// Finish adding annotations and return to the diagnostic builder
     pub fn end_annotation(self) -> DiagnosticBuilder<'a, L> {
         self.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use super::*;
+    use crate::{consumer::Consumer, converter::LocationConverter};
+
+    #[derive(Default)]
+    struct CaptureConsumer(Mutex<Option<Diagnostic>>);
+
+    impl Consumer for CaptureConsumer {
+        fn consume(&self, diagnostic: Diagnostic) -> std::io::Result<()> {
+            *self.0.lock().unwrap() = Some(diagnostic);
+            Ok(())
+        }
+    }
+
+    struct SpanConverter;
+
+    impl LocationConverter for SpanConverter {
+        type LocT = Span;
+
+        fn convert(&self, span: Span, context: &mut dyn DiagnosticBuilderContext) -> Option<Span> {
+            context.add_line(Location::plain("test.dl", 1, 0, "call @f(%a, %b)", 0));
+            Some(span)
+        }
+    }
+
+    #[test]
+    fn empty_diagnostic_is_not_an_error() {
+        assert!(!Diagnostic::default().is_error());
+    }
+
+    #[test]
+    fn public_builder_preserves_groups_and_fix_metadata() {
+        let capture = Arc::new(CaptureConsumer::default());
+        let consumer: Arc<dyn Consumer> = capture.clone();
+        let emitter = Emitter::new(&consumer, &SpanConverter);
+
+        emitter
+            .error(Span::from_size(5, 2), "wrong argument count")
+            .begin_group()
+            .note(Span::from_size(8, 2), "first argument")
+            .error(Span::from_size(12, 2), "unexpected argument")
+            .end_group()
+            .fixit(
+                Fix::delete(Span::from_size(12, 2), Some("remove it"))
+                    .with_confidence(Confidence::VeryHigh)
+                    .with_applicability(Applicability::MachineApplicable),
+            )
+            .emit()
+            .unwrap();
+
+        let diagnostic = capture.0.lock().unwrap().take().unwrap();
+        assert!(diagnostic.is_error());
+        assert_eq!(diagnostic.labels().len(), 3);
+        assert_eq!(
+            diagnostic.labels()[0].relation(),
+            LabelRelation::GroupAnchor
+        );
+        assert!(
+            diagnostic.labels()[1..]
+                .iter()
+                .all(|label| label.relation() == LabelRelation::GroupChild)
+        );
+        assert!(
+            diagnostic
+                .labels()
+                .iter()
+                .all(|label| label.group().is_some())
+        );
+        assert_eq!(diagnostic.fixes()[0].confidence(), Confidence::VeryHigh);
+        assert_eq!(
+            diagnostic.fixes()[0].applicability(),
+            Applicability::MachineApplicable
+        );
+    }
+
+    #[test]
+    fn edit_validation_rejects_invalid_boundaries_and_overlaps() {
+        let unicode = "aλb";
+        let invalid_boundary = Fix::replace(Span::from_size(2, 1), "x", None::<&str>);
+        assert!(matches!(
+            invalid_boundary.validate_against(unicode, None),
+            Err(EditValidationError::NotCharBoundary { offset: 2 })
+        ));
+
+        let overlap = Fix::new(None::<AnnotatedString>, Confidence::High)
+            .with_edit(Edit::Delete {
+                span: Span::new(0, 2),
+                relative: false,
+            })
+            .with_edit(Edit::Replace {
+                span: Span::new(1, 3),
+                text: "x".into(),
+                relative: false,
+            });
+        assert!(matches!(
+            overlap.validate_against("abcd", None),
+            Err(EditValidationError::OverlappingEdits { .. })
+        ));
+    }
+
+    #[test]
+    fn edit_validation_resolves_relative_spans() {
+        let fix = Fix::rel_replace(Span::from_size(1, 2), "ok", None::<&str>);
+        assert!(
+            fix.validate_against("012345", Some(Span::from_size(2, 3)))
+                .is_ok()
+        );
+        assert_eq!(
+            fix.validate_against("012345", None),
+            Err(EditValidationError::MissingPrimarySpan)
+        );
+    }
+
+    #[test]
+    fn validated_fix_can_be_applied_atomically() {
+        let fix = Fix::new(Some("rewrite"), Confidence::VeryHigh)
+            .with_applicability(Applicability::MachineApplicable)
+            .with_edit(Edit::Replace {
+                span: Span::new(0, 3),
+                text: "new".into(),
+                relative: false,
+            })
+            .with_edit(Edit::Insert {
+                at: 7,
+                text: "!".into(),
+                padding: (0, 0),
+                relative: false,
+            });
+        assert!(fix.is_machine_applicable());
+        assert_eq!(fix.apply_to("old text", None).unwrap(), "new tex!t");
+    }
+
+    #[test]
+    fn source_qualified_fix_applies_atomically_across_files() {
+        let fix = Fix::new(Some("rename symbol"), Confidence::VeryHigh)
+            .with_applicability(Applicability::MachineApplicable)
+            .with_edit_in(
+                "a.dl",
+                Edit::Replace {
+                    span: Span::new(0, 3),
+                    text: "new".into(),
+                    relative: false,
+                },
+            )
+            .with_edit_in(
+                "b.dl",
+                Edit::Replace {
+                    span: Span::new(4, 7),
+                    text: "new".into(),
+                    relative: false,
+                },
+            );
+        let sources = std::collections::BTreeMap::from([
+            ("a.dl".to_owned(), "old def".to_owned()),
+            ("b.dl".to_owned(), "use old".to_owned()),
+        ]);
+        let output = fix.apply_to_sources(&sources, None, None).unwrap();
+        assert_eq!(output["a.dl"], "new def");
+        assert_eq!(output["b.dl"], "use new");
+
+        let incomplete = std::collections::BTreeMap::from([sources.into_iter().next().unwrap()]);
+        assert!(matches!(
+            fix.apply_to_sources(&incomplete, None, None),
+            Err(EditValidationError::UnknownSource { .. })
+        ));
+        assert_eq!(fix.source_edits()[0].source(), Some("a.dl"));
+        assert_eq!(fix.source_edits()[1].source(), Some("b.dl"));
+    }
+
+    #[test]
+    fn builder_accepts_only_registered_codes_when_requested() {
+        let capture = Arc::new(CaptureConsumer::default());
+        let consumer: Arc<dyn Consumer> = capture;
+        let emitter = Emitter::new(&consumer, &SpanConverter);
+        let registry = crate::code_registry::DiagnosticCodeRegistry::new();
+        registry.register("E001").unwrap();
+
+        assert!(
+            emitter
+                .error(Span::new(0, 1), "message")
+                .registered_code(&registry, "E001")
+                .is_ok()
+        );
+        assert!(matches!(
+            emitter
+                .error(Span::new(0, 1), "message")
+                .registered_code(&registry, "E002"),
+            Err(crate::code_registry::CodeRegistryError::Unknown(_))
+        ));
     }
 }

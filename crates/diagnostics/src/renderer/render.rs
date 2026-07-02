@@ -1,28 +1,33 @@
 use std::{
     cmp::Ordering,
-    collections::{BinaryHeap, HashMap, HashSet},
+    collections::{BTreeSet, BinaryHeap, HashMap, HashSet},
     ops::{Range, RangeBounds},
 };
 
+use super::source::normalize_newlines;
 use super::{
     character_set::{arrow_charset, box_charset, line_charset, list_charset, ruler_charset},
+    display,
+    fix_preview::{location_text, preview_fix_block, resolve_edit},
     padding::PaddingValue,
     point::Point,
     style::{Color, Style},
     terminal::{Terminal, layer},
     text_render::TextStyle,
 };
+use crate::config::DiffStyle;
 use crate::{
     annotated_string::AnnotatedString,
-    basic::{Confidence, Diagnostic, Edit, Fix, Label, Level},
+    basic::{
+        Applicability, Confidence, Diagnostic, Edit, Fix, Label, LabelGroupId, LabelRelation, Level,
+    },
     location::{Location, Token, TokenKind},
     renderer::bbox::BBox,
     span::Span,
 };
 use dark_lang_adt::immutable_str::ImmutableStr;
 use smallvec::{SmallVec, smallvec};
-
-const MAX_MESSAGE_BOX_WIDTH: usize = 80;
+use unicode_width::UnicodeWidthStr;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct CursorState {
@@ -118,18 +123,34 @@ fn render_filename(
         (f, l, c) => format!("{f}:{l}:{c}"),
     };
 
+    let connector_style = Style::new()
+        .with_fg(Some(super::style::Color::Magenta))
+        .with_bold(true);
+    term.put(
+        cursor.x,
+        cursor.y,
+        box_charset::RIGHT_CONNECTOR,
+        layer::CONNECTOR,
+        connector_style.clone(),
+    );
+    cursor.x += 1;
+    while cursor.x < cursor.content_start as usize {
+        term.put(
+            cursor.x,
+            cursor.y,
+            box_charset::HORIZONTAL,
+            layer::CONNECTOR,
+            connector_style.clone(),
+        );
+        cursor.x += 1;
+    }
+
     cursor.x = term.put_str(
         cursor.x,
         cursor.y,
-        &format!(
-            "{}{}",
-            line_charset::TOP_LEFT_CORNER,
-            ruler_charset::LEFT_BRACKET,
-        ),
+        &ruler_charset::LEFT_BRACKET.to_string(),
         layer::HEADER,
-        Style::new()
-            .with_fg(Some(super::style::Color::Magenta))
-            .with_bold(true),
+        connector_style.clone(),
     );
 
     if !line_info.trim().is_empty() {
@@ -147,9 +168,7 @@ fn render_filename(
         cursor.y,
         &format!("{}", ruler_charset::RIGHT_BRACKET,),
         layer::HEADER,
-        Style::new()
-            .with_fg(Some(super::style::Color::Magenta))
-            .with_bold(true),
+        connector_style.clone(),
     );
 
     cursor.move_to_ruler_end();
@@ -158,9 +177,7 @@ fn render_filename(
         cursor.y + 1,
         &format!("{}", ruler_charset::VERTICAL),
         layer::HEADER,
-        Style::new()
-            .with_fg(Some(super::style::Color::Magenta))
-            .with_bold(true),
+        connector_style,
     );
     cursor.y += 2;
     Ok(())
@@ -172,8 +189,6 @@ const EXTRA_PADDING: usize = 2;
 enum RulerKind {
     VerticalConnector,
     Dotted,
-    RightConnector,
-    ClosedRightConnector,
 }
 
 impl From<RulerKind> for char {
@@ -181,8 +196,6 @@ impl From<RulerKind> for char {
         match value {
             RulerKind::VerticalConnector => ruler_charset::VERTICAL,
             RulerKind::Dotted => ruler_charset::DOTTED_VERTICAL,
-            RulerKind::RightConnector => box_charset::RIGHT_CONNECTOR,
-            RulerKind::ClosedRightConnector => box_charset::BOTTOM_LEFT_CORNER,
         }
     }
 }
@@ -246,19 +259,75 @@ fn render_ruler_range(
 }
 
 pub(crate) fn render_diagnostic(term: &mut Terminal, mut d: Diagnostic) -> std::io::Result<()> {
-    let primary = match d.labels.first() {
-        Some(l) => l,
+    let primary = match d.labels.iter().find(|label| label.is_primary).cloned() {
+        Some(label) => label,
         None => return Ok(()),
     };
 
-    assert_eq!(primary.is_primary, true);
+    let primary_span = primary.span;
 
     // Byte offset of the primary label, used to render its line first.
     let primary_start = primary.span.map(|s| s.start());
 
     // Take the ownership of the vector so we can consume it.
     let mut tmp = std::mem::take(&mut d.lines);
-    tmp.sort_by_key(|l| l.line_caret);
+    let mut current_filename = ImmutableStr::default();
+    for line in &mut tmp {
+        if line.filename.is_empty() {
+            line.filename = current_filename.clone();
+        } else {
+            current_filename = line.filename.clone();
+        }
+    }
+    let anchor_lines: Vec<(ImmutableStr, u32)> = tmp
+        .iter()
+        .filter(|line| {
+            d.labels.iter().any(|label| {
+                label
+                    .source
+                    .as_ref()
+                    .is_none_or(|source| source == &line.filename)
+                    && label.span.is_some_and(|span| {
+                        line.span().intersects(&span)
+                            || line.span().contains(&span)
+                            || span.contains(&line.span())
+                    })
+            }) || d.fixit.iter().any(|fix| {
+                fix.edits().any(|edit| {
+                    let span = edit.span();
+                    line.span().intersects(&span)
+                        || line.span().contains(&span)
+                        || span.contains(&line.span())
+                })
+            })
+        })
+        .map(|line| (line.filename.clone(), line.line))
+        .collect();
+    if !anchor_lines.is_empty() {
+        let context = term.context_lines();
+        tmp.retain(|line| {
+            anchor_lines.iter().any(|(source, anchor)| {
+                source == &line.filename && line.line.abs_diff(*anchor) <= context
+            })
+        });
+    }
+    let primary_filename = primary
+        .source
+        .clone()
+        .or_else(|| {
+            primary.span.and_then(|span| {
+                tmp.iter()
+                    .find(|line| line.span().contains(&span))
+                    .map(|line| line.filename.clone())
+            })
+        })
+        .unwrap_or_default();
+    tmp.sort_by(|left, right| {
+        (left.filename != primary_filename)
+            .cmp(&(right.filename != primary_filename))
+            .then_with(|| left.filename.as_str().cmp(right.filename.as_str()))
+            .then_with(|| left.line_caret.cmp(&right.line_caret))
+    });
 
     // Always render the primary (error) line first, then the remaining lines in
     // source order. Without this, an earlier-line secondary (e.g. a "first
@@ -266,7 +335,7 @@ pub(crate) fn render_diagnostic(term: &mut Terminal, mut d: Diagnostic) -> std::
     let primary_line = primary_start.and_then(|ps| {
         tmp.iter()
             .rev()
-            .find(|l| (l.line_caret as usize) <= ps)
+            .find(|l| l.filename == primary_filename && (l.line_caret as usize) <= ps)
             .map(|l| l.line)
     });
     if let Some(pl) = primary_line {
@@ -287,11 +356,26 @@ pub(crate) fn render_diagnostic(term: &mut Terminal, mut d: Diagnostic) -> std::
         number_width: max_digits as u16,
     };
 
-    render_header(term, &d, primary, &mut cursor)?;
+    render_header(term, &d, &primary, &mut cursor)?;
 
+    let preview_lines = lines.clone();
     let labels: SmallVec<_> = std::mem::take(&mut d.labels);
+    let grouped_labels: SmallVec<[Label; 2]> = labels
+        .iter()
+        .filter(|label| label.relation == LabelRelation::GroupChild)
+        .cloned()
+        .collect();
+    let mut marker_labels = labels;
+    for label in &mut marker_labels {
+        if label.relation == LabelRelation::GroupChild {
+            label.message.clear();
+        }
+    }
     let fixit: Vec<_> = std::mem::take(&mut d.fixit);
-    let (lines, strings) = compute_markers(lines, labels, fixit);
+    // Fixes are rendered independently from immutable source text. Mixing
+    // inserted and deleted tokens into the marker stream corrupts replacements
+    // and makes alternative suggestions interfere with each other.
+    let (lines, strings) = compute_markers(lines, marker_labels);
     if lines.is_empty() {
         return Ok(());
     }
@@ -300,17 +384,26 @@ pub(crate) fn render_diagnostic(term: &mut Terminal, mut d: Diagnostic) -> std::
     let mut col_number = lines[0].col();
 
     'outer: for line in lines.iter() {
+        let mut byte_end = line.line_caret as usize;
+        let mut display_end = 0usize;
         for t in &line.tokens {
+            let byte_start = t.caret as usize;
+            let display_column = display_end + byte_start.saturating_sub(byte_end);
             for m in &t.markers {
                 match m {
                     Marker::Primary { .. } => {
                         line_number = line.line;
-                        col_number = t.caret.saturating_sub(line.line_caret) + 1;
+                        col_number = display_column as u32 + 1;
                         break 'outer;
                     }
                     _ => {}
                 }
             }
+            if t.kind != TokenKind::Inserted {
+                byte_end = byte_start + t.text.len();
+            }
+            display_end =
+                display_column + display::width(t.text.as_str(), display_column, term.tab_width());
         }
     }
 
@@ -324,12 +417,425 @@ pub(crate) fn render_diagnostic(term: &mut Terminal, mut d: Diagnostic) -> std::
 
     render_content(term, lines, strings, &mut cursor)?;
 
+    let has_orphans = !d.notes.is_empty() || !d.help.is_empty();
+    render_annotation_groups(
+        term,
+        &grouped_labels,
+        !fixit.is_empty() || has_orphans,
+        &mut cursor,
+    )?;
+    render_fix_previews(
+        term,
+        &preview_lines,
+        &fixit,
+        primary_span,
+        has_orphans,
+        &mut cursor,
+    )?;
+
     render_orphan_content(
         term,
         std::mem::take(&mut d.notes),
         std::mem::take(&mut d.help),
         &mut cursor,
     )
+}
+
+fn render_annotation_groups(
+    term: &mut Terminal,
+    labels: &[Label],
+    has_following_content: bool,
+    cursor: &mut CursorState,
+) -> std::io::Result<()> {
+    let mut groups: Vec<(LabelGroupId, Vec<&Label>)> = Vec::new();
+    for label in labels {
+        let Some(id) = label.group else { continue };
+        if let Some((_, children)) = groups.iter_mut().find(|(group, _)| *group == id) {
+            children.push(label);
+        } else {
+            groups.push((id, vec![label]));
+        }
+    }
+
+    let total_children: usize = groups.iter().map(|(_, children)| children.len()).sum();
+    let mut rendered = 0usize;
+    for (_, children) in groups {
+        for child in children {
+            rendered += 1;
+            let continues = rendered < total_children || has_following_content;
+            let row = cursor.y;
+            let style = Style::default().with_fg(Some(child.level.color()));
+            term.put(
+                cursor.ruler_end as usize,
+                row,
+                if continues {
+                    box_charset::RIGHT_CONNECTOR
+                } else {
+                    box_charset::BOTTOM_LEFT_CORNER
+                },
+                layer::CONNECTOR,
+                style.clone(),
+            );
+            for x in cursor.ruler_end as usize + 1..cursor.content_start as usize {
+                term.put(
+                    x,
+                    row,
+                    box_charset::HORIZONTAL,
+                    layer::CONNECTOR,
+                    style.clone(),
+                );
+            }
+            let bounds = BBox::new(
+                Point::new(cursor.content_start as usize + 1, row),
+                Point::new(cursor.content_end as usize, Point::MAX),
+            );
+            let bbox = term.render_text(
+                &child.message,
+                bounds,
+                TextStyle::default(),
+                layer::MESSAGE,
+                style,
+            );
+            if continues {
+                for y in row + 1..=bbox.max.y() {
+                    term.put(
+                        cursor.ruler_end as usize,
+                        y,
+                        box_charset::VERTICAL,
+                        layer::CONNECTOR,
+                        Style::default(),
+                    );
+                }
+            }
+            cursor.y = bbox.max.y() + 1;
+        }
+    }
+    Ok(())
+}
+
+fn render_fix_previews(
+    term: &mut Terminal,
+    lines: &[Location],
+    fixes: &[Fix],
+    primary: Option<Span>,
+    has_orphans: bool,
+    cursor: &mut CursorState,
+) -> std::io::Result<()> {
+    for (index, fix) in fixes.iter().enumerate() {
+        let continues = index + 1 < fixes.len() || has_orphans;
+        let qualified_sources: BTreeSet<&str> = fix
+            .source_edits()
+            .iter()
+            .filter_map(|edit| edit.source())
+            .collect();
+        if !qualified_sources.is_empty() {
+            let mut rendered = false;
+            for source in qualified_sources {
+                let mut source_fix = Fix::new(None::<AnnotatedString>, fix.confidence)
+                    .with_applicability(fix.applicability);
+                for source_edit in fix.source_edits() {
+                    if source_edit.source() == Some(source) {
+                        source_fix = source_fix.with_edit(source_edit.edit().clone());
+                    }
+                }
+                let source_lines: Vec<Location> = lines
+                    .iter()
+                    .filter(|line| line.filename.as_str() == source)
+                    .cloned()
+                    .collect();
+                if let Some(preview) = preview_fix_block(&source_lines, &source_fix, None) {
+                    render_diff_source(term, cursor, source);
+                    for (line, text) in &preview.before {
+                        render_diff_row(term, cursor, *line, '−', text, false);
+                    }
+                    for (line, text) in &preview.after {
+                        render_diff_row(term, cursor, *line, '+', text, true);
+                    }
+                    rendered = true;
+                }
+            }
+            if rendered {
+                render_fix_description(term, cursor, fix, continues)?;
+            }
+            continue;
+        }
+        if term.diff_style() != DiffStyle::Full
+            && let Some((line, column, insertion)) = preview_inline_insert(lines, fix, primary)
+        {
+            if column + UnicodeWidthStr::width(insertion.as_str()) + 3
+                <= cursor.content_end.saturating_sub(cursor.content_start) as usize
+            {
+                render_inline_insert(term, cursor, line.line, column, &insertion)?;
+                render_fix_description(term, cursor, fix, continues)?;
+                continue;
+            }
+        }
+
+        let Some(preview) = preview_fix_block(lines, fix, primary) else {
+            continue;
+        };
+
+        for (line, text) in &preview.before {
+            render_diff_row(term, cursor, *line, '−', text, false);
+        }
+        for (line, text) in &preview.after {
+            render_diff_row(term, cursor, *line, '+', text, true);
+        }
+        render_fix_description(term, cursor, fix, continues)?;
+    }
+    Ok(())
+}
+
+fn render_fix_description(
+    term: &mut Terminal,
+    cursor: &mut CursorState,
+    fix: &Fix,
+    continues: bool,
+) -> std::io::Result<()> {
+    let Some(description) = &fix.description else {
+        return Ok(());
+    };
+    if description.is_empty() {
+        return Ok(());
+    }
+
+    let color = Color::Green;
+    let style = Style::default().with_fg(Some(color));
+    term.put(
+        cursor.ruler_end as usize,
+        cursor.y,
+        box_charset::VERTICAL,
+        layer::CONNECTOR,
+        style.clone(),
+    );
+    cursor.y += 1;
+    let y = cursor.y;
+    let content = BBox::new(
+        Point::new(cursor.content_start as usize, y),
+        Point::new(cursor.content_end as usize, Point::MAX),
+    );
+    let bbox = term.render_text_with_box(
+        Some(
+            match fix.applicability {
+                Applicability::HasPlaceholders => "Template",
+                Applicability::MaybeIncorrect if fix.confidence == Confidence::VeryHigh => {
+                    "Suggested"
+                }
+                _ => fix.confidence.as_str(),
+            }
+            .into(),
+        ),
+        description,
+        content,
+        TextStyle::default(),
+        layer::MESSAGE,
+        PaddingValue::axes(1, 2),
+        style.clone().with_bold(true),
+        Style::default(),
+        Some(style.clone()),
+    );
+
+    let branch_row = (bbox.min.y() + bbox.max.y()) / 2;
+    for row in y..branch_row {
+        term.put(
+            cursor.ruler_end as usize,
+            row,
+            box_charset::VERTICAL,
+            layer::CONNECTOR,
+            style.clone(),
+        );
+    }
+    term.put(
+        cursor.ruler_end as usize,
+        branch_row,
+        if continues {
+            box_charset::RIGHT_CONNECTOR
+        } else {
+            box_charset::BOTTOM_LEFT_CORNER
+        },
+        layer::CONNECTOR,
+        style.clone(),
+    );
+    for x in cursor.ruler_end as usize + 1..bbox.min.x() {
+        term.put(
+            x,
+            branch_row,
+            box_charset::HORIZONTAL,
+            layer::CONNECTOR,
+            style.clone(),
+        );
+    }
+    term.put(
+        bbox.min.x(),
+        branch_row,
+        box_charset::LEFT_CONNECTOR,
+        layer::MESSAGE,
+        style.clone(),
+    );
+    if continues {
+        for row in branch_row + 1..=bbox.max.y() {
+            term.put(
+                cursor.ruler_end as usize,
+                row,
+                box_charset::VERTICAL,
+                layer::CONNECTOR,
+                style.clone(),
+            );
+        }
+    }
+    cursor.y = bbox.max.y() + 1;
+    Ok(())
+}
+
+fn render_inline_insert(
+    term: &mut Terminal,
+    cursor: &mut CursorState,
+    _line_number: u32,
+    column: usize,
+    insertion: &str,
+) -> std::io::Result<()> {
+    render_ruler(
+        term,
+        None,
+        Some(Color::Green),
+        cursor,
+        RulerKind::VerticalConnector,
+    )?;
+    let row = cursor.y - 1;
+    let x = cursor.content_start as usize + column;
+    let style = Style::default().with_fg(Some(Color::Green)).with_bold(true);
+    term.put_str(x, row, &format!("╰─+{insertion}"), layer::MESSAGE, style);
+    Ok(())
+}
+
+fn preview_inline_insert<'a>(
+    lines: &'a [Location],
+    fix: &Fix,
+    primary: Option<Span>,
+) -> Option<(&'a Location, usize, String)> {
+    let [edit] = fix.source_edits() else {
+        return None;
+    };
+    let Edit::Insert { at, text, .. } = resolve_edit(edit.edit().clone(), primary)? else {
+        return None;
+    };
+    if text.is_empty()
+        || text.as_str().contains(['\n', '\r'])
+        || UnicodeWidthStr::width(text.as_str()) > 8
+    {
+        return None;
+    }
+    let line = lines
+        .iter()
+        .find(|line| line.span().contains(&Span::from_size(at as usize, 0)))?;
+    let source = location_text(line);
+    let byte = (at as usize).checked_sub(line.line_caret as usize)?;
+    if byte > source.len() || !source.is_char_boundary(byte) {
+        return None;
+    }
+    Some((
+        line,
+        display::width(&source[..byte], 0, display::DEFAULT_TAB_WIDTH),
+        text.to_string(),
+    ))
+}
+
+fn render_diff_source(term: &mut Terminal, cursor: &mut CursorState, source: &str) {
+    let style = Style::default()
+        .with_fg(Some(Color::Cyan))
+        .with_dimmed(true);
+    term.put(
+        cursor.ruler_end as usize,
+        cursor.y,
+        box_charset::RIGHT_CONNECTOR,
+        layer::CONNECTOR,
+        style.clone(),
+    );
+    for x in cursor.ruler_end as usize + 1..cursor.content_start as usize {
+        term.put(
+            x,
+            cursor.y,
+            box_charset::HORIZONTAL,
+            layer::CONNECTOR,
+            style.clone(),
+        );
+    }
+    term.put_str(
+        cursor.content_start as usize,
+        cursor.y,
+        &format!("→ {source}"),
+        layer::MESSAGE,
+        style,
+    );
+    cursor.y += 1;
+}
+
+fn render_diff_row(
+    term: &mut Terminal,
+    cursor: &mut CursorState,
+    line_number: u32,
+    sign: char,
+    text: &str,
+    added: bool,
+) {
+    let row = cursor.y;
+    let (foreground, background) = if added {
+        (Color::Green, Color::Ansi256(22))
+    } else {
+        (Color::Red, Color::Ansi256(52))
+    };
+    let row_style = if term.diff_style() == DiffStyle::Compact {
+        Style::default().with_fg(Some(foreground))
+    } else {
+        Style::default()
+            .with_fg(Some(foreground))
+            .with_bg(Some(background))
+    };
+    let row_end =
+        (cursor.content_start as usize + 1 + UnicodeWidthStr::width(text) + 1).min(term.cols());
+    if term.diff_style() != DiffStyle::Compact {
+        term.fill_range(
+            cursor.ruler_start as usize,
+            row_end,
+            row,
+            ' ',
+            layer::MESSAGE,
+            row_style.clone(),
+        );
+    }
+    term.put_str(
+        cursor.ruler_start as usize,
+        row,
+        &format!(
+            "{:>width$}",
+            line_number,
+            width = cursor.number_width as usize
+        ),
+        layer::MESSAGE,
+        row_style.clone().with_bold(true),
+    );
+    term.put(
+        cursor.ruler_end as usize,
+        row,
+        '┃',
+        layer::MESSAGE,
+        row_style.clone().with_bold(true),
+    );
+    term.put(
+        cursor.ruler_end as usize + 1,
+        row,
+        sign,
+        layer::MESSAGE,
+        row_style.clone().with_bold(true),
+    );
+    term.put_str(
+        cursor.content_start as usize + 1,
+        row,
+        text,
+        layer::MESSAGE,
+        row_style,
+    );
+    cursor.y += 1;
 }
 
 fn render_content(
@@ -343,12 +849,19 @@ fn render_content(
     }
 
     let mut last_line_number = lines[0].line;
+    let mut active_filename = lines[0].filename.clone();
     let mut positions: HashMap<Marker, Vec<(Point, usize)>> = HashMap::new();
 
     const MIN_GAP_FOR_ELLIPSIS: u32 = 3;
 
     for mut line in lines.into_iter() {
         let current_line_number = line.line;
+        if line.filename != active_filename {
+            render_ruler(term, None, None, cursor, RulerKind::VerticalConnector)?;
+            render_filename(term, cursor, line.filename.as_str(), current_line_number, 1)?;
+            active_filename = line.filename.clone();
+            last_line_number = current_line_number;
+        }
         // Saturating: lines may be emitted out of source order (the primary line
         // is rendered first), so a later line number can be smaller.
         let gap_size = current_line_number.saturating_sub(last_line_number);
@@ -396,14 +909,8 @@ pub enum MessageType {
     Help = 1 << 1,
     /// Warning that doesn't prevent compilation
     Warning = 1 << 2,
-    /// Inserted token
-    Insert = 1 << 3,
     /// Error that prevents successful compilation
     Error = 1 << 4,
-    /// Deleted token
-    Delete = 1 << 5,
-    /// Deleted token
-    Replaced = 1 << 6,
     /// Fatal error that stops compilation immediately
     Fatal = 1 << 7,
 }
@@ -416,9 +923,6 @@ impl MessageType {
             Self::Warning => "Warning",
             Self::Error => "Error",
             Self::Fatal => "Fatal Error",
-            Self::Insert => "Insert",
-            Self::Delete => "Delete",
-            Self::Replaced => "Replaced",
         }
     }
 
@@ -429,9 +933,6 @@ impl MessageType {
             Self::Warning => Style::default().with_fg(Some(Color::Yellow)),
             Self::Error => Style::default().with_fg(Some(Color::Red)),
             Self::Fatal => Style::default().with_fg(Some(Color::Magenta)),
-            Self::Insert => Style::default().with_fg(Some(Color::Green)),
-            Self::Delete => Style::default().with_fg(Some(Color::Red)),
-            Self::Replaced => Style::default().with_fg(Some(Color::Blue)),
         }
     }
 
@@ -440,10 +941,7 @@ impl MessageType {
             MessageType::Note => 0,
             MessageType::Help => 1,
             MessageType::Warning => 2,
-            MessageType::Insert => 3,
             MessageType::Error => 4,
-            MessageType::Delete => 5,
-            MessageType::Replaced => 6,
             MessageType::Fatal => 7,
         }
     }
@@ -455,10 +953,7 @@ impl From<usize> for MessageType {
             1 => Self::Note,
             2 => Self::Help,
             4 => Self::Warning,
-            8 => Self::Insert,
             16 => Self::Error,
-            32 => Self::Delete,
-            64 => Self::Replaced,
             128 => Self::Fatal,
             _ => Self::Fatal,
         }
@@ -470,10 +965,7 @@ impl MessageType {
         Self::Note,
         Self::Help,
         Self::Warning,
-        Self::Insert,
         Self::Error,
-        Self::Delete,
-        Self::Replaced,
         Self::Fatal,
     ];
 
@@ -526,27 +1018,6 @@ fn render_marker_message(
                 Marker::Secondary {
                     message_idx, level, ..
                 } => (MessageType::from(level), message_idx.clone(), None, 1, len),
-                Marker::Insert {
-                    message_idx,
-                    confidence,
-                    ..
-                } => (MessageType::Insert, message_idx, Some(confidence), 2, len),
-                Marker::Delete {
-                    message_idx,
-                    confidence,
-                    is_replace,
-                    ..
-                } => (
-                    if is_replace {
-                        MessageType::Replaced
-                    } else {
-                        MessageType::Delete
-                    },
-                    message_idx,
-                    Some(confidence),
-                    2,
-                    len,
-                ),
             })
             .collect();
         items.sort_by_key(|(_, _, _, z, _)| *z);
@@ -554,14 +1025,7 @@ fn render_marker_message(
             .iter()
             .fold(1usize, |acc, (_, _, _, _, len)| acc.max(*len));
 
-        let mut marker_chars = vec!['~'; max_len];
-        for (t, _, _, _, len) in &items {
-            match t {
-                MessageType::Insert => marker_chars[..*len].fill('+'),
-                MessageType::Delete => marker_chars[..*len].fill('x'),
-                _ => {}
-            }
-        }
+        let marker_chars = vec!['~'; max_len];
 
         let marker_position = p.down(1);
         for (i, c) in marker_chars.into_iter().enumerate() {
@@ -642,9 +1106,11 @@ fn render_orphan_content(
     help: Vec<AnnotatedString>,
     cursor: &mut CursorState,
 ) -> std::io::Result<()> {
+    if notes.is_empty() && help.is_empty() {
+        return Ok(());
+    }
     render_ruler(term, None, None, cursor, RulerKind::VerticalConnector)?;
     render_ruler(term, None, None, cursor, RulerKind::VerticalConnector)?;
-    let mut last_connector: Option<(CursorState, Color)> = None;
     let mut orphans: Vec<_> = notes.into_iter().map(|n| (n, Level::Note)).collect();
 
     for h in help {
@@ -657,11 +1123,22 @@ fn render_orphan_content(
         let title = MessageType::from(level).as_str();
         let y = cursor.y;
 
-        last_connector = Some((*cursor, color));
-        render_ruler(term, None, Some(color), cursor, RulerKind::RightConnector)?;
+        let continues = idx + 1 < orphans_len;
+        let style = Style::default().with_fg(Some(color));
         let content = BBox::new(
-            Point::new(cursor.content_start as usize, y - 1),
+            Point::new(cursor.content_start as usize, y),
             Point::new(cursor.content_end as usize, Point::MAX),
+        );
+        term.put(
+            cursor.ruler_end as usize,
+            y,
+            if continues {
+                box_charset::RIGHT_CONNECTOR
+            } else {
+                box_charset::BOTTOM_LEFT_CORNER
+            },
+            layer::CONNECTOR,
+            style.clone(),
         );
         for x in cursor.ruler_end as usize + 1..content.min.x() {
             term.put(
@@ -669,10 +1146,10 @@ fn render_orphan_content(
                 y,
                 box_charset::HORIZONTAL,
                 layer::CONNECTOR,
-                Style::default().with_fg(Some(color)),
+                style.clone(),
             );
         }
-        let content = term.render_text_with_box(
+        let bbox = term.render_text_with_box(
             Some(title.into()),
             &orphan,
             content,
@@ -684,21 +1161,18 @@ fn render_orphan_content(
             Some(Style::default().with_fg(Some(color))),
         );
 
-        if orphans_len > idx + 1 {
-            for _ in y..=content.max.y() {
-                render_ruler(term, None, None, cursor, RulerKind::VerticalConnector)?;
+        if continues {
+            for row in y + 1..=bbox.max.y() + 1 {
+                term.put(
+                    cursor.ruler_end as usize,
+                    row,
+                    box_charset::VERTICAL,
+                    layer::CONNECTOR,
+                    style.clone(),
+                );
             }
         }
-    }
-
-    if let Some((mut cursor, color)) = last_connector {
-        render_ruler(
-            term,
-            None,
-            Some(color),
-            &mut cursor,
-            RulerKind::ClosedRightConnector,
-        )?;
+        cursor.y = bbox.max.y() + if continues { 2 } else { 1 };
     }
 
     Ok(())
@@ -715,80 +1189,6 @@ fn count_digits(mut num: usize) -> usize {
     return d;
 }
 
-fn normalize_newlines(lines: SmallVec<[Location; 1]>) -> SmallVec<[Location; 1]> {
-    let mut res: SmallVec<[Location; 1]> = smallvec![];
-
-    for line in lines {
-        let filename = line.filename;
-        let mut line_number = line.line;
-        let mut current_tokens: SmallVec<[Token; 1]> = smallvec![];
-        let mut current_line_caret = line.line_caret;
-        let mut current_offset_in_line = 0u32;
-        let start_index = res.len();
-
-        for token in line.tokens {
-            let mut text = token.text.as_str();
-            let mut caret_base = token.caret;
-
-            while let Some(index) = text.find('\n') {
-                let lower = &text[..index];
-                let upper = &text[index + 1..];
-
-                // push lower part
-                if !lower.is_empty() {
-                    current_tokens.push(Token {
-                        text: lower.into(),
-                        caret: caret_base,
-                        kind: token.kind,
-                    });
-                    current_offset_in_line += lower.len() as u32;
-                }
-
-                // finalize current line
-                res.push(Location {
-                    filename: ImmutableStr::default(),
-                    line: line_number,
-                    line_caret: current_line_caret,
-                    tokens: std::mem::take(&mut current_tokens),
-                });
-
-                // move to next line
-                line_number += 1;
-                current_line_caret = caret_base + index as u32 + 1;
-                current_offset_in_line = 0;
-
-                // continue with upper part
-                text = upper;
-                caret_base += index as u32 + 1;
-            }
-
-            if !text.is_empty() {
-                current_tokens.push(Token {
-                    text: text.into(),
-                    caret: caret_base,
-                    kind: token.kind,
-                });
-                current_offset_in_line += text.len() as u32;
-            }
-        }
-
-        if !current_tokens.is_empty() {
-            res.push(Location {
-                filename: ImmutableStr::default(),
-                line: line_number,
-                line_caret: current_line_caret,
-                tokens: current_tokens,
-            });
-        }
-
-        if start_index < res.len() {
-            res[start_index].filename = filename;
-        }
-    }
-
-    res
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Marker {
     Primary {
@@ -800,18 +1200,6 @@ enum Marker {
         level: Level,
         uid: u16,
     },
-    Insert {
-        message_idx: Option<usize>,
-        confidence: Confidence,
-        uid: u16,
-        padding: (u16 /*left*/, u16 /*right*/),
-    },
-    Delete {
-        message_idx: Option<usize>,
-        confidence: Confidence,
-        uid: u16,
-        is_replace: bool,
-    },
 }
 
 impl Marker {
@@ -819,8 +1207,6 @@ impl Marker {
         match self {
             Marker::Primary { .. } => None,
             Marker::Secondary { message_idx, .. } => *message_idx,
-            Marker::Insert { message_idx, .. } => *message_idx,
-            Marker::Delete { message_idx, .. } => *message_idx,
         }
     }
 
@@ -828,8 +1214,6 @@ impl Marker {
         match self {
             Marker::Primary { .. } => {}
             Marker::Secondary { message_idx, .. } => *message_idx = idx,
-            Marker::Insert { message_idx, .. } => *message_idx = idx,
-            Marker::Delete { message_idx, .. } => *message_idx = idx,
         }
     }
 
@@ -837,8 +1221,6 @@ impl Marker {
         match self {
             Marker::Primary { uid, .. } => *uid,
             Marker::Secondary { uid, .. } => *uid,
-            Marker::Insert { uid, .. } => *uid,
-            Marker::Delete { uid, .. } => *uid,
         }
     }
 
@@ -846,15 +1228,6 @@ impl Marker {
         match self {
             Marker::Primary { .. } => 9,
             Marker::Secondary { .. } => 8,
-            Marker::Insert { .. } => 10,
-            Marker::Delete { .. } => 10,
-        }
-    }
-
-    fn padding(&self) -> (u16, u16) {
-        match self {
-            Marker::Insert { padding, .. } => *padding,
-            _ => (0, 0),
         }
     }
 }
@@ -868,17 +1241,8 @@ struct ComputedToken {
 }
 
 impl ComputedToken {
-    fn token_width(&self) -> usize {
-        if self.kind == TokenKind::Inserted {
-            if let Some(marker) = self.markers.first() {
-                let (left_pad, right_pad) = marker.padding();
-                self.text.len() + left_pad as usize + right_pad as usize
-            } else {
-                self.text.len()
-            }
-        } else {
-            self.text.len()
-        }
+    fn token_width(&self, start_column: usize, tab_width: usize) -> usize {
+        display::width(self.text.as_str(), start_column, tab_width)
     }
 }
 
@@ -940,7 +1304,6 @@ impl ComputedToken {
 fn compute_markers(
     lines: SmallVec<[Location; 1]>,
     labels: SmallVec<[Label; 2]>,
-    mut fixit: Vec<Fix>,
 ) -> (
     SmallVec<[ComputedLocation; 1]>,
     SmallVec<[AnnotatedString; 1]>,
@@ -969,19 +1332,19 @@ fn compute_markers(
         uid += 1;
     }
 
-    for fixit in &fixit {
-        for e in &fixit.edits {
-            uids.insert(e as *const Edit as usize, uid);
-            uid += 1;
-        }
-    }
-
     for line in lines {
         let line_span = line.span();
+        let line_filename = line.filename.clone();
         // Get the primary marker so we use
         let primary_marker = labels
             .iter()
             .filter(|l| l.is_primary)
+            .filter(|label| {
+                label
+                    .source
+                    .as_ref()
+                    .is_none_or(|source| source == &line_filename)
+            })
             .filter_map(|l| {
                 if let Some(span) = l.span {
                     if line_span.contains(&span) {
@@ -996,40 +1359,15 @@ fn compute_markers(
             .next()
             .unwrap_or(Span::default());
 
-        let mut fixits = Vec::<(Edit, Option<usize>, Confidence, u16)>::new();
-
-        // Get all the fixit markers in the give locations
-        for f in fixit.iter_mut() {
-            let idx = fixits.len();
-            for e in f.edits.iter_mut() {
-                if line_span.contains(&e.span()) {
-                    let uid = uids
-                        .get(&(e as *const Edit as usize))
-                        .copied()
-                        .expect("must be precomputed");
-                    fixits.push((std::mem::take(e), None, f.confidence, uid));
-                }
-            }
-
-            let id = if let Some(d) = &f.description {
-                if d.is_empty() {
-                    None
-                } else {
-                    insert_message(d)
-                }
-            } else {
-                None
-            };
-
-            // patch the description id
-            for i in idx..fixits.len() {
-                fixits[i].1 = id;
-            }
-        }
-
         // Get all the markers in the give location
         let spans = labels
             .iter()
+            .filter(|label| {
+                label
+                    .source
+                    .as_ref()
+                    .is_none_or(|source| source == &line_filename)
+            })
             .filter(|l| line_span.intersects(&l.span.unwrap_or(primary_marker)))
             .map(|l| {
                 let uid = uids
@@ -1044,13 +1382,8 @@ fn compute_markers(
                 return (l, idx, uid);
             });
 
-        // Two passes:
-        //  1. Split or merge tokens based on marker
-        //  2. Split or merge tokens based on fixits
-
         let line = split_marker_pass(line.into(), spans, primary_marker);
-        let line = split_fixit_pass(line, fixits, primary_marker);
-        let line = fix_computed_lines(line);
+        let line = deduplicate_marker_messages(line);
 
         res.push(line);
     }
@@ -1155,194 +1488,7 @@ fn split_marker_pass<'a>(
     return new_line;
 }
 
-fn split_fixit_pass(
-    mut line: ComputedLocation,
-    mut fixits: Vec<(Edit, Option<usize>, Confidence, u16)>,
-    primary_marker: Span,
-) -> ComputedLocation {
-    let filename = std::mem::take(&mut line.filename);
-    let mut new_line = ComputedLocation {
-        filename,
-        line: line.line,
-        line_caret: line.line_caret,
-        tokens: smallvec![],
-    };
-
-    // Collect all split points from every edit
-    let mut split_points: Vec<usize> = Vec::new();
-    for (edit, _, _, _) in &mut fixits {
-        match edit {
-            Edit::Insert { at, relative, .. } => {
-                let pos = *at as usize + if *relative { primary_marker.start() } else { 0 };
-                *at = pos as u32;
-                split_points.push(pos);
-            }
-            Edit::Replace { span, relative, .. } | Edit::Delete { span, relative } => {
-                let new_span = if *relative {
-                    Span::from_size(span.start() + primary_marker.start(), span.size())
-                } else {
-                    *span
-                };
-
-                *span = new_span;
-
-                split_points.push(new_span.start());
-                split_points.push(new_span.end());
-            }
-        }
-    }
-    split_points.sort();
-    split_points.dedup();
-
-    // Pass 1: split tokens at all boundary points
-    let mut split_tokens: SmallVec<[ComputedToken; 4]> = smallvec![];
-    for tok in line.tokens.drain(..) {
-        let span = tok.span();
-        let mut splits: Vec<usize> = split_points
-            .iter()
-            .filter(|&&p| p > span.start() && p < span.end())
-            .copied()
-            .collect();
-
-        if splits.is_empty() {
-            split_tokens.push(tok);
-        } else {
-            splits.push(span.end());
-            let txt = tok.text.as_str();
-            let mut prev = span.start();
-            for split in splits {
-                let rel_start = prev - span.start();
-                let rel_end = split - span.start();
-                let text: &str = &txt[rel_start..rel_end];
-                if !text.is_empty() {
-                    split_tokens.push(ComputedToken {
-                        text: text.into(),
-                        caret: prev as u32,
-                        kind: tok.kind,
-                        markers: tok.markers.clone(),
-                    });
-                }
-                prev = split;
-            }
-        }
-    }
-
-    let mut new_tokens: SmallVec<[ComputedToken; 1]> = smallvec![];
-    for tok in split_tokens.iter_mut() {
-        let tok_span = tok.span();
-
-        // Check if any Insert lands at the start of this token
-        for (edit, message_idx, confidence, uid) in &mut fixits {
-            if let Edit::Insert {
-                at,
-                text,
-                padding,
-                relative,
-            } = edit
-            {
-                if *at as usize == tok_span.start() && !text.is_empty() {
-                    new_tokens.push(ComputedToken {
-                        text: std::mem::take(text),
-                        caret: *at,
-                        kind: TokenKind::Inserted,
-                        markers: smallvec![Marker::Insert {
-                            message_idx: *message_idx,
-                            confidence: *confidence,
-                            uid: *uid,
-                            padding: *padding
-                        }],
-                    });
-                }
-            }
-        }
-
-        // Check if this token is fully covered by a Replace or Delete
-        let mut consumed = false;
-        for (edit, message_idx, confidence, uid) in &mut fixits {
-            match edit {
-                Edit::Replace { span, text, .. } if span.contains(&tok_span) => {
-                    tok.markers.push(Marker::Delete {
-                        message_idx: *message_idx,
-                        confidence: *confidence,
-                        uid: *uid,
-                        is_replace: true,
-                    });
-                    new_tokens.push(ComputedToken {
-                        text: std::mem::take(&mut tok.text),
-                        caret: tok.caret,
-                        kind: TokenKind::Marker,
-                        markers: std::mem::take(&mut tok.markers),
-                    });
-                    consumed = true;
-
-                    // Emit the replacement text once, at the start of the replaced span
-                    if tok_span.end() == span.end() {
-                        new_tokens.push(ComputedToken {
-                            text: std::mem::take(text),
-                            caret: span.end() as u32,
-                            kind: TokenKind::Inserted,
-                            markers: smallvec![Marker::Insert {
-                                message_idx: None,
-                                confidence: *confidence,
-                                uid: *uid,
-                                padding: (0, 0)
-                            }],
-                        });
-                    }
-                    break;
-                }
-                Edit::Delete { span, .. } if span.contains(&tok_span) => {
-                    tok.markers.push(Marker::Delete {
-                        message_idx: *message_idx,
-                        confidence: *confidence,
-                        uid: *uid,
-                        is_replace: false,
-                    });
-                    new_tokens.push(ComputedToken {
-                        text: std::mem::take(&mut tok.text),
-                        caret: tok.caret,
-                        kind: TokenKind::Marker,
-                        markers: std::mem::take(&mut tok.markers),
-                    });
-                    consumed = true;
-                    break;
-                }
-                _ => {}
-            }
-        }
-
-        if !consumed {
-            new_tokens.push(std::mem::take(tok));
-        }
-    }
-
-    let end = new_tokens.last().map(|t| t.span().end()).unwrap_or(0);
-    for (edit, message_idx, confidence, uid) in &mut fixits {
-        if let Edit::Insert {
-            at, text, padding, ..
-        } = edit
-        {
-            if *at as usize >= end && !text.is_empty() {
-                new_tokens.push(ComputedToken {
-                    text: std::mem::take(text),
-                    caret: *at,
-                    kind: TokenKind::Inserted,
-                    markers: smallvec![Marker::Insert {
-                        message_idx: *message_idx,
-                        confidence: *confidence,
-                        uid: *uid,
-                        padding: *padding
-                    }],
-                });
-            }
-        }
-    }
-
-    new_line.tokens = new_tokens;
-    return new_line;
-}
-
-fn fix_computed_lines(mut line: ComputedLocation) -> ComputedLocation {
+fn deduplicate_marker_messages(mut line: ComputedLocation) -> ComputedLocation {
     // 1. Merge Tokens:
     //      tok1.span() == tok2.span() && tok1.kind == tok2.kind -> merge
     // 2. remove message id from the consecutive markers with same id and kind is marker
@@ -1530,14 +1676,21 @@ impl Terminal {
         let mut max_bottom_padding = 0usize;
 
         // Calculate column positions for each token relative to line start
-        let mut insert_offset = 0;
+        let mut byte_end = line_caret as usize;
+        let mut display_end = 0usize;
+        let mut token_widths = Vec::with_capacity(tokens.len());
         let token_columns: Vec<usize> = tokens
             .iter()
             .map(|tok| {
-                let col = tok.caret.saturating_sub(line_caret) as usize + insert_offset;
-                if tok.kind == TokenKind::Inserted {
-                    insert_offset += tok.token_width()
+                let byte_start = tok.caret as usize;
+                let gap = byte_start.saturating_sub(byte_end);
+                let col = display_end + gap;
+                if tok.kind != TokenKind::Inserted {
+                    byte_end = byte_start + tok.text.len();
                 }
+                let width = tok.token_width(col, self.tab_width());
+                token_widths.push(width);
+                display_end = col + width;
                 col
             })
             .collect();
@@ -1547,8 +1700,8 @@ impl Terminal {
 
         let max_col = token_columns
             .iter()
-            .zip(&tokens)
-            .map(|(&col, tok)| col + tok.token_width())
+            .zip(&token_widths)
+            .map(|(&col, &width)| col + width)
             .max()
             .unwrap_or(0);
 
@@ -1577,11 +1730,12 @@ impl Terminal {
 
                 // Render the token
                 let x = render_start_x + tok_col;
-                let (_, bottom_padding) = self.render_token(tok, x, cursor.y - 1, positions)?;
+                let (_, bottom_padding) =
+                    self.render_token(tok, x, cursor.y - 1, tok_col, positions)?;
                 max_bottom_padding = max_bottom_padding.max(bottom_padding);
 
                 // Update current column to the end of this token
-                current_col = tok_col + tok.token_width();
+                current_col = tok_col + token_widths[i];
             }
 
             let new_y = cursor.y + max_bottom_padding;
@@ -1595,7 +1749,7 @@ impl Terminal {
 
             for (i, tok) in tokens.iter().enumerate() {
                 let tok_col = token_columns[i];
-                let tok_end = tok_col + tok.token_width();
+                let tok_end = tok_col + token_widths[i];
 
                 if tok_end > visible_end {
                     break;
@@ -1615,7 +1769,8 @@ impl Terminal {
 
                 // Render token
                 let x = render_start_x + tok_col;
-                let (_, bottom_padding) = self.render_token(tok, x, cursor.y - 1, positions)?;
+                let (_, bottom_padding) =
+                    self.render_token(tok, x, cursor.y - 1, tok_col, positions)?;
                 max_bottom_padding = max_bottom_padding.max(bottom_padding);
                 current_col = tok_end;
             }
@@ -1639,9 +1794,9 @@ impl Terminal {
                 .iter()
                 .enumerate()
                 .filter(|(_, tok)| !tok.markers.is_empty())
-                .flat_map(|(i, tok)| {
+                .flat_map(|(i, _tok)| {
                     let start = token_columns[i];
-                    let end = start + tok.token_width();
+                    let end = start + token_widths[i];
                     vec![start, end]
                 })
                 .collect();
@@ -1686,7 +1841,7 @@ impl Terminal {
             // Render tokens in visible range
             for (i, tok) in tokens.iter().enumerate() {
                 let tok_col = token_columns[i];
-                let tok_end = tok_col + tok.token_width();
+                let tok_end = tok_col + token_widths[i];
 
                 // Skip tokens outside visible range
                 if tok_end <= visible_start || tok_col >= visible_end {
@@ -1708,50 +1863,71 @@ impl Terminal {
                 if tok_col < visible_start {
                     // Token starts before visible range - clip it
                     let clip_amount = visible_start - tok_col;
-                    if clip_amount >= tok.text.len() {
+                    if clip_amount >= token_widths[i] {
                         continue;
                     }
 
-                    let visible_text = &tok.text.as_str()[clip_amount..];
+                    let (visible_text, visible_width) = display::window(
+                        tok.text.as_str(),
+                        clip_amount,
+                        visible_end.saturating_sub(visible_start),
+                        self.tab_width(),
+                    );
                     let marker_point = Point::new(x, cursor.y - 1);
                     let style = self.token_style(tok);
-                    self.put_str(x, cursor.y - 1, visible_text, layer::SYNTAX, style);
+                    self.put_str_at_column(
+                        x,
+                        cursor.y - 1,
+                        &visible_text,
+                        layer::SYNTAX,
+                        style,
+                        visible_start,
+                    );
 
                     for marker in &tok.markers {
                         positions
                             .entry(*marker)
                             .or_insert(vec![])
-                            .push((marker_point, visible_text.len()));
+                            .push((marker_point, visible_width));
                         if marker.message_idx().is_some() {
                             max_bottom_padding = max_bottom_padding.max(2);
                         } else {
                             max_bottom_padding = max_bottom_padding.max(1);
                         }
                     }
-                    current_col = visible_start + visible_text.len();
+                    current_col = visible_start + visible_width;
                 } else if tok_end > visible_end {
                     // Token extends beyond visible range
-                    let visible_len = visible_end.saturating_sub(tok_col).min(tok.text.len());
-                    let visible_text = &tok.text.as_str()[..visible_len];
+                    let max_width = visible_end.saturating_sub(tok_col);
+                    let (visible_text, visible_width) =
+                        display::window(tok.text.as_str(), 0, max_width, self.tab_width());
                     let marker_point = Point::new(x, cursor.y - 1);
                     let style = self.token_style(tok);
-                    self.put_str(x, cursor.y - 1, visible_text, layer::SYNTAX, style);
+                    self.put_str_at_column(
+                        x,
+                        cursor.y - 1,
+                        &visible_text,
+                        layer::SYNTAX,
+                        style,
+                        tok_col,
+                    );
 
                     for marker in &tok.markers {
                         positions
                             .entry(*marker)
                             .or_insert(vec![])
-                            .push((marker_point, visible_text.len()));
+                            .push((marker_point, visible_width));
                         if marker.message_idx().is_some() {
                             max_bottom_padding = max_bottom_padding.max(2);
                         } else {
                             max_bottom_padding = max_bottom_padding.max(1);
                         }
                     }
-                    current_col = tok_col + visible_len;
+                    current_col = tok_col + visible_width;
                 } else {
                     // Token fully visible
-                    let (_, bottom_padding) = self.render_token(tok, x, cursor.y - 1, positions)?;
+                    let (_, bottom_padding) =
+                        self.render_token(tok, x, cursor.y - 1, tok_col, positions)?;
                     max_bottom_padding = max_bottom_padding.max(bottom_padding);
                     current_col = tok_end;
                 }
@@ -1782,41 +1958,29 @@ impl Terminal {
         tok: &ComputedToken,
         x: usize,
         y: usize,
+        source_column: usize,
         positions: &mut HashMap<Marker, Vec<(Point, usize)>>,
     ) -> std::io::Result<(usize, usize)> {
         let mut current_x = x;
         let mut padding_bottom = 0usize;
 
-        // Apply left padding for inserted tokens
-        if tok.kind == TokenKind::Inserted {
-            if let Some(marker) = tok.markers.first() {
-                let (left_pad, _) = marker.padding();
-                if left_pad > 0 {
-                    current_x = self.put_str(current_x, y, " ", layer::SYNTAX, Style::default());
-                }
-            }
-        }
-
         let style = self.token_style(tok);
         let marker_point = Point::new(current_x, y);
-        current_x = self.put_str(current_x, y, tok.text.as_str(), layer::SYNTAX, style);
-
-        // Apply right padding for inserted tokens
-        if tok.kind == TokenKind::Inserted {
-            if let Some(marker) = tok.markers.first() {
-                let (_, right_pad) = marker.padding();
-                if right_pad > 0 {
-                    current_x = self.put_str(current_x, y, " ", layer::SYNTAX, Style::default());
-                }
-            }
-        }
+        current_x = self.put_str_at_column(
+            current_x,
+            y,
+            tok.text.as_str(),
+            layer::SYNTAX,
+            style,
+            source_column,
+        );
 
         // Track position for each marker on this token
         for marker in &tok.markers {
-            positions
-                .entry(*marker)
-                .or_insert(vec![])
-                .push((marker_point, tok.text.len()));
+            positions.entry(*marker).or_insert(vec![]).push((
+                marker_point,
+                display::width(tok.text.as_str(), source_column, self.tab_width()),
+            ));
             // Only track markers with messages and calculate padding for them
             if marker.message_idx().is_some() {
                 // Calculate padding for markers with messages
@@ -1839,18 +2003,6 @@ impl Terminal {
                 match dominant {
                     Marker::Primary { level, .. } | Marker::Secondary { level, .. } => {
                         Style::new().with_fg(Some(level.color())).with_bold(true)
-                    }
-                    Marker::Delete { is_replace, .. } => if *is_replace {
-                        MessageType::Replaced
-                    } else {
-                        MessageType::Delete
-                    }
-                    .style()
-                    .with_dimmed(true)
-                    .with_strikethrough(true),
-                    Marker::Insert { .. } => {
-                        // Should not happen on existing tokens
-                        Style::default()
                     }
                 }
             }
@@ -1897,7 +2049,7 @@ impl Terminal {
                 new_list.push((id, l as usize, confidence));
             }
 
-            let tmp_width = MAX_MESSAGE_BOX_WIDTH - if is_single_message { 0 } else { 2 };
+            let tmp_width = self.max_message_width() - if is_single_message { 0 } else { 2 };
             let mut offset = (2 /*'[' and ']'*/ + 1 /*' '*/ + l.as_str().len() + 1/*bullet point*/)
                 * (!is_single_message as usize);
 
@@ -1918,6 +2070,28 @@ impl Terminal {
 
             max_width = max_width.max(natural_width);
             max_height += natural_height;
+        }
+
+        // A single annotation box should use the message's natural outer
+        // width. Measuring only the content and then using that value as the
+        // *outer* box width subtracts padding twice and causes eager wrapping.
+        if is_single_message {
+            let (id, bitmask, confidence) = new_list[0];
+            let level = MessageType::from(bitmask);
+            let mut message = AnnotatedString::builder();
+            if let Some(confidence) = confidence {
+                message = message.styled(format!("{}: ", confidence.as_str()), confidence.style());
+            }
+            let message = message.extend(strings[id].clone()).build();
+            let content_limit = self
+                .max_message_width()
+                .saturating_sub(padding.horizontal());
+            let (content_width, content_height) =
+                Self::measure_text(&message, content_limit, TextStyle::default());
+            max_width = (content_width + padding.horizontal())
+                .max(level.as_str().len() + 4)
+                .min(container.width());
+            max_height = content_height + padding.vertical();
         }
 
         let mut position = if max_width <= container.width() && max_height <= container.height() {
@@ -2042,7 +2216,7 @@ impl Terminal {
             let msg_container = BBox::new(
                 Point::new(cursor.x, cursor.y),
                 Point::new(
-                    cursor.x + MAX_MESSAGE_BOX_WIDTH - padding.horizontal(),
+                    cursor.x + self.max_message_width() - padding.horizontal(),
                     Point::MAX,
                 ),
             );
@@ -2634,15 +2808,22 @@ impl Terminal {
 
 #[cfg(test)]
 mod tests {
-    use super::render_diagnostic;
-    use crate::basic::{Diagnostic, Label, Level};
+    use super::{CursorState, render_diagnostic, render_diff_row};
+    use crate::basic::{
+        Confidence, Diagnostic, Edit, Fix, Label, LabelGroupId, LabelRelation, Level,
+    };
     use crate::location::{Location, TokenKind};
+    use crate::renderer::fix_preview::{preview_fix, preview_fix_block};
     use crate::renderer::terminal::Terminal;
     use crate::span::Span;
 
     /// Render a Diagnostic to plain text (no color).
     fn render_to_string(d: Diagnostic) -> String {
-        let mut term = Terminal::with_width(80);
+        render_to_string_width(d, 80)
+    }
+
+    fn render_to_string_width(d: Diagnostic, width: u16) -> String {
+        let mut term = Terminal::with_width(width);
         render_diagnostic(&mut term, d).unwrap();
         let mut buf = termcolor::Buffer::no_color();
         term.flush(&mut buf).unwrap();
@@ -2664,10 +2845,16 @@ mod tests {
         let mut d = Diagnostic::default();
         d.lines.push(line1);
         d.lines.push(line5);
-        d.labels
-            .push(Label::primary(Some(Span::from_size(20, 4)), "redefinition", Level::Error));
-        d.labels
-            .push(Label::secondary(Some(Span::from_size(0, 5)), "first defined here", Level::Note));
+        d.labels.push(Label::primary(
+            Some(Span::from_size(20, 4)),
+            "redefinition",
+            Level::Error,
+        ));
+        d.labels.push(Label::secondary(
+            Some(Span::from_size(0, 5)),
+            "first defined here",
+            Level::Note,
+        ));
 
         let out = render_to_string(d);
         let beta = out.find("beta").expect("primary line rendered");
@@ -2675,6 +2862,503 @@ mod tests {
         assert!(
             beta < alpha,
             "primary line (5/`beta`) must render before earlier secondary (1/`alpha`):\n{out}"
+        );
+    }
+
+    #[test]
+    fn replacement_preview_is_applied_once() {
+        let line = Location::plain("t.dl", 1, 0, "%x = arith.constant 42;", 0);
+        let span = Span::from_size(5, "arith.constant".len());
+        let fix = Fix::replace(span, "arith.const", Some("canonical spelling"));
+        let (_, before, after) = preview_fix(&[line], &fix, Some(span)).unwrap();
+        assert_eq!(before, "%x = arith.constant 42;");
+        assert_eq!(after, "%x = arith.const 42;");
+    }
+
+    #[test]
+    fn alternative_fixes_do_not_interfere() {
+        let line = Location::plain("t.dl", 1, 0, "%mask = 0q1010;", 0);
+        let binary = Fix::replace(Span::from_size(9, 1), "b", Some("binary"));
+        let decimal = Fix::replace(Span::from_size(8, 6), "10", Some("decimal"));
+        let (_, _, binary_after) = preview_fix(&[line.clone()], &binary, None).unwrap();
+        let (_, _, decimal_after) = preview_fix(&[line], &decimal, None).unwrap();
+        assert_eq!(binary_after, "%mask = 0b1010;");
+        assert_eq!(decimal_after, "%mask = 10;");
+    }
+
+    #[test]
+    fn rendered_replacement_has_separate_before_and_after_lines() {
+        let line = Location::plain("t.dl", 1, 0, "%x = arith.constant 42;", 0);
+        let span = Span::from_size(5, "arith.constant".len());
+        let mut diagnostic = Diagnostic::default();
+        diagnostic.lines.push(line);
+        diagnostic
+            .labels
+            .push(Label::primary(Some(span), "deprecated", Level::Warning));
+        diagnostic.fixit.push(Fix::replace(
+            span,
+            "arith.const",
+            Some("canonical spelling"),
+        ));
+        let output = render_to_string(diagnostic);
+        assert!(output.contains("┃− %x = arith.constant 42;"), "{output}");
+        assert!(output.contains("┃+ %x = arith.const 42;"), "{output}");
+        assert!(!output.contains("arith.constantarith.const"), "{output}");
+    }
+
+    #[test]
+    fn short_insertion_is_rendered_inline() {
+        let line = Location::plain("t.dl", 1, 0, "func @f({", 0);
+        let span = Span::from_size(8, 1);
+        let mut diagnostic = Diagnostic::default();
+        diagnostic.lines.push(line);
+        diagnostic.labels.push(Label::primary(
+            Some(span),
+            "missing delimiter",
+            Level::Error,
+        ));
+        diagnostic
+            .fixit
+            .push(Fix::insert(8, ")", Some("insert it")));
+
+        let output = render_to_string(diagnostic);
+        assert!(output.contains("╰─+)"), "{output}");
+        assert!(!output.contains("┃−"), "{output}");
+    }
+
+    #[test]
+    fn unicode_marker_splitting_preserves_source_spacing() {
+        let source = "%résultat = custom.op \"λ-value\" : !str;";
+        let start = source.find("λ-value").unwrap();
+        let span = Span::from_size(start, "λ-value".len());
+        let mut diagnostic = Diagnostic::default();
+        diagnostic
+            .lines
+            .push(Location::plain("t.dl", 1, 0, source, 0));
+        diagnostic
+            .labels
+            .push(Label::primary(Some(span), "invalid value", Level::Error));
+
+        let output = render_to_string(diagnostic);
+        assert!(output.contains(source), "{output}");
+        assert!(output.contains("[t.dl:1:24]"), "{output}");
+        assert!(!output.contains("\" λ-value \""), "{output}");
+        let underline = output.lines().find(|line| line.contains('~')).unwrap();
+        assert_eq!(
+            underline
+                .chars()
+                .filter(|character| *character == '~')
+                .count(),
+            7
+        );
+    }
+
+    #[test]
+    fn alternative_fix_blocks_align_and_close_their_connectors() {
+        let line = Location::plain("t.dl", 1, 0, "%mask = 0q1010;", 0);
+        let span = Span::from_size(9, 1);
+        let mut diagnostic = Diagnostic::default();
+        diagnostic.lines.push(line);
+        diagnostic
+            .labels
+            .push(Label::primary(Some(span), "unknown base", Level::Error));
+        diagnostic
+            .fixit
+            .push(Fix::replace(span, "b", Some("write in binary")));
+        diagnostic.fixit.push(Fix::replace(
+            Span::from_size(8, 6),
+            "10",
+            Some("write in decimal"),
+        ));
+
+        let output = render_to_string(diagnostic);
+        assert!(output.contains("┃+ %mask = 0b1010;"), "{output}");
+        assert!(output.contains("┃+ %mask = 10;"), "{output}");
+        assert!(output.contains("├─┤ write in binary"), "{output}");
+        assert!(output.contains("╰─┤ write in decimal"), "{output}");
+        assert!(!output.trim_end().ends_with('│'), "{output}");
+    }
+
+    #[test]
+    fn notes_and_help_share_one_continuous_spine() {
+        let line = Location::plain("t.dl", 1, 0, "broken", 0);
+        let span = Span::from_size(0, 6);
+        let mut diagnostic = Diagnostic::default();
+        diagnostic.lines.push(line);
+        diagnostic
+            .labels
+            .push(Label::primary(Some(span), "invalid", Level::Error));
+        diagnostic.notes.push("context".into());
+        diagnostic.help.push("repair it".into());
+
+        let output = render_to_string(diagnostic);
+        assert!(output.contains("├─╭─ Note"), "{output}");
+        assert!(output.contains("│ ╰"), "{output}");
+        assert!(output.contains("╰─╭─ Help"), "{output}");
+    }
+
+    #[test]
+    fn grouped_children_render_as_a_compact_tree() {
+        let group = LabelGroupId::new(0);
+        let mut primary = Label::primary(
+            Some(Span::from_size(5, 4)),
+            "wrong argument count",
+            Level::Error,
+        );
+        primary.group = Some(group);
+        primary.relation = LabelRelation::GroupAnchor;
+        let child = |span, message, level| {
+            Label::secondary(Some(span), message, level).grouped(group, LabelRelation::GroupChild)
+        };
+        let mut diagnostic = Diagnostic::default();
+        diagnostic
+            .lines
+            .push(Location::plain("t.dl", 1, 0, "call @add(%a, %b, %c)", 0));
+        diagnostic.labels.push(primary);
+        diagnostic
+            .labels
+            .push(child(Span::from_size(10, 2), "first argument", Level::Note));
+        diagnostic.labels.push(child(
+            Span::from_size(18, 2),
+            "unexpected argument",
+            Level::Error,
+        ));
+
+        let output = render_to_string(diagnostic);
+        assert!(output.contains("├─ first argument"), "{output}");
+        assert!(output.contains("╰─ unexpected argument"), "{output}");
+        assert!(!output.contains("╭─ Note"), "{output}");
+    }
+
+    #[test]
+    fn multiline_primary_span_marks_every_intersecting_line() {
+        let mut diagnostic = Diagnostic::default();
+        diagnostic
+            .lines
+            .push(Location::plain("t.dl", 1, 0, "call(", 0));
+        diagnostic
+            .lines
+            .push(Location::plain("", 2, 6, "  value)", 6));
+        diagnostic.labels.push(Label::primary(
+            Some(Span::new(0, 14)),
+            "invalid call",
+            Level::Error,
+        ));
+
+        let output = render_to_string(diagnostic);
+        assert!(output.contains("1 | call("), "{output}");
+        assert!(output.contains("2 |   value)"), "{output}");
+        assert!(output.matches('~').count() >= 10, "{output}");
+    }
+
+    #[test]
+    fn narrow_terminal_wraps_without_exceeding_its_width() {
+        let source = "界界 call @function_with_a_long_name(%argument)";
+        let mut diagnostic = Diagnostic::default();
+        diagnostic
+            .lines
+            .push(Location::plain("narrow.dl", 1, 0, source, 0));
+        diagnostic.labels.push(Label::primary(
+            Some(Span::from_size(7, 31)),
+            "a deliberately long diagnostic message that must wrap safely",
+            Level::Error,
+        ));
+        diagnostic
+            .notes
+            .push("additional context that also needs wrapping".into());
+
+        let output = render_to_string_width(diagnostic, 40);
+        for line in output.lines() {
+            assert!(
+                unicode_width::UnicodeWidthStr::width(line) <= 40,
+                "line exceeds terminal width: {line:?}\n{output}"
+            );
+        }
+    }
+
+    #[test]
+    fn multiline_replacement_renders_as_one_diff_block() {
+        let lines = vec![
+            Location::plain("t.dl", 1, 0, "foo(", 0),
+            Location::plain("", 2, 5, "  old", 5),
+            Location::plain("", 3, 11, ")", 11),
+        ];
+        let replacement = Fix::replace(Span::new(0, 12), "bar()", Some("simplify call"));
+        let preview = preview_fix_block(&lines, &replacement, None).unwrap();
+        assert_eq!(
+            preview.before,
+            vec![
+                (1, "foo(".to_string()),
+                (2, "  old".to_string()),
+                (3, ")".to_string())
+            ]
+        );
+        assert_eq!(preview.after, vec![(1, "bar()".to_string())]);
+
+        let mut diagnostic = Diagnostic::default();
+        diagnostic.lines.extend(lines);
+        diagnostic.labels.push(Label::primary(
+            Some(Span::from_size(0, 4)),
+            "replace call",
+            Level::Error,
+        ));
+        diagnostic.fixit.push(replacement);
+        let output = render_to_string(diagnostic);
+        assert!(output.contains("1 ┃− foo("), "{output}");
+        assert!(output.contains("2 ┃−   old"), "{output}");
+        assert!(output.contains("3 ┃− )"), "{output}");
+        assert!(output.contains("1 ┃+ bar()"), "{output}");
+    }
+
+    #[test]
+    fn snapshot_replacement_with_suggestion_box() {
+        let mut diagnostic = Diagnostic::default();
+        diagnostic
+            .lines
+            .push(Location::plain("t.dl", 1, 0, "%mask = 0q;", 0));
+        diagnostic.labels.push(Label::primary(
+            Some(Span::from_size(9, 1)),
+            "unknown base",
+            Level::Error,
+        ));
+        diagnostic
+            .fixit
+            .push(Fix::replace(Span::from_size(9, 1), "b", Some("binary")));
+
+        let output = render_to_string(diagnostic);
+        assert_eq!(
+            output,
+            concat!(
+                "error: unknown base\n",
+                "   ├─[t.dl:1:10]\n",
+                "   │\n",
+                " 1 | %mask = 0q;\n",
+                "   ┆          ~\n",
+                "   │\n",
+                " 1 ┃− %mask = 0q;\n",
+                " 1 ┃+ %mask = 0b;\n",
+                "   │\n",
+                "   │ ╭─ Suggested ────╮\n",
+                "   ╰─┤ binary         │\n",
+                "     ╰────────────────╯",
+            )
+        );
+    }
+
+    #[test]
+    fn fix_box_has_a_connected_spacer_after_diff() {
+        let mut diagnostic = Diagnostic::default();
+        diagnostic
+            .lines
+            .push(Location::plain("t.dl", 1, 0, "old", 0));
+        diagnostic.labels.push(Label::primary(
+            Some(Span::from_size(0, 3)),
+            "replace",
+            Level::Error,
+        ));
+        diagnostic
+            .fixit
+            .push(Fix::replace(Span::from_size(0, 3), "new", Some("use new")));
+
+        let output = render_to_string(diagnostic);
+        assert!(
+            output.contains("┃+ new\n   │\n   │ ╭─ Suggested"),
+            "{output}"
+        );
+        assert!(output.contains("   ╰─┤ use new"), "{output}");
+    }
+
+    #[test]
+    fn diff_background_connects_line_number_to_ruler() {
+        let mut terminal = Terminal::with_width(40);
+        let mut cursor = CursorState {
+            x: 0,
+            y: 0,
+            ruler_start: 1,
+            ruler_end: 3,
+            content_start: 5,
+            content_end: 40,
+            number_width: 1,
+        };
+        render_diff_row(&mut terminal, &mut cursor, 1, '−', "old", false);
+
+        for column in cursor.ruler_start..=cursor.ruler_end {
+            let cell = terminal.get(column as usize, 0).unwrap();
+            assert!(
+                cell.style.bg().is_some(),
+                "missing diff background at gutter column {column}"
+            );
+        }
+    }
+
+    #[test]
+    fn annotation_box_keeps_natural_single_line_width() {
+        let mut diagnostic = Diagnostic::default();
+        diagnostic
+            .lines
+            .push(Location::plain("t.dl", 1, 0, "%left, %right", 0));
+        diagnostic.labels.push(Label::primary(
+            Some(Span::from_size(0, 6)),
+            "type mismatch",
+            Level::Error,
+        ));
+        diagnostic.labels.push(Label::secondary(
+            Some(Span::from_size(7, 6)),
+            "right value is `!f32`",
+            Level::Error,
+        ));
+
+        let output = render_to_string(diagnostic);
+        assert!(output.contains("right value is `!f32`"), "{output}");
+        assert!(!output.contains("right value is\n"), "{output}");
+    }
+
+    #[test]
+    fn tabs_use_stable_source_tab_stops() {
+        let mut diagnostic = Diagnostic::default();
+        diagnostic
+            .lines
+            .push(Location::plain("tabs.dl", 1, 0, "\tλ-value", 0));
+        diagnostic.labels.push(Label::primary(
+            Some(Span::from_size(1, "λ".len())),
+            "invalid value",
+            Level::Error,
+        ));
+
+        let output = render_to_string(diagnostic);
+        assert!(output.contains("[tabs.dl:1:5]"), "{output}");
+        assert!(output.contains("|     λ-value"), "{output}");
+        assert!(!output.contains('\t'), "{output:?}");
+    }
+
+    #[test]
+    fn crlf_is_split_without_rendering_carriage_returns() {
+        let source = "first\r\n\tbad";
+        let bad = source.find("bad").unwrap();
+        let mut diagnostic = Diagnostic::default();
+        diagnostic
+            .lines
+            .push(Location::plain("crlf.dl", 1, 0, source, 0));
+        diagnostic.labels.push(Label::primary(
+            Some(Span::from_size(bad, 3)),
+            "invalid",
+            Level::Error,
+        ));
+
+        let output = render_to_string(diagnostic);
+        assert!(output.contains("[crlf.dl:2:5]"), "{output}");
+        assert!(!output.contains('\r'), "{output:?}");
+    }
+
+    #[test]
+    fn source_qualified_labels_render_separate_file_sections() {
+        let mut diagnostic = Diagnostic::default();
+        diagnostic
+            .lines
+            .push(Location::plain("a.dl", 3, 0, "use @item", 0));
+        diagnostic
+            .lines
+            .push(Location::plain("b.dl", 9, 0, "def @item", 0));
+        diagnostic.labels.push(Label::primary_in(
+            "a.dl",
+            Span::from_size(4, 5),
+            "unavailable item",
+            Level::Error,
+        ));
+        diagnostic.labels.push(Label::secondary_in(
+            "b.dl",
+            Span::from_size(4, 5),
+            "defined here",
+            Level::Note,
+        ));
+
+        let output = render_to_string(diagnostic);
+        assert!(output.contains("[a.dl:3:5]"), "{output}");
+        assert!(output.contains("[b.dl:9:1]"), "{output}");
+        assert!(output.contains("├─[b.dl:9:1]"), "{output}");
+        assert!(output.contains("use @item"), "{output}");
+        assert!(output.contains("def @item"), "{output}");
+    }
+
+    #[test]
+    fn stress_unicode_spans_and_terminal_widths_do_not_panic_or_overrun() {
+        let alphabet = ['a', ' ', '\t', 'λ', '界', '🙂', '\u{301}'];
+        let mut seed = 0x5eed_u64;
+        for case in 0..128 {
+            let mut source = String::new();
+            for _ in 0..24 {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                source.push(alphabet[(seed as usize) % alphabet.len()]);
+            }
+            let boundaries: Vec<usize> = source
+                .char_indices()
+                .map(|(index, _)| index)
+                .chain(std::iter::once(source.len()))
+                .collect();
+            let start_index = case % (boundaries.len() - 1);
+            let start = boundaries[start_index];
+            let end = boundaries[(start_index + 1).min(boundaries.len() - 1)];
+            let mut diagnostic = Diagnostic::default();
+            diagnostic
+                .lines
+                .push(Location::plain("stress.dl", 1, 0, source.clone(), 0));
+            diagnostic.labels.push(Label::primary(
+                Some(Span::new(start, end)),
+                "randomized Unicode diagnostic message",
+                Level::Error,
+            ));
+            let width = 40 + (case % 41) as u16;
+            let output = render_to_string_width(diagnostic, width);
+            for line in output.lines() {
+                assert!(
+                    unicode_width::UnicodeWidthStr::width(line) <= width as usize,
+                    "case {case}, width {width}, line {line:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn source_qualified_fix_previews_each_file_deterministically() {
+        let mut diagnostic = Diagnostic::default();
+        diagnostic
+            .lines
+            .push(Location::plain("a.dl", 1, 0, "old", 0));
+        diagnostic
+            .lines
+            .push(Location::plain("b.dl", 1, 0, "old", 0));
+        diagnostic.labels.push(Label::primary_in(
+            "a.dl",
+            Span::new(0, 3),
+            "rename",
+            Level::Error,
+        ));
+        diagnostic.fixit.push(
+            Fix::new(Some("rename both"), Confidence::VeryHigh)
+                .with_edit_in(
+                    "b.dl",
+                    Edit::Replace {
+                        span: Span::new(0, 3),
+                        text: "new".into(),
+                        relative: false,
+                    },
+                )
+                .with_edit_in(
+                    "a.dl",
+                    Edit::Replace {
+                        span: Span::new(0, 3),
+                        text: "new".into(),
+                        relative: false,
+                    },
+                ),
+        );
+        let output = render_to_string(diagnostic);
+        assert_eq!(output.matches("┃+ new").count(), 2, "{output}");
+        let source_headers: Vec<_> = output.lines().filter(|line| line.contains("→ ")).collect();
+        assert_eq!(source_headers.len(), 2, "{output}");
+        assert!(
+            source_headers.iter().all(|line| line.contains("├─→")),
+            "every diff source header must branch continuously from the ruler:\n{output}"
         );
     }
 }

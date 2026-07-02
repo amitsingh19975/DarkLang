@@ -98,7 +98,8 @@ impl Location {
 pub struct LocationBuilder(Location);
 
 impl LocationBuilder {
-    pub fn build(self) -> Location {
+    pub fn build(mut self) -> Location {
+        self.0.tokens.sort_by_key(|token| token.caret);
         self.0
     }
 

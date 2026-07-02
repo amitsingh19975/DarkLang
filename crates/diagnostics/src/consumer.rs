@@ -10,6 +10,7 @@ use termcolor::{StandardStream, StandardStreamLock, WriteColor};
 
 use crate::{
     basic::Diagnostic,
+    config::RendererConfig,
     renderer::{render::render_diagnostic, terminal::Terminal},
 };
 
@@ -178,12 +179,18 @@ impl<'a> std::fmt::Write for FileLock<'a> {
 #[derive(Debug)]
 pub struct StreamConsumer {
     inner: RwLock<StreamConsumerInner>,
+    config: RendererConfig,
 }
 
 impl StreamConsumer {
     pub fn new(fd: Fd) -> Self {
+        Self::with_config(fd, RendererConfig::default())
+    }
+
+    pub fn with_config(fd: Fd, config: RendererConfig) -> Self {
         Self {
             inner: RwLock::new(StreamConsumerInner::new(fd)),
+            config: config.normalized(),
         }
     }
 
@@ -205,6 +212,13 @@ impl StreamConsumer {
             .clone()
     }
 
+    pub fn stdout_with_config(choice: ColorChoice, config: RendererConfig) -> Arc<dyn Consumer> {
+        Arc::new(StreamConsumer::with_config(
+            Fd::Stream(StandardStream::stdout(choice.into())),
+            config,
+        ))
+    }
+
     pub fn stderr(mut choice: ColorChoice) -> Arc<dyn Consumer> {
         static INSTANCE: OnceLock<Arc<StreamConsumer>> = OnceLock::new();
         if choice == ColorChoice::Auto && !std::io::stderr().is_terminal() {
@@ -218,13 +232,20 @@ impl StreamConsumer {
             })
             .clone()
     }
+
+    pub fn stderr_with_config(choice: ColorChoice, config: RendererConfig) -> Arc<dyn Consumer> {
+        Arc::new(StreamConsumer::with_config(
+            Fd::Stream(StandardStream::stderr(choice.into())),
+            config,
+        ))
+    }
 }
 
 impl Consumer for StreamConsumer {
     fn consume(&self, d: Diagnostic) -> std::io::Result<()> {
         let mut inner = self.inner.write().expect("Unable to lock the stream");
         let mut guard = inner.lock()?;
-        let mut term = Terminal::new();
+        let mut term = Terminal::with_config(&self.config);
         render_diagnostic(&mut term, d)?;
         term.flush(&mut guard)?;
         guard.reset()?;
@@ -241,12 +262,18 @@ impl Consumer for StreamConsumer {
 /// Use in tests: `consumer.take()` → collected output.
 pub struct StringConsumer {
     buf: std::sync::Mutex<Vec<u8>>,
+    config: RendererConfig,
 }
 
 impl StringConsumer {
     pub fn new() -> Arc<Self> {
+        Self::with_config(RendererConfig::default())
+    }
+
+    pub fn with_config(config: RendererConfig) -> Arc<Self> {
         Arc::new(Self {
             buf: std::sync::Mutex::new(Vec::new()),
+            config: config.normalized(),
         })
     }
 
@@ -264,7 +291,7 @@ impl StringConsumer {
 
 impl Consumer for StringConsumer {
     fn consume(&self, d: Diagnostic) -> std::io::Result<()> {
-        let mut term = Terminal::new();
+        let mut term = Terminal::with_config(&self.config);
         render_diagnostic(&mut term, d)?;
         // Flush to a no-color buffer → plain text
         let mut buf_writer = termcolor::Buffer::no_color();
