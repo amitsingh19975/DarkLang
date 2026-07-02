@@ -188,12 +188,15 @@ impl<T, K: ArenaKey> Arena<T, K> {
     /// Iterate `(key, &value)` over live slots, in slot order (not insertion or
     /// any logical order).
     pub fn iter(&self) -> impl Iterator<Item = (K, &T)> {
-        self.entries.iter().enumerate().filter_map(|(i, e)| match e {
-            Entry::Occupied { generation, value } => {
-                Some((K::new(i as u32, *generation), value))
-            }
-            Entry::Free { .. } => None,
-        })
+        self.entries
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| match e {
+                Entry::Occupied { generation, value } => {
+                    Some((K::new(i as u32, *generation), value))
+                }
+                Entry::Free { .. } => None,
+            })
     }
 
     /// Iterate `(key, &mut value)` over live slots.
