@@ -28,7 +28,7 @@ fn replacement_snapshot() {
     let emitter = Emitter::new(&consumer, &source);
     emitter
         .error(Span::from_size(9, 1), "unknown base")
-        .fixit(Fix::replace(Span::from_size(9, 1), "b", Some("binary")))
+        .fix(Fix::replace(Span::from_size(9, 1), "b", Some("binary")))
         .emit()
         .unwrap();
     assert_eq!(output.take(), include_str!("snapshots/replacement.txt"));

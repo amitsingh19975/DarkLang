@@ -2,11 +2,6 @@ error: unknown base
    ├─[t.dl:1:10]
    │
  1 | %mask = 0q;
-   ┆          ~
+   ┆          ^
    │
- 1 ┃− %mask = 0q;
- 1 ┃+ %mask = 0b;
-   │
-   │ ╭─ Suggested ────╮
-   ╰─┤ binary         │
-     ╰────────────────╯
+   ╰─Fix · binary   q → b   [Suggested]

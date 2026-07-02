@@ -4,7 +4,8 @@ use terminal_size::{Width, terminal_size};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-use crate::config::{CharacterSet, DiffStyle, RendererConfig};
+use crate::config::{CharacterSet, DiffStyle, Layout, RendererConfig};
+use crate::theme::Theme;
 
 /// Terminal buffer for rendering diagnostics with layered content
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -17,6 +18,8 @@ pub(crate) struct Terminal {
     context_lines: u8,
     character_set: CharacterSet,
     diff_style: DiffStyle,
+    layout: Layout,
+    pub(crate) theme: Theme,
 }
 
 /// A single cell in the terminal buffer
@@ -133,6 +136,8 @@ impl Terminal {
             context_lines: config.context_lines,
             character_set: config.character_set,
             diff_style: config.diff_style,
+            layout: config.layout,
+            theme: Theme::default(),
         }
     }
 
@@ -150,6 +155,8 @@ impl Terminal {
             context_lines: 2,
             character_set: CharacterSet::Unicode,
             diff_style: DiffStyle::Auto,
+            layout: Layout::default(),
+            theme: Theme::default(),
         }
     }
 
@@ -188,6 +195,10 @@ impl Terminal {
 
     pub(crate) fn diff_style(&self) -> DiffStyle {
         self.diff_style
+    }
+
+    pub(crate) fn layout(&self) -> Layout {
+        self.layout
     }
 
     /// Get buffer capacity in rows

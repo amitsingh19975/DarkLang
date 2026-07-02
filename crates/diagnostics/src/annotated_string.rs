@@ -1,22 +1,89 @@
-use crate::renderer::style::Style;
+use std::borrow::Cow;
+use std::fmt;
+
 use dark_lang_adt::immutable_str::ImmutableStr;
+use smallvec::SmallVec;
+use unicode_width::UnicodeWidthStr;
+
+use crate::renderer::style::Style;
+
+/// A run of text tagged with a *semantic* role rather than a concrete color.
+///
+/// The role is resolved to a [`Style`] at render time via
+/// [`Theme`](crate::theme::Theme), which lets terminal output pick colors while
+/// structured output (JSON) keeps the meaning intact.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum TextAnnotation {
+    /// No styling; inherits the ambient style when rendered.
+    Plain,
+    /// Emphasised text (typically italic).
+    Emphasis,
+    /// Strongly emphasised text (typically bold).
+    Strong,
+    /// Inline code / literal source fragment.
+    Code,
+    /// The "expected" side of a mismatch.
+    Expected,
+    /// The "found" / actual side of a mismatch.
+    Found,
+    /// An identifier (symbol, variable, type name).
+    Identifier,
+    /// An explicit style escape hatch, bypassing the theme.
+    Custom(Style),
+}
+
+impl Default for TextAnnotation {
+    fn default() -> Self {
+        Self::Plain
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct AnnotatedString {
-    segments: Vec<Segment>,
+    segments: SmallVec<[Segment; 2]>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Segment {
     text: ImmutableStr,
-    style: Option<Style>,
+    annotation: TextAnnotation,
+}
+
+/// A borrowed view of one segment, yielded while iterating.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SegmentRef<'a> {
+    pub text: &'a str,
+    pub annotation: &'a TextAnnotation,
+}
+
+/// Append `text` under `annotation`, skipping empties and merging into the
+/// previous segment when it carries the same annotation.
+fn push_segment(
+    segments: &mut SmallVec<[Segment; 2]>,
+    text: impl Into<ImmutableStr>,
+    annotation: TextAnnotation,
+) {
+    let text = text.into();
+    if text.is_empty() {
+        return;
+    }
+    if let Some(last) = segments.last_mut() {
+        if last.annotation == annotation {
+            let mut merged = String::with_capacity(last.text.len() + text.len());
+            merged.push_str(last.text.as_str());
+            merged.push_str(text.as_str());
+            last.text = merged.into();
+            return;
+        }
+    }
+    segments.push(Segment { text, annotation });
 }
 
 impl AnnotatedString {
     /// Create a new empty annotated string
     pub fn new() -> Self {
         Self {
-            segments: Vec::new(),
+            segments: SmallVec::new(),
         }
     }
 
@@ -25,9 +92,30 @@ impl AnnotatedString {
         AnnotatedStringBuilder::new()
     }
 
-    /// Get total character length
-    pub fn len(&self) -> usize {
+    /// Total length in UTF-8 bytes.
+    pub fn byte_len(&self) -> usize {
         self.segments.iter().map(|s| s.text.len()).sum()
+    }
+
+    /// Total number of Unicode scalar values (`char`s).
+    pub fn char_len(&self) -> usize {
+        self.segments.iter().map(|s| s.text.chars().count()).sum()
+    }
+
+    /// Total rendered terminal column width.
+    pub fn display_width(&self) -> usize {
+        self.segments
+            .iter()
+            .map(|s| UnicodeWidthStr::width(s.text.as_str()))
+            .sum()
+    }
+
+    /// Deprecated: ambiguous name that returned the byte length. Use
+    /// [`byte_len`](Self::byte_len), [`char_len`](Self::char_len), or
+    /// [`display_width`](Self::display_width).
+    #[deprecated(note = "use byte_len(), char_len(), or display_width()")]
+    pub fn len(&self) -> usize {
+        self.byte_len()
     }
 
     /// Check if empty
@@ -35,9 +123,18 @@ impl AnnotatedString {
         self.segments.is_empty() || self.segments.iter().all(|s| s.text.is_empty())
     }
 
-    /// Iterate over segments
-    pub fn segments(&self) -> impl Iterator<Item = (&str, &Option<Style>)> {
-        self.segments.iter().map(|s| (s.text.as_str(), &s.style))
+    /// Iterate over segments as borrowed [`SegmentRef`]s.
+    pub fn segments(&self) -> impl Iterator<Item = SegmentRef<'_>> {
+        self.segments.iter().map(Segment::as_ref)
+    }
+
+    /// Plain text without styling, borrowing when there is a single segment.
+    pub fn as_plain(&self) -> Cow<'_, str> {
+        match self.segments.as_slice() {
+            [] => Cow::Borrowed(""),
+            [only] => Cow::Borrowed(only.text.as_str()),
+            _ => Cow::Owned(self.segments.iter().map(|s| s.text.as_str()).collect()),
+        }
     }
 
     /// Get plain text (without styles)
@@ -45,20 +142,21 @@ impl AnnotatedString {
         self.segments.iter().map(|s| s.text.as_str()).collect()
     }
 
-    /// Push a new segment
+    /// Push a new segment carrying an explicit style (escape hatch).
     pub fn push(&mut self, text: impl Into<ImmutableStr>, style: Style) {
-        let text = text.into();
-        if !text.is_empty() {
-            self.segments.push(Segment {
-                text,
-                style: Some(style),
-            });
-        }
+        push_segment(&mut self.segments, text, TextAnnotation::Custom(style));
+    }
+
+    /// Push a new segment carrying a semantic annotation.
+    pub fn push_annotated(&mut self, text: impl Into<ImmutableStr>, annotation: TextAnnotation) {
+        push_segment(&mut self.segments, text, annotation);
     }
 
     /// Extend with another annotated string
     pub fn extend(&mut self, other: AnnotatedString) {
-        self.segments.extend(other.segments);
+        for segment in other.segments {
+            push_segment(&mut self.segments, segment.text, segment.annotation);
+        }
     }
 
     /// Clear all segments
@@ -73,9 +171,27 @@ impl AnnotatedString {
     }
 }
 
+impl Segment {
+    fn as_ref(&self) -> SegmentRef<'_> {
+        SegmentRef {
+            text: self.text.as_str(),
+            annotation: &self.annotation,
+        }
+    }
+}
+
 impl Default for AnnotatedString {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+impl fmt::Display for AnnotatedString {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for segment in &self.segments {
+            f.write_str(segment.text.as_str())?;
+        }
+        Ok(())
     }
 }
 
@@ -93,11 +209,26 @@ impl From<String> for AnnotatedString {
 
 impl From<ImmutableStr> for AnnotatedString {
     fn from(value: ImmutableStr) -> Self {
-        Self {
-            segments: vec![Segment {
-                text: value,
-                style: None,
-            }],
+        let mut segments = SmallVec::new();
+        push_segment(&mut segments, value, TextAnnotation::Plain);
+        Self { segments }
+    }
+}
+
+impl<S: Into<ImmutableStr>> FromIterator<(S, TextAnnotation)> for AnnotatedString {
+    fn from_iter<T: IntoIterator<Item = (S, TextAnnotation)>>(iter: T) -> Self {
+        let mut segments = SmallVec::new();
+        for (text, annotation) in iter {
+            push_segment(&mut segments, text, annotation);
+        }
+        Self { segments }
+    }
+}
+
+impl<S: Into<ImmutableStr>> Extend<(S, TextAnnotation)> for AnnotatedString {
+    fn extend<T: IntoIterator<Item = (S, TextAnnotation)>>(&mut self, iter: T) {
+        for (text, annotation) in iter {
+            push_segment(&mut self.segments, text, annotation);
         }
     }
 }
@@ -108,10 +239,10 @@ pub struct Iter<'a> {
 }
 
 impl<'a> Iterator for Iter<'a> {
-    type Item = (&'a str, &'a Option<Style>);
+    type Item = SegmentRef<'a>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        self.inner.next().map(|s| (s.text.as_str(), &s.style))
+        self.inner.next().map(Segment::as_ref)
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
@@ -127,21 +258,21 @@ impl<'a> ExactSizeIterator for Iter<'a> {
 
 impl<'a> DoubleEndedIterator for Iter<'a> {
     fn next_back(&mut self) -> Option<Self::Item> {
-        self.inner.next_back().map(|s| (s.text.as_str(), &s.style))
+        self.inner.next_back().map(Segment::as_ref)
     }
 }
 
 /// Iterator over annotated string segments (by value, consuming)
 #[derive(Debug)]
 pub struct IntoIter {
-    inner: std::vec::IntoIter<Segment>,
+    inner: smallvec::IntoIter<[Segment; 2]>,
 }
 
 impl Iterator for IntoIter {
-    type Item = (ImmutableStr, Option<Style>);
+    type Item = (ImmutableStr, TextAnnotation);
 
     fn next(&mut self) -> Option<Self::Item> {
-        self.inner.next().map(|s| (s.text, s.style))
+        self.inner.next().map(|s| (s.text, s.annotation))
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
@@ -157,13 +288,13 @@ impl ExactSizeIterator for IntoIter {
 
 impl DoubleEndedIterator for IntoIter {
     fn next_back(&mut self) -> Option<Self::Item> {
-        self.inner.next_back().map(|s| (s.text, s.style))
+        self.inner.next_back().map(|s| (s.text, s.annotation))
     }
 }
 
 // IntoIterator for &AnnotatedString
 impl<'a> IntoIterator for &'a AnnotatedString {
-    type Item = (&'a str, &'a Option<Style>);
+    type Item = SegmentRef<'a>;
     type IntoIter = Iter<'a>;
 
     fn into_iter(self) -> Self::IntoIter {
@@ -173,7 +304,7 @@ impl<'a> IntoIterator for &'a AnnotatedString {
 
 // IntoIterator for AnnotatedString (consuming)
 impl IntoIterator for AnnotatedString {
-    type Item = (ImmutableStr, Option<Style>);
+    type Item = (ImmutableStr, TextAnnotation);
     type IntoIter = IntoIter;
 
     fn into_iter(self) -> Self::IntoIter {
@@ -186,16 +317,16 @@ impl IntoIterator for AnnotatedString {
 /// Builder for constructing annotated strings
 #[derive(Debug, Clone)]
 pub struct AnnotatedStringBuilder {
-    segments: Vec<Segment>,
-    current_style: Option<Style>,
+    segments: SmallVec<[Segment; 2]>,
+    current: TextAnnotation,
 }
 
 impl AnnotatedStringBuilder {
-    /// Create a new builder with default style
+    /// Create a new builder with default (plain) annotation
     pub fn new() -> Self {
         Self {
-            segments: Vec::new(),
-            current_style: None,
+            segments: SmallVec::new(),
+            current: TextAnnotation::Plain,
         }
     }
 
@@ -206,58 +337,92 @@ impl AnnotatedStringBuilder {
         }
     }
 
-    /// Set the current style for subsequent segments
+    /// Set the current style for subsequent `text` segments (escape hatch).
     pub fn style(mut self, style: Style) -> Self {
-        self.current_style = Some(style);
+        self.current = TextAnnotation::Custom(style);
         self
     }
 
-    /// Reset to default style
+    /// Set the current semantic annotation for subsequent `text` segments.
+    pub fn with_annotation(mut self, annotation: TextAnnotation) -> Self {
+        self.current = annotation;
+        self
+    }
+
+    /// Reset to the default (plain) annotation.
     pub fn reset_style(mut self) -> Self {
-        self.current_style = None;
+        self.current = TextAnnotation::Plain;
         self
     }
 
-    /// Add text with current style
+    /// Add text with the current annotation.
     pub fn text(mut self, text: impl Into<ImmutableStr>) -> Self {
-        let text = text.into();
-        if !text.is_empty() {
-            self.segments.push(Segment {
-                text,
-                style: self.current_style.clone(),
-            });
-        }
+        let annotation = self.current.clone();
+        push_segment(&mut self.segments, text, annotation);
+        self
+    }
+
+    /// Add a run under an explicit annotation (doesn't change the current one).
+    pub fn annotated(mut self, text: impl Into<ImmutableStr>, annotation: TextAnnotation) -> Self {
+        push_segment(&mut self.segments, text, annotation);
         self
     }
 
     /// Add text with a specific style (doesn't change current style)
-    pub fn styled(mut self, text: impl Into<ImmutableStr>, style: Style) -> Self {
-        let text = text.into();
-        if !text.is_empty() {
-            self.segments.push(Segment {
-                text,
-                style: Some(style),
-            });
-        }
-        self
+    pub fn styled(self, text: impl Into<ImmutableStr>, style: Style) -> Self {
+        self.annotated(text, TextAnnotation::Custom(style))
     }
 
-    /// Add plain text (default style)
+    /// Add plain text.
     pub fn plain(self, text: impl Into<ImmutableStr>) -> Self {
-        self.styled(text, Style::default())
+        self.annotated(text, TextAnnotation::Plain)
     }
 
-    /// Add bold text
+    // --- Semantic helpers -------------------------------------------------
+
+    /// Add inline code / a literal source fragment.
+    pub fn code(self, text: impl Into<ImmutableStr>) -> Self {
+        self.annotated(text, TextAnnotation::Code)
+    }
+
+    /// Add the "expected" side of a mismatch.
+    pub fn expected(self, text: impl Into<ImmutableStr>) -> Self {
+        self.annotated(text, TextAnnotation::Expected)
+    }
+
+    /// Add the "found" / actual side of a mismatch.
+    pub fn found(self, text: impl Into<ImmutableStr>) -> Self {
+        self.annotated(text, TextAnnotation::Found)
+    }
+
+    /// Add an identifier (symbol, variable, type name).
+    pub fn identifier(self, text: impl Into<ImmutableStr>) -> Self {
+        self.annotated(text, TextAnnotation::Identifier)
+    }
+
+    /// Add emphasised text (semantic; typically italic).
+    pub fn emphasis(self, text: impl Into<ImmutableStr>) -> Self {
+        self.annotated(text, TextAnnotation::Emphasis)
+    }
+
+    /// Add strongly emphasised text (semantic; typically bold).
+    pub fn strong(self, text: impl Into<ImmutableStr>) -> Self {
+        self.annotated(text, TextAnnotation::Strong)
+    }
+
+    // --- Style escape hatches (bypass the theme) --------------------------
+
+    /// Add bold text (semantic strong).
     pub fn bold(self, text: impl Into<ImmutableStr>) -> Self {
-        self.styled(text, Style::new().with_bold(true))
+        self.annotated(text, TextAnnotation::Strong)
     }
 
-    /// Add italic text
+    /// Add italic text (semantic emphasis).
     pub fn italic(self, text: impl Into<ImmutableStr>) -> Self {
-        self.styled(text, Style::new().with_italic(true))
+        self.annotated(text, TextAnnotation::Emphasis)
     }
 
-    /// Add dimmed text
+    /// Add dimmed text.
     pub fn dimmed(self, text: impl Into<ImmutableStr>) -> Self {
         self.styled(text, Style::new().with_dimmed(true))
     }
@@ -317,7 +482,9 @@ impl AnnotatedStringBuilder {
 
     /// Extend with another annotated string
     pub fn extend(mut self, other: AnnotatedString) -> Self {
-        self.segments.extend(other.segments);
+        for segment in other.segments {
+            push_segment(&mut self.segments, segment.text, segment.annotation);
+        }
         self
     }
 }
@@ -336,7 +503,7 @@ mod tests {
     fn test_empty() {
         let s = AnnotatedString::new();
         assert!(s.is_empty());
-        assert_eq!(s.len(), 0);
+        assert_eq!(s.byte_len(), 0);
     }
 
     #[test]
@@ -347,51 +514,127 @@ mod tests {
             .text("World")
             .build();
 
-        assert_eq!(s.len(), 11);
+        assert_eq!(s.byte_len(), 11);
         assert_eq!(s.to_plain_string(), "Hello World");
     }
 
     #[test]
-    fn test_builder_styled() {
-        let s = AnnotatedString::builder()
-            .plain("Normal ")
-            .bold("Bold ")
-            .italic("Italic")
-            .build();
+    fn test_length_semantics() {
+        // "λ" is 2 bytes, 1 char, 1 column.
+        let s = AnnotatedString::builder().text("aλ世").build();
+        assert_eq!(s.byte_len(), 1 + 2 + 3);
+        assert_eq!(s.char_len(), 3);
+        assert_eq!(s.display_width(), 1 + 1 + 2);
+    }
 
-        assert_eq!(s.to_plain_string(), "Normal Bold Italic");
-        assert_eq!(s.iter().len(), 3);
+    #[test]
+    fn test_adjacent_same_annotation_merges() {
+        let s = AnnotatedString::builder()
+            .text("Hello")
+            .text(" ")
+            .text("World")
+            .build();
+        // All three are Plain, so they merge into one segment.
+        assert_eq!(s.iter().count(), 1);
+        assert_eq!(s.to_plain_string(), "Hello World");
+    }
+
+    #[test]
+    fn test_distinct_annotations_do_not_merge() {
+        let s = AnnotatedString::builder()
+            .text("expected ")
+            .code("!i32")
+            .text(", found ")
+            .found("!f32")
+            .build();
+        assert_eq!(s.iter().count(), 4);
+        let anns: Vec<&TextAnnotation> = s.iter().map(|seg| seg.annotation).collect();
+        assert_eq!(
+            anns,
+            vec![
+                &TextAnnotation::Plain,
+                &TextAnnotation::Code,
+                &TextAnnotation::Plain,
+                &TextAnnotation::Found,
+            ]
+        );
+    }
+
+    #[test]
+    fn test_empty_segments_ignored() {
+        let s = AnnotatedString::builder()
+            .text("")
+            .code("")
+            .text("x")
+            .build();
+        assert_eq!(s.iter().count(), 1);
+        assert_eq!(s.to_plain_string(), "x");
+    }
+
+    #[test]
+    fn test_as_plain_borrows_single_segment() {
+        let s = AnnotatedString::builder().text("solo").build();
+        assert!(matches!(s.as_plain(), Cow::Borrowed(_)));
+
+        let mixed = AnnotatedString::builder().text("a").code("b").build();
+        assert!(matches!(mixed.as_plain(), Cow::Owned(_)));
+        assert_eq!(mixed.as_plain(), "ab");
+    }
+
+    #[test]
+    fn test_display() {
+        let s = AnnotatedString::builder()
+            .text("expected ")
+            .code("!i32")
+            .build();
+        assert_eq!(s.to_string(), "expected !i32");
+    }
+
+    #[test]
+    fn test_from_iter_and_extend() {
+        let mut s: AnnotatedString = [
+            ("a", TextAnnotation::Plain),
+            ("b", TextAnnotation::Plain),
+            ("c", TextAnnotation::Code),
+        ]
+        .into_iter()
+        .collect();
+        // a+b merge (both Plain), c distinct.
+        assert_eq!(s.iter().count(), 2);
+
+        Extend::extend(&mut s, [("d", TextAnnotation::Code)]);
+        // "c" and "d" both Code and adjacent -> merge.
+        assert_eq!(s.to_plain_string(), "abcd");
+        assert_eq!(s.iter().count(), 2);
     }
 
     #[test]
     fn test_iter() {
         let s = AnnotatedString::builder()
             .text("Hello")
-            .text(" ")
+            .code(" ")
             .text("World")
             .build();
 
-        let texts: Vec<&str> = s.iter().map(|(text, _)| text).collect();
+        let texts: Vec<&str> = s.iter().map(|seg| seg.text).collect();
         assert_eq!(texts, vec!["Hello", " ", "World"]);
     }
 
     #[test]
     fn test_iter_ref() {
         let s = AnnotatedString::builder()
-            .text("A")
+            .code("A")
             .text("B")
-            .text("C")
+            .code("C")
             .build();
 
-        // Can iterate multiple times with &s
         assert_eq!(s.iter().count(), 3);
         assert_eq!(s.iter().count(), 3);
 
-        // for loop uses IntoIterator for &AnnotatedString
         let mut count = 0;
-        for (text, _style) in &s {
+        for seg in &s {
             count += 1;
-            assert!(["A", "B", "C"].contains(&text));
+            assert!(["A", "B", "C"].contains(&seg.text));
         }
         assert_eq!(count, 3);
     }
@@ -399,12 +642,11 @@ mod tests {
     #[test]
     fn test_into_iter() {
         let s = AnnotatedString::builder()
-            .text("A")
+            .code("A")
             .text("B")
-            .text("C")
+            .code("C")
             .build();
 
-        // Consuming iterator
         let texts: Vec<String> = s.into_iter().map(|(text, _)| text.to_string()).collect();
 
         assert_eq!(texts, vec!["A", "B", "C"]);
@@ -413,28 +655,16 @@ mod tests {
     #[test]
     fn test_iter_double_ended() {
         let s = AnnotatedString::builder()
-            .text("A")
+            .code("A")
             .text("B")
-            .text("C")
+            .code("C")
             .build();
 
         let mut iter = s.iter();
-        assert_eq!(iter.next().map(|(t, _)| t), Some("A"));
-        assert_eq!(iter.next_back().map(|(t, _)| t), Some("C"));
-        assert_eq!(iter.next().map(|(t, _)| t), Some("B"));
-        assert_eq!(iter.next(), None);
-    }
-
-    #[test]
-    fn test_iter_exact_size() {
-        let s = AnnotatedString::builder()
-            .text("A")
-            .text("B")
-            .text("C")
-            .build();
-
-        let iter = s.iter();
-        assert_eq!(iter.len(), 3);
+        assert_eq!(iter.next().map(|seg| seg.text), Some("A"));
+        assert_eq!(iter.next_back().map(|seg| seg.text), Some("C"));
+        assert_eq!(iter.next().map(|seg| seg.text), Some("B"));
+        assert!(iter.next().is_none());
     }
 
     #[test]

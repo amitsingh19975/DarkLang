@@ -168,7 +168,7 @@ impl Terminal {
         style: Style,
     ) -> BBox {
         let width = bounds.width().max(1);
-        let measured = text_layout::measure(s);
+        let measured = text_layout::measure(s, &self.theme);
         let mut lines = text_layout::layout(
             &measured,
             LayoutOptions {
@@ -242,7 +242,8 @@ impl Terminal {
         text_style: TextStyle,
     ) -> (usize, usize) {
         let lines = text_layout::layout(
-            &text_layout::measure(a),
+            // Styles are irrelevant to measurement; only widths are computed.
+            &text_layout::measure(a, &crate::theme::Theme::default()),
             LayoutOptions {
                 width: max_width.max(1),
                 first_line_offset: text_style.start_offset,

@@ -15,11 +15,12 @@ use super::{
     terminal::{Terminal, layer},
     text_render::TextStyle,
 };
-use crate::config::DiffStyle;
+use crate::config::{DiffStyle, Layout};
 use crate::{
     annotated_string::AnnotatedString,
     basic::{
-        Applicability, Confidence, Diagnostic, Edit, Fix, Label, LabelGroupId, LabelRelation, Level,
+        Applicability, Confidence, Diagnostic, Edit, Fix, Label, LabelGroupId, LabelRelation,
+        LabelRole, Level,
     },
     location::{Location, Token, TokenKind},
     renderer::bbox::BBox,
@@ -27,6 +28,7 @@ use crate::{
 };
 use dark_lang_adt::immutable_str::ImmutableStr;
 use smallvec::{SmallVec, smallvec};
+use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -75,9 +77,12 @@ fn render_header(
         if !code.is_empty() {
             term.put(cursor.x, cursor.y, '[', layer::HEADER, style.clone());
             cursor.x += 1;
-            for (t, s) in code {
-                let s = s.as_ref().unwrap_or(&style).clone();
-                cursor.x = term.put_str(cursor.x, cursor.y, t, layer::HEADER, s);
+            for seg in code {
+                let s = term
+                    .theme
+                    .resolve(seg.annotation)
+                    .unwrap_or_else(|| style.clone());
+                cursor.x = term.put_str(cursor.x, cursor.y, seg.text, layer::HEADER, s);
             }
             term.put(cursor.x, cursor.y, ']', layer::HEADER, style.clone());
             cursor.x += 1;
@@ -87,16 +92,15 @@ fn render_header(
     term.put(cursor.x, cursor.y, ':', layer::HEADER, style);
     cursor.x += 2;
 
+    // The header message wraps in full — never truncated. Capping it would drop
+    // text from long messages (and append a misleading `…`).
     let bbox = term.render_text(
         &label.message,
         BBox::new(
             Point::new(cursor.x, cursor.y),
             Point::new(term.cols(), Point::MAX),
         ),
-        TextStyle::default()
-            .with_trim_prefix(true)
-            .with_max_line(2)
-            .with_overflow(super::text_render::Overflow::End),
+        TextStyle::default().with_trim_prefix(true),
         layer::HEADER,
         Style::default(),
     );
@@ -332,13 +336,22 @@ pub(crate) fn render_diagnostic(term: &mut Terminal, mut d: Diagnostic) -> std::
     // Always render the primary (error) line first, then the remaining lines in
     // source order. Without this, an earlier-line secondary (e.g. a "first
     // defined here" note) would print above the error itself.
+    //
+    // A declared sequence is the exception: its steps must read top-to-bottom in
+    // source order, so the timeline numbering follows the source, not the error.
+    let is_sequence = d
+        .labels
+        .iter()
+        .any(|label| label.relation() == LabelRelation::SequenceStep);
     let primary_line = primary_start.and_then(|ps| {
         tmp.iter()
             .rev()
             .find(|l| l.filename == primary_filename && (l.line_caret as usize) <= ps)
             .map(|l| l.line)
     });
-    if let Some(pl) = primary_line {
+    if let Some(pl) = primary_line
+        && !is_sequence
+    {
         tmp.sort_by_key(|l| (l.line != pl, l.line_caret));
     }
     // Split the lines if newline is present
@@ -375,6 +388,35 @@ pub(crate) fn render_diagnostic(term: &mut Terminal, mut d: Diagnostic) -> std::
     // Fixes are rendered independently from immutable source text. Mixing
     // inserted and deleted tokens into the marker stream corrupts replacements
     // and makes alternative suggestions interfere with each other.
+    let body = resolve_body_layout(term.layout(), &marker_labels, &lines);
+
+    // A primary span covering ≥2 lines becomes a left-gutter bracket instead of
+    // a caret on every line. Strip its per-line markers so those lines render
+    // consecutively (no empty underline-padding rows); the bracket is drawn from
+    // the line rows in `render_content`.
+    let bracket: Option<(u32, u32, Level)> = primary_span.and_then(|span| {
+        // The primary's file: its own source, else the first line it intersects
+        // (a multi-line span is contained by no single line, so `primary_filename`
+        // is empty here).
+        let file = primary.source.clone().or_else(|| {
+            lines
+                .iter()
+                .find(|line| line.span().intersects(&span))
+                .map(|line| line.filename.clone())
+        })?;
+        let mut nums: Vec<u32> = lines
+            .iter()
+            .filter(|line| line.filename == file && line.span().intersects(&span))
+            .map(|line| line.line)
+            .collect();
+        nums.sort_unstable();
+        nums.dedup();
+        (nums.len() >= 2).then(|| (nums[0], *nums.last().unwrap(), primary.level))
+    });
+    if bracket.is_some() {
+        marker_labels.retain(|label| !label.is_primary);
+    }
+
     let (lines, strings) = compute_markers(lines, marker_labels);
     if lines.is_empty() {
         return Ok(());
@@ -415,7 +457,7 @@ pub(crate) fn render_diagnostic(term: &mut Terminal, mut d: Diagnostic) -> std::
         col_number,
     )?;
 
-    render_content(term, lines, strings, &mut cursor)?;
+    render_content(term, lines, strings, body, bracket, &mut cursor)?;
 
     let has_orphans = !d.notes.is_empty() || !d.help.is_empty();
     render_annotation_groups(
@@ -521,6 +563,24 @@ fn render_fix_previews(
     has_orphans: bool,
     cursor: &mut CursorState,
 ) -> std::io::Result<()> {
+    // Two or more compact `old → new` fixes pack into a single `Fix` box so the
+    // label isn't repeated per row.
+    if fixes.len() >= 2 && term.diff_style() != DiffStyle::Full {
+        let mut rows: Vec<(&Fix, String, String)> = Vec::with_capacity(fixes.len());
+        for fix in fixes {
+            match preview_inline_replace(lines, fix, primary) {
+                Some((old, new)) => rows.push((fix, old, new)),
+                None => {
+                    rows.clear();
+                    break;
+                }
+            }
+        }
+        if rows.len() == fixes.len() {
+            return render_fix_list_box(term, cursor, &rows, has_orphans);
+        }
+    }
+
     for (index, fix) in fixes.iter().enumerate() {
         let continues = index + 1 < fixes.len() || has_orphans;
         let qualified_sources: BTreeSet<&str> = fix
@@ -571,14 +631,27 @@ fn render_fix_previews(
             }
         }
 
+        // Small single-line replace/delete → compact `old → new` transform on a
+        // single connector row (description + confidence folded in, no box).
+        if term.diff_style() != DiffStyle::Full
+            && let Some((old, new)) = preview_inline_replace(lines, fix, primary)
+        {
+            render_inline_transform(term, cursor, fix, &old, &new, continues)?;
+            continue;
+        }
+
         let Some(preview) = preview_fix_block(lines, fix, primary) else {
             continue;
         };
 
-        for (line, text) in &preview.before {
+        // Window wide rows so the edit stays in view (edit-anchored, shared
+        // window across `−`/`+`, edge `…`).
+        let avail = term.cols().saturating_sub(cursor.content_start as usize + 2);
+        let (before, after) = window_diff_rows(&preview.before, &preview.after, avail);
+        for (line, text) in &before {
             render_diff_row(term, cursor, *line, '−', text, false);
         }
-        for (line, text) in &preview.after {
+        for (line, text) in &after {
             render_diff_row(term, cursor, *line, '+', text, true);
         }
         render_fix_description(term, cursor, fix, continues)?;
@@ -708,6 +781,237 @@ fn render_inline_insert(
     Ok(())
 }
 
+/// The short confidence/applicability tag shown on a fix (`Recommended`, …).
+fn fix_tag(fix: &Fix) -> &'static str {
+    match fix.applicability {
+        Applicability::HasPlaceholders => "Template",
+        Applicability::MaybeIncorrect if fix.confidence == Confidence::VeryHigh => "Suggested",
+        _ => fix.confidence.as_str(),
+    }
+}
+
+/// Pack several compact `old → new` fixes into a single `Fix` box with aligned
+/// description / transform / confidence columns, so the `Fix` label isn't
+/// repeated per row. `rows` is `(fix, old, new)`.
+fn render_fix_list_box(
+    term: &mut Terminal,
+    cursor: &mut CursorState,
+    rows: &[(&Fix, String, String)],
+    continues: bool,
+) -> std::io::Result<()> {
+    let style = Style::default().with_fg(Some(Color::Green));
+
+    // Column widths (in display cells).
+    let desc_of = |fix: &Fix| {
+        fix.description
+            .as_ref()
+            .map(AnnotatedString::to_plain_string)
+            .unwrap_or_default()
+    };
+    let transform_of = |old: &str, new: &str| {
+        let shown_new = if new.is_empty() { "(removed)" } else { new };
+        format!("{old} → {shown_new}")
+    };
+    let desc_w = rows
+        .iter()
+        .map(|(fix, _, _)| UnicodeWidthStr::width(desc_of(fix).as_str()))
+        .max()
+        .unwrap_or(0);
+    let trans_w = rows
+        .iter()
+        .map(|(_, old, new)| UnicodeWidthStr::width(transform_of(old, new).as_str()))
+        .max()
+        .unwrap_or(0);
+
+    // Build the box body as one styled, newline-separated AnnotatedString.
+    let num_w = count_digits(rows.len()).max(1);
+    let mut builder = AnnotatedString::builder();
+    for (index, (fix, old, new)) in rows.iter().enumerate() {
+        if index > 0 {
+            builder = builder.text("\n");
+        }
+        builder = builder.styled(
+            format!("{:>num_w$}. ", index + 1),
+            style.clone().with_bold(true),
+        );
+        let desc = desc_of(fix);
+        let desc_pad = desc_w - UnicodeWidthStr::width(desc.as_str());
+        builder = builder
+            .text(desc)
+            .text(" ".repeat(desc_pad + 3))
+            .styled(
+                old.clone(),
+                Style::default()
+                    .with_fg(Some(Color::Red))
+                    .with_strikethrough(true),
+            )
+            .text(" → ");
+        builder = if new.is_empty() {
+            builder.styled("(removed)", Style::default().with_dimmed(true))
+        } else {
+            builder.styled(
+                new.clone(),
+                Style::default().with_fg(Some(Color::Green)).with_bold(true),
+            )
+        };
+        let trans_used = UnicodeWidthStr::width(transform_of(old, new).as_str());
+        builder = builder
+            .text(" ".repeat(trans_w - trans_used + 3))
+            .styled(fix_tag(fix), Style::default().with_dimmed(true));
+    }
+
+    // Connector elbow into the box, matching the orphan/note rows.
+    let y = cursor.y;
+    term.put(
+        cursor.ruler_end as usize,
+        y,
+        if continues {
+            box_charset::RIGHT_CONNECTOR
+        } else {
+            box_charset::BOTTOM_LEFT_CORNER
+        },
+        layer::CONNECTOR,
+        style.clone(),
+    );
+    for x in cursor.ruler_end as usize + 1..cursor.content_start as usize {
+        term.put(x, y, box_charset::HORIZONTAL, layer::CONNECTOR, style.clone());
+    }
+
+    let content = BBox::new(
+        Point::new(cursor.content_start as usize, y),
+        Point::new(cursor.content_end as usize, Point::MAX),
+    );
+    let bbox = term.render_text_with_box(
+        Some("Fix".into()),
+        &builder.build(),
+        content,
+        TextStyle::default(),
+        layer::MESSAGE,
+        PaddingValue::axes(1, 2),
+        style.clone().with_bold(true),
+        Style::default(),
+        Some(style.clone()),
+    );
+
+    if continues {
+        for row in y + 1..=bbox.max.y() + 1 {
+            term.put(
+                cursor.ruler_end as usize,
+                row,
+                box_charset::VERTICAL,
+                layer::CONNECTOR,
+                style.clone(),
+            );
+        }
+    }
+    cursor.y = bbox.max.y() + if continues { 2 } else { 1 };
+    Ok(())
+}
+
+/// Render a small single-line replace/delete on one connector row: the fix
+/// description, the `old → new` transform, and a confidence tag — no box, so
+/// the change and its explanation read as a single unit.
+fn render_inline_transform(
+    term: &mut Terminal,
+    cursor: &mut CursorState,
+    fix: &Fix,
+    old: &str,
+    new: &str,
+    continues: bool,
+) -> std::io::Result<()> {
+    let y = cursor.y;
+    let green = Style::default().with_fg(Some(Color::Green));
+    term.put(
+        cursor.ruler_end as usize,
+        y,
+        if continues {
+            box_charset::RIGHT_CONNECTOR
+        } else {
+            box_charset::BOTTOM_LEFT_CORNER
+        },
+        layer::CONNECTOR,
+        green.clone(),
+    );
+    for x in cursor.ruler_end as usize + 1..cursor.content_start as usize {
+        term.put(x, y, box_charset::HORIZONTAL, layer::CONNECTOR, green.clone());
+    }
+
+    let mut x = cursor.content_start as usize;
+    // `Fix ·` label, description (plain), the transform, then the confidence tag.
+    x = term.put_str(x, y, "Fix", layer::MESSAGE, green.clone().with_bold(true));
+    x = term.put_str(x, y, " · ", layer::MESSAGE, Style::default().with_dimmed(true));
+    if let Some(description) = &fix.description {
+        if !description.is_empty() {
+            x = term.put_str(
+                x,
+                y,
+                &description.to_plain_string(),
+                layer::MESSAGE,
+                green.clone(),
+            );
+            x = term.put_str(x, y, "   ", layer::MESSAGE, Style::default());
+        }
+    }
+    x = term.put_str(
+        x,
+        y,
+        old,
+        layer::MESSAGE,
+        Style::default()
+            .with_fg(Some(Color::Red))
+            .with_strikethrough(true),
+    );
+    x = term.put_str(x, y, " → ", layer::MESSAGE, Style::default().with_dimmed(true));
+    x = if new.is_empty() {
+        term.put_str(x, y, "(removed)", layer::MESSAGE, green.clone().with_dimmed(true))
+    } else {
+        term.put_str(x, y, new, layer::MESSAGE, green.clone().with_bold(true))
+    };
+
+    term.put_str(
+        x,
+        y,
+        &format!("   [{}]", fix_tag(fix)),
+        layer::MESSAGE,
+        Style::default().with_dimmed(true),
+    );
+
+    cursor.y += 1;
+    Ok(())
+}
+
+/// A single-line replace or delete small enough to show as `old → new`.
+/// Returns `(old_text, new_text)` (new is empty for a delete).
+fn preview_inline_replace(lines: &[Location], fix: &Fix, primary: Option<Span>) -> Option<(String, String)> {
+    let [edit] = fix.source_edits() else {
+        return None;
+    };
+    let (span, new) = match resolve_edit(edit.edit().clone(), primary)? {
+        Edit::Replace { span, text, .. } => (span, text.to_string()),
+        Edit::Delete { span, .. } => (span, String::new()),
+        Edit::Insert { .. } => return None,
+    };
+    if new.contains(['\n', '\r']) {
+        return None;
+    }
+    let line = lines.iter().find(|line| line.span().contains(&span))?;
+    let source = location_text(line);
+    let start = (span.start()).checked_sub(line.line_caret as usize)?;
+    let end = (span.end()).checked_sub(line.line_caret as usize)?;
+    if end > source.len() || !source.is_char_boundary(start) || !source.is_char_boundary(end) {
+        return None;
+    }
+    let old = source[start..end].to_string();
+    if old.contains(['\n', '\r']) || old.is_empty() {
+        return None;
+    }
+    // Keep the transform compact; wide edits fall back to the block diff.
+    if UnicodeWidthStr::width(old.as_str()) + UnicodeWidthStr::width(new.as_str()) > 32 {
+        return None;
+    }
+    Some((old, new))
+}
+
 fn preview_inline_insert<'a>(
     lines: &'a [Location],
     fix: &Fix,
@@ -768,6 +1072,86 @@ fn render_diff_source(term: &mut Terminal, cursor: &mut CursorState, source: &st
         style,
     );
     cursor.y += 1;
+}
+
+/// Byte length of the longest common prefix of `a` and `b` (char-aligned).
+fn common_prefix_bytes(a: &str, b: &str) -> usize {
+    let mut n = 0;
+    for (ca, cb) in a.char_indices().zip(b.char_indices()) {
+        if ca.1 != cb.1 {
+            break;
+        }
+        n = ca.0 + ca.1.len_utf8();
+    }
+    n
+}
+
+/// Extract the display-column window `[start_col, start_col + width)` from
+/// `text`, adding `…` on any cut side. Grapheme- and width-aware.
+fn window_line(text: &str, start_col: usize, width: usize) -> String {
+    if start_col == 0 && UnicodeWidthStr::width(text) <= width {
+        return text.to_string();
+    }
+    let cut_left = start_col > 0;
+    let mut out = String::new();
+    if cut_left {
+        out.push('…');
+    }
+    // Reserve one column for a possible right ellipsis.
+    let budget = width.saturating_sub(cut_left as usize).saturating_sub(1).max(1);
+    let mut col = 0usize;
+    let mut used = 0usize;
+    let mut cut_right = false;
+    for grapheme in text.graphemes(true) {
+        let w = UnicodeWidthStr::width(grapheme).max(1);
+        if col + w <= start_col {
+            col += w;
+            continue;
+        }
+        if used + w > budget {
+            cut_right = true;
+            break;
+        }
+        out.push_str(grapheme);
+        used += w;
+        col += w;
+    }
+    if cut_right {
+        out.push('…');
+    }
+    out
+}
+
+/// Window each wide before/after diff pair around the changed region so the
+/// edit stays in view. `−`/`+` share one window (anchored on the common prefix)
+/// to keep their columns aligned. Rows that fit, or blocks whose sides differ
+/// in length, pass through untouched.
+fn window_diff_rows(
+    before: &[(u32, String)],
+    after: &[(u32, String)],
+    avail: usize,
+) -> (Vec<(u32, String)>, Vec<(u32, String)>) {
+    if before.len() != after.len() {
+        return (before.to_vec(), after.to_vec());
+    }
+    const CONTEXT: usize = 8;
+    let mut new_before = Vec::with_capacity(before.len());
+    let mut new_after = Vec::with_capacity(after.len());
+    for ((line_b, b), (line_a, a)) in before.iter().zip(after) {
+        if UnicodeWidthStr::width(b.as_str()) <= avail
+            && UnicodeWidthStr::width(a.as_str()) <= avail
+        {
+            new_before.push((*line_b, b.clone()));
+            new_after.push((*line_a, a.clone()));
+            continue;
+        }
+        let prefix = common_prefix_bytes(b, a);
+        let roi_col = UnicodeWidthStr::width(&b[..prefix]);
+        let start_col = roi_col.saturating_sub(CONTEXT);
+        new_before.push((*line_b, window_line(b, start_col, avail)));
+        new_after.push((*line_a, window_line(a, start_col, avail)));
+    }
+    (new_before, new_after)
 }
 
 fn render_diff_row(
@@ -838,10 +1222,65 @@ fn render_diff_row(
     cursor.y += 1;
 }
 
+/// The resolved body layout for one diagnostic (see `docs/adaptive-layout.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BodyLayout {
+    /// Classic inline markers + routed connector boxes.
+    Inline,
+    /// Numbered badges over the code + an aligned legend below.
+    Figure,
+    /// Numbered steps with the message at the end of each source line, read
+    /// top-to-bottom. Used for declared sequences.
+    Timeline,
+}
+
+/// Decide the body layout for a diagnostic. `Adaptive` escalates to `Figure`
+/// only when a single source line carries two or more spanned, message-bearing
+/// secondary labels — the case where inline connectors start to cross.
+fn resolve_body_layout(cfg: Layout, labels: &[Label], lines: &[Location]) -> BodyLayout {
+    match cfg {
+        Layout::Classic => BodyLayout::Inline,
+        Layout::Figure => BodyLayout::Figure,
+        Layout::Adaptive => {
+            // A declared sequence renders as the numbered timeline.
+            if labels
+                .iter()
+                .any(|label| label.relation() == LabelRelation::SequenceStep)
+            {
+                return BodyLayout::Timeline;
+            }
+            let mut per_line: HashMap<(ImmutableStr, u32), usize> = HashMap::new();
+            for label in labels {
+                if label.is_primary() || label.message().is_empty() {
+                    continue;
+                }
+                let Some(span) = label.span() else { continue };
+                let line = lines.iter().find(|line| {
+                    label
+                        .source()
+                        .is_none_or(|source| source == line.filename.as_str())
+                        && line.span().start() <= span.start()
+                        && span.start() <= line.span().end()
+                });
+                if let Some(line) = line {
+                    *per_line.entry((line.filename.clone(), line.line)).or_default() += 1;
+                }
+            }
+            if per_line.values().any(|&count| count >= 2) {
+                BodyLayout::Figure
+            } else {
+                BodyLayout::Inline
+            }
+        }
+    }
+}
+
 fn render_content(
     term: &mut Terminal,
     lines: SmallVec<[ComputedLocation; 1]>,
     strings: SmallVec<[AnnotatedString; 1]>,
+    body: BodyLayout,
+    bracket: Option<(u32, u32, Level)>,
     cursor: &mut CursorState,
 ) -> std::io::Result<()> {
     if lines.is_empty() {
@@ -851,6 +1290,24 @@ fn render_content(
     let mut last_line_number = lines[0].line;
     let mut active_filename = lines[0].filename.clone();
     let mut positions: HashMap<Marker, Vec<(Point, usize)>> = HashMap::new();
+    // Screen rows of the first/last multi-line-primary source line, filled in
+    // during the loop and used to draw the gutter bracket afterwards.
+    let mut bracket_min: Option<usize> = None;
+    let mut bracket_max: Option<usize> = None;
+
+    // Timeline aligns every step's end-of-line tag to one column, past the
+    // widest source line.
+    let tag_col = if body == BodyLayout::Timeline {
+        let tab = term.tab_width();
+        let max_width = lines
+            .iter()
+            .map(|line| computed_line_width(line, tab))
+            .max()
+            .unwrap_or(0);
+        cursor.content_start as usize + max_width + 3
+    } else {
+        0
+    };
 
     const MIN_GAP_FOR_ELLIPSIS: u32 = 3;
 
@@ -884,8 +1341,41 @@ fn render_content(
 
         last_line_number = current_line_number;
 
+        // Row where this source line's code lands (render_tokens draws at
+        // cursor.y after emitting its ruler).
+        let code_row = cursor.y;
+        if let Some((first, last, _)) = bracket {
+            if current_line_number == first {
+                bracket_min = Some(code_row);
+            }
+            if current_line_number == last {
+                bracket_max = Some(code_row);
+            }
+        }
+
         let tokens = std::mem::take(&mut line.tokens);
         term.render_tokens(&mut positions, line.line, line.line_caret, tokens, cursor)?;
+    }
+
+    // Draw the multi-line primary bracket (╭ │ ╰) in the gutter column.
+    if let (Some(min_y), Some(max_y)) = (bracket_min, bracket_max) {
+        let level = bracket.map(|(_, _, level)| level).unwrap_or(Level::Error);
+        let style = MessageType::from(level).style();
+        let col = cursor.ruler_end as usize;
+        term.put(col, min_y, box_charset::TOP_LEFT_CORNER, layer::MARKER, style.clone());
+        for y in min_y + 1..max_y {
+            term.put(col, y, box_charset::VERTICAL, layer::MARKER, style.clone());
+        }
+        term.put(col, max_y, box_charset::BOTTOM_LEFT_CORNER, layer::MARKER, style.clone());
+    }
+
+    // Figure and Timeline use the per-marker positions directly (each marker's
+    // own span), not the point-keyed inversion the inline connectors need.
+    if body == BodyLayout::Figure {
+        return render_figure(term, cursor, positions, strings);
+    }
+    if body == BodyLayout::Timeline {
+        return render_timeline(term, cursor, positions, strings, tag_col);
     }
 
     let mut position_to_markers: HashMap<Point, SmallVec<[(Marker, usize); 1]>> = HashMap::new();
@@ -899,6 +1389,273 @@ fn render_content(
     });
 
     render_marker_message(term, cursor, position_to_markers, strings)
+}
+
+/// Figure body: draw underlines + numbered badges over the code, then an
+/// aligned legend below. No connector routing, so it never produces crossing
+/// leader lines — the win over inline for dense multi-label diagnostics.
+fn render_figure(
+    term: &mut Terminal,
+    cursor: &mut CursorState,
+    positions: HashMap<Marker, Vec<(Point, usize)>>,
+    strings: SmallVec<[AnnotatedString; 1]>,
+) -> std::io::Result<()> {
+    // Collapse each marker's per-token points into one span: leftmost column,
+    // row, and total display width.
+    struct MarkerSpan {
+        x: usize,
+        y: usize,
+        width: usize,
+        marker: Marker,
+    }
+    let mut spans: Vec<MarkerSpan> = positions
+        .into_iter()
+        .filter_map(|(marker, pts)| {
+            let y = pts.iter().map(|(p, _)| p.y()).min()?;
+            let x = pts.iter().map(|(p, _)| p.x()).min().unwrap();
+            let end = pts
+                .iter()
+                .map(|(p, width)| p.x() + (*width).max(1))
+                .max()
+                .unwrap();
+            Some(MarkerSpan {
+                x,
+                y,
+                width: end.saturating_sub(x).max(1),
+                marker,
+            })
+        })
+        .collect();
+
+    // Number message-bearing secondaries in reading order (top-to-bottom,
+    // left-to-right). Legend lists them in that order below.
+    spans.sort_by_key(|s| (s.y, s.x));
+    let mut number_of: HashMap<u16, usize> = HashMap::new();
+    let mut legend: Vec<(usize, Level, usize)> = Vec::new();
+    for span in &spans {
+        if let Some(message_idx) = span.marker.message_idx() {
+            let n = legend.len() + 1;
+            number_of.insert(span.marker.uid(), n);
+            legend.push((n, span.marker.level(), message_idx));
+        }
+    }
+
+    // Draw underlines into the padding rows `render_tokens` already reserved
+    // (row below the code). Primaries first so secondaries overwrite their
+    // sub-regions; badges (the number) sit one row below their span start.
+    let mut draw_order: Vec<&MarkerSpan> = spans.iter().collect();
+    draw_order.sort_by_key(|s| matches!(s.marker, Marker::Secondary { .. }));
+    for span in draw_order {
+        let uy = span.y + 1;
+        let style = MessageType::from(span.marker.level()).style();
+        let number = number_of.get(&span.marker.uid()).copied();
+
+        // Numbered span wide enough for a bracket badge: `└── 1 ──┘`. A
+        // role-tagged span (expected/found) keeps its glyph instead.
+        if let Some(num) = number
+            && span.width >= 3
+            && span.marker.role() == LabelRole::Normal
+        {
+            let bold = style.clone().with_bold(true);
+            term.put(span.x, uy, box_charset::BOTTOM_LEFT_CORNER, layer::MARKER, bold.clone());
+            for i in 1..span.width - 1 {
+                term.put(span.x + i, uy, box_charset::HORIZONTAL, layer::MARKER, bold.clone());
+            }
+            term.put(
+                span.x + span.width - 1,
+                uy,
+                box_charset::BOTTOM_RIGHT_CORNER,
+                layer::MARKER,
+                bold.clone(),
+            );
+            let label = if span.width >= count_digits(num).max(1) + 4 {
+                format!(" {num} ")
+            } else {
+                format!("{num}")
+            };
+            let label_w = UnicodeWidthStr::width(label.as_str());
+            let start = span.x + span.width.saturating_sub(label_w) / 2;
+            term.put_str(start, uy, &label, layer::MARKER, bold);
+            continue;
+        }
+
+        // Otherwise: role/primary/secondary underline, with a bare digit below.
+        let glyph = span.marker.underline_glyph();
+        for i in 0..span.width {
+            term.put(span.x + i, uy, glyph, layer::MARKER, style.clone());
+        }
+        if let Some(num) = number {
+            term.put_str(
+                span.x,
+                uy + 1,
+                &format!("{num}"),
+                layer::MARKER,
+                style.with_bold(true),
+            );
+        }
+    }
+
+    if legend.is_empty() {
+        return Ok(());
+    }
+
+    // Spacer row between code and legend.
+    render_ruler(term, None, None, cursor, RulerKind::VerticalConnector)?;
+
+    let count = legend.len();
+    let badge_col = cursor.content_start as usize;
+    let number_width = count_digits(count).max(1);
+    for (idx, (num, level, message_idx)) in legend.into_iter().enumerate() {
+        let y = cursor.y;
+        let style = Style::default().with_fg(Some(level.color()));
+        let continues = idx + 1 < count;
+
+        // Connector elbow on the ruler column, matching orphan/note rows.
+        term.put(
+            cursor.ruler_end as usize,
+            y,
+            if continues {
+                box_charset::RIGHT_CONNECTOR
+            } else {
+                box_charset::BOTTOM_LEFT_CORNER
+            },
+            layer::CONNECTOR,
+            style.clone(),
+        );
+        for x in cursor.ruler_end as usize + 1..badge_col {
+            term.put(x, y, box_charset::HORIZONTAL, layer::CONNECTOR, style.clone());
+        }
+
+        // Right-aligned number badge, then the message text after a gap.
+        term.put_str(
+            badge_col,
+            y,
+            &format!("{num:>width$}", width = number_width),
+            layer::MESSAGE,
+            style.clone().with_bold(true),
+        );
+        let text_x = badge_col + number_width + 2;
+        let bbox = term.render_text(
+            &strings[message_idx],
+            BBox::new(
+                Point::new(text_x, y),
+                Point::new(cursor.content_end as usize, Point::MAX),
+            ),
+            TextStyle::default(),
+            layer::MESSAGE,
+            style.clone(),
+        );
+
+        if continues {
+            for row in y + 1..=bbox.max.y() + 1 {
+                term.put(
+                    cursor.ruler_end as usize,
+                    row,
+                    box_charset::VERTICAL,
+                    layer::CONNECTOR,
+                    style.clone(),
+                );
+            }
+        }
+        cursor.y = bbox.max.y() + if continues { 2 } else { 1 };
+    }
+
+    Ok(())
+}
+
+/// Total display width of a rendered source line (tab- and width-aware),
+/// mirroring the column maths in `render_tokens`.
+fn computed_line_width(line: &ComputedLocation, tab_width: usize) -> usize {
+    let mut byte_end = line.line_caret as usize;
+    let mut display_end = 0usize;
+    for tok in &line.tokens {
+        let byte_start = tok.caret as usize;
+        let gap = byte_start.saturating_sub(byte_end);
+        let col = display_end + gap;
+        if tok.kind != TokenKind::Inserted {
+            byte_end = byte_start + tok.text.len();
+        }
+        display_end = col + tok.token_width(col, tab_width);
+    }
+    display_end
+}
+
+/// Timeline body: number message-bearing markers in source order and place each
+/// message at the end of its code line, aligned to `tag_col`. Degrades to the
+/// figure when the tags wouldn't fit the terminal width.
+fn render_timeline(
+    term: &mut Terminal,
+    cursor: &mut CursorState,
+    positions: HashMap<Marker, Vec<(Point, usize)>>,
+    strings: SmallVec<[AnnotatedString; 1]>,
+    tag_col: usize,
+) -> std::io::Result<()> {
+    struct Step {
+        y: usize,
+        x: usize,
+        width: usize,
+        level: Level,
+        message: usize,
+    }
+    let mut steps: Vec<Step> = positions
+        .iter()
+        .filter_map(|(marker, pts)| {
+            let message = marker.message_idx()?;
+            let y = pts.iter().map(|(p, _)| p.y()).min()?;
+            let x = pts.iter().map(|(p, _)| p.x()).min().unwrap();
+            let end = pts
+                .iter()
+                .map(|(p, w)| p.x() + (*w).max(1))
+                .max()
+                .unwrap();
+            Some(Step {
+                y,
+                x,
+                width: end.saturating_sub(x).max(1),
+                level: marker.level(),
+                message,
+            })
+        })
+        .collect();
+    steps.sort_by_key(|step| (step.y, step.x));
+
+    let num_w = count_digits(steps.len()).max(1);
+    let longest = steps
+        .iter()
+        .map(|step| UnicodeWidthStr::width(strings[step.message].to_plain_string().as_str()))
+        .max()
+        .unwrap_or(0);
+    // Fall back to the figure (legend below) when end-of-line tags overflow.
+    if steps.is_empty() || tag_col + num_w + 2 + longest > term.cols() {
+        return render_figure(term, cursor, positions, strings);
+    }
+
+    for (index, step) in steps.iter().enumerate() {
+        let number = index + 1;
+        let style = MessageType::from(step.level).style();
+        for j in 0..step.width {
+            term.put(step.x + j, step.y + 1, '~', layer::MARKER, style.clone());
+        }
+        term.put_str(
+            tag_col,
+            step.y,
+            &format!("{number:>num_w$}  "),
+            layer::MESSAGE,
+            style.clone().with_bold(true),
+        );
+        term.render_text(
+            &strings[step.message],
+            BBox::new(
+                Point::new(tag_col + num_w + 2, step.y),
+                Point::new(cursor.content_end as usize, step.y + 1),
+            ),
+            TextStyle::default(),
+            layer::MESSAGE,
+            style,
+        );
+    }
+
+    Ok(())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -1011,6 +1768,14 @@ fn render_marker_message(
     let old_y = cursor.y;
     let mut min_y = Point::MAX;
     for (p, ms) in markers.into_iter().rev() {
+        // Primary spans underline with `^`, secondary with `~`, and a
+        // role-tagged span with its own glyph (`═` expected / `╍` found), so
+        // the error site — and a mismatch's two sides — read at a glance.
+        let is_primary = ms.iter().any(|(m, _)| matches!(m, Marker::Primary { .. }));
+        let role_glyph = ms
+            .iter()
+            .map(|(m, _)| m.underline_glyph())
+            .find(|&g| g == '═' || g == '╍');
         let mut items: Vec<_> = ms
             .into_iter()
             .map(|(m, len)| match m {
@@ -1025,7 +1790,8 @@ fn render_marker_message(
             .iter()
             .fold(1usize, |acc, (_, _, _, _, len)| acc.max(*len));
 
-        let marker_chars = vec!['~'; max_len];
+        let glyph = role_glyph.unwrap_or(if is_primary { '^' } else { '~' });
+        let marker_chars = vec![glyph; max_len];
 
         let marker_position = p.down(1);
         for (i, c) in marker_chars.into_iter().enumerate() {
@@ -1199,6 +1965,7 @@ enum Marker {
         message_idx: Option<usize>,
         level: Level,
         uid: u16,
+        role: LabelRole,
     },
 }
 
@@ -1207,6 +1974,23 @@ impl Marker {
         match self {
             Marker::Primary { .. } => None,
             Marker::Secondary { message_idx, .. } => *message_idx,
+        }
+    }
+
+    /// The underline glyph for this marker: role-specific (`═`/`╍`) if set,
+    /// else `^` for primary / `~` for secondary.
+    fn underline_glyph(&self) -> char {
+        match self {
+            Marker::Secondary {
+                role: LabelRole::Expected,
+                ..
+            } => '═',
+            Marker::Secondary {
+                role: LabelRole::Found,
+                ..
+            } => '╍',
+            Marker::Primary { .. } => '^',
+            Marker::Secondary { .. } => '~',
         }
     }
 
@@ -1221,6 +2005,19 @@ impl Marker {
         match self {
             Marker::Primary { uid, .. } => *uid,
             Marker::Secondary { uid, .. } => *uid,
+        }
+    }
+
+    fn level(&self) -> Level {
+        match self {
+            Marker::Primary { level, .. } | Marker::Secondary { level, .. } => *level,
+        }
+    }
+
+    fn role(&self) -> LabelRole {
+        match self {
+            Marker::Primary { .. } => LabelRole::Normal,
+            Marker::Secondary { role, .. } => *role,
         }
     }
 
@@ -1472,6 +2269,7 @@ fn split_marker_pass<'a>(
                         message_idx: *idx,
                         level: l.level,
                         uid: *uid,
+                        role: l.role,
                     }
                 }
             })
@@ -2808,7 +3606,7 @@ impl Terminal {
 
 #[cfg(test)]
 mod tests {
-    use super::{CursorState, render_diagnostic, render_diff_row};
+    use super::{CursorState, render_diagnostic, render_diff_row, window_diff_rows, window_line};
     use crate::basic::{
         Confidence, Diagnostic, Edit, Fix, Label, LabelGroupId, LabelRelation, Level,
     };
@@ -2824,6 +3622,22 @@ mod tests {
 
     fn render_to_string_width(d: Diagnostic, width: u16) -> String {
         let mut term = Terminal::with_width(width);
+        render_diagnostic(&mut term, d).unwrap();
+        let mut buf = termcolor::Buffer::no_color();
+        term.flush(&mut buf).unwrap();
+        String::from_utf8(buf.into_inner()).unwrap()
+    }
+
+    /// Render forcing full block diffs (`DiffStyle::Full`), so tests that assert
+    /// the `┃−`/`┃+` block machinery aren't affected by the inline-transform
+    /// shortcut that `Auto` now applies to small single-line edits.
+    fn render_to_string_full(d: Diagnostic) -> String {
+        use crate::config::{DiffStyle, RendererConfig};
+        let mut term = Terminal::with_config(&RendererConfig {
+            width: Some(80),
+            diff_style: DiffStyle::Full,
+            ..RendererConfig::default()
+        });
         render_diagnostic(&mut term, d).unwrap();
         let mut buf = termcolor::Buffer::no_color();
         term.flush(&mut buf).unwrap();
@@ -2865,6 +3679,167 @@ mod tests {
         );
     }
 
+    /// Two message-bearing secondaries on one line would make inline connectors
+    /// cross, so Adaptive escalates to the numbered figure: a legend, no boxes.
+    #[test]
+    fn adaptive_uses_figure_when_labels_would_cross() {
+        let line = Location::builder("t.dl", 1, 0)
+            .with_token("aa", 0, TokenKind::Plain)
+            .with_token("bb", 3, TokenKind::Plain)
+            .with_token("cc", 6, TokenKind::Plain)
+            .build();
+        let mut d = Diagnostic::default();
+        d.lines.push(line);
+        d.labels
+            .push(Label::primary(Some(Span::from_size(0, 8)), "bad expr", Level::Error));
+        d.labels.push(Label::secondary(
+            Some(Span::from_size(3, 2)),
+            "second thing",
+            Level::Warning,
+        ));
+        d.labels.push(Label::secondary(
+            Some(Span::from_size(6, 2)),
+            "third thing",
+            Level::Note,
+        ));
+
+        let out = render_to_string(d);
+        assert!(
+            !out.contains('╭'),
+            "two same-line secondaries must render as a figure (no boxes):\n{out}"
+        );
+        assert!(
+            out.contains("second thing") && out.contains("third thing"),
+            "figure legend must list every secondary message:\n{out}"
+        );
+    }
+
+    /// A single secondary can't cross anything, so Adaptive keeps the classic
+    /// inline boxed message.
+    #[test]
+    fn adaptive_stays_inline_for_single_secondary() {
+        let line = Location::builder("t.dl", 1, 0)
+            .with_token("aa", 0, TokenKind::Plain)
+            .with_token("bb", 3, TokenKind::Plain)
+            .build();
+        let mut d = Diagnostic::default();
+        d.lines.push(line);
+        d.labels
+            .push(Label::primary(Some(Span::from_size(0, 2)), "bad", Level::Error));
+        d.labels.push(Label::secondary(
+            Some(Span::from_size(3, 2)),
+            "note here",
+            Level::Note,
+        ));
+
+        let out = render_to_string(d);
+        assert!(
+            out.contains('╭'),
+            "a single secondary must stay inline (boxed message):\n{out}"
+        );
+    }
+
+    /// A declared sequence renders as a numbered timeline whose steps follow
+    /// source order (not the error-first line ordering).
+    #[test]
+    fn sequence_numbers_steps_in_source_order() {
+        let mut d = Diagnostic::default();
+        d.lines.push(Location::plain("t.dl", 1, 0, "aaa", 0));
+        d.lines.push(Location::plain("t.dl", 2, 10, "bbb", 10));
+        // Primary is on the later line, but steps must still read top-down.
+        d.labels
+            .push(Label::primary(Some(Span::from_size(10, 3)), "redef", Level::Error));
+        let mut first = Label::secondary(Some(Span::from_size(0, 3)), "first step", Level::Note);
+        first.relation = LabelRelation::SequenceStep;
+        d.labels.push(first);
+        let mut second =
+            Label::secondary(Some(Span::from_size(10, 3)), "second step", Level::Note);
+        second.relation = LabelRelation::SequenceStep;
+        d.labels.push(second);
+
+        let out = render_to_string(d);
+        let first_pos = out.find("first step").expect("step 1 rendered");
+        let second_pos = out.find("second step").expect("step 2 rendered");
+        assert!(
+            first_pos < second_pos,
+            "sequence steps must be numbered in source order:\n{out}"
+        );
+    }
+
+    /// A small single-line replace renders as a compact `old → new` transform
+    /// under `Auto`, not a two-row block diff.
+    #[test]
+    fn small_replace_renders_as_inline_transform() {
+        let line = Location::plain("t.dl", 1, 0, "%x = arith.constant 42;", 0);
+        let span = Span::from_size(5, "arith.constant".len());
+        let mut d = Diagnostic::default();
+        d.lines.push(line);
+        d.labels
+            .push(Label::primary(Some(span), "deprecated", Level::Warning));
+        d.fixit
+            .push(Fix::replace(span, "arith.const", Some("canonical")));
+
+        let out = render_to_string(d);
+        assert!(
+            out.contains("arith.constant → arith.const"),
+            "small replace should show an inline transform:\n{out}"
+        );
+        assert!(
+            !out.contains("┃−"),
+            "small replace should not use a block diff:\n{out}"
+        );
+    }
+
+    use unicode_width::UnicodeWidthStr;
+
+    /// Expected/found labels underline with their own glyphs (`═` / `╍`).
+    #[test]
+    fn expected_found_roles_use_distinct_glyphs() {
+        let mut d = Diagnostic::default();
+        d.lines
+            .push(Location::plain("t.dl", 1, 0, "a : f64 -> i32;", 0));
+        d.labels
+            .push(Label::primary(Some(Span::from_size(0, 1)), "bad cast", Level::Error));
+        d.labels
+            .push(Label::expected(Some(Span::from_size(4, 3)), "expected f64"));
+        d.labels
+            .push(Label::found(Some(Span::from_size(11, 3)), "found i32"));
+
+        let out = render_to_string(d);
+        assert!(out.contains('═'), "expected-role glyph missing:\n{out}");
+        assert!(out.contains('╍'), "found-role glyph missing:\n{out}");
+    }
+
+    #[test]
+    fn window_line_short_text_is_untouched() {
+        assert_eq!(window_line("short line", 0, 40), "short line");
+    }
+
+    #[test]
+    fn window_line_keeps_window_and_ellipsizes_both_sides() {
+        let s = "abcdefghijklmnopqrstuvwxyz"; // 26 columns
+        let w = window_line(s, 10, 10);
+        assert!(w.starts_with('…'), "left cut: {w}");
+        assert!(w.ends_with('…'), "right cut: {w}");
+        assert!(w.contains('k'), "window centred past the cut: {w}");
+        assert!(
+            UnicodeWidthStr::width(w.as_str()) <= 10,
+            "window must fit the budget: {w}"
+        );
+    }
+
+    #[test]
+    fn window_diff_rows_windows_wide_pair_around_the_change() {
+        let pad = "a".repeat(40);
+        let before = vec![(1u32, format!("let x = f({pad}, old_name);"))];
+        let after = vec![(1u32, format!("let x = f({pad}, new_name);"))];
+        let (bw, aw) = window_diff_rows(&before, &after, 40);
+        assert!(bw[0].1.contains("old_name"), "edit kept in view: {}", bw[0].1);
+        assert!(aw[0].1.contains("new_name"), "edit kept in view: {}", aw[0].1);
+        assert!(UnicodeWidthStr::width(bw[0].1.as_str()) <= 40, "{}", bw[0].1);
+        assert!(bw[0].1.starts_with('…'), "long prefix elided: {}", bw[0].1);
+    }
+
     #[test]
     fn replacement_preview_is_applied_once() {
         let line = Location::plain("t.dl", 1, 0, "%x = arith.constant 42;", 0);
@@ -2900,7 +3875,7 @@ mod tests {
             "arith.const",
             Some("canonical spelling"),
         ));
-        let output = render_to_string(diagnostic);
+        let output = render_to_string_full(diagnostic);
         assert!(output.contains("┃− %x = arith.constant 42;"), "{output}");
         assert!(output.contains("┃+ %x = arith.const 42;"), "{output}");
         assert!(!output.contains("arith.constantarith.const"), "{output}");
@@ -2943,11 +3918,11 @@ mod tests {
         assert!(output.contains(source), "{output}");
         assert!(output.contains("[t.dl:1:24]"), "{output}");
         assert!(!output.contains("\" λ-value \""), "{output}");
-        let underline = output.lines().find(|line| line.contains('~')).unwrap();
+        let underline = output.lines().find(|line| line.contains('^')).unwrap();
         assert_eq!(
             underline
                 .chars()
-                .filter(|character| *character == '~')
+                .filter(|character| *character == '^')
                 .count(),
             7
         );
@@ -2971,7 +3946,7 @@ mod tests {
             Some("write in decimal"),
         ));
 
-        let output = render_to_string(diagnostic);
+        let output = render_to_string_full(diagnostic);
         assert!(output.contains("┃+ %mask = 0b1010;"), "{output}");
         assert!(output.contains("┃+ %mask = 10;"), "{output}");
         assert!(output.contains("├─┤ write in binary"), "{output}");
@@ -3031,7 +4006,7 @@ mod tests {
     }
 
     #[test]
-    fn multiline_primary_span_marks_every_intersecting_line() {
+    fn multiline_primary_span_renders_a_gutter_bracket() {
         let mut diagnostic = Diagnostic::default();
         diagnostic
             .lines
@@ -3046,9 +4021,11 @@ mod tests {
         ));
 
         let output = render_to_string(diagnostic);
-        assert!(output.contains("1 | call("), "{output}");
-        assert!(output.contains("2 |   value)"), "{output}");
-        assert!(output.matches('~').count() >= 10, "{output}");
+        assert!(output.contains("call("), "{output}");
+        assert!(output.contains("value)"), "{output}");
+        // A span over two lines is a gutter bracket, not a caret on every line.
+        assert!(output.contains('╭'), "bracket top missing:\n{output}");
+        assert!(output.contains('╰'), "bracket bottom missing:\n{output}");
     }
 
     #[test]
@@ -3125,7 +4102,7 @@ mod tests {
             .fixit
             .push(Fix::replace(Span::from_size(9, 1), "b", Some("binary")));
 
-        let output = render_to_string(diagnostic);
+        let output = render_to_string_full(diagnostic);
         assert_eq!(
             output,
             concat!(
@@ -3133,7 +4110,7 @@ mod tests {
                 "   ├─[t.dl:1:10]\n",
                 "   │\n",
                 " 1 | %mask = 0q;\n",
-                "   ┆          ~\n",
+                "   ┆          ^\n",
                 "   │\n",
                 " 1 ┃− %mask = 0q;\n",
                 " 1 ┃+ %mask = 0b;\n",
@@ -3160,7 +4137,7 @@ mod tests {
             .fixit
             .push(Fix::replace(Span::from_size(0, 3), "new", Some("use new")));
 
-        let output = render_to_string(diagnostic);
+        let output = render_to_string_full(diagnostic);
         assert!(
             output.contains("┃+ new\n   │\n   │ ╭─ Suggested"),
             "{output}"

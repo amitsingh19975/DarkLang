@@ -3,8 +3,9 @@
 use std::sync::Arc;
 
 use dark_lang_diagnostics::{
+    annotated_string::AnnotatedString,
     basic::{Confidence, DiagnosticBuilderContext, Edit, Fix},
-    config::RendererConfig,
+    config::{Layout, RendererConfig},
     consumer::{ColorChoice, Consumer, StreamConsumer},
     converter::LocationConverter,
     emitter::Emitter,
@@ -67,7 +68,7 @@ fn main() {
             .error(marker, "expected `)`, found `{`")
             .code("E044")
             .help("close the parameter list before the function body")
-            .fixit(Fix::insert(
+            .fix(Fix::insert(
                 marker.start_u32(),
                 ")",
                 Some("insert the missing delimiter"),
@@ -89,9 +90,11 @@ fn main() {
         emitter
             .error(second, "duplicate SSA definition `%result`")
             .code("E053")
-            .begin_annotation()
-            .note(Some(first), "first defined here")
-            .end_annotation()
+            .sequence(|steps| {
+                steps
+                    .step(first, "first defined here")
+                    .step(second, "redefined here")
+            })
             .help("rename one of the definitions")
             .emit()
     })
@@ -109,7 +112,7 @@ fn main() {
             .warn(old, "deprecated operation `arith.constant`")
             .code("W012")
             .note("the old spelling will be removed in a future version")
-            .fixit(
+            .fix(
                 Fix::replace(old, "arith.const", Some("use the canonical spelling"))
                     .with_confidence(Confidence::VeryHigh),
             )
@@ -131,11 +134,12 @@ fn main() {
         emitter
             .error(whole, "operands have incompatible types")
             .code("E059")
-            .begin_annotation()
-            .note(Some(cond), "condition is `!bool`")
-            .warn(Some(left), "left value is `!i32`")
-            .error(Some(right), "right value is `!f32`")
-            .end_annotation()
+            .annotations(|labels| {
+                labels
+                    .note_at_loc(cond, "condition is `!bool`")
+                    .warning_at_loc(left, "left value is `!i32`")
+                    .error_at_loc(right, "right value is `!f32`")
+            })
             .emit()
     })
     .unwrap();
@@ -182,11 +186,11 @@ fn main() {
         emitter
             .error(base, "unknown numeric base specifier `q`")
             .code("E005")
-            .fixit(
+            .fix(
                 Fix::replace(base, "b", Some("write the value in binary"))
                     .with_confidence(Confidence::VeryHigh),
             )
-            .fixit(
+            .fix(
                 Fix::replace(
                     span_of(text, "0q1010"),
                     "10",
@@ -212,11 +216,12 @@ fn main() {
         emitter
             .error(function, "`@add` expects 2 arguments, but 3 were declared")
             .code("E061")
-            .begin_group()
-            .note(lhs, "first argument")
-            .note(rhs, "second argument")
-            .error(carry, "unexpected third argument")
-            .end_group()
+            .group(|group| {
+                group
+                    .note_at_loc(lhs, "first argument")
+                    .note_at_loc(rhs, "second argument")
+                    .error_at_loc(carry, "unexpected third argument")
+            })
             .emit()
     })
     .unwrap();
@@ -240,7 +245,7 @@ fn main() {
             .with_line(Location::plain("", 2, line_2, "    %lhs,", line_2))
             .with_line(Location::plain("", 3, line_3, "    %rhs", line_3))
             .with_line(Location::plain("", 4, line_4, ") : !i32;", line_4))
-            .fixit(
+            .fix(
                 Fix::replace(
                     replacement,
                     "new.op %lhs, %rhs",
@@ -270,7 +275,7 @@ fn main() {
                 "%value = func.call @old();",
                 0,
             ))
-            .fixit(
+            .fix(
                 Fix::new(
                     Some("rename the definition and every use"),
                     Confidence::VeryHigh,
@@ -295,5 +300,192 @@ fn main() {
             .emit()
     })
     .unwrap();
+
+    println!("\n=== 11. semantic annotated message ===\n");
+    let text = "%sum = arith.addf %a, %b : !i32;";
+    let source = Source {
+        name: "src/types.dil",
+        text,
+    };
+    let operation = span_of(text, "arith.addf");
+    let result_ty = span_of(text, "!i32");
+    // The message carries *semantic* roles (Expected / Found / Code / Identifier)
+    // instead of baked-in colors; the renderer's Theme resolves them to styles,
+    // while structured output keeps the meaning intact.
+    let message = AnnotatedString::builder()
+        .identifier("arith.addf")
+        .text(" produces ")
+        .expected("!f32")
+        .text(", but the result is annotated ")
+        .found("!i32")
+        .build();
+    with_emitter(&output, &source, |emitter| {
+        emitter
+            .error(operation, message)
+            .code("E062")
+            .annotations(|labels| {
+                labels.note_at_loc(
+                    result_ty,
+                    AnnotatedString::builder()
+                        .text("change this to ")
+                        .code("!f32")
+                        .build(),
+                )
+            })
+            .help(
+                AnnotatedString::builder()
+                    .text("floating-point ops like ")
+                    .code("arith.addf")
+                    .text(" yield floating-point results")
+                    .build(),
+            )
+            .emit()
+    })
+    .unwrap();
+
+    // ── Adaptive layout ─────────────────────────────────────────────────────────
+    //
+    // When several message-bearing labels land on one line, inline connectors
+    // would cross. Adaptive detects this and switches to the numbered *figure*:
+    // badges over the code + an aligned legend, no crossing leader lines.
+
+    println!("\n=== 12. adaptive picks the figure for dense labels ===\n");
+    let text = "%r = op.mix %a, %b, %c, %d : !i32;";
+    let source = Source {
+        name: "src/mix.dil",
+        text,
+    };
+    let whole = span_of(text, "op.mix %a, %b, %c, %d");
+    let a = span_of(text, "%a");
+    let b = span_of(text, "%b");
+    let c = span_of(text, "%c");
+    let dd = span_of(text, "%d");
+    with_emitter(&output, &source, |emitter| {
+        emitter
+            .error(whole, "operand types disagree")
+            .code("E101")
+            .annotations(|labels| {
+                labels
+                    .note_at(a, "first is `!i32`")
+                    .note_at(b, "second is `!i32`")
+                    .warning_at(c, "third is `!f32`")
+                    .error_at(dd, "fourth is `!str`")
+            })
+            .emit()
+    })
+    .unwrap();
+
+    println!("\n=== 13. the same diagnostic pinned to Classic (for contrast) ===\n");
+    let classic: Arc<dyn Consumer> = StreamConsumer::stdout_with_config(
+        ColorChoice::AlwaysAnsi,
+        RendererConfig {
+            layout: Layout::Classic,
+            ..RendererConfig::default()
+        },
+    );
+    with_emitter(&classic, &source, |emitter| {
+        emitter
+            .error(whole, "operand types disagree")
+            .code("E101")
+            .annotations(|labels| {
+                labels
+                    .note_at(a, "first is `!i32`")
+                    .note_at(b, "second is `!i32`")
+                    .warning_at(c, "third is `!f32`")
+                    .error_at(dd, "fourth is `!str`")
+            })
+            .emit()
+    })
+    .unwrap();
+    classic.flush().unwrap();
+
+    println!("\n=== 14. wide diff windows around the edit ===\n");
+    let text =
+        "%out = target.dispatch(%ctx, %arg0, %arg1, deprecated_slow_operation_name, %arg2, %arg3);";
+    let source = Source {
+        name: "src/dispatch.dil",
+        text,
+    };
+    let old_op = span_of(text, "deprecated_slow_operation_name");
+    with_emitter(&output, &source, |emitter| {
+        emitter
+            .error(old_op, "operation has been superseded")
+            .code("E140")
+            .fix(
+                Fix::replace(old_op, "fast_operation", Some("use the fast operation"))
+                    .with_confidence(Confidence::VeryHigh),
+            )
+            .emit()
+    })
+    .unwrap();
+
+    println!("\n=== 15. multi-line primary span (gutter bracket) ===\n");
+    let text = "%r = graph.region {\n    %a = op.load;\n    %b = op.heavy;\n    %c = op.store;\n};";
+    let source = Source {
+        name: "src/region.dil",
+        text,
+    };
+    let region = Span::new(
+        span_of(text, "graph.region").start(),
+        span_of(text, "};").end(),
+    );
+    with_emitter(&output, &source, |emitter| {
+        emitter
+            .error(region, "region exceeds the inlining size limit")
+            .code("E410")
+            .annotations(|labels| {
+                labels.note_at(span_of(text, "op.heavy"), "this op dominates the cost")
+            })
+            .help("mark the region `#[noinline]` or split it")
+            .emit()
+    })
+    .unwrap();
+
+    println!("\n=== 16. expected / found role glyphs ===\n");
+    let text = "%y = cast.bit %x : !f64 -> !i32;";
+    let source = Source {
+        name: "src/cast.dil",
+        text,
+    };
+    let cast = span_of(text, "cast.bit");
+    let f64_ty = span_of(text, "!f64");
+    let i32_ty = span_of(text, "!i32");
+    with_emitter(&output, &source, |emitter| {
+        emitter
+            .error(cast, "invalid bitcast between differently-sized types")
+            .code("E301")
+            .annotations(|labels| {
+                labels
+                    .expected_at(f64_ty, "source type `!f64` (64 bits)")
+                    .found_at(i32_ty, "target type `!i32` (32 bits)")
+            })
+            .emit()
+    })
+    .unwrap();
+
+    println!("\n=== 17. timeline: use-after-move ===\n");
+    let text = "%buf = mem.alloc : !ptr;\nown.move %buf, %dst;\nmem.store %buf, 0;";
+    let source = Source {
+        name: "src/lifetime.dil",
+        text,
+    };
+    let def = span_of(text, "mem.alloc");
+    let moved = span_of(text, "own.move");
+    let used = span_of(text, "mem.store");
+    with_emitter(&output, &source, |emitter| {
+        emitter
+            .error(used, "use of `%buf` after it was moved")
+            .code("E211")
+            .sequence(|steps| {
+                steps
+                    .step(def, "`%buf` allocated here")
+                    .step(moved, "moved into `%dst` here")
+                    .step(used, "used here after the move")
+            })
+            .help("clone `%buf` before the move, or reorder the operations")
+            .emit()
+    })
+    .unwrap();
+
     output.flush().unwrap();
 }

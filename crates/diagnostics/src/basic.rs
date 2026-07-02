@@ -54,6 +54,7 @@ pub struct Label {
     pub(crate) is_primary: bool,
     pub(crate) group: Option<LabelGroupId>,
     pub(crate) relation: LabelRelation,
+    pub(crate) role: LabelRole,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -75,6 +76,22 @@ pub enum LabelRelation {
     Standalone,
     GroupAnchor,
     GroupChild,
+    /// One step of an ordered sequence (added via
+    /// [`DiagnosticBuilder::sequence`]); rendered as a numbered timeline.
+    SequenceStep,
+}
+
+/// Semantic role of a label's underline, which selects its glyph so a
+/// type-mismatch's two sides read differently from ordinary markers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum LabelRole {
+    /// Ordinary marker (`^` primary / `~` secondary).
+    #[default]
+    Normal,
+    /// The "expected" side of a mismatch (`═`).
+    Expected,
+    /// The "found" / actual side of a mismatch (`╍`).
+    Found,
 }
 
 impl Label {
@@ -87,6 +104,7 @@ impl Label {
             is_primary: true,
             group: None,
             relation: LabelRelation::Standalone,
+            role: LabelRole::Normal,
         }
     }
 
@@ -103,7 +121,48 @@ impl Label {
             is_primary: false,
             group: None,
             relation: LabelRelation::Standalone,
+            role: LabelRole::Normal,
         }
+    }
+
+    /// Set the label's semantic underline role (see [`LabelRole`]).
+    pub fn with_role(mut self, role: LabelRole) -> Self {
+        self.role = role;
+        self
+    }
+
+    /// A secondary label marking the "expected" side of a mismatch (`═`).
+    pub fn expected(span: impl Into<Option<Span>>, message: impl Into<AnnotatedString>) -> Self {
+        Self::secondary(span.into(), message, Level::Note).with_role(LabelRole::Expected)
+    }
+
+    /// A secondary label marking the "found" / actual side of a mismatch (`╍`).
+    pub fn found(span: impl Into<Option<Span>>, message: impl Into<AnnotatedString>) -> Self {
+        Self::secondary(span.into(), message, Level::Error).with_role(LabelRole::Found)
+    }
+
+    pub fn role(&self) -> LabelRole {
+        self.role
+    }
+
+    /// Secondary error label. `span` accepts a `Span` or an `Option<Span>`.
+    pub fn error(span: impl Into<Option<Span>>, message: impl Into<AnnotatedString>) -> Self {
+        Self::secondary(span.into(), message, Level::Error)
+    }
+
+    /// Secondary warning label. `span` accepts a `Span` or an `Option<Span>`.
+    pub fn warning(span: impl Into<Option<Span>>, message: impl Into<AnnotatedString>) -> Self {
+        Self::secondary(span.into(), message, Level::Warning)
+    }
+
+    /// Secondary note label. `span` accepts a `Span` or an `Option<Span>`.
+    pub fn note(span: impl Into<Option<Span>>, message: impl Into<AnnotatedString>) -> Self {
+        Self::secondary(span.into(), message, Level::Note)
+    }
+
+    /// Secondary help label. `span` accepts a `Span` or an `Option<Span>`.
+    pub fn help(span: impl Into<Option<Span>>, message: impl Into<AnnotatedString>) -> Self {
+        Self::secondary(span.into(), message, Level::Help)
     }
 
     pub fn span(&self) -> Option<Span> {
@@ -720,11 +779,115 @@ pub trait DiagnosticBuilderContext {
     fn add_fixit(&mut self, fix: Fix);
 }
 
-pub struct DiagnosticBuilder<'a, L>(Diagnostic, &'a Emitter<'a, L>);
+/// Reasons a diagnostic cannot be finalized. Collected lazily (relative-span
+/// resolution records instead of panicking) and surfaced by
+/// [`DiagnosticBuilder::try_build`]/[`DiagnosticBuilder::try_emit`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DiagnosticBuildError {
+    /// No primary label was present.
+    MissingPrimaryLabel,
+    /// A relative annotation was added but the primary label has no span.
+    MissingPrimarySpan,
+    /// A relative span could not be resolved against the primary span.
+    InvalidRelativeSpan,
+    /// The diagnostic code is not present in the emitter's registry.
+    UnknownDiagnosticCode(String),
+}
+
+impl std::fmt::Display for DiagnosticBuildError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::MissingPrimaryLabel => f.write_str("diagnostic has no primary label"),
+            Self::MissingPrimarySpan => {
+                f.write_str("relative annotation requires a primary label with a span")
+            }
+            Self::InvalidRelativeSpan => f.write_str("relative span could not be resolved"),
+            Self::UnknownDiagnosticCode(code) => {
+                write!(f, "diagnostic code `{code}` is not registered")
+            }
+        }
+    }
+}
+
+impl std::error::Error for DiagnosticBuildError {}
+
+/// Error returned by [`DiagnosticBuilder::try_emit`]: either the diagnostic
+/// failed validation, or the consumer's I/O failed.
+#[derive(Debug)]
+pub enum EmitError {
+    Build(DiagnosticBuildError),
+    Io(std::io::Error),
+}
+
+impl std::fmt::Display for EmitError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Build(error) => write!(f, "invalid diagnostic: {error}"),
+            Self::Io(error) => write!(f, "failed to emit diagnostic: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for EmitError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Build(error) => Some(error),
+            Self::Io(error) => Some(error),
+        }
+    }
+}
+
+impl From<EmitError> for std::io::Error {
+    fn from(error: EmitError) -> Self {
+        match error {
+            EmitError::Io(io) => io,
+            EmitError::Build(build) => std::io::Error::new(std::io::ErrorKind::InvalidInput, build),
+        }
+    }
+}
+
+pub struct DiagnosticBuilder<'a, L>(
+    Diagnostic,
+    &'a Emitter<'a, L>,
+    SmallVec<[DiagnosticBuildError; 1]>,
+);
 
 impl<'a, L> DiagnosticBuilder<'a, L> {
     fn new(d: Diagnostic, e: &'a Emitter<L>) -> Self {
-        Self(d, e)
+        Self(d, e, SmallVec::new())
+    }
+
+    // --- Shared helpers -------------------------------------------------
+
+    /// Span of the primary label, if any.
+    fn primary_span(&self) -> Option<Span> {
+        self.0
+            .labels
+            .iter()
+            .find(|label| label.is_primary)
+            .and_then(|label| label.span)
+    }
+
+    /// Record a deferred build error, surfaced at `try_build`/`try_emit` time.
+    fn record_error(&mut self, error: DiagnosticBuildError) {
+        self.2.push(error);
+    }
+
+    /// Resolve a span expressed relative to the primary label's start. Records
+    /// [`DiagnosticBuildError::MissingPrimarySpan`] and returns `None` when
+    /// there is no primary span (instead of panicking).
+    fn resolve_relative(&mut self, span: Span) -> Option<Span> {
+        match self.primary_span() {
+            Some(primary) => Some(span.resolve_relative(primary.start())),
+            None => {
+                self.record_error(DiagnosticBuildError::MissingPrimarySpan);
+                None
+            }
+        }
+    }
+
+    fn push_label(&mut self, label: Label) {
+        self.0.labels.push(label);
     }
 
     fn add_primary_message(
@@ -745,8 +908,55 @@ impl<'a, L> DiagnosticBuilder<'a, L> {
         self.0.labels.push(label);
     }
 
+    /// Validate and finalize into a [`Diagnostic`].
+    pub fn try_build(self) -> Result<Diagnostic, DiagnosticBuildError> {
+        self.validate()?;
+        Ok(self.0)
+    }
+
+    /// Finalize without validation. Prefer [`try_build`](Self::try_build) when
+    /// the diagnostic might be malformed.
+    pub fn build(self) -> Diagnostic {
+        self.0
+    }
+
+    /// Borrow the diagnostic under construction (e.g. to inspect it in tests).
+    pub fn diagnostic(&self) -> &Diagnostic {
+        &self.0
+    }
+
+    /// Mutably borrow the diagnostic under construction.
+    pub fn diagnostic_mut(&mut self) -> &mut Diagnostic {
+        &mut self.0
+    }
+
+    fn validate(&self) -> Result<(), DiagnosticBuildError> {
+        if let Some(error) = self.2.first() {
+            return Err(error.clone());
+        }
+        if self.0.primary_label().is_none() {
+            return Err(DiagnosticBuildError::MissingPrimaryLabel);
+        }
+        if let (Some(registry), Some(code)) = (self.1.registry(), self.0.code.as_ref()) {
+            let code = code.to_plain_string();
+            if !registry.contains(&code) {
+                return Err(DiagnosticBuildError::UnknownDiagnosticCode(code));
+            }
+        }
+        Ok(())
+    }
+
+    /// Validate the diagnostic, then hand it to the consumer.
+    pub fn try_emit(self) -> Result<(), EmitError> {
+        let emitter = self.1;
+        let diagnostic = self.try_build().map_err(EmitError::Build)?;
+        emitter.consumer.consume(diagnostic).map_err(EmitError::Io)
+    }
+
+    /// Emit the diagnostic, validating it first. A malformed diagnostic surfaces
+    /// as [`std::io::ErrorKind::InvalidInput`].
     pub fn emit(self) -> std::io::Result<()> {
-        self.1.consumer.consume(self.0)
+        self.try_emit().map_err(Into::into)
     }
 
     pub fn set_primary_marker_len(mut self, len: usize) -> Self {
@@ -769,21 +979,15 @@ impl<'a, L> DiagnosticBuilder<'a, L> {
         self
     }
 
-    /// Attach a code only when it is present in the supplied registry.
-    pub fn registered_code(
-        self,
-        registry: &crate::code_registry::DiagnosticCodeRegistry,
-        code: impl Into<String>,
-    ) -> Result<Self, crate::code_registry::CodeRegistryError> {
-        let code = code.into();
-        registry.require(&code)?;
-        Ok(self.code(code))
+    // --- Secondary labels ------------------------------------------------
+
+    /// Push a fully-constructed secondary [`Label`].
+    pub fn label(mut self, label: Label) -> Self {
+        self.0.labels.push(label);
+        self
     }
 
-    pub fn begin_annotation(self) -> AnnotationBuilder<'a, L> {
-        AnnotationBuilder(self)
-    }
-
+    /// Attach a secondary label in a named source file.
     pub fn label_in(
         mut self,
         source: impl Into<ImmutableStr>,
@@ -797,15 +1001,173 @@ impl<'a, L> DiagnosticBuilder<'a, L> {
         self
     }
 
-    /// Start a group whose anchor is the primary label. Child annotations in
-    /// the group describe related parts of the same source construct.
-    pub fn begin_group(mut self) -> GroupAnnotationBuilder<'a, L> {
+    fn secondary_at(
+        mut self,
+        span: impl Into<Option<Span>>,
+        message: impl Into<AnnotatedString>,
+        level: Level,
+    ) -> Self {
+        self.0
+            .labels
+            .push(Label::secondary(span.into(), message, level));
+        self
+    }
+
+    fn secondary_at_loc(
+        mut self,
+        loc: L,
+        message: impl Into<AnnotatedString>,
+        level: Level,
+    ) -> Self {
+        let emitter = self.1;
+        let span = emitter.converter.convert(loc, &mut self);
+        self.0.labels.push(Label::secondary(span, message, level));
+        self
+    }
+
+    fn secondary_relative(
+        mut self,
+        span: Span,
+        message: impl Into<AnnotatedString>,
+        level: Level,
+    ) -> Self {
+        if let Some(resolved) = self.resolve_relative(span) {
+            self.0
+                .labels
+                .push(Label::secondary(Some(resolved), message, level));
+        }
+        self
+    }
+
+    /// Add a secondary error label at `span` (a `Span` or an `Option<Span>`).
+    pub fn error_at(
+        self,
+        span: impl Into<Option<Span>>,
+        message: impl Into<AnnotatedString>,
+    ) -> Self {
+        self.secondary_at(span, message, Level::Error)
+    }
+
+    /// Add a secondary warning label at `span`.
+    pub fn warning_at(
+        self,
+        span: impl Into<Option<Span>>,
+        message: impl Into<AnnotatedString>,
+    ) -> Self {
+        self.secondary_at(span, message, Level::Warning)
+    }
+
+    /// Add a secondary note label at `span`.
+    pub fn note_at(
+        self,
+        span: impl Into<Option<Span>>,
+        message: impl Into<AnnotatedString>,
+    ) -> Self {
+        self.secondary_at(span, message, Level::Note)
+    }
+
+    /// Add a secondary help label at `span`.
+    pub fn help_at(
+        self,
+        span: impl Into<Option<Span>>,
+        message: impl Into<AnnotatedString>,
+    ) -> Self {
+        self.secondary_at(span, message, Level::Help)
+    }
+
+    /// Mark the "expected" side of a mismatch at `span` (underlined `═`).
+    pub fn expected_at(
+        self,
+        span: impl Into<Option<Span>>,
+        message: impl Into<AnnotatedString>,
+    ) -> Self {
+        self.label(Label::expected(span, message))
+    }
+
+    /// Mark the "found" / actual side of a mismatch at `span` (underlined `╍`).
+    pub fn found_at(
+        self,
+        span: impl Into<Option<Span>>,
+        message: impl Into<AnnotatedString>,
+    ) -> Self {
+        self.label(Label::found(span, message))
+    }
+
+    /// Add a secondary error label, converting `loc` to a span.
+    pub fn error_at_loc(self, loc: L, message: impl Into<AnnotatedString>) -> Self {
+        self.secondary_at_loc(loc, message, Level::Error)
+    }
+
+    /// Add a secondary warning label, converting `loc` to a span.
+    pub fn warning_at_loc(self, loc: L, message: impl Into<AnnotatedString>) -> Self {
+        self.secondary_at_loc(loc, message, Level::Warning)
+    }
+
+    /// Add a secondary note label, converting `loc` to a span.
+    pub fn note_at_loc(self, loc: L, message: impl Into<AnnotatedString>) -> Self {
+        self.secondary_at_loc(loc, message, Level::Note)
+    }
+
+    /// Add a secondary help label, converting `loc` to a span.
+    pub fn help_at_loc(self, loc: L, message: impl Into<AnnotatedString>) -> Self {
+        self.secondary_at_loc(loc, message, Level::Help)
+    }
+
+    /// Add a secondary error label whose span is relative to the primary
+    /// label's start. Records a build error (instead of panicking) if there is
+    /// no primary span.
+    pub fn error_relative(self, span: Span, message: impl Into<AnnotatedString>) -> Self {
+        self.secondary_relative(span, message, Level::Error)
+    }
+
+    /// Add a secondary warning label with a span relative to the primary label.
+    pub fn warning_relative(self, span: Span, message: impl Into<AnnotatedString>) -> Self {
+        self.secondary_relative(span, message, Level::Warning)
+    }
+
+    /// Add a secondary note label with a span relative to the primary label.
+    pub fn note_relative(self, span: Span, message: impl Into<AnnotatedString>) -> Self {
+        self.secondary_relative(span, message, Level::Note)
+    }
+
+    /// Add a secondary help label with a span relative to the primary label.
+    pub fn help_relative(self, span: Span, message: impl Into<AnnotatedString>) -> Self {
+        self.secondary_relative(span, message, Level::Help)
+    }
+
+    // --- Grouped / scoped annotations ------------------------------------
+
+    /// Add secondary annotations through a closure — no begin/end bookkeeping.
+    pub fn annotations<F>(self, build: F) -> Self
+    where
+        F: FnOnce(AnnotationScope<'a, L>) -> AnnotationScope<'a, L>,
+    {
+        build(AnnotationScope { builder: self }).builder
+    }
+
+    /// Add a group of related child annotations anchored on the primary label,
+    /// through a closure. The primary label becomes the group anchor.
+    pub fn group<F>(mut self, build: F) -> Self
+    where
+        F: FnOnce(GroupScope<'a, L>) -> GroupScope<'a, L>,
+    {
         let id = self.next_group_id();
         if let Some(primary) = self.0.labels.iter_mut().find(|label| label.is_primary) {
             primary.group = Some(id);
             primary.relation = LabelRelation::GroupAnchor;
         }
-        GroupAnnotationBuilder { builder: self, id }
+        build(GroupScope { builder: self, id }).builder
+    }
+
+    /// Declare the diagnostic as an ordered sequence of steps (e.g. a
+    /// definition and a later redefinition). The renderer numbers the steps in
+    /// source order as a timeline. Opt-in — geometry alone can't tell a
+    /// sequence from independent labels.
+    pub fn sequence<F>(self, build: F) -> Self
+    where
+        F: FnOnce(SequenceScope<'a, L>) -> SequenceScope<'a, L>,
+    {
+        build(SequenceScope { builder: self }).builder
     }
 
     fn next_group_id(&self) -> LabelGroupId {
@@ -853,13 +1215,13 @@ impl<'a, L> DiagnosticBuilder<'a, L> {
     }
 
     /// Add a fix-it suggestion.
-    pub fn fixit(mut self, fix: Fix) -> Self {
+    pub fn fix(mut self, fix: Fix) -> Self {
         self.0.fixit.push(fix);
         self
     }
 
     /// Add multiple fix-it suggestions.
-    pub fn fixits<I>(mut self, fixes: I) -> Self
+    pub fn fixes<I>(mut self, fixes: I) -> Self
     where
         I: IntoIterator<Item = Fix>,
     {
@@ -886,26 +1248,199 @@ impl<'a, L> DiagnosticBuilderContext for DiagnosticBuilder<'a, L> {
     }
 }
 
-pub struct AnnotationBuilder<'a, L>(DiagnosticBuilder<'a, L>);
+/// Ordered-sequence scope, entered via [`DiagnosticBuilder::sequence`]. Each
+/// `step` becomes a numbered timeline entry in source order.
+pub struct SequenceScope<'a, L> {
+    builder: DiagnosticBuilder<'a, L>,
+}
 
-pub struct GroupAnnotationBuilder<'a, L> {
+impl<'a, L> SequenceScope<'a, L> {
+    fn push(mut self, span: Option<Span>, message: impl Into<AnnotatedString>) -> Self {
+        let mut label = Label::secondary(span, message, Level::Note);
+        label.relation = LabelRelation::SequenceStep;
+        self.builder.0.labels.push(label);
+        self
+    }
+
+    /// Add a step at `loc` (converted to a span).
+    pub fn step(mut self, loc: L, message: impl Into<AnnotatedString>) -> Self {
+        let emitter = self.builder.1;
+        let span = emitter.converter.convert(loc, &mut self.builder);
+        self.push(span, message)
+    }
+
+    /// Add a step at an explicit `span`.
+    pub fn step_span(self, span: Span, message: impl Into<AnnotatedString>) -> Self {
+        self.push(Some(span), message)
+    }
+}
+
+/// Secondary-annotation scope, entered via [`DiagnosticBuilder::annotations`].
+///
+/// Every method mirrors the sugar on [`DiagnosticBuilder`] (`error_at`,
+/// `warning_at_loc`, `note_relative`, …) so annotations read the same inside
+/// and outside the closure.
+pub struct AnnotationScope<'a, L> {
+    builder: DiagnosticBuilder<'a, L>,
+}
+
+impl<'a, L> AnnotationScope<'a, L> {
+    /// Push a fully-constructed secondary [`Label`].
+    pub fn label(mut self, label: Label) -> Self {
+        self.builder = self.builder.label(label);
+        self
+    }
+
+    /// Add a secondary error label at `span` (a `Span` or an `Option<Span>`).
+    pub fn error_at(
+        mut self,
+        span: impl Into<Option<Span>>,
+        message: impl Into<AnnotatedString>,
+    ) -> Self {
+        self.builder = self.builder.error_at(span, message);
+        self
+    }
+
+    /// Add a secondary warning label at `span`.
+    pub fn warning_at(
+        mut self,
+        span: impl Into<Option<Span>>,
+        message: impl Into<AnnotatedString>,
+    ) -> Self {
+        self.builder = self.builder.warning_at(span, message);
+        self
+    }
+
+    /// Add a secondary note label at `span`.
+    pub fn note_at(
+        mut self,
+        span: impl Into<Option<Span>>,
+        message: impl Into<AnnotatedString>,
+    ) -> Self {
+        self.builder = self.builder.note_at(span, message);
+        self
+    }
+
+    /// Add a secondary help label at `span`.
+    pub fn help_at(
+        mut self,
+        span: impl Into<Option<Span>>,
+        message: impl Into<AnnotatedString>,
+    ) -> Self {
+        self.builder = self.builder.help_at(span, message);
+        self
+    }
+
+    /// Mark the "expected" side of a mismatch at `span` (underlined `═`).
+    pub fn expected_at(
+        mut self,
+        span: impl Into<Option<Span>>,
+        message: impl Into<AnnotatedString>,
+    ) -> Self {
+        self.builder = self.builder.expected_at(span, message);
+        self
+    }
+
+    /// Mark the "found" / actual side of a mismatch at `span` (underlined `╍`).
+    pub fn found_at(
+        mut self,
+        span: impl Into<Option<Span>>,
+        message: impl Into<AnnotatedString>,
+    ) -> Self {
+        self.builder = self.builder.found_at(span, message);
+        self
+    }
+
+    /// Add a secondary error label, converting `loc` to a span.
+    pub fn error_at_loc(mut self, loc: L, message: impl Into<AnnotatedString>) -> Self {
+        self.builder = self.builder.error_at_loc(loc, message);
+        self
+    }
+
+    /// Add a secondary warning label, converting `loc` to a span.
+    pub fn warning_at_loc(mut self, loc: L, message: impl Into<AnnotatedString>) -> Self {
+        self.builder = self.builder.warning_at_loc(loc, message);
+        self
+    }
+
+    /// Add a secondary note label, converting `loc` to a span.
+    pub fn note_at_loc(mut self, loc: L, message: impl Into<AnnotatedString>) -> Self {
+        self.builder = self.builder.note_at_loc(loc, message);
+        self
+    }
+
+    /// Add a secondary help label, converting `loc` to a span.
+    pub fn help_at_loc(mut self, loc: L, message: impl Into<AnnotatedString>) -> Self {
+        self.builder = self.builder.help_at_loc(loc, message);
+        self
+    }
+
+    /// Add a secondary error label with a span relative to the primary label.
+    pub fn error_relative(mut self, span: Span, message: impl Into<AnnotatedString>) -> Self {
+        self.builder = self.builder.error_relative(span, message);
+        self
+    }
+
+    /// Add a secondary warning label with a span relative to the primary label.
+    pub fn warning_relative(mut self, span: Span, message: impl Into<AnnotatedString>) -> Self {
+        self.builder = self.builder.warning_relative(span, message);
+        self
+    }
+
+    /// Add a secondary note label with a span relative to the primary label.
+    pub fn note_relative(mut self, span: Span, message: impl Into<AnnotatedString>) -> Self {
+        self.builder = self.builder.note_relative(span, message);
+        self
+    }
+
+    /// Add a secondary help label with a span relative to the primary label.
+    pub fn help_relative(mut self, span: Span, message: impl Into<AnnotatedString>) -> Self {
+        self.builder = self.builder.help_relative(span, message);
+        self
+    }
+
+    /// Add an unspanned secondary error label (a message with no location).
+    pub fn error(self, message: impl Into<AnnotatedString>) -> Self {
+        self.error_at(None::<Span>, message)
+    }
+
+    /// Add an unspanned secondary warning label.
+    pub fn warning(self, message: impl Into<AnnotatedString>) -> Self {
+        self.warning_at(None::<Span>, message)
+    }
+
+    /// Add an unspanned secondary note label.
+    pub fn note(self, message: impl Into<AnnotatedString>) -> Self {
+        self.note_at(None::<Span>, message)
+    }
+
+    /// Add an unspanned secondary help label.
+    pub fn help(self, message: impl Into<AnnotatedString>) -> Self {
+        self.help_at(None::<Span>, message)
+    }
+
+    /// Widen the most-recently added annotation's marker to `len` columns from
+    /// its start (e.g. to underline a whole `@name`). No-op if it has no span.
+    pub fn set_marker_len(mut self, len: usize) -> Self {
+        if let Some(label) = self.builder.0.labels.last_mut() {
+            if let Some(span) = label.span {
+                label.span = Some(Span::from_size(span.start(), len));
+            }
+        }
+        self
+    }
+}
+
+/// Grouped child-annotation scope, entered via [`DiagnosticBuilder::group`].
+///
+/// Children are tagged as members of the same group (the primary label is the
+/// anchor), so the renderer draws them as one related cluster.
+pub struct GroupScope<'a, L> {
     builder: DiagnosticBuilder<'a, L>,
     id: LabelGroupId,
 }
 
-impl<'a, L> GroupAnnotationBuilder<'a, L> {
-    fn resolve_relative_span(&self, span: Span) -> Span {
-        let primary = self
-            .builder
-            .0
-            .labels
-            .iter()
-            .find(|label| label.is_primary)
-            .and_then(|label| label.span)
-            .expect("primary label must have a span before adding relative group children");
-        span.resolve_relative(primary.start())
-    }
-
+impl<'a, L> GroupScope<'a, L> {
     fn push(
         mut self,
         span: Option<Span>,
@@ -918,252 +1453,118 @@ impl<'a, L> GroupAnnotationBuilder<'a, L> {
         self
     }
 
-    pub fn child(mut self, loc: L, message: impl Into<AnnotatedString>, level: Level) -> Self {
-        let span = self.builder.1.converter.convert(loc, &mut self.builder);
+    fn push_loc(mut self, loc: L, message: impl Into<AnnotatedString>, level: Level) -> Self {
+        let emitter = self.builder.1;
+        let span = emitter.converter.convert(loc, &mut self.builder);
         self.push(span, message, level)
     }
 
-    pub fn child_span(self, span: Span, message: impl Into<AnnotatedString>, level: Level) -> Self {
-        self.push(Some(span), message, level)
-    }
-
-    pub fn child_rel_span(
-        self,
+    fn push_relative(
+        mut self,
         span: Span,
         message: impl Into<AnnotatedString>,
         level: Level,
     ) -> Self {
-        let span = self.resolve_relative_span(span);
-        self.push(Some(span), message, level)
-    }
-
-    pub fn error(self, loc: L, message: impl Into<AnnotatedString>) -> Self {
-        self.child(loc, message, Level::Error)
-    }
-
-    pub fn warn(self, loc: L, message: impl Into<AnnotatedString>) -> Self {
-        self.child(loc, message, Level::Warning)
-    }
-
-    pub fn warning(self, loc: L, message: impl Into<AnnotatedString>) -> Self {
-        self.warn(loc, message)
-    }
-
-    pub fn note(self, loc: L, message: impl Into<AnnotatedString>) -> Self {
-        self.child(loc, message, Level::Note)
-    }
-
-    pub fn help(self, loc: L, message: impl Into<AnnotatedString>) -> Self {
-        self.child(loc, message, Level::Help)
-    }
-
-    pub fn error_span(self, span: Span, message: impl Into<AnnotatedString>) -> Self {
-        self.child_span(span, message, Level::Error)
-    }
-
-    pub fn warn_span(self, span: Span, message: impl Into<AnnotatedString>) -> Self {
-        self.child_span(span, message, Level::Warning)
-    }
-
-    pub fn note_span(self, span: Span, message: impl Into<AnnotatedString>) -> Self {
-        self.child_span(span, message, Level::Note)
-    }
-
-    pub fn help_span(self, span: Span, message: impl Into<AnnotatedString>) -> Self {
-        self.child_span(span, message, Level::Help)
-    }
-
-    pub fn end_group(self) -> DiagnosticBuilder<'a, L> {
-        self.builder
-    }
-}
-
-impl<'a, L> AnnotationBuilder<'a, L> {
-    /// Helper to resolve a relative span against the primary label's span
-    fn resolve_relative_span(&self, span: Span) -> Span {
-        let primary = self
-            .0
-            .0
-            .labels
-            .iter()
-            .find(|l| l.is_primary)
-            .map(|l| l.span)
-            .flatten()
-            .expect("Primary label must exist before adding relative annotations");
-        span.resolve_relative(primary.start())
-    }
-
-    /// Add a secondary error annotation
-    ///
-    /// - `loc`: Optional location for the annotation. If `None`, creates an unspanned
-    ///   annotation (message without a specific source location).
-    /// - `note`: The error message to display at this location
-    pub fn error(mut self, loc: Option<L>, note: impl Into<AnnotatedString>) -> Self {
-        let span = loc.and_then(|loc| self.0.1.converter.convert(loc, &mut self.0));
-        self.0
-            .0
-            .labels
-            .push(Label::secondary(span, note, Level::Error));
-        self
-    }
-
-    /// Add a secondary error annotation with a direct span (no location conversion)
-    ///
-    /// - `span`: Span for the annotation
-    /// - `note`: The error message to display at this location
-    pub fn error_span(mut self, span: Span, note: impl Into<AnnotatedString>) -> Self {
-        self.0
-            .0
-            .labels
-            .push(Label::secondary(Some(span), note, Level::Error));
-        self
-    }
-
-    /// Add a secondary error annotation with a span relative to the primary label
-    ///
-    /// - `span`: Span relative to the start of the primary label's span
-    /// - `note`: The error message to display at this location
-    pub fn error_rel_span(mut self, span: Span, note: impl Into<AnnotatedString>) -> Self {
-        let resolved = self.resolve_relative_span(span);
-        self.0
-            .0
-            .labels
-            .push(Label::secondary(Some(resolved), note, Level::Error));
-        self
-    }
-
-    /// Add a secondary warning annotation
-    ///
-    /// - `loc`: Optional location for the annotation. If `None`, creates an unspanned
-    ///   annotation (message without a specific source location).
-    /// - `note`: The warning message to display at this location
-    pub fn warn(mut self, loc: Option<L>, note: impl Into<AnnotatedString>) -> Self {
-        let span = loc.and_then(|loc| self.0.1.converter.convert(loc, &mut self.0));
-        self.0
-            .0
-            .labels
-            .push(Label::secondary(span, note, Level::Warning));
-        self
-    }
-
-    /// Add a secondary warning annotation with a direct span (no location conversion)
-    ///
-    /// - `span`: Span for the annotation
-    /// - `note`: The warning message to display at this location
-    pub fn warn_span(mut self, span: Span, note: impl Into<AnnotatedString>) -> Self {
-        self.0
-            .0
-            .labels
-            .push(Label::secondary(Some(span), note, Level::Warning));
-        self
-    }
-
-    /// Add a secondary warning annotation with a span relative to the primary label
-    ///
-    /// - `span`: Span relative to the start of the primary label's span
-    /// - `note`: The warning message to display at this location
-    pub fn warn_rel_span(mut self, span: Span, note: impl Into<AnnotatedString>) -> Self {
-        let resolved = self.resolve_relative_span(span);
-        self.0
-            .0
-            .labels
-            .push(Label::secondary(Some(resolved), note, Level::Warning));
-        self
-    }
-
-    /// Add a help annotation with suggested fix or guidance
-    ///
-    /// - `loc`: Optional location for the annotation. If `None`, creates an unspanned
-    ///   annotation (message without a specific source location).
-    /// - `note`: The help message suggesting how to fix the issue
-    pub fn help(mut self, loc: Option<L>, note: impl Into<AnnotatedString>) -> Self {
-        let span = loc.and_then(|loc| self.0.1.converter.convert(loc, &mut self.0));
-        self.0
-            .0
-            .labels
-            .push(Label::secondary(span, note, Level::Help));
-        self
-    }
-
-    /// Add a help annotation with a direct span (no location conversion)
-    ///
-    /// - `span`: Span for the annotation
-    /// - `note`: The help message suggesting how to fix the issue
-    pub fn help_span(mut self, span: Span, note: impl Into<AnnotatedString>) -> Self {
-        self.0
-            .0
-            .labels
-            .push(Label::secondary(Some(span), note, Level::Help));
-        self
-    }
-
-    /// Add a help annotation with a span relative to the primary label
-    ///
-    /// - `span`: Span relative to the start of the primary label's span
-    /// - `note`: The help message suggesting how to fix the issue
-    pub fn help_rel_span(mut self, span: Span, note: impl Into<AnnotatedString>) -> Self {
-        let resolved = self.resolve_relative_span(span);
-        self.0
-            .0
-            .labels
-            .push(Label::secondary(Some(resolved), note, Level::Help));
-        self
-    }
-
-    /// Add an informational note providing additional context
-    ///
-    /// - `loc`: Optional location for the annotation. If `None`, creates an unspanned
-    ///   annotation (message without a specific source location).
-    /// - `note`: Additional information about the diagnostic
-    pub fn note(mut self, loc: Option<L>, note: impl Into<AnnotatedString>) -> Self {
-        let span = loc.and_then(|loc| self.0.1.converter.convert(loc, &mut self.0));
-        self.0
-            .0
-            .labels
-            .push(Label::secondary(span, note, Level::Note));
-        self
-    }
-
-    /// Add an informational note with a direct span (no location conversion)
-    ///
-    /// - `span`: Span for the annotation
-    /// - `note`: Additional information about the diagnostic
-    pub fn note_span(mut self, span: Span, note: impl Into<AnnotatedString>) -> Self {
-        self.0
-            .0
-            .labels
-            .push(Label::secondary(Some(span), note, Level::Note));
-        self
-    }
-
-    /// Add an informational note with a span relative to the primary label
-    ///
-    /// - `span`: Span relative to the start of the primary label's span
-    /// - `note`: Additional information about the diagnostic
-    pub fn note_rel_span(mut self, span: Span, note: impl Into<AnnotatedString>) -> Self {
-        let resolved = self.resolve_relative_span(span);
-        self.0
-            .0
-            .labels
-            .push(Label::secondary(Some(resolved), note, Level::Note));
-        self
-    }
-
-    /// Set the marker length of the most recently added annotation, widening its
-    /// span from its start (e.g. to underline a whole `@name`, not just one
-    /// char). No-op if the last annotation has no span.
-    pub fn set_marker_len(mut self, len: usize) -> Self {
-        if let Some(label) = self.0.0.labels.last_mut() {
-            if let Some(span) = label.span {
-                label.span = Some(Span::from_size(span.start(), len));
-            }
+        match self.builder.resolve_relative(span) {
+            Some(resolved) => self.push(Some(resolved), message, level),
+            None => self,
         }
-        self
     }
 
-    /// Finish adding annotations and return to the diagnostic builder
-    pub fn end_annotation(self) -> DiagnosticBuilder<'a, L> {
-        self.0
+    /// Add a grouped error child at `span` (a `Span` or an `Option<Span>`).
+    pub fn error_at(
+        self,
+        span: impl Into<Option<Span>>,
+        message: impl Into<AnnotatedString>,
+    ) -> Self {
+        self.push(span.into(), message, Level::Error)
+    }
+
+    /// Add a grouped warning child at `span`.
+    pub fn warning_at(
+        self,
+        span: impl Into<Option<Span>>,
+        message: impl Into<AnnotatedString>,
+    ) -> Self {
+        self.push(span.into(), message, Level::Warning)
+    }
+
+    /// Add a grouped note child at `span`.
+    pub fn note_at(
+        self,
+        span: impl Into<Option<Span>>,
+        message: impl Into<AnnotatedString>,
+    ) -> Self {
+        self.push(span.into(), message, Level::Note)
+    }
+
+    /// Add a grouped help child at `span`.
+    pub fn help_at(
+        self,
+        span: impl Into<Option<Span>>,
+        message: impl Into<AnnotatedString>,
+    ) -> Self {
+        self.push(span.into(), message, Level::Help)
+    }
+
+    /// Add a grouped error child, converting `loc` to a span.
+    pub fn error_at_loc(self, loc: L, message: impl Into<AnnotatedString>) -> Self {
+        self.push_loc(loc, message, Level::Error)
+    }
+
+    /// Add a grouped warning child, converting `loc` to a span.
+    pub fn warning_at_loc(self, loc: L, message: impl Into<AnnotatedString>) -> Self {
+        self.push_loc(loc, message, Level::Warning)
+    }
+
+    /// Add a grouped note child, converting `loc` to a span.
+    pub fn note_at_loc(self, loc: L, message: impl Into<AnnotatedString>) -> Self {
+        self.push_loc(loc, message, Level::Note)
+    }
+
+    /// Add a grouped help child, converting `loc` to a span.
+    pub fn help_at_loc(self, loc: L, message: impl Into<AnnotatedString>) -> Self {
+        self.push_loc(loc, message, Level::Help)
+    }
+
+    /// Add a grouped error child with a span relative to the primary label.
+    pub fn error_relative(self, span: Span, message: impl Into<AnnotatedString>) -> Self {
+        self.push_relative(span, message, Level::Error)
+    }
+
+    /// Add a grouped warning child with a span relative to the primary label.
+    pub fn warning_relative(self, span: Span, message: impl Into<AnnotatedString>) -> Self {
+        self.push_relative(span, message, Level::Warning)
+    }
+
+    /// Add a grouped note child with a span relative to the primary label.
+    pub fn note_relative(self, span: Span, message: impl Into<AnnotatedString>) -> Self {
+        self.push_relative(span, message, Level::Note)
+    }
+
+    /// Add a grouped help child with a span relative to the primary label.
+    pub fn help_relative(self, span: Span, message: impl Into<AnnotatedString>) -> Self {
+        self.push_relative(span, message, Level::Help)
+    }
+
+    /// Add an unspanned grouped error child (a message with no location).
+    pub fn error(self, message: impl Into<AnnotatedString>) -> Self {
+        self.push(None, message, Level::Error)
+    }
+
+    /// Add an unspanned grouped warning child.
+    pub fn warning(self, message: impl Into<AnnotatedString>) -> Self {
+        self.push(None, message, Level::Warning)
+    }
+
+    /// Add an unspanned grouped note child.
+    pub fn note(self, message: impl Into<AnnotatedString>) -> Self {
+        self.push(None, message, Level::Note)
+    }
+
+    /// Add an unspanned grouped help child.
+    pub fn help(self, message: impl Into<AnnotatedString>) -> Self {
+        self.push(None, message, Level::Help)
     }
 }
 
@@ -1208,11 +1609,12 @@ mod tests {
 
         emitter
             .error(Span::from_size(5, 2), "wrong argument count")
-            .begin_group()
-            .note(Span::from_size(8, 2), "first argument")
-            .error(Span::from_size(12, 2), "unexpected argument")
-            .end_group()
-            .fixit(
+            .group(|group| {
+                group
+                    .note_at(Span::from_size(8, 2), "first argument")
+                    .error_at(Span::from_size(12, 2), "unexpected argument")
+            })
+            .fix(
                 Fix::delete(Span::from_size(12, 2), Some("remove it"))
                     .with_confidence(Confidence::VeryHigh)
                     .with_applicability(Applicability::MachineApplicable),
@@ -1343,21 +1745,67 @@ mod tests {
     fn builder_accepts_only_registered_codes_when_requested() {
         let capture = Arc::new(CaptureConsumer::default());
         let consumer: Arc<dyn Consumer> = capture;
-        let emitter = Emitter::new(&consumer, &SpanConverter);
-        let registry = crate::code_registry::DiagnosticCodeRegistry::new();
+        let registry = Arc::new(crate::code_registry::DiagnosticCodeRegistry::new());
         registry.register("E001").unwrap();
+        let emitter = Emitter::with_registry(&consumer, &SpanConverter, registry);
 
+        // A registered code validates.
         assert!(
             emitter
                 .error(Span::new(0, 1), "message")
-                .registered_code(&registry, "E001")
+                .code("E001")
+                .try_build()
                 .is_ok()
         );
-        assert!(matches!(
+        // An unknown code fails validation at build time.
+        assert_eq!(
             emitter
                 .error(Span::new(0, 1), "message")
-                .registered_code(&registry, "E002"),
-            Err(crate::code_registry::CodeRegistryError::Unknown(_))
-        ));
+                .code("E002")
+                .try_build()
+                .err(),
+            Some(DiagnosticBuildError::UnknownDiagnosticCode(
+                "E002".to_owned()
+            ))
+        );
+    }
+
+    #[test]
+    fn annotations_closure_adds_secondary_labels() {
+        let capture = Arc::new(CaptureConsumer::default());
+        let consumer: Arc<dyn Consumer> = capture.clone();
+        let emitter = Emitter::new(&consumer, &SpanConverter);
+
+        emitter
+            .error(Span::from_size(0, 4), "type mismatch")
+            .annotations(|labels| {
+                labels
+                    .warning_at(Span::from_size(4, 2), "left is `!i32`")
+                    .error_at(Span::from_size(7, 2), "right is `!f32`")
+            })
+            .emit()
+            .unwrap();
+
+        let diagnostic = capture.0.lock().unwrap().take().unwrap();
+        assert_eq!(diagnostic.labels().len(), 3);
+        assert_eq!(diagnostic.labels()[1].level(), Level::Warning);
+        assert_eq!(diagnostic.labels()[2].level(), Level::Error);
+    }
+
+    #[test]
+    fn relative_annotation_without_primary_span_records_error() {
+        let capture = Arc::new(CaptureConsumer::default());
+        let consumer: Arc<dyn Consumer> = capture;
+        let emitter = Emitter::new(&consumer, &SpanConverter);
+
+        // Primary has no span (unspanned message), so a relative child cannot
+        // resolve — this must record an error, not panic.
+        let result = Diagnostic::message(Level::Error, "no span here");
+        let mut builder = DiagnosticBuilder::new(result, &emitter);
+        builder = builder.error_relative(Span::from_size(1, 2), "relative child");
+        assert_eq!(
+            builder.try_build().err(),
+            Some(DiagnosticBuildError::MissingPrimarySpan)
+        );
     }
 }

@@ -11,6 +11,7 @@ use unicode_width::UnicodeWidthStr;
 
 use super::style::Style;
 use crate::annotated_string::AnnotatedString;
+use crate::theme::Theme;
 
 #[derive(Debug, Clone)]
 pub(crate) struct Cluster {
@@ -62,13 +63,13 @@ impl Default for LayoutOptions {
     }
 }
 
-pub(crate) fn measure(text: &AnnotatedString) -> MeasuredText {
+pub(crate) fn measure(text: &AnnotatedString, theme: &Theme) -> MeasuredText {
     let mut plain = String::new();
     let mut spans = Vec::new();
-    for (segment, style) in text {
+    for segment in text {
         let start = plain.len();
-        plain.push_str(segment);
-        spans.push((start..plain.len(), style.clone()));
+        plain.push_str(segment.text);
+        spans.push((start..plain.len(), theme.resolve(segment.annotation)));
     }
 
     let breaks: HashMap<usize, unicode_linebreak::BreakOpportunity> =
@@ -186,7 +187,7 @@ mod tests {
 
     fn lines(text: &str, width: usize) -> Vec<String> {
         layout(
-            &measure(&AnnotatedString::from(text)),
+            &measure(&AnnotatedString::from(text), &Theme::default()),
             LayoutOptions {
                 width,
                 ..LayoutOptions::default()
@@ -214,14 +215,14 @@ mod tests {
 
     #[test]
     fn uses_terminal_width_for_wide_graphemes() {
-        let measured = measure(&AnnotatedString::from("世a"));
+        let measured = measure(&AnnotatedString::from("世a"), &Theme::default());
         assert_eq!(measured.clusters[0].width, 2);
         assert_eq!(lines("世a", 2), ["世", "a"]);
     }
 
     #[test]
     fn does_not_split_combining_graphemes() {
-        let measured = measure(&AnnotatedString::from("e\u{301}x"));
+        let measured = measure(&AnnotatedString::from("e\u{301}x"), &Theme::default());
         assert_eq!(measured.clusters.len(), 2);
         assert_eq!(measured.clusters[0].text, "e\u{301}");
     }

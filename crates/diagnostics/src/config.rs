@@ -16,6 +16,21 @@ pub enum DiffStyle {
     Compact,
 }
 
+/// How a diagnostic's label body is laid out over the source.
+///
+/// See `crates/diagnostics/docs/adaptive-layout.md` for the full spec.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Layout {
+    /// Pick per diagnostic from its shape: inline markers when labels don't
+    /// cross, the numbered figure when they do. The default.
+    #[default]
+    Adaptive,
+    /// Always the classic inline markers + routed connectors.
+    Classic,
+    /// Always the numbered badges + aligned legend.
+    Figure,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RendererConfig {
     pub width: Option<u16>,
@@ -24,6 +39,7 @@ pub struct RendererConfig {
     pub context_lines: u8,
     pub character_set: CharacterSet,
     pub diff_style: DiffStyle,
+    pub layout: Layout,
 }
 
 impl Default for RendererConfig {
@@ -35,6 +51,7 @@ impl Default for RendererConfig {
             context_lines: 2,
             character_set: CharacterSet::Unicode,
             diff_style: DiffStyle::Auto,
+            layout: Layout::Adaptive,
         }
     }
 }
