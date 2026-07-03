@@ -555,6 +555,61 @@ fn render_annotation_groups(
     Ok(())
 }
 
+/// A collapsed run of diff rows: `⋮  (N lines)`.
+fn render_diff_ellipsis(term: &mut Terminal, cursor: &mut CursorState, hidden: usize) {
+    let row = cursor.y;
+    let style = Style::default().with_dimmed(true);
+    term.put(cursor.ruler_end as usize, row, '┃', layer::MESSAGE, style.clone());
+    term.put_str(
+        cursor.content_start as usize + 1,
+        row,
+        &format!("⋮  ({hidden} lines)"),
+        layer::MESSAGE,
+        style,
+    );
+    cursor.y += 1;
+}
+
+/// Render one side (`−` or `+`) of a diff, collapsing the middle of a tall run
+/// to `⋮  (N lines)` so a large edit doesn't dump dozens of rows.
+fn render_diff_side(
+    term: &mut Terminal,
+    cursor: &mut CursorState,
+    rows: &[(u32, String)],
+    sign: char,
+    added: bool,
+) {
+    const HEAD: usize = 3;
+    const TAIL: usize = 2;
+    if rows.len() <= HEAD + TAIL + 2 {
+        for (line, text) in rows {
+            render_diff_row(term, cursor, *line, sign, text, added);
+        }
+        return;
+    }
+    for (line, text) in &rows[..HEAD] {
+        render_diff_row(term, cursor, *line, sign, text, added);
+    }
+    render_diff_ellipsis(term, cursor, rows.len() - HEAD - TAIL);
+    for (line, text) in &rows[rows.len() - TAIL..] {
+        render_diff_row(term, cursor, *line, sign, text, added);
+    }
+}
+
+/// Render a before/after diff block: window wide rows around the edit, then draw
+/// each side with the tall-run cap.
+fn render_diff_block(
+    term: &mut Terminal,
+    cursor: &mut CursorState,
+    before: &[(u32, String)],
+    after: &[(u32, String)],
+) {
+    let avail = term.cols().saturating_sub(cursor.content_start as usize + 2);
+    let (before, after) = window_diff_rows(before, after, avail);
+    render_diff_side(term, cursor, &before, '−', false);
+    render_diff_side(term, cursor, &after, '+', true);
+}
+
 fn render_fix_previews(
     term: &mut Terminal,
     lines: &[Location],
@@ -605,12 +660,7 @@ fn render_fix_previews(
                     .collect();
                 if let Some(preview) = preview_fix_block(&source_lines, &source_fix, None) {
                     render_diff_source(term, cursor, source);
-                    for (line, text) in &preview.before {
-                        render_diff_row(term, cursor, *line, '−', text, false);
-                    }
-                    for (line, text) in &preview.after {
-                        render_diff_row(term, cursor, *line, '+', text, true);
-                    }
+                    render_diff_block(term, cursor, &preview.before, &preview.after);
                     rendered = true;
                 }
             }
@@ -644,16 +694,8 @@ fn render_fix_previews(
             continue;
         };
 
-        // Window wide rows so the edit stays in view (edit-anchored, shared
-        // window across `−`/`+`, edge `…`).
-        let avail = term.cols().saturating_sub(cursor.content_start as usize + 2);
-        let (before, after) = window_diff_rows(&preview.before, &preview.after, avail);
-        for (line, text) in &before {
-            render_diff_row(term, cursor, *line, '−', text, false);
-        }
-        for (line, text) in &after {
-            render_diff_row(term, cursor, *line, '+', text, true);
-        }
+        // Window wide rows (edit stays in view), then cap tall runs with `⋮`.
+        render_diff_block(term, cursor, &preview.before, &preview.after);
         render_fix_description(term, cursor, fix, continues)?;
     }
     Ok(())
@@ -1163,21 +1205,54 @@ fn render_diff_row(
     added: bool,
 ) {
     let row = cursor.y;
-    let (foreground, background) = if added {
-        (Color::Green, Color::Ansi256(22))
-    } else {
-        (Color::Red, Color::Ansi256(52))
+    let compact = term.diff_style() == DiffStyle::Compact;
+    let truecolor = term.truecolor();
+    let light = term.light_theme();
+
+    // A tinted background (dark tint on dark terminals, pale tint on light ones)
+    // with neutral code text so the code stays readable; the accent colours only
+    // the sign/line-number/bar.
+    let bg = match (light, added, truecolor) {
+        (false, true, true) => Color::Rgb(22, 49, 34),
+        (false, false, true) => Color::Rgb(58, 26, 30),
+        (false, true, false) => Color::Ansi256(22),
+        (false, false, false) => Color::Ansi256(52),
+        (true, true, true) => Color::Rgb(198, 239, 206),
+        (true, false, true) => Color::Rgb(255, 214, 214),
+        (true, true, false) => Color::Ansi256(194),
+        (true, false, false) => Color::Ansi256(224),
     };
-    let row_style = if term.diff_style() == DiffStyle::Compact {
-        Style::default().with_fg(Some(foreground))
+    let code_fg = match (light, truecolor) {
+        (false, true) => Some(Color::Rgb(210, 210, 210)),
+        (true, true) => Some(Color::Rgb(38, 38, 38)),
+        _ => None, // default terminal fg (light-on-dark or dark-on-light)
+    };
+    let accent = match (light, truecolor, added) {
+        (true, true, true) => Color::Rgb(20, 110, 40),
+        (true, true, false) => Color::Rgb(170, 30, 30),
+        (_, _, true) => Color::Green,
+        (_, _, false) => Color::Red,
+    };
+
+    // Code text + row fill.
+    let row_style = if compact {
+        Style::default().with_fg(Some(accent))
+    } else {
+        Style::default().with_bg(Some(bg)).with_fg(code_fg)
+    };
+    // Sign, line number, and the `┃` bar.
+    let accent_style = if compact {
+        Style::default().with_fg(Some(accent)).with_bold(true)
     } else {
         Style::default()
-            .with_fg(Some(foreground))
-            .with_bg(Some(background))
+            .with_bg(Some(bg))
+            .with_fg(Some(accent))
+            .with_bold(true)
     };
+
     let row_end =
         (cursor.content_start as usize + 1 + UnicodeWidthStr::width(text) + 1).min(term.cols());
-    if term.diff_style() != DiffStyle::Compact {
+    if !compact {
         term.fill_range(
             cursor.ruler_start as usize,
             row_end,
@@ -1196,22 +1271,10 @@ fn render_diff_row(
             width = cursor.number_width as usize
         ),
         layer::MESSAGE,
-        row_style.clone().with_bold(true),
+        accent_style.clone(),
     );
-    term.put(
-        cursor.ruler_end as usize,
-        row,
-        '┃',
-        layer::MESSAGE,
-        row_style.clone().with_bold(true),
-    );
-    term.put(
-        cursor.ruler_end as usize + 1,
-        row,
-        sign,
-        layer::MESSAGE,
-        row_style.clone().with_bold(true),
-    );
+    term.put(cursor.ruler_end as usize, row, '┃', layer::MESSAGE, accent_style.clone());
+    term.put(cursor.ruler_end as usize + 1, row, sign, layer::MESSAGE, accent_style);
     term.put_str(
         cursor.content_start as usize + 1,
         row,
@@ -1445,6 +1508,9 @@ fn render_figure(
     // sub-regions; badges (the number) sit one row below their span start.
     let mut draw_order: Vec<&MarkerSpan> = spans.iter().collect();
     draw_order.sort_by_key(|s| matches!(s.marker, Marker::Secondary { .. }));
+    // Narrow (1-2 col) numbered badges are collected, then placed with a
+    // collision check so adjacent digits don't read as one number.
+    let mut narrow_badges: Vec<(usize /*x*/, usize /*row*/, usize /*num*/, Style)> = Vec::new();
     for span in draw_order {
         let uy = span.y + 1;
         let style = MessageType::from(span.marker.level()).style();
@@ -1479,20 +1545,55 @@ fn render_figure(
             continue;
         }
 
-        // Otherwise: role/primary/secondary underline, with a bare digit below.
+        // Otherwise: role/primary/secondary underline; a numbered narrow span's
+        // digit is deferred to the collision-aware pass below.
         let glyph = span.marker.underline_glyph();
         for i in 0..span.width {
             term.put(span.x + i, uy, glyph, layer::MARKER, style.clone());
         }
         if let Some(num) = number {
-            term.put_str(
-                span.x,
-                uy + 1,
-                &format!("{num}"),
-                layer::MARKER,
-                style.with_bold(true),
-            );
+            narrow_badges.push((span.x, uy + 1, num, style.with_bold(true)));
         }
+    }
+
+    // Place narrow badges row by row: inline digits when they're far enough
+    // apart, else a right-ladder (`╰ n`) so the numbers never merge.
+    narrow_badges.sort_by_key(|(x, row, _, _)| (*row, *x));
+    let mut i = 0;
+    while i < narrow_badges.len() {
+        let row = narrow_badges[i].1;
+        let group_end = narrow_badges[i..]
+            .iter()
+            .position(|(_, r, _, _)| *r != row)
+            .map_or(narrow_badges.len(), |offset| i + offset);
+        let group = &narrow_badges[i..group_end];
+        let collides = group.windows(2).any(|pair| {
+            let digits = count_digits(pair[0].2).max(1);
+            pair[1].0 < pair[0].0 + digits + 1
+        });
+        if collides {
+            // Leftmost badge descends deepest; each `│` rides down to its elbow.
+            let n = group.len();
+            // Extend the gutter down the ladder's extra rows.
+            let gutter = Style::default().with_dimmed(true);
+            for r in row..=row + n {
+                term.put(cursor.ruler_end as usize, r, box_charset::VERTICAL, layer::CONNECTOR, gutter.clone());
+            }
+            for (index, &(x, _, num, ref badge_style)) in group.iter().enumerate() {
+                let elbow_row = row + (n - index);
+                for r in row..elbow_row {
+                    term.put(x, r, box_charset::VERTICAL, layer::MARKER, badge_style.clone());
+                }
+                term.put(x, elbow_row, box_charset::BOTTOM_LEFT_CORNER, layer::MARKER, badge_style.clone());
+                term.put_str(x + 1, elbow_row, &format!(" {num}"), layer::MARKER, badge_style.clone());
+                cursor.y = cursor.y.max(elbow_row + 1);
+            }
+        } else {
+            for &(x, r, num, ref badge_style) in group {
+                term.put_str(x, r, &format!("{num}"), layer::MARKER, badge_style.clone());
+            }
+        }
+        i = group_end;
     }
 
     if legend.is_empty() {
@@ -3766,6 +3867,27 @@ mod tests {
         );
     }
 
+    /// Deleting a whole line (span includes its newline) removes it from the
+    /// diff — a `−` row with no matching `+` row, not a re-added blank line.
+    #[test]
+    fn deleting_a_line_removes_it_from_the_diff() {
+        let mut d = Diagnostic::default();
+        d.lines.push(Location::plain("t.dl", 1, 0, "keep;", 0));
+        d.lines.push(Location::plain("", 2, 6, "drop;", 6));
+        d.lines.push(Location::plain("", 3, 12, "keep2;", 12));
+        d.labels
+            .push(Label::primary(Some(Span::from_size(6, 5)), "dead", Level::Warning));
+        d.fixit
+            .push(Fix::delete(Span::new(6, 12), Some("remove")));
+
+        let out = render_to_string_full(d);
+        assert!(out.contains("┃− drop;"), "removed line not shown:\n{out}");
+        assert!(
+            !out.contains("┃+ drop;"),
+            "deleted line should not reappear as an addition:\n{out}"
+        );
+    }
+
     /// A small single-line replace renders as a compact `old → new` transform
     /// under `Auto`, not a two-row block diff.
     #[test]
@@ -3791,6 +3913,26 @@ mod tests {
     }
 
     use unicode_width::UnicodeWidthStr;
+
+    /// Adjacent 1-char numbered spans disambiguate with a right-ladder (`╰ n`)
+    /// instead of digits that would read as one number.
+    #[test]
+    fn adjacent_narrow_badges_use_a_ladder() {
+        let mut d = Diagnostic::default();
+        d.lines.push(Location::plain("t.dl", 1, 0, "abc", 0));
+        d.labels
+            .push(Label::primary(Some(Span::from_size(0, 3)), "bad", Level::Error));
+        d.labels
+            .push(Label::secondary(Some(Span::from_size(0, 1)), "one", Level::Note));
+        d.labels
+            .push(Label::secondary(Some(Span::from_size(1, 1)), "two", Level::Note));
+        d.labels
+            .push(Label::secondary(Some(Span::from_size(2, 1)), "three", Level::Note));
+
+        let out = render_to_string(d);
+        assert!(out.contains("╰ 1"), "ladder elbow missing:\n{out}");
+        assert!(out.contains("╰ 3"), "ladder elbow missing:\n{out}");
+    }
 
     /// Expected/found labels underline with their own glyphs (`═` / `╍`).
     #[test]

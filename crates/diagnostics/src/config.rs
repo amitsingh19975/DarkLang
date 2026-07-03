@@ -16,6 +16,16 @@ pub enum DiffStyle {
     Compact,
 }
 
+/// Terminal background brightness, which flips diff tints (dark vs light).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ColorScheme {
+    /// Detect from the environment (`COLORFGBG`), falling back to dark.
+    #[default]
+    Auto,
+    Dark,
+    Light,
+}
+
 /// How a diagnostic's label body is laid out over the source.
 ///
 /// See `crates/diagnostics/docs/adaptive-layout.md` for the full spec.
@@ -40,6 +50,7 @@ pub struct RendererConfig {
     pub character_set: CharacterSet,
     pub diff_style: DiffStyle,
     pub layout: Layout,
+    pub color_scheme: ColorScheme,
 }
 
 impl Default for RendererConfig {
@@ -52,6 +63,7 @@ impl Default for RendererConfig {
             character_set: CharacterSet::Unicode,
             diff_style: DiffStyle::Auto,
             layout: Layout::Adaptive,
+            color_scheme: ColorScheme::Auto,
         }
     }
 }

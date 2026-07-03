@@ -4,7 +4,7 @@ use terminal_size::{Width, terminal_size};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-use crate::config::{CharacterSet, DiffStyle, Layout, RendererConfig};
+use crate::config::{CharacterSet, ColorScheme, DiffStyle, Layout, RendererConfig};
 use crate::theme::Theme;
 
 /// Terminal buffer for rendering diagnostics with layered content
@@ -19,7 +19,46 @@ pub(crate) struct Terminal {
     character_set: CharacterSet,
     diff_style: DiffStyle,
     layout: Layout,
+    truecolor: bool,
+    light_theme: bool,
     pub(crate) theme: Theme,
+}
+
+/// Whether the terminal advertises 24-bit color (`COLORTERM=truecolor|24bit`).
+fn detect_truecolor() -> bool {
+    std::env::var("COLORTERM")
+        .map(|value| {
+            let value = value.to_ascii_lowercase();
+            value.contains("truecolor") || value.contains("24bit")
+        })
+        .unwrap_or(false)
+}
+
+/// Query the terminal background once (via `termbg`: OSC 11 + `COLORFGBG`),
+/// cached. Skipped entirely when stdout isn't a TTY, so tests and pipes never
+/// emit a query escape or block — they resolve to dark.
+fn detect_light_background() -> bool {
+    use std::io::IsTerminal;
+    use std::sync::OnceLock;
+    static CACHE: OnceLock<bool> = OnceLock::new();
+    *CACHE.get_or_init(|| {
+        if !std::io::stdout().is_terminal() {
+            return false;
+        }
+        matches!(
+            termbg::theme(std::time::Duration::from_millis(100)),
+            Ok(termbg::Theme::Light)
+        )
+    })
+}
+
+/// Resolve the configured (or auto-detected) scheme to a light-background flag.
+fn resolve_light_theme(scheme: ColorScheme) -> bool {
+    match scheme {
+        ColorScheme::Light => true,
+        ColorScheme::Dark => false,
+        ColorScheme::Auto => detect_light_background(),
+    }
 }
 
 /// A single cell in the terminal buffer
@@ -137,6 +176,8 @@ impl Terminal {
             character_set: config.character_set,
             diff_style: config.diff_style,
             layout: config.layout,
+            truecolor: detect_truecolor(),
+            light_theme: resolve_light_theme(config.color_scheme),
             theme: Theme::default(),
         }
     }
@@ -156,6 +197,8 @@ impl Terminal {
             character_set: CharacterSet::Unicode,
             diff_style: DiffStyle::Auto,
             layout: Layout::default(),
+            truecolor: false,
+            light_theme: false,
             theme: Theme::default(),
         }
     }
@@ -199,6 +242,14 @@ impl Terminal {
 
     pub(crate) fn layout(&self) -> Layout {
         self.layout
+    }
+
+    pub(crate) fn truecolor(&self) -> bool {
+        self.truecolor
+    }
+
+    pub(crate) fn light_theme(&self) -> bool {
+        self.light_theme
     }
 
     /// Get buffer capacity in rows
@@ -475,6 +526,21 @@ impl Default for Terminal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn color_scheme_override_sets_the_light_flag() {
+        let light = Terminal::with_config(&RendererConfig {
+            color_scheme: ColorScheme::Light,
+            ..RendererConfig::default()
+        });
+        assert!(light.light_theme(), "Light scheme must force the light palette");
+
+        let dark = Terminal::with_config(&RendererConfig {
+            color_scheme: ColorScheme::Dark,
+            ..RendererConfig::default()
+        });
+        assert!(!dark.light_theme(), "Dark scheme must force the dark palette");
+    }
 
     #[test]
     fn test_find_max_col() {

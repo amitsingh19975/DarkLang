@@ -77,6 +77,9 @@ pub(super) fn preview_fix_block(
             source.push('\n');
         }
     }
+    // Terminator for the last line, so an edit may consume its newline (e.g. a
+    // whole-line deletion). The resulting trailing empty row is dropped below.
+    source.push('\n');
 
     let mut after = source;
     let mut edits = resolved;
@@ -118,8 +121,14 @@ pub(super) fn preview_fix_block(
             }
         }
     }
-    let after = after
-        .split('\n')
+    let mut rows: Vec<&str> = after.split('\n').collect();
+    // Drop the terminator's trailing empty element (a whole-line deletion leaves
+    // no row, rather than a phantom blank line).
+    if rows.last() == Some(&"") {
+        rows.pop();
+    }
+    let after = rows
+        .iter()
         .enumerate()
         .map(|(index, text)| (first.line + index as u32, text.to_string()))
         .collect();

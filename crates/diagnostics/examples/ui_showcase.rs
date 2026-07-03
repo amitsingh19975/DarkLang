@@ -399,6 +399,27 @@ fn main() {
     .unwrap();
     classic.flush().unwrap();
 
+    println!("\n=== 18. adjacent 1-char badges use a right-ladder ===\n");
+    let text = "%m = 0b1101;";
+    let source = Source {
+        name: "src/bits.dil",
+        text,
+    };
+    let bits = span_of(text, "1101").start();
+    with_emitter(&output, &source, |emitter| {
+        emitter
+            .error(span_of(text, "0b1101"), "reserved bit pattern")
+            .code("E220")
+            .annotations(|labels| {
+                labels
+                    .note_at(Span::from_size(bits, 1), "sign bit")
+                    .warning_at(Span::from_size(bits + 1, 1), "reserved")
+                    .error_at(Span::from_size(bits + 2, 1), "must be 0")
+            })
+            .emit()
+    })
+    .unwrap();
+
     println!("\n=== 14. wide diff windows around the edit ===\n");
     let text =
         "%out = target.dispatch(%ctx, %arg0, %arg1, deprecated_slow_operation_name, %arg2, %arg3);";
@@ -483,6 +504,104 @@ fn main() {
                     .step(used, "used here after the move")
             })
             .help("clone `%buf` before the move, or reorder the operations")
+            .emit()
+    })
+    .unwrap();
+
+    println!("\n=== 19. fix that inserts a line ===\n");
+    let text = "func.def @f {\n    ctrl.ret;\n}";
+    let source = Source {
+        name: "src/insert.dil",
+        text,
+    };
+    let ret = span_of(text, "    ctrl.ret;").start();
+    with_emitter(&output, &source, |emitter| {
+        emitter
+            .error(span_of(text, "ctrl.ret"), "missing epilogue before return")
+            .code("E230")
+            .fix(
+                Fix::insert(
+                    ret as u32,
+                    "    vm.teardown;\n",
+                    Some("insert the teardown"),
+                )
+                .with_confidence(Confidence::VeryHigh),
+            )
+            .emit()
+    })
+    .unwrap();
+
+    println!("\n=== 20. fix that removes a line ===\n");
+    let text = "%a = op.a;\n%dead = op.unused;\n%b = op.b;";
+    let source = Source {
+        name: "src/remove.dil",
+        text,
+    };
+    let dead_start = span_of(text, "%dead").start();
+    let dead_end = span_of(text, "%b").start();
+    with_emitter(&output, &source, |emitter| {
+        emitter
+            .warn(span_of(text, "%dead = op.unused"), "value is never used")
+            .code("W031")
+            .fix(
+                Fix::delete(
+                    Span::new(dead_start, dead_end),
+                    Some("remove the dead binding"),
+                )
+                .with_confidence(Confidence::VeryHigh),
+            )
+            .emit()
+    })
+    .unwrap();
+
+    println!("\n=== 21. fix that replaces one line with several ===\n");
+    let text = "%r = math.pow %x, 3 : !f64;";
+    let source = Source {
+        name: "src/expand.dil",
+        text,
+    };
+    let pow = span_of(text, "%r = math.pow %x, 3 : !f64;");
+    with_emitter(&output, &source, |emitter| {
+        emitter
+            .warn(
+                span_of(text, "math.pow"),
+                "integer power is expanded to multiplies",
+            )
+            .code("W040")
+            .fix(
+                Fix::replace(
+                    pow,
+                    "%t = arith.mul %x, %x : !f64;\n%r = arith.mul %t, %x : !f64;",
+                    Some("expand into repeated multiplies"),
+                )
+                .with_confidence(Confidence::Medium),
+            )
+            .emit()
+    })
+    .unwrap();
+
+    println!("\n=== 22. fix that removes multiple lines ===\n");
+    let text = "%a = op.a;\n%t1 = op.tmp;\n%t2 = op.tmp2;\n%b = op.b;";
+    let source = Source {
+        name: "src/removeblock.dil",
+        text,
+    };
+    let block_start = span_of(text, "%t1").start();
+    let block_end = span_of(text, "%b").start();
+    with_emitter(&output, &source, |emitter| {
+        emitter
+            .warn(
+                Span::new(block_start, span_of(text, "%t2 = op.tmp2;").end()),
+                "temporaries are never read",
+            )
+            .code("W032")
+            .fix(
+                Fix::delete(
+                    Span::new(block_start, block_end),
+                    Some("drop the dead temporaries"),
+                )
+                .with_confidence(Confidence::VeryHigh),
+            )
             .emit()
     })
     .unwrap();
