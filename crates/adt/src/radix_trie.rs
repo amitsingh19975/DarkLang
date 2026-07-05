@@ -300,6 +300,64 @@ impl<D> RadixTrie<D> {
         self.longest_prefix(key.as_bytes(), buf)
     }
 
+    /// Keys sharing the longest common prefix with `input`: walk `input` to the
+    /// deepest node it reaches, then collect every key in that subtree (capped at
+    /// `max`). Unlike `longest_prefix` (keys that ARE a prefix of `input`), this
+    /// finds keys `input` is a near-prefix of — the "did you mean?" candidate set,
+    /// already narrowed by shared prefix so a caller only edit-distance-ranks a
+    /// handful.
+    pub fn suggest(&self, input: &[u8], max: usize) -> Vec<String> {
+        // 1. Descend as far as `input` matches; `prefix` accumulates the path to
+        //    the PARENT of `node` (each descent pushes the parent's edge).
+        let mut node = 0u32;
+        let mut prefix: Vec<u8> = Vec::new();
+        let mut pos = 0usize;
+        loop {
+            let n = &self.nodes[node as usize];
+            if !edge_matches(input, pos, &n.edge) {
+                break; // diverges within this node's edge
+            }
+            pos += n.edge.len();
+            if pos >= input.len() {
+                break; // input exhausted here
+            }
+            match n.child_for_simd(input[pos]) {
+                Some(child) => {
+                    prefix.extend_from_slice(&n.edge);
+                    node = child;
+                }
+                None => break, // no child continues `input`
+            }
+        }
+        // 2. Collect keys in the subtree rooted at `node`.
+        let mut out = Vec::new();
+        self.collect_keys(node, &mut prefix, &mut out, max);
+        out
+    }
+
+    pub fn suggest_str(&self, input: &str, max: usize) -> Vec<String> {
+        self.suggest(input.as_bytes(), max)
+    }
+
+    fn collect_keys(&self, node: u32, prefix: &mut Vec<u8>, out: &mut Vec<String>, max: usize) {
+        if out.len() >= max {
+            return;
+        }
+        let n = &self.nodes[node as usize];
+        let base = prefix.len();
+        prefix.extend_from_slice(&n.edge);
+        if n.has_data() {
+            out.push(String::from_utf8_lossy(prefix).into_owned());
+        }
+        for &child in &n.child_nodes {
+            if out.len() >= max {
+                break;
+            }
+            self.collect_keys(child, prefix, out, max);
+        }
+        prefix.truncate(base);
+    }
+
     pub fn node_count(&self) -> usize {
         self.nodes.len()
     }
@@ -771,5 +829,77 @@ mod tests {
 
         assert_eq!(t.get_str("ctrl.ret").map(|f| f()), Some("ret"));
         assert_eq!(t.get_str("arith.add").map(|f| f()), Some("add"));
+    }
+
+    // ── suggest ─────────────────────────────────────────────────────────────
+
+    /// suggest_str, sorted for stable assertions.
+    fn suggest(t: &RadixTrie<u32>, key: &str, max: usize) -> Vec<String> {
+        let mut v = t.suggest_str(key, max);
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn suggest_empty_trie_is_empty() {
+        let t: RadixTrie<u32> = RadixTrie::new();
+        assert!(t.suggest_str("arith.add", 8).is_empty());
+    }
+
+    #[test]
+    fn suggest_typo_finds_shared_prefix_keys() {
+        // `arith.addd` (typo) → the keys under the shared `arith.add` prefix,
+        // NOT the unrelated `mem.load`.
+        let t = trie(&[("arith.addi", 1), ("arith.addf", 2), ("mem.load", 3)]);
+        assert_eq!(
+            suggest(&t, "arith.addd", 8),
+            vec!["arith.addf".to_string(), "arith.addi".to_string()],
+        );
+    }
+
+    #[test]
+    fn suggest_input_is_prefix_of_keys() {
+        // input shorter than the keys → every key under it.
+        let t = trie(&[("arith.addi", 1), ("arith.subi", 2), ("mem.load", 3)]);
+        assert_eq!(
+            suggest(&t, "arith.", 8),
+            vec!["arith.addi".to_string(), "arith.subi".to_string()],
+        );
+    }
+
+    #[test]
+    fn suggest_dialect_typo_finds_prefix_dialect() {
+        // Prefix-rule keys (dialect prefixes). `arithh.add` shares `arith` with
+        // the `arith.` key → suggests that dialect prefix only.
+        let t = trie(&[("arith.", 1), ("affine.", 2), ("mem.", 3)]);
+        assert_eq!(suggest(&t, "arithh.add", 8), vec!["arith.".to_string()]);
+    }
+
+    #[test]
+    fn suggest_exact_key_returns_itself() {
+        let t = trie(&[("ctrl.ret", 1), ("ctrl.br", 2)]);
+        assert_eq!(suggest(&t, "ctrl.ret", 8), vec!["ctrl.ret".to_string()]);
+    }
+
+    #[test]
+    fn suggest_respects_max_cap() {
+        let t = trie(&[
+            ("arith.a", 1),
+            ("arith.b", 2),
+            ("arith.c", 3),
+            ("arith.d", 4),
+        ]);
+        assert_eq!(t.suggest_str("arith.", 2).len(), 2);
+    }
+
+    #[test]
+    fn suggest_no_common_prefix_falls_back_to_all() {
+        // Nothing shares a prefix → diverges at the root → all keys (capped), so
+        // the caller can still edit-distance-rank something.
+        let t = trie(&[("arith.addi", 1), ("mem.load", 2)]);
+        assert_eq!(
+            suggest(&t, "xyz", 8),
+            vec!["arith.addi".to_string(), "mem.load".to_string()],
+        );
     }
 }
