@@ -1,11 +1,11 @@
 use std::sync::Arc;
 
 use crate::{
-    annotated_string::AnnotatedString,
     basic::{Diagnostic, DiagnosticBuilder, Level},
     code_registry::DiagnosticCodeRegistry,
     consumer::Consumer,
     converter::LocationConverter,
+    errors::IntoDiag,
 };
 
 #[derive(Clone)]
@@ -45,27 +45,37 @@ impl<'a, L> Emitter<'a, L> {
         self.registry.as_deref()
     }
 
-    pub fn fatal(
-        &'a self,
-        loc: L,
-        message: impl Into<AnnotatedString>,
-    ) -> DiagnosticBuilder<'a, L> {
-        Diagnostic::builder(self, loc, Level::Fatal, message)
+    pub fn fatal(&'a self, loc: L, diag: impl IntoDiag) -> DiagnosticBuilder<'a, L> {
+        self.build(loc, Level::Fatal, diag)
     }
 
-    pub fn error(
-        &'a self,
-        loc: L,
-        message: impl Into<AnnotatedString>,
-    ) -> DiagnosticBuilder<'a, L> {
-        Diagnostic::builder(self, loc, Level::Error, message)
+    pub fn error(&'a self, loc: L, diag: impl IntoDiag) -> DiagnosticBuilder<'a, L> {
+        self.build(loc, Level::Error, diag)
     }
 
-    pub fn warn(&'a self, loc: L, message: impl Into<AnnotatedString>) -> DiagnosticBuilder<'a, L> {
-        Diagnostic::builder(self, loc, Level::Warning, message)
+    pub fn warn(&'a self, loc: L, diag: impl IntoDiag) -> DiagnosticBuilder<'a, L> {
+        self.build(loc, Level::Warning, diag)
     }
 
-    pub fn note(&'a self, loc: L, message: impl Into<AnnotatedString>) -> DiagnosticBuilder<'a, L> {
-        Diagnostic::builder(self, loc, Level::Note, message)
+    pub fn note(&'a self, loc: L, diag: impl IntoDiag) -> DiagnosticBuilder<'a, L> {
+        self.build(loc, Level::Note, diag)
+    }
+
+    /// Open a builder at `level` from anything [`IntoDiag`] — a bare message or
+    /// a catalogued [`Diag`] (message + code + help + notes pre-filled). Add
+    /// site-specific labels/annotations/fixes, then `emit()`.
+    fn build(&'a self, loc: L, level: Level, diag: impl IntoDiag) -> DiagnosticBuilder<'a, L> {
+        let diag = diag.into_diag();
+        let mut builder = Diagnostic::builder(self, loc, level, diag.message);
+        if !diag.code.is_empty() {
+            builder = builder.code(diag.code);
+        }
+        for note in diag.notes {
+            builder = builder.note(note);
+        }
+        if let Some(help) = diag.help {
+            builder = builder.help(help);
+        }
+        builder
     }
 }

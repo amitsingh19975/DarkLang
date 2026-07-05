@@ -330,8 +330,7 @@ impl<'a> Parser<'a> {
             if c == b'_' {
                 if !allow_digit_separators || i == 0 || i + 1 >= n || bytes[i - 1] == b'_' {
                     self.emitter
-                        .error((source[i..].as_ptr(), 1), InvalidDigitSeparator::message())
-                        .code(InvalidDigitSeparator::CODE)
+                        .error((source[i..].as_ptr(), 1), InvalidDigitSeparator::diag())
                         .emit()
                         .expect("should not fail");
                 }
@@ -342,13 +341,10 @@ impl<'a> Parser<'a> {
             self.emitter
                 .error(
                     (source[i..].as_ptr(), 1),
-                    InvalidDigit::message(c as char, radix as usize),
+                    InvalidDigit::diag(c as char, radix as usize),
                 )
-                .code(InvalidDigit::CODE)
-                .begin_annotation()
-                .help(
-                    None,
-                    format!(
+                .annotations(|labels| {
+                    labels.help(format!(
                         "Digit must be {}",
                         match radix {
                             Radix::Binary => "0 or 1",
@@ -356,9 +352,8 @@ impl<'a> Parser<'a> {
                             Radix::Decimal => "in range 0 to 9",
                             Radix::Hexadecimal => "in range 0 to 9 or a to f or A to F",
                         }
-                    ),
-                )
-                .end_annotation()
+                    ))
+                })
                 .emit()
                 .expect("should not fail");
 
@@ -367,10 +362,7 @@ impl<'a> Parser<'a> {
 
         if num_digit_separators == source.len() && !source.is_empty() {
             self.emitter
-                .error((source.as_ptr(), 1), EmptyDigitSequence::message())
-                .code(EmptyDigitSequence::CODE)
-                .begin_annotation()
-                .end_annotation()
+                .error((source.as_ptr(), 1), EmptyDigitSequence::diag())
                 .emit()
                 .expect("should not fail");
             return CheckDigitSequenceResult::ok(false);
@@ -448,26 +440,23 @@ impl<'a> Parser<'a> {
                 .emitter
                 .error(
                     (bytes[last_pos..].as_ptr(), 1),
-                    IrregularDigitSeparators::message(radix as usize, stride - 1),
+                    IrregularDigitSeparators::diag(radix as usize, stride - 1),
                 )
-                .code(IrregularDigitSeparators::CODE)
-                .begin_annotation()
-                .error_span(Span::from_size(base_ptr + last_pos, 1), "Misplaced digit separator")
-            .note(
-                None,
-                match radix {
-                    Radix::Decimal => {
-                        "Digit separators should appear every 3 digits from the right (e.g., 1_000_000)"
-                    }
-                    Radix::Octal => {
-                        "Digit separators should appear every 2 digits from the right (e.g., 0o755_377)"
-                    }
-                    Radix::Hexadecimal => {
-                        "Digit separators should appear every 4 digits from the right (e.g., 0xDEAD_BEEF)"
-                    }
-                    Radix::Binary => unreachable!(),
-                },
-            ).end_annotation()
+                .annotations(|labels| labels
+                    .error_at(Span::from_size(base_ptr + last_pos, 1), "Misplaced digit separator")
+                    .note(match radix {
+                            Radix::Decimal => {
+                                "Digit separators should appear every 3 digits from the right (e.g., 1_000_000)"
+                            }
+                            Radix::Octal => {
+                                "Digit separators should appear every 2 digits from the right (e.g., 0o755_377)"
+                            }
+                            Radix::Hexadecimal => {
+                                "Digit separators should appear every 4 digits from the right (e.g., 0xDEAD_BEEF)"
+                            }
+                            Radix::Binary => unreachable!(),
+                        },
+                    ))
                 .emit()
                 .expect("should not fail");
         }
@@ -493,8 +482,7 @@ impl<'a> Parser<'a> {
 
             let mut b = self
                 .emitter
-                .error((self.int_part.as_ptr(), 1), UnknownBaseSpecifier::message())
-                .code(UnknownBaseSpecifier::CODE);
+                .error((self.int_part.as_ptr(), 1), UnknownBaseSpecifier::diag());
             if let Some(ir) = inferred_radix {
                 let radix_name = match ir {
                     "b" => "binary",
@@ -502,7 +490,7 @@ impl<'a> Parser<'a> {
                     "x" => "hexadecimal",
                     _ => unreachable!(),
                 };
-                b = b.fixit(
+                b = b.fix(
                     Fix::rel_insert(1, ir, Some(format!("Specify as {} literal", radix_name)))
                         .with_confidence(dark_lang_diagnostics::basic::Confidence::Medium),
                 );
@@ -532,12 +520,9 @@ impl<'a> Parser<'a> {
                             self.literal.source[..self.literal.radix_point as usize].as_ptr(),
                             1,
                         ),
-                        BinaryRealLiteral::message(),
+                        BinaryRealLiteral::diag(),
                     )
-                    .code(BinaryRealLiteral::CODE)
-                    .begin_annotation()
-                    .help(None, "Remove the binary fractional part.")
-                    .end_annotation()
+                    .annotations(|labels| labels.help("Remove the binary fractional part."))
                     .emit()
                     .expect("should not fail");
                 return false;
@@ -549,12 +534,9 @@ impl<'a> Parser<'a> {
                             self.literal.source[..self.literal.radix_point as usize].as_ptr(),
                             1,
                         ),
-                        OctalRealLiteral::message(),
+                        OctalRealLiteral::diag(),
                     )
-                    .code(OctalRealLiteral::CODE)
-                    .begin_annotation()
-                    .help(None, "Remove the octal fractional part.")
-                    .end_annotation()
+                    .annotations(|labels| labels.help("Remove the octal fractional part."))
                     .emit()
                     .expect("should not fail");
                 return false;
@@ -589,10 +571,9 @@ impl<'a> Parser<'a> {
                         self.literal.source[..self.literal.exponent as usize].as_ptr(),
                         1,
                     ),
-                    WrongRealLiteralExponent::message(expected_exponent_char as char),
+                    WrongRealLiteralExponent::diag(expected_exponent_char as char),
                 )
-                .code(WrongRealLiteralExponent::CODE)
-                .fixit(Fix::rel_replace(
+                .fix(Fix::rel_replace(
                     Span::from_size(offset, 1),
                     format!("{}", expected_exponent_char as char),
                     None::<&str>,

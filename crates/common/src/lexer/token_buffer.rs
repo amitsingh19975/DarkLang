@@ -493,11 +493,11 @@ impl<'a, K> LocationConverter for SourceBufferDiagnosticConverter<'a, K> {
         // Clamp end to the current line only — renderer computes span.start - line.byte_offset
         // for every Location entry; subsequent lines would have byte_offset > span.start → underflow.
         let line_end_offset = if line_end < self.0.line_infos.len() {
-            self.0.line_infos[line_end].start as usize
+            (self.0.line_infos[line_end].start as usize).min(text.len())
         } else {
             text.len()
         };
-        let line_text = &text[line_offset..line_end_offset];
+        let line_text = &text[line_offset..line_end_offset.max(line_offset)];
 
         // Take only the first (and typically only) line
         let line = line_text.lines().next().unwrap_or("");

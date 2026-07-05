@@ -32,6 +32,97 @@ pub enum TextAnnotation {
     Custom(Style),
 }
 
+/// Reusable syntax-highlighting roles. A small, fixed palette for rendering
+/// source / IR / CST tokens with color. Each role resolves to a concrete
+/// [`Style`] via [`Syntax::style`] and is emitted as `TextAnnotation::Custom`
+/// through the builder's [`AnnotatedStringBuilder::syntax`] scope — so it reuses
+/// the whole `AnnotatedString` → `Theme` → `Terminal` rendering path, no separate
+/// color system. Callers classify their own tokens into these roles.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Syntax {
+    /// SSA value (`%a`).
+    Value,
+    /// Global / symbol (`@f`).
+    Global,
+    /// Type (`!i32`).
+    Type,
+    /// Block label / ref (`^bb`).
+    Block,
+    /// Attribute (`#attr`).
+    Attr,
+    /// Language keyword (`module`, `to`, `floordiv`, …).
+    Keyword,
+    /// Dialect op name (`arith.addi`).
+    OpName,
+    /// Numeric literal.
+    Number,
+    /// Boolean literal.
+    Bool,
+    /// String literal.
+    Str,
+    /// Operator (`+ - * / -> =`).
+    Operator,
+    /// Punctuation (`, : ; ( ) { } < >`).
+    Punct,
+    /// Comment.
+    Comment,
+    /// No special styling.
+    Plain,
+}
+
+impl Syntax {
+    /// The default (dark-background) palette. Override by mapping roles yourself
+    /// if you need a different theme.
+    pub fn style(self) -> Style {
+        use crate::renderer::style::Color;
+        let mut s = Style::new();
+        match self {
+            Syntax::Value => {
+                s.set_fg(Some(Color::Cyan));
+            }
+            Syntax::Global => {
+                s.set_fg(Some(Color::Yellow));
+                s.set_bold(true);
+            }
+            Syntax::Type => {
+                s.set_fg(Some(Color::Green));
+            }
+            Syntax::Block => {
+                s.set_fg(Some(Color::Magenta));
+            }
+            Syntax::Attr => {
+                s.set_fg(Some(Color::Blue));
+            }
+            Syntax::Keyword => {
+                s.set_fg(Some(Color::Magenta));
+                s.set_bold(true);
+            }
+            Syntax::OpName => {
+                s.set_fg(Some(Color::Blue));
+                s.set_bold(true);
+            }
+            Syntax::Number | Syntax::Bool => {
+                s.set_fg(Some(Color::Yellow));
+            }
+            Syntax::Str => {
+                s.set_fg(Some(Color::Green));
+            }
+            Syntax::Operator => {
+                s.set_fg(Some(Color::White));
+            }
+            Syntax::Punct => {
+                s.set_dimmed(true);
+            }
+            Syntax::Comment => {
+                s.set_dimmed(true);
+                s.set_italic(true);
+            }
+            Syntax::Plain => {}
+        }
+        s
+    }
+}
+
 impl Default for TextAnnotation {
     fn default() -> Self {
         Self::Plain
@@ -126,6 +217,29 @@ impl AnnotatedString {
     /// Iterate over segments as borrowed [`SegmentRef`]s.
     pub fn segments(&self) -> impl Iterator<Item = SegmentRef<'_>> {
         self.segments.iter().map(Segment::as_ref)
+    }
+
+    /// Render to a [`WriteColor`], resolving each segment's annotation to a
+    /// concrete style via `theme` (a `Custom` segment carries its own style).
+    /// The reusable output path for syntax-highlighted text — CST/source dumps,
+    /// REPL echoes, anything.
+    pub fn write_colored(
+        &self,
+        out: &mut dyn termcolor::WriteColor,
+        theme: &crate::theme::Theme,
+    ) -> std::io::Result<()> {
+        use std::io::Write;
+        for seg in self.segments() {
+            match theme.resolve(seg.annotation) {
+                Some(style) => {
+                    out.set_color(&style.into())?;
+                    write!(out, "{}", seg.text)?;
+                    out.reset()?;
+                }
+                None => write!(out, "{}", seg.text)?,
+            }
+        }
+        Ok(())
     }
 
     /// Plain text without styling, borrowing when there is a single segment.
@@ -486,6 +600,81 @@ impl AnnotatedStringBuilder {
             push_segment(&mut self.segments, segment.text, segment.annotation);
         }
         self
+    }
+
+    /// Build a run of syntax-highlighted segments through a closure. Each call in
+    /// the scope emits a `Custom`-styled segment from a [`Syntax`] role.
+    ///
+    /// ```ignore
+    /// let hl = AnnotatedString::builder()
+    ///     .syntax(|s| s.value("%r").punct(" = ").op("arith.add").plain(" ")
+    ///                  .value("%a").punct(", ").value("%b").punct(" : ").ty("!i32"))
+    ///     .build();
+    /// ```
+    /// For dynamic input (e.g. a token stream), use `emit(role, text)` in a loop.
+    pub fn syntax<F>(self, build: F) -> Self
+    where
+        F: FnOnce(SyntaxScope) -> SyntaxScope,
+    {
+        build(SyntaxScope { builder: self }).builder
+    }
+}
+
+/// The scope handed to [`AnnotatedStringBuilder::syntax`]. Each method appends a
+/// `Custom`-styled segment for a [`Syntax`] role.
+pub struct SyntaxScope {
+    builder: AnnotatedStringBuilder,
+}
+
+impl SyntaxScope {
+    /// Append `text` styled for `role` — the dynamic form (loop over tokens).
+    pub fn emit(mut self, role: Syntax, text: impl Into<ImmutableStr>) -> Self {
+        self.builder = self.builder.styled(text, role.style());
+        self
+    }
+
+    pub fn value(self, t: impl Into<ImmutableStr>) -> Self {
+        self.emit(Syntax::Value, t)
+    }
+    pub fn global(self, t: impl Into<ImmutableStr>) -> Self {
+        self.emit(Syntax::Global, t)
+    }
+    pub fn ty(self, t: impl Into<ImmutableStr>) -> Self {
+        self.emit(Syntax::Type, t)
+    }
+    pub fn block(self, t: impl Into<ImmutableStr>) -> Self {
+        self.emit(Syntax::Block, t)
+    }
+    pub fn attr(self, t: impl Into<ImmutableStr>) -> Self {
+        self.emit(Syntax::Attr, t)
+    }
+    pub fn keyword(self, t: impl Into<ImmutableStr>) -> Self {
+        self.emit(Syntax::Keyword, t)
+    }
+    pub fn op(self, t: impl Into<ImmutableStr>) -> Self {
+        self.emit(Syntax::OpName, t)
+    }
+    pub fn number(self, t: impl Into<ImmutableStr>) -> Self {
+        self.emit(Syntax::Number, t)
+    }
+    pub fn boolean(self, t: impl Into<ImmutableStr>) -> Self {
+        self.emit(Syntax::Bool, t)
+    }
+    pub fn string(self, t: impl Into<ImmutableStr>) -> Self {
+        self.emit(Syntax::Str, t)
+    }
+    pub fn operator(self, t: impl Into<ImmutableStr>) -> Self {
+        self.emit(Syntax::Operator, t)
+    }
+    pub fn punct(self, t: impl Into<ImmutableStr>) -> Self {
+        self.emit(Syntax::Punct, t)
+    }
+    pub fn comment(self, t: impl Into<ImmutableStr>) -> Self {
+        self.emit(Syntax::Comment, t)
+    }
+    /// Unstyled text (spacing, newlines, tree chrome).
+    pub fn plain(self, t: impl Into<ImmutableStr>) -> Self {
+        self.emit(Syntax::Plain, t)
     }
 }
 

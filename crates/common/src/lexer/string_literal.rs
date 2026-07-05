@@ -207,9 +207,8 @@ impl<'a> StringLiteral<'a> {
             emitter
                 .error(
                     (self.source.as_ptr(), self.source.len()),
-                    CharLiteralRaw::message(),
+                    CharLiteralRaw::diag(),
                 )
-                .code(CharLiteralRaw::CODE)
                 .emit()
                 .expect("should not fail");
             return None;
@@ -239,16 +238,14 @@ impl<'a> StringLiteral<'a> {
         let ch = match (first, second) {
             (None, _) => {
                 emitter
-                    .error(loc, EmptyCharLiteral::message())
-                    .code(EmptyCharLiteral::CODE)
+                    .error(loc, EmptyCharLiteral::diag())
                     .emit()
                     .expect("should not fail");
                 return None;
             }
             (Some(_), Some(_)) => {
                 emitter
-                    .error(loc, CharLiteralOverflow::message())
-                    .code(CharLiteralOverflow::CODE)
+                    .error(loc, CharLiteralOverflow::diag())
                     .emit()
                     .expect("should not fail");
                 return None;
@@ -265,10 +262,9 @@ impl<'a> StringLiteral<'a> {
                 emitter
                     .error(
                         loc,
-                        CharLiteralControlCharacter::message(format!("{:02X}", ch as u32)),
+                        CharLiteralControlCharacter::diag(format!("{:02X}", ch as u32)),
                     )
-                    .code(CharLiteralControlCharacter::CODE)
-                    .fixit(Fix::rel_replace(
+                    .fix(Fix::rel_replace(
                         Span::from_size(0, loc.1),
                         escape.clone(),
                         Some(format!("Replace control character with `{escape}`")),
@@ -284,10 +280,9 @@ impl<'a> StringLiteral<'a> {
             emitter
                 .error(
                     loc,
-                    CharLiteralHexEscape::message(format!("{:02X}", ch as u32)),
+                    CharLiteralHexEscape::diag(format!("{:02X}", ch as u32)),
                 )
-                .code(CharLiteralHexEscape::CODE)
-                .fixit(Fix::rel_replace(
+                .fix(Fix::rel_replace(
                     Span::from_size(0, loc.1),
                     format!("\\u{{{:X}}}", ch as u32),
                     None::<&str>,
@@ -342,11 +337,8 @@ impl<'a> StringLiteral<'a> {
 
             if !remaining.starts_with(b"}") {
                 emitter
-                    .error((start, 1), UnicodeEscapeMissingClosingBrace::message())
-                    .code(UnicodeEscapeMissingClosingBrace::CODE)
-                    .begin_annotation()
-                    .help(None, "Add missing '}'")
-                    .end_annotation()
+                    .error((start, 1), UnicodeEscapeMissingClosingBrace::diag())
+                    .annotations(|labels| labels.help("Add missing '}'"))
                     .emit()
                     .expect("should not fail");
                 return false;
@@ -356,19 +348,15 @@ impl<'a> StringLiteral<'a> {
 
             if digits.is_empty() {
                 emitter
-                    .error((start, 1), UnicodeEscapeMissingBracedDigits::message())
-                    .code(UnicodeEscapeMissingBracedDigits::CODE)
-                    .begin_annotation()
-                    .error(None, "Expected hex digits after this brace")
-                    .help(
-                        None,
-                        "Unicode escape sequences require at least one hex digit inside braces",
+                    .error((start, 1), UnicodeEscapeMissingBracedDigits::diag())
+                    .annotations(|labels| {
+                        labels
+                    .error("Expected hex digits after this brace")
+                    .help("Unicode escape sequences require at least one hex digit inside braces",
                     )
-                    .note(
-                        None,
-                        "Valid examples: '\\u{0}', '\\u{41}' (A), '\\u{1F499}' (💙)",
+                    .note("Valid examples: '\\u{0}', '\\u{41}' (A), '\\u{1F499}' (💙)",
                     )
-                    .end_annotation()
+                    })
                     .emit()
                     .expect("should not fail");
                 return false;
@@ -382,9 +370,8 @@ impl<'a> StringLiteral<'a> {
             emitter
                 .error(
                     (remaining.as_ptr(), 1),
-                    UnicodeEscapeMissingOpeningBrace::message(),
+                    UnicodeEscapeMissingOpeningBrace::diag(),
                 )
-                .code(UnicodeEscapeMissingOpeningBrace::CODE)
                 .emit()
                 .expect("should not fail");
         }
@@ -402,16 +389,14 @@ impl<'a> StringLiteral<'a> {
             emitter
                 .error(
                     (digits.as_ptr(), digits.len()),
-                    UnicodeEscapeDigitsTooLarge::message(),
+                    UnicodeEscapeDigitsTooLarge::diag(),
                 )
-                .code(UnicodeEscapeDigitsTooLarge::CODE)
-                .begin_annotation()
-                .note(
-                    None,
-                    "Unicode code points range from U+0 to U+10FFFF (at most 6 hex digits)",
-                )
-                .end_annotation()
-                .fixit(Fix::rel_delete(
+                .annotations(|labels| {
+                    labels.note(
+                        "Unicode code points range from U+0 to U+10FFFF (at most 6 hex digits)",
+                    )
+                })
+                .fix(Fix::rel_delete(
                     Span::from_size(6, digits.len() - 6),
                     Some(format!("Remove these {} excess digit(s)", digits.len() - 6)),
                 ))
@@ -427,13 +412,12 @@ impl<'a> StringLiteral<'a> {
                     emitter
                         .error(
                             (digits.as_ptr(), digits.len()),
-                            UnicodeEscapeInvalidDigits::message(),
+                            UnicodeEscapeInvalidDigits::diag(),
                         )
                         .set_primary_marker_len(digits.len().max(1))
-                        .code(UnicodeEscapeInvalidDigits::CODE)
-                        .begin_annotation()
-                        .error(None, "Expected valid hexadecimal digits (0-9, a-f, A-F)")
-                        .end_annotation()
+                        .annotations(|labels| {
+                            labels.error("Expected valid hexadecimal digits (0-9, a-f, A-F)")
+                        })
                         .emit()
                         .expect("should not fail");
                     return None;
@@ -442,18 +426,15 @@ impl<'a> StringLiteral<'a> {
 
         if code_point > 0x10FFFF {
             emitter
-                .error((digits.as_ptr(), 1), UnicodeEscapeTooLarge::message())
-                .code(UnicodeEscapeTooLarge::CODE)
-                .begin_annotation()
-                .error(
-                    None,
-                    format!("Code point U+{:X} exceeds maximum U+10FFFF", code_point),
-                )
-                .note(
-                    None,
-                    "Unicode code points must be in the range U+0 to U+10FFFF",
-                )
-                .end_annotation()
+                .error((digits.as_ptr(), 1), UnicodeEscapeTooLarge::diag())
+                .annotations(|labels| {
+                    labels
+                        .error(format!(
+                            "Code point U+{:X} exceeds maximum U+10FFFF",
+                            code_point
+                        ))
+                        .note("Unicode code points must be in the range U+0 to U+10FFFF")
+                })
                 .emit()
                 .expect("should not fail");
             return None;
@@ -461,21 +442,16 @@ impl<'a> StringLiteral<'a> {
 
         if (0xD800..0xE000).contains(&code_point) {
             emitter
-            .error((digits.as_ptr(), 1), UnicodeEscapeSurrogate::message())
-            .code(UnicodeEscapeSurrogate::CODE)
-            .begin_annotation()
-            .error(
-                None,
-                format!(
+            .error((digits.as_ptr(), 1), UnicodeEscapeSurrogate::diag())
+            .annotations(|labels| labels
+            .error(format!(
                     "Code point U+{:X} is a surrogate",
                     code_point
                 ),
             )
-            .note(
-                None,
-                "Unicode code points in the range U+D800 to U+DFFF are reserved for surrogates and are not valid"
+            .note("Unicode code points in the range U+D800 to U+DFFF are reserved for surrogates and are not valid"
             )
-            .end_annotation()
+            )
             .emit()
             .expect("should not fail");
             return None;
@@ -525,14 +501,13 @@ impl<'a> StringLiteral<'a> {
                 if let Some(&next) = content.as_bytes().first() {
                     if next.is_ascii_digit() && next < b'8' {
                         emitter
-                            .error((content.as_ptr(), 1), DecimalEscapeSequence::message())
-                            .code(DecimalEscapeSequence::CODE)
-                            .begin_annotation()
-                            .error(
-                                None,
-                                format!("Expected an octal digit, but got '{}'", next as char),
-                            )
-                            .end_annotation()
+                            .error((content.as_ptr(), 1), DecimalEscapeSequence::diag())
+                            .annotations(|labels| {
+                                labels.error(format!(
+                                    "Expected an octal digit, but got '{}'",
+                                    next as char
+                                ))
+                            })
                             .emit()
                             .expect("should not fail");
                     }
@@ -546,17 +521,17 @@ impl<'a> StringLiteral<'a> {
                 // Must have exactly 2 hex digits
                 if hex_bytes.len() < 2 {
                     emitter
-                        .error((base_ptr, 1), HexadecimalEscapeMissingDigits::message())
-                        .code(HexadecimalEscapeMissingDigits::CODE)
-                        .begin_annotation()
-                        .error_rel_span(
+                        .error((base_ptr, 1), HexadecimalEscapeMissingDigits::diag())
+                        .annotations(|labels| {
+                            labels
+                        .error_relative(
                             Span::from_size(0, 2),
                             format!(
                                 "Expected 2 hexadecimal digits after '\\x', but got {} digit(s)",
                                 hex_bytes.len()
                             ),
                         )
-                        .end_annotation()
+                        })
                         .emit()
                         .expect("should not fail");
                     buffer.push(ch);
@@ -570,17 +545,16 @@ impl<'a> StringLiteral<'a> {
 
                 if !is_valid[0] {
                     emitter
-                        .error((hex_ptr, 1), HexadecimalEscapeNotValid::message())
-                        .code(HexadecimalEscapeNotValid::CODE)
-                        .begin_annotation()
-                        .error_rel_span(
-                            Span::from_size(0, 1),
-                            format!(
-                                "Expected a hexadecimal digit (0-9, a-f, A-F), but got '{}'",
-                                hex_bytes[0] as char
-                            ),
-                        )
-                        .end_annotation()
+                        .error((hex_ptr, 1), HexadecimalEscapeNotValid::diag())
+                        .annotations(|labels| {
+                            labels.error_relative(
+                                Span::from_size(0, 1),
+                                format!(
+                                    "Expected a hexadecimal digit (0-9, a-f, A-F), but got '{}'",
+                                    hex_bytes[0] as char
+                                ),
+                            )
+                        })
                         .emit()
                         .expect("should not fail");
                     buffer.push(ch);
@@ -591,18 +565,14 @@ impl<'a> StringLiteral<'a> {
                     emitter
                         .error(
                             (hex_bytes[1..].as_ptr(), 1),
-                            HexadecimalEscapeNotValid::message(),
+                            HexadecimalEscapeNotValid::diag(),
                         )
-                        .code(HexadecimalEscapeNotValid::CODE)
-                        .begin_annotation()
-                        .error(
-                            None,
-                            format!(
+                        .annotations(|labels| {
+                            labels.error(format!(
                                 "Expected a hexadecimal digit (0-9, a-f, A-F), but got '{}'",
                                 hex_bytes[1] as char
-                            ),
-                        )
-                        .end_annotation()
+                            ))
+                        })
                         .emit()
                         .expect("should not fail");
                     buffer.push(ch);
@@ -630,14 +600,12 @@ impl<'a> StringLiteral<'a> {
 
             _ => {
                 emitter
-                    .error((base_ptr, 1), UnknownEscapeSequence::message(ch))
-                    .code(UnknownEscapeSequence::CODE)
-                    .begin_annotation()
-                    .help(
-                        None,
-                        "Valid escape sequences are: \\t, \\n, \\r, \\\", \\', \\\\, \\0, \\x, \\u",
+                    .error((base_ptr, 1), UnknownEscapeSequence::diag(ch))
+                    .annotations(|labels| {
+                        labels
+                    .help("Valid escape sequences are: \\t, \\n, \\r, \\\", \\', \\\\, \\0, \\x, \\u",
                     )
-                    .end_annotation()
+                    })
                     .emit()
                     .expect("should not fail");
                 buffer.push(ch);
@@ -684,25 +652,20 @@ impl<'a> StringLiteral<'a> {
                 // Only emit error if not a blank line
                 if !content.starts_with('\n') {
                     emitter
-                    .error((line_start, non_space), MismatchedIndentInString::message(terminator))
-                    .code(MismatchedIndentInString::CODE)
-                    .begin_annotation()
-                    .error(
-                        None,
-                        format!(
+                    .error((line_start, non_space), MismatchedIndentInString::diag(terminator))
+                    .annotations(|labels| labels
+                    .error(format!(
                             "Expected at least '{}' characters of indentation, but found '{}'",
                             indent.len(),
                             actual_indent.len()
                         ),
                     )
-                    .note(
-                        None,
-                        format!(
+                    .note(format!(
                             "Indentation does not match that of the closing `{}` in multi-line string literal.",
                             terminator
                         ),
                     )
-                    .end_annotation()
+                    )
                     .emit()
                     .expect("should not fail");
                 }
@@ -766,18 +729,13 @@ impl<'a> StringLiteral<'a> {
                     let ws_ptr = content.as_ptr();
                     let ws_len = non_space.min(content.len());
                     emitter
-                    .error((ws_ptr, ws_len), InvalidHorizontalWhitespaceInString::message())
-                    .code(InvalidHorizontalWhitespaceInString::CODE)
-                    .begin_annotation()
-                    .error(
-                        None,
-                        "Use an escape sequence to express the whitespace",
+                    .error((ws_ptr, ws_len), InvalidHorizontalWhitespaceInString::diag())
+                    .annotations(|labels| labels
+                    .error("Use an escape sequence to express the whitespace",
                     )
-                    .help(
-                        None,
-                        "Whitespace other than plain space must be expressed with an escape sequence in a string literal (e.g., '\\t' for tab)",
+                    .help("Whitespace other than plain space must be expressed with an escape sequence in a string literal (e.g., '\\t' for tab)",
                     )
-                    .end_annotation()
+                    )
                     .emit()
                     .expect("should not fail");
 
@@ -844,22 +802,16 @@ impl<'a> StringLiteral<'a> {
                         indent[indent.len()..indent.len()].as_ptr(),
                         content_end - indent_end,
                     ),
-                    ContentBeforeStringTerminator::message(terminator),
+                    ContentBeforeStringTerminator::diag(terminator),
                 )
-                .code(ContentBeforeStringTerminator::CODE)
-                .begin_annotation()
-                .error(
-                    None,
-                    format!(
-                        "This content must be removed before the closing `{}`",
-                        terminator
-                    ),
-                )
-                .help(
-                    None,
-                    "Move all content to lines before the closing delimiter",
-                )
-                .end_annotation()
+                .annotations(|labels| {
+                    labels
+                        .error(format!(
+                            "This content must be removed before the closing `{}`",
+                            terminator
+                        ))
+                        .help("Move all content to lines before the closing delimiter")
+                })
                 .emit()
                 .expect("should not fail");
         }

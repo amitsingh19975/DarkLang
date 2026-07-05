@@ -1093,6 +1093,18 @@ impl<'a, L> DiagnosticBuilder<'a, L> {
         self.label(Label::found(span, message))
     }
 
+    /// Mark the "expected" side of a mismatch at `loc` (underlined `═`).
+    pub fn expected_at_loc(mut self, loc: L, message: impl Into<AnnotatedString>) -> Self {
+        let span = self.1.converter.convert(loc, &mut self);
+        self.label(Label::expected(span, message))
+    }
+
+    /// Mark the "found" / actual side of a mismatch at `loc` (underlined `╍`).
+    pub fn found_at_loc(mut self, loc: L, message: impl Into<AnnotatedString>) -> Self {
+        let span = self.1.converter.convert(loc, &mut self);
+        self.label(Label::found(span, message))
+    }
+
     /// Add a secondary error label, converting `loc` to a span.
     pub fn error_at_loc(self, loc: L, message: impl Into<AnnotatedString>) -> Self {
         self.secondary_at_loc(loc, message, Level::Error)

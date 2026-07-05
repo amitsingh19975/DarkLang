@@ -1,3 +1,8 @@
+use std::{cell::OnceCell, sync::Arc};
+
+use code_registry::DiagnosticCodeRegistry;
+use errors::diganostic_error::register_all_codes;
+
 pub mod annotated_string;
 pub mod basic;
 pub mod code_registry;
@@ -16,3 +21,9 @@ pub mod theme;
 
 pub type Style = renderer::style::Style;
 pub type Color = renderer::style::Color;
+
+pub fn code_registry() -> Arc<DiagnosticCodeRegistry> {
+    let codes = Arc::new(DiagnosticCodeRegistry::new());
+    register_all_codes(&codes);
+    codes
+}

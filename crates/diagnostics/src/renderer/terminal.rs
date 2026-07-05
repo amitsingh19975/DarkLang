@@ -240,6 +240,10 @@ impl Terminal {
         self.diff_style
     }
 
+    pub(crate) fn character_set(&self) -> CharacterSet {
+        self.character_set
+    }
+
     pub(crate) fn layout(&self) -> Layout {
         self.layout
     }
@@ -533,13 +537,19 @@ mod tests {
             color_scheme: ColorScheme::Light,
             ..RendererConfig::default()
         });
-        assert!(light.light_theme(), "Light scheme must force the light palette");
+        assert!(
+            light.light_theme(),
+            "Light scheme must force the light palette"
+        );
 
         let dark = Terminal::with_config(&RendererConfig {
             color_scheme: ColorScheme::Dark,
             ..RendererConfig::default()
         });
-        assert!(!dark.light_theme(), "Dark scheme must force the dark palette");
+        assert!(
+            !dark.light_theme(),
+            "Dark scheme must force the dark palette"
+        );
     }
 
     #[test]

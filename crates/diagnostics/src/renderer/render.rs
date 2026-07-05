@@ -559,7 +559,13 @@ fn render_annotation_groups(
 fn render_diff_ellipsis(term: &mut Terminal, cursor: &mut CursorState, hidden: usize) {
     let row = cursor.y;
     let style = Style::default().with_dimmed(true);
-    term.put(cursor.ruler_end as usize, row, '┃', layer::MESSAGE, style.clone());
+    term.put(
+        cursor.ruler_end as usize,
+        row,
+        '┃',
+        layer::MESSAGE,
+        style.clone(),
+    );
     term.put_str(
         cursor.content_start as usize + 1,
         row,
@@ -604,7 +610,9 @@ fn render_diff_block(
     before: &[(u32, String)],
     after: &[(u32, String)],
 ) {
-    let avail = term.cols().saturating_sub(cursor.content_start as usize + 2);
+    let avail = term
+        .cols()
+        .saturating_sub(cursor.content_start as usize + 2);
     let (before, after) = window_diff_rows(before, after, avail);
     render_diff_side(term, cursor, &before, '−', false);
     render_diff_side(term, cursor, &after, '+', true);
@@ -916,7 +924,13 @@ fn render_fix_list_box(
         style.clone(),
     );
     for x in cursor.ruler_end as usize + 1..cursor.content_start as usize {
-        term.put(x, y, box_charset::HORIZONTAL, layer::CONNECTOR, style.clone());
+        term.put(
+            x,
+            y,
+            box_charset::HORIZONTAL,
+            layer::CONNECTOR,
+            style.clone(),
+        );
     }
 
     let content = BBox::new(
@@ -975,13 +989,25 @@ fn render_inline_transform(
         green.clone(),
     );
     for x in cursor.ruler_end as usize + 1..cursor.content_start as usize {
-        term.put(x, y, box_charset::HORIZONTAL, layer::CONNECTOR, green.clone());
+        term.put(
+            x,
+            y,
+            box_charset::HORIZONTAL,
+            layer::CONNECTOR,
+            green.clone(),
+        );
     }
 
     let mut x = cursor.content_start as usize;
     // `Fix ·` label, description (plain), the transform, then the confidence tag.
     x = term.put_str(x, y, "Fix", layer::MESSAGE, green.clone().with_bold(true));
-    x = term.put_str(x, y, " · ", layer::MESSAGE, Style::default().with_dimmed(true));
+    x = term.put_str(
+        x,
+        y,
+        " · ",
+        layer::MESSAGE,
+        Style::default().with_dimmed(true),
+    );
     if let Some(description) = &fix.description {
         if !description.is_empty() {
             x = term.put_str(
@@ -1003,9 +1029,21 @@ fn render_inline_transform(
             .with_fg(Some(Color::Red))
             .with_strikethrough(true),
     );
-    x = term.put_str(x, y, " → ", layer::MESSAGE, Style::default().with_dimmed(true));
+    x = term.put_str(
+        x,
+        y,
+        " → ",
+        layer::MESSAGE,
+        Style::default().with_dimmed(true),
+    );
     x = if new.is_empty() {
-        term.put_str(x, y, "(removed)", layer::MESSAGE, green.clone().with_dimmed(true))
+        term.put_str(
+            x,
+            y,
+            "(removed)",
+            layer::MESSAGE,
+            green.clone().with_dimmed(true),
+        )
     } else {
         term.put_str(x, y, new, layer::MESSAGE, green.clone().with_bold(true))
     };
@@ -1024,7 +1062,11 @@ fn render_inline_transform(
 
 /// A single-line replace or delete small enough to show as `old → new`.
 /// Returns `(old_text, new_text)` (new is empty for a delete).
-fn preview_inline_replace(lines: &[Location], fix: &Fix, primary: Option<Span>) -> Option<(String, String)> {
+fn preview_inline_replace(
+    lines: &[Location],
+    fix: &Fix,
+    primary: Option<Span>,
+) -> Option<(String, String)> {
     let [edit] = fix.source_edits() else {
         return None;
     };
@@ -1130,7 +1172,7 @@ fn common_prefix_bytes(a: &str, b: &str) -> usize {
 
 /// Extract the display-column window `[start_col, start_col + width)` from
 /// `text`, adding `…` on any cut side. Grapheme- and width-aware.
-fn window_line(text: &str, start_col: usize, width: usize) -> String {
+pub(crate) fn window_line(text: &str, start_col: usize, width: usize) -> String {
     if start_col == 0 && UnicodeWidthStr::width(text) <= width {
         return text.to_string();
     }
@@ -1140,7 +1182,10 @@ fn window_line(text: &str, start_col: usize, width: usize) -> String {
         out.push('…');
     }
     // Reserve one column for a possible right ellipsis.
-    let budget = width.saturating_sub(cut_left as usize).saturating_sub(1).max(1);
+    let budget = width
+        .saturating_sub(cut_left as usize)
+        .saturating_sub(1)
+        .max(1);
     let mut col = 0usize;
     let mut used = 0usize;
     let mut cut_right = false;
@@ -1273,8 +1318,20 @@ fn render_diff_row(
         layer::MESSAGE,
         accent_style.clone(),
     );
-    term.put(cursor.ruler_end as usize, row, '┃', layer::MESSAGE, accent_style.clone());
-    term.put(cursor.ruler_end as usize + 1, row, sign, layer::MESSAGE, accent_style);
+    term.put(
+        cursor.ruler_end as usize,
+        row,
+        '┃',
+        layer::MESSAGE,
+        accent_style.clone(),
+    );
+    term.put(
+        cursor.ruler_end as usize + 1,
+        row,
+        sign,
+        layer::MESSAGE,
+        accent_style,
+    );
     term.put_str(
         cursor.content_start as usize + 1,
         row,
@@ -1326,7 +1383,9 @@ fn resolve_body_layout(cfg: Layout, labels: &[Label], lines: &[Location]) -> Bod
                         && span.start() <= line.span().end()
                 });
                 if let Some(line) = line {
-                    *per_line.entry((line.filename.clone(), line.line)).or_default() += 1;
+                    *per_line
+                        .entry((line.filename.clone(), line.line))
+                        .or_default() += 1;
                 }
             }
             if per_line.values().any(|&count| count >= 2) {
@@ -1425,11 +1484,23 @@ fn render_content(
         let level = bracket.map(|(_, _, level)| level).unwrap_or(Level::Error);
         let style = MessageType::from(level).style();
         let col = cursor.ruler_end as usize;
-        term.put(col, min_y, box_charset::TOP_LEFT_CORNER, layer::MARKER, style.clone());
+        term.put(
+            col,
+            min_y,
+            box_charset::TOP_LEFT_CORNER,
+            layer::MARKER,
+            style.clone(),
+        );
         for y in min_y + 1..max_y {
             term.put(col, y, box_charset::VERTICAL, layer::MARKER, style.clone());
         }
-        term.put(col, max_y, box_charset::BOTTOM_LEFT_CORNER, layer::MARKER, style.clone());
+        term.put(
+            col,
+            max_y,
+            box_charset::BOTTOM_LEFT_CORNER,
+            layer::MARKER,
+            style.clone(),
+        );
     }
 
     // Figure and Timeline use the per-marker positions directly (each marker's
@@ -1510,7 +1581,12 @@ fn render_figure(
     draw_order.sort_by_key(|s| matches!(s.marker, Marker::Secondary { .. }));
     // Narrow (1-2 col) numbered badges are collected, then placed with a
     // collision check so adjacent digits don't read as one number.
-    let mut narrow_badges: Vec<(usize /*x*/, usize /*row*/, usize /*num*/, Style)> = Vec::new();
+    let mut narrow_badges: Vec<(
+        usize, /*x*/
+        usize, /*row*/
+        usize, /*num*/
+        Style,
+    )> = Vec::new();
     for span in draw_order {
         let uy = span.y + 1;
         let style = MessageType::from(span.marker.level()).style();
@@ -1523,9 +1599,21 @@ fn render_figure(
             && span.marker.role() == LabelRole::Normal
         {
             let bold = style.clone().with_bold(true);
-            term.put(span.x, uy, box_charset::BOTTOM_LEFT_CORNER, layer::MARKER, bold.clone());
+            term.put(
+                span.x,
+                uy,
+                box_charset::BOTTOM_LEFT_CORNER,
+                layer::MARKER,
+                bold.clone(),
+            );
             for i in 1..span.width - 1 {
-                term.put(span.x + i, uy, box_charset::HORIZONTAL, layer::MARKER, bold.clone());
+                term.put(
+                    span.x + i,
+                    uy,
+                    box_charset::HORIZONTAL,
+                    layer::MARKER,
+                    bold.clone(),
+                );
             }
             term.put(
                 span.x + span.width - 1,
@@ -1577,15 +1665,39 @@ fn render_figure(
             // Extend the gutter down the ladder's extra rows.
             let gutter = Style::default().with_dimmed(true);
             for r in row..=row + n {
-                term.put(cursor.ruler_end as usize, r, box_charset::VERTICAL, layer::CONNECTOR, gutter.clone());
+                term.put(
+                    cursor.ruler_end as usize,
+                    r,
+                    box_charset::VERTICAL,
+                    layer::CONNECTOR,
+                    gutter.clone(),
+                );
             }
             for (index, &(x, _, num, ref badge_style)) in group.iter().enumerate() {
                 let elbow_row = row + (n - index);
                 for r in row..elbow_row {
-                    term.put(x, r, box_charset::VERTICAL, layer::MARKER, badge_style.clone());
+                    term.put(
+                        x,
+                        r,
+                        box_charset::VERTICAL,
+                        layer::MARKER,
+                        badge_style.clone(),
+                    );
                 }
-                term.put(x, elbow_row, box_charset::BOTTOM_LEFT_CORNER, layer::MARKER, badge_style.clone());
-                term.put_str(x + 1, elbow_row, &format!(" {num}"), layer::MARKER, badge_style.clone());
+                term.put(
+                    x,
+                    elbow_row,
+                    box_charset::BOTTOM_LEFT_CORNER,
+                    layer::MARKER,
+                    badge_style.clone(),
+                );
+                term.put_str(
+                    x + 1,
+                    elbow_row,
+                    &format!(" {num}"),
+                    layer::MARKER,
+                    badge_style.clone(),
+                );
                 cursor.y = cursor.y.max(elbow_row + 1);
             }
         } else {
@@ -1624,7 +1736,13 @@ fn render_figure(
             style.clone(),
         );
         for x in cursor.ruler_end as usize + 1..badge_col {
-            term.put(x, y, box_charset::HORIZONTAL, layer::CONNECTOR, style.clone());
+            term.put(
+                x,
+                y,
+                box_charset::HORIZONTAL,
+                layer::CONNECTOR,
+                style.clone(),
+            );
         }
 
         // Right-aligned number badge, then the message text after a gap.
@@ -1704,11 +1822,7 @@ fn render_timeline(
             let message = marker.message_idx()?;
             let y = pts.iter().map(|(p, _)| p.y()).min()?;
             let x = pts.iter().map(|(p, _)| p.x()).min().unwrap();
-            let end = pts
-                .iter()
-                .map(|(p, w)| p.x() + (*w).max(1))
-                .max()
-                .unwrap();
+            let end = pts.iter().map(|(p, w)| p.x() + (*w).max(1)).max().unwrap();
             Some(Step {
                 y,
                 x,
@@ -1996,26 +2110,6 @@ fn render_orphan_content(
             Point::new(cursor.content_start as usize, y),
             Point::new(cursor.content_end as usize, Point::MAX),
         );
-        term.put(
-            cursor.ruler_end as usize,
-            y,
-            if continues {
-                box_charset::RIGHT_CONNECTOR
-            } else {
-                box_charset::BOTTOM_LEFT_CORNER
-            },
-            layer::CONNECTOR,
-            style.clone(),
-        );
-        for x in cursor.ruler_end as usize + 1..content.min.x() {
-            term.put(
-                x,
-                y,
-                box_charset::HORIZONTAL,
-                layer::CONNECTOR,
-                style.clone(),
-            );
-        }
         let bbox = term.render_text_with_box(
             Some(title.into()),
             &orphan,
@@ -2028,8 +2122,46 @@ fn render_orphan_content(
             Some(Style::default().with_fg(Some(color))),
         );
 
+        // Attach at the box's mid-height with a `┤` T, matching the fix boxes.
+        let branch_row = (bbox.min.y() + bbox.max.y()) / 2;
+        for row in y..branch_row {
+            term.put(
+                cursor.ruler_end as usize,
+                row,
+                box_charset::VERTICAL,
+                layer::CONNECTOR,
+                style.clone(),
+            );
+        }
+        term.put(
+            cursor.ruler_end as usize,
+            branch_row,
+            if continues {
+                box_charset::RIGHT_CONNECTOR
+            } else {
+                box_charset::BOTTOM_LEFT_CORNER
+            },
+            layer::CONNECTOR,
+            style.clone(),
+        );
+        for x in cursor.ruler_end as usize + 1..bbox.min.x() {
+            term.put(
+                x,
+                branch_row,
+                box_charset::HORIZONTAL,
+                layer::CONNECTOR,
+                style.clone(),
+            );
+        }
+        term.put(
+            bbox.min.x(),
+            branch_row,
+            box_charset::LEFT_CONNECTOR,
+            layer::MESSAGE,
+            style.clone(),
+        );
         if continues {
-            for row in y + 1..=bbox.max.y() + 1 {
+            for row in branch_row + 1..=bbox.max.y() {
                 term.put(
                     cursor.ruler_end as usize,
                     row,
@@ -3624,33 +3756,35 @@ impl Terminal {
             },
         };
 
+        // The junction sits ON the box border, so it must draw at the box's
+        // layer (MESSAGE) — at CONNECTOR the border would paint over it.
         match from_side {
             Direction::Up => self.put(
                 message_position.x(),
                 message.min.y(),
                 box_charset::TOP_CONNECTOR,
-                layer::CONNECTOR,
+                layer::MESSAGE,
                 style.clone(),
             ),
             Direction::Down => self.put(
                 message_position.x(),
                 message.max.y(),
                 box_charset::BOTTOM_CONNECTOR,
-                layer::CONNECTOR,
+                layer::MESSAGE,
                 style.clone(),
             ),
             Direction::Left => self.put(
                 message.min.x(),
                 message_position.y(),
                 box_charset::LEFT_CONNECTOR,
-                layer::CONNECTOR,
+                layer::MESSAGE,
                 style.clone(),
             ),
             Direction::Right => self.put(
                 message.max.x(),
                 message_position.y(),
                 box_charset::RIGHT_CONNECTOR,
-                layer::CONNECTOR,
+                layer::MESSAGE,
                 style.clone(),
             ),
         }
@@ -3791,8 +3925,11 @@ mod tests {
             .build();
         let mut d = Diagnostic::default();
         d.lines.push(line);
-        d.labels
-            .push(Label::primary(Some(Span::from_size(0, 8)), "bad expr", Level::Error));
+        d.labels.push(Label::primary(
+            Some(Span::from_size(0, 8)),
+            "bad expr",
+            Level::Error,
+        ));
         d.labels.push(Label::secondary(
             Some(Span::from_size(3, 2)),
             "second thing",
@@ -3825,8 +3962,11 @@ mod tests {
             .build();
         let mut d = Diagnostic::default();
         d.lines.push(line);
-        d.labels
-            .push(Label::primary(Some(Span::from_size(0, 2)), "bad", Level::Error));
+        d.labels.push(Label::primary(
+            Some(Span::from_size(0, 2)),
+            "bad",
+            Level::Error,
+        ));
         d.labels.push(Label::secondary(
             Some(Span::from_size(3, 2)),
             "note here",
@@ -3848,13 +3988,15 @@ mod tests {
         d.lines.push(Location::plain("t.dl", 1, 0, "aaa", 0));
         d.lines.push(Location::plain("t.dl", 2, 10, "bbb", 10));
         // Primary is on the later line, but steps must still read top-down.
-        d.labels
-            .push(Label::primary(Some(Span::from_size(10, 3)), "redef", Level::Error));
+        d.labels.push(Label::primary(
+            Some(Span::from_size(10, 3)),
+            "redef",
+            Level::Error,
+        ));
         let mut first = Label::secondary(Some(Span::from_size(0, 3)), "first step", Level::Note);
         first.relation = LabelRelation::SequenceStep;
         d.labels.push(first);
-        let mut second =
-            Label::secondary(Some(Span::from_size(10, 3)), "second step", Level::Note);
+        let mut second = Label::secondary(Some(Span::from_size(10, 3)), "second step", Level::Note);
         second.relation = LabelRelation::SequenceStep;
         d.labels.push(second);
 
@@ -3875,10 +4017,12 @@ mod tests {
         d.lines.push(Location::plain("t.dl", 1, 0, "keep;", 0));
         d.lines.push(Location::plain("", 2, 6, "drop;", 6));
         d.lines.push(Location::plain("", 3, 12, "keep2;", 12));
-        d.labels
-            .push(Label::primary(Some(Span::from_size(6, 5)), "dead", Level::Warning));
-        d.fixit
-            .push(Fix::delete(Span::new(6, 12), Some("remove")));
+        d.labels.push(Label::primary(
+            Some(Span::from_size(6, 5)),
+            "dead",
+            Level::Warning,
+        ));
+        d.fixit.push(Fix::delete(Span::new(6, 12), Some("remove")));
 
         let out = render_to_string_full(d);
         assert!(out.contains("┃− drop;"), "removed line not shown:\n{out}");
@@ -3920,14 +4064,26 @@ mod tests {
     fn adjacent_narrow_badges_use_a_ladder() {
         let mut d = Diagnostic::default();
         d.lines.push(Location::plain("t.dl", 1, 0, "abc", 0));
-        d.labels
-            .push(Label::primary(Some(Span::from_size(0, 3)), "bad", Level::Error));
-        d.labels
-            .push(Label::secondary(Some(Span::from_size(0, 1)), "one", Level::Note));
-        d.labels
-            .push(Label::secondary(Some(Span::from_size(1, 1)), "two", Level::Note));
-        d.labels
-            .push(Label::secondary(Some(Span::from_size(2, 1)), "three", Level::Note));
+        d.labels.push(Label::primary(
+            Some(Span::from_size(0, 3)),
+            "bad",
+            Level::Error,
+        ));
+        d.labels.push(Label::secondary(
+            Some(Span::from_size(0, 1)),
+            "one",
+            Level::Note,
+        ));
+        d.labels.push(Label::secondary(
+            Some(Span::from_size(1, 1)),
+            "two",
+            Level::Note,
+        ));
+        d.labels.push(Label::secondary(
+            Some(Span::from_size(2, 1)),
+            "three",
+            Level::Note,
+        ));
 
         let out = render_to_string(d);
         assert!(out.contains("╰ 1"), "ladder elbow missing:\n{out}");
@@ -3940,8 +4096,11 @@ mod tests {
         let mut d = Diagnostic::default();
         d.lines
             .push(Location::plain("t.dl", 1, 0, "a : f64 -> i32;", 0));
-        d.labels
-            .push(Label::primary(Some(Span::from_size(0, 1)), "bad cast", Level::Error));
+        d.labels.push(Label::primary(
+            Some(Span::from_size(0, 1)),
+            "bad cast",
+            Level::Error,
+        ));
         d.labels
             .push(Label::expected(Some(Span::from_size(4, 3)), "expected f64"));
         d.labels
@@ -3976,9 +4135,21 @@ mod tests {
         let before = vec![(1u32, format!("let x = f({pad}, old_name);"))];
         let after = vec![(1u32, format!("let x = f({pad}, new_name);"))];
         let (bw, aw) = window_diff_rows(&before, &after, 40);
-        assert!(bw[0].1.contains("old_name"), "edit kept in view: {}", bw[0].1);
-        assert!(aw[0].1.contains("new_name"), "edit kept in view: {}", aw[0].1);
-        assert!(UnicodeWidthStr::width(bw[0].1.as_str()) <= 40, "{}", bw[0].1);
+        assert!(
+            bw[0].1.contains("old_name"),
+            "edit kept in view: {}",
+            bw[0].1
+        );
+        assert!(
+            aw[0].1.contains("new_name"),
+            "edit kept in view: {}",
+            aw[0].1
+        );
+        assert!(
+            UnicodeWidthStr::width(bw[0].1.as_str()) <= 40,
+            "{}",
+            bw[0].1
+        );
         assert!(bw[0].1.starts_with('…'), "long prefix elided: {}", bw[0].1);
     }
 
@@ -4109,9 +4280,18 @@ mod tests {
         diagnostic.help.push("repair it".into());
 
         let output = render_to_string(diagnostic);
-        assert!(output.contains("├─╭─ Note"), "{output}");
-        assert!(output.contains("│ ╰"), "{output}");
-        assert!(output.contains("╰─╭─ Help"), "{output}");
+        // Boxes attach at mid-height with a `┤` T (like fixes); the ruler spine
+        // stays continuous from the note down to the help.
+        assert!(output.contains("╭─ Note"), "{output}");
+        assert!(
+            output.contains("├─┤"),
+            "note T-connector missing:\n{output}"
+        );
+        assert!(output.contains("╭─ Help"), "{output}");
+        assert!(
+            output.contains("╰─┤"),
+            "help T-connector missing:\n{output}"
+        );
     }
 
     #[test]
