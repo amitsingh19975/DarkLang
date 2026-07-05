@@ -9,7 +9,6 @@ members = [
     "crates/common",
     "crates/features",
     "crates/dil",
-    "crates/tlayout",
 ]
 
 [workspace.dependencies]
