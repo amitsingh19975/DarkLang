@@ -1,107 +1,86 @@
-/// Test harness — compile DIL source strings into IR.
-///
-/// # Usage
-/// ```rust
-/// use dark_lang_dil::testing::{compile, compile_errors};
-///
-/// let r = compile("
-///     %c0 = arith.const 0 : !i32;
-/// ").expect("parse ok");
-/// ```
+//! Test harness for the new parser: compile a DIL source string all the way to
+//! an IR [`Module`] and render it back with the generic dumper.
+//!
+//! ```ignore
+//! use dark_lang_dil::testing::round_trip;
+//! round_trip("%r = arith.add %a, %b : !i32");
+//! ```
+
 use std::sync::{Arc, RwLock};
 
-use dark_lang_common::{
-    lexer::source_manager::SourceManager, value_store::SharedValueStores,
-};
-use dark_lang_diagnostics::consumer::StringConsumer;
+use dark_lang_common::{lexer::source_manager::SourceManager, value_store::SharedValueStores};
+use dark_lang_diagnostics::consumer::{Consumer, StringConsumer};
 
 use crate::{
     lexer::lex::lex,
-    parser::{
-        self,
-        ir::{context::Context, dumper::IrModuleDisplay, module::IrModule},
-        ops::register_all_dialects,
-    },
+    parser::{cst::parse_module, ir::context::Context, ir::module::Module},
 };
 
-// == Core result type
-
-pub struct CompileResult {
-    pub module: IrModule,
+/// The result of compiling one source string: the IR module, the context that
+/// owns its interned types, and any rendered diagnostics.
+pub struct Compiled {
+    pub module: Module,
     pub ctx: Arc<Context>,
     pub diagnostics: String,
 }
 
-impl CompileResult {
-    /// Dump IR to string (same as binary output).
+impl Compiled {
+    /// The module rendered by the generic (dialect-overridable) dumper.
     pub fn dump(&self) -> String {
-        format!(
-            "{}",
-            IrModuleDisplay {
-                module: &self.module,
-                ctx: &self.ctx,
-                show_types: false,
-                show_vm_bytecode: false,
-            }
-        )
+        self.module.dump(&self.ctx)
+    }
+
+    /// Whether compilation produced no diagnostics.
+    pub fn is_clean(&self) -> bool {
+        self.diagnostics.is_empty()
     }
 }
 
-// == Helpers
-
-fn make_context() -> Arc<Context> {
-    let ctx = Arc::new(Context::new());
-    register_all_dialects(&ctx);
-    ctx
-}
-
-/// Compile DIL source. Returns `Ok(CompileResult)` on success.
-/// Diagnostics (warnings) may still be present even on `Ok`.
-/// Returns `Err(diagnostics)` if parse or conversion fails.
-pub fn compile(src: &str) -> Result<CompileResult, String> {
+/// Lex → parse → lower `src` to IR.
+pub fn compile(src: &str) -> Compiled {
+    let capture = StringConsumer::new();
+    let consumer: Arc<dyn Consumer> = capture.clone();
     let store = Arc::new(RwLock::new(SharedValueStores::new()));
-    let consumer = StringConsumer::new();
-    let ctx = make_context();
+    let source = Arc::new(SourceManager::from_string("<test>", src.to_owned()));
+    let codes = dark_lang_diagnostics::code_registry();
 
-    let source = Arc::new(SourceManager::from_string("<test>", src.to_string()));
-    let buf = lex(store, source, consumer.clone());
+    let buf = lex(store, source, consumer.clone(), codes.clone());
+    let ctx = Arc::new(Context::new());
+    let bump = bumpalo::Bump::new();
+    let (module, _had_error) = parse_module(ctx.clone(), buf, &consumer, codes, &bump);
 
-    let result = parser::parse(ctx.clone(), buf, consumer.clone());
-    let diagnostics = consumer.take();
-
-    match result.module {
-        Some(module) => Ok(CompileResult { module, ctx, diagnostics }),
-        None => Err(diagnostics),
+    Compiled {
+        module,
+        ctx,
+        diagnostics: capture.take(),
     }
 }
 
-/// Compile DIL source and return collected diagnostics as plain text.
-/// Never panics — use for testing invalid input.
-pub fn compile_errors(src: &str) -> String {
-    match compile(src) {
-        Ok(r) => r.diagnostics,
-        Err(diags) => diags,
-    }
-}
+/// Assert that `src` lowers cleanly and its dump is a fixed point of the
+/// parse→lower→dump pipeline: dumping, re-parsing, and dumping again yields an
+/// identical string. This is the round-trip property — the printed IR parses
+/// back to the same IR.
+pub fn round_trip(src: &str) {
+    let first = compile(src);
+    assert!(
+        first.is_clean(),
+        "source produced diagnostics:\n{}\n--- dump ---\n{}",
+        first.diagnostics,
+        first.dump(),
+    );
+    let printed = first.dump();
 
-/// Compile and dump IR. Panics if parse fails — use for valid inputs only.
-pub fn compile_dump(src: &str) -> String {
-    compile(src)
-        .unwrap_or_else(|e| panic!("compile failed:\n{e}"))
-        .dump()
-}
+    let again = compile(&printed);
+    assert!(
+        again.is_clean(),
+        "re-parsing the dumped IR produced diagnostics:\n{}\n--- dump ---\n{printed}",
+        again.diagnostics,
+    );
 
-/// Round-trip: parse → dump → re-parse → dump again. Both dumps must match.
-/// Returns the IR string on success, panics with a diff on mismatch.
-pub fn round_trip(src: &str) -> String {
-    let first = compile_dump(src);
-    let second = compile_dump(&first);
-    if first.trim() != second.trim() {
-        panic!(
-            "Round-trip mismatch!\n\
-             == First dump ==\n{first}\n\
-             == Second dump ==\n{second}"
-        );
-    }
-    first
+    assert_eq!(
+        printed,
+        again.dump(),
+        "dump is not idempotent\n=== first ===\n{printed}\n=== second ===\n{}",
+        again.dump(),
+    );
 }

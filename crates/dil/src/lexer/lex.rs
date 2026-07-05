@@ -17,6 +17,7 @@ use dark_lang_common::{
 };
 use dark_lang_diagnostics::{
     basic::Fix,
+    code_registry::DiagnosticCodeRegistry,
     consumer::{Consumer, ErrorTrackingConsumer},
     emitter::Emitter,
     errors::diganostic_error::{
@@ -38,8 +39,9 @@ pub fn lex<'a>(
     store: Arc<RwLock<SharedValueStores>>,
     source_buffer: Arc<SourceManager>,
     consumer: Arc<dyn Consumer>,
+    codes: Arc<DiagnosticCodeRegistry>,
 ) -> TokenizedBuffer {
-    let tokens = Lexer::new(store, source_buffer, consumer).lex();
+    let tokens = Lexer::new(store, source_buffer, consumer, codes).lex();
     tokens
 }
 
@@ -122,6 +124,7 @@ struct Lexer {
     open_groups: SmallVec<[TokenIndex; 2]>,
     has_mismatched_bracket: bool,
     consumer: Arc<ErrorTrackingConsumer>,
+    diagnostic_codes: Arc<DiagnosticCodeRegistry>,
 }
 
 impl Lexer {
@@ -129,6 +132,7 @@ impl Lexer {
         value_store: Arc<RwLock<SharedValueStores>>,
         source: Arc<SourceManager>,
         consumer: Arc<dyn Consumer>,
+        codes: Arc<DiagnosticCodeRegistry>,
     ) -> Self {
         let buffer = TokenizedBuffer::new(value_store, source);
         Self {
@@ -138,13 +142,18 @@ impl Lexer {
             open_groups: smallvec![],
             has_mismatched_bracket: false,
             consumer: Arc::new(ErrorTrackingConsumer::new(consumer)),
+            diagnostic_codes: codes,
         }
     }
 
     fn use_source_emitter<R>(&self, f: impl FnOnce(&Emitter<'_, (*const u8, usize)>) -> R) -> R {
         let converter = SourceBufferDiagnosticConverter::new(&self.buffer);
         let consumer = self.consumer.clone() as Arc<dyn Consumer>;
-        return f(&Emitter::new(&consumer, &converter));
+        return f(&Emitter::with_registry(
+            &consumer,
+            &converter,
+            self.diagnostic_codes.clone(),
+        ));
     }
 
     fn use_token_emitter<R>(
@@ -154,7 +163,11 @@ impl Lexer {
     ) -> R {
         let converter = TokenDiagnosticConverter::new(buffer);
         let consumer = consumer.clone() as Arc<dyn Consumer>;
-        return f(&Emitter::new(&consumer, &converter));
+        return f(&Emitter::with_registry(
+            &consumer,
+            &converter,
+            dark_lang_diagnostics::code_registry(),
+        ));
     }
 
     fn make_line(&mut self, source: &str) {
@@ -164,35 +177,33 @@ impl Lexer {
             return;
         }
 
-        let mut bytes = source.as_bytes();
-        let mut start = 0usize;
-        let mut line_start = start;
-        while !bytes.is_empty() {
-            self.buffer.add_line(LineInfo::new(line_start as u32, 0));
-            match memchr2(b'\r', b'\n', bytes) {
+        let bytes = source.as_bytes();
+        // Absolute byte offset of the current line's start.
+        let mut offset = 0usize;
+        loop {
+            self.buffer.add_line(LineInfo::new(offset as u32, 0));
+            match memchr2(b'\r', b'\n', &bytes[offset..]) {
                 Some(i) => {
-                    let term = bytes[i];
-                    start = i + 1;
-                    bytes = &bytes[start..];
-                    if unlikely(term == b'\r') && bytes.first().copied() == Some(b'\n') {
-                        bytes = &bytes[1..];
-                        start += 1;
+                    let term = bytes[offset + i];
+                    offset += i + 1;
+                    if unlikely(term == b'\r') && bytes.get(offset).copied() == Some(b'\n') {
+                        offset += 1;
+                    }
+                    // A terminator on the final byte leaves no trailing line; the
+                    // EOF sentinel below covers it.
+                    if offset == bytes.len() {
+                        break;
                     }
                 }
-                None => {
-                    start += bytes.len();
-                    bytes = &bytes[0..0];
-                }
-            };
-            line_start += start;
+                // Unterminated final line.
+                None => break,
+            }
         }
 
-        // Last line ends with the offset equals to the source length
-        self.buffer.add_line(LineInfo::new(line_start as u32, 0));
-
-        if start != source.len() {
-            self.buffer.add_line(LineInfo::new(source.len() as u32, 0));
-        }
+        // Sentinel line-start at EOF so the last line's end is known (the
+        // location converter and `get_line` both expect a `start == source.len()`
+        // entry).
+        self.buffer.add_line(LineInfo::new(bytes.len() as u32, 0));
 
         self.line_index = LineIndex::new(0);
     }
@@ -306,19 +317,12 @@ impl Lexer {
         }
         let is_lfcr = *position > 0 && bytes[*position - 1] == b'\n';
         self.use_source_emitter(|e| {
-            let (code, message) = if is_lfcr {
-                (
-                    UnsupportedLfCrLineEnding::CODE,
-                    UnsupportedLfCrLineEnding::message(),
-                )
+            let diagnostic = if is_lfcr {
+                UnsupportedLfCrLineEnding::diag()
             } else {
-                (
-                    UnsupportedCrLineEnding::CODE,
-                    UnsupportedCrLineEnding::message(),
-                )
+                UnsupportedCrLineEnding::diag()
             };
-            e.error((bytes[*position..].as_ptr(), 1), message)
-                .code(code)
+            e.error((bytes[*position..].as_ptr(), 1), diagnostic)
                 .emit()
                 .expect("Should not fail")
         });
@@ -366,9 +370,8 @@ impl Lexer {
             self.use_source_emitter(|e| {
                 e.error(
                     (bytes[*position + 2..].as_ptr(), 1),
-                    NoSpaceAfterCommentSlashes::message(),
+                    NoSpaceAfterCommentSlashes::diag(),
                 )
-                .code(NoSpaceAfterCommentSlashes::CODE)
                 .emit()
                 .expect("Should not fail")
             });
@@ -417,9 +420,8 @@ impl Lexer {
                 self.use_source_emitter(|e| {
                     e.error(
                         (bytes[comment_start..].as_ptr(), 2),
-                        UnterminatedBlockComment::message(),
+                        UnterminatedBlockComment::diag(),
                     )
-                    .code(UnterminatedBlockComment::CODE)
                     .emit()
                     .expect("Should not fail")
                 });
@@ -433,9 +435,8 @@ impl Lexer {
                 self.use_source_emitter(|e| {
                     e.error(
                         (bytes[comment_start..].as_ptr(), 2),
-                        UnterminatedBlockComment::message(),
+                        UnterminatedBlockComment::diag(),
                     )
-                    .code(UnterminatedBlockComment::CODE)
                     .emit()
                     .expect("Should not fail")
                 });
@@ -473,7 +474,10 @@ impl Lexer {
 
         match self.buffer.token_infos.last() {
             Some(info) => {
-                matches!(info.kind, IrTokenKind::Dot | IrTokenKind::Arrow)
+                matches!(
+                    info.kind,
+                    IrTokenKind::Dot | IrTokenKind::Arrow | IrTokenKind::Plus | IrTokenKind::Minus
+                )
             }
             None => false,
         }
@@ -530,9 +534,8 @@ impl Lexer {
             ("string", "\"")
         };
         self.use_source_emitter(|e| {
-            e.error(loc, UnterminatedString::message(type_))
-                .code(UnterminatedString::CODE)
-                .fixit(Fix::rel_insert(
+            e.error(loc, UnterminatedString::diag(type_))
+                .fix(Fix::rel_insert(
                     loc.1 as u32,
                     terminator,
                     Some(format!(
@@ -719,8 +722,7 @@ impl Lexer {
         if self.buffer.token_infos.len() as isize > TokenIndex::MAX.value() as isize {
             let last_valid = TokenIndex::new(TokenIndex::MAX.value() - 1);
             Self::use_token_emitter(&self.consumer, &self.buffer, |e| {
-                e.error(last_valid, TooManyTokens::message())
-                    .code(TooManyTokens::CODE)
+                e.error(last_valid, TooManyTokens::diag())
                     .emit()
                     .expect("should not fail");
             });
@@ -880,9 +882,8 @@ impl Lexer {
         self.use_source_emitter(|e| {
             e.error(
                 (bytes[start..].as_ptr(), error_len),
-                UnrecognizedCharacters::message(),
+                UnrecognizedCharacters::diag(),
             )
-            .code(UnrecognizedCharacters::CODE)
             .emit()
             .expect("should not fail");
         });
@@ -1035,8 +1036,7 @@ impl Lexer {
         opening_token: TokenIndex,
     ) {
         Self::use_token_emitter(consumer, buffer, |e| {
-            e.error(opening_token, UnmatchedOpening::message())
-                .code(UnmatchedOpening::CODE)
+            e.error(opening_token, UnmatchedOpening::diag())
                 .emit()
                 .expect("should not fail");
         });
@@ -1048,8 +1048,7 @@ impl Lexer {
         opening_token: TokenIndex,
     ) {
         Self::use_token_emitter(consumer, buffer, |e| {
-            e.error(opening_token, UnmatchedClosing::message())
-                .code(UnmatchedClosing::CODE)
+            e.error(opening_token, UnmatchedClosing::diag())
                 .emit()
                 .expect("should not fail");
         });
