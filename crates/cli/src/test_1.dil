@@ -1,0 +1,12 @@
+// Minimal DIL grammar smoke test.
+// Run: cargo run -p dark-lang-cli -- crates/cli/src/test_1.dil
+
+#settings = { enabled = true, threshold = -1 };
+#copy = #settings;
+!Number = !i32;
+
+func.def @add(%lhs: !i32, %rhs: !i32) -> !i32 {
+^entry:
+    %sum = arith.addi %lhs, %rhs : !i32;
+    ctrl.ret %sum : !i32;
+}
