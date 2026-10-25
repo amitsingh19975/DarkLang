@@ -8,6 +8,7 @@ members = [
     "crates/frontend",
     "crates/common",
     "crates/features",
+    "crates/isa",
     "crates/dil",
 ]
 
