@@ -1,7 +1,7 @@
 use dark_lang_common::lexer::token_buffer::TokenIndex;
 use dark_lang_diagnostics::emitter::Emitter;
 
-use crate::parser::{
+use crate::old_parser::{
     op::{IrCstParser, ParseContext},
     state::Parser,
 };

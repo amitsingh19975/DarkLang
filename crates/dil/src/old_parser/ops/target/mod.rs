@@ -2,8 +2,10 @@ use dark_lang_common::lexer::token_buffer::TokenIndex;
 use dark_lang_diagnostics::emitter::Emitter;
 use smallvec::smallvec;
 
-use crate::parser::{
-    ir::{block::Op, context::Context, dumper::Writer, ids::TypeId, module::IrModule, types::IrType},
+use crate::old_parser::{
+    ir::{
+        block::Op, context::Context, dumper::Writer, ids::TypeId, module::IrModule, types::IrType,
+    },
     op::{InferResult, IrCstParser, IrDialect, IrTypeInfer, MatchRule, OpFlags},
 };
 
@@ -46,7 +48,6 @@ impl IrTypeInfer for TargetTypeInfer {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TargetOp {
     // ── Widths ────────────────────────────────────────────────────────────
-
     /// `%n = target.pointer_width`  →  pointer size in bits (`!index`); 32 or 64.
     PointerWidth,
 
@@ -54,12 +55,10 @@ pub(crate) enum TargetOp {
     WordSize,
 
     // ── Byte order ────────────────────────────────────────────────────────
-
     /// `%n = target.endianness`  →  `0` = little-endian, `1` = big-endian (`!index`).
     Endianness,
 
     // ── Architecture / OS identity ────────────────────────────────────────
-
     /// `%n = target.arch`  →  architecture ID (`!index`).
     /// IDs are stable constants defined by the target-info table:
     /// e.g. x86_64=0, aarch64=1, riscv64=2, wasm32=3, …
@@ -74,14 +73,12 @@ pub(crate) enum TargetOp {
     Vendor,
 
     // ── Feature / capability detection ───────────────────────────────────
-
     /// `%b = target.has_feature #{feature: "avx2"}`  →  `!bool`.
     /// True if the current target CPU exposes the named ISA feature.
     /// Feature names follow LLVM conventions (avx2, neon, sve, …).
     HasFeature,
 
     // ── Cache / memory topology ───────────────────────────────────────────
-
     /// `%n = target.cache_line_size`  →  L1 cache-line size in bytes (`!index`).
     CacheLineSize,
 
@@ -93,29 +90,29 @@ impl TargetOp {
     pub(crate) fn parse(s: &str) -> Option<Self> {
         Some(match s {
             "target.pointer_width" => Self::PointerWidth,
-            "target.word_size"     => Self::WordSize,
-            "target.endianness"    => Self::Endianness,
-            "target.arch"          => Self::Arch,
-            "target.os"            => Self::Os,
-            "target.vendor"        => Self::Vendor,
-            "target.has_feature"   => Self::HasFeature,
+            "target.word_size" => Self::WordSize,
+            "target.endianness" => Self::Endianness,
+            "target.arch" => Self::Arch,
+            "target.os" => Self::Os,
+            "target.vendor" => Self::Vendor,
+            "target.has_feature" => Self::HasFeature,
             "target.cache_line_size" => Self::CacheLineSize,
-            "target.num_cores"     => Self::NumCores,
+            "target.num_cores" => Self::NumCores,
             _ => return None,
         })
     }
 
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
-            Self::PointerWidth  => "target.pointer_width",
-            Self::WordSize      => "target.word_size",
-            Self::Endianness    => "target.endianness",
-            Self::Arch          => "target.arch",
-            Self::Os            => "target.os",
-            Self::Vendor        => "target.vendor",
-            Self::HasFeature    => "target.has_feature",
+            Self::PointerWidth => "target.pointer_width",
+            Self::WordSize => "target.word_size",
+            Self::Endianness => "target.endianness",
+            Self::Arch => "target.arch",
+            Self::Os => "target.os",
+            Self::Vendor => "target.vendor",
+            Self::HasFeature => "target.has_feature",
             Self::CacheLineSize => "target.cache_line_size",
-            Self::NumCores      => "target.num_cores",
+            Self::NumCores => "target.num_cores",
         }
     }
 }
@@ -149,7 +146,7 @@ impl IrDialect for TargetDialect {
         OPS
     }
 
-    fn matches(&self, name: &str, _ctx: crate::parser::op::ParseContext) -> bool {
+    fn matches(&self, name: &str, _ctx: crate::old_parser::op::ParseContext) -> bool {
         TargetOp::parse(name).is_some()
     }
 

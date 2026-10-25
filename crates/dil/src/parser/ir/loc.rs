@@ -2,23 +2,27 @@ use dark_lang_common::{
     define_index, index::Index, lexer::token_buffer::TokenIndex, value_store::StringLiteralId,
 };
 
+define_index!(LocId {});
+
 #[derive(Debug)]
 pub enum Loc {
-    /// `loc("file.mlir":line:col)`
+    // `loc(filename = "file.mlir", line, col)`
     File {
         file: StringLiteralId,
         line: u32,
         col: u32,
     },
-    /// `loc(unknown)`
     Unknown,
-    /// `loc("name")`
+    // `loc(name = "name")`
     Name(StringLiteralId),
-    /// `loc(callsite(callee at caller))`
-    Callsite { callee: Box<Loc>, caller: Box<Loc> },
+    // `loc(callsize(callee at caller))`
+    Callsite {
+        callee: LocId,
+        caller: LocId,
+    },
     /// `loc(fused[loc1, loc2])` or `loc(fused<"meta">[loc1, loc2])`
     Fused {
-        locs: Vec<Loc>,
+        locs: Vec<LocId>,
         metadata: Option<StringLiteralId>,
     },
 }
@@ -31,6 +35,12 @@ impl TokenSpan {
 
     pub const fn new(t: TokenIndex, len: usize) -> Self {
         Self(t, len as u32)
+    }
+
+    pub fn from_toks(s: TokenIndex, e: TokenIndex) -> Self {
+        let e = if e.is_valid() { e } else { s };
+        let len = (e.value() - s.value()).max(0) as u32;
+        Self(s, len)
     }
 
     pub fn start_index(&self) -> TokenIndex {
@@ -51,6 +61,20 @@ impl TokenSpan {
 
     pub fn is_valid(&self) -> bool {
         self.0.is_valid()
+    }
+
+    pub fn set_start_token(&mut self, s: TokenIndex) {
+        self.0 = s;
+    }
+
+    pub fn set_end_token(&mut self, e: TokenIndex) {
+        if !e.is_valid() {
+            self.1 = 0;
+            return;
+        }
+
+        let len = (e.value() - self.0.value()).max(0) as u32;
+        self.1 = len;
     }
 }
 

@@ -7,9 +7,17 @@ use super::{
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ValueDef {
-    BlockArg { block: BlockId, index: u32 },
-    OpResult { op: OpId, index: u32 },
-    FuncParam { index: u32 },
+    BlockArg {
+        block: BlockId,
+        index: u32,
+    },
+    OpResult {
+        op: OpId,
+        index: u32,
+    },
+    FuncParam {
+        index: u32,
+    },
     /// Placeholder for a name used but never defined in scope. The converter no
     /// longer enforces use-def; the verify pass reports these as E054.
     Undefined,

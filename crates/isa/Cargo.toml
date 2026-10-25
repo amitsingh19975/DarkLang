@@ -1,0 +1,10 @@
+[package]
+name = "dark-lang-isa"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+miniz_oxide = "0.9.1"
+smallvec = "1.15.1"
+
+[dev-dependencies]

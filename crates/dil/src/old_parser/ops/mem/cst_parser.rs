@@ -1,10 +1,11 @@
 use dark_lang_common::lexer::token_buffer::TokenIndex;
-use dark_lang_diagnostics::{annotated_string::AnnotatedString, emitter::Emitter,
-    errors::diganostic_error::ExpectedToken};
+use dark_lang_diagnostics::{
+    annotated_string::AnnotatedString, emitter::Emitter, errors::diganostic_error::ExpectedToken,
+};
 
 use crate::{
     lexer::tokens::IrTokenKind,
-    parser::{
+    old_parser::{
         op::{IrCstParser, IrDialect, ParseContext},
         state::{Parser, diag},
     },
@@ -207,7 +208,6 @@ impl MemDialect {
                 }
                 self.parse_tail(p, true, false, e);
             }
-
         }
 
         true

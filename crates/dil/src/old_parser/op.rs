@@ -314,7 +314,10 @@ impl CallInterface {
             .filter(|(_, o)| matches!(o, IrOperand::Ssa(_)))
             .map(|(i, _)| i)
             .collect();
-        Some(Self { callee, arg_operands })
+        Some(Self {
+            callee,
+            arg_operands,
+        })
     }
 }
 
@@ -374,10 +377,10 @@ pub trait IrDialect: std::fmt::Debug + Send + Sync + 'static {
     /// Default: not vm-lowerable.
     fn to_vm(
         &self,
-        _op: &crate::parser::ir::block::Op,
-        _module: &crate::parser::ir::module::IrModule,
-        _ctx: &crate::parser::ir::context::Context,
-    ) -> Option<crate::parser::ops::vm::VmOp> {
+        _op: &crate::old_parser::ir::block::Op,
+        _module: &crate::old_parser::ir::module::IrModule,
+        _ctx: &crate::old_parser::ir::context::Context,
+    ) -> Option<crate::old_parser::ops::vm::VmOp> {
         None
     }
 
@@ -386,7 +389,7 @@ pub trait IrDialect: std::fmt::Debug + Send + Sync + 'static {
     /// consults this — instead of hardcoding `struct`/`union` — to decide
     /// whether `!Name(...) = <op> { ... }` is an aggregate def, and the
     /// converter uses it to set the kind. Default: not an aggregate.
-    fn aggregate_kind(&self, _op_name: &str) -> Option<crate::parser::ir::block::AggregateKind> {
+    fn aggregate_kind(&self, _op_name: &str) -> Option<crate::old_parser::ir::block::AggregateKind> {
         None
     }
 
@@ -395,7 +398,7 @@ pub trait IrDialect: std::fmt::Debug + Send + Sync + 'static {
     /// breaks size-recursion? (The core `IrType::is_indirection` covers built-in
     /// types; this is its dialect-type counterpart, consulted by the alias /
     /// recursion pass.) Default: not indirection (opaque inline leaf).
-    fn type_is_indirection(&self, _ty: &crate::parser::ir::types::IrType) -> bool {
+    fn type_is_indirection(&self, _ty: &crate::old_parser::ir::types::IrType) -> bool {
         false
     }
 
@@ -404,8 +407,8 @@ pub trait IrDialect: std::fmt::Debug + Send + Sync + 'static {
     /// Default: none (opaque leaf — no reachable inner types).
     fn type_inner_types(
         &self,
-        _ty: &crate::parser::ir::types::IrType,
-    ) -> Vec<crate::parser::ir::ids::TypeId> {
+        _ty: &crate::old_parser::ir::types::IrType,
+    ) -> Vec<crate::old_parser::ir::ids::TypeId> {
         Vec::new()
     }
 
@@ -413,7 +416,11 @@ pub trait IrDialect: std::fmt::Debug + Send + Sync + 'static {
     /// it into callee + arg-operand indices. Lets call-check stay
     /// dialect-agnostic: filter on `IS_CALL`, then ask the owning dialect.
     /// `module` is needed to resolve `op.op_name` to a string. Default: not a call.
-    fn call_info(&self, _module: &crate::parser::ir::module::IrModule, _op: &Op) -> Option<CallInterface> {
+    fn call_info(
+        &self,
+        _module: &crate::old_parser::ir::module::IrModule,
+        _op: &Op,
+    ) -> Option<CallInterface> {
         None
     }
 
@@ -423,7 +430,7 @@ pub trait IrDialect: std::fmt::Debug + Send + Sync + 'static {
     fn verify_op(
         &self,
         _op: &Op,
-        _module: &crate::parser::ir::module::IrModule,
+        _module: &crate::old_parser::ir::module::IrModule,
         _ctx: &Context,
         _emitter: &Emitter<'_, TokenIndex>,
         _errors: &mut usize,

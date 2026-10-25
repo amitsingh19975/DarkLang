@@ -10,7 +10,7 @@
 //! may carry state. Dialects register theirs through the (future) `IrDialect`
 //! hooks; lowering passes assemble a set for a specific target.
 
-use crate::parser::{ir::ids::OpId, op::OpFlags};
+use crate::old_parser::{ir::ids::OpId, op::OpFlags};
 
 use super::rewriter::Rewriter;
 
@@ -109,8 +109,8 @@ impl PatternSet {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::parser::ir::ids::OpId;
-    use crate::parser::rewrite::rewriter::Rewriter;
+    use crate::old_parser::ir::ids::OpId;
+    use crate::old_parser::rewrite::rewriter::Rewriter;
 
     /// Minimal pattern that only records its root/benefit — never rewrites.
     struct Probe {
@@ -170,9 +170,6 @@ mod tests {
             benefit: 1,
         }));
         assert_eq!(set.candidates("ctrl.ret", OpFlags::empty()).len(), 0);
-        assert_eq!(
-            set.candidates("ctrl.ret", OpFlags::IS_TERMINATOR).len(),
-            1
-        );
+        assert_eq!(set.candidates("ctrl.ret", OpFlags::IS_TERMINATOR).len(), 1);
     }
 }

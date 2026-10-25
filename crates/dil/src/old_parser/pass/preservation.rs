@@ -13,12 +13,18 @@ pub struct AnalysisPreservation {
 impl AnalysisPreservation {
     /// Invalidate all cached analyses after this pass runs.
     pub fn none() -> Self {
-        Self { preserved: Default::default(), all: false }
+        Self {
+            preserved: Default::default(),
+            all: false,
+        }
     }
 
     /// Preserve all analyses — use for read-only / analysis-only passes.
     pub fn all() -> Self {
-        Self { preserved: Default::default(), all: true }
+        Self {
+            preserved: Default::default(),
+            all: true,
+        }
     }
 
     /// Mark a specific analysis as preserved (not invalidated) by this pass.

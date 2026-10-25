@@ -1,4 +1,4 @@
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 use dark_lang_common::{
     index::Index,
@@ -36,7 +36,7 @@ pub(crate) type TokenizedBuffer =
 pub(crate) type TokenInfo = dark_lang_common::lexer::token_info::TokenInfo<IrTokenKind>;
 
 pub fn lex<'a>(
-    store: Arc<RwLock<SharedValueStores>>,
+    store: Arc<SharedValueStores>,
     source_buffer: Arc<SourceManager>,
     consumer: Arc<dyn Consumer>,
     codes: Arc<DiagnosticCodeRegistry>,
@@ -53,7 +53,7 @@ const fn build_dispatch<'a>() -> [LexFn<'a>; 256] {
     t[b' ' as usize] = Lexer::lex_horizontal_whitespace;
     t[b'\t' as usize] = Lexer::lex_horizontal_whitespace;
     t[b'\n' as usize] = Lexer::lex_vertical_whitespace;
-    t[b'\r' as usize] = Lexer::lex_vertical_whitespace;
+    t[b'\r' as usize] = Lexer::lex_cr;
 
     // comments or slash
     t[b'/' as usize] = Lexer::lex_comment_or_slash;
@@ -129,7 +129,7 @@ struct Lexer {
 
 impl Lexer {
     fn new(
-        value_store: Arc<RwLock<SharedValueStores>>,
+        value_store: Arc<SharedValueStores>,
         source: Arc<SourceManager>,
         consumer: Arc<dyn Consumer>,
         codes: Arc<DiagnosticCodeRegistry>,
@@ -474,9 +474,25 @@ impl Lexer {
 
         match self.buffer.token_infos.last() {
             Some(info) => {
+                // Glued to a sigil or a name (`#2.5`, `%1.2`, `a.1.2`) the dots separate
+                // path components, so only operators, separators and openers let a real
+                // form: `[1.0, 2.0]`, `<0.5>`, `(1.5)`, `k = 2.5`, `-1.5`.
                 matches!(
                     info.kind,
-                    IrTokenKind::Dot | IrTokenKind::Arrow | IrTokenKind::Plus | IrTokenKind::Minus
+                    IrTokenKind::Dot
+                        | IrTokenKind::Arrow
+                        | IrTokenKind::Plus
+                        | IrTokenKind::Minus
+                        | IrTokenKind::LBracket
+                        | IrTokenKind::LParen
+                        | IrTokenKind::LBrace
+                        | IrTokenKind::LAngle
+                        | IrTokenKind::Comma
+                        | IrTokenKind::Colon
+                        | IrTokenKind::Eq
+                        | IrTokenKind::Semi
+                        | IrTokenKind::Star
+                        | IrTokenKind::Divide
                 )
             }
             None => false,
@@ -497,13 +513,7 @@ impl Lexer {
 
         LexResult::from_token(match res {
             NumberLiteralParseResult::Int(integer) => {
-                let index = self
-                    .buffer
-                    .value_store
-                    .write()
-                    .expect("write lock not fail")
-                    .get_ints_mut()
-                    .add(integer);
+                let index = self.buffer.value_store.intern_int(integer);
                 self.lex_token_with_payload(IrTokenKind::IntLiteral, start_offset, index.value())
             }
             NumberLiteralParseResult::Real {
@@ -512,17 +522,12 @@ impl Lexer {
                 exponent,
             } => {
                 let real = Real::new(mantissa, exponent, radix == Radix::Decimal);
-                let index = self
-                    .buffer
-                    .value_store
-                    .write()
-                    .expect("write lock not fail")
-                    .get_reals_mut()
-                    .add(real);
+                let index = self.buffer.value_store.intern_real(real);
                 self.lex_token_with_payload(IrTokenKind::FloatLiteral, start_offset, index.value())
             }
             NumberLiteralParseResult::UnrecoverableError => {
-                self.lex_token_with_payload(IrTokenKind::Error, start_offset, start_offset as i32)
+                // the payload of an error token is its length in the source
+                self.lex_token_with_payload(IrTokenKind::Error, start_offset, size as i32)
             }
         })
     }
@@ -593,13 +598,7 @@ impl Lexer {
         }
 
         let value = self.use_source_emitter(|e| literal.compute_value(&self.buffer.allocator, e));
-        let index = self
-            .buffer
-            .value_store
-            .write()
-            .expect("lock should not fail")
-            .get_strings_mut()
-            .add(value);
+        let index = self.buffer.value_store.string_literals().intern(value);
         self.lex_token_with_payload(IrTokenKind::StringLiteral, start_offset, index.value())
             .into()
     }
@@ -811,13 +810,7 @@ impl Lexer {
             return self.lex_token(kind, offset).into();
         }
 
-        let id = self
-            .buffer
-            .value_store
-            .write()
-            .expect("lock should not fail")
-            .identifiers()
-            .intern(text);
+        let id = self.buffer.value_store.identifiers().intern(text);
         return self
             .lex_token_with_payload(IrTokenKind::Identifier, offset, id.value())
             .into();
@@ -898,13 +891,6 @@ impl Lexer {
         debug_assert!(source.len() < i32::MAX as usize);
 
         self.make_line(source);
-
-        self.buffer
-            .value_store
-            .write()
-            .expect("write lock should fail")
-            .identifiers()
-            .reserve(self.buffer.line_infos.len());
 
         let mut position = 0usize;
 
@@ -1072,10 +1058,6 @@ impl LexResult {
     fn no_match() -> Self {
         Self::new(false)
     }
-
-    fn is_valid(&self) -> bool {
-        self.formed_token
-    }
 }
 
 impl From<TokenIndex> for LexResult {
@@ -1091,10 +1073,6 @@ struct ErrorRecoveryBuffer<'a> {
 }
 
 impl<'a> ErrorRecoveryBuffer<'a> {
-    fn is_empty(&self) -> bool {
-        self.new_tokens.is_empty() && !self.any_error_token
-    }
-
     fn insert_before(&mut self, token_index: TokenIndex, kind: IrTokenKind) {
         let index = token_index.value() as usize;
         debug_assert!(index > 0, "cannot insert token before file start.");

@@ -1,21 +1,14 @@
 use dark_lang_common::{
-    concurrent_pool::ConcurrentPool,
-    index::Index as _,
-    lexer::token_buffer::TokenIndex,
+    concurrent_pool::ConcurrentPool, index::Index as _, lexer::token_buffer::TokenIndex,
     value_store::StringLiteralId,
 };
 
 use crate::{
     lexer::tokens::IrTokenKind,
-    parser::{
+    old_parser::{
         TokenizedBuffer,
         cst::{Cst, IrNodeIndex, NodeKind},
-        ir::{
-            attr::IrAttrValue,
-            context::Context,
-            ids::AttrId,
-            module::IrModule,
-        },
+        ir::{attr::IrAttrValue, context::Context, ids::AttrId, module::IrModule},
         ir_op_conv::IrDialectConverter,
     },
 };
@@ -83,7 +76,13 @@ impl<'a> TokenWalker<'a> {
         start: TokenIndex,
         end: TokenIndex,
     ) -> Self {
-        Self { buf, module, exprs, pos: start.value() as u32, end: end.value() as u32 }
+        Self {
+            buf,
+            module,
+            exprs,
+            pos: start.value() as u32,
+            end: end.value() as u32,
+        }
     }
 
     fn at_end(&self) -> bool {
@@ -260,7 +259,7 @@ impl<'a> TokenWalker<'a> {
             if self.peek_kind() == IrTokenKind::Identifier {
                 match self.buf.get_token_text(self.idx()).as_ref() {
                     kw @ ("ceildiv" | "floordiv" | "mod") => {
-                        let is_ceil  = kw == "ceildiv";
+                        let is_ceil = kw == "ceildiv";
                         let is_floor = kw == "floordiv";
                         self.advance();
                         let divisor = self.parse_int_literal()?;

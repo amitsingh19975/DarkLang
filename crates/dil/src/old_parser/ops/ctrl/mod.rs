@@ -1,4 +1,4 @@
-use crate::parser::{
+use crate::old_parser::{
     ir::{block::Op, context::Context, dumper::Writer, module::IrModule},
     op::{IrCstParser, IrDialect, MatchRule, OpFlags},
 };
@@ -75,7 +75,7 @@ impl IrDialect for CtrlDialect {
         OPS
     }
 
-    fn matches(&self, name: &str, _ctx: crate::parser::op::ParseContext) -> bool {
+    fn matches(&self, name: &str, _ctx: crate::old_parser::op::ParseContext) -> bool {
         CtrlOp::parse(name).is_some()
     }
 
@@ -115,8 +115,8 @@ impl IrDialect for CtrlDialect {
         op: &Op,
         module: &IrModule,
         _ctx: &Context,
-    ) -> Option<crate::parser::ops::vm::VmOp> {
-        use crate::parser::ops::vm::VmOp;
+    ) -> Option<crate::old_parser::ops::vm::VmOp> {
+        use crate::old_parser::ops::vm::VmOp;
         Some(match CtrlOp::parse(module.get_string(op.op_name))? {
             CtrlOp::Ret => VmOp::Ret,
             CtrlOp::Trap => VmOp::Trap,
@@ -139,4 +139,3 @@ impl IrDialect for CtrlDialect {
         writer.write_generic_op(ctx, module, op)
     }
 }
-

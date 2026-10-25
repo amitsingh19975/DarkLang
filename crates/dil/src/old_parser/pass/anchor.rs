@@ -25,8 +25,8 @@ impl OpAnchor {
 }
 
 fn ir_op_name_matches(
-    module: &crate::parser::ir::module::IrModule,
-    op: &crate::parser::ir::block::Op,
+    module: &crate::old_parser::ir::module::IrModule,
+    op: &crate::old_parser::ir::block::Op,
     name: &str,
 ) -> bool {
     module.get_string(op.op_name) == name

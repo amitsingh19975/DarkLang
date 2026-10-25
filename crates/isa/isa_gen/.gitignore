@@ -1,0 +1,8 @@
+# Fetched Arm ISA XML — large (4000+ files), regenerate with --fetch. Not committed.
+sources/aarch64-xml/
+
+# tblgen JSON (sources/tblgen/*.json.gz) IS committed — it's the source of
+# record. Regenerate with tools/gen_tblgen.sh (needs an LLVM source checkout).
+
+*.tmp
+__pycache__/

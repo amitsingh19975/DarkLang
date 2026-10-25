@@ -1,35 +1,40 @@
+use std::num::NonZeroU32;
+
 use dark_lang_common::lexer::token_buffer::TokenIndex;
 
-use crate::parser::op_flags::OpFlags;
+use super::node::{NodeKind, OpInfo};
 
-use super::kind::{NodeKind, OpKind};
-
-#[derive(Debug)]
+/// Flat, append-only log the parser writes; `builder::build` turns it into a tree.
+///
+/// Kept small (op payload lives in a side table) because there is one `Start` per node.
+#[derive(Debug, Clone, Copy)]
 pub enum Event {
     Start {
         kind: NodeKind,
-        op_kind: OpKind,
-        op_flags: OpFlags,
-        // points to the start of next start
-        forward_parent: Option<u32>,
+        /// Relative offset to the `Start` that wraps this one (`CompletedMarker::precede`).
+        forward_parent: Option<NonZeroU32>,
+        /// 1-based index into `EventStream::ops`.
+        op: Option<NonZeroU32>,
     },
     Token(TokenIndex),
     Finish,
-    /// An abandoned start
+    /// An abandoned `Start`.
     Tombstone,
 }
 
 impl Event {
-    pub fn error() -> Self {
+    pub(super) fn start() -> Self {
         Self::Start {
             kind: NodeKind::Error,
-            op_kind: OpKind::Unknown,
-            op_flags: OpFlags::empty(),
             forward_parent: None,
+            op: None,
         }
     }
+}
 
-    pub fn tombstone() -> Self {
-        Self::Tombstone
-    }
+/// Everything the parser produced; input of the tree builder.
+#[derive(Debug, Default)]
+pub struct EventStream {
+    pub events: Vec<Event>,
+    pub ops: Vec<OpInfo>,
 }

@@ -9,7 +9,7 @@ use ahash::AHashMap;
 use dark_lang_adt::dom_tree::{Cfg, DomTree, NodeIndex};
 use dark_lang_common::value_store::IdentifierId;
 
-use crate::parser::ir::{
+use crate::old_parser::ir::{
     block::RegionKind,
     ids::{BlockId, RegionId},
     module::IrModule,

@@ -1,11 +1,12 @@
 use dark_lang_common::lexer::token_buffer::TokenIndex;
 use dark_lang_diagnostics::{
-    Color, Style, annotated_string::AnnotatedString, emitter::Emitter, errors::diganostic_error::ExpectedToken, span::Span,
+    Color, Style, annotated_string::AnnotatedString, emitter::Emitter,
+    errors::diganostic_error::ExpectedToken, span::Span,
 };
 
 use crate::{
     lexer::tokens::IrTokenKind,
-    parser::{
+    old_parser::{
         op::{IrCstParser, IrDialect, ParseContext},
         state::{Parser, State},
     },
@@ -55,7 +56,7 @@ impl AffineDialect {
             // can dispatch to AffineDialect::convert_attr_value.
             // SSA operands are parsed as siblings AFTER the DialectAttr node closes.
             IrTokenKind::Hash => {
-                p.open_node(crate::parser::cst::NodeKind::DialectAttr);
+                p.open_node(crate::old_parser::cst::NodeKind::DialectAttr);
                 p.advance(); // #
                 p.eat_dotted_name(e); // affine.map
 
@@ -143,31 +144,31 @@ impl AffineDialect {
                     .code(ExpectedToken::CODE)
                     .begin_annotation()
                     .help(
-                    None,
-                    AnnotatedString::builder()
-                        .plain("Affine maps have three forms:\n")
-                        .styled("  bare expression  ", Style::new().with_dimmed(true))
-                        .styled(
-                            "`(d0 + s0 * 4)`",
-                            Style::new().with_fg(Some(Color::Cyan)).with_italic(true),
-                        )
-                        .plain("\n")
-                        .styled("  inline map       ", Style::new().with_dimmed(true))
-                        .styled(
-                            "`#affine.map(d0; s0) -> d0 * s0`",
-                            Style::new().with_fg(Some(Color::Cyan)).with_italic(true),
-                        )
-                        .plain("\n")
-                        .styled("  alias reference  ", Style::new().with_dimmed(true))
-                        .styled(
-                            "`@MyMap(%n)`",
-                            Style::new().with_fg(Some(Color::Cyan)).with_italic(true),
-                        )
-                        .build(),
-                )
-                .end_annotation()
-                .emit()
-                .ok();
+                        None,
+                        AnnotatedString::builder()
+                            .plain("Affine maps have three forms:\n")
+                            .styled("  bare expression  ", Style::new().with_dimmed(true))
+                            .styled(
+                                "`(d0 + s0 * 4)`",
+                                Style::new().with_fg(Some(Color::Cyan)).with_italic(true),
+                            )
+                            .plain("\n")
+                            .styled("  inline map       ", Style::new().with_dimmed(true))
+                            .styled(
+                                "`#affine.map(d0; s0) -> d0 * s0`",
+                                Style::new().with_fg(Some(Color::Cyan)).with_italic(true),
+                            )
+                            .plain("\n")
+                            .styled("  alias reference  ", Style::new().with_dimmed(true))
+                            .styled(
+                                "`@MyMap(%n)`",
+                                Style::new().with_fg(Some(Color::Cyan)).with_italic(true),
+                            )
+                            .build(),
+                    )
+                    .end_annotation()
+                    .emit()
+                    .ok();
                 false
             }
         }
@@ -200,53 +201,53 @@ impl AffineDialect {
                     .code(ExpectedToken::CODE)
                     .begin_annotation()
                     .help(
-                    None,
-                    AnnotatedString::builder()
-                        .plain("Loop bounds can be:\n")
-                        .styled("  integer constant  ", Style::new().with_dimmed(true))
-                        .styled(
-                            "`0`",
-                            Style::new().with_fg(Some(Color::Cyan)).with_italic(true),
-                        )
-                        .plain(", ")
-                        .styled(
-                            "`128`",
-                            Style::new().with_fg(Some(Color::Cyan)).with_italic(true),
-                        )
-                        .plain("\n")
-                        .styled("  SSA value         ", Style::new().with_dimmed(true))
-                        .styled(
-                            "`%n`",
-                            Style::new().with_fg(Some(Color::Cyan)).with_italic(true),
-                        )
-                        .plain(", ")
-                        .styled(
-                            "`%start`",
-                            Style::new().with_fg(Some(Color::Cyan)).with_italic(true),
-                        )
-                        .plain("\n")
-                        .styled("  affine map        ", Style::new().with_dimmed(true))
-                        .styled(
-                            "`(d0 + s0 * 4)`",
-                            Style::new().with_fg(Some(Color::Cyan)).with_italic(true),
-                        )
-                        .plain("\n")
-                        .styled("  inline affine.map ", Style::new().with_dimmed(true))
-                        .styled(
-                            "`#affine.map(d0; s0) -> d0 * s0`",
-                            Style::new().with_fg(Some(Color::Cyan)).with_italic(true),
-                        )
-                        .plain("\n")
-                        .styled("  alias reference   ", Style::new().with_dimmed(true))
-                        .styled(
-                            "`@MyMap(%n)`",
-                            Style::new().with_fg(Some(Color::Cyan)).with_italic(true),
-                        )
-                        .build(),
-                )
-                .end_annotation()
-                .emit()
-                .ok();
+                        None,
+                        AnnotatedString::builder()
+                            .plain("Loop bounds can be:\n")
+                            .styled("  integer constant  ", Style::new().with_dimmed(true))
+                            .styled(
+                                "`0`",
+                                Style::new().with_fg(Some(Color::Cyan)).with_italic(true),
+                            )
+                            .plain(", ")
+                            .styled(
+                                "`128`",
+                                Style::new().with_fg(Some(Color::Cyan)).with_italic(true),
+                            )
+                            .plain("\n")
+                            .styled("  SSA value         ", Style::new().with_dimmed(true))
+                            .styled(
+                                "`%n`",
+                                Style::new().with_fg(Some(Color::Cyan)).with_italic(true),
+                            )
+                            .plain(", ")
+                            .styled(
+                                "`%start`",
+                                Style::new().with_fg(Some(Color::Cyan)).with_italic(true),
+                            )
+                            .plain("\n")
+                            .styled("  affine map        ", Style::new().with_dimmed(true))
+                            .styled(
+                                "`(d0 + s0 * 4)`",
+                                Style::new().with_fg(Some(Color::Cyan)).with_italic(true),
+                            )
+                            .plain("\n")
+                            .styled("  inline affine.map ", Style::new().with_dimmed(true))
+                            .styled(
+                                "`#affine.map(d0; s0) -> d0 * s0`",
+                                Style::new().with_fg(Some(Color::Cyan)).with_italic(true),
+                            )
+                            .plain("\n")
+                            .styled("  alias reference   ", Style::new().with_dimmed(true))
+                            .styled(
+                                "`@MyMap(%n)`",
+                                Style::new().with_fg(Some(Color::Cyan)).with_italic(true),
+                            )
+                            .build(),
+                    )
+                    .end_annotation()
+                    .emit()
+                    .ok();
                 false
             }
         }
@@ -303,10 +304,13 @@ impl AffineDialect {
             _ => {
                 let got = p.peek_text().to_string();
                 p.mark_error();
-                e.error(p.pos(), ExpectedToken::message("a valid token inside affine expression", &got))
-                    .code(ExpectedToken::CODE)
-                    .begin_annotation()
-                    .help(
+                e.error(
+                    p.pos(),
+                    ExpectedToken::message("a valid token inside affine expression", &got),
+                )
+                .code(ExpectedToken::CODE)
+                .begin_annotation()
+                .help(
                     None,
                     AnnotatedString::builder()
                         .plain("Affine expressions may contain:\n")
@@ -494,7 +498,7 @@ impl AffineDialect {
     //
     // Called after op_name "affine.map" has been consumed.
     fn parse_alias_rhs_inner(&self, p: &mut Parser, e: &Emitter<'_, TokenIndex>) {
-        p.set_kind(crate::parser::cst::NodeKind::DialectAttr);
+        p.set_kind(crate::old_parser::cst::NodeKind::DialectAttr);
 
         // (d0, d1; s0, s1)
         if !self.parse_dim_sym_ids(p, e) {
@@ -534,10 +538,13 @@ impl AffineDialect {
                 if !p.at(IrTokenKind::Identifier) {
                     let got = p.peek_text().to_string();
                     p.mark_error();
-                    e.error(p.pos(), ExpectedToken::message("a dimension identifier", &got))
-                        .code(ExpectedToken::CODE)
-                        .begin_annotation()
-                        .help(
+                    e.error(
+                        p.pos(),
+                        ExpectedToken::message("a dimension identifier", &got),
+                    )
+                    .code(ExpectedToken::CODE)
+                    .begin_annotation()
+                    .help(
                         None,
                         AnnotatedString::builder()
                             .plain("Dimension ids: ")
@@ -924,7 +931,7 @@ impl AffineDialect {
 //         kind: dark_lang_common::value_store::StringLiteralId,
 //         first_token: i32,
 //         last_token: i32,
-//         module: &mut crate::parser::ir::module::IrModule,
+//         module: &mut crate::old_parser::ir::module::IrModule,
 //     ) -> u64 {
 //         todo!()
 //     }
@@ -934,7 +941,7 @@ impl AffineDialect {
 //         kind: dark_lang_common::value_store::StringLiteralId,
 //         first_token: i32,
 //         last_token: i32,
-//         module: &mut crate::parser::ir::module::IrModule,
+//         module: &mut crate::old_parser::ir::module::IrModule,
 //     ) -> u64 {
 //         todo!()
 //     }

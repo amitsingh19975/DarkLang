@@ -6,7 +6,7 @@ use std::{
 
 use dark_lang_diagnostics::consumer::Consumer;
 
-use crate::parser::ir::context::Context;
+use crate::old_parser::ir::context::Context;
 
 /// Shared context passed to every pass.
 ///
@@ -22,7 +22,11 @@ pub struct PassContext {
 
 impl PassContext {
     pub fn new(ir_ctx: Arc<Context>, consumer: Arc<dyn Consumer>) -> Self {
-        Self { ir_ctx, consumer, stats: PassStatistics::default() }
+        Self {
+            ir_ctx,
+            consumer,
+            stats: PassStatistics::default(),
+        }
     }
 }
 

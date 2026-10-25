@@ -1,8 +1,9 @@
+use ahash::HashMap;
 use dark_lang_common::value_store::{IdentifierId, IntId, RealId, StringLiteralId};
-
-use crate::parser::{dialect::DialectPayload, dialect_reg::DialectId};
+use smallvec::SmallVec;
 
 use super::{
+    dialect::{ids::DialectPayload, reg::DialectId},
     ids::{AttrId, TypeId},
     loc::TokenSpanIndex,
 };
@@ -15,38 +16,30 @@ pub enum AttrValue {
     Str(StringLiteralId, TokenSpanIndex),
     Id(IdentifierId, TokenSpanIndex),
     Type(TypeId, TokenSpanIndex),
-    Global(IdentifierId, TokenSpanIndex),
+    SymbolRef(SmallVec<[IdentifierId; 1]>, TokenSpanIndex),
     List(Vec<AttrValue>, TokenSpanIndex),
-    Dict(AttrId, TokenSpanIndex),
-    Unit(TokenSpanIndex),
-
-    /// `#dialect.name { key = val, ... }`
+    Dict(Vec<(AttrKey, AttrId)>, TokenSpanIndex),
     Dialect {
-        name: StringLiteralId,
-        dialect: DialectId,
-        /// Native `{ key = val }` body; `AttrId::INVALID` if dialect owns the
-        /// data via `payload` instead.
+        name: IdentifierId,
+
+        /// if id is invalid then it's not resolved.
+        id: DialectId,
+
+        /// native attribute valud if dialect converts it's dialect to it.
         body: AttrId,
-        /// Dialect-specific index into the dialect's `ContextStore`.
-        /// `INVALID_PAYLOAD` when unused (dialect uses `body` instead).
+        /// Payload value stored here which is only usable by the dialect.
+        /// `INVALID_PAYLOAD` when there is not payload.
         payload: DialectPayload,
     },
 }
 
 impl Default for AttrValue {
     fn default() -> Self {
-        AttrValue::Unit(TokenSpanIndex::INVALID)
+        AttrValue::Bool(false, TokenSpanIndex::INVALID)
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum AttrKey {
-    /// Plain or dotted identifier key: nsw  own.mut  dbg.var
-    Ident(IdentifierId, TokenSpanIndex),
-    /// String literal key: "my-key"  "min_opt_level"
-    Str(StringLiteralId, TokenSpanIndex),
-    /// Global reference key: @handler  @MyFn
-    Global(IdentifierId, TokenSpanIndex),
-}
-
-pub type AttrDict = Box<[(AttrKey, AttrValue)]>;
+/// The identifier will be converted to string literal for the attribute key.
+/// Plain or dotted identifier key: nsw  own.mut  dbg.var
+/// String literal key: "my-key"  "min_opt_level"
+pub type AttrKey = StringLiteralId;

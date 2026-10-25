@@ -4,7 +4,7 @@ use dark_lang_common::index::Index;
 
 use crate::{
     isa::{mc::McContext, target::Target},
-    parser::{
+    old_parser::{
         ir::{block::Op, context::Context, dumper::Writer, module::IrModule, operand::IrOperand},
         op::{IrCstParser, IrDialect, MatchRule, OpFlags},
     },
@@ -109,12 +109,12 @@ impl IrDialect for Arm64Dialect {
         &["arm64.from_ir", "arm64.to_ir", "arm64.inst"]
     }
 
-    fn matches(&self, name: &str, ctx: crate::parser::op::ParseContext) -> bool {
+    fn matches(&self, name: &str, ctx: crate::old_parser::op::ParseContext) -> bool {
         use dark_lang_features::cpu::CpuArch;
         // Inside an aarch64 `asm.block`, body mnemonics are BARE (`adds`).
         // Elsewhere they must carry the `arm64.` prefix.
         match ctx {
-            crate::parser::op::ParseContext::AsmBody(arch) => {
+            crate::old_parser::op::ParseContext::AsmBody(arch) => {
                 arch == CpuArch::AArch64 && Arm64Op::parse(name, mc()).is_some()
             }
             _ => name.starts_with("arm64.") && Arm64Op::parse(name, mc()).is_some(),

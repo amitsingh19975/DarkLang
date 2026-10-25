@@ -1,4 +1,4 @@
-use crate::parser::{
+use crate::old_parser::{
     ir::{block::Op, context::Context, dumper::Writer, module::IrModule},
     op::{IrCstParser, IrDialect, MatchRule, OpFlags},
 };
@@ -194,7 +194,7 @@ impl IrDialect for VectorDialect {
         OPS
     }
 
-    fn matches(&self, name: &str, _ctx: crate::parser::op::ParseContext) -> bool {
+    fn matches(&self, name: &str, _ctx: crate::old_parser::op::ParseContext) -> bool {
         VectorOp::parse(name).is_some()
     }
 
@@ -242,8 +242,8 @@ impl IrDialect for VectorDialect {
         op: &Op,
         module: &IrModule,
         _ctx: &Context,
-    ) -> Option<crate::parser::ops::vm::VmOp> {
-        use crate::parser::ops::vm::VmOp;
+    ) -> Option<crate::old_parser::ops::vm::VmOp> {
+        use crate::old_parser::ops::vm::VmOp;
         Some(match VectorOp::parse(module.get_string(op.op_name))? {
             VectorOp::Splat | VectorOp::Broadcast => VmOp::Splat,
             VectorOp::Load => VmOp::VLoad,

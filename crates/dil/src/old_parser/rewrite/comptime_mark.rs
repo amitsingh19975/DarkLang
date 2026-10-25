@@ -24,25 +24,25 @@
 
 use ahash::{AHashMap, AHashSet};
 
-use crate::parser::ir::context::Context;
-use crate::parser::ir::func::FuncFlags;
-use crate::parser::ir::types::IrType;
-use crate::parser::ir::value::ValueDef;
-use crate::parser::ir::{
+use crate::old_parser::ir::context::Context;
+use crate::old_parser::ir::func::FuncFlags;
+use crate::old_parser::ir::types::IrType;
+use crate::old_parser::ir::value::ValueDef;
+use crate::old_parser::ir::{
     ids::{OpId, TypeId, ValueId},
     module::IrModule,
     operand::IrOperand,
 };
-use crate::parser::op::{CallInterface, CallTarget, OpFlags};
-use crate::parser::pass::use_def::for_each_ssa_use;
+use crate::old_parser::op::{CallInterface, CallTarget, OpFlags};
+use crate::old_parser::pass::use_def::for_each_ssa_use;
 use dark_lang_common::value_store::IdentifierId;
 
 use super::callgraph::{collect_global_refs, function_ops, function_refs, top_level_functions};
 
+use dark_lang_common::index::Index;
 use dark_lang_common::lexer::token_buffer::TokenIndex;
 use dark_lang_diagnostics::emitter::Emitter;
 use dark_lang_diagnostics::errors::diganostic_error::ComptimeNotEvaluable;
-use dark_lang_common::index::Index;
 use dark_lang_features::cpu::CpuArch;
 
 /// Is `op` a `#const func.def` (whole-function comptime)?
@@ -568,7 +568,10 @@ mod tests {
         )
         .expect("parse ok");
         let marked = mark_comptime_functions(&r.module, &r.ctx);
-        assert_eq!(marked_names(&r.module, &marked), vec!["compute_type", "helper"]);
+        assert_eq!(
+            marked_names(&r.module, &marked),
+            vec!["compute_type", "helper"]
+        );
     }
 
     #[test]

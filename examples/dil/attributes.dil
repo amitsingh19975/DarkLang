@@ -1,0 +1,26 @@
+// Attribute values, MLIR syntax.
+
+// dictionary: bare keys, string keys, bool keys, unit entries (`open` has no value)
+#0 = { a = 0, "b c" = [1, "2", 2.3, false, true], open, false = true }
+
+// list of mixed values, with a nested dictionary and a trailing comma
+#1 = ["a", "b", "c", { false = true },]
+
+// typed literals; integer widths are arbitrary
+#2 = [1 : i1, 2 : i7, 3 : i32, 4 : i4096, 5.0 : f32, 6.0 : f64, true : i1]
+
+// types are attributes
+#3 = { scalar = i32, shaped = tensor<4x?xf32>, fn = (i32) -> i32, dialect = !my.type<3> }
+
+// symbol references
+#4 = [@main, @outer::@inner, @"quoted name"]
+
+// builtin attributes
+#5 = { empty = unit, splat = dense<0> : tensor<4xi32>, values = dense<[[1, 2], [3, 4]]> : tensor<2x2xi32> }
+
+// dialect attributes: the dialect parses its own body
+#6 = #affine.map<(d0)[s0] -> (d0 + s0)>
+#7 = [#affine.set<(d0) : (d0 >= 0)>, #6]
+
+// references to earlier aliases need the `#`
+#8 = { map = #6, all = #7 }

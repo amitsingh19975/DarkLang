@@ -9,15 +9,15 @@ use ahash::AHashMap;
 use dark_lang_common::index::Index;
 use dark_lang_common::value_store::IdentifierId;
 
-use crate::parser::ir::{
+use crate::old_parser::ir::{
     block::OpDetail,
     context::Context,
     ids::{BlockId, OpId, ValueId},
     module::IrModule,
     operand::IrOperand,
 };
-use crate::parser::op::OpFlags;
-use crate::parser::pass::dominance::RegionCfg;
+use crate::old_parser::op::OpFlags;
+use crate::old_parser::pass::dominance::RegionCfg;
 use dark_lang_adt::dom_tree::Cfg;
 
 use super::function::{VmFunction, VmParam};
@@ -66,26 +66,25 @@ pub fn lower_function(module: &IrModule, _ctx: &Context, func_op: OpId) -> VmFun
     // ── 3. Emit; record block→start-Pc; collect branch fixups (insn → block) ──
     let mut code: Vec<VmInsn> = Vec::new();
     let mut const_pool: Vec<ConstVal> = Vec::new();
-    let mut line_table: Vec<(u32, crate::parser::ir::loc::TokenSpanIndex)> = Vec::new();
+    let mut line_table: Vec<(u32, crate::old_parser::ir::loc::TokenSpanIndex)> = Vec::new();
     let mut block_start: Vec<Option<Pc>> = vec![None; block_ids.len()];
     let mut fixups: Vec<(usize, usize)> = Vec::new(); // (insn idx, target block idx)
 
-    let emit_edge_moves =
-        |code: &mut Vec<VmInsn>, target_bid: BlockId, br_args: &[IrOperand]| {
-            // `br ^bb(%a, %b)` → `move slot(bb.arg_i) ← slot(%a_i)` for each arg.
-            let target_params = module.block(target_bid).args.clone();
-            for (i, arg) in br_args.iter().enumerate() {
-                if let IrOperand::Ssa(v) = arg {
-                    if let Some(&dst) = target_params.get(i) {
-                        let (d, s) = (slot(dst), slot(*v));
-                        // Coalesced edge → no-op move, drop it.
-                        if d != s {
-                            code.push(VmInsn::mov(d, s));
-                        }
+    let emit_edge_moves = |code: &mut Vec<VmInsn>, target_bid: BlockId, br_args: &[IrOperand]| {
+        // `br ^bb(%a, %b)` → `move slot(bb.arg_i) ← slot(%a_i)` for each arg.
+        let target_params = module.block(target_bid).args.clone();
+        for (i, arg) in br_args.iter().enumerate() {
+            if let IrOperand::Ssa(v) = arg {
+                if let Some(&dst) = target_params.get(i) {
+                    let (d, s) = (slot(dst), slot(*v));
+                    // Coalesced edge → no-op move, drop it.
+                    if d != s {
+                        code.push(VmInsn::mov(d, s));
                     }
                 }
             }
-        };
+        }
+    };
 
     for (lin_i, &bidx) in order.iter().enumerate() {
         block_start[bidx] = Some(Pc(code.len() as u32));
@@ -107,7 +106,9 @@ pub fn lower_function(module: &IrModule, _ctx: &Context, func_op: OpId) -> VmFun
             if !is_term {
                 // Ordinary value-producing op.
                 let vm = vmop.unwrap_or_else(|| {
-                    panic!("lower_function: non-vm op `{name}` in body (run lower_to_vm / mono first)")
+                    panic!(
+                        "lower_function: non-vm op `{name}` in body (run lower_to_vm / mono first)"
+                    )
                 });
                 let mut insn = VmInsn::new(InsnOp::Vm(vm));
                 if let Some(&r) = op.results.first() {
@@ -157,7 +158,7 @@ pub fn lower_function(module: &IrModule, _ctx: &Context, func_op: OpId) -> VmFun
                         let tbid = block_ids[tgt];
                         emit_edge_moves(&mut code, tbid, args);
                         if next_bidx != Some(tgt) {
-                            let mut br = VmInsn::new(InsnOp::Vm(crate::parser::ops::vm::VmOp::Br));
+                            let mut br = VmInsn::new(InsnOp::Vm(crate::old_parser::ops::vm::VmOp::Br));
                             fixups.push((code.len(), tgt));
                             br.target = Some(Pc(0)); // placeholder, backpatched
                             code.push(br);
@@ -186,7 +187,7 @@ pub fn lower_function(module: &IrModule, _ctx: &Context, func_op: OpId) -> VmFun
                         "cond_br edge args need critical-edge splitting (Stage C)"
                     );
                     // cond_br %c, then ; fall through to else (else block next).
-                    let mut cbr = VmInsn::new(InsnOp::Vm(crate::parser::ops::vm::VmOp::CondBr));
+                    let mut cbr = VmInsn::new(InsnOp::Vm(crate::old_parser::ops::vm::VmOp::CondBr));
                     if let Some(c) = cond {
                         cbr.srcs.push(slot(c));
                     }
@@ -194,7 +195,7 @@ pub fn lower_function(module: &IrModule, _ctx: &Context, func_op: OpId) -> VmFun
                     cbr.target = Some(Pc(0));
                     code.push(cbr);
                     if next_bidx != Some(else_idx) {
-                        let mut br = VmInsn::new(InsnOp::Vm(crate::parser::ops::vm::VmOp::Br));
+                        let mut br = VmInsn::new(InsnOp::Vm(crate::old_parser::ops::vm::VmOp::Br));
                         fixups.push((code.len(), else_idx));
                         br.target = Some(Pc(0));
                         code.push(br);

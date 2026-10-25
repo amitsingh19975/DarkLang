@@ -2,7 +2,7 @@ use std::fmt::Write as _;
 
 use dark_lang_common::{concurrent_pool::ConcurrentPool, define_index, index::Index as _};
 
-use crate::parser::{
+use crate::old_parser::{
     ir::{block::Op, context::Context, dumper::Writer, module::IrModule, operand::IrOperand},
     op::{IrCstParser, IrDialect, MatchRule, OpFlags},
 };
@@ -250,8 +250,8 @@ impl IrDialect for AffineDialect {
         OPS
     }
 
-    fn matches(&self, name: &str, ctx: crate::parser::op::ParseContext) -> bool {
-        use crate::parser::op::ParseContext;
+    fn matches(&self, name: &str, ctx: crate::old_parser::op::ParseContext) -> bool {
+        use crate::old_parser::op::ParseContext;
         match ctx {
             ParseContext::AttrAlias => name == "affine.map",
             _ => AffineOp::parse(name).is_some(),
@@ -268,9 +268,7 @@ impl IrDialect for AffineDialect {
             // affine.store / vector_store write to memory.
             Some(AffineOp::Store | AffineOp::VectorStore) => OpFlags::MAY_STORE,
             // DMA ops touch memory on both ends.
-            Some(AffineOp::DmaStart | AffineOp::DmaWait) => {
-                OpFlags::MAY_LOAD | OpFlags::MAY_STORE
-            }
+            Some(AffineOp::DmaStart | AffineOp::DmaWait) => OpFlags::MAY_LOAD | OpFlags::MAY_STORE,
             // Prefetch is a read hint.
             Some(AffineOp::Prefetch) => OpFlags::MAY_LOAD,
 
@@ -296,7 +294,7 @@ impl IrDialect for AffineDialect {
         Some(self)
     }
 
-    fn get_ir_converter(&self) -> Option<&dyn crate::parser::ir_op_conv::IrDialectConverter> {
+    fn get_ir_converter(&self) -> Option<&dyn crate::old_parser::ir_op_conv::IrDialectConverter> {
         Some(self)
     }
 

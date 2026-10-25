@@ -8,28 +8,40 @@ use dark_lang_common::{
 use dark_lang_diagnostics::{
     code_registry::DiagnosticCodeRegistry, consumer::Consumer, emitter::Emitter, span::Span,
 };
-use kind::{NodeKind, OpKind};
 
-use crate::lexer::lex::TokenizedBuffer;
+use crate::{
+    lexer::lex::TokenizedBuffer,
+    parser::{
+        cst::{
+            node::{NodeKind, OpInfo},
+            parser::Parser,
+        },
+        ir::{
+            context::Context,
+            dialect::{reg::DialectRegistry, register_builtins},
+            loc::TokenSpan,
+        },
+    },
+};
 
-use super::{ir::context::Context, op_flags::OpFlags};
-
+pub mod asm;
 pub mod builder;
-pub mod converter;
 pub mod diag;
 pub mod dialect;
 pub mod event;
-pub mod expr_parser;
+pub mod expr;
 pub mod grammar;
-pub mod kind;
 pub mod marker;
+pub mod node;
+pub mod op;
 pub mod parser;
+pub mod recovery;
 
 define_index!(NodeId {
     const ROOT = 0;
 });
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CstChild {
     Token(TokenIndex),
     Node(NodeId),
@@ -38,12 +50,11 @@ pub enum CstChild {
 #[derive(Debug, Clone)]
 pub struct CstNode {
     pub kind: NodeKind,
-    pub children_span: Span,
-    pub first_token: TokenIndex,
-    pub last_token: TokenIndex,
+    pub children: Span,
+    pub token: TokenSpan,
 
-    pub op_kind: OpKind,
-    pub op_flags: OpFlags,
+    /// Set only on nodes completed with `Marker::complete_op`.
+    pub op: Option<OpInfo>,
 }
 
 #[derive(Debug, Clone)]
@@ -63,16 +74,18 @@ impl Cst {
     }
 
     pub fn node(&self, id: NodeId) -> &CstNode {
+        debug_assert!(id.index() < self.nodes.len());
         &self.nodes[id.index()]
     }
 
     pub fn node_mut(&mut self, id: NodeId) -> &mut CstNode {
+        debug_assert!(id.index() < self.nodes.len());
         &mut self.nodes[id.index()]
     }
 
     pub fn children_of(&self, id: NodeId) -> &[CstChild] {
         let n = self.node(id);
-        &self.children[n.children_span.as_range()]
+        &self.children[n.children.as_range()]
     }
 
     pub fn print(
@@ -93,16 +106,18 @@ impl Cst {
         let node = self.node(node_id);
         let indent_str = "  ".repeat(indent);
 
-        let store = buf.value_store.read().unwrap();
+        let store = &buf.value_store;
 
-        writeln!(
-            f,
-            "{}{:?} [Op: {}, flags: {}]",
-            indent_str,
-            node.kind,
-            node.op_kind.to_string(&store),
-            node.op_flags
-        )?;
+        match &node.op {
+            Some(op) => writeln!(
+                f,
+                "{}{:?} [Op: {}]",
+                indent_str,
+                node.kind,
+                op.kind.to_string(&store)
+            )?,
+            None => writeln!(f, "{}{:?}", indent_str, node.kind)?,
+        }
 
         for child in self.children_of(node_id) {
             match child {
@@ -137,54 +152,35 @@ impl Cst {
     }
 }
 
-/// Lex-tokens → CST. Also hands back the dialect registry the parser built
-/// (builtins + any source-declared dialects) so a following conversion pass can
-/// resolve the same `DialectId`s.
-fn parse_cst_core(
-    ctx: Arc<Context>,
-    buf: &TokenizedBuffer,
-    consumer: &Arc<dyn Consumer>,
-    codes: Arc<DiagnosticCodeRegistry>,
-    alloc: &bumpalo::Bump,
-) -> (Cst, super::dialect_reg::DialectRegistry, bool) {
-    let conv = TokenDiagnosticConverter::new(buf);
-    let emitter = Emitter::with_registry(consumer, &conv, codes);
-
-    let mut p = parser::Parser::new(ctx, buf, &emitter, alloc);
-    crate::parser::dialects::register_builtins(&mut p.registry);
-    grammar::parse(&mut p);
-    let has_error = p.has_error;
-    let registry = std::mem::take(&mut p.registry);
-    (builder::build(p.finish()), registry, has_error)
+/// Result of parsing one buffer. The tree is always complete; errors show up as
+/// `NodeKind::Error` nodes plus emitted diagnostics.
+pub struct CstOutput {
+    pub cst: Cst,
+    /// Dialects declared by the source itself.
+    pub registry: DialectRegistry,
+    pub has_error: bool,
 }
 
-/// Parse a source buffer to its CST (no lowering). For grammar-level work and
-/// CST dumps; use [`parse_module`] to get the IR.
 pub fn parse_cst(
     ctx: Arc<Context>,
     buf: &TokenizedBuffer,
     consumer: &Arc<dyn Consumer>,
     codes: Arc<DiagnosticCodeRegistry>,
     alloc: &bumpalo::Bump,
-) -> (Cst, bool) {
-    let (cst, _registry, has_error) = parse_cst_core(ctx, buf, consumer, codes, alloc);
-    (cst, has_error)
-}
+) -> CstOutput {
+    let conv = TokenDiagnosticConverter::new(buf);
+    let emitter = Emitter::with_registry(consumer, &conv, codes);
 
-/// Parse a source buffer all the way to an IR [`Module`]: tokens → CST → IR. The
-/// module takes ownership of `buf`. `has_error` is `true` if either parsing or
-/// lowering reported a diagnostic.
-pub fn parse_module(
-    ctx: Arc<Context>,
-    buf: TokenizedBuffer,
-    consumer: &Arc<dyn Consumer>,
-    codes: Arc<DiagnosticCodeRegistry>,
-    alloc: &bumpalo::Bump,
-) -> (super::ir::module::Module, bool) {
-    // Scope the parse so its emitter (which borrows `buf`) is gone before `buf`
-    // moves into the converter.
-    let (cst, registry, has_error) =
-        parse_cst_core(ctx.clone(), &buf, consumer, codes.clone(), alloc);
-    let module = converter::convert(&cst, buf, &ctx, registry, consumer, codes);
-    (module, has_error)
+    let mut p = Parser::new(ctx, buf, &emitter, alloc);
+    register_builtins(&mut p.registry, &p.ctx);
+    grammar::parse(&mut p);
+
+    let has_error = p.had_error();
+    let registry = std::mem::take(&mut p.registry);
+
+    CstOutput {
+        cst: builder::build(p.finish()),
+        registry,
+        has_error,
+    }
 }

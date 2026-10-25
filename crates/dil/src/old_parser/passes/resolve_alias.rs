@@ -4,7 +4,7 @@ use dark_lang_diagnostics::{
     basic::Fix, emitter::Emitter, errors::diganostic_error::InfiniteType, span::Span,
 };
 
-use crate::parser::{
+use crate::old_parser::{
     ir::{
         context::Context,
         ids::{AggregateId, TypeId},

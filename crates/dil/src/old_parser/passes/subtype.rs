@@ -8,7 +8,7 @@
 use ahash::AHashMap;
 use dark_lang_common::value_store::IdentifierId;
 
-use crate::parser::ir::{context::Context, ids::TypeId, types::IrType};
+use crate::old_parser::ir::{context::Context, ids::TypeId, types::IrType};
 
 /// Substitution accumulated while unifying generic params: `T → bound type`.
 pub type Subst = AHashMap<IdentifierId, TypeId>;
@@ -69,12 +69,20 @@ pub fn assignable_cost(
         // Structural — inner costs sum.
         (IrType::Ptr(ai), IrType::Ptr(pi)) => assignable_cost(ctx, *ai, *pi, subst),
         (IrType::Complex(ai), IrType::Complex(pi)) => assignable_cost(ctx, *ai, *pi, subst),
-        (IrType::Tuple(av), IrType::Tuple(pv)) if av.len() == pv.len() => {
-            sum_costs(av.iter().zip(pv).map(|(&x, &y)| assignable_cost(ctx, x, y, subst)))
-        }
+        (IrType::Tuple(av), IrType::Tuple(pv)) if av.len() == pv.len() => sum_costs(
+            av.iter()
+                .zip(pv)
+                .map(|(&x, &y)| assignable_cost(ctx, x, y, subst)),
+        ),
         (
-            IrType::FuncType { inputs: ai, outputs: ao },
-            IrType::FuncType { inputs: pi, outputs: po },
+            IrType::FuncType {
+                inputs: ai,
+                outputs: ao,
+            },
+            IrType::FuncType {
+                inputs: pi,
+                outputs: po,
+            },
         ) if ai.len() == pi.len() && ao.len() == po.len() => sum_costs(
             ai.iter()
                 .zip(pi)

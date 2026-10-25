@@ -16,6 +16,6 @@ pub use context::PassContext;
 pub use manager::{OpPassManager, PassManager};
 pub use op_ref::{OpRef, OpRefMut};
 pub use pass::Pass;
-pub use pipeline::{PipelineError, PipelineParser, PassRegistry};
+pub use pipeline::{PassRegistry, PipelineError, PipelineParser};
 pub use preservation::AnalysisPreservation;
 pub use result::PassResult;

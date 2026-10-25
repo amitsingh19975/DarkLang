@@ -4,11 +4,11 @@ use dark_lang_common::{
     value_store::{IdentifierId, IntId, RealId, StringLiteralId},
 };
 
-use crate::parser::{ir::types::MemrefDim, op::OpFlags, utils::unpack_ids};
+use crate::old_parser::{ir::types::MemrefDim, op::OpFlags, utils::unpack_ids};
 
 use super::{
     attr::{IrAttrKey, IrAttrValue},
-    block::{AggregateKind, IrParam, IrAggregateDef, Op, OpDetail, RegionKind},
+    block::{AggregateKind, IrAggregateDef, IrParam, Op, OpDetail, RegionKind},
     context::Context,
     dialect::IrDialectDecl,
     func::{FuncFlags, FuncInfo},
@@ -111,9 +111,10 @@ impl<'a, 'f> Writer<'a, 'f> {
         if !attrs.is_valid() {
             return false;
         }
-        ctx.attrs.get(attrs).iter().any(|(k, _)| {
-            matches!(k, IrAttrKey::Ident(id, _) if module.get_ident(*id) == name)
-        })
+        ctx.attrs
+            .get(attrs)
+            .iter()
+            .any(|(k, _)| matches!(k, IrAttrKey::Ident(id, _) if module.get_ident(*id) == name))
     }
 
     pub fn ident(module: &IrModule, id: IdentifierId) -> &str {
@@ -279,7 +280,9 @@ impl<'a, 'f> Writer<'a, 'f> {
         // `IrAggregateDef` (alias.params is empty for aggregates).
         let struct_params = match &alias.value {
             IrAliasValue::Type(id, _) => match ctx.get_type(*id) {
-                Some(IrType::Aggregate(s)) => Some(module.aggregate_info(*s).type_params.as_slice()),
+                Some(IrType::Aggregate(s)) => {
+                    Some(module.aggregate_info(*s).type_params.as_slice())
+                }
                 _ => None,
             },
             _ => None,
@@ -567,12 +570,7 @@ impl<'a, 'f> Writer<'a, 'f> {
         Ok(())
     }
 
-    pub fn write_op(
-        &mut self,
-        ctx: &Context,
-        module: &IrModule,
-        op_id: OpId,
-    ) -> std::fmt::Result {
+    pub fn write_op(&mut self, ctx: &Context, module: &IrModule, op_id: OpId) -> std::fmt::Result {
         let op = module.op(op_id);
 
         // #const prefix
@@ -974,9 +972,7 @@ impl<'a, 'f> Writer<'a, 'f> {
                     match dim {
                         TensorDim::Fixed(n) => write!(self.f, ", {}", n)?,
                         TensorDim::Dynamic => write!(self.f, ", ?")?,
-                        TensorDim::Param(id) => {
-                            write!(self.f, ", %{}", Self::ident(module, *id))?
-                        }
+                        TensorDim::Param(id) => write!(self.f, ", %{}", Self::ident(module, *id))?,
                     }
                 }
                 write!(self.f, ")")

@@ -7,8 +7,8 @@
 
 use ahash::AHashSet;
 
-use crate::parser::ir::{ids::OpId, module::IrModule, operand::IrOperand};
-use crate::parser::op::OpFlags;
+use crate::old_parser::ir::{ids::OpId, module::IrModule, operand::IrOperand};
+use crate::old_parser::op::OpFlags;
 use dark_lang_common::index::Index;
 use dark_lang_common::value_store::IdentifierId;
 

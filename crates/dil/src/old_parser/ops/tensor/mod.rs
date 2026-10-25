@@ -1,4 +1,4 @@
-use crate::parser::{
+use crate::old_parser::{
     ir::{block::Op, context::Context, dumper::Writer, module::IrModule},
     op::{IrCstParser, IrDialect, MatchRule, OpFlags},
 };
@@ -130,7 +130,7 @@ impl IrDialect for TensorDialect {
         OPS
     }
 
-    fn matches(&self, name: &str, _ctx: crate::parser::op::ParseContext) -> bool {
+    fn matches(&self, name: &str, _ctx: crate::old_parser::op::ParseContext) -> bool {
         TensorOp::parse(name).is_some()
     }
 

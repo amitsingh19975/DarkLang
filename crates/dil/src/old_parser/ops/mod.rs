@@ -4,8 +4,8 @@ use super::ir::context::Context;
 
 pub(crate) mod affine;
 pub(crate) mod arith;
-pub mod asm;
 pub mod arm64;
+pub mod asm;
 pub(crate) mod r#async;
 pub(crate) mod bufferization;
 pub(crate) mod complex;

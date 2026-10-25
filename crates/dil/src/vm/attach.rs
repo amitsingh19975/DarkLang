@@ -2,7 +2,7 @@
 //! linking the `FuncInfo` to it. The SSA body is KEPT — the dumper shows the
 //! bytecode only when its `show_vm_bytecode` flag is set, otherwise the SSA form.
 
-use crate::parser::ir::{block::OpDetail, context::Context, ids::OpId, module::IrModule};
+use crate::old_parser::ir::{block::OpDetail, context::Context, ids::OpId, module::IrModule};
 
 use super::lower::lower_function;
 

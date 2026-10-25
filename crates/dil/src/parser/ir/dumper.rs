@@ -1,9 +1,3 @@
-//! Text output for the arena-based IR.
-//!
-//! The generic format deliberately contains every structural part of an item.
-//! Dialects may replace that representation with custom syntax through
-//! [`IrDialect::dump`](crate::parser::dialect::IrDialect::dump).
-
 use std::fmt;
 
 use dark_lang_common::{
@@ -11,26 +5,25 @@ use dark_lang_common::{
     value_store::{IdentifierId, IntId, RealId},
 };
 
-use crate::parser::{dialect::DialectPayload, dialect_reg::DialectId, op_flags::OpFlags};
+use crate::parser::ir::{
+    dialect::reg::DialectId,
+    flags::OpFlags,
+    op::OpDetail,
+    operands::{AsmMem, Operand},
+};
 
 use super::{
-    alias::{Alias, AliasValue},
     attr::{AttrKey, AttrValue},
     context::Context,
-    dialect::DialectDecl,
+    dialect::ids::DialectPayload,
     func::{FuncFlags, FuncInfo, Visibility},
     ids::{AttrId, BlockId, OpId, TypeId},
     loc::Loc,
     module::Module,
     op::{Op, Param},
-    operand::Operand,
-    types::{
-        ArrayDim, FloatKind, MemrefDim, TensorDim, Type, TypeArg, TypeParam, TypeParamKind,
-        TypeSig, VecDim,
-    },
+    types::{TensorDim, Type, TypeSig, VecDim},
 };
 
-/// An item offered to a dialect's custom dump hook.
 #[derive(Debug, Clone, Copy)]
 pub enum DumpItem<'a> {
     Operation(&'a Op),
@@ -47,17 +40,14 @@ pub enum DumpItem<'a> {
         kind: &'a str,
         payload: DialectPayload,
     },
-    Declaration(&'a DialectDecl),
 }
 
-/// Formatting options for an IR dump.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct DumpOptions {
     /// Include inferred result types next to SSA result names.
     pub show_result_types: bool,
 }
 
-/// A display adapter for a complete module.
 pub struct ModuleDisplay<'a> {
     module: &'a Module,
     ctx: &'a Context,
@@ -70,7 +60,6 @@ impl fmt::Display for ModuleDisplay<'_> {
     }
 }
 
-/// Stateful text writer shared by the generic dumper and dialect hooks.
 pub struct Writer<'a> {
     output: &'a mut dyn fmt::Write,
     indent: usize,
@@ -114,31 +103,24 @@ impl<'a> Writer<'a> {
     }
 
     pub fn write_module(&mut self, ctx: &Context, module: &Module) -> fmt::Result {
-        for alias in &module.aliases {
-            self.write_alias(ctx, module, alias)?;
-            self.output.write_char('\n')?;
-        }
-
         for op in module.block_ops(module.module_block()) {
             self.write_top_level_op(ctx, module, op)?;
             self.output.write_char('\n')?;
         }
 
-        for declaration in &module.dialect_decls {
-            self.write_declaration(ctx, module, declaration)?;
-            self.output.write_char('\n')?;
-        }
         Ok(())
     }
 
     fn write_top_level_op(&mut self, ctx: &Context, module: &Module, id: OpId) -> fmt::Result {
         let op = module.op(id);
-        if op.flags.contains(OpFlags::SYMBOL_TABLE) {
+        if op.flags.contains(OpFlags::SYMBOL_TABLE) || matches!(op.detail, OpDetail::Module(_)) {
             return self.write_nested_module(ctx, module, id);
         }
+
         if let Some(function) = module.op_func(id) {
             return self.write_function(ctx, module, function);
         }
+
         self.pad()?;
         self.write_op(ctx, module, id)
     }
@@ -147,16 +129,20 @@ impl<'a> Writer<'a> {
         let op = module.op(id);
         self.pad()?;
         self.output.write_str("module")?;
-        if op.sym_name.is_valid() {
+
+        if let OpDetail::Module(name) = op.detail {
             self.output.write_char(' ')?;
-            self.write_global(module, op.sym_name)?;
-        }
+            self.write_symbol_ref(module, &[name])?;
+        };
+
         self.output.write_str(" {\n")?;
         self.indent();
+
         for child in module.body_ops(id) {
             self.write_top_level_op(ctx, module, child)?;
             self.output.write_char('\n')?;
         }
+
         self.dedent();
         self.pad()?;
         self.output.write_char('}')
@@ -169,20 +155,9 @@ impl<'a> Writer<'a> {
         function: &FuncInfo,
     ) -> fmt::Result {
         self.pad()?;
-        if function.flags.contains(FuncFlags::CONST_EVAL) {
-            self.output.write_str("#const ")?;
-        }
-        let keyword = if function.flags.contains(FuncFlags::EXTERN) {
-            "func.extern"
-        } else if function.flags.contains(FuncFlags::GENERIC) {
-            "func.generic"
-        } else {
-            "func.def"
-        };
-        self.output.write_str(keyword)?;
-        self.output.write_char(' ')?;
-        // Visibility is a leading keyword (`func.def private @f`), matching the
-        // func dialect's parse order.
+
+        self.output.write_str("func.def ")?;
+
         if function.visibility != Visibility::Public {
             self.output.write_str(match function.visibility {
                 Visibility::Private => "private ",
@@ -190,40 +165,52 @@ impl<'a> Writer<'a> {
                 Visibility::Public => unreachable!(),
             })?;
         }
-        self.write_global(module, function.name)?;
+
+        self.write_symbol_ref(module, &[function.name])?;
         self.output.write_char('(')?;
 
         let mut separator = "";
-        for parameter in &function.type_params {
-            self.output.write_str(separator)?;
-            self.write_type_param(ctx, module, parameter)?;
-            separator = ", ";
-        }
+
         for parameter in &function.params {
             self.output.write_str(separator)?;
             self.write_param(ctx, module, parameter)?;
             separator = ", ";
         }
+
         if function.flags.contains(FuncFlags::VARIADIC) {
             self.output.write_str(separator)?;
             self.output.write_str("...")?;
         }
         self.output.write_char(')')?;
 
-        self.write_type_list(ctx, module, " -> ", &function.ret_ty)?;
+        self.write_type_list(
+            ctx,
+            module,
+            " -> ",
+            function
+                .ret_ty
+                .iter()
+                .map(|(t, _)| t)
+                .copied()
+                .collect::<Vec<_>>()
+                .as_slice(),
+        )?;
+
         if function.attrs.is_valid() {
             self.output.write_char(' ')?;
-            self.write_attrs(ctx, module, function.attrs)?;
+            self.write_func_attrs(ctx, module, function.attrs)?;
         }
 
         if !function.body.is_valid() || module.region(function.body).blocks.is_empty() {
             return self.output.write_char(';');
         }
+
         self.output.write_str(" {\n")?;
         self.indent();
         for &block in &module.region(function.body).blocks {
             self.write_block(ctx, module, block)?;
         }
+
         self.dedent();
         self.pad()?;
         self.output.write_char('}')
@@ -234,8 +221,10 @@ impl<'a> Writer<'a> {
         self.pad()?;
         self.output.write_char('^')?;
         self.write_identifier(module, block.label)?;
+
         if !block.args.is_empty() {
             self.output.write_char('(')?;
+
             for (index, value_id) in block.args.iter().copied().enumerate() {
                 if index != 0 {
                     self.output.write_str(", ")?;
@@ -246,8 +235,10 @@ impl<'a> Writer<'a> {
                 self.output.write_str(" : ")?;
                 self.write_type(ctx, module, value.ty)?;
             }
+
             self.output.write_char(')')?;
         }
+
         self.output.write_char(':')?;
         if block.attrs.is_valid() {
             self.output.write_char(' ')?;
@@ -267,10 +258,8 @@ impl<'a> Writer<'a> {
 
     pub fn write_op(&mut self, ctx: &Context, module: &Module, id: OpId) -> fmt::Result {
         let op = module.op(id);
-        if op.is_const {
-            self.output.write_str("#const ")?;
-        }
-        for (index, value_id) in op.results.iter().copied().enumerate() {
+
+        for (index, value_id) in op.results.iter().map(|(t, _)| t).copied().enumerate() {
             if index != 0 {
                 self.output.write_str(", ")?;
             }
@@ -282,6 +271,7 @@ impl<'a> Writer<'a> {
                 self.write_type(ctx, module, value.ty)?;
             }
         }
+
         if !op.results.is_empty() {
             self.output.write_str(" = ")?;
         }
@@ -295,19 +285,29 @@ impl<'a> Writer<'a> {
     }
 
     pub fn write_generic_op(&mut self, ctx: &Context, module: &Module, op: &Op) -> fmt::Result {
-        self.output.write_str(module.get_string(op.op_name))?;
+        self.output.write_char('"')?;
+        self.output.write_str(module.get_string(op.name))?;
+        self.output.write_char('"')?;
+
+        self.output.write_char('(')?;
         for (index, operand) in op.operands.iter().enumerate() {
-            self.output.write_str(if index == 0 { " " } else { ", " })?;
+            if index != 0 {
+                self.output.write_str(", ")?;
+            }
             self.write_operand(ctx, module, operand)?;
         }
+        self.output.write_char(')')?;
+
         if op.attrs.is_valid() {
             self.output.write_char(' ')?;
             self.write_attrs(ctx, module, op.attrs)?;
         }
-        if let Some(signature) = &op.type_sig {
+
+        if let Some(signature) = &op.ty_sig {
             self.output.write_str(" : ")?;
             self.write_type_signature(ctx, module, signature)?;
         }
+
         for &region in &op.regions {
             self.output.write_str(" {\n")?;
             self.indent();
@@ -318,9 +318,10 @@ impl<'a> Writer<'a> {
             self.pad()?;
             self.output.write_char('}')?;
         }
-        if let Some(location) = &op.loc {
+
+        if op.loc.is_valid() {
             self.output.write_str(" ")?;
-            self.write_location(module, location)?;
+            self.write_location(module, op.loc)?;
         }
         Ok(())
     }
@@ -332,25 +333,18 @@ impl<'a> Writer<'a> {
         operand: &Operand,
     ) -> fmt::Result {
         match operand {
-            Operand::Ssa(id) => {
+            Operand::Ssa(id, ..) => {
                 self.output.write_char('%')?;
                 self.write_identifier(module, module.value(*id).name)
             }
-            Operand::Global(path) => {
-                for (index, id) in path.iter().copied().enumerate() {
-                    if index == 0 {
-                        self.write_global(module, id)?;
-                    } else {
-                        self.output.write_str("::")?;
-                        self.write_identifier(module, id)?;
-                    }
-                }
-                Ok(())
+            Operand::SymbolRef(path) => {
+                let tmp = path.iter().map(|(p, _)| p).copied().collect::<Vec<_>>();
+                self.write_symbol_ref(module, &tmp)
             }
-            Operand::PhysReg(id) => self.write_identifier(module, *id),
-            Operand::RegList(registers) => {
+            Operand::Reg(name, _) => self.write_identifier(module, *name),
+            Operand::RegList(regs) => {
                 self.output.write_char('{')?;
-                for (index, register) in registers.iter().copied().enumerate() {
+                for (index, (register, _)) in regs.iter().copied().enumerate() {
                     if index != 0 {
                         self.output.write_str(", ")?;
                     }
@@ -358,53 +352,45 @@ impl<'a> Writer<'a> {
                 }
                 self.output.write_char('}')
             }
-            Operand::MemAddr {
-                base,
-                imm_offset,
-                reg_offset,
-                reg_shift,
-                ssa_offset,
-                pre_index,
-            } => {
-                self.output.write_char('[')?;
-                self.write_identifier(module, *base)?;
-                if let Some((id, negative)) = imm_offset {
-                    self.output.write_str(", #")?;
-                    if *negative {
-                        self.output.write_char('-')?;
-                    }
-                    self.write_int(module, *id)?;
-                } else if let Some(id) = reg_offset {
-                    self.output.write_str(", ")?;
-                    self.write_identifier(module, *id)?;
-                    if let Some((kind, amount)) = reg_shift {
-                        self.output.write_str(", ")?;
-                        self.write_identifier(module, *kind)?;
-                        self.output.write_str(" #")?;
-                        self.write_int(module, *amount)?;
-                    }
-                } else if let Some(id) = ssa_offset {
-                    self.output.write_str(" + %")?;
-                    self.write_identifier(module, module.value(*id).name)?;
-                }
-                self.output.write_char(']')?;
-                if *pre_index {
-                    self.output.write_char('!')?;
+            Operand::Shift { kind, amount, .. } => {
+                self.write_identifier(module, *kind)?;
+                if let Some(amount) = amount {
+                    let value = module.integer(*amount).ok_or(fmt::Error)?;
+                    write!(self.output, " {value}")?;
                 }
                 Ok(())
             }
-            Operand::IntLit { id, ty, neg } => {
+            Operand::Mem(mem) => self.write_asm_mem(ctx, module, mem),
+            Operand::IntLiteral {
+                id, ty, radix, neg, ..
+            } => {
                 if *neg {
                     self.output.write_char('-')?;
                 }
-                self.write_int(module, *id)?;
+
+                let value = module.integer(*id).ok_or(fmt::Error)?;
+                match radix {
+                    dark_lang_common::value_store::Radix::Binary => {
+                        write!(self.output, "0b{value:b}")?
+                    }
+                    dark_lang_common::value_store::Radix::Octal => {
+                        write!(self.output, "0o{value:o}")?
+                    }
+                    dark_lang_common::value_store::Radix::Decimal => {
+                        write!(self.output, "{value}")?
+                    }
+                    dark_lang_common::value_store::Radix::Hexadecimal => {
+                        write!(self.output, "0x{value:X}")?
+                    }
+                }
+
                 if ty.is_valid() {
                     self.output.write_str(" : ")?;
                     self.write_type(ctx, module, *ty)?;
                 }
                 Ok(())
             }
-            Operand::RealLit { id, ty, neg } => {
+            Operand::RealLiteral { id, ty, neg, .. } => {
                 if *neg {
                     self.output.write_char('-')?;
                 }
@@ -415,13 +401,11 @@ impl<'a> Writer<'a> {
                 }
                 Ok(())
             }
-            Operand::BoolLit(value) => write!(self.output, "{value}"),
-            Operand::StrLit(id) => self.write_quoted(module.get_string(*id)),
-            Operand::BlockRef {
-                label,
-                args,
-                arg_spans: _,
-            } => {
+            Operand::BoolLiteral(val, ..) => {
+                write!(self.output, "{val}")
+            }
+            Operand::StringLiteral(id, ..) => self.write_quoted(module.get_string(*id)),
+            Operand::BlockRef { label, args, .. } => {
                 self.output.write_char('^')?;
                 self.write_identifier(module, *label)?;
                 if !args.is_empty() {
@@ -436,80 +420,122 @@ impl<'a> Writer<'a> {
                 }
                 Ok(())
             }
-            Operand::SymImm(id) => self.write_identifier(module, *id),
-            Operand::TypeVal(ty) => self.write_type(ctx, module, *ty),
-            Operand::Dialect {
-                kind,
-                dialect,
-                payload,
-                resolved,
-                ..
-            } => {
-                let kind = module.get_string(*kind);
-                if *resolved {
-                    if let Some(result) = self.try_dialect_dump(
-                        ctx,
-                        module,
-                        *dialect,
-                        DumpItem::Alias {
-                            kind,
-                            payload: *payload,
-                        },
-                    ) {
-                        return result;
+            Operand::SymbolicImm(id) => self.write_identifier(module, *id),
+        }
+    }
+
+    /// `[a + b*4 + 8, lsl 2]! : i64`. Shifts follow the address after a comma.
+    fn write_asm_mem(&mut self, ctx: &Context, module: &Module, mem: &AsmMem) -> fmt::Result {
+        use super::operands::AsmMemTerm;
+
+        self.output.write_char('[')?;
+        let mut first = true;
+        let sep = |out: &mut dyn fmt::Write, neg: bool, first: &mut bool| -> fmt::Result {
+            if !*first {
+                out.write_str(if neg { " - " } else { " + " })?;
+            } else if neg {
+                out.write_char('-')?;
+            }
+            *first = false;
+            Ok(())
+        };
+
+        for term in &mem.terms {
+            match term {
+                AsmMemTerm::Reg { name, neg, .. } => {
+                    sep(self.output, *neg, &mut first)?;
+                    self.write_identifier(module, *name)?;
+                }
+                AsmMemTerm::Imm { value, neg, .. } => {
+                    sep(self.output, *neg, &mut first)?;
+                    write!(self.output, "{}", module.integer(*value).ok_or(fmt::Error)?)?;
+                }
+                AsmMemTerm::Scaled { reg, scale, .. } => {
+                    sep(self.output, false, &mut first)?;
+                    self.write_identifier(module, *reg)?;
+                    write!(self.output, "*{}", module.integer(*scale).ok_or(fmt::Error)?)?;
+                }
+                AsmMemTerm::Symbol(name, _) => {
+                    sep(self.output, false, &mut first)?;
+                    self.write_identifier(module, *name)?;
+                }
+                AsmMemTerm::Shift { kind, amount, .. } => {
+                    self.output.write_str(", ")?;
+                    self.write_identifier(module, *kind)?;
+                    if let Some(amount) = amount {
+                        write!(self.output, " {}", module.integer(*amount).ok_or(fmt::Error)?)?;
                     }
                 }
-                write!(self.output, "<dialect:{kind} payload={}>", payload.bits())
             }
         }
+        self.output.write_char(']')?;
+        if mem.writeback {
+            self.output.write_char('!')?;
+        }
+        if mem.ty.is_valid() {
+            self.output.write_str(" : ")?;
+            self.write_type(ctx, module, mem.ty)?;
+        }
+        Ok(())
     }
 
     pub fn write_type(&mut self, ctx: &Context, module: &Module, id: TypeId) -> fmt::Result {
         let Some(ty) = ctx.get_type(id) else {
             return write!(self.output, "!<invalid:{}>", id.value());
         };
+
         match ty {
             Type::Unit => self.output.write_str("!unit"),
             Type::Bool => self.output.write_str("!bool"),
             Type::Never => self.output.write_str("!never"),
             Type::Integer(bits) => write!(self.output, "!i{bits}"),
-            Type::Float(kind) => write!(self.output, "!{}", float_name(*kind)),
+            Type::Float(kind) => write!(self.output, "!{}", kind.name()),
             Type::Ptr(inner) => self.write_unary_type(ctx, module, "ptr", *inner),
-            Type::Array(inner, dim) => {
-                self.output.write_str("!array(")?;
-                self.write_type(ctx, module, *inner)?;
-                self.output.write_str(", ")?;
-                self.write_array_dim(module, *dim)?;
-                self.output.write_char(')')
-            }
-            Type::Vec(inner, dim) => {
-                self.output.write_str("!vec(")?;
-                self.write_type(ctx, module, *inner)?;
-                self.output.write_str(", ")?;
-                self.write_vec_dim(module, *dim)?;
-                self.output.write_char(')')
-            }
-            Type::Memref(inner, dims, attrs) => {
-                self.output.write_str("!memref(")?;
-                self.write_type(ctx, module, *inner)?;
-                for dim in dims {
-                    self.output.write_str(", ")?;
-                    self.write_memref_dim(module, *dim)?;
+            Type::Vec { ty, dims } => {
+                self.output.write_str("!vec<")?;
+                let len = dims.len();
+                for (index, dim) in dims.iter().enumerate() {
+                    self.write_vec_dim(*dim)?;
+                    if index + 1 != len {
+                        self.output.write_char('x')?;
+                    }
                 }
+                self.write_type(ctx, module, *ty)?;
+                self.output.write_char('>')
+            }
+            Type::Tensor { ty, dims, attrs } => {
+                self.output.write_str("!tensor<")?;
+                let len = dims.len();
+                for (index, dim) in dims.iter().enumerate() {
+                    self.write_tensor_dim(*dim)?;
+                    if index + 1 != len {
+                        self.output.write_char('x')?;
+                    }
+                }
+                self.write_type(ctx, module, *ty)?;
                 if attrs.is_valid() {
                     self.output.write_str(", ")?;
                     self.write_attrs(ctx, module, *attrs)?;
                 }
-                self.output.write_char(')')
+                self.output.write_char('>')
             }
-            Type::Tensor(inner, dims) => {
-                self.output.write_str("!tensor(")?;
-                self.write_type(ctx, module, *inner)?;
-                for dim in dims {
-                    self.output.write_str(", ")?;
-                    self.write_tensor_dim(module, *dim)?;
+            Type::Memref { ty, dims, attrs } => {
+                self.output.write_str("!memref<")?;
+                let len = dims.len();
+                for (index, dim) in dims.iter().enumerate() {
+                    self.write_tensor_dim(*dim)?;
+                    if index + 1 != len {
+                        self.output.write_char('x')?;
+                    }
                 }
-                self.output.write_char(')')
+                self.write_type(ctx, module, *ty)?;
+
+                if attrs.is_valid() {
+                    self.output.write_str(", ")?;
+                    self.write_attrs(ctx, module, *attrs)?;
+                }
+
+                self.output.write_char('>')
             }
             Type::Tuple(types) => self.write_named_types(ctx, module, "tuple", types),
             Type::Complex(inner) => self.write_unary_type(ctx, module, "complex", *inner),
@@ -518,34 +544,14 @@ impl<'a> Writer<'a> {
             Type::None => self.output.write_str("!none"),
             Type::Any => self.output.write_str("!any"),
             Type::Opaque { namespace, data } => {
-                self.output.write_str("!opaque(")?;
+                self.output.write_str("!opaque<")?;
                 self.write_quoted(module.get_string(*namespace))?;
                 self.output.write_str(", ")?;
                 self.write_quoted(module.get_string(*data))?;
-                self.output.write_char(')')
+                self.output.write_char('>')
             }
             Type::Named(name) => {
                 self.output.write_char('!')?;
-                self.write_identifier(module, *name)
-            }
-            Type::Generic(name, arguments) => {
-                self.output.write_char('!')?;
-                self.write_identifier(module, *name)?;
-                self.output.write_char('(')?;
-                for (index, argument) in arguments.iter().enumerate() {
-                    if index != 0 {
-                        self.output.write_str(", ")?;
-                    }
-                    match argument {
-                        TypeArg::Type(ty) => self.write_type(ctx, module, *ty)?,
-                        TypeArg::Attr(attr) => self.write_attr_value(ctx, module, attr)?,
-                    }
-                }
-                self.output.write_char(')')
-            }
-            Type::TypeVal => self.output.write_str("!type"),
-            Type::TypeParam(name) => {
-                self.output.write_char('%')?;
                 self.write_identifier(module, *name)
             }
             Type::Dialect {
@@ -573,20 +579,16 @@ impl<'a> Writer<'a> {
     }
 
     pub fn write_attrs(&mut self, ctx: &Context, module: &Module, id: AttrId) -> fmt::Result {
-        self.output.write_str("#{")?;
-        if let Some(attributes) = ctx.get_attr(id) {
-            for (index, (key, value)) in attributes.iter().enumerate() {
-                if index != 0 {
-                    self.output.write_str(", ")?;
-                }
-                self.write_attr_key(module, key)?;
-                if !matches!(value, AttrValue::Unit(_)) {
-                    self.output.write_str(" = ")?;
-                    self.write_attr_value(ctx, module, value)?;
-                }
-            }
-        }
-        self.output.write_char('}')
+        let Some(value) = ctx.get_attr(id) else {
+            return Ok(());
+        };
+
+        self.output.write_char('#')?;
+        self.write_attr_value(ctx, module, value, true)
+    }
+
+    fn write_func_attrs(&mut self, ctx: &Context, module: &Module, id: AttrId) -> fmt::Result {
+        self.write_attrs(ctx, module, id)
     }
 
     pub fn write_attr_value(
@@ -594,38 +596,62 @@ impl<'a> Writer<'a> {
         ctx: &Context,
         module: &Module,
         value: &AttrValue,
+        show_list_introducer: bool,
     ) -> fmt::Result {
         match value {
-            AttrValue::Int(id, _) => self.write_int(module, *id),
-            AttrValue::Real(id, _) => self.write_real(module, *id),
-            AttrValue::Bool(value, _) => write!(self.output, "{value}"),
+            AttrValue::Int(id, ..) => self.write_int(module, *id),
+            AttrValue::Real(id, ..) => self.write_real(module, *id),
+            AttrValue::Bool(val, ..) => write!(self.output, "{val}"),
             AttrValue::Str(id, _) => self.write_quoted(module.get_string(*id)),
             AttrValue::Id(id, _) => self.write_identifier(module, *id),
             AttrValue::Type(id, _) => self.write_type(ctx, module, *id),
-            AttrValue::Global(id, _) => self.write_global(module, *id),
-            AttrValue::List(values, _) => {
-                self.output.write_char('[')?;
+            AttrValue::SymbolRef(path, ..) => self.write_symbol_ref(module, path),
+            AttrValue::List(values, ..) => {
+                if show_list_introducer {
+                    self.output.write_char('[')?;
+                }
                 for (index, value) in values.iter().enumerate() {
                     if index != 0 {
                         self.output.write_str(", ")?;
                     }
-                    self.write_attr_value(ctx, module, value)?;
+                    self.write_attr_value(ctx, module, value, true)?;
                 }
-                self.output.write_char(']')
+                if show_list_introducer {
+                    self.output.write_char(']')?;
+                }
+
+                Ok(())
             }
-            AttrValue::Dict(id, _) => self.write_attrs(ctx, module, *id),
-            AttrValue::Unit(_) => Ok(()),
+            AttrValue::Dict(values, ..) => {
+                self.output.write_char('{')?;
+                for (index, (key, value_id)) in values.iter().copied().enumerate() {
+                    let Some(value) = ctx.get_attr(value_id) else {
+                        continue;
+                    };
+
+                    if index != 0 {
+                        self.output.write_str(", ")?;
+                    }
+
+                    self.write_attr_key(module, key)?;
+
+                    self.output.write_str(" = ")?;
+
+                    self.write_attr_value(ctx, module, value, true)?;
+                }
+                self.output.write_char('}')
+            }
             AttrValue::Dialect {
                 name,
-                dialect,
+                id,
                 body,
                 payload,
             } => {
-                let name = module.get_string(*name);
+                let name = module.get_ident(*name);
                 if let Some(result) = self.try_dialect_dump(
                     ctx,
                     module,
-                    *dialect,
+                    *id,
                     DumpItem::Attribute {
                         name,
                         body: *body,
@@ -634,93 +660,20 @@ impl<'a> Writer<'a> {
                 ) {
                     return result;
                 }
-                self.output.write_char('#')?;
+
                 self.output.write_str(name)?;
                 if body.is_valid() {
-                    self.output.write_char(' ')?;
-                    self.write_attrs(ctx, module, *body)
-                } else {
-                    write!(self.output, "<{}>", payload.bits())
+                    let Some(value) = ctx.get_attr(*body) else {
+                        return Ok(());
+                    };
+                    self.output.write_char('<')?;
+                    self.write_attr_value(ctx, module, value, false)?;
+                    self.output.write_char('>')?;
                 }
-            }
-        }
-    }
 
-    fn write_alias(&mut self, ctx: &Context, module: &Module, alias: &Alias) -> fmt::Result {
-        let type_alias = matches!(alias.value, AliasValue::Type(..));
-        self.output.write_char(if type_alias { '!' } else { '#' })?;
-        self.write_identifier(module, alias.name)?;
-        if !alias.params.is_empty() {
-            self.output.write_char('(')?;
-            for (index, parameter) in alias.params.iter().enumerate() {
-                if index != 0 {
-                    self.output.write_str(", ")?;
-                }
-                self.write_type_param(ctx, module, parameter)?;
-            }
-            self.output.write_char(')')?;
-        }
-        self.output.write_str(" = ")?;
-        match &alias.value {
-            AliasValue::Type(id, _) => self.write_type(ctx, module, *id)?,
-            AliasValue::Global(id, _) => self.write_global(module, *id)?,
-            AliasValue::AttrValue(value, _) => self.write_attr_value(ctx, module, value)?,
-            AliasValue::Dialect {
-                kind,
-                dialect,
-                payload,
-                resolved,
-                ..
-            } => {
-                let kind = module.get_string(*kind);
-                if *resolved {
-                    if let Some(result) = self.try_dialect_dump(
-                        ctx,
-                        module,
-                        *dialect,
-                        DumpItem::Alias {
-                            kind,
-                            payload: *payload,
-                        },
-                    ) {
-                        result?;
-                    } else {
-                        write!(self.output, "<{kind}:{}>", payload.bits())?;
-                    }
-                } else {
-                    write!(self.output, "<{kind}:unresolved>")?;
-                }
+                Ok(())
             }
         }
-        self.output.write_char(';')
-    }
-
-    fn write_declaration(
-        &mut self,
-        ctx: &Context,
-        module: &Module,
-        declaration: &DialectDecl,
-    ) -> fmt::Result {
-        if declaration.resolved {
-            if let Some(result) = self.try_dialect_dump(
-                ctx,
-                module,
-                declaration.dialect,
-                DumpItem::Declaration(declaration),
-            ) {
-                return result;
-            }
-        }
-        self.output.write_char('#')?;
-        self.output.write_str(module.get_string(declaration.kind))?;
-        self.output.write_char(' ')?;
-        self.write_identifier(module, declaration.name)?;
-        if declaration.resolved {
-            write!(self.output, " <{}>", declaration.payload.bits())?;
-        } else {
-            self.output.write_str(" <unresolved>")?;
-        }
-        self.output.write_char(';')
     }
 
     fn try_dialect_dump(
@@ -733,49 +686,20 @@ impl<'a> Writer<'a> {
         if !id.is_valid() {
             return None;
         }
-        let dialect = module
-            .local_dialects
-            .get_dialect(id)
-            .or_else(|| ctx.dialects.read().get_dialect(id))?;
+        let dialect = module.resolve_dialect(ctx, id)?;
         dialect.dump(self, ctx, module, item)
     }
 
     pub fn write_param(&mut self, ctx: &Context, module: &Module, param: &Param) -> fmt::Result {
-        if param.is_const {
-            self.output.write_str("#const ")?;
-        }
         self.output.write_char('%')?;
-        self.write_identifier(module, param.name)?;
+        let name = module.value(param.value).name;
+        self.write_identifier(module, name)?;
         self.output.write_str(" : ")?;
-        self.write_type(ctx, module, param.ty)
-    }
+        self.write_type(ctx, module, param.ty)?;
 
-    fn write_type_param(
-        &mut self,
-        ctx: &Context,
-        module: &Module,
-        param: &TypeParam,
-    ) -> fmt::Result {
-        match &param.kind {
-            TypeParamKind::Type { default } => {
-                self.output.write_char('%')?;
-                self.write_identifier(module, param.name)?;
-                self.output.write_str(" : !type")?;
-                if let Some(default) = default {
-                    self.output.write_str(" = ")?;
-                    self.write_type(ctx, module, *default)?;
-                }
-            }
-            TypeParamKind::Const { ty, default } => {
-                self.output.write_str("#const %")?;
-                self.write_identifier(module, param.name)?;
-                self.output.write_str(" : ")?;
-                self.write_type(ctx, module, *ty)?;
-                if let Some(default) = default {
-                    self.output.write_str(" = ")?;
-                    self.write_operand(ctx, module, default)?;
-                }
-            }
+        if param.attrs.is_valid() {
+            self.output.write_char(' ')?;
+            self.write_attrs(ctx, module, param.attrs)?;
         }
         Ok(())
     }
@@ -831,9 +755,9 @@ impl<'a> Writer<'a> {
         name: &str,
         inner: TypeId,
     ) -> fmt::Result {
-        write!(self.output, "!{name}(")?;
+        write!(self.output, "!{name}<")?;
         self.write_type(ctx, module, inner)?;
-        self.output.write_char(')')
+        self.output.write_char('>')
     }
 
     fn write_named_types(
@@ -843,33 +767,36 @@ impl<'a> Writer<'a> {
         name: &str,
         types: &[TypeId],
     ) -> fmt::Result {
-        write!(self.output, "!{name}(")?;
+        write!(self.output, "!{name}<")?;
         self.write_types(ctx, module, types)?;
-        self.output.write_char(')')
+        self.output.write_char('>')
     }
 
-    fn write_attr_key(&mut self, module: &Module, key: &AttrKey) -> fmt::Result {
-        match key {
-            AttrKey::Ident(id, _) => self.write_identifier(module, *id),
-            AttrKey::Str(id, _) => self.write_quoted(module.get_string(*id)),
-            AttrKey::Global(id, _) => self.write_global(module, *id),
+    fn write_attr_key(&mut self, module: &Module, key: AttrKey) -> fmt::Result {
+        let name = module.get_string(key);
+        self.write_quoted(name)
+    }
+
+    fn write_location(&mut self, module: &Module, id: super::loc::LocId) -> fmt::Result {
+        if !id.is_valid() {
+            return Ok(());
         }
-    }
+        let location = module.location(id);
 
-    fn write_location(&mut self, module: &Module, location: &Loc) -> fmt::Result {
-        self.output.write_str("loc(")?;
+        self.output.write_str("#loc(")?;
+
         match location {
             Loc::File { file, line, col } => {
                 self.write_quoted(module.get_string(*file))?;
-                write!(self.output, ":{line}:{col}")?;
+                write!(self.output, ",{line},{col}")?;
             }
             Loc::Unknown => self.output.write_str("unknown")?,
             Loc::Name(name) => self.write_quoted(module.get_string(*name))?,
             Loc::Callsite { callee, caller } => {
                 self.output.write_str("callsite(")?;
-                self.write_location(module, callee)?;
+                self.write_location(module, *callee)?;
                 self.output.write_str(" at ")?;
-                self.write_location(module, caller)?;
+                self.write_location(module, *caller)?;
                 self.output.write_char(')')?;
             }
             Loc::Fused { locs, metadata } => {
@@ -881,29 +808,36 @@ impl<'a> Writer<'a> {
                 }
                 self.output.write_char('[')?;
                 for (index, location) in locs.iter().enumerate() {
+                    if !location.is_valid() {
+                        continue;
+                    }
+
                     if index != 0 {
                         self.output.write_str(", ")?;
                     }
-                    self.write_location(module, location)?;
+                    self.write_location(module, *location)?;
                 }
                 self.output.write_char(']')?;
             }
         }
+
         self.output.write_char(')')
     }
 
     fn write_identifier(&mut self, module: &Module, id: IdentifierId) -> fmt::Result {
         let name = module.get_ident(id);
-        if needs_quotes(name) {
-            self.write_quoted(name)
-        } else {
-            self.output.write_str(name)
-        }
+        self.write_quoted(name)
     }
 
-    fn write_global(&mut self, module: &Module, id: IdentifierId) -> fmt::Result {
+    fn write_symbol_ref(&mut self, module: &Module, path: &[IdentifierId]) -> fmt::Result {
         self.output.write_char('@')?;
-        self.write_identifier(module, id)
+        for (index, id) in path.iter().copied().enumerate() {
+            if index != 0 {
+                self.output.write_str("::")?;
+            }
+            self.write_identifier(module, id)?;
+        }
+        Ok(())
     }
 
     fn write_quoted(&mut self, text: &str) -> fmt::Result {
@@ -922,98 +856,26 @@ impl<'a> Writer<'a> {
     }
 
     fn write_int(&mut self, module: &Module, id: IntId) -> fmt::Result {
-        let stores = module.buf.value_store.read().expect("read lock");
-        write!(self.output, "{}", stores.get_ints().get(&id))
+        write!(self.output, "{}", module.buf.value_store.get_int(&id))
     }
 
     fn write_real(&mut self, module: &Module, id: RealId) -> fmt::Result {
-        let stores = module.buf.value_store.read().expect("read lock");
-        write!(self.output, "{}", stores.get_reals().get(&id))
+        write!(self.output, "{}", module.buf.value_store.get_real(&id))
     }
 
-    fn write_array_dim(&mut self, module: &Module, dim: ArrayDim) -> fmt::Result {
-        match dim {
-            ArrayDim::Fixed(size) => write!(self.output, "{size}"),
-            ArrayDim::Dynamic => self.output.write_char('?'),
-            ArrayDim::Param(name) => {
-                self.output.write_char('%')?;
-                self.write_identifier(module, name)
-            }
+    fn write_vec_dim(&mut self, dim: VecDim) -> fmt::Result {
+        if dim.is_fixed() {
+            write!(self.output, "{}", dim.value())
+        } else {
+            write!(self.output, "[{}]", dim.value())
         }
     }
 
-    fn write_vec_dim(&mut self, module: &Module, dim: VecDim) -> fmt::Result {
-        match dim {
-            VecDim::Fixed(size) => write!(self.output, "{size}"),
-            VecDim::Scalable(size) => write!(self.output, "[{size}]"),
-            VecDim::Param(name) => {
-                self.output.write_char('%')?;
-                self.write_identifier(module, name)
-            }
+    fn write_tensor_dim(&mut self, dim: TensorDim) -> fmt::Result {
+        if dim.is_fixed() {
+            write!(self.output, "{}", dim.value())
+        } else {
+            write!(self.output, "?")
         }
     }
-
-    fn write_memref_dim(&mut self, module: &Module, dim: MemrefDim) -> fmt::Result {
-        match dim {
-            MemrefDim::Fixed(size) => write!(self.output, "{size}"),
-            MemrefDim::Dynamic => self.output.write_char('?'),
-            MemrefDim::Symbol(name) => {
-                self.output.write_char('%')?;
-                self.write_identifier(module, name)
-            }
-        }
-    }
-
-    fn write_tensor_dim(&mut self, module: &Module, dim: TensorDim) -> fmt::Result {
-        match dim {
-            TensorDim::Fixed(size) => write!(self.output, "{size}"),
-            TensorDim::Dynamic => self.output.write_char('?'),
-            TensorDim::Param(name) => {
-                self.output.write_char('%')?;
-                self.write_identifier(module, name)
-            }
-        }
-    }
-}
-
-impl Module {
-    pub fn display<'a>(&'a self, ctx: &'a Context) -> ModuleDisplay<'a> {
-        ModuleDisplay {
-            module: self,
-            ctx,
-            options: DumpOptions::default(),
-        }
-    }
-
-    pub fn display_with<'a>(&'a self, ctx: &'a Context, options: DumpOptions) -> ModuleDisplay<'a> {
-        ModuleDisplay {
-            module: self,
-            ctx,
-            options,
-        }
-    }
-
-    pub fn dump(&self, ctx: &Context) -> String {
-        self.display(ctx).to_string()
-    }
-}
-
-fn float_name(kind: FloatKind) -> &'static str {
-    match kind {
-        FloatKind::F16 => "f16",
-        FloatKind::BF16 => "bf16",
-        FloatKind::F32 => "f32",
-        FloatKind::F64 => "f64",
-        FloatKind::F80 => "f80",
-        FloatKind::F128 => "f128",
-        FloatKind::PpcF128 => "ppc_f128",
-    }
-}
-
-fn needs_quotes(name: &str) -> bool {
-    let mut chars = name.chars();
-    chars
-        .next()
-        .is_none_or(|c| !(c == '_' || c.is_alphabetic()))
-        || chars.any(|c| !(c == '_' || c == '.' || c == '-' || c.is_alphanumeric()))
 }

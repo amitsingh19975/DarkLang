@@ -4,7 +4,7 @@ use dark_lang_common::concurrent_pool::ConcurrentPool;
 use dashmap::DashMap;
 use parking_lot::RwLock;
 
-use crate::parser::op::{ArcDialect, DialectRegistry};
+use crate::old_parser::op::{ArcDialect, DialectRegistry};
 
 use super::{
     attr::{IrAttrDict, IrAttrKey, IrAttrValue},
@@ -48,7 +48,9 @@ impl Context {
     /// The `VmFunction` at `idx`.
     pub fn vm_func(&self, idx: super::ids::VmFunctionIndex) -> &crate::vm::VmFunction {
         use dark_lang_common::index::Index;
-        self.vm_funcs.get(idx.index()).expect("valid VmFunctionIndex")
+        self.vm_funcs
+            .get(idx.index())
+            .expect("valid VmFunctionIndex")
     }
 
     /// Get (or lazily create) a dialect extension store.

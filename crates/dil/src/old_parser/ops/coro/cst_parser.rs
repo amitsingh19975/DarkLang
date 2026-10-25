@@ -19,7 +19,7 @@ use dark_lang_diagnostics::{
 
 use crate::{
     lexer::tokens::IrTokenKind,
-    parser::{
+    old_parser::{
         op::{IrCstParser, IrDialect, ParseContext},
         state::Parser,
     },
@@ -242,9 +242,7 @@ impl CoroDialect {
                 }
                 self.parse_tail(p, true, false, e);
             }
-
         }
         true
     }
 }
-

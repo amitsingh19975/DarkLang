@@ -3,7 +3,7 @@ use dark_lang_diagnostics::{Color, Style, annotated_string::AnnotatedString, emi
 
 use crate::{
     lexer::tokens::IrTokenKind,
-    parser::{
+    old_parser::{
         cst::NodeKind,
         op::{IrCstParser, IrDialect, ParseContext},
         state::Parser,
@@ -779,11 +779,7 @@ impl Arm64Dialect {
     /// Accepts any numeric literal — integer (hex or decimal), negative
     /// (2's complement), or float (bit-reinterpreted as `f32`).
     /// Range validation is deferred to the IR validation pass.
-    fn parse_inst_encoding(
-        &self,
-        p: &mut Parser,
-        e: &Emitter<'_, TokenIndex>,
-    ) -> bool {
+    fn parse_inst_encoding(&self, p: &mut Parser, e: &Emitter<'_, TokenIndex>) -> bool {
         p.eat_literal(e)
     }
 

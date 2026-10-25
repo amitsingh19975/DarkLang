@@ -16,7 +16,7 @@
 
 use ahash::AHashSet;
 
-use crate::parser::ir::{
+use crate::old_parser::ir::{
     ids::{OpId, RegionId, ValueId},
     module::IrModule,
 };
@@ -31,7 +31,7 @@ fn collect_subtree(
     op: OpId,
     ops: &mut Vec<OpId>,
     regions: &mut Vec<RegionId>,
-    blocks: &mut Vec<crate::parser::ir::ids::BlockId>,
+    blocks: &mut Vec<crate::old_parser::ir::ids::BlockId>,
     values: &mut Vec<ValueId>,
 ) {
     ops.push(op);
@@ -63,7 +63,14 @@ fn erase_function(module: &mut IrModule, func_op: OpId) {
     let mut regions = Vec::new();
     let mut blocks = Vec::new();
     let mut values = Vec::new();
-    collect_subtree(module, func_op, &mut ops, &mut regions, &mut blocks, &mut values);
+    collect_subtree(
+        module,
+        func_op,
+        &mut ops,
+        &mut regions,
+        &mut blocks,
+        &mut values,
+    );
 
     // Detach the function op from the module body before freeing.
     module.unlink_op(func_op);

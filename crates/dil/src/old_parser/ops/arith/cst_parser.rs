@@ -1,12 +1,9 @@
 use dark_lang_common::lexer::token_buffer::TokenIndex;
-use dark_lang_diagnostics::{
-    emitter::Emitter,
-    errors::diganostic_error::ExpectedToken,
-};
+use dark_lang_diagnostics::{emitter::Emitter, errors::diganostic_error::ExpectedToken};
 
 use crate::{
     lexer::tokens::IrTokenKind,
-    parser::{
+    old_parser::{
         cst::NodeKind,
         op::{IrCstParser, IrDialect, ParseContext},
         state::{Parser, State},
@@ -50,11 +47,20 @@ impl ArithDialect {
             }
 
             // arith.extsi %a : !src to !dst  (and other casts)
-            ArithOp::Extsi | ArithOp::Extui | ArithOp::Extf
-            | ArithOp::Truncf | ArithOp::Trunci
-            | ArithOp::Sitofp | ArithOp::Uitofp | ArithOp::Fptosi | ArithOp::Fptoui
-            | ArithOp::Bitcast | ArithOp::IndexCast | ArithOp::IndexCastui
-            | ArithOp::ScalingExtf | ArithOp::ScalingTruncf => {
+            ArithOp::Extsi
+            | ArithOp::Extui
+            | ArithOp::Extf
+            | ArithOp::Truncf
+            | ArithOp::Trunci
+            | ArithOp::Sitofp
+            | ArithOp::Uitofp
+            | ArithOp::Fptosi
+            | ArithOp::Fptoui
+            | ArithOp::Bitcast
+            | ArithOp::IndexCast
+            | ArithOp::IndexCastui
+            | ArithOp::ScalingExtf
+            | ArithOp::ScalingTruncf => {
                 if !self.parse_cast_op(p, e) {
                     return false;
                 }
@@ -70,29 +76,73 @@ impl ArithDialect {
 
             // arith.select %cond, %a, %b : !type  (3 operands)
             ArithOp::Select => {
-                if !p.eat_value_id(e) { return false; }
-                if !p.expect(IrTokenKind::Comma, e) { return false; }
-                if !p.eat_value_id(e) { return false; }
-                if !p.expect(IrTokenKind::Comma, e) { return false; }
-                if !p.eat_value_id(e) { return false; }
+                if !p.eat_value_id(e) {
+                    return false;
+                }
+                if !p.expect(IrTokenKind::Comma, e) {
+                    return false;
+                }
+                if !p.eat_value_id(e) {
+                    return false;
+                }
+                if !p.expect(IrTokenKind::Comma, e) {
+                    return false;
+                }
+                if !p.eat_value_id(e) {
+                    return false;
+                }
                 self.parse_tail(p, true, false, e);
             }
 
             // All binary ops: %a, %b : !type
-            ArithOp::Add | ArithOp::Sub | ArithOp::Mul | ArithOp::Div
-            | ArithOp::Rem | ArithOp::Max | ArithOp::Min
-            | ArithOp::Addi | ArithOp::Subi | ArithOp::Muli
-            | ArithOp::Divui | ArithOp::Divsi | ArithOp::Remui | ArithOp::Remsi
-            | ArithOp::Ceildivsi | ArithOp::Ceildivui | ArithOp::Floordivsi
-            | ArithOp::MuliExtended | ArithOp::MulsiExtended | ArithOp::AdduiExtended
-            | ArithOp::Andi | ArithOp::Ori | ArithOp::Xori
-            | ArithOp::Shli | ArithOp::Shrui | ArithOp::Shrsi
-            | ArithOp::Maxsi | ArithOp::Maxui | ArithOp::Minsi | ArithOp::Minui
-            | ArithOp::Addf | ArithOp::Subf | ArithOp::Mulf | ArithOp::Divf | ArithOp::Remf
-            | ArithOp::Maximumf | ArithOp::Minimumf | ArithOp::Maxnumf | ArithOp::Minnumf => {
-                if !p.eat_value_id(e) { return false; }
-                if !p.expect(IrTokenKind::Comma, e) { return false; }
-                if !p.eat_value_id(e) { return false; }
+            ArithOp::Add
+            | ArithOp::Sub
+            | ArithOp::Mul
+            | ArithOp::Div
+            | ArithOp::Rem
+            | ArithOp::Max
+            | ArithOp::Min
+            | ArithOp::Addi
+            | ArithOp::Subi
+            | ArithOp::Muli
+            | ArithOp::Divui
+            | ArithOp::Divsi
+            | ArithOp::Remui
+            | ArithOp::Remsi
+            | ArithOp::Ceildivsi
+            | ArithOp::Ceildivui
+            | ArithOp::Floordivsi
+            | ArithOp::MuliExtended
+            | ArithOp::MulsiExtended
+            | ArithOp::AdduiExtended
+            | ArithOp::Andi
+            | ArithOp::Ori
+            | ArithOp::Xori
+            | ArithOp::Shli
+            | ArithOp::Shrui
+            | ArithOp::Shrsi
+            | ArithOp::Maxsi
+            | ArithOp::Maxui
+            | ArithOp::Minsi
+            | ArithOp::Minui
+            | ArithOp::Addf
+            | ArithOp::Subf
+            | ArithOp::Mulf
+            | ArithOp::Divf
+            | ArithOp::Remf
+            | ArithOp::Maximumf
+            | ArithOp::Minimumf
+            | ArithOp::Maxnumf
+            | ArithOp::Minnumf => {
+                if !p.eat_value_id(e) {
+                    return false;
+                }
+                if !p.expect(IrTokenKind::Comma, e) {
+                    return false;
+                }
+                if !p.eat_value_id(e) {
+                    return false;
+                }
                 self.parse_tail(p, true, false, e);
             }
         }
@@ -104,10 +154,13 @@ impl ArithDialect {
     fn parse_cmp_op(&self, p: &mut Parser, e: &Emitter<'_, TokenIndex>) -> bool {
         if !p.at(IrTokenKind::Identifier) {
             let found = p.peek_text().to_string();
-            e.error(p.pos(), ExpectedToken::message("a comparison predicate (eq, ne, slt, …)", &found))
-                .code(ExpectedToken::CODE)
-                .emit()
-                .ok();
+            e.error(
+                p.pos(),
+                ExpectedToken::message("a comparison predicate (eq, ne, slt, …)", &found),
+            )
+            .code(ExpectedToken::CODE)
+            .emit()
+            .ok();
             return false;
         }
         p.open_node(NodeKind::ArithPredicate);
@@ -117,9 +170,15 @@ impl ArithDialect {
         if !p.expect(IrTokenKind::Comma, e) {
             return false;
         }
-        if !p.eat_value_id(e) { return false; }
-        if !p.expect(IrTokenKind::Comma, e) { return false; }
-        if !p.eat_value_id(e) { return false; }
+        if !p.eat_value_id(e) {
+            return false;
+        }
+        if !p.expect(IrTokenKind::Comma, e) {
+            return false;
+        }
+        if !p.eat_value_id(e) {
+            return false;
+        }
         self.parse_tail(p, true, false, e);
         true
     }
@@ -135,7 +194,10 @@ impl ArithDialect {
             p.parse_native(State::Type, e);
             if !(p.at(IrTokenKind::Identifier) && p.peek_text() == "to") {
                 let found = p.peek_text().to_string();
-            e.error(p.pos(), ExpectedToken::message("`to` in cast type signature", &found))
+                e.error(
+                    p.pos(),
+                    ExpectedToken::message("`to` in cast type signature", &found),
+                )
                 .code(ExpectedToken::CODE)
                 .emit()
                 .ok();

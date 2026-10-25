@@ -1,12 +1,94 @@
-// Minimal DIL grammar smoke test.
-// Run: cargo run -p dark-lang-cli -- crates/cli/src/test_1.dil
+// Module-level aliases (parsed today).
+#opts = { fast = true, level = 3 : i32 }
+!Elem = f32
+!Buf  = memref<?xf32>
 
-#settings = { enabled = true, threshold = -1 };
-#copy = #settings;
-!Number = !i32;
+// ─────────────────────────────────────────────────────────────────────────────
+// Operations in MLIR syntax. The generic form parses today (see examples/dil/ops.dil);
+// the custom form below needs each dialect's own parser (func, arith, cf, memref,
+// scf, affine), so it stays commented out until those dialects exist.
+// ─────────────────────────────────────────────────────────────────────────────
 
-func.def @add(%lhs: !i32, %rhs: !i32) -> !i32 {
-^entry:
-    %sum = arith.addi %lhs, %rhs : !i32;
-    ctrl.ret %sum : !i32;
-}
+// generic form: quoted name, operands in parentheses, attribute dictionary,
+// then the function type (parses today)
+%a = "arith.addi"(%b, %c) : (i32, i32) -> i32
+
+// custom form: the dialect parses everything after the name
+// %a = arith.addi %b, %c : i32
+
+// module @kernels {
+//   memref.global @counter : memref<i32> = dense<0>
+//
+//   func.func @dot(%a: !Buf, %b: !Buf {llvm.noalias}, %n: index) -> f32 {
+//   ^entry:
+//     %zero = arith.constant 0 : index
+//     %acc0 = arith.constant 0.0 : f32
+//     cf.br ^loop(%zero, %acc0 : index, f32)
+//   ^loop(%i: index, %acc: f32):
+//     %cond = arith.cmpi slt, %i, %n : index
+//     cf.cond_br %cond, ^body(%i, %acc : index, f32), ^exit(%acc : f32)
+//   ^body(%j: index, %sum: f32):
+//     %x = memref.load %a[%j] : memref<?xf32>
+//     %y = memref.load %b[%j] : memref<?xf32>
+//     %p = arith.mulf %x, %y : f32
+//     %nsum = arith.addf %sum, %p : f32
+//     %one = arith.constant 1 : index
+//     %jn = arith.addi %j, %one : index
+//     cf.br ^loop(%jn, %nsum : index, f32)
+//   ^exit(%r: f32):
+//     func.return %r : f32
+//   }
+//
+//   func.func @scale(%m: memref<?x?xf32>, %f: f32) {
+//     %rank = memref.rank %m : memref<?x?xf32>
+//     %d0 = memref.dim %m, %c0 : memref<?x?xf32>
+//     memref.store %f, %m[%c0, %c0] : memref<?x?xf32>
+//     func.return
+//   }
+//
+//   func.func @alloc_demo(%n: index) -> memref<?xf32> {
+//     %p = memref.alloc(%n) {alignment = 64 : i64} : memref<?xf32>
+//     %old = memref.atomic_rmw addf %f, %p[%n] : (f32, memref<?xf32>) -> f32
+//     func.return %p : memref<?xf32>
+//   }
+//
+//   // a function that carries attributes, and a nested module
+//   func.func @const_mul(%x: i32, %v: i32) -> i32 attributes {inline = true} {
+//     %r = arith.muli %x, %v : i32
+//     func.return %r : i32
+//   }
+//
+//   module @nested {
+//     func.func @adder() -> i32 {
+//       %a = arith.constant 1 : i32
+//       %b = arith.constant 2 : i32
+//       %s = arith.addi %a, %b : i32
+//       func.return %s : i32
+//     }
+//   }
+//
+//   // switch with a case list
+//   func.func @dispatch(%sel: i32, %x: i32) -> i32 {
+//     cf.switch %sel : i32, [
+//       default: ^default,
+//       0: ^zero,
+//       1: ^inc
+//     ]
+//   ^zero:
+//     %z = arith.constant 0 : i32
+//     func.return %z : i32
+//   ^inc:
+//     %one = arith.constant 1 : i32
+//     %y = arith.addi %x, %one : i32
+//     func.return %y : i32
+//   ^default:
+//     func.return %x : i32
+//   }
+//
+//   // affine maps applied inline, defined and used in the same place
+//   func.func @affine_demo(%i: index, %n: index) -> index {
+//     %r = affine.apply #affine.map<(d0)[s0] -> (d0 + s0)>(%i)[%n]
+//     %m = affine.min #affine.map<(d0)[s0] -> (d0 + 32, s0)>(%i)[%n]
+//     func.return %r : index
+//   }
+// }

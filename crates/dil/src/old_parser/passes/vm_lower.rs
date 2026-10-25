@@ -15,7 +15,7 @@
 use dark_lang_common::lexer::token_buffer::TokenIndex;
 use dark_lang_diagnostics::emitter::Emitter;
 
-use crate::parser::ir::{
+use crate::old_parser::ir::{
     attr::{IrAttrKey, IrAttrValue},
     block::OpDetail,
     context::Context,
@@ -26,13 +26,13 @@ use crate::parser::ir::{
     operand::IrOperand,
     value::ValueDef,
 };
-use crate::parser::op::ParseContext;
-use crate::parser::ops::vm::VmOp;
-use crate::parser::pass::{
+use crate::old_parser::op::ParseContext;
+use crate::old_parser::ops::vm::VmOp;
+use crate::old_parser::pass::{
     analysis::AnalysisManager, anchor::OpAnchor, context::PassContext, op_ref::OpRefMut,
     pass::Pass, result::PassResult,
 };
-use crate::parser::rewrite::callgraph::{function_ops, top_level_functions};
+use crate::old_parser::rewrite::callgraph::{function_ops, top_level_functions};
 
 /// Lower every `#const` (comptime) function's body to `vm.*` where the owning
 /// dialect provides a mapping. In-place swap; returns the number of ops lowered.
@@ -130,7 +130,10 @@ fn const_size_literal(module: &IrModule, oid: OpId) -> Option<IrOperand> {
     let ValueDef::OpResult { op: def, .. } = module.value(v).def else {
         return None;
     };
-    if !matches!(module.get_string(module.op(def).op_name), "arith.const" | "vm.const") {
+    if !matches!(
+        module.get_string(module.op(def).op_name),
+        "arith.const" | "vm.const"
+    ) {
         return None;
     }
     match module.op(def).operands.first() {
@@ -167,7 +170,7 @@ impl Pass for VmLowerPass {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::parser::rewrite::clone_comptime_functions;
+    use crate::old_parser::rewrite::clone_comptime_functions;
     use crate::testing::compile;
 
     fn op_names_in(module: &IrModule, func_op: OpId) -> Vec<String> {
@@ -227,8 +230,14 @@ mod tests {
         let c = func_named(&r.module, "c").unwrap();
         let names = op_names_in(&r.module, c);
         // Literal size 64 → statically known → stack alloc.
-        assert!(names.contains(&"vm.alloca".to_string()), "own.alloca(const) → vm.alloca: {names:?}");
-        assert!(names.contains(&"vm.drop".to_string()), "own.drop → vm.drop: {names:?}");
+        assert!(
+            names.contains(&"vm.alloca".to_string()),
+            "own.alloca(const) → vm.alloca: {names:?}"
+        );
+        assert!(
+            names.contains(&"vm.drop".to_string()),
+            "own.drop → vm.drop: {names:?}"
+        );
     }
 
     #[test]
@@ -310,7 +319,10 @@ mod tests {
         lower_to_vm(&mut r.module, &ctx);
         let rt = func_named(&r.module, "rt").unwrap();
         let names = op_names_in(&r.module, rt);
-        assert!(names.contains(&"arith.addi".to_string()), "runtime stays arith: {names:?}");
+        assert!(
+            names.contains(&"arith.addi".to_string()),
+            "runtime stays arith: {names:?}"
+        );
     }
 
     #[test]
@@ -344,9 +356,18 @@ mod tests {
         // @shared$comptime (clone) lowered; runtime @shared stays arith.
         let clone = func_named(&r.module, "shared$comptime").expect("clone present");
         let clone_names = op_names_in(&r.module, clone);
-        assert!(clone_names.contains(&"vm.addi".to_string()), "clone lowered: {clone_names:?}");
-        assert!(clone_names.contains(&"vm.const".to_string()), "clone lowered: {clone_names:?}");
-        assert!(clone_names.contains(&"vm.ret".to_string()), "ctrl lowered: {clone_names:?}");
+        assert!(
+            clone_names.contains(&"vm.addi".to_string()),
+            "clone lowered: {clone_names:?}"
+        );
+        assert!(
+            clone_names.contains(&"vm.const".to_string()),
+            "clone lowered: {clone_names:?}"
+        );
+        assert!(
+            clone_names.contains(&"vm.ret".to_string()),
+            "ctrl lowered: {clone_names:?}"
+        );
 
         // @ct is #const → lowered in place (not cloned); its call to
         // @shared$comptime lowers to vm.call.
@@ -358,6 +379,9 @@ mod tests {
 
         let shared = func_named(&r.module, "shared").unwrap();
         let shared_names = op_names_in(&r.module, shared);
-        assert!(shared_names.contains(&"arith.addi".to_string()), "runtime stays arith: {shared_names:?}");
+        assert!(
+            shared_names.contains(&"arith.addi".to_string()),
+            "runtime stays arith: {shared_names:?}"
+        );
     }
 }

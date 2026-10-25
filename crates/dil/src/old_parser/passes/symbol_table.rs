@@ -9,7 +9,7 @@ use dark_lang_diagnostics::{
 };
 use smallvec::SmallVec;
 
-use crate::parser::{
+use crate::old_parser::{
     ir::{
         block::Op,
         context::Context,
@@ -20,13 +20,13 @@ use crate::parser::{
         types::{IrType, IrTypeSig},
     },
     op::{CallTarget, OpFlags},
-    passes::{
-        subtype::{Subst, assignable, assignable_cost},
-        type_inference::fmt_ty,
-    },
     pass::{
         AnalysisPreservation, OpAnchor, OpRefMut, Pass, PassContext, PassResult,
         analysis::AnalysisManager,
+    },
+    passes::{
+        subtype::{Subst, assignable, assignable_cost},
+        type_inference::fmt_ty,
     },
     state::diag,
     utils::closest_match,
@@ -443,7 +443,11 @@ fn check_call(
         .unwrap_or_else(|| module.get_token_span(op.src_token));
 
     // Arity.
-    let arity_bad = if variadic { n_args < fixed } else { n_args != fixed };
+    let arity_bad = if variadic {
+        n_args < fixed
+    } else {
+        n_args != fixed
+    };
     if arity_bad {
         *errors += 1;
         let expected = if variadic {
@@ -597,7 +601,9 @@ fn suggest_symbol(
     let sig = call_sig?;
     let mut ranked: Vec<(u32, String)> = Vec::new();
     for &(n, op) in &entries {
-        let Some(f) = module.op_func(op) else { continue };
+        let Some(f) = module.op_func(op) else {
+            continue;
+        };
         if f.params.len() != sig.inputs.len() || f.ret_ty.len() != sig.outputs.len() {
             continue;
         }

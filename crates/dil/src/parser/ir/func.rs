@@ -1,13 +1,12 @@
-use dark_lang_common::value_store::IdentifierId;
+use dark_lang_common::{index::Index, value_store::IdentifierId};
+use smallvec::{SmallVec, smallvec};
 
 use super::{
     ids::{AttrId, OpId, RegionId, TypeId},
     loc::TokenSpanIndex,
     op::Param,
-    types::TypeParam,
 };
 
-/// Symbol visibility on `func.def`, and `global`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Visibility {
     #[default]
@@ -19,52 +18,59 @@ pub enum Visibility {
 bitflags::bitflags! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
     pub struct FuncFlags: u32 {
-        const EXTERN     = 1 << 0;
-        const GENERIC    = 1 << 1;
-        const INLINE     = 1 << 2;
-        const NORETURN   = 1 << 3;
-        const CONST_EVAL = 1 << 4;  // #const func.def — all calls must be CT
-        const VARIADIC   = 1 << 5;  // trailing `...` — accepts ≥ params.len() args
+        const GENERIC    = 1 << 0;
+        const INLINE     = 1 << 1;
+        const NORETURN   = 1 << 2;
+        const VARIADIC   = 1 << 3;  // trailing `...`: accepts >= params.len() args
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FuncInfo {
     pub name: IdentifierId,
-    pub type_params: Vec<TypeParam>,
-    pub params: Vec<Param>,
-    pub ret_ty: Vec<TypeId>,
-
-    pub ret_type_tokens: Vec<TokenSpanIndex>,
+    pub name_span: TokenSpanIndex,
+    pub params: SmallVec<[Param; 1]>,
+    pub ret_ty: SmallVec<[(TypeId, TokenSpanIndex); 1]>,
     pub flags: FuncFlags,
     pub visibility: Visibility,
     pub attrs: AttrId,
-    pub src_token: TokenSpanIndex,
-    pub name_token: TokenSpanIndex,
 
-    /// The function body region (`RegionId::INVALID` for forward declarations).
     pub body: RegionId,
-
-    /// Back-reference to the defining op.
-    pub op: OpId,
+    pub parent: OpId,
 }
 
 impl FuncInfo {
     pub fn new_empty(name: IdentifierId, attrs: AttrId) -> Self {
         Self {
             name,
-            type_params: Vec::new(),
-            params: Vec::new(),
-            ret_ty: Vec::new(),
-            ret_type_tokens: Vec::new(),
+            name_span: TokenSpanIndex::INVALID,
+            params: smallvec![],
+            ret_ty: smallvec![],
             flags: FuncFlags::empty(),
             visibility: Visibility::default(),
             attrs,
-            src_token: TokenSpanIndex::INVALID,
-            name_token: TokenSpanIndex::INVALID,
             body: RegionId::INVALID,
-            op: OpId::INVALID,
-            // vm: None,
+            parent: OpId::INVALID,
         }
+    }
+
+    pub fn is_extern(&self) -> bool {
+        return !self.body.is_valid();
+    }
+
+    pub fn is_generic(&self) -> bool {
+        return self.flags.contains(FuncFlags::GENERIC);
+    }
+
+    pub fn is_inline(&self) -> bool {
+        return self.flags.contains(FuncFlags::INLINE);
+    }
+
+    pub fn is_noreturn(&self) -> bool {
+        return self.flags.contains(FuncFlags::NORETURN);
+    }
+
+    pub fn is_variadic(&self) -> bool {
+        return self.flags.contains(FuncFlags::VARIADIC);
     }
 }

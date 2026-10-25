@@ -1,7 +1,7 @@
 use dark_lang_adt::arena::Arena;
 use dark_lang_common::value_store::{IdentifierId, StringLiteralId, ValueStore};
 
-use crate::parser::{TokenizedBuffer, op::DialectRegistry};
+use crate::old_parser::{TokenizedBuffer, op::DialectRegistry};
 
 use super::{
     attr::IrAttrValue,
@@ -117,8 +117,8 @@ impl IrModule {
         let mut op = Op::new(name);
         // module is isolated-from-above (nothing above it) and the root symbol
         // scope (holds top-level `@`-named symbols).
-        op.flags |= crate::parser::op::OpFlags::ISOLATED_FROM_ABOVE
-            | crate::parser::op::OpFlags::IS_SYMBOL_TABLE;
+        op.flags |= crate::old_parser::op::OpFlags::ISOLATED_FROM_ABOVE
+            | crate::old_parser::op::OpFlags::IS_SYMBOL_TABLE;
         let root = self.ops.insert(op);
         self.root = root;
 
@@ -338,7 +338,7 @@ impl IrModule {
 
     /// The integer opcode of a `vm.*` op, if this op is one. Hot-path dispatch
     /// (interpreter / encoder / lowering) reads this instead of the op-name.
-    pub fn op_vm(&self, id: OpId) -> Option<crate::parser::ops::vm::VmOp> {
+    pub fn op_vm(&self, id: OpId) -> Option<crate::old_parser::ops::vm::VmOp> {
         match self.ops[id].detail {
             OpDetail::Vm(code) => Some(code),
             _ => None,

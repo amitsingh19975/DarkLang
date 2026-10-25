@@ -1,10 +1,13 @@
-use dark_lang_common::lexer::token_buffer::TokenIndex;
+use dark_lang_common::{
+    index::Index,
+    lexer::token_buffer::{TokenIndex, TokenKind},
+};
 use dark_lang_diagnostics::{
     annotated_string::AnnotatedString,
     basic::DiagnosticBuilder,
     errors::{
         IntoDiag,
-        diganostic_error::{ExpectedToken, OperandTypeMismatch, UnexpectedToken, UnknownOp},
+        diganostic_error::{DuplicateAlias, ExpectedToken, FirstAlias, UnknownAsmArch, UnknownOp},
     },
     span::Span,
 };
@@ -16,29 +19,68 @@ use crate::{
 
 use super::parser::Parser;
 
+/// After this many diagnostics in one file the rest are dropped (with one notice). Broken
+/// input can otherwise produce a diagnostic per token, each rendering its source line.
+pub const MAX_ERRORS: u32 = 100;
+
 impl Parser<'_, '_, '_> {
-    pub(super) fn emit_at(&mut self, at: TokenIndex, diag: impl IntoDiag) {
-        self.has_error = true;
-        self.emitter.error(at, diag).emit().ok();
+    /// Decide whether a diagnostic at `at` is shown, and record that there was an error.
+    /// Dropped while recovering from an earlier one (until a token is consumed normally) and
+    /// once [`MAX_ERRORS`] were shown.
+    pub(super) fn admit_error(&mut self, at: TokenIndex) -> bool {
+        self.had_error = true;
+        if self.panic_mode || self.error_count >= MAX_ERRORS {
+            return false;
+        }
+        self.panic_mode = true;
+        self.error_count += 1;
+        if self.error_count == MAX_ERRORS {
+            // shown after the last real one, so the cut-off is explained where it happens
+            let notice = AnnotatedString::builder()
+                .plain("too many errors; further errors in this file are not shown")
+                .build();
+            self.emitter.error(at, notice).emit().ok();
+        }
+        true
     }
 
-    /// `expected X, found <cur>` — E044. **Single-span** case: the "expected"
-    /// thing has no location (it isn't in the source), so this is just the
-    /// primary marker + the E044 message (whose `expected(..)`/`found(..)` TEXT
-    /// roles style the words). For a *two-span* mismatch, use the LABEL roles
-    /// (`err_type_mismatch` below).
+    /// Single funnel for every parse diagnostic: attaches syntax help, and drops reports
+    /// until a token is consumed normally (one mistake prints one error, not a cascade). The error flag is set either way.
+    pub(super) fn report<F>(&mut self, at: TokenIndex, diag: impl IntoDiag, enrich: F)
+    where
+        F: for<'d> FnOnce(DiagnosticBuilder<'d, TokenIndex>) -> DiagnosticBuilder<'d, TokenIndex>,
+    {
+        if !self.admit_error(at) {
+            return;
+        }
+
+        // the end-of-file token has no source span to draw: point at the last real token
+        let at = if at.value() > 0 && self.buf.get_kind(at).is_file_end() {
+            TokenIndex::new(at.value() - 1)
+        } else {
+            at
+        };
+
+        let mut builder = self.emitter.error(at, diag);
+        if let Some(help) = self.active_syntax_help() {
+            builder = builder.help(help);
+        }
+        enrich(builder).emit().ok();
+    }
+
+    pub(super) fn emit_at(&mut self, at: TokenIndex, diag: impl IntoDiag) {
+        self.report(at, diag, |b| b);
+    }
+
+    fn active_syntax_help(&self) -> Option<AnnotatedString> {
+        self.syntax_help.last().map(|build| build())
+    }
+
     pub fn err_expected(&mut self, expected: &str) {
         let found = self.cur_text().into_owned();
         self.emit_at(self.pos, ExpectedToken::diag(expected, &found));
     }
 
-    /// Like `expect`, but the caller ENRICHES the `expected …, found …` (E044)
-    /// diagnostic via a closure before it's emitted — add a help, note, label,
-    /// fix, whatever. One hook instead of an `expect_syntax`/`expect_note`/… zoo.
-    ///
-    /// ```ignore
-    /// p.expect_with(T::Comma, |d| d.help("syntax: `%r = arith.add %a, %b : !T`"));
-    /// ```
     pub fn expect_with<F>(&mut self, k: IrTokenKind, enrich: F) -> bool
     where
         F: for<'d> FnOnce(DiagnosticBuilder<'d, TokenIndex>) -> DiagnosticBuilder<'d, TokenIndex>,
@@ -46,18 +88,12 @@ impl Parser<'_, '_, '_> {
         if self.eat(k) {
             return true;
         }
-        self.has_error = true;
         let found = self.cur_text().into_owned();
         let label = Self::token_label(k);
-        let builder = self
-            .emitter
-            .error(self.pos, ExpectedToken::diag(&label, &found));
-        enrich(builder).emit().ok();
+        self.report(self.pos, ExpectedToken::diag(&label, &found), enrich);
         false
     }
 
-    /// Like `expect_kw`, but the caller enriches the diagnostic via a closure
-    /// (e.g. an op-`syntax:` help), same as [`expect_with`].
     pub fn expect_kw_with<F>(&mut self, kw: &str, enrich: F) -> bool
     where
         F: for<'d> FnOnce(DiagnosticBuilder<'d, TokenIndex>) -> DiagnosticBuilder<'d, TokenIndex>,
@@ -66,69 +102,53 @@ impl Parser<'_, '_, '_> {
             self.bump_any();
             return true;
         }
-        self.has_error = true;
         let found = self.cur_text().into_owned();
         let expected = format!("`{kw}`");
-        let builder = self
-            .emitter
-            .error(self.pos, ExpectedToken::diag(&expected, &found));
-        enrich(builder).emit().ok();
+        self.report(self.pos, ExpectedToken::diag(&expected, &found), enrich);
         false
     }
 
-    /// **Two real spans** → underline both with `LabelRole` glyphs: `═` on the
-    /// expected side, `╍` on the found side. This is what `expected_at_loc` /
-    /// `found_at_loc` are for — distinct from the message TEXT roles. (Operand
-    /// type checks run in a later verify pass, but the emitter + label API are
-    /// identical; shown here as the canonical two-span pattern.)
-    ///
-    /// ```text
-    /// error[E051]: operand 1 of `arith.addi` has the wrong type
-    ///  4 │   %r = arith.addi %a, %b : !i32
-    ///    │                   ══        expected !i32
-    ///    │                       ╍╍    found !f32
-    /// ```
-    pub fn err_type_mismatch(
+    /// `name` was already defined at token `first`.
+    pub fn err_duplicate_alias(
         &mut self,
+        kind: &str,
+        name: &str,
         at: TokenIndex,
-        idx: usize,
-        op: &str,
-        expected_ty: &str,
-        expected_tok: TokenIndex,
-        found_ty: &str,
-        found_tok: TokenIndex,
+        first: TokenIndex,
     ) {
-        self.has_error = true;
-
-        self.emitter
-            .error(
-                at,
-                OperandTypeMismatch::diag(idx, op, expected_ty, found_ty),
-            )
-            .expected_at_loc(
-                expected_tok,
-                AnnotatedString::builder()
-                    .plain("expected ")
-                    .code(expected_ty)
-                    .build(),
-            )
-            .found_at_loc(
-                found_tok,
-                AnnotatedString::builder()
-                    .plain("found ")
-                    .code(found_ty)
-                    .build(),
-            )
-            .emit()
-            .ok();
+        // the form is fine, only the name clashes: skip the enclosing rule's syntax help
+        let help = std::mem::take(&mut self.syntax_help);
+        self.report(at, DuplicateAlias::diag(name, kind), |b| {
+            b.group(|g| g.note_at_loc(first, FirstAlias::diag(name).message))
+        });
+        self.syntax_help = help;
     }
 
-    pub fn err_unexpected(&mut self) {
-        let tok = self.cur_text().into_owned();
-        self.emit_at(self.pos, UnexpectedToken::diag(&tok));
+    /// `asm.block <name>` names no registered architecture; offers the closest known one.
+    pub fn err_unknown_asm_arch(&mut self, at: TokenIndex, name: &str, known: &[String]) {
+        let refs: Vec<&str> = known.iter().map(String::as_str).collect();
+        self.report(at, UnknownAsmArch::diag(name), |b| {
+            let help = match closest_match(name, &refs, 3) {
+                Some((suggested, _)) => AnnotatedString::builder()
+                    .plain("did you mean ")
+                    .expected(format!("`{suggested}`"))
+                    .plain("?")
+                    .build(),
+                None => AnnotatedString::builder()
+                    .plain("known architectures: ")
+                    .expected(humanize_list_truncated(
+                        refs.iter().map(|s| format!("`{s}`")),
+                        ListKind::Conjunction,
+                        8,
+                        4,
+                        2,
+                    ))
+                    .build(),
+            };
+            b.help(help)
+        });
     }
 
-    /// `expected one of a, b or c` — humanized follow-set.
     pub fn err_expected_one_of(&mut self, expected: &[&str]) {
         let list =
             humanize_list_truncated(expected.iter().copied(), ListKind::Disjunction, 6, 3, 2);
@@ -136,9 +156,6 @@ impl Parser<'_, '_, '_> {
         self.emit_at(self.pos, ExpectedToken::diag(&list, &found));
     }
 
-    /// The rich one. `name_tok` = first token of the op name; `name` = joined
-    /// `dialect.op`; `dialect` = short prefix ("arith"); `valid` = all op names in
-    /// that dialect (empty when the *dialect itself* is unknown).
     pub fn emit_unknown_op(
         &mut self,
         name: &str,
@@ -146,9 +163,10 @@ impl Parser<'_, '_, '_> {
         dialect: &str,
         valid: &[&str],
     ) {
-        self.has_error = true;
+        if !self.admit_error(name_tok) {
+            return;
+        }
 
-        // "unknown `arith` op `arith.addd`" — dialect as code, bad name as found.
         let message = AnnotatedString::builder()
             .plain("unknown ")
             .code(dialect)
@@ -163,7 +181,6 @@ impl Parser<'_, '_, '_> {
             .set_primary_marker_len(name.len());
 
         match closest_match(name, valid, 3) {
-            // close spelling → single confident suggestion, underlining the name
             Some((suggested, dist)) => {
                 let confidence = match dist {
                     1 => "1 character off",
@@ -179,7 +196,7 @@ impl Parser<'_, '_, '_> {
                     .build();
                 b = b.help_relative(Span::new(0, name.len()), hint);
             }
-            // no close match, but we know the dialect's ops → list them
+
             None if !valid.is_empty() => {
                 let (prefixed, direct): (Vec<&str>, Vec<&str>) = valid
                     .iter()
@@ -225,19 +242,20 @@ impl Parser<'_, '_, '_> {
                 }
                 b = b.help(help.build());
             }
-            None => {} // unknown dialect / no candidates — the note below carries it
+            None => {}
         }
 
-        // always: how to declare a custom dialect
-        b = b.note(
-            AnnotatedString::builder()
-                .plain("if ")
-                .identifier(name)
-                .plain(" is from a custom dialect, declare it with ")
-                .code(format!("dialect @{dialect} {{ … }}"))
-                .plain(" at the top of the file.")
-                .build(),
-        );
+        // TODO: enable or improve this annotaion when we can have custom dialect or plugin
+        //       system.
+        // b = b.note(
+        //     AnnotatedString::builder()
+        //         .plain("if ")
+        //         .identifier(name)
+        //         .plain(" is from a custom dialect, declare it with ")
+        //         .code(format!("dialect @{dialect} {{ … }}"))
+        //         .plain(" at the top of the file.")
+        //         .build(),
+        // );
 
         b.emit().ok();
     }

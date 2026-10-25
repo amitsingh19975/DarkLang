@@ -27,7 +27,9 @@
 
 use ahash::AHashMap;
 
-use crate::parser::ir::{
+use super::callgraph::{collect_global_refs, function_ops, top_level_functions};
+use super::comptime_mark::{comptime_executed_ops, mark_comptime_functions};
+use crate::old_parser::ir::{
     block::{Block, Op, OpDetail, Region},
     context::Context,
     func::{FuncFlags, FuncInfo},
@@ -37,8 +39,6 @@ use crate::parser::ir::{
     operand::IrOperand,
     value::{IrValue, ValueDef},
 };
-use super::callgraph::{collect_global_refs, function_ops, top_level_functions};
-use super::comptime_mark::{comptime_executed_ops, mark_comptime_functions};
 
 use ahash::AHashSet;
 
@@ -164,7 +164,13 @@ impl<'a> Cloner<'a> {
                 let results: Vec<ValueId> = self.module.op(oop).results.clone();
                 for &r in &results {
                     // def.op patched in Pass B once the new op id exists.
-                    let nv = self.alloc_value_like(r, ValueDef::OpResult { op: OpId::INVALID, index: 0 });
+                    let nv = self.alloc_value_like(
+                        r,
+                        ValueDef::OpResult {
+                            op: OpId::INVALID,
+                            index: 0,
+                        },
+                    );
                     self.value_map.insert(r, nv);
                 }
             }
@@ -237,8 +243,7 @@ impl<'a> Cloner<'a> {
         };
 
         let new_results: Vec<ValueId> = results.iter().map(|&r| self.map_val(r)).collect();
-        let new_operands: Vec<IrOperand> =
-            operands.iter().map(|o| self.clone_operand(o)).collect();
+        let new_operands: Vec<IrOperand> = operands.iter().map(|o| self.clone_operand(o)).collect();
 
         let mut new_op = Op::new(op_name);
         new_op.dialect = dialect;
@@ -314,7 +319,10 @@ fn clone_function(
         )
     };
     let old_sym = module.op(func_op).sym_name;
-    let new_sym = renames.get(&old_sym).copied().expect("rename for marked fn");
+    let new_sym = renames
+        .get(&old_sym)
+        .copied()
+        .expect("rename for marked fn");
     let (op_name, op_dialect, op_flags) = {
         let o = module.op(func_op);
         (o.op_name, o.dialect, o.flags)
@@ -446,7 +454,10 @@ fn runtime_used(module: &IrModule, ctx: &Context, marked: &AHashSet<OpId>) -> AH
 
 /// Rewrite comptime symbol references (`@g → @g$comptime`) inside one operand,
 /// in place. Recurses into block-ref args.
-fn rewrite_global_in_place(operand: &mut IrOperand, renames: &AHashMap<IdentifierId, IdentifierId>) {
+fn rewrite_global_in_place(
+    operand: &mut IrOperand,
+    renames: &AHashMap<IdentifierId, IdentifierId>,
+) {
     match operand {
         IrOperand::Global(name) => {
             if let Some(&new) = renames.get(name) {
@@ -661,8 +672,14 @@ mod tests {
         let shared_c = r.module.intern_ident("shared$comptime");
         let shared = r.module.intern_ident("shared");
         // @ct (comptime) → @shared$comptime; @rt (runtime) → @shared.
-        assert!(refs_in(ct).contains(&shared_c), "@ct should call @shared$comptime");
-        assert!(refs_in(rt).contains(&shared), "@rt should still call @shared");
+        assert!(
+            refs_in(ct).contains(&shared_c),
+            "@ct should call @shared$comptime"
+        );
+        assert!(
+            refs_in(rt).contains(&shared),
+            "@rt should still call @shared"
+        );
     }
 
     #[test]

@@ -7,13 +7,13 @@ use dark_lang_adt::dom_tree::{Cfg, NodeIndex};
 use dark_lang_common::analysis::liveness::{BlockDefs, LiveDefs, LivenessInfo};
 use dark_lang_common::value_store::IdentifierId;
 
-use crate::parser::ir::{
+use crate::old_parser::ir::{
     ids::{BlockId, OpId, ValueId},
     module::IrModule,
     operand::IrOperand,
 };
-use crate::parser::pass::dominance::{CfgNode, RegionCfg};
-use crate::parser::pass::use_def::for_each_ssa_use;
+use crate::old_parser::pass::dominance::{CfgNode, RegionCfg};
+use crate::old_parser::pass::use_def::for_each_ssa_use;
 
 use super::insn::Slot;
 

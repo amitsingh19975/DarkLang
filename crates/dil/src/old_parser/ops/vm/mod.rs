@@ -16,7 +16,7 @@
 //!   0x800 ownership · 0x900 big-int · 0xA00 big-float · 0xC00 concurrency ·
 //!   0xF00 trap/debug.
 
-use crate::parser::op::{IrDialect, MatchRule, OpFlags};
+use crate::old_parser::op::{IrDialect, MatchRule, OpFlags};
 
 /// Integer opcode — the canonical identity of a `vm.*` op.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -44,9 +44,9 @@ pub enum VmOp {
     MaxUI = 0x012,
     MinSI = 0x013,
     MinUI = 0x014,
-    AddUIExt = 0x015,  // (sum, carry)        — arith.addui_extended
-    MulUIExt = 0x016,  // (low, high) unsigned — arith.muli_extended
-    MulSIExt = 0x017,  // (low, high) signed   — arith.mulsi_extended
+    AddUIExt = 0x015, // (sum, carry)        — arith.addui_extended
+    MulUIExt = 0x016, // (low, high) unsigned — arith.muli_extended
+    MulSIExt = 0x017, // (low, high) signed   — arith.mulsi_extended
 
     // ── Float fast ALU (f32/f64, native) ────────────────────── 0x100..
     AddF = 0x100,
@@ -57,7 +57,7 @@ pub enum VmOp {
     NegF = 0x105,
     MaximumF = 0x106, // IEEE maximum (NaN-propagating) — arith.maximumf
     MinimumF = 0x107,
-    MaxNumF = 0x108,  // returns the non-NaN operand — arith.maxnumf
+    MaxNumF = 0x108, // returns the non-NaN operand — arith.maxnumf
     MinNumF = 0x109,
 
     // ── Constants + casts ───────────────────────────────────── 0x200..
@@ -66,12 +66,12 @@ pub enum VmOp {
     ExtSI = 0x202,
     ExtUI = 0x203,
     BitCast = 0x204,
-    SIToF = 0x205, // signed int → float    (arith.sitofp)
-    UIToF = 0x206, // unsigned int → float  (arith.uitofp)
-    FToSI = 0x207, // float → signed int    (arith.fptosi)
-    FToUI = 0x208, // float → unsigned int  (arith.fptoui)
-    TruncF = 0x209, // float → narrower float
-    ExtF = 0x20A,   // float → wider float
+    SIToF = 0x205,       // signed int → float    (arith.sitofp)
+    UIToF = 0x206,       // unsigned int → float  (arith.uitofp)
+    FToSI = 0x207,       // float → signed int    (arith.fptosi)
+    FToUI = 0x208,       // float → unsigned int  (arith.fptoui)
+    TruncF = 0x209,      // float → narrower float
+    ExtF = 0x20A,        // float → wider float
     IndexCast = 0x20B,   // int ↔ index, signed
     IndexCastUI = 0x20C, // int ↔ index, unsigned
     ScalingExtF = 0x20D,
@@ -499,15 +499,13 @@ impl VmOp {
             AddI | SubI | MulI | DivSI | DivUI | RemSI | RemUI | AndI | OrI | XorI | ShlI
             | ShrLI | ShrAI | NegI | CeilDivSI | CeilDivUI | FloorDivSI | MaxSI | MaxUI | MinSI
             | MinUI | AddUIExt | MulUIExt | MulSIExt | AddF | SubF | MulF | DivF | RemF | NegF
-            | MaximumF | MinimumF | MaxNumF | MinNumF | Const | TruncI | ExtSI | ExtUI | BitCast
-            | SIToF | UIToF | FToSI | FToUI | TruncF | ExtF | IndexCast | IndexCastUI | ScalingExtF
-            | ScalingTruncF | BigToI | BigToF | IToBig | FToBig | CmpI | CmpF | CmpBig | CmpBigF
-            | Select | Ref | Copy | VAdd | VSub | VMul | VDiv | Splat | Shuffle | Extract | Insert
-            | AddBig | SubBig
-            | MulBig | DivBig | RemBig | AndBig | OrBig | XorBig | ShlBig | ShrBig | NegBig
-            | AddBigF | SubBigF | MulBigF | DivBigF | NegBigF | Alloc | Alloca | Math => {
-                OpFlags::PURE
-            }
+            | MaximumF | MinimumF | MaxNumF | MinNumF | Const | TruncI | ExtSI | ExtUI
+            | BitCast | SIToF | UIToF | FToSI | FToUI | TruncF | ExtF | IndexCast | IndexCastUI
+            | ScalingExtF | ScalingTruncF | BigToI | BigToF | IToBig | FToBig | CmpI | CmpF
+            | CmpBig | CmpBigF | Select | Ref | Copy | VAdd | VSub | VMul | VDiv | Splat
+            | Shuffle | Extract | Insert | AddBig | SubBig | MulBig | DivBig | RemBig | AndBig
+            | OrBig | XorBig | ShlBig | ShrBig | NegBig | AddBigF | SubBigF | MulBigF | DivBigF
+            | NegBigF | Alloc | Alloca | Math => OpFlags::PURE,
 
             Load | ArrayLoad | FieldLoad | VLoad => OpFlags::MAY_LOAD,
             Store | ArrayStore | FieldStore | VStore => OpFlags::MAY_STORE,
@@ -564,7 +562,9 @@ impl IrDialect for VmDialect {
     }
 
     fn flags(&self, name: &str) -> OpFlags {
-        VmOp::parse(name).map(VmOp::flags).unwrap_or(OpFlags::empty())
+        VmOp::parse(name)
+            .map(VmOp::flags)
+            .unwrap_or(OpFlags::empty())
     }
 }
 
@@ -573,32 +573,132 @@ mod tests {
     use super::*;
 
     const ALL: &[VmOp] = &[
-        VmOp::AddI, VmOp::SubI, VmOp::MulI, VmOp::DivSI, VmOp::DivUI, VmOp::RemSI, VmOp::RemUI,
-        VmOp::AndI, VmOp::OrI, VmOp::XorI, VmOp::ShlI, VmOp::ShrLI, VmOp::ShrAI, VmOp::NegI,
-        VmOp::CeilDivSI, VmOp::CeilDivUI, VmOp::FloorDivSI, VmOp::MaxSI, VmOp::MaxUI, VmOp::MinSI,
-        VmOp::MinUI, VmOp::AddUIExt, VmOp::MulUIExt, VmOp::MulSIExt,
-        VmOp::AddF, VmOp::SubF, VmOp::MulF, VmOp::DivF, VmOp::RemF, VmOp::NegF, VmOp::MaximumF,
-        VmOp::MinimumF, VmOp::MaxNumF, VmOp::MinNumF,
-        VmOp::Const, VmOp::TruncI, VmOp::ExtSI, VmOp::ExtUI, VmOp::BitCast, VmOp::SIToF, VmOp::UIToF,
-        VmOp::FToSI, VmOp::FToUI, VmOp::TruncF, VmOp::ExtF, VmOp::IndexCast, VmOp::IndexCastUI,
-        VmOp::ScalingExtF, VmOp::ScalingTruncF, VmOp::BigToI, VmOp::BigToF, VmOp::IToBig, VmOp::FToBig,
-        VmOp::Ret, VmOp::Br, VmOp::CondBr, VmOp::Switch,
-        VmOp::Load, VmOp::Store, VmOp::ArrayLoad, VmOp::ArrayStore, VmOp::FieldLoad, VmOp::FieldStore,
-        VmOp::MemCpy, VmOp::MemMove,
-        VmOp::Call, VmOp::CallIndirect, VmOp::Ref, VmOp::FfiCall, VmOp::Asm,
-        VmOp::VAdd, VmOp::VSub, VmOp::VMul, VmOp::VDiv, VmOp::VLoad, VmOp::VStore, VmOp::Splat,
-        VmOp::Shuffle, VmOp::Extract, VmOp::Insert,
-        VmOp::CmpI, VmOp::CmpF, VmOp::CmpBig, VmOp::CmpBigF, VmOp::Select,
-        VmOp::Alloc, VmOp::Move, VmOp::Copy, VmOp::Borrow, VmOp::BorrowMut, VmOp::Reborrow,
-        VmOp::EndBorrow, VmOp::Drop, VmOp::Consume, VmOp::Alloca,
-        VmOp::AddBig, VmOp::SubBig, VmOp::MulBig, VmOp::DivBig, VmOp::RemBig, VmOp::AndBig,
-        VmOp::OrBig, VmOp::XorBig, VmOp::ShlBig, VmOp::ShrBig, VmOp::NegBig,
-        VmOp::AddBigF, VmOp::SubBigF, VmOp::MulBigF, VmOp::DivBigF, VmOp::NegBigF,
-        VmOp::ThreadSpawn, VmOp::ThreadJoin, VmOp::Yield, VmOp::AtomicLoad, VmOp::AtomicStore,
-        VmOp::AtomicRmw, VmOp::Fence, VmOp::MutexLock, VmOp::MutexUnlock, VmOp::CoroSwitch,
+        VmOp::AddI,
+        VmOp::SubI,
+        VmOp::MulI,
+        VmOp::DivSI,
+        VmOp::DivUI,
+        VmOp::RemSI,
+        VmOp::RemUI,
+        VmOp::AndI,
+        VmOp::OrI,
+        VmOp::XorI,
+        VmOp::ShlI,
+        VmOp::ShrLI,
+        VmOp::ShrAI,
+        VmOp::NegI,
+        VmOp::CeilDivSI,
+        VmOp::CeilDivUI,
+        VmOp::FloorDivSI,
+        VmOp::MaxSI,
+        VmOp::MaxUI,
+        VmOp::MinSI,
+        VmOp::MinUI,
+        VmOp::AddUIExt,
+        VmOp::MulUIExt,
+        VmOp::MulSIExt,
+        VmOp::AddF,
+        VmOp::SubF,
+        VmOp::MulF,
+        VmOp::DivF,
+        VmOp::RemF,
+        VmOp::NegF,
+        VmOp::MaximumF,
+        VmOp::MinimumF,
+        VmOp::MaxNumF,
+        VmOp::MinNumF,
+        VmOp::Const,
+        VmOp::TruncI,
+        VmOp::ExtSI,
+        VmOp::ExtUI,
+        VmOp::BitCast,
+        VmOp::SIToF,
+        VmOp::UIToF,
+        VmOp::FToSI,
+        VmOp::FToUI,
+        VmOp::TruncF,
+        VmOp::ExtF,
+        VmOp::IndexCast,
+        VmOp::IndexCastUI,
+        VmOp::ScalingExtF,
+        VmOp::ScalingTruncF,
+        VmOp::BigToI,
+        VmOp::BigToF,
+        VmOp::IToBig,
+        VmOp::FToBig,
+        VmOp::Ret,
+        VmOp::Br,
+        VmOp::CondBr,
+        VmOp::Switch,
+        VmOp::Load,
+        VmOp::Store,
+        VmOp::ArrayLoad,
+        VmOp::ArrayStore,
+        VmOp::FieldLoad,
+        VmOp::FieldStore,
+        VmOp::MemCpy,
+        VmOp::MemMove,
+        VmOp::Call,
+        VmOp::CallIndirect,
+        VmOp::Ref,
+        VmOp::FfiCall,
+        VmOp::Asm,
+        VmOp::VAdd,
+        VmOp::VSub,
+        VmOp::VMul,
+        VmOp::VDiv,
+        VmOp::VLoad,
+        VmOp::VStore,
+        VmOp::Splat,
+        VmOp::Shuffle,
+        VmOp::Extract,
+        VmOp::Insert,
+        VmOp::CmpI,
+        VmOp::CmpF,
+        VmOp::CmpBig,
+        VmOp::CmpBigF,
+        VmOp::Select,
+        VmOp::Alloc,
+        VmOp::Move,
+        VmOp::Copy,
+        VmOp::Borrow,
+        VmOp::BorrowMut,
+        VmOp::Reborrow,
+        VmOp::EndBorrow,
+        VmOp::Drop,
+        VmOp::Consume,
+        VmOp::Alloca,
+        VmOp::AddBig,
+        VmOp::SubBig,
+        VmOp::MulBig,
+        VmOp::DivBig,
+        VmOp::RemBig,
+        VmOp::AndBig,
+        VmOp::OrBig,
+        VmOp::XorBig,
+        VmOp::ShlBig,
+        VmOp::ShrBig,
+        VmOp::NegBig,
+        VmOp::AddBigF,
+        VmOp::SubBigF,
+        VmOp::MulBigF,
+        VmOp::DivBigF,
+        VmOp::NegBigF,
+        VmOp::ThreadSpawn,
+        VmOp::ThreadJoin,
+        VmOp::Yield,
+        VmOp::AtomicLoad,
+        VmOp::AtomicStore,
+        VmOp::AtomicRmw,
+        VmOp::Fence,
+        VmOp::MutexLock,
+        VmOp::MutexUnlock,
+        VmOp::CoroSwitch,
         VmOp::AtomicCas,
         VmOp::Math,
-        VmOp::Trap, VmOp::Unreachable, VmOp::DebugBreak,
+        VmOp::Trap,
+        VmOp::Unreachable,
+        VmOp::DebugBreak,
     ];
 
     #[test]
@@ -628,7 +728,11 @@ mod tests {
         assert!(VmOp::DivSI.flags().contains(OpFlags::PURE));
         assert!(VmOp::MaxSI.flags().contains(OpFlags::PURE));
         assert!(VmOp::AddBig.flags().contains(OpFlags::PURE));
-        assert!(VmOp::Ret.flags().contains(OpFlags::IS_TERMINATOR | OpFlags::IS_RETURN));
+        assert!(
+            VmOp::Ret
+                .flags()
+                .contains(OpFlags::IS_TERMINATOR | OpFlags::IS_RETURN)
+        );
         assert!(VmOp::CondBr.flags().contains(OpFlags::IS_BRANCH));
         assert!(VmOp::Switch.flags().contains(OpFlags::IS_BRANCH));
         assert!(VmOp::Trap.flags().contains(OpFlags::IS_TERMINATOR));
@@ -644,7 +748,11 @@ mod tests {
         assert!(!VmOp::AddI.flags().intersects(OpFlags::SIDE_EFFECTING));
         assert!(!VmOp::Alloc.flags().intersects(OpFlags::SIDE_EFFECTING));
         // Concurrency ops are never pure (no memo).
-        assert!(VmOp::ThreadSpawn.flags().intersects(OpFlags::SIDE_EFFECTING));
+        assert!(
+            VmOp::ThreadSpawn
+                .flags()
+                .intersects(OpFlags::SIDE_EFFECTING)
+        );
         assert!(VmOp::Fence.flags().intersects(OpFlags::SIDE_EFFECTING));
     }
 }

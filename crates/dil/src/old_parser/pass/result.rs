@@ -6,6 +6,10 @@ pub enum PassResult {
 }
 
 impl PassResult {
-    pub fn is_ok(self) -> bool { self == Self::Success }
-    pub fn is_err(self) -> bool { self == Self::Failure }
+    pub fn is_ok(self) -> bool {
+        self == Self::Success
+    }
+    pub fn is_err(self) -> bool {
+        self == Self::Failure
+    }
 }

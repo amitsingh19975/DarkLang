@@ -746,7 +746,11 @@ impl Diagnostic {
 
     pub(crate) fn insert_line(&mut self, loc: Location) -> bool {
         for line in &self.lines {
-            if line.span().contains(&loc.span()) || line == &loc {
+            if line == &loc
+                || (line.filename == loc.filename
+                    && line.line == loc.line
+                    && line.span().contains(&loc.span()))
+            {
                 return false;
             }
         }

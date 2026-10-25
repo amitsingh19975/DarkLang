@@ -9,7 +9,7 @@ use dark_lang_diagnostics::{
 };
 use smallvec::SmallVec;
 
-use crate::parser::{
+use crate::old_parser::{
     ir::{
         block::Op,
         context::Context,
@@ -110,7 +110,7 @@ impl Pass for TypeInferencePass {
         {
             // Resolve each op's hook ONCE — string dialect/hook lookup is hot.
             // Hooks are `&'static`, outliving the dropped registry guard.
-            let hooks: Vec<Option<&'static dyn crate::parser::op::IrTypeInfer>> = {
+            let hooks: Vec<Option<&'static dyn crate::old_parser::op::IrTypeInfer>> = {
                 let registry = ctx.ir_ctx.dialects.read();
                 ops.iter()
                     .map(|&oid| {
@@ -138,8 +138,7 @@ impl Pass for TypeInferencePass {
                     for &rid in &ir_op.regions {
                         for &bid in &module.region(rid).blocks {
                             let last = module.block_last(bid);
-                            if last.is_valid()
-                                && module.op(last).flags.contains(OpFlags::IS_YIELD)
+                            if last.is_valid() && module.op(last).flags.contains(OpFlags::IS_YIELD)
                             {
                                 for operand in &module.op(last).operands {
                                     for_each_ssa_use(operand, &mut |v| {
@@ -217,7 +216,7 @@ impl Pass for TypeInferencePass {
                                 })
                                 .collect();
                             match hook.infer(ir_op, module, &operand_tys, &ctx.ir_ctx, emitter) {
-                                crate::parser::op::InferResult::Inferred(out) => {
+                                crate::old_parser::op::InferResult::Inferred(out) => {
                                     for (i, r) in ir_op.results.iter().enumerate() {
                                         if types
                                             .get(r)
@@ -235,8 +234,8 @@ impl Pass for TypeInferencePass {
                                         }
                                     }
                                 }
-                                crate::parser::op::InferResult::Deferred => {}
-                                crate::parser::op::InferResult::Failed => {
+                                crate::old_parser::op::InferResult::Deferred => {}
+                                crate::old_parser::op::InferResult::Failed => {
                                     done[idx] = true;
                                     failed = true;
                                 }
@@ -477,7 +476,7 @@ fn seed_block_args(m: &IrModule, region: RegionId, types: &mut AHashMap<ValueId,
 }
 
 fn is_param_vs_concrete(ctx: &Context, a: TypeId, b: TypeId) -> bool {
-    use crate::parser::ir::types::{IrType, IrTypeArg};
+    use crate::old_parser::ir::types::{IrType, IrTypeArg};
 
     if a == b {
         return false;
@@ -531,7 +530,7 @@ fn fmt_type(
     module: &IrModule,
     ty: &IrType,
 ) -> fmt::Result {
-    use crate::parser::ir::types::{FloatKind, IrType, IrTypeArg};
+    use crate::old_parser::ir::types::{FloatKind, IrType, IrTypeArg};
     match ty {
         IrType::Unit => write!(f, "unit"),
         IrType::Bool => write!(f, "bool"),
@@ -571,7 +570,9 @@ fn fmt_type(
         }
         IrType::Named(id) => write!(f, "{}", module.get_ident(*id)),
         // Nominal aggregate: print by name (body lives at its alias definition).
-        IrType::Aggregate(sid) => write!(f, "{}", module.get_ident(module.aggregate_info(*sid).name)),
+        IrType::Aggregate(sid) => {
+            write!(f, "{}", module.get_ident(module.aggregate_info(*sid).name))
+        }
         IrType::Generic(name, args) => {
             write!(f, "{}", module.get_ident(*name))?;
             if !args.is_empty() {

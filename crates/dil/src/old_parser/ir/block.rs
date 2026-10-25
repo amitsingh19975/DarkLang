@@ -6,7 +6,7 @@ use super::{
     operand::IrOperand,
     types::{IrTypeParam, IrTypeSig},
 };
-use crate::parser::op::OpFlags;
+use crate::old_parser::op::OpFlags;
 
 /// A single operation in the arena. Uniform — module, function, global, and
 /// leaf ops are all `Op`. Children (regions) and the parent block are stored as
@@ -86,7 +86,7 @@ pub enum OpDetail {
     Func(FuncId),
     /// `vm.*` op: its integer opcode, for `strcmp`-free interpreter / encoder /
     /// lowering dispatch. The op-name string is kept only for round-tripping.
-    Vm(crate::parser::ops::vm::VmOp),
+    Vm(crate::old_parser::ops::vm::VmOp),
 }
 
 /// Determines how a region's blocks relate to each other.
@@ -179,4 +179,3 @@ pub struct IrAggregateDef {
     pub attrs: AttrId,
     pub name_token: TokenSpanIndex,
 }
-

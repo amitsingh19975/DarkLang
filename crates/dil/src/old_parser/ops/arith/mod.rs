@@ -2,7 +2,7 @@ use dark_lang_common::{index::Index, lexer::token_buffer::TokenIndex};
 use dark_lang_diagnostics::emitter::Emitter;
 use smallvec::smallvec;
 
-use crate::parser::{
+use crate::old_parser::{
     ir::{
         attr::{IrAttrKey, IrAttrValue},
         block::Op,
@@ -435,7 +435,7 @@ impl IrDialect for ArithDialect {
         OpFlags::PURE
     }
 
-    fn get_cst_parser(&self) -> Option<&dyn crate::parser::op::IrCstParser> {
+    fn get_cst_parser(&self) -> Option<&dyn crate::old_parser::op::IrCstParser> {
         Some(self)
     }
 
@@ -459,11 +459,11 @@ impl IrDialect for ArithDialect {
     /// (no comptime_int type yet), so everything maps to the fast variant.
     fn to_vm(
         &self,
-        op: &crate::parser::ir::block::Op,
+        op: &crate::old_parser::ir::block::Op,
         module: &IrModule,
         _ctx: &Context,
-    ) -> Option<crate::parser::ops::vm::VmOp> {
-        use crate::parser::ops::vm::VmOp::*;
+    ) -> Option<crate::old_parser::ops::vm::VmOp> {
+        use crate::old_parser::ops::vm::VmOp::*;
         let name = module.get_string(op.op_name);
         let s = name.strip_prefix("arith.")?;
         Some(match s {

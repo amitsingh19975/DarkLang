@@ -10,7 +10,7 @@
 //! patterns undoing each other); hitting it sets `converged = false` rather than
 //! looping forever.
 
-use crate::parser::ir::module::IrModule;
+use crate::old_parser::ir::module::IrModule;
 
 use super::pattern::{PatternResult, PatternSet};
 use super::rewriter::Rewriter;
@@ -104,9 +104,9 @@ pub fn apply_patterns_greedily(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::parser::ir::ids::OpId;
-    use crate::parser::ir::operand::IrOperand;
-    use crate::parser::rewrite::pattern::{PatternRoot, RewritePattern};
+    use crate::old_parser::ir::ids::OpId;
+    use crate::old_parser::ir::operand::IrOperand;
+    use crate::old_parser::rewrite::pattern::{PatternRoot, RewritePattern};
     use crate::testing::compile;
 
     /// Test fixture: rewrite `arith.addi %a, %b -> %r` into just `%a` — i.e.
@@ -192,7 +192,8 @@ mod tests {
             .find(|(_, v)| r.module.get_ident(v.name) == "a")
             .map(|(id, _)| id)
             .unwrap();
-        let uses_a = matches!(r.module.op(ret).operands.first(), Some(IrOperand::Ssa(v)) if *v == a);
+        let uses_a =
+            matches!(r.module.op(ret).operands.first(), Some(IrOperand::Ssa(v)) if *v == a);
         assert!(uses_a, "ret should now read %a");
     }
 
@@ -218,7 +219,11 @@ mod tests {
 
         assert!(stats.converged);
         assert_eq!(count_named(&r.module, "arith.addi"), 0);
-        assert_eq!(count_named(&r.module, "arith.const"), 0, "dead feeder swept");
+        assert_eq!(
+            count_named(&r.module, "arith.const"),
+            0,
+            "dead feeder swept"
+        );
         assert!(stats.erased >= 2);
     }
 }

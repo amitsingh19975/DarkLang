@@ -1,0 +1,61 @@
+// Operations, in MLIR syntax.
+//
+// The generic form below is parsed by the core and needs no dialect. The custom form
+// (`%r = dialect.op %a, %b : i32`) is parsed by each dialect's own parser, so only ops
+// whose dialect is registered work: `module` is built in, the rest is in test_1.dil
+// (commented out until those dialects exist).
+//
+//   %results = "dialect.op"(operands) [successors] <{properties}> ({regions}) {attributes}
+//              : (operand types) -> result types  loc(...)
+
+// minimal
+"d.noop"() : () -> ()
+
+// results, operands, and a function type
+%sum = "arith.addi"(%a, %b) : (i32, i32) -> i32
+%flag = "arith.cmpi"(%x, %y) <{predicate = 2 : i64}> : (i32, i32) -> i1
+%c = "arith.constant"() <{value = 42 : i32}> : () -> i32
+
+// several results, and a group `%r:2` whose members are used as `%r#0`, `%r#1`
+%q, %r = "d.divrem"(%n, %m) : (i64, i64) -> (i64, i64)
+%pair:2 = "d.split"(%wide) : (i64) -> (i32, i32)
+%total = "arith.addi"(%pair#0, %pair#1) : (i32, i32) -> i32
+
+// successors: references to blocks, optionally with operands
+"cf.br"(%v)[^next] : (i32) -> ()
+"cf.cond_br"(%c, %a)[^yes, ^no] <{operandSegmentSizes = [1, 1, 0]}> : (i1, i32) -> ()
+
+// attributes and properties may hold any attribute
+%v = "d.op"(%a) {map = #affine.map<(d0)[s0] -> (d0 + s0)>, ty = i32, sym = @f, shape = dense<[1, 2]> : tensor<2xi32>} : (i32) -> i32
+
+// regions: a function, with its entry block and typed block arguments
+"func.func"() <{function_type = (i32, i32) -> i32, sym_name = "add"}> ({
+^bb0(%a: i32, %b: i32):
+  %s = "arith.addi"(%a, %b) : (i32, i32) -> i32
+  "func.return"(%s) : (i32) -> ()
+}) : () -> ()
+
+// several regions, nested regions
+"scf.if"(%cond) ({
+  "scf.yield"(%t) : (i32) -> ()
+}, {
+  "scf.yield"(%e) : (i32) -> ()
+}) : (i1) -> i32
+
+// dialects nobody registered are fine in the generic form
+%x = "mydialect.thing"(%a) {tag = "x"} : (i32) -> f32
+
+// locations: file, name, unknown, call site, fused, and an alias
+#loc0 = loc("kernel.dil":12:5)
+%l = "d.op"() : () -> i32 loc("kernel.dil":3:7)
+%m = "d.op"() : () -> i32 loc(#loc0)
+%n = "d.op"() : () -> i32 loc(callsite("callee" at "caller.dil":4:2))
+%o = "d.op"() : () -> i32 loc(fused["a", "b":1:2, unknown])
+
+// the builtin `module` op, with a name and attributes
+module @kernels attributes {version = 1 : i32} {
+  "d.inner"() : () -> ()
+  module @nested {
+    "d.deeper"() : () -> ()
+  }
+}

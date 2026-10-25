@@ -1,0 +1,25 @@
+mod alias_resolver;
+mod const_fold;
+mod dce;
+mod graph_inline;
+mod heap2stack;
+mod mem2reg;
+pub mod fold;
+mod region_use;
+mod report;
+mod sroa;
+mod symbol_table;
+mod type_inference;
+mod verify;
+
+pub use alias_resolver::{AliasResolver, AliasTables};
+pub use const_fold::ConstantFoldPass;
+pub use dce::DeadCodeEliminationPass;
+pub use graph_inline::GraphInlinePass;
+pub use heap2stack::HeapToStackPass;
+pub use mem2reg::Mem2RegPass;
+pub use report::PassReport;
+pub use sroa::ScalarReplacementPass;
+pub use symbol_table::{SymbolResolver, SymbolTable};
+pub use type_inference::TypeInferencePass;
+pub use verify::VerifyPass;

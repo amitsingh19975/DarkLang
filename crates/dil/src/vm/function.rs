@@ -5,7 +5,7 @@ use std::fmt;
 
 use dark_lang_common::value_store::IdentifierId;
 
-use crate::parser::ir::loc::TokenSpanIndex;
+use crate::old_parser::ir::loc::TokenSpanIndex;
 
 use super::insn::{ConstVal, InsnOp, Slot, VmInsn};
 
@@ -80,7 +80,7 @@ impl VmFunction {
                     None => write!(f, " @{}", c.index())?,
                 }
             }
-            if matches!(insn.op, InsnOp::Vm(crate::parser::ops::vm::VmOp::Const)) {
+            if matches!(insn.op, InsnOp::Vm(crate::old_parser::ops::vm::VmOp::Const)) {
                 write!(f, " #{}", insn.imm)?;
             }
             writeln!(f)?;

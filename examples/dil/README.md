@@ -1,0 +1,23 @@
+# DIL Syntax Examples
+
+Small parser fixtures for exercising the new DIL frontend by hand.
+
+Run a valid file with:
+
+```sh
+cargo run -p dark-lang-cli -- examples/dil/00_alias_scopes.dil
+```
+
+Dump only the CST with:
+
+```sh
+cargo run -p dark-lang-cli -- examples/dil/00_alias_scopes.dil --dump-cst
+```
+
+Files named `9x_*.dil` are intentionally invalid and are meant for diagnostic
+testing.
+
+`05_numeric_constants.dil` demonstrates MLIR-style numeric constants, including
+signless integer boundaries and hexadecimal floating-point representation bits.
+`91_invalid_numeric_constants.dil` contains the corresponding range and
+literal-kind errors.

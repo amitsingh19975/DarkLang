@@ -19,7 +19,10 @@ pub struct AnalysisManager {
 
 impl AnalysisManager {
     pub fn new() -> Self {
-        Self { module_cache: Default::default(), function_cache: Default::default() }
+        Self {
+            module_cache: Default::default(),
+            function_cache: Default::default(),
+        }
     }
 
     /// Return a cached analysis, computing it on first access.
@@ -31,7 +34,9 @@ impl AnalysisManager {
                     let result = A::compute(op, self, ctx);
                     self.module_cache.insert(type_key, Box::new(result));
                 }
-                self.module_cache[&type_key].downcast_ref::<A>().expect("analysis downcast")
+                self.module_cache[&type_key]
+                    .downcast_ref::<A>()
+                    .expect("analysis downcast")
             }
             OpRef::Function(func, _) => {
                 let func_key = (func as *const _ as usize, type_key);
@@ -39,7 +44,9 @@ impl AnalysisManager {
                     let result = A::compute(op, self, ctx);
                     self.function_cache.insert(func_key, Box::new(result));
                 }
-                self.function_cache[&func_key].downcast_ref::<A>().expect("analysis downcast")
+                self.function_cache[&func_key]
+                    .downcast_ref::<A>()
+                    .expect("analysis downcast")
             }
             OpRef::Op(node, _) => {
                 // Op-level analyses keyed by the op node for now.
@@ -48,7 +55,9 @@ impl AnalysisManager {
                     let result = A::compute(op, self, ctx);
                     self.function_cache.insert(func_key, Box::new(result));
                 }
-                self.function_cache[&func_key].downcast_ref::<A>().expect("analysis downcast")
+                self.function_cache[&func_key]
+                    .downcast_ref::<A>()
+                    .expect("analysis downcast")
             }
         }
     }
@@ -57,8 +66,10 @@ impl AnalysisManager {
     pub fn invalidate(&mut self, op: OpRef<'_>, preservation: &AnalysisPreservation) {
         match op {
             OpRef::Module(_) => {
-                self.module_cache.retain(|k, _| preservation.is_preserved_by_id(*k));
-                self.function_cache.retain(|(_, k), _| preservation.is_preserved_by_id(*k));
+                self.module_cache
+                    .retain(|k, _| preservation.is_preserved_by_id(*k));
+                self.function_cache
+                    .retain(|(_, k), _| preservation.is_preserved_by_id(*k));
             }
             OpRef::Function(func, _) => {
                 let func_ptr = func as *const _ as usize;
@@ -75,5 +86,7 @@ impl AnalysisManager {
 }
 
 impl Default for AnalysisManager {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }

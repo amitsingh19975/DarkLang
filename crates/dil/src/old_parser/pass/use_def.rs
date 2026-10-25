@@ -18,7 +18,7 @@
 use ahash::AHashMap;
 use smallvec::SmallVec;
 
-use crate::parser::ir::{
+use crate::old_parser::ir::{
     block::Op,
     ids::{OpId, ValueId},
     module::IrModule,
@@ -266,7 +266,7 @@ mod tests {
 
         // The const feeding nothing is dead; the one feeding addi is not.
         let dead_op = m.value(val(m, "dead"));
-        if let crate::parser::ir::value::ValueDef::OpResult { op, .. } = dead_op.def {
+        if let crate::old_parser::ir::value::ValueDef::OpResult { op, .. } = dead_op.def {
             assert!(ud.is_trivially_dead(m, op), "unused pure const is dead");
         } else {
             panic!("%dead should be an op result");

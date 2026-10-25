@@ -14,15 +14,15 @@
 use ahash::AHashSet;
 use std::collections::VecDeque;
 
-use crate::parser::ir::{
+use crate::old_parser::ir::{
     block::Op,
     ids::{BlockId, OpId, RegionId, ValueId},
     module::IrModule,
     operand::IrOperand,
     value::ValueDef,
 };
-use crate::parser::op::OpFlags;
-use crate::parser::pass::use_def::{UseDefInfo, for_each_ssa_use, for_each_ssa_use_mut};
+use crate::old_parser::op::OpFlags;
+use crate::old_parser::pass::use_def::{UseDefInfo, for_each_ssa_use, for_each_ssa_use_mut};
 
 /// Gather every op / region / block / value id under `op` (inclusive).
 fn collect_subtree(
@@ -247,7 +247,14 @@ impl<'m> Rewriter<'m> {
         let mut regions = Vec::new();
         let mut blocks = Vec::new();
         let mut values = Vec::new();
-        collect_subtree(self.module, root, &mut ops, &mut regions, &mut blocks, &mut values);
+        collect_subtree(
+            self.module,
+            root,
+            &mut ops,
+            &mut regions,
+            &mut blocks,
+            &mut values,
+        );
 
         for op in ops {
             if self.module.ops.contains(op) {

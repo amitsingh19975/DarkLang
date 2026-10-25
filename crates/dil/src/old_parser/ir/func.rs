@@ -52,9 +52,8 @@ pub struct FuncInfo {
     /// region is freed and replaced by the `VmFunction` stored at this index in
     /// `Context::vm_funcs` — the dumper then prints the disassembly instead of the
     /// IR ops. `None` while still in SSA form.
-    pub vm: Option<crate::parser::ir::ids::VmFunctionIndex>,
+    pub vm: Option<crate::old_parser::ir::ids::VmFunctionIndex>,
 }
-
 
 impl FuncInfo {
     pub fn new_empty(name: IdentifierId, attrs: AttrId) -> Self {

@@ -1,4 +1,4 @@
-use crate::parser::{
+use crate::old_parser::{
     ir::{block::Op, context::Context, dumper::Writer, module::IrModule},
     op::{IrCstParser, IrDialect, MatchRule},
 };
@@ -54,13 +54,16 @@ impl OwnOp {
 /// literal, or an SSA value defined by a `const` op. Known → stack (`vm.alloca`),
 /// unknown/dynamic → heap (`vm.alloc`).
 fn alloca_size_is_known(op: &Op, module: &IrModule) -> bool {
-    use crate::parser::ir::operand::IrOperand;
-    use crate::parser::ir::value::ValueDef;
+    use crate::old_parser::ir::operand::IrOperand;
+    use crate::old_parser::ir::value::ValueDef;
     match op.operands.first() {
         Some(IrOperand::IntLit { .. }) => true,
         Some(IrOperand::Ssa(v)) => match module.value(*v).def {
             ValueDef::OpResult { op: def, .. } => {
-                matches!(module.get_string(module.op(def).op_name), "arith.const" | "vm.const")
+                matches!(
+                    module.get_string(module.op(def).op_name),
+                    "arith.const" | "vm.const"
+                )
             }
             _ => false,
         },
@@ -96,7 +99,7 @@ impl IrDialect for OwnDialect {
         OPS
     }
 
-    fn matches(&self, name: &str, _ctx: crate::parser::op::ParseContext) -> bool {
+    fn matches(&self, name: &str, _ctx: crate::old_parser::op::ParseContext) -> bool {
         OwnOp::parse(name).is_some()
     }
 
@@ -114,8 +117,8 @@ impl IrDialect for OwnDialect {
         op: &Op,
         module: &IrModule,
         _ctx: &Context,
-    ) -> Option<crate::parser::ops::vm::VmOp> {
-        use crate::parser::ops::vm::VmOp;
+    ) -> Option<crate::old_parser::ops::vm::VmOp> {
+        use crate::old_parser::ops::vm::VmOp;
         Some(match OwnOp::parse(module.get_string(op.op_name))? {
             OwnOp::Alloca => {
                 if alloca_size_is_known(op, module) {

@@ -14,12 +14,12 @@
 use dark_lang_common::lexer::token_buffer::TokenIndex;
 use dark_lang_diagnostics::emitter::Emitter;
 
-use crate::parser::ir::{ids::ValueId, module::IrModule, operand::IrOperand, value::ValueDef};
-use crate::parser::pass::{
+use crate::old_parser::ir::{ids::ValueId, module::IrModule, operand::IrOperand, value::ValueDef};
+use crate::old_parser::pass::{
     analysis::AnalysisManager, anchor::OpAnchor, context::PassContext, op_ref::OpRefMut,
     pass::Pass, result::PassResult,
 };
-use crate::parser::rewrite::Rewriter;
+use crate::old_parser::rewrite::Rewriter;
 
 /// If `v` is the result of an `arith.const` boolean, return its value. Target
 /// predicates are already lowered to `arith.const` by `TargetEvalPass`, so this
@@ -145,7 +145,11 @@ mod tests {
         assert_eq!(n, 1, "the const scf.if folds");
         assert_eq!(count_named(&r.module, "scf.if"), 0, "scf.if gone");
         // Taken branch's const(1) survives; the else const(2) is erased.
-        assert_eq!(count_named(&r.module, "arith.const"), 2, "const true + const 1 remain");
+        assert_eq!(
+            count_named(&r.module, "arith.const"),
+            2,
+            "const true + const 1 remain"
+        );
     }
 
     #[test]

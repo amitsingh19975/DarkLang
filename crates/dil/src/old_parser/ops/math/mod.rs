@@ -3,7 +3,7 @@ use dark_lang_common::lexer::token_buffer::TokenIndex;
 use dark_lang_diagnostics::emitter::Emitter;
 use smallvec::smallvec;
 
-use crate::parser::{
+use crate::old_parser::{
     ir::{block::Op, context::Context, dumper::Writer, ids::TypeId, module::IrModule},
     op::{InferResult, IrCstParser, IrDialect, IrTypeInfer, MatchRule, OpFlags, ParseContext},
 };
@@ -15,18 +15,50 @@ pub mod cst_parser;
 /// selector. Every op takes its result type from operand 0.
 pub(crate) const MATH_OPS: &[&str] = &[
     // unary float — transcendental
-    "math.sin", "math.cos", "math.tan", "math.asin", "math.acos", "math.atan",
-    "math.sinh", "math.cosh", "math.tanh", "math.asinh", "math.acosh", "math.atanh",
-    "math.exp", "math.exp2", "math.expm1", "math.log", "math.log2", "math.log10",
-    "math.log1p", "math.sqrt", "math.rsqrt", "math.cbrt", "math.erf", "math.erfc",
+    "math.sin",
+    "math.cos",
+    "math.tan",
+    "math.asin",
+    "math.acos",
+    "math.atan",
+    "math.sinh",
+    "math.cosh",
+    "math.tanh",
+    "math.asinh",
+    "math.acosh",
+    "math.atanh",
+    "math.exp",
+    "math.exp2",
+    "math.expm1",
+    "math.log",
+    "math.log2",
+    "math.log10",
+    "math.log1p",
+    "math.sqrt",
+    "math.rsqrt",
+    "math.cbrt",
+    "math.erf",
+    "math.erfc",
     // unary float — rounding
-    "math.ceil", "math.floor", "math.round", "math.roundeven", "math.trunc",
+    "math.ceil",
+    "math.floor",
+    "math.round",
+    "math.roundeven",
+    "math.trunc",
     // abs (generic + typed) + integer bit ops
-    "math.abs", "math.absf", "math.absi", "math.ctlz", "math.cttz", "math.ctpop",
+    "math.abs",
+    "math.absf",
+    "math.absi",
+    "math.ctlz",
+    "math.cttz",
+    "math.ctpop",
     // binary float
-    "math.atan2", "math.copysign", "math.powf",
+    "math.atan2",
+    "math.copysign",
+    "math.powf",
     // mixed pow
-    "math.fpowi", "math.ipowi",
+    "math.fpowi",
+    "math.ipowi",
     // ternary
     "math.fma",
 ];
@@ -101,8 +133,8 @@ impl IrDialect for MathDialect {
         op: &Op,
         module: &IrModule,
         _ctx: &Context,
-    ) -> Option<crate::parser::ops::vm::VmOp> {
-        is_math_op(module.get_string(op.op_name)).then_some(crate::parser::ops::vm::VmOp::Math)
+    ) -> Option<crate::old_parser::ops::vm::VmOp> {
+        is_math_op(module.get_string(op.op_name)).then_some(crate::old_parser::ops::vm::VmOp::Math)
     }
 
     fn dump_op(

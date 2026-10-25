@@ -2,7 +2,7 @@ use crate::lexer::tokens::IrTokenKind;
 use dark_lang_common::lexer::token_buffer::{TokenDiagnosticConverter, TokenIndex};
 use dark_lang_diagnostics::emitter::Emitter;
 
-use crate::parser::ir::{ids::FuncId, module::IrModule};
+use crate::old_parser::ir::{ids::FuncId, module::IrModule};
 
 use super::{
     analysis::AnalysisManager,

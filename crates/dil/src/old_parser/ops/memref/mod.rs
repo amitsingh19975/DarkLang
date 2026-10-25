@@ -1,4 +1,4 @@
-use crate::parser::{
+use crate::old_parser::{
     ir::{block::Op, context::Context, dumper::Writer, module::IrModule},
     op::{IrCstParser, IrDialect, MatchRule, OpFlags},
 };
@@ -146,8 +146,8 @@ impl IrDialect for MemrefDialect {
         OPS
     }
 
-    fn matches(&self, name: &str, ctx: crate::parser::op::ParseContext) -> bool {
-        use crate::parser::op::ParseContext;
+    fn matches(&self, name: &str, ctx: crate::old_parser::op::ParseContext) -> bool {
+        use crate::old_parser::op::ParseContext;
         match ctx {
             ParseContext::TypeInner => name == "memref",
             _ => MemrefOp::parse(name).is_some(),

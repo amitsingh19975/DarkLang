@@ -1,7 +1,10 @@
-pub mod isa;
+pub mod doc;
+pub mod instrument;
 pub mod lexer;
 // pub mod old_parser;
 pub mod parser;
+// pub mod parser_v2;
 // pub mod vm;
 
 pub mod testing;
+// pub mod old_testing; // round-trip harness for the old pipeline; superseded by `testing`

@@ -9,8 +9,8 @@
 use dark_lang_common::lexer::token_buffer::TokenIndex;
 use dark_lang_diagnostics::emitter::Emitter;
 
-use crate::parser::ir::module::IrModule;
-use crate::parser::pass::{
+use crate::old_parser::ir::module::IrModule;
+use crate::old_parser::pass::{
     analysis::AnalysisManager, anchor::OpAnchor, context::PassContext, op_ref::OpRefMut,
     pass::Pass, result::PassResult,
 };
@@ -56,7 +56,7 @@ impl Pass for DeadCodeEliminationPass {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::parser::ir::ids::OpId;
+    use crate::old_parser::ir::ids::OpId;
     use crate::testing::compile;
 
     fn count_ops_named(module: &IrModule, name: &str) -> usize {

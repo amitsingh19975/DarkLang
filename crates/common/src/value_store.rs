@@ -4,198 +4,24 @@ use std::{
     hash::{Hash, Hasher},
     marker::PhantomData,
     ops::Range,
+    sync::Arc,
 };
 
 use ahash::AHashMap;
+use dashmap::DashMap;
 use rug::Integer;
 use smallvec::SmallVec;
 
-use crate::index::{Index, IndexType};
+use crate::{
+    define_index,
+    index::{Index, IndexType},
+};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct IntId(IndexType);
-
-impl Index for IntId {
-    fn value(&self) -> IndexType {
-        self.0
-    }
-
-    fn from_raw(value: IndexType) -> Self {
-        Self::new(value)
-    }
-}
-
-impl IntId {
-    pub const INVALID: IntId = IntId::new(-1);
-
-    pub const fn new(id: IndexType) -> Self {
-        Self(id)
-    }
-}
-
-impl Display for IntId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if self.is_valid() {
-            write!(f, "int({})", self.value())
-        } else {
-            write!(f, "int(<invalid>)")
-        }
-    }
-}
-
-impl Default for IntId {
-    fn default() -> Self {
-        Self::INVALID
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct RealId(IndexType);
-
-impl Index for RealId {
-    fn value(&self) -> IndexType {
-        self.0
-    }
-
-    fn from_raw(value: IndexType) -> Self {
-        Self::new(value)
-    }
-}
-
-impl RealId {
-    pub const INVALID: RealId = RealId::new(-1);
-
-    pub const fn new(id: IndexType) -> Self {
-        Self(id)
-    }
-}
-
-impl Display for RealId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if self.is_valid() {
-            write!(f, "real({})", self.value())
-        } else {
-            write!(f, "real(<invalid>)")
-        }
-    }
-}
-
-impl Default for RealId {
-    fn default() -> Self {
-        Self::INVALID
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct StringId(IndexType);
-
-impl Index for StringId {
-    fn value(&self) -> IndexType {
-        self.0
-    }
-
-    fn from_raw(value: IndexType) -> Self {
-        Self::new(value)
-    }
-}
-
-impl StringId {
-    pub const INVALID: StringId = StringId::new(-1);
-
-    pub const fn new(id: IndexType) -> Self {
-        Self(id)
-    }
-}
-
-impl Display for StringId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if self.is_valid() {
-            write!(f, "string({})", self.value())
-        } else {
-            write!(f, "string(<invalid>)")
-        }
-    }
-}
-
-impl Default for StringId {
-    fn default() -> Self {
-        Self::INVALID
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct IdentifierId(IndexType);
-
-impl Index for IdentifierId {
-    fn value(&self) -> IndexType {
-        self.0
-    }
-
-    fn from_raw(value: IndexType) -> Self {
-        Self::new(value)
-    }
-}
-
-impl IdentifierId {
-    pub const INVALID: IdentifierId = IdentifierId::new(-1);
-
-    pub const fn new(id: IndexType) -> Self {
-        Self(id)
-    }
-}
-
-impl Display for IdentifierId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if self.is_valid() {
-            write!(f, "string({})", self.value())
-        } else {
-            write!(f, "string(<invalid>)")
-        }
-    }
-}
-
-impl Default for IdentifierId {
-    fn default() -> Self {
-        Self::INVALID
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct StringLiteralId(IndexType);
-
-impl Index for StringLiteralId {
-    fn value(&self) -> IndexType {
-        self.0
-    }
-
-    fn from_raw(value: IndexType) -> Self {
-        Self::new(value)
-    }
-}
-
-impl StringLiteralId {
-    pub const INVALID: StringLiteralId = StringLiteralId::new(-1);
-
-    pub const fn new(id: IndexType) -> Self {
-        Self(id)
-    }
-}
-
-impl Default for StringLiteralId {
-    fn default() -> Self {
-        Self::INVALID
-    }
-}
-
-impl Display for StringLiteralId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if self.is_valid() {
-            write!(f, "string_literal({})", self.value())
-        } else {
-            write!(f, "string_literal(<invalid>)")
-        }
-    }
-}
+define_index!(IntId {});
+define_index!(RealId {});
+define_index!(StringId {});
+define_index!(IdentifierId {});
+define_index!(StringLiteralId {});
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Radix {
@@ -667,68 +493,137 @@ impl StringValueStore {
     }
 }
 
+/// Lock-free, append-only, deduplicating string interner.
+///
+/// Interning takes `&self`, so multiple lexer threads can share one store with
+/// no external locking. `boxcar::Vec` gives stable addresses for the lifetime of
+/// the store (strings are never removed), and the `DashMap` deduplicates. The
+/// fast path (already interned) is a `&str` lookup with no allocation; only a
+/// first-seen string allocates.
+#[derive(Debug, Default)]
+pub struct ConcurrentStringStore {
+    storage: boxcar::Vec<Arc<str>>,
+    index: DashMap<Arc<str>, StringId>,
+}
+
+impl ConcurrentStringStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn intern(&self, value: &str) -> StringId {
+        if let Some(id) = self.index.get(value) {
+            return *id;
+        }
+        let key: Arc<str> = Arc::from(value);
+        // `entry` serialises racing first-inserts of the same string on one
+        // shard, so the push runs at most once and both threads see one id.
+        *self
+            .index
+            .entry(Arc::clone(&key))
+            .or_insert_with(|| StringId::new(self.storage.push(key) as IndexType))
+    }
+
+    pub fn get(&self, id: StringId) -> &str {
+        self.storage
+            .get(id.value() as usize)
+            .expect("string id is not live")
+    }
+
+    pub fn try_get(&self, id: StringId) -> Option<&str> {
+        self.storage.get(id.value() as usize).map(Arc::as_ref)
+    }
+
+    pub fn find(&self, pattern: &str) -> StringId {
+        self.index.get(pattern).map_or(StringId::INVALID, |id| *id)
+    }
+
+    pub fn len(&self) -> usize {
+        self.storage.count()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.storage.count() == 0
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &str> {
+        self.storage.iter().map(|(_, s)| Arc::as_ref(s))
+    }
+}
+
+/// Lock-free, append-only store for values interned by identity (no dedup),
+/// mirroring [`ValueStore`] but with `&self` insertion for concurrent use.
+#[derive(Debug)]
+pub struct ConcurrentVec<V, I> {
+    storage: boxcar::Vec<V>,
+    _phantom: PhantomData<I>,
+}
+
+impl<V, I> Default for ConcurrentVec<V, I> {
+    fn default() -> Self {
+        Self {
+            storage: boxcar::Vec::new(),
+            _phantom: PhantomData,
+        }
+    }
+}
+
+impl<V: Send + Sync + 'static, I: Index> ConcurrentVec<V, I> {
+    pub fn new() -> Self {
+        Self {
+            storage: boxcar::Vec::new(),
+            _phantom: PhantomData,
+        }
+    }
+
+    pub fn push(&self, value: V) -> I {
+        I::from_raw(self.storage.push(value) as IndexType)
+    }
+
+    pub fn get(&self, id: &I) -> &V {
+        self.storage
+            .get(id.value() as usize)
+            .expect("value id is not live")
+    }
+
+    pub fn try_get(&self, id: &I) -> Option<&V> {
+        self.storage.get(id.value() as usize)
+    }
+
+    pub fn len(&self) -> usize {
+        self.storage.count()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.storage.count() == 0
+    }
+}
+
+/// Typed `&self` view over the shared [`ConcurrentStringStore`]. The `I` type
+/// parameter distinguishes identifier and string-literal id spaces even though
+/// both share one underlying interner.
 pub struct StringStoreView<'a, I: Index> {
-    store: &'a mut StringValueStore,
+    store: &'a ConcurrentStringStore,
     _phantom: PhantomData<I>,
 }
 
 impl<'a, I: Index> StringStoreView<'a, I> {
-    pub fn new(store: &'a mut StringValueStore) -> Self {
+    pub fn new(store: &'a ConcurrentStringStore) -> Self {
         Self {
             store,
             _phantom: PhantomData,
         }
     }
 
-    pub fn intern(&mut self, value: impl Into<String>) -> I {
-        let id = self.store.add(value);
-        I::from_raw(id.value())
+    pub fn intern(&self, value: impl AsRef<str>) -> I {
+        I::from_raw(self.store.intern(value.as_ref()).value())
     }
 
     pub fn get(&self, id: I) -> &'static str {
-        let s = self.store.get(&StringId::new(id.value()));
-        // SAFETY: Strings in StringValueStore are stored as Box<str> and never removed.
-        // The store itself is wrapped in Arc<Mutex<...>> and lives for the program duration.
-        // Therefore, these string references are effectively 'static.
-        unsafe { std::mem::transmute::<&str, &'static str>(s) }
-    }
-
-    pub fn find(&self, pattern: &str) -> I {
-        I::from_raw(self.store.find(pattern).value())
-    }
-
-    pub fn len(&self) -> usize {
-        self.store.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.store.is_empty()
-    }
-
-    pub fn reserve(&mut self, additional: usize) {
-        self.store.reserve(additional);
-    }
-}
-
-// Immutable view with typed index
-pub struct StringStoreViewRef<'a, I: Index> {
-    store: &'a StringValueStore,
-    _phantom: PhantomData<I>,
-}
-
-impl<'a, I: Index> StringStoreViewRef<'a, I> {
-    pub fn new(store: &'a StringValueStore) -> Self {
-        Self {
-            store,
-            _phantom: PhantomData,
-        }
-    }
-
-    pub fn get(&self, id: I) -> &'static str {
-        let s = self.store.get(&StringId::new(id.value()));
-        // SAFETY: Strings in StringValueStore are stored as Box<str> and never removed.
-        // The store itself is wrapped in Arc<Mutex<...>> and lives for the program duration.
-        // Therefore, these string references are effectively 'static.
+        let s = self.store.get(StringId::new(id.value()));
+        // SAFETY: strings are stored as `Arc<str>` in an append-only store and
+        // never removed, so the backing allocation outlives any reference the
+        // caller can observe. The store lives for the program duration.
         unsafe { std::mem::transmute::<&str, &'static str>(s) }
     }
 
@@ -745,69 +640,67 @@ impl<'a, I: Index> StringStoreViewRef<'a, I> {
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &str> {
-        self.store.as_slice().iter().map(|s| &**s)
+        self.store.iter()
     }
 }
 
-#[derive(Debug, Clone)]
+/// Retained as an alias: the interner is now `&self`, so the mutable and
+/// immutable views are the same type.
+pub type StringStoreViewRef<'a, I> = StringStoreView<'a, I>;
+
+/// Process-wide interners for identifiers, string literals, and numeric
+/// literals. Every operation takes `&self`: the store is shared behind a plain
+/// `Arc` (no `RwLock`) so concurrent lexers can intern without contending on a
+/// global lock.
+#[derive(Debug, Default)]
 pub struct SharedValueStores {
-    ints: ValueStore<Integer, IntId>,
-    reals: ValueStore<Real, RealId>,
-    strings: StringValueStore,
+    ints: ConcurrentVec<Integer, IntId>,
+    reals: ConcurrentVec<Real, RealId>,
+    strings: ConcurrentStringStore,
 }
 
 impl SharedValueStores {
     pub fn new() -> Self {
-        Self {
-            ints: ValueStore::new(),
-            reals: ValueStore::new(),
-            strings: StringValueStore::new(),
-        }
+        Self::default()
     }
 
-    pub fn identifiers(&mut self) -> StringStoreView<'_, IdentifierId> {
-        StringStoreView::new(&mut self.strings)
+    pub fn identifiers(&self) -> StringStoreView<'_, IdentifierId> {
+        StringStoreView::new(&self.strings)
     }
 
-    pub fn string_literals(&mut self) -> StringStoreView<'_, StringLiteralId> {
-        StringStoreView::new(&mut self.strings)
+    pub fn string_literals(&self) -> StringStoreView<'_, StringLiteralId> {
+        StringStoreView::new(&self.strings)
     }
 
-    pub fn identifiers_ref(&self) -> StringStoreViewRef<'_, IdentifierId> {
-        StringStoreViewRef::new(&self.strings)
+    pub fn identifiers_ref(&self) -> StringStoreView<'_, IdentifierId> {
+        StringStoreView::new(&self.strings)
     }
 
-    pub fn string_literals_ref(&self) -> StringStoreViewRef<'_, StringLiteralId> {
-        StringStoreViewRef::new(&self.strings)
+    pub fn string_literals_ref(&self) -> StringStoreView<'_, StringLiteralId> {
+        StringStoreView::new(&self.strings)
     }
 
-    pub fn get_ints(&self) -> &ValueStore<Integer, IntId> {
-        &self.ints
+    pub fn intern_int(&self, value: Integer) -> IntId {
+        self.ints.push(value)
     }
 
-    pub fn get_ints_mut(&mut self) -> &mut ValueStore<Integer, IntId> {
-        &mut self.ints
+    pub fn get_int(&self, id: &IntId) -> &Integer {
+        self.ints.get(id)
     }
 
-    pub fn get_reals(&self) -> &ValueStore<Real, RealId> {
-        &self.reals
+    pub fn try_get_int(&self, id: &IntId) -> Option<&Integer> {
+        self.ints.try_get(id)
     }
 
-    pub fn get_reals_mut(&mut self) -> &mut ValueStore<Real, RealId> {
-        &mut self.reals
+    pub fn intern_real(&self, value: Real) -> RealId {
+        self.reals.push(value)
     }
 
-    pub fn get_strings(&self) -> &StringValueStore {
-        &self.strings
+    pub fn get_real(&self, id: &RealId) -> &Real {
+        self.reals.get(id)
     }
 
-    pub fn get_strings_mut(&mut self) -> &mut StringValueStore {
-        &mut self.strings
-    }
-}
-
-impl Default for SharedValueStores {
-    fn default() -> Self {
-        Self::new()
+    pub fn try_get_real(&self, id: &RealId) -> Option<&Real> {
+        self.reals.try_get(id)
     }
 }

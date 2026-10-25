@@ -15,12 +15,16 @@
 use dark_lang_common::lexer::token_buffer::TokenIndex;
 use dark_lang_diagnostics::emitter::Emitter;
 
-use crate::parser::ir::{
-    block::OpDetail, ids::{AttrId, OpId, ValueId}, loc::TokenSpanIndex, module::IrModule,
-    operand::IrOperand, value::ValueDef,
+use crate::old_parser::ir::{
+    block::OpDetail,
+    ids::{AttrId, OpId, ValueId},
+    loc::TokenSpanIndex,
+    module::IrModule,
+    operand::IrOperand,
+    value::ValueDef,
 };
-use crate::parser::op::OpFlags;
-use crate::parser::pass::{
+use crate::old_parser::op::OpFlags;
+use crate::old_parser::pass::{
     analysis::AnalysisManager, anchor::OpAnchor, context::PassContext, op_ref::OpRefMut,
     pass::Pass, result::PassResult,
 };
@@ -97,7 +101,11 @@ pub fn primitive_const_fold(module: &mut IrModule) -> usize {
                 ConstVal::Bool(v) => IrOperand::BoolLit(v),
                 ConstVal::Int(v) => {
                     // Preserve the op's result type for the new constant.
-                    let ty = module.op(op).type_sig.as_ref().and_then(|s| s.outputs.first().copied());
+                    let ty = module
+                        .op(op)
+                        .type_sig
+                        .as_ref()
+                        .and_then(|s| s.outputs.first().copied());
                     IrOperand::IntLit {
                         id: module.intern_int(v),
                         ty: ty.unwrap_or_default(),
@@ -210,6 +218,9 @@ mod tests {
         // That op is now `arith.const false` (true && false).
         let o = r.module.op(andi);
         assert_eq!(r.module.get_string(o.op_name), "arith.const");
-        assert!(matches!(o.operands.first(), Some(IrOperand::BoolLit(false))));
+        assert!(matches!(
+            o.operands.first(),
+            Some(IrOperand::BoolLit(false))
+        ));
     }
 }

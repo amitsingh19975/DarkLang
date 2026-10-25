@@ -502,6 +502,18 @@ impl<'a> Parser<'a> {
     }
 
     fn check_integer_part(&mut self) -> bool {
+        // `0x`, `0b`, `0o` with nothing after the prefix (a hex float `0x.8p1` has a fraction)
+        if self.int_part.is_empty() && self.frac_part.is_empty() {
+            self.emitter
+                .error(
+                    (self.literal.source.as_ptr(), self.literal.source.len()),
+                    EmptyDigitSequence::diag(),
+                )
+                .emit()
+                .expect("should not fail");
+            return false;
+        }
+
         let result = self.check_digit_sequence(self.int_part, self.radix, true);
         self.mantissa_needs_cleaning |= result.has_digit_separators;
         result.ok

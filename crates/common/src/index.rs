@@ -1,8 +1,10 @@
 pub type IndexType = i32;
 
 pub trait Index: std::fmt::Debug + PartialEq + Eq + Clone + Default {
+    const INVALID: Self;
+
     fn is_valid(&self) -> bool {
-        self.value() >= 0
+        self.value() != Self::INVALID.value()
     }
 
     fn as_unsigned(&self) -> u32 {
@@ -31,6 +33,7 @@ macro_rules! define_index {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
         pub struct $name($crate::index::IndexType);
         impl $crate::index::Index for $name {
+            const INVALID: Self = $name::new(-1);
             fn value(&self) -> $crate::index::IndexType { self.0 }
             fn from_raw(value: $crate::index::IndexType) -> Self { Self::new(value) }
         }
@@ -46,6 +49,7 @@ macro_rules! define_index {
                 use $crate::index::Index;
                 let type_name = stringify!($name)
                     .trim_end_matches("Index")
+                    .trim_end_matches("Id")
                     .to_ascii_lowercase();
                 if self.is_valid() {
                     write!(f, "{}({})", type_name, self.value())

@@ -14,15 +14,15 @@
 use dark_lang_common::lexer::token_buffer::TokenIndex;
 use dark_lang_diagnostics::emitter::Emitter;
 
-use crate::parser::ir::{
+use crate::old_parser::ir::{
     attr::{IrAttrKey, IrAttrValue},
     context::Context,
     ids::OpId,
     loc::TokenSpanIndex,
     module::IrModule,
 };
-use crate::parser::ops::asm::block_clobbers;
-use crate::parser::pass::{
+use crate::old_parser::ops::asm::block_clobbers;
+use crate::old_parser::pass::{
     analysis::AnalysisManager, anchor::OpAnchor, context::PassContext, op_ref::OpRefMut,
     pass::Pass, result::PassResult,
 };

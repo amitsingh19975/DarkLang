@@ -2,7 +2,7 @@ use dark_lang_common::value_store::{IdentifierId, StringLiteralId};
 
 use super::{
     attr::IrAttrValue,
-    ids::{AttrId, AggregateId, TypeId},
+    ids::{AggregateId, AttrId, TypeId},
     operand::IrOperand,
 };
 
@@ -148,9 +148,9 @@ pub enum FloatKind {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ArrayDim {
-    Fixed(u64),            // !array(!i32, 128)
-    Dynamic,               // !array(!i32, ?)
-    Param(IdentifierId),   // !array(!i32, %N) — const-generic dim
+    Fixed(u64),          // !array(!i32, 128)
+    Dynamic,             // !array(!i32, ?)
+    Param(IdentifierId), // !array(!i32, %N) — const-generic dim
 }
 
 /// A vector dimension: fixed `N`, scalable `[N]` (SVE/SME), or a `%N`
@@ -193,9 +193,7 @@ pub enum TypeParamKind {
     /// `%T : !type` — a type param. Constraints are NOT carried here: the
     /// surface language's bounds lower to comptime preconditions (`type.assert`)
     /// in the function body, not to param metadata.
-    Type {
-        default: Option<TypeId>,
-    },
+    Type { default: Option<TypeId> },
 
     /// #const $N : !scalar_type [ = default_value ]
     Const {

@@ -19,7 +19,7 @@ use dark_lang_diagnostics::{
 };
 use smallvec::SmallVec;
 
-use crate::parser::{
+use crate::old_parser::{
     ir::{
         block::{Op, RegionKind},
         context::Context,
@@ -30,8 +30,7 @@ use crate::parser::{
     op::OpFlags,
     pass::{
         AnalysisPreservation, OpAnchor, OpRefMut, Pass, PassContext, PassResult,
-        analysis::AnalysisManager,
-        dominance::DominanceInfo,
+        analysis::AnalysisManager, dominance::DominanceInfo,
     },
     passes::{subtype::assignable, type_inference::fmt_ty},
 };
@@ -72,7 +71,15 @@ impl Pass for VerifyPass {
         }
 
         let mut errors = 0usize;
-        verify_region(&ir_ctx, module, dominance, body, &outer, emitter, &mut errors);
+        verify_region(
+            &ir_ctx,
+            module,
+            dominance,
+            body,
+            &outer,
+            emitter,
+            &mut errors,
+        );
 
         if errors == 0 {
             PassResult::Success
@@ -85,7 +92,6 @@ impl Pass for VerifyPass {
         AnalysisPreservation::all()
     }
 }
-
 
 /// Where an SSA value is defined, relative to the region being checked.
 #[derive(Clone, Copy)]
@@ -206,10 +212,7 @@ fn verify_region<'a>(
 
         // 1. Terminator presence (SsaCfg only).
         let last = module.block_last(bid);
-        if is_ssa
-            && !(last.is_valid()
-                && module.op(last).flags.contains(OpFlags::IS_TERMINATOR))
-        {
+        if is_ssa && !(last.is_valid() && module.op(last).flags.contains(OpFlags::IS_TERMINATOR)) {
             *errors += 1;
             let span = module.get_token_span(block.label_token);
             emitter
@@ -222,8 +225,7 @@ fn verify_region<'a>(
 
         // Unreachable blocks have no dominance relation — skip dominance there
         // (still recurse for nested regions / branch checks).
-        let reachable =
-            !is_ssa || i == 0 || dominance.idom(module, region_id, i).is_some();
+        let reachable = !is_ssa || i == 0 || dominance.idom(module, region_id, i).is_some();
 
         for (pos, oid) in module.block_ops(bid).enumerate() {
             let op = module.op(oid);
@@ -244,17 +246,8 @@ fn verify_region<'a>(
                         IrOperand::Ssa(v) => {
                             let span = op.operand_spans.get(idx).copied();
                             check_use(
-                                module,
-                                dominance,
-                                region_id,
-                                &scope,
-                                is_ssa,
-                                *v,
-                                i,
-                                pos,
-                                span,
-                                emitter,
-                                errors,
+                                module, dominance, region_id, &scope, is_ssa, *v, i, pos, span,
+                                emitter, errors,
                             );
                         }
                         IrOperand::BlockRef {
@@ -264,17 +257,8 @@ fn verify_region<'a>(
                                 if let IrOperand::Ssa(v) = a {
                                     let span = arg_spans.get(j).copied();
                                     check_use(
-                                module,
-                                dominance,
-                                region_id,
-                                &scope,
-                                        is_ssa,
-                                        *v,
-                                        i,
-                                        pos,
-                                        span,
-                                        emitter,
-                                        errors,
+                                        module, dominance, region_id, &scope, is_ssa, *v, i, pos,
+                                        span, emitter, errors,
                                     );
                                 }
                             }
@@ -294,7 +278,15 @@ fn verify_region<'a>(
                     visible_at(module, dominance, region_id, &scope, is_ssa, i, pos)
                 };
                 for &child in &op.regions {
-                    verify_region(ctx, module, dominance, child, &child_inherited, emitter, errors);
+                    verify_region(
+                        ctx,
+                        module,
+                        dominance,
+                        child,
+                        &child_inherited,
+                        emitter,
+                        errors,
+                    );
                 }
             }
         }
@@ -423,7 +415,7 @@ fn check_use(
     v: ValueId,
     use_block: usize,
     use_pos: usize,
-    span: Option<crate::parser::ir::loc::TokenSpanIndex>,
+    span: Option<crate::old_parser::ir::loc::TokenSpanIndex>,
     emitter: &Emitter<'_, TokenIndex>,
     errors: &mut usize,
 ) {

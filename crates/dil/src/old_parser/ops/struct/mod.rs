@@ -6,7 +6,7 @@ use dark_lang_diagnostics::{
 };
 use smallvec::smallvec;
 
-use crate::parser::{
+use crate::old_parser::{
     ir::{
         block::Op, context::Context, dumper::Writer, ids::TypeId, module::IrModule,
         operand::IrOperand,
@@ -94,8 +94,8 @@ impl IrDialect for StructDialect {
         op: &Op,
         module: &IrModule,
         _ctx: &Context,
-    ) -> Option<crate::parser::ops::vm::VmOp> {
-        use crate::parser::ops::vm::VmOp;
+    ) -> Option<crate::old_parser::ops::vm::VmOp> {
+        use crate::old_parser::ops::vm::VmOp;
         Some(match module.get_string(op.op_name) {
             "struct.extract" => VmOp::Extract,
             "struct.insert" => VmOp::Insert,
@@ -103,11 +103,8 @@ impl IrDialect for StructDialect {
         })
     }
 
-    fn aggregate_kind(
-        &self,
-        op_name: &str,
-    ) -> Option<crate::parser::ir::block::AggregateKind> {
-        (op_name == "struct.def").then_some(crate::parser::ir::block::AggregateKind::Struct)
+    fn aggregate_kind(&self, op_name: &str) -> Option<crate::old_parser::ir::block::AggregateKind> {
+        (op_name == "struct.def").then_some(crate::old_parser::ir::block::AggregateKind::Struct)
     }
 
     fn dump_op(
@@ -152,7 +149,11 @@ impl IrDialect for StructDialect {
                 };
                 let agg_name = module.get_ident(agg.name);
 
-                let Some(f) = agg.fields.iter().find(|f| module.get_ident(f.name) == field) else {
+                let Some(f) = agg
+                    .fields
+                    .iter()
+                    .find(|f| module.get_ident(f.name) == field)
+                else {
                     *errors += 1;
                     let span = module.get_token_span(op.src_token);
                     emitter
@@ -207,10 +208,7 @@ impl IrDialect for StructDialect {
                                     .plain("field ")
                                     .styled(format!("`{field}`"), diag::EXAMPLE)
                                     .plain(" is declared ")
-                                    .styled(
-                                        format!("`{}`", fmt_ty(ctx, module, f.ty)),
-                                        diag::TYPE,
-                                    )
+                                    .styled(format!("`{}`", fmt_ty(ctx, module, f.ty)), diag::TYPE)
                                     .build(),
                             )
                             .emit()

@@ -21,7 +21,7 @@ use dark_lang_diagnostics::emitter::Emitter;
 use dark_lang_features::cpu::get_cache_line_size;
 use dark_lang_features::predicate::{Predicate, PredicateContext};
 
-use crate::parser::ir::{
+use crate::old_parser::ir::{
     attr::{IrAttrKey, IrAttrValue},
     block::OpDetail,
     context::Context,
@@ -31,9 +31,9 @@ use crate::parser::ir::{
     operand::IrOperand,
     types::IrType,
 };
-use crate::parser::op::OpFlags;
-use crate::parser::ops::target::TargetOp;
-use crate::parser::pass::{
+use crate::old_parser::op::OpFlags;
+use crate::old_parser::ops::target::TargetOp;
+use crate::old_parser::pass::{
     analysis::AnalysisManager, anchor::OpAnchor, context::PassContext, op_ref::OpRefMut,
     pass::Pass, result::PassResult,
 };

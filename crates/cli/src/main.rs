@@ -1,22 +1,20 @@
-//! `dark` CLI — drives the new event-based parser: lex → CST → IR.
+//! `dark` CLI — drives the new event-based parser: lex → CST (IR lowering pending).
 //!
 //! The previous pipeline (old parser + passes) is preserved in `old_main.rs`
 //! (an orphan reference file, not built).
 
-use std::{
-    path::Path,
-    sync::{Arc, RwLock},
-};
+use std::{path::Path, sync::Arc};
 
 use clap::Parser;
-use dark_lang_common::{lexer::source_manager::SourceManager, value_store::SharedValueStores};
+use dark_lang_common::{
+    lexer::source_manager::SourceManager,
+    value_store::SharedValueStores,
+};
 use dark_lang_diagnostics::consumer::{ColorChoice, Consumer, StreamConsumer};
 use dark_lang_dil::{
+    instrument::Instrument,
     lexer::lex::lex,
-    parser::{
-        cst::{parse_cst, parse_module},
-        ir::context::Context,
-    },
+    parser::{cst::parse_cst, ir::context::Context},
 };
 
 #[derive(Parser)]
@@ -25,19 +23,19 @@ struct Args {
     /// Path to a `.dil` source file.
     input: String,
 
-    /// Print the CST instead of lowering to IR.
+    /// Print the CST.
     #[arg(long, default_value_t = false)]
     dump_cst: bool,
 
-    /// Print the IR module after lowering (`--dump-ir=false` to silence).
-    #[arg(long, action = clap::ArgAction::Set, default_value_t = true)]
-    dump_ir: bool,
+    /// Print per-phase timing and counters for lex → CST.
+    #[arg(long, default_value_t = false)]
+    trace: bool,
 }
 
 fn main() {
     let args = Args::parse();
 
-    let store = Arc::new(RwLock::new(SharedValueStores::new()));
+    let store = Arc::new(SharedValueStores::new());
     let consumer: Arc<dyn Consumer> = StreamConsumer::stderr(ColorChoice::Auto);
 
     let source = Arc::new(
@@ -46,33 +44,34 @@ fn main() {
     );
 
     let codes = dark_lang_diagnostics::code_registry();
+    let mut instr = Instrument::new(args.trace);
 
     // 1. Lex.
-    let buf = lex(store, source, consumer.clone(), codes.clone());
+    let buf = instr.phase(
+        "lex",
+        || lex(store, source, consumer.clone(), codes.clone()),
+        |buf| vec![("tokens", buf.size() as u64)],
+    );
     if buf.has_error() {
         std::process::exit(1);
     }
 
-    // 2. Parse (new parser): tokens → flat events → CST, then lower CST → IR.
-    //    The emitter's locations ARE token indices (TokenDiagnosticConverter); a
-    //    bump arena backs transient parse strings (op names).
+    // 2. Parse: tokens → flat events → CST. Recovery keeps the tree complete on errors, so
+    //    the CST is always printable. Emitter locations ARE token indices
+    //    (TokenDiagnosticConverter); a bump arena backs transient parse strings.
     let ctx = Arc::new(Context::new());
     let bump = bumpalo::Bump::new();
 
-    // CST dump is a lower-level debug view — parse only that far and stop.
+    let out = instr.phase(
+        "cst",
+        || parse_cst(ctx, &buf, &consumer, codes.clone(), &bump),
+        |out| vec![("nodes", out.cst.nodes.len() as u64)],
+    );
+
+    // CST → IR lowering is not wired up in the new parser yet, so the CST is the output.
     if args.dump_cst {
-        let (cst, had_error) = parse_cst(ctx, &buf, &consumer, codes.clone(), &bump);
-        println!("{}", cst.display(&buf));
-        std::process::exit(had_error as i32);
+        println!("{}", out.cst.display(&buf));
     }
 
-    // 3. Lower to IR and dump it with the generic (dialect-overridable) dumper.
-    let (module, had_error) = parse_module(ctx.clone(), buf, &consumer, codes.clone(), &bump);
-    if args.dump_ir {
-        println!("{}", module.display(&ctx));
-    }
-
-    if had_error {
-        std::process::exit(1);
-    }
+    std::process::exit(out.has_error as i32);
 }

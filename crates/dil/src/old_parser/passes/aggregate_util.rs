@@ -1,6 +1,6 @@
 //! Shared helpers for verifying aggregate (struct/union) accessor ops.
 
-use crate::parser::ir::{
+use crate::old_parser::ir::{
     attr::{IrAttrKey, IrAttrValue},
     block::IrAggregateDef,
     context::Context,

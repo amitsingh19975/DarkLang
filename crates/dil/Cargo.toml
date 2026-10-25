@@ -8,6 +8,7 @@ dark-lang-diagnostics = { path = "../diagnostics/" }
 dark-lang-adt = { path = "../adt/" }
 dark-lang-common = { path = "../common/" }
 dark-lang-features = { path = "../features/" }
+dark-lang-isa = { path = "../isa/" }
 smallvec.workspace = true
 wide.workspace = true
 memchr.workspace = true
@@ -20,9 +21,6 @@ rug.workspace = true
 ctor = "1.0.6"
 boxcar.workspace = true
 dashmap.workspace = true
-
-[build-dependencies]
-cc = "1"
 
 [dev-dependencies]
 expect-test.workspace = true

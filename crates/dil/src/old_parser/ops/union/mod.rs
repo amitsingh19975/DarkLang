@@ -2,7 +2,7 @@ use dark_lang_common::{index::Index, lexer::token_buffer::TokenIndex};
 use dark_lang_diagnostics::{emitter::Emitter, errors::diganostic_error::NotAUnionMember};
 use smallvec::smallvec;
 
-use crate::parser::{
+use crate::old_parser::{
     ir::{block::Op, context::Context, dumper::Writer, ids::TypeId, module::IrModule},
     op::{InferResult, IrCstParser, IrDialect, IrTypeInfer, MatchRule, OpFlags, ParseContext},
     passes::{
@@ -88,19 +88,16 @@ impl IrDialect for UnionDialect {
         op: &Op,
         module: &IrModule,
         _ctx: &Context,
-    ) -> Option<crate::parser::ops::vm::VmOp> {
-        use crate::parser::ops::vm::VmOp;
+    ) -> Option<crate::old_parser::ops::vm::VmOp> {
+        use crate::old_parser::ops::vm::VmOp;
         Some(match module.get_string(op.op_name) {
             "union.extract" => VmOp::Extract,
             _ => return None,
         })
     }
 
-    fn aggregate_kind(
-        &self,
-        op_name: &str,
-    ) -> Option<crate::parser::ir::block::AggregateKind> {
-        (op_name == "union.def").then_some(crate::parser::ir::block::AggregateKind::Union)
+    fn aggregate_kind(&self, op_name: &str) -> Option<crate::old_parser::ir::block::AggregateKind> {
+        (op_name == "union.def").then_some(crate::old_parser::ir::block::AggregateKind::Union)
     }
 
     fn dump_op(

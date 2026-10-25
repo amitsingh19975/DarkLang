@@ -1,0 +1,322 @@
+// ═════════════════════════════════════════════════════════════════════════════
+// Inline assembly: reference example.
+//
+// Every feature of `asm.block` appears at least once below, each with a comment saying what it
+// is. The same file is the fixture for the asm documentation (`dil::doc::asm`); keep them in
+// step. It parses with `cargo run -p dark-lang-cli -- examples/dil/asm_reference.dil`.
+//
+// Contents
+//   1. The block                         ins, outs, clobbers, modifiers, attributes, results
+//   2. Registers                         physical, virtual with a class, arrangements, lists
+//   3. Operands                          immediates, symbolic immediates, shifts, labels, symbols
+//   4. Memory                            every addressing form, typed accesses, writeback
+//   5. Instruction shape                 prefixes, predicates, suffixes, decorators, separators
+//   6. Labels, directives, raw words     `1:`, `.align`, `.reg`, `.byte`, `.inst`
+//   7. Architectures                     aarch64, x86_64, riscv64, mips, powerpc, ptx
+//   8. Placement                         inside functions, generic form, other ops around it
+// ═════════════════════════════════════════════════════════════════════════════
+
+// ── 1. The block ─────────────────────────────────────────────────────────────
+
+// Full shape:
+//   %results = asm.block <arch> ins(...) outs(...) clobbers(...) [modifiers] [attributes {...}] { body }
+// Every clause is optional and the clauses may come in any order.
+
+// `ins(reg = %value)`: the value is placed in the register before the body runs.
+// `outs(reg : type)`: result 0 is read from the register after the body, with that type.
+%sum = asm.block aarch64 ins(x0 = %a, x1 = %b) outs(x0 : i64) {
+  adds x0, x0, x1
+}
+
+// No clauses at all: a body with no interface.
+asm.block aarch64 { nop }
+
+// An empty body is allowed.
+asm.block aarch64 { }
+
+// Several results: one `outs` entry per result, in order.
+%lo, %hi = asm.block x86_64 outs(eax : i32, edx : i32) volatile { rdtsc }
+
+// An input that is also an output (ecx is read by cpuid and written by it).
+%ra, %rb, %rc, %rd = asm.block x86_64
+    ins(eax = %leaf, ecx = %sub)
+    outs(eax : i32, ebx : i32, ecx : i32, edx : i32)
+    volatile {
+  cpuid
+}
+
+// Clobbers are INFERRED from the body (registers it writes that are not outputs, implicit
+// flags, memory when it can store). `clobbers(...)` ADDS to the inferred set:
+asm.block aarch64 ins(x0 = %p) clobbers(x9, memory) { str xzr, [x0] }
+
+// `clobbers exact(...)` turns inference OFF: the list is the final set.
+asm.block aarch64 ins(x0 = %p) clobbers exact(x9, nzcv, memory) { str xzr, [x0] }
+
+// An empty exact list asserts that nothing is clobbered.
+asm.block aarch64 clobbers exact() { nop }
+
+// Pseudo registers that name more than a register are plain words in the list.
+asm.block x86_64 clobbers(flags, memory) { nop }
+
+// Modifiers say how the optimizer may treat the block (the default is conservative).
+//   volatile  never removed or reordered, even if its results are unused
+//   pure      no memory access and no side effects: removable, mergeable
+//   readonly  reads memory but does not write it
+asm.block aarch64 ins(x0 = %p) outs(x1 : i64) readonly { ldr x1, [x0] }
+asm.block aarch64 ins(x0 = %a) outs(x0 : i64) pure { add x0, x0, #1 }
+asm.block aarch64 volatile { dmb ish }
+
+// An attribute dictionary, written `attributes { ... }`, rides on the op.
+asm.block aarch64 attributes {note = "hand written", hot = true} { nop }
+
+// Clauses in any order, modifiers between them.
+asm.block aarch64 volatile outs(x0 : i64) clobbers(x9) ins(x1 = %a) { mov x0, x1 }
+
+// ── 2. Registers ─────────────────────────────────────────────────────────────
+
+// Physical registers are pinned by name: x0, w0, v0, rax, eax, zmm0, a0, t6, ...
+
+// Virtual registers: `class $name`. The allocator picks a register of that class, and the body
+// refers to it as `$name`. Classes come from the arch table (gp32, gp64, fp32, fp64, ...).
+%vsum = asm.block aarch64 ins(gp64 $a = %a, gp64 $b = %b) outs(gp64 $r : i64) {
+  add $r, $a, $b
+}
+
+// Physical and virtual registers mix freely.
+asm.block aarch64 ins(x0 = %p, gp64 $tmp = %v) outs(x0 : i64) {
+  add x0, x0, $tmp
+}
+
+// Vector arrangements and lane indexes stay glued to the register as written.
+asm.block aarch64 ins(x0 = %src) volatile {
+  ld1  {v0.4s, v1.4s}, [x0]
+  fadd v0.4s, v0.4s, v1.4s
+  mov  v2.s[1], v0.s[0]
+}
+
+// A register list, and a range inside it.
+asm.block aarch64 ins(x0 = %src) volatile {
+  ld1 {v0.16b - v3.16b}, [x0]
+  st1 {v0.16b, v1.16b}, [x0]
+}
+
+// ── 3. Operands ──────────────────────────────────────────────────────────────
+
+asm.block aarch64 ins(x0 = %a) outs(x0 : i64) {
+  // Immediates: `#` is optional, hex/binary/octal/decimal, negative, floating point
+  mov   x1, #42
+  mov   x2, 42
+  mov   x3, #0xffff
+  mov   x4, #-8
+  movz  x5, #0xbeef, lsl #16
+  fmov  d0, #1.5
+  fmov  d1, #-0.25
+
+  // Shift and extend keywords are operands of their own
+  add   x0, x0, x1, lsl #2
+  add   x0, x0, w2, sxtw
+  add   x0, x0, w3, uxtw #1
+
+  // Symbolic immediates: condition codes, barrier options, ...
+  csel  x0, x0, x1, ne
+  cset  w6, ge
+  dmb   ish
+  dsb   sy
+
+  // Labels and symbols as operands
+  cbz   x0, done
+  b     .Lskip
+  bl    some_function
+.Lskip:
+  nop
+done:
+}
+
+// ── 4. Memory ────────────────────────────────────────────────────────────────
+
+// aarch64: `[base]`, `[base, #offset]`, `[base, index]`, shifted index, writeback.
+asm.block aarch64 ins(x0 = %p, x1 = %i) volatile {
+  ldr x2, [x0]               // base
+  ldr x2, [x0, #8]           // base + immediate
+  ldr x2, [x0, x1]           // base + register
+  ldr x2, [x0, x1, lsl 3]    // base + shifted register
+  ldr x2, [x0, #8]!          // pre-indexed: update x0 first (the `!` is the writeback marker)
+  ldr x2, [x0], #8           // post-indexed: the `#8` is the next operand, as written
+  ldp x2, x3, [x0, #16]      // pair
+}
+
+// x86_64: one expression `base + index*scale + displacement`. A memory operand carries its
+// ACCESS SIZE as an IR type after the bracket; it is needed only where no register fixes it.
+asm.block x86_64 ins(rdi = %p, rcx = %i) outs(rax : i64) {
+  mov rax, [rdi] : i64               // size from the type
+  mov rax, [rdi + 8]                 // size from rax
+  mov rax, [rdi + rcx*8 + 16]        // scaled index
+  mov rax, [rdi + rcx*8 - 16]        // negative displacement
+  mov [rdi] : i32, 1                 // immediate store: only the type says how wide
+  mov [rdi + 4] : i8, 255
+  lea rdx, [rax + rax*2]             // address arithmetic, no access
+  movaps xmm0, [rsi] : vector<4xf32> // any IR type: vectors included
+}
+
+// riscv64, mips, powerpc: `offset(base)`.
+asm.block riscv64 ins(a1 = %p) volatile {
+  ld t0, 8(a1)
+  sd t0, -16(sp)
+  lw t1, 0(a1)
+}
+asm.block mips ins(a0 = %p) volatile { lw $t0, 4($sp) }
+asm.block powerpc ins(r3 = %p) volatile { lwz r4, 8(r3) }
+
+// ptx: state spaces are mnemonic suffixes, addresses are `[reg + offset]`.
+asm.block ptx ins(u64 $addr = %p) outs(f32 $v : f32) {
+  ld.global.f32 $v, [$addr + 16]
+}
+
+// ── 5. Instruction shape ─────────────────────────────────────────────────────
+
+//   [@pred] [prefix...] mnemonic[.suffix...] operand, operand, ...
+// Destination first, operands comma separated. Mnemonic suffixes stay glued as written
+// (b.eq, ld.global.v4.f32, add.s32); the arch table checks them later.
+
+// Prefixes come from the arch table (x86: lock, rep, repe, repne, ...).
+asm.block x86_64 ins(rdi = %p) volatile { lock add [rdi] : i32, 1 }
+asm.block x86_64 ins(rdi = %dst, rsi = %src, rcx = %n) volatile { rep movsb }
+
+// Predicates guard an instruction: `@%p` runs it when the predicate holds, `@!%p` when not.
+%sel = asm.block ptx ins(f32 $a = %x, f32 $b = %y) outs(f32 $r : f32) {
+  .reg .pred %p1
+  setp.lt.f32 %p1, $a, $b
+  @%p1  mov.f32 $r, $a
+  @!%p1 mov.f32 $r, $b
+}
+
+// Decorators `{k1}{z}` are glued behind an operand (AVX-512 masks).
+asm.block x86_64 ins(k1 = %m) volatile {
+  vaddps zmm0 {k1}{z}, zmm1, zmm2
+}
+
+// Instructions end at a NEWLINE or at `;`. These two blocks are the same program:
+asm.block aarch64 {
+  nop
+  nop
+  add x0, x0, x1
+}
+asm.block aarch64 { nop; nop; add x0, x0, x1 }
+
+// A mnemonic with no operands, followed by more instructions.
+asm.block x86_64 { ret }
+
+// Comments: `//` to the end of the line, anywhere in the body.
+asm.block aarch64 outs(x0 : i64) {
+  mov x0, #1   // set the result
+}
+
+// ── 6. Labels, directives, raw words ─────────────────────────────────────────
+
+// Labels are local to the block: named, dotted, or numeric. `1b` / `1f` refer backward /
+// forward to the nearest numeric label. A label may share a line with an instruction.
+asm.block aarch64 ins(x0 = %p) outs(x1 : i32) volatile {
+start:
+  nop
+1: ldaxr w1, [x0]
+   add   w2, w1, 1
+   stlxr w3, w2, [x0]
+   cbnz  w3, 1b
+   b     1f
+   nop
+1: ret
+.Ldone:
+}
+
+// Directives start with `.`. Their operands may be separated by commas or by spaces.
+asm.block aarch64 { .align 4; nop }
+asm.block ptx {
+  .reg .pred %p1
+  .reg .f32 %f1, %f2
+}
+
+// Data directives are how x86 and others insert encoded bytes.
+asm.block x86_64 volatile { .byte 0x0f, 0x05 }
+
+// `.inst` inserts already encoded instruction words, as C, C++ and Rust asm blocks allow.
+// Only integer literals are accepted. The bytes are opaque: nothing can be inferred about
+// what they clobber, so say so with `clobbers(...)` or `clobbers exact(...)`.
+asm.block aarch64 clobbers exact(memory) volatile { .inst 0xd503437f }
+%vl = asm.block aarch64 outs(x0 : i64) { .inst 0x04bf5020 }
+asm.block aarch64 { .inst 0xd503437f, 0xd503427f }
+asm.block aarch64 outs(x0 : i64) {
+  .inst 0x04bf5020      // raw word...
+  add x0, x0, #1        // ...followed by ordinary instructions
+}
+
+// ── 7. Architectures ─────────────────────────────────────────────────────────
+
+// One grammar, tables per architecture: aarch64, x86_64, riscv64, mips, powerpc, ptx.
+// Register names, condition codes, barriers, shifts and prefixes come from the ISA blobs.
+
+// aarch64: NEON popcount with virtual registers (v0 is inferred as clobbered)
+%pop = asm.block aarch64 ins(gp64 $x = %v) outs(gp64 $n : i64) {
+  fmov  d0, $x
+  cnt   v0.8b, v0.8b
+  addv  b0, v0.8b
+  fmov  $n, d0
+}
+
+// aarch64: atomic increment, load-exclusive / store-exclusive loop
+%old = asm.block aarch64 ins(x0 = %p) outs(x1 : i32) volatile {
+1: ldaxr w1, [x0]
+   add   w2, w1, 1
+   stlxr w3, w2, [x0]
+   cbnz  w3, 1b
+}
+
+// x86_64: AT&T is not supported; operands are Intel order (destination first)
+%t = asm.block x86_64 ins(rdi = %p) outs(rax : i64) {
+  mov rax, [rdi + 8] : i64
+  add rax, 1
+}
+
+// riscv64: ABI names and counters
+%cyc = asm.block riscv64 outs(a2 : i64) volatile { rdcycle a2 }
+
+// ptx: virtual typed registers, dotted mnemonics, register lists
+%vec = asm.block ptx ins(u64 $addr = %p) outs(f32 $x : f32) {
+  .reg .f32 %f1, %f2, %f3, %f4
+  ld.global.v4.f32 {%f1, %f2, %f3, %f4}, [$addr + 16]
+  mov.f32 $x, %f1
+}
+
+// ── 8. Placement ─────────────────────────────────────────────────────────────
+
+// An asm block is an ordinary operation: it can sit in any region, among other ops.
+module @kernels {
+  // generic-form function holding an asm block, with a block argument list
+  "func.func"() <{function_type = (i64, i64) -> i64, sym_name = "add"}> ({
+  ^bb0(%a: i64, %b: i64):
+    %s = asm.block aarch64 ins(x0 = %a, x1 = %b) outs(x0 : i64)
+           attributes {note = "hand written"} {
+      add x0, x0, x1
+    }
+    "func.return"(%s) : (i64) -> ()
+  }) : () -> ()
+
+  // several blocks in a row, results used by later ops
+  "func.func"() <{function_type = (i64) -> i64, sym_name = "twice"}> ({
+  ^bb0(%v: i64):
+    %x = asm.block aarch64 ins(x0 = %v) outs(x0 : i64) pure { add x0, x0, x0 }
+    %y = asm.block aarch64 ins(x0 = %x) outs(x0 : i64) pure { add x0, x0, x0 }
+    "func.return"(%y) : (i64) -> ()
+  }) : () -> ()
+}
+
+// An asm block is native code only. An interpreter or VM cannot run it, so keep it under a
+// target guard that selects an IR fallback (`target.*` + `scf.if`, once those dialects exist):
+//
+//   %is_a64 = target.is_arch "aarch64" : i1
+//   %r = scf.if %is_a64 -> (i64) {
+//     %x = asm.block aarch64 ins(x0 = %a, x1 = %b) outs(x0 : i64) { add x0, x0, x1 }
+//     scf.yield %x : i64
+//   } else {
+//     %y = arith.addi %a, %b : i64
+//     scf.yield %y : i64
+//   }

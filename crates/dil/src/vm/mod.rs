@@ -18,8 +18,8 @@ pub use lower::lower_function;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::parser::passes::lower_to_vm;
-    use crate::parser::rewrite::callgraph::top_level_functions;
+    use crate::old_parser::passes::lower_to_vm;
+    use crate::old_parser::rewrite::callgraph::top_level_functions;
     use crate::testing::compile;
     use dark_lang_common::index::Index;
 
@@ -60,13 +60,13 @@ mod tests {
         assert_eq!(f.code.len(), 3, "{f}");
         assert!(matches!(
             f.code[0].op,
-            InsnOp::Vm(crate::parser::ops::vm::VmOp::AddI)
+            InsnOp::Vm(crate::old_parser::ops::vm::VmOp::AddI)
         ));
         assert_eq!(f.code[0].dst, Some(Slot(2)));
         assert_eq!(&f.code[0].srcs[..], &[Slot(0), Slot(1)]);
         assert!(matches!(
             f.code[2].op,
-            InsnOp::Vm(crate::parser::ops::vm::VmOp::Ret)
+            InsnOp::Vm(crate::old_parser::ops::vm::VmOp::Ret)
         ));
         // %d == muli's dst == ret's src (same slot).
         assert_eq!(f.code[2].srcs.first().copied(), f.code[1].dst);
@@ -74,7 +74,7 @@ mod tests {
 
     #[test]
     fn dump_shows_bytecode_after_replace() {
-        use crate::parser::ir::dumper::IrModuleDisplay;
+        use crate::old_parser::ir::dumper::IrModuleDisplay;
         let mut r = compile(
             r#"
             #const func.def @c(%a : !i32, %b : !i32) -> !i32 {
@@ -120,7 +120,7 @@ mod tests {
 
     #[test]
     fn per_func_attr_enables_bytecode() {
-        use crate::parser::ir::dumper::IrModuleDisplay;
+        use crate::old_parser::ir::dumper::IrModuleDisplay;
         // `#{ show_vm_bytecode }` on the func forces its disasm even with the
         // global flag off.
         let mut r = compile(
@@ -151,7 +151,10 @@ mod tests {
                 show_vm_bytecode: false,
             }
         );
-        assert!(dump.contains("; params: %a=s0"), "attr enabled disasm:\n{dump}");
+        assert!(
+            dump.contains("; params: %a=s0"),
+            "attr enabled disasm:\n{dump}"
+        );
         assert!(dump.contains("vm.ret s0"), "bytecode via attr:\n{dump}");
         assert!(!dump.contains("^entry"), "SSA hidden:\n{dump}");
     }
@@ -172,7 +175,10 @@ mod tests {
             "g",
         );
         assert_eq!(
-            f.code.iter().filter(|i| matches!(i.op, InsnOp::Move)).count(),
+            f.code
+                .iter()
+                .filter(|i| matches!(i.op, InsnOp::Move))
+                .count(),
             0,
             "move coalesced away:\n{f}"
         );
@@ -229,13 +235,14 @@ mod tests {
         let cbr = f
             .code
             .iter()
-            .find(|i| matches!(i.op, InsnOp::Vm(crate::parser::ops::vm::VmOp::CondBr)))
+            .find(|i| matches!(i.op, InsnOp::Vm(crate::old_parser::ops::vm::VmOp::CondBr)))
             .expect("cond_br");
         assert!(cbr.target.is_some(), "cond_br target resolved:\n{f}");
         // A `vm.ret` exists.
-        assert!(f
-            .code
-            .iter()
-            .any(|i| matches!(i.op, InsnOp::Vm(crate::parser::ops::vm::VmOp::Ret))));
+        assert!(
+            f.code
+                .iter()
+                .any(|i| matches!(i.op, InsnOp::Vm(crate::old_parser::ops::vm::VmOp::Ret)))
+        );
     }
 }

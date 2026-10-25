@@ -12,11 +12,14 @@ pub struct PassRegistry {
 
 impl PassRegistry {
     pub fn new() -> Self {
-        Self { passes: AHashMap::new() }
+        Self {
+            passes: AHashMap::new(),
+        }
     }
 
     pub fn register<P: Pass>(&mut self, name: &'static str, factory: impl Fn() -> P + 'static) {
-        self.passes.insert(name, Box::new(move || Box::new(factory())));
+        self.passes
+            .insert(name, Box::new(move || Box::new(factory())));
     }
 
     pub fn create(&self, name: &str) -> Result<Box<dyn Pass>, PipelineError> {
@@ -28,7 +31,9 @@ impl PassRegistry {
 }
 
 impl Default for PassRegistry {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 #[derive(Debug)]

@@ -1,12 +1,12 @@
-use std::{
-    borrow::Cow,
-    fmt::Display,
-    sync::{Arc, RwLock},
-};
+use std::{borrow::Cow, fmt::Display, sync::Arc};
 
 use bumpalo::Bump;
 use dark_lang_adt::bit_vec::BitVector;
-use dark_lang_diagnostics::{converter::LocationConverter, location::Location, span::Span};
+use dark_lang_diagnostics::{
+    converter::LocationConverter,
+    location::{Location, LocationBuilder},
+    span::Span,
+};
 use smallvec::{SmallVec, smallvec};
 
 use crate::{
@@ -94,7 +94,7 @@ impl PrintWidths {
 #[derive(Debug)]
 pub struct TokenizedBuffer<K> {
     pub allocator: Bump,
-    pub value_store: Arc<RwLock<SharedValueStores>>,
+    pub value_store: Arc<SharedValueStores>,
     pub source: Arc<SourceManager>,
     pub computed_strings: SmallVec<[Box<str>; 2]>,
     pub token_infos: SmallVec<[TokenInfo<K>; 2]>,
@@ -106,7 +106,7 @@ pub struct TokenizedBuffer<K> {
 }
 
 impl<K> TokenizedBuffer<K> {
-    pub fn new(value_store: Arc<RwLock<SharedValueStores>>, source: Arc<SourceManager>) -> Self {
+    pub fn new(value_store: Arc<SharedValueStores>, source: Arc<SourceManager>) -> Self {
         Self {
             allocator: Bump::new(),
             value_store,
@@ -252,12 +252,8 @@ impl<K: TokenKind> TokenizedBuffer<K> {
             info.kind
         );
 
-        let store = self
-            .value_store
-            .read()
-            .expect("lock should not be poisoned");
         let id = self.get_identifier(index);
-        Cow::Borrowed(store.identifiers_ref().get(id))
+        Cow::Borrowed(self.value_store.identifiers_ref().get(id))
     }
 
     pub fn get_end_loc(&self, index: TokenIndex) -> (LineIndex, u32) {
@@ -460,11 +456,30 @@ impl<K: TokenKind> TokenizedBuffer<K> {
     }
 }
 
-pub struct SourceBufferDiagnosticConverter<'a, K>(&'a TokenizedBuffer<K>);
+/// Classifies a single source line into styled tokens. The callback owns the
+/// language's syntax rules; this crate stays language-agnostic. It receives the
+/// (already trimmed) line text and the absolute byte offset of its first char,
+/// and pushes tokens (with absolute carets) onto the builder.
+pub type LineHighlighter = fn(&mut LocationBuilder, &str, u32);
+
+pub struct SourceBufferDiagnosticConverter<'a, K> {
+    buffer: &'a TokenizedBuffer<K>,
+    highlighter: Option<LineHighlighter>,
+}
 
 impl<'a, K> SourceBufferDiagnosticConverter<'a, K> {
     pub fn new(buffer: &'a TokenizedBuffer<K>) -> Self {
-        Self(buffer)
+        Self {
+            buffer,
+            highlighter: None,
+        }
+    }
+
+    /// Attach a syntax highlighter; without one, the source line is emitted as a
+    /// single unstyled token (previous behaviour).
+    pub fn with_highlighter(mut self, highlighter: LineHighlighter) -> Self {
+        self.highlighter = Some(highlighter);
+        self
     }
 }
 
@@ -479,21 +494,24 @@ impl<'a, K> LocationConverter for SourceBufferDiagnosticConverter<'a, K> {
         let (loc, len) = loc;
         let len = len.max(1);
         debug_assert!(
-            string_contains_ptr(self.0.source.as_ref().as_ref(), loc),
+            string_contains_ptr(self.buffer.source.as_ref().as_ref(), loc),
             "location is not in the buffer"
         );
-        let offset = (loc as usize - self.0.source.as_ptr() as usize) as u32;
-        let line_end = self.0.line_infos.partition_point(|l| l.start <= offset);
+        let offset = (loc as usize - self.buffer.source.as_ptr() as usize) as u32;
+        let line_end = self
+            .buffer
+            .line_infos
+            .partition_point(|l| l.start <= offset);
         debug_assert_ne!(line_end, 0, "location preceeds the start of the first line");
         let line_start = line_end - 1;
         let line_number = line_start;
-        let line_offset = self.0.line_infos[line_start].start as usize;
-        let text: &str = self.0.source.as_ref().as_ref();
+        let line_offset = self.buffer.line_infos[line_start].start as usize;
+        let text: &str = self.buffer.source.as_ref().as_ref();
 
         // Clamp end to the current line only — renderer computes span.start - line.byte_offset
         // for every Location entry; subsequent lines would have byte_offset > span.start → underflow.
-        let line_end_offset = if line_end < self.0.line_infos.len() {
-            (self.0.line_infos[line_end].start as usize).min(text.len())
+        let line_end_offset = if line_end < self.buffer.line_infos.len() {
+            (self.buffer.line_infos[line_end].start as usize).min(text.len())
         } else {
             text.len()
         };
@@ -511,13 +529,17 @@ impl<'a, K> LocationConverter for SourceBufferDiagnosticConverter<'a, K> {
         // Clamp len to not exceed the trimmed line from col
         let clamped_len = len.min(trimmed.len().saturating_sub(col));
 
-        context.add_line(
-            Location::builder(self.0.source.id(), line_number + 1, trimmed_abs_start)
-                // tok.caret must be absolute: renderer draws marker where span overlaps [tok.caret, tok.caret+len).
-                // col is relative — passing it here made the token span [0..n] miss the span [offset..offset+len).
-                .with_plain(trimmed, trimmed_abs_start)
-                .build(),
-        );
+        // tok.caret must be absolute: renderer draws marker where span overlaps [tok.caret, tok.caret+len).
+        // col is relative — passing it here made the token span [0..n] miss the span [offset..offset+len).
+        let mut builder =
+            Location::builder(self.buffer.source.id(), line_number + 1, trimmed_abs_start);
+        match self.highlighter {
+            Some(highlight) => highlight(&mut builder, trimmed, trimmed_abs_start as u32),
+            None => {
+                builder.add_plain(trimmed, trimmed_abs_start);
+            }
+        }
+        context.add_line(builder.build());
 
         Some(Span::from_size(offset as usize, clamped_len))
     }

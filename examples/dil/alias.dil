@@ -1,0 +1,120 @@
+// Aliases, in MLIR syntax.
+//
+//   #name = attribute        names an attribute, used as `#name`
+//   !name = type             names a type, used as `!name`
+//
+// The two namespaces never collide. The first definition of a name wins, and
+// defining it twice in one namespace is an error (E080). Aliases are declared
+// before their value is parsed, so a type alias may refer to itself.
+// Unlike aliases, symbols (`@name`) are only ever references.
+
+// ── attribute aliases ────────────────────────────────────────────────────────
+
+// literals; an integer or float may carry a type (`: type`), and integer widths
+// are arbitrary: i1, i7, i13, i128, i4096, ...
+#int      = 42
+#typed    = 42 : i32
+#odd_int  = 5 : i7
+#huge     = 1 : i4096
+#byte     = 255 : i8
+#float    = 2.5 : f32
+#flag     = true
+#text     = "plain string"
+#tagged   = "text" : !my.string
+
+// containers: dictionaries may hold unit entries (`key` alone), lists nest freely
+#empty_dict = {}
+#empty_list = []
+#config     = { level = 3 : i32, verbose, name = "kernel", dims = [1, 2, [3, 4]] }
+#matrix     = [[1, 0], [0, 1],]
+#dotted_key = { llvm.noinline, my.key = 1 }
+
+// an alias refers to an earlier alias with `#name`, anywhere an attribute is allowed
+#base     = { align = 16 : i64 }
+#derived  = [#base, { inner = #base }]
+#as_value = { settings = #config, count = #int }
+
+// a type is an attribute too
+#elem_ty = f32
+#shaped  = tensor<4x?xf32>
+#fn_ty   = (i32, f32) -> i32
+#mixed   = { ty = i32, dialect_ty = !my.type<3>, shape = [2, 3] }
+
+// symbol references: `@name`, nested `@outer::@inner`, or quoted
+#entry   = @main
+#nested  = @kernels::@inner::@dot
+#quoted  = @"my entry"
+#callees = [@main, @kernels::@dot]
+
+// builtin attributes
+#nothing = unit
+#dense   = dense<[1, 2, 3]> : tensor<3xi32>
+#splat   = dense<0.0> : tensor<4x4xf32>
+#grid    = dense<[[1, 2], [3, 4]]> : tensor<2x2xi8>
+
+// dialect attributes are `#dialect.name<…>`; the dialect parses its own body
+#identity = #affine.map<(d0, d1) -> (d0, d1)>
+#swap     = #affine.map<(d0, d1) -> (d1, d0)>
+#tile     = #affine.map<(d0)[s0] -> (d0 floordiv 4, d0 mod 4, d0 + s0)>
+
+// dimension names are free-form; they print as d0, d1, ... and s0, s1, ...
+#row_major = #affine.map<(row, col)[stride] -> (row * stride + col)>
+
+// sets: `>= 0` inequalities and `== 0` equalities
+#upper_tri = #affine.set<(i, j) : (j - i >= 0)>
+#bounded   = #affine.set<(d0)[n] : (d0 >= 0, n - d0 - 1 >= 0, d0 mod 2 == 0)>
+
+// affine attributes compose with everything else
+#layouts = { rows = #row_major, order = [#identity, #swap], shape = #bounded }
+
+// names may also be numbers, dotted, or quoted
+#7           = 1
+#opts.fast   = true
+#"two words" = "quoted name"
+
+// ── type aliases ─────────────────────────────────────────────────────────────
+
+// builtin types are bare: iN (any N, signless: signedness belongs to the ops),
+// f16, bf16, f32, f64, index, ...
+!i       = i32
+!wide    = i4096
+!scalar  = f32
+!sized   = i7
+
+// shaped types: dimensions are written `4x8xf32`; `?` is dynamic, `*` unranked
+!vec3    = vector<3xf32>
+!matrix4 = tensor<4x4xf32>
+!dyn     = tensor<?x?xf32>
+!any     = tensor<*xf32>
+!buffer  = memref<8x8xf32, #identity, 1>
+!cplx    = complex<f32>
+!pair    = tuple<i32, f32>
+!nested  = tensor<4xvector<4xf32>>
+
+// function types
+!binary  = (i32, i32) -> i32
+!multi   = (i32) -> (i32, f32)
+!thunk   = () -> ()
+!hof     = ((i32) -> i32) -> ((i32) -> i32)
+
+// dialect types are `!dialect.name<…>`, with a generic parameter list unless the
+// dialect parses its own body
+!generic = !type.generic<"T", 0>
+
+// an alias refers to an earlier type alias with `!name`, also inside other types
+!elems   = !my.list<!i, !scalar>
+!as_attr = !my.wrapper<#config, @main, [1, 2]>
+!func_of = (!i, !scalar) -> !i
+
+// aliases are declared before their value: a type may refer to itself
+!node    = !my.struct<i32, !node>
+
+// numeric and dotted names work for types as well
+!8        = i8
+!my.index = index
+
+// ── namespaces ───────────────────────────────────────────────────────────────
+
+// the same name in the attribute and type namespaces is two different aliases
+#shared = 1
+!shared = i32

@@ -234,8 +234,8 @@ pub mod diganostic_error {
         ReturnTypeMismatch("E057", found: &str, expected: &str) {
             msg: [code("ctrl.ret") " value type " found(found) " does not match function return type " expected(expected)]
         };
-        ReturnArityMismatch("E058", got: usize, expected: usize) {
-            msg: [code("ctrl.ret") " returns " found(got) " value(s) but the signature expects " expected(expected)]
+        ReturnArityMismatch("E058", got: &str, expected: &str) {
+            msg: [code("ctrl.ret") " returns " found(got) " but the function signature declares " expected(expected)]
         };
         TypeMismatch("E059", idx: usize, op: &str, found: &str, expected: &str) {
             msg: ["type mismatch: operand " val(idx) " of " code(op) " has type " found(found) " but expected " expected(expected)]
@@ -278,6 +278,65 @@ pub mod diganostic_error {
         };
         AsmBlockArgs("E076", label: &str) {
             msg: [code("asm.block") " body block " ident(label) " cannot declare arguments; pass values through the " code("in") " register interface instead"]
+        };
+        DuplicateBlockLabel("E077", label: &str) {
+            msg: ["duplicate block label " ident(label)]
+            , help: ["block labels are unique within a region; rename one label or update its branches"]
+        };
+        FirstBlockLabel("E078", label: &str) {
+            msg: ["first block label " ident(label) " is here"]
+        };
+        UnknownBlockLabel("E079", label: &str) {
+            msg: ["unknown block label " ident(label)]
+        };
+        DuplicateAlias("E080", name: &str, kind: &str) {
+            msg: ["duplicate " val(kind) " alias " ident(name)]
+            , help: ["rename it or remove the redefinition; the first definition is the one used\nnames only need to be unique within their own alias kind (`#`, `!` and `@` do not collide)"]
+        };
+        FirstAlias("E081", name: &str) {
+            msg: [ident(name) " is first defined here"]
+        };
+        UnknownAlias("E082", name: &str, kind: &str) {
+            msg: ["unknown " val(kind) " alias " ident(name)]
+        };
+        WrongAliasKind("E083", name: &str, expected: &str, found: &str) {
+            msg: ["alias " ident(name) " is a " found(found) " alias, but this position expects a " expected(expected) " alias"]
+        };
+        AliasArity("E084", name: &str, expected: usize, got: usize) {
+            msg: ["alias " ident(name) " expects " expected(expected) " argument(s), got " found(got)]
+        };
+        ResultArityMismatch("E085", op: &str, got: usize, expected: usize) {
+            msg: [code(op) " binds " found(got) " result(s) but its signature declares " expected(expected)]
+        };
+        ResultTypeMismatch("E086", idx: usize, op: &str, found: &str, expected: &str) {
+            msg: ["output " val(idx) " of " code(op) " is inferred as " found(found) " but annotated as " expected(expected)]
+        };
+        YieldArityMismatch("E087", got: &str, expected: &str) {
+            msg: [code("ctrl.yield") " yields " found(got) " but all region branches must yield " expected(expected)]
+        };
+        YieldTypeMismatch("E088", idx: usize, found: &str, expected: &str) {
+            msg: [code("ctrl.yield") " value " val(idx) " has type " found(found) " but all region branches must yield " expected(expected)]
+        };
+        IntegerLiteralOutOfRange("E089", value: &str, ty: &str) {
+            msg: ["integer literal " code(value) " does not fit in " expected(ty)]
+        };
+        FloatBitPatternOutOfRange("E090", value: &str, ty: &str) {
+            msg: ["hexadecimal floating-point bit pattern " code(value) " does not fit in " expected(ty)]
+        };
+        InvalidConstantLiteral("E091", literal: &str, ty: &str) {
+            msg: ["literal " code(literal) " cannot be used to construct a value of type " expected(ty)]
+        };
+        AggregateInitArity("E092", agg: &str, expected: usize, got: usize) {
+            msg: [code("agg.make") " of " code(agg) " needs " expected(expected) " field value(s), got " found(got)]
+        };
+        ConstQualifierPosition("E093") {
+            msg: [code("!const") " may only qualify a parameter type"]
+        };
+        CyclicDataflowRegion("E094", op: &str) {
+            msg: ["dataflow region of " code(op) " contains a cycle, so its operations cannot be ordered"]
+        };
+        UnknownAsmArch("E095", name: &str) {
+            msg: ["unknown assembly architecture " code(name)]
         };
     }
 }

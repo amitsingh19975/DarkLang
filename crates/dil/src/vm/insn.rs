@@ -5,7 +5,7 @@
 use dark_lang_common::value_store::{IdentifierId, IntId, RealId};
 use smallvec::SmallVec;
 
-use crate::parser::ops::vm::VmOp;
+use crate::old_parser::ops::vm::VmOp;
 
 /// A register-window slot index (the `a`/`b`/`c` fields of the eventual 16-byte
 /// word). Post-regalloc; multiple SSA values may map to one slot over time.

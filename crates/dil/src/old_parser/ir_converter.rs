@@ -1,7 +1,6 @@
 use std::{borrow::Borrow, cell::RefCell, sync::Arc};
 
 use ahash::{AHashMap, AHashSet};
-use smallvec::SmallVec;
 use dark_lang_common::{
     index::Index,
     lexer::token_buffer::{TokenDiagnosticConverter, TokenIndex},
@@ -10,11 +9,10 @@ use dark_lang_common::{
 use dark_lang_diagnostics::{
     consumer::Consumer,
     emitter::Emitter,
-    errors::diganostic_error::{
-        DuplicateAggregateField, DuplicateSsaDefinition,
-    },
+    errors::diganostic_error::{DuplicateAggregateField, DuplicateSsaDefinition},
     span::Span,
 };
+use smallvec::SmallVec;
 
 use crate::lexer::tokens::IrTokenKind;
 
@@ -24,7 +22,7 @@ use super::{
     ir::{
         attr::{IrAttrKey, IrAttrValue},
         block::{
-            AggregateKind, Block, IrParam, IrAggregateDef, IrAggregateField, Op, OpDetail, Region,
+            AggregateKind, Block, IrAggregateDef, IrAggregateField, IrParam, Op, OpDetail, Region,
             RegionKind,
         },
         context::Context,
@@ -301,7 +299,10 @@ impl<'buf> IrConverter<'buf> {
                 .code(DuplicateSsaDefinition::CODE)
                 .set_primary_marker_len(span.1)
                 .begin_annotation()
-                .help(None, "Each SSA value may only be defined once per function.")
+                .help(
+                    None,
+                    "Each SSA value may only be defined once per function.",
+                )
                 .end_annotation()
                 .emit()
                 .ok();
@@ -322,7 +323,13 @@ impl<'buf> IrConverter<'buf> {
             return Some(id);
         }
         let name_token = self.span_len(span.0, span.1);
-        let id = self.alloc_value(TypeId::INVALID, ValueDef::Undefined, name, false, name_token);
+        let id = self.alloc_value(
+            TypeId::INVALID,
+            ValueDef::Undefined,
+            name,
+            false,
+            name_token,
+        );
         self.ssa_map.insert(name, id);
         Some(id)
     }
@@ -382,10 +389,7 @@ impl<'buf> IrConverter<'buf> {
     /// returning the saved scope to restore afterwards. Used for aggregate/alias
     /// bodies, where the params are declared on the alias LHS and referenced in
     /// the fields / RHS. Each param gets a real `ValueId` (a value of `!type`).
-    fn push_type_param_scope(
-        &mut self,
-        params: &[IrTypeParam],
-    ) -> AHashMap<IdentifierId, ValueId> {
+    fn push_type_param_scope(&mut self, params: &[IrTypeParam]) -> AHashMap<IdentifierId, ValueId> {
         let saved = self.ssa_map.clone();
         let tv = self.ctx.intern_type(IrType::TypeVal);
         for (i, p) in params.iter().enumerate() {
@@ -608,8 +612,8 @@ impl<'buf> IrConverter<'buf> {
         for child in children {
             match self.cst.node(child).kind {
                 NodeKind::FuncDef => {
-                    let is_const = pending_const
-                        || self.has_child_of_kind(child, NodeKind::ConstAnnot);
+                    let is_const =
+                        pending_const || self.has_child_of_kind(child, NodeKind::ConstAnnot);
                     pending_const = false;
                     let mut flags = FuncFlags::empty();
                     if is_const {
@@ -654,12 +658,8 @@ impl<'buf> IrConverter<'buf> {
     /// Build a nested `module` op (own Graph region + block) under `parent_block`,
     /// flag it as a symbol table + symbol, and return its body block. The caller
     /// recurses into the returned block to convert the nested items.
-    fn build_nested_module(
-        &mut self,
-        node: IrNodeIndex,
-        parent_block: BlockId,
-    ) -> BlockId {
-        use crate::parser::op::OpFlags;
+    fn build_nested_module(&mut self, node: IrNodeIndex, parent_block: BlockId) -> BlockId {
+        use crate::old_parser::op::OpFlags;
 
         let name_ref = self.first_child_of_kind(node, NodeKind::GlobalRef);
         let (name, name_token) = match name_ref {
@@ -1124,7 +1124,10 @@ impl<'buf> IrConverter<'buf> {
                     let name_token = self.node_text_span(vnode);
                     let id = self.alloc_value(
                         TypeId::INVALID,
-                        ValueDef::OpResult { op: OpId::INVALID, index: i as u32 },
+                        ValueDef::OpResult {
+                            op: OpId::INVALID,
+                            index: i as u32,
+                        },
                         name,
                         false,
                         name_token,
@@ -1277,7 +1280,7 @@ impl<'buf> IrConverter<'buf> {
         // `inputs` so Pass-1 inference doesn't mistake it for the result type — the
         // type dialect's infer hook types the result as `!type`.
         let type_sig = if op_name_str == "type.const" {
-            type_sig.map(|sig| crate::parser::ir::types::IrTypeSig {
+            type_sig.map(|sig| crate::old_parser::ir::types::IrTypeSig {
                 inputs: sig.outputs,
                 outputs: Vec::new(),
             })
@@ -1610,7 +1613,14 @@ impl<'buf> IrConverter<'buf> {
             }
         }
 
-        Some(IrOperand::MemAddr { base, imm_offset, reg_offset, reg_shift, ssa_offset, pre_index })
+        Some(IrOperand::MemAddr {
+            base,
+            imm_offset,
+            reg_offset,
+            reg_shift,
+            ssa_offset,
+            pre_index,
+        })
     }
 
     fn convert_literal_node(
@@ -2032,7 +2042,10 @@ impl<'buf> IrConverter<'buf> {
         // return type is recorded on the region (`Region::ret`), NOT as a
         // type-sig — a closure op's *result* is the `!fn(...)` value, not its
         // return type, so it must not flow through the generic result-typing path.
-        if self.first_child_of_kind(body, NodeKind::ParamList).is_some() {
+        if self
+            .first_child_of_kind(body, NodeKind::ParamList)
+            .is_some()
+        {
             return None;
         }
 
@@ -2119,11 +2132,11 @@ impl<'buf> IrConverter<'buf> {
 
         match type_nodes.as_slice() {
             [src, dst] => Some(IrTypeSig {
-                inputs:  vec![self.convert_type(*src, emitter)],
+                inputs: vec![self.convert_type(*src, emitter)],
                 outputs: vec![self.convert_type(*dst, emitter)],
             }),
             [single] => Some(IrTypeSig {
-                inputs:  Vec::new(),
+                inputs: Vec::new(),
                 outputs: vec![self.convert_type(*single, emitter)],
             }),
             _ => None,
@@ -2226,7 +2239,8 @@ impl<'buf> IrConverter<'buf> {
                         .map(|c| self.cst.node(c).first_token)
                         .unwrap_or(TokenIndex::new(cn.last_token.value() + 1));
                     let (name_str, _) = self.normalize_ident(name_start, name_end);
-                    let key = IrAttrKey::Str(self.intern_string_lit(name_str), self.span(name_start));
+                    let key =
+                        IrAttrKey::Str(self.intern_string_lit(name_str), self.span(name_start));
                     let value = self.convert_attr_value(child, emitter);
                     entries.push((key, value));
                 }
@@ -2447,7 +2461,7 @@ impl<'buf> IrConverter<'buf> {
     /// Read `(%T: !type, %U: !type)` from a `TypeAlias` node's `AliasParams`
     /// child into `IrTypeParam`s. Empty if the alias is not parameterized.
     fn convert_alias_params(&mut self, alias_node: IrNodeIndex) -> Vec<IrTypeParam> {
-        use crate::parser::ir::types::TypeParamKind;
+        use crate::old_parser::ir::types::TypeParamKind;
         let Some(params_node) = self.first_child_of_kind(alias_node, NodeKind::AliasParams) else {
             return Vec::new();
         };

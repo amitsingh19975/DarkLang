@@ -1412,6 +1412,7 @@ fn render_content(
     let mut last_line_number = lines[0].line;
     let mut active_filename = lines[0].filename.clone();
     let mut positions: HashMap<Marker, Vec<(Point, usize)>> = HashMap::new();
+    let mut source_rows = Vec::new();
     // Screen rows of the first/last multi-line-primary source line, filled in
     // during the loop and used to draw the gutter bracket afterwards.
     let mut bracket_min: Option<usize> = None;
@@ -1466,6 +1467,7 @@ fn render_content(
         // Row where this source line's code lands (render_tokens draws at
         // cursor.y after emitting its ruler).
         let code_row = cursor.y;
+        source_rows.push(code_row);
         if let Some((first, last, _)) = bracket {
             if current_line_number == first {
                 bracket_min = Some(code_row);
@@ -1506,7 +1508,7 @@ fn render_content(
     // Figure and Timeline use the per-marker positions directly (each marker's
     // own span), not the point-keyed inversion the inline connectors need.
     if body == BodyLayout::Figure {
-        return render_figure(term, cursor, positions, strings);
+        return render_figure(term, cursor, positions, strings, &source_rows);
     }
     if body == BodyLayout::Timeline {
         return render_timeline(term, cursor, positions, strings, tag_col);
@@ -1533,6 +1535,7 @@ fn render_figure(
     cursor: &mut CursorState,
     positions: HashMap<Marker, Vec<(Point, usize)>>,
     strings: SmallVec<[AnnotatedString; 1]>,
+    source_rows: &[usize],
 ) -> std::io::Result<()> {
     // Collapse each marker's per-token points into one span: leftmost column,
     // row, and total display width.
@@ -1659,7 +1662,11 @@ fn render_figure(
             let digits = count_digits(pair[0].2).max(1);
             pair[1].0 < pair[0].0 + digits + 1
         });
-        if collides {
+        let ladder_end = row + group.len();
+        let ladder_crosses_source = source_rows
+            .iter()
+            .any(|&source_row| row <= source_row && source_row <= ladder_end);
+        if collides && !ladder_crosses_source {
             // Leftmost badge descends deepest; each `│` rides down to its elbow.
             let n = group.len();
             // Extend the gutter down the ladder's extra rows.
@@ -1699,6 +1706,23 @@ fn render_figure(
                     badge_style.clone(),
                 );
                 cursor.y = cursor.y.max(elbow_row + 1);
+            }
+        } else if collides {
+            // Source lines are already laid out. A vertical ladder here would
+            // overwrite a later-rendered code row (commonly an earlier source
+            // location shown after the primary). Keep all badges on this free
+            // marker row and separate them horizontally instead.
+            let mut next_free = 0usize;
+            for &(x, r, num, ref badge_style) in group {
+                let placed = x.max(next_free);
+                term.put_str(
+                    placed,
+                    r,
+                    &format!("{num}"),
+                    layer::MARKER,
+                    badge_style.clone(),
+                );
+                next_free = placed + count_digits(num).max(1) + 1;
             }
         } else {
             for &(x, r, num, ref badge_style) in group {
@@ -1842,7 +1866,8 @@ fn render_timeline(
         .unwrap_or(0);
     // Fall back to the figure (legend below) when end-of-line tags overflow.
     if steps.is_empty() || tag_col + num_w + 2 + longest > term.cols() {
-        return render_figure(term, cursor, positions, strings);
+        let source_rows: Vec<_> = steps.iter().map(|step| step.y).collect();
+        return render_figure(term, cursor, positions, strings, &source_rows);
     }
 
     for (index, step) in steps.iter().enumerate() {
@@ -2161,7 +2186,10 @@ fn render_orphan_content(
             style.clone(),
         );
         if continues {
-            for row in branch_row + 1..=bbox.max.y() {
+            // `cursor.y` advances to `bbox.max.y() + 2` for the next box. Paint
+            // the intervening separator row as well so stacked Note/Help boxes
+            // share one unbroken ruler spine.
+            for row in branch_row + 1..=bbox.max.y() + 1 {
                 term.put(
                     cursor.ruler_end as usize,
                     row,
@@ -3952,6 +3980,52 @@ mod tests {
         );
     }
 
+    /// A figure on the primary line may be followed by an earlier source
+    /// location (diagnostics render the primary first). Collision badges must
+    /// not route vertical ladders through that later-rendered source text.
+    #[test]
+    fn figure_badges_never_overwrite_a_following_source_row() {
+        let function = "func.def @bad_return_annotation(%x: !i32) -> !i32 {";
+        let ret = "ctrl.ret %x : !f32";
+        let ret_offset = 100usize;
+
+        let mut d = Diagnostic::default();
+        d.lines.push(Location::plain("t.dil", 81, 0, function, 0));
+        d.lines
+            .push(Location::plain("t.dil", 83, ret_offset, ret, ret_offset));
+        let group = LabelGroupId::new(1);
+        let mut primary = Label::primary(
+            Some(Span::from_size(ret_offset, ret.len())),
+            "return annotation mismatch",
+            Level::Error,
+        );
+        primary.group = Some(group);
+        primary.relation = LabelRelation::GroupAnchor;
+        d.labels.push(primary);
+        d.labels.push(Label::found(
+            Some(Span::from_size(ret_offset + "ctrl.ret ".len(), 2)),
+            "returned value has type !i32",
+        ));
+        d.labels.push(Label::expected(
+            Some(Span::from_size(ret_offset + "ctrl.ret %x : ".len(), 4)),
+            "annotation declares !f32",
+        ));
+        d.labels.push(
+            Label::secondary(
+                Some(Span::from_size(function.rfind("!i32").unwrap(), 4)),
+                "parent callable requires !i32 here",
+                Level::Note,
+            )
+            .grouped(group, LabelRelation::GroupChild),
+        );
+
+        let out = render_to_string(d);
+        assert!(
+            out.contains(function),
+            "connector routing corrupted the source line:\n{out}"
+        );
+    }
+
     /// A single secondary can't cross anything, so Adaptive keeps the classic
     /// inline boxed message.
     #[test]
@@ -4292,6 +4366,21 @@ mod tests {
             output.contains("╰─┤"),
             "help T-connector missing:\n{output}"
         );
+
+        let lines: Vec<_> = output.lines().collect();
+        let note_connector = lines.iter().position(|line| line.contains("├─┤")).unwrap();
+        let help_connector = lines.iter().position(|line| line.contains("╰─┤")).unwrap();
+        let ruler_column = lines[note_connector]
+            .chars()
+            .position(|ch| ch == '├')
+            .unwrap();
+        for line in &lines[note_connector + 1..help_connector] {
+            assert_eq!(
+                line.chars().nth(ruler_column),
+                Some('│'),
+                "ruler gap between Note and Help:\n{output}"
+            );
+        }
     }
 
     #[test]

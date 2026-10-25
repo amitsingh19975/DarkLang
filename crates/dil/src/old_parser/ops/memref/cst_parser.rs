@@ -3,7 +3,7 @@ use dark_lang_diagnostics::emitter::Emitter;
 
 use crate::{
     lexer::tokens::IrTokenKind,
-    parser::{
+    old_parser::{
         cst::NodeKind,
         op::{IrCstParser, ParseContext},
         state::{Parser, State},

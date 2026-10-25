@@ -1,0 +1,164 @@
+//! CST syntax of the builtin parametric types and attributes.
+//!
+//! ```text
+//! tensor<4x?xf32>   tensor<*xf32>   memref<8x8xf32, #layout, 1>   vector<4xf32>
+//! complex<f32>      tuple<i32, f32>
+//! dense<[1, 2, 3]> : tensor<3xi32>      dense_resource<"blob"> : T      sparse<…> : T
+//! unit
+//! ```
+//!
+//! Scalable dimensions are bracketed: `vector<[4]xf32>`, `vector<2x[4]xf32>`.
+//!
+//! A dimension list (`4x?xf32`) is lexed as separate, whitespace-free tokens (`4`, `x`, `?`,
+//! `xf32`, or `4`, `x8xf32`, ...). It is kept as those original tokens in one `ShapeDims`
+//! node, and the converter splits the text on `x`. The element type may begin inside the last
+//! token (`x4xvector`), in which case its own `<…>` follows glued to it.
+
+use dark_lang_diagnostics::annotated_string::AnnotatedString;
+
+use super::BuiltinDialect;
+use crate::{
+    lexer::tokens::IrTokenKind::*,
+    parser::{
+        cst::{
+            dialect::{CstParserResult, IrCstParser},
+            marker::CompletedMarker,
+            node::NodeKind,
+            parser::Parser,
+        },
+        ir::dialect::dialect::ParseContext,
+    },
+};
+
+impl IrCstParser for BuiltinDialect {
+    fn parse(&self, p: &mut Parser, name: &str, ctx: ParseContext) -> CstParserResult {
+        match ctx {
+            ParseContext::TypeInner => match name {
+                "tensor" | "memref" | "vector" => {
+                    type_params(p, Params::Shaped);
+                }
+                "complex" | "tuple" => {
+                    type_params(p, Params::Types);
+                }
+                _ => return CstParserResult::Skip,
+            },
+            ParseContext::AttrAlias | ParseContext::AttrValue => match name {
+                "unit" => {}
+                // `#loc0 = loc("f.dil":1:2)`: the keyword is consumed, the body is the core's
+                "loc" => {
+                    let m = p.start();
+                    p.loc_rest();
+                    m.complete(p, NodeKind::Loc);
+                }
+                "dense" | "dense_resource" | "sparse" => {
+                    attr_params(p);
+                    if p.eat(Colon) {
+                        p.ty();
+                    }
+                }
+                _ => return CstParserResult::Skip,
+            },
+            _ => return CstParserResult::Skip,
+        }
+        CstParserResult::Success
+    }
+
+    fn parse_op(&self, p: &mut Parser, name: &str) -> CstParserResult {
+        match name {
+            // module [@name] [attributes {...}] { ... }
+            "module" => {
+                if p.at(At) {
+                    p.symbol_ref();
+                }
+                p.opt_attributes();
+                p.region();
+            }
+            _ => return CstParserResult::Skip,
+        }
+        CstParserResult::Success
+    }
+
+    fn op_syntax(&self, name: &str) -> Option<fn() -> AnnotatedString> {
+        match name {
+            "module" => Some(module_syntax),
+            _ => None,
+        }
+    }
+}
+
+fn module_syntax() -> AnnotatedString {
+    AnnotatedString::builder()
+        .plain("syntax: ")
+        .syntax(|s| {
+            s.keyword("module")
+                .plain(" ")
+                .global("@name")
+                .plain(" ")
+                .keyword("attributes")
+                .punct(" { ... } { ... }")
+        })
+        .plain("\n  the name and the attributes are optional")
+        .build()
+}
+
+fn attr_params(p: &mut Parser) {
+    if p.at(LAngle) {
+        p.attr_params();
+    } else {
+        p.err_expected("`<`");
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Params {
+    /// `<dims x element, attribute, ...>`: the first element is a shape or a type.
+    Shaped,
+    /// `<type, type, ...>`
+    Types,
+}
+
+/// `< ... >` of a builtin type, as a `TypeParams` node.
+fn type_params(p: &mut Parser, kind: Params) -> CompletedMarker {
+    p.nested(|p| {
+        let m = p.start();
+        if p.expect(LAngle) {
+            let mut first = true;
+            p.delimited(RAngle, Some(Comma), |p| match kind {
+                Params::Types => {
+                    p.ty();
+                }
+                Params::Shaped if std::mem::take(&mut first) => {
+                    shape_or_type(p);
+                }
+                Params::Shaped => {
+                    p.attr_value();
+                }
+            });
+        }
+        m.complete(p, NodeKind::TypeParams)
+    })
+}
+
+/// A dimension list ending in the element type, or a plain element type (`tensor<f32>`).
+fn shape_or_type(p: &mut Parser) -> CompletedMarker {
+    if !matches!(p.peek(), IntLiteral | Question | Star | LBracket) {
+        return p.ty();
+    }
+
+    let m = p.start();
+    p.bump_any();
+    // `[4]` marks a scalable dimension: `vector<[4]xf32>`, `vector<2x[4]xf32>`
+    while p.glued()
+        && matches!(
+            p.peek(),
+            Identifier | IntLiteral | Question | Star | LBracket | RBracket
+        )
+    {
+        p.bump_any();
+    }
+    // the element type may carry parameters of its own: `x4xvector<4xf32>`
+    if p.at(LAngle) && p.glued() {
+        type_params(p, Params::Shaped);
+    }
+    m.complete(p, NodeKind::ShapeDims)
+}

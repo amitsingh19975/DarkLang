@@ -39,6 +39,17 @@ pub enum TokenKind {
     Type,
     Function,
 
+    /// SSA value (`%a`).
+    Value,
+    /// Global / symbol (`@f`).
+    Global,
+    /// Block label / ref (`^bb`).
+    Block,
+    /// Attribute sigil (`#attr`).
+    Attribute,
+    /// Dialect op name (`arith.addi`).
+    Operation,
+
     Marker,
     Inserted, // Virtually added token
 }
@@ -70,6 +81,14 @@ impl Location {
 
     pub(super) fn col(&self) -> u32 {
         (self.span().start() as u32).saturating_sub(self.line_caret)
+    }
+
+    /// The classified tokens, in caret order: `(text, kind)`. Exposed so callers
+    /// (and their tests) can inspect how a line was syntax-highlighted.
+    pub fn token_kinds(&self) -> impl Iterator<Item = (&str, TokenKind)> {
+        self.tokens
+            .iter()
+            .map(|token| (token.text.as_str(), token.kind))
     }
 
     pub fn builder(filename: impl AsRef<str>, line: usize, line_caret: usize) -> LocationBuilder {
@@ -173,6 +192,26 @@ impl LocationBuilder {
         self.add_token(text, caret, TokenKind::Function)
     }
 
+    pub fn add_value(&mut self, text: impl Into<ImmutableStr>, caret: usize) -> &mut Self {
+        self.add_token(text, caret, TokenKind::Value)
+    }
+
+    pub fn add_global(&mut self, text: impl Into<ImmutableStr>, caret: usize) -> &mut Self {
+        self.add_token(text, caret, TokenKind::Global)
+    }
+
+    pub fn add_block(&mut self, text: impl Into<ImmutableStr>, caret: usize) -> &mut Self {
+        self.add_token(text, caret, TokenKind::Block)
+    }
+
+    pub fn add_attribute(&mut self, text: impl Into<ImmutableStr>, caret: usize) -> &mut Self {
+        self.add_token(text, caret, TokenKind::Attribute)
+    }
+
+    pub fn add_operation(&mut self, text: impl Into<ImmutableStr>, caret: usize) -> &mut Self {
+        self.add_token(text, caret, TokenKind::Operation)
+    }
+
     // ============================================================================
     // BUILDER STYLE (consumes self, returns Self)
     // ============================================================================
@@ -243,6 +282,18 @@ impl TokenKind {
                 .with_fg(Some(Color::Green))
                 .with_dimmed(true)
                 .with_italic(true),
+
+            // SSA values - cyan
+            TokenKind::Value => Style::new().with_fg(Some(Color::Cyan)),
+            // Globals / symbols - bold yellow
+            TokenKind::Global => Style::new().with_fg(Some(Color::Yellow)).with_bold(true),
+            // Block labels - magenta
+            TokenKind::Block => Style::new().with_fg(Some(Color::Magenta)),
+            // Attributes - blue
+            TokenKind::Attribute => Style::new().with_fg(Some(Color::Blue)),
+            // Operation names - bold blue
+            TokenKind::Operation => Style::new().with_fg(Some(Color::Blue)).with_bold(true),
+
             TokenKind::Marker | TokenKind::Inserted => return None,
         })
     }

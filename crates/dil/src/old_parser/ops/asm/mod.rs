@@ -29,7 +29,7 @@ use dark_lang_diagnostics::errors::diganostic_error::{
 };
 use dark_lang_features::cpu::CpuArch;
 
-use crate::parser::ir::{
+use crate::old_parser::ir::{
     attr::{IrAttrKey, IrAttrValue},
     block::Op,
     context::Context,
@@ -37,9 +37,9 @@ use crate::parser::ir::{
     module::IrModule,
     operand::IrOperand,
 };
-use crate::parser::op::{IrCstParser, IrDialect, MatchRule, OpFlags, ParseContext};
-use crate::parser::ops::arm64;
-use crate::parser::state::Parser;
+use crate::old_parser::op::{IrCstParser, IrDialect, MatchRule, OpFlags, ParseContext};
+use crate::old_parser::ops::arm64;
+use crate::old_parser::state::Parser;
 
 /// Physical registers an `asm.block`'s body writes — the set the register
 /// allocator must keep free across the block. For each `arm64.*` body op:

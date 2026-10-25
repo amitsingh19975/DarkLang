@@ -3,8 +3,10 @@ use dark_lang_common::lexer::token_buffer::TokenIndex;
 use dark_lang_diagnostics::emitter::Emitter;
 use smallvec::smallvec;
 
-use crate::parser::{
-    ir::{block::Op, context::Context, dumper::Writer, ids::TypeId, module::IrModule, types::IrType},
+use crate::old_parser::{
+    ir::{
+        block::Op, context::Context, dumper::Writer, ids::TypeId, module::IrModule, types::IrType,
+    },
     op::{InferResult, IrCstParser, IrDialect, IrTypeInfer, MatchRule, OpFlags},
 };
 
@@ -26,7 +28,6 @@ pub mod cst_parser;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TypeOp {
     // ── Materialization ───────────────────────────────────────────────────
-
     /// `%t = type.const !i32`  →  a type LITERAL as a `!type` value.
     ///
     /// Materializes a type into a first-class SSA value (result type `!type`), so
@@ -41,7 +42,6 @@ pub(crate) enum TypeOp {
     Const,
 
     // ── Layout ────────────────────────────────────────────────────────────
-
     /// `%n = type.sizeof !T`  →  size of `T` in bytes (`!index`)
     Sizeof,
     /// `%n = type.alignof !T`  →  required alignment of `T` in bytes (`!index`)
@@ -51,7 +51,6 @@ pub(crate) enum TypeOp {
     Bitwidth,
 
     // ── Struct / aggregate ────────────────────────────────────────────────
-
     /// `%n = type.num_fields !S`  →  number of fields in struct/tuple `S` (`!index`)
     NumFields,
     /// `%n = type.field_offset #{field: "x"} !S`  →  byte offset of named field (`!index`)
@@ -62,7 +61,6 @@ pub(crate) enum TypeOp {
     FieldTypeAt,
 
     // ── Generic / parameterized types ────────────────────────────────────
-
     /// `%n = type.generic_argc !T`  →  number of type arguments on `T` (`!index`)
     /// e.g. `!Vec<!i32>` → 1, `!Map<!str, !i32>` → 2, `!i32` → 0
     GenericArgc,
@@ -70,7 +68,6 @@ pub(crate) enum TypeOp {
     GenericArg,
 
     // ── Function types ────────────────────────────────────────────────────
-
     /// `%n = type.param_count !fn<...>`  →  number of parameters (`!index`)
     ParamCount,
     /// `%n = type.param_type #{index: 0} !fn<...>`  →  type ID of Nth param (`!index`)
@@ -81,18 +78,15 @@ pub(crate) enum TypeOp {
     IsVariadic,
 
     // ── Pointer / reference ───────────────────────────────────────────────
-
     /// `%n = type.pointee !ptr<!T>`  →  type ID of the pointee type (`!index`)
     Pointee,
 
     // ── Identity ──────────────────────────────────────────────────────────
-
     /// `%n = type.id !T`  →  unique stable integer ID for `T` (`!index`)
     /// Use: runtime type identity checks, dynamic dispatch tag, match-on-type.
     Id,
 
     // ── Predicates (return !bool) ─────────────────────────────────────────
-
     /// `%b = type.is_int !T`
     IsInt,
     /// `%b = type.is_float !T`
@@ -107,7 +101,6 @@ pub(crate) enum TypeOp {
     IsConcrete,
 
     // ── Comparators (two-type ops, return !bool) ──────────────────────────
-
     /// `%b = type.eq !T !U`  →  true if `T` and `U` are the same type
     Eq,
     /// `%b = type.neq !T !U`  →  true if `T` and `U` are different types
@@ -116,7 +109,6 @@ pub(crate) enum TypeOp {
     IsSubtype,
 
     // ── Invocability ──────────────────────────────────────────────────────
-
     /// `%b = type.is_invocable !T`
     /// One-type form: true if `T` is any callable type (func, closure, fn-ptr).
     ///
@@ -127,7 +119,6 @@ pub(crate) enum TypeOp {
     IsInvocable,
 
     // ── Iteration ─────────────────────────────────────────────────────────
-
     /// `type.for #{over: "fields"|"generic_args"|"params"} !T { ^body(%idx: !index, %tid: !index): ... }`
     ///
     /// Iterates over a type-level collection and runs the body region once per
@@ -148,68 +139,68 @@ pub(crate) enum TypeOp {
 impl TypeOp {
     pub(crate) fn parse(s: &str) -> Option<Self> {
         Some(match s {
-            "type.const"         => Self::Const,
-            "type.sizeof"        => Self::Sizeof,
-            "type.alignof"       => Self::Alignof,
-            "type.bitwidth"      => Self::Bitwidth,
-            "type.num_fields"    => Self::NumFields,
-            "type.field_offset"  => Self::FieldOffset,
-            "type.field_type"    => Self::FieldType,
+            "type.const" => Self::Const,
+            "type.sizeof" => Self::Sizeof,
+            "type.alignof" => Self::Alignof,
+            "type.bitwidth" => Self::Bitwidth,
+            "type.num_fields" => Self::NumFields,
+            "type.field_offset" => Self::FieldOffset,
+            "type.field_type" => Self::FieldType,
             "type.field_type_at" => Self::FieldTypeAt,
-            "type.generic_argc"  => Self::GenericArgc,
-            "type.generic_arg"   => Self::GenericArg,
-            "type.param_count"   => Self::ParamCount,
-            "type.param_type"    => Self::ParamType,
-            "type.ret_type"      => Self::RetType,
-            "type.is_variadic"   => Self::IsVariadic,
-            "type.pointee"       => Self::Pointee,
-            "type.id"            => Self::Id,
-            "type.is_int"        => Self::IsInt,
-            "type.is_float"      => Self::IsFloat,
-            "type.is_ptr"        => Self::IsPtr,
-            "type.is_func"       => Self::IsFunc,
-            "type.is_generic"    => Self::IsGeneric,
-            "type.is_concrete"   => Self::IsConcrete,
-            "type.eq"            => Self::Eq,
-            "type.neq"           => Self::Neq,
-            "type.is_subtype"    => Self::IsSubtype,
-            "type.is_invocable"  => Self::IsInvocable,
-            "type.for"           => Self::For,
-            "type.yield"         => Self::Yield,
+            "type.generic_argc" => Self::GenericArgc,
+            "type.generic_arg" => Self::GenericArg,
+            "type.param_count" => Self::ParamCount,
+            "type.param_type" => Self::ParamType,
+            "type.ret_type" => Self::RetType,
+            "type.is_variadic" => Self::IsVariadic,
+            "type.pointee" => Self::Pointee,
+            "type.id" => Self::Id,
+            "type.is_int" => Self::IsInt,
+            "type.is_float" => Self::IsFloat,
+            "type.is_ptr" => Self::IsPtr,
+            "type.is_func" => Self::IsFunc,
+            "type.is_generic" => Self::IsGeneric,
+            "type.is_concrete" => Self::IsConcrete,
+            "type.eq" => Self::Eq,
+            "type.neq" => Self::Neq,
+            "type.is_subtype" => Self::IsSubtype,
+            "type.is_invocable" => Self::IsInvocable,
+            "type.for" => Self::For,
+            "type.yield" => Self::Yield,
             _ => return None,
         })
     }
 
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
-            Self::Const        => "type.const",
-            Self::Sizeof       => "type.sizeof",
-            Self::Alignof      => "type.alignof",
-            Self::Bitwidth     => "type.bitwidth",
-            Self::NumFields    => "type.num_fields",
-            Self::FieldOffset  => "type.field_offset",
-            Self::FieldType    => "type.field_type",
-            Self::FieldTypeAt  => "type.field_type_at",
-            Self::GenericArgc  => "type.generic_argc",
-            Self::GenericArg   => "type.generic_arg",
-            Self::ParamCount   => "type.param_count",
-            Self::ParamType    => "type.param_type",
-            Self::RetType      => "type.ret_type",
-            Self::IsVariadic   => "type.is_variadic",
-            Self::Pointee      => "type.pointee",
-            Self::Id           => "type.id",
-            Self::IsInt        => "type.is_int",
-            Self::IsFloat      => "type.is_float",
-            Self::IsPtr        => "type.is_ptr",
-            Self::IsFunc       => "type.is_func",
-            Self::IsGeneric    => "type.is_generic",
-            Self::IsConcrete   => "type.is_concrete",
-            Self::Eq           => "type.eq",
-            Self::Neq          => "type.neq",
-            Self::IsSubtype    => "type.is_subtype",
-            Self::IsInvocable  => "type.is_invocable",
-            Self::For          => "type.for",
-            Self::Yield        => "type.yield",
+            Self::Const => "type.const",
+            Self::Sizeof => "type.sizeof",
+            Self::Alignof => "type.alignof",
+            Self::Bitwidth => "type.bitwidth",
+            Self::NumFields => "type.num_fields",
+            Self::FieldOffset => "type.field_offset",
+            Self::FieldType => "type.field_type",
+            Self::FieldTypeAt => "type.field_type_at",
+            Self::GenericArgc => "type.generic_argc",
+            Self::GenericArg => "type.generic_arg",
+            Self::ParamCount => "type.param_count",
+            Self::ParamType => "type.param_type",
+            Self::RetType => "type.ret_type",
+            Self::IsVariadic => "type.is_variadic",
+            Self::Pointee => "type.pointee",
+            Self::Id => "type.id",
+            Self::IsInt => "type.is_int",
+            Self::IsFloat => "type.is_float",
+            Self::IsPtr => "type.is_ptr",
+            Self::IsFunc => "type.is_func",
+            Self::IsGeneric => "type.is_generic",
+            Self::IsConcrete => "type.is_concrete",
+            Self::Eq => "type.eq",
+            Self::Neq => "type.neq",
+            Self::IsSubtype => "type.is_subtype",
+            Self::IsInvocable => "type.is_invocable",
+            Self::For => "type.for",
+            Self::Yield => "type.yield",
         }
     }
 }
@@ -285,14 +276,14 @@ impl IrDialect for TypeDialect {
         OPS
     }
 
-    fn matches(&self, name: &str, _ctx: crate::parser::op::ParseContext) -> bool {
+    fn matches(&self, name: &str, _ctx: crate::old_parser::op::ParseContext) -> bool {
         TypeOp::parse(name).is_some()
     }
 
     fn flags(&self, name: &str) -> OpFlags {
         match TypeOp::parse(name) {
-            Some(TypeOp::Yield)  => OpFlags::IS_TERMINATOR,
-            Some(TypeOp::For)    => OpFlags::HAS_REGION,
+            Some(TypeOp::Yield) => OpFlags::IS_TERMINATOR,
+            Some(TypeOp::For) => OpFlags::HAS_REGION,
             // All other type ops are pure — no side effects.
             // In JIT context fold to constants; at runtime witness-table lookup.
             _ => OpFlags::PURE,
@@ -399,7 +390,10 @@ mod tests {
 
         let sig = r.module.op(op).type_sig.as_ref().expect("type_sig");
         assert_eq!(sig.inputs.len(), 1, "type arg lives in inputs");
-        assert!(sig.outputs.is_empty(), "no outputs (else read as result type)");
+        assert!(
+            sig.outputs.is_empty(),
+            "no outputs (else read as result type)"
+        );
         assert!(
             matches!(r.ctx.get_type(sig.inputs[0]), Some(IrType::Integer(32))),
             "the carried type is !i32"

@@ -1,9 +1,4 @@
-use crate::parser::ir::{
-    block::Op,
-    func::FuncInfo,
-    ids::FuncId,
-    module::IrModule,
-};
+use crate::old_parser::ir::{block::Op, func::FuncInfo, ids::FuncId, module::IrModule};
 
 #[derive(Copy, Clone)]
 pub enum OpRef<'a> {

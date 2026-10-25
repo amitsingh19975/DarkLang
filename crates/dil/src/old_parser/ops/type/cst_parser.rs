@@ -3,7 +3,7 @@ use dark_lang_diagnostics::emitter::Emitter;
 
 use crate::{
     lexer::tokens::IrTokenKind,
-    parser::{
+    old_parser::{
         op::{IrCstParser, IrDialect, ParseContext},
         state::{Parser, State},
     },
@@ -79,7 +79,7 @@ impl TypeDialect {
             | TypeOp::GenericArg
             | TypeOp::ParamType => {
                 self.parse_tail(p, false, false, e); // consume attr dict
-                p.parse_native(State::Type, e);      // then the type
+                p.parse_native(State::Type, e); // then the type
             }
 
             // Two-type comparator ops — parse both types consecutively.
@@ -108,8 +108,8 @@ impl TypeDialect {
             // Attr dict carries the `over` key; type arg follows; region last.
             TypeOp::For => {
                 self.parse_tail(p, false, false, e); // attr dict (#{over: "..."})
-                p.parse_native(State::Type, e);      // !T
-                self.parse_tail(p, false, true, e);  // region body
+                p.parse_native(State::Type, e); // !T
+                self.parse_tail(p, false, true, e); // region body
             }
 
             // type.yield  — bare terminator, no operands, no type sig.

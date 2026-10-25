@@ -1,4 +1,4 @@
-use crate::parser::{
+use crate::old_parser::{
     ir::{block::Op, context::Context, dumper::Writer, module::IrModule},
     op::{IrCstParser, IrDialect, MatchRule},
 };
@@ -106,7 +106,7 @@ impl IrDialect for MemDialect {
         OPS
     }
 
-    fn matches(&self, name: &str, _ctx: crate::parser::op::ParseContext) -> bool {
+    fn matches(&self, name: &str, _ctx: crate::old_parser::op::ParseContext) -> bool {
         MemOp::parse(name).is_some()
     }
 
@@ -126,8 +126,8 @@ impl IrDialect for MemDialect {
         op: &Op,
         module: &IrModule,
         _ctx: &Context,
-    ) -> Option<crate::parser::ops::vm::VmOp> {
-        use crate::parser::ops::vm::VmOp;
+    ) -> Option<crate::old_parser::ops::vm::VmOp> {
+        use crate::old_parser::ops::vm::VmOp;
         Some(match MemOp::parse(module.get_string(op.op_name))? {
             MemOp::Alloc | MemOp::AllocGc => VmOp::Alloc,
             MemOp::Free => VmOp::Drop,

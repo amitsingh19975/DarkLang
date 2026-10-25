@@ -1,0 +1,238 @@
+//! Architecture tables for assembly bodies.
+//!
+//! Register names, symbolic immediates (condition codes, barriers, rounding modes) and shift
+//! keywords come from the committed ISA blobs (`crates/isa/isa_gen/out`), so nothing here is
+//! hand-maintained and no LLVM is involved. Architectures register lazily: a blob is
+//! decompressed on first use, not when the context is created.
+
+use std::{
+    collections::HashSet,
+    sync::{Arc, OnceLock},
+};
+
+use dark_lang_isa::{Isa, load_zlib};
+
+use crate::parser::cst::asm::{AsmArch, AsmArchs, AsmWord};
+
+macro_rules! blob {
+    ($name:literal) => {
+        &include_bytes!(concat!(
+            "../../../../../isa/isa_gen/out/",
+            $name,
+            ".isa.blob.zz"
+        ))[..]
+    };
+}
+
+/// Friendly register class names for `ins(gp64 $a = %a)`, mapped to the blob's class names. A blob
+/// class name (`GPR64`) is accepted as written too.
+type ClassAliases = &'static [(&'static str, &'static str)];
+
+const AARCH64_CLASSES: ClassAliases = &[
+    ("gp32", "GPR32"),
+    ("gp64", "GPR64"),
+    ("fp8", "FPR8"),
+    ("fp16", "FPR16"),
+    ("fp32", "FPR32"),
+    ("fp64", "FPR64"),
+    ("fp128", "FPR128"),
+];
+
+const X86_CLASSES: ClassAliases = &[
+    ("gp8", "GR8"),
+    ("gp16", "GR16"),
+    ("gp32", "GR32"),
+    ("gp64", "GR64"),
+    ("xmm", "VR128"),
+    ("ymm", "VR256"),
+    ("zmm", "VR512"),
+];
+
+const RISCV_CLASSES: ClassAliases = &[
+    ("gp64", "GPR"),
+    ("fp32", "FPR32"),
+    ("fp64", "FPR64"),
+];
+
+const X86_PREFIXES: &[&str] = &[
+    "lock", "rep", "repe", "repz", "repne", "repnz", "xacquire", "xrelease", "bnd", "notrack",
+];
+
+/// An architecture answered from an ISA blob.
+pub struct IsaArch {
+    name: &'static str,
+    isa: Isa<'static>,
+    /// Lowercased members of every symbolic value class except shifts: `eq`, `sy`, `rne`.
+    symbols: HashSet<String>,
+    /// `lsl`, `sxtw`, ...
+    shifts: HashSet<String>,
+    prefixes: &'static [&'static str],
+    classes: ClassAliases,
+    /// Register spellings the blob lacks (ABI names such as RISC-V `a0`).
+    aliases: fn(&str) -> bool,
+}
+
+fn no_aliases(_: &str) -> bool {
+    false
+}
+
+/// `lr`, `fp`, `xzr`, `wzr`: names the blob keeps under other spellings.
+fn aarch64_aliases(word: &str) -> bool {
+    matches!(word, "lr" | "fp" | "xzr" | "wzr" | "wsp")
+}
+
+/// RISC-V ABI names: `zero ra sp gp tp fp`, `t0-t6`, `s0-s11`, `a0-a7`, and `ft`/`fs`/`fa`.
+fn riscv_aliases(word: &str) -> bool {
+    if matches!(word, "zero" | "ra" | "sp" | "gp" | "tp" | "fp") {
+        return true;
+    }
+    let numbered = |prefix: &str, max: u32| {
+        word.strip_prefix(prefix)
+            .and_then(|n| n.parse::<u32>().ok())
+            .is_some_and(|n| n <= max && !word.ends_with(|c: char| !c.is_ascii_digit()))
+    };
+    numbered("t", 6)
+        || numbered("s", 11)
+        || numbered("a", 7)
+        || numbered("ft", 11)
+        || numbered("fs", 11)
+        || numbered("fa", 7)
+}
+
+impl IsaArch {
+    fn load(
+        name: &'static str,
+        zz: &'static [u8],
+        prefixes: &'static [&'static str],
+        classes: ClassAliases,
+        aliases: fn(&str) -> bool,
+    ) -> Arc<dyn AsmArch> {
+        let isa = load_zlib(zz).expect("the committed ISA blob is valid");
+        let mut symbols = HashSet::new();
+        let mut shifts = HashSet::new();
+        for class in &isa.value_classes {
+            let target = if matches!(class.name, "shiftkind" | "extendkind") {
+                &mut shifts
+            } else {
+                &mut symbols
+            };
+            target.extend(class.values.iter().map(|v| v.to_ascii_lowercase()));
+        }
+        Arc::new(Self {
+            name,
+            isa,
+            symbols,
+            shifts,
+            prefixes,
+            classes,
+            aliases,
+        })
+    }
+
+    /// The blob behind this architecture, for verification passes.
+    pub fn isa(&self) -> &Isa<'static> {
+        &self.isa
+    }
+
+    /// The blob class name for a friendly class word (`gp64` -> `GPR64`), or the word itself
+    /// when it already names a blob class.
+    pub fn blob_class(&self, word: &str) -> Option<&str> {
+        if let Some((_, class)) = self.classes.iter().find(|(alias, _)| alias.eq_ignore_ascii_case(word))
+        {
+            return Some(class);
+        }
+        self.isa
+            .reg_classes
+            .iter()
+            .find(|c| c.name.eq_ignore_ascii_case(word))
+            .map(|c| c.name)
+    }
+}
+
+impl AsmArch for IsaArch {
+    fn name(&self) -> &str {
+        self.name
+    }
+
+    fn classify(&self, word: &str) -> AsmWord {
+        let lower = word.to_ascii_lowercase();
+        if self.shifts.contains(&lower) {
+            AsmWord::Shift
+        } else if self.isa.is_valid_reg(word) || (self.aliases)(&lower) {
+            AsmWord::Register
+        } else if self.symbols.contains(&lower) {
+            AsmWord::SymImm
+        } else {
+            AsmWord::Name
+        }
+    }
+
+    fn is_prefix(&self, word: &str) -> bool {
+        self.prefixes.iter().any(|p| p.eq_ignore_ascii_case(word))
+    }
+
+    fn is_reg_class(&self, word: &str) -> bool {
+        self.blob_class(word).is_some()
+    }
+}
+
+/// PTX has no ISA blob. Its registers are always written `%name` (or a virtual `$name`), so the
+/// structural grammar already recognises them; only the type words used as register classes
+/// need listing.
+pub struct PtxArch;
+
+const PTX_TYPES: &[&str] = &[
+    "pred", "b8", "b16", "b32", "b64", "u8", "u16", "u32", "u64", "s8", "s16", "s32", "s64",
+    "f16", "f32", "f64",
+];
+
+impl AsmArch for PtxArch {
+    fn name(&self) -> &str {
+        "ptx"
+    }
+
+    fn is_reg_class(&self, word: &str) -> bool {
+        PTX_TYPES.contains(&word)
+    }
+}
+
+/// One shared instance per architecture for the whole process: the blobs are immutable data,
+/// and decompressing and indexing one (x86_64 is ~300 KiB) must not happen once per `Context`.
+macro_rules! shared_arch {
+    ($archs:expr, $name:literal, $load:expr) => {{
+        $archs.register_lazy($name, || {
+            static ARCH: OnceLock<Arc<dyn AsmArch>> = OnceLock::new();
+            ARCH.get_or_init(|| $load).clone()
+        });
+    }};
+}
+
+/// Register every architecture this build ships, lazily.
+pub fn register_builtin(archs: &AsmArchs) {
+    shared_arch!(
+        archs,
+        "aarch64",
+        IsaArch::load("aarch64", blob!("aarch64"), &[], AARCH64_CLASSES, aarch64_aliases)
+    );
+    shared_arch!(
+        archs,
+        "x86_64",
+        IsaArch::load("x86_64", blob!("x86_64"), X86_PREFIXES, X86_CLASSES, no_aliases)
+    );
+    shared_arch!(
+        archs,
+        "riscv64",
+        IsaArch::load("riscv64", blob!("riscv64"), &[], RISCV_CLASSES, riscv_aliases)
+    );
+    shared_arch!(
+        archs,
+        "mips",
+        IsaArch::load("mips", blob!("mips"), &[], &[], no_aliases)
+    );
+    shared_arch!(
+        archs,
+        "powerpc",
+        IsaArch::load("powerpc", blob!("powerpc"), &[], &[], no_aliases)
+    );
+    archs.register(Arc::new(PtxArch));
+}

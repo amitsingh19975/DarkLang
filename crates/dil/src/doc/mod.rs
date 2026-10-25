@@ -1,0 +1,63 @@
+//! # DIL language reference
+//!
+#![doc = include_str!("overview.md")]
+
+/// Tokens, literals, comments, glued tokens.
+pub mod lexical {
+    #![doc = include_str!("lexical.md")]
+}
+
+/// `#name = attribute` and `!name = type`.
+pub mod aliases {
+    #![doc = include_str!("aliases.md")]
+}
+
+/// Every attribute value.
+pub mod attributes {
+    #![doc = include_str!("attributes.md")]
+}
+
+/// Scalar, shaped, function and dialect types.
+pub mod types {
+    #![doc = include_str!("types.md")]
+}
+
+/// Generic and custom operations, regions, blocks, locations.
+pub mod operations {
+    #![doc = include_str!("operations.md")]
+}
+
+/// Affine maps and sets.
+pub mod affine {
+    #![doc = include_str!("affine.md")]
+}
+
+/// Inline assembly blocks.
+pub mod asm {
+    #![doc = include_str!("asm.md")]
+}
+
+/// Writing a dialect.
+pub mod dialects {
+    #![doc = include_str!("dialects.md")]
+}
+
+/// Error recovery.
+pub mod recovery {
+    #![doc = include_str!("recovery.md")]
+}
+
+/// The whole grammar.
+pub mod grammar {
+    #![doc = include_str!("grammar.md")]
+}
+
+/// The test harness and suites.
+pub mod testing {
+    #![doc = include_str!("testing.md")]
+}
+
+/// Differences from MLIR, planned work, limits.
+pub mod differences {
+    #![doc = include_str!("differences.md")]
+}

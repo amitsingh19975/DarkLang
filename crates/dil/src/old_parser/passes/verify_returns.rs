@@ -6,7 +6,7 @@ use dark_lang_diagnostics::{
     errors::diganostic_error::{ReturnArityMismatch, ReturnTypeMismatch},
 };
 
-use crate::parser::{
+use crate::old_parser::{
     ir::{
         block::Op, context::Context, func::FuncInfo, ids::TypeId, module::IrModule,
         operand::IrOperand,
@@ -168,7 +168,7 @@ fn check_ret(
 /// A type that involves an unresolved `TypeParam` (dependent on a `!type` value),
 /// resolved only at monomorphization. Checked one level into composites.
 fn is_dependent(ctx: &Context, id: TypeId) -> bool {
-    use crate::parser::ir::types::{IrType, IrTypeArg};
+    use crate::old_parser::ir::types::{IrType, IrTypeArg};
     match ctx.get_type(id) {
         Some(IrType::TypeParam(_)) => true,
         Some(IrType::Ptr(inner)) => is_dependent(ctx, *inner),
@@ -204,9 +204,9 @@ fn write_type_inner(
     f: &mut fmt::Formatter<'_>,
     ctx: &Context,
     module: &IrModule,
-    ty: &crate::parser::ir::types::IrType,
+    ty: &crate::old_parser::ir::types::IrType,
 ) -> fmt::Result {
-    use crate::parser::ir::types::{IrType, IrTypeArg};
+    use crate::old_parser::ir::types::{IrType, IrTypeArg};
     match ty {
         IrType::Unit => write!(f, "unit"),
         IrType::Bool => write!(f, "bool"),
@@ -216,7 +216,7 @@ fn write_type_inner(
         IrType::None => write!(f, "none"),
         IrType::Integer(bits) => write!(f, "i{bits}"),
         IrType::Float(fk) => {
-            use crate::parser::ir::types::FloatKind;
+            use crate::old_parser::ir::types::FloatKind;
             let s = match fk {
                 FloatKind::F16 => "f16",
                 FloatKind::BF16 => "bf16",

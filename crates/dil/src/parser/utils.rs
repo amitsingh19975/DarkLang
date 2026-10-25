@@ -32,7 +32,7 @@ pub(crate) fn humanize_list<'a>(
 /// Shows first `head` items, then "... N more ...", then last `tail` items.
 ///
 /// humanize_list_truncated(["a","b","c","d","e","f","g"], Disjunction, 4, 2, 2)
-/// → "`a`, `b`, ... 3 more ..., `f`, `g`"
+/// -> "`a`, `b`, ... 3 more ..., `f`, `g`"
 pub(crate) fn humanize_list_truncated(
     items: impl ExactSizeIterator<Item = impl AsRef<str>>,
     kind: ListKind,
@@ -44,20 +44,16 @@ pub(crate) fn humanize_list_truncated(
     let total = items.len();
 
     if total <= max_shown {
-        // Short enough — show everything
         return humanize_list(items.into_iter(), kind);
     }
 
     let hidden = total - head - tail;
     let mut parts: Vec<String> = Vec::with_capacity(head + 1 + tail);
 
-    // First `head` items
     parts.extend(items[..head].iter().cloned());
 
-    // Middle ellipsis
     parts.push(format!("... {} more ...", hidden));
 
-    // Last `tail` items
     parts.extend(items[total - tail..].iter().cloned());
 
     humanize_list(parts.into_iter(), kind)
