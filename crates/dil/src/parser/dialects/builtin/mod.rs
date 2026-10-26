@@ -10,6 +10,7 @@ use crate::parser::{
     ir::dialect::{dialect::IrDialect, match_rule::MatchRule},
 };
 
+mod convert;
 mod cst_parser;
 
 #[derive(Debug, Default)]
@@ -27,16 +28,31 @@ impl IrDialect for BuiltinDialect {
             "vector",
             "complex",
             "tuple",
+            "struct",
+            "union",
             "dense",
             "dense_resource",
             "sparse",
             "unit",
             "loc",
             "module",
+            "builtin.module",
         ])]
     }
 
+    fn op_flags(&self, name: &str) -> crate::parser::ir::flags::OpFlags {
+        use crate::parser::ir::flags::OpFlags;
+        match name {
+            "module" | "builtin.module" => OpFlags::ISOLATED_FROM_ABOVE | OpFlags::SYMBOL_TABLE,
+            _ => OpFlags::empty(),
+        }
+    }
+
     fn as_cst_parser(&self) -> Option<&dyn IrCstParser> {
+        Some(self)
+    }
+
+    fn as_converter(&self) -> Option<&dyn crate::parser::convert::dialect::IrConverter> {
         Some(self)
     }
 }

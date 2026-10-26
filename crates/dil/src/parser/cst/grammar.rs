@@ -47,10 +47,24 @@ pub fn parse(p: &mut Parser) -> CompletedMarker {
     // ops may start at file level too, so recovery resumes at the next statement
     p.with_statement_start(at_item_start, |p| {
         while !p.at_eof() {
-            item(p); // always consumes at least one token
+            if !p.try_splice() {
+                item(p); // always consumes at least one token
+            }
         }
     });
     p.bump(FileEnd);
+    m.complete(p, NodeKind::Module)
+}
+
+/// A chunk of the file's top-level items, parsed on its own (see `parallel`). Its node is the
+/// one `Splice` replaces: its children become children of the node open where it is spliced in.
+pub(super) fn parse_items_chunk(p: &mut Parser) -> CompletedMarker {
+    let m = p.start();
+    p.with_statement_start(at_item_start, |p| {
+        while !p.at_eof() {
+            item(p);
+        }
+    });
     m.complete(p, NodeKind::Module)
 }
 
@@ -105,7 +119,7 @@ fn parse_value_name<'b>(p: &mut Parser<'_, '_, 'b>) -> Option<&'b str> {
         return None;
     }
 
-    let mut s = bumpalo::collections::String::new_in(p.alloc);
+    let mut s = dark_lang_adt::sync_bump::ArenaString::new_in(p.alloc);
     s.push_str(&p.cur_text());
     p.bump_any();
     while p.at(Dot)
@@ -119,7 +133,7 @@ fn parse_value_name<'b>(p: &mut Parser<'_, '_, 'b>) -> Option<&'b str> {
         s.push_str(&p.cur_text());
         p.bump_any();
     }
-    Some(s.into_bump_str())
+    Some(s.into_str())
 }
 
 pub(super) fn parse_op_name<'b>(p: &mut Parser<'_, '_, 'b>) -> Option<&'b str> {
@@ -128,7 +142,7 @@ pub(super) fn parse_op_name<'b>(p: &mut Parser<'_, '_, 'b>) -> Option<&'b str> {
         return None;
     }
 
-    let mut s = bumpalo::collections::String::new_in(p.alloc);
+    let mut s = dark_lang_adt::sync_bump::ArenaString::new_in(p.alloc);
     s.push_str(&p.cur_text());
     p.bump_any();
     while p.at(Dot) && matches!(p.nth(1), Identifier | IntLiteral) {
@@ -137,7 +151,7 @@ pub(super) fn parse_op_name<'b>(p: &mut Parser<'_, '_, 'b>) -> Option<&'b str> {
         s.push_str(&p.cur_text());
         p.bump_any();
     }
-    Some(s.into_bump_str())
+    Some(s.into_str())
 }
 
 /// Offer `name` (already consumed) to its dialect's CST parser. `true` if the dialect
@@ -234,6 +248,16 @@ fn attr_value_inner(p: &mut Parser, ctx: ParseContext, typed: bool) -> Completed
     match p.peek() {
         t if is_literal(t) => {
             let l = p.start();
+            p.bump_any();
+            l.complete(p, NodeKind::Literal);
+            if typed {
+                typed_suffix(p);
+            }
+        }
+        // `-3`, `+2.5`: the sign is part of the literal node
+        Minus | Plus if matches!(p.nth(1), IntLiteral | FloatLiteral) => {
+            let l = p.start();
+            p.bump_any();
             p.bump_any();
             l.complete(p, NodeKind::Literal);
             if typed {
@@ -413,6 +437,7 @@ pub(super) fn parse_type(p: &mut Parser) -> CompletedMarker {
 fn type_inner(p: &mut Parser) -> CompletedMarker {
     match p.peek() {
         Bang => dialect_type(p),
+        At => symbol_type(p),
         LParen => function_type(p),
         Identifier => {
             let m = p.start();
@@ -421,6 +446,52 @@ fn type_inner(p: &mut Parser) -> CompletedMarker {
         }
         _ => p.err_node("a type"),
     }
+}
+
+/// `@matrix<i32, 4, 4>`: a `type.def` symbol applied to arguments (the arguments are optional).
+fn symbol_type(p: &mut Parser) -> CompletedMarker {
+    let m = p.start();
+    p.symbol_ref();
+    if p.at(LAngle) {
+        p.generic_args();
+    }
+    m.complete(p, NodeKind::SymbolType)
+}
+
+/// `<T: integer, N: index>`
+fn generic_header_inner(p: &mut Parser) -> CompletedMarker {
+    let m = p.start();
+    p.expect(LAngle);
+    p.delimited(RAngle, Some(Comma), |p| {
+        let param = p.start();
+        let n = p.start();
+        if p.at(Identifier) {
+            p.bump_any();
+        } else {
+            p.err_bump("a parameter name");
+        }
+        n.complete(p, NodeKind::Name);
+        if p.expect(Colon) {
+            parse_type(p);
+        }
+        param.complete(p, NodeKind::GenericParam);
+    });
+    m.complete(p, NodeKind::GenericHeader)
+}
+
+/// `<i32, 16>`
+fn generic_args_inner(p: &mut Parser) -> CompletedMarker {
+    let m = p.start();
+    p.expect(LAngle);
+    p.delimited(RAngle, Some(Comma), |p| {
+        // a symbol here is a `type.def` application (`@pair<i32>`), not a symbol attribute
+        if p.at(At) {
+            p.nested(symbol_type);
+        } else {
+            parse_attr_value(p, ParseContext::AttrValue);
+        }
+    });
+    m.complete(p, NodeKind::GenericArgs)
 }
 
 /// `!alias`, or `!dialect.name<params>` (a declared alias first, as in MLIR; else the dialect
@@ -514,6 +585,18 @@ impl Parser<'_, '_, '_> {
     /// error and returns an `Error` node if none starts here.
     pub fn ty(&mut self) -> CompletedMarker {
         parse_type(self)
+    }
+
+    /// The parameter header of a generic symbol: `<T: integer, N: index>`. Requires `<`.
+    /// Dialects call it after the symbol name of a generic function or `type.def`.
+    pub fn generic_header(&mut self) -> CompletedMarker {
+        self.nested(|p| generic_header_inner(p))
+    }
+
+    /// The arguments binding a generic symbol: `<i32, 16>`. Requires `<`. Dialects call it
+    /// after a `symbol_ref` (`func.call @f<i32>(...)`).
+    pub fn generic_args(&mut self) -> CompletedMarker {
+        self.nested(|p| generic_args_inner(p))
     }
 }
 

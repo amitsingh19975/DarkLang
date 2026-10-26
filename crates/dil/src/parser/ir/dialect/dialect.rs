@@ -1,5 +1,3 @@
-use dark_lang_features::cpu::CpuArch;
-
 use crate::parser::ir::context::Context;
 
 use super::match_rule::MatchRule;
@@ -17,9 +15,6 @@ pub enum ParseContext {
 
     /// '!' + HERE
     TypeInner,
-
-    /// Inside as asm block
-    AsmBody(CpuArch),
 }
 
 pub trait IrDialect: std::fmt::Debug + Send + Sync + 'static {
@@ -35,6 +30,13 @@ pub trait IrDialect: std::fmt::Debug + Send + Sync + 'static {
                 MatchRule::Prefix(_) | MatchRule::Prefixes(_) => op.starts_with(k),
             })
         })
+    }
+
+    /// Properties of op `name` that the core needs without knowing the dialect: whether it
+    /// owns a symbol table, is isolated from above, and so on. Applied to every op of the
+    /// dialect, whichever syntax it is written in.
+    fn op_flags(&self, _name: &str) -> crate::parser::ir::flags::OpFlags {
+        crate::parser::ir::flags::OpFlags::empty()
     }
 
     /// All the valid ops this dialect can handle.
@@ -55,6 +57,11 @@ pub trait IrDialect: std::fmt::Debug + Send + Sync + 'static {
     }
 
     fn as_cst_parser(&self) -> Option<&dyn crate::parser::cst::dialect::IrCstParser> {
+        None
+    }
+
+    /// The part of the dialect that builds IR from the CST of its custom-syntax ops.
+    fn as_converter(&self) -> Option<&dyn crate::parser::convert::dialect::IrConverter> {
         None
     }
 }

@@ -1,0 +1,531 @@
+//! IR for `func.func`, `func.call` and `func.return`.
+
+use dark_lang_diagnostics::errors::diganostic_error::{
+    ReturnArityMismatch, ReturnTypeMismatch, UnexpectedOperandCount,
+};
+use smallvec::SmallVec;
+
+use dark_lang_common::value_store::IdentifierId;
+use dark_lang_diagnostics::errors::diganostic_error::{
+    CallArityMismatch, CallTypeMismatch, CannotInferType, ConstraintNotSatisfied,
+    GenericArgCount,
+};
+
+use crate::parser::{
+    convert::dialect::{CheckCx, ConvertResult, FinishCx, IrConverter, OpConv},
+    cst::{NodeId, node::NodeKind},
+    ir::{
+        attr::AttrValue,
+        ids::{OpId, TypeId},
+        loc::TokenSpanIndex,
+        op::RegionKind,
+        types::{Binding, Bindings, GenericVar, Type, TypeSig, subst, unify},
+    },
+};
+
+use super::FuncDialect;
+
+impl IrConverter for FuncDialect {
+    fn convert_op(&self, cx: &mut OpConv<'_, '_>, name: &str) -> ConvertResult {
+        match name {
+            "func.func" => function(cx),
+            "func.call" => call(cx),
+            "func.return" => ret(cx),
+            _ => return ConvertResult::Skip,
+        }
+        ConvertResult::Success
+    }
+
+    fn finish(&self, cx: &mut FinishCx<'_, '_>) {
+        cx.par_check(check_calls);
+    }
+}
+
+fn is_type_node(kind: NodeKind) -> bool {
+    matches!(
+        kind,
+        NodeKind::BuiltinType
+            | NodeKind::Type
+            | NodeKind::TypeRef
+            | NodeKind::FuncType
+            | NodeKind::SymbolType
+    )
+}
+
+/// The signature of a function-typed attribute value.
+fn signature(cx: &OpConv, ty: TypeId) -> Option<TypeSig> {
+    match cx.type_of(ty)? {
+        Type::Func(sig) => Some(sig),
+        _ => None,
+    }
+}
+
+/// `func.func [vis] @name(%a: i32, ...) -> r [attributes {..}] [{ body }]`
+fn function(cx: &mut OpConv) {
+    // the name
+    let Some(sym) = cx.find(NodeKind::SymboldRef) else {
+        return;
+    };
+    let Some(name_node) = cx.find_in(sym, NodeKind::Name) else {
+        return;
+    };
+    let name = cx.name_text(name_node);
+    let name_at = cx.at_node(name_node);
+    cx.set_sym_name_at(&name, name_at);
+    let sym_attr = cx.str_attr(&name);
+    cx.set_attr("sym_name", sym_attr);
+
+    // generic parameters, in scope for the signature and the body
+    let generics = match cx.find(NodeKind::GenericHeader) {
+        Some(header) => declare_generics(cx, header),
+        None => false,
+    };
+
+    // `where M = tensor<4xT>`: names for types, usable in the signature and the body
+    let where_clause = cx.find(NodeKind::WhereClause);
+    if let Some(w) = where_clause {
+        cx.begin_local_types();
+        for b in cx.children(w) {
+            if cx.kind(b) != NodeKind::WhereBinding {
+                continue;
+            }
+            let name = cx.find_in(b, NodeKind::Name).map(|n| cx.name_text(n));
+            let ty = cx
+                .children(b)
+                .into_iter()
+                .find(|&n| is_type_node(cx.kind(n)))
+                .map(|n| cx.ty(n));
+            if let (Some(name), Some(ty)) = (name, ty) {
+                cx.bind_local_type(&name, ty);
+            }
+        }
+    }
+
+    // visibility
+    if let Some(vis) = cx.find(NodeKind::Visibility) {
+        if let Some(&t) = cx.tokens_of(vis).first() {
+            let text = cx.token_text(t);
+            if text != "public" {
+                let attr = cx.str_attr(&text);
+                cx.set_attr("sym_visibility", attr);
+            }
+        }
+    }
+
+    // parameters: names (definitions) and types
+    let mut inputs: SmallVec<[TypeId; 1]> = SmallVec::new();
+    let mut named: Vec<(String, TypeId)> = Vec::new();
+    let mut unnamed = 0;
+    if let Some(list) = cx.find(NodeKind::ParamList) {
+        for item in cx.children(list) {
+            if cx.kind(item) != NodeKind::ParamItem {
+                continue;
+            }
+            let parts = cx.children(item);
+            let ty = parts
+                .iter()
+                .copied()
+                .find(|&n| is_type_node(cx.kind(n)))
+                .map(|n| cx.ty(n))
+                .unwrap_or(TypeId::POISON);
+            inputs.push(ty);
+            match cx.find_in(item, NodeKind::ValueDef) {
+                Some(def) => {
+                    let pname: String = cx
+                        .tokens_of(def)
+                        .iter()
+                        .skip(1)
+                        .map(|&t| cx.token_text(t))
+                        .collect();
+                    named.push((pname, ty));
+                }
+                None => unnamed += 1,
+            }
+        }
+    }
+
+    // results: a type or a parenthesised list, right after the parameters
+    let mut outputs: SmallVec<[TypeId; 1]> = SmallVec::new();
+    for node in cx.nodes() {
+        let kind = cx.kind(node);
+        if kind == NodeKind::ExprList || is_type_node(kind) {
+            outputs = cx.types(node).into_iter().collect();
+            break;
+        }
+    }
+
+    let func_ty = cx.intern_type(Type::Func(TypeSig {
+        inputs: inputs.clone(),
+        outputs,
+    }));
+    let ty_attr = cx.type_attr(func_ty);
+    cx.set_attr("function_type", ty_attr);
+
+    if let Some(dict) = cx.find(NodeKind::AttrDict) {
+        cx.attrs_from(dict);
+    }
+
+    match cx.find(NodeKind::Region) {
+        Some(region) => {
+            if unnamed > 0 {
+                let at = cx.loc_of(region);
+                cx.error(
+                    at,
+                    UnexpectedOperandCount::diag(
+                        "func.func (a definition names its parameters)",
+                        &named.len().to_string(),
+                        named.len() + unnamed,
+                    ),
+                );
+            }
+            cx.region_with(region, RegionKind::SsaCfg, &named);
+        }
+        None => {
+            if !named.is_empty() {
+                let at = cx.at();
+                cx.unsupported(at, "naming the parameters of a declaration");
+            }
+        }
+    }
+    if where_clause.is_some() {
+        cx.end_local_types();
+    }
+    if generics {
+        cx.end_generics();
+    }
+    cx.results(&[]);
+}
+
+/// `<T: integer, N: index>`: declares the parameters (and records them in the `generics`
+/// attribute).
+fn declare_generics(cx: &mut OpConv, header: NodeId) -> bool {
+    let decls = cx.read_generics(header);
+    cx.declare_generics(&decls);
+    true
+}
+
+/// `%r = func.call @f(%a, %b) : (i32, i32) -> i32`
+fn call(cx: &mut OpConv) {
+    let sig = cx
+        .find(NodeKind::TypeSign)
+        .and_then(|s| cx.children(s).first().copied())
+        .map(|f| cx.ty(f))
+        .and_then(|t| signature(cx, t));
+    let Some(sig) = sig else {
+        let at = cx.at();
+        cx.unsupported(at, "a call without a function type");
+        return;
+    };
+
+    if let Some(callee) = cx.find(NodeKind::SymboldRef) {
+        let callee = cx.attr(callee);
+        cx.set_attr("callee", callee);
+    }
+    // `@f<i32, 16>`: kept as written; `finish` checks them against the callee
+    if let Some(args) = cx.find(NodeKind::GenericArgs) {
+        let mut values = Vec::new();
+        for a in cx.children(args) {
+            let id = cx.attr(a);
+            if let Some(v) = cx.ctx().get_attr(id).cloned() {
+                values.push(v);
+            }
+        }
+        let list = cx.intern_attr(AttrValue::List(values, TokenSpanIndex::INVALID));
+        cx.set_attr("bindings", list);
+    }
+    if let Some(dict) = cx.find(NodeKind::AttrDict) {
+        cx.attrs_from(dict);
+    }
+
+    let mut got = 0usize;
+    if let Some(list) = cx.find(NodeKind::OperandList) {
+        let uses: Vec<NodeId> = cx
+            .children(list)
+            .into_iter()
+            .filter(|&n| cx.kind(n) == NodeKind::ValueUse)
+            .collect();
+        for (i, u) in uses.into_iter().enumerate() {
+            cx.operand(u, sig.inputs.get(i).copied());
+            got += 1;
+        }
+    }
+    if got != sig.inputs.len() {
+        let at = cx.at();
+        cx.error(
+            at,
+            UnexpectedOperandCount::diag("func.call", &sig.inputs.len().to_string(), got),
+        );
+    }
+    cx.results(&sig.outputs);
+}
+
+/// `func.return %a, %b : i32, i64`: checked against the enclosing function's results.
+fn ret(cx: &mut OpConv) {
+    let annotated = cx.colon_types();
+
+    // the results the function declares
+    let expected: Option<Vec<TypeId>> = cx.enclosing_op().and_then(|op| {
+        if cx.op_name(op) != Some("func.func") {
+            return None;
+        }
+        match cx.attr_of(op, "function_type")? {
+            AttrValue::Type(ty, _) => signature(cx, ty).map(|s| s.outputs.to_vec()),
+            _ => None,
+        }
+    });
+
+    let uses: Vec<NodeId> = cx
+        .find(NodeKind::OperandList)
+        .map(|l| {
+            cx.children(l)
+                .into_iter()
+                .filter(|&n| cx.kind(n) == NodeKind::ValueUse)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    for (i, u) in uses.iter().enumerate() {
+        let want = expected
+            .as_ref()
+            .and_then(|e| e.get(i).copied())
+            .or_else(|| annotated.get(i).copied());
+        cx.operand(*u, want);
+    }
+
+    if let Some(expected) = &expected {
+        if uses.len() != expected.len() {
+            let at = cx.at();
+            cx.error(
+                at,
+                ReturnArityMismatch::diag(&uses.len().to_string(), &expected.len().to_string()),
+            );
+        }
+        // the `: types` written on the return must be the function's
+        for (i, ty) in annotated.iter().enumerate() {
+            if let Some(want) = expected.get(i) {
+                if want != ty {
+                    let at = cx.at();
+                    let (found, want) = (cx.type_string(*ty), cx.type_string(*want));
+                    cx.error(at, ReturnTypeMismatch::diag(&found, &want));
+                }
+            }
+        }
+    }
+}
+
+// MARK: Checking calls against callees
+
+struct GenericParamInfo {
+    name: String,
+    /// `Some(trait)` for a type parameter; `None` for a constant parameter.
+    constraint: Option<String>,
+}
+
+fn generics_of(cx: &CheckCx, func: OpId) -> Vec<GenericParamInfo> {
+    let Some(AttrValue::List(entries, _)) = cx.attr_of(func, "generics") else {
+        return Vec::new();
+    };
+    let module = cx.module();
+    let (name_key, constraint_key) = (module.intern_string("name"), module.intern_string("constraint"));
+    entries
+        .iter()
+        .filter_map(|entry| {
+            let AttrValue::Dict(fields, _) = entry else {
+                return None;
+            };
+            let field = |key| {
+                fields
+                    .iter()
+                    .find(|(k, _)| *k == key)
+                    .and_then(|(_, v)| cx.ctx().get_attr(*v))
+            };
+            let name = match field(name_key)? {
+                AttrValue::Str(s, _) => module.get_string(*s).to_owned(),
+                _ => return None,
+            };
+            let constraint = match field(constraint_key)? {
+                AttrValue::Str(s, _) => Some(module.get_string(*s).to_owned()),
+                _ => None,
+            };
+            Some(GenericParamInfo { name, constraint })
+        })
+        .collect()
+}
+
+fn satisfies(cx: &CheckCx, constraint: &str, ty: TypeId) -> bool {
+    let table = cx.ctx().extension::<crate::parser::ir::traits::TraitTable>();
+    table.holds(cx.ctx(), constraint, ty, &|var| {
+        generics_of(cx, var.owner)
+            .get(var.index as usize)
+            .and_then(|p| p.constraint.clone())
+    })
+}
+
+fn function_sig(cx: &CheckCx, func: OpId) -> Option<TypeSig> {
+    match cx.attr_of(func, "function_type")? {
+        AttrValue::Type(ty, _) => match cx.ctx().get_type(ty.base())? {
+            Type::Func(sig) => Some(sig.clone()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Every `func.call` against the function it names: arity and types, and for a generic callee
+/// the generic arguments (given, or inferred from the call's types) and their constraints.
+fn check_calls(cx: &mut CheckCx, calls: &[OpId]) {
+    for &call in calls {
+        if cx.module().get_string(cx.module().op(call).name) != "func.call" {
+            continue;
+        }
+        let Some(AttrValue::SymbolRef(path, _)) = cx.attr_of(call, "callee") else {
+            continue;
+        };
+        let Some(callee) = cx.resolve(call, &path) else {
+            continue; // unresolved: already reported
+        };
+        if cx.module().get_string(cx.module().op(callee).name) != "func.func" {
+            continue;
+        }
+        let Some(sig) = function_sig(cx, callee) else {
+            continue;
+        };
+        let at = cx.op_loc(call);
+        let callee_name: String = path
+            .iter()
+            .map(|&id| format!("@{}", cx.module().get_ident(id)))
+            .collect::<Vec<_>>()
+            .join("::");
+
+        let (given_in, given_out): (Vec<TypeId>, Vec<TypeId>) = {
+            let op = cx.module().op(call);
+            (
+                op.operands.iter().map(|u| cx.module().value(u.value).ty).collect(),
+                op.results.iter().map(|(v, _)| cx.module().value(*v).ty).collect(),
+            )
+        };
+
+        // arity first: a wrong count makes the type comparison meaningless
+        if given_in.len() != sig.inputs.len() {
+            cx.error(
+                at,
+                CallArityMismatch::diag(&callee_name, &sig.inputs.len().to_string(), given_in.len()),
+            );
+            continue;
+        }
+        if given_out.len() != sig.outputs.len() {
+            cx.error(
+                at,
+                CallTypeMismatch::diag(
+                    "result count",
+                    &callee_name,
+                    &sig.outputs.len().to_string(),
+                    &given_out.len().to_string(),
+                ),
+            );
+            continue;
+        }
+
+        let params = generics_of(cx, callee);
+        let mut bindings = Bindings::new();
+        let var = |i: usize| GenericVar { owner: callee, index: i as u32 };
+
+        // explicit arguments: `@f<i32, 16>`
+        if let Some(AttrValue::List(args, _)) = cx.attr_of(call, "bindings") {
+            if args.len() != params.len() {
+                cx.error(at, GenericArgCount::diag(&callee_name, params.len(), args.len()));
+                continue;
+            }
+            let mut ok = true;
+            for (i, (arg, param)) in args.iter().zip(&params).enumerate() {
+                match (arg, param.constraint.is_some()) {
+                    (AttrValue::Type(ty, _), true) => bindings.insert(var(i), Binding::Type(*ty)),
+                    (AttrValue::Int(id, _), false) => {
+                        let n = cx.module().buf.value_store.get_int(id).to_u64();
+                        match n {
+                            Some(n) => bindings.insert(var(i), Binding::Extent(n)),
+                            None => {
+                                cx.error(
+                                    at,
+                                    ConstraintNotSatisfied::diag(
+                                        &format!("argument {}", i + 1),
+                                        &param.name,
+                                        "a non-negative extent",
+                                    ),
+                                );
+                                ok = false;
+                            }
+                        }
+                    }
+                    _ => {
+                        let what = if param.constraint.is_some() { "a type" } else { "an integer" };
+                        cx.error(
+                            at,
+                            ConstraintNotSatisfied::diag(
+                                &format!("argument {}", i + 1),
+                                &param.name,
+                                what,
+                            ),
+                        );
+                        ok = false;
+                    }
+                }
+            }
+            if !ok {
+                continue;
+            }
+        } else if params.is_empty() && cx.attr_of(call, "bindings").is_some() {
+            cx.error(at, GenericArgCount::diag(&callee_name, 0, 0));
+            continue;
+        }
+
+        // unify the callee's signature with the types at the call: binds what was not given and
+        // checks what was
+        let pairs = sig
+            .inputs
+            .iter()
+            .zip(&given_in)
+            .map(|(p, a)| ("argument", p, a))
+            .chain(sig.outputs.iter().zip(&given_out).map(|(p, a)| ("result", p, a)));
+        let mut failed = false;
+        for (i, (what, pattern, actual)) in pairs.enumerate() {
+            if !unify(cx.ctx(), *pattern, *actual, &mut bindings) {
+                let expected = cx.type_string(subst(cx.ctx(), *pattern, &bindings));
+                let found = cx.type_string(*actual);
+                let index = if what == "argument" { i } else { i - sig.inputs.len() };
+                cx.error(
+                    at,
+                    CallTypeMismatch::diag(
+                        &format!("{what} {}", index + 1),
+                        &callee_name,
+                        &expected,
+                        &found,
+                    ),
+                );
+                failed = true;
+            }
+        }
+        if failed {
+            continue;
+        }
+
+        // every parameter bound, and each type parameter inside its constraint
+        for (i, param) in params.iter().enumerate() {
+            match bindings.get(var(i)) {
+                None => cx.error(at, CannotInferType::diag(&param.name, &callee_name)),
+                Some(Binding::Type(ty)) => {
+                    if let Some(c) = &param.constraint {
+                        if !satisfies(cx, c, ty) {
+                            let arg = cx.type_string(ty);
+                            cx.error(at, ConstraintNotSatisfied::diag(&arg, &param.name, c));
+                        }
+                    }
+                }
+                Some(_) => {}
+            }
+        }
+    }
+}
+
+#[allow(dead_code)]
+fn _unused(_: IdentifierId) {}

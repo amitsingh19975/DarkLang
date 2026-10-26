@@ -62,6 +62,10 @@ impl IrDialect for TestDialect {
         Some(self)
     }
 
+    fn as_converter(&self) -> Option<&dyn IrConverter> {
+        Some(self)
+    }
+
     fn valid_ops(&self) -> &'static [&'static str] {
         &[
             "test.binary",
@@ -76,6 +80,9 @@ impl IrDialect for TestDialect {
             "test.ret",
             "test.noop",
             "test.scope",
+            "test.gfunc",
+            "test.gcall",
+            "test.typedef",
         ]
     }
 }
@@ -142,6 +149,34 @@ impl IrCstParser for TestDialect {
                 if p.at(Colon) {
                     p.colon_types();
                 }
+            }
+            // test.gfunc @f<T: integer, N: index>(%a: i32) -> i32 { … }
+            "test.gfunc" => {
+                p.symbol_ref();
+                if p.at(LAngle) {
+                    p.generic_header();
+                }
+                p.param_list();
+                p.opt_result_types();
+                p.region();
+            }
+            // %r = test.gcall @f<i32, 16>(%a) : (i32) -> i32
+            "test.gcall" => {
+                p.symbol_ref();
+                if p.at(LAngle) {
+                    p.generic_args();
+                }
+                p.operands_in(LParen, RParen);
+                p.colon_type();
+            }
+            // test.typedef @matrix<T: type, M: index> = tensor<MxT>
+            "test.typedef" => {
+                p.symbol_ref();
+                if p.at(LAngle) {
+                    p.generic_header();
+                }
+                p.expect(Eq);
+                p.ty();
             }
             "test.noop" => {}
             // test.scope [{attrs} | #{attrs}] { region }
@@ -286,4 +321,173 @@ fn binary_syntax() -> AnnotatedString {
                 .ty("type")
         })
         .build()
+}
+
+// MARK: Conversion
+
+use crate::parser::{
+    convert::dialect::{ConvertResult, IrConverter, OpConv},
+    ir::{op::RegionKind, types::Type},
+};
+
+impl IrConverter for TestDialect {
+    fn convert_op(&self, cx: &mut OpConv<'_, '_>, name: &str) -> ConvertResult {
+        match name {
+            // %r = test.binary %a, %b {attrs} : i32
+            "test.binary" => {
+                let Some(ty) = cx.colon_type() else {
+                    return ConvertResult::Success;
+                };
+                if let Some(list) = cx.find(NodeKind::OperandList) {
+                    cx.operands(list, Some(ty));
+                }
+                if let Some(dict) = cx.find(NodeKind::AttrDict) {
+                    cx.attrs_from(dict);
+                }
+                cx.results(&[ty]);
+            }
+            // %r = test.const 42 : i32
+            "test.const" => {
+                let Some(ty) = cx.colon_type() else {
+                    return ConvertResult::Success;
+                };
+                if let Some(value) = cx.find(NodeKind::AttrValue) {
+                    let value = cx.attr(value);
+                    let typed = cx.typed_attr(value, ty);
+                    cx.set_attr("value", typed);
+                }
+                cx.results(&[ty]);
+            }
+            // %r = test.cmp slt, %a, %b : i32   (the result is an i1)
+            "test.cmp" => {
+                let Some(ty) = cx.colon_type() else {
+                    return ConvertResult::Success;
+                };
+                if let Some(&pred) = cx.tokens().first() {
+                    let text = cx.token_text(pred);
+                    let pred = cx.str_attr(&text);
+                    cx.set_attr("predicate", pred);
+                }
+                if let Some(list) = cx.find(NodeKind::OperandList) {
+                    cx.operands(list, Some(ty));
+                }
+                let i1 = cx.intern_type(Type::Integer(1));
+                cx.results(&[i1]);
+            }
+            // %r = test.load %m[%i, %j] : memref<4x4xf32>   (indices are `index`)
+            "test.load" => {
+                let Some(mem) = cx.colon_type() else {
+                    return ConvertResult::Success;
+                };
+                let elem = match cx.type_of(mem) {
+                    Some(Type::Memref { elem, .. }) => elem,
+                    _ => {
+                        let at = cx.at();
+                        cx.error(
+                            at,
+                            dark_lang_diagnostics::errors::diganostic_error::OperandTypeMismatch::diag(
+                                0,
+                                "test.load",
+                                "memref<…>",
+                                "a non-memref type",
+                            ),
+                        );
+                        return ConvertResult::Success;
+                    }
+                };
+                if let Some(base) = cx.find(NodeKind::ValueUse) {
+                    cx.operand(base, Some(mem));
+                }
+                let index = cx.intern_type(Type::Index);
+                if let Some(list) = cx.find(NodeKind::OperandList) {
+                    cx.operands(list, Some(index));
+                }
+                cx.results(&[elem]);
+            }
+            // test.br ^bb1(%x : i32)
+            "test.br" => {
+                for s in cx.find_all(NodeKind::Successor) {
+                    cx.successor(s);
+                }
+            }
+            // test.cond_br %c, ^t(%a : i32), ^f
+            "test.cond_br" => {
+                let i1 = cx.intern_type(Type::Integer(1));
+                if let Some(cond) = cx.find(NodeKind::ValueUse) {
+                    cx.operand(cond, Some(i1));
+                }
+                for s in cx.find_all(NodeKind::Successor) {
+                    cx.successor(s);
+                }
+            }
+            // %r = test.call @f(%a) : (i32) -> i32
+            "test.call" => {
+                let sig = cx
+                    .find(NodeKind::TypeSign)
+                    .and_then(|s| cx.children(s).first().copied())
+                    .map(|f| cx.ty(f))
+                    .and_then(|t| cx.type_of(t));
+                let (inputs, outputs) = match sig {
+                    Some(Type::Func(sig)) => (sig.inputs.to_vec(), sig.outputs.to_vec()),
+                    _ => (Vec::new(), Vec::new()),
+                };
+                if let Some(callee) = cx.find(NodeKind::SymboldRef) {
+                    let callee = cx.attr(callee);
+                    cx.set_attr("callee", callee);
+                }
+                if let Some(list) = cx.find(NodeKind::OperandList) {
+                    for (i, u) in cx.children(list).into_iter().enumerate() {
+                        if cx.kind(u) == NodeKind::ValueUse {
+                            cx.operand(u, inputs.get(i).copied());
+                        }
+                    }
+                }
+                cx.results(&outputs);
+            }
+            // test.ret %x : i32
+            "test.ret" => {
+                let tys = cx.colon_types();
+                if let Some(list) = cx.find(NodeKind::OperandList) {
+                    for (i, u) in cx.children(list).into_iter().enumerate() {
+                        if cx.kind(u) == NodeKind::ValueUse {
+                            cx.operand(u, tys.get(i).copied());
+                        }
+                    }
+                }
+            }
+            "test.noop" => {}
+            // test.scope {attrs} { … }
+            "test.scope" => {
+                if let Some(dict) = cx.find(NodeKind::AttrDict) {
+                    cx.attrs_from(dict);
+                }
+                if let Some(region) = cx.find(NodeKind::Region) {
+                    cx.region(region);
+                }
+            }
+            // test.for %i = %lb to %ub [step %s] { … }   (%i is an `index` block argument)
+            "test.for" => {
+                let index = cx.intern_type(Type::Index);
+                let uses = cx.find_all(NodeKind::ValueUse);
+                for u in uses {
+                    cx.operand(u, Some(index));
+                }
+                let var = cx
+                    .find(NodeKind::ValueDef)
+                    .map(|d| {
+                        cx.tokens_of(d)
+                            .iter()
+                            .skip(1)
+                            .map(|&t| cx.token_text(t))
+                            .collect::<String>()
+                    })
+                    .unwrap_or_default();
+                if let Some(region) = cx.find(NodeKind::Region) {
+                    cx.region_with(region, RegionKind::SsaCfg, &[(var, index)]);
+                }
+            }
+            _ => return ConvertResult::Skip,
+        }
+        ConvertResult::Success
+    }
 }

@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! tensor<4x?xf32>   tensor<*xf32>   memref<8x8xf32, #layout, 1>   vector<4xf32>
-//! complex<f32>      tuple<i32, f32>
+//! complex<f32>      tuple<i32, f32>      struct<x: f32, y: f32>      union<i: i32, f: f32>
 //! dense<[1, 2, 3]> : tensor<3xi32>      dense_resource<"blob"> : T      sparse<…> : T
 //! unit
 //! ```
@@ -39,6 +39,9 @@ impl IrCstParser for BuiltinDialect {
                 }
                 "complex" | "tuple" => {
                     type_params(p, Params::Types);
+                }
+                "struct" | "union" => {
+                    type_params(p, Params::Fields);
                 }
                 _ => return CstParserResult::Skip,
             },
@@ -115,6 +118,8 @@ enum Params {
     Shaped,
     /// `<type, type, ...>`
     Types,
+    /// `<name: type, ...>`
+    Fields,
 }
 
 /// `< ... >` of a builtin type, as a `TypeParams` node.
@@ -126,6 +131,20 @@ fn type_params(p: &mut Parser, kind: Params) -> CompletedMarker {
             p.delimited(RAngle, Some(Comma), |p| match kind {
                 Params::Types => {
                     p.ty();
+                }
+                Params::Fields => {
+                    let f = p.start();
+                    let n = p.start();
+                    if p.at(Identifier) {
+                        p.bump_any();
+                    } else {
+                        p.err_bump("a field name");
+                    }
+                    n.complete(p, NodeKind::Name);
+                    if p.expect(Colon) {
+                        p.ty();
+                    }
+                    f.complete(p, NodeKind::Field);
                 }
                 Params::Shaped if std::mem::take(&mut first) => {
                     shape_or_type(p);
@@ -155,6 +174,10 @@ fn shape_or_type(p: &mut Parser) -> CompletedMarker {
         )
     {
         p.bump_any();
+    }
+    // a dialect element type ends the run: `2x!ns.name<…>`
+    if p.at(Bang) && p.glued() {
+        p.ty();
     }
     // the element type may carry parameters of its own: `x4xvector<4xf32>`
     if p.at(LAngle) && p.glued() {

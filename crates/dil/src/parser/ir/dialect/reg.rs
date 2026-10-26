@@ -48,22 +48,41 @@ pub struct DialectRegistry {
     /// RadixTrie for O(prefix-length) cold lookup.
     op_trie: RadixTrie<DialectId>,
 
-    /// Cache: interned op name string -> handler index.
-    op_cache: RefCell<AHashMap<String, Option<DialectId>>>,
+}
+
+thread_local! {
+    /// Lookup cache per thread (a registry is shared by reference between threads): op name ->
+    /// handler, for one registry in one state (its uid and how many dialects it holds).
+    static OP_CACHE: RefCell<AHashMap<(u32, usize), AHashMap<String, Option<DialectId>>>> =
+        RefCell::new(AHashMap::new());
 }
 
 impl DialectRegistry {
     pub fn new() -> Self {
-        static mut UID: u32 = 0;
-        let uid = unsafe { UID };
-        unsafe { UID += 1 };
+        static UID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let uid = UID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
         Self {
             uid,
             dialects: Default::default(),
             op_trie: RadixTrie::new(),
-            op_cache: Default::default(),
         }
+    }
+
+    /// A registry that numbers dialects exactly as this one does (same uid, same ids) but holds
+    /// `dialects` instead: separate objects, so threads that each use their own copy do not share
+    /// the dialects' reference counts. `None` unless `dialects` are the same dialects in the same
+    /// order.
+    pub fn fork_with(&self, dialects: Vec<ArcDialect>) -> Option<DialectRegistry> {
+        let same = dialects.len() == self.dialects.len()
+            && dialects.iter().zip(&self.dialects).all(|(a, b)| a.name() == b.name());
+        if !same {
+            return None;
+        }
+        let mut fork = DialectRegistry::new();
+        fork.uid = self.uid;
+        fork.register_all(dialects);
+        Some(fork)
     }
 
     fn to_dialect_id(&self, id: u32) -> DialectId {
@@ -80,7 +99,6 @@ impl DialectRegistry {
         }
 
         self.dialects.push(handler);
-        self.op_cache.borrow_mut().clear();
     }
 
     pub fn register_all(&mut self, handlers: Vec<ArcDialect>) {
@@ -91,21 +109,18 @@ impl DialectRegistry {
 
     pub fn drain(&mut self) -> Vec<ArcDialect> {
         self.op_trie = RadixTrie::new();
-        self.op_cache.borrow_mut().clear();
         std::mem::take(&mut self.dialects)
     }
 
     pub fn lookup(&self, op: &str, ctx: ParseContext) -> DialectId {
         let name = op.trim_start_matches(['#', '!']);
 
-        {
-            if let Some(cached_idx) = self.op_cache.borrow().get(name).copied() {
-                if let Some(i) = cached_idx {
-                    let d = &self.dialects[i.id as usize];
-                    if d.matches(name, ctx) {
-                        return i;
-                    }
-                }
+        let key = (self.uid, self.dialects.len());
+        let cached = OP_CACHE.with(|c| c.borrow().get(&key).and_then(|m| m.get(name).copied()));
+        if let Some(Some(i)) = cached {
+            let d = &self.dialects[i.id as usize];
+            if d.matches(name, ctx) {
+                return i;
             }
         }
 
@@ -114,9 +129,12 @@ impl DialectRegistry {
         for &id in self.op_trie.longest_prefix_str(name, &mut buf) {
             let handler = self.dialects[id.id as usize].clone();
             if handler.matches(name, ctx) {
-                self.op_cache
-                    .borrow_mut()
-                    .insert(name.to_string(), Some(id));
+                OP_CACHE.with(|c| {
+                    c.borrow_mut()
+                        .entry(key)
+                        .or_default()
+                        .insert(name.to_string(), Some(id))
+                });
                 return id;
             }
         }

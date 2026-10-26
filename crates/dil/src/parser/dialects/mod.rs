@@ -1,3 +1,12 @@
 pub mod affine;
+pub mod aggregate;
+pub mod arith;
 pub mod asm;
 pub mod builtin;
+pub mod cf;
+pub mod func;
+pub mod memref;
+pub mod scf;
+pub(crate) mod shaped;
+pub mod tensor;
+pub mod typedef;

@@ -1,39 +1,45 @@
-use dark_lang_adt::arena::Arena;
+use dark_lang_adt::arena::{Arena, ArenaKey};
 use dark_lang_common::{
     index::Index,
     value_store::{IdentifierId, IntId, Real, RealId, StringLiteralId, ValueStore},
 };
 use dark_lang_features::triple::TargetTriple;
 use smallvec::smallvec;
+use std::sync::Arc;
 
 use crate::{lexer::lex::TokenizedBuffer, parser::ir::flags::OpFlags};
 
 use super::{
-    dialect::reg::DialectRegistry,
+    dialect::{ids::DialectPayload, reg::DialectRegistry},
     func::FuncInfo,
-    ids::{AttrId, BlockId, FuncId, OpId, RegionId, ValueId},
+    ids::{AsmOperandsId, AttrId, BlockId, FuncId, OpId, RegionId, ValueId},
     loc::{Loc, LocId, TokenSpan, TokenSpanIndex},
     op::{Block, Op, Region},
+    operands::AsmOperand,
     value::Value,
 };
 
 #[derive(Debug)]
 pub struct Module {
-    pub buf: TokenizedBuffer,
-    pub loc_reg: DialectRegistry,
+    pub buf: Arc<TokenizedBuffer>,
+    pub loc_reg: Arc<DialectRegistry>,
     pub ops: Arena<Op, OpId>,
     pub regions: Arena<Region, RegionId>,
     pub blocks: Arena<Block, BlockId>,
     pub values: Arena<Value, ValueId>,
     pub funcs: Arena<FuncInfo, FuncId>,
+    /// Operand lists of asm instructions, indexed by `AsmOperandsId` (kept out of `Op`).
+    pub asm_operands: Vec<Box<[AsmOperand]>>,
     pub locations: ValueStore<Loc, LocId>,
     pub spans: ValueStore<TokenSpan, TokenSpanIndex>,
     pub root: OpId,
     pub target: TargetTriple,
+    /// Symbol tables and resolved references; filled in by the converter.
+    pub symbols: super::symbols::SymbolTables,
 }
 
 impl Module {
-    pub fn new(buf: TokenizedBuffer, reg: DialectRegistry, target_triple: TargetTriple) -> Self {
+    pub fn new(buf: Arc<TokenizedBuffer>, reg: Arc<DialectRegistry>, target_triple: TargetTriple) -> Self {
         let mut m = Self {
             buf,
             loc_reg: reg,
@@ -42,10 +48,12 @@ impl Module {
             blocks: Arena::new(),
             values: Arena::new(),
             funcs: Arena::new(),
+            asm_operands: Vec::new(),
             locations: ValueStore::new(),
             spans: ValueStore::new(),
             root: OpId::INVALID,
             target: target_triple,
+            symbols: Default::default(),
         };
 
         m.init_root();
@@ -56,7 +64,6 @@ impl Module {
         let name = self.intern_string("builtin.module");
         let mut op = Op::new(name);
         op.flags |= OpFlags::ISOLATED_FROM_ABOVE | OpFlags::SYMBOL_TABLE;
-        op.detail = super::op::OpDetail::Module(IdentifierId::INVALID);
 
         let root = self.ops.insert(op);
         self.root = root;
@@ -324,6 +331,16 @@ impl Module {
         &mut self.values[id]
     }
 
+    pub fn add_asm_operands(&mut self, operands: impl Into<Box<[AsmOperand]>>) -> AsmOperandsId {
+        let id = AsmOperandsId::new(dark_lang_common::index::checked_index(self.asm_operands.len()));
+        self.asm_operands.push(operands.into());
+        id
+    }
+
+    pub fn asm_operands(&self, id: AsmOperandsId) -> &[AsmOperand] {
+        &self.asm_operands[id.index()]
+    }
+
     pub fn func(&self, id: FuncId) -> &FuncInfo {
         &self.funcs[id]
     }
@@ -333,10 +350,17 @@ impl Module {
     }
 
     pub fn op_func(&self, id: OpId) -> Option<&FuncInfo> {
-        match self.ops[id].detail {
-            super::op::OpDetail::Func(func) => self.funcs.get(func),
-            _ => None,
+        let payload = self.ops[id].payload;
+        if !payload.is_valid() || !self.ops[id].flags.contains(OpFlags::SYMBOL) {
+            return None;
         }
+        let (index, generation) = payload.to_u32s();
+        self.funcs.get(FuncId::new(index, generation))
+    }
+
+    /// Links a function op to its `FuncInfo` (the op's payload carries the arena key).
+    pub fn set_op_func(&mut self, op: OpId, func: FuncId) {
+        self.ops[op].payload = DialectPayload::from_u32s(func.index(), func.generation());
     }
 }
 

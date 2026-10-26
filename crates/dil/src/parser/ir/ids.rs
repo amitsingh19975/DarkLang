@@ -38,6 +38,12 @@ impl TypeId {
 
 define_index!(AttrId {});
 
+// Handle to one asm instruction's operand list in `Module::asm_operands`.
+define_index!(AsmOperandsId {});
+
+// Handle to an uniqued byte blob in `Context::blobs`.
+define_index!(BlobId {});
+
 new_arena_key!(
     /// Handle into `Module::ops`.
     pub struct OpId;

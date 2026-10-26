@@ -108,6 +108,26 @@ pub enum NodeKind {
     BuiltinType,
     /// `<...>` of a builtin type (`tensor<4x?xf32, #layout>`).
     TypeParams,
+    /// `name: type` inside `struct<…>` / `union<…>`.
+    Field,
+
+    /// `<T: integer, N: index>` after a symbol name: the parameters of a generic function or
+    /// `type.def`, scoped to that symbol.
+    GenericHeader,
+    /// `T: integer`: a `Name`, `:`, and the constraint (a type such as `type`, `index`, or a
+    /// trait name; the CST does not decide which).
+    GenericParam,
+    /// `where M = tensor<4xT>, ...` after a function's results: names for types, in scope in the
+    /// signature and the body.
+    WhereClause,
+    /// `M = tensor<4xT>`: a `Name`, `=` and a type.
+    WhereBinding,
+    /// `<i32, 16>` after a symbol reference: the arguments binding a generic symbol's parameters
+    /// (types and constants are both attribute values).
+    GenericArgs,
+    /// `@matrix<i32, 4, 4>` in type position: a reference to a `type.def` symbol and its
+    /// arguments.
+    SymbolType,
     /// A glued dimension run such as `4x?xf32`, kept as its original tokens; the element type
     /// may continue inside the last token (`x4xvector`) followed by its own `TypeParams`.
     ShapeDims,
@@ -157,6 +177,9 @@ pub enum NodeKind {
     Successor,
     /// `[^bb1, ^bb2(%x : i32)]` in the generic form
     SuccessorList,
+    /// `default: ^bb1(%a : i32)` / `42: ^bb2` in a `cf.switch`: the case label, `:`, and a
+    /// `Successor`.
+    SwitchCase,
     /// `<{ key = value }>` in the generic form
     Properties,
     /// `({ ... }, { ... })` in the generic form

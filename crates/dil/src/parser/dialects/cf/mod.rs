@@ -1,0 +1,64 @@
+//! The `cf` dialect: unstructured control flow between blocks.
+//!
+//! ```text
+//! cf.br ^bb1(%x : i32)
+//! cf.cond_br %c, ^then(%a : i32), ^else
+//! cf.switch %flag : i32, [default: ^other, 0: ^zero(%a : i32), 7: ^seven]
+//! ```
+//!
+//! All three are terminators. The values passed to a block must match the arguments it declares
+//! (`E068` count, `E069` types), which the converter checks for every branching op.
+
+use crate::parser::{
+    cst::dialect::IrCstParser,
+    ir::{
+        dialect::{dialect::IrDialect, match_rule::MatchRule},
+        flags::OpFlags,
+    },
+};
+
+mod convert;
+mod cst_parser;
+mod dump;
+
+#[derive(Debug, Default)]
+pub struct CfDialect;
+
+impl IrDialect for CfDialect {
+    fn name(&self) -> &'static str {
+        "cf"
+    }
+
+    fn match_rules(&self) -> &'static [MatchRule] {
+        &[MatchRule::Prefix("cf.")]
+    }
+
+    fn valid_ops(&self) -> &'static [&'static str] {
+        &["cf.br", "cf.cond_br", "cf.switch"]
+    }
+
+    fn op_flags(&self, name: &str) -> OpFlags {
+        match name {
+            "cf.br" | "cf.cond_br" | "cf.switch" => OpFlags::TERMINATOR | OpFlags::BRANCH,
+            _ => OpFlags::empty(),
+        }
+    }
+
+    fn as_cst_parser(&self) -> Option<&dyn IrCstParser> {
+        Some(self)
+    }
+
+    fn as_converter(&self) -> Option<&dyn crate::parser::convert::dialect::IrConverter> {
+        Some(self)
+    }
+
+    fn dump(
+        &self,
+        writer: &mut crate::parser::ir::dumper::Writer<'_>,
+        ctx: &crate::parser::ir::context::Context,
+        module: &crate::parser::ir::module::Module,
+        item: crate::parser::ir::dumper::DumpItem<'_>,
+    ) -> Option<std::fmt::Result> {
+        dump::dump(writer, ctx, module, item)
+    }
+}

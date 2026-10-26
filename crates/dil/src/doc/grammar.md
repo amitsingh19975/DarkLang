@@ -3,6 +3,10 @@
 One grammar for the whole language. `X*` zero or more, `X+` one or more, `X?` optional, `A | B`
 alternatives, `'x'` a token. Names in `<angle>` are owned by a dialect, which parses them itself.
 
+Comments are whitespace: `// to the end of the line` (consecutive lines with the same prefix are one
+comment) and `/* … */`, which may span lines and nest. An unterminated `/*` is an error that runs to
+the end of the file.
+
 ```text
 file          ::= item*
 item          ::= attr-alias | type-alias | operation | ';'
@@ -21,18 +25,20 @@ attribute     ::= literal (':' type)?
                 | 'unit' | 'dense' '<' attribute % ',' '>' (':' type)?
                 | 'dense_resource' '<' ... '>' (':' type)? | 'sparse' '<' ... '>' (':' type)?
                 | 'loc' '(' location ')'
-literal       ::= integer | float | string | char | 'true' | 'false'
+literal       ::= ('-' | '+')? (integer | float) | string | char | 'true' | 'false'
 key           ::= name | string | literal
 symbol        ::= '@' (identifier | string) ('::' '@' (identifier | string))*
 
 type          ::= identifier                                    builtin scalar: i32, f32, index
                 | identifier '<' shape-or-type (',' attribute)* '>'   tensor, memref, vector
                 | ('complex' | 'tuple') '<' type % ',' '>'
+                | ('struct' | 'union') '<' (identifier ':' type) % ',' '>'   named fields
                 | '(' type % ',' ')' '->' (type | '(' type % ',' ')')   function type
+                | '@' name generic-args?                          application of a `type.def` symbol
                 | '!' name                                      dialect type or alias
                 | '!' dialect-name '<' <dialect body> '>'
 shape-or-type ::= dimension-run | type
-dimension-run ::= glued tokens like  4x8xf32  4x?xf32  *xf32  [4]xf32  2x[4]xf32
+dimension-run ::= glued tokens like  4x8xf32  4x?xf32  *xf32  [4]xf32  2x[4]xf32  2x!d.t<1>
 
 operation     ::= (result-list '=')? (generic-op | custom-op) loc?
 result-list   ::= result % ','
@@ -46,7 +52,13 @@ successor     ::= '^' (identifier | integer) ('(' (value % ',' (':' type % ',')?
 properties    ::= '<' '{' ... '}' '>'
 regions       ::= '(' region % ',' ')'
 attrs         ::= '{' ... '}'
+switch-case   ::= ('default' | integer) ':' successor
+where-clause  ::= 'where' (identifier '=' type) % ','
+trait-def     ::= 'type.trait' symbol '=' identifier % ','
 custom-op     ::= dotted-name <dialect syntax>      or the builtin  'module' ('@'name)? ('attributes' attrs)? region
+
+generic-header ::= '<' (identifier ':' type) % ',' '>'        after a generic symbol's name
+generic-args   ::= '<' (attribute | '@' name generic-args?) % ',' '>'   after a symbol reference
 
 region        ::= '{' block* '}'
 block         ::= ('^' (identifier | integer) ('(' (value ':' type) % ',' ')')? ':')? operation*

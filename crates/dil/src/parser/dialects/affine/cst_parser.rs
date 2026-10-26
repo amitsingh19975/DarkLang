@@ -39,6 +39,38 @@ use crate::{
 };
 
 impl IrCstParser for AffineDialect {
+    fn parse_op(&self, p: &mut Parser, name: &str) -> CstParserResult {
+        match name {
+            // affine.apply #affine.map<…>(%dims)[%symbols]
+            "affine.apply" => {
+                p.attr_value_untyped();
+                p.operands_in(LParen, RParen);
+                if p.at(LBracket) {
+                    p.operands_in(LBracket, RBracket);
+                }
+            }
+            // affine.for %i = 0 to 10 [step 2] { … }     (bounds: integers or index values)
+            "affine.for" => {
+                p.value_def();
+                p.expect(Eq);
+                bound(p);
+                p.expect_kw("to");
+                bound(p);
+                if p.opt_keyword("step") {
+                    bound(p);
+                }
+                p.region();
+                p.opt_attributes();
+            }
+            // affine.yield
+            "affine.yield" => {
+                p.operands();
+            }
+            _ => return CstParserResult::Skip,
+        }
+        CstParserResult::Success
+    }
+
     fn parse(&self, p: &mut Parser, name: &str, ctx: ParseContext) -> CstParserResult {
         let Some(op) = Op::parse(name) else {
             return CstParserResult::Skip;
@@ -281,4 +313,13 @@ fn set_syntax() -> AnnotatedString {
             .plain(" expr")
     });
     operators(b).build()
+}
+
+/// A loop bound: an integer literal or a value.
+fn bound(p: &mut Parser) {
+    if p.at(Percentage) {
+        p.value_use();
+    } else {
+        p.attr_value_untyped();
+    }
 }

@@ -1,0 +1,168 @@
+# The first dialects: `arith` and `func`
+
+Both have a parser, a converter and a printer, so `dump(convert(src))` is written in the same
+custom syntax it was read from (and parses back to the same IR).
+
+## `func`
+
+```text
+func.func @add(%a: i32, %b: i32) -> i32 {        a definition
+  %r = arith.addi %a, %b : i32
+  func.return %r : i32
+}
+func.func private @ext(i32, f32) -> (i32, f32)    a declaration: types only, no body
+%r = func.call @add(%x, %y) : (i32, i32) -> i32
+```
+
+- `func.func` **defines the symbol** `@name` (`SYMBOL`), is **isolated from above** (it cannot use
+  values of the enclosing region: `E054`) and keeps its type in the `function_type` attribute, its
+  name in `sym_name`, and `private`/`nested` in `sym_visibility`. Parameters are the entry block's
+  arguments. `attributes {…}` adds more.
+- `func.call` stores the callee as the `callee` attribute, so symbol resolution checks it (`E063`,
+  with a suggestion), forward references and recursion work, and `@lib::@helper` reaches into
+  modules. The call's own signature is checked against its operands and results (`E052`, `E051`,
+  `E085`).
+- `func.return` is a terminator. Its operands are checked against the enclosing function's results
+  (`E058` count, `E051` and `E057` types).
+
+## Generic functions
+
+```text
+func.func @double<T: integer>(%a: T) -> T {         T is in scope for the signature and the body
+  %r = arith.addi %a, %a : T                         legal because T: integer
+  func.return %r : T
+}
+func.func @fill<T: type, N: index>(%a: tensor<NxT>) -> tensor<NxT> { … }
+
+%x = func.call @double<i32>(%a) : (i32) -> i32       explicit arguments
+%y = func.call @double(%b) : (i64) -> i64            or inferred from the types at the call
+```
+
+- **Parameters.** `<T: trait>` declares a *type* parameter, `<N: index>` (a type as the
+  constraint) a *constant* one. Traits: `type` (anything), `integer`, `float`, `number`
+  (integer or float). Constant parameters are dimensions: `tensor<NxT>`, `vector<4xT>`,
+  `tensor<Nx4xT>`. A parameter is visible only in its function; two functions may use one name.
+- **Checked once.** The body is checked against the constraints, not against each instance: `T:
+  integer` makes `arith.addi` legal on `T`, `T: float` does not. The declarations live in the op's
+  `generics` attribute and types mention them as `Type::Generic` (printed by name).
+- **Calls.** After symbols are resolved, every `func.call` is checked against its callee (the
+  dialect's `finish` hook): argument and result counts (`E065`), types (`E066`), the number of
+  generic arguments (`E102`), a type outside its constraint (`E103`), a parameter nothing
+  determines (`E060`). Inference unifies the callee's signature with the call's types (`unify`):
+  `T` must be one type everywhere, `N` comes from the shape. A caller's own parameter satisfies a
+  constraint it implies (`U: integer` satisfies `number`).
+- **Not instantiated.** Nothing is copied or specialised yet; the bindings a call implies are what
+  specialisation will use (`types::subst` already applies them).
+
+## `arith`
+
+```text
+%c = arith.constant 42 : i32       %d = arith.constant 1.5 : f32       %e = arith.constant true
+%g = arith.constant dense<[1, 2]> : tensor<2xi32>
+%r = arith.addi %a, %b : i32       (addi subi muli divsi divui remsi remui ceildivsi floordivsi
+                                    andi ori xori shli shrsi shrui maxsi maxui minsi minui)
+%r = arith.addf %x, %y : f32       (addf subf mulf divf remf maximumf minimumf maxnumf minnumf; negf)
+%c = arith.cmpi slt, %a, %b : i32  (eq ne slt sle sgt sge ult ule ugt uge)   -> i1
+%c = arith.cmpf olt, %x, %y : f32  (oeq ogt oge olt ole one ord ueq ugt uge ult ule une uno)
+%s = arith.select %c, %a, %b : i32
+%w = arith.extsi %a : i32 to i64   (extsi extui trunci extf truncf sitofp uitofp fptosi fptoui
+                                    index_cast index_castui bitcast)
+```
+
+- Operands may be scalars or `vector`/`tensor` of them; a comparison of shaped values is a shaped
+  `i1`, and `select` takes an `i1` (or shaped `i1`) condition.
+- Integer ops reject floats and the reverse (`E051`), casts check kinds and widths (`E059`), a
+  constant must fit its type (`E089`) and needs one (`E060`), an unknown predicate lists the valid
+  ones (`E101`). Every op accepts `{attrs}` before its type.
+- The dialect says what each op is through `op_flags`: constants are `PURE | IS_CONST`, `addi`
+  `mulf` and friends are also `COMMUTATIVE`, divisions and remainders may trap, so they are not
+  pure.
+
+## Writing the next dialect
+
+Copy the shape: `mod.rs` (the `IrDialect`: name, match rules, `op_flags`, hooks), `cst_parser.rs`
+(`IrCstParser`), `convert.rs` (`IrConverter`), `dump.rs` (`IrDialect::dump`, returning `None` for an
+op that lacks the shape its syntax needs so it prints generically). The test dialect
+(`testing/dialect.rs`) shows the smallest version of all three.
+
+## `cf`
+
+```text
+cf.br ^bb1(%x : i32)
+cf.cond_br %c, ^then(%a : i32), ^else
+cf.switch %flag : i32, [default: ^other, 0: ^zero, 7: ^seven(%a : i32)]
+```
+
+Terminators. The values passed to a block must match its arguments (`E068` count, `E069` types);
+omitted types are taken from the target block, so a branch may use a value defined later.
+
+## `scf`
+
+```text
+%r = scf.if %c -> (i32) { scf.yield %a : i32 } else { scf.yield %b : i32 }
+%s = scf.for %i = %lb to %ub step %st iter_args(%acc = %init) -> (f32) { scf.yield %next : f32 }
+scf.for %i = %lb to %ub step %st : i32 { … }
+%w = scf.while (%a = %x) : (i32) -> i32 { scf.condition(%go) %a : i32 } do { ^bb0(%b: i32): scf.yield %b : i32 }
+```
+
+A region without results may omit `scf.yield`; conversion adds it. What is yielded must match what
+the op produces (`E087`, `E088`); results need an `else` (`E104`).
+
+## `memref`, `tensor`
+
+```text
+%m = memref.alloc(%n) : memref<?x4xf32>      memref.dealloc %m : memref<?x4xf32>
+%v = memref.load %m[%i, %j] : memref<?x4xf32>  memref.store %v, %m[%i, %j] : memref<?x4xf32>
+%d = memref.dim %m, %c0 : memref<?x4xf32>    memref.cast / memref.copy : S to D
+%t = tensor.empty(%n) : tensor<?xf32>        tensor.extract / insert / splat / from_elements / dim / cast
+```
+
+One index per dimension (`E052`), indices are `index` (`E051`), an allocation is given one size per
+`?`, a cast may only forget or fix dimensions (`E059`).
+
+## `struct` and `union`
+
+```text
+%p = struct.make %a, %b : struct<x: f32, y: f32>          one operand per field, in order
+%x = struct.extract %p, x : struct<x: f32, y: f32>
+%q = struct.insert %v into %p, x : struct<x: f32, y: f32>
+%u = union.make %v, f : union<i: i32, f: f32>
+%i = union.extract %u, i : union<i: i32, f: f32>          reads the storage as that field
+```
+
+The field is a bare name kept in the `field` attribute. A wrong operand count is `E052`, a wrong
+operand or aggregate kind `E051`, and a field the type does not have `E071`, marked on the field.
+
+## `affine`
+
+`#affine.map<(d0)[s0] -> (d0 + s0)>` and `#affine.set<…>` attributes are elaborated into the affine
+store (names are numbered by position, equal maps are one attribute, errors are `E105`), and the
+dialect has `affine.apply #map(%dims)[%symbols]` and `affine.for %i = 0 to 10 step 2 { … }`
+(bounds are integer literals or `index` values, the step a literal).
+
+## `type`
+
+```text
+type.def @pair<T: type> = tuple<T, T>        @pair<i32> in a type is tuple<i32, i32>
+type.def @list<T: type> = tuple<T, @list<T>>   recursive: stays nominal
+type.trait @numeric = integer, float          a trait: the union of others
+```
+
+Definitions may be used before they are written, also inside `module`s (`@lib::@pair<i32>`). A
+trait is a set of kinds of type: `T: numeric` accepts integers and floats, and a parameter declared
+`integer` may be used where `numeric` is required.
+
+## Naming types: `where`
+
+```text
+func.func @f<T: type>(%a: M) -> M where M = tensor<4xT> { … }
+```
+
+Names for types, in scope in the signature and the body of that function only.
+
+## `asm`
+
+`asm.block` converts to an op whose inputs are operands and outputs results, with a region of kind
+`Asm` holding `asm.inst`, `asm.label`, `asm.directive` and `asm.raw` ops; operand lists live in
+`Module::asm_operands`. Dumping reproduces the source (the whole `asm_reference.dil` example
+round-trips).

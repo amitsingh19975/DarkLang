@@ -21,10 +21,31 @@ struct Open {
 /// Never panics on a log produced by `Parser`: tombstones are skipped, `precede` chains are
 /// followed to their end, and a malformed (unbalanced) log is closed off at the end.
 pub fn build(stream: EventStream) -> Cst {
+    build_with(stream, Vec::new())
+}
+
+/// Where a spliced chunk's nodes and child entries landed, to be shifted into place afterwards.
+struct Placed {
+    nodes: std::ops::Range<usize>,
+    children: std::ops::Range<usize>,
+    /// Added to the ids of nodes in the chunk (which count from its own root).
+    node_off: usize,
+    /// Added to the positions its nodes list their children at.
+    child_off: usize,
+}
+
+/// [`build`], with the trees of the chunks the parser left `Splice` events for. Each chunk is a
+/// tree whose root stands for the node open where it is spliced in: the root's children become
+/// that node's, and the rest is appended, so the result is the tree a parse of the whole file
+/// would have built.
+pub fn build_with(stream: EventStream, mut chunks: Vec<Cst>) -> Cst {
     let EventStream { mut events, ops } = stream;
+    let mut placed: Vec<Placed> = Vec::new();
     let op_of = |id: Option<std::num::NonZeroU32>| id.map(|i| ops[i.get() as usize - 1]);
     let mut cst = Cst::new();
-    cst.nodes.reserve(events.len() / 3);
+    // room for the spliced chunks as well, or the arrays are copied again as they grow
+    cst.nodes.reserve(events.len() / 3 + chunks.iter().map(|c| c.nodes.len()).sum::<usize>());
+    cst.children.reserve(chunks.iter().map(|c| c.children.len()).sum::<usize>());
 
     let mut stack: Vec<Open> = Vec::new();
     // One scratch buffer for every open node's children instead of a `Vec` per node.
@@ -91,6 +112,41 @@ pub fn build(stream: EventStream) -> Cst {
             }
 
             Event::Finish => close(&mut cst, &mut stack, &mut scratch),
+
+            Event::Splice(at) => {
+                let Some(chunk) = chunks.get_mut(at as usize) else {
+                    continue;
+                };
+                let root = chunk.node(chunk.root).clone();
+                let root_children = root.children.as_range();
+                // chunk node `n` (n >= 1) becomes `n + node_off`
+                let node_off = cst.nodes.len() - 1;
+                let child_off = cst.children.len();
+                for child in &chunk.children[root_children.clone()] {
+                    scratch.push(match *child {
+                        CstChild::Node(n) => CstChild::Node(NodeId::new(n.value() + node_off as i32)),
+                        token => token,
+                    });
+                }
+                if let Some(top) = stack.last_mut() {
+                    let (first, last) = (root.token.start_index(), root.token.end_index());
+                    if first.is_valid() {
+                        if !top.first.is_valid() {
+                            top.first = first;
+                        }
+                        top.last = last;
+                    }
+                }
+                let before = (cst.nodes.len(), cst.children.len());
+                cst.nodes.extend(chunk.nodes.drain(1..));
+                cst.children.extend_from_slice(&chunk.children[..root_children.start]);
+                placed.push(Placed {
+                    nodes: before.0..cst.nodes.len(),
+                    children: before.1..cst.children.len(),
+                    node_off,
+                    child_off,
+                });
+            }
         }
     }
 
@@ -99,6 +155,7 @@ pub fn build(stream: EventStream) -> Cst {
         close(&mut cst, &mut stack, &mut scratch);
     }
 
+    shift_placed(&mut cst, &placed);
     cst
 }
 
@@ -126,5 +183,46 @@ fn close(cst: &mut Cst, stack: &mut Vec<Open>, scratch: &mut Vec<CstChild>) {
             }
         }
         None => cst.root = done.node,
+    }
+}
+
+/// Moves what the spliced chunks brought into place: their nodes' children positions and the
+/// node ids in their child entries are still the chunk's own. Chunks are apart in the arrays, so
+/// with many nodes they are done on several threads.
+fn shift_placed(cst: &mut Cst, placed: &[Placed]) {
+    use rayon::prelude::*;
+
+    let big = cst.nodes.len() >= 1 << 16;
+
+    // disjoint, in order: split the arrays at the chunks
+    fn pieces<'a, T>(mut rest: &'a mut [T], ranges: impl Iterator<Item = std::ops::Range<usize>>) -> Vec<&'a mut [T]> {
+        let (mut taken, mut out) = (0, Vec::new());
+        for r in ranges {
+            let (_, tail) = rest.split_at_mut(r.start - taken);
+            let (mine, tail) = tail.split_at_mut(r.len());
+            out.push(mine);
+            rest = tail;
+            taken = r.end;
+        }
+        out
+    }
+    let nodes = pieces(&mut cst.nodes, placed.iter().map(|p| p.nodes.clone()));
+    let children = pieces(&mut cst.children, placed.iter().map(|p| p.children.clone()));
+    let shift = |((nodes, children), p): ((&mut [CstNode], &mut [CstChild]), &Placed)| {
+        for n in nodes {
+            let r = n.children.as_range();
+            n.children = Span::new(r.start + p.child_off, r.end + p.child_off);
+        }
+        for c in children {
+            if let CstChild::Node(n) = c {
+                *n = NodeId::new(n.value() + p.node_off as i32);
+            }
+        }
+    };
+    let work: Vec<_> = nodes.into_iter().zip(children).zip(placed).collect();
+    if big {
+        work.into_par_iter().for_each(shift);
+    } else {
+        work.into_iter().for_each(shift);
     }
 }

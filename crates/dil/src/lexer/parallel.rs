@@ -1,0 +1,262 @@
+//! Lexing a file's top-level items in parallel.
+//!
+//! The source is cut at line starts into chunks, each chunk is lexed on its own thread into a
+//! buffer of its own, and the buffers are joined into the buffer one thread would have made,
+//! value ids included.
+//!
+//! Like the parallel parse and conversion this is a fast path that checks itself, and it gives
+//! up (`None`, so the sequential lexer does the whole file and reports in order) unless
+//! - nothing was reported by any chunk,
+//! - every chunk ended exactly where the next begins (a comment or string that crosses a cut, or
+//!   a cut inside one, shows up here), its own brackets match, and the ones left open at the ends
+//!   of chunks pair up across the cuts, and
+//! - the token indices fit.
+//!
+//! What a chunk cannot know about is what comes before it. Lexing starts fresh at a line start,
+//! which is the state after a newline, so nothing is assumed; the one thing that crosses a cut
+//! is the ids of values (identifiers, strings, numbers), which each chunk numbers from zero and
+//! the join renumbers: the chunks' stores are absorbed into the real one in file order, which
+//! gives every value the id it would have had.
+
+use std::sync::Arc;
+
+use dark_lang_common::{
+    index::Index,
+    lexer::{
+        source_manager::SourceManager,
+        token_buffer::TokenKind,
+    },
+    value_store::SharedValueStores,
+};
+use dark_lang_diagnostics::{
+    basic::Diagnostic, code_registry::DiagnosticCodeRegistry, consumer::Consumer, span::Span,
+};
+use memchr::memchr;
+use rayon::prelude::*;
+use smallvec::SmallVec;
+
+use super::{
+    lex::{ChunkLex, Lexer, TokenInfo, TokenizedBuffer},
+    tokens::IrTokenKind,
+};
+use crate::parser::cst::parallel::ParallelConfig;
+
+/// Counts what a chunk reports instead of printing it: any report sends the file to the
+/// sequential lexer.
+#[derive(Default)]
+struct Reports(std::sync::atomic::AtomicUsize);
+
+impl Consumer for Reports {
+    fn consume(&self, _: Diagnostic) -> std::io::Result<()> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    }
+}
+
+/// How far past a wanted cut to look for a line that can start a chunk.
+const SEARCH: usize = 64 * 1024;
+
+/// Whether a chunk can start at `start`: a line with code on it. Not a blank line or a comment
+/// (a comment block continues over the lines that follow, which the next chunk would own).
+fn can_start(source: &[u8], start: usize) -> bool {
+    source[start..]
+        .iter()
+        .find(|&&b| !matches!(b, b' ' | b'\t'))
+        .is_some_and(|&b| !matches!(b, b'\n' | b'\r' | b'/'))
+}
+
+/// Cuts `source` into chunks `(start, end)` at line starts, about `target` bytes each.
+///
+/// Anywhere between lines will do for the lexer: it does not care what is open (brackets that
+/// cross a cut are linked when the chunks are joined). The checks after lexing decide whether a
+/// cut fell inside a string or a comment.
+fn plan(source: &[u8], target: usize) -> Vec<(usize, usize)> {
+    let mut cuts = vec![0usize];
+    let mut want = target;
+    while want < source.len() {
+        let window = &source[want..(want + SEARCH).min(source.len())];
+        let (mut at, mut found) = (0, None);
+        while let Some(nl) = memchr(b'\n', &window[at..]) {
+            let start = want + at + nl + 1;
+            if start >= source.len() {
+                break;
+            }
+            if can_start(source, start) {
+                found = Some(start);
+                break;
+            }
+            at += nl + 1;
+        }
+        match found {
+            Some(start) if start > *cuts.last().expect("starts with 0") => {
+                cuts.push(start);
+                want = start + target;
+            }
+            _ => want += SEARCH,
+        }
+    }
+    cuts.iter()
+        .zip(cuts.iter().skip(1).chain(std::iter::once(&source.len())))
+        .map(|(&s, &e)| (s, e))
+        .collect()
+}
+
+/// Lexes `source` in chunks, or `None` if it is too small, has no usable cut, or any check in
+/// the module docs fails. Nothing is reported on the way.
+pub(crate) fn lex_parallel(
+    store: &Arc<SharedValueStores>,
+    source: &Arc<SourceManager>,
+    codes: &Arc<DiagnosticCodeRegistry>,
+    cfg: &ParallelConfig,
+) -> Option<TokenizedBuffer> {
+    let text = source.as_str().as_bytes();
+    let threads = cfg.thread_count();
+    if text.len() < cfg.min_bytes || threads < 2 || text.len() >= (i32::MAX / 2) as usize {
+        return None;
+    }
+    let target = (text.len() / (threads * 4)).max(cfg.min_chunk_bytes).max(1);
+    let chunks = plan(text, target);
+    if chunks.len() < 2 {
+        return None;
+    }
+    let count = chunks.len();
+
+    let lexed: Vec<(ChunkLex, Arc<SharedValueStores>, Arc<Reports>)> =
+        crate::parser::par::install(cfg.threads, || {
+            chunks
+                .par_iter()
+                .enumerate()
+                .map(|(i, &(start, end))| {
+                    let local = Arc::new(SharedValueStores::new());
+                    let reports = Arc::new(Reports::default());
+                    let consumer: Arc<dyn Consumer> = reports.clone();
+                    let chunk = Lexer::lex_chunk(
+                        local.clone(),
+                        source.clone(),
+                        consumer,
+                        codes.clone(),
+                        start,
+                        end,
+                        i == 0,
+                        i + 1 == count,
+                    );
+                    (chunk, local, reports)
+                })
+                .collect()
+        });
+    let usable = lexed
+        .iter()
+        .all(|(c, _, r)| c.clean && r.0.load(std::sync::atomic::Ordering::Relaxed) == 0);
+    if !usable {
+        return None;
+    }
+    let total: usize = lexed.iter().map(|(c, ..)| c.buffer.token_infos.len()).sum();
+    if total >= dark_lang_common::lexer::token_buffer::TokenIndex::MAX.value() as usize {
+        return None;
+    }
+    let mut bases = Vec::with_capacity(count);
+    let mut base = 0usize;
+    for (c, ..) in &lexed {
+        bases.push(base);
+        base += c.buffer.token_infos.len();
+    }
+
+    // brackets that were open at the end of a chunk are closed by a later one: link them as one
+    // thread reading the file in order would have (a closer with nothing open, a pair of
+    // different kinds, or an opener never closed is for the sequential lexer to report)
+    let mut open: Vec<(i32, IrTokenKind)> = Vec::new();
+    let mut links: Vec<(usize, usize)> = Vec::new();
+    for (i, (c, ..)) in lexed.iter().enumerate() {
+        let kind_of = |t: dark_lang_common::lexer::token_buffer::TokenIndex| c.buffer.token_infos[t.value() as usize].kind;
+        for &closer in &c.orphan_closers {
+            let (opener, opening_kind) = open.pop()?;
+            if opening_kind.closing_symbol() != Some(kind_of(closer)) {
+                return None;
+            }
+            links.push((opener as usize, bases[i] + closer.value() as usize));
+        }
+        open.extend(c.orphan_openers.iter().map(|&t| (bases[i] as i32 + t.value(), kind_of(t))));
+    }
+    if !open.is_empty() {
+        return None;
+    }
+
+    // from here on nothing can fail: give every value the id it would have had
+    let maps: Vec<_> = lexed.iter().map(|(_, local, _)| store.absorb(local)).collect();
+
+    let mut out = TokenizedBuffer::new(store.clone(), source.clone());
+
+    // lines: each chunk's own, without the entry that names what follows it (the next chunk has
+    // that line itself), except for the last, whose entry is the end of the file
+    for (i, (c, ..)) in lexed.iter().enumerate() {
+        let keep = if i + 1 == count { c.buffer.line_infos.len() } else { c.lines };
+        out.line_infos.extend_from_slice(&c.buffer.line_infos[..keep]);
+    }
+
+    // comments: the first of a chunk continues the last of the chunks before it if it starts
+    // where that ended, as when one thread adds them in order
+    for (c, ..) in &lexed {
+        let mut spans = c.buffer.comments.iter().copied();
+        if let Some(first) = spans.next() {
+            match out.comments.last_mut() {
+                Some(last) if last.end_u32() == (first.start() as u32).saturating_sub(c.first_comment_indent) => {
+                    *last = Span::new(last.start(), first.end());
+                }
+                _ => out.comments.push(first),
+            }
+        }
+        out.comments.extend(spans);
+    }
+    out.expected_parse_tree_size = lexed.iter().map(|(c, ..)| c.buffer.expected_parse_tree_size).sum();
+
+    // tokens: copied into place, renumbered on the way, each chunk by its own thread
+    let mut tokens: Vec<TokenInfo> = Vec::with_capacity(total);
+    {
+        let mut room = tokens.spare_capacity_mut();
+        let mut parts = Vec::with_capacity(count);
+        for (c, ..) in &lexed {
+            let (mine, rest) = room.split_at_mut(c.buffer.token_infos.len());
+            parts.push(mine);
+            room = rest;
+        }
+        crate::parser::par::install(cfg.threads, || {
+            parts
+                .into_par_iter()
+                .zip(lexed.par_iter().zip(maps.par_iter()).zip(bases.par_iter()))
+                .for_each(|(slot, (((c, ..), map), &base))| {
+                    for (dst, src) in slot.iter_mut().zip(c.buffer.token_infos.iter()) {
+                        dst.write(renumber(*src, map, base as i32));
+                    }
+                });
+        });
+    }
+    // SAFETY: every slot of `0..total` was written above, each by exactly one chunk.
+    unsafe { tokens.set_len(total) };
+    for (opener, closer) in links {
+        tokens[opener].payload = closer as i32;
+        tokens[closer].payload = opener as i32;
+    }
+    out.token_infos = SmallVec::from_vec(tokens);
+    Some(out)
+}
+
+/// A chunk's token, as it reads in the whole file: ids of values from the real store, matching
+/// brackets by file-wide token index.
+fn renumber(
+    mut t: TokenInfo,
+    map: &dark_lang_common::value_store::IdMap,
+    base: i32,
+) -> TokenInfo {
+    let kind: IrTokenKind = t.kind;
+    if kind.is_identifier() || kind.is_string_literal() {
+        t.payload = map.strings[t.payload as usize];
+    } else if kind.is_integer_literal() {
+        t.payload = map.ints[t.payload as usize];
+    } else if kind.is_real_literal() {
+        t.payload = map.reals[t.payload as usize];
+    } else if (kind.is_opening_symbol() || kind.is_closing_symbol()) && t.payload >= 0 {
+        t.payload += base;
+    }
+    t
+}
+

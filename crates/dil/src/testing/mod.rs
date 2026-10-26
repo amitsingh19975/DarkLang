@@ -31,13 +31,25 @@ mod asm;
 #[cfg(test)]
 mod builder;
 #[cfg(test)]
+mod convert;
+#[cfg(test)]
+mod declarative;
+#[cfg(test)]
 mod dialect;
 #[cfg(test)]
 mod expr;
 #[cfg(test)]
+mod generics;
+#[cfg(test)]
 mod grammar;
 #[cfg(test)]
+mod ir;
+#[cfg(test)]
 mod ops;
+#[cfg(test)]
+mod lexer;
+#[cfg(test)]
+mod parallel;
 #[cfg(test)]
 mod recovery;
 
@@ -62,7 +74,7 @@ pub fn parse(src: &str) -> Parsed {
     let ctx = Arc::new(Context::new());
     #[cfg(test)]
     ctx.register_dialect(Arc::new(dialect::TestDialect));
-    let bump = bumpalo::Bump::new();
+    let bump = dark_lang_adt::sync_bump::SyncBump::new();
     let out = parse_cst(ctx, &buf, &consumer, codes, &bump);
 
     Parsed {

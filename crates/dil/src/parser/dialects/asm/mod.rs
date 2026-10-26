@@ -27,7 +27,9 @@ use crate::parser::{
 };
 
 pub mod arch;
+mod convert;
 mod cst_parser;
+mod dump;
 
 #[derive(Debug, Default)]
 pub struct AsmDialect;
@@ -42,7 +44,7 @@ impl IrDialect for AsmDialect {
     }
 
     fn valid_ops(&self) -> &'static [&'static str] {
-        &["asm.block"]
+        &["asm.block", "asm.inst", "asm.label", "asm.directive", "asm.raw"]
     }
 
     fn init_store(&self, ctx: &Context) {
@@ -51,5 +53,28 @@ impl IrDialect for AsmDialect {
 
     fn as_cst_parser(&self) -> Option<&dyn IrCstParser> {
         Some(self)
+    }
+
+    fn as_converter(&self) -> Option<&dyn crate::parser::convert::dialect::IrConverter> {
+        Some(self)
+    }
+
+    fn op_flags(&self, name: &str) -> crate::parser::ir::flags::OpFlags {
+        use crate::parser::ir::flags::OpFlags;
+        match name {
+            // the body may do anything; the interface is explicit
+            "asm.block" => OpFlags::MAY_LOAD | OpFlags::MAY_STORE,
+            _ => OpFlags::empty(),
+        }
+    }
+
+    fn dump(
+        &self,
+        writer: &mut crate::parser::ir::dumper::Writer<'_>,
+        ctx: &Context,
+        module: &crate::parser::ir::module::Module,
+        item: crate::parser::ir::dumper::DumpItem<'_>,
+    ) -> Option<std::fmt::Result> {
+        dump::dump(writer, ctx, module, item)
     }
 }

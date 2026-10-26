@@ -1,0 +1,76 @@
+//! The `struct` and `union` dialects: ops on the aggregate types `struct<x: f32, y: f32>` and
+//! `union<i: i32, f: f32>`.
+//!
+//! ```text
+//! %p = struct.make %a, %b : struct<x: f32, y: f32>        one operand per field, in order
+//! %x = struct.extract %p, x : struct<x: f32, y: f32>      the field's type
+//! %q = struct.insert %v into %p, x : struct<x: f32, y: f32>
+//! %u = union.make %v, f : union<i: i32, f: f32>           a union holding that field
+//! %w = union.extract %u, i : union<i: i32, f: f32>        reads the storage as that field
+//! ```
+//!
+//! The field is a bare name stored in the `field` attribute. Naming and generics come from
+//! `type.def`: `type.def @point = struct<x: f32, y: f32>`.
+
+use crate::parser::{
+    cst::dialect::IrCstParser,
+    ir::{
+        dialect::{dialect::IrDialect, match_rule::MatchRule},
+        flags::OpFlags,
+    },
+};
+
+mod convert;
+mod cst_parser;
+mod dump;
+
+#[derive(Debug, Default)]
+pub struct AggregateDialect;
+
+pub(crate) const OPS: &[&str] = &[
+    "struct.make",
+    "struct.extract",
+    "struct.insert",
+    "union.make",
+    "union.extract",
+];
+
+impl IrDialect for AggregateDialect {
+    fn name(&self) -> &'static str {
+        "aggregate"
+    }
+
+    fn match_rules(&self) -> &'static [MatchRule] {
+        &[MatchRule::Prefix("struct."), MatchRule::Prefix("union.")]
+    }
+
+    fn valid_ops(&self) -> &'static [&'static str] {
+        OPS
+    }
+
+    fn op_flags(&self, name: &str) -> OpFlags {
+        if OPS.contains(&name) {
+            OpFlags::PURE
+        } else {
+            OpFlags::empty()
+        }
+    }
+
+    fn as_cst_parser(&self) -> Option<&dyn IrCstParser> {
+        Some(self)
+    }
+
+    fn as_converter(&self) -> Option<&dyn crate::parser::convert::dialect::IrConverter> {
+        Some(self)
+    }
+
+    fn dump(
+        &self,
+        writer: &mut crate::parser::ir::dumper::Writer<'_>,
+        ctx: &crate::parser::ir::context::Context,
+        module: &crate::parser::ir::module::Module,
+        item: crate::parser::ir::dumper::DumpItem<'_>,
+    ) -> Option<std::fmt::Result> {
+        dump::dump(writer, ctx, module, item)
+    }
+}

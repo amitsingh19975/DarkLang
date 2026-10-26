@@ -29,9 +29,9 @@ pub use super::recovery::TokenSet;
 /// [`expect`](Self::expect) and the recovery helpers in `recovery.rs`, so a plugin dialect
 /// cannot desynchronise the event log from the token position.
 pub struct Parser<'buf, 'emit, 'bump> {
-    pub alloc: &'bump bumpalo::Bump,
+    pub alloc: &'bump dark_lang_adt::sync_bump::SyncBump,
     pub ctx: Arc<Context>,
-    pub registry: DialectRegistry,
+    pub registry: Arc<DialectRegistry>,
 
     pub(super) buf: &'buf TokenizedBuffer,
     pub(super) emitter: &'emit Emitter<'emit, TokenIndex>,
@@ -57,6 +57,24 @@ pub struct Parser<'buf, 'emit, 'bump> {
 
     attr_aliases: HashMap<&'bump str, TokenIndex>,
     type_aliases: HashMap<&'bump str, TokenIndex>,
+
+    /// First token index past this parser's range: `at_eof` holds from here (a chunk parsed on
+    /// its own stops at its boundary). `i32::MAX` for a whole file.
+    limit: i32,
+    /// Interned op names, so a parser interns each distinct name once and the shared pool is not
+    /// hit (by every thread, for the same few names) once per op.
+    op_names: HashMap<String, dark_lang_common::value_store::StringLiteralId>,
+    /// `resolve_dialect` answers by parse context, so a name is looked up once per parser: the
+    /// global registry sits behind a lock, and every token type (`i64`, `f32`) asks it.
+    resolved: [std::cell::RefCell<HashMap<String, (Option<ArcDialect>, DialectId)>>; 4],
+    /// Token ranges `(start, end)` of chunks parsed apart, sorted: reaching one where a statement
+    /// or item starts, the parser leaves a `Splice` event and goes on at `end`. `next_splice` is
+    /// the first not reached yet, and `splice_depths` the nesting depth where each was.
+    splices: Option<Arc<Vec<(i32, i32)>>>,
+    next_splice: usize,
+    splice_depths: Vec<u32>,
+    /// Aliases defined by other chunks of the file, by the token where each was first named.
+    seed: Option<Arc<super::parallel::AliasSeed>>,
 }
 
 impl<'buf, 'emit, 'bump> Parser<'buf, 'emit, 'bump> {
@@ -64,7 +82,7 @@ impl<'buf, 'emit, 'bump> Parser<'buf, 'emit, 'bump> {
         context: Arc<Context>,
         buf: &'buf TokenizedBuffer,
         emitter: &'emit Emitter<'emit, TokenIndex>,
-        alloc: &'bump bumpalo::Bump,
+        alloc: &'bump dark_lang_adt::sync_bump::SyncBump,
     ) -> Self {
         Self {
             alloc,
@@ -83,7 +101,70 @@ impl<'buf, 'emit, 'bump> Parser<'buf, 'emit, 'bump> {
             depth: 0,
             attr_aliases: Default::default(),
             type_aliases: Default::default(),
+            limit: i32::MAX,
+            op_names: Default::default(),
+            splices: None,
+            next_splice: 0,
+            splice_depths: Vec::new(),
+            resolved: Default::default(),
+            seed: None,
         }
+    }
+
+    /// Parse only tokens `start..limit` (a chunk of the file), seeing the aliases other chunks
+    /// define through `seed`.
+    pub(super) fn set_range(&mut self, start: TokenIndex, limit: TokenIndex, seed: Arc<super::parallel::AliasSeed>) {
+        self.pos = start;
+        self.limit = limit.value();
+        self.seed = Some(seed);
+    }
+
+    /// Skip over these token ranges, leaving `Splice` events for them (see `splices`).
+    pub(super) fn set_splices(&mut self, splices: Arc<Vec<(i32, i32)>>) {
+        self.splices = Some(splices);
+    }
+
+    /// At the start of the next range to skip: leaves the event and moves past it.
+    pub(super) fn try_splice(&mut self) -> bool {
+        let Some(splices) = &self.splices else {
+            return false;
+        };
+        match splices.get(self.next_splice) {
+            Some(&(start, end)) if start == self.pos.value() => {
+                self.events.events.push(Event::Splice(self.next_splice as u32));
+                self.splice_depths.push(self.depth);
+                self.next_splice += 1;
+                self.pos = TokenIndex::new(end);
+                self.panic_mode = false;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// How many ranges were skipped, and the nesting depth at each.
+    pub(super) fn spliced(&self) -> (usize, &[u32]) {
+        (self.next_splice, &self.splice_depths)
+    }
+
+    pub(super) fn set_depth(&mut self, depth: u32) {
+        self.depth = depth;
+    }
+
+    /// The aliases this parser declared: `(attribute, type)`, each by name and defining token.
+    pub(super) fn declared_aliases(&self) -> (Vec<(String, TokenIndex)>, Vec<(String, TokenIndex)>) {
+        let own = |m: &HashMap<&str, TokenIndex>| m.iter().map(|(k, v)| (k.to_string(), *v)).collect();
+        (own(&self.attr_aliases), own(&self.type_aliases))
+    }
+
+    /// The interned id of an op's name.
+    pub fn intern_op_name(&mut self, name: &str) -> dark_lang_common::value_store::StringLiteralId {
+        if let Some(&id) = self.op_names.get(name) {
+            return id;
+        }
+        let id = self.buf.value_store.string_literals().intern(name);
+        self.op_names.insert(name.to_owned(), id);
+        id
     }
 
     pub fn finish(self) -> EventStream {
@@ -137,6 +218,26 @@ impl<'buf, 'emit, 'bump> Parser<'buf, 'emit, 'bump> {
         name: &str,
         ctx: crate::parser::ir::dialect::dialect::ParseContext,
     ) -> (Option<ArcDialect>, DialectId) {
+        use crate::parser::ir::dialect::dialect::ParseContext as C;
+        let slot = &self.resolved[match ctx {
+            C::OpBody => 0,
+            C::AttrAlias => 1,
+            C::AttrValue => 2,
+            C::TypeInner => 3,
+        }];
+        if let Some(hit) = slot.borrow().get(name) {
+            return hit.clone();
+        }
+        let found = self.resolve_uncached(name, ctx);
+        slot.borrow_mut().insert(name.to_owned(), found.clone());
+        found
+    }
+
+    fn resolve_uncached(
+        &self,
+        name: &str,
+        ctx: crate::parser::ir::dialect::dialect::ParseContext,
+    ) -> (Option<ArcDialect>, DialectId) {
         let local = self.registry.lookup(name, ctx);
         if local.is_valid() {
             return (self.registry.get_dialect(local), local);
@@ -183,10 +284,12 @@ impl<'bump> Parser<'_, '_, 'bump> {
 
     pub fn is_attr_alias(&self, name: &str) -> bool {
         self.attr_aliases.contains_key(name)
+            || self.seed.as_ref().is_some_and(|s| s.attr(name).is_some_and(|at| at < self.pos))
     }
 
     pub fn is_type_alias(&self, name: &str) -> bool {
         self.type_aliases.contains_key(name)
+            || self.seed.as_ref().is_some_and(|s| s.ty(name).is_some_and(|at| at < self.pos))
     }
 }
 
@@ -235,7 +338,7 @@ impl Parser<'_, '_, '_> {
     }
 
     pub fn at_eof(&self) -> bool {
-        self.peek().is_file_end()
+        self.pos.value() >= self.limit || self.peek().is_file_end()
     }
 
     pub fn tok_text(&self, at: TokenIndex) -> Cow<'_, str> {

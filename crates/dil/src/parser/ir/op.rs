@@ -5,30 +5,36 @@ use dark_lang_common::{
 use smallvec::SmallVec;
 
 use super::{
-    dialect::reg::DialectId,
+    dialect::{ids::DialectPayload, reg::DialectId},
     flags::OpFlags,
-    ids::{AttrId, BlockId, FuncId, OpId, RegionId, TypeId, ValueId},
+    ids::{AttrId, BlockId, OpId, RegionId, TypeId, ValueId},
     loc::{LocId, TokenSpanIndex},
-    operands::Operand,
-    types::TypeSig,
 };
 
+/// An operation. Operand and result types live on the values, so the generic form's
+/// `: (A, B) -> C` is derived, not stored.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Op {
     pub name: StringLiteralId,
     pub name_span: TokenSpanIndex,
 
-    // which dialect this op belongs to. if it's invalid then either builtin or unresolved.
+    /// The owning dialect; invalid when builtin or unresolved.
     pub dialect: DialectId,
-    pub operands: Vec<Operand>,
+    pub operands: Vec<Use>,
     pub results: Vec<(ValueId, TokenSpanIndex)>,
+    /// Branch targets, for terminators.
+    pub successors: Vec<Successor>,
     pub regions: Vec<RegionId>,
+    /// One dictionary: declared fields and discardable (dotted-key) attributes.
     pub attrs: AttrId,
-    pub ty_sig: Option<TypeSig>,
-    /// (input_spans, output_spans) they are tied to the lengths of inputs and outputs
-    pub ty_sig_span: (Vec<TokenSpanIndex>, Vec<TokenSpanIndex>),
     pub loc: LocId,
     pub parent: BlockId,
+
+    /// The symbol this op defines (`func.func @f`, `module @m`); invalid when it defines none.
+    pub sym_name: IdentifierId,
+
+    /// Data owned by the dialect that parsed the op's custom syntax. `INVALID` when none.
+    pub payload: DialectPayload,
 
     /// Intrusive sibling links within paren's op list.
     /// Order lives here not in `Vec` for O(1) splices or erase for
@@ -36,9 +42,22 @@ pub struct Op {
     pub prev: OpId,
     pub next: OpId,
 
-    pub detail: OpDetail,
-
     pub flags: OpFlags,
+}
+
+/// A use of an SSA value by an op, with the source position of the use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Use {
+    pub value: ValueId,
+    pub span: TokenSpanIndex,
+}
+
+/// A branch target: the block and the values passed as its arguments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Successor {
+    pub block: BlockId,
+    pub args: Vec<Use>,
+    pub span: TokenSpanIndex,
 }
 
 impl Op {
@@ -49,15 +68,15 @@ impl Op {
             dialect: DialectId::INVALID,
             operands: Default::default(),
             results: Default::default(),
+            successors: Default::default(),
             regions: Default::default(),
             attrs: AttrId::INVALID,
-            ty_sig: None,
-            ty_sig_span: (vec![], vec![]),
             loc: LocId::INVALID,
             parent: BlockId::INVALID,
+            sym_name: IdentifierId::INVALID,
+            payload: DialectPayload::INVALID,
             prev: OpId::INVALID,
             next: OpId::INVALID,
-            detail: OpDetail::None,
             flags: OpFlags::empty(),
         }
     }
@@ -65,15 +84,10 @@ impl Op {
     pub fn has_side_effects(&self) -> bool {
         self.flags.has_side_effects()
     }
-}
 
-/// Typed, dense detail for ops that requires or caries more than generic shape
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum OpDetail {
-    #[default]
-    None,
-    Module(IdentifierId),
-    Func(FuncId),
+    pub fn defines_symbol(&self) -> bool {
+        self.sym_name.is_valid()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

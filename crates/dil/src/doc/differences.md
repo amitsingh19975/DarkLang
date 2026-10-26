@@ -14,22 +14,30 @@
 | Inline asm | GCC constraint strings, `$0` operands | named, typed `ins/outs`, parsed body, inferred clobbers |
 | Dialect attributes | `#d.n<...>`, builtin `affine_map<>` | `#d.n<...>` uniformly (`#affine.map<...>`) |
 
+## Built since
+
+- **Declarative op descriptions** (`parser::declarative`): one spec and format string drive an op's
+  parser, converter and printer (see [`declarative`](crate::doc::declarative)).
+- **Symbols**: tables, `@a::@b` lookup, `E063`/`E064` with "first defined here".
+- **Generic functions and types**: `func.func @f<T: integer>`, `type.def`, user traits, `where`.
+- **Locations** are aliasable (`#loc`), and each diagnostic marks the whole construct.
+- Dialects for `arith`, `func`, `cf`, `scf`, `memref`, `tensor`, `affine`, `type`, `asm` (see
+  [`stdlib`](crate::doc::stdlib)).
+
 ## Planned
 
-- **Declarative assembly format**: one description driving the parser, printer and arity checks,
-  interpreted at runtime (plugins cannot use codegen). After the hand-written helpers settle.
 - **Type inference** from usage: untyped `dense<...>`, literals, successor operands.
 - **Comments as trivia** in the CST, for a formatter.
-- **Optional locations** in the IR, aliasable and reusable (`#loc`).
 - **`index`** stays abstract; a `target` dialect acts as a preprocessor: `target.*` query ops are folded
   against the target triple, constant `scf.if` conditions pick a branch, and the untaken branch
   (including cross-architecture asm) disappears. An index-to-`iN` lowering runs afterwards.
 - **One op-data mechanism**: declared, typed fields; a dotted key (`llvm.hint`) is discardable.
   Replaces `<{...}>` plus `{...}`.
-- **Symbol resolution** to ids with "first defined here" notes, and **structured verification passes**.
+- **Structured verification passes** (terminators, dominance) and **specialization** of generic
+  functions, both as passes.
+- **Asm clobber inference** from the ISA tables.
 - **Overlap of `tensor`/`memref`/`vector`**: handled with the ownership dialect if needed.
-- **Interpreter and a JIT/VM**. The IR stays friendly to them; asm blocks are native only and need a
-  `target` guard.
+- **Interpreter and a JIT/VM**: a reference interpreter is parked in `crates/dil/ref/interp`.
 
 ## Limits
 
@@ -41,9 +49,21 @@
 | diagnostics per file | 100 (then one notice) | `MAX_ERRORS` |
 | integer type width | `u32::MAX` (the CST accepts any digits) | `Type::Integer(u32)` |
 
-**Overflow is not checked today.** `ConcurrentPool::intern` converts its position with `as i32`, which
-wraps past 2^31 and produces an invalid or negative id silently. Checked conversions that fail with a
-"module too large" diagnostic are the first fix.
+**Overflow is checked, but fatal.** Stores convert positions with `index::checked_index`, which panics
+with "module too large: N entries exceed the 2147483647 entry limit" instead of wrapping into a negative
+(invalid) id. A recoverable diagnostic needs fallible store APIs and is not done.
+
+### Long-lived processes
+
+Pools (types, attributes, blobs, strings, numbers) are append-only: ids are never reclaimed. A host
+that keeps one `Context` across many compilations (language server, JIT, daemon) should:
+
+- use one `Context` per compilation where it can;
+- call `Context::check_capacity()` between compilations. It returns `ContextFull` (naming the pool)
+  once a pool passes three quarters of the id space, and the host starts a fresh `Context`;
+- watch `Context::usage()` and `SharedValueStores::usage()` for the counts.
+
+Integer literals that fit an `i64` are deduplicated, so repeated constants do not consume ids.
 
 ### Modules larger than the limits
 
@@ -51,7 +71,7 @@ The 4 GiB figure applies to *source bytes*; ids run out at 2.1 billion entries, 
 bytes each is tens of gigabytes of nodes, so memory is the practical ceiling before ids are. The plan,
 in order:
 
-1. **Fail loudly.** Checked index conversion and offset checks, with a diagnostic naming the limit.
+1. **Fail loudly.** Done for ids (`checked_index`, panics). Still to do: `u32` source-offset checks and a recoverable diagnostic.
 2. **Keep big data out of the graph.** Large constants are `dense_resource<"blob">` entries in a
    resource store with 64-bit offsets (mmap), not nodes. An attribute holds a small id.
 3. **Shard by unit.** Types and attributes are uniqued, so their pools stay small however big the

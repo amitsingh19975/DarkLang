@@ -6,7 +6,9 @@ use crate::parser::{
     },
 };
 
+mod convert;
 mod cst_parser;
+mod dump;
 mod elab;
 mod expr;
 mod map;
@@ -33,7 +35,16 @@ impl IrDialect for AffineDialect {
     }
 
     fn valid_ops(&self) -> &'static [&'static str] {
-        &["affine.map", "affine.set"]
+        &["affine.map", "affine.set", "affine.apply", "affine.for", "affine.yield"]
+    }
+
+    fn op_flags(&self, name: &str) -> crate::parser::ir::flags::OpFlags {
+        use crate::parser::ir::flags::OpFlags;
+        match name {
+            "affine.apply" => OpFlags::PURE,
+            "affine.yield" => OpFlags::TERMINATOR | OpFlags::YIELD,
+            _ => OpFlags::empty(),
+        }
     }
 
     fn init_store(&self, ctx: &Context) {
@@ -43,5 +54,19 @@ impl IrDialect for AffineDialect {
 
     fn as_cst_parser(&self) -> Option<&dyn IrCstParser> {
         Some(self)
+    }
+
+    fn as_converter(&self) -> Option<&dyn crate::parser::convert::dialect::IrConverter> {
+        Some(self)
+    }
+
+    fn dump(
+        &self,
+        writer: &mut crate::parser::ir::dumper::Writer<'_>,
+        ctx: &Context,
+        module: &crate::parser::ir::module::Module,
+        item: crate::parser::ir::dumper::DumpItem<'_>,
+    ) -> Option<std::fmt::Result> {
+        dump::dump(self, writer, ctx, module, item)
     }
 }

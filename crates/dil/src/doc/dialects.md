@@ -113,3 +113,25 @@ row per part reads best (see `asm.block`'s help).
 
 `testing/dialect.rs` defines a `test` dialect exercising every helper (ops, attributes, types, an
 expression grammar). It is the best template, and it is registered in every test harness parse.
+
+## Generic symbols
+
+A dialect that defines generic functions or type constructors uses two parser helpers:
+
+| Helper | Parses |
+|---|---|
+| `p.generic_header()` | `<T: integer, N: index>` after the symbol's name (`GenericHeader` of `GenericParam`s) |
+| `p.generic_args()` | `<i32, 16>` after a `symbol_ref`; an `@sym<…>` argument is a type application |
+
+Parameters are scoped to the symbol. In type position, `@matrix<i32, 4, 4>` is a `SymbolType`: a
+reference to a `type.def` symbol (a symbol with identity, so it can be recursive) applied to
+arguments. Plain `!name = type` aliases stay non-parametric macros that are replaced at conversion.
+The CST does not decide whether a constraint such as `integer` is a trait or a type; the converter
+does.
+
+## Converting custom syntax to IR
+
+Next to `IrCstParser`, a dialect implements `IrConverter` (`as_converter`) to build IR from the tree
+its parser made; see [`converter`](crate::doc::converter). The builtin dialect converts `module`; the
+test dialect (`testing/dialect.rs`) converts a dozen ops as worked examples (binary, const, load,
+branches, a loop with an induction variable, a region).

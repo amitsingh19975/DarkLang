@@ -1,0 +1,463 @@
+//! Types: builtin (`i32`, `tensor<4x?xf32>`, `(i32) -> i32`), dialect (`!ns.name<…>`) and alias
+//! references.
+
+use dark_lang_common::lexer::token_buffer::TokenIndex;
+use dark_lang_diagnostics::errors::diganostic_error::{DuplicateField, InvalidShape, UnknownType};
+use smallvec::SmallVec;
+
+use super::*;
+use crate::parser::ir::{
+    dialect::{dialect::ParseContext, ids::DialectPayload, reg::DialectId},
+    types::{AggKind, Dim, Field, FloatKind, Type, TypeSig, VecDim},
+};
+
+/// One dimension as written, before it is checked against the type it belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RawDim {
+    /// `*`: the rank is unknown (the only entry of such a shape).
+    Unranked,
+    Param(crate::parser::ir::types::GenericVar),
+    Fixed(u64),
+    Dynamic,
+    Scalable(u32),
+}
+
+impl Converter<'_> {
+    pub(super) fn intern(&self, ty: Type) -> TypeId {
+        self.ctx.intern_type(ty)
+    }
+
+    /// Converts any node that can stand in type position.
+    pub(super) fn type_node(&mut self, node: NodeId) -> TypeId {
+        match self.kind(node) {
+            NodeKind::BuiltinType => self.builtin_type(node),
+            NodeKind::Type => self.dialect_type(node),
+            NodeKind::TypeRef => {
+                let at = self.loc(node);
+                match self.find(node, NodeKind::Name) {
+                    Some(name) => {
+                        let name = self.name_text(name);
+                        self.type_alias(&name, at)
+                    }
+                    None => TypeId::POISON,
+                }
+            }
+            NodeKind::FuncType => self.func_type(node),
+            NodeKind::SymbolType => self.apply_type_def(node),
+            // an attribute value that is a type: `AttrValue(BuiltinType …)`
+            NodeKind::AttrValue => match self.child_nodes(node).first().copied() {
+                Some(inner) => self.type_node(inner),
+                None => TypeId::POISON,
+            },
+            // reported by the parser
+            _ => TypeId::POISON,
+        }
+    }
+
+    fn builtin_type(&mut self, node: NodeId) -> TypeId {
+        let at = self.loc(node);
+        let Some(name) = self.find(node, NodeKind::Name) else {
+            return TypeId::POISON;
+        };
+        let name = self.name_text(name);
+        let params = self.find(node, NodeKind::TypeParams);
+        self.builtin_named(&name, params, at)
+    }
+
+    fn builtin_named(&mut self, name: &str, params: Option<NodeId>, at: Where) -> TypeId {
+        match name {
+            "tensor" | "memref" | "vector" => self.shaped(name, params, at),
+            "complex" => {
+                let types = self.param_types(params);
+                match types.as_slice() {
+                    [inner] => self.intern(Type::Complex(*inner)),
+                    _ => {
+                        self.unsupported(at, "`complex` with other than one element type");
+                        TypeId::POISON
+                    }
+                }
+            }
+            "tuple" => {
+                let types: SmallVec<[TypeId; 2]> = self.param_types(params).into_iter().collect();
+                self.intern(Type::Tuple(types))
+            }
+            "struct" | "union" => {
+                let kind = if name == "struct" { AggKind::Struct } else { AggKind::Union };
+                self.aggregate(kind, params)
+            }
+            _ if self.local_type(name).is_some() => self.local_type(name).unwrap_or(TypeId::POISON),
+            _ => match self.type_param(name).map(Type::Generic).or_else(|| scalar_type(name)) {
+                Some(ty) => self.intern(ty),
+                None => {
+                    self.error(at, UnknownType::diag(name));
+                    TypeId::POISON
+                }
+            },
+        }
+    }
+
+    /// `struct<x: f32, y: T>`: the `Field` children of a `TypeParams` node.
+    fn aggregate(&mut self, kind: AggKind, params: Option<NodeId>) -> TypeId {
+        let mut fields: SmallVec<[Field; 3]> = SmallVec::new();
+        let Some(params) = params else {
+            return self.intern(Type::Aggregate { kind, fields });
+        };
+        for f in self.child_nodes(params) {
+            if self.kind(f) != NodeKind::Field {
+                continue;
+            }
+            let parts = self.child_nodes(f);
+            let (Some(&n), Some(&t)) = (parts.first(), parts.get(1)) else {
+                continue;
+            };
+            let at = self.loc(n);
+            let text = self.name_text(n);
+            let name = self.module.intern_string(&text);
+            let ty = self.type_node(t);
+            if fields.iter().any(|g| g.name == name) {
+                self.error(at, DuplicateField::diag(&text));
+                continue;
+            }
+            fields.push(Field { name, ty });
+        }
+        self.intern(Type::Aggregate { kind, fields })
+    }
+
+    /// The type children of a `TypeParams` node.
+    fn param_types(&mut self, params: Option<NodeId>) -> Vec<TypeId> {
+        let Some(params) = params else {
+            return Vec::new();
+        };
+        self.child_nodes(params)
+            .into_iter()
+            .map(|n| self.type_node(n))
+            .collect()
+    }
+
+    fn shaped(&mut self, kind: &str, params: Option<NodeId>, at: Where) -> TypeId {
+        let Some(params) = params else {
+            self.error(at, InvalidShape::diag(""));
+            return TypeId::POISON;
+        };
+        let items = self.child_nodes(params);
+        let Some((&first, rest)) = items.split_first() else {
+            self.error(at, InvalidShape::diag(""));
+            return TypeId::POISON;
+        };
+
+        // `tensor<NxT>`: a dimension run that starts with a constant parameter lexes as one
+        // identifier, so it arrives as a type
+        let param_run = (self.kind(first) == NodeKind::BuiltinType
+            && self.find(first, NodeKind::TypeParams).is_none())
+        .then(|| self.find(first, NodeKind::Name))
+        .flatten()
+        .map(|n| self.name_text(n))
+        .filter(|text| self.const_dim_param(text).is_some());
+
+        let (dims, elem) = if let Some(text) = param_run {
+            let at = self.loc(first);
+            match self.shape_from_text(text, Vec::new(), at) {
+                Some(parsed) => parsed,
+                None => return TypeId::POISON,
+            }
+        } else if self.kind(first) == NodeKind::ShapeDims {
+            match self.shape_dims(first) {
+                Some(parsed) => parsed,
+                None => return TypeId::POISON,
+            }
+        } else {
+            // `tensor<f32>`: no dimensions
+            (Vec::new(), self.type_node(first))
+        };
+
+        let attrs = match rest {
+            [] => AttrId::INVALID,
+            [one] => self.attr_node(*one),
+            many => {
+                let values: Vec<_> = many
+                    .iter()
+                    .map(|&n| {
+                        let id = self.attr_node(n);
+                        self.ctx
+                            .get_attr(id)
+                            .cloned()
+                            .unwrap_or_default()
+                    })
+                    .collect();
+                self.ctx.intern_attr(crate::parser::ir::attr::AttrValue::List(
+                    values,
+                    crate::parser::ir::loc::TokenSpanIndex::INVALID,
+                ))
+            }
+        };
+
+        if matches!(dims.as_slice(), [RawDim::Unranked]) {
+            if kind == "vector" {
+                self.error(at, InvalidShape::diag("*x (only tensors and memrefs can be unranked)"));
+                return TypeId::POISON;
+            }
+            return self.intern(Type::Unranked {
+                memref: kind == "memref",
+                elem,
+            });
+        }
+
+        if kind == "vector" {
+            let mut out: SmallVec<[VecDim; 2]> = SmallVec::new();
+            for d in dims {
+                match d {
+                    RawDim::Fixed(n) if n <= u32::MAX as u64 => out.push(VecDim::Fixed(n as u32)),
+                    RawDim::Param(var) => out.push(VecDim::Param(var)),
+                    RawDim::Scalable(n) => out.push(VecDim::Scalable(n)),
+                    other => {
+                        self.error(at, InvalidShape::diag(&format!("{other:?}")));
+                        return TypeId::POISON;
+                    }
+                }
+            }
+            return self.intern(Type::Vector { elem, dims: out });
+        }
+
+        let mut out: SmallVec<[Dim; 2]> = SmallVec::new();
+        for d in dims {
+            match d {
+                RawDim::Fixed(n) => out.push(Dim::Fixed(n)),
+                RawDim::Param(var) => out.push(Dim::Param(var)),
+                RawDim::Dynamic => out.push(Dim::Dynamic),
+                RawDim::Scalable(_) | RawDim::Unranked => {
+                    self.error(at, InvalidShape::diag("[n] (scalable dimensions are for vectors)"));
+                    return TypeId::POISON;
+                }
+            }
+        }
+        if kind == "tensor" {
+            self.intern(Type::Tensor { elem, dims: out, attrs })
+        } else {
+            self.intern(Type::Memref { elem, dims: out, attrs })
+        }
+    }
+
+    /// `4x?xf32`, `2x[4]xf32`, `2xvector<4xf32>`, `2x!ns.t<1>`: the glued tokens of a
+    /// `ShapeDims` node, split into dimensions and the element type.
+    fn shape_dims(&mut self, node: NodeId) -> Option<(Vec<RawDim>, TypeId)> {
+        let at = self.loc(node);
+        let text: String = self
+            .child_tokens(node)
+            .iter()
+            .map(|&t| self.tok_str(t).into_owned())
+            .collect();
+        let nested = self.child_nodes(node);
+        self.shape_from_text(text, nested, at)
+    }
+
+    /// The dimension run `text` (`4x?xf32`, `NxT`) and the nodes that follow it inside the
+    /// `ShapeDims` (the element's own parameters, or a dialect element type).
+    fn shape_from_text(
+        &mut self,
+        text: String,
+        nested: impl AsRef<[NodeId]>,
+        at: Where,
+    ) -> Option<(Vec<RawDim>, TypeId)> {
+
+        let nested = nested.as_ref();
+        let bytes = text.as_bytes();
+        let mut i = 0;
+        let mut dims = Vec::new();
+        // `*xT`: the rank is not known
+        if text.starts_with("*x") {
+            dims.push(RawDim::Unranked);
+            i = 2;
+        }
+        while i < bytes.len() && !matches!(dims.first(), Some(RawDim::Unranked)) {
+            let dim = match bytes[i] {
+                b'0'..=b'9' => {
+                    let start = i;
+                    while i < bytes.len() && bytes[i].is_ascii_digit() {
+                        i += 1;
+                    }
+                    match text[start..i].parse::<u64>() {
+                        Ok(n) => RawDim::Fixed(n),
+                        Err(_) => {
+                            self.error(at, InvalidShape::diag(&text));
+                            return None;
+                        }
+                    }
+                }
+                b'?' => {
+                    i += 1;
+                    RawDim::Dynamic
+                }
+                b'[' => {
+                    let start = i + 1;
+                    let Some(close) = text[start..].find(']') else {
+                        self.error(at, InvalidShape::diag(&text));
+                        return None;
+                    };
+                    let digits = &text[start..start + close];
+                    i = start + close + 1;
+                    match digits.parse::<u32>() {
+                        Ok(n) => RawDim::Scalable(n),
+                        Err(_) => {
+                            self.error(at, InvalidShape::diag(&text));
+                            return None;
+                        }
+                    }
+                }
+                _ => match self.const_dim_param(&text[i..]) {
+                    // `NxT`: a constant parameter used as a dimension
+                    Some((len, var)) => {
+                        i += len;
+                        RawDim::Param(var)
+                    }
+                    None => break,
+                },
+            };
+            dims.push(dim);
+            if i < bytes.len() && bytes[i] == b'x' {
+                i += 1;
+            } else {
+                self.error(at, InvalidShape::diag(&text));
+                return None;
+            }
+        }
+
+        let elem_name = &text[i..];
+        let elem = if elem_name.is_empty() {
+            // the element type is the dialect type that ends the run
+            match nested.iter().find(|&&n| self.kind(n) != NodeKind::TypeParams) {
+                Some(&ty) => self.type_node(ty),
+                None => {
+                    self.error(at, InvalidShape::diag(&text));
+                    return None;
+                }
+            }
+        } else {
+            let params = nested
+                .iter()
+                .copied()
+                .find(|&n| self.kind(n) == NodeKind::TypeParams);
+            self.builtin_named(elem_name, params, at)
+        };
+        Some((dims, elem))
+    }
+
+    fn func_type(&mut self, node: NodeId) -> TypeId {
+        let items = self.child_nodes(node);
+        let mut lists = items.into_iter();
+        let inputs = match lists.next() {
+            Some(list) => self.type_list(list),
+            None => SmallVec::new(),
+        };
+        let outputs = match lists.next() {
+            Some(list) => self.type_list(list),
+            None => SmallVec::new(),
+        };
+        self.intern(Type::Func(TypeSig { inputs, outputs }))
+    }
+
+    /// An `ExprList` of types, or a single type node.
+    pub(super) fn type_list(&mut self, node: NodeId) -> SmallVec<[TypeId; 1]> {
+        if self.kind(node) == NodeKind::ExprList {
+            self.child_nodes(node)
+                .into_iter()
+                .map(|n| self.type_node(n))
+                .collect()
+        } else {
+            SmallVec::from_elem(self.type_node(node), 1)
+        }
+    }
+
+    /// `!name`, `!ns.name<…>`: an alias (alias first, as in MLIR) or a dialect type.
+    fn dialect_type(&mut self, node: NodeId) -> TypeId {
+        let at = self.loc(node);
+        let Some(name) = self.find(node, NodeKind::Name) else {
+            return TypeId::POISON;
+        };
+        let name = self.name_text(name);
+        let body = self.find(node, NodeKind::AttrDialect);
+
+        if body.is_none() && self.has_type_alias(&name) {
+            return self.type_alias(&name, at);
+        }
+
+        let dialect = self.lookup_dialect(&name, ParseContext::TypeInner);
+        let payload = match body {
+            Some(body) => {
+                let params = self.attr_params(body);
+                DialectPayload::from_i32s(params.value(), 0)
+            }
+            None => DialectPayload::INVALID,
+        };
+        let kind = self.module.intern_string(&name);
+        self.intern(Type::Dialect {
+            kind,
+            dialect,
+            payload,
+        })
+    }
+
+    /// A name a `where` clause gave to a type.
+    fn local_type(&self, name: &str) -> Option<TypeId> {
+        self.local_types.iter().rev().find_map(|s| s.get(name).copied())
+    }
+
+    /// The type parameter `name` of an enclosing generic symbol.
+    fn type_param(&self, name: &str) -> Option<crate::parser::ir::types::GenericVar> {
+        self.generics
+            .iter()
+            .rev()
+            .find_map(|scope| scope.get(name))
+            .and_then(|g| (!g.is_const).then_some(g.var))
+    }
+
+    /// If `rest` starts with the name of a constant parameter followed by `x`, its length and
+    /// the parameter (the longest such name).
+    fn const_dim_param(&self, rest: &str) -> Option<(usize, crate::parser::ir::types::GenericVar)> {
+        self.generics
+            .iter()
+            .flat_map(|scope| scope.iter())
+            .filter(|(name, g)| {
+                g.is_const && rest.starts_with(name.as_str()) && rest[name.len()..].starts_with('x')
+            })
+            .max_by_key(|(name, _)| name.len())
+            .map(|(name, g)| (name.len(), g.var))
+    }
+
+    pub(super) fn lookup_dialect(&self, name: &str, ctx: ParseContext) -> DialectId {
+        let slot = &self.dialect_lookups[match ctx {
+            ParseContext::OpBody => 0,
+            ParseContext::AttrAlias => 1,
+            ParseContext::AttrValue => 2,
+            ParseContext::TypeInner => 3,
+        }];
+        if let Some(&id) = slot.borrow().get(name) {
+            return id;
+        }
+        let local = self.module.loc_reg.lookup(name, ctx);
+        let id = if local.is_valid() {
+            local
+        } else {
+            self.ctx.registry.read().lookup(name, ctx)
+        };
+        slot.borrow_mut().insert(name.to_owned(), id);
+        id
+    }
+}
+
+/// `iN`, `f32`, `index`, ...
+fn scalar_type(name: &str) -> Option<Type> {
+    if name == "index" {
+        return Some(Type::Index);
+    }
+    if let Some(kind) = FloatKind::parse(name) {
+        return Some(Type::Float(kind));
+    }
+    let digits = name.strip_prefix('i')?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    match digits.parse::<u32>() {
+        Ok(bits) if bits > 0 => Some(Type::Integer(bits)),
+        _ => None,
+    }
+}

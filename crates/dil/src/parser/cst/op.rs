@@ -238,7 +238,7 @@ fn generic_op(p: &mut Parser) -> Option<OpInfo> {
 
     let kind = {
         let (owner, id) = p.resolve_dialect(&name, ParseContext::OpBody);
-        let interned = p.buf.value_store.string_literals().intern(&name);
+        let interned = p.intern_op_name(&name);
         match owner {
             // an unregistered dialect is fine in the generic form: nothing needs its syntax
             Some(_) => OpKind::Known {
@@ -287,7 +287,7 @@ fn custom_op(p: &mut Parser) -> Option<OpInfo> {
     let name = name?;
     let name_span = TokenSpan::from_toks(name_tok, TokenIndex::new(p.pos().value() - 1));
 
-    let interned = p.buf.value_store.string_literals().intern(name);
+    let interned = p.intern_op_name(name);
     let (owner, id) = p.resolve_dialect(name, ParseContext::OpBody);
 
     let parsed = owner.as_ref().and_then(|d| {
@@ -521,7 +521,11 @@ fn block(p: &mut Parser) -> CompletedMarker {
         }
         p.expect(Colon);
     }
-    p.repeat(|p| p.at(RBrace) || at_block_label(p), |p| statement(p));
+    p.repeat(|p| p.at(RBrace) || at_block_label(p), |p| {
+        if !p.try_splice() {
+            statement(p)
+        }
+    });
     m.complete(p, NodeKind::Block)
 }
 
@@ -541,6 +545,16 @@ fn block_args(p: &mut Parser) -> CompletedMarker {
         a.complete(p, NodeKind::BlockArg);
     });
     m.complete(p, NodeKind::BlockArgList)
+}
+
+/// A chunk of the statements of a block, parsed on its own (see `parallel`); see
+/// [`grammar::parse_items_chunk`](super::grammar).
+pub(super) fn parse_statements_chunk(p: &mut Parser) -> CompletedMarker {
+    let m = p.start();
+    p.with_statement_start(at_statement_start, |p| {
+        p.repeat(|_| false, |p| statement(p));
+    });
+    m.complete(p, NodeKind::Module)
 }
 
 /// A statement inside a block (or at module level): an op, a stray `;`, or junk.

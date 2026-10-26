@@ -30,6 +30,7 @@ use memchr::memchr2;
 use smallvec::{SmallVec, smallvec};
 
 use super::tokens::IrTokenKind;
+use crate::parser::cst::parallel::ParallelConfig;
 
 pub(crate) type TokenizedBuffer =
     dark_lang_common::lexer::token_buffer::TokenizedBuffer<IrTokenKind>;
@@ -41,8 +42,22 @@ pub fn lex<'a>(
     consumer: Arc<dyn Consumer>,
     codes: Arc<DiagnosticCodeRegistry>,
 ) -> TokenizedBuffer {
-    let tokens = Lexer::new(store, source_buffer, consumer, codes).lex();
-    tokens
+    lex_with(store, source_buffer, consumer, codes, &ParallelConfig::default())
+}
+
+/// [`lex`] with control over when to lex on several threads. The buffer is the same either way,
+/// value ids included.
+pub fn lex_with(
+    store: Arc<SharedValueStores>,
+    source_buffer: Arc<SourceManager>,
+    consumer: Arc<dyn Consumer>,
+    codes: Arc<DiagnosticCodeRegistry>,
+    cfg: &ParallelConfig,
+) -> TokenizedBuffer {
+    if let Some(buffer) = super::parallel::lex_parallel(&store, &source_buffer, &codes, cfg) {
+        return buffer;
+    }
+    Lexer::new(store, source_buffer, consumer, codes).lex()
 }
 
 type LexFn<'a> = fn(&mut Lexer, &'a str, &mut usize) -> LexResult;
@@ -117,7 +132,7 @@ const fn build_dispatch<'a>() -> [LexFn<'a>; 256] {
 
 static DISPATCH: [LexFn<'static>; 256] = build_dispatch();
 
-struct Lexer {
+pub(super) struct Lexer {
     buffer: TokenizedBuffer,
     line_index: LineIndex,
     has_leading_space: bool,
@@ -125,6 +140,16 @@ struct Lexer {
     has_mismatched_bracket: bool,
     consumer: Arc<ErrorTrackingConsumer>,
     diagnostic_codes: Arc<DiagnosticCodeRegistry>,
+    /// Set when lexing a chunk needed lines past its own (a comment or string that crosses
+    /// into the next chunk); the chunk is then not usable. Never set when lexing a whole file.
+    overran: std::cell::Cell<bool>,
+    /// The indent the first comment was added with (`add_comment` joins a comment that starts
+    /// where the last ended, by that indent, which a join of chunks has to repeat).
+    first_comment_indent: u32,
+    /// Lexing a chunk of a file: a closing bracket with nothing open is not a mismatch but a
+    /// link to be made when the chunks are joined (`orphan_closers`).
+    chunk_mode: bool,
+    orphan_closers: Vec<TokenIndex>,
 }
 
 impl Lexer {
@@ -143,6 +168,10 @@ impl Lexer {
             has_mismatched_bracket: false,
             consumer: Arc::new(ErrorTrackingConsumer::new(consumer)),
             diagnostic_codes: codes,
+            overran: std::cell::Cell::new(false),
+            first_comment_indent: 0,
+            chunk_mode: false,
+            orphan_closers: Vec::new(),
         }
     }
 
@@ -217,9 +246,16 @@ impl Lexer {
     }
 
     fn next_line_info(&self) -> &LineInfo {
+        /// What a line past the chunk looks like: it starts after everything.
+        static PAST_END: LineInfo = LineInfo { start: u32::MAX, indent: 0 };
         let index = self.next_line();
-        debug_assert!((index.value() as usize) < self.buffer.line_infos.len());
-        self.buffer.get_line_info(self.next_line())
+        match self.buffer.try_get_line_info(index) {
+            Some(info) => info,
+            None => {
+                self.overran.set(true);
+                &PAST_END
+            }
+        }
     }
 
     fn current_line_info(&self) -> &LineInfo {
@@ -285,6 +321,12 @@ impl Lexer {
 
     fn advance_to_line(&mut self, source: &str, position: &mut usize, to_line_index: LineIndex) {
         debug_assert!(to_line_index >= self.current_line());
+        if to_line_index.value() as usize >= self.buffer.line_infos.len() {
+            // only a chunk can run out of lines; it is discarded
+            self.overran.set(true);
+            *position = source.len();
+            return;
+        }
         self.line_index = to_line_index;
 
         let info = self.current_line_info_mut();
@@ -336,7 +378,7 @@ impl Lexer {
         let bytes = source.as_bytes();
         debug_assert!(bytes[*position] == b'/');
 
-        if likely(*position + 1 < bytes.len()) && likely(bytes[*position + 1] == b'/') {
+        if likely(*position + 1 < bytes.len()) && matches!(bytes[*position + 1], b'/' | b'*') {
             return self.lex_comment(source, position);
         }
 
@@ -380,19 +422,33 @@ impl Lexer {
         let prefix_size = indent + if has_space { 3 } else { 2 };
 
         let mut line_index = self.next_line();
+        if line_index.value() as usize >= self.buffer.line_infos.len() {
+            self.overran.set(true);
+            *position = bytes.len();
+            return LexResult::new(true);
+        }
         *position = self.line_start(line_index);
 
-        while *position + prefix_size <= bytes.len() {
+        // a trailing comment (code before it on the line) never continues onto the next lines
+        let own_line = comment_start == line_start + indent;
+        while own_line && *position + prefix_size <= bytes.len() {
             if bytes[*position..*position + prefix_size]
                 != bytes[line_start..line_start + prefix_size]
             {
                 break;
             }
 
+            if line_index.value() as usize + 1 >= self.buffer.line_infos.len() {
+                self.overran.set(true);
+                break;
+            }
             line_index = self.advance_line_index(line_index);
             *position = self.line_start(line_index);
         }
 
+        if self.buffer.comments.is_empty() {
+            self.first_comment_indent = indent as u32;
+        }
         self.buffer
             .add_comment(indent as u32, comment_start as u32, *position as u32);
         self.advance_to_line(source, position, line_index);
@@ -426,6 +482,7 @@ impl Lexer {
                     .expect("Should not fail")
                 });
                 *position = bytes.len();
+                self.enter_lines_through(source, *position);
                 return LexResult::no_match();
             };
 
@@ -441,6 +498,7 @@ impl Lexer {
                     .expect("Should not fail")
                 });
                 *position = bytes.len();
+                self.enter_lines_through(source, *position);
                 return LexResult::no_match();
             };
 
@@ -462,9 +520,30 @@ impl Lexer {
                 }
             }
         }
+        if self.buffer.comments.is_empty() {
+            self.first_comment_indent = 0;
+        }
         self.buffer
             .add_comment(0, comment_start as u32, *position as u32);
+        // the lines it spans are behind us: the next newline continues from the line it ends on
+        self.enter_lines_through(source, *position);
+        self.note_whitespace();
         LexResult::new(true)
+    }
+
+    /// Everything before `end` has been consumed: makes the line holding its last byte the
+    /// current one, giving each line entered its indent (the whitespace it starts with).
+    fn enter_lines_through(&mut self, source: &str, end: usize) {
+        let last = end.saturating_sub(1);
+        while (self.next_line_info().start as usize) <= last {
+            self.line_index = self.next_line();
+            let start = self.current_line_info().start as usize;
+            let indent = source.as_bytes()[start..]
+                .iter()
+                .take_while(|&&b| matches!(b, b' ' | b'\t'))
+                .count();
+            self.current_line_info_mut().indent = indent as u32;
+        }
     }
 
     fn can_form_real_literal(&self) -> bool {
@@ -669,8 +748,13 @@ impl Lexer {
         *position += kind.fixed_spelling().len();
 
         if unlikely(self.open_groups.is_empty()) {
-            self.has_mismatched_bracket = true;
-            return LexResult::from_token(self.lex_token(kind, offset));
+            let token = self.lex_token(kind, offset);
+            if self.chunk_mode {
+                self.orphan_closers.push(token);
+            } else {
+                self.has_mismatched_bracket = true;
+            }
+            return LexResult::from_token(token);
         }
 
         let opening_token = self.open_groups.pop().unwrap();
@@ -914,6 +998,92 @@ impl Lexer {
         self.buffer
     }
 
+    /// Lines of the chunk `start..end` (which starts and, unless it is the last, ends at a line
+    /// start): one entry per line, then one for what follows the chunk, which the last newline
+    /// advances to (the next chunk's first line, or the end of the file).
+    fn make_chunk_lines(&mut self, source: &str, start: usize, end: usize) {
+        let bytes = source.as_bytes();
+        let mut offset = start;
+        loop {
+            self.buffer.add_line(LineInfo::new(offset as u32, 0));
+            match memchr2(b'\r', b'\n', &bytes[offset..end]) {
+                Some(i) => {
+                    let term = bytes[offset + i];
+                    offset += i + 1;
+                    if unlikely(term == b'\r') && offset < end && bytes[offset] == b'\n' {
+                        offset += 1;
+                    }
+                    if offset == end {
+                        break;
+                    }
+                }
+                None => break,
+            }
+        }
+        self.buffer.add_line(LineInfo::new(end as u32, 0));
+        self.line_index = LineIndex::new(0);
+    }
+
+    /// Lexes the chunk `start..end` of the file on its own (see `lexer::parallel`). Ids of
+    /// values are the chunk's own (its buffer has its own store), and token indices are local.
+    pub(super) fn lex_chunk(
+        store: Arc<SharedValueStores>,
+        source: Arc<SourceManager>,
+        consumer: Arc<dyn Consumer>,
+        codes: Arc<DiagnosticCodeRegistry>,
+        start: usize,
+        end: usize,
+        first: bool,
+        last: bool,
+    ) -> ChunkLex {
+        let mut lexer = Lexer::new(store, source, consumer, codes);
+        lexer.chunk_mode = true;
+        // SAFETY: as in `lex`: the buffer keeps the source alive and in place.
+        let source: &'static str = unsafe { std::mem::transmute(lexer.buffer.source.as_str()) };
+        debug_assert!(source.len() < i32::MAX as usize);
+
+        lexer.make_chunk_lines(source, start, end);
+        let lines = lexer.buffer.line_infos.len() - 1;
+
+        let mut position = start;
+        if first {
+            lexer.lex_file_start(source, &mut position);
+            if source.as_bytes().starts_with(b"#!") {
+                position = source.find('\n').map(|i| i + 1).unwrap_or(source.len());
+                lexer.note_whitespace();
+                lexer.advance_to_line(source, &mut position, lexer.next_line());
+            }
+        } else {
+            lexer.note_whitespace();
+            lexer.advance_to_line(source, &mut position, LineIndex::new(0));
+        }
+
+        let bytes = source.as_bytes();
+        while position < end {
+            let byte = bytes[position];
+            // SAFETY: as in `lex_helper`.
+            let f: LexFn = unsafe { std::mem::transmute(*DISPATCH.get_unchecked(byte as usize)) };
+            f(&mut lexer, source, &mut position);
+        }
+        if last {
+            lexer.lex_file_end(source, &mut position);
+        }
+
+        // it ended where the next chunk starts, and the brackets inside it that it matched do
+        // match (the ones left over are for the join to link)
+        let clean = !lexer.overran.get()
+            && !lexer.has_mismatched_bracket
+            && (last || lexer.line_index.value() as usize == lines);
+        ChunkLex {
+            orphan_openers: std::mem::take(&mut lexer.open_groups).into_vec(),
+            orphan_closers: std::mem::take(&mut lexer.orphan_closers),
+            buffer: lexer.buffer,
+            clean,
+            lines,
+            first_comment_indent: lexer.first_comment_indent,
+        }
+    }
+
     fn lex_helper(&mut self, source: &str, position: &mut usize) {
         let bytes = source.as_bytes();
         while *position < bytes.len() {
@@ -1039,6 +1209,23 @@ impl Lexer {
                 .expect("should not fail");
         });
     }
+}
+
+/// One chunk of a file, lexed on its own.
+pub(super) struct ChunkLex {
+    /// Tokens (local indices, local value ids), the chunk's lines (plus the entry that follows
+    /// it) and its comments.
+    pub buffer: TokenizedBuffer,
+    /// It ended where the next chunk starts, balanced, and stayed within its own lines. The
+    /// caller also checks that nothing was reported.
+    pub clean: bool,
+    /// Lines in the chunk (the buffer holds one entry more).
+    pub lines: usize,
+    pub first_comment_indent: u32,
+    /// Brackets (local token indices) opened and never closed in the chunk, and closed with
+    /// nothing open: the first are closed by a later chunk, the second open in an earlier one.
+    pub orphan_openers: Vec<TokenIndex>,
+    pub orphan_closers: Vec<TokenIndex>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

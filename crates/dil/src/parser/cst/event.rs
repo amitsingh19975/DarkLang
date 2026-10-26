@@ -18,6 +18,9 @@ pub enum Event {
     },
     Token(TokenIndex),
     Finish,
+    /// A tree parsed apart (a chunk of the file, see `parallel`) goes here: its top-level nodes
+    /// become children of the node open at this point. The number says which chunk.
+    Splice(u32),
     /// An abandoned `Start`.
     Tombstone,
 }

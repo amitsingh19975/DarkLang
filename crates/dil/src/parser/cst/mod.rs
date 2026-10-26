@@ -34,6 +34,7 @@ pub mod grammar;
 pub mod marker;
 pub mod node;
 pub mod op;
+pub mod parallel;
 pub mod parser;
 pub mod recovery;
 
@@ -157,7 +158,7 @@ impl Cst {
 pub struct CstOutput {
     pub cst: Cst,
     /// Dialects declared by the source itself.
-    pub registry: DialectRegistry,
+    pub registry: Arc<DialectRegistry>,
     pub has_error: bool,
 }
 
@@ -166,13 +167,28 @@ pub fn parse_cst(
     buf: &TokenizedBuffer,
     consumer: &Arc<dyn Consumer>,
     codes: Arc<DiagnosticCodeRegistry>,
-    alloc: &bumpalo::Bump,
+    alloc: &dark_lang_adt::sync_bump::SyncBump,
 ) -> CstOutput {
+    parse_cst_with(ctx, buf, consumer, codes, alloc, &parallel::ParallelConfig::default())
+}
+
+/// [`parse_cst`] with control over when to parse in parallel. The tree is the same either way.
+pub fn parse_cst_with(
+    ctx: Arc<Context>,
+    buf: &TokenizedBuffer,
+    consumer: &Arc<dyn Consumer>,
+    codes: Arc<DiagnosticCodeRegistry>,
+    alloc: &dark_lang_adt::sync_bump::SyncBump,
+    cfg: &parallel::ParallelConfig,
+) -> CstOutput {
+    if let Some(out) = parallel::parse_cst_parallel(ctx.clone(), buf, codes.clone(), cfg) {
+        return out;
+    }
     let conv = TokenDiagnosticConverter::new(buf);
     let emitter = Emitter::with_registry(consumer, &conv, codes);
 
     let mut p = Parser::new(ctx, buf, &emitter, alloc);
-    register_builtins(&mut p.registry, &p.ctx);
+    register_builtins(Arc::get_mut(&mut p.registry).expect("registry is not shared yet"), &p.ctx);
     grammar::parse(&mut p);
 
     let has_error = p.had_error();

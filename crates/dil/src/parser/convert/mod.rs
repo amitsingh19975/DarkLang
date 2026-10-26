@@ -1,0 +1,430 @@
+//! CST -> IR conversion.
+//!
+//! Walks the lossless tree and builds a [`Module`]: interned types and attributes in the
+//! [`Context`], ops, regions, blocks and values in the module. Aliases (`#a`, `!t`) are expanded
+//! here and never stored; the module holds only what they stand for.
+//!
+//! Conversion never panics on a tree the parser produced, errors included: a node that cannot be
+//! converted is reported (once) and replaced by a poison type or skipped, so one mistake does not
+//! hide the rest.
+//!
+//! Split by concern: [`alias`] (lazy alias expansion), [`types`], [`attrs`] (including `dense`
+//! packing), [`ops`] (ops, regions, blocks, values) and [`loc`].
+
+use std::{borrow::Cow, collections::HashMap, sync::Arc};
+
+use dark_lang_common::{
+    index::Index,
+    lexer::token_buffer::{TokenDiagnosticConverter, TokenIndex},
+};
+use dark_lang_diagnostics::{
+    code_registry::DiagnosticCodeRegistry,
+    consumer::Consumer,
+    emitter::Emitter,
+    errors::{IntoDiag, diganostic_error::Unsupported},
+};
+use dark_lang_features::triple::TargetTriple;
+
+use crate::{
+    lexer::{lex::TokenizedBuffer, tokens::IrTokenKind},
+    parser::{
+        cst::{Cst, CstChild, NodeId, node::NodeKind},
+        ir::{
+            context::Context,
+            dialect::reg::DialectRegistry,
+            ids::{AttrId, BlockId, TypeId},
+            module::Module,
+        },
+    },
+};
+
+mod alias;
+pub(crate) mod attrs;
+pub mod dialect;
+pub mod generics;
+mod loc;
+mod ops;
+pub mod parallel;
+pub use crate::parser::cst::parallel::ParallelConfig;
+mod symbols;
+mod typedef;
+mod types;
+
+/// Where a diagnostic points: a run of tokens on one line, marked from the start of `first` to
+/// the end of `last`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Where {
+    pub first: TokenIndex,
+    pub last: TokenIndex,
+}
+
+impl From<TokenIndex> for Where {
+    fn from(t: TokenIndex) -> Self {
+        Where { first: t, last: t }
+    }
+}
+
+pub struct ConvertOutput {
+    pub module: Module,
+    pub has_error: bool,
+}
+
+/// Converts a parsed file. `registry` is the dialect set the source declared (from
+/// `CstOutput::registry`).
+pub fn convert(
+    ctx: &Context,
+    buf: Arc<TokenizedBuffer>,
+    cst: &Cst,
+    registry: Arc<DialectRegistry>,
+    consumer: &Arc<dyn Consumer>,
+    codes: Arc<DiagnosticCodeRegistry>,
+) -> ConvertOutput {
+    convert_with(ctx, buf, cst, registry, consumer, codes, &ParallelConfig::default())
+}
+
+/// [`convert`] with control over when to convert on several threads. The module and the
+/// diagnostics are the same either way.
+pub fn convert_with(
+    ctx: &Context,
+    buf: Arc<TokenizedBuffer>,
+    cst: &Cst,
+    registry: Arc<DialectRegistry>,
+    consumer: &Arc<dyn Consumer>,
+    codes: Arc<DiagnosticCodeRegistry>,
+    cfg: &ParallelConfig,
+) -> ConvertOutput {
+    if let Some(out) = parallel::convert_parallel(ctx, &buf, cst, &registry, &codes, cfg) {
+        return out;
+    }
+    let diag_buf = buf.clone();
+    let conv = TokenDiagnosticConverter::new(&diag_buf);
+    let emitter = Emitter::with_registry(consumer, &conv, codes);
+    let module = Module::new(buf.clone(), registry, TargetTriple::default());
+
+    let mut c = Converter::new(ctx, buf, cst, &emitter, module);
+    c.par = cfg.thread_count() >= 2 && c.buf.size() >= cfg.min_tokens;
+    c.run();
+    ConvertOutput {
+        has_error: c.has_error,
+        module: c.module,
+    }
+}
+
+/// The body of a region left unconverted (see `Converter::shell_regions`).
+pub(crate) struct Deferred {
+    /// The `Region` node, and the op and region it belongs to.
+    pub node: NodeId,
+    pub op: crate::parser::ir::ids::OpId,
+    pub region: crate::parser::ir::ids::RegionId,
+    /// Whether names outside the region are out of reach inside it.
+    pub isolated: bool,
+    /// Each block with the ops written in it.
+    pub blocks: Vec<(BlockId, Vec<NodeId>)>,
+}
+
+pub(crate) struct Converter<'a> {
+    ctx: &'a Context,
+    buf: Arc<TokenizedBuffer>,
+    cst: &'a Cst,
+    emitter: &'a Emitter<'a, TokenIndex>,
+    module: Module,
+    has_error: bool,
+
+    type_aliases: HashMap<String, alias::Entry<TypeId>>,
+    attr_aliases: HashMap<String, alias::Entry<AttrId>>,
+
+    /// SSA scopes, one per region being converted.
+    scopes: Vec<ops::Scope>,
+    /// Blocks by label, one map per region being converted.
+    regions: Vec<HashMap<String, BlockId>>,
+
+    /// Ops that define a symbol, and references to symbols: resolved once everything is
+    /// converted (`symbols.rs`).
+    symbol_defs: Vec<crate::parser::ir::symbols::SymbolDef>,
+    symbol_uses: Vec<crate::parser::ir::symbols::SymbolUse>,
+    /// While an alias is converted, the symbols its value mentions; each use of the alias
+    /// replays them where it is used.
+    alias_syms: Vec<Vec<(smallvec::SmallVec<[dark_lang_common::value_store::IdentifierId; 2]>, smallvec::SmallVec<[TokenIndex; 2]>)>>,
+    /// The block of the op being converted: where its symbol references are made from.
+    cur_block: BlockId,
+
+    /// Generic parameters in scope (`func.func @f<T: integer, N: index>`), innermost last.
+    generics: Vec<generics::GenericScope>,
+    /// Dialects with at least one converted op, for their `finish` hook.
+    used_dialects: Vec<crate::parser::ir::dialect::reg::DialectId>,
+
+    /// Names bound by a function's `where` clause, innermost scope last.
+    local_types: Vec<HashMap<String, TypeId>>,
+
+    /// Diagnostics reported so far; past `MAX_REPORTED` the rest are not built (the consumer
+    /// shows no more, and building them is the expensive part).
+    reported: u32,
+
+    /// How deep location aliases are being followed.
+    loc_alias_depth: u32,
+
+    /// `type.def` symbols by the path of the module around them and their name.
+    type_defs: HashMap<Vec<String>, typedef::TypeDef>,
+    type_def_keys: HashMap<NodeId, Vec<String>>,
+    /// Ops created ahead of conversion (a `type.def` that is used before it is written).
+    predeclared: HashMap<NodeId, crate::parser::ir::ids::OpId>,
+    /// The ahead-of-time ops that conversion filled in (they keep their ids).
+    adopted: Vec<crate::parser::ir::ids::OpId>,
+    /// Regions whose ops are not converted when the region is (a big module's body, converted
+    /// by the parallel path instead); where they were left is in `deferred`.
+    shell_regions: std::collections::HashSet<NodeId>,
+    deferred: Vec<Deferred>,
+    /// Whether checks over many ops may use several threads (the diagnostics are the same).
+    par: bool,
+    /// Answers of `lookup_dialect` by parse context: the global registry is behind a lock that
+    /// every token type would otherwise take.
+    dialect_lookups: [std::cell::RefCell<HashMap<String, crate::parser::ir::dialect::reg::DialectId>>; 4],
+    /// Interned identifiers, so the shared pool is asked once per distinct name, not per use.
+    idents: std::cell::RefCell<HashMap<String, dark_lang_common::value_store::IdentifierId>>,
+}
+
+impl<'a> Converter<'a> {
+    fn new(
+        ctx: &'a Context,
+        buf: Arc<TokenizedBuffer>,
+        cst: &'a Cst,
+        emitter: &'a Emitter<'a, TokenIndex>,
+        module: Module,
+    ) -> Self {
+        Converter {
+            ctx,
+            buf,
+            cst,
+            emitter,
+            module,
+            has_error: false,
+            type_aliases: HashMap::new(),
+            attr_aliases: HashMap::new(),
+            scopes: Vec::new(),
+            regions: Vec::new(),
+            symbol_defs: Vec::new(),
+            symbol_uses: Vec::new(),
+            alias_syms: Vec::new(),
+            cur_block: BlockId::INVALID,
+            generics: Vec::new(),
+            used_dialects: Vec::new(),
+            loc_alias_depth: 0,
+            reported: 0,
+            local_types: Vec::new(),
+            type_defs: HashMap::new(),
+            type_def_keys: HashMap::new(),
+            predeclared: HashMap::new(),
+            adopted: Vec::new(),
+            par: false,
+            shell_regions: Default::default(),
+            deferred: Vec::new(),
+            dialect_lookups: Default::default(),
+            idents: Default::default(),
+        }
+    }
+}
+
+impl Converter<'_> {
+    fn run(&mut self) {
+        self.prepare();
+        let items: Vec<NodeId> = self.child_nodes(self.cst.root).into_iter().collect();
+        self.convert_items(&items);
+        self.resolve_symbols();
+        self.finish_dialects();
+    }
+
+    /// What every item may need that comes from the rest of the file: aliases, `type.def`s and
+    /// the ops that own generic parameters, all of which may be used before they are written.
+    fn prepare(&mut self) {
+        self.collect_aliases();
+        let mut table = Vec::new();
+        self.collect_type_defs(self.cst.root, &mut table);
+    }
+
+    /// Converts top-level `items` into the module block. Returns the names of the SSA values
+    /// they defined at the top level.
+    fn convert_items(&mut self, items: &[NodeId]) -> Vec<dark_lang_common::value_store::IdentifierId> {
+        let block = self.module.module_block();
+        self.cur_block = block;
+        self.scopes.push(ops::Scope::default());
+        self.regions.push(HashMap::new());
+        for &item in items {
+            match self.kind(item) {
+                NodeKind::Op => {
+                    self.op(item, block);
+                }
+                // aliases were collected up front; errors were reported by the parser
+                _ => {}
+            }
+        }
+        let defined = self.scopes.last().map(|s| s.value_names()).unwrap_or_default();
+        self.finish_scope();
+        self.regions.pop();
+        defined
+    }
+
+    // MARK: Tree access
+
+    /// The interned identifier for `name`.
+    fn ident_of(&self, name: &str) -> dark_lang_common::value_store::IdentifierId {
+        if let Some(&id) = self.idents.borrow().get(name) {
+            return id;
+        }
+        let id = self.module.intern_ident(name);
+        self.idents.borrow_mut().insert(name.to_owned(), id);
+        id
+    }
+
+    fn ident(&mut self, name: &str) -> dark_lang_common::value_store::IdentifierId {
+        self.ident_of(name)
+    }
+
+    fn kind(&self, node: NodeId) -> NodeKind {
+        self.cst.node(node).kind
+    }
+
+    fn children(&self, node: NodeId) -> &[CstChild] {
+        self.cst.children_of(node)
+    }
+
+    fn child_nodes(&self, node: NodeId) -> smallvec::SmallVec<[NodeId; 8]> {
+        self.children(node)
+            .iter()
+            .filter_map(|c| match c {
+                CstChild::Node(n) => Some(*n),
+                CstChild::Token(_) => None,
+            })
+            .collect()
+    }
+
+    fn child_tokens(&self, node: NodeId) -> smallvec::SmallVec<[TokenIndex; 8]> {
+        self.children(node)
+            .iter()
+            .filter_map(|c| match c {
+                CstChild::Token(t) => Some(*t),
+                CstChild::Node(_) => None,
+            })
+            .collect()
+    }
+
+    fn find(&self, node: NodeId, kind: NodeKind) -> Option<NodeId> {
+        self.children(node).iter().find_map(|c| match c {
+            CstChild::Node(n) if self.kind(*n) == kind => Some(*n),
+            _ => None,
+        })
+    }
+
+    fn token_kind(&self, t: TokenIndex) -> IrTokenKind {
+        self.buf.get_kind(t)
+    }
+
+    fn tok_str(&self, t: TokenIndex) -> Cow<'_, str> {
+        self.buf.get_token_text(t)
+    }
+
+    /// The first token of a node, for diagnostics. Falls back to the root's.
+    fn at(&self, node: NodeId) -> TokenIndex {
+        let start = self.cst.node(node).token.start_index();
+        if start.is_valid() {
+            return start;
+        }
+        for c in self.children(node) {
+            match *c {
+                CstChild::Token(t) => return t,
+                CstChild::Node(n) => {
+                    let t = self.at(n);
+                    if t.is_valid() {
+                        return t;
+                    }
+                }
+            }
+        }
+        TokenIndex::new(0)
+    }
+
+    /// The text of a `Name` node: its tokens joined (`d . t` -> `d.t`); a string literal is its
+    /// unescaped content.
+    fn name_text(&self, name: NodeId) -> String {
+        self.name_cow(name).into_owned()
+    }
+
+    /// Like [`name_text`](Self::name_text), borrowing when the name is one plain token.
+    fn name_cow(&self, name: NodeId) -> Cow<'_, str> {
+        let mut tokens = self.children(name).iter().filter_map(|c| match c {
+            CstChild::Token(t) => Some(*t),
+            CstChild::Node(_) => None,
+        });
+        if let (Some(t), None) = (tokens.next(), tokens.clone().next()) {
+            return if self.token_kind(t) == IrTokenKind::StringLiteral {
+                Cow::Borrowed(self.string_content(t))
+            } else {
+                self.tok_str(t)
+            };
+        }
+        let mut out = String::new();
+        for t in self.child_tokens(name) {
+            if self.token_kind(t) == IrTokenKind::StringLiteral {
+                out.push_str(self.string_content(t));
+            } else {
+                out.push_str(&self.tok_str(t));
+            }
+        }
+        Cow::Owned(out)
+    }
+
+    fn string_content(&self, t: TokenIndex) -> &'static str {
+        let id = self.buf.get_string_literal(t);
+        self.buf.value_store.string_literals().get(id)
+    }
+
+    // MARK: Diagnostics
+
+    /// The tokens of `node`, first to last, as the place a diagnostic marks.
+    fn loc(&self, node: NodeId) -> Where {
+        let first = self.at(node);
+        let last = self.cst.node(node).token.end_index();
+        Where {
+            first,
+            last: if last.is_valid() && last.value() >= first.value() { last } else { first },
+        }
+    }
+
+    fn error(&mut self, at: impl Into<Where>, diag: impl IntoDiag) {
+        let at = at.into();
+        self.has_error = true;
+        if self.over_report_cap() {
+            return;
+        }
+        let mut builder = self.emitter.error(at.first, diag);
+        if let Some(len) = self.marker_len(at) {
+            builder = builder.set_primary_marker_len(len);
+        }
+        builder.emit().ok();
+    }
+
+    /// Counts one more diagnostic; whether it is past the cap and so not worth building.
+    fn over_report_cap(&mut self) -> bool {
+        const MAX_REPORTED: u32 = 100;
+        self.reported = self.reported.saturating_add(1);
+        self.reported > MAX_REPORTED
+    }
+
+    fn unsupported(&mut self, at: impl Into<Where>, what: &str) {
+        self.error(at, Unsupported::diag(what));
+    }
+
+    /// How many columns the marker of a diagnostic at `at` covers: the text from the first
+    /// token to the end of the last. `None` for one token (the default marker is right) or a
+    /// place that spans lines.
+    fn marker_len(&self, at: Where) -> Option<usize> {
+        if at.first == at.last || !at.first.is_valid() || !at.last.is_valid() {
+            return None;
+        }
+        if self.buf.get_line(at.first) != self.buf.get_line(at.last) {
+            return None;
+        }
+        let start = self.buf.get_token_offset(at.first) as usize;
+        let end = self.buf.get_token_offset(at.last) as usize + self.buf.get_token_text(at.last).len();
+        end.checked_sub(start).filter(|&n| n > 0)
+    }
+}

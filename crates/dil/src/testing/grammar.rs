@@ -379,10 +379,20 @@ mod shaped_types {
     }
 
     #[test]
-    fn dialect_element_types_are_not_glued() {
-        // `!d.t` after `x`: `4x` then `!`
-        let p = parse("!t = tensor<4x!d.t>;");
-        assert!(p.has_error || !p.diagnostics.is_empty(), "not valid MLIR either");
+    fn dialect_element_types_end_the_dimension_run() {
+        // `4x` then `!d.t`: the dialect type is the element type, inside the `ShapeDims` node
+        let p = parse_ok("!t = tensor<4x!d.t>;");
+        assert_eq!(p.count(K::ShapeDims), 1);
+        assert_eq!(p.count(K::Type), 1);
+        parse_ok("!t = tensor<2x3x!d.t<1, 2>>;");
+        parse_ok("!t = vector<[4]x!d.t>;");
+    }
+
+    #[test]
+    fn dialect_element_type_must_be_glued_to_the_dimensions() {
+        // a space before `!` is not part of the run
+        let p = parse("!t = tensor<4x !d.t>;");
+        assert!(p.has_error);
     }
 
     #[test]

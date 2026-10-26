@@ -35,6 +35,8 @@ memref<8x8xf32, #layout, 1>      trailing attributes: layout, memory space
 tensor<4x4xvector<4xf32>>        nested element types
 complex<f32>                     takes a type
 tuple<i32, f32, tensor<2xi8>>    takes types
+struct<x: f32, y: f32>           named fields, all present
+union<i: i32, f: f32>            named fields, sharing storage
 ```
 
 A dimension list is written without spaces (`4x8xf32`). The lexer splits it into glued tokens
@@ -45,6 +47,11 @@ dimensions belongs to that element type and nests as another `TypeParams`.
 `complex` and `tuple` take plain types. The shaped three take a shape-or-type first and then
 attributes. Scalable brackets are accepted on any shaped type; rejecting them outside `vector` is the
 converter's job.
+
+`struct` and `union` take `name: type` fields. They are structural: two field lists with the same
+names, order and types are one type, and a repeated name is `E108`. Give one a name, and generics,
+with `type.def`: `type.def @bits<T: type> = union<i: i32, f: T>`. The ops on them are in the
+standard library chapter.
 
 ## Function types
 

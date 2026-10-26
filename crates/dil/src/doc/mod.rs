@@ -37,6 +37,21 @@ pub mod asm {
     #![doc = include_str!("asm.md")]
 }
 
+/// CST to IR.
+pub mod converter {
+    #![doc = include_str!("converter.md")]
+}
+
+/// Describing an op once.
+pub mod declarative {
+    #![doc = include_str!("declarative.md")]
+}
+
+/// The standard dialects.
+pub mod stdlib {
+    #![doc = include_str!("stdlib.md")]
+}
+
 /// Writing a dialect.
 pub mod dialects {
     #![doc = include_str!("dialects.md")]
