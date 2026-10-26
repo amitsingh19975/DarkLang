@@ -1,8 +1,6 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::ptr::NonNull;
 
-use bumpalo::Bump;
-
 pub unsafe trait Allocator {
     fn allocate(&self, layout: Layout) -> *mut u8;
     fn deallocate(&self, ptr: *mut u8, layout: Layout);
@@ -29,22 +27,6 @@ unsafe impl Allocator for SystemAlloc {
     fn deallocate(&self, ptr: *mut u8, layout: Layout) {
         unsafe { System.dealloc(ptr, layout) }
     }
-}
-
-pub struct BumpAlloc<'a>(&'a Bump);
-
-impl<'a> BumpAlloc<'a> {
-    pub fn new(alloc: &'a Bump) -> Self {
-        Self(alloc)
-    }
-}
-
-unsafe impl<'a> Allocator for BumpAlloc<'a> {
-    fn allocate(&self, layout: Layout) -> *mut u8 {
-        self.0.alloc_layout(layout).as_ptr()
-    }
-
-    fn deallocate(&self, _ptr: *mut u8, _layout: Layout) {}
 }
 
 pub struct AString<A: Allocator = SystemAlloc> {

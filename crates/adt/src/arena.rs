@@ -39,14 +39,14 @@ pub trait ArenaKey: Copy + Eq {
 /// One backing slot: either holds a live value (with its current generation) or
 /// is free and links to the next free slot. The free-list link lives inside the
 /// dead slot, so an empty slot costs no more than an occupied one.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 enum Entry<T> {
     Occupied { generation: u32, value: T },
     Free { generation: u32, next_free: u32 },
 }
 
 /// Dense generational storage. See module docs.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Arena<T, K: ArenaKey = DefaultKey> {
     entries: Vec<Entry<T>>,
     /// Head of the intrusive free list (`NIL` when full/empty).
@@ -120,6 +120,40 @@ impl<T, K: ArenaKey> Arena<T, K> {
             });
             self.len += 1;
             K::new(index as u32, 0)
+        }
+    }
+
+    /// Number of slots, live or free: the index the next insert gets when nothing was removed.
+    pub fn slots(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Moves the values of slots `from..` out, in slot order, and shrinks the arena to `from`
+    /// slots. For arenas nothing was ever removed from: `None` (and nothing moved) if a slot in
+    /// the range is free or the free list is not empty.
+    pub fn take_tail(&mut self, from: usize) -> Option<Vec<T>> {
+        if self.free_head != NIL || from > self.entries.len() {
+            return None;
+        }
+        let tail = self.entries.split_off(from);
+        let mut out = Vec::with_capacity(tail.len());
+        for e in tail {
+            match e {
+                Entry::Occupied { value, .. } => out.push(value),
+                Entry::Free { .. } => unreachable!("free slot with an empty free list"),
+            }
+        }
+        self.len -= out.len() as u32;
+        Some(out)
+    }
+
+    /// Appends `values` as new live slots (generation 0). Only for an arena with an empty free
+    /// list, where the new keys are the next indices in order.
+    pub fn extend_dense(&mut self, values: impl IntoIterator<Item = T>) {
+        debug_assert_eq!(self.free_head, NIL, "extend_dense on an arena with free slots");
+        for value in values {
+            self.entries.push(Entry::Occupied { generation: 0, value });
+            self.len += 1;
         }
     }
 

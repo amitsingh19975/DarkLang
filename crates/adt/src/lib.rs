@@ -7,3 +7,4 @@ pub mod dual_mapped_vec;
 pub mod immutable_str;
 pub mod radix_trie;
 pub mod string;
+pub mod sync_bump;
