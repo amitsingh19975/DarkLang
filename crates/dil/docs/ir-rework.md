@@ -200,6 +200,9 @@ text (`testing/builder_api.rs` checks each dialect against the parser's output).
 - **Dialects are traits** (`ArithOps`, `CfOps`, `ScfOps` (incl. `while_loop`), `AffineOps`,
   `AsmOps`, `MemrefOps`, `TensorOps`, `AggregateOps`; functions and calls are on `Builder`); `b.op("d.name")` builds any op; a dialect
   of your own adds a trait the same way.
+- **Integers of any size:** `IntValue` (from any primitive int, a `rug::Integer`, or
+  `IntValue::parse("0xFF…")`) is what `const_int` and `Attr::int` take; a constant must fit its
+  type read as signed or as unsigned (`-128..=255` for `i8`).
 - **Type definitions:** `b.type_def("list")` (then `generic`, `const_generic`) and
   `define(|b, me| body)` make a `type.def`; `def.apply(&mut b, &[CalleeArg…])` uses it. A body that
   applies `me` is recursive and stays a nominal `@list<i32>`, as the parser makes it; any other

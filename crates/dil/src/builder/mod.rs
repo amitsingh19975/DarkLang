@@ -95,7 +95,7 @@ mod op;
 mod typedef;
 mod types;
 
-pub use attr::Attr;
+pub use attr::{Attr, IntValue};
 pub use dialects::{
     Aff, AffMap, AffSet, AffineCx, AffineOps, Bound, AggregateOps, AsmArg, AsmBlock, AsmBody, AsmInst, AsmMemory, AsmOps, ArithOps, CfOps, MemrefOps, ScfOps, TensorOps, arith::Predicate as IntPredicate,
     arith::FloatPredicate,
@@ -116,7 +116,7 @@ pub use crate::parser::ir::op::RegionKind as Kind;
 /// Everything for writing builder code: the builder, the handles, the dialect traits.
 pub mod prelude {
     pub use super::{
-        Aff, AffMap, AffSet, AffineCx, AffineOps, Bound, AggregateOps, AsmArg, AsmBlock, AsmBody, AsmInst, AsmMemory, AsmOps, ArithOps, Attr, Block, Builder, BuildError, BuildErrors, CalleeArg, CfOps, Dim,
+        IntValue, Aff, AffMap, AffSet, AffineCx, AffineOps, Bound, AggregateOps, AsmArg, AsmBlock, AsmBody, AsmInst, AsmMemory, AsmOps, ArithOps, Attr, Block, Builder, BuildError, BuildErrors, CalleeArg, CfOps, Dim,
         FuncRef, IntPredicate, TypeDef, TypeDefBuilder, Loc, FloatPredicate, MemrefOps, Op, OpBuilder, ScfOps, TensorOps, Ty,
         TyKind, Types, Value, Values, VecDim,
     };

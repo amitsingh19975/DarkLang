@@ -138,7 +138,7 @@ impl Builder {
                     bindings.insert(*var, Binding::Type(t.0));
                 }
                 (GenericParam::Const { .. }, CalleeArg::Int(n)) => {
-                    let value = self.attr_id(&Attr::Int(*n as i128), at);
+                    let value = self.attr_id(&Attr::int(*n), at);
                     args.push(GenericArg::Const(value));
                     bindings.insert(*var, Binding::Extent(*n));
                 }

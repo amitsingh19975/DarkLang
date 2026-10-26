@@ -22,9 +22,9 @@ pub enum Attr {
     Unit,
     Bool(bool),
     /// An integer without a type: `1`.
-    Int(i128),
+    Int(IntValue),
     /// An integer with a type: `1 : i32`.
-    TypedInt(i128, Ty),
+    TypedInt(IntValue, Ty),
     /// A float with a type: `2.5 : f32`.
     Float(f64, Ty),
     Str(String),
@@ -41,11 +41,82 @@ pub enum Attr {
     /// `dense<[1.0, 2.0]> : tensor<2xf32>`
     DenseFloats(Ty, Vec<f64>),
     /// `dense<0> : tensor<1000000xi32>`: one value everywhere.
-    SplatInt(Ty, i128),
+    SplatInt(Ty, IntValue),
     SplatFloat(Ty, f64),
     /// `#affine.map<…>`, from [`AffineOps::affine_map`](super::AffineOps::affine_map).
     AffineMap(crate::parser::dialects::affine::AffineMapId),
     AffineSet(crate::parser::dialects::affine::AffineSetId),
+}
+
+/// An integer of any size, for constants wider than `i128`. Made from any primitive integer,
+/// from a `rug::Integer`, or from text (`IntValue::parse("0xFFFF_FFFF_FFFF_FFFF_FFFF")`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct IntValue(pub(crate) Integer);
+
+impl IntValue {
+    /// Reads `123`, `-5`, `0x1F`, `0b101`, `0o7`; `_` may separate digits.
+    pub fn parse(text: &str) -> Result<IntValue, String> {
+        let clean: String = text.trim().chars().filter(|c| *c != '_').collect();
+        let (neg, digits) = match clean.strip_prefix('-') {
+            Some(rest) => (true, rest),
+            None => (false, clean.strip_prefix('+').unwrap_or(&clean)),
+        };
+        let lower = digits.to_ascii_lowercase();
+        let (radix, body) = if let Some(r) = lower.strip_prefix("0x") {
+            (16, r.to_owned())
+        } else if let Some(r) = lower.strip_prefix("0b") {
+            (2, r.to_owned())
+        } else if let Some(r) = lower.strip_prefix("0o") {
+            (8, r.to_owned())
+        } else {
+            (10, lower)
+        };
+        let value = Integer::from_str_radix(&body, radix).map_err(|_| format!("`{text}` is not an integer"))?;
+        Ok(IntValue(if neg { -value } else { value }))
+    }
+
+    /// Whether the value fits `bits` bits read as signed or as unsigned (the types are signless).
+    pub fn fits_bits(&self, bits: u32) -> bool {
+        if bits == 0 {
+            return self.0 == 0;
+        }
+        let low = -(Integer::from(1) << (bits - 1));
+        let high = (Integer::from(1) << bits) - 1;
+        self.0 >= low && self.0 <= high
+    }
+
+    pub fn as_integer(&self) -> &Integer {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for IntValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+macro_rules! int_value_from {
+    ($($t:ty),*) => {$(
+        impl From<$t> for IntValue {
+            fn from(v: $t) -> IntValue {
+                IntValue(Integer::from(v))
+            }
+        }
+    )*};
+}
+int_value_from!(i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize);
+
+impl From<Integer> for IntValue {
+    fn from(v: Integer) -> IntValue {
+        IntValue(v)
+    }
+}
+
+impl From<&Integer> for IntValue {
+    fn from(v: &Integer) -> IntValue {
+        IntValue(v.clone())
+    }
 }
 
 impl Attr {
@@ -57,12 +128,12 @@ impl Attr {
         Attr::Bool(v)
     }
 
-    pub fn int(v: impl Into<i128>) -> Attr {
+    pub fn int(v: impl Into<IntValue>) -> Attr {
         Attr::Int(v.into())
     }
 
     /// `v : ty`
-    pub fn int_of(ty: Ty, v: impl Into<i128>) -> Attr {
+    pub fn int_of(ty: Ty, v: impl Into<IntValue>) -> Attr {
         Attr::TypedInt(v.into(), ty)
     }
 
@@ -158,9 +229,9 @@ impl Builder {
         match attr {
             Attr::Unit => self.ctx.intern_attr(AttrValue::Unit(NO_SPAN)),
             Attr::Bool(v) => self.ctx.intern_attr(AttrValue::Bool(*v, NO_SPAN)),
-            Attr::Int(v) => self.int_attr(*v),
+            Attr::Int(v) => self.int_attr(v),
             Attr::TypedInt(v, ty) => {
-                let value = self.int_attr(*v);
+                let value = self.int_attr(v);
                 self.ctx.intern_attr(AttrValue::Typed { value, ty: ty.0, span: NO_SPAN })
             }
             Attr::Float(v, ty) => match real_from_f64(*v) {
@@ -217,7 +288,7 @@ impl Builder {
             Attr::AffineMap(id) => self.affine_attr("#affine.map", 0, id.value() as u32),
             Attr::AffineSet(id) => self.affine_attr("#affine.set", 1, id.value() as u32),
             Attr::SplatInt(ty, v) => {
-                let inner = AttrValue::Int(self.module.buf.value_store.intern_int(Integer::from(*v)), NO_SPAN);
+                let inner = AttrValue::Int(self.module.buf.value_store.intern_int(v.0.clone()), NO_SPAN);
                 dense::dense(&self.ctx, ty.0, DenseData::Splat(Box::new(inner)))
             }
             Attr::SplatFloat(ty, v) => match real_from_f64(*v) {
@@ -269,8 +340,8 @@ impl Builder {
         })
     }
 
-    fn int_attr(&mut self, v: i128) -> AttrId {
-        let id = self.module.buf.value_store.intern_int(Integer::from(v));
+    fn int_attr(&mut self, v: &IntValue) -> AttrId {
+        let id = self.module.buf.value_store.intern_int(v.0.clone());
         self.ctx.intern_attr(AttrValue::Int(id, NO_SPAN))
     }
 }

@@ -2,7 +2,7 @@
 
 use std::panic::Location;
 
-use super::super::{Attr, Builder, OpBuilder, Ty, TyKind, Value};
+use super::super::{Attr, Builder, IntValue, OpBuilder, Ty, TyKind, Value};
 use crate::parser::ir::types::FloatKind;
 
 /// An integer comparison: `arith.cmpi slt, %a, %b`.
@@ -218,7 +218,7 @@ macro_rules! cast_ops {
 /// ```
 pub trait ArithOps {
     /// `arith.constant 42 : i32` (an integer type, or `index`). The value must fit the type.
-    fn const_int(&mut self, ty: Ty, value: i128) -> Value;
+    fn const_int(&mut self, ty: Ty, value: impl Into<IntValue>) -> Value;
     /// `arith.constant 1.5 : f32`
     fn const_float(&mut self, ty: Ty, value: f64) -> Value;
     /// `arith.constant true`
@@ -282,7 +282,8 @@ pub trait ArithOps {
 
 impl ArithOps for Builder {
     #[track_caller]
-    fn const_int(&mut self, ty: Ty, value: i128) -> Value {
+    fn const_int(&mut self, ty: Ty, value: impl Into<IntValue>) -> Value {
+        let value = value.into();
         let at = Location::caller();
         let mut op = OpBuilder::start(self, "arith.constant", at);
         let bits = match op.builder().kind(ty) {
@@ -296,8 +297,7 @@ impl ArithOps for Builder {
         };
         if let Some(bits) = bits {
             // as many bits as the type: signed or unsigned reading both fit
-            let fits = bits >= 128 || (-(1i128 << (bits - 1))..(1i128 << bits)).contains(&value);
-            if !fits {
+            if !value.fits_bits(bits) {
                 op.error(format!("{value} does not fit in i{bits}"));
                 return op.build().one();
             }
@@ -330,7 +330,7 @@ impl ArithOps for Builder {
         let ty = self.index();
         OpBuilder::start(self, "arith.constant", at)
             .result(ty)
-            .attr("value", Attr::TypedInt(value as i128, ty))
+            .attr("value", Attr::int_of(ty, value))
             .build()
             .one()
     }

@@ -109,7 +109,7 @@ impl CfOps for Builder {
         if !ok {
             return;
         }
-        let values = Attr::List(cases.iter().map(|&(v, ..)| Attr::TypedInt(v, flag.ty)).collect());
+        let values = Attr::List(cases.iter().map(|&(v, ..)| Attr::int_of(flag.ty, v)).collect());
         let mut op = OpBuilder::start(self, "cf.switch", at).operand(flag).successor(default.0, default.1);
         for &(_, block, args) in cases {
             op = op.successor(block, args);

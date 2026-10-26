@@ -233,7 +233,7 @@ impl Builder {
                 .iter()
                 .map(|a| match a {
                     CalleeArg::Type(t) => Attr::Type(*t),
-                    CalleeArg::Int(n) => Attr::Int(*n as i128),
+                    CalleeArg::Int(n) => Attr::int(*n),
                 })
                 .collect();
             call = call.attr("bindings", Attr::List(items));

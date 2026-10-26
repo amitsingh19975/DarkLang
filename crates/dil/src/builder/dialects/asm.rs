@@ -319,7 +319,7 @@ impl AsmBody<'_> {
         if !decorators.is_empty() {
             let entries = decorators
                 .into_iter()
-                .map(|(i, text)| Attr::dict([("operand", Attr::Int(i as i128)), ("text", Attr::Str(text))]));
+                .map(|(i, text)| Attr::dict([("operand", Attr::int(i)), ("text", Attr::Str(text))]));
             op = op.attr("decorators", Attr::List(entries.collect()));
         }
         op.build();
@@ -365,7 +365,7 @@ impl AsmBody<'_> {
     pub fn raw(&mut self, words: &[i128]) -> &mut Self {
         let at = Location::caller();
         OpBuilder::start(self.b, "asm.raw", at)
-            .attr("words", Attr::List(words.iter().map(|&w| Attr::Int(w)).collect()))
+            .attr("words", Attr::List(words.iter().map(|&w| Attr::int(w)).collect()))
             .build();
         self
     }

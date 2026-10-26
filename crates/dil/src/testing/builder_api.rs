@@ -191,7 +191,7 @@ mod dialects {
                 let (t2, t4) = (b.tensor(&[2], f32), b.tensor(&[4], i32));
                 b.func("d").define(|b, _| {
                     b.const_attr(Attr::DenseFloats(t2, vec![1.0, 2.0]));
-                    b.const_attr(Attr::SplatInt(t4, 0));
+                    b.const_attr(Attr::SplatInt(t4, 0.into()));
                 });
             },
         );
@@ -485,6 +485,44 @@ mod dialects {
         assert!(e.mentions("does not satisfy"), "{e}");
         assert!(e.mentions("1 parameter(s), 2 given"), "{e}");
         assert!(e.mentions("needs a type"), "{e}");
+    }
+
+    #[test]
+    fn integers_of_any_width() {
+        let mut b = Builder::new();
+        let i256 = b.i(256);
+        let i8 = b.i8();
+        let big = IntValue::parse("0xFFFF_FFFF_FFFF_FFFF_FFFF_FFFF_FFFF_FFFF_FFFF").unwrap();
+        b.func("f").returns(&[i256]).define(|b, _| {
+            b.const_int(i8, 255);
+            b.const_int(i8, -128);
+            b.const_int(i256, big.clone())
+        });
+        let t = text(b);
+        assert!(t.contains(&format!("{big} : i256")), "{t}");
+        assert!(t.contains("255 : i8") && t.contains("-128 : i8"), "{t}");
+    }
+
+    #[test]
+    fn wide_constants_must_fit() {
+        let mut b = Builder::new();
+        let (i8, i200) = (b.i8(), b.i(200));
+        b.func("f").define(|b, _| {
+            b.const_int(i8, 256);
+            b.const_int(i8, -129);
+            b.const_int(i200, IntValue::parse("0x1_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000").unwrap());
+        });
+        let e = failure(b);
+        assert!(e.mentions("256 does not fit in i8"), "{e}");
+        assert!(e.mentions("-129 does not fit in i8"), "{e}");
+        assert!(e.mentions("does not fit in i200"), "{e}");
+    }
+
+    #[test]
+    fn integer_text_is_parsed() {
+        assert_eq!(IntValue::parse("-0b101").unwrap(), IntValue::from(-5));
+        assert_eq!(IntValue::parse("1_000").unwrap(), IntValue::from(1000));
+        assert!(IntValue::parse("12x").is_err());
     }
 
     #[test]

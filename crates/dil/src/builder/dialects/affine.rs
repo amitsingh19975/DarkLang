@@ -283,7 +283,7 @@ impl AffineOps for Builder {
         let mut op = OpBuilder::start(self, "affine.for", at);
         for (key, bound) in [("lower_bound", lower), ("upper_bound", upper)] {
             op = match bound {
-                Bound::Const(v) => op.attr(key, Attr::TypedInt(v as i128, index)),
+                Bound::Const(v) => op.attr(key, Attr::int_of(index, v)),
                 Bound::Value(v) => {
                     if !v.is_poison() && v.ty != index {
                         let found = op.builder().type_string(v.ty);
@@ -293,7 +293,7 @@ impl AffineOps for Builder {
                 }
             };
         }
-        let mut op = op.attr("step", Attr::TypedInt(step as i128, index));
+        let mut op = op.attr("step", Attr::int_of(index, step));
         op.with_region(RegionKind::SsaCfg, &[(None, index)], |b, args| {
             body(b, args[0]);
             if !b.is_terminated() {
