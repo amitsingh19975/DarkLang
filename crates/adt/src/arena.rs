@@ -157,6 +157,39 @@ impl<T, K: ArenaKey> Arena<T, K> {
         }
     }
 
+    /// [`extend_dense`](Self::extend_dense) for values that come in several vectors, filled in by
+    /// several threads: each vector goes where it falls in the order, so the keys are the same
+    /// as if they were pushed one after the other.
+    pub fn extend_dense_par(&mut self, parts: Vec<Vec<T>>)
+    where
+        T: Send,
+    {
+        use rayon::prelude::*;
+        debug_assert_eq!(self.free_head, NIL, "extend_dense_par on an arena with free slots");
+        let total: usize = parts.iter().map(Vec::len).sum();
+        if total < 1 << 16 {
+            self.extend_dense(parts.into_iter().flatten());
+            return;
+        }
+        let before = self.entries.len();
+        self.entries.reserve(total);
+        let mut room = &mut self.entries.spare_capacity_mut()[..total];
+        let mut slots = Vec::with_capacity(parts.len());
+        for part in &parts {
+            let (mine, rest) = std::mem::take(&mut room).split_at_mut(part.len());
+            slots.push(mine);
+            room = rest;
+        }
+        parts.into_par_iter().zip(slots).for_each(|(part, slot)| {
+            for (dst, value) in slot.iter_mut().zip(part) {
+                dst.write(Entry::Occupied { generation: 0, value });
+            }
+        });
+        // SAFETY: the slots tile `before..before + total` and each was written in full.
+        unsafe { self.entries.set_len(before + total) };
+        self.len += total as u32;
+    }
+
     /// Remove the value `key` points at, returning it. `None` if the key is
     /// stale (generation mismatch) or out of range. Bumps the slot's generation
     /// so `key` never resolves again.
