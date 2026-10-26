@@ -332,6 +332,26 @@ impl Builder {
     }
 }
 
+impl Builder {
+    /// The `generics` attribute: one `{name, constraint}` entry per parameter (the constraint of
+    /// a constant parameter is its type).
+    pub(crate) fn generics_attr(&mut self, generics: &[(GenericParam, GenericVar)], at: &'static Location<'static>) -> crate::parser::ir::ids::AttrId {
+        let (name_key, constraint_key) = (self.module.intern_string("name"), self.module.intern_string("constraint"));
+        let entries = generics
+            .iter()
+            .map(|(p, _)| {
+                let name = self.attr_id(&Attr::Str(p.name().to_owned()), at);
+                let constraint = match p {
+                    GenericParam::Type { constraint, .. } => self.attr_id(&Attr::Str(constraint.clone()), at),
+                    GenericParam::Const { ty, .. } => self.attr_id(&Attr::Type(*ty), at),
+                };
+                AttrValue::Dict(vec![(name_key, name), (constraint_key, constraint)], NO_SPAN)
+            })
+            .collect();
+        self.ctx.intern_attr(AttrValue::List(entries, NO_SPAN))
+    }
+}
+
 impl<'b> FuncBuilder<'b> {
     /// Adds a type parameter `T` with a trait it must satisfy (`"type"`, `"integer"`, `"float"`,
     /// `"number"`, or one defined with `type.trait`), and returns the type that stands for it.
@@ -409,20 +429,7 @@ impl<'b> FuncBuilder<'b> {
         self.b.set_attr_id(self.op, "function_type", type_attr);
 
         if !self.generics.is_empty() {
-            let (name_key, constraint_key) = (self.b.module.intern_string("name"), self.b.module.intern_string("constraint"));
-            let entries = self
-                .generics
-                .iter()
-                .map(|(p, _)| {
-                    let name = self.b.attr_id(&Attr::Str(p.name().to_owned()), self.at);
-                    let constraint = match p {
-                        GenericParam::Type { constraint, .. } => self.b.attr_id(&Attr::Str(constraint.clone()), self.at),
-                        GenericParam::Const { ty, .. } => self.b.attr_id(&Attr::Type(*ty), self.at),
-                    };
-                    AttrValue::Dict(vec![(name_key, name), (constraint_key, constraint)], NO_SPAN)
-                })
-                .collect();
-            let list = self.b.ctx.intern_attr(AttrValue::List(entries, NO_SPAN));
+            let list = self.b.generics_attr(&self.generics, self.at);
             self.b.set_attr_id(self.op, "generics", list);
         }
         if let Some(v) = self.visibility {

@@ -432,6 +432,62 @@ mod dialects {
     }
 
     #[test]
+    fn type_definitions() {
+        let mut b = Builder::new();
+        let (i32, f32, index) = (b.i32(), b.f32(), b.index());
+        let mut d = b.type_def("pair");
+        let t = d.generic("T", "type");
+        let pair = d.define(|b, _| b.tuple(&[t, t]));
+        let mut d = b.type_def("matrix");
+        let (t, m, n) = (d.generic("T", "type"), d.const_generic("M", index), d.const_generic("N", index));
+        let matrix = d.define(|b, _| b.tensor(&[m, n], t));
+        let ints = pair.apply(&mut b, &[i32.into()]);
+        let m44 = matrix.apply(&mut b, &[f32.into(), 4u64.into(), 4u64.into()]);
+        b.func("f").arg("p", ints).arg("m", m44).define(|_, _| ());
+        let text = text(b);
+        let parsed = round_trip(
+            "type.def @pair<T: type> = tuple<T, T>\ntype.def @matrix<T: type, M: index, N: index> = tensor<MxNxT>\nfunc.func @f(%p: @pair<i32>, %m: @matrix<f32, 4, 4>) {\n func.return\n}",
+        );
+        assert_eq!(text, parsed);
+    }
+
+    #[test]
+    fn recursive_type_definitions() {
+        let mut b = Builder::new();
+        let i32 = b.i32();
+        let mut d = b.type_def("list");
+        let t = d.generic("T", "type");
+        let list = d.define(|b, me| {
+            let rest = me.apply(b, &[t.into()]);
+            b.tuple(&[t, rest])
+        });
+        let ints = list.apply(&mut b, &[i32.into()]);
+        b.func("f").arg("l", ints).define(|_, _| ());
+        let text = text(b);
+        let parsed = round_trip(
+            "type.def @list<T: type> = tuple<T, @list<T>>\nfunc.func @f(%l: @list<i32>) {\n func.return\n}",
+        );
+        assert_eq!(text, parsed);
+        assert!(text.contains("%l: @list<i32>"), "{text}");
+    }
+
+    #[test]
+    fn type_definition_mistakes() {
+        let mut b = Builder::new();
+        let (i32, f32) = (b.i32(), b.f32());
+        let mut d = b.type_def("num");
+        let t = d.generic("T", "integer");
+        let num = d.define(|b, _| b.tuple(&[t, t]));
+        num.apply(&mut b, &[f32.into()]);
+        num.apply(&mut b, &[i32.into(), i32.into()]);
+        num.apply(&mut b, &[3u64.into()]);
+        let e = failure(b);
+        assert!(e.mentions("does not satisfy"), "{e}");
+        assert!(e.mentions("1 parameter(s), 2 given"), "{e}");
+        assert!(e.mentions("needs a type"), "{e}");
+    }
+
+    #[test]
     fn memory() {
         same_as(
             "func.func @m(%n: index) {\n %0 = memref.alloc(%n) : memref<?xf32>\n %1 = arith.constant 0 : index\n %2 = memref.load %0[%1] : memref<?xf32>\n memref.store %2, %0[%1] : memref<?xf32>\n %3 = memref.dim %0, %1 : memref<?xf32>\n %4 = memref.cast %0 : memref<?xf32> to memref<?xf32>\n memref.copy %0, %4 : memref<?xf32> to memref<?xf32>\n memref.dealloc %0 : memref<?xf32>\n func.return\n}",

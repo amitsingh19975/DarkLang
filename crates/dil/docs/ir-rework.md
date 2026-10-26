@@ -200,6 +200,11 @@ text (`testing/builder_api.rs` checks each dialect against the parser's output).
 - **Dialects are traits** (`ArithOps`, `CfOps`, `ScfOps` (incl. `while_loop`), `AffineOps`,
   `AsmOps`, `MemrefOps`, `TensorOps`, `AggregateOps`; functions and calls are on `Builder`); `b.op("d.name")` builds any op; a dialect
   of your own adds a trait the same way.
+- **Type definitions:** `b.type_def("list")` (then `generic`, `const_generic`) and
+  `define(|b, me| body)` make a `type.def`; `def.apply(&mut b, &[CalleeArg…])` uses it. A body that
+  applies `me` is recursive and stays a nominal `@list<i32>`, as the parser makes it; any other
+  definition is replaced by its body with the arguments put in. A definition has to be written
+  before others use it (no mutual recursion), and whether a by-value cycle is legal is for a pass.
 - **Affine:** maps and sets are made in a closure over an `AffineCx` (`e.d(0)`, `e.s(0)`, `e.mul`,
   …; non-affine products and bad divisors are reported where the map is made); `affine_apply`
   and `affine_for` (constant or `index` bounds) use them.

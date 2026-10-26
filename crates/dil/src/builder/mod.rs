@@ -92,6 +92,7 @@ mod error;
 mod loc;
 mod func;
 mod op;
+mod typedef;
 mod types;
 
 pub use attr::Attr;
@@ -107,6 +108,7 @@ pub use loc::Loc;
 pub use error::{BuildError, BuildErrors};
 pub use func::{CalleeArg, FuncBuilder, FuncRef, FuncSig, GenericParam};
 pub use op::OpBuilder;
+pub use typedef::{TypeDef, TypeDefBuilder};
 pub use types::{Dim, IntoDim, TyKind, Types, VecDim};
 
 pub use crate::parser::ir::op::RegionKind as Kind;
@@ -115,7 +117,7 @@ pub use crate::parser::ir::op::RegionKind as Kind;
 pub mod prelude {
     pub use super::{
         Aff, AffMap, AffSet, AffineCx, AffineOps, Bound, AggregateOps, AsmArg, AsmBlock, AsmBody, AsmInst, AsmMemory, AsmOps, ArithOps, Attr, Block, Builder, BuildError, BuildErrors, CalleeArg, CfOps, Dim,
-        FuncRef, IntPredicate, Loc, FloatPredicate, MemrefOps, Op, OpBuilder, ScfOps, TensorOps, Ty,
+        FuncRef, IntPredicate, TypeDef, TypeDefBuilder, Loc, FloatPredicate, MemrefOps, Op, OpBuilder, ScfOps, TensorOps, Ty,
         TyKind, Types, Value, Values, VecDim,
     };
 }
@@ -289,6 +291,8 @@ pub struct Builder {
     pending_name: Option<String>,
     /// Given to every op made.
     cur_loc: crate::parser::ir::loc::LocId,
+    /// The `type.def`s made, to apply.
+    type_defs: std::collections::HashMap<OpId, typedef::TypeDefInfo>,
     defs: Vec<SymbolDef>,
     uses: Vec<SymbolUse>,
     /// Region labels already used (`bb0`…), per region.
@@ -334,6 +338,7 @@ impl Builder {
             strict: false,
             pending_name: None,
             cur_loc: crate::parser::ir::loc::LocId::INVALID,
+            type_defs: Default::default(),
             defs: Vec::new(),
             uses: Vec::new(),
             labels: Default::default(),
