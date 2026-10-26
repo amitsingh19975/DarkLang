@@ -163,11 +163,11 @@ bytes are `.byte`.
 
 | Name | Source of the table |
 |---|---|
-| `aarch64` `x86_64` `riscv64` `mips` `powerpc` `arm` `sparc` `systemz` `avr` `msp430` `lanai` `xcore` `ve` `loongarch` | the ISA blobs in `crates/isa/isa_gen/out` |
+| `aarch64` `x86_64` `riscv64` `mips` `powerpc` `arm` `sparc` `systemz` `avr` `msp430` `lanai` `xcore` `ve` `loongarch` `wasm` | the ISA blobs in `crates/isa/isa_gen/out` |
 | `ptx` `amdgcn` | the ISA blobs too. PTX registers are declared by the program, so any `%name` is one; AMDGPU registers are `v0` `s7` `vcc` `v[0:3]` |
 
 Which target an architecture belongs to: `arm` is AArch32 (and big-endian ARM), `aarch64` also covers
-`aarch64_be` and `arm64_32`, `sparc` covers SPARC32 and SPARC64, `loongarch` both widths, `mips` and
+`aarch64_be` and `arm64_32`, `sparc` covers SPARC32 and SPARC64, `wasm` both WebAssembly widths (a stack machine: `local.get 0`, `i32.add`), `loongarch` both widths, `mips` and
 `powerpc` both widths.
 
 `spirv` is checked against the Khronos grammar instead of an LLVM table (see below).

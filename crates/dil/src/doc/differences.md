@@ -27,7 +27,7 @@
   [`verify`](crate::doc::verify)).
 - **Target queries**: `target.is {arch = "aarch64", os = "linux"}` and
   `func.func @f() #{target = {...}}`, which erases the function on other targets.
-- **Inline asm verification** against ISA tables generated from LLVM for 16 architectures, and SPIR-V against the Khronos grammar, written result-first
+- **Inline asm verification** against ISA tables generated from LLVM for 17 architectures, and SPIR-V against the Khronos grammar, written result-first
   (`%r = OpIAdd %t %a %b`) or in the grammar's order (see [`asm`](crate::doc::asm)).
 - Dialects for `arith`, `func`, `cf`, `scf`, `memref`, `tensor`, `affine`, `type`, `asm` (see
   [`stdlib`](crate::doc::stdlib)).

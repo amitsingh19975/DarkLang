@@ -48,3 +48,4 @@ gen loongarch LoongArch LoongArch.td
 gen arm       ARM       ARM.td
 gen ptx       NVPTX     NVPTX.td
 gen amdgcn    AMDGPU    AMDGPU.td   # ~24 MB of JSON: not committed, only out/amdgcn.isa.blob.zz is
+gen wasm      WebAssembly WebAssembly.td

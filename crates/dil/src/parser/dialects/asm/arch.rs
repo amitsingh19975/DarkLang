@@ -84,6 +84,12 @@ const AMDGCN_CLASSES: ClassAliases = &[
     ("agpr32", "AGPR_32"),
 ];
 
+/// WebAssembly is a stack machine: operands come from the stack, and the text format names no
+/// registers. The blob's `%i32.0`-style names belong to LLVM's register form, which is also accepted.
+fn wasm_aliases(word: &str) -> bool {
+    word.starts_with('$') || word.starts_with('%')
+}
+
 /// PTX registers are declared by the program (`.reg .f32 %f<10>`), so the blob's `%r0`... are only
 /// what LLVM happens to name them: any `%name` is a register.
 fn ptx_aliases(word: &str) -> bool {
@@ -364,6 +370,7 @@ pub fn register_builtin(archs: &AsmArchs) {
         "arm",
         IsaArch::load("arm", blob!("arm"), &[], &[], no_aliases)
     );
+    shared_arch!(archs, "wasm", IsaArch::load("wasm", blob!("wasm"), &[], &[], wasm_aliases));
     archs.register(Arc::new(super::spirv::SpirvArch));
     shared_arch!(archs, "ptx", IsaArch::load("ptx", blob!("ptx"), &[], PTX_CLASSES, ptx_aliases));
     shared_arch!(

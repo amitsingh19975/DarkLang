@@ -161,3 +161,15 @@ func.func @spirv_add(%a: i32, %b: i32) -> i32 #{target = {arch = "spirv64"}} {
   }
   func.return %r : i32
 }
+
+// ── wasm ───────────────────────────────────────────────────────────────────
+// WebAssembly is a stack machine: operands are on the stack and instructions name none, so the
+// text format is `local.get 0`, `i32.const 42`, `i32.add`. LLVM's register form is accepted too.
+func.func @wasm_add(%a: i32, %b: i32) -> i32 #{target = {arch = "wasm32"}} {
+  %r = asm.block wasm ins(%x = %a, %y = %b) outs(%s : i32) {
+    local.get 0
+    local.get 1
+    i32.add
+  }
+  func.return %r : i32
+}

@@ -58,7 +58,7 @@ isa_gen/
 |---|---|
 | Arm's A64 XML | `aarch64` |
 | hand-authored | `x86_64`, `riscv64`, `mips`, `powerpc` (tblgen-backed, see `arches/*.py`) |
-| LLVM TableGen (`arches/llvm_targets.py`) | `arm`, `sparc`, `systemz`, `avr`, `msp430`, `lanai`, `xcore`, `ve`, `loongarch`, `ptx` (NVPTX), `amdgcn` (AMDGPU) |
+| LLVM TableGen (`arches/llvm_targets.py`) | `arm`, `sparc`, `systemz`, `avr`, `msp430`, `lanai`, `xcore`, `ve`, `loongarch`, `wasm`, `ptx` (NVPTX), `amdgcn` (AMDGPU) |
 
 `llvm_targets.py` makes a thin plugin per entry of its list: register classes and instruction forms come
 from the distilled TableGen JSON (`sources/tblgen/<arch>.json.gz`), with no arch-specific code. A target

@@ -76,6 +76,7 @@ fn is_target_arch(name: &str, target: CpuArch) -> bool {
         "ve" => target == CpuArch::Ve,
         "loongarch" => matches!(target, CpuArch::LoongArch32 | CpuArch::LoongArch64),
         "arm" => matches!(target, CpuArch::AArch32 | CpuArch::AArch32Be),
+        "wasm" => matches!(target, CpuArch::Wasm32 | CpuArch::Wasm64),
         // device code has its own target
         _ => true,
     }
@@ -663,6 +664,7 @@ mod tests {
             ("lanai", CpuArch::Lanai, "nop"),
             ("ve", CpuArch::Ve, "nop"),
             ("loongarch", CpuArch::LoongArch64, "add.w r4, r5, r6"),
+            ("wasm", CpuArch::Wasm32, "local.get 0\n i32.const 42\n i32.add"),
             ("arm", CpuArch::AArch32, "mov r0, r1"),
             ("arm", CpuArch::AArch32Be, "mov r0, r1"),
         ] {

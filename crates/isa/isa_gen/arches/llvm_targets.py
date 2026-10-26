@@ -24,6 +24,7 @@ _TARGETS = [
     ("loongarch", "loongarch64-unknown-linux-gnu"),
     ("arm", "armv7-unknown-linux-gnueabihf"),
     ("ptx", "nvptx64-nvidia-cuda"),
+    ("wasm", "wasm32-unknown-unknown"),
     ("amdgcn", "amdgcn-amd-amdhsa"),
 ]
 
