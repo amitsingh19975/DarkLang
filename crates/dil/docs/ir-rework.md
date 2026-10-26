@@ -176,6 +176,8 @@ with any diagnostic reports in source order exactly as before.
 
 ## 9. Building IR from code
 
+Reference: `src/doc/builder.md` (rustdoc: `dark_lang_dil::doc::builder`); examples: `crates/dil/examples/`.
+
 `dil::builder` (`Builder`, `prelude`) makes a module the way the converter does, so everything that
 reads parsed IR reads built IR, and what is built prints as source that parses back to the same
 text (`testing/builder_api.rs` checks each dialect against the parser's output).

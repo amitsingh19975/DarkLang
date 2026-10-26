@@ -42,6 +42,11 @@ pub mod converter {
     #![doc = include_str!("converter.md")]
 }
 
+/// Making IR from Rust code.
+pub mod builder {
+    #![doc = include_str!("builder.md")]
+}
+
 /// Describing an op once.
 pub mod declarative {
     #![doc = include_str!("declarative.md")]

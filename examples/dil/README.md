@@ -21,3 +21,10 @@ testing.
 signless integer boundaries and hexadecimal floating-point representation bits.
 `91_invalid_numeric_constants.dil` contains the corresponding range and
 literal-kind errors.
+
+The Rust examples for the procedural builder are in `crates/dil/examples/`
+(`builder_basics`, `builder_types`, `builder_lowlevel`); each prints the IR it builds:
+
+```sh
+cargo run -p dark-lang-dil --example builder_basics
+```

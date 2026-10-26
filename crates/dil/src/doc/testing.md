@@ -37,6 +37,7 @@ readable and exact.
 | `affine.rs` | the store (interning, simplification, errors, printing, evaluation, a property test) and the affine CST parser and elaboration |
 | `expr.rs` | the Pratt driver through a toy grammar |
 | `recovery.rs` | one-mistake-one-diagnostic, resync, duplicate aliases, syntax help, the prefix/deletion/insertion fuzz |
+| `builder_api.rs` | the procedural builder (`dil::builder`): each dialect's output equals the parser's, mistakes and their call sites, type definitions, wide integers, locations |
 | `builder.rs` | event log -> tree, without the parser |
 | `dialect.rs` | the `test` dialect used by the suites |
 
