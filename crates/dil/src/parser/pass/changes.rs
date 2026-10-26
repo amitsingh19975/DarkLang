@@ -1,5 +1,7 @@
 use bitflags::bitflags;
 
+use crate::parser::ir::ids::OpId;
+
 bitflags! {
     /// The kinds of fact an analysis can depend on.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -17,4 +19,12 @@ bitflags! {
         /// An op's effect flags or attributes that decide effects changed.
         const EFFECTS   = 1 << 5;
     }
+}
+
+/// One edit: what kind, and the op whose subtree it touched.
+#[derive(Debug, Clone, Copy)]
+pub struct MutationEvent {
+    pub changes: ChangeSet,
+    /// op whose subtree changed.
+    pub op: OpId,
 }
