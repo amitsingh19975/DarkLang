@@ -1,6 +1,6 @@
 use std::{borrow::Cow, fmt::Display, sync::Arc};
 
-use bumpalo::Bump;
+use dark_lang_adt::sync_bump::SyncBump;
 use dark_lang_adt::bit_vec::BitVector;
 use dark_lang_diagnostics::{
     converter::LocationConverter,
@@ -93,7 +93,9 @@ impl PrintWidths {
 
 #[derive(Debug)]
 pub struct TokenizedBuffer<K> {
-    pub allocator: Bump,
+    /// Where the lexer puts literal values (unescaped strings). Thread-safe, so a finished
+    /// buffer can be read from several threads and several lexers could share one.
+    pub allocator: SyncBump,
     pub value_store: Arc<SharedValueStores>,
     pub source: Arc<SourceManager>,
     pub computed_strings: SmallVec<[Box<str>; 2]>,
@@ -108,7 +110,7 @@ pub struct TokenizedBuffer<K> {
 impl<K> TokenizedBuffer<K> {
     pub fn new(value_store: Arc<SharedValueStores>, source: Arc<SourceManager>) -> Self {
         Self {
-            allocator: Bump::new(),
+            allocator: SyncBump::new(),
             value_store,
             source,
             computed_strings: smallvec![],

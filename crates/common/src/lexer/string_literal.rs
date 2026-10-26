@@ -1,6 +1,6 @@
-use bumpalo::Bump;
+use dark_lang_adt::sync_bump::{SyncBump, SyncBumpAlloc};
 use compact_str::CompactString;
-use dark_lang_adt::string::{AString, BumpAlloc};
+use dark_lang_adt::string::AString;
 use dark_lang_diagnostics::{
     basic::Fix,
     emitter::Emitter,
@@ -165,7 +165,7 @@ impl<'a> StringLiteral<'a> {
 
     pub fn compute_value<'b>(
         &self,
-        allocator: &'b Bump,
+        allocator: &'b SyncBump,
         emitter: &'a Emitter<'a, (*const u8, usize)>,
     ) -> &'b str {
         debug_assert!(self.is_terminated());
@@ -177,7 +177,7 @@ impl<'a> StringLiteral<'a> {
             ""
         };
 
-        let mut buffer = AString::with_capacity_in(self.content.len(), BumpAlloc::new(allocator));
+        let mut buffer = AString::with_capacity_in(self.content.len(), SyncBumpAlloc::new(allocator));
 
         if !self.content_needs_validation && indent.is_empty() {
             buffer.push_str(self.content);
@@ -215,8 +215,8 @@ impl<'a> StringLiteral<'a> {
         }
 
         // Expand escape sequences into a temporary bump arena.
-        let arena = Bump::new();
-        let mut buffer = AString::with_capacity_in(self.content.len(), BumpAlloc::new(&arena));
+        let arena = SyncBump::with_first_chunk(256);
+        let mut buffer = AString::with_capacity_in(self.content.len(), SyncBumpAlloc::new(&arena));
         let mut tmp = self.content;
         Self::expand_escape_sequence_and_remove_indent(
             emitter,
@@ -464,7 +464,7 @@ impl<'a> StringLiteral<'a> {
     fn expand_and_consume_escape_sequence(
         emitter: &'a Emitter<'a, (*const u8, usize)>,
         content: &mut &'a str,
-        buffer: &mut AString<BumpAlloc>,
+        buffer: &mut AString<SyncBumpAlloc>,
     ) {
         assert!(!content.is_empty(), "should have escaped closing delimiter");
 
@@ -631,7 +631,7 @@ impl<'a> StringLiteral<'a> {
         indent: &str,
         hash_level: i32,
         terminator: &str,
-        buffer: &mut AString<BumpAlloc>,
+        buffer: &mut AString<SyncBumpAlloc>,
     ) {
         let mut escape = CompactString::new("\\");
         (0..hash_level).for_each(|_| escape.push('#'));

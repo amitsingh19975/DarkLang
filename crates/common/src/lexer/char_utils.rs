@@ -219,14 +219,19 @@ fn ascii_id_mask_16(chunk: u8x16) -> u16 {
 
 #[inline]
 fn decode_utf8(bytes: &[u8]) -> Option<(char, usize)> {
-    let chunk = bytes.utf8_chunks().next()?;
-    let valid = chunk.valid();
-    if valid.is_empty() {
-        // Slice started with invalid UTF-8 bytes
-        return None;
-    }
-    let c = valid.chars().next()?;
-    Some((c, c.len_utf8()))
+    // Only the first scalar is needed. `utf8_chunks()` validates the whole valid prefix of the
+    // slice, which is the entire rest of the file here, making every call O(n) and lexing O(n^2).
+    let first = *bytes.first()?;
+    let len = match first {
+        0x00..=0x7F => return Some((first as char, 1)),
+        0xC2..=0xDF => 2,
+        0xE0..=0xEF => 3,
+        0xF0..=0xF4 => 4,
+        _ => return None,
+    };
+    let head = bytes.get(..len)?;
+    let c = std::str::from_utf8(head).ok()?.chars().next()?;
+    Some((c, len))
 }
 
 const SIMD_LEN: usize = 16;
@@ -470,5 +475,20 @@ mod tests {
         for i in 16..=20u32 {
             assert!(!bs.get(i), "bit {i} should be 0");
         }
+    }
+
+    #[test]
+    fn decode_utf8_is_constant_time_in_input_length() {
+        // A long valid tail used to be re-validated on every call.
+        let text = "a".repeat(5_000_000);
+        let t = std::time::Instant::now();
+        for _ in 0..100_000 {
+            assert_eq!(decode_utf8(text.as_bytes()), Some(('a', 1)));
+        }
+        assert!(t.elapsed().as_millis() < 1000);
+        assert_eq!(decode_utf8("é!".as_bytes()), Some(('é', 2)));
+        assert_eq!(decode_utf8(&[0xE2, 0x82]), None);
+        assert_eq!(decode_utf8(&[0xFF]), None);
+        assert_eq!(decode_utf8(b""), None);
     }
 }

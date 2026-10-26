@@ -7,7 +7,7 @@ pub struct ConcurrentPool<V, I> {
     /// Stable storage — indices are valid for the program lifetime.
     storage: Vec<V>,
     /// Value → index dedup map.
-    index: DashMap<V, I>,
+    index: DashMap<V, I, ahash::RandomState>,
 }
 
 impl<V, I> ConcurrentPool<V, I>
@@ -19,7 +19,7 @@ where
     pub fn new() -> Self {
         Self {
             storage: Vec::new(),
-            index: DashMap::new(),
+            index: DashMap::with_hasher(ahash::RandomState::new()),
         }
     }
 
@@ -33,7 +33,7 @@ where
         // Slow path — use entry API to avoid race between check and insert
         *self.index.entry(value.clone()).or_insert_with(|| {
             let idx = self.storage.push(value);
-            I::from_raw(idx as i32)
+            I::from_raw(crate::index::checked_index(idx))
         })
     }
 

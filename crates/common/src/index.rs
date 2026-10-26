@@ -1,5 +1,25 @@
 pub type IndexType = i32;
 
+/// Converts a position to an [`IndexType`], failing loudly instead of wrapping into
+/// a negative (invalid) id when an arena or store outgrows 32-bit indices.
+#[inline]
+#[track_caller]
+pub fn checked_index(n: usize) -> IndexType {
+    match IndexType::try_from(n) {
+        Ok(v) => v,
+        Err(_) => index_overflow(n),
+    }
+}
+
+#[cold]
+#[track_caller]
+fn index_overflow(n: usize) -> ! {
+    panic!(
+        "module too large: {n} entries exceed the {} entry limit of 32-bit indices",
+        IndexType::MAX
+    )
+}
+
 pub trait Index: std::fmt::Debug + PartialEq + Eq + Clone + Default {
     const INVALID: Self;
 
@@ -62,4 +82,21 @@ macro_rules! define_index {
             fn default() -> Self { Self::INVALID }
         }
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checked_index_accepts_in_range() {
+        assert_eq!(checked_index(0), 0);
+        assert_eq!(checked_index(IndexType::MAX as usize), IndexType::MAX);
+    }
+
+    #[test]
+    #[should_panic(expected = "module too large")]
+    fn checked_index_rejects_overflow() {
+        checked_index(IndexType::MAX as usize + 1);
+    }
 }

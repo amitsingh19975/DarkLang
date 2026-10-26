@@ -108,7 +108,7 @@ impl<V, I: Index> ValueStore<V, I> {
 
 impl<V, I: Index> ValueStore<V, I> {
     pub fn add(&mut self, value: V) -> I {
-        let id = I::from_raw(self.values.len() as IndexType);
+        let id = I::from_raw(crate::index::checked_index(self.values.len()));
         assert!(id.is_valid());
         self.values.push(value.into());
         return id;
@@ -247,7 +247,7 @@ impl<V: Hash + Eq, I: Index> UniqueValueStore<V, I> {
             }
         }
 
-        let id = I::from_raw(self.values.len() as IndexType);
+        let id = I::from_raw(crate::index::checked_index(self.values.len()));
         assert!(id.is_valid(), "index overflow");
 
         let b = Box::new(value);
@@ -319,7 +319,7 @@ impl<V: Hash + Eq, I: Index> UniqueValueStore<V, I> {
     fn find_linear(&self, value: &V) -> Option<I> {
         self.values.iter().enumerate().find_map(|(i, b)| {
             if b.as_ref() == value {
-                Some(I::from_raw(i as IndexType))
+                Some(I::from_raw(crate::index::checked_index(i)))
             } else {
                 None
             }
@@ -329,7 +329,7 @@ impl<V: Hash + Eq, I: Index> UniqueValueStore<V, I> {
     fn rebuild_map(&mut self) {
         let mut map = HashMap::with_capacity(self.values.len());
         for (i, b) in self.values.iter().enumerate() {
-            map.insert(PtrKey(b.as_ref() as *const V), I::from_raw(i as IndexType));
+            map.insert(PtrKey(b.as_ref() as *const V), I::from_raw(crate::index::checked_index(i)));
         }
         self.map = Some(map);
     }
@@ -354,7 +354,7 @@ impl<V: Hash + Eq + 'static, I: Index> VecValueStore<V, I> {
             return id.clone();
         }
         // Create new ID
-        let id = I::from_raw(self.values.len() as IndexType);
+        let id = I::from_raw(crate::index::checked_index(self.values.len()));
         debug_assert!(id.is_valid());
         // Convert to Box<[V]> for stable heap address
         let boxed: Box<[V]> = value.into_boxed_slice();
@@ -432,7 +432,7 @@ impl StringValueStore {
         }
 
         // Create new ID
-        let id = StringId::new(self.values.len() as IndexType);
+        let id = StringId::new(crate::index::checked_index(self.values.len()));
         debug_assert!(id.is_valid());
 
         // Convert to Box<str> for stable heap address
@@ -500,11 +500,35 @@ impl StringValueStore {
 /// the store (strings are never removed), and the `DashMap` deduplicates. The
 /// fast path (already interned) is a `&str` lookup with no allocation; only a
 /// first-seen string allocates.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct ConcurrentStringStore {
     storage: boxcar::Vec<Arc<str>>,
-    index: DashMap<Arc<str>, StringId>,
+    index: DashMap<Arc<str>, StringId, ahash::RandomState>,
+    /// Names this store apart from every other, for the per-thread caches.
+    uid: u64,
 }
+
+impl Default for ConcurrentStringStore {
+    fn default() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        Self {
+            storage: boxcar::Vec::new(),
+            index: DashMap::with_hasher(ahash::RandomState::new()),
+            uid: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        }
+    }
+}
+
+thread_local! {
+    /// Strings this thread interned lately, by store. Ids never change once given out, so a hit
+    /// is always right, and it spares the shared map (whose lock word every thread would
+    /// otherwise bounce between cores for the same few names).
+    static RECENT: std::cell::RefCell<Vec<(u64, ahash::AHashMap<Box<str>, u32>)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// A thread remembers at most this many strings per store.
+const RECENT_LIMIT: usize = 1 << 16;
 
 impl ConcurrentStringStore {
     pub fn new() -> Self {
@@ -512,6 +536,39 @@ impl ConcurrentStringStore {
     }
 
     pub fn intern(&self, value: &str) -> StringId {
+        let cached = RECENT.with(|r| {
+            r.borrow()
+                .iter()
+                .find(|(uid, _)| *uid == self.uid)
+                .and_then(|(_, map)| map.get(value).copied())
+        });
+        if let Some(raw) = cached {
+            return StringId::new(raw as i32);
+        }
+        let id = self.intern_shared(value);
+        RECENT.with(|r| {
+            let mut r = r.borrow_mut();
+            let slot = match r.iter().position(|(uid, _)| *uid == self.uid) {
+                Some(i) => i,
+                None => {
+                    // a few stores at a time is the norm; drop the oldest beyond that
+                    if r.len() >= 8 {
+                        r.remove(0);
+                    }
+                    r.push((self.uid, ahash::AHashMap::new()));
+                    r.len() - 1
+                }
+            };
+            let map = &mut r[slot].1;
+            if map.len() >= RECENT_LIMIT {
+                map.clear();
+            }
+            map.insert(value.into(), id.value() as u32);
+        });
+        id
+    }
+
+    fn intern_shared(&self, value: &str) -> StringId {
         if let Some(id) = self.index.get(value) {
             return *id;
         }
@@ -521,7 +578,7 @@ impl ConcurrentStringStore {
         *self
             .index
             .entry(Arc::clone(&key))
-            .or_insert_with(|| StringId::new(self.storage.push(key) as IndexType))
+            .or_insert_with(|| StringId::new(crate::index::checked_index(self.storage.push(key))))
     }
 
     pub fn get(&self, id: StringId) -> &str {
@@ -577,7 +634,7 @@ impl<V: Send + Sync + 'static, I: Index> ConcurrentVec<V, I> {
     }
 
     pub fn push(&self, value: V) -> I {
-        I::from_raw(self.storage.push(value) as IndexType)
+        I::from_raw(crate::index::checked_index(self.storage.push(value)))
     }
 
     pub fn get(&self, id: &I) -> &V {
@@ -655,13 +712,58 @@ pub type StringStoreViewRef<'a, I> = StringStoreView<'a, I>;
 #[derive(Debug, Default)]
 pub struct SharedValueStores {
     ints: ConcurrentVec<Integer, IntId>,
+    /// Literals that fit an `i64` are deduplicated, so repeated `0`, `1`, `4096`, ... share one id.
+    small_ints: DashMap<i64, IntId, ahash::RandomState>,
     reals: ConcurrentVec<Real, RealId>,
     strings: ConcurrentStringStore,
+}
+
+/// Entry counts of each id space, for capacity checks in long-lived processes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StoreUsage {
+    pub ints: usize,
+    pub reals: usize,
+    pub strings: usize,
+}
+
+impl StoreUsage {
+    /// The largest of the counts.
+    pub fn max(&self) -> usize {
+        self.ints.max(self.reals).max(self.strings)
+    }
+}
+
+/// Where each id of a store [absorbed](SharedValueStores::absorb) into another landed.
+#[derive(Debug, Default)]
+pub struct IdMap {
+    /// Identifier and string-literal ids (one id space), indexed by the local id.
+    pub strings: Vec<i32>,
+    pub ints: Vec<i32>,
+    pub reals: Vec<i32>,
 }
 
 impl SharedValueStores {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Interns everything `local` holds into this store, in `local`'s id order, and says where
+    /// each id went.
+    ///
+    /// Stores filled by consecutive pieces of one file, absorbed in file order, end up with the
+    /// ids one store filled by the whole file would have: ids are given in order of first
+    /// occurrence, and so is the replay.
+    pub fn absorb(&self, local: &SharedValueStores) -> IdMap {
+        let strings = (0..local.strings.len())
+            .map(|i| self.strings.intern(local.strings.get(StringId::new(i as i32))).value())
+            .collect();
+        let ints = (0..local.ints.len())
+            .map(|i| self.intern_int(local.ints.get(&IntId::new(i as i32)).clone()).value())
+            .collect();
+        let reals = (0..local.reals.len())
+            .map(|i| self.intern_real(local.reals.get(&RealId::new(i as i32)).clone()).value())
+            .collect();
+        IdMap { strings, ints, reals }
     }
 
     pub fn identifiers(&self) -> StringStoreView<'_, IdentifierId> {
@@ -681,7 +783,24 @@ impl SharedValueStores {
     }
 
     pub fn intern_int(&self, value: Integer) -> IntId {
-        self.ints.push(value)
+        let Some(small) = value.to_i64() else {
+            return self.ints.push(value);
+        };
+        if let Some(id) = self.small_ints.get(&small) {
+            return *id;
+        }
+        *self
+            .small_ints
+            .entry(small)
+            .or_insert_with(|| self.ints.push(value))
+    }
+
+    pub fn usage(&self) -> StoreUsage {
+        StoreUsage {
+            ints: self.ints.len(),
+            reals: self.reals.len(),
+            strings: self.strings.len(),
+        }
     }
 
     pub fn get_int(&self, id: &IntId) -> &Integer {
@@ -702,5 +821,32 @@ impl SharedValueStores {
 
     pub fn try_get_real(&self, id: &RealId) -> Option<&Real> {
         self.reals.try_get(id)
+    }
+}
+
+#[cfg(test)]
+mod small_int_tests {
+    use super::*;
+
+    #[test]
+    fn small_ints_are_deduplicated() {
+        let s = SharedValueStores::new();
+        let a = s.intern_int(Integer::from(42));
+        let b = s.intern_int(Integer::from(42));
+        let c = s.intern_int(Integer::from(-1));
+        assert_eq!(a, b);
+        assert_ne!(a, c);
+        assert_eq!(*s.get_int(&c), -1);
+        assert_eq!(s.usage().ints, 2);
+    }
+
+    #[test]
+    fn big_ints_keep_their_own_ids() {
+        let s = SharedValueStores::new();
+        let big: Integer = Integer::from(1) << 100u32;
+        let a = s.intern_int(big.clone());
+        let b = s.intern_int(big.clone());
+        assert_ne!(a, b);
+        assert_eq!(*s.get_int(&a), big);
     }
 }
