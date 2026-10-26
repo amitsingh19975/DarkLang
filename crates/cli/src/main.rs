@@ -22,8 +22,69 @@ use dark_lang_dil::{
 };
 
 /// The front end allocates many small nodes from several threads; mimalloc keeps that cheap.
+/// Small allocations from mimalloc (fast, scales across threads); big ones, the token, tree and
+/// IR arrays and their per-chunk pieces, straight from the system, which gives them back to the
+/// OS when they are freed instead of keeping them around for the next allocation of the size:
+/// the front end frees as much as it allocates in its first phases, and the retained memory
+/// would add to the peak of the later ones.
+struct Allocator;
+
+/// Allocations at least this big go to the system.
+const BIG: usize = 256 * 1024;
+
+unsafe impl std::alloc::GlobalAlloc for Allocator {
+    unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
+        unsafe {
+            if layout.size() >= BIG {
+                std::alloc::System.alloc(layout)
+            } else {
+                mimalloc::MiMalloc.alloc(layout)
+            }
+        }
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: std::alloc::Layout) -> *mut u8 {
+        unsafe {
+            if layout.size() >= BIG {
+                std::alloc::System.alloc_zeroed(layout)
+            } else {
+                mimalloc::MiMalloc.alloc_zeroed(layout)
+            }
+        }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
+        unsafe {
+            if layout.size() >= BIG {
+                std::alloc::System.dealloc(ptr, layout)
+            } else {
+                mimalloc::MiMalloc.dealloc(ptr, layout)
+            }
+        }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: std::alloc::Layout, new_size: usize) -> *mut u8 {
+        unsafe {
+            match (layout.size() >= BIG, new_size >= BIG) {
+                (true, true) => std::alloc::System.realloc(ptr, layout, new_size),
+                (false, false) => mimalloc::MiMalloc.realloc(ptr, layout, new_size),
+                _ => {
+                    // changes sides: a new block, the contents moved, the old one freed
+                    let new_layout = std::alloc::Layout::from_size_align_unchecked(new_size, layout.align());
+                    let new = self.alloc(new_layout);
+                    if !new.is_null() {
+                        std::ptr::copy_nonoverlapping(ptr, new, layout.size().min(new_size));
+                        self.dealloc(ptr, layout);
+                    }
+                    new
+                }
+            }
+        }
+    }
+}
+
 #[global_allocator]
-static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
+static ALLOC: Allocator = Allocator;
 
 #[derive(Parser)]
 #[command(name = "dark", about = "Dark IR compiler")]

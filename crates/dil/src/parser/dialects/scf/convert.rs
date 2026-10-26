@@ -33,6 +33,10 @@ impl IrConverter for ScfDialect {
     fn finish(&self, cx: &mut FinishCx<'_, '_>) {
         cx.par_check(check_yields);
     }
+
+    fn check(&self, cx: &mut CheckCx<'_>, ops: &[OpId]) {
+        check_yields(cx, ops);
+    }
 }
 
 fn is_type_node(kind: NodeKind) -> bool {

@@ -270,7 +270,13 @@ impl<'a> Writer<'a> {
         if let Some(result) =
             self.try_dialect_dump(ctx, module, op.dialect, DumpItem::Operation(op))
         {
-            return result;
+            result?;
+            // the generic form writes its own
+            if op.loc.is_valid() {
+                self.output.write_str(" ")?;
+                self.write_location(module, op.loc)?;
+            }
+            return Ok(());
         }
         self.write_generic_op(ctx, module, op)
     }

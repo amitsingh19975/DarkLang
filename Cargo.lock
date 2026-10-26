@@ -298,6 +298,7 @@ dependencies = [
  "compact_str",
  "libc",
  "memmap2",
+ "rayon",
  "region",
  "smallvec",
  "wide",

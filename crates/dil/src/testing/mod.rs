@@ -47,6 +47,8 @@ mod ir;
 #[cfg(test)]
 mod ops;
 #[cfg(test)]
+mod builder_api;
+#[cfg(test)]
 mod lexer;
 #[cfg(test)]
 mod parallel;

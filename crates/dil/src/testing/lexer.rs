@@ -87,3 +87,49 @@ mod unterminated {
         assert_eq!(kinds, [IrTokenKind::FileStart, IrTokenKind::Identifier, IrTokenKind::FileEnd]);
     }
 }
+
+#[test]
+fn zz_print_shapes() {
+    use crate::testing::convert::run;
+    let src = std::fs::read_to_string("/tmp/shapes.dil").unwrap();
+    let c = run(&src);
+    eprintln!("DIAG {}", c.diagnostics);
+    let m = &c.module;
+    for (id, r) in m.regions.iter() {
+        eprintln!(
+            "REGION {} kind={:?} parent={} blocks={:?}",
+            dark_lang_adt::arena::ArenaKey::index(id),
+            r.kind,
+            m.get_string(m.op(r.parent).name),
+            r.blocks.iter().map(|b| (m.get_ident(m.block(*b).label), m.block(*b).args.iter().map(|a| m.get_ident(m.value(*a).name)).collect::<Vec<_>>())).collect::<Vec<_>>()
+        );
+    }
+    for (id, op) in m.ops.iter() {
+        let attrs = match c.ctx.get_attr(op.attrs) {
+            Some(crate::parser::ir::attr::AttrValue::Dict(items, _)) => items
+                .iter()
+                .map(|(k, v)| format!("{}={:?}", m.get_string(*k), c.ctx.get_attr(*v)))
+                .collect::<Vec<_>>()
+                .join(", "),
+            _ => String::new(),
+        };
+        let ty = |v: crate::parser::ir::ids::ValueId| {
+            let mut s = String::new();
+            let _ = crate::parser::ir::dumper::Writer::new(&mut s).write_type(&c.ctx, m, m.value(v).ty);
+            s
+        };
+        eprintln!(
+            "OP {} {} flags={:?} sym={} operands={:?} results={:?} regions={} succ={} payload={:?}\n   ATTRS {}",
+            dark_lang_adt::arena::ArenaKey::index(id),
+            m.get_string(op.name),
+            op.flags,
+            if op.sym_name.is_valid() { m.get_ident(op.sym_name) } else { "" },
+            op.operands.iter().map(|u| ty(u.value)).collect::<Vec<_>>(),
+            op.results.iter().map(|(v, _)| ty(*v)).collect::<Vec<_>>(),
+            op.regions.len(),
+            op.successors.len(),
+            op.payload,
+            attrs
+        );
+    }
+}

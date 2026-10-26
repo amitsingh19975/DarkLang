@@ -63,6 +63,13 @@ pub trait IrConverter: IrDialect {
     /// Called once after the whole file is converted and symbols are resolved, if any op of
     /// this dialect was converted. For checks that need other ops: a call against its callee.
     fn finish(&self, _cx: &mut FinishCx<'_, '_>) {}
+
+    /// Checks `ops` (ops of this dialect) against the rest of the module: what can only be told
+    /// once everything is converted (a call against its callee, a yield against its op). It
+    /// only reads, which lets slices of the ops be checked at the same time; what it finds goes
+    /// in `cx`. The converter runs it from `finish`; code that builds IR some other way runs it
+    /// on the finished module.
+    fn check(&self, _cx: &mut CheckCx<'_>, _ops: &[OpId]) {}
 }
 
 /// What a dialect gets to convert one of its attributes.
@@ -208,6 +215,19 @@ pub struct CheckCx<'m> {
     module: &'m crate::parser::ir::module::Module,
     ctx: &'m Context,
     problems: Vec<Problem>,
+}
+
+impl<'m> CheckCx<'m> {
+    /// A view of `module` to check ops of it with ([`IrConverter::check`]).
+    pub fn new(module: &'m crate::parser::ir::module::Module, ctx: &'m Context) -> Self {
+        CheckCx { module, ctx, problems: Vec::new() }
+    }
+
+    /// What was found, as `(first token, message)`: the message is the plain text of the
+    /// diagnostic.
+    pub fn into_problems(self) -> Vec<(Where, String)> {
+        self.problems.into_iter().map(|p| (p.at, p.diag.message.to_plain_string())).collect()
+    }
 }
 
 impl CheckCx<'_> {

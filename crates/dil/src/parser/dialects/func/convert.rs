@@ -39,6 +39,10 @@ impl IrConverter for FuncDialect {
     fn finish(&self, cx: &mut FinishCx<'_, '_>) {
         cx.par_check(check_calls);
     }
+
+    fn check(&self, cx: &mut CheckCx<'_>, ops: &[OpId]) {
+        check_calls(cx, ops);
+    }
 }
 
 fn is_type_node(kind: NodeKind) -> bool {
