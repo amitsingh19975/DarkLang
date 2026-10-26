@@ -1,4 +1,3 @@
-use ahash::HashMap;
 use dark_lang_common::value_store::{IdentifierId, IntId, RealId, StringLiteralId};
 use smallvec::SmallVec;
 

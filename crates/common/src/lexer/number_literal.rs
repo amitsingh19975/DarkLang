@@ -203,7 +203,7 @@ impl<'a> Parser<'a> {
             &literal.source[literal.radix_point as usize..literal.radix_point as usize]
         };
 
-        let mut exp_part: &str = if (literal.exponent as usize) < literal.source.len() {
+        let exp_part: &str = if (literal.exponent as usize) < literal.source.len() {
             &literal.source[(literal.exponent + 1) as usize..]
         } else {
             &literal.source[literal.source.len()..literal.source.len()]

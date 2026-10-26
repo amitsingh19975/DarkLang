@@ -4,7 +4,6 @@ use std::sync::Arc;
 
 use ahash::{AHashMap, AHashSet};
 use dark_lang_adt::dom_tree::KeyedDomTree;
-use dark_lang_common::index::Index;
 use parking_lot::Mutex;
 
 use crate::parser::{

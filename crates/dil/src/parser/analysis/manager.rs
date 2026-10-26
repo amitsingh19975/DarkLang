@@ -7,7 +7,6 @@ use std::{
 };
 
 use ahash::{AHashMap, AHashSet};
-use dark_lang_common::index::Index;
 
 use crate::{
     instrument::{AnalysisEvent, InstrumentManager},
@@ -247,7 +246,10 @@ mod tests {
 
     /// Ops in the subtree of the op: counts its computations.
     struct OpCount(usize);
-    static COUNT_RUNS: AtomicUsize = AtomicUsize::new(0);
+    // per test thread: the tests run in parallel and all compute `OpCount`
+    thread_local! {
+        static COUNT_RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
 
     impl Analysis for OpCount {
         const INVALIDATED_BY: ChangeSet = ChangeSet::STRUCTURE;
@@ -257,7 +259,7 @@ mod tests {
         }
 
         fn compute(cx: &mut AnalysisCx<'_>, op: OpId) -> PassResult<Self> {
-            COUNT_RUNS.fetch_add(1, Ordering::Relaxed);
+            COUNT_RUNS.with(|c| c.set(c.get() + 1));
             let m = cx.module();
             let mut n = 0;
             let mut regions: Vec<_> = m.op(op).regions.to_vec();
@@ -360,7 +362,7 @@ mod tests {
         let (built, f, _) = two_functions();
         let none = InstrumentManager::new();
         let mut m = AnalysisManager::new();
-        let before = COUNT_RUNS.load(Ordering::Relaxed);
+        let before = COUNT_RUNS.with(|c| c.get());
         let a = m
             .get::<OpCount>(&built.module, &built.ctx, &none, f)
             .unwrap();
@@ -369,7 +371,7 @@ mod tests {
             .unwrap();
         assert_eq!(a.0, 2); // addi + return
         assert!(Arc::ptr_eq(&a, &b));
-        assert_eq!(COUNT_RUNS.load(Ordering::Relaxed) - before, 1);
+        assert_eq!(COUNT_RUNS.with(|c| c.get()) - before, 1);
         assert!(m.cached::<OpCount>(f).is_some() && m.cached::<Doubled>(f).is_none());
     }
 

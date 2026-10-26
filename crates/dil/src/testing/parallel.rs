@@ -676,7 +676,7 @@ mod convert {
 mod lexer {
     use super::*;
     use crate::lexer::{lex::lex_with, parallel::lex_parallel};
-    use dark_lang_common::{index::Index, value_store::{IdentifierId, IntId, RealId}};
+    use dark_lang_common::value_store::{IdentifierId, IntId, RealId};
 
     fn fresh(src: &str) -> (Arc<SharedValueStores>, Arc<SourceManager>) {
         (

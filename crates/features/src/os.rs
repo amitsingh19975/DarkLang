@@ -19,6 +19,20 @@ pub enum OperatingSystem {
     Redox,
     None, // Bare metal
     Unknown,
+    // Appended after `Unknown` so existing `target_id` values stay put.
+    TvOS,
+    WatchOS,
+    VisionOS,
+    Wasi,
+    Emscripten,
+    Fuchsia,
+    Uefi,
+    Hermit,
+    Rtems,
+    /// NVIDIA device code (`nvptx64-nvidia-cuda`).
+    Cuda,
+    /// AMD device code (`amdgcn-amd-amdhsa`).
+    AmdHsa,
 }
 
 impl OperatingSystem {
@@ -107,7 +121,18 @@ impl OperatingSystem {
             "illumos" => Some(OperatingSystem::Illumos),
             "haiku" => Some(OperatingSystem::Haiku),
             "redox" => Some(OperatingSystem::Redox),
-            "none" | "bare_metal" => Some(OperatingSystem::None),
+            "none" | "bare_metal" | "elf" => Some(OperatingSystem::None),
+            "tvos" => Some(OperatingSystem::TvOS),
+            "watchos" => Some(OperatingSystem::WatchOS),
+            "visionos" | "xros" => Some(OperatingSystem::VisionOS),
+            "wasi" => Some(OperatingSystem::Wasi),
+            "emscripten" => Some(OperatingSystem::Emscripten),
+            "fuchsia" => Some(OperatingSystem::Fuchsia),
+            "uefi" => Some(OperatingSystem::Uefi),
+            "hermit" => Some(OperatingSystem::Hermit),
+            "rtems" => Some(OperatingSystem::Rtems),
+            "cuda" => Some(OperatingSystem::Cuda),
+            "amdhsa" => Some(OperatingSystem::AmdHsa),
             _ => None,
         }
     }
@@ -185,6 +210,17 @@ impl std::fmt::Display for OperatingSystem {
             OperatingSystem::Redox => write!(f, "redox"),
             OperatingSystem::None => write!(f, "none"),
             OperatingSystem::Unknown => write!(f, "unknown"),
+            OperatingSystem::TvOS => write!(f, "tvos"),
+            OperatingSystem::WatchOS => write!(f, "watchos"),
+            OperatingSystem::VisionOS => write!(f, "visionos"),
+            OperatingSystem::Wasi => write!(f, "wasi"),
+            OperatingSystem::Emscripten => write!(f, "emscripten"),
+            OperatingSystem::Fuchsia => write!(f, "fuchsia"),
+            OperatingSystem::Uefi => write!(f, "uefi"),
+            OperatingSystem::Hermit => write!(f, "hermit"),
+            OperatingSystem::Rtems => write!(f, "rtems"),
+            OperatingSystem::Cuda => write!(f, "cuda"),
+            OperatingSystem::AmdHsa => write!(f, "amdhsa"),
         }
     }
 }

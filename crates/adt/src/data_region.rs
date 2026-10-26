@@ -1,6 +1,6 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::dual_mapped_arena::{align_up, page_size};
+use crate::dual_mapped_arena::align_up;
 
 pub struct DataRegion {
     capacity: usize,
@@ -101,17 +101,17 @@ impl DataRegion {
 
     /// Returns a mutable slice of the INITIALIZED portion.
     /// WARNING: Only call this if you have exclusive access (e.g., during a seal phase).
-    pub unsafe fn as_mut_slice(&mut self) -> &mut [u8] {
+    pub unsafe fn as_mut_slice(&mut self) -> &mut [u8] { unsafe {
         let len = self.cursor.load(Ordering::Acquire);
         std::slice::from_raw_parts_mut(self.base_ptr(), len)
-    }
+    }}
 
     /// Returns a slice of a specific allocated range.
     /// Perfect for back-patching or reading constants.
-    pub unsafe fn range_slice(&self, offset: usize, len: usize) -> &[u8] {
+    pub unsafe fn range_slice(&self, offset: usize, len: usize) -> &[u8] { unsafe {
         assert!(offset + len <= self.cursor.load(Ordering::Acquire));
         std::slice::from_raw_parts(self.base_ptr().add(offset), len)
-    }
+    }}
 
     /// Zeroes out the memory that has been allocated so far.
     /// Best used when resetting the VM state.

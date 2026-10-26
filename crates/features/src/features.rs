@@ -332,30 +332,30 @@ pub mod sme {
 
     /// Prolog: Only enable SM (Streaming Mode)
     #[inline(always)]
-    pub unsafe fn enter_streaming_mode() {
+    pub unsafe fn enter_streaming_mode() { unsafe {
         #[cfg(target_arch = "aarch64")]
         {
             // 1. Enable ONLY Streaming Mode (SM)
             // This should NOT crash on M4.
             std::arch::asm!(".inst 0xd503437f", "isb");
         }
-    }
+    }}
 
     /// Epilog: Only disable SM (Streaming Mode)
     #[inline(always)]
-    pub unsafe fn exit_streaming_mode() {
+    pub unsafe fn exit_streaming_mode() { unsafe {
         #[cfg(target_arch = "aarch64")]
         {
             // msr svcrsm, #0 (Disable only SM)
             // Opcode: 0xd503427f (Notice the '27' instead of '42')
             asm!(".inst 0xd503427f", "isb");
         }
-    }
+    }}
 
     /// Returns the Streaming Vector Length (SVL) in bytes.
     /// Must be called between enter/exit or it may trigger SIGILL.
     #[inline(always)]
-    pub unsafe fn get_svl() -> usize {
+    pub unsafe fn get_svl() -> usize { unsafe {
         // Mock 512-bit for non-ARM testing
         let default = native::ALIGN;
 
@@ -378,7 +378,7 @@ pub mod sme {
         }
         #[cfg(not(target_arch = "aarch64"))]
         default
-    }
+    }}
 
     pub fn is_streaming_mode_enabled() -> bool {
         #[cfg(target_arch = "aarch64")]

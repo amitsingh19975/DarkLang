@@ -41,7 +41,7 @@ use crate::parser::{
     utils::closest_match,
     verify::{DialectVerify, Severity, VerifyCx, report},
 };
-use super::AsmDialect;
+use super::{AsmDialect, structure};
 use dark_lang_features::cpu::CpuArch;
 
 impl DialectVerify for AsmDialect {
@@ -55,18 +55,27 @@ impl DialectVerify for AsmDialect {
 }
 
 /// Names that are not registers but are valid in `clobbers(...)`.
-const SPECIAL_CLOBBERS: &[&str] = &[
+pub(super) const SPECIAL_CLOBBERS: &[&str] = &[
     "memory", "cc", "nzcv", "fpsr", "fpcr", "eflags", "flags", "mxcsr", "fflags", "frm", "vl", "vtype",
 ];
 
 /// Whether the asm architecture `name` is the one `target` runs.
 fn is_target_arch(name: &str, target: CpuArch) -> bool {
     match name {
-        "aarch64" => target == CpuArch::AArch64,
+        "aarch64" => matches!(target, CpuArch::AArch64 | CpuArch::AArch64Be | CpuArch::Arm64_32),
         "x86_64" => target == CpuArch::X86_64,
         "riscv64" => target == CpuArch::RiscV64,
         "mips" => matches!(target, CpuArch::Mips32 | CpuArch::Mips64),
         "powerpc" => matches!(target, CpuArch::Ppc32 | CpuArch::Ppc64),
+        "sparc" => matches!(target, CpuArch::Sparc32 | CpuArch::Sparc64),
+        "systemz" => target == CpuArch::SystemZ,
+        "avr" => target == CpuArch::Avr,
+        "msp430" => target == CpuArch::Msp430,
+        "lanai" => target == CpuArch::Lanai,
+        "xcore" => target == CpuArch::XCore,
+        "ve" => target == CpuArch::Ve,
+        "loongarch" => matches!(target, CpuArch::LoongArch32 | CpuArch::LoongArch64),
+        "arm" => matches!(target, CpuArch::AArch32 | CpuArch::AArch32Be),
         // device code has its own target
         _ => true,
     }
@@ -85,9 +94,9 @@ fn register_help(arch: &IsaArch, name: &str) -> String {
 }
 
 /// The syntax of a binding, for the messages about `ins(...)` and `outs(...)`.
-const BINDING_SYNTAX: &str = "bind a register with `ins(x0 = %a)` and read one back with `outs(x0 : i64)`; let the allocator choose with a class and a name: `ins(gp64 $a = %a)`, `outs(gp64 $r : i64)`";
+pub(super) const BINDING_SYNTAX: &str = "bind a register with `ins(x0 = %a)` and read one back with `outs(x0 : i64)`; let the allocator choose with a class and a name: `ins(gp64 $a = %a)`, `outs(gp64 $r : i64)`";
 
-fn str_attr(cx: &VerifyCx<'_>, op: OpId, key: &str) -> Option<&'static str> {
+pub(super) fn str_attr(cx: &VerifyCx<'_>, op: OpId, key: &str) -> Option<&'static str> {
     let module = cx.module();
     let key = module.intern_string(key);
     match cx.ctx().get_attr(module.op(op).attrs)? {
@@ -99,7 +108,7 @@ fn str_attr(cx: &VerifyCx<'_>, op: OpId, key: &str) -> Option<&'static str> {
     }
 }
 
-fn list_attr<'c>(cx: &'c VerifyCx<'_>, op: OpId, key: &str) -> Option<&'c [AttrValue]> {
+pub(super) fn list_attr<'c>(cx: &'c VerifyCx<'_>, op: OpId, key: &str) -> Option<&'c [AttrValue]> {
     let module = cx.module();
     let key = module.intern_string(key);
     match cx.ctx().get_attr(module.op(op).attrs)? {
@@ -112,7 +121,7 @@ fn list_attr<'c>(cx: &'c VerifyCx<'_>, op: OpId, key: &str) -> Option<&'c [AttrV
 }
 
 /// `(reg, class)` of one entry of `inputs` or `outputs`.
-fn binding(cx: &VerifyCx<'_>, entry: &AttrValue) -> Option<(&'static str, Option<&'static str>)> {
+pub(super) fn binding(cx: &VerifyCx<'_>, entry: &AttrValue) -> Option<(&'static str, Option<&'static str>)> {
     let module = cx.module();
     let AttrValue::Dict(fields, _) = entry else { return None };
     let get = |name: &str| -> Option<&'static str> {
@@ -159,19 +168,30 @@ fn verify_block(cx: &VerifyCx<'_>, block: OpId) {
         );
         return;
     };
-    // an architecture without a blob (ptx) has nothing to check against
-    let Some(isa_arch) = arch.isa_arch() else { return };
-    let isa = isa_arch.isa();
-
-    let virtuals = check_bindings(cx, block, isa_arch, isa);
-    check_clobbers(cx, block, isa_arch);
+    // an architecture without a blob (ptx, amdgcn) is checked by structure alone
+    let table = arch.isa_arch().map(|a| (a, a.isa()));
+    let (virtuals, plain_virtuals) = match table {
+        Some((isa_arch, isa)) => {
+            let v = check_bindings(cx, block, isa_arch, isa);
+            check_clobbers(cx, block, isa_arch);
+            (v, AHashMap::new())
+        }
+        None => {
+            let v = structure::check_bindings(cx, block, arch.as_ref());
+            structure::check_clobbers(cx, block, arch.as_ref());
+            (AHashMap::new(), v)
+        }
+    };
 
     let Some(&region) = module.op(block).regions.first() else { return };
     let mut labels: AHashMap<&str, OpId> = AHashMap::new();
     for &b in &module.region(region).blocks {
         for op in module.block_ops(b) {
             match module.get_string(module.op(op).name) {
-                "asm.inst" => check_instruction(cx, op, arch.as_ref(), isa_arch, isa, &virtuals, strict),
+                "asm.inst" => match table {
+                    Some((isa_arch, isa)) => check_instruction(cx, op, arch.as_ref(), isa_arch, isa, &virtuals, strict),
+                    None => structure::check_instruction(cx, op, arch.as_ref(), &plain_virtuals),
+                },
                 "asm.label" => {
                     // numeric labels are local and may be defined again (`1:` ... `1b`, `1f`)
                     if let Some(name) = str_attr(cx, op, "name").filter(|n| !n.bytes().all(|b| b.is_ascii_digit())) {
@@ -195,7 +215,7 @@ fn verify_block(cx: &VerifyCx<'_>, block: OpId) {
 /// Checks `ins(...)` and `outs(...)` and returns the virtual registers they declare, by name, with
 /// the index of the blob class each was declared with.
 fn check_bindings(cx: &VerifyCx<'_>, block: OpId, arch: &IsaArch, isa: &Isa<'static>) -> AHashMap<&'static str, usize> {
-    let diagnostics = cx.diagnostics();
+    let _diagnostics = cx.diagnostics();
     let mut virtuals = AHashMap::new();
     let mut bound_inputs: Vec<&str> = Vec::new();
 
@@ -315,7 +335,7 @@ fn check_instruction(
     virtuals: &AHashMap<&'static str, usize>,
     strict: bool,
 ) {
-    let (module, diagnostics) = (cx.module(), cx.diagnostics());
+    let (module, _diagnostics) = (cx.module(), cx.diagnostics());
     // what only the table says: an error when strict, a warning otherwise
     let severity = if strict { Severity::Error } else { Severity::Warning };
     let finding = |message: String, help: Option<String>| report(cx, inst, severity, message, help);
@@ -622,5 +642,47 @@ mod tests {
             // warning; an error here is a false positive
             assert!(!report.contains("error"), "{file}: false positives:\n{report}");
         }
+    }
+    #[test]
+    fn llvm_architectures_are_known() {
+        for (arch, target, body) in [
+            ("sparc", CpuArch::Sparc64, "nop"),
+            ("systemz", CpuArch::SystemZ, "nop"),
+            ("avr", CpuArch::Avr, "nop"),
+            ("msp430", CpuArch::Msp430, "ret"),
+            ("lanai", CpuArch::Lanai, "nop"),
+            ("ve", CpuArch::Ve, "nop"),
+            ("loongarch", CpuArch::LoongArch64, "add.w r4, r5, r6"),
+            ("arm", CpuArch::AArch32, "mov r0, r1"),
+            ("arm", CpuArch::AArch32Be, "mov r0, r1"),
+        ] {
+            clean(&format!("asm.block {arch} {{ {body} }}"), target);
+        }
+        rejected("asm.block systemz { nop }", CpuArch::AArch64, "guard it with a target check");
+        rejected("asm.block arm { mov r0, r99 }", CpuArch::AArch32, "`r99` is not a register");
+    }
+    #[test]
+    fn device_architectures_are_checked_against_their_tables() {
+        clean("asm.block ptx ins(b32 $a = %a, b32 $b = %b) outs(b32 $r : i32) {\n  add.s32 $r, $a, $b\n}", CpuArch::X86_64);
+        // PTX registers are declared by the program: any `%name` is one
+        clean("asm.block ptx ins(%f1 = %a, %f2 = %b) outs(%f3 : i32) {\n  add.s32 %f3, %f1, %f2\n  mov.u32 %f3, %tid.x\n}", CpuArch::X86_64);
+        rejected("asm.block ptx ins(f33 $a = %a) { membar.gl }", CpuArch::X86_64, "`f33` is not a register class");
+        rejected("asm.block ptx ins($a = %a) { membar.gl }", CpuArch::X86_64, "needs a class");
+        rejected("asm.block ptx { add.s32 $r, $a, $b }", CpuArch::X86_64, "`$r` is not declared");
+        rejected("asm.block ptx ins(r1 = %a) { membar.gl }", CpuArch::X86_64, "`r1` is not a register");
+        rejected("asm.block ptx ins(%r1 = %a, %r1 = %b) { membar.gl }", CpuArch::X86_64, "bound twice");
+        // the table's findings are warnings unless strict
+        let (report, ok) = verify("asm.block ptx { addd.s32 %r1, %r1, %r1 }", CpuArch::X86_64, DialectVerifyPass::new());
+        assert!(ok && report.contains("is not in the instruction table of ptx") && report.contains("add.s32"), "{report}");
+        rejected_strict("asm.block ptx { add.s32 %r1, %r2 }", CpuArch::X86_64, "takes");
+
+        clean("asm.block amdgcn { s_endpgm }", CpuArch::X86_64);
+        clean("asm.block amdgcn ins(v0 = %a, s2 = %b) outs(v1 : i32) { v_add_f32 v1, v0, vcc }", CpuArch::X86_64);
+        clean("asm.block amdgcn ins(vgpr32 $a = %a) outs(vgpr32 $r : i32) { v_mov_b32 $r, $a }", CpuArch::X86_64);
+        rejected("asm.block amdgcn ins(q0 = %a) { s_endpgm }", CpuArch::X86_64, "`q0` is not a register");
+        rejected("asm.block amdgcn ins(v0 = %a, v0 = %b) { s_endpgm }", CpuArch::X86_64, "bound twice");
+        rejected("asm.block amdgcn ins(gp64 $a = %a) { s_endpgm }", CpuArch::X86_64, "`gp64` is not a register class");
+        let (report, ok) = verify("asm.block amdgcn { v_ad_f32 v0, v1, v2 }", CpuArch::X86_64, DialectVerifyPass::new());
+        assert!(ok && report.contains("is not in the instruction table of amdgcn") && report.contains("did you mean"), "{report}");
     }
 }

@@ -14,7 +14,7 @@
 
 use std::sync::Arc;
 
-use super::{convert::run, *};
+use super::convert::run;
 use crate::parser::{
     cst::{
         dialect::{CstParserResult, IrCstParser},

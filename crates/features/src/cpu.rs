@@ -20,6 +20,30 @@ pub enum CpuArch {
     Wasm32,
     Wasm64,
     Unknown,
+    // Appended after `Unknown` so existing `target_id` values stay put.
+    Sparc32,
+    Sparc64,
+    SystemZ,
+    Avr,
+    Msp430,
+    Hexagon,
+    Bpf,
+    Lanai,
+    XCore,
+    Ve,
+    LoongArch32,
+    LoongArch64,
+    Nvptx32,
+    Nvptx64,
+    Spirv32,
+    Spirv64,
+    Amdgcn,
+    /// Big-endian AArch64 (`aarch64_be`).
+    AArch64Be,
+    /// Big-endian ARM (`armeb`).
+    AArch32Be,
+    /// AArch64 with 32-bit pointers (`arm64_32`, watchOS).
+    Arm64_32,
 }
 
 impl CpuArch {
@@ -79,6 +103,26 @@ impl CpuArch {
             "powerpc" | "ppc" | "ppc32" => Some(CpuArch::Ppc32),
             "wasm32" => Some(CpuArch::Wasm32),
             "wasm64" => Some(CpuArch::Wasm64),
+            "sparc" | "sparc32" => Some(CpuArch::Sparc32),
+            "sparc64" | "sparcv9" => Some(CpuArch::Sparc64),
+            "s390x" | "systemz" => Some(CpuArch::SystemZ),
+            "avr" => Some(CpuArch::Avr),
+            "msp430" => Some(CpuArch::Msp430),
+            "hexagon" => Some(CpuArch::Hexagon),
+            "bpf" | "bpfel" => Some(CpuArch::Bpf),
+            "lanai" => Some(CpuArch::Lanai),
+            "xcore" => Some(CpuArch::XCore),
+            "ve" => Some(CpuArch::Ve),
+            "loongarch32" => Some(CpuArch::LoongArch32),
+            "loongarch64" => Some(CpuArch::LoongArch64),
+            "nvptx" | "nvptx32" => Some(CpuArch::Nvptx32),
+            "nvptx64" => Some(CpuArch::Nvptx64),
+            "spirv32" => Some(CpuArch::Spirv32),
+            "spirv64" => Some(CpuArch::Spirv64),
+            "amdgcn" | "amdgpu" => Some(CpuArch::Amdgcn),
+            "aarch64_be" | "arm64_be" => Some(CpuArch::AArch64Be),
+            "armeb" | "armv7eb" | "thumbeb" => Some(CpuArch::AArch32Be),
+            "arm64_32" | "aarch64_32" => Some(CpuArch::Arm64_32),
             _ => None,
         }
     }
@@ -104,6 +148,26 @@ impl CpuArch {
             Wasm32 => "wasm32",
             Wasm64 => "wasm64",
             Unknown => "unknown",
+            Sparc32 => "sparc",
+            Sparc64 => "sparcv9",
+            SystemZ => "s390x",
+            Avr => "avr",
+            Msp430 => "msp430",
+            Hexagon => "hexagon",
+            Bpf => "bpfel",
+            Lanai => "lanai",
+            XCore => "xcore",
+            Ve => "ve",
+            LoongArch32 => "loongarch32",
+            LoongArch64 => "loongarch64",
+            Nvptx32 => "nvptx",
+            Nvptx64 => "nvptx64",
+            Spirv32 => "spirv32",
+            Spirv64 => "spirv64",
+            Amdgcn => "amdgcn",
+            AArch64Be => "aarch64_be",
+            AArch32Be => "armeb",
+            Arm64_32 => "arm64_32",
         }
     }
 
@@ -114,6 +178,7 @@ impl CpuArch {
         match self {
             X86_64 | AArch64 => 128,
             Unknown => 0,
+            Avr | Msp430 => 16,
             _ => 64,
         }
     }
@@ -122,8 +187,11 @@ impl CpuArch {
     pub const fn bits(self) -> u32 {
         use CpuArch::*;
         match self {
-            X86_64 | AArch64 | RiscV64 | Mips64 | Ppc64 | Wasm64 => 64,
-            X86_32 | AArch32 | RiscV32 | Mips32 | Ppc32 | Wasm32 => 32,
+            X86_64 | AArch64 | RiscV64 | Mips64 | Ppc64 | Wasm64
+            | Sparc64 | SystemZ | Bpf | Ve | LoongArch64 | Nvptx64 | Spirv64 | Amdgcn | AArch64Be => 64,
+            X86_32 | AArch32 | RiscV32 | Mips32 | Ppc32 | Wasm32
+            | Sparc32 | Hexagon | Lanai | XCore | LoongArch32 | Nvptx32 | Spirv32 | AArch32Be | Arm64_32 => 32,
+            Avr | Msp430 => 16,
             Unknown => 0,
         }
     }
@@ -133,11 +201,11 @@ impl CpuArch {
         (self.bits() / 8) as usize
     }
 
-    /// Default byte order. MIPS and PowerPC default big-endian; the rest little.
+    /// Default byte order. MIPS, PowerPC, SPARC, SystemZ and Lanai default big-endian; the rest little.
     /// (Bi-endian variants aren't distinguished by this enum.)
     pub const fn is_little_endian(self) -> bool {
         use CpuArch::*;
-        !matches!(self, Mips64 | Mips32 | Ppc64 | Ppc32)
+        !matches!(self, Mips64 | Mips32 | Ppc64 | Ppc32 | Sparc32 | Sparc64 | SystemZ | Lanai | AArch64Be | AArch32Be)
     }
 
     /// Stable numeric ID for the `target.arch` query (declaration order). This
@@ -164,6 +232,26 @@ impl std::fmt::Display for CpuArch {
             CpuArch::Wasm32 => write!(f, "wasm32"),
             CpuArch::Wasm64 => write!(f, "wasm64"),
             CpuArch::Unknown => write!(f, "unknown"),
+            CpuArch::Sparc32 => write!(f, "sparc32"),
+            CpuArch::Sparc64 => write!(f, "sparc64"),
+            CpuArch::SystemZ => write!(f, "s390x"),
+            CpuArch::Avr => write!(f, "avr"),
+            CpuArch::Msp430 => write!(f, "msp430"),
+            CpuArch::Hexagon => write!(f, "hexagon"),
+            CpuArch::Bpf => write!(f, "bpf"),
+            CpuArch::Lanai => write!(f, "lanai"),
+            CpuArch::XCore => write!(f, "xcore"),
+            CpuArch::Ve => write!(f, "ve"),
+            CpuArch::LoongArch32 => write!(f, "loongarch32"),
+            CpuArch::LoongArch64 => write!(f, "loongarch64"),
+            CpuArch::Nvptx32 => write!(f, "nvptx32"),
+            CpuArch::Nvptx64 => write!(f, "nvptx64"),
+            CpuArch::Spirv32 => write!(f, "spirv32"),
+            CpuArch::Spirv64 => write!(f, "spirv64"),
+            CpuArch::Amdgcn => write!(f, "amdgcn"),
+            CpuArch::AArch64Be => write!(f, "aarch64_be"),
+            CpuArch::AArch32Be => write!(f, "armeb"),
+            CpuArch::Arm64_32 => write!(f, "arm64_32"),
         }
     }
 }

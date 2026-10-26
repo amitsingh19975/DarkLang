@@ -228,7 +228,6 @@ impl AnnotatedString {
         out: &mut dyn termcolor::WriteColor,
         theme: &crate::theme::Theme,
     ) -> std::io::Result<()> {
-        use std::io::Write;
         for seg in self.segments() {
             match theme.resolve(seg.annotation) {
                 Some(style) => {

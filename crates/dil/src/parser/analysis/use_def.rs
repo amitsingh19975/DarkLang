@@ -249,7 +249,7 @@ mod tests {
         let i32 = b.i32();
         let mut v = None;
         b.func("f").arg("x", i32).define(|_, a| v = Some(a[0]));
-        let built = b.finish().expect("builds");
+        let _built = b.finish().expect("builds");
         assert!(info.is_dead(v.unwrap().id));
         assert!(info.single_use(v.unwrap().id).is_none());
     }

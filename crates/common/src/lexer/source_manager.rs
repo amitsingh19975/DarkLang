@@ -1,9 +1,8 @@
 use std::{
-    cell::OnceCell,
     fs::File,
     ops::Deref,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::Arc,
 };
 
 use dark_lang_diagnostics::{

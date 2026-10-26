@@ -9,7 +9,7 @@ use dark_lang_diagnostics::consumer::{Consumer, StringConsumer};
 use super::*;
 use crate::parser::{
     convert::convert,
-    ir::{dialect::reg::DialectRegistry, dumper::Writer},
+    ir::dumper::Writer,
 };
 
 pub struct Converted {

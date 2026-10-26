@@ -395,7 +395,6 @@ mod tests {
                 self.0.statistic(pass, name, delta);
             }
         }
-        use crate::instrument::Instrumentation;
         let mut m = PassManager::new();
         m.instrument(Shared(stats.clone()));
         m.add(PatternPass::new("canon", set));

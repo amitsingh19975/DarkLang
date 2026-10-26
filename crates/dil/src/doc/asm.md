@@ -162,8 +162,10 @@ bytes are `.byte`.
 
 | Name | Source of the table |
 |---|---|
-| `aarch64` `x86_64` `riscv64` `mips` `powerpc` | the ISA blobs in `crates/isa/isa_gen/out` |
-| `ptx` | built in: registers are always `%name` or `$name`; type words for classes |
+| `aarch64` `x86_64` `riscv64` `mips` `powerpc` `arm` `sparc` `systemz` `avr` `msp430` `lanai` `xcore` `ve` `loongarch` | the ISA blobs in `crates/isa/isa_gen/out` |
+| `ptx` `amdgcn` | the ISA blobs too. PTX registers are declared by the program, so any `%name` is one; AMDGPU registers are `v0` `s7` `vcc` `v[0:3]` |
+
+BPF and Hexagon have no table: their assembly is infix (`r1 += r2`, `r0 = add(r1, r2)`), which the mnemonic-first grammar cannot express. SPIR-V has nothing. An architecture a plugin registers without a table is verified by structure alone: bindings (registers exist, classes exist, none bound twice, virtual registers declared before use), clobbers, and the registers written in the body. Operand counts and register classes need a table.
 
 A table answers: what kind of word is `v0` / `eq` / `lsl` / `done` (register, symbolic immediate,
 shift, or a name), whether a word is an instruction prefix, and whether a word is a register class.

@@ -1,4 +1,4 @@
-use dark_lang_common::value_store::{IdentifierId, StringLiteralId};
+use dark_lang_common::value_store::IdentifierId;
 
 use super::attr::AttrValue;
 

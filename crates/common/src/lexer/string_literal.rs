@@ -8,7 +8,7 @@ use dark_lang_diagnostics::{
         CharLiteralControlCharacter, CharLiteralHexEscape, CharLiteralOverflow, CharLiteralRaw,
         ContentBeforeStringTerminator, DecimalEscapeSequence, EmptyCharLiteral,
         HexadecimalEscapeMissingDigits, HexadecimalEscapeNotValid,
-        InvalidHorizontalWhitespaceInString, MismatchedIndentInString, MultipleCharsInCharLiteral,
+        InvalidHorizontalWhitespaceInString, MismatchedIndentInString,
         UnicodeEscapeDigitsTooLarge, UnicodeEscapeInvalidDigits, UnicodeEscapeMissingBracedDigits,
         UnicodeEscapeMissingClosingBrace, UnicodeEscapeMissingOpeningBrace, UnicodeEscapeSurrogate,
         UnicodeEscapeTooLarge, UnknownEscapeSequence,
@@ -159,9 +159,9 @@ impl<'a> StringLiteral<'a> {
     }
 
     #[inline]
-    unsafe fn reborrow<'b>(s: &str) -> &'b str {
+    unsafe fn reborrow<'b>(s: &str) -> &'b str { unsafe {
         std::mem::transmute(s)
-    }
+    }}
 
     pub fn compute_value<'b>(
         &self,

@@ -536,7 +536,7 @@ mod tests {
     use super::*;
     use crate::{
         builder::prelude::*,
-        parser::pass::{DiagCounts as _, Preserved},
+        parser::pass::Preserved,
     };
 
     fn run(

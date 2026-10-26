@@ -1,4 +1,4 @@
-use dark_lang_common::{index::Index, value_store::IdentifierId};
+use dark_lang_common::value_store::IdentifierId;
 use smallvec::{SmallVec, smallvec};
 
 use super::{

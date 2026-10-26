@@ -1,7 +1,6 @@
 //! Types: builtin (`i32`, `tensor<4x?xf32>`, `(i32) -> i32`), dialect (`!ns.name<…>`) and alias
 //! references.
 
-use dark_lang_common::lexer::token_buffer::TokenIndex;
 use dark_lang_diagnostics::errors::diganostic_error::{DuplicateField, InvalidShape, UnknownType};
 use smallvec::SmallVec;
 

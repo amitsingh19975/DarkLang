@@ -107,9 +107,9 @@ impl DualMappedVec {
     }
 
     /// Cast a CodePtr to a typed function pointer.
-    pub unsafe fn fn_ptr_at<F: Copy>(&self, ptr: CodePtr) -> F {
+    pub unsafe fn fn_ptr_at<F: Copy>(&self, ptr: CodePtr) -> F { unsafe {
         self.arenas[ptr.arena].fn_ptr_at(ptr.offset)
-    }
+    }}
 
     /// Current write position — snapshot before emitting a function,
     /// use the result as the argument to rx_at() after.

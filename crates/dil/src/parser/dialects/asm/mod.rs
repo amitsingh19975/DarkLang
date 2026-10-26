@@ -30,6 +30,7 @@ pub mod arch;
 mod convert;
 mod cst_parser;
 mod dump;
+mod structure;
 mod verify;
 
 #[derive(Debug, Default)]

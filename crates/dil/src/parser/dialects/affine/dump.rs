@@ -2,7 +2,6 @@
 
 use std::fmt;
 
-use dark_lang_common::index::Index;
 
 use crate::parser::ir::{
     attr::AttrValue,

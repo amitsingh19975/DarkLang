@@ -11,7 +11,6 @@
 use dark_lang_adt::arena::ArenaKey;
 use smallvec::SmallVec;
 
-use dark_lang_common::index::Index;
 
 use crate::parser::ir::{
     ids::{OpId, RegionId, ValueId},

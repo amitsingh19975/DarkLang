@@ -37,3 +37,14 @@ gen x86_64  X86     X86.td
 gen riscv64 RISCV   RISCV.td
 gen powerpc PowerPC PPC.td
 gen mips    Mips    Mips.td
+gen sparc     Sparc     Sparc.td
+gen systemz   SystemZ   SystemZ.td
+gen avr       AVR       AVR.td
+gen msp430    MSP430    MSP430.td
+gen lanai     Lanai     Lanai.td
+gen xcore     XCore     XCore.td
+gen ve        VE        VE.td
+gen loongarch LoongArch LoongArch.td
+gen arm       ARM       ARM.td
+gen ptx       NVPTX     NVPTX.td
+gen amdgcn    AMDGPU    AMDGPU.td   # ~24 MB of JSON: not committed, only out/amdgcn.isa.blob.zz is

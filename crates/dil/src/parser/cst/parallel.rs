@@ -31,21 +31,18 @@ use dark_lang_diagnostics::{
     consumer::Consumer,
     basic::Diagnostic,
     emitter::Emitter,
-    span::Span,
 };
 
 use crate::{
     lexer::{lex::TokenizedBuffer, tokens::IrTokenKind},
     parser::{
         cst::{
-            Cst, CstChild, CstNode, CstOutput, NodeId, builder, grammar,
-            node::NodeKind,
+            Cst, CstOutput, builder, grammar,
             parser::Parser,
         },
         ir::{
             context::Context,
             dialect::{builtins, reg::DialectRegistry},
-            loc::TokenSpan,
         },
     },
 };

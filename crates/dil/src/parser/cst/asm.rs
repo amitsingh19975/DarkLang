@@ -79,6 +79,22 @@ pub trait AsmArch: Send + Sync + 'static {
         false
     }
 
+    /// Whether `word` names a register of the architecture itself (not a virtual `$name`).
+    fn is_register(&self, word: &str) -> bool {
+        self.classify(word) == AsmWord::Register
+    }
+
+    /// What is wrong with a mnemonic as written, for architectures verified by structure rather
+    /// than by an instruction table. `None` when it is fine, or when the architecture has a table.
+    fn mnemonic_problem(&self, _mnemonic: &str) -> Option<String> {
+        None
+    }
+
+    /// The opcodes the architecture is known to have, to suggest the nearest one for a misspelling.
+    fn known_opcodes(&self) -> &[&'static str] {
+        &[]
+    }
+
     /// The architecture's ISA tables, for architectures that have a blob (verification asks them).
     fn isa_arch(&self) -> Option<&crate::parser::dialects::asm::arch::IsaArch> {
         None

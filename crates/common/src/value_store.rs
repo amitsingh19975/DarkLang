@@ -14,7 +14,7 @@ use smallvec::SmallVec;
 
 use crate::{
     define_index,
-    index::{Index, IndexType},
+    index::Index,
 };
 
 define_index!(IntId {});

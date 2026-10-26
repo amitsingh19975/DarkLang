@@ -210,9 +210,9 @@ impl ImmutableStr {
     ///
     /// # Safety
     /// Caller must ensure the range lies on UTF-8 boundaries.
-    pub unsafe fn slice_unchecked(&self, range: std::ops::Range<usize>) -> &str {
+    pub unsafe fn slice_unchecked(&self, range: std::ops::Range<usize>) -> &str { unsafe {
         self.as_str().get_unchecked(range)
-    }
+    }}
 }
 
 impl ImmutableStr {

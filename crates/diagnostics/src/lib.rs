@@ -1,4 +1,4 @@
-use std::{cell::OnceCell, sync::Arc};
+use std::sync::Arc;
 
 use code_registry::DiagnosticCodeRegistry;
 use errors::diganostic_error::register_all_codes;

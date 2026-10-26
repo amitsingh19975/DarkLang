@@ -145,7 +145,9 @@ impl TargetTriple {
     fn vendor(&self) -> &'static str {
         use OperatingSystem::*;
         match self.os {
-            MacOS | Darwin | IOS => "apple",
+            MacOS | Darwin | IOS | TvOS | WatchOS | VisionOS => "apple",
+            Cuda => "nvidia",
+            AmdHsa => "amd",
             Windows if matches!(self.arch, CpuArch::X86_64 | CpuArch::X86_32) => "pc",
             _ => "unknown",
         }
@@ -215,6 +217,36 @@ mod tests {
         assert!(t.is_32bit());
         let t: TargetTriple = "wasm32-unknown-none".parse().unwrap();
         assert_eq!(t.env, TargetEnv::None);
+    }
+
+    #[test]
+    fn llvm_architectures_parse() {
+        for arch in [
+            "sparc", "sparcv9", "s390x", "avr", "msp430", "hexagon", "bpfel", "lanai", "xcore", "ve",
+            "loongarch32", "loongarch64", "nvptx", "nvptx64", "spirv32", "spirv64", "amdgcn",
+        ] {
+            let t: TargetTriple = format!("{arch}-unknown-none").parse().unwrap_or_else(|e| panic!("{arch}: {e}"));
+            assert_eq!(t.arch.llvm_name(), arch);
+        }
+        let t: TargetTriple = "s390x-ibm-linux-gnu".parse().unwrap();
+        assert!(t.is_64bit() && !t.arch.is_little_endian());
+        for (triple, bits, little) in [
+            ("aarch64_be-unknown-linux-gnu", 64, false),
+            ("armeb-unknown-linux-gnueabi", 32, false),
+            ("arm64_32-apple-watchos", 32, true),
+        ] {
+            let t: TargetTriple = triple.parse().unwrap_or_else(|e| panic!("{triple}: {e}"));
+            assert_eq!((t.pointer_width(), t.arch.is_little_endian()), (bits, little), "{triple}");
+        }
+        for triple in [
+            "nvptx64-nvidia-cuda", "amdgcn-amd-amdhsa", "wasm32-unknown-wasi", "wasm32-unknown-emscripten",
+            "aarch64-unknown-fuchsia", "x86_64-unknown-uefi", "aarch64-apple-tvos", "aarch64-apple-visionos",
+        ] {
+            let t: TargetTriple = triple.parse().unwrap_or_else(|e| panic!("{triple}: {e}"));
+            assert_eq!(t.llvm_string().split('-').next(), triple.split('-').next(), "{triple}");
+        }
+        let t: TargetTriple = "avr-unknown-none".parse().unwrap();
+        assert_eq!(t.pointer_width(), 16);
     }
 
     #[test]

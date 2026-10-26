@@ -1,1 +1,4 @@
 /target
+
+# 24 MB of distilled tblgen JSON; only the blob in out/ is committed
+crates/isa/isa_gen/sources/tblgen/amdgcn.json.gz
