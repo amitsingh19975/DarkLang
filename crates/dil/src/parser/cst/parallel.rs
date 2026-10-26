@@ -171,25 +171,33 @@ fn alias_name(buf: &TokenizedBuffer, at: i32) -> Option<String> {
 /// (the sequential parse will say why).
 fn split(buf: &TokenizedBuffer, lo: i32, hi: i32) -> Option<Vec<(i32, i32)>> {
     let kind = |i: i32| buf.get_kind(TokenIndex::new(i));
-    let line = |i: i32| buf.get_line(TokenIndex::new(i));
+    // The line of a token, found by walking forward from the last one asked about: the tokens
+    // asked about only go forward, so the walk over all of them is one pass over the lines.
+    let mut cursor = Lines::new(buf, lo);
     let mut out = Vec::new();
     let mut i = lo;
     while i < hi {
         let mut j = i;
         loop {
             let k = kind(j);
-            if k.is_opening_symbol() {
+            let last = if k.is_opening_symbol() {
                 let close = buf.get_matched_closing_token(TokenIndex::new(j));
                 if !close.is_valid() || close.value() <= j || close.value() >= hi {
                     return None;
                 }
                 j = close.value() + 1;
+                close.value()
             } else if k.is_closing_symbol() || k.is_file_end() {
                 return None;
             } else {
                 j += 1;
+                j - 1
+            };
+            if j >= hi {
+                break;
             }
-            if j >= hi || line(j) != line(j - 1) {
+            let before = cursor.line_of(last);
+            if cursor.line_of(j) != before {
                 break;
             }
         }
@@ -197,6 +205,32 @@ fn split(buf: &TokenizedBuffer, lo: i32, hi: i32) -> Option<Vec<(i32, i32)>> {
         i = j;
     }
     Some(out)
+}
+
+/// Lines of increasing token positions, without a search for each.
+struct Lines<'a> {
+    buf: &'a TokenizedBuffer,
+    line: usize,
+}
+
+impl<'a> Lines<'a> {
+    fn new(buf: &'a TokenizedBuffer, from: i32) -> Self {
+        let line = buf.get_line(TokenIndex::new(from)).value() as usize;
+        Self { buf, line }
+    }
+
+    /// The line of token `t`, which is not before any token asked about earlier.
+    fn line_of(&mut self, t: i32) -> usize {
+        let offset = self.buf.get_token_offset(TokenIndex::new(t));
+        while self
+            .buf
+            .try_get_line_info(dark_lang_common::lexer::token_buffer::LineIndex::new(self.line as i32 + 1))
+            .is_some_and(|next| next.start <= offset)
+        {
+            self.line += 1;
+        }
+        self.line
+    }
 }
 
 /// Groups consecutive ranges into chunks of about `target` tokens.

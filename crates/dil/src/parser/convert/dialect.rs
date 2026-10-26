@@ -359,7 +359,7 @@ impl Converter<'_> {
         block: BlockId,
         at: Where,
     ) -> Option<OpId> {
-        let dialect_id = match self.cst.node(node).op.map(|info| info.kind) {
+        let dialect_id = match self.cst.op_info(node).map(|info| info.kind) {
             Some(OpKind::Known { dialect, .. }) => dialect,
             // unknown to every dialect: the parser reported it
             _ => return None,

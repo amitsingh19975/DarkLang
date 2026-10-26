@@ -310,23 +310,35 @@ impl Module {
         })
     }
 
-    /// Appends a remapped fragment: its arenas go on the end, the ops it filled in replace their
-    /// placeholders, and the ops it put in each container block join that block's list.
-    pub fn absorb(&mut self, frag: Fragment) {
-        self.ops.extend_dense(frag.ops);
-        self.regions.extend_dense(frag.regions);
-        self.blocks.extend_dense(frag.blocks);
-        self.values.extend_dense(frag.values);
-        self.asm_operands.extend(frag.asm);
-        for span in frag.spans {
-            self.spans.add(span);
+    /// Appends remapped fragments, in order: their arenas go on the end (filled in by several
+    /// threads when there is a lot), the ops they filled in replace their placeholders, and the
+    /// ops they put in each container block join that block's list.
+    pub fn absorb_all(&mut self, frags: Vec<Fragment>) {
+        let (mut ops, mut regions, mut blocks, mut values) = (vec![], vec![], vec![], vec![]);
+        let mut rest = Vec::with_capacity(frags.len());
+        for f in frags {
+            ops.push(f.ops);
+            regions.push(f.regions);
+            blocks.push(f.blocks);
+            values.push(f.values);
+            rest.push((f.asm, f.spans, f.rewritten, f.containers));
         }
-        for (id, op) in frag.rewritten {
-            self.ops[id] = op;
-        }
-        for (block, ops) in frag.containers {
-            for op in ops {
-                self.append_op(block, op);
+        self.ops.extend_dense_par(ops);
+        self.regions.extend_dense_par(regions);
+        self.blocks.extend_dense_par(blocks);
+        self.values.extend_dense_par(values);
+        for (asm, spans, rewritten, containers) in rest {
+            self.asm_operands.extend(asm);
+            for span in spans {
+                self.spans.add(span);
+            }
+            for (id, op) in rewritten {
+                self.ops[id] = op;
+            }
+            for (block, ops) in containers {
+                for op in ops {
+                    self.append_op(block, op);
+                }
             }
         }
     }

@@ -318,15 +318,20 @@ pub(crate) fn convert_parallel(
         });
     });
 
+    let mut fragments = Vec::with_capacity(done.len());
+    let mut expected = master.module.marks().ops;
     for g in done {
-        assert_eq!(master.module.marks().ops, g.fragment.expected_base().ops);
-        master.module.absorb(g.fragment);
+        // the ids the groups were moved to are where they land
+        assert_eq!(expected, g.fragment.expected_base().ops);
+        expected += g.fragment.counts().ops;
+        fragments.push(g.fragment);
         master.symbol_defs.extend(g.defs);
         master.symbol_uses.extend(g.uses);
         for d in g.dialects {
             master.note_dialect_used(d);
         }
     }
+    master.module.absorb_all(fragments);
     master.resolve_symbols();
     master.finish_dialects();
     if master.has_error {

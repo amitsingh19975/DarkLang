@@ -69,9 +69,27 @@ fn is_type_kind(kind: NodeKind) -> bool {
 impl Converter<'_> {
     // MARK: Collecting
 
+    /// The children of `container` that collecting looks at: the ones that can hold more ops, and
+    /// ops that are a `type.def`, a `type.trait`, a `module` or have a generic header. Most ops
+    /// are none of these, so a pass over many is split across threads and keeps only the few.
+    fn relevant_children(&self, container: NodeId) -> Vec<NodeId> {
+        use rayon::prelude::*;
+        let (cst, buf) = (self.cst, &*self.buf);
+        let children = cst.children_of(container);
+        let pick = |c: &CstChild| match c {
+            CstChild::Node(n) if is_relevant(cst, buf, *n) => Some(*n),
+            _ => None,
+        };
+        if self.par && children.len() >= 16 * 1024 {
+            children.par_iter().filter_map(pick).collect()
+        } else {
+            children.iter().filter_map(pick).collect()
+        }
+    }
+
     /// Finds every `type.def` (inside `module`s too) and gives it a placeholder op.
     pub(super) fn collect_type_defs(&mut self, container: NodeId, table: &mut Vec<String>) {
-        for item in self.child_nodes(container) {
+        for item in self.relevant_children(container) {
             match self.kind(item) {
                 NodeKind::Op => {}
                 // a block or region around more ops
@@ -367,5 +385,43 @@ impl Converter<'_> {
             }
         }
         ok
+    }
+}
+
+/// Whether collecting has anything to do with `item` (see `relevant_children`); true when in
+/// doubt, so it only has to be right about the ops it rules out.
+fn is_relevant(cst: &Cst, buf: &TokenizedBuffer, item: NodeId) -> bool {
+    match cst.node(item).kind {
+        NodeKind::Region | NodeKind::Block => true,
+        NodeKind::Op => {
+            let (mut name, mut header) = (None, false);
+            for c in cst.children_of(item) {
+                if let CstChild::Node(n) = c {
+                    match cst.node(*n).kind {
+                        NodeKind::Name if name.is_none() => name = Some(*n),
+                        NodeKind::GenericHeader => header = true,
+                        _ => {}
+                    }
+                }
+            }
+            let Some(name) = name else {
+                return false;
+            };
+            let tokens = cst.children_of(name).iter().filter_map(|c| match c {
+                CstChild::Token(t) => Some(*t),
+                CstChild::Node(_) => None,
+            });
+            let mut tokens = tokens.peekable();
+            // written as a string: the generic form, which has no generic header or custom name
+            if tokens.peek().is_some_and(|&t| buf.get_kind(t) == IrTokenKind::StringLiteral) {
+                return false;
+            }
+            if header {
+                return true;
+            }
+            let text: String = tokens.map(|t| buf.get_token_text(t).into_owned()).collect();
+            matches!(text.as_str(), "type.def" | "type.trait" | "module")
+        }
+        _ => false,
     }
 }

@@ -54,14 +54,17 @@ pub struct CstNode {
     pub children: Span,
     pub token: TokenSpan,
 
-    /// Set only on nodes completed with `Marker::complete_op`.
-    pub op: Option<OpInfo>,
+    /// Set only on nodes completed with `Marker::complete_op`: 1 + the index into `Cst::ops`
+    /// (kept out of the node: most nodes are not ops, and `OpInfo` is most of a node's size).
+    pub op: Option<std::num::NonZeroU32>,
 }
 
 #[derive(Debug, Clone)]
 pub struct Cst {
     pub nodes: Vec<CstNode>,
     pub children: Vec<CstChild>,
+    /// What the op nodes are, indexed through `CstNode::op`.
+    pub ops: Vec<OpInfo>,
     pub root: NodeId,
 }
 
@@ -70,8 +73,14 @@ impl Cst {
         Self {
             nodes: Vec::new(),
             children: Vec::new(),
+            ops: Vec::new(),
             root: NodeId::ROOT,
         }
+    }
+
+    /// What the op node `id` is, if it is one.
+    pub fn op_info(&self, id: NodeId) -> Option<OpInfo> {
+        self.node(id).op.map(|i| self.ops[i.get() as usize - 1])
     }
 
     pub fn node(&self, id: NodeId) -> &CstNode {
@@ -109,7 +118,7 @@ impl Cst {
 
         let store = &buf.value_store;
 
-        match &node.op {
+        match &self.op_info(node_id) {
             Some(op) => writeln!(
                 f,
                 "{}{:?} [Op: {}]",
