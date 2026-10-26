@@ -24,7 +24,7 @@ pub enum ValueDef {
 }
 
 #[derive(Debug)]
-pub struct IrValue {
+pub struct Value {
     /// TypeId::INVALID until the type inference pass runs.
     pub ty: TypeId,
     pub def: ValueDef,
@@ -32,8 +32,7 @@ pub struct IrValue {
     /// Original source name
     pub name: IdentifierId,
 
-    /// True if this param or value is annotated with `#const`
-    pub is_const: bool,
-
     pub name_token: TokenSpanIndex,
+    /// Source span of the declaration that supplies this SSA value's type.
+    pub ty_token: TokenSpanIndex,
 }

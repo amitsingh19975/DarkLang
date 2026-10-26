@@ -1,21 +1,25 @@
 pub mod analysis;
-pub mod anchor;
-pub mod context;
+pub mod diagnostic;
 pub mod dominance;
 pub mod instrumentation;
 pub mod manager;
-pub mod op_ref;
 pub mod pass;
 pub mod pipeline;
-pub mod preservation;
-pub mod result;
+pub mod session;
+pub mod target;
 pub mod use_def;
 
-pub use anchor::OpAnchor;
-pub use context::PassContext;
-pub use manager::{OpPassManager, PassManager};
-pub use op_ref::{OpRef, OpRefMut};
-pub use pass::Pass;
-pub use pipeline::{PassRegistry, PipelineError, PipelineParser};
-pub use preservation::AnalysisPreservation;
-pub use result::PassResult;
+pub use crate::parser::rewrite::ChangeSet;
+pub use crate::parser::rewrite::UseDefInfo;
+pub use analysis::{Analysis, AnalysisManager};
+pub use diagnostic::{
+    IrDiagnosticConverter, IrDiagnosticLoc, PassDiagnostics, TokenDiagnosticConverter,
+    TokenSpanDiagnosticConverter, intern_token_loc, token_source_span,
+};
+pub use dominance::{CfgNode, DominanceInfo, RegionCfg};
+pub use instrumentation::{PassEvent, PassInstrumentation, PassStatus};
+pub use manager::PassManager;
+pub use pass::{Pass, PassFailure, PassResult};
+pub use pipeline::{Pipeline, PipelineStep};
+pub use session::PassSession;
+pub use target::PassTarget;

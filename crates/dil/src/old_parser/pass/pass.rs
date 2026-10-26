@@ -1,37 +1,24 @@
-use dark_lang_common::lexer::token_buffer::TokenIndex;
-use dark_lang_diagnostics::emitter::Emitter;
+use crate::parser::{ir::ids::OpId, pass::session::PassSession};
 
-use super::{
-    analysis::AnalysisManager,
-    anchor::OpAnchor,
-    context::PassContext,
-    op_ref::{OpRef, OpRefMut},
-    preservation::AnalysisPreservation,
-    result::PassResult,
-};
+/// Stops pipeline execution after the pass has emitted its diagnostic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PassFailure;
 
-pub trait Pass: 'static {
+impl From<crate::parser::rewrite::RewriteFailure> for PassFailure {
+    fn from(_: crate::parser::rewrite::RewriteFailure) -> Self {
+        Self
+    }
+}
+
+pub type PassResult<T = ()> = Result<T, PassFailure>;
+
+/// One transformation or verification stage.
+///
+/// Target selection belongs to the containing pipeline. This keeps a pass
+/// reusable at different nesting levels without embedding traversal policy in
+/// the pass itself.
+pub trait Pass: Send + 'static {
     fn name(&self) -> &'static str;
 
-    /// Return the anchor used by the default `matches()` impl.
-    fn anchor(&self) -> OpAnchor;
-
-    /// Determines which IR nodes this pass runs on.
-    /// Override for custom matching logic beyond simple anchor types.
-    fn matches(&self, op: OpRef<'_>) -> bool {
-        self.anchor().matches(op)
-    }
-
-    fn run(
-        &mut self,
-        op: OpRefMut<'_>,
-        am: &mut AnalysisManager,
-        ctx: &mut PassContext,
-        emitter: &Emitter<'_, TokenIndex>,
-    ) -> PassResult;
-
-    /// Declare which analyses survive this pass (default: none — invalidate all).
-    fn preserved_analyses(&self) -> AnalysisPreservation {
-        AnalysisPreservation::none()
-    }
+    fn run(&mut self, target: OpId, session: &mut PassSession<'_>) -> PassResult;
 }

@@ -1,56 +1,54 @@
-use std::any::{Any, TypeId as StdTypeId};
-
 use dark_lang_common::concurrent_pool::ConcurrentPool;
 use dashmap::DashMap;
 use parking_lot::RwLock;
+use std::any::{Any, TypeId as StdTypeId};
 
-use crate::old_parser::op::{ArcDialect, DialectRegistry};
+use crate::parser_v2::{
+    dialect_reg::{ArcDialect, DialectRegistry},
+    dialects::register_builtins,
+};
 
 use super::{
-    attr::{IrAttrDict, IrAttrKey, IrAttrValue},
+    attr::{AttrDict, AttrKey, AttrValue},
     ids::{AttrId, TypeId},
-    types::IrType,
+    types::Type,
 };
 
 pub struct Context {
     pub arena: bumpalo::Bump,
     pub dialects: RwLock<DialectRegistry>,
-    pub types: ConcurrentPool<IrType, TypeId>,
-    pub attrs: ConcurrentPool<IrAttrDict, AttrId>,
+    pub types: ConcurrentPool<Type, TypeId>,
+    pub attrs: ConcurrentPool<AttrDict, AttrId>,
+
     /// Per-dialect extension stores, keyed by the store's concrete `TypeId`.
     /// Each value is an `Arc<T>` where `T: Default + Any + Send + Sync`.
     /// Access via `ctx.extension::<T>()` — lazily created on first call.
     pub extensions: DashMap<StdTypeId, std::sync::Arc<dyn Any + Send + Sync>>,
-    /// Lowered register-bytecode functions, indexed by `VmFunctionIndex`. A
-    /// `#const` `FuncInfo` whose SSA body was replaced points here (no dedup —
-    /// each instance is distinct).
-    pub vm_funcs: boxcar::Vec<crate::vm::VmFunction>,
+    // /// Lowered register-bytecode functions, indexed by `VmFunctionIndex`. A
+    // /// `#const` `FuncInfo` whose SSA body was replaced points here (no dedup —
+    // /// each instance is distinct).
+    // pub vm_funcs: boxcar::Vec<crate::vm::VmFunction>,
 }
 
 impl Context {
     pub fn new() -> Self {
-        Self {
+        let mut dialects = DialectRegistry::new();
+        register_builtins(&mut dialects);
+        let ctx = Self {
             arena: bumpalo::Bump::new(),
-            dialects: Default::default(),
+            dialects: dialects.into(),
             types: ConcurrentPool::new(),
             attrs: ConcurrentPool::new(),
             extensions: DashMap::new(),
-            vm_funcs: boxcar::Vec::new(),
-        }
-    }
-
-    /// Store a lowered `VmFunction`, returning its `VmFunctionIndex`.
-    pub fn add_vm_func(&self, f: crate::vm::VmFunction) -> super::ids::VmFunctionIndex {
-        use dark_lang_common::index::Index;
-        super::ids::VmFunctionIndex::from_raw(self.vm_funcs.push(f) as i32)
-    }
-
-    /// The `VmFunction` at `idx`.
-    pub fn vm_func(&self, idx: super::ids::VmFunctionIndex) -> &crate::vm::VmFunction {
-        use dark_lang_common::index::Index;
-        self.vm_funcs
-            .get(idx.index())
-            .expect("valid VmFunctionIndex")
+            // vm_funcs: boxcar::Vec::new(),
+        };
+        // Reserve the well-known type slots so `TypeId::PENDING`/`POISON` are
+        // stable and `is_pending`/`is_poison` are a single id comparison.
+        let pending = ctx.intern_type(Type::Pending);
+        let poison = ctx.intern_type(Type::Poison);
+        debug_assert_eq!(pending, TypeId::PENDING);
+        debug_assert_eq!(poison, TypeId::POISON);
+        ctx
     }
 
     /// Get (or lazily create) a dialect extension store.
@@ -67,34 +65,43 @@ impl Context {
             .expect("extension TypeId mismatch — impossible")
     }
 
-    pub fn intern_type(&self, ty: IrType) -> TypeId {
+    pub fn intern_type(&self, ty: Type) -> TypeId {
         self.types.intern(ty)
     }
 
-    pub fn get_type(&self, id: TypeId) -> Option<&IrType> {
-        self.types.try_get(id)
+    /// Qualify `inner` with `!const`. The qualifier is a transparent bit on the
+    /// id (not a distinct interned `Type`), so this is idempotent for free:
+    /// `const(const(x))` == `const(x)`.
+    pub fn intern_const(&self, inner: TypeId) -> TypeId {
+        inner.with_const()
+    }
+
+    /// The underlying `Type`. `!const` is transparent, so a const id resolves to
+    /// its base type — callers that care about const-ness test [`TypeId::is_const`].
+    pub fn get_type(&self, id: TypeId) -> Option<&Type> {
+        self.types.try_get(id.base())
     }
 
     pub fn is_pending(&self, id: TypeId) -> bool {
-        matches!(self.types.try_get(id), Some(IrType::Pending))
+        id.base() == TypeId::PENDING
     }
 
     pub fn is_poison(&self, id: TypeId) -> bool {
-        matches!(self.types.try_get(id), Some(IrType::Poison))
+        id.base() == TypeId::POISON
     }
 
-    pub fn intern_attr(&self, dict: IrAttrDict) -> AttrId {
+    pub fn intern_attr(&self, dict: AttrDict) -> AttrId {
         if dict.is_empty() {
             return AttrId::INVALID;
         }
         self.attrs.intern(dict)
     }
 
-    pub fn get_attr(&self, id: AttrId) -> Option<&IrAttrDict> {
+    pub fn get_attr(&self, id: AttrId) -> Option<&AttrDict> {
         self.attrs.try_get(id)
     }
 
-    pub fn get_attr_key(&self, id: AttrId, key: &IrAttrKey) -> Option<&IrAttrValue> {
+    pub fn get_attr_key(&self, id: AttrId, key: &AttrKey) -> Option<&AttrValue> {
         self.get_attr(id)?
             .iter()
             .find(|(k, _)| k == key)

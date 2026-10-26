@@ -1,100 +1,63 @@
 use dark_lang_adt::arena::Arena;
 use dark_lang_common::value_store::{IdentifierId, StringLiteralId, ValueStore};
 
-use crate::old_parser::{TokenizedBuffer, op::DialectRegistry};
-
-use super::{
-    attr::IrAttrValue,
-    block::{Block, IrAggregateDef, Op, OpDetail, Region, RegionKind},
-    dialect::IrDialectDecl,
-    func::FuncInfo,
-    ids::{AggregateId, AttrId, BlockId, FuncId, OpId, RegionId, TypeId, ValueId},
-    loc::{TokenSpan, TokenSpanIndex},
-    types::IrTypeParam,
-    value::IrValue,
+use crate::{
+    lexer::lex::TokenizedBuffer,
+    parser_v2::{
+        dialect_reg::{ArcDialect, DialectId, DialectRegistry},
+        op_flags::OpFlags,
+    },
 };
 
-#[derive(Debug, Clone)]
-pub enum IrAliasValue {
-    /// !Vec3 = !array(!f32, 3)
-    Type(TypeId, TokenSpanIndex),
-    /// @Main = @main
-    Global(IdentifierId, TokenSpanIndex),
-    /// #Message = "Hello"
-    StrLit(StringLiteralId, TokenSpanIndex),
-    /// #attr = { cpu = "x86" }
-    AttrValue(IrAttrValue, TokenSpanIndex),
-    /// A dialect-defined value whose structure the native IR does not interpret.
-    Dialect {
-        kind: StringLiteralId,
-        dialect: &'static str,
-        token: TokenSpanIndex,
-        payload: u64,
-        resolved: bool,
-    },
-}
+use super::{
+    alias::Alias,
+    dialect::DialectDecl,
+    func::FuncInfo,
+    ids::{AttrId, BlockId, FuncId, OpId, RegionId, ValueId},
+    loc::{TokenSpan, TokenSpanIndex},
+    op::{Block, Op, Region},
+    value::Value,
+};
 
-impl IrAliasValue {
-    pub fn resolve_dialect(&mut self, p: u64) {
-        if let Self::Dialect {
-            payload, resolved, ..
-        } = self
-        {
-            *payload = p;
-            *resolved = true;
-        }
-    }
-}
-
+/// Owns the IR produced for one source buffer.
+///
+/// Operations, regions, blocks, and values live in arenas and refer to each
+/// other by stable IDs. The root is itself an operation; its first block is the
+/// top-level symbol scope where functions and globals are placed.
 #[derive(Debug)]
-pub struct IrAlias {
-    pub name: IdentifierId,
-    pub value: IrAliasValue,
-    /// Source token of the alias name (first identifier token after the sigil).
-    pub name_token: TokenSpanIndex,
-    /// Parameters of a parameterized type alias (`!Pair(%T: !type, %U: !type)`).
-    /// Empty for plain aliases. The `value` body references these by
-    /// `IrType::TypeParam(name)`; they are substituted at resolve time.
-    pub params: Vec<IrTypeParam>,
-}
-
-/// The IR module - an arena of ops, regions, blocks, and values, plus a symbol
-/// table. Module / functions / globals are all `Op`s; the module op is `root`.
-#[derive(Debug)]
-pub struct IrModule {
+pub struct Module {
     pub buf: TokenizedBuffer,
-    pub dialects: DialectRegistry,
-
+    pub local_dialects: DialectRegistry,
     pub ops: Arena<Op, OpId>,
     pub regions: Arena<Region, RegionId>,
     pub blocks: Arena<Block, BlockId>,
-    pub values: Arena<IrValue, ValueId>,
-    /// Dense typed detail for func-like ops, referenced by `OpDetail::Func`.
+    pub values: Arena<Value, ValueId>,
+
+    /// Function-specific data kept out of the generic operation representation.
     pub funcs: ValueStore<FuncInfo, FuncId>,
-    /// Interned source spans.
+
+    /// Source spans shared by IR nodes.
     pub token_spans: ValueStore<TokenSpan, TokenSpanIndex>,
 
-    /// The root module op.
+    /// The synthetic `builtin.module` operation at the top of the IR tree.
     pub root: OpId,
 
-    /// The triple this module is compiled for. Drives `cfg` evaluation
-    /// (conditional compilation) + codegen. Defaults to the host; set when
-    /// cross-compiling. Distinct from the comptime VM's *host* arch.
+    /// The target used by conditional compilation and code generation. It
+    /// defaults to the current machine, but callers may replace it when cross
+    /// compiling. This is separate from the host running compile-time code.
     pub target: dark_lang_features::triple::TargetTriple,
 
-    /// Dense nominal-aggregate detail (struct/union bodies), keyed by `AggregateId`.
-    pub aggregates: ValueStore<IrAggregateDef, AggregateId>,
-
     // MARK: Module-level side declarations
-    pub aliases: Vec<IrAlias>,
-    pub dialect_decls: Vec<IrDialectDecl>,
+    pub aliases: Vec<Alias>,
+    pub dialect_decls: Vec<DialectDecl>,
+    // !MARK
 }
 
-impl IrModule {
+impl Module {
     pub fn new(buf: TokenizedBuffer, reg: DialectRegistry) -> Self {
         let mut m = Self {
             buf,
-            dialects: reg,
+            local_dialects: reg,
             ops: Arena::new(),
             regions: Arena::new(),
             blocks: Arena::new(),
@@ -103,7 +66,7 @@ impl IrModule {
             token_spans: ValueStore::new(),
             root: OpId::INVALID,
             target: dark_lang_features::triple::TargetTriple::current(),
-            aggregates: ValueStore::new(),
+            // aggregates: ValueStore::new(),
             aliases: Vec::new(),
             dialect_decls: Vec::new(),
         };
@@ -111,97 +74,106 @@ impl IrModule {
         m
     }
 
-    /// Create the root module op with one SsaCfg-free graph region + entry block.
+    /// Resolves a dialect ID in the registries visible to this module.
+    ///
+    /// Module-local dialects take precedence over dialects registered on the
+    /// shared context. A local registry uses a distinct registry ID, so an ID
+    /// can only resolve in the scope that created it.
+    pub fn resolve_dialect(
+        &self,
+        ctx: &super::context::Context,
+        id: DialectId,
+    ) -> Option<ArcDialect> {
+        self.local_dialects
+            .get_dialect(id)
+            .or_else(|| ctx.dialects.read().get_dialect(id))
+    }
+
+    /// Builds the synthetic root and its single top-level block.
     fn init_root(&mut self) {
         let name = self.intern_string("builtin.module");
         let mut op = Op::new(name);
-        // module is isolated-from-above (nothing above it) and the root symbol
-        // scope (holds top-level `@`-named symbols).
-        op.flags |= crate::old_parser::op::OpFlags::ISOLATED_FROM_ABOVE
-            | crate::old_parser::op::OpFlags::IS_SYMBOL_TABLE;
+        op.flags |= OpFlags::ISOLATED_FROM_ABOVE | OpFlags::SYMBOL_TABLE;
+
         let root = self.ops.insert(op);
         self.root = root;
 
         let region = self.regions.insert(Region {
-            blocks: Vec::new(),
-            kind: RegionKind::Graph,
+            blocks: vec![],
+            kind: super::op::RegionKind::Graph,
             parent: root,
-            params: Vec::new(),
-            ret: Vec::new(),
+            params: vec![],
+            ret: vec![],
         });
+
         let label = self.intern_ident("<module>");
         let block = self.blocks.insert(Block {
             label,
             label_token: TokenSpanIndex::INVALID,
-            args: Vec::new(),
+            args: vec![],
             first: OpId::INVALID,
             last: OpId::INVALID,
-            preds: Vec::new(),
+            preds: vec![],
             attrs: AttrId::INVALID,
             parent: region,
         });
+
         self.regions[region].blocks.push(block);
         self.ops[root].regions.push(region);
     }
 
-    /// The single block of the root module op - where top-level ops live.
+    /// Returns the block that contains the module's top-level operations.
     pub fn module_block(&self) -> BlockId {
         let region = self.ops[self.root].regions[0];
         self.regions[region].blocks[0]
     }
 
-    /// Direct child ops of a single-region, single-block module-like op (root or
-    /// a nested `module`). Returns the ops of its first region's first block;
-    /// empty if the op has no region/block. Used to walk a symbol scope's
-    /// immediate members.
+    /// Iterates the immediate children of a module-like operation.
+    ///
+    /// An operation without a region or block simply produces an empty
+    /// iterator, which makes this convenient for generic tree walks.
     pub fn body_ops(&self, op: OpId) -> BlockOps<'_> {
         let block = self.ops[op]
             .regions
             .first()
-            .and_then(|&r| self.regions[r].blocks.first().copied());
-        match block {
-            Some(b) => self.block_ops(b),
-            None => BlockOps {
-                module: self,
-                cur: OpId::INVALID,
-            },
+            .and_then(|&region| self.regions[region].blocks.first().copied());
+
+        BlockOps {
+            module: self,
+            current: block.map_or(OpId::INVALID, |block| self.blocks[block].first),
         }
     }
 
-    //  MARK: Intrusive op-list surgery
-    /// Iterate a block's ops in order (walks `Op::next`). Borrows the module
-    /// immutably for the walk; collect first if the body mutates the module.
+    // MARK: Operation lists
+
+    /// Iterates over a block's operations in source order.
     pub fn block_ops(&self, block: BlockId) -> BlockOps<'_> {
         BlockOps {
             module: self,
-            cur: self.blocks[block].first,
+            current: self.blocks[block].first,
         }
     }
 
-    /// First op of a block (`INVALID` if empty).
     pub fn block_first(&self, block: BlockId) -> OpId {
         self.blocks[block].first
     }
 
-    /// Last op of a block (`INVALID` if empty) — the terminator slot.
     pub fn block_last(&self, block: BlockId) -> OpId {
         self.blocks[block].last
     }
 
-    /// True if a block has no ops.
     pub fn block_is_empty(&self, block: BlockId) -> bool {
         !self.blocks[block].first.is_valid()
     }
 
-    /// Append `op` to the tail of `block`'s op list. Sets `op.parent`. O(1).
+    /// Appends an operation to a block and updates both sibling links.
     pub fn append_op(&mut self, block: BlockId, op: OpId) {
         let last = self.blocks[block].last;
-        {
-            let o = &mut self.ops[op];
-            o.parent = block;
-            o.prev = last;
-            o.next = OpId::INVALID;
-        }
+        let new_op = &mut self.ops[op];
+        new_op.parent = block;
+        new_op.prev = last;
+        new_op.next = OpId::INVALID;
+
         if last.is_valid() {
             self.ops[last].next = op;
         } else {
@@ -210,19 +182,17 @@ impl IrModule {
         self.blocks[block].last = op;
     }
 
-    /// Splice `op` in immediately after `anchor` (same block). O(1).
+    /// Inserts an operation immediately after another operation in the same block.
     pub fn insert_op_after(&mut self, anchor: OpId, op: OpId) {
-        let (block, next) = {
-            let a = &self.ops[anchor];
-            (a.parent, a.next)
-        };
-        {
-            let o = &mut self.ops[op];
-            o.parent = block;
-            o.prev = anchor;
-            o.next = next;
-        }
+        let block = self.ops[anchor].parent;
+        let next = self.ops[anchor].next;
+
+        let new_op = &mut self.ops[op];
+        new_op.parent = block;
+        new_op.prev = anchor;
+        new_op.next = next;
         self.ops[anchor].next = op;
+
         if next.is_valid() {
             self.ops[next].prev = op;
         } else {
@@ -230,19 +200,17 @@ impl IrModule {
         }
     }
 
-    /// Splice `op` in immediately before `anchor` (same block). O(1).
+    /// Inserts an operation immediately before another operation in the same block.
     pub fn insert_op_before(&mut self, anchor: OpId, op: OpId) {
-        let (block, prev) = {
-            let a = &self.ops[anchor];
-            (a.parent, a.prev)
-        };
-        {
-            let o = &mut self.ops[op];
-            o.parent = block;
-            o.prev = prev;
-            o.next = anchor;
-        }
+        let block = self.ops[anchor].parent;
+        let prev = self.ops[anchor].prev;
+
+        let new_op = &mut self.ops[op];
+        new_op.parent = block;
+        new_op.prev = prev;
+        new_op.next = anchor;
         self.ops[anchor].prev = op;
+
         if prev.is_valid() {
             self.ops[prev].next = op;
         } else {
@@ -250,13 +218,15 @@ impl IrModule {
         }
     }
 
-    /// Unlink `op` from its block's list (does not free the arena slot). Clears
-    /// the op's links and parent. O(1). Pair with `ops.remove(op)` to erase.
+    /// Detaches an operation without removing its arena slot.
+    ///
+    /// The operation can be inserted elsewhere afterwards. Its parent and
+    /// sibling links are cleared before this method returns.
     pub fn unlink_op(&mut self, op: OpId) {
-        let (prev, next, block) = {
-            let o = &self.ops[op];
-            (o.prev, o.next, o.parent)
-        };
+        let prev = self.ops[op].prev;
+        let next = self.ops[op].next;
+        let block = self.ops[op].parent;
+
         if prev.is_valid() {
             self.ops[prev].next = next;
         } else if block.is_valid() {
@@ -267,119 +237,170 @@ impl IrModule {
         } else if block.is_valid() {
             self.blocks[block].last = prev;
         }
-        let o = &mut self.ops[op];
-        o.prev = OpId::INVALID;
-        o.next = OpId::INVALID;
-        o.parent = BlockId::INVALID;
+
+        let detached = &mut self.ops[op];
+        detached.parent = BlockId::INVALID;
+        detached.prev = OpId::INVALID;
+        detached.next = OpId::INVALID;
     }
 
-    //  MARK: Arena builders
+    /// Removes an operation and all regions nested inside it.
+    ///
+    /// The operation is unlinked from its block before its arena slot is
+    /// released. Result values are deliberately left alone: removing those
+    /// safely requires the use-def information maintained by the rewriter.
+    pub fn remove_op(&mut self, op: OpId) -> Option<Op> {
+        let regions = self.ops.get(op)?.regions.clone();
+        self.unlink_op(op);
+
+        for region in regions {
+            self.remove_region(region);
+        }
+
+        self.ops.remove(op)
+    }
+
+    /// Removes a block and the complete operation tree contained in it.
+    pub fn remove_block(&mut self, block: BlockId) -> Option<Block> {
+        let parent = self.blocks.get(block)?.parent;
+
+        if let Some(region) = self.regions.get_mut(parent) {
+            region.blocks.retain(|&candidate| candidate != block);
+        }
+
+        while let Some(first) = self
+            .blocks
+            .get(block)
+            .map(|current| current.first)
+            .filter(|first| first.is_valid())
+        {
+            self.remove_op(first);
+        }
+
+        self.blocks.remove(block)
+    }
+
+    /// Removes a region, including every block and operation below it.
+    pub fn remove_region(&mut self, region: RegionId) -> Option<Region> {
+        let current = self.regions.get(region)?;
+        let parent = current.parent;
+        let blocks = current.blocks.clone();
+
+        if let Some(op) = self.ops.get_mut(parent) {
+            op.regions.retain(|&candidate| candidate != region);
+        }
+
+        for block in blocks {
+            self.remove_block(block);
+        }
+
+        self.regions.remove(region)
+    }
+
+    // MARK: Arena helpers
+
     pub fn add_op(&mut self, op: Op) -> OpId {
         self.ops.insert(op)
     }
+
     pub fn add_region(&mut self, region: Region) -> RegionId {
         self.regions.insert(region)
     }
+
     pub fn add_block(&mut self, block: Block) -> BlockId {
         self.blocks.insert(block)
     }
-    pub fn add_value(&mut self, value: IrValue) -> ValueId {
+
+    pub fn add_value(&mut self, value: Value) -> ValueId {
         self.values.insert(value)
     }
+
     pub fn add_func(&mut self, info: FuncInfo) -> FuncId {
         self.funcs.add(info)
     }
-    pub fn add_aggregate(&mut self, def: IrAggregateDef) -> AggregateId {
-        self.aggregates.add(def)
-    }
-    pub fn aggregate_info(&self, id: AggregateId) -> &IrAggregateDef {
-        self.aggregates.get(&id)
-    }
 
-    //  MARK: Arena accessors
     pub fn op(&self, id: OpId) -> &Op {
         &self.ops[id]
     }
+
     pub fn op_mut(&mut self, id: OpId) -> &mut Op {
         &mut self.ops[id]
     }
+
     pub fn region(&self, id: RegionId) -> &Region {
         &self.regions[id]
     }
+
     pub fn region_mut(&mut self, id: RegionId) -> &mut Region {
         &mut self.regions[id]
     }
+
     pub fn block(&self, id: BlockId) -> &Block {
         &self.blocks[id]
     }
+
     pub fn block_mut(&mut self, id: BlockId) -> &mut Block {
         &mut self.blocks[id]
     }
-    pub fn value(&self, id: ValueId) -> &IrValue {
+
+    pub fn value(&self, id: ValueId) -> &Value {
         &self.values[id]
     }
-    pub fn value_mut(&mut self, id: ValueId) -> &mut IrValue {
+
+    pub fn value_mut(&mut self, id: ValueId) -> &mut Value {
         &mut self.values[id]
     }
+
     pub fn func(&self, id: FuncId) -> &FuncInfo {
         self.funcs.get(&id)
     }
+
     pub fn func_mut(&mut self, id: FuncId) -> &mut FuncInfo {
         self.funcs.get_mut(&id)
     }
 
-    /// Resolve an op's `Func` detail, if any.
+    /// Returns the function metadata attached to an operation, if it has any.
     pub fn op_func(&self, id: OpId) -> Option<&FuncInfo> {
         match self.ops[id].detail {
-            OpDetail::Func(fid) => Some(self.funcs.get(&fid)),
-            OpDetail::None | OpDetail::Vm(_) => None,
+            super::op::OpDetail::Func(func) => Some(self.funcs.get(&func)),
+            super::op::OpDetail::None => None,
         }
     }
 
-    /// The integer opcode of a `vm.*` op, if this op is one. Hot-path dispatch
-    /// (interpreter / encoder / lowering) reads this instead of the op-name.
-    pub fn op_vm(&self, id: OpId) -> Option<crate::old_parser::ops::vm::VmOp> {
-        match self.ops[id].detail {
-            OpDetail::Vm(code) => Some(code),
-            _ => None,
-        }
-    }
-
-    //  MARK: Interning passthroughs
+    // MARK: Interning
     pub fn intern_ident(&self, name: &str) -> IdentifierId {
-        self.buf
-            .value_store
-            .write()
-            .expect("write lock")
-            .identifiers()
-            .intern(name)
+        self.buf.value_store.identifiers().intern(name)
     }
 
     pub fn intern_string(&self, s: &str) -> StringLiteralId {
-        self.buf
-            .value_store
-            .write()
-            .expect("write lock")
-            .string_literals()
-            .intern(s)
+        self.buf.value_store.string_literals().intern(s)
     }
 
     /// Intern an integer literal into the shared store, returning its `IntId`.
     /// Used to synthesize `arith.const` integer operands (e.g. target-op folding).
     pub fn intern_int(&self, n: i64) -> dark_lang_common::value_store::IntId {
-        self.buf
-            .value_store
-            .write()
-            .expect("write lock")
-            .get_ints_mut()
-            .add(rug::Integer::from(n))
+        self.buf.value_store.intern_int(rug::Integer::from(n))
     }
 
     /// Read an interned integer literal as `i64` (`None` if absent or it doesn't
     /// fit). Used by constant folding.
     pub fn get_int(&self, id: dark_lang_common::value_store::IntId) -> Option<i64> {
-        let guard = self.buf.value_store.read().expect("read lock");
-        guard.get_ints().try_get(&id).and_then(|i| i.to_i64())
+        self.buf
+            .value_store
+            .try_get_int(&id)
+            .and_then(|i| i.to_i64())
+    }
+
+    /// Full-precision numeric access for semantic validation and folding.
+    pub fn integer(&self, id: dark_lang_common::value_store::IntId) -> Option<&rug::Integer> {
+        self.buf.value_store.try_get_int(&id)
+    }
+
+    pub fn real(
+        &self,
+        id: dark_lang_common::value_store::RealId,
+    ) -> Option<&dark_lang_common::value_store::Real> {
+        self.buf.value_store.try_get_real(&id)
     }
 
     pub fn intern_token_span(&mut self, span: TokenSpan) -> TokenSpanIndex {
@@ -387,45 +408,48 @@ impl IrModule {
     }
 
     pub fn get_ident(&self, id: IdentifierId) -> &'static str {
-        self.buf
-            .value_store
-            .write()
-            .expect("read lock")
-            .identifiers_ref()
-            .get(id)
+        self.buf.value_store.identifiers_ref().get(id)
     }
 
     pub fn get_string(&self, id: StringLiteralId) -> &'static str {
-        self.buf
-            .value_store
-            .write()
-            .expect("read lock")
-            .string_literals_ref()
-            .get(id)
+        self.buf.value_store.string_literals_ref().get(id)
+    }
+
+    /// Render a type to its surface string. Delegates to the generic dumper, so
+    /// names (via this module's value store) and dialect-owned type syntax (via
+    /// `ctx`'s dialect registry) are resolved. Use in diagnostics instead of
+    /// `Debug`.
+    pub fn type_to_string(&self, ctx: &super::context::Context, id: super::ids::TypeId) -> String {
+        let mut out = String::new();
+        let _ = super::dumper::Writer::new(&mut out).write_type(ctx, self, id);
+        out
     }
 
     pub fn get_token_span(&self, index: TokenSpanIndex) -> TokenSpan {
         *self.token_spans.get(&index)
     }
+    // !MARK
 }
 
-/// Forward iterator over a block's ops, walking the intrusive `Op::next` links.
-/// Yields `OpId`s; resolve with `module.op(id)`. Holds an immutable borrow of
-/// the module — collect into a `Vec` before mutating during a walk.
+/// A forward iterator over the intrusive operation list in a block.
+///
+/// It borrows the module for the duration of the walk. If the walk needs to
+/// mutate the module, collect the IDs first and then perform the edits.
 pub struct BlockOps<'m> {
-    module: &'m IrModule,
-    cur: OpId,
+    module: &'m Module,
+    current: OpId,
 }
 
 impl Iterator for BlockOps<'_> {
     type Item = OpId;
 
-    fn next(&mut self) -> Option<OpId> {
-        if !self.cur.is_valid() {
+    fn next(&mut self) -> Option<Self::Item> {
+        if !self.current.is_valid() {
             return None;
         }
-        let id = self.cur;
-        self.cur = self.module.op(id).next;
-        Some(id)
+
+        let op = self.current;
+        self.current = self.module.ops[op].next;
+        Some(op)
     }
 }

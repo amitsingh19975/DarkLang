@@ -1,104 +1,85 @@
+use std::fmt::Display;
+
 use dark_lang_common::value_store::{IdentifierId, StringLiteralId};
 
+use crate::parser::{dialect::DialectPayload, dialect_reg::DialectId};
+
 use super::{
-    attr::IrAttrValue,
-    ids::{AggregateId, AttrId, TypeId},
-    operand::IrOperand,
+    attr::AttrValue,
+    ids::{AttrId, TypeId},
+    operand::Operand,
 };
 
-/// A single argument to a generic type: either a type or an attribute value.
-///
-/// Used in `IrType::Generic` to allow mixed params like
-/// `mem.ref<!i32, #layout { stride = 1 }>` or `!Foo<!i32, #my_alias>`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum IrTypeArg {
+pub enum TypeArg {
     Type(TypeId),
-    /// An attribute type arg — `#name { ... }` or `#alias`.
-    /// The name and body are encoded in the `IrAttrValue::Dialect` variant.
-    Attr(IrAttrValue),
+    Attr(AttrValue),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum IrType {
+pub enum Type {
     Unit,
     Bool,
     Never,
+
     /// Signless integer — `i8`, `i16`, `i32`, `i64`, `i128`, etc.
-    /// Sign semantics are carried by ops (`arith.divsi` vs `arith.divui`).
     Integer(u32),
     Float(FloatKind),
 
     Ptr(TypeId),
-    Array(TypeId, ArrayDim),
+    Array(TypeId, Dim),
     Vec(TypeId, VecDim),
-    /// `!mem.ref<!i32, ?, ?, layout = #map, space = 1>`
-    /// Third field: named attrs dict (layout, space, …). `AttrId::INVALID` = none.
-    Memref(TypeId, Vec<MemrefDim>, AttrId),
-    Tensor(TypeId, Vec<TensorDim>),
+
+    Memref(TypeId, Vec<Dim>, AttrId),
+    Tensor(TypeId, Vec<Dim>),
     Tuple(Vec<TypeId>),
     Complex(TypeId),
-    FuncType {
-        inputs: Vec<TypeId>,
-        outputs: Vec<TypeId>,
+    FuncType(TypeSig),
+
+    /// `struct.def { x: !T }` / `union.def { … }` — a STRUCTURAL aggregate.
+    /// Identity is `(kind, fields)`, like `Tuple` but with named fields; a
+    /// nominal name comes only from the alias that binds it. Recursion is
+    /// expressed by a field going through `!ptr(!Name)` — the alias resolver's
+    /// cycle detection keeps the self-reference as an unexpanded `Named` handle.
+    Aggregate {
+        kind: AggregateKind,
+        fields: Vec<AggregateField>,
     },
 
-    // == Indexing integer
-    // !index — platform-width integer used for indexing.
-    // Equivalent to MLIR's `index` type.
+    /// '!index' - platform-width integer
     Index,
-
-    // == None type
-    // !none — absence of a value (distinct from !unit).
-    // Used by ML frameworks to represent "no tensor".
+    /// '!none' - absence-of-value
     None,
 
-    // == Top type
-    // !any — top of the assignability lattice: `T <: any` for every T.
-    // Dynamic / type-erased slot; at runtime a `(type_id, payload)` fat value
-    // (erased-config box). Distinct from `TypeVal` (`!type` = a value that IS a
-    // type) — `any` = a value of unknown type.
+    /// '!any'
     Any,
 
-    // == Opaque dialect type
-    // !opaque<"dialect_namespace", "type_data">
-    // Escape hatch that lets a dialect embed an arbitrary type string
-    // without a full type parser, similar to MLIR's OpaqueType.
+    /// !opaque<"dialect_namespace", "type_data">
     Opaque {
         namespace: StringLiteralId,
         data: StringLiteralId,
     },
 
     Named(IdentifierId),
-    /// `!Name<arg, arg, ...>` where each arg is a type or an attribute.
-    /// e.g. `!Vec<!i32>`, `!mem.ref<!f32, #layout { stride = 1 }>`
-    Generic(IdentifierId, Vec<IrTypeArg>),
 
-    /// A nominal aggregate type — `struct.def`/`union.def` (`!Pair = struct.def
-    /// {...}`). Identity is the `AggregateId` (by-name/nominal), NOT structural
-    /// over fields, so recursive aggregates (`!Node` containing `!ptr(!Node)`)
-    /// intern finitely. The body (fields, type params, kind) lives in
-    /// `IrModule::aggregates`.
-    Aggregate(AggregateId),
+    /// `!Name(arg, arg, ...)` where each arg is a type or an attribute.
+    /// e.g. `!Vec(!i32)`, `!mem.ref(!f32, #layout { stride = 1 })`
+    Generic(IdentifierId, Vec<TypeArg>),
 
-    // == Type Values
-    // !type — a compile-time type value. ALWAYS comptime: a `!type` never exists
-    // at runtime, so any computation over one runs at compile time.
-    // Runtime reflection / RTTI is a separate, explicit `!ptr<!TypeInfo>` — a
-    // pointer to a materialised type-info struct, not a `!type`.
-    //   %T : !type            - compile-time type value (monomorphization, type computation)
+    /// !type — a compile-time type value. ALWAYS comptime: a `!type` never exists
+    /// at runtime, so any computation over one runs at compile time.
     TypeVal,
 
-    // == Generic type parameter
-    // Example:
-    //   fn.generic @alloc($T) -> !ptr<!T>
-    //   — the !T in the return type is TypeParam("T")
-    //   — resolved to a concrete TypeId at each call site
+    /// Example:
+    ///   fn.generic @alloc($T) -> !ptr<!T>
+    ///   - the !T in the return type is TypeParam("T")
+    ///   - resolved to a concrete TypeId at each call site
     TypeParam(IdentifierId),
 
     Dialect {
         kind: StringLiteralId,
-        dialect: &'static str,
-        payload: u64,
+        dialect: DialectId,
+        payload: DialectPayload,
     },
 
     /// Type has been referenced but not yet resolved.
@@ -113,7 +94,7 @@ pub enum IrType {
     Poison,
 }
 
-impl IrType {
+impl Type {
     /// True if a value of this type lives behind a pointer/descriptor, so
     /// containing it by-value does NOT pull in the inner type's full size — it
     /// **breaks size-recursion** (a recursive type may legally pass through it,
@@ -127,9 +108,9 @@ impl IrType {
     /// Note: this is "behind a pointer", a stronger claim than merely "sized".
     pub fn is_indirection(&self) -> bool {
         match self {
-            IrType::Ptr(_) | IrType::FuncType { .. } | IrType::Memref(..) => true,
-            IrType::Array(_, ArrayDim::Dynamic) => true,
-            IrType::Tensor(_, dims) => dims.iter().any(|d| matches!(d, TensorDim::Dynamic)),
+            Type::Ptr(_) | Type::FuncType { .. } | Type::Memref(..) => true,
+            Type::Array(_, Dim::Dynamic) => true,
+            Type::Tensor(_, dims) => dims.iter().any(|d| matches!(d, Dim::Dynamic)),
             _ => false,
         }
     }
@@ -146,46 +127,99 @@ pub enum FloatKind {
     PpcF128, // ppc_fp128
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ArrayDim {
-    Fixed(u64),          // !array(!i32, 128)
-    Dynamic,             // !array(!i32, ?)
-    Param(IdentifierId), // !array(!i32, %N) — const-generic dim
+impl FloatKind {
+    /// The canonical source spelling. This is the single source of truth for
+    /// float type names: printing and parsing both go through here, so a dumped
+    /// type always parses back to the same kind.
+    pub fn name(self) -> &'static str {
+        match self {
+            FloatKind::F16 => "f16",
+            FloatKind::BF16 => "bf16",
+            FloatKind::F32 => "f32",
+            FloatKind::F64 => "f64",
+            FloatKind::F80 => "f80",
+            FloatKind::F128 => "f128",
+            FloatKind::PpcF128 => "ppcf128",
+        }
+    }
+
+    /// The kind a source type name denotes, if any. Inverse of [`Self::name`].
+    pub fn parse(name: &str) -> Option<Self> {
+        [
+            FloatKind::F16,
+            FloatKind::BF16,
+            FloatKind::F32,
+            FloatKind::F64,
+            FloatKind::F80,
+            FloatKind::F128,
+            FloatKind::PpcF128,
+        ]
+        .into_iter()
+        .find(|kind| kind.name() == name)
+    }
 }
 
-/// A vector dimension: fixed `N`, scalable `[N]` (SVE/SME), or a `%N`
-/// const-generic dim.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum VecDim {
-    Fixed(u32),
-    Scalable(u32),
-    Param(IdentifierId),
+impl Display for FloatKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name())
+    }
 }
 
-/// Optional memory space qualifier on a memref type.
+/// A shape extent, MLIR-style: a static size or `?` (dynamic). A dynamic extent's
+/// actual size is supplied by an op operand, not the type — so `!array(!i32, ?)`
+/// interns once regardless of what fills it. A later shape-refinement pass folds
+/// `?` into `Fixed` when the extent operand is a compile-time constant. Shared by
+/// arrays, memrefs, and tensors.
+/// Which aggregate a `*.def` declares. Struct = product (fields coexist); union
+/// = untagged overlap (fields alias the same storage, access unchecked).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AggregateKind {
+    Struct,
+    Union,
+}
+
+impl AggregateKind {
+    pub fn keyword(self) -> &'static str {
+        match self {
+            AggregateKind::Struct => "struct.def",
+            AggregateKind::Union => "union.def",
+        }
+    }
+}
+
+/// One named field of a [`Type::Aggregate`]. Token-free: identity is `(name,
+/// ty)` so structurally-identical aggregates intern as one. Source spans for
+/// diagnostics live on the binding `Alias`, not here.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum MemrefMemorySpace {
-    Integer(u64),
-    Attr(StringLiteralId),
+pub struct AggregateField {
+    pub name: IdentifierId,
+    pub ty: TypeId,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum MemrefDim {
-    Fixed(u64),
-    Dynamic,
-    Symbol(IdentifierId),
-}
-
-/// A single dimension of a tensor shape.
-/// `!tensor<!f32, 4, ?, 16>` → `[Fixed(4), Dynamic, Fixed(16)]`
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum TensorDim {
+pub enum Dim {
     /// A statically-known extent, e.g. `128`.
     Fixed(u64),
     /// A dynamically-determined extent, spelled `?`.
     Dynamic,
-    /// A `%N` const-generic extent.
+    /// A symbolic extent bound to a const parameter, e.g. the `%N` in
+    /// `!Array(!T, %N: const(i32)) = !array<!T, %N>`. Substituted with a `Fixed`
+    /// extent when the parameter is bound at a use site.
     Param(IdentifierId),
+}
+
+/// A vector dimension: fixed, or *scalable* (`[N]`, SVE/SME `vscale`). Vectors
+/// have no runtime `?` extent — scalability is a static property.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum VecDim {
+    Fixed(u32),
+    Scalable(u32),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum MemrefMemorySpace {
+    Integer(u64),
+    Attr(StringLiteralId),
 }
 
 #[derive(Debug, Clone)]
@@ -198,19 +232,51 @@ pub enum TypeParamKind {
     /// #const $N : !scalar_type [ = default_value ]
     Const {
         ty: TypeId,
-        default: Option<IrOperand>,
+        default: Option<Operand>,
     },
 }
 
 #[derive(Debug, Clone)]
-pub struct IrTypeParam {
+pub struct TypeParam {
     /// The parameter name: T, U, N, LANES, EPS, etc.
     pub name: IdentifierId,
     pub kind: TypeParamKind,
 }
 
-#[derive(Debug, Clone)]
-pub struct IrTypeSig {
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TypeSig {
     pub inputs: Vec<TypeId>,
     pub outputs: Vec<TypeId>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FloatKind;
+
+    /// Every float kind's printed name must parse back to that kind. Without
+    /// this the spellings drift apart and a dumped module stops re-parsing —
+    /// which is how `ppcf128` ended up unparseable while printing three
+    /// different ways.
+    #[test]
+    fn float_names_round_trip() {
+        for kind in [
+            FloatKind::F16,
+            FloatKind::BF16,
+            FloatKind::F32,
+            FloatKind::F64,
+            FloatKind::F80,
+            FloatKind::F128,
+            FloatKind::PpcF128,
+        ] {
+            assert_eq!(
+                FloatKind::parse(kind.name()),
+                Some(kind),
+                "{} does not parse back",
+                kind.name()
+            );
+            assert_eq!(kind.to_string(), kind.name());
+        }
+        assert_eq!(FloatKind::parse("pf128"), None);
+        assert_eq!(FloatKind::parse("i32"), None);
+    }
 }

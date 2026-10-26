@@ -1,257 +1,202 @@
-use crate::lexer::tokens::IrTokenKind;
-use dark_lang_common::lexer::token_buffer::{TokenDiagnosticConverter, TokenIndex};
-use dark_lang_diagnostics::emitter::Emitter;
+use std::{sync::Arc, time::Instant};
 
-use crate::old_parser::ir::{ids::FuncId, module::IrModule};
+use dark_lang_diagnostics::{code_registry::DiagnosticCodeRegistry, consumer::Consumer};
 
-use super::{
-    analysis::AnalysisManager,
-    anchor::OpAnchor,
-    context::PassContext,
-    instrumentation::PassInstrumentation,
-    op_ref::{OpRef, OpRefMut},
-    pass::Pass,
-    result::PassResult,
+use crate::parser::{
+    ir::{context::Context, ids::OpId, module::Module},
+    pass::{
+        analysis::AnalysisManager,
+        instrumentation::{PassEvent, PassInstrumentation, PassStatus},
+        pass::PassResult,
+        pipeline::{Pipeline, PipelineStep},
+        session::PassSession,
+        target::PassTarget,
+    },
 };
 
 pub struct PassManager {
-    root: OpPassManager,
-    instrumentations: Vec<Box<dyn PassInstrumentation>>,
-    ctx: PassContext,
+    root: Pipeline,
+    instrumentation: Vec<Box<dyn PassInstrumentation>>,
 }
-
-pub struct OpPassManager {
-    pub anchor: OpAnchor,
-    entries: Vec<PassManagerEntry>,
-}
-
-enum PassManagerEntry {
-    Pass(Box<dyn Pass>),
-    Nested(OpPassManager),
-}
-
-/// Identifies which IR node a pass ran on — used to reconstruct `OpRef`
-/// for post-pass instrumentation and analysis invalidation.
-#[derive(Clone, Copy)]
-enum RunTarget {
-    Module,
-    Function(FuncId),
-}
-
-// ── PassManager ────────────────────────────────────────────────────────────
 
 impl PassManager {
-    pub fn new(ctx: PassContext) -> Self {
+    pub fn new() -> Self {
         Self {
-            root: OpPassManager {
-                anchor: OpAnchor::Module,
-                entries: vec![],
-            },
-            instrumentations: vec![],
-            ctx,
+            root: Pipeline::new(PassTarget::Module),
+            instrumentation: Vec::new(),
         }
     }
 
-    pub fn add_pass(&mut self, pass: impl Pass) -> &mut Self {
+    pub fn add_instrumentation(&mut self, hook: impl PassInstrumentation) -> &mut Self {
+        self.instrumentation.push(Box::new(hook));
+        self
+    }
+
+    pub fn add_pass(&mut self, pass: impl super::pass::Pass) -> &mut Self {
         self.root.add_pass(pass);
         self
     }
 
-    pub fn add_pass_boxed(&mut self, pass: Box<dyn Pass>) -> &mut Self {
-        self.root.entries.push(PassManagerEntry::Pass(pass));
-        self
+    pub fn nest(&mut self, target: PassTarget) -> &mut Pipeline {
+        self.root.nest(target)
     }
 
-    pub fn nest(&mut self, anchor: OpAnchor) -> &mut OpPassManager {
-        self.root.nest(anchor)
-    }
-
-    /// Get mutable ref to the root `OpPassManager`.
-    pub fn root_mut(&mut self) -> &mut OpPassManager {
-        &mut self.root
-    }
-
-    pub fn add_instrumentation(&mut self, i: impl PassInstrumentation + 'static) -> &mut Self {
-        self.instrumentations.push(Box::new(i));
-        self
-    }
-
-    /// Per-pass timing statistics accumulated during `run`.
-    pub fn stats(&self) -> &super::context::PassStatistics {
-        &self.ctx.stats
-    }
-
-    pub fn run(&mut self, module: &mut IrModule) -> PassResult {
-        // SAFETY: module.buf is source metadata — no pass ever mutates it.
-        // Transmuting to 'static matches the pattern used in ir_converter.rs.
-        let buf: &'static _ = unsafe { std::mem::transmute(&module.buf) };
-        let converter = TokenDiagnosticConverter::<IrTokenKind>::new(buf);
-        let emitter = Emitter::new(&self.ctx.consumer, &converter);
-        let mut am = AnalysisManager::new();
-        run_opm(
+    pub fn run(
+        &mut self,
+        ctx: Arc<Context>,
+        module: &mut Module,
+        consumer: Arc<dyn Consumer>,
+        diagnostic_codes: Arc<DiagnosticCodeRegistry>,
+    ) -> PassResult {
+        // Analysis keys contain arena IDs, which are unique only within one
+        // module. A fresh manager per run prevents cache entries crossing the
+        // module boundary when this PassManager is reused.
+        let mut analyses = AnalysisManager::default();
+        let root_op = module.root;
+        let result = run_pipeline(
+            &ctx,
             &mut self.root,
             module,
-            &mut am,
-            &mut self.ctx,
-            &emitter,
-            &mut self.instrumentations,
-        )
-    }
-}
-
-// ── OpPassManager ──────────────────────────────────────────────────────────
-
-impl OpPassManager {
-    pub fn add_pass(&mut self, pass: impl Pass) -> &mut Self {
-        self.entries.push(PassManagerEntry::Pass(Box::new(pass)));
-        self
-    }
-
-    pub fn nest(&mut self, anchor: OpAnchor) -> &mut OpPassManager {
-        // Find index of existing nested OPM with this anchor.
-        let existing = self
-            .entries
-            .iter()
-            .position(|e| matches!(e, PassManagerEntry::Nested(opm) if opm.anchor == anchor));
-        if let Some(idx) = existing {
-            let PassManagerEntry::Nested(opm) = &mut self.entries[idx] else {
-                unreachable!()
-            };
-            return opm;
-        }
-        // Not found — push new.
-        self.entries.push(PassManagerEntry::Nested(OpPassManager {
-            anchor,
-            entries: vec![],
-        }));
-        let idx = self.entries.len() - 1;
-        let PassManagerEntry::Nested(opm) = &mut self.entries[idx] else {
-            unreachable!()
-        };
-        opm
-    }
-}
-
-// ── Execution ──────────────────────────────────────────────────────────────
-
-fn run_opm(
-    opm: &mut OpPassManager,
-    module: &mut IrModule,
-    am: &mut AnalysisManager,
-    ctx: &mut PassContext,
-    emitter: &Emitter<'_, TokenIndex>,
-    instrumentations: &mut Vec<Box<dyn PassInstrumentation>>,
-) -> PassResult {
-    for entry in &mut opm.entries {
-        match entry {
-            PassManagerEntry::Pass(pass) => {
-                let result =
-                    dispatch_pass(pass.as_mut(), module, am, ctx, emitter, instrumentations);
-                if result == PassResult::Failure {
-                    return PassResult::Failure;
-                }
-            }
-            PassManagerEntry::Nested(inner) => {
-                let result = run_opm(inner, module, am, ctx, emitter, instrumentations);
-                if result == PassResult::Failure {
-                    return PassResult::Failure;
-                }
-            }
-        }
-    }
-    PassResult::Success
-}
-
-fn dispatch_pass(
-    pass: &mut dyn Pass,
-    module: &mut IrModule,
-    am: &mut AnalysisManager,
-    ctx: &mut PassContext,
-    emitter: &Emitter<'_, TokenIndex>,
-    instrumentations: &mut Vec<Box<dyn PassInstrumentation>>,
-) -> PassResult {
-    // Module-level.
-    if pass.matches(OpRef::Module(module)) {
-        let result = run_one(
-            pass,
-            RunTarget::Module,
-            module,
-            am,
-            ctx,
-            emitter,
-            instrumentations,
+            &mut analyses,
+            &consumer,
+            &diagnostic_codes,
+            &mut self.instrumentation,
+            root_op,
         );
-        if result == PassResult::Failure {
-            return PassResult::Failure;
+        for hook in &mut self.instrumentation {
+            hook.finish();
         }
+        result
     }
+}
 
-    // Function-level — iterate over the func detail arena.
-    for i in 0..module.funcs.len() {
-        let fid = FuncId::new(i as i32);
-        if pass.matches(OpRef::Function(module.func(fid), module)) {
-            let result = run_one(
-                pass,
-                RunTarget::Function(fid),
-                module,
-                am,
-                ctx,
-                emitter,
-                instrumentations,
-            );
-            if result == PassResult::Failure {
-                return PassResult::Failure;
+impl Default for PassManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn run_pipeline(
+    ctx: &Context,
+    pipeline: &mut Pipeline,
+    module: &mut Module,
+    analyses: &mut AnalysisManager,
+    consumer: &Arc<dyn Consumer>,
+    diagnostic_codes: &Arc<DiagnosticCodeRegistry>,
+    instrumentation: &mut [Box<dyn PassInstrumentation>],
+    search_root: OpId,
+) -> PassResult {
+    let targets = collect_targets(module, search_root, &pipeline.target);
+
+    for target in targets {
+        if !module.ops.contains(target) {
+            continue;
+        }
+
+        for step in &mut pipeline.steps {
+            if !module.ops.contains(target) {
+                break;
+            }
+
+            match step {
+                PipelineStep::Pass(pass) => run_pass(
+                    ctx,
+                    pass.as_mut(),
+                    target,
+                    module,
+                    analyses,
+                    consumer,
+                    diagnostic_codes,
+                    instrumentation,
+                )?,
+                PipelineStep::Nested(child) => run_pipeline(
+                    ctx,
+                    child,
+                    module,
+                    analyses,
+                    consumer,
+                    diagnostic_codes,
+                    instrumentation,
+                    target,
+                )?,
             }
         }
     }
 
-    PassResult::Success
+    Ok(())
 }
 
-fn run_one(
-    pass: &mut dyn Pass,
-    target: RunTarget,
-    module: &mut IrModule,
-    am: &mut AnalysisManager,
-    ctx: &mut PassContext,
-    emitter: &Emitter<'_, TokenIndex>,
-    instrumentations: &mut Vec<Box<dyn PassInstrumentation>>,
+#[allow(clippy::too_many_arguments)]
+fn run_pass(
+    ctx: &Context,
+    pass: &mut dyn super::pass::Pass,
+    target: OpId,
+    module: &mut Module,
+    analyses: &mut AnalysisManager,
+    consumer: &Arc<dyn Consumer>,
+    diagnostic_codes: &Arc<DiagnosticCodeRegistry>,
+    instrumentation: &mut [Box<dyn PassInstrumentation>],
 ) -> PassResult {
-    let name = pass.name();
-
-    // Before-pass instrumentation — borrow module read-only.
-    let before_ref = target_to_ref(target, module);
-    for i in &mut *instrumentations {
-        i.before_pass(name, before_ref, &ctx.ir_ctx);
+    // The invalidation scope and timing are captured lazily inside the session
+    // only when something actually observes them, so an un-instrumented run of a
+    // pass that touches no analyses does no bookkeeping at all.
+    let instrumented = !instrumentation.is_empty();
+    for hook in &mut *instrumentation {
+        hook.before_pass(pass.name(), target);
     }
 
-    // Run the pass.
-    let start = std::time::Instant::now();
-    let op_mut = target_to_mut(target, module);
-    let result = pass.run(op_mut, am, ctx, emitter);
-    ctx.stats.record(name, start.elapsed());
+    let start = instrumented.then(Instant::now);
+    let (result, changes) = {
+        let mut session =
+            PassSession::new(ctx, module, analyses, consumer, diagnostic_codes, target);
+        let result = pass.run(target, &mut session);
+        session.finish();
+        (result, session.changes())
+    };
 
-    // After-pass: invalidate analyses, notify instrumentations.
-    let pres = pass.preserved_analyses();
-    let after_ref = target_to_ref(target, module);
-    am.invalidate(after_ref, &pres);
-    for i in &mut *instrumentations {
-        i.after_pass(name, after_ref, &ctx.ir_ctx, result);
+    if !instrumented {
+        return result;
+    }
+
+    let status = match (&result, !changes.is_empty()) {
+        (Err(_), _) => PassStatus::Failed,
+        (Ok(_), true) => PassStatus::Changed,
+        (Ok(_), false) => PassStatus::Unchanged,
+    };
+
+    let event = PassEvent {
+        pass: pass.name(),
+        target,
+        status,
+        duration: start.map(|start| start.elapsed()).unwrap_or_default(),
+    };
+
+    for hook in &mut *instrumentation {
+        hook.after_pass(event);
     }
 
     result
 }
 
-fn target_to_ref<'a>(target: RunTarget, module: &'a IrModule) -> OpRef<'a> {
-    match target {
-        RunTarget::Module => OpRef::Module(module),
-        RunTarget::Function(fid) => OpRef::Function(module.func(fid), module),
-    }
-}
+fn collect_targets(module: &Module, root: OpId, target: &PassTarget) -> Vec<OpId> {
+    fn visit(module: &Module, op: OpId, target: &PassTarget, found: &mut Vec<OpId>) {
+        if target.matches(module, op) {
+            found.push(op);
+        }
 
-fn target_to_mut<'a>(target: RunTarget, module: &'a mut IrModule) -> OpRefMut<'a> {
-    match target {
-        RunTarget::Module => OpRefMut::Module(module),
-        RunTarget::Function(fid) => OpRefMut::Function(module, fid),
+        for &region in &module.op(op).regions {
+            for &block in &module.region(region).blocks {
+                for child in module.block_ops(block) {
+                    visit(module, child, target, found);
+                }
+            }
+        }
     }
+
+    let mut found = vec![];
+    if module.ops.contains(root) {
+        visit(module, root, target, &mut found);
+    }
+
+    found
 }

@@ -1,0 +1,28 @@
+name: diagnostics
+
+on:
+  push:
+    paths:
+      - "crates/diagnostics/**"
+      - ".github/workflows/diagnostics.yml"
+      - "Cargo.toml"
+      - "Cargo.lock"
+  pull_request:
+    paths:
+      - "crates/diagnostics/**"
+      - ".github/workflows/diagnostics.yml"
+      - "Cargo.toml"
+      - "Cargo.lock"
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test -p dark-lang-diagnostics
+      - run: cargo test -p dark-lang-diagnostics --doc
+      - run: cargo run -p dark-lang-diagnostics --example ui_showcase

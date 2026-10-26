@@ -2,9 +2,8 @@ use dark_lang_common::{
     define_index, index::Index, lexer::token_buffer::TokenIndex, value_store::StringLiteralId,
 };
 
-/// A source location, matching the MLIR location hierarchy.
-#[derive(Debug, Clone)]
-pub enum IrLoc {
+#[derive(Debug)]
+pub enum Loc {
     /// `loc("file.mlir":line:col)`
     File {
         file: StringLiteralId,
@@ -16,13 +15,10 @@ pub enum IrLoc {
     /// `loc("name")`
     Name(StringLiteralId),
     /// `loc(callsite(callee at caller))`
-    Callsite {
-        callee: Box<IrLoc>,
-        caller: Box<IrLoc>,
-    },
+    Callsite { callee: Box<Loc>, caller: Box<Loc> },
     /// `loc(fused[loc1, loc2])` or `loc(fused<"meta">[loc1, loc2])`
     Fused {
-        locs: Vec<IrLoc>,
+        locs: Vec<Loc>,
         metadata: Option<StringLiteralId>,
     },
 }
@@ -60,7 +56,7 @@ impl TokenSpan {
 
 impl Default for TokenSpan {
     fn default() -> Self {
-        Self::new(TokenIndex::INVALID, 0)
+        Self::INVALID
     }
 }
 

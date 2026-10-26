@@ -1,20 +1,22 @@
 use dark_lang_common::value_store::{IdentifierId, StringLiteralId};
 
+use crate::parser::{dialect::DialectPayload, dialect_reg::DialectId};
+
 #[derive(Debug)]
-pub struct IrDialectDecl {
+pub struct DialectDecl {
     pub kind: StringLiteralId,
-    pub dialect: &'static str,
+    pub dialect: DialectId,
     pub name: IdentifierId,
     pub first_token: i32,
     pub last_token: i32,
-    pub payload: u64,
+    pub payload: DialectPayload,
     pub resolved: bool,
 }
 
-impl IrDialectDecl {
+impl DialectDecl {
     pub fn unresolved(
         kind: StringLiteralId,
-        dialect: &'static str,
+        dialect: DialectId,
         name: IdentifierId,
         first_token: i32,
         last_token: i32,
@@ -25,12 +27,12 @@ impl IrDialectDecl {
             name,
             first_token,
             last_token,
-            payload: 0,
+            payload: DialectPayload::INVALID,
             resolved: false,
         }
     }
 
-    pub fn resolve(&mut self, payload: u64) {
+    pub fn resolve(&mut self, payload: DialectPayload) {
         self.payload = payload;
         self.resolved = true;
     }

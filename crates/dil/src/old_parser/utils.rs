@@ -81,11 +81,3 @@ pub(crate) fn closest_match<'c>(
         None
     }
 }
-
-pub fn pack_ids(a: i32, b: i32) -> u64 {
-    ((a as u64) << 32) | (b as u32 as u64)
-}
-
-pub fn unpack_ids(v: u64) -> (i32, i32) {
-    ((v >> 32) as i32, v as i32)
-}

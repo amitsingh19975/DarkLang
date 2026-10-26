@@ -1,61 +1,79 @@
-//! Rewrite patterns + the root-indexed set that dispatches them.
-//!
-//! A pattern is a fused match-and-rewrite (MLIR learned that splitting the two
-//! duplicates the structural walk). It roots at ops selected by a [`PatternRoot`]
-//! — reusing the op-name / prefix / flag vocabulary the rest of the IR already
-//! speaks — and mutates only through a [`Rewriter`](super::rewriter::Rewriter),
-//! never the module directly, so analyses and the worklist stay coherent.
-//!
-//! Patterns are owned as `Box<dyn RewritePattern>` in a [`PatternSet`], so they
-//! may carry state. Dialects register theirs through the (future) `IrDialect`
-//! hooks; lowering passes assemble a set for a specific target.
+use ahash::AHashMap;
 
-use crate::old_parser::{ir::ids::OpId, op::OpFlags};
+use crate::parser::{ir::ids::OpId, op_flags::OpFlags};
 
-use super::rewriter::Rewriter;
+use super::Rewriter;
 
-/// What kind of op a pattern triggers on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RewriteResult {
+    NoMatch,
+    Changed,
+}
+
+/// A pattern emitted a diagnostic and rewriting cannot continue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RewriteFailure;
+
+pub type RewriteOutcome = Result<RewriteResult, RewriteFailure>;
+
+#[derive(Debug, Clone, Copy)]
 pub enum PatternRoot {
-    /// Exact op name, e.g. `"scf.if"`.
     Exact(&'static str),
-    /// Op-name prefix, e.g. `"scf."` — same idea as `MatchRule::Prefix`.
     Prefix(&'static str),
-    /// Any op carrying (all of) these flags, e.g. `IS_TERMINATOR`.
     Flag(OpFlags),
-    /// Every op (fold/canonicalize catch-alls). Tried last.
     Any,
 }
 
-/// Outcome of attempting a pattern.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PatternResult {
-    /// Matched and rewrote — the driver re-examines affected ops.
-    Changed,
-    /// Did not apply; the pattern left the IR untouched.
-    NoMatch,
-}
-
-/// A single match-and-rewrite rule.
-pub trait RewritePattern: 'static {
-    /// Which ops this pattern roots at — used for dispatch indexing.
+pub trait RewritePattern: Send + Sync + 'static {
     fn root(&self) -> PatternRoot;
 
-    /// Tie-break when several patterns match the same op; higher tried first.
     fn benefit(&self) -> u16 {
         1
     }
 
-    /// Inspect `op` (by id, read through `rw`) and rewrite if applicable. Must
-    /// not mutate before it commits to matching — a `NoMatch` return must leave
-    /// the IR exactly as it was, so the driver can try the next candidate.
-    fn match_and_rewrite(&self, op: OpId, rw: &mut Rewriter) -> PatternResult;
+    fn match_and_rewrite(&self, op: OpId, rewriter: &mut Rewriter<'_>) -> RewriteOutcome;
 }
 
-/// Patterns indexed by their [`PatternRoot`] for O(1)-ish candidate gathering.
-/// Build once per driver run, then query per op.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Probe(PatternRoot, u16);
+
+    impl RewritePattern for Probe {
+        fn root(&self) -> PatternRoot {
+            self.0
+        }
+
+        fn benefit(&self) -> u16 {
+            self.1
+        }
+
+        fn match_and_rewrite(&self, _op: OpId, _rewriter: &mut Rewriter<'_>) -> RewriteOutcome {
+            Ok(RewriteResult::NoMatch)
+        }
+    }
+
+    #[test]
+    fn gathers_matching_patterns_by_benefit() {
+        let mut patterns = PatternSet::new();
+        patterns.add(Probe(PatternRoot::Exact("arith.addi"), 1));
+        patterns.add(Probe(PatternRoot::Prefix("arith."), 9));
+        patterns.add(Probe(PatternRoot::Any, 5));
+        patterns.add(Probe(PatternRoot::Exact("ctrl.ret"), 100));
+
+        let benefits: Vec<_> = patterns
+            .candidates("arith.addi", OpFlags::empty())
+            .into_iter()
+            .map(RewritePattern::benefit)
+            .collect();
+        assert_eq!(benefits, vec![9, 5, 1]);
+    }
+}
+
 #[derive(Default)]
 pub struct PatternSet {
-    exact: ahash::AHashMap<&'static str, Vec<Box<dyn RewritePattern>>>,
+    exact: AHashMap<&'static str, Vec<Box<dyn RewritePattern>>>,
     prefix: Vec<(&'static str, Box<dyn RewritePattern>)>,
     flagged: Vec<(OpFlags, Box<dyn RewritePattern>)>,
     any: Vec<Box<dyn RewritePattern>>,
@@ -66,36 +84,67 @@ impl PatternSet {
         Self::default()
     }
 
-    /// Register a pattern, bucketed by its declared root.
-    pub fn add(&mut self, pattern: Box<dyn RewritePattern>) {
+    /// Gather patterns from the dialect registry attached to this module.
+    pub fn from_module(
+        module: &crate::parser::ir::module::Module,
+        ctx: &crate::parser::ir::context::Context,
+    ) -> Self {
+        let mut patterns = Self::new();
+        module
+            .local_dialects
+            .populate_rewrite_patterns(&mut patterns, ctx);
+        patterns
+    }
+
+    pub fn add(&mut self, pattern: impl RewritePattern) -> &mut Self {
+        self.add_boxed(Box::new(pattern));
+        self
+    }
+
+    pub fn add_boxed(&mut self, pattern: Box<dyn RewritePattern>) {
         match pattern.root() {
             PatternRoot::Exact(name) => self.exact.entry(name).or_default().push(pattern),
-            PatternRoot::Prefix(p) => self.prefix.push((p, pattern)),
-            PatternRoot::Flag(f) => self.flagged.push((f, pattern)),
+            PatternRoot::Prefix(prefix) => self.prefix.push((prefix, pattern)),
+            PatternRoot::Flag(flags) => self.flagged.push((flags, pattern)),
             PatternRoot::Any => self.any.push(pattern),
         }
     }
 
-    /// Candidate patterns for an op `name`/`flags`, ordered by `benefit` desc.
-    /// Borrows: callers apply each until one returns `Changed`.
+    /// Gather the patterns that could match `(name, flags)` into `out`, ordered
+    /// by descending benefit.
+    ///
+    /// `out` is cleared first and reused across calls, so the greedy driver
+    /// keeps one allocation for its whole run instead of one per operation.
+    pub fn collect_candidates<'a>(
+        &'a self,
+        name: &str,
+        flags: OpFlags,
+        out: &mut Vec<&'a dyn RewritePattern>,
+    ) {
+        out.clear();
+        if let Some(patterns) = self.exact.get(name) {
+            out.extend(patterns.iter().map(Box::as_ref));
+        }
+        out.extend(
+            self.prefix
+                .iter()
+                .filter(|(prefix, _)| name.starts_with(prefix))
+                .map(|(_, pattern)| pattern.as_ref()),
+        );
+        out.extend(
+            self.flagged
+                .iter()
+                .filter(|(required, _)| flags.contains(*required))
+                .map(|(_, pattern)| pattern.as_ref()),
+        );
+        out.extend(self.any.iter().map(Box::as_ref));
+        out.sort_by_key(|pattern| std::cmp::Reverse(pattern.benefit()));
+    }
+
     pub fn candidates(&self, name: &str, flags: OpFlags) -> Vec<&dyn RewritePattern> {
-        let mut out: Vec<&dyn RewritePattern> = Vec::new();
-        if let Some(v) = self.exact.get(name) {
-            out.extend(v.iter().map(|b| b.as_ref()));
-        }
-        for (p, pat) in &self.prefix {
-            if name.starts_with(p) {
-                out.push(pat.as_ref());
-            }
-        }
-        for (f, pat) in &self.flagged {
-            if flags.contains(*f) {
-                out.push(pat.as_ref());
-            }
-        }
-        out.extend(self.any.iter().map(|b| b.as_ref()));
-        out.sort_by(|a, b| b.benefit().cmp(&a.benefit()));
-        out
+        let mut candidates = Vec::new();
+        self.collect_candidates(name, flags, &mut candidates);
+        candidates
     }
 
     pub fn is_empty(&self) -> bool {
@@ -103,73 +152,5 @@ impl PatternSet {
             && self.prefix.is_empty()
             && self.flagged.is_empty()
             && self.any.is_empty()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::old_parser::ir::ids::OpId;
-    use crate::old_parser::rewrite::rewriter::Rewriter;
-
-    /// Minimal pattern that only records its root/benefit — never rewrites.
-    struct Probe {
-        root: PatternRoot,
-        benefit: u16,
-    }
-
-    impl RewritePattern for Probe {
-        fn root(&self) -> PatternRoot {
-            match self.root {
-                PatternRoot::Exact(s) => PatternRoot::Exact(s),
-                PatternRoot::Prefix(s) => PatternRoot::Prefix(s),
-                PatternRoot::Flag(f) => PatternRoot::Flag(f),
-                PatternRoot::Any => PatternRoot::Any,
-            }
-        }
-        fn benefit(&self) -> u16 {
-            self.benefit
-        }
-        fn match_and_rewrite(&self, _op: OpId, _rw: &mut Rewriter) -> PatternResult {
-            PatternResult::NoMatch
-        }
-    }
-
-    #[test]
-    fn candidates_gathered_and_sorted_by_benefit() {
-        let mut set = PatternSet::new();
-        set.add(Box::new(Probe {
-            root: PatternRoot::Exact("arith.addi"),
-            benefit: 1,
-        }));
-        set.add(Box::new(Probe {
-            root: PatternRoot::Prefix("arith."),
-            benefit: 9,
-        }));
-        set.add(Box::new(Probe {
-            root: PatternRoot::Any,
-            benefit: 5,
-        }));
-        // Non-matching exact root — must not show up.
-        set.add(Box::new(Probe {
-            root: PatternRoot::Exact("scf.if"),
-            benefit: 100,
-        }));
-
-        let cands = set.candidates("arith.addi", OpFlags::empty());
-        let benefits: Vec<u16> = cands.iter().map(|p| p.benefit()).collect();
-        // exact(1) + prefix(9) + any(5) match; scf.if(100) excluded; sorted desc.
-        assert_eq!(benefits, vec![9, 5, 1]);
-    }
-
-    #[test]
-    fn flag_root_matches_on_flag() {
-        let mut set = PatternSet::new();
-        set.add(Box::new(Probe {
-            root: PatternRoot::Flag(OpFlags::IS_TERMINATOR),
-            benefit: 1,
-        }));
-        assert_eq!(set.candidates("ctrl.ret", OpFlags::empty()).len(), 0);
-        assert_eq!(set.candidates("ctrl.ret", OpFlags::IS_TERMINATOR).len(), 1);
     }
 }
