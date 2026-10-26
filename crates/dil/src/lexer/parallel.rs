@@ -220,9 +220,11 @@ pub(crate) fn lex_parallel(
             room = rest;
         }
         crate::parser::par::install(cfg.threads, || {
+            // each chunk's tokens are freed as soon as they are copied, so the two copies of the
+            // tokens are never all alive at once
             parts
                 .into_par_iter()
-                .zip(lexed.par_iter().zip(maps.par_iter()).zip(bases.par_iter()))
+                .zip(lexed.into_par_iter().zip(maps.par_iter()).zip(bases.par_iter()))
                 .for_each(|(slot, (((c, ..), map), &base))| {
                     for (dst, src) in slot.iter_mut().zip(c.buffer.token_infos.iter()) {
                         dst.write(renumber(*src, map, base as i32));
