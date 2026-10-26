@@ -10,7 +10,7 @@ fn ops(p: &Parsed) -> Vec<NodeId> {
 }
 
 fn op_kind(p: &Parsed, op: NodeId) -> OpKind {
-    p.cst.node(op).op.expect("an op node carries OpInfo").kind
+    p.cst.op_info(op).expect("an op node carries OpInfo").kind
 }
 
 /// Text of the op's name (`test . binary`, `"foo.op"`).

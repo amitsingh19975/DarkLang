@@ -97,7 +97,7 @@ mod block {
         use crate::parser::cst::node::OpKind;
         let p = parse_ok("asm.block aarch64 { nop }");
         let op = p.nodes(K::Op)[0];
-        assert!(matches!(p.cst.node(op).op.unwrap().kind, OpKind::Known { .. }));
+        assert!(matches!(p.cst.op_info(op).unwrap().kind, OpKind::Known { .. }));
     }
 
     #[test]

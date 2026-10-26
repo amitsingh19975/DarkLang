@@ -160,7 +160,7 @@ fn op_info_comes_from_the_side_table() {
         ],
         ops: vec![info],
     });
-    assert_eq!(cst.node(cst.root).op, Some(info));
+    assert_eq!(cst.op_info(cst.root), Some(info));
 }
 
 #[test]
