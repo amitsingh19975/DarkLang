@@ -11,7 +11,8 @@ path = "src/main.rs"
 dark-lang-driver = { path = "../driver/" }
 dark-lang-diagnostics = { path = "../diagnostics/" }
 dark-lang-common = { path = "../common/" }
+dark-lang-adt = { path = "../adt/" }
 dark-lang-features = { path = "../features/" }
 dark-lang-dil = { path = "../dil/" }
-bumpalo.workspace = true
 clap.workspace = true
+mimalloc = "0.1.52"
