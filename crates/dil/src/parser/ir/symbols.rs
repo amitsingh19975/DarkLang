@@ -135,10 +135,14 @@ impl SymbolTables {
     }
 
     /// Forgets the definition `op` (and the table it owns, if it is one): it was erased.
-    pub fn forget(&mut self, op: OpId) {
+    /// `table` and `name` are where it was defined; passing them keeps this O(1).
+    pub fn forget(&mut self, op: OpId, table: Option<OpId>, name: IdentifierId) {
         self.tables.remove(&op);
-        for names in self.tables.values_mut() {
-            names.retain(|_, (def, _)| *def != op);
+        if let Some(names) = table.and_then(|t| self.tables.get_mut(&t)) {
+            // only if the entry is this op: a duplicate name keeps its first definition
+            if names.get(&name).is_some_and(|&(def, _)| def == op) {
+                names.remove(&name);
+            }
         }
     }
 

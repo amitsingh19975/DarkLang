@@ -221,8 +221,10 @@ impl Module {
 
     /// Removes an operation and all regions nested inside it.
     pub fn remove_op(&mut self, op: OpId) -> Option<Op> {
-        if self.ops.get(op).is_some_and(|o| o.flags.intersects(OpFlags::SYMBOL | OpFlags::SYMBOL_TABLE)) {
-            self.symbols.forget(op);
+        if let Some(o) = self.ops.get(op).filter(|o| o.flags.intersects(OpFlags::SYMBOL | OpFlags::SYMBOL_TABLE)) {
+            let (name, parent) = (o.sym_name, o.parent);
+            let table = self.enclosing_table(parent);
+            self.symbols.forget(op, table, name);
         }
         let regions = std::mem::take(&mut self.ops.get_mut(op)?.regions);
         self.unlink_op(op);
