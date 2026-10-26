@@ -307,12 +307,22 @@ fn assemble(b: Builder, chunks: Vec<Cst>, mut ops: Vec<OpInfo>) -> Cst {
             }
         }
     };
+    // a chunk's nodes and children are filled in by the same task, so each chunk is freed as
+    // soon as it is in place and the old and new copies are not both whole at once
+    let tasks = node_room.into_iter().zip(node_pieces).zip(child_room.into_iter().zip(child_pieces));
     if next_id >= 1 << 16 {
-        node_room.into_par_iter().zip(node_pieces.into_par_iter()).for_each(fill_nodes);
-        child_room.into_par_iter().zip(child_pieces.into_par_iter()).for_each(fill_children);
+        tasks
+            .collect::<Vec<_>>()
+            .into_par_iter()
+            .for_each(|(nodes, children)| {
+                fill_nodes(nodes);
+                fill_children(children);
+            });
     } else {
-        node_room.into_iter().zip(node_pieces).for_each(fill_nodes);
-        child_room.into_iter().zip(child_pieces).for_each(fill_children);
+        tasks.for_each(|(nodes, children)| {
+            fill_nodes(nodes);
+            fill_children(children);
+        });
     }
     // SAFETY: the stretches tile `0..next_id` and `0..child_len`, and each was written in full.
     unsafe {
