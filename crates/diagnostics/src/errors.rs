@@ -338,5 +338,48 @@ pub mod diganostic_error {
         UnknownAsmArch("E095", name: &str) {
             msg: ["unknown assembly architecture " code(name)]
         };
+        UnknownType("E096", name: &str) {
+            msg: ["unknown type " code(name)]
+            , help: ["builtin types are `iN`, `f16`/`bf16`/`f32`/`f64`, `index`, `tensor`, `memref`, `vector`, `complex`, `tuple` and function types; dialect types are written `!dialect.name<…>`"]
+        };
+        InvalidShape("E097", text: &str) {
+            msg: ["invalid shape " code(text)]
+            , help: ["a shape is dimensions separated by `x`, then the element type: `4x?x8xf32`, `*xf32`, `[4]xf32` (scalable, vectors only)"]
+        };
+        Unsupported("E098", what: &str) {
+            msg: [val(what) " is not supported by the converter yet"]
+        };
+        DenseElementCount("E099", got: usize, expected: usize) {
+            msg: ["dense attribute has " found(got) " element(s), but its type holds " expected(expected)]
+        };
+        FirstSymbol("E100", name: &str) {
+            msg: ["symbol " ident(name) " is first defined here"]
+        };
+        UnknownPredicate("E101", pred: &str, op: &str, known: &str) {
+            msg: ["unknown predicate " code(pred) " for " code(op)]
+            , help: ["the predicates are " code(known)]
+        };
+        GenericArgCount("E102", callee: &str, expected: usize, got: usize) {
+            msg: [ident(callee) " has " expected(expected) " generic parameter(s), but " found(got) " were given"]
+        };
+        MissingElse("E104", op: &str) {
+            msg: [code(op) " with results needs an " code("else") " region that yields them too"]
+        };
+        InvalidAffine("E105", why: &str) {
+            msg: ["invalid affine expression: " val(why)]
+        };
+        UseTypeMismatch("E106", name: &str, used: &str, defined: &str) {
+            msg: [code(name) " was used as " expected(used) " before it was defined, but it is defined as " found(defined)]
+        };
+        UnknownTrait("E107", name: &str) {
+            msg: ["unknown trait " code(name)]
+            , help: ["the traits are `type`, `integer`, `float`, `number` and the ones a `type.trait` defines"]
+        };
+        DuplicateField("E108", name: &str) {
+            msg: ["field " ident(name) " is declared twice"]
+        };
+        ConstraintNotSatisfied("E103", arg: &str, param: &str, constraint: &str) {
+            msg: [code(arg) " does not satisfy " code(constraint) ", the constraint of " code(param)]
+        };
     }
 }
