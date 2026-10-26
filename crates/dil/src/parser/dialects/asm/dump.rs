@@ -105,9 +105,16 @@ fn instruction(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) -> O
             w.write_str(prefix)?;
             w.write_str(" ")?;
         }
+        // `%r = Op %t %a`: the first operand is written before the opcode, the rest separated by spaces
+        let result_first = attr(ctx, module, op, "result_first").is_some() && !ops.is_empty();
+        if result_first {
+            w.write_asm_operand(ctx, module, &ops[0])?;
+            w.write_str(" = ")?;
+        }
         w.write_str(mnemonic)?;
-        for (i, operand) in ops.iter().enumerate() {
-            w.write_str(if i == 0 { " " } else { ", " })?;
+        for (i, operand) in ops.iter().enumerate().skip(result_first as usize) {
+            let first = i == result_first as usize;
+            w.write_str(if first || result_first { " " } else { ", " })?;
             w.write_asm_operand(ctx, module, operand)?;
             for (_, text) in decorators.iter().filter(|(at, _)| *at == i) {
                 w.write_str(" ")?;

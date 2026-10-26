@@ -170,8 +170,10 @@ Which target an architecture belongs to: `arm` is AArch32 (and big-endian ARM), 
 `aarch64_be` and `arm64_32`, `sparc` covers SPARC32 and SPARC64, `loongarch` both widths, `mips` and
 `powerpc` both widths.
 
+`spirv` is checked against the Khronos grammar instead of an LLVM table (see below).
+
 BPF and Hexagon have no table: their assembly is infix (`r1 += r2`, `r0 = add(r1, r2)`), which the
-mnemonic-first grammar cannot express. SPIR-V has nothing. An architecture a plugin registers without a
+mnemonic-first grammar cannot express. An architecture a plugin registers without a
 table is verified by structure alone: bindings (registers exist, classes exist, none bound twice, virtual
 registers declared before use), clobbers, and the registers written in the body. Operand counts and
 register classes need a table.
@@ -227,6 +229,25 @@ their labels and symbols are local. No SSA value appears in the body: values ent
 
 An example for every architecture, each in a function that keeps it to its own target, is
 `crates/cli/src/asm.dil`.
+
+### SPIR-V
+
+LLVM has no SPIR-V assembler, so `spirv` reads the Khronos grammar (`spirv.core.grammar.json`, 878
+instructions, via `isa_gen/tools/spirv_table.py`). An instruction is written result-first, as the SPIR-V
+assembler does, or in the operand order of the grammar (type, result, operands); operands are separated by
+spaces or commas, and the printer keeps the form it was written in:
+
+```text
+%sum = OpIAdd %int %x %y            result first
+OpIAdd %int, %sum, %x, %y           the grammar's order
+%p = OpTypePointer Function %int    an enumerant is a bare word
+OpDecorate %sum Location 0          after an enumerant with parameters the rest is not checked
+```
+
+Checked: the opcode (a warning if unknown, since extensions add opcodes), the operand count, the kind of
+each operand (an id, an integer, a string, a value of the enum), and that an instruction without a result
+is not given one. Not checked: that an id is defined before its use, types, capabilities and extensions,
+the module layout, and extended instruction sets (`OpExtInst`).
 
 ## Interpreter, VM, JIT
 

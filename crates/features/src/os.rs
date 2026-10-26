@@ -33,6 +33,10 @@ pub enum OperatingSystem {
     Cuda,
     /// AMD device code (`amdgcn-amd-amdhsa`).
     AmdHsa,
+    /// SPIR-V for Vulkan (`spirv64-unknown-vulkan1.3`).
+    Vulkan,
+    /// SPIR-V for OpenCL (`spirv64-unknown-opencl`).
+    OpenCl,
 }
 
 impl OperatingSystem {
@@ -133,6 +137,9 @@ impl OperatingSystem {
             "rtems" => Some(OperatingSystem::Rtems),
             "cuda" => Some(OperatingSystem::Cuda),
             "amdhsa" => Some(OperatingSystem::AmdHsa),
+            "vulkan" => Some(OperatingSystem::Vulkan),
+            "opencl" => Some(OperatingSystem::OpenCl),
+            "unknown" => Some(OperatingSystem::Unknown),
             _ => None,
         }
     }
@@ -221,6 +228,8 @@ impl std::fmt::Display for OperatingSystem {
             OperatingSystem::Rtems => write!(f, "rtems"),
             OperatingSystem::Cuda => write!(f, "cuda"),
             OperatingSystem::AmdHsa => write!(f, "amdhsa"),
+            OperatingSystem::Vulkan => write!(f, "vulkan"),
+            OperatingSystem::OpenCl => write!(f, "opencl"),
         }
     }
 }

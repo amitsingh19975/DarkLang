@@ -48,6 +48,8 @@ pub enum NodeKind {
     AsmPrefix,
     /// `@%p1` or `@!%p1`: a guard in front of an instruction.
     AsmPredicate,
+    /// `%r =` in front of the mnemonic, for architectures that write the result first (SPIR-V).
+    AsmResult,
     /// `name:` / `1:` / `.Lloop:` inside an asm body.
     AsmLabel,
     /// `.align 4`, `.reg .pred %p1`: an assembler directive.

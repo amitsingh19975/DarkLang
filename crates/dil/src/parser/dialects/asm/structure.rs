@@ -16,7 +16,7 @@
 use ahash::AHashMap;
 
 use crate::parser::{
-    cst::asm::AsmArch,
+    cst::asm::{AsmArch, AsmArg},
     ir::{
         attr::AttrValue,
         ids::OpId,
@@ -26,7 +26,7 @@ use crate::parser::{
     verify::{Severity, VerifyCx, report},
 };
 
-use super::verify::{BINDING_SYNTAX, SPECIAL_CLOBBERS, binding, list_attr, str_attr};
+use super::verify::{BINDING_SYNTAX, SPECIAL_CLOBBERS, binding, has_attr, list_attr, str_attr};
 
 /// The register syntax of the architecture, for the help of a message about a register.
 fn register_syntax(arch: &dyn AsmArch) -> &'static str {
@@ -160,6 +160,21 @@ pub(super) fn check_instruction(cx: &VerifyCx<'_>, inst: OpId, arch: &dyn AsmArc
     } else {
         &[]
     };
+    let args: Vec<AsmArg<'_>> = operands
+        .iter()
+        .map(|o| match o {
+            AsmOperand::Reg(id, _) => AsmArg::Reg(module.get_ident(*id)),
+            AsmOperand::Imm { .. } => AsmArg::Int,
+            AsmOperand::Real { .. } => AsmArg::Real,
+            AsmOperand::Str(..) => AsmArg::Str,
+            AsmOperand::Label(id, _) | AsmOperand::SymbolicImm(id) => AsmArg::Word(module.get_ident(*id)),
+            AsmOperand::SymbolRef(path) if path.len() == 1 => AsmArg::Word(module.get_ident(path[0].0)),
+            _ => AsmArg::Other,
+        })
+        .collect();
+    if let Some(problem) = arch.operand_problem(written, &args, has_attr(cx, inst, "result_first")) {
+        report(cx, inst, Severity::Error, problem, None);
+    }
     for operand in operands {
         match operand {
             AsmOperand::Reg(id, _) => check_register(cx, inst, module.get_ident(*id), arch, virtuals),

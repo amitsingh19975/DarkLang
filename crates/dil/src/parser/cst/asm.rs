@@ -45,6 +45,24 @@ use crate::{
 
 // MARK: Arch table
 
+/// An operand of an instruction as an architecture without an instruction table sees it: enough to
+/// check it against a grammar, not the operand itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AsmArg<'a> {
+    /// A register or an id by its spelling: `%x`, `$a`, `x0`.
+    Reg(&'a str),
+    /// An integer immediate.
+    Int,
+    /// A floating-point immediate.
+    Real,
+    /// A string literal.
+    Str,
+    /// A bare word: an enumerant (`Function`, `Uniform`) or a label.
+    Word(&'a str),
+    /// Anything else (memory, a list, a shift).
+    Other,
+}
+
 /// What an arch table says about a bare word in operand position.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AsmWord {
@@ -87,6 +105,18 @@ pub trait AsmArch: Send + Sync + 'static {
     /// What is wrong with a mnemonic as written, for architectures verified by structure rather
     /// than by an instruction table. `None` when it is fine, or when the architecture has a table.
     fn mnemonic_problem(&self, _mnemonic: &str) -> Option<String> {
+        None
+    }
+
+    /// Whether an instruction may be written `%r = mnemonic operands`, the result first, with
+    /// operands separated by spaces as well as commas (SPIR-V).
+    fn result_first(&self) -> bool {
+        false
+    }
+
+    /// What is wrong with the operands of `mnemonic`, for an architecture whose grammar says what
+    /// each operand is. `None` when they fit, or when the architecture has no such grammar.
+    fn operand_problem(&self, _mnemonic: &str, _args: &[AsmArg<'_>], _result_first: bool) -> Option<String> {
         None
     }
 
@@ -219,7 +249,7 @@ fn statement(p: &mut Parser, arch: &dyn AsmArch) {
         raw_inst(p);
     } else if p.at(Dot) && p.nth_at(1, Identifier) {
         directive(p, arch);
-    } else if p.at(At) || p.at(Identifier) {
+    } else if p.at(At) || p.at(Identifier) || (arch.result_first() && result_ahead(p)) {
         instruction(p, arch);
     } else {
         p.err_skip("an instruction", TokenSet::EMPTY);
@@ -312,6 +342,13 @@ fn instruction(p: &mut Parser, arch: &dyn AsmArch) -> CompletedMarker {
             pre.complete(p, NodeKind::AsmPrefix);
         }
 
+        if arch.result_first() && result_ahead(p) {
+            let r = p.start();
+            reg_name(p, arch);
+            p.bump(Eq);
+            r.complete(p, NodeKind::AsmResult);
+        }
+
         let name = p.start();
         if p.at(Identifier) {
             glued_run(p);
@@ -325,7 +362,8 @@ fn instruction(p: &mut Parser, arch: &dyn AsmArch) -> CompletedMarker {
             loop {
                 operand(p, arch);
                 decorators(p);
-                if !p.eat(Comma) {
+                // a result-first architecture separates operands by spaces as well
+                if !p.eat(Comma) && !(arch.result_first() && !at_inst_end(p)) {
                     break;
                 }
             }
@@ -337,6 +375,18 @@ fn instruction(p: &mut Parser, arch: &dyn AsmArch) -> CompletedMarker {
         }
         m.complete(p, NodeKind::AsmInst)
     })
+}
+
+/// Whether the instruction starts `%name =`: an id (a few glued words) and then `=`.
+fn result_ahead(p: &Parser) -> bool {
+    if !matches!(p.peek(), Percentage | Dollar) {
+        return false;
+    }
+    let mut i = 1;
+    while matches!(p.nth(i), Identifier | IntLiteral | Dot) && i < 8 {
+        i += 1;
+    }
+    i > 1 && p.nth_at(i, Eq)
 }
 
 /// `@%p1`, `@!%p1`

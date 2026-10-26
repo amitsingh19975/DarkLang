@@ -64,9 +64,12 @@ isa_gen/
 from the distilled TableGen JSON (`sources/tblgen/<arch>.json.gz`), with no arch-specific code. A target
 that needs symbolic operand enums (rounding modes, barriers) gets a module of its own, as `riscv64.py`.
 
+**SPIR-V** is not a TableGen blob: LLVM's tables lack the result-first instructions and its backend has no
+assembler. `tools/spirv_table.py` turns Khronos' `sources/spirv.core.grammar.json` (SPIRV-Headers) into
+`out/spirv.table`, which the asm dialect reads on first use (`dialects/asm/spirv.rs`).
+
 Left out: **BPF and Hexagon**, whose assembly is infix (`r1 += r2`, `r0 = add(r1, r2)`), which the
-mnemonic-first asm grammar cannot express (every instruction came out with an empty mnemonic). SPIR-V
-has no instruction tables of this kind.
+mnemonic-first asm grammar cannot express (every instruction came out with an empty mnemonic). 
 
 ### Regenerating the JSON
 

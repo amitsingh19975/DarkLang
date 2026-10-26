@@ -96,6 +96,16 @@ fn register_help(arch: &IsaArch, name: &str) -> String {
 /// The syntax of a binding, for the messages about `ins(...)` and `outs(...)`.
 pub(super) const BINDING_SYNTAX: &str = "bind a register with `ins(x0 = %a)` and read one back with `outs(x0 : i64)`; let the allocator choose with a class and a name: `ins(gp64 $a = %a)`, `outs(gp64 $r : i64)`";
 
+/// Whether the op has the attribute `key`, whatever its value.
+pub(super) fn has_attr(cx: &VerifyCx<'_>, op: OpId, key: &str) -> bool {
+    let module = cx.module();
+    let key = module.intern_string(key);
+    match cx.ctx().get_attr(module.op(op).attrs) {
+        Some(AttrValue::Dict(items, _)) => items.iter().any(|(k, _)| *k == key),
+        _ => false,
+    }
+}
+
 pub(super) fn str_attr(cx: &VerifyCx<'_>, op: OpId, key: &str) -> Option<&'static str> {
     let module = cx.module();
     let key = module.intern_string(key);
@@ -684,5 +694,27 @@ mod tests {
         rejected("asm.block amdgcn ins(gp64 $a = %a) { s_endpgm }", CpuArch::X86_64, "`gp64` is not a register class");
         let (report, ok) = verify("asm.block amdgcn { v_ad_f32 v0, v1, v2 }", CpuArch::X86_64, DialectVerifyPass::new());
         assert!(ok && report.contains("is not in the instruction table of amdgcn") && report.contains("did you mean"), "{report}");
+    }
+
+    #[test]
+    fn spirv_is_checked_against_the_khronos_grammar() {
+        // result first, as the SPIR-V assembler writes it, and in the operand order of the grammar
+        clean("asm.block spirv ins(%x = %a, %y = %b) outs(%sum : i32) {\n  %int = OpTypeInt 32 1\n  %sum = OpIAdd %int %x %y\n}", CpuArch::X86_64);
+        clean("asm.block spirv { OpTypeInt %int, 32, 1\n OpIAdd %int, %r, %int, %int }", CpuArch::X86_64);
+        clean("asm.block spirv { %p = OpTypePointer Function %t\n OpStore %p %v\n OpDecorate %v Location 0 }", CpuArch::X86_64);
+        rejected("asm.block spirv { %r = OpIAdd %t %a }", CpuArch::X86_64, "takes at least 4");
+        rejected("asm.block spirv { %r = OpIAdd %t %a 7 }", CpuArch::X86_64, "operand 4 of `OpIAdd` should be an id");
+        rejected("asm.block spirv { %r = OpStore %p %v }", CpuArch::X86_64, "has no result");
+        rejected("asm.block spirv { %p = OpTypePointer Fucntion %t }", CpuArch::X86_64, "did you mean `Function`");
+        rejected("asm.block spirv { OpStore %p %v %w %x }", CpuArch::X86_64, "takes 2");
+        // an unknown opcode is a warning, as an extension may add one
+        let (report, ok) = verify("asm.block spirv { %r = OpIAd %t %a %b }", CpuArch::X86_64, DialectVerifyPass::new());
+        assert!(ok && report.contains("is not a SPIR-V instruction"), "{report}");
+        // and it prints the way it was written
+        let wrapped = "func.func @f(%a: i64, %b: i64, %c: i64) {\nasm.block spirv { %r = OpIAdd %t %a %b }\n func.return\n}";
+        let c = run_with(wrapped, Arc::new(AsmDialect));
+        let mut text = String::new();
+        crate::parser::ir::dumper::Writer::new(&mut text).write_module(&c.ctx, &c.module).unwrap();
+        assert!(text.contains("%r = OpIAdd %t %a %b"), "{text}");
     }
 }

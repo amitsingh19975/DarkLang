@@ -364,6 +364,7 @@ pub fn register_builtin(archs: &AsmArchs) {
         "arm",
         IsaArch::load("arm", blob!("arm"), &[], &[], no_aliases)
     );
+    archs.register(Arc::new(super::spirv::SpirvArch));
     shared_arch!(archs, "ptx", IsaArch::load("ptx", blob!("ptx"), &[], PTX_CLASSES, ptx_aliases));
     shared_arch!(
         archs,

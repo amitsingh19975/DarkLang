@@ -149,3 +149,15 @@ func.func @amdgcn_add(%a: i32, %b: i32) -> i32 #{target = {arch = "amdgcn"}} {
   }
   func.return %s : i32
 }
+
+// ── spirv ──────────────────────────────────────────────────────────────────
+// SPIR-V, checked against the Khronos grammar. Ids are `%name`, enumerants (`Function`) are bare
+// words. An instruction is written result-first, as the SPIR-V assembler does, or in the operand
+// order of the grammar with commas: `OpIAdd %int, %sum, %x, %y`.
+func.func @spirv_add(%a: i32, %b: i32) -> i32 #{target = {arch = "spirv64"}} {
+  %r = asm.block spirv ins(%x = %a, %y = %b) outs(%sum : i32) {
+    %int = OpTypeInt 32 1
+    %sum = OpIAdd %int %x %y
+  }
+  func.return %r : i32
+}

@@ -41,7 +41,9 @@ impl TargetEnv {
     /// `gnueabihf` and the like are read as their base: the float-ABI suffix is not kept.
     fn parse(s: &str) -> Option<Self> {
         Some(match s {
-            "" => TargetEnv::None,
+            // the shader stage of a Vulkan triple (`spirv64-unknown-vulkan1.3-compute`)
+            "" | "compute" | "vertex" | "fragment" | "pixel" | "geometry" | "library" | "mesh" | "amplification" | "callable"
+            | "raygeneration" | "intersection" | "anyhit" | "closesthit" | "miss" | "hull" | "domain" => TargetEnv::None,
             "gnu" | "gnueabi" | "gnueabihf" => TargetEnv::Gnu,
             "musl" | "musleabi" | "musleabihf" => TargetEnv::Musl,
             "msvc" => TargetEnv::Msvc,
@@ -179,7 +181,9 @@ impl FromStr for TargetTriple {
         }
         let arch = CpuArch::from_str(parts[0])
             .ok_or_else(|| ParseTargetError::UnknownArch(parts[0].to_owned()))?;
-        let os = OperatingSystem::from_str(parts[2])
+        // `vulkan1.3`, `ios17.0`, `freebsd14`: the version is not part of the system
+        let os_name = parts[2].trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+        let os = OperatingSystem::from_str(os_name)
             .ok_or_else(|| ParseTargetError::UnknownOs(parts[2].to_owned()))?;
         let env = match parts.get(3) {
             Some(e) => TargetEnv::parse(e).ok_or_else(|| ParseTargetError::UnknownEnv((*e).to_owned()))?,
@@ -244,6 +248,10 @@ mod tests {
         ] {
             let t: TargetTriple = triple.parse().unwrap_or_else(|e| panic!("{triple}: {e}"));
             assert_eq!(t.llvm_string().split('-').next(), triple.split('-').next(), "{triple}");
+        }
+        for triple in ["spirv64-unknown-unknown", "spirv64-unknown-vulkan1.3-compute", "spirv32-unknown-opencl", "aarch64-apple-ios17.0"] {
+            let t: TargetTriple = triple.parse().unwrap_or_else(|e| panic!("{triple}: {e}"));
+            assert_eq!(t.arch.llvm_name().starts_with("spirv"), triple.starts_with("spirv"), "{triple}");
         }
         let t: TargetTriple = "avr-unknown-none".parse().unwrap();
         assert_eq!(t.pointer_width(), 16);

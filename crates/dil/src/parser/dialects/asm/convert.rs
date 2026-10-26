@@ -182,6 +182,7 @@ fn block(cx: &mut OpConv) {
 fn instruction(cx: &mut OpConv, block: BlockId, item: NodeId) {
     let at = cx.at_node(item);
     let mut predicate = None;
+    let mut result: Option<AsmOperand> = None;
     let mut prefixes = Vec::new();
     let mut mnemonic = String::new();
     let mut operands: Vec<AsmOperand> = Vec::new();
@@ -190,6 +191,9 @@ fn instruction(cx: &mut OpConv, block: BlockId, item: NodeId) {
     for part in cx.children(item) {
         match cx.kind(part) {
             NodeKind::AsmPredicate => predicate = Some(cx.text_of(part)),
+            NodeKind::AsmResult => {
+                result = cx.children(part).into_iter().find_map(|r| operand(cx, r));
+            }
             NodeKind::AsmPrefix => prefixes.push(cx.text_of(part)),
             NodeKind::Name => mnemonic = cx.name_text(part),
             NodeKind::OperandList => {
@@ -206,7 +210,19 @@ fn instruction(cx: &mut OpConv, block: BlockId, item: NodeId) {
         }
     }
 
+    // `%r = Op ...`: the result is the first operand, and `result_first` says it was written before the opcode
+    let result_first = result.is_some();
+    if let Some(r) = result {
+        operands.insert(0, r);
+        for (at, _) in decorators.iter_mut() {
+            *at += 1;
+        }
+    }
     let op = cx.child_op(block, "asm.inst", at);
+    if result_first {
+        let flag = cx.intern_attr(AttrValue::Bool(true, NO_SPAN));
+        cx.set_attr_on(op, "result_first", flag);
+    }
     let m = cx.str_attr(&mnemonic);
     cx.set_attr_on(op, "mnemonic", m);
     if !prefixes.is_empty() {
