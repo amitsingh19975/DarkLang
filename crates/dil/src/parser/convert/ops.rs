@@ -4,7 +4,7 @@
 //! branches) gets a placeholder value; the later definition adopts it, and the op's type
 //! signature gives it its type. A name never defined is reported when its scope ends.
 
-use std::collections::HashMap;
+use ahash::AHashMap as HashMap;
 
 use dark_lang_diagnostics::errors::diganostic_error::{
     BranchArgArity, BranchArgType, DuplicateBlockLabel, DuplicateSsaDefinition, UseTypeMismatch, OperandTypeMismatch, ResultArityMismatch,
@@ -229,8 +229,12 @@ impl Converter<'_> {
         if generic {
             return self.generic_op(node, name_node, block);
         }
-        // interned: the pool hands back a `'static` spelling, so no `String` per op
-        let id = self.module.intern_string(&self.name_cow(name_node));
+        // the parser interned the name when it read the op (same pool), so it is not built from the
+        // tokens again; interned: the pool hands back a `'static` spelling, so no `String` per op
+        let id = match self.cst.op_info(node) {
+            Some(info) => info.kind.name(),
+            None => self.module.intern_string(&self.name_cow(name_node)),
+        };
         let name = self.module.get_string(id);
         let at = self.loc(name_node);
         self.custom_op(node, name, block, at)

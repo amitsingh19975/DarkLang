@@ -77,7 +77,6 @@ fn function(cx: &mut OpConv) {
     let name_at = cx.at_node(name_node);
     cx.set_sym_name_at(&name, name_at);
     let sym_attr = cx.str_attr(&name);
-    cx.set_attr("sym_name", sym_attr);
 
     // generic parameters, in scope for the signature and the body
     let generics = match cx.find(NodeKind::GenericHeader) {
@@ -106,12 +105,12 @@ fn function(cx: &mut OpConv) {
     }
 
     // visibility
+    let mut visibility = None;
     if let Some(vis) = cx.find(NodeKind::Visibility) {
         if let Some(&t) = cx.tokens_of(vis).first() {
             let text = cx.token_text(t);
             if text != "public" {
-                let attr = cx.str_attr(&text);
-                cx.set_attr("sym_visibility", attr);
+                visibility = Some(cx.str_attr(&text));
             }
         }
     }
@@ -163,7 +162,11 @@ fn function(cx: &mut OpConv) {
         outputs,
     }));
     let ty_attr = cx.type_attr(func_ty);
-    cx.set_attr("function_type", ty_attr);
+    // one dictionary for the three: they are set together, and the name is different in every function
+    match visibility {
+        Some(vis) => cx.set_attrs(&[("sym_name", sym_attr), ("sym_visibility", vis), ("function_type", ty_attr)]),
+        None => cx.set_attrs(&[("sym_name", sym_attr), ("function_type", ty_attr)]),
+    }
 
     if let Some(dict) = cx.find(NodeKind::AttrDict) {
         cx.attrs_from(dict);

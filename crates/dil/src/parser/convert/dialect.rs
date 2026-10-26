@@ -935,6 +935,16 @@ impl<'a> OpConv<'_, 'a> {
         self.set_attr_key_on(self.id, key, value);
     }
 
+    /// Sets several attributes of the op being converted in one step: one dictionary is made, not
+    /// one per attribute.
+    pub fn set_attrs(&mut self, set: &[(&str, AttrId)]) {
+        let keys: smallvec::SmallVec<[_; 4]> =
+            set.iter().map(|&(name, value)| (self.conv.module.intern_string(name), value)).collect();
+        let current = self.conv.module.op(self.id).attrs;
+        let dict = self.conv.ctx.attr_dict_with(current, &keys);
+        self.conv.module.op_mut(self.id).attrs = dict;
+    }
+
     fn set_attr_key_on(&mut self, op: OpId, key: dark_lang_common::value_store::StringLiteralId, value: AttrId) {
         let current = self.conv.module.op(op).attrs;
         let mut entries = match self.conv.ctx.get_attr(current).cloned() {

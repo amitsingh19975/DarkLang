@@ -1,7 +1,7 @@
 //! Generic parameters: reading a `<T: integer, N: index>` header, keeping the parameters in scope
 //! while a symbol is converted, and checking an argument against a constraint.
 
-use std::collections::HashMap;
+use ahash::AHashMap as HashMap;
 
 use dark_lang_diagnostics::errors::diganostic_error::UnknownType;
 

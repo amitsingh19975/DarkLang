@@ -11,7 +11,8 @@
 //! Split by concern: [`alias`] (lazy alias expansion), [`types`], [`attrs`] (including `dense`
 //! packing), [`ops`] (ops, regions, blocks, values) and [`loc`].
 
-use std::{borrow::Cow, collections::HashMap, sync::Arc};
+use ahash::AHashMap as HashMap;
+use std::{borrow::Cow, sync::Arc};
 
 use dark_lang_common::{
     index::Index,

@@ -2,7 +2,8 @@
 //!
 //! The same format string drives all three, so they cannot disagree.
 
-use std::{collections::HashMap, fmt};
+use ahash::AHashMap as HashMap;
+use std::fmt;
 
 use dark_lang_diagnostics::errors::diganostic_error::{OperandTypeMismatch, UnexpectedOperandCount};
 

@@ -184,6 +184,26 @@ impl Context {
         ATTRS.with(|c| c.borrow_mut().intern(self.uid, value, |v| self.attrs.intern(v)))
     }
 
+    /// The dictionary `dict` (or an empty one, if it is not a dictionary) with each of `set` put in
+    /// it, interned once: setting the entries one at a time interns a dictionary for each step.
+    pub fn attr_dict_with(
+        &self,
+        dict: AttrId,
+        set: &[(dark_lang_common::value_store::StringLiteralId, AttrId)],
+    ) -> AttrId {
+        let mut entries = match self.get_attr(dict) {
+            Some(AttrValue::Dict(items, _)) => items.clone(),
+            _ => Vec::with_capacity(set.len()),
+        };
+        for &(key, value) in set {
+            match entries.iter_mut().find(|(k, _)| *k == key) {
+                Some(slot) => slot.1 = value,
+                None => entries.push((key, value)),
+            }
+        }
+        self.intern_attr(AttrValue::Dict(entries, crate::parser::ir::loc::TokenSpanIndex::INVALID))
+    }
+
     pub fn get_attr(&self, id: AttrId) -> Option<&AttrValue> {
         self.attrs.try_get(id)
     }

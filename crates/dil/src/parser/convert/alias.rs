@@ -6,6 +6,7 @@ use dark_lang_diagnostics::errors::diganostic_error::{InfiniteType, UnknownAlias
 
 use super::*;
 
+#[derive(Clone)]
 pub(super) enum State<T> {
     Pending,
     /// being converted: reaching it again is a cycle
@@ -13,6 +14,7 @@ pub(super) enum State<T> {
     Done(T),
 }
 
+#[derive(Clone)]
 pub(super) struct Entry<T> {
     pub value: NodeId,
     pub state: State<T>,
