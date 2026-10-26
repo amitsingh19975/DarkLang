@@ -17,6 +17,7 @@ pub struct Worklist {
     queued: Vec<u64>,
 }
 
+#[allow(dead_code)] // the rest of the container's API
 impl Worklist {
     pub fn with_capacity(ops: usize) -> Self {
         Worklist { stack: Vec::with_capacity(ops), queued: vec![0; ops.div_ceil(64)] }

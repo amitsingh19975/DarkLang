@@ -1,3 +1,7 @@
+// The renderer is built ahead of its callers (layout, styles, fix preview): not every helper is
+// used yet.
+#![allow(dead_code)]
+
 use std::sync::Arc;
 
 use code_registry::DiagnosticCodeRegistry;

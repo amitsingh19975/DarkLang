@@ -41,10 +41,9 @@ pub struct StringLiteral<'a> {
 
 impl<'a> StringLiteral<'a> {
     pub fn lex(input: &'a str) -> Option<Self> {
-        let mut cursor = 0usize;
         let source_text_size = input.len();
 
-        cursor = input.find(|c: char| c != '#').unwrap_or(0);
+        let mut cursor = input.find(|c: char| c != '#').unwrap_or(0);
         let hash_level = cursor;
 
         let introducer: Introducer = Introducer::lex(&input[cursor..])?;

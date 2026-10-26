@@ -12,10 +12,9 @@ pub struct DataRegion {
 impl DataRegion {
     pub fn new(capacity: usize) -> std::io::Result<Self> {
         // 1. Try Huge Pages first (2MB is the common denominator for x86/ARM)
-        const HUGE_PAGE_SZ: usize = 2 * 1024 * 1024;
-
         #[cfg(target_os = "linux")]
         {
+            const HUGE_PAGE_SZ: usize = 2 * 1024 * 1024;
             let huge_capacity = align_up(capacity, HUGE_PAGE_SZ);
             let mut opts = memmap2::MmapOptions::new();
             // MAP_HUGETLB | MAP_HUGE_2MB (0x40000 | (21 << 26))

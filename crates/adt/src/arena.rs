@@ -361,6 +361,7 @@ macro_rules! new_arena_key {
 
             /// Is this a real handle (not the [`INVALID`](Self::INVALID) sentinel)?
             #[inline]
+            #[allow(dead_code)] // part of the handle's API; not every arena type calls it
             pub fn is_valid(self) -> bool {
                 self.index != u32::MAX
             }

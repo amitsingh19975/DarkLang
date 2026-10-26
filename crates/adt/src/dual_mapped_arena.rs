@@ -10,10 +10,11 @@ pub struct DualMappedArena {
 
 enum ArenaBacking {
     #[cfg(unix)]
+    #[allow(dead_code)] // held so the mappings stay alive
     Mmap {
         rw: memmap2::MmapMut,
         rx: memmap2::Mmap,
-    }, // keeps mappings alive
+    },
 
     #[cfg(windows)]
     Handle(isize), // Win32 HANDLE — closed on Drop

@@ -646,7 +646,7 @@ impl Converter<'_> {
                     (id, items)
                 })
                 .collect();
-            self.deferred.push(Deferred { node, op: parent, region, isolated, blocks });
+            self.deferred.push(Deferred { op: parent, region, isolated, blocks });
         } else {
             for (b, id) in blocks {
                 for item in self.child_nodes(b) {

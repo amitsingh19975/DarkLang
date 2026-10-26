@@ -242,10 +242,6 @@ impl<'a> Parser<'a> {
         self.literal.radix_point as usize == self.literal.source.len()
     }
 
-    fn is_real(&self) -> bool {
-        !self.is_integer()
-    }
-
     fn check(&mut self) -> bool {
         return self.check_leading_zeros()
             && self.check_integer_part()

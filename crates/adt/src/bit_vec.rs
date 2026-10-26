@@ -1,5 +1,3 @@
-use std::u64;
-
 #[derive(Clone)]
 pub struct BitVector {
     bits: Vec<u64>,

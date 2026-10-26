@@ -73,24 +73,6 @@ impl LineInfo {
     }
 }
 
-struct PrintWidths {
-    index: u32,
-    kind: u32,
-    line: u32,
-    column: u32,
-    indent: u32,
-}
-
-impl PrintWidths {
-    fn widen(&mut self, other: &Self) {
-        self.index = other.index.max(self.index);
-        self.kind = other.kind.max(self.kind);
-        self.line = other.line.max(self.line);
-        self.column = other.column.max(self.column);
-        self.indent = other.indent.max(self.indent);
-    }
-}
-
 #[derive(Debug)]
 pub struct TokenizedBuffer<K> {
     /// Where the lexer puts literal values (unescaped strings). Thread-safe, so a finished

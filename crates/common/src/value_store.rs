@@ -347,6 +347,7 @@ impl<V: Hash + Eq + 'static + Default, I: Index> VecValueStore<V, I> {
     }
 }
 
+#[allow(dead_code)] // lookups for a store that is only filled so far
 impl<V: Hash + Eq + 'static, I: Index> VecValueStore<V, I> {
     pub fn add(&mut self, value: Vec<V>) -> I {
         // Check if already exists

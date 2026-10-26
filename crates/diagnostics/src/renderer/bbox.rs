@@ -198,14 +198,6 @@ impl BBox {
         BBox::new(tl, br)
     }
 
-    /// Iterate over all points in the bounding box (row by row)
-    pub(super) fn iter_points(self) -> BBoxIter {
-        BBoxIter {
-            bbox: self,
-            current: self.min,
-        }
-    }
-
     /// Iterate over all rows in the bounding box
     pub(super) fn iter_rows(self) -> impl Iterator<Item = usize> {
         self.min.y()..self.max.y()
@@ -227,39 +219,6 @@ impl Default for BBox {
             min: Point::origin(),
             max: Point::origin(),
         }
-    }
-}
-
-// ============================================================================
-// Iterator over points in bounding box
-// ============================================================================
-
-/// Iterator over all points in a bounding box (left-to-right, top-to-bottom)
-#[derive(Debug, Clone)]
-pub(super) struct BBoxIter {
-    bbox: BBox,
-    current: Point,
-}
-
-impl Iterator for BBoxIter {
-    type Item = Point;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.current.y() >= self.bbox.max.y() {
-            return None;
-        }
-
-        let result = self.current;
-
-        // Move to next column
-        self.current = self.current.right(1);
-
-        // If we've gone past the right edge, move to next row
-        if self.current.x() >= self.bbox.max.x() {
-            self.current = Point::new(self.bbox.min.x(), self.current.y() + 1);
-        }
-
-        Some(result)
     }
 }
 
@@ -401,24 +360,6 @@ mod tests {
 
         let clamped = bbox.clamp(80, 40);
         assert_eq!(clamped.bottom_right(), Point::new(80, 40));
-    }
-
-    #[test]
-    fn test_iter_points() {
-        let bbox = BBox::from_coords(0, 0, 3, 2);
-        let points: Vec<Point> = bbox.iter_points().collect();
-
-        assert_eq!(
-            points,
-            vec![
-                Point::new(0, 0),
-                Point::new(1, 0),
-                Point::new(2, 0),
-                Point::new(0, 1),
-                Point::new(1, 1),
-                Point::new(2, 1),
-            ]
-        );
     }
 
     #[test]

@@ -112,8 +112,7 @@ pub fn convert_with(
 
 /// The body of a region left unconverted (see `Converter::shell_regions`).
 pub(crate) struct Deferred {
-    /// The `Region` node, and the op and region it belongs to.
-    pub node: NodeId,
+    /// The op and region the body belongs to.
     pub op: crate::parser::ir::ids::OpId,
     pub region: crate::parser::ir::ids::RegionId,
     /// Whether names outside the region are out of reach inside it.
