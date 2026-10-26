@@ -1,34 +1,189 @@
-//! Target triple — the (arch, os) the compilation targets.
+//! Target triple — the (arch, os, env) a compilation targets.
 //!
-//! Stored on the IR module. Drives conditional compilation (`cfg` evaluation
-//! selects code by this triple) and codegen. Defaults to the host
-//! ([`TargetTriple::current`]); set explicitly when cross-compiling.
+//! Stored on the IR module. Drives conditional compilation (`cfg` evaluation selects code by this
+//! triple) and codegen. Defaults to the host ([`TargetTriple::current`]); set explicitly when
+//! cross-compiling.
 //!
-//! Note the two triples in play: this *target* triple (what the final binary is
-//! for) vs the *host* the comptime VM actually runs on ([`CpuArch::current`]).
-//! They differ only when cross-compiling; the comptime asm-blocker compares
-//! against the host, `cfg` against the target.
+//! Note the two triples in play: this *target* triple (what the final binary is for) vs the *host*
+//! the comptime VM actually runs on ([`CpuArch::current`]). They differ only when cross-compiling;
+//! the comptime asm-blocker compares against the host, `cfg` against the target.
 
-use crate::cpu::CpuArch;
-use crate::os::OperatingSystem;
+use std::{fmt, str::FromStr};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+use crate::{cpu::CpuArch, os::OperatingSystem};
+
+/// The C-library / toolchain flavor, the fourth component of a triple.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TargetEnv {
+    /// Nothing to say (bare metal, wasm, macOS).
+    None,
+    Gnu,
+    Musl,
+    Msvc,
+    Android,
+    Eabi,
+    EabiHf,
+}
+
+impl TargetEnv {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            TargetEnv::None => "",
+            TargetEnv::Gnu => "gnu",
+            TargetEnv::Musl => "musl",
+            TargetEnv::Msvc => "msvc",
+            TargetEnv::Android => "android",
+            TargetEnv::Eabi => "eabi",
+            TargetEnv::EabiHf => "eabihf",
+        }
+    }
+
+    /// `gnueabihf` and the like are read as their base: the float-ABI suffix is not kept.
+    fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "" => TargetEnv::None,
+            "gnu" | "gnueabi" | "gnueabihf" => TargetEnv::Gnu,
+            "musl" | "musleabi" | "musleabihf" => TargetEnv::Musl,
+            "msvc" => TargetEnv::Msvc,
+            "android" | "androideabi" => TargetEnv::Android,
+            "eabi" | "elf" => TargetEnv::Eabi,
+            "eabihf" => TargetEnv::EabiHf,
+            _ => return None,
+        })
+    }
+
+    /// What a triple for `os` means without saying.
+    pub const fn default_for(os: OperatingSystem) -> Self {
+        match os {
+            OperatingSystem::Linux => TargetEnv::Gnu,
+            OperatingSystem::Windows => TargetEnv::Msvc,
+            OperatingSystem::Android => TargetEnv::Android,
+            _ => TargetEnv::None,
+        }
+    }
+
+    pub const fn current() -> Self {
+        #[cfg(target_env = "gnu")]
+        return TargetEnv::Gnu;
+        #[cfg(target_env = "musl")]
+        return TargetEnv::Musl;
+        #[cfg(target_env = "msvc")]
+        return TargetEnv::Msvc;
+        #[cfg(not(any(target_env = "gnu", target_env = "musl", target_env = "msvc")))]
+        return TargetEnv::None;
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TargetTriple {
     pub arch: CpuArch,
     pub os: OperatingSystem,
+    pub env: TargetEnv,
 }
+
+/// Why a triple string was rejected.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ParseTargetError {
+    /// Fewer than `arch-vendor-os`.
+    Shape(String),
+    UnknownArch(String),
+    UnknownOs(String),
+    UnknownEnv(String),
+}
+
+impl fmt::Display for ParseTargetError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ParseTargetError::Shape(s) => {
+                write!(f, "invalid target `{s}`: expected arch-vendor-os[-env][:cpu], or `native`")
+            }
+            ParseTargetError::UnknownArch(s) => write!(f, "unknown architecture `{s}`"),
+            ParseTargetError::UnknownOs(s) => write!(f, "unknown operating system `{s}`"),
+            ParseTargetError::UnknownEnv(s) => write!(f, "unknown environment `{s}`"),
+        }
+    }
+}
+
+impl std::error::Error for ParseTargetError {}
 
 impl TargetTriple {
     /// The host triple the compiler is running on.
     pub const fn current() -> Self {
-        Self {
-            arch: CpuArch::current(),
-            os: OperatingSystem::current(),
+        Self { arch: CpuArch::current(), os: OperatingSystem::current(), env: TargetEnv::current() }
+    }
+
+    /// `arch` and `os` with the environment that `os` implies.
+    pub const fn new(arch: CpuArch, os: OperatingSystem) -> Self {
+        Self { arch, os, env: TargetEnv::default_for(os) }
+    }
+
+    pub const fn with_env(mut self, env: TargetEnv) -> Self {
+        self.env = env;
+        self
+    }
+
+    pub const fn pointer_width(&self) -> u32 {
+        self.arch.bits()
+    }
+
+    pub const fn is_64bit(&self) -> bool {
+        self.arch.bits() == 64
+    }
+
+    pub const fn is_32bit(&self) -> bool {
+        self.arch.bits() == 32
+    }
+
+    /// Only the x86-64 System V and Darwin ABIs reserve a 128-byte red zone below the stack
+    /// pointer.
+    pub fn has_red_zone(&self) -> bool {
+        use OperatingSystem::*;
+        self.arch == CpuArch::X86_64 && matches!(self.os, Linux | MacOS | Darwin | FreeBSD)
+    }
+
+    /// The vendor a triple for this target would carry.
+    fn vendor(&self) -> &'static str {
+        use OperatingSystem::*;
+        match self.os {
+            MacOS | Darwin | IOS => "apple",
+            Windows if matches!(self.arch, CpuArch::X86_64 | CpuArch::X86_32) => "pc",
+            _ => "unknown",
         }
     }
 
-    pub const fn new(arch: CpuArch, os: OperatingSystem) -> Self {
-        Self { arch, os }
+    /// The full `arch-vendor-os[-env]` string a backend expects (`aarch64-apple-darwin`).
+    pub fn llvm_string(&self) -> String {
+        let os = match self.os {
+            OperatingSystem::MacOS => "darwin".to_owned(),
+            other => other.to_string(),
+        };
+        match self.env {
+            TargetEnv::None => format!("{}-{}-{}", self.arch.llvm_name(), self.vendor(), os),
+            env => format!("{}-{}-{}-{}", self.arch.llvm_name(), self.vendor(), os, env.as_str()),
+        }
+    }
+}
+
+impl FromStr for TargetTriple {
+    type Err = ParseTargetError;
+
+    /// `arch-vendor-os[-env]`. The vendor is ignored. The environment may carry an ABI suffix
+    /// (`gnueabihf`), which is read as its base.
+    fn from_str(s: &str) -> Result<Self, ParseTargetError> {
+        let s = s.trim();
+        let parts: Vec<&str> = s.splitn(4, '-').collect();
+        if parts.len() < 3 {
+            return Err(ParseTargetError::Shape(s.to_owned()));
+        }
+        let arch = CpuArch::from_str(parts[0])
+            .ok_or_else(|| ParseTargetError::UnknownArch(parts[0].to_owned()))?;
+        let os = OperatingSystem::from_str(parts[2])
+            .ok_or_else(|| ParseTargetError::UnknownOs(parts[2].to_owned()))?;
+        let env = match parts.get(3) {
+            Some(e) => TargetEnv::parse(e).ok_or_else(|| ParseTargetError::UnknownEnv((*e).to_owned()))?,
+            None => TargetEnv::default_for(os),
+        };
+        Ok(Self { arch, os, env })
     }
 }
 
@@ -38,8 +193,44 @@ impl Default for TargetTriple {
     }
 }
 
-impl std::fmt::Display for TargetTriple {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for TargetTriple {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}-{}", self.arch, self.os)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_and_print() {
+        let t: TargetTriple = "x86_64-unknown-linux-gnu".parse().unwrap();
+        assert_eq!((t.arch, t.os, t.env), (CpuArch::X86_64, OperatingSystem::Linux, TargetEnv::Gnu));
+        assert_eq!(t.llvm_string(), "x86_64-unknown-linux-gnu");
+        let t: TargetTriple = "aarch64-apple-darwin".parse().unwrap();
+        assert_eq!(t.llvm_string(), "aarch64-apple-darwin");
+        let t: TargetTriple = "armv7-unknown-linux-gnueabihf".parse().unwrap();
+        assert_eq!(t.arch, CpuArch::AArch32);
+        assert!(t.is_32bit());
+        let t: TargetTriple = "wasm32-unknown-none".parse().unwrap();
+        assert_eq!(t.env, TargetEnv::None);
+    }
+
+    #[test]
+    fn rejects_bad_triples() {
+        assert!(matches!("x86_64-linux".parse::<TargetTriple>(), Err(ParseTargetError::Shape(_))));
+        assert!(matches!("vax-unknown-linux".parse::<TargetTriple>(), Err(ParseTargetError::UnknownArch(_))));
+        assert!(matches!("x86_64-unknown-plan9".parse::<TargetTriple>(), Err(ParseTargetError::UnknownOs(_))));
+        assert!(matches!("".parse::<TargetTriple>(), Err(ParseTargetError::Shape(_))));
+    }
+
+    #[test]
+    fn queries() {
+        let t: TargetTriple = "x86_64-unknown-linux-gnu".parse().unwrap();
+        assert!(t.is_64bit() && t.has_red_zone());
+        let t: TargetTriple = "x86_64-pc-windows-msvc".parse().unwrap();
+        assert!(!t.has_red_zone());
+        assert_eq!(t.llvm_string(), "x86_64-pc-windows-msvc");
     }
 }

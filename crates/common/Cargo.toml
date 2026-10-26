@@ -13,7 +13,5 @@ wide.workspace = true
 ahash.workspace = true
 dark-lang-diagnostics = { path = "../diagnostics/" }
 dark-lang-adt = { path = "../adt/" }
-dark-lang-features = { path = "../features/" }
-bitflags.workspace = true
 boxcar.workspace = true
 dashmap.workspace = true

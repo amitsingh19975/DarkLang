@@ -87,6 +87,37 @@ impl CpuArch {
         self == Self::current()
     }
 
+    /// The architecture component of an LLVM triple (`aarch64`, `i686`, `powerpc64`, …).
+    pub const fn llvm_name(self) -> &'static str {
+        use CpuArch::*;
+        match self {
+            X86_64 => "x86_64",
+            X86_32 => "i686",
+            AArch64 => "aarch64",
+            AArch32 => "armv7",
+            RiscV64 => "riscv64",
+            RiscV32 => "riscv32",
+            Mips64 => "mips64",
+            Mips32 => "mips",
+            Ppc64 => "powerpc64",
+            Ppc32 => "powerpc",
+            Wasm32 => "wasm32",
+            Wasm64 => "wasm64",
+            Unknown => "unknown",
+        }
+    }
+
+    /// Widest integer the target keeps in a register pair or a register (what a backend can
+    /// treat as one machine operation).
+    pub const fn max_native_int_bits(self) -> u32 {
+        use CpuArch::*;
+        match self {
+            X86_64 | AArch64 => 128,
+            Unknown => 0,
+            _ => 64,
+        }
+    }
+
     /// Architecture width in bits (`0` for `Unknown`).
     pub const fn bits(self) -> u32 {
         use CpuArch::*;
@@ -134,6 +165,83 @@ impl std::fmt::Display for CpuArch {
             CpuArch::Wasm64 => write!(f, "wasm64"),
             CpuArch::Unknown => write!(f, "unknown"),
         }
+    }
+}
+
+// =============================================================================
+// CPU MODEL
+// =============================================================================
+
+macro_rules! cpu_models {
+    ($($variant:ident => $name:literal,)*) => {
+        /// A named microarchitecture to generate code for. `Generic` lets the backend pick safe
+        /// defaults; the others unlock their scheduling tables and implied features. The name is
+        /// the string a backend takes as `-mcpu=<name>`.
+        #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+        pub enum CpuModel {
+            #[default]
+            Generic,
+            /// Whatever the host is (only meaningful when compiling for the host).
+            Native,
+            $($variant,)*
+            /// A name this table does not know, passed through verbatim.
+            Custom(String),
+        }
+
+        impl CpuModel {
+            pub fn as_str(&self) -> &str {
+                match self {
+                    CpuModel::Generic => "generic",
+                    CpuModel::Native => "native",
+                    $(CpuModel::$variant => $name,)*
+                    CpuModel::Custom(s) => s,
+                }
+            }
+        }
+
+        impl std::str::FromStr for CpuModel {
+            type Err = std::convert::Infallible;
+
+            /// Never fails: an unknown name is `Custom`.
+            fn from_str(s: &str) -> Result<Self, Self::Err> {
+                let lower = s.trim().to_ascii_lowercase();
+                Ok(match lower.as_str() {
+                    "" | "generic" => CpuModel::Generic,
+                    "native" => CpuModel::Native,
+                    $($name => CpuModel::$variant,)*
+                    _ => CpuModel::Custom(lower),
+                })
+            }
+        }
+    };
+}
+
+cpu_models! {
+    // Apple Silicon
+    AppleM1 => "apple-m1",
+    AppleM2 => "apple-m2",
+    AppleM3 => "apple-m3",
+    AppleM4 => "apple-m4",
+    // ARM cores
+    CortexA55 => "cortex-a55",
+    CortexA76 => "cortex-a76",
+    CortexA710 => "cortex-a710",
+    NeoverseV1 => "neoverse-v1",
+    NeoverseN2 => "neoverse-n2",
+    // AMD
+    Znver3 => "znver3",
+    Znver4 => "znver4",
+    // Intel
+    Skylake => "skylake",
+    Alderlake => "alderlake",
+    Sapphirerapids => "sapphirerapids",
+    // RISC-V
+    SifiveU74 => "sifive-u74",
+}
+
+impl std::fmt::Display for CpuModel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
     }
 }
 

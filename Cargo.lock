@@ -324,12 +324,10 @@ name = "dark-lang-common"
 version = "0.1.0"
 dependencies = [
  "ahash",
- "bitflags 2.11.0",
  "boxcar",
  "compact_str",
  "dark-lang-adt",
  "dark-lang-diagnostics",
- "dark-lang-features",
  "dashmap",
  "memmap2",
  "rug",
