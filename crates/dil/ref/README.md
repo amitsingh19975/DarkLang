@@ -11,3 +11,9 @@ It is parked here until it is wanted. To bring it back:
    `testing/mod.rs`;
 3. it needs `pub(crate) mod attrs` in `parser/convert` (`real_to_f64`) and `testing::convert::Converted`
    to carry `ctx` (both are in place).
+
+## Designs to implement
+
+`parser/pass/`, `parser/analysis/` and `instrument/` are scaffolds for the pass manager, the
+analysis manager and the instrumentation manager (they mirror their paths under `src/`). Read
+`DESIGN.md` first: it has the decisions, where each folder goes, and a build order.
