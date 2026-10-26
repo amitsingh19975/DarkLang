@@ -12,6 +12,7 @@
 | `array<i32: 1, 2>` | exists | does not: use a list or `dense` |
 | Properties vs attributes | two mechanisms | one (planned: declared fields, dotted keys discardable) |
 | Inline asm | GCC constraint strings, `$0` operands | named, typed `ins/outs`, parsed body, inferred clobbers |
+| Target-dependent code | `#if`-style conditional compilation outside the IR | `target.is` queries and a `target` function attribute, resolved by the standard pipeline |
 | Dialect attributes | `#d.n<...>`, builtin `affine_map<>` | `#d.n<...>` uniformly (`#affine.map<...>`) |
 
 ## Built since
@@ -21,6 +22,13 @@
 - **Symbols**: tables, `@a::@b` lookup, `E063`/`E064` with "first defined here".
 - **Generic functions and types**: `func.func @f<T: integer>`, `type.def`, user traits, `where`.
 - **Locations** are aliasable (`#loc`), and each diagnostic marks the whole construct.
+- **A standard check pipeline** (`verify-structure, target-eval, fold-constants, scf-if-dce,
+  verify-dialects`): code for another target is removed before the dialects check it (see
+  [`verify`](crate::doc::verify)).
+- **Target queries**: `target.is {arch = "aarch64", os = "linux"}` and
+  `func.func @f() #{target = {...}}`, which erases the function on other targets.
+- **Inline asm verification** against ISA tables generated from LLVM for 16 architectures
+  (see [`asm`](crate::doc::asm)).
 - Dialects for `arith`, `func`, `cf`, `scf`, `memref`, `tensor`, `affine`, `type`, `asm` (see
   [`stdlib`](crate::doc::stdlib)).
 

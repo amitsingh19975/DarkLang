@@ -28,3 +28,7 @@ The Rust examples for the procedural builder are in `crates/dil/examples/`
 ```sh
 cargo run -p dark-lang-dil --example builder_basics
 ```
+
+`crates/cli/src/test_0.dil` and `crates/cli/src/asm.dil` are the files for the check pipeline: target
+queries, constant folding, dead branches and one verified inline-asm block per architecture. Run them
+with `--check` and a `--target` (see the header comment of each file).

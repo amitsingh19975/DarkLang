@@ -58,6 +58,10 @@ impl IrDialect for FuncDialect {
         Some(self)
     }
 
+    fn as_verifier(&self) -> Option<&dyn crate::parser::verify::DialectVerify> {
+        Some(self)
+    }
+
     fn dump(
         &self,
         writer: &mut crate::parser::ir::dumper::Writer<'_>,
@@ -66,5 +70,51 @@ impl IrDialect for FuncDialect {
         item: crate::parser::ir::dumper::DumpItem<'_>,
     ) -> Option<std::fmt::Result> {
         dump::dump(writer, ctx, module, item)
+    }
+}
+
+impl crate::parser::verify::DialectVerify for FuncDialect {
+    /// A `target` attribute that `target-eval` could not answer (it would have removed the
+    /// function, or kept it) is a mistake in the attribute.
+    fn verify(&self, cx: &crate::parser::verify::VerifyCx<'_>, ops: &[crate::parser::ir::ids::OpId]) {
+        use crate::parser::dialects::target::{answer_dict, report_query_error, target_attribute};
+        for &op in ops {
+            // The structure was checked before the target was settled, so a callee that cannot be
+            // found now was removed for this target.
+            if cx.module().get_string(cx.module().op(op).name) == "func.call" {
+                self.check_callee_kept(cx, op);
+            }
+            if let Some(dict) = target_attribute(cx.module(), cx.ctx(), op) {
+                if let Err(error) = answer_dict(cx.module(), cx.ctx(), dict, &cx.module().target) {
+                    report_query_error(cx, op, error);
+                }
+            }
+        }
+    }
+}
+
+impl FuncDialect {
+    fn check_callee_kept(&self, cx: &crate::parser::verify::VerifyCx<'_>, call: crate::parser::ir::ids::OpId) {
+        use crate::parser::ir::{attr::AttrValue, symbols::SymbolUse};
+        let module = cx.module();
+        let key = module.intern_string("callee");
+        let Some(AttrValue::Dict(items, _)) = cx.ctx().get_attr(module.op(call).attrs) else { return };
+        let Some((_, value)) = items.iter().find(|(k, _)| *k == key) else { return };
+        let Some(AttrValue::SymbolRef(path, _)) = cx.ctx().get_attr(*value) else { return };
+        let use_ = SymbolUse {
+            block: module.op(call).parent,
+            op: call,
+            path: path.iter().copied().collect(),
+            at: dark_lang_common::lexer::token_buffer::TokenIndex::new(0),
+            ends: Default::default(),
+        };
+        if module.symbols.resolve(module, &use_).is_err() {
+            let name: Vec<String> = path.iter().map(|&id| format!("@{}", module.get_ident(id))).collect();
+            cx.error_with_help(
+                call,
+                format!("the callee {} does not exist for the target `{}`", name.join("::"), module.target.llvm_string()),
+                "it was removed because its `target` attribute does not hold for this target: call it from a function with the same `target` attribute, or from inside an `scf.if` on `target.is`",
+            );
+        }
     }
 }

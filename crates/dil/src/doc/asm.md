@@ -2,6 +2,7 @@
 
 `asm.block` embeds machine instructions in IR with an **explicit register interface**. The companion
 fixture is `examples/dil/asm_reference.dil`, which uses every feature below; keep the two in step.
+`crates/cli/src/asm.dil` has one verified block for each architecture.
 
 ```text
 %sum = asm.block aarch64
@@ -165,7 +166,15 @@ bytes are `.byte`.
 | `aarch64` `x86_64` `riscv64` `mips` `powerpc` `arm` `sparc` `systemz` `avr` `msp430` `lanai` `xcore` `ve` `loongarch` | the ISA blobs in `crates/isa/isa_gen/out` |
 | `ptx` `amdgcn` | the ISA blobs too. PTX registers are declared by the program, so any `%name` is one; AMDGPU registers are `v0` `s7` `vcc` `v[0:3]` |
 
-BPF and Hexagon have no table: their assembly is infix (`r1 += r2`, `r0 = add(r1, r2)`), which the mnemonic-first grammar cannot express. SPIR-V has nothing. An architecture a plugin registers without a table is verified by structure alone: bindings (registers exist, classes exist, none bound twice, virtual registers declared before use), clobbers, and the registers written in the body. Operand counts and register classes need a table.
+Which target an architecture belongs to: `arm` is AArch32 (and big-endian ARM), `aarch64` also covers
+`aarch64_be` and `arm64_32`, `sparc` covers SPARC32 and SPARC64, `loongarch` both widths, `mips` and
+`powerpc` both widths.
+
+BPF and Hexagon have no table: their assembly is infix (`r1 += r2`, `r0 = add(r1, r2)`), which the
+mnemonic-first grammar cannot express. SPIR-V has nothing. An architecture a plugin registers without a
+table is verified by structure alone: bindings (registers exist, classes exist, none bound twice, virtual
+registers declared before use), clobbers, and the registers written in the body. Operand counts and
+register classes need a table.
 
 A table answers: what kind of word is `v0` / `eq` / `lsl` / `done` (register, symbolic immediate,
 shift, or a name), whether a word is an instruction prefix, and whether a word is a register class.
@@ -187,13 +196,37 @@ impl AsmArch for Toy {
 ctx.extension::<AsmArchs>().register(Arc::new(Toy));          // or register_lazy
 ```
 
-## What a verifier will check (not built yet)
+## Verification
 
-Register spellings and classes against the blob; operand counts and forms per mnemonic; ins/outs
-against the bound types (`i64` to a 64-bit class); mnemonic suffixes and prefixes against the table; that
-no SSA value appears in the body (values enter only through `ins`); labels resolve; clobber inference.
+The dialect verifier (`verify-dialects`, the last pass of the standard pipeline: see
+[`verify`](crate::doc::verify)) checks every `asm.block` against its architecture's table:
+
+- the architecture exists and is the module's target; a block for another one is reported with how
+  to guard it (a `target` function attribute or an `scf.if` on `target.is`);
+- `ins`/`outs`: physical registers exist, none is bound twice as an input, a virtual register has a
+  class that exists, and no name is declared twice;
+- `clobbers`: registers, or `memory` and the flag registers;
+- each instruction: its prefixes belong to the architecture, its mnemonic is in the table (the
+  nearest one is suggested if not), every register named exists (a virtual one was declared), and
+  the operands fit some form of the mnemonic (the count always; register classes where the table's
+  form is shaped like the text);
+- labels are not defined twice.
+
+A finding only the table makes (an unknown mnemonic, an operand count) is a warning unless the run
+is strict, because the tables list encodings and not the aliases an assembler also takes. Every
+finding says how to write it right. Not checked: features against the target CPU, immediate ranges,
+and how well a bound value's type fits its register class.
+
+Tables are generated from LLVM's TableGen data (`crates/isa/isa_gen`), so they are as complete as
+LLVM's instruction definitions; two architectures need a note. PTX registers are declared by the
+program (`.reg .f32 %f<10>`), so any `%name` is accepted. AMDGPU registers are `v0`, `s7`, `a3`,
+`ttmp3`, ranges (`v[0:3]`) and the named ones (`vcc`, `exec`, `m0`).
+
 `RegionKind::Asm` bodies have no terminators, no dominance, no forward uses, no block arguments, and
-their labels and symbols are local.
+their labels and symbols are local. No SSA value appears in the body: values enter only through `ins`.
+
+An example for every architecture, each in a function that keeps it to its own target, is
+`crates/cli/src/asm.dil`.
 
 ## Interpreter, VM, JIT
 

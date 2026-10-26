@@ -1,261 +1,151 @@
 // Inline assembly for every architecture with an instruction table.
 //
-// Each function holds one `asm.block`, guarded by a `target.is` query. The standard pipeline
-// (`--check`) resolves the query for the target and removes the branches that cannot run, so each
-// architecture's assembly is verified only where it applies. Without the guard the verifier
-// reports "this `x86_64` assembly is in a module for `aarch64`".
+// Each function carries a `target` attribute (`#{...}` is short for `attributes {...}`). The
+// standard pipeline (`--check`) answers it for the target and removes the function when it does
+// not hold, so each architecture's assembly is verified only where it applies. Without the
+// attribute the verifier reports "this `x86_64` assembly is in a module for `aarch64`".
 //
 //   cargo run -- --check --dump-ir ./crates/cli/src/asm.dil                       # the host
 //   cargo run -- --check --dump-ir --target x86_64-unknown-linux-gnu ./crates/cli/src/asm.dil
 //   cargo run -- --check --dump-ir --target riscv64-unknown-linux-gnu ./crates/cli/src/asm.dil
 //
-// Each target keeps its own function's assembly and the other functions collapse to their `else`.
-// BPF and Hexagon have no table (their assembly is infix), so they do not appear.
+// A target keeps only its own function. Several properties must all hold:
+// `#{target = {arch = "x86_64", os = "linux", pointer_width = 64}}`. A function that is removed
+// cannot be called from one that stays (the check says so); guard such a call with `scf.if` on
+// `target.is`. BPF and Hexagon have no table (their assembly is infix), so they do not appear.
 
 // ── aarch64 ───────────────────────────────────────────────────────────────
 // Flag-setting add; the flags (nzcv) are inferred as clobbered.
-func.func @aarch64_add(%a: i64, %b: i64) -> i64 {
-  %arm = target.is {arch = "aarch64"}
-  %r = scf.if %arm -> (i64) {
-    %s = asm.block aarch64 ins(x0 = %a, x1 = %b) outs(x0 : i64) volatile {
-      adds x0, x0, x1
-    }
-    scf.yield %s : i64
-  } else {
-    %t = arith.addi %a, %b : i64
-    scf.yield %t : i64
+func.func @aarch64_add(%a: i64, %b: i64) -> i64 #{target = {arch = "aarch64"}} {
+  %s = asm.block aarch64 ins(x0 = %a, x1 = %b) outs(x0 : i64) volatile {
+    adds x0, x0, x1
   }
-  func.return %r : i64
+  func.return %s : i64
 }
 
 // ── x86_64 ────────────────────────────────────────────────────────────────
 // Two-operand form: the destination is also a source.
-func.func @x86_64_add(%a: i64, %b: i64) -> i64 {
-  %arm = target.is {arch = "x86_64"}
-  %r = scf.if %arm -> (i64) {
-    %s = asm.block x86_64 ins(rax = %a, rbx = %b) outs(rax : i64) {
-      add rax, rbx
-    }
-    scf.yield %s : i64
-  } else {
-    %t = arith.addi %a, %b : i64
-    scf.yield %t : i64
+func.func @x86_64_add(%a: i64, %b: i64) -> i64 #{target = {arch = "x86_64"}} {
+  %s = asm.block x86_64 ins(rax = %a, rbx = %b) outs(rax : i64) {
+    add rax, rbx
   }
-  func.return %r : i64
+  func.return %s : i64
 }
 
 // ── riscv64 ───────────────────────────────────────────────────────────────
 // ABI register names (a0, t0, sp) are accepted.
-func.func @riscv64_add(%a: i64, %b: i64) -> i64 {
-  %arm = target.is {arch = "riscv64"}
-  %r = scf.if %arm -> (i64) {
-    %s = asm.block riscv64 ins(a0 = %a, a1 = %b) outs(a0 : i64) {
-      add a0, a0, a1
-    }
-    scf.yield %s : i64
-  } else {
-    %t = arith.addi %a, %b : i64
-    scf.yield %t : i64
+func.func @riscv64_add(%a: i64, %b: i64) -> i64 #{target = {arch = "riscv64"}} {
+  %s = asm.block riscv64 ins(a0 = %a, a1 = %b) outs(a0 : i64) {
+    add a0, a0, a1
   }
-  func.return %r : i64
+  func.return %s : i64
 }
 
 // ── mips ──────────────────────────────────────────────────────────────────
 // MIPS registers are written with a `$`; they are not virtual registers.
-func.func @mips_add(%a: i64, %b: i64) -> i64 {
-  %arm = target.is {arch = "mips"}
-  %r = scf.if %arm -> (i64) {
-    asm.block mips volatile {
-      addu $t0, $a0, $a1
-    }
-    scf.yield %a : i64
-  } else {
-    %t = arith.addi %a, %b : i64
-    scf.yield %t : i64
+func.func @mips_add(%a: i64, %b: i64) -> i64 #{target = {arch = "mips"}} {
+  asm.block mips volatile {
+    addu $t0, $a0, $a1
   }
-  func.return %r : i64
+  func.return %a : i64
 }
 
 // ── powerpc ───────────────────────────────────────────────────────────────
-func.func @powerpc_add(%a: i64, %b: i64) -> i64 {
-  %arm = target.is {arch = "powerpc"}
-  %r = scf.if %arm -> (i64) {
-    %s = asm.block powerpc ins(r3 = %a, r4 = %b) outs(r3 : i64) {
-      add r3, r3, r4
-    }
-    scf.yield %s : i64
-  } else {
-    %t = arith.addi %a, %b : i64
-    scf.yield %t : i64
+func.func @powerpc_add(%a: i64, %b: i64) -> i64 #{target = {arch = "powerpc"}} {
+  %s = asm.block powerpc ins(r3 = %a, r4 = %b) outs(r3 : i64) {
+    add r3, r3, r4
   }
-  func.return %r : i64
+  func.return %s : i64
 }
 
 // ── arm ───────────────────────────────────────────────────────────────────
 // 32-bit ARM (also big-endian ARM). `movs` sets the flags.
-func.func @arm_add(%a: i32, %b: i32) -> i32 {
-  %arm = target.is {arch = "arm"}
-  %r = scf.if %arm -> (i32) {
-    %s = asm.block arm ins(r1 = %a) outs(r0 : i32) {
-      movs r0, r1
-    }
-    scf.yield %s : i32
-  } else {
-    %t = arith.addi %a, %b : i32
-    scf.yield %t : i32
+func.func @arm_add(%a: i32, %b: i32) -> i32 #{target = {arch = "arm"}} {
+  %s = asm.block arm ins(r1 = %a) outs(r0 : i32) {
+    movs r0, r1
   }
-  func.return %r : i32
+  func.return %s : i32
 }
 
 // ── sparc ─────────────────────────────────────────────────────────────────
-func.func @sparc_add(%a: i32, %b: i32) -> i32 {
-  %arm = target.is {arch = "sparc64"}
-  %r = scf.if %arm -> (i32) {
-    asm.block sparc volatile {
-      nop
-    }
-    scf.yield %a : i32
-  } else {
-    %t = arith.addi %a, %b : i32
-    scf.yield %t : i32
+func.func @sparc_add(%a: i32, %b: i32) -> i32 #{target = {arch = "sparc64"}} {
+  asm.block sparc volatile {
+    nop
   }
-  func.return %r : i32
+  func.return %a : i32
 }
 
 // ── systemz ───────────────────────────────────────────────────────────────
 // s390x: `lr` copies a 32-bit register.
-func.func @systemz_add(%a: i32, %b: i32) -> i32 {
-  %arm = target.is {arch = "systemz"}
-  %r = scf.if %arm -> (i32) {
-    %s = asm.block systemz ins(r3 = %a) outs(r2 : i32) {
-      lr r2, r3
-    }
-    scf.yield %s : i32
-  } else {
-    %t = arith.addi %a, %b : i32
-    scf.yield %t : i32
+func.func @systemz_add(%a: i32, %b: i32) -> i32 #{target = {arch = "systemz"}} {
+  %s = asm.block systemz ins(r3 = %a) outs(r2 : i32) {
+    lr r2, r3
   }
-  func.return %r : i32
+  func.return %s : i32
 }
 
 // ── avr ───────────────────────────────────────────────────────────────────
-func.func @avr_add(%a: i32, %b: i32) -> i32 {
-  %arm = target.is {arch = "avr"}
-  %r = scf.if %arm -> (i32) {
-    %s = asm.block avr ins(r22 = %a) outs(r24 : i32) {
-      mov r24, r22
-    }
-    scf.yield %s : i32
-  } else {
-    %t = arith.addi %a, %b : i32
-    scf.yield %t : i32
+func.func @avr_add(%a: i32, %b: i32) -> i32 #{target = {arch = "avr"}} {
+  %s = asm.block avr ins(r22 = %a) outs(r24 : i32) {
+    mov r24, r22
   }
-  func.return %r : i32
+  func.return %s : i32
 }
 
 // ── msp430 ────────────────────────────────────────────────────────────────
-func.func @msp430_add(%a: i32, %b: i32) -> i32 {
-  %arm = target.is {arch = "msp430"}
-  %r = scf.if %arm -> (i32) {
-    %s = asm.block msp430 ins(r12 = %a, r13 = %b) outs(r13 : i32) {
-      add r12, r13
-    }
-    scf.yield %s : i32
-  } else {
-    %t = arith.addi %a, %b : i32
-    scf.yield %t : i32
+func.func @msp430_add(%a: i32, %b: i32) -> i32 #{target = {arch = "msp430"}} {
+  %s = asm.block msp430 ins(r12 = %a, r13 = %b) outs(r13 : i32) {
+    add r12, r13
   }
-  func.return %r : i32
+  func.return %s : i32
 }
 
 // ── lanai ─────────────────────────────────────────────────────────────────
-func.func @lanai_add(%a: i32, %b: i32) -> i32 {
-  %arm = target.is {arch = "lanai"}
-  %r = scf.if %arm -> (i32) {
-    %s = asm.block lanai ins(r6 = %a, r7 = %b) outs(r8 : i32) {
-      add r6, r7, r8
-    }
-    scf.yield %s : i32
-  } else {
-    %t = arith.addi %a, %b : i32
-    scf.yield %t : i32
+func.func @lanai_add(%a: i32, %b: i32) -> i32 #{target = {arch = "lanai"}} {
+  %s = asm.block lanai ins(r6 = %a, r7 = %b) outs(r8 : i32) {
+    add r6, r7, r8
   }
-  func.return %r : i32
+  func.return %s : i32
 }
 
 // ── xcore ─────────────────────────────────────────────────────────────────
-func.func @xcore_add(%a: i32, %b: i32) -> i32 {
-  %arm = target.is {arch = "xcore"}
-  %r = scf.if %arm -> (i32) {
-    %s = asm.block xcore ins(r1 = %a, r2 = %b) outs(r0 : i32) {
-      add r0, r1, r2
-    }
-    scf.yield %s : i32
-  } else {
-    %t = arith.addi %a, %b : i32
-    scf.yield %t : i32
+func.func @xcore_add(%a: i32, %b: i32) -> i32 #{target = {arch = "xcore"}} {
+  %s = asm.block xcore ins(r1 = %a, r2 = %b) outs(r0 : i32) {
+    add r0, r1, r2
   }
-  func.return %r : i32
+  func.return %s : i32
 }
 
 // ── ve ────────────────────────────────────────────────────────────────────
-func.func @ve_add(%a: i64, %b: i64) -> i64 {
-  %arm = target.is {arch = "ve"}
-  %r = scf.if %arm -> (i64) {
-    asm.block ve volatile {
-      nop
-    }
-    scf.yield %a : i64
-  } else {
-    %t = arith.addi %a, %b : i64
-    scf.yield %t : i64
+func.func @ve_add(%a: i64, %b: i64) -> i64 #{target = {arch = "ve"}} {
+  asm.block ve volatile {
+    nop
   }
-  func.return %r : i64
+  func.return %a : i64
 }
 
 // ── loongarch ─────────────────────────────────────────────────────────────
-func.func @loongarch_add(%a: i32, %b: i32) -> i32 {
-  %arm = target.is {arch = "loongarch64"}
-  %r = scf.if %arm -> (i32) {
-    %s = asm.block loongarch ins(r5 = %a, r6 = %b) outs(r4 : i32) {
-      add.w r4, r5, r6
-    }
-    scf.yield %s : i32
-  } else {
-    %t = arith.addi %a, %b : i32
-    scf.yield %t : i32
+func.func @loongarch_add(%a: i32, %b: i32) -> i32 #{target = {arch = "loongarch64"}} {
+  %s = asm.block loongarch ins(r5 = %a, r6 = %b) outs(r4 : i32) {
+    add.w r4, r5, r6
   }
-  func.return %r : i32
+  func.return %s : i32
 }
 
 // ── ptx ───────────────────────────────────────────────────────────────────
 // NVIDIA PTX: virtual registers with a type class; real PTX registers are `%r1`.
-func.func @ptx_add(%a: i32, %b: i32) -> i32 {
-  %arm = target.is {arch = "nvptx64"}
-  %r = scf.if %arm -> (i32) {
-    %s = asm.block ptx ins(b32 $a = %a, b32 $b = %b) outs(b32 $r : i32) {
-      add.s32 $r, $a, $b
-    }
-    scf.yield %s : i32
-  } else {
-    %t = arith.addi %a, %b : i32
-    scf.yield %t : i32
+func.func @ptx_add(%a: i32, %b: i32) -> i32 #{target = {arch = "nvptx64"}} {
+  %s = asm.block ptx ins(b32 $a = %a, b32 $b = %b) outs(b32 $r : i32) {
+    add.s32 $r, $a, $b
   }
-  func.return %r : i32
+  func.return %s : i32
 }
 
 // ── amdgcn ────────────────────────────────────────────────────────────────
 // AMD GCN/RDNA: `v0` vector and `s0` scalar registers, `vcc`, `exec`, ranges like `v[0:3]`.
-func.func @amdgcn_add(%a: i32, %b: i32) -> i32 {
-  %arm = target.is {arch = "amdgcn"}
-  %r = scf.if %arm -> (i32) {
-    %s = asm.block amdgcn ins(v0 = %a) outs(v1 : i32) {
-      v_mov_b32 v1, v0
-    }
-    scf.yield %s : i32
-  } else {
-    %t = arith.addi %a, %b : i32
-    scf.yield %t : i32
+func.func @amdgcn_add(%a: i32, %b: i32) -> i32 #{target = {arch = "amdgcn"}} {
+  %s = asm.block amdgcn ins(v0 = %a) outs(v1 : i32) {
+    v_mov_b32 v1, v0
   }
-  func.return %r : i32
+  func.return %s : i32
 }

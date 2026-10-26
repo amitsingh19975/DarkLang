@@ -134,6 +134,14 @@ impl SymbolTables {
         )
     }
 
+    /// Forgets the definition `op` (and the table it owns, if it is one): it was erased.
+    pub fn forget(&mut self, op: OpId) {
+        self.tables.remove(&op);
+        for names in self.tables.values_mut() {
+            names.retain(|_, (def, _)| *def != op);
+        }
+    }
+
     /// The symbol `name` defined directly in `table`.
     pub fn lookup(&self, table: OpId, name: IdentifierId) -> Option<OpId> {
         self.tables.get(&table)?.get(&name).map(|&(op, _)| op)
@@ -155,7 +163,8 @@ impl SymbolTables {
             let Some(t) = table else {
                 return Err((i, None));
             };
-            let Some(op) = self.lookup(t, segment) else {
+            // a definition that was erased since the tables were built is not there any more
+            let Some(op) = self.lookup(t, segment).filter(|&op| module.ops.get(op).is_some()) else {
                 return Err((i, Some(t)));
             };
             found = Some(op);

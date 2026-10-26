@@ -20,6 +20,21 @@
 //! | [`predicate`] | [`predicate::Predicate`]: the `cfg(…)` language, evaluated against a target |
 //! | [`config`] | [`config::BuildConfig`], byte order |
 //!
+//! # Architectures and systems
+//!
+//! [`cpu::CpuArch`] has every architecture LLVM can generate code for: x86 (32 and 64), AArch64
+//! (also big-endian `aarch64_be` and `arm64_32`), ARM (also `armeb`), RISC-V, MIPS, PowerPC, SPARC,
+//! SystemZ, LoongArch, WebAssembly, AVR, MSP430, Hexagon, BPF, Lanai, XCore, VE, NVPTX, SPIR-V and
+//! AMDGCN. Each has a pointer width (16 for AVR and MSP430), a byte order and an LLVM name
+//! ([`cpu::CpuArch::llvm_name`]). The enum is appended to, never reordered: `target_id` is an ABI
+//! with the runtime's target-info table.
+//!
+//! [`os::OperatingSystem`] covers the desktop and mobile systems (Linux, Windows, macOS, iOS, tvOS,
+//! watchOS, visionOS, Android), the BSDs, Solaris, Illumos, Haiku, Redox, Fuchsia, Hermit, RTEMS,
+//! UEFI, WASI, Emscripten and bare metal (`none`), plus the device pseudo-systems `cuda` and
+//! `amdhsa`. A triple takes any of them (`nvptx64-nvidia-cuda`, `amdgcn-amd-amdhsa`,
+//! `s390x-ibm-linux-gnu`).
+//!
 //! # A target from a string
 //!
 //! The form is `arch-vendor-os[-env][:cpu]`, or `native` / `native-vec` for the host (`-vec` also

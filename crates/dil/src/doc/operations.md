@@ -85,7 +85,8 @@ Both start with `{`. MLIR needs an `attributes` keyword to tell them apart. Here
 | nothing (`{}`) | an empty region |
 | a lone dotted name (`{ llvm.noinline }`) | a region (it could be an op with no operands) |
 
-`#{ ... }` is **always** an attribute dictionary, which settles the ambiguous cases:
+`#{ ... }` is **always** an attribute dictionary, which settles the ambiguous cases (and after an
+operation's signature it stands for `attributes { ... }`: `func.func @f() -> i32 #{target = {arch = "x86_64"}} { ... }`):
 `#{}` is the empty dictionary and `#{ llvm.noinline }` the unit attribute. A dialect parser calls
 `p.opt_attr_dict()` before its region and gets this rule; `p.brace_kind()` exposes the decision.
 The generic form never needs it: its regions are inside `({ ... })`.

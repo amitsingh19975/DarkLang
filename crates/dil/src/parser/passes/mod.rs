@@ -235,4 +235,46 @@ mod tests {
             "module(verify-structure, target-eval, fold-constants, scf-if-dce, verify-dialects)"
         );
     }
+
+    /// Functions for two architectures, each with the `target` attribute that selects it.
+    const BY_ATTRIBUTE: &str = "func.func @f(%a: i64) -> i64 #{target = {arch = \"aarch64\"}} {\n\
+          %s = asm.block aarch64 ins(x0 = %a) outs(x0 : i64) {\n    add x0, x0, x0\n  }\n\
+          func.return %s : i64\n}\n\
+        func.func @g(%a: i64) -> i64 attributes {target = {arch = \"x86_64\", os = \"linux\"}} {\n\
+          %t = asm.block x86_64 ins(rax = %a) outs(rax : i64) {\n    add rax, rax\n  }\n\
+          func.return %t : i64\n}\n\
+        func.func @h(%a: i64) -> i64 {\n  func.return %a : i64\n}";
+
+    #[test]
+    fn a_function_stays_only_on_the_targets_its_attribute_names() {
+        let (aarch64, diagnostics, ok) = standard(BY_ATTRIBUTE, CpuArch::AArch64);
+        assert!(ok, "{diagnostics}");
+        assert!(aarch64.contains("@f") && !aarch64.contains("@g") && aarch64.contains("@h"), "{aarch64}");
+
+        let (x86, diagnostics, ok) = standard(BY_ATTRIBUTE, CpuArch::X86_64);
+        assert!(ok, "{diagnostics}");
+        assert!(x86.contains("@g") && !x86.contains("@f") && x86.contains("@h"), "{x86}");
+
+        // no function for this target is fine, and the assembly of the others is not checked
+        let (riscv, diagnostics, ok) = standard(BY_ATTRIBUTE, CpuArch::RiscV64);
+        assert!(ok, "{diagnostics}");
+        assert!(!riscv.contains("@f") && !riscv.contains("@g") && riscv.contains("@h"), "{riscv}");
+    }
+
+    #[test]
+    fn a_target_attribute_that_cannot_be_answered_is_reported() {
+        let src = "func.func @f() #{target = {arch = \"x87\"}} {\n  func.return\n}";
+        let (_, diagnostics, ok) = standard(src, CpuArch::X86_64);
+        assert!(!ok && diagnostics.contains("`x87` is not a value of the target property `arch`"), "{diagnostics}");
+    }
+
+    #[test]
+    fn calling_a_function_removed_for_the_target_is_reported() {
+        let src = "func.func @gone(%a: i64) -> i64 #{target = {arch = \"aarch64\"}} {\n  func.return %a : i64\n}\n\
+            func.func @user(%a: i64) -> i64 {\n  %r = func.call @gone(%a) : (i64) -> i64\n  func.return %r : i64\n}";
+        let (_, diagnostics, ok) = standard(src, CpuArch::X86_64);
+        assert!(!ok && diagnostics.contains("the callee @gone does not exist for the target"), "{diagnostics}");
+        let (_, diagnostics, ok) = standard(src, CpuArch::AArch64);
+        assert!(ok, "{diagnostics}");
+    }
 }

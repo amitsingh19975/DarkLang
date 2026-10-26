@@ -52,6 +52,37 @@ isa_gen/
   out/               committed .isa.blob outputs
 ```
 
+## Architectures
+
+| Source | Architectures |
+|---|---|
+| Arm's A64 XML | `aarch64` |
+| hand-authored | `x86_64`, `riscv64`, `mips`, `powerpc` (tblgen-backed, see `arches/*.py`) |
+| LLVM TableGen (`arches/llvm_targets.py`) | `arm`, `sparc`, `systemz`, `avr`, `msp430`, `lanai`, `xcore`, `ve`, `loongarch`, `ptx` (NVPTX), `amdgcn` (AMDGPU) |
+
+`llvm_targets.py` makes a thin plugin per entry of its list: register classes and instruction forms come
+from the distilled TableGen JSON (`sources/tblgen/<arch>.json.gz`), with no arch-specific code. A target
+that needs symbolic operand enums (rounding modes, barriers) gets a module of its own, as `riscv64.py`.
+
+Left out: **BPF and Hexagon**, whose assembly is infix (`r1 += r2`, `r0 = add(r1, r2)`), which the
+mnemonic-first asm grammar cannot express (every instruction came out with an empty mnemonic). SPIR-V
+has no instruction tables of this kind.
+
+### Regenerating the JSON
+
+`tools/gen_tblgen.sh` needs an LLVM *source* checkout (the `.td` files), not an install:
+
+```sh
+git clone --depth 1 --branch llvmorg-22.1.8 --filter=blob:none --sparse https://github.com/llvm/llvm-project
+git -C llvm-project sparse-checkout set llvm/lib/Target llvm/include
+LLVM_SRC=$PWD/llvm-project tools/gen_tblgen.sh
+python3 pack.py            # JSON -> out/*.isa.blob.zz
+python3 pack.py --verify   # CI: the committed blobs match a fresh build
+```
+
+`sources/tblgen/amdgcn.json.gz` is about 24 MB and is **not committed** (see `.gitignore`); only its
+blob in `out/` is. Regenerate it with the script when the AMDGPU table needs to change.
+
 ## CLI
 
 ```

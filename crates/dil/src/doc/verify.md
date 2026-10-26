@@ -35,6 +35,17 @@ body holds no SSA values):
 And once for the module: a symbol defined twice, a reference that resolves to nothing (with a
 nearest-name suggestion), a `type.def` still applied after it was erased.
 
+## The `target` function attribute
+
+```text
+func.func @add(%a: i64, %b: i64) -> i64 #{target = {arch = "x86_64", os = "linux"}} { ... }
+```
+
+`#{...}` is short for `attributes {...}`. `target-eval` answers the dictionary like a `target.is`
+query (all properties must hold) and erases the function when it does not, before anything checks
+its body. A function removed this way cannot be called from one that stays: the dialect verifier
+says so. Guard such a call with `scf.if` on `target.is`, or give the caller the same attribute.
+
 ## `target.is`
 
 ```text
@@ -69,4 +80,16 @@ an assembler also takes.
 
 For `asm` this is the architecture's registers, mnemonics, operand counts and the `ins`/`outs`
 bindings (see [`asm`](crate::doc::asm)); a block whose architecture is not the target's is
-reported with how to guard it.
+reported with how to guard it. `func` checks the `target` attribute of its functions and that
+no call names a function that was removed for the target.
+
+## Putting it together
+
+```text
+cargo run -- --check ./crates/cli/src/asm.dil                        # the standard pipeline, host target
+cargo run -- --check --dump-ir --target riscv64-unknown-linux-gnu ./crates/cli/src/asm.dil
+cargo run -- --pipeline 'verify-structure, target-eval' --print-ir-after-change file.dil
+```
+
+`--check` prints the IR with `--dump-ir` only when it finds no error. The other CLI flags:
+`--timing`, `--stats`, `--trace-file`, `--print-ir-before/after`, `--keep-going`.

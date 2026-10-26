@@ -26,6 +26,11 @@
 //! | `pointer_width` | `32`, `64` | a pointer of the target has that many bits |
 //! | `endian` | `little`, `big` | the target has that byte order |
 //!
+//! A function can name its targets itself: `func.func @f() #{target = {arch = "aarch64"}}`
+//! (`#{...}` is short for `attributes {...}`). `target-eval` answers the dictionary the same way
+//! and erases the function when it does not hold, so it needs no `scf.if` around it. A call to a
+//! function removed that way is reported by the dialect verifier.
+//!
 //! An unknown property, or a value that cannot be that property's (`{arch = "x87"}`), is not
 //! answered: the dialect verifier reports it, with the properties and values there are.
 
@@ -188,8 +193,18 @@ pub fn answer(
     op: OpId,
     triple: &TargetTriple,
 ) -> Result<bool, QueryError> {
+    answer_dict(module, ctx, module.op(op).attrs, triple)
+}
+
+/// The dictionary `dict` read as a query: `{arch = "aarch64", os = "linux"}`.
+pub fn answer_dict(
+    module: &crate::parser::ir::module::Module,
+    ctx: &crate::parser::ir::context::Context,
+    dict: crate::parser::ir::ids::AttrId,
+    triple: &TargetTriple,
+) -> Result<bool, QueryError> {
     use crate::parser::ir::attr::AttrValue;
-    let Some(AttrValue::Dict(items, _)) = ctx.get_attr(module.op(op).attrs) else {
+    let Some(AttrValue::Dict(items, _)) = ctx.get_attr(dict) else {
         return Err(QueryError::Empty);
     };
     if items.is_empty() {
@@ -209,6 +224,42 @@ pub fn answer(
     Ok(holds)
 }
 
+/// The `target = {...}` attribute of an op, if it has one: the op exists only for targets that
+/// satisfy it (`func.func @f() attributes {target = {arch = "aarch64"}}`).
+pub fn target_attribute(
+    module: &crate::parser::ir::module::Module,
+    ctx: &crate::parser::ir::context::Context,
+    op: OpId,
+) -> Option<crate::parser::ir::ids::AttrId> {
+    use crate::parser::ir::attr::AttrValue;
+    let key = module.intern_string("target");
+    match ctx.get_attr(module.op(op).attrs)? {
+        AttrValue::Dict(items, _) => items.iter().find(|(k, _)| *k == key).map(|(_, v)| *v),
+        _ => None,
+    }
+}
+
+/// Says what is wrong with a query that cannot be answered.
+pub fn report_query_error(cx: &VerifyCx<'_>, op: OpId, error: QueryError) {
+    let help = describe_keys();
+    match error {
+        QueryError::Empty => cx.error_with_help(
+            op,
+            "this target query asks nothing",
+            "list what the target must be: `{arch = \"aarch64\"}`, or several, which must all hold: `{arch = \"aarch64\", os = \"linux\"}`; ".to_owned() + &help,
+        ),
+        QueryError::NotAValue(key) => cx.error_with_help(
+            op,
+            format!("the value of `{key}` must be a string (or a number for `pointer_width`)"),
+            help,
+        ),
+        QueryError::UnknownKey(key) => cx.error_with_help(op, format!("`{key}` is not a property of the target"), help),
+        QueryError::BadValue { key, value } => {
+            cx.error_with_help(op, format!("`{value}` is not a value of the target property `{key}`"), help)
+        }
+    }
+}
+
 impl DialectVerify for TargetDialect {
     /// A query still here after `target-eval` cannot be answered: say why.
     fn verify(&self, cx: &VerifyCx<'_>, ops: &[OpId]) {
@@ -216,29 +267,10 @@ impl DialectVerify for TargetDialect {
             if cx.module().get_string(cx.module().op(op).name) != "target.is" {
                 continue;
             }
-            let help = format!("{}", describe_keys());
-            match answer(cx.module(), cx.ctx(), op, &cx.module().target) {
-                // answerable: the pass that resolves queries did not run, or this is a tool that
-                // does not need it
-                Ok(_) => {}
-                Err(QueryError::Empty) => cx.error_with_help(
-                    op,
-                    "this target query asks nothing",
-                    "list what the target must be: `target.is {arch = \"aarch64\"}`, or several, which must all hold: `target.is {arch = \"aarch64\", os = \"linux\"}`; ".to_owned() + &help,
-                ),
-                Err(QueryError::NotAValue(key)) => cx.error_with_help(
-                    op,
-                    format!("the value of `{key}` must be a string (or a number for `pointer_width`)"),
-                    help,
-                ),
-                Err(QueryError::UnknownKey(key)) => {
-                    cx.error_with_help(op, format!("`{key}` is not a property of the target"), help)
-                }
-                Err(QueryError::BadValue { key, value }) => cx.error_with_help(
-                    op,
-                    format!("`{value}` is not a value of the target property `{key}`"),
-                    help,
-                ),
+            // answerable: the pass that resolves queries did not run, or this is a tool that does
+            // not need it
+            if let Err(error) = answer(cx.module(), cx.ctx(), op, &cx.module().target) {
+                report_query_error(cx, op, error);
             }
         }
     }

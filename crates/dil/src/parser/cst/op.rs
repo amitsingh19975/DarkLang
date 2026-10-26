@@ -769,6 +769,12 @@ impl Parser<'_, '_, '_> {
 
     /// `attributes { … }`, if the keyword follows.
     pub fn opt_attributes(&mut self) -> bool {
+        // `#{...}` is the short spelling of `attributes {...}`
+        if self.at(Hash) && self.nth_at(1, LBrace) {
+            self.bump_any();
+            self.attr_dict();
+            return true;
+        }
         if !self.opt_keyword("attributes") {
             return false;
         }
