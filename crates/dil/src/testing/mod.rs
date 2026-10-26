@@ -31,7 +31,7 @@ mod asm;
 #[cfg(test)]
 mod builder;
 #[cfg(test)]
-mod convert;
+pub(crate) mod convert;
 #[cfg(test)]
 mod declarative;
 #[cfg(test)]

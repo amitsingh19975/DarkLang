@@ -1,5 +1,5 @@
-pub mod doc;
 pub mod builder;
+pub mod doc;
 pub mod instrument;
 // pub mod interp; // reference interpreter: parked in `ref/interp`, not compiled
 pub mod lexer;

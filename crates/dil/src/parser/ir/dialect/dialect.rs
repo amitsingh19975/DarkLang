@@ -64,4 +64,11 @@ pub trait IrDialect: std::fmt::Debug + Send + Sync + 'static {
     fn as_converter(&self) -> Option<&dyn crate::parser::convert::dialect::IrConverter> {
         None
     }
+
+    /// How the dialect reports the symbols its ops refer to when they are not in attributes (see
+    /// [`SymbolRefs`](crate::parser::ir::symbols::SymbolRefs)). Called by the symbol analysis once
+    /// per op of the dialect.
+    fn as_symbol_refs(&self) -> Option<&dyn crate::parser::ir::symbols::SymbolRefs> {
+        None
+    }
 }

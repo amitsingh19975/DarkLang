@@ -59,6 +59,10 @@ impl IrDialect for AsmDialect {
         Some(self)
     }
 
+    fn as_symbol_refs(&self) -> Option<&dyn crate::parser::ir::symbols::SymbolRefs> {
+        Some(self)
+    }
+
     fn op_flags(&self, name: &str) -> crate::parser::ir::flags::OpFlags {
         use crate::parser::ir::flags::OpFlags;
         match name {
@@ -76,5 +80,38 @@ impl IrDialect for AsmDialect {
         item: crate::parser::ir::dumper::DumpItem<'_>,
     ) -> Option<std::fmt::Result> {
         dump::dump(writer, ctx, module, item)
+    }
+}
+
+/// The symbols an instruction or directive names: `bl @callee`, `.quad @table`. They are looked up
+/// from the asm body like any reference (its labels are local, but `@names` are not). A bare label
+/// (`done`, `1b`) and a symbol inside a memory operand (`[rip + counter]`) are the body's own
+/// names and are not reported.
+impl crate::parser::ir::symbols::SymbolRefs for AsmDialect {
+    fn collect(
+        &self,
+        module: &crate::parser::ir::module::Module,
+        _ctx: &Context,
+        op: crate::parser::ir::ids::OpId,
+        sink: &mut dyn crate::parser::ir::symbols::RefSink,
+    ) {
+        use crate::parser::ir::{loc::TokenSpanIndex, operands::AsmOperand};
+        let payload = module.op(op).payload;
+        if !payload.is_valid() {
+            return;
+        }
+        let name = module.get_string(module.op(op).name);
+        if !matches!(name, "asm.inst" | "asm.directive") {
+            return;
+        }
+        let (id, _) = payload.to_u32s();
+        let Some(operands) = module.asm_operands.get(id as usize) else { return };
+        for operand in operands.iter() {
+            if let AsmOperand::SymbolRef(path) = operand {
+                let ids: smallvec::SmallVec<[_; 2]> = path.iter().map(|(id, _)| *id).collect();
+                let at = path.first().map_or(TokenSpanIndex::INVALID, |(_, span)| *span);
+                sink.path(&ids, at);
+            }
+        }
     }
 }

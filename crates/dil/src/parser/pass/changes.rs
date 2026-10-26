@@ -1,6 +1,17 @@
 use bitflags::bitflags;
 
-use crate::parser::ir::ids::OpId;
+use dark_lang_common::{index::Index, value_store::IdentifierId};
+
+use super::use_index::{UseIndex, UseSite, UseSlot};
+
+use crate::parser::ir::{
+    flags::OpFlags,
+    ids::{AttrId, BlockId, OpId, RegionId, ValueId},
+    loc::TokenSpanIndex,
+    module::Module,
+    op::{Block, RegionKind},
+    value::ValueDef,
+};
 
 bitflags! {
     /// The kinds of fact an analysis can depend on.
@@ -27,4 +38,757 @@ pub struct MutationEvent {
     pub changes: ChangeSet,
     /// op whose subtree changed.
     pub op: OpId,
+}
+
+/// Events in emit order.
+#[derive(Debug, Default)]
+pub struct MutationLog {
+    events: Vec<MutationEvent>,
+}
+
+impl MutationLog {
+    pub fn push(&mut self, event: MutationEvent) {
+        self.events.push(event);
+    }
+
+    pub fn since(&self, cursor: usize) -> &[MutationEvent] {
+        &self.events[cursor..]
+    }
+
+    pub fn len(&self) -> usize {
+        self.events.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.events.is_empty()
+    }
+
+    /// Everything changed so far.
+    pub fn changes(&self) -> ChangeSet {
+        self.events
+            .iter()
+            .fold(ChangeSet::empty(), |all, e| all | e.changes)
+    }
+}
+
+/// Wraps module so we can keep track of changes.
+pub struct Editor<'m> {
+    module: &'m mut Module,
+    log: &'m mut MutationLog,
+    /// Kept current by every edit below; `uses` is what makes `replace_all_uses` proportional to
+    /// the number of uses.
+    uses: &'m mut UseIndex,
+}
+
+impl<'m> Editor<'m> {
+    /// `uses` must describe `module` (`UseIndex::build`) when the editor is made.
+    pub(crate) fn new(
+        module: &'m mut Module,
+        log: &'m mut MutationLog,
+        uses: &'m mut UseIndex,
+    ) -> Self {
+        Editor { module, log, uses }
+    }
+
+    pub fn uses(&self) -> &UseIndex {
+        self.uses
+    }
+
+    pub fn module(&self) -> &Module {
+        self.module
+    }
+
+    /// Erases `op` and everything nested in it, and logs one event saying what that could have
+    /// changed. Its results must have no uses left (checked in debug builds): replace them first.
+    /// The op may use its own results, which a `Graph` region allows; a *group* of ops that use
+    /// each other (a dead cycle) has to be unlinked from the outside first, since one is always
+    /// used by another.
+    pub fn erase_op(&mut self, op: OpId) {
+        debug_assert!(
+            self.module
+                .op(op)
+                .results
+                .iter()
+                .all(|(r, _)| self.uses.uses_of(*r).iter().all(|u| u.op == op)),
+            "erase_op: a result of the op is still used"
+        );
+        let (changes, scope) = self.erase_footprint(op);
+        self.uses.remove_tree(self.module, op);
+        self.module.remove_op(op);
+        self.log.push(MutationEvent { changes, op: scope });
+    }
+
+    pub fn insert_before(&mut self, anchor: OpId, op: OpId) {
+        let (changes, scope) = (ChangeSet::STRUCTURE, self.enclosing_op(anchor));
+        self.module.insert_op_before(anchor, op);
+        self.uses.add_tree(self.module, op);
+        self.log.push(MutationEvent { changes, op: scope });
+    }
+
+    /// How many events the log holds: a pass that edits has grown it.
+    pub fn log_len(&self) -> usize {
+        self.log.len()
+    }
+
+    /// Makes a new op before `anchor` and returns it: named `name` (its dialect and flags found
+    /// from the name), reading `operands`, with one result of each of `result_types` (named
+    /// `r<n>` so the text prints and reads back), and the attributes `attrs`.
+    ///
+    /// Logs `STRUCTURE | SSA`, plus `EFFECTS` if the op has side effects.
+    pub fn create_op_before(
+        &mut self,
+        ctx: &crate::parser::ir::context::Context,
+        anchor: OpId,
+        name: &str,
+        operands: &[ValueId],
+        result_types: &[crate::parser::ir::ids::TypeId],
+        attrs: &[(&str, AttrId)],
+    ) -> OpId {
+        use crate::parser::ir::{
+            attr::AttrValue,
+            dialect::dialect::ParseContext,
+            op::{Op, Use},
+            value::Value,
+        };
+        let mut op = Op::new(self.module.intern_string(name));
+        op.dialect = self.module.loc_reg.lookup(name, ParseContext::OpBody);
+        if let Some(dialect) = self.module.resolve_dialect(ctx, op.dialect) {
+            op.flags |= dialect.op_flags(name);
+        }
+        op.operands = operands
+            .iter()
+            .map(|&value| Use { value, span: TokenSpanIndex::INVALID })
+            .collect();
+        if !attrs.is_empty() {
+            let items = attrs.iter().map(|&(key, value)| (self.module.intern_string(key), value)).collect();
+            op.attrs = ctx.intern_attr(AttrValue::Dict(items, TokenSpanIndex::INVALID));
+        }
+        let effects = op.flags.has_side_effects();
+        let id = self.module.add_op(op);
+        for &ty in result_types {
+            let value = self.module.add_value(Value {
+                ty,
+                ty_span: TokenSpanIndex::INVALID,
+                def: ValueDef::OpResult { op: id },
+                name: IdentifierId::INVALID,
+                name_span: TokenSpanIndex::INVALID,
+            });
+            let named = self.module.intern_ident(&format!("r{}", dark_lang_adt::arena::ArenaKey::index(value)));
+            self.module.value_mut(value).name = named;
+            self.module.op_mut(id).results.push((value, TokenSpanIndex::INVALID));
+        }
+        let scope = self.enclosing_op(anchor);
+        self.module.insert_op_before(anchor, id);
+        self.uses.add_op(self.module, id);
+        let mut changes = ChangeSet::STRUCTURE | ChangeSet::SSA;
+        if effects {
+            changes |= ChangeSet::EFFECTS;
+        }
+        self.log.push(MutationEvent { changes, op: scope });
+        id
+    }
+
+    /// Moves `op` (already in the module) to just before `anchor`: hoisting. Its uses do not
+    /// change, so the use index is untouched. Logs `STRUCTURE` (and `CFG` for a terminator).
+    pub fn move_before(&mut self, op: OpId, anchor: OpId) {
+        let mut changes = ChangeSet::STRUCTURE;
+        if self.module.op(op).flags.intersects(OpFlags::TERMINATOR | OpFlags::BRANCH) {
+            changes |= ChangeSet::CFG;
+        }
+        let scope = self.enclosing_op(anchor);
+        self.module.unlink_op(op);
+        self.module.insert_op_before(anchor, op);
+        self.log.push(MutationEvent { changes, op: scope });
+    }
+
+    /// Sets attribute `key` of `op` to `value`, keeping the others. Logs `EFFECTS`: an attribute
+    /// can decide what an op does.
+    pub fn set_attr(&mut self, ctx: &crate::parser::ir::context::Context, op: OpId, key: &str, value: AttrId) {
+        use crate::parser::ir::attr::AttrValue;
+        let key = self.module.intern_string(key);
+        let mut items = match ctx.get_attr(self.module.op(op).attrs) {
+            Some(AttrValue::Dict(items, _)) => items.clone(),
+            _ => Vec::new(),
+        };
+        match items.iter_mut().find(|(k, _)| *k == key) {
+            Some(entry) => entry.1 = value,
+            None => items.push((key, value)),
+        }
+        self.module.op_mut(op).attrs = ctx.intern_attr(AttrValue::Dict(items, TokenSpanIndex::INVALID));
+        let scope = self.enclosing_op(op);
+        self.log.push(MutationEvent { changes: ChangeSet::EFFECTS, op: scope });
+    }
+
+    pub fn insert_after(&mut self, anchor: OpId, op: OpId) {
+        let (changes, scope) = (ChangeSet::STRUCTURE, self.enclosing_op(anchor));
+        self.module.insert_op_after(anchor, op);
+        self.uses.add_tree(self.module, op);
+        self.log.push(MutationEvent { changes, op: scope });
+    }
+
+    fn erase_footprint(&self, op: OpId) -> (ChangeSet, OpId) {
+        let o = self.module.op(op);
+        let mut changes = ChangeSet::STRUCTURE | ChangeSet::SSA;
+        if o.flags.intersects(OpFlags::TERMINATOR | OpFlags::BRANCH) {
+            changes |= ChangeSet::CFG;
+        }
+        if o.flags.intersects(OpFlags::SYMBOL | OpFlags::SYMBOL_TABLE) || o.sym_name.is_valid() {
+            changes |= ChangeSet::SYMBOLS;
+        }
+        if o.flags.has_side_effects() {
+            changes |= ChangeSet::EFFECTS;
+        }
+        (changes, self.enclosing_op(op))
+    }
+
+    /// The op whose region holds `op`; the module op for a top-level op or a detached one.
+    fn enclosing_op(&self, op: OpId) -> OpId {
+        let block = self.module.op(op).parent;
+        if !block.is_valid() {
+            return self.module.root;
+        }
+        let region = self.module.block(block).parent;
+        self.module.region(region).parent
+    }
+
+    /// Makes every use of `from` use `to` instead, and returns the ops that changed (each once,
+    /// in the order of their first use) so a driver can queue them. Operands and the arguments
+    /// passed to successor blocks both count.
+    ///
+    /// Costs the number of uses of `from`, whatever the size of the region: the index names every
+    /// user. Logs one `SSA` event on the op that owns the defining region (nothing if there was
+    /// no use).
+    ///
+    /// The caller guarantees `to` is visible (dominates) at every use and has the same type; the
+    /// type is checked in debug builds.
+    pub fn replace_all_uses(&mut self, from: ValueId, to: ValueId) -> Vec<OpId> {
+        if from == to {
+            return vec![];
+        }
+        debug_assert_eq!(
+            self.module.value(from).ty,
+            self.module.value(to).ty,
+            "replace_all_uses: the replacement has a different type"
+        );
+
+        let sites = self.uses.take_uses(from);
+        if sites.is_empty() {
+            return vec![];
+        }
+        let mut users: Vec<OpId> = Vec::with_capacity(sites.len());
+        for site in &sites {
+            let o = self.module.op_mut(site.op);
+            let slot = match site.slot {
+                UseSlot::Operand(i) => &mut o.operands[i as usize],
+                UseSlot::Successor { succ, arg } => {
+                    &mut o.successors[succ as usize].args[arg as usize]
+                }
+            };
+            debug_assert_eq!(slot.value, from, "use index out of date");
+            slot.value = to;
+            if !users.contains(&site.op) {
+                users.push(site.op);
+            }
+        }
+        self.uses.extend(to, &sites);
+
+        let scope = self.use_scope(from);
+        self.log.push(MutationEvent {
+            changes: ChangeSet::SSA,
+            op: scope,
+        });
+        users
+    }
+
+    /// The op whose subtree holds every use of `v`: the owner of the region that defines it. A
+    /// value with no known region (a function parameter, a placeholder) is scoped to the module.
+    fn use_scope(&self, v: ValueId) -> OpId {
+        let block = match self.module.value(v).def {
+            ValueDef::OpResult { op } => self.module.op(op).parent,
+            ValueDef::BlockArg { block, .. } => block,
+            ValueDef::FuncParam { .. } | ValueDef::Undefined => return self.module.root,
+        };
+        if !block.is_valid() {
+            return self.module.root;
+        }
+        self.module.region(self.module.block(block).parent).parent
+    }
+
+    pub fn note(&mut self, changes: ChangeSet, op: OpId) {
+        self.log.push(MutationEvent { changes, op });
+    }
+
+    /// Makes operand `index` of `op` read `value`. `index` counts the ordinary operands only;
+    /// the arguments passed to successor blocks are changed by `replace_all_uses`.
+    pub fn set_operand(&mut self, op: OpId, index: usize, value: ValueId) {
+        let old = self.module.op(op).operands[index].value;
+        if old == value {
+            return;
+        }
+        debug_assert_eq!(
+            self.module.value(old).ty,
+            self.module.value(value).ty,
+            "set_operand: the replacement has a different type"
+        );
+        let scope = self.enclosing_op(op);
+        self.module.op_mut(op).operands[index].value = value;
+        self.uses.retarget(
+            UseSite {
+                op,
+                slot: UseSlot::Operand(index as u32),
+            },
+            old,
+            value,
+        );
+        self.log.push(MutationEvent {
+            changes: ChangeSet::SSA,
+            op: scope,
+        });
+    }
+
+    /// Splits the block holding `at` in two. Only for `SsaCfg` and `Callable` regions: a `Graph`
+    /// region has no order to cut and no terminator to end the old block with, and an `Asm` body
+    /// is one linear block whose labels are ops (both are rejected in debug builds).
+    ///
+    /// `at` and every op after it move to a new block, `at` and every op after it move to a new block,
+    /// placed right after the old one in its region. Returns the new block.
+    ///
+    /// The old block is left **without a terminator**: the caller ends it (usually with a branch
+    /// to the new block, passing whatever the tail needs as block arguments). The new block has
+    /// no arguments. Values defined before the split and used after it need nothing: the old
+    /// block dominates the new one once it branches there.
+    ///
+    /// Costs the number of ops moved (each gets a new parent). Operands do not change, so the use
+    /// index stays valid. If predecessor lists are kept, the successors of the moved terminator
+    /// now list the new block instead of the old one. Logs one `STRUCTURE | CFG` event.
+    pub fn split_block(&mut self, at: OpId) -> BlockId {
+        let block = self.module.op(at).parent;
+        debug_assert!(block.is_valid(), "split_block: the op is not in a block");
+        let region = self.module.block(block).parent;
+        debug_assert!(
+            matches!(self.module.region(region).kind, RegionKind::SsaCfg | RegionKind::Callable),
+            "split_block: only SSA CFG and callable regions can be split"
+        );
+
+        let new = self.module.add_block(Block {
+            label: self.fresh_label(region),
+            label_span: TokenSpanIndex::INVALID,
+            args: Default::default(),
+            head: OpId::INVALID,
+            tail: OpId::INVALID,
+            preds: vec![],
+            attrs: AttrId::INVALID,
+            parent: region,
+        });
+        let blocks = &mut self.module.region_mut(region).blocks;
+        let position = blocks.iter().position(|&b| b == block).expect("a block is in its region");
+        blocks.insert(position + 1, new);
+
+        // cut the op list before `at`: [head .. prev] stays, [at .. tail] moves
+        let (prev, old_tail) = (self.module.op(at).prev, self.module.block(block).tail);
+        if prev.is_valid() {
+            self.module.op_mut(prev).next = OpId::INVALID;
+            self.module.block_mut(block).tail = prev;
+        } else {
+            let old = self.module.block_mut(block);
+            old.head = OpId::INVALID;
+            old.tail = OpId::INVALID;
+        }
+        self.module.op_mut(at).prev = OpId::INVALID;
+        let moved = self.module.block_mut(new);
+        moved.head = at;
+        moved.tail = old_tail;
+
+        let mut cursor = at;
+        while cursor.is_valid() {
+            self.module.op_mut(cursor).parent = new;
+            cursor = self.module.op(cursor).next;
+        }
+
+        // the moved terminator's successors are now reached from the new block
+        let successors: Vec<BlockId> =
+            self.module.op(old_tail).successors.iter().map(|s| s.block).collect();
+        for succ in successors {
+            for pred in self.module.block_mut(succ).preds.iter_mut().filter(|p| **p == block) {
+                *pred = new;
+            }
+        }
+
+        let scope = self.module.region(region).parent;
+        self.log.push(MutationEvent { changes: ChangeSet::STRUCTURE | ChangeSet::CFG, op: scope });
+        new
+    }
+
+    /// A block label not used in `region` (`bb<n>`).
+    fn fresh_label(&self, region: RegionId) -> IdentifierId {
+        let used: Vec<IdentifierId> =
+            self.module.region(region).blocks.iter().map(|&b| self.module.block(b).label).collect();
+        let mut n = used.len();
+        loop {
+            let label = self.module.intern_ident(&format!("bb{n}"));
+            if !used.contains(&label) {
+                return label;
+            }
+            n += 1;
+        }
+    }
+
+    /// Erases `region` with every block and op in it, and logs one event on the op that owned it.
+    ///
+    /// What the event says is the union of what erasing each op inside would have said (a
+    /// terminator inside adds `CFG`, a symbol adds `SYMBOLS`, and so on), plus `STRUCTURE | SSA`.
+    /// Values defined inside can only be used inside, so the index just forgets every op's uses;
+    /// the caller must not leave a use of them outside (checked in debug builds).
+    pub fn erase_region(&mut self, region: RegionId) {
+        let scope = self.module.region(region).parent;
+        let mut changes = ChangeSet::STRUCTURE | ChangeSet::SSA;
+        let mut inside: Vec<OpId> = Vec::new();
+        let mut pending = vec![region];
+        while let Some(r) = pending.pop() {
+            for &block in &self.module.region(r).blocks {
+                for op in self.module.block_ops(block) {
+                    changes |= self.erase_footprint(op).0;
+                    inside.push(op);
+                    pending.extend_from_slice(&self.module.op(op).regions);
+                }
+            }
+        }
+        for &op in &inside {
+            debug_assert!(
+                self.module.op(op).results.iter().all(|(r, _)| {
+                    self.uses.uses_of(*r).iter().all(|u| inside.contains(&u.op))
+                }),
+                "erase_region: a value defined inside is used outside"
+            );
+            self.uses.remove_op(self.module, op);
+        }
+        self.module.remove_region(region);
+        self.log.push(MutationEvent { changes, op: scope });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::builder::prelude::*;
+
+    #[test]
+    fn replace_all_uses_rewrites_operands_and_branch_arguments() {
+        let mut b = Builder::new();
+        let i32 = b.i32();
+        let (mut old, mut new) = (None, None);
+        b.func("f")
+            .arg("x", i32)
+            .arg("y", i32)
+            .returns(&[i32])
+            .define(|b, a| {
+                let sum = b.addi(a[0], a[0]);
+                let join = b.block(&[i32]);
+                b.br(join, &[a[0]]);
+                b.at(join);
+                let r = b.block_arg(join, 0);
+                let out = b.addi(r, a[0]);
+                b.ret(&[out]);
+                (old, new) = (Some(a[0]), Some(a[1]));
+                let _ = sum;
+            });
+        let mut built = b.finish().expect("builds");
+        let (old, new) = (old.unwrap(), new.unwrap());
+
+        let mut log = MutationLog::default();
+        let mut uses = UseIndex::build(&built.module, built.module.root);
+        let users =
+            Editor::new(&mut built.module, &mut log, &mut uses).replace_all_uses(old.id, new.id);
+        // the first addi (twice, one op), the branch argument, the second addi
+        assert_eq!(users.len(), 3);
+        assert_eq!(log.len(), 1);
+        assert_eq!(log.changes(), ChangeSet::SSA);
+        let text = built.text();
+        assert!(!text.contains("addi %x"), "{text}");
+        assert!(text.contains("arith.addi %y, %y"), "{text}");
+        assert!(text.contains("cf.br ^bb1(%y : i32)"), "{text}");
+
+        // nothing left to replace: no users, no event
+        let users =
+            Editor::new(&mut built.module, &mut log, &mut uses).replace_all_uses(old.id, new.id);
+        assert!(users.is_empty());
+        assert_eq!(log.len(), 1);
+    }
+
+    #[test]
+    fn replace_all_uses_reaches_nested_regions() {
+        let mut b = Builder::new();
+        let (i32, index) = (b.i32(), b.index());
+        let mut ids = None;
+        b.func("f").arg("x", i32).arg("y", i32).define(|b, a| {
+            let (zero, ten, one) = (b.const_index(0), b.const_index(10), b.const_index(1));
+            b.for_loop(zero, ten, one, &[], |b, _, _| {
+                b.addi(a[0], a[0]); // inside the loop body
+            });
+            ids = Some((a[0], a[1]));
+            let _ = index;
+        });
+        let mut built = b.finish().expect("builds");
+        let (old, new) = ids.unwrap();
+        let mut log = MutationLog::default();
+        let mut uses = UseIndex::build(&built.module, built.module.root);
+        let users =
+            Editor::new(&mut built.module, &mut log, &mut uses).replace_all_uses(old.id, new.id);
+        assert_eq!(users.len(), 1);
+        assert!(
+            built.text().contains("arith.addi %y, %y"),
+            "{}",
+            built.text()
+        );
+    }
+
+    #[test]
+    fn set_operand_changes_one_operand_and_logs_once() {
+        let mut b = Builder::new();
+        let i32 = b.i32();
+        let mut target = None;
+        b.func("f").arg("x", i32).arg("y", i32).define(|b, a| {
+            let sum = b.addi(a[0], a[0]);
+            target = Some((a[1], sum));
+        });
+        let mut built = b.finish().expect("builds");
+        let (y, sum) = target.unwrap();
+        let op = match built.module.value(sum.id).def {
+            crate::parser::ir::value::ValueDef::OpResult { op } => op,
+            _ => unreachable!(),
+        };
+        let mut log = MutationLog::default();
+        let mut uses = UseIndex::build(&built.module, built.module.root);
+        let mut editor = Editor::new(&mut built.module, &mut log, &mut uses);
+        editor.set_operand(op, 1, y.id);
+        editor.set_operand(op, 1, y.id); // unchanged: no second event
+        assert_eq!(log.len(), 1);
+        assert!(
+            built.text().contains("arith.addi %x, %y"),
+            "{}",
+            built.text()
+        );
+    }
+
+    #[test]
+    fn the_index_follows_every_edit() {
+        let mut b = Builder::new();
+        let i32 = b.i32();
+        let mut ids = None;
+        b.func("f").arg("x", i32).arg("y", i32).define(|b, a| {
+            let first = b.addi(a[0], a[0]);
+            let second = b.addi(first, a[0]);
+            ids = Some((a[0], a[1], first, second));
+        });
+        let mut built = b.finish().expect("builds");
+        let (x, y, first, second) = ids.unwrap();
+        let mut log = MutationLog::default();
+        let mut uses = UseIndex::build(&built.module, built.module.root);
+
+        // x: twice in `first`, once in `second`; first: once in `second`
+        assert_eq!(uses.use_count(x.id), 3);
+        assert_eq!(uses.use_count(first.id), 1);
+        assert_eq!(uses.use_count(y.id), 0);
+
+        let second_op = match built.module.value(second.id).def {
+            crate::parser::ir::value::ValueDef::OpResult { op } => op,
+            _ => unreachable!(),
+        };
+        let mut ed = Editor::new(&mut built.module, &mut log, &mut uses);
+        ed.set_operand(second_op, 1, y.id);
+        assert_eq!(ed.uses().use_count(x.id), 2);
+        assert_eq!(ed.uses().use_count(y.id), 1);
+
+        // all uses of `first` go to y, then the op that made it has no users and can be erased
+        let users = ed.replace_all_uses(first.id, y.id);
+        assert_eq!(users, vec![second_op]);
+        assert_eq!(ed.uses().use_count(first.id), 0);
+        assert_eq!(ed.uses().use_count(y.id), 2);
+        let first_op = match ed.module().value(first.id).def {
+            crate::parser::ir::value::ValueDef::OpResult { op } => op,
+            _ => unreachable!(),
+        };
+        ed.erase_op(first_op);
+        // the erased op's operands are no longer uses
+        assert_eq!(ed.uses().use_count(x.id), 0);
+        assert_eq!(log.len(), 3); // set_operand, replace_all_uses, erase_op
+        assert_eq!(
+            UseIndexSnapshot::of(&built.module),
+            UseIndexSnapshot::of_index(&uses, &built.module)
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "still used")]
+    fn erasing_an_op_whose_result_is_used_is_caught() {
+        let mut b = Builder::new();
+        let i32 = b.i32();
+        let mut first = None;
+        b.func("f").arg("x", i32).define(|b, a| {
+            let f = b.addi(a[0], a[0]);
+            b.addi(f, a[0]);
+            first = Some(f);
+        });
+        let mut built = b.finish().expect("builds");
+        let op = match built.module.value(first.unwrap().id).def {
+            crate::parser::ir::value::ValueDef::OpResult { op } => op,
+            _ => unreachable!(),
+        };
+        let mut log = MutationLog::default();
+        let mut uses = UseIndex::build(&built.module, built.module.root);
+        Editor::new(&mut built.module, &mut log, &mut uses).erase_op(op);
+    }
+
+    /// The use counts of every value, from a fresh walk versus from the maintained index.
+    #[derive(Debug, PartialEq)]
+    struct UseIndexSnapshot(Vec<(u32, usize)>);
+
+    impl UseIndexSnapshot {
+        fn of(module: &Module) -> Self {
+            let fresh = UseIndex::build(module, module.root);
+            Self::of_index(&fresh, module)
+        }
+
+        fn of_index(index: &UseIndex, module: &Module) -> Self {
+            use dark_lang_adt::arena::ArenaKey;
+            let mut out: Vec<(u32, usize)> = module
+                .values
+                .iter()
+                .map(|(v, _)| (ArenaKey::index(v), index.use_count(v)))
+                .collect();
+            out.sort_unstable();
+            Self(out)
+        }
+    }
+
+    #[test]
+    fn split_block_moves_the_tail_and_logs_once() {
+        let mut b = Builder::new();
+        let i32 = b.i32();
+        let mut third = None;
+        b.func("f").arg("x", i32).define(|b, a| {
+            b.addi(a[0], a[0]);
+            let second = b.addi(a[0], a[0]);
+            third = Some(second);
+        });
+        let mut built = b.finish().expect("builds");
+        let at = match built.module.value(third.unwrap().id).def {
+            crate::parser::ir::value::ValueDef::OpResult { op } => op,
+            _ => unreachable!(),
+        };
+        let old = built.module.op(at).parent;
+        let mut log = MutationLog::default();
+        let mut uses = UseIndex::build(&built.module, built.module.root);
+        let new = Editor::new(&mut built.module, &mut log, &mut uses).split_block(at);
+
+        // [addi] stays; [addi, func.return] moves
+        assert_eq!(built.module.block_ops(old).count(), 1);
+        assert_eq!(built.module.block_ops(new).count(), 2);
+        assert!(built.module.block_ops(new).all(|op| built.module.op(op).parent == new));
+        let region = built.module.block(old).parent;
+        assert_eq!(built.module.region(region).blocks.as_slice(), &[old, new]);
+        assert_ne!(built.module.block(old).label, built.module.block(new).label);
+        assert_eq!(log.len(), 1);
+        assert_eq!(log.changes(), ChangeSet::STRUCTURE | ChangeSet::CFG);
+        // operands did not change, so the index is still right
+        assert_eq!(UseIndexSnapshot::of(&built.module), UseIndexSnapshot::of_index(&uses, &built.module));
+    }
+
+    #[test]
+    fn split_block_at_the_first_op_leaves_the_old_block_empty() {
+        let mut b = Builder::new();
+        let i32 = b.i32();
+        b.func("f").arg("x", i32).define(|b, a| {
+            b.addi(a[0], a[0]);
+        });
+        let mut built = b.finish().expect("builds");
+        let func = built.module.body_ops(built.module.root).next().unwrap();
+        let entry = built.module.region(built.module.op(func).regions[0]).blocks[0];
+        let first = built.module.block_head(entry);
+        let mut log = MutationLog::default();
+        let mut uses = UseIndex::build(&built.module, built.module.root);
+        let new = Editor::new(&mut built.module, &mut log, &mut uses).split_block(first);
+        assert!(built.module.block_is_empty(entry));
+        assert_eq!(built.module.block_ops(new).count(), 2);
+    }
+
+    #[test]
+    fn erase_region_forgets_its_uses() {
+        let mut b = Builder::new();
+        let i32 = b.i32();
+        let mut x = None;
+        b.func("f").arg("x", i32).define(|b, a| {
+            let (zero, ten, one) = (b.const_index(0), b.const_index(10), b.const_index(1));
+            b.for_loop(zero, ten, one, &[], |b, _, _| {
+                b.addi(a[0], a[0]);
+            });
+            x = Some(a[0]);
+        });
+        let mut built = b.finish().expect("builds");
+        let x = x.unwrap();
+        let mut log = MutationLog::default();
+        let mut uses = UseIndex::build(&built.module, built.module.root);
+        assert_eq!(uses.use_count(x.id), 2);
+        let for_op = built
+            .module
+            .ops
+            .iter()
+            .find(|(_, o)| built.module.get_string(o.name) == "scf.for")
+            .map(|(id, _)| id)
+            .unwrap();
+        let region = built.module.op(for_op).regions[0];
+        Editor::new(&mut built.module, &mut log, &mut uses).erase_region(region);
+        assert_eq!(uses.use_count(x.id), 0);
+        assert!(built.module.op(for_op).regions.is_empty());
+        assert_eq!(log.len(), 1);
+        assert!(log.changes().contains(ChangeSet::STRUCTURE | ChangeSet::SSA));
+    }
+
+    #[test]
+    fn an_op_may_use_its_own_result_in_a_graph_region() {
+        let mut b = Builder::new();
+        let i32 = b.i32();
+        let mut made = None;
+        b.op("test.graph").region(crate::builder::Kind::Graph, &[], |b, _| {
+            let x = b.op("test.make").result(i32).build().one();
+            let y = b.op("test.use").operand(x).result(i32).build().one();
+            made = Some((x, y));
+        }).build();
+        let mut built = b.finish_lenient().0;
+        let (x, y) = made.unwrap();
+        let op_of = |m: &Module, v: Value| match m.value(v.id).def {
+            crate::parser::ir::value::ValueDef::OpResult { op } => op,
+            _ => unreachable!(),
+        };
+        let user = op_of(&built.module, y);
+        let mut log = MutationLog::default();
+        let mut uses = UseIndex::build(&built.module, built.module.root);
+        let mut ed = Editor::new(&mut built.module, &mut log, &mut uses);
+        // make the user read its own result: a cycle, legal here
+        ed.set_operand(user, 0, y.id);
+        assert_eq!(ed.uses().use_count(x.id), 0);
+        ed.erase_op(user);
+        assert_eq!(ed.uses().use_count(y.id), 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "only SSA CFG and callable")]
+    fn graph_regions_cannot_be_split() {
+        let mut b = Builder::new();
+        let i32 = b.i32();
+        b.op("test.graph").region(crate::builder::Kind::Graph, &[], |b, _| {
+            b.op("test.make").result(i32).build();
+        }).build();
+        let mut built = b.finish_lenient().0;
+        let at = built
+            .module
+            .ops
+            .iter()
+            .find(|(_, o)| built.module.get_string(o.name) == "test.make")
+            .map(|(id, _)| id)
+            .unwrap();
+        let mut log = MutationLog::default();
+        let mut uses = UseIndex::build(&built.module, built.module.root);
+        Editor::new(&mut built.module, &mut log, &mut uses).split_block(at);
+    }
 }

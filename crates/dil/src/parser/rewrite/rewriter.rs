@@ -1,0 +1,235 @@
+//! `Rewriter`: the handle a pattern edits through.
+//!
+//! Easy on the surface (`replace`, `erase`, `create_before`, `modify`), and each call keeps what a
+//! pattern author should never have to think about consistent: the use index and the mutation log
+//! (through the `Editor` underneath) and the worklist (which ops to look at again).
+
+use smallvec::SmallVec;
+
+use crate::parser::{
+    ir::{
+        context::Context,
+        ids::{AttrId, BlockId, OpId, TypeId, ValueId},
+        module::Module,
+        value::ValueDef,
+    },
+    pass::Editor,
+    rewrite::{matchers::Matchers, pattern::Outcome, worklist::Worklist},
+};
+
+/// A description of an op to create. Plain data, no borrow of the module, so it can be built
+/// while looking at the IR and handed to `create_before`.
+#[derive(Debug, Clone)]
+pub struct OpSpec {
+    pub name: &'static str,
+    pub operands: SmallVec<[ValueId; 3]>,
+    pub result_types: SmallVec<[TypeId; 2]>,
+    /// `(key, attribute)`; attributes are interned ids, so copying a spec is cheap.
+    pub attrs: SmallVec<[(&'static str, AttrId); 2]>,
+}
+
+impl OpSpec {
+    pub fn new(name: &'static str) -> Self {
+        OpSpec { name, operands: SmallVec::new(), result_types: SmallVec::new(), attrs: SmallVec::new() }
+    }
+
+    pub fn operand(mut self, v: ValueId) -> Self {
+        self.operands.push(v);
+        self
+    }
+
+    pub fn operands(mut self, vs: &[ValueId]) -> Self {
+        self.operands.extend_from_slice(vs);
+        self
+    }
+
+    pub fn result(mut self, ty: TypeId) -> Self {
+        self.result_types.push(ty);
+        self
+    }
+
+    pub fn attr(mut self, key: &'static str, value: AttrId) -> Self {
+        self.attrs.push((key, value));
+        self
+    }
+}
+
+/// `'e` is the editor's borrow of the module, `'d` the driver's scratch state.
+pub struct Rewriter<'e, 'd> {
+    pub(crate) editor: Editor<'e>,
+    pub(crate) ctx: &'d Context,
+    pub(crate) worklist: &'d mut Worklist,
+    /// Ops the pattern being applied touched. Queued when it finishes, so an op touched five times
+    /// is queued once and a pattern that does not apply queues nothing.
+    pub(crate) touched: &'d mut Vec<OpId>,
+}
+
+impl<'e, 'd> Rewriter<'e, 'd> {
+    pub(crate) fn new(
+        editor: Editor<'e>,
+        ctx: &'d Context,
+        worklist: &'d mut Worklist,
+        touched: &'d mut Vec<OpId>,
+    ) -> Self {
+        Rewriter { editor, ctx, worklist, touched }
+    }
+
+    // MARK: Reading
+
+    pub fn module(&self) -> &Module {
+        self.editor.module()
+    }
+
+    pub fn ctx(&self) -> &Context {
+        self.ctx
+    }
+
+    /// Matching helpers: `operands`, `const_int`, `defined_by`, `has_one_use`, …
+    pub fn m(&self) -> Matchers<'_> {
+        Matchers::new(self.editor.module(), self.ctx).with_uses(self.editor.uses())
+    }
+
+    /// The operands of `op` as an array, or `None` (no match) when the count differs.
+    pub fn operands<const N: usize>(&self, op: OpId) -> Option<[ValueId; N]> {
+        self.m().operands(op)
+    }
+
+    /// The value of an integer constant, when `v` is one and it fits an `i128`.
+    pub fn const_int(&self, v: ValueId) -> Option<i128> {
+        self.m().const_int(v)
+    }
+
+    pub fn has_one_use(&self, v: ValueId) -> bool {
+        self.m().has_one_use(v)
+    }
+
+    pub fn results(&self, op: OpId) -> SmallVec<[ValueId; 2]> {
+        self.m().results(op)
+    }
+
+    // MARK: Editing
+
+    /// Replaces the results of `op` with `values` (one per result) and erases `op`. Every user of a
+    /// replaced value is queued again, and so are the definers of `op`'s operands (they may have
+    /// become dead). The usual way for a pattern to finish.
+    pub fn replace(&mut self, op: OpId, values: &[ValueId]) -> Outcome {
+        let results = self.results(op);
+        debug_assert_eq!(results.len(), values.len(), "replace: one value per result");
+        for (&result, &value) in results.iter().zip(values) {
+            let users = self.editor.replace_all_uses(result, value);
+            self.touched.extend(users);
+        }
+        self.erase_queueing_definers(op);
+        Some(())
+    }
+
+    /// Replaces `op` by a new op built from `spec`; its results take the place of the old ones.
+    pub fn replace_with(&mut self, op: OpId, spec: OpSpec) -> Outcome {
+        let new = self.create_before(op, spec);
+        let results = self.results(new);
+        self.replace(op, &results)
+    }
+
+    /// Makes an op before `anchor` and returns it. It is queued, so patterns see it next.
+    pub fn create_before(&mut self, anchor: OpId, spec: OpSpec) -> OpId {
+        let new = self.editor.create_op_before(
+            self.ctx,
+            anchor,
+            spec.name,
+            &spec.operands,
+            &spec.result_types,
+            &spec.attrs,
+        );
+        self.touched.push(new);
+        new
+    }
+
+    /// Erases an op whose results have no uses (checked in debug builds).
+    pub fn erase(&mut self, op: OpId) -> Outcome {
+        self.erase_queueing_definers(op);
+        Some(())
+    }
+
+    /// Changes `op` in place: `rw.modify(op, |m| { m.set_operand(1, v); m.set_attr("k", a); })`.
+    /// The op and the users of its results are queued again.
+    pub fn modify(&mut self, op: OpId, edit: impl FnOnce(&mut OpMut<'_, 'e, 'd>)) -> Outcome {
+        edit(&mut OpMut { rw: self, op });
+        self.touched.push(op);
+        let results = self.results(op);
+        for result in results {
+            let users: SmallVec<[OpId; 4]> = self.editor.uses().uses_of(result).iter().map(|u| u.op).collect();
+            self.touched.extend(users);
+        }
+        Some(())
+    }
+
+    pub fn replace_all_uses(&mut self, from: ValueId, to: ValueId) {
+        let users = self.editor.replace_all_uses(from, to);
+        self.touched.extend(users);
+    }
+
+    /// Moves `op` to just before `anchor` (hoisting).
+    pub fn move_before(&mut self, op: OpId, anchor: OpId) -> Outcome {
+        self.editor.move_before(op, anchor);
+        self.touched.push(op);
+        Some(())
+    }
+
+    /// Splits the block holding `at` there (see `Editor::split_block`).
+    pub fn split_block(&mut self, at: OpId) -> BlockId {
+        self.editor.split_block(at)
+    }
+
+    // MARK: Driver side
+
+    /// Ends one pattern application: queues what it touched.
+    pub(crate) fn finish_pattern(&mut self) {
+        for op in self.touched.drain(..) {
+            self.worklist.push(op);
+        }
+    }
+
+    /// Drops what a pattern touched without queueing it (it did not apply).
+    pub(crate) fn abandon_pattern(&mut self) {
+        self.touched.clear();
+    }
+
+    fn erase_queueing_definers(&mut self, op: OpId) {
+        // whatever defined the operands may have no use left: look at it again
+        let definers: SmallVec<[OpId; 4]> = self
+            .module()
+            .op(op)
+            .operands
+            .iter()
+            .filter_map(|u| match self.module().value(u.value).def {
+                ValueDef::OpResult { op } => Some(op),
+                _ => None,
+            })
+            .collect();
+        self.touched.extend(definers);
+        self.editor.erase_op(op);
+    }
+}
+
+/// In-place edits of one op, from [`Rewriter::modify`].
+pub struct OpMut<'r, 'e, 'd> {
+    rw: &'r mut Rewriter<'e, 'd>,
+    op: OpId,
+}
+
+impl OpMut<'_, '_, '_> {
+    /// Makes operand `index` read `value`. What it read before may have lost its last use, so its
+    /// definer is queued.
+    pub fn set_operand(&mut self, index: usize, value: ValueId) {
+        let old = self.rw.module().op(self.op).operands[index].value;
+        if let ValueDef::OpResult { op } = self.rw.module().value(old).def {
+            self.rw.touched.push(op);
+        }
+        self.rw.editor.set_operand(self.op, index, value);
+    }
+
+    pub fn set_attr(&mut self, key: &str, value: AttrId) {
+        let ctx = self.rw.ctx;
+        self.rw.editor.set_attr(ctx, self.op, key, value);
+    }
+}

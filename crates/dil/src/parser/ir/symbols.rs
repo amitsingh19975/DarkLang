@@ -15,10 +15,30 @@ use dark_lang_common::{lexer::token_buffer::TokenIndex, value_store::IdentifierI
 use smallvec::SmallVec;
 
 use super::{
+    context::Context,
     flags::OpFlags,
     ids::{BlockId, OpId},
+    loc::TokenSpanIndex,
     module::Module,
 };
+
+/// Where a dialect says what the ops it owns refer to. Symbol references in attributes are found by
+/// the analysis itself; a dialect that keeps references somewhere else (in the payload of its ops,
+/// in a side table) implements this and returns itself from `IrDialect::as_symbol_refs`.
+pub trait SymbolRefs: Send + Sync {
+    /// Reports every symbol `op` refers to, through `sink`. Called once per op of the dialect.
+    fn collect(&self, module: &Module, ctx: &Context, op: OpId, sink: &mut dyn RefSink);
+}
+
+/// What a dialect reports references to.
+pub trait RefSink {
+    /// `op` refers to the symbol at `path` (`@a::@b` is `[a, b]`), looked up from where `op` is.
+    /// `at` is where it is written, or invalid.
+    fn path(&mut self, path: &[IdentifierId], at: TokenSpanIndex);
+
+    /// `op` applies the `type.def` `def` in a type of its own.
+    fn type_def(&mut self, def: OpId);
+}
 
 /// An op that defines a symbol.
 #[derive(Debug, Clone, Copy)]

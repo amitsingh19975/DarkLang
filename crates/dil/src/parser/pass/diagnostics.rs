@@ -1,0 +1,326 @@
+//! Reporting from a pass: at the op's source tokens when it has them, otherwise at a few lines of
+//! the IR as it is now (an op the builder made or a pass rewrote has no tokens).
+//!
+//! The consumer is `Send + Sync`, so a handle can be shared by passes running on several threads
+//! and every report goes straight to it. Order between functions reported in parallel is then
+//! scheduling-dependent; order within one function is not. How many reports are shown is the
+//! consumer's business.
+
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
+
+use dark_lang_common::{
+    index::Index,
+    lexer::token_buffer::{TokenDiagnosticConverter, TokenIndex},
+};
+use dark_lang_diagnostics::{
+    basic::{DiagnosticBuilder, DiagnosticBuilderContext},
+    code_registry::DiagnosticCodeRegistry,
+    consumer::Consumer,
+    converter::LocationConverter,
+    emitter::Emitter,
+    errors::IntoDiag,
+    span::Span,
+};
+
+use super::snippet;
+use crate::{
+    lexer::tokens::IrTokenKind,
+    parser::ir::{
+        context::Context,
+        ids::{BlockId, OpId, RegionId, ValueId},
+        loc::TokenSpanIndex,
+        module::Module,
+        value::ValueDef,
+    },
+};
+
+/// What a diagnostic points at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PassLoc {
+    /// An op: its name.
+    Op(OpId),
+    /// Operand `index` of an op.
+    Operand { op: OpId, index: usize },
+    /// A block: its label.
+    Block(BlockId),
+    /// A region: its first line.
+    Region(RegionId),
+    /// No particular place.
+    Module,
+}
+
+impl From<OpId> for PassLoc {
+    fn from(op: OpId) -> Self {
+        PassLoc::Op(op)
+    }
+}
+
+impl From<BlockId> for PassLoc {
+    fn from(block: BlockId) -> Self {
+        PassLoc::Block(block)
+    }
+}
+
+impl From<RegionId> for PassLoc {
+    fn from(region: RegionId) -> Self {
+        PassLoc::Region(region)
+    }
+}
+
+/// How many errors and warnings were reported, across every handle of a run. Owned by whoever runs
+/// the passes (the manager), so counts survive the short-lived handles passes get.
+#[derive(Debug, Default)]
+pub struct DiagCounts {
+    errors: AtomicUsize,
+    warnings: AtomicUsize,
+}
+
+impl DiagCounts {
+    pub fn errors(&self) -> usize {
+        self.errors.load(Ordering::Relaxed)
+    }
+
+    pub fn warnings(&self) -> usize {
+        self.warnings.load(Ordering::Relaxed)
+    }
+}
+
+pub struct PassDiagnostics<'a> {
+    pub(crate) module: &'a Module,
+    pub(crate) ctx: &'a Context,
+    pub(crate) consumer: &'a Arc<dyn Consumer>,
+    pub(crate) codes: &'a Arc<DiagnosticCodeRegistry>,
+    counts: &'a DiagCounts,
+}
+
+impl<'a> PassDiagnostics<'a> {
+    pub(crate) fn new(
+        module: &'a Module,
+        ctx: &'a Context,
+        consumer: &'a Arc<dyn Consumer>,
+        codes: &'a Arc<DiagnosticCodeRegistry>,
+        counts: &'a DiagCounts,
+    ) -> Self {
+        Self {
+            module,
+            ctx,
+            consumer,
+            codes,
+            counts,
+        }
+    }
+
+    /// An error at `loc` (an op, a block, a region, or a [`PassLoc`]). `diag` is a catalogued
+    /// diagnostic (`UnresolvedSymbol::diag(..)`) or a bare message.
+    pub fn error_at(&self, loc: impl Into<PassLoc>, diag: impl IntoDiag) {
+        self.error_with(loc, diag, |b| b);
+    }
+
+    /// An error with labels, notes or fixes added by `enrich`.
+    pub fn error_with<F>(&self, loc: impl Into<PassLoc>, diag: impl IntoDiag, enrich: F)
+    where
+        F: for<'d> FnOnce(DiagnosticBuilder<'d, PassLoc>) -> DiagnosticBuilder<'d, PassLoc>,
+    {
+        self.counts.errors.fetch_add(1, Ordering::Relaxed);
+        let converter = PassLocConverter::new(self.ctx, self.module);
+        let emitter = Emitter::with_registry(self.consumer, &converter, self.codes.clone());
+        enrich(emitter.error(loc.into(), diag)).emit().ok();
+    }
+
+    pub fn warning_at(&self, loc: impl Into<PassLoc>, diag: impl IntoDiag) {
+        self.counts.warnings.fetch_add(1, Ordering::Relaxed);
+        let converter = PassLocConverter::new(self.ctx, self.module);
+        let emitter = Emitter::with_registry(self.consumer, &converter, self.codes.clone());
+        emitter.warn(loc.into(), diag).emit().ok();
+    }
+
+    /// An error at operand `index` of `op`.
+    pub fn error_at_operand(&self, op: OpId, index: usize, diag: impl IntoDiag) {
+        self.error_at(PassLoc::Operand { op, index }, diag);
+    }
+
+    /// An error at what defines `value`: its op, the block that takes it as an argument, or the
+    /// module for a function parameter.
+    pub fn error_at_value(&self, value: ValueId, diag: impl IntoDiag) {
+        let loc = match self.module.value(value).def {
+            ValueDef::OpResult { op } => PassLoc::Op(op),
+            ValueDef::BlockArg { block, .. } => PassLoc::Block(block),
+            ValueDef::FuncParam { .. } | ValueDef::Undefined => PassLoc::Module,
+        };
+        self.error_at(loc, diag);
+    }
+
+    pub fn error_count(&self) -> usize {
+        self.counts.errors()
+    }
+
+    pub fn warning_count(&self) -> usize {
+        self.counts.warnings()
+    }
+
+    pub fn has_errors(&self) -> bool {
+        self.error_count() > 0
+    }
+}
+
+/// Turns a [`PassLoc`] into a marker in the original source when the IR came from text, and into
+/// a printed snippet of the IR when it did not.
+pub struct PassLocConverter<'a> {
+    ctx: &'a Context,
+    module: &'a Module,
+    tokens: TokenDiagnosticConverter<'a, IrTokenKind>,
+}
+
+impl<'a> PassLocConverter<'a> {
+    pub fn new(ctx: &'a Context, module: &'a Module) -> Self {
+        Self {
+            ctx,
+            module,
+            tokens: TokenDiagnosticConverter::new(&module.buf),
+        }
+    }
+
+    /// The source span recorded for `loc`, if it has one.
+    fn recorded(&self, loc: PassLoc) -> Option<TokenSpanIndex> {
+        let span = match loc {
+            PassLoc::Op(op) => self.module.ops.get(op)?.name_span,
+            PassLoc::Operand { op, index } => {
+                let data = self.module.ops.get(op)?;
+                match data.operands.get(index) {
+                    Some(used) if used.span.is_valid() => used.span,
+                    _ => data.name_span,
+                }
+            }
+            PassLoc::Block(block) => self.module.blocks.get(block)?.label_span,
+            PassLoc::Region(_) | PassLoc::Module => return None,
+        };
+        span.is_valid().then_some(span)
+    }
+
+    fn snippet(&self, loc: PassLoc) -> Option<snippet::Snippet> {
+        match loc {
+            PassLoc::Op(op) => snippet::op_snippet(self.ctx, self.module, op, None),
+            PassLoc::Operand { op, index } => {
+                snippet::op_snippet(self.ctx, self.module, op, Some(index))
+            }
+            PassLoc::Block(block) => snippet::block_snippet(self.ctx, self.module, block),
+            PassLoc::Region(region) => snippet::region_snippet(self.ctx, self.module, region),
+            PassLoc::Module => None,
+        }
+    }
+}
+
+impl LocationConverter for PassLocConverter<'_> {
+    type LocT = PassLoc;
+
+    fn convert(&self, loc: PassLoc, context: &mut dyn DiagnosticBuilderContext) -> Option<Span> {
+        if let Some(recorded) = self.recorded(loc) {
+            let span = self.module.get_token_span(recorded);
+            let first: TokenIndex = span.start_index();
+            if span.is_valid() && first.is_valid() {
+                if let Some(marker) = self.tokens.convert(first, context) {
+                    return Some(marker);
+                }
+            }
+        }
+        self.snippet(loc).map(|s| s.show(context))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{builder::prelude::*, testing::convert::run};
+    use dark_lang_diagnostics::consumer::StringConsumer;
+
+    fn op_named(module: &Module, name: &str) -> OpId {
+        module
+            .ops
+            .iter()
+            .find(|(_, o)| module.get_string(o.name) == name)
+            .map(|(id, _)| id)
+            .unwrap_or_else(|| panic!("no op named {name}"))
+    }
+
+    #[test]
+    fn a_parsed_op_is_reported_at_its_source() {
+        let c = run(
+            "func.func @f(%a: i32) -> i32 {\n  %0 = arith.addi %a, %a : i32\n  func.return %0 : i32\n}",
+        );
+        let capture = StringConsumer::new();
+        let consumer: Arc<dyn Consumer> = capture.clone();
+        let codes = dark_lang_diagnostics::code_registry();
+        let counts = DiagCounts::default();
+        let diagnostics = PassDiagnostics::new(&c.module, &c.ctx, &consumer, &codes, &counts);
+
+        diagnostics.error_at(op_named(&c.module, "arith.addi"), "this add is suspicious");
+        let out = capture.take();
+        assert!(out.contains("this add is suspicious"), "{out}");
+        assert!(out.contains("<test>"), "points into the source: {out}");
+        assert!(!out.contains("generated-ir"), "{out}");
+        assert_eq!(
+            (diagnostics.error_count(), diagnostics.warning_count()),
+            (1, 0)
+        );
+    }
+
+    #[test]
+    fn a_built_op_is_reported_at_a_printed_snippet() {
+        let mut b = Builder::new();
+        let i32 = b.i32();
+        b.func("f")
+            .arg("a", i32)
+            .returns(&[i32])
+            .define(|b, a| b.addi(a[0], a[0]));
+        let built = b.finish().expect("builds");
+        let capture = StringConsumer::new();
+        let consumer: Arc<dyn Consumer> = capture.clone();
+        let codes = dark_lang_diagnostics::code_registry();
+        let counts = DiagCounts::default();
+        let diagnostics =
+            PassDiagnostics::new(&built.module, &built.ctx, &consumer, &codes, &counts);
+
+        let add = op_named(&built.module, "arith.addi");
+        diagnostics.error_at(add, "built, no tokens");
+        diagnostics.error_at_operand(add, 1, "the second operand");
+        diagnostics.warning_at(add, "just a warning");
+        let out = capture.take();
+        assert!(out.contains("generated-ir:op"), "{out}");
+        assert!(
+            out.contains("arith.addi %a, %a"),
+            "the op is printed: {out}"
+        );
+        assert!(out.contains("the second operand"), "{out}");
+        assert_eq!(
+            (diagnostics.error_count(), diagnostics.warning_count()),
+            (2, 1)
+        );
+    }
+
+    #[test]
+    fn a_value_is_reported_at_what_defines_it() {
+        let mut b = Builder::new();
+        let i32 = b.i32();
+        let mut sum = None;
+        b.func("f").arg("a", i32).define(|b, a| {
+            sum = Some(b.addi(a[0], a[0]));
+        });
+        let built = b.finish().expect("builds");
+        let capture = StringConsumer::new();
+        let consumer: Arc<dyn Consumer> = capture.clone();
+        let codes = dark_lang_diagnostics::code_registry();
+        let counts = DiagCounts::default();
+        let diagnostics =
+            PassDiagnostics::new(&built.module, &built.ctx, &consumer, &codes, &counts);
+        diagnostics.error_at_value(sum.unwrap().id, "bad value");
+        let out = capture.take();
+        assert!(
+            out.contains("bad value") && out.contains("arith.addi"),
+            "{out}"
+        );
+        assert!(diagnostics.has_errors());
+    }
+}
