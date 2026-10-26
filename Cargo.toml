@@ -18,7 +18,6 @@ compact_str = "0.9.0"
 clap = { version = "4.5.57", features = ["derive"] }
 fs2 = "0.4.3"
 lazy_static = "1.5.0"
-bumpalo = { version = "3.19.1", features = ["collections"] }
 wide = "1.1.1"
 memchr = "2.8.0"
 ahash = "0.8.12"
@@ -36,6 +35,7 @@ llvm-sys = "221"
 rug = "1.28.1"
 boxcar = "0.2.14"
 dashmap = "6.2.1"
+rayon = "1.10"
 expect-test = "1.5"
 insta = { version = "1.42", features = ["filters"] }
 unicode-segmentation = "1.13.3"
