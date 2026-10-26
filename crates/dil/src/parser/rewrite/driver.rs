@@ -29,6 +29,10 @@ pub struct GreedyConfig {
     /// Only seed the worklist with ops something can act on, deciding it with the patterns'
     /// `filter`s, in parallel for big modules.
     pub prefilter: bool,
+    /// After a round that changed something, walk the whole module once more to confirm nothing
+    /// else applies. The worklist already re-queues the ops a rewrite touches, so patterns that
+    /// only look at an op and its neighbours reach the fixpoint without it: turn this off for them.
+    pub reseed: bool,
 }
 
 impl Default for GreedyConfig {
@@ -39,6 +43,7 @@ impl Default for GreedyConfig {
             fold: true,
             erase_trivially_dead: true,
             prefilter: true,
+            reseed: true,
         }
     }
 }
@@ -110,7 +115,7 @@ pub fn apply_patterns_greedily(
                     changed = true;
                 }
             }
-            if !changed {
+            if !changed || !config.reseed {
                 result.converged = true;
                 break;
             }

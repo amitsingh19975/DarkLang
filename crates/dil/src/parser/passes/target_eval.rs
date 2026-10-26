@@ -30,5 +30,5 @@ pub fn target_eval() -> PatternPass {
     });
     // only the queries: what else is dead is for the passes that follow
     PatternPass::new("target-eval", patterns)
-        .with_config(GreedyConfig { erase_trivially_dead: false, ..GreedyConfig::default() })
+        .with_config(GreedyConfig { erase_trivially_dead: false, reseed: false, ..GreedyConfig::default() })
 }

@@ -1,6 +1,6 @@
 //! `scf-if-dce`: an `scf.if` whose condition is a constant is replaced by the branch it takes.
 
-use crate::parser::rewrite::{PatternPass, PatternSet, no_match};
+use crate::parser::rewrite::{GreedyConfig, PatternPass, PatternSet, no_match};
 
 /// `scf.if` on a constant: the ops of the branch taken move to where the `scf.if` was, its
 /// yielded values replace the results, and the other branch is erased with everything in it.
@@ -42,5 +42,6 @@ pub fn scf_if_dce() -> PatternPass {
         }
         rw.replace(op, &yielded)
     });
-    PatternPass::new("scf-if-dce", patterns)
+    // each rewrite re-queues what it touches, so one walk reaches the fixpoint
+    PatternPass::new("scf-if-dce", patterns).with_config(GreedyConfig { reseed: false, ..GreedyConfig::default() })
 }

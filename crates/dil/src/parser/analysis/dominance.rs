@@ -1,10 +1,11 @@
 //! Dominance between blocks, ops and values.
 
-use std::sync::Arc;
+use std::sync::{
+    Arc, OnceLock,
+    atomic::{AtomicBool, AtomicU32, Ordering},
+};
 
-use ahash::{AHashMap, AHashSet};
 use dark_lang_adt::dom_tree::KeyedDomTree;
-use parking_lot::Mutex;
 
 use crate::parser::{
     analysis::{Analysis, AnalysisCx},
@@ -39,16 +40,26 @@ use crate::parser::{
 /// function (what the verifier does) is linear in its size.
 #[derive(Default)]
 pub struct DominanceInfo {
-    trees: Mutex<AHashMap<RegionId, Option<Arc<KeyedDomTree<BlockId>>>>>,
-    order: Mutex<Order>,
+    /// The tree of each region, by region slot: built once by whichever thread asks first, and
+    /// read without a lock after.
+    trees: OnceLock<Box<[OnceLock<Option<Arc<KeyedDomTree<BlockId>>>>]>>,
+    order: Order,
 }
 
 /// Position of each op in its block, filled a block at a time.
+///
+/// Dense tables by arena slot, so a query is two loads: no hashing, and no lock for the threads of
+/// a parallel verifier to queue on. A block is filled by whichever thread asks first; two threads
+/// filling the same block write the same numbers, so the race is harmless.
 #[derive(Default)]
 struct Order {
-    done: AHashSet<BlockId>,
-    position: AHashMap<OpId, u32>,
+    /// Position in its block of the op in each op slot.
+    position: OnceLock<Box<[AtomicU32]>>,
+    /// Whether the block in each block slot has its positions written.
+    done: OnceLock<Box<[AtomicBool]>>,
 }
+
+const NO_POSITION: u32 = u32::MAX;
 
 impl DominanceInfo {
     /// Whether block `a` dominates block `b`.
@@ -111,38 +122,51 @@ impl DominanceInfo {
 
     /// The tree of `region`, or `None` for a region with no dominance.
     fn tree(&self, module: &Module, region: RegionId) -> Option<Arc<KeyedDomTree<BlockId>>> {
-        if let Some(found) = self.trees.lock().get(&region) {
-            return found.clone();
-        }
-        let built = match module.region(region).kind {
+        use dark_lang_adt::arena::ArenaKey;
+        let build = || match module.region(region).kind {
             RegionKind::Graph | RegionKind::Asm => None,
-            RegionKind::SsaCfg | RegionKind::Callable => {
-                module.region(region).blocks.first().map(|&entry| {
-                    Arc::new(KeyedDomTree::build(entry, |block, out| {
-                        let tail = module.block_tail(block);
-                        if tail.is_valid() {
-                            out.extend(module.op(tail).successors.iter().map(|s| s.block));
-                        }
-                    }))
-                })
-            }
+            RegionKind::SsaCfg | RegionKind::Callable => module.region(region).blocks.first().map(|&entry| {
+                Arc::new(KeyedDomTree::build(entry, |block, out| {
+                    let tail = module.block_tail(block);
+                    if tail.is_valid() {
+                        out.extend(module.op(tail).successors.iter().map(|s| s.block));
+                    }
+                }))
+            }),
         };
-        self.trees.lock().insert(region, built.clone());
-        built
+        let slots = self.trees.get_or_init(|| (0..module.regions.slots()).map(|_| OnceLock::new()).collect());
+        match slots.get(region.index() as usize) {
+            Some(slot) => slot.get_or_init(build).clone(),
+            // the module grew since the table was sized: build without keeping it
+            None => build(),
+        }
     }
 
     /// Whether `a` comes before `b` in `block` (they are not the same op).
     fn before(&self, module: &Module, block: BlockId, a: OpId, b: OpId) -> bool {
-        let mut order = self.order.lock();
-        if order.done.insert(block) {
-            for (i, op) in module.block_ops(block).enumerate() {
-                order.position.insert(op, i as u32);
+        use dark_lang_adt::arena::ArenaKey;
+        let position = self.order.position.get_or_init(|| (0..module.ops.slots()).map(|_| AtomicU32::new(NO_POSITION)).collect());
+        let done = self.order.done.get_or_init(|| (0..module.blocks.slots()).map(|_| AtomicBool::new(false)).collect());
+        let (block_slot, a_slot, b_slot) = (block.index() as usize, a.index() as usize, b.index() as usize);
+        if block_slot >= done.len() || a_slot >= position.len() || b_slot >= position.len() {
+            // the module grew since the tables were sized: walk the block
+            let mut seen_a = false;
+            for op in module.block_ops(block) {
+                if op == b {
+                    return seen_a;
+                }
+                seen_a |= op == a;
             }
+            return false;
         }
-        match (order.position.get(&a), order.position.get(&b)) {
-            (Some(a), Some(b)) => a < b,
-            _ => false,
+        if !done[block_slot].load(Ordering::Acquire) {
+            for (i, op) in module.block_ops(block).enumerate() {
+                position[op.index() as usize].store(i as u32, Ordering::Relaxed);
+            }
+            done[block_slot].store(true, Ordering::Release);
         }
+        let (a, b) = (position[a_slot].load(Ordering::Relaxed), position[b_slot].load(Ordering::Relaxed));
+        a != NO_POSITION && b != NO_POSITION && a < b
     }
 }
 

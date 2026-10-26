@@ -176,8 +176,9 @@ impl Analysis for SymbolTableInfo {
             for &region in &o.regions {
                 for &block in &module.region(region).blocks {
                     // program order, so duplicates keep the first definition as the converter does
-                    let ops: Vec<OpId> = module.block_ops(block).collect();
-                    pending.extend(ops.into_iter().rev());
+                    let start = pending.len();
+                    pending.extend(module.block_ops(block));
+                    pending[start..].reverse();
                 }
             }
         }
@@ -238,6 +239,23 @@ impl RefSink for Sink<'_> {
 /// analysis: `seen` is shared by the whole walk, so a type the same in a hundred values costs one
 /// visit, and the op that holds the first one gets the use).
 fn applied_defs(ctx: &Context, ty: TypeId, seen: &mut AHashSet<TypeId>, out: &mut Vec<OpId>) {
+    // most types are scalars: nothing to walk, so no set to consult and nothing to allocate
+    if !matches!(
+        ctx.get_type(ty),
+        Some(
+            Type::Apply { .. }
+                | Type::Vector { .. }
+                | Type::Tensor { .. }
+                | Type::Memref { .. }
+                | Type::Unranked { .. }
+                | Type::Complex(_)
+                | Type::Tuple(_)
+                | Type::Aggregate { .. }
+                | Type::Func(_)
+        )
+    ) {
+        return;
+    }
     let mut pending = vec![ty];
     while let Some(ty) = pending.pop() {
         if !seen.insert(ty.base()) {
@@ -271,18 +289,17 @@ fn applied_defs(ctx: &Context, ty: TypeId, seen: &mut AHashSet<TypeId>, out: &mu
 /// literal), however deep.
 fn collect_attr_types(ctx: &Context, attrs: AttrId, seen: &mut AHashSet<TypeId>, out: &mut Vec<OpId>) {
     let Some(root) = ctx.get_attr(attrs) else { return };
-    let mut pending: Vec<AttrValue> = vec![root.clone()];
+    let mut pending: SmallVec<[&AttrValue; 8]> = SmallVec::new();
+    pending.push(root);
     while let Some(value) = pending.pop() {
         match value {
-            AttrValue::Type(ty, _) => applied_defs(ctx, ty, seen, out),
+            AttrValue::Type(ty, _) => applied_defs(ctx, *ty, seen, out),
             AttrValue::Typed { value, ty, .. } => {
-                applied_defs(ctx, ty, seen, out);
-                pending.extend(ctx.get_attr(value).cloned());
+                applied_defs(ctx, *ty, seen, out);
+                pending.extend(ctx.get_attr(*value));
             }
-            AttrValue::Dict(items, _) => {
-                pending.extend(items.iter().filter_map(|(_, id)| ctx.get_attr(*id).cloned()));
-            }
-            AttrValue::List(items, _) => pending.extend(items),
+            AttrValue::Dict(items, _) => pending.extend(items.iter().filter_map(|(_, id)| ctx.get_attr(*id))),
+            AttrValue::List(items, _) => pending.extend(items.iter()),
             _ => {}
         }
     }
@@ -313,26 +330,22 @@ fn collect_references(
     let Some(root) = ctx.get_attr(attrs) else {
         return;
     };
-    let mut pending: Vec<AttrValue> = vec![root.clone()];
+    let mut pending: SmallVec<[&AttrValue; 8]> = SmallVec::new();
+    pending.push(root);
     while let Some(value) = pending.pop() {
         match value {
             AttrValue::SymbolRef(path, span) => out.push(SymbolUse {
                 block,
                 op,
                 path: path.iter().copied().collect(),
-                at: first_token(module, span),
+                at: first_token(module, *span),
                 ends: SmallVec::new(),
             }),
             AttrValue::Dict(items, _) => {
-                pending.extend(
-                    items
-                        .iter()
-                        .rev()
-                        .filter_map(|(_, id)| ctx.get_attr(*id).cloned()),
-                );
+                pending.extend(items.iter().rev().filter_map(|(_, id)| ctx.get_attr(*id)));
             }
-            AttrValue::List(items, _) => pending.extend(items.into_iter().rev()),
-            AttrValue::Typed { value, .. } => pending.extend(ctx.get_attr(value).cloned()),
+            AttrValue::List(items, _) => pending.extend(items.iter().rev()),
+            AttrValue::Typed { value, .. } => pending.extend(ctx.get_attr(*value)),
             _ => {}
         }
     }

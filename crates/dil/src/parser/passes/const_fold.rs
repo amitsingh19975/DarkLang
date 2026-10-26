@@ -14,7 +14,7 @@ use crate::parser::{
         loc::TokenSpanIndex,
         types::Type,
     },
-    rewrite::{FoldOutcome, Folder, Matchers, OpSpec, PatternPass, PatternSet},
+    rewrite::{FoldOutcome, Folder, GreedyConfig, Matchers, OpSpec, PatternPass, PatternSet},
 };
 
 /// Folds the `arith` integer ops whose operands are all constants, and `arith.select` on a
@@ -23,7 +23,9 @@ pub struct ArithFolder;
 
 /// A pass that folds with [`ArithFolder`] and erases what that leaves unused.
 pub fn fold_constants() -> PatternPass {
-    PatternPass::new("fold-constants", PatternSet::new()).with_folder(std::sync::Arc::new(ArithFolder))
+    PatternPass::new("fold-constants", PatternSet::new())
+        .with_folder(std::sync::Arc::new(ArithFolder))
+        .with_config(GreedyConfig { reseed: false, ..GreedyConfig::default() })
 }
 
 impl Folder for ArithFolder {
