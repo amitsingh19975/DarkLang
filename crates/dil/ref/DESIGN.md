@@ -10,6 +10,7 @@ and removed again), every body that is yours to write is a `todo!()` with a note
 |---|---|---|
 | `parser/pass/` | `crates/dil/src/parser/pass/` | `pub mod pass;` in `parser/mod.rs` |
 | `parser/analysis/` | `crates/dil/src/parser/analysis/` | `pub mod analysis;` in `parser/mod.rs` |
+| `parser/rewrite/` | `crates/dil/src/parser/rewrite/` | `pub mod rewrite;` in `parser/mod.rs` |
 | `instrument/` | `crates/dil/src/instrument/` | delete `src/instrument.rs` (the facade in `phases.rs` replaces it; `lib.rs` is unchanged) |
 
 Tests go in `src/testing/pass.rs`, `src/testing/analysis.rs`, `src/testing/instrument.rs`
@@ -68,10 +69,41 @@ fast.
 Today's `Instrument` (`--trace`) stays as a facade over the manager so `lex` and `parse_module`
 need no change.
 
+## Rewriting (`parser/rewrite/`)
+
+The API is for the person writing a pattern; the speed is in the driver.
+
+```ignore
+patterns.on("arith.addi").run(|rw, op| {
+    let [x, y] = rw.operands(op)?;          // `?` = no match
+    if rw.const_int(y)? != 0 { return no_match(); }
+    rw.replace(op, &[x])                    // results replaced, op erased, users re-queued
+});
+```
+
+| Cost | Answer |
+|---|---|
+| trying every pattern on every op | patterns bucketed by the **interned** root op name; an op meets only its bucket, best `benefit` first (`set.rs`) |
+| revisiting ops | one worklist: a stack plus a bitset, so an op is queued once; erased ids skipped at pop, never searched for (`worklist.rs`) |
+| deciding what to visit | each pattern's pure `filter` runs in parallel to seed the worklist (`driver.rs`) |
+| use-def after each edit | one mutable `UseIndex`, built once, updated by every `Rewriter` method; `replace_all_uses` costs the number of uses (`use_index.rs`) |
+| analysis invalidation per edit | edits are batched: one `MutationEvent` per applied pattern (`rewriter.rs`) |
+| allocation | worklist, `touched` and the index are created once per greedy run and reused every round |
+| half-applied patterns | the contract is *decide before you mutate*; debug builds assert the log did not grow on `NoMatch` |
+
+Folding (`fold.rs`) runs before the patterns: it is the cheapest rewrite and removes ops they would
+otherwise match through. It is the seam for the constant-folding design.
+
+## Dominators (`crates/adt/src/dom_tree.rs`, already updated)
+
+`DomTree` is Semi-NCA over dense `u32` arrays with a pre-order interval per node, so `dominates` is
+two compares and `lca`/`lift_by` are O(log n) (skew-binary jump pointers, one `u32` per node).
+Frontiers are computed on request (`DomFrontiers`), not on every build. For IR use
+`KeyedDomTree<BlockId>`: give it the entry block and a successor callback. It is checked against
+the textbook definition on random graphs (idom, dominance, lca, level ancestors, frontiers).
+
 ## Not in the scaffold (on purpose)
 
-- **Pattern rewriting** (`rewrite/`: `RewritePattern`, greedy driver). Built on `Editor`; its own
-  design. `Editor` has the primitive edits it will call.
 - **`PassRegistry` and `Pipeline::parse`** (`--pass-pipeline="func(cse,dce)"`). Add when the CLI
   wants to name passes; `Pipeline::describe` is the text form it will read.
 - **Verifier as a pass.** `VerifyPass` (dominance, SSA, branch args, labels) is the first client of

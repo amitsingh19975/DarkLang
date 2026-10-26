@@ -14,6 +14,6 @@ It is parked here until it is wanted. To bring it back:
 
 ## Designs to implement
 
-`parser/pass/`, `parser/analysis/` and `instrument/` are scaffolds for the pass manager, the
-analysis manager and the instrumentation manager (they mirror their paths under `src/`). Read
+`parser/pass/`, `parser/analysis/`, `parser/rewrite/` and `instrument/` are scaffolds for the pass
+manager, the analysis manager, the pattern rewriter and the instrumentation manager (they mirror their paths under `src/`). Read
 `DESIGN.md` first: it has the decisions, where each folder goes, and a build order.
