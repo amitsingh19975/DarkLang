@@ -516,4 +516,42 @@ mod tests {
         run(&mut m, &mut built);
         assert!(built.text().contains("arith.addi %x, %y"), "{}", built.text());
     }
+
+    #[test]
+    fn float_constants_are_read_as_floats() {
+        let mut b = Builder::new();
+        let f32 = b.f32();
+        b.func("f").arg("x", f32).returns(&[f32]).define(|b, a| {
+            let (one, half, neg) = (b.const_float(f32, 1.0), b.const_float(f32, 0.5), b.const_float(f32, -2.25));
+            let y = b.mulf(a[0], one);
+            let z = b.mulf(y, half);
+            b.mulf(z, neg)
+        });
+        let mut built = b.finish().expect("builds");
+
+        // read them: 1.0, 0.5 and -2.25, and a float constant is not an integer one
+        let read = std::sync::Mutex::new(Vec::new());
+        let read = Arc::new(read);
+        let seen = read.clone();
+        let mut set = PatternSet::new();
+        set.on("arith.mulf").named("x*1.0").run(move |rw, op| {
+            let [lhs, rhs] = rw.operands(op)?;
+            seen.lock().unwrap().push((rw.const_float(rhs), rw.const_int(rhs)));
+            if rw.const_float(rhs)? != 1.0 {
+                return no_match();
+            }
+            rw.replace(op, &[lhs])
+        });
+        let mut m = PassManager::new();
+        m.add(PatternPass::new("canonicalize", set));
+        run(&mut m, &mut built);
+
+        let text = built.text();
+        assert!(!text.contains("%y") && text.matches("arith.mulf").count() == 2, "only x * 1.0 folded: {text}");
+        let mut values: Vec<f64> = read.lock().unwrap().iter().filter_map(|(f, _)| *f).collect();
+        values.sort_by(f64::total_cmp);
+        values.dedup();
+        assert_eq!(values, [-2.25, 0.5, 1.0]);
+        assert!(read.lock().unwrap().iter().all(|(_, i)| i.is_none()), "not integers");
+    }
 }

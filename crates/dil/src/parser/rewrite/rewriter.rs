@@ -99,6 +99,11 @@ impl<'e, 'd> Rewriter<'e, 'd> {
         self.m().const_int(v)
     }
 
+    /// The value of a float constant, when `v` is one.
+    pub fn const_float(&self, v: ValueId) -> Option<f64> {
+        self.m().const_float(v)
+    }
+
     pub fn has_one_use(&self, v: ValueId) -> bool {
         self.m().has_one_use(v)
     }

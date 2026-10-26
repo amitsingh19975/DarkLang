@@ -2,6 +2,7 @@
 //!
 //! Everything returns an `Option` or a `bool`, so inside a pattern `?` is "no match".
 
+use dark_lang_common::value_store::Real;
 use rug::Integer;
 use smallvec::SmallVec;
 
@@ -99,6 +100,19 @@ impl<'a> Matchers<'a> {
         }
     }
 
+    /// The float attribute `key` of `op`, typed or not.
+    pub fn real_attr(&self, op: OpId, key: &str) -> Option<&'a Real> {
+        self.real_of(self.attr(op, key)?)
+    }
+
+    fn real_of(&self, value: &'a AttrValue) -> Option<&'a Real> {
+        match value {
+            AttrValue::Real(id, _) => self.module.real(*id),
+            AttrValue::Typed { value, .. } => self.real_of(self.ctx.get_attr(*value)?),
+            _ => None,
+        }
+    }
+
     /// The value of an integer constant: an op with the `IS_CONST` flag (`arith.constant`) whose
     /// `value` attribute is an integer.
     pub fn const_integer(&self, v: ValueId) -> Option<&'a Integer> {
@@ -112,6 +126,26 @@ impl<'a> Matchers<'a> {
     /// The same as an `i128`, when it fits.
     pub fn const_int(&self, v: ValueId) -> Option<i128> {
         self.const_integer(v)?.to_i128()
+    }
+
+    /// The literal of a float constant (`arith.constant 1.5 : f32`), as written.
+    pub fn const_real(&self, v: ValueId) -> Option<&'a Real> {
+        let op = self.defining_op(v)?;
+        if !self.module.op(op).flags.contains(OpFlags::IS_CONST) {
+            return None;
+        }
+        self.real_attr(op, "value")
+    }
+
+    /// The value of a float constant as an `f64`. A literal that needs more than 64 bits (`f128`)
+    /// is rounded; compare with [`const_real`](Self::const_real) when exactness matters.
+    pub fn const_float(&self, v: ValueId) -> Option<f64> {
+        self.const_real(v).map(crate::parser::convert::attrs::real_to_f64)
+    }
+
+    /// Whether operand `index` of `op` is a float constant.
+    pub fn operand_is_const_float(&self, op: OpId, index: usize) -> bool {
+        self.operand(op, index).is_some_and(|v| self.const_real(v).is_some())
     }
 
     /// Whether operand `index` of `op` is an integer constant.
