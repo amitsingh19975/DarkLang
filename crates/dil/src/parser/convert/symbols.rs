@@ -36,6 +36,7 @@ impl Converter<'_> {
             Some(frame) => frame.push((path, ends)),
             None => self.symbol_uses.push(SymbolUse {
                 block: self.cur_block,
+                op: OpId::INVALID,
                 path,
                 at: at.first,
                 ends,
@@ -51,7 +52,7 @@ impl Converter<'_> {
 
         let (mut tables, duplicates) = SymbolTables::build(&self.module, &defs, self.par);
         for error in duplicates {
-            if let SymbolError::Duplicate { name, first, second } = error {
+            if let SymbolError::Duplicate { name, first, second, .. } = error {
                 let name = self.module.get_ident(name);
                 self.has_error = true;
                 self.emitter

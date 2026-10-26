@@ -394,7 +394,6 @@ fn check_calls(cx: &mut CheckCx, calls: &[OpId]) {
         let Some(sig) = function_sig(cx, callee) else {
             continue;
         };
-        let at = cx.op_loc(call);
         let callee_name: String = path
             .iter()
             .map(|&id| format!("@{}", cx.module().get_ident(id)))
@@ -411,15 +410,15 @@ fn check_calls(cx: &mut CheckCx, calls: &[OpId]) {
 
         // arity first: a wrong count makes the type comparison meaningless
         if given_in.len() != sig.inputs.len() {
-            cx.error(
-                at,
+            cx.error_at_op(
+                call,
                 CallArityMismatch::diag(&callee_name, &sig.inputs.len().to_string(), given_in.len()),
             );
             continue;
         }
         if given_out.len() != sig.outputs.len() {
-            cx.error(
-                at,
+            cx.error_at_op(
+                call,
                 CallTypeMismatch::diag(
                     "result count",
                     &callee_name,
@@ -437,7 +436,7 @@ fn check_calls(cx: &mut CheckCx, calls: &[OpId]) {
         // explicit arguments: `@f<i32, 16>`
         if let Some(AttrValue::List(args, _)) = cx.attr_of(call, "bindings") {
             if args.len() != params.len() {
-                cx.error(at, GenericArgCount::diag(&callee_name, params.len(), args.len()));
+                cx.error_at_op(call, GenericArgCount::diag(&callee_name, params.len(), args.len()));
                 continue;
             }
             let mut ok = true;
@@ -449,8 +448,7 @@ fn check_calls(cx: &mut CheckCx, calls: &[OpId]) {
                         match n {
                             Some(n) => bindings.insert(var(i), Binding::Extent(n)),
                             None => {
-                                cx.error(
-                                    at,
+                                cx.error_at_op(call,
                                     ConstraintNotSatisfied::diag(
                                         &format!("argument {}", i + 1),
                                         &param.name,
@@ -463,8 +461,7 @@ fn check_calls(cx: &mut CheckCx, calls: &[OpId]) {
                     }
                     _ => {
                         let what = if param.constraint.is_some() { "a type" } else { "an integer" };
-                        cx.error(
-                            at,
+                        cx.error_at_op(call,
                             ConstraintNotSatisfied::diag(
                                 &format!("argument {}", i + 1),
                                 &param.name,
@@ -479,7 +476,7 @@ fn check_calls(cx: &mut CheckCx, calls: &[OpId]) {
                 continue;
             }
         } else if params.is_empty() && cx.attr_of(call, "bindings").is_some() {
-            cx.error(at, GenericArgCount::diag(&callee_name, 0, 0));
+            cx.error_at_op(call, GenericArgCount::diag(&callee_name, 0, 0));
             continue;
         }
 
@@ -497,8 +494,7 @@ fn check_calls(cx: &mut CheckCx, calls: &[OpId]) {
                 let expected = cx.type_string(subst(cx.ctx(), *pattern, &bindings));
                 let found = cx.type_string(*actual);
                 let index = if what == "argument" { i } else { i - sig.inputs.len() };
-                cx.error(
-                    at,
+                cx.error_at_op(call,
                     CallTypeMismatch::diag(
                         &format!("{what} {}", index + 1),
                         &callee_name,
@@ -516,12 +512,12 @@ fn check_calls(cx: &mut CheckCx, calls: &[OpId]) {
         // every parameter bound, and each type parameter inside its constraint
         for (i, param) in params.iter().enumerate() {
             match bindings.get(var(i)) {
-                None => cx.error(at, CannotInferType::diag(&param.name, &callee_name)),
+                None => cx.error_at_op(call, CannotInferType::diag(&param.name, &callee_name)),
                 Some(Binding::Type(ty)) => {
                     if let Some(c) = &param.constraint {
                         if !satisfies(cx, c, ty) {
                             let arg = cx.type_string(ty);
-                            cx.error(at, ConstraintNotSatisfied::diag(&arg, &param.name, c));
+                            cx.error_at_op(call, ConstraintNotSatisfied::diag(&arg, &param.name, c));
                         }
                     }
                 }

@@ -8,5 +8,6 @@ pub mod func;
 pub mod memref;
 pub mod scf;
 pub(crate) mod shaped;
+pub mod target;
 pub mod tensor;
 pub mod typedef;

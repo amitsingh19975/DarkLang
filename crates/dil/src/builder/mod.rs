@@ -715,6 +715,7 @@ impl Builder {
     pub(crate) fn use_symbol(&mut self, from: BlockId, path: &[IdentifierId]) {
         self.uses.push(SymbolUse {
             block: from,
+            op: OpId::INVALID,
             path: path.iter().copied().collect(),
             at: dark_lang_common::lexer::token_buffer::TokenIndex::new(0),
             ends: Default::default(),

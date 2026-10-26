@@ -206,6 +206,9 @@ impl FinishCx<'_, '_> {
 /// A diagnostic a check found, to be reported in order afterwards.
 pub struct Problem {
     at: Where,
+    /// The op the problem is about, when the check says (checks run on IR that was built, not
+    /// parsed, have no tokens to point at).
+    op: Option<OpId>,
     diag: dark_lang_diagnostics::errors::Diag,
 }
 
@@ -221,6 +224,11 @@ impl<'m> CheckCx<'m> {
     /// A view of `module` to check ops of it with ([`IrConverter::check`]).
     pub fn new(module: &'m crate::parser::ir::module::Module, ctx: &'m Context) -> Self {
         CheckCx { module, ctx, problems: Vec::new() }
+    }
+
+    /// What was found, with the op each finding is about when the check named it.
+    pub fn into_findings(self) -> Vec<(Option<OpId>, dark_lang_diagnostics::errors::Diag)> {
+        self.problems.into_iter().map(|p| (p.op, p.diag)).collect()
     }
 
     /// What was found, as `(first token, message)`: the message is the plain text of the
@@ -256,6 +264,16 @@ impl CheckCx<'_> {
     pub fn error(&mut self, at: impl Into<Where>, diag: impl IntoDiag) {
         self.problems.push(Problem {
             at: at.into(),
+            op: None,
+            diag: diag.into_diag(),
+        });
+    }
+
+    /// A problem with `op`: at its tokens when it has them, at the op itself otherwise.
+    pub fn error_at_op(&mut self, op: OpId, diag: impl IntoDiag) {
+        self.problems.push(Problem {
+            at: op_loc(self.module, op),
+            op: Some(op),
             diag: diag.into_diag(),
         });
     }
@@ -310,6 +328,7 @@ fn resolve(
 ) -> Option<OpId> {
     let use_ = crate::parser::ir::symbols::SymbolUse {
         block: module.op(op).parent,
+        op,
         path: path.iter().copied().collect(),
         at: TokenIndex::new(0),
         ends: Default::default(),

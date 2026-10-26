@@ -79,6 +79,11 @@ pub trait AsmArch: Send + Sync + 'static {
         false
     }
 
+    /// The architecture's ISA tables, for architectures that have a blob (verification asks them).
+    fn isa_arch(&self) -> Option<&crate::parser::dialects::asm::arch::IsaArch> {
+        None
+    }
+
     /// Parse an operand this grammar cannot express (exotic syntax). Return `None` to leave the
     /// token to the shared grammar; return a node after consuming to take over.
     fn parse_operand(&self, _p: &mut Parser) -> Option<CompletedMarker> {

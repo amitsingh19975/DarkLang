@@ -30,6 +30,7 @@ pub mod arch;
 mod convert;
 mod cst_parser;
 mod dump;
+mod verify;
 
 #[derive(Debug, Default)]
 pub struct AsmDialect;
@@ -60,6 +61,10 @@ impl IrDialect for AsmDialect {
     }
 
     fn as_symbol_refs(&self) -> Option<&dyn crate::parser::ir::symbols::SymbolRefs> {
+        Some(self)
+    }
+
+    fn as_verifier(&self) -> Option<&dyn crate::parser::verify::DialectVerify> {
         Some(self)
     }
 

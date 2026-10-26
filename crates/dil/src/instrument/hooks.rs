@@ -74,3 +74,35 @@ pub trait Instrumentation: Send + Sync + 'static {
     /// Once, after the run, including a run that stopped early. Print the report here.
     fn finish(&self) {}
 }
+
+/// A shared hook is a hook: one `Arc` can be handed to the front end and to the pass manager, and
+/// both report to the same counters and the same report.
+impl Instrumentation for std::sync::Arc<dyn Instrumentation> {
+    fn phase(&self, event: &PhaseEvent) {
+        (**self).phase(event)
+    }
+    fn pipeline_started(&self, event: &PipelineEvent<'_>) {
+        (**self).pipeline_started(event)
+    }
+    fn pipeline_finished(&self, event: &PipelineEvent<'_>) {
+        (**self).pipeline_finished(event)
+    }
+    fn before_pass(&self, event: &PassEvent<'_>) {
+        (**self).before_pass(event)
+    }
+    fn after_pass(&self, event: &PassEvent<'_>) -> Verdict {
+        (**self).after_pass(event)
+    }
+    fn analysis_started(&self, event: &AnalysisEvent) {
+        (**self).analysis_started(event)
+    }
+    fn analysis_finished(&self, event: &AnalysisEvent) {
+        (**self).analysis_finished(event)
+    }
+    fn statistic(&self, pass: &'static str, name: &'static str, delta: u64) {
+        (**self).statistic(pass, name, delta)
+    }
+    fn finish(&self) {
+        (**self).finish()
+    }
+}

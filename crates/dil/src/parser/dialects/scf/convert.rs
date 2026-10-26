@@ -286,10 +286,9 @@ fn check_yields(cx: &mut CheckCx, ops: &[OpId]) {
         // `scf.condition(%c) args`: the first operand is the condition
         let skip = usize::from(name == "scf.condition");
         let got: Vec<TypeId> = operand_types(cx, op).into_iter().skip(skip).collect();
-        let at = cx.op_loc(op);
         if got.len() != expected.len() {
-            cx.error(
-                at,
+            cx.error_at_op(
+                op,
                 YieldArityMismatch::diag(&got.len().to_string(), &expected.len().to_string()),
             );
             continue;
@@ -297,7 +296,7 @@ fn check_yields(cx: &mut CheckCx, ops: &[OpId]) {
         for (i, (g, e)) in got.iter().zip(&expected).enumerate() {
             if g != e {
                 let (found, want) = (cx.type_string(*g), cx.type_string(*e));
-                cx.error(at, YieldTypeMismatch::diag(i, &found, &want));
+                cx.error_at_op(op, YieldTypeMismatch::diag(i, &found, &want));
             }
         }
     }

@@ -1,165 +1,56 @@
-// End to end fixture for the converter: aliases, types, attributes, generics, control flow,
-// memory, affine, assembly. Run it with `cargo run -p dark-lang-cli -- --dump-ir crates/cli/src/test_0.dil`.
+// ── Target queries, constant folding, dead branches ─────────────────────────────────────────────
+// `target.is` is answered when the module is compiled (`--target` picks the target). The branch for
+// another target is removed before the dialects are checked, so each architecture's assembly is
+// only checked where it can run. After `--check` @pick has no `scf.if`, no `target.is`, and only
+// the assembly for the target.
 
-// ── Aliases ────────────────────────────────────────────────────────────────────────────────────
-// Attribute and type aliases, MLIR syntax (`#name = attribute`, `!name = type`).
-
-// js like object: dictionaries, lists, unit entries, string keys, typed values
-#0 = { one = 1 : i32, "two two" = 22, color = ["red", "green"], flag }
-
-// string and typed literals
-#2 = "string literal"
-#int  = 42 : i64
-#real = 2.5 : f32
-
-// dialect attributes are `#dialect.name<...>`; affine parses its own body
-#1 = #affine.map<(d0)[s0] -> (d0 + s0)>
-
-// affine maps: identity, permutation, symbols and arithmetic
-#7  = #affine.map<(d0, d1) -> (d0, d1)>
-#8  = #affine.map<(d0, d1, d2) -> (d2, d0, d1)>
-#9  = #affine.map<(d0, d1)[s0] -> (d0 + s0, d1 * 2 - 1)>
-#10 = #affine.map<(d0) -> (d0 floordiv 4, d0 mod 4, d0 ceildiv 8)>
-#11 = #affine.map<(d0, d1)[s0, s1] -> ((d0 + d1) * 2, d0 - s0, d1 - (s0 + s1))>
-#12 = #affine.map<(d0)[s0] -> (d0 * s0, d0 floordiv s0)>
-#13 = #affine.map<(d0) -> (7)>
-#14 = #affine.map<() -> ()>
-
-// affine sets: `>= 0` inequalities and `== 0` equalities
-#15 = #affine.set<(d0) : (d0 >= 0)>
-#16 = #affine.set<(d0, d1)[s0] : (d0 - 5 >= 0, s0 - d1 - 1 >= 0, d0 - d1 == 0)>
-#17 = #affine.set<(d0)[s0] : (d0 mod 2 == 0, s0 - d0 floordiv 4 >= 0)>
-#18 = #affine.set<(d0) : ()>
-
-// affine attributes nested inside other attributes, and references to aliases
-#19 = { layout = #affine.map<(d0, d1) -> (d1, d0)>, domain = #affine.set<(d0) : (d0 >= 0)> }
-#20 = [#affine.map<(d0) -> (d0)>, #7]
-
-// type aliases: builtin types are bare, dialect types use `!`
-!3 = i32
-!5 = tensor<4x?xf32>
-!6 = (i32, f32) -> i32
-
-// a dialect attribute with its own parameter list, and a type used as an attribute
-#21 = #my.params<1, { a, b = 3 }, [1, 2, "test"]>
-#22 = { a = i32, b = @main, c = !3, d = dense<[1.0, 2.0]> : tensor<2xf32> }
-
-// symbol references (there are no symbol aliases)
-#23 = @main
-#24 = @kernels::@inner::@dot
-
-// ── Named types, traits ─────────────────────────────────────────────────────────────────────────
-
-type.def @pair<T: type> = tuple<T, T>
-type.def @matrix<T: type, M: index, N: index> = tensor<MxNxT>
-type.def @list<T: type> = tuple<T, @list<T>>      // recursive: stays a named type
-type.trait @numeric = integer, float
-type.def @point = struct<x: f32, y: f32>
-type.def @bits<T: type> = union<i: i32, f: T>
-
-// ── Functions, arithmetic, calls ────────────────────────────────────────────────────────────────
-
-func.func @fact(%n: i64) -> i64 {
-  %one = arith.constant 1 : i64
-  %done = arith.cmpi sle, %n, %one : i64
-  cf.cond_br %done, ^base, ^step
-^base:
-  func.return %one : i64
-^step:
-  %m = arith.subi %n, %one : i64
-  %r = func.call @fact(%m) : (i64) -> i64
-  %p = arith.muli %n, %r : i64
-  func.return %p : i64
-}
-
-func.func private @external(i32, f32) -> (i32, f32)
-
-// generic function: checked once through its constraint, called with inferred or given arguments
-func.func @double<T: numeric>(%a: T) -> T {
-  func.return %a : T
-}
-
-func.func @use_generics(%x: i32, %y: f32, %p: @pair<i32>) -> i32 {
-  %a = func.call @double(%x) : (i32) -> i32
-  %b = func.call @double<f32>(%y) : (f32) -> f32
-  func.return %a : i32
-}
-
-// `where` names a function-local type alias; it may mention the generic parameters
-func.func @swap<T: type>(%p: P) -> P where P = tuple<T, T> {
-  func.return %p : P
-}
-
-func.func @grid<T: numeric>(%m: M) -> M where M = tensor<4x4xT>, R = tuple<M, M> {
-  func.return %m : M
-}
-
-// ── Structured control flow, memory ─────────────────────────────────────────────────────────────
-
-func.func @sum(%buf: memref<?xf32>, %n: index, %zero: f32) -> f32 {
-  %c0 = arith.constant 0 : index
-  %c1 = arith.constant 1 : index
-  %total = scf.for %i = %c0 to %n step %c1 iter_args(%acc = %zero) -> (f32) {
-    %x = memref.load %buf[%i] : memref<?xf32>
-    %next = arith.addf %acc, %x : f32
-    scf.yield %next : f32
-  }
-  func.return %total : f32
-}
-
-func.func @abs(%x: i32) -> i32 {
-  %z = arith.constant 0 : i32
-  %neg = arith.cmpi slt, %x, %z : i32
-  %r = scf.if %neg -> (i32) {
-    %n = arith.subi %z, %x : i32
-    scf.yield %n : i32
+func.func @pick(%a: i64) -> i64 {
+  %arm = target.is {arch = "aarch64"}
+  %r = scf.if %arm -> (i64) {
+    %s = asm.block aarch64 ins(x0 = %a) outs(x0 : i64) {
+      add x0, x0, x0
+    }
+    scf.yield %s : i64
   } else {
-    scf.yield %x : i32
+    %t = asm.block x86_64 ins(rax = %a) outs(rax : i64) {
+      add rax, rax
+    }
+    scf.yield %t : i64
   }
+  func.return %r : i64
+}
+
+// several properties must all hold; with a number for the pointer width
+func.func @wide_little_endian(%x: i32, %y: i32) -> i32 {
+  %ok = target.is {pointer_width = 64, endian = "little"}
+  %r = arith.select %ok, %x, %y : i32
   func.return %r : i32
 }
 
-func.func @tensors(%t: tensor<4xf32>, %i: index, %v: f32) -> tensor<4xf32> {
-  %e = tensor.extract %t[%i] : tensor<4xf32>
-  %u = tensor.insert %v into %t[%i] : tensor<4xf32>
-  %dense = arith.constant dense<[1.0, 2.0, 3.0, 4.0]> : tensor<4xf32>
-  %sum = arith.addf %u, %dense : tensor<4xf32>
-  func.return %sum : tensor<4xf32>
+// arithmetic on constants folds (6 * 7 = 42, 6 < 7, 255 + 1 wraps to 0 in i8); a division by zero
+// is not folded
+func.func @folds() -> (i32, i1, i8, i32) {
+  %a = arith.constant 6 : i32
+  %b = arith.constant 7 : i32
+  %p = arith.muli %a, %b : i32
+  %c = arith.cmpi slt, %a, %b : i32
+  %x = arith.constant 255 : i8
+  %one = arith.constant 1 : i8
+  %w = arith.addi %x, %one : i8
+  %zero = arith.constant 0 : i32
+  %d = arith.divsi %a, %zero : i32
+  func.return %p, %c, %w, %d : i32, i1, i8, i32
 }
 
-// ── Structs and unions ──────────────────────────────────────────────────────────────────────────
-
-func.func @shift(%a: f32, %b: f32, %d: f32) -> f32 {
-  %p = struct.make %a, %b : struct<x: f32, y: f32>
-  %x = struct.extract %p, x : struct<x: f32, y: f32>
-  %nx = arith.addf %x, %d : f32
-  %q = struct.insert %nx into %p, x : struct<x: f32, y: f32>
-  %y = struct.extract %q, y : struct<x: f32, y: f32>
-  %s = arith.addf %nx, %y : f32
-  func.return %s : f32
-}
-
-func.func @float_bits(%v: f32) -> i32 {
-  %u = union.make %v, f : union<i: i32, f: f32>
-  %i = union.extract %u, i : union<i: i32, f: f32>
-  func.return %i : i32
-}
-
-func.func @named(%p: @point, %b: @bits<f32>) {
-  func.return
-}
-
-// ── Affine ──────────────────────────────────────────────────────────────────────────────────────
-
-func.func @tiles(%m: memref<8x8xf32>) {
-  affine.for %i = 0 to 8 step 2 {
-    affine.for %j = 0 to 8 {
-      %flat = affine.apply #affine.map<(d0, d1) -> (d0 * 8 + d1)>(%i, %j)
-      %v = memref.load %m[%i, %j] : memref<8x8xf32>
-      memref.store %v, %m[%j, %i] : memref<8x8xf32>
-    }
+// an `scf.if` on a constant is replaced by the branch it takes; a false one without `else` goes
+func.func @constant_conditions(%x: i32, %y: i32) -> i32 {
+  %t = arith.constant true
+  %f = arith.constant false
+  %s = arith.select %t, %x, %y : i32
+  scf.if %f {
+    %dead = arith.addi %x, %y : i32
   }
-  func.return
+  func.return %s : i32
 }
 
 // ── Locations and inline assembly ───────────────────────────────────────────────────────────────
@@ -167,8 +58,15 @@ func.func @tiles(%m: memref<8x8xf32>) {
 #where = loc("test_0.dil":120:3)
 
 func.func @add_asm(%a: i64, %b: i64) -> i64 {
-  %s = asm.block aarch64 ins(x0 = %a, x1 = %b) outs(x0 : i64) volatile {
-    adds x0, x0, x1
+  %arm = target.is {arch = "aarch64"}
+  %r = scf.if %arm -> (i64) {
+    %s = asm.block aarch64 ins(x0 = %a, x1 = %b) outs(x0 : i64) volatile {
+      adds x0, x0, x1
+    }
+    scf.yield %s : i64
+  } else {
+    %t = arith.addi %a, %b : i64
+    scf.yield %t : i64
   }
-  func.return %s : i64
+  func.return %r : i64
 } loc(#where)

@@ -1,0 +1,238 @@
+//! The standard pipeline, and the passes it is made of that are not general purpose.
+//!
+//! ```text
+//! verify-structure   what holds of any IR: terminators, branches, visibility, symbols
+//! target-eval        `target.is` queries become constants
+//! fold-constants     arithmetic on constants becomes constants
+//! scf-if-dce         `scf.if` with a constant condition is replaced by the branch taken
+//! verify-dialects    every dialect checks its own ops, on what is left
+//! ```
+//!
+//! The dialects are checked last, after the target is settled and the branches that cannot be
+//! taken are gone, so a check that depends on the target (assembly against the architecture it is
+//! for) never sees a branch meant for another one, and every dialect gets that, not only `asm`.
+//! The structure is checked first, because everything after it reads the IR assuming it holds.
+
+mod const_fold;
+mod scf_if;
+mod target_eval;
+
+pub use const_fold::{ArithFolder, fold_constants};
+pub use scf_if::scf_if_dce;
+pub use target_eval::target_eval;
+
+use crate::parser::{
+    pass::{PassRegistry, PassTarget, Pipeline},
+    verify::{DialectVerifyPass, StructuralVerifyPass},
+};
+
+/// The pass names the standard pipeline is written with.
+pub const STANDARD: &str = "verify-structure, target-eval, fold-constants, scf-if-dce, verify-dialects";
+
+/// Structural verification, target queries to constants, constant folding, removal of the `scf.if`
+/// branches that cannot be taken, dialect verification.
+pub fn standard_pipeline() -> Pipeline {
+    let mut pipeline = Pipeline::new(PassTarget::Module);
+    pipeline
+        .add(StructuralVerifyPass)
+        .add(target_eval())
+        .add(fold_constants())
+        .add(scf_if_dce())
+        .add(DialectVerifyPass::new());
+    pipeline
+}
+
+/// Makes the standard passes available by name (`Pipeline::parse(STANDARD, &registry)`).
+pub fn register_standard(registry: &mut PassRegistry) {
+    registry
+        .register("verify-structure", || StructuralVerifyPass)
+        .register("target-eval", target_eval)
+        .register("fold-constants", fold_constants)
+        .register("scf-if-dce", scf_if_dce)
+        .register("verify-dialects", DialectVerifyPass::new);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::{
+        parser::{ir::module::Module, pass::PassManager},
+        testing::convert::run,
+    };
+    use dark_lang_diagnostics::consumer::{Consumer, StringConsumer};
+    use dark_lang_features::{cpu::CpuArch, os::OperatingSystem, triple::TargetTriple};
+
+    /// What running the standard pipeline on `src` for `arch` gives: the module as text, the
+    /// diagnostics (boxes and wrapping flattened), and whether it ran clean.
+    fn standard(src: &str, arch: CpuArch) -> (String, String, bool) {
+        let mut c = run(src);
+        assert!(!c.has_error, "the source itself converts: {}", c.diagnostics);
+        c.module.target = TargetTriple::new(arch, OperatingSystem::Linux);
+        let capture = StringConsumer::new();
+        let consumer: Arc<dyn Consumer> = capture.clone();
+        let codes = dark_lang_diagnostics::code_registry();
+        let mut manager = PassManager::new();
+        manager.set_pipeline(standard_pipeline()).keep_going(true);
+        let ok = manager.run(&c.ctx, &mut c.module, &consumer, &codes).is_ok();
+        (text(&c.ctx, &c.module), flatten(&capture.take()), ok)
+    }
+
+    fn text(ctx: &crate::parser::ir::context::Context, module: &Module) -> String {
+        let mut out = String::new();
+        crate::parser::ir::dumper::Writer::new(&mut out).write_module(ctx, module).unwrap();
+        out
+    }
+
+    fn flatten(report: &str) -> String {
+        report
+            .chars()
+            .map(|c| if "│╭╮╰╯─┤├┆┌┐└┘┬┴┼╎".contains(c) { ' ' } else { c })
+            .collect::<String>()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// Assembly for two architectures, each in the branch for its own target.
+    const GUARDED: &str = "func.func @f(%a: i64) -> i64 {\n\
+        %arm = target.is {arch = \"aarch64\"}\n\
+        %r = scf.if %arm -> (i64) {\n\
+          %s = asm.block aarch64 ins(x0 = %a) outs(x0 : i64) {\n    add x0, x0, x0\n  }\n\
+          scf.yield %s : i64\n\
+        } else {\n\
+          %t = asm.block x86_64 ins(rax = %a) outs(rax : i64) {\n    add rax, rax\n  }\n\
+          scf.yield %t : i64\n\
+        }\n\
+        func.return %r : i64\n}";
+
+    #[test]
+    fn the_branch_for_another_target_is_gone_before_the_dialects_are_checked() {
+        let (text, report, ok) = standard(GUARDED, CpuArch::AArch64);
+        assert!(ok, "{report}");
+        assert!(text.contains("asm.block aarch64") && !text.contains("x86_64") && !text.contains("scf.if"), "{text}");
+        assert!(!text.contains("target.is"), "the query is gone: {text}");
+
+        let (text, report, ok) = standard(GUARDED, CpuArch::X86_64);
+        assert!(ok, "{report}");
+        assert!(text.contains("asm.block x86_64") && !text.contains("aarch64"), "{text}");
+    }
+
+    #[test]
+    fn a_mistake_in_a_branch_that_is_removed_is_not_held_against_the_module() {
+        // the x86 branch uses a register that does not exist; on aarch64 it never exists
+        let src = GUARDED.replace("add rax, rax", "add rax, r99");
+        let (_, report, ok) = standard(&src, CpuArch::AArch64);
+        assert!(ok, "{report}");
+        // on x86 it is the code that runs
+        let (_, report, ok) = standard(&src, CpuArch::X86_64);
+        assert!(!ok);
+        assert!(report.contains("`r99` is not a register"), "{report}");
+    }
+
+    #[test]
+    fn assembly_with_no_guard_is_wrong_for_the_other_target() {
+        let src = "func.func @f() {\n  asm.block x86_64 { nop }\n  func.return\n}";
+        let (_, report, ok) = standard(src, CpuArch::AArch64);
+        assert!(!ok);
+        assert!(report.contains("guard it with a target check"), "{report}");
+        let (_, report, ok) = standard(src, CpuArch::X86_64);
+        assert!(ok, "{report}");
+    }
+
+    #[test]
+    fn structural_mistakes_are_reported_before_anything_else_runs() {
+        // a branch that passes nothing to a block that takes a value (the converter would stop
+        // this one; IR built some other way is not stopped)
+        use crate::builder::prelude::*;
+        let mut b = Builder::new();
+        let i32 = b.i32();
+        b.func("f").define(|b, _| {
+            let next = b.block(&[i32]);
+            b.op("cf.br").successor(next, &[]).build();
+            b.at(next);
+        });
+        let mut built = b.finish_lenient().0;
+        let capture = StringConsumer::new();
+        let consumer: Arc<dyn Consumer> = capture.clone();
+        let codes = dark_lang_diagnostics::code_registry();
+        let mut manager = PassManager::new();
+        manager.set_pipeline(standard_pipeline());
+        assert!(manager.run(&built.ctx, &mut built.module, &consumer, &codes).is_err());
+        let report = flatten(&capture.take());
+        assert!(report.contains("passes 0 value(s), the block takes 1"), "{report}");
+        // it stopped there: the dialects were not asked
+        assert!(!report.contains("warning"), "{report}");
+    }
+
+    #[test]
+    fn an_unanswerable_query_is_reported_by_the_dialect_check() {
+        let src = "func.func @f() -> i1 {\n  %t = target.is {flavour = \"x\"}\n  func.return %t : i1\n}";
+        let (text, report, ok) = standard(src, CpuArch::AArch64);
+        assert!(!ok);
+        assert!(text.contains("target.is"), "left alone: {text}");
+        assert!(report.contains("`flavour` is not a property of the target"), "{report}");
+        assert!(report.contains("properties and values: arch"), "with how to write it: {report}");
+    }
+
+    #[test]
+    fn constants_fold() {
+        let src = "func.func @f() -> (i32, i1, i8, i32) {\n\
+            %a = arith.constant 6 : i32\n\
+            %b = arith.constant 7 : i32\n\
+            %p = arith.muli %a, %b : i32\n\
+            %c = arith.cmpi slt, %a, %b : i32\n\
+            %x = arith.constant 255 : i8\n\
+            %one = arith.constant 1 : i8\n\
+            %w = arith.addi %x, %one : i8\n\
+            %zero = arith.constant 0 : i32\n\
+            %d = arith.divsi %a, %zero : i32\n\
+            func.return %p, %c, %w, %d : i32, i1, i8, i32\n}";
+        let (text, report, ok) = standard(src, CpuArch::AArch64);
+        assert!(ok, "{report}");
+        assert!(text.contains("arith.constant 42 : i32"), "6 * 7: {text}");
+        assert!(text.contains("arith.constant true"), "6 < 7: {text}");
+        assert!(text.contains("arith.constant 0 : i8"), "255 + 1 wraps in i8: {text}");
+        assert!(text.contains("arith.divsi"), "a division by zero is not folded: {text}");
+        assert!(!text.contains("arith.muli") && !text.contains("arith.cmpi"), "{text}");
+    }
+
+    #[test]
+    fn select_and_if_on_constants_collapse() {
+        let src = "func.func @f(%x: i32, %y: i32) -> i32 {\n\
+            %t = arith.constant true\n\
+            %s = arith.select %t, %x, %y : i32\n\
+            %f = arith.constant false\n\
+            scf.if %f {\n  \"x.y\"() : () -> ()\n}\n\
+            func.return %s : i32\n}";
+        let (text, report, ok) = standard(src, CpuArch::AArch64);
+        assert!(ok, "{report}");
+        assert!(text.contains("func.return %x : i32"), "{text}");
+        assert!(!text.contains("scf.if") && !text.contains("x.y"), "a false `if` without an `else` is erased: {text}");
+    }
+
+    #[test]
+    fn the_taken_branch_is_spliced_in_place() {
+        let src = "func.func @f(%x: i32) -> i32 {\n\
+            %t = target.is {pointer_width = 64, endian = \"little\"}\n\
+            %r = scf.if %t -> (i32) {\n  %y = arith.addi %x, %x : i32\n  scf.yield %y : i32\n} else {\n  scf.yield %x : i32\n}\n\
+            func.return %r : i32\n}";
+        let (text, report, ok) = standard(src, CpuArch::AArch64);
+        assert!(ok, "{report}");
+        assert!(text.contains("arith.addi %x, %x") && !text.contains("scf.if"), "{text}");
+        crate::testing::convert::round_trip(&text);
+    }
+
+    #[test]
+    fn the_standard_pipeline_can_be_written_as_text() {
+        let mut registry = PassRegistry::new();
+        register_standard(&mut registry);
+        let parsed = Pipeline::parse(STANDARD, &registry).expect("the standard names parse");
+        assert_eq!(parsed.describe(), standard_pipeline().describe());
+        assert_eq!(
+            parsed.describe(),
+            "module(verify-structure, target-eval, fold-constants, scf-if-dce, verify-dialects)"
+        );
+    }
+}

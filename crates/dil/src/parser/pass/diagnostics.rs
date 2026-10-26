@@ -131,10 +131,18 @@ impl<'a> PassDiagnostics<'a> {
     }
 
     pub fn warning_at(&self, loc: impl Into<PassLoc>, diag: impl IntoDiag) {
+        self.warning_with(loc, diag, |b| b);
+    }
+
+    /// A warning with labels, notes or a help message added by `enrich`.
+    pub fn warning_with<F>(&self, loc: impl Into<PassLoc>, diag: impl IntoDiag, enrich: F)
+    where
+        F: for<'d> FnOnce(DiagnosticBuilder<'d, PassLoc>) -> DiagnosticBuilder<'d, PassLoc>,
+    {
         self.counts.warnings.fetch_add(1, Ordering::Relaxed);
         let converter = PassLocConverter::new(self.ctx, self.module);
         let emitter = Emitter::with_registry(self.consumer, &converter, self.codes.clone());
-        emitter.warn(loc.into(), diag).emit().ok();
+        enrich(emitter.warn(loc.into(), diag)).emit().ok();
     }
 
     /// An error at operand `index` of `op`.

@@ -123,9 +123,37 @@ impl<'a> Matchers<'a> {
         self.int_attr(op, "value")
     }
 
-    /// The same as an `i128`, when it fits.
+    /// The value of an integer or boolean constant, as an integer (`true` is 1): `42 : i32`,
+    /// `true`, `false : i1`.
+    pub fn const_value(&self, v: ValueId) -> Option<Integer> {
+        let op = self.defining_op(v)?;
+        if !self.module.op(op).flags.contains(OpFlags::IS_CONST) {
+            return None;
+        }
+        let mut value = self.attr(op, "value")?;
+        loop {
+            match value {
+                AttrValue::Int(id, _) => return self.module.integer(*id).cloned(),
+                AttrValue::Bool(b, _) => return Some(Integer::from(*b as u8)),
+                AttrValue::Typed { value: inner, .. } => value = self.ctx.get_attr(*inner)?,
+                _ => return None,
+            }
+        }
+    }
+
+    /// The value of a boolean constant (`true`, `false : i1`, or an `i1` written `0` or `1`).
+    pub fn const_bool(&self, v: ValueId) -> Option<bool> {
+        let value = self.const_value(v)?;
+        match value.to_u8()? {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        }
+    }
+
+    /// The same as an `i128`, when it fits. A boolean constant is 0 or 1.
     pub fn const_int(&self, v: ValueId) -> Option<i128> {
-        self.const_integer(v)?.to_i128()
+        self.const_value(v)?.to_i128()
     }
 
     /// The literal of a float constant (`arith.constant 1.5 : f32`), as written.

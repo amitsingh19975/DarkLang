@@ -47,6 +47,11 @@ pub mod builder {
     #![doc = include_str!("builder.md")]
 }
 
+/// Checking IR: the standard pipeline.
+pub mod verify {
+    #![doc = include_str!("verify.md")]
+}
+
 /// Describing an op once.
 pub mod declarative {
     #![doc = include_str!("declarative.md")]

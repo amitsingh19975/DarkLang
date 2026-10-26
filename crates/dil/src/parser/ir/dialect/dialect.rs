@@ -68,6 +68,12 @@ pub trait IrDialect: std::fmt::Debug + Send + Sync + 'static {
     /// How the dialect reports the symbols its ops refer to when they are not in attributes (see
     /// [`SymbolRefs`](crate::parser::ir::symbols::SymbolRefs)). Called by the symbol analysis once
     /// per op of the dialect.
+    /// How the dialect checks its own ops once everything else has been checked and the target is
+    /// settled (see [`DialectVerify`](crate::parser::verify::DialectVerify)).
+    fn as_verifier(&self) -> Option<&dyn crate::parser::verify::DialectVerify> {
+        None
+    }
+
     fn as_symbol_refs(&self) -> Option<&dyn crate::parser::ir::symbols::SymbolRefs> {
         None
     }

@@ -55,6 +55,9 @@ pub struct SymbolDef {
 #[derive(Debug, Clone)]
 pub struct SymbolUse {
     pub block: BlockId,
+    /// The op that makes the reference, when known (the converter does not record it; the symbol
+    /// analysis does), so a finding about it can point at the op.
+    pub op: OpId,
     pub path: SmallVec<[IdentifierId; 2]>,
     pub at: TokenIndex,
     /// The last token of each segment, so a diagnostic can mark `@a::@b` up to the segment
@@ -69,6 +72,8 @@ pub enum SymbolError {
         name: IdentifierId,
         first: TokenIndex,
         second: TokenIndex,
+        /// The op that defines the name the second time.
+        op: OpId,
     },
     /// Segment `segment` of the path names nothing. `table` is the table that was searched.
     Unresolved {
@@ -113,6 +118,7 @@ impl SymbolTables {
                     name: def.name,
                     first,
                     second: def.at,
+                    op: def.op,
                 }),
                 None => {
                     names.insert(def.name, (def.op, def.at));

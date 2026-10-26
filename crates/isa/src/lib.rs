@@ -7,6 +7,8 @@
 #[rustfmt::skip]
 mod isa_gen;
 mod blob;
+mod forms;
 
 pub use blob::*;
+pub use forms::{Given, OperandCheck, Wanted};
 pub use isa_gen::{arrangement, flags, optype, role};

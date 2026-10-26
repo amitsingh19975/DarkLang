@@ -12,12 +12,17 @@ use dark_lang_common::{
 };
 use dark_lang_diagnostics::consumer::{ColorChoice, Consumer, StreamConsumer};
 use dark_lang_dil::{
-    instrument::Instrument,
+    instrument::{
+        ChromeTraceHook, Instrument, Instrumentation, IrPrintHook, PhaseEvent, PrintFilter, StatisticsHook,
+        TimingHook,
+    },
     lexer::lex::lex_with,
     parser::{
         convert::convert_with,
         cst::{parallel::ParallelConfig, parse_cst_with},
         ir::{context::Context, dumper::Writer},
+        passes::{STANDARD, register_standard},
+        pass::{PassManager, PassRegistry, Pipeline},
     },
 };
 
@@ -107,6 +112,95 @@ struct Args {
     /// Print per-phase timing and counters for lex → CST → IR.
     #[arg(long, default_value_t = false)]
     trace: bool,
+
+    /// Print where the time went: phases, then each pass (wall and cpu) with its analyses.
+    #[arg(long, default_value_t = false)]
+    timing: bool,
+
+    /// Print the counters passes kept (what they folded, erased, replaced).
+    #[arg(long, default_value_t = false)]
+    stats: bool,
+
+    /// Write a Chrome trace (chrome://tracing, ui.perfetto.dev) of phases, passes and analyses.
+    #[arg(long, value_name = "FILE")]
+    trace_file: Option<String>,
+
+    /// Print the IR before the named pass (repeatable; `all` for every pass).
+    #[arg(long, value_name = "PASS")]
+    print_ir_before: Vec<String>,
+
+    /// Print the IR after the named pass (repeatable; `all` for every pass).
+    #[arg(long, value_name = "PASS")]
+    print_ir_after: Vec<String>,
+
+    /// With --print-ir-after, only for passes that changed something.
+    #[arg(long, default_value_t = false)]
+    print_ir_after_change: bool,
+
+    /// Run the rest of the pipeline after a pass fails, to report more problems at once.
+    #[arg(long, default_value_t = false)]
+    keep_going: bool,
+
+    /// Check the IR: the standard pipeline (structure, target queries, constant folding, dead
+    /// `scf.if` branches, then every dialect's own checks).
+    #[arg(long, default_value_t = false)]
+    check: bool,
+
+    /// Passes to run on the IR, as text: `verify-structure, func(cse, dce)`. Instead of --check.
+    #[arg(long, value_name = "PIPELINE")]
+    pipeline: Option<String>,
+
+    /// The target the IR is compiled for, `arch-vendor-os[-env]` (default: this machine).
+    #[arg(long, value_name = "TRIPLE")]
+    target: Option<String>,
+}
+
+/// What `--print-ir-before` / `--print-ir-after` ask for.
+fn print_filter(names: &[String]) -> PrintFilter {
+    if names.is_empty() {
+        PrintFilter::None
+    } else if names.iter().any(|n| n == "all") {
+        PrintFilter::All
+    } else {
+        PrintFilter::Named(names.to_vec())
+    }
+}
+
+/// The front end only reports phases; passes and the final report belong to the pass manager's
+/// copy of the same hook, so a hook shared by both prints once.
+struct PhasesOnly(Arc<dyn Instrumentation>);
+
+impl Instrumentation for PhasesOnly {
+    fn phase(&self, event: &PhaseEvent) {
+        self.0.phase(event)
+    }
+}
+
+fn finish_all(hooks: &[Arc<dyn Instrumentation>]) {
+    for hook in hooks {
+        hook.finish();
+    }
+}
+
+/// The hooks the flags ask for.
+fn hooks(args: &Args) -> Vec<Arc<dyn Instrumentation>> {
+    let mut all: Vec<Arc<dyn Instrumentation>> = Vec::new();
+    if args.timing {
+        all.push(Arc::new(TimingHook::new()));
+    }
+    if args.stats {
+        all.push(Arc::new(StatisticsHook::new()));
+    }
+    if let Some(path) = &args.trace_file {
+        all.push(Arc::new(ChromeTraceHook::new(path)));
+    }
+    if !args.print_ir_before.is_empty() || !args.print_ir_after.is_empty() {
+        all.push(Arc::new(
+            IrPrintHook::new(print_filter(&args.print_ir_before), print_filter(&args.print_ir_after))
+                .only_if_changed(args.print_ir_after_change),
+        ));
+    }
+    all
 }
 
 fn main() {
@@ -128,7 +222,13 @@ fn main() {
         min_bytes: if args.threads == 1 { usize::MAX } else { ParallelConfig::default().min_bytes },
         ..ParallelConfig::default()
     };
+    let hooks = hooks(&args);
     let mut instr = Instrument::new(args.trace);
+    for hook in &hooks {
+        instr = instr.with_hook(PhasesOnly(hook.clone()));
+    }
+
+    let mut hooks_finished = false;
 
     // 1. Lex.
     let buf = instr.phase(
@@ -137,6 +237,7 @@ fn main() {
         |buf| vec![("tokens", buf.size() as u64)],
     );
     if buf.has_error() {
+        finish_all(&hooks);
         std::process::exit(1);
     }
 
@@ -160,12 +261,41 @@ fn main() {
     // 3. Convert: CST → IR (aliases expanded, types and attributes interned, SSA resolved).
     let mut has_error = out.has_error;
     if !has_error {
-        let converted = instr.phase(
+        let mut converted = instr.phase(
             "ir",
             || convert_with(&ctx, Arc::new(buf), &out.cst, out.registry, &consumer, codes.clone(), &cfg),
             |c| vec![("ops", c.module.ops.len() as u64)],
         );
         has_error = converted.has_error;
+
+        // 4. Passes: the pipeline from `--pipeline`, with every hook watching. The manager
+        //    finishes the hooks when it is done, so they are finished here only if it did not run.
+        let mut passes_ran = false;
+        if !has_error {
+            if let Some(text) = args.pipeline.as_deref().or(args.check.then_some(STANDARD)) {
+                let mut registry = PassRegistry::new();
+                register_standard(&mut registry);
+                let pipeline = Pipeline::parse(text, &registry).unwrap_or_else(|error| {
+                    eprintln!("error: {error}");
+                    std::process::exit(2);
+                });
+                if let Some(triple) = &args.target {
+                    converted.module.target = triple.parse().unwrap_or_else(|error| {
+                        eprintln!("error: {error}");
+                        std::process::exit(2);
+                    });
+                }
+                let mut manager = PassManager::new();
+                manager.set_pipeline(pipeline).threads(args.threads).keep_going(args.keep_going);
+                for hook in &hooks {
+                    manager.instrument(hook.clone());
+                }
+                has_error = manager.run(&ctx, &mut converted.module, &consumer, &codes).is_err();
+                passes_ran = true;
+            }
+        }
+        hooks_finished = passes_ran;
+
         if args.dump_ir && !has_error {
             let mut text = String::new();
             Writer::new(&mut text)
@@ -175,6 +305,10 @@ fn main() {
         }
     }
 
+    // the pass manager finishes the hooks when it runs; otherwise they are finished here
+    if !hooks_finished {
+        finish_all(&hooks);
+    }
     instr.report();
     std::process::exit(has_error as i32);
 }

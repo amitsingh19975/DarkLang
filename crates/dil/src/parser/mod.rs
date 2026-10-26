@@ -5,6 +5,8 @@ pub mod declarative;
 pub mod dialects;
 pub mod ir;
 pub mod par;
+pub mod passes;
 pub mod pass;
 pub mod rewrite;
 pub mod utils;
+pub mod verify;

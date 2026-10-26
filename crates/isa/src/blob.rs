@@ -193,7 +193,7 @@ pub struct Isa<'a> {
     pub value_classes: Vec<ValueClass<'a>>,
 
     // derived lookups
-    mnemonic_forms: HashMap<&'a str, Vec<usize>>,
+    pub(crate) mnemonic_forms: HashMap<&'a str, Vec<usize>>,
     valid_reg: HashSet<String>,          // lowercased physical reg names
     reg_class_sets: Vec<HashSet<String>>, // per class, lowercased
     value_class_sets: Vec<HashSet<&'a str>>,

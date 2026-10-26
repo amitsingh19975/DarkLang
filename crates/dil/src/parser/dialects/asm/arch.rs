@@ -81,6 +81,17 @@ fn aarch64_aliases(word: &str) -> bool {
     matches!(word, "lr" | "fp" | "xzr" | "wzr" | "wsp")
 }
 
+/// MIPS ABI names the blob lacks (`sp`, `zero`, `ra` and `gp` it has): `v0-v1`, `a0-a3`, `t0-t9`,
+/// `s0-s7`, `k0-k1`, `at`.
+fn mips_aliases(word: &str) -> bool {
+    let numbered = |prefix: &str, max: u32| {
+        word.strip_prefix(prefix)
+            .and_then(|n| n.parse::<u32>().ok())
+            .is_some_and(|n| n <= max && word.bytes().skip(prefix.len()).all(|b| b.is_ascii_digit()))
+    };
+    word == "at" || numbered("v", 1) || numbered("a", 3) || numbered("t", 9) || numbered("s", 7) || numbered("k", 1)
+}
+
 /// RISC-V ABI names: `zero ra sp gp tp fp`, `t0-t6`, `s0-s11`, `a0-a7`, and `ft`/`fs`/`fa`.
 fn riscv_aliases(word: &str) -> bool {
     if matches!(word, "zero" | "ra" | "sp" | "gp" | "tp" | "fp") {
@@ -149,9 +160,48 @@ impl IsaArch {
     }
 }
 
+impl IsaArch {
+    /// The class words `ins(gp64 $a = %a)` accepts: the friendly ones, then the blob's own names.
+    pub fn class_words(&self) -> Vec<&str> {
+        let mut words: Vec<&str> = self.classes.iter().map(|(alias, _)| *alias).collect();
+        words.extend(self.isa.reg_classes.iter().map(|c| c.name));
+        words
+    }
+
+    /// The instruction prefixes of the architecture (`lock`, `rep` on x86-64).
+    pub fn prefix_words(&self) -> &'static [&'static str] {
+        self.prefixes
+    }
+
+    /// The registers of the blob, each once, for suggestions.
+    pub fn register_names(&self) -> Vec<&str> {
+        let mut seen = HashSet::new();
+        self.isa
+            .reg_classes
+            .iter()
+            .flat_map(|c| c.regs.iter().copied())
+            .filter(|r| seen.insert(*r))
+            .collect()
+    }
+
+    /// A register spelling the blob lacks but the architecture has (`lr`, `xzr`, RISC-V `a0`).
+    pub fn is_alias(&self, word: &str) -> bool {
+        (self.aliases)(&word.to_ascii_lowercase())
+    }
+
+    /// Whether `word` names a register of this architecture, by the blob or by an alias.
+    pub fn is_register(&self, word: &str) -> bool {
+        self.isa.is_valid_reg(word) || self.is_alias(word)
+    }
+}
+
 impl AsmArch for IsaArch {
     fn name(&self) -> &str {
         self.name
+    }
+
+    fn isa_arch(&self) -> Option<&IsaArch> {
+        Some(self)
     }
 
     fn classify(&self, word: &str) -> AsmWord {
@@ -227,7 +277,7 @@ pub fn register_builtin(archs: &AsmArchs) {
     shared_arch!(
         archs,
         "mips",
-        IsaArch::load("mips", blob!("mips"), &[], &[], no_aliases)
+        IsaArch::load("mips", blob!("mips"), &[], &[], mips_aliases)
     );
     shared_arch!(
         archs,

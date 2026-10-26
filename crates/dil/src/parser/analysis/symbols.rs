@@ -73,6 +73,7 @@ impl SymbolTableInfo {
         }
         let reference = SymbolUse {
             block,
+            op,
             path: path.iter().copied().collect(),
             at: TokenIndex::INVALID,
             ends: SmallVec::new(),
@@ -160,6 +161,7 @@ impl Analysis for SymbolTableInfo {
                 if let Some(refs) = dialect.as_symbol_refs() {
                     let mut sink = Sink {
                         block: o.parent,
+                        op: current,
                         module,
                         uses: &mut uses,
                         defs: &mut found,
@@ -206,6 +208,7 @@ fn dialect_of(
 /// Collects what a dialect reports into the analysis' lists.
 struct Sink<'a> {
     block: crate::parser::ir::ids::BlockId,
+    op: OpId,
     module: &'a Module,
     uses: &'a mut Vec<SymbolUse>,
     defs: &'a mut Vec<OpId>,
@@ -216,6 +219,7 @@ impl RefSink for Sink<'_> {
         if self.block.is_valid() && !path.is_empty() {
             self.uses.push(SymbolUse {
                 block: self.block,
+                op: self.op,
                 path: path.iter().copied().collect(),
                 at: first_token(self.module, at),
                 ends: SmallVec::new(),
@@ -314,6 +318,7 @@ fn collect_references(
         match value {
             AttrValue::SymbolRef(path, span) => out.push(SymbolUse {
                 block,
+                op,
                 path: path.iter().copied().collect(),
                 at: first_token(module, span),
                 ends: SmallVec::new(),

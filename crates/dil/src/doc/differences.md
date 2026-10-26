@@ -28,13 +28,12 @@
 
 - **Type inference** from usage: untyped `dense<...>`, literals, successor operands.
 - **Comments as trivia** in the CST, for a formatter.
-- **`index`** stays abstract; a `target` dialect acts as a preprocessor: `target.*` query ops are folded
-  against the target triple, constant `scf.if` conditions pick a branch, and the untaken branch
-  (including cross-architecture asm) disappears. An index-to-`iN` lowering runs afterwards.
+- **`index`** stays abstract; an index-to-`iN` lowering runs after the `target` queries are folded
+  (the queries themselves are built: see [`verify`](crate::doc::verify)).
 - **One op-data mechanism**: declared, typed fields; a dotted key (`llvm.hint`) is discardable.
   Replaces `<{...}>` plus `{...}`.
-- **Structured verification passes** (terminators, dominance) and **specialization** of generic
-  functions, both as passes.
+- **Specialization** of generic functions, as a pass. (Structural and dialect verification are
+  built: see [`verify`](crate::doc::verify).)
 - **Asm clobber inference** from the ISA tables.
 - **Overlap of `tensor`/`memref`/`vector`**: handled with the ownership dialect if needed.
 - **Interpreter and a JIT/VM**: a reference interpreter is parked in `crates/dil/ref/interp`.
