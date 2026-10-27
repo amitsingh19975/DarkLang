@@ -535,6 +535,16 @@ pub mod diganostic_error {
                      "\n  1  use only operations that work on one kind of type"
                      "\n  2  or choose by type: put each kind in its own " code("type.if") " arm"]
         };
+        TypeIfUnknownParam("E157", name: &str) {
+            msg: ["a " code("type.if") " query names " code(name) ", which is no parameter of the enclosing function"]
+            , help: ["the keys of a type query are the generic parameters of the function it is in"
+                     "\n  " code("type.if {T = \"integer\"} { ... } else { ... }")]
+        };
+        TypeIfBadValue("E158", param: &str, value: &str) {
+            msg: [code(value) " is not a trait or a type that " code(param) " can be asked about"]
+            , help: ["write a trait (" code("integer") ", " code("float") ", " code("number") ", or one defined with " code("type.trait") ") or a type (" code("i32") ")"
+                     "\nstart a trait with " code("!") " to ask the opposite"]
+        };
         InvalidAffine("E105", why: &str) {
             msg: ["invalid affine expression: " val(why)]
         };

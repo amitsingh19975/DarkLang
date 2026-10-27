@@ -187,6 +187,60 @@ mod tests {
         assert!(ok, "{report}");
     }
 
+    /// One body per kind of type: each arm asks `T` for what only it needs.
+    const BY_TYPE: &str = "func.func @add<T>(%a: T, %b: T) -> T {\n\
+        type.if {T = \"integer\"} {\n %s = arith.addi %a, %b : T\n} \
+        else if {T = \"float\"} {\n %s = arith.addf %a, %b : T\n}\n\
+        func.return %a : T\n}\n";
+
+    #[test]
+    fn a_type_if_lets_each_arm_use_the_parameter_its_own_way() {
+        // written: integer ops in the integer arm, float ops in the float arm, no clash
+        let (_, report, ok) = standard(BY_TYPE, CpuArch::AArch64);
+        assert!(ok, "{report}");
+        // instantiated: only the arm the types select is checked
+        for ty in ["i32", "f32"] {
+            let src = format!("{BY_TYPE}func.func @main(%x: {ty}) {{\n %r = func.call @add(%x, %x) : ({ty}, {ty}) -> {ty}\n func.return\n}}");
+            let (_, report, ok) = standard(&src, CpuArch::AArch64);
+            assert!(ok, "{ty}: {report}");
+        }
+    }
+
+    #[test]
+    fn inside_an_arm_the_parameter_is_what_the_query_says() {
+        // `addi` in the float arm: T is a float there
+        let src = "func.func @bad<T>(%a: T, %b: T) -> T {\n type.if {T = \"float\"} {\n %s = arith.addi %a, %b : T\n}\n func.return %a : T\n}";
+        let (_, report, ok) = standard(src, CpuArch::AArch64);
+        assert!(!ok);
+        assert!(report.contains("T is only known to be float, but arith.addi needs integer"), "{report}");
+    }
+
+    #[test]
+    fn what_one_arm_asks_is_not_compared_with_another() {
+        // the same arm asking both is still a clash
+        let src = "func.func @clash<T>(%a: T, %b: T) -> T {\n type.if {T = \"number\"} {\n %s = arith.addi %a, %b : T\n %t = arith.addf %s, %b : T\n}\n func.return %a : T\n}";
+        let (_, report, ok) = standard(src, CpuArch::AArch64);
+        assert!(!ok, "{report}");
+    }
+
+    #[test]
+    fn a_type_if_query_names_a_parameter_and_a_trait() {
+        let src = "func.func @f<T>(%a: T) {\n type.if {U = \"integer\"} { }\n func.return\n}";
+        let (_, report, ok) = standard(src, CpuArch::AArch64);
+        assert!(!ok && report.contains("U, which is no parameter of the enclosing function"), "{report}");
+        assert!(report.contains("its parameters are T"), "{report}");
+        let src = "func.func @f<T>(%a: T) {\n type.if {T = \"nonsense\"} { }\n func.return\n}";
+        let (_, report, ok) = standard(src, CpuArch::AArch64);
+        assert!(!ok && report.contains("nonsense is not a trait or a type"), "{report}");
+    }
+
+    #[test]
+    fn a_type_if_prints_as_it_is_written() {
+        let text = crate::testing::convert::round_trip(BY_TYPE);
+        assert!(text.contains(r#"type.if {T = "integer"} {"#) && text.contains(r#"else if {T = "float"} {"#), "{text}");
+        assert!(!text.contains("type.yield"), "{text}");
+    }
+
     #[test]
     fn an_instantiation_is_checked_once_for_the_same_types() {
         let src = format!("{UNIVERSAL}func.func @main(%x: f32) {{\n %a = func.call @add(%x, %x) : (f32, f32) -> f32\n %b = func.call @add(%x, %x) : (f32, f32) -> f32\n func.return\n}}");

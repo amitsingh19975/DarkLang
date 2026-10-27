@@ -37,6 +37,7 @@ use crate::parser::{
         types::{Bindings, GenericVar, Type, subst},
     },
     pass::{Effect, Pass, PassCx, PassFailure, PassResult},
+    dialects::typedef::guard::{effective_constraint, innermost_arm},
     verify::{
         VerifyCx, VerifyOptions,
         dialect::group_by_dialect,
@@ -67,6 +68,8 @@ pub struct TypeEnv<'a> {
 pub struct Need {
     pub var: GenericVar,
     pub op: OpId,
+    /// The `type.if` arm the op is in, if any: what different arms ask is not compared.
+    pub arm: Option<(OpId, usize)>,
     pub kinds: u8,
     pub exact: Option<Exact>,
     pub word: &'static str,
@@ -81,6 +84,11 @@ pub enum Exact {
 impl<'a> TypeEnv<'a> {
     pub fn new(module: &'a Module, ctx: &'a Context, bindings: Option<&'a Bindings>) -> Self {
         TypeEnv { module, ctx, bindings, current: Cell::new(OpId::INVALID), needs: RefCell::new(None) }
+    }
+
+    /// The op the checks that follow are about.
+    pub fn current_op(&self, op: OpId) {
+        self.current.set(op);
     }
 
     /// Starts recording what the ops checked from now on ask of universal parameters.
@@ -104,7 +112,8 @@ impl<'a> TypeEnv<'a> {
             Constraint::Index => (INT, Some(Exact::Index), "index"),
             Constraint::Any => return,
         };
-        needs.push(Need { var: *var, op: self.current.get(), kinds, exact, word });
+        let op = self.current.get();
+        needs.push(Need { var: *var, op, arm: innermost_arm(self.module, op), kinds, exact, word });
     }
 
     /// The type of `value` here.
@@ -130,9 +139,18 @@ impl<'a> TypeEnv<'a> {
         answer
     }
 
+    /// What parameter `var` is known to be where the op being checked is: its declared constraint,
+    /// narrowed by the `type.if` arms around the op.
+    fn declared(&self, var: GenericVar) -> Option<String> {
+        match self.current.get() {
+            op if op.is_valid() => effective_constraint(self.module, self.ctx, op, var),
+            _ => declared_constraint(self.module, self.ctx, var),
+        }
+    }
+
     fn answer(&self, constraint: Constraint, ty: TypeId) -> Satisfaction {
         let table = self.ctx.extension::<TraitTable>();
-        let declared = |var| declared_constraint(self.module, self.ctx, var);
+        let declared = |var| self.declared(var);
         match constraint {
             Constraint::Any => Satisfaction::Yes,
             Constraint::IntLike => table.satisfaction(self.ctx, "integer", ty, &declared),
@@ -161,7 +179,7 @@ impl<'a> TypeEnv<'a> {
         }
         if let Some(Type::Generic(var)) = self.ctx.get_type(element(self.ctx, ty)) {
             if let (Some(name), Some(declared), Some(needed)) =
-                (generic_param_name(self.ctx, self.module, *var), declared_constraint(self.module, self.ctx, *var), constraint.trait_word())
+                (generic_param_name(self.ctx, self.module, *var), self.declared(*var), constraint.trait_word())
             {
                 return Some(TraitNotGuaranteed::diag(name, op_name, needed, &declared));
             }
@@ -181,6 +199,7 @@ pub trait TypeVerify: Send + Sync {
         let env = TypeEnv::new(cx.module(), cx.ctx(), None);
         let mut found = Vec::new();
         for &op in ops {
+            env.current_op(op);
             self.type_findings(&env, op, &mut found);
         }
         for f in found {
@@ -239,6 +258,7 @@ impl Pass for TypeVerifyPass {
                 // the descriptions of the ops met, by name: found once, not once per op
                 let mut specs: AHashMap<dark_lang_common::value_store::StringLiteralId, Option<&'static OpSpec>> = AHashMap::new();
                 for &op in chunk {
+                    env.current_op(op);
                     check_defined(&vcx, op);
                     let name = module.op(op).name;
                     let spec = *specs.entry(name).or_insert_with(|| dialect.op_spec(module.get_string(name)));

@@ -73,6 +73,23 @@ is both, so using one `T` with both is rejected where the function is written (`
 the earlier use), not at some later call. Uses in different arms of a `type.if` are not compared, since
 each arm only runs for the types it selects.
 
+### `type.if`
+
+```text
+type.if {T = "integer"} { %s = arith.addi %a, %b : T }
+else if {T = "float"} { %s = arith.addf %a, %b : T }
+else { ... }
+```
+
+`type.if` chooses by type, as `target.if` does by target: the first arm whose query holds runs, and a
+body yields no values. A key is a generic parameter of the enclosing function; a value is a trait
+(`"integer"`, `"!float"` for the opposite, or one defined with `type.trait`) or a type (`i32`). Inside
+an arm the parameter is what the query says, so `arith.addi` is accepted on `T` in the `integer` arm
+and `arith.addi` in the `float` arm is `E154`. What different arms ask of `T` is not compared, and
+when the function is instantiated only the arm its types select is checked. A key that is no
+parameter (`E157`) or a value that is no trait or type (`E158`) is reported. `type.if` stays in the IR
+until the function is specialized.
+
 A parameter **with a bound is checked once**, where the function is written, against what the bound
 promises, as in Rust: `T: float` cannot be added with `arith.addi` (`E154`, which says what the bound
 lacks and offers to strengthen it or drop it). The call only has to satisfy the bound (`E103`).

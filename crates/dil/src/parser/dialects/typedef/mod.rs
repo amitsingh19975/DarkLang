@@ -21,6 +21,7 @@ use crate::parser::{
 mod convert;
 mod cst_parser;
 mod dump;
+pub mod guard;
 
 #[derive(Debug, Default)]
 pub struct TypeDialect;
@@ -35,17 +36,22 @@ impl IrDialect for TypeDialect {
     }
 
     fn valid_ops(&self) -> &'static [&'static str] {
-        &["type.def", "type.trait"]
+        &["type.def", "type.trait", "type.if", "type.yield"]
     }
 
     fn op_flags(&self, name: &str) -> OpFlags {
         match name {
             "type.def" | "type.trait" => OpFlags::SYMBOL | OpFlags::PURE,
+            "type.yield" => OpFlags::TERMINATOR | OpFlags::YIELD,
             _ => OpFlags::empty(),
         }
     }
 
     fn as_cst_parser(&self) -> Option<&dyn IrCstParser> {
+        Some(self)
+    }
+
+    fn as_verifier(&self) -> Option<&dyn crate::parser::verify::DialectVerify> {
         Some(self)
     }
 
@@ -60,6 +66,11 @@ impl IrDialect for TypeDialect {
         module: &crate::parser::ir::module::Module,
         item: crate::parser::ir::dumper::DumpItem<'_>,
     ) -> Option<std::fmt::Result> {
+        if let crate::parser::ir::dumper::DumpItem::Operation(op) = &item {
+            if module.get_string(op.name) == "type.if" {
+                return guard::dump(writer, ctx, module, op);
+            }
+        }
         dump::dump(writer, ctx, module, item)
     }
 }

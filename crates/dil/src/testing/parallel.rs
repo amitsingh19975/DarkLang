@@ -209,8 +209,8 @@ fn nested_modules_and_regions() {
 
 #[test]
 fn the_fixture_and_the_examples() {
-    same(include_str!("../../../cli/src/test_0.dil"));
     for src in [
+        include_str!("../../../cli/src/test_0.dil"),
         include_str!("../../../../examples/dil/alias.dil"),
         include_str!("../../../../examples/dil/attributes.dil"),
         include_str!("../../../../examples/dil/ops.dil"),

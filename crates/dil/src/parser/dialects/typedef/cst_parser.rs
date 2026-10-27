@@ -24,6 +24,9 @@ impl IrCstParser for TypeDialect {
                 p.expect(Eq);
                 p.ty();
             }
+            // type.if {query} { … } [else if {query} { … }]… [else { … }]
+            "type.if" => return super::guard::parse(p),
+            "type.yield" => {}
             // type.trait @name = integer, float
             "type.trait" => {
                 p.symbol_ref();

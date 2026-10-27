@@ -36,6 +36,8 @@ impl IrConverter for TypeDialect {
                 }
                 cx.results(&[]);
             }
+            "type.if" => return super::guard::convert(cx),
+            "type.yield" => {}
             "type.trait" => {
                 let Some(sym) = cx.find(NodeKind::SymboldRef) else {
                     return ConvertResult::Success;

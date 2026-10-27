@@ -18,6 +18,7 @@ use crate::parser::{
         traits::{UNIVERSAL, declared_constraint},
         types::{Binding, Bindings, GenericVar, Type, unify},
     },
+    dialects::typedef::guard::in_unselected_arm,
     pass::PassLoc,
     verify::{Finding, TypeEnv, VerifyCx, op_findings},
 };
@@ -91,6 +92,10 @@ pub(super) fn verify_instantiations(cx: &VerifyCx<'_>, ops: &[OpId]) {
         let env = TypeEnv::new(module, ctx, Some(&bindings));
         let mut found: Vec<Finding> = Vec::new();
         for op in crate::parser::ir::walk::ops_under(module, callee) {
+            // an arm of a `type.if` these types do not select does not run for them
+            if in_unselected_arm(module, ctx, op, &bindings) {
+                continue;
+            }
             op_findings(&env, op, &mut found);
         }
         if found.is_empty() {
@@ -125,23 +130,6 @@ pub(super) fn verify_instantiations(cx: &VerifyCx<'_>, ops: &[OpId]) {
 
 // MARK: What a universal parameter is used as
 
-/// Whether `op` is in an arm of a `type.if` between it and `boundary`: such an arm only runs for
-/// the types it selects, so what it asks of the parameter is not asked of every type.
-fn inside_type_guard(module: &crate::parser::ir::module::Module, op: OpId, boundary: OpId) -> bool {
-    let mut block = module.op(op).parent;
-    while block.is_valid() {
-        let owner = module.region(module.block(block).parent).parent;
-        if owner == boundary {
-            return false;
-        }
-        if module.get_string(module.op(owner).name) == "type.if" {
-            return true;
-        }
-        block = module.op(owner).parent;
-    }
-    false
-}
-
 /// A universal parameter stands for one type, so what the body asks of it has to be satisfiable
 /// by one type: `arith.addi` wants an integer and `arith.addf` a float, and nothing is both. Reported
 /// where the function is written, not at some later call, unless the uses are in different arms of a
@@ -166,9 +154,7 @@ pub(super) fn verify_definitions(cx: &VerifyCx<'_>, ops: &[OpId]) {
         env.collect_needs();
         let mut ignored = Vec::new();
         for op in crate::parser::ir::walk::ops_under(module, func) {
-            if !inside_type_guard(module, op, func) {
-                op_findings(&env, op, &mut ignored);
-            }
+            op_findings(&env, op, &mut ignored);
         }
         let needs = env.take_needs();
 
@@ -179,6 +165,7 @@ pub(super) fn verify_definitions(cx: &VerifyCx<'_>, ops: &[OpId]) {
             }
             let clash = needs[..i].iter().find(|earlier| {
                 earlier.var == need.var
+                    && earlier.arm == need.arm
                     && (earlier.kinds & need.kinds == 0 || matches!((earlier.exact, need.exact), (Some(a), Some(b)) if a != b))
             });
             let Some(earlier) = clash else { continue };
