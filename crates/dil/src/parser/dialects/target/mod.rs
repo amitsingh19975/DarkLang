@@ -10,6 +10,25 @@
 //! }
 //! ```
 //!
+//! For the common case there is a shorthand that needs no `scf.if` and no value:
+//!
+//! ```text
+//! target.if {arch = "aarch64"} {
+//!   asm.block aarch64 ... { ... }
+//! } else if {arch = "x86_64", os = "linux"} {
+//!   asm.block x86_64 ... { ... }
+//! } else {
+//!   // the portable version
+//! }
+//! ```
+//!
+//! The first query that holds for the target decides: its body replaces the `target.if`, and the
+//! others are erased with everything in them (so a mistake in code for another target is not held
+//! against the module). `else if` and `else` are optional; with no arm taken and no `else`, nothing
+//! is left. A body produces no values and does not end the block (no `func.return` as its last
+//! op); use `scf.if` on `target.is` for that. Queries are the same dictionaries as in `target.is`,
+//! and each one is checked by the dialect verifier.
+//!
 //! `target.is` is a boolean (`i1`) that depends on the compilation target and on nothing at run
 //! time. The `target-eval` pass replaces each by an `arith.constant true` or `false`; constant
 //! folding and the removal of `scf.if` branches that cannot be taken then make the branch for
@@ -66,6 +85,8 @@ use crate::parser::{
         dialect::{dialect::IrDialect, match_rule::MatchRule},
         flags::OpFlags,
         ids::OpId,
+        attr::AttrValue,
+        loc::TokenSpanIndex,
     },
     verify::{DialectVerify, VerifyCx},
 };
@@ -99,10 +120,13 @@ impl IrDialect for TargetDialect {
     }
 
     fn valid_ops(&self) -> &'static [&'static str] {
-        &["target.is"]
+        &["target.is", "target.if", "target.yield"]
     }
 
     fn op_flags(&self, name: &str) -> OpFlags {
+        if name == "target.yield" {
+            return OpFlags::TERMINATOR | OpFlags::YIELD;
+        }
         self.spec(name).map_or(OpFlags::empty(), |s| s.flags)
     }
 
@@ -126,6 +150,9 @@ impl IrDialect for TargetDialect {
         item: crate::parser::ir::dumper::DumpItem<'_>,
     ) -> Option<std::fmt::Result> {
         let crate::parser::ir::dumper::DumpItem::Operation(op) = item else { return None };
+        if module.get_string(op.name) == "target.if" {
+            return dump_if(w, ctx, module, op);
+        }
         let spec = self.spec(module.get_string(op.name))?;
         dump(w, ctx, module, op, spec)
     }
@@ -133,6 +160,24 @@ impl IrDialect for TargetDialect {
 
 impl IrCstParser for TargetDialect {
     fn parse_op(&self, p: &mut Parser, name: &str) -> CstParserResult {
+        // target.if {query} { … } [else if {query} { … }]… [else { … }]
+        if name == "target.if" {
+            loop {
+                p.attr_dict();
+                p.region();
+                if !p.opt_keyword("else") {
+                    break;
+                }
+                if !p.opt_keyword("if") {
+                    p.region();
+                    break;
+                }
+            }
+            return CstParserResult::Success;
+        }
+        if name == "target.yield" {
+            return CstParserResult::Success;
+        }
         match self.spec(name) {
             Some(spec) => parse(p, spec),
             None => CstParserResult::Skip,
@@ -142,6 +187,27 @@ impl IrCstParser for TargetDialect {
 
 impl IrConverter for TargetDialect {
     fn convert_op(&self, cx: &mut OpConv<'_, '_>, name: &str) -> ConvertResult {
+        if name == "target.yield" {
+            return ConvertResult::Success;
+        }
+        if name == "target.if" {
+            // the queries, in order, are kept as a list; the regions are the bodies, and one more
+            // than there are queries is the `else`
+            let mut arms = Vec::new();
+            for dict in cx.find_all(crate::parser::cst::node::NodeKind::AttrDict) {
+                let id = cx.attr_node_id(dict);
+                if let Some(value) = cx.ctx().get_attr(id).cloned() {
+                    arms.push(value);
+                }
+            }
+            for region in cx.find_all(crate::parser::cst::node::NodeKind::Region) {
+                let r = cx.region(region);
+                cx.ensure_terminator(r, "target.yield");
+            }
+            let list = cx.intern_attr(AttrValue::List(arms, TokenSpanIndex::INVALID));
+            cx.set_attr("arms", list);
+            return ConvertResult::Success;
+        }
         match self.spec(name) {
             Some(spec) => {
                 convert(cx, spec);
@@ -311,6 +377,81 @@ pub fn answer_dict(
     Ok(holds)
 }
 
+/// The queries of a `target.if`, one per arm, in order.
+fn arms(
+    module: &crate::parser::ir::module::Module,
+    ctx: &crate::parser::ir::context::Context,
+    op: OpId,
+) -> Vec<crate::parser::ir::attr::AttrValue> {
+    use crate::parser::ir::attr::AttrValue;
+    let key = module.intern_string("arms");
+    match ctx.get_attr(module.op(op).attrs) {
+        Some(AttrValue::Dict(items, _)) => items
+            .iter()
+            .find(|(k, _)| *k == key)
+            .and_then(|(_, v)| match ctx.get_attr(*v) {
+                Some(AttrValue::List(values, _)) => Some(values.clone()),
+                _ => None,
+            })
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
+
+/// The region of a `target.if` the target takes: that of the first query that holds, else the
+/// one after the last (the `else`, which there may not be).
+pub fn answer_if(
+    module: &crate::parser::ir::module::Module,
+    ctx: &crate::parser::ir::context::Context,
+    op: OpId,
+    spec: &TargetSpec,
+) -> Result<usize, QueryError> {
+    let arms = arms(module, ctx, op);
+    // a malformed op (no query) is not answered
+    if arms.is_empty() {
+        return Err(QueryError::Empty);
+    }
+    for (i, arm) in arms.iter().enumerate() {
+        if answer_dict(module, ctx, ctx.intern_attr(arm.clone()), spec)? {
+            return Ok(i);
+        }
+    }
+    Ok(arms.len())
+}
+
+fn dump_if(
+    w: &mut crate::parser::ir::dumper::Writer<'_>,
+    ctx: &crate::parser::ir::context::Context,
+    module: &crate::parser::ir::module::Module,
+    op: &crate::parser::ir::op::Op,
+) -> Option<std::fmt::Result> {
+    let dict = ctx.get_attr(op.attrs)?;
+    let AttrValue::Dict(items, _) = dict else { return None };
+    let key = module.intern_string("arms");
+    let (_, list) = items.iter().find(|(k, _)| *k == key)?;
+    let Some(AttrValue::List(arms, _)) = ctx.get_attr(*list) else { return None };
+    if arms.is_empty() || !(arms.len()..=arms.len() + 1).contains(&op.regions.len()) {
+        return None;
+    }
+    const YIELD: Option<&str> = Some("target.yield");
+    Some((|| {
+        w.write_str("target.if ")?;
+        for (i, arm) in arms.iter().enumerate() {
+            if i != 0 {
+                w.write_str(" else if ")?;
+            }
+            w.write_attr_value(ctx, module, arm, true)?;
+            w.write_str(" ")?;
+            w.write_region_body(ctx, module, op.regions[i], false, YIELD)?;
+        }
+        if let Some(&other) = op.regions.get(arms.len()) {
+            w.write_str(" else ")?;
+            w.write_region_body(ctx, module, other, false, YIELD)?;
+        }
+        Ok(())
+    })())
+}
+
 /// The `target = {...}` attribute of an op, if it has one: the op exists only for targets that
 /// satisfy it (`func.func @f() attributes {target = {arch = "aarch64"}}`).
 pub fn target_attribute(
@@ -351,7 +492,18 @@ impl DialectVerify for TargetDialect {
     /// A query still here after `target-eval` cannot be answered: say why.
     fn verify(&self, cx: &VerifyCx<'_>, ops: &[OpId]) {
         for &op in ops {
-            if cx.module().get_string(cx.module().op(op).name) != "target.is" {
+            let name = cx.module().get_string(cx.module().op(op).name);
+            if name == "target.if" {
+                // every query, so each mistake is found
+                for arm in arms(cx.module(), cx.ctx(), op) {
+                    let id = cx.ctx().intern_attr(arm);
+                    if let Err(error) = answer_dict(cx.module(), cx.ctx(), id, &cx.module().target) {
+                        report_query_error(cx, op, error);
+                    }
+                }
+                continue;
+            }
+            if name != "target.is" {
                 continue;
             }
             // answerable: the pass that resolves queries did not run, or this is a tool that does

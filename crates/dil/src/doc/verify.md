@@ -9,7 +9,7 @@ simplify           target queries become constants, constants fold, `scf.if` on 
 verify-dialects    every dialect checks its own ops, on what is left
 ```
 
-`simplify` is three passes run as one walk: `target-eval` (`target.is` queries, and a function whose
+`simplify` is three passes run as one walk: `target-eval` (`target.is` queries, `target.if` chains, and a function whose
 `target` attribute does not hold), `fold-constants` (arithmetic on constants) and `scf-if-dce` (an
 `scf.if` on a constant). Each stays available by name, and `--pipeline 'verify-structure, target-eval,
 fold-constants, scf-if-dce, verify-dialects'` gives the same result with three walks: running them
@@ -59,6 +59,17 @@ says so. Guard such a call with `scf.if` on `target.is`, or give the caller the 
 %arm_linux = target.is {arch = "aarch64", os = "linux"}
 scf.if %on_arm { asm.block aarch64 ... { ... } } else { ... }
 ```
+
+`target.if` is the shorthand for the same thing, with `else if` and `else`:
+
+```text
+target.if {arch = "aarch64"} { asm.block aarch64 ... { ... } }
+else if {arch = "x86_64"} { asm.block x86_64 ... { ... } }
+else { ... }
+```
+
+The first query that holds decides; its body takes the place of the `target.if` and the other
+bodies are erased. A body yields no values and does not end the block; for that, use `scf.if`.
 
 Each attribute is a property of the target and the value it must have; with several, all must
 hold. The queries are the `features` crate's predicates, answered for the whole target (triple, core

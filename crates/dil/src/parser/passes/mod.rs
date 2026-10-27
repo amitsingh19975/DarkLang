@@ -125,6 +125,55 @@ mod tests {
         assert!(text.contains("asm.block x86_64") && !text.contains("aarch64"), "{text}");
     }
 
+    /// One body per architecture, chosen by a `target.if` chain.
+    const CHAIN: &str = "func.func @f(%a: i64) {\n\
+        target.if {arch = \"aarch64\"} {\n    asm.block aarch64 ins(x0 = %a) { nop }\n  } \
+        else if {arch = \"x86_64\", os = \"linux\"} {\n    asm.block x86_64 ins(rax = %a) { nop }\n  } \
+        else {\n    asm.block riscv64 ins(a0 = %a) { nop }\n  }\n\
+        func.return\n}";
+
+    #[test]
+    fn a_target_if_chain_keeps_the_first_arm_that_holds() {
+        for (arch, kept, gone) in [
+            (CpuArch::AArch64, "asm.block aarch64", ["x86_64", "riscv64"]),
+            (CpuArch::X86_64, "asm.block x86_64", ["aarch64", "riscv64"]),
+            (CpuArch::RiscV64, "asm.block riscv64", ["aarch64", "x86_64"]),
+        ] {
+            let (text, report, ok) = standard(CHAIN, arch);
+            assert!(ok, "{report}");
+            assert!(text.contains(kept) && gone.iter().all(|g| !text.contains(g)), "{text}");
+            assert!(!text.contains("target.if") && !text.contains("target.yield"), "{text}");
+        }
+        // no arm holds and there is no `else`: nothing is left
+        let src = "func.func @f(%a: i64) {\n target.if {arch = \"aarch64\"} { asm.block aarch64 ins(x0 = %a) { nop } }\n func.return\n}";
+        let (text, report, ok) = standard(src, CpuArch::X86_64);
+        assert!(ok, "{report}");
+        assert!(!text.contains("asm.block") && !text.contains("target.if"), "{text}");
+    }
+
+    #[test]
+    fn target_ifs_nest() {
+        let src = "func.func @f(%a: i64) {\n target.if {os = \"linux\"} {\n  target.if {arch = \"aarch64\"} { asm.block aarch64 ins(x0 = %a) { nop } } else { asm.block x86_64 ins(rax = %a) { nop } }\n }\n func.return\n}";
+        let (text, report, ok) = standard(src, CpuArch::AArch64);
+        assert!(ok, "{report}");
+        assert!(text.contains("asm.block aarch64") && !text.contains("x86_64") && !text.contains("target.if"), "{text}");
+    }
+
+    #[test]
+    fn a_target_if_prints_as_it_is_written() {
+        let text = crate::testing::convert::round_trip(CHAIN);
+        assert!(text.contains(r#"target.if {arch = "aarch64"} {"#) && text.contains(r#"else if {arch = "x86_64", os = "linux"} {"#), "{text}");
+        assert!(text.contains("} else {") && !text.contains("target.yield"), "{text}");
+    }
+
+    #[test]
+    fn every_query_of_a_target_if_is_checked() {
+        let src = "func.func @f() {\n target.if {flavour = \"x\"} { } else if {os = \"plan10\"} { }\n func.return\n}";
+        let (_, report, ok) = standard(src, CpuArch::AArch64);
+        assert!(!ok);
+        assert!(report.contains("`flavour` is not a property") && report.contains("`plan10` is not a value of the target property `os`"), "{report}");
+    }
+
     #[test]
     fn a_mistake_in_a_branch_that_is_removed_is_not_held_against_the_module() {
         // the x86 branch uses a register that does not exist; on aarch64 it never exists

@@ -915,6 +915,11 @@ impl<'a> OpConv<'_, 'a> {
         }
     }
 
+    /// The attribute a `{ … }`, `[ … ]` or value node stands for.
+    pub fn attr_node_id(&mut self, node: NodeId) -> AttrId {
+        self.conv.attr_node(node)
+    }
+
     /// Merges the entries of an `AttrDict` node into the op's attributes (later wins).
     pub fn attrs_from(&mut self, dict: NodeId) {
         let id = self.conv.attr_node(dict);

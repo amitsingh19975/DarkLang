@@ -227,13 +227,15 @@ The dialect verifier (`verify-dialects`, the last pass of the standard pipeline:
 - an immediate fits the encoding, where LLVM's operand class says how many bits it has
   (`addi a0, a0, 2048` on RISC-V holds `-2048` to `2047`; `lui` holds `0` to `1048575`). This is
   generated for RISC-V and AArch64; x86 immediates are not ranged, because the assembler picks the
-  encoding;
+  encoding. The displacement of a memory operand (`lw a0, 2048(a1)`) is checked the same way, a
+  RISC-V shift amount holds `0` to `63`, and an AArch64 `lsl`/`lsr`/`asr`/`ror` amount must be less
+  than the width of the register it shifts;
 - labels are not defined twice.
 
 A finding only the table makes (an unknown mnemonic, an operand count) is a warning unless the run
 is strict, because the tables list encodings and not the aliases an assembler also takes. Every
 finding says how to write it right. Not checked: immediates on architectures other than RISC-V
-and AArch64, and operands the text writes as memory or shifts.
+and AArch64, and memory operands with a scaled, shifted or symbolic term.
 
 Tables are generated from LLVM's TableGen data (`crates/isa/isa_gen`), so they are as complete as
 LLVM's instruction definitions; two architectures need a note. PTX registers are declared by the

@@ -114,3 +114,28 @@ module @kernels {
     "func.return"(%s) : (i64) -> ()
   }) : () -> ()
 }
+
+// ── target.if ──────────────────────────────────────────────────────────────
+// One function for every target: the first arm whose query holds is kept, the others are erased
+// before anything checks them. Queries are the same as `target.is` (arch, os, feature, ...), and
+// `else if` / `else` are optional. A body yields no values; use `scf.if` on `target.is` for that.
+func.func @bump(%p: i64) {
+  target.if {arch = "aarch64"} {
+    asm.block aarch64 ins(x0 = %p) clobbers(x1) volatile {
+      add x1, x0, #8
+    }
+  } else if {arch = "x86_64", feature = "avx2"} {
+    asm.block x86_64 ins(rax = %p) volatile {
+      vzeroupper
+    }
+  } else if {arch = "x86_64"} {
+    asm.block x86_64 ins(rax = %p) clobbers(rax) volatile {
+      add rax, 8
+    }
+  } else if {arch = "riscv64"} {
+    asm.block riscv64 ins(a0 = %p) clobbers(a1) volatile {
+      addi a1, a0, 8
+    }
+  }
+  func.return
+}

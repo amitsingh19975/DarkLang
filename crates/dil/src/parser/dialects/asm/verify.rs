@@ -679,26 +679,11 @@ fn check_instruction(
     if given.is_empty() {
         return;
     }
-    // immediates: one operand of the text per operand of a form, so positions line up
-    if operands.iter().all(|o| matches!(o, AsmOperand::Reg(..) | AsmOperand::Imm { .. })) {
-        let values: Vec<Option<i128>> = operands
-            .iter()
-            .map(|o| match o {
-                AsmOperand::Imm { id, neg, .. } => module.get_int(*id).map(|v| if *neg { -v } else { v }),
-                _ => None,
-            })
-            .collect();
-        if let Some((position, range, value)) = isa.immediate_out_of_range(key, &values) {
-            let (lo, hi) = range.bounds();
-            let step = if range.scale_log2 > 0 { format!(", in steps of {}", 1u32 << range.scale_log2) } else { String::new() };
-            report_diag(
-                cx,
-                inst,
-                severity,
-                AsmImmediateRange::diag(&mnemonic, position + 1, &value.to_string(), &lo.to_string(), &hi.to_string(), &step),
-            );
-            return;
-        }
+    // immediates, written plain or as the displacement of a memory operand
+    if let Some(problem) = immediate_problem(cx, isa, key, operands) {
+        let (position, lo, hi, value, step) = problem;
+        report_diag(cx, inst, severity, AsmImmediateRange::diag(&mnemonic, position, &value, &lo, &hi, &step));
+        return;
     }
     match isa.check_operands(key, &given) {
         OperandCheck::Ok | OperandCheck::UnknownMnemonic => {}
@@ -710,6 +695,64 @@ fn check_instruction(
             finding(format!("operand {} of `{written}` should be {wanted}", position + 1), forms_help(key));
         }
     }
+}
+
+/// The first integer of an instruction that does not fit: its operand number, the bounds, the
+/// value and the note on steps. Memory operands count for each term; one with a scaled, shifted or
+/// symbolic term is not understood well enough to line up with a form, and nothing is checked.
+fn immediate_problem(
+    cx: &VerifyCx<'_>,
+    isa: &Isa<'static>,
+    key: &str,
+    operands: &[AsmOperand],
+) -> Option<(usize, String, String, String, String)> {
+    let module = cx.module();
+    let (mut flat, mut values, mut at) = (0usize, Vec::new(), Vec::new());
+    let mut last_reg: Option<&str> = None;
+    for (n, o) in operands.iter().enumerate() {
+        match o {
+            AsmOperand::Reg(id, _) => {
+                flat += 1;
+                last_reg = Some(module.get_ident(*id));
+            }
+            AsmOperand::Imm { id, neg, .. } => {
+                flat += 1;
+                values.push(module.get_int(*id).map(|v| if *neg { -v } else { v })?);
+                at.push(n + 1);
+            }
+            AsmOperand::Mem(mem) => {
+                for term in &mem.terms {
+                    flat += 1;
+                    match term {
+                        AsmMemTerm::Reg { neg: false, .. } => {}
+                        AsmMemTerm::Imm { value, neg, .. } => {
+                            values.push(module.get_int(*value).map(|v| if *neg { -v } else { v })?);
+                            at.push(n + 1);
+                        }
+                        _ => return None,
+                    }
+                }
+            }
+            // `add x0, x1, x2, lsl #3`: a shift is less than the width of the register it shifts
+            AsmOperand::Shift { kind, amount: Some(amount), .. } => {
+                let kind = module.get_ident(*kind).to_ascii_lowercase();
+                let (Some(reg), true) = (last_reg, matches!(kind.as_str(), "lsl" | "lsr" | "asr" | "ror")) else { continue };
+                let (Some(bits), Some(value)) = (register_bits(isa, reg), module.get_int(*amount)) else { continue };
+                if !(0..i128::from(bits)).contains(&value) {
+                    return Some((n + 1, "0".into(), (bits - 1).to_string(), value.to_string(), String::new()));
+                }
+            }
+            AsmOperand::Shift { .. } => {}
+            _ => return None,
+        }
+    }
+    if values.is_empty() {
+        return None;
+    }
+    let (i, range, value) = isa.immediate_out_of_range(key, flat, &values)?;
+    let (lo, hi) = range.bounds();
+    let step = if range.scale_log2 > 0 { format!(", in steps of {}", 1u32 << range.scale_log2) } else { String::new() };
+    Some((at[i], lo.to_string(), hi.to_string(), value.to_string(), step))
 }
 
 /// A name that is a register's prefix followed by a number that is not one of its registers: a
@@ -1082,6 +1125,14 @@ mod tests {
         clean("asm.block riscv64 outs(a0 : i64) { addi a0, a0, -2048 }", CpuArch::RiscV64);
         rejected_strict("asm.block riscv64 outs(a0 : i64) { addi a0, a0, 2048 }", CpuArch::RiscV64, "operand 3 of `addi` is `2048`, but it only holds `-2048` to `2047`");
         rejected_strict("asm.block riscv64 outs(a0 : i64) { lui a0, 1048576 }", CpuArch::RiscV64, "only holds `0` to `1048575`");
+        // a shift amount depends on the machine width; a displacement is an immediate of the form
+        rejected_strict("asm.block riscv64 outs(a0 : i64) { slli a0, a0, 64 }", CpuArch::RiscV64, "only holds `0` to `63`");
+        clean("asm.block riscv64 outs(a0 : i64) { slli a0, a0, 63 }", CpuArch::RiscV64);
+        rejected_strict("asm.block riscv64 ins(a1 = %a) outs(a0 : i64) { lw a0, 2048(a1) }", CpuArch::RiscV64, "only holds `-2048` to `2047`");
+        clean("asm.block riscv64 ins(a1 = %a) outs(a0 : i64) { lw a0, -2048(a1) }", CpuArch::RiscV64);
+        rejected_strict("asm.block aarch64 ins(x1 = %a) outs(x0 : i64) { add x0, x1, x1, lsl #64 }", CpuArch::AArch64, "only holds `0` to `63`");
+        rejected_strict("asm.block aarch64 ins(w1 = %a) outs(w0 : i32) { add w0, w1, w1, lsl #32 }", CpuArch::AArch64, "only holds `0` to `31`");
+        clean("asm.block aarch64 ins(x1 = %a) outs(x0 : i64) { add x0, x1, x1, lsl #3 }", CpuArch::AArch64);
         // x86 immediates are not ranged: the assembler picks the encoding
         clean("asm.block x86_64 outs(eax : i32) { mov eax, 100000 }", CpuArch::X86_64);
     }

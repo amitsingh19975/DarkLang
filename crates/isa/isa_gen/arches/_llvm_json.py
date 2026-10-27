@@ -433,9 +433,14 @@ def _list_count(cls: str) -> int:
 _IMM_RANGE = re.compile(r"^(?:(u|s)imm(\d+)(?:_lo|_lui)?(?:s(\d+))?|imm0_(\d+))$")
 
 
+_XLEN_SHIFTS = {"uimmlog2xlen", "uimmlog2xlennonzero"}
+
+
 def _imm_range(cls: str) -> int | None:
     """The range an LLVM immediate class holds, from its name (`uimm5`, `simm12`, `simm4s2`,
     `imm0_255`); None when the name does not say."""
+    if cls in _XLEN_SHIFTS:
+        return 6 | 1 << 10  # the blob is the 64-bit one: shift amounts are 0..63
     m = _IMM_RANGE.match(cls)
     if not m:
         return None

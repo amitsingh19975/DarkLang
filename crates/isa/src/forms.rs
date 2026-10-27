@@ -159,24 +159,26 @@ impl<'a> Isa<'a> {
         self.check_positions(&candidates, given)
     }
 
-    /// The first immediate that no form of `mnemonic` can hold. `values[i]` is the integer written
-    /// at operand `i` (None for anything else); it is only meaningful when the text is plain
-    /// operands, one per operand of a form.
-    pub fn immediate_out_of_range(&self, mnemonic: &str, values: &[Option<i128>]) -> Option<(usize, ImmRange, i128)> {
+    /// The first immediate that no form of `mnemonic` can hold. `values` are the integers the
+    /// text writes, in order, each with the number of operands the text has when it is
+    /// complete (`flat`: registers, integers and the terms of memory operands). A form is
+    /// considered only when it has `flat` operands and as many immediates as the text has
+    /// integers; they are paired in order.
+    pub fn immediate_out_of_range(&self, mnemonic: &str, flat: usize, values: &[i128]) -> Option<(usize, ImmRange, i128)> {
         let mut first = None;
         for &f in self.forms(mnemonic) {
             let ops = &self.instrs[f].operands;
-            if ops.len() != values.len() {
+            if ops.len() != flat {
                 continue;
             }
-            let mut bad = None;
-            for (i, (op, v)) in ops.iter().zip(values).enumerate() {
-                let (Some(v), Some(range)) = (v, op.imm_range()) else { continue };
-                if !range.holds(*v) {
-                    bad = Some((i, range, *v));
-                    break;
-                }
+            let imms: Vec<&Operand> = ops.iter().filter(|o| o.ty == optype::IMMEDIATE).collect();
+            if imms.len() != values.len() {
+                continue;
             }
+            let bad = imms.iter().zip(values).enumerate().find_map(|(i, (op, v))| {
+                let range = op.imm_range()?;
+                (!range.holds(*v)).then_some((i, range, *v))
+            });
             match bad {
                 None => return None, // some form takes them
                 Some(b) => first = first.or(Some(b)),
