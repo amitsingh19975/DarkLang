@@ -2,9 +2,10 @@
 //!
 //! ```text
 //! verify-structure   what holds of any IR: terminators, branches, visibility, symbols
-//! target-eval        `target.is` queries become constants
-//! fold-constants     arithmetic on constants becomes constants
-//! scf-if-dce         `scf.if` with a constant condition is replaced by the branch taken
+//! simplify           `target-eval` + `fold-constants` + `scf-if-dce`, in one walk:
+//!                      `target.is` queries become constants,
+//!                      arithmetic on constants becomes constants,
+//!                      `scf.if` with a constant condition is replaced by the branch taken
 //! verify-dialects    every dialect checks its own ops, on what is left
 //! ```
 //!
@@ -15,10 +16,12 @@
 
 mod const_fold;
 mod scf_if;
+mod simplify;
 mod target_eval;
 
 pub use const_fold::{ArithFolder, fold_constants};
 pub use scf_if::scf_if_dce;
+pub use simplify::simplify;
 pub use target_eval::target_eval;
 
 use crate::parser::{
@@ -27,7 +30,7 @@ use crate::parser::{
 };
 
 /// The pass names the standard pipeline is written with.
-pub const STANDARD: &str = "verify-structure, target-eval, fold-constants, scf-if-dce, verify-dialects";
+pub const STANDARD: &str = "verify-structure, simplify, verify-dialects";
 
 /// Structural verification, target queries to constants, constant folding, removal of the `scf.if`
 /// branches that cannot be taken, dialect verification.
@@ -35,9 +38,7 @@ pub fn standard_pipeline() -> Pipeline {
     let mut pipeline = Pipeline::new(PassTarget::Module);
     pipeline
         .add(StructuralVerifyPass)
-        .add(target_eval())
-        .add(fold_constants())
-        .add(scf_if_dce())
+        .add(simplify())
         .add(DialectVerifyPass::new());
     pipeline
 }
@@ -46,6 +47,7 @@ pub fn standard_pipeline() -> Pipeline {
 pub fn register_standard(registry: &mut PassRegistry) {
     registry
         .register("verify-structure", || StructuralVerifyPass)
+        .register("simplify", simplify)
         .register("target-eval", target_eval)
         .register("fold-constants", fold_constants)
         .register("scf-if-dce", scf_if_dce)
@@ -232,8 +234,39 @@ mod tests {
         assert_eq!(parsed.describe(), standard_pipeline().describe());
         assert_eq!(
             parsed.describe(),
-            "module(verify-structure, target-eval, fold-constants, scf-if-dce, verify-dialects)"
+            "module(verify-structure, simplify, verify-dialects)"
         );
+    }
+
+    /// `simplify` is the three stages in one walk: it must leave what the three left, one after the other.
+    #[test]
+    fn simplify_matches_the_stages_it_fuses() {
+        const STAGES: &str = "verify-structure, target-eval, fold-constants, scf-if-dce, verify-dialects";
+        let fused = |src: &str, arch: CpuArch| standard(src, arch);
+        let staged = |src: &str, arch: CpuArch| {
+            let mut c = run(src);
+            c.module.target = TargetTriple::new(arch, OperatingSystem::Linux);
+            let capture = StringConsumer::new();
+            let consumer: Arc<dyn Consumer> = capture.clone();
+            let codes = dark_lang_diagnostics::code_registry();
+            let mut registry = PassRegistry::new();
+            register_standard(&mut registry);
+            let mut manager = PassManager::new();
+            manager.set_pipeline(Pipeline::parse(STAGES, &registry).unwrap()).keep_going(true);
+            let ok = manager.run(&c.ctx, &mut c.module, &consumer, &codes).is_ok();
+            (text(&c.ctx, &c.module), flatten(&capture.take()), ok)
+        };
+        let sources = [
+            GUARDED,
+            BY_ATTRIBUTE,
+            "func.func @f(%x: i32, %y: i32) -> i32 {\n  %t = arith.constant true\n  %s = arith.select %t, %x, %y : i32\n  %f = arith.constant false\n  scf.if %f {\n    %d = arith.addi %x, %y : i32\n  }\n  func.return %s : i32\n}",
+            "func.func @f() -> (i32, i1) {\n  %a = arith.constant 6 : i32\n  %b = arith.constant 7 : i32\n  %p = arith.muli %a, %b : i32\n  %c = arith.cmpi slt, %a, %b : i32\n  func.return %p, %c : i32, i1\n}",
+        ];
+        for src in sources {
+            for arch in [CpuArch::AArch64, CpuArch::X86_64, CpuArch::RiscV64] {
+                assert_eq!(fused(src, arch), staged(src, arch), "{src}");
+            }
+        }
     }
 
     /// Functions for two architectures, each with the `target` attribute that selects it.

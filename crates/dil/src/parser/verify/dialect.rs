@@ -1,16 +1,10 @@
 //! Dialect verification: every dialect checks its own ops.
 
-use ahash::AHashMap;
 use rayon::prelude::*;
 
 use crate::parser::{
     convert::dialect::CheckCx,
-    ir::{
-        context::Context,
-        dialect::reg::DialectId,
-        ids::OpId,
-        module::Module,
-    },
+    ir::{context::Context, dialect::reg::DialectId, ids::OpId, module::Module},
     pass::{Effect, Pass, PassCx, PassDiagnostics, PassFailure, PassLoc, PassResult},
 };
 
@@ -35,7 +29,10 @@ pub struct VerifyOptions {
 
 impl Default for VerifyOptions {
     fn default() -> Self {
-        VerifyOptions { check_target: true, strict_table: false }
+        VerifyOptions {
+            check_target: true,
+            strict_table: false,
+        }
     }
 }
 
@@ -48,8 +45,18 @@ pub struct VerifyCx<'a> {
 }
 
 impl<'a> VerifyCx<'a> {
-    pub fn new(module: &'a Module, ctx: &'a Context, diagnostics: PassDiagnostics<'a>, options: VerifyOptions) -> Self {
-        VerifyCx { module, ctx, diagnostics, options }
+    pub fn new(
+        module: &'a Module,
+        ctx: &'a Context,
+        diagnostics: PassDiagnostics<'a>,
+        options: VerifyOptions,
+    ) -> Self {
+        VerifyCx {
+            module,
+            ctx,
+            diagnostics,
+            options,
+        }
     }
 
     pub fn module(&self) -> &'a Module {
@@ -70,7 +77,13 @@ impl<'a> VerifyCx<'a> {
 
     /// Reports `message` at `loc` (an op, a block, a region), with `help` (how to write it) when
     /// there is some.
-    pub fn report(&self, loc: impl Into<PassLoc>, severity: Severity, message: impl Into<String>, help: Option<String>) {
+    pub fn report(
+        &self,
+        loc: impl Into<PassLoc>,
+        severity: Severity,
+        message: impl Into<String>,
+        help: Option<String>,
+    ) {
         report(self, loc, severity, message, help);
     }
 
@@ -86,11 +99,21 @@ impl<'a> VerifyCx<'a> {
 }
 
 /// Reports `message` at `op` through the context's diagnostics, with `help` when there is some.
-pub fn report(cx: &VerifyCx<'_>, loc: impl Into<PassLoc>, severity: Severity, message: impl Into<String>, help: Option<String>) {
+pub fn report(
+    cx: &VerifyCx<'_>,
+    loc: impl Into<PassLoc>,
+    severity: Severity,
+    message: impl Into<String>,
+    help: Option<String>,
+) {
     let (loc, message) = (loc.into(), message.into());
     match severity {
-        Severity::Error => cx.diagnostics.error_with(loc, message, |b| with_help(b, help.as_deref())),
-        Severity::Warning => cx.diagnostics.warning_with(loc, message, |b| with_help(b, help.as_deref())),
+        Severity::Error => cx
+            .diagnostics
+            .error_with(loc, message, |b| with_help(b, help.as_deref())),
+        Severity::Warning => cx
+            .diagnostics
+            .warning_with(loc, message, |b| with_help(b, help.as_deref())),
     }
 }
 
@@ -161,7 +184,9 @@ impl Pass for DialectVerifyPass {
 
         let (groups, total) = group_by_dialect(module, target);
         let check = |(id, ops): &(DialectId, Vec<OpId>)| {
-            let Some(dialect) = module.resolve_dialect(ctx, *id) else { return };
+            let Some(dialect) = module.resolve_dialect(ctx, *id) else {
+                return;
+            };
             // what the converter checks when it converts a file (a call against its callee, a
             // yield against its op), now also for IR that was built some other way
             if let Some(converter) = dialect.as_converter() {
@@ -181,37 +206,46 @@ impl Pass for DialectVerifyPass {
             groups.iter().for_each(check);
         }
 
-        if vcx.diagnostics().error_count() > before { Err(PassFailure) } else { Ok(()) }
+        if vcx.diagnostics().error_count() > before {
+            Err(PassFailure)
+        } else {
+            Ok(())
+        }
     }
 }
 
 /// The ops under `root` by dialect, dialects in order of first appearance and ops in program
 /// order; and how many ops that is.
+///
+/// The walk is cut into runs on several threads, each grouping its own ops; the runs are joined in
+/// order, which keeps both orders.
 fn group_by_dialect(module: &Module, root: OpId) -> (Vec<(DialectId, Vec<OpId>)>, usize) {
-    let mut groups: Vec<(DialectId, Vec<OpId>)> = Vec::new();
-    let mut slot: AHashMap<DialectId, usize> = AHashMap::new();
-    let mut total = 0;
-    let mut pending: Vec<OpId> = vec![root];
-    while let Some(op) = pending.pop() {
-        total += 1;
-        let o = module.op(op);
-        if op != root && o.dialect.is_valid() {
-            let at = *slot.entry(o.dialect).or_insert_with(|| {
-                groups.push((o.dialect, Vec::new()));
-                groups.len() - 1
-            });
-            groups[at].1.push(op);
-        }
-        let start = pending.len();
-        for &region in &o.regions {
-            for &block in &module.region(region).blocks {
-                pending.extend(module.block_ops(block));
+    #[derive(Default)]
+    struct Run {
+        groups: Vec<(DialectId, Vec<OpId>)>,
+        total: usize,
+    }
+    let runs = crate::parser::ir::walk::fold(module, root, true, Run::default, |run, op| {
+        run.total += 1;
+        let dialect = module.op(op).dialect;
+        if op != root && dialect.is_valid() {
+            // a handful of dialects: a linear search beats hashing
+            match run.groups.iter_mut().find(|(id, _)| *id == dialect) {
+                Some((_, ops)) => ops.push(op),
+                None => run.groups.push((dialect, vec![op])),
             }
         }
-        pending[start..].reverse();
+    });
+    let mut groups: Vec<(DialectId, Vec<OpId>)> = Vec::new();
+    let mut total = 0;
+    for run in runs {
+        total += run.total;
+        for (id, ops) in run.groups {
+            match groups.iter_mut().find(|(known, _)| *known == id) {
+                Some((_, all)) => all.extend(ops),
+                None => groups.push((id, ops)),
+            }
+        }
     }
     (groups, total)
 }
-
-#[allow(dead_code)]
-fn _unused(_: &VerifyCx<'_>) {}

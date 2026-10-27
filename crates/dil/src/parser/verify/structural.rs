@@ -78,19 +78,7 @@ impl Pass for StructuralVerifyPass {
 
 /// Every region nested under `root`, in program order.
 fn regions_under(module: &Module, root: OpId) -> Vec<RegionId> {
-    let mut found = Vec::new();
-    let mut pending: Vec<OpId> = vec![root];
-    while let Some(op) = pending.pop() {
-        let start = pending.len();
-        for &region in &module.op(op).regions {
-            found.push(region);
-            for &block in &module.region(region).blocks {
-                pending.extend(module.block_ops(block));
-            }
-        }
-        pending[start..].reverse();
-    }
-    found
+    crate::parser::ir::walk::collect(module, root, true, |op, out| out.extend_from_slice(&module.op(op).regions))
 }
 
 fn check_region(vcx: &VerifyCx<'_>, dominance: &DominanceInfo, region: RegionId) {

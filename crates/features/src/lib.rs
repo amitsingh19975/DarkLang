@@ -110,3 +110,18 @@ pub mod predicate;
 pub mod simd;
 pub mod target;
 pub mod triple;
+
+/// Calls `f` with `s` in lower case. Names here are short ASCII words, so this lowercases on the
+/// stack: a lookup by name (a target query asks one per property) allocates nothing.
+pub(crate) fn with_lower<R>(s: &str, f: impl FnOnce(&str) -> R) -> R {
+    let mut buf = [0u8; 32];
+    if s.len() <= buf.len() && s.is_ascii() {
+        for (dst, src) in buf.iter_mut().zip(s.bytes()) {
+            *dst = src.to_ascii_lowercase();
+        }
+        // ASCII in, ASCII out
+        f(std::str::from_utf8(&buf[..s.len()]).unwrap_or(""))
+    } else {
+        f(&s.to_lowercase())
+    }
+}

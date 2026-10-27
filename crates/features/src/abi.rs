@@ -26,13 +26,13 @@ impl Abi {
     }
 
     pub fn from_str(s: &str) -> Option<Self> {
-        match s.to_lowercase().as_str() {
+        crate::with_lower(s, |s| match s {
             "sysv" | "systemv" => Some(Abi::SysV),
             "ms" | "microsoft" | "msabi" => Some(Abi::Microsoft),
             "aapcs" => Some(Abi::AAPCS),
             "eabi" => Some(Abi::EABI),
             _ => None,
-        }
+        })
     }
 
     pub fn is_current(self) -> bool {

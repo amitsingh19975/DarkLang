@@ -116,71 +116,18 @@ impl Analysis for SymbolTableInfo {
     /// built and every reference resolved, on several threads when there are enough of them.
     fn compute(cx: &mut AnalysisCx<'_>, op: OpId) -> PassResult<Self> {
         let (module, ctx) = (cx.module(), cx.ctx());
-        let mut defs: Vec<SymbolDef> = Vec::new();
-        let mut uses: Vec<SymbolUse> = Vec::new();
+        // The walk is cut into runs that are walked on several threads, each with its own
+        // accumulator; they are joined in program order, so definitions come out in the order a
+        // single walk finds them (a repeated name keeps its first definition, as in the converter).
+        let parts = crate::parser::ir::walk::fold(module, op, true, Collected::default, |acc, current| collect_op(module, ctx, acc, current));
+        let mut defs: Vec<SymbolDef> = Vec::with_capacity(parts.iter().map(|p| p.defs.len()).sum());
+        let mut uses: Vec<SymbolUse> = Vec::with_capacity(parts.iter().map(|p| p.uses.len()).sum());
         let mut type_uses: Vec<TypeUse> = Vec::new();
-        // types are shared, so a type seen once is not walked again
-        let mut seen_types: AHashSet<TypeId> = AHashSet::new();
-        let mut found: Vec<OpId> = Vec::new();
-        // ops of one dialect come in runs, so remember the last lookup
-        let mut last_dialect: Option<(DialectId, Option<ArcDialect>)> = None;
-
-        let mut pending = vec![op];
-        while let Some(current) = pending.pop() {
-            let o = module.op(current);
-            if o.sym_name.is_valid() {
-                defs.push(SymbolDef {
-                    block: o.parent,
-                    name: o.sym_name,
-                    op: current,
-                    at: first_token(module, o.name_span),
-                });
-            }
-            if o.parent.is_valid() {
-                collect_references(module, ctx, o.attrs, current, &mut uses);
-            }
-            // the types this op holds: its results, its attributes, and what its regions declare
-            found.clear();
-            for (result, _) in &o.results {
-                applied_defs(ctx, module.value(*result).ty, &mut seen_types, &mut found);
-            }
-            collect_attr_types(ctx, o.attrs, &mut seen_types, &mut found);
-            for &region in &o.regions {
-                let r = module.region(region);
-                for param in &r.params {
-                    applied_defs(ctx, param.ty, &mut seen_types, &mut found);
-                }
-                for &block in &r.blocks {
-                    for &arg in &module.block(block).args {
-                        applied_defs(ctx, module.value(arg).ty, &mut seen_types, &mut found);
-                    }
-                }
-            }
-            // what the op's dialect says it refers to (payloads, side tables)
-            if let Some(dialect) = dialect_of(module, ctx, &mut last_dialect, o.dialect) {
-                if let Some(refs) = dialect.as_symbol_refs() {
-                    let mut sink = Sink {
-                        block: o.parent,
-                        op: current,
-                        module,
-                        uses: &mut uses,
-                        defs: &mut found,
-                    };
-                    refs.collect(module, ctx, current, &mut sink);
-                }
-            }
-            for &def in &found {
-                type_uses.push(TypeUse { op: current, def, defined: module.ops.contains(def) });
-            }
-
-            for &region in &o.regions {
-                for &block in &module.region(region).blocks {
-                    // program order, so duplicates keep the first definition as the converter does
-                    let start = pending.len();
-                    pending.extend(module.block_ops(block));
-                    pending[start..].reverse();
-                }
-            }
+        // a type is looked at once per run, so a type used in several runs is listed in each
+        for part in parts {
+            defs.extend(part.defs);
+            uses.extend(part.uses);
+            type_uses.extend(part.type_uses);
         }
 
         let (mut tables, mut errors) = SymbolTables::build(module, &defs, true);
@@ -189,21 +136,78 @@ impl Analysis for SymbolTableInfo {
     }
 }
 
-/// The dialect of an op, looked up once per run of ops of the same dialect.
-fn dialect_of(
-    module: &Module,
-    ctx: &Context,
-    last: &mut Option<(DialectId, Option<ArcDialect>)>,
-    id: DialectId,
-) -> Option<ArcDialect> {
-    if let Some((cached, dialect)) = last {
-        if *cached == id {
-            return dialect.clone();
+/// What one run of the walk found.
+#[derive(Default)]
+struct Collected {
+    defs: Vec<SymbolDef>,
+    uses: Vec<SymbolUse>,
+    type_uses: Vec<TypeUse>,
+    // types are shared, so a type seen once is not walked again
+    seen_types: AHashSet<TypeId>,
+    found: Vec<OpId>,
+    dialects: Vec<(DialectId, Option<ArcDialect>)>,
+}
+
+/// The definitions, references and type uses of `current` itself.
+fn collect_op(module: &Module, ctx: &Context, acc: &mut Collected, current: OpId) {
+    let Collected { defs, uses, type_uses, seen_types, found, dialects } = acc;
+    let o = module.op(current);
+    if o.sym_name.is_valid() {
+        defs.push(SymbolDef {
+            block: o.parent,
+            name: o.sym_name,
+            op: current,
+            at: first_token(module, o.name_span),
+        });
+    }
+    if o.parent.is_valid() {
+        collect_references(module, ctx, o.attrs, current, uses);
+    }
+    // the types this op holds: its results, its attributes, and what its regions declare
+    found.clear();
+    for (result, _) in &o.results {
+        applied_defs(ctx, module.value(*result).ty, seen_types, found);
+    }
+    collect_attr_types(ctx, o.attrs, seen_types, found);
+    for &region in &o.regions {
+        let r = module.region(region);
+        for param in &r.params {
+            applied_defs(ctx, param.ty, seen_types, found);
+        }
+        for &block in &r.blocks {
+            for &arg in &module.block(block).args {
+                applied_defs(ctx, module.value(arg).ty, seen_types, found);
+            }
         }
     }
-    let dialect = module.resolve_dialect(ctx, id);
-    *last = Some((id, dialect.clone()));
-    dialect
+    // what the op's dialect says it refers to (payloads, side tables)
+    if let Some(dialect) = dialect_of(module, ctx, dialects, o.dialect) {
+        if let Some(refs) = dialect.as_symbol_refs() {
+            let mut sink = Sink { block: o.parent, op: current, module, uses, defs: found };
+            refs.collect(module, ctx, current, &mut sink);
+        }
+    }
+    for &def in found.iter() {
+        type_uses.push(TypeUse { op: current, def, defined: module.ops.contains(def) });
+    }
+}
+
+/// The dialect of an op, looked up once per dialect for the run of the walk: a lookup takes the
+/// registry's lock and a reference count that every thread would fight over.
+fn dialect_of<'a>(
+    module: &Module,
+    ctx: &Context,
+    known: &'a mut Vec<(DialectId, Option<ArcDialect>)>,
+    id: DialectId,
+) -> Option<&'a ArcDialect> {
+    let at = match known.iter().position(|(cached, _)| *cached == id) {
+        Some(at) => at,
+        None => {
+            known.push((id, module.resolve_dialect(ctx, id)));
+            known.len() - 1
+        }
+    };
+    known[at].1.as_ref()
 }
 
 /// Collects what a dialect reports into the analysis' lists.

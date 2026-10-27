@@ -90,7 +90,7 @@ impl CpuArch {
     }
 
     pub fn from_str(s: &str) -> Option<Self> {
-        match s.to_lowercase().as_str() {
+        crate::with_lower(s, |s| match s {
             "x86_64" | "x86-64" | "amd64" => Some(CpuArch::X86_64),
             "x86_32" | "x86" | "i686" | "i386" => Some(CpuArch::X86_32),
             "aarch64" | "arm64" => Some(CpuArch::AArch64),
@@ -124,7 +124,7 @@ impl CpuArch {
             "armeb" | "armv7eb" | "thumbeb" => Some(CpuArch::AArch32Be),
             "arm64_32" | "aarch64_32" => Some(CpuArch::Arm64_32),
             _ => None,
-        }
+        })
     }
 
     pub fn is_current(self) -> bool {

@@ -2,6 +2,8 @@
 
 use std::sync::Arc;
 
+use dark_lang_adt::sync_bump::SyncBump;
+
 use dark_lang_diagnostics::{code_registry::DiagnosticCodeRegistry, consumer::Consumer};
 
 use crate::{
@@ -34,6 +36,8 @@ pub struct PassCx<'a> {
     pub(crate) consumer: &'a Arc<dyn Consumer>,
     pub(crate) codes: &'a Arc<DiagnosticCodeRegistry>,
     pub(crate) counts: &'a DiagCounts,
+    /// Memory for this run's temporaries, all given back when the pass has run.
+    pub(crate) scratch: &'a SyncBump,
     /// The pass running, for statistics.
     pub(crate) pass: &'static str,
     pub(crate) effect: Effect,
@@ -59,6 +63,14 @@ impl ModuleAccess<'_> {
 }
 
 impl<'a> PassCx<'a> {
+    /// A bump arena for what the pass needs only while it runs: lists of ids, small tables, anything
+    /// `Copy` (`ArenaVec` is a growable array in it). Nothing is freed one by one: the manager takes
+    /// the whole arena back, for the next pass to reuse, when this one has run, so a temporary list
+    /// costs a pointer bump instead of an allocation and a free.
+    pub fn scratch(&self) -> &'a SyncBump {
+        self.scratch
+    }
+
     pub fn module(&self) -> &Module {
         self.module.get()
     }

@@ -12,6 +12,14 @@ use crate::parser::{
 /// `attributes {target = {...}}` is erased when the target does not satisfy it.
 pub fn target_eval() -> PatternPass {
     let mut patterns = PatternSet::new();
+    add_patterns(&mut patterns);
+    // only the queries: what else is dead is for the passes that follow
+    PatternPass::new("target-eval", patterns)
+        .with_config(GreedyConfig { erase_trivially_dead: false, reseed: false, ..GreedyConfig::default() })
+}
+
+/// The patterns of [`target_eval`], for a pass that runs them together with others.
+pub(super) fn add_patterns(patterns: &mut PatternSet) {
     patterns.on("target.is").named("target-is").run(|rw, op| {
         let triple = rw.module().target;
         let value = answer(rw.module(), rw.ctx(), op, &triple).ok()?;
@@ -28,7 +36,4 @@ pub fn target_eval() -> PatternPass {
         }
         rw.erase(op)
     });
-    // only the queries: what else is dead is for the passes that follow
-    PatternPass::new("target-eval", patterns)
-        .with_config(GreedyConfig { erase_trivially_dead: false, reseed: false, ..GreedyConfig::default() })
 }

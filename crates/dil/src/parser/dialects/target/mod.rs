@@ -213,9 +213,9 @@ pub fn answer_dict(
     let mut holds = true;
     for (key, value) in items {
         let key = module.get_string(*key);
-        let value = match ctx.get_attr(*value) {
-            Some(AttrValue::Str(s, _)) => module.get_string(*s).to_owned(),
-            Some(AttrValue::Int(id, _)) => module.integer(*id).map(|n| n.to_string()).unwrap_or_default(),
+        let value: std::borrow::Cow<'_, str> = match ctx.get_attr(*value) {
+            Some(AttrValue::Str(s, _)) => module.get_string(*s).into(),
+            Some(AttrValue::Int(id, _)) => module.integer(*id).map(|n| n.to_string()).unwrap_or_default().into(),
             _ => return Err(QueryError::NotAValue(key.to_owned())),
         };
         // every property is checked, so a mistake is found even when an earlier one is false

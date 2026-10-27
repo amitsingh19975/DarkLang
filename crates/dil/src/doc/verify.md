@@ -4,11 +4,17 @@
 
 ```text
 verify-structure   what holds of any IR
-target-eval        `target.is` queries become constants
-fold-constants     arithmetic on constants becomes constants
-scf-if-dce         `scf.if` on a constant is replaced by the branch it takes
+simplify           target queries become constants, constants fold, `scf.if` on a constant
+                   is replaced by the branch it takes, functions for other targets are removed
 verify-dialects    every dialect checks its own ops, on what is left
 ```
+
+`simplify` is three passes run as one walk: `target-eval` (`target.is` queries, and a function whose
+`target` attribute does not hold), `fold-constants` (arithmetic on constants) and `scf-if-dce` (an
+`scf.if` on a constant). Each stays available by name, and `--pipeline 'verify-structure, target-eval,
+fold-constants, scf-if-dce, verify-dialects'` gives the same result with three walks: running them
+together saves two walks of the module and lets the stages overlap, since a rewrite of one kind queues
+the ops another can then act on.
 
 `--target aarch64-apple-darwin` says which target the IR is compiled for (default: this machine);
 `--pipeline "verify-structure, func(...)"` runs other passes, written as text.

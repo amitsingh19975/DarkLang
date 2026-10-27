@@ -111,7 +111,7 @@ impl OperatingSystem {
 
     /// Parse OS from string
     pub fn from_str(s: &str) -> Option<Self> {
-        match s.to_lowercase().as_str() {
+        crate::with_lower(s, |s| match s {
             "linux" => Some(OperatingSystem::Linux),
             "windows" | "win32" | "win64" => Some(OperatingSystem::Windows),
             "macos" | "darwin" | "osx" => Some(OperatingSystem::MacOS),
@@ -141,7 +141,7 @@ impl OperatingSystem {
             "opencl" => Some(OperatingSystem::OpenCl),
             "unknown" => Some(OperatingSystem::Unknown),
             _ => None,
-        }
+        })
     }
 
     /// Check if this matches the current OS

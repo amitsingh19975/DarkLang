@@ -30,6 +30,10 @@ pub fn fold_constants() -> PatternPass {
 
 impl Folder for ArithFolder {
     fn fold(&self, m: &Matchers<'_>, op: OpId) -> FoldOutcome {
+        // everything it folds is pure: the flags rule out most ops before their name is looked at
+        if m.module().op(op).flags.has_side_effects() {
+            return FoldOutcome::None;
+        }
         let name = m.name(op);
         if name == "arith.select" {
             return select(m, op);
@@ -79,6 +83,70 @@ fn constant(m: &Matchers<'_>, ty: TypeId, bits: u32, x: &Integer) -> (AttrId, Ty
     (attr, ty)
 }
 
+/// The low `bits` bits (`bits` is 1 to 64).
+fn mask(bits: u32) -> u64 {
+    if bits >= 64 { u64::MAX } else { (1u64 << bits) - 1 }
+}
+
+/// `x`, `bits` wide, read as two's complement.
+fn sign_extend(x: u64, bits: u32) -> i64 {
+    let shift = 64 - bits;
+    ((x << shift) as i64) >> shift
+}
+
+/// [`constant`] for a result of at most 64 bits, given as its unsigned reading.
+fn small_constant(m: &Matchers<'_>, ty: TypeId, bits: u32, x: u64) -> (AttrId, TypeId) {
+    let attr = if bits == 1 {
+        m.ctx.intern_attr(AttrValue::Bool(x & 1 != 0, TokenSpanIndex::INVALID))
+    } else {
+        let id = m.module.buf.value_store.intern_int(Integer::from(sign_extend(x & mask(bits), bits)));
+        let inner = m.ctx.intern_attr(AttrValue::Int(id, TokenSpanIndex::INVALID));
+        m.ctx.intern_attr(AttrValue::Typed { value: inner, ty, span: TokenSpanIndex::INVALID })
+    };
+    (attr, ty)
+}
+
+/// [`binary`] for operands of at most 64 bits, in machine arithmetic: what it returns for a
+/// shift by the width or more, a division by zero and `MIN / -1` is nothing, as for the wide path.
+fn small_binary(m: &Matchers<'_>, name: &str, ty: TypeId, bits: u32, a: i128, b: i128) -> Option<FoldOutcome> {
+    let result = small_compute(name, bits, a, b)?;
+    Some(FoldOutcome::Constants(vec![small_constant(m, ty, bits, result)]))
+}
+
+/// The result of `name` on `a` and `b` (`bits` wide, 1 to 64), as its unsigned reading.
+fn small_compute(name: &str, bits: u32, a: i128, b: i128) -> Option<u64> {
+    let k = mask(bits);
+    let (x, y) = (a as u64 & k, b as u64 & k);
+    let (sx, sy) = (sign_extend(x, bits), sign_extend(y, bits));
+    let shift = || (y < bits as u64).then_some(y as u32);
+    let result: u64 = match name {
+        "arith.addi" => x.wrapping_add(y),
+        "arith.subi" => x.wrapping_sub(y),
+        "arith.muli" => x.wrapping_mul(y),
+        "arith.andi" => x & y,
+        "arith.ori" => x | y,
+        "arith.xori" => x ^ y,
+        "arith.shli" => x << shift()?,
+        "arith.shrui" => x >> shift()?,
+        "arith.shrsi" => (sx >> shift()?) as u64,
+        "arith.divui" if y != 0 => x / y,
+        "arith.remui" if y != 0 => x % y,
+        "arith.divsi" | "arith.remsi" => {
+            let min = sign_extend(1u64 << (bits - 1), bits);
+            if sy == 0 || (sx == min && sy == -1) {
+                return None;
+            }
+            (if name == "arith.divsi" { sx / sy } else { sx % sy }) as u64
+        }
+        "arith.maxui" => x.max(y),
+        "arith.minui" => x.min(y),
+        "arith.maxsi" => if sx >= sy { x } else { y },
+        "arith.minsi" => if sx <= sy { x } else { y },
+        _ => return None,
+    };
+    Some(result & k)
+}
+
 fn result_type(m: &Matchers<'_>, op: OpId) -> Option<TypeId> {
     match m.results(op).as_slice() {
         [r] => Some(m.module.value(*r).ty),
@@ -93,7 +161,17 @@ fn binary(m: &Matchers<'_>, op: OpId, name: &str) -> Option<FoldOutcome> {
         return None;
     }
     let bits = width(m, ty)?;
-    let (x, y) = (unsigned(&m.const_value(a)?, bits), unsigned(&m.const_value(b)?, bits));
+    if (1..=64).contains(&bits) {
+        // the common widths: plain machine arithmetic, no big integers made on the way
+        return small_binary(m, name, ty, bits, m.const_i128(a)?, m.const_i128(b)?);
+    }
+    let result = wide_compute(name, bits, &m.const_value(a)?, &m.const_value(b)?)?;
+    Some(FoldOutcome::Constants(vec![constant(m, ty, bits, &result)]))
+}
+
+/// [`small_compute`] for any width, in big integers; the result is its unsigned reading.
+fn wide_compute(name: &str, bits: u32, a: &Integer, b: &Integer) -> Option<Integer> {
+    let (x, y) = (unsigned(a, bits), unsigned(b, bits));
     let (sx, sy) = (signed(&x, bits), signed(&y, bits));
     let shift = || y.to_u32().filter(|s| *s < bits);
 
@@ -122,7 +200,7 @@ fn binary(m: &Matchers<'_>, op: OpId, name: &str) -> Option<FoldOutcome> {
         "arith.minsi" => if sx <= sy { x } else { y },
         _ => return None,
     };
-    Some(FoldOutcome::Constants(vec![constant(m, ty, bits, &result)]))
+    Some(unsigned(&result, bits))
 }
 
 fn compare(m: &Matchers<'_>, op: OpId) -> Option<FoldOutcome> {
@@ -136,12 +214,30 @@ fn compare(m: &Matchers<'_>, op: OpId) -> Option<FoldOutcome> {
     if width(m, result_ty)? != 1 {
         return None;
     }
-    let (x, y) = (unsigned(&m.const_value(a)?, bits), unsigned(&m.const_value(b)?, bits));
-    let (sx, sy) = (signed(&x, bits), signed(&y, bits));
     let predicate = match m.attr(op, "predicate")? {
         AttrValue::Str(s, _) => m.module.get_string(*s),
         _ => return None,
     };
+    if (1..=64).contains(&bits) {
+        let (x, y) = (m.const_i128(a)? as u64 & mask(bits), m.const_i128(b)? as u64 & mask(bits));
+        let (sx, sy) = (sign_extend(x, bits), sign_extend(y, bits));
+        let holds = match predicate {
+            "eq" => x == y,
+            "ne" => x != y,
+            "slt" => sx < sy,
+            "sle" => sx <= sy,
+            "sgt" => sx > sy,
+            "sge" => sx >= sy,
+            "ult" => x < y,
+            "ule" => x <= y,
+            "ugt" => x > y,
+            "uge" => x >= y,
+            _ => return None,
+        };
+        return Some(FoldOutcome::Constants(vec![small_constant(m, result_ty, 1, holds as u64)]));
+    }
+    let (x, y) = (unsigned(&m.const_value(a)?, bits), unsigned(&m.const_value(b)?, bits));
+    let (sx, sy) = (signed(&x, bits), signed(&y, bits));
     let holds = match predicate {
         "eq" => x == y,
         "ne" => x != y,
@@ -172,5 +268,36 @@ fn select(m: &Matchers<'_>, op: OpId) -> FoldOutcome {
             FoldOutcome::Values(vec![v])
         }
         _ => FoldOutcome::None,
+    }
+}
+
+#[cfg(test)]
+mod arithmetic_tests {
+    use super::*;
+
+    /// The machine arithmetic for widths up to 64 must agree with the big-integer path.
+    #[test]
+    fn small_and_wide_arithmetic_agree() {
+        const OPS: &[&str] = &[
+            "arith.addi", "arith.subi", "arith.muli", "arith.andi", "arith.ori", "arith.xori", "arith.shli",
+            "arith.shrui", "arith.shrsi", "arith.divui", "arith.remui", "arith.divsi", "arith.remsi", "arith.maxui",
+            "arith.minui", "arith.maxsi", "arith.minsi",
+        ];
+        let samples: [i128; 14] = [0, 1, 2, 3, 7, 8, -1, -2, -128, 127, 255, i32::MAX as i128, i64::MIN as i128, u64::MAX as i128];
+        for bits in [1u32, 2, 7, 8, 16, 31, 32, 33, 63, 64] {
+            for &name in OPS {
+                for &a in &samples {
+                    for &b in &samples {
+                        let small = small_compute(name, bits, a, b);
+                        let wide = wide_compute(name, bits, &Integer::from(a), &Integer::from(b));
+                        assert_eq!(
+                            small.map(Integer::from),
+                            wide,
+                            "{name} on {a} and {b}, {bits} bits"
+                        );
+                    }
+                }
+            }
+        }
     }
 }

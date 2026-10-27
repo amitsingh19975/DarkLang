@@ -141,6 +141,24 @@ impl<'a> Matchers<'a> {
         }
     }
 
+    /// [`const_value`](Self::const_value) as an `i128`, without making an `Integer` of it: `None`
+    /// when `v` is not an integer or boolean constant, or does not fit.
+    pub fn const_i128(&self, v: ValueId) -> Option<i128> {
+        let op = self.defining_op(v)?;
+        if !self.module.op(op).flags.contains(OpFlags::IS_CONST) {
+            return None;
+        }
+        let mut value = self.attr(op, "value")?;
+        loop {
+            match value {
+                AttrValue::Int(id, _) => return self.module.integer(*id)?.to_i128(),
+                AttrValue::Bool(b, _) => return Some(*b as i128),
+                AttrValue::Typed { value: inner, .. } => value = self.ctx.get_attr(*inner)?,
+                _ => return None,
+            }
+        }
+    }
+
     /// The value of a boolean constant (`true`, `false : i1`, or an `i1` written `0` or `1`).
     pub fn const_bool(&self, v: ValueId) -> Option<bool> {
         let value = self.const_value(v)?;

@@ -8,6 +8,7 @@ use std::{
     time::Instant,
 };
 
+use dark_lang_adt::sync_bump::SyncBump;
 use dark_lang_diagnostics::{code_registry::DiagnosticCodeRegistry, consumer::Consumer};
 use rayon::prelude::*;
 
@@ -107,6 +108,7 @@ impl PassManager {
             codes,
             instrument: &self.instrument,
             counts: &counts,
+            scratch: SyncBump::new(),
             passes_run: &run,
             passes_changed: &changed,
             keep_going: self.keep_going,
@@ -152,6 +154,9 @@ struct Shared<'a> {
     codes: &'a Arc<DiagnosticCodeRegistry>,
     instrument: &'a InstrumentManager,
     counts: &'a DiagCounts,
+    /// The memory passes take their temporaries from; each invocation works in a scratch arena
+    /// of this one and gives it back, so threads never share a cursor and memory is reused.
+    scratch: SyncBump,
     passes_run: &'a AtomicUsize,
     passes_changed: &'a AtomicUsize,
     keep_going: bool,
@@ -448,6 +453,8 @@ fn invoke(
 
     let started = Instant::now();
     let before = log.len();
+    // taken for this invocation and given back when `invoke` returns, whatever the pass did with it
+    let scratch = shared.scratch.scratch();
     let mut cx = PassCx {
         ctx: shared.ctx,
         module: access,
@@ -458,6 +465,7 @@ fn invoke(
         consumer: shared.consumer,
         codes: shared.codes,
         counts: shared.counts,
+        scratch: &scratch,
         pass: name,
         effect,
         target,

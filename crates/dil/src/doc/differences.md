@@ -22,8 +22,7 @@
 - **Symbols**: tables, `@a::@b` lookup, `E063`/`E064` with "first defined here".
 - **Generic functions and types**: `func.func @f<T: integer>`, `type.def`, user traits, `where`.
 - **Locations** are aliasable (`#loc`), and each diagnostic marks the whole construct.
-- **A standard check pipeline** (`verify-structure, target-eval, fold-constants, scf-if-dce,
-  verify-dialects`): code for another target is removed before the dialects check it (see
+- **A standard check pipeline** (`verify-structure, simplify, verify-dialects`): code for another target is removed before the dialects check it (see
   [`verify`](crate::doc::verify)).
 - **Target queries**: `target.is {arch = "aarch64", os = "linux"}` and
   `func.func @f() #{target = {...}}`, which erases the function on other targets.

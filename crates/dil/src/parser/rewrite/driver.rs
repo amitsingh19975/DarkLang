@@ -1,5 +1,6 @@
 //! The greedy driver: apply patterns until nothing applies.
 
+use dark_lang_adt::sync_bump::SyncBump;
 use rayon::prelude::*;
 
 use crate::parser::{
@@ -86,6 +87,7 @@ pub fn apply_patterns_greedily(
 ) -> PassResult<GreedyResult> {
     // a plain reference: it does not borrow `cx`, which the editor is about to
     let ctx: &Context = cx.ctx;
+    let scratch: &SyncBump = cx.scratch;
     let mut result = GreedyResult::default();
     let mut stats: Vec<(&'static str, u64)> = Vec::new();
     let mut worklist = Worklist::default();
@@ -93,7 +95,7 @@ pub fn apply_patterns_greedily(
 
     {
         let editor = cx.edit()?;
-        let mut rw = Rewriter::new(editor, ctx, &mut worklist, &mut touched);
+        let mut rw = Rewriter::new(editor, ctx, &mut worklist, &mut touched, scratch);
         let mut rounds = 0;
         'rounds: loop {
             if rounds >= config.max_iterations {
@@ -144,7 +146,7 @@ fn seed(
     can_fold: bool,
     config: &GreedyConfig,
 ) -> Vec<OpId> {
-    let ops = ops_under(module, target);
+    let ops = crate::parser::ir::walk::ops_under(module, target);
     if !config.prefilter || can_fold {
         return ops;
     }
@@ -162,28 +164,6 @@ fn seed(
     } else {
         ops.into_iter().filter(wanted).collect()
     }
-}
-
-/// Every op nested under `root` (not `root` itself), in program order.
-fn ops_under(module: &Module, root: OpId) -> Vec<OpId> {
-    let mut found = Vec::new();
-    let mut pending: Vec<OpId> = Vec::new();
-    push_children(module, root, &mut pending);
-    while let Some(op) = pending.pop() {
-        found.push(op);
-        push_children(module, op, &mut pending);
-    }
-    found
-}
-
-fn push_children(module: &Module, op: OpId, stack: &mut Vec<OpId>) {
-    let start = stack.len();
-    for &region in &module.op(op).regions {
-        for &block in &module.region(region).blocks {
-            stack.extend(module.block_ops(block));
-        }
-    }
-    stack[start..].reverse();
 }
 
 /// One op: erase if dead, fold if it can, else the first pattern that applies. Whether it changed
@@ -271,14 +251,12 @@ fn try_fold(rw: &mut Rewriter<'_, '_>, op: OpId, folder: &dyn Folder) -> bool {
                     None => return false,
                 }
             }
-            let values: Vec<_> = specs
-                .into_iter()
-                .map(|spec| {
-                    let made = rw.create_before(op, spec);
-                    rw.results(made)[0]
-                })
-                .collect();
-            rw.replace(op, &values).is_some()
+            let mut values = dark_lang_adt::sync_bump::ArenaVec::with_capacity_in(specs.len(), rw.scratch());
+            for spec in specs {
+                let made = rw.create_before(op, spec);
+                values.push(rw.results(made)[0]);
+            }
+            rw.replace(op, values.as_slice()).is_some()
         }
     }
 }

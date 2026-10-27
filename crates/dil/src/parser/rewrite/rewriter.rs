@@ -4,6 +4,7 @@
 //! pattern author should never have to think about consistent: the use index and the mutation log
 //! (through the `Editor` underneath) and the worklist (which ops to look at again).
 
+use dark_lang_adt::sync_bump::SyncBump;
 use smallvec::SmallVec;
 
 use crate::parser::{
@@ -62,6 +63,7 @@ pub struct Rewriter<'e, 'd> {
     /// Ops the pattern being applied touched. Queued when it finishes, so an op touched five times
     /// is queued once and a pattern that does not apply queues nothing.
     pub(crate) touched: &'d mut Vec<OpId>,
+    scratch: &'d SyncBump,
 }
 
 impl<'e, 'd> Rewriter<'e, 'd> {
@@ -70,8 +72,16 @@ impl<'e, 'd> Rewriter<'e, 'd> {
         ctx: &'d Context,
         worklist: &'d mut Worklist,
         touched: &'d mut Vec<OpId>,
+        scratch: &'d SyncBump,
     ) -> Self {
-        Rewriter { editor, ctx, worklist, touched }
+        Rewriter { editor, ctx, worklist, touched, scratch }
+    }
+
+    /// Memory for a pattern's temporaries (`ArenaVec::new_in(rw.scratch())`): freed with the pass,
+    /// not one by one. The reference does not borrow the rewriter, so such a list can be built
+    /// and then used while the pattern edits.
+    pub fn scratch(&self) -> &'d SyncBump {
+        self.scratch
     }
 
     // MARK: Reading
