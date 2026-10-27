@@ -262,8 +262,14 @@ pub mod diganostic_error {
         InfiniteType("E062", name: &str) {
             msg: ["infinitely-sized recursive type " code(name) "; recursion must pass through a pointer (" code("!ptr") ")"]
         };
-        UnresolvedSymbol("E063", name: &str) { msg: ["unresolved symbol " ident(name) "; no such symbol in scope"] };
-        DuplicateSymbol("E064", name: &str) { msg: ["duplicate symbol " ident(name) " in this scope; symbol names must be unique"] };
+        UnresolvedSymbol("E063", name: &str) {
+            msg: ["unresolved symbol " ident(name) "; no such symbol in scope"]
+            , help: ["a name must be defined in the table where it is looked up" "\ncheck the spelling, or define it before using it"]
+        };
+        DuplicateSymbol("E064", name: &str) {
+            msg: ["duplicate symbol " ident(name) " in this scope; symbol names must be unique"]
+            , help: ["a symbol table maps each name to one thing" "\nrename one of them, or put one in its own " code("module")]
+        };
         CallArityMismatch("E065", callee: &str, expected: &str, got: usize) {
             msg: [ident(callee) " expects " expected(expected) " argument(s), got " found(got)]
         };
@@ -273,11 +279,19 @@ pub mod diganostic_error {
         MissingTerminator("E067", label: &str) { msg: ["block " ident(label) " does not end in a terminator"] };
         BranchArgArity("E068", label: &str, got: usize, expected: usize) {
             msg: ["branch to " ident(label) " passes " found(got) " argument(s), but the block declares " expected(expected)]
+            , help: ["a block's arguments are its inputs: every branch to it supplies each one"
+                     "\nwrite them after the block name: " code("cf.br ^bb1(%a, %b : i32, i32)")]
         };
         BranchArgType("E069", arg: &str, label: &str, expected: &str, found: &str) {
             msg: ["branch argument " code(arg) " to " ident(label) ": expected " expected(expected) ", found " found(found)]
+            , help: ["each value passed to a block must have the type of the argument it fills"]
         };
-        SsaNotDominated("E070", name: &str) { msg: ["use of " ident(name) " is not dominated by its definition"] };
+        SsaNotDominated("E070", name: &str) {
+            msg: ["use of " ident(name) " is not dominated by its definition"]
+            , help: ["a value can only be used where its definition is sure to have run"
+                     "\nthat is after it in the same block, in a block it dominates, or in a region nested in either"
+                     "\nto carry it across other paths, pass it as a block argument"]
+        };
         UnknownField("E071", field: &str, agg: &str) { msg: ["no field " code(field) " on " code(agg)] };
         FieldTypeMismatch("E072", field: &str, agg: &str, actual: &str, expected: &str) {
             msg: ["field " code(field) " of " code(agg) " has type " found(actual) ", not " expected(expected)]
@@ -375,8 +389,144 @@ pub mod diganostic_error {
         GenericArgCount("E102", callee: &str, expected: usize, got: usize) {
             msg: [ident(callee) " has " expected(expected) " generic parameter(s), but " found(got) " were given"]
         };
-        MissingElse("E104", op: &str) {
-            msg: [code(op) " with results needs an " code("else") " region that yields them too"]
+        EmptyBlock("E125") {
+            msg: ["this block is empty"]
+            , help: ["every block ends in exactly one terminator: a branch, a return or a yield" "\nadd one, or remove the block"]
+        };
+        NoTerminator("E126") {
+            msg: ["this block does not end in a terminator"]
+            , help: ["control has to go somewhere when a block ends"
+                     "\nend it with a branch (" code("cf.br") "), a return (" code("func.return") ") or a yield (" code("scf.yield") ")"]
+        };
+        TerminatorInMiddle("E127", op: &str) {
+            msg: [code(op) " ends the block, but ops follow it"]
+            , help: ["nothing after a terminator can run" "\nmove it to the end of the block, or split the block"]
+        };
+        BranchTargetMissing("E128") {
+            msg: ["this branch goes to a block that does not exist"]
+            , help: ["name a block of the same region: " code("cf.br ^bb1")]
+        };
+        BranchLeavesRegion("E129") {
+            msg: ["this branch goes to a block of another region"]
+            , help: ["a branch stays inside its region"
+                     "\nto leave one, use the op that owns it: " code("func.return") " or " code("scf.yield")]
+        };
+        ReadsUndefined("E130") {
+            msg: ["this reads a value that was never defined"]
+            , help: ["define a value before using it" "\nas the result of an op, or as a block or function argument"]
+        };
+        EscapesIsolation("E131", boundary: &str) {
+            msg: ["this uses a value defined outside " code(boundary) ", which cannot see outside itself"]
+            , help: ["an op that is isolated from above only sees what is inside it" "\npass the value in as an argument, or define it inside"]
+        };
+        AsmBodyArgs("E132") {
+            msg: ["an asm body takes no block arguments"]
+            , help: ["values enter an asm block through " code("ins(x0 = %a)") ", not through block arguments"]
+        };
+        AsmBodyValues("E133") {
+            msg: ["an asm body holds no SSA values"]
+            , help: ["values enter the block through " code("ins(x0 = %a)") " and leave through " code("outs(x0 : i64)")]
+        };
+        ErasedTypeDef("E134") {
+            msg: ["a type here applies a " code("type.def") " that no longer exists"]
+            , help: ["keep the definition, or replace this type"]
+        };
+        AsmNoArch("E135") {
+            msg: ["this asm block names no architecture"]
+            , help: ["write the architecture right after " code("asm.block") ":" "\n  " code("asm.block aarch64 ins(x0 = %a) outs(x0 : i64) { ... }")]
+        };
+        AsmWrongArch("E136", arch: &str, target: &str) {
+            msg: ["this " code(arch) " assembly is in a module for " code(target)]
+            , help: ["assembly only runs on its own architecture, so it must be gone on other targets"
+                     "\n  1  put the block in a " code("target.if") " that names " code(arch)
+                     "\n  2  or build it only when compiling for " code(arch)]
+        };
+        AsmDuplicateLabel("E137", name: &str) {
+            msg: ["the label " code(name) " is defined twice in this block"]
+            , help: ["labels are local to the block and must be unique" "\nrename one, or use a numeric label (" code("1:") " with " code("1b") " and " code("1f") "), which may repeat"]
+        };
+        AsmClassMissing("E138", name: &str) {
+            msg: ["the virtual register " code(name) " needs a class"]
+            , help: ["the class tells the allocator which kind of register to choose" "\nwrite it before the name: " code("ins(gp64 $a = %a)")]
+        };
+        AsmUnknownClass("E139", word: &str) {
+            msg: [code(word) " is not a register class of this architecture"]
+            , help: ["a class names a family of registers the allocator may pick from"]
+        };
+        AsmBoundTwice("E140", name: &str) {
+            msg: [code(name) " is bound twice as an input"]
+            , help: ["a register holds one input" "\nbind each register once, or use a virtual register and let the allocator choose"]
+        };
+        AsmClassConflict("E141", name: &str) {
+            msg: [code(name) " is declared with two different classes"]
+            , help: ["a virtual register has one class" "\nuse the same class everywhere it is declared"]
+        };
+        AsmNotRegister("E142", name: &str) {
+            msg: [code(name) " is not a register of this architecture"]
+            , help: ["registers are written the way the architecture's assembler writes them"]
+        };
+        AsmCannotClobber("E143", name: &str) {
+            msg: [code(name) " cannot be clobbered"]
+            , help: ["a clobber is a register the block changes, or " code("memory") " or a flag register"
+                     "\n" code("clobbers(x9, memory)") " adds to what is inferred from the body"
+                     "\n" code("clobbers exact(...)") " replaces it"]
+        };
+        AsmUndeclaredVirtual("E144", name: &str) {
+            msg: ["the virtual register " code(name) " is not declared"]
+            , help: ["a virtual register is declared where the block binds values"
+                     "\nfor an input: " code("ins(gp64 $a = %v)") "; for a result: " code("outs(gp64 $a : i64)")]
+        };
+        AsmNotPrefix("E145", prefix: &str) {
+            msg: [code(prefix) " is not an instruction prefix of this architecture"]
+        };
+        AsmUnknownMnemonic("E146", written: &str, arch: &str) {
+            msg: [code(written) " is not in the instruction table of " code(arch)]
+            , help: ["a misspelling, or an assembler alias the table cannot see" "\nthe table lists encodings, not aliases"]
+        };
+        AsmOperandCount("E147", written: &str, wanted: &str, found: usize) {
+            msg: [code(written) " takes " expected(wanted) " operand(s), found " found(found)]
+            , help: ["an instruction has a fixed shape: the table lists each form"]
+        };
+        AsmOperandWrong("E148", position: usize, written: &str, wanted: &str) {
+            msg: ["operand " val(position) " of " code(written) " should be " expected(wanted)]
+            , help: ["each form of an instruction fixes the kind of every operand"]
+        };
+        CalleeRemoved("E149", callee: &str, triple: &str) {
+            msg: ["the callee " ident(callee) " does not exist for the target " code(triple)]
+            , help: ["it was removed because its " code("target") " attribute does not hold for this target"
+                     "\n  1  give the caller the same " code("target") " attribute"
+                     "\n  2  or call it from inside a " code("target.if") " that selects the same targets"]
+        };
+        QueryEmpty("E150") {
+            msg: ["this target query asks nothing"]
+            , help: ["list what the target must be: " code("{arch = \"aarch64\"}") "\nseveral properties must all hold: " code("{arch = \"aarch64\", os = \"linux\"}")]
+        };
+        QueryNotAValue("E151", key: &str) {
+            msg: ["the value of " code(key) " must be a string, or a number for " code("pointer_width")]
+            , help: ["write the value the property can have, or a list of them"]
+        };
+        QueryUnknownKey("E152", key: &str) {
+            msg: [code(key) " is not a property of the target"]
+            , help: ["a query names properties of the target" "\nsuch as arch, os, family, cpu, feature, pointer_width"]
+        };
+        QueryBadValue("E153", key: &str, value: &str) {
+            msg: [code(value) " is not a value of the target property " code(key)]
+            , help: ["each property has its own values" "\na value may be a list (any of them) or start with " code("!") " (not)"]
+        };
+        TraitNotGuaranteed("E154", param: &str, op: &str, needed: &str, declared: &str) {
+            msg: [code(param) " is only known to be " code(declared) ", but " code(op) " needs " expected(needed)]
+            , help: ["a parameter with a bound promises only what its bound promises"
+                     "\nto fix it, change one side:"
+                     "\n  1  strengthen the bound: " code("<T: ") expected(needed) code(">")
+                     "\n  2  or drop the bound, so " code(param) " is universal and each use is checked when it is instantiated"]
+        };
+        InstantiationFails("E155", callee: &str, binding: &str) {
+            msg: ["instantiating " ident(callee) " with " code(binding) " fails"]
+            , help: ["a parameter written without a bound accepts anything where the function is written"
+                     "\nits uses are checked when it is replaced by a real type, and this one does not fit"
+                     "\nto fix it, change one side:"
+                     "\n  1  bound the parameter, so the mistake shows where the function is written: " code("<T: integer>")
+                     "\n  2  or call it with a type that every use in the body accepts"]
         };
         InvalidAffine("E105", why: &str) {
             msg: ["invalid affine expression: " val(why)]

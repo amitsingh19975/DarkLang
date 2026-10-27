@@ -24,6 +24,7 @@ use crate::parser::{
 mod convert;
 mod cst_parser;
 mod dump;
+mod instantiate;
 
 #[derive(Debug, Default)]
 pub struct FuncDialect;
@@ -114,10 +115,11 @@ impl FuncDialect {
         };
         if module.symbols.resolve(module, &use_).is_err() {
             let name: Vec<String> = path.iter().map(|&id| format!("@{}", module.get_ident(id))).collect();
-            cx.error_with_help(
+            crate::parser::verify::report_diag(
+                cx,
                 call,
-                format!("the callee {} does not exist for the target `{}`", name.join("::"), module.target.triple.llvm_string()),
-                "it was removed because its `target` attribute does not hold for this target: call it from a function with the same `target` attribute, or from inside a `target.if` that selects the same targets",
+                crate::parser::verify::Severity::Error,
+                dark_lang_diagnostics::errors::diganostic_error::CalleeRemoved::diag(&name.join("::"), &module.target.triple.llvm_string()),
             );
         }
     }
@@ -131,5 +133,7 @@ impl crate::parser::verify::TypeVerify for FuncDialect {
                 crate::parser::verify::check_return(cx, op);
             }
         }
+        // a generic function used with real types: each unbound parameter's uses are checked now
+        instantiate::verify_instantiations(cx, ops);
     }
 }

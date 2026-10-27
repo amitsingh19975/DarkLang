@@ -111,44 +111,47 @@ impl IrDialect for ArithDialect {
 impl crate::parser::verify::TypeVerify for ArithDialect {
     /// The ops no description covers: a comparison gives an `i1` (or a shaped one) from two
     /// operands of one type, and a `select` picks between two values of the result's type.
-    fn verify_types(&self, cx: &crate::parser::verify::VerifyCx<'_>, ops: &[crate::parser::ir::ids::OpId]) {
-        use crate::parser::{declarative::Constraint, verify::{bool_like, holds, type_string}};
+    fn type_findings(
+        &self,
+        env: &crate::parser::verify::TypeEnv<'_>,
+        op: crate::parser::ir::ids::OpId,
+        out: &mut Vec<crate::parser::verify::Finding>,
+    ) {
+        use crate::parser::{declarative::Constraint, ir::traits::Satisfaction, verify::{Finding, bool_like}};
         use dark_lang_diagnostics::errors::diganostic_error::{OperandTypeMismatch, ResultTypeMismatch};
-        let (module, ctx) = (cx.module(), cx.ctx());
-        for &op in ops {
-            let data = module.op(op);
-            let name = module.get_string(data.name);
-            let Some(class) = classify(name) else { continue };
-            let ty = |i: usize| data.operands.get(i).map(|u| module.value(u.value).ty);
-            let result = data.results.first().map(|(v, _)| module.value(*v).ty);
-            let (constraint, operands, expected): (Constraint, &[usize], Option<crate::parser::ir::ids::TypeId>) = match class {
-                OpClass::CmpI => (Constraint::IntLike, &[0, 1], ty(0).map(|t| bool_like(ctx, t))),
-                OpClass::CmpF => (Constraint::FloatLike, &[0, 1], ty(0).map(|t| bool_like(ctx, t))),
-                OpClass::Select => (Constraint::Any, &[1, 2], ty(1)),
-                _ => continue,
-            };
-            if class == OpClass::Select {
-                if let Some(c) = ty(0) {
-                    if !holds(ctx, Constraint::I1Like, c) {
-                        cx.diagnostics().error_at(op, OperandTypeMismatch::diag(&crate::parser::utils::operand_label(module, data.operands[0].value, 0), name, "i1", &type_string(cx, c)));
-                    }
+        let module = env.module;
+        let data = module.op(op);
+        let name = module.get_string(data.name);
+        let Some(class) = classify(name) else { return };
+        let ty = |i: usize| data.operands.get(i).map(|u| env.ty(u.value));
+        let result = data.results.first().map(|(v, _)| env.ty(*v));
+        let label = |i: usize| crate::parser::utils::operand_label(module, data.operands[i].value, i);
+        let (constraint, operands, expected): (Constraint, &[usize], Option<crate::parser::ir::ids::TypeId>) = match class {
+            OpClass::CmpI => (Constraint::IntLike, &[0, 1], ty(0).map(|t| bool_like(env.ctx, t))),
+            OpClass::CmpF => (Constraint::FloatLike, &[0, 1], ty(0).map(|t| bool_like(env.ctx, t))),
+            OpClass::Select => (Constraint::Any, &[1, 2], ty(1)),
+            _ => return,
+        };
+        if class == OpClass::Select {
+            if let Some(c) = ty(0) {
+                if env.satisfies(Constraint::I1Like, c) == Satisfaction::No {
+                    out.push(Finding { op, diag: OperandTypeMismatch::diag(&label(0), name, "i1", &env.show(c)) });
                 }
             }
-            let first = ty(operands[0]);
-            for &i in operands {
-                let Some(t) = ty(i) else { continue };
-                if Some(t) != first {
-                    let want = first.map(|f| type_string(cx, f)).unwrap_or_default();
-                    cx.diagnostics().error_at(op, OperandTypeMismatch::diag(&crate::parser::utils::operand_label(module, data.operands[i].value, i), name, &want, &type_string(cx, t)));
-                } else if !holds(ctx, constraint, t) {
-                    cx.diagnostics().error_at(op, OperandTypeMismatch::diag(&crate::parser::utils::operand_label(module, data.operands[i].value, i), name, constraint.describe(), &type_string(cx, t)));
-                }
+        }
+        let first = ty(operands[0]);
+        for &i in operands {
+            let Some(t) = ty(i) else { continue };
+            if Some(t) != first {
+                let want = first.map(|f| env.show(f)).unwrap_or_default();
+                out.push(Finding { op, diag: OperandTypeMismatch::diag(&label(i), name, &want, &env.show(t)) });
+            } else if let Some(diag) = env.constraint_diag(constraint, t, &label(i), name) {
+                out.push(Finding { op, diag });
             }
-            if let (Some(expected), Some(actual)) = (expected, result) {
-                if expected != actual {
-                    cx.diagnostics()
-                        .error_at(op, ResultTypeMismatch::diag(0, name, &type_string(cx, expected), &type_string(cx, actual)));
-                }
+        }
+        if let (Some(expected), Some(actual)) = (expected, result) {
+            if expected != actual {
+                out.push(Finding { op, diag: ResultTypeMismatch::diag(0, name, &env.show(expected), &env.show(actual)) });
             }
         }
     }

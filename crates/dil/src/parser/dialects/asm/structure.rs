@@ -14,6 +14,9 @@
 //! are not checked.
 
 use ahash::AHashMap;
+use dark_lang_diagnostics::errors::diganostic_error::{
+    AsmBoundTwice, AsmCannotClobber, AsmClassMissing, AsmNotPrefix, AsmNotRegister, AsmUndeclaredVirtual, AsmUnknownClass,
+};
 
 use crate::parser::{
     cst::asm::{AsmArch, AsmArg, BlockInst},
@@ -23,7 +26,7 @@ use crate::parser::{
         operands::{AsmMem, AsmMemTerm, AsmOperand},
     },
     utils::closest_match,
-    verify::{Severity, VerifyCx, report, report_diag},
+    verify::{Severity, VerifyCx, report_diag, with_detail},
 };
 
 use super::verify::{BINDING_SYNTAX, SPECIAL_CLOBBERS, binding, has_attr, list_attr, str_attr};
@@ -46,33 +49,31 @@ pub(super) fn check_bindings<'m>(cx: &VerifyCx<'m>, block: OpId, arch: &dyn AsmA
             let Some((reg, class)) = binding(cx, entry) else { continue };
             if let Some(name) = reg.strip_prefix('$') {
                 match class {
-                    None => report(
+                    None => report_diag(
                         cx,
                         block,
                         Severity::Error,
-                        format!("the virtual register `${name}` needs a class"),
-                        Some(format!("write the class before the name: `{} {} ${name} = ...`", if is_input { "ins(" } else { "outs(" }, class_example(arch))),
+                        with_detail(AsmClassMissing::diag(&format!("${name}")), format!("a class such as `{}`", class_example(arch))),
                     ),
-                    Some(word) if !arch.is_reg_class(word) => report(
+                    Some(word) if !arch.is_reg_class(word) => report_diag(
                         cx,
                         block,
                         Severity::Error,
-                        format!("`{word}` is not a register class of this architecture"),
-                        Some(format!("write a class such as `{}`", class_example(arch))),
+                        with_detail(AsmUnknownClass::diag(word), format!("write a class such as `{}`", class_example(arch))),
                     ),
                     Some(_) => {}
                 }
                 if virtuals.insert(reg, ()).is_some() && is_input {
-                    report(cx, block, Severity::Error, format!("`{reg}` is bound twice as an input"), Some("a register holds one input: bind each name once".into()));
+                    report_diag(cx, block, Severity::Error, AsmBoundTwice::diag(reg));
                 }
             } else {
                 if !arch.is_register(reg) {
-                    report(cx, block, Severity::Error, format!("`{reg}` is not a register of this architecture"), Some(register_syntax(arch).into()));
+                    report_diag(cx, block, Severity::Error, with_detail(AsmNotRegister::diag(reg), register_syntax(arch)));
                     continue;
                 }
                 if is_input {
                     if bound_inputs.contains(&reg) {
-                        report(cx, block, Severity::Error, format!("the register `{reg}` is bound twice as an input"), Some(format!("a register holds one input: bind each register once. {BINDING_SYNTAX}")));
+                        report_diag(cx, block, Severity::Error, with_detail(AsmBoundTwice::diag(reg), BINDING_SYNTAX));
                     }
                     bound_inputs.push(reg);
                 }
@@ -95,13 +96,8 @@ pub(super) fn check_clobbers(cx: &VerifyCx<'_>, block: OpId, arch: &dyn AsmArch)
         let AttrValue::Str(name, _) = entry else { continue };
         let name = cx.module().get_string(*name);
         if !arch.is_register(name) && !SPECIAL_CLOBBERS.contains(&name.to_ascii_lowercase().as_str()) {
-            report(
-                cx,
-                block,
-                Severity::Error,
-                format!("`{name}` cannot be clobbered: it is neither a register of this architecture nor `memory` or a flag register"),
-                Some(format!("{}; the specials are {}", register_syntax(arch), SPECIAL_CLOBBERS.join(", "))),
-            );
+            let diag = with_detail(AsmCannotClobber::diag(name), format!("{}; the specials are {}", register_syntax(arch), SPECIAL_CLOBBERS.join(", ")));
+            report_diag(cx, block, Severity::Error, diag);
         }
     }
 }
@@ -109,16 +105,10 @@ pub(super) fn check_clobbers(cx: &VerifyCx<'_>, block: OpId, arch: &dyn AsmArch)
 fn check_register(cx: &VerifyCx<'_>, inst: OpId, name: &str, arch: &dyn AsmArch, virtuals: &AHashMap<&'static str, ()>) {
     if name.starts_with('$') {
         if !virtuals.contains_key(name) {
-            report(
-                cx,
-                inst,
-                Severity::Error,
-                format!("the virtual register `{name}` is not declared in `ins(...)` or `outs(...)`"),
-                Some(format!("declare it with a class: `ins({} {name} = %v)` for an input or `outs({} {name} : i32)` for a result", class_example(arch), class_example(arch))),
-            );
+            report_diag(cx, inst, Severity::Error, AsmUndeclaredVirtual::diag(name));
         }
     } else if !arch.is_register(name) {
-        report(cx, inst, Severity::Error, format!("`{name}` is not a register of this architecture"), Some(register_syntax(arch).into()));
+        report_diag(cx, inst, Severity::Error, with_detail(AsmNotRegister::diag(name), register_syntax(arch)));
     }
 }
 
@@ -157,7 +147,7 @@ pub(super) fn check_instruction(cx: &VerifyCx<'_>, inst: OpId, arch: &dyn AsmArc
         if let AttrValue::Str(p, _) = prefix {
             let p = module.get_string(*p);
             if !arch.is_prefix(p) {
-                report(cx, inst, Severity::Error, format!("`{p}` is not an instruction prefix of this architecture"), Some("this architecture has no instruction prefixes".into()));
+                report_diag(cx, inst, Severity::Error, with_detail(AsmNotPrefix::diag(p), "this architecture has no instruction prefixes"));
             }
         }
     }

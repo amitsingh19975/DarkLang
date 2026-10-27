@@ -32,9 +32,14 @@ use dark_lang_diagnostics::{
     annotated_string::AnnotatedString,
     errors::{
         Diag,
-        diganostic_error::{AsmImmediateRange, InstructionNeedsFeature, RegisterTooNarrow, UnknownCore},
+        diganostic_error::{
+            AsmBoundTwice, AsmCannotClobber, AsmClassConflict, AsmClassMissing, AsmDuplicateLabel, AsmImmediateRange, AsmNoArch,
+            AsmNotPrefix, AsmNotRegister, AsmOperandCount, AsmOperandWrong, AsmUndeclaredVirtual, AsmUnknownClass,
+            AsmUnknownMnemonic, AsmWrongArch, InstructionNeedsFeature, RegisterTooNarrow, UnknownCore,
+        },
     },
 };
+use dark_lang_common::index::Index as _;
 use dark_lang_isa::{Given, Isa, OperandCheck};
 
 use crate::parser::{
@@ -46,7 +51,8 @@ use crate::parser::{
         operands::{AsmMem, AsmMemTerm, AsmOperand},
     },
     utils::closest_match,
-    verify::{DialectVerify, Severity, VerifyCx, report, report_diag},
+    pass::PassLoc,
+    verify::{DialectVerify, Severity, VerifyCx, report_diag, with_detail},
 };
 use super::{AsmDialect, structure};
 use dark_lang_features::cpu::CpuArch;
@@ -316,24 +322,13 @@ fn verify_block(cx: &VerifyCx<'_>, block: OpId) {
     let diagnostics = cx.diagnostics();
     let module = cx.module();
     let Some(arch_name) = str_attr(cx, block, "arch") else {
-        report(cx, block, Severity::Error, "this asm block names no architecture", Some("write the architecture after `asm.block`: `asm.block aarch64 ins(x0 = %a) outs(x0 : i64) { ... }`".into()));
+        report_diag(cx, block, Severity::Error, AsmNoArch::diag());
         return;
     };
 
     // an architecture that is not the target's survived target folding: it was not guarded
     if check_target && !is_target_arch(arch_name, module.target.arch()) {
-        report(
-            cx,
-            block,
-            Severity::Error,
-            format!(
-                "this `{arch_name}` assembly is in a module for `{}`: guard it with a target check so it is folded away for other targets",
-                module.target.arch()
-            ),
-            Some(format!(
-                "put the block in a `target.if` whose query names `{arch_name}`, so it is removed on other targets; or build it only for `{arch_name}`"
-            )),
-        );
+        report_diag(cx, block, Severity::Error, AsmWrongArch::diag(arch_name, &module.target.arch().to_string()));
         return;
     }
 
@@ -379,13 +374,11 @@ fn verify_block(cx: &VerifyCx<'_>, block: OpId) {
                     // numeric labels are local and may be defined again (`1:` ... `1b`, `1f`)
                     if let Some(name) = str_attr(cx, op, "name").filter(|n| !n.bytes().all(|b| b.is_ascii_digit())) {
                         if labels.insert(name, op).is_some() {
-                            report(
-                                cx,
-                                op,
-                                Severity::Error,
-                                format!("the label `{name}` is defined twice in this block"),
-                                Some("labels are local to the block: rename one, or use a numeric label (`1:` with `1b` and `1f`), which may be defined more than once".into()),
-                            );
+                            let first = labels.get(name).copied();
+                            cx.diagnostics().error_with(op, AsmDuplicateLabel::diag(name), |b| match first {
+                                Some(first) if first != op => b.expected_at_loc(PassLoc::Op(first), "first defined here"),
+                                _ => b,
+                            });
                         }
                     }
                 }
@@ -412,23 +405,13 @@ fn check_bindings(cx: &VerifyCx<'_>, block: OpId, arch: &IsaArch, isa: &Isa<'sta
             };
             if let Some(name) = reg.strip_prefix('$') {
                 let Some(word) = class else {
-                    report(
-                        cx,
-                        block,
-                        Severity::Error,
-                        format!("the virtual register `${name}` needs a class"),
-                        Some(format!("write the class before the name: `{} gp64 ${name} = ...`. Classes: {}", if is_input { "ins(" } else { "outs(" }, arch.class_words().join(", "))),
-                    );
+                    let diag = AsmClassMissing::diag(&format!("${name}"));
+                    report_diag(cx, block, Severity::Error, with_detail(diag, format!("classes: {}", arch.class_words().join(", "))));
                     continue;
                 };
                 let Some(index) = arch.blob_class(word).and_then(|c| isa.reg_class_index(c)) else {
-                    report(
-                        cx,
-                        block,
-                        Severity::Error,
-                        format!("`{word}` is not a register class of this architecture"),
-                        Some(format!("classes: {}", arch.class_words().join(", "))),
-                    );
+                    let diag = with_detail(AsmUnknownClass::diag(word), format!("the classes of this architecture: {}", arch.class_words().join(", ")));
+                    report_diag(cx, block, Severity::Error, diag);
                     continue;
                 };
                 if let Some(ty) = ty {
@@ -437,16 +420,16 @@ fn check_bindings(cx: &VerifyCx<'_>, block: OpId, arch: &IsaArch, isa: &Isa<'sta
                 // an `outs` entry may name a virtual register an `ins` entry declared
                 match virtuals.insert(reg, index) {
                     Some(previous) if is_input && previous != index => {
-                        report(cx, block, Severity::Error, format!("`{reg}` is declared with two different classes"), Some(BINDING_SYNTAX.into()));
+                        report_diag(cx, block, Severity::Error, with_detail(AsmClassConflict::diag(reg), BINDING_SYNTAX));
                     }
                     Some(_) if is_input => {
-                        report(cx, block, Severity::Error, format!("`{reg}` is bound twice as an input"), Some("a register holds one input: bind each name once".into()));
+                        report_diag(cx, block, Severity::Error, AsmBoundTwice::diag(reg));
                     }
                     _ => {}
                 }
             } else {
                 if !arch.is_register(reg) {
-                    report(cx, block, Severity::Error, format!("`{reg}` is not a register of this architecture"), Some(register_help(arch, reg)));
+                    report_diag(cx, block, Severity::Error, with_detail(AsmNotRegister::diag(reg), register_help(arch, reg)));
                     continue;
                 }
                 if let Some(ty) = ty {
@@ -454,7 +437,7 @@ fn check_bindings(cx: &VerifyCx<'_>, block: OpId, arch: &IsaArch, isa: &Isa<'sta
                 }
                 if is_input {
                     if bound_inputs.contains(&reg) {
-                        report(cx, block, Severity::Error, format!("the register `{reg}` is bound twice as an input"), Some("a register holds one input: bind each register once, or use a virtual register (`ins(gp64 $a = %a)`) and let the allocator choose".into()));
+                        report_diag(cx, block, Severity::Error, AsmBoundTwice::diag(reg));
                     }
                     bound_inputs.push(reg);
                 }
@@ -514,16 +497,8 @@ fn check_clobbers(cx: &VerifyCx<'_>, block: OpId, arch: &IsaArch) {
         let AttrValue::Str(name, _) = entry else { continue };
         let name = cx.module().get_string(*name);
         if !arch.is_register(name) && !SPECIAL_CLOBBERS.contains(&name.to_ascii_lowercase().as_str()) {
-            report(
-                cx,
-                block,
-                Severity::Error,
-                format!("`{name}` cannot be clobbered: it is neither a register of this architecture nor `memory` or a flag register"),
-                Some(format!(
-                    "list registers and these specials: {}. `clobbers(x9, memory)` adds to what is inferred from the body; `clobbers exact(...)` replaces it",
-                    SPECIAL_CLOBBERS.join(", ")
-                )),
-            );
+            let diag = with_detail(AsmCannotClobber::diag(name), format!("the specials are {}", SPECIAL_CLOBBERS.join(", ")));
+            report_diag(cx, block, Severity::Error, diag);
         }
     }
 }
@@ -542,13 +517,7 @@ fn register<'n>(
             // MIPS spells its own registers with a `$`: `$t0`, `$sp`
             None if arch.name() == "mips" => Given::AliasReg,
             None => {
-                report(
-                    cx,
-                    inst,
-                    Severity::Error,
-                    format!("the virtual register `{name}` is not declared in `ins(...)` or `outs(...)`"),
-                    Some(format!("declare it with a class: `ins(gp64 {name} = %v)` for an input or `outs(gp64 {name} : i64)` for a result")),
-                );
+                report_diag(cx, inst, Severity::Error, AsmUndeclaredVirtual::diag(name));
                 Given::AliasReg
             }
         };
@@ -560,7 +529,7 @@ fn register<'n>(
     } else if arch.is_alias(name) {
         Given::AliasReg
     } else {
-        report(cx, inst, Severity::Error, format!("`{name}` is not a register of this architecture"), Some(register_help(arch, name)));
+        report_diag(cx, inst, Severity::Error, with_detail(AsmNotRegister::diag(name), register_help(arch, name)));
         Given::AliasReg
     }
 }
@@ -578,7 +547,6 @@ fn check_instruction(
     let (module, _diagnostics) = (cx.module(), cx.diagnostics());
     // what only the table says: an error when strict, a warning otherwise
     let severity = if strict { Severity::Error } else { Severity::Warning };
-    let finding = |message: String, help: Option<String>| report(cx, inst, severity, message, help);
     // the forms of an instruction, as the help for a message about it
     let forms_help = |key: &str| -> Option<String> {
         let forms = isa.describe_forms(key, 6);
@@ -597,7 +565,7 @@ fn check_instruction(
                 } else {
                     format!("prefixes of this architecture: {}", known.join(", "))
                 };
-                report(cx, inst, Severity::Error, format!("`{p}` is not an instruction prefix of this architecture"), Some(help));
+                report_diag(cx, inst, Severity::Error, with_detail(AsmNotPrefix::diag(p), help));
             }
         }
     }
@@ -626,7 +594,7 @@ fn check_instruction(
                 let name = module.get_ident(*id);
                 // `x99` is not a label: the register that does not exist
                 if looks_like_register(isa, name) {
-                    report(cx, inst, Severity::Error, format!("`{name}` is not a register of this architecture"), Some(register_help(isa_arch, name)));
+                    report_diag(cx, inst, Severity::Error, with_detail(AsmNotRegister::diag(name), register_help(isa_arch, name)));
                 }
                 Given::Label
             }
@@ -659,12 +627,25 @@ fn check_instruction(
         // The table has no entry. That is a mistake or an assembler alias (`rdcycle`, `mov` for an
         // `orr`): the table lists encodings, not aliases, so this cannot be an error.
         let known: Vec<&str> = isa.mnemonics().collect();
-        let mut message = format!("`{written}` is not in the instruction table of {}: a misspelling, or an assembler alias this check cannot see", arch.name());
-        if let Some((nearest, _)) = closest_match(&mnemonic, &known, 2) {
-            message.push_str(&format!(" (did you mean `{nearest}`?)"));
+        let nearest = closest_match(&mnemonic, &known, 2).map(|(nearest, _)| nearest);
+        let mut diag = AsmUnknownMnemonic::diag(written, arch.name());
+        if let Some(n) = nearest {
+            diag = with_detail(diag, format!("did you mean `{n}`?"));
+            if let Some(forms) = forms_help(n) {
+                diag = with_detail(diag, forms);
+            }
         }
-        let nearest_forms = closest_match(&mnemonic, &known, 2).and_then(|(nearest, _)| forms_help(nearest));
-        finding(message, nearest_forms);
+        // the mnemonic is the first thing on the line: offer the nearest one in its place
+        let fix = nearest.and_then(|n| {
+            let span = module.op(inst).name_span;
+            span.is_valid().then(|| module.get_token_span(span)).and_then(|t| {
+                crate::parser::utils::replace_tokens_fix(module, t.start_index(), t.start_index(), n, format!("write `{n}`, the closest mnemonic in the table"))
+            })
+        });
+        match severity {
+            Severity::Error => cx.diagnostics().error_with(inst, diag, |b| b.fixes(fix)),
+            Severity::Warning => cx.diagnostics().warning_with(inst, diag, |b| b.fixes(fix)),
+        }
         return;
     };
 
@@ -689,10 +670,18 @@ fn check_instruction(
         OperandCheck::Ok | OperandCheck::UnknownMnemonic => {}
         OperandCheck::Arity { counts } => {
             let wanted = counts.iter().map(usize::to_string).collect::<Vec<_>>().join(" or ");
-            finding(format!("`{written}` takes {wanted} operand(s), found {}", given.len()), forms_help(key));
+            let mut diag = AsmOperandCount::diag(written, &wanted, given.len());
+            if let Some(forms) = forms_help(key) {
+                diag = with_detail(diag, forms);
+            }
+            report_diag(cx, inst, severity, diag);
         }
         OperandCheck::Mismatch { position, wanted } => {
-            finding(format!("operand {} of `{written}` should be {wanted}", position + 1), forms_help(key));
+            let mut diag = AsmOperandWrong::diag(position + 1, written, &wanted.to_string());
+            if let Some(forms) = forms_help(key) {
+                diag = with_detail(diag, forms);
+            }
+            report_diag(cx, inst, severity, diag);
         }
     }
 }
@@ -864,7 +853,7 @@ mod tests {
     #[test]
     fn a_block_for_another_architecture_is_a_mistake_unless_the_target_is_ignored() {
         let src = "asm.block x86_64 { nop }";
-        rejected(src, CpuArch::AArch64, "guard it with a target check");
+        rejected(src, CpuArch::AArch64, "put the block in a `target.if`");
         let (_, ok) = verify(src, CpuArch::AArch64, DialectVerifyPass::new().any_target());
         assert!(ok, "checked against its own architecture instead");
     }
@@ -912,9 +901,9 @@ mod tests {
         rejected_strict("asm.block aarch64 { add x0, x1 }", CpuArch::AArch64, "forms in the instruction table:");
         rejected_strict("asm.block aarch64 { add x0, x1 }", CpuArch::AArch64, "add <GPR");
         // a virtual register used but never declared: the syntax that declares it
-        rejected("asm.block aarch64 { add $t, x0, x1 }", CpuArch::AArch64, "`ins(gp64 $t = %v)`");
+        rejected("asm.block aarch64 { add $t, x0, x1 }", CpuArch::AArch64, "`ins(gp64 $a = %v)`");
         // an unknown class: the classes there are
-        rejected("asm.block aarch64 ins(gp99 $a = %a) { nop }", CpuArch::AArch64, "classes: gp32, gp64");
+        rejected("asm.block aarch64 ins(gp99 $a = %a) { nop }", CpuArch::AArch64, "the classes of this architecture: gp32, gp64");
         // a block for another architecture: how to guard it
         rejected("asm.block x86_64 { nop }", CpuArch::AArch64, "put the block in a `target.if`");
         // clobbers: what is accepted
@@ -974,7 +963,7 @@ mod tests {
         ] {
             clean(&format!("asm.block {arch} {{ {body} }}"), target);
         }
-        rejected("asm.block systemz { nop }", CpuArch::AArch64, "guard it with a target check");
+        rejected("asm.block systemz { nop }", CpuArch::AArch64, "put the block in a `target.if`");
         rejected("asm.block arm { mov r0, r99 }", CpuArch::AArch32, "`r99` is not a register");
     }
     #[test]

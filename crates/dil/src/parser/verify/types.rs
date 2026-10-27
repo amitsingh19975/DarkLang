@@ -12,10 +12,13 @@
 //! against their declared constraints when they are converted.
 
 use ahash::AHashMap;
-use dark_lang_diagnostics::basic::{Applicability, Confidence};
+use dark_lang_diagnostics::{
+    basic::{Applicability, Confidence},
+    errors::Diag,
+};
 use dark_lang_diagnostics::errors::diganostic_error::{
     OperandTypeMismatch, ResultArityMismatch, ResultTypeMismatch, ReturnArityMismatch, ReturnTypeMismatch,
-    UnexpectedOperandCount, UntypedValue, ReturnDeclaredHere,
+    TraitNotGuaranteed, UnexpectedOperandCount, UntypedValue, ReturnDeclaredHere,
 };
 use dark_lang_common::index::Index;
 use rayon::prelude::*;
@@ -25,9 +28,11 @@ use crate::parser::{
     ir::{
         attr::AttrValue,
         context::Context,
-        ids::{OpId, RegionId, TypeId},
+        dumper::generic_param_name,
+        ids::{OpId, RegionId, TypeId, ValueId},
         module::Module,
-        types::Type,
+        traits::{Satisfaction, TraitTable, UNIVERSAL, declared_constraint},
+        types::{Bindings, Type, subst},
     },
     pass::{Effect, Pass, PassCx, PassFailure, PassResult},
     verify::{
@@ -36,11 +41,111 @@ use crate::parser::{
     },
 };
 
+/// What a type check found, before it is reported: the same check serves a function as written
+/// and a generic function as instantiated, and says where it is reported.
+pub struct Finding {
+    pub op: OpId,
+    pub diag: Diag,
+}
+
+/// Types as the checks see them: those of the module, with a generic function's parameters
+/// replaced by what they were instantiated with when `bindings` is set.
+pub struct TypeEnv<'a> {
+    pub module: &'a Module,
+    pub ctx: &'a Context,
+    pub bindings: Option<&'a Bindings>,
+}
+
+impl<'a> TypeEnv<'a> {
+    pub fn new(module: &'a Module, ctx: &'a Context, bindings: Option<&'a Bindings>) -> Self {
+        TypeEnv { module, ctx, bindings }
+    }
+
+    /// The type of `value` here.
+    pub fn ty(&self, value: ValueId) -> TypeId {
+        let ty = self.module.value(value).ty;
+        self.bindings.map_or(ty, |b| subst(self.ctx, ty, b))
+    }
+
+    /// How a type reads in a message.
+    pub fn show(&self, ty: TypeId) -> String {
+        let mut out = String::new();
+        let _ = crate::parser::ir::dumper::Writer::new(&mut out).write_type(self.ctx, self.module, ty);
+        out
+    }
+
+    /// Whether `ty` has what `constraint` asks for. A bounded parameter has what its bound
+    /// implies; a universal one is not known until it is instantiated.
+    pub fn satisfies(&self, constraint: Constraint, ty: TypeId) -> Satisfaction {
+        let table = self.ctx.extension::<TraitTable>();
+        let declared = |var| declared_constraint(self.module, self.ctx, var);
+        match constraint {
+            Constraint::Any => Satisfaction::Yes,
+            Constraint::IntLike => table.satisfaction(self.ctx, "integer", ty, &declared),
+            Constraint::FloatLike => table.satisfaction(self.ctx, "float", ty, &declared),
+            Constraint::I1Like | Constraint::Index => {
+                let elem = self.ctx.get_type(element(self.ctx, ty));
+                match elem {
+                    Some(Type::Generic(var)) => match declared(*var) {
+                        Some(have) if have != UNIVERSAL => Satisfaction::No,
+                        _ => Satisfaction::Deferred,
+                    },
+                    Some(Type::Integer(1)) if constraint == Constraint::I1Like => Satisfaction::Yes,
+                    Some(Type::Index) if constraint == Constraint::Index => Satisfaction::Yes,
+                    _ => Satisfaction::No,
+                }
+            }
+        }
+    }
+
+    /// The finding for an operand of `ty` that `constraint` does not accept: a bounded parameter
+    /// is told what its bound lacks, anything else what was expected. None when it is accepted
+    /// (or not known yet).
+    pub fn constraint_diag(&self, constraint: Constraint, ty: TypeId, operand: &str, op_name: &str) -> Option<Diag> {
+        if self.satisfies(constraint, ty) != Satisfaction::No {
+            return None;
+        }
+        if let Some(Type::Generic(var)) = self.ctx.get_type(element(self.ctx, ty)) {
+            if let (Some(name), Some(declared), Some(needed)) =
+                (generic_param_name(self.ctx, self.module, *var), declared_constraint(self.module, self.ctx, *var), constraint.trait_word())
+            {
+                return Some(TraitNotGuaranteed::diag(name, op_name, needed, &declared));
+            }
+        }
+        Some(OperandTypeMismatch::diag(operand, op_name, constraint.describe(), &self.show(ty)))
+    }
+}
+
 /// Implemented by a dialect that checks the types of its ops, and returned by
 /// `IrDialect::as_type_verifier`.
 pub trait TypeVerify: Send + Sync {
-    /// Checks `ops`, all of them ops of this dialect.
-    fn verify_types(&self, cx: &VerifyCx<'_>, ops: &[OpId]);
+    /// What is wrong with the types of `op`, an op of this dialect, in `env`.
+    fn type_findings(&self, _env: &TypeEnv<'_>, _op: OpId, _out: &mut Vec<Finding>) {}
+
+    /// Checks `ops`, all of them ops of this dialect, and reports what is wrong.
+    fn verify_types(&self, cx: &VerifyCx<'_>, ops: &[OpId]) {
+        let env = TypeEnv::new(cx.module(), cx.ctx(), None);
+        let mut found = Vec::new();
+        for &op in ops {
+            self.type_findings(&env, op, &mut found);
+        }
+        for f in found {
+            cx.diagnostics().error_at(f.op, f.diag);
+        }
+    }
+}
+
+/// Everything wrong with the types of `op` in `env`: against its description, and what its
+/// dialect adds.
+pub fn op_findings(env: &TypeEnv<'_>, op: OpId, out: &mut Vec<Finding>) {
+    let data = env.module.op(op);
+    let Some(dialect) = env.module.resolve_dialect(env.ctx, data.dialect) else { return };
+    if let Some(spec) = dialect.op_spec(env.module.get_string(data.name)) {
+        spec_findings(env, op, spec, out);
+    }
+    if let Some(verifier) = dialect.as_type_verifier() {
+        verifier.type_findings(env, op, out);
+    }
 }
 
 /// Checks the types of the IR. Add it to a pipeline over the module, after the structure is checked.
@@ -73,6 +178,7 @@ impl Pass for TypeVerifyPass {
         let parallel = total >= PAR_MIN;
         for (id, ops) in &groups {
             let Some(dialect) = module.resolve_dialect(ctx, *id) else { continue };
+            let env = TypeEnv::new(module, ctx, None);
             let check = |chunk: &[OpId]| {
                 // the descriptions of the ops met, by name: found once, not once per op
                 let mut specs: AHashMap<dark_lang_common::value_store::StringLiteralId, Option<&'static OpSpec>> = AHashMap::new();
@@ -81,7 +187,11 @@ impl Pass for TypeVerifyPass {
                     let name = module.op(op).name;
                     let spec = *specs.entry(name).or_insert_with(|| dialect.op_spec(module.get_string(name)));
                     if let Some(spec) = spec {
-                        check_spec(&vcx, op, spec);
+                        let mut found = Vec::new();
+                        spec_findings(&env, op, spec, &mut found);
+                        for f in found {
+                            vcx.diagnostics().error_at(f.op, f.diag);
+                        }
                     }
                 }
             };
@@ -142,22 +252,6 @@ fn element(ctx: &Context, ty: TypeId) -> TypeId {
     }
 }
 
-/// Whether `ty` satisfies `constraint`. A type parameter is taken to: its own constraint was
-/// checked where the generic function was converted.
-pub fn holds(ctx: &Context, constraint: Constraint, ty: TypeId) -> bool {
-    let elem = ctx.get_type(element(ctx, ty));
-    if matches!(elem, Some(Type::Generic(_))) {
-        return true;
-    }
-    match constraint {
-        Constraint::Any => true,
-        Constraint::IntLike => matches!(elem, Some(Type::Integer(_)) | Some(Type::Index)),
-        Constraint::FloatLike => matches!(elem, Some(Type::Float(_))),
-        Constraint::I1Like => matches!(elem, Some(Type::Integer(1))),
-        Constraint::Index => matches!(ctx.get_type(ty), Some(Type::Index)),
-    }
-}
-
 /// `i1`, or the shaped type with `i1` elements.
 pub fn bool_like(ctx: &Context, ty: TypeId) -> TypeId {
     let i1 = ctx.intern_type(Type::Integer(1));
@@ -168,13 +262,13 @@ pub fn bool_like(ctx: &Context, ty: TypeId) -> TypeId {
     }
 }
 
-fn check_spec(cx: &VerifyCx<'_>, op: OpId, spec: &OpSpec) {
-    let (module, ctx) = (cx.module(), cx.ctx());
+fn spec_findings(env: &TypeEnv<'_>, op: OpId, spec: &OpSpec, out: &mut Vec<Finding>) {
+    let (module, ctx) = (env.module, env.ctx);
     let data = module.op(op);
-    let diagnostics = cx.diagnostics();
+    let mut report = |diag: Diag| out.push(Finding { op, diag });
 
     // the operands, split between the entries of the description
-    let ty_of = |i: usize| module.value(data.operands[i].value).ty;
+    let ty_of = |i: usize| env.ty(data.operands[i].value);
     let mut entries: Vec<(&str, std::ops::Range<usize>, Constraint)> = Vec::new();
     let mut at = 0usize;
     let fixed: usize = spec
@@ -188,7 +282,7 @@ fn check_spec(cx: &VerifyCx<'_>, op: OpId, spec: &OpSpec) {
         .sum();
     let variadic = spec.operands.iter().any(|o| matches!(o.arity, Arity::Variadic));
     if (!variadic && data.operands.len() != fixed) || data.operands.len() < fixed {
-        diagnostics.error_at(op, UnexpectedOperandCount::diag(spec.name, &fixed.to_string(), data.operands.len()));
+        report(UnexpectedOperandCount::diag(spec.name, &fixed.to_string(), data.operands.len()));
         return;
     }
     for o in spec.operands {
@@ -208,11 +302,11 @@ fn check_spec(cx: &VerifyCx<'_>, op: OpId, spec: &OpSpec) {
         if let Some(first) = first {
             for i in range.clone() {
                 let ty = ty_of(i);
+                let label = crate::parser::utils::operand_label(module, data.operands[i].value, i);
                 if ty != first {
-                    let (found, want) = (type_string(cx, ty), type_string(cx, first));
-                    diagnostics.error_at(op, OperandTypeMismatch::diag(&crate::parser::utils::operand_label(module, data.operands[i].value, i), spec.name, &want, &found));
-                } else if !holds(ctx, *constraint, ty) {
-                    diagnostics.error_at(op, OperandTypeMismatch::diag(&crate::parser::utils::operand_label(module, data.operands[i].value, i), spec.name, constraint.describe(), &type_string(cx, ty)));
+                    report(OperandTypeMismatch::diag(&label, spec.name, &env.show(first), &env.show(ty)));
+                } else if let Some(diag) = env.constraint_diag(*constraint, ty, &label, spec.name) {
+                    report(diag);
                 }
             }
         }
@@ -221,13 +315,13 @@ fn check_spec(cx: &VerifyCx<'_>, op: OpId, spec: &OpSpec) {
 
     // the results follow from the operands
     if data.results.len() != spec.results.len() {
-        diagnostics.error_at(op, ResultArityMismatch::diag(spec.name, data.results.len(), spec.results.len()));
+        report(ResultArityMismatch::diag(spec.name, data.results.len(), spec.results.len()));
         return;
     }
-    let result_ty = |name: &str| spec.results.iter().position(|r| r.name == name).map(|i| module.value(data.results[i].0).ty);
+    let result_ty = |name: &str| spec.results.iter().position(|r| r.name == name).map(|i| env.ty(data.results[i].0));
     let named = |name: &str| types.iter().find(|(n, _)| *n == name).and_then(|(_, t)| *t).or_else(|| result_ty(name));
     for (i, r) in spec.results.iter().enumerate() {
-        let actual = module.value(data.results[i].0).ty;
+        let actual = env.ty(data.results[i].0);
         let expected = match r.ty {
             TypeRule::Free => None,
             TypeRule::Same(n) => named(n),
@@ -238,8 +332,7 @@ fn check_spec(cx: &VerifyCx<'_>, op: OpId, spec: &OpSpec) {
         };
         if let Some(expected) = expected {
             if expected != actual {
-                let (found, want) = (type_string(cx, actual), type_string(cx, expected));
-                diagnostics.error_at(op, ResultTypeMismatch::diag(i, spec.name, &want, &found));
+                report(ResultTypeMismatch::diag(i, spec.name, &env.show(expected), &env.show(actual)));
             }
         }
     }
@@ -263,25 +356,14 @@ pub fn declared_returns(module: &Module, ctx: &Context, region: RegionId) -> Opt
     }
 }
 
-/// An edit replacing the source text of `span` (a recorded token span) with `text`; none when the
-/// IR was not read from text.
+/// An edit replacing the source text of a recorded token span with `text`; none when the IR was
+/// not read from text.
 fn replace_fix(module: &Module, span: crate::parser::ir::loc::TokenSpanIndex, text: &str, description: String) -> Option<dark_lang_diagnostics::basic::Fix> {
-    use dark_lang_common::index::Index;
     if !span.is_valid() {
         return None;
     }
     let tokens = module.get_token_span(span);
-    let (first, last) = (tokens.start_index(), tokens.end_index());
-    if !first.is_valid() || !last.is_valid() {
-        return None;
-    }
-    let start = module.buf.get_token_offset(first) as usize;
-    let end = module.buf.get_token_offset(last) as usize + module.buf.get_token_text(last).len();
-    Some(dark_lang_diagnostics::basic::Fix::replace(
-        dark_lang_diagnostics::span::Span::new(start, end),
-        text.to_owned(),
-        Some(description),
-    ))
+    crate::parser::utils::replace_tokens_fix(module, tokens.start_index(), tokens.end_index(), text, description)
 }
 
 /// A `return`-like op `op` (`func.return`) against the function body it is in: how many values and

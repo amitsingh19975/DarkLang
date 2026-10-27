@@ -411,25 +411,27 @@ pub fn target_attribute(
     }
 }
 
-/// Says what is wrong with a query that cannot be answered.
+/// Says what is wrong with a query that cannot be answered, and for a misspelled property or
+/// value, offers the nearest one.
 pub fn report_query_error(cx: &VerifyCx<'_>, op: OpId, error: QueryError) {
+    use dark_lang_diagnostics::errors::diganostic_error::{QueryBadValue, QueryEmpty, QueryNotAValue, QueryUnknownKey};
+    use crate::parser::verify::{Severity, report_diag, with_detail};
     let help = describe_keys();
-    match error {
-        QueryError::Empty => cx.error_with_help(
-            op,
-            "this target query asks nothing",
-            "list what the target must be: `{arch = \"aarch64\"}`, or several, which must all hold: `{arch = \"aarch64\", os = \"linux\"}`; ".to_owned() + &help,
-        ),
-        QueryError::NotAValue(key) => cx.error_with_help(
-            op,
-            format!("the value of `{key}` must be a string (or a number for `pointer_width`)"),
-            help,
-        ),
-        QueryError::UnknownKey(key) => cx.error_with_help(op, format!("`{key}` is not a property of the target"), help),
-        QueryError::BadValue { key, value } => {
-            cx.error_with_help(op, format!("`{value}` is not a value of the target property `{key}`"), help)
+    let diag = match error {
+        QueryError::Empty => with_detail(QueryEmpty::diag(), help),
+        QueryError::NotAValue(key) => with_detail(QueryNotAValue::diag(&key), help),
+        QueryError::UnknownKey(key) => {
+            let nearest = crate::parser::utils::closest_match(&key, KEYS, 2).map(|(n, _)| n);
+            let diag = QueryUnknownKey::diag(&key);
+            let diag = match nearest {
+                Some(n) => with_detail(diag, format!("did you mean `{n}`?")),
+                None => diag,
+            };
+            with_detail(diag, help)
         }
-    }
+        QueryError::BadValue { key, value } => with_detail(QueryBadValue::diag(key, &value), help),
+    };
+    report_diag(cx, op, Severity::Error, diag);
 }
 
 impl DialectVerify for TargetDialect {

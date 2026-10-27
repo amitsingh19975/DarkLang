@@ -27,6 +27,6 @@ mod dialect;
 mod structural;
 mod types;
 
-pub use dialect::{DialectVerify, DialectVerifyPass, Severity, VerifyCx, VerifyOptions, report, report_diag, report_rich};
+pub use dialect::{DialectVerify, DialectVerifyPass, Severity, VerifyCx, VerifyOptions, report, report_diag, report_rich, with_detail};
 pub use structural::StructuralVerifyPass;
-pub use types::{TypeVerify, TypeVerifyPass, bool_like, check_return, declared_returns, holds, type_string};
+pub use types::{Finding, TypeEnv, TypeVerify, TypeVerifyPass, bool_like, check_return, declared_returns, op_findings, type_string};

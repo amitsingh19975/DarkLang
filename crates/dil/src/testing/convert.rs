@@ -745,7 +745,7 @@ mod symbols {
             "\"d.def\"() {{sym_name = \"counter\"}} : () -> ()\n{}",
             uses("@countr")
         ));
-        assert!(c.diagnostics.contains("did you mean"), "{}", c.diagnostics);
+        assert!(c.diagnostics.contains("the closest name in scope"), "{}", c.diagnostics);
         assert!(c.diagnostics.contains("@counter"), "{}", c.diagnostics);
     }
 
@@ -1185,7 +1185,7 @@ mod func {
             "{ADD}func.func @main(%x: i32) {{\n %r = func.call @ad(%x, %x) : (i32, i32) -> i32\n func.return\n}}"
         ));
         assert!(c.diagnostics.contains("@add"), "{}", c.diagnostics);
-        assert!(c.diagnostics.contains("did you mean"), "{}", c.diagnostics);
+        assert!(c.diagnostics.contains("the closest name in scope"), "{}", c.diagnostics);
     }
 
     #[test]
@@ -1356,9 +1356,12 @@ mod generics {
     #[test]
     fn the_constraint_forbids_the_wrong_operations() {
         let c = run("func.func @f<T: float>(%a: T) -> T {\n %r = arith.addi %a, %a : T\n func.return %r : T\n}");
-        assert!(has_code(&c, "E051"), "{}", c.diagnostics);
+        assert!(has_code(&c, "E154"), "{}", c.diagnostics);
         let c = run("func.func @f<T: type>(%a: T) -> T {\n %r = arith.addi %a, %a : T\n func.return %r : T\n}");
-        assert!(has_code(&c, "E051"), "{}", c.diagnostics);
+        assert!(has_code(&c, "E154"), "{}", c.diagnostics);
+        // no bound at all: universal, so nothing is held against the body here
+        let c = run("func.func @f<T>(%a: T) -> T {\n %r = arith.addi %a, %a : T\n func.return %r : T\n}");
+        assert!(!c.has_error, "{}", c.diagnostics);
     }
 
     #[test]
@@ -2873,7 +2876,7 @@ mod small {
         let c = run(&format!(
             "{NUMERIC}func.func @f<T: numeric>(%a: T) -> T {{\n %r = arith.addi %a, %a : T\n func.return %r : T\n}}"
         ));
-        assert!(has_code(&c, "E051"), "{}", c.diagnostics);
+        assert!(has_code(&c, "E154"), "{}", c.diagnostics);
     }
 
     #[test]

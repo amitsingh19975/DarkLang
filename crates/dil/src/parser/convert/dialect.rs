@@ -772,6 +772,23 @@ impl<'a> OpConv<'_, 'a> {
         self.conv.local_types.pop();
     }
 
+    /// The finding for `ty` where `trait_word` (`integer`, `float`) is needed: when `ty` is a
+    /// parameter whose bound does not promise it, what the bound lacks; otherwise what was
+    /// expected. `expected` describes it for the second case.
+    pub fn trait_mismatch(&self, op: &str, trait_word: Option<&str>, expected: &str, ty: TypeId) -> dark_lang_diagnostics::errors::Diag {
+        use dark_lang_diagnostics::errors::diganostic_error::{OperandTypeMismatch, TraitNotGuaranteed};
+        let elem = crate::parser::declarative::shape::element(self, ty);
+        if let (Some(word), Some(Type::Generic(var))) = (trait_word, self.type_of(elem)) {
+            if let (Some(declared), Some(name)) = (
+                self.generic_constraint(var),
+                crate::parser::ir::dumper::generic_param_name(self.conv.ctx, &self.conv.module, var),
+            ) {
+                return TraitNotGuaranteed::diag(name, op, word, &declared);
+            }
+        }
+        OperandTypeMismatch::diag("the operand", op, expected, &self.type_string(ty))
+    }
+
     /// Whether something declared with trait `have` may be used where `need` is required.
     pub fn trait_implies(&self, have: &str, need: &str) -> bool {
         self.conv

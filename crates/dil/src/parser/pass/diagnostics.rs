@@ -48,6 +48,8 @@ pub enum PassLoc {
     Block(BlockId),
     /// A region: its first line.
     Region(RegionId),
+    /// A token of the source (a symbol use, a definition): its own text.
+    Token(TokenIndex),
     /// No particular place.
     Module,
 }
@@ -203,7 +205,7 @@ impl<'a> PassLocConverter<'a> {
                 }
             }
             PassLoc::Block(block) => self.module.blocks.get(block)?.label_span,
-            PassLoc::Region(_) | PassLoc::Module => return None,
+            PassLoc::Region(_) | PassLoc::Token(_) | PassLoc::Module => return None,
         };
         span.is_valid().then_some(span)
     }
@@ -216,6 +218,7 @@ impl<'a> PassLocConverter<'a> {
             }
             PassLoc::Block(block) => snippet::block_snippet(self.ctx, self.module, block),
             PassLoc::Region(region) => snippet::region_snippet(self.ctx, self.module, region),
+            PassLoc::Token(_) => None,
             PassLoc::Module => None,
         }
     }
@@ -225,6 +228,9 @@ impl LocationConverter for PassLocConverter<'_> {
     type LocT = PassLoc;
 
     fn convert(&self, loc: PassLoc, context: &mut dyn DiagnosticBuilderContext) -> Option<Span> {
+        if let PassLoc::Token(token) = loc {
+            return token.is_valid().then(|| self.tokens.convert(token, context)).flatten();
+        }
         if let Some(recorded) = self.recorded(loc) {
             let span = self.module.get_token_span(recorded);
             let first: TokenIndex = span.start_index();

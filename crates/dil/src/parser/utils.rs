@@ -85,3 +85,26 @@ pub fn operand_label(module: &crate::parser::ir::module::Module, value: crate::p
     let v = module.value(value);
     if v.name.is_valid() { format!("operand %{}", module.get_ident(v.name)) } else { format!("operand {}", index + 1) }
 }
+
+/// An edit replacing the source text from the first token to the end of the last with `text`;
+/// none when the tokens are not valid (the IR was not read from text).
+pub fn replace_tokens_fix(
+    module: &crate::parser::ir::module::Module,
+    first: dark_lang_common::lexer::token_buffer::TokenIndex,
+    last: dark_lang_common::lexer::token_buffer::TokenIndex,
+    text: &str,
+    description: String,
+) -> Option<dark_lang_diagnostics::basic::Fix> {
+    use dark_lang_common::index::Index;
+    if !first.is_valid() {
+        return None;
+    }
+    let last = if last.is_valid() && last.value() >= first.value() { last } else { first };
+    let start = module.buf.get_token_offset(first) as usize;
+    let end = module.buf.get_token_offset(last) as usize + module.buf.get_token_text(last).len();
+    Some(dark_lang_diagnostics::basic::Fix::replace(
+        dark_lang_diagnostics::span::Span::new(start, end),
+        text.to_owned(),
+        Some(description),
+    ))
+}

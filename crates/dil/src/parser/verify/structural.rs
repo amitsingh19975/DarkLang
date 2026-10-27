@@ -14,6 +14,12 @@
 //!
 //! Later passes and the dialect checks may assume all of it.
 
+use dark_lang_diagnostics::errors::diganostic_error::{
+    AsmBodyArgs, AsmBodyValues, BranchArgArity, BranchArgType, BranchLeavesRegion, BranchTargetMissing, DuplicateSymbol,
+    EmptyBlock, ErasedTypeDef, EscapesIsolation, FirstSymbol, NoTerminator, ReadsUndefined, SsaNotDominated,
+    TerminatorInMiddle, UnresolvedSymbol,
+};
+use dark_lang_common::index::Index as _;
 use rayon::prelude::*;
 
 use crate::parser::{
@@ -28,7 +34,7 @@ use crate::parser::{
     },
     pass::{Effect, Pass, PassCx, PassFailure, PassLoc, PassResult},
     utils::closest_match,
-    verify::{Severity, VerifyCx, VerifyOptions, report},
+    verify::{Severity, VerifyCx, VerifyOptions, report_diag, with_detail},
 };
 
 /// Checks the structure of the IR under its target. Add it to a pipeline over the module.
@@ -118,30 +124,21 @@ fn check_terminators(vcx: &VerifyCx<'_>, block: BlockId) {
     let module = vcx.module();
     let tail = module.block_tail(block);
     if !tail.is_valid() {
-        vcx.report(
-            block,
-            Severity::Error,
-            "this block is empty: it needs a terminator",
-            Some("end the block with a branch, a return or a yield".into()),
-        );
+        report_diag(vcx, block, Severity::Error, EmptyBlock::diag());
         return;
     }
     if !module.op(tail).flags.contains(OpFlags::TERMINATOR) {
-        vcx.report(
-            tail,
-            Severity::Error,
-            "this block does not end in a terminator",
-            Some("end the block with a branch (`cf.br`), a return (`func.return`) or a yield (`scf.yield`)".into()),
-        );
+        // point at the op that ends the block, which is not one
+        vcx.diagnostics().error_with(tail, NoTerminator::diag(), |b| {
+            b.found_at_loc(PassLoc::Op(tail), "the block ends here, with an op that does not leave it")
+        });
     }
     for op in module.block_ops(block) {
         if op != tail && module.op(op).flags.contains(OpFlags::TERMINATOR) {
-            vcx.report(
-                op,
-                Severity::Error,
-                "a terminator in the middle of a block",
-                Some("nothing after a terminator can run: move it to the end, or split the block".into()),
-            );
+            let name = module.get_string(module.op(op).name);
+            vcx.diagnostics().error_with(op, TerminatorInMiddle::diag(name), |b| {
+                b.expected_at_loc(PassLoc::Op(tail), "the block should end here")
+            });
         }
     }
 }
@@ -152,31 +149,25 @@ fn check_successors(vcx: &VerifyCx<'_>, region: RegionId, op: OpId) {
     let module = vcx.module();
     for successor in &module.op(op).successors {
         let Some(target) = module.blocks.get(successor.block) else {
-            vcx.error(op, "this branch goes to a block that does not exist");
+            report_diag(vcx, op, Severity::Error, BranchTargetMissing::diag());
             continue;
         };
         if target.parent != region {
-            vcx.error_with_help(
-                op,
-                "this branch goes to a block of another region",
-                "a branch stays inside its region; to leave one, use the op that owns it (`func.return`, `scf.yield`)",
-            );
+            report_diag(vcx, op, Severity::Error, BranchLeavesRegion::diag());
             continue;
         }
+        let label = format!("^{}", module.get_ident(target.label));
         let expected: Vec<_> = target.args.iter().map(|&a| module.value(a).ty).collect();
         let given: Vec<_> = successor.args.iter().map(|u| module.value(u.value).ty).collect();
         if expected.len() != given.len() {
-            vcx.error_with_help(
-                op,
-                format!("this branch passes {} value(s), the block takes {}", given.len(), expected.len()),
-                "the values after the block name are its arguments: `cf.br ^bb1(%a, %b : i32, i32)`",
-            );
+            report_diag(vcx, op, Severity::Error, BranchArgArity::diag(&label, given.len(), expected.len()));
             continue;
         }
         for (i, (want, have)) in expected.iter().zip(&given).enumerate() {
             if want != have {
                 let (want, have) = (type_text(vcx, *want), type_text(vcx, *have));
-                vcx.error(op, format!("argument {} of this branch is {have}, the block takes {want}", i + 1));
+                let arg = crate::parser::utils::operand_label(module, successor.args[i].value, i);
+                report_diag(vcx, op, Severity::Error, BranchArgType::diag(arg.trim_start_matches("operand "), &label, &want, &have));
             }
         }
     }
@@ -200,11 +191,7 @@ fn check_defined(vcx: &VerifyCx<'_>, op: OpId) {
     let module = vcx.module();
     for value in used_values(module, op) {
         if matches!(module.value(value).def, ValueDef::Undefined) {
-            vcx.error_with_help(
-                op,
-                "this reads a value that was never defined",
-                "define it before using it: as the result of an op, or as a block or function argument",
-            );
+            report_diag(vcx, op, Severity::Error, ReadsUndefined::diag());
         }
     }
 }
@@ -222,11 +209,14 @@ fn check_visibility(vcx: &VerifyCx<'_>, dominance: &DominanceInfo, op: OpId) {
             } else {
                 "a value".to_owned()
             };
-            vcx.error_with_help(
-                op,
-                format!("{shown} is used where its definition does not dominate the use"),
-                "a value can be used after its definition in the same block, in a block that the definition's block dominates, or in a region nested in either; to carry it across other paths, pass it as a block argument",
-            );
+            let defined_at = match module.value(value).def {
+                ValueDef::OpResult { op: def } => Some(PassLoc::Op(def)),
+                _ => None,
+            };
+            vcx.diagnostics().error_with(op, SsaNotDominated::diag(&shown), |b| match defined_at {
+                Some(at) => b.expected_at_loc(at, format!("{shown} is defined here, on a path that may not run first")),
+                None => b,
+            });
         }
     }
 }
@@ -236,20 +226,17 @@ fn check_isolation(vcx: &VerifyCx<'_>, op: OpId) {
     let module = vcx.module();
     let Some(boundary) = isolating_ancestor(module, op) else { return };
     for value in used_values(module, op) {
-        let block = match module.value(value).def {
-            ValueDef::OpResult { op: def } => module.op(def).parent,
-            ValueDef::BlockArg { block, .. } => block,
+        let (block, defined_at) = match module.value(value).def {
+            ValueDef::OpResult { op: def } => (module.op(def).parent, Some(PassLoc::Op(def))),
+            ValueDef::BlockArg { block, .. } => (block, None),
             ValueDef::FuncParam { .. } | ValueDef::Undefined => continue,
         };
         if !block_is_inside(module, block, boundary) {
-            vcx.error_with_help(
-                op,
-                format!(
-                    "this uses a value defined outside `{}`, which cannot see outside itself",
-                    module.get_string(module.op(boundary).name)
-                ),
-                "pass it in as an argument, or define it inside",
-            );
+            let diag = EscapesIsolation::diag(module.get_string(module.op(boundary).name));
+            vcx.diagnostics().error_with(op, diag, |b| match defined_at {
+                Some(at) => b.found_at_loc(at, "defined outside, here"),
+                None => b,
+            });
         }
     }
 }
@@ -286,16 +273,12 @@ fn check_asm_region(vcx: &VerifyCx<'_>, region: RegionId) {
     let module = vcx.module();
     for &block in &module.region(region).blocks {
         if !module.block(block).args.is_empty() {
-            vcx.report(block, Severity::Error, "an asm body takes no block arguments", None);
+            report_diag(vcx, block, Severity::Error, AsmBodyArgs::diag());
         }
         for op in module.block_ops(block) {
             let o = module.op(op);
             if !o.operands.is_empty() || !o.results.is_empty() {
-                vcx.error_with_help(
-                    op,
-                    "an asm body holds no SSA values",
-                    "values enter the block through `ins(x0 = %a)` and leave through `outs(x0 : i64)`",
-                );
+                report_diag(vcx, op, Severity::Error, AsmBodyValues::diag());
             }
         }
     }
@@ -308,35 +291,39 @@ fn check_symbols(vcx: &VerifyCx<'_>, info: &SymbolTableInfo) {
 
     for error in &info.errors {
         match error {
-            SymbolError::Duplicate { name, op, .. } => {
-                report(
-                    vcx,
-                    symbol_loc(*op),
-                    Severity::Error,
-                    format!("the symbol `@{}` is defined twice", module.get_ident(*name)),
-                    Some("symbols are unique in their table: rename one, or put one in its own `module`".into()),
-                );
+            SymbolError::Duplicate { name, first, op, .. } => {
+                let name = module.get_ident(*name);
+                vcx.diagnostics().error_with(symbol_loc(*op), DuplicateSymbol::diag(name), |b| {
+                    if first.is_valid() {
+                        b.expected_at_loc(PassLoc::Token(*first), FirstSymbol::diag(name).message)
+                    } else {
+                        b
+                    }
+                });
             }
             SymbolError::Unresolved { use_, segment, table } => {
                 let shown: Vec<&str> = use_.path[..=*segment].iter().map(|&id| module.get_ident(id)).collect();
                 let display = shown.iter().map(|s| format!("@{s}")).collect::<Vec<_>>().join("::");
-                let help = table.and_then(|t| {
+                let nearest = table.and_then(|t| {
                     let names: Vec<&str> = info.tables.names(t).map(|id| module.get_ident(id)).collect();
-                    closest_match(shown.last().copied().unwrap_or(""), &names, 3)
-                        .map(|(nearest, _)| format!("did you mean `@{nearest}`?"))
+                    closest_match(shown.last().copied().unwrap_or(""), &names, 3).map(|(nearest, _)| nearest.to_owned())
                 });
-                report(vcx, symbol_loc(use_.op), Severity::Error, format!("unresolved symbol {display}: no such symbol in scope"), help);
+                // the name itself is what to replace: the last token of the segment that failed
+                let last = use_.ends.get(*segment).copied().unwrap_or(use_.at);
+                let fix = nearest.as_ref().and_then(|n| {
+                    crate::parser::utils::replace_tokens_fix(module, last, last, n, format!("use `@{n}`, the closest name in scope"))
+                });
+                // the fix says it when there is source to edit; otherwise the help does
+                let diag = match (&nearest, &fix) {
+                    (Some(n), None) => with_detail(UnresolvedSymbol::diag(&display), format!("did you mean `@{n}`?")),
+                    _ => UnresolvedSymbol::diag(&display),
+                };
+                vcx.diagnostics().error_with(symbol_loc(use_.op), diag, |b| b.fixes(fix));
             }
         }
     }
     for use_ in info.type_uses.iter().filter(|u| !u.defined) {
-        report(
-            vcx,
-            symbol_loc(use_.op),
-            Severity::Error,
-            "a type here applies a `type.def` that no longer exists",
-            Some("keep the definition, or replace the type".into()),
-        );
+        report_diag(vcx, symbol_loc(use_.op), Severity::Error, ErasedTypeDef::diag());
     }
 }
 
@@ -415,7 +402,7 @@ mod tests {
         let (report, ok) = verify_module(&mut built.module, &built.ctx);
         assert!(!ok);
         assert!(report.contains("does not end in a terminator") || report.contains("is empty"), "{report}");
-        assert!(report.contains("end the block with"), "the help says how: {report}");
+        assert!(report.contains("end it with a branch"), "the help says how: {report}");
     }
 
     #[test]
@@ -424,7 +411,7 @@ mod tests {
             "func.func @f(%a: i32) {\n  cf.br ^j(%a : i32)\n^j:\n  func.return\n}",
         );
         assert!(!ok);
-        assert!(report.contains("passes 1 value(s), the block takes 0"), "{report}");
+        assert!(report.contains("passes 1 argument(s), but the block declares 0"), "{report}");
     }
 
     #[test]
@@ -433,7 +420,7 @@ mod tests {
             "func.func @f(%c: i1, %a: i32) {\n  cf.cond_br %c, ^t, ^j\n^t:\n  %x = arith.addi %a, %a : i32\n  cf.br ^j\n^j:\n  %y = arith.addi %x, %a : i32\n  func.return\n}",
         );
         assert!(!ok);
-        assert!(report.contains("%x is used where its definition does not dominate the use"), "{report}");
+        assert!(report.contains("use of %x is not dominated by its definition"), "{report}");
         assert!(report.contains("pass it as a block argument"), "{report}");
     }
 
@@ -443,7 +430,7 @@ mod tests {
             "func.func @dup() {\n  func.return\n}\nfunc.func @dup() {\n  func.return\n}\nfunc.func @user() {\n  \"x.y\"() {callee = @dpu} : () -> ()\n  func.return\n}",
         );
         assert!(!ok);
-        assert!(report.contains("the symbol `@dup` is defined twice"), "{report}");
+        assert!(report.contains("duplicate symbol dup"), "{report}");
         assert!(report.contains("unresolved symbol @dpu"), "{report}");
         assert!(report.contains("did you mean `@dup`?"), "{report}");
     }

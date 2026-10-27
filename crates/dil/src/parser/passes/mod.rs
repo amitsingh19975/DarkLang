@@ -156,6 +156,55 @@ mod tests {
         assert!(text.contains("asm.block aarch64") && !text.contains("x86_64") && !text.contains("target.if"), "{text}");
     }
 
+    /// `<T>` is universal: uses are accepted where the function is written and checked where it
+    /// is instantiated. `<T: integer>` is bounded: checked once, against the bound.
+    const UNIVERSAL: &str = "func.func @add<T>(%a: T, %b: T) -> T {\n %s = arith.addi %a, %b : T\n func.return %s : T\n}\n";
+
+    #[test]
+    fn a_universal_parameter_is_checked_where_it_is_instantiated() {
+        let ok = format!("{UNIVERSAL}func.func @main(%n: i32) {{\n %r = func.call @add(%n, %n) : (i32, i32) -> i32\n func.return\n}}");
+        let (_, report, ok) = standard(&ok, CpuArch::AArch64);
+        assert!(ok, "an integer instantiation works: {report}");
+
+        let bad = format!("{UNIVERSAL}func.func @main(%x: f32) {{\n %r = func.call @add(%x, %x) : (f32, f32) -> f32\n func.return\n}}");
+        let (_, report, ok) = standard(&bad, CpuArch::AArch64);
+        assert!(!ok);
+        assert!(report.contains("instantiating @add with T = f32 fails"), "{report}");
+        assert!(report.contains("must be an integer type, found f32"), "{report}");
+        assert!(report.contains("bound the parameter"), "{report}");
+    }
+
+    #[test]
+    fn an_instantiation_is_checked_once_for_the_same_types() {
+        let src = format!("{UNIVERSAL}func.func @main(%x: f32) {{\n %a = func.call @add(%x, %x) : (f32, f32) -> f32\n %b = func.call @add(%x, %x) : (f32, f32) -> f32\n func.return\n}}");
+        let (_, report, _) = standard(&src, CpuArch::AArch64);
+        assert_eq!(report.matches("instantiating @add").count(), 1, "{report}");
+    }
+
+    #[test]
+    fn a_bounded_parameter_is_checked_against_its_bound_where_it_is_written() {
+        let check = |bound: &str| {
+            let src = format!("func.func @add<T: {bound}>(%a: T, %b: T) -> T {{\n %s = arith.addi %a, %b : T\n func.return %s : T\n}}");
+            let c = run(&src);
+            (c.has_error, c.diagnostics.split_whitespace().collect::<Vec<_>>().join(" "))
+        };
+        // `type` promises nothing: addi cannot use it
+        let (failed, report) = check("type");
+        assert!(failed && report.contains("T is only known to be type, but arith.addi needs integer"), "{report}");
+        assert!(report.contains("strengthen the bound") && report.contains("universal"), "{report}");
+        // `integer` promises enough, `float` does not
+        let (failed, report) = check("integer");
+        assert!(!failed, "{report}");
+        let (failed, report) = check("float");
+        assert!(failed && report.contains("T is only known to be float"), "{report}");
+    }
+
+    #[test]
+    fn a_universal_parameter_prints_without_a_constraint() {
+        let text = crate::testing::convert::round_trip(UNIVERSAL);
+        assert!(text.contains("@add<T>("), "{text}");
+    }
+
     #[test]
     fn a_target_if_prints_as_it_is_written() {
         let text = crate::testing::convert::round_trip(CHAIN);
@@ -168,7 +217,7 @@ mod tests {
         let src = "func.func @f() {\n target.if {flavour = \"x\"} { } else if {os = \"plan10\"} { }\n func.return\n}";
         let (_, report, ok) = standard(src, CpuArch::AArch64);
         assert!(!ok);
-        assert!(report.contains("`flavour` is not a property") && report.contains("`plan10` is not a value of the target property `os`"), "{report}");
+        assert!(report.contains("flavour is not a property") && report.contains("plan10 is not a value of the target property os"), "{report}");
     }
 
     #[test]
@@ -180,7 +229,7 @@ mod tests {
         // on x86 it is the code that runs
         let (_, report, ok) = standard(&src, CpuArch::X86_64);
         assert!(!ok);
-        assert!(report.contains("`r99` is not a register"), "{report}");
+        assert!(report.contains("r99 is not a register"), "{report}");
     }
 
     #[test]
@@ -188,7 +237,7 @@ mod tests {
         let src = "func.func @f() {\n  asm.block x86_64 { nop }\n  func.return\n}";
         let (_, report, ok) = standard(src, CpuArch::AArch64);
         assert!(!ok);
-        assert!(report.contains("guard it with a target check"), "{report}");
+        assert!(report.contains("put the block in a target.if"), "{report}");
         let (_, report, ok) = standard(src, CpuArch::X86_64);
         assert!(ok, "{report}");
     }
@@ -213,7 +262,7 @@ mod tests {
         manager.set_pipeline(standard_pipeline());
         assert!(manager.run(&built.ctx, &mut built.module, &consumer, &codes).is_err());
         let report = flatten(&capture.take());
-        assert!(report.contains("passes 0 value(s), the block takes 1"), "{report}");
+        assert!(report.contains("passes 0 argument(s), but the block declares 1"), "{report}");
         // it stopped there: the dialects were not asked
         assert!(!report.contains("warning"), "{report}");
     }
@@ -224,7 +273,7 @@ mod tests {
         let (text, report, ok) = standard(src, CpuArch::AArch64);
         assert!(!ok);
         assert!(text.contains("target.if"), "left alone: {text}");
-        assert!(report.contains("`flavour` is not a property of the target"), "{report}");
+        assert!(report.contains("flavour is not a property of the target"), "{report}");
         assert!(report.contains("properties and values: arch"), "with how to write it: {report}");
     }
 
@@ -354,7 +403,7 @@ mod tests {
     fn a_target_attribute_that_cannot_be_answered_is_reported() {
         let src = "func.func @f() #{target = {arch = \"x87\"}} {\n  func.return\n}";
         let (_, diagnostics, ok) = standard(src, CpuArch::X86_64);
-        assert!(!ok && diagnostics.contains("`x87` is not a value of the target property `arch`"), "{diagnostics}");
+        assert!(!ok && diagnostics.contains("x87 is not a value of the target property arch"), "{diagnostics}");
     }
 
     #[test]

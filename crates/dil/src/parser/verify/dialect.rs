@@ -126,6 +126,17 @@ pub fn report_diag(cx: &VerifyCx<'_>, loc: impl Into<PassLoc>, severity: Severit
     }
 }
 
+/// `diag` with one more line of help: the specifics (the registers there are, the forms of an
+/// instruction) after the general idea its entry teaches.
+pub fn with_detail(mut diag: dark_lang_diagnostics::errors::Diag, detail: impl Into<String>) -> dark_lang_diagnostics::errors::Diag {
+    let more = detail.into();
+    diag.help = Some(match diag.help.take() {
+        Some(help) => dark_lang_diagnostics::annotated_string::AnnotatedString::builder().extend(help).plain("\n").plain(more).build(),
+        None => dark_lang_diagnostics::annotated_string::AnnotatedString::builder().plain(more).build(),
+    });
+    diag
+}
+
 /// [`report`] with help that is styled: built with `AnnotatedString::builder()` (headings in
 /// `strong`, commands in `code`, names in `identifier`, the why in `emphasis`, asides `dimmed`).
 pub fn report_rich(

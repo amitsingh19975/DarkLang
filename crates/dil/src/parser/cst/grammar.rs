@@ -458,7 +458,7 @@ fn symbol_type(p: &mut Parser) -> CompletedMarker {
     m.complete(p, NodeKind::SymbolType)
 }
 
-/// `<T: integer, N: index>`
+/// `<T: integer, N: index>`, or `<T>` for a parameter with no constraint
 fn generic_header_inner(p: &mut Parser) -> CompletedMarker {
     let m = p.start();
     p.expect(LAngle);
@@ -471,7 +471,9 @@ fn generic_header_inner(p: &mut Parser) -> CompletedMarker {
             p.err_bump("a parameter name");
         }
         n.complete(p, NodeKind::Name);
-        if p.expect(Colon) {
+        // no `: trait` makes a universal parameter: anything goes until it is instantiated
+        if p.at(Colon) {
+            p.bump(Colon);
             parse_type(p);
         }
         param.complete(p, NodeKind::GenericParam);

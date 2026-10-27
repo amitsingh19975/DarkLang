@@ -5,7 +5,7 @@
 use ahash::AHashMap as HashMap;
 use std::fmt;
 
-use dark_lang_diagnostics::errors::diganostic_error::{OperandTypeMismatch, UnexpectedOperandCount};
+use dark_lang_diagnostics::errors::diganostic_error::UnexpectedOperandCount;
 
 use crate::{
     lexer::tokens::IrTokenKind,
@@ -182,8 +182,9 @@ pub fn convert(cx: &mut OpConv, spec: &OpSpec) {
         };
         if let Some(ty) = ty {
             if !o.constraint.holds(cx, ty) {
-                let (at, found) = (cx.at(), cx.type_string(ty));
-                cx.error(at, OperandTypeMismatch::diag("the operand", spec.name, o.constraint.describe(), &found));
+                let at = cx.at();
+                let diag = cx.trait_mismatch(spec.name, o.constraint.trait_word(), o.constraint.describe(), ty);
+                cx.error(at, diag);
             }
         }
         expected.push(ty);

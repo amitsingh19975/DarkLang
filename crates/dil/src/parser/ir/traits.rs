@@ -21,6 +21,12 @@ pub const OTHER: Kinds = 4;
 
 pub const BUILTIN: &[&str] = &["type", "integer", "float", "number"];
 
+/// The constraint of a parameter written without one (`<T>`): universal, as in a C++ template.
+/// Every use of it is accepted where the function is written and checked where it is
+/// instantiated with a real type. (`<T: type>` is the opposite: a bound that promises nothing,
+/// so no op may use `T` at all.)
+pub const UNIVERSAL: &str = "*";
+
 #[derive(Debug, Default)]
 pub struct TraitTable {
     defined: RwLock<HashMap<String, Vec<String>>>,
@@ -37,7 +43,7 @@ impl TraitTable {
     }
 
     pub fn is_trait(&self, name: &str) -> bool {
-        BUILTIN.contains(&name) || self.defined.read().expect("trait table lock").contains_key(name)
+        name == UNIVERSAL || BUILTIN.contains(&name) || self.defined.read().expect("trait table lock").contains_key(name)
     }
 
     /// The kinds a trait covers; `None` for a name that is no trait (or a definition that
@@ -48,7 +54,7 @@ impl TraitTable {
 
     fn kinds_at(&self, name: &str, depth: usize) -> Option<Kinds> {
         match name {
-            "type" => return Some(INT | FLOAT | OTHER),
+            "type" | UNIVERSAL => return Some(INT | FLOAT | OTHER),
             "integer" => return Some(INT),
             "float" => return Some(FLOAT),
             "number" => return Some(INT | FLOAT),
@@ -66,6 +72,10 @@ impl TraitTable {
 
     /// Whether something declared `have` may be used where `need` is required.
     pub fn implies(&self, have: &str, need: &str) -> bool {
+        // a universal parameter is checked when it is instantiated
+        if have == UNIVERSAL {
+            return true;
+        }
         match (self.kinds(have), self.kinds(need)) {
             (Some(h), Some(n)) => h & !n == 0,
             _ => have == need,
@@ -94,6 +104,59 @@ impl TraitTable {
             None => return true,
         };
         need & kind != 0
+    }
+}
+
+/// Whether a type has what a trait asks for, as far as is known where the question is asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Satisfaction {
+    Yes,
+    No,
+    /// A universal parameter (`<T>`): not known until it is instantiated.
+    Deferred,
+}
+
+/// The constraint parameter `var` was declared with (`integer`, `*` for none), from the
+/// `generics` attribute of its owner.
+pub fn declared_constraint(module: &super::module::Module, ctx: &Context, var: GenericVar) -> Option<String> {
+    use super::attr::AttrValue;
+    let owner = module.ops.get(var.owner)?;
+    let AttrValue::Dict(items, _) = ctx.get_attr(owner.attrs)? else { return None };
+    let key = module.intern_string("generics");
+    let (_, list) = items.iter().find(|(k, _)| *k == key)?;
+    let AttrValue::List(entries, _) = ctx.get_attr(*list)? else { return None };
+    let AttrValue::Dict(fields, _) = entries.get(var.index as usize)? else { return None };
+    let key = module.intern_string("constraint");
+    let (_, value) = fields.iter().find(|(k, _)| *k == key)?;
+    match ctx.get_attr(*value)? {
+        AttrValue::Str(s, _) => Some(module.get_string(*s).to_owned()),
+        _ => None,
+    }
+}
+
+impl TraitTable {
+    /// Whether `ty` (a shaped type counts as its element) satisfies the trait `need`. A parameter
+    /// satisfies what its declared constraint implies; a universal one defers the question.
+    pub fn satisfaction(&self, ctx: &Context, need: &str, ty: TypeId, declared: &dyn Fn(GenericVar) -> Option<String>) -> Satisfaction {
+        let Some(wanted) = self.kinds(need) else { return Satisfaction::Yes };
+        let elem = match ctx.get_type(ty.base()) {
+            Some(Type::Vector { elem, .. } | Type::Tensor { elem, .. } | Type::Memref { elem, .. }) => *elem,
+            _ => ty,
+        };
+        match ctx.get_type(elem.base()) {
+            Some(Type::Generic(var)) => match declared(*var) {
+                Some(have) if have == UNIVERSAL => Satisfaction::Deferred,
+                Some(have) if self.implies(&have, need) => Satisfaction::Yes,
+                Some(_) => Satisfaction::No,
+                None => Satisfaction::Deferred,
+            },
+            Some(Type::Integer(_) | Type::Index) if wanted & INT != 0 => Satisfaction::Yes,
+            Some(Type::Float(_)) if wanted & FLOAT != 0 => Satisfaction::Yes,
+            Some(Type::Integer(_) | Type::Index | Type::Float(_)) => Satisfaction::No,
+            Some(_) if wanted & OTHER != 0 => Satisfaction::Yes,
+            Some(_) => Satisfaction::No,
+            None => Satisfaction::Yes,
+        }
     }
 }
 

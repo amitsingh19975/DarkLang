@@ -464,6 +464,10 @@ impl<'a> Writer<'a> {
             if let Some(AttrValue::Str(name, _)) = field(name_key) {
                 self.output.write_str(module.get_string(*name))?;
             }
+            // `<T>`: a universal parameter has no constraint to show
+            if matches!(field(constraint_key), Some(AttrValue::Str(c, _)) if module.get_string(*c) == super::traits::UNIVERSAL) {
+                continue;
+            }
             self.output.write_str(": ")?;
             match field(constraint_key) {
                 Some(AttrValue::Str(c, _)) => self.output.write_str(module.get_string(*c))?,

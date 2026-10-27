@@ -54,6 +54,26 @@ the generic function was converted. These checks also run on IR that was built s
 the converter never saw: `--verify-each` adds `verify-types` after every pass in a pipeline, so a
 pass that breaks a type is the one named in the report.
 
+## Generic parameters: universal and bounded
+
+```text
+func.func @add<T>(%a: T, %b: T) -> T { ... }             universal: anything, checked when used
+func.func @add<T: integer>(%a: T, %b: T) -> T { ... }    bounded: checked once, against the bound
+```
+
+A parameter **written without a bound is universal**, as in a C++ template: every use of it in the
+body is accepted where the function is written, because nothing is known about it yet. `verify-types`
+checks the body again at each call, with the parameter replaced by the type the call gives it, and an
+op that cannot take that type fails there (`E155`, at the call, with a label on each failing use). The
+same callee with the same types is checked once.
+
+A parameter **with a bound is checked once**, where the function is written, against what the bound
+promises, as in Rust: `T: float` cannot be added with `arith.addi` (`E154`, which says what the bound
+lacks and offers to strengthen it or drop it). The call only has to satisfy the bound (`E103`).
+`T: type` is a bound that promises nothing, so no op may use `T`; leave the bound off for a universal
+parameter. Every op states what it accepts (its constraints: integer, float, ...), and a type has it
+when its kind does, a parameter when its bound implies it.
+
 ## `verify-structure`
 
 Per region of kind `SsaCfg` or `Callable` (a `Graph` region needs no order or terminators, an `Asm`

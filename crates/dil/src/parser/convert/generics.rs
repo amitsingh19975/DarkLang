@@ -72,6 +72,11 @@ impl Converter<'_> {
                         | NodeKind::SymbolType
                 )
             }) else {
+                // `<T>`: universal, anything until it is instantiated
+                out.push(GenericDecl {
+                    name,
+                    constraint: Constraint::Trait(crate::parser::ir::traits::UNIVERSAL.to_owned()),
+                });
                 continue;
             };
             // a lone identifier is a trait unless it names a type

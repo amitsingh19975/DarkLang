@@ -68,6 +68,16 @@ impl Constraint {
         }
     }
 
+    /// The trait a parameter must have to satisfy this, for the message that says what its bound
+    /// lacks; none for constraints no trait stands for.
+    pub fn trait_word(self) -> Option<&'static str> {
+        match self {
+            Constraint::IntLike => Some("integer"),
+            Constraint::FloatLike => Some("float"),
+            _ => None,
+        }
+    }
+
     /// For the message that says what was expected.
     pub fn describe(self) -> &'static str {
         match self {

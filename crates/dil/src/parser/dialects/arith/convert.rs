@@ -83,8 +83,14 @@ fn arity(cx: &mut OpConv, name: &str, list: Option<crate::parser::cst::NodeId>, 
 }
 
 fn wrong_type(cx: &mut OpConv, name: &str, ty: TypeId, expected: &str) {
-    let (at, found) = (cx.at(), cx.type_string(ty));
-    cx.error(at, OperandTypeMismatch::diag("the operand", name, expected, &found));
+    let at = cx.at();
+    let word = match expected {
+        "an integer type" => Some("integer"),
+        "a float type" => Some("float"),
+        _ => None,
+    };
+    let diag = cx.trait_mismatch(name, word, expected, ty);
+    cx.error(at, diag);
 }
 
 /// `%c = arith.constant 42 : i32`

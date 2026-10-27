@@ -111,13 +111,13 @@ impl Converter<'_> {
                     .map(|id| self.module.get_ident(id))
                     .collect();
                 if let Some((suggested, _)) = closest_match(wanted, &names, 3) {
-                    builder = builder.help(
-                        AnnotatedString::builder()
-                            .plain("did you mean ")
-                            .expected(format!("`@{suggested}`"))
-                            .plain("?")
-                            .build(),
+                    let fix = self.replace_fix(
+                        Where { first: last, last },
+                        suggested,
+                        &format!("use `@{suggested}`, the closest name in scope"),
                     );
+                    // the fix says it; no separate "did you mean"
+                    builder = builder.fix(fix);
                 }
             }
             // an earlier segment named something that is not a symbol table
