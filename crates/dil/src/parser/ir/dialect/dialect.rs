@@ -74,6 +74,18 @@ pub trait IrDialect: std::fmt::Debug + Send + Sync + 'static {
         None
     }
 
+    /// The declarative description of an op of this dialect (see `parser::declarative`), if it has
+    /// one: its operand constraints and how its result types follow from its operand types.
+    fn op_spec(&self, _name: &str) -> Option<&'static crate::parser::declarative::OpSpec> {
+        None
+    }
+
+    /// How the dialect checks the types of its ops, right after the structure is (see
+    /// [`TypeVerify`](crate::parser::verify::TypeVerify)).
+    fn as_type_verifier(&self) -> Option<&dyn crate::parser::verify::TypeVerify> {
+        None
+    }
+
     fn as_symbol_refs(&self) -> Option<&dyn crate::parser::ir::symbols::SymbolRefs> {
         None
     }

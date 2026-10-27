@@ -117,7 +117,8 @@ pub struct Region {
     pub kind: RegionKind,
     pub parent: OpId,
     pub params: Vec<Param>,
-    pub ret: SmallVec<[TypeId; 1]>,
+    /// Where the result types of the function whose body this is were written (`-> i64`).
+    pub ret_span: TokenSpanIndex,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

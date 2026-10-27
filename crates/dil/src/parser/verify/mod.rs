@@ -1,13 +1,17 @@
 //! Verification: what a pipeline checks, in the order it checks it.
 //!
 //! ```text
-//! structural  ->  target selection  ->  constant folding  ->  dialects
-//!   (core)         (target.if)            (arith)           (every dialect)
+//! structural  ->  types  ->  target selection  ->  constant folding  ->  dialects
+//!   (core)       (every op)     (target.if)            (arith)           (every dialect)
 //! ```
 //!
 //! - [`StructuralVerifyPass`] checks what holds of any IR, whatever dialects are in it: blocks end
 //!   in a terminator, branches pass what their target takes, a value is visible where it is used,
 //!   symbols resolve. Everything after it may assume that.
+//! - [`TypeVerifyPass`] checks the types: every value has one, an op's operands and results are what
+//!   its description says, a `func.return` returns what the function declares. Types are written,
+//!   never inferred, so this is all there is to know about them, and the passes after it may rely
+//!   on it.
 //! - The passes in between turn what is known at compile time into constants and remove the
 //!   branches that cannot be taken (see `crate::parser::passes`).
 //! - [`DialectVerifyPass`] runs last, on what is left, and asks every dialect to check its own
@@ -21,6 +25,8 @@
 
 mod dialect;
 mod structural;
+mod types;
 
 pub use dialect::{DialectVerify, DialectVerifyPass, Severity, VerifyCx, VerifyOptions, report, report_diag, report_rich};
 pub use structural::StructuralVerifyPass;
+pub use types::{TypeVerify, TypeVerifyPass, bool_like, check_return, declared_returns, holds, type_string};

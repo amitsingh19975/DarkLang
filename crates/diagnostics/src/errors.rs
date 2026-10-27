@@ -219,8 +219,9 @@ pub mod diganostic_error {
         InvalidRegisterName("E050", name: &str, arch: &str) {
             msg: [code(name) " is not a valid " val(arch) " register"]
         };
-        OperandTypeMismatch("E051", idx: usize, op: &str, expected: &str, found: &str) {
-            msg: ["operand " val(idx) " of " code(op) " must be " expected(expected) ", found " found(found)]
+        OperandTypeMismatch("E051", operand: &str, op: &str, expected: &str, found: &str) {
+            msg: [ident(operand) " of " code(op) " must be " expected(expected) ", found " found(found)]
+            , help: ["the type of a value is fixed where it is defined" "\nuse a value of the right type, or change the type at its definition"]
         };
         UnexpectedOperandCount("E052", op: &str, expected: &str, got: usize) {
             msg: [code(op) " expects " expected(expected) " operand(s), got " found(got)]
@@ -232,13 +233,25 @@ pub mod diganostic_error {
             msg: ["immediate " code(value) " is out of range for a " val(bits) "-bit instruction encoding"]
         };
         ReturnTypeMismatch("E057", found: &str, expected: &str) {
-            msg: [code("ctrl.ret") " value type " found(found) " does not match function return type " expected(expected)]
+            msg: [code("func.return") " returns " found(found) ", but the function returns " expected(expected)]
+            , help: ["a function's result type is a promise to its callers, and every return keeps it"
+                     "\nto fix it, change one side:"
+                     "\n  1  the returned value (and the type written after it) to " expected(expected)
+                     "\n  2  the function's result type to " found(found)]
         };
         ReturnArityMismatch("E058", got: &str, expected: &str) {
-            msg: [code("ctrl.ret") " returns " found(got) " but the function signature declares " expected(expected)]
+            msg: [code("func.return") " returns " found(got) " value(s), but the function returns " expected(expected)]
+            , help: ["a function's result list is a promise to its callers, and every return keeps it"
+                     "\nreturn one value, with its type, for each result the function declares"]
         };
-        TypeMismatch("E059", idx: usize, op: &str, found: &str, expected: &str) {
-            msg: ["type mismatch: operand " val(idx) " of " code(op) " has type " found(found) " but expected " expected(expected)]
+        ReturnDeclaredHere("E123", ty: &str) {
+            msg: ["the function returns " expected(ty) ", declared here"]
+        };
+        ValueTypeHere("E124", name: &str, ty: &str) {
+            msg: [ident(name) " is " found(ty) ", defined here"]
+        };
+        TypeMismatch("E059", operand: &str, op: &str, found: &str, expected: &str) {
+            msg: ["type mismatch: " ident(operand) " of " code(op) " has type " found(found) " but expected " expected(expected)]
         };
         CannotInferType("E060", name: &str, op: &str) {
             msg: ["cannot infer type for result " ident(name) " of " code(op) "; add an explicit type annotation"]
@@ -424,6 +437,10 @@ pub mod diganostic_error {
         AsmImmediateRange("E121", mnemonic: &str, position: usize, value: &str, lo: &str, hi: &str, step: &str) {
             msg: ["operand " val(position) " of " code(mnemonic) " is " found(value) ", but it only holds " expected(lo) " to " expected(hi) val(step)]
             , help: ["the encoding has a fixed number of bits for it" "\nuse a value in range, or put the value in a register first"]
+        };
+        UntypedValue("E122", name: &str) {
+            msg: [code(name) " has no type"]
+            , help: ["write the type where the value is defined" "\ntypes are explicit: nothing is inferred from how a value is used"]
         };
         SpirvIdSyntax("E120", mnemonic: &str, position: usize, found: &str) {
             msg: ["operand " val(position) " of " code(mnemonic) " should be an id written " code("%name") ", found " found(found)]

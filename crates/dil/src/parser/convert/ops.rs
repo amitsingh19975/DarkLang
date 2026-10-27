@@ -174,7 +174,8 @@ impl Converter<'_> {
                 self.module.value_mut(id).ty = expected;
             } else if actual != expected {
                 let (e, f) = (self.type_str(expected), self.type_str(actual));
-                self.error(at, OperandTypeMismatch::diag(index, op, &e, &f));
+                let label = crate::parser::utils::operand_label(&self.module, id, index);
+                self.error(at, OperandTypeMismatch::diag(&label, op, &e, &f));
             }
         }
         Use { value: id, span: NO_SPAN }
@@ -566,7 +567,7 @@ impl Converter<'_> {
             kind,
             parent,
             params: vec![],
-            ret: smallvec![],
+            ret_span: crate::parser::ir::loc::TokenSpanIndex::INVALID,
         });
         let isolated = self
             .module

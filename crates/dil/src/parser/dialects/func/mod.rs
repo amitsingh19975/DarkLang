@@ -62,6 +62,10 @@ impl IrDialect for FuncDialect {
         Some(self)
     }
 
+    fn as_type_verifier(&self) -> Option<&dyn crate::parser::verify::TypeVerify> {
+        Some(self)
+    }
+
     fn dump(
         &self,
         writer: &mut crate::parser::ir::dumper::Writer<'_>,
@@ -115,6 +119,17 @@ impl FuncDialect {
                 format!("the callee {} does not exist for the target `{}`", name.join("::"), module.target.triple.llvm_string()),
                 "it was removed because its `target` attribute does not hold for this target: call it from a function with the same `target` attribute, or from inside a `target.if` that selects the same targets",
             );
+        }
+    }
+}
+
+impl crate::parser::verify::TypeVerify for FuncDialect {
+    /// A `func.return` returns what its function declares.
+    fn verify_types(&self, cx: &crate::parser::verify::VerifyCx<'_>, ops: &[crate::parser::ir::ids::OpId]) {
+        for &op in ops {
+            if cx.module().get_string(cx.module().op(op).name) == "func.return" {
+                crate::parser::verify::check_return(cx, op);
+            }
         }
     }
 }

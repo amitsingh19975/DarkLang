@@ -26,7 +26,7 @@ fn aggregate(cx: &mut OpConv, name: &str, kind: AggKind) -> Option<(TypeId, Smal
         }
     }
     let (at, found) = (cx.at(), cx.type_string(ty));
-    cx.error(at, OperandTypeMismatch::diag(0, name, &format!("a {} type", kind.name()), &found));
+    cx.error(at, OperandTypeMismatch::diag("the operand", name, &format!("a {} type", kind.name()), &found));
     None
 }
 

@@ -183,7 +183,7 @@ pub fn convert(cx: &mut OpConv, spec: &OpSpec) {
         if let Some(ty) = ty {
             if !o.constraint.holds(cx, ty) {
                 let (at, found) = (cx.at(), cx.type_string(ty));
-                cx.error(at, OperandTypeMismatch::diag(0, spec.name, o.constraint.describe(), &found));
+                cx.error(at, OperandTypeMismatch::diag("the operand", spec.name, o.constraint.describe(), &found));
             }
         }
         expected.push(ty);

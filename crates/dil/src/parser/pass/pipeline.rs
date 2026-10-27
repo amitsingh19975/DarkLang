@@ -49,6 +49,27 @@ impl Pipeline {
         }
     }
 
+    /// Runs `check` after every pass that is not itself a `verify-*`, nested pipelines included:
+    /// a pass that breaks the IR is then the one named in the report.
+    pub fn verify_each(&mut self, check: &dyn Fn() -> Box<dyn Pass>) {
+        let steps = std::mem::take(&mut self.steps);
+        for step in steps {
+            match step {
+                Step::Pass(pass) => {
+                    let verifier = pass.name().starts_with("verify");
+                    self.steps.push(Step::Pass(pass));
+                    if !verifier {
+                        self.steps.push(Step::Pass(check()));
+                    }
+                }
+                Step::Nested(mut inner) => {
+                    inner.verify_each(check);
+                    self.steps.push(Step::Nested(inner));
+                }
+            }
+        }
+    }
+
     pub fn target(&self) -> &PassTarget {
         &self.target
     }

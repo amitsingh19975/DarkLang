@@ -1,8 +1,10 @@
 //! IR for `func.func`, `func.call` and `func.return`.
 
 use dark_lang_diagnostics::errors::diganostic_error::{
-    ReturnArityMismatch, ReturnTypeMismatch, UnexpectedOperandCount,
+    ReturnArityMismatch, ReturnDeclaredHere, ValueTypeHere, ReturnTypeMismatch, UnexpectedOperandCount,
 };
+use dark_lang_common::index::Index as _;
+use dark_lang_diagnostics::basic::{Applicability, Confidence};
 use smallvec::SmallVec;
 
 use dark_lang_common::value_store::IdentifierId;
@@ -12,7 +14,7 @@ use dark_lang_diagnostics::errors::diganostic_error::{
 };
 
 use crate::parser::{
-    convert::dialect::{CheckCx, ConvertResult, FinishCx, IrConverter, OpConv},
+    convert::{Mark, Where, dialect::{CheckCx, ConvertResult, FinishCx, IrConverter, OpConv}},
     cst::{NodeId, node::NodeKind},
     ir::{
         attr::AttrValue,
@@ -149,10 +151,12 @@ fn function(cx: &mut OpConv) {
 
     // results: a type or a parenthesised list, right after the parameters
     let mut outputs: SmallVec<[TypeId; 1]> = SmallVec::new();
+    let mut results_node = None;
     for node in cx.nodes() {
         let kind = cx.kind(node);
         if kind == NodeKind::ExprList || is_type_node(kind) {
             outputs = cx.types(node).into_iter().collect();
+            results_node = Some(node);
             break;
         }
     }
@@ -185,7 +189,12 @@ fn function(cx: &mut OpConv) {
                     ),
                 );
             }
-            cx.region_with(region, RegionKind::SsaCfg, &named);
+            cx.enter_function_results(results_node);
+            let body = cx.region_with(region, RegionKind::SsaCfg, &named);
+            cx.leave_function_results();
+            if let Some(node) = results_node {
+                cx.set_results_site(body, node);
+            }
         }
         None => {
             if !named.is_empty() {
@@ -291,32 +300,95 @@ fn ret(cx: &mut OpConv) {
         })
         .unwrap_or_default();
 
-    for (i, u) in uses.iter().enumerate() {
-        let want = expected
-            .as_ref()
-            .and_then(|e| e.get(i).copied())
-            .or_else(|| annotated.get(i).copied());
-        cx.operand(*u, want);
-    }
-
-    if let Some(expected) = &expected {
-        if uses.len() != expected.len() {
-            let at = cx.at();
-            cx.error(
-                at,
-                ReturnArityMismatch::diag(&uses.len().to_string(), &expected.len().to_string()),
-            );
-        }
-        // the `: types` written on the return must be the function's
-        for (i, ty) in annotated.iter().enumerate() {
-            if let Some(want) = expected.get(i) {
-                if want != ty {
-                    let at = cx.at();
-                    let (found, want) = (cx.type_string(*ty), cx.type_string(*want));
-                    cx.error(at, ReturnTypeMismatch::diag(&found, &want));
+    // the types written on the return, as nodes (to point at, and to offer to replace)
+    let written: Vec<NodeId> = {
+        let mut found = Vec::new();
+        if let Some(sign) = cx.find(NodeKind::TypeSign) {
+            let mut stack = vec![sign];
+            while let Some(n) = stack.pop() {
+                for c in cx.children(n).into_iter().rev() {
+                    if is_type_node(cx.kind(c)) {
+                        found.push(c);
+                    } else {
+                        stack.push(c);
+                    }
                 }
             }
+            // popped from the back: restore source order
+            found.sort_by_key(|&n| cx.at_node(n).value());
         }
+        found
+    };
+
+    let mut values = Vec::with_capacity(uses.len());
+    for (i, u) in uses.iter().enumerate() {
+        // a written type that is not the function's is reported once, against the function
+        let declared = expected.as_ref().and_then(|e| e.get(i).copied());
+        let want = match annotated.get(i).copied() {
+            Some(written) if declared.is_some_and(|d| d != written) => None,
+            Some(written) => Some(written),
+            None => declared,
+        };
+        values.push(cx.operand(*u, want));
+    }
+
+    let Some(expected) = &expected else { return };
+    let declared = cx.results_site();
+    // the function's result type, shown where it was written
+    let declared_note = |_: &OpConv, ty: &str| declared.map(|d| (d.first, Mark::Expected, ReturnDeclaredHere::diag(ty).message));
+
+    if uses.len() != expected.len() {
+        let at = cx.at();
+        let shown = expected.iter().map(|t| cx.type_string(*t)).collect::<Vec<_>>().join(", ");
+        let notes = declared_note(cx, &shown).into_iter().collect();
+        cx.error_enriched(
+            at,
+            ReturnArityMismatch::diag(&uses.len().to_string(), &expected.len().to_string()),
+            notes,
+            Vec::new(),
+        );
+        return;
+    }
+
+    // the `: types` written on the return must be the function's
+    for (i, ty) in annotated.iter().enumerate() {
+        let Some(want) = expected.get(i) else { continue };
+        if want == ty {
+            continue;
+        }
+        // the mark spans the whole statement, `func.return %s : i32`
+        let at = match written.get(i) {
+            Some(&node) => Where { first: cx.at(), last: cx.loc_of(node).last },
+            None => Where::from(cx.at()),
+        };
+        let (found, wanted) = (cx.type_string(*ty), cx.type_string(*want));
+        let mut notes: Vec<_> = declared_note(cx, &wanted).into_iter().collect();
+        let mut fixes = Vec::new();
+
+        // who is right? the value says: if it has the function's type, the written type is the
+        // mistake; if it has the written type, the function's result is
+        let actual = values.get(i).map(|&v| cx.value_ty(v)).filter(|&t| t != TypeId::PENDING);
+        if let Some(value) = values.get(i).copied() {
+            if let Some(token) = cx.value_site(value) {
+                let have = cx.type_string(cx.value_ty(value));
+                notes.push((token, Mark::Found, ValueTypeHere::diag(&cx.value_name(value), &have).message));
+            }
+        }
+        if actual == Some(*want) {
+            if let Some(&node) = written.get(i) {
+                let site = cx.loc_of(node);
+                fixes.push(cx.replace_fix(site, &wanted, &format!("write {wanted}, the type the function returns")));
+            }
+        } else if actual == Some(*ty) && expected.len() == 1 {
+            if let Some(site) = declared {
+                fixes.push(
+                    cx.replace_fix(site, &found, &format!("make the function return {found}"))
+                        .with_confidence(Confidence::Medium)
+                        .with_applicability(Applicability::MaybeIncorrect),
+                );
+            }
+        }
+        cx.error_enriched(at, ReturnTypeMismatch::diag(&found, &wanted), notes, fixes);
     }
 }
 

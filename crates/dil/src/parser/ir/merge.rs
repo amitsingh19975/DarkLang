@@ -208,6 +208,7 @@ impl Fragment {
                 *b = r.block(*b);
             }
             reg.parent = r.op(reg.parent);
+            reg.ret_span = r.span(reg.ret_span);
             for p in &mut reg.params {
                 p.value = r.value(p.value);
                 p.value_span = r.span(p.value_span);

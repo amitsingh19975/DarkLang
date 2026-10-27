@@ -41,6 +41,14 @@ impl IrDialect for ArithDialect {
         "arith"
     }
 
+    fn as_type_verifier(&self) -> Option<&dyn crate::parser::verify::TypeVerify> {
+        Some(self)
+    }
+
+    fn op_spec(&self, name: &str) -> Option<&'static crate::parser::declarative::OpSpec> {
+        specs::find(name)
+    }
+
     fn match_rules(&self) -> &'static [MatchRule] {
         &[MatchRule::Prefix("arith.")]
     }
@@ -97,5 +105,51 @@ impl IrDialect for ArithDialect {
         item: crate::parser::ir::dumper::DumpItem<'_>,
     ) -> Option<std::fmt::Result> {
         dump::dump(writer, ctx, module, item)
+    }
+}
+
+impl crate::parser::verify::TypeVerify for ArithDialect {
+    /// The ops no description covers: a comparison gives an `i1` (or a shaped one) from two
+    /// operands of one type, and a `select` picks between two values of the result's type.
+    fn verify_types(&self, cx: &crate::parser::verify::VerifyCx<'_>, ops: &[crate::parser::ir::ids::OpId]) {
+        use crate::parser::{declarative::Constraint, verify::{bool_like, holds, type_string}};
+        use dark_lang_diagnostics::errors::diganostic_error::{OperandTypeMismatch, ResultTypeMismatch};
+        let (module, ctx) = (cx.module(), cx.ctx());
+        for &op in ops {
+            let data = module.op(op);
+            let name = module.get_string(data.name);
+            let Some(class) = classify(name) else { continue };
+            let ty = |i: usize| data.operands.get(i).map(|u| module.value(u.value).ty);
+            let result = data.results.first().map(|(v, _)| module.value(*v).ty);
+            let (constraint, operands, expected): (Constraint, &[usize], Option<crate::parser::ir::ids::TypeId>) = match class {
+                OpClass::CmpI => (Constraint::IntLike, &[0, 1], ty(0).map(|t| bool_like(ctx, t))),
+                OpClass::CmpF => (Constraint::FloatLike, &[0, 1], ty(0).map(|t| bool_like(ctx, t))),
+                OpClass::Select => (Constraint::Any, &[1, 2], ty(1)),
+                _ => continue,
+            };
+            if class == OpClass::Select {
+                if let Some(c) = ty(0) {
+                    if !holds(ctx, Constraint::I1Like, c) {
+                        cx.diagnostics().error_at(op, OperandTypeMismatch::diag(&crate::parser::utils::operand_label(module, data.operands[0].value, 0), name, "i1", &type_string(cx, c)));
+                    }
+                }
+            }
+            let first = ty(operands[0]);
+            for &i in operands {
+                let Some(t) = ty(i) else { continue };
+                if Some(t) != first {
+                    let want = first.map(|f| type_string(cx, f)).unwrap_or_default();
+                    cx.diagnostics().error_at(op, OperandTypeMismatch::diag(&crate::parser::utils::operand_label(module, data.operands[i].value, i), name, &want, &type_string(cx, t)));
+                } else if !holds(ctx, constraint, t) {
+                    cx.diagnostics().error_at(op, OperandTypeMismatch::diag(&crate::parser::utils::operand_label(module, data.operands[i].value, i), name, constraint.describe(), &type_string(cx, t)));
+                }
+            }
+            if let (Some(expected), Some(actual)) = (expected, result) {
+                if expected != actual {
+                    cx.diagnostics()
+                        .error_at(op, ResultTypeMismatch::diag(0, name, &type_string(cx, expected), &type_string(cx, actual)));
+                }
+            }
+        }
     }
 }

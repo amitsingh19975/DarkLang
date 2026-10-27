@@ -244,7 +244,7 @@ impl Pass for DialectVerifyPass {
 ///
 /// The walk is cut into runs on several threads, each grouping its own ops; the runs are joined in
 /// order, which keeps both orders.
-fn group_by_dialect(module: &Module, root: OpId) -> (Vec<(DialectId, Vec<OpId>)>, usize) {
+pub(super) fn group_by_dialect(module: &Module, root: OpId) -> (Vec<(DialectId, Vec<OpId>)>, usize) {
     #[derive(Default)]
     struct Run {
         groups: Vec<(DialectId, Vec<OpId>)>,

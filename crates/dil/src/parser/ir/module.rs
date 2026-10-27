@@ -75,7 +75,7 @@ impl Module {
             kind: super::op::RegionKind::Graph,
             parent: root,
             params: vec![],
-            ret: smallvec![],
+            ret_span: TokenSpanIndex::INVALID,
         });
 
         let label = self.intern_ident("<module>");

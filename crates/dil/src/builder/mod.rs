@@ -532,7 +532,7 @@ impl Builder {
             kind,
             parent,
             params: vec![],
-            ret: smallvec![],
+            ret_span: crate::parser::ir::loc::TokenSpanIndex::INVALID,
         });
         self.module.op_mut(parent).regions.push(region);
         region

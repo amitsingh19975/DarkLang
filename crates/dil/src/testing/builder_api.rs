@@ -701,7 +701,7 @@ mod mistakes {
     fn a_value_from_an_enclosing_region_is_fine() {
         let mut b = Builder::new();
         let (i32, i1) = (b.i32(), b.i1());
-        b.func("f").arg("c", i1).define(|b, a| {
+        b.func("f").arg("c", i1).define(|b, _| {
             let outer = b.const_int(i32, 1);
             let (zero, one) = (b.const_index(0), b.const_index(1));
             b.for_loop(zero, one, one, &[], |b, _, _| {

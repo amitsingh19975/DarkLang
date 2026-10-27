@@ -4,6 +4,7 @@
 
 ```text
 verify-structure   what holds of any IR
+verify-types       every value has a type; ops and returns against their descriptions
 simplify           a `target.if` is replaced by the arm its target takes, constants fold,
                    functions for other targets are removed
 verify-dialects    every dialect checks its own ops, on what is left
@@ -11,7 +12,7 @@ verify-dialects    every dialect checks its own ops, on what is left
 
 `simplify` is two passes run as one walk: `target-eval` (`target.if` chains, and a function whose
 `target` attribute does not hold) and `fold-constants` (arithmetic on constants). Each stays
-available by name, and `--pipeline 'verify-structure, target-eval, fold-constants, verify-dialects'`
+available by name, and `--pipeline 'verify-structure, verify-types, target-eval, fold-constants, verify-dialects'`
 gives the same result with two walks: running them together saves a walk of the module and lets the
 stages overlap, since a rewrite of one kind queues the ops another can then act on.
 
@@ -26,6 +27,32 @@ are gone. A check that depends on the target (assembly against the architecture 
 never sees a branch meant for another one, and **every** dialect gets that, not only `asm`: a
 mistake in code that is removed for this target is not held against the module, and code that
 survives is checked against the target it will run on.
+
+## Types are written
+
+Nothing in dil infers a type: a result type is written where the value is defined (`: i32` on an
+`arith.addi`, `-> (i32)` on a call), and a front end that wants inference does it before it emits
+dil. The converter only fills in what the text order cannot say, such as the type of a value used
+before the block that defines it, from the block's own arguments. So what `verify-types` checks is
+the whole truth about the types of a module, and every pass after it may rely on it.
+
+## `verify-types`
+
+On every op, in parallel for a big module:
+
+- every value it defines (results, block arguments) has a type (`E122` otherwise; a front end that
+  forgot one is told which value);
+- an op that a dialect describes with an `OpSpec` has the number of operands and results the
+  description gives, each operand entry has one type that its constraint accepts (`IntLike`,
+  `FloatLike`, ...), and each result has the type the description derives (`Same`, `BoolLike`,
+  `Element`, ...);
+- the ops no description covers are checked by their dialect (`IrDialect::as_type_verifier`):
+  `arith.cmpi`/`cmpf`/`select`, and a `func.return` against the types its function declares.
+
+A type parameter (`T: integer`) satisfies what its constraint says; its constraint was checked when
+the generic function was converted. These checks also run on IR that was built some other way, which
+the converter never saw: `--verify-each` adds `verify-types` after every pass in a pipeline, so a
+pass that breaks a type is the one named in the report.
 
 ## `verify-structure`
 

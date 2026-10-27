@@ -77,3 +77,11 @@ pub(crate) fn closest_match<'c>(
         None
     }
 }
+
+/// How a message names an operand: `operand %s` when the value has a name, `operand 2` (counting
+/// from one) when it has none.
+pub fn operand_label(module: &crate::parser::ir::module::Module, value: crate::parser::ir::ids::ValueId, index: usize) -> String {
+    use dark_lang_common::index::Index;
+    let v = module.value(value);
+    if v.name.is_valid() { format!("operand %{}", module.get_ident(v.name)) } else { format!("operand {}", index + 1) }
+}

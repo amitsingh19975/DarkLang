@@ -94,7 +94,7 @@ fn for_op(cx: &mut OpConv) {
     let iv_ty = cx.colon_type().unwrap_or_else(|| cx.intern_type(Type::Index));
     if !matches!(cx.type_of(iv_ty), Some(Type::Integer(_)) | Some(Type::Index)) {
         let (at, found) = (cx.at(), cx.type_string(iv_ty));
-        cx.error(at, OperandTypeMismatch::diag(0, "scf.for", "an integer type", &found));
+        cx.error(at, OperandTypeMismatch::diag("the operand", "scf.for", "an integer type", &found));
     }
     let iv_name = cx
         .find(NodeKind::ValueDef)

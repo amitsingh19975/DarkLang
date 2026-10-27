@@ -386,7 +386,7 @@ impl IrConverter for TestDialect {
                         cx.error(
                             at,
                             dark_lang_diagnostics::errors::diganostic_error::OperandTypeMismatch::diag(
-                                0,
+                                "the operand",
                                 "test.load",
                                 "memref<…>",
                                 "a non-memref type",

@@ -130,7 +130,7 @@ fn successors_regions_and_attrs() {
         kind: RegionKind::SsaCfg,
         parent: OpId::INVALID,
         params: vec![],
-        ret: smallvec![],
+        ret_span: crate::parser::ir::loc::TokenSpanIndex::INVALID,
     });
     let entry = f.block("bb0", region);
     let next = f.block("bb1", region);

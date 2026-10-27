@@ -84,7 +84,7 @@ fn arity(cx: &mut OpConv, name: &str, list: Option<crate::parser::cst::NodeId>, 
 
 fn wrong_type(cx: &mut OpConv, name: &str, ty: TypeId, expected: &str) {
     let (at, found) = (cx.at(), cx.type_string(ty));
-    cx.error(at, OperandTypeMismatch::diag(0, name, expected, &found));
+    cx.error(at, OperandTypeMismatch::diag("the operand", name, expected, &found));
 }
 
 /// `%c = arith.constant 42 : i32`
@@ -109,7 +109,7 @@ fn constant(cx: &mut OpConv, name: &str) {
                 let found = cx.type_string(ty);
                 cx.error(
                     at,
-                    OperandTypeMismatch::diag(0, name, "a type the literal fits", &found),
+                    OperandTypeMismatch::diag("the operand", name, "a type the literal fits", &found),
                 );
             } else {
                 cx.check_literal_range(inner, ty, at);
@@ -187,7 +187,7 @@ fn select(cx: &mut OpConv, name: &str) {
                 let cond_ty = cx.value_ty(cond);
                 if cond_ty != TypeId::PENDING && !is_i1_like(cx, cond_ty) {
                     let (at, found) = (cx.loc_of(u), cx.type_string(cond_ty));
-                    cx.error(at, OperandTypeMismatch::diag(0, name, "i1", &found));
+                    cx.error(at, OperandTypeMismatch::diag("the operand", name, "i1", &found));
                 }
             } else {
                 cx.operand(u, Some(ty));
@@ -235,7 +235,7 @@ fn cast(cx: &mut OpConv, name: &str, kind: Cast) {
     if !ok {
         let at = cx.at();
         let (found, expected) = (cx.type_string(dst), cx.type_string(src));
-        cx.error(at, TypeMismatch::diag(0, name, &found, &format!("a valid result for {expected}")));
+        cx.error(at, TypeMismatch::diag("the operand", name, &found, &format!("a valid result for {expected}")));
     }
     cx.results(&[dst]);
 }

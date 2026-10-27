@@ -141,6 +141,10 @@ struct Args {
     #[arg(long, default_value_t = false)]
     keep_going: bool,
 
+    /// Check the types after every pass, so a pass that breaks them is the one named.
+    #[arg(long, default_value_t = false)]
+    verify_each: bool,
+
     /// Check the IR: the standard pipeline (structure, target selection, constant folding, then
     /// every dialect's own checks).
     #[arg(long, default_value_t = false)]
@@ -275,10 +279,13 @@ fn main() {
             if let Some(text) = args.pipeline.as_deref().or(args.check.then_some(STANDARD)) {
                 let mut registry = PassRegistry::new();
                 register_standard(&mut registry);
-                let pipeline = Pipeline::parse(text, &registry).unwrap_or_else(|error| {
+                let mut pipeline = Pipeline::parse(text, &registry).unwrap_or_else(|error| {
                     eprintln!("error: {error}");
                     std::process::exit(2);
                 });
+                if args.verify_each {
+                    pipeline.verify_each(&|| Box::new(dark_lang_dil::parser::verify::TypeVerifyPass));
+                }
                 // the target, with its core and features; without `--target`, this machine, probed
                 converted.module.target = match &args.target {
                     Some(target) => target.parse().unwrap_or_else(|error| {

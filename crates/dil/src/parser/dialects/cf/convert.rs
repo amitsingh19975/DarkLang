@@ -64,7 +64,7 @@ fn switch(cx: &mut OpConv) {
     if let Some(ty) = flag_ty {
         if !matches!(cx.type_of(ty), Some(Type::Integer(_)) | Some(Type::Index)) {
             let (at, found) = (cx.at(), cx.type_string(ty));
-            cx.error(at, OperandTypeMismatch::diag(0, "cf.switch", "an integer type", &found));
+            cx.error(at, OperandTypeMismatch::diag("the operand", "cf.switch", "an integer type", &found));
         }
     }
     if let Some(flag) = cx.find(NodeKind::ValueUse) {

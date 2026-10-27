@@ -979,7 +979,7 @@ impl<'a> OpConv<'_, 'a> {
             kind,
             parent: self.id,
             params: vec![],
-            ret: Default::default(),
+            ret_span: TokenSpanIndex::INVALID,
         });
         let label = module.intern_ident("bb0");
         let block = module.add_block(Block {
@@ -1082,6 +1082,67 @@ impl<'a> OpConv<'_, 'a> {
     pub fn unsupported(&mut self, at: impl Into<Where>, what: &str) {
         let at = self.widen(at.into());
         self.conv.unsupported(at, what);
+    }
+
+    /// [`Self::error`] with notes on other tokens (`(token, message)`) and suggested edits.
+    pub fn error_enriched(
+        &mut self,
+        at: impl Into<Where>,
+        diag: impl IntoDiag,
+        notes: Vec<(TokenIndex, Mark, dark_lang_diagnostics::annotated_string::AnnotatedString)>,
+        fixes: Vec<dark_lang_diagnostics::basic::Fix>,
+    ) {
+        let at = self.widen(at.into());
+        self.conv.error_enriched(at, diag, notes, fixes);
+    }
+
+    /// An edit replacing the source text of `at` with `text`; `description` says what it does.
+    pub fn replace_fix(&self, at: Where, text: &str, description: &str) -> dark_lang_diagnostics::basic::Fix {
+        self.conv.replace_fix(at, text, description)
+    }
+
+    /// Remembers that the result types of the function whose body is `region` were written at
+    /// `node`, so a mistake about them can point there (and offer to change them).
+    pub fn set_results_site(&mut self, region: crate::parser::ir::ids::RegionId, node: NodeId) {
+        let at = self.conv.loc(node);
+        let span = self.conv.module.intern_token_span(TokenSpan::from_toks(at.first, at.last));
+        self.conv.module.region_mut(region).ret_span = span;
+    }
+
+    /// While the body of a function is converted, where its result types were written (`node`).
+    pub fn enter_function_results(&mut self, node: Option<NodeId>) {
+        let at = node.map(|n| self.conv.loc(n)).unwrap_or(Where {
+            first: TokenIndex::INVALID,
+            last: TokenIndex::INVALID,
+        });
+        self.conv.result_sites.push(at);
+    }
+
+    pub fn leave_function_results(&mut self) {
+        self.conv.result_sites.pop();
+    }
+
+    /// Where the enclosing function's result types were written, if the source says.
+    pub fn results_site(&self) -> Option<Where> {
+        self.conv.result_sites.last().copied().filter(|w| w.first.is_valid())
+    }
+
+    /// The token a value was named at (`%s` where it is defined), if it was written.
+    pub fn value_site(&self, value: ValueId) -> Option<TokenIndex> {
+        let module = &self.conv.module;
+        let v = module.value(value);
+        let span = match v.def {
+            _ if v.name_span.is_valid() => v.name_span,
+            crate::parser::ir::value::ValueDef::OpResult { op } => module.ops.get(op)?.name_span,
+            _ => return None,
+        };
+        span.is_valid().then(|| module.get_token_span(span).start_index())
+    }
+
+    /// The name of a value as written (`%s`), or `this value`.
+    pub fn value_name(&self, value: ValueId) -> String {
+        let v = self.conv.module.value(value);
+        if v.name.is_valid() { format!("%{}", self.conv.module.get_ident(v.name)) } else { "this value".to_owned() }
     }
 
     /// Reports `diag` on all the tokens of `node`.

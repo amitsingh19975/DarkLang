@@ -65,6 +65,15 @@ impl From<TokenIndex> for Where {
     }
 }
 
+/// What a label on another token says about it: the thing the mistake is measured against
+/// (`Expected`), the thing that does not match (`Found`), or an aside (`Note`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mark {
+    Note,
+    Expected,
+    Found,
+}
+
 pub struct ConvertOutput {
     pub module: Module,
     pub has_error: bool,
@@ -155,6 +164,8 @@ pub(crate) struct Converter<'a> {
 
     /// Names bound by a function's `where` clause, innermost scope last.
     local_types: Vec<HashMap<String, TypeId>>,
+    /// Where the result types of the function being converted were written, innermost last.
+    result_sites: Vec<Where>,
 
     /// Diagnostics reported so far; past `MAX_REPORTED` the rest are not built (the consumer
     /// shows no more, and building them is the expensive part).
@@ -211,6 +222,7 @@ impl<'a> Converter<'a> {
             loc_alias_depth: 0,
             reported: 0,
             local_types: Vec::new(),
+            result_sites: Vec::new(),
             type_defs: HashMap::new(),
             type_def_keys: HashMap::new(),
             predeclared: HashMap::new(),
@@ -400,6 +412,45 @@ impl Converter<'_> {
             builder = builder.set_primary_marker_len(len);
         }
         builder.emit().ok();
+    }
+
+    /// [`Self::error`] with labels on other tokens and suggested edits.
+    fn error_enriched(
+        &mut self,
+        at: impl Into<Where>,
+        diag: impl IntoDiag,
+        notes: Vec<(TokenIndex, Mark, dark_lang_diagnostics::annotated_string::AnnotatedString)>,
+        fixes: Vec<dark_lang_diagnostics::basic::Fix>,
+    ) {
+        let at = at.into();
+        self.has_error = true;
+        if self.over_report_cap() {
+            return;
+        }
+        let mut builder = self.emitter.error(at.first, diag);
+        if let Some(len) = self.marker_len(at) {
+            builder = builder.set_primary_marker_len(len);
+        }
+        for (token, mark, message) in notes {
+            builder = match mark {
+                Mark::Note => builder.note_at_loc(token, message),
+                Mark::Expected => builder.expected_at_loc(token, message),
+                Mark::Found => builder.found_at_loc(token, message),
+            };
+        }
+        builder.fixes(fixes).emit().ok();
+    }
+
+    /// An edit that replaces the source text from the first token of `at` to the end of its last
+    /// with `text`.
+    fn replace_fix(&self, at: Where, text: &str, description: &str) -> dark_lang_diagnostics::basic::Fix {
+        let start = self.buf.get_token_offset(at.first) as usize;
+        let end = self.buf.get_token_offset(at.last) as usize + self.buf.get_token_text(at.last).len();
+        dark_lang_diagnostics::basic::Fix::replace(
+            dark_lang_diagnostics::span::Span::new(start, end),
+            text.to_owned(),
+            Some(description.to_owned()),
+        )
     }
 
     /// Counts one more diagnostic; whether it is past the cap and so not worth building.

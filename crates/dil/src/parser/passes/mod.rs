@@ -2,6 +2,7 @@
 //!
 //! ```text
 //! verify-structure   what holds of any IR: terminators, branches, visibility, symbols
+//! verify-types       every value has a type, ops against their descriptions, returns
 //! simplify           `target-eval` + `fold-constants`, in one walk:
 //!                      a `target.if` is replaced by the body of the arm its target takes,
 //!                      a function named for another target is erased,
@@ -24,11 +25,11 @@ pub use target_eval::target_eval;
 
 use crate::parser::{
     pass::{PassRegistry, PassTarget, Pipeline},
-    verify::{DialectVerifyPass, StructuralVerifyPass},
+    verify::{DialectVerifyPass, StructuralVerifyPass, TypeVerifyPass},
 };
 
 /// The pass names the standard pipeline is written with.
-pub const STANDARD: &str = "verify-structure, simplify, verify-dialects";
+pub const STANDARD: &str = "verify-structure, verify-types, simplify, verify-dialects";
 
 /// Structural verification, target selection (`target.if`, functions named for a target), constant
 /// folding, dialect verification.
@@ -36,6 +37,7 @@ pub fn standard_pipeline() -> Pipeline {
     let mut pipeline = Pipeline::new(PassTarget::Module);
     pipeline
         .add(StructuralVerifyPass)
+        .add(TypeVerifyPass)
         .add(simplify())
         .add(DialectVerifyPass::new());
     pipeline
@@ -45,6 +47,7 @@ pub fn standard_pipeline() -> Pipeline {
 pub fn register_standard(registry: &mut PassRegistry) {
     registry
         .register("verify-structure", || StructuralVerifyPass)
+        .register("verify-types", || TypeVerifyPass)
         .register("simplify", simplify)
         .register("target-eval", target_eval)
         .register("fold-constants", fold_constants)
@@ -277,14 +280,23 @@ mod tests {
         assert_eq!(parsed.describe(), standard_pipeline().describe());
         assert_eq!(
             parsed.describe(),
-            "module(verify-structure, simplify, verify-dialects)"
+            "module(verify-structure, verify-types, simplify, verify-dialects)"
         );
+    }
+
+    #[test]
+    fn verify_each_follows_every_transform_with_a_type_check() {
+        let mut registry = PassRegistry::new();
+        register_standard(&mut registry);
+        let mut pipeline = Pipeline::parse(STANDARD, &registry).unwrap();
+        pipeline.verify_each(&|| Box::new(crate::parser::verify::TypeVerifyPass));
+        assert_eq!(pipeline.describe(), "module(verify-structure, verify-types, simplify, verify-types, verify-dialects)");
     }
 
     /// `simplify` is the two stages in one walk: it must leave what the three left, one after the other.
     #[test]
     fn simplify_matches_the_stages_it_fuses() {
-        const STAGES: &str = "verify-structure, target-eval, fold-constants, verify-dialects";
+        const STAGES: &str = "verify-structure, verify-types, target-eval, fold-constants, verify-dialects";
         let fused = |src: &str, arch: CpuArch| standard(src, arch);
         let staged = |src: &str, arch: CpuArch| {
             let mut c = run(src);
