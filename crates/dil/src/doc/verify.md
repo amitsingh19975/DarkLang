@@ -67,6 +67,12 @@ checks the body again at each call, with the parameter replaced by the type the 
 op that cannot take that type fails there (`E155`, at the call, with a label on each failing use). The
 same callee with the same types is checked once.
 
+A universal parameter also has to be **consistent**: it stands for one type, so what the body asks of
+it must be possible for one type. `arith.addi` wants an integer and `arith.addf` a float, and nothing
+is both, so using one `T` with both is rejected where the function is written (`E156`, with a label on
+the earlier use), not at some later call. Uses in different arms of a `type.if` are not compared, since
+each arm only runs for the types it selects.
+
 A parameter **with a bound is checked once**, where the function is written, against what the bound
 promises, as in Rust: `T: float` cannot be added with `arith.addi` (`E154`, which says what the bound
 lacks and offers to strengthen it or drop it). The call only has to satisfy the bound (`E103`).

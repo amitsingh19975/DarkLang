@@ -7,7 +7,7 @@
 //! bound, and the call only has to satisfy the bound.
 
 use ahash::AHashSet;
-use dark_lang_diagnostics::errors::diganostic_error::InstantiationFails;
+use dark_lang_diagnostics::errors::diganostic_error::{ConflictingNeeds, InstantiationFails};
 
 use crate::parser::{
     ir::{
@@ -120,5 +120,75 @@ pub(super) fn verify_instantiations(cx: &VerifyCx<'_>, ops: &[OpId]) {
             }
             b
         });
+    }
+}
+
+// MARK: What a universal parameter is used as
+
+/// Whether `op` is in an arm of a `type.if` between it and `boundary`: such an arm only runs for
+/// the types it selects, so what it asks of the parameter is not asked of every type.
+fn inside_type_guard(module: &crate::parser::ir::module::Module, op: OpId, boundary: OpId) -> bool {
+    let mut block = module.op(op).parent;
+    while block.is_valid() {
+        let owner = module.region(module.block(block).parent).parent;
+        if owner == boundary {
+            return false;
+        }
+        if module.get_string(module.op(owner).name) == "type.if" {
+            return true;
+        }
+        block = module.op(owner).parent;
+    }
+    false
+}
+
+/// A universal parameter stands for one type, so what the body asks of it has to be satisfiable
+/// by one type: `arith.addi` wants an integer and `arith.addf` a float, and nothing is both. Reported
+/// where the function is written, not at some later call, unless the uses are in different arms of a
+/// `type.if`.
+pub(super) fn verify_definitions(cx: &VerifyCx<'_>, ops: &[OpId]) {
+    let (module, ctx) = (cx.module(), cx.ctx());
+    let generics_key = module.intern_string("generics");
+    for &func in ops {
+        if module.get_string(module.op(func).name) != "func.func" {
+            continue;
+        }
+        let Some(AttrValue::Dict(items, _)) = ctx.get_attr(module.op(func).attrs) else { continue };
+        let Some((_, list)) = items.iter().find(|(k, _)| *k == generics_key) else { continue };
+        let Some(AttrValue::List(params, _)) = ctx.get_attr(*list) else { continue };
+        let any_universal = (0..params.len())
+            .any(|i| declared_constraint(module, ctx, GenericVar { owner: func, index: i as u32 }).as_deref() == Some(UNIVERSAL));
+        if !any_universal {
+            continue;
+        }
+
+        let env = TypeEnv::new(module, ctx, None);
+        env.collect_needs();
+        let mut ignored = Vec::new();
+        for op in crate::parser::ir::walk::ops_under(module, func) {
+            if !inside_type_guard(module, op, func) {
+                op_findings(&env, op, &mut ignored);
+            }
+        }
+        let needs = env.take_needs();
+
+        let mut reported: AHashSet<GenericVar> = AHashSet::new();
+        for (i, need) in needs.iter().enumerate() {
+            if reported.contains(&need.var) {
+                continue;
+            }
+            let clash = needs[..i].iter().find(|earlier| {
+                earlier.var == need.var
+                    && (earlier.kinds & need.kinds == 0 || matches!((earlier.exact, need.exact), (Some(a), Some(b)) if a != b))
+            });
+            let Some(earlier) = clash else { continue };
+            reported.insert(need.var);
+            let name = generic_param_name(ctx, module, need.var).unwrap_or("T");
+            let (first, second) = (earlier.word, need.word);
+            let first_op = earlier.op;
+            cx.diagnostics().error_with(need.op, ConflictingNeeds::diag(name, first, second), |b| {
+                b.expected_at_loc(PassLoc::Op(first_op), format!("needs {first}, here"))
+            });
+        }
     }
 }

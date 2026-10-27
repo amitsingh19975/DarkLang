@@ -135,5 +135,7 @@ impl crate::parser::verify::TypeVerify for FuncDialect {
         }
         // a generic function used with real types: each unbound parameter's uses are checked now
         instantiate::verify_instantiations(cx, ops);
+        // and what a universal parameter is used as has to be possible for one type
+        instantiate::verify_definitions(cx, ops);
     }
 }

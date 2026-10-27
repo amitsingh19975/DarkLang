@@ -11,6 +11,8 @@
 //! A type parameter (`T: integer`) satisfies what its constraint says; generic bodies are checked
 //! against their declared constraints when they are converted.
 
+use std::cell::{Cell, RefCell};
+
 use ahash::AHashMap;
 use dark_lang_diagnostics::{
     basic::{Applicability, Confidence},
@@ -31,8 +33,8 @@ use crate::parser::{
         dumper::generic_param_name,
         ids::{OpId, RegionId, TypeId, ValueId},
         module::Module,
-        traits::{Satisfaction, TraitTable, UNIVERSAL, declared_constraint},
-        types::{Bindings, Type, subst},
+        traits::{FLOAT, INT, Satisfaction, TraitTable, UNIVERSAL, declared_constraint},
+        types::{Bindings, GenericVar, Type, subst},
     },
     pass::{Effect, Pass, PassCx, PassFailure, PassResult},
     verify::{
@@ -54,11 +56,55 @@ pub struct TypeEnv<'a> {
     pub module: &'a Module,
     pub ctx: &'a Context,
     pub bindings: Option<&'a Bindings>,
+    /// The op being checked, for the needs recorded while it is.
+    current: Cell<OpId>,
+    /// What the ops checked ask of universal parameters, when someone is collecting it.
+    needs: RefCell<Option<Vec<Need>>>,
+}
+
+/// What one op asks of a universal parameter: a kind of type, and for `i1` or `index` exactly that.
+#[derive(Debug, Clone, Copy)]
+pub struct Need {
+    pub var: GenericVar,
+    pub op: OpId,
+    pub kinds: u8,
+    pub exact: Option<Exact>,
+    pub word: &'static str,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Exact {
+    I1,
+    Index,
 }
 
 impl<'a> TypeEnv<'a> {
     pub fn new(module: &'a Module, ctx: &'a Context, bindings: Option<&'a Bindings>) -> Self {
-        TypeEnv { module, ctx, bindings }
+        TypeEnv { module, ctx, bindings, current: Cell::new(OpId::INVALID), needs: RefCell::new(None) }
+    }
+
+    /// Starts recording what the ops checked from now on ask of universal parameters.
+    pub fn collect_needs(&self) {
+        *self.needs.borrow_mut() = Some(Vec::new());
+    }
+
+    /// What was recorded since [`Self::collect_needs`].
+    pub fn take_needs(&self) -> Vec<Need> {
+        self.needs.borrow_mut().take().unwrap_or_default()
+    }
+
+    fn record(&self, constraint: Constraint, ty: TypeId) {
+        let mut needs = self.needs.borrow_mut();
+        let Some(needs) = needs.as_mut() else { return };
+        let Some(Type::Generic(var)) = self.ctx.get_type(element(self.ctx, ty)) else { return };
+        let (kinds, exact, word) = match constraint {
+            Constraint::IntLike => (INT, None, "integer"),
+            Constraint::FloatLike => (FLOAT, None, "float"),
+            Constraint::I1Like => (INT, Some(Exact::I1), "i1"),
+            Constraint::Index => (INT, Some(Exact::Index), "index"),
+            Constraint::Any => return,
+        };
+        needs.push(Need { var: *var, op: self.current.get(), kinds, exact, word });
     }
 
     /// The type of `value` here.
@@ -77,6 +123,14 @@ impl<'a> TypeEnv<'a> {
     /// Whether `ty` has what `constraint` asks for. A bounded parameter has what its bound
     /// implies; a universal one is not known until it is instantiated.
     pub fn satisfies(&self, constraint: Constraint, ty: TypeId) -> Satisfaction {
+        let answer = self.answer(constraint, ty);
+        if answer == Satisfaction::Deferred {
+            self.record(constraint, ty);
+        }
+        answer
+    }
+
+    fn answer(&self, constraint: Constraint, ty: TypeId) -> Satisfaction {
         let table = self.ctx.extension::<TraitTable>();
         let declared = |var| declared_constraint(self.module, self.ctx, var);
         match constraint {
@@ -138,6 +192,7 @@ pub trait TypeVerify: Send + Sync {
 /// Everything wrong with the types of `op` in `env`: against its description, and what its
 /// dialect adds.
 pub fn op_findings(env: &TypeEnv<'_>, op: OpId, out: &mut Vec<Finding>) {
+    env.current.set(op);
     let data = env.module.op(op);
     let Some(dialect) = env.module.resolve_dialect(env.ctx, data.dialect) else { return };
     if let Some(spec) = dialect.op_spec(env.module.get_string(data.name)) {
@@ -178,8 +233,9 @@ impl Pass for TypeVerifyPass {
         let parallel = total >= PAR_MIN;
         for (id, ops) in &groups {
             let Some(dialect) = module.resolve_dialect(ctx, *id) else { continue };
-            let env = TypeEnv::new(module, ctx, None);
             let check = |chunk: &[OpId]| {
+                // one per chunk: it records as it checks, so threads do not share it
+                let env = TypeEnv::new(module, ctx, None);
                 // the descriptions of the ops met, by name: found once, not once per op
                 let mut specs: AHashMap<dark_lang_common::value_store::StringLiteralId, Option<&'static OpSpec>> = AHashMap::new();
                 for &op in chunk {

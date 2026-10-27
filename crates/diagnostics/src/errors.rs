@@ -528,6 +528,13 @@ pub mod diganostic_error {
                      "\n  1  bound the parameter, so the mistake shows where the function is written: " code("<T: integer>")
                      "\n  2  or call it with a type that every use in the body accepts"]
         };
+        ConflictingNeeds("E156", param: &str, first: &str, second: &str) {
+            msg: [code(param) " is used as both " expected(first) " and " expected(second)]
+            , help: ["a parameter stands for one type, and no type is both"
+                     "\nto fix it, change one side:"
+                     "\n  1  use only operations that work on one kind of type"
+                     "\n  2  or choose by type: put each kind in its own " code("type.if") " arm"]
+        };
         InvalidAffine("E105", why: &str) {
             msg: ["invalid affine expression: " val(why)]
         };

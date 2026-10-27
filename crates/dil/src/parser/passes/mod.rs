@@ -175,6 +175,19 @@ mod tests {
     }
 
     #[test]
+    fn a_universal_parameter_cannot_be_used_as_both_integer_and_float() {
+        let src = "func.func @mix<T>(%a: T, %b: T) -> T {\n %s = arith.addi %a, %b : T\n %t = arith.addf %s, %b : T\n func.return %t : T\n}";
+        let (_, report, ok) = standard(src, CpuArch::AArch64);
+        assert!(!ok);
+        assert!(report.contains("T is used as both integer and float"), "{report}");
+        assert!(report.contains("needs integer, here"), "{report}");
+        // two uses of one kind are fine, and so are two different parameters
+        let ok_src = "func.func @twice<T, U>(%a: T, %b: T, %x: U, %y: U) -> T {\n %s = arith.addi %a, %b : T\n %t = arith.muli %s, %b : T\n %f = arith.addf %x, %y : U\n func.return %t : T\n}";
+        let (_, report, ok) = standard(ok_src, CpuArch::AArch64);
+        assert!(ok, "{report}");
+    }
+
+    #[test]
     fn an_instantiation_is_checked_once_for_the_same_types() {
         let src = format!("{UNIVERSAL}func.func @main(%x: f32) {{\n %a = func.call @add(%x, %x) : (f32, f32) -> f32\n %b = func.call @add(%x, %x) : (f32, f32) -> f32\n func.return\n}}");
         let (_, report, _) = standard(&src, CpuArch::AArch64);
