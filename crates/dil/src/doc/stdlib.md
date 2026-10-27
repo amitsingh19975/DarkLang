@@ -99,7 +99,6 @@ omitted types are taken from the target block, so a branch may use a value defin
 ## `scf`
 
 ```text
-%r = scf.if %c -> (i32) { scf.yield %a : i32 } else { scf.yield %b : i32 }
 %s = scf.for %i = %lb to %ub step %st iter_args(%acc = %init) -> (f32) { scf.yield %next : f32 }
 scf.for %i = %lb to %ub step %st : i32 { … }
 %w = scf.while (%a = %x) : (i32) -> i32 { scf.condition(%go) %a : i32 } do { ^bb0(%b: i32): scf.yield %b : i32 }

@@ -2,11 +2,6 @@
 //! out through `scf.yield`.
 //!
 //! ```text
-//! %r = scf.if %c -> (i32) {                      scf.if %c { … }       (no results, no else)
-//!   scf.yield %a : i32
-//! } else {
-//!   scf.yield %b : i32
-//! }
 //! %s = scf.for %i = %lb to %ub step %st iter_args(%acc = %init) -> (f32) {
 //!   scf.yield %next : f32                          the body's arguments are %i and %acc
 //! }
@@ -47,7 +42,7 @@ impl IrDialect for ScfDialect {
     }
 
     fn valid_ops(&self) -> &'static [&'static str] {
-        &["scf.if", "scf.for", "scf.while", "scf.condition", "scf.yield"]
+        &["scf.for", "scf.while", "scf.condition", "scf.yield"]
     }
 
     fn op_flags(&self, name: &str) -> OpFlags {

@@ -40,7 +40,7 @@
 //! - **Values and types are plain handles** ([`Value`], [`Ty`], [`Block`], [`Op`]): `Copy`, no
 //!   lifetimes, so they go into variables, vectors and closures freely. A value remembers its type.
 //! - **The builder has a place where the next op goes**: the end of a block. Nested regions are
-//!   closures (`define`, `if_else`, `for_loop`, [`OpBuilder::region`]); the place is restored when
+//!   closures (`define`, `for_loop`, [`OpBuilder::region`]); the place is restored when
 //!   they return. Blocks of a CFG are made up front (`b.block(&[..])`) so branches can name blocks
 //!   that come later, and entered with [`Builder::at`].
 //! - **Mistakes never panic** (unless you ask: [`Builder::strict`]). The call that finds one

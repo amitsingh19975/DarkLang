@@ -16,16 +16,6 @@ use super::ScfDialect;
 impl IrCstParser for ScfDialect {
     fn parse_op(&self, p: &mut Parser, name: &str) -> CstParserResult {
         match name {
-            // scf.if %c [-> types] { … } [else { … }]
-            "scf.if" => {
-                p.value_use();
-                p.opt_result_types();
-                p.region();
-                if p.opt_keyword("else") {
-                    p.region();
-                }
-                p.opt_attributes();
-            }
             // scf.for %i = %lb to %ub step %s [: type] [iter_args(%a = %init, …) -> types] { … }
             "scf.for" => {
                 p.value_def();
@@ -79,7 +69,6 @@ impl IrCstParser for ScfDialect {
 
     fn op_syntax(&self, name: &str) -> Option<fn() -> AnnotatedString> {
         match name {
-            "scf.if" => Some(if_syntax),
             "scf.for" => Some(for_syntax),
             "scf.while" => Some(while_syntax),
             _ => None,
@@ -101,23 +90,6 @@ fn bindings(p: &mut Parser) {
         });
     }
     m.complete(p, NodeKind::ParamList);
-}
-
-fn if_syntax() -> AnnotatedString {
-    AnnotatedString::builder()
-        .plain("syntax: ")
-        .syntax(|s| {
-            s.keyword("scf.if")
-                .plain(" ")
-                .value("%cond")
-                .plain(" -> ")
-                .ty("types")
-                .plain(" { … } ")
-                .keyword("else")
-                .plain(" { … }")
-        })
-        .plain("\n  results and the else region are optional together")
-        .build()
 }
 
 fn for_syntax() -> AnnotatedString {

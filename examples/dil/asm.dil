@@ -117,8 +117,8 @@ module @kernels {
 
 // ── target.if ──────────────────────────────────────────────────────────────
 // One function for every target: the first arm whose query holds is kept, the others are erased
-// before anything checks them. Queries are the same as `target.is` (arch, os, feature, ...), and
-// `else if` / `else` are optional. A body yields no values; use `scf.if` on `target.is` for that.
+// before anything checks them. Queries name properties of the target (arch, os, feature, ...), and
+// `else if` / `else` are optional. A body yields no values and does not end the function.
 func.func @bump(%p: i64) {
   target.if {arch = "aarch64"} {
     asm.block aarch64 ins(x0 = %p) clobbers(x1) volatile {

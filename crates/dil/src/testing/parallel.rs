@@ -428,9 +428,7 @@ mod convert {
             src.push_str(&format!(
                 "func.func @f{i}(%a: i64, %n: index, %m: memref<?xf32>) -> i64 {{\n\
                  %c0 = arith.constant 0 : index\n %c1 = arith.constant 1 : index\n\
-                 %t = arith.cmpi slt, %a, %a : i64\n\
-                 %w = scf.if %t -> (i64) {{\n scf.yield %a : i64\n }} else {{\n scf.yield %a : i64\n }}\n\
-                 %s = scf.for %i = %c0 to %n step %c1 iter_args(%acc = %w) -> (i64) {{\n\
+                 %s = scf.for %i = %c0 to %n step %c1 iter_args(%acc = %a) -> (i64) {{\n\
                    %v = memref.load %m[%i] : memref<?xf32>\n scf.yield %acc : i64\n }}\n\
                  cf.br ^out(%s : i64)\n^out(%r: i64):\n func.return %r : i64\n}}\n"
             ));

@@ -874,7 +874,7 @@ impl<'a> OpConv<'_, 'a> {
     }
 
     /// Makes sure every block of `region` ends in a terminator, adding an operand-less op called
-    /// `terminator` (of this op's dialect) to a block that does not: `scf.if` regions that omit
+    /// `terminator` (of this op's dialect) to a block that does not: `scf.for` regions that omit
     /// their `scf.yield`. An empty region gets a block first.
     pub fn ensure_terminator(&mut self, region: crate::parser::ir::ids::RegionId, terminator: &str) {
         use crate::parser::ir::{flags::OpFlags, ids::BlockId, op::Block};

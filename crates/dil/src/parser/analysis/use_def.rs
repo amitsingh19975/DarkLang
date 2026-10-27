@@ -191,7 +191,8 @@ mod tests {
         let mut ids = None;
         b.func("f").arg("c", i1).arg("x", i32).define(|b, a| {
             let join = b.block(&[i32]);
-            b.if_then(a[0], |b| {
+            let (zero, one) = (b.const_index(0), b.const_index(1));
+            b.for_loop(zero, one, one, &[], |b, _, _| {
                 b.addi(a[1], a[1]);
             });
             b.br(join, &[a[1]]);

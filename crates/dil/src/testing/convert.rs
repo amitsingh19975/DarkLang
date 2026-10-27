@@ -1708,82 +1708,30 @@ mod scf {
     }
 
     #[test]
-    fn if_without_results() {
-        let t = round_trip(&func(" scf.if %c {\n %x = arith.addi %a, %b : i32\n }"));
-        assert!(t.contains("scf.if %c {"), "{t}");
-        // the yield is implicit
-        assert!(!t.contains("scf.yield"), "{t}");
-    }
-
-    #[test]
     fn the_implicit_yield_is_in_the_ir() {
         use crate::parser::ir::flags::OpFlags;
-        let c = run(&func(" scf.if %c {\n %x = arith.addi %a, %b : i32\n }"));
+        let t = round_trip(&func(" scf.for %i = %lb to %ub step %st {\n %x = arith.addi %a, %b : i32\n }"));
+        // the yield is implicit
+        assert!(!t.contains("scf.yield"), "{t}");
+        let c = run(&func(" scf.for %i = %lb to %ub step %st {\n %x = arith.addi %a, %b : i32\n }"));
         let f = c.module.body_ops(c.module.root).next().unwrap();
         let entry = c.module.region(c.module.op(f).regions[0]).blocks[0];
-        let iff = c.module.block_ops(entry).next().unwrap();
-        let then = c.module.region(c.module.op(iff).regions[0]).blocks[0];
-        let tail = c.module.block_tail(then);
+        let looop = c.module.block_ops(entry).next().unwrap();
+        let body = c.module.region(c.module.op(looop).regions[0]).blocks[0];
+        let tail = c.module.block_tail(body);
         assert_eq!(c.module.get_string(c.module.op(tail).name), "scf.yield");
         assert!(c.module.op(tail).flags.contains(OpFlags::TERMINATOR | OpFlags::YIELD));
     }
 
     #[test]
-    fn if_else_with_results() {
-        let t = round_trip(&func(
-            " %r = scf.if %c -> (i32) {\n scf.yield %a : i32\n } else {\n scf.yield %b : i32\n }\n func.return",
-        ));
-        assert!(t.contains("%r = scf.if %c -> (i32) {"), "{t}");
-        assert!(t.contains("} else {"), "{t}");
-        assert!(t.contains("scf.yield %a : i32"), "{t}");
-    }
-
-    #[test]
-    fn several_results() {
-        round_trip(&func(
-            " %r:2 = scf.if %c -> (i32, i32) {\n scf.yield %a, %b : i32, i32\n } else {\n scf.yield %b, %a : i32, i32\n }",
-        ));
-    }
-
-    #[test]
-    fn an_empty_else() {
-        round_trip(&func(" scf.if %c {\n } else {\n }"));
-    }
-
-    #[test]
-    fn results_need_an_else() {
-        let c = run(&func(" %r = scf.if %c -> (i32) {\n scf.yield %a : i32\n }"));
-        assert!(has_code(&c, "E104"), "{}", c.diagnostics);
-    }
-
-    #[test]
-    fn if_condition_is_an_i1() {
-        let c = run(&func(" scf.if %a {\n }"));
-        assert!(has_code(&c, "E051"), "{}", c.diagnostics);
-    }
-
-    #[test]
     fn yield_must_match_the_results() {
-        let c = run(&func(
-            " %r = scf.if %c -> (i32) {\n scf.yield %lb : index\n } else {\n scf.yield %b : i32\n }",
-        ));
+        let carried = |body: &str| func(&format!(" %r = scf.for %i = %lb to %ub step %st iter_args(%x = %a) -> (i32) {{\n {body}\n }}"));
+        let c = run(&carried("scf.yield %lb : index"));
         assert!(has_code(&c, "E088"), "{}", c.diagnostics);
-        let c = run(&func(
-            " %r = scf.if %c -> (i32) {\n scf.yield %a, %b : i32, i32\n } else {\n scf.yield %b : i32\n }",
-        ));
+        let c = run(&carried("scf.yield %a, %b : i32, i32"));
         assert!(has_code(&c, "E087"), "{}", c.diagnostics);
-        let c = run(&func(
-            " %r = scf.if %c -> (i32) {\n scf.yield\n } else {\n scf.yield %b : i32\n }",
-        ));
+        let c = run(&carried("scf.yield"));
         assert!(has_code(&c, "E087"), "{}", c.diagnostics);
-    }
-
-    #[test]
-    fn nested_ifs() {
-        round_trip(&func(
-            " %r = scf.if %c -> (i32) {\n %q = scf.if %c -> (i32) {\n scf.yield %a : i32\n } else {\n scf.yield %b : i32\n }\n\
-             scf.yield %q : i32\n } else {\n scf.yield %b : i32\n }",
-        ));
     }
 
     #[test]
@@ -1906,15 +1854,15 @@ mod scf {
     #[test]
     fn structured_and_unstructured_meet() {
         round_trip(&func(
-            " scf.if %c {\n cf.br ^inside\n ^inside:\n scf.yield\n }",
+            " scf.for %i = %lb to %ub step %st {\n cf.br ^inside\n ^inside:\n scf.yield\n }",
         ));
     }
 
     #[test]
     fn the_generic_form_is_the_same_op() {
-        let custom = dump(&func(" scf.if %c {\n }"));
+        let custom = dump(&func(" scf.for %i = %lb to %ub step %st {\n }"));
         let generic = dump(&func(
-            " \"scf.if\"(%c) ({\n \"scf.yield\"() : () -> ()\n }) : (i1) -> ()",
+            " \"scf.for\"(%lb, %ub, %st) ({\n ^bb0(%i: index):\n \"scf.yield\"() : () -> ()\n }) : (index, index, index) -> ()",
         ));
         assert_eq!(custom, generic);
     }

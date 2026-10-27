@@ -1,8 +1,8 @@
 //! Verification: what a pipeline checks, in the order it checks it.
 //!
 //! ```text
-//! structural  ->  target predicates  ->  constant folding  ->  dead branches  ->  dialects
-//!   (core)         to constants            (arith)             (scf.if)         (every dialect)
+//! structural  ->  target selection  ->  constant folding  ->  dialects
+//!   (core)         (target.if)            (arith)           (every dialect)
 //! ```
 //!
 //! - [`StructuralVerifyPass`] checks what holds of any IR, whatever dialects are in it: blocks end

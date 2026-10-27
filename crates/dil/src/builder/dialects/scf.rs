@@ -62,28 +62,12 @@ impl Builder {
 ///     let total = b.for_loop(zero, a[0], one, &[init], |b, i, carried| {
 ///         let i = b.index_cast(i, i64);
 ///         let sum = b.addi(carried[0], i);
-///         let big = b.const_int(i64, 1000);
-///         let over = b.cmpi(IntPredicate::Sgt, sum, big);
-///         let capped = b.if_else(over, &[i64], |_| big, |_| sum);
-///         capped[0]
+///         sum
 ///     });
 ///     total[0]
 /// });
 /// ```
 pub trait ScfOps {
-    /// `scf.if %cond -> (types) { then } else { otherwise }`: each closure returns the values
-    /// its branch yields.
-    fn if_else<A: IntoValues, B: IntoValues>(
-        &mut self,
-        cond: Value,
-        result_types: &[Ty],
-        then: impl FnOnce(&mut Builder) -> A,
-        otherwise: impl FnOnce(&mut Builder) -> B,
-    ) -> Values;
-
-    /// `scf.if %cond { then }`: no results, no else.
-    fn if_then(&mut self, cond: Value, then: impl FnOnce(&mut Builder));
-
     /// `scf.for %i = %lb to %ub step %step iter_args(…)`: runs `body` with the index and the
     /// values carried from the last round (`inits` the first time); it returns the values for
     /// the next. Returns the values after the last round.
@@ -118,62 +102,6 @@ pub trait ScfOps {
 }
 
 impl ScfOps for Builder {
-    #[track_caller]
-    fn if_else<A: IntoValues, B: IntoValues>(
-        &mut self,
-        cond: Value,
-        result_types: &[Ty],
-        then: impl FnOnce(&mut Builder) -> A,
-        otherwise: impl FnOnce(&mut Builder) -> B,
-    ) -> Values {
-        let at = Location::caller();
-        let poison = || result_types.iter().map(|_| Value::POISON).collect::<Values>();
-        if cond.is_poison() {
-            return poison();
-        }
-        if self.kind(cond.ty) != TyKind::Int(1) {
-            let found = self.type_string(cond.ty);
-            self.fail(Some("scf.if"), format!("the condition must be i1, found {found}"), at);
-            return poison();
-        }
-        let mut op = OpBuilder::start(self, "scf.if", at).operand(cond).results(result_types);
-        let types = result_types.to_vec();
-        op.with_region(RegionKind::SsaCfg, &[], |b, _| {
-            let values = then(b).into_values();
-            if !b.is_terminated() {
-                b.yield_checked("scf.if", &values, &types, at);
-            }
-        });
-        op.with_region(RegionKind::SsaCfg, &[], |b, _| {
-            let values = otherwise(b).into_values();
-            if !b.is_terminated() {
-                b.yield_checked("scf.if", &values, &types, at);
-            }
-        });
-        op.build()
-    }
-
-    #[track_caller]
-    fn if_then(&mut self, cond: Value, then: impl FnOnce(&mut Builder)) {
-        let at = Location::caller();
-        if cond.is_poison() {
-            return;
-        }
-        if self.kind(cond.ty) != TyKind::Int(1) {
-            let found = self.type_string(cond.ty);
-            self.fail(Some("scf.if"), format!("the condition must be i1, found {found}"), at);
-            return;
-        }
-        let mut op = OpBuilder::start(self, "scf.if", at).operand(cond);
-        op.with_region(RegionKind::SsaCfg, &[], |b, _| {
-            then(b);
-            if !b.is_terminated() {
-                b.yield_checked("scf.if", &[], &[], at);
-            }
-        });
-        op.build();
-    }
-
     #[track_caller]
     fn for_loop<R: IntoValues>(
         &mut self,

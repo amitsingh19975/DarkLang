@@ -4,17 +4,16 @@
 
 ```text
 verify-structure   what holds of any IR
-simplify           target queries become constants, constants fold, `scf.if` on a constant
-                   is replaced by the branch it takes, functions for other targets are removed
+simplify           a `target.if` is replaced by the arm its target takes, constants fold,
+                   functions for other targets are removed
 verify-dialects    every dialect checks its own ops, on what is left
 ```
 
-`simplify` is three passes run as one walk: `target-eval` (`target.is` queries, `target.if` chains, and a function whose
-`target` attribute does not hold), `fold-constants` (arithmetic on constants) and `scf-if-dce` (an
-`scf.if` on a constant). Each stays available by name, and `--pipeline 'verify-structure, target-eval,
-fold-constants, scf-if-dce, verify-dialects'` gives the same result with three walks: running them
-together saves two walks of the module and lets the stages overlap, since a rewrite of one kind queues
-the ops another can then act on.
+`simplify` is two passes run as one walk: `target-eval` (`target.if` chains, and a function whose
+`target` attribute does not hold) and `fold-constants` (arithmetic on constants). Each stays
+available by name, and `--pipeline 'verify-structure, target-eval, fold-constants, verify-dialects'`
+gives the same result with two walks: running them together saves a walk of the module and lets the
+stages overlap, since a rewrite of one kind queues the ops another can then act on.
 
 `--target aarch64-apple-darwin` says which target the IR is compiled for (default: this machine);
 `--pipeline "verify-structure, func(...)"` runs other passes, written as text.
@@ -47,20 +46,12 @@ nearest-name suggestion), a `type.def` still applied after it was erased.
 func.func @add(%a: i64, %b: i64) -> i64 #{target = {arch = "x86_64", os = "linux"}} { ... }
 ```
 
-`#{...}` is short for `attributes {...}`. `target-eval` answers the dictionary like a `target.is`
+`#{...}` is short for `attributes {...}`. `target-eval` answers the dictionary like a `target.if`
 query (all properties must hold) and erases the function when it does not, before anything checks
 its body. A function removed this way cannot be called from one that stays: the dialect verifier
-says so. Guard such a call with `scf.if` on `target.is`, or give the caller the same attribute.
+says so. Guard such a call with a `target.if`, or give the caller the same attribute.
 
-## `target.is`
-
-```text
-%on_arm = target.is {arch = "aarch64"}
-%arm_linux = target.is {arch = "aarch64", os = "linux"}
-scf.if %on_arm { asm.block aarch64 ... { ... } } else { ... }
-```
-
-`target.if` is the shorthand for the same thing, with `else if` and `else`:
+## `target.if`
 
 ```text
 target.if {arch = "aarch64"} { asm.block aarch64 ... { ... } }
@@ -69,7 +60,9 @@ else { ... }
 ```
 
 The first query that holds decides; its body takes the place of the `target.if` and the other
-bodies are erased. A body yields no values and does not end the block; for that, use `scf.if`.
+bodies are erased, with everything in them. `else if` and `else` are optional, and arms nest. A body
+yields no values and does not end the block: there is no branch on a target at run time, so no value
+that differs between targets.
 
 Each attribute is a property of the target and the value it must have; with several, all must
 hold. The queries are the `features` crate's predicates, answered for the whole target (triple, core
@@ -103,9 +96,6 @@ that cannot be answered (an unknown property, a value that is not one of its val
 (`cmpi`) and `select` on a constant. Integers of a fixed width and booleans: arithmetic wraps; a
 division by zero, a shift by the width or more and `INT_MIN / -1` are left alone; `index` and
 floats are not folded. Each of the passes also erases the pure ops it leaves unused.
-
-`scf-if-dce` moves the ops of the branch taken to where the `scf.if` was, makes its yielded values
-the results, and erases the rest, with everything in it.
 
 ## `verify-dialects`
 

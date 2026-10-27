@@ -12,7 +12,7 @@
 | `array<i32: 1, 2>` | exists | does not: use a list or `dense` |
 | Properties vs attributes | two mechanisms | one (planned: declared fields, dotted keys discardable) |
 | Inline asm | GCC constraint strings, `$0` operands | named, typed `ins/outs`, parsed body, inferred clobbers |
-| Target-dependent code | `#if`-style conditional compilation outside the IR | `target.is` queries and a `target` function attribute, resolved by the standard pipeline |
+| Target-dependent code | `#if`-style conditional compilation outside the IR | `target.if` chains and a `target` function attribute, resolved by the standard pipeline |
 | Dialect attributes | `#d.n<...>`, builtin `affine_map<>` | `#d.n<...>` uniformly (`#affine.map<...>`) |
 
 ## Built since
@@ -24,7 +24,7 @@
 - **Locations** are aliasable (`#loc`), and each diagnostic marks the whole construct.
 - **A standard check pipeline** (`verify-structure, simplify, verify-dialects`): code for another target is removed before the dialects check it (see
   [`verify`](crate::doc::verify)).
-- **Target queries**: `target.is {arch = "aarch64", os = "linux"}` and
+- **Target selection**: `target.if {arch = "aarch64", os = "linux"} { ... } else { ... }` and
   `func.func @f() #{target = {...}}`, which erases the function on other targets.
 - **Inline asm verification** against ISA tables generated from LLVM for 17 architectures, and SPIR-V against the Khronos grammar, written result-first
   (`%r = OpIAdd %t %a %b`) or in the grammar's order (see [`asm`](crate::doc::asm)).

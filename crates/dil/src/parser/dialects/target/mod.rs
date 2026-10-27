@@ -1,16 +1,5 @@
-//! The `target` dialect: questions about the target that are answered when the module is compiled.
-//!
-//! ```text
-//! %on_arm = target.is {arch = "aarch64"}
-//! %arm_linux = target.is {arch = "aarch64", os = "linux"}
-//! scf.if %on_arm {
-//!   asm.block aarch64 ... { ... }
-//! } else {
-//!   // the portable version
-//! }
-//! ```
-//!
-//! For the common case there is a shorthand that needs no `scf.if` and no value:
+//! The `target` dialect: code that exists only for some targets, selected when the module is
+//! compiled.
 //!
 //! ```text
 //! target.if {arch = "aarch64"} {
@@ -22,17 +11,13 @@
 //! }
 //! ```
 //!
-//! The first query that holds for the target decides: its body replaces the `target.if`, and the
-//! others are erased with everything in them (so a mistake in code for another target is not held
-//! against the module). `else if` and `else` are optional; with no arm taken and no `else`, nothing
-//! is left. A body produces no values and does not end the block (no `func.return` as its last
-//! op); use `scf.if` on `target.is` for that. Queries are the same dictionaries as in `target.is`,
-//! and each one is checked by the dialect verifier.
-//!
-//! `target.is` is a boolean (`i1`) that depends on the compilation target and on nothing at run
-//! time. The `target-eval` pass replaces each by an `arith.constant true` or `false`; constant
-//! folding and the removal of `scf.if` branches that cannot be taken then make the branch for
-//! another target disappear, with the assembly or intrinsics in it, before anything checks it.
+//! The first query that holds for the target decides: the `target-eval` pass replaces the
+//! `target.if` by the ops of that arm and erases the others with everything in them, so the
+//! assembly or intrinsics for another target disappear before anything checks them (a mistake in
+//! code for another target is not held against the module). `else if` and `else` are optional; with
+//! no arm taken and no `else`, nothing is left. A body produces no values and does not end the
+//! block (no `func.return` as its last op): there is no branch on a target at run time, and so no
+//! value that is one thing on one target and another on the next.
 //!
 //! Each attribute is a property of the target and the value it must have; with several, all must
 //! hold. Queries are answered by the `features` crate's predicates, against the whole target (the
@@ -80,7 +65,6 @@ use crate::parser::{
         parser::Parser,
     },
     convert::dialect::{ConvertResult, IrConverter, OpConv},
-    declarative::{Declarative, OpSpec, ResultSpec, TypeRule, convert, dump, parse},
     ir::{
         dialect::{dialect::IrDialect, match_rule::MatchRule},
         flags::OpFlags,
@@ -91,24 +75,8 @@ use crate::parser::{
     verify::{DialectVerify, VerifyCx},
 };
 
-/// `%t = target.is {arch = "aarch64"}`
-static IS: OpSpec = OpSpec {
-    name: "target.is",
-    operands: &[],
-    results: &[ResultSpec { name: "result", ty: TypeRule::I1 }],
-    format: "attr-dict",
-    flags: OpFlags::PURE,
-    hidden: &[],
-};
-
 #[derive(Debug, Default)]
 pub struct TargetDialect;
-
-impl Declarative for TargetDialect {
-    fn spec(&self, name: &str) -> Option<&'static OpSpec> {
-        (name == IS.name).then_some(&IS)
-    }
-}
 
 impl IrDialect for TargetDialect {
     fn name(&self) -> &'static str {
@@ -120,14 +88,15 @@ impl IrDialect for TargetDialect {
     }
 
     fn valid_ops(&self) -> &'static [&'static str] {
-        &["target.is", "target.if", "target.yield"]
+        &["target.if", "target.yield"]
     }
 
     fn op_flags(&self, name: &str) -> OpFlags {
         if name == "target.yield" {
-            return OpFlags::TERMINATOR | OpFlags::YIELD;
+            OpFlags::TERMINATOR | OpFlags::YIELD
+        } else {
+            OpFlags::empty()
         }
-        self.spec(name).map_or(OpFlags::empty(), |s| s.flags)
     }
 
     fn as_cst_parser(&self) -> Option<&dyn IrCstParser> {
@@ -150,11 +119,7 @@ impl IrDialect for TargetDialect {
         item: crate::parser::ir::dumper::DumpItem<'_>,
     ) -> Option<std::fmt::Result> {
         let crate::parser::ir::dumper::DumpItem::Operation(op) = item else { return None };
-        if module.get_string(op.name) == "target.if" {
-            return dump_if(w, ctx, module, op);
-        }
-        let spec = self.spec(module.get_string(op.name))?;
-        dump(w, ctx, module, op, spec)
+        (module.get_string(op.name) == "target.if").then(|| dump_if(w, ctx, module, op)).flatten()
     }
 }
 
@@ -178,10 +143,7 @@ impl IrCstParser for TargetDialect {
         if name == "target.yield" {
             return CstParserResult::Success;
         }
-        match self.spec(name) {
-            Some(spec) => parse(p, spec),
-            None => CstParserResult::Skip,
-        }
+        CstParserResult::Skip
     }
 }
 
@@ -208,13 +170,7 @@ impl IrConverter for TargetDialect {
             cx.set_attr("arms", list);
             return ConvertResult::Success;
         }
-        match self.spec(name) {
-            Some(spec) => {
-                convert(cx, spec);
-                ConvertResult::Success
-            }
-            None => ConvertResult::Skip,
-        }
+        ConvertResult::Skip
     }
 }
 
@@ -317,18 +273,6 @@ pub fn evaluate(key: &str, value: &str, spec: &TargetSpec) -> Result<bool, Query
     };
     let holds = PredicateContext::for_spec(spec.clone()).evaluate(&predicate(key, value)?);
     Ok(holds != negated)
-}
-
-/// The query a `target.is` op asks, answered for `spec`: true when every property it lists
-/// holds. A value is a string (or a number, for `pointer_width`), or a list of them, any of which
-/// may hold: `arch = ["aarch64", "arm"]`; a string starting with `!` asks the opposite.
-pub fn answer(
-    module: &crate::parser::ir::module::Module,
-    ctx: &crate::parser::ir::context::Context,
-    op: OpId,
-    spec: &TargetSpec,
-) -> Result<bool, QueryError> {
-    answer_dict(module, ctx, module.op(op).attrs, spec)
 }
 
 /// The dictionary `dict` read as a query: `{arch = "aarch64", os = "linux"}`.
@@ -489,27 +433,18 @@ pub fn report_query_error(cx: &VerifyCx<'_>, op: OpId, error: QueryError) {
 }
 
 impl DialectVerify for TargetDialect {
-    /// A query still here after `target-eval` cannot be answered: say why.
+    /// A query still here after `target-eval` cannot be answered: say why. Every query of every
+    /// arm is asked, so each mistake is found.
     fn verify(&self, cx: &VerifyCx<'_>, ops: &[OpId]) {
         for &op in ops {
-            let name = cx.module().get_string(cx.module().op(op).name);
-            if name == "target.if" {
-                // every query, so each mistake is found
-                for arm in arms(cx.module(), cx.ctx(), op) {
-                    let id = cx.ctx().intern_attr(arm);
-                    if let Err(error) = answer_dict(cx.module(), cx.ctx(), id, &cx.module().target) {
-                        report_query_error(cx, op, error);
-                    }
+            if cx.module().get_string(cx.module().op(op).name) != "target.if" {
+                continue;
+            }
+            for arm in arms(cx.module(), cx.ctx(), op) {
+                let id = cx.ctx().intern_attr(arm);
+                if let Err(error) = answer_dict(cx.module(), cx.ctx(), id, &cx.module().target) {
+                    report_query_error(cx, op, error);
                 }
-                continue;
-            }
-            if name != "target.is" {
-                continue;
-            }
-            // answerable: the pass that resolves queries did not run, or this is a tool that does
-            // not need it
-            if let Err(error) = answer(cx.module(), cx.ctx(), op, &cx.module().target) {
-                report_query_error(cx, op, error);
             }
         }
     }
@@ -560,9 +495,9 @@ mod tests {
     #[test]
     fn the_op_parses_and_prints() {
         let text = crate::testing::convert::round_trip(
-            "func.func @f() -> i1 {\n  %t = target.is {arch = \"aarch64\", os = \"linux\"}\n  func.return %t : i1\n}",
+            "func.func @f() {\n  target.if {arch = \"aarch64\", os = \"linux\"} {\n    \"x.y\"() : () -> ()\n  }\n  func.return\n}",
         );
-        assert!(text.contains(r#"%t = target.is {arch = "aarch64", os = "linux"}"#), "{text}");
+        assert!(text.contains(r#"target.if {arch = "aarch64", os = "linux"} {"#), "{text}");
     }
 
     fn spec(text: &str) -> TargetSpec {

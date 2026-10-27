@@ -24,7 +24,6 @@ pub(super) fn dump(
         return None;
     };
     match module.get_string(op.name) {
-        "scf.if" => if_op(w, ctx, module, op),
         "scf.for" => for_op(w, ctx, module, op),
         "scf.while" => while_op(w, ctx, module, op),
         "scf.yield" if op.results.is_empty() => Some(yield_op(w, ctx, module, op, "scf.yield", 0)),
@@ -59,30 +58,6 @@ fn arrow(w: &mut Writer<'_>, ctx: &Context, module: &Module, tys: &[TypeId]) -> 
     w.write_str(" -> (")?;
     types(w, ctx, module, tys)?;
     w.write_str(")")
-}
-
-fn if_op(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) -> Option<fmt::Result> {
-    if op.operands.len() != 1 || !(1..=2).contains(&op.regions.len()) {
-        return None;
-    }
-    if op.regions.iter().any(|&r| module.region(r).blocks.len() != 1) {
-        return None;
-    }
-    Some((|| {
-        w.write_str("scf.if ")?;
-        w.write_uses(module, &op.operands)?;
-        let results = result_tys(module, op);
-        if !results.is_empty() {
-            arrow(w, ctx, module, &results)?;
-        }
-        w.write_str(" ")?;
-        w.write_region_body(ctx, module, op.regions[0], false, YIELD)?;
-        if let Some(&other) = op.regions.get(1) {
-            w.write_str(" else ")?;
-            w.write_region_body(ctx, module, other, false, YIELD)?;
-        }
-        w.write_extra_attrs(ctx, module, op.attrs, &[], " attributes ")
-    })())
 }
 
 fn for_op(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) -> Option<fmt::Result> {

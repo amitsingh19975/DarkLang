@@ -1,17 +1,16 @@
-//! `target-eval`: a `target.is` query becomes the constant it is for this target, and a function
+//! `target-eval`: a `target.if` is replaced by the body of the arm its target takes, and a function
 //! whose `target` attribute does not hold for it is removed.
 
 use dark_lang_adt::sync_bump::ArenaVec;
 
 use crate::parser::{
-    dialects::target::{answer, answer_dict, answer_if, target_attribute},
-    ir::{attr::AttrValue, loc::TokenSpanIndex},
-    rewrite::{GreedyConfig, OpSpec, PatternPass, PatternSet, no_match},
+    dialects::target::{answer_dict, answer_if, target_attribute},
+    rewrite::{GreedyConfig, PatternPass, PatternSet, no_match},
 };
 
-/// Replaces each answerable `target.is` by `arith.constant true` or `false`. A query that cannot
-/// be answered (an unknown key) stays, for the dialect verifier to report. A `func.func` with
-/// `attributes {target = {...}}` is erased when the target does not satisfy it.
+/// Resolves each answerable `target.if`. A query that cannot be answered (an unknown key) stays,
+/// for the dialect verifier to report. A `func.func` with `attributes {target = {...}}` is erased
+/// when the target does not satisfy it.
 pub fn target_eval() -> PatternPass {
     let mut patterns = PatternSet::new();
     add_patterns(&mut patterns);
@@ -22,12 +21,6 @@ pub fn target_eval() -> PatternPass {
 
 /// The patterns of [`target_eval`], for a pass that runs them together with others.
 pub(super) fn add_patterns(patterns: &mut PatternSet) {
-    patterns.on("target.is").named("target-is").run(|rw, op| {
-        let value = answer(rw.module(), rw.ctx(), op, &rw.module().target).ok()?;
-        let ty = rw.module().value(rw.results(op)[0]).ty;
-        let constant = rw.ctx().intern_attr(AttrValue::Bool(value, TokenSpanIndex::INVALID));
-        rw.replace_with(op, OpSpec::new("arith.constant").result(ty).attr("value", constant))
-    });
     // the arm the target takes replaces the `target.if`; the others go with it
     patterns.on("target.if").named("target-if").run(|rw, op| {
         let arm = answer_if(rw.module(), rw.ctx(), op, &rw.module().target).ok()?;

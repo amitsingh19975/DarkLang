@@ -74,8 +74,8 @@ Op {
 - `type.def` is a symbol-table op: `generics`, `body: TypeId` (may mention itself through `Apply`).
 - A specialization is `(SymbolId, Bindings)` -> cloned body with `subst` applied. Cached in a
   `SpecializationCache` keyed by `(SymbolId, interned bindings)` so two callers share one instance.
-- Branches on types are `scf.if` with a `ty.*` condition; the const-condition folder deletes the dead
-  region. The generic body is optimized once with parameters opaque; after substitution only passes
+- Branches on types are a compile-time conditional with a `ty.*` query (like `target.if` for targets; `scf.if` is gone); the pass that resolves it deletes the dead
+  arms. The generic body is optimized once with parameters opaque; after substitution only passes
   whose preconditions the bindings unlock re-run.
 
 ## 5. Converter (CST -> IR)
@@ -105,7 +105,7 @@ Order of work, each step independently testable:
 | 2 | `Op` reshaped (operands as `ValueId`, successors, payload); `Operand` -> `AsmOperand` | the biggest diff; no producers exist yet, so only the dumper and `module.rs` change |
 | 3 | Converter steps 1-4 | first end-to-end test: parse -> convert -> dump -> reparse equals |
 | 4 | Symbols, `func.func` + `type.def` dialects with generic headers | needs the generic header in `FuncInfo` |
-| 5 | `scf.if`/`scf.yield`, `ty.*`, const-condition folder, specialization | needs the pass framework hooks (not yet in the new parser tree) |
+| 5 | `scf.yield`, a `ty.*` conditional, const-condition folder, specialization | needs the pass framework hooks (not yet in the new parser tree) |
 | 6 | Asm conversion, verifier | last |
 
 Round-trip is the main correctness check: dump(convert(src)) must reparse to the same IR.

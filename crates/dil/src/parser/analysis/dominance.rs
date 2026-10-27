@@ -325,7 +325,8 @@ mod tests {
         b.func("f").arg("c", i1).arg("x", i32).define(|b, a| {
             let outside = b.addi(a[1], a[1]);
             let mut inner = None;
-            b.if_then(a[0], |b| {
+            let (zero, one) = (b.const_index(0), b.const_index(1));
+            b.for_loop(zero, one, one, &[], |b, _, _| {
                 inner = Some(b.addi(outside, outside));
             });
             let after = b.addi(outside, outside);

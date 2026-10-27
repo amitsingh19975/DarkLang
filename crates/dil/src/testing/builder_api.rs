@@ -260,9 +260,9 @@ mod dialects {
     }
 
     #[test]
-    fn structured_if_and_for() {
+    fn structured_for() {
         same_as(
-            "func.func @s(%n: index, %c: i1) -> i64 {\n %0 = arith.constant 0 : index\n %1 = arith.constant 1 : index\n %2 = arith.constant 0 : i64\n %3 = scf.for %4 = %0 to %n step %1 iter_args(%5 = %2) -> (i64) {\n %6 = arith.index_cast %4 : index to i64\n %7 = arith.addi %5, %6 : i64\n scf.yield %7 : i64\n }\n %8 = scf.if %c -> (i64) {\n scf.yield %3 : i64\n } else {\n scf.yield %2 : i64\n }\n func.return %8 : i64\n}",
+            "func.func @s(%n: index, %c: i1) -> i64 {\n %0 = arith.constant 0 : index\n %1 = arith.constant 1 : index\n %2 = arith.constant 0 : i64\n %3 = scf.for %4 = %0 to %n step %1 iter_args(%5 = %2) -> (i64) {\n %6 = arith.index_cast %4 : index to i64\n %7 = arith.addi %5, %6 : i64\n scf.yield %7 : i64\n }\n func.return %3 : i64\n}",
             |b| {
                 let (index, i64, i1) = (b.index(), b.i64(), b.i1());
                 b.func("s").arg("n", index).arg("c", i1).returns(&[i64]).define(|b, a| {
@@ -272,24 +272,10 @@ mod dialects {
                         let i = b.index_cast(i, i64);
                         b.addi(carried[0], i)
                     });
-                    let r = b.if_else(a[1], &[i64], |_| total[0], |_| init);
-                    r[0]
+                    total[0]
                 });
             },
         );
-    }
-
-    #[test]
-    fn if_without_results() {
-        let mut b = Builder::new();
-        let (i1, i32) = (b.i1(), b.i32());
-        b.func("f").arg("c", i1).define(|b, a| {
-            b.if_then(a[0], |b| {
-                b.const_int(i32, 1);
-            });
-        });
-        let t = text(b);
-        assert!(t.contains("scf.if %c {"), "{t}");
     }
 
     #[test]
@@ -717,7 +703,8 @@ mod mistakes {
         let (i32, i1) = (b.i32(), b.i1());
         b.func("f").arg("c", i1).define(|b, a| {
             let outer = b.const_int(i32, 1);
-            b.if_then(a[0], |b| {
+            let (zero, one) = (b.const_index(0), b.const_index(1));
+            b.for_loop(zero, one, one, &[], |b, _, _| {
                 b.addi(outer, outer);
             });
         });
@@ -729,9 +716,10 @@ mod mistakes {
     #[test]
     fn a_yield_that_does_not_match_its_op() {
         let mut b = Builder::new();
-        let (i1, i32, f32) = (b.i1(), b.i32(), b.f32());
-        b.func("f").arg("c", i1).define(|b, a| {
-            b.if_else(a[0], &[i32], |b| b.const_float(f32, 1.0), |b| b.const_int(i32, 1));
+        let (i32, f32) = (b.i32(), b.f32());
+        b.func("f").arg("n", i32).define(|b, a| {
+            let (zero, one) = (b.const_index(0), b.const_index(1));
+            b.for_loop(zero, one, one, &[a[0]], |b, _, _| b.const_float(f32, 1.0));
         });
         assert!(failure(b).mentions("op produces i32"));
     }

@@ -241,7 +241,7 @@ fn unavailable_message(
         .strong("  3 ")
         .emphasis("keep the code for targets that have it\n")
         .plain("    wrap the block in ")
-        .code(format!("target.is {{{guard}}}"))
+        .code(format!("target.if {{{guard}}} {{ ... }}"))
         .plain("\n    or tag its function ")
         .code(format!("#{{target = {{{guard}}}}}"));
     diag.help = Some(h.build());
@@ -331,7 +331,7 @@ fn verify_block(cx: &VerifyCx<'_>, block: OpId) {
                 module.target.arch()
             ),
             Some(format!(
-                "put the block in a branch of an `scf.if` whose condition is a target query, so the branch is removed on targets other than `{arch_name}`; or build it only for `{arch_name}`"
+                "put the block in a `target.if` whose query names `{arch_name}`, so it is removed on other targets; or build it only for `{arch_name}`"
             )),
         );
         return;
@@ -916,7 +916,7 @@ mod tests {
         // an unknown class: the classes there are
         rejected("asm.block aarch64 ins(gp99 $a = %a) { nop }", CpuArch::AArch64, "classes: gp32, gp64");
         // a block for another architecture: how to guard it
-        rejected("asm.block x86_64 { nop }", CpuArch::AArch64, "`scf.if` whose condition is a target query");
+        rejected("asm.block x86_64 { nop }", CpuArch::AArch64, "put the block in a `target.if`");
         // clobbers: what is accepted
         rejected("asm.block aarch64 clobbers(banana) { nop }", CpuArch::AArch64, "`clobbers exact(...)` replaces it");
         // a mnemonic the table lacks: the forms of the nearest one
@@ -1040,7 +1040,7 @@ mod tests {
         assert!(report.contains("needs one of") && report.contains("← simplest"), "{report}");
         assert!(report.contains("three ways out"), "{report}");
         assert!(report.contains("--target x86_64-unknown-linux-gnu:generic,+fma"), "{report}");
-        assert!(report.contains("target.is {feature = \"fma\"}"), "{report}");
+        assert!(report.contains("target.if {feature = \"fma\"}"), "{report}");
         // the core, or a feature asked for, has it
         assert!(!on("x86_64-unknown-linux-gnu:haswell", fma).contains("needs"), "haswell has fma");
         assert!(!on("x86_64-unknown-linux-gnu:generic,+fma", fma).contains("needs"));

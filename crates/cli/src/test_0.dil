@@ -1,30 +1,28 @@
-// ── Target queries, constant folding, dead branches ─────────────────────────────────────────────
-// `target.is` is answered when the module is compiled (`--target` picks the target). The branch for
-// another target is removed before the dialects are checked, so each architecture's assembly is
-// only checked where it can run. After `--check` @pick has no `scf.if`, no `target.is`, and only
-// the assembly for the target.
+// ── Target selection, constant folding ──────────────────────────────────────────────────────────
+// `target.if` is resolved when the module is compiled (`--target` picks the target): the first arm
+// whose query holds is kept and the others are erased before the dialects are checked, so each
+// architecture's assembly is only checked where it can run. After `--check` @pick has no
+// `target.if`, and only the assembly for the target.
 
-func.func @pick(%a: i64) -> i64 {
-  %arm = target.is {arch = "aarch64"}
-  %r = scf.if %arm -> (i64) {
-    %s = asm.block aarch64 ins(x0 = %a) outs(x0 : i64) {
+func.func @pick(%a: i64) {
+  target.if {arch = "aarch64"} {
+    asm.block aarch64 ins(x0 = %a) volatile {
       add x0, x0, x0
     }
-    scf.yield %s : i64
-  } else {
-    %t = asm.block x86_64 ins(rax = %a) outs(rax : i64) {
+  } else if {arch = "x86_64"} {
+    asm.block x86_64 ins(rax = %a) volatile {
       add rax, rax
     }
-    scf.yield %t : i64
   }
-  func.return %r : i64
+  func.return
 }
 
 // several properties must all hold; with a number for the pointer width
-func.func @wide_little_endian(%x: i32, %y: i32) -> i32 {
-  %ok = target.is {pointer_width = 64, endian = "little"}
-  %r = arith.select %ok, %x, %y : i32
-  func.return %r : i32
+func.func @wide_little_endian() {
+  target.if {pointer_width = 64, endian = "little"} {
+    "test.wide_little_endian"() : () -> ()
+  }
+  func.return
 }
 
 // arithmetic on constants folds (6 * 7 = 42, 6 < 7, 255 + 1 wraps to 0 in i8); a division by zero
@@ -42,14 +40,10 @@ func.func @folds() -> (i32, i1, i8, i32) {
   func.return %p, %c, %w, %d : i32, i1, i8, i32
 }
 
-// an `scf.if` on a constant is replaced by the branch it takes; a false one without `else` goes
+// `arith.select` on a constant is the operand it picks
 func.func @constant_conditions(%x: i32, %y: i32) -> i32 {
   %t = arith.constant true
-  %f = arith.constant false
   %s = arith.select %t, %x, %y : i32
-  scf.if %f {
-    %dead = arith.addi %x, %y : i32
-  }
   func.return %s : i32
 }
 
@@ -57,16 +51,11 @@ func.func @constant_conditions(%x: i32, %y: i32) -> i32 {
 
 #where = loc("test_0.dil":120:3)
 
-func.func @add_asm(%a: i64, %b: i64) -> i64 {
-  %arm = target.is {arch = "aarch64"}
-  %r = scf.if %arm -> (i64) {
-    %s = asm.block aarch64 ins(x0 = %a, x1 = %b) outs(x0 : i64) volatile {
+func.func @add_asm(%a: i64, %b: i64) {
+  target.if {arch = "aarch64"} {
+    asm.block aarch64 ins(x0 = %a, x1 = %b) volatile {
       adds x0, x0, x1
     }
-    scf.yield %s : i64
-  } else {
-    %t = arith.addi %a, %b : i64
-    scf.yield %t : i64
   }
-  func.return %r : i64
+  func.return
 } loc(#where)

@@ -11,8 +11,8 @@
 //
 // A target keeps only its own function. Several properties must all hold:
 // `#{target = {arch = "x86_64", os = "linux", pointer_width = 64}}`. A function that is removed
-// cannot be called from one that stays (the check says so); guard such a call with `scf.if` on
-// `target.is`. BPF and Hexagon have no table (their assembly is infix), so they do not appear.
+// cannot be called from one that stays (the check says so); guard such a call with a
+// `target.if`. BPF and Hexagon have no table (their assembly is infix), so they do not appear.
 
 // ── aarch64 ───────────────────────────────────────────────────────────────
 // Flag-setting add; the flags (nzcv) are inferred as clobbered.
@@ -176,8 +176,8 @@ func.func @wasm_add(%a: i32, %b: i32) -> i32 #{target = {arch = "wasm32"}} {
 
 // ── target.if ──────────────────────────────────────────────────────────────
 // One function for every target: the first arm whose query holds is kept, the others are erased
-// before anything checks them. Queries are the same as `target.is` (arch, os, feature, ...), and
-// `else if` / `else` are optional. A body yields no values; use `scf.if` on `target.is` for that.
+// before anything checks them. Queries name properties of the target (arch, os, feature, ...), and
+// `else if` / `else` are optional. A body yields no values and does not end the function.
 func.func @bump(%p: i64) {
   target.if {arch = "aarch64"} {
     asm.block aarch64 ins(x0 = %p) clobbers(x1) volatile {

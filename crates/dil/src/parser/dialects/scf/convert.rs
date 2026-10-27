@@ -1,7 +1,7 @@
 //! IR for the `scf` ops, and the check that what is yielded is what the op produces.
 
 use dark_lang_diagnostics::errors::diganostic_error::{
-    MissingElse, OperandTypeMismatch, ResultArityMismatch, ResultTypeMismatch,
+    OperandTypeMismatch, ResultArityMismatch, ResultTypeMismatch,
     UnexpectedOperandCount, YieldArityMismatch, YieldTypeMismatch,
 };
 
@@ -20,7 +20,6 @@ use super::ScfDialect;
 impl IrConverter for ScfDialect {
     fn convert_op(&self, cx: &mut OpConv<'_, '_>, name: &str) -> ConvertResult {
         match name {
-            "scf.if" => if_op(cx),
             "scf.for" => for_op(cx),
             "scf.while" => while_op(cx),
             "scf.condition" => condition(cx),
@@ -88,28 +87,6 @@ fn bindings(cx: &OpConv) -> Vec<(String, Option<NodeId>)> {
             (name, cx.find_in(item, NodeKind::ValueUse))
         })
         .collect()
-}
-
-/// `scf.if %c -> (T) { … } else { … }`
-fn if_op(cx: &mut OpConv) {
-    let tys = result_types(cx);
-    let i1 = cx.intern_type(Type::Integer(1));
-    if let Some(&cond) = value_use_children(cx, cx.node()).first() {
-        cx.operand(cond, Some(i1));
-    }
-    let regions = cx.find_all(NodeKind::Region);
-    for region in &regions {
-        let r = cx.region(*region);
-        cx.ensure_terminator(r, "scf.yield");
-    }
-    if !tys.is_empty() && regions.len() < 2 {
-        let at = cx.at();
-        cx.error(at, MissingElse::diag("scf.if"));
-    }
-    if let Some(dict) = cx.find(NodeKind::AttrDict) {
-        cx.attrs_from(dict);
-    }
-    cx.results(&tys);
 }
 
 /// `scf.for %i = %lb to %ub step %s [: T] [iter_args(%a = %x) -> (U)] { … }`
@@ -269,7 +246,7 @@ fn check_yields(cx: &mut CheckCx, ops: &[OpId]) {
         let owner_name = m.get_string(owner_op.name);
 
         let expected: Option<Vec<TypeId>> = match (name, owner_name) {
-            ("scf.yield", "scf.if") | ("scf.yield", "scf.for") => Some(
+            ("scf.yield", "scf.for") => Some(
                 owner_op.results.iter().map(|(v, _)| m.value(*v).ty).collect(),
             ),
             // the after region sends values back to the before region's arguments

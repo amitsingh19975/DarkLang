@@ -2,10 +2,10 @@
 //!
 //! ```text
 //! verify-structure   what holds of any IR: terminators, branches, visibility, symbols
-//! simplify           `target-eval` + `fold-constants` + `scf-if-dce`, in one walk:
-//!                      `target.is` queries become constants,
-//!                      arithmetic on constants becomes constants,
-//!                      `scf.if` with a constant condition is replaced by the branch taken
+//! simplify           `target-eval` + `fold-constants`, in one walk:
+//!                      a `target.if` is replaced by the body of the arm its target takes,
+//!                      a function named for another target is erased,
+//!                      arithmetic on constants becomes constants
 //! verify-dialects    every dialect checks its own ops, on what is left
 //! ```
 //!
@@ -15,12 +15,10 @@
 //! The structure is checked first, because everything after it reads the IR assuming it holds.
 
 mod const_fold;
-mod scf_if;
 mod simplify;
 mod target_eval;
 
 pub use const_fold::{ArithFolder, fold_constants};
-pub use scf_if::scf_if_dce;
 pub use simplify::simplify;
 pub use target_eval::target_eval;
 
@@ -32,8 +30,8 @@ use crate::parser::{
 /// The pass names the standard pipeline is written with.
 pub const STANDARD: &str = "verify-structure, simplify, verify-dialects";
 
-/// Structural verification, target queries to constants, constant folding, removal of the `scf.if`
-/// branches that cannot be taken, dialect verification.
+/// Structural verification, target selection (`target.if`, functions named for a target), constant
+/// folding, dialect verification.
 pub fn standard_pipeline() -> Pipeline {
     let mut pipeline = Pipeline::new(PassTarget::Module);
     pipeline
@@ -50,7 +48,6 @@ pub fn register_standard(registry: &mut PassRegistry) {
         .register("simplify", simplify)
         .register("target-eval", target_eval)
         .register("fold-constants", fold_constants)
-        .register("scf-if-dce", scf_if_dce)
         .register("verify-dialects", DialectVerifyPass::new);
 }
 
@@ -102,23 +99,20 @@ mod tests {
     }
 
     /// Assembly for two architectures, each in the branch for its own target.
-    const GUARDED: &str = "func.func @f(%a: i64) -> i64 {\n\
-        %arm = target.is {arch = \"aarch64\"}\n\
-        %r = scf.if %arm -> (i64) {\n\
-          %s = asm.block aarch64 ins(x0 = %a) outs(x0 : i64) {\n    add x0, x0, x0\n  }\n\
-          scf.yield %s : i64\n\
+    const GUARDED: &str = "func.func @f(%a: i64) {\n\
+        target.if {arch = \"aarch64\"} {\n\
+          asm.block aarch64 ins(x0 = %a) {\n    add x0, x0, x0\n  }\n\
         } else {\n\
-          %t = asm.block x86_64 ins(rax = %a) outs(rax : i64) {\n    add rax, rax\n  }\n\
-          scf.yield %t : i64\n\
+          asm.block x86_64 ins(rax = %a) {\n    add rax, rax\n  }\n\
         }\n\
-        func.return %r : i64\n}";
+        func.return\n}";
 
     #[test]
     fn the_branch_for_another_target_is_gone_before_the_dialects_are_checked() {
         let (text, report, ok) = standard(GUARDED, CpuArch::AArch64);
         assert!(ok, "{report}");
-        assert!(text.contains("asm.block aarch64") && !text.contains("x86_64") && !text.contains("scf.if"), "{text}");
-        assert!(!text.contains("target.is"), "the query is gone: {text}");
+        assert!(text.contains("asm.block aarch64") && !text.contains("x86_64"), "{text}");
+        assert!(!text.contains("target.if"), "the query is gone: {text}");
 
         let (text, report, ok) = standard(GUARDED, CpuArch::X86_64);
         assert!(ok, "{report}");
@@ -223,10 +217,10 @@ mod tests {
 
     #[test]
     fn an_unanswerable_query_is_reported_by_the_dialect_check() {
-        let src = "func.func @f() -> i1 {\n  %t = target.is {flavour = \"x\"}\n  func.return %t : i1\n}";
+        let src = "func.func @f() {\n  target.if {flavour = \"x\"} { }\n  func.return\n}";
         let (text, report, ok) = standard(src, CpuArch::AArch64);
         assert!(!ok);
-        assert!(text.contains("target.is"), "left alone: {text}");
+        assert!(text.contains("target.if"), "left alone: {text}");
         assert!(report.contains("`flavour` is not a property of the target"), "{report}");
         assert!(report.contains("properties and values: arch"), "with how to write it: {report}");
     }
@@ -254,28 +248,24 @@ mod tests {
     }
 
     #[test]
-    fn select_and_if_on_constants_collapse() {
+    fn select_on_a_constant_collapses() {
         let src = "func.func @f(%x: i32, %y: i32) -> i32 {\n\
             %t = arith.constant true\n\
             %s = arith.select %t, %x, %y : i32\n\
-            %f = arith.constant false\n\
-            scf.if %f {\n  \"x.y\"() : () -> ()\n}\n\
             func.return %s : i32\n}";
         let (text, report, ok) = standard(src, CpuArch::AArch64);
         assert!(ok, "{report}");
         assert!(text.contains("func.return %x : i32"), "{text}");
-        assert!(!text.contains("scf.if") && !text.contains("x.y"), "a false `if` without an `else` is erased: {text}");
     }
 
     #[test]
     fn the_taken_branch_is_spliced_in_place() {
-        let src = "func.func @f(%x: i32) -> i32 {\n\
-            %t = target.is {pointer_width = 64, endian = \"little\"}\n\
-            %r = scf.if %t -> (i32) {\n  %y = arith.addi %x, %x : i32\n  scf.yield %y : i32\n} else {\n  scf.yield %x : i32\n}\n\
-            func.return %r : i32\n}";
+        let src = "func.func @f(%x: i32) {\n\
+            target.if {pointer_width = 64, endian = \"little\"} {\n  \"x.then\"(%x) : (i32) -> ()\n} else {\n  \"x.else\"(%x) : (i32) -> ()\n}\n\
+            func.return\n}";
         let (text, report, ok) = standard(src, CpuArch::AArch64);
         assert!(ok, "{report}");
-        assert!(text.contains("arith.addi %x, %x") && !text.contains("scf.if"), "{text}");
+        assert!(text.contains("x.then") && !text.contains("x.else") && !text.contains("target.if"), "{text}");
         crate::testing::convert::round_trip(&text);
     }
 
@@ -291,10 +281,10 @@ mod tests {
         );
     }
 
-    /// `simplify` is the three stages in one walk: it must leave what the three left, one after the other.
+    /// `simplify` is the two stages in one walk: it must leave what the three left, one after the other.
     #[test]
     fn simplify_matches_the_stages_it_fuses() {
-        const STAGES: &str = "verify-structure, target-eval, fold-constants, scf-if-dce, verify-dialects";
+        const STAGES: &str = "verify-structure, target-eval, fold-constants, verify-dialects";
         let fused = |src: &str, arch: CpuArch| standard(src, arch);
         let staged = |src: &str, arch: CpuArch| {
             let mut c = run(src);
@@ -312,7 +302,8 @@ mod tests {
         let sources = [
             GUARDED,
             BY_ATTRIBUTE,
-            "func.func @f(%x: i32, %y: i32) -> i32 {\n  %t = arith.constant true\n  %s = arith.select %t, %x, %y : i32\n  %f = arith.constant false\n  scf.if %f {\n    %d = arith.addi %x, %y : i32\n  }\n  func.return %s : i32\n}",
+            CHAIN,
+            "func.func @f(%x: i32, %y: i32) -> i32 {\n  %t = arith.constant true\n  %s = arith.select %t, %x, %y : i32\n  func.return %s : i32\n}",
             "func.func @f() -> (i32, i1) {\n  %a = arith.constant 6 : i32\n  %b = arith.constant 7 : i32\n  %p = arith.muli %a, %b : i32\n  %c = arith.cmpi slt, %a, %b : i32\n  func.return %p, %c : i32, i1\n}",
         ];
         for src in sources {

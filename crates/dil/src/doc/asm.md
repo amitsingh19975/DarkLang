@@ -204,7 +204,7 @@ The dialect verifier (`verify-dialects`, the last pass of the standard pipeline:
 [`verify`](crate::doc::verify)) checks every `asm.block` against its architecture's table:
 
 - the architecture exists and is the module's target; a block for another one is reported with how
-  to guard it (a `target` function attribute or an `scf.if` on `target.is`);
+  to guard it (a `target` function attribute or a `target.if`);
 - `ins`/`outs`: physical registers exist, none is bound twice as an input, a virtual register has a
   class that exists, and no name is declared twice;
 - `clobbers`: registers, or `memory` and the flag registers;
@@ -216,7 +216,7 @@ The dialect verifier (`verify-dialects`, the last pass of the standard pipeline:
   needs (`fma` for `vfmadd231ps`, `lse` for `ldadd`, `dotprod` for `sdot`), and the module's target
   says which it has (the core it names, `:cpu,+feature`, or the host's CPU for `native`). When no
   encoding of the mnemonic is available the finding names what is missing and how to fix it: guard
-  the block with `target.is {feature = "..."}`, or compile for a core that has it. A feature nothing
+  the block with `target.if {feature = "..."} { ... }`, or compile for a core that has it. A feature nothing
   is known about for the target is taken as present, so an instruction is never called
   unavailable for a reason that cannot be checked, and device code (`ptx`, `amdgcn`) is not
   judged against the module's target, which is not its own;

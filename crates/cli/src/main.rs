@@ -141,8 +141,8 @@ struct Args {
     #[arg(long, default_value_t = false)]
     keep_going: bool,
 
-    /// Check the IR: the standard pipeline (structure, target queries, constant folding, dead
-    /// `scf.if` branches, then every dialect's own checks).
+    /// Check the IR: the standard pipeline (structure, target selection, constant folding, then
+    /// every dialect's own checks).
     #[arg(long, default_value_t = false)]
     check: bool,
 
