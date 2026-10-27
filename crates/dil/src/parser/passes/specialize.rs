@@ -96,6 +96,7 @@ impl Pass for SpecializePass {
         };
 
         let (mut made, mut calls) = (0u64, 0u64);
+        let mut instances: Vec<OpId> = Vec::new();
         {
             let mut ed = cx.edit()?;
             // a call from a generic function names the function's own parameters, which no instance
@@ -131,6 +132,7 @@ impl Pass for SpecializePass {
                                         .filter(|&op| module.op(op).name == call_name),
                                 );
                                 made += 1;
+                                instances.push(new);
                                 new
                             }
                         };
@@ -142,8 +144,12 @@ impl Pass for SpecializePass {
                 calls += 1;
             }
         }
+        // the instances that were kept (a copy that came out identical was erased), for round two
         if made > 0 {
-            cx.edit()?.parts().0.specialized = true;
+            let mut ed = cx.edit()?;
+            let module = ed.parts().0;
+            let kept: Vec<OpId> = instances.iter().copied().filter(|&op| module.ops.contains(op)).collect();
+            module.instances.extend(kept);
         }
         cx.stat("instances", made);
         cx.stat("calls", calls);

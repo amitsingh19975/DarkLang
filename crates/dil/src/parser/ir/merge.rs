@@ -274,7 +274,7 @@ impl Module {
             root: self.root,
             target: self.target.clone(),
             symbols: Default::default(),
-            specialized: self.specialized,
+            instances: self.instances.clone(),
         }
     }
 

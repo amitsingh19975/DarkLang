@@ -8,8 +8,8 @@
 //!                      constants becomes constants). On a generic function this is done once, for
 //!                      what does not depend on its parameters, and not once per instance
 //! specialize         a generic function called with real types gets an instance, `type.if` resolved
-//! simplify-instances round 2: the same, now with the instances, where the types are known; only
-//!                      when `specialize` made one
+//! simplify-instances round 2: the same, but only on the instances `specialize` made (the rest has
+//!                      not changed since round 1), where the types are known
 //! verify-dialects    every dialect checks its own ops, on what is left
 //! ```
 //!
@@ -619,6 +619,35 @@ mod tests {
             assert_eq!(Pipeline::parse(text, &registry).unwrap().describe(), pipeline.describe());
         }
         assert_eq!(format!("{OPTIMIZE}, {SPECIALIZE}"), STANDARD);
+    }
+
+    #[test]
+    fn the_second_round_visits_only_what_specialization_made() {
+        // run `specialize, simplify-instances` with no first round: the instance is simplified, a
+        // function that was always there is not (it would have been in the first round)
+        let src = "func.func @plain() -> i32 {\n %a = arith.constant 6 : i32\n %b = arith.constant 7 : i32\n %p = arith.muli %a, %b : i32\n func.return %p : i32\n}\n\
+            func.func @g<T>(%x: T) -> i32 {\n %a = arith.constant 6 : i32\n %b = arith.constant 7 : i32\n %p = arith.muli %a, %b : i32\n func.return %p : i32\n}\n\
+            func.func @main(%n: i32) {\n %r = func.call @g(%n) : (i32) -> i32\n func.return\n}";
+        let mut c = run(src);
+        c.module.target = TargetSpec::new(TargetTriple::new(CpuArch::AArch64, OperatingSystem::Linux));
+        let capture = StringConsumer::new();
+        let consumer: Arc<dyn Consumer> = capture.clone();
+        let codes = dark_lang_diagnostics::code_registry();
+        let mut registry = PassRegistry::new();
+        register_standard(&mut registry);
+        let mut manager = PassManager::new();
+        manager.set_pipeline(Pipeline::parse("specialize, simplify-instances", &registry).unwrap());
+        assert!(manager.run(&c.ctx, &mut c.module, &consumer, &codes).is_ok());
+        let out = text(&c.ctx, &c.module);
+        let body = |name: &str| {
+            let at = out.find(name).unwrap_or_else(|| panic!("{name} in\n{out}"));
+            out[at..].split("\n}").next().unwrap().to_owned()
+        };
+        let instance = body("func.func @\"g$i32\"");
+        assert!(instance.contains("arith.constant 42") && !instance.contains("arith.muli"), "{instance}");
+        let plain = body("func.func @plain");
+        assert!(plain.contains("arith.muli"), "the round does not walk what was already there: {plain}");
+        assert!(c.module.instances.is_empty(), "looked at once");
     }
 
     #[test]

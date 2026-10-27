@@ -85,6 +85,21 @@ pub fn apply_patterns_greedily(
     folder: Option<&dyn Folder>,
     config: &GreedyConfig,
 ) -> PassResult<GreedyResult> {
+    apply_patterns_to(cx, &[target], target, patterns, folder, config)
+}
+
+/// [`apply_patterns_greedily`] over only the ops under each of `roots` (not the module around
+/// them): the second round of optimization visits just the functions `specialize` made. `skip` is an
+/// op that is never itself rewritten (the target of the pass; none when there is no such op).
+pub fn apply_patterns_to(
+    cx: &mut PassCx<'_>,
+    roots: &[OpId],
+    skip: OpId,
+    patterns: &FrozenPatternSet,
+    folder: Option<&dyn Folder>,
+    config: &GreedyConfig,
+) -> PassResult<GreedyResult> {
+    let target = skip;
     // a plain reference: it does not borrow `cx`, which the editor is about to
     let ctx: &Context = cx.ctx;
     let scratch: &SyncBump = cx.scratch;
@@ -103,7 +118,10 @@ pub fn apply_patterns_greedily(
             }
             rounds += 1;
 
-            let seeds = seed(rw.module(), ctx, target, patterns, folder.is_some() && config.fold, config);
+            let mut seeds: Vec<OpId> = Vec::new();
+            for &root in roots {
+                seeds.extend(seed(rw.module(), ctx, root, patterns, folder.is_some() && config.fold, config));
+            }
             for &op in seeds.iter().rev() {
                 rw.worklist.push(op);
             }

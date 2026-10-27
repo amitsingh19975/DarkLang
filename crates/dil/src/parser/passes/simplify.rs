@@ -24,15 +24,16 @@ pub fn simplify() -> PatternPass {
         .with_config(GreedyConfig { reseed: false, ..GreedyConfig::default() })
 }
 
-/// The second round of simplification: [`simplify`], but only when `specialize` made an instance. With
-/// no generic function there is nothing the real types could add, and the module is not walked again.
+/// The second round of simplification: [`simplify`], but only on the functions `specialize` made
+/// (the rest was optimized in the first round and has not changed since). With no generic function
+/// there is nothing to do, and the module is not walked again.
 pub fn simplify_instances() -> impl Pass {
-    WhenSpecialized(simplify())
+    OnInstances(simplify())
 }
 
-struct WhenSpecialized(PatternPass);
+struct OnInstances(PatternPass);
 
-impl Pass for WhenSpecialized {
+impl Pass for OnInstances {
     fn name(&self) -> &'static str {
         "simplify-instances"
     }
@@ -41,10 +42,17 @@ impl Pass for WhenSpecialized {
         self.0.effect()
     }
 
-    fn run(&mut self, cx: &mut PassCx<'_>, target: OpId) -> PassResult {
-        if !cx.module().specialized {
+    fn run(&mut self, cx: &mut PassCx<'_>, _target: OpId) -> PassResult {
+        let roots: Vec<OpId> = {
+            let module = cx.module();
+            module.instances.iter().copied().filter(|&op| module.ops.contains(op)).collect()
+        };
+        if roots.is_empty() {
             return Ok(());
         }
-        self.0.run(cx, target)
+        self.0.run_on(cx, &roots)?;
+        // looked at: the next round of anything starts from what changed after this
+        cx.edit()?.parts().0.instances.clear();
+        Ok(())
     }
 }

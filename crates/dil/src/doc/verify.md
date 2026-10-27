@@ -10,16 +10,15 @@ simplify           target selection and constant folding, on what needs no insta
 
  second pipeline  (specialize, then the first round again)
 specialize         a generic function called with real types gets an instance (`mix$i32`)
-simplify-instances the optimizing round again, on the instances, where the types are known (only
-                   when there are any)
+simplify-instances the optimizing round again, on just the instances, where the types are known
 verify-dialects    every dialect checks its own ops, on what is left
 ```
 
 The two are `optimize_pipeline()` and `specialize_pipeline()`; `standard_pipeline()` is one after the
 other, and `--no-specialize` with `--check` runs the first alone (plus the dialect checks). The first
 pipeline does once what every instance would share, the ops a type parameter does not touch, and makes
-the copies smaller and likelier to be identical (which `specialize` then merges); the second does what
-only the real types make possible, such as folding arithmetic whose type was `T`. Optimizing is
+the copies smaller and likelier to be identical (which `specialize` then merges); the second, which visits only the functions `specialize` made (the rest has not changed since the first),
+does what only the real types make possible, such as folding arithmetic whose type was `T`. Optimizing is
 the part that grows (`cse`, `dce`, `mem2reg`, the `any` folds go in the round both pipelines share).
 
 `simplify` is two passes run as one walk: `target-eval` (`target.if` chains, and a function whose

@@ -38,9 +38,9 @@ pub struct Module {
     pub target: dark_lang_features::target::TargetSpec,
     /// Symbol tables and resolved references; filled in by the converter.
     pub symbols: super::symbols::SymbolTables,
-    /// Set when `specialize` made an instance: the second round of simplification has something
-    /// to do. A module with no generic function is not walked a second time.
-    pub specialized: bool,
+    /// The functions `specialize` made and no pass has looked at since: the second round of
+    /// optimization visits just these. Empty for a module with no generic function.
+    pub instances: Vec<OpId>,
 }
 
 impl Module {
@@ -59,7 +59,7 @@ impl Module {
             root: OpId::INVALID,
             target: dark_lang_features::target::TargetSpec::new(target_triple),
             symbols: Default::default(),
-            specialized: false,
+            instances: Vec::new(),
         };
 
         m.init_root();
