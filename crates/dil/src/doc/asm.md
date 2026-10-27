@@ -212,6 +212,14 @@ The dialect verifier (`verify-dialects`, the last pass of the standard pipeline:
   nearest one is suggested if not), every register named exists (a virtual one was declared), and
   the operands fit some form of the mnemonic (the count always; register classes where the table's
   form is shaped like the text);
+- the instruction exists on the target's core: LLVM's table says which features an instruction
+  needs (`fma` for `vfmadd231ps`, `lse` for `ldadd`, `dotprod` for `sdot`), and the module's target
+  says which it has (the core it names, `:cpu,+feature`, or the host's CPU for `native`). When no
+  encoding of the mnemonic is available the finding names what is missing and how to fix it: guard
+  the block with `target.is {feature = "..."}`, or compile for a core that has it. A feature nothing
+  is known about for the target is taken as present, so an instruction is never called
+  unavailable for a reason that cannot be checked, and device code (`ptx`, `amdgcn`) is not
+  judged against the module's target, which is not its own;
 - labels are not defined twice.
 
 A finding only the table makes (an unknown mnemonic, an operand count) is a warning unless the run

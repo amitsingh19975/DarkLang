@@ -44,6 +44,9 @@ pub enum CpuArch {
     AArch32Be,
     /// AArch64 with 32-bit pointers (`arm64_32`, watchOS).
     Arm64_32,
+    /// Apple's GPU intermediate representation for Metal (`air64-apple-macosx`).
+    Air32,
+    Air64,
 }
 
 impl CpuArch {
@@ -123,6 +126,8 @@ impl CpuArch {
             "aarch64_be" | "arm64_be" => Some(CpuArch::AArch64Be),
             "armeb" | "armv7eb" | "thumbeb" => Some(CpuArch::AArch32Be),
             "arm64_32" | "aarch64_32" => Some(CpuArch::Arm64_32),
+            "air" | "air32" => Some(CpuArch::Air32),
+            "air64" => Some(CpuArch::Air64),
             _ => None,
         })
     }
@@ -168,6 +173,8 @@ impl CpuArch {
             AArch64Be => "aarch64_be",
             AArch32Be => "armeb",
             Arm64_32 => "arm64_32",
+            Air32 => "air",
+            Air64 => "air64",
         }
     }
 
@@ -188,9 +195,9 @@ impl CpuArch {
         use CpuArch::*;
         match self {
             X86_64 | AArch64 | RiscV64 | Mips64 | Ppc64 | Wasm64
-            | Sparc64 | SystemZ | Bpf | Ve | LoongArch64 | Nvptx64 | Spirv64 | Amdgcn | AArch64Be => 64,
+            | Sparc64 | SystemZ | Bpf | Ve | LoongArch64 | Nvptx64 | Spirv64 | Amdgcn | AArch64Be | Air64 => 64,
             X86_32 | AArch32 | RiscV32 | Mips32 | Ppc32 | Wasm32
-            | Sparc32 | Hexagon | Lanai | XCore | LoongArch32 | Nvptx32 | Spirv32 | AArch32Be | Arm64_32 => 32,
+            | Sparc32 | Hexagon | Lanai | XCore | LoongArch32 | Nvptx32 | Spirv32 | AArch32Be | Arm64_32 | Air32 => 32,
             Avr | Msp430 => 16,
             Unknown => 0,
         }
@@ -207,6 +214,41 @@ impl CpuArch {
         use CpuArch::*;
         !matches!(self, Mips64 | Mips32 | Ppc64 | Ppc32 | Sparc32 | Sparc64 | SystemZ | Lanai | AArch64Be | AArch32Be)
     }
+
+    /// The family of architectures this one belongs to: every ARM architecture is `arm`, both x86
+    /// widths are `x86`, and so on. What a query that does not care about width or endianness asks.
+    pub const fn family(self) -> &'static str {
+        use CpuArch::*;
+        match self {
+            X86_64 | X86_32 => "x86",
+            AArch64 | AArch32 | AArch64Be | AArch32Be | Arm64_32 => "arm",
+            RiscV64 | RiscV32 => "riscv",
+            Mips64 | Mips32 => "mips",
+            Ppc64 | Ppc32 => "powerpc",
+            Wasm32 | Wasm64 => "wasm",
+            Sparc32 | Sparc64 => "sparc",
+            LoongArch32 | LoongArch64 => "loongarch",
+            Nvptx32 | Nvptx64 => "nvptx",
+            Spirv32 | Spirv64 => "spirv",
+            SystemZ => "systemz",
+            Avr => "avr",
+            Msp430 => "msp430",
+            Hexagon => "hexagon",
+            Bpf => "bpf",
+            Lanai => "lanai",
+            XCore => "xcore",
+            Ve => "ve",
+            Amdgcn => "amdgpu",
+            Air32 | Air64 => "air",
+            Unknown => "unknown",
+        }
+    }
+
+    /// Every name [`family`](Self::family) returns.
+    pub const FAMILIES: &'static [&'static str] = &[
+        "x86", "arm", "riscv", "mips", "powerpc", "wasm", "sparc", "loongarch", "nvptx", "spirv", "systemz", "avr",
+        "msp430", "hexagon", "bpf", "lanai", "xcore", "ve", "amdgpu", "air",
+    ];
 
     /// Stable numeric ID for the `target.arch` query (declaration order). This
     /// is an ABI between the compiler and the runtime target-info table — do not
@@ -252,6 +294,8 @@ impl std::fmt::Display for CpuArch {
             CpuArch::AArch64Be => write!(f, "aarch64_be"),
             CpuArch::AArch32Be => write!(f, "armeb"),
             CpuArch::Arm64_32 => write!(f, "arm64_32"),
+            CpuArch::Air32 => write!(f, "air"),
+            CpuArch::Air64 => write!(f, "air64"),
         }
     }
 }
@@ -277,6 +321,9 @@ macro_rules! cpu_models {
         }
 
         impl CpuModel {
+            /// Every model the table names.
+            pub const NAMED: &'static [CpuModel] = &[$(CpuModel::$variant,)*];
+
             pub fn as_str(&self) -> &str {
                 match self {
                     CpuModel::Generic => "generic",

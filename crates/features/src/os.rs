@@ -114,7 +114,7 @@ impl OperatingSystem {
         crate::with_lower(s, |s| match s {
             "linux" => Some(OperatingSystem::Linux),
             "windows" | "win32" | "win64" => Some(OperatingSystem::Windows),
-            "macos" | "darwin" | "osx" => Some(OperatingSystem::MacOS),
+            "macos" | "macosx" | "darwin" | "osx" => Some(OperatingSystem::MacOS),
             "ios" => Some(OperatingSystem::IOS),
             "android" => Some(OperatingSystem::Android),
             "freebsd" => Some(OperatingSystem::FreeBSD),

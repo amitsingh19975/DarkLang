@@ -21,17 +21,15 @@ pub fn target_eval() -> PatternPass {
 /// The patterns of [`target_eval`], for a pass that runs them together with others.
 pub(super) fn add_patterns(patterns: &mut PatternSet) {
     patterns.on("target.is").named("target-is").run(|rw, op| {
-        let triple = rw.module().target;
-        let value = answer(rw.module(), rw.ctx(), op, &triple).ok()?;
+        let value = answer(rw.module(), rw.ctx(), op, &rw.module().target).ok()?;
         let ty = rw.module().value(rw.results(op)[0]).ty;
         let constant = rw.ctx().intern_attr(AttrValue::Bool(value, TokenSpanIndex::INVALID));
         rw.replace_with(op, OpSpec::new("arith.constant").result(ty).attr("value", constant))
     });
     patterns.on("func.func").named("function-target").run(|rw, op| {
         let dict = target_attribute(rw.module(), rw.ctx(), op)?;
-        let triple = rw.module().target;
         // a function that does not apply to this target is gone before anything looks at its body
-        if answer_dict(rw.module(), rw.ctx(), dict, &triple).ok()? {
+        if answer_dict(rw.module(), rw.ctx(), dict, &rw.module().target).ok()? {
             return None;
         }
         rw.erase(op)

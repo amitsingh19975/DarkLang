@@ -86,6 +86,16 @@ python3 pack.py --verify   # CI: the committed blobs match a fresh build
 `sources/tblgen/amdgcn.json.gz` is about 24 MB and is **not committed** (see `.gitignore`); only its
 blob in `out/` is. Regenerate it with the script when the AMDGPU table needs to change.
 
+## Required features
+
+Each instruction records what it needs, in the feature names of `crates/features/src/generated/cpu_tables.rs`
+(LLVM's processor tables): one clause per predicate of the instruction, `avx2`, `sme|sve`, or
+`a&b|c`. They are read from the TableGen predicates (`AssemblerCondDag`, or on x86 the
+`Subtarget->hasX()` condition mapped to its feature), and a predicate that cannot be put in this form
+or names something no processor enables (`64bit-mode`, `thumb-mode`: set by the triple) adds no
+clause, so the verifier never rejects an instruction for a reason it cannot check. After
+regenerating `cpu_tables.rs`, run `python3 pack.py` to rewrite the blobs.
+
 ## CLI
 
 ```

@@ -279,12 +279,14 @@ fn main() {
                     eprintln!("error: {error}");
                     std::process::exit(2);
                 });
-                if let Some(triple) = &args.target {
-                    converted.module.target = triple.parse().unwrap_or_else(|error| {
+                // the target, with its core and features; without `--target`, this machine, probed
+                converted.module.target = match &args.target {
+                    Some(target) => target.parse().unwrap_or_else(|error| {
                         eprintln!("error: {error}");
                         std::process::exit(2);
-                    });
-                }
+                    }),
+                    None => dark_lang_features::target::TargetSpec::host(true),
+                };
                 let mut manager = PassManager::new();
                 manager.set_pipeline(pipeline).threads(args.threads).keep_going(args.keep_going);
                 for hook in &hooks {

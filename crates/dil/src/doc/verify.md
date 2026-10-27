@@ -61,7 +61,28 @@ scf.if %on_arm { asm.block aarch64 ... { ... } } else { ... }
 ```
 
 Each attribute is a property of the target and the value it must have; with several, all must
-hold. Properties: `arch`, `os`, `env`, `pointer_width` (a string or a number), `endian`. A query
+hold. The queries are the `features` crate's predicates, answered for the whole target (triple, core
+and features), not the machine the compiler runs on:
+
+| Property | Values | Holds when |
+|---|---|---|
+| `arch`, `family` | `aarch64`, `x86_64`, ... / `x86`, `arm`, `riscv`, `air`, ... | the architecture is that one / of that family |
+| `os`, `env` | `linux`, `macos`, `windows`, ... / `gnu`, `musl`, `msvc`, ... | the system / environment is that one |
+| `pointer_width`, `endian` | `32`, `64` / `little`, `big` | a pointer has that many bits / the byte order |
+| `cpu` | `apple-m4`, `znver4`, `sm_90`, `gfx942`, `apple9`, ... | the target names that core or chip |
+| `feature` | `avx2`, `sse4.2`, `avx512bw`, `neon`, `sve`, `fp16`, ... | the core, its vector extension or `:cpu,+feature` has it |
+| `abi` | `sysv`, `microsoft`, `aapcs`, `eabi` | calls follow that ABI |
+| `gpu` | `any`, `nvidia`, `amd`, `apple`, `khronos` | the target is a GPU (of that vendor) |
+| `gpu_feature` | `tensor_cores`, `bf16`, `tf32`, `fp8`, `cluster`, `mfma`, `wmma`, `wave32`, `simdgroup_matrix`, `ray_tracing`, ... | the chip the target names can do that |
+| `compute_capability` | `">=8.0"`, `"<9"`, `"8.6"` | the NVIDIA chip's capability compares so |
+
+A value may be a list, any of which may hold (`arch = ["aarch64", "x86_64"]`), and a string starting
+with `!` asks the opposite (`os = "!windows"`). The target is `--target triple[:cpu[,+feature][,-feature]]`
+(`x86_64-unknown-linux-gnu:znver4,+vaes`, `nvptx64-nvidia-cuda:sm_90`, `air64-apple-macosx14.0:apple9`);
+without `--target` it is this machine, with its CPU features probed. The features of a core come from LLVM's own processor tables (generated, see the `features` crate), so
+any core LLVM knows answers, and for an AMD chip any feature LLVM lists is a `gpu_feature`. A GPU chip is the core name:
+NVIDIA `sm_XY`, AMD `gfxNNN`, Apple Metal family `appleN`. A target that names no chip has no
+`gpu_feature`: nothing is known about the device. A query
 that cannot be answered (an unknown property, a value that is not one of its values) is left for
 `verify-dialects`, which says what the properties and values are.
 

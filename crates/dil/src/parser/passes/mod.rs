@@ -64,14 +64,18 @@ mod tests {
         testing::convert::run,
     };
     use dark_lang_diagnostics::consumer::{Consumer, StringConsumer};
-    use dark_lang_features::{cpu::CpuArch, os::OperatingSystem, triple::TargetTriple};
+    use dark_lang_features::{cpu::CpuArch, os::OperatingSystem, target::TargetSpec, triple::TargetTriple};
 
     /// What running the standard pipeline on `src` for `arch` gives: the module as text, the
     /// diagnostics (boxes and wrapping flattened), and whether it ran clean.
     fn standard(src: &str, arch: CpuArch) -> (String, String, bool) {
+        standard_for(src, TargetSpec::new(TargetTriple::new(arch, OperatingSystem::Linux)))
+    }
+
+    fn standard_for(src: &str, spec: TargetSpec) -> (String, String, bool) {
         let mut c = run(src);
         assert!(!c.has_error, "the source itself converts: {}", c.diagnostics);
-        c.module.target = TargetTriple::new(arch, OperatingSystem::Linux);
+        c.module.target = spec;
         let capture = StringConsumer::new();
         let consumer: Arc<dyn Consumer> = capture.clone();
         let codes = dark_lang_diagnostics::code_registry();
@@ -245,7 +249,7 @@ mod tests {
         let fused = |src: &str, arch: CpuArch| standard(src, arch);
         let staged = |src: &str, arch: CpuArch| {
             let mut c = run(src);
-            c.module.target = TargetTriple::new(arch, OperatingSystem::Linux);
+            c.module.target = TargetSpec::new(TargetTriple::new(arch, OperatingSystem::Linux));
             let capture = StringConsumer::new();
             let consumer: Arc<dyn Consumer> = capture.clone();
             let codes = dark_lang_diagnostics::code_registry();
@@ -309,5 +313,26 @@ mod tests {
         assert!(!ok && diagnostics.contains("the callee @gone does not exist for the target"), "{diagnostics}");
         let (_, diagnostics, ok) = standard(src, CpuArch::AArch64);
         assert!(ok, "{diagnostics}");
+    }
+
+    /// The query language of the `features` crate: lists, negation, CPU features, GPU chips.
+    #[test]
+    fn functions_can_be_selected_by_family_feature_and_gpu() {
+        const SRC: &str = "func.func @any_of(%a: i32) -> i32 #{target = {arch = [\"aarch64\", \"x86_64\"], os = \"!windows\"}} {\n  func.return %a : i32\n}\n\
+            func.func @avx512(%a: i32) -> i32 #{target = {family = \"x86\", feature = \"avx512bw\"}} {\n  func.return %a : i32\n}\n\
+            func.func @tensor(%a: i32) -> i32 #{target = {gpu = \"nvidia\", compute_capability = \">=8.0\"}} {\n  func.return %a : i32\n}\n\
+            func.func @metal(%a: i32) -> i32 #{target = {gpu = \"apple\", gpu_feature = \"simdgroup_matrix\"}} {\n  func.return %a : i32\n}";
+        let kept = |target: &str| {
+            let (text, diagnostics, ok) = standard_for(SRC, target.parse().unwrap());
+            assert!(ok, "{target}: {diagnostics}");
+            ["any_of", "avx512", "tensor", "metal"].into_iter().filter(|f| text.contains(&format!("@{f}("))).collect::<Vec<_>>()
+        };
+        assert_eq!(kept("aarch64-apple-darwin:apple-m4"), ["any_of"]);
+        assert_eq!(kept("x86_64-unknown-linux-gnu"), ["any_of"]);
+        assert_eq!(kept("x86_64-unknown-linux-gnu:znver4"), ["any_of", "avx512"]);
+        assert_eq!(kept("x86_64-pc-windows-msvc:znver4"), ["avx512"]);
+        assert_eq!(kept("nvptx64-nvidia-cuda:sm_90"), ["tensor"]);
+        assert_eq!(kept("nvptx64-nvidia-cuda:sm_70"), Vec::<&str>::new());
+        assert_eq!(kept("air64-apple-macosx14.0:apple9"), ["metal"]);
     }
 }

@@ -59,9 +59,10 @@ pub(super) const SPECIAL_CLOBBERS: &[&str] = &[
     "memory", "cc", "nzcv", "fpsr", "fpcr", "eflags", "flags", "mxcsr", "fflags", "frm", "vl", "vtype",
 ];
 
-/// Whether the asm architecture `name` is the one `target` runs.
-fn is_target_arch(name: &str, target: CpuArch) -> bool {
-    match name {
+/// Whether the host-family asm architecture `name` is the one `target` runs; `None` for device
+/// code (`ptx`, `amdgcn`, `spirv`), which has a target of its own that the module does not name.
+fn arch_matches(name: &str, target: CpuArch) -> Option<bool> {
+    Some(match name {
         "aarch64" => matches!(target, CpuArch::AArch64 | CpuArch::AArch64Be | CpuArch::Arm64_32),
         "x86_64" => target == CpuArch::X86_64,
         "riscv64" => target == CpuArch::RiscV64,
@@ -77,9 +78,55 @@ fn is_target_arch(name: &str, target: CpuArch) -> bool {
         "loongarch" => matches!(target, CpuArch::LoongArch32 | CpuArch::LoongArch64),
         "arm" => matches!(target, CpuArch::AArch32 | CpuArch::AArch32Be),
         "wasm" => matches!(target, CpuArch::Wasm32 | CpuArch::Wasm64),
-        // device code has its own target
-        _ => true,
+        _ => return None,
+    })
+}
+
+/// Whether the asm architecture `name` is the one `target` runs. Device code has its own target.
+fn is_target_arch(name: &str, target: CpuArch) -> bool {
+    arch_matches(name, target).unwrap_or(true)
+}
+
+/// Whether the target has what one clause of an instruction's requirements asks for: `avx2`, or
+/// `a&b|c` (a and b, or c). A feature nothing is known about for the target is taken as there, so
+/// an instruction is never called unavailable for a reason that cannot be checked.
+fn clause_holds(target: &dark_lang_features::target::TargetSpec, clause: &str) -> bool {
+    clause.split('|').any(|alternative| alternative.split('&').all(|feature| target.feature(feature) != Some(false)))
+}
+
+/// What the target lacks for the instruction, when no form of it is available: for each form, the
+/// clauses of its requirements the target does not meet, as the alternatives to choose between
+/// (`avx`, or `avx2`). `None` when some form is available.
+fn missing_requirement(target: &dark_lang_features::target::TargetSpec, isa: &Isa<'static>, forms: &[usize]) -> Option<String> {
+    let mut options: Vec<String> = Vec::new();
+    for &form in forms {
+        let missing: Vec<String> = isa.instrs[form]
+            .features
+            .iter()
+            .copied()
+            .filter(|clause| !clause_holds(target, clause))
+            .map(|clause| {
+                let alternatives: Vec<String> = clause.split('|').map(|alt| alt.replace('&', "` and `")).collect();
+                format!("`{}`", alternatives.join("` or `"))
+            })
+            .collect();
+        if missing.is_empty() {
+            return None;
+        }
+        let option = missing.join(" and ");
+        if !options.contains(&option) {
+            options.push(option);
+        }
     }
+    // the few the instruction most often needs: the table can list a dozen encodings of one mnemonic
+    options.sort_by_key(|option| option.len());
+    let more = options.len().saturating_sub(4);
+    options.truncate(4);
+    let mut text = options.join(", or ");
+    if more > 0 {
+        text.push_str(&format!(", or {more} more"));
+    }
+    Some(text)
 }
 
 /// What to say about a register that does not exist: the nearest real one, and how they look.
@@ -155,14 +202,14 @@ fn verify_block(cx: &VerifyCx<'_>, block: OpId) {
     };
 
     // an architecture that is not the target's survived target folding: it was not guarded
-    if check_target && !is_target_arch(arch_name, module.target.arch) {
+    if check_target && !is_target_arch(arch_name, module.target.arch()) {
         report(
             cx,
             block,
             Severity::Error,
             format!(
                 "this `{arch_name}` assembly is in a module for `{}`: guard it with a target check so it is folded away for other targets",
-                module.target.arch
+                module.target.arch()
             ),
             Some(format!(
                 "put the block in a branch of an `scf.if` whose condition is a target query, so the branch is removed on targets other than `{arch_name}`; or build it only for `{arch_name}`"
@@ -439,6 +486,20 @@ fn check_instruction(
         return;
     };
 
+    // the instruction must exist on the target's core: LLVM's table says which features it needs
+    let target = &cx.module().target;
+    if arch_matches(arch.name(), target.arch()) == Some(true) {
+        if let Some(needs) = missing_requirement(target, isa, isa.forms(key)) {
+            finding(
+                format!("`{written}` needs {needs}, which the target `{target}` does not have"),
+                Some(format!(
+                    "guard the block with `target.is {{feature = \"...\"}}` (or a `target` function attribute), or compile for a core that has it: `--target {triple}:<core>` or `--target {triple}:generic,+<feature>`",
+                    triple = target.triple.llvm_string()
+                )),
+            );
+        }
+    }
+
     // an instruction may be written without its operands when they are implicit (`ret`, `movsb`)
     if given.is_empty() {
         return;
@@ -503,11 +564,15 @@ mod tests {
     /// Converts `src`, verifies its asm blocks as a module for `target`, and returns the report
     /// and whether the pass ran clean.
     fn verify(src: &str, target: CpuArch, pass: DialectVerifyPass) -> (String, bool) {
+        verify_spec(src, dark_lang_features::target::TargetSpec::new(TargetTriple::new(target, OperatingSystem::Linux)), pass)
+    }
+
+    fn verify_spec(src: &str, spec: dark_lang_features::target::TargetSpec, pass: DialectVerifyPass) -> (String, bool) {
         // the statements go in a function whose parameters are the values the blocks bind
         let wrapped = format!("func.func @f(%a: i64, %b: i64, %c: i64) {{\n{src}\n func.return\n}}");
         let mut c = run_with(&wrapped, Arc::new(AsmDialect));
         assert!(!c.has_error, "the source itself converts: {}", c.diagnostics);
-        c.module.target = TargetTriple::new(target, OperatingSystem::Linux);
+        c.module.target = spec;
         let capture = StringConsumer::new();
         let consumer: Arc<dyn Consumer> = capture.clone();
         let codes = dark_lang_diagnostics::code_registry();
@@ -718,5 +783,37 @@ mod tests {
         let mut text = String::new();
         crate::parser::ir::dumper::Writer::new(&mut text).write_module(&c.ctx, &c.module).unwrap();
         assert!(text.contains("%r = OpIAdd %t %a %b"), "{text}");
+    }
+
+    /// LLVM's table says which features an instruction needs, and the target says which it has.
+    #[test]
+    fn an_instruction_must_exist_on_the_targets_core() {
+        let spec = |text: &str| -> dark_lang_features::target::TargetSpec { text.parse().unwrap() };
+        let on = |text: &str, src: &str| flatten(&verify_spec(src, spec(text), DialectVerifyPass::new()).0);
+
+        // a SIMD instruction on a target that has no SIMD beyond the baseline
+        let fma = "asm.block x86_64 { vfmadd231ps ymm0, ymm1, ymm2, ymm3 }";
+        let report = on("x86_64-unknown-linux-gnu", fma);
+        assert!(report.contains("`vfmadd231ps` needs `fma`"), "{report}");
+        assert!(report.contains("does not have"), "{report}");
+        assert!(report.contains("--target x86_64-unknown-linux-gnu:generic,+<feature>"), "{report}");
+        // the core, or a feature asked for, has it
+        assert!(!on("x86_64-unknown-linux-gnu:haswell", fma).contains("needs"), "haswell has fma");
+        assert!(!on("x86_64-unknown-linux-gnu:generic,+fma", fma).contains("needs"));
+        assert!(on("x86_64-unknown-linux-gnu:generic,+fma,-fma", fma).contains("needs"), "taken away again");
+        // an instruction every core has
+        assert!(!on("x86_64-unknown-linux-gnu", "asm.block x86_64 { add rax, rbx }").contains("needs"));
+
+        // AArch64: LSE atomics and the dot product are features, not the baseline
+        let atomics = "asm.block aarch64 { ldadd x0, x1, [x2] }";
+        assert!(on("aarch64-unknown-linux-gnu", atomics).contains("`ldadd` needs `lse`"));
+        assert!(!on("aarch64-apple-darwin:apple-m4", atomics).contains("needs"), "apple-m4 has lse");
+        assert!(!on("aarch64-unknown-linux-gnu", "asm.block aarch64 { add x0, x1, x2 }").contains("needs"));
+
+        // device code has a target of its own: nothing is judged against the module's
+        assert!(!on("x86_64-unknown-linux-gnu", "asm.block amdgcn { s_endpgm }").contains("needs"));
+        // and strictness makes it an error
+        let strict = verify_spec(fma, spec("x86_64-unknown-linux-gnu"), DialectVerifyPass::new().strict());
+        assert!(!strict.1 && flatten(&strict.0).contains("needs `fma`"));
     }
 }

@@ -33,7 +33,9 @@ pub struct Module {
     pub locations: ValueStore<Loc, LocId>,
     pub spans: ValueStore<TokenSpan, TokenSpanIndex>,
     pub root: OpId,
-    pub target: TargetTriple,
+    /// What the module is compiled for: the triple, and the core and vector extension. Target
+    /// queries and per-target code are answered against it.
+    pub target: dark_lang_features::target::TargetSpec,
     /// Symbol tables and resolved references; filled in by the converter.
     pub symbols: super::symbols::SymbolTables,
 }
@@ -52,7 +54,7 @@ impl Module {
             locations: ValueStore::new(),
             spans: ValueStore::new(),
             root: OpId::INVALID,
-            target: target_triple,
+            target: dark_lang_features::target::TargetSpec::new(target_triple),
             symbols: Default::default(),
         };
 

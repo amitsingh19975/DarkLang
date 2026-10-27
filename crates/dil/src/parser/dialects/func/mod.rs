@@ -112,7 +112,7 @@ impl FuncDialect {
             let name: Vec<String> = path.iter().map(|&id| format!("@{}", module.get_ident(id))).collect();
             cx.error_with_help(
                 call,
-                format!("the callee {} does not exist for the target `{}`", name.join("::"), module.target.llvm_string()),
+                format!("the callee {} does not exist for the target `{}`", name.join("::"), module.target.triple.llvm_string()),
                 "it was removed because its `target` attribute does not hold for this target: call it from a function with the same `target` attribute, or from inside an `scf.if` on `target.is`",
             );
         }

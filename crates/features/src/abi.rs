@@ -35,6 +35,18 @@ impl Abi {
         })
     }
 
+    /// The ABI of a target: what its architecture and system use for calls.
+    pub fn for_target(target: &crate::triple::TargetTriple) -> Self {
+        use crate::{cpu::CpuArch, os::OperatingSystem};
+        match target.arch {
+            CpuArch::X86_64 if target.os == OperatingSystem::Windows => Abi::Microsoft,
+            CpuArch::X86_64 => Abi::SysV,
+            CpuArch::AArch64 | CpuArch::AArch64Be | CpuArch::Arm64_32 => Abi::AAPCS,
+            CpuArch::AArch32 | CpuArch::AArch32Be => Abi::EABI,
+            _ => Abi::Unknown,
+        }
+    }
+
     pub fn is_current(self) -> bool {
         self == Self::current()
     }

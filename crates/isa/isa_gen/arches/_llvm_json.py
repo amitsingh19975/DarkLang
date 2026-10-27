@@ -47,6 +47,7 @@ def parse_gz(path: Path, vc_for_type: dict | None = None,
         j = json.load(f)
     inst = j.get("!instanceof", {})
     vc_for_type = vc_for_type or {}
+    requirements = _Requirements(j, _FAMILY.get(Path(path).name.split(".")[0]))
 
     reg_classes, rc_index = _reg_classes(j, inst)
     cls = _OperandClassifier(j, inst, rc_index, op_class_map or {})
@@ -73,7 +74,7 @@ def parse_gz(path: Path, vc_for_type: dict | None = None,
             flags=_flags(rec),
             implicit_defs=_regs(rec, "Defs", j),
             implicit_uses=_regs(rec, "Uses", j),
-            features=_features(rec),
+            features=requirements.of(rec),
         ))
     return instrs, reg_classes
 
@@ -120,18 +121,131 @@ def _flags(rec: dict) -> int:
     return f
 
 
-def _features(rec: dict) -> tuple[str, ...]:
-    """From the instruction's `Predicates` (HasSVE/HasNEON/...).
-    VALIDATE: confirm predicate def-name -> feature normalization on real data."""
-    out: list[str] = []
-    for p in rec.get("Predicates", []):
-        n = p.get("def") if isinstance(p, dict) else p
-        if not n or not n.startswith("Has"):
-            continue
-        feat = n[3:].lower().replace("v8_", "v8.").replace("v9_", "v9.")
-        if feat not in out:
-            out.append(feat)
-    return tuple(out)
+# The family of LLVM processor tables (`crates/features/src/generated/cpu_tables.rs`) each blob's
+# feature requirements are written in the names of.
+_FAMILY = {
+    "x86_64": "x86", "aarch64": "aarch64", "riscv64": "riscv", "arm": "arm", "mips": "mips",
+    "powerpc": "powerpc", "systemz": "systemz", "loongarch": "loongarch", "amdgcn": "amdgcn", "ptx": "nvptx",
+}
+_CPU_TABLES = Path(__file__).resolve().parents[3] / "features" / "src" / "generated" / "cpu_tables.rs"
+
+
+def _table_features(family: str) -> set[str]:
+    """The feature names some processor of LLVM's table for `family` enables. A feature no
+    processor enables (`64bit-mode`, `thumb-mode`: set by the triple, not the core) cannot be
+    checked against a core, so it is not one a requirement may name."""
+    text = _CPU_TABLES.read_text()
+    m = re.search(
+        r"pub static %s: Table = Table \{\n    features: &\[(.*?)\],\n    cpus: &\[\n(.*?)\n    \],\n\};" % family.upper(),
+        text,
+        re.S,
+    )
+    if not m:
+        return set()
+    names = json.loads("[" + m.group(1) + "]")
+    used: set[int] = set()
+    for line in m.group(2).splitlines():
+        row = re.match(r'\s*\(".*?", &\[(.*?)\]\),', line)
+        if row and row.group(1).strip():
+            used.update(int(i) for i in row.group(1).split(","))
+    # `thumb-mode`, `micromips` style switches: a mode the code is assembled in, not a capability
+    return {names[i] for i in used if not names[i].endswith("-mode")}
+
+
+class _Requirements:
+    """What features an instruction needs, as the names of the target's processor table.
+
+    LLVM gates an instruction on its `Predicates`. A predicate is either an *assembler predicate*
+    (`AssemblerCondDag`: `(all_of FeatureA, FeatureB)`, `(any_of ...)`), or, on x86, only a C++
+    condition (`Subtarget->hasAVX2() && !Subtarget->hasAVX512()`) whose `hasAVX2` is the method
+    of the feature that sets the field `HasAVX2` (or the SSE level `AVX2`). Each predicate becomes
+    one clause: `avx2` (one feature), `a&b|c` (a and b, or c). An instruction needs every clause.
+    A predicate that cannot be put in this form, or that names something the table does not know
+    as a feature, adds no clause: the verifier then never claims an instruction is unavailable
+    for a reason it cannot check.
+    """
+
+    def __init__(self, j: dict, family: str | None):
+        self.j = j
+        self.known = _table_features(family) if family else set()
+        self.names: dict[str, str] = {}
+        self.methods: dict[str, str] = {}
+        for d in j.get("!instanceof", {}).get("SubtargetFeature", []):
+            rec = j[d]
+            name = rec.get("Name")
+            if not name:
+                continue
+            self.names[d] = name
+            field = rec.get("FieldName") or ""
+            if field == "X86SSELevel" and rec.get("Value"):
+                self.methods["has" + rec["Value"]] = name
+            elif field[:3] == "Has" or field[:2] == "Is":
+                self.methods[field[0].lower() + field[1:]] = name
+        self.cache: dict[str, tuple[str, ...]] = {}
+
+    def of(self, rec: dict) -> tuple[str, ...]:
+        if not self.known:
+            return ()
+        out: list[str] = []
+        for p in rec.get("Predicates", []):
+            d = p.get("def") if isinstance(p, dict) else p
+            if not d:
+                continue
+            if d not in self.cache:
+                self.cache[d] = self.predicate(d)
+            for clause in self.cache[d]:
+                if clause not in out:
+                    out.append(clause)
+        return tuple(out)
+
+    def predicate(self, d: str) -> tuple[str, ...]:
+        rec = self.j.get(d)
+        if not rec:
+            return ()
+        dag = rec.get("AssemblerCondDag")
+        if dag:
+            dnf = self.dnf(dag)
+            if dnf is None or len(dnf) == 0 or len(dnf) > 8:
+                return ()
+            if any(not alt for alt in dnf):
+                return ()  # true on its own: nothing required
+            if any(name not in self.known for alt in dnf for name in alt):
+                return ()
+            return ("|".join("&".join(sorted(alt)) for alt in sorted(dnf, key=sorted)),)
+        return self.condition(rec.get("CondString") or "")
+
+    def condition(self, cond: str) -> tuple[str, ...]:
+        """The C++ condition of an x86 style predicate: the features its positive terms ask for."""
+        if "||" in cond:
+            return ()
+        out = []
+        for term in cond.split("&&"):
+            m = re.fullmatch(r"\s*Subtarget->(\w+)\(\)\s*", term)
+            name = self.methods.get(m.group(1)) if m else None
+            if name and name in self.known and name not in out:
+                out.append(name)
+        return tuple(out)
+
+    def dnf(self, node):
+        """`(all_of ...)`/`(any_of ...)` as alternatives of sets of feature names; `None` when it
+        uses something else (`not`) or a name that is not a feature."""
+        if isinstance(node, dict) and node.get("kind") == "dag":
+            op = (node.get("operator") or {}).get("def")
+            args = [a[0] if isinstance(a, list) else a for a in node.get("args", [])]
+            parts = [self.dnf(a) for a in args]
+            if op not in ("all_of", "any_of") or any(p is None for p in parts):
+                return None
+            if op == "any_of":
+                return [alt for p in parts for alt in p]
+            result = [frozenset()]
+            for p in parts:
+                result = [a | b for a in result for b in p]
+            return result
+        d = node.get("def") if isinstance(node, dict) else node
+        if d == "FeatureAll":
+            return []  # only when assembling for every feature at once: never for a real target
+        name = self.names.get(d)
+        return [frozenset([name])] if name else None
 
 
 def _regs(rec: dict, field: str, j: dict) -> tuple[str, ...]:
