@@ -67,8 +67,10 @@ impl IrDialect for TypeDialect {
         item: crate::parser::ir::dumper::DumpItem<'_>,
     ) -> Option<std::fmt::Result> {
         if let crate::parser::ir::dumper::DumpItem::Operation(op) = &item {
-            if module.get_string(op.name) == "type.if" {
-                return guard::dump(writer, ctx, module, op);
+            match module.get_string(op.name) {
+                "type.if" => return guard::dump(writer, ctx, module, op),
+                "type.yield" => return guard::dump_yield(writer, ctx, module, op),
+                _ => {}
             }
         }
         dump::dump(writer, ctx, module, item)

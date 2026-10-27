@@ -234,6 +234,34 @@ mod tests {
         assert!(!ok && report.contains("nonsense is not a trait or a type"), "{report}");
     }
 
+    /// A value that depends on the type: every arm yields one of the same type.
+    const YIELDING: &str = "func.func @mix<T>(%a: T, %b: T) -> T {\n\
+        %r = type.if {T = \"integer\"} -> (T) {\n %s = arith.addi %a, %b : T\n type.yield %s : T\n} \
+        else if {T = \"float\"} {\n %t = arith.addf %a, %b : T\n type.yield %t : T\n} \
+        else {\n type.yield %a : T\n}\n\
+        func.return %r : T\n}\n";
+
+    #[test]
+    fn a_type_if_can_yield_a_value_of_one_type_from_every_arm() {
+        let (_, report, ok) = standard(YIELDING, CpuArch::AArch64);
+        assert!(ok, "{report}");
+        let src = format!("{YIELDING}func.func @main(%x: i32, %y: f32) {{\n %p = func.call @mix(%x, %x) : (i32, i32) -> i32\n %q = func.call @mix(%y, %y) : (f32, f32) -> f32\n func.return\n}}");
+        let (_, report, ok) = standard(&src, CpuArch::AArch64);
+        assert!(ok, "{report}");
+        let text = crate::testing::convert::round_trip(YIELDING);
+        assert!(text.contains(r#"%r = type.if {T = "integer"} -> (T) {"#) && text.contains("type.yield %s : T"), "{text}");
+    }
+
+    #[test]
+    fn a_type_if_with_results_needs_an_else_and_matching_yields() {
+        let src = "func.func @f<T>(%a: T) -> T {\n %r = type.if {T = \"integer\"} -> (T) {\n type.yield %a : T\n}\n func.return %r : T\n}";
+        let (_, report, ok) = standard(src, CpuArch::AArch64);
+        assert!(!ok && report.contains("type.if with results needs an else arm"), "{report}");
+        let src = "func.func @f<T>(%a: T, %n: i32) -> T {\n %r = type.if {T = \"integer\"} -> (T) {\n type.yield %n : i32\n} else {\n type.yield %a : T\n}\n func.return %r : T\n}";
+        let (_, report, ok) = standard(src, CpuArch::AArch64);
+        assert!(!ok, "{report}");
+    }
+
     #[test]
     fn a_type_if_prints_as_it_is_written() {
         let text = crate::testing::convert::round_trip(BY_TYPE);

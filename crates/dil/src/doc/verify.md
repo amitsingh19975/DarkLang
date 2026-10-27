@@ -86,7 +86,10 @@ body yields no values. A key is a generic parameter of the enclosing function; a
 (`"integer"`, `"!float"` for the opposite, or one defined with `type.trait`) or a type (`i32`). Inside
 an arm the parameter is what the query says, so `arith.addi` is accepted on `T` in the `integer` arm
 and `arith.addi` in the `float` arm is `E154`. What different arms ask of `T` is not compared, and
-when the function is instantiated only the arm its types select is checked. A key that is no
+when the function is instantiated only the arm its types select is checked. A `type.if` may produce values:
+`%r = type.if {T = "integer"} -> (T) { ... type.yield %s : T } else { ... type.yield %t : T }`. Every arm
+yields the same types (a value that depends on the type, not one whose type does), and an `else` is
+required because exactly one arm runs (`E159`). A key that is no
 parameter (`E157`) or a value that is no trait or type (`E158`) is reported. `type.if` stays in the IR
 until the function is specialized.
 

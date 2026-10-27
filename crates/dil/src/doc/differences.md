@@ -20,10 +20,10 @@
 - **Declarative op descriptions** (`parser::declarative`): one spec and format string drive an op's
   parser, converter and printer (see [`declarative`](crate::doc::declarative)).
 - **Symbols**: tables, `@a::@b` lookup, `E063`/`E064` with "first defined here".
-- **Generic functions and types**: `func.func @f<T: integer>`, `type.def`, user traits, `where`.
+- **Generic functions and types**: `func.func @f<T: integer>` (bounded, checked once) and `func.func @f<T>` (universal, checked at each instantiation), `type.def`, user traits, `where`, and `type.if` to choose a body by type.
 - **Locations** are aliasable (`#loc`), and each diagnostic marks the whole construct.
-- **A standard check pipeline** (`verify-structure, simplify, verify-dialects`): code for another target is removed before the dialects check it (see
-  [`verify`](crate::doc::verify)).
+- **A standard check pipeline** (`verify-structure, verify-types, simplify, verify-dialects`): the types are checked before anything reads them, and code for another target is removed before the dialects check it (see
+  [`verify`](crate::doc::verify)). Types are written, never inferred; `--verify-each` checks them after every pass.
 - **Target selection**: `target.if {arch = "aarch64", os = "linux"} { ... } else { ... }` and
   `func.func @f() #{target = {...}}`, which erases the function on other targets.
 - **Inline asm verification** against ISA tables generated from LLVM for 17 architectures, and SPIR-V against the Khronos grammar, written result-first
@@ -33,13 +33,13 @@
 
 ## Planned
 
-- **Type inference** from usage: untyped `dense<...>`, literals, successor operands.
+- **Type inference** is not planned for the IR: types are explicit (a front end that wants inference does it before emitting dil).
 - **Comments as trivia** in the CST, for a formatter.
 - **`index`** stays abstract; an index-to-`iN` lowering runs after the `target` queries are folded
   (the queries themselves are built: see [`verify`](crate::doc::verify)).
 - **One op-data mechanism**: declared, typed fields; a dotted key (`llvm.hint`) is discardable.
   Replaces `<{...}>` plus `{...}`.
-- **Specialization** of generic functions, as a pass. (Structural and dialect verification are
+- **Specialization** of generic functions, as a pass (resolving `type.if` in each instance, checking an instance once per set of types, and deduplicating what comes out). (Structural and dialect verification are
   built: see [`verify`](crate::doc::verify).)
 - **Asm clobber inference** from the ISA tables.
 - **Overlap of `tensor`/`memref`/`vector`**: handled with the ownership dialect if needed.

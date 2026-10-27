@@ -57,7 +57,7 @@ where-clause  ::= 'where' (identifier '=' type) % ','
 trait-def     ::= 'type.trait' symbol '=' identifier % ','
 custom-op     ::= dotted-name <dialect syntax>      or the builtin  'module' ('@'name)? ('attributes' attrs)? region
 
-generic-header ::= '<' (identifier ':' type) % ',' '>'        after a generic symbol's name
+generic-header ::= '<' (identifier (':' type)?) % ',' '>'      after a generic symbol's name; no `:` is a universal parameter
 generic-args   ::= '<' (attribute | '@' name generic-args?) % ',' '>'   after a symbol reference
 
 region        ::= '{' block* '}'

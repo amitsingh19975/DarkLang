@@ -17,7 +17,7 @@
 //! `T` is not compared across arms. When the function is instantiated, only the arm its types select
 //! is checked.
 
-use dark_lang_diagnostics::errors::diganostic_error::{TypeIfBadValue, TypeIfUnknownParam};
+use dark_lang_diagnostics::errors::diganostic_error::{TypeIfBadValue, TypeIfNeedsElse, TypeIfUnknownParam};
 
 use crate::parser::{
     convert::dialect::{ConvertResult, OpConv},
@@ -41,10 +41,15 @@ use crate::parser::{
 
 use super::TypeDialect;
 
-/// `type.if {query} { … } [else if {query} { … }]… [else { … }]`
+/// `[%r =] type.if {query} [-> types] { … } [else if {query} { … }]… [else { … }]`
 pub(super) fn parse(p: &mut Parser) -> CstParserResult {
+    let mut first = true;
     loop {
         p.attr_dict();
+        if first {
+            p.opt_result_types();
+            first = false;
+        }
         p.region();
         if !p.opt_keyword("else") {
             break;
@@ -73,7 +78,58 @@ pub(super) fn convert(cx: &mut OpConv<'_, '_>) -> ConvertResult {
     }
     let list = cx.intern_attr(AttrValue::List(arms, TokenSpanIndex::INVALID));
     cx.set_attr("arms", list);
+    // `-> T`: what each arm yields
+    let mut results = Vec::new();
+    for node in cx.nodes() {
+        let kind = cx.kind(node);
+        if kind == NodeKind::ExprList
+            || matches!(kind, NodeKind::BuiltinType | NodeKind::Type | NodeKind::TypeRef | NodeKind::FuncType | NodeKind::SymbolType)
+        {
+            results = cx.types(node);
+            break;
+        }
+    }
+    cx.results(&results);
     ConvertResult::Success
+}
+
+/// `type.yield %a, %b : T, U`
+pub(super) fn convert_yield(cx: &mut OpConv<'_, '_>) -> ConvertResult {
+    let tys = cx.colon_types();
+    if let Some(list) = cx.find(NodeKind::OperandList) {
+        let uses: Vec<_> = cx.children(list).into_iter().filter(|&n| cx.kind(n) == NodeKind::ValueUse).collect();
+        for (i, u) in uses.into_iter().enumerate() {
+            cx.operand(u, tys.get(i).copied());
+        }
+    }
+    ConvertResult::Success
+}
+
+/// `type.yield %a : T`: printed with its operands (without them the printer leaves it out).
+pub(super) fn dump_yield(
+    w: &mut crate::parser::ir::dumper::Writer<'_>,
+    ctx: &Context,
+    module: &Module,
+    op: &crate::parser::ir::op::Op,
+) -> Option<std::fmt::Result> {
+    if !op.results.is_empty() {
+        return None;
+    }
+    Some((|| {
+        w.write_str("type.yield")?;
+        if !op.operands.is_empty() {
+            w.write_str(" ")?;
+            w.write_uses(module, &op.operands)?;
+            w.write_str(" : ")?;
+            for (i, u) in op.operands.iter().enumerate() {
+                if i != 0 {
+                    w.write_str(", ")?;
+                }
+                w.write_type(ctx, module, module.value(u.value).ty)?;
+            }
+        }
+        Ok(())
+    })())
 }
 
 pub(super) fn dump(
@@ -94,6 +150,16 @@ pub(super) fn dump(
                 w.write_str(" else if ")?;
             }
             w.write_attr_value(ctx, module, arm, true)?;
+            if i == 0 && !op.results.is_empty() {
+                w.write_str(" -> (")?;
+                for (n, (v, _)) in op.results.iter().enumerate() {
+                    if n != 0 {
+                        w.write_str(", ")?;
+                    }
+                    w.write_type(ctx, module, module.value(*v).ty)?;
+                }
+                w.write_str(")")?;
+            }
             w.write_str(" ")?;
             w.write_region_body(ctx, module, op.regions[i], false, YIELD)?;
         }
@@ -273,16 +339,48 @@ pub fn innermost_arm(module: &Module, op: OpId) -> Option<(OpId, usize)> {
 
 // MARK: Verifying
 
+/// What a `type.yield` gives is what the `type.if` around it produces: the same number of values, of
+/// the same types.
+fn check_yield(cx: &VerifyCx<'_>, op: OpId) {
+    use dark_lang_diagnostics::errors::diganostic_error::{YieldArityMismatch, YieldTypeMismatch};
+    let module = cx.module();
+    let Some(block) = module.blocks.get(module.op(op).parent) else { return };
+    let owner = module.region(block.parent).parent;
+    if !module.ops.contains(owner) || !is_type_if(module, owner) {
+        return;
+    }
+    let expected: Vec<TypeId> = module.op(owner).results.iter().map(|(v, _)| module.value(*v).ty).collect();
+    let given: Vec<TypeId> = module.op(op).operands.iter().map(|u| module.value(u.value).ty).collect();
+    if expected.len() != given.len() {
+        report_diag(cx, op, Severity::Error, YieldArityMismatch::diag(&given.len().to_string(), &expected.len().to_string()));
+        return;
+    }
+    for (i, (have, want)) in given.iter().zip(&expected).enumerate() {
+        if have != want {
+            let (have, want) = (crate::parser::verify::type_string(cx, *have), crate::parser::verify::type_string(cx, *want));
+            report_diag(cx, op, Severity::Error, YieldTypeMismatch::diag(i, &have, &want));
+        }
+    }
+}
+
 impl DialectVerify for TypeDialect {
     /// Every key names a parameter of the function around, and every value is a trait or a type.
     fn verify(&self, cx: &VerifyCx<'_>, ops: &[OpId]) {
         let (module, ctx) = (cx.module(), cx.ctx());
         let table = ctx.extension::<TraitTable>();
         for &op in ops {
+            if module.get_string(module.op(op).name) == "type.yield" {
+                check_yield(cx, op);
+                continue;
+            }
             if !is_type_if(module, op) {
                 continue;
             }
             let arms = queries_of(module, ctx, module.op(op)).map_or(0, |q| q.len());
+            // exactly one arm runs, so with results every type must reach an `else`
+            if !module.op(op).results.is_empty() && module.op(op).regions.len() <= arms {
+                report_diag(cx, op, Severity::Error, TypeIfNeedsElse::diag());
+            }
             let func = enclosing_func(module, op);
             for arm in 0..arms {
                 for (key, value) in arm_query(module, ctx, op, arm) {

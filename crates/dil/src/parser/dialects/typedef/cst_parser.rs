@@ -26,7 +26,12 @@ impl IrCstParser for TypeDialect {
             }
             // type.if {query} { … } [else if {query} { … }]… [else { … }]
             "type.if" => return super::guard::parse(p),
-            "type.yield" => {}
+            "type.yield" => {
+                p.operands();
+                if p.at(Colon) {
+                    p.colon_types();
+                }
+            }
             // type.trait @name = integer, float
             "type.trait" => {
                 p.symbol_ref();

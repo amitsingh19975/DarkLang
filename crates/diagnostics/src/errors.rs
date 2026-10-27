@@ -545,6 +545,11 @@ pub mod diganostic_error {
             , help: ["write a trait (" code("integer") ", " code("float") ", " code("number") ", or one defined with " code("type.trait") ") or a type (" code("i32") ")"
                      "\nstart a trait with " code("!") " to ask the opposite"]
         };
+        TypeIfNeedsElse("E159") {
+            msg: [code("type.if") " with results needs an " code("else") " arm"]
+            , help: ["exactly one arm runs for each type, and each must give the results"
+                     "\nadd " code("else { ... type.yield %v : T }") " so every type has a value"]
+        };
         InvalidAffine("E105", why: &str) {
             msg: ["invalid affine expression: " val(why)]
         };

@@ -38,13 +38,19 @@ func.func @fill<T: type, N: index>(%a: tensor<NxT>) -> tensor<NxT> { … }
 %y = func.call @double(%b) : (i64) -> i64            or inferred from the types at the call
 ```
 
-- **Parameters.** `<T: trait>` declares a *type* parameter, `<N: index>` (a type as the
-  constraint) a *constant* one. Traits: `type` (anything), `integer`, `float`, `number`
-  (integer or float). Constant parameters are dimensions: `tensor<NxT>`, `vector<4xT>`,
+- **Parameters.** `<T>` declares a *universal* type parameter, `<T: trait>` a *bounded* one,
+  `<N: index>` (a type as the constraint) a *constant* one. Traits: `type` (a bound that promises
+  nothing), `integer`, `float`, `number` (integer or float). Constant parameters are dimensions: `tensor<NxT>`, `vector<4xT>`,
   `tensor<Nx4xT>`. A parameter is visible only in its function; two functions may use one name.
-- **Checked once.** The body is checked against the constraints, not against each instance: `T:
-  integer` makes `arith.addi` legal on `T`, `T: float` does not. The declarations live in the op's
-  `generics` attribute and types mention them as `Type::Generic` (printed by name).
+- **Bounded: checked once.** The body is checked against the bound, not against each instance (as
+  in Rust): `T: integer` makes `arith.addi` legal on `T`, `T: float` does not (`E154`). The
+  declarations live in the op's `generics` attribute and types mention them as `Type::Generic`
+  (printed by name).
+- **Universal: checked at each use.** `<T>` accepts any use of `T` where the function is written (as
+  in a C++ template) and is checked where it is instantiated, with `T` replaced by the call's type
+  (`E155`). One `T` still has to be consistent: `arith.addi` and `arith.addf` on the same `T` is
+  rejected where it is written (`E156`). See [`verify`](crate::doc::verify) for both, and `type.if`
+  to choose a body by type.
 - **Calls.** After symbols are resolved, every `func.call` is checked against its callee (the
   dialect's `finish` hook): argument and result counts (`E065`), types (`E066`), the number of
   generic arguments (`E102`), a type outside its constraint (`E103`), a parameter nothing
@@ -52,7 +58,8 @@ func.func @fill<T: type, N: index>(%a: tensor<NxT>) -> tensor<NxT> { … }
   `T` must be one type everywhere, `N` comes from the shape. A caller's own parameter satisfies a
   constraint it implies (`U: integer` satisfies `number`).
 - **Not instantiated.** Nothing is copied or specialised yet; the bindings a call implies are what
-  specialisation will use (`types::subst` already applies them).
+  specialisation will use (`types::subst` already applies them), and what the instantiation check
+  of a universal parameter already uses.
 
 ## `arith`
 
@@ -150,6 +157,23 @@ type.trait @numeric = integer, float          a trait: the union of others
 Definitions may be used before they are written, also inside `module`s (`@lib::@pair<i32>`). A
 trait is a set of kinds of type: `T: numeric` accepts integers and floats, and a parameter declared
 `integer` may be used where `numeric` is required.
+
+```text
+%r = type.if {T = "integer"} -> (T) {        choose a body by the type T gets
+  %s = arith.addi %a, %b : T
+  type.yield %s : T
+} else if {T = "float"} {
+  %t = arith.addf %a, %b : T
+  type.yield %t : T
+} else {
+  type.yield %a : T
+}
+```
+
+`type.if` picks the first arm whose query (`T = "integer"`, `"!float"`, `i32`) holds for the
+function's parameters, as `target.if` does for targets. Inside an arm `T` is what the query says, and
+every arm yields the same types; with results an `else` is required. The ops are `type.if` and
+`type.yield`; `E157`–`E159` report a bad query or a missing `else` (see [`verify`](crate::doc::verify)).
 
 ## Naming types: `where`
 
