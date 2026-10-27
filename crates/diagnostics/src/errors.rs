@@ -555,10 +555,6 @@ pub mod diganostic_error {
             , help: ["a box holds a value that has a size and a type of its own"
                      "\nnot another " code("any") ", a function type, or a type that is unresolved"]
         };
-        NotLoadable("E161", ty: &str) {
-            msg: ["a pointer cannot lead to " code(ty)]
-            , help: ["an address leads to a value that has a size" "\nnot a function type, and not a type that is unresolved"]
-        };
         InvalidAffine("E105", why: &str) {
             msg: ["invalid affine expression: " val(why)]
         };

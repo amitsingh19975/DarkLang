@@ -279,39 +279,6 @@ mod tests {
     }
 
     #[test]
-    fn a_pointer_reads_writes_and_steps_over_the_type_the_op_names() {
-        let src = "func.func @f(%n: index) -> i64 {\n %a = ptr.alloca %n : i64\n %one = arith.constant 1 : index\n %z = arith.constant 7 : i64\n \
-            ptr.store %z, %a : i64\n %q = ptr.offset %a, %one : i64\n %v = ptr.load %q : i64\n %h = ptr.alloc : i32\n ptr.free %h\n %i = ptr.to_int %q : ptr to i64\n \
-            %p = ptr.from_int %i : i64 to ptr\n %null = ptr.null\n func.return %v : i64\n}";
-        let text = crate::testing::convert::round_trip(src);
-        for line in ["ptr.alloca %n : i64", "ptr.store %z, %a : i64", "ptr.offset %a, %one : i64", "ptr.load %q : i64", "ptr.alloc : i32", "ptr.free %h", "ptr.to_int %q : ptr to i64", "ptr.from_int %i : i64 to ptr", "ptr.null"] {
-            assert!(text.contains(line), "{line} in\n{text}");
-        }
-        let (_, report, ok) = standard(src, CpuArch::AArch64);
-        assert!(ok, "{report}");
-        // the type `T: type` accepts it, and it can sit in an aggregate or a box
-        let src = "func.func @id<T: type>(%a: T) -> T {\n func.return %a : T\n}\nfunc.func @m(%p: ptr) {\n %q = func.call @id(%p) : (ptr) -> ptr\n %b = any.box %p : ptr to any\n func.return\n}";
-        let (_, report, ok) = standard(src, CpuArch::AArch64);
-        assert!(ok, "{report}");
-    }
-
-    #[test]
-    fn what_a_pointer_op_takes_is_checked() {
-        let said = |src: &str| {
-            let c = crate::testing::convert::run(src);
-            assert!(c.has_error, "{src}");
-            c.diagnostics.split_whitespace().collect::<Vec<_>>().join(" ")
-        };
-        assert!(said("func.func @f(%x: i32) {\n %v = ptr.load %x : i32\n func.return\n}").contains("must be ptr, found i32"));
-        assert!(said("func.func @f(%p: ptr, %x: i32) {\n %q = ptr.offset %p, %x : i32\n func.return\n}").contains("must be index, found i32"));
-        assert!(said("func.func @f(%x: i32) {\n %r = ptr.to_int %x : i32 to i64\n func.return\n}").contains("must be ptr, found i32"));
-        assert!(said("func.func @f(%p: ptr) {\n %r = ptr.from_int %p : ptr to ptr\n func.return\n}").contains("must be an integer type, found ptr"));
-        assert!(said("func.func @f(%p: ptr) {\n %v = ptr.load %p : (i32) -> i32\n func.return\n}").contains("cannot lead to"));
-        // arithmetic on an address goes through an integer
-        assert!(said("func.func @f(%p: ptr) {\n %s = arith.addi %p, %p : ptr\n func.return\n}").contains("must be an integer type, found ptr"));
-    }
-
-    #[test]
     fn a_box_holds_a_value_and_gives_it_back() {
         let src = "func.func @f(%x: i32) -> i32 {\n %b = any.box %x : i32 to any\n %t = any.is %b : any to i32\n %v = any.unbox %b : any to i32\n func.return %v : i32\n}";
         let text = crate::testing::convert::round_trip(src);

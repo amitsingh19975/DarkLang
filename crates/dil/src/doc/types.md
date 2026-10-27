@@ -19,14 +19,13 @@ digits is an integer of that width, and a width above `u32::MAX` is an error the
 Integers are **signless**. `si32` and `ui32` do not exist: signedness belongs to operations
 (`divsi`, `divui`, `cmpi slt`), which is how MLIR's `arith` already works.
 
-## `ptr` and `any`
+## `any`
 
 ```text
-ptr     an address: where, not what (see the `ptr` dialect)
-any     a boxed value, with its type kept beside it (see the `any` dialect)
+any     an opaque value: a boxed value, with its type kept beside it (see the `any` dialect)
 ```
 
-Both are bare words like `i32`, and both have the trait `type` only.
+A bare word like `i32`, with the trait `type` only.
 
 ## Shaped builtin types
 

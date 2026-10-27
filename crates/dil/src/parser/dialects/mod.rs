@@ -7,7 +7,6 @@ pub mod builtin;
 pub mod cf;
 pub mod func;
 pub mod memref;
-pub mod ptr;
 pub mod scf;
 pub(crate) mod shaped;
 pub mod target;
