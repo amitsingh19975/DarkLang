@@ -3,12 +3,20 @@
 //! ```text
 //! verify-structure   what holds of any IR: terminators, branches, visibility, symbols
 //! verify-types       every value has a type, ops against their descriptions, returns
-//! simplify           `target-eval` + `fold-constants`, in one walk:
-//!                      a `target.if` is replaced by the body of the arm its target takes,
-//!                      a function named for another target is erased,
-//!                      arithmetic on constants becomes constants
+//! simplify           round 1: `target-eval` + `fold-constants` in one walk (a `target.if` becomes the
+//!                      arm its target takes, a function named for another target goes, arithmetic on
+//!                      constants becomes constants). On a generic function this is done once, for
+//!                      what does not depend on its parameters, and not once per instance
+//! specialize         a generic function called with real types gets an instance, `type.if` resolved
+//! simplify-instances round 2: the same, now with the instances, where the types are known; only
+//!                      when `specialize` made one
 //! verify-dialects    every dialect checks its own ops, on what is left
 //! ```
+//!
+//! **Two rounds, specialization between them.** Optimizing before specializing does the work that
+//! every instance shares (the ops a type parameter does not touch) once, and makes the copies
+//! smaller and likelier to come out identical (which `specialize` then merges). Optimizing after
+//! does what only the real types make possible, such as folding arithmetic whose type was `T`.
 //!
 //! The dialects are checked last, after the target is settled and the branches that cannot be
 //! taken are gone, so a check that depends on the target (assembly against the architecture it is
@@ -23,7 +31,7 @@ mod target_eval;
 
 pub use const_fold::{ArithFolder, fold_constants};
 pub use erase_generics::EraseGenericsPass;
-pub use simplify::simplify;
+pub use simplify::{simplify, simplify_instances};
 pub use specialize::SpecializePass;
 pub use target_eval::target_eval;
 
@@ -32,19 +40,37 @@ use crate::parser::{
     verify::{DialectVerifyPass, StructuralVerifyPass, TypeVerifyPass},
 };
 
-/// The pass names the standard pipeline is written with.
-pub const STANDARD: &str = "verify-structure, verify-types, specialize, simplify, verify-dialects";
+/// The first pipeline, written as pass names: check, then optimize what needs no instance.
+pub const OPTIMIZE: &str = "verify-structure, verify-types, simplify";
 
-/// Structural verification, target selection (`target.if`, functions named for a target), constant
-/// folding, dialect verification.
-pub fn standard_pipeline() -> Pipeline {
+/// The second pipeline: specialize, apply the optimizing round again to what that made, check.
+pub const SPECIALIZE: &str = "specialize, simplify-instances, verify-dialects";
+
+/// Both, one after the other: the pass names the standard pipeline is written with.
+pub const STANDARD: &str = "verify-structure, verify-types, simplify, specialize, simplify-instances, verify-dialects";
+
+/// The first pipeline: the structure and the types are checked, then the code is optimized as far
+/// as it can be without knowing the types a generic function gets (the ops a type parameter does not
+/// touch, target selection, constant folding). Nothing is specialized.
+pub fn optimize_pipeline() -> Pipeline {
     let mut pipeline = Pipeline::new(PassTarget::Module);
+    pipeline.add(StructuralVerifyPass).add(TypeVerifyPass).add(simplify());
     pipeline
-        .add(StructuralVerifyPass)
-        .add(TypeVerifyPass)
-        .add(SpecializePass)
-        .add(simplify())
-        .add(DialectVerifyPass::new());
+}
+
+/// The second pipeline: generic functions are specialized, the optimizing round of the first
+/// pipeline is applied again, now to the instances, where the types are known (only when there are
+/// instances), and the dialects check what is left.
+pub fn specialize_pipeline() -> Pipeline {
+    let mut pipeline = Pipeline::new(PassTarget::Module);
+    pipeline.add(SpecializePass).add(simplify_instances()).add(DialectVerifyPass::new());
+    pipeline
+}
+
+/// The first pipeline and then the second (see the module docs for why two rounds).
+pub fn standard_pipeline() -> Pipeline {
+    let mut pipeline = optimize_pipeline();
+    pipeline.append(specialize_pipeline());
     pipeline
 }
 
@@ -56,6 +82,7 @@ pub fn register_standard(registry: &mut PassRegistry) {
         .register("specialize", SpecializePass::default)
         .register("erase-generics", EraseGenericsPass::default)
         .register("simplify", simplify)
+        .register("simplify-instances", simplify_instances)
         .register("target-eval", target_eval)
         .register("fold-constants", fold_constants)
         .register("verify-dialects", DialectVerifyPass::new);
@@ -360,7 +387,7 @@ mod tests {
         let codes = dark_lang_diagnostics::code_registry();
         let mut registry = PassRegistry::new();
         register_standard(&mut registry);
-        let pipeline = Pipeline::parse("verify-structure, verify-types, specialize, erase-generics, simplify, verify-dialects", &registry).unwrap();
+        let pipeline = Pipeline::parse("verify-structure, verify-types, simplify, specialize, erase-generics, simplify-instances, verify-dialects", &registry).unwrap();
         let mut manager = PassManager::new();
         manager.set_pipeline(pipeline).keep_going(true);
         let ok = manager.run(&c.ctx, &mut c.module, &consumer, &codes).is_ok();
@@ -583,6 +610,33 @@ mod tests {
     }
 
     #[test]
+    fn the_standard_pipeline_is_the_two_pipelines_in_a_row() {
+        assert_eq!(optimize_pipeline().describe(), "module(verify-structure, verify-types, simplify)");
+        assert_eq!(specialize_pipeline().describe(), "module(specialize, simplify-instances, verify-dialects)");
+        let mut registry = PassRegistry::new();
+        register_standard(&mut registry);
+        for (text, pipeline) in [(OPTIMIZE, optimize_pipeline()), (SPECIALIZE, specialize_pipeline())] {
+            assert_eq!(Pipeline::parse(text, &registry).unwrap().describe(), pipeline.describe());
+        }
+        assert_eq!(format!("{OPTIMIZE}, {SPECIALIZE}"), STANDARD);
+    }
+
+    #[test]
+    fn the_first_pipeline_alone_leaves_generic_functions_alone() {
+        // the first pipeline optimizes without specializing: no instance appears
+        let mut c = run(&format!("{YIELDING}func.func @main(%x: i32) {{\n %p = func.call @mix(%x, %x) : (i32, i32) -> i32\n func.return\n}}"));
+        c.module.target = TargetSpec::new(TargetTriple::new(CpuArch::AArch64, OperatingSystem::Linux));
+        let capture = StringConsumer::new();
+        let consumer: Arc<dyn Consumer> = capture.clone();
+        let codes = dark_lang_diagnostics::code_registry();
+        let mut manager = PassManager::new();
+        manager.set_pipeline(optimize_pipeline());
+        assert!(manager.run(&c.ctx, &mut c.module, &consumer, &codes).is_ok());
+        let out = text(&c.ctx, &c.module);
+        assert!(!out.contains("mix$") && out.contains("type.if"), "{out}");
+    }
+
+    #[test]
     fn the_standard_pipeline_can_be_written_as_text() {
         let mut registry = PassRegistry::new();
         register_standard(&mut registry);
@@ -590,7 +644,7 @@ mod tests {
         assert_eq!(parsed.describe(), standard_pipeline().describe());
         assert_eq!(
             parsed.describe(),
-            "module(verify-structure, verify-types, specialize, simplify, verify-dialects)"
+            "module(verify-structure, verify-types, simplify, specialize, simplify-instances, verify-dialects)"
         );
     }
 
@@ -600,13 +654,13 @@ mod tests {
         register_standard(&mut registry);
         let mut pipeline = Pipeline::parse(STANDARD, &registry).unwrap();
         pipeline.verify_each(&|| Box::new(crate::parser::verify::TypeVerifyPass));
-        assert_eq!(pipeline.describe(), "module(verify-structure, verify-types, specialize, verify-types, simplify, verify-types, verify-dialects)");
+        assert_eq!(pipeline.describe(), "module(verify-structure, verify-types, simplify, verify-types, specialize, verify-types, simplify-instances, verify-types, verify-dialects)");
     }
 
     /// `simplify` is the two stages in one walk: it must leave what the three left, one after the other.
     #[test]
     fn simplify_matches_the_stages_it_fuses() {
-        const STAGES: &str = "verify-structure, verify-types, specialize, target-eval, fold-constants, verify-dialects";
+        const STAGES: &str = "verify-structure, verify-types, target-eval, fold-constants, specialize, target-eval, fold-constants, verify-dialects";
         let fused = |src: &str, arch: CpuArch| standard(src, arch);
         let staged = |src: &str, arch: CpuArch| {
             let mut c = run(src);

@@ -142,6 +142,9 @@ impl Pass for SpecializePass {
                 calls += 1;
             }
         }
+        if made > 0 {
+            cx.edit()?.parts().0.specialized = true;
+        }
         cx.stat("instances", made);
         cx.stat("calls", calls);
         Ok(())

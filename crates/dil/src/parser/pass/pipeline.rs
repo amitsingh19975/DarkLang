@@ -41,6 +41,12 @@ impl Pipeline {
         self
     }
 
+    /// Adds the steps of `other` after this pipeline's own: two pipelines run one after the other.
+    pub fn append(&mut self, other: Pipeline) -> &mut Self {
+        self.steps.extend(other.steps);
+        self
+    }
+
     pub fn nest(&mut self, target: PassTarget) -> &mut Pipeline {
         self.steps.push(Step::Nested(Pipeline::new(target)));
         match self.steps.last_mut() {
