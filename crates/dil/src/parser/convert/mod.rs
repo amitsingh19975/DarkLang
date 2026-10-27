@@ -419,7 +419,7 @@ impl Converter<'_> {
         &mut self,
         at: impl Into<Where>,
         diag: impl IntoDiag,
-        notes: Vec<(TokenIndex, Mark, dark_lang_diagnostics::annotated_string::AnnotatedString)>,
+        notes: Vec<(Where, Mark, dark_lang_diagnostics::annotated_string::AnnotatedString)>,
         fixes: Vec<dark_lang_diagnostics::basic::Fix>,
     ) {
         let at = at.into();
@@ -431,12 +431,16 @@ impl Converter<'_> {
         if let Some(len) = self.marker_len(at) {
             builder = builder.set_primary_marker_len(len);
         }
-        for (token, mark, message) in notes {
+        for (site, mark, message) in notes {
             builder = match mark {
-                Mark::Note => builder.note_at_loc(token, message),
-                Mark::Expected => builder.expected_at_loc(token, message),
-                Mark::Found => builder.found_at_loc(token, message),
+                Mark::Note => builder.note_at_loc(site.first, message),
+                Mark::Expected => builder.expected_at_loc(site.first, message),
+                Mark::Found => builder.found_at_loc(site.first, message),
             };
+            // underline all of it, not just its first token
+            if let Some(len) = self.marker_len(site) {
+                builder = builder.set_label_marker_len(len);
+            }
         }
         builder.fixes(fixes).emit().ok();
     }

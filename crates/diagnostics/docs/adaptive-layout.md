@@ -26,12 +26,19 @@ A diagnostic picks one **body** and (if it has a fix) one **fix** mode; they com
 Decision (deterministic, per diagnostic):
 ```
 has .sequence() hint & fits   → Timeline
+else ≥2 labels share a line   → Figure
+else ≥2 messages, each label alone on its line, and each message fits beside its underline → Tagged
 else label_count ≤ 1          → Inline (compact tag)
 else crossings == 0           → Inline (connectors)
 else                          → Figure
 ```
 - **Inline**: current marker/connector style, drawn per *visual row*.
 - **Figure**: badges on the code (`└─ n ─┘`) + aligned legend. No crossing connectors; scales to N labels.
+- **Tagged**: every label is alone on its source line (the primary counts), so each message sits right
+  after its own underline on the row below the code (`═══ the function returns i64, declared here`),
+  followed by a blank gutter row for breathing space. No boxes, no connectors, no legend. Decided
+  before the code is laid out, from the real column where each marked token ends; when a message would
+  not fit it is a Figure instead.
 - **Timeline**: opt-in only (`.sequence(|s| s.step(span, msg)…)`). Numbered steps in source-line order. Degrades to Figure when it doesn't fit.
 
 Crossings are counted on the **post-wrap** layout (wrapping often removes them).

@@ -972,6 +972,17 @@ impl<'a, L> DiagnosticBuilder<'a, L> {
         self
     }
 
+    /// Widen the most recently added label to `len` columns from its start (to underline a
+    /// whole `%name`, not its first token). No-op if it has no span.
+    pub fn set_label_marker_len(mut self, len: usize) -> Self {
+        if let Some(label) = self.0.labels.last_mut() {
+            if let Some(span) = label.span {
+                label.span = Some(Span::from_size(span.start(), len));
+            }
+        }
+        self
+    }
+
     pub fn with_line(mut self, line: Location) -> Self {
         self.0.insert_line(line);
         self

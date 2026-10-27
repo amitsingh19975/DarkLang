@@ -335,7 +335,7 @@ fn ret(cx: &mut OpConv) {
     let Some(expected) = &expected else { return };
     let declared = cx.results_site();
     // the function's result type, shown where it was written
-    let declared_note = |_: &OpConv, ty: &str| declared.map(|d| (d.first, Mark::Expected, ReturnDeclaredHere::diag(ty).message));
+    let declared_note = |_: &OpConv, ty: &str| declared.map(|d| (d, Mark::Expected, ReturnDeclaredHere::diag(ty).message));
 
     if uses.len() != expected.len() {
         let at = cx.at();
@@ -369,9 +369,9 @@ fn ret(cx: &mut OpConv) {
         // mistake; if it has the written type, the function's result is
         let actual = values.get(i).map(|&v| cx.value_ty(v)).filter(|&t| t != TypeId::PENDING);
         if let Some(value) = values.get(i).copied() {
-            if let Some(token) = cx.value_site(value) {
+            if let Some(site) = cx.value_site(value) {
                 let have = cx.type_string(cx.value_ty(value));
-                notes.push((token, Mark::Found, ValueTypeHere::diag(&cx.value_name(value), &have).message));
+                notes.push((site, Mark::Found, ValueTypeHere::diag(&cx.value_name(value), &have).message));
             }
         }
         if actual == Some(*want) {

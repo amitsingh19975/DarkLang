@@ -116,6 +116,11 @@ impl Converter<'_> {
         if let Some(scope) = self.scopes.last_mut() {
             scope.values.insert(key, id);
         }
+        // where it is named, so a message can point at the `%s` that defines it
+        if at.first.is_valid() {
+            let span = self.module.intern_token_span(crate::parser::ir::loc::TokenSpan::from_toks(at.first, at.last));
+            self.module.value_mut(id).name_span = span;
+        }
         id
     }
 

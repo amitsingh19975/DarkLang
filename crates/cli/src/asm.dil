@@ -20,7 +20,7 @@ func.func @aarch64_add(%a: i64, %b: i64) -> i64 #{target = {arch = "aarch64"}} {
   %s = asm.block aarch64 ins(x0 = %a, x1 = %b) outs(x0 : i64) volatile {
     adds x0, x0, x1
   }
-  func.return %s : i32
+  func.return %s : i64
 }
 
 // ── x86_64 ────────────────────────────────────────────────────────────────

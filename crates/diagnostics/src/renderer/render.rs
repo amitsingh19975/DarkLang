@@ -40,6 +40,8 @@ struct CursorState {
     content_start: u16,
     content_end: u16,
     number_width: u16,
+    /// Every marked line gets a blank row under its marker row (the Tagged body).
+    airy: bool,
 }
 
 impl CursorState {
@@ -367,6 +369,7 @@ pub(crate) fn render_diagnostic(term: &mut Terminal, mut d: Diagnostic) -> std::
         content_start: (max_digits + EXTRA_PADDING * 2) as u16,
         content_end: term.cols() as u16,
         number_width: max_digits as u16,
+        airy: false,
     };
 
     render_header(term, &d, &primary, &mut cursor)?;
@@ -1352,6 +1355,10 @@ enum BodyLayout {
     /// Numbered steps with the message at the end of each source line, read
     /// top-to-bottom. Used for declared sequences.
     Timeline,
+    /// Each label alone on its source line: the message sits right after its underline, on
+    /// the row below the code. No boxes, no connectors. Falls back to `Figure` when a
+    /// message would not fit beside its underline.
+    Tagged,
 }
 
 /// Decide the body layout for a diagnostic. `Adaptive` escalates to `Figure`
@@ -1389,7 +1396,32 @@ fn resolve_body_layout(cfg: Layout, labels: &[Label], lines: &[Location]) -> Bod
                 }
             }
             if per_line.values().any(|&count| count >= 2) {
-                BodyLayout::Figure
+                return BodyLayout::Figure;
+            }
+            // Two or more messages, every label alone on its line (the primary counts):
+            // each message reads best right beside its own underline.
+            let mut per_line_all: HashMap<(ImmutableStr, u32), usize> = HashMap::new();
+            let mut messages = 0usize;
+            for label in labels {
+                let Some(span) = label.span() else { continue };
+                if !label.is_primary() && !label.message().is_empty() {
+                    messages += 1;
+                }
+                let line = lines.iter().find(|line| {
+                    label
+                        .source()
+                        .is_none_or(|source| source == line.filename.as_str())
+                        && line.span().start() <= span.start()
+                        && span.start() <= line.span().end()
+                });
+                if let Some(line) = line {
+                    *per_line_all
+                        .entry((line.filename.clone(), line.line))
+                        .or_default() += 1;
+                }
+            }
+            if messages >= 2 && per_line_all.values().all(|&count| count == 1) {
+                BodyLayout::Tagged
             } else {
                 BodyLayout::Inline
             }
@@ -1409,6 +1441,41 @@ fn render_content(
         return Ok(());
     }
 
+    // Messages beside their underlines need room: the widest line plus the longest message.
+    // If that cannot be promised, show the labels as a figure instead.
+    let mut body = body;
+    if body == BodyLayout::Tagged {
+        let tab = term.tab_width();
+        let room = cursor.content_end as usize;
+        let mut fits = true;
+        'lines: for line in &lines {
+            // walk the line as render_tokens lays it out: where each marked token ends
+            let mut byte_end = line.line_caret as usize;
+            let mut display_end = 0usize;
+            for tok in &line.tokens {
+                let byte_start = tok.caret as usize;
+                let col = display_end + byte_start.saturating_sub(byte_end);
+                if tok.kind != TokenKind::Inserted {
+                    byte_end = byte_start + tok.text.len();
+                }
+                display_end = col + tok.token_width(col, tab);
+                for marker in &tok.markers {
+                    let Some(idx) = marker.message_idx() else { continue };
+                    let text = strings[idx].to_plain_string();
+                    let width = UnicodeWidthStr::width(text.as_str());
+                    if text.contains('\n') || cursor.content_start as usize + display_end + 2 + width > room {
+                        fits = false;
+                        break 'lines;
+                    }
+                }
+            }
+        }
+        if !fits {
+            body = BodyLayout::Figure;
+        }
+    }
+
+    cursor.airy = body == BodyLayout::Tagged;
     let mut last_line_number = lines[0].line;
     let mut active_filename = lines[0].filename.clone();
     let mut positions: HashMap<Marker, Vec<(Point, usize)>> = HashMap::new();
@@ -1481,6 +1548,8 @@ fn render_content(
         term.render_tokens(&mut positions, line.line, line.line_caret, tokens, cursor)?;
     }
 
+    cursor.airy = false;
+
     // Draw the multi-line primary bracket (╭ │ ╰) in the gutter column.
     if let (Some(min_y), Some(max_y)) = (bracket_min, bracket_max) {
         let level = bracket.map(|(_, _, level)| level).unwrap_or(Level::Error);
@@ -1509,6 +1578,9 @@ fn render_content(
     // own span), not the point-keyed inversion the inline connectors need.
     if body == BodyLayout::Figure {
         return render_figure(term, cursor, positions, strings, &source_rows);
+    }
+    if body == BodyLayout::Tagged {
+        return render_tagged(term, cursor, positions, strings, &source_rows);
     }
     if body == BodyLayout::Timeline {
         return render_timeline(term, cursor, positions, strings, tag_col);
@@ -1803,6 +1875,65 @@ fn render_figure(
         cursor.y = bbox.max.y() + if continues { 2 } else { 1 };
     }
 
+    Ok(())
+}
+
+/// Tagged body: underline every label on the row below its code and write the message of
+/// each secondary right after its underline. Degrades to the figure (legend below) when a
+/// message is several lines or would run past the terminal.
+fn render_tagged(
+    term: &mut Terminal,
+    cursor: &mut CursorState,
+    positions: HashMap<Marker, Vec<(Point, usize)>>,
+    strings: SmallVec<[AnnotatedString; 1]>,
+    source_rows: &[usize],
+) -> std::io::Result<()> {
+    struct Tag {
+        x: usize,
+        y: usize,
+        width: usize,
+        marker: Marker,
+    }
+    let tags: Vec<Tag> = positions
+        .iter()
+        .filter_map(|(marker, pts)| {
+            let y = pts.iter().map(|(p, _)| p.y()).min()?;
+            let x = pts.iter().map(|(p, _)| p.x()).min()?;
+            let end = pts.iter().map(|(p, w)| p.x() + (*w).max(1)).max()?;
+            Some(Tag { x, y, width: end.saturating_sub(x).max(1), marker: *marker })
+        })
+        .collect();
+
+    // a message beside its underline needs one line and the room for it
+    let fits = tags.iter().all(|tag| {
+        let Some(idx) = tag.marker.message_idx() else { return true };
+        let text = strings[idx].to_plain_string();
+        !text.contains('\n') && tag.x + tag.width + 2 + UnicodeWidthStr::width(text.as_str()) <= cursor.content_end as usize
+    });
+    if !fits {
+        return render_figure(term, cursor, positions, strings, source_rows);
+    }
+
+    for tag in &tags {
+        let row = tag.y + 1;
+        let style = MessageType::from(tag.marker.level()).style();
+        let glyph = tag.marker.underline_glyph();
+        for i in 0..tag.width {
+            term.put(tag.x + i, row, glyph, layer::MARKER, style.clone());
+        }
+        if let Some(idx) = tag.marker.message_idx() {
+            term.render_text(
+                &strings[idx],
+                BBox::new(
+                    Point::new(tag.x + tag.width + 1, row),
+                    Point::new(cursor.content_end as usize, row + 1),
+                ),
+                TextStyle::default(),
+                layer::MESSAGE,
+                style,
+            );
+        }
+    }
     Ok(())
 }
 
@@ -2797,7 +2928,7 @@ impl Terminal {
                 current_col = tok_col + token_widths[i];
             }
 
-            let new_y = cursor.y + max_bottom_padding;
+            let new_y = cursor.y + if cursor.airy && max_bottom_padding > 0 { max_bottom_padding.max(2) } else { max_bottom_padding };
             render_ruler_range(self, None, None, cursor, cursor.y..new_y, RulerKind::Dotted)?;
             cursor.y = new_y;
         } else if !has_markers {
@@ -2842,7 +2973,7 @@ impl Terminal {
                 Style::default().with_dimmed(true),
             );
 
-            let new_y = cursor.y + max_bottom_padding;
+            let new_y = cursor.y + if cursor.airy && max_bottom_padding > 0 { max_bottom_padding.max(2) } else { max_bottom_padding };
             render_ruler_range(self, None, None, cursor, cursor.y..new_y, RulerKind::Dotted)?;
             cursor.y = new_y;
         } else {
@@ -2861,7 +2992,7 @@ impl Terminal {
                 .collect();
 
             if marker_cols.is_empty() {
-                let new_y = cursor.y + max_bottom_padding;
+                let new_y = cursor.y + if cursor.airy && max_bottom_padding > 0 { max_bottom_padding.max(2) } else { max_bottom_padding };
                 render_ruler_range(self, None, None, cursor, cursor.y..new_y, RulerKind::Dotted)?;
                 cursor.y = new_y;
                 return Ok(());
@@ -3004,7 +3135,7 @@ impl Terminal {
                 );
             }
 
-            let new_y = cursor.y + max_bottom_padding;
+            let new_y = cursor.y + if cursor.airy && max_bottom_padding > 0 { max_bottom_padding.max(2) } else { max_bottom_padding };
             render_ruler_range(self, None, None, cursor, cursor.y..new_y, RulerKind::Dotted)?;
             cursor.y = new_y;
         }
@@ -3980,6 +4111,35 @@ mod tests {
         );
     }
 
+    /// Every label alone on its own line: each message sits right beside its underline, no
+    /// boxes, no legend, and a blank row after every marked line.
+    #[test]
+    fn labels_alone_on_their_lines_are_tagged_beside_their_underlines() {
+        let first = "func.func @f() -> i64 {";
+        let second = "  %s = op : i32";
+        let third = "func.return %s : i32";
+        let (second_at, third_at) = (100usize, 200usize);
+        let mut d = Diagnostic::default();
+        d.lines.push(Location::plain("t.dil", 3, third_at, third, third_at));
+        d.lines.push(Location::plain("t.dil", 1, 0, first, 0));
+        d.lines.push(Location::plain("t.dil", 2, second_at, second, second_at));
+        d.labels.push(Label::primary(Some(Span::from_size(third_at, 11)), "bad return", Level::Error));
+        d.labels.push(Label::secondary(Some(Span::from_size(18, 3)), "declared here", Level::Note));
+        d.labels.push(Label::secondary(Some(Span::from_size(second_at + 2, 2)), "defined here", Level::Error));
+
+        let out = render_to_string(d);
+        assert!(!out.contains('╭') && !out.contains("├─1"), "tagged: no boxes, no legend:
+{out}");
+        let row = |needle: &str| out.lines().position(|l| l.contains(needle)).unwrap_or_else(|| panic!("{needle} in:\n{out}"));
+        let lines: Vec<&str> = out.lines().collect();
+        // the message is on the underline row, right under its code line
+        assert_eq!(row("declared here"), row("func.func") + 1, "{out}");
+        assert_eq!(row("defined here"), row("%s = op") + 1, "{out}");
+        // and a blank gutter row follows each marked line
+        assert!(lines[row("declared here") + 1].trim_matches(|c: char| c == ' ' || c == '┆').is_empty(), "{out}");
+        assert!(lines[row("^^^") + 1].trim_matches(|c: char| c == ' ' || c == '┆').is_empty(), "{out}");
+    }
+
     /// A figure on the primary line may be followed by an earlier source
     /// location (diagnostics render the primary first). Collision badges must
     /// not route vertical ladders through that later-rendered source text.
@@ -4567,6 +4727,7 @@ mod tests {
             content_start: 5,
             content_end: 40,
             number_width: 1,
+            airy: false,
         };
         render_diff_row(&mut terminal, &mut cursor, 1, '−', "old", false);
 

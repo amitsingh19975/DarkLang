@@ -1089,7 +1089,7 @@ impl<'a> OpConv<'_, 'a> {
         &mut self,
         at: impl Into<Where>,
         diag: impl IntoDiag,
-        notes: Vec<(TokenIndex, Mark, dark_lang_diagnostics::annotated_string::AnnotatedString)>,
+        notes: Vec<(Where, Mark, dark_lang_diagnostics::annotated_string::AnnotatedString)>,
         fixes: Vec<dark_lang_diagnostics::basic::Fix>,
     ) {
         let at = self.widen(at.into());
@@ -1128,7 +1128,7 @@ impl<'a> OpConv<'_, 'a> {
     }
 
     /// The token a value was named at (`%s` where it is defined), if it was written.
-    pub fn value_site(&self, value: ValueId) -> Option<TokenIndex> {
+    pub fn value_site(&self, value: ValueId) -> Option<Where> {
         let module = &self.conv.module;
         let v = module.value(value);
         let span = match v.def {
@@ -1136,7 +1136,11 @@ impl<'a> OpConv<'_, 'a> {
             crate::parser::ir::value::ValueDef::OpResult { op } => module.ops.get(op)?.name_span,
             _ => return None,
         };
-        span.is_valid().then(|| module.get_token_span(span).start_index())
+        if !span.is_valid() {
+            return None;
+        }
+        let tokens = module.get_token_span(span);
+        Some(Where { first: tokens.start_index(), last: tokens.end_index() })
     }
 
     /// The name of a value as written (`%s`), or `this value`.

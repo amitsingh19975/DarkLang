@@ -230,6 +230,16 @@ impl LocationConverter for PassLocConverter<'_> {
             let first: TokenIndex = span.start_index();
             if span.is_valid() && first.is_valid() {
                 if let Some(marker) = self.tokens.convert(first, context) {
+                    // the whole span when it is on one line, not just its first token
+                    let last = span.end_index();
+                    let buf = &self.module.buf;
+                    if last.is_valid() && last != first && buf.get_line(first) == buf.get_line(last) {
+                        let end = buf.get_token_offset(last) as usize + buf.get_token_text(last).len();
+                        let start = marker.start();
+                        if end > start {
+                            return Some(Span::from_size(start, end - start));
+                        }
+                    }
                     return Some(marker);
                 }
             }
