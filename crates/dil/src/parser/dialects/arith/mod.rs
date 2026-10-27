@@ -109,6 +109,10 @@ impl IrDialect for ArithDialect {
 }
 
 impl crate::parser::verify::TypeVerify for ArithDialect {
+    fn checks_op(&self, name: &str) -> bool {
+        matches!(name, "arith.cmpi" | "arith.cmpf" | "arith.select")
+    }
+
     /// The ops no description covers: a comparison gives an `i1` (or a shaped one) from two
     /// operands of one type, and a `select` picks between two values of the result's type.
     fn type_findings(
@@ -122,7 +126,13 @@ impl crate::parser::verify::TypeVerify for ArithDialect {
         let module = env.module;
         let data = module.op(op);
         let name = module.get_string(data.name);
-        let Some(class) = classify(name) else { return };
+        // only these three need more than their description says; the rest are not looked at
+        let class = match name {
+            "arith.cmpi" => OpClass::CmpI,
+            "arith.cmpf" => OpClass::CmpF,
+            "arith.select" => OpClass::Select,
+            _ => return,
+        };
         let ty = |i: usize| data.operands.get(i).map(|u| env.ty(u.value));
         let result = data.results.first().map(|(v, _)| env.ty(*v));
         let label = |i: usize| crate::parser::utils::operand_label(module, data.operands[i].value, i);

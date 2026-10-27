@@ -149,24 +149,41 @@ impl<'a> TypeEnv<'a> {
     }
 
     fn answer(&self, constraint: Constraint, ty: TypeId) -> Satisfaction {
+        // the common case first, with no table and no search for what a parameter is known to be:
+        // a type that is not a parameter answers from its own kind
+        let elem = element(self.ctx, ty);
+        let concrete = match self.ctx.get_type(elem) {
+            Some(Type::Generic(_)) => None,
+            Some(Type::Integer(bits)) => Some((true, false, *bits == 1, false)),
+            Some(Type::Index) => Some((true, false, false, true)),
+            Some(Type::Float(_)) => Some((false, true, false, false)),
+            Some(_) => Some((false, false, false, false)),
+            None => return Satisfaction::Yes,
+        };
+        if let Some((int, float, i1, index)) = concrete {
+            let yes = match constraint {
+                Constraint::Any => true,
+                Constraint::IntLike => int,
+                Constraint::FloatLike => float,
+                Constraint::I1Like => i1,
+                Constraint::Index => index,
+            };
+            return if yes { Satisfaction::Yes } else { Satisfaction::No };
+        }
+
         let table = self.ctx.extension::<TraitTable>();
         let declared = |var| self.declared(var);
         match constraint {
             Constraint::Any => Satisfaction::Yes,
             Constraint::IntLike => table.satisfaction(self.ctx, "integer", ty, &declared),
             Constraint::FloatLike => table.satisfaction(self.ctx, "float", ty, &declared),
-            Constraint::I1Like | Constraint::Index => {
-                let elem = self.ctx.get_type(element(self.ctx, ty));
-                match elem {
-                    Some(Type::Generic(var)) => match declared(*var) {
-                        Some(have) if have != UNIVERSAL => Satisfaction::No,
-                        _ => Satisfaction::Deferred,
-                    },
-                    Some(Type::Integer(1)) if constraint == Constraint::I1Like => Satisfaction::Yes,
-                    Some(Type::Index) if constraint == Constraint::Index => Satisfaction::Yes,
-                    _ => Satisfaction::No,
-                }
-            }
+            Constraint::I1Like | Constraint::Index => match self.ctx.get_type(elem) {
+                Some(Type::Generic(var)) => match declared(*var) {
+                    Some(have) if have != UNIVERSAL => Satisfaction::No,
+                    _ => Satisfaction::Deferred,
+                },
+                _ => Satisfaction::No,
+            },
         }
     }
 
@@ -191,21 +208,19 @@ impl<'a> TypeEnv<'a> {
 /// Implemented by a dialect that checks the types of its ops, and returned by
 /// `IrDialect::as_type_verifier`.
 pub trait TypeVerify: Send + Sync {
-    /// What is wrong with the types of `op`, an op of this dialect, in `env`.
+    /// What is wrong with the types of `op`, an op of this dialect, in `env`. Called on several
+    /// threads, for the ops `checks_op` says it has something to say about.
     fn type_findings(&self, _env: &TypeEnv<'_>, _op: OpId, _out: &mut Vec<Finding>) {}
 
-    /// Checks `ops`, all of them ops of this dialect, and reports what is wrong.
-    fn verify_types(&self, cx: &VerifyCx<'_>, ops: &[OpId]) {
-        let env = TypeEnv::new(cx.module(), cx.ctx(), None);
-        let mut found = Vec::new();
-        for &op in ops {
-            env.current_op(op);
-            self.type_findings(&env, op, &mut found);
-        }
-        for f in found {
-            cx.diagnostics().error_at(f.op, f.diag);
-        }
+    /// Whether `type_findings` looks at ops called `name`: asked once per name, so that the ops
+    /// it ignores cost nothing.
+    fn checks_op(&self, _name: &str) -> bool {
+        false
     }
+
+    /// Checks that need all the ops of the dialect together (one report per distinct callee), after
+    /// the per-op ones.
+    fn verify_types(&self, _cx: &VerifyCx<'_>, _ops: &[OpId]) {}
 }
 
 /// Everything wrong with the types of `op` in `env`: against its description, and what its
@@ -252,22 +267,34 @@ impl Pass for TypeVerifyPass {
         let parallel = total >= PAR_MIN;
         for (id, ops) in &groups {
             let Some(dialect) = module.resolve_dialect(ctx, *id) else { continue };
+            let verifier = dialect.as_type_verifier();
             let check = |chunk: &[OpId]| {
                 // one per chunk: it records as it checks, so threads do not share it
                 let env = TypeEnv::new(module, ctx, None);
-                // the descriptions of the ops met, by name: found once, not once per op
-                let mut specs: AHashMap<dark_lang_common::value_store::StringLiteralId, Option<&'static OpSpec>> = AHashMap::new();
+                // what to do for each op name met, found once, not once per op
+                let mut by_name: AHashMap<dark_lang_common::value_store::StringLiteralId, (Option<&'static OpSpec>, bool)> = AHashMap::new();
                 for &op in chunk {
                     env.current_op(op);
                     check_defined(&vcx, op);
                     let name = module.op(op).name;
-                    let spec = *specs.entry(name).or_insert_with(|| dialect.op_spec(module.get_string(name)));
+                    let &mut (spec, finds) = by_name.entry(name).or_insert_with(|| {
+                        let text = module.get_string(name);
+                        (dialect.op_spec(text), verifier.is_some_and(|v| v.checks_op(text)))
+                    });
+                    if spec.is_none() && !finds {
+                        continue;
+                    }
+                    let mut found = Vec::new();
                     if let Some(spec) = spec {
-                        let mut found = Vec::new();
                         spec_findings(&env, op, spec, &mut found);
-                        for f in found {
-                            vcx.diagnostics().error_at(f.op, f.diag);
+                    }
+                    if finds {
+                        if let Some(verifier) = verifier {
+                            verifier.type_findings(&env, op, &mut found);
                         }
+                    }
+                    for f in found {
+                        vcx.diagnostics().error_at(f.op, f.diag);
                     }
                 }
             };
@@ -276,7 +303,7 @@ impl Pass for TypeVerifyPass {
             } else {
                 check(ops);
             }
-            if let Some(verifier) = dialect.as_type_verifier() {
+            if let Some(verifier) = verifier {
                 verifier.verify_types(&vcx, ops);
             }
         }
@@ -345,7 +372,7 @@ fn spec_findings(env: &TypeEnv<'_>, op: OpId, spec: &OpSpec, out: &mut Vec<Findi
 
     // the operands, split between the entries of the description
     let ty_of = |i: usize| env.ty(data.operands[i].value);
-    let mut entries: Vec<(&str, std::ops::Range<usize>, Constraint)> = Vec::new();
+    let mut entries: smallvec::SmallVec<[(&str, std::ops::Range<usize>, Constraint); 3]> = smallvec::SmallVec::new();
     let mut at = 0usize;
     let fixed: usize = spec
         .operands
@@ -372,17 +399,20 @@ fn spec_findings(env: &TypeEnv<'_>, op: OpId, spec: &OpSpec, out: &mut Vec<Findi
     }
 
     // each entry has one type, which its constraint accepts
-    let mut types: Vec<(&str, Option<TypeId>)> = Vec::new();
+    let mut types: smallvec::SmallVec<[(&str, Option<TypeId>); 3]> = smallvec::SmallVec::new();
     for (name, range, constraint) in &entries {
         let first = range.clone().next().map(ty_of);
         if let Some(first) = first {
             for i in range.clone() {
                 let ty = ty_of(i);
-                let label = crate::parser::utils::operand_label(module, data.operands[i].value, i);
+                // the name of the operand is built only when there is something to say about it
+                let label = || crate::parser::utils::operand_label(module, data.operands[i].value, i);
                 if ty != first {
-                    report(OperandTypeMismatch::diag(&label, spec.name, &env.show(first), &env.show(ty)));
-                } else if let Some(diag) = env.constraint_diag(*constraint, ty, &label, spec.name) {
-                    report(diag);
+                    report(OperandTypeMismatch::diag(&label(), spec.name, &env.show(first), &env.show(ty)));
+                } else if env.satisfies(*constraint, ty) == Satisfaction::No {
+                    if let Some(diag) = env.constraint_diag(*constraint, ty, &label(), spec.name) {
+                        report(diag);
+                    }
                 }
             }
         }
@@ -418,11 +448,21 @@ fn spec_findings(env: &TypeEnv<'_>, op: OpId, spec: &OpSpec, out: &mut Vec<Findi
 
 /// The types the function whose body is `region` returns: those of its `function_type`.
 pub fn declared_returns(module: &Module, ctx: &Context, region: RegionId) -> Option<Vec<TypeId>> {
+    declared_returns_with(module, ctx, region, module.intern_string("function_type"))
+}
+
+/// [`declared_returns`] with the key of `function_type` already interned, for a caller that asks
+/// many times.
+pub fn declared_returns_with(
+    module: &Module,
+    ctx: &Context,
+    region: RegionId,
+    key: dark_lang_common::value_store::StringLiteralId,
+) -> Option<Vec<TypeId>> {
     let r = module.region(region);
-    if !module.ops.contains(r.parent) || module.get_string(module.op(r.parent).name) != "func.func" {
+    if !module.ops.contains(r.parent) {
         return None;
     }
-    let key = module.intern_string("function_type");
     let AttrValue::Dict(items, _) = ctx.get_attr(module.op(r.parent).attrs)? else { return None };
     let (_, value) = items.iter().find(|(k, _)| *k == key)?;
     let AttrValue::Type(ty, _) = ctx.get_attr(*value)? else { return None };
@@ -446,11 +486,21 @@ fn replace_fix(module: &Module, span: crate::parser::ir::loc::TokenSpanIndex, te
 /// of what types. Points at where the function's result was written, and offers to change it when
 /// it is the returned value that says what the function should return.
 pub fn check_return(cx: &VerifyCx<'_>, op: OpId) {
+    check_return_with(cx, op, cx.module().intern_string("function_type"));
+}
+
+/// [`check_return`] with the key of `function_type` already interned.
+pub fn check_return_with(cx: &VerifyCx<'_>, op: OpId, function_type: dark_lang_common::value_store::StringLiteralId) {
     use crate::parser::pass::PassLoc;
     let module = cx.module();
     let data = module.op(op);
     let Some(block) = module.blocks.get(data.parent) else { return };
-    let Some(expected) = declared_returns(module, cx.ctx(), block.parent) else { return };
+    // a return in the body of a function; one in a nested region is that region's owner's business
+    let owner = module.region(block.parent).parent;
+    if !module.ops.contains(owner) || module.get_string(module.op(owner).name) != "func.func" {
+        return;
+    }
+    let Some(expected) = declared_returns_with(module, cx.ctx(), block.parent, function_type) else { return };
     let func = module.region(block.parent).parent;
     let site = module.region(block.parent).ret_span;
     let shown = expected.iter().map(|&t| type_string(cx, t)).collect::<Vec<_>>().join(", ");

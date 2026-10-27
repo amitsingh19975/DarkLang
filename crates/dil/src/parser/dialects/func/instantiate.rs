@@ -38,8 +38,9 @@ pub(super) fn verify_instantiations(cx: &VerifyCx<'_>, ops: &[OpId]) {
         items.iter().find(|(k, _)| *k == wanted).and_then(|(_, v)| ctx.get_attr(*v))
     };
 
+    let call_name = module.intern_string("func.call");
     for &call in ops {
-        if module.get_string(module.op(call).name) != "func.call" {
+        if module.op(call).name != call_name {
             continue;
         }
         let Some(AttrValue::SymbolRef(path, _)) = attr(call, callee_key) else { continue };
@@ -137,8 +138,9 @@ pub(super) fn verify_instantiations(cx: &VerifyCx<'_>, ops: &[OpId]) {
 pub(super) fn verify_definitions(cx: &VerifyCx<'_>, ops: &[OpId]) {
     let (module, ctx) = (cx.module(), cx.ctx());
     let generics_key = module.intern_string("generics");
+    let func_name = module.intern_string("func.func");
     for &func in ops {
-        if module.get_string(module.op(func).name) != "func.func" {
+        if module.op(func).name != func_name {
             continue;
         }
         let Some(AttrValue::Dict(items, _)) = ctx.get_attr(module.op(func).attrs) else { continue };

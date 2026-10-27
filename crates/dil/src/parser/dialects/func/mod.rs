@@ -126,11 +126,14 @@ impl FuncDialect {
 }
 
 impl crate::parser::verify::TypeVerify for FuncDialect {
+
     /// A `func.return` returns what its function declares.
     fn verify_types(&self, cx: &crate::parser::verify::VerifyCx<'_>, ops: &[crate::parser::ir::ids::OpId]) {
+        let module = cx.module();
+        let (ret, function_type) = (module.intern_string("func.return"), module.intern_string("function_type"));
         for &op in ops {
-            if cx.module().get_string(cx.module().op(op).name) == "func.return" {
-                crate::parser::verify::check_return(cx, op);
+            if module.op(op).name == ret {
+                crate::parser::verify::check_return_with(cx, op, function_type);
             }
         }
         // a generic function used with real types: each unbound parameter's uses are checked now
