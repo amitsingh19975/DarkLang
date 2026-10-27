@@ -42,6 +42,8 @@ struct CursorState {
     number_width: u16,
     /// Every marked line gets a blank row under its marker row (the Tagged body).
     airy: bool,
+    /// More follows the code block (a fix, a note, help): the legend's spine must not close.
+    more_below: bool,
 }
 
 impl CursorState {
@@ -370,6 +372,7 @@ pub(crate) fn render_diagnostic(term: &mut Terminal, mut d: Diagnostic) -> std::
         content_end: term.cols() as u16,
         number_width: max_digits as u16,
         airy: false,
+        more_below: false,
     };
 
     render_header(term, &d, &primary, &mut cursor)?;
@@ -460,9 +463,11 @@ pub(crate) fn render_diagnostic(term: &mut Terminal, mut d: Diagnostic) -> std::
         col_number,
     )?;
 
-    render_content(term, lines, strings, body, bracket, &mut cursor)?;
-
     let has_orphans = !d.notes.is_empty() || !d.help.is_empty();
+    cursor.more_below = !fixit.is_empty() || has_orphans || !grouped_labels.is_empty();
+    render_content(term, lines, strings, body, bracket, &mut cursor)?;
+    cursor.more_below = false;
+
     render_annotation_groups(
         term,
         &grouped_labels,
@@ -1001,63 +1006,47 @@ fn render_inline_transform(
         );
     }
 
+    // `Fix ·` label, description (plain), the transform, then the confidence tag. When they do
+    // not fit on one row the transform and tag go on a second one, under the description.
+    let description = fix.description.as_ref().map(|d| d.to_plain_string()).filter(|d| !d.is_empty());
+    let new_shown = if new.is_empty() { "(removed)" } else { new };
+    let tag = format!("   [{}]", fix_tag(fix));
+    let transform_width = UnicodeWidthStr::width(old) + 3 + UnicodeWidthStr::width(new_shown) + UnicodeWidthStr::width(tag.as_str());
+    let head_width = 6 + description.as_ref().map_or(0, |d| UnicodeWidthStr::width(d.as_str()) + 3);
+    let two_rows = description.is_some()
+        && cursor.content_start as usize + head_width + transform_width > cursor.content_end as usize;
+
     let mut x = cursor.content_start as usize;
-    // `Fix ·` label, description (plain), the transform, then the confidence tag.
     x = term.put_str(x, y, "Fix", layer::MESSAGE, green.clone().with_bold(true));
-    x = term.put_str(
-        x,
-        y,
-        " · ",
-        layer::MESSAGE,
-        Style::default().with_dimmed(true),
-    );
-    if let Some(description) = &fix.description {
-        if !description.is_empty() {
-            x = term.put_str(
-                x,
-                y,
-                &description.to_plain_string(),
-                layer::MESSAGE,
-                green.clone(),
-            );
+    x = term.put_str(x, y, " · ", layer::MESSAGE, Style::default().with_dimmed(true));
+    let mut row = y;
+    if let Some(description) = &description {
+        x = term.put_str(x, y, description, layer::MESSAGE, green.clone());
+        if two_rows {
+            row = y + 1;
+            x = cursor.content_start as usize + 2;
+            if continues {
+                term.put(cursor.ruler_end as usize, row, box_charset::VERTICAL, layer::CONNECTOR, green.clone());
+            }
+        } else {
             x = term.put_str(x, y, "   ", layer::MESSAGE, Style::default());
         }
     }
     x = term.put_str(
         x,
-        y,
+        row,
         old,
         layer::MESSAGE,
-        Style::default()
-            .with_fg(Some(Color::Red))
-            .with_strikethrough(true),
+        Style::default().with_fg(Some(Color::Red)).with_strikethrough(true),
     );
-    x = term.put_str(
-        x,
-        y,
-        " → ",
-        layer::MESSAGE,
-        Style::default().with_dimmed(true),
-    );
+    x = term.put_str(x, row, " → ", layer::MESSAGE, Style::default().with_dimmed(true));
     x = if new.is_empty() {
-        term.put_str(
-            x,
-            y,
-            "(removed)",
-            layer::MESSAGE,
-            green.clone().with_dimmed(true),
-        )
+        term.put_str(x, row, new_shown, layer::MESSAGE, green.clone().with_dimmed(true))
     } else {
-        term.put_str(x, y, new, layer::MESSAGE, green.clone().with_bold(true))
+        term.put_str(x, row, new, layer::MESSAGE, green.clone().with_bold(true))
     };
-
-    term.put_str(
-        x,
-        y,
-        &format!("   [{}]", fix_tag(fix)),
-        layer::MESSAGE,
-        Style::default().with_dimmed(true),
-    );
+    term.put_str(x, row, &tag, layer::MESSAGE, Style::default().with_dimmed(true));
+    cursor.y += row - y;
 
     cursor.y += 1;
     Ok(())
@@ -1823,7 +1812,7 @@ fn render_figure(
         term.put(
             cursor.ruler_end as usize,
             y,
-            if continues {
+            if continues || cursor.more_below {
                 box_charset::RIGHT_CONNECTOR
             } else {
                 box_charset::BOTTOM_LEFT_CORNER
@@ -2033,10 +2022,14 @@ fn render_timeline(
 pub enum MessageType {
     /// Informational note (e.g., "note: candidate function defined here")
     Note = 1,
+    /// What a mismatch is measured against ("the function returns i64, declared here")
+    Expected = 1 << 5,
     /// Helpful suggestion for improvement
     Help = 1 << 1,
     /// Warning that doesn't prevent compilation
     Warning = 1 << 2,
+    /// What does not match ("%s is i32, defined here")
+    Found = 1 << 6,
     /// Error that prevents successful compilation
     Error = 1 << 4,
     /// Fatal error that stops compilation immediately
@@ -2047,6 +2040,8 @@ impl MessageType {
     fn as_str(&self) -> &'static str {
         match self {
             Self::Note => "Note",
+            Self::Expected => "Expected",
+            Self::Found => "Found",
             Self::Help => "Help",
             Self::Warning => "Warning",
             Self::Error => "Error",
@@ -2056,7 +2051,8 @@ impl MessageType {
 
     fn style(&self) -> Style {
         match self {
-            Self::Note => Style::default().with_fg(Some(Color::Cyan)),
+            Self::Note | Self::Expected => Style::default().with_fg(Some(Color::Cyan)),
+            Self::Found => Style::default().with_fg(Some(Color::Red)),
             Self::Help => Style::default().with_fg(Some(Color::Green)),
             Self::Warning => Style::default().with_fg(Some(Color::Yellow)),
             Self::Error => Style::default().with_fg(Some(Color::Red)),
@@ -2066,7 +2062,8 @@ impl MessageType {
 
     fn z_offset(&self) -> u8 {
         match self {
-            MessageType::Note => 0,
+            MessageType::Note | MessageType::Expected => 0,
+            MessageType::Found => 4,
             MessageType::Help => 1,
             MessageType::Warning => 2,
             MessageType::Error => 4,
@@ -2079,6 +2076,8 @@ impl From<usize> for MessageType {
     fn from(value: usize) -> Self {
         match value {
             1 => Self::Note,
+            32 => Self::Expected,
+            64 => Self::Found,
             2 => Self::Help,
             4 => Self::Warning,
             16 => Self::Error,
@@ -2091,8 +2090,10 @@ impl From<usize> for MessageType {
 impl MessageType {
     const ALL: &'static [MessageType] = &[
         Self::Note,
+        Self::Expected,
         Self::Help,
         Self::Warning,
+        Self::Found,
         Self::Error,
         Self::Fatal,
     ];
@@ -2152,8 +2153,15 @@ fn render_marker_message(
             .map(|(m, len)| match m {
                 Marker::Primary { level, .. } => (MessageType::from(level), None, None, 0, len),
                 Marker::Secondary {
-                    message_idx, level, ..
-                } => (MessageType::from(level), message_idx.clone(), None, 1, len),
+                    message_idx, level, role, ..
+                } => {
+                    let kind = match role {
+                        LabelRole::Expected => MessageType::Expected,
+                        LabelRole::Found => MessageType::Found,
+                        _ => MessageType::from(level),
+                    };
+                    (kind, message_idx.clone(), None, 1, len)
+                }
             })
             .collect();
         items.sort_by_key(|(_, _, _, z, _)| *z);
@@ -2246,7 +2254,6 @@ fn render_orphan_content(
     if notes.is_empty() && help.is_empty() {
         return Ok(());
     }
-    render_ruler(term, None, None, cursor, RulerKind::VerticalConnector)?;
     render_ruler(term, None, None, cursor, RulerKind::VerticalConnector)?;
     let mut orphans: Vec<_> = notes.into_iter().map(|n| (n, Level::Note)).collect();
 
@@ -4140,6 +4147,45 @@ mod tests {
         assert!(lines[row("^^^") + 1].trim_matches(|c: char| c == ' ' || c == '┆').is_empty(), "{out}");
     }
 
+    /// An expected/found label in a box is titled by what it is, not by its level.
+    #[test]
+    fn role_labels_in_boxes_are_titled_expected_and_found() {
+        let line = Location::plain("t.dl", 1, 0, "let x: i64 = y;", 0);
+        let mut d = Diagnostic::default();
+        d.lines.push(line);
+        d.labels.push(Label::primary(Some(Span::from_size(13, 1)), "mismatch", Level::Error));
+        d.labels.push(Label::expected(Some(Span::from_size(7, 3)), "declared i64"));
+        let out = render_to_string(d);
+        assert!(out.contains("Expected") && !out.contains("Note"), "{out}");
+
+        let line = Location::plain("t.dl", 1, 0, "let x: i64 = y;", 0);
+        let mut d = Diagnostic::default();
+        d.lines.push(line);
+        d.labels.push(Label::primary(Some(Span::from_size(7, 3)), "mismatch", Level::Error));
+        d.labels.push(Label::found(Some(Span::from_size(13, 1)), "this is i32"));
+        let out = render_to_string(d);
+        assert!(out.contains("Found") && !out.contains("Error ─"), "{out}");
+    }
+
+    /// The legend of a figure does not close the spine while a fix or help follows, and a fix
+    /// and the help after it are one blank row apart.
+    #[test]
+    fn the_spine_runs_on_from_a_legend_to_the_fix_and_help() {
+        let mut d = Diagnostic::default();
+        d.lines.push(Location::builder("t.dl", 1, 0)
+            .with_token("aa", 0, TokenKind::Plain)
+            .with_token("bb", 3, TokenKind::Plain)
+            .with_token("cc", 6, TokenKind::Plain)
+            .build());
+        d.labels.push(Label::primary(Some(Span::from_size(0, 8)), "bad", Level::Error));
+        d.labels.push(Label::secondary(Some(Span::from_size(3, 2)), "second thing", Level::Warning));
+        d.labels.push(Label::secondary(Some(Span::from_size(6, 2)), "third thing", Level::Note));
+        d.help.push("the way out".into());
+        let out = render_to_string(d);
+        assert!(!out.contains("╰─2"), "the last legend row must not close the spine:\n{out}");
+        assert!(out.contains("├─2"), "{out}");
+    }
+
     /// A figure on the primary line may be followed by an earlier source
     /// location (diagnostics render the primary first). Collision badges must
     /// not route vertical ladders through that later-rendered source text.
@@ -4728,6 +4774,7 @@ mod tests {
             content_end: 40,
             number_width: 1,
             airy: false,
+            more_below: false,
         };
         render_diff_row(&mut terminal, &mut cursor, 1, '−', "old", false);
 
