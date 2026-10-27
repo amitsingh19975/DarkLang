@@ -5,6 +5,7 @@
 ```text
 verify-structure   what holds of any IR
 verify-types       every value has a type; ops and returns against their descriptions
+specialize         a generic function called with real types gets an instance (`mix$i32`)
 simplify           a `target.if` is replaced by the arm its target takes, constants fold,
                    functions for other targets are removed
 verify-dialects    every dialect checks its own ops, on what is left
@@ -53,6 +54,29 @@ A type parameter (`T: integer`) satisfies what its constraint says; its constrai
 the generic function was converted. These checks also run on IR that was built some other way, which
 the converter never saw: `--verify-each` adds `verify-types` after every pass in a pipeline, so a
 pass that breaks a type is the one named in the report.
+
+## `specialize`
+
+```text
+%p = func.call @mix(%x, %x) : (i32, i32) -> i32          becomes   func.call @"mix$i32"(%x, %x)
+```
+
+A call of a generic function whose parameters all get real types is answered by an **instance**: a
+copy of the function with the parameters replaced, named `mix$i32`, with no parameters of its own. A
+`type.if` in it is gone: the arm its types select is spliced in and its `type.yield` values replace the
+results. So what the instance holds is plain code, and the passes after it (`simplify`, the dialect
+checks) treat it like any other function.
+
+- **One instance per set of types.** Instances are found by function and types, so a hundred calls with
+  `i32` make one copy, and a recursive instance calls itself.
+- **Identical instances are one function.** After a copy is made, what it holds is fingerprinted
+  (ops, attributes, types, and what each op reads as a position, not by name); a copy that comes out
+  the same as an existing instance (a parameter the body does not use) is dropped and its calls use
+  the existing one.
+- **In turn.** Calls inside an instance are specialized too.
+- **What is left alone.** The generic function stays (other modules may use it); a call made from
+  another generic function that is not itself instantiated names parameters, not types, and waits.
+  Nothing happens, and the module is not opened for editing, when there is no generic function.
 
 ## Generic parameters: universal and bounded
 

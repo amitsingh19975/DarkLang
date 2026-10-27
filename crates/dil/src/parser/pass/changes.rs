@@ -97,6 +97,26 @@ impl<'m> Editor<'m> {
         self.uses
     }
 
+    /// The module, the use index and the log, for an edit that makes ops by hand (a pass that
+    /// copies a function). The edit must keep the index current and push the event it caused.
+    pub(crate) fn parts(&mut self) -> (&mut Module, &mut UseIndex, &mut MutationLog) {
+        (self.module, self.uses, self.log)
+    }
+
+    /// Removes attribute `key` of `op`, keeping the others. Logs `EFFECTS`, as [`Self::set_attr`] does.
+    pub fn remove_attr(&mut self, ctx: &crate::parser::ir::context::Context, op: OpId, key: &str) {
+        use crate::parser::ir::attr::AttrValue;
+        let key = self.module.intern_string(key);
+        let Some(AttrValue::Dict(items, _)) = ctx.get_attr(self.module.op(op).attrs) else { return };
+        if !items.iter().any(|(k, _)| *k == key) {
+            return;
+        }
+        let items: Vec<_> = items.iter().filter(|(k, _)| *k != key).cloned().collect();
+        self.module.op_mut(op).attrs = ctx.intern_attr(AttrValue::Dict(items, TokenSpanIndex::INVALID));
+        let scope = self.enclosing_op(op);
+        self.log.push(MutationEvent { changes: ChangeSet::EFFECTS, op: scope });
+    }
+
     pub fn module(&self) -> &Module {
         self.module
     }

@@ -24,7 +24,7 @@ use crate::parser::{
 mod convert;
 mod cst_parser;
 mod dump;
-mod instantiate;
+pub(crate) mod instantiate;
 
 #[derive(Debug, Default)]
 pub struct FuncDialect;

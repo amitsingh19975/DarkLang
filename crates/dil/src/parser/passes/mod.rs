@@ -17,10 +17,12 @@
 
 mod const_fold;
 mod simplify;
+mod specialize;
 mod target_eval;
 
 pub use const_fold::{ArithFolder, fold_constants};
 pub use simplify::simplify;
+pub use specialize::SpecializePass;
 pub use target_eval::target_eval;
 
 use crate::parser::{
@@ -29,7 +31,7 @@ use crate::parser::{
 };
 
 /// The pass names the standard pipeline is written with.
-pub const STANDARD: &str = "verify-structure, verify-types, simplify, verify-dialects";
+pub const STANDARD: &str = "verify-structure, verify-types, specialize, simplify, verify-dialects";
 
 /// Structural verification, target selection (`target.if`, functions named for a target), constant
 /// folding, dialect verification.
@@ -38,6 +40,7 @@ pub fn standard_pipeline() -> Pipeline {
     pipeline
         .add(StructuralVerifyPass)
         .add(TypeVerifyPass)
+        .add(SpecializePass)
         .add(simplify())
         .add(DialectVerifyPass::new());
     pipeline
@@ -48,6 +51,7 @@ pub fn register_standard(registry: &mut PassRegistry) {
     registry
         .register("verify-structure", || StructuralVerifyPass)
         .register("verify-types", || TypeVerifyPass)
+        .register("specialize", SpecializePass::default)
         .register("simplify", simplify)
         .register("target-eval", target_eval)
         .register("fold-constants", fold_constants)
@@ -263,6 +267,118 @@ mod tests {
     }
 
     #[test]
+    fn an_instantiation_failure_offers_the_bound_its_uses_need() {
+        let src = format!("{UNIVERSAL}func.func @main(%x: f32) {{\n %r = func.call @add(%x, %x) : (f32, f32) -> f32\n func.return\n}}");
+        let (_, report, _) = standard(&src, CpuArch::AArch64);
+        assert!(report.contains("bound `T` by `integer`, which is all its uses need"), "{report}");
+        assert!(report.contains("T → T: integer"), "{report}");
+        assert!(report.contains("T is declared here, with no bound"), "{report}");
+    }
+
+    #[test]
+    fn a_box_holds_a_value_and_gives_it_back() {
+        let src = "func.func @f(%x: i32) -> i32 {\n %b = any.box %x : i32 to any\n %t = any.is %b : any to i32\n %v = any.unbox %b : any to i32\n func.return %v : i32\n}";
+        let text = crate::testing::convert::round_trip(src);
+        assert!(text.contains("any.box %x : i32 to any") && text.contains("any.is %b : any to i32") && text.contains("any.unbox %b : any to i32"), "{text}");
+        let (_, report, ok) = standard(src, CpuArch::AArch64);
+        assert!(ok, "{report}");
+        // `any` is a type like the rest: a generic function may take one, and the trait `type` fits it
+        let src = "func.func @id<T: type>(%a: T) -> T {\n func.return %a : T\n}\nfunc.func @m(%b: any) {\n %c = func.call @id(%b) : (any) -> any\n func.return\n}";
+        let (_, report, ok) = standard(src, CpuArch::AArch64);
+        assert!(ok, "{report}");
+    }
+
+    #[test]
+    fn nothing_but_the_any_ops_computes_on_an_any() {
+        let said = |src: &str| {
+            let c = crate::testing::convert::run(src);
+            assert!(c.has_error, "{src}");
+            c.diagnostics.split_whitespace().collect::<Vec<_>>().join(" ")
+        };
+        assert!(said("func.func @f(%b: any) {\n %s = arith.addi %b, %b : any\n func.return\n}").contains("must be an integer type, found any"));
+        assert!(said("func.func @f(%x: i32) {\n %u = any.unbox %x : i32 to i32\n func.return\n}").contains("must be any, found i32"));
+        assert!(said("func.func @f(%b: any) {\n %w = any.box %b : any to any\n func.return\n}").contains("cannot be put in an any"));
+    }
+
+    #[test]
+    fn a_generic_function_called_with_real_types_gets_an_instance_per_set_of_types() {
+        let src = format!("{YIELDING}func.func @main(%x: i32, %y: f32) {{\n %p = func.call @mix(%x, %x) : (i32, i32) -> i32\n %q = func.call @mix(%y, %y) : (f32, f32) -> f32\n func.return\n}}");
+        let (text, report, ok) = standard(&src, CpuArch::AArch64);
+        assert!(ok, "{report}\n{text}");
+        // each instance holds only the arm its types select, and no `type.if`
+        let instance = |name: &str| {
+            let at = text.find(&format!("@\"{name}\"(")).unwrap_or_else(|| panic!("no {name} in\n{text}"));
+            text[at..].split("\n}").next().unwrap().to_owned()
+        };
+        let int = instance("mix$i32");
+        assert!(int.contains("arith.addi") && !int.contains("arith.addf") && !int.contains("type.if"), "{int}");
+        let float = instance("mix$f32");
+        assert!(float.contains("arith.addf") && !float.contains("arith.addi") && !float.contains("type.if"), "{float}");
+        // the calls name them, and the generic function is still there
+        assert!(text.contains("func.call @\"mix$i32\"(%x, %x)") && text.contains("func.call @\"mix$f32\"(%y, %y)"), "{text}");
+        assert!(text.contains("func.func @mix<T>("), "{text}");
+        // a type that no arm names takes the `else`
+        let src = format!("{YIELDING}func.func @main(%b: any) {{\n %c = func.call @mix(%b, %b) : (any, any) -> any\n func.return\n}}");
+        let (text, report, ok) = standard(&src, CpuArch::AArch64);
+        assert!(ok, "{report}\n{text}");
+        assert!(text.contains("func.func @\"mix$any\"(%a: any, %b: any) -> any"), "{text}");
+    }
+
+    #[test]
+    fn calls_with_the_same_types_share_one_instance() {
+        let src = format!(
+            "{YIELDING}func.func @main(%x: i32) {{\n %a = func.call @mix(%x, %x) : (i32, i32) -> i32\n %b = func.call @mix(%a, %x) : (i32, i32) -> i32\n %c = func.call @mix(%b, %a) : (i32, i32) -> i32\n func.return\n}}"
+        );
+        let (text, report, ok) = standard(&src, CpuArch::AArch64);
+        assert!(ok, "{report}");
+        assert_eq!(text.matches("func.func @\"mix$i32\"").count(), 1, "{text}");
+        assert_eq!(text.matches("func.call @\"mix$i32\"").count(), 3, "{text}");
+    }
+
+    #[test]
+    fn instances_that_come_out_identical_are_one_function() {
+        // `U` is not used, so `g<i32, f32>` and `g<i32, i64>` are the same function
+        let src = "func.func @g<T, U>(%a: T) -> T {\n %s = arith.addi %a, %a : T\n func.return %s : T\n}\n\
+            func.func @main(%x: i32) {\n %p = func.call @g<i32, f32>(%x) : (i32) -> i32\n %q = func.call @g<i32, i64>(%x) : (i32) -> i32\n func.return\n}";
+        let (text, report, ok) = standard(src, CpuArch::AArch64);
+        assert!(ok, "{report}\n{text}");
+        assert_eq!(text.matches("func.func @\"g$").count(), 1, "one instance for both: {text}");
+        let named = text.matches("func.call @\"g$").count();
+        assert_eq!(named, 2, "{text}");
+    }
+
+    #[test]
+    fn calls_inside_an_instance_are_specialized_in_turn() {
+        let src = "func.func @inner<T>(%a: T) -> T {\n func.return %a : T\n}\n\
+            func.func @outer<T>(%a: T) -> T {\n %r = func.call @inner(%a) : (T) -> T\n func.return %r : T\n}\n\
+            func.func @main(%x: i64) {\n %y = func.call @outer(%x) : (i64) -> i64\n func.return\n}";
+        let (text, report, ok) = standard(src, CpuArch::AArch64);
+        assert!(ok, "{report}\n{text}");
+        assert!(text.contains("func.func @\"outer$i64\"") && text.contains("func.func @\"inner$i64\""), "{text}");
+        assert!(text.contains("func.call @\"inner$i64\"(%a)"), "{text}");
+    }
+
+    #[test]
+    fn a_recursive_instance_calls_itself() {
+        let src = "func.func @f<T>(%a: T, %n: i32) -> T {\n %r = func.call @f<T>(%a, %n) : (T, i32) -> T\n func.return %r : T\n}\n\
+            func.func @main(%x: f32, %n: i32) {\n %y = func.call @f(%x, %n) : (f32, i32) -> f32\n func.return\n}";
+        let (text, report, ok) = standard(src, CpuArch::AArch64);
+        assert!(ok, "{report}\n{text}");
+        assert_eq!(text.matches("func.func @\"f$f32\"").count(), 1, "{text}");
+        assert!(text.contains("func.call @\"f$f32\"(%a, %n)"), "{text}");
+    }
+
+    #[test]
+    fn a_call_that_names_a_parameter_of_its_own_function_is_left_for_later() {
+        // `outer` is not called, so its call of `inner<T>` has no real types to answer with
+        let src = "func.func @inner<T>(%a: T) -> T {\n func.return %a : T\n}\n\
+            func.func @outer<T>(%a: T) -> T {\n %r = func.call @inner(%a) : (T) -> T\n func.return %r : T\n}";
+        let (text, report, ok) = standard(src, CpuArch::AArch64);
+        assert!(ok, "{report}");
+        assert!(!text.contains("$"), "{text}");
+    }
+
+    #[test]
     fn a_type_if_prints_as_it_is_written() {
         let text = crate::testing::convert::round_trip(BY_TYPE);
         assert!(text.contains(r#"type.if {T = "integer"} {"#) && text.contains(r#"else if {T = "float"} {"#), "{text}");
@@ -424,7 +540,7 @@ mod tests {
         assert_eq!(parsed.describe(), standard_pipeline().describe());
         assert_eq!(
             parsed.describe(),
-            "module(verify-structure, verify-types, simplify, verify-dialects)"
+            "module(verify-structure, verify-types, specialize, simplify, verify-dialects)"
         );
     }
 
@@ -434,13 +550,13 @@ mod tests {
         register_standard(&mut registry);
         let mut pipeline = Pipeline::parse(STANDARD, &registry).unwrap();
         pipeline.verify_each(&|| Box::new(crate::parser::verify::TypeVerifyPass));
-        assert_eq!(pipeline.describe(), "module(verify-structure, verify-types, simplify, verify-types, verify-dialects)");
+        assert_eq!(pipeline.describe(), "module(verify-structure, verify-types, specialize, verify-types, simplify, verify-types, verify-dialects)");
     }
 
     /// `simplify` is the two stages in one walk: it must leave what the three left, one after the other.
     #[test]
     fn simplify_matches_the_stages_it_fuses() {
-        const STAGES: &str = "verify-structure, verify-types, target-eval, fold-constants, verify-dialects";
+        const STAGES: &str = "verify-structure, verify-types, specialize, target-eval, fold-constants, verify-dialects";
         let fused = |src: &str, arch: CpuArch| standard(src, arch);
         let staged = |src: &str, arch: CpuArch| {
             let mut c = run(src);

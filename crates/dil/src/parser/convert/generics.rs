@@ -30,6 +30,9 @@ pub enum Constraint {
 pub struct GenericDecl {
     pub name: String,
     pub constraint: Constraint,
+    /// Where the name and the constraint were written, for a fix that edits them.
+    pub name_at: Where,
+    pub constraint_at: Option<Where>,
 }
 
 impl GenericDecl {
@@ -61,6 +64,7 @@ impl Converter<'_> {
             let Some(name) = self.find(p, NodeKind::Name) else {
                 continue;
             };
+            let name_at = self.loc(name);
             let name = self.name_text(name);
             let Some(constraint) = self.child_nodes(p).into_iter().find(|&n| {
                 matches!(
@@ -76,6 +80,8 @@ impl Converter<'_> {
                 out.push(GenericDecl {
                     name,
                     constraint: Constraint::Trait(crate::parser::ir::traits::UNIVERSAL.to_owned()),
+                    name_at,
+                    constraint_at: None,
                 });
                 continue;
             };
@@ -105,9 +111,12 @@ impl Converter<'_> {
                     }
                 }
             };
+            let constraint_at = Some(self.loc(constraint));
             out.push(GenericDecl {
                 name,
                 constraint: constraint_kind,
+                name_at,
+                constraint_at,
             });
         }
         out
@@ -154,15 +163,34 @@ impl Converter<'_> {
 
     /// The `generics` attribute describing `decls`: a list of `{name, constraint}`.
     pub(super) fn generics_attr(&mut self, decls: &[GenericDecl]) -> AttrId {
-        let (name_key, constraint_key) = (
+        let (name_key, constraint_key, at_key) = (
             self.module.intern_string("name"),
             self.module.intern_string("constraint"),
+            self.module.intern_string("at"),
         );
         let entries = decls
             .iter()
             .map(|d| {
                 let text = self.module.intern_string(&d.name);
                 let name = self.ctx.intern_attr(AttrValue::Str(text, TokenSpanIndex::INVALID));
+                // the tokens the name and the constraint were written with (token indices, which
+                // every module of one file shares), for a fix that edits them: name first and last,
+                // then the constraint's, or -1 for none
+                let tokens = {
+                    let c = d.constraint_at;
+                    [Some(d.name_at.first), Some(d.name_at.last), c.map(|w| w.first), c.map(|w| w.last)]
+                };
+                let at = AttrValue::List(
+                    tokens
+                        .iter()
+                        .map(|t| {
+                            let n = t.map_or(-1, |t| t.value() as i128);
+                            AttrValue::Int(self.module.intern_int(n), TokenSpanIndex::INVALID)
+                        })
+                        .collect(),
+                    TokenSpanIndex::INVALID,
+                );
+                let at = self.ctx.intern_attr(at);
                 let constraint = match &d.constraint {
                     Constraint::Trait(t) => {
                         let s = self.module.intern_string(t);
@@ -173,7 +201,7 @@ impl Converter<'_> {
                     }
                 };
                 AttrValue::Dict(
-                    vec![(name_key, name), (constraint_key, constraint)],
+                    vec![(name_key, name), (constraint_key, constraint), (at_key, at)],
                     TokenSpanIndex::INVALID,
                 )
             })

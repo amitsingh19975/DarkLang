@@ -134,6 +134,33 @@ pub fn declared_constraint(module: &super::module::Module, ctx: &Context, var: G
     }
 }
 
+/// Where parameter `var` was written: the tokens of its name, and of its constraint when it has
+/// one (none for `<T>`). None when the IR was not read from text.
+pub fn declared_sites(
+    module: &super::module::Module,
+    ctx: &Context,
+    var: GenericVar,
+) -> Option<([dark_lang_common::lexer::token_buffer::TokenIndex; 2], Option<[dark_lang_common::lexer::token_buffer::TokenIndex; 2]>)> {
+    use super::attr::AttrValue;
+    use dark_lang_common::lexer::token_buffer::TokenIndex;
+    let owner = module.ops.get(var.owner)?;
+    let AttrValue::Dict(items, _) = ctx.get_attr(owner.attrs)? else { return None };
+    let key = module.intern_string("generics");
+    let (_, list) = items.iter().find(|(k, _)| *k == key)?;
+    let AttrValue::List(entries, _) = ctx.get_attr(*list)? else { return None };
+    let AttrValue::Dict(fields, _) = entries.get(var.index as usize)? else { return None };
+    let key = module.intern_string("at");
+    let (_, value) = fields.iter().find(|(k, _)| *k == key)?;
+    let AttrValue::List(tokens, _) = ctx.get_attr(*value)? else { return None };
+    let token = |i: usize| match tokens.get(i)? {
+        AttrValue::Int(id, _) => module.integer(*id).and_then(|n| n.to_i32()).filter(|&n| n >= 0).map(TokenIndex::new),
+        _ => None,
+    };
+    let name = [token(0)?, token(1)?];
+    let constraint = token(2).zip(token(3)).map(|(a, b)| [a, b]);
+    Some((name, constraint))
+}
+
 impl TraitTable {
     /// Whether `ty` (a shaped type counts as its element) satisfies the trait `need`. A parameter
     /// satisfies what its declared constraint implies; a universal one defers the question.

@@ -57,9 +57,22 @@ func.func @fill<T: type, N: index>(%a: tensor<NxT>) -> tensor<NxT> { … }
   determines (`E060`). Inference unifies the callee's signature with the call's types (`unify`):
   `T` must be one type everywhere, `N` comes from the shape. A caller's own parameter satisfies a
   constraint it implies (`U: integer` satisfies `number`).
-- **Not instantiated.** Nothing is copied or specialised yet; the bindings a call implies are what
-  specialisation will use (`types::subst` already applies them), and what the instantiation check
-  of a universal parameter already uses.
+- **Instances.** The `specialize` pass copies a generic function for each set of types a call gives it
+  (`mix$i32`), applying the bindings with `types::subst` and resolving `type.if`; see
+  [`verify`](crate::doc::verify).
+
+## `any`
+
+```text
+%b = any.box %x : i32 to any         a boxed value: its type travels with it
+%t = any.is %b : any to i32          is it an i32? (an i1)
+%v = any.unbox %b : any to i32       take it out; traps when the box holds something else
+```
+
+`any` is a runtime value, not a top type: getting a value in and out is always written, and nothing
+but these ops computes on one (`arith.addi` on an `any` is rejected). `T` may be bound to `any`, which
+has the trait `type` only. What a box carries and where it lives are decided when the module is
+lowered. `E160` is a type a box cannot hold (an `any`, a function type).
 
 ## `arith`
 

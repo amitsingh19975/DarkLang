@@ -550,6 +550,11 @@ pub mod diganostic_error {
             , help: ["exactly one arm runs for each type, and each must give the results"
                      "\nadd " code("else { ... type.yield %v : T }") " so every type has a value"]
         };
+        NotBoxable("E160", ty: &str) {
+            msg: [code(ty) " cannot be put in an " code("any")]
+            , help: ["a box holds a value that has a size and a type of its own"
+                     "\nnot another " code("any") ", a function type, or a type that is unresolved"]
+        };
         InvalidAffine("E105", why: &str) {
             msg: ["invalid affine expression: " val(why)]
         };

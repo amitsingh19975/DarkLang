@@ -79,6 +79,11 @@ impl<'a> PassCx<'a> {
         self.ctx
     }
 
+    /// The context with the lifetime of the run, for a pass that holds it while it edits.
+    pub fn ctx_shared(&self) -> &'a Context {
+        self.ctx
+    }
+
     /// The op this pass was started on.
     pub fn target(&self) -> OpId {
         self.target

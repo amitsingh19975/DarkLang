@@ -39,7 +39,7 @@
   (the queries themselves are built: see [`verify`](crate::doc::verify)).
 - **One op-data mechanism**: declared, typed fields; a dotted key (`llvm.hint`) is discardable.
   Replaces `<{...}>` plus `{...}`.
-- **Specialization** of generic functions, as a pass (resolving `type.if` in each instance, checking an instance once per set of types, and deduplicating what comes out). (Structural and dialect verification are
+- **Specialization** is built (`specialize`, see [`verify`](crate::doc::verify)). Still to come: erasing generic functions nothing calls, and instances shared across modules. (Structural and dialect verification are
   built: see [`verify`](crate::doc::verify).)
 - **Asm clobber inference** from the ISA tables.
 - **Overlap of `tensor`/`memref`/`vector`**: handled with the ownership dialect if needed.

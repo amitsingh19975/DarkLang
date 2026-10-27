@@ -59,7 +59,9 @@ pub struct TypeEnv<'a> {
     pub bindings: Option<&'a Bindings>,
     /// The op being checked, for the needs recorded while it is.
     current: Cell<OpId>,
-    /// What the ops checked ask of universal parameters, when someone is collecting it.
+    /// Whether anyone is collecting needs: checked before anything is recorded.
+    collecting: Cell<bool>,
+    /// What the ops checked ask of generic parameters, when someone is collecting it.
     needs: RefCell<Option<Vec<Need>>>,
 }
 
@@ -83,7 +85,7 @@ pub enum Exact {
 
 impl<'a> TypeEnv<'a> {
     pub fn new(module: &'a Module, ctx: &'a Context, bindings: Option<&'a Bindings>) -> Self {
-        TypeEnv { module, ctx, bindings, current: Cell::new(OpId::INVALID), needs: RefCell::new(None) }
+        TypeEnv { module, ctx, bindings, current: Cell::new(OpId::INVALID), collecting: Cell::new(false), needs: RefCell::new(None) }
     }
 
     /// The op the checks that follow are about.
@@ -93,6 +95,7 @@ impl<'a> TypeEnv<'a> {
 
     /// Starts recording what the ops checked from now on ask of universal parameters.
     pub fn collect_needs(&self) {
+        self.collecting.set(true);
         *self.needs.borrow_mut() = Some(Vec::new());
     }
 
@@ -133,7 +136,8 @@ impl<'a> TypeEnv<'a> {
     /// implies; a universal one is not known until it is instantiated.
     pub fn satisfies(&self, constraint: Constraint, ty: TypeId) -> Satisfaction {
         let answer = self.answer(constraint, ty);
-        if answer == Satisfaction::Deferred {
+        // a bounded parameter's uses are recorded too: they say how much of the bound is used
+        if self.collecting.get() {
             self.record(constraint, ty);
         }
         answer

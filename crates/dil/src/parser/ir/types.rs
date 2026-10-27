@@ -29,6 +29,8 @@ pub enum Type {
     Float(FloatKind),
     /// Target-sized integer; its width is chosen by the `target` preprocessor.
     Index,
+    /// `any`: a boxed value of some type, with the type kept beside it (see the `any` dialect).
+    Any,
 
     /// `vector<4x[4]xf32>`
     Vector {

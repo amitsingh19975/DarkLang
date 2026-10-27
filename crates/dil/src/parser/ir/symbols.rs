@@ -146,6 +146,12 @@ impl SymbolTables {
         }
     }
 
+    /// Defines `name` as `op` in `table`: a symbol made after the tables were built (an instance of
+    /// a generic function). A name already there keeps its first definition.
+    pub fn define(&mut self, table: OpId, name: IdentifierId, op: OpId, at: TokenIndex) {
+        self.tables.entry(table).or_default().entry(name).or_insert((op, at));
+    }
+
     /// The symbol `name` defined directly in `table`.
     pub fn lookup(&self, table: OpId, name: IdentifierId) -> Option<OpId> {
         self.tables.get(&table)?.get(&name).map(|&(op, _)| op)
