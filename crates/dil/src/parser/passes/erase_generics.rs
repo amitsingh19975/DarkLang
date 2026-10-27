@@ -1,0 +1,110 @@
+//! `erase-generics`: after `specialize`, the generic functions nothing calls are removed.
+//!
+//! A program that is compiled whole has no use for a generic function once every call of it has an
+//! instance, so the pass drops the ones nothing reaches. A generic function is reached when a function
+//! that stays mentions it (a call, or any symbol reference), directly or through another generic
+//! function that is reached. A module that is a library, whose generic functions other modules call, leaves
+//! this pass out of its pipeline.
+
+use ahash::{AHashMap, AHashSet};
+
+use crate::parser::{
+    analysis::SymbolTableInfo,
+    ir::{ids::OpId, module::Module},
+    pass::{Effect, Pass, PassCx, PassResult},
+};
+
+/// Removes the generic functions no function that stays refers to.
+#[derive(Clone, Copy, Default)]
+pub struct EraseGenericsPass;
+
+impl Pass for EraseGenericsPass {
+    fn name(&self) -> &'static str {
+        "erase-generics"
+    }
+
+    fn effect(&self) -> Effect {
+        Effect::Mutates
+    }
+
+    fn run(&mut self, cx: &mut PassCx<'_>, target: OpId) -> PassResult {
+        let ctx = cx.ctx_shared();
+        let (generics, func_name) = (cx.module().intern_string("generics"), cx.module().intern_string("func.func"));
+        let funcs: Vec<(OpId, bool)> = {
+            let module = cx.module();
+            crate::parser::ir::walk::collect(module, target, false, |op, out| {
+                if module.op(op).name == func_name {
+                    let generic = matches!(
+                        ctx.get_attr(module.op(op).attrs),
+                        Some(crate::parser::ir::attr::AttrValue::Dict(items, _)) if items.iter().any(|(k, _)| *k == generics)
+                    );
+                    out.push((op, generic));
+                }
+            })
+        };
+        if !funcs.iter().any(|&(_, generic)| generic) {
+            return Ok(());
+        }
+        let generic: AHashSet<OpId> = funcs.iter().filter(|&&(_, g)| g).map(|&(op, _)| op).collect();
+
+        // who refers to whom: the function a reference is made in (none: outside any function) and
+        // what it names
+        let info = cx.analysis::<SymbolTableInfo>(target)?;
+        let module = cx.module();
+        let mut refs: AHashMap<Option<OpId>, Vec<OpId>> = AHashMap::new();
+        for (use_, resolved) in info.resolved() {
+            let Some(to) = resolved else { continue };
+            if generic.contains(to) {
+                refs.entry(enclosing_function(module, use_.op, func_name)).or_default().push(*to);
+            }
+        }
+
+        // reached from what stays: every function that is not generic, and the module itself
+        let mut kept: AHashSet<OpId> = AHashSet::new();
+        let mut work: Vec<Option<OpId>> = vec![None];
+        work.extend(funcs.iter().filter(|&&(_, g)| !g).map(|&(op, _)| Some(op)));
+        while let Some(from) = work.pop() {
+            for &to in refs.get(&from).into_iter().flatten() {
+                if kept.insert(to) {
+                    work.push(Some(to));
+                }
+            }
+        }
+
+        let doomed: Vec<OpId> = funcs.iter().filter(|&&(op, g)| g && !kept.contains(&op)).map(|&(op, _)| op).collect();
+        drop(info);
+        if doomed.is_empty() {
+            return Ok(());
+        }
+        let count = doomed.len() as u64;
+        let mut ed = cx.edit()?;
+        for op in doomed {
+            ed.erase_op(op);
+        }
+        drop(ed);
+        cx.stat("erased", count);
+        Ok(())
+    }
+}
+
+/// The function `op` is in, if it is in one.
+fn enclosing_function(module: &Module, op: OpId, func_name: dark_lang_common::value_store::StringLiteralId) -> Option<OpId> {
+    if !op.is_valid() || !module.ops.contains(op) {
+        return None;
+    }
+    if module.op(op).name == func_name {
+        return Some(op);
+    }
+    let mut block = module.op(op).parent;
+    while block.is_valid() {
+        let owner = module.region(module.block(block).parent).parent;
+        if !module.ops.contains(owner) {
+            return None;
+        }
+        if module.op(owner).name == func_name {
+            return Some(owner);
+        }
+        block = module.op(owner).parent;
+    }
+    None
+}

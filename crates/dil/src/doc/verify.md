@@ -74,7 +74,9 @@ checks) treat it like any other function.
   the same as an existing instance (a parameter the body does not use) is dropped and its calls use
   the existing one.
 - **In turn.** Calls inside an instance are specialized too.
-- **What is left alone.** The generic function stays (other modules may use it); a call made from
+- **What is left alone.** The generic function stays (other modules may use it; a program compiled
+  whole can drop the ones nothing reaches with `erase-generics`, or `--erase-generics` with `--check`,
+  which keeps a generic function that a function which stays refers to, directly or through another); a call made from
   another generic function that is not itself instantiated names parameters, not types, and waits.
   Nothing happens, and the module is not opened for editing, when there is no generic function.
 

@@ -141,6 +141,11 @@ struct Args {
     #[arg(long, default_value_t = false)]
     keep_going: bool,
 
+    /// With `--check`: after specializing, remove the generic functions nothing calls (for a
+    /// program compiled whole; leave it off for a library).
+    #[arg(long, default_value_t = false)]
+    erase_generics: bool,
+
     /// Check the types after every pass, so a pass that breaks them is the one named.
     #[arg(long, default_value_t = false)]
     verify_each: bool,
@@ -279,6 +284,8 @@ fn main() {
             if let Some(text) = args.pipeline.as_deref().or(args.check.then_some(STANDARD)) {
                 let mut registry = PassRegistry::new();
                 register_standard(&mut registry);
+                let erasing = args.erase_generics.then(|| text.replace("specialize", "specialize, erase-generics"));
+                let text = erasing.as_deref().unwrap_or(text);
                 let mut pipeline = Pipeline::parse(text, &registry).unwrap_or_else(|error| {
                     eprintln!("error: {error}");
                     std::process::exit(2);

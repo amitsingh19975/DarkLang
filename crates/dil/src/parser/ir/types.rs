@@ -29,6 +29,8 @@ pub enum Type {
     Float(FloatKind),
     /// Target-sized integer; its width is chosen by the `target` preprocessor.
     Index,
+    /// `ptr`: an address; what it leads to is written on the ops that use it (see the `ptr` dialect).
+    Ptr,
     /// `any`: a boxed value of some type, with the type kept beside it (see the `any` dialect).
     Any,
 

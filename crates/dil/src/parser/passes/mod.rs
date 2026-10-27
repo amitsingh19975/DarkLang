@@ -16,11 +16,13 @@
 //! The structure is checked first, because everything after it reads the IR assuming it holds.
 
 mod const_fold;
+mod erase_generics;
 mod simplify;
 mod specialize;
 mod target_eval;
 
 pub use const_fold::{ArithFolder, fold_constants};
+pub use erase_generics::EraseGenericsPass;
 pub use simplify::simplify;
 pub use specialize::SpecializePass;
 pub use target_eval::target_eval;
@@ -52,6 +54,7 @@ pub fn register_standard(registry: &mut PassRegistry) {
         .register("verify-structure", || StructuralVerifyPass)
         .register("verify-types", || TypeVerifyPass)
         .register("specialize", SpecializePass::default)
+        .register("erase-generics", EraseGenericsPass::default)
         .register("simplify", simplify)
         .register("target-eval", target_eval)
         .register("fold-constants", fold_constants)
@@ -276,6 +279,39 @@ mod tests {
     }
 
     #[test]
+    fn a_pointer_reads_writes_and_steps_over_the_type_the_op_names() {
+        let src = "func.func @f(%n: index) -> i64 {\n %a = ptr.alloca %n : i64\n %one = arith.constant 1 : index\n %z = arith.constant 7 : i64\n \
+            ptr.store %z, %a : i64\n %q = ptr.offset %a, %one : i64\n %v = ptr.load %q : i64\n %h = ptr.alloc : i32\n ptr.free %h\n %i = ptr.to_int %q : ptr to i64\n \
+            %p = ptr.from_int %i : i64 to ptr\n %null = ptr.null\n func.return %v : i64\n}";
+        let text = crate::testing::convert::round_trip(src);
+        for line in ["ptr.alloca %n : i64", "ptr.store %z, %a : i64", "ptr.offset %a, %one : i64", "ptr.load %q : i64", "ptr.alloc : i32", "ptr.free %h", "ptr.to_int %q : ptr to i64", "ptr.from_int %i : i64 to ptr", "ptr.null"] {
+            assert!(text.contains(line), "{line} in\n{text}");
+        }
+        let (_, report, ok) = standard(src, CpuArch::AArch64);
+        assert!(ok, "{report}");
+        // the type `T: type` accepts it, and it can sit in an aggregate or a box
+        let src = "func.func @id<T: type>(%a: T) -> T {\n func.return %a : T\n}\nfunc.func @m(%p: ptr) {\n %q = func.call @id(%p) : (ptr) -> ptr\n %b = any.box %p : ptr to any\n func.return\n}";
+        let (_, report, ok) = standard(src, CpuArch::AArch64);
+        assert!(ok, "{report}");
+    }
+
+    #[test]
+    fn what_a_pointer_op_takes_is_checked() {
+        let said = |src: &str| {
+            let c = crate::testing::convert::run(src);
+            assert!(c.has_error, "{src}");
+            c.diagnostics.split_whitespace().collect::<Vec<_>>().join(" ")
+        };
+        assert!(said("func.func @f(%x: i32) {\n %v = ptr.load %x : i32\n func.return\n}").contains("must be ptr, found i32"));
+        assert!(said("func.func @f(%p: ptr, %x: i32) {\n %q = ptr.offset %p, %x : i32\n func.return\n}").contains("must be index, found i32"));
+        assert!(said("func.func @f(%x: i32) {\n %r = ptr.to_int %x : i32 to i64\n func.return\n}").contains("must be ptr, found i32"));
+        assert!(said("func.func @f(%p: ptr) {\n %r = ptr.from_int %p : ptr to ptr\n func.return\n}").contains("must be an integer type, found ptr"));
+        assert!(said("func.func @f(%p: ptr) {\n %v = ptr.load %p : (i32) -> i32\n func.return\n}").contains("cannot lead to"));
+        // arithmetic on an address goes through an integer
+        assert!(said("func.func @f(%p: ptr) {\n %s = arith.addi %p, %p : ptr\n func.return\n}").contains("must be an integer type, found ptr"));
+    }
+
+    #[test]
     fn a_box_holds_a_value_and_gives_it_back() {
         let src = "func.func @f(%x: i32) -> i32 {\n %b = any.box %x : i32 to any\n %t = any.is %b : any to i32\n %v = any.unbox %b : any to i32\n func.return %v : i32\n}";
         let text = crate::testing::convert::round_trip(src);
@@ -345,6 +381,53 @@ mod tests {
         assert_eq!(text.matches("func.func @\"g$").count(), 1, "one instance for both: {text}");
         let named = text.matches("func.call @\"g$").count();
         assert_eq!(named, 2, "{text}");
+    }
+
+    /// Runs the standard passes with `erase-generics` after `specialize`.
+    fn erasing(src: &str) -> (String, String, bool) {
+        let mut c = run(src);
+        assert!(!c.has_error, "the source itself converts: {}", c.diagnostics);
+        c.module.target = TargetSpec::new(TargetTriple::new(CpuArch::AArch64, OperatingSystem::Linux));
+        let capture = StringConsumer::new();
+        let consumer: Arc<dyn Consumer> = capture.clone();
+        let codes = dark_lang_diagnostics::code_registry();
+        let mut registry = PassRegistry::new();
+        register_standard(&mut registry);
+        let pipeline = Pipeline::parse("verify-structure, verify-types, specialize, erase-generics, simplify, verify-dialects", &registry).unwrap();
+        let mut manager = PassManager::new();
+        manager.set_pipeline(pipeline).keep_going(true);
+        let ok = manager.run(&c.ctx, &mut c.module, &consumer, &codes).is_ok();
+        (text(&c.ctx, &c.module), flatten(&capture.take()), ok)
+    }
+
+    #[test]
+    fn generic_functions_nothing_reaches_are_erased_after_specializing() {
+        let src = format!(
+            "{YIELDING}func.func @unused<T>(%a: T) -> T {{\n func.return %a : T\n}}\n\
+             func.func @main(%x: i32) {{\n %p = func.call @mix(%x, %x) : (i32, i32) -> i32\n func.return\n}}"
+        );
+        let (text, report, ok) = erasing(&src);
+        assert!(ok, "{report}\n{text}");
+        // `mix` was specialized and nothing else refers to it; `unused` was never called
+        assert!(!text.contains("func.func @mix<T>") && !text.contains("@unused"), "{text}");
+        assert!(text.contains("func.func @\"mix$i32\"") && text.contains("func.call @\"mix$i32\""), "{text}");
+    }
+
+    #[test]
+    fn a_generic_function_a_kept_one_still_calls_stays() {
+        // `outer` is generic and uncalled, so it goes, and `inner`, which only it calls, goes with it
+        let src = "func.func @inner<T>(%a: T) -> T {\n func.return %a : T\n}\n\
+            func.func @outer<T>(%a: T) -> T {\n %r = func.call @inner<T>(%a) : (T) -> T\n func.return %r : T\n}\n\
+            func.func @main(%x: i32) {\n func.return\n}";
+        let (text, report, ok) = erasing(src);
+        assert!(ok, "{report}\n{text}");
+        assert!(!text.contains("@inner") && !text.contains("@outer") && text.contains("@main"), "{text}");
+        // a generic function that a function which stays refers to is kept, even uninstantiated
+        let src = "func.func @g<T>(%a: T) -> T {\n func.return %a : T\n}\n\
+            func.func @main(%x: i32) {\n \"x.use\"() {callee = @g} : () -> ()\n func.return\n}";
+        let (text, report, ok) = erasing(src);
+        assert!(ok, "{report}\n{text}");
+        assert!(text.contains("@g<T>"), "{text}");
     }
 
     #[test]

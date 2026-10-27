@@ -815,6 +815,7 @@ impl<'a> Writer<'a> {
             Type::Float(kind) => self.output.write_str(kind.name()),
             Type::Index => self.output.write_str("index"),
             Type::Any => self.output.write_str("any"),
+            Type::Ptr => self.output.write_str("ptr"),
             Type::Vector { elem, dims } => {
                 self.output.write_str("vector<")?;
                 for dim in dims {
