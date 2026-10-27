@@ -10,7 +10,7 @@ mod session;
 mod snippet;
 mod target;
 //
-pub use changes::{ChangeSet, Editor, MutationEvent, MutationLog};
+pub use changes::{ChangeSet, Editor, MutationEvent, MutationLog, Place};
 pub use diagnostics::{DiagCounts, PassDiagnostics, PassLoc, PassLocConverter};
 pub use manager::{PassManager, RunSummary};
 pub use pass::{Effect, Pass, PassFailure, PassResult, Preserved};

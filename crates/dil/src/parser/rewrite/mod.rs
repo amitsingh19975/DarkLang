@@ -40,6 +40,7 @@
 //! | allocation | scratch buffers live in the driver and are reused across ops and iterations | `driver.rs` |
 //! | half-applied patterns | a pattern that mutates and then says "no match" is caught in debug builds | `driver.rs` |
 
+mod conversion;
 mod driver;
 mod fold;
 mod matchers;
@@ -49,6 +50,7 @@ mod rewriter;
 mod set;
 mod worklist;
 
+pub use conversion::{ConversionResult, ConversionTarget, apply_conversion};
 pub use driver::{GreedyConfig, GreedyResult, apply_patterns_greedily};
 pub use fold::{FoldOutcome, Folder};
 pub use matchers::Matchers;

@@ -25,12 +25,14 @@
 
 mod const_fold;
 mod erase_generics;
+mod lower;
 mod simplify;
 mod specialize;
 mod target_eval;
 
 pub use const_fold::{ArithFolder, fold_constants};
 pub use erase_generics::EraseGenericsPass;
+pub use lower::LowerPass;
 pub use simplify::{simplify, simplify_instances};
 pub use specialize::SpecializePass;
 pub use target_eval::target_eval;
@@ -85,6 +87,7 @@ pub fn register_standard(registry: &mut PassRegistry) {
         .register("simplify-instances", simplify_instances)
         .register("target-eval", target_eval)
         .register("fold-constants", fold_constants)
+        .register("lower-scf-to-cf", || LowerPass::new("lower-scf-to-cf", "scf", "cf"))
         .register("verify-dialects", DialectVerifyPass::new);
 }
 

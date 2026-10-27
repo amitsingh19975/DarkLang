@@ -74,6 +74,12 @@ but these ops computes on one (`arith.addi` on an `any` is rejected). `T` may be
 has the trait `type` only. What a box carries and where it lives are decided when the module is
 lowered. `E160` is a type a box cannot hold (an `any`, a function type).
 
+A box takes no allocator: like `memref.alloc`, the op is policy-free. Lowering turns the allocation
+into a call to a pair of symbols (`@alloc` and `@free` by default, renamed by a lowering option), the
+way MLIR's lowering picks `malloc` and `free`. A front end that wants arenas or a context allocator
+emits ordinary `func.call`s and passes the allocator as a normal parameter; the IR has no allocator
+concept.
+
 ## `arith`
 
 ```text

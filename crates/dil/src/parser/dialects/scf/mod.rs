@@ -28,6 +28,7 @@ use crate::parser::{
 mod convert;
 mod cst_parser;
 mod dump;
+mod lower;
 
 #[derive(Debug, Default)]
 pub struct ScfDialect;
@@ -59,6 +60,14 @@ impl IrDialect for ScfDialect {
 
     fn as_converter(&self) -> Option<&dyn crate::parser::convert::dialect::IrConverter> {
         Some(self)
+    }
+
+    fn lowering_patterns(&self, to: &str, patterns: &mut crate::parser::rewrite::PatternSet) -> bool {
+        if to != "cf" {
+            return false;
+        }
+        lower::patterns(patterns);
+        true
     }
 
     fn dump(

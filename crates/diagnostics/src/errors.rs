@@ -555,6 +555,12 @@ pub mod diganostic_error {
             , help: ["a box holds a value that has a size and a type of its own"
                      "\nnot another " code("any") ", a function type, or a type that is unresolved"]
         };
+        NoLowering("E161", op: &str, to: &str) {
+            msg: [code(op) " is still here after lowering to " code(to)]
+            , help: ["lowering turns an op into ops of " code(to) " and removes it"
+                     "\nit survives when it sits outside the op it belongs to (a " code("scf.yield") " with no " code("scf.for") " around it)"
+                     "\nor when its dialect has no lowering to " code(to)]
+        };
         InvalidAffine("E105", why: &str) {
             msg: ["invalid affine expression: " val(why)]
         };

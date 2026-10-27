@@ -142,6 +142,11 @@ impl DialectRegistry {
         DialectId::INVALID
     }
 
+    /// The dialect called `name` (`"scf"`).
+    pub fn by_name(&self, name: &str) -> Option<ArcDialect> {
+        self.dialects.iter().find(|d| d.name() == name).map(Arc::clone)
+    }
+
     pub fn get_dialect(&self, id: DialectId) -> Option<ArcDialect> {
         if id.uid != self.uid {
             return None;

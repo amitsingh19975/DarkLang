@@ -80,6 +80,13 @@ pub trait IrDialect: std::fmt::Debug + Send + Sync + 'static {
         None
     }
 
+    /// Adds to `patterns` the rewrites that turn this dialect's ops into ops of dialect `to`
+    /// (`scf` lowering to `cf`). Returns false when the dialect does not lower to `to`. The
+    /// `lower-<from>-to-<to>` passes run them; each pattern removes the op it is rooted at.
+    fn lowering_patterns(&self, _to: &str, _patterns: &mut crate::parser::rewrite::PatternSet) -> bool {
+        false
+    }
+
     /// How the dialect checks the types of its ops, right after the structure is (see
     /// [`TypeVerify`](crate::parser::verify::TypeVerify)).
     fn as_type_verifier(&self) -> Option<&dyn crate::parser::verify::TypeVerify> {

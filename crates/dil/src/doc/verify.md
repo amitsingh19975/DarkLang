@@ -21,6 +21,22 @@ the copies smaller and likelier to be identical (which `specialize` then merges)
 does what only the real types make possible, such as folding arithmetic whose type was `T`. Optimizing is
 the part that grows (`cse`, `dce`, `mem2reg`, the `any` folds go in the round both pipelines share).
 
+## Lowering
+
+A lowering turns the ops of one dialect into ops of a simpler one, and fails if any are left. It is a
+pass by name, not part of the standard pipeline yet: `--pipeline 'lower-scf-to-cf, verify-structure'`.
+
+```text
+lower-scf-to-cf   scf.for and scf.while become blocks and branches; the values a loop carries are block arguments
+```
+
+Each dialect owns its rewrites (`IrDialect::lowering_patterns(to, patterns)`), and `LowerPass` runs them
+through `apply_conversion` (`parser::rewrite`): the patterns once, with no folding or cleanup, then an
+error (`E161`) for every op of the dialect that is still there. The patterns build with the `Rewriter`:
+`create_block`, `add_block_arg`, `inline_region_after` (move a region's blocks into the parent
+region), `split_block`, `create_at_end`, and `OpSpec::successor` for branches. An `scf.for` compares its
+counter signed (`slt`).
+
 `simplify` is two passes run as one walk: `target-eval` (`target.if` chains, and a function whose
 `target` attribute does not hold) and `fold-constants` (arithmetic on constants). Each stays
 available by name, and `--pipeline 'verify-structure, verify-types, target-eval, fold-constants, verify-dialects'`

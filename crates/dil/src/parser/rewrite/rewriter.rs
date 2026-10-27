@@ -10,11 +10,11 @@ use smallvec::SmallVec;
 use crate::parser::{
     ir::{
         context::Context,
-        ids::{AttrId, BlockId, OpId, TypeId, ValueId},
+        ids::{AttrId, BlockId, OpId, RegionId, TypeId, ValueId},
         module::Module,
         value::ValueDef,
     },
-    pass::Editor,
+    pass::{Editor, Place},
     rewrite::{matchers::Matchers, pattern::Outcome, worklist::Worklist},
 };
 
@@ -27,11 +27,19 @@ pub struct OpSpec {
     pub result_types: SmallVec<[TypeId; 2]>,
     /// `(key, attribute)`; attributes are interned ids, so copying a spec is cheap.
     pub attrs: SmallVec<[(&'static str, AttrId); 2]>,
+    /// Branch targets with the values passed to each (a terminator's successors).
+    pub successors: SmallVec<[(BlockId, SmallVec<[ValueId; 4]>); 2]>,
 }
 
 impl OpSpec {
     pub fn new(name: &'static str) -> Self {
-        OpSpec { name, operands: SmallVec::new(), result_types: SmallVec::new(), attrs: SmallVec::new() }
+        OpSpec {
+            name,
+            operands: SmallVec::new(),
+            result_types: SmallVec::new(),
+            attrs: SmallVec::new(),
+            successors: SmallVec::new(),
+        }
     }
 
     pub fn operand(mut self, v: ValueId) -> Self {
@@ -51,6 +59,12 @@ impl OpSpec {
 
     pub fn attr(mut self, key: &'static str, value: AttrId) -> Self {
         self.attrs.push((key, value));
+        self
+    }
+
+    /// A branch target and the values it takes as arguments.
+    pub fn successor(mut self, block: BlockId, args: &[ValueId]) -> Self {
+        self.successors.push((block, SmallVec::from_slice(args)));
         self
     }
 }
@@ -147,13 +161,25 @@ impl<'e, 'd> Rewriter<'e, 'd> {
 
     /// Makes an op before `anchor` and returns it. It is queued, so patterns see it next.
     pub fn create_before(&mut self, anchor: OpId, spec: OpSpec) -> OpId {
-        let new = self.editor.create_op_before(
+        self.create_at(Place::Before(anchor), spec)
+    }
+
+    /// Makes an op at the end of `block` (after its last op) and returns it.
+    pub fn create_at_end(&mut self, block: BlockId, spec: OpSpec) -> OpId {
+        self.create_at(Place::End(block), spec)
+    }
+
+    fn create_at(&mut self, place: Place, spec: OpSpec) -> OpId {
+        let successors: SmallVec<[(BlockId, &[ValueId]); 2]> =
+            spec.successors.iter().map(|(b, args)| (*b, args.as_slice())).collect();
+        let new = self.editor.create_op_at(
             self.ctx,
-            anchor,
+            place,
             spec.name,
             &spec.operands,
             &spec.result_types,
             &spec.attrs,
+            &successors,
         );
         self.touched.push(new);
         new
@@ -193,6 +219,47 @@ impl<'e, 'd> Rewriter<'e, 'd> {
     /// Splits the block holding `at` there (see `Editor::split_block`).
     pub fn split_block(&mut self, at: OpId) -> BlockId {
         self.editor.split_block(at)
+    }
+
+    // MARK: Blocks and regions
+
+    /// Makes an empty block in `region`, after `after` (first when `None`), with one argument per
+    /// type in `arg_types`; read them with [`Self::block_args`].
+    pub fn create_block(&mut self, region: RegionId, after: Option<BlockId>, arg_types: &[TypeId]) -> BlockId {
+        self.editor.create_block(region, after, arg_types)
+    }
+
+    /// Adds an argument to `block`. Every branch to it must pass a value for it.
+    pub fn add_block_arg(&mut self, block: BlockId, ty: TypeId) -> ValueId {
+        self.editor.add_block_arg(block, ty)
+    }
+
+    pub fn block_args(&self, block: BlockId) -> SmallVec<[ValueId; 4]> {
+        self.module().block(block).args.iter().copied().collect()
+    }
+
+    /// The blocks of `region`, first to last.
+    pub fn blocks_of(&self, region: RegionId) -> SmallVec<[BlockId; 4]> {
+        self.module().region(region).blocks.iter().copied().collect()
+    }
+
+    /// The last op of `block`, its terminator once it is finished.
+    pub fn terminator(&self, block: BlockId) -> Option<OpId> {
+        let tail = self.module().block_tail(block);
+        tail.is_valid().then_some(tail)
+    }
+
+    /// Moves the blocks of `from` into the region of `after`, right after it. Returns the first
+    /// block moved (the entry of `from`). The ops inside are queued.
+    pub fn inline_region_after(&mut self, from: RegionId, after: BlockId) -> Option<BlockId> {
+        let ops: SmallVec<[OpId; 8]> = self
+            .blocks_of(from)
+            .into_iter()
+            .flat_map(|b| self.module().block_ops(b).collect::<SmallVec<[OpId; 8]>>())
+            .collect();
+        let first = self.editor.inline_region_after(from, after);
+        self.touched.extend(ops);
+        first
     }
 
     // MARK: Driver side

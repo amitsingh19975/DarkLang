@@ -71,6 +71,15 @@ impl MutationLog {
     }
 }
 
+/// Where a new op goes.
+#[derive(Debug, Clone, Copy)]
+pub enum Place {
+    /// Just before this op.
+    Before(OpId),
+    /// At the end of this block (after its last op, so a branch made there ends it).
+    End(BlockId),
+}
+
 /// Wraps module so we can keep track of changes.
 pub struct Editor<'m> {
     module: &'m mut Module,
@@ -167,10 +176,26 @@ impl<'m> Editor<'m> {
         result_types: &[crate::parser::ir::ids::TypeId],
         attrs: &[(&str, AttrId)],
     ) -> OpId {
+        self.create_op_at(ctx, Place::Before(anchor), name, operands, result_types, attrs, &[])
+    }
+
+    /// [`Self::create_op_before`] at any [`Place`], for an op that ends in branches: `successors`
+    /// are the blocks it can go to, each with the values passed as that block's arguments.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_op_at(
+        &mut self,
+        ctx: &crate::parser::ir::context::Context,
+        place: Place,
+        name: &str,
+        operands: &[ValueId],
+        result_types: &[crate::parser::ir::ids::TypeId],
+        attrs: &[(&str, AttrId)],
+        successors: &[(BlockId, &[ValueId])],
+    ) -> OpId {
         use crate::parser::ir::{
             attr::AttrValue,
             dialect::dialect::ParseContext,
-            op::{Op, Use},
+            op::{Op, Successor, Use},
             value::Value,
         };
         let (spelling, dialect_id, flags) = match self.made.get(name) {
@@ -192,6 +217,14 @@ impl<'m> Editor<'m> {
         op.operands = operands
             .iter()
             .map(|&value| Use { value, span: TokenSpanIndex::INVALID })
+            .collect();
+        op.successors = successors
+            .iter()
+            .map(|&(block, args)| Successor {
+                block,
+                args: args.iter().map(|&value| Use { value, span: TokenSpanIndex::INVALID }).collect(),
+                span: TokenSpanIndex::INVALID,
+            })
             .collect();
         if !attrs.is_empty() {
             let items = attrs.iter().map(|&(key, value)| (self.module.intern_string(key), value)).collect();
@@ -225,12 +258,24 @@ impl<'m> Editor<'m> {
             self.module.value_mut(value).name = named;
             self.module.op_mut(id).results.push((value, TokenSpanIndex::INVALID));
         }
-        let scope = self.enclosing_op(anchor);
-        self.module.insert_op_before(anchor, id);
+        let scope = match place {
+            Place::Before(anchor) => {
+                let scope = self.enclosing_op(anchor);
+                self.module.insert_op_before(anchor, id);
+                scope
+            }
+            Place::End(block) => {
+                self.module.append_op(block, id);
+                self.block_scope(block)
+            }
+        };
         self.uses.add_op(self.module, id);
         let mut changes = ChangeSet::STRUCTURE | ChangeSet::SSA;
         if effects {
             changes |= ChangeSet::EFFECTS;
+        }
+        if flags.intersects(OpFlags::TERMINATOR | OpFlags::BRANCH) {
+            changes |= ChangeSet::CFG;
         }
         self.log.push(MutationEvent { changes, op: scope });
         id
@@ -465,6 +510,96 @@ impl<'m> Editor<'m> {
         let scope = self.module.region(region).parent;
         self.log.push(MutationEvent { changes: ChangeSet::STRUCTURE | ChangeSet::CFG, op: scope });
         new
+    }
+
+    /// The op whose region holds `block`.
+    fn block_scope(&self, block: BlockId) -> OpId {
+        self.module.region(self.module.block(block).parent).parent
+    }
+
+    /// A value named `<prefix><index>`, defined as argument `index` of `block`.
+    fn new_block_arg(&mut self, block: BlockId, ty: crate::parser::ir::ids::TypeId) -> ValueId {
+        use crate::parser::ir::value::Value;
+        let index = self.module.block(block).args.len() as u32;
+        let value = self.module.add_value(Value {
+            ty,
+            ty_span: TokenSpanIndex::INVALID,
+            def: ValueDef::BlockArg { block, index },
+            name: IdentifierId::INVALID,
+            name_span: TokenSpanIndex::INVALID,
+        });
+        let name = self.module.intern_ident(&format!("a{}", dark_lang_adt::arena::ArenaKey::index(value)));
+        self.module.value_mut(value).name = name;
+        self.module.block_mut(block).args.push(value);
+        value
+    }
+
+    /// Makes an empty block in `region` with one argument of each of `arg_types`, placed after
+    /// `after` (first in the region when `None`). The caller fills it and ends it with a terminator.
+    /// Logs `STRUCTURE | CFG | SSA`.
+    pub fn create_block(
+        &mut self,
+        region: RegionId,
+        after: Option<BlockId>,
+        arg_types: &[crate::parser::ir::ids::TypeId],
+    ) -> BlockId {
+        let block = self.module.add_block(Block {
+            label: self.fresh_label(region),
+            label_span: TokenSpanIndex::INVALID,
+            args: Default::default(),
+            head: OpId::INVALID,
+            tail: OpId::INVALID,
+            preds: vec![],
+            attrs: AttrId::INVALID,
+            parent: region,
+        });
+        let blocks = &mut self.module.region_mut(region).blocks;
+        let at = after
+            .and_then(|a| blocks.iter().position(|&b| b == a))
+            .map_or(0, |p| p + 1);
+        blocks.insert(at, block);
+        for &ty in arg_types {
+            self.new_block_arg(block, ty);
+        }
+        let scope = self.module.region(region).parent;
+        self.log.push(MutationEvent { changes: ChangeSet::STRUCTURE | ChangeSet::CFG | ChangeSet::SSA, op: scope });
+        block
+    }
+
+    /// Adds an argument of type `ty` to `block` and returns it. Branches to the block must pass a
+    /// value for it; the caller adds those.
+    pub fn add_block_arg(&mut self, block: BlockId, ty: crate::parser::ir::ids::TypeId) -> ValueId {
+        let value = self.new_block_arg(block, ty);
+        let scope = self.block_scope(block);
+        self.log.push(MutationEvent { changes: ChangeSet::SSA, op: scope });
+        value
+    }
+
+    /// Moves every block of `from` into the region that holds `after`, right after it, in order.
+    /// `from` stays, empty (erased with the op that owns it). Ops and values do not change, so
+    /// the use index stays valid. Returns the first block moved. Logs `STRUCTURE | CFG`.
+    pub fn inline_region_after(&mut self, from: RegionId, after: BlockId) -> Option<BlockId> {
+        let to = self.module.block(after).parent;
+        let moved = std::mem::take(&mut self.module.region_mut(from).blocks);
+        for &block in &moved {
+            self.module.block_mut(block).parent = to;
+        }
+        let blocks = &mut self.module.region_mut(to).blocks;
+        let at = blocks.iter().position(|&b| b == after).expect("a block is in its region") + 1;
+        blocks.insert_many(at, moved.iter().copied());
+        // two regions may both have a `bb1`: the text must stay unambiguous
+        for &block in &moved {
+            let label = self.module.block(block).label;
+            let clash = label.is_valid()
+                && self.module.region(to).blocks.iter().any(|&b| b != block && self.module.block(b).label == label);
+            if clash {
+                let fresh = self.fresh_label(to);
+                self.module.block_mut(block).label = fresh;
+            }
+        }
+        let scope = self.module.region(to).parent;
+        self.log.push(MutationEvent { changes: ChangeSet::STRUCTURE | ChangeSet::CFG, op: scope });
+        moved.first().copied()
     }
 
     /// A block label not used in `region` (`bb<n>`).
