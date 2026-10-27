@@ -89,6 +89,29 @@ pub fn core_has(arch: CpuArch, cpu: &str, feature: &str) -> Option<bool> {
     Some(set.binary_search(&index).is_ok())
 }
 
+/// The names of the processors LLVM has for the architecture, sorted.
+pub fn cpu_names(arch: CpuArch) -> Vec<&'static str> {
+    table_of(arch).map(|table| table.cpus.iter().map(|(name, _)| *name).collect()).unwrap_or_default()
+}
+
+/// The processors of the architecture that enable every one of `features`, the ones with the
+/// fewest features first (the oldest, plainest cores that have them).
+pub fn cores_with(arch: CpuArch, features: &[&str]) -> Vec<&'static str> {
+    let Some(table) = table_of(arch) else { return Vec::new() };
+    let wanted: Vec<u16> = match features.iter().map(|f| find_feature(table, f)).collect::<Option<Vec<_>>>() {
+        Some(indexes) => indexes,
+        None => return Vec::new(),
+    };
+    let mut found: Vec<(&'static str, usize)> = table
+        .cpus
+        .iter()
+        .filter(|(name, set)| !name.contains("generic") && wanted.iter().all(|i| set.binary_search(i).is_ok()))
+        .map(|(name, set)| (*name, set.len()))
+        .collect();
+    found.sort_by_key(|(_, size)| *size);
+    found.into_iter().map(|(name, _)| name).collect()
+}
+
 /// Whether the processor `cpu` is one LLVM has for the architecture.
 pub fn knows_cpu(arch: CpuArch, cpu: &str) -> bool {
     table_of(arch).is_some_and(|table| processor(table, cpu).is_some())

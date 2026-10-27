@@ -8,8 +8,8 @@ is a line-oriented text file the Rust side parses on first use:
     # spirv <major>.<minor> rev <revision>
     @enum StorageClass UniformConstant Input Uniform ...        value enum: one enumerant word
     @bits ImageOperands None Bias Lod ...                       bit enum: words, or a number
-    OpIAdd 128 IdResultType IdResult IdRef IdRef                an instruction: name, opcode, operands
-    OpSwitch 251 IdRef LiteralContextDependentNumber (LiteralInteger IdRef)*
+    OpIAdd 128 Arithmetic IdResultType IdResult IdRef IdRef     an instruction: name, opcode, class, operands
+    OpSwitch 251 Control-Flow IdRef IdRef (LiteralInteger IdRef)*
 
 An operand kind may end in `?` (zero or one) or `*` (any number); a parenthesised group repeats as a
 unit. A kind whose enumerants take parameters of their own (Decoration, ExecutionMode, ...) is written
@@ -53,7 +53,7 @@ def main() -> None:
             e = expand(o["kind"])
             q = o.get("quantifier", "")
             ops.append(e + q)
-        lines.append(f"{ins['opname']} {ins['opcode']} " + " ".join(ops))
+        lines.append(f"{ins['opname']} {ins['opcode']} {ins.get('class', 'Miscellaneous').replace(' ', '-')} " + " ".join(ops))
     OUT.write_text("\n".join(lines) + "\n")
     print(f"{OUT.name}: {len(g['instructions'])} instructions, {sum(1 for l in lines if l[0] == '@')} enums")
 

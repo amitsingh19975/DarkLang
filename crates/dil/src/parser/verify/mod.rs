@@ -22,5 +22,5 @@
 mod dialect;
 mod structural;
 
-pub use dialect::{DialectVerify, DialectVerifyPass, Severity, VerifyCx, VerifyOptions, report};
+pub use dialect::{DialectVerify, DialectVerifyPass, Severity, VerifyCx, VerifyOptions, report, report_diag, report_rich};
 pub use structural::StructuralVerifyPass;

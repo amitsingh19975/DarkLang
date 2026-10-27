@@ -25,7 +25,7 @@ fn expr_node(p: &Parsed) -> String {
         .children_of(dialect)
         .iter()
         .find_map(|c| match c {
-            CstChild::Node(n) => Some(*n),
+            CstChild::Node(n) => Some(n),
             CstChild::Token(_) => None,
         })
         .expect("an expression inside the dialect literal");

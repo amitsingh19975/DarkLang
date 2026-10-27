@@ -28,6 +28,13 @@
 //! fits its register class; the blob does not carry the information.
 
 use ahash::AHashMap;
+use dark_lang_diagnostics::{
+    annotated_string::AnnotatedString,
+    errors::{
+        Diag,
+        diganostic_error::{AsmImmediateRange, InstructionNeedsFeature, RegisterTooNarrow, UnknownCore},
+    },
+};
 use dark_lang_isa::{Given, Isa, OperandCheck};
 
 use crate::parser::{
@@ -39,7 +46,7 @@ use crate::parser::{
         operands::{AsmMem, AsmMemTerm, AsmOperand},
     },
     utils::closest_match,
-    verify::{DialectVerify, Severity, VerifyCx, report},
+    verify::{DialectVerify, Severity, VerifyCx, report, report_diag},
 };
 use super::{AsmDialect, structure};
 use dark_lang_features::cpu::CpuArch;
@@ -58,6 +65,45 @@ impl DialectVerify for AsmDialect {
 pub(super) const SPECIAL_CLOBBERS: &[&str] = &[
     "memory", "cc", "nzcv", "fpsr", "fpcr", "eflags", "flags", "mxcsr", "fflags", "frm", "vl", "vtype",
 ];
+
+/// The core the instructions of `block` are judged against, when there is one: the module's target
+/// for host code, with the block's own `cpu` attribute (`asm.block x86_64 attributes {cpu =
+/// "haswell"}`, code that runs only where the core is, picked at run time) taking the place of the
+/// module's core; device code (`ptx`, `amdgcn`) has no core but the one its `cpu` names
+/// (`attributes {cpu = "gfx942"}`), as the module's target is the host's. An unknown `cpu` is
+/// reported, with the nearest name LLVM has.
+fn block_core(cx: &VerifyCx<'_>, block: OpId, arch_name: &str) -> Option<dark_lang_features::target::TargetSpec> {
+    use dark_lang_features::target::TargetSpec;
+    let module = cx.module();
+    let target = &module.target;
+    let chip = str_attr(cx, block, "cpu");
+    let (arch, triple) = match arch_name {
+        "ptx" => (CpuArch::Nvptx64, "nvptx64-nvidia-cuda".to_owned()),
+        "amdgcn" => (CpuArch::Amdgcn, "amdgcn-amd-amdhsa".to_owned()),
+        host => match arch_matches(host, target.arch()) {
+            Some(true) => (target.arch(), target.triple.llvm_string()),
+            // not the target's (an architecture that survived without a guard is reported elsewhere)
+            _ => return None,
+        },
+    };
+    let Some(chip) = chip else {
+        // host code is the module's core; device code has none until a `cpu` names it
+        return if matches!(arch_name, "ptx" | "amdgcn") { None } else { Some(target.clone()) };
+    };
+    if !dark_lang_features::target_features::knows_cpu(arch, chip) {
+        let names = dark_lang_features::target_features::cpu_names(arch);
+        let mut help = AnnotatedString::builder();
+        if let Some((nearest, _)) = closest_match(chip, &names, 3) {
+            help = help.plain("did you mean ").code(nearest.to_owned()).plain("?\n");
+        }
+        help = help.emphasis("cores include  ").plain(names.iter().copied().take(8).collect::<Vec<_>>().join(", "));
+        let mut diag = UnknownCore::diag(chip, arch_name);
+        diag.help = Some(help.build());
+        report_diag(cx, block, Severity::Error, diag);
+        return None;
+    }
+    format!("{triple}:{chip}").parse::<TargetSpec>().ok()
+}
 
 /// Whether the host-family asm architecture `name` is the one `target` runs; `None` for device
 /// code (`ptx`, `amdgcn`, `spirv`), which has a target of its own that the module does not name.
@@ -94,39 +140,112 @@ fn clause_holds(target: &dark_lang_features::target::TargetSpec, clause: &str) -
     clause.split('|').any(|alternative| alternative.split('&').all(|feature| target.feature(feature) != Some(false)))
 }
 
-/// What the target lacks for the instruction, when no form of it is available: for each form, the
-/// clauses of its requirements the target does not meet, as the alternatives to choose between
-/// (`avx`, or `avx2`). `None` when some form is available.
-fn missing_requirement(target: &dark_lang_features::target::TargetSpec, isa: &Isa<'static>, forms: &[usize]) -> Option<String> {
-    let mut options: Vec<String> = Vec::new();
+/// What the target lacks for an instruction no form of which is available: the ways to get it,
+/// each a set of features to add (the plainest first).
+struct Missing {
+    options: Vec<Vec<String>>,
+}
+
+/// What the target lacks, when no form of the instruction is available; `None` when some form is.
+/// A form needs a feature from each clause it fails; the way to meet a clause is its plainest
+/// alternative, so an option is those picks together.
+fn missing_requirement(target: &dark_lang_features::target::TargetSpec, isa: &Isa<'static>, forms: &[usize]) -> Option<Missing> {
+    let mut options: Vec<Vec<String>> = Vec::new();
     for &form in forms {
-        let missing: Vec<String> = isa.instrs[form]
-            .features
-            .iter()
-            .copied()
-            .filter(|clause| !clause_holds(target, clause))
-            .map(|clause| {
-                let alternatives: Vec<String> = clause.split('|').map(|alt| alt.replace('&', "` and `")).collect();
-                format!("`{}`", alternatives.join("` or `"))
-            })
-            .collect();
-        if missing.is_empty() {
+        let mut option: Vec<String> = Vec::new();
+        for clause in isa.instrs[form].features.iter().copied().filter(|clause| !clause_holds(target, clause)) {
+            let plainest = clause.split('|').min_by_key(|alt| alt.split('&').count()).unwrap_or(clause);
+            for feature in plainest.split('&') {
+                if target.feature(feature) != Some(true) && !option.iter().any(|f| f == feature) {
+                    option.push(feature.to_owned());
+                }
+            }
+        }
+        if option.is_empty() {
             return None;
         }
-        let option = missing.join(" and ");
+        option.sort();
         if !options.contains(&option) {
             options.push(option);
         }
     }
-    // the few the instruction most often needs: the table can list a dozen encodings of one mnemonic
-    options.sort_by_key(|option| option.len());
-    let more = options.len().saturating_sub(4);
-    options.truncate(4);
-    let mut text = options.join(", or ");
-    if more > 0 {
-        text.push_str(&format!(", or {more} more"));
+    // the plainest way first: the fewest features, then the one most cores have (the older, better
+    // known feature), so the suggestion is `fma` and not an AVX-512 extension that implies it
+    let arch = target.arch();
+    let reach = |option: &Vec<String>| {
+        let names: Vec<&str> = option.iter().map(String::as_str).collect();
+        dark_lang_features::target_features::cores_with(arch, &names).len()
+    };
+    let mut keyed: Vec<(usize, usize, Vec<String>)> = options.into_iter().map(|o| (o.len(), usize::MAX - reach(&o), o)).collect();
+    keyed.sort();
+    Some(Missing { options: keyed.into_iter().map(|(_, _, o)| o).collect() })
+}
+
+/// The finding for an instruction the target cannot run, written to be read: a short message, and
+/// help that says where the target stands, what would do, and three ways to get there, with the
+/// names, the commands and the headings each in their own style.
+fn unavailable_message(
+    mnemonic: &str,
+    target: &dark_lang_features::target::TargetSpec,
+    missing: &Missing,
+) -> Diag {
+    let plainest = &missing.options[0];
+    let mut diag = InstructionNeedsFeature::diag(mnemonic, &plainest.join(" and "));
+
+    let triple = target.triple.llvm_string();
+    let core = target.cpu.as_str();
+    let wanted: Vec<&str> = plainest.iter().map(String::as_str).collect();
+    let mut cores = dark_lang_features::target_features::cores_with(target.arch(), &wanted);
+    // the names people know first: LLVM also lists aliases (`core_2nd_gen_avx`, `corei7-avx`)
+    cores.sort_by_key(|name| name.contains('_') || name.starts_with("core"));
+    let feature_list = plainest.iter().map(|f| format!("+{f}")).collect::<Vec<_>>().join(",");
+    let guard = plainest.iter().map(|f| format!("feature = \"{f}\"")).collect::<Vec<_>>().join(", ");
+
+    let mut h = AnnotatedString::builder()
+        .strong("target  ")
+        .code(triple.clone())
+        .dimmed(format!("  ·  core {core}\n"));
+    if missing.options.len() > 1 {
+        h = h.plain("\n").strong("needs one of\n");
+        for (i, option) in missing.options.iter().take(4).enumerate() {
+            h = h.plain("  ");
+            for (k, feature) in option.iter().enumerate() {
+                if k > 0 {
+                    h = h.dimmed(" + ");
+                }
+                h = h.identifier(feature.clone());
+            }
+            h = if i == 0 { h.dimmed("   ← simplest\n") } else { h.plain("\n") };
+        }
+        if missing.options.len() > 4 {
+            h = h.dimmed(format!("  … and {} more\n", missing.options.len() - 4));
+        }
     }
-    Some(text)
+    h = h.plain("\n").strong("three ways out\n");
+    h = h
+        .strong("  1 ")
+        .emphasis("use a core that has it\n")
+        .plain("    ")
+        .code(format!("--target {triple}:{}", cores.first().copied().unwrap_or("<core>")))
+        .plain("\n");
+    if cores.len() > 1 {
+        h = h.dimmed(format!("    also: {}\n", cores.iter().skip(1).take(3).copied().collect::<Vec<_>>().join(", ")));
+    }
+    h = h
+        .strong("  2 ")
+        .emphasis("switch the feature on for this core\n")
+        .plain("    ")
+        .code(format!("--target {triple}:{core},{feature_list}"))
+        .plain("\n");
+    h = h
+        .strong("  3 ")
+        .emphasis("keep the code for targets that have it\n")
+        .plain("    wrap the block in ")
+        .code(format!("target.is {{{guard}}}"))
+        .plain("\n    or tag its function ")
+        .code(format!("#{{target = {{{guard}}}}}"));
+    diag.help = Some(h.build());
+    diag
 }
 
 /// What to say about a register that does not exist: the nearest real one, and how they look.
@@ -241,13 +360,19 @@ fn verify_block(cx: &VerifyCx<'_>, block: OpId) {
         }
     };
 
+    // the core the instructions are judged against, when it is known
+    let core = block_core(cx, block, arch_name);
+
     let Some(&region) = module.op(block).regions.first() else { return };
+    if table.is_none() {
+        structure::check_block(cx, block, arch.as_ref(), region);
+    }
     let mut labels: AHashMap<&str, OpId> = AHashMap::new();
     for &b in &module.region(region).blocks {
         for op in module.block_ops(b) {
             match module.get_string(module.op(op).name) {
                 "asm.inst" => match table {
-                    Some((isa_arch, isa)) => check_instruction(cx, op, arch.as_ref(), isa_arch, isa, &virtuals, strict),
+                    Some((isa_arch, isa)) => check_instruction(cx, op, arch.as_ref(), isa_arch, isa, &virtuals, strict, core.as_ref()),
                     None => structure::check_instruction(cx, op, arch.as_ref(), &plain_virtuals),
                 },
                 "asm.label" => {
@@ -278,8 +403,13 @@ fn check_bindings(cx: &VerifyCx<'_>, block: OpId, arch: &IsaArch, isa: &Isa<'sta
     let mut bound_inputs: Vec<&str> = Vec::new();
 
     for (key, is_input) in [("inputs", true), ("outputs", false)] {
-        for entry in list_attr(cx, block, key).unwrap_or(&[]) {
+        for (position, entry) in list_attr(cx, block, key).unwrap_or(&[]).iter().enumerate() {
             let Some((reg, class)) = binding(cx, entry) else { continue };
+            // the type of what is bound: the operand an `ins` entry takes, the result an `outs` entry is
+            let ty = {
+                let op = cx.module().op(block);
+                if is_input { op.operands.get(position).map(|u| cx.module().value(u.value).ty) } else { op.results.get(position).map(|(v, _)| cx.module().value(*v).ty) }
+            };
             if let Some(name) = reg.strip_prefix('$') {
                 let Some(word) = class else {
                     report(
@@ -301,6 +431,9 @@ fn check_bindings(cx: &VerifyCx<'_>, block: OpId, arch: &IsaArch, isa: &Isa<'sta
                     );
                     continue;
                 };
+                if let Some(ty) = ty {
+                    check_width(cx, block, reg, class_bits(isa.reg_classes[index].name), ty);
+                }
                 // an `outs` entry may name a virtual register an `ins` entry declared
                 match virtuals.insert(reg, index) {
                     Some(previous) if is_input && previous != index => {
@@ -316,6 +449,9 @@ fn check_bindings(cx: &VerifyCx<'_>, block: OpId, arch: &IsaArch, isa: &Isa<'sta
                     report(cx, block, Severity::Error, format!("`{reg}` is not a register of this architecture"), Some(register_help(arch, reg)));
                     continue;
                 }
+                if let Some(ty) = ty {
+                    check_width(cx, block, reg, register_bits(isa, reg), ty);
+                }
                 if is_input {
                     if bound_inputs.contains(&reg) {
                         report(cx, block, Severity::Error, format!("the register `{reg}` is bound twice as an input"), Some("a register holds one input: bind each register once, or use a virtual register (`ins(gp64 $a = %a)`) and let the allocator choose".into()));
@@ -326,6 +462,51 @@ fn check_bindings(cx: &VerifyCx<'_>, block: OpId, arch: &IsaArch, isa: &Isa<'sta
         }
     }
     virtuals
+}
+
+/// The width a register class holds, from its name: the first run of digits (`GPR64`, `GR32_NOREX`,
+/// `VReg_128`). `None` for a class that names none (`GPR` on RISC-V is as wide as the machine).
+fn class_bits(class: &str) -> Option<u32> {
+    let start = class.find(|c: char| c.is_ascii_digit())?;
+    class[start..].split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
+}
+
+/// The widest class the register is in, in bits; `None` when it is in none that says (or is not
+/// in the table under that name: NEON's `v0` is stored as `q0`, `d0`, ...).
+fn register_bits(isa: &Isa<'static>, reg: &str) -> Option<u32> {
+    isa.reg_classes
+        .iter()
+        .filter(|class| class.regs.iter().any(|r| r.eq_ignore_ascii_case(reg)))
+        .filter_map(|class| class_bits(class.name))
+        .max()
+}
+
+/// How many bits a value of the type takes, when it is a plain scalar.
+fn type_bits(ctx: &crate::parser::ir::context::Context, ty: crate::parser::ir::ids::TypeId) -> Option<u32> {
+    use crate::parser::ir::types::{FloatKind, Type};
+    match ctx.get_type(ty)? {
+        Type::Integer(bits) => Some(*bits),
+        Type::Float(kind) => Some(match kind {
+            FloatKind::F16 | FloatKind::BF16 => 16,
+            FloatKind::F32 => 32,
+            FloatKind::F64 => 64,
+            FloatKind::F80 => 80,
+            FloatKind::F128 | FloatKind::PpcF128 => 128,
+        }),
+        _ => None,
+    }
+}
+
+/// A value must fit the register it is bound to: `i64` in `w0` (32 bits) loses half of it. A value
+/// narrower than the register is fine (the rest is the block's to ignore).
+fn check_width(cx: &VerifyCx<'_>, block: OpId, reg: &str, reg_bits: Option<u32>, ty: crate::parser::ir::ids::TypeId) {
+    let (Some(have), Some(want)) = (reg_bits, type_bits(cx.ctx(), ty)) else { return };
+    if want <= have {
+        return;
+    }
+    let mut shown = String::new();
+    let _ = crate::parser::ir::dumper::Writer::new(&mut shown).write_type(cx.ctx(), cx.module(), ty);
+    report_diag(cx, block, Severity::Error, RegisterTooNarrow::diag(reg, have, &shown, want));
 }
 
 fn check_clobbers(cx: &VerifyCx<'_>, block: OpId, arch: &IsaArch) {
@@ -392,6 +573,7 @@ fn check_instruction(
     isa: &Isa<'static>,
     virtuals: &AHashMap<&'static str, usize>,
     strict: bool,
+    core: Option<&dark_lang_features::target::TargetSpec>,
 ) {
     let (module, _diagnostics) = (cx.module(), cx.diagnostics());
     // what only the table says: an error when strict, a warning otherwise
@@ -487,22 +669,36 @@ fn check_instruction(
     };
 
     // the instruction must exist on the target's core: LLVM's table says which features it needs
-    let target = &cx.module().target;
-    if arch_matches(arch.name(), target.arch()) == Some(true) {
-        if let Some(needs) = missing_requirement(target, isa, isa.forms(key)) {
-            finding(
-                format!("`{written}` needs {needs}, which the target `{target}` does not have"),
-                Some(format!(
-                    "guard the block with `target.is {{feature = \"...\"}}` (or a `target` function attribute), or compile for a core that has it: `--target {triple}:<core>` or `--target {triple}:generic,+<feature>`",
-                    triple = target.triple.llvm_string()
-                )),
-            );
+    if let Some(target) = core {
+        if let Some(missing) = missing_requirement(target, isa, isa.forms(key)) {
+            report_diag(cx, inst, severity, unavailable_message(written, target, &missing));
         }
     }
 
     // an instruction may be written without its operands when they are implicit (`ret`, `movsb`)
     if given.is_empty() {
         return;
+    }
+    // immediates: one operand of the text per operand of a form, so positions line up
+    if operands.iter().all(|o| matches!(o, AsmOperand::Reg(..) | AsmOperand::Imm { .. })) {
+        let values: Vec<Option<i128>> = operands
+            .iter()
+            .map(|o| match o {
+                AsmOperand::Imm { id, neg, .. } => module.get_int(*id).map(|v| if *neg { -v } else { v }),
+                _ => None,
+            })
+            .collect();
+        if let Some((position, range, value)) = isa.immediate_out_of_range(key, &values) {
+            let (lo, hi) = range.bounds();
+            let step = if range.scale_log2 > 0 { format!(", in steps of {}", 1u32 << range.scale_log2) } else { String::new() };
+            report_diag(
+                cx,
+                inst,
+                severity,
+                AsmImmediateRange::diag(&mnemonic, position + 1, &value.to_string(), &lo.to_string(), &hi.to_string(), &step),
+            );
+            return;
+        }
     }
     match isa.check_operands(key, &given) {
         OperandCheck::Ok | OperandCheck::UnknownMnemonic => {}
@@ -586,7 +782,7 @@ mod tests {
     fn flatten(report: &str) -> String {
         report
             .chars()
-            .map(|c| if "│╭╮╰╯─┤├┆┌┐└┘┬┴┼╎".contains(c) { ' ' } else { c })
+            .map(|c| if "│╭╮╰╯─┤├┆┌┐└┘┬┴┼╎`".contains(c) { ' ' } else { c })
             .collect::<String>()
             .split_whitespace()
             .collect::<Vec<_>>()
@@ -609,8 +805,8 @@ mod tests {
     fn rejected_by(pass: DialectVerifyPass, src: &str, target: CpuArch, needle: &str) {
         let (report, ok) = verify(src, target, pass);
         assert!(!ok, "expected an error containing `{needle}`");
-        let flat = flatten(&report);
-        assert!(flat.contains(needle), "wanted `{needle}` in:\n{report}");
+        let (flat, needle_plain) = (flatten(&report), needle.replace('`', ""));
+        assert!(flat.contains(&needle_plain), "wanted `{needle}` in:\n{report}");
     }
 
     #[test]
@@ -683,7 +879,7 @@ mod tests {
         // a mnemonic the table lacks: the forms of the nearest one
         let (report, _) = verify("asm.block aarch64 { addd x0, x0, x1 }", CpuArch::AArch64, DialectVerifyPass::new());
         let flat = flatten(&report);
-        assert!(flat.contains("did you mean `add") && flat.contains("forms in the instruction table"), "{report}");
+        assert!(flat.contains("did you mean add") && flat.contains("forms in the instruction table"), "{report}");
     }
 
     #[test]
@@ -740,7 +936,7 @@ mod tests {
     }
     #[test]
     fn device_architectures_are_checked_against_their_tables() {
-        clean("asm.block ptx ins(b32 $a = %a, b32 $b = %b) outs(b32 $r : i32) {\n  add.s32 $r, $a, $b\n}", CpuArch::X86_64);
+        clean("asm.block ptx ins(b64 $a = %a, b64 $b = %b) outs(b32 $r : i32) {\n  add.s32 $r, $a, $b\n}", CpuArch::X86_64);
         // PTX registers are declared by the program: any `%name` is one
         clean("asm.block ptx ins(%f1 = %a, %f2 = %b) outs(%f3 : i32) {\n  add.s32 %f3, %f1, %f2\n  mov.u32 %f3, %tid.x\n}", CpuArch::X86_64);
         rejected("asm.block ptx ins(f33 $a = %a) { membar.gl }", CpuArch::X86_64, "`f33` is not a register class");
@@ -754,8 +950,8 @@ mod tests {
         rejected_strict("asm.block ptx { add.s32 %r1, %r2 }", CpuArch::X86_64, "takes");
 
         clean("asm.block amdgcn { s_endpgm }", CpuArch::X86_64);
-        clean("asm.block amdgcn ins(v0 = %a, s2 = %b) outs(v1 : i32) { v_add_f32 v1, v0, vcc }", CpuArch::X86_64);
-        clean("asm.block amdgcn ins(vgpr32 $a = %a) outs(vgpr32 $r : i32) { v_mov_b32 $r, $a }", CpuArch::X86_64);
+        clean("asm.block amdgcn ins(v[0:1] = %a, s[2:3] = %b) outs(v1 : i32) { v_add_f32 v1, v0, vcc }", CpuArch::X86_64);
+        clean("asm.block amdgcn ins(vgpr64 $a = %a) outs(vgpr32 $r : i32) { v_mov_b32 $r, $a }", CpuArch::X86_64);
         rejected("asm.block amdgcn ins(q0 = %a) { s_endpgm }", CpuArch::X86_64, "`q0` is not a register");
         rejected("asm.block amdgcn ins(v0 = %a, v0 = %b) { s_endpgm }", CpuArch::X86_64, "bound twice");
         rejected("asm.block amdgcn ins(gp64 $a = %a) { s_endpgm }", CpuArch::X86_64, "`gp64` is not a register class");
@@ -768,7 +964,7 @@ mod tests {
         // result first, as the SPIR-V assembler writes it, and in the operand order of the grammar
         clean("asm.block spirv ins(%x = %a, %y = %b) outs(%sum : i32) {\n  %int = OpTypeInt 32 1\n  %sum = OpIAdd %int %x %y\n}", CpuArch::X86_64);
         clean("asm.block spirv { OpTypeInt %int, 32, 1\n OpIAdd %int, %r, %int, %int }", CpuArch::X86_64);
-        clean("asm.block spirv { %p = OpTypePointer Function %t\n OpStore %p %v\n OpDecorate %v Location 0 }", CpuArch::X86_64);
+        clean("asm.block spirv ins(%t = %a, %v = %b) { %p = OpTypePointer Function %t\n OpStore %p %v\n OpDecorate %v Location 0 }", CpuArch::X86_64);
         rejected("asm.block spirv { %r = OpIAdd %t %a }", CpuArch::X86_64, "takes at least 4");
         rejected("asm.block spirv { %r = OpIAdd %t %a 7 }", CpuArch::X86_64, "operand 4 of `OpIAdd` should be an id");
         rejected("asm.block spirv { %r = OpStore %p %v }", CpuArch::X86_64, "has no result");
@@ -794,9 +990,14 @@ mod tests {
         // a SIMD instruction on a target that has no SIMD beyond the baseline
         let fma = "asm.block x86_64 { vfmadd231ps ymm0, ymm1, ymm2, ymm3 }";
         let report = on("x86_64-unknown-linux-gnu", fma);
-        assert!(report.contains("`vfmadd231ps` needs `fma`"), "{report}");
+        assert!(report.contains("vfmadd231ps needs fma, which this target does not have"), "{report}");
         assert!(report.contains("does not have"), "{report}");
-        assert!(report.contains("--target x86_64-unknown-linux-gnu:generic,+<feature>"), "{report}");
+        // the help teaches: where the target stands, what would do, three ways out
+        assert!(report.contains("target x86_64-unknown-linux-gnu · core generic"), "{report}");
+        assert!(report.contains("needs one of") && report.contains("← simplest"), "{report}");
+        assert!(report.contains("three ways out"), "{report}");
+        assert!(report.contains("--target x86_64-unknown-linux-gnu:generic,+fma"), "{report}");
+        assert!(report.contains("target.is {feature = \"fma\"}"), "{report}");
         // the core, or a feature asked for, has it
         assert!(!on("x86_64-unknown-linux-gnu:haswell", fma).contains("needs"), "haswell has fma");
         assert!(!on("x86_64-unknown-linux-gnu:generic,+fma", fma).contains("needs"));
@@ -806,7 +1007,7 @@ mod tests {
 
         // AArch64: LSE atomics and the dot product are features, not the baseline
         let atomics = "asm.block aarch64 { ldadd x0, x1, [x2] }";
-        assert!(on("aarch64-unknown-linux-gnu", atomics).contains("`ldadd` needs `lse`"));
+        assert!(on("aarch64-unknown-linux-gnu", atomics).contains("ldadd needs lse, which this target does not have"));
         assert!(!on("aarch64-apple-darwin:apple-m4", atomics).contains("needs"), "apple-m4 has lse");
         assert!(!on("aarch64-unknown-linux-gnu", "asm.block aarch64 { add x0, x1, x2 }").contains("needs"));
 
@@ -814,6 +1015,74 @@ mod tests {
         assert!(!on("x86_64-unknown-linux-gnu", "asm.block amdgcn { s_endpgm }").contains("needs"));
         // and strictness makes it an error
         let strict = verify_spec(fma, spec("x86_64-unknown-linux-gnu"), DialectVerifyPass::new().strict());
-        assert!(!strict.1 && flatten(&strict.0).contains("needs `fma`"));
+        assert!(!strict.1 && flatten(&strict.0).contains("needs fma, which this target does not have"));
+    }
+
+    /// A block can name its own core, and device code needs one.
+    #[test]
+    fn a_block_can_name_the_core_it_runs_on() {
+        let on = |text: &str, src: &str| -> String {
+            flatten(&verify_spec(src, text.parse().unwrap(), DialectVerifyPass::new()).0)
+        };
+        let host = "x86_64-unknown-linux-gnu";
+        // the module's core lacks fma; a block for a core that has it is fine
+        let plain = "asm.block x86_64 { vfmadd231ps ymm0, ymm1, ymm2, ymm3 }";
+        let named = "asm.block x86_64 attributes {cpu = \"haswell\"} { vfmadd231ps ymm0, ymm1, ymm2, ymm3 }";
+        assert!(on(host, plain).contains("needs fma, which this target does not have"));
+        assert!(!on(host, named).contains("needs"), "{}", on(host, named));
+        let odd = "asm.block x86_64 attributes {cpu = \"haswel\"} { nop }";
+        let report = on(host, odd);
+        assert!(report.contains("haswel is not a core") && report.contains("did you mean haswell"), "{report}");
+
+        // device code is judged against the chip it names, and against nothing without one
+        let mfma = |chip: &str| format!("asm.block amdgcn attributes {{cpu = \"{chip}\"}} {{ v_accvgpr_read_b32 v0, a0 }}");
+        let bare = "asm.block amdgcn { v_accvgpr_read_b32 v0, a0 }";
+        assert!(!on(host, bare).contains("needs"), "no chip named: nothing is known");
+        assert!(!on(host, &mfma("gfx942")).contains("needs"), "{}", on(host, &mfma("gfx942")));
+        assert!(on(host, &mfma("gfx1100")).contains("needs mai-insts, which this target does not have"), "{}", on(host, &mfma("gfx1100")));
+        assert!(on(host, &mfma("gfx9999")).contains("is not a core of LLVM's amdgcn table"));
+    }
+
+    #[test]
+    fn spirv_ids_are_defined_before_they_are_used() {
+        let on = |src: &str| flatten(&verify(src, CpuArch::X86_64, DialectVerifyPass::new()).0);
+        // defined by an earlier instruction, or bound by `ins`
+        assert!(!on("asm.block spirv ins(%x = %a) outs(%s : i32) {\n %int = OpTypeInt 32 1\n %s = OpIAdd %int %x %x\n}").contains("nothing defines"));
+        // never defined anywhere
+        let report = on("asm.block spirv { %int = OpTypeInt 32 1\n %s = OpIAdd %int %x %x }");
+        assert!(report.contains("%x is used, but nothing defines it"), "{report}");
+        // defined, but further down: a warning for an instruction that needs it first
+        let report = on("asm.block spirv { %s = OpIAdd %int %int %int\n %int = OpTypeInt 32 1 }");
+        assert!(report.contains("%int is used before the instruction that defines it"), "{report}");
+        // names and annotations come before what they name
+        let report = on("asm.block spirv { OpDecorate %s RelaxedPrecision\n OpName %s, \"sum\"\n %int = OpTypeInt 32 1\n %s = OpIAdd %int %int %int }");
+        assert!(!report.contains("before the instruction"), "{report}");
+        // a result the block declares must be made by it
+        let report = on("asm.block spirv outs(%missing : i32) { %int = OpTypeInt 32 1 }");
+        assert!(report.contains("%missing is declared as a result by outs(...), but no instruction in the block defines it"), "{report}");
+    }
+
+    #[test]
+    fn a_bound_value_must_fit_its_register() {
+        // 64-bit values in 64-bit registers, narrower values in wider ones
+        clean("asm.block aarch64 ins(x0 = %a) outs(x0 : i64) { add x0, x0, x0 }", CpuArch::AArch64);
+        clean("asm.block aarch64 ins(x0 = %a) outs(w0 : i32) { add w0, w0, w0 }", CpuArch::AArch64);
+        clean("asm.block x86_64 ins(rax = %a) outs(eax : i32) { mov eax, eax }", CpuArch::X86_64);
+        // i64 in a 32-bit register, and a 32-bit result read from nothing wider than 16
+        rejected("asm.block aarch64 ins(w0 = %a) { nop }", CpuArch::AArch64, "`w0` holds 32 bits, but the value bound to it is `i64`, 64 bits");
+        rejected("asm.block x86_64 outs(ax : i64) { nop }", CpuArch::X86_64, "`ax` holds 16 bits");
+        // a virtual register: the class is the width
+        rejected("asm.block aarch64 ins(gp32 $a = %a) { add $a, $a, $a }", CpuArch::AArch64, "holds 32 bits");
+        clean("asm.block aarch64 ins(gp64 $a = %a) { add $a, $a, $a }", CpuArch::AArch64);
+    }
+
+    #[test]
+    fn an_immediate_must_fit_the_encoding() {
+        clean("asm.block riscv64 outs(a0 : i64) { addi a0, a0, 2047 }", CpuArch::RiscV64);
+        clean("asm.block riscv64 outs(a0 : i64) { addi a0, a0, -2048 }", CpuArch::RiscV64);
+        rejected_strict("asm.block riscv64 outs(a0 : i64) { addi a0, a0, 2048 }", CpuArch::RiscV64, "operand 3 of `addi` is `2048`, but it only holds `-2048` to `2047`");
+        rejected_strict("asm.block riscv64 outs(a0 : i64) { lui a0, 1048576 }", CpuArch::RiscV64, "only holds `0` to `1048575`");
+        // x86 immediates are not ranged: the assembler picks the encoding
+        clean("asm.block x86_64 outs(eax : i32) { mov eax, 100000 }", CpuArch::X86_64);
     }
 }

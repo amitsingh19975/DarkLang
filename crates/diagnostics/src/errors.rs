@@ -381,5 +381,52 @@ pub mod diganostic_error {
         ConstraintNotSatisfied("E103", arg: &str, param: &str, constraint: &str) {
             msg: [code(arg) " does not satisfy " code(constraint) ", the constraint of " code(param)]
         };
+        InstructionNeedsFeature("E109", mnemonic: &str, features: &str) {
+            msg: [code(mnemonic) " needs " ident(features) ", which this target does not have"]
+        };
+        UnknownCore("E110", core: &str, arch: &str) {
+            msg: [code(core) " is not a core of LLVM's " val(arch) " table"]
+        };
+        RegisterTooNarrow("E111", reg: &str, have: u32, ty: &str, want: u32) {
+            msg: [code(reg) " holds " expected(have) " bits, but the value bound to it is " found(ty) ", " found(want) " bits"]
+            , help: ["use a register of at least the value's width, or narrow the value before the block"]
+        };
+        SpirvUndefinedId("E112", name: &str) {
+            msg: [code(name) " is used, but nothing defines it"]
+            , help: ["bind it with " code("ins(%name = %v)") ", or define it with " code("%name = Op...") " earlier in the block"]
+        };
+        SpirvIdBeforeDefinition("E113", name: &str) {
+            msg: [code(name) " is used before the instruction that defines it"]
+            , help: ["an instruction like this needs its ids defined first; move the definition up"]
+        };
+        SpirvResultNeverDefined("E114", name: &str) {
+            msg: [code(name) " is declared as a result by " code("outs(...)") ", but no instruction in the block defines it"]
+        };
+        SpirvOperandCount("E115", mnemonic: &str, wanted: &str, found: usize, signature: &str) {
+            msg: [code(mnemonic) " takes " expected(wanted) " operand(s), found " found(found)]
+            , help: ["the operands, in the grammar's order: " val(signature)]
+        };
+        SpirvOperandKind("E116", mnemonic: &str, position: usize, expected: &str) {
+            msg: ["operand " val(position) " of " code(mnemonic) " should be " expected(expected)]
+        };
+        SpirvBadEnumerant("E117", word: &str, kind: &str, options: &str) {
+            msg: [code(word) " is not a value of " ident(kind)]
+            , help: [val(options)]
+        };
+        SpirvNoResult("E118", mnemonic: &str) {
+            msg: [code(mnemonic) " has no result"]
+            , help: ["write it without " code("%name =")]
+        };
+        SpirvUnknownOpcode("E119", mnemonic: &str) {
+            msg: [code(mnemonic) " is not a SPIR-V instruction this check knows"]
+            , help: ["an extension may add it, or it is a misspelling (the grammar is SPIR-V 1.6)"]
+        };
+        AsmImmediateRange("E121", mnemonic: &str, position: usize, value: &str, lo: &str, hi: &str, step: &str) {
+            msg: ["operand " val(position) " of " code(mnemonic) " is " found(value) ", but it only holds " expected(lo) " to " expected(hi) val(step)]
+            , help: ["the encoding has a fixed number of bits for it" "\nuse a value in range, or put the value in a register first"]
+        };
+        SpirvIdSyntax("E120", mnemonic: &str, position: usize, found: &str) {
+            msg: ["operand " val(position) " of " code(mnemonic) " should be an id written " code("%name") ", found " found(found)]
+        };
     }
 }

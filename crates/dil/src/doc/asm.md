@@ -220,12 +220,20 @@ The dialect verifier (`verify-dialects`, the last pass of the standard pipeline:
   is known about for the target is taken as present, so an instruction is never called
   unavailable for a reason that cannot be checked, and device code (`ptx`, `amdgcn`) is not
   judged against the module's target, which is not its own;
+- a block for `ptx` or `amdgcn` may name its chip with a `cpu` attribute, and its instructions are
+  judged against that chip's features (an unknown chip is an error);
+- a bound value fits its register: an `i64` cannot be bound to a 32-bit register (`w0`, `eax`, a `gp32`
+  class). A width the table does not know is not checked;
+- an immediate fits the encoding, where LLVM's operand class says how many bits it has
+  (`addi a0, a0, 2048` on RISC-V holds `-2048` to `2047`; `lui` holds `0` to `1048575`). This is
+  generated for RISC-V and AArch64; x86 immediates are not ranged, because the assembler picks the
+  encoding;
 - labels are not defined twice.
 
 A finding only the table makes (an unknown mnemonic, an operand count) is a warning unless the run
 is strict, because the tables list encodings and not the aliases an assembler also takes. Every
-finding says how to write it right. Not checked: features against the target CPU, immediate ranges,
-and how well a bound value's type fits its register class.
+finding says how to write it right. Not checked: immediates on architectures other than RISC-V
+and AArch64, and operands the text writes as memory or shifts.
 
 Tables are generated from LLVM's TableGen data (`crates/isa/isa_gen`), so they are as complete as
 LLVM's instruction definitions; two architectures need a note. PTX registers are declared by the
@@ -253,8 +261,9 @@ OpDecorate %sum Location 0          after an enumerant with parameters the rest 
 ```
 
 Checked: the opcode (a warning if unknown, since extensions add opcodes), the operand count, the kind of
-each operand (an id, an integer, a string, a value of the enum), and that an instruction without a result
-is not given one. Not checked: that an id is defined before its use, types, capabilities and extensions,
+each operand (an id, an integer, a string, a value of the enum), that an instruction without a result
+is not given one, and that an id is defined before its use (an id nothing defines is an error; a forward
+use is a warning, as only some instructions allow it) and that every result is defined. Not checked: types, capabilities and extensions,
 the module layout, and extended instruction sets (`OpExtInst`).
 
 ## Interpreter, VM, JIT

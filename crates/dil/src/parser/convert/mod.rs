@@ -283,7 +283,7 @@ impl Converter<'_> {
         self.cst.node(node).kind
     }
 
-    fn children(&self, node: NodeId) -> &[CstChild] {
+    fn children(&self, node: NodeId) -> crate::parser::cst::Children<'_> {
         self.cst.children_of(node)
     }
 
@@ -291,7 +291,7 @@ impl Converter<'_> {
         self.children(node)
             .iter()
             .filter_map(|c| match c {
-                CstChild::Node(n) => Some(*n),
+                CstChild::Node(n) => Some(n),
                 CstChild::Token(_) => None,
             })
             .collect()
@@ -301,7 +301,7 @@ impl Converter<'_> {
         self.children(node)
             .iter()
             .filter_map(|c| match c {
-                CstChild::Token(t) => Some(*t),
+                CstChild::Token(t) => Some(t),
                 CstChild::Node(_) => None,
             })
             .collect()
@@ -309,7 +309,7 @@ impl Converter<'_> {
 
     fn find(&self, node: NodeId, kind: NodeKind) -> Option<NodeId> {
         self.children(node).iter().find_map(|c| match c {
-            CstChild::Node(n) if self.kind(*n) == kind => Some(*n),
+            CstChild::Node(n) if self.kind(n) == kind => Some(n),
             _ => None,
         })
     }
@@ -329,7 +329,7 @@ impl Converter<'_> {
             return start;
         }
         for c in self.children(node) {
-            match *c {
+            match c {
                 CstChild::Token(t) => return t,
                 CstChild::Node(n) => {
                     let t = self.at(n);
@@ -351,7 +351,7 @@ impl Converter<'_> {
     /// Like [`name_text`](Self::name_text), borrowing when the name is one plain token.
     fn name_cow(&self, name: NodeId) -> Cow<'_, str> {
         let mut tokens = self.children(name).iter().filter_map(|c| match c {
-            CstChild::Token(t) => Some(*t),
+            CstChild::Token(t) => Some(t),
             CstChild::Node(_) => None,
         });
         if let (Some(t), None) = (tokens.next(), tokens.clone().next()) {

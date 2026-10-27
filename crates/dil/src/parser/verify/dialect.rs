@@ -117,6 +117,31 @@ pub fn report(
     }
 }
 
+/// Reports a catalogued diagnostic (`SpirvUndefinedId::diag(..)`): its code, its styled message and
+/// the help and notes it carries, at `loc`.
+pub fn report_diag(cx: &VerifyCx<'_>, loc: impl Into<PassLoc>, severity: Severity, diag: dark_lang_diagnostics::errors::Diag) {
+    match severity {
+        Severity::Error => cx.diagnostics.error_at(loc, diag),
+        Severity::Warning => cx.diagnostics.warning_at(loc, diag),
+    }
+}
+
+/// [`report`] with help that is styled: built with `AnnotatedString::builder()` (headings in
+/// `strong`, commands in `code`, names in `identifier`, the why in `emphasis`, asides `dimmed`).
+pub fn report_rich(
+    cx: &VerifyCx<'_>,
+    loc: impl Into<PassLoc>,
+    severity: Severity,
+    message: impl Into<String>,
+    help: dark_lang_diagnostics::annotated_string::AnnotatedString,
+) {
+    let (loc, message) = (loc.into(), message.into());
+    match severity {
+        Severity::Error => cx.diagnostics.error_with(loc, message, |b| b.help(help)),
+        Severity::Warning => cx.diagnostics.warning_with(loc, message, |b| b.help(help)),
+    }
+}
+
 fn with_help<'d>(
     builder: dark_lang_diagnostics::basic::DiagnosticBuilder<'d, crate::parser::pass::PassLoc>,
     help: Option<&str>,

@@ -16,7 +16,7 @@
 //! Anything beyond that needs the generator to emit an assembly-level signature per form; until it
 //! does, an operand this module cannot place is accepted rather than guessed at.
 
-use crate::{Isa, Operand, optype};
+use crate::{ImmRange, Isa, Operand, optype};
 
 /// What was written at one operand position.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -157,6 +157,32 @@ impl<'a> Isa<'a> {
         }
 
         self.check_positions(&candidates, given)
+    }
+
+    /// The first immediate that no form of `mnemonic` can hold. `values[i]` is the integer written
+    /// at operand `i` (None for anything else); it is only meaningful when the text is plain
+    /// operands, one per operand of a form.
+    pub fn immediate_out_of_range(&self, mnemonic: &str, values: &[Option<i128>]) -> Option<(usize, ImmRange, i128)> {
+        let mut first = None;
+        for &f in self.forms(mnemonic) {
+            let ops = &self.instrs[f].operands;
+            if ops.len() != values.len() {
+                continue;
+            }
+            let mut bad = None;
+            for (i, (op, v)) in ops.iter().zip(values).enumerate() {
+                let (Some(v), Some(range)) = (v, op.imm_range()) else { continue };
+                if !range.holds(*v) {
+                    bad = Some((i, range, *v));
+                    break;
+                }
+            }
+            match bad {
+                None => return None, // some form takes them
+                Some(b) => first = first.or(Some(b)),
+            }
+        }
+        first
     }
 
     /// Position by position, when the text and the forms have the same shape.

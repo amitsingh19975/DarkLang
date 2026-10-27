@@ -50,7 +50,8 @@ def parse_gz(path: Path, vc_for_type: dict | None = None,
     requirements = _Requirements(j, _FAMILY.get(Path(path).name.split(".")[0]))
 
     reg_classes, rc_index = _reg_classes(j, inst)
-    cls = _OperandClassifier(j, inst, rc_index, op_class_map or {})
+    family = _FAMILY.get(Path(path).name.split(".")[0])
+    cls = _OperandClassifier(j, inst, rc_index, op_class_map or {}, ranged=family in ("riscv", "aarch64"))
 
     instrs: list[Instr] = []
     for name in inst.get("Instruction", []):
@@ -340,7 +341,8 @@ class _OperandClassifier:
     and per-arch value-category names against a real dump."""
 
     def __init__(self, j: dict, inst: dict, rc_index: dict[str, int],
-                 op_class_map: dict | None = None) -> None:
+                 op_class_map: dict | None = None, ranged: bool = False) -> None:
+        self.ranged = ranged  # families whose assemblers reject out-of-range immediates
         self.j = j
         self.reg_classes = set(inst.get("RegisterClass", []))
         self.reg_operands = set(inst.get("RegisterOperand", []))
@@ -407,7 +409,7 @@ class _OperandClassifier:
         rec = self.j.get(cls, {})
         ot = rec.get("OperandType")
         if (isinstance(ot, str) and "IMMEDIATE" in ot) or _looks_imm(low):
-            return Operand(T.IMMEDIATE)
+            return Operand(T.IMMEDIATE, imm_range=_imm_range(cls) if self.ranged else None)
         return Operand(T.TARGET)
 
 
@@ -426,6 +428,27 @@ def _list_count(cls: str) -> int:
             if word in low:
                 return k
     return 0
+
+
+_IMM_RANGE = re.compile(r"^(?:(u|s)imm(\d+)(?:_lo|_lui)?(?:s(\d+))?|imm0_(\d+))$")
+
+
+def _imm_range(cls: str) -> int | None:
+    """The range an LLVM immediate class holds, from its name (`uimm5`, `simm12`, `simm4s2`,
+    `imm0_255`); None when the name does not say."""
+    m = _IMM_RANGE.match(cls)
+    if not m:
+        return None
+    if m.group(4):
+        k = int(m.group(4))
+        if k & (k + 1):
+            return None
+        kind, bits, scale = 1, k.bit_length(), 1
+    else:
+        kind, bits, scale = (1 if m.group(1) == "u" else 2), int(m.group(2)), int(m.group(3) or 1)
+    if not 1 <= bits <= 64 or scale & (scale - 1):
+        return None
+    return bits | (scale.bit_length() - 1) << 7 | kind << 10
 
 
 def _looks_imm(low: str) -> bool:

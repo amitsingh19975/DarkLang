@@ -57,881 +57,881 @@
 @enum ComponentType Float16NV Float32NV Float64NV SignedInt8NV SignedInt16NV SignedInt32NV SignedInt64NV UnsignedInt8NV UnsignedInt16NV UnsignedInt32NV UnsignedInt64NV SignedInt8PackedNV UnsignedInt8PackedNV FloatE4M3NV FloatE5M2NV
 @enum GatherModes Gather4x1QCOM GatherDQCOM GatherH2QCOM GatherV2QCOM
 @bits TensorOperands NoneARM NontemporalARM OutOfBoundsValueARM MakeElementAvailableARM MakeElementVisibleARM NonPrivateElementARM
-OpNop 0 
-OpUndef 1 IdResultType IdResult
-OpSourceContinued 2 LiteralString
-OpSource 3 SourceLanguage LiteralInteger IdRef? LiteralString?
-OpSourceExtension 4 LiteralString
-OpName 5 IdRef LiteralString
-OpMemberName 6 IdRef LiteralInteger LiteralString
-OpString 7 IdResult LiteralString
-OpLine 8 IdRef LiteralInteger LiteralInteger
-OpExtension 10 LiteralString
-OpExtInstImport 11 IdResult LiteralString
-OpExtInst 12 IdResultType IdResult IdRef LiteralExtInstInteger IdRef*
-OpMemoryModel 14 AddressingModel MemoryModel
-OpEntryPoint 15 ExecutionModel IdRef LiteralString IdRef*
-OpExecutionMode 16 IdRef ^ExecutionMode
-OpCapability 17 Capability
-OpTypeVoid 19 IdResult
-OpTypeBool 20 IdResult
-OpTypeInt 21 IdResult LiteralInteger LiteralInteger
-OpTypeFloat 22 IdResult LiteralInteger FPEncoding?
-OpTypeVector 23 IdResult IdRef LiteralInteger
-OpTypeMatrix 24 IdResult IdRef LiteralInteger
-OpTypeImage 25 IdResult IdRef Dim LiteralInteger LiteralInteger LiteralInteger LiteralInteger ImageFormat AccessQualifier?
-OpTypeSampler 26 IdResult
-OpTypeSampledImage 27 IdResult IdRef
-OpTypeArray 28 IdResult IdRef IdRef
-OpTypeRuntimeArray 29 IdResult IdRef
-OpTypeStruct 30 IdResult IdRef*
-OpTypeOpaque 31 IdResult LiteralString
-OpTypePointer 32 IdResult StorageClass IdRef
-OpTypeFunction 33 IdResult IdRef IdRef*
-OpTypeEvent 34 IdResult
-OpTypeDeviceEvent 35 IdResult
-OpTypeReserveId 36 IdResult
-OpTypeQueue 37 IdResult
-OpTypePipe 38 IdResult AccessQualifier
-OpTypeForwardPointer 39 IdRef StorageClass
-OpConstantTrue 41 IdResultType IdResult
-OpConstantFalse 42 IdResultType IdResult
-OpConstant 43 IdResultType IdResult LiteralContextDependentNumber
-OpConstantComposite 44 IdResultType IdResult IdRef*
-OpConstantSampler 45 IdResultType IdResult SamplerAddressingMode LiteralInteger SamplerFilterMode
-OpConstantNull 46 IdResultType IdResult
-OpSpecConstantTrue 48 IdResultType IdResult
-OpSpecConstantFalse 49 IdResultType IdResult
-OpSpecConstant 50 IdResultType IdResult LiteralContextDependentNumber
-OpSpecConstantComposite 51 IdResultType IdResult IdRef*
-OpSpecConstantOp 52 IdResultType IdResult LiteralSpecConstantOpInteger
-OpFunction 54 IdResultType IdResult FunctionControl IdRef
-OpFunctionParameter 55 IdResultType IdResult
-OpFunctionEnd 56 
-OpFunctionCall 57 IdResultType IdResult IdRef IdRef*
-OpVariable 59 IdResultType IdResult StorageClass IdRef?
-OpImageTexelPointer 60 IdResultType IdResult IdRef IdRef IdRef
-OpLoad 61 IdResultType IdResult IdRef ^MemoryAccess?
-OpStore 62 IdRef IdRef ^MemoryAccess?
-OpCopyMemory 63 IdRef IdRef ^MemoryAccess? ^MemoryAccess?
-OpCopyMemorySized 64 IdRef IdRef IdRef ^MemoryAccess? ^MemoryAccess?
-OpAccessChain 65 IdResultType IdResult IdRef IdRef*
-OpInBoundsAccessChain 66 IdResultType IdResult IdRef IdRef*
-OpPtrAccessChain 67 IdResultType IdResult IdRef IdRef IdRef*
-OpArrayLength 68 IdResultType IdResult IdRef LiteralInteger
-OpGenericPtrMemSemantics 69 IdResultType IdResult IdRef
-OpInBoundsPtrAccessChain 70 IdResultType IdResult IdRef IdRef IdRef*
-OpDecorate 71 IdRef ^Decoration
-OpMemberDecorate 72 IdRef LiteralInteger ^Decoration
-OpDecorationGroup 73 IdResult
-OpGroupDecorate 74 IdRef IdRef*
-OpGroupMemberDecorate 75 IdRef (IdRef LiteralInteger)*
-OpVectorExtractDynamic 77 IdResultType IdResult IdRef IdRef
-OpVectorInsertDynamic 78 IdResultType IdResult IdRef IdRef IdRef
-OpVectorShuffle 79 IdResultType IdResult IdRef IdRef LiteralInteger*
-OpCompositeConstruct 80 IdResultType IdResult IdRef*
-OpCompositeExtract 81 IdResultType IdResult IdRef LiteralInteger*
-OpCompositeInsert 82 IdResultType IdResult IdRef IdRef LiteralInteger*
-OpCopyObject 83 IdResultType IdResult IdRef
-OpTranspose 84 IdResultType IdResult IdRef
-OpSampledImage 86 IdResultType IdResult IdRef IdRef
-OpImageSampleImplicitLod 87 IdResultType IdResult IdRef IdRef ^ImageOperands?
-OpImageSampleExplicitLod 88 IdResultType IdResult IdRef IdRef ^ImageOperands
-OpImageSampleDrefImplicitLod 89 IdResultType IdResult IdRef IdRef IdRef ^ImageOperands?
-OpImageSampleDrefExplicitLod 90 IdResultType IdResult IdRef IdRef IdRef ^ImageOperands
-OpImageSampleProjImplicitLod 91 IdResultType IdResult IdRef IdRef ^ImageOperands?
-OpImageSampleProjExplicitLod 92 IdResultType IdResult IdRef IdRef ^ImageOperands
-OpImageSampleProjDrefImplicitLod 93 IdResultType IdResult IdRef IdRef IdRef ^ImageOperands?
-OpImageSampleProjDrefExplicitLod 94 IdResultType IdResult IdRef IdRef IdRef ^ImageOperands
-OpImageFetch 95 IdResultType IdResult IdRef IdRef ^ImageOperands?
-OpImageGather 96 IdResultType IdResult IdRef IdRef IdRef ^ImageOperands?
-OpImageDrefGather 97 IdResultType IdResult IdRef IdRef IdRef ^ImageOperands?
-OpImageRead 98 IdResultType IdResult IdRef IdRef ^ImageOperands?
-OpImageWrite 99 IdRef IdRef IdRef ^ImageOperands?
-OpImage 100 IdResultType IdResult IdRef
-OpImageQueryFormat 101 IdResultType IdResult IdRef
-OpImageQueryOrder 102 IdResultType IdResult IdRef
-OpImageQuerySizeLod 103 IdResultType IdResult IdRef IdRef
-OpImageQuerySize 104 IdResultType IdResult IdRef
-OpImageQueryLod 105 IdResultType IdResult IdRef IdRef
-OpImageQueryLevels 106 IdResultType IdResult IdRef
-OpImageQuerySamples 107 IdResultType IdResult IdRef
-OpConvertFToU 109 IdResultType IdResult IdRef
-OpConvertFToS 110 IdResultType IdResult IdRef
-OpConvertSToF 111 IdResultType IdResult IdRef
-OpConvertUToF 112 IdResultType IdResult IdRef
-OpUConvert 113 IdResultType IdResult IdRef
-OpSConvert 114 IdResultType IdResult IdRef
-OpFConvert 115 IdResultType IdResult IdRef
-OpQuantizeToF16 116 IdResultType IdResult IdRef
-OpConvertPtrToU 117 IdResultType IdResult IdRef
-OpSatConvertSToU 118 IdResultType IdResult IdRef
-OpSatConvertUToS 119 IdResultType IdResult IdRef
-OpConvertUToPtr 120 IdResultType IdResult IdRef
-OpPtrCastToGeneric 121 IdResultType IdResult IdRef
-OpGenericCastToPtr 122 IdResultType IdResult IdRef
-OpGenericCastToPtrExplicit 123 IdResultType IdResult IdRef StorageClass
-OpBitcast 124 IdResultType IdResult IdRef
-OpSNegate 126 IdResultType IdResult IdRef
-OpFNegate 127 IdResultType IdResult IdRef
-OpIAdd 128 IdResultType IdResult IdRef IdRef
-OpFAdd 129 IdResultType IdResult IdRef IdRef
-OpISub 130 IdResultType IdResult IdRef IdRef
-OpFSub 131 IdResultType IdResult IdRef IdRef
-OpIMul 132 IdResultType IdResult IdRef IdRef
-OpFMul 133 IdResultType IdResult IdRef IdRef
-OpUDiv 134 IdResultType IdResult IdRef IdRef
-OpSDiv 135 IdResultType IdResult IdRef IdRef
-OpFDiv 136 IdResultType IdResult IdRef IdRef
-OpUMod 137 IdResultType IdResult IdRef IdRef
-OpSRem 138 IdResultType IdResult IdRef IdRef
-OpSMod 139 IdResultType IdResult IdRef IdRef
-OpFRem 140 IdResultType IdResult IdRef IdRef
-OpFMod 141 IdResultType IdResult IdRef IdRef
-OpVectorTimesScalar 142 IdResultType IdResult IdRef IdRef
-OpMatrixTimesScalar 143 IdResultType IdResult IdRef IdRef
-OpVectorTimesMatrix 144 IdResultType IdResult IdRef IdRef
-OpMatrixTimesVector 145 IdResultType IdResult IdRef IdRef
-OpMatrixTimesMatrix 146 IdResultType IdResult IdRef IdRef
-OpOuterProduct 147 IdResultType IdResult IdRef IdRef
-OpDot 148 IdResultType IdResult IdRef IdRef
-OpIAddCarry 149 IdResultType IdResult IdRef IdRef
-OpISubBorrow 150 IdResultType IdResult IdRef IdRef
-OpUMulExtended 151 IdResultType IdResult IdRef IdRef
-OpSMulExtended 152 IdResultType IdResult IdRef IdRef
-OpAny 154 IdResultType IdResult IdRef
-OpAll 155 IdResultType IdResult IdRef
-OpIsNan 156 IdResultType IdResult IdRef
-OpIsInf 157 IdResultType IdResult IdRef
-OpIsFinite 158 IdResultType IdResult IdRef
-OpIsNormal 159 IdResultType IdResult IdRef
-OpSignBitSet 160 IdResultType IdResult IdRef
-OpLessOrGreater 161 IdResultType IdResult IdRef IdRef
-OpOrdered 162 IdResultType IdResult IdRef IdRef
-OpUnordered 163 IdResultType IdResult IdRef IdRef
-OpLogicalEqual 164 IdResultType IdResult IdRef IdRef
-OpLogicalNotEqual 165 IdResultType IdResult IdRef IdRef
-OpLogicalOr 166 IdResultType IdResult IdRef IdRef
-OpLogicalAnd 167 IdResultType IdResult IdRef IdRef
-OpLogicalNot 168 IdResultType IdResult IdRef
-OpSelect 169 IdResultType IdResult IdRef IdRef IdRef
-OpIEqual 170 IdResultType IdResult IdRef IdRef
-OpINotEqual 171 IdResultType IdResult IdRef IdRef
-OpUGreaterThan 172 IdResultType IdResult IdRef IdRef
-OpSGreaterThan 173 IdResultType IdResult IdRef IdRef
-OpUGreaterThanEqual 174 IdResultType IdResult IdRef IdRef
-OpSGreaterThanEqual 175 IdResultType IdResult IdRef IdRef
-OpULessThan 176 IdResultType IdResult IdRef IdRef
-OpSLessThan 177 IdResultType IdResult IdRef IdRef
-OpULessThanEqual 178 IdResultType IdResult IdRef IdRef
-OpSLessThanEqual 179 IdResultType IdResult IdRef IdRef
-OpFOrdEqual 180 IdResultType IdResult IdRef IdRef
-OpFUnordEqual 181 IdResultType IdResult IdRef IdRef
-OpFOrdNotEqual 182 IdResultType IdResult IdRef IdRef
-OpFUnordNotEqual 183 IdResultType IdResult IdRef IdRef
-OpFOrdLessThan 184 IdResultType IdResult IdRef IdRef
-OpFUnordLessThan 185 IdResultType IdResult IdRef IdRef
-OpFOrdGreaterThan 186 IdResultType IdResult IdRef IdRef
-OpFUnordGreaterThan 187 IdResultType IdResult IdRef IdRef
-OpFOrdLessThanEqual 188 IdResultType IdResult IdRef IdRef
-OpFUnordLessThanEqual 189 IdResultType IdResult IdRef IdRef
-OpFOrdGreaterThanEqual 190 IdResultType IdResult IdRef IdRef
-OpFUnordGreaterThanEqual 191 IdResultType IdResult IdRef IdRef
-OpShiftRightLogical 194 IdResultType IdResult IdRef IdRef
-OpShiftRightArithmetic 195 IdResultType IdResult IdRef IdRef
-OpShiftLeftLogical 196 IdResultType IdResult IdRef IdRef
-OpBitwiseOr 197 IdResultType IdResult IdRef IdRef
-OpBitwiseXor 198 IdResultType IdResult IdRef IdRef
-OpBitwiseAnd 199 IdResultType IdResult IdRef IdRef
-OpNot 200 IdResultType IdResult IdRef
-OpBitFieldInsert 201 IdResultType IdResult IdRef IdRef IdRef IdRef
-OpBitFieldSExtract 202 IdResultType IdResult IdRef IdRef IdRef
-OpBitFieldUExtract 203 IdResultType IdResult IdRef IdRef IdRef
-OpBitReverse 204 IdResultType IdResult IdRef
-OpBitCount 205 IdResultType IdResult IdRef
-OpDPdx 207 IdResultType IdResult IdRef
-OpDPdy 208 IdResultType IdResult IdRef
-OpFwidth 209 IdResultType IdResult IdRef
-OpDPdxFine 210 IdResultType IdResult IdRef
-OpDPdyFine 211 IdResultType IdResult IdRef
-OpFwidthFine 212 IdResultType IdResult IdRef
-OpDPdxCoarse 213 IdResultType IdResult IdRef
-OpDPdyCoarse 214 IdResultType IdResult IdRef
-OpFwidthCoarse 215 IdResultType IdResult IdRef
-OpEmitVertex 218 
-OpEndPrimitive 219 
-OpEmitStreamVertex 220 IdRef
-OpEndStreamPrimitive 221 IdRef
-OpControlBarrier 224 IdScope IdScope IdMemorySemantics
-OpMemoryBarrier 225 IdScope IdMemorySemantics
-OpAtomicLoad 227 IdResultType IdResult IdRef IdScope IdMemorySemantics
-OpAtomicStore 228 IdRef IdScope IdMemorySemantics IdRef
-OpAtomicExchange 229 IdResultType IdResult IdRef IdScope IdMemorySemantics IdRef
-OpAtomicCompareExchange 230 IdResultType IdResult IdRef IdScope IdMemorySemantics IdMemorySemantics IdRef IdRef
-OpAtomicCompareExchangeWeak 231 IdResultType IdResult IdRef IdScope IdMemorySemantics IdMemorySemantics IdRef IdRef
-OpAtomicIIncrement 232 IdResultType IdResult IdRef IdScope IdMemorySemantics
-OpAtomicIDecrement 233 IdResultType IdResult IdRef IdScope IdMemorySemantics
-OpAtomicIAdd 234 IdResultType IdResult IdRef IdScope IdMemorySemantics IdRef
-OpAtomicISub 235 IdResultType IdResult IdRef IdScope IdMemorySemantics IdRef
-OpAtomicSMin 236 IdResultType IdResult IdRef IdScope IdMemorySemantics IdRef
-OpAtomicUMin 237 IdResultType IdResult IdRef IdScope IdMemorySemantics IdRef
-OpAtomicSMax 238 IdResultType IdResult IdRef IdScope IdMemorySemantics IdRef
-OpAtomicUMax 239 IdResultType IdResult IdRef IdScope IdMemorySemantics IdRef
-OpAtomicAnd 240 IdResultType IdResult IdRef IdScope IdMemorySemantics IdRef
-OpAtomicOr 241 IdResultType IdResult IdRef IdScope IdMemorySemantics IdRef
-OpAtomicXor 242 IdResultType IdResult IdRef IdScope IdMemorySemantics IdRef
-OpPhi 245 IdResultType IdResult (IdRef IdRef)*
-OpLoopMerge 246 IdRef IdRef ^LoopControl
-OpSelectionMerge 247 IdRef SelectionControl
-OpLabel 248 IdResult
-OpBranch 249 IdRef
-OpBranchConditional 250 IdRef IdRef IdRef LiteralInteger*
-OpSwitch 251 IdRef IdRef (LiteralInteger IdRef)*
-OpKill 252 
-OpReturn 253 
-OpReturnValue 254 IdRef
-OpUnreachable 255 
-OpLifetimeStart 256 IdRef LiteralInteger
-OpLifetimeStop 257 IdRef LiteralInteger
-OpGroupAsyncCopy 259 IdResultType IdResult IdScope IdRef IdRef IdRef IdRef IdRef
-OpGroupWaitEvents 260 IdScope IdRef IdRef
-OpGroupAll 261 IdResultType IdResult IdScope IdRef
-OpGroupAny 262 IdResultType IdResult IdScope IdRef
-OpGroupBroadcast 263 IdResultType IdResult IdScope IdRef IdRef
-OpGroupIAdd 264 IdResultType IdResult IdScope GroupOperation IdRef
-OpGroupFAdd 265 IdResultType IdResult IdScope GroupOperation IdRef
-OpGroupFMin 266 IdResultType IdResult IdScope GroupOperation IdRef
-OpGroupUMin 267 IdResultType IdResult IdScope GroupOperation IdRef
-OpGroupSMin 268 IdResultType IdResult IdScope GroupOperation IdRef
-OpGroupFMax 269 IdResultType IdResult IdScope GroupOperation IdRef
-OpGroupUMax 270 IdResultType IdResult IdScope GroupOperation IdRef
-OpGroupSMax 271 IdResultType IdResult IdScope GroupOperation IdRef
-OpReadPipe 274 IdResultType IdResult IdRef IdRef IdRef IdRef
-OpWritePipe 275 IdResultType IdResult IdRef IdRef IdRef IdRef
-OpReservedReadPipe 276 IdResultType IdResult IdRef IdRef IdRef IdRef IdRef IdRef
-OpReservedWritePipe 277 IdResultType IdResult IdRef IdRef IdRef IdRef IdRef IdRef
-OpReserveReadPipePackets 278 IdResultType IdResult IdRef IdRef IdRef IdRef
-OpReserveWritePipePackets 279 IdResultType IdResult IdRef IdRef IdRef IdRef
-OpCommitReadPipe 280 IdRef IdRef IdRef IdRef
-OpCommitWritePipe 281 IdRef IdRef IdRef IdRef
-OpIsValidReserveId 282 IdResultType IdResult IdRef
-OpGetNumPipePackets 283 IdResultType IdResult IdRef IdRef IdRef
-OpGetMaxPipePackets 284 IdResultType IdResult IdRef IdRef IdRef
-OpGroupReserveReadPipePackets 285 IdResultType IdResult IdScope IdRef IdRef IdRef IdRef
-OpGroupReserveWritePipePackets 286 IdResultType IdResult IdScope IdRef IdRef IdRef IdRef
-OpGroupCommitReadPipe 287 IdScope IdRef IdRef IdRef IdRef
-OpGroupCommitWritePipe 288 IdScope IdRef IdRef IdRef IdRef
-OpEnqueueMarker 291 IdResultType IdResult IdRef IdRef IdRef IdRef
-OpEnqueueKernel 292 IdResultType IdResult IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef*
-OpGetKernelNDrangeSubGroupCount 293 IdResultType IdResult IdRef IdRef IdRef IdRef IdRef
-OpGetKernelNDrangeMaxSubGroupSize 294 IdResultType IdResult IdRef IdRef IdRef IdRef IdRef
-OpGetKernelWorkGroupSize 295 IdResultType IdResult IdRef IdRef IdRef IdRef
-OpGetKernelPreferredWorkGroupSizeMultiple 296 IdResultType IdResult IdRef IdRef IdRef IdRef
-OpRetainEvent 297 IdRef
-OpReleaseEvent 298 IdRef
-OpCreateUserEvent 299 IdResultType IdResult
-OpIsValidEvent 300 IdResultType IdResult IdRef
-OpSetUserEventStatus 301 IdRef IdRef
-OpCaptureEventProfilingInfo 302 IdRef IdRef IdRef
-OpGetDefaultQueue 303 IdResultType IdResult
-OpBuildNDRange 304 IdResultType IdResult IdRef IdRef IdRef
-OpImageSparseSampleImplicitLod 305 IdResultType IdResult IdRef IdRef ^ImageOperands?
-OpImageSparseSampleExplicitLod 306 IdResultType IdResult IdRef IdRef ^ImageOperands
-OpImageSparseSampleDrefImplicitLod 307 IdResultType IdResult IdRef IdRef IdRef ^ImageOperands?
-OpImageSparseSampleDrefExplicitLod 308 IdResultType IdResult IdRef IdRef IdRef ^ImageOperands
-OpImageSparseSampleProjImplicitLod 309 IdResultType IdResult IdRef IdRef ^ImageOperands?
-OpImageSparseSampleProjExplicitLod 310 IdResultType IdResult IdRef IdRef ^ImageOperands
-OpImageSparseSampleProjDrefImplicitLod 311 IdResultType IdResult IdRef IdRef IdRef ^ImageOperands?
-OpImageSparseSampleProjDrefExplicitLod 312 IdResultType IdResult IdRef IdRef IdRef ^ImageOperands
-OpImageSparseFetch 313 IdResultType IdResult IdRef IdRef ^ImageOperands?
-OpImageSparseGather 314 IdResultType IdResult IdRef IdRef IdRef ^ImageOperands?
-OpImageSparseDrefGather 315 IdResultType IdResult IdRef IdRef IdRef ^ImageOperands?
-OpImageSparseTexelsResident 316 IdResultType IdResult IdRef
-OpNoLine 317 
-OpAtomicFlagTestAndSet 318 IdResultType IdResult IdRef IdScope IdMemorySemantics
-OpAtomicFlagClear 319 IdRef IdScope IdMemorySemantics
-OpImageSparseRead 320 IdResultType IdResult IdRef IdRef ^ImageOperands?
-OpSizeOf 321 IdResultType IdResult IdRef
-OpTypePipeStorage 322 IdResult
-OpConstantPipeStorage 323 IdResultType IdResult LiteralInteger LiteralInteger LiteralInteger
-OpCreatePipeFromPipeStorage 324 IdResultType IdResult IdRef
-OpGetKernelLocalSizeForSubgroupCount 325 IdResultType IdResult IdRef IdRef IdRef IdRef IdRef
-OpGetKernelMaxNumSubgroups 326 IdResultType IdResult IdRef IdRef IdRef IdRef
-OpTypeNamedBarrier 327 IdResult
-OpNamedBarrierInitialize 328 IdResultType IdResult IdRef
-OpMemoryNamedBarrier 329 IdRef IdScope IdMemorySemantics
-OpModuleProcessed 330 LiteralString
-OpExecutionModeId 331 IdRef ^ExecutionMode
-OpDecorateId 332 IdRef ^Decoration
-OpGroupNonUniformElect 333 IdResultType IdResult IdScope
-OpGroupNonUniformAll 334 IdResultType IdResult IdScope IdRef
-OpGroupNonUniformAny 335 IdResultType IdResult IdScope IdRef
-OpGroupNonUniformAllEqual 336 IdResultType IdResult IdScope IdRef
-OpGroupNonUniformBroadcast 337 IdResultType IdResult IdScope IdRef IdRef
-OpGroupNonUniformBroadcastFirst 338 IdResultType IdResult IdScope IdRef
-OpGroupNonUniformBallot 339 IdResultType IdResult IdScope IdRef
-OpGroupNonUniformInverseBallot 340 IdResultType IdResult IdScope IdRef
-OpGroupNonUniformBallotBitExtract 341 IdResultType IdResult IdScope IdRef IdRef
-OpGroupNonUniformBallotBitCount 342 IdResultType IdResult IdScope GroupOperation IdRef
-OpGroupNonUniformBallotFindLSB 343 IdResultType IdResult IdScope IdRef
-OpGroupNonUniformBallotFindMSB 344 IdResultType IdResult IdScope IdRef
-OpGroupNonUniformShuffle 345 IdResultType IdResult IdScope IdRef IdRef
-OpGroupNonUniformShuffleXor 346 IdResultType IdResult IdScope IdRef IdRef
-OpGroupNonUniformShuffleUp 347 IdResultType IdResult IdScope IdRef IdRef
-OpGroupNonUniformShuffleDown 348 IdResultType IdResult IdScope IdRef IdRef
-OpGroupNonUniformIAdd 349 IdResultType IdResult IdScope GroupOperation IdRef IdRef?
-OpGroupNonUniformFAdd 350 IdResultType IdResult IdScope GroupOperation IdRef IdRef?
-OpGroupNonUniformIMul 351 IdResultType IdResult IdScope GroupOperation IdRef IdRef?
-OpGroupNonUniformFMul 352 IdResultType IdResult IdScope GroupOperation IdRef IdRef?
-OpGroupNonUniformSMin 353 IdResultType IdResult IdScope GroupOperation IdRef IdRef?
-OpGroupNonUniformUMin 354 IdResultType IdResult IdScope GroupOperation IdRef IdRef?
-OpGroupNonUniformFMin 355 IdResultType IdResult IdScope GroupOperation IdRef IdRef?
-OpGroupNonUniformSMax 356 IdResultType IdResult IdScope GroupOperation IdRef IdRef?
-OpGroupNonUniformUMax 357 IdResultType IdResult IdScope GroupOperation IdRef IdRef?
-OpGroupNonUniformFMax 358 IdResultType IdResult IdScope GroupOperation IdRef IdRef?
-OpGroupNonUniformBitwiseAnd 359 IdResultType IdResult IdScope GroupOperation IdRef IdRef?
-OpGroupNonUniformBitwiseOr 360 IdResultType IdResult IdScope GroupOperation IdRef IdRef?
-OpGroupNonUniformBitwiseXor 361 IdResultType IdResult IdScope GroupOperation IdRef IdRef?
-OpGroupNonUniformLogicalAnd 362 IdResultType IdResult IdScope GroupOperation IdRef IdRef?
-OpGroupNonUniformLogicalOr 363 IdResultType IdResult IdScope GroupOperation IdRef IdRef?
-OpGroupNonUniformLogicalXor 364 IdResultType IdResult IdScope GroupOperation IdRef IdRef?
-OpGroupNonUniformQuadBroadcast 365 IdResultType IdResult IdScope IdRef IdRef
-OpGroupNonUniformQuadSwap 366 IdResultType IdResult IdScope IdRef IdRef
-OpCopyLogical 400 IdResultType IdResult IdRef
-OpPtrEqual 401 IdResultType IdResult IdRef IdRef
-OpPtrNotEqual 402 IdResultType IdResult IdRef IdRef
-OpPtrDiff 403 IdResultType IdResult IdRef IdRef
-OpColorAttachmentReadEXT 4160 IdResultType IdResult IdRef IdRef?
-OpDepthAttachmentReadEXT 4161 IdResultType IdResult IdRef?
-OpStencilAttachmentReadEXT 4162 IdResultType IdResult IdRef?
-OpTypeTensorARM 4163 IdResult IdRef IdRef? IdRef?
-OpTensorReadARM 4164 IdResultType IdResult IdRef IdRef ^TensorOperands?
-OpTensorWriteARM 4165 IdRef IdRef IdRef ^TensorOperands?
-OpTensorQuerySizeARM 4166 IdResultType IdResult IdRef IdRef
-OpGraphConstantARM 4181 IdResultType IdResult LiteralInteger
-OpGraphEntryPointARM 4182 IdRef LiteralString IdRef*
-OpGraphARM 4183 IdResultType IdResult
-OpGraphInputARM 4184 IdResultType IdResult IdRef IdRef*
-OpGraphSetOutputARM 4185 IdRef IdRef IdRef*
-OpGraphEndARM 4186 
-OpTypeGraphARM 4190 IdResult LiteralInteger IdRef*
-OpBitcastExtractEXT 4195 IdResultType IdResult IdRef IdRef
-OpTerminateInvocation 4416 
-OpTypeUntypedPointerKHR 4417 IdResult StorageClass
-OpUntypedVariableKHR 4418 IdResultType IdResult StorageClass IdRef? IdRef?
-OpUntypedAccessChainKHR 4419 IdResultType IdResult IdRef IdRef IdRef*
-OpUntypedInBoundsAccessChainKHR 4420 IdResultType IdResult IdRef IdRef IdRef*
-OpSubgroupBallotKHR 4421 IdResultType IdResult IdRef
-OpSubgroupFirstInvocationKHR 4422 IdResultType IdResult IdRef
-OpUntypedPtrAccessChainKHR 4423 IdResultType IdResult IdRef IdRef IdRef IdRef*
-OpUntypedInBoundsPtrAccessChainKHR 4424 IdResultType IdResult IdRef IdRef IdRef IdRef*
-OpUntypedArrayLengthKHR 4425 IdResultType IdResult IdRef IdRef LiteralInteger
-OpUntypedPrefetchKHR 4426 IdRef IdRef IdRef? IdRef? IdRef?
-OpFmaKHR 4427 IdResultType IdResult IdRef IdRef IdRef
-OpSubgroupAllKHR 4428 IdResultType IdResult IdRef
-OpSubgroupAnyKHR 4429 IdResultType IdResult IdRef
-OpSubgroupAllEqualKHR 4430 IdResultType IdResult IdRef
-OpGroupNonUniformRotateKHR 4431 IdResultType IdResult IdScope IdRef IdRef IdRef?
-OpSubgroupReadInvocationKHR 4432 IdResultType IdResult IdRef IdRef
-OpExtInstWithForwardRefsKHR 4433 IdResultType IdResult IdRef LiteralExtInstInteger IdRef*
-OpUntypedGroupAsyncCopyKHR 4434 IdResultType IdResult IdRef IdRef IdRef IdRef IdRef IdRef IdRef ^MemoryAccess? ^MemoryAccess?
-OpTraceRayKHR 4445 IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef
-OpExecuteCallableKHR 4446 IdRef IdRef
-OpConvertUToAccelerationStructureKHR 4447 IdResultType IdResult IdRef
-OpIgnoreIntersectionKHR 4448 
-OpTerminateRayKHR 4449 
-OpSDot 4450 IdResultType IdResult IdRef IdRef PackedVectorFormat?
-OpUDot 4451 IdResultType IdResult IdRef IdRef PackedVectorFormat?
-OpSUDot 4452 IdResultType IdResult IdRef IdRef PackedVectorFormat?
-OpSDotAccSat 4453 IdResultType IdResult IdRef IdRef IdRef PackedVectorFormat?
-OpUDotAccSat 4454 IdResultType IdResult IdRef IdRef IdRef PackedVectorFormat?
-OpSUDotAccSat 4455 IdResultType IdResult IdRef IdRef IdRef PackedVectorFormat?
-OpTypeCooperativeMatrixKHR 4456 IdResult IdRef IdScope IdRef IdRef IdRef
-OpCooperativeMatrixLoadKHR 4457 IdResultType IdResult IdRef IdRef IdRef? ^MemoryAccess?
-OpCooperativeMatrixStoreKHR 4458 IdRef IdRef IdRef IdRef? ^MemoryAccess?
-OpCooperativeMatrixMulAddKHR 4459 IdResultType IdResult IdRef IdRef IdRef CooperativeMatrixOperands?
-OpCooperativeMatrixLengthKHR 4460 IdResultType IdResult IdRef
-OpConstantCompositeReplicateEXT 4461 IdResultType IdResult IdRef
-OpSpecConstantCompositeReplicateEXT 4462 IdResultType IdResult IdRef
-OpCompositeConstructReplicateEXT 4463 IdResultType IdResult IdRef
-OpTypeRayQueryKHR 4472 IdResult
-OpRayQueryInitializeKHR 4473 IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef
-OpRayQueryTerminateKHR 4474 IdRef
-OpRayQueryGenerateIntersectionKHR 4475 IdRef IdRef
-OpRayQueryConfirmIntersectionKHR 4476 IdRef
-OpRayQueryProceedKHR 4477 IdResultType IdResult IdRef
-OpRayQueryGetIntersectionTypeKHR 4479 IdResultType IdResult IdRef IdRef
-OpImageSampleWeightedQCOM 4480 IdResultType IdResult IdRef IdRef IdRef
-OpImageBoxFilterQCOM 4481 IdResultType IdResult IdRef IdRef IdRef
-OpImageBlockMatchSSDQCOM 4482 IdResultType IdResult IdRef IdRef IdRef IdRef IdRef
-OpImageBlockMatchSADQCOM 4483 IdResultType IdResult IdRef IdRef IdRef IdRef IdRef
-OpBitCastArrayQCOM 4497 IdResultType IdResult IdRef
-OpImageBlockMatchWindowSSDQCOM 4500 IdResultType IdResult IdRef IdRef IdRef IdRef IdRef
-OpImageBlockMatchWindowSADQCOM 4501 IdResultType IdResult IdRef IdRef IdRef IdRef IdRef
-OpImageBlockMatchGatherSSDQCOM 4502 IdResultType IdResult IdRef IdRef IdRef IdRef IdRef
-OpImageBlockMatchGatherSADQCOM 4503 IdResultType IdResult IdRef IdRef IdRef IdRef IdRef
-OpBFloat16MulAddQCOM 4505 IdResultType IdResult IdRef IdRef IdRef
-OpCompositeConstructCoopMatQCOM 4540 IdResultType IdResult IdRef
-OpCompositeExtractCoopMatQCOM 4541 IdResultType IdResult IdRef
-OpExtractSubArrayQCOM 4542 IdResultType IdResult IdRef IdRef
-OpImageGatherQCOM 4545 IdResultType IdResult IdRef IdRef IdRef IdRef ^ImageOperands?
-OpGroupIAddNonUniformAMD 5000 IdResultType IdResult IdScope GroupOperation IdRef
-OpGroupFAddNonUniformAMD 5001 IdResultType IdResult IdScope GroupOperation IdRef
-OpGroupFMinNonUniformAMD 5002 IdResultType IdResult IdScope GroupOperation IdRef
-OpGroupUMinNonUniformAMD 5003 IdResultType IdResult IdScope GroupOperation IdRef
-OpGroupSMinNonUniformAMD 5004 IdResultType IdResult IdScope GroupOperation IdRef
-OpGroupFMaxNonUniformAMD 5005 IdResultType IdResult IdScope GroupOperation IdRef
-OpGroupUMaxNonUniformAMD 5006 IdResultType IdResult IdScope GroupOperation IdRef
-OpGroupSMaxNonUniformAMD 5007 IdResultType IdResult IdScope GroupOperation IdRef
-OpFragmentMaskFetchAMD 5011 IdResultType IdResult IdRef IdRef
-OpFragmentFetchAMD 5012 IdResultType IdResult IdRef IdRef IdRef
-OpReadClockKHR 5056 IdResultType IdResult IdScope
-OpAllocateNodePayloadsAMDX 5074 IdResultType IdResult IdScope IdRef IdRef
-OpEnqueueNodePayloadsAMDX 5075 IdRef
-OpTypeNodePayloadArrayAMDX 5076 IdResult IdRef
-OpFinishWritingNodePayloadAMDX 5078 IdResultType IdResult IdRef
-OpNodePayloadArrayLengthAMDX 5090 IdResultType IdResult IdRef
-OpIsNodePayloadValidAMDX 5101 IdResultType IdResult IdRef IdRef
-OpConstantStringAMDX 5103 IdResult LiteralString
-OpSpecConstantStringAMDX 5104 IdResult LiteralString
-OpGroupNonUniformQuadAllKHR 5110 IdResultType IdResult IdRef
-OpGroupNonUniformQuadAnyKHR 5111 IdResultType IdResult IdRef
-OpTypeBufferEXT 5115 IdResult StorageClass
-OpBufferPointerEXT 5119 IdResultType IdResult IdRef
-OpAbortKHR 5121 IdRef IdRef
-OpUntypedImageTexelPointerEXT 5126 IdResultType IdResult IdRef IdRef IdRef IdRef
-OpMemberDecorateIdEXT 5127 IdRef LiteralInteger ^Decoration
-OpConstantSizeOfEXT 5129 IdResultType IdResult IdRef
-OpConstantDataKHR 5147 IdResultType IdResult LiteralInteger*
-OpSpecConstantDataKHR 5148 IdResultType IdResult LiteralInteger*
-OpPoisonKHR 5158 IdResultType IdResult
-OpFreezeKHR 5159 IdResultType IdResult IdRef
-OpHitObjectRecordHitMotionNV 5249 IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef
-OpHitObjectRecordHitWithIndexMotionNV 5250 IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef
-OpHitObjectRecordMissMotionNV 5251 IdRef IdRef IdRef IdRef IdRef IdRef IdRef
-OpHitObjectGetWorldToObjectNV 5252 IdResultType IdResult IdRef
-OpHitObjectGetObjectToWorldNV 5253 IdResultType IdResult IdRef
-OpHitObjectGetObjectRayDirectionNV 5254 IdResultType IdResult IdRef
-OpHitObjectGetObjectRayOriginNV 5255 IdResultType IdResult IdRef
-OpHitObjectTraceRayMotionNV 5256 IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef
-OpHitObjectGetShaderRecordBufferHandleNV 5257 IdResultType IdResult IdRef
-OpHitObjectGetShaderBindingTableRecordIndexNV 5258 IdResultType IdResult IdRef
-OpHitObjectRecordEmptyNV 5259 IdRef
-OpHitObjectTraceRayNV 5260 IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef
-OpHitObjectRecordHitNV 5261 IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef
-OpHitObjectRecordHitWithIndexNV 5262 IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef
-OpHitObjectRecordMissNV 5263 IdRef IdRef IdRef IdRef IdRef IdRef
-OpHitObjectExecuteShaderNV 5264 IdRef IdRef
-OpHitObjectGetCurrentTimeNV 5265 IdResultType IdResult IdRef
-OpHitObjectGetAttributesNV 5266 IdRef IdRef
-OpHitObjectGetHitKindNV 5267 IdResultType IdResult IdRef
-OpHitObjectGetPrimitiveIndexNV 5268 IdResultType IdResult IdRef
-OpHitObjectGetGeometryIndexNV 5269 IdResultType IdResult IdRef
-OpHitObjectGetInstanceIdNV 5270 IdResultType IdResult IdRef
-OpHitObjectGetInstanceCustomIndexNV 5271 IdResultType IdResult IdRef
-OpHitObjectGetWorldRayDirectionNV 5272 IdResultType IdResult IdRef
-OpHitObjectGetWorldRayOriginNV 5273 IdResultType IdResult IdRef
-OpHitObjectGetRayTMaxNV 5274 IdResultType IdResult IdRef
-OpHitObjectGetRayTMinNV 5275 IdResultType IdResult IdRef
-OpHitObjectIsEmptyNV 5276 IdResultType IdResult IdRef
-OpHitObjectIsHitNV 5277 IdResultType IdResult IdRef
-OpHitObjectIsMissNV 5278 IdResultType IdResult IdRef
-OpReorderThreadWithHitObjectNV 5279 IdRef IdRef? IdRef?
-OpReorderThreadWithHintNV 5280 IdRef IdRef
-OpTypeHitObjectNV 5281 IdResult
-OpImageSampleFootprintNV 5283 IdResultType IdResult IdRef IdRef IdRef IdRef ^ImageOperands?
-OpTypeVectorIdEXT 5288 IdResult IdRef IdRef
-OpCooperativeVectorMatrixMulNV 5289 IdResultType IdResult IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef? CooperativeMatrixOperands?
-OpCooperativeVectorOuterProductAccumulateNV 5290 IdRef IdRef IdRef IdRef IdRef IdRef IdRef?
-OpCooperativeVectorReduceSumAccumulateNV 5291 IdRef IdRef IdRef
-OpCooperativeVectorMatrixMulAddNV 5292 IdResultType IdResult IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef? CooperativeMatrixOperands?
-OpCooperativeMatrixConvertUseEXT 5293 IdResultType IdResult IdRef
-OpEmitMeshTasksEXT 5294 IdRef IdRef IdRef IdRef?
-OpSetMeshOutputsEXT 5295 IdRef IdRef
-OpGroupNonUniformPartitionEXT 5296 IdResultType IdResult IdRef
-OpWritePackedPrimitiveIndices4x8NV 5299 IdRef IdRef
-OpFetchMicroTriangleVertexPositionNV 5300 IdResultType IdResult IdRef IdRef IdRef IdRef IdRef
-OpFetchMicroTriangleVertexBarycentricNV 5301 IdResultType IdResult IdRef IdRef IdRef IdRef IdRef
-OpCooperativeVectorLoadNV 5302 IdResultType IdResult IdRef IdRef ^MemoryAccess?
-OpCooperativeVectorStoreNV 5303 IdRef IdRef IdRef ^MemoryAccess?
-OpHitObjectRecordFromQueryEXT 5304 IdRef IdRef IdRef IdRef IdRef?
-OpHitObjectRecordMissEXT 5305 IdRef IdRef IdRef IdRef IdRef IdRef IdRef
-OpHitObjectRecordMissMotionEXT 5306 IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef
-OpHitObjectGetIntersectionTriangleVertexPositionsEXT 5307 IdResultType IdResult IdRef
-OpHitObjectGetRayFlagsEXT 5308 IdResultType IdResult IdRef
-OpHitObjectSetShaderBindingTableRecordIndexEXT 5309 IdRef IdRef
-OpHitObjectReorderExecuteShaderEXT 5310 IdRef IdRef IdRef? IdRef?
-OpHitObjectTraceReorderExecuteEXT 5311 IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef? IdRef?
-OpHitObjectTraceMotionReorderExecuteEXT 5312 IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef? IdRef?
-OpTypeHitObjectEXT 5313 IdResult
-OpReorderThreadWithHintEXT 5314 IdRef IdRef
-OpReorderThreadWithHitObjectEXT 5315 IdRef IdRef? IdRef?
-OpHitObjectTraceRayEXT 5316 IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef
-OpHitObjectTraceRayMotionEXT 5317 IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef
-OpHitObjectRecordEmptyEXT 5318 IdRef
-OpHitObjectExecuteShaderEXT 5319 IdRef IdRef
-OpHitObjectGetCurrentTimeEXT 5320 IdResultType IdResult IdRef
-OpHitObjectGetAttributesEXT 5321 IdRef IdRef
-OpHitObjectGetHitKindEXT 5322 IdResultType IdResult IdRef
-OpHitObjectGetPrimitiveIndexEXT 5323 IdResultType IdResult IdRef
-OpHitObjectGetGeometryIndexEXT 5324 IdResultType IdResult IdRef
-OpHitObjectGetInstanceIdEXT 5325 IdResultType IdResult IdRef
-OpHitObjectGetInstanceCustomIndexEXT 5326 IdResultType IdResult IdRef
-OpHitObjectGetObjectRayOriginEXT 5327 IdResultType IdResult IdRef
-OpHitObjectGetObjectRayDirectionEXT 5328 IdResultType IdResult IdRef
-OpHitObjectGetWorldRayDirectionEXT 5329 IdResultType IdResult IdRef
-OpHitObjectGetWorldRayOriginEXT 5330 IdResultType IdResult IdRef
-OpHitObjectGetObjectToWorldEXT 5331 IdResultType IdResult IdRef
-OpHitObjectGetWorldToObjectEXT 5332 IdResultType IdResult IdRef
-OpHitObjectGetRayTMaxEXT 5333 IdResultType IdResult IdRef
-OpReportIntersectionKHR 5334 IdResultType IdResult IdRef IdRef
-OpIgnoreIntersectionNV 5335 
-OpTerminateRayNV 5336 
-OpTraceNV 5337 IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef
-OpTraceMotionNV 5338 IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef
-OpTraceRayMotionNV 5339 IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef
-OpRayQueryGetIntersectionTriangleVertexPositionsKHR 5340 IdResultType IdResult IdRef IdRef
-OpTypeAccelerationStructureKHR 5341 IdResult
-OpExecuteCallableNV 5344 IdRef IdRef
-OpRayQueryGetIntersectionClusterIdNV 5345 IdResultType IdResult IdRef IdRef
-OpHitObjectGetClusterIdNV 5346 IdResultType IdResult IdRef
-OpHitObjectGetRayTMinEXT 5347 IdResultType IdResult IdRef
-OpHitObjectGetShaderBindingTableRecordIndexEXT 5348 IdResultType IdResult IdRef
-OpHitObjectGetShaderRecordBufferHandleEXT 5349 IdResultType IdResult IdRef
-OpHitObjectIsEmptyEXT 5350 IdResultType IdResult IdRef
-OpHitObjectIsHitEXT 5351 IdResultType IdResult IdRef
-OpHitObjectIsMissEXT 5352 IdResultType IdResult IdRef
-OpTypeCooperativeMatrixNV 5358 IdResult IdRef IdScope IdRef IdRef
-OpCooperativeMatrixLoadNV 5359 IdResultType IdResult IdRef IdRef IdRef ^MemoryAccess?
-OpCooperativeMatrixStoreNV 5360 IdRef IdRef IdRef IdRef ^MemoryAccess?
-OpCooperativeMatrixMulAddNV 5361 IdResultType IdResult IdRef IdRef IdRef
-OpCooperativeMatrixLengthNV 5362 IdResultType IdResult IdRef
-OpCooperativeMatrixGetCoordinateEXT 5363 IdResultType IdResult IdRef IdRef
-OpBeginInvocationInterlockEXT 5364 
-OpEndInvocationInterlockEXT 5365 
-OpCooperativeMatrixReduceEXT 5366 IdResultType IdResult IdRef CooperativeMatrixReduce IdRef
-OpCooperativeMatrixLoadTensorNV 5367 IdResultType IdResult IdRef IdRef IdRef ^MemoryAccess ^TensorAddressingOperands
-OpCooperativeMatrixStoreTensorNV 5368 IdRef IdRef IdRef ^MemoryAccess ^TensorAddressingOperands
-OpCooperativeMatrixPerElementOpEXT 5369 IdResultType IdResult IdRef IdRef IdRef*
-OpTypeTensorLayoutNV 5370 IdResult IdRef IdRef
-OpTypeTensorViewNV 5371 IdResult IdRef IdRef IdRef*
-OpCreateTensorLayoutNV 5372 IdResultType IdResult
-OpTensorLayoutSetDimensionNV 5373 IdResultType IdResult IdRef IdRef*
-OpTensorLayoutSetStrideNV 5374 IdResultType IdResult IdRef IdRef*
-OpTensorLayoutSliceNV 5375 IdResultType IdResult IdRef IdRef*
-OpTensorLayoutSetClampValueNV 5376 IdResultType IdResult IdRef IdRef
-OpCreateTensorViewNV 5377 IdResultType IdResult
-OpTensorViewSetDimensionNV 5378 IdResultType IdResult IdRef IdRef*
-OpTensorViewSetStrideNV 5379 IdResultType IdResult IdRef IdRef*
-OpDemoteToHelperInvocation 5380 
-OpIsHelperInvocationEXT 5381 IdResultType IdResult
-OpTensorViewSetClipNV 5382 IdResultType IdResult IdRef IdRef IdRef IdRef IdRef
-OpTensorLayoutSetBlockSizeNV 5384 IdResultType IdResult IdRef IdRef*
-OpCooperativeMatrixTransposeNV 5390 IdResultType IdResult IdRef
-OpConvertUToImageNV 5391 IdResultType IdResult IdRef
-OpConvertUToSamplerNV 5392 IdResultType IdResult IdRef
-OpConvertImageToUNV 5393 IdResultType IdResult IdRef
-OpConvertSamplerToUNV 5394 IdResultType IdResult IdRef
-OpConvertUToSampledImageNV 5395 IdResultType IdResult IdRef
-OpConvertSampledImageToUNV 5396 IdResultType IdResult IdRef
-OpSamplerImageAddressingModeNV 5397 LiteralInteger
-OpRawAccessChainNV 5398 IdResultType IdResult IdRef IdRef IdRef IdRef RawAccessChainOperands?
-OpRayQueryGetIntersectionSpherePositionNV 5427 IdResultType IdResult IdRef IdRef
-OpRayQueryGetIntersectionSphereRadiusNV 5428 IdResultType IdResult IdRef IdRef
-OpRayQueryGetIntersectionLSSPositionsNV 5429 IdResultType IdResult IdRef IdRef
-OpRayQueryGetIntersectionLSSRadiiNV 5430 IdResultType IdResult IdRef IdRef
-OpRayQueryGetIntersectionLSSHitValueNV 5431 IdResultType IdResult IdRef IdRef
-OpHitObjectGetSpherePositionNV 5432 IdResultType IdResult IdRef
-OpHitObjectGetSphereRadiusNV 5433 IdResultType IdResult IdRef
-OpHitObjectGetLSSPositionsNV 5434 IdResultType IdResult IdRef
-OpHitObjectGetLSSRadiiNV 5435 IdResultType IdResult IdRef
-OpHitObjectIsSphereHitNV 5436 IdResultType IdResult IdRef
-OpHitObjectIsLSSHitNV 5437 IdResultType IdResult IdRef
-OpRayQueryIsSphereHitNV 5438 IdResultType IdResult IdRef IdRef
-OpRayQueryIsLSSHitNV 5439 IdResultType IdResult IdRef IdRef
-OpSubgroupShuffleINTEL 5571 IdResultType IdResult IdRef IdRef
-OpSubgroupShuffleDownINTEL 5572 IdResultType IdResult IdRef IdRef IdRef
-OpSubgroupShuffleUpINTEL 5573 IdResultType IdResult IdRef IdRef IdRef
-OpSubgroupShuffleXorINTEL 5574 IdResultType IdResult IdRef IdRef
-OpSubgroupBlockReadINTEL 5575 IdResultType IdResult IdRef
-OpSubgroupBlockWriteINTEL 5576 IdRef IdRef
-OpSubgroupImageBlockReadINTEL 5577 IdResultType IdResult IdRef IdRef
-OpSubgroupImageBlockWriteINTEL 5578 IdRef IdRef IdRef
-OpSubgroupImageMediaBlockReadINTEL 5580 IdResultType IdResult IdRef IdRef IdRef IdRef
-OpSubgroupImageMediaBlockWriteINTEL 5581 IdRef IdRef IdRef IdRef IdRef
-OpUCountLeadingZerosINTEL 5585 IdResultType IdResult IdRef
-OpUCountTrailingZerosINTEL 5586 IdResultType IdResult IdRef
-OpAbsISubINTEL 5587 IdResultType IdResult IdRef IdRef
-OpAbsUSubINTEL 5588 IdResultType IdResult IdRef IdRef
-OpIAddSatINTEL 5589 IdResultType IdResult IdRef IdRef
-OpUAddSatINTEL 5590 IdResultType IdResult IdRef IdRef
-OpIAverageINTEL 5591 IdResultType IdResult IdRef IdRef
-OpUAverageINTEL 5592 IdResultType IdResult IdRef IdRef
-OpIAverageRoundedINTEL 5593 IdResultType IdResult IdRef IdRef
-OpUAverageRoundedINTEL 5594 IdResultType IdResult IdRef IdRef
-OpISubSatINTEL 5595 IdResultType IdResult IdRef IdRef
-OpUSubSatINTEL 5596 IdResultType IdResult IdRef IdRef
-OpIMul32x16INTEL 5597 IdResultType IdResult IdRef IdRef
-OpUMul32x16INTEL 5598 IdResultType IdResult IdRef IdRef
-OpConstantFunctionPointerINTEL 5600 IdResultType IdResult IdRef
-OpFunctionPointerCallINTEL 5601 IdResultType IdResult IdRef*
-OpAsmTargetINTEL 5609 IdResult LiteralString
-OpAsmINTEL 5610 IdResultType IdResult IdRef IdRef LiteralString LiteralString
-OpAsmCallINTEL 5611 IdResultType IdResult IdRef IdRef*
-OpAtomicFMinEXT 5614 IdResultType IdResult IdRef IdScope IdMemorySemantics IdRef
-OpAtomicFMaxEXT 5615 IdResultType IdResult IdRef IdScope IdMemorySemantics IdRef
-OpAssumeTrueKHR 5630 IdRef
-OpExpectKHR 5631 IdResultType IdResult IdRef IdRef
-OpDecorateString 5632 IdRef ^Decoration
-OpMemberDecorateString 5633 IdRef LiteralInteger ^Decoration
-OpVmeImageINTEL 5699 IdResultType IdResult IdRef IdRef
-OpTypeVmeImageINTEL 5700 IdResult IdRef
-OpTypeAvcImePayloadINTEL 5701 IdResult
-OpTypeAvcRefPayloadINTEL 5702 IdResult
-OpTypeAvcSicPayloadINTEL 5703 IdResult
-OpTypeAvcMcePayloadINTEL 5704 IdResult
-OpTypeAvcMceResultINTEL 5705 IdResult
-OpTypeAvcImeResultINTEL 5706 IdResult
-OpTypeAvcImeResultSingleReferenceStreamoutINTEL 5707 IdResult
-OpTypeAvcImeResultDualReferenceStreamoutINTEL 5708 IdResult
-OpTypeAvcImeSingleReferenceStreaminINTEL 5709 IdResult
-OpTypeAvcImeDualReferenceStreaminINTEL 5710 IdResult
-OpTypeAvcRefResultINTEL 5711 IdResult
-OpTypeAvcSicResultINTEL 5712 IdResult
-OpSubgroupAvcMceGetDefaultInterBaseMultiReferencePenaltyINTEL 5713 IdResultType IdResult IdRef IdRef
-OpSubgroupAvcMceSetInterBaseMultiReferencePenaltyINTEL 5714 IdResultType IdResult IdRef IdRef
-OpSubgroupAvcMceGetDefaultInterShapePenaltyINTEL 5715 IdResultType IdResult IdRef IdRef
-OpSubgroupAvcMceSetInterShapePenaltyINTEL 5716 IdResultType IdResult IdRef IdRef
-OpSubgroupAvcMceGetDefaultInterDirectionPenaltyINTEL 5717 IdResultType IdResult IdRef IdRef
-OpSubgroupAvcMceSetInterDirectionPenaltyINTEL 5718 IdResultType IdResult IdRef IdRef
-OpSubgroupAvcMceGetDefaultIntraLumaShapePenaltyINTEL 5719 IdResultType IdResult IdRef IdRef
-OpSubgroupAvcMceGetDefaultInterMotionVectorCostTableINTEL 5720 IdResultType IdResult IdRef IdRef
-OpSubgroupAvcMceGetDefaultHighPenaltyCostTableINTEL 5721 IdResultType IdResult
-OpSubgroupAvcMceGetDefaultMediumPenaltyCostTableINTEL 5722 IdResultType IdResult
-OpSubgroupAvcMceGetDefaultLowPenaltyCostTableINTEL 5723 IdResultType IdResult
-OpSubgroupAvcMceSetMotionVectorCostFunctionINTEL 5724 IdResultType IdResult IdRef IdRef IdRef IdRef
-OpSubgroupAvcMceGetDefaultIntraLumaModePenaltyINTEL 5725 IdResultType IdResult IdRef IdRef
-OpSubgroupAvcMceGetDefaultNonDcLumaIntraPenaltyINTEL 5726 IdResultType IdResult
-OpSubgroupAvcMceGetDefaultIntraChromaModeBasePenaltyINTEL 5727 IdResultType IdResult
-OpSubgroupAvcMceSetAcOnlyHaarINTEL 5728 IdResultType IdResult IdRef
-OpSubgroupAvcMceSetSourceInterlacedFieldPolarityINTEL 5729 IdResultType IdResult IdRef IdRef
-OpSubgroupAvcMceSetSingleReferenceInterlacedFieldPolarityINTEL 5730 IdResultType IdResult IdRef IdRef
-OpSubgroupAvcMceSetDualReferenceInterlacedFieldPolaritiesINTEL 5731 IdResultType IdResult IdRef IdRef IdRef
-OpSubgroupAvcMceConvertToImePayloadINTEL 5732 IdResultType IdResult IdRef
-OpSubgroupAvcMceConvertToImeResultINTEL 5733 IdResultType IdResult IdRef
-OpSubgroupAvcMceConvertToRefPayloadINTEL 5734 IdResultType IdResult IdRef
-OpSubgroupAvcMceConvertToRefResultINTEL 5735 IdResultType IdResult IdRef
-OpSubgroupAvcMceConvertToSicPayloadINTEL 5736 IdResultType IdResult IdRef
-OpSubgroupAvcMceConvertToSicResultINTEL 5737 IdResultType IdResult IdRef
-OpSubgroupAvcMceGetMotionVectorsINTEL 5738 IdResultType IdResult IdRef
-OpSubgroupAvcMceGetInterDistortionsINTEL 5739 IdResultType IdResult IdRef
-OpSubgroupAvcMceGetBestInterDistortionsINTEL 5740 IdResultType IdResult IdRef
-OpSubgroupAvcMceGetInterMajorShapeINTEL 5741 IdResultType IdResult IdRef
-OpSubgroupAvcMceGetInterMinorShapeINTEL 5742 IdResultType IdResult IdRef
-OpSubgroupAvcMceGetInterDirectionsINTEL 5743 IdResultType IdResult IdRef
-OpSubgroupAvcMceGetInterMotionVectorCountINTEL 5744 IdResultType IdResult IdRef
-OpSubgroupAvcMceGetInterReferenceIdsINTEL 5745 IdResultType IdResult IdRef
-OpSubgroupAvcMceGetInterReferenceInterlacedFieldPolaritiesINTEL 5746 IdResultType IdResult IdRef IdRef IdRef
-OpSubgroupAvcImeInitializeINTEL 5747 IdResultType IdResult IdRef IdRef IdRef
-OpSubgroupAvcImeSetSingleReferenceINTEL 5748 IdResultType IdResult IdRef IdRef IdRef
-OpSubgroupAvcImeSetDualReferenceINTEL 5749 IdResultType IdResult IdRef IdRef IdRef IdRef
-OpSubgroupAvcImeRefWindowSizeINTEL 5750 IdResultType IdResult IdRef IdRef
-OpSubgroupAvcImeAdjustRefOffsetINTEL 5751 IdResultType IdResult IdRef IdRef IdRef IdRef
-OpSubgroupAvcImeConvertToMcePayloadINTEL 5752 IdResultType IdResult IdRef
-OpSubgroupAvcImeSetMaxMotionVectorCountINTEL 5753 IdResultType IdResult IdRef IdRef
-OpSubgroupAvcImeSetUnidirectionalMixDisableINTEL 5754 IdResultType IdResult IdRef
-OpSubgroupAvcImeSetEarlySearchTerminationThresholdINTEL 5755 IdResultType IdResult IdRef IdRef
-OpSubgroupAvcImeSetWeightedSadINTEL 5756 IdResultType IdResult IdRef IdRef
-OpSubgroupAvcImeEvaluateWithSingleReferenceINTEL 5757 IdResultType IdResult IdRef IdRef IdRef
-OpSubgroupAvcImeEvaluateWithDualReferenceINTEL 5758 IdResultType IdResult IdRef IdRef IdRef IdRef
-OpSubgroupAvcImeEvaluateWithSingleReferenceStreaminINTEL 5759 IdResultType IdResult IdRef IdRef IdRef IdRef
-OpSubgroupAvcImeEvaluateWithDualReferenceStreaminINTEL 5760 IdResultType IdResult IdRef IdRef IdRef IdRef IdRef
-OpSubgroupAvcImeEvaluateWithSingleReferenceStreamoutINTEL 5761 IdResultType IdResult IdRef IdRef IdRef
-OpSubgroupAvcImeEvaluateWithDualReferenceStreamoutINTEL 5762 IdResultType IdResult IdRef IdRef IdRef IdRef
-OpSubgroupAvcImeEvaluateWithSingleReferenceStreaminoutINTEL 5763 IdResultType IdResult IdRef IdRef IdRef IdRef
-OpSubgroupAvcImeEvaluateWithDualReferenceStreaminoutINTEL 5764 IdResultType IdResult IdRef IdRef IdRef IdRef IdRef
-OpSubgroupAvcImeConvertToMceResultINTEL 5765 IdResultType IdResult IdRef
-OpSubgroupAvcImeGetSingleReferenceStreaminINTEL 5766 IdResultType IdResult IdRef
-OpSubgroupAvcImeGetDualReferenceStreaminINTEL 5767 IdResultType IdResult IdRef
-OpSubgroupAvcImeStripSingleReferenceStreamoutINTEL 5768 IdResultType IdResult IdRef
-OpSubgroupAvcImeStripDualReferenceStreamoutINTEL 5769 IdResultType IdResult IdRef
-OpSubgroupAvcImeGetStreamoutSingleReferenceMajorShapeMotionVectorsINTEL 5770 IdResultType IdResult IdRef IdRef
-OpSubgroupAvcImeGetStreamoutSingleReferenceMajorShapeDistortionsINTEL 5771 IdResultType IdResult IdRef IdRef
-OpSubgroupAvcImeGetStreamoutSingleReferenceMajorShapeReferenceIdsINTEL 5772 IdResultType IdResult IdRef IdRef
-OpSubgroupAvcImeGetStreamoutDualReferenceMajorShapeMotionVectorsINTEL 5773 IdResultType IdResult IdRef IdRef IdRef
-OpSubgroupAvcImeGetStreamoutDualReferenceMajorShapeDistortionsINTEL 5774 IdResultType IdResult IdRef IdRef IdRef
-OpSubgroupAvcImeGetStreamoutDualReferenceMajorShapeReferenceIdsINTEL 5775 IdResultType IdResult IdRef IdRef IdRef
-OpSubgroupAvcImeGetBorderReachedINTEL 5776 IdResultType IdResult IdRef IdRef
-OpSubgroupAvcImeGetTruncatedSearchIndicationINTEL 5777 IdResultType IdResult IdRef
-OpSubgroupAvcImeGetUnidirectionalEarlySearchTerminationINTEL 5778 IdResultType IdResult IdRef
-OpSubgroupAvcImeGetWeightingPatternMinimumMotionVectorINTEL 5779 IdResultType IdResult IdRef
-OpSubgroupAvcImeGetWeightingPatternMinimumDistortionINTEL 5780 IdResultType IdResult IdRef
-OpSubgroupAvcFmeInitializeINTEL 5781 IdResultType IdResult IdRef IdRef IdRef IdRef IdRef IdRef IdRef
-OpSubgroupAvcBmeInitializeINTEL 5782 IdResultType IdResult IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef
-OpSubgroupAvcRefConvertToMcePayloadINTEL 5783 IdResultType IdResult IdRef
-OpSubgroupAvcRefSetBidirectionalMixDisableINTEL 5784 IdResultType IdResult IdRef
-OpSubgroupAvcRefSetBilinearFilterEnableINTEL 5785 IdResultType IdResult IdRef
-OpSubgroupAvcRefEvaluateWithSingleReferenceINTEL 5786 IdResultType IdResult IdRef IdRef IdRef
-OpSubgroupAvcRefEvaluateWithDualReferenceINTEL 5787 IdResultType IdResult IdRef IdRef IdRef IdRef
-OpSubgroupAvcRefEvaluateWithMultiReferenceINTEL 5788 IdResultType IdResult IdRef IdRef IdRef
-OpSubgroupAvcRefEvaluateWithMultiReferenceInterlacedINTEL 5789 IdResultType IdResult IdRef IdRef IdRef IdRef
-OpSubgroupAvcRefConvertToMceResultINTEL 5790 IdResultType IdResult IdRef
-OpSubgroupAvcSicInitializeINTEL 5791 IdResultType IdResult IdRef
-OpSubgroupAvcSicConfigureSkcINTEL 5792 IdResultType IdResult IdRef IdRef IdRef IdRef IdRef IdRef
-OpSubgroupAvcSicConfigureIpeLumaINTEL 5793 IdResultType IdResult IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef
-OpSubgroupAvcSicConfigureIpeLumaChromaINTEL 5794 IdResultType IdResult IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef
-OpSubgroupAvcSicGetMotionVectorMaskINTEL 5795 IdResultType IdResult IdRef IdRef
-OpSubgroupAvcSicConvertToMcePayloadINTEL 5796 IdResultType IdResult IdRef
-OpSubgroupAvcSicSetIntraLumaShapePenaltyINTEL 5797 IdResultType IdResult IdRef IdRef
-OpSubgroupAvcSicSetIntraLumaModeCostFunctionINTEL 5798 IdResultType IdResult IdRef IdRef IdRef IdRef
-OpSubgroupAvcSicSetIntraChromaModeCostFunctionINTEL 5799 IdResultType IdResult IdRef IdRef
-OpSubgroupAvcSicSetBilinearFilterEnableINTEL 5800 IdResultType IdResult IdRef
-OpSubgroupAvcSicSetSkcForwardTransformEnableINTEL 5801 IdResultType IdResult IdRef IdRef
-OpSubgroupAvcSicSetBlockBasedRawSkipSadINTEL 5802 IdResultType IdResult IdRef IdRef
-OpSubgroupAvcSicEvaluateIpeINTEL 5803 IdResultType IdResult IdRef IdRef
-OpSubgroupAvcSicEvaluateWithSingleReferenceINTEL 5804 IdResultType IdResult IdRef IdRef IdRef
-OpSubgroupAvcSicEvaluateWithDualReferenceINTEL 5805 IdResultType IdResult IdRef IdRef IdRef IdRef
-OpSubgroupAvcSicEvaluateWithMultiReferenceINTEL 5806 IdResultType IdResult IdRef IdRef IdRef
-OpSubgroupAvcSicEvaluateWithMultiReferenceInterlacedINTEL 5807 IdResultType IdResult IdRef IdRef IdRef IdRef
-OpSubgroupAvcSicConvertToMceResultINTEL 5808 IdResultType IdResult IdRef
-OpSubgroupAvcSicGetIpeLumaShapeINTEL 5809 IdResultType IdResult IdRef
-OpSubgroupAvcSicGetBestIpeLumaDistortionINTEL 5810 IdResultType IdResult IdRef
-OpSubgroupAvcSicGetBestIpeChromaDistortionINTEL 5811 IdResultType IdResult IdRef
-OpSubgroupAvcSicGetPackedIpeLumaModesINTEL 5812 IdResultType IdResult IdRef
-OpSubgroupAvcSicGetIpeChromaModeINTEL 5813 IdResultType IdResult IdRef
-OpSubgroupAvcSicGetPackedSkcLumaCountThresholdINTEL 5814 IdResultType IdResult IdRef
-OpSubgroupAvcSicGetPackedSkcLumaSumThresholdINTEL 5815 IdResultType IdResult IdRef
-OpSubgroupAvcSicGetInterRawSadsINTEL 5816 IdResultType IdResult IdRef
-OpVariableLengthArrayINTEL 5818 IdResultType IdResult IdRef
-OpSaveMemoryINTEL 5819 IdResultType IdResult
-OpRestoreMemoryINTEL 5820 IdRef
-OpArbitraryFloatSinCosPiALTERA 5840 IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
-OpArbitraryFloatCastALTERA 5841 IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
-OpArbitraryFloatCastFromIntALTERA 5842 IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
-OpArbitraryFloatCastToIntALTERA 5843 IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
-OpArbitraryFloatAddALTERA 5846 IdResultType IdResult IdRef LiteralInteger IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
-OpArbitraryFloatSubALTERA 5847 IdResultType IdResult IdRef LiteralInteger IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
-OpArbitraryFloatMulALTERA 5848 IdResultType IdResult IdRef LiteralInteger IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
-OpArbitraryFloatDivALTERA 5849 IdResultType IdResult IdRef LiteralInteger IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
-OpArbitraryFloatGTALTERA 5850 IdResultType IdResult IdRef LiteralInteger IdRef LiteralInteger
-OpArbitraryFloatGEALTERA 5851 IdResultType IdResult IdRef LiteralInteger IdRef LiteralInteger
-OpArbitraryFloatLTALTERA 5852 IdResultType IdResult IdRef LiteralInteger IdRef LiteralInteger
-OpArbitraryFloatLEALTERA 5853 IdResultType IdResult IdRef LiteralInteger IdRef LiteralInteger
-OpArbitraryFloatEQALTERA 5854 IdResultType IdResult IdRef LiteralInteger IdRef LiteralInteger
-OpArbitraryFloatRecipALTERA 5855 IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
-OpArbitraryFloatRSqrtALTERA 5856 IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
-OpArbitraryFloatCbrtALTERA 5857 IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
-OpArbitraryFloatHypotALTERA 5858 IdResultType IdResult IdRef LiteralInteger IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
-OpArbitraryFloatSqrtALTERA 5859 IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
-OpArbitraryFloatLogINTEL 5860 IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
-OpArbitraryFloatLog2INTEL 5861 IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
-OpArbitraryFloatLog10INTEL 5862 IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
-OpArbitraryFloatLog1pINTEL 5863 IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
-OpArbitraryFloatExpINTEL 5864 IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
-OpArbitraryFloatExp2INTEL 5865 IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
-OpArbitraryFloatExp10INTEL 5866 IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
-OpArbitraryFloatExpm1INTEL 5867 IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
-OpArbitraryFloatSinINTEL 5868 IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
-OpArbitraryFloatCosINTEL 5869 IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
-OpArbitraryFloatSinCosINTEL 5870 IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
-OpArbitraryFloatSinPiINTEL 5871 IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
-OpArbitraryFloatCosPiINTEL 5872 IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
-OpArbitraryFloatASinINTEL 5873 IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
-OpArbitraryFloatASinPiINTEL 5874 IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
-OpArbitraryFloatACosINTEL 5875 IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
-OpArbitraryFloatACosPiINTEL 5876 IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
-OpArbitraryFloatATanINTEL 5877 IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
-OpArbitraryFloatATanPiINTEL 5878 IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
-OpArbitraryFloatATan2INTEL 5879 IdResultType IdResult IdRef LiteralInteger IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
-OpArbitraryFloatPowINTEL 5880 IdResultType IdResult IdRef LiteralInteger IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
-OpArbitraryFloatPowRINTEL 5881 IdResultType IdResult IdRef LiteralInteger IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
-OpArbitraryFloatPowNINTEL 5882 IdResultType IdResult IdRef LiteralInteger IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
-OpLoopControlINTEL 5887 LiteralInteger*
-OpAliasDomainDeclINTEL 5911 IdResult
-OpAliasScopeDeclINTEL 5912 IdResult IdRef
-OpAliasScopeListDeclINTEL 5913 IdResult IdRef*
-OpFixedSqrtALTERA 5923 IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
-OpFixedRecipALTERA 5924 IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
-OpFixedRsqrtALTERA 5925 IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
-OpFixedSinALTERA 5926 IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
-OpFixedCosALTERA 5927 IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
-OpFixedSinCosALTERA 5928 IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
-OpFixedSinPiALTERA 5929 IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
-OpFixedCosPiALTERA 5930 IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
-OpFixedSinCosPiALTERA 5931 IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
-OpFixedLogALTERA 5932 IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
-OpFixedExpALTERA 5933 IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
-OpPtrCastToCrossWorkgroupALTERA 5934 IdResultType IdResult IdRef
-OpCrossWorkgroupCastToPtrALTERA 5938 IdResultType IdResult IdRef
-OpReadPipeBlockingALTERA 5946 IdRef IdRef IdRef IdRef
-OpWritePipeBlockingALTERA 5947 IdRef IdRef IdRef IdRef
-OpFPGARegALTERA 5949 IdResultType IdResult IdRef
-OpRayQueryGetRayTMinKHR 6016 IdResultType IdResult IdRef
-OpRayQueryGetRayFlagsKHR 6017 IdResultType IdResult IdRef
-OpRayQueryGetIntersectionTKHR 6018 IdResultType IdResult IdRef IdRef
-OpRayQueryGetIntersectionInstanceCustomIndexKHR 6019 IdResultType IdResult IdRef IdRef
-OpRayQueryGetIntersectionInstanceIdKHR 6020 IdResultType IdResult IdRef IdRef
-OpRayQueryGetIntersectionInstanceShaderBindingTableRecordOffsetKHR 6021 IdResultType IdResult IdRef IdRef
-OpRayQueryGetIntersectionGeometryIndexKHR 6022 IdResultType IdResult IdRef IdRef
-OpRayQueryGetIntersectionPrimitiveIndexKHR 6023 IdResultType IdResult IdRef IdRef
-OpRayQueryGetIntersectionBarycentricsKHR 6024 IdResultType IdResult IdRef IdRef
-OpRayQueryGetIntersectionFrontFaceKHR 6025 IdResultType IdResult IdRef IdRef
-OpRayQueryGetIntersectionCandidateAABBOpaqueKHR 6026 IdResultType IdResult IdRef
-OpRayQueryGetIntersectionObjectRayDirectionKHR 6027 IdResultType IdResult IdRef IdRef
-OpRayQueryGetIntersectionObjectRayOriginKHR 6028 IdResultType IdResult IdRef IdRef
-OpRayQueryGetWorldRayDirectionKHR 6029 IdResultType IdResult IdRef
-OpRayQueryGetWorldRayOriginKHR 6030 IdResultType IdResult IdRef
-OpRayQueryGetIntersectionObjectToWorldKHR 6031 IdResultType IdResult IdRef IdRef
-OpRayQueryGetIntersectionWorldToObjectKHR 6032 IdResultType IdResult IdRef IdRef
-OpAtomicFAddEXT 6035 IdResultType IdResult IdRef IdScope IdMemorySemantics IdRef
-OpTypeBufferSurfaceINTEL 6086 IdResult AccessQualifier
-OpTypeStructContinuedINTEL 6090 IdRef*
-OpConstantCompositeContinuedINTEL 6091 IdRef*
-OpSpecConstantCompositeContinuedINTEL 6092 IdRef*
-OpCompositeConstructContinuedINTEL 6096 IdRef*
-OpConvertFToBF16INTEL 6116 IdResultType IdResult IdRef
-OpConvertBF16ToFINTEL 6117 IdResultType IdResult IdRef
-OpControlBarrierArriveEXT 6142 IdScope IdScope IdMemorySemantics
-OpControlBarrierWaitEXT 6143 IdScope IdScope IdMemorySemantics
-OpArithmeticFenceEXT 6145 IdResultType IdResult IdRef
-OpTaskSequenceCreateALTERA 6163 IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger
-OpTaskSequenceAsyncALTERA 6164 IdRef IdRef*
-OpTaskSequenceGetALTERA 6165 IdResultType IdResult IdRef
-OpTaskSequenceReleaseALTERA 6166 IdRef
-OpTypeTaskSequenceALTERA 6199 IdResult
-OpSubgroupBitcastShuffleINTEL 6208 IdResultType IdResult IdRef
-OpSubgroupBlockPrefetchINTEL 6221 IdRef IdRef ^MemoryAccess?
-OpSubgroup2DBlockLoadINTEL 6231 IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef
-OpSubgroup2DBlockLoadTransformINTEL 6232 IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef
-OpSubgroup2DBlockLoadTransposeINTEL 6233 IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef
-OpSubgroup2DBlockPrefetchINTEL 6234 IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef
-OpSubgroup2DBlockStoreINTEL 6235 IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef
-OpSubgroupMatrixMultiplyAccumulateINTEL 6237 IdResultType IdResult IdRef IdRef IdRef IdRef MatrixMultiplyAccumulateOperands?
-OpBitwiseFunctionINTEL 6242 IdResultType IdResult IdRef IdRef IdRef IdRef
-OpUntypedVariableLengthArrayINTEL 6244 IdResultType IdResult IdRef IdRef
-OpConditionalExtensionINTEL 6248 IdRef LiteralString
-OpConditionalEntryPointINTEL 6249 IdRef ExecutionModel IdRef LiteralString IdRef*
-OpConditionalCapabilityINTEL 6250 IdRef Capability
-OpSpecConstantTargetINTEL 6251 IdResultType IdResult LiteralInteger LiteralInteger*
-OpSpecConstantArchitectureINTEL 6252 IdResultType IdResult LiteralInteger LiteralInteger LiteralInteger LiteralInteger
-OpSpecConstantCapabilitiesINTEL 6253 IdResultType IdResult Capability*
-OpConditionalCopyObjectINTEL 6254 IdResultType IdResult IdRef*
-OpPredicatedLoadINTEL 6258 IdResultType IdResult IdRef IdRef IdRef ^MemoryAccess?
-OpPredicatedStoreINTEL 6259 IdRef IdRef IdRef ^MemoryAccess?
-OpGroupIMulKHR 6401 IdResultType IdResult IdScope GroupOperation IdRef
-OpGroupFMulKHR 6402 IdResultType IdResult IdScope GroupOperation IdRef
-OpGroupBitwiseAndKHR 6403 IdResultType IdResult IdScope GroupOperation IdRef
-OpGroupBitwiseOrKHR 6404 IdResultType IdResult IdScope GroupOperation IdRef
-OpGroupBitwiseXorKHR 6405 IdResultType IdResult IdScope GroupOperation IdRef
-OpGroupLogicalAndKHR 6406 IdResultType IdResult IdScope GroupOperation IdRef
-OpGroupLogicalOrKHR 6407 IdResultType IdResult IdScope GroupOperation IdRef
-OpGroupLogicalXorKHR 6408 IdResultType IdResult IdScope GroupOperation IdRef
-OpRoundFToTF32INTEL 6426 IdResultType IdResult IdRef
-OpMaskedGatherINTEL 6428 IdResultType IdResult IdRef LiteralInteger IdRef IdRef
-OpMaskedScatterINTEL 6429 IdRef IdRef LiteralInteger IdRef
-OpConvertHandleToImageINTEL 6529 IdResultType IdResult IdRef
-OpConvertHandleToSamplerINTEL 6530 IdResultType IdResult IdRef
-OpConvertHandleToSampledImageINTEL 6531 IdResultType IdResult IdRef
-OpFDot2MixAcc32VALVE 6916 IdResultType IdResult IdRef IdRef IdRef
-OpFDot2MixAcc16VALVE 6917 IdResultType IdResult IdRef IdRef IdRef
-OpFDot4MixAcc32VALVE 6918 IdResultType IdResult IdRef IdRef IdRef
+OpNop 0 Miscellaneous 
+OpUndef 1 Miscellaneous IdResultType IdResult
+OpSourceContinued 2 Debug LiteralString
+OpSource 3 Debug SourceLanguage LiteralInteger IdRef? LiteralString?
+OpSourceExtension 4 Debug LiteralString
+OpName 5 Debug IdRef LiteralString
+OpMemberName 6 Debug IdRef LiteralInteger LiteralString
+OpString 7 Debug IdResult LiteralString
+OpLine 8 Debug IdRef LiteralInteger LiteralInteger
+OpExtension 10 Extension LiteralString
+OpExtInstImport 11 Extension IdResult LiteralString
+OpExtInst 12 Extension IdResultType IdResult IdRef LiteralExtInstInteger IdRef*
+OpMemoryModel 14 Mode-Setting AddressingModel MemoryModel
+OpEntryPoint 15 Mode-Setting ExecutionModel IdRef LiteralString IdRef*
+OpExecutionMode 16 Mode-Setting IdRef ^ExecutionMode
+OpCapability 17 Mode-Setting Capability
+OpTypeVoid 19 Type-Declaration IdResult
+OpTypeBool 20 Type-Declaration IdResult
+OpTypeInt 21 Type-Declaration IdResult LiteralInteger LiteralInteger
+OpTypeFloat 22 Type-Declaration IdResult LiteralInteger FPEncoding?
+OpTypeVector 23 Type-Declaration IdResult IdRef LiteralInteger
+OpTypeMatrix 24 Type-Declaration IdResult IdRef LiteralInteger
+OpTypeImage 25 Type-Declaration IdResult IdRef Dim LiteralInteger LiteralInteger LiteralInteger LiteralInteger ImageFormat AccessQualifier?
+OpTypeSampler 26 Type-Declaration IdResult
+OpTypeSampledImage 27 Type-Declaration IdResult IdRef
+OpTypeArray 28 Type-Declaration IdResult IdRef IdRef
+OpTypeRuntimeArray 29 Type-Declaration IdResult IdRef
+OpTypeStruct 30 Type-Declaration IdResult IdRef*
+OpTypeOpaque 31 Type-Declaration IdResult LiteralString
+OpTypePointer 32 Type-Declaration IdResult StorageClass IdRef
+OpTypeFunction 33 Type-Declaration IdResult IdRef IdRef*
+OpTypeEvent 34 Type-Declaration IdResult
+OpTypeDeviceEvent 35 Type-Declaration IdResult
+OpTypeReserveId 36 Type-Declaration IdResult
+OpTypeQueue 37 Type-Declaration IdResult
+OpTypePipe 38 Type-Declaration IdResult AccessQualifier
+OpTypeForwardPointer 39 Type-Declaration IdRef StorageClass
+OpConstantTrue 41 Constant-Creation IdResultType IdResult
+OpConstantFalse 42 Constant-Creation IdResultType IdResult
+OpConstant 43 Constant-Creation IdResultType IdResult LiteralContextDependentNumber
+OpConstantComposite 44 Constant-Creation IdResultType IdResult IdRef*
+OpConstantSampler 45 Constant-Creation IdResultType IdResult SamplerAddressingMode LiteralInteger SamplerFilterMode
+OpConstantNull 46 Constant-Creation IdResultType IdResult
+OpSpecConstantTrue 48 Constant-Creation IdResultType IdResult
+OpSpecConstantFalse 49 Constant-Creation IdResultType IdResult
+OpSpecConstant 50 Constant-Creation IdResultType IdResult LiteralContextDependentNumber
+OpSpecConstantComposite 51 Constant-Creation IdResultType IdResult IdRef*
+OpSpecConstantOp 52 Constant-Creation IdResultType IdResult LiteralSpecConstantOpInteger
+OpFunction 54 Function IdResultType IdResult FunctionControl IdRef
+OpFunctionParameter 55 Function IdResultType IdResult
+OpFunctionEnd 56 Function 
+OpFunctionCall 57 Function IdResultType IdResult IdRef IdRef*
+OpVariable 59 Memory IdResultType IdResult StorageClass IdRef?
+OpImageTexelPointer 60 Memory IdResultType IdResult IdRef IdRef IdRef
+OpLoad 61 Memory IdResultType IdResult IdRef ^MemoryAccess?
+OpStore 62 Memory IdRef IdRef ^MemoryAccess?
+OpCopyMemory 63 Memory IdRef IdRef ^MemoryAccess? ^MemoryAccess?
+OpCopyMemorySized 64 Memory IdRef IdRef IdRef ^MemoryAccess? ^MemoryAccess?
+OpAccessChain 65 Memory IdResultType IdResult IdRef IdRef*
+OpInBoundsAccessChain 66 Memory IdResultType IdResult IdRef IdRef*
+OpPtrAccessChain 67 Memory IdResultType IdResult IdRef IdRef IdRef*
+OpArrayLength 68 Memory IdResultType IdResult IdRef LiteralInteger
+OpGenericPtrMemSemantics 69 Memory IdResultType IdResult IdRef
+OpInBoundsPtrAccessChain 70 Memory IdResultType IdResult IdRef IdRef IdRef*
+OpDecorate 71 Annotation IdRef ^Decoration
+OpMemberDecorate 72 Annotation IdRef LiteralInteger ^Decoration
+OpDecorationGroup 73 Annotation IdResult
+OpGroupDecorate 74 Annotation IdRef IdRef*
+OpGroupMemberDecorate 75 Annotation IdRef (IdRef LiteralInteger)*
+OpVectorExtractDynamic 77 Composite IdResultType IdResult IdRef IdRef
+OpVectorInsertDynamic 78 Composite IdResultType IdResult IdRef IdRef IdRef
+OpVectorShuffle 79 Composite IdResultType IdResult IdRef IdRef LiteralInteger*
+OpCompositeConstruct 80 Composite IdResultType IdResult IdRef*
+OpCompositeExtract 81 Composite IdResultType IdResult IdRef LiteralInteger*
+OpCompositeInsert 82 Composite IdResultType IdResult IdRef IdRef LiteralInteger*
+OpCopyObject 83 Composite IdResultType IdResult IdRef
+OpTranspose 84 Composite IdResultType IdResult IdRef
+OpSampledImage 86 Image IdResultType IdResult IdRef IdRef
+OpImageSampleImplicitLod 87 Image IdResultType IdResult IdRef IdRef ^ImageOperands?
+OpImageSampleExplicitLod 88 Image IdResultType IdResult IdRef IdRef ^ImageOperands
+OpImageSampleDrefImplicitLod 89 Image IdResultType IdResult IdRef IdRef IdRef ^ImageOperands?
+OpImageSampleDrefExplicitLod 90 Image IdResultType IdResult IdRef IdRef IdRef ^ImageOperands
+OpImageSampleProjImplicitLod 91 Image IdResultType IdResult IdRef IdRef ^ImageOperands?
+OpImageSampleProjExplicitLod 92 Image IdResultType IdResult IdRef IdRef ^ImageOperands
+OpImageSampleProjDrefImplicitLod 93 Image IdResultType IdResult IdRef IdRef IdRef ^ImageOperands?
+OpImageSampleProjDrefExplicitLod 94 Image IdResultType IdResult IdRef IdRef IdRef ^ImageOperands
+OpImageFetch 95 Image IdResultType IdResult IdRef IdRef ^ImageOperands?
+OpImageGather 96 Image IdResultType IdResult IdRef IdRef IdRef ^ImageOperands?
+OpImageDrefGather 97 Image IdResultType IdResult IdRef IdRef IdRef ^ImageOperands?
+OpImageRead 98 Image IdResultType IdResult IdRef IdRef ^ImageOperands?
+OpImageWrite 99 Image IdRef IdRef IdRef ^ImageOperands?
+OpImage 100 Image IdResultType IdResult IdRef
+OpImageQueryFormat 101 Image IdResultType IdResult IdRef
+OpImageQueryOrder 102 Image IdResultType IdResult IdRef
+OpImageQuerySizeLod 103 Image IdResultType IdResult IdRef IdRef
+OpImageQuerySize 104 Image IdResultType IdResult IdRef
+OpImageQueryLod 105 Image IdResultType IdResult IdRef IdRef
+OpImageQueryLevels 106 Image IdResultType IdResult IdRef
+OpImageQuerySamples 107 Image IdResultType IdResult IdRef
+OpConvertFToU 109 Conversion IdResultType IdResult IdRef
+OpConvertFToS 110 Conversion IdResultType IdResult IdRef
+OpConvertSToF 111 Conversion IdResultType IdResult IdRef
+OpConvertUToF 112 Conversion IdResultType IdResult IdRef
+OpUConvert 113 Conversion IdResultType IdResult IdRef
+OpSConvert 114 Conversion IdResultType IdResult IdRef
+OpFConvert 115 Conversion IdResultType IdResult IdRef
+OpQuantizeToF16 116 Conversion IdResultType IdResult IdRef
+OpConvertPtrToU 117 Conversion IdResultType IdResult IdRef
+OpSatConvertSToU 118 Conversion IdResultType IdResult IdRef
+OpSatConvertUToS 119 Conversion IdResultType IdResult IdRef
+OpConvertUToPtr 120 Conversion IdResultType IdResult IdRef
+OpPtrCastToGeneric 121 Conversion IdResultType IdResult IdRef
+OpGenericCastToPtr 122 Conversion IdResultType IdResult IdRef
+OpGenericCastToPtrExplicit 123 Conversion IdResultType IdResult IdRef StorageClass
+OpBitcast 124 Conversion IdResultType IdResult IdRef
+OpSNegate 126 Arithmetic IdResultType IdResult IdRef
+OpFNegate 127 Arithmetic IdResultType IdResult IdRef
+OpIAdd 128 Arithmetic IdResultType IdResult IdRef IdRef
+OpFAdd 129 Arithmetic IdResultType IdResult IdRef IdRef
+OpISub 130 Arithmetic IdResultType IdResult IdRef IdRef
+OpFSub 131 Arithmetic IdResultType IdResult IdRef IdRef
+OpIMul 132 Arithmetic IdResultType IdResult IdRef IdRef
+OpFMul 133 Arithmetic IdResultType IdResult IdRef IdRef
+OpUDiv 134 Arithmetic IdResultType IdResult IdRef IdRef
+OpSDiv 135 Arithmetic IdResultType IdResult IdRef IdRef
+OpFDiv 136 Arithmetic IdResultType IdResult IdRef IdRef
+OpUMod 137 Arithmetic IdResultType IdResult IdRef IdRef
+OpSRem 138 Arithmetic IdResultType IdResult IdRef IdRef
+OpSMod 139 Arithmetic IdResultType IdResult IdRef IdRef
+OpFRem 140 Arithmetic IdResultType IdResult IdRef IdRef
+OpFMod 141 Arithmetic IdResultType IdResult IdRef IdRef
+OpVectorTimesScalar 142 Arithmetic IdResultType IdResult IdRef IdRef
+OpMatrixTimesScalar 143 Arithmetic IdResultType IdResult IdRef IdRef
+OpVectorTimesMatrix 144 Arithmetic IdResultType IdResult IdRef IdRef
+OpMatrixTimesVector 145 Arithmetic IdResultType IdResult IdRef IdRef
+OpMatrixTimesMatrix 146 Arithmetic IdResultType IdResult IdRef IdRef
+OpOuterProduct 147 Arithmetic IdResultType IdResult IdRef IdRef
+OpDot 148 Arithmetic IdResultType IdResult IdRef IdRef
+OpIAddCarry 149 Arithmetic IdResultType IdResult IdRef IdRef
+OpISubBorrow 150 Arithmetic IdResultType IdResult IdRef IdRef
+OpUMulExtended 151 Arithmetic IdResultType IdResult IdRef IdRef
+OpSMulExtended 152 Arithmetic IdResultType IdResult IdRef IdRef
+OpAny 154 Relational_and_Logical IdResultType IdResult IdRef
+OpAll 155 Relational_and_Logical IdResultType IdResult IdRef
+OpIsNan 156 Relational_and_Logical IdResultType IdResult IdRef
+OpIsInf 157 Relational_and_Logical IdResultType IdResult IdRef
+OpIsFinite 158 Relational_and_Logical IdResultType IdResult IdRef
+OpIsNormal 159 Relational_and_Logical IdResultType IdResult IdRef
+OpSignBitSet 160 Relational_and_Logical IdResultType IdResult IdRef
+OpLessOrGreater 161 Relational_and_Logical IdResultType IdResult IdRef IdRef
+OpOrdered 162 Relational_and_Logical IdResultType IdResult IdRef IdRef
+OpUnordered 163 Relational_and_Logical IdResultType IdResult IdRef IdRef
+OpLogicalEqual 164 Relational_and_Logical IdResultType IdResult IdRef IdRef
+OpLogicalNotEqual 165 Relational_and_Logical IdResultType IdResult IdRef IdRef
+OpLogicalOr 166 Relational_and_Logical IdResultType IdResult IdRef IdRef
+OpLogicalAnd 167 Relational_and_Logical IdResultType IdResult IdRef IdRef
+OpLogicalNot 168 Relational_and_Logical IdResultType IdResult IdRef
+OpSelect 169 Relational_and_Logical IdResultType IdResult IdRef IdRef IdRef
+OpIEqual 170 Relational_and_Logical IdResultType IdResult IdRef IdRef
+OpINotEqual 171 Relational_and_Logical IdResultType IdResult IdRef IdRef
+OpUGreaterThan 172 Relational_and_Logical IdResultType IdResult IdRef IdRef
+OpSGreaterThan 173 Relational_and_Logical IdResultType IdResult IdRef IdRef
+OpUGreaterThanEqual 174 Relational_and_Logical IdResultType IdResult IdRef IdRef
+OpSGreaterThanEqual 175 Relational_and_Logical IdResultType IdResult IdRef IdRef
+OpULessThan 176 Relational_and_Logical IdResultType IdResult IdRef IdRef
+OpSLessThan 177 Relational_and_Logical IdResultType IdResult IdRef IdRef
+OpULessThanEqual 178 Relational_and_Logical IdResultType IdResult IdRef IdRef
+OpSLessThanEqual 179 Relational_and_Logical IdResultType IdResult IdRef IdRef
+OpFOrdEqual 180 Relational_and_Logical IdResultType IdResult IdRef IdRef
+OpFUnordEqual 181 Relational_and_Logical IdResultType IdResult IdRef IdRef
+OpFOrdNotEqual 182 Relational_and_Logical IdResultType IdResult IdRef IdRef
+OpFUnordNotEqual 183 Relational_and_Logical IdResultType IdResult IdRef IdRef
+OpFOrdLessThan 184 Relational_and_Logical IdResultType IdResult IdRef IdRef
+OpFUnordLessThan 185 Relational_and_Logical IdResultType IdResult IdRef IdRef
+OpFOrdGreaterThan 186 Relational_and_Logical IdResultType IdResult IdRef IdRef
+OpFUnordGreaterThan 187 Relational_and_Logical IdResultType IdResult IdRef IdRef
+OpFOrdLessThanEqual 188 Relational_and_Logical IdResultType IdResult IdRef IdRef
+OpFUnordLessThanEqual 189 Relational_and_Logical IdResultType IdResult IdRef IdRef
+OpFOrdGreaterThanEqual 190 Relational_and_Logical IdResultType IdResult IdRef IdRef
+OpFUnordGreaterThanEqual 191 Relational_and_Logical IdResultType IdResult IdRef IdRef
+OpShiftRightLogical 194 Bit IdResultType IdResult IdRef IdRef
+OpShiftRightArithmetic 195 Bit IdResultType IdResult IdRef IdRef
+OpShiftLeftLogical 196 Bit IdResultType IdResult IdRef IdRef
+OpBitwiseOr 197 Bit IdResultType IdResult IdRef IdRef
+OpBitwiseXor 198 Bit IdResultType IdResult IdRef IdRef
+OpBitwiseAnd 199 Bit IdResultType IdResult IdRef IdRef
+OpNot 200 Bit IdResultType IdResult IdRef
+OpBitFieldInsert 201 Bit IdResultType IdResult IdRef IdRef IdRef IdRef
+OpBitFieldSExtract 202 Bit IdResultType IdResult IdRef IdRef IdRef
+OpBitFieldUExtract 203 Bit IdResultType IdResult IdRef IdRef IdRef
+OpBitReverse 204 Bit IdResultType IdResult IdRef
+OpBitCount 205 Bit IdResultType IdResult IdRef
+OpDPdx 207 Derivative IdResultType IdResult IdRef
+OpDPdy 208 Derivative IdResultType IdResult IdRef
+OpFwidth 209 Derivative IdResultType IdResult IdRef
+OpDPdxFine 210 Derivative IdResultType IdResult IdRef
+OpDPdyFine 211 Derivative IdResultType IdResult IdRef
+OpFwidthFine 212 Derivative IdResultType IdResult IdRef
+OpDPdxCoarse 213 Derivative IdResultType IdResult IdRef
+OpDPdyCoarse 214 Derivative IdResultType IdResult IdRef
+OpFwidthCoarse 215 Derivative IdResultType IdResult IdRef
+OpEmitVertex 218 Primitive 
+OpEndPrimitive 219 Primitive 
+OpEmitStreamVertex 220 Primitive IdRef
+OpEndStreamPrimitive 221 Primitive IdRef
+OpControlBarrier 224 Barrier IdScope IdScope IdMemorySemantics
+OpMemoryBarrier 225 Barrier IdScope IdMemorySemantics
+OpAtomicLoad 227 Atomic IdResultType IdResult IdRef IdScope IdMemorySemantics
+OpAtomicStore 228 Atomic IdRef IdScope IdMemorySemantics IdRef
+OpAtomicExchange 229 Atomic IdResultType IdResult IdRef IdScope IdMemorySemantics IdRef
+OpAtomicCompareExchange 230 Atomic IdResultType IdResult IdRef IdScope IdMemorySemantics IdMemorySemantics IdRef IdRef
+OpAtomicCompareExchangeWeak 231 Atomic IdResultType IdResult IdRef IdScope IdMemorySemantics IdMemorySemantics IdRef IdRef
+OpAtomicIIncrement 232 Atomic IdResultType IdResult IdRef IdScope IdMemorySemantics
+OpAtomicIDecrement 233 Atomic IdResultType IdResult IdRef IdScope IdMemorySemantics
+OpAtomicIAdd 234 Atomic IdResultType IdResult IdRef IdScope IdMemorySemantics IdRef
+OpAtomicISub 235 Atomic IdResultType IdResult IdRef IdScope IdMemorySemantics IdRef
+OpAtomicSMin 236 Atomic IdResultType IdResult IdRef IdScope IdMemorySemantics IdRef
+OpAtomicUMin 237 Atomic IdResultType IdResult IdRef IdScope IdMemorySemantics IdRef
+OpAtomicSMax 238 Atomic IdResultType IdResult IdRef IdScope IdMemorySemantics IdRef
+OpAtomicUMax 239 Atomic IdResultType IdResult IdRef IdScope IdMemorySemantics IdRef
+OpAtomicAnd 240 Atomic IdResultType IdResult IdRef IdScope IdMemorySemantics IdRef
+OpAtomicOr 241 Atomic IdResultType IdResult IdRef IdScope IdMemorySemantics IdRef
+OpAtomicXor 242 Atomic IdResultType IdResult IdRef IdScope IdMemorySemantics IdRef
+OpPhi 245 Control-Flow IdResultType IdResult (IdRef IdRef)*
+OpLoopMerge 246 Control-Flow IdRef IdRef ^LoopControl
+OpSelectionMerge 247 Control-Flow IdRef SelectionControl
+OpLabel 248 Control-Flow IdResult
+OpBranch 249 Control-Flow IdRef
+OpBranchConditional 250 Control-Flow IdRef IdRef IdRef LiteralInteger*
+OpSwitch 251 Control-Flow IdRef IdRef (LiteralInteger IdRef)*
+OpKill 252 Control-Flow 
+OpReturn 253 Control-Flow 
+OpReturnValue 254 Control-Flow IdRef
+OpUnreachable 255 Control-Flow 
+OpLifetimeStart 256 Control-Flow IdRef LiteralInteger
+OpLifetimeStop 257 Control-Flow IdRef LiteralInteger
+OpGroupAsyncCopy 259 Group IdResultType IdResult IdScope IdRef IdRef IdRef IdRef IdRef
+OpGroupWaitEvents 260 Group IdScope IdRef IdRef
+OpGroupAll 261 Group IdResultType IdResult IdScope IdRef
+OpGroupAny 262 Group IdResultType IdResult IdScope IdRef
+OpGroupBroadcast 263 Group IdResultType IdResult IdScope IdRef IdRef
+OpGroupIAdd 264 Group IdResultType IdResult IdScope GroupOperation IdRef
+OpGroupFAdd 265 Group IdResultType IdResult IdScope GroupOperation IdRef
+OpGroupFMin 266 Group IdResultType IdResult IdScope GroupOperation IdRef
+OpGroupUMin 267 Group IdResultType IdResult IdScope GroupOperation IdRef
+OpGroupSMin 268 Group IdResultType IdResult IdScope GroupOperation IdRef
+OpGroupFMax 269 Group IdResultType IdResult IdScope GroupOperation IdRef
+OpGroupUMax 270 Group IdResultType IdResult IdScope GroupOperation IdRef
+OpGroupSMax 271 Group IdResultType IdResult IdScope GroupOperation IdRef
+OpReadPipe 274 Pipe IdResultType IdResult IdRef IdRef IdRef IdRef
+OpWritePipe 275 Pipe IdResultType IdResult IdRef IdRef IdRef IdRef
+OpReservedReadPipe 276 Pipe IdResultType IdResult IdRef IdRef IdRef IdRef IdRef IdRef
+OpReservedWritePipe 277 Pipe IdResultType IdResult IdRef IdRef IdRef IdRef IdRef IdRef
+OpReserveReadPipePackets 278 Pipe IdResultType IdResult IdRef IdRef IdRef IdRef
+OpReserveWritePipePackets 279 Pipe IdResultType IdResult IdRef IdRef IdRef IdRef
+OpCommitReadPipe 280 Pipe IdRef IdRef IdRef IdRef
+OpCommitWritePipe 281 Pipe IdRef IdRef IdRef IdRef
+OpIsValidReserveId 282 Pipe IdResultType IdResult IdRef
+OpGetNumPipePackets 283 Pipe IdResultType IdResult IdRef IdRef IdRef
+OpGetMaxPipePackets 284 Pipe IdResultType IdResult IdRef IdRef IdRef
+OpGroupReserveReadPipePackets 285 Pipe IdResultType IdResult IdScope IdRef IdRef IdRef IdRef
+OpGroupReserveWritePipePackets 286 Pipe IdResultType IdResult IdScope IdRef IdRef IdRef IdRef
+OpGroupCommitReadPipe 287 Pipe IdScope IdRef IdRef IdRef IdRef
+OpGroupCommitWritePipe 288 Pipe IdScope IdRef IdRef IdRef IdRef
+OpEnqueueMarker 291 Device-Side_Enqueue IdResultType IdResult IdRef IdRef IdRef IdRef
+OpEnqueueKernel 292 Device-Side_Enqueue IdResultType IdResult IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef*
+OpGetKernelNDrangeSubGroupCount 293 Device-Side_Enqueue IdResultType IdResult IdRef IdRef IdRef IdRef IdRef
+OpGetKernelNDrangeMaxSubGroupSize 294 Device-Side_Enqueue IdResultType IdResult IdRef IdRef IdRef IdRef IdRef
+OpGetKernelWorkGroupSize 295 Device-Side_Enqueue IdResultType IdResult IdRef IdRef IdRef IdRef
+OpGetKernelPreferredWorkGroupSizeMultiple 296 Device-Side_Enqueue IdResultType IdResult IdRef IdRef IdRef IdRef
+OpRetainEvent 297 Device-Side_Enqueue IdRef
+OpReleaseEvent 298 Device-Side_Enqueue IdRef
+OpCreateUserEvent 299 Device-Side_Enqueue IdResultType IdResult
+OpIsValidEvent 300 Device-Side_Enqueue IdResultType IdResult IdRef
+OpSetUserEventStatus 301 Device-Side_Enqueue IdRef IdRef
+OpCaptureEventProfilingInfo 302 Device-Side_Enqueue IdRef IdRef IdRef
+OpGetDefaultQueue 303 Device-Side_Enqueue IdResultType IdResult
+OpBuildNDRange 304 Device-Side_Enqueue IdResultType IdResult IdRef IdRef IdRef
+OpImageSparseSampleImplicitLod 305 Image IdResultType IdResult IdRef IdRef ^ImageOperands?
+OpImageSparseSampleExplicitLod 306 Image IdResultType IdResult IdRef IdRef ^ImageOperands
+OpImageSparseSampleDrefImplicitLod 307 Image IdResultType IdResult IdRef IdRef IdRef ^ImageOperands?
+OpImageSparseSampleDrefExplicitLod 308 Image IdResultType IdResult IdRef IdRef IdRef ^ImageOperands
+OpImageSparseSampleProjImplicitLod 309 Image IdResultType IdResult IdRef IdRef ^ImageOperands?
+OpImageSparseSampleProjExplicitLod 310 Image IdResultType IdResult IdRef IdRef ^ImageOperands
+OpImageSparseSampleProjDrefImplicitLod 311 Image IdResultType IdResult IdRef IdRef IdRef ^ImageOperands?
+OpImageSparseSampleProjDrefExplicitLod 312 Image IdResultType IdResult IdRef IdRef IdRef ^ImageOperands
+OpImageSparseFetch 313 Image IdResultType IdResult IdRef IdRef ^ImageOperands?
+OpImageSparseGather 314 Image IdResultType IdResult IdRef IdRef IdRef ^ImageOperands?
+OpImageSparseDrefGather 315 Image IdResultType IdResult IdRef IdRef IdRef ^ImageOperands?
+OpImageSparseTexelsResident 316 Image IdResultType IdResult IdRef
+OpNoLine 317 Debug 
+OpAtomicFlagTestAndSet 318 Atomic IdResultType IdResult IdRef IdScope IdMemorySemantics
+OpAtomicFlagClear 319 Atomic IdRef IdScope IdMemorySemantics
+OpImageSparseRead 320 Image IdResultType IdResult IdRef IdRef ^ImageOperands?
+OpSizeOf 321 Miscellaneous IdResultType IdResult IdRef
+OpTypePipeStorage 322 Type-Declaration IdResult
+OpConstantPipeStorage 323 Pipe IdResultType IdResult LiteralInteger LiteralInteger LiteralInteger
+OpCreatePipeFromPipeStorage 324 Pipe IdResultType IdResult IdRef
+OpGetKernelLocalSizeForSubgroupCount 325 Device-Side_Enqueue IdResultType IdResult IdRef IdRef IdRef IdRef IdRef
+OpGetKernelMaxNumSubgroups 326 Device-Side_Enqueue IdResultType IdResult IdRef IdRef IdRef IdRef
+OpTypeNamedBarrier 327 Type-Declaration IdResult
+OpNamedBarrierInitialize 328 Barrier IdResultType IdResult IdRef
+OpMemoryNamedBarrier 329 Barrier IdRef IdScope IdMemorySemantics
+OpModuleProcessed 330 Debug LiteralString
+OpExecutionModeId 331 Mode-Setting IdRef ^ExecutionMode
+OpDecorateId 332 Annotation IdRef ^Decoration
+OpGroupNonUniformElect 333 Non-Uniform IdResultType IdResult IdScope
+OpGroupNonUniformAll 334 Non-Uniform IdResultType IdResult IdScope IdRef
+OpGroupNonUniformAny 335 Non-Uniform IdResultType IdResult IdScope IdRef
+OpGroupNonUniformAllEqual 336 Non-Uniform IdResultType IdResult IdScope IdRef
+OpGroupNonUniformBroadcast 337 Non-Uniform IdResultType IdResult IdScope IdRef IdRef
+OpGroupNonUniformBroadcastFirst 338 Non-Uniform IdResultType IdResult IdScope IdRef
+OpGroupNonUniformBallot 339 Non-Uniform IdResultType IdResult IdScope IdRef
+OpGroupNonUniformInverseBallot 340 Non-Uniform IdResultType IdResult IdScope IdRef
+OpGroupNonUniformBallotBitExtract 341 Non-Uniform IdResultType IdResult IdScope IdRef IdRef
+OpGroupNonUniformBallotBitCount 342 Non-Uniform IdResultType IdResult IdScope GroupOperation IdRef
+OpGroupNonUniformBallotFindLSB 343 Non-Uniform IdResultType IdResult IdScope IdRef
+OpGroupNonUniformBallotFindMSB 344 Non-Uniform IdResultType IdResult IdScope IdRef
+OpGroupNonUniformShuffle 345 Non-Uniform IdResultType IdResult IdScope IdRef IdRef
+OpGroupNonUniformShuffleXor 346 Non-Uniform IdResultType IdResult IdScope IdRef IdRef
+OpGroupNonUniformShuffleUp 347 Non-Uniform IdResultType IdResult IdScope IdRef IdRef
+OpGroupNonUniformShuffleDown 348 Non-Uniform IdResultType IdResult IdScope IdRef IdRef
+OpGroupNonUniformIAdd 349 Non-Uniform IdResultType IdResult IdScope GroupOperation IdRef IdRef?
+OpGroupNonUniformFAdd 350 Non-Uniform IdResultType IdResult IdScope GroupOperation IdRef IdRef?
+OpGroupNonUniformIMul 351 Non-Uniform IdResultType IdResult IdScope GroupOperation IdRef IdRef?
+OpGroupNonUniformFMul 352 Non-Uniform IdResultType IdResult IdScope GroupOperation IdRef IdRef?
+OpGroupNonUniformSMin 353 Non-Uniform IdResultType IdResult IdScope GroupOperation IdRef IdRef?
+OpGroupNonUniformUMin 354 Non-Uniform IdResultType IdResult IdScope GroupOperation IdRef IdRef?
+OpGroupNonUniformFMin 355 Non-Uniform IdResultType IdResult IdScope GroupOperation IdRef IdRef?
+OpGroupNonUniformSMax 356 Non-Uniform IdResultType IdResult IdScope GroupOperation IdRef IdRef?
+OpGroupNonUniformUMax 357 Non-Uniform IdResultType IdResult IdScope GroupOperation IdRef IdRef?
+OpGroupNonUniformFMax 358 Non-Uniform IdResultType IdResult IdScope GroupOperation IdRef IdRef?
+OpGroupNonUniformBitwiseAnd 359 Non-Uniform IdResultType IdResult IdScope GroupOperation IdRef IdRef?
+OpGroupNonUniformBitwiseOr 360 Non-Uniform IdResultType IdResult IdScope GroupOperation IdRef IdRef?
+OpGroupNonUniformBitwiseXor 361 Non-Uniform IdResultType IdResult IdScope GroupOperation IdRef IdRef?
+OpGroupNonUniformLogicalAnd 362 Non-Uniform IdResultType IdResult IdScope GroupOperation IdRef IdRef?
+OpGroupNonUniformLogicalOr 363 Non-Uniform IdResultType IdResult IdScope GroupOperation IdRef IdRef?
+OpGroupNonUniformLogicalXor 364 Non-Uniform IdResultType IdResult IdScope GroupOperation IdRef IdRef?
+OpGroupNonUniformQuadBroadcast 365 Non-Uniform IdResultType IdResult IdScope IdRef IdRef
+OpGroupNonUniformQuadSwap 366 Non-Uniform IdResultType IdResult IdScope IdRef IdRef
+OpCopyLogical 400 Composite IdResultType IdResult IdRef
+OpPtrEqual 401 Memory IdResultType IdResult IdRef IdRef
+OpPtrNotEqual 402 Memory IdResultType IdResult IdRef IdRef
+OpPtrDiff 403 Memory IdResultType IdResult IdRef IdRef
+OpColorAttachmentReadEXT 4160 Image IdResultType IdResult IdRef IdRef?
+OpDepthAttachmentReadEXT 4161 Image IdResultType IdResult IdRef?
+OpStencilAttachmentReadEXT 4162 Image IdResultType IdResult IdRef?
+OpTypeTensorARM 4163 Type-Declaration IdResult IdRef IdRef? IdRef?
+OpTensorReadARM 4164 Tensor IdResultType IdResult IdRef IdRef ^TensorOperands?
+OpTensorWriteARM 4165 Tensor IdRef IdRef IdRef ^TensorOperands?
+OpTensorQuerySizeARM 4166 Tensor IdResultType IdResult IdRef IdRef
+OpGraphConstantARM 4181 Graph IdResultType IdResult LiteralInteger
+OpGraphEntryPointARM 4182 Graph IdRef LiteralString IdRef*
+OpGraphARM 4183 Graph IdResultType IdResult
+OpGraphInputARM 4184 Graph IdResultType IdResult IdRef IdRef*
+OpGraphSetOutputARM 4185 Graph IdRef IdRef IdRef*
+OpGraphEndARM 4186 Graph 
+OpTypeGraphARM 4190 Type-Declaration IdResult LiteralInteger IdRef*
+OpBitcastExtractEXT 4195 Conversion IdResultType IdResult IdRef IdRef
+OpTerminateInvocation 4416 Control-Flow 
+OpTypeUntypedPointerKHR 4417 Type-Declaration IdResult StorageClass
+OpUntypedVariableKHR 4418 Memory IdResultType IdResult StorageClass IdRef? IdRef?
+OpUntypedAccessChainKHR 4419 Memory IdResultType IdResult IdRef IdRef IdRef*
+OpUntypedInBoundsAccessChainKHR 4420 Memory IdResultType IdResult IdRef IdRef IdRef*
+OpSubgroupBallotKHR 4421 Group IdResultType IdResult IdRef
+OpSubgroupFirstInvocationKHR 4422 Group IdResultType IdResult IdRef
+OpUntypedPtrAccessChainKHR 4423 Memory IdResultType IdResult IdRef IdRef IdRef IdRef*
+OpUntypedInBoundsPtrAccessChainKHR 4424 Memory IdResultType IdResult IdRef IdRef IdRef IdRef*
+OpUntypedArrayLengthKHR 4425 Memory IdResultType IdResult IdRef IdRef LiteralInteger
+OpUntypedPrefetchKHR 4426 Memory IdRef IdRef IdRef? IdRef? IdRef?
+OpFmaKHR 4427 Arithmetic IdResultType IdResult IdRef IdRef IdRef
+OpSubgroupAllKHR 4428 Group IdResultType IdResult IdRef
+OpSubgroupAnyKHR 4429 Group IdResultType IdResult IdRef
+OpSubgroupAllEqualKHR 4430 Group IdResultType IdResult IdRef
+OpGroupNonUniformRotateKHR 4431 Group IdResultType IdResult IdScope IdRef IdRef IdRef?
+OpSubgroupReadInvocationKHR 4432 Group IdResultType IdResult IdRef IdRef
+OpExtInstWithForwardRefsKHR 4433 Extension IdResultType IdResult IdRef LiteralExtInstInteger IdRef*
+OpUntypedGroupAsyncCopyKHR 4434 Group IdResultType IdResult IdRef IdRef IdRef IdRef IdRef IdRef IdRef ^MemoryAccess? ^MemoryAccess?
+OpTraceRayKHR 4445 Reserved IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef
+OpExecuteCallableKHR 4446 Reserved IdRef IdRef
+OpConvertUToAccelerationStructureKHR 4447 Reserved IdResultType IdResult IdRef
+OpIgnoreIntersectionKHR 4448 Reserved 
+OpTerminateRayKHR 4449 Reserved 
+OpSDot 4450 Arithmetic IdResultType IdResult IdRef IdRef PackedVectorFormat?
+OpUDot 4451 Arithmetic IdResultType IdResult IdRef IdRef PackedVectorFormat?
+OpSUDot 4452 Arithmetic IdResultType IdResult IdRef IdRef PackedVectorFormat?
+OpSDotAccSat 4453 Arithmetic IdResultType IdResult IdRef IdRef IdRef PackedVectorFormat?
+OpUDotAccSat 4454 Arithmetic IdResultType IdResult IdRef IdRef IdRef PackedVectorFormat?
+OpSUDotAccSat 4455 Arithmetic IdResultType IdResult IdRef IdRef IdRef PackedVectorFormat?
+OpTypeCooperativeMatrixKHR 4456 Type-Declaration IdResult IdRef IdScope IdRef IdRef IdRef
+OpCooperativeMatrixLoadKHR 4457 Memory IdResultType IdResult IdRef IdRef IdRef? ^MemoryAccess?
+OpCooperativeMatrixStoreKHR 4458 Memory IdRef IdRef IdRef IdRef? ^MemoryAccess?
+OpCooperativeMatrixMulAddKHR 4459 Arithmetic IdResultType IdResult IdRef IdRef IdRef CooperativeMatrixOperands?
+OpCooperativeMatrixLengthKHR 4460 Miscellaneous IdResultType IdResult IdRef
+OpConstantCompositeReplicateEXT 4461 Constant-Creation IdResultType IdResult IdRef
+OpSpecConstantCompositeReplicateEXT 4462 Constant-Creation IdResultType IdResult IdRef
+OpCompositeConstructReplicateEXT 4463 Composite IdResultType IdResult IdRef
+OpTypeRayQueryKHR 4472 Type-Declaration IdResult
+OpRayQueryInitializeKHR 4473 Reserved IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef
+OpRayQueryTerminateKHR 4474 Reserved IdRef
+OpRayQueryGenerateIntersectionKHR 4475 Reserved IdRef IdRef
+OpRayQueryConfirmIntersectionKHR 4476 Reserved IdRef
+OpRayQueryProceedKHR 4477 Reserved IdResultType IdResult IdRef
+OpRayQueryGetIntersectionTypeKHR 4479 Reserved IdResultType IdResult IdRef IdRef
+OpImageSampleWeightedQCOM 4480 Image IdResultType IdResult IdRef IdRef IdRef
+OpImageBoxFilterQCOM 4481 Image IdResultType IdResult IdRef IdRef IdRef
+OpImageBlockMatchSSDQCOM 4482 Image IdResultType IdResult IdRef IdRef IdRef IdRef IdRef
+OpImageBlockMatchSADQCOM 4483 Image IdResultType IdResult IdRef IdRef IdRef IdRef IdRef
+OpBitCastArrayQCOM 4497 Conversion IdResultType IdResult IdRef
+OpImageBlockMatchWindowSSDQCOM 4500 Image IdResultType IdResult IdRef IdRef IdRef IdRef IdRef
+OpImageBlockMatchWindowSADQCOM 4501 Image IdResultType IdResult IdRef IdRef IdRef IdRef IdRef
+OpImageBlockMatchGatherSSDQCOM 4502 Image IdResultType IdResult IdRef IdRef IdRef IdRef IdRef
+OpImageBlockMatchGatherSADQCOM 4503 Image IdResultType IdResult IdRef IdRef IdRef IdRef IdRef
+OpBFloat16MulAddQCOM 4505 Arithmetic IdResultType IdResult IdRef IdRef IdRef
+OpCompositeConstructCoopMatQCOM 4540 Composite IdResultType IdResult IdRef
+OpCompositeExtractCoopMatQCOM 4541 Composite IdResultType IdResult IdRef
+OpExtractSubArrayQCOM 4542 Composite IdResultType IdResult IdRef IdRef
+OpImageGatherQCOM 4545 Image IdResultType IdResult IdRef IdRef IdRef IdRef ^ImageOperands?
+OpGroupIAddNonUniformAMD 5000 Group IdResultType IdResult IdScope GroupOperation IdRef
+OpGroupFAddNonUniformAMD 5001 Group IdResultType IdResult IdScope GroupOperation IdRef
+OpGroupFMinNonUniformAMD 5002 Group IdResultType IdResult IdScope GroupOperation IdRef
+OpGroupUMinNonUniformAMD 5003 Group IdResultType IdResult IdScope GroupOperation IdRef
+OpGroupSMinNonUniformAMD 5004 Group IdResultType IdResult IdScope GroupOperation IdRef
+OpGroupFMaxNonUniformAMD 5005 Group IdResultType IdResult IdScope GroupOperation IdRef
+OpGroupUMaxNonUniformAMD 5006 Group IdResultType IdResult IdScope GroupOperation IdRef
+OpGroupSMaxNonUniformAMD 5007 Group IdResultType IdResult IdScope GroupOperation IdRef
+OpFragmentMaskFetchAMD 5011 Reserved IdResultType IdResult IdRef IdRef
+OpFragmentFetchAMD 5012 Reserved IdResultType IdResult IdRef IdRef IdRef
+OpReadClockKHR 5056 Reserved IdResultType IdResult IdScope
+OpAllocateNodePayloadsAMDX 5074 Reserved IdResultType IdResult IdScope IdRef IdRef
+OpEnqueueNodePayloadsAMDX 5075 Reserved IdRef
+OpTypeNodePayloadArrayAMDX 5076 Reserved IdResult IdRef
+OpFinishWritingNodePayloadAMDX 5078 Reserved IdResultType IdResult IdRef
+OpNodePayloadArrayLengthAMDX 5090 Reserved IdResultType IdResult IdRef
+OpIsNodePayloadValidAMDX 5101 Reserved IdResultType IdResult IdRef IdRef
+OpConstantStringAMDX 5103 Reserved IdResult LiteralString
+OpSpecConstantStringAMDX 5104 Reserved IdResult LiteralString
+OpGroupNonUniformQuadAllKHR 5110 Non-Uniform IdResultType IdResult IdRef
+OpGroupNonUniformQuadAnyKHR 5111 Non-Uniform IdResultType IdResult IdRef
+OpTypeBufferEXT 5115 Type-Declaration IdResult StorageClass
+OpBufferPointerEXT 5119 Memory IdResultType IdResult IdRef
+OpAbortKHR 5121 Control-Flow IdRef IdRef
+OpUntypedImageTexelPointerEXT 5126 Memory IdResultType IdResult IdRef IdRef IdRef IdRef
+OpMemberDecorateIdEXT 5127 Annotation IdRef LiteralInteger ^Decoration
+OpConstantSizeOfEXT 5129 Constant-Creation IdResultType IdResult IdRef
+OpConstantDataKHR 5147 Constant-Creation IdResultType IdResult LiteralInteger*
+OpSpecConstantDataKHR 5148 Constant-Creation IdResultType IdResult LiteralInteger*
+OpPoisonKHR 5158 Miscellaneous IdResultType IdResult
+OpFreezeKHR 5159 Miscellaneous IdResultType IdResult IdRef
+OpHitObjectRecordHitMotionNV 5249 Reserved IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef
+OpHitObjectRecordHitWithIndexMotionNV 5250 Reserved IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef
+OpHitObjectRecordMissMotionNV 5251 Reserved IdRef IdRef IdRef IdRef IdRef IdRef IdRef
+OpHitObjectGetWorldToObjectNV 5252 Reserved IdResultType IdResult IdRef
+OpHitObjectGetObjectToWorldNV 5253 Reserved IdResultType IdResult IdRef
+OpHitObjectGetObjectRayDirectionNV 5254 Reserved IdResultType IdResult IdRef
+OpHitObjectGetObjectRayOriginNV 5255 Reserved IdResultType IdResult IdRef
+OpHitObjectTraceRayMotionNV 5256 Reserved IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef
+OpHitObjectGetShaderRecordBufferHandleNV 5257 Reserved IdResultType IdResult IdRef
+OpHitObjectGetShaderBindingTableRecordIndexNV 5258 Reserved IdResultType IdResult IdRef
+OpHitObjectRecordEmptyNV 5259 Reserved IdRef
+OpHitObjectTraceRayNV 5260 Reserved IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef
+OpHitObjectRecordHitNV 5261 Reserved IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef
+OpHitObjectRecordHitWithIndexNV 5262 Reserved IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef
+OpHitObjectRecordMissNV 5263 Reserved IdRef IdRef IdRef IdRef IdRef IdRef
+OpHitObjectExecuteShaderNV 5264 Reserved IdRef IdRef
+OpHitObjectGetCurrentTimeNV 5265 Reserved IdResultType IdResult IdRef
+OpHitObjectGetAttributesNV 5266 Reserved IdRef IdRef
+OpHitObjectGetHitKindNV 5267 Reserved IdResultType IdResult IdRef
+OpHitObjectGetPrimitiveIndexNV 5268 Reserved IdResultType IdResult IdRef
+OpHitObjectGetGeometryIndexNV 5269 Reserved IdResultType IdResult IdRef
+OpHitObjectGetInstanceIdNV 5270 Reserved IdResultType IdResult IdRef
+OpHitObjectGetInstanceCustomIndexNV 5271 Reserved IdResultType IdResult IdRef
+OpHitObjectGetWorldRayDirectionNV 5272 Reserved IdResultType IdResult IdRef
+OpHitObjectGetWorldRayOriginNV 5273 Reserved IdResultType IdResult IdRef
+OpHitObjectGetRayTMaxNV 5274 Reserved IdResultType IdResult IdRef
+OpHitObjectGetRayTMinNV 5275 Reserved IdResultType IdResult IdRef
+OpHitObjectIsEmptyNV 5276 Reserved IdResultType IdResult IdRef
+OpHitObjectIsHitNV 5277 Reserved IdResultType IdResult IdRef
+OpHitObjectIsMissNV 5278 Reserved IdResultType IdResult IdRef
+OpReorderThreadWithHitObjectNV 5279 Reserved IdRef IdRef? IdRef?
+OpReorderThreadWithHintNV 5280 Reserved IdRef IdRef
+OpTypeHitObjectNV 5281 Type-Declaration IdResult
+OpImageSampleFootprintNV 5283 Image IdResultType IdResult IdRef IdRef IdRef IdRef ^ImageOperands?
+OpTypeVectorIdEXT 5288 Type-Declaration IdResult IdRef IdRef
+OpCooperativeVectorMatrixMulNV 5289 Reserved IdResultType IdResult IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef? CooperativeMatrixOperands?
+OpCooperativeVectorOuterProductAccumulateNV 5290 Reserved IdRef IdRef IdRef IdRef IdRef IdRef IdRef?
+OpCooperativeVectorReduceSumAccumulateNV 5291 Reserved IdRef IdRef IdRef
+OpCooperativeVectorMatrixMulAddNV 5292 Reserved IdResultType IdResult IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef? CooperativeMatrixOperands?
+OpCooperativeMatrixConvertUseEXT 5293 Conversion IdResultType IdResult IdRef
+OpEmitMeshTasksEXT 5294 Reserved IdRef IdRef IdRef IdRef?
+OpSetMeshOutputsEXT 5295 Reserved IdRef IdRef
+OpGroupNonUniformPartitionEXT 5296 Non-Uniform IdResultType IdResult IdRef
+OpWritePackedPrimitiveIndices4x8NV 5299 Reserved IdRef IdRef
+OpFetchMicroTriangleVertexPositionNV 5300 Reserved IdResultType IdResult IdRef IdRef IdRef IdRef IdRef
+OpFetchMicroTriangleVertexBarycentricNV 5301 Reserved IdResultType IdResult IdRef IdRef IdRef IdRef IdRef
+OpCooperativeVectorLoadNV 5302 Memory IdResultType IdResult IdRef IdRef ^MemoryAccess?
+OpCooperativeVectorStoreNV 5303 Memory IdRef IdRef IdRef ^MemoryAccess?
+OpHitObjectRecordFromQueryEXT 5304 Reserved IdRef IdRef IdRef IdRef IdRef?
+OpHitObjectRecordMissEXT 5305 Reserved IdRef IdRef IdRef IdRef IdRef IdRef IdRef
+OpHitObjectRecordMissMotionEXT 5306 Reserved IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef
+OpHitObjectGetIntersectionTriangleVertexPositionsEXT 5307 Reserved IdResultType IdResult IdRef
+OpHitObjectGetRayFlagsEXT 5308 Reserved IdResultType IdResult IdRef
+OpHitObjectSetShaderBindingTableRecordIndexEXT 5309 Reserved IdRef IdRef
+OpHitObjectReorderExecuteShaderEXT 5310 Reserved IdRef IdRef IdRef? IdRef?
+OpHitObjectTraceReorderExecuteEXT 5311 Reserved IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef? IdRef?
+OpHitObjectTraceMotionReorderExecuteEXT 5312 Reserved IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef? IdRef?
+OpTypeHitObjectEXT 5313 Type-Declaration IdResult
+OpReorderThreadWithHintEXT 5314 Reserved IdRef IdRef
+OpReorderThreadWithHitObjectEXT 5315 Reserved IdRef IdRef? IdRef?
+OpHitObjectTraceRayEXT 5316 Reserved IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef
+OpHitObjectTraceRayMotionEXT 5317 Reserved IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef
+OpHitObjectRecordEmptyEXT 5318 Reserved IdRef
+OpHitObjectExecuteShaderEXT 5319 Reserved IdRef IdRef
+OpHitObjectGetCurrentTimeEXT 5320 Reserved IdResultType IdResult IdRef
+OpHitObjectGetAttributesEXT 5321 Reserved IdRef IdRef
+OpHitObjectGetHitKindEXT 5322 Reserved IdResultType IdResult IdRef
+OpHitObjectGetPrimitiveIndexEXT 5323 Reserved IdResultType IdResult IdRef
+OpHitObjectGetGeometryIndexEXT 5324 Reserved IdResultType IdResult IdRef
+OpHitObjectGetInstanceIdEXT 5325 Reserved IdResultType IdResult IdRef
+OpHitObjectGetInstanceCustomIndexEXT 5326 Reserved IdResultType IdResult IdRef
+OpHitObjectGetObjectRayOriginEXT 5327 Reserved IdResultType IdResult IdRef
+OpHitObjectGetObjectRayDirectionEXT 5328 Reserved IdResultType IdResult IdRef
+OpHitObjectGetWorldRayDirectionEXT 5329 Reserved IdResultType IdResult IdRef
+OpHitObjectGetWorldRayOriginEXT 5330 Reserved IdResultType IdResult IdRef
+OpHitObjectGetObjectToWorldEXT 5331 Reserved IdResultType IdResult IdRef
+OpHitObjectGetWorldToObjectEXT 5332 Reserved IdResultType IdResult IdRef
+OpHitObjectGetRayTMaxEXT 5333 Reserved IdResultType IdResult IdRef
+OpReportIntersectionKHR 5334 Reserved IdResultType IdResult IdRef IdRef
+OpIgnoreIntersectionNV 5335 Reserved 
+OpTerminateRayNV 5336 Reserved 
+OpTraceNV 5337 Reserved IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef
+OpTraceMotionNV 5338 Reserved IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef
+OpTraceRayMotionNV 5339 Reserved IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef
+OpRayQueryGetIntersectionTriangleVertexPositionsKHR 5340 Reserved IdResultType IdResult IdRef IdRef
+OpTypeAccelerationStructureKHR 5341 Type-Declaration IdResult
+OpExecuteCallableNV 5344 Reserved IdRef IdRef
+OpRayQueryGetIntersectionClusterIdNV 5345 Reserved IdResultType IdResult IdRef IdRef
+OpHitObjectGetClusterIdNV 5346 Reserved IdResultType IdResult IdRef
+OpHitObjectGetRayTMinEXT 5347 Reserved IdResultType IdResult IdRef
+OpHitObjectGetShaderBindingTableRecordIndexEXT 5348 Reserved IdResultType IdResult IdRef
+OpHitObjectGetShaderRecordBufferHandleEXT 5349 Reserved IdResultType IdResult IdRef
+OpHitObjectIsEmptyEXT 5350 Reserved IdResultType IdResult IdRef
+OpHitObjectIsHitEXT 5351 Reserved IdResultType IdResult IdRef
+OpHitObjectIsMissEXT 5352 Reserved IdResultType IdResult IdRef
+OpTypeCooperativeMatrixNV 5358 Type-Declaration IdResult IdRef IdScope IdRef IdRef
+OpCooperativeMatrixLoadNV 5359 Reserved IdResultType IdResult IdRef IdRef IdRef ^MemoryAccess?
+OpCooperativeMatrixStoreNV 5360 Reserved IdRef IdRef IdRef IdRef ^MemoryAccess?
+OpCooperativeMatrixMulAddNV 5361 Reserved IdResultType IdResult IdRef IdRef IdRef
+OpCooperativeMatrixLengthNV 5362 Reserved IdResultType IdResult IdRef
+OpCooperativeMatrixGetCoordinateEXT 5363 Miscellaneous IdResultType IdResult IdRef IdRef
+OpBeginInvocationInterlockEXT 5364 Reserved 
+OpEndInvocationInterlockEXT 5365 Reserved 
+OpCooperativeMatrixReduceEXT 5366 Function IdResultType IdResult IdRef CooperativeMatrixReduce IdRef
+OpCooperativeMatrixLoadTensorNV 5367 Memory IdResultType IdResult IdRef IdRef IdRef ^MemoryAccess ^TensorAddressingOperands
+OpCooperativeMatrixStoreTensorNV 5368 Memory IdRef IdRef IdRef ^MemoryAccess ^TensorAddressingOperands
+OpCooperativeMatrixPerElementOpEXT 5369 Function IdResultType IdResult IdRef IdRef IdRef*
+OpTypeTensorLayoutNV 5370 Type-Declaration IdResult IdRef IdRef
+OpTypeTensorViewNV 5371 Type-Declaration IdResult IdRef IdRef IdRef*
+OpCreateTensorLayoutNV 5372 Reserved IdResultType IdResult
+OpTensorLayoutSetDimensionNV 5373 Reserved IdResultType IdResult IdRef IdRef*
+OpTensorLayoutSetStrideNV 5374 Reserved IdResultType IdResult IdRef IdRef*
+OpTensorLayoutSliceNV 5375 Reserved IdResultType IdResult IdRef IdRef*
+OpTensorLayoutSetClampValueNV 5376 Reserved IdResultType IdResult IdRef IdRef
+OpCreateTensorViewNV 5377 Reserved IdResultType IdResult
+OpTensorViewSetDimensionNV 5378 Reserved IdResultType IdResult IdRef IdRef*
+OpTensorViewSetStrideNV 5379 Reserved IdResultType IdResult IdRef IdRef*
+OpDemoteToHelperInvocation 5380 Control-Flow 
+OpIsHelperInvocationEXT 5381 Reserved IdResultType IdResult
+OpTensorViewSetClipNV 5382 Reserved IdResultType IdResult IdRef IdRef IdRef IdRef IdRef
+OpTensorLayoutSetBlockSizeNV 5384 Reserved IdResultType IdResult IdRef IdRef*
+OpCooperativeMatrixTransposeNV 5390 Conversion IdResultType IdResult IdRef
+OpConvertUToImageNV 5391 Reserved IdResultType IdResult IdRef
+OpConvertUToSamplerNV 5392 Reserved IdResultType IdResult IdRef
+OpConvertImageToUNV 5393 Reserved IdResultType IdResult IdRef
+OpConvertSamplerToUNV 5394 Reserved IdResultType IdResult IdRef
+OpConvertUToSampledImageNV 5395 Reserved IdResultType IdResult IdRef
+OpConvertSampledImageToUNV 5396 Reserved IdResultType IdResult IdRef
+OpSamplerImageAddressingModeNV 5397 Reserved LiteralInteger
+OpRawAccessChainNV 5398 Memory IdResultType IdResult IdRef IdRef IdRef IdRef RawAccessChainOperands?
+OpRayQueryGetIntersectionSpherePositionNV 5427 Reserved IdResultType IdResult IdRef IdRef
+OpRayQueryGetIntersectionSphereRadiusNV 5428 Reserved IdResultType IdResult IdRef IdRef
+OpRayQueryGetIntersectionLSSPositionsNV 5429 Reserved IdResultType IdResult IdRef IdRef
+OpRayQueryGetIntersectionLSSRadiiNV 5430 Reserved IdResultType IdResult IdRef IdRef
+OpRayQueryGetIntersectionLSSHitValueNV 5431 Reserved IdResultType IdResult IdRef IdRef
+OpHitObjectGetSpherePositionNV 5432 Reserved IdResultType IdResult IdRef
+OpHitObjectGetSphereRadiusNV 5433 Reserved IdResultType IdResult IdRef
+OpHitObjectGetLSSPositionsNV 5434 Reserved IdResultType IdResult IdRef
+OpHitObjectGetLSSRadiiNV 5435 Reserved IdResultType IdResult IdRef
+OpHitObjectIsSphereHitNV 5436 Reserved IdResultType IdResult IdRef
+OpHitObjectIsLSSHitNV 5437 Reserved IdResultType IdResult IdRef
+OpRayQueryIsSphereHitNV 5438 Reserved IdResultType IdResult IdRef IdRef
+OpRayQueryIsLSSHitNV 5439 Reserved IdResultType IdResult IdRef IdRef
+OpSubgroupShuffleINTEL 5571 Group IdResultType IdResult IdRef IdRef
+OpSubgroupShuffleDownINTEL 5572 Group IdResultType IdResult IdRef IdRef IdRef
+OpSubgroupShuffleUpINTEL 5573 Group IdResultType IdResult IdRef IdRef IdRef
+OpSubgroupShuffleXorINTEL 5574 Group IdResultType IdResult IdRef IdRef
+OpSubgroupBlockReadINTEL 5575 Group IdResultType IdResult IdRef
+OpSubgroupBlockWriteINTEL 5576 Group IdRef IdRef
+OpSubgroupImageBlockReadINTEL 5577 Group IdResultType IdResult IdRef IdRef
+OpSubgroupImageBlockWriteINTEL 5578 Group IdRef IdRef IdRef
+OpSubgroupImageMediaBlockReadINTEL 5580 Group IdResultType IdResult IdRef IdRef IdRef IdRef
+OpSubgroupImageMediaBlockWriteINTEL 5581 Group IdRef IdRef IdRef IdRef IdRef
+OpUCountLeadingZerosINTEL 5585 Reserved IdResultType IdResult IdRef
+OpUCountTrailingZerosINTEL 5586 Reserved IdResultType IdResult IdRef
+OpAbsISubINTEL 5587 Reserved IdResultType IdResult IdRef IdRef
+OpAbsUSubINTEL 5588 Reserved IdResultType IdResult IdRef IdRef
+OpIAddSatINTEL 5589 Reserved IdResultType IdResult IdRef IdRef
+OpUAddSatINTEL 5590 Reserved IdResultType IdResult IdRef IdRef
+OpIAverageINTEL 5591 Reserved IdResultType IdResult IdRef IdRef
+OpUAverageINTEL 5592 Reserved IdResultType IdResult IdRef IdRef
+OpIAverageRoundedINTEL 5593 Reserved IdResultType IdResult IdRef IdRef
+OpUAverageRoundedINTEL 5594 Reserved IdResultType IdResult IdRef IdRef
+OpISubSatINTEL 5595 Reserved IdResultType IdResult IdRef IdRef
+OpUSubSatINTEL 5596 Reserved IdResultType IdResult IdRef IdRef
+OpIMul32x16INTEL 5597 Reserved IdResultType IdResult IdRef IdRef
+OpUMul32x16INTEL 5598 Reserved IdResultType IdResult IdRef IdRef
+OpConstantFunctionPointerINTEL 5600 @exclude IdResultType IdResult IdRef
+OpFunctionPointerCallINTEL 5601 @exclude IdResultType IdResult IdRef*
+OpAsmTargetINTEL 5609 @exclude IdResult LiteralString
+OpAsmINTEL 5610 @exclude IdResultType IdResult IdRef IdRef LiteralString LiteralString
+OpAsmCallINTEL 5611 @exclude IdResultType IdResult IdRef IdRef*
+OpAtomicFMinEXT 5614 Atomic IdResultType IdResult IdRef IdScope IdMemorySemantics IdRef
+OpAtomicFMaxEXT 5615 Atomic IdResultType IdResult IdRef IdScope IdMemorySemantics IdRef
+OpAssumeTrueKHR 5630 Miscellaneous IdRef
+OpExpectKHR 5631 Miscellaneous IdResultType IdResult IdRef IdRef
+OpDecorateString 5632 Annotation IdRef ^Decoration
+OpMemberDecorateString 5633 Annotation IdRef LiteralInteger ^Decoration
+OpVmeImageINTEL 5699 @exclude IdResultType IdResult IdRef IdRef
+OpTypeVmeImageINTEL 5700 @exclude IdResult IdRef
+OpTypeAvcImePayloadINTEL 5701 @exclude IdResult
+OpTypeAvcRefPayloadINTEL 5702 @exclude IdResult
+OpTypeAvcSicPayloadINTEL 5703 @exclude IdResult
+OpTypeAvcMcePayloadINTEL 5704 @exclude IdResult
+OpTypeAvcMceResultINTEL 5705 @exclude IdResult
+OpTypeAvcImeResultINTEL 5706 @exclude IdResult
+OpTypeAvcImeResultSingleReferenceStreamoutINTEL 5707 @exclude IdResult
+OpTypeAvcImeResultDualReferenceStreamoutINTEL 5708 @exclude IdResult
+OpTypeAvcImeSingleReferenceStreaminINTEL 5709 @exclude IdResult
+OpTypeAvcImeDualReferenceStreaminINTEL 5710 @exclude IdResult
+OpTypeAvcRefResultINTEL 5711 @exclude IdResult
+OpTypeAvcSicResultINTEL 5712 @exclude IdResult
+OpSubgroupAvcMceGetDefaultInterBaseMultiReferencePenaltyINTEL 5713 @exclude IdResultType IdResult IdRef IdRef
+OpSubgroupAvcMceSetInterBaseMultiReferencePenaltyINTEL 5714 @exclude IdResultType IdResult IdRef IdRef
+OpSubgroupAvcMceGetDefaultInterShapePenaltyINTEL 5715 @exclude IdResultType IdResult IdRef IdRef
+OpSubgroupAvcMceSetInterShapePenaltyINTEL 5716 @exclude IdResultType IdResult IdRef IdRef
+OpSubgroupAvcMceGetDefaultInterDirectionPenaltyINTEL 5717 @exclude IdResultType IdResult IdRef IdRef
+OpSubgroupAvcMceSetInterDirectionPenaltyINTEL 5718 @exclude IdResultType IdResult IdRef IdRef
+OpSubgroupAvcMceGetDefaultIntraLumaShapePenaltyINTEL 5719 @exclude IdResultType IdResult IdRef IdRef
+OpSubgroupAvcMceGetDefaultInterMotionVectorCostTableINTEL 5720 @exclude IdResultType IdResult IdRef IdRef
+OpSubgroupAvcMceGetDefaultHighPenaltyCostTableINTEL 5721 @exclude IdResultType IdResult
+OpSubgroupAvcMceGetDefaultMediumPenaltyCostTableINTEL 5722 @exclude IdResultType IdResult
+OpSubgroupAvcMceGetDefaultLowPenaltyCostTableINTEL 5723 @exclude IdResultType IdResult
+OpSubgroupAvcMceSetMotionVectorCostFunctionINTEL 5724 @exclude IdResultType IdResult IdRef IdRef IdRef IdRef
+OpSubgroupAvcMceGetDefaultIntraLumaModePenaltyINTEL 5725 @exclude IdResultType IdResult IdRef IdRef
+OpSubgroupAvcMceGetDefaultNonDcLumaIntraPenaltyINTEL 5726 @exclude IdResultType IdResult
+OpSubgroupAvcMceGetDefaultIntraChromaModeBasePenaltyINTEL 5727 @exclude IdResultType IdResult
+OpSubgroupAvcMceSetAcOnlyHaarINTEL 5728 @exclude IdResultType IdResult IdRef
+OpSubgroupAvcMceSetSourceInterlacedFieldPolarityINTEL 5729 @exclude IdResultType IdResult IdRef IdRef
+OpSubgroupAvcMceSetSingleReferenceInterlacedFieldPolarityINTEL 5730 @exclude IdResultType IdResult IdRef IdRef
+OpSubgroupAvcMceSetDualReferenceInterlacedFieldPolaritiesINTEL 5731 @exclude IdResultType IdResult IdRef IdRef IdRef
+OpSubgroupAvcMceConvertToImePayloadINTEL 5732 @exclude IdResultType IdResult IdRef
+OpSubgroupAvcMceConvertToImeResultINTEL 5733 @exclude IdResultType IdResult IdRef
+OpSubgroupAvcMceConvertToRefPayloadINTEL 5734 @exclude IdResultType IdResult IdRef
+OpSubgroupAvcMceConvertToRefResultINTEL 5735 @exclude IdResultType IdResult IdRef
+OpSubgroupAvcMceConvertToSicPayloadINTEL 5736 @exclude IdResultType IdResult IdRef
+OpSubgroupAvcMceConvertToSicResultINTEL 5737 @exclude IdResultType IdResult IdRef
+OpSubgroupAvcMceGetMotionVectorsINTEL 5738 @exclude IdResultType IdResult IdRef
+OpSubgroupAvcMceGetInterDistortionsINTEL 5739 @exclude IdResultType IdResult IdRef
+OpSubgroupAvcMceGetBestInterDistortionsINTEL 5740 @exclude IdResultType IdResult IdRef
+OpSubgroupAvcMceGetInterMajorShapeINTEL 5741 @exclude IdResultType IdResult IdRef
+OpSubgroupAvcMceGetInterMinorShapeINTEL 5742 @exclude IdResultType IdResult IdRef
+OpSubgroupAvcMceGetInterDirectionsINTEL 5743 @exclude IdResultType IdResult IdRef
+OpSubgroupAvcMceGetInterMotionVectorCountINTEL 5744 @exclude IdResultType IdResult IdRef
+OpSubgroupAvcMceGetInterReferenceIdsINTEL 5745 @exclude IdResultType IdResult IdRef
+OpSubgroupAvcMceGetInterReferenceInterlacedFieldPolaritiesINTEL 5746 @exclude IdResultType IdResult IdRef IdRef IdRef
+OpSubgroupAvcImeInitializeINTEL 5747 @exclude IdResultType IdResult IdRef IdRef IdRef
+OpSubgroupAvcImeSetSingleReferenceINTEL 5748 @exclude IdResultType IdResult IdRef IdRef IdRef
+OpSubgroupAvcImeSetDualReferenceINTEL 5749 @exclude IdResultType IdResult IdRef IdRef IdRef IdRef
+OpSubgroupAvcImeRefWindowSizeINTEL 5750 @exclude IdResultType IdResult IdRef IdRef
+OpSubgroupAvcImeAdjustRefOffsetINTEL 5751 @exclude IdResultType IdResult IdRef IdRef IdRef IdRef
+OpSubgroupAvcImeConvertToMcePayloadINTEL 5752 @exclude IdResultType IdResult IdRef
+OpSubgroupAvcImeSetMaxMotionVectorCountINTEL 5753 @exclude IdResultType IdResult IdRef IdRef
+OpSubgroupAvcImeSetUnidirectionalMixDisableINTEL 5754 @exclude IdResultType IdResult IdRef
+OpSubgroupAvcImeSetEarlySearchTerminationThresholdINTEL 5755 @exclude IdResultType IdResult IdRef IdRef
+OpSubgroupAvcImeSetWeightedSadINTEL 5756 @exclude IdResultType IdResult IdRef IdRef
+OpSubgroupAvcImeEvaluateWithSingleReferenceINTEL 5757 @exclude IdResultType IdResult IdRef IdRef IdRef
+OpSubgroupAvcImeEvaluateWithDualReferenceINTEL 5758 @exclude IdResultType IdResult IdRef IdRef IdRef IdRef
+OpSubgroupAvcImeEvaluateWithSingleReferenceStreaminINTEL 5759 @exclude IdResultType IdResult IdRef IdRef IdRef IdRef
+OpSubgroupAvcImeEvaluateWithDualReferenceStreaminINTEL 5760 @exclude IdResultType IdResult IdRef IdRef IdRef IdRef IdRef
+OpSubgroupAvcImeEvaluateWithSingleReferenceStreamoutINTEL 5761 @exclude IdResultType IdResult IdRef IdRef IdRef
+OpSubgroupAvcImeEvaluateWithDualReferenceStreamoutINTEL 5762 @exclude IdResultType IdResult IdRef IdRef IdRef IdRef
+OpSubgroupAvcImeEvaluateWithSingleReferenceStreaminoutINTEL 5763 @exclude IdResultType IdResult IdRef IdRef IdRef IdRef
+OpSubgroupAvcImeEvaluateWithDualReferenceStreaminoutINTEL 5764 @exclude IdResultType IdResult IdRef IdRef IdRef IdRef IdRef
+OpSubgroupAvcImeConvertToMceResultINTEL 5765 @exclude IdResultType IdResult IdRef
+OpSubgroupAvcImeGetSingleReferenceStreaminINTEL 5766 @exclude IdResultType IdResult IdRef
+OpSubgroupAvcImeGetDualReferenceStreaminINTEL 5767 @exclude IdResultType IdResult IdRef
+OpSubgroupAvcImeStripSingleReferenceStreamoutINTEL 5768 @exclude IdResultType IdResult IdRef
+OpSubgroupAvcImeStripDualReferenceStreamoutINTEL 5769 @exclude IdResultType IdResult IdRef
+OpSubgroupAvcImeGetStreamoutSingleReferenceMajorShapeMotionVectorsINTEL 5770 @exclude IdResultType IdResult IdRef IdRef
+OpSubgroupAvcImeGetStreamoutSingleReferenceMajorShapeDistortionsINTEL 5771 @exclude IdResultType IdResult IdRef IdRef
+OpSubgroupAvcImeGetStreamoutSingleReferenceMajorShapeReferenceIdsINTEL 5772 @exclude IdResultType IdResult IdRef IdRef
+OpSubgroupAvcImeGetStreamoutDualReferenceMajorShapeMotionVectorsINTEL 5773 @exclude IdResultType IdResult IdRef IdRef IdRef
+OpSubgroupAvcImeGetStreamoutDualReferenceMajorShapeDistortionsINTEL 5774 @exclude IdResultType IdResult IdRef IdRef IdRef
+OpSubgroupAvcImeGetStreamoutDualReferenceMajorShapeReferenceIdsINTEL 5775 @exclude IdResultType IdResult IdRef IdRef IdRef
+OpSubgroupAvcImeGetBorderReachedINTEL 5776 @exclude IdResultType IdResult IdRef IdRef
+OpSubgroupAvcImeGetTruncatedSearchIndicationINTEL 5777 @exclude IdResultType IdResult IdRef
+OpSubgroupAvcImeGetUnidirectionalEarlySearchTerminationINTEL 5778 @exclude IdResultType IdResult IdRef
+OpSubgroupAvcImeGetWeightingPatternMinimumMotionVectorINTEL 5779 @exclude IdResultType IdResult IdRef
+OpSubgroupAvcImeGetWeightingPatternMinimumDistortionINTEL 5780 @exclude IdResultType IdResult IdRef
+OpSubgroupAvcFmeInitializeINTEL 5781 @exclude IdResultType IdResult IdRef IdRef IdRef IdRef IdRef IdRef IdRef
+OpSubgroupAvcBmeInitializeINTEL 5782 @exclude IdResultType IdResult IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef
+OpSubgroupAvcRefConvertToMcePayloadINTEL 5783 @exclude IdResultType IdResult IdRef
+OpSubgroupAvcRefSetBidirectionalMixDisableINTEL 5784 @exclude IdResultType IdResult IdRef
+OpSubgroupAvcRefSetBilinearFilterEnableINTEL 5785 @exclude IdResultType IdResult IdRef
+OpSubgroupAvcRefEvaluateWithSingleReferenceINTEL 5786 @exclude IdResultType IdResult IdRef IdRef IdRef
+OpSubgroupAvcRefEvaluateWithDualReferenceINTEL 5787 @exclude IdResultType IdResult IdRef IdRef IdRef IdRef
+OpSubgroupAvcRefEvaluateWithMultiReferenceINTEL 5788 @exclude IdResultType IdResult IdRef IdRef IdRef
+OpSubgroupAvcRefEvaluateWithMultiReferenceInterlacedINTEL 5789 @exclude IdResultType IdResult IdRef IdRef IdRef IdRef
+OpSubgroupAvcRefConvertToMceResultINTEL 5790 @exclude IdResultType IdResult IdRef
+OpSubgroupAvcSicInitializeINTEL 5791 @exclude IdResultType IdResult IdRef
+OpSubgroupAvcSicConfigureSkcINTEL 5792 @exclude IdResultType IdResult IdRef IdRef IdRef IdRef IdRef IdRef
+OpSubgroupAvcSicConfigureIpeLumaINTEL 5793 @exclude IdResultType IdResult IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef
+OpSubgroupAvcSicConfigureIpeLumaChromaINTEL 5794 @exclude IdResultType IdResult IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef
+OpSubgroupAvcSicGetMotionVectorMaskINTEL 5795 @exclude IdResultType IdResult IdRef IdRef
+OpSubgroupAvcSicConvertToMcePayloadINTEL 5796 @exclude IdResultType IdResult IdRef
+OpSubgroupAvcSicSetIntraLumaShapePenaltyINTEL 5797 @exclude IdResultType IdResult IdRef IdRef
+OpSubgroupAvcSicSetIntraLumaModeCostFunctionINTEL 5798 @exclude IdResultType IdResult IdRef IdRef IdRef IdRef
+OpSubgroupAvcSicSetIntraChromaModeCostFunctionINTEL 5799 @exclude IdResultType IdResult IdRef IdRef
+OpSubgroupAvcSicSetBilinearFilterEnableINTEL 5800 @exclude IdResultType IdResult IdRef
+OpSubgroupAvcSicSetSkcForwardTransformEnableINTEL 5801 @exclude IdResultType IdResult IdRef IdRef
+OpSubgroupAvcSicSetBlockBasedRawSkipSadINTEL 5802 @exclude IdResultType IdResult IdRef IdRef
+OpSubgroupAvcSicEvaluateIpeINTEL 5803 @exclude IdResultType IdResult IdRef IdRef
+OpSubgroupAvcSicEvaluateWithSingleReferenceINTEL 5804 @exclude IdResultType IdResult IdRef IdRef IdRef
+OpSubgroupAvcSicEvaluateWithDualReferenceINTEL 5805 @exclude IdResultType IdResult IdRef IdRef IdRef IdRef
+OpSubgroupAvcSicEvaluateWithMultiReferenceINTEL 5806 @exclude IdResultType IdResult IdRef IdRef IdRef
+OpSubgroupAvcSicEvaluateWithMultiReferenceInterlacedINTEL 5807 @exclude IdResultType IdResult IdRef IdRef IdRef IdRef
+OpSubgroupAvcSicConvertToMceResultINTEL 5808 @exclude IdResultType IdResult IdRef
+OpSubgroupAvcSicGetIpeLumaShapeINTEL 5809 @exclude IdResultType IdResult IdRef
+OpSubgroupAvcSicGetBestIpeLumaDistortionINTEL 5810 @exclude IdResultType IdResult IdRef
+OpSubgroupAvcSicGetBestIpeChromaDistortionINTEL 5811 @exclude IdResultType IdResult IdRef
+OpSubgroupAvcSicGetPackedIpeLumaModesINTEL 5812 @exclude IdResultType IdResult IdRef
+OpSubgroupAvcSicGetIpeChromaModeINTEL 5813 @exclude IdResultType IdResult IdRef
+OpSubgroupAvcSicGetPackedSkcLumaCountThresholdINTEL 5814 @exclude IdResultType IdResult IdRef
+OpSubgroupAvcSicGetPackedSkcLumaSumThresholdINTEL 5815 @exclude IdResultType IdResult IdRef
+OpSubgroupAvcSicGetInterRawSadsINTEL 5816 @exclude IdResultType IdResult IdRef
+OpVariableLengthArrayINTEL 5818 Memory IdResultType IdResult IdRef
+OpSaveMemoryINTEL 5819 Memory IdResultType IdResult
+OpRestoreMemoryINTEL 5820 Memory IdRef
+OpArbitraryFloatSinCosPiALTERA 5840 @exclude IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
+OpArbitraryFloatCastALTERA 5841 @exclude IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
+OpArbitraryFloatCastFromIntALTERA 5842 @exclude IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
+OpArbitraryFloatCastToIntALTERA 5843 @exclude IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
+OpArbitraryFloatAddALTERA 5846 @exclude IdResultType IdResult IdRef LiteralInteger IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
+OpArbitraryFloatSubALTERA 5847 @exclude IdResultType IdResult IdRef LiteralInteger IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
+OpArbitraryFloatMulALTERA 5848 @exclude IdResultType IdResult IdRef LiteralInteger IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
+OpArbitraryFloatDivALTERA 5849 @exclude IdResultType IdResult IdRef LiteralInteger IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
+OpArbitraryFloatGTALTERA 5850 @exclude IdResultType IdResult IdRef LiteralInteger IdRef LiteralInteger
+OpArbitraryFloatGEALTERA 5851 @exclude IdResultType IdResult IdRef LiteralInteger IdRef LiteralInteger
+OpArbitraryFloatLTALTERA 5852 @exclude IdResultType IdResult IdRef LiteralInteger IdRef LiteralInteger
+OpArbitraryFloatLEALTERA 5853 @exclude IdResultType IdResult IdRef LiteralInteger IdRef LiteralInteger
+OpArbitraryFloatEQALTERA 5854 @exclude IdResultType IdResult IdRef LiteralInteger IdRef LiteralInteger
+OpArbitraryFloatRecipALTERA 5855 @exclude IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
+OpArbitraryFloatRSqrtALTERA 5856 @exclude IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
+OpArbitraryFloatCbrtALTERA 5857 @exclude IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
+OpArbitraryFloatHypotALTERA 5858 @exclude IdResultType IdResult IdRef LiteralInteger IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
+OpArbitraryFloatSqrtALTERA 5859 @exclude IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
+OpArbitraryFloatLogINTEL 5860 @exclude IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
+OpArbitraryFloatLog2INTEL 5861 @exclude IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
+OpArbitraryFloatLog10INTEL 5862 @exclude IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
+OpArbitraryFloatLog1pINTEL 5863 @exclude IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
+OpArbitraryFloatExpINTEL 5864 @exclude IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
+OpArbitraryFloatExp2INTEL 5865 @exclude IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
+OpArbitraryFloatExp10INTEL 5866 @exclude IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
+OpArbitraryFloatExpm1INTEL 5867 @exclude IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
+OpArbitraryFloatSinINTEL 5868 @exclude IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
+OpArbitraryFloatCosINTEL 5869 @exclude IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
+OpArbitraryFloatSinCosINTEL 5870 @exclude IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
+OpArbitraryFloatSinPiINTEL 5871 @exclude IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
+OpArbitraryFloatCosPiINTEL 5872 @exclude IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
+OpArbitraryFloatASinINTEL 5873 @exclude IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
+OpArbitraryFloatASinPiINTEL 5874 @exclude IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
+OpArbitraryFloatACosINTEL 5875 @exclude IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
+OpArbitraryFloatACosPiINTEL 5876 @exclude IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
+OpArbitraryFloatATanINTEL 5877 @exclude IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
+OpArbitraryFloatATanPiINTEL 5878 @exclude IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
+OpArbitraryFloatATan2INTEL 5879 @exclude IdResultType IdResult IdRef LiteralInteger IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
+OpArbitraryFloatPowINTEL 5880 @exclude IdResultType IdResult IdRef LiteralInteger IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
+OpArbitraryFloatPowRINTEL 5881 @exclude IdResultType IdResult IdRef LiteralInteger IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
+OpArbitraryFloatPowNINTEL 5882 @exclude IdResultType IdResult IdRef LiteralInteger IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
+OpLoopControlINTEL 5887 Reserved LiteralInteger*
+OpAliasDomainDeclINTEL 5911 Annotation IdResult
+OpAliasScopeDeclINTEL 5912 Annotation IdResult IdRef
+OpAliasScopeListDeclINTEL 5913 Annotation IdResult IdRef*
+OpFixedSqrtALTERA 5923 @exclude IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
+OpFixedRecipALTERA 5924 @exclude IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
+OpFixedRsqrtALTERA 5925 @exclude IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
+OpFixedSinALTERA 5926 @exclude IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
+OpFixedCosALTERA 5927 @exclude IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
+OpFixedSinCosALTERA 5928 @exclude IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
+OpFixedSinPiALTERA 5929 @exclude IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
+OpFixedCosPiALTERA 5930 @exclude IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
+OpFixedSinCosPiALTERA 5931 @exclude IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
+OpFixedLogALTERA 5932 @exclude IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
+OpFixedExpALTERA 5933 @exclude IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger LiteralInteger
+OpPtrCastToCrossWorkgroupALTERA 5934 @exclude IdResultType IdResult IdRef
+OpCrossWorkgroupCastToPtrALTERA 5938 @exclude IdResultType IdResult IdRef
+OpReadPipeBlockingALTERA 5946 @exclude IdRef IdRef IdRef IdRef
+OpWritePipeBlockingALTERA 5947 @exclude IdRef IdRef IdRef IdRef
+OpFPGARegALTERA 5949 @exclude IdResultType IdResult IdRef
+OpRayQueryGetRayTMinKHR 6016 Reserved IdResultType IdResult IdRef
+OpRayQueryGetRayFlagsKHR 6017 Reserved IdResultType IdResult IdRef
+OpRayQueryGetIntersectionTKHR 6018 Reserved IdResultType IdResult IdRef IdRef
+OpRayQueryGetIntersectionInstanceCustomIndexKHR 6019 Reserved IdResultType IdResult IdRef IdRef
+OpRayQueryGetIntersectionInstanceIdKHR 6020 Reserved IdResultType IdResult IdRef IdRef
+OpRayQueryGetIntersectionInstanceShaderBindingTableRecordOffsetKHR 6021 Reserved IdResultType IdResult IdRef IdRef
+OpRayQueryGetIntersectionGeometryIndexKHR 6022 Reserved IdResultType IdResult IdRef IdRef
+OpRayQueryGetIntersectionPrimitiveIndexKHR 6023 Reserved IdResultType IdResult IdRef IdRef
+OpRayQueryGetIntersectionBarycentricsKHR 6024 Reserved IdResultType IdResult IdRef IdRef
+OpRayQueryGetIntersectionFrontFaceKHR 6025 Reserved IdResultType IdResult IdRef IdRef
+OpRayQueryGetIntersectionCandidateAABBOpaqueKHR 6026 Reserved IdResultType IdResult IdRef
+OpRayQueryGetIntersectionObjectRayDirectionKHR 6027 Reserved IdResultType IdResult IdRef IdRef
+OpRayQueryGetIntersectionObjectRayOriginKHR 6028 Reserved IdResultType IdResult IdRef IdRef
+OpRayQueryGetWorldRayDirectionKHR 6029 Reserved IdResultType IdResult IdRef
+OpRayQueryGetWorldRayOriginKHR 6030 Reserved IdResultType IdResult IdRef
+OpRayQueryGetIntersectionObjectToWorldKHR 6031 Reserved IdResultType IdResult IdRef IdRef
+OpRayQueryGetIntersectionWorldToObjectKHR 6032 Reserved IdResultType IdResult IdRef IdRef
+OpAtomicFAddEXT 6035 Atomic IdResultType IdResult IdRef IdScope IdMemorySemantics IdRef
+OpTypeBufferSurfaceINTEL 6086 Type-Declaration IdResult AccessQualifier
+OpTypeStructContinuedINTEL 6090 Type-Declaration IdRef*
+OpConstantCompositeContinuedINTEL 6091 Constant-Creation IdRef*
+OpSpecConstantCompositeContinuedINTEL 6092 Constant-Creation IdRef*
+OpCompositeConstructContinuedINTEL 6096 Composite IdRef*
+OpConvertFToBF16INTEL 6116 Conversion IdResultType IdResult IdRef
+OpConvertBF16ToFINTEL 6117 Conversion IdResultType IdResult IdRef
+OpControlBarrierArriveEXT 6142 Barrier IdScope IdScope IdMemorySemantics
+OpControlBarrierWaitEXT 6143 Barrier IdScope IdScope IdMemorySemantics
+OpArithmeticFenceEXT 6145 Miscellaneous IdResultType IdResult IdRef
+OpTaskSequenceCreateALTERA 6163 @exclude IdResultType IdResult IdRef LiteralInteger LiteralInteger LiteralInteger LiteralInteger
+OpTaskSequenceAsyncALTERA 6164 @exclude IdRef IdRef*
+OpTaskSequenceGetALTERA 6165 @exclude IdResultType IdResult IdRef
+OpTaskSequenceReleaseALTERA 6166 @exclude IdRef
+OpTypeTaskSequenceALTERA 6199 @exclude IdResult
+OpSubgroupBitcastShuffleINTEL 6208 Group IdResultType IdResult IdRef
+OpSubgroupBlockPrefetchINTEL 6221 Group IdRef IdRef ^MemoryAccess?
+OpSubgroup2DBlockLoadINTEL 6231 Group IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef
+OpSubgroup2DBlockLoadTransformINTEL 6232 Group IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef
+OpSubgroup2DBlockLoadTransposeINTEL 6233 Group IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef
+OpSubgroup2DBlockPrefetchINTEL 6234 Group IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef
+OpSubgroup2DBlockStoreINTEL 6235 Group IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef IdRef
+OpSubgroupMatrixMultiplyAccumulateINTEL 6237 Group IdResultType IdResult IdRef IdRef IdRef IdRef MatrixMultiplyAccumulateOperands?
+OpBitwiseFunctionINTEL 6242 Bit IdResultType IdResult IdRef IdRef IdRef IdRef
+OpUntypedVariableLengthArrayINTEL 6244 Memory IdResultType IdResult IdRef IdRef
+OpConditionalExtensionINTEL 6248 Extension IdRef LiteralString
+OpConditionalEntryPointINTEL 6249 Mode-Setting IdRef ExecutionModel IdRef LiteralString IdRef*
+OpConditionalCapabilityINTEL 6250 Mode-Setting IdRef Capability
+OpSpecConstantTargetINTEL 6251 Constant-Creation IdResultType IdResult LiteralInteger LiteralInteger*
+OpSpecConstantArchitectureINTEL 6252 Constant-Creation IdResultType IdResult LiteralInteger LiteralInteger LiteralInteger LiteralInteger
+OpSpecConstantCapabilitiesINTEL 6253 Constant-Creation IdResultType IdResult Capability*
+OpConditionalCopyObjectINTEL 6254 Composite IdResultType IdResult IdRef*
+OpPredicatedLoadINTEL 6258 Memory IdResultType IdResult IdRef IdRef IdRef ^MemoryAccess?
+OpPredicatedStoreINTEL 6259 Memory IdRef IdRef IdRef ^MemoryAccess?
+OpGroupIMulKHR 6401 Group IdResultType IdResult IdScope GroupOperation IdRef
+OpGroupFMulKHR 6402 Group IdResultType IdResult IdScope GroupOperation IdRef
+OpGroupBitwiseAndKHR 6403 Group IdResultType IdResult IdScope GroupOperation IdRef
+OpGroupBitwiseOrKHR 6404 Group IdResultType IdResult IdScope GroupOperation IdRef
+OpGroupBitwiseXorKHR 6405 Group IdResultType IdResult IdScope GroupOperation IdRef
+OpGroupLogicalAndKHR 6406 Group IdResultType IdResult IdScope GroupOperation IdRef
+OpGroupLogicalOrKHR 6407 Group IdResultType IdResult IdScope GroupOperation IdRef
+OpGroupLogicalXorKHR 6408 Group IdResultType IdResult IdScope GroupOperation IdRef
+OpRoundFToTF32INTEL 6426 Conversion IdResultType IdResult IdRef
+OpMaskedGatherINTEL 6428 Memory IdResultType IdResult IdRef LiteralInteger IdRef IdRef
+OpMaskedScatterINTEL 6429 Memory IdRef IdRef LiteralInteger IdRef
+OpConvertHandleToImageINTEL 6529 Image IdResultType IdResult IdRef
+OpConvertHandleToSamplerINTEL 6530 Image IdResultType IdResult IdRef
+OpConvertHandleToSampledImageINTEL 6531 Image IdResultType IdResult IdRef
+OpFDot2MixAcc32VALVE 6916 Reserved IdResultType IdResult IdRef IdRef IdRef
+OpFDot2MixAcc16VALVE 6917 Reserved IdResultType IdResult IdRef IdRef IdRef
+OpFDot4MixAcc32VALVE 6918 Reserved IdResultType IdResult IdRef IdRef IdRef

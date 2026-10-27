@@ -76,8 +76,8 @@ impl Converter<'_> {
         use rayon::prelude::*;
         let (cst, buf) = (self.cst, &*self.buf);
         let children = cst.children_of(container);
-        let pick = |c: &CstChild| match c {
-            CstChild::Node(n) if is_relevant(cst, buf, *n) => Some(*n),
+        let pick = |c: CstChild| match c {
+            CstChild::Node(n) if is_relevant(cst, buf, n) => Some(n),
             _ => None,
         };
         if self.par && children.len() >= 16 * 1024 {
@@ -397,8 +397,8 @@ fn is_relevant(cst: &Cst, buf: &TokenizedBuffer, item: NodeId) -> bool {
             let (mut name, mut header) = (None, false);
             for c in cst.children_of(item) {
                 if let CstChild::Node(n) = c {
-                    match cst.node(*n).kind {
-                        NodeKind::Name if name.is_none() => name = Some(*n),
+                    match cst.node(n).kind {
+                        NodeKind::Name if name.is_none() => name = Some(n),
                         NodeKind::GenericHeader => header = true,
                         _ => {}
                     }
@@ -408,7 +408,7 @@ fn is_relevant(cst: &Cst, buf: &TokenizedBuffer, item: NodeId) -> bool {
                 return false;
             };
             let tokens = cst.children_of(name).iter().filter_map(|c| match c {
-                CstChild::Token(t) => Some(*t),
+                CstChild::Token(t) => Some(t),
                 CstChild::Node(_) => None,
             });
             let mut tokens = tokens.peekable();

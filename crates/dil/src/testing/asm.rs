@@ -19,7 +19,7 @@ fn operand_count(p: &Parsed, inst: NodeId) -> usize {
         .children_of(inst)
         .iter()
         .find_map(|c| match c {
-            CstChild::Node(n) if p.cst.node(*n).kind == K::OperandList => Some(*n),
+            CstChild::Node(n) if p.cst.node(n).kind == K::OperandList => Some(n),
             _ => None,
         })
         .map(|ops| {

@@ -16,14 +16,14 @@
 use ahash::AHashMap;
 
 use crate::parser::{
-    cst::asm::{AsmArch, AsmArg},
+    cst::asm::{AsmArch, AsmArg, BlockInst},
     ir::{
         attr::AttrValue,
         ids::OpId,
         operands::{AsmMem, AsmMemTerm, AsmOperand},
     },
     utils::closest_match,
-    verify::{Severity, VerifyCx, report},
+    verify::{Severity, VerifyCx, report, report_diag},
 };
 
 use super::verify::{BINDING_SYNTAX, SPECIAL_CLOBBERS, binding, has_attr, list_attr, str_attr};
@@ -139,11 +139,19 @@ pub(super) fn check_instruction(cx: &VerifyCx<'_>, inst: OpId, arch: &dyn AsmArc
     let module = cx.module();
     let Some(written) = str_attr(cx, inst, "mnemonic") else { return };
 
-    if let Some(problem) = arch.mnemonic_problem(written) {
+    if let Some(mut problem) = arch.mnemonic_problem(written) {
         let known = arch.known_opcodes();
         let opcode = written.split('.').next().unwrap_or(written);
-        let help = closest_match(opcode, known, 2).map(|(nearest, _)| format!("did you mean `{nearest}`?"));
-        report(cx, inst, Severity::Warning, problem, help);
+        if let Some((nearest, _)) = closest_match(opcode, known, 2) {
+            problem.notes.push(
+                dark_lang_diagnostics::annotated_string::AnnotatedString::builder()
+                    .plain("did you mean ")
+                    .code(nearest.to_owned())
+                    .plain("?")
+                    .build(),
+            );
+        }
+        report_diag(cx, inst, Severity::Warning, problem);
     }
     for prefix in list_attr(cx, inst, "prefixes").unwrap_or(&[]) {
         if let AttrValue::Str(p, _) = prefix {
@@ -173,7 +181,7 @@ pub(super) fn check_instruction(cx: &VerifyCx<'_>, inst: OpId, arch: &dyn AsmArc
         })
         .collect();
     if let Some(problem) = arch.operand_problem(written, &args, has_attr(cx, inst, "result_first")) {
-        report(cx, inst, Severity::Error, problem, None);
+        report_diag(cx, inst, Severity::Error, problem);
     }
     for operand in operands {
         match operand {
@@ -186,5 +194,56 @@ pub(super) fn check_instruction(cx: &VerifyCx<'_>, inst: OpId, arch: &dyn AsmArc
             AsmOperand::Mem(mem) => check_memory(cx, inst, mem, arch, virtuals),
             _ => {}
         }
+    }
+}
+
+/// What `inst` is as the architecture's block check sees it: its mnemonic and arguments.
+fn block_inst<'m>(cx: &VerifyCx<'m>, inst: OpId) -> Option<BlockInst<'m>> {
+    let module = cx.module();
+    let mnemonic = str_attr(cx, inst, "mnemonic")?;
+    let payload = module.op(inst).payload;
+    let operands: &[AsmOperand] = if payload.is_valid() {
+        module.asm_operands.get(payload.to_u32s().0 as usize).map_or(&[], |b| &b[..])
+    } else {
+        &[]
+    };
+    let args = operands
+        .iter()
+        .map(|o| match o {
+            AsmOperand::Reg(id, _) => AsmArg::Reg(module.get_ident(*id)),
+            AsmOperand::Imm { .. } => AsmArg::Int,
+            AsmOperand::Real { .. } => AsmArg::Real,
+            AsmOperand::Str(..) => AsmArg::Str,
+            AsmOperand::Label(id, _) | AsmOperand::SymbolicImm(id) => AsmArg::Word(module.get_ident(*id)),
+            AsmOperand::SymbolRef(path) if path.len() == 1 => AsmArg::Word(module.get_ident(path[0].0)),
+            _ => AsmArg::Other,
+        })
+        .collect();
+    Some(BlockInst { mnemonic, args, result_first: has_attr(cx, inst, "result_first") })
+}
+
+/// The checks of the architecture that need the whole block: every instruction in program order.
+pub(super) fn check_block(cx: &VerifyCx<'_>, block: OpId, arch: &dyn AsmArch, region: crate::parser::ir::ids::RegionId) {
+    let module = cx.module();
+    let mut ops = Vec::new();
+    let mut insts = Vec::new();
+    for &b in &module.region(region).blocks {
+        for op in module.block_ops(b) {
+            if module.get_string(module.op(op).name) == "asm.inst" {
+                if let Some(inst) = block_inst(cx, op) {
+                    ops.push(op);
+                    insts.push(inst);
+                }
+            }
+        }
+    }
+    let names = |key: &str| -> Vec<&'static str> {
+        list_attr(cx, block, key).unwrap_or(&[]).iter().filter_map(|entry| binding(cx, entry).map(|(reg, _)| reg)).collect()
+    };
+    let (inputs, outputs) = (names("inputs"), names("outputs"));
+    for problem in arch.block_problems(&insts, &inputs, &outputs) {
+        let at = problem.inst.and_then(|i| ops.get(i).copied()).unwrap_or(block);
+        let severity = if problem.error { Severity::Error } else { Severity::Warning };
+        report_diag(cx, at, severity, problem.message);
     }
 }

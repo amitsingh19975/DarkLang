@@ -5,7 +5,7 @@ use dark_lang_diagnostics::span::Span;
 use rayon::prelude::*;
 
 use crate::parser::cst::{
-    Cst, CstChild, CstNode, NodeId,
+    Cst, CstNode, NodeId, PackedChild,
     event::{Event, EventStream},
     node::{NodeKind, OpInfo},
 };
@@ -48,7 +48,7 @@ struct Spliced {
 /// nodes sit where the splice was, so they are counted here but not stored.
 struct Builder {
     own_nodes: Vec<CstNode>,
-    own_children: Vec<CstChild>,
+    own_children: Vec<PackedChild>,
     /// Ids handed out so far (own nodes and the chunks' nodes).
     next_id: usize,
     /// Child entries so far (own, and the chunks').
@@ -77,7 +77,7 @@ pub fn build_with(stream: EventStream, chunks: Vec<Cst>) -> Cst {
 
     let mut stack: Vec<Open> = Vec::new();
     // One scratch buffer for every open node's children instead of a `Vec` per node.
-    let mut scratch: Vec<CstChild> = Vec::new();
+    let mut scratch: Vec<PackedChild> = Vec::new();
 
     let mut chain: Vec<(NodeKind, Option<std::num::NonZeroU32>)> = Vec::new();
     let mut op_total = ops.len() as u32;
@@ -134,7 +134,7 @@ pub fn build_with(stream: EventStream, chunks: Vec<Cst>) -> Cst {
 
             Event::Token(t) => {
                 if let Some(top) = stack.last_mut() {
-                    scratch.push(CstChild::Token(t));
+                    scratch.push(PackedChild::token(t));
                     if !top.first.is_valid() {
                         top.first = t;
                     }
@@ -154,10 +154,7 @@ pub fn build_with(stream: EventStream, chunks: Vec<Cst>) -> Cst {
                 let node_off = b.next_id - 1;
                 let child_off = b.child_len;
                 for child in &chunk.children[root_children.clone()] {
-                    scratch.push(match *child {
-                        CstChild::Node(n) => CstChild::Node(NodeId::new(n.value() + node_off as i32)),
-                        token => token,
-                    });
+                    scratch.push(child.shifted(node_off as i32));
                 }
                 if let Some(top) = stack.last_mut() {
                     let (first, last) = (root.token.start_index(), root.token.end_index());
@@ -193,7 +190,7 @@ pub fn build_with(stream: EventStream, chunks: Vec<Cst>) -> Cst {
 
 /// The counting `close` of the builder: the child entries a node gets are at the builder's
 /// running position, which includes the chunks spliced in before.
-fn close(b: &mut Builder, stack: &mut Vec<Open>, scratch: &mut Vec<CstChild>) {
+fn close(b: &mut Builder, stack: &mut Vec<Open>, scratch: &mut Vec<PackedChild>) {
     let Some(done) = stack.pop() else { return };
 
     let start = b.child_len;
@@ -208,7 +205,7 @@ fn close(b: &mut Builder, stack: &mut Vec<Open>, scratch: &mut Vec<CstChild>) {
     match stack.last_mut() {
         Some(parent) => {
             // the child's entry must live in the parent's region of the scratch stack
-            scratch.push(CstChild::Node(done.node));
+            scratch.push(PackedChild::node(done.node));
             if !parent.first.is_valid() {
                 parent.first = done.first;
             }
@@ -245,7 +242,7 @@ fn assemble(b: Builder, chunks: Vec<Cst>, mut ops: Vec<OpInfo>) -> Cst {
     let Builder { own_nodes, own_children, next_id, child_len, spliced, root } = b;
 
     let mut nodes: Vec<CstNode> = Vec::with_capacity(next_id);
-    let mut children: Vec<CstChild> = Vec::with_capacity(child_len);
+    let mut children: Vec<PackedChild> = Vec::with_capacity(child_len);
 
     // the stretches in order: own run, chunk, own run, chunk, …, own run
     let (mut node_pieces, mut child_pieces) = (Vec::new(), Vec::new());
@@ -292,7 +289,7 @@ fn assemble(b: Builder, chunks: Vec<Cst>, mut ops: Vec<OpInfo>) -> Cst {
             }
         }
     };
-    let fill_children = |(room, piece): (&mut [MaybeUninit<CstChild>], Piece<CstChild>)| match piece {
+    let fill_children = |(room, piece): (&mut [MaybeUninit<PackedChild>], Piece<PackedChild>)| match piece {
         Piece::Own(src) => {
             for (dst, c) in room.iter_mut().zip(src.iter()) {
                 dst.write(*c);
@@ -300,10 +297,7 @@ fn assemble(b: Builder, chunks: Vec<Cst>, mut ops: Vec<OpInfo>) -> Cst {
         }
         Piece::Chunk(children, s) => {
             for (dst, c) in room.iter_mut().zip(children) {
-                dst.write(match c {
-                    CstChild::Node(n) => CstChild::Node(NodeId::new(n.value() + s.node_off as i32)),
-                    token => token,
-                });
+                dst.write(c.shifted(s.node_off as i32));
             }
         }
     };

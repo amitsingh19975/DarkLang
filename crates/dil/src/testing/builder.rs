@@ -48,7 +48,7 @@ fn nests_tokens_and_children_in_order() {
 
     assert_eq!(cst.nodes.len(), 2);
     assert_eq!(cst.node(cst.root).kind, K::Module);
-    let kids = cst.children_of(cst.root);
+    let kids = cst.children_of(cst.root).to_vec();
     assert_eq!(kids.len(), 3);
     assert!(matches!(kids[0], CstChild::Token(t) if t == TokenIndex::new(0)));
     assert!(matches!(kids[1], CstChild::Node(n) if cst.node(n).kind == K::Name));
@@ -73,7 +73,7 @@ fn precede_wraps_an_already_finished_node() {
     ]));
 
     assert_eq!(cst.node(cst.root).kind, K::Module);
-    let kids = cst.children_of(cst.root);
+    let kids = cst.children_of(cst.root).to_vec();
     assert!(matches!(kids[0], CstChild::Node(n) if cst.node(n).kind == K::Name));
     assert!(matches!(kids[1], CstChild::Token(t) if t == TokenIndex::new(1)));
 }
@@ -100,11 +100,13 @@ fn precede_chain_of_three_terminates_and_nests_outermost_first() {
     ]));
 
     assert_eq!(cst.node(cst.root).kind, K::Module);
-    let [CstChild::Node(b)] = cst.children_of(cst.root) else {
+    let kids = cst.children_of(cst.root).to_vec();
+    let [CstChild::Node(b)] = kids.as_slice() else {
         panic!("module should hold one node")
     };
     assert_eq!(cst.node(*b).kind, K::AttrValue);
-    let [CstChild::Node(a)] = cst.children_of(*b) else {
+    let inner = cst.children_of(*b).to_vec();
+    let [CstChild::Node(a)] = inner.as_slice() else {
         panic!("attr value should hold one node")
     };
     assert_eq!(cst.node(*a).kind, K::Literal);

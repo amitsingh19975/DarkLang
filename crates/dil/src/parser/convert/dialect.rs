@@ -482,7 +482,7 @@ impl<'a> OpConv<'_, 'a> {
         self.conv
             .children(self.node)
             .iter()
-            .map(|c| match *c {
+            .map(|c| match c {
                 crate::parser::cst::CstChild::Token(t) => Item::Token(t),
                 crate::parser::cst::CstChild::Node(n) => Item::Node(n),
             })
@@ -494,7 +494,7 @@ impl<'a> OpConv<'_, 'a> {
         self.conv
             .children(node)
             .iter()
-            .map(|c| match *c {
+            .map(|c| match c {
                 crate::parser::cst::CstChild::Token(t) => Item::Token(t),
                 crate::parser::cst::CstChild::Node(n) => Item::Node(n),
             })
@@ -546,7 +546,7 @@ impl<'a> OpConv<'_, 'a> {
 
     fn collect_text(&self, node: NodeId, out: &mut String) {
         for c in self.conv.children(node) {
-            match *c {
+            match c {
                 crate::parser::cst::CstChild::Token(t) => out.push_str(&self.conv.tok_str(t)),
                 crate::parser::cst::CstChild::Node(n) => self.collect_text(n, out),
             }

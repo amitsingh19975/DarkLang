@@ -103,6 +103,8 @@ def pack(table: ArchTable) -> bytes:
                 cid = op.reg_class
             elif op.value_class is not None:
                 cid = op.value_class
+            elif op.imm_range is not None:
+                cid = op.imm_range
             else:
                 cid = -1
             tied = -1 if op.tied_to is None else op.tied_to

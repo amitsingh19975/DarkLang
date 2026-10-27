@@ -62,6 +62,27 @@ fn u32_at(b: &[u8], off: usize) -> Result<u32, BlobError> {
 
 // ── operand ────────────────────────────────────────────────────────────────────
 
+/// What an immediate operand can hold: `bits` wide, a multiple of `1 << scale_log2`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ImmRange {
+    pub bits: u8,
+    pub scale_log2: u8,
+    pub signed: bool,
+}
+
+impl ImmRange {
+    /// The smallest and largest value, scale included.
+    pub fn bounds(&self) -> (i128, i128) {
+        let n = self.bits as u32;
+        let (lo, hi) = if self.signed { (-(1i128 << (n - 1)), (1i128 << (n - 1)) - 1) } else { (0, (1i128 << n) - 1) };
+        (lo << self.scale_log2, hi << self.scale_log2)
+    }
+    pub fn holds(&self, v: i128) -> bool {
+        let (lo, hi) = self.bounds();
+        (lo..=hi).contains(&v) && v & ((1i128 << self.scale_log2) - 1) == 0
+    }
+}
+
 /// A decoded operand. `class_id` is the register-class index for register-ish
 /// operands, or the value-class index for symbolic ones — dispatch on `ty`.
 #[derive(Debug, Clone, Copy)]
@@ -103,6 +124,19 @@ impl Operand {
         )
         .then_some(())
         .and(usize::try_from(self.class_id).ok())
+    }
+    /// The range an IMMEDIATE operand holds, when the table knows it.
+    pub fn imm_range(&self) -> Option<ImmRange> {
+        if self.ty != optype::IMMEDIATE || self.class_id <= 0 {
+            return None;
+        }
+        let c = self.class_id as u16;
+        let signed = match c >> 10 {
+            1 => false,
+            2 => true,
+            _ => return None,
+        };
+        Some(ImmRange { bits: (c & 0x7f) as u8, scale_log2: ((c >> 7) & 7) as u8, signed })
     }
     pub fn has_arrangement(&self, a: u8) -> bool {
         self.arrangement & a != 0

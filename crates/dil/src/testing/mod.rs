@@ -122,7 +122,7 @@ impl Parsed {
 
     fn collect_text(&self, id: NodeId, out: &mut Vec<String>) {
         for c in self.cst.children_of(id) {
-            match *c {
+            match c {
                 CstChild::Token(t) => out.push(self.buf.get_token_text(t).into_owned()),
                 CstChild::Node(n) => self.collect_text(n, out),
             }
@@ -135,7 +135,7 @@ impl Parsed {
             .children_of(id)
             .iter()
             .filter_map(|c| match c {
-                CstChild::Node(n) => Some(self.cst.node(*n).kind),
+                CstChild::Node(n) => Some(self.cst.node(n).kind),
                 CstChild::Token(_) => None,
             })
             .collect()
@@ -158,7 +158,7 @@ impl Parsed {
         out.push('(');
         out.push_str(&format!("{:?}", self.cst.node(id).kind));
         for c in self.cst.children_of(id) {
-            match *c {
+            match c {
                 CstChild::Token(t) => {
                     if matches!(
                         self.buf.get_kind(t),
@@ -199,7 +199,7 @@ pub fn assert_shape(src: &str, shape: &str) {
 pub fn assert_lossless(p: &Parsed) {
     fn walk(cst: &Cst, id: NodeId, out: &mut Vec<i32>) {
         for c in cst.children_of(id) {
-            match *c {
+            match c {
                 CstChild::Token(t) => out.push(t.value()),
                 CstChild::Node(n) => walk(cst, n, out),
             }

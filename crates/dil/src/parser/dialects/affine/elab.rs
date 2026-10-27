@@ -100,7 +100,7 @@ impl Elab<'_> {
             .children_of(id)
             .iter()
             .filter_map(|c| match c {
-                CstChild::Node(n) => Some(*n),
+                CstChild::Node(n) => Some(n),
                 CstChild::Token(_) => None,
             })
             .collect()
@@ -111,7 +111,7 @@ impl Elab<'_> {
             .children_of(id)
             .iter()
             .filter_map(|c| match c {
-                CstChild::Token(t) => Some(*t),
+                CstChild::Token(t) => Some(t),
                 CstChild::Node(_) => None,
             })
             .collect()

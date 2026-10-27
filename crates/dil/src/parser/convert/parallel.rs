@@ -94,7 +94,7 @@ fn big_modules(cst: &Cst, buf: &TokenizedBuffer, cfg: &ParallelConfig, items: &[
             .children_of(item)
             .iter()
             .find_map(|c| match c {
-                CstChild::Node(n) if cst.node(*n).kind == NodeKind::Name => Some(*n),
+                CstChild::Node(n) if cst.node(n).kind == NodeKind::Name => Some(n),
                 _ => None,
             })
         else {
@@ -104,7 +104,7 @@ fn big_modules(cst: &Cst, buf: &TokenizedBuffer, cfg: &ParallelConfig, items: &[
             .children_of(name)
             .iter()
             .filter_map(|c| match c {
-                CstChild::Token(t) => Some(buf.get_token_text(*t).into_owned()),
+                CstChild::Token(t) => Some(buf.get_token_text(t).into_owned()),
                 CstChild::Node(_) => None,
             })
             .collect();
@@ -116,7 +116,7 @@ fn big_modules(cst: &Cst, buf: &TokenizedBuffer, cfg: &ParallelConfig, items: &[
         .filter(|&item| cst.node(item).token.len() >= cfg.min_chunk_tokens.saturating_mul(4) && is_module(item))
         .filter_map(|item| {
             let region = cst.children_of(item).iter().find_map(|c| match c {
-                CstChild::Node(n) if cst.node(*n).kind == NodeKind::Region => Some(*n),
+                CstChild::Node(n) if cst.node(n).kind == NodeKind::Region => Some(n),
                 _ => None,
             })?;
             Some((item, region))
@@ -143,7 +143,7 @@ pub(crate) fn convert_parallel(
         .children_of(cst.root)
         .iter()
         .filter_map(|c| match c {
-            CstChild::Node(n) if cst.node(*n).kind == NodeKind::Op => Some(*n),
+            CstChild::Node(n) if cst.node(n).kind == NodeKind::Op => Some(n),
             _ => None,
         })
         .collect();

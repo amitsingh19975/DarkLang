@@ -42,10 +42,104 @@ define_index!(NodeId {
     const ROOT = 0;
 });
 
+/// A child of a node: a token, or another node.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CstChild {
     Token(TokenIndex),
     Node(NodeId),
+}
+
+/// A [`CstChild`] in four bytes, as the tree stores it: a tree has about as many child entries as
+/// tokens and nodes together, so they are half of what the tree weighs. The top bit says token.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PackedChild(u32);
+
+impl PackedChild {
+    const TOKEN: u32 = 1 << 31;
+
+    pub fn new(child: CstChild) -> Self {
+        match child {
+            CstChild::Token(t) => PackedChild(t.value() as u32 | Self::TOKEN),
+            CstChild::Node(n) => PackedChild(n.value() as u32),
+        }
+    }
+
+    pub fn node(n: NodeId) -> Self {
+        Self::new(CstChild::Node(n))
+    }
+
+    pub fn token(t: TokenIndex) -> Self {
+        Self::new(CstChild::Token(t))
+    }
+
+    pub fn unpack(self) -> CstChild {
+        if self.0 & Self::TOKEN != 0 {
+            CstChild::Token(TokenIndex::new((self.0 & !Self::TOKEN) as i32))
+        } else {
+            CstChild::Node(NodeId::new(self.0 as i32))
+        }
+    }
+
+    /// The same child with every node id moved by `by` (a spliced chunk's nodes); tokens stay.
+    pub fn shifted(self, by: i32) -> Self {
+        if self.0 & Self::TOKEN != 0 { self } else { PackedChild((self.0 as i32 + by) as u32) }
+    }
+}
+
+impl std::fmt::Debug for PackedChild {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.unpack().fmt(f)
+    }
+}
+
+/// The children of a node, read out of the packed array: iterated, indexed and measured like a
+/// slice of [`CstChild`], by value.
+#[derive(Clone, Copy)]
+pub struct Children<'a>(&'a [PackedChild]);
+
+impl<'a> Children<'a> {
+    pub fn iter(&self) -> impl DoubleEndedIterator<Item = CstChild> + ExactSizeIterator + Clone + 'a {
+        self.0.iter().map(|c| c.unpack())
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn first(&self) -> Option<CstChild> {
+        self.0.first().map(|c| c.unpack())
+    }
+
+    pub fn last(&self) -> Option<CstChild> {
+        self.0.last().map(|c| c.unpack())
+    }
+
+    pub fn get(&self, i: usize) -> Option<CstChild> {
+        self.0.get(i).map(|c| c.unpack())
+    }
+
+    pub fn to_vec(&self) -> Vec<CstChild> {
+        self.iter().collect()
+    }
+
+    /// [`iter`](Self::iter) on several threads.
+    pub fn par_iter(&self) -> impl rayon::iter::ParallelIterator<Item = CstChild> + 'a {
+        use rayon::prelude::*;
+        self.0.par_iter().map(|c| c.unpack())
+    }
+}
+
+impl<'a> IntoIterator for Children<'a> {
+    type Item = CstChild;
+    type IntoIter = std::iter::Map<std::slice::Iter<'a, PackedChild>, fn(&PackedChild) -> CstChild>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter().map(|c| c.unpack())
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -62,7 +156,7 @@ pub struct CstNode {
 #[derive(Debug, Clone)]
 pub struct Cst {
     pub nodes: Vec<CstNode>,
-    pub children: Vec<CstChild>,
+    pub children: Vec<PackedChild>,
     /// What the op nodes are, indexed through `CstNode::op`.
     pub ops: Vec<OpInfo>,
     pub root: NodeId,
@@ -93,9 +187,9 @@ impl Cst {
         &mut self.nodes[id.index()]
     }
 
-    pub fn children_of(&self, id: NodeId) -> &[CstChild] {
+    pub fn children_of(&self, id: NodeId) -> Children<'_> {
         let n = self.node(id);
-        &self.children[n.children.as_range()]
+        Children(&self.children[n.children.as_range()])
     }
 
     pub fn print(
@@ -132,11 +226,11 @@ impl Cst {
         for child in self.children_of(node_id) {
             match child {
                 CstChild::Token(token_idx) => {
-                    let token_text = buf.get_token_text(*token_idx);
+                    let token_text = buf.get_token_text(token_idx);
                     writeln!(f, "  {}{:?} -> {:?}", indent_str, token_idx, token_text)?;
                 }
                 CstChild::Node(sub_node_id) => {
-                    self.print_node(*sub_node_id, f, buf, indent + 1)?;
+                    self.print_node(sub_node_id, f, buf, indent + 1)?;
                 }
             }
         }

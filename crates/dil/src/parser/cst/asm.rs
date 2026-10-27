@@ -63,6 +63,22 @@ pub enum AsmArg<'a> {
     Other,
 }
 
+/// One instruction of a block, as an architecture without an instruction table sees it.
+pub struct BlockInst<'a> {
+    pub mnemonic: &'a str,
+    pub args: Vec<AsmArg<'a>>,
+    /// Written `%r = Op ...`: the first argument is the result.
+    pub result_first: bool,
+}
+
+/// Something wrong with a block as a whole (an id used before it is defined), at an instruction.
+pub struct BlockProblem {
+    /// The instruction it is about, as an index into the block's instructions; the block if none.
+    pub inst: Option<usize>,
+    pub error: bool,
+    pub message: dark_lang_diagnostics::errors::Diag,
+}
+
 /// What an arch table says about a bare word in operand position.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AsmWord {
@@ -104,7 +120,7 @@ pub trait AsmArch: Send + Sync + 'static {
 
     /// What is wrong with a mnemonic as written, for architectures verified by structure rather
     /// than by an instruction table. `None` when it is fine, or when the architecture has a table.
-    fn mnemonic_problem(&self, _mnemonic: &str) -> Option<String> {
+    fn mnemonic_problem(&self, _mnemonic: &str) -> Option<dark_lang_diagnostics::errors::Diag> {
         None
     }
 
@@ -116,8 +132,15 @@ pub trait AsmArch: Send + Sync + 'static {
 
     /// What is wrong with the operands of `mnemonic`, for an architecture whose grammar says what
     /// each operand is. `None` when they fit, or when the architecture has no such grammar.
-    fn operand_problem(&self, _mnemonic: &str, _args: &[AsmArg<'_>], _result_first: bool) -> Option<String> {
+    fn operand_problem(&self, _mnemonic: &str, _args: &[AsmArg<'_>], _result_first: bool) -> Option<dark_lang_diagnostics::errors::Diag> {
         None
+    }
+
+    /// What is wrong with the instructions of a block taken together: in SPIR-V, an id used where
+    /// nothing has defined it. `inputs` and `outputs` are the registers `ins(...)` and `outs(...)`
+    /// bind, by name.
+    fn block_problems(&self, _insts: &[BlockInst<'_>], _inputs: &[&str], _outputs: &[&str]) -> Vec<BlockProblem> {
+        Vec::new()
     }
 
     /// The opcodes the architecture is known to have, to suggest the nearest one for a misspelling.
@@ -465,7 +488,12 @@ fn reg_name(p: &mut Parser, _arch: &dyn AsmArch) -> CompletedMarker {
             p.err_expected("a register");
         }
     }
-    if p.at(LBracket) && p.glued() && p.nth_at(1, IntLiteral) && p.nth_at(2, RBracket) {
+    // `v[0:3]`, `s[2:3]`: a register range (AMDGPU)
+    if p.at(LBracket) && p.glued() && p.nth_at(1, IntLiteral) && p.nth_at(2, Colon) && p.nth_at(3, IntLiteral) && p.nth_at(4, RBracket) {
+        for _ in 0..5 {
+            p.bump_any();
+        }
+    } else if p.at(LBracket) && p.glued() && p.nth_at(1, IntLiteral) && p.nth_at(2, RBracket) {
         p.bump(LBracket);
         p.bump(IntLiteral);
         p.bump(RBracket);
@@ -541,9 +569,20 @@ fn operand(p: &mut Parser, arch: &dyn AsmArch) -> CompletedMarker {
         Dollar | Percentage => reg_name(p, arch),
         Dot => name_run(p),
         At => p.symbol_ref(),
+        Identifier if is_register_range(p) => reg_name(p, arch),
         Identifier => word(p, arch),
         _ => p.err_node("an operand"),
     }
+}
+
+/// `v[0:3]`: a name with a glued range of register numbers.
+fn is_register_range(p: &Parser) -> bool {
+    p.nth_at(1, LBracket)
+        && p.glued_nth(1)
+        && p.nth_at(2, IntLiteral)
+        && p.nth_at(3, Colon)
+        && p.nth_at(4, IntLiteral)
+        && p.nth_at(5, RBracket)
 }
 
 /// `8(a1)`, `-4(sp)`: RISC-V, MIPS and PowerPC spell memory as `offset(base)`.

@@ -3,6 +3,7 @@ use dark_lang_common::{
     value_store::{IdentifierId, StringLiteralId},
 };
 use smallvec::SmallVec;
+use thin_vec::ThinVec;
 
 use super::{
     dialect::{ids::DialectPayload, reg::DialectId},
@@ -20,11 +21,13 @@ pub struct Op {
 
     /// The owning dialect; invalid when builtin or unresolved.
     pub dialect: DialectId,
-    pub operands: Vec<Use>,
-    pub results: Vec<(ValueId, TokenSpanIndex)>,
+    // thin vectors: a pointer each, and nothing allocated while empty. Most ops have one or two of
+    // these and the module has hundreds of thousands of ops.
+    pub operands: ThinVec<Use>,
+    pub results: ThinVec<(ValueId, TokenSpanIndex)>,
     /// Branch targets, for terminators.
-    pub successors: Vec<Successor>,
-    pub regions: Vec<RegionId>,
+    pub successors: ThinVec<Successor>,
+    pub regions: ThinVec<RegionId>,
     /// One dictionary: declared fields and discardable (dotted-key) attributes.
     pub attrs: AttrId,
     pub loc: LocId,

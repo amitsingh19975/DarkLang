@@ -78,6 +78,9 @@ pub struct Editor<'m> {
     /// Kept current by every edit below; `uses` is what makes `replace_all_uses` proportional to
     /// the number of uses.
     uses: &'m mut UseIndex,
+    /// What making an op of a name needs, found once per name: its interned spelling, its dialect
+    /// and the flags the dialect gives it. A pass makes the same few kinds of op over and over.
+    made: ahash::AHashMap<String, (dark_lang_common::value_store::StringLiteralId, crate::parser::ir::dialect::reg::DialectId, OpFlags)>,
 }
 
 impl<'m> Editor<'m> {
@@ -87,7 +90,7 @@ impl<'m> Editor<'m> {
         log: &'m mut MutationLog,
         uses: &'m mut UseIndex,
     ) -> Self {
-        Editor { module, log, uses }
+        Editor { module, log, uses, made: Default::default() }
     }
 
     pub fn uses(&self) -> &UseIndex {
@@ -150,11 +153,22 @@ impl<'m> Editor<'m> {
             op::{Op, Use},
             value::Value,
         };
-        let mut op = Op::new(self.module.intern_string(name));
-        op.dialect = self.module.loc_reg.lookup(name, ParseContext::OpBody);
-        if let Some(dialect) = self.module.resolve_dialect(ctx, op.dialect) {
-            op.flags |= dialect.op_flags(name);
-        }
+        let (spelling, dialect_id, flags) = match self.made.get(name) {
+            Some(&known) => known,
+            None => {
+                let spelling = self.module.intern_string(name);
+                let dialect_id = self.module.loc_reg.lookup(name, ParseContext::OpBody);
+                let flags = self
+                    .module
+                    .resolve_dialect(ctx, dialect_id)
+                    .map_or(OpFlags::empty(), |dialect| dialect.op_flags(name));
+                self.made.insert(name.to_owned(), (spelling, dialect_id, flags));
+                (spelling, dialect_id, flags)
+            }
+        };
+        let mut op = Op::new(spelling);
+        op.dialect = dialect_id;
+        op.flags |= flags;
         op.operands = operands
             .iter()
             .map(|&value| Use { value, span: TokenSpanIndex::INVALID })
@@ -173,7 +187,21 @@ impl<'m> Editor<'m> {
                 name: IdentifierId::INVALID,
                 name_span: TokenSpanIndex::INVALID,
             });
-            let named = self.module.intern_ident(&format!("r{}", dark_lang_adt::arena::ArenaKey::index(value)));
+            // `r<n>` without going through `format!`
+            let mut digits = [0u8; 12];
+            let mut at = digits.len();
+            let mut n = dark_lang_adt::arena::ArenaKey::index(value);
+            loop {
+                at -= 1;
+                digits[at] = b'0' + (n % 10) as u8;
+                n /= 10;
+                if n == 0 {
+                    break;
+                }
+            }
+            at -= 1;
+            digits[at] = b'r';
+            let named = self.module.intern_ident(std::str::from_utf8(&digits[at..]).unwrap_or("r"));
             self.module.value_mut(value).name = named;
             self.module.op_mut(id).results.push((value, TokenSpanIndex::INVALID));
         }

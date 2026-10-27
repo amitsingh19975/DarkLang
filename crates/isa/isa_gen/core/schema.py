@@ -21,6 +21,9 @@ class Operand:
     value_class: int | None = None  # index into ArchTable.value_classes (symbolic ops:
     #                                 the allowed token set, e.g. CONDCODE -> {eq,ne,...})
     tied_to: int | None = None      # index of the operand this is tied to (RMW)
+    # IMMEDIATE operands: the range the encoding holds, packed as
+    # bits(7) | scale_log2(3) << 7 | kind(2) << 10 (kind 1 unsigned, 2 signed). None = any.
+    imm_range: int | None = None
 
     # ── vector extras (only meaningful for REGISTER / VECLIST operands) ───────
     # Number of registers in a list operand, (min, max). None = unconstrained

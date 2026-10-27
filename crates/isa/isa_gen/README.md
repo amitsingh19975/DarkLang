@@ -96,6 +96,13 @@ or names something no processor enables (`64bit-mode`, `thumb-mode`: set by the 
 clause, so the verifier never rejects an instruction for a reason it cannot check. After
 regenerating `cpu_tables.rs`, run `python3 pack.py` to rewrite the blobs.
 
+## Immediate ranges
+
+An IMMEDIATE operand whose LLVM class name says its width (`uimm5`, `simm12_lo`, `simm4s2`, `imm0_255`)
+stores it in the operand's `class_id` slot: `bits | scale_log2 << 7 | kind << 10` (kind 1 unsigned,
+2 signed). Only RISC-V and AArch64 are ranged: x86 and PowerPC assemblers take more than the encoding
+holds, so a range from the name would flag valid code. `Operand::imm_range` reads it back.
+
 ## CLI
 
 ```

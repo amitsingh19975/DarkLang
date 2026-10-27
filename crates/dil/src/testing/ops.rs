@@ -20,7 +20,7 @@ fn op_name(p: &Parsed, op: NodeId) -> String {
         .children_of(op)
         .iter()
         .find_map(|c| match c {
-            CstChild::Node(n) if p.cst.node(*n).kind == K::Name => Some(*n),
+            CstChild::Node(n) if p.cst.node(n).kind == K::Name => Some(n),
             _ => None,
         })
         .expect("an op has a name");

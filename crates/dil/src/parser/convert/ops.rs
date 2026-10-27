@@ -127,7 +127,7 @@ impl Converter<'_> {
         let mut seen_hash = false;
         let mut text: Cow<'_, str> = Cow::Borrowed("");
         for c in self.children(node).iter().skip(1) {
-            let CstChild::Token(t) = *c else { continue };
+            let CstChild::Token(t) = c else { continue };
             if self.token_kind(t) == IrTokenKind::Hash {
                 seen_hash = true;
             }
@@ -387,7 +387,7 @@ impl Converter<'_> {
                 let mut count = 1usize;
                 let mut after_colon = false;
                 for c in self.children(def).iter().skip(1) {
-                    let CstChild::Token(t) = *c else { continue };
+                    let CstChild::Token(t) = c else { continue };
                     if self.token_kind(t) == IrTokenKind::Colon {
                         after_colon = true;
                     } else if after_colon {
@@ -452,7 +452,7 @@ impl Converter<'_> {
             results.push((v, NO_SPAN));
             index += 1;
         }
-        self.module.op_mut(op).results = results;
+        self.module.op_mut(op).results = results.into();
     }
 
     pub(super) fn successor(&mut self, node: NodeId, op: &str) -> Option<Successor> {

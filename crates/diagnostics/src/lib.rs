@@ -1,6 +1,7 @@
 // The renderer is built ahead of its callers (layout, styles, fix preview): not every helper is
 // used yet.
 #![allow(dead_code)]
+#![recursion_limit = "256"]
 
 use std::sync::Arc;
 
