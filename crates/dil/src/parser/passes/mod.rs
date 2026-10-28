@@ -323,8 +323,8 @@ mod tests {
         }
         let (_, report, ok) = standard(src, CpuArch::AArch64);
         assert!(ok, "{report}");
-        // the type `T: type` accepts it, and it can sit in an aggregate or a box
-        let src = "func.func @id<T: type>(%a: T) -> T {\n func.return %a : T\n}\nfunc.func @m(%p: ptr) {\n %q = func.call @id(%p) : (ptr) -> ptr\n %b = any.make %p : ptr to any\n func.return\n}";
+        // the trait `type` fits it
+        let src = "func.func @id<T: type>(%a: T) -> T {\n func.return %a : T\n}\nfunc.func @m(%p: ptr) {\n %q = func.call @id(%p) : (ptr) -> ptr\n func.return\n}";
         let (_, report, ok) = standard(src, CpuArch::AArch64);
         assert!(ok, "{report}");
     }
@@ -417,31 +417,6 @@ mod tests {
     }
 
     #[test]
-    fn a_box_holds_a_value_and_gives_it_back() {
-        let src = "func.func @f(%x: i32) -> i32 {\n %b = any.make %x : i32 to any\n %t = any.is %b : any to i32\n %v = any.extract %b : any to i32\n func.return %v : i32\n}";
-        let text = crate::testing::convert::round_trip(src);
-        assert!(text.contains("any.make %x : i32 to any") && text.contains("any.is %b : any to i32") && text.contains("any.extract %b : any to i32"), "{text}");
-        let (_, report, ok) = standard(src, CpuArch::AArch64);
-        assert!(ok, "{report}");
-        // `any` is a type like the rest: a generic function may take one, and the trait `type` fits it
-        let src = "func.func @id<T: type>(%a: T) -> T {\n func.return %a : T\n}\nfunc.func @m(%b: any) {\n %c = func.call @id(%b) : (any) -> any\n func.return\n}";
-        let (_, report, ok) = standard(src, CpuArch::AArch64);
-        assert!(ok, "{report}");
-    }
-
-    #[test]
-    fn nothing_but_the_any_ops_computes_on_an_any() {
-        let said = |src: &str| {
-            let c = crate::testing::convert::run(src);
-            assert!(c.has_error, "{src}");
-            c.diagnostics.split_whitespace().collect::<Vec<_>>().join(" ")
-        };
-        assert!(said("func.func @f(%b: any) {\n %s = arith.addi %b, %b : any\n func.return\n}").contains("must be an integer type, found any"));
-        assert!(said("func.func @f(%x: i32) {\n %u = any.extract %x : i32 to i32\n func.return\n}").contains("must be any, found i32"));
-        assert!(said("func.func @f(%b: any) {\n %w = any.make %b : any to any\n func.return\n}").contains("cannot be put in an any"));
-    }
-
-    #[test]
     fn a_generic_function_called_with_real_types_gets_an_instance_per_set_of_types() {
         let src = format!("{YIELDING}func.func @main(%x: i32, %y: f32) {{\n %p = func.call @mix(%x, %x) : (i32, i32) -> i32\n %q = func.call @mix(%y, %y) : (f32, f32) -> f32\n func.return\n}}");
         let (text, report, ok) = standard(&src, CpuArch::AArch64);
@@ -459,10 +434,10 @@ mod tests {
         assert!(text.contains("func.call @\"mix$i32\"(%x, %x)") && text.contains("func.call @\"mix$f32\"(%y, %y)"), "{text}");
         assert!(text.contains("func.func @mix<T>("), "{text}");
         // a type that no arm names takes the `else`
-        let src = format!("{YIELDING}func.func @main(%b: any) {{\n %c = func.call @mix(%b, %b) : (any, any) -> any\n func.return\n}}");
+        let src = format!("{YIELDING}func.func @main(%b: ptr) {{\n %c = func.call @mix(%b, %b) : (ptr, ptr) -> ptr\n func.return\n}}");
         let (text, report, ok) = standard(&src, CpuArch::AArch64);
         assert!(ok, "{report}\n{text}");
-        assert!(text.contains("func.func @\"mix$any\"(%a: any, %b: any) -> any"), "{text}");
+        assert!(text.contains("func.func @\"mix$ptr\"(%a: ptr, %b: ptr) -> ptr"), "{text}");
     }
 
     #[test]

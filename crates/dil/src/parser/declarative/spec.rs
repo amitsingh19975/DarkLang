@@ -19,12 +19,8 @@ pub enum Constraint {
     Ptr,
     /// A `memref` of any shape.
     Memref,
-    /// `any`.
-    AnyValue,
     /// A type with a size: not a function type, and not one that is unresolved.
     Sized,
-    /// A [`Self::Sized`] type that is not an `any` itself: what an `any` can hold.
-    Boxable,
 }
 
 /// Where the type of an operand or result comes from.
@@ -44,8 +40,6 @@ pub enum TypeRule {
     I1,
     /// Always `ptr`.
     Ptr,
-    /// Always `any`.
-    AnyTy,
 }
 
 /// How many values an operand entry takes.
@@ -75,7 +69,7 @@ pub struct ResultSpec {
 }
 
 /// A type that is part of the op's syntax but belongs to no operand or result: it is kept in an
-/// attribute (`ptr.offset %p, %n : i32` steps over `i32`s; `any.is %a : any to i32` asks about one).
+/// attribute (`ptr.offset %p, %n : i32` steps over `i32`s).
 /// The format names it as `type($name)`, like any other type.
 #[derive(Debug)]
 pub struct TypeAttrSpec {

@@ -448,9 +448,6 @@ fn scalar_type(name: &str) -> Option<Type> {
     if name == "index" {
         return Some(Type::Index);
     }
-    if name == "any" {
-        return Some(Type::Any);
-    }
     if name == "ptr" {
         return Some(Type::Ptr);
     }

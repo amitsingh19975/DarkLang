@@ -454,7 +454,6 @@ fn spec_findings(env: &TypeEnv<'_>, op: OpId, spec: &OpSpec, out: &mut Vec<Findi
             TypeRule::Index => Some(ctx.intern_type(Type::Index)),
             TypeRule::I1 => Some(ctx.intern_type(Type::Integer(1))),
             TypeRule::Ptr => Some(ctx.intern_type(Type::Ptr)),
-            TypeRule::AnyTy => Some(ctx.intern_type(Type::Any)),
         };
         if let Some(expected) = expected {
             if expected != actual {

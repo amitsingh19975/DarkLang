@@ -81,25 +81,18 @@ view of memory it does not own, which must not go to `memref.dealloc`. Lowering 
 index arithmetic is the step the bridge ops stand for (no LLVM involved), and `ptr.to_memref` needs one
 `index` for each `?` in the result type.
 
-## `any`
+## Values that carry their type
 
-```text
-%a = any.make %x : i32 to any        an any made from a value: its type travels with it
-%t = any.is %a : any to i32          is it an i32? (an i1)
-%v = any.extract %a : any to i32     take it out; traps when it holds something else
-```
+There is no `any` type or dialect. A value with its type kept beside it is something a front end
+builds from `struct`, `union`, `ptr` and `memref` (a type identity and either the value or a `ptr` to
+it), as Rust builds `dyn Any`, and the IR does not choose where the payload lives or how a type is
+identified, as LLVM and MLIR do not.
 
-`any` is a runtime value, not a top type: getting a value in and out is always written, and nothing
-but these ops computes on one (`arith.addi` on an `any` is rejected). `T` may be bound to `any`, which
-has the trait `type` only. What an `any` carries and where its payload lives are decided when the module is
-lowered. `E160` is a type an `any` cannot hold (an `any`, a function type).
-
-`any.make` does not allocate and takes no allocator. Lowering puts the payload in a `memref`
-(`memref.alloca` when it does not escape, `memref.alloc` otherwise), and that allocation becomes
-a call to a pair of symbols (`@alloc` and `@free` by default, renamed by a lowering option), the
-way MLIR's lowering picks `malloc` and `free`. A front end that wants arenas or a context allocator
-emits ordinary `func.call`s and passes the allocator as a normal parameter; the IR has no allocator
-concept.
+Allocation is the same: `memref.alloc` takes no allocator and the op is policy-free. Lowering turns an
+allocation into a call to a pair of symbols (`@alloc` and `@free` by default, renamed by a lowering
+option), the way MLIR's lowering picks `malloc` and `free`. A front end that wants arenas or a context
+allocator emits ordinary `func.call`s and passes the allocator as a normal parameter; the IR has no
+allocator concept.
 
 ## `arith`
 

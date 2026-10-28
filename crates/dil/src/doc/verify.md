@@ -19,7 +19,7 @@ other, and `--no-specialize` with `--check` runs the first alone (plus the diale
 pipeline does once what every instance would share, the ops a type parameter does not touch, and makes
 the copies smaller and likelier to be identical (which `specialize` then merges); the second, which visits only the functions `specialize` made (the rest has not changed since the first),
 does what only the real types make possible, such as folding arithmetic whose type was `T`. Optimizing is
-the part that grows (`cse`, `dce`, `mem2reg`, the `any` folds go in the round both pipelines share).
+the part that grows (`cse`, `dce`, `mem2reg` go in the round both pipelines share).
 
 ## Lowering
 

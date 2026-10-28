@@ -278,7 +278,6 @@ fn resolve_type(
         TypeRule::Index => cx.intern_type(Type::Index),
         TypeRule::I1 => cx.intern_type(Type::Integer(1)),
         TypeRule::Ptr => cx.intern_type(Type::Ptr),
-        TypeRule::AnyTy => cx.intern_type(Type::Any),
     })
 }
 

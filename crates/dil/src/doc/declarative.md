@@ -2,7 +2,7 @@
 
 An op can be described once, as data, instead of by a parser, a converter and a printer written
 by hand. `parser::declarative` interprets the description for all three, so they agree by
-construction. `arith`'s binary ops and `negf`, all of `any`, and all of `ptr` but `ptr.to_memref` are
+construction. `arith`'s binary ops and `negf`, and all of `ptr` but `ptr.to_memref`, are
 described this way (`dialects/*/specs.rs`); `testing/declarative.rs` has a small dialect that uses
 every feature.
 
@@ -35,14 +35,13 @@ type clause, one `TypeSign` node: `: type($in) to type($out)`.
 
 `TypeRule` says where a type comes from: written in the format (`Free`), the same as another entry
 (`Same`), `i1` shaped like another (`BoolLike`), the element of a shaped one (`Element`), or fixed
-(`Index`, `I1`, `Ptr`, `AnyTy`). `Constraint` says what an entry must be (`IntLike`, `FloatLike`,
-`I1Like`, `Index`, `Ptr`, `Memref`, `AnyValue`, `Sized`, `Boxable`), checked once per entry (`E051`),
-where a type parameter counts as what its trait allows. `Sized` and `Boxable` report with a message of
-their own (`E162`, `E160`: `Constraint::custom_diag`). A result has a constraint too, for a type the
+(`Index`, `I1`, `Ptr`). `Constraint` says what an entry must be (`IntLike`, `FloatLike`,
+`I1Like`, `Index`, `Ptr`, `Memref`, `Sized`), checked once per entry (`E051`),
+where a type parameter counts as what its trait allows. `Sized` reports with a message of its own
+(`E162`: `Constraint::custom_diag`). A result has a constraint too, for a type the
 format writes. An operand group with a fixed count reports a wrong one as `E052`.
 
-A type that belongs to no value is a `TypeAttrSpec`: `ptr.offset %p, %n : i32` steps over `i32`s, and
-`any.is %a : any to i32` asks about one. The format names it `type($elem)`; it is kept in the
+A type that belongs to no value is a `TypeAttrSpec`: `ptr.offset %p, %n : i32` steps over `i32`s. The format names it `type($elem)`; it is kept in the
 attribute the spec names and hidden from `attr-dict`.
 
 ## Using it
@@ -50,7 +49,5 @@ attribute the spec names and hidden from `attr-dict`.
 The dialect implements `Declarative::spec(name)` and calls `parse`, `convert` and `dump` from its
 `parse_op`, `convert_op` and `dump` for the names it has a spec for. Anything the format cannot say
 (`arith.constant`, comparisons with a predicate, `scf`'s regions, `ptr.to_memref` whose operand count
-follows its result type) stays hand written beside it; a dialect whose ops are all described writes
-`declarative_dialect!(Dialect, specs::find)` for the parser and converter and `dump_item` for the
-printer;
+follows its result type) stays hand written beside it; `dump_item` prints from a spec lookup in a dialect's `dump`.
 `dump` returns `None` for an op that does not have the described shape, which prints generically.

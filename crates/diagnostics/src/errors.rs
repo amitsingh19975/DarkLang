@@ -550,11 +550,6 @@ pub mod diganostic_error {
             , help: ["exactly one arm runs for each type, and each must give the results"
                      "\nadd " code("else { ... type.yield %v : T }") " so every type has a value"]
         };
-        NotBoxable("E160", ty: &str) {
-            msg: [code(ty) " cannot be put in an " code("any")]
-            , help: ["an any holds a value that has a size and a type of its own"
-                     "\nnot another " code("any") ", a function type, or a type that is unresolved"]
-        };
         NoLowering("E161", op: &str, to: &str) {
             msg: [code(op) " is still here after lowering to " code(to)]
             , help: ["lowering turns an op into ops of " code(to) " and removes it"

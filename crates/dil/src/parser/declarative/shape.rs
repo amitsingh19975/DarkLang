@@ -64,9 +64,7 @@ pub fn structural(constraint: Constraint, ty: Option<&Type>) -> Option<bool> {
     Some(match constraint {
         Constraint::Ptr => ty.is_none() || matches!(ty, Some(Type::Ptr)),
         Constraint::Memref => ty.is_none() || matches!(ty, Some(Type::Memref { .. })),
-        Constraint::AnyValue => ty.is_none() || matches!(ty, Some(Type::Any)),
         Constraint::Sized => sized,
-        Constraint::Boxable => sized && !matches!(ty, Some(Type::Any)),
         _ => return None,
     })
 }
@@ -89,10 +87,9 @@ impl Constraint {
     /// A message of its own for a type this constraint rejects, where the general "must be …,
     /// found …" is not what the reader needs.
     pub fn custom_diag(self, shown: &str) -> Option<dark_lang_diagnostics::errors::Diag> {
-        use dark_lang_diagnostics::errors::diganostic_error::{NotBoxable, NotLoadable};
+        use dark_lang_diagnostics::errors::diganostic_error::NotLoadable;
         match self {
             Constraint::Sized => Some(NotLoadable::diag(shown)),
-            Constraint::Boxable => Some(NotBoxable::diag(shown)),
             _ => None,
         }
     }
@@ -117,9 +114,7 @@ impl Constraint {
             Constraint::Index => "index",
             Constraint::Ptr => "ptr",
             Constraint::Memref => "a memref",
-            Constraint::AnyValue => "any",
             Constraint::Sized => "a type with a size",
-            Constraint::Boxable => "a type an any can hold",
         }
     }
 }
