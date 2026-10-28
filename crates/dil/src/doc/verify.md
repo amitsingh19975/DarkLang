@@ -6,7 +6,7 @@
  first pipeline   (optimize, without specializing)
 verify-structure   what holds of any IR
 verify-types       every value has a type; ops and returns against their descriptions
-mem2reg            a stack slot only loaded and stored becomes SSA values (block arguments where paths meet)
+mem2reg            a one-element stack slot only loaded and stored becomes SSA values (block arguments where paths meet, `ub.poison` where no store reaches)
 simplify           target selection and constant folding, on what needs no instance
 
  second pipeline  (specialize, then the first round again)

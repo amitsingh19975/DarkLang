@@ -94,6 +94,16 @@ option), the way MLIR's lowering picks `malloc` and `free`. A front end that wan
 allocator emits ordinary `func.call`s and passes the allocator as a normal parameter; the IR has no
 allocator concept.
 
+## `ub`
+
+```text
+%p = ub.poison : i32        a value of that type that nothing says anything about
+```
+
+A load of memory nothing was stored to reads one (`mem2reg` makes it where the slot was). Anything
+computed from it may be anything. The op is pure, and not a constant: two of them are not known to be
+equal.
+
 ## `arith`
 
 ```text
