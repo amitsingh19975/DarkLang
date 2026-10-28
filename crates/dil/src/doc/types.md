@@ -23,7 +23,7 @@ Integers are **signless**. `si32` and `ui32` do not exist: signedness belongs to
 
 ```text
 ptr     an address: where, not what (see the `ptr` dialect)
-any     a boxed value, with its type kept beside it (see the `any` dialect)
+any     a value with its type kept beside it (see the `any` dialect)
 ```
 
 Both are bare words like `i32`, and both have the trait `type` only.

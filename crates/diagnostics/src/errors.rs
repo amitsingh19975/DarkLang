@@ -552,7 +552,7 @@ pub mod diganostic_error {
         };
         NotBoxable("E160", ty: &str) {
             msg: [code(ty) " cannot be put in an " code("any")]
-            , help: ["a box holds a value that has a size and a type of its own"
+            , help: ["an any holds a value that has a size and a type of its own"
                      "\nnot another " code("any") ", a function type, or a type that is unresolved"]
         };
         NoLowering("E161", op: &str, to: &str) {

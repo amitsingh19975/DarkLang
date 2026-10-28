@@ -12,7 +12,7 @@ use super::AnyDialect;
 
 impl IrConverter for AnyDialect {
     fn convert_op(&self, cx: &mut OpConv<'_, '_>, name: &str) -> ConvertResult {
-        if !matches!(name, "any.box" | "any.is" | "any.unbox") {
+        if !matches!(name, "any.make" | "any.is" | "any.extract") {
             return ConvertResult::Skip;
         }
         let Some(sign) = cx.find(NodeKind::CastTypeSig) else { return ConvertResult::Success };
@@ -34,8 +34,8 @@ impl IrConverter for AnyDialect {
 
         let is_any = |cx: &OpConv, ty| matches!(cx.type_of(ty), Some(Type::Any));
         match name {
-            // the box takes a value of any sized type and gives an `any`
-            "any.box" => {
+            // `any.make` takes a value of any sized type and gives an `any`
+            "any.make" => {
                 if !is_any(cx, dst) {
                     let (at, found) = (cx.at(), cx.type_string(dst));
                     cx.error(at, TypeMismatch::diag("the result", name, &found, "any"));
@@ -71,7 +71,7 @@ impl IrConverter for AnyDialect {
     }
 }
 
-/// A type a box can hold: anything with a size, so not another `any`, a function, or a type that
+/// A type an `any` can hold: anything with a size, so not another `any`, a function, or a type that
 /// is not resolved.
 fn boxable(cx: &OpConv, ty: TypeId) -> bool {
     !matches!(cx.type_of(ty), Some(Type::Any | Type::Func(_) | Type::Pending | Type::Poison))

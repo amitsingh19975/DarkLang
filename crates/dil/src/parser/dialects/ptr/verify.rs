@@ -64,15 +64,6 @@ impl TypeVerify for PtrDialect {
                     push(ResultTypeMismatch::diag(0, name, "ptr", &env.show(r)));
                 }
             }
-            "ptr.alloca" | "ptr.alloc" => {
-                if let Some(n) = ty(0).filter(|&n| !is_index(n)) {
-                    push(OperandTypeMismatch::diag(&label(0), name, "index", &env.show(n)));
-                }
-                if let Some(r) = result.filter(|&r| !is_ptr(r)) {
-                    push(ResultTypeMismatch::diag(0, name, "ptr", &env.show(r)));
-                }
-            }
-            "ptr.free" => want_ptr(0, &mut push),
             "ptr.to_int" => {
                 want_ptr(0, &mut push);
                 if let Some(r) = result.filter(|&r| !matches!(kind(r), Some(Type::Integer(_) | Type::Index))) {

@@ -86,27 +86,6 @@ impl IrConverter for PtrDialect {
                 }
                 cx.results(&[ptr]);
             }
-            "ptr.alloca" | "ptr.alloc" => {
-                let ty = accessed(cx, elem);
-                if let Some(ty) = ty {
-                    let attr = cx.type_attr(ty);
-                    cx.set_attr("elem", attr);
-                }
-                // the count is optional: one value
-                if uses.len() > 1 {
-                    cx.error(at, UnexpectedOperandCount::diag(name, "0 or 1", uses.len()));
-                }
-                if let Some(&count) = uses.first() {
-                    cx.operand(count, Some(index));
-                }
-                cx.results(&[ptr]);
-            }
-            "ptr.free" => {
-                if want(cx, 1) {
-                    cx.operand(uses[0], Some(ptr));
-                }
-                cx.results(&[]);
-            }
             // casts: `ptr to <integer>`, `<integer> to ptr`, and the bridges to `memref`
             _ => {
                 let Some(sign) = cx.find(NodeKind::CastTypeSig) else { return ConvertResult::Success };

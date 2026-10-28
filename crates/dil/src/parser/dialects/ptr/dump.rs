@@ -11,7 +11,7 @@ use crate::parser::ir::{
     op::Op,
 };
 
-/// The accessed type of an op that names one in an attribute (`ptr.offset`, `ptr.alloca`).
+/// The accessed type of an op that names one in an attribute (`ptr.offset`).
 fn elem(ctx: &Context, module: &Module, op: &Op) -> Option<TypeId> {
     let key = module.keys.elem;
     let AttrValue::Dict(items, _) = ctx.get_attr(op.attrs)? else { return None };
@@ -31,10 +31,6 @@ pub(super) fn dump(w: &mut Writer<'_>, ctx: &Context, module: &Module, item: Dum
     let attrs = |w: &mut Writer<'_>| w.write_extra_attrs(ctx, module, op.attrs, &["elem"], " ");
     Some(match name {
         "ptr.null" if n == 0 && results == 1 => w.write_str(name),
-        "ptr.free" if n == 1 && results == 0 => (|| {
-            w.write_str("ptr.free ")?;
-            w.write_uses(module, &op.operands)
-        })(),
         "ptr.load" if n == 1 && results == 1 => (|| {
             w.write_str("ptr.load ")?;
             w.write_uses(module, &op.operands)?;
@@ -56,16 +52,6 @@ pub(super) fn dump(w: &mut Writer<'_>, ctx: &Context, module: &Module, item: Dum
             w.write_uses(module, &op.operands[0..1])?;
             w.write_str(", ")?;
             w.write_uses(module, &op.operands[1..2])?;
-            attrs(w)?;
-            w.write_str(" : ")?;
-            w.write_type(ctx, module, accessed.unwrap_or(TypeId::POISON))
-        })(),
-        "ptr.alloca" | "ptr.alloc" if n <= 1 && results == 1 && accessed.is_some() => (|| {
-            w.write_str(name)?;
-            if n == 1 {
-                w.write_str(" ")?;
-                w.write_uses(module, &op.operands)?;
-            }
             attrs(w)?;
             w.write_str(" : ")?;
             w.write_type(ctx, module, accessed.unwrap_or(TypeId::POISON))

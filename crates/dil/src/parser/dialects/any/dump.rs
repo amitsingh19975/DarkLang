@@ -1,4 +1,4 @@
-//! Printing the `any` ops: `any.box %x : i32 to any`.
+//! Printing the `any` ops: `any.make %x : i32 to any`.
 
 use std::fmt;
 
@@ -12,11 +12,11 @@ use crate::parser::ir::{
 pub(super) fn dump(w: &mut Writer<'_>, ctx: &Context, module: &Module, item: DumpItem<'_>) -> Option<fmt::Result> {
     let DumpItem::Operation(op) = item else { return None };
     let name = module.get_string(op.name);
-    if !matches!(name, "any.box" | "any.is" | "any.unbox") || op.operands.len() != 1 || op.results.len() != 1 {
+    if !matches!(name, "any.make" | "any.is" | "any.extract") || op.operands.len() != 1 || op.results.len() != 1 {
         return None;
     }
     let operand_ty = module.value(op.operands[0].value).ty;
-    // the type written after `to`: the result of a box or an unbox, the attribute of an `is`
+    // the type written after `to`: the result of a make or an extract, the attribute of an `is`
     let target = match name {
         "any.is" => {
             let key = module.keys.ty;

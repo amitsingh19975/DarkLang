@@ -1,18 +1,18 @@
-//! The `any` dialect: boxed values.
+//! The `any` dialect: values that carry their type.
 //!
 //! ```text
-//! %b = any.box %x : i32 to any        put a value in a box, with its type kept beside it
-//! %t = any.is %b : any to i32         whether the box holds an i32 (an i1)
-//! %v = any.unbox %b : any to i32      take the i32 out; traps when the box holds something else
+//! %a = any.make %x : i32 to any       an `any` made from a value, with its type kept beside it
+//! %t = any.is %a : any to i32         whether it holds an i32 (an i1)
+//! %v = any.extract %a : any to i32    take the i32 out; traps when it holds something else
 //! ```
 //!
 //! `any` is a real runtime value, not a top type: the IR has no subtyping, so getting a value in
 //! and out is always written. It is not the same as a universal parameter (`<T>`), which is erased
 //! when a function is specialized; `T` may be bound to `any`, and `any` has the trait `type` only,
-//! so no arithmetic applies to it until it is unboxed. Guard an `any.unbox` with `any.is`.
+//! so no arithmetic applies to it until the value is extracted. Guard an `any.extract` with `any.is`.
 //!
-//! The type information a box carries, and where a box lives (inline, stack or heap), are decided
-//! when the module is lowered, not here.
+//! The type information an `any` carries, and where its payload lives (inline, stack or heap), are
+//! decided when the module is lowered, not here: `any.make` does not allocate.
 
 use crate::parser::{
     cst::dialect::IrCstParser,
@@ -40,14 +40,14 @@ impl IrDialect for AnyDialect {
     }
 
     fn valid_ops(&self) -> &'static [&'static str] {
-        &["any.box", "any.is", "any.unbox"]
+        &["any.make", "any.is", "any.extract"]
     }
 
     fn op_flags(&self, name: &str) -> OpFlags {
         match name {
-            "any.box" | "any.is" => OpFlags::PURE,
-            // a box that holds another type is a mistake the program made at run time
-            "any.unbox" => OpFlags::MAY_TRAP,
+            "any.make" | "any.is" => OpFlags::PURE,
+            // an `any` that holds another type is a mistake the program made at run time
+            "any.extract" => OpFlags::MAY_TRAP,
             _ => OpFlags::empty(),
         }
     }

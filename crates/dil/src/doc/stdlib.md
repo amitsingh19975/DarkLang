@@ -64,38 +64,39 @@ func.func @fill<T: type, N: index>(%a: tensor<NxT>) -> tensor<NxT> { … }
 ## `ptr`
 
 ```text
-%p = ptr.null                       %a = ptr.alloca %n : i32        room for %n values, on the stack
-%v = ptr.load %p : i32              %h = ptr.alloc %n : i32         the same, on the heap
-ptr.store %v, %p : i32              ptr.free %h
-%q = ptr.offset %p, %n : i32        %i = ptr.to_int %p : ptr to i64    %p = ptr.from_int %i : i64 to ptr
-%p = ptr.from_memref %m : memref<4xi32> to ptr         the address of a buffer's first element
-%m = ptr.to_memref %p, %n : ptr to memref<?xi32>       a view of memory; an index for each `?`
+%p = ptr.null                       %i = ptr.to_int %p : ptr to i64      %p = ptr.from_int %i : i64 to ptr
+%v = ptr.load %p : i32              %p = ptr.from_memref %m : memref<4xi32> to ptr    a buffer's first address
+ptr.store %v, %p : i32              %m = ptr.to_memref %p, %n : ptr to memref<?xi32>  a view; an index per `?`
+%q = ptr.offset %p, %n : i32
 ```
 
 `ptr` is one type: an address says where, not what, so the type an op reads, writes or steps over is
-written on the op. `ptr.offset` moves by `%n` values of that type (`%n` is an `index`); the count of an
-allocation may be left out (one). Arithmetic and comparisons on an address go through `ptr.to_int`, and
-`ptr` has the trait `type` only. The two bridge ops move between a `memref` and its address: lowering a
-`memref` to `ptr` plus index arithmetic is the step they stand for (no LLVM involved), and
-`ptr.to_memref` needs one `index` for each `?` in the result type. `E162` is a type an address cannot lead to (a function type). A
-`ptr.alloca` that the program never lets out of the function can stay on the stack; one that is
-passed on, stored or returned has to be a `ptr.alloc`.
+written on the op. `ptr.offset` moves by `%n` values of that type (`%n` is an `index`). Arithmetic and
+comparisons on an address go through `ptr.to_int`, and `ptr` has the trait `type` only. `E162` is a
+type an address cannot lead to (a function type).
+
+`ptr` does not allocate. Memory is made and freed by `memref` (`alloca`, `alloc`, `dealloc`), and an
+address of it comes from `ptr.from_memref`; a byte count is a `memref<?xi8>`. `ptr.to_memref` makes a
+view of memory it does not own, which must not go to `memref.dealloc`. Lowering a `memref` to `ptr` plus
+index arithmetic is the step the bridge ops stand for (no LLVM involved), and `ptr.to_memref` needs one
+`index` for each `?` in the result type.
 
 ## `any`
 
 ```text
-%b = any.box %x : i32 to any         a boxed value: its type travels with it
-%t = any.is %b : any to i32          is it an i32? (an i1)
-%v = any.unbox %b : any to i32       take it out; traps when the box holds something else
+%a = any.make %x : i32 to any        an any made from a value: its type travels with it
+%t = any.is %a : any to i32          is it an i32? (an i1)
+%v = any.extract %a : any to i32     take it out; traps when it holds something else
 ```
 
 `any` is a runtime value, not a top type: getting a value in and out is always written, and nothing
 but these ops computes on one (`arith.addi` on an `any` is rejected). `T` may be bound to `any`, which
-has the trait `type` only. What a box carries and where it lives are decided when the module is
-lowered. `E160` is a type a box cannot hold (an `any`, a function type).
+has the trait `type` only. What an `any` carries and where its payload lives are decided when the module is
+lowered. `E160` is a type an `any` cannot hold (an `any`, a function type).
 
-A box takes no allocator: like `memref.alloc`, the op is policy-free. Lowering turns the allocation
-into a call to a pair of symbols (`@alloc` and `@free` by default, renamed by a lowering option), the
+`any.make` does not allocate and takes no allocator. Lowering puts the payload in a `memref`
+(`memref.alloca` when it does not escape, `memref.alloc` otherwise), and that allocation becomes
+a call to a pair of symbols (`@alloc` and `@free` by default, renamed by a lowering option), the
 way MLIR's lowering picks `malloc` and `free`. A front end that wants arenas or a context allocator
 emits ordinary `func.call`s and passes the allocator as a normal parameter; the IR has no allocator
 concept.

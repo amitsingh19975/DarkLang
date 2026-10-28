@@ -30,16 +30,6 @@ impl IrCstParser for PtrDialect {
                 p.opt_attr_dict();
                 p.colon_type();
             }
-            // ptr.alloca [%n] : T
-            "ptr.alloca" | "ptr.alloc" => {
-                p.operands();
-                p.opt_attr_dict();
-                p.colon_type();
-            }
-            // ptr.free %p
-            "ptr.free" => {
-                p.value_use();
-            }
             // ptr.to_int %p : ptr to i64      ptr.from_int %i : i64 to ptr
             "ptr.to_int" | "ptr.from_int" => {
                 p.value_use();

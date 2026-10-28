@@ -310,17 +310,21 @@ mod tests {
 
     #[test]
     fn a_pointer_reads_writes_and_steps_over_the_type_the_op_names() {
-        let src = "func.func @f(%n: index) -> i64 {\n %a = ptr.alloca %n : i64\n %one = arith.constant 1 : index\n %z = arith.constant 7 : i64\n \
-            ptr.store %z, %a : i64\n %q = ptr.offset %a, %one : i64\n %v = ptr.load %q : i64\n %h = ptr.alloc : i32\n ptr.free %h\n %i = ptr.to_int %q : ptr to i64\n \
+        // the dialect does not allocate: memory comes from memref
+        for gone in ["ptr.alloca", "ptr.alloc", "ptr.free"] {
+            assert!(!crate::parser::dialects::ptr::OPS.contains(&gone), "{gone}");
+        }
+        let src = "func.func @f(%n: index) -> i64 {\n %m = memref.alloca(%n) : memref<?xi64>\n %a = ptr.from_memref %m : memref<?xi64> to ptr\n %one = arith.constant 1 : index\n %z = arith.constant 7 : i64\n \
+            ptr.store %z, %a : i64\n %q = ptr.offset %a, %one : i64\n %v = ptr.load %q : i64\n %i = ptr.to_int %q : ptr to i64\n \
             %p = ptr.from_int %i : i64 to ptr\n %null = ptr.null\n func.return %v : i64\n}";
         let text = crate::testing::convert::round_trip(src);
-        for line in ["ptr.alloca %n : i64", "ptr.store %z, %a : i64", "ptr.offset %a, %one : i64", "ptr.load %q : i64", "ptr.alloc : i32", "ptr.free %h", "ptr.to_int %q : ptr to i64", "ptr.from_int %i : i64 to ptr", "ptr.null"] {
+        for line in ["ptr.from_memref %m : memref<?xi64> to ptr", "ptr.store %z, %a : i64", "ptr.offset %a, %one : i64", "ptr.load %q : i64", "ptr.to_int %q : ptr to i64", "ptr.from_int %i : i64 to ptr", "ptr.null"] {
             assert!(text.contains(line), "{line} in\n{text}");
         }
         let (_, report, ok) = standard(src, CpuArch::AArch64);
         assert!(ok, "{report}");
         // the type `T: type` accepts it, and it can sit in an aggregate or a box
-        let src = "func.func @id<T: type>(%a: T) -> T {\n func.return %a : T\n}\nfunc.func @m(%p: ptr) {\n %q = func.call @id(%p) : (ptr) -> ptr\n %b = any.box %p : ptr to any\n func.return\n}";
+        let src = "func.func @id<T: type>(%a: T) -> T {\n func.return %a : T\n}\nfunc.func @m(%p: ptr) {\n %q = func.call @id(%p) : (ptr) -> ptr\n %b = any.make %p : ptr to any\n func.return\n}";
         let (_, report, ok) = standard(src, CpuArch::AArch64);
         assert!(ok, "{report}");
     }
@@ -414,9 +418,9 @@ mod tests {
 
     #[test]
     fn a_box_holds_a_value_and_gives_it_back() {
-        let src = "func.func @f(%x: i32) -> i32 {\n %b = any.box %x : i32 to any\n %t = any.is %b : any to i32\n %v = any.unbox %b : any to i32\n func.return %v : i32\n}";
+        let src = "func.func @f(%x: i32) -> i32 {\n %b = any.make %x : i32 to any\n %t = any.is %b : any to i32\n %v = any.extract %b : any to i32\n func.return %v : i32\n}";
         let text = crate::testing::convert::round_trip(src);
-        assert!(text.contains("any.box %x : i32 to any") && text.contains("any.is %b : any to i32") && text.contains("any.unbox %b : any to i32"), "{text}");
+        assert!(text.contains("any.make %x : i32 to any") && text.contains("any.is %b : any to i32") && text.contains("any.extract %b : any to i32"), "{text}");
         let (_, report, ok) = standard(src, CpuArch::AArch64);
         assert!(ok, "{report}");
         // `any` is a type like the rest: a generic function may take one, and the trait `type` fits it
@@ -433,8 +437,8 @@ mod tests {
             c.diagnostics.split_whitespace().collect::<Vec<_>>().join(" ")
         };
         assert!(said("func.func @f(%b: any) {\n %s = arith.addi %b, %b : any\n func.return\n}").contains("must be an integer type, found any"));
-        assert!(said("func.func @f(%x: i32) {\n %u = any.unbox %x : i32 to i32\n func.return\n}").contains("must be any, found i32"));
-        assert!(said("func.func @f(%b: any) {\n %w = any.box %b : any to any\n func.return\n}").contains("cannot be put in an any"));
+        assert!(said("func.func @f(%x: i32) {\n %u = any.extract %x : i32 to i32\n func.return\n}").contains("must be any, found i32"));
+        assert!(said("func.func @f(%b: any) {\n %w = any.make %b : any to any\n func.return\n}").contains("cannot be put in an any"));
     }
 
     #[test]

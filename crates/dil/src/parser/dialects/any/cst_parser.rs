@@ -1,4 +1,4 @@
-//! `any` syntax: `any.box %x : i32 to any`.
+//! `any` syntax: `any.make %x : i32 to any`.
 
 use crate::parser::cst::{
     dialect::{CstParserResult, IrCstParser},
@@ -11,7 +11,7 @@ use super::AnyDialect;
 
 impl IrCstParser for AnyDialect {
     fn parse_op(&self, p: &mut Parser, name: &str) -> CstParserResult {
-        if !matches!(name, "any.box" | "any.is" | "any.unbox") {
+        if !matches!(name, "any.make" | "any.is" | "any.extract") {
             return CstParserResult::Skip;
         }
         p.operands();
