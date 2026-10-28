@@ -178,6 +178,23 @@ One index per dimension (`E052`), indices are `index` (`E051`), an allocation is
 The field is a bare name kept in the `field` attribute. A wrong operand count is `E052`, a wrong
 operand or aggregate kind `E051`, and a field the type does not have `E071`, marked on the field.
 
+A sum type needs no op of its own: it is a `struct` of a tag and a `union` of the payloads, and a
+`type.def` over type parameters makes it generic.
+
+```text
+type.def @Option<T: type> = struct<tag: i1, payload: union<some: T>>
+type.def @Result<T: type, E: type> = struct<tag: i1, payload: union<ok: T, err: E>>
+
+%p = union.make %x, some : union<some: T>             construct: the payload, then the tag
+%o = struct.make %t, %p : @Option<T>
+%tag = struct.extract %o, tag : @Option<T>            match: branch on the tag, then read that variant
+cf.cond_br %tag, ^yes, ^no
+```
+
+Reading a variant the tag does not name is not checked: that is the front end's job, as it is for
+a MIR enum (a discriminant and a downcast). Generic functions over these types are specialized like
+any others (`some$i32`).
+
 ## `affine`
 
 `#affine.map<(d0)[s0] -> (d0 + s0)>` and `#affine.set<…>` attributes are elaborated into the affine

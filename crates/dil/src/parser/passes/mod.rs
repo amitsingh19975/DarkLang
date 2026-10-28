@@ -348,6 +348,54 @@ mod tests {
         assert!(said("func.func @f(%p: ptr) {\n %a = ptr.to_memref %p : ptr to i32\n func.return\n}").contains("a memref"));
     }
 
+    const OPTION: &str = "type.def @Option<T: type> = struct<tag: i1, payload: union<some: T>>\n\
+        type.def @Result<T: type, E: type> = struct<tag: i1, payload: union<ok: T, err: E>>\n";
+
+    #[test]
+    fn option_and_result_are_a_struct_of_a_tag_and_a_union() {
+        // written with the alias everywhere, over a type parameter, and called with real types
+        let src = format!("{OPTION}\
+            func.func @some<T>(%x: T) -> @Option<T> {{\n\
+             %p = union.make %x, some : union<some: T>\n %t = arith.constant true\n\
+             %o = struct.make %t, %p : @Option<T>\n\
+             func.return %o : @Option<T>\n}}\n\
+            func.func @unwrap_or<T>(%o: @Option<T>, %d: T) -> T {{\n\
+             %tag = struct.extract %o, tag : @Option<T>\n\
+             cf.cond_br %tag, ^yes, ^no\n\
+            ^yes:\n\
+             %p = struct.extract %o, payload : @Option<T>\n\
+             %v = union.extract %p, some : union<some: T>\n\
+             func.return %v : T\n\
+            ^no:\n func.return %d : T\n}}\n\
+            func.func @ok<T, E>(%x: T) -> @Result<T, E> {{\n\
+             %p = union.make %x, ok : union<ok: T, err: E>\n %t = arith.constant true\n\
+             %r = struct.make %t, %p : @Result<T, E>\n\
+             func.return %r : @Result<T, E>\n}}\n\
+            func.func @main(%x: i32, %d: i32) -> i32 {{\n\
+             %o = func.call @some<i32>(%x) : (i32) -> @Option<i32>\n\
+             %v = func.call @unwrap_or<i32>(%o, %d) : (@Option<i32>, i32) -> i32\n\
+             %r = func.call @ok<i32, f32>(%x) : (i32) -> @Result<i32, f32>\n\
+             func.return %v : i32\n}}");
+        let (text, report, ok) = standard(&src, CpuArch::AArch64);
+        assert!(ok, "{report}\n{text}");
+        // each generic function got an instance with the real payload type
+        assert!(text.contains("func.func @\"some$i32\"") && text.contains("func.func @\"unwrap_or$i32\""), "{text}");
+        assert!(text.contains("union<ok: i32, err: f32>"), "{text}");
+    }
+
+    #[test]
+    fn a_wrong_field_of_an_option_is_caught() {
+        let said = |body: &str| {
+            let src = format!("{OPTION}func.func @f(%o: @Option<i32>) {{\n{body}\n func.return\n}}");
+            let c = crate::testing::convert::run(&src);
+            assert!(c.has_error, "{body}");
+            c.diagnostics.split_whitespace().collect::<Vec<_>>().join(" ")
+        };
+        // a field the struct does not have, and a variant the union does not have
+        assert!(said(" %t = struct.extract %o, kind : @Option<i32>").contains("kind"));
+        assert!(said(" %p = struct.extract %o, payload : @Option<i32>\n %v = union.extract %p, none : union<some: i32>").contains("none"));
+    }
+
     #[test]
     fn what_a_pointer_op_takes_is_checked() {
         let said = |src: &str| {
