@@ -42,15 +42,52 @@ pub trait ArenaKey: Copy + Eq {
 #[derive(Debug, Clone)]
 enum Entry<T> {
     Occupied { generation: u32, value: T },
+    /// `next_free` is a slot index *within its segment*.
     Free { generation: u32, next_free: u32 },
 }
 
-/// Dense generational storage. See module docs.
+/// Slots per segment (a power of two): a key's index is `segment << SHIFT | slot`.
+const SHIFT: u32 = 12;
+const SEGMENT: usize = 1 << SHIFT;
+const MASK: u32 = (SEGMENT as u32) - 1;
+
+/// A run of up to [`SEGMENT`] slots with a free list of its own.
+#[derive(Debug, Clone)]
+struct Segment<T> {
+    entries: Vec<Entry<T>>,
+    /// Head of this segment's free list (`NIL` when it has no free slot).
+    free_head: u32,
+    /// This arena does not hold the segment (it is lent out, or its index is reserved for later):
+    /// it has no entries, so a lookup in it finds nothing.
+    lent: bool,
+}
+
+impl<T> Segment<T> {
+    fn new() -> Self {
+        Segment { entries: Vec::new(), free_head: NIL, lent: false }
+    }
+
+    fn absent() -> Self {
+        Segment { entries: Vec::new(), free_head: NIL, lent: true }
+    }
+}
+
+/// Dense generational storage, in segments. See module docs.
+///
+/// The slots are split into segments of [`SEGMENT`] slots, so that a group of segments can be
+/// handed to another owner as a whole (nothing is copied or renumbered: a key keeps meaning
+/// the same slot) and so that a slot, once placed, can be given a stable address. A key's index is
+/// `segment << 12 | slot`, so indices stay dense.
 #[derive(Debug, Clone)]
 pub struct Arena<T, K: ArenaKey = DefaultKey> {
-    entries: Vec<Entry<T>>,
-    /// Head of the intrusive free list (`NIL` when full/empty).
-    free_head: u32,
+    /// Indexed by segment; one this arena does not hold is [`Segment::absent`].
+    segments: Vec<Segment<T>>,
+    /// Segments that may have a free slot (a stack; an entry can be stale and is dropped when met).
+    free_segments: Vec<u32>,
+    /// The segment appends go to (`NIL`: make a new one).
+    tail: u32,
+    /// The index the next new segment gets.
+    next_segment: u32,
     /// Count of occupied slots.
     len: u32,
     _key: PhantomData<fn() -> K>,
@@ -66,8 +103,10 @@ impl<T, K: ArenaKey> Arena<T, K> {
     /// Empty arena, no allocation until first insert.
     pub fn new() -> Self {
         Self {
-            entries: Vec::new(),
-            free_head: NIL,
+            segments: Vec::new(),
+            free_segments: Vec::new(),
+            tail: NIL,
+            next_segment: 0,
             len: 0,
             _key: PhantomData,
         }
@@ -75,12 +114,9 @@ impl<T, K: ArenaKey> Arena<T, K> {
 
     /// Empty arena with room for `cap` slots preallocated.
     pub fn with_capacity(cap: usize) -> Self {
-        Self {
-            entries: Vec::with_capacity(cap),
-            free_head: NIL,
-            len: 0,
-            _key: PhantomData,
-        }
+        let mut arena = Self::new();
+        arena.segments.reserve(cap.div_ceil(SEGMENT));
+        arena
     }
 
     /// Number of live values.
@@ -93,56 +129,117 @@ impl<T, K: ArenaKey> Arena<T, K> {
         self.len == 0
     }
 
+    #[inline]
+    fn entry(&self, index: u32) -> Option<&Entry<T>> {
+        self.segments.get((index >> SHIFT) as usize)?.entries.get((index & MASK) as usize)
+    }
+
+    #[inline]
+    fn entry_mut(&mut self, index: u32) -> Option<&mut Entry<T>> {
+        self.segments.get_mut((index >> SHIFT) as usize)?.entries.get_mut((index & MASK) as usize)
+    }
+
+    /// A segment with room at its end, made if need be.
+    fn room(&mut self) -> u32 {
+        if self.tail != NIL {
+            if let Some(segment) = self.segments.get(self.tail as usize) {
+                if !segment.lent && segment.entries.len() < SEGMENT {
+                    return self.tail;
+                }
+            }
+        }
+        let index = self.next_segment;
+        debug_assert!(index < (NIL >> SHIFT), "arena slot index space exhausted");
+        self.next_segment += 1;
+        if self.segments.len() <= index as usize {
+            self.segments.resize_with(index as usize + 1, Segment::absent);
+        }
+        self.segments[index as usize] = Segment::new();
+        self.tail = index;
+        index
+    }
+
+    /// Adds `value` after the last slot, never into a free one.
+    fn push_back(&mut self, value: T) -> K {
+        let s = self.room();
+        let segment = &mut self.segments[s as usize];
+        let local = segment.entries.len() as u32;
+        segment.entries.push(Entry::Occupied { generation: 0, value });
+        self.len += 1;
+        K::new((s << SHIFT) | local, 0)
+    }
+
     /// Insert `value`, returning its fresh key. Reuses a freed slot if any,
     /// else grows the slab. O(1).
     pub fn insert(&mut self, value: T) -> K {
-        let head = self.free_head;
-        if head != NIL {
+        while let Some(&s) = self.free_segments.last() {
+            let segment = match self.segments.get_mut(s as usize) {
+                Some(segment) if segment.free_head != NIL => segment,
+                _ => {
+                    self.free_segments.pop();
+                    continue;
+                }
+            };
             // Reuse a freed slot; its generation was already bumped on removal.
-            let slot = &mut self.entries[head as usize];
-            let Entry::Free {
-                generation,
-                next_free,
-            } = *slot
-            else {
+            let local = segment.free_head;
+            let slot = &mut segment.entries[local as usize];
+            let Entry::Free { generation, next_free } = *slot else {
                 unreachable!("free list pointed at an occupied slot");
             };
-            self.free_head = next_free;
+            segment.free_head = next_free;
             *slot = Entry::Occupied { generation, value };
             self.len += 1;
-            K::new(head, generation)
-        } else {
-            let index = self.entries.len();
-            debug_assert!(index < NIL as usize, "arena slot index space exhausted");
-            self.entries.push(Entry::Occupied {
-                generation: 0,
-                value,
-            });
-            self.len += 1;
-            K::new(index as u32, 0)
+            return K::new((s << SHIFT) | local, generation);
         }
+        self.push_back(value)
     }
 
     /// Number of slots, live or free: the index the next insert gets when nothing was removed.
     pub fn slots(&self) -> usize {
-        self.entries.len()
+        for (s, segment) in self.segments.iter().enumerate().rev() {
+            if !segment.lent {
+                return (s << SHIFT) + segment.entries.len();
+            }
+        }
+        0
+    }
+
+    /// Whether some slot is free.
+    fn has_free(&self) -> bool {
+        self.segments.iter().any(|s| s.free_head != NIL)
     }
 
     /// Moves the values of slots `from..` out, in slot order, and shrinks the arena to `from`
     /// slots. For arenas nothing was ever removed from: `None` (and nothing moved) if a slot in
     /// the range is free or the free list is not empty.
     pub fn take_tail(&mut self, from: usize) -> Option<Vec<T>> {
-        if self.free_head != NIL || from > self.entries.len() {
+        if self.has_free() || from > self.slots() {
             return None;
         }
-        let tail = self.entries.split_off(from);
-        let mut out = Vec::with_capacity(tail.len());
-        for e in tail {
-            match e {
-                Entry::Occupied { value, .. } => out.push(value),
-                Entry::Free { .. } => unreachable!("free slot with an empty free list"),
+        let total = self.slots() - from;
+        let mut out = Vec::with_capacity(total);
+        let first = from >> SHIFT;
+        let mut s = first;
+        while s < self.segments.len() {
+            let segment = &mut self.segments[s];
+            let start = if s == first { from & MASK as usize } else { 0 };
+            for e in segment.entries.drain(start.min(segment.entries.len())..) {
+                match e {
+                    Entry::Occupied { value, .. } => out.push(value),
+                    Entry::Free { .. } => unreachable!("free slot with an empty free list"),
+                }
             }
+            s += 1;
         }
+        // segments that are now empty go; a partly filled first one stays and takes appends
+        let keep = if from & MASK as usize == 0 { first } else { first + 1 };
+        self.segments.truncate(keep.max(0));
+        self.next_segment = self.segments.len() as u32;
+        self.tail = match self.segments.last() {
+            Some(segment) if !segment.lent => self.segments.len() as u32 - 1,
+            _ => NIL,
+        };
+        self.free_segments.clear();
         self.len -= out.len() as u32;
         Some(out)
     }
@@ -150,10 +247,9 @@ impl<T, K: ArenaKey> Arena<T, K> {
     /// Appends `values` as new live slots (generation 0). Only for an arena with an empty free
     /// list, where the new keys are the next indices in order.
     pub fn extend_dense(&mut self, values: impl IntoIterator<Item = T>) {
-        debug_assert_eq!(self.free_head, NIL, "extend_dense on an arena with free slots");
+        debug_assert!(!self.has_free(), "extend_dense on an arena with free slots");
         for value in values {
-            self.entries.push(Entry::Occupied { generation: 0, value });
-            self.len += 1;
+            self.push_back(value);
         }
     }
 
@@ -165,28 +261,89 @@ impl<T, K: ArenaKey> Arena<T, K> {
         T: Send,
     {
         use rayon::prelude::*;
-        debug_assert_eq!(self.free_head, NIL, "extend_dense_par on an arena with free slots");
+        debug_assert!(!self.has_free(), "extend_dense_par on an arena with free slots");
         let total: usize = parts.iter().map(Vec::len).sum();
         if total < 1 << 16 {
             self.extend_dense(parts.into_iter().flatten());
             return;
         }
-        let before = self.entries.len();
-        self.entries.reserve(total);
-        let mut room = &mut self.entries.spare_capacity_mut()[..total];
-        let mut slots = Vec::with_capacity(parts.len());
-        for part in &parts {
-            let (mine, rest) = std::mem::take(&mut room).split_at_mut(part.len());
-            slots.push(mine);
-            room = rest;
+
+        // the segments the new slots fall in: the room left in the tail one, then new ones
+        let before = self.slots();
+        let first_segment = before >> SHIFT;
+        let mut targets: Vec<(usize, usize)> = Vec::new(); // (segment, slots to add)
+        let mut left = total;
+        let mut at = before;
+        while left > 0 {
+            let s = at >> SHIFT;
+            let add = left.min(SEGMENT - (at & MASK as usize));
+            targets.push((s, add));
+            at += add;
+            left -= add;
         }
-        parts.into_par_iter().zip(slots).for_each(|(part, slot)| {
-            for (dst, value) in slot.iter_mut().zip(part) {
-                dst.write(Entry::Occupied { generation: 0, value });
+        for &(s, add) in &targets {
+            if self.segments.len() <= s {
+                self.segments.resize_with(s + 1, Segment::absent);
+            }
+            let segment = &mut self.segments[s];
+            if segment.lent {
+                *segment = Segment::new();
+            }
+            debug_assert_eq!(segment.entries.len(), before.saturating_sub(s << SHIFT).min(SEGMENT));
+            segment.entries.reserve_exact(add);
+        }
+        // where each part starts, in the whole run of new slots
+        let mut starts = Vec::with_capacity(parts.len());
+        let mut sum = 0usize;
+        for part in &parts {
+            starts.push(sum);
+            sum += part.len();
+        }
+        struct Base<E>(*mut E);
+        // SAFETY: each part writes only the slots of its own range of the run, so no two threads
+        // write the same slot; the pointers are into buffers reserved above and not touched
+        // again until every thread is done.
+        unsafe impl<E> Send for Base<E> {}
+        unsafe impl<E> Sync for Base<E> {}
+        let bases: Vec<Base<Entry<T>>> = targets
+            .iter()
+            .map(|&(s, _)| {
+                let segment = &mut self.segments[s];
+                // the first free position of this segment's buffer
+                Base(segment.entries.as_mut_ptr().wrapping_add(segment.entries.len()))
+            })
+            .collect();
+        let starts_of_targets: Vec<usize> = {
+            let mut v = Vec::with_capacity(targets.len());
+            let mut acc = 0usize;
+            for &(_, add) in &targets {
+                v.push(acc);
+                acc += add;
+            }
+            v
+        };
+        parts.into_par_iter().zip(starts).for_each(|(part, start)| {
+            let mut position = start;
+            for value in part {
+                // the target segment holding run position `position`
+                let t = match starts_of_targets.binary_search(&position) {
+                    Ok(t) => t,
+                    Err(t) => t - 1,
+                };
+                let offset = position - starts_of_targets[t];
+                // SAFETY: `offset` is below the room reserved for target `t`.
+                unsafe { bases[t].0.add(offset).write(Entry::Occupied { generation: 0, value }) };
+                position += 1;
             }
         });
-        // SAFETY: the slots tile `before..before + total` and each was written in full.
-        unsafe { self.entries.set_len(before + total) };
+        for &(s, add) in &targets {
+            let segment = &mut self.segments[s];
+            // SAFETY: the `add` slots after the old end were each written in full.
+            unsafe { segment.entries.set_len(segment.entries.len() + add) };
+        }
+        let last = targets.last().map_or(first_segment, |t| t.0);
+        self.next_segment = self.segments.len() as u32;
+        self.tail = last as u32;
         self.len += total as u32;
     }
 
@@ -194,18 +351,20 @@ impl<T, K: ArenaKey> Arena<T, K> {
     /// stale (generation mismatch) or out of range. Bumps the slot's generation
     /// so `key` never resolves again.
     pub fn remove(&mut self, key: K) -> Option<T> {
-        let slot = self.entries.get_mut(key.index() as usize)?;
+        let s = key.index() >> SHIFT;
+        let local = key.index() & MASK;
+        let segment = self.segments.get_mut(s as usize)?;
+        let was_full = segment.free_head == NIL;
+        let free_head = segment.free_head;
+        let slot = segment.entries.get_mut(local as usize)?;
         match slot {
             Entry::Occupied { generation, .. } if *generation == key.generation() => {
                 let next_gen = generation.wrapping_add(1);
-                let old = std::mem::replace(
-                    slot,
-                    Entry::Free {
-                        generation: next_gen,
-                        next_free: self.free_head,
-                    },
-                );
-                self.free_head = key.index();
+                let old = std::mem::replace(slot, Entry::Free { generation: next_gen, next_free: free_head });
+                segment.free_head = local;
+                if was_full {
+                    self.free_segments.push(s);
+                }
                 self.len -= 1;
                 match old {
                     Entry::Occupied { value, .. } => Some(value),
@@ -219,27 +378,25 @@ impl<T, K: ArenaKey> Arena<T, K> {
     /// Is `key` live (in range and generation matches)?
     pub fn contains(&self, key: K) -> bool {
         matches!(
-            self.entries.get(key.index() as usize),
+            self.entry(key.index()),
             Some(Entry::Occupied { generation, .. }) if *generation == key.generation()
         )
     }
 
     /// Borrow the value `key` points at, or `None` if stale/out of range.
+    #[inline]
     pub fn get(&self, key: K) -> Option<&T> {
-        match self.entries.get(key.index() as usize) {
-            Some(Entry::Occupied { generation, value }) if *generation == key.generation() => {
-                Some(value)
-            }
+        match self.entry(key.index()) {
+            Some(Entry::Occupied { generation, value }) if *generation == key.generation() => Some(value),
             _ => None,
         }
     }
 
     /// Mutably borrow the value `key` points at, or `None` if stale.
+    #[inline]
     pub fn get_mut(&mut self, key: K) -> Option<&mut T> {
-        match self.entries.get_mut(key.index() as usize) {
-            Some(Entry::Occupied { generation, value }) if *generation == key.generation() => {
-                Some(value)
-            }
+        match self.entry_mut(key.index()) {
+            Some(Entry::Occupied { generation, value }) if *generation == key.generation() => Some(value),
             _ => None,
         }
     }
@@ -247,36 +404,36 @@ impl<T, K: ArenaKey> Arena<T, K> {
     /// Drop all values; generations are reset (existing keys all go stale on the
     /// next reuse). Keeps the allocated capacity.
     pub fn clear(&mut self) {
-        self.entries.clear();
-        self.free_head = NIL;
+        self.segments.clear();
+        self.free_segments.clear();
+        self.tail = NIL;
+        self.next_segment = 0;
         self.len = 0;
     }
 
     /// Iterate `(key, &value)` over live slots, in slot order (not insertion or
     /// any logical order).
     pub fn iter(&self) -> impl Iterator<Item = (K, &T)> {
-        self.entries
-            .iter()
-            .enumerate()
-            .filter_map(|(i, e)| match e {
+        self.segments.iter().enumerate().flat_map(|(s, segment)| {
+            segment.entries.iter().enumerate().filter_map(move |(i, e)| match e {
                 Entry::Occupied { generation, value } => {
-                    Some((K::new(i as u32, *generation), value))
+                    Some((K::new(((s as u32) << SHIFT) | i as u32, *generation), value))
                 }
                 Entry::Free { .. } => None,
             })
+        })
     }
 
     /// Iterate `(key, &mut value)` over live slots.
     pub fn iter_mut(&mut self) -> impl Iterator<Item = (K, &mut T)> {
-        self.entries
-            .iter_mut()
-            .enumerate()
-            .filter_map(|(i, e)| match e {
+        self.segments.iter_mut().enumerate().flat_map(|(s, segment)| {
+            segment.entries.iter_mut().enumerate().filter_map(move |(i, e)| match e {
                 Entry::Occupied { generation, value } => {
-                    Some((K::new(i as u32, *generation), value))
+                    Some((K::new(((s as u32) << SHIFT) | i as u32, *generation), value))
                 }
                 Entry::Free { .. } => None,
             })
+        })
     }
 
     /// Keys of all live slots.
@@ -431,7 +588,7 @@ mod tests {
             k = a.insert(i);
         }
         assert_eq!(a.len(), 1);
-        assert_eq!(a.entries.len(), 1, "churn must reuse the single slot");
+        assert_eq!(a.slots(), 1, "churn must reuse the single slot");
     }
 
     #[test]
@@ -461,5 +618,100 @@ mod tests {
         assert_eq!(a[k], 5);
         a[k] = 9;
         assert_eq!(a[k], 9);
+    }
+
+    #[test]
+    fn many_segments_keep_dense_keys_and_resolve() {
+        let mut a: Arena<u32, TestId> = Arena::new();
+        let keys: Vec<TestId> = (0..3 * SEGMENT as u32 + 17).map(|i| a.insert(i)).collect();
+        assert_eq!(a.slots(), keys.len());
+        for (i, k) in keys.iter().enumerate() {
+            assert_eq!(k.index() as usize, i, "keys stay dense across segments");
+            assert_eq!(a[*k], i as u32);
+        }
+        assert_eq!(a.iter().count(), keys.len());
+        assert!(a.iter().zip(&keys).all(|((k, _), want)| k == *want), "iteration is in slot order");
+    }
+
+    #[test]
+    fn a_slot_freed_in_an_earlier_segment_is_reused() {
+        let mut a: Arena<u32, TestId> = Arena::new();
+        let keys: Vec<TestId> = (0..2 * SEGMENT as u32 + 5).map(|i| a.insert(i)).collect();
+        a.remove(keys[10]);
+        a.remove(keys[SEGMENT + 3]);
+        let slots = a.slots();
+        let x = a.insert(1000);
+        let y = a.insert(1001);
+        let mut got = [x.index(), y.index()];
+        got.sort();
+        assert_eq!(got, [10, SEGMENT as u32 + 3], "both freed slots come back before any growth");
+        assert_eq!(a.slots(), slots, "the arena did not grow");
+        assert_eq!(a.get(keys[10]), None, "the old key is stale");
+        assert_eq!(a.len(), keys.len());
+    }
+
+    #[test]
+    fn take_tail_cuts_across_segments_and_appends_continue() {
+        let mut a: Arena<u32, TestId> = Arena::new();
+        for i in 0..2 * SEGMENT as u32 + 100 {
+            a.insert(i);
+        }
+        let from = SEGMENT + 40;
+        let tail = a.take_tail(from).expect("no slot was freed");
+        assert_eq!(tail.len(), SEGMENT + 60);
+        assert_eq!(tail[0], from as u32);
+        assert_eq!(a.slots(), from);
+        assert_eq!(a.len(), from);
+        let k = a.insert(7);
+        assert_eq!(k.index() as usize, from, "the next key is the first one that was cut");
+        // a cut at a segment boundary
+        let tail = a.take_tail(SEGMENT).expect("no slot was freed");
+        assert_eq!(tail.len(), 41);
+        assert_eq!(a.slots(), SEGMENT);
+        let k = a.insert(9);
+        assert_eq!(k.index() as usize, SEGMENT);
+    }
+
+    #[test]
+    fn take_tail_refuses_when_a_slot_was_freed() {
+        let mut a: Arena<u32, TestId> = Arena::new();
+        let k = a.insert(1);
+        a.insert(2);
+        a.remove(k);
+        assert!(a.take_tail(0).is_none());
+    }
+
+    #[test]
+    fn extend_dense_par_gives_the_keys_pushing_one_by_one_would() {
+        let parts: Vec<Vec<u32>> = vec![(0..30_000).collect(), (30_000..30_010).collect(), (30_010..100_000).collect(), Vec::new(), (100_000..131_072 + 5).collect()];
+        let total: usize = parts.iter().map(Vec::len).sum();
+        for before in [0usize, 7, SEGMENT, SEGMENT + 123] {
+            let mut a: Arena<u32, TestId> = Arena::new();
+            let mut b: Arena<u32, TestId> = Arena::new();
+            for i in 0..before as u32 {
+                a.insert(u32::MAX - i);
+                b.insert(u32::MAX - i);
+            }
+            a.extend_dense_par(parts.clone());
+            b.extend_dense(parts.iter().flatten().copied());
+            assert_eq!(a.len(), before + total);
+            assert_eq!(a.slots(), b.slots());
+            assert!(a.iter().map(|(k, v)| (k.index(), *v)).eq(b.iter().map(|(k, v)| (k.index(), *v))), "before = {before}");
+            let k = a.insert(5);
+            let l = b.insert(5);
+            assert_eq!(k.index(), l.index(), "appends continue the same way");
+        }
+    }
+
+    #[test]
+    fn clear_empties_every_segment() {
+        let mut a: Arena<u32, TestId> = Arena::new();
+        for i in 0..SEGMENT as u32 + 3 {
+            a.insert(i);
+        }
+        a.clear();
+        assert!(a.is_empty());
+        assert_eq!(a.slots(), 0);
+        assert_eq!(a.insert(1).index(), 0);
     }
 }

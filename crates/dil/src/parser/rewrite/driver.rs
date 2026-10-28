@@ -108,6 +108,21 @@ pub fn apply_patterns_to(
     let mut worklist = Worklist::default();
     let mut touched: Vec<OpId> = Vec::new();
 
+    // look before editing: a module with nothing for the patterns to do (already simplified, as
+    // the second round and a rerun find it) is not given a use index, a worklist or a walk
+    let mut first: Option<Vec<OpId>> = None;
+    if config.prefilter {
+        let seeds: Vec<OpId> = roots
+            .iter()
+            .flat_map(|&root| seed(cx.module(), ctx, root, patterns, folder.filter(|_| config.fold), config))
+            .collect();
+        if seeds.is_empty() {
+            result.converged = true;
+            return Ok(result);
+        }
+        first = Some(seeds);
+    }
+
     {
         let editor = cx.edit()?;
         let mut rw = Rewriter::new(editor, ctx, &mut worklist, &mut touched, scratch);
@@ -118,10 +133,13 @@ pub fn apply_patterns_to(
             }
             rounds += 1;
 
-            let mut seeds: Vec<OpId> = Vec::new();
-            for &root in roots {
-                seeds.extend(seed(rw.module(), ctx, root, patterns, folder.is_some() && config.fold, config));
-            }
+            let seeds: Vec<OpId> = match first.take() {
+                Some(seeds) => seeds,
+                None => roots
+                    .iter()
+                    .flat_map(|&root| seed(rw.module(), ctx, root, patterns, folder.filter(|_| config.fold), config))
+                    .collect(),
+            };
             for &op in seeds.iter().rev() {
                 rw.worklist.push(op);
             }
@@ -155,29 +173,59 @@ pub fn apply_patterns_to(
     Ok(result)
 }
 
-/// The ops under `target` worth looking at, in program order.
+/// The ops under `target` worth looking at, in program order: those some pattern could apply to,
+/// that the folder might fold (`Folder::may_fold`), and that are dead (a pure op nothing uses).
+/// Anything else is looked at only if a rewrite touches it.
+///
+/// Reads the module alone (no use index): which values are used is found with one pass over the
+/// operands, in parallel for a big module.
 fn seed(
     module: &Module,
     ctx: &Context,
     target: OpId,
     patterns: &FrozenPatternSet,
-    can_fold: bool,
+    folder: Option<&dyn Folder>,
     config: &GreedyConfig,
 ) -> Vec<OpId> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
     let ops = crate::parser::ir::walk::ops_under(module, target);
-    if !config.prefilter || can_fold {
+    if !config.prefilter {
         return ops;
     }
-    // dead ops stay in: erasing them is the cheapest rewrite
+    let parallel = ops.len() >= PAR_SEED;
+    let used: Vec<AtomicBool> = if config.erase_trivially_dead {
+        let used: Vec<AtomicBool> = (0..module.values.slots()).map(|_| AtomicBool::new(false)).collect();
+        let mark = |op: &OpId| {
+            let data = module.op(*op);
+            let reads = data.operands.iter().map(|u| u.value).chain(data.successors.iter().flat_map(|s| s.args.iter().map(|u| u.value)));
+            for value in reads {
+                if let Some(flag) = used.get(dark_lang_adt::arena::ArenaKey::index(value) as usize) {
+                    flag.store(true, Ordering::Relaxed);
+                }
+            }
+        };
+        if parallel { ops.par_iter().for_each(mark) } else { ops.iter().for_each(mark) }
+        used
+    } else {
+        Vec::new()
+    };
+    let dead = |op: OpId| {
+        let data = module.op(op);
+        !data.flags.has_side_effects()
+            && !data.flags.intersects(crate::parser::ir::flags::OpFlags::TERMINATOR | crate::parser::ir::flags::OpFlags::SYMBOL | crate::parser::ir::flags::OpFlags::SYMBOL_TABLE)
+            && data
+                .results
+                .iter()
+                .all(|(r, _)| !used[dark_lang_adt::arena::ArenaKey::index(*r) as usize].load(Ordering::Relaxed))
+    };
     let wanted = |op: &OpId| {
         let m = Matchers::new(module, ctx);
         patterns.may_match(&m, *op)
-            || (config.erase_trivially_dead && {
-                let flags = module.op(*op).flags;
-                !flags.has_side_effects()
-            })
+            || folder.is_some_and(|f| f.may_fold(&m, *op))
+            || (config.erase_trivially_dead && dead(*op))
     };
-    if ops.len() >= PAR_SEED {
+    if parallel {
         ops.into_par_iter().filter(wanted).collect()
     } else {
         ops.into_iter().filter(wanted).collect()

@@ -4,6 +4,7 @@ pub mod context;
 pub mod dense;
 pub mod dialect;
 pub mod dumper;
+pub mod extract;
 pub mod flags;
 pub mod func;
 pub mod ids;

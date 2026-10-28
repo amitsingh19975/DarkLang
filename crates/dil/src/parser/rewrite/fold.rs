@@ -20,6 +20,14 @@ pub enum FoldOutcome {
 }
 
 pub trait Folder: Send + Sync {
+    /// A cheap, pure test for "might `fold` do something with `op`?", run on every op when the
+    /// driver seeds its worklist (in parallel for big modules): an op it rejects is not looked at
+    /// again unless a rewrite touches it. May say yes too often, never no when `fold` would
+    /// succeed. The default is yes.
+    fn may_fold(&self, _m: &Matchers<'_>, _op: OpId) -> bool {
+        true
+    }
+
     /// Whether `op` folds, looking only at the IR.
     fn fold(&self, m: &Matchers<'_>, op: OpId) -> FoldOutcome;
 

@@ -29,6 +29,19 @@ pub fn fold_constants() -> PatternPass {
 }
 
 impl Folder for ArithFolder {
+    /// Everything it folds is pure, is not itself a constant, and reads constants: all its operands,
+    /// or the condition of a `select`.
+    fn may_fold(&self, m: &Matchers<'_>, op: OpId) -> bool {
+        let data = m.module().op(op);
+        if data.flags.has_side_effects() || data.flags.contains(crate::parser::ir::flags::OpFlags::IS_CONST) || data.operands.is_empty() {
+            return false;
+        }
+        let constant = |v: ValueId| {
+            m.defining_op(v).is_some_and(|d| m.module().op(d).flags.contains(crate::parser::ir::flags::OpFlags::IS_CONST))
+        };
+        data.operands.iter().all(|u| constant(u.value)) || (data.operands.len() == 3 && constant(data.operands[0].value))
+    }
+
     fn fold(&self, m: &Matchers<'_>, op: OpId) -> FoldOutcome {
         // everything it folds is pure: the flags rule out most ops before their name is looked at
         if m.module().op(op).flags.has_side_effects() {
