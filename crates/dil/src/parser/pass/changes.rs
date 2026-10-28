@@ -602,6 +602,18 @@ impl<'m> Editor<'m> {
         moved.first().copied()
     }
 
+    /// Passes `value` to successor `succ` of the branch `op`, as one more argument: the block must
+    /// have taken one more argument (`add_block_arg`) for the branch to stay valid. Logs
+    /// `SSA | CFG`.
+    pub fn append_successor_arg(&mut self, op: OpId, succ: usize, value: ValueId) {
+        use crate::parser::ir::op::Use;
+        let arg = self.module.op(op).successors[succ].args.len();
+        self.module.op_mut(op).successors[succ].args.push(Use { value, span: TokenSpanIndex::INVALID });
+        self.uses.extend(value, &[UseSite { op, slot: UseSlot::Successor { succ: succ as u32, arg: arg as u32 } }]);
+        let scope = self.enclosing_op(op);
+        self.log.push(MutationEvent { changes: ChangeSet::SSA | ChangeSet::CFG, op: scope });
+    }
+
     /// A block label not used in `region` (`bb<n>`).
     fn fresh_label(&self, region: RegionId) -> IdentifierId {
         let used: Vec<IdentifierId> =

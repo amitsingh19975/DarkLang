@@ -26,6 +26,7 @@
 mod const_fold;
 mod erase_generics;
 mod lower;
+mod mem2reg;
 mod simplify;
 mod specialize;
 mod target_eval;
@@ -33,6 +34,7 @@ mod target_eval;
 pub use const_fold::{ArithFolder, fold_constants};
 pub use erase_generics::EraseGenericsPass;
 pub use lower::LowerPass;
+pub use mem2reg::Mem2RegPass;
 pub use simplify::{simplify, simplify_instances};
 pub use specialize::SpecializePass;
 pub use target_eval::target_eval;
@@ -43,20 +45,20 @@ use crate::parser::{
 };
 
 /// The first pipeline, written as pass names: check, then optimize what needs no instance.
-pub const OPTIMIZE: &str = "verify-structure, verify-types, simplify";
+pub const OPTIMIZE: &str = "verify-structure, verify-types, mem2reg, simplify";
 
 /// The second pipeline: specialize, apply the optimizing round again to what that made, check.
 pub const SPECIALIZE: &str = "specialize, simplify-instances, verify-dialects";
 
 /// Both, one after the other: the pass names the standard pipeline is written with.
-pub const STANDARD: &str = "verify-structure, verify-types, simplify, specialize, simplify-instances, verify-dialects";
+pub const STANDARD: &str = "verify-structure, verify-types, mem2reg, simplify, specialize, simplify-instances, verify-dialects";
 
 /// The first pipeline: the structure and the types are checked, then the code is optimized as far
-/// as it can be without knowing the types a generic function gets (the ops a type parameter does not
-/// touch, target selection, constant folding). Nothing is specialized.
+/// as it can be without knowing the types a generic function gets (stack slots become values, the ops
+/// a type parameter does not touch, target selection, constant folding). Nothing is specialized.
 pub fn optimize_pipeline() -> Pipeline {
     let mut pipeline = Pipeline::new(PassTarget::Module);
-    pipeline.add(StructuralVerifyPass).add(TypeVerifyPass).add(simplify());
+    pipeline.add(StructuralVerifyPass).add(TypeVerifyPass).add(Mem2RegPass).add(simplify());
     pipeline
 }
 
@@ -87,6 +89,7 @@ pub fn register_standard(registry: &mut PassRegistry) {
         .register("simplify-instances", simplify_instances)
         .register("target-eval", target_eval)
         .register("fold-constants", fold_constants)
+        .register("mem2reg", Mem2RegPass::default)
         .register("lower-scf-to-cf", || LowerPass::new("lower-scf-to-cf", "scf", "cf"))
         .register("verify-dialects", DialectVerifyPass::new);
 }
@@ -697,7 +700,7 @@ mod tests {
 
     #[test]
     fn the_standard_pipeline_is_the_two_pipelines_in_a_row() {
-        assert_eq!(optimize_pipeline().describe(), "module(verify-structure, verify-types, simplify)");
+        assert_eq!(optimize_pipeline().describe(), "module(verify-structure, verify-types, mem2reg, simplify)");
         assert_eq!(specialize_pipeline().describe(), "module(specialize, simplify-instances, verify-dialects)");
         let mut registry = PassRegistry::new();
         register_standard(&mut registry);
@@ -759,7 +762,7 @@ mod tests {
         assert_eq!(parsed.describe(), standard_pipeline().describe());
         assert_eq!(
             parsed.describe(),
-            "module(verify-structure, verify-types, simplify, specialize, simplify-instances, verify-dialects)"
+            "module(verify-structure, verify-types, mem2reg, simplify, specialize, simplify-instances, verify-dialects)"
         );
     }
 
@@ -769,7 +772,7 @@ mod tests {
         register_standard(&mut registry);
         let mut pipeline = Pipeline::parse(STANDARD, &registry).unwrap();
         pipeline.verify_each(&|| Box::new(crate::parser::verify::TypeVerifyPass));
-        assert_eq!(pipeline.describe(), "module(verify-structure, verify-types, simplify, verify-types, specialize, verify-types, simplify-instances, verify-types, verify-dialects)");
+        assert_eq!(pipeline.describe(), "module(verify-structure, verify-types, mem2reg, verify-types, simplify, verify-types, specialize, verify-types, simplify-instances, verify-types, verify-dialects)");
     }
 
     /// `simplify` is the two stages in one walk: it must leave what the three left, one after the other.

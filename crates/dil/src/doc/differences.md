@@ -22,7 +22,7 @@
 - **Symbols**: tables, `@a::@b` lookup, `E063`/`E064` with "first defined here".
 - **Generic functions and types**: `func.func @f<T: integer>` (bounded, checked once) and `func.func @f<T>` (universal, checked at each instantiation), `type.def`, user traits, `where`, and `type.if` to choose a body by type.
 - **Locations** are aliasable (`#loc`), and each diagnostic marks the whole construct.
-- **A standard check pipeline** (`verify-structure, verify-types, simplify, verify-dialects`): the types are checked before anything reads them, and code for another target is removed before the dialects check it (see
+- **A standard check pipeline** (`verify-structure, verify-types, mem2reg, simplify, verify-dialects`): the types are checked before anything reads them, and code for another target is removed before the dialects check it (see
   [`verify`](crate::doc::verify)). Types are written, never inferred; `--verify-each` checks them after every pass.
 - **Target selection**: `target.if {arch = "aarch64", os = "linux"} { ... } else { ... }` and
   `func.func @f() #{target = {...}}`, which erases the function on other targets.

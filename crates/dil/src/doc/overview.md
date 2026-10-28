@@ -30,7 +30,7 @@ source text
   -> lexer          TokenizedBuffer        (lexer/)
   -> CST parser     events -> Cst          (parser/cst)      lossless, always complete
   -> converter      CST -> IR              (parser/convert)   types and symbols resolved as it goes
-  -> passes         verify-structure, verify-types, simplify (target.if + constant folding),
+  -> passes         verify-structure, verify-types, mem2reg, simplify (target.if + constant folding),
                     verify-dialects          (parser/passes, parser/verify)
   -> specialization, lowering              planned
   -> interpreter / VM / JIT                planned
