@@ -35,7 +35,7 @@ pub(super) fn dump(
 }
 
 fn attr<'c>(ctx: &'c Context, module: &Module, op: &Op, key: &str) -> Option<&'c AttrValue> {
-    let key = module.intern_string(key);
+    let key = module.attr_key(key);
     match ctx.get_attr(op.attrs)? {
         AttrValue::Dict(items, _) => {
             let (_, v) = items.iter().find(|(k, _)| *k == key)?;
@@ -81,7 +81,7 @@ fn instruction(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) -> O
             .iter()
             .filter_map(|v| {
                 let AttrValue::Dict(fields, _) = v else { return None };
-                let key = |k: &str| module.intern_string(k);
+                let key = |k: &str| module.attr_key(k);
                 let field = |k| fields.iter().find(|(f, _)| *f == k).and_then(|(_, v)| ctx.get_attr(*v));
                 let index = match field(key("operand"))? {
                     AttrValue::Int(id, _) => module.integer(*id)?.to_usize()?,

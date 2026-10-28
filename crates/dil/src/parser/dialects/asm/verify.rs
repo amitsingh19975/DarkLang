@@ -272,7 +272,7 @@ pub(super) const BINDING_SYNTAX: &str = "bind a register with `ins(x0 = %a)` and
 /// Whether the op has the attribute `key`, whatever its value.
 pub(super) fn has_attr(cx: &VerifyCx<'_>, op: OpId, key: &str) -> bool {
     let module = cx.module();
-    let key = module.intern_string(key);
+    let key = module.attr_key(key);
     match cx.ctx().get_attr(module.op(op).attrs) {
         Some(AttrValue::Dict(items, _)) => items.iter().any(|(k, _)| *k == key),
         _ => false,
@@ -281,7 +281,7 @@ pub(super) fn has_attr(cx: &VerifyCx<'_>, op: OpId, key: &str) -> bool {
 
 pub(super) fn str_attr(cx: &VerifyCx<'_>, op: OpId, key: &str) -> Option<&'static str> {
     let module = cx.module();
-    let key = module.intern_string(key);
+    let key = module.attr_key(key);
     match cx.ctx().get_attr(module.op(op).attrs)? {
         AttrValue::Dict(items, _) => match cx.ctx().get_attr(items.iter().find(|(k, _)| *k == key)?.1)? {
             AttrValue::Str(s, _) => Some(module.get_string(*s)),
@@ -293,7 +293,7 @@ pub(super) fn str_attr(cx: &VerifyCx<'_>, op: OpId, key: &str) -> Option<&'stati
 
 pub(super) fn list_attr<'c>(cx: &'c VerifyCx<'_>, op: OpId, key: &str) -> Option<&'c [AttrValue]> {
     let module = cx.module();
-    let key = module.intern_string(key);
+    let key = module.attr_key(key);
     match cx.ctx().get_attr(module.op(op).attrs)? {
         AttrValue::Dict(items, _) => match cx.ctx().get_attr(items.iter().find(|(k, _)| *k == key)?.1)? {
             AttrValue::List(items, _) => Some(items.as_slice()),
@@ -308,7 +308,7 @@ pub(super) fn binding(cx: &VerifyCx<'_>, entry: &AttrValue) -> Option<(&'static 
     let module = cx.module();
     let AttrValue::Dict(fields, _) = entry else { return None };
     let get = |name: &str| -> Option<&'static str> {
-        let key = module.intern_string(name);
+        let key = module.attr_key(name);
         match cx.ctx().get_attr(fields.iter().find(|(k, _)| *k == key)?.1)? {
             AttrValue::Str(s, _) => Some(module.get_string(*s)),
             _ => None,

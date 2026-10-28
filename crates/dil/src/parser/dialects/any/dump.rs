@@ -19,7 +19,7 @@ pub(super) fn dump(w: &mut Writer<'_>, ctx: &Context, module: &Module, item: Dum
     // the type written after `to`: the result of a box or an unbox, the attribute of an `is`
     let target = match name {
         "any.is" => {
-            let key = module.intern_string("type");
+            let key = module.keys.ty;
             let AttrValue::Dict(items, _) = ctx.get_attr(op.attrs)? else { return None };
             let (_, value) = items.iter().find(|(k, _)| *k == key)?;
             match ctx.get_attr(*value)? {

@@ -310,7 +310,7 @@ fn op_loc(module: &crate::parser::ir::module::Module, op: OpId) -> Where {
 }
 
 fn attr_of(module: &crate::parser::ir::module::Module, ctx: &Context, op: OpId, key: &str) -> Option<AttrValue> {
-    let key = module.intern_string(key);
+    let key = module.attr_key(key);
     let dict = module.ops.get(op)?.attrs;
     match ctx.get_attr(dict)? {
         AttrValue::Dict(items, _) => {
@@ -632,7 +632,7 @@ impl<'a> OpConv<'_, 'a> {
 
     /// An attribute dictionary key.
     pub fn key(&self, name: &str) -> dark_lang_common::value_store::StringLiteralId {
-        self.conv.module.intern_string(name)
+        self.conv.module.attr_key(name)
     }
 
     /// A type as an attribute value (`function_type = (i32) -> i32`).
@@ -671,7 +671,7 @@ impl<'a> OpConv<'_, 'a> {
 
     /// A copy of the attribute `key` of `op` (set earlier, such as a function's type).
     pub fn attr_of(&self, op: OpId, key: &str) -> Option<AttrValue> {
-        let key = self.conv.module.intern_string(key);
+        let key = self.conv.module.attr_key(key);
         let dict = self.conv.module.ops.get(op)?.attrs;
         match self.conv.ctx.get_attr(dict)? {
             AttrValue::Dict(items, _) => {
@@ -748,7 +748,7 @@ impl<'a> OpConv<'_, 'a> {
         let AttrValue::Dict(fields, _) = entries.get(var.index as usize)? else {
             return None;
         };
-        let key = self.conv.module.intern_string("constraint");
+        let key = self.conv.module.keys.constraint;
         let (_, value) = fields.iter().find(|(k, _)| *k == key)?;
         match self.conv.ctx.get_attr(*value)? {
             AttrValue::Str(s, _) => Some(self.conv.module.get_string(*s).to_owned()),
@@ -949,7 +949,7 @@ impl<'a> OpConv<'_, 'a> {
 
     /// Sets one attribute of the op.
     pub fn set_attr(&mut self, key: &str, value: AttrId) {
-        let key = self.conv.module.intern_string(key);
+        let key = self.conv.module.attr_key(key);
         self.set_attr_key(key, value);
     }
 
@@ -961,7 +961,7 @@ impl<'a> OpConv<'_, 'a> {
     /// one per attribute.
     pub fn set_attrs(&mut self, set: &[(&str, AttrId)]) {
         let keys: smallvec::SmallVec<[_; 4]> =
-            set.iter().map(|&(name, value)| (self.conv.module.intern_string(name), value)).collect();
+            set.iter().map(|&(name, value)| (self.conv.module.attr_key(name), value)).collect();
         let current = self.conv.module.op(self.id).attrs;
         let dict = self.conv.ctx.attr_dict_with(current, &keys);
         self.conv.module.op_mut(self.id).attrs = dict;
@@ -1035,7 +1035,7 @@ impl<'a> OpConv<'_, 'a> {
 
     /// Sets attribute `key` of `op` (an op made with [`Self::child_op`]).
     pub fn set_attr_on(&mut self, op: OpId, key: &str, value: AttrId) {
-        let key = self.conv.module.intern_string(key);
+        let key = self.conv.module.attr_key(key);
         self.set_attr_key_on(op, key, value);
     }
 

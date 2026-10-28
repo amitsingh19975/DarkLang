@@ -41,7 +41,7 @@ pub(super) fn dump(
 }
 
 fn switch(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) -> Option<fmt::Result> {
-    let key = module.intern_string("case_values");
+    let key = module.keys.case_values;
     let values = match ctx.get_attr(op.attrs)? {
         AttrValue::Dict(items, _) => {
             let (_, v) = items.iter().find(|(k, _)| *k == key)?;

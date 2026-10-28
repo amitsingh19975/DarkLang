@@ -54,7 +54,7 @@ impl Pass for SpecializePass {
 
         // a generic function is defined at the top of the module or in a nested one, not inside a
         // body: look there first, and only if there is one look at every call
-        let generics = cx.module().intern_string("generics");
+        let generics = cx.module().keys.generics;
         let call_name = cx.module().intern_string("func.call");
         let func_name = cx.module().intern_string("func.func");
         let any_generic = {
@@ -173,7 +173,7 @@ fn answerable(
     call: OpId,
     generics: dark_lang_common::value_store::StringLiteralId,
 ) -> Option<(OpId, Bindings)> {
-    let key = module.intern_string("callee");
+    let key = module.keys.callee;
     let AttrValue::Dict(items, _) = ctx.get_attr(module.op(call).attrs)? else { return None };
     let (_, value) = items.iter().find(|(k, _)| *k == key)?;
     let AttrValue::SymbolRef(path, _) = ctx.get_attr(*value)? else { return None };
@@ -208,7 +208,7 @@ fn instance_name(module: &Module, ctx: &Context, callee: OpId, bindings: &Bindin
     let mut name = format!("{}", module.get_ident(module.op(callee).sym_name));
     let params = match ctx.get_attr(module.op(callee).attrs) {
         Some(AttrValue::Dict(items, _)) => {
-            let key = module.intern_string("generics");
+            let key = module.keys.generics;
             items.iter().find(|(k, _)| *k == key).and_then(|(_, v)| ctx.get_attr(*v)).and_then(|v| match v {
                 AttrValue::List(p, _) => Some(p.len()),
                 _ => None,
@@ -266,8 +266,8 @@ fn clone_instance(ed: &mut crate::parser::pass::Editor<'_>, ctx: &Context, calle
     // the copy is not generic and has its own name
     let ident = module.intern_ident(name);
     {
-        let sym = module.intern_string("sym_name");
-        let gen_key = module.intern_string("generics");
+        let sym = module.keys.sym_name;
+        let gen_key = module.keys.generics;
         let text = module.intern_string(name);
         let name_attr = ctx.intern_attr(AttrValue::Str(text, TokenSpanIndex::INVALID));
         let items = match ctx.get_attr(module.op(new).attrs) {
@@ -479,8 +479,8 @@ fn fingerprint(module: &Module, ctx: &Context, func: OpId) -> Vec<u64> {
     let mut out: Vec<u64> = Vec::new();
     let mut values: AHashMap<ValueId, u64> = AHashMap::new();
     let mut blocks: AHashMap<BlockId, u64> = AHashMap::new();
-    let sym = module.intern_string("sym_name");
-    let function_type = module.intern_string("function_type");
+    let sym = module.keys.sym_name;
+    let function_type = module.keys.function_type;
     // the function's own signature
     if let Some(AttrValue::Dict(items, _)) = ctx.get_attr(module.op(func).attrs) {
         for (k, v) in items.iter().filter(|(k, _)| *k != sym) {
@@ -548,7 +548,7 @@ fn fingerprint(module: &Module, ctx: &Context, func: OpId) -> Vec<u64> {
 /// Makes `call` call `instance`: the symbol it names, and no generic arguments.
 fn point_call_at(ed: &mut crate::parser::pass::Editor<'_>, ctx: &Context, call: OpId, instance: OpId) {
     let module = ed.module();
-    let key = module.intern_string("callee");
+    let key = module.keys.callee;
     let instance_name: IdentifierId = module.op(instance).sym_name;
     let new = match ctx.get_attr(module.op(call).attrs) {
         Some(AttrValue::Dict(items, _)) => items.iter().find(|(k, _)| *k == key).and_then(|(_, v)| ctx.get_attr(*v)).and_then(|v| match v {

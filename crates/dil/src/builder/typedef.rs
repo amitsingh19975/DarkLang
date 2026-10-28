@@ -90,7 +90,7 @@ impl Builder {
 
     /// The trait `constraint` of the parameter `var`, if its owner says.
     fn declared_constraint(&self, var: GenericVar) -> Option<String> {
-        let key = self.module.intern_string("generics");
+        let key = self.module.keys.generics;
         let crate::parser::ir::attr::AttrValue::Dict(items, _) = self.ctx.get_attr(self.module.op(var.owner).attrs)? else {
             return None;
         };
@@ -101,7 +101,7 @@ impl Builder {
         let crate::parser::ir::attr::AttrValue::Dict(fields, _) = entries.get(var.index as usize)? else {
             return None;
         };
-        let key = self.module.intern_string("constraint");
+        let key = self.module.keys.constraint;
         let (_, v) = fields.iter().find(|(k, _)| *k == key)?;
         match self.ctx.get_attr(*v)? {
             crate::parser::ir::attr::AttrValue::Str(s, _) => Some(self.module.get_string(*s).to_owned()),

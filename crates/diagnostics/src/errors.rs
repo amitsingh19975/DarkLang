@@ -561,6 +561,10 @@ pub mod diganostic_error {
                      "\nit survives when it sits outside the op it belongs to (a " code("scf.yield") " with no " code("scf.for") " around it)"
                      "\nor when its dialect has no lowering to " code(to)]
         };
+        NotLoadable("E162", ty: &str) {
+            msg: ["a pointer cannot lead to " code(ty)]
+            , help: ["an address leads to a value that has a size" "\nnot a function type, and not a type that is unresolved"]
+        };
         InvalidAffine("E105", why: &str) {
             msg: ["invalid affine expression: " val(why)]
         };

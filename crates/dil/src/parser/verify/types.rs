@@ -452,7 +452,7 @@ fn spec_findings(env: &TypeEnv<'_>, op: OpId, spec: &OpSpec, out: &mut Vec<Findi
 
 /// The types the function whose body is `region` returns: those of its `function_type`.
 pub fn declared_returns(module: &Module, ctx: &Context, region: RegionId) -> Option<Vec<TypeId>> {
-    declared_returns_with(module, ctx, region, module.intern_string("function_type"))
+    declared_returns_with(module, ctx, region, module.keys.function_type)
 }
 
 /// [`declared_returns`] with the key of `function_type` already interned, for a caller that asks
@@ -490,7 +490,7 @@ fn replace_fix(module: &Module, span: crate::parser::ir::loc::TokenSpanIndex, te
 /// of what types. Points at where the function's result was written, and offers to change it when
 /// it is the returned value that says what the function should return.
 pub fn check_return(cx: &VerifyCx<'_>, op: OpId) {
-    check_return_with(cx, op, cx.module().intern_string("function_type"));
+    check_return_with(cx, op, cx.module().keys.function_type);
 }
 
 /// [`check_return`] with the key of `function_type` already interned.

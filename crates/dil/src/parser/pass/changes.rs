@@ -115,7 +115,7 @@ impl<'m> Editor<'m> {
     /// Removes attribute `key` of `op`, keeping the others. Logs `EFFECTS`, as [`Self::set_attr`] does.
     pub fn remove_attr(&mut self, ctx: &crate::parser::ir::context::Context, op: OpId, key: &str) {
         use crate::parser::ir::attr::AttrValue;
-        let key = self.module.intern_string(key);
+        let key = self.module.attr_key(key);
         let Some(AttrValue::Dict(items, _)) = ctx.get_attr(self.module.op(op).attrs) else { return };
         if !items.iter().any(|(k, _)| *k == key) {
             return;
@@ -227,7 +227,7 @@ impl<'m> Editor<'m> {
             })
             .collect();
         if !attrs.is_empty() {
-            let items = attrs.iter().map(|&(key, value)| (self.module.intern_string(key), value)).collect();
+            let items = attrs.iter().map(|&(key, value)| (self.module.attr_key(key), value)).collect();
             op.attrs = ctx.intern_attr(AttrValue::Dict(items, TokenSpanIndex::INVALID));
         }
         let effects = op.flags.has_side_effects();
@@ -298,7 +298,7 @@ impl<'m> Editor<'m> {
     /// can decide what an op does.
     pub fn set_attr(&mut self, ctx: &crate::parser::ir::context::Context, op: OpId, key: &str, value: AttrId) {
         use crate::parser::ir::attr::AttrValue;
-        let key = self.module.intern_string(key);
+        let key = self.module.attr_key(key);
         let mut items = match ctx.get_attr(self.module.op(op).attrs) {
             Some(AttrValue::Dict(items, _)) => items.clone(),
             _ => Vec::new(),

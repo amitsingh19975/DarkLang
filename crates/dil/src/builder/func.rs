@@ -314,7 +314,7 @@ impl Builder {
 
     /// The `function_type` of a `func.func` op.
     pub(crate) fn function_sig(&self, op: OpId) -> Option<FuncSig> {
-        let key = self.module.intern_string("function_type");
+        let key = self.module.keys.function_type;
         let AttrValue::Dict(items, _) = self.ctx.get_attr(self.module.op(op).attrs)? else {
             return None;
         };
@@ -336,7 +336,7 @@ impl Builder {
     /// The `generics` attribute: one `{name, constraint}` entry per parameter (the constraint of
     /// a constant parameter is its type).
     pub(crate) fn generics_attr(&mut self, generics: &[(GenericParam, GenericVar)], at: &'static Location<'static>) -> crate::parser::ir::ids::AttrId {
-        let (name_key, constraint_key) = (self.module.intern_string("name"), self.module.intern_string("constraint"));
+        let (name_key, constraint_key) = (self.module.keys.name, self.module.keys.constraint);
         let entries = generics
             .iter()
             .map(|(p, _)| {

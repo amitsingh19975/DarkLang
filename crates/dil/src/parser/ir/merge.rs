@@ -275,6 +275,7 @@ impl Module {
             target: self.target.clone(),
             symbols: Default::default(),
             instances: self.instances.clone(),
+            keys: self.keys,
         }
     }
 

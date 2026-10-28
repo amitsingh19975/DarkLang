@@ -31,7 +31,7 @@ const SHOWN: usize = 3;
 pub(super) fn verify_instantiations(cx: &VerifyCx<'_>, ops: &[OpId]) {
     let (module, ctx) = (cx.module(), cx.ctx());
     let mut done: AHashSet<(OpId, Bindings)> = AHashSet::new();
-    let key = |name: &str| module.intern_string(name);
+    let key = |name: &str| module.attr_key(name);
     let (callee_key, generics_key) = (key("callee"), key("generics"));
     let attr = |op: OpId, wanted| -> Option<&AttrValue> {
         let AttrValue::Dict(items, _) = ctx.get_attr(module.op(op).attrs)? else { return None };
@@ -138,7 +138,7 @@ pub(crate) fn bindings_for_call(
     call: OpId,
     callee: OpId,
 ) -> Option<Bindings> {
-    let key = |name: &str| module.intern_string(name);
+    let key = |name: &str| module.attr_key(name);
     let (bindings_key, function_key) = (key("bindings"), key("function_type"));
     let attr = |op: OpId, wanted| -> Option<&AttrValue> {
         let AttrValue::Dict(items, _) = ctx.get_attr(module.op(op).attrs)? else { return None };
@@ -216,7 +216,7 @@ fn add_bound_fix(
 /// `type.if`.
 pub(super) fn verify_definitions(cx: &VerifyCx<'_>, ops: &[OpId]) {
     let (module, ctx) = (cx.module(), cx.ctx());
-    let generics_key = module.intern_string("generics");
+    let generics_key = module.keys.generics;
     let func_name = module.intern_string("func.func");
     for &func in ops {
         if module.op(func).name != func_name {

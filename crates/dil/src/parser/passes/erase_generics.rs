@@ -29,7 +29,7 @@ impl Pass for EraseGenericsPass {
 
     fn run(&mut self, cx: &mut PassCx<'_>, target: OpId) -> PassResult {
         let ctx = cx.ctx_shared();
-        let (generics, func_name) = (cx.module().intern_string("generics"), cx.module().intern_string("func.func"));
+        let (generics, func_name) = (cx.module().keys.generics, cx.module().intern_string("func.func"));
         let funcs: Vec<(OpId, bool)> = {
             let module = cx.module();
             crate::parser::ir::walk::collect(module, target, false, |op, out| {

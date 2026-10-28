@@ -77,7 +77,7 @@ impl<'a> Matchers<'a> {
 
     /// The attribute `key` of `op`.
     pub fn attr(&self, op: OpId, key: &str) -> Option<&'a AttrValue> {
-        let key = self.module.intern_string(key);
+        let key = self.module.attr_key(key);
         match self.ctx.get_attr(self.module.op(op).attrs)? {
             AttrValue::Dict(items, _) => {
                 let (_, value) = items.iter().find(|(k, _)| *k == key)?;

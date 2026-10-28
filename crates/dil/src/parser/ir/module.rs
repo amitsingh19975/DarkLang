@@ -41,10 +41,13 @@ pub struct Module {
     /// The functions `specialize` made and no pass has looked at since: the second round of
     /// optimization visits just these. Empty for a module with no generic function.
     pub instances: Vec<OpId>,
+    /// The attribute keys passes read all the time, interned once (see [`super::keys`]).
+    pub keys: super::keys::Keys,
 }
 
 impl Module {
     pub fn new(buf: Arc<TokenizedBuffer>, reg: Arc<DialectRegistry>, target_triple: TargetTriple) -> Self {
+        let keys = super::keys::Keys::intern(|text| buf.value_store.string_literals().intern(text));
         let mut m = Self {
             buf,
             loc_reg: reg,
@@ -60,6 +63,7 @@ impl Module {
             target: dark_lang_features::target::TargetSpec::new(target_triple),
             symbols: Default::default(),
             instances: Vec::new(),
+            keys,
         };
 
         m.init_root();
@@ -383,6 +387,11 @@ impl Module {
 
     pub fn intern_string(&self, s: &str) -> StringLiteralId {
         self.buf.value_store.string_literals().intern(s)
+    }
+
+    /// The key of attribute `text`: a field read for the common ones, an interning otherwise.
+    pub fn attr_key(&self, text: &str) -> StringLiteralId {
+        self.keys.get(text).unwrap_or_else(|| self.intern_string(text))
     }
 
     pub fn intern_int(&self, n: i128) -> IntId {

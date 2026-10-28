@@ -436,7 +436,7 @@ impl<'a> Writer<'a> {
         let Some(AttrValue::Dict(items, _)) = ctx.get_attr(attrs) else {
             return Ok(());
         };
-        let key = module.intern_string("generics");
+        let key = module.keys.generics;
         let Some((_, list)) = items.iter().find(|(k, _)| *k == key) else {
             return Ok(());
         };
@@ -444,8 +444,8 @@ impl<'a> Writer<'a> {
             return Ok(());
         };
         let (name_key, constraint_key) = (
-            module.intern_string("name"),
-            module.intern_string("constraint"),
+            module.keys.name,
+            module.keys.constraint,
         );
         self.output.write_char('<')?;
         for (i, entry) in entries.iter().enumerate() {
@@ -815,6 +815,7 @@ impl<'a> Writer<'a> {
             Type::Float(kind) => self.output.write_str(kind.name()),
             Type::Index => self.output.write_str("index"),
             Type::Any => self.output.write_str("any"),
+            Type::Ptr => self.output.write_str("ptr"),
             Type::Vector { elem, dims } => {
                 self.output.write_str("vector<")?;
                 for dim in dims {
@@ -1378,7 +1379,7 @@ pub(crate) fn generic_param_name(
     let AttrValue::Dict(items, _) = ctx.get_attr(owner.attrs)? else {
         return None;
     };
-    let key = module.intern_string("generics");
+    let key = module.keys.generics;
     let (_, list) = items.iter().find(|(k, _)| *k == key)?;
     let AttrValue::List(entries, _) = ctx.get_attr(*list)? else {
         return None;
@@ -1386,7 +1387,7 @@ pub(crate) fn generic_param_name(
     let AttrValue::Dict(fields, _) = entries.get(var.index as usize)? else {
         return None;
     };
-    let name_key = module.intern_string("name");
+    let name_key = module.keys.name;
     let (_, name) = fields.iter().find(|(k, _)| *k == name_key)?;
     match ctx.get_attr(*name)? {
         AttrValue::Str(s, _) => Some(module.get_string(*s)),

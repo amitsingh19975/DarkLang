@@ -349,7 +349,7 @@ impl Converter<'_> {
         let Some(AttrValue::Dict(items, _)) = self.ctx.get_attr(attrs).cloned() else {
             return None;
         };
-        let key = self.module.intern_string("sym_name");
+        let key = self.module.keys.sym_name;
         let (_, value) = items.into_iter().find(|(k, _)| *k == key)?;
         match self.ctx.get_attr(value)? {
             AttrValue::Str(s, _) => {

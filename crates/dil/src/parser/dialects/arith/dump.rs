@@ -48,7 +48,7 @@ pub(super) fn dump(
 }
 
 fn attr<'c>(ctx: &'c Context, module: &Module, op: &Op, key: &str) -> Option<&'c AttrValue> {
-    let key = module.intern_string(key);
+    let key = module.attr_key(key);
     match ctx.get_attr(op.attrs)? {
         AttrValue::Dict(items, _) => {
             let (_, value) = items.iter().find(|(k, _)| *k == key)?;

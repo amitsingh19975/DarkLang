@@ -405,7 +405,7 @@ fn generics_of(cx: &CheckCx, func: OpId) -> Vec<GenericParamInfo> {
         return Vec::new();
     };
     let module = cx.module();
-    let (name_key, constraint_key) = (module.intern_string("name"), module.intern_string("constraint"));
+    let (name_key, constraint_key) = (module.keys.name, module.keys.constraint);
     entries
         .iter()
         .filter_map(|entry| {

@@ -102,7 +102,7 @@ impl FuncDialect {
     fn check_callee_kept(&self, cx: &crate::parser::verify::VerifyCx<'_>, call: crate::parser::ir::ids::OpId) {
         use crate::parser::ir::{attr::AttrValue, symbols::SymbolUse};
         let module = cx.module();
-        let key = module.intern_string("callee");
+        let key = module.keys.callee;
         let Some(AttrValue::Dict(items, _)) = cx.ctx().get_attr(module.op(call).attrs) else { return };
         let Some((_, value)) = items.iter().find(|(k, _)| *k == key) else { return };
         let Some(AttrValue::SymbolRef(path, _)) = cx.ctx().get_attr(*value) else { return };
@@ -130,7 +130,7 @@ impl crate::parser::verify::TypeVerify for FuncDialect {
     /// A `func.return` returns what its function declares.
     fn verify_types(&self, cx: &crate::parser::verify::VerifyCx<'_>, ops: &[crate::parser::ir::ids::OpId]) {
         let module = cx.module();
-        let (ret, function_type) = (module.intern_string("func.return"), module.intern_string("function_type"));
+        let (ret, function_type) = (module.intern_string("func.return"), module.keys.function_type);
         for &op in ops {
             if module.op(op).name == ret {
                 crate::parser::verify::check_return_with(cx, op, function_type);

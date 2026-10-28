@@ -53,7 +53,7 @@ pub(super) fn dump(
     if module.get_string(op.name) != "type.def" {
         return None;
     }
-    let key = module.intern_string("type");
+    let key = module.keys.ty;
     let body = match ctx.get_attr(op.attrs)? {
         AttrValue::Dict(items, _) => {
             let (_, v) = items.iter().find(|(k, _)| *k == key)?;

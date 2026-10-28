@@ -61,6 +61,26 @@ func.func @fill<T: type, N: index>(%a: tensor<NxT>) -> tensor<NxT> { … }
   (`mix$i32`), applying the bindings with `types::subst` and resolving `type.if`; see
   [`verify`](crate::doc::verify).
 
+## `ptr`
+
+```text
+%p = ptr.null                       %a = ptr.alloca %n : i32        room for %n values, on the stack
+%v = ptr.load %p : i32              %h = ptr.alloc %n : i32         the same, on the heap
+ptr.store %v, %p : i32              ptr.free %h
+%q = ptr.offset %p, %n : i32        %i = ptr.to_int %p : ptr to i64    %p = ptr.from_int %i : i64 to ptr
+%p = ptr.from_memref %m : memref<4xi32> to ptr         the address of a buffer's first element
+%m = ptr.to_memref %p, %n : ptr to memref<?xi32>       a view of memory; an index for each `?`
+```
+
+`ptr` is one type: an address says where, not what, so the type an op reads, writes or steps over is
+written on the op. `ptr.offset` moves by `%n` values of that type (`%n` is an `index`); the count of an
+allocation may be left out (one). Arithmetic and comparisons on an address go through `ptr.to_int`, and
+`ptr` has the trait `type` only. The two bridge ops move between a `memref` and its address: lowering a
+`memref` to `ptr` plus index arithmetic is the step they stand for (no LLVM involved), and
+`ptr.to_memref` needs one `index` for each `?` in the result type. `E162` is a type an address cannot lead to (a function type). A
+`ptr.alloca` that the program never lets out of the function can stay on the stack; one that is
+passed on, stored or returned has to be a `ptr.alloc`.
+
 ## `any`
 
 ```text

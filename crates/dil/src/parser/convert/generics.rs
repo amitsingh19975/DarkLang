@@ -164,8 +164,8 @@ impl Converter<'_> {
     /// The `generics` attribute describing `decls`: a list of `{name, constraint}`.
     pub(super) fn generics_attr(&mut self, decls: &[GenericDecl]) -> AttrId {
         let (name_key, constraint_key, at_key) = (
-            self.module.intern_string("name"),
-            self.module.intern_string("constraint"),
+            self.module.keys.name,
+            self.module.keys.constraint,
             self.module.intern_string("at"),
         );
         let entries = decls

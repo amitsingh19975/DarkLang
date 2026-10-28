@@ -328,7 +328,7 @@ fn arms(
     op: OpId,
 ) -> Vec<crate::parser::ir::attr::AttrValue> {
     use crate::parser::ir::attr::AttrValue;
-    let key = module.intern_string("arms");
+    let key = module.keys.arms;
     match ctx.get_attr(module.op(op).attrs) {
         Some(AttrValue::Dict(items, _)) => items
             .iter()
@@ -371,7 +371,7 @@ fn dump_if(
 ) -> Option<std::fmt::Result> {
     let dict = ctx.get_attr(op.attrs)?;
     let AttrValue::Dict(items, _) = dict else { return None };
-    let key = module.intern_string("arms");
+    let key = module.keys.arms;
     let (_, list) = items.iter().find(|(k, _)| *k == key)?;
     let Some(AttrValue::List(arms, _)) = ctx.get_attr(*list) else { return None };
     if arms.is_empty() || !(arms.len()..=arms.len() + 1).contains(&op.regions.len()) {
@@ -404,7 +404,7 @@ pub fn target_attribute(
     op: OpId,
 ) -> Option<crate::parser::ir::ids::AttrId> {
     use crate::parser::ir::attr::AttrValue;
-    let key = module.intern_string("target");
+    let key = module.keys.target;
     match ctx.get_attr(module.op(op).attrs)? {
         AttrValue::Dict(items, _) => items.iter().find(|(k, _)| *k == key).map(|(_, v)| *v),
         _ => None,

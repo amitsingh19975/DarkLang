@@ -12,7 +12,7 @@ use crate::parser::ir::{
 };
 
 fn field<'m>(ctx: &Context, module: &'m Module, op: &Op) -> Option<&'m str> {
-    let key = module.intern_string("field");
+    let key = module.keys.field;
     let AttrValue::Dict(items, _) = ctx.get_attr(op.attrs)? else {
         return None;
     };

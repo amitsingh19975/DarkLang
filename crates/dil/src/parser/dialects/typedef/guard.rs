@@ -175,7 +175,7 @@ pub(super) fn dump(
 
 fn queries_of(module: &Module, ctx: &Context, op: &crate::parser::ir::op::Op) -> Option<Vec<AttrValue>> {
     let AttrValue::Dict(items, _) = ctx.get_attr(op.attrs)? else { return None };
-    let key = module.intern_string("arms");
+    let key = module.keys.arms;
     let (_, list) = items.iter().find(|(k, _)| *k == key)?;
     match ctx.get_attr(*list)? {
         AttrValue::List(arms, _) => Some(arms.clone()),
@@ -240,7 +240,7 @@ fn enclosing_func(module: &Module, op: OpId) -> Option<OpId> {
 /// The parameter of `func` called `name`.
 fn var_named(module: &Module, ctx: &Context, func: OpId, name: &str) -> Option<GenericVar> {
     let AttrValue::Dict(items, _) = ctx.get_attr(module.op(func).attrs)? else { return None };
-    let key = module.intern_string("generics");
+    let key = module.keys.generics;
     let (_, list) = items.iter().find(|(k, _)| *k == key)?;
     let AttrValue::List(entries, _) = ctx.get_attr(*list)? else { return None };
     (0..entries.len())

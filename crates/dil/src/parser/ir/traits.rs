@@ -122,11 +122,11 @@ pub fn declared_constraint(module: &super::module::Module, ctx: &Context, var: G
     use super::attr::AttrValue;
     let owner = module.ops.get(var.owner)?;
     let AttrValue::Dict(items, _) = ctx.get_attr(owner.attrs)? else { return None };
-    let key = module.intern_string("generics");
+    let key = module.keys.generics;
     let (_, list) = items.iter().find(|(k, _)| *k == key)?;
     let AttrValue::List(entries, _) = ctx.get_attr(*list)? else { return None };
     let AttrValue::Dict(fields, _) = entries.get(var.index as usize)? else { return None };
-    let key = module.intern_string("constraint");
+    let key = module.keys.constraint;
     let (_, value) = fields.iter().find(|(k, _)| *k == key)?;
     match ctx.get_attr(*value)? {
         AttrValue::Str(s, _) => Some(module.get_string(*s).to_owned()),
@@ -145,7 +145,7 @@ pub fn declared_sites(
     use dark_lang_common::lexer::token_buffer::TokenIndex;
     let owner = module.ops.get(var.owner)?;
     let AttrValue::Dict(items, _) = ctx.get_attr(owner.attrs)? else { return None };
-    let key = module.intern_string("generics");
+    let key = module.keys.generics;
     let (_, list) = items.iter().find(|(k, _)| *k == key)?;
     let AttrValue::List(entries, _) = ctx.get_attr(*list)? else { return None };
     let AttrValue::Dict(fields, _) = entries.get(var.index as usize)? else { return None };
