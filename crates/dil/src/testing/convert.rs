@@ -31,7 +31,7 @@ pub fn run_with(src: &str, extra: Arc<dyn crate::parser::ir::dialect::dialect::I
     run_with_dialects(src, &[Arc::new(dialect::TestDialect), extra])
 }
 
-fn run_with_dialects(
+pub(crate) fn run_with_dialects(
     src: &str,
     dialects: &[Arc<dyn crate::parser::ir::dialect::dialect::IrDialect>],
 ) -> Converted {

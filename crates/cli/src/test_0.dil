@@ -1,7 +1,15 @@
 // Generics: a universal parameter (`<T>`) is checked where it is instantiated, and `type.if`
 // chooses a body by the type T gets. Every arm yields a value of the same type.
 //
+// Stack slots: `--lower` runs `lower` (every lowerable dialect, until none is left) and then `mem2reg`, which turns a one-element
+// `memref.alloca` that is only loaded and stored into values, with block arguments where paths meet.
+// It comes after the lowering because it only sees accesses in one CFG region: `@count` loads and
+// stores its slot inside an `scf.for` body, so it stays in memory until the loop is blocks.
+// `@sum` keeps its counter and total in slots, and comes out with none; `@maybe` stores on one path
+// only, so the other path reads `ub.poison`.
+//
 //   cargo run -- --check --verify-each ./crates/cli/src/test_0.dil
+//   cargo run -- --check --lower --print-ir-after mem2reg ./crates/cli/src/test_0.dil
 
 func.func @mix<T>(%a: T, %b: T) -> T {
     %r = type.if {T = "integer"} -> (T) {
@@ -20,4 +28,61 @@ func.func @main(%x: i32, %y: f32) {
     %p = func.call @mix(%x, %x) : (i32, i32) -> i32
     %q = func.call @mix(%y, %y) : (f32, f32) -> f32
     func.return
+}
+
+// the sum of 0 .. n, with the counter (%i) and the total (%t) in stack slots
+func.func @sum(%n: i32) -> i32 {
+    %i = memref.alloca() : memref<1xi32>
+    %t = memref.alloca() : memref<1xi32>
+    %z = arith.constant 0 : index
+    %zero = arith.constant 0 : i32
+    %one = arith.constant 1 : i32
+    memref.store %zero, %i[%z] : memref<1xi32>
+    memref.store %zero, %t[%z] : memref<1xi32>
+    cf.br ^head
+^head:
+    %iv = memref.load %i[%z] : memref<1xi32>
+    %go = arith.cmpi slt, %iv, %n : i32
+    cf.cond_br %go, ^body, ^done
+^body:
+    %tv = memref.load %t[%z] : memref<1xi32>
+    %sum = arith.addi %tv, %iv : i32
+    memref.store %sum, %t[%z] : memref<1xi32>
+    %next = arith.addi %iv, %one : i32
+    memref.store %next, %i[%z] : memref<1xi32>
+    cf.br ^head
+^done:
+    %r = memref.load %t[%z] : memref<1xi32>
+    func.return %r : i32
+}
+
+// a slot stored on one path only: the other path reads a poison value
+func.func @maybe(%c: i1, %x: i32) -> i32 {
+    %m = memref.alloca() : memref<1xi32>
+    %z = arith.constant 0 : index
+    cf.cond_br %c, ^set, ^join
+^set:
+    memref.store %x, %m[%z] : memref<1xi32>
+    cf.br ^join
+^join:
+    %v = memref.load %m[%z] : memref<1xi32>
+    func.return %v : i32
+}
+
+// a slot used inside a structured loop: promoted once `lower` has made the loop blocks
+func.func @count(%n: index) -> i32 {
+    %m = memref.alloca() : memref<1xi32>
+    %z = arith.constant 0 : index
+    %lb = arith.constant 0 : index
+    %step = arith.constant 1 : index
+    %zero = arith.constant 0 : i32
+    %one = arith.constant 1 : i32
+    memref.store %zero, %m[%z] : memref<1xi32>
+    scf.for %i = %lb to %n step %step {
+        %t = memref.load %m[%z] : memref<1xi32>
+        %u = arith.addi %t, %one : i32
+        memref.store %u, %m[%z] : memref<1xi32>
+    }
+    %r = memref.load %m[%z] : memref<1xi32>
+    func.return %r : i32
 }

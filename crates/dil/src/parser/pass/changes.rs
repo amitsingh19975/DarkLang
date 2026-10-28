@@ -202,7 +202,12 @@ impl<'m> Editor<'m> {
             Some(&known) => known,
             None => {
                 let spelling = self.module.intern_string(name);
-                let dialect_id = self.module.loc_reg.lookup(name, ParseContext::OpBody);
+                // the module's own registry, then the context's (a dialect registered after the
+                // module was made lives only there)
+                let mut dialect_id = self.module.loc_reg.lookup(name, ParseContext::OpBody);
+                if !dialect_id.is_valid() {
+                    dialect_id = ctx.registry.read().lookup(name, ParseContext::OpBody);
+                }
                 let flags = self
                     .module
                     .resolve_dialect(ctx, dialect_id)

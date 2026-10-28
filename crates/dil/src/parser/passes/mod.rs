@@ -45,20 +45,37 @@ use crate::parser::{
 };
 
 /// The first pipeline, written as pass names: check, then optimize what needs no instance.
-pub const OPTIMIZE: &str = "verify-structure, verify-types, mem2reg, simplify";
+pub const OPTIMIZE: &str = "verify-structure, verify-types, simplify";
 
 /// The second pipeline: specialize, apply the optimizing round again to what that made, check.
 pub const SPECIALIZE: &str = "specialize, simplify-instances, verify-dialects";
 
 /// Both, one after the other: the pass names the standard pipeline is written with.
-pub const STANDARD: &str = "verify-structure, verify-types, mem2reg, simplify, specialize, simplify-instances, verify-dialects";
+pub const STANDARD: &str = "verify-structure, verify-types, simplify, specialize, simplify-instances, verify-dialects";
+
+/// The lowering pipeline, after the standard one (`dark --check --lower`): every dialect that can be
+/// lowered is, until none is left (structured control flow becomes blocks and branches), and then the stack slots that are only loaded and stored become
+/// values, which they can only be once every access is in one CFG region.
+pub const LOWER: &str = "lower, mem2reg, simplify, verify-structure, verify-types";
 
 /// The first pipeline: the structure and the types are checked, then the code is optimized as far
-/// as it can be without knowing the types a generic function gets (stack slots become values, the ops
+/// as it can be without knowing the types a generic function gets (the ops
 /// a type parameter does not touch, target selection, constant folding). Nothing is specialized.
 pub fn optimize_pipeline() -> Pipeline {
     let mut pipeline = Pipeline::new(PassTarget::Module);
-    pipeline.add(StructuralVerifyPass).add(TypeVerifyPass).add(Mem2RegPass).add(simplify());
+    pipeline.add(StructuralVerifyPass).add(TypeVerifyPass).add(simplify());
+    pipeline
+}
+
+/// The lowering pipeline (see [`LOWER`]).
+pub fn lower_pipeline() -> Pipeline {
+    let mut pipeline = Pipeline::new(PassTarget::Module);
+    pipeline
+        .add(LowerPass)
+        .add(Mem2RegPass)
+        .add(simplify())
+        .add(StructuralVerifyPass)
+        .add(TypeVerifyPass);
     pipeline
 }
 
@@ -90,7 +107,7 @@ pub fn register_standard(registry: &mut PassRegistry) {
         .register("target-eval", target_eval)
         .register("fold-constants", fold_constants)
         .register("mem2reg", Mem2RegPass::default)
-        .register("lower-scf-to-cf", || LowerPass::new("lower-scf-to-cf", "scf", "cf"))
+        .register("lower", LowerPass::default)
         .register("verify-dialects", DialectVerifyPass::new);
 }
 
@@ -123,6 +140,10 @@ mod tests {
         manager.set_pipeline(standard_pipeline()).keep_going(true);
         let ok = manager.run(&c.ctx, &mut c.module, &consumer, &codes).is_ok();
         (text(&c.ctx, &c.module), flatten(&capture.take()), ok)
+    }
+
+    fn text_of(ctx: &crate::parser::ir::context::Context, module: &Module) -> String {
+        text(ctx, module)
     }
 
     fn text(ctx: &crate::parser::ir::context::Context, module: &Module) -> String {
@@ -401,6 +422,29 @@ mod tests {
         // a field the struct does not have, and a variant the union does not have
         assert!(said(" %t = struct.extract %o, kind : @Option<i32>").contains("kind"));
         assert!(said(" %p = struct.extract %o, payload : @Option<i32>\n %v = union.extract %p, none : union<some: i32>").contains("none"));
+    }
+
+    #[test]
+    fn a_slot_used_in_a_loop_is_promoted_after_the_loop_is_lowered() {
+        let src = "func.func @sum(%n: index) -> i32 {\n %m = memref.alloca() : memref<1xi32>\n %z = arith.constant 0 : index\n %c0 = arith.constant 0 : index\n \
+            %c1 = arith.constant 1 : index\n %zero = arith.constant 0 : i32\n %one = arith.constant 1 : i32\n memref.store %zero, %m[%z] : memref<1xi32>\n \
+            scf.for %i = %c0 to %n step %c1 {\n %t = memref.load %m[%z] : memref<1xi32>\n %u = arith.addi %t, %one : i32\n memref.store %u, %m[%z] : memref<1xi32>\n }\n \
+            %r = memref.load %m[%z] : memref<1xi32>\n func.return %r : i32\n}";
+        // before the lowering the accesses are in a nested region: the slot stays in memory
+        let (text, report, ok) = standard(src, CpuArch::AArch64);
+        assert!(ok, "{report}\n{text}");
+        assert!(text.contains("memref.alloca") && text.contains("scf.for"), "{text}");
+        // after it they are in one CFG region
+        let mut c = run(src);
+        let capture = StringConsumer::new();
+        let consumer: Arc<dyn Consumer> = capture.clone();
+        let codes = dark_lang_diagnostics::code_registry();
+        let mut manager = PassManager::new();
+        manager.set_pipeline(lower_pipeline()).keep_going(true);
+        let ok = manager.run(&c.ctx, &mut c.module, &consumer, &codes).is_ok();
+        let text = text_of(&c.ctx, &c.module);
+        assert!(ok, "{}\n{text}", flatten(&capture.take()));
+        assert!(!text.contains("memref.") && !text.contains("scf."), "{text}");
     }
 
     #[test]
@@ -700,7 +744,7 @@ mod tests {
 
     #[test]
     fn the_standard_pipeline_is_the_two_pipelines_in_a_row() {
-        assert_eq!(optimize_pipeline().describe(), "module(verify-structure, verify-types, mem2reg, simplify)");
+        assert_eq!(optimize_pipeline().describe(), "module(verify-structure, verify-types, simplify)");
         assert_eq!(specialize_pipeline().describe(), "module(specialize, simplify-instances, verify-dialects)");
         let mut registry = PassRegistry::new();
         register_standard(&mut registry);
@@ -708,6 +752,7 @@ mod tests {
             assert_eq!(Pipeline::parse(text, &registry).unwrap().describe(), pipeline.describe());
         }
         assert_eq!(format!("{OPTIMIZE}, {SPECIALIZE}"), STANDARD);
+        assert_eq!(Pipeline::parse(LOWER, &registry).unwrap().describe(), lower_pipeline().describe());
     }
 
     #[test]
@@ -762,7 +807,7 @@ mod tests {
         assert_eq!(parsed.describe(), standard_pipeline().describe());
         assert_eq!(
             parsed.describe(),
-            "module(verify-structure, verify-types, mem2reg, simplify, specialize, simplify-instances, verify-dialects)"
+            "module(verify-structure, verify-types, simplify, specialize, simplify-instances, verify-dialects)"
         );
     }
 
@@ -772,7 +817,7 @@ mod tests {
         register_standard(&mut registry);
         let mut pipeline = Pipeline::parse(STANDARD, &registry).unwrap();
         pipeline.verify_each(&|| Box::new(crate::parser::verify::TypeVerifyPass));
-        assert_eq!(pipeline.describe(), "module(verify-structure, verify-types, mem2reg, verify-types, simplify, verify-types, specialize, verify-types, simplify-instances, verify-types, verify-dialects)");
+        assert_eq!(pipeline.describe(), "module(verify-structure, verify-types, simplify, verify-types, specialize, verify-types, simplify-instances, verify-types, verify-dialects)");
     }
 
     /// `simplify` is the two stages in one walk: it must leave what the three left, one after the other.

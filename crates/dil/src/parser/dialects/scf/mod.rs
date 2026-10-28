@@ -62,6 +62,10 @@ impl IrDialect for ScfDialect {
         Some(self)
     }
 
+    fn lowers_to(&self) -> &'static [&'static str] {
+        &["cf"]
+    }
+
     fn lowering_patterns(&self, to: &str, patterns: &mut crate::parser::rewrite::PatternSet) -> bool {
         if to != "cf" {
             return false;

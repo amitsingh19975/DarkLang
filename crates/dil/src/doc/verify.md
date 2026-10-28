@@ -6,7 +6,6 @@
  first pipeline   (optimize, without specializing)
 verify-structure   what holds of any IR
 verify-types       every value has a type; ops and returns against their descriptions
-mem2reg            a one-element stack slot only loaded and stored becomes SSA values (block arguments where paths meet, `ub.poison` where no store reaches)
 simplify           target selection and constant folding, on what needs no instance
 
  second pipeline  (specialize, then the first round again)
@@ -24,19 +23,33 @@ the part that grows (`cse` and `dce` go in the round both pipelines share).
 
 ## Lowering
 
-A lowering turns the ops of one dialect into ops of a simpler one, and fails if any are left. It is a
-pass by name, not part of the standard pipeline yet: `--pipeline 'lower-scf-to-cf, verify-structure'`.
+A lowering turns the ops of one dialect into ops of simpler ones. What a dialect lowers into may be
+lowered in turn (`affine` into `scf`, `scf` into `cf`), so the `lower` pass goes on until nothing
+is left to lower: each round it collects the rewrites of every dialect the module still has that can
+be lowered, applies them once, and looks again. `--check --lower` runs the lowering pipeline after
+the standard one:
 
 ```text
-lower-scf-to-cf   scf.for and scf.while become blocks and branches; the values a loop carries are block arguments
+lower, mem2reg, simplify, verify-structure, verify-types
 ```
 
-Each dialect owns its rewrites (`IrDialect::lowering_patterns(to, patterns)`), and `LowerPass` runs them
-through `apply_conversion` (`parser::rewrite`): the patterns once, with no folding or cleanup, then an
-error (`E161`) for every op of the dialect that is still there. The patterns build with the `Rewriter`:
-`create_block`, `add_block_arg`, `inline_region_after` (move a region's blocks into the parent
-region), `split_block`, `create_at_end`, and `OpSpec::successor` for branches. An `scf.for` compares its
-counter signed (`slt`).
+A dialect takes part by naming what it lowers to (`IrDialect::lowers_to`, the preferred first; none
+means its ops are what a backend takes) and giving the rewrites (`lowering_patterns(to, patterns)`).
+`scf` lowers to `cf`: `scf.for` and `scf.while` become blocks and branches, and the values a loop
+carries are block arguments. The pass fails with `E161` for each op that is left when a round changes
+nothing (a `scf.yield` outside a loop has nothing to lower it), and when it has gone on for more rounds
+than a chain of dialects is long (two dialects that lower into each other never end).
+
+`mem2reg` comes after the lowering because it only sees accesses that are in one CFG region: a slot
+loaded and stored inside an `scf.for` body is in a nested region, and stays in memory until the loop
+is blocks and branches. It turns a one-element stack slot (`memref.alloca` of one element) that is only
+loaded and stored into SSA values: a block argument where paths meet, a `ub.poison` where no store
+reaches a load. A slot that is passed on, or whose address is stored, stays.
+
+The rewrites are built with the `Rewriter` and run by `apply_patterns_once` (`parser::rewrite`), once,
+with no folding or cleanup: `create_block`, `add_block_arg`, `inline_region_after` (move a region's
+blocks into the parent region), `split_block`, `create_at_end`, and `OpSpec::successor` for branches.
+An `scf.for` compares its counter signed (`slt`).
 
 `simplify` is two passes run as one walk: `target-eval` (`target.if` chains, and a function whose
 `target` attribute does not hold) and `fold-constants` (arithmetic on constants). Each stays

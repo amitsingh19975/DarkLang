@@ -80,9 +80,17 @@ pub trait IrDialect: std::fmt::Debug + Send + Sync + 'static {
         None
     }
 
-    /// Adds to `patterns` the rewrites that turn this dialect's ops into ops of dialect `to`
-    /// (`scf` lowering to `cf`). Returns false when the dialect does not lower to `to`. The
-    /// `lower-<from>-to-<to>` passes run them; each pattern removes the op it is rooted at.
+    /// The dialects this one can be lowered into, the one to prefer first; empty when it is not
+    /// lowered (its ops are what a backend takes). The `lower` pass lowers every dialect that
+    /// names one here, over and over, until no op of such a dialect is left: what `scf` lowers
+    /// to may itself be lowered further.
+    fn lowers_to(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// Adds to `patterns` the rewrites that turn this dialect's ops into ops of dialect `to` (one
+    /// of [`Self::lowers_to`]). Returns false when the dialect does not lower to `to`. Each
+    /// pattern removes the op it is rooted at.
     fn lowering_patterns(&self, _to: &str, _patterns: &mut crate::parser::rewrite::PatternSet) -> bool {
         false
     }

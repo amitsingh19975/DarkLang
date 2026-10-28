@@ -69,18 +69,16 @@ pub struct ConversionResult {
     pub remaining: usize,
 }
 
-/// Applies `patterns` under `root` and reports every op `target` calls illegal that is still
-/// there. Fails if there is one.
-pub fn apply_conversion(
-    cx: &mut PassCx<'_>,
-    root: OpId,
-    target: &ConversionTarget,
-    patterns: PatternSet,
-) -> PassResult<ConversionResult> {
+/// Applies `patterns` under `root` once, with no folding and no cleanup, and returns how many
+/// applied. What `target` calls illegal may well be left (a step of a lowering that goes on).
+pub fn apply_patterns_once(cx: &mut PassCx<'_>, root: OpId, patterns: PatternSet) -> PassResult<usize> {
     let frozen = patterns.freeze(cx.module());
     let config = GreedyConfig { fold: false, erase_trivially_dead: false, reseed: false, ..GreedyConfig::default() };
-    let done = apply_patterns_greedily(cx, root, &frozen, None, &config)?;
+    Ok(apply_patterns_greedily(cx, root, &frozen, None, &config)?.applications)
+}
 
+/// Reports (`E161`) every op under `root` that `target` calls illegal, and returns how many.
+pub fn report_illegal(cx: &PassCx<'_>, root: OpId, target: &ConversionTarget) -> usize {
     let module = cx.module();
     let left: Vec<(OpId, &'static str)> = ops_under(module, root)
         .into_iter()
@@ -92,8 +90,21 @@ pub fn apply_conversion(
     for &(op, name) in &left {
         cx.diagnostics().error_at(op, NoLowering::diag(name, &target.to));
     }
-    let result = ConversionResult { applications: done.applications, remaining: left.len() };
-    if left.is_empty() { Ok(result) } else { Err(PassFailure) }
+    left.len()
+}
+
+/// Applies `patterns` under `root` and reports every op `target` calls illegal that is still
+/// there. Fails if there is one.
+pub fn apply_conversion(
+    cx: &mut PassCx<'_>,
+    root: OpId,
+    target: &ConversionTarget,
+    patterns: PatternSet,
+) -> PassResult<ConversionResult> {
+    let applications = apply_patterns_once(cx, root, patterns)?;
+    let remaining = report_illegal(cx, root, target);
+    let result = ConversionResult { applications, remaining };
+    if remaining == 0 { Ok(result) } else { Err(PassFailure) }
 }
 
 #[cfg(test)]

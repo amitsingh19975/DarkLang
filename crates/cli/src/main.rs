@@ -21,7 +21,7 @@ use dark_lang_dil::{
         convert::convert_with,
         cst::{parallel::ParallelConfig, parse_cst_with},
         ir::{context::Context, dumper::Writer},
-        passes::{STANDARD, register_standard},
+        passes::{LOWER, STANDARD, register_standard},
         pass::{PassManager, PassRegistry, Pipeline},
     },
 };
@@ -149,6 +149,11 @@ struct Args {
     /// program compiled whole; leave it off for a library).
     #[arg(long, default_value_t = false)]
     erase_generics: bool,
+
+    /// With `--check`: after the checks, lower structured control flow to blocks and branches and
+    /// turn the stack slots that are only loaded and stored into values.
+    #[arg(long, default_value_t = false)]
+    lower: bool,
 
     /// Check the types after every pass, so a pass that breaks them is the one named.
     #[arg(long, default_value_t = false)]
@@ -285,7 +290,9 @@ fn main() {
         //    finishes the hooks when it is done, so they are finished here only if it did not run.
         let mut passes_ran = false;
         if !has_error {
-            if let Some(text) = args.pipeline.as_deref().or(args.check.then_some(STANDARD)) {
+            let lowered = format!("{STANDARD}, {LOWER}");
+            let standard = if args.lower { lowered.as_str() } else { STANDARD };
+            if let Some(text) = args.pipeline.as_deref().or(args.check.then_some(standard)) {
                 let mut registry = PassRegistry::new();
                 register_standard(&mut registry);
                 let unspecialized = args.no_specialize.then(|| text.replace("specialize, simplify-instances, ", ""));
