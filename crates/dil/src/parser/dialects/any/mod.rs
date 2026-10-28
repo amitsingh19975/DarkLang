@@ -16,19 +16,19 @@
 
 use crate::parser::{
     cst::dialect::IrCstParser,
+    declarative::{Declarative, declarative_dialect},
     ir::{
         dialect::{dialect::IrDialect, match_rule::MatchRule},
         flags::OpFlags,
     },
 };
 
-mod convert;
-mod cst_parser;
-mod dump;
-mod verify;
+mod specs;
 
 #[derive(Debug, Default)]
 pub struct AnyDialect;
+
+declarative_dialect!(AnyDialect, specs::find);
 
 impl IrDialect for AnyDialect {
     fn name(&self) -> &'static str {
@@ -44,12 +44,11 @@ impl IrDialect for AnyDialect {
     }
 
     fn op_flags(&self, name: &str) -> OpFlags {
-        match name {
-            "any.make" | "any.is" => OpFlags::PURE,
-            // an `any` that holds another type is a mistake the program made at run time
-            "any.extract" => OpFlags::MAY_TRAP,
-            _ => OpFlags::empty(),
-        }
+        self.spec(name).map_or(OpFlags::empty(), |spec| spec.flags)
+    }
+
+    fn op_spec(&self, name: &str) -> Option<&'static crate::parser::declarative::OpSpec> {
+        specs::find(name)
     }
 
     fn as_cst_parser(&self) -> Option<&dyn IrCstParser> {
@@ -60,10 +59,6 @@ impl IrDialect for AnyDialect {
         Some(self)
     }
 
-    fn as_type_verifier(&self) -> Option<&dyn crate::parser::verify::TypeVerify> {
-        Some(self)
-    }
-
     fn dump(
         &self,
         writer: &mut crate::parser::ir::dumper::Writer<'_>,
@@ -71,6 +66,6 @@ impl IrDialect for AnyDialect {
         module: &crate::parser::ir::module::Module,
         item: crate::parser::ir::dumper::DumpItem<'_>,
     ) -> Option<std::fmt::Result> {
-        dump::dump(writer, ctx, module, item)
+        crate::parser::declarative::dump_item(writer, ctx, module, item, specs::find)
     }
 }

@@ -15,6 +15,16 @@ pub enum Constraint {
     I1Like,
     /// `index`.
     Index,
+    /// `ptr`.
+    Ptr,
+    /// A `memref` of any shape.
+    Memref,
+    /// `any`.
+    AnyValue,
+    /// A type with a size: not a function type, and not one that is unresolved.
+    Sized,
+    /// A [`Self::Sized`] type that is not an `any` itself: what an `any` can hold.
+    Boxable,
 }
 
 /// Where the type of an operand or result comes from.
@@ -32,6 +42,10 @@ pub enum TypeRule {
     Index,
     /// Always `i1`.
     I1,
+    /// Always `ptr`.
+    Ptr,
+    /// Always `any`.
+    AnyTy,
 }
 
 /// How many values an operand entry takes.
@@ -56,6 +70,19 @@ pub struct OperandSpec {
 pub struct ResultSpec {
     pub name: &'static str,
     pub ty: TypeRule,
+    /// What the result type must be, for a type that is written in the format (`TypeRule::Free`).
+    pub constraint: Constraint,
+}
+
+/// A type that is part of the op's syntax but belongs to no operand or result: it is kept in an
+/// attribute (`ptr.offset %p, %n : i32` steps over `i32`s; `any.is %a : any to i32` asks about one).
+/// The format names it as `type($name)`, like any other type.
+#[derive(Debug)]
+pub struct TypeAttrSpec {
+    pub name: &'static str,
+    /// The attribute that holds the type.
+    pub attr: &'static str,
+    pub constraint: Constraint,
 }
 
 /// A declaratively described op.
@@ -82,6 +109,8 @@ pub struct OpSpec {
     pub flags: OpFlags,
     /// Attributes that are part of the syntax, not shown in `attr-dict`.
     pub hidden: &'static [&'static str],
+    /// Types the op names that are neither operand nor result types.
+    pub type_attrs: &'static [TypeAttrSpec],
 }
 
 /// A dialect that describes (some of) its ops with [`OpSpec`]s.

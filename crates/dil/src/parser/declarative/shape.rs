@@ -57,14 +57,43 @@ pub fn bool_like(cx: &OpConv, ty: TypeId) -> TypeId {
     }
 }
 
+/// The constraints that ask about the type itself, not its element: `None` for the others. A type
+/// that is not known yet satisfies them.
+pub fn structural(constraint: Constraint, ty: Option<&Type>) -> Option<bool> {
+    let sized = !matches!(ty, Some(Type::Func(_) | Type::Pending | Type::Poison));
+    Some(match constraint {
+        Constraint::Ptr => ty.is_none() || matches!(ty, Some(Type::Ptr)),
+        Constraint::Memref => ty.is_none() || matches!(ty, Some(Type::Memref { .. })),
+        Constraint::AnyValue => ty.is_none() || matches!(ty, Some(Type::Any)),
+        Constraint::Sized => sized,
+        Constraint::Boxable => sized && !matches!(ty, Some(Type::Any)),
+        _ => return None,
+    })
+}
+
 impl Constraint {
     pub fn holds(self, cx: &OpConv, ty: TypeId) -> bool {
+        if let Some(yes) = structural(self, cx.type_of(ty).as_ref()) {
+            return yes;
+        }
         match self {
             Constraint::Any => true,
             Constraint::IntLike => is_int_like(cx, ty),
             Constraint::FloatLike => is_float_like(cx, ty),
             Constraint::I1Like => is_i1_like(cx, ty),
             Constraint::Index => matches!(cx.type_of(ty), Some(Type::Index)),
+            _ => true,
+        }
+    }
+
+    /// A message of its own for a type this constraint rejects, where the general "must be …,
+    /// found …" is not what the reader needs.
+    pub fn custom_diag(self, shown: &str) -> Option<dark_lang_diagnostics::errors::Diag> {
+        use dark_lang_diagnostics::errors::diganostic_error::{NotBoxable, NotLoadable};
+        match self {
+            Constraint::Sized => Some(NotLoadable::diag(shown)),
+            Constraint::Boxable => Some(NotBoxable::diag(shown)),
+            _ => None,
         }
     }
 
@@ -86,6 +115,11 @@ impl Constraint {
             Constraint::FloatLike => "a float type",
             Constraint::I1Like => "i1",
             Constraint::Index => "index",
+            Constraint::Ptr => "ptr",
+            Constraint::Memref => "a memref",
+            Constraint::AnyValue => "any",
+            Constraint::Sized => "a type with a size",
+            Constraint::Boxable => "a type an any can hold",
         }
     }
 }

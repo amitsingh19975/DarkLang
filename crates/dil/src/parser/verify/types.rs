@@ -20,7 +20,7 @@ use dark_lang_diagnostics::{
 };
 use dark_lang_diagnostics::errors::diganostic_error::{
     OperandTypeMismatch, ResultArityMismatch, ResultTypeMismatch, ReturnArityMismatch, ReturnTypeMismatch,
-    TraitNotGuaranteed, UnexpectedOperandCount, UntypedValue, ReturnDeclaredHere,
+    TraitNotGuaranteed, TypeMismatch, UnexpectedOperandCount, UntypedValue, ReturnDeclaredHere,
 };
 use dark_lang_common::index::Index;
 use rayon::prelude::*;
@@ -113,10 +113,15 @@ impl<'a> TypeEnv<'a> {
             Constraint::FloatLike => (FLOAT, None, "float"),
             Constraint::I1Like => (INT, Some(Exact::I1), "i1"),
             Constraint::Index => (INT, Some(Exact::Index), "index"),
-            Constraint::Any => return,
+            _ => return,
         };
         let op = self.current.get();
         needs.push(Need { var: *var, op, arm: innermost_arm(self.module, op), kinds, exact, word });
+    }
+
+    /// `ty` with the parameters this environment binds replaced by their types.
+    pub fn resolve(&self, ty: TypeId) -> TypeId {
+        self.bindings.map_or(ty, |b| subst(self.ctx, ty, b))
     }
 
     /// The type of `value` here.
@@ -153,6 +158,9 @@ impl<'a> TypeEnv<'a> {
     }
 
     fn answer(&self, constraint: Constraint, ty: TypeId) -> Satisfaction {
+        if let Some(yes) = crate::parser::declarative::shape::structural(constraint, self.ctx.get_type(ty)) {
+            return if yes { Satisfaction::Yes } else { Satisfaction::No };
+        }
         // the common case first, with no table and no search for what a parameter is known to be:
         // a type that is not a parameter answers from its own kind
         let elem = element(self.ctx, ty);
@@ -171,6 +179,7 @@ impl<'a> TypeEnv<'a> {
                 Constraint::FloatLike => float,
                 Constraint::I1Like => i1,
                 Constraint::Index => index,
+                _ => true,
             };
             return if yes { Satisfaction::Yes } else { Satisfaction::No };
         }
@@ -188,6 +197,7 @@ impl<'a> TypeEnv<'a> {
                 },
                 _ => Satisfaction::No,
             },
+            _ => Satisfaction::Yes,
         }
     }
 
@@ -205,7 +215,11 @@ impl<'a> TypeEnv<'a> {
                 return Some(TraitNotGuaranteed::diag(name, op_name, needed, &declared));
             }
         }
-        Some(OperandTypeMismatch::diag(operand, op_name, constraint.describe(), &self.show(ty)))
+        let shown = self.show(ty);
+        if let Some(diag) = constraint.custom_diag(&shown) {
+            return Some(diag);
+        }
+        Some(OperandTypeMismatch::diag(operand, op_name, constraint.describe(), &shown))
     }
 }
 
@@ -439,11 +453,34 @@ fn spec_findings(env: &TypeEnv<'_>, op: OpId, spec: &OpSpec, out: &mut Vec<Findi
             TypeRule::Element(n) => named(n).map(|t| element(ctx, t)),
             TypeRule::Index => Some(ctx.intern_type(Type::Index)),
             TypeRule::I1 => Some(ctx.intern_type(Type::Integer(1))),
+            TypeRule::Ptr => Some(ctx.intern_type(Type::Ptr)),
+            TypeRule::AnyTy => Some(ctx.intern_type(Type::Any)),
         };
         if let Some(expected) = expected {
             if expected != actual {
                 report(ResultTypeMismatch::diag(i, spec.name, &env.show(expected), &env.show(actual)));
             }
+        } else if r.constraint != Constraint::Any && env.satisfies(r.constraint, actual) == Satisfaction::No {
+            // a result type the format writes, which its constraint does not accept
+            let shown = env.show(actual);
+            report(r.constraint.custom_diag(&shown).unwrap_or_else(|| {
+                ResultTypeMismatch::diag(i, spec.name, r.constraint.describe(), &shown)
+            }));
+        }
+    }
+
+    // the types the op names that belong to no value
+    for attr in spec.type_attrs {
+        let key = module.attr_key(attr.attr);
+        let Some(AttrValue::Dict(items, _)) = ctx.get_attr(data.attrs) else { continue };
+        let Some((_, value)) = items.iter().find(|(k, _)| *k == key) else { continue };
+        let Some(AttrValue::Type(ty, _)) = ctx.get_attr(*value) else { continue };
+        let ty = env.resolve(*ty);
+        if attr.constraint != Constraint::Any && env.satisfies(attr.constraint, ty) == Satisfaction::No {
+            let shown = env.show(ty);
+            report(attr.constraint.custom_diag(&shown).unwrap_or_else(|| {
+                TypeMismatch::diag("the type", spec.name, &shown, attr.constraint.describe())
+            }));
         }
     }
 }

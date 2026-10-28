@@ -20,16 +20,15 @@
 
 use crate::parser::{
     cst::dialect::IrCstParser,
+    declarative::Declarative,
     ir::{
         dialect::{dialect::IrDialect, match_rule::MatchRule},
         flags::OpFlags,
     },
 };
 
-mod convert;
-mod cst_parser;
-mod dump;
-mod verify;
+mod bridge;
+mod specs;
 
 pub(crate) const OPS: &[&str] = &[
     "ptr.null",
@@ -45,6 +44,12 @@ pub(crate) const OPS: &[&str] = &[
 #[derive(Debug, Default)]
 pub struct PtrDialect;
 
+impl Declarative for PtrDialect {
+    fn spec(&self, name: &str) -> Option<&'static crate::parser::declarative::OpSpec> {
+        specs::find(name)
+    }
+}
+
 impl IrDialect for PtrDialect {
     fn name(&self) -> &'static str {
         "ptr"
@@ -59,14 +64,16 @@ impl IrDialect for PtrDialect {
     }
 
     fn op_flags(&self, name: &str) -> OpFlags {
-        match name {
-            "ptr.null" | "ptr.offset" | "ptr.to_int" | "ptr.from_int" | "ptr.from_memref" | "ptr.to_memref" => {
-                OpFlags::PURE
-            }
-            "ptr.load" => OpFlags::MAY_LOAD | OpFlags::MAY_TRAP,
-            "ptr.store" => OpFlags::MAY_STORE | OpFlags::MAY_TRAP,
-            _ => OpFlags::empty(),
+        match self.spec(name) {
+            Some(spec) => spec.flags,
+            // the view is the address and the sizes: nothing is read or written
+            None if name == "ptr.to_memref" => OpFlags::PURE,
+            None => OpFlags::empty(),
         }
+    }
+
+    fn op_spec(&self, name: &str) -> Option<&'static crate::parser::declarative::OpSpec> {
+        specs::find(name)
     }
 
     fn as_cst_parser(&self) -> Option<&dyn IrCstParser> {
@@ -88,6 +95,7 @@ impl IrDialect for PtrDialect {
         module: &crate::parser::ir::module::Module,
         item: crate::parser::ir::dumper::DumpItem<'_>,
     ) -> Option<std::fmt::Result> {
-        dump::dump(writer, ctx, module, item)
+        crate::parser::declarative::dump_item(writer, ctx, module, item, specs::find)
+            .or_else(|| bridge::dump(writer, ctx, module, item))
     }
 }

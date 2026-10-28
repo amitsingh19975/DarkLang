@@ -40,19 +40,21 @@ const X: OperandSpec = OperandSpec {
 static NEG: OpSpec = OpSpec {
     name: "decl.neg",
     operands: &[X],
-    results: &[ResultSpec { name: "r", ty: TypeRule::Same("x") }],
+    results: &[ResultSpec { name: "r", ty: TypeRule::Same("x"), constraint: Constraint::Any }],
     format: "$x attr-dict : type($x)",
     flags: OpFlags::PURE,
     hidden: &[],
+    type_attrs: &[],
 };
 
 static CAST: OpSpec = OpSpec {
     name: "decl.cast",
     operands: &[OperandSpec { name: "in", ..X }],
-    results: &[ResultSpec { name: "out", ty: TypeRule::Free }],
+    results: &[ResultSpec { name: "out", ty: TypeRule::Free, constraint: Constraint::Any }],
     format: "$in : type($in) to type($out)",
     flags: OpFlags::PURE,
     hidden: &[],
+    type_attrs: &[],
 };
 
 static CMP: OpSpec = OpSpec {
@@ -63,10 +65,11 @@ static CMP: OpSpec = OpSpec {
         constraint: Constraint::IntLike,
         ty: TypeRule::Free,
     }],
-    results: &[ResultSpec { name: "r", ty: TypeRule::BoolLike("ab") }],
+    results: &[ResultSpec { name: "r", ty: TypeRule::BoolLike("ab"), constraint: Constraint::Any }],
     format: "$ab : type($ab)",
     flags: OpFlags::PURE,
     hidden: &[],
+    type_attrs: &[],
 };
 
 static LOAD: OpSpec = OpSpec {
@@ -80,10 +83,11 @@ static LOAD: OpSpec = OpSpec {
             ty: TypeRule::Index,
         },
     ],
-    results: &[ResultSpec { name: "r", ty: TypeRule::Element("m") }],
+    results: &[ResultSpec { name: "r", ty: TypeRule::Element("m"), constraint: Constraint::Any }],
     format: "$m[$idx] : type($m)",
     flags: OpFlags::MAY_LOAD,
     hidden: &[],
+    type_attrs: &[],
 };
 
 static PUT: OpSpec = OpSpec {
@@ -102,15 +106,17 @@ static PUT: OpSpec = OpSpec {
     format: "$v into $m[$idx] : type($m)",
     flags: OpFlags::MAY_STORE,
     hidden: &[],
+    type_attrs: &[],
 };
 
 static IDX: OpSpec = OpSpec {
     name: "decl.idx",
     operands: &[OperandSpec { name: "i", constraint: Constraint::Index, ..X }],
-    results: &[ResultSpec { name: "r", ty: TypeRule::Index }],
+    results: &[ResultSpec { name: "r", ty: TypeRule::Index, constraint: Constraint::Any }],
     format: "$i : type($i)",
     flags: OpFlags::PURE,
     hidden: &[],
+    type_attrs: &[],
 };
 
 static SUM: OpSpec = OpSpec {
@@ -121,10 +127,11 @@ static SUM: OpSpec = OpSpec {
         constraint: Constraint::IntLike,
         ty: TypeRule::Free,
     }],
-    results: &[ResultSpec { name: "r", ty: TypeRule::Same("xs") }],
+    results: &[ResultSpec { name: "r", ty: TypeRule::Same("xs"), constraint: Constraint::Any }],
     format: "$xs : type($xs)",
     flags: OpFlags::PURE,
     hidden: &[],
+    type_attrs: &[],
 };
 
 static FN: OpSpec = OpSpec {
@@ -135,10 +142,11 @@ static FN: OpSpec = OpSpec {
         constraint: Constraint::Any,
         ty: TypeRule::Free,
     }],
-    results: &[ResultSpec { name: "r", ty: TypeRule::Free }],
+    results: &[ResultSpec { name: "r", ty: TypeRule::Free, constraint: Constraint::Any }],
     format: "( $args ) : type($args) -> type($r)",
     flags: OpFlags::empty(),
     hidden: &[],
+    type_attrs: &[],
 };
 
 static ALL: &[&OpSpec] = &[&NEG, &CAST, &CMP, &LOAD, &PUT, &IDX, &SUM, &FN];

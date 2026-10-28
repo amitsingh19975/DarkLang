@@ -26,10 +26,11 @@ macro_rules! binary {
         static $ident: OpSpec = OpSpec {
             name: $name,
             operands: &[OperandSpec { constraint: $constraint, ..TWO }],
-            results: &[ResultSpec { name: "result", ty: TypeRule::Same("operands") }],
+            results: &[ResultSpec { name: "result", ty: TypeRule::Same("operands"), constraint: Constraint::Any }],
             format: "$operands attr-dict : type($operands)",
             flags: $flags,
             hidden: &[],
+            type_attrs: &[],
         };
     )*};
 }
@@ -77,10 +78,12 @@ static NEGF: OpSpec = OpSpec {
     results: &[ResultSpec {
         name: "result",
         ty: TypeRule::Same("operand"),
+        constraint: Constraint::Any,
     }],
     format: "$operand attr-dict : type($operand)",
     flags: OpFlags::PURE,
     hidden: &[],
+    type_attrs: &[],
 };
 
 pub(super) static ALL: &[&OpSpec] = &[

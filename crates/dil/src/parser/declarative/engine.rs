@@ -5,7 +5,7 @@
 use ahash::AHashMap as HashMap;
 use std::fmt;
 
-use dark_lang_diagnostics::errors::diganostic_error::UnexpectedOperandCount;
+use dark_lang_diagnostics::errors::diganostic_error::{TypeMismatch, UnexpectedOperandCount};
 
 use crate::{
     lexer::tokens::IrTokenKind,
@@ -17,6 +17,7 @@ use crate::{
             parser::Parser,
         },
         ir::{
+            attr::AttrValue,
             context::Context,
             dumper::Writer,
             ids::TypeId,
@@ -183,7 +184,11 @@ pub fn convert(cx: &mut OpConv, spec: &OpSpec) {
         if let Some(ty) = ty {
             if !o.constraint.holds(cx, ty) {
                 let at = cx.at();
-                let diag = cx.trait_mismatch(spec.name, o.constraint.trait_word(), o.constraint.describe(), ty);
+                let shown = cx.type_string(ty);
+                let diag = match o.constraint.custom_diag(&shown) {
+                    Some(diag) => diag,
+                    None => cx.trait_mismatch(spec.name, o.constraint.trait_word(), o.constraint.describe(), ty),
+                };
                 cx.error(at, diag);
             }
         }
@@ -192,6 +197,21 @@ pub fn convert(cx: &mut OpConv, spec: &OpSpec) {
 
     if let Some(dict) = cx.find(NodeKind::AttrDict) {
         cx.attrs_from(dict);
+    }
+
+    // the types that belong to no value are kept in attributes
+    for ta in spec.type_attrs {
+        let Some(&ty) = written.get(ta.name) else { continue };
+        if !ta.constraint.holds(cx, ty) {
+            let (at, shown) = (cx.at(), cx.type_string(ty));
+            let diag = ta
+                .constraint
+                .custom_diag(&shown)
+                .unwrap_or_else(|| TypeMismatch::diag("the type", spec.name, &shown, ta.constraint.describe()));
+            cx.error(at, diag);
+        }
+        let attr = cx.type_attr(ty);
+        cx.set_attr(ta.attr, attr);
     }
 
     for ((o, nodes), ty) in values.iter().zip(&expected) {
@@ -215,7 +235,17 @@ pub fn convert(cx: &mut OpConv, spec: &OpSpec) {
     let mut tys = Vec::new();
     for r in spec.results {
         match resolve(r.name, cx) {
-            Some(t) => tys.push(t),
+            Some(t) => {
+                // a type the format writes must be one the result accepts
+                if r.ty == TypeRule::Free && !r.constraint.holds(cx, t) {
+                    let (at, shown) = (cx.at(), cx.type_string(t));
+                    let diag = r.constraint.custom_diag(&shown).unwrap_or_else(|| {
+                        TypeMismatch::diag("the result", spec.name, &shown, r.constraint.describe())
+                    });
+                    cx.error(at, diag);
+                }
+                tys.push(t)
+            }
             None => return, // a type was missing: the parser reported it
         }
     }
@@ -247,6 +277,8 @@ fn resolve_type(
         TypeRule::Element(n) => element(cx, of(n)?),
         TypeRule::Index => cx.intern_type(Type::Index),
         TypeRule::I1 => cx.intern_type(Type::Integer(1)),
+        TypeRule::Ptr => cx.intern_type(Type::Ptr),
+        TypeRule::AnyTy => cx.intern_type(Type::Any),
     })
 }
 
@@ -295,9 +327,20 @@ pub fn dump(
             let first = op.operands.get(r.start)?;
             return Some(module.value(first.value).ty);
         }
+        if let Some(ta) = spec.type_attrs.iter().find(|t| t.name == name) {
+            let key = module.attr_key(ta.attr);
+            let AttrValue::Dict(items, _) = ctx.get_attr(op.attrs)? else { return None };
+            let (_, value) = items.iter().find(|(k, _)| *k == key)?;
+            return match ctx.get_attr(*value)? {
+                AttrValue::Type(ty, _) => Some(*ty),
+                _ => None,
+            };
+        }
         let i = spec.results.iter().position(|r| r.name == name)?;
         Some(module.value(op.results[i].0).ty)
     };
+    // the attributes that are part of the syntax are not shown again in the dictionary
+    let hidden: Vec<&str> = spec.hidden.iter().copied().chain(spec.type_attrs.iter().map(|t| t.attr)).collect();
 
     let items: Vec<Item> = compile(spec.format);
     // every type the format prints must exist
@@ -323,11 +366,24 @@ pub fn dump(
                         w.write_type(ctx, module, t)?;
                     }
                 }
-                Elem::AttrDict => w.write_extra_attrs(ctx, module, op.attrs, spec.hidden, " ")?,
+                Elem::AttrDict => w.write_extra_attrs(ctx, module, op.attrs, &hidden, " ")?,
                 Elem::Punct(_, text) => w.write_str(text)?,
                 Elem::Keyword(k) => w.write_str(k)?,
             }
         }
         Ok(())
     })())
+}
+
+/// [`dump`] for a dialect whose `IrDialect::dump` prints ops from their specs: `None` for anything
+/// that is not an operation with one.
+pub fn dump_item(
+    w: &mut Writer<'_>,
+    ctx: &Context,
+    module: &Module,
+    item: crate::parser::ir::dumper::DumpItem<'_>,
+    find: fn(&str) -> Option<&'static OpSpec>,
+) -> Option<fmt::Result> {
+    let crate::parser::ir::dumper::DumpItem::Operation(op) = item else { return None };
+    dump(w, ctx, module, op, find(module.get_string(op.name))?)
 }
