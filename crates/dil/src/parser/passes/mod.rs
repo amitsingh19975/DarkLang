@@ -26,9 +26,11 @@
 mod const_fold;
 mod erase_generics;
 mod inline;
+mod licm;
 mod lower;
 mod memref_types;
 mod mem2reg;
+mod mem_opt;
 mod ownership;
 mod promote;
 mod simplify;
@@ -41,7 +43,9 @@ mod target_eval;
 pub use const_fold::{ArithFolder, fold_constants};
 pub use erase_generics::EraseGenericsPass;
 pub use inline::InlinePass;
+pub use licm::LicmPass;
 pub use lower::LowerPass;
+pub use mem_opt::MemOptPass;
 pub use promote::PromoteAllocsPass;
 pub use simplify_cfg::SimplifyCfgPass;
 pub use symbol_dce::SymbolDcePass;
@@ -72,7 +76,7 @@ pub const STANDARD: &str =
 /// is lowered until none is left (structured control flow becomes blocks and branches), then the stack
 /// slots that are only loaded and stored become values, which they can only be once every access is in
 /// one CFG region, and last `memref` becomes `ptr` (what was not promoted).
-pub const LOWER: &str = "lower-control, inline, simplify-cfg, promote-allocs, mem2reg, lower, convert-memref-types, sroa, strip-ownership, simplify, simplify-cfg, symbol-dce, verify-structure, verify-types";
+pub const LOWER: &str = "licm, lower-control, inline, simplify-cfg, promote-allocs, mem2reg, mem-opt, lower, convert-memref-types, sroa, strip-ownership, simplify, simplify-cfg, symbol-dce, verify-structure, verify-types";
 
 /// The first pipeline: the structure and the types are checked, then the code is optimized as far
 /// as it can be without knowing the types a generic function gets (the ops
@@ -91,11 +95,13 @@ pub fn optimize_pipeline() -> Pipeline {
 pub fn lower_pipeline() -> Pipeline {
     let mut pipeline = Pipeline::new(PassTarget::Module);
     pipeline
+        .add(LicmPass)
         .add(LowerPass::control())
         .add(InlinePass::default())
         .add(SimplifyCfgPass)
         .add(PromoteAllocsPass::default())
         .add(Mem2RegPass)
+        .add(MemOptPass)
         .add(LowerPass::default())
         .add(ConvertMemrefTypesPass)
         .add(SroaPass)
@@ -140,8 +146,10 @@ pub fn register_standard(registry: &mut PassRegistry) {
         .register("fold-constants", fold_constants)
         .register("mem2reg", Mem2RegPass::default)
         .register("lower", LowerPass::default)
+        .register("licm", LicmPass::default)
         .register("inline", InlinePass::default)
         .register("sroa", SroaPass::default)
+        .register("mem-opt", MemOptPass::default)
         .register("symbol-dce", SymbolDcePass::default)
         .register("promote-allocs", PromoteAllocsPass::default)
         .register("simplify-cfg", SimplifyCfgPass::default)

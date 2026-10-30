@@ -541,6 +541,15 @@ mod tests {
     }
 
     #[test]
+    fn a_memref_carried_round_a_loop_is_its_descriptor_in_the_loop_blocks() {
+        let src = format!("{RUNTIME}func.func @f(%n: index, %m: memref<4xi32>) -> memref<4xi32> {{\n %c0 = arith.constant 0 : index\n %c1 = arith.constant 1 : index\n \
+            %r = scf.for %i = %c0 to %n step %c1 iter_args(%a = %m) -> (memref<4xi32>) {{\n scf.yield %a : memref<4xi32>\n }}\n func.return %r : memref<4xi32>\n}}");
+        let (text, report, ok) = lowered(&src, "lower-control, lower, convert-memref-types, sroa, simplify, verify-structure, verify-types");
+        assert!(ok, "{report}\n{text}");
+        assert!(!text.contains("memref"), "{text}");
+    }
+
+    #[test]
     fn a_strided_memref_is_addressed_by_its_strides_and_offset() {
         let src = format!("{RUNTIME}func.func @f(%m: memref<4x8xi32, strided<[16, 2], offset: 4>>, %i: index, %j: index) -> i32 {{\n \
             %v = memref.load %m[%i, %j] : memref<4x8xi32, strided<[16, 2], offset: 4>>\n func.return %v : i32\n}}");

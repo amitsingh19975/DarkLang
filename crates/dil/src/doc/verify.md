@@ -30,7 +30,7 @@ be lowered, applies them once, and looks again. `--check --lower` runs the lower
 the standard one:
 
 ```text
-lower-control, inline, simplify-cfg, promote-allocs, mem2reg, lower, convert-memref-types, sroa, strip-ownership, simplify, simplify-cfg, symbol-dce, verify-structure, verify-types
+licm, lower-control, inline, simplify-cfg, promote-allocs, mem2reg, mem-opt, lower, convert-memref-types, sroa, strip-ownership, simplify, simplify-cfg, symbol-dce, verify-structure, verify-types
 ```
 
 A dialect takes part by naming what it lowers to (`IrDialect::lowers_to`, the preferred first; none
@@ -139,6 +139,20 @@ declaration's modes are trusted). Returning it, storing it, branching with it, o
 roots are the functions that are not private and anything referred to outside every function, and
 a function is kept when a kept one names it (a call, or any symbol reference in an attribute). A
 declaration is never removed. After `inline` it takes away the callees that were inlined everywhere.
+
+`mem-opt` works within a block on `memref.load` and `memref.store`: a load of a place just stored to or
+loaded from is that value, and a store overwritten before anything may read it is erased. What a store
+may change is decided by the ownership: the same buffer at indices that differ by a constant, two
+buffers one of which is exclusive (`{own}`, `{mut}`, `{out}`), or a local allocation that has not
+escaped, do not alias. A call ends what is known about the buffers it may reach; a `{borrow}`
+parameter, an exclusive parameter not given to it, and a non-escaping local allocation survive it.
+
+`licm` (first in `LOWER`, while loops are still `scf.for` / `affine.for`) moves out of a loop what it
+does again and again unchanged, innermost loop first: a pure op whose operands are defined outside; an
+op that may trap (a division) only when the loop certainly runs (constant bounds, lower below upper);
+a `memref.load` of a place nothing in the loop may write (the same alias rules as `mem-opt`); and a
+`memref.alloc` in the body, sized from outside, freed in the body and never leaving its turn (not
+yielded, stored out or given as `{own}`): it is made once before the loop and freed once after it.
 
 ## Reports, and how a front end shows them
 
