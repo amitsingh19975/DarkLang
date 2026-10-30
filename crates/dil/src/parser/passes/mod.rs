@@ -26,14 +26,20 @@
 mod const_fold;
 mod erase_generics;
 mod lower;
+mod memref_types;
 mod mem2reg;
+mod ownership;
 mod simplify;
+mod sroa;
 mod specialize;
 mod target_eval;
 
 pub use const_fold::{ArithFolder, fold_constants};
 pub use erase_generics::EraseGenericsPass;
 pub use lower::LowerPass;
+pub use sroa::SroaPass;
+pub use memref_types::ConvertMemrefTypesPass;
+pub use ownership::{OwnershipVerifyPass, StripOwnershipPass};
 pub use mem2reg::Mem2RegPass;
 pub use simplify::{simplify, simplify_instances};
 pub use specialize::SpecializePass;
@@ -45,20 +51,20 @@ use crate::parser::{
 };
 
 /// The first pipeline, written as pass names: check, then optimize what needs no instance.
-pub const OPTIMIZE: &str = "verify-structure, verify-types, simplify";
+pub const OPTIMIZE: &str = "verify-structure, verify-types, verify-ownership, simplify";
 
 /// The second pipeline: specialize, apply the optimizing round again to what that made, check.
 pub const SPECIALIZE: &str = "specialize, simplify-instances, verify-dialects";
 
 /// Both, one after the other: the pass names the standard pipeline is written with.
 pub const STANDARD: &str =
-    "verify-structure, verify-types, simplify, specialize, simplify-instances, verify-dialects";
+    "verify-structure, verify-types, verify-ownership, simplify, specialize, simplify-instances, verify-dialects";
 
 /// The lowering pipeline, after the standard one (`dark --check --lower`): every dialect but `memref`
 /// is lowered until none is left (structured control flow becomes blocks and branches), then the stack
 /// slots that are only loaded and stored become values, which they can only be once every access is in
 /// one CFG region, and last `memref` becomes `ptr` (what was not promoted).
-pub const LOWER: &str = "lower-control, mem2reg, lower, simplify, verify-structure, verify-types";
+pub const LOWER: &str = "lower-control, mem2reg, lower, convert-memref-types, sroa, strip-ownership, simplify, verify-structure, verify-types";
 
 /// The first pipeline: the structure and the types are checked, then the code is optimized as far
 /// as it can be without knowing the types a generic function gets (the ops
@@ -68,6 +74,7 @@ pub fn optimize_pipeline() -> Pipeline {
     pipeline
         .add(StructuralVerifyPass)
         .add(TypeVerifyPass)
+        .add(OwnershipVerifyPass::default())
         .add(simplify());
     pipeline
 }
@@ -79,6 +86,9 @@ pub fn lower_pipeline() -> Pipeline {
         .add(LowerPass::control())
         .add(Mem2RegPass)
         .add(LowerPass::default())
+        .add(ConvertMemrefTypesPass)
+        .add(SroaPass)
+        .add(StripOwnershipPass)
         .add(simplify())
         .add(StructuralVerifyPass)
         .add(TypeVerifyPass);
@@ -117,6 +127,11 @@ pub fn register_standard(registry: &mut PassRegistry) {
         .register("fold-constants", fold_constants)
         .register("mem2reg", Mem2RegPass::default)
         .register("lower", LowerPass::default)
+        .register("sroa", SroaPass::default)
+        .register("convert-memref-types", ConvertMemrefTypesPass::default)
+        .register("strip-ownership", StripOwnershipPass::default)
+        .register("verify-ownership", OwnershipVerifyPass::default)
+        .register("verify-ownership-leaks", || OwnershipVerifyPass { leaks: true })
         .register("lower-control", LowerPass::control)
         .register("verify-dialects", DialectVerifyPass::new);
 }
@@ -424,8 +439,9 @@ mod tests {
 
     #[test]
     fn a_pointer_reads_writes_and_steps_over_the_type_the_op_names() {
-        // the dialect does not allocate: memory comes from memref
-        for gone in ["ptr.alloca", "ptr.alloc", "ptr.free"] {
+        // the dialect does not allocate: memory comes from memref (`ptr.alloca` is only what
+        // `memref.alloca` lowers to)
+        for gone in ["ptr.alloc", "ptr.free"] {
             assert!(!crate::parser::dialects::ptr::OPS.contains(&gone), "{gone}");
         }
         let src = "func.func @f(%n: index) -> i64 {\n %m = memref.alloca(%n) : memref<?xi64>\n %a = ptr.from_memref %m : memref<?xi64> to ptr\n %one = arith.constant 1 : index\n %z = arith.constant 7 : i64\n \
@@ -1021,7 +1037,7 @@ mod tests {
     fn the_standard_pipeline_is_the_two_pipelines_in_a_row() {
         assert_eq!(
             optimize_pipeline().describe(),
-            "module(verify-structure, verify-types, simplify)"
+            "module(verify-structure, verify-types, verify-ownership, simplify)"
         );
         assert_eq!(
             specialize_pipeline().describe(),
@@ -1115,7 +1131,7 @@ mod tests {
         assert_eq!(parsed.describe(), standard_pipeline().describe());
         assert_eq!(
             parsed.describe(),
-            "module(verify-structure, verify-types, simplify, specialize, simplify-instances, verify-dialects)"
+            "module(verify-structure, verify-types, verify-ownership, simplify, specialize, simplify-instances, verify-dialects)"
         );
     }
 
@@ -1127,7 +1143,7 @@ mod tests {
         pipeline.verify_each(&|| Box::new(crate::parser::verify::TypeVerifyPass));
         assert_eq!(
             pipeline.describe(),
-            "module(verify-structure, verify-types, simplify, verify-types, specialize, verify-types, simplify-instances, verify-types, verify-dialects)"
+            "module(verify-structure, verify-types, verify-ownership, simplify, verify-types, specialize, verify-types, simplify-instances, verify-types, verify-dialects)"
         );
     }
 

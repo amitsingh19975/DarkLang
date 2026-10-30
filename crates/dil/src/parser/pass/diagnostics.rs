@@ -50,6 +50,10 @@ pub enum PassLoc {
     Region(RegionId),
     /// A token of the source (a symbol use, a definition): its own text.
     Token(TokenIndex),
+    /// The `@symbol` a call names.
+    Callee(OpId),
+    /// Where a value is named: `%b` in the parameter list, or the op that makes it.
+    Value(ValueId),
     /// No particular place.
     Module,
 }
@@ -57,6 +61,12 @@ pub enum PassLoc {
 impl From<OpId> for PassLoc {
     fn from(op: OpId) -> Self {
         PassLoc::Op(op)
+    }
+}
+
+impl From<ValueId> for PassLoc {
+    fn from(value: ValueId) -> Self {
+        PassLoc::Value(value)
     }
 }
 
@@ -205,6 +215,8 @@ impl<'a> PassLocConverter<'a> {
                 }
             }
             PassLoc::Block(block) => self.module.blocks.get(block)?.label_span,
+            PassLoc::Callee(op) => self.module.ops.get(op)?.name_span,
+            PassLoc::Value(v) => self.module.values.get(v)?.name_span,
             PassLoc::Region(_) | PassLoc::Token(_) | PassLoc::Module => return None,
         };
         span.is_valid().then_some(span)
@@ -218,9 +230,93 @@ impl<'a> PassLocConverter<'a> {
             }
             PassLoc::Block(block) => snippet::block_snippet(self.ctx, self.module, block),
             PassLoc::Region(region) => snippet::region_snippet(self.ctx, self.module, region),
+            PassLoc::Callee(op) => snippet::op_snippet(self.ctx, self.module, op, None),
+            PassLoc::Value(v) => match self.module.values.get(v)?.def {
+                ValueDef::OpResult { op } => snippet::op_snippet(self.ctx, self.module, op, None),
+                ValueDef::BlockArg { block, .. } => snippet::block_snippet(self.ctx, self.module, block),
+                ValueDef::FuncParam { .. } | ValueDef::Undefined => None,
+            },
             PassLoc::Token(_) => None,
             PassLoc::Module => None,
         }
+    }
+}
+
+impl PassLocConverter<'_> {
+    /// The `%name` that is operand `index` of `op`, found in the source: uses are not recorded with
+    /// a span (that would cost every parse), so the tokens after the op's name are searched,
+    /// skipping the earlier operands that are the same value.
+    fn operand_span(&self, op: OpId, index: usize, context: &mut dyn DiagnosticBuilderContext) -> Option<Span> {
+        let data = self.module.ops.get(op)?;
+        let used = data.operands.get(index)?;
+        if used.span.is_valid() || !data.name_span.is_valid() {
+            return None;
+        }
+        let first = self.module.get_token_span(data.name_span).start_index();
+        let value = self.module.values.get(used.value)?;
+        if !first.is_valid() || !value.name.is_valid() {
+            return None;
+        }
+        let skip = data.operands[..index].iter().filter(|u| u.value == used.value).count();
+        self.find_percent(first, self.module.get_ident(value.name), skip, context)
+    }
+
+    /// The `@name` a call names, from the `@` to the end of the name.
+    fn symbol_span(&self, op: OpId, context: &mut dyn DiagnosticBuilderContext) -> Option<Span> {
+        let data = self.module.ops.get(op)?;
+        if !data.name_span.is_valid() {
+            return None;
+        }
+        let first = self.module.get_token_span(data.name_span).start_index();
+        let buf = &self.module.buf;
+        let start = first.value() as usize;
+        let end = (start + 24).min(buf.size());
+        for i in start + 1..end.saturating_sub(1) {
+            let at = TokenIndex::from_raw(i as _);
+            if buf.get_kind(at) != IrTokenKind::At {
+                continue;
+            }
+            let name = TokenIndex::from_raw((i + 1) as _);
+            let marker = self.tokens.convert(at, context)?;
+            let stop = buf.get_token_offset(name) as usize + buf.get_token_text(name).len();
+            let from = marker.start();
+            return Some(if stop > from && buf.get_line(at) == buf.get_line(name) {
+                Span::from_size(from, stop - from)
+            } else {
+                marker
+            });
+        }
+        None
+    }
+
+    /// The `%wanted` after token `from` (the `skip`-th one), as one span.
+    fn find_percent(&self, from: TokenIndex, wanted: &str, mut skip: usize, context: &mut dyn DiagnosticBuilderContext) -> Option<Span> {
+        let buf = &self.module.buf;
+        let start = from.value() as usize;
+        let end = (start + 96).min(buf.size());
+        for i in start + 1..end.saturating_sub(1) {
+            let percent = TokenIndex::from_raw(i as _);
+            if buf.get_kind(percent) != IrTokenKind::Percentage {
+                continue;
+            }
+            let name = TokenIndex::from_raw((i + 1) as _);
+            if buf.get_token_text(name) != wanted {
+                continue;
+            }
+            if skip > 0 {
+                skip -= 1;
+                continue;
+            }
+            let marker = self.tokens.convert(percent, context)?;
+            let stop = buf.get_token_offset(name) as usize + buf.get_token_text(name).len();
+            let at = marker.start();
+            return Some(if stop > at && buf.get_line(percent) == buf.get_line(name) {
+                Span::from_size(at, stop - at)
+            } else {
+                marker
+            });
+        }
+        None
     }
 }
 
@@ -228,6 +324,34 @@ impl LocationConverter for PassLocConverter<'_> {
     type LocT = PassLoc;
 
     fn convert(&self, loc: PassLoc, context: &mut dyn DiagnosticBuilderContext) -> Option<Span> {
+        if let PassLoc::Callee(op) = loc {
+            if let Some(span) = self.symbol_span(op, context) {
+                return Some(span);
+            }
+        }
+        if let PassLoc::Operand { op, index } = loc {
+            if let Some(span) = self.operand_span(op, index, context) {
+                return Some(span);
+            }
+        }
+        // a parameter is named in the signature of the function whose entry block takes it
+        if let PassLoc::Value(v) = loc {
+            let value = self.module.values.get(v)?;
+            if value.name.is_valid() {
+                if let ValueDef::BlockArg { block, .. } = value.def {
+                    let region = self.module.blocks.get(block)?.parent;
+                    let is_entry = self.module.regions.get(region)?.blocks.first() == Some(&block);
+                    let owner = self.module.regions.get(region)?.parent;
+                    let name_span = self.module.ops.get(owner)?.name_span;
+                    if is_entry && name_span.is_valid() {
+                        let first = self.module.get_token_span(name_span).start_index();
+                        if let Some(span) = self.find_percent(first, self.module.get_ident(value.name), 0, context) {
+                            return Some(span);
+                        }
+                    }
+                }
+            }
+        }
         if let PassLoc::Token(token) = loc {
             return token
                 .is_valid()

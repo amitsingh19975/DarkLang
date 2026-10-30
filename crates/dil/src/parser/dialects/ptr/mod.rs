@@ -39,6 +39,7 @@ pub(crate) const OPS: &[&str] = &[
     "ptr.from_int",
     "ptr.from_memref",
     "ptr.to_memref",
+    "ptr.alloca",
 ];
 
 #[derive(Debug, Default)]
@@ -70,6 +71,35 @@ impl IrDialect for PtrDialect {
             None if name == "ptr.to_memref" => OpFlags::PURE,
             None => OpFlags::empty(),
         }
+    }
+
+    fn lowers_to(&self) -> &'static [&'static str] {
+        &["ptr"]
+    }
+
+    /// Only the two ops that name a `memref` are lowered (to the descriptor's fields).
+    fn backend_ops(&self) -> &'static [&'static str] {
+        &[
+            "ptr.null",
+            "ptr.load",
+            "ptr.store",
+            "ptr.offset",
+            "ptr.to_int",
+            "ptr.from_int",
+            "ptr.alloca",
+        ]
+    }
+
+    fn lowering_patterns(
+        &self,
+        to: &str,
+        patterns: &mut crate::parser::rewrite::PatternSet,
+    ) -> bool {
+        if to != "ptr" {
+            return false;
+        }
+        crate::parser::dialects::memref::lower_ptr_bridges(patterns);
+        true
     }
 
     fn op_spec(&self, name: &str) -> Option<&'static crate::parser::declarative::OpSpec> {

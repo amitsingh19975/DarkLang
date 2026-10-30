@@ -57,6 +57,23 @@ fn types(
     Ok(())
 }
 
+/// ` {own}` after parameter `i`, when it has attributes.
+fn param_attrs(
+    w: &mut Writer<'_>,
+    ctx: &Context,
+    module: &Module,
+    attrs: &Option<Vec<AttrValue>>,
+    i: usize,
+) -> fmt::Result {
+    match attrs.as_ref().and_then(|a| a.get(i)) {
+        Some(dict @ AttrValue::Dict(items, _)) if !items.is_empty() => {
+            let id = ctx.intern_attr(dict.clone());
+            w.write_extra_attrs(ctx, module, id, &[], " ")
+        }
+        _ => Ok(()),
+    }
+}
+
 fn function(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) -> Option<fmt::Result> {
     if !op.sym_name.is_valid() || !op.operands.is_empty() || !op.results.is_empty() {
         return None;
@@ -94,6 +111,17 @@ fn function(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) -> Opti
         _ => None,
     };
 
+    // `arg_attrs` is printed beside the parameters when it has one dictionary for each
+    let inline_attrs = match attr(ctx, module, op, "arg_attrs") {
+        Some(AttrValue::List(items, _))
+            if items.len() == sig.inputs.len()
+                && items.iter().all(|i| matches!(i, AttrValue::Dict(..))) =>
+        {
+            Some(items.clone())
+        }
+        _ => None,
+    };
+
     Some((|| {
         w.write_str("func.func ")?;
         if let Some(v) = visibility {
@@ -113,9 +141,18 @@ fn function(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) -> Opti
                     w.write_value_ref(module, *arg)?;
                     w.write_str(": ")?;
                     w.write_type(ctx, module, module.value(*arg).ty)?;
+                    param_attrs(w, ctx, module, &inline_attrs, i)?;
                 }
             }
-            None => types(w, ctx, module, &sig.inputs)?,
+            None => {
+                for (i, ty) in sig.inputs.iter().enumerate() {
+                    if i != 0 {
+                        w.write_str(", ")?;
+                    }
+                    w.write_type(ctx, module, *ty)?;
+                    param_attrs(w, ctx, module, &inline_attrs, i)?;
+                }
+            }
         }
         w.write_str(")")?;
 
@@ -136,7 +173,11 @@ fn function(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) -> Opti
             ctx,
             module,
             op.attrs,
-            &["sym_name", "function_type", "sym_visibility", "generics"],
+            if inline_attrs.is_some() {
+                &["sym_name", "function_type", "sym_visibility", "generics", "arg_attrs"]
+            } else {
+                &["sym_name", "function_type", "sym_visibility", "generics"]
+            },
             " attributes ",
         )?;
 

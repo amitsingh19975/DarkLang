@@ -42,16 +42,24 @@ with its bounds as constants or the operands it had; one `lower` takes an affine
 nothing (a `scf.yield` outside a loop has nothing to lower it), and when it has gone on for more rounds
 than a chain of dialects is long (two dialects that lower into each other never end).
 
-`memref` lowers to `ptr`, and the layout arithmetic is done there once: `memref.load` and `store` become
-`ptr.from_memref`, row-major index math (a `?` extent is read with `memref.dim`), `ptr.offset` and
-`ptr.load`/`ptr.store`. `memref.alloc` becomes `func.call @alloc(bytes) : (index) -> ptr` and a
-`ptr.to_memref`; `dealloc` calls `@free(ptr)` and `copy` calls `@memcpy(dst, src, bytes)`. The program
-declares those three symbols (`func.func private`): which allocator backs a memref is its choice, not
-the IR's. `memref.alloca`, `dim` and `cast` are `backend_ops` of the dialect: they have a lowering
-for the rest of it, but these stay for a backend and are not reported. A memref with a layout, or
-an element whose size is not known (`f80`, a struct), is reported with `E161`.
+`memref` lowers the way MLIR's does: to a descriptor, `struct<alloc: ptr, aligned: ptr, offset: index,
+size0.., stride0..>` (it depends on the rank only, so `memref.cast` changes nothing). The ops that
+read or make a memref work on the fields: `memref.load` and `store` become `struct.extract`s of the
+aligned address and the strides (a static stride is a constant), `ptr.offset`, and `ptr.load` /
+`ptr.store`; `alloc` is `func.call @alloc(bytes) : (index) -> ptr` and a `struct.make`; `alloca`
+is `ptr.alloca` and a `struct.make`; `dealloc` calls `@free` with the `alloc` field; `copy` calls
+`@memcpy`; `dim` is a constant or the size field; `ptr.from_memref` / `ptr.to_memref` read or
+build the descriptor. The program declares `@alloc`, `@free` and `@memcpy` (`func.func private`):
+which allocator backs a memref is its choice, not the IR's. `memref.descriptor` and
+`memref.from_descriptor` (MLIR's unrealized casts) join the old and new sides while the ops are
+rewritten; `convert-memref-types` then retypes every `memref` value, argument, signature and type
+attribute to its descriptor and removes them, so no `memref` type is left. `sroa` follows: a struct
+that is only taken apart is its fields (`extract` of `make` / `insert`, and a struct block argument
+whose every use is an `extract` becomes one argument per field), so the descriptor of a local buffer
+is never built. A memref with a layout, an unranked one, an element of unknown size, or a `dim`
+with an index that is not constant is reported with `E161`.
 
-`lower-control` is `lower` without `memref`: `mem2reg` must see the slots before they are pointers,
+`lower-control` is `lower` without `memref` and the `ptr` ops that name one: `mem2reg` must see the slots before they are pointers,
 so the second `lower` turns what was not promoted into `ptr`.
 
 `mem2reg` comes after the control lowering because it only sees accesses that are in one CFG region: a slot
@@ -64,6 +72,34 @@ The rewrites are built with the `Rewriter` and run by `apply_patterns_once` (`pa
 with no folding or cleanup: `create_block`, `add_block_arg`, `inline_region_after` (move a region's
 blocks into the parent region), `split_block`, `create_at_end`, and `OpSpec::successor` for branches.
 An `scf.for` compares its counter signed (`slt`).
+
+## `verify-ownership`
+
+Part of the first pipeline (`--check` runs it, right after `verify-types`); a module with no
+`memref.alloc`, `memref.alloca` or mode is skipped after one look at the arena. The leak check is
+opt-in: `--pipeline "verify-structure, verify-types, verify-ownership-leaks"`.
+Ownership is attributes, no new types or ops. A parameter has a mode in its attribute dictionary,
+a result in `attributes {res_attrs = [{own}]}`:
+
+| mode | meaning |
+|---|---|
+| `{own}` | taken (parameter) or given (result): the callee frees it, or the caller does |
+| `{borrow}` | read only, for the call |
+| `{mut}` | read and write, for the call; the only way to reach the value meanwhile |
+| `{out}` | starts uninitialized; written on every path before the function returns |
+
+`memref.alloc` is always owned; `memref.dealloc` frees only an owned value. A `memref.alloca` belongs
+to its frame: it can be lent (`{borrow}`, `{mut}`, `{out}`) and is freed when the function returns, but
+returning it, storing it, passing it to an `{own}` parameter (also through a cast or a branch) is
+`E173`, and freeing it is `E164`. A value is consumed by
+`dealloc`, an `{own}` parameter, a return into an `{own}` result, a branch that passes it on, a store
+of it, and `memref.cast` (the result is the same object, so it is owned in turn). Errors: `E163` use
+after move, `E164` consuming a borrow, `E165` writing through a borrow, `E166` one value passed twice
+to a call with an exclusive parameter, `E167`/`E168` an `{out}` not written / read first, `E169` a leak
+(`verify-ownership-leaks` only), `E170` a join of owned and not owned, `E171` a bad mode, `E172` freeing
+what is not owned. `strip-ownership` (in `LOWER`) removes the modes. Callees are found by name over
+the whole module; a call to a function that is not defined is unchecked. `copy` is a property of a
+type (the traits), not a mode; a clone is a function taking a `{borrow}` and giving an `{own}`.
 
 ## Passes on shards
 

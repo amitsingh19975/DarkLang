@@ -110,7 +110,20 @@ static FROM_MEMREF: OpSpec = OpSpec {
     type_attrs: &[],
 };
 
+/// `%p = ptr.alloca %bytes`: room in the frame of the function, freed when it returns. Only the
+/// lowering of `memref.alloca` makes one: a front end writes `memref`.
+static ALLOCA: OpSpec = OpSpec {
+    name: "ptr.alloca",
+    operands: &[one("bytes", Constraint::Index, TypeRule::Index)],
+    results: &[result(TypeRule::Ptr, Constraint::Any)],
+    format: "$bytes attr-dict",
+    flags: OpFlags::empty(),
+    hidden: &[],
+    type_attrs: &[],
+};
+
 pub(super) static ALL: &[&OpSpec] = &[
+    &ALLOCA,
     &NULL,
     &LOAD,
     &STORE,

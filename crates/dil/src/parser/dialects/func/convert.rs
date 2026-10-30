@@ -124,11 +124,20 @@ fn function(cx: &mut OpConv) {
     let mut inputs: SmallVec<[TypeId; 1]> = SmallVec::new();
     let mut named: Vec<(String, TypeId)> = Vec::new();
     let mut unnamed = 0;
+    // the attribute dictionary of each parameter, `{}` for one without
+    let mut arg_attrs: Vec<AttrValue> = Vec::new();
+    let mut any_arg_attrs = false;
     if let Some(list) = cx.find(NodeKind::ParamList) {
         for item in cx.children(list) {
             if cx.kind(item) != NodeKind::ParamItem {
                 continue;
             }
+            let dict = cx
+                .find_in(item, NodeKind::AttrDict)
+                .map(|d| cx.attr(d))
+                .and_then(|id| cx.ctx().get_attr(id).cloned());
+            any_arg_attrs |= matches!(&dict, Some(AttrValue::Dict(items, _)) if !items.is_empty());
+            arg_attrs.push(dict.unwrap_or(AttrValue::Dict(Vec::new(), TokenSpanIndex::INVALID)));
             let parts = cx.children(item);
             let ty = parts
                 .iter()
@@ -179,6 +188,10 @@ fn function(cx: &mut OpConv) {
         None => cx.set_attrs(&[("sym_name", sym_attr), ("function_type", ty_attr)]),
     }
 
+    if any_arg_attrs {
+        let list = cx.intern_attr(AttrValue::List(arg_attrs, TokenSpanIndex::INVALID));
+        cx.set_attr("arg_attrs", list);
+    }
     if let Some(dict) = cx.find(NodeKind::AttrDict) {
         cx.attrs_from(dict);
     }

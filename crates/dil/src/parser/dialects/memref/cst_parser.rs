@@ -15,6 +15,9 @@ use super::MemrefDialect;
 
 impl IrCstParser for MemrefDialect {
     fn parse_op(&self, p: &mut Parser, name: &str) -> CstParserResult {
+        if let Some(spec) = super::specs::find(name) {
+            return crate::parser::declarative::parse(p, spec);
+        }
         match name {
             // memref.alloc(%dyn…) : memref<…>
             "memref.alloc" | "memref.alloca" => {

@@ -28,7 +28,7 @@ pub struct LowerPass {
 impl LowerPass {
     /// Everything but `memref`: the structured control flow and the maps, down to blocks.
     pub fn control() -> Self {
-        LowerPass { skip: &["memref"] }
+        LowerPass { skip: &["memref", "ptr"] }
     }
 }
 
@@ -402,7 +402,7 @@ mod tests {
     }
 
     const RUNTIME: &str = "func.func private @alloc(index) -> ptr\nfunc.func private @free(ptr)\nfunc.func private @memcpy(ptr, ptr, index)\n";
-    const FULL: &str = "lower, verify-structure, verify-types";
+    const FULL: &str = "lower, convert-memref-types, verify-structure, verify-types";
 
     #[test]
     fn a_load_and_a_store_become_row_major_pointer_math() {
@@ -428,7 +428,8 @@ mod tests {
             %v = memref.load %m[%i, %j] : memref<4x?xi32>\n func.return %v : i32\n}}");
         let (text, report, ok) = lowered(&src, FULL);
         assert!(ok, "{report}\n{text}");
-        assert!(text.contains("memref.dim"), "{text}");
+        // a `?` after the first dimension makes the first stride a field to read
+        assert!(text.contains("stride0"), "{text}");
     }
 
     #[test]
@@ -442,16 +443,48 @@ mod tests {
         for callee in ["@alloc(", "@memcpy(", "@free("] {
             assert!(text.contains(&format!("func.call {callee}")), "{callee}: {text}");
         }
-        assert!(text.contains("ptr.to_memref"), "{text}");
+        assert!(text.contains("struct.make") && !text.contains("memref."), "{text}");
     }
 
     #[test]
-    fn the_ops_a_backend_takes_are_not_left_over() {
+    fn alloca_dim_and_cast_lower_too() {
         let src = format!("{RUNTIME}func.func @f(%n: index) -> index {{\n %c = arith.constant 0 : index\n \
-            %s = memref.alloca() : memref<4xi32>\n %d = memref.dim %s, %c : memref<4xi32>\n func.return %d : index\n}}");
-        let (text, report, ok) = lowered(&src, "lower");
+            %s = memref.alloca() : memref<4xi32>\n %t = memref.cast %s : memref<4xi32> to memref<?xi32>\n \
+            %d = memref.dim %t, %c : memref<?xi32>\n func.return %d : index\n}}");
+        let (text, report, ok) = lowered(&src, FULL);
         assert!(ok, "{report}\n{text}");
-        assert!(text.contains("memref.alloca") && text.contains("memref.dim"), "{text}");
+        assert!(text.contains("ptr.alloca") && !text.contains("memref."), "{text}");
+    }
+
+    #[test]
+    fn a_memref_in_a_signature_a_call_and_a_branch_becomes_its_descriptor() {
+        let src = format!("{RUNTIME}func.func private @g(memref<?xi32>)\n\
+            func.func @f(%m: memref<?xi32>, %c: i1) -> memref<?xi32> {{\n func.call @g(%m) : (memref<?xi32>) -> ()\n \
+            cf.cond_br %c, ^a(%m : memref<?xi32>), ^a(%m : memref<?xi32>)\n^a(%x: memref<?xi32>):\n func.return %x : memref<?xi32>\n}}");
+        let (text, report, ok) = lowered(&src, FULL);
+        assert!(ok, "{report}\n{text}");
+        assert!(!text.contains("memref"), "{text}");
+        assert!(text.contains("%m: struct<alloc: ptr, aligned: ptr, offset: index, size0: index, stride0: index>"), "{text}");
+    }
+
+    #[test]
+    fn the_bridge_ops_to_a_pointer_and_back_lower() {
+        let src = format!("{RUNTIME}func.func @f(%m: memref<4xi32>, %n: index) -> memref<?xi32> {{\n \
+            %a = ptr.from_memref %m : memref<4xi32> to ptr\n %v = ptr.to_memref %a, %n : ptr to memref<?xi32>\n func.return %v : memref<?xi32>\n}}");
+        let (text, report, ok) = lowered(&src, FULL);
+        assert!(ok, "{report}\n{text}");
+        assert!(!text.contains("memref") && !text.contains("ptr.from_memref") && !text.contains("ptr.to_memref"), "{text}");
+    }
+
+    #[test]
+    fn a_local_buffer_loses_its_descriptor_after_simplify() {
+        let src = format!("{RUNTIME}func.func @f(%x: i32) -> i32 {{\n %z = arith.constant 0 : index\n \
+            %m = memref.alloc() : memref<4xi32>\n memref.store %x, %m[%z] : memref<4xi32>\n \
+            %v = memref.load %m[%z] : memref<4xi32>\n memref.dealloc %m : memref<4xi32>\n func.return %v : i32\n}}");
+        let (text, report, ok) = lowered(&src, "lower, convert-memref-types, simplify, verify-structure, verify-types");
+        assert!(ok, "{report}\n{text}");
+        assert!(!text.contains("memref") && !text.contains("struct."), "{text}");
+        assert!(text.contains("@alloc") && text.contains("@free"), "{text}");
     }
 
     #[test]

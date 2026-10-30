@@ -24,6 +24,9 @@ mod convert;
 mod cst_parser;
 mod dump;
 mod lower;
+mod specs;
+
+pub(crate) use lower::{descriptor_type, lower_ptr_bridges};
 
 #[derive(Debug, Default)]
 pub struct MemrefDialect;
@@ -37,6 +40,8 @@ pub(crate) const OPS: &[&str] = &[
     "memref.dim",
     "memref.cast",
     "memref.copy",
+    "memref.descriptor",
+    "memref.from_descriptor",
 ];
 
 impl IrDialect for MemrefDialect {
@@ -52,7 +57,14 @@ impl IrDialect for MemrefDialect {
         OPS
     }
 
+    fn op_spec(&self, name: &str) -> Option<&'static crate::parser::declarative::OpSpec> {
+        specs::find(name)
+    }
+
     fn op_flags(&self, name: &str) -> OpFlags {
+        if let Some(spec) = specs::find(name) {
+            return spec.flags;
+        }
         match name {
             "memref.load" => OpFlags::MAY_LOAD,
             "memref.store" | "memref.dealloc" => OpFlags::MAY_STORE,
@@ -67,7 +79,7 @@ impl IrDialect for MemrefDialect {
     }
 
     fn backend_ops(&self) -> &'static [&'static str] {
-        &["memref.alloca", "memref.dim", "memref.cast"]
+        &["memref.descriptor", "memref.from_descriptor"]
     }
 
     fn lowering_patterns(
@@ -97,6 +109,7 @@ impl IrDialect for MemrefDialect {
         module: &crate::parser::ir::module::Module,
         item: crate::parser::ir::dumper::DumpItem<'_>,
     ) -> Option<std::fmt::Result> {
-        dump::dump(writer, ctx, module, item)
+        crate::parser::declarative::dump_item(writer, ctx, module, item, specs::find)
+            .or_else(|| dump::dump(writer, ctx, module, item))
     }
 }

@@ -85,6 +85,10 @@ fn params(p: &mut Parser) {
                 }
             } else {
                 p.ty();
+                // `(memref<?xi32> {own})`: a declaration's parameter has its attributes too
+                if p.at(LBrace) {
+                    p.attr_dict();
+                }
             }
             item.complete(p, NodeKind::ParamItem);
         });

@@ -560,6 +560,59 @@ pub mod diganostic_error {
             msg: ["a pointer cannot lead to " code(ty)]
             , help: ["an address leads to a value that has a size" "\nnot a function type, and not a type that is unresolved"]
         };
+        AliasInCall("E166", name: &str, callee: &str) {
+            msg: [code(name) " is passed twice to " code(callee) ", once as an exclusive argument"]
+            , help: ["a " code("{mut}") " or " code("{out}") " parameter is the only way to reach the value during the call"
+                     "\npass it once, or pass a copy as the other argument"]
+        };
+        MixedOwnership("E170", name: &str) {
+            msg: [code(name) " takes an owned value from one branch and a value that is not owned from another"]
+            , help: ["every path into a block must give it an owned value, or none"]
+        };
+        BadOwnershipMode("E171", why: &str) {
+            msg: ["ownership mode: " val(why)]
+            , help: ["a parameter or result has one of " code("{own}") ", " code("{borrow}") ", " code("{mut}") ", " code("{out}")
+                     "\nand only a " code("memref") " or a " code("ptr") " has one"]
+        };
+        FreeUnowned("E172", name: &str) {
+            msg: [code("memref.dealloc") " frees " code(name) ", which is not owned"]
+            , help: ["only the result of " code("memref.alloc") " or a parameter marked " code("{own}") " can be freed"
+                     "\na borrowed value belongs to its owner, and a stack slot is freed with its frame"]
+        };
+        UseAfterMove("E163", name: &str, how: &str, fix: &str) {
+            msg: [code(name) " is used after it was moved"]
+            , help: ["the owner's lifetime of " code(name) " ended when " val(how)
+                     "\n" val(fix)]
+        };
+        ConsumeBorrowed("E164", name: &str, mode: &str, action: &str, why: &str, fix: &str) {
+            msg: [code(name) " is " code(mode) ", so it cannot " val(action)]
+            , help: [val(why) "\n" val(fix)]
+        };
+        WriteThroughBorrow("E165", name: &str) {
+            msg: [code(name) " is " code("{borrow}") ", which is read only, and this writes to it"]
+            , help: ["a " code("{borrow}") " is lent for the call, and its owner may be reading it at the same time"
+                     "\nmake the parameter " code("{mut}") " if this function writes to it"]
+        };
+        OutNotInitialized("E167", name: &str) {
+            msg: [code(name) " is " code("{out}") " but a path returns without writing it"]
+            , help: ["an " code("{out}") " slot is uninitialized from the start of the function until its first write; this path returns first, and the caller would read garbage"
+                     "\nwrite it (" code("memref.store") ", " code("memref.copy") " or a call that takes it as " code("{out}") ") before every return"]
+        };
+        ReadUninitialized("E168", name: &str) {
+            msg: [code(name) " is " code("{out}") " and is read before it is written"]
+            , help: ["an " code("{out}") " slot is uninitialized until its first write, and this read comes before it"
+                     "\nwrite it first"]
+        };
+        OwnershipLeak("E169", name: &str) {
+            msg: [code(name) " is owned and a path ends without consuming it"]
+            , help: ["the owner's lifetime ends at this return, and nothing freed " code(name) ": the buffer is leaked"
+                     "\nfree it with " code("memref.dealloc") ", pass it to an " code("{own}") " parameter, or return it as " code("{own}")]
+        };
+        StackEscapes("E173", name: &str, action: &str) {
+            msg: [code(name) " is a stack slot and cannot " val(action)]
+            , help: ["a " code("memref.alloca") " lives only until this function returns, and doing that would let it outlive its frame"
+                     "\nlend it with " code("{borrow}") ", " code("{mut}") " or " code("{out}") ", or allocate with " code("memref.alloc") " to give it away"]
+        };
         InvalidAffine("E105", why: &str) {
             msg: ["invalid affine expression: " val(why)]
         };

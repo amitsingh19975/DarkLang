@@ -75,7 +75,7 @@ written on the op. `ptr.offset` moves by `%n` values of that type (`%n` is an `i
 comparisons on an address go through `ptr.to_int`, and `ptr` has the trait `type` only. `E162` is a
 type an address cannot lead to (a function type).
 
-`ptr` does not allocate. Memory is made and freed by `memref` (`alloca`, `alloc`, `dealloc`), and an
+`ptr` does not allocate (`ptr.alloca` is only what `memref.alloca` lowers to). Memory is made and freed by `memref` (`alloca`, `alloc`, `dealloc`), and an
 address of it comes from `ptr.from_memref`; a byte count is a `memref<?xi8>`. `ptr.to_memref` makes a
 view of memory it does not own, which must not go to `memref.dealloc`. The `lower` pass does the
 lowering of a `memref` to `ptr` plus index arithmetic (see `verify.md`; `alloc`, `dealloc` and `copy` call

@@ -15,6 +15,10 @@ use crate::parser::dialects::shaped::{
 
 impl IrConverter for MemrefDialect {
     fn convert_op(&self, cx: &mut OpConv<'_, '_>, name: &str) -> ConvertResult {
+        if let Some(spec) = super::specs::find(name) {
+            crate::parser::declarative::convert(cx, spec);
+            return ConvertResult::Success;
+        }
         match name {
             "memref.alloc" | "memref.alloca" => alloc(cx, name),
             "memref.dealloc" => {

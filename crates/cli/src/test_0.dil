@@ -11,6 +11,14 @@
 // `lower` also takes `affine` to `scf` (a map becomes index arithmetic, a loop a structured loop)
 // and on to blocks, in the same run: `@tiles` below.
 //
+// Ownership: modes are attributes on parameters and results, `memref.alloc` is always owned and
+// `memref.dealloc` frees only an owned value. `--check` runs `verify-ownership` on them (`verify-ownership-leaks`
+// adds the leak check); `--lower` strips them. See @own_* below and the commented
+// mistakes after each, which are the errors to try.
+//
+//   cargo run -- --check ./crates/cli/src/test_0.dil        (verify-ownership runs in --check)
+//   cargo run -- --pipeline "verify-structure, verify-types, verify-ownership-leaks" ./crates/cli/src/test_0.dil
+//
 //   cargo run -- --check --verify-each ./crates/cli/src/test_0.dil
 //   cargo run -- --check --lower --print-ir-after mem2reg ./crates/cli/src/test_0.dil
 
@@ -98,3 +106,138 @@ func.func @tiles(%a: memref<64xf32>, %n: index) {
     }
     func.return
 }
+
+
+// MARK: ownership
+
+// `--lower` turns memref.alloc / dealloc / copy into calls to these: the program says what allocates.
+func.func private @alloc(index) -> ptr
+func.func private @free(ptr)
+func.func private @memcpy(ptr, ptr, index)
+
+// {own}: the callee takes the value and frees it. A destructor is only a function like this one.
+func.func @own_drop(%b: memref<?xi32> {own}) {
+    memref.dealloc %b : memref<?xi32>
+    func.return
+}
+
+// {borrow}: read only, for the call. {mut}: read and write, for the call. Neither can be freed.
+func.func @own_peek(%a: memref<?xi32> {borrow}, %i: index) -> i32 {
+    %v = memref.load %a[%i] : memref<?xi32>
+    func.return %v : i32
+}
+
+func.func @own_fill(%a: memref<?xi32> {mut}, %i: index, %x: i32) {
+    memref.store %x, %a[%i] : memref<?xi32>
+    func.return
+}
+
+// {out}: starts uninitialized, must be written on every path before it returns.
+func.func @own_init(%s: memref<i32> {out}, %v: i32) {
+    memref.store %v, %s[] : memref<i32>
+    func.return
+}
+
+// a result that is {own} is owned by the caller
+func.func @own_make(%n: index) -> memref<?xi32> attributes {res_attrs = [{own}]} {
+    %b = memref.alloc(%n) : memref<?xi32>
+    func.return %b : memref<?xi32>
+}
+
+// the whole life of a buffer: made, lent as mut, lent as borrow, then handed to a destructor
+func.func @own_life(%n: index, %x: i32) -> i32 {
+    %b = func.call @own_make(%n) : (index) -> memref<?xi32>
+    %z = arith.constant 0 : index
+    func.call @own_fill(%b, %z, %x) : (memref<?xi32>, index, i32) -> ()
+    %v = func.call @own_peek(%b, %z) : (memref<?xi32>, index) -> i32
+    func.call @own_drop(%b) : (memref<?xi32>) -> ()
+    func.return %v : i32
+}
+
+// a memref.alloca belongs to the frame: it can be lent (borrow, mut, out) and is freed when the
+// function returns, but it cannot be returned, stored, passed as {own} or freed
+// an out parameter is written by the callee, then read
+func.func @own_out(%x: i32) -> i32 {
+    %s = memref.alloca() : memref<i32>
+    func.call @own_init(%s, %x) : (memref<i32>, i32) -> ()
+    %v = memref.load %s[] : memref<i32>
+    func.return %v : i32
+}
+
+// a cast keeps the object, so the owner is now the cast's result
+func.func @own_cast(%b: memref<4xi32> {own}) {
+    %c = memref.cast %b : memref<4xi32> to memref<?xi32>
+    func.call @own_drop(%c) : (memref<?xi32>) -> ()
+    func.return
+}
+
+// owned on both arms of a branch, freed where they meet
+func.func @own_branch(%b: memref<?xi32> {own}, %c: i1) {
+    cf.cond_br %c, ^left, ^right
+^left:
+    cf.br ^done(%b : memref<?xi32>)
+^right:
+    cf.br ^done(%b : memref<?xi32>)
+^done(%m: memref<?xi32>):
+    memref.dealloc %m : memref<?xi32>
+    func.return
+}
+
+// Uncomment one at a time and run the pipeline above. Each is an error.
+//
+// E163 use after move:
+// func.func @bad_use_after_move(%b: memref<?xi32> {own}, %i: index) -> i32 {
+//     func.call @own_drop(%b) : (memref<?xi32>) -> ()
+//     %v = func.call @own_peek(%b, %i) : (memref<?xi32>, index) -> i32
+//     func.return %v : i32
+// }
+//
+// E164 free a borrow:
+// func.func @bad_free_borrow(%b: memref<?xi32> {borrow}) {
+//     memref.dealloc %b : memref<?xi32>
+//     func.return
+// }
+//
+// E165 write through a borrow:
+// func.func @bad_write_borrow(%b: memref<?xi32> {borrow}, %i: index, %x: i32) {
+//     memref.store %x, %b[%i] : memref<?xi32>
+//     func.return
+// }
+//
+// E166 the same value as mut and borrow in one call:
+// func.func private @both(memref<?xi32> {mut}, memref<?xi32> {borrow})
+// func.func @bad_alias(%b: memref<?xi32> {own}) {
+//     func.call @both(%b, %b) : (memref<?xi32>, memref<?xi32>) -> ()
+//     memref.dealloc %b : memref<?xi32>
+//     func.return
+// }
+//
+// E167 an out parameter that is not written:
+// func.func @bad_out(%s: memref<i32> {out}) {
+//     func.return
+// }
+//
+// E169 a leak (only with verify-ownership-leaks):
+// func.func @bad_leak(%n: index) {
+//     %b = memref.alloc(%n) : memref<?xi32>
+//     func.return
+// }
+//
+// E173 a stack slot leaves its frame (returned; also when stored or passed to an {own} parameter):
+// func.func @bad_stack_return() -> memref<4xi32> {
+//     %s = memref.alloca() : memref<4xi32>
+//     func.return %s : memref<4xi32>
+// }
+//
+// E164 free a stack slot (the frame frees it):
+// func.func @bad_free_stack() {
+//     %s = memref.alloca() : memref<4xi32>
+//     memref.dealloc %s : memref<4xi32>
+//     func.return
+// }
+//
+// E172 free something that is not owned:
+// func.func @bad_free_unowned(%p: memref<?xi32>) {
+//     memref.dealloc %p : memref<?xi32>
+//     func.return
+// }

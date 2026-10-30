@@ -21,6 +21,7 @@ use crate::parser::{
 pub fn simplify() -> PatternPass {
     let mut patterns = PatternSet::new();
     target_eval::add_patterns(&mut patterns);
+    super::sroa::add_patterns(&mut patterns);
     PatternPass::new("simplify", patterns)
         .shardable()
         .with_folder(Arc::new(ArithFolder))

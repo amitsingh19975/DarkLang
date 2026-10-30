@@ -422,6 +422,26 @@ impl<'m> Editor<'m> {
         });
     }
 
+    /// Gives every value, block argument and function parameter the type `f` makes of its own:
+    /// the types of a whole module changed at once (a type conversion). The types in attributes
+    /// are the caller's to change (`set_attr`). Logs `TYPES`.
+    pub fn retype_values(&mut self, f: &mut dyn FnMut(crate::parser::ir::ids::TypeId) -> crate::parser::ir::ids::TypeId) {
+        for (_, value) in self.module.values.iter_mut() {
+            value.ty = f(value.ty);
+        }
+        let regions: Vec<RegionId> = self.module.regions.keys().collect();
+        for region in regions {
+            for param in self.module.region_mut(region).params.iter_mut() {
+                param.ty = f(param.ty);
+            }
+        }
+        let root = self.module.root;
+        self.log.push(MutationEvent {
+            changes: ChangeSet::TYPES,
+            op: root,
+        });
+    }
+
     pub fn insert_after(&mut self, anchor: OpId, op: OpId) {
         let (changes, scope) = (ChangeSet::STRUCTURE, self.enclosing_op(anchor));
         self.module.insert_op_after(anchor, op);
@@ -774,6 +794,34 @@ impl<'m> Editor<'m> {
             }],
         );
         let scope = self.enclosing_op(op);
+        self.log.push(MutationEvent {
+            changes: ChangeSet::SSA | ChangeSet::CFG,
+            op: scope,
+        });
+    }
+
+    /// Removes argument `index` of `block`, which nothing but `branches` uses (each a branch and
+    /// the successor of it that goes to `block`: what it passes for the argument is removed too).
+    /// The arguments after it move down one. Logs `SSA | CFG`.
+    pub fn remove_block_arg(&mut self, block: BlockId, index: usize, branches: &[(OpId, usize)]) {
+        for &(op, succ) in branches {
+            self.uses.remove_op(self.module, op);
+            self.module.op_mut(op).successors[succ].args.remove(index);
+            self.uses.add_op(self.module, op);
+        }
+        let removed = self.module.block_mut(block).args.remove(index);
+        debug_assert!(
+            !self.uses.has_uses(removed),
+            "remove_block_arg: the argument is still used"
+        );
+        let later: Vec<ValueId> = self.module.block(block).args[index..].to_vec();
+        for (k, value) in later.into_iter().enumerate() {
+            self.module.value_mut(value).def = ValueDef::BlockArg {
+                block,
+                index: (index + k) as u32,
+            };
+        }
+        let scope = self.block_scope(block);
         self.log.push(MutationEvent {
             changes: ChangeSet::SSA | ChangeSet::CFG,
             op: scope,
