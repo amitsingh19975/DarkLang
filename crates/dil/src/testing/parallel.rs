@@ -460,6 +460,45 @@ mod convert {
     }
 
     #[test]
+    fn a_parallel_converted_module_carries_hints_that_split_it_as_a_look_at_it_would() {
+        use crate::parser::ir::{module::Module, op::Op};
+
+        /// The names of the functions each shard gets, after which the shards are joined again.
+        fn split_names(m: &mut Module) -> Vec<Vec<String>> {
+            let set = m.split_shards(4).expect("the module splits");
+            let names = set
+                .shards
+                .iter()
+                .map(|shard| {
+                    shard
+                        .block_ops(shard.module_block())
+                        .map(|op| shard.get_ident(shard.op(op).sym_name).to_owned())
+                        .collect()
+                })
+                .collect();
+            set.join();
+            names
+        }
+
+        let mut m = converted(&functions(80), &cfg()).module;
+        assert!(m.shard_hints.is_some(), "conversion in groups leaves hints");
+        let hinted = split_names(&mut m);
+        assert!(hinted.len() >= 2);
+        assert_eq!(hinted.iter().map(Vec::len).sum::<usize>(), 80, "every function is in a shard");
+        assert!(m.shard_hints.is_some(), "joining leaves hints for the next split");
+
+        // the same shards as the ones found by looking at every function
+        m.shard_hints = None;
+        assert_eq!(split_names(&mut m), hinted);
+
+        // a slot made since makes the hints stale, and the split looks again
+        let name = m.intern_string("test.new");
+        m.add_op(Op::new(name));
+        assert_ne!(m.shard_hints.as_ref().map(|h| h.versions), Some(m.arena_versions()));
+        assert_eq!(split_names(&mut m), hinted);
+    }
+
+    #[test]
     fn mixed_items_and_nesting() {
         same_output(&format!(
             "type.def @pair<T: type> = tuple<T, T>\n{}module @m {{\n{}}}\ntype.trait @n = integer, float\n{}",

@@ -45,6 +45,8 @@ pub struct Module {
     pub instances: Vec<OpId>,
     /// The attribute keys passes read all the time, interned once (see [`super::keys`]).
     pub keys: super::keys::Keys,
+    /// How the module splits into shards, worked out ahead (see `ShardHints`).
+    pub shard_hints: Option<super::shard::ShardHints>,
 }
 
 impl Module {
@@ -70,6 +72,7 @@ impl Module {
             symbols: Default::default(),
             instances: Vec::new(),
             keys,
+            shard_hints: None,
         };
 
         m.init_root();

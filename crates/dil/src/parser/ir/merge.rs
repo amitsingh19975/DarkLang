@@ -315,6 +315,7 @@ impl Module {
             symbols: Default::default(),
             instances: self.instances.clone(),
             keys: self.keys,
+            shard_hints: None,
         }
     }
 
@@ -399,6 +400,15 @@ impl Module {
 }
 
 impl Fragment {
+    /// The ops this fragment put in `block`, in order (ids as they land, once remapped).
+    pub fn ops_in(&self, block: BlockId) -> Vec<OpId> {
+        self.containers
+            .iter()
+            .filter(|(b, _)| *b == block)
+            .flat_map(|(_, ops)| ops.iter().copied())
+            .collect()
+    }
+
     pub fn mark(&self) -> Marks {
         self.mark
     }

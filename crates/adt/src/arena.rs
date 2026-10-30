@@ -125,6 +125,9 @@ pub struct Arena<T, K: ArenaKey = DefaultKey> {
     next_segment: u32,
     /// Count of occupied slots.
     len: u32,
+    /// Counts every change to the set of slots (one made, freed, lent or taken back), so that
+    /// something worked out from where the slots are can tell whether it still holds.
+    version: u64,
     _key: PhantomData<fn() -> K>,
 }
 
@@ -143,6 +146,7 @@ impl<T, K: ArenaKey> Arena<T, K> {
             tail: NIL,
             next_segment: 0,
             len: 0,
+            version: 0,
             _key: PhantomData,
         }
     }
@@ -213,6 +217,7 @@ impl<T, K: ArenaKey> Arena<T, K> {
         });
         segment.live += 1;
         self.len += 1;
+        self.version += 1;
         K::new((s << SHIFT) | local, 0)
     }
 
@@ -241,6 +246,7 @@ impl<T, K: ArenaKey> Arena<T, K> {
             *slot = Entry::Occupied { generation, value };
             segment.live += 1;
             self.len += 1;
+            self.version += 1;
             return K::new((s << SHIFT) | local, generation);
         }
         self.push_back(value)
@@ -298,6 +304,7 @@ impl<T, K: ArenaKey> Arena<T, K> {
         };
         self.free_segments.clear();
         self.len -= out.len() as u32;
+        self.version += 1;
         Some(out)
     }
 
@@ -350,6 +357,7 @@ impl<T, K: ArenaKey> Arena<T, K> {
             self.next_segment += 1;
         }
         self.tail = if self.next_segment == 0 { NIL } else { self.next_segment - 1 };
+        self.version += 1;
     }
 
     /// [`extend_dense`](Self::extend_dense) for values that come in several vectors, filled in by
@@ -459,6 +467,22 @@ impl<T, K: ArenaKey> Arena<T, K> {
         self.next_segment = self.segments.len() as u32;
         self.tail = last as u32;
         self.len += total as u32;
+        self.version += 1;
+    }
+
+    /// Changes whenever the set of slots does (see the field).
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// The indices of the segments this arena holds, in order.
+    pub fn held_segments(&self) -> Vec<u32> {
+        self.segments
+            .iter()
+            .enumerate()
+            .filter(|(_, segment)| !segment.lent)
+            .map(|(i, _)| i as u32)
+            .collect()
     }
 
     /// The number of segment indices in use or reserved: every key's index is below
@@ -492,6 +516,7 @@ impl<T, K: ArenaKey> Arena<T, K> {
             }
             let segment = std::mem::replace(slot, Segment::absent());
             self.len -= segment.live;
+            self.version += 1;
             if self.tail == i {
                 self.tail = NIL;
             }
@@ -540,6 +565,7 @@ impl<T, K: ArenaKey> Arena<T, K> {
                 self.free_segments.push(i as u32);
             }
             self.segments[i] = segment;
+            self.version += 1;
         }
         self.next_segment = self.segments.len() as u32;
     }
@@ -570,6 +596,7 @@ impl<T, K: ArenaKey> Arena<T, K> {
                     self.free_segments.push(s);
                 }
                 self.len -= 1;
+                self.version += 1;
                 match old {
                     Entry::Occupied { value, .. } => Some(value),
                     Entry::Free { .. } => unreachable!(),
@@ -617,6 +644,7 @@ impl<T, K: ArenaKey> Arena<T, K> {
         self.tail = NIL;
         self.next_segment = 0;
         self.len = 0;
+        self.version += 1;
     }
 
     /// Iterate `(key, &value)` over live slots, in slot order (not insertion or
@@ -1099,5 +1127,29 @@ mod tests {
         want.sort_unstable();
         assert_eq!(seen, want);
         assert!(a.par_iter().all(|(k, v)| a.get(k) == Some(v)));
+    }
+
+    #[test]
+    fn the_version_changes_with_the_set_of_slots_and_not_with_a_value() {
+        let mut a: Arena<u32, TestId> = Arena::new();
+        let v0 = a.version();
+        let k = a.insert(1);
+        let v1 = a.version();
+        assert_ne!(v0, v1);
+        a[k] = 5; // a value changes, no slot does
+        assert_eq!(a.version(), v1);
+        a.remove(k);
+        let v2 = a.version();
+        assert_ne!(v1, v2);
+        let k = a.insert(2); // a freed slot comes back
+        assert_ne!(a.version(), v2);
+        let v3 = a.version();
+        let lent = a.lend(&[0]);
+        assert_ne!(a.version(), v3);
+        let _ = k;
+        let held = a.held_segments();
+        assert!(held.is_empty(), "the one segment is lent: {held:?}");
+        let b = Arena::<u32, TestId>::from_lent(lent, 5);
+        assert_eq!(b.held_segments(), vec![0]);
     }
 }

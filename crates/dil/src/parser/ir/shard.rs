@@ -18,8 +18,8 @@
 //! made in a shard is `INVALID`), and it knows no symbols: it is for passes that look at one
 //! function at a time.
 
-use ahash::{AHashMap, AHashSet};
-use dark_lang_adt::arena::Arena;
+use ahash::AHashMap;
+use dark_lang_adt::arena::{Arena, ArenaKey};
 use dark_lang_common::{index::Index, value_store::IdentifierId};
 use rayon::prelude::*;
 
@@ -127,6 +127,25 @@ fn groups(footprints: &[Footprint], segments: [u32; 4]) -> Vec<Vec<usize>> {
     order.into_iter().map(|r| by_root.remove(&r).expect("every root has members")).collect()
 }
 
+/// Functions that cannot be told apart by their segments, with the segments they hold in the
+/// four arenas: the least a shard can be made of.
+#[derive(Debug, Clone)]
+pub struct Unit {
+    pub(crate) funcs: Vec<OpId>,
+    pub(crate) segs: [Vec<u32>; 4],
+    /// Ops, to balance shards by.
+    pub(crate) weight: usize,
+}
+
+/// The units of a module worked out ahead (when it was converted, when its shards were joined),
+/// good for as long as no slot has been made or freed since: `versions` are those of the four
+/// arenas at that moment.
+#[derive(Debug, Clone)]
+pub struct ShardHints {
+    pub(crate) versions: [u64; 4],
+    pub(crate) units: Vec<Unit>,
+}
+
 /// A module split into shards. The module is borrowed until [`ShardSet::join`], so nothing can
 /// look at it (its functions are not there) in the meantime.
 pub struct ShardSet<'m> {
@@ -135,9 +154,10 @@ pub struct ShardSet<'m> {
     /// The ops of the module block before the split, in order.
     order: Vec<OpId>,
     /// The shard each op that was moved went to.
-    owner: AHashMap<OpId, usize>,
-    /// The names of the functions moved, for the symbol table afterwards.
-    names: AHashMap<OpId, IdentifierId>,
+    /// By op index; `NOT_MOVED` for an op that stayed.
+    owner: Vec<u16>,
+    /// The symbol name of each op of `order`, for the symbol table afterwards.
+    names: Vec<IdentifierId>,
 }
 
 impl Module {
@@ -150,6 +170,56 @@ impl Module {
         self.values.align();
     }
 
+    /// The versions of the four arenas: what [`ShardHints`] are good against.
+    pub fn arena_versions(&self) -> [u64; 4] {
+        [self.ops.version(), self.regions.version(), self.blocks.version(), self.values.version()]
+    }
+
+    /// Whether `op` is a function a shard can hold.
+    fn is_shardable(&self, op: OpId) -> bool {
+        let flags = self.op(op).flags;
+        flags.contains(OpFlags::ISOLATED_FROM_ABOVE) && !flags.contains(OpFlags::SYMBOL_TABLE)
+    }
+
+    /// The units recorded earlier, if nothing has made or freed a slot since. The hints are used
+    /// up either way: a split changes the arenas.
+    fn take_valid_hints(&mut self) -> Option<Vec<Unit>> {
+        let hints = self.shard_hints.take()?;
+        (hints.versions == self.arena_versions()).then_some(hints.units)
+    }
+
+    /// The units found by looking at every function: its segments in the four arenas, and the
+    /// functions that share one joined.
+    fn computed_units(&self, order: &[OpId]) -> Vec<Unit> {
+        let candidates: Vec<OpId> = order.iter().copied().filter(|&op| self.is_shardable(op)).collect();
+        let me: &Module = self;
+        let footprints: Vec<Footprint> = candidates.par_iter().map(|&f| footprint(me, f)).collect();
+        let groups = groups(
+            &footprints,
+            [self.ops.segment_count(), self.regions.segment_count(), self.blocks.segment_count(), self.values.segment_count()],
+        );
+        groups
+            .into_iter()
+            .map(|group| {
+                let mut segs: [Vec<u32>; 4] = Default::default();
+                let mut weight = 0;
+                for &i in &group {
+                    let f = &footprints[i];
+                    segs[0].extend_from_slice(&f.ops);
+                    segs[1].extend_from_slice(&f.regions);
+                    segs[2].extend_from_slice(&f.blocks);
+                    segs[3].extend_from_slice(&f.values);
+                    weight += f.weight;
+                }
+                for list in &mut segs {
+                    list.sort_unstable();
+                    list.dedup();
+                }
+                Unit { funcs: group.iter().map(|&i| candidates[i]).collect(), segs, weight }
+            })
+            .collect()
+    }
+
     /// Splits the functions of the module into at most `wanted` shards, balanced by size. `None`
     /// when it cannot be: fewer than two groups of functions, or ops that carry data a shard does
     /// not have (asm operands).
@@ -159,37 +229,26 @@ impl Module {
         }
         let block = self.module_block();
         let order: Vec<OpId> = self.block_ops(block).collect();
-        let candidates: Vec<OpId> = order
-            .iter()
-            .copied()
-            .filter(|&op| {
-                let flags = self.op(op).flags;
-                flags.contains(OpFlags::ISOLATED_FROM_ABOVE) && !flags.contains(OpFlags::SYMBOL_TABLE)
-            })
-            .collect();
-        let me: &Module = self;
-        let footprints: Vec<Footprint> = candidates.par_iter().map(|&f| footprint(me, f)).collect();
-        let groups = groups(
-            &footprints,
-            [self.ops.segment_count(), self.regions.segment_count(), self.blocks.segment_count(), self.values.segment_count()],
-        );
-        if groups.len() < 2 {
+        let units = match self.take_valid_hints() {
+            Some(units) => units,
+            None => self.computed_units(&order),
+        };
+        if units.len() < 2 {
             return None;
         }
 
-        // consecutive groups into shards of about the same number of ops
-        let total: usize = footprints.iter().map(|f| f.weight).sum();
-        let goal = total.div_ceil(wanted.min(groups.len()));
+        // consecutive units into shards of about the same number of ops
+        let total: usize = units.iter().map(|u| u.weight).sum();
+        let goal = total.div_ceil(wanted.min(units.len()));
         let mut packs: Vec<Vec<usize>> = vec![Vec::new()];
         let mut weight = 0;
-        for group in groups {
-            let w: usize = group.iter().map(|&i| footprints[i].weight).sum();
+        for (i, unit) in units.iter().enumerate() {
             if weight >= goal && packs.len() < wanted {
                 packs.push(Vec::new());
                 weight = 0;
             }
-            weight += w;
-            packs.last_mut().expect("there is a pack").extend(group);
+            weight += unit.weight;
+            packs.last_mut().expect("there is a pack").push(i);
         }
 
         let mut cursors = [
@@ -199,20 +258,19 @@ impl Module {
             self.values.segment_count(),
         ];
         let mut shards = Vec::with_capacity(packs.len());
-        let mut owner = AHashMap::new();
-        let mut names = AHashMap::new();
+        let mut owner = vec![NOT_MOVED; self.ops.slots()];
+        let names: Vec<IdentifierId> = order.iter().map(|&op| self.op(op).sym_name).collect();
         let mut moved: Vec<Vec<OpId>> = Vec::with_capacity(packs.len());
         let mut lents = Vec::with_capacity(packs.len());
         for (k, pack) in packs.iter().enumerate() {
             let mut segs: [Vec<u32>; 4] = Default::default();
             let mut funcs = Vec::with_capacity(pack.len());
             for &i in pack {
-                let f = &footprints[i];
-                segs[0].extend_from_slice(&f.ops);
-                segs[1].extend_from_slice(&f.regions);
-                segs[2].extend_from_slice(&f.blocks);
-                segs[3].extend_from_slice(&f.values);
-                funcs.push(candidates[i]);
+                let unit = &units[i];
+                for (mine, theirs) in segs.iter_mut().zip(&unit.segs) {
+                    mine.extend_from_slice(theirs);
+                }
+                funcs.extend(unit.funcs.iter().copied().filter(|&f| self.is_shardable(f)));
             }
             for s in &mut segs {
                 s.sort_unstable();
@@ -225,10 +283,7 @@ impl Module {
                 base
             });
             for &f in &funcs {
-                owner.insert(f, k);
-                if self.op(f).sym_name.is_valid() {
-                    names.insert(f, self.op(f).sym_name);
-                }
+                owner[ArenaKey::index(f) as usize] = k as u16;
             }
             lents.push((
                 (self.ops.lend(&segs[0]), self.regions.lend(&segs[1]), self.blocks.lend(&segs[2]), self.values.lend(&segs[3])),
@@ -259,6 +314,7 @@ impl Module {
                 symbols: Default::default(),
                 instances: Vec::new(),
                 keys: self.keys,
+                shard_hints: None,
             };
             shard.init_root();
             let shard_block = shard.module_block();
@@ -271,15 +327,25 @@ impl Module {
     }
 }
 
+/// `owner` for an op that stayed where it was.
+const NOT_MOVED: u16 = u16::MAX;
+
+/// The shard `op` was moved to, if it was.
+fn is_moved(owner: &[u16], op: OpId) -> Option<u16> {
+    owner.get(ArenaKey::index(op) as usize).copied().filter(|&k| k != NOT_MOVED)
+}
+
 impl ShardSet<'_> {
     /// Puts everything back: what each shard holds, and what it made, returns to the module, the
     /// functions in the order they had (a function a shard erased is gone, one it made goes last).
     pub fn join(self) {
         let ShardSet { main, mut shards, order, owner, names } = self;
         let block = main.module_block();
-        let mut present: Vec<AHashSet<OpId>> = Vec::with_capacity(shards.len());
+        let mut kept: Vec<OpId> = Vec::new();
         let mut added: Vec<OpId> = Vec::new();
-        for (k, shard) in shards.iter_mut().enumerate() {
+        // what each shard holds when it is done is what the next split can start from
+        let mut units: Vec<Unit> = Vec::with_capacity(shards.len());
+        for shard in shards.iter_mut() {
             let shard_block = shard.module_block();
             let children: Vec<OpId> = shard.block_ops(shard_block).collect();
             // take the functions out of the shell, then drop the shell
@@ -288,26 +354,39 @@ impl ShardSet<'_> {
             }
             let root = shard.root;
             shard.remove_op(root);
-            added.extend(children.iter().copied().filter(|op| !owner.contains_key(op)));
-            present.push(children.into_iter().collect());
+            added.extend(children.iter().copied().filter(|&op| is_moved(&owner, op).is_none()));
+            units.push(Unit {
+                funcs: children.clone(),
+                segs: [
+                    shard.ops.held_segments(),
+                    shard.regions.held_segments(),
+                    shard.blocks.held_segments(),
+                    shard.values.held_segments(),
+                ],
+                weight: shard.ops.len(),
+            });
+            kept.extend(children);
             main.ops.reclaim(std::mem::take(&mut shard.ops));
             main.regions.reclaim(std::mem::take(&mut shard.regions));
             main.blocks.reclaim(std::mem::take(&mut shard.blocks));
             main.values.reclaim(std::mem::take(&mut shard.values));
-            let _ = k;
+        }
+        // which of the functions that were moved a shard still has
+        let mut alive = vec![false; main.ops.slots()];
+        for &op in &kept {
+            alive[ArenaKey::index(op) as usize] = true;
         }
 
         let mut list: Vec<OpId> = Vec::with_capacity(order.len() + added.len());
-        for &op in &order {
-            match owner.get(&op) {
-                Some(&k) if present[k].contains(&op) => list.push(op),
-                Some(_) => {
-                    if let Some(&name) = names.get(&op) {
-                        main.symbols.forget(op, Some(main.root), name);
-                    }
+        for (position, &op) in order.iter().enumerate() {
+            if is_moved(&owner, op).is_some() {
+                if alive[ArenaKey::index(op) as usize] {
+                    list.push(op);
+                } else if names[position].is_valid() {
+                    main.symbols.forget(op, Some(main.root), names[position]);
                 }
-                None if main.ops.contains(op) => list.push(op),
-                None => {}
+            } else if main.ops.contains(op) {
+                list.push(op);
             }
         }
         for &op in &added {
@@ -325,6 +404,7 @@ impl ShardSet<'_> {
         for op in list {
             main.append_op(block, op);
         }
+        main.shard_hints = Some(ShardHints { versions: main.arena_versions(), units });
     }
 }
 
