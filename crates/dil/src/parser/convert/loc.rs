@@ -31,6 +31,18 @@ impl Converter<'_> {
                     _ => Loc::Unknown,
                 }
             }
+            NodeKind::LocSource => {
+                let numbers: Vec<u32> = self
+                    .child_tokens(node)
+                    .into_iter()
+                    .filter(|&t| self.token_kind(t) == IrTokenKind::IntLiteral)
+                    .map(|t| self.number(t))
+                    .collect();
+                match numbers.as_slice() {
+                    [source, first, last] => Loc::Source { source: *source, first: *first, last: *last },
+                    _ => Loc::Unknown,
+                }
+            }
             NodeKind::LocName => {
                 match self
                     .child_tokens(node)

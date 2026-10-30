@@ -605,7 +605,7 @@ pub(super) fn loc_rest(p: &mut Parser) {
     }
 }
 
-/// `unknown`, `"file":1:2`, `"name"`, `"name"(loc)`, `callsite(a at b)`, `fused[a, b]`,
+/// `unknown`, `"file":1:2`, `"name"`, `"name"(loc)`, `callsite(a at b)`, `fused[a, b]`, `source(0, 3, 5)`,
 /// `#alias`.
 fn loc_value(p: &mut Parser) -> CompletedMarker {
     p.nested(|p| match p.peek() {
@@ -630,6 +630,20 @@ fn loc_value(p: &mut Parser) -> CompletedMarker {
                         p.expect(RParen);
                     }
                     m.complete(p, NodeKind::LocCallsite)
+                }
+                // `source(file, first, last)`: tokens of a front end's buffer
+                "source" => {
+                    if p.expect(LParen) {
+                        p.scope(TokenSet::EMPTY.with(RParen), |p| {
+                            p.expect(IntLiteral);
+                            p.expect(Comma);
+                            p.expect(IntLiteral);
+                            p.expect(Comma);
+                            p.expect(IntLiteral);
+                        });
+                        p.expect(RParen);
+                    }
+                    m.complete(p, NodeKind::LocSource)
                 }
                 "fused" => {
                     if p.eat(LAngle) {

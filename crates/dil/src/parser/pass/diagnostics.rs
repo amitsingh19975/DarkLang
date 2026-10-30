@@ -133,44 +133,53 @@ impl<'a> PassDiagnostics<'a> {
         self.error_with(loc, diag, |b| b);
     }
 
-    /// An error with labels, notes or fixes added by `enrich`.
+    /// An error with labels, notes or fixes added by `enrich`. A diagnostic a user's program can
+    /// cause (`class_of`) is first offered to the front end's [`DiagnosticMapper`], which may word it
+    /// again; `enrich` is the IR's wording of the labels and is dropped then.
     pub fn error_with<F>(&self, loc: impl Into<PassLoc>, diag: impl IntoDiag, enrich: F)
+    where
+        F: for<'d> FnOnce(DiagnosticBuilder<'d, PassLoc>) -> DiagnosticBuilder<'d, PassLoc>,
+    {
+        use crate::parser::report::{DiagClass, Kind, MapCx, MapperSlot, Report, class_of};
+        let (loc, diag) = (loc.into(), diag.into_diag());
+        if !diag.code.is_empty() && class_of(diag.code) == DiagClass::User {
+            if let Some(mapper) = self.ctx.extension::<MapperSlot>().get() {
+                let report = Report { kind: Kind::Raw(diag.clone()), primary: loc, labels: Vec::new() };
+                let cx = MapCx { module: self.module, ctx: self.ctx };
+                if let Some(mapped) = mapper.map(&cx, &report) {
+                    let inlined = PassLocConverter::new(self.ctx, self.module).inlined_from(loc);
+                    self.emit_mapped(loc, mapped, inlined);
+                    return;
+                }
+            }
+        }
+        self.emit_error(loc, diag, enrich);
+    }
+
+    /// [`Self::error_with`] without asking the mapper.
+    fn emit_error<F>(&self, loc: PassLoc, diag: Diag, enrich: F)
     where
         F: for<'d> FnOnce(DiagnosticBuilder<'d, PassLoc>) -> DiagnosticBuilder<'d, PassLoc>,
     {
         self.counts.errors.fetch_add(1, Ordering::Relaxed);
         let converter = PassLocConverter::new(self.ctx, self.module);
         let emitter = Emitter::with_registry(self.consumer, &converter, self.codes.clone());
-        enrich(emitter.error(loc.into(), diag)).emit().ok();
+        enrich(emitter.error(loc, diag)).emit().ok();
     }
 
-    /// Shows what an analysis found: in the words of the front end's [`DiagnosticMapper`] when
-    /// there is one that has some, else in the IR's. Where the ops were inlined from is added.
-    pub fn report(&self, report: &crate::parser::report::Report) {
-        use crate::parser::report::{MapCx, MapperSlot, Mapped, Rendered, Tone, render_default};
-        let cx = MapCx { module: self.module, ctx: self.ctx };
-        let converter = PassLocConverter::new(self.ctx, self.module);
-        let inlined: Vec<PassLoc> = converter.inlined_from(report.primary);
-        let mapped = self.ctx.extension::<MapperSlot>().get().and_then(|m| m.map(&cx, report));
-        let primary = report.primary;
-        let (diag, primary_label, labels, notes, helps): (Diag, Option<String>, Vec<(Tone, PassLoc, String)>, Vec<String>, Vec<String>) = match mapped {
-            Some(Mapped { code, message, primary_label, labels, notes, helps }) => {
-                let mut diag = Diag::plain(message);
-                if let Some(code) = code {
-                    // the front end's code is new to the registry the first time it is used
-                    if !self.codes.contains(code) {
-                        let _ = self.codes.register(code);
-                    }
-                    diag.code = code;
-                }
-                (diag, primary_label, labels, notes, helps)
+    /// A message in a front end's words.
+    fn emit_mapped(&self, primary: PassLoc, mapped: crate::parser::report::Mapped, inlined: Vec<PassLoc>) {
+        use crate::parser::report::{Mapped, Tone};
+        let Mapped { code, message, primary_label, labels, notes, helps } = mapped;
+        let mut diag = Diag::plain(message);
+        if let Some(code) = code {
+            // the front end's code is new to the registry the first time it is used
+            if !self.codes.contains(code) {
+                let _ = self.codes.register(code);
             }
-            None => {
-                let Rendered { diag, labels } = render_default(&cx, report);
-                (diag, None, labels, Vec::new(), Vec::new())
-            }
-        };
-        self.error_with(primary, diag, |mut b| {
+            diag.code = code;
+        }
+        self.emit_error(primary, diag, |mut b| {
             if let Some(text) = primary_label {
                 b = b.found_at_loc(primary, text);
             }
@@ -188,6 +197,31 @@ impl<'a> PassDiagnostics<'a> {
             }
             for help in helps {
                 b = b.help(help);
+            }
+            b
+        });
+    }
+
+    /// Shows what an analysis found: in the words of the front end's [`DiagnosticMapper`] when
+    /// there is one that has some, else in the IR's. Where the ops were inlined from is added.
+    pub fn report(&self, report: &crate::parser::report::Report) {
+        use crate::parser::report::{MapCx, MapperSlot, Rendered, Tone, render_default};
+        let cx = MapCx { module: self.module, ctx: self.ctx };
+        let inlined = PassLocConverter::new(self.ctx, self.module).inlined_from(report.primary);
+        if let Some(mapped) = self.ctx.extension::<MapperSlot>().get().and_then(|m| m.map(&cx, report)) {
+            self.emit_mapped(report.primary, mapped, inlined);
+            return;
+        }
+        let Rendered { diag, labels } = render_default(&cx, report);
+        self.emit_error(report.primary, diag, |mut b| {
+            for (tone, loc, text) in labels {
+                b = match tone {
+                    Tone::Note => b.note_at_loc(loc, text),
+                    Tone::Moved => b.error_at_loc(loc, text),
+                };
+            }
+            for caller in inlined {
+                b = b.note_at_loc(caller, "inlined from here");
             }
             b
         });
@@ -320,7 +354,14 @@ impl PassLocConverter<'_> {
         let none = LocId::INVALID;
         match loc {
             PassLoc::Loc(id) => id,
-            PassLoc::Op(op) | PassLoc::Callee(op) | PassLoc::Operand { op, .. } => self.module.ops.get(op).map_or(none, |o| o.loc),
+            PassLoc::Operand { op, index } => self.module.ops.get(op).map_or(none, |o| {
+                // the variable's own place when the front end said it, else the whole op's
+                match o.operand_locs.get(index) {
+                    Some(l) if l.is_valid() => *l,
+                    _ => o.loc,
+                }
+            }),
+            PassLoc::Op(op) | PassLoc::Callee(op) => self.module.ops.get(op).map_or(none, |o| o.loc),
             PassLoc::Value(v) => match self.module.values.get(v) {
                 Some(value) if value.loc.is_valid() => value.loc,
                 Some(value) => match value.def {

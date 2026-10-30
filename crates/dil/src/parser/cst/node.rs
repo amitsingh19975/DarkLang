@@ -165,6 +165,7 @@ pub enum NodeKind {
     LocName,
     LocCallsite,
     LocFused,
+    LocSource,
 
     /// { ^label: ... }
     Region,

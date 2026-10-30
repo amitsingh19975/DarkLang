@@ -143,7 +143,15 @@ location of the op they replace (`Editor::set_loc`, set by the driver for each p
 gives each copied op `callsite(its own at the call's)`, so a message also says "inlined from here".
 Locations without such a source (a parsed `.dil` file) fall back to the IR text as before.
 
-What is the user's and what is the IR's: reports are `DiagClass::User`. The verify passes and `E161`
+A use is shown at the variable when the front end said where it is written
+(`Builder::set_operand_loc`, `Op::operand_locs`), else at the whole op. A function is named in a
+message by its `Loc::Name` if it has one (what the source calls it), else `@name`. A front end that
+does not want to write Rust gives a `TemplateMapper` a `Template` per kind (`UseAfterMove`) or per
+catalog code (`E155`): message, code, primary label, labels by role (`origin`, `moved`, ...), notes and
+help, with `{value}`, `{callee}`, `{param}`, `{action}`, `{mode}`, `{given}` filled in. Locations of a
+front end's tokens print as `loc(source(file, first, last))` and read back.
+
+What is the user's and what is the IR's: `class_of(code)` says. Ownership reports are user errors, The verify passes and `E161`
 are invariants of the IR: they stay in IR terms (the op as IR text), and a front end should treat them
 as an internal error. A front end's code (`E0382`) is registered on first use.
 

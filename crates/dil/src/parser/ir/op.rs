@@ -31,6 +31,9 @@ pub struct Op {
     /// One dictionary: declared fields and discardable (dotted-key) attributes.
     pub attrs: AttrId,
     pub loc: LocId,
+    /// Where each operand is written, for the operands a front end said it for (empty when it
+    /// said none): a message about a use points at the variable, not at the whole op.
+    pub operand_locs: ThinVec<LocId>,
     pub parent: BlockId,
 
     /// The symbol this op defines (`func.func @f`, `module @m`); invalid when it defines none.
@@ -75,6 +78,7 @@ impl Op {
             regions: Default::default(),
             attrs: AttrId::INVALID,
             loc: LocId::INVALID,
+            operand_locs: ThinVec::new(),
             parent: BlockId::INVALID,
             sym_name: IdentifierId::INVALID,
             payload: DialectPayload::INVALID,

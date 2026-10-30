@@ -89,8 +89,20 @@ pub enum BadMode {
     NotOwnable,
 }
 
+/// Whose fault a code is. The codes a user's program can cause; every other code is an invariant of
+/// the IR, which a front end that builds sound IR never sees.
+pub fn class_of(code: &str) -> DiagClass {
+    match code {
+        // ownership: a use after a move, a write through a borrow, an escaping stack slot...
+        "E163" | "E164" | "E165" | "E166" | "E167" | "E168" | "E169" | "E170" | "E172" | "E173" => DiagClass::User,
+        // generics: a bound the body needs and the parameter does not promise, and an instance that fails
+        "E154" | "E155" => DiagClass::User,
+        _ => DiagClass::Invariant,
+    }
+}
+
 /// What was found.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub enum Kind {
     UseAfterMove { value: ValueId, moved_by: Action },
     ConsumeBorrowed { value: ValueId, mode: &'static str, action: Action },
@@ -103,11 +115,36 @@ pub enum Kind {
     FreeUnowned { value: ValueId },
     StackEscapes { value: ValueId, action: Action },
     BadMode(BadMode),
+    /// Any other diagnostic of the catalog, as it was made: a mapper sees its code and text and may
+    /// word it again (a bound that does not hold, an instance that fails).
+    Raw(Diag),
 }
 
 impl Kind {
     pub fn class(&self) -> DiagClass {
-        DiagClass::User
+        match self {
+            Kind::BadMode(_) => DiagClass::Invariant,
+            Kind::Raw(diag) => class_of(diag.code),
+            _ => DiagClass::User,
+        }
+    }
+
+    /// The name of the kind, for a template.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Kind::UseAfterMove { .. } => "UseAfterMove",
+            Kind::ConsumeBorrowed { .. } => "ConsumeBorrowed",
+            Kind::WriteThroughBorrow { .. } => "WriteThroughBorrow",
+            Kind::AliasInCall { .. } => "AliasInCall",
+            Kind::OutNotInitialized { .. } => "OutNotInitialized",
+            Kind::ReadUninitialized { .. } => "ReadUninitialized",
+            Kind::OwnershipLeak { .. } => "OwnershipLeak",
+            Kind::MixedOwnership { .. } => "MixedOwnership",
+            Kind::FreeUnowned { .. } => "FreeUnowned",
+            Kind::StackEscapes { .. } => "StackEscapes",
+            Kind::BadMode(_) => "BadMode",
+            Kind::Raw(_) => "Raw",
+        }
     }
 }
 
@@ -197,8 +234,17 @@ impl MapCx<'_> {
         }
     }
 
-    /// `@name` of a function.
+    /// A function for a message: the name its location gives it (`Loc::Name`, which a front end
+    /// sets to what its source calls it), else `@name`.
     pub fn symbol_name(&self, func: Option<OpId>) -> String {
+        if let Some(f) = func {
+            let at = self.module.op(f).loc;
+            if at.is_valid() {
+                if let Loc::Name(name) = self.module.location(at) {
+                    return self.module.get_string(*name).to_owned();
+                }
+            }
+        }
         match func {
             Some(f) if self.module.op(f).sym_name.is_valid() => {
                 format!("@{}", self.module.get_ident(self.module.op(f).sym_name))
@@ -212,6 +258,146 @@ impl MapCx<'_> {
 pub trait DiagnosticMapper: Send + Sync {
     /// The message for `report`, or `None` to leave it to the IR's wording.
     fn map(&self, cx: &MapCx<'_>, report: &Report) -> Option<Mapped>;
+}
+
+/// A mapper made of text: the front end gives a [`Template`] for a kind of report (by
+/// [`Kind::name`]) or, for a diagnostic of the catalog, by its code, and the placeholders are filled
+/// from the report.
+///
+/// ```text
+/// {value}    the name of the value, as the front end's source writes it
+/// {callee}   the function a call names            {param}   the parameter, from 1
+/// {action}   what takes the value: free, give, return, store, pass on, cast
+/// {mode}     borrow, mut, out or stack            {given}   the other value of a mismatch
+/// {text} {code}   the IR's own wording and code, for a Raw report
+/// ```
+///
+/// The labels are named by role: `origin`, `moved`, `first_use`, `other_use`, `given`.
+#[derive(Default)]
+pub struct TemplateMapper {
+    templates: std::collections::HashMap<String, Template>,
+}
+
+/// The words for one kind of report.
+#[derive(Debug, Clone, Default)]
+pub struct Template {
+    pub code: Option<&'static str>,
+    pub message: String,
+    pub primary_label: Option<String>,
+    pub labels: Vec<(&'static str, String)>,
+    pub notes: Vec<String>,
+    pub helps: Vec<String>,
+}
+
+impl TemplateMapper {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The words for reports of `key`: a kind name (`UseAfterMove`) or a catalog code (`E155`).
+    pub fn on(mut self, key: &str, template: Template) -> Self {
+        self.templates.insert(key.to_owned(), template);
+        self
+    }
+}
+
+fn action_args(cx: &MapCx<'_>, action: &Action, args: &mut Vec<(&'static str, String)>) {
+    let (name, callee, param) = match action {
+        Action::Free => ("free", None, None),
+        Action::GiveToParam { callee, param } => ("give", Some(cx.symbol_name(*callee)), Some(param + 1)),
+        Action::Return => ("return", None, None),
+        Action::Store(_) => ("store", None, None),
+        Action::PassOn { .. } => ("pass on", None, None),
+        Action::Cast => ("cast", None, None),
+    };
+    args.push(("action", name.to_owned()));
+    if let Some(callee) = callee {
+        args.push(("callee", callee));
+    }
+    if let Some(param) = param {
+        args.push(("param", param.to_string()));
+    }
+}
+
+fn kind_args(cx: &MapCx<'_>, kind: &Kind) -> Vec<(&'static str, String)> {
+    let mut args = Vec::new();
+    match kind {
+        Kind::UseAfterMove { value, moved_by } => {
+            args.push(("value", cx.value_name(*value)));
+            action_args(cx, moved_by, &mut args);
+        }
+        Kind::ConsumeBorrowed { value, mode, action } => {
+            args.push(("value", cx.value_name(*value)));
+            args.push(("mode", (*mode).to_owned()));
+            action_args(cx, action, &mut args);
+        }
+        Kind::StackEscapes { value, action } => {
+            args.push(("value", cx.value_name(*value)));
+            action_args(cx, action, &mut args);
+        }
+        Kind::AliasInCall { value, callee } => {
+            args.push(("value", cx.value_name(*value)));
+            args.push(("callee", cx.symbol_name(*callee)));
+        }
+        Kind::MixedOwnership { value, given } => {
+            args.push(("value", cx.value_name(*value)));
+            args.push(("given", cx.value_name(*given)));
+        }
+        Kind::WriteThroughBorrow { value }
+        | Kind::OutNotInitialized { value }
+        | Kind::ReadUninitialized { value }
+        | Kind::OwnershipLeak { value }
+        | Kind::FreeUnowned { value } => args.push(("value", cx.value_name(*value))),
+        Kind::Raw(diag) => {
+            args.push(("text", diag.message.to_string()));
+            args.push(("code", diag.code.to_owned()));
+        }
+        Kind::BadMode(_) => {}
+    }
+    args
+}
+
+fn fill(text: &str, args: &[(&'static str, String)]) -> String {
+    let mut out = text.to_owned();
+    for (name, value) in args {
+        out = out.replace(&format!("{{{name}}}"), value);
+    }
+    out
+}
+
+impl DiagnosticMapper for TemplateMapper {
+    fn map(&self, cx: &MapCx<'_>, report: &Report) -> Option<Mapped> {
+        let template = match &report.kind {
+            Kind::Raw(diag) => self.templates.get(diag.code),
+            kind => self.templates.get(kind.name()),
+        }?;
+        let args = kind_args(cx, &report.kind);
+        let mut mapped = Mapped {
+            code: template.code,
+            message: fill(&template.message, &args),
+            primary_label: template.primary_label.as_ref().map(|t| fill(t, &args)),
+            notes: template.notes.iter().map(|t| fill(t, &args)).collect(),
+            helps: template.helps.iter().map(|t| fill(t, &args)).collect(),
+            ..Mapped::default()
+        };
+        for (role, loc) in &report.labels {
+            let (name, value, tone) = match role {
+                Role::Origin { value, .. } => ("origin", *value, Tone::Note),
+                Role::Moved { value, .. } => ("moved", *value, Tone::Moved),
+                Role::FirstUse { value } => ("first_use", *value, Tone::Note),
+                Role::OtherUse { value } => ("other_use", *value, Tone::Note),
+                Role::Given { value } => ("given", *value, Tone::Note),
+            };
+            if let Some((_, text)) = template.labels.iter().find(|(n, _)| *n == name) {
+                // `{value}` in a label is the value the label is about
+                let mut own = args.clone();
+                own.retain(|(k, _)| *k != "value");
+                own.push(("value", cx.value_name(value)));
+                mapped.labels.push((tone, *loc, fill(text, &own)));
+            }
+        }
+        Some(mapped)
+    }
 }
 
 /// The mapper of a context, if a front end set one.
@@ -328,6 +514,7 @@ pub fn render_default(cx: &MapCx<'_>, report: &Report) -> Rendered {
         Kind::MixedOwnership { value, .. } => MixedOwnership::diag(&cx.value_name(*value)),
         Kind::FreeUnowned { value } => FreeUnowned::diag(&cx.value_name(*value)),
         Kind::StackEscapes { value, action } => StackEscapes::diag(&cx.value_name(*value), &action_verb(cx, action)),
+        Kind::Raw(diag) => diag.clone(),
         Kind::BadMode(bad) => BadOwnershipMode::diag(&match bad {
             BadMode::Both(a, b) => format!("both {{{a}}} and {{{b}}}"),
             BadMode::NotOwnable => "a mode on a type that is not a memref or a ptr".to_owned(),
@@ -426,11 +613,13 @@ mod tests {
         let text = |i: usize| buf.get_token_text(TokenIndex::new(i as i32)).into_owned();
         let at = |what: &str, nth: usize| (0..buf.size()).filter(|&i| text(i) == what).nth(nth).expect("a token");
         let (param, drop, show) = (at("b", 0), at("drop", 0), at("show", 0));
+        let use_in_show = at("b", 2);
         let source = c.ctx.extension::<SourceRegistry>().add(Arc::new(buf));
         let m = &mut c.module;
         let param_loc = m.add_location(Loc::Source { source, first: param as u32, last: param as u32 });
         let drop_loc = m.add_location(Loc::Source { source, first: drop as u32, last: drop as u32 + 3 });
         let show_loc = m.add_location(Loc::Source { source, first: show as u32, last: show as u32 + 3 });
+        let use_loc = m.add_location(Loc::Source { source, first: use_in_show as u32, last: use_in_show as u32 });
         let ops: Vec<OpId> = m.ops.iter().map(|(id, _)| id).collect();
         for op in ops {
             match m.get_string(m.op(op).name) {
@@ -447,6 +636,10 @@ mod tests {
                         _ => String::new(),
                     };
                     m.op_mut(op).loc = if name == "drop" { drop_loc } else { show_loc };
+                    if name == "show" {
+                        // the variable as written in `show(b)`
+                        m.op_mut(op).operand_locs.push(use_loc);
+                    }
                 }
                 "func.func" if m.get_string(m.op(op).name) == "func.func" && !m.op(op).regions.is_empty() => {
                     let entry = m.region(m.op(op).regions[0]).blocks[0];
@@ -482,6 +675,86 @@ mod tests {
         assert!(out.contains("main.fe") || out.contains("drop(b)"), "{out}");
         // none of the IR's words
         assert!(!out.contains("memref") && !out.contains("%b") && !out.contains("{own}"), "{out}");
+    }
+
+    #[test]
+    fn a_use_is_shown_at_the_variable_not_at_the_call() {
+        let (mut c, consumer, capture) = with_source();
+        check(&mut c, &consumer, "verify-ownership");
+        let out = capture.take();
+        // `fn f(b) { drop(b); show(b); }`: `show` starts at column 20, the `b` in it at 25
+        assert!(out.contains("main.fe:1:25"), "{out}");
+    }
+
+    #[test]
+    fn a_catalog_diagnostic_a_user_can_cause_goes_to_the_mapper_too() {
+        use crate::parser::pass::{DiagCounts, PassDiagnostics};
+        use dark_lang_diagnostics::errors::diganostic_error::{InstantiationFails, UnresolvedSymbol};
+        let c = run(IR);
+        let capture = StringConsumer::new();
+        let consumer: Arc<dyn Consumer> = capture.clone();
+        let codes = dark_lang_diagnostics::code_registry();
+        c.ctx.extension::<MapperSlot>().set(Some(Arc::new(TemplateMapper::new().on(
+            "E155",
+            Template { message: "cannot call `fn` with these types ({text})".into(), ..Template::default() },
+        ))));
+        let counts = DiagCounts::default();
+        let diagnostics = PassDiagnostics::new(&c.module, &c.ctx, &consumer, &codes, &counts);
+        let op = c.module.ops.iter().next().map(|(id, _)| id).unwrap();
+        diagnostics.error_at(op, InstantiationFails::diag("f", "i32"));
+        // an invariant is not offered to the mapper, whatever it maps
+        diagnostics.error_at(op, UnresolvedSymbol::diag("g"));
+        let out = capture.take();
+        assert!(out.contains("cannot call `fn` with these types"), "{out}");
+        assert!(out.contains("g") && out.matches("cannot call").count() == 1, "{out}");
+    }
+
+    #[test]
+    fn a_function_is_named_as_the_source_names_it() {
+        let (mut c, consumer, capture) = with_source();
+        let drop = c.module.ops.iter().find(|(id, op)| op.sym_name.is_valid() && c.module.get_ident(op.sym_name) == "drop" && c.module.op(*id).regions.is_empty()).map(|(id, _)| id).unwrap();
+        let name = c.module.intern_string("destroy");
+        let at = c.module.add_location(Loc::Name(name));
+        c.module.op_mut(drop).loc = at;
+        c.ctx.extension::<MapperSlot>().set(Some(Arc::new(TemplateMapper::new().on(
+            "UseAfterMove",
+            Template { message: "`{value}` was given to {callee}".into(), ..Template::default() },
+        ))));
+        check(&mut c, &consumer, "verify-ownership");
+        let out = capture.take();
+        assert!(out.contains("`b` was given to destroy"), "{out}");
+    }
+
+    #[test]
+    fn a_front_end_location_prints_and_reads_back() {
+        let text = crate::testing::convert::round_trip("func.func @f() {\n func.return loc(source(0, 3, 5))\n}");
+        assert!(text.contains("source(0, 3, 5)"), "{text}");
+    }
+
+    #[test]
+    fn a_table_of_templates_does_the_same_without_any_rust() {
+        let (mut c, consumer, capture) = with_source();
+        let mapper = TemplateMapper::new().on(
+            "UseAfterMove",
+            Template {
+                code: Some("E0382"),
+                message: "use of moved value: `{value}`".into(),
+                primary_label: Some("value used here after move".into()),
+                labels: vec![
+                    ("moved", "value moved here, into {callee}".into()),
+                    ("origin", "move occurs because `{value}` is an owned buffer".into()),
+                ],
+                helps: vec!["consider borrowing `{value}` instead".into()],
+                ..Template::default()
+            },
+        );
+        c.ctx.extension::<MapperSlot>().set(Some(Arc::new(mapper)));
+        check(&mut c, &consumer, "verify-ownership");
+        let out = capture.take();
+        assert!(out.contains("use of moved value: `b`") && out.contains("E0382"), "{out}");
+        assert!(out.contains("value moved here, into @drop"), "{out}");
+        assert!(out.contains("consider borrowing `b` instead"), "{out}");
+        assert!(!out.contains("%b") && !out.contains("{own}"), "{out}");
     }
 
     #[test]

@@ -78,6 +78,16 @@ impl Builder {
         out
     }
 
+    /// Says where operand `index` of an op already built is written (the variable's tokens), so a
+    /// message about that use points at it and not at the whole op.
+    pub fn set_operand_loc(&mut self, op: Op, index: usize, loc: Loc) {
+        let op = self.module.op_mut(op.0);
+        if op.operand_locs.len() <= index {
+            op.operand_locs.resize(index + 1, LocId::INVALID);
+        }
+        op.operand_locs[index] = loc.0;
+    }
+
     /// Gives an op already built a location.
     pub fn set_op_loc(&mut self, op: Op, loc: Loc) {
         self.module.op_mut(op.0).loc = loc.0;

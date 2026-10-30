@@ -1307,7 +1307,7 @@ impl<'a> Writer<'a> {
             }
             Loc::Unknown => self.output.write_str("unknown"),
             // a front end's tokens: not text the IR can read back
-            Loc::Source { source, first, last } => write!(self.output, "source({source}:{first}..{last})"),
+            Loc::Source { source, first, last } => write!(self.output, "source({source}, {first}, {last})"),
             Loc::Name(name) => self.write_quoted(module.get_string(*name)),
             Loc::Callsite { callee, caller } => {
                 self.output.write_str("callsite(")?;

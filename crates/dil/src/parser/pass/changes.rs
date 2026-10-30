@@ -372,6 +372,8 @@ impl<'m> Editor<'m> {
     pub fn set_operands(&mut self, op: OpId, values: &[ValueId]) {
         use crate::parser::ir::op::Use;
         self.uses.remove_op(self.module, op);
+        // other operands, other places
+        self.module.op_mut(op).operand_locs.clear();
         self.module.op_mut(op).operands = values
             .iter()
             .map(|&value| Use {
