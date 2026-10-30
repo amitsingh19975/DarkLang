@@ -9,6 +9,7 @@ pub mod flags;
 pub mod func;
 pub mod ids;
 pub mod keys;
+pub mod layout;
 pub mod loc;
 pub mod merge;
 pub mod module;

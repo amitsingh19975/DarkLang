@@ -166,6 +166,18 @@ longer ends what is known about memory (it only reads what it is given).
 for a commutative op) one, which includes calls `purity` has marked. `inline` gives the values of
 the body it copies new names, so that a function never names two values alike.
 
+`memref.field %s, a : memref<struct<a: i32, b: f64>> to memref<i32>` is a view of one field of a struct
+or union that lives in memory (a rank-0 `memref<struct<…>>`): a memref of the field over the same
+memory, so loads and stores through it change the field in place. It lowers to the aligned address
+moved on by the field's byte offset, from `ir::layout` (C rules: fields in order, each at a multiple
+of its alignment, the whole padded to the largest alignment; every field of a union at 0). The
+same layout gives the size of a buffer of a struct, a union or a tuple. For ownership a view has
+the rights of its whole (read only for a `{borrow}`, writable for the rest) but is never owned: it
+cannot be freed or given away, and a view of a stack slot cannot leave the frame. Two memrefs are
+the same memory unless their views go through different fields of a struct: `E166` compares those
+paths, so the views of `.a` and `.b` can be lent together while `.a` twice, or a field with its whole,
+cannot. The fields of a union share storage, so two of them conflict.
+
 ## Reports, and how a front end shows them
 
 An analysis that finds something the user caused does not write the message. It makes a `Report`

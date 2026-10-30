@@ -73,6 +73,8 @@ pub enum Origin {
     Cast { from: ValueId, mode: &'static str },
     /// A block argument given a value by every branch into the block.
     BlockArg { from: ValueId, mode: &'static str },
+    /// `memref.field`: a view of one field of a struct or union held in memory.
+    Field { from: ValueId, field: String, mode: &'static str },
 }
 
 /// A mode written wrongly.
@@ -532,6 +534,9 @@ fn origin_text(cx: &MapCx<'_>, value: ValueId, origin: &Origin) -> String {
         Origin::Alloca { func } => format!("{n} lives in this frame from here: memref.alloca, freed when {} returns", cx.symbol_name(Some(*func))),
         Origin::CallResult { callee, mode } => format!("{n} is {{{mode}}} from here: the result of a call to {}", cx.symbol_name(*callee)),
         Origin::Cast { from, mode } => format!("{n} is the same object as {}: memref.cast passes {mode} on", cx.value_name(*from)),
+        Origin::Field { from, field, mode } => {
+            format!("{n} is {{{mode}}} from here: a view of the field {field} of {}", cx.value_name(*from))
+        }
         Origin::BlockArg { from, mode } => {
             format!("{n} is {mode} from here: a block argument that every branch into this block gives {}", cx.value_name(*from))
         }

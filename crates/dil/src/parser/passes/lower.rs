@@ -549,6 +549,47 @@ mod tests {
         assert!(!text.contains("memref"), "{text}");
     }
 
+    const PAIR: &str = "struct<a: i8, b: i32, c: f64>";
+
+    #[test]
+    fn a_field_of_a_struct_in_memory_is_a_view_at_its_byte_offset() {
+        let src = format!("{RUNTIME}func.func @f(%s: memref<{PAIR}>, %x: i32) {{\n %b = memref.field %s, b : memref<{PAIR}> to memref<i32>\n \
+            %one = arith.constant 1 : i32\n %v = memref.load %b[] : memref<i32>\n %n = arith.addi %v, %one : i32\n memref.store %n, %b[] : memref<i32>\n func.return\n}}");
+        let text = crate::testing::convert::round_trip(&src);
+        assert!(text.contains("memref.field %s, b : memref<struct<a: i8, b: i32, c: f64>> to memref<i32>"), "{text}");
+        let (text, report, ok) = lowered(&src, FULL);
+        assert!(ok, "{report}\n{text}");
+        // b is at 4 (after the byte and its padding): the address is moved on by that many bytes
+        assert!(!text.contains("memref") && text.contains("ptr.offset") && text.contains(": i8"), "{text}");
+        assert!(text.contains("arith.constant 4 : index"), "{text}");
+    }
+
+    #[test]
+    fn a_union_field_is_at_zero_and_a_missing_field_or_wrong_type_is_an_error() {
+        let src = format!("{RUNTIME}func.func @f(%u: memref<union<i: i32, f: f64>>) {{\n %f = memref.field %u, f : memref<union<i: i32, f: f64>> to memref<f64>\n func.return\n}}");
+        let (text, report, ok) = lowered(&src, FULL);
+        assert!(ok, "{report}\n{text}");
+        assert!(!text.contains("ptr.offset"), "{text}");
+        for bad in [
+            "%f = memref.field %s, nope : memref<struct<a: i32>> to memref<i32>",
+            "%f = memref.field %s, a : memref<struct<a: i32>> to memref<i64>",
+        ] {
+            let c = crate::testing::convert::run(&format!("func.func @f(%s: memref<struct<a: i32>>) {{\n {bad}\n func.return\n}}"));
+            assert!(c.has_error, "{bad}");
+        }
+        let c = crate::testing::convert::run("func.func @f(%s: memref<4xi32>) {\n %f = memref.field %s, a : memref<4xi32> to memref<i32>\n func.return\n}");
+        assert!(c.has_error);
+    }
+
+    #[test]
+    fn a_struct_in_a_buffer_that_is_not_promoted_has_the_size_the_layout_gives() {
+        // 16 bytes: the alloc is asked for them
+        let src = format!("{RUNTIME}func.func @f(%n: index) {{\n %m = memref.alloc() : memref<{PAIR}>\n memref.dealloc %m : memref<{PAIR}>\n func.return\n}}");
+        let (text, report, ok) = lowered(&src, FULL);
+        assert!(ok, "{report}\n{text}");
+        assert!(text.contains("arith.constant 16 : index"), "{text}");
+    }
+
     #[test]
     fn a_strided_memref_is_addressed_by_its_strides_and_offset() {
         let src = format!("{RUNTIME}func.func @f(%m: memref<4x8xi32, strided<[16, 2], offset: 4>>, %i: index, %j: index) -> i32 {{\n \

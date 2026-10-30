@@ -58,6 +58,7 @@ pub(super) fn patterns(set: &mut PatternSet) {
     set.on("memref.dim").named("memref-dim-to-ptr").run(lower_dim);
     set.on("memref.cast").named("memref-cast-to-ptr").run(lower_cast);
     set.on("memref.subview").named("memref-subview-to-ptr").run(lower_subview);
+    set.on("memref.field").named("memref-field-to-ptr").run(lower_field);
 }
 
 /// The two `ptr` ops that name a `memref`.
@@ -137,7 +138,8 @@ fn bytes_of(rw: &Rewriter<'_, '_>, ty: TypeId) -> Option<i64> {
         Type::Memref { dims, .. } => Some(word * (3 + 2 * dims.len() as i64)),
         Type::Unranked { memref: true, .. } => Some(word * 2),
         Type::Index | Type::Ptr => Some(word),
-        _ => None,
+        // a struct, a union, a tuple: the layout says
+        _ => crate::parser::ir::layout::layout_of(rw.module(), rw.ctx(), ty).and_then(|l| i64::try_from(l.size).ok()),
     }
 }
 
@@ -592,6 +594,44 @@ fn lower_subview(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
     fields.extend(strides);
     let desc_ty = emit.descriptor_ty(rank);
     let made = emit.make(OpSpec::new("struct.make").operands(&fields).result(desc_ty));
+    let view = emit.make(OpSpec::new("memref.from_descriptor").operand(made).result(ty));
+    rw.replace(op, &[view])
+}
+
+/// A view of a field of the struct in a rank-0 memref: the same buffer, the address moved on by
+/// the byte offset the layout gives the field.
+fn lower_field(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
+    use crate::parser::ir::layout::field_offsets;
+    let [m] = operands(rw, op)[..] else { return None };
+    let [result] = rw.results(op)[..] else { return None };
+    let shape = shape_of(rw, m)?;
+    if !shape.dims.is_empty() || shape.layout.is_some() {
+        return None;
+    }
+    let ty = rw.module().value(result).ty;
+    shape_of_type(rw, ty).filter(|to| to.dims.is_empty())?;
+    let name = match rw.m().attr(op, "field")? {
+        AttrValue::Str(s, _) => rw.module().get_string(*s).to_owned(),
+        _ => return None,
+    };
+    let aggregate = rw.ctx().get_type(shape.elem)?.clone();
+    let at = aggregate.field_index(rw.module(), &name)?;
+    let offset = i64::try_from(*field_offsets(rw.module(), rw.ctx(), shape.elem)?.get(at)?).ok()?;
+    let byte = rw.ctx().intern_type(Type::Integer(8));
+    let step = rw.ctx().intern_attr(AttrValue::Type(byte, TokenSpanIndex::INVALID));
+    let mut emit = Emit::new(rw, op);
+    let d = emit.descriptor(m, 0);
+    let (alloc, aligned) = (emit.field(d, 0, ALLOC), emit.field(d, 0, ALIGNED));
+    let moved = if offset == 0 {
+        aligned
+    } else {
+        let k = emit.constant(offset);
+        let ptr = emit.ptr;
+        emit.make(OpSpec::new("ptr.offset").operands(&[aligned, k]).result(ptr).attr("elem", step))
+    };
+    let zero = emit.constant(0);
+    let desc_ty = emit.descriptor_ty(0);
+    let made = emit.make(OpSpec::new("struct.make").operands(&[alloc, moved, zero]).result(desc_ty));
     let view = emit.make(OpSpec::new("memref.from_descriptor").operand(made).result(ty));
     rw.replace(op, &[view])
 }

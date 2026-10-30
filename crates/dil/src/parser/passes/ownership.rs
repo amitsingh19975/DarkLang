@@ -149,6 +149,57 @@ pub(super) fn parameter_modes(module: &Module, ctx: &Context, func: OpId) -> Opt
     Some(modes.into_iter().map(|m| m.map(Mode::name)).collect())
 }
 
+/// The name of the field a `memref.field` views.
+fn field_name(module: &Module, ctx: &Context, op: OpId) -> Option<String> {
+    match Matchers::new(module, ctx).attr(op, "field")? {
+        AttrValue::Str(s, _) => Some(module.get_string(*s).to_owned()),
+        _ => None,
+    }
+}
+
+/// Where a memref points: the memref it is a view of (through `cast` and `field`), and the fields it
+/// goes through, each with whether the aggregate it is a field of is a union.
+fn place_of(module: &Module, ctx: &Context, mut v: ValueId) -> (ValueId, Vec<(String, bool)>) {
+    use crate::parser::ir::{types::AggKind, value::ValueDef};
+    let mut path = Vec::new();
+    loop {
+        let ValueDef::OpResult { op } = module.value(v).def else { break };
+        let data = module.op(op);
+        let Some(src) = data.operands.first().map(|u| u.value) else { break };
+        match module.get_string(data.name) {
+            "memref.cast" => v = src,
+            "memref.field" => {
+                let union = match ctx.get_type(module.value(src).ty) {
+                    Some(Type::Memref { elem, .. }) => matches!(ctx.get_type(*elem), Some(Type::Aggregate { kind: AggKind::Union, .. })),
+                    _ => false,
+                };
+                path.push((field_name(module, ctx, op).unwrap_or_default(), union));
+                v = src;
+            }
+            _ => break,
+        }
+    }
+    path.reverse();
+    (v, path)
+}
+
+/// Whether two memrefs may be (parts of) the same memory: views of one memref overlap unless they
+/// go through different fields of a struct. A union's fields share storage.
+fn places_overlap(module: &Module, ctx: &Context, a: ValueId, b: ValueId) -> bool {
+    let ((ra, pa), (rb, pb)) = (place_of(module, ctx, a), place_of(module, ctx, b));
+    if ra != rb {
+        return false;
+    }
+    for (x, y) in pa.iter().zip(&pb) {
+        if x.0 != y.0 {
+            // they leave each other at a struct: apart; at a union: the same bytes
+            return x.1;
+        }
+    }
+    // one is the whole of the other, or the same
+    true
+}
+
 /// A type that has an owner: a `memref` or a `ptr`.
 fn ownable(ctx: &Context, ty: crate::parser::ir::ids::TypeId) -> bool {
     matches!(
@@ -374,6 +425,16 @@ impl Checks<'_> {
                                 }
                             }
                         }
+                        // a view of one field: it can be written (unless the whole is read only) but not freed
+                        "memref.field" => {
+                            if let (Some(u), Some(&(r, _))) = (d.operands.first(), d.results.first()) {
+                                if let Some(&k) = kinds.get(&u.value) {
+                                    let view = if matches!(k, Kind::Owned | Kind::Out) { Kind::Exclusive } else { k };
+                                    let field = field_name(module, self.ctx, op).unwrap_or_default();
+                                    set(&mut kinds, r, view, PassLoc::Op(op), rep::Origin::Field { from: u.value, field, mode: view.label() });
+                                }
+                            }
+                        }
                         "memref.cast" => {
                             if let (Some(u), Some(&(r, _))) = (d.operands.first(), d.results.first()) {
                                 if let Some(&k) = kinds.get(&u.value) {
@@ -534,15 +595,17 @@ impl Env<'_, '_> {
                     roles[i] = role;
                 }
                 let callee = c.callee_op(op);
-                for (i, v) in exclusive {
-                    if let Some(first) = operands.iter().position(|&o| o == v).filter(|&f| f != i) {
-                        let mut r = report(rep::Kind::AliasInCall { value: v, callee }, PassLoc::Operand { op, index: i });
-                        r.labels.push((rep::Role::FirstUse { value: v }, PassLoc::Operand { op, index: first }));
-                        out.push(r);
-                    } else if let Some(other) = operands.iter().enumerate().position(|(j, &o)| o == v && j != i) {
-                        let mut r = report(rep::Kind::AliasInCall { value: v, callee }, PassLoc::Operand { op, index: other });
-                        r.labels.push((rep::Role::OtherUse { value: v }, PassLoc::Operand { op, index: i }));
-                        out.push(r);
+                // two arguments that are the same memory, one of them exclusive: the other cannot be
+                // reached through the exclusive one. Views of different fields of a struct are not.
+                for i in 1..operands.len() {
+                    for first in 0..i {
+                        let exclusive_pair = exclusive.iter().any(|(k, _)| *k == i || *k == first);
+                        if exclusive_pair && places_overlap(module, c.ctx, operands[first], operands[i]) {
+                            let mut r = report(rep::Kind::AliasInCall { value: operands[i], callee }, PassLoc::Operand { op, index: i });
+                            r.labels.push((rep::Role::FirstUse { value: operands[first] }, PassLoc::Operand { op, index: first }));
+                            out.push(r);
+                            break;
+                        }
                     }
                 }
             }
@@ -917,6 +980,45 @@ mod tests {
         assert!(!ok && report.contains("E171"), "{report}");
         let (report, ok) = check("func.func private @f(memref<4xi32> {own, borrow})", "verify-ownership");
         assert!(!ok && report.contains("E171"), "{report}");
+    }
+
+    const VIEWS: &str = "func.func private @two(memref<i32> {mut}, memref<i32> {mut})\nfunc.func private @mix(memref<i32> {mut}, memref<i32> {borrow})\n\
+        func.func private @whole(memref<struct<a: i32, b: i32>> {mut}, memref<i32> {mut})\n";
+    const S: &str = "memref<struct<a: i32, b: i32>>";
+    const U: &str = "memref<union<a: i32, b: i32>>";
+
+    #[test]
+    fn two_fields_of_one_struct_are_lent_at_once_without_a_conflict() {
+        ok(&format!("{VIEWS}func.func @f() {{\n %s = memref.alloc() : {S}\n %a = memref.field %s, a : {S} to memref<i32>\n %b = memref.field %s, b : {S} to memref<i32>\n \
+            func.call @two(%a, %b) : (memref<i32>, memref<i32>) -> ()\n memref.dealloc %s : {S}\n func.return\n}}"));
+        // the same of a struct that was given
+        ok(&format!("{VIEWS}func.func @f(%s: {S} {{mut}}) {{\n %a = memref.field %s, a : {S} to memref<i32>\n %b = memref.field %s, b : {S} to memref<i32>\n \
+            func.call @two(%a, %b) : (memref<i32>, memref<i32>) -> ()\n func.return\n}}"));
+    }
+
+    #[test]
+    fn the_same_field_twice_or_a_field_and_its_whole_conflict() {
+        fails(&format!("{VIEWS}func.func @f(%s: {S} {{mut}}) {{\n %x = memref.field %s, a : {S} to memref<i32>\n %y = memref.field %s, a : {S} to memref<i32>\n \
+            func.call @mix(%x, %y) : (memref<i32>, memref<i32>) -> ()\n func.return\n}}"), "E166");
+        fails(&format!("{VIEWS}func.func @f(%s: {S} {{mut}}) {{\n %x = memref.field %s, a : {S} to memref<i32>\n \
+            func.call @whole(%s, %x) : ({S}, memref<i32>) -> ()\n func.return\n}}"), "E166");
+    }
+
+    #[test]
+    fn the_fields_of_a_union_share_storage_so_they_conflict() {
+        fails(&format!("{VIEWS}func.func @f(%u: {U} {{mut}}) {{\n %x = memref.field %u, a : {U} to memref<i32>\n %y = memref.field %u, b : {U} to memref<i32>\n \
+            func.call @two(%x, %y) : (memref<i32>, memref<i32>) -> ()\n func.return\n}}"), "E166");
+    }
+
+    #[test]
+    fn a_view_of_a_field_has_the_rights_of_its_whole_but_cannot_be_freed() {
+        // read only whole: no write through the field
+        fails(&format!("func.func @f(%s: {S} {{borrow}}, %x: i32) {{\n %a = memref.field %s, a : {S} to memref<i32>\n memref.store %x, %a[] : memref<i32>\n func.return\n}}"), "E165");
+        // an owned whole: the field can be written, not freed
+        ok(&format!("func.func @f(%s: {S} {{mut}}, %x: i32) {{\n %a = memref.field %s, a : {S} to memref<i32>\n memref.store %x, %a[] : memref<i32>\n func.return\n}}"));
+        fails(&format!("func.func @f() {{\n %s = memref.alloc() : {S}\n %a = memref.field %s, a : {S} to memref<i32>\n memref.dealloc %a : memref<i32>\n memref.dealloc %s : {S}\n func.return\n}}"), "E164");
+        // a view of a stack slot does not leave the frame
+        fails(&format!("func.func @f() -> memref<i32> {{\n %s = memref.alloca() : {S}\n %a = memref.field %s, a : {S} to memref<i32>\n func.return %a : memref<i32>\n}}"), "E173");
     }
 
     #[test]

@@ -309,3 +309,42 @@ func.func @pure_use(%a: i32, %b: i32) -> i32 {
 //     memref.store %x, %m[%i] : memref<4xi32>
 //     func.return
 // }
+
+// MARK: fields of a struct in memory
+
+// a view of one field of a struct that lives in memory: `memref.field`. It is a memref of the field
+// over the same memory, at the byte offset the layout gives it (`b` is at 4 here). Writing through
+// it changes the field in place.
+func.func @inc(%p: memref<i32> {mut}) attributes {inline} {
+    %v = memref.load %p[] : memref<i32>
+    %one = arith.constant 1 : i32
+    %n = arith.addi %v, %one : i32
+    memref.store %n, %p[] : memref<i32>
+    func.return
+}
+
+// two fields of one struct, lent one at a time and then together: different fields do not conflict
+func.func private @swap_like(memref<i32> {mut}, memref<i32> {mut})
+func.func @bump_fields(%s: memref<struct<a: i32, b: i32>> {mut}) {
+    %a = memref.field %s, a : memref<struct<a: i32, b: i32>> to memref<i32>
+    %b = memref.field %s, b : memref<struct<a: i32, b: i32>> to memref<i32>
+    func.call @inc(%a) : (memref<i32>) -> ()
+    func.call @inc(%b) : (memref<i32>) -> ()
+    func.call @swap_like(%a, %b) : (memref<i32>, memref<i32>) -> ()
+    func.return
+}
+
+// uncomment for E166: the same field twice in one call
+// func.func @bad_same_field(%s: memref<struct<a: i32, b: i32>> {mut}) {
+//     %x = memref.field %s, a : memref<struct<a: i32, b: i32>> to memref<i32>
+//     %y = memref.field %s, a : memref<struct<a: i32, b: i32>> to memref<i32>
+//     func.call @swap_like(%x, %y) : (memref<i32>, memref<i32>) -> ()
+//     func.return
+// }
+
+// the fields of a union share storage, so two views of different ones conflict (E166 if both are
+// given to one call)
+func.func @union_view(%u: memref<union<i: i32, f: f32>> {mut}) {
+    %f = memref.field %u, f : memref<union<i: i32, f: f32>> to memref<f32>
+    func.return
+}

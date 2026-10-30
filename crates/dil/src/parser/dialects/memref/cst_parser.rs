@@ -53,6 +53,15 @@ impl IrCstParser for MemrefDialect {
                 p.value_use();
                 p.colon_type();
             }
+            // memref.field %s, name : memref<struct<…>> to memref<T>
+            "memref.field" => {
+                p.value_use();
+                p.expect(Comma);
+                let field = p.start();
+                p.expect(Identifier);
+                field.complete(p, NodeKind::Name);
+                cast_sign(p);
+            }
             // memref.subview %m[offsets][sizes][strides] : S to D; an entry is a value or an integer
             "memref.subview" => {
                 p.value_use();

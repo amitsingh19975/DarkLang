@@ -9,9 +9,16 @@
 //! %s = memref.cast %m : memref<4xf32> to memref<?xf32>
 //! %w = memref.subview %m[%i, 0][4, %n][1, 2] : memref<8x16xf32> to memref<4x?xf32, strided<[16, 2], offset: ?>>
 //! memref.copy %src, %dst : memref<4xf32> to memref<4xf32>
+//! %f = memref.field %s, a : memref<struct<a: i32, b: f64>> to memref<i32>
 //! ```
 //!
 //! Indices are `index`; there is one per dimension. An allocation is given one size per `?`.
+//!
+//! `memref.field` is a view of one field of a struct or union that lives in memory: a memref of the
+//! field over the same memory, at the byte offset the layout gives the field (`ir::layout`). The
+//! struct must be a rank-0 `memref<struct<…>>` (or union). Loads and stores through the view change
+//! the field in place. The views of two different fields of a struct do not overlap; those of a
+//! union do, since its fields share storage.
 
 use crate::parser::{
     cst::dialect::IrCstParser,
@@ -43,6 +50,7 @@ pub(crate) const OPS: &[&str] = &[
     "memref.cast",
     "memref.copy",
     "memref.subview",
+    "memref.field",
     "memref.descriptor",
     "memref.from_descriptor",
 ];
@@ -72,7 +80,7 @@ impl IrDialect for MemrefDialect {
             "memref.load" => OpFlags::MAY_LOAD,
             "memref.store" | "memref.dealloc" => OpFlags::MAY_STORE,
             "memref.copy" => OpFlags::MAY_LOAD | OpFlags::MAY_STORE,
-            "memref.dim" | "memref.cast" | "memref.subview" => OpFlags::PURE,
+            "memref.dim" | "memref.cast" | "memref.subview" | "memref.field" => OpFlags::PURE,
             _ => OpFlags::empty(),
         }
     }

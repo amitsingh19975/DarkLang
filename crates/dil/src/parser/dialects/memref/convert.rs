@@ -88,6 +88,7 @@ impl IrConverter for MemrefDialect {
                 cx.results(&[b.0]);
             }
             "memref.subview" => subview(cx, name),
+            "memref.field" => field_view(cx, name),
             "memref.copy" => {
                 let Some((a, b)) = cast_shaped(cx, name, Kind::Memref) else {
                     return ConvertResult::Success;
@@ -236,4 +237,45 @@ fn unranked_cast(cx: &mut OpConv, name: &str) -> bool {
     }
     cx.results(&[b]);
     true
+}
+
+/// `memref.field %s, a : memref<struct<a: i32, …>> to memref<i32>`: a view of a field of the struct
+/// or union held in a rank-0 memref.
+fn field_view(cx: &mut OpConv, name: &str) {
+    use dark_lang_diagnostics::errors::diganostic_error::{TypeMismatch, UnknownField};
+    let Some((a, b)) = cast_shaped(cx, name, Kind::Memref) else { return };
+    if let Some(&m) = op_uses(cx).first() {
+        cx.operand(m, Some(a.0));
+    }
+    let Some(node) = cx.find_all(NodeKind::Name).last().copied() else { return };
+    let text = cx.name_text(node);
+    let attr = cx.str_attr(&text);
+    cx.set_attr("field", attr);
+    let at = cx.at();
+    // one struct in memory: no dimensions, and the element is an aggregate that has the field
+    let wanted = match cx.type_of(a.1.elem) {
+        Some(Type::Aggregate { fields, .. }) if a.1.rank() == 0 => {
+            let id = cx.string_id(&text);
+            match fields.iter().find(|f| f.name == id) {
+                Some(f) => Some(f.ty),
+                None => {
+                    let agg = cx.type_string(a.1.elem);
+                    cx.error(at, UnknownField::diag(&text, &agg));
+                    None
+                }
+            }
+        }
+        _ => {
+            let found = cx.type_string(a.0);
+            cx.error(at, TypeMismatch::diag("the operand", name, &found, "a rank-0 memref of a struct or union"));
+            None
+        }
+    };
+    if let Some(ty) = wanted {
+        if b.1.rank() != 0 || b.1.elem != ty {
+            let (found, expected) = (cx.type_string(b.0), cx.type_string(ty));
+            cx.error(at, TypeMismatch::diag("the result", name, &found, &format!("a rank-0 memref of {expected}")));
+        }
+    }
+    cx.results(&[b.0]);
 }
