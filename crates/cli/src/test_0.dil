@@ -348,3 +348,36 @@ func.func @union_view(%u: memref<union<i: i32, f: f32>> {mut}) {
     %f = memref.field %u, f : memref<union<i: i32, f: f32>> to memref<f32>
     func.return
 }
+
+// MARK: more aggregate ops
+
+// a tuple is a struct whose fields are named by position (`tuple<i32, f32>` is `struct<0: i32, 1: f32>`),
+// so the struct ops do for it; a struct or a tuple can also be taken apart into all its fields at once
+func.func @pair_ops(%x: i32, %y: f32) -> f32 {
+    %t = struct.make %x, %y : tuple<i32, f32>
+    %second = struct.extract %t, 1 : tuple<i32, f32>
+    %u = struct.insert %x into %t, 0 : tuple<i32, f32>
+    %first, %other = struct.unpack %u : tuple<i32, f32>
+    func.return %second : f32
+}
+
+func.func @split(%s: struct<a: i8, b: i32>) -> i32 {
+    %a, %b = struct.unpack %s : struct<a: i8, b: i32>
+    func.return %b : i32
+}
+
+// the layout of a type, as constants (`--lower` shows 8, 4 and 4): size, alignment, where `b` starts
+func.func @layout_of_pair() -> index {
+    %size = layout.size_of : struct<a: i8, b: i32>
+    %align = layout.align_of : struct<a: i8, b: i32>
+    %at = layout.offset_of b : struct<a: i8, b: i32>
+    %x = arith.addi %size, %align : index
+    %y = arith.addi %x, %at : index
+    func.return %y : index
+}
+
+// the address of a field of what a raw pointer points at (lowers to the pointer plus 4 bytes)
+func.func @field_address(%p: ptr) -> ptr {
+    %q = ptr.field %p, b : struct<a: i8, b: i32>
+    func.return %q : ptr
+}

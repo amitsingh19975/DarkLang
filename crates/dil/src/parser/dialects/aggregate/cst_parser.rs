@@ -16,12 +16,17 @@ use super::AggregateDialect;
 /// A field name: a bare identifier in a `Name` node.
 fn field(p: &mut Parser) {
     let n = p.start();
-    p.expect(Identifier);
+    if !p.eat(IntLiteral) {
+        p.expect(Identifier);
+    }
     n.complete(p, NodeKind::Name);
 }
 
 impl IrCstParser for AggregateDialect {
     fn parse_op(&self, p: &mut Parser, name: &str) -> CstParserResult {
+        if super::extra::is_extra(name) {
+            return super::extra::parse(p, name);
+        }
         match name {
             // struct.make %a, %b : struct<…>
             "struct.make" => {

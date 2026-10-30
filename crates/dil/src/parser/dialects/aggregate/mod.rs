@@ -23,6 +23,9 @@ use crate::parser::{
 mod convert;
 mod cst_parser;
 mod dump;
+mod extra;
+
+pub(crate) use extra::add_layout_patterns;
 
 #[derive(Debug, Default)]
 pub struct AggregateDialect;
@@ -33,6 +36,10 @@ pub(crate) const OPS: &[&str] = &[
     "struct.insert",
     "union.make",
     "union.extract",
+    "struct.unpack",
+    "layout.size_of",
+    "layout.align_of",
+    "layout.offset_of",
 ];
 
 impl IrDialect for AggregateDialect {
@@ -41,7 +48,7 @@ impl IrDialect for AggregateDialect {
     }
 
     fn match_rules(&self) -> &'static [MatchRule] {
-        &[MatchRule::Prefix("struct."), MatchRule::Prefix("union.")]
+        &[MatchRule::Prefix("struct."), MatchRule::Prefix("union."), MatchRule::Prefix("layout.")]
     }
 
     fn valid_ops(&self) -> &'static [&'static str] {

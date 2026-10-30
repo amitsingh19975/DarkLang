@@ -77,8 +77,14 @@ impl Converter<'_> {
                 }
             }
             "tuple" => {
-                let types: SmallVec<[TypeId; 2]> = self.param_types(params).into_iter().collect();
-                self.intern(Type::Tuple(types))
+                // a tuple is a struct whose fields are named by position
+                let fields = self
+                    .param_types(params)
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, ty)| Field { name: self.module.intern_string(&i.to_string()), ty })
+                    .collect();
+                self.intern(Type::Aggregate { kind: AggKind::Struct, fields })
             }
             "struct" | "union" => {
                 let kind = if name == "struct" {

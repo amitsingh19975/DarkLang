@@ -881,7 +881,20 @@ impl<'a> Writer<'a> {
             Type::Memref { elem, dims, attrs } => {
                 self.write_shaped(ctx, module, "memref", *elem, dims, *attrs)
             }
-            Type::Tuple(types) => self.write_named_types(ctx, module, "tuple", types),
+            // a struct whose fields are named 0, 1, 2…: written as the tuple it is
+            Type::Aggregate { kind: crate::parser::ir::types::AggKind::Struct, fields }
+                if !fields.is_empty()
+                    && fields.iter().enumerate().all(|(i, f)| module.get_string(f.name) == i.to_string()) =>
+            {
+                self.output.write_str("tuple<")?;
+                for (i, f) in fields.iter().enumerate() {
+                    if i > 0 {
+                        self.output.write_str(", ")?;
+                    }
+                    self.write_type(ctx, module, f.ty)?;
+                }
+                self.output.write_char('>')
+            }
             Type::Aggregate { kind, fields } => {
                 write!(self.output, "{}<", kind.name())?;
                 for (i, f) in fields.iter().enumerate() {
@@ -1269,18 +1282,6 @@ impl<'a> Writer<'a> {
     ) -> fmt::Result {
         write!(self.output, "{name}<")?;
         self.write_type(ctx, module, inner)?;
-        self.output.write_char('>')
-    }
-
-    fn write_named_types(
-        &mut self,
-        ctx: &Context,
-        module: &Module,
-        name: &str,
-        types: &[TypeId],
-    ) -> fmt::Result {
-        write!(self.output, "{name}<")?;
-        self.write_types(ctx, module, types)?;
         self.output.write_char('>')
     }
 

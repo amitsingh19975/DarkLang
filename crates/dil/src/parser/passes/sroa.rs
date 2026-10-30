@@ -42,6 +42,16 @@ pub fn add_patterns(patterns: &mut PatternSet) {
         let value = rw.m().operand(make, at)?;
         rw.replace(op, &[value])
     });
+    // every field of what was just made
+    patterns.on("struct.unpack").named("unpack-of-make").run(|rw, op| {
+        let [s] = rw.operands::<1>(op)?;
+        let made = rw.m().defined_by(s, "struct.make")?;
+        let values: Vec<ValueId> = rw.module().op(made).operands.iter().map(|u| u.value).collect();
+        if values.len() != rw.results(op).len() {
+            return None;
+        }
+        rw.replace(op, &values)
+    });
     patterns.on("struct.extract").named("extract-of-insert").run(|rw, op| {
         let [t] = rw.operands::<1>(op)?;
         let insert = rw.m().defined_by(t, "struct.insert")?;

@@ -32,6 +32,9 @@ pub(super) fn dump(
     let DumpItem::Operation(op) = item else {
         return None;
     };
+    if let Some(done) = super::extra::dump(w, ctx, module, op) {
+        return Some(done);
+    }
     let name = module.get_string(op.name);
     let n = op.operands.len();
     let one_result = op.results.len() == 1;

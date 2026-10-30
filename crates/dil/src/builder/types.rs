@@ -208,7 +208,12 @@ impl Types {
 
     /// `tuple<i32, f32>`
     pub fn tuple(&self, elems: &[Ty]) -> Ty {
-        self.intern(Type::Tuple(elems.iter().map(|t| t.0).collect()))
+        let fields = elems
+            .iter()
+            .enumerate()
+            .map(|(i, t)| crate::parser::ir::types::Field { name: self.buf.value_store.string_literals().intern(&i.to_string()), ty: t.0 })
+            .collect();
+        self.intern(Type::Aggregate { kind: crate::parser::ir::types::AggKind::Struct, fields })
     }
 
     /// `(i32, f32) -> i64`
@@ -248,7 +253,6 @@ impl Types {
                 elem: wrap(*elem),
             },
             Type::Complex(elem) => TyKind::Complex(wrap(*elem)),
-            Type::Tuple(elems) => TyKind::Tuple(elems.iter().map(|t| wrap(*t)).collect()),
             Type::Func(sig) => TyKind::Func {
                 inputs: sig.inputs.iter().map(|t| wrap(*t)).collect(),
                 outputs: sig.outputs.iter().map(|t| wrap(*t)).collect(),

@@ -197,6 +197,7 @@ impl IrCstParser for PtrDialect {
         match super::specs::find(name) {
             Some(spec) => crate::parser::declarative::parse(p, spec),
             None if name == NAME => parse(p),
+            None if name == super::field::NAME => super::field::parse(p),
             None => CstParserResult::Skip,
         }
     }
@@ -210,6 +211,7 @@ impl IrConverter for PtrDialect {
                 ConvertResult::Success
             }
             None if name == NAME => convert(cx),
+            None if name == super::field::NAME => super::field::convert(cx),
             None => ConvertResult::Skip,
         }
     }

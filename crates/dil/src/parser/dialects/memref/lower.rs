@@ -65,6 +65,7 @@ pub(super) fn patterns(set: &mut PatternSet) {
 pub(crate) fn lower_ptr_bridges(set: &mut PatternSet) {
     set.on("ptr.from_memref").named("ptr-from-memref").run(lower_from_memref);
     set.on("ptr.to_memref").named("ptr-to-memref").run(lower_to_memref);
+    set.on("ptr.field").named("ptr-field").run(lower_ptr_field);
 }
 
 /// An unranked memref: its rank, and the address of the descriptor of a ranked one.
@@ -634,4 +635,27 @@ fn lower_field(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
     let made = emit.make(OpSpec::new("struct.make").operands(&[alloc, moved, zero]).result(desc_ty));
     let view = emit.make(OpSpec::new("memref.from_descriptor").operand(made).result(ty));
     rw.replace(op, &[view])
+}
+
+/// `ptr.field %p, b : S`: the address moved on by the byte offset the layout gives the field.
+fn lower_ptr_field(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
+    use crate::parser::ir::layout::field_offsets;
+    let [p] = operands(rw, op)[..] else { return None };
+    let AttrValue::Type(ty, _) = rw.m().attr(op, "type")?.clone() else { return None };
+    let name = match rw.m().attr(op, "field")? {
+        AttrValue::Str(s, _) => rw.module().get_string(*s).to_owned(),
+        _ => return None,
+    };
+    let at = rw.ctx().get_type(ty)?.clone().field_index(rw.module(), &name)?;
+    let offset = i64::try_from(*field_offsets(rw.module(), rw.ctx(), ty)?.get(at)?).ok()?;
+    if offset == 0 {
+        return rw.replace(op, &[p]);
+    }
+    let byte = rw.ctx().intern_type(Type::Integer(8));
+    let step = rw.ctx().intern_attr(AttrValue::Type(byte, TokenSpanIndex::INVALID));
+    let mut emit = Emit::new(rw, op);
+    let k = emit.constant(offset);
+    let ptr = emit.ptr;
+    let moved = emit.make(OpSpec::new("ptr.offset").operands(&[p, k]).result(ptr).attr("elem", step));
+    rw.replace(op, &[moved])
 }

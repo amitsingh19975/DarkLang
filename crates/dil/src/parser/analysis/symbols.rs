@@ -281,7 +281,6 @@ fn applied_defs(ctx: &Context, ty: TypeId, seen: &mut AHashSet<TypeId>, out: &mu
                 | Type::Memref { .. }
                 | Type::Unranked { .. }
                 | Type::Complex(_)
-                | Type::Tuple(_)
                 | Type::Aggregate { .. }
                 | Type::Func(_)
         )
@@ -309,7 +308,6 @@ fn applied_defs(ctx: &Context, ty: TypeId, seen: &mut AHashSet<TypeId>, out: &mu
             | Type::Memref { elem, .. }
             | Type::Unranked { elem, .. } => pending.push(*elem),
             Type::Complex(inner) => pending.push(*inner),
-            Type::Tuple(items) => pending.extend(items.iter().copied()),
             Type::Aggregate { fields, .. } => pending.extend(fields.iter().map(|f| f.ty)),
             Type::Func(sig) => pending.extend(sig.inputs.iter().chain(&sig.outputs).copied()),
             _ => {}

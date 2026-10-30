@@ -28,6 +28,7 @@ use crate::parser::{
 };
 
 mod bridge;
+mod field;
 mod specs;
 
 pub(crate) const OPS: &[&str] = &[
@@ -40,6 +41,7 @@ pub(crate) const OPS: &[&str] = &[
     "ptr.from_memref",
     "ptr.to_memref",
     "ptr.alloca",
+    "ptr.field",
 ];
 
 #[derive(Debug, Default)]
@@ -68,7 +70,7 @@ impl IrDialect for PtrDialect {
         match self.spec(name) {
             Some(spec) => spec.flags,
             // the view is the address and the sizes: nothing is read or written
-            None if name == "ptr.to_memref" => OpFlags::PURE,
+            None if name == "ptr.to_memref" || name == "ptr.field" => OpFlags::PURE,
             None => OpFlags::empty(),
         }
     }
@@ -127,5 +129,9 @@ impl IrDialect for PtrDialect {
     ) -> Option<std::fmt::Result> {
         crate::parser::declarative::dump_item(writer, ctx, module, item, specs::find)
             .or_else(|| bridge::dump(writer, ctx, module, item))
+            .or_else(|| match item {
+                crate::parser::ir::dumper::DumpItem::Operation(op) => field::dump(writer, ctx, module, op),
+                _ => None,
+            })
     }
 }

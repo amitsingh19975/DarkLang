@@ -69,6 +69,9 @@ fn attrs(cx: &mut OpConv) {
 
 impl IrConverter for AggregateDialect {
     fn convert_op(&self, cx: &mut OpConv<'_, '_>, name: &str) -> ConvertResult {
+        if super::extra::is_extra(name) {
+            return super::extra::convert(cx, name);
+        }
         let kind = if name.starts_with("struct.") {
             AggKind::Struct
         } else {

@@ -58,7 +58,9 @@ impl IrCstParser for MemrefDialect {
                 p.value_use();
                 p.expect(Comma);
                 let field = p.start();
-                p.expect(Identifier);
+                if !p.eat(IntLiteral) {
+                    p.expect(Identifier);
+                }
                 field.complete(p, NodeKind::Name);
                 cast_sign(p);
             }

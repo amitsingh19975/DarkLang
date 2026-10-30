@@ -178,6 +178,14 @@ the same memory unless their views go through different fields of a struct: `E16
 paths, so the views of `.a` and `.b` can be lent together while `.a` twice, or a field with its whole,
 cannot. The fields of a union share storage, so two of them conflict.
 
+The aggregate ops are `struct.make` / `extract` / `insert`, `union.make` / `extract`, and `struct.unpack` (every field at once, as results). A tuple is not a separate
+kind: `tuple<i32, f32>` is the struct whose fields are named `0` and `1` (a field may be named by its
+position), so the struct ops do for it, the layout queries `layout.size_of`, `layout.align_of` and
+`layout.offset_of` (an `index`, folded to a constant by `simplify` once the type is concrete), and the
+address ops `memref.field` (a memref view of a field) and `ptr.field` (the address of a field, the
+pointer moved on by the layout's byte offset). `simplify` forwards a field or element of what was just
+made, through `make` and `unpack`.
+
 ## Reports, and how a front end shows them
 
 An analysis that finds something the user caused does not write the message. It makes a `Report`

@@ -55,7 +55,6 @@ pub enum Type {
         elem: TypeId,
     },
     Complex(TypeId),
-    Tuple(SmallVec<[TypeId; 2]>),
     /// `struct<x: f32, y: f32>` / `union<i: i32, f: f32>`: named fields, structural (two equal
     /// field lists are the same type; a `type.def` gives one a name).
     Aggregate {
@@ -335,13 +334,6 @@ pub fn unify(ctx: &Context, pattern: TypeId, actual: TypeId, bindings: &mut Bind
                 elem: ae,
             },
         ) => pm == am && unify(ctx, *pe, *ae, bindings),
-        (Type::Tuple(ps), Type::Tuple(as_)) => {
-            ps.len() == as_.len()
-                && ps
-                    .iter()
-                    .zip(as_)
-                    .all(|(p, a)| unify(ctx, *p, *a, bindings))
-        }
         (
             Type::Aggregate {
                 kind: pk,
@@ -478,7 +470,6 @@ pub fn is_generic(ctx: &Context, ty: TypeId) -> bool {
                 }
                 Type::Complex(inner) => go(ctx, *inner, memo),
                 Type::Unranked { elem, .. } => go(ctx, *elem, memo),
-                Type::Tuple(items) => items.iter().any(|t| go(ctx, *t, memo)),
                 Type::Aggregate { fields, .. } => fields.iter().any(|f| go(ctx, f.ty, memo)),
                 Type::Func(sig) => sig
                     .inputs
@@ -547,7 +538,6 @@ impl Subst<'_> {
                 memref: *memref,
                 elem: self.ty(*elem),
             },
-            Type::Tuple(items) => Type::Tuple(items.iter().map(|t| self.ty(*t)).collect()),
             Type::Aggregate { kind, fields } => Type::Aggregate {
                 kind: *kind,
                 fields: fields
@@ -629,6 +619,19 @@ mod tests {
         GenericVar { owner, index }
     }
 
+    /// `tuple<…>`: a struct whose fields are named by position.
+    fn tuple_of(ctx: &Context, items: &[TypeId]) -> TypeId {
+        let store = dark_lang_common::value_store::SharedValueStores::new();
+        ctx.intern_type(Type::Aggregate {
+            kind: AggKind::Struct,
+            fields: items
+                .iter()
+                .enumerate()
+                .map(|(i, t)| Field { name: store.string_literals().intern(&i.to_string()), ty: *t })
+                .collect(),
+        })
+    }
+
     fn i32_(ctx: &Context) -> TypeId {
         ctx.intern_type(Type::Integer(32))
     }
@@ -693,10 +696,10 @@ mod tests {
             ctx.intern_type(Type::Generic(t)),
             ctx.intern_type(Type::Generic(u)),
         );
-        let tup = ctx.intern_type(Type::Tuple(smallvec![gt, gu]));
+        let tup = tuple_of(&ctx, &[gt, gu]);
         let b = Bindings::new().with(t, Binding::Type(i32_(&ctx)));
         let out = subst(&ctx, tup, &b);
-        let expect = ctx.intern_type(Type::Tuple(smallvec![i32_(&ctx), gu]));
+        let expect = tuple_of(&ctx, &[i32_(&ctx), gu]);
         assert_eq!(out, expect);
         assert!(is_generic(&ctx, out));
     }
@@ -818,10 +821,10 @@ mod tests {
         let gt = ctx.intern_type(Type::Generic(t));
         let f32_ = ctx.intern_type(Type::Float(FloatKind::F32));
         // T used twice must bind one type
-        let pair = ctx.intern_type(Type::Tuple(smallvec![gt, gt]));
-        let mixed = ctx.intern_type(Type::Tuple(smallvec![i32_(&ctx), f32_]));
+        let pair = tuple_of(&ctx, &[gt, gt]);
+        let mixed = tuple_of(&ctx, &[i32_(&ctx), f32_]);
         assert!(!unify(&ctx, pair, mixed, &mut Bindings::new()));
-        let same = ctx.intern_type(Type::Tuple(smallvec![f32_, f32_]));
+        let same = tuple_of(&ctx, &[f32_, f32_]);
         assert!(unify(&ctx, pair, same, &mut Bindings::new()));
         // different structure
         let tensor_ = tensor(&ctx, gt, &[Dim::Fixed(2)]);

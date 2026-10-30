@@ -97,7 +97,6 @@ fn has_memref(ctx: &Context, ty: TypeId) -> bool {
     match ctx.get_type(ty.base()) {
         Some(Type::Memref { .. } | Type::Unranked { memref: true, .. }) => true,
         Some(Type::Func(sig)) => sig.inputs.iter().chain(&sig.outputs).any(|t| has_memref(ctx, *t)),
-        Some(Type::Tuple(items)) => items.iter().any(|t| has_memref(ctx, *t)),
         Some(Type::Aggregate { fields, .. }) => fields.iter().any(|f| has_memref(ctx, f.ty)),
         _ => false,
     }
@@ -121,9 +120,6 @@ impl Converter {
                 inputs: sig.inputs.iter().map(|t| self.convert(ctx, module, *t)).collect(),
                 outputs: sig.outputs.iter().map(|t| self.convert(ctx, module, *t)).collect(),
             })),
-            Some(Type::Tuple(items)) if has_memref(ctx, base) => {
-                ctx.intern_type(Type::Tuple(items.iter().map(|t| self.convert(ctx, module, *t)).collect()))
-            }
             Some(Type::Aggregate { kind, fields }) if has_memref(ctx, base) => ctx.intern_type(Type::Aggregate {
                 kind,
                 fields: fields.iter().map(|f| Field { name: f.name, ty: self.convert(ctx, module, f.ty) }).collect(),

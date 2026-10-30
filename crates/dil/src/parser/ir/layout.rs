@@ -35,10 +35,6 @@ pub fn layout_of(module: &Module, ctx: &Context, ty: TypeId) -> Option<TypeLayou
         // a memref in memory is its descriptor: two addresses, the offset, and a size and a stride a dimension
         Type::Memref { dims, .. } => Some(TypeLayout { size: word * (3 + 2 * dims.len() as u64), align: word }),
         Type::Unranked { memref: true, .. } => Some(TypeLayout { size: word * 2, align: word }),
-        Type::Tuple(items) => {
-            let layouts = items.iter().map(|t| layout_of(module, ctx, *t)).collect::<Option<Vec<_>>>()?;
-            Some(struct_layout(&layouts).0)
-        }
         Type::Aggregate { kind: AggKind::Struct, fields } => {
             let layouts = fields.iter().map(|f| layout_of(module, ctx, f.ty)).collect::<Option<Vec<_>>>()?;
             Some(struct_layout(&layouts).0)

@@ -135,7 +135,8 @@ fn type_params(p: &mut Parser, kind: Params) -> CompletedMarker {
                 Params::Fields => {
                     let f = p.start();
                     let n = p.start();
-                    if p.at(Identifier) {
+                    // a name, or a position (a tuple's fields are `0`, `1`, …)
+                    if p.at(Identifier) || p.at(IntLiteral) {
                         p.bump_any();
                     } else {
                         p.err_bump("a field name");
