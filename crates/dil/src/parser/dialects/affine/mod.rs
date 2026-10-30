@@ -11,6 +11,7 @@ mod cst_parser;
 mod dump;
 mod elab;
 mod expr;
+mod lower;
 mod map;
 mod ops;
 mod print;
@@ -51,6 +52,18 @@ impl IrDialect for AffineDialect {
             "affine.yield" => OpFlags::TERMINATOR | OpFlags::YIELD,
             _ => OpFlags::empty(),
         }
+    }
+
+    fn lowers_to(&self) -> &'static [&'static str] {
+        &["scf"]
+    }
+
+    fn lowering_patterns(&self, to: &str, patterns: &mut crate::parser::rewrite::PatternSet) -> bool {
+        if to != "scf" {
+            return false;
+        }
+        lower::patterns(patterns);
+        true
     }
 
     fn init_store(&self, ctx: &Context) {

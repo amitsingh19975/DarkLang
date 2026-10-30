@@ -339,4 +339,34 @@ impl OpMut<'_, '_, '_> {
         let ctx = self.rw.ctx;
         self.rw.editor.set_attr(ctx, self.op, key, value);
     }
+
+    pub fn remove_attr(&mut self, key: &str) {
+        let ctx = self.rw.ctx;
+        self.rw.editor.remove_attr(ctx, self.op, key);
+    }
+
+    /// Makes the op another one (`affine.for` into `scf.for`), keeping what it holds; set the
+    /// operands and attributes the new one expects.
+    pub fn rename(&mut self, name: &str) {
+        let ctx = self.rw.ctx;
+        self.rw.editor.rename_op(ctx, self.op, name);
+    }
+
+    /// Makes the operands exactly `values`; what it read before may have lost its last use, so
+    /// its definers are queued.
+    pub fn set_operands(&mut self, values: &[ValueId]) {
+        let old: SmallVec<[OpId; 4]> = self
+            .rw
+            .module()
+            .op(self.op)
+            .operands
+            .iter()
+            .filter_map(|u| match self.rw.module().value(u.value).def {
+                ValueDef::OpResult { op } => Some(op),
+                _ => None,
+            })
+            .collect();
+        self.rw.touched.extend(old);
+        self.rw.editor.set_operands(self.op, values);
+    }
 }

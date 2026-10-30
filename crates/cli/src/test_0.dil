@@ -8,6 +8,9 @@
 // `@sum` keeps its counter and total in slots, and comes out with none; `@maybe` stores on one path
 // only, so the other path reads `ub.poison`.
 //
+// `lower` also takes `affine` to `scf` (a map becomes index arithmetic, a loop a structured loop)
+// and on to blocks, in the same run: `@tiles` below.
+//
 //   cargo run -- --check --verify-each ./crates/cli/src/test_0.dil
 //   cargo run -- --check --lower --print-ir-after mem2reg ./crates/cli/src/test_0.dil
 
@@ -85,4 +88,13 @@ func.func @count(%n: index) -> i32 {
     }
     %r = memref.load %m[%z] : memref<1xi32>
     func.return %r : i32
+}
+
+// an affine loop with an affine map on its counter
+func.func @tiles(%a: memref<64xf32>, %n: index) {
+    affine.for %i = 0 to %n step 8 {
+        %j = affine.apply #affine.map<(d0) -> (d0 floordiv 8)>(%i)
+        %v = memref.load %a[%j] : memref<64xf32>
+    }
+    func.return
 }

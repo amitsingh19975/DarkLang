@@ -220,29 +220,10 @@ impl<'m> Editor<'m> {
     ) -> OpId {
         use crate::parser::ir::{
             attr::AttrValue,
-            dialect::dialect::ParseContext,
             op::{Op, Successor, Use},
             value::Value,
         };
-        let (spelling, dialect_id, flags) = match self.made.get(name) {
-            Some(&known) => known,
-            None => {
-                let spelling = self.module.intern_string(name);
-                // the module's own registry, then the context's (a dialect registered after the
-                // module was made lives only there)
-                let mut dialect_id = self.module.loc_reg.lookup(name, ParseContext::OpBody);
-                if !dialect_id.is_valid() {
-                    dialect_id = ctx.registry.read().lookup(name, ParseContext::OpBody);
-                }
-                let flags = self
-                    .module
-                    .resolve_dialect(ctx, dialect_id)
-                    .map_or(OpFlags::empty(), |dialect| dialect.op_flags(name));
-                self.made
-                    .insert(name.to_owned(), (spelling, dialect_id, flags));
-                (spelling, dialect_id, flags)
-            }
-        };
+        let (spelling, dialect_id, flags) = self.op_kind(ctx, name);
         let mut op = Op::new(spelling);
         op.dialect = dialect_id;
         op.flags |= flags;
@@ -328,6 +309,71 @@ impl<'m> Editor<'m> {
         }
         self.log.push(MutationEvent { changes, op: scope });
         id
+    }
+
+    /// What making an op called `name` needs: its interned spelling, its dialect and the flags the
+    /// dialect gives it. Found once per name.
+    fn op_kind(
+        &mut self,
+        ctx: &crate::parser::ir::context::Context,
+        name: &str,
+    ) -> (
+        dark_lang_common::value_store::StringLiteralId,
+        crate::parser::ir::dialect::reg::DialectId,
+        OpFlags,
+    ) {
+        use crate::parser::ir::dialect::dialect::ParseContext;
+        if let Some(&known) = self.made.get(name) {
+            return known;
+        }
+        let spelling = self.module.intern_string(name);
+        // the module's own registry, then the context's (a dialect registered after the module was
+        // made lives only there)
+        let mut dialect_id = self.module.loc_reg.lookup(name, ParseContext::OpBody);
+        if !dialect_id.is_valid() {
+            dialect_id = ctx.registry.read().lookup(name, ParseContext::OpBody);
+        }
+        let flags = self
+            .module
+            .resolve_dialect(ctx, dialect_id)
+            .map_or(OpFlags::empty(), |dialect| dialect.op_flags(name));
+        self.made.insert(name.to_owned(), (spelling, dialect_id, flags));
+        (spelling, dialect_id, flags)
+    }
+
+    /// Makes `op` an op called `name` (of another dialect, say), keeping its operands, results,
+    /// attributes and regions: the caller sets the operands and attributes the new op expects. The
+    /// flags are those the new name has. Logs `STRUCTURE | SSA | EFFECTS`.
+    pub fn rename_op(&mut self, ctx: &crate::parser::ir::context::Context, op: OpId, name: &str) {
+        let (spelling, dialect_id, flags) = self.op_kind(ctx, name);
+        let data = self.module.op_mut(op);
+        data.name = spelling;
+        data.dialect = dialect_id;
+        data.flags = flags;
+        let scope = self.enclosing_op(op);
+        self.log.push(MutationEvent {
+            changes: ChangeSet::STRUCTURE | ChangeSet::SSA | ChangeSet::EFFECTS,
+            op: scope,
+        });
+    }
+
+    /// Makes the operands of `op` exactly `values` (their number may change). Logs `SSA`.
+    pub fn set_operands(&mut self, op: OpId, values: &[ValueId]) {
+        use crate::parser::ir::op::Use;
+        self.uses.remove_op(self.module, op);
+        self.module.op_mut(op).operands = values
+            .iter()
+            .map(|&value| Use {
+                value,
+                span: TokenSpanIndex::INVALID,
+            })
+            .collect();
+        self.uses.add_op(self.module, op);
+        let scope = self.enclosing_op(op);
+        self.log.push(MutationEvent {
+            changes: ChangeSet::SSA,
+            op: scope,
+        });
     }
 
     /// Moves `op` (already in the module) to just before `anchor`: hoisting. Its uses do not

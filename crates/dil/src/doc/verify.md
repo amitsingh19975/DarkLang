@@ -36,7 +36,9 @@ lower, mem2reg, simplify, verify-structure, verify-types
 A dialect takes part by naming what it lowers to (`IrDialect::lowers_to`, the preferred first; none
 means its ops are what a backend takes) and giving the rewrites (`lowering_patterns(to, patterns)`).
 `scf` lowers to `cf`: `scf.for` and `scf.while` become blocks and branches, and the values a loop
-carries are block arguments. The pass fails with `E161` for each op that is left when a round changes
+carries are block arguments. `affine` lowers to `scf`: an `affine.apply` becomes index arithmetic (`mod`, `floordiv` and `ceildiv` are
+`remsi` taken twice, `floordivsi` and `ceildivsi`), and an `affine.for` is renamed in place to an `scf.for`
+with its bounds as constants or the operands it had; one `lower` takes an affine loop to blocks. The pass fails with `E161` for each op that is left when a round changes
 nothing (a `scf.yield` outside a loop has nothing to lower it), and when it has gone on for more rounds
 than a chain of dialects is long (two dialects that lower into each other never end).
 

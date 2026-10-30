@@ -306,6 +306,66 @@ mod tests {
     }
 
     #[test]
+    fn an_affine_map_becomes_index_arithmetic() {
+        let src = "func.func @f(%i: index, %n: index) -> index {\n \
+            %r = affine.apply #affine.map<(d0)[s0] -> (d0 * 2 + s0)>(%i)[%n]\n func.return %r : index\n}";
+        let (text, report, ok) = lowered(src, "lower, verify-structure, verify-types");
+        assert!(ok, "{report}\n{text}");
+        assert!(!text.contains("affine."), "{text}");
+        assert!(text.contains("arith.muli") && text.contains("arith.addi") && text.contains("arith.constant 2 : index"), "{text}");
+        // the division and remainder operators
+        for (map, op) in [("d0 floordiv 3", "arith.floordivsi"), ("d0 ceildiv 3", "arith.ceildivsi"), ("d0 mod 4", "arith.remsi")] {
+            let src = format!(
+                "func.func @f(%i: index) -> index {{\n %r = affine.apply #affine.map<(d0) -> ({map})>(%i)\n func.return %r : index\n}}"
+            );
+            let (text, report, ok) = lowered(&src, "lower, verify-structure, verify-types");
+            assert!(ok, "{map}: {report}\n{text}");
+            assert!(text.contains(op) && !text.contains("affine."), "{map}: {text}");
+        }
+        // a remainder by a positive number is never negative: taken again after adding it back
+        let src = "func.func @f(%i: index) -> index {\n %r = affine.apply #affine.map<(d0) -> (d0 mod 4)>(%i)\n func.return %r : index\n}";
+        let (text, _, _) = lowered(src, "lower");
+        assert_eq!(text.matches("arith.remsi").count(), 2, "{text}");
+    }
+
+    #[test]
+    fn an_affine_loop_goes_all_the_way_to_blocks_in_one_lower() {
+        let src = "func.func @f(%a: memref<10xf32>, %n: index) {\n \
+            affine.for %i = 0 to 10 step 2 {\n %v = memref.load %a[%i] : memref<10xf32>\n }\n \
+            affine.for %j = 1 to %n {\n %w = affine.apply #affine.map<(d0) -> (d0 + 1)>(%j)\n }\n func.return\n}";
+        let (text, report, ok) = lowered(src, "lower, verify-structure, verify-types");
+        assert!(ok, "{report}\n{text}");
+        assert!(!text.contains("affine.") && !text.contains("scf."), "{text}");
+        // two loops: a test and a branch each, with the bounds as constants or the value given
+        assert_eq!(text.matches("arith.cmpi slt").count(), 2, "{text}");
+        assert!(text.contains("arith.constant 10 : index") && text.contains("arith.constant 2 : index"), "{text}");
+        assert!(text.contains("%n"), "{text}");
+    }
+
+    #[test]
+    fn affine_and_scf_loops_side_by_side_lower_in_one_run() {
+        // the `scf` rewrites may reach a loop the `affine` ones have just renamed, in the same round
+        let src = "func.func @f(%n: index) {\n %c0 = arith.constant 0 : index\n %c1 = arith.constant 1 : index\n \
+            scf.for %i = %c0 to %n step %c1 {\n affine.for %j = 0 to 4 {\n }\n }\n \
+            affine.for %k = 0 to 3 {\n %m = affine.apply #affine.map<(d0) -> (d0 + 1)>(%k)\n %w = arith.addi %m, %m : index\n }\n \
+            scf.for %l = %c0 to %n step %c1 {\n }\n func.return\n}";
+        let (text, report, ok) = lowered(src, "lower, verify-structure, verify-types");
+        assert!(ok, "{report}\n{text}");
+        assert!(!text.contains("affine.") && !text.contains("scf."), "{text}");
+        assert_eq!(text.matches("arith.cmpi slt").count(), 4, "{text}");
+    }
+
+    #[test]
+    fn nested_affine_loops_lower_too() {
+        let src = "func.func @f() {\n affine.for %i = 0 to 4 {\n affine.for %j = 0 to 4 {\n \
+            %s = affine.apply #affine.map<(d0, d1) -> (d0 * 4 + d1)>(%i, %j)\n }\n }\n func.return\n}";
+        let (text, report, ok) = lowered(src, "lower, verify-structure, verify-types");
+        assert!(ok, "{report}\n{text}");
+        assert!(!text.contains("affine.") && !text.contains("scf."), "{text}");
+        assert_eq!(text.matches("arith.cmpi slt").count(), 2, "{text}");
+    }
+
+    #[test]
     fn two_dialects_that_lower_into_each_other_are_reported() {
         let src = "func.func @f() {\n \"ping.x\"() : () -> ()\n func.return\n}";
         let (_, report, ok) = lowered_with(src, "lower", &[Arc::new(Ping), Arc::new(Pong)]);
