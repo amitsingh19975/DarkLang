@@ -12,12 +12,12 @@
 // and on to blocks, in the same run: `@tiles` below.
 //
 // Ownership: modes are attributes on parameters and results, `memref.alloc` is always owned and
-// `memref.dealloc` frees only an owned value. `--check` runs `verify-ownership` on them (`verify-ownership-leaks`
+// `memref.dealloc` frees only an owned value. `--check` runs `verify-ownership` on them (`verify-ownership`
 // adds the leak check); `--lower` strips them. See @own_* below and the commented
 // mistakes after each, which are the errors to try.
 //
-//   cargo run -- --check ./crates/cli/src/test_0.dil        (verify-ownership runs in --check)
-//   cargo run -- --pipeline "verify-structure, verify-types, verify-ownership-leaks" ./crates/cli/src/test_0.dil
+//   cargo run -- --check ./crates/cli/src/test_0.dil        (verify-ownership runs in --check, leaks included)
+//   cargo run -- --pipeline "verify-structure, verify-types, verify-ownership" ./crates/cli/src/test_0.dil
 //
 //   cargo run -- --check --verify-each ./crates/cli/src/test_0.dil
 //   cargo run -- --check --lower --print-ir-after mem2reg ./crates/cli/src/test_0.dil
@@ -219,7 +219,7 @@ func.func @own_branch(%b: memref<?xi32> {own}, %c: i1) {
 //     func.return
 // }
 //
-// E169 a leak (only with verify-ownership-leaks):
+// E169 a leak (only with verify-ownership):
 // func.func @bad_leak(%n: index) {
 //     %b = memref.alloc(%n) : memref<?xi32>
 //     func.return
@@ -381,3 +381,26 @@ func.func @field_address(%p: ptr) -> ptr {
     %q = ptr.field %p, b : struct<a: i8, b: i32>
     func.return %q : ptr
 }
+
+// MARK: leaking on purpose
+
+// the IR checks that every owned buffer is dropped, moved on or leaked on purpose: a buffer that a
+// path ends without any of those is E169. `memref.leak` gives up the lifetime (nothing frees it), and
+// with a result it keeps a view that is never freed either, which can be returned and stored.
+func.func @forever(%n: index) -> memref<?xi32> {
+    %b = memref.alloc(%n) : memref<?xi32>
+    %view = memref.leak %b : memref<?xi32>
+    func.return %view : memref<?xi32>
+}
+
+func.func @forget(%n: index) {
+    %b = memref.alloc(%n) : memref<?xi32>
+    memref.leak %b : memref<?xi32>
+    func.return
+}
+
+// uncomment for E169: nothing drops %b
+// func.func @bad_leak(%n: index) {
+//     %b = memref.alloc(%n) : memref<?xi32>
+//     func.return
+// }

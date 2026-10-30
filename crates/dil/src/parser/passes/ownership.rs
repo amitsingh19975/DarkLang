@@ -41,9 +41,17 @@ use crate::parser::{
 
 /// Checks the ownership modes under the target. `leaks` also reports an owned value that a path
 /// ends without consuming.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub struct OwnershipVerifyPass {
+    /// Also report an owned value that a path ends without consuming. On unless a test turns it off:
+    /// the IR checks that everything was dropped, moved or leaked on purpose (`memref.leak`).
     pub leaks: bool,
+}
+
+impl Default for OwnershipVerifyPass {
+    fn default() -> Self {
+        OwnershipVerifyPass { leaks: true }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -76,6 +84,9 @@ enum Kind {
     Out,
     /// A `memref.alloca`: owned by the frame, which frees it when the function returns.
     Stack,
+    /// The result of `memref.leak`: a view of a buffer that is never freed. It may be read,
+    /// written, copied, stored and returned, and not freed or given away.
+    Leaked,
 }
 
 impl Kind {
@@ -95,6 +106,7 @@ impl Kind {
             Kind::Exclusive => "mut",
             Kind::Out => "out",
             Kind::Stack => "stack",
+            Kind::Leaked => "leaked",
         }
     }
 }
@@ -219,7 +231,7 @@ struct Checks<'a> {
 
 impl Pass for OwnershipVerifyPass {
     fn name(&self) -> &'static str {
-        if self.leaks { "verify-ownership-leaks" } else { "verify-ownership" }
+        "verify-ownership"
     }
 
     fn effect(&self) -> Effect {
@@ -373,6 +385,7 @@ impl Checks<'_> {
             "func.call" => rep::Action::GiveToParam { callee: self.callee_op(op), param: i },
             "func.return" => rep::Action::Return,
             "memref.cast" => rep::Action::Cast,
+            "memref.leak" => rep::Action::Leak,
             other => rep::Action::Store(other.to_owned()),
         }
     }
@@ -423,6 +436,12 @@ impl Checks<'_> {
                                     let why = rep::Origin::CallResult { callee: self.callee_op(op), mode: mode.name() };
                                     set(&mut kinds, r, Kind::of(mode), PassLoc::Op(op), why);
                                 }
+                            }
+                        }
+                        // the lifetime is given up: what is left is a view that is never freed
+                        "memref.leak" => {
+                            if let (Some(u), Some(&(r, _))) = (d.operands.first(), d.results.first()) {
+                                set(&mut kinds, r, Kind::Leaked, PassLoc::Op(op), rep::Origin::Leaked { from: u.value });
                             }
                         }
                         // a view of one field: it can be written (unless the whole is read only) but not freed
@@ -610,6 +629,8 @@ impl Env<'_, '_> {
                 }
             }
             "memref.dealloc" => set(&mut roles, 0, Role::Free),
+            // its lifetime is given up: a consume, like a free
+            "memref.leak" => set(&mut roles, 0, Role::Consume),
             "memref.cast" => set(
                 &mut roles,
                 0,
@@ -719,6 +740,8 @@ impl Env<'_, '_> {
                     Some(Kind::Stack) if role == Role::Consume => {
                         out.push(self.with_origin(v, report(rep::Kind::StackEscapes { value: v, action }, loc)));
                     }
+                    // a never-freed view is stored, returned and passed on freely; only freeing or giving it away is wrong
+                    Some(Kind::Leaked) if !matches!(action, rep::Action::GiveToParam { .. } | rep::Action::Free) => {}
                     Some(k) if role != Role::Pass => {
                         out.push(self.with_origin(v, report(rep::Kind::ConsumeBorrowed { value: v, mode: k.label(), action }, loc)));
                     }
@@ -892,12 +915,12 @@ mod tests {
         func.func private @both(memref<?xi32> {mut}, memref<?xi32> {borrow})\n";
 
     fn ok(body: &str) {
-        let (report, ok) = check(&format!("{DECLS}{body}"), "verify-ownership-leaks");
+        let (report, ok) = check(&format!("{DECLS}{body}"), "verify-ownership");
         assert!(ok, "{report}");
     }
 
     fn fails(body: &str, code: &str) {
-        let (report, ok) = check(&format!("{DECLS}{body}"), "verify-ownership-leaks");
+        let (report, ok) = check(&format!("{DECLS}{body}"), "verify-ownership");
         assert!(!ok && report.contains(code), "{code}: {report}");
     }
 
@@ -945,23 +968,44 @@ mod tests {
     }
 
     #[test]
-    fn a_leak_is_reported_only_when_asked() {
-        let src = format!("{DECLS}func.func @f(%n: index) {{\n %b = memref.alloc(%n)  : memref<?xi32>\n func.return\n}}");
-        let (report, ok) = check(&src, "verify-ownership");
-        assert!(ok, "{report}");
-        let (report, ok) = check(&src, "verify-ownership-leaks");
-        assert!(!ok && report.contains("E169"), "{report}");
-        // consumed on one path only
+    fn a_buffer_nobody_drops_is_a_leak_unless_it_is_leaked_on_purpose() {
+        fails("func.func @f(%n: index) {\n %b = memref.alloc(%n) : memref<?xi32>\n func.return\n}", "E169");
+        ok("func.func @f(%n: index) {\n %b = memref.alloc(%n) : memref<?xi32>\n memref.leak %b : memref<?xi32>\n func.return\n}");
+        // consumed on one path only: the other path leaks
         fails("func.func @f(%b: memref<?xi32> {own}, %c: i1) {\n cf.cond_br %c, ^a, ^b\n^a:\n memref.dealloc %b : memref<?xi32>\n cf.br ^b\n^b:\n func.return\n}", "E169");
+        // leaked on that path instead
+        ok("func.func @f(%b: memref<?xi32> {own}, %c: i1) {\n cf.cond_br %c, ^a, ^b\n^a:\n memref.dealloc %b : memref<?xi32>\n func.return\n^b:\n memref.leak %b : memref<?xi32>\n func.return\n}");
+    }
+
+    #[test]
+    fn leaking_gives_up_the_value_and_only_an_owner_can_leak() {
+        // gone after: a use, a free, a second leak
+        fails("func.func @f(%b: memref<?xi32> {own}, %i: index) -> i32 {\n memref.leak %b : memref<?xi32>\n %v = memref.load %b[%i] : memref<?xi32>\n func.return %v : i32\n}", "E163");
+        fails("func.func @f(%b: memref<?xi32> {own}) {\n memref.leak %b : memref<?xi32>\n memref.dealloc %b : memref<?xi32>\n func.return\n}", "E163");
+        fails("func.func @f(%b: memref<?xi32> {own}) {\n memref.leak %b : memref<?xi32>\n memref.leak %b : memref<?xi32>\n func.return\n}", "E163");
+        // what is not owned is not leaked
+        fails("func.func @f(%b: memref<?xi32> {borrow}) {\n memref.leak %b : memref<?xi32>\n func.return\n}", "E164");
+        fails("func.func @f() {\n %s = memref.alloca() : memref<4xi32>\n memref.leak %s : memref<4xi32>\n func.return\n}", "E173");
+    }
+
+    #[test]
+    fn views_taken_before_a_leak_stay_valid_and_the_view_it_returns_is_never_freed() {
+        // the parent never dies, so a view of it can be used after
+        ok("func.func @f(%i: index, %x: i32) {\n %s = memref.alloc() : memref<struct<a: i32, b: i32>>\n %a = memref.field %s, a : memref<struct<a: i32, b: i32>> to memref<i32>\n \
+            memref.leak %s : memref<struct<a: i32, b: i32>>\n memref.store %x, %a[] : memref<i32>\n func.return\n}");
+        // the result is read, written, stored and returned, and not freed or given away
+        ok("func.func @f(%n: index) -> memref<?xi32> {\n %b = memref.alloc(%n) : memref<?xi32>\n %s = memref.leak %b : memref<?xi32>\n func.return %s : memref<?xi32>\n}");
+        fails("func.func @f(%n: index) {\n %b = memref.alloc(%n) : memref<?xi32>\n %s = memref.leak %b : memref<?xi32>\n memref.dealloc %s : memref<?xi32>\n func.return\n}", "E164");
+        fails("func.func @f(%n: index) {\n %b = memref.alloc(%n) : memref<?xi32>\n %s = memref.leak %b : memref<?xi32>\n func.call @take(%s) : (memref<?xi32>) -> ()\n func.return\n}", "E164");
     }
 
     #[test]
     fn an_owned_result_is_owned_by_the_caller_and_a_return_moves_it() {
         let decl = "func.func private @make(index) -> memref<?xi32> attributes {res_attrs = [{own}]}\n";
         let (report, ok1) = check(&format!("{DECLS}{decl}func.func @f(%n: index) {{\n %b = func.call @make(%n) : (index) -> memref<?xi32>\n \
-            func.call @take(%b) : (memref<?xi32>) -> ()\n func.return\n}}"), "verify-ownership-leaks");
+            func.call @take(%b) : (memref<?xi32>) -> ()\n func.return\n}}"), "verify-ownership");
         assert!(ok1, "{report}");
-        let (report, ok2) = check(&format!("{DECLS}{decl}func.func @f(%n: index) {{\n %b = func.call @make(%n) : (index) -> memref<?xi32>\n func.return\n}}"), "verify-ownership-leaks");
+        let (report, ok2) = check(&format!("{DECLS}{decl}func.func @f(%n: index) {{\n %b = func.call @make(%n) : (index) -> memref<?xi32>\n func.return\n}}"), "verify-ownership");
         assert!(!ok2 && report.contains("E169"), "{report}");
         // returned as {own}: moved out, so not a leak and not usable afterwards
         ok("func.func @g(%n: index) -> memref<?xi32> attributes {res_attrs = [{own}]} {\n %b = memref.alloc(%n) : memref<?xi32>\n func.return %b : memref<?xi32>\n}");

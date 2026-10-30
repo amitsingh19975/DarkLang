@@ -10,6 +10,8 @@
 //! %w = memref.subview %m[%i, 0][4, %n][1, 2] : memref<8x16xf32> to memref<4x?xf32, strided<[16, 2], offset: ?>>
 //! memref.copy %src, %dst : memref<4xf32> to memref<4xf32>
 //! %f = memref.field %s, a : memref<struct<a: i32, b: f64>> to memref<i32>
+//! memref.leak %b : memref<?xi32>                   gives up the lifetime of an owned buffer: it is never freed
+//! %s = memref.leak %b : memref<?xi32>              the same, and a view of it that is never freed either
 //! ```
 //!
 //! Indices are `index`; there is one per dimension. An allocation is given one size per `?`.
@@ -51,6 +53,7 @@ pub(crate) const OPS: &[&str] = &[
     "memref.copy",
     "memref.subview",
     "memref.field",
+    "memref.leak",
     "memref.descriptor",
     "memref.from_descriptor",
 ];

@@ -98,7 +98,7 @@ An `scf.for` compares its counter signed (`slt`).
 
 Part of the first pipeline (`--check` runs it, right after `verify-types`); a module with no
 `memref.alloc`, `memref.alloca` or mode is skipped after one look at the arena. The leak check is
-opt-in: `--pipeline "verify-structure, verify-types, verify-ownership-leaks"`.
+opt-in: `--pipeline "verify-structure, verify-types, verify-ownership"`.
 Ownership is attributes, no new types or ops. A parameter has a mode in its attribute dictionary,
 a result in `attributes {res_attrs = [{own}]}`:
 
@@ -117,7 +117,7 @@ returning it, storing it, passing it to an `{own}` parameter (also through a cas
 of it, and `memref.cast` (the result is the same object, so it is owned in turn). Errors: `E163` use
 after move, `E164` consuming a borrow, `E165` writing through a borrow, `E166` one value passed twice
 to a call with an exclusive parameter, `E167`/`E168` an `{out}` not written / read first, `E169` a leak
-(`verify-ownership-leaks` only), `E170` a join of owned and not owned, `E171` a bad mode, `E172` freeing
+(`verify-ownership` only), `E170` a join of owned and not owned, `E171` a bad mode, `E172` freeing
 what is not owned. `strip-ownership` (in `LOWER`) replaces each mode by the hints a backend can use, on the parameter (or result) in `arg_attrs` / `res_attrs`: `own` is `noalias`; `borrow` is `readonly` and `nocapture`; `mut` is `noalias` and `nocapture`; `out` is `noalias`, `writeonly` and `nocapture`. They refer to the memory the buffer points at (for a memref, the pointers in its descriptor). The modes were checked by `verify-ownership`, so the hints can be relied on. Callees are found by name over
 the whole module; a call to a function that is not defined is unchecked. `copy` is a property of a
 type (the traits), not a mode; a clone is a function taking a `{borrow}` and giving an `{own}`.
@@ -185,6 +185,17 @@ position), so the struct ops do for it, the layout queries `layout.size_of`, `la
 address ops `memref.field` (a memref view of a field) and `ptr.field` (the address of a field, the
 pointer moved on by the layout's byte offset). `simplify` forwards a field or element of what was just
 made, through `make` and `unpack`.
+
+The IR does not drop anything; it checks that the front end did. Every owned value must, on every path,
+be freed (`memref.dealloc`), moved on (an `{own}` parameter or result, a store, a branch) or leaked on
+purpose; a path that ends without one is `E169` (the check is part of `verify-ownership`, always on).
+`memref.leak %b : T` gives up the lifetime of an owned buffer: it consumes `%b` (so a use, a free or a
+second leak after it is `E163`; only an owner can leak, so a borrow is `E164` and a stack slot `E173`),
+nothing frees it, and the views taken from it stay valid since their parent never dies. With a
+result, `%s = memref.leak %b : T`, the result is a view that is never freed: it can be read, written,
+stored and returned, and not freed or given to an `{own}` parameter (`E164`). It lowers to nothing.
+Which function is a type's destructor, when a value dies, and the order of fields are the front
+end's: it inserts the calls, and this check proves it placed them correctly.
 
 ## Reports, and how a front end shows them
 

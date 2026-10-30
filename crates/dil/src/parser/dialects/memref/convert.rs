@@ -89,6 +89,18 @@ impl IrConverter for MemrefDialect {
             }
             "memref.subview" => subview(cx, name),
             "memref.field" => field_view(cx, name),
+            "memref.leak" => {
+                let Some((ty, _)) = colon_shaped(cx, name, Kind::Memref) else {
+                    return ConvertResult::Success;
+                };
+                if let Some(&m) = op_uses(cx).first() {
+                    cx.operand(m, Some(ty));
+                }
+                // `%s = memref.leak %b` keeps a view that is never freed; without `%s =` it is forgotten
+                let bound = cx.find(NodeKind::ResultBindList).is_some();
+                let out: Vec<_> = if bound { vec![ty] } else { Vec::new() };
+                cx.results(&out);
+            }
             "memref.copy" => {
                 let Some((a, b)) = cast_shaped(cx, name, Kind::Memref) else {
                     return ConvertResult::Success;

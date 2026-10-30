@@ -591,6 +591,17 @@ mod tests {
     }
 
     #[test]
+    fn a_leak_prints_as_written_and_lowers_to_the_buffer_itself() {
+        let src = format!("{RUNTIME}func.func @f(%n: index) -> memref<?xi32> {{\n %a = memref.alloc(%n) : memref<?xi32>\n %b = memref.alloc(%n) : memref<?xi32>\n memref.leak %a : memref<?xi32>\n \
+            %s = memref.leak %b : memref<?xi32>\n func.return %s : memref<?xi32>\n}}");
+        let text = crate::testing::convert::round_trip(&src);
+        assert!(text.contains("memref.leak %a : memref<?xi32>") && text.contains("%s = memref.leak %b : memref<?xi32>"), "{text}");
+        let (text, report, ok) = lowered(&src, FULL);
+        assert!(ok, "{report}\n{text}");
+        assert!(!text.contains("memref") && !text.contains("leak") && !text.contains("func.call @free"), "{text}");
+    }
+
+    #[test]
     fn a_strided_memref_is_addressed_by_its_strides_and_offset() {
         let src = format!("{RUNTIME}func.func @f(%m: memref<4x8xi32, strided<[16, 2], offset: 4>>, %i: index, %j: index) -> i32 {{\n \
             %v = memref.load %m[%i, %j] : memref<4x8xi32, strided<[16, 2], offset: 4>>\n func.return %v : i32\n}}");

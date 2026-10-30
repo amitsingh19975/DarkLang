@@ -56,6 +56,8 @@ pub enum Action {
     PassOn { target: Option<String> },
     /// `memref.cast`: the result is the same object.
     Cast,
+    /// `memref.leak`: its lifetime was given up.
+    Leak,
 }
 
 /// Where a value began being what it is.
@@ -73,6 +75,8 @@ pub enum Origin {
     Cast { from: ValueId, mode: &'static str },
     /// A block argument given a value by every branch into the block.
     BlockArg { from: ValueId, mode: &'static str },
+    /// The result of `memref.leak`: a view of a buffer that is never freed.
+    Leaked { from: ValueId },
     /// `memref.field`: a view of one field of a struct or union held in memory.
     Field { from: ValueId, field: String, mode: &'static str },
 }
@@ -362,6 +366,7 @@ fn action_args(cx: &MapCx<'_>, action: &Action, args: &mut Vec<(&'static str, St
         Action::Store(_) => ("store", None, None),
         Action::PassOn { .. } => ("pass on", None, None),
         Action::Cast => ("cast", None, None),
+        Action::Leak => ("leak", None, None),
     };
     args.push(("action", name.to_owned()));
     if let Some(callee) = callee {
@@ -501,6 +506,10 @@ fn action_how(cx: &MapCx<'_>, action: &Action) -> (String, String) {
             "memref.cast gave its ownership to the cast's result".into(),
             "use the result of the cast instead".into(),
         ),
+        Action::Leak => (
+            "memref.leak gave up its lifetime".into(),
+            "use the view memref.leak returned, or use it before the leak".into(),
+        ),
     }
 }
 
@@ -515,6 +524,7 @@ fn action_verb(cx: &MapCx<'_>, action: &Action) -> String {
         Action::Store(op) => format!("be stored by {op}"),
         Action::PassOn { target } => format!("be passed on to {}", target.clone().unwrap_or_else(|| "the next block".into())),
         Action::Cast => "be moved by memref.cast".into(),
+        Action::Leak => "be leaked by memref.leak".into(),
     }
 }
 
@@ -534,6 +544,7 @@ fn origin_text(cx: &MapCx<'_>, value: ValueId, origin: &Origin) -> String {
         Origin::Alloca { func } => format!("{n} lives in this frame from here: memref.alloca, freed when {} returns", cx.symbol_name(Some(*func))),
         Origin::CallResult { callee, mode } => format!("{n} is {{{mode}}} from here: the result of a call to {}", cx.symbol_name(*callee)),
         Origin::Cast { from, mode } => format!("{n} is the same object as {}: memref.cast passes {mode} on", cx.value_name(*from)),
+        Origin::Leaked { from } => format!("{n} is a view of {} that is never freed: the result of memref.leak", cx.value_name(*from)),
         Origin::Field { from, field, mode } => {
             format!("{n} is {{{mode}}} from here: a view of the field {field} of {}", cx.value_name(*from))
         }

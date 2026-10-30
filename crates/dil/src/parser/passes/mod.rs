@@ -166,7 +166,6 @@ pub fn register_standard(registry: &mut PassRegistry) {
         .register("convert-memref-types", ConvertMemrefTypesPass::default)
         .register("strip-ownership", StripOwnershipPass::default)
         .register("verify-ownership", OwnershipVerifyPass::default)
-        .register("verify-ownership-leaks", || OwnershipVerifyPass { leaks: true })
         .register("lower-control", LowerPass::control)
         .register("verify-dialects", DialectVerifyPass::new);
 }

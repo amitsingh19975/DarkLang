@@ -59,6 +59,11 @@ pub(super) fn patterns(set: &mut PatternSet) {
     set.on("memref.cast").named("memref-cast-to-ptr").run(lower_cast);
     set.on("memref.subview").named("memref-subview-to-ptr").run(lower_subview);
     set.on("memref.field").named("memref-field-to-ptr").run(lower_field);
+    set.on("memref.leak").named("memref-leak").run(|rw, op| {
+        let [m] = operands(rw, op)[..] else { return None };
+        // the lifetime was only for the checker: what is left is the buffer itself
+        if rw.results(op).is_empty() { rw.erase(op) } else { rw.replace(op, &[m]) }
+    });
 }
 
 /// The two `ptr` ops that name a `memref`.

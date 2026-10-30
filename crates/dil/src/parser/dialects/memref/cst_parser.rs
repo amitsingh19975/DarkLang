@@ -53,6 +53,11 @@ impl IrCstParser for MemrefDialect {
                 p.value_use();
                 p.colon_type();
             }
+            // memref.leak %b : memref<…>
+            "memref.leak" => {
+                p.value_use();
+                p.colon_type();
+            }
             // memref.field %s, name : memref<struct<…>> to memref<T>
             "memref.field" => {
                 p.value_use();

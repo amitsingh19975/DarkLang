@@ -125,6 +125,12 @@ pub(super) fn dump(
             w.write_str(" to ")?;
             w.write_type(ctx, module, result_ty().unwrap_or(TypeId::POISON))
         })(),
+        "memref.leak" if n == 1 && op.results.len() <= 1 => (|| {
+            w.write_str("memref.leak ")?;
+            w.write_uses(module, &op.operands)?;
+            w.write_str(" : ")?;
+            w.write_type(ctx, module, ty_of(0))
+        })(),
         "memref.cast" if n == 1 && op.results.len() == 1 => (|| {
             w.write_str("memref.cast ")?;
             w.write_uses(module, &op.operands)?;
