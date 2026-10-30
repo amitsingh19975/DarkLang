@@ -30,6 +30,7 @@ use crate::parser::{
     passes::{
         mem_opt::{Alias, Key, escapes, key_of, roots_of},
         ownership::parameter_modes,
+        purity::{callee_name, points_at_memory, pure_functions},
     },
     rewrite::Matchers,
 };
@@ -54,8 +55,9 @@ impl Pass for LicmPass {
             return Ok(());
         }
         let root = cx.module().root;
-        let (loops, modes) = {
+        let (loops, modes, pure) = {
             let module = cx.module();
+            let pure = pure_functions(module, ctx, root);
             // innermost first: what an inner loop gives up may be moved again by the one around it
             let mut loops: Vec<OpId> = ops_under(module, target).into_iter().filter(|&o| module.op(o).name == for_ || module.op(o).name == affine).collect();
             loops.reverse();
@@ -65,13 +67,13 @@ impl Pass for LicmPass {
                 .filter(|&o| module.op(o).name == func && module.op(o).sym_name.is_valid())
                 .filter_map(|o| Some((module.op(o).sym_name, parameter_modes(module, ctx, o)?)))
                 .collect();
-            (loops, modes)
+            (loops, modes, pure)
         };
         let mut ed = cx.edit()?;
         let mut moved = 0u64;
         for l in loops {
             if ed.module().ops.contains(l) {
-                moved += hoist(&mut ed, ctx, l, &modes);
+                moved += hoist(&mut ed, ctx, l, &modes, &pure);
             }
         }
         cx.stat("hoisted", moved);
@@ -129,7 +131,13 @@ fn function_of(module: &Module, mut op: OpId) -> Option<OpId> {
     }
 }
 
-fn hoist(ed: &mut Editor<'_>, ctx: &Context, l: OpId, modes: &AHashMap<IdentifierId, Vec<Option<&'static str>>>) -> u64 {
+fn hoist(
+    ed: &mut Editor<'_>,
+    ctx: &Context,
+    l: OpId,
+    modes: &AHashMap<IdentifierId, Vec<Option<&'static str>>>,
+    pure: &ahash::AHashSet<IdentifierId>,
+) -> u64 {
     let Some(&region) = ed.module().op(l).regions.first() else { return 0 };
     let Some(&body) = ed.module().region(region).blocks.first() else { return 0 };
     if ed.module().region(region).blocks.len() != 1 {
@@ -147,7 +155,7 @@ fn hoist(ed: &mut Editor<'_>, ctx: &Context, l: OpId, modes: &AHashMap<Identifie
             if !ed.module().ops.contains(op) || ed.module().op(op).parent != body {
                 continue;
             }
-            if movable(ed, ctx, l, op, certain, &roots, modes) {
+            if movable(ed, ctx, l, op, certain, &roots, pure) {
                 ed.move_before(op, l);
                 moved += 1;
                 again = true;
@@ -168,9 +176,8 @@ fn movable(
     op: OpId,
     certain: bool,
     roots: &AHashMap<ValueId, crate::parser::passes::mem_opt::Root>,
-    modes: &AHashMap<IdentifierId, Vec<Option<&'static str>>>,
+    pure: &ahash::AHashSet<IdentifierId>,
 ) -> bool {
-    let _ = modes;
     let module = ed.module();
     let data = module.op(op);
     let flags = data.flags;
@@ -190,6 +197,16 @@ fn movable(
     // an op whose only effect is to trap (a division): the loop certainly runs, so it is done anyway
     if traps && !flags.intersects(OpFlags::MAY_STORE | OpFlags::MAY_LOAD | OpFlags::WRITES_FLAGS | OpFlags::NORETURN | OpFlags::CALL) {
         return true;
+    }
+    // a call to a pure function reads only what it is given: it moves if the loop writes none of that
+    if module.get_string(data.name) == "func.call" && callee_name(module, ctx, op).is_some_and(|c| pure.contains(&c)) {
+        let m = Matchers::new(module, ctx);
+        let alias = Alias { module, roots };
+        return data
+            .operands
+            .iter()
+            .filter(|u| points_at_memory(module, ctx, u.value))
+            .all(|u| !written_in(module, &m, &alias, l, &Key(u.value, Vec::new())));
     }
     // a load whose place nothing in the loop may write
     if module.get_string(data.name) == "memref.load" && !data.operands.is_empty() && data.results.len() == 1 {
@@ -346,6 +363,19 @@ mod tests {
         let text = after(&format!("func.func @f(%n: index, %m: memref<4xi32>, %o: memref<4xi32> {{mut}}, %k: index, %x: i32) {{\n{HEAD} %c8 = arith.constant 8 : index\n scf.for %i = %c0 to %c8 step %c1 {{\n \
             %v = memref.load %m[%k] : memref<4xi32>\n memref.store %x, %o[%i] : memref<4xi32>\n }}\n func.return\n}}"));
         assert!(before_loop(&text, "memref.load"), "{text}");
+    }
+
+    #[test]
+    fn a_pure_call_moves_out_of_a_loop_that_does_not_write_what_it_reads() {
+        let decls = "func.func private @norm(i32, i32) -> i32 attributes {pure}\nfunc.func private @get(memref<4xi32> {borrow}, index) -> i32 attributes {pure}\nfunc.func private @mystery(i32, i32) -> i32\n";
+        let text = after(&format!("{decls}func.func @f(%n: index, %a: i32, %b: i32) {{\n{HEAD} scf.for %i = %c0 to %n step %c1 {{\n %x = func.call @norm(%a, %b) : (i32, i32) -> i32\n %y = func.call @mystery(%a, %b) : (i32, i32) -> i32\n }}\n func.return\n}}"));
+        assert!(before_loop(&text, "func.call @norm") && !before_loop(&text, "func.call @mystery"), "{text}");
+        // one that reads a buffer the loop writes stays; one that reads another buffer moves
+        let text = after(&format!("{decls}func.func @f(%n: index, %m: memref<4xi32> {{mut}}, %r: memref<4xi32> {{borrow}}, %k: index, %x: i32) {{\n{HEAD} scf.for %i = %c0 to %n step %c1 {{\n \
+            %g = func.call @get(%m, %k) : (memref<4xi32>, index) -> i32\n %h = func.call @get(%r, %k) : (memref<4xi32>, index) -> i32\n memref.store %x, %m[%i] : memref<4xi32>\n }}\n func.return\n}}"));
+        let first = text.find("func.call @get(%r").expect("present");
+        assert!(first < text.find("scf.for").unwrap(), "{text}");
+        assert!(text.find("func.call @get(%m").unwrap() > text.find("scf.for").unwrap(), "{text}");
     }
 
     #[test]

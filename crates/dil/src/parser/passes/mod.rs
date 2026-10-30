@@ -24,6 +24,7 @@
 //! The structure is checked first, because everything after it reads the IR assuming it holds.
 
 mod const_fold;
+mod cse;
 mod erase_generics;
 mod inline;
 mod licm;
@@ -33,6 +34,7 @@ mod mem2reg;
 mod mem_opt;
 mod ownership;
 mod promote;
+mod purity;
 mod simplify;
 mod symbol_dce;
 mod simplify_cfg;
@@ -42,11 +44,13 @@ mod target_eval;
 
 pub use const_fold::{ArithFolder, fold_constants};
 pub use erase_generics::EraseGenericsPass;
+pub use cse::CsePass;
 pub use inline::InlinePass;
 pub use licm::LicmPass;
 pub use lower::LowerPass;
 pub use mem_opt::MemOptPass;
 pub use promote::PromoteAllocsPass;
+pub use purity::{PurityPass, PurityVerifyPass};
 pub use simplify_cfg::SimplifyCfgPass;
 pub use symbol_dce::SymbolDcePass;
 pub use sroa::SroaPass;
@@ -63,20 +67,20 @@ use crate::parser::{
 };
 
 /// The first pipeline, written as pass names: check, then optimize what needs no instance.
-pub const OPTIMIZE: &str = "verify-structure, verify-types, verify-ownership, simplify";
+pub const OPTIMIZE: &str = "verify-structure, verify-types, verify-ownership, verify-purity, simplify";
 
 /// The second pipeline: specialize, apply the optimizing round again to what that made, check.
 pub const SPECIALIZE: &str = "specialize, simplify-instances, verify-dialects";
 
 /// Both, one after the other: the pass names the standard pipeline is written with.
 pub const STANDARD: &str =
-    "verify-structure, verify-types, verify-ownership, simplify, specialize, simplify-instances, verify-dialects";
+    "verify-structure, verify-types, verify-ownership, verify-purity, simplify, specialize, simplify-instances, verify-dialects";
 
 /// The lowering pipeline, after the standard one (`dark --check --lower`): every dialect but `memref`
 /// is lowered until none is left (structured control flow becomes blocks and branches), then the stack
 /// slots that are only loaded and stored become values, which they can only be once every access is in
 /// one CFG region, and last `memref` becomes `ptr` (what was not promoted).
-pub const LOWER: &str = "licm, lower-control, inline, simplify-cfg, promote-allocs, mem2reg, mem-opt, lower, convert-memref-types, sroa, strip-ownership, simplify, simplify-cfg, symbol-dce, verify-structure, verify-types";
+pub const LOWER: &str = "purity, licm, lower-control, inline, simplify-cfg, promote-allocs, mem2reg, mem-opt, lower, convert-memref-types, sroa, strip-ownership, simplify, cse, simplify-cfg, symbol-dce, verify-structure, verify-types";
 
 /// The first pipeline: the structure and the types are checked, then the code is optimized as far
 /// as it can be without knowing the types a generic function gets (the ops
@@ -87,6 +91,7 @@ pub fn optimize_pipeline() -> Pipeline {
         .add(StructuralVerifyPass)
         .add(TypeVerifyPass)
         .add(OwnershipVerifyPass::default())
+        .add(PurityVerifyPass)
         .add(simplify());
     pipeline
 }
@@ -95,6 +100,7 @@ pub fn optimize_pipeline() -> Pipeline {
 pub fn lower_pipeline() -> Pipeline {
     let mut pipeline = Pipeline::new(PassTarget::Module);
     pipeline
+        .add(PurityPass)
         .add(LicmPass)
         .add(LowerPass::control())
         .add(InlinePass::default())
@@ -107,6 +113,7 @@ pub fn lower_pipeline() -> Pipeline {
         .add(SroaPass)
         .add(StripOwnershipPass)
         .add(simplify())
+        .add(CsePass)
         .add(SimplifyCfgPass)
         .add(SymbolDcePass)
         .add(StructuralVerifyPass)
@@ -149,6 +156,9 @@ pub fn register_standard(registry: &mut PassRegistry) {
         .register("licm", LicmPass::default)
         .register("inline", InlinePass::default)
         .register("sroa", SroaPass::default)
+        .register("cse", CsePass::default)
+        .register("purity", PurityPass::default)
+        .register("verify-purity", PurityVerifyPass::default)
         .register("mem-opt", MemOptPass::default)
         .register("symbol-dce", SymbolDcePass::default)
         .register("promote-allocs", PromoteAllocsPass::default)
@@ -1062,7 +1072,7 @@ mod tests {
     fn the_standard_pipeline_is_the_two_pipelines_in_a_row() {
         assert_eq!(
             optimize_pipeline().describe(),
-            "module(verify-structure, verify-types, verify-ownership, simplify)"
+            "module(verify-structure, verify-types, verify-ownership, verify-purity, simplify)"
         );
         assert_eq!(
             specialize_pipeline().describe(),
@@ -1156,7 +1166,7 @@ mod tests {
         assert_eq!(parsed.describe(), standard_pipeline().describe());
         assert_eq!(
             parsed.describe(),
-            "module(verify-structure, verify-types, verify-ownership, simplify, specialize, simplify-instances, verify-dialects)"
+            "module(verify-structure, verify-types, verify-ownership, verify-purity, simplify, specialize, simplify-instances, verify-dialects)"
         );
     }
 
@@ -1168,7 +1178,7 @@ mod tests {
         pipeline.verify_each(&|| Box::new(crate::parser::verify::TypeVerifyPass));
         assert_eq!(
             pipeline.describe(),
-            "module(verify-structure, verify-types, verify-ownership, simplify, verify-types, specialize, verify-types, simplify-instances, verify-types, verify-dialects)"
+            "module(verify-structure, verify-types, verify-ownership, verify-purity, simplify, verify-types, specialize, verify-types, simplify-instances, verify-types, verify-dialects)"
         );
     }
 

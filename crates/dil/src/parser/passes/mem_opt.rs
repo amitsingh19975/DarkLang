@@ -37,7 +37,10 @@ use crate::parser::{
         walk::ops_under,
     },
     pass::{Editor, Effect, Pass, PassCx, PassResult, UseSlot},
-    passes::ownership::parameter_modes,
+    passes::{
+        ownership::parameter_modes,
+        purity::{callee_name, points_at_memory, pure_functions},
+    },
     rewrite::Matchers,
 };
 
@@ -53,6 +56,13 @@ pub(super) enum Idx {
 /// A place: the memref value and the indices.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) struct Key(pub(super) ValueId, pub(super) Vec<Idx>);
+
+struct CallFact {
+    callee: IdentifierId,
+    operands: Vec<ValueId>,
+    results: Vec<ValueId>,
+    reads_memory: bool,
+}
 
 struct Fact {
     value: ValueId,
@@ -85,14 +95,19 @@ impl Pass for MemOptPass {
 
     fn run(&mut self, cx: &mut PassCx<'_>, target: OpId) -> PassResult {
         let ctx = cx.ctx_shared();
-        let (load, store) = (cx.module().intern_string("memref.load"), cx.module().intern_string("memref.store"));
-        // most programs touch no memref: one look at the arena
-        if !cx.module().ops.iter().any(|(_, op)| op.name == load || op.name == store) {
+        let (load, store, call) = (
+            cx.module().intern_string("memref.load"),
+            cx.module().intern_string("memref.store"),
+            cx.module().intern_string("func.call"),
+        );
+        // most programs touch no memref and make no call: one look at the arena
+        if !cx.module().ops.iter().any(|(_, op)| op.name == load || op.name == store || op.name == call) {
             return Ok(());
         }
         let root = cx.module().root;
-        let (functions, modes) = {
+        let (functions, modes, pure) = {
             let module = cx.module();
+            let pure = pure_functions(module, ctx, root);
             let func = module.intern_string("func.func");
             let functions: Vec<OpId> = ops_under(module, target).into_iter().filter(|&o| module.op(o).name == func).collect();
             let modes: AHashMap<IdentifierId, Vec<Option<&'static str>>> = ops_under(module, root)
@@ -100,7 +115,7 @@ impl Pass for MemOptPass {
                 .filter(|&o| module.op(o).name == func && module.op(o).sym_name.is_valid())
                 .filter_map(|o| Some((module.op(o).sym_name, parameter_modes(module, ctx, o)?)))
                 .collect();
-            (functions, modes)
+            (functions, modes, pure)
         };
         let mut ed = cx.edit()?;
         let (mut forwarded, mut dead) = (0u64, 0u64);
@@ -112,7 +127,7 @@ impl Pass for MemOptPass {
             let roots = roots_of(&ed, ctx, f, region, &modes);
             let blocks: Vec<BlockId> = ed.module().region(region).blocks.to_vec();
             for b in blocks {
-                let (fw, de) = block(&mut ed, ctx, b, &roots);
+                let (fw, de) = block(&mut ed, ctx, b, &roots, &pure);
                 forwarded += fw;
                 dead += de;
             }
@@ -270,8 +285,11 @@ fn block(
     ctx: &Context,
     b: BlockId,
     roots: &AHashMap<ValueId, Root>,
+    pure: &AHashSet<IdentifierId>,
 ) -> (u64, u64) {
     let mut facts: Vec<(Key, Fact)> = Vec::new();
+    // pure calls made, and whether they read memory (a write may change what they give)
+    let mut calls: Vec<CallFact> = Vec::new();
     let (mut forwarded, mut dead) = (0u64, 0u64);
     let ops: Vec<OpId> = ed.module().block_ops(b).collect();
     for op in ops {
@@ -306,6 +324,7 @@ fn block(
             }
             "memref.store" if operands.len() >= 2 => {
                 let key = key_of(&m, operands[1], &operands[2..]);
+                calls.retain(|c| !c.reads_memory);
                 let mut earlier: Option<OpId> = None;
                 facts.retain(|(k, f)| {
                     if *k == key {
@@ -323,6 +342,7 @@ fn block(
                 }
             }
             "memref.copy" if operands.len() == 2 => {
+                calls.retain(|c| !c.reads_memory);
                 let (src, dst) = (Key(operands[0], Vec::new()), Key(operands[1], Vec::new()));
                 // reads all of the source, writes all of the destination
                 for (k, f) in facts.iter_mut() {
@@ -333,12 +353,42 @@ fn block(
                 facts.retain(|(k, _)| !alias.may_alias_buffer(k, &dst));
             }
             "func.call" => {
-                for (k, f) in facts.iter_mut() {
-                    if !alias.survives_call(alias.root(k.0), &operands) {
-                        f.read = true;
+                let callee = callee_name(module, ctx, op);
+                if let Some(c) = callee.filter(|c| pure.contains(c)) {
+                    // the same call again, with nothing written in between, has the same results
+                    let results: Vec<ValueId> = data.results.iter().map(|(r, _)| *r).collect();
+                    let same = calls.iter().find(|e| {
+                        e.callee == c
+                            && e.operands == operands
+                            && e.results.len() == results.len()
+                            && e.results.iter().zip(&results).all(|(a, b)| module.value(*a).ty == module.value(*b).ty)
+                    });
+                    if let Some(earlier) = same {
+                        let earlier = earlier.results.clone();
+                        for (old, new) in results.iter().zip(earlier) {
+                            ed.replace_all_uses(*old, new);
+                        }
+                        ed.erase_op(op);
+                        forwarded += 1;
+                        continue;
                     }
+                    // it reads what it is given, and writes nothing: what is known stays known
+                    for (k, f) in facts.iter_mut() {
+                        if !alias.survives_call(alias.root(k.0), &operands) {
+                            f.read = true;
+                        }
+                    }
+                    let reads_memory = operands.iter().any(|&v| points_at_memory(module, ctx, v));
+                    calls.push(CallFact { callee: c, operands: operands.clone(), results, reads_memory });
+                } else {
+                    calls.retain(|c| !c.reads_memory);
+                    for (k, f) in facts.iter_mut() {
+                        if !alias.survives_call(alias.root(k.0), &operands) {
+                            f.read = true;
+                        }
+                    }
+                    facts.retain(|(k, _)| alias.survives_call(alias.root(k.0), &operands));
                 }
-                facts.retain(|(k, _)| alias.survives_call(alias.root(k.0), &operands));
             }
             _ => {
                 let flags = data.flags;
@@ -346,6 +396,7 @@ fn block(
                 // an op with effects this does not know: nothing is known after it
                 if !terminator && (flags.may_access_memory() || flags.has_side_effects()) {
                     facts.clear();
+                    calls.retain(|c| !c.reads_memory);
                 }
             }
         }
@@ -451,6 +502,34 @@ mod tests {
         let text = after(&format!("{DECLS}func.func @f(%m: memref<4xi32> {{mut}}, %i: index) -> i32 {{\n %a = memref.load %m[%i] : memref<4xi32>\n \
             func.call @write(%m) : (memref<4xi32> ) -> ()\n %b = memref.load %m[%i] : memref<4xi32>\n %s = arith.addi %a, %b : i32\n func.return %s : i32\n}}"));
         assert_eq!(count(&text, "memref.load"), 2, "{text}");
+    }
+
+    const PURE: &str = "func.func private @get(memref<4xi32> {borrow}, index) -> i32 attributes {pure}\nfunc.func private @norm(i32, i32) -> i32 attributes {pure}\n";
+
+    #[test]
+    fn two_equal_pure_calls_are_one_unless_something_was_written_between() {
+        let text = after(&format!("{PURE}func.func @f(%m: memref<4xi32>, %a: i32, %b: i32) -> i32 {{\n %x = func.call @norm(%a, %b) : (i32, i32) -> i32\n %y = func.call @norm(%a, %b) : (i32, i32) -> i32\n \
+            %s = arith.addi %x, %y : i32\n func.return %s : i32\n}}"));
+        assert_eq!(count(&text, "func.call @norm"), 1, "{text}");
+        // one that reads a buffer: a store in between changes what it gives
+        let text = after(&format!("{PURE}func.func @f(%m: memref<4xi32>, %x: i32, %i: index) -> i32 {{\n %a = func.call @get(%m, %i) : (memref<4xi32>, index) -> i32\n \
+            memref.store %x, %m[%i] : memref<4xi32>\n %b = func.call @get(%m, %i) : (memref<4xi32>, index) -> i32\n %s = arith.addi %a, %b : i32\n func.return %s : i32\n}}"));
+        assert_eq!(count(&text, "func.call @get"), 2, "{text}");
+        // nothing between: one
+        let text = after(&format!("{PURE}func.func @f(%m: memref<4xi32>, %i: index) -> i32 {{\n %a = func.call @get(%m, %i) : (memref<4xi32>, index) -> i32\n \
+            %b = func.call @get(%m, %i) : (memref<4xi32>, index) -> i32\n %s = arith.addi %a, %b : i32\n func.return %s : i32\n}}"));
+        assert_eq!(count(&text, "func.call @get"), 1, "{text}");
+    }
+
+    #[test]
+    fn a_pure_call_does_not_end_what_is_known_about_memory() {
+        let text = after(&format!("{PURE}func.func @f(%m: memref<4xi32>, %x: i32, %i: index) -> i32 {{\n memref.store %x, %m[%i] : memref<4xi32>\n \
+            %g = func.call @get(%m, %i) : (memref<4xi32>, index) -> i32\n %v = memref.load %m[%i] : memref<4xi32>\n %s = arith.addi %g, %v : i32\n func.return %s : i32\n}}"));
+        assert_eq!(count(&text, "memref.load"), 0, "{text}");
+        // and it reads the store, so the store is not dead
+        let text = after(&format!("{PURE}func.func @f(%m: memref<4xi32>, %x: i32, %y: i32, %i: index) -> i32 {{\n memref.store %x, %m[%i] : memref<4xi32>\n \
+            %g = func.call @get(%m, %i) : (memref<4xi32>, index) -> i32\n memref.store %y, %m[%i] : memref<4xi32>\n func.return %g : i32\n}}"));
+        assert_eq!(count(&text, "memref.store"), 2, "{text}");
     }
 
     #[test]

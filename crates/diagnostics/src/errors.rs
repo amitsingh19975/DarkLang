@@ -648,6 +648,11 @@ pub mod diganostic_error {
                      "\nlend it with " code("{borrow}") ", " code("{mut}") " or " code("{out}") ", or allocate with " code("memref.alloc") " to give it away"]
             , class: User
         };
+        PureFunctionEffect("E174", func: &str, op: &str) {
+            msg: ["the " code("pure") " function " code(func) " does something with an effect: " code(op)]
+            , help: ["a " code("pure") " function writes nothing but its own local buffers, calls only " code("pure") " functions and has no other effect"
+                     "\nit may read what it is given, but not change it"]
+        };
         InvalidAffine("E105", why: &str) {
             msg: ["invalid affine expression: " val(why)]
         };

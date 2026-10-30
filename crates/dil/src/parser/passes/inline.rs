@@ -302,6 +302,29 @@ fn callsites(ed: &mut crate::parser::pass::Editor<'_>, copy: OpId, call: OpId) {
     }
 }
 
+/// Gives the values of the copy new names (`r<n>` for a result, `a<n>` for an argument), so that
+/// the caller does not name two values alike.
+fn rename_values(ed: &mut crate::parser::pass::Editor<'_>, copy: OpId) {
+    let (module, _, _) = ed.parts();
+    let mut names: Vec<(ValueId, String)> = Vec::new();
+    for op in ops_under(module, copy) {
+        for (r, _) in module.op(op).results.iter() {
+            names.push((*r, format!("r{}", dark_lang_adt::arena::ArenaKey::index(*r))));
+        }
+        for region in module.op(op).regions.iter() {
+            for &b in module.region(*region).blocks.iter() {
+                for a in module.block(b).args.iter() {
+                    names.push((*a, format!("a{}", dark_lang_adt::arena::ArenaKey::index(*a))));
+                }
+            }
+        }
+    }
+    for (v, name) in names {
+        let ident = module.intern_ident(&name);
+        module.value_mut(v).name = ident;
+    }
+}
+
 /// Replaces `call` by a copy of the body of `callee`.
 fn inline_call(ed: &mut crate::parser::pass::Editor<'_>, ctx: &Context, call: OpId, callee: OpId) -> Option<()> {
     let copy = {
@@ -312,6 +335,8 @@ fn inline_call(ed: &mut crate::parser::pass::Editor<'_>, ctx: &Context, call: Op
     };
     // what the copy does, it does for the call: a message about it says so
     callsites(ed, copy, call);
+    // the callee's names are the caller's too now: a function names each value once
+    rename_values(ed, copy);
     let region = ed.module().op(copy).regions[0];
     let entry = *ed.module().region(region).blocks.first()?;
     let arguments: Vec<ValueId> = ed.module().op(call).operands.iter().map(|u| u.value).collect();

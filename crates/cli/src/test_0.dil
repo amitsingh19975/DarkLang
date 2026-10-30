@@ -286,3 +286,26 @@ func.func @stack_demo(%x: i32, %i: index) -> i32 {
     memref.dealloc %m : memref<8xi32>
     func.return %v : i32
 }
+
+// MARK: pure functions
+
+// `pure`: no effect but reading what it is given. `verify-purity` checks the body; callers may
+// drop, share and move the calls.
+func.func @norm1(%a: i32, %b: i32) -> i32 attributes {pure} {
+    %s = arith.addi %a, %b : i32
+    func.return %s : i32
+}
+
+func.func @pure_use(%a: i32, %b: i32) -> i32 {
+    %unused = func.call @norm1(%a, %b) : (i32, i32) -> i32
+    %x = func.call @norm1(%a, %b) : (i32, i32) -> i32
+    %y = func.call @norm1(%a, %b) : (i32, i32) -> i32
+    %r = arith.addi %x, %y : i32
+    func.return %r : i32
+}
+
+// uncomment to see E174: a pure function that writes to what it is given
+// func.func @bad_pure(%m: memref<4xi32>, %x: i32, %i: index) attributes {pure} {
+//     memref.store %x, %m[%i] : memref<4xi32>
+//     func.return
+// }

@@ -30,7 +30,7 @@ be lowered, applies them once, and looks again. `--check --lower` runs the lower
 the standard one:
 
 ```text
-licm, lower-control, inline, simplify-cfg, promote-allocs, mem2reg, mem-opt, lower, convert-memref-types, sroa, strip-ownership, simplify, simplify-cfg, symbol-dce, verify-structure, verify-types
+purity, licm, lower-control, inline, simplify-cfg, promote-allocs, mem2reg, mem-opt, lower, convert-memref-types, sroa, strip-ownership, simplify, cse, simplify-cfg, symbol-dce, verify-structure, verify-types
 ```
 
 A dialect takes part by naming what it lowers to (`IrDialect::lowers_to`, the preferred first; none
@@ -153,6 +153,18 @@ op that may trap (a division) only when the loop certainly runs (constant bounds
 a `memref.load` of a place nothing in the loop may write (the same alias rules as `mem-opt`); and a
 `memref.alloc` in the body, sized from outside, freed in the body and never leaving its turn (not
 yielded, stored out or given as `{own}`): it is made once before the loop and freed once after it.
+
+`attributes {pure}` on a function promises it writes nothing but its own local buffers, calls only pure
+functions, does nothing else with an effect, and ends; it may read what it is given. `verify-purity`
+(`E174`) checks the body, a declaration is trusted. Then: `purity` marks a call to it that is given no
+memref or pointer as a pure op (so `simplify`, `licm` and the rest move, share and drop it) and erases
+a call whose result is unused; `licm` moves a pure call that reads buffers out of a loop that writes
+none of them; `mem-opt` makes two equal pure calls with no write between one, and a pure call no
+longer ends what is known about memory (it only reads what it is given).
+
+`cse` makes two pure ops of a block that are equal (name, operands, attributes, result types; either order
+for a commutative op) one, which includes calls `purity` has marked. `inline` gives the values of
+the body it copies new names, so that a function never names two values alike.
 
 ## Reports, and how a front end shows them
 
