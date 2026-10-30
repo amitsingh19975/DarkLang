@@ -37,6 +37,7 @@ pub(super) fn dump(
         "memref.dealloc" if n == 1 && op.results.is_empty() => (|| {
             w.write_str("memref.dealloc ")?;
             w.write_uses(module, &op.operands)?;
+            w.write_extra_attrs(ctx, module, op.attrs, &[], " ")?;
             w.write_str(" : ")?;
             w.write_type(ctx, module, ty_of(0))
         })(),
@@ -142,6 +143,7 @@ pub(super) fn dump(
         "memref.copy" if n == 2 && op.results.is_empty() => (|| {
             w.write_str("memref.copy ")?;
             w.write_uses(module, &op.operands)?;
+            w.write_extra_attrs(ctx, module, op.attrs, &[], " ")?;
             w.write_str(" : ")?;
             w.write_type(ctx, module, ty_of(0))?;
             w.write_str(" to ")?;

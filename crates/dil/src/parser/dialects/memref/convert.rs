@@ -40,6 +40,7 @@ impl IrConverter for MemrefDialect {
                 if let Some(&m) = op_uses(cx).first() {
                     cx.operand(m, Some(ty));
                 }
+                attrs(cx);
             }
             "memref.load" => {
                 let Some((ty, s)) = colon_shaped(cx, name, Kind::Memref) else {
@@ -113,6 +114,7 @@ impl IrConverter for MemrefDialect {
                 if a.1.elem != b.1.elem || a.1.rank() != b.1.rank() {
                     check_cast(cx, name, (a.0, &a.1), (b.0, &b.1));
                 }
+                attrs(cx);
             }
             _ => return ConvertResult::Skip,
         }

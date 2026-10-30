@@ -281,6 +281,14 @@ parameter) is `E181`; a container that holds one cannot be returned (`E177`). An
 is checked against the windows held of it: an index the window does not visit does not conflict, one it
 visits or one only known at run time does.
 
+Where the program knows better, it says so. A parameter marked `{alias}` may be the same memory as another
+argument: the callee can read and write it, and not free it or give it away (`E164`); nothing is promised
+of it, so a caller can pass one buffer to two `{alias}` parameters, or to an `{alias}` and a `{mut}` one,
+without `E166`, and a view of it is held against nothing. An op marked `{unchecked}` is trusted
+(`memref.dealloc %b {unchecked}`, `func.call @f(%b) {unchecked}`, and the same on `memref.load`,
+`memref.store`, `memref.copy`): what it moves is moved, and its operands are not checked, held against a
+loan or reported. Both are visible in the IR, so a review can find them.
+
 What the check does not decide, and what it does about each: two run-time values the code does not
 relate (`%i` and `%j`) may be equal, so windows and elements at them are taken to overlap (a front end that
 knows better writes `%j = %i + 4`, which is compared by the difference); a callee given memory to change

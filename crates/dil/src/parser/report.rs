@@ -647,6 +647,7 @@ fn origin_text(cx: &MapCx<'_>, value: ValueId, origin: &Origin) -> String {
                 "own" => format!("{n} is owned from here: a parameter marked {{own}} of {f}, so this function must free it, pass it on or return it"),
                 "borrow" => format!("{n} is borrowed from here: a {{borrow}} parameter of {f}, lent read only for the call"),
                 "mut" => format!("{n} is borrowed from here: a {{mut}} parameter of {f}, lent exclusively for the call"),
+                "alias" => format!("{n} is shared from here: an {{alias}} parameter of {f}, which may be the same memory as another argument"),
                 _ => format!("{n} is uninitialized from here: an {{out}} parameter of {f}"),
             }
         }
@@ -684,6 +685,7 @@ pub fn render_default(cx: &MapCx<'_>, report: &Report) -> Rendered {
                 "stack" => "a stack slot lives and dies with its frame: it is freed when the function returns",
                 "borrow" => "a {borrow} is lent for the call: the caller keeps ownership and decides when its lifetime ends",
                 "mut" => "a {mut} is lent exclusively for the call: the caller keeps ownership and decides when its lifetime ends",
+                "alias" => "an {alias} may be shared with others: the caller keeps ownership and decides when its lifetime ends",
                 _ => "an {out} slot belongs to the caller, who decides when its lifetime ends",
             };
             let fix = if *mode == "stack" {

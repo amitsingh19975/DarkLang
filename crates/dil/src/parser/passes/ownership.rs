@@ -22,6 +22,15 @@
 //!
 //! Functions are found by name, whole-module: a call to a function that is not here is unchecked.
 //!
+//! # Escape hatches
+//!
+//! The checks are the IR's, and the program can say where it knows better. A parameter marked `{alias}`
+//! may be the same memory as another argument: it can be read and written, not freed or given away, and
+//! nothing is promised of it, so a caller passes one buffer twice without `E166`, and the buffer is not
+//! lent to anything. An op marked `{unchecked}` (`memref.dealloc %b {unchecked}`, `func.call @f(%b)
+//! {unchecked}`) is trusted: what it moves is moved, and none of its operands is checked, held against a
+//! loan, or reported.
+//!
 //! # Fields with modes of their own
 //!
 //! A struct parameter or result can give its fields modes: `{own = ["a"], borrow = ["b"]}`; fields not
@@ -102,14 +111,17 @@ enum Mode {
     Borrow,
     Mut,
     Out,
+    /// May be the same memory as another argument: nothing is promised, and nothing is checked of it.
+    Alias,
 }
 
 impl Mode {
-    const KEYS: [(&'static str, Mode); 4] = [
+    const KEYS: [(&'static str, Mode); 5] = [
         ("own", Mode::Own),
         ("borrow", Mode::Borrow),
         ("mut", Mode::Mut),
         ("out", Mode::Out),
+        ("alias", Mode::Alias),
     ];
 
     fn name(self) -> &'static str {
@@ -126,6 +138,9 @@ enum Kind {
     Out,
     /// A `memref.alloca`: owned by the frame, which frees it when the function returns.
     Stack,
+    /// An `{alias}` parameter: memory that may be shared with other arguments. It can be read and
+    /// written, and not freed or given away; nothing is promised about who else reaches it.
+    Alias,
     /// The result of `memref.leak`: a view of a buffer that is never freed. It may be read,
     /// written, copied, stored and returned, and not freed or given away.
     Leaked,
@@ -138,6 +153,7 @@ impl Kind {
             Mode::Borrow => Kind::Borrowed,
             Mode::Mut => Kind::Exclusive,
             Mode::Out => Kind::Out,
+            Mode::Alias => Kind::Alias,
         }
     }
 
@@ -147,6 +163,7 @@ impl Kind {
             Kind::Borrowed => "borrow",
             Kind::Exclusive => "mut",
             Kind::Out => "out",
+            Kind::Alias => "alias",
             Kind::Stack => "stack",
             Kind::Leaked => "leaked",
         }
@@ -1049,6 +1066,12 @@ impl Checks<'_> {
         found
     }
 
+    /// An op the program marks `{unchecked}`: its operands are trusted. What it moves is moved, and
+    /// nothing it does is held against anything else.
+    fn is_unchecked(&self, op: OpId) -> bool {
+        Matchers::new(self.module, self.ctx).attr(op, "unchecked").is_some()
+    }
+
     /// The values that flow from one place to another through a structured op: what a loop is given
     /// to what its body receives, what the body yields to what the loop returns and receives next time.
     fn region_flow(&self, op: OpId) -> Vec<(ValueId, ValueId)> {
@@ -1114,7 +1137,7 @@ impl Checks<'_> {
             }
             let pm = sig.and_then(|s| s.params.get(j).copied().flatten());
             let vty = module.value(u.value).ty;
-            if matches!(pm, Some(Mode::Own | Mode::Out)) || !(ownable(self.ctx, vty.base()) || holds(module, self.ctx, vty)) {
+            if matches!(pm, Some(Mode::Own | Mode::Out | Mode::Alias)) || !(ownable(self.ctx, vty.base()) || holds(module, self.ctx, vty)) {
                 continue;
             }
             let exclusive = pm == Some(Mode::Mut) && result_mut;
@@ -1455,8 +1478,10 @@ impl Checks<'_> {
                     Kind::Owned
                 } else if leaves.iter().any(|(_, k)| *k == Kind::Borrowed) {
                     Kind::Borrowed
-                } else {
+                } else if leaves.iter().any(|(_, k)| *k == Kind::Exclusive) {
                     Kind::Exclusive
+                } else {
+                    leaves.first().map_or(Kind::Alias, |(_, k)| *k)
                 };
                 if !leaves.is_empty() {
                     flow.kinds.insert(*arg, kind);
@@ -1565,7 +1590,9 @@ impl Checks<'_> {
                                     flow.kind(r, view, PassLoc::Op(op), rep::Origin::Window { from: u.value, mode: view.label() });
                                     let (root, path) = flow.place(module, self.ctx, r);
                                     let exclusive = view == Kind::Exclusive && !self.only_read(r, &uses, 0);
-                                    flow.set_loans(r, Some(u.value), vec![(String::new(), Loan { root, path, exclusive })]);
+                                    if view != Kind::Alias {
+                                        flow.set_loans(r, Some(u.value), vec![(String::new(), Loan { root, path, exclusive })]);
+                                    }
                                 }
                             }
                         }
@@ -1737,6 +1764,9 @@ impl Checks<'_> {
     /// The memory `op` uses, and how: shared (read, borrowed) or exclusive (written, moved, freed, lent mutably).
     fn accesses(&self, op: OpId, kinds: &AHashMap<ValueId, Kind>, loans: &AHashMap<ValueId, Loans>) -> Vec<Access> {
         let module = self.module;
+        if self.is_unchecked(op) {
+            return Vec::new();
+        }
         let data = module.op(op);
         let name = module.get_string(data.name);
         let operands: Vec<ValueId> = data.operands.iter().map(|u| u.value).collect();
@@ -1773,6 +1803,8 @@ impl Checks<'_> {
                         Some(Mode::Own) => at(i, true, "moved"),
                         Some(Mode::Mut | Mode::Out) => at(i, true, "written"),
                         Some(Mode::Borrow) | None => at(i, false, "read"),
+                        // shared with others, and the callee promises nothing: there is nothing to hold it to
+                        Some(Mode::Alias) => None,
                     });
                 }
             }
@@ -2234,14 +2266,22 @@ impl Env<'_, '_> {
                             Role::Write
                         }
                         Some(Mode::Borrow) | None => Role::Read,
+                        Some(Mode::Alias) => Role::Touch,
                     };
                     roles[i] = role;
                 }
                 let callee = c.callee_op(op);
                 // two arguments that are the same memory, one of them exclusive: the other cannot be
                 // reached through the exclusive one. Views of different fields of a struct are not.
+                let is_alias = |i: usize| sig.and_then(|s| s.params.get(i).copied().flatten()) == Some(Mode::Alias);
                 for i in 1..operands.len() {
+                    if c.is_unchecked(op) {
+                        break;
+                    }
                     for first in 0..i {
+                        if is_alias(i) || is_alias(first) {
+                            continue;
+                        }
                         let exclusive_pair = exclusive.iter().any(|(k, _)| *k == i || *k == first);
                         if exclusive_pair && places_overlap(module, c.ctx, operands[first], operands[i]) {
                             let mut r = report(rep::Kind::AliasInCall { value: operands[i], callee }, PassLoc::Operand { op, index: i });
@@ -2326,6 +2366,7 @@ impl Env<'_, '_> {
             self.apply(op, None, v, Role::Pass, st, out);
         }
         match name {
+            _ if c.is_unchecked(op) => {}
             "struct.extract" | "union.extract" => self.extract_effects(op, st, out),
             "struct.insert" => self.insert_effects(op, st, out),
             "memref.store" => self.store_effects(op, st, out),
@@ -3003,6 +3044,16 @@ impl Env<'_, '_> {
             Some(index) => PassLoc::Operand { op, index },
             None => PassLoc::Op(op),
         };
+        // trusted: what the op moves is moved, and nothing is held against it
+        if c.is_unchecked(op) {
+            if matches!(role, Role::Consume | Role::Free | Role::Pass) && self.kinds.get(&v) == Some(&Kind::Owned) {
+                let action = c.action(op, index);
+                st.live.remove(&v);
+                st.moved.insert(v, Moved { op, index, action });
+                self.leave_slots(v, false, loc, st, out);
+            }
+            return;
+        }
         if let Some(m) = st.moved.get(&v) {
             out.push(self.moved_report(v, m, loc));
             return;
@@ -4129,6 +4180,47 @@ mod tests {
         // the borrowed buffer is readonly; the struct, which is not a pointer, has nothing to claim
         assert_eq!(text.matches("readonly").count(), 1, "{text}");
         assert!(!text.contains("noalias") && !text.contains("own") && !text.contains("borrow"), "{text}");
+    }
+
+    #[test]
+    fn an_alias_parameter_may_be_the_same_memory_as_another_argument() {
+        let decl = format!("func.func private @both_alias({BUF} {{alias}}, {BUF} {{alias}})\nfunc.func private @alias_and_mut({BUF} {{alias}}, {BUF} {{mut}})\n");
+        let call = |name: &str, x: &str| format!("func.call @{name}(%{x}, %{x}) : ({BUF}, {BUF}) -> ()\n memref.dealloc %x : {BUF}");
+        // the same buffer twice, to aliases, and to an alias and an exclusive one
+        ok(&format!("{decl}{}", looped("", &call("both_alias", "x"))));
+        ok(&format!("{decl}{}", looped("", &call("alias_and_mut", "x"))));
+        // two exclusive ones are still two ways to change it
+        fails(&format!("func.func private @two_mut({BUF} {{mut}}, {BUF} {{mut}})\n{}", looped("", &call("two_mut", "x"))), "E166");
+        // in the function: read and written, never freed or given away
+        let body = |text: &str| format!("func.func @g(%a: {BUF} {{alias}}) {{\n {text}\n func.return\n}}");
+        ok(&body(&format!("%r = func.call @peek(%a) : ({BUF}) -> i32\n func.call @fill(%a) : ({BUF}) -> ()")));
+        fails(&body(&format!("memref.dealloc %a : {BUF}")), "E164");
+        fails(&body(&format!("func.call @take(%a) : ({BUF}) -> ()")), "E164");
+        // a view of it is not held against anything: the memory may be reached some other way
+        ok(&body(&format!("%r = func.call @peek(%a) : ({BUF}) -> i32\n %s = memref.cast %a : {BUF} to {BUF}\n func.call @fill(%a) : ({BUF}) -> ()\n %t = func.call @peek(%s) : ({BUF}) -> i32")));
+    }
+
+    #[test]
+    fn an_unchecked_op_is_trusted() {
+        let free_borrowed = |attr: &str| format!("func.func @g(%a: {BUF} {{borrow}}) {{\n memref.dealloc %a {attr}: {BUF}\n func.return\n}}");
+        fails(&free_borrowed(""), "E164");
+        ok(&free_borrowed("{unchecked} "));
+        // given to an {own} parameter without owning it
+        let give = |attr: &str| format!("func.func @g(%a: {BUF} {{borrow}}) {{\n func.call @take(%a) {attr}: ({BUF}) -> ()\n func.return\n}}");
+        fails(&give(""), "E164");
+        ok(&give("{unchecked} "));
+        // written through a borrow, and held against a loan
+        let write = |attr: &str| format!("func.func @g(%a: {BUF} {{borrow}}) {{\n func.call @fill(%a) {attr}: ({BUF}) -> ()\n func.return\n}}");
+        fails(&write(""), "E165");
+        ok(&write("{unchecked} "));
+        let lend = format!("%s = struct.make %x {{mut = [\"m\"]}} : {A}\n %v = struct.extract %s, m : {A}\n ");
+        let touch = |attr: &str| format!("func.call @fill(%x) {attr}: ({BUF}) -> ()\n %w = struct.extract %s, m : {A}\n %r = func.call @peek(%w) : ({BUF}) -> i32\n ");
+        let free = format!("memref.dealloc %x : {BUF}");
+        fails(&looped(&format!("{lend}{}", touch("")), &free), "E176");
+        ok(&looped(&format!("{lend}{}", touch("{unchecked} ")), &free));
+        // what an unchecked free moves is moved: the buffer is not also leaked, and not freed twice
+        ok(&looped("", &format!("memref.dealloc %x {{unchecked}} : {BUF}")));
+        fails(&looped(&format!("memref.dealloc %x {{unchecked}} : {BUF}"), &format!("memref.dealloc %x : {BUF}")), "E163");
     }
 
     #[test]

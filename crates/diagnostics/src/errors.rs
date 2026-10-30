@@ -598,7 +598,7 @@ pub mod diganostic_error {
         };
         BadOwnershipMode("E171", why: &str) {
             msg: ["ownership mode: " val(why)]
-            , help: ["a parameter or result has one of " code("{own}") ", " code("{borrow}") ", " code("{mut}") ", " code("{out}")
+            , help: ["a parameter or result has one of " code("{own}") ", " code("{borrow}") ", " code("{mut}") ", " code("{out}") ", " code("{alias}")
                      "\nand only a " code("memref") ", a " code("ptr") " or a struct or union that holds one has one"]
         };
         FreeUnowned("E172", name: &str) {

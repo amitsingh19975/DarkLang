@@ -28,6 +28,7 @@ impl IrCstParser for MemrefDialect {
             // memref.dealloc %m : memref<…>
             "memref.dealloc" => {
                 p.value_use();
+                p.opt_attr_dict();
                 p.colon_type();
             }
             // memref.load %m[%i, %j] : memref<…>
@@ -97,6 +98,7 @@ impl IrCstParser for MemrefDialect {
                 p.value_use();
                 p.expect(Comma);
                 p.value_use();
+                p.opt_attr_dict();
                 cast_sign(p);
             }
             _ => return CstParserResult::Skip,
