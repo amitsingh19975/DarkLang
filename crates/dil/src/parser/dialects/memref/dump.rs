@@ -68,6 +68,43 @@ pub(super) fn dump(
             w.write_str(" : ")?;
             w.write_type(ctx, module, ty_of(0))
         })(),
+        "memref.subview" if n >= 1 && op.results.len() == 1 => (|| {
+            let list = |key: &str| match ctx.get_attr(op.attrs) {
+                Some(AttrValue::Dict(items, _)) => {
+                    let key = module.attr_key(key);
+                    items.iter().find(|(k, _)| *k == key).and_then(|(_, v)| match ctx.get_attr(*v) {
+                        Some(AttrValue::List(entries, _)) => Some(entries.clone()),
+                        _ => None,
+                    })
+                }
+                _ => None,
+            };
+            w.write_str("memref.subview ")?;
+            w.write_uses(module, &op.operands[0..1])?;
+            let mut next = 1;
+            for key in ["static_offsets", "static_sizes", "static_strides"] {
+                w.write_str("[")?;
+                for (i, entry) in list(key).unwrap_or_default().iter().enumerate() {
+                    if i != 0 {
+                        w.write_str(", ")?;
+                    }
+                    match entry {
+                        AttrValue::Int(id, _) => w.write_str(&module.get_int(*id).map_or("?".to_owned(), |n| n.to_string()))?,
+                        _ => {
+                            if let Some(used) = op.operands.get(next..next + 1) {
+                                w.write_uses(module, used)?;
+                            }
+                            next += 1;
+                        }
+                    }
+                }
+                w.write_str("]")?;
+            }
+            w.write_str(" : ")?;
+            w.write_type(ctx, module, ty_of(0))?;
+            w.write_str(" to ")?;
+            w.write_type(ctx, module, result_ty().unwrap_or(TypeId::POISON))
+        })(),
         "memref.cast" if n == 1 && op.results.len() == 1 => (|| {
             w.write_str("memref.cast ")?;
             w.write_uses(module, &op.operands)?;

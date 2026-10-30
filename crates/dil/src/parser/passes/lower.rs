@@ -488,9 +488,87 @@ mod tests {
     }
 
     #[test]
+    fn dim_with_an_index_known_at_run_time_selects_the_size() {
+        let src = format!("{RUNTIME}func.func @f(%m: memref<?x4x?xi32>, %k: index) -> index {{\n \
+            %d = memref.dim %m, %k : memref<?x4x?xi32>\n func.return %d : index\n}}");
+        let (text, report, ok) = lowered(&src, FULL);
+        assert!(ok, "{report}\n{text}");
+        assert_eq!(text.matches("arith.select").count(), 2, "{text}");
+        assert!(!text.contains("memref"), "{text}");
+    }
+
+    const WINDOW: &str = "memref<4x?xf32, strided<[16, 2], offset: ?>>";
+
+    #[test]
+    fn a_subview_prints_as_it_is_read_and_lowers_to_a_new_descriptor() {
+        let src = format!("{RUNTIME}func.func @f(%m: memref<8x16xf32>, %i: index, %n: index) -> {WINDOW} {{\n \
+            %w = memref.subview %m[%i, 0][4, %n][1, 2] : memref<8x16xf32> to {WINDOW}\n func.return %w : {WINDOW}\n}}");
+        let text = crate::testing::convert::round_trip(&src);
+        assert!(text.contains("memref.subview %m[%i, 0][4, %n][1, 2] : memref<8x16xf32> to"), "{text}");
+        let (text, report, ok) = lowered(&src, FULL);
+        assert!(ok, "{report}\n{text}");
+        assert!(!text.contains("memref"), "{text}");
+        // the offset is `i · 16` and the strides are the source's times the steps
+        assert!(text.contains("arith.muli %i"), "{text}");
+        assert!(text.contains("struct.make"), "{text}");
+    }
+
+    #[test]
+    fn a_subview_that_is_read_from_goes_through_its_strides() {
+        let src = format!("{RUNTIME}func.func @f(%m: memref<8x16xf32>, %i: index) -> f32 {{\n \
+            %w = memref.subview %m[2, 4][4, 4][1, 2] : memref<8x16xf32> to memref<4x4xf32, strided<[16, 2], offset: 36>>\n \
+            %v = memref.load %w[%i, %i] : memref<4x4xf32, strided<[16, 2], offset: 36>>\n func.return %v : f32\n}}");
+        let (text, report, ok) = lowered(&src, "lower, convert-memref-types, simplify, verify-structure, verify-types");
+        assert!(ok, "{report}\n{text}");
+        // the window's descriptor is never built; the source's is a parameter, read for its address
+        assert!(!text.contains("memref") && !text.contains("struct.make"), "{text}");
+    }
+
+    #[test]
+    fn an_unranked_memref_holds_the_address_of_a_ranked_descriptor() {
+        let src = format!("{RUNTIME}func.func private @take(memref<*xf32>)\n\
+            func.func @f(%m: memref<4x?xf32>, %n: memref<*xf32>) -> memref<2x2xf32> {{\n \
+            %u = memref.cast %m : memref<4x?xf32> to memref<*xf32>\n func.call @take(%u) : (memref<*xf32>) -> ()\n \
+            %r = memref.cast %n : memref<*xf32> to memref<2x2xf32>\n func.return %r : memref<2x2xf32>\n}}");
+        let text = crate::testing::convert::round_trip(&src);
+        assert!(text.contains("memref<*xf32>"), "{text}");
+        let (text, report, ok) = lowered(&src, FULL);
+        assert!(ok, "{report}\n{text}");
+        assert!(!text.contains("memref"), "{text}");
+        // the ranked one is kept in the frame; the unranked one is its rank and that address
+        assert!(text.contains("ptr.alloca") && text.contains("ptr.store") && text.contains("ptr.load"), "{text}");
+        assert!(text.contains("struct<rank: index, descriptor: ptr>"), "{text}");
+    }
+
+    #[test]
+    fn a_strided_memref_is_addressed_by_its_strides_and_offset() {
+        let src = format!("{RUNTIME}func.func @f(%m: memref<4x8xi32, strided<[16, 2], offset: 4>>, %i: index, %j: index) -> i32 {{\n \
+            %v = memref.load %m[%i, %j] : memref<4x8xi32, strided<[16, 2], offset: 4>>\n func.return %v : i32\n}}");
+        let (text, report, ok) = lowered(&src, FULL);
+        assert!(ok, "{report}\n{text}");
+        assert!(text.contains("arith.constant 16 : index") && text.contains("arith.constant 2 : index") && text.contains("arith.constant 4 : index"), "{text}");
+        // what is not known until the program runs is read from the descriptor
+        let src = format!("{RUNTIME}func.func @g(%m: memref<?x?xi32, strided<[?, 1], offset: ?>>, %i: index, %j: index) -> i32 {{\n \
+            %v = memref.load %m[%i, %j] : memref<?x?xi32, strided<[?, 1], offset: ?>>\n func.return %v : i32\n}}");
+        let (text, report, ok) = lowered(&src, FULL);
+        assert!(ok, "{report}\n{text}");
+        assert!(text.contains("stride0") && text.contains("struct.extract %m, offset"), "{text}");
+        assert!(!text.contains("memref"), "{text}");
+    }
+
+    #[test]
+    fn the_address_of_a_strided_memref_starts_at_its_offset() {
+        let src = format!("{RUNTIME}func.func @f(%m: memref<4xi32, strided<[1], offset: 8>>) -> ptr {{\n \
+            %a = ptr.from_memref %m : memref<4xi32, strided<[1], offset: 8>> to ptr\n func.return %a : ptr\n}}");
+        let (text, report, ok) = lowered(&src, FULL);
+        assert!(ok, "{report}\n{text}");
+        assert!(text.contains("ptr.offset") && text.contains("arith.constant 8 : index"), "{text}");
+    }
+
+    #[test]
     fn a_memref_with_a_layout_or_odd_elements_is_reported() {
-        let src = "func.func @f(%m: memref<4xi32, strided<[2]>>, %i: index) -> i32 {\n \
-            %v = memref.load %m[%i] : memref<4xi32, strided<[2]>>\n func.return %v : i32\n}";
+        // a buffer is made with the identity layout: nothing says what its strides would be
+        let src = "func.func @f() {\n %m = memref.alloc() : memref<4xi32, strided<[2]>>\n func.return\n}";
         let (_, report, ok) = lowered(src, "lower");
         assert!(!ok && report.contains("E161"), "{report}");
         let src = "func.func @f(%n: index) {\n %m = memref.alloc() : memref<4xf80>\n func.return\n}";

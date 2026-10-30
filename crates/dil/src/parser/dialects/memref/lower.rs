@@ -34,6 +34,8 @@
 use dark_lang_common::index::Index;
 use smallvec::smallvec;
 
+use super::layout::Layout;
+
 use crate::parser::{
     ir::{
         attr::AttrValue,
@@ -55,12 +57,23 @@ pub(super) fn patterns(set: &mut PatternSet) {
     set.on("memref.copy").named("memref-copy-to-ptr").run(lower_copy);
     set.on("memref.dim").named("memref-dim-to-ptr").run(lower_dim);
     set.on("memref.cast").named("memref-cast-to-ptr").run(lower_cast);
+    set.on("memref.subview").named("memref-subview-to-ptr").run(lower_subview);
 }
 
 /// The two `ptr` ops that name a `memref`.
 pub(crate) fn lower_ptr_bridges(set: &mut PatternSet) {
     set.on("ptr.from_memref").named("ptr-from-memref").run(lower_from_memref);
     set.on("ptr.to_memref").named("ptr-to-memref").run(lower_to_memref);
+}
+
+/// An unranked memref: its rank, and the address of the descriptor of a ranked one.
+pub(crate) fn unranked_descriptor_type(ctx: &Context, module: &Module) -> TypeId {
+    let (ptr, index) = (ctx.intern_type(Type::Ptr), ctx.intern_type(Type::Index));
+    let field = |name: &str, ty| Field { name: module.intern_string(name), ty };
+    ctx.intern_type(Type::Aggregate {
+        kind: AggKind::Struct,
+        fields: smallvec![field("rank", index), field("descriptor", ptr)],
+    })
 }
 
 const ALLOC: &str = "alloc";
@@ -77,19 +90,35 @@ pub(crate) fn descriptor_type(ctx: &Context, module: &Module, rank: usize) -> Ty
     ctx.intern_type(Type::Aggregate { kind: AggKind::Struct, fields })
 }
 
-/// A memref without a layout: its element, dimensions.
+/// A ranked memref: its element, dimensions and layout (none is the identity).
 struct Shape {
     elem: TypeId,
     dims: Vec<Dim>,
+    layout: Option<Layout>,
 }
 
 fn shape_of_type(rw: &Rewriter<'_, '_>, ty: TypeId) -> Option<Shape> {
     match rw.ctx().get_type(ty) {
-        Some(Type::Memref { elem, dims, attrs }) if !Index::is_valid(attrs) && !dims.iter().any(|d| matches!(d, Dim::Param(_))) => {
-            Some(Shape { elem: elem.clone(), dims: dims.to_vec() })
+        Some(Type::Memref { elem, dims, attrs }) if !dims.iter().any(|d| matches!(d, Dim::Param(_))) => {
+            // a layout this does not read (an attribute of another kind) is left alone
+            let layout = if Index::is_valid(attrs) {
+                let layout = Layout::of(rw.ctx(), rw.module(), *attrs)?;
+                if layout.strides.len() != dims.len() {
+                    return None;
+                }
+                Some(layout)
+            } else {
+                None
+            };
+            Some(Shape { elem: elem.clone(), dims: dims.to_vec(), layout })
         }
         _ => None,
     }
+}
+
+/// A shape that has no layout: what a buffer being made or copied wholesale must be.
+fn plain(shape: Shape) -> Option<Shape> {
+    shape.layout.is_none().then_some(shape)
 }
 
 fn shape_of(rw: &Rewriter<'_, '_>, value: ValueId) -> Option<Shape> {
@@ -106,6 +135,7 @@ fn bytes_of(rw: &Rewriter<'_, '_>, ty: TypeId) -> Option<i64> {
         Type::Float(FloatKind::F64) => Some(8),
         // a memref in memory is its descriptor: two addresses, the offset, and a size and a stride a dimension
         Type::Memref { dims, .. } => Some(word * (3 + 2 * dims.len() as i64)),
+        Type::Unranked { memref: true, .. } => Some(word * 2),
         Type::Index | Type::Ptr => Some(word),
         _ => None,
     }
@@ -156,6 +186,10 @@ impl<'a, 'e, 'd> Emit<'a, 'e, 'd> {
         self.rw.results(made)[0]
     }
 
+    fn make_store(&mut self, value: ValueId, address: ValueId) {
+        self.rw.create_before(self.anchor, OpSpec::new("ptr.store").operands(&[value, address]));
+    }
+
     fn call(&mut self, callee: &str, args: &[ValueId], result: Option<TypeId>) -> OpId {
         let name = self.rw.module().intern_ident(callee);
         let sym = self.rw.ctx().intern_attr(AttrValue::SymbolRef(smallvec![name], TokenSpanIndex::INVALID));
@@ -199,6 +233,12 @@ impl<'a, 'e, 'd> Emit<'a, 'e, 'd> {
 
     /// The stride of dimension `k`: a constant when every later dimension is fixed, else the field.
     fn stride(&mut self, d: ValueId, shape: &Shape, k: usize) -> Option<ValueId> {
+        if let Some(layout) = &shape.layout {
+            return Some(match layout.strides[k] {
+                Some(n) => self.constant(n),
+                None => self.field(d, shape.dims.len(), &format!("stride{k}")),
+            });
+        }
         let mut product: i64 = 1;
         for dim in &shape.dims[k + 1..] {
             match dim {
@@ -210,8 +250,17 @@ impl<'a, 'e, 'd> Emit<'a, 'e, 'd> {
         Some(self.constant(product))
     }
 
-    /// The address of the element at `indices`: `aligned + Σ index · stride` (the offset of a
-    /// memref without a layout is zero).
+    /// The offset of the layout in elements: a constant, or the field; none when it is zero.
+    fn offset(&mut self, d: ValueId, shape: &Shape) -> Option<ValueId> {
+        match shape.layout.as_ref()?.offset {
+            Some(0) => None,
+            Some(n) => Some(self.constant(n)),
+            None => Some(self.field(d, shape.dims.len(), OFFSET)),
+        }
+    }
+
+    /// The address of the element at `indices`: `aligned + offset + Σ index · stride` (the offset
+    /// of a memref without a layout is zero).
     fn element(&mut self, memref: ValueId, shape: &Shape, indices: &[ValueId]) -> Option<ValueId> {
         let rank = shape.dims.len();
         let d = self.descriptor(memref, rank);
@@ -223,6 +272,12 @@ impl<'a, 'e, 'd> Emit<'a, 'e, 'd> {
             linear = Some(match linear {
                 Some(sum) => self.binary("arith.addi", sum, scaled),
                 None => scaled,
+            });
+        }
+        if let Some(offset) = self.offset(d, shape) {
+            linear = Some(match linear {
+                Some(sum) => self.binary("arith.addi", sum, offset),
+                None => offset,
             });
         }
         let Some(linear) = linear else { return Some(aligned) };
@@ -261,9 +316,16 @@ impl<'a, 'e, 'd> Emit<'a, 'e, 'd> {
     }
 
     /// `struct.make` of a descriptor for `address` and these sizes.
-    fn build(&mut self, address: ValueId, dims: &[Dim], sizes: &[ValueId]) -> Option<ValueId> {
-        let strides = self.strides_of(dims, sizes)?;
-        let zero = self.constant(0);
+    fn build(&mut self, address: ValueId, dims: &[Dim], sizes: &[ValueId], layout: Option<&Layout>) -> Option<ValueId> {
+        // a layout must be fully known to be built from nothing: nothing says what a `?` is
+        let (strides, offset) = match layout {
+            Some(layout) => {
+                let strides = layout.strides.iter().map(|s| s.map(|n| self.constant(n))).collect::<Option<Vec<_>>>()?;
+                (strides, self.constant(layout.offset?))
+            }
+            None => (self.strides_of(dims, sizes)?, self.constant(0)),
+        };
+        let zero = offset;
         let mut fields = vec![address, address, zero];
         fields.extend_from_slice(sizes);
         fields.extend(strides);
@@ -309,7 +371,7 @@ fn lower_alloc(rw: &mut Rewriter<'_, '_>, op: OpId, on_stack: bool) -> Outcome {
     let dynamic = operands(rw, op);
     let [result] = rw.results(op)[..] else { return None };
     let ty = rw.module().value(result).ty;
-    let shape = shape_of_type(rw, ty)?;
+    let shape = plain(shape_of_type(rw, ty)?)?;
     let elem_bytes = bytes_of(rw, shape.elem)?;
     let mut emit = Emit::new(rw, op);
     let sizes = emit.sizes_from(&shape.dims, &mut dynamic.into_iter())?;
@@ -322,7 +384,7 @@ fn lower_alloc(rw: &mut Rewriter<'_, '_>, op: OpId, on_stack: bool) -> Outcome {
         let call = emit.call("alloc", &[bytes], Some(ptr));
         emit.rw.results(call)[0]
     };
-    let d = emit.build(address, &shape.dims, &sizes)?;
+    let d = emit.build(address, &shape.dims, &sizes, None)?;
     let m = emit.make(OpSpec::new("memref.from_descriptor").operand(d).result(ty));
     rw.replace(op, &[m])
 }
@@ -339,7 +401,7 @@ fn lower_dealloc(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
 
 fn lower_copy(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
     let [src, dst] = operands(rw, op)[..] else { return None };
-    let (from, to) = (shape_of(rw, src)?, shape_of(rw, dst)?);
+    let (from, to) = (plain(shape_of(rw, src)?)?, plain(shape_of(rw, dst)?)?);
     if from.elem != to.elem || from.dims.len() != to.dims.len() {
         return None;
     }
@@ -358,33 +420,96 @@ fn lower_copy(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
 fn lower_dim(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
     let [m, at] = operands(rw, op)[..] else { return None };
     let shape = shape_of(rw, m)?;
-    let k = usize::try_from(rw.const_int(at)?).ok().filter(|&k| k < shape.dims.len())?;
+    let rank = shape.dims.len();
+    let known = rw.const_int(at);
     let mut emit = Emit::new(rw, op);
-    let d = emit.descriptor(m, shape.dims.len());
-    let size = emit.size(d, &shape, k)?;
+    let d = emit.descriptor(m, rank);
+    let size = match known {
+        Some(k) => emit.size(d, &shape, usize::try_from(k).ok().filter(|&k| k < rank)?)?,
+        // an index known only when the program runs: the size of the dimension it names, the last
+        // one for an index that names none (which has no meaning)
+        None => {
+            let i1 = emit.rw.ctx().intern_type(Type::Integer(1));
+            let eq = emit.rw.ctx().intern_attr(AttrValue::Str(emit.rw.module().intern_string("eq"), TokenSpanIndex::INVALID));
+            let mut chosen = emit.size(d, &shape, rank.checked_sub(1)?)?;
+            for k in (0..rank - 1).rev() {
+                let here = emit.constant(k as i64);
+                let is = emit.make(OpSpec::new("arith.cmpi").operands(&[at, here]).result(i1).attr("predicate", eq));
+                let size = emit.size(d, &shape, k)?;
+                let index = emit.index;
+                chosen = emit.make(OpSpec::new("arith.select").operands(&[is, size, chosen]).result(index));
+            }
+            chosen
+        }
+    };
     rw.replace(op, &[size])
 }
 
 fn lower_cast(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
     let [m] = operands(rw, op)[..] else { return None };
     let [result] = rw.results(op)[..] else { return None };
-    let (from, to) = (shape_of(rw, m)?, shape_of(rw, result)?);
-    if from.dims.len() != to.dims.len() {
-        return None;
+    let (from_ty, to_ty) = (rw.module().value(m).ty, rw.module().value(result).ty);
+    let unranked = |rw: &Rewriter<'_, '_>, t| matches!(rw.ctx().get_type(t), Some(Type::Unranked { memref: true, .. }));
+    match (unranked(rw, from_ty), unranked(rw, to_ty)) {
+        // the descriptor of a ranked memref goes in the frame, and the unranked one points at it
+        (false, true) => {
+            let shape = shape_of(rw, m)?;
+            let rank = shape.dims.len();
+            let bytes = bytes_of(rw, from_ty)?;
+            let mut emit = Emit::new(rw, op);
+            let d = emit.descriptor(m, rank);
+            let size = emit.constant(bytes);
+            let ptr = emit.ptr;
+            let slot = emit.make(OpSpec::new("ptr.alloca").operand(size).result(ptr));
+            emit.make_store(d, slot);
+            let count = emit.constant(rank as i64);
+            let ty = unranked_descriptor_type(emit.rw.ctx(), emit.rw.module());
+            let made = emit.make(OpSpec::new("struct.make").operands(&[count, slot]).result(ty));
+            let cast = emit.make(OpSpec::new("memref.from_descriptor").operand(made).result(to_ty));
+            rw.replace(op, &[cast])
+        }
+        // read the descriptor back from where the unranked one points
+        (true, false) => {
+            let shape = shape_of_type(rw, to_ty)?;
+            let rank = shape.dims.len();
+            let mut emit = Emit::new(rw, op);
+            let ty = unranked_descriptor_type(emit.rw.ctx(), emit.rw.module());
+            let u = emit.make(OpSpec::new("memref.descriptor").operand(m).result(ty));
+            let attr = emit.rw.ctx().intern_attr(AttrValue::Str(emit.rw.module().intern_string("descriptor"), TokenSpanIndex::INVALID));
+            let ptr = emit.ptr;
+            let address = emit.make(OpSpec::new("struct.extract").operand(u).result(ptr).attr("field", attr));
+            let desc_ty = emit.descriptor_ty(rank);
+            let d = emit.make(OpSpec::new("ptr.load").operand(address).result(desc_ty));
+            let cast = emit.make(OpSpec::new("memref.from_descriptor").operand(d).result(to_ty));
+            rw.replace(op, &[cast])
+        }
+        (true, true) => rw.replace(op, &[m]),
+        (false, false) => {
+            let (from, to) = (shape_of(rw, m)?, shape_of(rw, result)?);
+            if from.dims.len() != to.dims.len() {
+                return None;
+            }
+            let mut emit = Emit::new(rw, op);
+            let d = emit.descriptor(m, from.dims.len());
+            let cast = emit.make(OpSpec::new("memref.from_descriptor").operand(d).result(to_ty));
+            rw.replace(op, &[cast])
+        }
     }
-    let ty = rw.module().value(result).ty;
-    let mut emit = Emit::new(rw, op);
-    let d = emit.descriptor(m, from.dims.len());
-    let cast = emit.make(OpSpec::new("memref.from_descriptor").operand(d).result(ty));
-    rw.replace(op, &[cast])
 }
 
 fn lower_from_memref(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
     let [m] = operands(rw, op)[..] else { return None };
     let shape = shape_of(rw, m)?;
     let mut emit = Emit::new(rw, op);
-    let d = emit.descriptor(m, shape.dims.len());
-    let address = emit.field(d, shape.dims.len(), ALIGNED);
+    let rank = shape.dims.len();
+    let d = emit.descriptor(m, rank);
+    let mut address = emit.field(d, rank, ALIGNED);
+    // the first element is `offset` elements on
+    if let Some(offset) = emit.offset(d, &shape) {
+        let elem = emit.rw.ctx().intern_attr(AttrValue::Type(shape.elem, TokenSpanIndex::INVALID));
+        let ptr = emit.ptr;
+        address = emit.make(OpSpec::new("ptr.offset").operands(&[address, offset]).result(ptr).attr("elem", elem));
+    }
     rw.replace(op, &[address])
 }
 
@@ -396,7 +521,77 @@ fn lower_to_memref(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
     let shape = shape_of_type(rw, ty)?;
     let mut emit = Emit::new(rw, op);
     let sizes = emit.sizes_from(&shape.dims, &mut dynamic.iter().copied())?;
-    let d = emit.build(address, &shape.dims, &sizes)?;
+    let d = emit.build(address, &shape.dims, &sizes, shape.layout.as_ref())?;
     let m = emit.make(OpSpec::new("memref.from_descriptor").operand(d).result(ty));
     rw.replace(op, &[m])
+}
+
+/// The window of a memref: the same buffer, a new offset, sizes and strides.
+///
+/// ```text
+/// offset' = offset + Σ off[k] · stride[k]      size'[k] = size[k]      stride'[k] = stride[k] · step[k]
+/// ```
+fn lower_subview(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
+    let given = operands(rw, op);
+    let (&src, dynamic) = given.split_first()?;
+    let [result] = rw.results(op)[..] else { return None };
+    let ty = rw.module().value(result).ty;
+    let shape = shape_of(rw, src)?;
+    let rank = shape.dims.len();
+    shape_of_type(rw, ty).filter(|to| to.dims.len() == rank)?;
+    let lists: Vec<Vec<Option<i64>>> = ["static_offsets", "static_sizes", "static_strides"]
+        .iter()
+        .map(|key| match rw.m().attr(op, key)? {
+            AttrValue::List(entries, _) => entries
+                .iter()
+                .map(|e| match e {
+                    AttrValue::Int(id, _) => Some(rw.module().get_int(*id).and_then(|n| i64::try_from(n).ok())),
+                    _ => Some(None),
+                })
+                .collect::<Option<Vec<_>>>(),
+            _ => None,
+        })
+        .collect::<Option<_>>()?;
+    if lists.iter().any(|l| l.len() != rank) {
+        return None;
+    }
+    let mut emit = Emit::new(rw, op);
+    let d = emit.descriptor(src, rank);
+    let mut dynamic = dynamic.iter().copied();
+    // each entry: its constant, or the next operand
+    let mut values: Vec<Vec<ValueId>> = Vec::new();
+    for list in &lists {
+        let mut row = Vec::new();
+        for entry in list {
+            row.push(match entry {
+                Some(n) => emit.constant(*n),
+                None => dynamic.next()?,
+            });
+        }
+        values.push(row);
+    }
+    let (offsets, sizes, steps) = (&values[0], &values[1], &values[2]);
+    let mut offset = emit.offset(d, &shape);
+    let mut strides = Vec::new();
+    for k in 0..rank {
+        let stride = emit.stride(d, &shape, k)?;
+        let shift = emit.binary("arith.muli", offsets[k], stride);
+        offset = Some(match offset {
+            Some(sum) => emit.binary("arith.addi", sum, shift),
+            None => shift,
+        });
+        strides.push(emit.binary("arith.muli", stride, steps[k]));
+    }
+    let offset = match offset {
+        Some(o) => o,
+        None => emit.constant(0),
+    };
+    let (alloc, aligned) = (emit.field(d, rank, ALLOC), emit.field(d, rank, ALIGNED));
+    let mut fields = vec![alloc, aligned, offset];
+    fields.extend(sizes.iter().copied());
+    fields.extend(strides);
+    let desc_ty = emit.descriptor_ty(rank);
+    let made = emit.make(OpSpec::new("struct.make").operands(&fields).result(desc_ty));
+    let view = emit.make(OpSpec::new("memref.from_descriptor").operand(made).result(ty));
+    rw.replace(op, &[view])
 }

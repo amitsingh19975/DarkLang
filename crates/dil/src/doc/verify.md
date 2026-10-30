@@ -30,7 +30,7 @@ be lowered, applies them once, and looks again. `--check --lower` runs the lower
 the standard one:
 
 ```text
-lower-control, mem2reg, lower, simplify, verify-structure, verify-types
+lower-control, inline, mem2reg, lower, convert-memref-types, sroa, strip-ownership, simplify, verify-structure, verify-types
 ```
 
 A dialect takes part by naming what it lowers to (`IrDialect::lowers_to`, the preferred first; none
@@ -56,8 +56,29 @@ rewritten; `convert-memref-types` then retypes every `memref` value, argument, s
 attribute to its descriptor and removes them, so no `memref` type is left. `sroa` follows: a struct
 that is only taken apart is its fields (`extract` of `make` / `insert`, and a struct block argument
 whose every use is an `extract` becomes one argument per field), so the descriptor of a local buffer
-is never built. A memref with a layout, an unranked one, an element of unknown size, or a `dim`
-with an index that is not constant is reported with `E161`.
+is never built. A layout (`memref<4x8xf32, strided<[16, 1], offset: 2>>`, `?` for what is known at run time) is read
+by `load` / `store` as `aligned + offset + Σ index · stride`; `memref.subview %m[offsets][sizes][strides]`
+(an entry is a value or an integer) is a new descriptor over the same buffer; an unranked
+`memref<*xf32>` is `struct<rank: index, descriptor: ptr>`, and `memref.cast` to or from one keeps the
+ranked descriptor in the frame (`ptr.alloca`, `ptr.store`) or reads it back (`ptr.load`); `memref.dim`
+with an index known only at run time is a chain of `arith.select`s over the sizes. A buffer made
+(`alloc`, `alloca`) or copied has the identity layout; an element of unknown size is reported with
+`E161`.
+
+`inline` (before `mem2reg`) replaces a call by the body of the function it names. A function marked
+`attributes {inline}` is always inlined (LLVM's `alwaysinline`: no heuristic is asked) and one marked
+`noinline` never is. For any other the cost model is LLVM's: each op costs 5 (constants, an
+unconditional branch, a return and the `memref` descriptor casts are free), a call 25 and 5 for each
+argument; the callee is inlined when that cost, less the bonuses, is under the threshold, which is 225
+(325 for a callee marked `inlinehint`, 50 or 5 when the function the call is in is `optsize` or
+`minsize`). The bonuses are 15000 for a `private` function called from one place (it is dead once
+inlined) and 10 for each constant argument. A generic function, one with a `type.if`, and a
+declaration are never inlined. The call must be in the body of a function, not inside a structured op.
+The block of the call is split; the callee's blocks are copied between the halves; each `func.return`
+branches to the second half, which takes the results as block arguments. A function that calls an
+inlinable one is inlined into after that one, so a function that calls itself, or two that call each
+other, are never inlined. A descriptor passed to an inlined function is never passed, so `sroa`
+removes it.
 
 `lower-control` is `lower` without `memref` and the `ptr` ops that name one: `mem2reg` must see the slots before they are pointers,
 so the second `lower` turns what was not promoted into `ptr`.

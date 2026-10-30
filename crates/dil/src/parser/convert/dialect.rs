@@ -109,6 +109,25 @@ impl AttrConv<'_, '_> {
         self.conv.poison_attr()
     }
 
+    pub fn module(&self) -> &crate::parser::ir::module::Module {
+        &self.conv.module
+    }
+
+    pub fn intern_attr(&self, value: AttrValue) -> AttrId {
+        self.conv.ctx.intern_attr(value)
+    }
+
+    /// A dialect attribute named `name` whose body is `body` (a native attribute the dialect reads).
+    pub fn attr_with_body(&mut self, name: &str, body: AttrId) -> AttrId {
+        let name = self.conv.module.intern_ident(name);
+        self.conv.ctx.intern_attr(AttrValue::Dialect {
+            name,
+            id: self.dialect,
+            body,
+            payload: crate::parser::ir::dialect::ids::DialectPayload::INVALID,
+        })
+    }
+
     /// A dialect attribute named `name` carrying `payload`, with no body.
     pub fn attr(
         &mut self,

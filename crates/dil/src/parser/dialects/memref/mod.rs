@@ -7,6 +7,7 @@
 //! memref.store %v, %m[%i, %j] : memref<4x4xf32>
 //! %n = memref.dim %m, %c0 : memref<?x4xf32>
 //! %s = memref.cast %m : memref<4xf32> to memref<?xf32>
+//! %w = memref.subview %m[%i, 0][4, %n][1, 2] : memref<8x16xf32> to memref<4x?xf32, strided<[16, 2], offset: ?>>
 //! memref.copy %src, %dst : memref<4xf32> to memref<4xf32>
 //! ```
 //!
@@ -23,10 +24,11 @@ use crate::parser::{
 mod convert;
 mod cst_parser;
 mod dump;
+mod layout;
 mod lower;
 mod specs;
 
-pub(crate) use lower::{descriptor_type, lower_ptr_bridges};
+pub(crate) use lower::{descriptor_type, lower_ptr_bridges, unranked_descriptor_type};
 
 #[derive(Debug, Default)]
 pub struct MemrefDialect;
@@ -40,6 +42,7 @@ pub(crate) const OPS: &[&str] = &[
     "memref.dim",
     "memref.cast",
     "memref.copy",
+    "memref.subview",
     "memref.descriptor",
     "memref.from_descriptor",
 ];
@@ -50,7 +53,7 @@ impl IrDialect for MemrefDialect {
     }
 
     fn match_rules(&self) -> &'static [MatchRule] {
-        &[MatchRule::Prefix("memref.")]
+        &[MatchRule::Prefix("memref."), MatchRule::Exact("strided")]
     }
 
     fn valid_ops(&self) -> &'static [&'static str] {
@@ -69,7 +72,7 @@ impl IrDialect for MemrefDialect {
             "memref.load" => OpFlags::MAY_LOAD,
             "memref.store" | "memref.dealloc" => OpFlags::MAY_STORE,
             "memref.copy" => OpFlags::MAY_LOAD | OpFlags::MAY_STORE,
-            "memref.dim" | "memref.cast" => OpFlags::PURE,
+            "memref.dim" | "memref.cast" | "memref.subview" => OpFlags::PURE,
             _ => OpFlags::empty(),
         }
     }
@@ -109,6 +112,9 @@ impl IrDialect for MemrefDialect {
         module: &crate::parser::ir::module::Module,
         item: crate::parser::ir::dumper::DumpItem<'_>,
     ) -> Option<std::fmt::Result> {
+        if let crate::parser::ir::dumper::DumpItem::Attribute { name: "strided", body, .. } = item {
+            return Some(layout::dump(writer, ctx, module, body));
+        }
         crate::parser::declarative::dump_item(writer, ctx, module, item, specs::find)
             .or_else(|| dump::dump(writer, ctx, module, item))
     }

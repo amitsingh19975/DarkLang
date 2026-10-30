@@ -14,6 +14,18 @@ use crate::parser::dialects::shaped::{
 };
 
 impl IrConverter for MemrefDialect {
+    fn convert_attr(
+        &self,
+        cx: &mut crate::parser::convert::dialect::AttrConv<'_, '_>,
+        name: &str,
+        node: crate::parser::cst::NodeId,
+    ) -> Option<crate::parser::ir::ids::AttrId> {
+        if name == super::layout::NAME {
+            return super::layout::convert(cx, node);
+        }
+        None
+    }
+
     fn convert_op(&self, cx: &mut OpConv<'_, '_>, name: &str) -> ConvertResult {
         if let Some(spec) = super::specs::find(name) {
             crate::parser::declarative::convert(cx, spec);
@@ -64,6 +76,7 @@ impl IrConverter for MemrefDialect {
                 }
                 cx.results(&[index]);
             }
+            "memref.cast" if unranked_cast(cx, name) => {}
             "memref.cast" => {
                 let Some((a, b)) = cast_shaped(cx, name, Kind::Memref) else {
                     return ConvertResult::Success;
@@ -74,6 +87,7 @@ impl IrConverter for MemrefDialect {
                 check_cast(cx, name, (a.0, &a.1), (b.0, &b.1));
                 cx.results(&[b.0]);
             }
+            "memref.subview" => subview(cx, name),
             "memref.copy" => {
                 let Some((a, b)) = cast_shaped(cx, name, Kind::Memref) else {
                     return ConvertResult::Success;
@@ -126,4 +140,100 @@ fn alloc(cx: &mut OpConv, name: &str) {
     }
     attrs(cx);
     cx.results(&[ty]);
+}
+
+/// `memref.subview %m[offsets][sizes][strides] : S to D`: each entry is an `index` operand or an
+/// integer; the integers are kept in `static_offsets`, `static_sizes` and `static_strides`, with
+/// `unit` where the entry is an operand (in order, after the source).
+fn subview(cx: &mut OpConv, name: &str) {
+    use crate::parser::ir::{attr::AttrValue, loc::TokenSpanIndex};
+    let Some((a, b)) = cast_shaped(cx, name, Kind::Memref) else { return };
+    if let Some(&src) = op_uses(cx).first() {
+        cx.operand(src, Some(a.0));
+    }
+    let index = cx.intern_type(Type::Index);
+    let lists: Vec<_> = cx
+        .children(cx.node())
+        .into_iter()
+        .filter(|&n| cx.kind(n) == NodeKind::ExprList)
+        .collect();
+    let keys = ["static_offsets", "static_sizes", "static_strides"];
+    for (list, key) in lists.into_iter().zip(keys) {
+        let mut entries: Vec<AttrValue> = Vec::new();
+        for item in cx.children(list) {
+            match cx.kind(item) {
+                NodeKind::ValueUse => {
+                    cx.operand(item, Some(index));
+                    entries.push(AttrValue::Unit(TokenSpanIndex::INVALID));
+                }
+                _ => {
+                    let id = cx.attr(item);
+                    match cx.ctx().get_attr(id).cloned() {
+                        Some(int @ AttrValue::Int(..)) => entries.push(int),
+                        _ => {
+                            let at = cx.at();
+                            cx.unsupported(at, "an entry that is neither an index value nor an integer");
+                        }
+                    }
+                }
+            }
+        }
+        if entries.len() != a.1.rank() {
+            let at = cx.at();
+            cx.error(
+                at,
+                UnexpectedOperandCount::diag(name, &format!("{} (one per dimension in each list)", a.1.rank()), entries.len()),
+            );
+        }
+        let list = cx.intern_attr(AttrValue::List(entries, TokenSpanIndex::INVALID));
+        cx.set_attr(key, list);
+    }
+    // a window is smaller, but it is of the same element and has the same number of dimensions
+    if a.1.elem != b.1.elem || a.1.rank() != b.1.rank() {
+        let (at, from, to) = (cx.at(), cx.type_string(a.0), cx.type_string(b.0));
+        cx.error(
+            at,
+            dark_lang_diagnostics::errors::diganostic_error::TypeMismatch::diag(
+                "the result",
+                name,
+                &to,
+                &format!("a memref of the same element and rank as {from}"),
+            ),
+        );
+    }
+    cx.results(&[b.0]);
+}
+
+/// `memref.cast %m : memref<4xf32> to memref<*xf32>` (or back, or between unranked ones): done here
+/// when either side has no rank. The element must be the same.
+fn unranked_cast(cx: &mut OpConv, name: &str) -> bool {
+    let Some(sign) = cx.find(NodeKind::CastTypeSig) else { return false };
+    let nodes = cx.children(sign);
+    let [a, b] = nodes.as_slice() else { return false };
+    let (a, b) = (cx.ty(*a), cx.ty(*b));
+    let elem = |cx: &OpConv, t| match cx.type_of(t) {
+        Some(Type::Unranked { memref: true, elem }) | Some(Type::Memref { elem, .. }) => Some(elem),
+        _ => None,
+    };
+    let unranked = |cx: &OpConv, t| matches!(cx.type_of(t), Some(Type::Unranked { memref: true, .. }));
+    if !(unranked(cx, a) || unranked(cx, b)) {
+        return false;
+    }
+    if let Some(&m) = op_uses(cx).first() {
+        cx.operand(m, Some(a));
+    }
+    if elem(cx, a).is_none() || elem(cx, a) != elem(cx, b) {
+        let (at, from, to) = (cx.at(), cx.type_string(a), cx.type_string(b));
+        cx.error(
+            at,
+            dark_lang_diagnostics::errors::diganostic_error::TypeMismatch::diag(
+                "the result",
+                name,
+                &to,
+                &format!("a memref of the same element as {from}"),
+            ),
+        );
+    }
+    cx.results(&[b]);
+    true
 }

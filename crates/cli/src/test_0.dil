@@ -116,18 +116,18 @@ func.func private @free(ptr)
 func.func private @memcpy(ptr, ptr, index)
 
 // {own}: the callee takes the value and frees it. A destructor is only a function like this one.
-func.func @own_drop(%b: memref<?xi32> {own}) {
+func.func @own_drop(%b: memref<?xi32> {own}) attributes {inline} {
     memref.dealloc %b : memref<?xi32>
     func.return
 }
 
 // {borrow}: read only, for the call. {mut}: read and write, for the call. Neither can be freed.
-func.func @own_peek(%a: memref<?xi32> {borrow}, %i: index) -> i32 {
+func.func @own_peek(%a: memref<?xi32> {borrow}, %i: index) -> i32 attributes {inline} {
     %v = memref.load %a[%i] : memref<?xi32>
     func.return %v : i32
 }
 
-func.func @own_fill(%a: memref<?xi32> {mut}, %i: index, %x: i32) {
+func.func @own_fill(%a: memref<?xi32> {mut}, %i: index, %x: i32) attributes {inline} {
     memref.store %x, %a[%i] : memref<?xi32>
     func.return
 }
@@ -139,12 +139,14 @@ func.func @own_init(%s: memref<i32> {out}, %v: i32) {
 }
 
 // a result that is {own} is owned by the caller
-func.func @own_make(%n: index) -> memref<?xi32> attributes {res_attrs = [{own}]} {
+func.func @own_make(%n: index) -> memref<?xi32> attributes {res_attrs = [{own}], inline} {
     %b = memref.alloc(%n) : memref<?xi32>
     func.return %b : memref<?xi32>
 }
 
-// the whole life of a buffer: made, lent as mut, lent as borrow, then handed to a destructor
+// the whole life of a buffer: made, lent as mut, lent as borrow, then handed to a destructor.
+// The helpers above are marked `inline`, so `--lower` puts them into this function and no
+// descriptor is passed between them.
 func.func @own_life(%n: index, %x: i32) -> i32 {
     %b = func.call @own_make(%n) : (index) -> memref<?xi32>
     %z = arith.constant 0 : index
@@ -241,3 +243,33 @@ func.func @own_branch(%b: memref<?xi32> {own}, %c: i1) {
 //     memref.dealloc %p : memref<?xi32>
 //     func.return
 // }
+
+// MARK: memref layouts, subviews, unranked
+
+// a window of a matrix: rows from %i, 4 of them, %n columns, every second one. The layout says how
+// to find an element (`aligned + offset + Σ index · stride`); `?` is read from the descriptor.
+func.func @mem_window(%m: memref<8x16xf32>, %i: index, %n: index) -> memref<4x?xf32, strided<[16, 2], offset: ?>> {
+    %w = memref.subview %m[%i, 0][4, %n][1, 2] : memref<8x16xf32> to memref<4x?xf32, strided<[16, 2], offset: ?>>
+    func.return %w : memref<4x?xf32, strided<[16, 2], offset: ?>>
+}
+
+// reading through a window whose layout is all known: the offset is 2 · 16 + 4
+func.func @mem_read(%m: memref<8x16xf32>, %i: index) -> f32 {
+    %w = memref.subview %m[2, 4][4, 4][1, 2] : memref<8x16xf32> to memref<4x4xf32, strided<[16, 2], offset: 36>>
+    %v = memref.load %w[%i, %i] : memref<4x4xf32, strided<[16, 2], offset: 36>>
+    func.return %v : f32
+}
+
+// an unranked memref is its rank and the address of a ranked descriptor
+func.func private @mem_take(memref<*xf32>)
+func.func @mem_forget(%m: memref<4x?xf32>) {
+    %u = memref.cast %m : memref<4x?xf32> to memref<*xf32>
+    func.call @mem_take(%u) : (memref<*xf32>) -> ()
+    func.return
+}
+
+// the size of the dimension %k, known only when the program runs
+func.func @mem_extent(%m: memref<?x4x?xi32>, %k: index) -> index {
+    %d = memref.dim %m, %k : memref<?x4x?xi32>
+    func.return %d : index
+}

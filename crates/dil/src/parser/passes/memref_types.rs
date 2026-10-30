@@ -13,7 +13,7 @@ use ahash::AHashMap;
 
 use crate::{
     parser::{
-        dialects::memref::descriptor_type,
+        dialects::memref::{descriptor_type, unranked_descriptor_type},
         ir::{
             attr::AttrValue,
             context::Context,
@@ -95,7 +95,7 @@ impl Pass for ConvertMemrefTypesPass {
 
 fn has_memref(ctx: &Context, ty: TypeId) -> bool {
     match ctx.get_type(ty.base()) {
-        Some(Type::Memref { .. }) => true,
+        Some(Type::Memref { .. } | Type::Unranked { memref: true, .. }) => true,
         Some(Type::Func(sig)) => sig.inputs.iter().chain(&sig.outputs).any(|t| has_memref(ctx, *t)),
         Some(Type::Tuple(items)) => items.iter().any(|t| has_memref(ctx, *t)),
         Some(Type::Aggregate { fields, .. }) => fields.iter().any(|f| has_memref(ctx, f.ty)),
@@ -116,6 +116,7 @@ impl Converter {
         let base = ty.base();
         let new = match ctx.get_type(base).cloned() {
             Some(Type::Memref { dims, .. }) => descriptor_type(ctx, module, dims.len()),
+            Some(Type::Unranked { memref: true, .. }) => unranked_descriptor_type(ctx, module),
             Some(Type::Func(sig)) if has_memref(ctx, base) => ctx.intern_type(Type::Func(TypeSig {
                 inputs: sig.inputs.iter().map(|t| self.convert(ctx, module, *t)).collect(),
                 outputs: sig.outputs.iter().map(|t| self.convert(ctx, module, *t)).collect(),

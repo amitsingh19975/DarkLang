@@ -69,6 +69,10 @@ impl Converter<'_> {
                     Some(n) => self.name_text(n),
                     None => return self.poison_attr(),
                 };
+                // a dialect may read its own attribute (`strided<…>`)
+                if let Some(attr) = self.dialect_convert_attr(&name, node) {
+                    return attr;
+                }
                 self.dialect_attr(&name, self.find(node, NodeKind::AttrDialect))
             }
             NodeKind::BuiltinType
@@ -141,6 +145,13 @@ impl Converter<'_> {
                     "dense_resource" => self.dense_resource(&nodes),
                     "sparse" => self.sparse(&nodes, at),
                     _ => {
+                        // a name with `<…>` after it may be an attribute its dialect reads
+                        let has_body = nodes.iter().any(|&n| self.kind(n) == NodeKind::AttrDialect);
+                        if has_body {
+                            if let Some(done) = self.dialect_convert_attr(&name, node) {
+                                return done;
+                            }
+                        }
                         let id = self.module.intern_ident(&name);
                         self.intern_attr(AttrValue::Id(id, NO_SPAN))
                     }

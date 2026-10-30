@@ -53,6 +53,24 @@ impl IrCstParser for MemrefDialect {
                 p.value_use();
                 p.colon_type();
             }
+            // memref.subview %m[offsets][sizes][strides] : S to D; an entry is a value or an integer
+            "memref.subview" => {
+                p.value_use();
+                for _ in 0..3 {
+                    let list = p.start();
+                    if p.expect(LBracket) {
+                        p.delimited(RBracket, Some(Comma), |p| {
+                            if p.at(Percentage) {
+                                p.value_use();
+                            } else {
+                                p.attr_value_untyped();
+                            }
+                        });
+                    }
+                    list.complete(p, NodeKind::ExprList);
+                }
+                cast_sign(p);
+            }
             // memref.cast %m : S to D
             "memref.cast" => {
                 p.value_use();
@@ -68,6 +86,14 @@ impl IrCstParser for MemrefDialect {
             _ => return CstParserResult::Skip,
         }
         CstParserResult::Success
+    }
+
+    fn parse(&self, p: &mut Parser, name: &str, ctx: crate::parser::ir::dialect::dialect::ParseContext) -> CstParserResult {
+        use crate::parser::ir::dialect::dialect::ParseContext;
+        match (name, ctx) {
+            (super::layout::NAME, ParseContext::AttrValue | ParseContext::AttrAlias) => super::layout::parse(p),
+            _ => CstParserResult::Skip,
+        }
     }
 
     fn op_syntax(&self, name: &str) -> Option<fn() -> AnnotatedString> {

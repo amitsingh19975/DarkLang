@@ -303,14 +303,10 @@ struct Copy<'a> {
 }
 
 /// Makes the instance of `callee` for `bindings` named `name`, next to it, and defines the symbol.
-fn clone_instance(
-    ed: &mut crate::parser::pass::Editor<'_>,
-    ctx: &Context,
-    callee: OpId,
-    bindings: &Bindings,
-    name: &str,
-) -> Option<OpId> {
-    let (module, uses, log) = ed.parts();
+/// A copy of the function `callee` for `bindings`, not yet in the module: its values, blocks and
+/// regions are made and its ops read the copies. The caller links it in (`insert_op_after`) or takes
+/// its blocks (inlining), and tells the use index (`add_tree`).
+pub(super) fn copy_detached(module: &mut Module, ctx: &Context, callee: OpId, bindings: &Bindings) -> Option<OpId> {
     // an arm that is not one block cannot be spliced: leave such a function generic
     if !splices_cleanly(module, ctx, callee, bindings) {
         return None;
@@ -326,25 +322,6 @@ fn clone_instance(
     };
 
     let new = copy_op(module, &mut cp, callee, BlockId::INVALID, None)?;
-    // the copy is not generic and has its own name
-    let ident = module.intern_ident(name);
-    {
-        let sym = module.keys.sym_name;
-        let gen_key = module.keys.generics;
-        let text = module.intern_string(name);
-        let name_attr = ctx.intern_attr(AttrValue::Str(text, TokenSpanIndex::INVALID));
-        let items = match ctx.get_attr(module.op(new).attrs) {
-            Some(AttrValue::Dict(items, _)) => items
-                .iter()
-                .filter(|(k, _)| *k != gen_key && *k != sym)
-                .cloned()
-                .chain(std::iter::once((sym, name_attr)))
-                .collect(),
-            _ => vec![(sym, name_attr)],
-        };
-        module.op_mut(new).attrs = ctx.intern_attr(AttrValue::Dict(items, TokenSpanIndex::INVALID));
-        module.op_mut(new).sym_name = ident;
-    }
     // operands and branch arguments, now that every value has a copy
     for (old, copy) in std::mem::take(&mut cp.fill) {
         let operands: Vec<Use> = module
@@ -379,6 +356,37 @@ fn clone_instance(
     }
     if cp.failed {
         return None;
+    }
+    Some(new)
+}
+
+fn clone_instance(
+    ed: &mut crate::parser::pass::Editor<'_>,
+    ctx: &Context,
+    callee: OpId,
+    bindings: &Bindings,
+    name: &str,
+) -> Option<OpId> {
+    let (module, uses, log) = ed.parts();
+    let new = copy_detached(module, ctx, callee, bindings)?;
+    // the copy is not generic and has its own name
+    let ident = module.intern_ident(name);
+    {
+        let sym = module.keys.sym_name;
+        let gen_key = module.keys.generics;
+        let text = module.intern_string(name);
+        let name_attr = ctx.intern_attr(AttrValue::Str(text, TokenSpanIndex::INVALID));
+        let items = match ctx.get_attr(module.op(new).attrs) {
+            Some(AttrValue::Dict(items, _)) => items
+                .iter()
+                .filter(|(k, _)| *k != gen_key && *k != sym)
+                .cloned()
+                .chain(std::iter::once((sym, name_attr)))
+                .collect(),
+            _ => vec![(sym, name_attr)],
+        };
+        module.op_mut(new).attrs = ctx.intern_attr(AttrValue::Dict(items, TokenSpanIndex::INVALID));
+        module.op_mut(new).sym_name = ident;
     }
 
     module.insert_op_after(callee, new);

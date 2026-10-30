@@ -25,6 +25,7 @@
 
 mod const_fold;
 mod erase_generics;
+mod inline;
 mod lower;
 mod memref_types;
 mod mem2reg;
@@ -36,6 +37,7 @@ mod target_eval;
 
 pub use const_fold::{ArithFolder, fold_constants};
 pub use erase_generics::EraseGenericsPass;
+pub use inline::InlinePass;
 pub use lower::LowerPass;
 pub use sroa::SroaPass;
 pub use memref_types::ConvertMemrefTypesPass;
@@ -64,7 +66,7 @@ pub const STANDARD: &str =
 /// is lowered until none is left (structured control flow becomes blocks and branches), then the stack
 /// slots that are only loaded and stored become values, which they can only be once every access is in
 /// one CFG region, and last `memref` becomes `ptr` (what was not promoted).
-pub const LOWER: &str = "lower-control, mem2reg, lower, convert-memref-types, sroa, strip-ownership, simplify, verify-structure, verify-types";
+pub const LOWER: &str = "lower-control, inline, mem2reg, lower, convert-memref-types, sroa, strip-ownership, simplify, verify-structure, verify-types";
 
 /// The first pipeline: the structure and the types are checked, then the code is optimized as far
 /// as it can be without knowing the types a generic function gets (the ops
@@ -84,6 +86,7 @@ pub fn lower_pipeline() -> Pipeline {
     let mut pipeline = Pipeline::new(PassTarget::Module);
     pipeline
         .add(LowerPass::control())
+        .add(InlinePass::default())
         .add(Mem2RegPass)
         .add(LowerPass::default())
         .add(ConvertMemrefTypesPass)
@@ -127,6 +130,7 @@ pub fn register_standard(registry: &mut PassRegistry) {
         .register("fold-constants", fold_constants)
         .register("mem2reg", Mem2RegPass::default)
         .register("lower", LowerPass::default)
+        .register("inline", InlinePass::default)
         .register("sroa", SroaPass::default)
         .register("convert-memref-types", ConvertMemrefTypesPass::default)
         .register("strip-ownership", StripOwnershipPass::default)

@@ -987,7 +987,11 @@ impl<'a> Writer<'a> {
         self.write_type(ctx, module, elem)?;
         if attrs.is_valid() {
             self.output.write_str(", ")?;
-            self.write_attrs(ctx, module, attrs)?;
+            // a layout is written as it is read (`strided<…>`), not as an attribute with `#`
+            match ctx.get_attr(attrs) {
+                Some(value @ AttrValue::Dialect { .. }) => self.write_attr_value(ctx, module, value, true)?,
+                _ => self.write_attrs(ctx, module, attrs)?,
+            }
         }
         self.output.write_char('>')
     }
