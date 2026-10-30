@@ -2,7 +2,7 @@ use dark_lang_common::value_store::IdentifierId;
 
 use super::{
     ids::{BlockId, OpId, TypeId},
-    loc::TokenSpanIndex,
+    loc::{LocId, TokenSpanIndex},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,4 +30,8 @@ pub struct Value {
 
     pub name: IdentifierId,
     pub name_span: TokenSpanIndex,
+
+    /// Where the front end made it (a variable's name): what a message calls it. Invalid when
+    /// nobody said.
+    pub loc: LocId,
 }

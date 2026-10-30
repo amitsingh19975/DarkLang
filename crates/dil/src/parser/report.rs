@@ -1,0 +1,518 @@
+//! Reports: what the analyses of the IR found, as structure a front end can phrase.
+//!
+//! An analysis that finds something a user caused (a use after a move, a write through a borrow)
+//! does not write the message. It makes a [`Report`]: what kind of thing it is, its arguments as
+//! values (which value, which call moved it, which parameter) and the places that explain it, each
+//! with the role it plays (where the value began, where it was moved). [`PassDiagnostics::report`]
+//! then shows it:
+//!
+//! - a front end that installed a [`DiagnosticMapper`] (`set_mapper`) is asked first, and gives the
+//!   message, labels and help in its own language, naming values as its source names them
+//!   (`MapCx::value_name`) and pointing at its own source (the locations of the ops);
+//! - otherwise [`render_default`] words it in the IR's terms.
+//!
+//! This is the arrangement of rustc: MIR carries the front end's spans and the names of variables
+//! (`VarDebugInfo`), and the diagnostics are typed values that a template turns into text. Errors
+//! of the IR itself (a broken invariant, `verify-structure`, `verify-types`, `E161`) are
+//! [`DiagClass::Invariant`]: they are not about the user's program, they stay in IR terms with the
+//! op shown as the IR, and a front end sees them as an internal compiler error.
+
+use std::sync::{Arc, RwLock};
+
+use dark_lang_diagnostics::errors::{
+    Diag,
+    diganostic_error::{
+        AliasInCall, BadOwnershipMode, ConsumeBorrowed, FreeUnowned, MixedOwnership, OutNotInitialized,
+        OwnershipLeak, ReadUninitialized, StackEscapes, UseAfterMove, WriteThroughBorrow,
+    },
+};
+
+use crate::parser::{
+    ir::{
+        context::Context,
+        ids::{OpId, ValueId},
+        loc::{Loc, LocId},
+        module::Module,
+        source::SourceRegistry,
+    },
+    pass::PassLoc,
+};
+use dark_lang_common::index::Index;
+
+/// Whose fault it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiagClass {
+    /// The user's program: shown in the front end's terms when it has a mapper.
+    User,
+    /// The IR broke a rule of its own: a bug of the compiler, shown as the IR.
+    Invariant,
+}
+
+/// What takes a value away (or lets it leave): the move site of a message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Action {
+    /// `memref.dealloc`.
+    Free,
+    /// A call whose parameter `param` (from 0) is `{own}`.
+    GiveToParam { callee: Option<OpId>, param: usize },
+    /// Returned as an `{own}` result (or returned at all).
+    Return,
+    /// Stored into memory by the op of that name.
+    Store(String),
+    /// Passed on by a branch to the block with that label.
+    PassOn { target: Option<String> },
+    /// `memref.cast`: the result is the same object.
+    Cast,
+}
+
+/// Where a value began being what it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Origin {
+    /// A parameter marked with a mode (`own`, `borrow`, `mut`, `out`) of the function.
+    Param { mode: &'static str, func: OpId },
+    /// `memref.alloc`.
+    Alloc,
+    /// `memref.alloca` in the function.
+    Alloca { func: OpId },
+    /// The result of a call whose result has a mode.
+    CallResult { callee: Option<OpId>, mode: &'static str },
+    /// The result of a cast of another value.
+    Cast { from: ValueId, mode: &'static str },
+    /// A block argument given a value by every branch into the block.
+    BlockArg { from: ValueId, mode: &'static str },
+}
+
+/// A mode written wrongly.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BadMode {
+    Both(&'static str, &'static str),
+    NotOwnable,
+}
+
+/// What was found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Kind {
+    UseAfterMove { value: ValueId, moved_by: Action },
+    ConsumeBorrowed { value: ValueId, mode: &'static str, action: Action },
+    WriteThroughBorrow { value: ValueId },
+    AliasInCall { value: ValueId, callee: Option<OpId> },
+    OutNotInitialized { value: ValueId },
+    ReadUninitialized { value: ValueId },
+    OwnershipLeak { value: ValueId },
+    MixedOwnership { value: ValueId, given: ValueId },
+    FreeUnowned { value: ValueId },
+    StackEscapes { value: ValueId, action: Action },
+    BadMode(BadMode),
+}
+
+impl Kind {
+    pub fn class(&self) -> DiagClass {
+        DiagClass::User
+    }
+}
+
+/// The part a place plays in a report.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Role {
+    /// Where `value` began: a label such as "`x` is owned from here".
+    Origin { value: ValueId, origin: Origin },
+    /// Where it was moved.
+    Moved { value: ValueId, action: Action },
+    /// The first of two uses that cannot both be.
+    FirstUse { value: ValueId },
+    /// The other use.
+    OtherUse { value: ValueId },
+    /// A value that is not what the report wants.
+    Given { value: ValueId },
+}
+
+/// What was found, and where.
+#[derive(Debug, Clone)]
+pub struct Report {
+    pub kind: Kind,
+    pub primary: PassLoc,
+    pub labels: Vec<(Role, PassLoc)>,
+}
+
+/// How a label shows: a note, or an error (where something was moved).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    Note,
+    Moved,
+}
+
+/// A message in a front end's words.
+#[derive(Debug, Clone, Default)]
+pub struct Mapped {
+    /// The front end's own error code, if it has one (`E0382`).
+    pub code: Option<&'static str>,
+    pub message: String,
+    /// The text of the label on the primary place.
+    pub primary_label: Option<String>,
+    pub labels: Vec<(Tone, PassLoc, String)>,
+    pub notes: Vec<String>,
+    pub helps: Vec<String>,
+}
+
+/// What a mapper may ask about the module.
+pub struct MapCx<'a> {
+    pub module: &'a Module,
+    pub ctx: &'a Context,
+}
+
+impl MapCx<'_> {
+    /// The text a location covers in the front end's source, or its name.
+    pub fn loc_text(&self, id: LocId) -> Option<String> {
+        if !id.is_valid() {
+            return None;
+        }
+        match self.module.location(id) {
+            Loc::Source { source, first, last } => {
+                let sources = self.ctx.extension::<SourceRegistry>();
+                Some(sources.get(*source)?.text(*first, *last))
+            }
+            Loc::Name(name) => Some(self.module.get_string(*name).to_owned()),
+            Loc::Callsite { callee, .. } => self.loc_text(*callee),
+            Loc::Fused { locs, .. } => locs.iter().find_map(|l| self.loc_text(*l)),
+            Loc::File { .. } | Loc::Unknown => None,
+        }
+    }
+
+    /// What the source calls `v`: its name there if the front end said where it is written, else
+    /// the IR's name (`%x`), else nothing (`None`).
+    pub fn source_name(&self, v: ValueId) -> Option<String> {
+        self.loc_text(self.module.value(v).loc)
+    }
+
+    /// `v` for a message: the front end's name, `%name`, or `this value`.
+    pub fn value_name(&self, v: ValueId) -> String {
+        if let Some(name) = self.source_name(v) {
+            return name;
+        }
+        let value = self.module.value(v);
+        if value.name.is_valid() {
+            format!("%{}", self.module.get_ident(value.name))
+        } else {
+            "this value".to_owned()
+        }
+    }
+
+    /// `@name` of a function.
+    pub fn symbol_name(&self, func: Option<OpId>) -> String {
+        match func {
+            Some(f) if self.module.op(f).sym_name.is_valid() => {
+                format!("@{}", self.module.get_ident(self.module.op(f).sym_name))
+            }
+            _ => "the callee".to_owned(),
+        }
+    }
+}
+
+/// A front end's way of saying reports.
+pub trait DiagnosticMapper: Send + Sync {
+    /// The message for `report`, or `None` to leave it to the IR's wording.
+    fn map(&self, cx: &MapCx<'_>, report: &Report) -> Option<Mapped>;
+}
+
+/// The mapper of a context, if a front end set one.
+#[derive(Default)]
+pub struct MapperSlot {
+    mapper: RwLock<Option<Arc<dyn DiagnosticMapper>>>,
+}
+
+impl MapperSlot {
+    pub fn set(&self, mapper: Option<Arc<dyn DiagnosticMapper>>) {
+        *self.mapper.write().expect("the mapper is not poisoned") = mapper;
+    }
+
+    pub fn get(&self) -> Option<Arc<dyn DiagnosticMapper>> {
+        self.mapper.read().expect("the mapper is not poisoned").clone()
+    }
+}
+
+/// A report worded in the IR's terms.
+pub struct Rendered {
+    pub diag: Diag,
+    pub labels: Vec<(Tone, PassLoc, String)>,
+}
+
+fn action_how(cx: &MapCx<'_>, action: &Action) -> (String, String) {
+    match action {
+        Action::Free => ("memref.dealloc freed it".into(), "use it before the memref.dealloc".into()),
+        Action::GiveToParam { callee, param } => {
+            let f = cx.symbol_name(*callee);
+            let n = param + 1;
+            (
+                format!("{f} took ownership: its parameter {n} is {{own}}"),
+                format!("use it before this call, or make parameter {n} of {f} {{borrow}} if it only reads"),
+            )
+        }
+        Action::Return => (
+            "it was returned as an {own} result".into(),
+            "a returned value belongs to the caller: use it before the return".into(),
+        ),
+        Action::Store(op) => (format!("{op} stored it: the memory owns it now"), "use it before it is stored".into()),
+        Action::PassOn { target } => {
+            let t = target.clone().unwrap_or_else(|| "the next block".into());
+            (format!("the branch to {t} passed it on"), "use the block argument of that block instead".into())
+        }
+        Action::Cast => (
+            "memref.cast gave its ownership to the cast's result".into(),
+            "use the result of the cast instead".into(),
+        ),
+    }
+}
+
+/// "be freed by memref.dealloc": what the action does, for "cannot ...".
+fn action_verb(cx: &MapCx<'_>, action: &Action) -> String {
+    match action {
+        Action::Free => "be freed by memref.dealloc".into(),
+        Action::GiveToParam { callee, param } => {
+            format!("be given to parameter {} of {}, which is {{own}}", param + 1, cx.symbol_name(*callee))
+        }
+        Action::Return => "be returned as an {own} result".into(),
+        Action::Store(op) => format!("be stored by {op}"),
+        Action::PassOn { target } => format!("be passed on to {}", target.clone().unwrap_or_else(|| "the next block".into())),
+        Action::Cast => "be moved by memref.cast".into(),
+    }
+}
+
+fn origin_text(cx: &MapCx<'_>, value: ValueId, origin: &Origin) -> String {
+    let n = cx.value_name(value);
+    match origin {
+        Origin::Param { mode, func } => {
+            let f = cx.symbol_name(Some(*func));
+            match *mode {
+                "own" => format!("{n} is owned from here: a parameter marked {{own}} of {f}, so this function must free it, pass it on or return it"),
+                "borrow" => format!("{n} is borrowed from here: a {{borrow}} parameter of {f}, lent read only for the call"),
+                "mut" => format!("{n} is borrowed from here: a {{mut}} parameter of {f}, lent exclusively for the call"),
+                _ => format!("{n} is uninitialized from here: an {{out}} parameter of {f}"),
+            }
+        }
+        Origin::Alloc => format!("{n} is owned from here: memref.alloc gives its caller the buffer"),
+        Origin::Alloca { func } => format!("{n} lives in this frame from here: memref.alloca, freed when {} returns", cx.symbol_name(Some(*func))),
+        Origin::CallResult { callee, mode } => format!("{n} is {{{mode}}} from here: the result of a call to {}", cx.symbol_name(*callee)),
+        Origin::Cast { from, mode } => format!("{n} is the same object as {}: memref.cast passes {mode} on", cx.value_name(*from)),
+        Origin::BlockArg { from, mode } => {
+            format!("{n} is {mode} from here: a block argument that every branch into this block gives {}", cx.value_name(*from))
+        }
+    }
+}
+
+/// `report` in the IR's words: the same messages the analyses used to write themselves.
+pub fn render_default(cx: &MapCx<'_>, report: &Report) -> Rendered {
+    let diag = match &report.kind {
+        Kind::UseAfterMove { value, moved_by } => {
+            let (how, fix) = action_how(cx, moved_by);
+            UseAfterMove::diag(&cx.value_name(*value), &how, &fix)
+        }
+        Kind::ConsumeBorrowed { value, mode, action } => {
+            let lent = match *mode {
+                "stack" => "a stack slot lives and dies with its frame: it is freed when the function returns",
+                "borrow" => "a {borrow} is lent for the call: the caller keeps ownership and decides when its lifetime ends",
+                "mut" => "a {mut} is lent exclusively for the call: the caller keeps ownership and decides when its lifetime ends",
+                _ => "an {out} slot belongs to the caller, who decides when its lifetime ends",
+            };
+            let fix = if *mode == "stack" {
+                "use memref.alloc for a buffer that must be freed explicitly"
+            } else {
+                "make the parameter {own} if this function should take it, or copy it first"
+            };
+            ConsumeBorrowed::diag(&cx.value_name(*value), &format!("{{{mode}}}"), &action_verb(cx, action), lent, fix)
+        }
+        Kind::WriteThroughBorrow { value } => WriteThroughBorrow::diag(&cx.value_name(*value)),
+        Kind::AliasInCall { value, callee } => AliasInCall::diag(&cx.value_name(*value), &cx.symbol_name(*callee)),
+        Kind::OutNotInitialized { value } => OutNotInitialized::diag(&cx.value_name(*value)),
+        Kind::ReadUninitialized { value } => ReadUninitialized::diag(&cx.value_name(*value)),
+        Kind::OwnershipLeak { value } => OwnershipLeak::diag(&cx.value_name(*value)),
+        Kind::MixedOwnership { value, .. } => MixedOwnership::diag(&cx.value_name(*value)),
+        Kind::FreeUnowned { value } => FreeUnowned::diag(&cx.value_name(*value)),
+        Kind::StackEscapes { value, action } => StackEscapes::diag(&cx.value_name(*value), &action_verb(cx, action)),
+        Kind::BadMode(bad) => BadOwnershipMode::diag(&match bad {
+            BadMode::Both(a, b) => format!("both {{{a}}} and {{{b}}}"),
+            BadMode::NotOwnable => "a mode on a type that is not a memref or a ptr".to_owned(),
+        }),
+    };
+    let labels = report
+        .labels
+        .iter()
+        .map(|(role, loc)| match role {
+            Role::Origin { value, origin } => (Tone::Note, *loc, origin_text(cx, *value, origin)),
+            Role::Moved { value, action } => {
+                (Tone::Moved, *loc, format!("{} moved here: {}", cx.value_name(*value), action_how(cx, action).0))
+            }
+            Role::FirstUse { value } => (Tone::Note, *loc, format!("{} is passed here first", cx.value_name(*value))),
+            Role::OtherUse { value } => (Tone::Note, *loc, format!("{} is passed here as an exclusive argument", cx.value_name(*value))),
+            Role::Given { value } => {
+                let n = cx.value_name(*value);
+                let text = match report.kind {
+                    Kind::FreeUnowned { .. } => format!("{n} has no ownership mode here, so this function does not own it"),
+                    _ => format!("{n} is not owned"),
+                };
+                (Tone::Note, *loc, text)
+            }
+        })
+        .collect();
+    Rendered { diag, labels }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use dark_lang_common::{
+        lexer::source_manager::SourceManager, lexer::token_buffer::TokenIndex, value_store::SharedValueStores,
+    };
+    use dark_lang_diagnostics::consumer::{Consumer, StringConsumer};
+
+    use super::*;
+    use crate::{
+        lexer::lex::lex,
+        parser::{
+            pass::{PassManager, PassRegistry, Pipeline},
+            passes::register_standard,
+        },
+        testing::convert::run,
+    };
+
+    /// The IR a front end made from `fn f(b) { drop(b); show(b); }`.
+    const IR: &str = "func.func private @drop(memref<?xi32> {own})\nfunc.func private @show(memref<?xi32> {borrow})\n\
+        func.func @f(%b: memref<?xi32> {own}) {\n func.call @drop(%b) : (memref<?xi32>) -> ()\n func.call @show(%b) : (memref<?xi32>) -> ()\n func.return\n}";
+    const SOURCE: &str = "fn f(b) { drop(b); show(b); }";
+
+    /// A front end that says `use of moved value` the way rustc does.
+    struct Rustish;
+
+    impl DiagnosticMapper for Rustish {
+        fn map(&self, cx: &MapCx<'_>, report: &Report) -> Option<Mapped> {
+            let Kind::UseAfterMove { value, .. } = &report.kind else { return None };
+            let name = cx.value_name(*value);
+            let mut mapped = Mapped {
+                code: Some("E0382"),
+                message: format!("use of moved value: `{name}`"),
+                primary_label: Some("value used here after move".to_owned()),
+                ..Mapped::default()
+            };
+            for (role, loc) in &report.labels {
+                match role {
+                    Role::Moved { .. } => mapped.labels.push((Tone::Moved, *loc, "value moved here".to_owned())),
+                    Role::Origin { .. } => mapped.labels.push((
+                        Tone::Note,
+                        *loc,
+                        format!("move occurs because `{name}` is an owned buffer, which cannot be copied"),
+                    )),
+                    _ => {}
+                }
+            }
+            mapped.helps.push("consider borrowing it instead".to_owned());
+            Some(mapped)
+        }
+    }
+
+    /// The module of `IR` with the front end's tokens as the locations of its parameter and calls.
+    fn with_source() -> (crate::testing::convert::Converted, Arc<dyn Consumer>, Arc<StringConsumer>) {
+        let mut c = run(IR);
+        assert!(!c.has_error, "{}", c.diagnostics);
+        let capture = StringConsumer::new();
+        let consumer: Arc<dyn Consumer> = capture.clone();
+        let codes = dark_lang_diagnostics::code_registry();
+        let buf = lex(
+            Arc::new(SharedValueStores::new()),
+            Arc::new(SourceManager::from_string("main.fe", SOURCE.to_owned())),
+            consumer.clone(),
+            codes,
+        );
+        // the tokens of `b`, `drop(b)` and `show(b)`
+        let text = |i: usize| buf.get_token_text(TokenIndex::new(i as i32)).into_owned();
+        let at = |what: &str, nth: usize| (0..buf.size()).filter(|&i| text(i) == what).nth(nth).expect("a token");
+        let (param, drop, show) = (at("b", 0), at("drop", 0), at("show", 0));
+        let source = c.ctx.extension::<SourceRegistry>().add(Arc::new(buf));
+        let m = &mut c.module;
+        let param_loc = m.add_location(Loc::Source { source, first: param as u32, last: param as u32 });
+        let drop_loc = m.add_location(Loc::Source { source, first: drop as u32, last: drop as u32 + 3 });
+        let show_loc = m.add_location(Loc::Source { source, first: show as u32, last: show as u32 + 3 });
+        let ops: Vec<OpId> = m.ops.iter().map(|(id, _)| id).collect();
+        for op in ops {
+            match m.get_string(m.op(op).name) {
+                "func.call" => {
+                    let callee = match c.ctx.get_attr(m.op(op).attrs) {
+                        Some(crate::parser::ir::attr::AttrValue::Dict(items, _)) => items
+                            .iter()
+                            .find(|(k, _)| m.get_string(*k) == "callee")
+                            .and_then(|(_, v)| c.ctx.get_attr(*v)),
+                        _ => None,
+                    };
+                    let name = match callee {
+                        Some(crate::parser::ir::attr::AttrValue::SymbolRef(p, _)) => m.get_ident(p[0]).to_owned(),
+                        _ => String::new(),
+                    };
+                    m.op_mut(op).loc = if name == "drop" { drop_loc } else { show_loc };
+                }
+                "func.func" if m.get_string(m.op(op).name) == "func.func" && !m.op(op).regions.is_empty() => {
+                    let entry = m.region(m.op(op).regions[0]).blocks[0];
+                    let arg = m.block(entry).args[0];
+                    m.value_mut(arg).loc = param_loc;
+                }
+                _ => {}
+            }
+        }
+        (c, consumer, capture)
+    }
+
+    fn check(c: &mut crate::testing::convert::Converted, consumer: &Arc<dyn Consumer>, passes: &str) {
+        let codes = dark_lang_diagnostics::code_registry();
+        let mut registry = PassRegistry::new();
+        register_standard(&mut registry);
+        let mut manager = PassManager::new();
+        manager.set_pipeline(Pipeline::parse(passes, &registry).expect("a known pipeline")).keep_going(true);
+        let _ = manager.run(&c.ctx, &mut c.module, consumer, &codes);
+    }
+
+    #[test]
+    fn a_front_end_with_a_mapper_gets_its_words_and_its_source() {
+        let (mut c, consumer, capture) = with_source();
+        c.ctx.extension::<MapperSlot>().set(Some(Arc::new(Rustish)));
+        check(&mut c, &consumer, "verify-ownership");
+        let out = capture.take();
+        // its message and code, its labels, its file
+        assert!(out.contains("use of moved value: `b`") && out.contains("E0382"), "{out}");
+        assert!(out.contains("value used here after move") && out.contains("value moved here"), "{out}");
+        assert!(out.contains("move occurs because `b` is an owned buffer"), "{out}");
+        assert!(out.contains("consider borrowing it instead"), "{out}");
+        assert!(out.contains("main.fe") || out.contains("drop(b)"), "{out}");
+        // none of the IR's words
+        assert!(!out.contains("memref") && !out.contains("%b") && !out.contains("{own}"), "{out}");
+    }
+
+    #[test]
+    fn without_a_mapper_the_report_is_worded_in_ir_terms_at_the_front_ends_source() {
+        let (mut c, consumer, capture) = with_source();
+        check(&mut c, &consumer, "verify-ownership");
+        let out = capture.take();
+        assert!(out.contains("E163") && out.contains("is used after it was moved"), "{out}");
+        // the source shown is the front end's, not the IR text
+        assert!(out.contains("drop(b)") && !out.contains("func.call @drop"), "{out}");
+        // the name is the front end's `b`
+        assert!(out.contains("b is used after it was moved") || out.contains("`b`") || out.contains(" b "), "{out}");
+    }
+
+    #[test]
+    fn an_inlined_op_is_located_at_the_call_it_was_inlined_into() {
+        let (mut c, consumer, _) = with_source();
+        // a function with a body, called from `f`
+        let src = "func.func @leaf(%x: i32) -> i32 attributes {inline} {\n %y = arith.addi %x, %x : i32\n func.return %y : i32\n}\n\
+            func.func @main(%a: i32) -> i32 {\n %b = func.call @leaf(%a) : (i32) -> i32\n func.return %b : i32\n}";
+        let mut d = run(src);
+        let call = d.module.ops.iter().find(|(id, _)| d.module.get_string(d.module.op(*id).name) == "func.call").map(|(id, _)| id).unwrap();
+        let at = d.module.add_location(Loc::Name(d.module.intern_string("the call")));
+        d.module.op_mut(call).loc = at;
+        let own = d.module.add_location(Loc::Name(d.module.intern_string("the body")));
+        let add = d.module.ops.iter().find(|(id, _)| d.module.get_string(d.module.op(*id).name) == "arith.addi").map(|(id, _)| id).unwrap();
+        d.module.op_mut(add).loc = own;
+        check(&mut d, &consumer, "inline");
+        // the copy of the add in `main` says where it came from and where it was inlined
+        let copies: Vec<OpId> = d.module.ops.iter().filter(|(id, op)| d.module.get_string(op.name) == "arith.addi" && d.module.op(*id).parent.is_valid()).map(|(id, _)| id).collect();
+        assert!(copies.iter().any(|&o| matches!(d.module.location(d.module.op(o).loc), Loc::Callsite { .. })), "{copies:?}");
+        let _ = &mut c;
+    }
+}

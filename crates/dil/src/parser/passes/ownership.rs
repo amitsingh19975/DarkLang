@@ -24,13 +24,7 @@
 
 use ahash::{AHashMap, AHashSet};
 use dark_lang_common::{index::Index, value_store::IdentifierId};
-use dark_lang_diagnostics::{
-    errors::Diag,
-    errors::diganostic_error::{
-        AliasInCall, BadOwnershipMode, ConsumeBorrowed, MixedOwnership, OutNotInitialized,
-        FreeUnowned, OwnershipLeak, ReadUninitialized, StackEscapes, UseAfterMove, WriteThroughBorrow,
-    },
-};
+use crate::parser::report as rep;
 
 use crate::parser::{
     ir::{
@@ -113,7 +107,7 @@ struct Sig {
 }
 
 /// The one mode a dictionary names, or why it names several.
-fn mode_of(module: &Module, dict: &AttrValue) -> Result<Option<Mode>, String> {
+fn mode_of(module: &Module, dict: &AttrValue) -> Result<Option<Mode>, rep::BadMode> {
     let AttrValue::Dict(items, _) = dict else {
         return Ok(None);
     };
@@ -122,7 +116,7 @@ fn mode_of(module: &Module, dict: &AttrValue) -> Result<Option<Mode>, String> {
         let text = module.get_string(*key);
         if let Some(&(_, mode)) = Mode::KEYS.iter().find(|(k, _)| *k == text) {
             if let Some(first) = found {
-                return Err(format!("both {{{}}} and {{{}}}", first.name(), mode.name()));
+                return Err(rep::BadMode::Both(first.name(), mode.name()));
             }
             found = Some(mode);
         }
@@ -130,7 +124,7 @@ fn mode_of(module: &Module, dict: &AttrValue) -> Result<Option<Mode>, String> {
     Ok(found)
 }
 
-fn modes(module: &Module, list: Option<&AttrValue>, len: usize, bad: &mut Vec<String>) -> Vec<Option<Mode>> {
+fn modes(module: &Module, list: Option<&AttrValue>, len: usize, bad: &mut Vec<rep::BadMode>) -> Vec<Option<Mode>> {
     let mut out = vec![None; len];
     if let Some(AttrValue::List(items, _)) = list {
         for (i, item) in items.iter().enumerate().take(len) {
@@ -155,6 +149,8 @@ struct Checks<'a> {
     module: &'a Module,
     ctx: &'a Context,
     sigs: AHashMap<IdentifierId, Sig>,
+    /// The functions by name, for the callee a message names.
+    funcs: AHashMap<IdentifierId, OpId>,
     leaks: bool,
 }
 
@@ -191,7 +187,7 @@ impl Pass for OwnershipVerifyPass {
         let ops = ops_under(module, target);
         let functions: Vec<OpId> = ops.iter().copied().filter(|&o| module.op(o).name == func).collect();
 
-        let mut found: Vec<Finding> = Vec::new();
+        let mut found: Vec<rep::Report> = Vec::new();
         let mut sigs = AHashMap::new();
         for &f in &functions {
             let data = module.op(f);
@@ -205,32 +201,26 @@ impl Pass for OwnershipVerifyPass {
             let results = modes(module, m.attr(f, "res_attrs"), sig.outputs.len(), &mut bad);
             for (mode, ty) in params.iter().zip(&sig.inputs).chain(results.iter().zip(&sig.outputs)) {
                 if mode.is_some() && !ownable(ctx, ty.base()) {
-                    bad.push("a mode on a type that is not a memref or a ptr".to_owned());
+                    bad.push(rep::BadMode::NotOwnable);
                 }
             }
             for why in bad {
-                found.push(Finding::new(f, BadOwnershipMode::diag(&why)));
+                found.push(rep::Report { kind: rep::Kind::BadMode(why), primary: PassLoc::Op(f), labels: Vec::new() });
             }
             if params.iter().chain(&results).any(Option::is_some) {
                 sigs.insert(data.sym_name, Sig { params, results });
             }
         }
 
-        let checks = Checks { module, ctx, sigs, leaks: self.leaks };
+        let funcs: AHashMap<IdentifierId, OpId> =
+            functions.iter().filter(|&&f| module.op(f).sym_name.is_valid()).map(|&f| (module.op(f).sym_name, f)).collect();
+        let checks = Checks { module, ctx, sigs, funcs, leaks: self.leaks };
         for &f in &functions {
             checks.function(f, &mut found);
         }
         let failed = !found.is_empty();
-        for f in found {
-            cx.diagnostics().error_with(f.loc, f.diag, |mut b| {
-                for (tone, loc, text) in f.labels {
-                    b = match tone {
-                        Tone::Note => b.note_at_loc(loc, text),
-                        Tone::Moved => b.error_at_loc(loc, text),
-                    };
-                }
-                b
-            });
+        for report in &found {
+            cx.diagnostics().report(report);
         }
         if failed { Err(PassFailure) } else { Ok(()) }
     }
@@ -254,14 +244,12 @@ enum Role {
     Escape,
 }
 
-/// Where and why a value was consumed: shown at the later use, like Rust's "value moved here".
+/// Where and how a value was consumed: shown at the later use, like Rust's "value moved here".
 #[derive(Clone, PartialEq, Eq)]
 struct Moved {
     op: OpId,
     index: Option<usize>,
-    /// What took it: "`@take` takes ownership: its parameter 1 is `{own}`".
-    how: String,
-    fix: String,
+    action: rep::Action,
 }
 
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -285,55 +273,12 @@ impl State {
     }
 }
 
-/// How a label reads: where it came from (a note), or where the value was moved (an error).
-#[derive(Clone, Copy)]
-enum Tone {
-    Note,
-    Moved,
-}
-
-/// One thing wrong, with the places that explain it.
-struct Finding {
-    loc: PassLoc,
-    diag: Diag,
-    labels: Vec<(Tone, PassLoc, String)>,
-}
-
-impl Finding {
-    fn new(loc: impl Into<PassLoc>, diag: Diag) -> Self {
-        Finding { loc: loc.into(), diag, labels: Vec::new() }
-    }
-
-    fn note(mut self, loc: impl Into<PassLoc>, text: impl Into<String>) -> Self {
-        self.labels.push((Tone::Note, loc.into(), text.into()));
-        self
-    }
-
-    fn moved(mut self, loc: impl Into<PassLoc>, text: impl Into<String>) -> Self {
-        self.labels.push((Tone::Moved, loc.into(), text.into()));
-        self
-    }
-}
-
-/// What consumes a value at an operand: for the message, the lifetime that ends, and the way out.
-struct Consumption {
-    /// "be freed by `memref.dealloc`"
-    action: String,
-    /// "`memref.dealloc` frees it"
-    how: String,
-    fix: String,
+/// A report with no places yet.
+fn report(kind: rep::Kind, primary: PassLoc) -> rep::Report {
+    rep::Report { kind, primary, labels: Vec::new() }
 }
 
 impl Checks<'_> {
-    fn name(&self, v: ValueId) -> String {
-        let value = self.module.value(v);
-        if value.name.is_valid() {
-            format!("%{}", self.module.get_ident(value.name))
-        } else {
-            "this value".to_owned()
-        }
-    }
-
     fn callee(&self, op: OpId) -> Option<IdentifierId> {
         match Matchers::new(self.module, self.ctx).attr(op, "callee")? {
             AttrValue::SymbolRef(path, _) => path.last().copied(),
@@ -341,13 +286,14 @@ impl Checks<'_> {
         }
     }
 
-    fn callee_text(&self, op: OpId) -> String {
-        self.callee(op).map_or("the callee".to_owned(), |f| format!("@{}", self.module.get_ident(f)))
+    /// The function a call names, when it is defined here.
+    fn callee_op(&self, op: OpId) -> Option<OpId> {
+        self.callee(op).and_then(|name| self.funcs.get(&name).copied())
     }
 
     /// What `op` does with the value at operand `index` when it takes it away; `None` for a branch
     /// argument (the target block is named).
-    fn consumption(&self, op: OpId, index: Option<usize>) -> Consumption {
+    fn action(&self, op: OpId, index: Option<usize>) -> rep::Action {
         let module = self.module;
         let data = module.op(op);
         let Some(i) = index else {
@@ -356,78 +302,42 @@ impl Checks<'_> {
                 .first()
                 .map(|s| module.block(s.block).label)
                 .filter(|l| l.is_valid())
-                .map_or("the next block".to_owned(), |l| format!("^{}", module.get_ident(l)));
-            return Consumption {
-                action: format!("be passed on to {target}"),
-                how: format!("the branch to {target} passed it on"),
-                fix: "use the block argument of that block instead".to_owned(),
-            };
+                .map(|l| format!("^{}", module.get_ident(l)));
+            return rep::Action::PassOn { target };
         };
         match module.get_string(data.name) {
-            "memref.dealloc" => Consumption {
-                action: "be freed by memref.dealloc".to_owned(),
-                how: "memref.dealloc freed it".to_owned(),
-                fix: "use it before the memref.dealloc".to_owned(),
-            },
-            "func.call" => {
-                let f = self.callee_text(op);
-                let n = i + 1;
-                Consumption {
-                    action: format!("be given to parameter {n} of {f}, which is {{own}}"),
-                    how: format!("{f} took ownership: its parameter {n} is {{own}}"),
-                    fix: format!("use it before this call, or make parameter {n} of {f} {{borrow}} if it only reads"),
-                }
-            }
-            "func.return" => Consumption {
-                action: "be returned as an {own} result".to_owned(),
-                how: "it was returned as an {own} result".to_owned(),
-                fix: "a returned value belongs to the caller: use it before the return".to_owned(),
-            },
-            "memref.cast" => Consumption {
-                action: "be moved by memref.cast".to_owned(),
-                how: "memref.cast gave its ownership to the cast's result".to_owned(),
-                fix: "use the result of the cast instead".to_owned(),
-            },
-            other => Consumption {
-                action: format!("be stored by {other}"),
-                how: format!("{other} stored it: the memory owns it now"),
-                fix: "use it before it is stored".to_owned(),
-            },
+            "memref.dealloc" => rep::Action::Free,
+            "func.call" => rep::Action::GiveToParam { callee: self.callee_op(op), param: i },
+            "func.return" => rep::Action::Return,
+            "memref.cast" => rep::Action::Cast,
+            other => rep::Action::Store(other.to_owned()),
         }
     }
 
-    fn function(&self, f: OpId, out: &mut Vec<Finding>) {
+    fn function(&self, f: OpId, out: &mut Vec<rep::Report>) {
         let module = self.module;
         let data = module.op(f);
         let [region] = data.regions.as_slice() else { return };
         let blocks: Vec<BlockId> = module.region(*region).blocks.to_vec();
         let Some(&entry) = blocks.first() else { return };
         let sig = self.sigs.get(&data.sym_name).cloned().unwrap_or_default();
-        let fname = format!("@{}", module.get_ident(data.sym_name));
 
         // what each value is, and where that started
         let mut kinds: AHashMap<ValueId, Kind> = AHashMap::new();
-        let mut origin: AHashMap<ValueId, (PassLoc, String)> = AHashMap::new();
+        let mut origin: AHashMap<ValueId, (PassLoc, rep::Origin)> = AHashMap::new();
         for (arg, mode) in module.block(entry).args.iter().zip(&sig.params) {
             if let Some(mode) = mode {
-                let n = self.name(*arg);
                 kinds.insert(*arg, Kind::of(*mode));
-                origin.insert(*arg, (PassLoc::Value(*arg), match mode {
-                    Mode::Own => format!("{n} is owned from here: a parameter marked {{own}} of {fname}, so this function must free it, pass it on or return it"),
-                    Mode::Borrow => format!("{n} is borrowed from here: a {{borrow}} parameter of {fname}, lent read only for the call"),
-                    Mode::Mut => format!("{n} is borrowed from here: a {{mut}} parameter of {fname}, lent exclusively for the call"),
-                    Mode::Out => format!("{n} is uninitialized from here: an {{out}} parameter of {fname}"),
-                }));
+                origin.insert(*arg, (PassLoc::Value(*arg), rep::Origin::Param { mode: mode.name(), func: f }));
             }
         }
-        let m = Matchers::new(module, self.ctx);
         let mut changed = true;
         while changed {
             changed = false;
-            let mut set = |kinds: &mut AHashMap<ValueId, Kind>, v: ValueId, k: Kind, at: PassLoc, why: &dyn Fn() -> String| {
+            let mut set = |kinds: &mut AHashMap<ValueId, Kind>, v: ValueId, k: Kind, at: PassLoc, why: rep::Origin| {
                 if let std::collections::hash_map::Entry::Vacant(e) = kinds.entry(v) {
                     e.insert(k);
-                    origin.insert(v, (at, why()));
+                    origin.insert(v, (at, why));
                     changed = true;
                 }
             };
@@ -439,32 +349,23 @@ impl Checks<'_> {
                             if let Some(&(r, _)) = d.results.first() {
                                 let heap = module.get_string(d.name) == "memref.alloc";
                                 let kind = if heap { Kind::Owned } else { Kind::Stack };
-                                set(&mut kinds, r, kind, PassLoc::Op(op), &|| {
-                                    let n = self.name(r);
-                                    if heap {
-                                        format!("{n} is owned from here: memref.alloc gives its caller the buffer")
-                                    } else {
-                                        format!("{n} lives in this frame from here: memref.alloca, freed when {fname} returns")
-                                    }
-                                });
+                                let why = if heap { rep::Origin::Alloc } else { rep::Origin::Alloca { func: f } };
+                                set(&mut kinds, r, kind, PassLoc::Op(op), why);
                             }
                         }
                         "func.call" => {
                             let sig = self.callee(op).and_then(|c| self.sigs.get(&c));
                             for (i, &(r, _)) in d.results.iter().enumerate() {
                                 if let Some(Some(mode)) = sig.map(|s| s.results.get(i).copied().flatten()) {
-                                    set(&mut kinds, r, Kind::of(mode), PassLoc::Op(op), &|| {
-                                        format!("{} is {{{}}} from here: the result of a call to {}", self.name(r), mode.name(), self.callee_text(op))
-                                    });
+                                    let why = rep::Origin::CallResult { callee: self.callee_op(op), mode: mode.name() };
+                                    set(&mut kinds, r, Kind::of(mode), PassLoc::Op(op), why);
                                 }
                             }
                         }
                         "memref.cast" => {
                             if let (Some(u), Some(&(r, _))) = (d.operands.first(), d.results.first()) {
                                 if let Some(&k) = kinds.get(&u.value) {
-                                    set(&mut kinds, r, k, PassLoc::Op(op), &|| {
-                                        format!("{} is the same object as {}: memref.cast passes {} on", self.name(r), self.name(u.value), k.label())
-                                    });
+                                    set(&mut kinds, r, k, PassLoc::Op(op), rep::Origin::Cast { from: u.value, mode: k.label() });
                                 }
                             }
                         }
@@ -473,16 +374,13 @@ impl Checks<'_> {
                     for succ in &d.successors {
                         for (arg, used) in module.block(succ.block).args.iter().zip(&succ.args) {
                             if let Some(&k) = kinds.get(&used.value) {
-                                set(&mut kinds, *arg, k, PassLoc::Block(succ.block), &|| {
-                                    format!("{} is {} from here: a block argument that every branch into this block gives {}", self.name(*arg), k.label(), self.name(used.value))
-                                });
+                                set(&mut kinds, *arg, k, PassLoc::Block(succ.block), rep::Origin::BlockArg { from: used.value, mode: k.label() });
                             }
                         }
                     }
                 }
             }
         }
-        let _ = &m;
 
         // where the blocks lead
         let mut preds: AHashMap<BlockId, Vec<BlockId>> = AHashMap::new();
@@ -564,10 +462,9 @@ impl Checks<'_> {
             for succ in &module.op(tail).successors {
                 for (arg, used) in module.block(succ.block).args.iter().zip(&succ.args) {
                     if kinds.get(arg) == Some(&Kind::Owned) && kinds.get(&used.value) != Some(&Kind::Owned) {
-                        out.push(
-                            Finding::new(tail, MixedOwnership::diag(&self.name(*arg)))
-                                .note(PassLoc::Value(used.value), format!("{} is not owned", self.name(used.value))),
-                        );
+                        let mut r = report(rep::Kind::MixedOwnership { value: *arg, given: used.value }, PassLoc::Op(tail));
+                        r.labels.push((rep::Role::Given { value: used.value }, PassLoc::Value(used.value)));
+                        out.push(r);
                     }
                 }
             }
@@ -578,21 +475,21 @@ impl Checks<'_> {
 struct Env<'a, 'b> {
     checks: &'b Checks<'a>,
     kinds: &'b AHashMap<ValueId, Kind>,
-    origin: &'b AHashMap<ValueId, (PassLoc, String)>,
+    origin: &'b AHashMap<ValueId, (PassLoc, rep::Origin)>,
     sig: &'b Sig,
 }
 
 impl Env<'_, '_> {
-    /// `f` with the note that says where `v` started.
-    fn with_origin(&self, v: ValueId, f: Finding) -> Finding {
-        match self.origin.get(&v) {
-            Some((at, text)) => f.note(*at, text.clone()),
-            None => f,
+    /// `r` with the place where `v` started.
+    fn with_origin(&self, v: ValueId, mut r: rep::Report) -> rep::Report {
+        if let Some((at, origin)) = self.origin.get(&v) {
+            r.labels.push((rep::Role::Origin { value: v, origin: origin.clone() }, *at));
         }
+        r
     }
 
     /// What `op` does to the state; what it does wrong goes to `out`.
-    fn step(&self, op: OpId, st: &mut State, out: &mut Vec<Finding>) {
+    fn step(&self, op: OpId, st: &mut State, out: &mut Vec<rep::Report>) {
         let c = self.checks;
         let module = c.module;
         let data = module.op(op);
@@ -624,18 +521,16 @@ impl Env<'_, '_> {
                     };
                     roles[i] = role;
                 }
+                let callee = c.callee_op(op);
                 for (i, v) in exclusive {
                     if let Some(first) = operands.iter().position(|&o| o == v).filter(|&f| f != i) {
-                        let callee = c.callee_text(op);
-                        out.push(
-                            Finding::new(PassLoc::Operand { op, index: i }, AliasInCall::diag(&c.name(v), &callee))
-                                .note(PassLoc::Operand { op, index: first }, format!("{} is passed here first", c.name(v))),
-                        );
+                        let mut r = report(rep::Kind::AliasInCall { value: v, callee }, PassLoc::Operand { op, index: i });
+                        r.labels.push((rep::Role::FirstUse { value: v }, PassLoc::Operand { op, index: first }));
+                        out.push(r);
                     } else if let Some(other) = operands.iter().enumerate().position(|(j, &o)| o == v && j != i) {
-                        out.push(
-                            Finding::new(PassLoc::Operand { op, index: other }, AliasInCall::diag(&c.name(v), &c.callee_text(op)))
-                                .note(PassLoc::Operand { op, index: i }, format!("{} is passed here as an exclusive argument", c.name(v))),
-                        );
+                        let mut r = report(rep::Kind::AliasInCall { value: v, callee }, PassLoc::Operand { op, index: other });
+                        r.labels.push((rep::Role::OtherUse { value: v }, PassLoc::Operand { op, index: i }));
+                        out.push(r);
                     }
                 }
             }
@@ -685,39 +580,34 @@ impl Env<'_, '_> {
             let mut uninit: Vec<ValueId> = st.uninit.iter().copied().collect();
             uninit.sort_by_key(|v| c.module.value(*v).name_span);
             for v in uninit {
-                out.push(self.with_origin(v, Finding::new(op, OutNotInitialized::diag(&c.name(v)))));
+                out.push(self.with_origin(v, report(rep::Kind::OutNotInitialized { value: v }, PassLoc::Op(op))));
             }
             if c.leaks {
                 let mut live: Vec<ValueId> = st.live.iter().copied().collect();
                 live.sort_by_key(|v| c.module.value(*v).name_span);
                 for v in live {
-                    out.push(self.with_origin(v, Finding::new(op, OwnershipLeak::diag(&c.name(v)))));
+                    out.push(self.with_origin(v, report(rep::Kind::OwnershipLeak { value: v }, PassLoc::Op(op))));
                 }
             }
         }
     }
 
-    fn apply(&self, op: OpId, index: Option<usize>, v: ValueId, role: Role, st: &mut State, out: &mut Vec<Finding>) {
+    fn apply(&self, op: OpId, index: Option<usize>, v: ValueId, role: Role, st: &mut State, out: &mut Vec<rep::Report>) {
         let c = self.checks;
         let loc = match index {
             Some(index) => PassLoc::Operand { op, index },
             None => PassLoc::Op(op),
         };
-        let consuming = matches!(role, Role::Consume | Role::Free | Role::Pass);
         if let Some(m) = st.moved.get(&v) {
-            out.push(self.with_origin(
-                v,
-                Finding::new(loc, UseAfterMove::diag(&c.name(v), &m.how, &m.fix))
-                    .moved(
-                        match m.index {
-                            // what took it is the function named, so that is what is shown
-                            Some(_) if c.module.get_string(c.module.op(m.op).name) == "func.call" => PassLoc::Callee(m.op),
-                            Some(index) => PassLoc::Operand { op: m.op, index },
-                            None => PassLoc::Op(m.op),
-                        },
-                        format!("{} moved here: {}", c.name(v), m.how),
-                    ),
-            ));
+            let mut r = report(rep::Kind::UseAfterMove { value: v, moved_by: m.action.clone() }, loc);
+            let at = match (&m.action, m.index) {
+                // what took it is the function named, so that is what is shown
+                (rep::Action::GiveToParam { .. }, Some(_)) => PassLoc::Callee(m.op),
+                (_, Some(index)) => PassLoc::Operand { op: m.op, index },
+                (_, None) => PassLoc::Op(m.op),
+            };
+            r.labels.push((rep::Role::Moved { value: v, action: m.action.clone() }, at));
+            out.push(self.with_origin(v, r));
             return;
         }
         let kind = self.kinds.get(&v).copied();
@@ -725,59 +615,42 @@ impl Env<'_, '_> {
             Role::Touch => {}
             Role::Read => {
                 if st.uninit.contains(&v) {
-                    out.push(self.with_origin(v, Finding::new(loc, ReadUninitialized::diag(&c.name(v)))));
+                    out.push(self.with_origin(v, report(rep::Kind::ReadUninitialized { value: v }, loc)));
                 }
             }
             Role::Write | Role::Update => {
                 if kind == Some(Kind::Borrowed) {
-                    out.push(self.with_origin(v, Finding::new(loc, WriteThroughBorrow::diag(&c.name(v)))));
+                    out.push(self.with_origin(v, report(rep::Kind::WriteThroughBorrow { value: v }, loc)));
                 }
                 if role == Role::Update && st.uninit.contains(&v) {
-                    out.push(self.with_origin(v, Finding::new(loc, ReadUninitialized::diag(&c.name(v)))));
+                    out.push(self.with_origin(v, report(rep::Kind::ReadUninitialized { value: v }, loc)));
                 }
                 st.uninit.remove(&v);
             }
             Role::Escape => {
                 if kind == Some(Kind::Stack) {
-                    out.push(self.with_origin(v, Finding::new(loc, StackEscapes::diag(&c.name(v), "be returned"))));
+                    out.push(self.with_origin(v, report(rep::Kind::StackEscapes { value: v, action: rep::Action::Return }, loc)));
                 }
             }
             Role::Pass | Role::Consume | Role::Free => {
-                let why = c.consumption(op, index);
+                let action = c.action(op, index);
                 match kind {
                     Some(Kind::Owned) => {
                         st.live.remove(&v);
-                        st.moved.insert(v, Moved { op, index, how: why.how, fix: why.fix });
+                        st.moved.insert(v, Moved { op, index, action });
                     }
                     // a stack slot goes along a branch inside the frame; every other way out of it is an escape
                     Some(Kind::Stack) if role == Role::Pass => {}
                     Some(Kind::Stack) if role == Role::Consume => {
-                        out.push(self.with_origin(v, Finding::new(loc, StackEscapes::diag(&c.name(v), &why.action))));
+                        out.push(self.with_origin(v, report(rep::Kind::StackEscapes { value: v, action }, loc)));
                     }
-                    Some(k) if consuming && role != Role::Pass => {
-                        let lent = match k {
-                            Kind::Stack => "a stack slot lives and dies with its frame: it is freed when the function returns".to_owned(),
-                            Kind::Borrowed => "a {borrow} is lent for the call: the caller keeps ownership and decides when its lifetime ends".to_owned(),
-                            Kind::Exclusive => "a {mut} is lent exclusively for the call: the caller keeps ownership and decides when its lifetime ends".to_owned(),
-                            _ => "an {out} slot belongs to the caller, who decides when its lifetime ends".to_owned(),
-                        };
-                        let fix = if k == Kind::Stack {
-                            "use memref.alloc for a buffer that must be freed explicitly".to_owned()
-                        } else {
-                            "make the parameter {own} if this function should take it, or copy it first".to_owned()
-                        };
-                        out.push(self.with_origin(
-                            v,
-                            Finding::new(loc, ConsumeBorrowed::diag(&c.name(v), &format!("{{{}}}", k.label()), &why.action, &lent, &fix)),
-                        ));
+                    Some(k) if role != Role::Pass => {
+                        out.push(self.with_origin(v, report(rep::Kind::ConsumeBorrowed { value: v, mode: k.label(), action }, loc)));
                     }
                     None if role == Role::Free => {
-                        out.push(
-                            Finding::new(loc, FreeUnowned::diag(&c.name(v))).note(
-                                PassLoc::Value(v),
-                                format!("{} has no ownership mode here, so this function does not own it", c.name(v)),
-                            ),
-                        );
+                        let mut r = report(rep::Kind::FreeUnowned { value: v }, loc);
+                        r.labels.push((rep::Role::Given { value: v }, PassLoc::Value(v)));
+                        out.push(r);
                     }
                     _ => {}
                 }

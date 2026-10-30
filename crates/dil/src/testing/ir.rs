@@ -49,6 +49,7 @@ impl Fixture {
             def,
             name,
             name_span: TokenSpanIndex::INVALID,
+            loc: crate::parser::ir::loc::LocId::INVALID,
         })
     }
 

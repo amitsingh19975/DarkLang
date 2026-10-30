@@ -65,6 +65,7 @@ impl Converter<'_> {
             def,
             name,
             name_span: NO_SPAN,
+            loc: crate::parser::ir::loc::LocId::INVALID,
         })
     }
 

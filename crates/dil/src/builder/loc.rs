@@ -22,6 +22,13 @@ impl Builder {
         Loc(self.module.add_location(IrLoc::Name(name)))
     }
 
+    /// Tokens `first..=last` of a front end's buffer, registered with
+    /// [`SourceRegistry`](crate::parser::ir::source::SourceRegistry): what a message about the op
+    /// shows, in the front end's own source.
+    pub fn loc_tokens(&mut self, source: u32, first: u32, last: u32) -> Loc {
+        Loc(self.module.add_location(IrLoc::Source { source, first, last }))
+    }
+
     /// `loc(unknown)`
     pub fn loc_unknown(&mut self) -> Loc {
         Loc(self.module.add_location(IrLoc::Unknown))

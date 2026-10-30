@@ -13,6 +13,12 @@ pub enum Loc {
         col: u32,
     },
     Unknown,
+    /// Tokens `first..=last` of a front end's buffer (see [`super::source`]).
+    Source {
+        source: u32,
+        first: u32,
+        last: u32,
+    },
     // `loc(name = "name")`
     Name(StringLiteralId),
     // `loc(callsize(callee at caller))`

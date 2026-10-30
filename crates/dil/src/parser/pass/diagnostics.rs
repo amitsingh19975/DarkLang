@@ -21,7 +21,7 @@ use dark_lang_diagnostics::{
     consumer::Consumer,
     converter::LocationConverter,
     emitter::Emitter,
-    errors::IntoDiag,
+    errors::{Diag, IntoDiag},
     span::Span,
 };
 
@@ -50,6 +50,8 @@ pub enum PassLoc {
     Region(RegionId),
     /// A token of the source (a symbol use, a definition): its own text.
     Token(TokenIndex),
+    /// A location of the module's table (a front end's tokens, a name, a call site).
+    Loc(crate::parser::ir::loc::LocId),
     /// The `@symbol` a call names.
     Callee(OpId),
     /// Where a value is named: `%b` in the parameter list, or the op that makes it.
@@ -142,6 +144,55 @@ impl<'a> PassDiagnostics<'a> {
         enrich(emitter.error(loc.into(), diag)).emit().ok();
     }
 
+    /// Shows what an analysis found: in the words of the front end's [`DiagnosticMapper`] when
+    /// there is one that has some, else in the IR's. Where the ops were inlined from is added.
+    pub fn report(&self, report: &crate::parser::report::Report) {
+        use crate::parser::report::{MapCx, MapperSlot, Mapped, Rendered, Tone, render_default};
+        let cx = MapCx { module: self.module, ctx: self.ctx };
+        let converter = PassLocConverter::new(self.ctx, self.module);
+        let inlined: Vec<PassLoc> = converter.inlined_from(report.primary);
+        let mapped = self.ctx.extension::<MapperSlot>().get().and_then(|m| m.map(&cx, report));
+        let primary = report.primary;
+        let (diag, primary_label, labels, notes, helps): (Diag, Option<String>, Vec<(Tone, PassLoc, String)>, Vec<String>, Vec<String>) = match mapped {
+            Some(Mapped { code, message, primary_label, labels, notes, helps }) => {
+                let mut diag = Diag::plain(message);
+                if let Some(code) = code {
+                    // the front end's code is new to the registry the first time it is used
+                    if !self.codes.contains(code) {
+                        let _ = self.codes.register(code);
+                    }
+                    diag.code = code;
+                }
+                (diag, primary_label, labels, notes, helps)
+            }
+            None => {
+                let Rendered { diag, labels } = render_default(&cx, report);
+                (diag, None, labels, Vec::new(), Vec::new())
+            }
+        };
+        self.error_with(primary, diag, |mut b| {
+            if let Some(text) = primary_label {
+                b = b.found_at_loc(primary, text);
+            }
+            for (tone, loc, text) in labels {
+                b = match tone {
+                    Tone::Note => b.note_at_loc(loc, text),
+                    Tone::Moved => b.error_at_loc(loc, text),
+                };
+            }
+            for caller in inlined {
+                b = b.note_at_loc(caller, "inlined from here");
+            }
+            for note in notes {
+                b = b.note(note);
+            }
+            for help in helps {
+                b = b.help(help);
+            }
+            b
+        });
+    }
+
     pub fn warning_at(&self, loc: impl Into<PassLoc>, diag: impl IntoDiag) {
         self.warning_with(loc, diag, |b| b);
     }
@@ -215,6 +266,7 @@ impl<'a> PassLocConverter<'a> {
                 }
             }
             PassLoc::Block(block) => self.module.blocks.get(block)?.label_span,
+            PassLoc::Loc(_) => return None,
             PassLoc::Callee(op) => self.module.ops.get(op)?.name_span,
             PassLoc::Value(v) => self.module.values.get(v)?.name_span,
             PassLoc::Region(_) | PassLoc::Token(_) | PassLoc::Module => return None,
@@ -230,6 +282,7 @@ impl<'a> PassLocConverter<'a> {
             }
             PassLoc::Block(block) => snippet::block_snippet(self.ctx, self.module, block),
             PassLoc::Region(region) => snippet::region_snippet(self.ctx, self.module, region),
+            PassLoc::Loc(_) => None,
             PassLoc::Callee(op) => snippet::op_snippet(self.ctx, self.module, op, None),
             PassLoc::Value(v) => match self.module.values.get(v)?.def {
                 ValueDef::OpResult { op } => snippet::op_snippet(self.ctx, self.module, op, None),
@@ -243,6 +296,66 @@ impl<'a> PassLocConverter<'a> {
 }
 
 impl PassLocConverter<'_> {
+    /// The call sites a place was inlined from, nearest first: the callers of the `callsite` locations
+    /// of an op that came from an inlined body.
+    pub(crate) fn inlined_from(&self, loc: PassLoc) -> Vec<PassLoc> {
+        use crate::parser::ir::loc::Loc;
+        let mut out = Vec::new();
+        let mut id = self.loc_id(loc);
+        while id.is_valid() {
+            match self.module.location(id) {
+                Loc::Callsite { callee, caller } => {
+                    out.push(PassLoc::Loc(*caller));
+                    id = *callee;
+                }
+                _ => break,
+            }
+        }
+        out
+    }
+
+    /// The location of what `loc` names, as the module records it.
+    fn loc_id(&self, loc: PassLoc) -> crate::parser::ir::loc::LocId {
+        use crate::parser::ir::loc::LocId;
+        let none = LocId::INVALID;
+        match loc {
+            PassLoc::Loc(id) => id,
+            PassLoc::Op(op) | PassLoc::Callee(op) | PassLoc::Operand { op, .. } => self.module.ops.get(op).map_or(none, |o| o.loc),
+            PassLoc::Value(v) => match self.module.values.get(v) {
+                Some(value) if value.loc.is_valid() => value.loc,
+                Some(value) => match value.def {
+                    ValueDef::OpResult { op } => self.module.ops.get(op).map_or(none, |o| o.loc),
+                    _ => none,
+                },
+                None => none,
+            },
+            _ => none,
+        }
+    }
+
+    /// The location the front end gave what `loc` names, as a span of its own buffer.
+    fn front_end_span(&self, loc: PassLoc, context: &mut dyn DiagnosticBuilderContext) -> Option<Span> {
+        let id = self.loc_id(loc);
+        if !id.is_valid() {
+            return None;
+        }
+        self.resolve(id, context)
+    }
+
+    /// A location as a span: the front end's tokens, the callee of a call site, the first of a fusion.
+    fn resolve(&self, id: crate::parser::ir::loc::LocId, context: &mut dyn DiagnosticBuilderContext) -> Option<Span> {
+        use crate::parser::ir::loc::Loc;
+        match self.module.location(id) {
+            Loc::Source { source, first, last } => {
+                let sources = self.ctx.extension::<crate::parser::ir::source::SourceRegistry>();
+                sources.get(*source)?.span(*first, *last, context)
+            }
+            Loc::Callsite { callee, .. } => self.resolve(*callee, context),
+            Loc::Fused { locs, .. } => locs.iter().filter(|l| l.is_valid()).find_map(|l| self.resolve(*l, context)),
+            Loc::File { .. } | Loc::Name(_) | Loc::Unknown => None,
+        }
+    }
+
     /// The `%name` that is operand `index` of `op`, found in the source: uses are not recorded with
     /// a span (that would cost every parse), so the tokens after the op's name are searched,
     /// skipping the earlier operands that are the same value.
@@ -324,6 +437,10 @@ impl LocationConverter for PassLocConverter<'_> {
     type LocT = PassLoc;
 
     fn convert(&self, loc: PassLoc, context: &mut dyn DiagnosticBuilderContext) -> Option<Span> {
+        // the front end's own source, when the op or value says where it came from
+        if let Some(span) = self.front_end_span(loc, context) {
+            return Some(span);
+        }
         if let PassLoc::Callee(op) = loc {
             if let Some(span) = self.symbol_span(op, context) {
                 return Some(span);

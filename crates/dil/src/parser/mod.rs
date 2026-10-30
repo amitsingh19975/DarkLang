@@ -7,6 +7,7 @@ pub mod ir;
 pub mod par;
 pub mod pass;
 pub mod passes;
+pub mod report;
 pub mod rewrite;
 pub mod utils;
 pub mod verify;

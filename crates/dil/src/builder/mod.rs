@@ -538,6 +538,7 @@ impl Builder {
             def,
             name,
             name_span: TokenSpanIndex::INVALID,
+            loc: self.cur_loc,
         });
         Value { id, ty }
     }

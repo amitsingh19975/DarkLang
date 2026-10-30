@@ -89,6 +89,8 @@ pub struct Editor<'m> {
     uses: &'m mut UseIndex,
     /// What making an op of a name needs, found once per name: its interned spelling, its dialect
     /// and the flags the dialect gives it. A pass makes the same few kinds of op over and over.
+    /// See [`Self::set_loc`].
+    loc: crate::parser::ir::loc::LocId,
     made: ahash::AHashMap<
         String,
         (
@@ -111,7 +113,14 @@ impl<'m> Editor<'m> {
             log,
             uses,
             made: Default::default(),
+            loc: crate::parser::ir::loc::LocId::INVALID,
         }
+    }
+
+    /// The location given to every op and value made from now on: the rewrite of an op makes ops
+    /// that are, to the user, that op, and a message about them points where it did.
+    pub fn set_loc(&mut self, loc: crate::parser::ir::loc::LocId) {
+        self.loc = loc;
     }
 
     pub fn uses(&self) -> &UseIndex {
@@ -225,6 +234,7 @@ impl<'m> Editor<'m> {
         };
         let (spelling, dialect_id, flags) = self.op_kind(ctx, name);
         let mut op = Op::new(spelling);
+        op.loc = self.loc;
         op.dialect = dialect_id;
         op.flags |= flags;
         op.operands = operands
@@ -264,6 +274,7 @@ impl<'m> Editor<'m> {
                 def: ValueDef::OpResult { op: id },
                 name: IdentifierId::INVALID,
                 name_span: TokenSpanIndex::INVALID,
+                loc: self.loc,
             });
             // `r<n>` without going through `format!`
             let mut digits = [0u8; 12];
@@ -677,6 +688,7 @@ impl<'m> Editor<'m> {
             def: ValueDef::BlockArg { block, index },
             name: IdentifierId::INVALID,
             name_span: TokenSpanIndex::INVALID,
+            loc: self.loc,
         });
         let name = self.module.intern_ident(&format!(
             "a{}",

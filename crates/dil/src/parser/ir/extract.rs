@@ -188,6 +188,8 @@ impl Module {
             def,
             name: old.name,
             name_span,
+            // a location names a table of the module it was made in
+            loc: crate::parser::ir::loc::LocId::INVALID,
         })
     }
 }

@@ -313,6 +313,9 @@ fn process(
             continue;
         }
         let log_before = rw.editor.log_len();
+        // what a pattern makes of this op is, to the user, this op
+        let loc = rw.module().op(op).loc;
+        rw.set_loc(loc);
         match pattern.apply(rw, op) {
             Applied::Done => {
                 rw.finish_pattern();

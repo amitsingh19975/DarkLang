@@ -81,6 +81,11 @@ pub struct Rewriter<'e, 'd> {
 }
 
 impl<'e, 'd> Rewriter<'e, 'd> {
+    /// Ops made until the next call get this location.
+    pub(crate) fn set_loc(&mut self, loc: crate::parser::ir::loc::LocId) {
+        self.editor.set_loc(loc);
+    }
+
     pub(crate) fn new(
         editor: Editor<'e>,
         ctx: &'d Context,

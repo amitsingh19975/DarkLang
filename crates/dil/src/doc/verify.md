@@ -122,6 +122,31 @@ what is not owned. `strip-ownership` (in `LOWER`) removes the modes. Callees are
 the whole module; a call to a function that is not defined is unchecked. `copy` is a property of a
 type (the traits), not a mode; a clone is a function taking a `{borrow}` and giving an `{own}`.
 
+## Reports, and how a front end shows them
+
+An analysis that finds something the user caused does not write the message. It makes a `Report`
+(`parser::report`): a `Kind` with its arguments as values (`UseAfterMove { value, moved_by }`, with
+`moved_by` an `Action` such as `GiveToParam { callee, param }`), the place it is at, and the other
+places that explain it, each with a `Role` (`Origin`, `Moved`, `FirstUse`...). `PassDiagnostics::report`
+shows it:
+
+1. A front end that set a `DiagnosticMapper` (`ctx.extension::<MapperSlot>().set(..)`) is asked. It
+   returns a `Mapped`: its own code and message, the text of the primary label, labels, notes and
+   help, in its own words, naming values as its source does (`MapCx::value_name`).
+2. Otherwise `render_default` words the report in the IR's terms.
+
+Where a report points is the location of the op: a front end gives its ops `Loc::Source { source,
+first, last }`, tokens of a buffer it registered (`ctx.extension::<SourceRegistry>().add(buffer)`; any
+`TokenizedBuffer` is a `TokenSource`), and a value `Value::loc`, the tokens of its name. The span is
+then rendered from the front end's buffer, not from IR text. Rewrites give the ops they make the
+location of the op they replace (`Editor::set_loc`, set by the driver for each pattern), and `inline`
+gives each copied op `callsite(its own at the call's)`, so a message also says "inlined from here".
+Locations without such a source (a parsed `.dil` file) fall back to the IR text as before.
+
+What is the user's and what is the IR's: reports are `DiagClass::User`. The verify passes and `E161`
+are invariants of the IR: they stay in IR terms (the op as IR text), and a front end should treat them
+as an internal error. A front end's code (`E0382`) is registered on first use.
+
 ## Passes on shards
 
 A pass that looks at one function at a time can run on several threads. `Pass::shard_factory`

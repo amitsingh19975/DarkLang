@@ -269,6 +269,39 @@ fn callee_of(module: &Module, ctx: &Context, call: OpId) -> Option<IdentifierId>
     }
 }
 
+/// Gives each op of `copy` (and its results) the location `callsite(its own at the call's)`, as MIR
+/// records the scope an op was inlined from. A call with no location leaves them as they were.
+fn callsites(ed: &mut crate::parser::pass::Editor<'_>, copy: OpId, call: OpId) {
+    use crate::parser::ir::loc::{Loc, LocId};
+    let caller = ed.module().op(call).loc;
+    if !caller.is_valid() {
+        return;
+    }
+    let (module, _, _) = ed.parts();
+    let mut made: AHashMap<LocId, LocId> = AHashMap::new();
+    let mut wrap = |module: &mut Module, own: LocId| -> LocId {
+        if !own.is_valid() {
+            return caller;
+        }
+        *made.entry(own).or_insert_with(|| {
+            let id = module.add_location(Loc::Callsite { callee: own, caller });
+            // the locations are shared with shards that read them: nothing is made then
+            if id.is_valid() { id } else { own }
+        })
+    };
+    for op in ops_under(module, copy) {
+        let own = module.op(op).loc;
+        let at = wrap(module, own);
+        module.op_mut(op).loc = at;
+        let results: Vec<ValueId> = module.op(op).results.iter().map(|(v, _)| *v).collect();
+        for v in results {
+            let own = module.value(v).loc;
+            let at = wrap(module, own);
+            module.value_mut(v).loc = at;
+        }
+    }
+}
+
 /// Replaces `call` by a copy of the body of `callee`.
 fn inline_call(ed: &mut crate::parser::pass::Editor<'_>, ctx: &Context, call: OpId, callee: OpId) -> Option<()> {
     let copy = {
@@ -277,6 +310,8 @@ fn inline_call(ed: &mut crate::parser::pass::Editor<'_>, ctx: &Context, call: Op
         uses.add_tree(module, copy);
         copy
     };
+    // what the copy does, it does for the call: a message about it says so
+    callsites(ed, copy, call);
     let region = ed.module().op(copy).regions[0];
     let entry = *ed.module().region(region).blocks.first()?;
     let arguments: Vec<ValueId> = ed.module().op(call).operands.iter().map(|u| u.value).collect();
