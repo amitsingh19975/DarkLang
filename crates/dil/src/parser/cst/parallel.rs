@@ -176,6 +176,92 @@ fn alias_name(buf: &TokenizedBuffer, at: i32) -> Option<String> {
 /// runs to the first line break outside every bracket. `None` when the brackets do not pair up
 /// (the sequential parse will say why).
 fn split(buf: &TokenizedBuffer, lo: i32, hi: i32) -> Option<Vec<(i32, i32)>> {
+    if hi - lo >= SPLIT_PAR_MIN {
+        return split_parallel(buf, lo, hi);
+    }
+    split_sequential(buf, lo, hi)
+}
+
+/// Ranges this long (in tokens) are cut by several threads.
+const SPLIT_PAR_MIN: i32 = 1 << 18;
+
+/// [`split`] on several threads. An item starts at `lo` and at every token that is outside every
+/// bracket and the first on its line, so the range is cut into pieces, the depth at the start of
+/// each is the sum of what the pieces before it open and close, and every piece finds its own
+/// starts. The same cuts as the sequential walk, or `None` where it would give `None`.
+pub(crate) fn split_parallel(buf: &TokenizedBuffer, lo: i32, hi: i32) -> Option<Vec<(i32, i32)>> {
+    let kind = |i: i32| buf.get_kind(TokenIndex::new(i));
+    let pieces = rayon::current_num_threads() * 4;
+    let size = ((hi - lo) as usize).div_ceil(pieces).max(1) as i32;
+    let bounds: Vec<(i32, i32)> = (0..pieces as i32)
+        .map(|k| (lo + k * size, (lo + (k + 1) * size).min(hi)))
+        .filter(|(a, b)| a < b)
+        .collect();
+
+    // what each piece opens and closes: its net change of depth and the lowest it goes
+    let shape: Vec<Option<(i64, i64)>> = bounds
+        .par_iter()
+        .map(|&(a, b)| {
+            let (mut depth, mut lowest) = (0i64, 0i64);
+            for i in a..b {
+                let k = kind(i);
+                if k.is_file_end() {
+                    return None;
+                }
+                if k.is_opening_symbol() {
+                    depth += 1;
+                } else if k.is_closing_symbol() {
+                    depth -= 1;
+                    lowest = lowest.min(depth);
+                }
+            }
+            Some((depth, lowest))
+        })
+        .collect();
+    let mut starts_at = Vec::with_capacity(shape.len());
+    let mut depth = 0i64;
+    for s in &shape {
+        let (delta, lowest) = (*s)?;
+        if depth + lowest < 0 {
+            return None;
+        }
+        starts_at.push(depth);
+        depth += delta;
+    }
+    if depth != 0 {
+        return None;
+    }
+
+    let found: Vec<Vec<i32>> = bounds
+        .par_iter()
+        .zip(starts_at.par_iter())
+        .map(|(&(a, b), &d)| {
+            let mut depth = d;
+            let mut lines = Lines::new(buf, if a > lo { a - 1 } else { a });
+            let mut out = Vec::new();
+            for i in a..b {
+                if depth == 0 && (i == lo || lines.line_of(i - 1) != lines.line_of(i)) {
+                    out.push(i);
+                }
+                let k = kind(i);
+                if k.is_opening_symbol() {
+                    depth += 1;
+                } else if k.is_closing_symbol() {
+                    depth -= 1;
+                }
+            }
+            out
+        })
+        .collect();
+    let starts: Vec<i32> = found.into_iter().flatten().collect();
+    let mut out = Vec::with_capacity(starts.len());
+    for (n, &start) in starts.iter().enumerate() {
+        out.push((start, starts.get(n + 1).copied().unwrap_or(hi)));
+    }
+    Some(out)
+}
+
+pub(crate) fn split_sequential(buf: &TokenizedBuffer, lo: i32, hi: i32) -> Option<Vec<(i32, i32)>> {
     let kind = |i: i32| buf.get_kind(TokenIndex::new(i));
     // The line of a token, found by walking forward from the last one asked about: the tokens
     // asked about only go forward, so the walk over all of them is one pass over the lines.
@@ -287,13 +373,15 @@ fn plan(buf: &TokenizedBuffer, cfg: &ParallelConfig, threads: usize) -> Option<P
 
     let target = (eof as usize / (threads * 8)).max(cfg.min_chunk_tokens) as i32;
     let big_module = (cfg.min_chunk_tokens.saturating_mul(4)) as i32;
+    // `module` as an id, so that each item is not asked for its spelling
+    let module_word = buf.value_store.identifiers().intern("module");
     let mut chunks = Vec::new();
     let mut run: Vec<(i32, i32)> = Vec::new();
     for &(s, e) in &items {
         // `module … { body }` with a body worth splitting: its statements are chunks, and the
         // module itself is left to the ordinary parser
         let body = (kind(s) == Identifier
-            && buf.get_token_text(TokenIndex::new(s)) == "module"
+            && buf.get_identifier(TokenIndex::new(s)) == module_word
             && kind(e - 1) == RBrace)
             .then(|| {
                 buf.get_matched_opening_token(TokenIndex::new(e - 1))

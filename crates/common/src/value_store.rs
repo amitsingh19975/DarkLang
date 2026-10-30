@@ -111,6 +111,13 @@ impl<V, I: Index> ValueStore<V, I> {
         return id;
     }
 
+    /// Adds `values` in order: the ids are the next ones, as if each had been added.
+    pub fn extend(&mut self, values: impl IntoIterator<Item = V>) {
+        self.values.extend(values);
+        // the last id must fit
+        let _ = I::from_raw(crate::index::checked_index(self.values.len().saturating_sub(1)));
+    }
+
     pub fn get(&self, id: &I) -> &V {
         assert!(id.is_valid());
         &self.values[id.value() as usize]

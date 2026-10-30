@@ -365,6 +365,8 @@ fn main() {
                 .expect("writing to a String cannot fail");
             print!("{text}");
         }
+        // the process ends next: freeing a module of millions of ops one by one is time for nothing
+        std::mem::forget(converted);
     }
 
     // the pass manager finishes the hooks when it runs; otherwise they are finished here

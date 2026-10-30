@@ -31,36 +31,48 @@ use super::{
     value::Value,
 };
 
+/// A function touches a segment or two of an arena: they stay in the struct.
+type Segs = smallvec::SmallVec<[u32; 4]>;
+
+/// Notes a segment unless it is the one noted last (a function's parts are made one after another,
+/// so most notes repeat).
+#[inline]
+fn note(list: &mut Segs, segment: u32) {
+    if list.last() != Some(&segment) {
+        list.push(segment);
+    }
+}
+
 /// Segments one function's parts are in, per arena, sorted.
 struct Footprint {
-    ops: Vec<u32>,
-    regions: Vec<u32>,
-    blocks: Vec<u32>,
-    values: Vec<u32>,
+    ops: Segs,
+    regions: Segs,
+    blocks: Segs,
+    values: Segs,
     /// Ops, to balance shards by.
     weight: usize,
 }
 
 fn footprint(m: &Module, root: OpId) -> Footprint {
-    let mut f = Footprint { ops: vec![], regions: vec![], blocks: vec![], values: vec![], weight: 0 };
+    let mut f = Footprint { ops: Segs::new(), regions: Segs::new(), blocks: Segs::new(), values: Segs::new(), weight: 0 };
     let mut stack = vec![root];
     while let Some(op) = stack.pop() {
         f.weight += 1;
-        f.ops.push(Arena::<Op, OpId>::segment_of(op));
+        note(&mut f.ops, Arena::<Op, OpId>::segment_of(op));
         let data = m.op(op);
         for &(v, _) in &data.results {
-            f.values.push(Arena::<Value, ValueId>::segment_of(v));
+            note(&mut f.values, Arena::<Value, ValueId>::segment_of(v));
         }
         for &r in &data.regions {
-            f.regions.push(Arena::<Region, RegionId>::segment_of(r));
+            note(&mut f.regions, Arena::<Region, RegionId>::segment_of(r));
             let region = m.region(r);
             for p in &region.params {
-                f.values.push(Arena::<Value, ValueId>::segment_of(p.value));
+                note(&mut f.values, Arena::<Value, ValueId>::segment_of(p.value));
             }
             for &b in &region.blocks {
-                f.blocks.push(Arena::<Block, BlockId>::segment_of(b));
+                note(&mut f.blocks, Arena::<Block, BlockId>::segment_of(b));
                 for &arg in &m.block(b).args {
-                    f.values.push(Arena::<Value, ValueId>::segment_of(arg));
+                    note(&mut f.values, Arena::<Value, ValueId>::segment_of(arg));
                 }
                 stack.extend(m.block_ops(b));
             }

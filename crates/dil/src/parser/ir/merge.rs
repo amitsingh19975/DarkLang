@@ -383,9 +383,9 @@ impl Module {
         self.values.extend_aligned_par(values);
         for (asm, spans, rewritten, containers) in rest {
             self.asm_operands.extend(asm);
-            for span in spans {
-                std::sync::Arc::get_mut(&mut self.spans).expect("spans are not shared while fragments are joined").add(span);
-            }
+            std::sync::Arc::get_mut(&mut self.spans)
+                .expect("spans are not shared while fragments are joined")
+                .extend(spans);
             for (id, op) in rewritten {
                 self.ops[id] = op;
             }

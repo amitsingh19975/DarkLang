@@ -1029,3 +1029,23 @@ mod lexer {
         assert!(lex_parallel(&store, &source, &codes, &ParallelConfig::default()).is_none());
     }
 }
+
+#[test]
+fn the_items_are_cut_the_same_by_several_threads() {
+    use crate::parser::cst::parallel::{split_parallel, split_sequential};
+    let nested = format!("module @m {{\n{}}}\nfunc.func @after() {{\n func.return\n}}\n", functions(40));
+    let one_line = "func.func @a() { func.return }  func.func @b() { func.return }\nfunc.func @c() {\n func.return\n}\n".to_string();
+    let mut comments = functions(10);
+    comments.push_str("// a comment\n\n   \nfunc.func @last() {\n func.return\n}\n");
+    for src in [functions(1), functions(7), functions(500), nested, one_line, comments] {
+        let (buf, ..) = lexed(&src);
+        let end = buf.size() as i32 - 1;
+        assert_eq!(split_parallel(&buf, 1, end), split_sequential(&buf, 1, end), "{src}");
+    }
+    // brackets that do not pair up give nothing from either
+    for src in ["func.func @a() {\n func.return\n", "}\nfunc.func @a() {\n}\n"] {
+        let (buf, ..) = lexed(src);
+        let end = buf.size() as i32 - 1;
+        assert_eq!(split_parallel(&buf, 1, end).is_none(), split_sequential(&buf, 1, end).is_none(), "{src}");
+    }
+}
