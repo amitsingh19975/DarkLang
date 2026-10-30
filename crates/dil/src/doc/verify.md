@@ -30,7 +30,7 @@ be lowered, applies them once, and looks again. `--check --lower` runs the lower
 the standard one:
 
 ```text
-lower-control, inline, mem2reg, lower, convert-memref-types, sroa, strip-ownership, simplify, verify-structure, verify-types
+lower-control, inline, simplify-cfg, mem2reg, lower, convert-memref-types, sroa, strip-ownership, simplify, simplify-cfg, verify-structure, verify-types
 ```
 
 A dialect takes part by naming what it lowers to (`IrDialect::lowers_to`, the preferred first; none
@@ -121,6 +121,12 @@ to a call with an exclusive parameter, `E167`/`E168` an `{out}` not written / re
 what is not owned. `strip-ownership` (in `LOWER`) removes the modes. Callees are found by name over
 the whole module; a call to a function that is not defined is unchecked. `copy` is a property of a
 type (the traits), not a mode; a clone is a function taking a `{borrow}` and giving an `{own}`.
+
+`simplify-cfg` tidies the blocks the lowering and `inline` leave: a `cf.cond_br` on a constant (or with
+one target both ways) becomes a `cf.br`; a block no branch leads to is erased; a block of one
+`cf.br` and no arguments is skipped by what branches to it; a block entered by one `cf.br` only is
+merged into the block that ends in it. The entry block never goes. `simplify` also folds identities
+(`x + 0`, `x * 1`, `x << 0`, `x * 0`, `x & 0`, for any integer wider than one bit and for `index`).
 
 ## Reports, and how a front end shows them
 

@@ -54,6 +54,8 @@ impl Folder for ArithFolder {
         };
         data.operands.iter().all(|u| constant(u.value))
             || (data.operands.len() == 3 && constant(data.operands[0].value))
+            // `x + 0`, `x * 1`: one constant operand of an op that has an identity
+            || (data.operands.len() == 2 && data.operands.iter().any(|u| constant(u.value)))
     }
 
     fn fold(&self, m: &Matchers<'_>, op: OpId) -> FoldOutcome {
@@ -68,6 +70,9 @@ impl Folder for ArithFolder {
         if name == "arith.cmpi" {
             return compare(m, op).unwrap_or(FoldOutcome::None);
         }
+        if let Some(done) = identity(m, op, name) {
+            return done;
+        }
         binary(m, op, name).unwrap_or(FoldOutcome::None)
     }
 
@@ -77,6 +82,46 @@ impl Folder for ArithFolder {
                 .result(ty)
                 .attr("value", value),
         )
+    }
+}
+
+/// `x + 0`, `0 + x`, `x - 0`, `x * 1`, `x / 1`, `x | 0`, `x ^ 0`, `x << 0` are `x`; `x * 0` and
+/// `x & 0` are `0`. Any integer wider than one bit, and `index`: nothing here depends on the width.
+fn identity(m: &Matchers<'_>, op: OpId, name: &str) -> Option<FoldOutcome> {
+    let [a, b] = m.operands::<2>(op)?;
+    let ty = m.module().value(a).ty;
+    match m.ctx.get_type(ty)? {
+        Type::Integer(bits) if *bits > 1 => {}
+        Type::Index => {}
+        _ => return None,
+    }
+    if m.module().value(b).ty != ty {
+        return None;
+    }
+    let (ca, cb) = (m.const_int(a), m.const_int(b));
+    let value = |v: ValueId| Some(FoldOutcome::Values(vec![v]));
+    let zero = || {
+        let id = m.module.buf.value_store.intern_int(Integer::from(0));
+        let inner = m.ctx.intern_attr(AttrValue::Int(id, TokenSpanIndex::INVALID));
+        let attr = m.ctx.intern_attr(AttrValue::Typed { value: inner, ty, span: TokenSpanIndex::INVALID });
+        Some(FoldOutcome::Constants(vec![(attr, ty)]))
+    };
+    match name {
+        "arith.addi" | "arith.ori" | "arith.xori" => match (ca, cb) {
+            (_, Some(0)) => value(a),
+            (Some(0), _) => value(b),
+            _ => None,
+        },
+        "arith.subi" | "arith.shli" | "arith.shrsi" | "arith.shrui" => (cb == Some(0)).then(|| FoldOutcome::Values(vec![a])),
+        "arith.muli" => match (ca, cb) {
+            (_, Some(1)) => value(a),
+            (Some(1), _) => value(b),
+            (_, Some(0)) | (Some(0), _) => zero(),
+            _ => None,
+        },
+        "arith.divsi" | "arith.divui" => (cb == Some(1)).then(|| FoldOutcome::Values(vec![a])),
+        "arith.andi" => (ca == Some(0) || cb == Some(0)).then(zero).flatten(),
+        _ => None,
     }
 }
 

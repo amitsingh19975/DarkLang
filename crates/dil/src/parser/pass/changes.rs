@@ -842,6 +842,42 @@ impl<'m> Editor<'m> {
         });
     }
 
+    /// Makes successor `succ` of the branch `op` go to `block`, passing `args`. Logs `SSA | CFG`.
+    pub fn retarget_successor(&mut self, op: OpId, succ: usize, block: BlockId, args: &[ValueId]) {
+        use crate::parser::ir::op::Use;
+        self.uses.remove_op(self.module, op);
+        {
+            let s = &mut self.module.op_mut(op).successors[succ];
+            s.block = block;
+            s.args = args.iter().map(|&value| Use { value, span: TokenSpanIndex::INVALID }).collect();
+        }
+        self.uses.add_op(self.module, op);
+        let scope = self.enclosing_op(op);
+        self.log.push(MutationEvent {
+            changes: ChangeSet::SSA | ChangeSet::CFG,
+            op: scope,
+        });
+    }
+
+    /// Erases `block`, which holds no op any more and which no branch names, and forgets its
+    /// arguments (nothing may use them). Logs `STRUCTURE | CFG | SSA`.
+    pub fn erase_block(&mut self, block: BlockId) {
+        debug_assert!(
+            !self.module.block(block).head.is_valid(),
+            "erase_block: the block still holds ops"
+        );
+        debug_assert!(
+            self.module.block(block).args.iter().all(|a| !self.uses.has_uses(*a)),
+            "erase_block: an argument is still used"
+        );
+        let scope = self.block_scope(block);
+        self.module.remove_block(block);
+        self.log.push(MutationEvent {
+            changes: ChangeSet::STRUCTURE | ChangeSet::CFG | ChangeSet::SSA,
+            op: scope,
+        });
+    }
+
     /// A block label not used in `region` (`bb<n>`).
     fn fresh_label(&self, region: RegionId) -> IdentifierId {
         let used: Vec<IdentifierId> = self
