@@ -289,6 +289,13 @@ without `E166`, and a view of it is held against nothing. An op marked `{uncheck
 `memref.store`, `memref.copy`): what it moves is moved, and its operands are not checked, held against a
 loan or reported. Both are visible in the IR, so a review can find them.
 
+Cost: the check is linear in the ops for straight code and for any region whose branches only go forward
+(one pass), and a loop body is run again only until its state stops changing, so loops nested to any depth
+cost what their bodies do (a read-only body settles in one pass). Two things grow beyond that: loops nested
+with loans held across them (twice a level, so sixteen levels take 70 ms), and loans held at once on the
+same memory (each access looks at every loan of it: 2000 views of one field take 0.1 s). A typical file
+spends about a tenth of its check time here.
+
 What the check does not decide, and what it does about each: two run-time values the code does not
 relate (`%i` and `%j`) may be equal, so windows and elements at them are taken to overlap (a front end that
 knows better writes `%j = %i + 4`, which is compared by the difference); a callee given memory to change

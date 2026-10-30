@@ -1757,7 +1757,17 @@ impl Checks<'_> {
         if loans.is_empty() {
             return;
         }
-        let scan = LoanScan { c: self, kinds, loans, parent, origin, sig, params };
+        let mut by_root: AHashMap<ValueId, Vec<ValueId>> = AHashMap::new();
+        for (holder, held) in loans {
+            for (_, l) in held {
+                let list = by_root.entry(l.root).or_default();
+                if !list.contains(holder) {
+                    list.push(*holder);
+                }
+            }
+        }
+        by_root.values_mut().for_each(|l| l.sort_by_key(|v| module_value_order(self.module, *v)));
+        let scan = LoanScan { c: self, kinds, loans, parent, origin, sig, params, by_root };
         scan.cfg(blocks, &AHashSet::new(), Some((out, true)));
     }
 
@@ -1882,6 +1892,8 @@ struct LoanScan<'a, 'b> {
     origin: &'b AHashMap<ValueId, (PassLoc, rep::Origin)>,
     sig: &'b Sig,
     params: &'b [ValueId],
+    /// For each memory, the values that hold a loan of it, in the order they were made.
+    by_root: AHashMap<ValueId, Vec<ValueId>>,
 }
 
 impl LoanScan<'_, '_> {
@@ -1939,6 +1951,43 @@ impl LoanScan<'_, '_> {
         };
         let mut live_in: AHashMap<BlockId, AHashSet<ValueId>> = AHashMap::new();
         let mut at_entry = AHashSet::new();
+        // no branch goes back: a block's successors are all after it, so going from the last block to the
+        // first settles every block at once, and reports on the way
+        let position: AHashMap<BlockId, usize> = blocks.iter().enumerate().map(|(i, b)| (*b, i)).collect();
+        let acyclic = blocks.iter().enumerate().all(|(i, &b)| {
+            let tail = module.block_tail(b);
+            !tail.is_valid() || module.op(tail).successors.iter().all(|s| position.get(&s.block).is_none_or(|&j| j > i))
+        });
+        if acyclic {
+            let mut per_block: Vec<Vec<rep::Report>> = vec![Vec::new(); blocks.len()];
+            for (i, &b) in blocks.iter().enumerate().rev() {
+                let mut live = live_out(b, &live_in);
+                let ops: Vec<OpId> = module.block_ops(b).collect();
+                if found.is_some() {
+                    let mut here = Vec::new();
+                    self.ops(&ops, &mut live, Some(&mut here));
+                    here.reverse();
+                    per_block[i] = here;
+                } else {
+                    self.ops(&ops, &mut live, None);
+                }
+                if b == entry {
+                    at_entry = live.clone();
+                }
+                for arg in &module.block(b).args {
+                    live.remove(arg);
+                }
+                live_in.insert(b, live);
+            }
+            if let Some((found, forward)) = found {
+                let mut all: Vec<rep::Report> = per_block.into_iter().flatten().collect();
+                if !forward {
+                    all.reverse();
+                }
+                found.extend(all);
+            }
+            return at_entry;
+        }
         for _ in 0..64 {
             let mut changed = false;
             for &b in blocks.iter().rev() {
@@ -2008,15 +2057,19 @@ impl LoanScan<'_, '_> {
                     }
                     exit
                 };
+                // the pass from a head it does not change is the settled one: it reports
                 let mut head: AHashSet<ValueId> = AHashSet::new();
-                for _ in 0..8 {
-                    let next = self.cfg(&blocks, &body_exit(&head), None);
-                    if next == head {
+                for round in 0..8 {
+                    let mut buf = Vec::new();
+                    let next = self.cfg(&blocks, &body_exit(&head), found.is_some().then_some((&mut buf, false)));
+                    if next == head || round == 7 {
+                        if let Some(f) = found.as_deref_mut() {
+                            f.extend(buf);
+                        }
                         break;
                     }
                     head = next;
                 }
-                self.cfg(&blocks, &body_exit(&head), found.as_deref_mut().map(|f| (f, false)));
                 let mut before = after.clone();
                 before.extend(head.iter().filter(|v| !args.contains(v)).copied());
                 // what the loop is given stays live while the carrier made from it does
@@ -2057,17 +2110,18 @@ impl LoanScan<'_, '_> {
                     }
                     self.cfg(&before, &b_out, found.as_deref_mut().map(|f| (f, false)))
                 };
+                // the pass from a head it does not change is the settled one: it reports, back to front
                 let mut head: AHashSet<ValueId> = AHashSet::new();
-                for _ in 0..8 {
-                    let next = round(&head, None);
-                    if next == head {
+                for r in 0..8 {
+                    let mut buf = Vec::new();
+                    let next = round(&head, found.is_some().then_some(&mut buf));
+                    if next == head || r == 7 {
+                        if let Some(f) = found.as_deref_mut() {
+                            f.extend(buf);
+                        }
                         break;
                     }
                     head = next;
-                }
-                // reported back to front: the body, then the condition
-                if let Some(f) = found.as_deref_mut() {
-                    round(&head, Some(f));
                 }
                 let mut b = exit;
                 b.extend(head.iter().filter(|v| !bargs.contains(v)).copied());
@@ -2135,15 +2189,18 @@ impl LoanScan<'_, '_> {
                 }
             }
         }
-        let mut holders: Vec<ValueId> = live.iter().copied().collect();
-        holders.extend(d.operands.iter().map(|u| u.value).filter(|v| loans.contains_key(v)));
-        holders.sort_by_key(|v| module.value(*v).name_span);
-        holders.dedup();
-        holders.retain(|h| !d.results.iter().any(|(r, _)| r == h));
+        let accesses = c.accesses(op, kinds, loans);
+        if accesses.is_empty() {
+            return;
+        }
         let is_call = module.get_string(d.name) == "func.call";
-        for acc in c.accesses(op, kinds, loans) {
+        for acc in accesses {
             let own = loans.get(&acc.value);
-            let hit = holders.iter().find_map(|&h| {
+            // only what holds a loan of this memory, and is still held: used later or by this op
+            let hit = self.by_root.get(&acc.place.0).into_iter().flatten().find_map(|&h| {
+                if !(live.contains(&h) || d.operands.iter().any(|u| u.value == h)) || d.results.iter().any(|(r, _)| *r == h) {
+                    return None;
+                }
                 if h == acc.value || (is_call && d.operands.iter().any(|u| u.value == h)) {
                     return None;
                 }
@@ -2179,6 +2236,11 @@ impl LoanScan<'_, '_> {
             }
         }
     }
+}
+
+/// Where a value was written: the order the holders of a loan are looked at in.
+fn module_value_order(module: &Module, v: ValueId) -> crate::parser::ir::loc::TokenSpanIndex {
+    module.value(v).name_span
 }
 
 /// A use of memory: through which operand, of which part of which root.
@@ -2503,6 +2565,45 @@ impl Env<'_, '_> {
                 }
             }
         }
+        // no branch goes back: every block is reached after the blocks before it, so one pass settles
+        // the states and reports, and a loop body nested in loops costs what it does once
+        let position: AHashMap<BlockId, usize> = blocks.iter().enumerate().map(|(i, b)| (*b, i)).collect();
+        let acyclic = blocks.iter().enumerate().all(|(i, b)| preds.get(b).into_iter().flatten().all(|p| position[p] < i));
+        if acyclic {
+            let mut outs: AHashMap<BlockId, State> = AHashMap::new();
+            let mut reached: AHashSet<BlockId> = AHashSet::new();
+            let mut exits = Vec::new();
+            let mut sink = Vec::new();
+            let out = out.unwrap_or(&mut sink);
+            for &b in blocks {
+                let mut state = if b == entry { start.clone() } else { State::default() };
+                let mut here = b == entry;
+                for p in preds.get(&b).into_iter().flatten() {
+                    if let Some(o) = outs.get(p) {
+                        state.join(o);
+                        here = true;
+                    }
+                }
+                if !here {
+                    continue;
+                }
+                reached.insert(b);
+                for arg in &module.block(b).args {
+                    if self.kinds.get(arg) == Some(&Kind::Owned) {
+                        state.live.insert(*arg);
+                    }
+                }
+                for op in module.block_ops(b) {
+                    self.step(op, &mut state, out);
+                }
+                let tail = module.block_tail(b);
+                if tail.is_valid() && module.op(tail).successors.is_empty() {
+                    exits.push((b, state.clone()));
+                }
+                outs.insert(b, state);
+            }
+            return CfgRun { reached, exits };
+        }
         let mut outs: AHashMap<BlockId, State> = AHashMap::new();
         let mut ins: AHashMap<BlockId, State> = AHashMap::new();
         let mut changed = true;
@@ -2615,21 +2716,26 @@ impl Env<'_, '_> {
                 let inner = region_values(0);
                 let entry = st.clone();
                 let mut head = entry.clone();
-                for _ in 0..16 {
+                // a pass from a head that does not change it is the settled pass: it reports
+                let mut ends: Vec<State> = Vec::new();
+                for round in 0..16 {
+                    let mut found = Vec::new();
                     let mut next = head.clone();
-                    for (_, mut s) in self.region_pass(&blocks, &inner, &head, None) {
+                    ends.clear();
+                    for (_, mut s) in self.region_pass(&blocks, &inner, &head, Some(&mut found)) {
                         self.forget(&mut s, &inner);
                         next.join(&s);
+                        ends.push(s);
                     }
-                    if next == head {
+                    if next == head || round == 15 {
+                        out.extend(found);
                         break;
                     }
                     head = next;
                 }
                 *st = entry;
-                for (_, mut s) in self.region_pass(&blocks, &inner, &head, Some(out)) {
-                    self.forget(&mut s, &inner);
-                    st.join(&s);
+                for s in &ends {
+                    st.join(s);
                 }
             }
             "scf.while" => {
@@ -2653,18 +2759,22 @@ impl Env<'_, '_> {
                 };
                 let entry = st.clone();
                 let mut head = entry.clone();
-                for _ in 0..16 {
+                let mut stops: Vec<State> = Vec::new();
+                for round in 0..16 {
+                    let mut found = Vec::new();
+                    let (stopped, back) = pass(&head, Some(&mut found));
                     let mut next = head.clone();
-                    for mut s in pass(&head, None).1 {
+                    for mut s in back {
                         self.forget(&mut s, &all);
                         next.join(&s);
                     }
-                    if next == head {
+                    stops = stopped;
+                    if next == head || round == 15 {
+                        out.extend(found);
                         break;
                     }
                     head = next;
                 }
-                let (stops, _) = pass(&head, Some(out));
                 let stops: Vec<State> = stops
                     .into_iter()
                     .map(|mut s| {
@@ -4221,6 +4331,26 @@ mod tests {
         // what an unchecked free moves is moved: the buffer is not also leaked, and not freed twice
         ok(&looped("", &format!("memref.dealloc %x {{unchecked}} : {BUF}")));
         fails(&looped(&format!("memref.dealloc %x {{unchecked}} : {BUF}"), &format!("memref.dealloc %x : {BUF}")), "E163");
+    }
+
+    #[test]
+    fn loops_nested_deeply_cost_what_they_do_once() {
+        // each level used to run its body again for every pass of the level outside it: nine times a
+        // level, so twelve levels did not finish
+        let mut inner = format!("%r = func.call @peek(%x) : ({BUF}) -> i32");
+        let mut with_alloc = inner.clone();
+        for k in 0..12 {
+            inner = format!("scf.for %i{k} = %c0 to %n step %c1 {{\n {inner}\n }}");
+            with_alloc = format!("scf.for %i{k} = %c0 to %n step %c1 {{\n %t{k} = memref.alloc(%n) : {BUF}\n {with_alloc}\n memref.dealloc %t{k} : {BUF}\n }}");
+        }
+        let free = format!("memref.dealloc %x : {BUF}");
+        let started = std::time::Instant::now();
+        ok(&looped(&inner, &free));
+        ok(&looped(&with_alloc, &free));
+        // a mistake at the bottom of the nest is still found, once
+        let bad = looped(&inner.replace("%r = func.call @peek(%x) : (memref<?xi32>) -> i32", &format!("memref.dealloc %x : {BUF}")), "");
+        fails(&bad, "E163");
+        assert!(started.elapsed() < std::time::Duration::from_secs(20), "took {:?}", started.elapsed());
     }
 
     #[test]
