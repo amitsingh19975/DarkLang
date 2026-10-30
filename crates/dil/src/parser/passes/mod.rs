@@ -30,6 +30,7 @@ mod lower;
 mod memref_types;
 mod mem2reg;
 mod ownership;
+mod promote;
 mod simplify;
 mod simplify_cfg;
 mod sroa;
@@ -40,6 +41,7 @@ pub use const_fold::{ArithFolder, fold_constants};
 pub use erase_generics::EraseGenericsPass;
 pub use inline::InlinePass;
 pub use lower::LowerPass;
+pub use promote::PromoteAllocsPass;
 pub use simplify_cfg::SimplifyCfgPass;
 pub use sroa::SroaPass;
 pub use memref_types::ConvertMemrefTypesPass;
@@ -68,7 +70,7 @@ pub const STANDARD: &str =
 /// is lowered until none is left (structured control flow becomes blocks and branches), then the stack
 /// slots that are only loaded and stored become values, which they can only be once every access is in
 /// one CFG region, and last `memref` becomes `ptr` (what was not promoted).
-pub const LOWER: &str = "lower-control, inline, simplify-cfg, mem2reg, lower, convert-memref-types, sroa, strip-ownership, simplify, simplify-cfg, verify-structure, verify-types";
+pub const LOWER: &str = "lower-control, inline, simplify-cfg, promote-allocs, mem2reg, lower, convert-memref-types, sroa, strip-ownership, simplify, simplify-cfg, verify-structure, verify-types";
 
 /// The first pipeline: the structure and the types are checked, then the code is optimized as far
 /// as it can be without knowing the types a generic function gets (the ops
@@ -90,6 +92,7 @@ pub fn lower_pipeline() -> Pipeline {
         .add(LowerPass::control())
         .add(InlinePass::default())
         .add(SimplifyCfgPass)
+        .add(PromoteAllocsPass::default())
         .add(Mem2RegPass)
         .add(LowerPass::default())
         .add(ConvertMemrefTypesPass)
@@ -136,6 +139,7 @@ pub fn register_standard(registry: &mut PassRegistry) {
         .register("lower", LowerPass::default)
         .register("inline", InlinePass::default)
         .register("sroa", SroaPass::default)
+        .register("promote-allocs", PromoteAllocsPass::default)
         .register("simplify-cfg", SimplifyCfgPass::default)
         .register("convert-memref-types", ConvertMemrefTypesPass::default)
         .register("strip-ownership", StripOwnershipPass::default)

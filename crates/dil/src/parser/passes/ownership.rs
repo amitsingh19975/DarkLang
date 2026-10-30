@@ -137,6 +137,18 @@ fn modes(module: &Module, list: Option<&AttrValue>, len: usize, bad: &mut Vec<re
     out
 }
 
+/// The modes (`"own"`, `"borrow"`, `"mut"`, `"out"`) of the parameters of the function `func`,
+/// one per parameter; `None` for a parameter that has none. For the passes that need to know
+/// what a callee may do with a buffer it is given.
+pub(super) fn parameter_modes(module: &Module, ctx: &Context, func: OpId) -> Option<Vec<Option<&'static str>>> {
+    let m = Matchers::new(module, ctx);
+    let Some(AttrValue::Type(ty, _)) = m.attr(func, "function_type") else { return None };
+    let Some(Type::Func(sig)) = ctx.get_type(ty.base()) else { return None };
+    let mut ignored = Vec::new();
+    let modes = modes(module, m.attr(func, "arg_attrs"), sig.inputs.len(), &mut ignored);
+    Some(modes.into_iter().map(|m| m.map(Mode::name)).collect())
+}
+
 /// A type that has an owner: a `memref` or a `ptr`.
 fn ownable(ctx: &Context, ty: crate::parser::ir::ids::TypeId) -> bool {
     matches!(

@@ -273,3 +273,16 @@ func.func @mem_extent(%m: memref<?x4x?xi32>, %k: index) -> index {
     %d = memref.dim %m, %k : memref<?x4x?xi32>
     func.return %d : index
 }
+
+// MARK: heap to stack
+
+// a buffer of known size that never leaves the function: `--lower` makes it an alloca and drops the
+// free. (@own_life above has a size known only at run time, so it stays on the heap.)
+func.func private @stack_peek(memref<8xi32> {borrow}, index) -> i32
+func.func @stack_demo(%x: i32, %i: index) -> i32 {
+    %m = memref.alloc() : memref<8xi32>
+    memref.store %x, %m[%i] : memref<8xi32>
+    %v = func.call @stack_peek(%m, %i) : (memref<8xi32>, index) -> i32
+    memref.dealloc %m : memref<8xi32>
+    func.return %v : i32
+}

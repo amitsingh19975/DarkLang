@@ -30,7 +30,7 @@ be lowered, applies them once, and looks again. `--check --lower` runs the lower
 the standard one:
 
 ```text
-lower-control, inline, simplify-cfg, mem2reg, lower, convert-memref-types, sroa, strip-ownership, simplify, simplify-cfg, verify-structure, verify-types
+lower-control, inline, simplify-cfg, promote-allocs, mem2reg, lower, convert-memref-types, sroa, strip-ownership, simplify, simplify-cfg, verify-structure, verify-types
 ```
 
 A dialect takes part by naming what it lowers to (`IrDialect::lowers_to`, the preferred first; none
@@ -127,6 +127,13 @@ one target both ways) becomes a `cf.br`; a block no branch leads to is erased; a
 `cf.br` and no arguments is skipped by what branches to it; a block entered by one `cf.br` only is
 merged into the block that ends in it. The entry block never goes. `simplify` also folds identities
 (`x + 0`, `x * 1`, `x << 0`, `x * 0`, `x & 0`, for any integer wider than one bit and for `index`).
+
+`promote-allocs` puts a `memref.alloc` on the stack (`memref.alloca`, moved to the start of the function,
+its `dealloc`s erased) when its shape is static, it is at most 1 KiB (8 KiB for a function's buffers
+together), and it cannot escape: it is only loaded, stored into, measured, copied, viewed (`cast`,
+`subview`) and freed, or passed to a call whose parameter is `{borrow}`, `{mut}` or `{out}` (a
+declaration's modes are trusted). Returning it, storing it, branching with it, or passing it to an
+`{own}` or an unmoded parameter keeps it on the heap. `mem2reg` then often removes the slot.
 
 ## Reports, and how a front end shows them
 
