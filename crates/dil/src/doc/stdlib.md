@@ -77,8 +77,9 @@ type an address cannot lead to (a function type).
 
 `ptr` does not allocate. Memory is made and freed by `memref` (`alloca`, `alloc`, `dealloc`), and an
 address of it comes from `ptr.from_memref`; a byte count is a `memref<?xi8>`. `ptr.to_memref` makes a
-view of memory it does not own, which must not go to `memref.dealloc`. Lowering a `memref` to `ptr` plus
-index arithmetic is the step the bridge ops stand for (no LLVM involved), and `ptr.to_memref` needs one
+view of memory it does not own, which must not go to `memref.dealloc`. The `lower` pass does the
+lowering of a `memref` to `ptr` plus index arithmetic (see `verify.md`; `alloc`, `dealloc` and `copy` call
+the program's `@alloc`, `@free` and `@memcpy`), and `ptr.to_memref` needs one
 `index` for each `?` in the result type.
 
 ## Values that carry their type

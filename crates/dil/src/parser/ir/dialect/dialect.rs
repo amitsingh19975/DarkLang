@@ -88,6 +88,13 @@ pub trait IrDialect: std::fmt::Debug + Send + Sync + 'static {
         &[]
     }
 
+    /// The ops of a dialect that has a lowering which no lowering of it removes: a backend takes
+    /// them (`memref.alloca` is a place in a frame, `memref.dim` reads a descriptor). The `lower`
+    /// pass does not count them as left over.
+    fn backend_ops(&self) -> &'static [&'static str] {
+        &[]
+    }
+
     /// Adds to `patterns` the rewrites that turn this dialect's ops into ops of dialect `to` (one
     /// of [`Self::lowers_to`]). Returns false when the dialect does not lower to `to`. Each
     /// pattern removes the op it is rooted at.

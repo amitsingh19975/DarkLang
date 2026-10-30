@@ -23,6 +23,7 @@ use crate::parser::{
 mod convert;
 mod cst_parser;
 mod dump;
+mod lower;
 
 #[derive(Debug, Default)]
 pub struct MemrefDialect;
@@ -59,6 +60,26 @@ impl IrDialect for MemrefDialect {
             "memref.dim" | "memref.cast" => OpFlags::PURE,
             _ => OpFlags::empty(),
         }
+    }
+
+    fn lowers_to(&self) -> &'static [&'static str] {
+        &["ptr"]
+    }
+
+    fn backend_ops(&self) -> &'static [&'static str] {
+        &["memref.alloca", "memref.dim", "memref.cast"]
+    }
+
+    fn lowering_patterns(
+        &self,
+        to: &str,
+        patterns: &mut crate::parser::rewrite::PatternSet,
+    ) -> bool {
+        if to != "ptr" {
+            return false;
+        }
+        lower::patterns(patterns);
+        true
     }
 
     fn as_cst_parser(&self) -> Option<&dyn IrCstParser> {

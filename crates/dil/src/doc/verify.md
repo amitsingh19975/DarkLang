@@ -30,7 +30,7 @@ be lowered, applies them once, and looks again. `--check --lower` runs the lower
 the standard one:
 
 ```text
-lower, mem2reg, simplify, verify-structure, verify-types
+lower-control, mem2reg, lower, simplify, verify-structure, verify-types
 ```
 
 A dialect takes part by naming what it lowers to (`IrDialect::lowers_to`, the preferred first; none
@@ -42,7 +42,19 @@ with its bounds as constants or the operands it had; one `lower` takes an affine
 nothing (a `scf.yield` outside a loop has nothing to lower it), and when it has gone on for more rounds
 than a chain of dialects is long (two dialects that lower into each other never end).
 
-`mem2reg` comes after the lowering because it only sees accesses that are in one CFG region: a slot
+`memref` lowers to `ptr`, and the layout arithmetic is done there once: `memref.load` and `store` become
+`ptr.from_memref`, row-major index math (a `?` extent is read with `memref.dim`), `ptr.offset` and
+`ptr.load`/`ptr.store`. `memref.alloc` becomes `func.call @alloc(bytes) : (index) -> ptr` and a
+`ptr.to_memref`; `dealloc` calls `@free(ptr)` and `copy` calls `@memcpy(dst, src, bytes)`. The program
+declares those three symbols (`func.func private`): which allocator backs a memref is its choice, not
+the IR's. `memref.alloca`, `dim` and `cast` are `backend_ops` of the dialect: they have a lowering
+for the rest of it, but these stay for a backend and are not reported. A memref with a layout, or
+an element whose size is not known (`f80`, a struct), is reported with `E161`.
+
+`lower-control` is `lower` without `memref`: `mem2reg` must see the slots before they are pointers,
+so the second `lower` turns what was not promoted into `ptr`.
+
+`mem2reg` comes after the control lowering because it only sees accesses that are in one CFG region: a slot
 loaded and stored inside an `scf.for` body is in a nested region, and stays in memory until the loop
 is blocks and branches. It turns a one-element stack slot (`memref.alloca` of one element) that is only
 loaded and stored into SSA values: a block argument where paths meet, a `ub.poison` where no store

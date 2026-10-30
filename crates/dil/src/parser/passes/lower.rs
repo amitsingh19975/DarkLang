@@ -9,8 +9,6 @@
 //! gone on for as many rounds as a chain of lowerings could need (two dialects that lower into
 //! each other never end).
 
-use ahash::AHashSet;
-
 use crate::parser::{
     ir::{context::Context, dialect::reg::ArcDialect, ids::OpId, module::Module, walk::ops_under},
     pass::{Effect, Pass, PassCx, PassFailure, PassResult},
@@ -20,20 +18,51 @@ use crate::parser::{
 /// More rounds than any chain of dialects is long.
 const MAX_ROUNDS: usize = 16;
 
+/// Lowers every dialect that has a lowering, until none is left. [`LowerPass::control`] leaves the
+/// memory dialects, so that `mem2reg` sees the slots before they become pointers.
 #[derive(Default)]
-pub struct LowerPass;
+pub struct LowerPass {
+    skip: &'static [&'static str],
+}
 
-/// The dialects with ops under `root` that have a lowering.
+impl LowerPass {
+    /// Everything but `memref`: the structured control flow and the maps, down to blocks.
+    pub fn control() -> Self {
+        LowerPass { skip: &["memref"] }
+    }
+}
+
+/// The dialects with ops under `root` that have a lowering and still have an op it removes.
 fn lowerable(module: &Module, ctx: &Context, root: OpId) -> Vec<ArcDialect> {
-    let mut seen = AHashSet::new();
+    // each dialect met, once: whether it is lowered, and the ops a backend takes
+    struct Known {
+        id: crate::parser::ir::dialect::reg::DialectId,
+        dialect: Option<ArcDialect>,
+        backend: &'static [&'static str],
+        found: bool,
+    }
+    let mut known: Vec<Known> = Vec::new();
     let mut found = Vec::new();
     let mut look = |op: &crate::parser::ir::op::Op| {
-        if seen.insert(op.dialect) {
-            if let Some(dialect) = module.resolve_dialect(ctx, op.dialect) {
-                if !dialect.lowers_to().is_empty() {
-                    found.push(dialect);
-                }
+        let at = match known.iter().position(|k| k.id == op.dialect) {
+            Some(at) => at,
+            None => {
+                let dialect = module
+                    .resolve_dialect(ctx, op.dialect)
+                    .filter(|d| !d.lowers_to().is_empty());
+                let backend = dialect.as_ref().map_or(&[][..], |d| d.backend_ops());
+                known.push(Known { id: op.dialect, dialect, backend, found: false });
+                known.len() - 1
             }
+        };
+        let k = &mut known[at];
+        if k.found || k.dialect.is_none() {
+            return;
+        }
+        // an op a backend takes does not count
+        if k.backend.is_empty() || !k.backend.contains(&module.get_string(op.name)) {
+            k.found = true;
+            found.push(k.dialect.clone().expect("checked above"));
         }
     };
     if root == module.root {
@@ -49,7 +78,7 @@ fn lowerable(module: &Module, ctx: &Context, root: OpId) -> Vec<ArcDialect> {
 
 impl Pass for LowerPass {
     fn name(&self) -> &'static str {
-        "lower"
+        if self.skip.is_empty() { "lower" } else { "lower-control" }
     }
 
     fn effect(&self) -> Effect {
@@ -57,11 +86,18 @@ impl Pass for LowerPass {
     }
 
     fn shard_factory(&mut self, _module: &Module) -> Option<crate::parser::pass::ShardFactory> {
-        Some(std::sync::Arc::new(|| Box::new(LowerPass)))
+        let skip = self.skip;
+        Some(std::sync::Arc::new(move || Box::new(LowerPass { skip })))
     }
 
     fn run(&mut self, cx: &mut PassCx<'_>, target: OpId) -> PassResult {
-        let mut dialects = lowerable(cx.module(), cx.ctx(), target);
+        let skip = self.skip;
+        let find = |cx: &PassCx<'_>| {
+            let mut found = lowerable(cx.module(), cx.ctx(), target);
+            found.retain(|d| !skip.contains(&d.name()));
+            found
+        };
+        let mut dialects = find(cx);
         for _ in 0..MAX_ROUNDS {
             if dialects.is_empty() {
                 return Ok(());
@@ -72,7 +108,7 @@ impl Pass for LowerPass {
                 dialect.lowering_patterns(to, &mut patterns);
             }
             let applied = apply_patterns_once(cx, target, patterns)?;
-            dialects = lowerable(cx.module(), cx.ctx(), target);
+            dialects = find(cx);
             if applied == 0 && !dialects.is_empty() {
                 break;
             }
@@ -80,11 +116,11 @@ impl Pass for LowerPass {
         // what is left cannot be lowered (or never ends): say which ops
         for dialect in &dialects {
             let to = dialect.lowers_to()[0];
-            report_illegal(
-                cx,
-                target,
-                &ConversionTarget::new(to).illegal_dialect(dialect.name()),
-            );
+            let leftover = dialect
+                .backend_ops()
+                .iter()
+                .fold(ConversionTarget::new(to).illegal_dialect(dialect.name()), |t, op| t.legal_op(op));
+            report_illegal(cx, target, &leftover);
         }
         Err(PassFailure)
     }
@@ -363,6 +399,81 @@ mod tests {
         assert!(ok, "{report}\n{text}");
         assert!(!text.contains("affine.") && !text.contains("scf."), "{text}");
         assert_eq!(text.matches("arith.cmpi slt").count(), 2, "{text}");
+    }
+
+    const RUNTIME: &str = "func.func private @alloc(index) -> ptr\nfunc.func private @free(ptr)\nfunc.func private @memcpy(ptr, ptr, index)\n";
+    const FULL: &str = "lower, verify-structure, verify-types";
+
+    #[test]
+    fn a_load_and_a_store_become_row_major_pointer_math() {
+        let src = format!("{RUNTIME}func.func @f(%m: memref<4x8xf32>, %i: index, %j: index, %x: f32) -> f32 {{\n \
+            memref.store %x, %m[%i, %j] : memref<4x8xf32>\n %v = memref.load %m[%i, %j] : memref<4x8xf32>\n func.return %v : f32\n}}");
+        let (text, report, ok) = lowered(&src, FULL);
+        assert!(ok, "{report}\n{text}");
+        assert!(!text.contains("memref."), "{text}");
+        assert_eq!(text.matches("ptr.offset").count(), 2, "{text}");
+        assert!(text.contains("ptr.load") && text.contains("ptr.store"), "{text}");
+        assert!(text.contains("arith.constant 8 : index") && text.contains("arith.muli"), "{text}");
+    }
+
+    #[test]
+    fn a_dynamic_dimension_is_read_with_dim_and_rank_zero_needs_no_offset() {
+        let src = format!("{RUNTIME}func.func @f(%m: memref<?x4xi32>, %z: memref<i32>, %i: index, %j: index) -> i32 {{\n \
+            %v = memref.load %m[%i, %j] : memref<?x4xi32>\n %w = memref.load %z[] : memref<i32>\n func.return %v : i32\n}}");
+        let (text, report, ok) = lowered(&src, FULL);
+        assert!(ok, "{report}\n{text}");
+        // the row length is fixed (4); the loads need no `dim`, and the scalar no `ptr.offset`
+        assert_eq!(text.matches("ptr.offset").count(), 1, "{text}");
+        let src = format!("{RUNTIME}func.func @g(%m: memref<4x?xi32>, %i: index, %j: index) -> i32 {{\n \
+            %v = memref.load %m[%i, %j] : memref<4x?xi32>\n func.return %v : i32\n}}");
+        let (text, report, ok) = lowered(&src, FULL);
+        assert!(ok, "{report}\n{text}");
+        assert!(text.contains("memref.dim"), "{text}");
+    }
+
+    #[test]
+    fn alloc_dealloc_and_copy_call_the_runtime() {
+        let src = format!("{RUNTIME}func.func @f(%n: index, %o: memref<?xi32>) {{\n \
+            %m = memref.alloc(%n) : memref<?xi32>\n memref.copy %o, %m : memref<?xi32> to memref<?xi32>\n \
+            memref.dealloc %m : memref<?xi32>\n func.return\n}}");
+        let (text, report, ok) = lowered(&src, FULL);
+        assert!(ok, "{report}\n{text}");
+        assert!(!text.contains("memref.alloc") && !text.contains("memref.dealloc") && !text.contains("memref.copy"), "{text}");
+        for callee in ["@alloc(", "@memcpy(", "@free("] {
+            assert!(text.contains(&format!("func.call {callee}")), "{callee}: {text}");
+        }
+        assert!(text.contains("ptr.to_memref"), "{text}");
+    }
+
+    #[test]
+    fn the_ops_a_backend_takes_are_not_left_over() {
+        let src = format!("{RUNTIME}func.func @f(%n: index) -> index {{\n %c = arith.constant 0 : index\n \
+            %s = memref.alloca() : memref<4xi32>\n %d = memref.dim %s, %c : memref<4xi32>\n func.return %d : index\n}}");
+        let (text, report, ok) = lowered(&src, "lower");
+        assert!(ok, "{report}\n{text}");
+        assert!(text.contains("memref.alloca") && text.contains("memref.dim"), "{text}");
+    }
+
+    #[test]
+    fn a_memref_with_a_layout_or_odd_elements_is_reported() {
+        let src = "func.func @f(%m: memref<4xi32, strided<[2]>>, %i: index) -> i32 {\n \
+            %v = memref.load %m[%i] : memref<4xi32, strided<[2]>>\n func.return %v : i32\n}";
+        let (_, report, ok) = lowered(src, "lower");
+        assert!(!ok && report.contains("E161"), "{report}");
+        let src = "func.func @f(%n: index) {\n %m = memref.alloc() : memref<4xf80>\n func.return\n}";
+        let (_, report, ok) = lowered(src, "lower");
+        assert!(!ok && report.contains("E161"), "{report}");
+    }
+
+    #[test]
+    fn a_slot_that_is_promoted_never_becomes_a_pointer_and_one_that_is_not_does() {
+        let src = format!("{RUNTIME}func.func @f(%x: i32, %i: index) -> i32 {{\n \
+            %s = memref.alloca() : memref<1xi32>\n %z = arith.constant 0 : index\n memref.store %x, %s[%z] : memref<1xi32>\n \
+            %v = memref.load %s[%z] : memref<1xi32>\n %t = memref.alloca() : memref<4xi32>\n \
+            memref.store %v, %t[%i] : memref<4xi32>\n %w = memref.load %t[%i] : memref<4xi32>\n func.return %w : i32\n}}");
+        let (text, report, ok) = lowered(&src, "lower-control, mem2reg, lower, verify-structure, verify-types");
+        assert!(ok, "{report}\n{text}");
+        assert!(!text.contains("memref.load") && !text.contains("memref.store"), "{text}");
     }
 
     #[test]

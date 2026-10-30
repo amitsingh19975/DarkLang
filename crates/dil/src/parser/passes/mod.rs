@@ -54,10 +54,11 @@ pub const SPECIALIZE: &str = "specialize, simplify-instances, verify-dialects";
 pub const STANDARD: &str =
     "verify-structure, verify-types, simplify, specialize, simplify-instances, verify-dialects";
 
-/// The lowering pipeline, after the standard one (`dark --check --lower`): every dialect that can be
-/// lowered is, until none is left (structured control flow becomes blocks and branches), and then the stack slots that are only loaded and stored become
-/// values, which they can only be once every access is in one CFG region.
-pub const LOWER: &str = "lower, mem2reg, simplify, verify-structure, verify-types";
+/// The lowering pipeline, after the standard one (`dark --check --lower`): every dialect but `memref`
+/// is lowered until none is left (structured control flow becomes blocks and branches), then the stack
+/// slots that are only loaded and stored become values, which they can only be once every access is in
+/// one CFG region, and last `memref` becomes `ptr` (what was not promoted).
+pub const LOWER: &str = "lower-control, mem2reg, lower, simplify, verify-structure, verify-types";
 
 /// The first pipeline: the structure and the types are checked, then the code is optimized as far
 /// as it can be without knowing the types a generic function gets (the ops
@@ -75,8 +76,9 @@ pub fn optimize_pipeline() -> Pipeline {
 pub fn lower_pipeline() -> Pipeline {
     let mut pipeline = Pipeline::new(PassTarget::Module);
     pipeline
-        .add(LowerPass)
+        .add(LowerPass::control())
         .add(Mem2RegPass)
+        .add(LowerPass::default())
         .add(simplify())
         .add(StructuralVerifyPass)
         .add(TypeVerifyPass);
@@ -115,6 +117,7 @@ pub fn register_standard(registry: &mut PassRegistry) {
         .register("fold-constants", fold_constants)
         .register("mem2reg", Mem2RegPass::default)
         .register("lower", LowerPass::default)
+        .register("lower-control", LowerPass::control)
         .register("verify-dialects", DialectVerifyPass::new);
 }
 

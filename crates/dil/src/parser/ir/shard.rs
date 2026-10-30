@@ -551,7 +551,7 @@ mod tests {
             let (ctx, mut m) = aligned(&src);
             let runs = Arc::new(AtomicUsize::new(0));
             let mut manager = PassManager::new();
-            manager.add(LowerPass).add(Mem2RegPass).add(simplify()).instrument(Count(runs.clone()));
+            manager.add(LowerPass::default()).add(Mem2RegPass).add(simplify()).instrument(Count(runs.clone()));
             manager.threads(4).shard_min_ops(if sharded { 0 } else { usize::MAX });
             manager.run(&ctx, &mut m, &consumer, &codes).expect("the pipeline runs");
             (text(&ctx, &m), runs.load(Ordering::Relaxed))
