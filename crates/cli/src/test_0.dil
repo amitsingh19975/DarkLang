@@ -404,3 +404,43 @@ func.func @forget(%n: index) {
 //     %b = memref.alloc(%n) : memref<?xi32>
 //     func.return
 // }
+
+// MARK: buffers inside structs
+
+func.func private @peek(memref<?xi32> {borrow}) -> i32
+
+// a struct owns the buffers moved into it; an op moves what it consumes and borrows what it reads
+func.func @pair(%n: index) -> i32 {
+    %x = memref.alloc(%n) : memref<?xi32>
+    %y = memref.alloc(%n) : memref<?xi32>
+    %s = struct.make %x, %y : struct<a: memref<?xi32>, b: memref<?xi32>>
+    // read a field: a borrow for as long as %s lives
+    %v = struct.extract %s, a : struct<a: memref<?xi32>, b: memref<?xi32>>
+    %r = func.call @peek(%v) : (memref<?xi32>) -> i32
+    // take both out (a move) and drop them
+    %a = struct.extract %s, a {own} : struct<a: memref<?xi32>, b: memref<?xi32>>
+    %b = struct.extract %s, b {own} : struct<a: memref<?xi32>, b: memref<?xi32>>
+    memref.dealloc %a : memref<?xi32>
+    memref.dealloc %b : memref<?xi32>
+    func.return %r : i32
+}
+
+// lend a buffer to a struct instead: it stays owned here
+func.func @lend(%n: index) {
+    %x = memref.alloc(%n) : memref<?xi32>
+    %s = struct.make %x {borrow = ["a"]} : struct<a: memref<?xi32>>
+    %v = struct.extract %s, a : struct<a: memref<?xi32>>
+    %r = func.call @peek(%v) : (memref<?xi32>) -> i32
+    memref.dealloc %x : memref<?xi32>
+    func.return
+}
+
+// uncomment for E169: %s still owns %y
+// func.func @bad_struct(%n: index) {
+//     %x = memref.alloc(%n) : memref<?xi32>
+//     %y = memref.alloc(%n) : memref<?xi32>
+//     %s = struct.make %x, %y : struct<a: memref<?xi32>, b: memref<?xi32>>
+//     %a = struct.extract %s, a {own} : struct<a: memref<?xi32>, b: memref<?xi32>>
+//     memref.dealloc %a : memref<?xi32>
+//     func.return
+// }

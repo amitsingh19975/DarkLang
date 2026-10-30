@@ -599,7 +599,7 @@ pub mod diganostic_error {
         BadOwnershipMode("E171", why: &str) {
             msg: ["ownership mode: " val(why)]
             , help: ["a parameter or result has one of " code("{own}") ", " code("{borrow}") ", " code("{mut}") ", " code("{out}")
-                     "\nand only a " code("memref") " or a " code("ptr") " has one"]
+                     "\nand only a " code("memref") ", a " code("ptr") " or a struct or union that holds one has one"]
         };
         FreeUnowned("E172", name: &str) {
             msg: [code("memref.dealloc") " frees " code(name) ", which is not owned"]
@@ -652,6 +652,24 @@ pub mod diganostic_error {
             msg: ["the " code("pure") " function " code(func) " does something with an effect: " code(op)]
             , help: ["a " code("pure") " function writes nothing but its own local buffers, calls only " code("pure") " functions and has no other effect"
                      "\nit may read what it is given, but not change it"]
+        };
+        OverwriteOwned("E175", name: &str, field: &str) {
+            msg: ["the field " code(field) " of " code(name) " owns a buffer, and this overwrites it"]
+            , help: ["nothing freed or moved the buffer in " code(field) ", so replacing it leaks it"
+                     "\nmove it out first with " code("struct.extract {own}") " and free it or pass it on, then insert the new value"]
+            , class: User
+        };
+        LoanConflict("E176", name: &str, holder: &str, loan: &str, access: &str) {
+            msg: [code(name) " is " val(access) " while " code(holder) " still holds an " val(loan) " loan of it"]
+            , help: [code(holder) " borrowed from " code(name) " and is used again after this, so the loan has not ended"
+                     "\nfinish with " code(holder) " first, or borrow again after this"]
+            , class: User
+        };
+        ReturnsLocalView("E177", name: &str, root: &str, why: &str) {
+            msg: [code(name) " is a view of " code(root) " and cannot be returned: " val(why)]
+            , help: ["a returned view outlives this function, so it can only view memory the caller lent: a " code("{borrow}") " or " code("{mut}") " parameter"
+                     "\nreturn " code(root) " itself as an " code("{own}") " result, or copy what is needed into a new buffer"]
+            , class: User
         };
         InvalidAffine("E105", why: &str) {
             msg: ["invalid affine expression: " val(why)]

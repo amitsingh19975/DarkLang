@@ -197,6 +197,44 @@ stored and returned, and not freed or given to an `{own}` parameter (`E164`). It
 Which function is a type's destructor, when a value dies, and the order of fields are the front
 end's: it inserts the calls, and this check proves it placed them correctly.
 
+A struct or union that holds a `memref` or a `ptr` is not a way around the checks: the checker keeps one
+kind per buffer in it. The rule is that an op moves what it consumes and borrows what it reads.
+`struct.make` / `union.make` / `struct.insert` move an owned operand in (a view stays the view it was);
+`{borrow = ["a"]}` or `{mut = ["b"]}` on the op lends an owned operand instead, and it stays owned (the
+fields are listed by name). `struct.extract` lends the field read only for as long as the struct lives;
+`{mut}` lends it exclusively, `{own}` moves it out (`E164` if the field is a view). `struct.unpack` moves
+every field out and consumes the struct. A struct with a field moved out is partly moved: that field,
+or the struct as a whole, is `E163` afterwards, the other fields are still there. A struct that still
+owns a buffer on some path is `E169`; replacing an owned field with `struct.insert` is `E175` unless it
+was taken out first. A mode on a struct parameter or result applies to every buffer in it (`E171` on a
+struct with none); a union is one buffer, because only the front end knows which member is live. A
+struct holding a `memref.alloca` slot cannot be returned or given away (`E173`). Structs in memory
+(`memref<struct<…>>`) are not tracked this way.
+
+A view, or a struct field that holds one, is a **loan** of the memory it was taken from, and it lasts
+as long as its holder is used (by last use, not by scope): the result of `memref.field`, a buffer
+stored in a struct with `{borrow}` / `{mut}`, a view stored in a struct, a field read out with
+`struct.extract`. While a loan is held, any use of the same memory has to allow it. A loan that is
+exclusive (`{mut}`, or any field view of an owned memref) allows nothing else; one that is read only
+allows only reads; different fields of a struct do not overlap, and a union's do. Freeing, writing,
+moving, lending mutably or reading the owner (or another view) against a held loan is `E176`, with
+the place the loan began and the later use that keeps it alive. A struct holding a loan is a holder
+in turn, so `struct.make %a, %x {borrow = ["v"]}` while `%a` holds an exclusive loan of `%x` is
+`E176`, in either order. A cast and `memref.leak` keep the memory alive and are not uses against a
+loan. A view that a function returns outlives it, so it can only be a view of memory the caller lent (a
+`{borrow}` or `{mut}` parameter); returning a view, or a struct holding one, of a buffer this function
+owns (`memref.alloc`, an `{own}` parameter) or of a stack slot is `E177`. A call whose result is
+`{borrow}` or `{mut}` returns a view of what it was lent, so the result holds a loan of every argument
+passed to a parameter that is not `{own}` or `{out}` (an exclusive one only from a `{mut}` parameter, for
+a `{mut}` result), until its last use. A `memref.subview` window is a loan of the part it names: in each dimension
+the elements `offset + k*stride` for `k < size`, when those are integers in the op. Two windows of one
+buffer conflict only if they can share an element: they are apart when, in some dimension, their ranges
+do not meet, or both step by the same stride (above 1) from offsets that differ modulo the stride
+(`[0][4][2]` and `[1][4][2]`). A window onto a window is composed into one onto the buffer. An offset or
+size that is only known at run time may be anywhere, so it conflicts with everything of that buffer.
+Also applies to `E166` (two windows passed to one call). Not checked yet: which of several arguments
+a returned view comes from (all of them are held).
+
 ## Reports, and how a front end shows them
 
 An analysis that finds something the user caused does not write the message. It makes a `Report`

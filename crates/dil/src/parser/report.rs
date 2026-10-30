@@ -23,7 +23,7 @@ use dark_lang_diagnostics::errors::{
     Diag,
     diganostic_error::{
         AliasInCall, BadOwnershipMode, ConsumeBorrowed, FreeUnowned, MixedOwnership, OutNotInitialized,
-        OwnershipLeak, ReadUninitialized, StackEscapes, UseAfterMove, WriteThroughBorrow,
+        LoanConflict, OverwriteOwned, ReturnsLocalView, OwnershipLeak, ReadUninitialized, StackEscapes, UseAfterMove, WriteThroughBorrow,
     },
 };
 
@@ -58,6 +58,11 @@ pub enum Action {
     Cast,
     /// `memref.leak`: its lifetime was given up.
     Leak,
+    /// `struct.make`, `union.make` or `struct.insert` (or `struct.unpack`, which splits it): the
+    /// aggregate owns it now.
+    Pack(String),
+    /// `struct.extract {own}` moved the field out of its struct.
+    Take { field: String },
 }
 
 /// Where a value began being what it is.
@@ -79,6 +84,16 @@ pub enum Origin {
     Leaked { from: ValueId },
     /// `memref.field`: a view of one field of a struct or union held in memory.
     Field { from: ValueId, field: String, mode: &'static str },
+    /// A struct built from owned buffers: it owns them until they are moved out.
+    Aggregate { op: String },
+    /// A field moved out of a struct by `struct.extract {own}` or `struct.unpack`.
+    Taken { from: ValueId, field: String },
+    /// `memref.subview`: a window onto part of a buffer.
+    Window { from: ValueId, mode: &'static str },
+    /// A value that holds a loan of memory it does not own, from the place it is made.
+    Holds,
+    /// A field read out of a struct by `struct.extract`: a view that lasts as long as the struct.
+    Extracted { from: ValueId, field: String, mode: &'static str },
 }
 
 /// A mode written wrongly.
@@ -101,6 +116,13 @@ pub enum Kind {
     MixedOwnership { value: ValueId, given: ValueId },
     FreeUnowned { value: ValueId },
     StackEscapes { value: ValueId, action: Action },
+    OverwriteOwned { value: ValueId, field: String },
+    /// `value` is used in a way that `holder`, which still lives, forbids: `holder` holds a loan
+    /// (`exclusive` or read only) of the same memory.
+    LoanConflict { value: ValueId, holder: ValueId, exclusive: bool, access: &'static str },
+    /// `value` is returned and is a view of `root`, which this function owns (`why` says how), so it
+    /// would outlive what it views.
+    ReturnsLocalView { value: ValueId, root: ValueId, why: &'static str },
     BadMode(BadMode),
     /// Any other diagnostic of the catalog, as it was made: a mapper sees its code and text and may
     /// word it again (a bound that does not hold, an instance that fails).
@@ -129,6 +151,9 @@ impl Kind {
             Kind::MixedOwnership { .. } => "MixedOwnership",
             Kind::FreeUnowned { .. } => "FreeUnowned",
             Kind::StackEscapes { .. } => "StackEscapes",
+            Kind::OverwriteOwned { .. } => "OverwriteOwned",
+            Kind::LoanConflict { .. } => "LoanConflict",
+            Kind::ReturnsLocalView { .. } => "ReturnsLocalView",
             Kind::BadMode(_) => "BadMode",
             Kind::Raw(_) => "Raw",
         }
@@ -148,6 +173,8 @@ pub enum Role {
     OtherUse { value: ValueId },
     /// A value that is not what the report wants.
     Given { value: ValueId },
+    /// A later use of a value that keeps a loan alive.
+    StillUsed { value: ValueId },
 }
 
 /// What was found, and where.
@@ -367,6 +394,8 @@ fn action_args(cx: &MapCx<'_>, action: &Action, args: &mut Vec<(&'static str, St
         Action::PassOn { .. } => ("pass on", None, None),
         Action::Cast => ("cast", None, None),
         Action::Leak => ("leak", None, None),
+        Action::Pack(_) => ("pack", None, None),
+        Action::Take { .. } => ("take", None, None),
     };
     args.push(("action", name.to_owned()));
     if let Some(callee) = callee {
@@ -396,6 +425,21 @@ fn kind_args(cx: &MapCx<'_>, kind: &Kind) -> Vec<(&'static str, String)> {
         Kind::AliasInCall { value, callee } => {
             args.push(("value", cx.value_name(*value)));
             args.push(("callee", cx.symbol_name(*callee)));
+        }
+        Kind::OverwriteOwned { value, field } => {
+            args.push(("value", cx.value_name(*value)));
+            args.push(("field", field.clone()));
+        }
+        Kind::ReturnsLocalView { value, root, why } => {
+            args.push(("value", cx.value_name(*value)));
+            args.push(("root", cx.value_name(*root)));
+            args.push(("why", (*why).to_owned()));
+        }
+        Kind::LoanConflict { value, holder, exclusive, access } => {
+            args.push(("value", cx.value_name(*value)));
+            args.push(("holder", cx.value_name(*holder)));
+            args.push(("loan", if *exclusive { "exclusive" } else { "read only" }.to_owned()));
+            args.push(("access", (*access).to_owned()));
         }
         Kind::MixedOwnership { value, given } => {
             args.push(("value", cx.value_name(*value)));
@@ -447,6 +491,7 @@ impl DiagnosticMapper for TemplateMapper {
                 Role::FirstUse { value } => ("first_use", *value, Tone::Note),
                 Role::OtherUse { value } => ("other_use", *value, Tone::Note),
                 Role::Given { value } => ("given", *value, Tone::Note),
+                Role::StillUsed { value } => ("still_used", *value, Tone::Note),
             };
             if let Some((_, text)) = template.labels.iter().find(|(n, _)| *n == name) {
                 // `{value}` in a label is the value the label is about
@@ -510,6 +555,18 @@ fn action_how(cx: &MapCx<'_>, action: &Action) -> (String, String) {
             "memref.leak gave up its lifetime".into(),
             "use the view memref.leak returned, or use it before the leak".into(),
         ),
+        Action::Pack(op) if op == "struct.unpack" => (
+            "struct.unpack split its struct: every field is a value of its own now".into(),
+            "use the fields struct.unpack returned".into(),
+        ),
+        Action::Pack(op) => (
+            format!("{op} moved it into the aggregate: the aggregate owns it now"),
+            "use it before it is put in, or take it back out of the aggregate with struct.extract {own}".into(),
+        ),
+        Action::Take { field } => (
+            format!("struct.extract {{own}} moved the field {field} out of it"),
+            format!("use the value that was taken out, or use the field {field} before it is taken"),
+        ),
     }
 }
 
@@ -525,6 +582,8 @@ fn action_verb(cx: &MapCx<'_>, action: &Action) -> String {
         Action::PassOn { target } => format!("be passed on to {}", target.clone().unwrap_or_else(|| "the next block".into())),
         Action::Cast => "be moved by memref.cast".into(),
         Action::Leak => "be leaked by memref.leak".into(),
+        Action::Pack(op) => format!("be put in an aggregate by {op}"),
+        Action::Take { field } => format!("be taken out of the field {field}"),
     }
 }
 
@@ -547,6 +606,13 @@ fn origin_text(cx: &MapCx<'_>, value: ValueId, origin: &Origin) -> String {
         Origin::Leaked { from } => format!("{n} is a view of {} that is never freed: the result of memref.leak", cx.value_name(*from)),
         Origin::Field { from, field, mode } => {
             format!("{n} is {{{mode}}} from here: a view of the field {field} of {}", cx.value_name(*from))
+        }
+        Origin::Aggregate { op } => format!("{n} is owned from here: {op} moved owned buffers into it, so it must be taken apart, passed on or returned"),
+        Origin::Window { from, mode } => format!("{n} is {{{mode}}} from here: a window onto {}", cx.value_name(*from)),
+        Origin::Holds => format!("{n} holds a loan from here: it keeps the memory it was made from lent for as long as it is used"),
+        Origin::Taken { from, field } => format!("{n} is owned from here: moved out of the field {field} of {}", cx.value_name(*from)),
+        Origin::Extracted { from, field, mode } => {
+            format!("{n} is {{{mode}}} from here: the field {field} of {}, lent for as long as that struct lives", cx.value_name(*from))
         }
         Origin::BlockArg { from, mode } => {
             format!("{n} is {mode} from here: a block argument that every branch into this block gives {}", cx.value_name(*from))
@@ -583,6 +649,14 @@ pub fn render_default(cx: &MapCx<'_>, report: &Report) -> Rendered {
         Kind::MixedOwnership { value, .. } => MixedOwnership::diag(&cx.value_name(*value)),
         Kind::FreeUnowned { value } => FreeUnowned::diag(&cx.value_name(*value)),
         Kind::StackEscapes { value, action } => StackEscapes::diag(&cx.value_name(*value), &action_verb(cx, action)),
+        Kind::OverwriteOwned { value, field } => OverwriteOwned::diag(&cx.value_name(*value), field),
+        Kind::ReturnsLocalView { value, root, why } => ReturnsLocalView::diag(&cx.value_name(*value), &cx.value_name(*root), why),
+        Kind::LoanConflict { value, holder, exclusive, access } => LoanConflict::diag(
+            &cx.value_name(*value),
+            &cx.value_name(*holder),
+            if *exclusive { "exclusive" } else { "read only" },
+            access,
+        ),
         Kind::Raw(diag) => diag.clone(),
         Kind::BadMode(bad) => BadOwnershipMode::diag(&match bad {
             BadMode::Both(a, b) => format!("both {{{a}}} and {{{b}}}"),
@@ -599,6 +673,7 @@ pub fn render_default(cx: &MapCx<'_>, report: &Report) -> Rendered {
             }
             Role::FirstUse { value } => (Tone::Note, *loc, format!("{} is passed here first", cx.value_name(*value))),
             Role::OtherUse { value } => (Tone::Note, *loc, format!("{} is passed here as an exclusive argument", cx.value_name(*value))),
+            Role::StillUsed { value } => (Tone::Note, *loc, format!("{} is used here, so its loan is still held", cx.value_name(*value))),
             Role::Given { value } => {
                 let n = cx.value_name(*value);
                 let text = match report.kind {
