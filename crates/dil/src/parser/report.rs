@@ -23,7 +23,7 @@ use dark_lang_diagnostics::errors::{
     Diag,
     diganostic_error::{
         AliasInCall, BadOwnershipMode, ConsumeBorrowed, FreeUnowned, MixedOwnership, OutNotInitialized,
-        LoanConflict, OverwriteOwned, ReturnsLocalView, OwnershipLeak, ReadUninitialized, StackEscapes, UseAfterMove, WriteThroughBorrow,
+        LoanConflict, EmptySlot, OverwriteOwned, ReturnsLocalView, SlotStillOwns, ReturnsOtherView, OwnershipLeak, ReadUninitialized, StackEscapes, UseAfterMove, WriteThroughBorrow,
     },
 };
 
@@ -63,6 +63,9 @@ pub enum Action {
     Pack(String),
     /// `struct.extract {own}` moved the field out of its struct.
     Take { field: String },
+    /// A structured op (`scf.for`, `scf.while`, `scf.yield`…) carried it into or out of a region: the
+    /// value that takes its place owns it now.
+    Carry(String),
 }
 
 /// Where a value began being what it is.
@@ -90,6 +93,8 @@ pub enum Origin {
     Taken { from: ValueId, field: String },
     /// `memref.subview`: a window onto part of a buffer.
     Window { from: ValueId, mode: &'static str },
+    /// A load from a slot of memory that holds a buffer: a view of it, or the buffer itself moved out.
+    Slot { from: ValueId, mode: &'static str },
     /// A value that holds a loan of memory it does not own, from the place it is made.
     Holds,
     /// A field read out of a struct by `struct.extract`: a view that lasts as long as the struct.
@@ -123,6 +128,13 @@ pub enum Kind {
     /// `value` is returned and is a view of `root`, which this function owns (`why` says how), so it
     /// would outlive what it views.
     ReturnsLocalView { value: ValueId, root: ValueId, why: &'static str },
+    /// `value` is returned as a view of `root`, a parameter that the result's `from` does not name.
+    ReturnsOtherView { value: ValueId, root: ValueId, from: String },
+    /// A load from a slot of `value` (`place` says which) that holds no buffer: nothing was stored, or
+    /// it was moved out.
+    EmptySlot { value: ValueId, place: String },
+    /// `value` goes away (`how`) while its slot `place` still owns a buffer.
+    SlotStillOwns { value: ValueId, place: String, how: &'static str },
     BadMode(BadMode),
     /// Any other diagnostic of the catalog, as it was made: a mapper sees its code and text and may
     /// word it again (a bound that does not hold, an instance that fails).
@@ -154,6 +166,9 @@ impl Kind {
             Kind::OverwriteOwned { .. } => "OverwriteOwned",
             Kind::LoanConflict { .. } => "LoanConflict",
             Kind::ReturnsLocalView { .. } => "ReturnsLocalView",
+            Kind::ReturnsOtherView { .. } => "ReturnsOtherView",
+            Kind::EmptySlot { .. } => "EmptySlot",
+            Kind::SlotStillOwns { .. } => "SlotStillOwns",
             Kind::BadMode(_) => "BadMode",
             Kind::Raw(_) => "Raw",
         }
@@ -396,6 +411,7 @@ fn action_args(cx: &MapCx<'_>, action: &Action, args: &mut Vec<(&'static str, St
         Action::Leak => ("leak", None, None),
         Action::Pack(_) => ("pack", None, None),
         Action::Take { .. } => ("take", None, None),
+        Action::Carry(_) => ("carry", None, None),
     };
     args.push(("action", name.to_owned()));
     if let Some(callee) = callee {
@@ -429,6 +445,20 @@ fn kind_args(cx: &MapCx<'_>, kind: &Kind) -> Vec<(&'static str, String)> {
         Kind::OverwriteOwned { value, field } => {
             args.push(("value", cx.value_name(*value)));
             args.push(("field", field.clone()));
+        }
+        Kind::EmptySlot { value, place } => {
+            args.push(("value", cx.value_name(*value)));
+            args.push(("place", place.clone()));
+        }
+        Kind::SlotStillOwns { value, place, how } => {
+            args.push(("value", cx.value_name(*value)));
+            args.push(("place", place.clone()));
+            args.push(("how", (*how).to_owned()));
+        }
+        Kind::ReturnsOtherView { value, root, from } => {
+            args.push(("value", cx.value_name(*value)));
+            args.push(("root", cx.value_name(*root)));
+            args.push(("from", from.clone()));
         }
         Kind::ReturnsLocalView { value, root, why } => {
             args.push(("value", cx.value_name(*value)));
@@ -563,6 +593,14 @@ fn action_how(cx: &MapCx<'_>, action: &Action) -> (String, String) {
             format!("{op} moved it into the aggregate: the aggregate owns it now"),
             "use it before it is put in, or take it back out of the aggregate with struct.extract {own}".into(),
         ),
+        Action::Carry(op) if op.ends_with("yield") || op == "scf.condition" => (
+            format!("{op} passed it out of its region: the value that receives it owns it now"),
+            "use it before it is yielded, or use the value it became".into(),
+        ),
+        Action::Carry(op) => (
+            format!("{op} carried it into its region: the loop's own value owns it now"),
+            "use the loop's value instead, or use it before the loop".into(),
+        ),
         Action::Take { field } => (
             format!("struct.extract {{own}} moved the field {field} out of it"),
             format!("use the value that was taken out, or use the field {field} before it is taken"),
@@ -584,6 +622,7 @@ fn action_verb(cx: &MapCx<'_>, action: &Action) -> String {
         Action::Leak => "be leaked by memref.leak".into(),
         Action::Pack(op) => format!("be put in an aggregate by {op}"),
         Action::Take { field } => format!("be taken out of the field {field}"),
+        Action::Carry(op) => format!("be carried by {op}"),
     }
 }
 
@@ -609,6 +648,7 @@ fn origin_text(cx: &MapCx<'_>, value: ValueId, origin: &Origin) -> String {
         }
         Origin::Aggregate { op } => format!("{n} is owned from here: {op} moved owned buffers into it, so it must be taken apart, passed on or returned"),
         Origin::Window { from, mode } => format!("{n} is {{{mode}}} from here: a window onto {}", cx.value_name(*from)),
+        Origin::Slot { from, mode } => format!("{n} is {{{mode}}} from here: the buffer held in {}", cx.value_name(*from)),
         Origin::Holds => format!("{n} holds a loan from here: it keeps the memory it was made from lent for as long as it is used"),
         Origin::Taken { from, field } => format!("{n} is owned from here: moved out of the field {field} of {}", cx.value_name(*from)),
         Origin::Extracted { from, field, mode } => {
@@ -650,6 +690,9 @@ pub fn render_default(cx: &MapCx<'_>, report: &Report) -> Rendered {
         Kind::FreeUnowned { value } => FreeUnowned::diag(&cx.value_name(*value)),
         Kind::StackEscapes { value, action } => StackEscapes::diag(&cx.value_name(*value), &action_verb(cx, action)),
         Kind::OverwriteOwned { value, field } => OverwriteOwned::diag(&cx.value_name(*value), field),
+        Kind::EmptySlot { value, place } => EmptySlot::diag(&cx.value_name(*value), place),
+        Kind::SlotStillOwns { value, place, how } => SlotStillOwns::diag(&cx.value_name(*value), place, how),
+        Kind::ReturnsOtherView { value, root, from } => ReturnsOtherView::diag(&cx.value_name(*value), &cx.value_name(*root), from),
         Kind::ReturnsLocalView { value, root, why } => ReturnsLocalView::diag(&cx.value_name(*value), &cx.value_name(*root), why),
         Kind::LoanConflict { value, holder, exclusive, access } => LoanConflict::diag(
             &cx.value_name(*value),

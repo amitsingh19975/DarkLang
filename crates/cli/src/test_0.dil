@@ -444,3 +444,47 @@ func.func @lend(%n: index) {
 //     memref.dealloc %a : memref<?xi32>
 //     func.return
 // }
+
+// MARK: buffers in memory
+
+// memory owns the buffer stored in it until it is moved out; load borrows by default
+func.func @in_memory(%n: index) -> i32 {
+    %b = memref.alloc(%n) : memref<?xi32>
+    %slot = memref.alloc() : memref<memref<?xi32>>
+    memref.store %b, %slot[] : memref<memref<?xi32>>
+    %view = memref.load %slot[] : memref<memref<?xi32>>
+    %r = func.call @peek(%view) : (memref<?xi32>) -> i32
+    // move it out before the memory goes: freeing %slot while it is full is E180
+    %back = memref.load %slot[] {own} : memref<memref<?xi32>>
+    memref.dealloc %back : memref<?xi32>
+    memref.dealloc %slot : memref<memref<?xi32>>
+    func.return %r : i32
+}
+
+// MARK: ownership inside loops
+
+// a loop body runs again: it may read what is outside, allocate and drop its own, and carry a buffer
+func.func @in_a_loop(%n: index) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %x = memref.alloc(%n) : memref<?xi32>
+    %y = scf.for %i = %c0 to %n step %c1 iter_args(%acc = %x) -> (memref<?xi32>) {
+        %scratch = memref.alloc(%n) : memref<?xi32>
+        %r = func.call @peek(%acc) : (memref<?xi32>) -> i32
+        memref.dealloc %scratch : memref<?xi32>
+        scf.yield %acc : memref<?xi32>
+    }
+    memref.dealloc %y : memref<?xi32>
+    func.return
+}
+
+// uncomment for E163: the second pass frees %x again
+// func.func @bad_loop(%n: index) {
+//     %c0 = arith.constant 0 : index
+//     %c1 = arith.constant 1 : index
+//     %x = memref.alloc(%n) : memref<?xi32>
+//     scf.for %i = %c0 to %n step %c1 {
+//         memref.dealloc %x : memref<?xi32>
+//     }
+//     func.return
+// }

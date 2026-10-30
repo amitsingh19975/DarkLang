@@ -203,13 +203,14 @@ kind per buffer in it. The rule is that an op moves what it consumes and borrows
 `{borrow = ["a"]}` or `{mut = ["b"]}` on the op lends an owned operand instead, and it stays owned (the
 fields are listed by name). `struct.extract` lends the field read only for as long as the struct lives;
 `{mut}` lends it exclusively, `{own}` moves it out (`E164` if the field is a view). `struct.unpack` moves
-every field out and consumes the struct. A struct with a field moved out is partly moved: that field,
+every field out and consumes the struct; `{borrow}` or `{mut}` on it lends the fields as views instead
+and leaves the struct as it was. A struct with a field moved out is partly moved: that field,
 or the struct as a whole, is `E163` afterwards, the other fields are still there. A struct that still
 owns a buffer on some path is `E169`; replacing an owned field with `struct.insert` is `E175` unless it
 was taken out first. A mode on a struct parameter or result applies to every buffer in it (`E171` on a
 struct with none); a union is one buffer, because only the front end knows which member is live. A
-struct holding a `memref.alloca` slot cannot be returned or given away (`E173`). Structs in memory
-(`memref<struct<…>>`) are not tracked this way.
+struct holding a `memref.alloca` slot cannot be returned or given away (`E173`). Buffers held in
+memory are tracked too (below).
 
 A view, or a struct field that holds one, is a **loan** of the memory it was taken from, and it lasts
 as long as its holder is used (by last use, not by scope): the result of `memref.field`, a buffer
@@ -230,10 +231,38 @@ a `{mut}` result), until its last use. A `memref.subview` window is a loan of th
 the elements `offset + k*stride` for `k < size`, when those are integers in the op. Two windows of one
 buffer conflict only if they can share an element: they are apart when, in some dimension, their ranges
 do not meet, or both step by the same stride (above 1) from offsets that differ modulo the stride
-(`[0][4][2]` and `[1][4][2]`). A window onto a window is composed into one onto the buffer. An offset or
-size that is only known at run time may be anywhere, so it conflicts with everything of that buffer.
-Also applies to `E166` (two windows passed to one call). Not checked yet: which of several arguments
-a returned view comes from (all of them are held).
+(`[0][4][2]` and `[1][4][2]`). A window onto a window is composed into one onto the buffer. An offset that
+is a constant, or a value plus a constant (`%i` and `%i + 2` through `arith.addi`), is compared with
+others that start from the same value; an offset or size known only at run time, from different values,
+may be anywhere, so it conflicts with everything of that buffer. A negative stride counts the elements
+it visits the same way.
+Also applies to `E166` (two windows passed to one call). A result written
+`{mut, from = [0]}` says which parameters its view is of: the call holds loans of those arguments only,
+and a function that returns a view of another parameter is `E178`. Without `from` the result is held
+against every lendable argument. A view that is only read (loaded from, copied from, given to a `{borrow}`
+parameter) holds a read only loan, so two views of one field that are only read do not conflict; one
+that is written, kept or passed anywhere else holds it exclusively. `strip-ownership` also removes the
+`own` / `borrow` / `mut` markers from `struct.make`, `struct.extract` and the like. Structured
+control flow is followed too (`scf.for`, `scf.while`, `affine.for`, `target.if`): a body is analysed from the state
+before it, and a loop body again from the state its last pass left, so an outer buffer a body frees or
+moves is already moved on the second pass (`E163`); what a body allocates must be freed, yielded or
+moved before its end (`E169`). A value a loop is given as an `iter_arg` (or an `scf.while` init) is handed
+to the loop: its body argument owns it, `scf.yield` / `scf.condition` pass it on, and the loop's result owns
+what the last pass yielded. A `target.if` runs one of its bodies (none, without an `else`). Loans are live
+through all of a loop's body when a holder is used in it. Not followed: regions with more than one block (only
+the first is), and a holder's loan once it goes through an `iter_arg` whose initial value is not used later.
+
+Memory that holds buffers: in memory this function allocates, a rank 0 slot of a buffer (`memref<memref<…>>`),
+a field of a `memref<struct<…>>` taken with `memref.field`, or a whole struct of buffers is either full
+(owns a buffer) or empty. `memref.store %b, %slot[]` moves an owned buffer in; storing over a slot that may
+be full loses that buffer (`E175`). `memref.load %slot[]` lends the buffer read only (a loan of the slot,
+like any view), `{mut}` lends it exclusively, `{own}` moves it out and leaves the slot empty; loading from a
+slot that is empty on every path to the load is `E179`. Freeing the memory while a slot may be full, or
+returning with a `memref.alloca` slot full (it goes with the frame), is `E180`; `memref.leak` of the memory
+gives up what it owns. Memory that is given away, or passed to a `{mut}`, `{own}` or `{out}` parameter, may
+be filled or emptied by the callee, so its slots are not followed after that; memory that did not come from
+an allocation in this function (a parameter, a call result), and arrays of buffers, are not followed.
+Not covered: a view stored in memory (its loan is not carried), and a slot's content through a dynamic index.
 
 ## Reports, and how a front end shows them
 
