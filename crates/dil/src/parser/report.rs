@@ -39,14 +39,7 @@ use crate::parser::{
 };
 use dark_lang_common::index::Index;
 
-/// Whose fault it is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DiagClass {
-    /// The user's program: shown in the front end's terms when it has a mapper.
-    User,
-    /// The IR broke a rule of its own: a bug of the compiler, shown as the IR.
-    Invariant,
-}
+pub use dark_lang_diagnostics::errors::DiagClass;
 
 /// What takes a value away (or lets it leave): the move site of a message.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,18 +82,6 @@ pub enum BadMode {
     NotOwnable,
 }
 
-/// Whose fault a code is. The codes a user's program can cause; every other code is an invariant of
-/// the IR, which a front end that builds sound IR never sees.
-pub fn class_of(code: &str) -> DiagClass {
-    match code {
-        // ownership: a use after a move, a write through a borrow, an escaping stack slot...
-        "E163" | "E164" | "E165" | "E166" | "E167" | "E168" | "E169" | "E170" | "E172" | "E173" => DiagClass::User,
-        // generics: a bound the body needs and the parameter does not promise, and an instance that fails
-        "E154" | "E155" => DiagClass::User,
-        _ => DiagClass::Invariant,
-    }
-}
-
 /// What was found.
 #[derive(Debug, Clone)]
 pub enum Kind {
@@ -124,7 +105,7 @@ impl Kind {
     pub fn class(&self) -> DiagClass {
         match self {
             Kind::BadMode(_) => DiagClass::Invariant,
-            Kind::Raw(diag) => class_of(diag.code),
+            Kind::Raw(diag) => diag.class,
             _ => DiagClass::User,
         }
     }
@@ -273,7 +254,7 @@ pub trait DiagnosticMapper: Send + Sync {
 /// ```
 ///
 /// The labels are named by role: `origin`, `moved`, `first_use`, `other_use`, `given`.
-#[derive(Default)]
+#[derive(Default, Debug)]
 pub struct TemplateMapper {
     templates: std::collections::HashMap<String, Template>,
 }
@@ -292,6 +273,76 @@ pub struct Template {
 impl TemplateMapper {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A table of templates from text, so a front end keeps its messages in a file:
+    ///
+    /// ```text
+    /// # a comment
+    /// [UseAfterMove]                     a kind name, or a catalog code such as [E155]
+    /// code = E0382
+    /// message = use of moved value: `{value}`
+    /// primary = value used here after move
+    /// label.moved = value moved here, into {callee}
+    /// label.origin = move occurs because `{value}` is an owned buffer
+    /// note = a note
+    /// help = consider borrowing `{value}` instead
+    /// ```
+    ///
+    /// `label.<role>` is one of `origin`, `moved`, `first_use`, `other_use`, `given`; `note` and
+    /// `help` may be given more than once. Anything else is an error that names its line.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let mut mapper = TemplateMapper::new();
+        let mut current: Option<(String, Template)> = None;
+        let finish = |mapper: &mut TemplateMapper, current: &mut Option<(String, Template)>| -> Result<(), String> {
+            if let Some((key, template)) = current.take() {
+                if template.message.is_empty() {
+                    return Err(format!("[{key}] has no message"));
+                }
+                mapper.templates.insert(key, template);
+            }
+            Ok(())
+        };
+        for (n, line) in text.lines().enumerate() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if let Some(key) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+                finish(&mut mapper, &mut current)?;
+                current = Some((key.trim().to_owned(), Template::default()));
+                continue;
+            }
+            let at = |why: &str| format!("line {}: {why}", n + 1);
+            let Some((name, value)) = line.split_once('=') else {
+                return Err(at("expected `name = value` or `[kind]`"));
+            };
+            let (name, value) = (name.trim(), value.trim().to_owned());
+            let Some((_, template)) = current.as_mut() else {
+                return Err(at("a setting before any `[kind]`"));
+            };
+            match name {
+                "code" => template.code = Some(Box::leak(value.into_boxed_str())),
+                "message" => template.message = value,
+                "primary" => template.primary_label = Some(value),
+                "note" => template.notes.push(value),
+                "help" => template.helps.push(value),
+                label if label.starts_with("label.") => {
+                    let role = match &label["label.".len()..] {
+                        "origin" => "origin",
+                        "moved" => "moved",
+                        "first_use" => "first_use",
+                        "other_use" => "other_use",
+                        "given" => "given",
+                        other => return Err(at(&format!("`{other}` is not a label role"))),
+                    };
+                    template.labels.push((role, value));
+                }
+                other => return Err(at(&format!("unknown setting `{other}`"))),
+            }
+        }
+        finish(&mut mapper, &mut current)?;
+        Ok(mapper)
     }
 
     /// The words for reports of `key`: a kind name (`UseAfterMove`) or a catalog code (`E155`).
@@ -351,6 +402,8 @@ fn kind_args(cx: &MapCx<'_>, kind: &Kind) -> Vec<(&'static str, String)> {
         Kind::Raw(diag) => {
             args.push(("text", diag.message.to_string()));
             args.push(("code", diag.code.to_owned()));
+            // the arguments the catalog entry was made with: `{callee}`, `{binding}`, `{param}`...
+            args.extend(diag.args.iter().cloned());
         }
         Kind::BadMode(_) => {}
     }
@@ -694,10 +747,10 @@ mod tests {
         let capture = StringConsumer::new();
         let consumer: Arc<dyn Consumer> = capture.clone();
         let codes = dark_lang_diagnostics::code_registry();
-        c.ctx.extension::<MapperSlot>().set(Some(Arc::new(TemplateMapper::new().on(
-            "E155",
-            Template { message: "cannot call `fn` with these types ({text})".into(), ..Template::default() },
-        ))));
+        // the arguments the catalog entry was made with are the placeholders: `InstantiationFails(callee, binding)`
+        c.ctx.extension::<MapperSlot>().set(Some(Arc::new(
+            TemplateMapper::parse("[E155]\nmessage = cannot call `{callee}` with these types ({binding})\n").unwrap(),
+        )));
         let counts = DiagCounts::default();
         let diagnostics = PassDiagnostics::new(&c.module, &c.ctx, &consumer, &codes, &counts);
         let op = c.module.ops.iter().next().map(|(id, _)| id).unwrap();
@@ -705,7 +758,7 @@ mod tests {
         // an invariant is not offered to the mapper, whatever it maps
         diagnostics.error_at(op, UnresolvedSymbol::diag("g"));
         let out = capture.take();
-        assert!(out.contains("cannot call `fn` with these types"), "{out}");
+        assert!(out.contains("cannot call `f` with these types (i32)"), "{out}");
         assert!(out.contains("g") && out.matches("cannot call").count() == 1, "{out}");
     }
 
@@ -723,6 +776,20 @@ mod tests {
         check(&mut c, &consumer, "verify-ownership");
         let out = capture.take();
         assert!(out.contains("`b` was given to destroy"), "{out}");
+    }
+
+    #[test]
+    fn templates_can_be_read_from_text_and_a_mistake_names_its_line() {
+        let text = "# messages\n[UseAfterMove]\ncode = E0382\nmessage = use of moved value: `{value}`\nprimary = value used here after move\n\
+            label.moved = value moved here, into {callee}\nhelp = consider borrowing `{value}`\nhelp = or clone it\n";
+        let (mut c, consumer, capture) = with_source();
+        c.ctx.extension::<MapperSlot>().set(Some(Arc::new(TemplateMapper::parse(text).unwrap())));
+        check(&mut c, &consumer, "verify-ownership");
+        let out = capture.take();
+        assert!(out.contains("use of moved value: `b`") && out.contains("or clone it"), "{out}");
+        assert!(TemplateMapper::parse("[X]\nmessage = m\nlabel.nowhere = x\n").unwrap_err().contains("line 3"));
+        assert!(TemplateMapper::parse("[X]\nlabel.moved = x\n").unwrap_err().contains("no message"));
+        assert!(TemplateMapper::parse("message = m\n").unwrap_err().contains("before any"));
     }
 
     #[test]

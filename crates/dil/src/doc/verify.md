@@ -148,10 +148,10 @@ A use is shown at the variable when the front end said where it is written
 message by its `Loc::Name` if it has one (what the source calls it), else `@name`. A front end that
 does not want to write Rust gives a `TemplateMapper` a `Template` per kind (`UseAfterMove`) or per
 catalog code (`E155`): message, code, primary label, labels by role (`origin`, `moved`, ...), notes and
-help, with `{value}`, `{callee}`, `{param}`, `{action}`, `{mode}`, `{given}` filled in. Locations of a
+help, with `{value}`, `{callee}`, `{param}`, `{action}`, `{mode}`, `{given}` filled in. For a catalog diagnostic the placeholders are the names of the arguments it was made with (`InstantiationFails(callee, binding)` gives `{callee}` and `{binding}`; `Diag::args`). `TemplateMapper::parse` reads the same table from text (`[UseAfterMove]`, `message = ...`, `label.moved = ...`, `help = ...`), so a front end keeps its messages in a file. Locations of a
 front end's tokens print as `loc(source(file, first, last))` and read back.
 
-What is the user's and what is the IR's: `class_of(code)` says. Ownership reports are user errors, The verify passes and `E161`
+What is the user's and what is the IR's: the catalog entry says (`class: User` on the entry puts `Diag::class` at `User`; an entry without it is an invariant). Ownership reports and the generic-bound errors `E154` / `E155` are user errors. The verify passes and `E161`
 are invariants of the IR: they stay in IR terms (the op as IR text), and a front end should treat them
 as an internal error. A front end's code (`E0382`) is registered on first use.
 

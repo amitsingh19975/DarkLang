@@ -12,16 +12,34 @@ use crate::annotated_string::AnnotatedString;
 /// not baked in here — the same kind can be an error or a warning by context.
 #[derive(Debug, Clone)]
 pub struct Diag {
+    /// Whose fault it is: a catalog entry marked `class: User` is something a user's program can
+    /// cause; every other is a rule of the IR that was broken.
+    pub class: DiagClass,
+    /// The arguments the entry was made with, by the name the catalog gives them (`callee`,
+    /// `binding`): what a front end fills into its own words for the code.
+    pub args: Vec<(&'static str, String)>,
     pub code: &'static str,
     pub message: AnnotatedString,
     pub help: Option<AnnotatedString>,
     pub notes: Vec<AnnotatedString>,
 }
 
+/// Whose fault a diagnostic is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DiagClass {
+    /// The user's program: a front end words it in its own terms.
+    User,
+    /// A rule of the IR was broken: a bug of whoever made the IR, shown as the IR.
+    #[default]
+    Invariant,
+}
+
 impl Diag {
     /// A bare message with no code/help (used for ad-hoc, uncatalogued errors).
     pub fn plain(message: impl Into<AnnotatedString>) -> Self {
         Self {
+            class: DiagClass::Invariant,
+            args: Vec::new(),
             code: "",
             message: message.into(),
             help: None,
@@ -104,6 +122,7 @@ macro_rules! define_diagnostics {
         $name:ident ( $code:literal $(, $arg:ident : $ty:ty )* ) {
             msg: [ $($msg:tt)* ]
             $(, help: [ $($help:tt)* ] )?
+            $(, class: $class:ident )?
         }
     );* $(;)?) => {
         $(
@@ -114,6 +133,8 @@ macro_rules! define_diagnostics {
 
                 pub fn diag( $($arg: $ty),* ) -> $crate::errors::Diag {
                     $crate::errors::Diag {
+                        class: define_diagnostics!(@class $($class)?),
+                        args: vec![ $( (stringify!($arg), format!("{}", $arg)) ),* ],
                         code: $code,
                         message: $crate::diag_msg!($($msg)*),
                         help: define_diagnostics!(@help $($($help)*)?),
@@ -137,6 +158,8 @@ macro_rules! define_diagnostics {
         }
     };
 
+    (@class) => { $crate::errors::DiagClass::Invariant };
+    (@class $c:ident) => { $crate::errors::DiagClass::$c };
     (@help) => { None };
     (@help $($help:tt)+) => { Some($crate::diag_msg!($($help)+)) };
 }
@@ -519,6 +542,7 @@ pub mod diganostic_error {
                      "\nto fix it, change one side:"
                      "\n  1  strengthen the bound: " code("<T: ") expected(needed) code(">")
                      "\n  2  or drop the bound, so " code(param) " is universal and each use is checked when it is instantiated"]
+            , class: User
         };
         InstantiationFails("E155", callee: &str, binding: &str) {
             msg: ["instantiating " ident(callee) " with " code(binding) " fails"]
@@ -527,6 +551,7 @@ pub mod diganostic_error {
                      "\nto fix it, change one side:"
                      "\n  1  bound the parameter, so the mistake shows where the function is written: " code("<T: integer>")
                      "\n  2  or call it with a type that every use in the body accepts"]
+            , class: User
         };
         ConflictingNeeds("E156", param: &str, first: &str, second: &str) {
             msg: [code(param) " is used as both " expected(first) " and " expected(second)]
@@ -564,10 +589,12 @@ pub mod diganostic_error {
             msg: [code(name) " is passed twice to " code(callee) ", once as an exclusive argument"]
             , help: ["a " code("{mut}") " or " code("{out}") " parameter is the only way to reach the value during the call"
                      "\npass it once, or pass a copy as the other argument"]
+            , class: User
         };
         MixedOwnership("E170", name: &str) {
             msg: [code(name) " takes an owned value from one branch and a value that is not owned from another"]
             , help: ["every path into a block must give it an owned value, or none"]
+            , class: User
         };
         BadOwnershipMode("E171", why: &str) {
             msg: ["ownership mode: " val(why)]
@@ -578,40 +605,48 @@ pub mod diganostic_error {
             msg: [code("memref.dealloc") " frees " code(name) ", which is not owned"]
             , help: ["only the result of " code("memref.alloc") " or a parameter marked " code("{own}") " can be freed"
                      "\na borrowed value belongs to its owner, and a stack slot is freed with its frame"]
+            , class: User
         };
         UseAfterMove("E163", name: &str, how: &str, fix: &str) {
             msg: [code(name) " is used after it was moved"]
             , help: ["the owner's lifetime of " code(name) " ended when " val(how)
                      "\n" val(fix)]
+            , class: User
         };
         ConsumeBorrowed("E164", name: &str, mode: &str, action: &str, why: &str, fix: &str) {
             msg: [code(name) " is " code(mode) ", so it cannot " val(action)]
             , help: [val(why) "\n" val(fix)]
+            , class: User
         };
         WriteThroughBorrow("E165", name: &str) {
             msg: [code(name) " is " code("{borrow}") ", which is read only, and this writes to it"]
             , help: ["a " code("{borrow}") " is lent for the call, and its owner may be reading it at the same time"
                      "\nmake the parameter " code("{mut}") " if this function writes to it"]
+            , class: User
         };
         OutNotInitialized("E167", name: &str) {
             msg: [code(name) " is " code("{out}") " but a path returns without writing it"]
             , help: ["an " code("{out}") " slot is uninitialized from the start of the function until its first write; this path returns first, and the caller would read garbage"
                      "\nwrite it (" code("memref.store") ", " code("memref.copy") " or a call that takes it as " code("{out}") ") before every return"]
+            , class: User
         };
         ReadUninitialized("E168", name: &str) {
             msg: [code(name) " is " code("{out}") " and is read before it is written"]
             , help: ["an " code("{out}") " slot is uninitialized until its first write, and this read comes before it"
                      "\nwrite it first"]
+            , class: User
         };
         OwnershipLeak("E169", name: &str) {
             msg: [code(name) " is owned and a path ends without consuming it"]
             , help: ["the owner's lifetime ends at this return, and nothing freed " code(name) ": the buffer is leaked"
                      "\nfree it with " code("memref.dealloc") ", pass it to an " code("{own}") " parameter, or return it as " code("{own}")]
+            , class: User
         };
         StackEscapes("E173", name: &str, action: &str) {
             msg: [code(name) " is a stack slot and cannot " val(action)]
             , help: ["a " code("memref.alloca") " lives only until this function returns, and doing that would let it outlive its frame"
                      "\nlend it with " code("{borrow}") ", " code("{mut}") " or " code("{out}") ", or allocate with " code("memref.alloc") " to give it away"]
+            , class: User
         };
         InvalidAffine("E105", why: &str) {
             msg: ["invalid affine expression: " val(why)]

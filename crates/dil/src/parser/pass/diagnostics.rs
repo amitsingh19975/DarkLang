@@ -134,15 +134,15 @@ impl<'a> PassDiagnostics<'a> {
     }
 
     /// An error with labels, notes or fixes added by `enrich`. A diagnostic a user's program can
-    /// cause (`class_of`) is first offered to the front end's [`DiagnosticMapper`], which may word it
+    /// cause (`Diag::class`) is first offered to the front end's [`DiagnosticMapper`], which may word it
     /// again; `enrich` is the IR's wording of the labels and is dropped then.
     pub fn error_with<F>(&self, loc: impl Into<PassLoc>, diag: impl IntoDiag, enrich: F)
     where
         F: for<'d> FnOnce(DiagnosticBuilder<'d, PassLoc>) -> DiagnosticBuilder<'d, PassLoc>,
     {
-        use crate::parser::report::{DiagClass, Kind, MapCx, MapperSlot, Report, class_of};
+        use crate::parser::report::{DiagClass, Kind, MapCx, MapperSlot, Report};
         let (loc, diag) = (loc.into(), diag.into_diag());
-        if !diag.code.is_empty() && class_of(diag.code) == DiagClass::User {
+        if diag.class == DiagClass::User {
             if let Some(mapper) = self.ctx.extension::<MapperSlot>().get() {
                 let report = Report { kind: Kind::Raw(diag.clone()), primary: loc, labels: Vec::new() };
                 let cx = MapCx { module: self.module, ctx: self.ctx };
