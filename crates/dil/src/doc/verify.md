@@ -118,7 +118,7 @@ of it, and `memref.cast` (the result is the same object, so it is owned in turn)
 after move, `E164` consuming a borrow, `E165` writing through a borrow, `E166` one value passed twice
 to a call with an exclusive parameter, `E167`/`E168` an `{out}` not written / read first, `E169` a leak
 (`verify-ownership-leaks` only), `E170` a join of owned and not owned, `E171` a bad mode, `E172` freeing
-what is not owned. `strip-ownership` (in `LOWER`) removes the modes. Callees are found by name over
+what is not owned. `strip-ownership` (in `LOWER`) replaces each mode by the hints a backend can use, on the parameter (or result) in `arg_attrs` / `res_attrs`: `own` is `noalias`; `borrow` is `readonly` and `nocapture`; `mut` is `noalias` and `nocapture`; `out` is `noalias`, `writeonly` and `nocapture`. They refer to the memory the buffer points at (for a memref, the pointers in its descriptor). The modes were checked by `verify-ownership`, so the hints can be relied on. Callees are found by name over
 the whole module; a call to a function that is not defined is unchecked. `copy` is a property of a
 type (the traits), not a mode; a clone is a function taking a `{borrow}` and giving an `{own}`.
 

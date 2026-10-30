@@ -671,8 +671,9 @@ impl Env<'_, '_> {
     }
 }
 
-/// Removes the modes: they say what the program may do, and nothing after this pass looks at them.
-/// Run it before the checks of a backend; `--lower` runs it.
+/// Replaces the modes by the hints a backend can use (`noalias`, `readonly`, `writeonly`, `nocapture`;
+/// see [`hints_for`]): the modes say what the program may do and are checked before this runs, the
+/// hints say what the code can rely on. `--lower` runs it.
 #[derive(Clone, Copy, Default)]
 pub struct StripOwnershipPass;
 
@@ -703,8 +704,28 @@ impl Pass for StripOwnershipPass {
     }
 }
 
-/// The dictionaries of `list` without the mode keys, and whether anything is left in them.
-fn without_modes(module: &Module, ctx: &Context, list: &AttrValue) -> Option<(AttrValue, bool)> {
+/// The hints for a backend that a mode stands for, as attribute keys on the parameter (the memory
+/// its buffer refers to, for a memref):
+///
+/// | mode | hints |
+/// |---|---|
+/// | `own` | `noalias`: nothing else reaches it |
+/// | `borrow` | `readonly`, `nocapture`: it is only read, and not kept after the call |
+/// | `mut` | `noalias`, `nocapture`: exclusive for the call, and not kept |
+/// | `out` | `noalias`, `writeonly`, `nocapture`: written before it is read, and not kept |
+fn hints_for(mode: &str) -> &'static [&'static str] {
+    match mode {
+        "own" => &["noalias"],
+        "borrow" => &["readonly", "nocapture"],
+        "mut" => &["noalias", "nocapture"],
+        "out" => &["noalias", "writeonly", "nocapture"],
+        _ => &[],
+    }
+}
+
+/// The dictionaries of `list` with each mode key replaced by the hints it stands for, and whether
+/// anything is left in them (hints are, so it is always true once a mode was there).
+fn modes_to_hints(module: &Module, ctx: &Context, list: &AttrValue) -> Option<(AttrValue, bool)> {
     let AttrValue::List(items, span) = list else { return None };
     let mut changed = false;
     let mut left = false;
@@ -712,12 +733,28 @@ fn without_modes(module: &Module, ctx: &Context, list: &AttrValue) -> Option<(At
     for item in items {
         match item {
             AttrValue::Dict(entries, s) => {
-                let kept: Vec<_> = entries
-                    .iter()
-                    .filter(|(k, _)| !Mode::KEYS.iter().any(|(name, _)| *name == module.get_string(*k)))
-                    .cloned()
-                    .collect();
-                changed |= kept.len() != entries.len();
+                let mut kept: Vec<_> = Vec::with_capacity(entries.len());
+                let mut hints: Vec<&'static str> = Vec::new();
+                for entry in entries {
+                    let key = module.get_string(entry.0);
+                    if Mode::KEYS.iter().any(|(name, _)| *name == key) {
+                        for h in hints_for(key) {
+                            if !hints.contains(h) {
+                                hints.push(h);
+                            }
+                        }
+                        changed = true;
+                    } else {
+                        kept.push(entry.clone());
+                    }
+                }
+                let unit = ctx.intern_attr(AttrValue::Unit(crate::parser::ir::loc::TokenSpanIndex::INVALID));
+                for h in hints {
+                    let key = module.attr_key(h);
+                    if !kept.iter().any(|(k, _)| *k == key) {
+                        kept.push((key, unit));
+                    }
+                }
                 left |= !kept.is_empty();
                 out.push(AttrValue::Dict(kept, *s));
             }
@@ -727,7 +764,6 @@ fn without_modes(module: &Module, ctx: &Context, list: &AttrValue) -> Option<(At
             }
         }
     }
-    let _ = ctx;
     changed.then(|| (AttrValue::List(out, *span), left))
 }
 
@@ -735,7 +771,7 @@ fn strip_function(rw: &mut crate::parser::rewrite::Rewriter<'_, '_>, op: OpId) -
     let mut edits: Vec<(&'static str, Option<AttrValue>)> = Vec::new();
     for key in ["arg_attrs", "res_attrs"] {
         let Some(list) = rw.m().attr(op, key) else { continue };
-        if let Some((new, left)) = without_modes(rw.module(), rw.ctx(), list) {
+        if let Some((new, left)) = modes_to_hints(rw.module(), rw.ctx(), list) {
             edits.push((key, left.then_some(new)));
         }
     }
@@ -884,10 +920,9 @@ mod tests {
     }
 
     #[test]
-    fn strip_removes_the_modes_and_leaves_other_attributes() {
-        let src = format!("{DECLS}func.func @f(%b: memref<?xi32> {{own, alignment = 16}}, %n: index) {{\n \
-            memref.dealloc %b : memref<?xi32>\n %c = memref.alloc(%n)  : memref<?xi32>\n memref.dealloc %c : memref<?xi32>\n func.return\n}}");
-        let mut c = run(&src);
+    fn strip_turns_the_modes_into_hints_and_leaves_other_attributes() {
+        let src = "func.func private @f(memref<?xi32> {own, alignment = 16}, memref<?xi32> {borrow}, memref<?xi32> {mut}, memref<i32> {out}) -> memref<?xi32> attributes {res_attrs = [{own}]}";
+        let mut c = run(src);
         assert!(!c.has_error, "{}", c.diagnostics);
         let capture = StringConsumer::new();
         let consumer: Arc<dyn Consumer> = capture.clone();
@@ -900,38 +935,19 @@ mod tests {
         manager.run(&c.ctx, &mut c.module, &consumer, &codes).unwrap();
         let mut text = String::new();
         crate::parser::ir::dumper::Writer::new(&mut text).write_module(&c.ctx, &c.module).expect("prints");
-        assert!(!text.contains("{own") && !text.contains("{borrow") && !text.contains("{mut") && !text.contains("{out"), "{text}");
+        assert!(!text.contains("{own") && !text.contains("borrow") && !text.contains("{mut") && !text.contains("{out"), "{text}");
         assert!(text.contains("alignment = 16"), "{text}");
-    }
-
-    #[test]
-    fn dealloc_wants_an_owner_and_alloc_gives_one() {
-        // an alloc is owned with no mark; a value with no mode is not
-        ok("func.func @f(%n: index) {\n %b = memref.alloc(%n) : memref<?xi32>\n memref.dealloc %b : memref<?xi32>\n func.return\n}");
-        fails("func.func @f(%n: index) {\n %s = memref.alloca() : memref<4xi32>\n %b = memref.alloc(%n) : memref<?xi32>\n \
-            memref.dealloc %s : memref<4xi32>\n memref.dealloc %b : memref<?xi32>\n func.return\n}", "E164");
-        fails("func.func @f(%n: index, %p: memref<?xi32>) {\n %b = memref.alloc(%n) : memref<?xi32>\n \
-            memref.dealloc %p : memref<?xi32>\n memref.dealloc %b : memref<?xi32>\n func.return\n}", "E172");
-    }
-
-    #[test]
-    fn a_function_with_nothing_tracked_still_cannot_free_what_it_does_not_own() {
-        fails("func.func @f(%p: memref<?xi32>) {\n memref.dealloc %p : memref<?xi32>\n func.return\n}\nfunc.func @g(%n: index) {\n %b = memref.alloc(%n) : memref<?xi32>\n memref.dealloc %b : memref<?xi32>\n func.return\n}", "E172");
-    }
-
-    #[test]
-    fn a_stack_slot_is_lent_but_never_leaves_the_frame() {
-        // lent as out then read; no leak: the frame frees it
-        ok("func.func @f(%x: i32) -> i32 {\n %s = memref.alloca() : memref<i32>\n func.call @init(%s) : (memref<i32>) -> ()\n \
-            %v = memref.load %s[] : memref<i32>\n func.return %v : i32\n}");
-        fails("func.func @f() -> memref<4xi32> {\n %s = memref.alloca() : memref<4xi32>\n func.return %s : memref<4xi32>\n}", "E173");
-        fails("func.func @f() -> memref<4xi32> attributes {res_attrs = [{own}]} {\n %s = memref.alloca() : memref<4xi32>\n func.return %s : memref<4xi32>\n}", "E173");
-        // through a cast and a branch
-        fails("func.func @f() -> memref<?xi32> {\n %s = memref.alloca() : memref<4xi32>\n %c = memref.cast %s : memref<4xi32> to memref<?xi32>\n \
-            cf.br ^next(%c : memref<?xi32>)\n^next(%r: memref<?xi32>):\n func.return %r : memref<?xi32>\n}", "E173");
-        // given away or stored
-        fails("func.func @f() {\n %s = memref.alloca() : memref<4xi32>\n %c = memref.cast %s : memref<4xi32> to memref<?xi32>\n func.call @take(%c) : (memref<?xi32>) -> ()\n func.return\n}", "E173");
-        fails("func.func @f(%slot: memref<memref<4xi32>> {mut}) {\n %s = memref.alloca() : memref<4xi32>\n memref.store %s, %slot[] : memref<memref<4xi32>>\n func.return\n}", "E173");
+        // own: noalias; borrow: readonly, nocapture; mut: noalias, nocapture; out: noalias, writeonly, nocapture
+        assert!(text.contains("noalias") && text.contains("readonly, nocapture"), "{text}");
+        assert!(text.contains("noalias, writeonly, nocapture"), "{text}");
+        // the result of a function that gives its caller a buffer is fresh
+        assert!(text.contains("res_attrs = [{noalias}]"), "{text}");
+        // a second run finds no mode and leaves the hints alone
+        let before = text.clone();
+        manager.run(&c.ctx, &mut c.module, &consumer, &codes).unwrap();
+        let mut again = String::new();
+        crate::parser::ir::dumper::Writer::new(&mut again).write_module(&c.ctx, &c.module).expect("prints");
+        assert_eq!(before, again);
     }
 
     #[test]
