@@ -488,3 +488,49 @@ func.func @in_a_loop(%n: index) {
 //     }
 //     func.return
 // }
+
+// MARK: arrays of buffers, fields with modes of their own
+
+// an array of buffers: each element with a known index is a slot of its own
+func.func @two_buffers(%n: index) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %a = memref.alloc(%n) : memref<?xi32>
+    %b = memref.alloc(%n) : memref<?xi32>
+    %both = memref.alloc() : memref<2xmemref<?xi32>>
+    memref.store %a, %both[%c0] : memref<2xmemref<?xi32>>
+    memref.store %b, %both[%c1] : memref<2xmemref<?xi32>>
+    %x = memref.load %both[%c0] {own} : memref<2xmemref<?xi32>>
+    %y = memref.load %both[%c1] {own} : memref<2xmemref<?xi32>>
+    memref.dealloc %x : memref<?xi32>
+    memref.dealloc %y : memref<?xi32>
+    memref.dealloc %both : memref<2xmemref<?xi32>>
+    func.return
+}
+
+// a struct whose fields have different modes: `a` is taken, `b` is only lent
+func.func private @eat_a(struct<a: memref<?xi32>, b: memref<?xi32>> {own = ["a"], borrow = ["b"]})
+
+func.func @one_each(%n: index) {
+    %x = memref.alloc(%n) : memref<?xi32>
+    %y = memref.alloc(%n) : memref<?xi32>
+    %s = struct.make %x, %y : struct<a: memref<?xi32>, b: memref<?xi32>>
+    func.call @eat_a(%s) : (struct<a: memref<?xi32>, b: memref<?xi32>>) -> ()
+    // `a` went with the call; `b` is still ours to drop
+    %b = struct.extract %s, b {own} : struct<a: memref<?xi32>, b: memref<?xi32>>
+    memref.dealloc %b : memref<?xi32>
+    func.return
+}
+
+// uncomment for E176: the view of %x is stored in %m, which is still used after %x moves
+// func.func @view_in_memory(%n: index) {
+//     %x = memref.alloc(%n) : memref<?xi32>
+//     %s = struct.make %x : struct<a: memref<?xi32>>
+//     %v = struct.extract %s, a : struct<a: memref<?xi32>>
+//     %m = memref.alloc() : memref<memref<?xi32>>
+//     memref.store %v, %m[] : memref<memref<?xi32>>
+//     %q = struct.unpack %s : struct<a: memref<?xi32>>
+//     memref.dealloc %q : memref<?xi32>
+//     memref.dealloc %m : memref<memref<?xi32>>
+//     func.return
+// }

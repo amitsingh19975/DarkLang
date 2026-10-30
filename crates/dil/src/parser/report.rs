@@ -23,7 +23,7 @@ use dark_lang_diagnostics::errors::{
     Diag,
     diganostic_error::{
         AliasInCall, BadOwnershipMode, ConsumeBorrowed, FreeUnowned, MixedOwnership, OutNotInitialized,
-        LoanConflict, EmptySlot, OverwriteOwned, ReturnsLocalView, SlotStillOwns, ReturnsOtherView, OwnershipLeak, ReadUninitialized, StackEscapes, UseAfterMove, WriteThroughBorrow,
+        LoanConflict, EmptySlot, OverwriteOwned, ReturnsLocalView, SlotStillOwns, ReturnsOtherView, ViewOutlives, OwnershipLeak, ReadUninitialized, StackEscapes, UseAfterMove, WriteThroughBorrow,
     },
 };
 
@@ -106,6 +106,8 @@ pub enum Origin {
 pub enum BadMode {
     Both(&'static str, &'static str),
     NotOwnable,
+    /// A mode names a field that holds no buffer, or that the struct does not have.
+    NoSuchField(String),
 }
 
 /// What was found.
@@ -132,9 +134,12 @@ pub enum Kind {
     ReturnsOtherView { value: ValueId, root: ValueId, from: String },
     /// A load from a slot of `value` (`place` says which) that holds no buffer: nothing was stored, or
     /// it was moved out.
-    EmptySlot { value: ValueId, place: String },
+    EmptySlot { value: ValueId, place: String, certain: bool },
     /// `value` goes away (`how`) while its slot `place` still owns a buffer.
     SlotStillOwns { value: ValueId, place: String, how: &'static str },
+    /// `value` is a view of `root`, which this function owns, and it is stored in `container`, which
+    /// outlives the function.
+    ViewOutlives { value: ValueId, root: ValueId, container: ValueId },
     BadMode(BadMode),
     /// Any other diagnostic of the catalog, as it was made: a mapper sees its code and text and may
     /// word it again (a bound that does not hold, an instance that fails).
@@ -169,6 +174,7 @@ impl Kind {
             Kind::ReturnsOtherView { .. } => "ReturnsOtherView",
             Kind::EmptySlot { .. } => "EmptySlot",
             Kind::SlotStillOwns { .. } => "SlotStillOwns",
+            Kind::ViewOutlives { .. } => "ViewOutlives",
             Kind::BadMode(_) => "BadMode",
             Kind::Raw(_) => "Raw",
         }
@@ -446,9 +452,15 @@ fn kind_args(cx: &MapCx<'_>, kind: &Kind) -> Vec<(&'static str, String)> {
             args.push(("value", cx.value_name(*value)));
             args.push(("field", field.clone()));
         }
-        Kind::EmptySlot { value, place } => {
+        Kind::EmptySlot { value, place, certain } => {
             args.push(("value", cx.value_name(*value)));
             args.push(("place", place.clone()));
+            args.push(("state", if *certain { "holds no buffer" } else { "may hold no buffer" }.to_owned()));
+        }
+        Kind::ViewOutlives { value, root, container } => {
+            args.push(("value", cx.value_name(*value)));
+            args.push(("root", cx.value_name(*root)));
+            args.push(("container", cx.value_name(*container)));
         }
         Kind::SlotStillOwns { value, place, how } => {
             args.push(("value", cx.value_name(*value)));
@@ -690,7 +702,12 @@ pub fn render_default(cx: &MapCx<'_>, report: &Report) -> Rendered {
         Kind::FreeUnowned { value } => FreeUnowned::diag(&cx.value_name(*value)),
         Kind::StackEscapes { value, action } => StackEscapes::diag(&cx.value_name(*value), &action_verb(cx, action)),
         Kind::OverwriteOwned { value, field } => OverwriteOwned::diag(&cx.value_name(*value), field),
-        Kind::EmptySlot { value, place } => EmptySlot::diag(&cx.value_name(*value), place),
+        Kind::EmptySlot { value, place, certain } => {
+            EmptySlot::diag(&cx.value_name(*value), place, if *certain { "holds no buffer" } else { "may hold no buffer" })
+        }
+        Kind::ViewOutlives { value, root, container } => {
+            ViewOutlives::diag(&cx.value_name(*value), &cx.value_name(*root), &cx.value_name(*container))
+        }
         Kind::SlotStillOwns { value, place, how } => SlotStillOwns::diag(&cx.value_name(*value), place, how),
         Kind::ReturnsOtherView { value, root, from } => ReturnsOtherView::diag(&cx.value_name(*value), &cx.value_name(*root), from),
         Kind::ReturnsLocalView { value, root, why } => ReturnsLocalView::diag(&cx.value_name(*value), &cx.value_name(*root), why),
@@ -704,6 +721,7 @@ pub fn render_default(cx: &MapCx<'_>, report: &Report) -> Rendered {
         Kind::BadMode(bad) => BadOwnershipMode::diag(&match bad {
             BadMode::Both(a, b) => format!("both {{{a}}} and {{{b}}}"),
             BadMode::NotOwnable => "a mode on a type that is not a memref or a ptr".to_owned(),
+            BadMode::NoSuchField(f) => format!("the field {f} is not one that holds a buffer"),
         }),
     };
     let labels = report

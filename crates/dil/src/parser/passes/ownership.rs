@@ -22,11 +22,20 @@
 //!
 //! Functions are found by name, whole-module: a call to a function that is not here is unchecked.
 //!
+//! # Fields with modes of their own
+//!
+//! A struct parameter or result can give its fields modes: `{own = ["a"], borrow = ["b"]}`; fields not
+//! listed have the mode of the whole (`{own, borrow = ["b"]}`), or none. A call moves the fields the
+//! callee owns out of the caller's struct and lends the others; a function that returns a struct
+//! moves out the fields its result owns. A callee is found by the path its call names, from where the
+//! call is made, so nested modules have names of their own.
+//!
 //! # Buffers in memory
 //!
 //! Memory this function allocates (`memref.alloc`, `memref.alloca`) can hold buffers: a rank 0
-//! `memref<memref<…>>`, one field of a `memref<struct<…>>` (through `memref.field`), or a whole struct of
-//! them. Each such slot is full or empty. `memref.store` moves an owned buffer in (over a full slot is
+//! `memref<memref<…>>`, one field of a `memref<struct<…>>` (through `memref.field`), a whole struct of
+//! them, or the elements of an array (`memref<4xmemref<…>>`, one slot for each index known when
+//! it is used; an index only known at run time may be any). Each such slot is full or empty. `memref.store` moves an owned buffer in (over a full slot is
 //! `E175`); `memref.load` lends it read only by default, `{mut}` lends it exclusively and `{own}` moves it
 //! out; a load from a slot that nothing was stored in on any path is `E179`; freeing the memory, or
 //! returning with it on the frame, while a slot is full is `E180`. A callee given the memory to change
@@ -55,10 +64,11 @@
 //! member is live, so it owns whatever is in it as a whole.
 
 use ahash::{AHashMap, AHashSet};
-use dark_lang_common::{index::Index, value_store::IdentifierId};
+use dark_lang_common::index::Index;
 use crate::parser::report as rep;
 
 use crate::parser::{
+    analysis::SymbolTableInfo,
     ir::{
         attr::AttrValue,
         context::Context,
@@ -150,21 +160,52 @@ struct Sig {
     results: Vec<Option<Mode>>,
     /// For a result that is a view: the parameters it is a view of (`{borrow, from = [0]}`), when written.
     result_from: Vec<Option<Vec<usize>>>,
+    /// The modes of fields of a struct parameter or result (`{own = ["a"], borrow = ["b"]}`): the
+    /// field and its mode. A field not listed has the mode of the whole, if there is one.
+    param_paths: Vec<Vec<(String, Mode)>>,
+    result_paths: Vec<Vec<(String, Mode)>>,
 }
 
-/// The one mode a dictionary names, or why it names several.
-fn mode_of(module: &Module, dict: &AttrValue) -> Result<Option<Mode>, rep::BadMode> {
+/// The mode of the leaf `leaf` of a struct: the most specific field that names it, else the whole.
+fn leaf_mode(paths: &[(String, Mode)], whole: Option<Mode>, leaf: &str) -> Option<Mode> {
+    paths
+        .iter()
+        .filter(|(p, _)| is_under(leaf, p))
+        .max_by_key(|(p, _)| p.len())
+        .map(|(_, m)| *m)
+        .or(whole)
+}
+
+/// What a dictionary says about ownership: the mode of the whole value (`{own}`), and the modes of
+/// fields (`{own = ["a"]}`).
+#[derive(Default, Clone)]
+struct Declared {
+    whole: Option<Mode>,
+    paths: Vec<(String, Mode)>,
+}
+
+/// The mode a dictionary names, or why it names several for the whole.
+fn declared_of(module: &Module, ctx: &Context, dict: &AttrValue) -> Result<Declared, rep::BadMode> {
     let AttrValue::Dict(items, _) = dict else {
-        return Ok(None);
+        return Ok(Declared::default());
     };
-    let mut found: Option<Mode> = None;
-    for (key, _) in items {
+    let mut found = Declared::default();
+    for (key, value) in items {
         let text = module.get_string(*key);
-        if let Some(&(_, mode)) = Mode::KEYS.iter().find(|(k, _)| *k == text) {
-            if let Some(first) = found {
-                return Err(rep::BadMode::Both(first.name(), mode.name()));
+        let Some(&(_, mode)) = Mode::KEYS.iter().find(|(k, _)| *k == text) else { continue };
+        let name = |a: &AttrValue| match a {
+            AttrValue::Str(s, _) => Some(module.get_string(*s).to_owned()),
+            _ => None,
+        };
+        match ctx.get_attr(*value) {
+            Some(AttrValue::List(names, _)) => found.paths.extend(names.iter().filter_map(name).map(|n| (n, mode))),
+            Some(single @ AttrValue::Str(..)) => found.paths.extend(name(single).map(|n| (n, mode))),
+            _ => {
+                if let Some(first) = found.whole {
+                    return Err(rep::BadMode::Both(first.name(), mode.name()));
+                }
+                found.whole = Some(mode);
             }
-            found = Some(mode);
         }
     }
     Ok(found)
@@ -194,12 +235,12 @@ fn froms(module: &Module, ctx: &Context, list: Option<&AttrValue>, len: usize) -
     out
 }
 
-fn modes(module: &Module, list: Option<&AttrValue>, len: usize, bad: &mut Vec<rep::BadMode>) -> Vec<Option<Mode>> {
-    let mut out = vec![None; len];
+fn declared(module: &Module, ctx: &Context, list: Option<&AttrValue>, len: usize, bad: &mut Vec<rep::BadMode>) -> Vec<Declared> {
+    let mut out = vec![Declared::default(); len];
     if let Some(AttrValue::List(items, _)) = list {
         for (i, item) in items.iter().enumerate().take(len) {
-            match mode_of(module, item) {
-                Ok(m) => out[i] = m,
+            match declared_of(module, ctx, item) {
+                Ok(d) => out[i] = d,
                 Err(why) => bad.push(why),
             }
         }
@@ -215,8 +256,8 @@ pub(super) fn parameter_modes(module: &Module, ctx: &Context, func: OpId) -> Opt
     let Some(AttrValue::Type(ty, _)) = m.attr(func, "function_type") else { return None };
     let Some(Type::Func(sig)) = ctx.get_type(ty.base()) else { return None };
     let mut ignored = Vec::new();
-    let modes = modes(module, m.attr(func, "arg_attrs"), sig.inputs.len(), &mut ignored);
-    Some(modes.into_iter().map(|m| m.map(Mode::name)).collect())
+    let modes = declared(module, ctx, m.attr(func, "arg_attrs"), sig.inputs.len(), &mut ignored);
+    Some(modes.into_iter().map(|d| d.whole.map(Mode::name)).collect())
 }
 
 /// The name of the field a `memref.field` views.
@@ -283,11 +324,13 @@ fn symbolic(m: &Matchers<'_>, module: &Module, v: ValueId, depth: u32) -> Off {
     if depth < 8 {
         if let Some(def) = m.defining_op(v) {
             let d = module.op(def);
-            if module.get_string(d.name) == "arith.addi" {
+            let name = module.get_string(d.name);
+            if matches!(name, "arith.addi" | "arith.subi") {
                 if let [a, b] = d.operands.as_slice() {
                     let (x, c) = match (m.const_int(a.value), m.const_int(b.value)) {
+                        (_, Some(c)) if name == "arith.subi" => (a.value, -c),
                         (_, Some(c)) => (a.value, c),
-                        (Some(c), _) => (b.value, c),
+                        (Some(c), _) if name == "arith.addi" => (b.value, c),
                         _ => return symbol(v),
                     };
                     if let Ok(c) = i64::try_from(c) {
@@ -379,10 +422,46 @@ fn window_text(dims: &[Dim]) -> String {
     format!("#{}", dims.iter().map(|d| format!("{}:{}:{}", at(d.offset), show(d.size), show(d.stride))).collect::<Vec<_>>().join(";"))
 }
 
+/// The indices of an element segment (`[1,2]`), with `None` for one only known at run time (`[*]`).
+fn index_of(segment: &str) -> Option<Vec<i64>> {
+    let body = segment.strip_prefix('[')?.strip_suffix(']')?;
+    body.split(',').map(|t| t.trim().parse::<i64>().ok()).collect()
+}
+
+/// Whether the element at `index` is one the window visits: `Some(false)` when it is certainly not.
+fn window_has(dims: &[Dim], index: &[i64]) -> bool {
+    if dims.len() != index.len() {
+        return true;
+    }
+    dims.iter().zip(index).all(|(d, &i)| {
+        let (Some(o), Some(s), Some(t)) = (d.offset, d.size, d.stride) else { return true };
+        if o.base != 0 || t == 0 || s < 0 {
+            return true;
+        }
+        let rel = i - o.k;
+        rel % t == 0 && (0..s).contains(&(rel / t))
+    })
+}
+
 /// A window onto a window is one window onto the buffer: the inner offsets count in the outer steps.
+/// An index into a window is the index into the buffer when the window is known.
 fn compose_windows(path: Path) -> Path {
     let mut out: Path = Vec::with_capacity(path.len());
     for seg in path {
+        if seg.0.starts_with('[') {
+            if let Some(window) = out.last().and_then(|l| window_dims(&l.0)) {
+                let absolute = index_of(&seg.0).and_then(|idx| {
+                    (idx.len() == window.len())
+                        .then(|| window.iter().zip(&idx).map(|(d, &i)| d.offset.filter(|o| o.base == 0).zip(d.stride).and_then(|(o, t)| i.checked_mul(t)?.checked_add(o.k))).collect::<Option<Vec<i64>>>())
+                        .flatten()
+                });
+                *out.last_mut().expect("there is a last") = match absolute {
+                    Some(idx) => (format!("[{}]", idx.iter().map(i64::to_string).collect::<Vec<_>>().join(",")), false),
+                    None => ("[*]".to_owned(), false),
+                };
+                continue;
+            }
+        }
         if let (Some(last), Some(inner)) = (out.last(), window_dims(&seg.0)) {
             if let Some(outer) = window_dims(&last.0) {
                 let dims: Vec<Dim> = outer
@@ -457,7 +536,26 @@ fn paths_overlap(pa: &Path, pb: &Path) -> bool {
             }
             continue;
         }
-        if x.0.starts_with('#') || y.0.starts_with('#') {
+        // element against element: apart when both are known and differ
+        if x.0.starts_with('[') && y.0.starts_with('[') {
+            if let (Some(a), Some(b)) = (index_of(&x.0), index_of(&y.0)) {
+                if a != b {
+                    return false;
+                }
+            }
+            continue;
+        }
+        // an element against a window: apart when the window does not visit it
+        let element_in = |w: &str, e: &str| match (window_dims(w), index_of(e)) {
+            (Some(dims), Some(idx)) => window_has(&dims, &idx),
+            _ => true,
+        };
+        if (x.0.starts_with('#') && y.0.starts_with('[') && !element_in(&x.0, &y.0))
+            || (y.0.starts_with('#') && x.0.starts_with('[') && !element_in(&y.0, &x.0))
+        {
+            return false;
+        }
+        if x.0.starts_with('#') || y.0.starts_with('#') || x.0.starts_with('[') || y.0.starts_with('[') {
             continue;
         }
         if x.0 != y.0 {
@@ -493,7 +591,13 @@ type Loans = Vec<(String, Loan)>;
 
 /// How a message names a slot: `its slot` for the memory itself, else the field.
 fn place_text(key: &str) -> String {
-    if key.is_empty() { "its slot".to_owned() } else { format!("its field {key}") }
+    if key.is_empty() {
+        "its slot".to_owned()
+    } else if key.starts_with('[') {
+        format!("its element {key}")
+    } else {
+        format!("its field {key}")
+    }
 }
 
 /// The fields of a path, as the text a slot is known by.
@@ -604,12 +708,66 @@ fn lent_as(k: Kind, mode: Option<Mode>) -> Kind {
     }
 }
 
+/// A place in memory that holds a buffer (or a struct of them): which memory, the fields and element
+/// to it, and the type held.
+struct Slot {
+    root: ValueId,
+    path: Path,
+    elem: TypeId,
+    /// The memory was allocated by this function: its slots start empty and can be followed.
+    local: bool,
+}
+
+impl Slot {
+    fn text(&self) -> String {
+        path_text(&self.path)
+    }
+
+    /// An element of an array.
+    fn element(&self) -> bool {
+        self.path.last().is_some_and(|(n, _)| n.starts_with('['))
+    }
+
+    /// An element whose index is only known at run time: any of them.
+    fn dynamic(&self) -> bool {
+        self.path.last().is_some_and(|(n, _)| n.starts_with('[') && n.contains('*'))
+    }
+
+    /// The key that stands for every element of the array this is one of.
+    fn summary(&self) -> String {
+        let mut path = self.path.clone();
+        if let Some(last) = path.last_mut() {
+            last.0 = "[*]".to_owned();
+        }
+        path_text(&path)
+    }
+}
+
+/// Whether two slot keys can be the same place: they differ at a field, or at two elements that are
+/// both known.
+fn keys_overlap(a: &str, b: &str) -> bool {
+    for (x, y) in a.split('.').zip(b.split('.')) {
+        if x == y {
+            continue;
+        }
+        if x.starts_with('[') && y.starts_with('[') {
+            match (index_of(x), index_of(y)) {
+                (Some(i), Some(j)) if i != j => return false,
+                _ => continue,
+            }
+        }
+        return false;
+    }
+    true
+}
+
 struct Checks<'a> {
     module: &'a Module,
     ctx: &'a Context,
-    sigs: AHashMap<IdentifierId, Sig>,
-    /// The functions by name, for the callee a message names.
-    funcs: AHashMap<IdentifierId, OpId>,
+    /// The modes of the functions that name any, by function.
+    sigs: AHashMap<OpId, Sig>,
+    /// What a call's callee path names, from where the call is made.
+    symbols: std::sync::Arc<SymbolTableInfo>,
     leaks: bool,
 }
 
@@ -643,23 +801,23 @@ impl Pass for OwnershipVerifyPass {
         if !used {
             return Ok(());
         }
+        // a call names its function by a path from where it is made: nested modules have names of their own
+        let symbols = cx.analysis::<SymbolTableInfo>(target)?;
+        let (module, ctx) = (cx.module(), cx.ctx());
+        let m = Matchers::new(module, ctx);
         let ops = ops_under(module, target);
         let functions: Vec<OpId> = ops.iter().copied().filter(|&o| module.op(o).name == func).collect();
 
         let mut found: Vec<rep::Report> = Vec::new();
         let mut sigs = AHashMap::new();
         for &f in &functions {
-            let data = module.op(f);
-            if !data.sym_name.is_valid() {
-                continue;
-            }
             let Some(AttrValue::Type(ty, _)) = m.attr(f, "function_type") else { continue };
             let Some(Type::Func(sig)) = ctx.get_type(ty.base()) else { continue };
             let mut bad = Vec::new();
-            let params = modes(module, m.attr(f, "arg_attrs"), sig.inputs.len(), &mut bad);
-            let results = modes(module, m.attr(f, "res_attrs"), sig.outputs.len(), &mut bad);
-            for (mode, ty) in params.iter().zip(&sig.inputs).chain(results.iter().zip(&sig.outputs)) {
-                let fits = match mode {
+            let params = declared(module, ctx, m.attr(f, "arg_attrs"), sig.inputs.len(), &mut bad);
+            let results = declared(module, ctx, m.attr(f, "res_attrs"), sig.outputs.len(), &mut bad);
+            for (d, ty) in params.iter().zip(&sig.inputs).chain(results.iter().zip(&sig.outputs)) {
+                let fits = match d.whole {
                     Some(Mode::Out) => ownable(ctx, ty.base()),
                     Some(_) => ownable(ctx, ty.base()) || holds(module, ctx, ty.base()),
                     None => true,
@@ -667,19 +825,36 @@ impl Pass for OwnershipVerifyPass {
                 if !fits {
                     bad.push(rep::BadMode::NotOwnable);
                 }
+                // a field has to be one the struct has, and hold a buffer
+                if !d.paths.is_empty() {
+                    let mut leaves = Vec::new();
+                    leaf_paths(module, ctx, *ty, "", &mut leaves, 0);
+                    for (path, _) in &d.paths {
+                        if !leaves.iter().any(|l| is_under(l, path)) {
+                            bad.push(rep::BadMode::NoSuchField(path.clone()));
+                        }
+                    }
+                }
             }
             for why in bad {
                 found.push(rep::Report { kind: rep::Kind::BadMode(why), primary: PassLoc::Op(f), labels: Vec::new() });
             }
-            if params.iter().chain(&results).any(Option::is_some) {
+            if params.iter().chain(&results).any(|d| d.whole.is_some() || !d.paths.is_empty()) {
                 let result_from = froms(module, ctx, m.attr(f, "res_attrs"), sig.outputs.len());
-                sigs.insert(data.sym_name, Sig { params, results, result_from });
+                sigs.insert(
+                    f,
+                    Sig {
+                        params: params.iter().map(|d| d.whole).collect(),
+                        results: results.iter().map(|d| d.whole).collect(),
+                        result_from,
+                        param_paths: params.into_iter().map(|d| d.paths).collect(),
+                        result_paths: results.into_iter().map(|d| d.paths).collect(),
+                    },
+                );
             }
         }
 
-        let funcs: AHashMap<IdentifierId, OpId> =
-            functions.iter().filter(|&&f| module.op(f).sym_name.is_valid()).map(|&f| (module.op(f).sym_name, f)).collect();
-        let checks = Checks { module, ctx, sigs, funcs, leaks: self.leaks };
+        let checks = Checks { module, ctx, sigs, symbols, leaks: self.leaks };
         for &f in &functions {
             checks.function(f, &mut found);
         }
@@ -730,6 +905,10 @@ struct State {
     /// The slots of memory this function allocated that may hold an owned buffer, by the memory and the
     /// path of the field (`""` for the memory itself), with where the buffer was stored.
     slots: AHashMap<(ValueId, String), Moved>,
+    /// The slots that may hold nothing: empty from the allocation, or since the buffer was moved out.
+    maybe_empty: AHashSet<(ValueId, String)>,
+    /// The slots (of an array) known to hold a view that is not owned: not empty, not full.
+    viewed: AHashSet<(ValueId, String)>,
     /// Memory whose slots are not followed any more: it was given away, or lent to be changed.
     opaque: AHashSet<ValueId>,
 }
@@ -746,6 +925,8 @@ impl State {
         for (k, m) in &other.slots {
             self.slots.entry(k.clone()).or_insert_with(|| m.clone());
         }
+        self.maybe_empty.extend(other.maybe_empty.iter().cloned());
+        self.viewed.extend(other.viewed.iter().cloned());
         self.opaque.extend(other.opaque.iter().copied());
         self.live.extend(other.live.iter().copied());
         self.uninit.extend(other.uninit.iter().copied());
@@ -842,7 +1023,7 @@ impl Checks<'_> {
             match self.module.get_string(d.name) {
                 "memref.load" | "memref.dim" | "memref.copy" => i == 0,
                 "func.call" => {
-                    let mode = self.callee(op).and_then(|c| self.sigs.get(&c)).and_then(|s| s.params.get(i).copied().flatten());
+                    let mode = self.sig_of(op).and_then(|s| s.params.get(i).copied().flatten());
                     mode == Some(Mode::Borrow)
                 }
                 "memref.cast" | "memref.field" | "memref.subview" => {
@@ -853,55 +1034,100 @@ impl Checks<'_> {
         })
     }
 
+    /// The operands of the ops that end a region by yielding or forwarding (`scf.yield`, `scf.condition`),
+    /// one list per such op in the region's blocks.
+    fn exit_operands(&self, op: OpId, region: usize) -> Vec<Vec<ValueId>> {
+        let module = self.module;
+        let Some(&r) = module.op(op).regions.get(region) else { return Vec::new() };
+        let mut found = Vec::new();
+        for &b in module.region(r).blocks.iter() {
+            let t = module.block_tail(b);
+            if t.is_valid() && is_region_exit(module.get_string(module.op(t).name)) {
+                found.push(module.op(t).operands.iter().map(|u| u.value).collect());
+            }
+        }
+        found
+    }
+
     /// The values that flow from one place to another through a structured op: what a loop is given
     /// to what its body receives, what the body yields to what the loop returns and receives next time.
     fn region_flow(&self, op: OpId) -> Vec<(ValueId, ValueId)> {
         let module = self.module;
         let data = module.op(op);
-        let first = |region: usize| data.regions.get(region).and_then(|r| module.region(*r).blocks.first().copied());
-        let tail_operands = |b: BlockId| -> Vec<ValueId> {
-            let t = module.block_tail(b);
-            if t.is_valid() { module.op(t).operands.iter().map(|u| u.value).collect() } else { Vec::new() }
-        };
+        let entry = |region: usize| data.regions.get(region).and_then(|r| module.region(*r).blocks.first().copied());
         let mut pairs = Vec::new();
         match module.get_string(data.name) {
             "scf.for" | "affine.for" => {
-                let (Some(body), n) = (first(0), data.results.len()) else { return pairs };
+                let (Some(body), n) = (entry(0), data.results.len()) else { return pairs };
                 let args = &module.block(body).args;
                 let inits = data.operands.len().saturating_sub(n);
-                let yielded = tail_operands(body);
+                let exits = self.exit_operands(op, 0);
                 for i in 0..n {
                     let (Some(init), Some(arg), Some(&(res, _))) = (data.operands.get(inits + i), args.get(1 + i), data.results.get(i)) else { continue };
                     pairs.push((init.value, *arg));
                     pairs.push((init.value, res));
-                    if let Some(&y) = yielded.get(i) {
-                        pairs.push((y, res));
-                        pairs.push((y, *arg));
+                    for y in exits.iter().filter_map(|e| e.get(i)) {
+                        pairs.push((*y, res));
+                        pairs.push((*y, *arg));
                     }
                 }
             }
             "scf.while" => {
-                let (Some(before), Some(after)) = (first(0), first(1)) else { return pairs };
+                let (Some(before), Some(after)) = (entry(0), entry(1)) else { return pairs };
                 let (bargs, aargs) = (&module.block(before).args, &module.block(after).args);
                 for (init, arg) in data.operands.iter().zip(bargs) {
                     pairs.push((init.value, *arg));
                 }
-                let forwarded = tail_operands(before);
-                for (i, f) in forwarded.iter().skip(1).enumerate() {
-                    if let Some(a) = aargs.get(i) {
-                        pairs.push((*f, *a));
-                    }
-                    if let Some(&(r, _)) = data.results.get(i) {
-                        pairs.push((*f, r));
+                for forwarded in self.exit_operands(op, 0) {
+                    for (i, f) in forwarded.iter().skip(1).enumerate() {
+                        if let Some(a) = aargs.get(i) {
+                            pairs.push((*f, *a));
+                        }
+                        if let Some(&(r, _)) = data.results.get(i) {
+                            pairs.push((*f, r));
+                        }
                     }
                 }
-                for (y, arg) in tail_operands(after).iter().zip(bargs) {
-                    pairs.push((*y, *arg));
+                for yielded in self.exit_operands(op, 1) {
+                    for (y, arg) in yielded.iter().zip(bargs) {
+                        pairs.push((*y, *arg));
+                    }
                 }
             }
             _ => {}
         }
         pairs
+    }
+
+    /// The loans a view that a call returns holds: one on everything the callee was lent that the
+    /// result can be a view of (all of the arguments unless the result says `from`). A loan is
+    /// exclusive when the argument was lent `{mut}` and the result is `{mut}` too.
+    fn call_loans(&self, flow: &Flow, op: OpId, result: usize, result_mut: bool) -> Vec<Loan> {
+        let module = self.module;
+        let d = module.op(op);
+        let sig = self.sig_of(op);
+        let from = sig.and_then(|s| s.result_from.get(result).cloned().flatten());
+        let mut found = Vec::new();
+        for (j, u) in d.operands.iter().enumerate() {
+            if from.as_ref().is_some_and(|f| !f.contains(&j)) {
+                continue;
+            }
+            let pm = sig.and_then(|s| s.params.get(j).copied().flatten());
+            let vty = module.value(u.value).ty;
+            if matches!(pm, Some(Mode::Own | Mode::Out)) || !(ownable(self.ctx, vty.base()) || holds(module, self.ctx, vty)) {
+                continue;
+            }
+            let exclusive = pm == Some(Mode::Mut) && result_mut;
+            match flow.loans.get(&u.value) {
+                // a view brings its own loans: what the result is a view of is what that is a view of
+                Some(held) => found.extend(held.iter().map(|(_, l)| l.clone())),
+                None => {
+                    let (root, path) = flow.place(module, self.ctx, u.value);
+                    found.push(Loan { root, path, exclusive });
+                }
+            }
+        }
+        found
     }
 
     /// How `memref.load` holds the buffer it loads: `{own}` moves it out of the slot, `{mut}` lends it
@@ -917,17 +1143,47 @@ impl Checks<'_> {
         }
     }
 
-    /// A rank 0 slot that holds a buffer, or a struct of them, in memory this function allocated: that
-    /// memory and the fields to the slot, and the type held. Memory from anywhere else is not followed.
-    fn slot_place(&self, v: ValueId) -> Option<(ValueId, Path, TypeId)> {
+    /// The text of an element index: `[1,2]` when every index is a constant, `[*]` when one is only
+    /// known at run time.
+    fn index_text(&self, indices: &[ValueId]) -> String {
+        let m = Matchers::new(self.module, self.ctx);
+        let known: Option<Vec<i64>> = indices.iter().map(|&i| m.const_int(i).and_then(|k| i64::try_from(k).ok())).collect();
+        match known {
+            Some(k) => format!("[{}]", k.iter().map(i64::to_string).collect::<Vec<_>>().join(",")),
+            None => "[*]".to_owned(),
+        }
+    }
+
+    /// The slot a `memref.load` or `memref.store` through `container[indices]` names, when it holds a
+    /// buffer or a struct of them: a rank 0 memref (or a field of one), or one element of an array.
+    fn slot_of(&self, container: ValueId, indices: &[ValueId]) -> Option<Slot> {
         let module = self.module;
-        let Some(Type::Memref { elem, dims, .. }) = self.ctx.get_type(module.value(v).ty.base()) else { return None };
-        if !dims.is_empty() || !(ownable(self.ctx, elem.base()) || holds(module, self.ctx, *elem)) {
+        let Some(Type::Memref { elem, dims, .. }) = self.ctx.get_type(module.value(container).ty.base()) else { return None };
+        if dims.len() != indices.len() || !(ownable(self.ctx, elem.base()) || holds(module, self.ctx, *elem)) {
             return None;
         }
-        let (root, path) = place_of(module, self.ctx, v);
-        let def = Matchers::new(module, self.ctx).defining_op(root)?;
-        matches!(module.get_string(module.op(def).name), "memref.alloc" | "memref.alloca").then_some((root, path, *elem))
+        let (root, mut path) = place_of(module, self.ctx, container);
+        if !indices.is_empty() {
+            path.push((self.index_text(indices), false));
+            path = compose_windows(path);
+        }
+        let local = Matchers::new(module, self.ctx)
+            .defining_op(root)
+            .is_some_and(|d| matches!(module.get_string(module.op(d).name), "memref.alloc" | "memref.alloca"));
+        Some(Slot { root, path, elem: *elem, local })
+    }
+
+    /// The slots of a freshly allocated memory that can hold buffers: its memory and one key for each
+    /// buffer in it (an array has the one key that stands for every element).
+    fn container_keys(&self, r: ValueId) -> Option<(ValueId, Vec<String>)> {
+        let module = self.module;
+        let Some(Type::Memref { elem, dims, .. }) = self.ctx.get_type(module.value(r).ty.base()) else { return None };
+        if !(ownable(self.ctx, elem.base()) || holds(module, self.ctx, *elem)) {
+            return None;
+        }
+        let leaves = self.slot_leaves(*elem);
+        let keys = if dims.is_empty() { leaves } else { leaves.iter().map(|p| join("[*]", p)).collect() };
+        Some((r, keys))
     }
 
     /// The buffers a type held in a slot is made of, as paths from the slot.
@@ -1117,16 +1373,18 @@ impl Checks<'_> {
         }
     }
 
-    fn callee(&self, op: OpId) -> Option<IdentifierId> {
+    /// The function a call names, when it is defined here: the path is looked up from the call, so a
+    /// name in a nested module is the one of that module.
+    fn callee_op(&self, op: OpId) -> Option<OpId> {
         match Matchers::new(self.module, self.ctx).attr(op, "callee")? {
-            AttrValue::SymbolRef(path, _) => path.last().copied(),
+            AttrValue::SymbolRef(path, _) => self.symbols.resolve_from(self.module, op, path),
             _ => None,
         }
     }
 
-    /// The function a call names, when it is defined here.
-    fn callee_op(&self, op: OpId) -> Option<OpId> {
-        self.callee(op).and_then(|name| self.funcs.get(&name).copied())
+    /// The modes of the function a call names, when it has any.
+    fn sig_of(&self, op: OpId) -> Option<&Sig> {
+        self.callee_op(op).and_then(|f| self.sigs.get(&f))
     }
 
     /// What `op` does with the value at operand `index` when it takes it away; `None` for a branch
@@ -1163,7 +1421,7 @@ impl Checks<'_> {
         let [region] = data.regions.as_slice() else { return };
         let blocks: Vec<BlockId> = module.region(*region).blocks.to_vec();
         let Some(&entry) = blocks.first() else { return };
-        let sig = self.sigs.get(&data.sym_name).cloned().unwrap_or_default();
+        let sig = self.sigs.get(&f).cloned().unwrap_or_default();
 
         // where each value is used, for telling a view that is only read from one that is written
         let mut uses: AHashMap<ValueId, Vec<(OpId, Option<usize>)>> = AHashMap::new();
@@ -1179,18 +1437,35 @@ impl Checks<'_> {
 
         // what each value is, and where that started
         let mut flow = Flow::default();
-        for (arg, (mode, ty)) in module.block(entry).args.iter().zip(sig.params.iter().zip(self.param_types(f))) {
-            if let Some(mode) = mode {
-                let kind = Kind::of(*mode);
-                flow.kinds.insert(*arg, kind);
-                flow.origin.insert(*arg, (PassLoc::Value(*arg), rep::Origin::Param { mode: mode.name(), func: f }));
-                if let Some(ty) = ty {
-                    let mut paths = Vec::new();
-                    leaf_paths(module, self.ctx, ty, "", &mut paths, 0);
-                    if holds(module, self.ctx, ty) {
-                        flow.leaves.insert(*arg, paths.into_iter().map(|p| (p, kind)).collect());
-                    }
+        for (index, (arg, ty)) in module.block(entry).args.iter().zip(self.param_types(f)).enumerate() {
+            let whole = sig.params.get(index).copied().flatten();
+            let paths: &[(String, Mode)] = sig.param_paths.get(index).map_or(&[], |p| p.as_slice());
+            let Some(ty) = ty else { continue };
+            if whole.is_none() && paths.is_empty() {
+                continue;
+            }
+            let label = whole.or(paths.first().map(|(_, m)| *m)).map_or("", Mode::name);
+            let why = rep::Origin::Param { mode: label, func: f };
+            if holds(module, self.ctx, ty) {
+                // a struct: the mode of each buffer in it is the most specific one that names it
+                let mut found = Vec::new();
+                leaf_paths(module, self.ctx, ty, "", &mut found, 0);
+                let leaves: Leaves = found.into_iter().filter_map(|p| leaf_mode(paths, whole, &p).map(|m| (p, Kind::of(m)))).collect();
+                let kind = if leaves.iter().any(|(_, k)| *k == Kind::Owned) {
+                    Kind::Owned
+                } else if leaves.iter().any(|(_, k)| *k == Kind::Borrowed) {
+                    Kind::Borrowed
+                } else {
+                    Kind::Exclusive
+                };
+                if !leaves.is_empty() {
+                    flow.kinds.insert(*arg, kind);
+                    flow.origin.insert(*arg, (PassLoc::Value(*arg), why));
+                    flow.leaves.insert(*arg, leaves);
                 }
+            } else if let Some(mode) = whole {
+                flow.kinds.insert(*arg, Kind::of(mode));
+                flow.origin.insert(*arg, (PassLoc::Value(*arg), why));
             }
         }
         let nested = ops_under(module, f);
@@ -1221,45 +1496,46 @@ impl Checks<'_> {
                             }
                         }
                         "func.call" => {
-                            let sig = self.callee(op).and_then(|c| self.sigs.get(&c));
+                            let sig = self.sig_of(op);
                             for (i, &(r, _)) in d.results.iter().enumerate() {
-                                if let Some(Some(mode)) = sig.map(|s| s.results.get(i).copied().flatten()) {
-                                    let why = rep::Origin::CallResult { callee: self.callee_op(op), mode: mode.name() };
-                                    flow.kind(r, Kind::of(mode), PassLoc::Op(op), why);
-                                    // a view the callee returns is taken from what it was lent
+                                let whole = sig.and_then(|s| s.results.get(i).copied().flatten());
+                                let paths: &[(String, Mode)] = sig.and_then(|s| s.result_paths.get(i)).map_or(&[], |p| p.as_slice());
+                                if whole.is_none() && paths.is_empty() {
+                                    continue;
+                                }
+                                let ty = module.value(r).ty;
+                                // each buffer in the result, with its mode
+                                let mut modes: Vec<(String, Mode)> = Vec::new();
+                                if holds(module, self.ctx, ty) {
+                                    let mut found = Vec::new();
+                                    leaf_paths(module, self.ctx, ty, "", &mut found, 0);
+                                    modes = found.into_iter().filter_map(|p| leaf_mode(paths, whole, &p).map(|m| (p, m))).collect();
+                                } else if let Some(m) = whole {
+                                    modes.push((String::new(), m));
+                                }
+                                if modes.is_empty() {
+                                    continue;
+                                }
+                                let kind = if modes.iter().any(|(_, m)| *m == Mode::Own) {
+                                    Kind::Owned
+                                } else if modes.iter().any(|(_, m)| *m == Mode::Borrow) {
+                                    Kind::Borrowed
+                                } else {
+                                    Kind::of(modes[0].1)
+                                };
+                                let shown = whole.or(paths.first().map(|(_, m)| *m)).map_or("", Mode::name);
+                                flow.kind(r, kind, PassLoc::Op(op), rep::Origin::CallResult { callee: self.callee_op(op), mode: shown });
+                                if holds(module, self.ctx, ty) {
+                                    flow.set_leaves(r, modes.iter().map(|(p, m)| (p.clone(), Kind::of(*m))).collect());
+                                }
+                                // a view the callee returns is taken from what it was lent
+                                let mut held: Loans = Vec::new();
+                                for (path, mode) in &modes {
                                     if matches!(mode, Mode::Borrow | Mode::Mut) {
-                                        let params = sig.map(|s| s.params.clone()).unwrap_or_default();
-                                        let from = sig.and_then(|s| s.result_from.get(i).cloned().flatten());
-                                        let mut held: Loans = Vec::new();
-                                        for (j, u) in d.operands.iter().enumerate() {
-                                            // a result that says which parameters it is a view of holds only those
-                                            if from.as_ref().is_some_and(|f| !f.contains(&j)) {
-                                                continue;
-                                            }
-                                            let pm = params.get(j).copied().flatten();
-                                            let vty = module.value(u.value).ty;
-                                            if matches!(pm, Some(Mode::Own | Mode::Out)) || !(ownable(self.ctx, vty.base()) || holds(module, self.ctx, vty)) {
-                                                continue;
-                                            }
-                                            let loan = match flow.loans.get(&u.value).and_then(|l| l.first()) {
-                                                Some((_, l)) => l.clone(),
-                                                None => {
-                                                    let (root, path) = flow.place(module, self.ctx, u.value);
-                                                    Loan { root, path, exclusive: pm == Some(Mode::Mut) && mode == Mode::Mut }
-                                                }
-                                            };
-                                            held.push((String::new(), loan));
-                                        }
-                                        let from = d.operands.first().map(|u| u.value);
-                                        flow.set_loans(r, from, held);
-                                    }
-                                    let ty = self.module.value(r).ty;
-                                    if holds(module, self.ctx, ty) {
-                                        let mut paths = Vec::new();
-                                        leaf_paths(module, self.ctx, ty, "", &mut paths, 0);
-                                        flow.set_leaves(r, paths.into_iter().map(|p| (p, Kind::of(mode))).collect());
+                                        held.extend(self.call_loans(&flow, op, i, *mode == Mode::Mut).into_iter().map(|l| (path.clone(), l)));
                                     }
                                 }
+                                flow.set_loans(r, d.operands.first().map(|u| u.value), held);
                             }
                         }
                         // the lifetime is given up: what is left is a view that is never freed
@@ -1293,41 +1569,84 @@ impl Checks<'_> {
                                 }
                             }
                         }
-                        // a buffer loaded from a slot of memory allocated here: borrowed from the slot, or moved out
+                        // a buffer loaded from memory: borrowed from the slot, or moved out of it
                         "memref.load" => {
-                            let (Some(u), Some(&(r, _))) = (d.operands.first(), d.results.first()) else { continue };
-                            let Some((root, base, _)) = self.slot_place(u.value) else { continue };
-                            if !matches!(flow.kinds.get(&root), Some(Kind::Owned | Kind::Stack)) {
+                            let operands: Vec<ValueId> = d.operands.iter().map(|u| u.value).collect();
+                            let (Some(&container), Some(&(r, _))) = (operands.first(), d.results.first()) else { continue };
+                            let Some(slot) = self.slot_of(container, &operands[1..]) else { continue };
+                            let Some(&root_kind) = flow.kinds.get(&slot.root) else { continue };
+                            if !matches!(root_kind, Kind::Owned | Kind::Stack | Kind::Borrowed | Kind::Exclusive) {
                                 continue;
                             }
                             let mode = self.load_mode(op);
+                            // memory that is someone else's is not emptied: what is loaded from it is a view
+                            let ours = matches!(root_kind, Kind::Owned | Kind::Stack);
                             let kind = match mode {
-                                Mode::Own => Kind::Owned,
-                                Mode::Mut => Kind::Exclusive,
+                                Mode::Own if ours => Kind::Owned,
+                                Mode::Mut if root_kind != Kind::Borrowed => Kind::Exclusive,
                                 _ => Kind::Borrowed,
                             };
-                            let why = rep::Origin::Slot { from: u.value, mode: kind.label() };
+                            let why = rep::Origin::Slot { from: container, mode: kind.label() };
                             let rty = module.value(r).ty;
-                            let exclusive = mode == Mode::Mut;
-                            if ownable(self.ctx, rty.base()) {
-                                flow.kind(r, kind, PassLoc::Op(op), why);
-                                if mode != Mode::Own {
-                                    flow.set_loans(r, Some(u.value), vec![(String::new(), Loan { root, path: base, exclusive })]);
-                                }
+                            let exclusive = kind == Kind::Exclusive;
+                            let base = slot.text();
+                            let in_memory: Loans = flow.loans.get(&slot.root).cloned().unwrap_or_default();
+                            let stored = |leaf: &str| -> Vec<Loan> {
+                                let key = join(&base, leaf);
+                                in_memory
+                                    .iter()
+                                    .filter(|(k, _)| k.strip_prefix('@').is_some_and(|k| keys_overlap(k, &key)))
+                                    .map(|(_, l)| l.clone())
+                                    .collect()
+                            };
+                            let paths: Vec<String> = if ownable(self.ctx, rty.base()) {
+                                vec![String::new()]
                             } else if holds(module, self.ctx, rty) {
-                                let paths = self.slot_leaves(rty);
-                                if kind == Kind::Owned {
-                                    flow.kind(r, Kind::Owned, PassLoc::Op(op), why);
-                                }
+                                self.slot_leaves(rty)
+                            } else {
+                                continue;
+                            };
+                            if ownable(self.ctx, rty.base()) || kind == Kind::Owned {
+                                flow.kind(r, kind, PassLoc::Op(op), why.clone());
+                            }
+                            if !ownable(self.ctx, rty.base()) {
+                                flow.kind(r, kind, PassLoc::Op(op), why);
                                 flow.set_leaves(r, paths.iter().map(|p| (p.clone(), kind)).collect());
-                                if mode != Mode::Own {
-                                    let held = paths
-                                        .iter()
-                                        .map(|p| (p.clone(), Loan { root, path: base.iter().cloned().chain(segments(p)).collect(), exclusive }))
-                                        .collect();
-                                    flow.set_loans(r, Some(u.value), held);
+                            }
+                            // a view of the slot, and of what was stored in it if that was a view
+                            let mut held: Loans = Vec::new();
+                            for p in &paths {
+                                if kind != Kind::Owned {
+                                    held.push((p.clone(), Loan { root: slot.root, path: slot.path.iter().cloned().chain(segments(p)).collect(), exclusive }));
+                                }
+                                held.extend(stored(p).into_iter().map(|l| (p.clone(), l)));
+                            }
+                            flow.set_loans(r, Some(container), held);
+                        }
+                        // a view stored in memory: the memory holds its loan for as long as it lives
+                        "memref.store" => {
+                            let operands: Vec<ValueId> = d.operands.iter().map(|u| u.value).collect();
+                            let (Some(&v), Some(&container)) = (operands.first(), operands.get(1)) else { continue };
+                            let Some(slot) = self.slot_of(container, &operands[2..]) else { continue };
+                            let mut brought: Loans = flow.loans.get(&v).cloned().unwrap_or_default();
+                            if brought.is_empty() {
+                                if let Some(&k @ (Kind::Borrowed | Kind::Exclusive)) = flow.kinds.get(&v) {
+                                    let (root, path) = flow.place(module, self.ctx, v);
+                                    brought.push((String::new(), Loan { root, path, exclusive: k == Kind::Exclusive }));
                                 }
                             }
+                            if brought.is_empty() {
+                                continue;
+                            }
+                            let base = slot.text();
+                            let mut merged = flow.loans.get(&slot.root).cloned().unwrap_or_default();
+                            for (leaf, l) in brought {
+                                let key = format!("@{}", join(&base, &leaf));
+                                if !merged.iter().any(|(k, m)| *k == key && *m == l) {
+                                    merged.push((key, l));
+                                }
+                            }
+                            flow.set_loans(slot.root, None, merged);
                         }
                         "memref.cast" => {
                             if let (Some(u), Some(&(r, _))) = (d.operands.first(), d.results.first()) {
@@ -1362,81 +1681,22 @@ impl Checks<'_> {
         }
         let Flow { kinds, leaves, origin, loans, parent, .. } = flow;
 
-        // where the blocks lead
-        let mut preds: AHashMap<BlockId, Vec<BlockId>> = AHashMap::new();
-        for &b in &blocks {
-            let tail = module.block_tail(b);
-            if tail.is_valid() {
-                for succ in &module.op(tail).successors {
-                    preds.entry(succ.block).or_default().push(b);
-                }
-            }
-        }
-
         let mut start = State::default();
         for (arg, mode) in module.block(entry).args.iter().zip(&sig.params) {
-            match mode {
-                Some(Mode::Own) => {
-                    start.live.insert(*arg);
-                }
-                Some(Mode::Out) => {
-                    start.uninit.insert(*arg);
-                }
-                _ => {}
+            if kinds.get(arg) == Some(&Kind::Owned) {
+                start.live.insert(*arg);
+            }
+            if *mode == Some(Mode::Out) {
+                start.uninit.insert(*arg);
             }
         }
 
-        let env = Env { checks: self, kinds: &kinds, leaves: &leaves, origin: &origin, sig: &sig };
-        let mut outs: AHashMap<BlockId, State> = AHashMap::new();
-        let mut ins: AHashMap<BlockId, State> = AHashMap::new();
-        let mut changed = true;
-        let mut rounds = 0;
-        while changed && rounds < 64 {
-            changed = false;
-            rounds += 1;
-            for &b in &blocks {
-                let mut state = State::default();
-                let mut reached = b == entry;
-                if b == entry {
-                    state = start.clone();
-                }
-                for p in preds.get(&b).into_iter().flatten() {
-                    if let Some(o) = outs.get(p) {
-                        state.join(o);
-                        reached = true;
-                    }
-                }
-                if !reached {
-                    continue;
-                }
-                for arg in &module.block(b).args {
-                    if kinds.get(arg) == Some(&Kind::Owned) {
-                        state.live.insert(*arg);
-                    }
-                }
-                ins.insert(b, state.clone());
-                let mut scratch = Vec::new();
-                for op in module.block_ops(b) {
-                    env.step(op, &mut state, &mut scratch);
-                }
-                if outs.get(&b) != Some(&state) {
-                    outs.insert(b, state);
-                    changed = true;
-                }
-            }
-        }
-
-        // report once, with the states that settled
-        for &b in &blocks {
-            let Some(mut state) = ins.remove(&b) else { continue };
-            for op in module.block_ops(b) {
-                env.step(op, &mut state, out);
-            }
-        }
+        let env = Env { checks: self, kinds: &kinds, leaves: &leaves, loans: &loans, origin: &origin, sig: &sig };
+        let run = env.run_cfg(&blocks, &start, Some(out));
         // a block that takes an owned value must be given one on every path into it
         for &b in &blocks {
             let tail = module.block_tail(b);
-            if !tail.is_valid() || !ins.contains_key(&b) && b != entry {
+            if !tail.is_valid() || !run.reached.contains(&b) {
                 continue;
             }
             for succ in &module.op(tail).successors {
@@ -1470,47 +1730,8 @@ impl Checks<'_> {
         if loans.is_empty() {
             return;
         }
-        let module = self.module;
         let scan = LoanScan { c: self, kinds, loans, parent, origin, sig, params };
-        let live_out = |b: BlockId, live_in: &AHashMap<BlockId, AHashSet<ValueId>>| -> AHashSet<ValueId> {
-            let tail = module.block_tail(b);
-            let mut live = AHashSet::new();
-            if tail.is_valid() {
-                for succ in &module.op(tail).successors {
-                    if let Some(l) = live_in.get(&succ.block) {
-                        live.extend(l.iter().copied());
-                    }
-                }
-            }
-            live
-        };
-        let mut live_in: AHashMap<BlockId, AHashSet<ValueId>> = AHashMap::new();
-        for _ in 0..64 {
-            let mut changed = false;
-            for &b in blocks.iter().rev() {
-                let mut live = live_out(b, &live_in);
-                let ops: Vec<OpId> = module.block_ops(b).collect();
-                scan.ops(&ops, &mut live, None);
-                for arg in &module.block(b).args {
-                    live.remove(arg);
-                }
-                if live_in.get(&b) != Some(&live) {
-                    live_in.insert(b, live);
-                    changed = true;
-                }
-            }
-            if !changed {
-                break;
-            }
-        }
-        for &b in blocks {
-            let ops: Vec<OpId> = module.block_ops(b).collect();
-            let mut live = live_out(b, &live_in);
-            let mut found: Vec<rep::Report> = Vec::new();
-            scan.ops(&ops, &mut live, Some(&mut found));
-            found.reverse();
-            out.extend(found);
-        }
+        scan.cfg(blocks, &AHashSet::new(), Some((out, true)));
     }
 
     /// The memory `op` uses, and how: shared (read, borrowed) or exclusive (written, moved, freed, lent mutably).
@@ -1523,12 +1744,31 @@ impl Checks<'_> {
             let value = *operands.get(index)?;
             Some(Access { value, index, place: place_with(loans, module, self.ctx, value), exclusive, what })
         };
+        // through `container[indices]`: the element when the memory is an array
+        let element = |container: usize, from: usize, exclusive: bool, what: &'static str| -> Option<Access> {
+            let value = *operands.get(container)?;
+            let mut place = place_with(loans, module, self.ctx, value);
+            let indices = operands.get(from..).unwrap_or(&[]);
+            if !indices.is_empty() {
+                place.1.push((self.index_text(indices), false));
+                place.1 = compose_windows(place.1);
+            }
+            Some(Access { value, index: container, place, exclusive, what })
+        };
         let owned = |i: usize| operands.get(i).is_some_and(|v| kinds.get(v) == Some(&Kind::Owned));
         let mut found: Vec<Option<Access>> = Vec::new();
         match name {
             "func.call" => {
-                let sig = self.callee(op).and_then(|c| self.sigs.get(&c));
+                let sig = self.sig_of(op);
                 for i in 0..operands.len() {
+                    // a struct with modes on its fields: exclusive if the callee takes or changes any of them
+                    if let Some(paths) = sig.and_then(|s| s.param_paths.get(i)).filter(|p| !p.is_empty()) {
+                        let whole = sig.and_then(|s| s.params.get(i).copied().flatten());
+                        let takes = paths.iter().map(|(_, m)| *m).chain(whole).any(|m| m == Mode::Own);
+                        let changes = paths.iter().map(|(_, m)| *m).chain(whole).any(|m| matches!(m, Mode::Mut | Mode::Out));
+                        found.push(if takes { at(i, true, "moved") } else if changes { at(i, true, "written") } else { at(i, false, "read") });
+                        continue;
+                    }
                     found.push(match sig.and_then(|s| s.params.get(i).copied().flatten()) {
                         Some(Mode::Own) => at(i, true, "moved"),
                         Some(Mode::Mut | Mode::Out) => at(i, true, "written"),
@@ -1537,13 +1777,13 @@ impl Checks<'_> {
                 }
             }
             "memref.load" => found.push(match self.load_mode(op) {
-                Mode::Own => at(0, true, "moved"),
-                Mode::Mut => at(0, true, "lent mutably"),
-                _ => at(0, false, "read"),
+                Mode::Own => element(0, 1, true, "moved"),
+                Mode::Mut => element(0, 1, true, "lent mutably"),
+                _ => element(0, 1, false, "read"),
             }),
             "memref.store" => {
                 found.push(if owned(0) { at(0, true, "moved") } else { at(0, false, "read") });
-                found.push(at(1, true, "written"));
+                found.push(element(1, 2, true, "written"));
             }
             "memref.copy" => {
                 found.push(at(0, false, "read"));
@@ -1635,10 +1875,75 @@ impl LoanScan<'_, '_> {
         }
     }
 
-    fn block_ops(&self, region: usize, op: OpId) -> Option<(Vec<OpId>, Vec<ValueId>)> {
+    fn region_blocks(&self, op: OpId, region: usize) -> Vec<BlockId> {
         let module = self.c.module;
-        let b = module.region(*module.op(op).regions.get(region)?).blocks.first().copied()?;
-        Some((module.block_ops(b).collect(), module.block(b).args.to_vec()))
+        module.op(op).regions.get(region).map(|r| module.region(*r).blocks.to_vec()).unwrap_or_default()
+    }
+
+    /// The blocks of a region as a graph, backward: `exit_live` is what is live after an op that ends
+    /// the region by yielding. Returns what is live at the start of the first block, its arguments
+    /// included. With `found`, the conflicts are reported: in program order when the flag is set, and
+    /// last first (for a scan that is itself going backward) when it is not.
+    fn cfg(&self, blocks: &[BlockId], exit_live: &AHashSet<ValueId>, found: Option<(&mut Vec<rep::Report>, bool)>) -> AHashSet<ValueId> {
+        let module = self.c.module;
+        let Some(&entry) = blocks.first() else { return AHashSet::new() };
+        let inside: AHashSet<BlockId> = blocks.iter().copied().collect();
+        let live_out = |b: BlockId, live_in: &AHashMap<BlockId, AHashSet<ValueId>>| -> AHashSet<ValueId> {
+            let tail = module.block_tail(b);
+            let mut live = AHashSet::new();
+            if !tail.is_valid() {
+                return live;
+            }
+            let d = module.op(tail);
+            if d.successors.is_empty() && is_region_exit(module.get_string(d.name)) {
+                live.extend(exit_live.iter().copied());
+            }
+            for succ in d.successors.iter().filter(|s| inside.contains(&s.block)) {
+                if let Some(l) = live_in.get(&succ.block) {
+                    live.extend(l.iter().copied());
+                }
+            }
+            live
+        };
+        let mut live_in: AHashMap<BlockId, AHashSet<ValueId>> = AHashMap::new();
+        let mut at_entry = AHashSet::new();
+        for _ in 0..64 {
+            let mut changed = false;
+            for &b in blocks.iter().rev() {
+                let mut live = live_out(b, &live_in);
+                let ops: Vec<OpId> = module.block_ops(b).collect();
+                self.ops(&ops, &mut live, None);
+                if b == entry {
+                    at_entry = live.clone();
+                }
+                for arg in &module.block(b).args {
+                    live.remove(arg);
+                }
+                if live_in.get(&b) != Some(&live) {
+                    live_in.insert(b, live);
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        if let Some((found, forward)) = found {
+            let mut all: Vec<rep::Report> = Vec::new();
+            for &b in blocks {
+                let ops: Vec<OpId> = module.block_ops(b).collect();
+                let mut live = live_out(b, &live_in);
+                let mut here: Vec<rep::Report> = Vec::new();
+                self.ops(&ops, &mut live, Some(&mut here));
+                here.reverse();
+                all.extend(here);
+            }
+            if !forward {
+                all.reverse();
+            }
+            found.extend(all);
+        }
+        at_entry
     }
 
     fn op(&self, op: OpId, later: &[OpId], live: &mut AHashSet<ValueId>, mut found: Option<&mut Vec<rep::Report>>) {
@@ -1646,72 +1951,109 @@ impl LoanScan<'_, '_> {
         if let Some(found) = found.as_deref_mut() {
             self.check(op, later, live, found);
         }
-        match module.get_string(module.op(op).name) {
-            // a body runs again: what it uses of the holders from outside is live all through it
+        let data = module.op(op);
+        match module.get_string(data.name) {
+            // a body runs again: what it uses of the holders from outside is live all through it, and
+            // a value it carries keeps what it came from alive for as long as the carrier lives
             "scf.for" | "affine.for" => {
-                if let Some((body, args)) = self.block_ops(0, op) {
-                    let after = live.clone();
-                    let mut head: AHashSet<ValueId> = AHashSet::new();
-                    for _ in 0..8 {
-                        let mut l = after.clone();
-                        l.extend(head.iter().copied());
-                        self.ops(&body, &mut l, None);
-                        args.iter().for_each(|a| _ = l.remove(a));
-                        if l == head {
-                            break;
-                        }
-                        head = l;
-                    }
-                    let mut l = after.clone();
-                    l.extend(head.iter().copied());
-                    self.ops(&body, &mut l, found.as_deref_mut());
-                    *live = after;
-                    live.extend(head);
+                let blocks = self.region_blocks(op, 0);
+                if blocks.is_empty() {
+                    self.transfer(op, live);
+                    return;
                 }
+                let pairs = self.c.region_flow(op);
+                let yielded: AHashSet<ValueId> = self.c.exit_operands(op, 0).into_iter().flatten().collect();
+                let args: Vec<ValueId> = module.block(blocks[0]).args.to_vec();
+                let after = live.clone();
+                // what is live at the end of the body: after the loop, round again, and what feeds a live carrier
+                let body_exit = |head: &AHashSet<ValueId>| -> AHashSet<ValueId> {
+                    let mut exit = after.clone();
+                    exit.extend(head.iter().filter(|v| !args.contains(v)).copied());
+                    for (f, t) in &pairs {
+                        if yielded.contains(f) && (after.contains(t) || head.contains(t)) {
+                            exit.insert(*f);
+                        }
+                    }
+                    exit
+                };
+                let mut head: AHashSet<ValueId> = AHashSet::new();
+                for _ in 0..8 {
+                    let next = self.cfg(&blocks, &body_exit(&head), None);
+                    if next == head {
+                        break;
+                    }
+                    head = next;
+                }
+                self.cfg(&blocks, &body_exit(&head), found.as_deref_mut().map(|f| (f, false)));
+                let mut before = after.clone();
+                before.extend(head.iter().filter(|v| !args.contains(v)).copied());
+                // what the loop is given stays live while the carrier made from it does
+                for (f, t) in &pairs {
+                    if data.operands.iter().any(|u| u.value == *f) && (after.contains(t) || head.contains(t)) {
+                        before.insert(*f);
+                    }
+                }
+                *live = before;
                 self.transfer(op, live);
             }
             "scf.while" => {
-                if let (Some((before, bargs)), Some((after, aargs))) = (self.block_ops(0, op), self.block_ops(1, op)) {
-                    let exit = live.clone();
-                    let pass = |head: &AHashSet<ValueId>, found: Option<&mut Vec<rep::Report>>, first: Option<&mut Vec<rep::Report>>| {
-                        let mut la = head.clone();
-                        self.ops(&after, &mut la, found);
-                        aargs.iter().for_each(|a| _ = la.remove(a));
-                        let mut lb = exit.clone();
-                        lb.extend(la);
-                        self.ops(&before, &mut lb, first);
-                        bargs.iter().for_each(|a| _ = lb.remove(a));
-                        lb
-                    };
-                    let mut head: AHashSet<ValueId> = AHashSet::new();
-                    for _ in 0..8 {
-                        let next = pass(&head, None, None);
-                        if next == head {
-                            break;
-                        }
-                        head = next;
-                    }
-                    if let Some(f) = found.as_deref_mut() {
-                        let mut la = head.clone();
-                        self.ops(&after, &mut la, Some(&mut *f));
-                        let mut lb = exit.clone();
-                        lb.extend(la.iter().filter(|v| !aargs.contains(v)).copied());
-                        self.ops(&before, &mut lb, Some(f));
-                    }
-                    *live = exit;
-                    live.extend(head);
+                let (before, after) = (self.region_blocks(op, 0), self.region_blocks(op, 1));
+                if before.is_empty() || after.is_empty() {
+                    self.transfer(op, live);
+                    return;
                 }
+                let pairs = self.c.region_flow(op);
+                let cond: AHashSet<ValueId> = self.c.exit_operands(op, 0).into_iter().flatten().collect();
+                let yielded: AHashSet<ValueId> = self.c.exit_operands(op, 1).into_iter().flatten().collect();
+                let (bargs, aargs): (Vec<ValueId>, Vec<ValueId>) = (module.block(before[0]).args.to_vec(), module.block(after[0]).args.to_vec());
+                let exit = live.clone();
+                // one round, backward: the body, then the condition block; with `found` it reports
+                let round = |head: &AHashSet<ValueId>, mut found: Option<&mut Vec<rep::Report>>| -> AHashSet<ValueId> {
+                    let mut a_out: AHashSet<ValueId> = head.iter().filter(|v| !bargs.contains(v)).copied().collect();
+                    for (f, t) in &pairs {
+                        if yielded.contains(f) && head.contains(t) {
+                            a_out.insert(*f);
+                        }
+                    }
+                    let a_in = self.cfg(&after, &a_out, found.as_deref_mut().map(|f| (f, false)));
+                    let mut b_out = exit.clone();
+                    b_out.extend(a_in.iter().filter(|v| !aargs.contains(v)).copied());
+                    for (f, t) in &pairs {
+                        if cond.contains(f) && (a_in.contains(t) || exit.contains(t)) {
+                            b_out.insert(*f);
+                        }
+                    }
+                    self.cfg(&before, &b_out, found.as_deref_mut().map(|f| (f, false)))
+                };
+                let mut head: AHashSet<ValueId> = AHashSet::new();
+                for _ in 0..8 {
+                    let next = round(&head, None);
+                    if next == head {
+                        break;
+                    }
+                    head = next;
+                }
+                // reported back to front: the body, then the condition
+                if let Some(f) = found.as_deref_mut() {
+                    round(&head, Some(f));
+                }
+                let mut b = exit;
+                b.extend(head.iter().filter(|v| !bargs.contains(v)).copied());
+                for (f, t) in &pairs {
+                    if data.operands.iter().any(|u| u.value == *f) && head.contains(t) {
+                        b.insert(*f);
+                    }
+                }
+                *live = b;
                 self.transfer(op, live);
             }
             "target.if" => {
                 let after = live.clone();
                 let mut all = after.clone();
-                for region in 0..module.op(op).regions.len() {
-                    if let Some((body, _)) = self.block_ops(region, op) {
-                        let mut l = after.clone();
-                        self.ops(&body, &mut l, found.as_deref_mut());
-                        all.extend(l);
-                    }
+                for region in 0..data.regions.len() {
+                    let blocks = self.region_blocks(op, region);
+                    let l = self.cfg(&blocks, &after, found.as_deref_mut().map(|f| (f, false)));
+                    all.extend(l);
                 }
                 *live = all;
                 self.transfer(op, live);
@@ -1816,10 +2158,24 @@ struct Access {
     what: &'static str,
 }
 
+/// What running the blocks of a region found.
+struct CfgRun {
+    /// The blocks something reached.
+    reached: AHashSet<BlockId>,
+    /// The blocks that end the region (no successor), with the state there.
+    exits: Vec<(BlockId, State)>,
+}
+
+/// Whether an op ends a region by handing control and values to the op that owns it.
+fn is_region_exit(name: &str) -> bool {
+    matches!(name, "scf.yield" | "affine.yield" | "target.yield" | "scf.condition")
+}
+
 struct Env<'a, 'b> {
     checks: &'b Checks<'a>,
     kinds: &'b AHashMap<ValueId, Kind>,
     leaves: &'b AHashMap<ValueId, Leaves>,
+    loans: &'b AHashMap<ValueId, Loans>,
     origin: &'b AHashMap<ValueId, (PassLoc, rep::Origin)>,
     sig: &'b Sig,
 }
@@ -1859,9 +2215,14 @@ impl Env<'_, '_> {
         };
         match name {
             "func.call" => {
-                let sig = c.callee(op).and_then(|f| c.sigs.get(&f));
+                let sig = c.sig_of(op);
                 let mut exclusive: Vec<(usize, ValueId)> = Vec::new();
                 for (i, &v) in operands.iter().enumerate() {
+                    // a struct whose fields have modes of their own is looked at field by field below
+                    if sig.and_then(|s| s.param_paths.get(i)).is_some_and(|p| !p.is_empty()) {
+                        roles[i] = Role::Touch;
+                        continue;
+                    }
                     let role = match sig.and_then(|s| s.params.get(i).copied().flatten()) {
                         Some(Mode::Own) => Role::Consume,
                         Some(Mode::Mut) => {
@@ -1901,7 +2262,9 @@ impl Env<'_, '_> {
             ),
             "memref.load" => set(&mut roles, 0, Role::Read),
             "memref.store" => {
-                set(&mut roles, 0, Role::Consume);
+                // an owned buffer moves in; a view of memory that is lent stays a view, held by the memory
+                let view = operands.first().is_some_and(|v| matches!(self.kinds.get(v), Some(Kind::Borrowed | Kind::Exclusive)));
+                set(&mut roles, 0, if view { Role::Touch } else { Role::Consume });
                 set(&mut roles, 1, Role::Write);
             }
             "memref.copy" => {
@@ -1937,7 +2300,14 @@ impl Env<'_, '_> {
             "func.return" => {
                 for (i, _) in operands.iter().enumerate() {
                     let own = self.sig.results.get(i).copied().flatten() == Some(Mode::Own);
-                    roles[i] = if own { Role::Consume } else { Role::Escape };
+                    let by_field = self.sig.result_paths.get(i).is_some_and(|p| !p.is_empty());
+                    roles[i] = if by_field {
+                        Role::Escape
+                    } else if own {
+                        Role::Consume
+                    } else {
+                        Role::Escape
+                    };
                 }
             }
             _ => {}
@@ -1960,12 +2330,24 @@ impl Env<'_, '_> {
             "struct.insert" => self.insert_effects(op, st, out),
             "memref.store" => self.store_effects(op, st, out),
             "memref.load" => self.load_effects(op, st, out),
-            "func.call" => self.call_effects(op, st),
+            "func.call" | "memref.copy" => {
+                self.call_effects(op, st);
+                self.call_paths(op, st, out);
+            }
+            "func.return" => self.return_paths(op, st, out),
             _ => {}
         }
         for &(r, _) in &data.results {
             if self.kinds.get(&r) == Some(&Kind::Owned) {
                 st.live.insert(r);
+            }
+            // memory that can hold buffers is allocated holding none
+            if matches!(name, "memref.alloc" | "memref.alloca") {
+                if let Some((root, keys)) = c.container_keys(r) {
+                    for key in keys {
+                        st.maybe_empty.insert((root, key));
+                    }
+                }
             }
         }
         if name == "struct.insert" {
@@ -2027,6 +2409,8 @@ impl Env<'_, '_> {
         st.uninit.retain(|v| !inner.contains(v));
         st.taken.retain(|k, _| !inner.contains(&k.0));
         st.slots.retain(|k, _| !inner.contains(&k.0));
+        st.maybe_empty.retain(|k| !inner.contains(&k.0));
+        st.viewed.retain(|k| !inner.contains(&k.0));
         st.opaque.retain(|v| !inner.contains(v));
     }
 
@@ -2038,12 +2422,6 @@ impl Env<'_, '_> {
             if self.kinds.get(a) == Some(&Kind::Owned) {
                 st.live.insert(*a);
             }
-        }
-    }
-
-    fn run_block(&self, b: BlockId, st: &mut State, out: &mut Vec<rep::Report>) {
-        for op in self.checks.module.block_ops(b) {
-            self.step(op, st, out);
         }
     }
 
@@ -2061,6 +2439,103 @@ impl Env<'_, '_> {
         }
     }
 
+    /// The blocks of a region of `op`.
+    fn region_blocks(&self, op: OpId, region: usize) -> Vec<BlockId> {
+        let module = self.checks.module;
+        module.op(op).regions.get(region).map(|r| module.region(*r).blocks.to_vec()).unwrap_or_default()
+    }
+
+    /// The blocks run from `start`: every block is followed to a fixpoint, so a branch back or round a
+    /// diamond joins what its paths did. What is wrong goes to `out`, once, from the states that settled.
+    fn run_cfg(&self, blocks: &[BlockId], start: &State, out: Option<&mut Vec<rep::Report>>) -> CfgRun {
+        let module = self.checks.module;
+        let Some(&entry) = blocks.first() else { return CfgRun { reached: AHashSet::new(), exits: Vec::new() } };
+        let inside: AHashSet<BlockId> = blocks.iter().copied().collect();
+        let mut preds: AHashMap<BlockId, Vec<BlockId>> = AHashMap::new();
+        for &b in blocks {
+            let tail = module.block_tail(b);
+            if tail.is_valid() {
+                for succ in &module.op(tail).successors {
+                    if inside.contains(&succ.block) {
+                        preds.entry(succ.block).or_default().push(b);
+                    }
+                }
+            }
+        }
+        let mut outs: AHashMap<BlockId, State> = AHashMap::new();
+        let mut ins: AHashMap<BlockId, State> = AHashMap::new();
+        let mut changed = true;
+        let mut rounds = 0;
+        while changed && rounds < 64 {
+            changed = false;
+            rounds += 1;
+            for &b in blocks {
+                let mut state = if b == entry { start.clone() } else { State::default() };
+                let mut reached = b == entry;
+                for p in preds.get(&b).into_iter().flatten() {
+                    if let Some(o) = outs.get(p) {
+                        state.join(o);
+                        reached = true;
+                    }
+                }
+                if !reached {
+                    continue;
+                }
+                for arg in &module.block(b).args {
+                    if self.kinds.get(arg) == Some(&Kind::Owned) {
+                        state.live.insert(*arg);
+                    }
+                }
+                ins.insert(b, state.clone());
+                let mut scratch = Vec::new();
+                for op in module.block_ops(b) {
+                    self.step(op, &mut state, &mut scratch);
+                }
+                if outs.get(&b) != Some(&state) {
+                    outs.insert(b, state);
+                    changed = true;
+                }
+            }
+        }
+        // report once, with the states that settled
+        let reached: AHashSet<BlockId> = ins.keys().copied().collect();
+        let mut exits = Vec::new();
+        let mut sink = Vec::new();
+        let out = out.unwrap_or(&mut sink);
+        for &b in blocks {
+            let Some(mut state) = ins.remove(&b) else { continue };
+            for op in module.block_ops(b) {
+                self.step(op, &mut state, out);
+            }
+            let tail = module.block_tail(b);
+            if tail.is_valid() && module.op(tail).successors.is_empty() {
+                exits.push((b, state));
+            }
+        }
+        CfgRun { reached, exits }
+    }
+
+    /// One pass through the blocks of a region, from `from` with the region's own values new: the states
+    /// where a yield or a condition leaves it (a return or a trap leaves the function, not the region).
+    fn region_pass(&self, blocks: &[BlockId], inner: &AHashSet<ValueId>, from: &State, mut out: Option<&mut Vec<rep::Report>>) -> Vec<(BlockId, State)> {
+        let module = self.checks.module;
+        let Some(&entry) = blocks.first() else { return Vec::new() };
+        let mut s = from.clone();
+        self.fresh(&mut s, inner, &module.block(entry).args.to_vec());
+        let run = self.run_cfg(blocks, &s, out.as_deref_mut());
+        let mut exits = Vec::new();
+        for (b, state) in run.exits {
+            if !is_region_exit(module.get_string(module.op(module.block_tail(b)).name)) {
+                continue;
+            }
+            if let Some(out) = out.as_deref_mut() {
+                self.leak_inner(b, inner, &state, out);
+            }
+            exits.push((b, state));
+        }
+        exits
+    }
+
     /// A structured op: its regions run from the state before it. A loop's body runs again and again,
     /// so what it moved the first time is moved the second; what it allocated must be gone by its end.
     fn region_op(&self, op: OpId, st: &mut State, out: &mut Vec<rep::Report>) {
@@ -2068,7 +2543,6 @@ impl Env<'_, '_> {
         let module = c.module;
         let data = module.op(op);
         let name = module.get_string(data.name);
-        let first_block = |region: usize| data.regions.get(region).and_then(|r| module.region(*r).blocks.first().copied());
 
         // bounds are read; a value a loop carries is handed to it
         let carried_from = match name {
@@ -2080,67 +2554,86 @@ impl Env<'_, '_> {
             let role = if i >= carried_from { Role::Pass } else { Role::Touch };
             self.apply(op, Some(i), u.value, role, st, out);
         }
+        let region_values = |i: usize| data.regions.get(i).map(|r| self.defs_in(*r)).unwrap_or_default();
+        // the states where the passes ended, joined
+        let joined = |states: Vec<State>| -> Option<State> {
+            let mut it = states.into_iter();
+            let mut first = it.next()?;
+            for s in it {
+                first.join(&s);
+            }
+            Some(first)
+        };
 
         match name {
             "scf.for" | "affine.for" => {
-                let (Some(body), Some(&region)) = (first_block(0), data.regions.first()) else { return };
-                let inner = self.defs_in(region);
-                let args = module.block(body).args.clone();
+                let blocks = self.region_blocks(op, 0);
+                if blocks.is_empty() {
+                    return;
+                }
+                let inner = region_values(0);
                 let entry = st.clone();
                 let mut head = entry.clone();
                 for _ in 0..16 {
-                    let mut s = head.clone();
-                    self.fresh(&mut s, &inner, &args);
-                    self.run_block(body, &mut s, &mut Vec::new());
-                    self.forget(&mut s, &inner);
                     let mut next = head.clone();
-                    next.join(&s);
+                    for (_, mut s) in self.region_pass(&blocks, &inner, &head, None) {
+                        self.forget(&mut s, &inner);
+                        next.join(&s);
+                    }
                     if next == head {
                         break;
                     }
                     head = next;
                 }
-                let mut s = head;
-                self.fresh(&mut s, &inner, &args);
-                self.run_block(body, &mut s, out);
-                self.leak_inner(body, &inner, &s, out);
-                self.forget(&mut s, &inner);
                 *st = entry;
-                st.join(&s);
+                for (_, mut s) in self.region_pass(&blocks, &inner, &head, Some(out)) {
+                    self.forget(&mut s, &inner);
+                    st.join(&s);
+                }
             }
             "scf.while" => {
-                let (Some(before), Some(after), Some(&r0), Some(&r1)) = (first_block(0), first_block(1), data.regions.first(), data.regions.get(1)) else { return };
-                let (ib, ia) = (self.defs_in(r0), self.defs_in(r1));
+                let (before, after) = (self.region_blocks(op, 0), self.region_blocks(op, 1));
+                if before.is_empty() || after.is_empty() {
+                    return;
+                }
+                let (ib, ia) = (region_values(0), region_values(1));
                 let all: AHashSet<ValueId> = ib.union(&ia).copied().collect();
-                let (bargs, aargs) = (module.block(before).args.clone(), module.block(after).args.clone());
-                // one pass: the condition block, then (if it goes on) the body; the state where it stops
-                let pass = |s: &mut State, out: &mut Vec<rep::Report>| -> State {
-                    self.fresh(s, &ib, &bargs);
-                    self.run_block(before, s, out);
-                    self.leak_inner(before, &ib, s, out);
-                    let exit = s.clone();
-                    self.fresh(s, &ia, &aargs);
-                    self.run_block(after, s, out);
-                    self.leak_inner(after, &ia, s, out);
-                    exit
+                // one pass: the condition block, then (if it goes on) the body; where it stops, and where it comes round
+                let pass = |from: &State, mut out: Option<&mut Vec<rep::Report>>| -> (Vec<State>, Vec<State>) {
+                    let mut stops = Vec::new();
+                    let mut back = Vec::new();
+                    for (_, cond) in self.region_pass(&before, &ib, from, out.as_deref_mut()) {
+                        stops.push(cond.clone());
+                        for (_, end) in self.region_pass(&after, &ia, &cond, out.as_deref_mut()) {
+                            back.push(end);
+                        }
+                    }
+                    (stops, back)
                 };
                 let entry = st.clone();
                 let mut head = entry.clone();
                 for _ in 0..16 {
-                    let mut s = head.clone();
-                    pass(&mut s, &mut Vec::new());
-                    self.forget(&mut s, &all);
                     let mut next = head.clone();
-                    next.join(&s);
+                    for mut s in pass(&head, None).1 {
+                        self.forget(&mut s, &all);
+                        next.join(&s);
+                    }
                     if next == head {
                         break;
                     }
                     head = next;
                 }
-                let mut s = head;
-                let mut exit = pass(&mut s, out);
-                self.forget(&mut exit, &all);
-                *st = exit;
+                let (stops, _) = pass(&head, Some(out));
+                let stops: Vec<State> = stops
+                    .into_iter()
+                    .map(|mut s| {
+                        self.forget(&mut s, &all);
+                        s
+                    })
+                    .collect();
+                if let Some(exit) = joined(stops) {
+                    *st = exit;
+                }
             }
             _ => {
                 // target.if: one of the bodies runs (and none, without an else)
@@ -2151,17 +2644,15 @@ impl Env<'_, '_> {
                 };
                 let entry = st.clone();
                 let mut result: Option<State> = (data.regions.len() <= queries).then(|| entry.clone());
-                for &region in &data.regions {
-                    let Some(b) = module.region(region).blocks.first().copied() else { continue };
-                    let inner = self.defs_in(region);
-                    let mut s = entry.clone();
-                    self.fresh(&mut s, &inner, &[]);
-                    self.run_block(b, &mut s, out);
-                    self.leak_inner(b, &inner, &s, out);
-                    self.forget(&mut s, &inner);
-                    match result.as_mut() {
-                        Some(r) => r.join(&s),
-                        None => result = Some(s),
+                for i in 0..data.regions.len() {
+                    let blocks = self.region_blocks(op, i);
+                    let inner = region_values(i);
+                    for (_, mut s) in self.region_pass(&blocks, &inner, &entry, Some(out)) {
+                        self.forget(&mut s, &inner);
+                        match result.as_mut() {
+                            Some(r) => r.join(&s),
+                            None => result = Some(s),
+                        }
                     }
                 }
                 if let Some(r) = result {
@@ -2171,11 +2662,32 @@ impl Env<'_, '_> {
         }
     }
 
-    /// The slot of memory allocated here that `v` names, when it is still followed: the memory, the
-    /// text of the path to the slot, and the type held.
-    fn tracked(&self, v: ValueId, st: &State) -> Option<(ValueId, String, TypeId)> {
-        let (root, path, elem) = self.checks.slot_place(v)?;
-        (matches!(self.kinds.get(&root), Some(Kind::Owned | Kind::Stack)) && !st.opaque.contains(&root)).then(|| (root, path_text(&path), elem))
+    /// Whether the slots of the memory a slot is in are followed: it was allocated here and has not
+    /// been given away, or lent to be changed.
+    fn followed(&self, slot: &Slot, st: &State) -> bool {
+        slot.local && matches!(self.kinds.get(&slot.root), Some(Kind::Owned | Kind::Stack)) && !st.opaque.contains(&slot.root)
+    }
+
+    /// The first time an element with an index known now is looked at, it is what an element no
+    /// store has reached is: the state of the array as a whole.
+    fn materialize(&self, slot: &Slot, leaves: &[String], st: &mut State) {
+        if !slot.element() || slot.dynamic() {
+            return;
+        }
+        let (base, summary) = (slot.text(), slot.summary());
+        for p in leaves {
+            let (key, from) = (join(&base, p), join(&summary, p));
+            let known = st.slots.contains_key(&(slot.root, key.clone())) || st.maybe_empty.contains(&(slot.root, key.clone())) || st.viewed.contains(&(slot.root, key.clone()));
+            if known {
+                continue;
+            }
+            if st.maybe_empty.contains(&(slot.root, from.clone())) {
+                st.maybe_empty.insert((slot.root, key.clone()));
+            }
+            if let Some(m) = st.slots.get(&(slot.root, from)).cloned() {
+                st.slots.insert((slot.root, key), m);
+            }
+        }
     }
 
     /// Memory that is freed, given away or leaked takes what its slots own with it: freeing it while a
@@ -2190,60 +2702,199 @@ impl Env<'_, '_> {
             }
         }
         st.slots.retain(|k, _| k.0 != v);
+        st.maybe_empty.retain(|k| k.0 != v);
+        st.viewed.retain(|k| k.0 != v);
         st.opaque.insert(v);
     }
 
-    /// `memref.store %b, %slot[]`: an owned buffer moves into the slot, and one the slot already owns is lost.
+    /// `memref.store %b, %slot[]`: an owned buffer moves into the slot, and one the slot already owns is
+    /// lost. A view stored in memory that outlives this function must not be of what this function owns.
     fn store_effects(&self, op: OpId, st: &mut State, out: &mut Vec<rep::Report>) {
         let c = self.checks;
         let data = c.module.op(op);
-        let (Some(v), Some(slot)) = (data.operands.first().map(|u| u.value), data.operands.get(1).map(|u| u.value)) else { return };
-        let Some((root, base, elem)) = self.tracked(slot, st) else { return };
-        let leaves = c.slot_leaves(elem);
+        let operands: Vec<ValueId> = data.operands.iter().map(|u| u.value).collect();
+        let (Some(&v), Some(&container)) = (operands.first(), operands.get(1)) else { return };
+        let Some(slot) = c.slot_of(container, &operands[2..]) else { return };
+        // a view of something this function owns, in memory it does not
+        if !slot.local {
+            let own_root = self.loans.get(&v).into_iter().flatten().find_map(|(_, l)| match self.kinds.get(&l.root) {
+                Some(Kind::Owned | Kind::Stack) => Some(l.root),
+                _ => None,
+            });
+            if let Some(root) = own_root {
+                let kind = rep::Kind::ViewOutlives { value: v, root, container: slot.root };
+                out.push(self.with_origin(v, report(kind, PassLoc::Operand { op, index: 0 })));
+            }
+        }
+        if !self.followed(&slot, st) {
+            return;
+        }
+        let leaves = c.slot_leaves(slot.elem);
         let owned: Vec<String> = match self.leaves.get(&v) {
             Some(ls) => ls.iter().filter(|(_, k)| *k == Kind::Owned).map(|(p, _)| p.clone()).collect(),
             None if self.kinds.get(&v) == Some(&Kind::Owned) => vec![String::new()],
             None => Vec::new(),
         };
-        if let Some(key) = leaves.iter().map(|p| join(&base, p)).find(|k| st.slots.contains_key(&(root, k.clone()))) {
+        let stored = Moved { op, index: Some(0), action: rep::Action::Store("memref.store".to_owned()) };
+        let base = slot.text();
+        if slot.dynamic() {
+            // some element of the array: it may be any, so no element is surely empty or surely full
+            for p in owned {
+                st.slots.insert((slot.root, join(&base, &p)), stored.clone());
+            }
+            return;
+        }
+        self.materialize(&slot, &leaves, st);
+        if let Some(key) = leaves.iter().map(|p| join(&base, p)).find(|k| st.slots.contains_key(&(slot.root, k.clone()))) {
             let field = if key.is_empty() { "slot".to_owned() } else { key };
-            out.push(self.with_origin(root, report(rep::Kind::OverwriteOwned { value: root, field }, PassLoc::Operand { op, index: 1 })));
+            out.push(self.with_origin(slot.root, report(rep::Kind::OverwriteOwned { value: slot.root, field }, PassLoc::Operand { op, index: 1 })));
         }
         for p in &leaves {
-            st.slots.remove(&(root, join(&base, p)));
+            let key = (slot.root, join(&base, p));
+            st.slots.remove(&key);
+            st.maybe_empty.remove(&key);
+            st.viewed.remove(&key);
+            if owned.is_empty() {
+                st.viewed.insert(key);
+            }
         }
         for p in owned {
-            st.slots.insert((root, join(&base, &p)), Moved { op, index: Some(0), action: rep::Action::Store("memref.store".to_owned()) });
+            st.slots.insert((slot.root, join(&base, &p)), stored.clone());
         }
     }
 
-    /// `memref.load %slot[]`: the slot has to hold a buffer on some path to here; `{own}` takes it out.
+    /// `memref.load %slot[]`: the slot has to hold a buffer on every path to here; `{own}` takes it out.
+    /// Memory that is someone else's can be read, and neither changed nor emptied.
     fn load_effects(&self, op: OpId, st: &mut State, out: &mut Vec<rep::Report>) {
         let c = self.checks;
         let data = c.module.op(op);
-        let Some(slot) = data.operands.first().map(|u| u.value) else { return };
-        let Some((root, base, elem)) = self.tracked(slot, st) else { return };
-        let keys: Vec<String> = c.slot_leaves(elem).iter().map(|p| join(&base, p)).collect();
-        if let Some(key) = keys.iter().find(|k| !st.slots.contains_key(&(root, (*k).clone()))) {
-            let kind = rep::Kind::EmptySlot { value: root, place: place_text(key) };
-            out.push(self.with_origin(root, report(kind, PassLoc::Operand { op, index: 0 })));
-        }
-        if c.load_mode(op) == Mode::Own {
-            for key in keys {
-                st.slots.remove(&(root, key));
+        let operands: Vec<ValueId> = data.operands.iter().map(|u| u.value).collect();
+        let Some(&container) = operands.first() else { return };
+        let Some(slot) = c.slot_of(container, &operands[1..]) else { return };
+        let (mode, loc) = (c.load_mode(op), PassLoc::Operand { op, index: 0 });
+        if let Some(&k @ (Kind::Borrowed | Kind::Exclusive)) = self.kinds.get(&slot.root) {
+            if mode == Mode::Own || (mode == Mode::Mut && k == Kind::Borrowed) {
+                let wrong = if mode == Mode::Own {
+                    rep::Kind::ConsumeBorrowed { value: slot.root, mode: k.label(), action: rep::Action::Take { field: place_text(&slot.text()) } }
+                } else {
+                    rep::Kind::WriteThroughBorrow { value: slot.root }
+                };
+                out.push(self.with_origin(slot.root, report(wrong, loc)));
             }
+        }
+        if !self.followed(&slot, st) {
+            return;
+        }
+        let base = slot.text();
+        let keys: Vec<String> = c.slot_leaves(slot.elem).iter().map(|p| join(&base, p)).collect();
+        if slot.dynamic() {
+            // any element: only an array nothing was ever stored in is surely empty
+            let nothing_stored = !st.slots.keys().any(|k| k.0 == slot.root);
+            if nothing_stored && keys.iter().any(|k| st.maybe_empty.contains(&(slot.root, k.clone()))) {
+                let kind = rep::Kind::EmptySlot { value: slot.root, place: place_text(&base), certain: true };
+                out.push(self.with_origin(slot.root, report(kind, loc)));
+            }
+            return;
+        }
+        self.materialize(&slot, &c.slot_leaves(slot.elem), st);
+        // empty on some path to here: nothing there to load, or not on every path
+        if let Some(key) = keys.iter().find(|k| st.maybe_empty.contains(&(slot.root, (*k).clone()))) {
+            let certain = !st.slots.contains_key(&(slot.root, key.clone()));
+            let kind = rep::Kind::EmptySlot { value: slot.root, place: place_text(key), certain };
+            out.push(self.with_origin(slot.root, report(kind, loc)));
+        }
+        if mode == Mode::Own {
+            for key in keys {
+                st.slots.remove(&(slot.root, key.clone()));
+                st.viewed.remove(&(slot.root, key.clone()));
+                st.maybe_empty.insert((slot.root, key));
+            }
+        }
+    }
+
+    /// A struct given to a parameter whose fields have modes of their own: the fields it owns are
+    /// taken out of the caller's struct, the ones lent are read or written in place.
+    fn call_paths(&self, op: OpId, st: &mut State, out: &mut Vec<rep::Report>) {
+        let c = self.checks;
+        let Some(sig) = c.sig_of(op) else { return };
+        let callee = c.callee_op(op);
+        for (i, u) in c.module.op(op).operands.iter().enumerate() {
+            let Some(paths) = sig.param_paths.get(i).filter(|p| !p.is_empty()) else { continue };
+            let whole = sig.params.get(i).copied().flatten();
+            let (s, Some(leaves)) = (u.value, self.leaves.get(&u.value)) else { continue };
+            if st.moved.contains_key(&s) {
+                continue;
+            }
+            let loc = PassLoc::Operand { op, index: i };
+            let action = rep::Action::GiveToParam { callee, param: i };
+            for (p, k) in leaves {
+                let Some(mode) = leaf_mode(paths, whole, p) else { continue };
+                if let Some(m) = st.taken.get(&(s, p.clone())).cloned() {
+                    out.push(self.moved_report(s, &m, loc));
+                    continue;
+                }
+                match (mode, *k) {
+                    (Mode::Own, Kind::Owned) => {
+                        st.taken.insert((s, p.clone()), Moved { op, index: Some(i), action: action.clone() });
+                    }
+                    (Mode::Own, k) => out.push(self.with_origin(s, report(rep::Kind::ConsumeBorrowed { value: s, mode: k.label(), action: action.clone() }, loc))),
+                    (Mode::Mut | Mode::Out, Kind::Borrowed) => out.push(self.with_origin(s, report(rep::Kind::WriteThroughBorrow { value: s }, loc))),
+                    _ => {}
+                }
+            }
+            self.settle(s, st);
+        }
+    }
+
+    /// A struct returned with modes on its fields: the fields the result owns leave with it; the
+    /// ones it does not are still the function's to drop.
+    fn return_paths(&self, op: OpId, st: &mut State, out: &mut Vec<rep::Report>) {
+        let c = self.checks;
+        for (i, u) in c.module.op(op).operands.iter().enumerate() {
+            let Some(paths) = self.sig.result_paths.get(i).filter(|p| !p.is_empty()) else { continue };
+            let whole = self.sig.results.get(i).copied().flatten();
+            let (s, Some(leaves)) = (u.value, self.leaves.get(&u.value)) else { continue };
+            if st.moved.contains_key(&s) {
+                continue;
+            }
+            let loc = PassLoc::Operand { op, index: i };
+            for (p, k) in leaves {
+                if leaf_mode(paths, whole, p) != Some(Mode::Own) || st.taken.contains_key(&(s, p.clone())) {
+                    continue;
+                }
+                match k {
+                    Kind::Owned => {
+                        st.taken.insert((s, p.clone()), Moved { op, index: Some(i), action: rep::Action::Return });
+                    }
+                    k => out.push(self.with_origin(s, report(rep::Kind::ConsumeBorrowed { value: s, mode: k.label(), action: rep::Action::Return }, loc))),
+                }
+            }
+            self.settle(s, st);
         }
     }
 
     /// A callee that is given memory it may change, or take, can fill or empty its slots: they are not followed after.
     fn call_effects(&self, op: OpId, st: &mut State) {
         let c = self.checks;
-        let sig = c.callee(op).and_then(|f| c.sigs.get(&f));
+        if c.module.get_string(c.module.op(op).name) == "memref.copy" {
+            // what is copied into memory may be buffers: not followed after
+            if let Some(dst) = c.module.op(op).operands.get(1) {
+                let root = place_of(c.module, c.ctx, dst.value).0;
+                if matches!(self.kinds.get(&root), Some(Kind::Owned | Kind::Stack)) {
+                    st.slots.retain(|k, _| k.0 != root);
+                    st.maybe_empty.retain(|k| k.0 != root);
+                    st.opaque.insert(root);
+                }
+            }
+            return;
+        }
+        let sig = c.sig_of(op);
         for (i, u) in c.module.op(op).operands.iter().enumerate() {
             if matches!(sig.and_then(|s| s.params.get(i).copied().flatten()), Some(Mode::Own | Mode::Mut | Mode::Out)) {
                 let root = place_of(c.module, c.ctx, u.value).0;
                 if matches!(self.kinds.get(&root), Some(Kind::Owned | Kind::Stack)) {
                     st.slots.retain(|k, _| k.0 != root);
+                    st.maybe_empty.retain(|k| k.0 != root);
                     st.opaque.insert(root);
                 }
             }
@@ -2496,7 +3147,9 @@ fn modes_to_hints(module: &Module, ctx: &Context, list: &AttrValue) -> Option<(A
                 for entry in entries {
                     let key = module.get_string(entry.0);
                     if Mode::KEYS.iter().any(|(name, _)| *name == key) {
-                        for h in hints_for(key) {
+                        // a mode on some fields of a struct has no hint to give: the struct is not a pointer
+                        let per_field = matches!(ctx.get_attr(entry.1), Some(AttrValue::List(..) | AttrValue::Str(..)));
+                        for h in hints_for(key).iter().filter(|_| !per_field) {
                             if !hints.contains(h) {
                                 hints.push(h);
                             }
@@ -3241,6 +3894,241 @@ mod tests {
         ok(&looped(&in_loop(&format!("{lend}{use_s}")), &format!("{write_x}{free_x}")));
         // held across the loop and used after it
         fails(&looped(&format!("{lend}{}", in_loop(&write_x)), &format!("{use_s}{free_x}")), "E176");
+    }
+
+    #[test]
+    fn a_region_of_several_blocks_is_followed_along_all_its_paths() {
+        let body = |free_in_keep: &str| {
+            format!(
+                "scf.for %i = %c0 to %n step %c1 {{\n %t = memref.alloc(%n) : {BUF}\n cf.cond_br %go, ^free, ^keep\n ^free:\n memref.dealloc %t : {BUF}\n cf.br ^done\n \
+                 ^keep:\n {free_in_keep}\n cf.br ^done\n ^done:\n scf.yield\n }}"
+            )
+        };
+        let free_x = format!("memref.dealloc %x : {BUF}");
+        // freed on both paths
+        ok(&looped(&body(&format!("memref.dealloc %t : {BUF}")), &free_x));
+        // one path leaves it
+        fails(&looped(&body(""), &free_x), "E169");
+        // an outer buffer freed on one path of the body is freed again by the next pass
+        fails(
+            &looped(
+                &format!("scf.for %i = %c0 to %n step %c1 {{\n cf.cond_br %go, ^free, ^done\n ^free:\n {free_x}\n cf.br ^done\n ^done:\n scf.yield\n }}"),
+                "",
+            ),
+            "E163",
+        );
+    }
+
+    #[test]
+    fn a_loan_carried_round_a_loop_is_held_while_the_carrier_is_used() {
+        let lend = format!("%s = struct.make %x {{mut = [\"m\"]}} : {A}\n ");
+        let write_x = format!("func.call @fill(%x) : ({BUF}) -> ()\n ");
+        let carry = |body: &str| format!("%r = scf.for %i = %c0 to %n step %c1 iter_args(%acc = %s) -> ({A}) {{\n {body}\n }}\n ");
+        let use_r = format!("%v = struct.extract %r, m : {A}\n %p = func.call @peek(%v) : ({BUF}) -> i32\n ");
+        let free_x = format!("memref.dealloc %x : {BUF}");
+        // the carrier is used after the loop, so the buffer cannot be written in between
+        fails(&looped(&format!("{lend}{}{write_x}{use_r}", carry("scf.yield %acc : struct<m: memref<?xi32>>")), &free_x), "E176");
+        fails(&looped(&format!("{lend}{}", carry(&format!("{write_x}%v = struct.extract %acc, m : {A}\n scf.yield %acc : {A}"))), &free_x), "E176");
+        // finished with before it is written
+        ok(&looped(&format!("{lend}{}{use_r}{write_x}", carry(&format!("scf.yield %acc : {A}"))), &free_x));
+    }
+
+    #[test]
+    fn a_slot_that_may_be_empty_on_some_path_cannot_be_loaded() {
+        let c = |join: &str| {
+            format!(
+                "func.func @f(%n: index, %go: i1) {{\n %b = memref.alloc(%n) : {BUF}\n %c = memref.alloc() : {SLOT}\n cf.cond_br %go, ^put, ^join\n ^put:\n \
+                 memref.store %b, %c[] : {SLOT}\n cf.br ^join\n ^join:\n {join}\n func.return\n}}"
+            )
+        };
+        let load = format!("%v = memref.load %c[] : {SLOT}\n memref.dealloc %c : {SLOT}");
+        let (report, passed) = check(&format!("{DECLS}{}", c(&load)), "verify-ownership");
+        assert!(!passed && report.contains("E179") && report.contains("may hold no buffer"), "{report}");
+        // stored on both paths
+        let both = format!(
+            "func.func @f(%n: index, %go: i1) {{\n %b = memref.alloc(%n) : {BUF}\n %c = memref.alloc() : {SLOT}\n cf.cond_br %go, ^put, ^other\n ^put:\n \
+             memref.store %b, %c[] : {SLOT}\n cf.br ^join\n ^other:\n memref.store %b, %c[] : {SLOT}\n cf.br ^join\n ^join:\n \
+             %v = memref.load %c[] {{own}} : {SLOT}\n memref.dealloc %v : {BUF}\n memref.dealloc %c : {SLOT}\n func.return\n}}"
+        );
+        ok(&both);
+    }
+
+    #[test]
+    fn a_callee_is_the_one_its_path_names_from_where_the_call_is_made() {
+        // two modules with a `take` each, taking and borrowing: each call means its own
+        ok(&format!(
+            "module @a {{\n func.func private @take({BUF} {{own}})\n func.func @f(%n: index) {{\n %x = memref.alloc(%n) : {BUF}\n func.call @take(%x) : ({BUF}) -> ()\n func.return\n }}\n}}\n\
+             module @b {{\n func.func private @take({BUF} {{borrow}})\n func.func @g(%n: index) {{\n %x = memref.alloc(%n) : {BUF}\n func.call @take(%x) : ({BUF}) -> ()\n memref.dealloc %x : {BUF}\n func.return\n }}\n}}"
+        ));
+        // a module inside this one, by its path: its `take` owns what it is given
+        fails(
+            &format!(
+                "module @inner {{\n func.func private @take({BUF} {{own}})\n}}\nfunc.func @g(%n: index) {{\n %x = memref.alloc(%n) : {BUF}\n \
+                 func.call @inner::@take(%x) : ({BUF}) -> ()\n memref.dealloc %x : {BUF}\n func.return\n}}"
+            ),
+            "E163",
+        );
+    }
+
+    #[test]
+    fn the_fields_of_a_struct_can_have_modes_of_their_own() {
+        let both = format!("func.func private @eat(struct<a: {BUF}, b: {BUF}> {{own = [\"a\"], borrow = [\"b\"]}})\n");
+        let st = format!("struct<a: {BUF}, b: {BUF}>");
+        let make = format!("%s = struct.make %x, %y : {st}\n ");
+        // `a` goes to the callee; `b` is only lent, so it is still the caller's to drop
+        ok(&format!("{both}{}", pair(&format!(
+            "{make}func.call @eat(%s) : ({st}) -> ()\n %b = struct.extract %s, b {{own}} : {st}\n memref.dealloc %b : {BUF}\n func.return"
+        ))));
+        fails(&format!("{both}{}", pair(&format!("{make}func.call @eat(%s) : ({st}) -> ()\n func.return"))), "E169");
+        fails(&format!("{both}{}", pair(&format!("{make}func.call @eat(%s) : ({st}) -> ()\n %a = struct.extract %s, a : {st}\n func.return"))), "E163");
+        // inside the callee: a is owned, b is a borrow
+        let callee = |body: &str| format!("func.func @g(%s: {st} {{own = [\"a\"], borrow = [\"b\"]}}) {{\n {body}\n func.return\n}}");
+        ok(&callee(&format!("%a = struct.extract %s, a {{own}} : {st}\n memref.dealloc %a : {BUF}")));
+        fails(&callee(""), "E169");
+        fails(&callee(&format!("%a = struct.extract %s, a {{own}} : {st}\n %b = struct.extract %s, b {{own}} : {st}\n memref.dealloc %a : {BUF}")), "E164");
+        // a field the struct does not have
+        fails(&format!("func.func private @bad(struct<a: {BUF}, b: i32> {{own = [\"zzz\"]}})"), "E171");
+        fails(&format!("func.func private @bad(struct<a: {BUF}, b: i32> {{own = [\"b\"]}})"), "E171");
+    }
+
+    #[test]
+    fn a_struct_result_can_own_some_fields_and_lend_others() {
+        let st = format!("struct<a: {BUF}, b: {BUF}>");
+        let res = "attributes {res_attrs = [{own = [\"a\"], borrow = [\"b\"]}]}";
+        // returned as it came in: the owned field leaves with it
+        ok(&format!("func.func @f(%s: {st} {{own = [\"a\"], borrow = [\"b\"]}}) -> {st} {res} {{\n func.return %s : {st}\n}}"));
+        // a field the result says it owns, that the function only borrowed
+        fails(&format!("func.func @f(%s: {st} {{borrow}}) -> {st} {res} {{\n func.return %s : {st}\n}}"), "E164");
+        // what the caller gets: an owned `a` to drop, and a `b` it cannot free
+        let make = format!("func.func private @mk() -> {st} {res}\n");
+        ok(&format!("{make}func.func @f() {{\n %s = func.call @mk() : () -> {st}\n %a = struct.extract %s, a {{own}} : {st}\n memref.dealloc %a : {BUF}\n func.return\n}}"));
+        fails(&format!("{make}func.func @f() {{\n %s = func.call @mk() : () -> {st}\n func.return\n}}"), "E169");
+    }
+
+    const ARR: &str = "memref<4xmemref<?xi32>>";
+
+    fn array(body: &str, tail: &str) -> String {
+        format!(
+            "func.func @f(%n: index, %i: index) {{\n %c0 = arith.constant 0 : index\n %c1 = arith.constant 1 : index\n %b = memref.alloc(%n) : {BUF}\n %d = memref.alloc(%n) : {BUF}\n \
+             %a = memref.alloc() : {ARR}\n {body}\n {tail}\n func.return\n}}"
+        )
+    }
+
+    #[test]
+    fn the_elements_of_an_array_of_buffers_are_slots_of_their_own() {
+        let put = |buf: &str, at: &str| format!("memref.store %{buf}, %a[%{at}] : {ARR}\n ");
+        let take = |at: &str, name: &str| format!("%{name} = memref.load %a[%{at}] {{own}} : {ARR}\n memref.dealloc %{name} : {BUF}\n ");
+        let free_a = format!("memref.dealloc %a : {ARR}");
+        let free_d = format!("memref.dealloc %d : {BUF}");
+        // two elements, both moved out again; the others were never filled
+        ok(&array(&format!("{}{}{}{}{free_d}", put("b", "c0"), put("d", "c1"), take("c0", "x"), take("c1", "y")).replace(&format!("{free_d}"), ""), &free_a));
+        // an element left in the array when it is freed
+        fails(&array(&put("b", "c0"), &free_a), "E180");
+        // the same element twice
+        fails(&array(&format!("{}{}", put("b", "c0"), put("d", "c0")), &free_a), "E175");
+        // an element nothing was stored in
+        fails(&array(&format!("%v = memref.load %a[%c1] : {ARR}"), &format!("{free_a}\n memref.dealloc %b : {BUF}\n {free_d}")), "E179");
+        // an element that is empty on no path is loaded without a complaint
+        ok(&array(&format!("{}{}", put("b", "c0"), take("c0", "x")), &format!("{free_a}\n {free_d}")));
+    }
+
+    #[test]
+    fn an_element_at_an_index_only_known_at_run_time_may_be_any() {
+        let put = format!("memref.store %b, %a[%i] : {ARR}\n ");
+        // it may still be there: the array is freed with something in it
+        fails(&array(&put, &format!("memref.dealloc %a : {ARR}\n memref.dealloc %d : {BUF}")), "E180");
+        // handed to a function that takes it, which drops what it holds
+        let drop = format!("func.func private @drop_all({ARR} {{own}})\n");
+        ok(&format!("{drop}{}", array(&put, &format!("func.call @drop_all(%a) : ({ARR}) -> ()\n memref.dealloc %d : {BUF}"))));
+    }
+
+    #[test]
+    fn a_view_of_one_element_does_not_hold_the_others() {
+        let put = |buf: &str, at: &str| format!("memref.store %{buf}, %a[%{at}] : {ARR}\n ");
+        let rest = format!("%u = memref.load %a[%c0] {{own}} : {ARR}\n memref.dealloc %u : {BUF}\n %w = memref.load %a[%c1] {{own}} : {ARR}\n memref.dealloc %w : {BUF}\n memref.dealloc %a : {ARR}");
+        let view = format!("%v = memref.load %a[%c0] : {ARR}\n ");
+        let read = format!("%r = func.call @peek(%v) : ({BUF}) -> i32\n ");
+        // another element is stored while the view of the first is used
+        ok(&array(&format!("{}{view}{}{read}", put("b", "c0"), put("d", "c1")), &rest));
+        // the same element
+        fails(&array(&format!("{}{view}{}{read}", put("b", "c0"), "memref.dealloc %d : memref<?xi32>\n %e = memref.alloc(%n) : memref<?xi32>\n memref.store %e, %a[%c0] : memref<4xmemref<?xi32>>\n "), &rest), "E176");
+    }
+
+    #[test]
+    fn memory_that_is_someone_elses_can_be_read_and_neither_emptied_nor_changed() {
+        let head = |mode: &str| format!("func.func @f(%c: {SLOT} {{{mode}}}) {{\n");
+        let view = format!("%v = memref.load %c[] : {SLOT}\n %r = func.call @peek(%v) : ({BUF}) -> i32\n func.return\n}}");
+        ok(&format!("{}{view}", head("borrow")));
+        ok(&format!("{}{view}", head("mut")));
+        // moving the buffer out of memory the caller keeps
+        fails(&format!("{}%v = memref.load %c[] {{own}} : {SLOT}\n memref.dealloc %v : {BUF}\n func.return\n}}", head("mut")), "E164");
+        // a buffer lent exclusively out of memory that is only borrowed
+        fails(&format!("{}%v = memref.load %c[] {{mut}} : {SLOT}\n func.call @fill(%v) : ({BUF}) -> ()\n func.return\n}}", head("borrow")), "E165");
+        ok(&format!("{}%v = memref.load %c[] {{mut}} : {SLOT}\n func.call @fill(%v) : ({BUF}) -> ()\n func.return\n}}", head("mut")));
+        // memory that was given: its buffer can be taken
+        ok(&format!("{}%v = memref.load %c[] {{own}} : {SLOT}\n memref.dealloc %v : {BUF}\n memref.dealloc %c : {SLOT}\n func.return\n}}", head("own")));
+    }
+
+    #[test]
+    fn a_view_stored_in_memory_is_held_as_long_as_the_memory_lives() {
+        let st = format!("struct<a: {BUF}>");
+        let head = format!("%x = memref.alloc(%n) : {BUF}\n %s = struct.make %x : {st}\n %v = struct.extract %s, a : {st}\n ");
+        // in memory this function does not own: the view would outlive what it views
+        fails(&format!("func.func @f(%c: {SLOT} {{mut}}, %n: index) {{\n {head}memref.store %v, %c[] : {SLOT}\n %q = struct.unpack %s : {st}\n memref.dealloc %q : {BUF}\n func.return\n}}"), "E181");
+        // a view of what the caller lent is fine
+        ok(&format!("func.func @f(%c: {SLOT} {{mut}}, %v: {BUF} {{borrow}}) {{\n memref.store %v, %c[] : {SLOT}\n func.return\n}}"));
+        // in local memory, the struct is held while the memory lives
+        fails(&format!("func.func @f(%n: index) {{\n {head}%m = memref.alloc() : {SLOT}\n memref.store %v, %m[] : {SLOT}\n %q = struct.unpack %s : {st}\n memref.dealloc %q : {BUF}\n memref.dealloc %m : {SLOT}\n func.return\n}}"), "E176");
+        // the memory is finished with first
+        ok(&format!("func.func @f(%n: index) {{\n {head}%m = memref.alloc() : {SLOT}\n memref.store %v, %m[] : {SLOT}\n memref.dealloc %m : {SLOT}\n %q = struct.unpack %s : {st}\n memref.dealloc %q : {BUF}\n func.return\n}}"));
+        // and a view of local memory cannot leave in a container that is returned
+        fails(&format!("func.func @f(%n: index) -> {SLOT} attributes {{res_attrs = [{{own}}]}} {{\n {head}%m = memref.alloc() : {SLOT}\n memref.store %v, %m[] : {SLOT}\n func.return %m : {SLOT}\n}}"), "E177");
+    }
+
+    #[test]
+    fn an_element_of_a_buffer_is_checked_against_the_windows_that_are_held() {
+        let (lo, poke) = (view("lo", "0", "4", "1"), format!("func.call @poke(%lo) : ({W}) -> ()\n "));
+        let store = |at: &str| format!("%c2 = arith.constant 2 : index\n %c6 = arith.constant 6 : index\n %z = arith.constant 0 : i32\n memref.store %z, %x[%{at}] : memref<8xi32>\n ");
+        // outside the window: the elements 0 to 3 are not touched
+        ok(&windows(&format!("{lo}{}{poke}", store("c6"))));
+        // inside it
+        fails(&windows(&format!("{lo}{}{poke}", store("c2"))), "E176");
+        // somewhere only known at run time
+        fails(&windows(&format!("{lo}{}{poke}", store("i"))), "E176");
+        // an element of the window is an element of the buffer
+        let inner = format!("%z = arith.constant 0 : i32\n %c1 = arith.constant 1 : index\n memref.store %z, %lo[%c1] : {W}\n ");
+        ok(&windows(&format!("{lo}{inner}{poke}")));
+    }
+
+    #[test]
+    fn offsets_that_differ_by_a_subtraction_are_compared_by_the_difference() {
+        let w2 = "memref<2xi32, strided<[1], offset: ?>>";
+        let decl = format!("func.func private @poke2({w2} {{mut}})\n");
+        let at = |name: &str, offset: &str| format!("%{name} = memref.subview %x[{offset}][2][1] : memref<8xi32> to {w2}\n ");
+        let call = |names: &[&str]| names.iter().map(|n| format!("func.call @poke2(%{n}) : ({w2}) -> ()\n ")).collect::<String>();
+        let head = "%c4 = arith.constant 4 : index\n %j = arith.subi %i, %c4 : index\n ";
+        // %i - 4 and %i are four apart
+        ok(&format!("{decl}{}", windows(&format!("{head}{}{}{}", at("a", "%j"), at("b", "%i"), call(&["a", "b"])))));
+    }
+
+    #[test]
+    fn strip_gives_no_hints_for_modes_on_fields_of_a_struct() {
+        let src = format!("func.func private @f(struct<a: {BUF}, b: {BUF}> {{own = [\"a\"], borrow = [\"b\"]}}, {BUF} {{borrow}})");
+        let mut c = run(&src);
+        assert!(!c.has_error, "{}", c.diagnostics);
+        let capture = StringConsumer::new();
+        let consumer: Arc<dyn Consumer> = capture.clone();
+        let codes = dark_lang_diagnostics::code_registry();
+        let mut registry = PassRegistry::new();
+        register_standard(&mut registry);
+        let mut manager = PassManager::new();
+        manager.set_pipeline(Pipeline::parse("strip-ownership", &registry).expect("known")).keep_going(true);
+        manager.run(&c.ctx, &mut c.module, &consumer, &codes).expect("passes");
+        let mut text = String::new();
+        crate::parser::ir::dumper::Writer::new(&mut text).write_module(&c.ctx, &c.module).expect("prints");
+        // the borrowed buffer is readonly; the struct, which is not a pointer, has nothing to claim
+        assert_eq!(text.matches("readonly").count(), 1, "{text}");
+        assert!(!text.contains("noalias") && !text.contains("own") && !text.contains("borrow"), "{text}");
     }
 
     #[test]

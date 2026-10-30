@@ -677,16 +677,22 @@ pub mod diganostic_error {
                      "\nreturn a view of one of them, or list " code(root) "'s parameter in " code("from")]
             , class: User
         };
-        EmptySlot("E179", name: &str, place: &str) {
-            msg: [code(name) " holds no buffer in " val(place) ", so there is nothing to load"]
-            , help: ["on every path to this load nothing was stored there, or the buffer was moved out with " code("memref.load {own}")
-                     "\nstore a buffer first, or load it before it is moved out"]
+        EmptySlot("E179", name: &str, place: &str, state: &str) {
+            msg: [code(name) " " val(state) " in " val(place) ", so there is nothing to load"]
+            , help: ["on " val("some") " path to this load nothing was stored there, or the buffer was moved out with " code("memref.load {own}")
+                     "\nstore a buffer on every path first, or load it before it is moved out"]
             , class: User
         };
         SlotStillOwns("E180", name: &str, place: &str, how: &str) {
             msg: [code(name) " is " val(how) " while " val(place) " still owns a buffer"]
             , help: ["a buffer stored in memory is owned by that memory, and nothing frees it once the memory is gone"
                      "\nmove it out first with " code("memref.load {own}") " and free it or pass it on, or leak it on purpose"]
+            , class: User
+        };
+        ViewOutlives("E181", name: &str, root: &str, container: &str) {
+            msg: [code(name) " is a view of " code(root) ", which this function owns, and it is stored in " code(container) ", which outlives it"]
+            , help: ["the view would be left pointing at memory that is freed or gone when this function returns"
+                     "\nstore a view only of memory the caller lent, or move the buffer itself in"]
             , class: User
         };
         InvalidAffine("E105", why: &str) {

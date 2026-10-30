@@ -242,15 +242,21 @@ and a function that returns a view of another parameter is `E178`. Without `from
 against every lendable argument. A view that is only read (loaded from, copied from, given to a `{borrow}`
 parameter) holds a read only loan, so two views of one field that are only read do not conflict; one
 that is written, kept or passed anywhere else holds it exclusively. `strip-ownership` also removes the
-`own` / `borrow` / `mut` markers from `struct.make`, `struct.extract` and the like. Structured
+`own` / `borrow` / `mut` markers from `struct.make`, `struct.extract` and the like. A struct parameter or result can give its fields modes of their own
+(`{own = ["a"], borrow = ["b"]}`): the call moves the owned fields out of the caller's struct and lends
+the others, and the function that returns one moves its owned fields out. A name in a call is looked up
+from where the call is made, so a nested module can have a `take` of its own.
+
+Structured
 control flow is followed too (`scf.for`, `scf.while`, `affine.for`, `target.if`): a body is analysed from the state
 before it, and a loop body again from the state its last pass left, so an outer buffer a body frees or
 moves is already moved on the second pass (`E163`); what a body allocates must be freed, yielded or
 moved before its end (`E169`). A value a loop is given as an `iter_arg` (or an `scf.while` init) is handed
 to the loop: its body argument owns it, `scf.yield` / `scf.condition` pass it on, and the loop's result owns
 what the last pass yielded. A `target.if` runs one of its bodies (none, without an `else`). Loans are live
-through all of a loop's body when a holder is used in it. Not followed: regions with more than one block (only
-the first is), and a holder's loan once it goes through an `iter_arg` whose initial value is not used later.
+through all of a loop's body when a holder is used in it. A region of several blocks (branches inside a body) is followed along all its paths, and a loan that goes
+into a loop through an `iter_arg`, or comes out through its result, is held by the carrier for as long as the
+carrier lives.
 
 Memory that holds buffers: in memory this function allocates, a rank 0 slot of a buffer (`memref<memref<…>>`),
 a field of a `memref<struct<…>>` taken with `memref.field`, or a whole struct of buffers is either full
@@ -260,9 +266,27 @@ like any view), `{mut}` lends it exclusively, `{own}` moves it out and leaves th
 slot that is empty on every path to the load is `E179`. Freeing the memory while a slot may be full, or
 returning with a `memref.alloca` slot full (it goes with the frame), is `E180`; `memref.leak` of the memory
 gives up what it owns. Memory that is given away, or passed to a `{mut}`, `{own}` or `{out}` parameter, may
-be filled or emptied by the callee, so its slots are not followed after that; memory that did not come from
-an allocation in this function (a parameter, a call result), and arrays of buffers, are not followed.
-Not covered: a view stored in memory (its loan is not carried), and a slot's content through a dynamic index.
+be filled or emptied by the callee, so its slots are not followed after that. A slot that is empty on
+only some of the paths to a load is reported too (`E179` says "may hold no buffer"). The elements of an
+array of buffers are slots of their own for every index known at the access: storing an element twice, loading
+one nothing was stored in and freeing the array with one in it are the same errors. An index only known at
+run time may be any element, so such a store leaves the array possibly holding a buffer: it has to be taken
+apart by a function that takes it `{own}`, which is the way to drop an array of buffers. Memory that
+this function did not allocate (a parameter, a call result) has its contents followed only as views: a load
+is a view of the slot, `{own}` or `{mut}` out of memory that is only lent is `E164` / `E165`, and what is
+in it when the function starts is the caller's.
+A view stored in memory is a loan the memory holds for as long as it lives, and what is loaded from that
+slot holds it too. Storing a view of something this function owns in memory that outlives the function (a
+parameter) is `E181`; a container that holds one cannot be returned (`E177`). An element access of a buffer
+is checked against the windows held of it: an index the window does not visit does not conflict, one it
+visits or one only known at run time does.
+
+What the check does not decide, and what it does about each: two run-time values the code does not
+relate (`%i` and `%j`) may be equal, so windows and elements at them are taken to overlap (a front end that
+knows better writes `%j = %i + 4`, which is compared by the difference); a callee given memory to change
+or take may do anything to its slots, so they are not followed after the call; a call to a function with no
+modes is taken to read what it is given; and memory reached through a bare `ptr` has no known origin, so a
+`ptr` is checked as a value (moved, freed, leaked) and not through what it points at.
 
 ## Reports, and how a front end shows them
 
