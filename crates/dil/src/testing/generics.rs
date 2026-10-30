@@ -145,7 +145,11 @@ mod robustness {
     #[test]
     fn deep_nesting_is_bounded() {
         let n = 400;
-        let src = format!("test.gfunc @f(%m: {}i32{}) {{ }}", "@a<".repeat(n), ">".repeat(n));
+        let src = format!(
+            "test.gfunc @f(%m: {}i32{}) {{ }}",
+            "@a<".repeat(n),
+            ">".repeat(n)
+        );
         let p = parse(&src);
         assert!(p.has_error);
         assert_lossless(&p);

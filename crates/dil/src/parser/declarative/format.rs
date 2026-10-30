@@ -64,7 +64,16 @@ pub fn compile(format: &str) -> Vec<Item> {
 
         // `$name`, `type($name)`, `attr-dict`, a keyword
         let end = rest
-            .find(|c: char| c == ' ' || c == ',' || c == ':' || c == '[' || c == ']' || c == '<' || c == '>' || c == '=')
+            .find(|c: char| {
+                c == ' '
+                    || c == ','
+                    || c == ':'
+                    || c == '['
+                    || c == ']'
+                    || c == '<'
+                    || c == '>'
+                    || c == '='
+            })
             .map_or(rest.len(), |n| n.max(1));
         let (word, consumed) = if let Some(args) = rest.strip_prefix("type(") {
             let close = args.find(')').expect("`type(` without `)` in a format");
@@ -124,7 +133,10 @@ mod tests {
         let items = compile("$v into $t[$i] : type($t)");
         assert_eq!(items[1].elem, Elem::Keyword("into".into()));
         // `[` is glued to `$t`, `$i` to `[`
-        let t = items.iter().position(|i| i.elem == Elem::Var("t".into())).unwrap();
+        let t = items
+            .iter()
+            .position(|i| i.elem == Elem::Var("t".into()))
+            .unwrap();
         assert!(!items[t + 1].space_before);
         assert!(!items[t + 2].space_before);
         assert!(items[0].space_before);

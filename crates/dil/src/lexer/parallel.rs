@@ -22,10 +22,7 @@ use std::sync::Arc;
 
 use dark_lang_common::{
     index::Index,
-    lexer::{
-        source_manager::SourceManager,
-        token_buffer::TokenKind,
-    },
+    lexer::{source_manager::SourceManager, token_buffer::TokenKind},
     value_store::SharedValueStores,
 };
 use dark_lang_diagnostics::{
@@ -167,7 +164,9 @@ pub(crate) fn lex_parallel(
     let mut open: Vec<(i32, IrTokenKind)> = Vec::new();
     let mut links: Vec<(usize, usize)> = Vec::new();
     for (i, (c, ..)) in lexed.iter().enumerate() {
-        let kind_of = |t: dark_lang_common::lexer::token_buffer::TokenIndex| c.buffer.token_infos[t.value() as usize].kind;
+        let kind_of = |t: dark_lang_common::lexer::token_buffer::TokenIndex| {
+            c.buffer.token_infos[t.value() as usize].kind
+        };
         for &closer in &c.orphan_closers {
             let (opener, opening_kind) = open.pop()?;
             if opening_kind.closing_symbol() != Some(kind_of(closer)) {
@@ -175,22 +174,34 @@ pub(crate) fn lex_parallel(
             }
             links.push((opener as usize, bases[i] + closer.value() as usize));
         }
-        open.extend(c.orphan_openers.iter().map(|&t| (bases[i] as i32 + t.value(), kind_of(t))));
+        open.extend(
+            c.orphan_openers
+                .iter()
+                .map(|&t| (bases[i] as i32 + t.value(), kind_of(t))),
+        );
     }
     if !open.is_empty() {
         return None;
     }
 
     // from here on nothing can fail: give every value the id it would have had
-    let maps: Vec<_> = lexed.iter().map(|(_, local, _)| store.absorb(local)).collect();
+    let maps: Vec<_> = lexed
+        .iter()
+        .map(|(_, local, _)| store.absorb(local))
+        .collect();
 
     let mut out = TokenizedBuffer::new(store.clone(), source.clone());
 
     // lines: each chunk's own, without the entry that names what follows it (the next chunk has
     // that line itself), except for the last, whose entry is the end of the file
     for (i, (c, ..)) in lexed.iter().enumerate() {
-        let keep = if i + 1 == count { c.buffer.line_infos.len() } else { c.lines };
-        out.line_infos.extend_from_slice(&c.buffer.line_infos[..keep]);
+        let keep = if i + 1 == count {
+            c.buffer.line_infos.len()
+        } else {
+            c.lines
+        };
+        out.line_infos
+            .extend_from_slice(&c.buffer.line_infos[..keep]);
     }
 
     // comments: the first of a chunk continues the last of the chunks before it if it starts
@@ -199,7 +210,10 @@ pub(crate) fn lex_parallel(
         let mut spans = c.buffer.comments.iter().copied();
         if let Some(first) = spans.next() {
             match out.comments.last_mut() {
-                Some(last) if last.end_u32() == (first.start() as u32).saturating_sub(c.first_comment_indent) => {
+                Some(last)
+                    if last.end_u32()
+                        == (first.start() as u32).saturating_sub(c.first_comment_indent) =>
+                {
                     *last = Span::new(last.start(), first.end());
                 }
                 _ => out.comments.push(first),
@@ -207,7 +221,10 @@ pub(crate) fn lex_parallel(
         }
         out.comments.extend(spans);
     }
-    out.expected_parse_tree_size = lexed.iter().map(|(c, ..)| c.buffer.expected_parse_tree_size).sum();
+    out.expected_parse_tree_size = lexed
+        .iter()
+        .map(|(c, ..)| c.buffer.expected_parse_tree_size)
+        .sum();
 
     // tokens: copied into place, renumbered on the way, each chunk by its own thread
     let mut tokens: Vec<TokenInfo> = Vec::with_capacity(total);
@@ -224,7 +241,12 @@ pub(crate) fn lex_parallel(
             // tokens are never all alive at once
             parts
                 .into_par_iter()
-                .zip(lexed.into_par_iter().zip(maps.par_iter()).zip(bases.par_iter()))
+                .zip(
+                    lexed
+                        .into_par_iter()
+                        .zip(maps.par_iter())
+                        .zip(bases.par_iter()),
+                )
                 .for_each(|(slot, (((c, ..), map), &base))| {
                     for (dst, src) in slot.iter_mut().zip(c.buffer.token_infos.iter()) {
                         dst.write(renumber(*src, map, base as i32));
@@ -244,11 +266,7 @@ pub(crate) fn lex_parallel(
 
 /// A chunk's token, as it reads in the whole file: ids of values from the real store, matching
 /// brackets by file-wide token index.
-fn renumber(
-    mut t: TokenInfo,
-    map: &dark_lang_common::value_store::IdMap,
-    base: i32,
-) -> TokenInfo {
+fn renumber(mut t: TokenInfo, map: &dark_lang_common::value_store::IdMap, base: i32) -> TokenInfo {
     let kind: IrTokenKind = t.kind;
     if kind.is_identifier() || kind.is_string_literal() {
         t.payload = map.strings[t.payload as usize];
@@ -261,4 +279,3 @@ fn renumber(
     }
     t
 }
-

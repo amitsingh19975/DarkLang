@@ -30,8 +30,9 @@ use std::{collections::HashMap, sync::OnceLock};
 use dark_lang_diagnostics::errors::{
     Diag,
     diganostic_error::{
-        SpirvBadEnumerant, SpirvIdBeforeDefinition, SpirvIdSyntax, SpirvNoResult, SpirvOperandCount, SpirvOperandKind,
-        SpirvResultNeverDefined, SpirvUndefinedId, SpirvUnknownOpcode,
+        SpirvBadEnumerant, SpirvIdBeforeDefinition, SpirvIdSyntax, SpirvNoResult,
+        SpirvOperandCount, SpirvOperandKind, SpirvResultNeverDefined, SpirvUndefinedId,
+        SpirvUnknownOpcode,
     },
 };
 
@@ -102,7 +103,10 @@ fn parse(text: &'static str) -> Table {
         if matches!(words.next(), Some("@enum" | "@bits")) {
             let name = words.next().unwrap_or("");
             index.insert(name, t.enums.len());
-            t.enums.push(EnumInfo { name, words: words.collect() });
+            t.enums.push(EnumInfo {
+                name,
+                words: words.collect(),
+            });
         }
     }
     let kind_of = |name: &str| match name {
@@ -119,7 +123,11 @@ fn parse(text: &'static str) -> Table {
             continue;
         }
         let mut tokens = line.split_whitespace();
-        let (Some(name), Some(_opcode), Some(class)) = (tokens.next(), tokens.next(), tokens.next()) else { continue };
+        let (Some(name), Some(_opcode), Some(class)) =
+            (tokens.next(), tokens.next(), tokens.next())
+        else {
+            continue;
+        };
         let mut items: Vec<Item> = Vec::new();
         let mut group: Option<Vec<Kind>> = None;
         for token in tokens {
@@ -127,7 +135,14 @@ fn parse(text: &'static str) -> Table {
             let bare = token.trim_start_matches('(');
             let (bare, count) = match bare.trim_end_matches(['?', '*']).len() {
                 n if n == bare.len() => (bare, Count::One),
-                n => (&bare[..n], if bare.ends_with('?') { Count::Optional } else { Count::Any }),
+                n => (
+                    &bare[..n],
+                    if bare.ends_with('?') {
+                        Count::Optional
+                    } else {
+                        Count::Any
+                    },
+                ),
             };
             let bare = bare.trim_end_matches(')');
             let params = bare.starts_with('^');
@@ -138,9 +153,17 @@ fn parse(text: &'static str) -> Table {
                 g.push(kind);
             }
             if close {
-                items.push(Item { kinds: group.take().unwrap_or_default(), params: false, count });
+                items.push(Item {
+                    kinds: group.take().unwrap_or_default(),
+                    params: false,
+                    count,
+                });
             } else if group.is_none() {
-                items.push(Item { kinds: vec![kind], params, count });
+                items.push(Item {
+                    kinds: vec![kind],
+                    params,
+                    count,
+                });
             }
         }
         t.names.push(name);
@@ -181,27 +204,52 @@ impl SpirvArch {
             if e.words.contains(&w) {
                 return None;
             }
-            let near = crate::parser::utils::closest_match(w, &e.words, 2).map(|(n, _)| format!("did you mean `{n}`? ")).unwrap_or_default();
-            let sample = e.words.iter().take(8).copied().collect::<Vec<_>>().join(", ");
-            let options = format!("{near}values include {sample}{}", if e.words.len() > 8 { ", ..." } else { "" });
+            let near = crate::parser::utils::closest_match(w, &e.words, 2)
+                .map(|(n, _)| format!("did you mean `{n}`? "))
+                .unwrap_or_default();
+            let sample = e
+                .words
+                .iter()
+                .take(8)
+                .copied()
+                .collect::<Vec<_>>()
+                .join(", ");
+            let options = format!(
+                "{near}values include {sample}{}",
+                if e.words.len() > 8 { ", ..." } else { "" }
+            );
             return Some(SpirvBadEnumerant::diag(w, e.name, &options));
         }
         if let AsmArg::Reg(r) = arg {
-            if matches!(kind, Kind::ResultType | Kind::Result | Kind::Id) && !r.starts_with(['%', '$']) {
+            if matches!(kind, Kind::ResultType | Kind::Result | Kind::Id)
+                && !r.starts_with(['%', '$'])
+            {
                 return Some(SpirvIdSyntax::diag(mnemonic, at + 1, r));
             }
         }
         if Self::fits(kind, arg) {
             return None;
         }
-        Some(SpirvOperandKind::diag(mnemonic, at + 1, &Self::describe(kind, t)))
+        Some(SpirvOperandKind::diag(
+            mnemonic,
+            at + 1,
+            &Self::describe(kind, t),
+        ))
     }
 }
 
 /// Classes of instruction whose ids may name something defined further down: debug names and
 /// annotations come before the types they name, branches and `OpPhi` name later blocks, a call
 /// may name a function defined later.
-const FORWARD_CLASSES: &[&str] = &["Annotation", "Debug", "Mode-Setting", "Control-Flow", "Function", "Extension", "Miscellaneous"];
+const FORWARD_CLASSES: &[&str] = &[
+    "Annotation",
+    "Debug",
+    "Mode-Setting",
+    "Control-Flow",
+    "Function",
+    "Extension",
+    "Miscellaneous",
+];
 
 /// What each operand of an instruction written with `args` (in the grammar's order) is, as far as
 /// it can be told.
@@ -223,7 +271,13 @@ fn kinds_of(inst: &Inst, ordered: &[AsmArg<'_>]) -> Vec<Option<Kind>> {
             }
             Count::Optional | Count::Any => loop {
                 let take = item.kinds.len();
-                if at + take > ordered.len() || !item.kinds.iter().enumerate().all(|(k, &kind)| SpirvArch::fits(kind, ordered[at + k])) {
+                if at + take > ordered.len()
+                    || !item
+                        .kinds
+                        .iter()
+                        .enumerate()
+                        .all(|(k, &kind)| SpirvArch::fits(kind, ordered[at + k]))
+                {
                     break;
                 }
                 for (k, &kind) in item.kinds.iter().enumerate() {
@@ -244,10 +298,17 @@ fn kinds_of(inst: &Inst, ordered: &[AsmArg<'_>]) -> Vec<Option<Kind>> {
 
 /// `args` in the grammar's order (the result type before the result): `%r = Op %t ...` writes the
 /// result first. `None` when the instruction has no result to move.
-fn in_grammar_order<'a>(inst: &Inst, args: &[AsmArg<'a>], result_first: bool) -> Option<Vec<AsmArg<'a>>> {
+fn in_grammar_order<'a>(
+    inst: &Inst,
+    args: &[AsmArg<'a>],
+    result_first: bool,
+) -> Option<Vec<AsmArg<'a>>> {
     let mut ordered = args.to_vec();
     if result_first {
-        let at = inst.items.iter().position(|i| i.kinds == [Kind::Result] && i.count == Count::One)?;
+        let at = inst
+            .items
+            .iter()
+            .position(|i| i.kinds == [Kind::Result] && i.count == Count::One)?;
         if ordered.is_empty() {
             return None;
         }
@@ -258,7 +319,12 @@ fn in_grammar_order<'a>(inst: &Inst, args: &[AsmArg<'a>], result_first: bool) ->
 }
 
 impl AsmArch for SpirvArch {
-    fn block_problems(&self, insts: &[BlockInst<'_>], inputs: &[&str], outputs: &[&str]) -> Vec<BlockProblem> {
+    fn block_problems(
+        &self,
+        insts: &[BlockInst<'_>],
+        inputs: &[&str],
+        outputs: &[&str],
+    ) -> Vec<BlockProblem> {
         use std::collections::HashSet;
         let t = table();
         struct Row<'a> {
@@ -268,12 +334,18 @@ impl AsmArch for SpirvArch {
         }
         let mut rows: Vec<Row<'_>> = Vec::with_capacity(insts.len());
         for inst in insts {
-            let mut row = Row { uses: Vec::new(), def: None, forward_ok: true };
+            let mut row = Row {
+                uses: Vec::new(),
+                def: None,
+                forward_ok: true,
+            };
             if let Some(info) = t.insts.get(inst.mnemonic) {
                 row.forward_ok = FORWARD_CLASSES.contains(&info.class);
                 if let Some(ordered) = in_grammar_order(info, &inst.args, inst.result_first) {
                     for (arg, kind) in ordered.iter().zip(kinds_of(info, &ordered)) {
-                        let (AsmArg::Reg(name), Some(kind)) = (arg, kind) else { continue };
+                        let (AsmArg::Reg(name), Some(kind)) = (arg, kind) else {
+                            continue;
+                        };
                         if !name.starts_with('%') {
                             continue;
                         }
@@ -288,7 +360,11 @@ impl AsmArch for SpirvArch {
             rows.push(row);
         }
 
-        let all_defs: HashSet<&str> = inputs.iter().copied().chain(rows.iter().filter_map(|r| r.def)).collect();
+        let all_defs: HashSet<&str> = inputs
+            .iter()
+            .copied()
+            .chain(rows.iter().filter_map(|r| r.def))
+            .collect();
         let mut defined: HashSet<&str> = inputs.iter().copied().collect();
         let mut problems = Vec::new();
         for (i, row) in rows.iter().enumerate() {
@@ -332,7 +408,11 @@ impl AsmArch for SpirvArch {
 
     /// `%name` is an id.
     fn classify(&self, word: &str) -> AsmWord {
-        if word.len() > 1 && word.starts_with('%') { AsmWord::Register } else { AsmWord::Name }
+        if word.len() > 1 && word.starts_with('%') {
+            AsmWord::Register
+        } else {
+            AsmWord::Name
+        }
     }
 
     fn result_first(&self) -> bool {
@@ -347,14 +427,22 @@ impl AsmArch for SpirvArch {
         (!table().insts.contains_key(mnemonic)).then(|| SpirvUnknownOpcode::diag(mnemonic))
     }
 
-    fn operand_problem(&self, mnemonic: &str, args: &[AsmArg<'_>], result_first: bool) -> Option<Diag> {
+    fn operand_problem(
+        &self,
+        mnemonic: &str,
+        args: &[AsmArg<'_>],
+        result_first: bool,
+    ) -> Option<Diag> {
         let t = table();
         let inst = t.insts.get(mnemonic)?;
 
         // the grammar lists the result type, then the result; `%r = Op %t ...` writes the result first
         let mut ordered: Vec<AsmArg<'_>> = args.to_vec();
         if result_first {
-            let at = inst.items.iter().position(|i| i.kinds == [Kind::Result] && i.count == Count::One);
+            let at = inst
+                .items
+                .iter()
+                .position(|i| i.kinds == [Kind::Result] && i.count == Count::One);
             let Some(at) = at else {
                 return Some(SpirvNoResult::diag(mnemonic));
             };
@@ -362,12 +450,22 @@ impl AsmArch for SpirvArch {
             ordered.insert(at.min(ordered.len()), result);
         }
 
-        let required = inst.items.iter().filter(|i| i.count == Count::One).map(|i| i.kinds.len()).sum::<usize>();
+        let required = inst
+            .items
+            .iter()
+            .filter(|i| i.count == Count::One)
+            .map(|i| i.kinds.len())
+            .sum::<usize>();
         let signature = || {
             inst.items
                 .iter()
                 .map(|i| {
-                    let names = i.kinds.iter().map(|&k| Self::describe(k, t)).collect::<Vec<_>>().join(" ");
+                    let names = i
+                        .kinds
+                        .iter()
+                        .map(|&k| Self::describe(k, t))
+                        .collect::<Vec<_>>()
+                        .join(" ");
                     match i.count {
                         Count::One => names,
                         Count::Optional => format!("[{names}]"),
@@ -378,7 +476,12 @@ impl AsmArch for SpirvArch {
                 .join(", ")
         };
         if ordered.len() < required {
-            return Some(SpirvOperandCount::diag(mnemonic, &format!("at least {required}"), ordered.len(), &signature()));
+            return Some(SpirvOperandCount::diag(
+                mnemonic,
+                &format!("at least {required}"),
+                ordered.len(),
+                &signature(),
+            ));
         }
 
         let mut at = 0;
@@ -398,11 +501,18 @@ impl AsmArch for SpirvArch {
                 }
                 Count::Optional | Count::Any => loop {
                     let take = item.kinds.len();
-                    if at + take > ordered.len() || !item.kinds.iter().enumerate().all(|(k, &kind)| Self::fits(kind, ordered[at + k])) {
+                    if at + take > ordered.len()
+                        || !item
+                            .kinds
+                            .iter()
+                            .enumerate()
+                            .all(|(k, &kind)| Self::fits(kind, ordered[at + k]))
+                    {
                         break;
                     }
                     for (k, &kind) in item.kinds.iter().enumerate() {
-                        if let Some(p) = Self::mismatch(kind, ordered[at + k], mnemonic, at + k, t) {
+                        if let Some(p) = Self::mismatch(kind, ordered[at + k], mnemonic, at + k, t)
+                        {
                             return Some(p);
                         }
                     }
@@ -416,7 +526,9 @@ impl AsmArch for SpirvArch {
                 },
             }
         }
-        (at < ordered.len()).then(|| SpirvOperandCount::diag(mnemonic, &at.to_string(), ordered.len(), &signature()))
+        (at < ordered.len()).then(|| {
+            SpirvOperandCount::diag(mnemonic, &at.to_string(), ordered.len(), &signature())
+        })
     }
 }
 
@@ -431,7 +543,9 @@ mod tests {
     }
 
     fn problem(mnemonic: &str, args: &[AsmArg<'_>], result_first: bool) -> Option<String> {
-        SpirvArch.operand_problem(mnemonic, args, result_first).map(text)
+        SpirvArch
+            .operand_problem(mnemonic, args, result_first)
+            .map(text)
     }
 
     #[test]
@@ -439,42 +553,123 @@ mod tests {
         let t = table();
         assert!(t.insts.len() > 800, "{}", t.insts.len());
         assert!(t.insts.contains_key("OpIAdd") && t.insts.contains_key("OpTypeInt"));
-        assert!(t.enums.iter().any(|e| e.name == "StorageClass" && e.words.contains(&"Uniform")));
+        assert!(
+            t.enums
+                .iter()
+                .any(|e| e.name == "StorageClass" && e.words.contains(&"Uniform"))
+        );
     }
 
     #[test]
     fn operands_fit_or_are_explained() {
         use AsmArg::*;
         // both spellings of the same instruction
-        assert_eq!(problem("OpIAdd", &[Reg("%r"), Reg("%t"), Reg("%a"), Reg("%b")], true), None);
-        assert_eq!(problem("OpIAdd", &[Reg("%t"), Reg("%r"), Reg("%a"), Reg("%b")], false), None);
+        assert_eq!(
+            problem(
+                "OpIAdd",
+                &[Reg("%r"), Reg("%t"), Reg("%a"), Reg("%b")],
+                true
+            ),
+            None
+        );
+        assert_eq!(
+            problem(
+                "OpIAdd",
+                &[Reg("%t"), Reg("%r"), Reg("%a"), Reg("%b")],
+                false
+            ),
+            None
+        );
         assert_eq!(problem("OpTypeInt", &[Reg("%t"), Int, Int], false), None);
-        assert_eq!(problem("OpTypePointer", &[Reg("%p"), Word("Function"), Reg("%t")], false), None);
+        assert_eq!(
+            problem(
+                "OpTypePointer",
+                &[Reg("%p"), Word("Function"), Reg("%t")],
+                false
+            ),
+            None
+        );
         assert_eq!(problem("OpStore", &[Reg("%p"), Reg("%v")], false), None);
         // optional operands and a repeated group
-        assert_eq!(problem("OpLoad", &[Reg("%t"), Reg("%r"), Reg("%p")], false), None);
-        assert_eq!(problem("OpLoad", &[Reg("%t"), Reg("%r"), Reg("%p"), Word("Aligned"), Int], false), None);
-        assert_eq!(problem("OpSwitch", &[Reg("%s"), Reg("%d"), Int, Reg("%a"), Int, Reg("%b")], false), None);
-        assert_eq!(problem("OpDecorate", &[Reg("%x"), Word("Location"), Int], false), None);
+        assert_eq!(
+            problem("OpLoad", &[Reg("%t"), Reg("%r"), Reg("%p")], false),
+            None
+        );
+        assert_eq!(
+            problem(
+                "OpLoad",
+                &[Reg("%t"), Reg("%r"), Reg("%p"), Word("Aligned"), Int],
+                false
+            ),
+            None
+        );
+        assert_eq!(
+            problem(
+                "OpSwitch",
+                &[Reg("%s"), Reg("%d"), Int, Reg("%a"), Int, Reg("%b")],
+                false
+            ),
+            None
+        );
+        assert_eq!(
+            problem("OpDecorate", &[Reg("%x"), Word("Location"), Int], false),
+            None
+        );
 
         let too_few = problem("OpIAdd", &[Reg("%t"), Reg("%r"), Reg("%a")], false).unwrap();
-        assert!(too_few.contains("E115") && too_few.contains("takes at least 4 operand(s), found 3"), "{too_few}");
-        let too_many = problem("OpStore", &[Reg("%p"), Reg("%v"), Reg("%w"), Reg("%x")], false).unwrap();
-        assert!(too_many.contains("takes 2 operand(s), found 4"), "{too_many}");
+        assert!(
+            too_few.contains("E115") && too_few.contains("takes at least 4 operand(s), found 3"),
+            "{too_few}"
+        );
+        let too_many = problem(
+            "OpStore",
+            &[Reg("%p"), Reg("%v"), Reg("%w"), Reg("%x")],
+            false,
+        )
+        .unwrap();
+        assert!(
+            too_many.contains("takes 2 operand(s), found 4"),
+            "{too_many}"
+        );
         let not_id = problem("OpIAdd", &[Reg("%t"), Reg("%r"), Int, Reg("%b")], false).unwrap();
-        assert!(not_id.contains("E116") && not_id.contains("operand 3") && not_id.contains("an id"), "{not_id}");
-        let bad_enum = problem("OpTypePointer", &[Reg("%p"), Word("Fucntion"), Reg("%t")], false).unwrap();
-        assert!(bad_enum.contains("E117") && bad_enum.contains("did you mean `Function`"), "{bad_enum}");
+        assert!(
+            not_id.contains("E116") && not_id.contains("operand 3") && not_id.contains("an id"),
+            "{not_id}"
+        );
+        let bad_enum = problem(
+            "OpTypePointer",
+            &[Reg("%p"), Word("Fucntion"), Reg("%t")],
+            false,
+        )
+        .unwrap();
+        assert!(
+            bad_enum.contains("E117") && bad_enum.contains("did you mean `Function`"),
+            "{bad_enum}"
+        );
         let no_result = problem("OpStore", &[Reg("%r"), Reg("%p"), Reg("%v")], true).unwrap();
-        assert!(no_result.contains("E118") && no_result.contains("has no result"), "{no_result}");
-        let physical = problem("OpIAdd", &[Reg("%t"), Reg("r1"), Reg("%a"), Reg("%b")], false).unwrap();
-        assert!(physical.contains("E120") && physical.contains("written %name"), "{physical}");
+        assert!(
+            no_result.contains("E118") && no_result.contains("has no result"),
+            "{no_result}"
+        );
+        let physical = problem(
+            "OpIAdd",
+            &[Reg("%t"), Reg("r1"), Reg("%a"), Reg("%b")],
+            false,
+        )
+        .unwrap();
+        assert!(
+            physical.contains("E120") && physical.contains("written %name"),
+            "{physical}"
+        );
     }
 
     #[test]
     fn unknown_opcodes_are_suggested() {
         assert!(SpirvArch.mnemonic_problem("OpIAdd").is_none());
-        assert!(text(SpirvArch.mnemonic_problem("OpIAd").unwrap()).contains("E119 OpIAd is not a SPIR-V instruction"));
+        assert!(
+            text(SpirvArch.mnemonic_problem("OpIAd").unwrap())
+                .contains("E119 OpIAd is not a SPIR-V instruction")
+        );
         assert!(SpirvArch.known_opcodes().contains(&"OpIAdd"));
     }
 }

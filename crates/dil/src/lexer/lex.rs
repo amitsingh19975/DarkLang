@@ -42,7 +42,13 @@ pub fn lex<'a>(
     consumer: Arc<dyn Consumer>,
     codes: Arc<DiagnosticCodeRegistry>,
 ) -> TokenizedBuffer {
-    lex_with(store, source_buffer, consumer, codes, &ParallelConfig::default())
+    lex_with(
+        store,
+        source_buffer,
+        consumer,
+        codes,
+        &ParallelConfig::default(),
+    )
 }
 
 /// [`lex`] with control over when to lex on several threads. The buffer is the same either way,
@@ -247,7 +253,10 @@ impl Lexer {
 
     fn next_line_info(&self) -> &LineInfo {
         /// What a line past the chunk looks like: it starts after everything.
-        static PAST_END: LineInfo = LineInfo { start: u32::MAX, indent: 0 };
+        static PAST_END: LineInfo = LineInfo {
+            start: u32::MAX,
+            indent: 0,
+        };
         let index = self.next_line();
         match self.buffer.try_get_line_info(index) {
             Some(info) => info,

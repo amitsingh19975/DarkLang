@@ -19,7 +19,10 @@ pub(super) struct Entry<T> {
     pub value: NodeId,
     pub state: State<T>,
     /// Symbols the converted value mentions, replayed at every use.
-    pub syms: Vec<(smallvec::SmallVec<[dark_lang_common::value_store::IdentifierId; 2]>, smallvec::SmallVec<[TokenIndex; 2]>)>,
+    pub syms: Vec<(
+        smallvec::SmallVec<[dark_lang_common::value_store::IdentifierId; 2]>,
+        smallvec::SmallVec<[TokenIndex; 2]>,
+    )>,
 }
 
 impl Converter<'_> {

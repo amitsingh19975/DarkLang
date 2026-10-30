@@ -30,8 +30,10 @@ pub struct Module {
     pub funcs: Arena<FuncInfo, FuncId>,
     /// Operand lists of asm instructions, indexed by `AsmOperandsId` (kept out of `Op`).
     pub asm_operands: Vec<Box<[AsmOperand]>>,
-    pub locations: ValueStore<Loc, LocId>,
-    pub spans: ValueStore<TokenSpan, TokenSpanIndex>,
+    /// Shared with the shards of this module while a pass runs on them (see `shard`); a shard only
+    /// reads them, so a location or span made there is `INVALID`.
+    pub locations: Arc<ValueStore<Loc, LocId>>,
+    pub spans: Arc<ValueStore<TokenSpan, TokenSpanIndex>>,
     pub root: OpId,
     /// What the module is compiled for: the triple, and the core and vector extension. Target
     /// queries and per-target code are answered against it.
@@ -46,7 +48,11 @@ pub struct Module {
 }
 
 impl Module {
-    pub fn new(buf: Arc<TokenizedBuffer>, reg: Arc<DialectRegistry>, target_triple: TargetTriple) -> Self {
+    pub fn new(
+        buf: Arc<TokenizedBuffer>,
+        reg: Arc<DialectRegistry>,
+        target_triple: TargetTriple,
+    ) -> Self {
         let keys = super::keys::Keys::intern(|text| buf.value_store.string_literals().intern(text));
         let mut m = Self {
             buf,
@@ -57,8 +63,8 @@ impl Module {
             values: Arena::new(),
             funcs: Arena::new(),
             asm_operands: Vec::new(),
-            locations: ValueStore::new(),
-            spans: ValueStore::new(),
+            locations: Arc::new(ValueStore::new()),
+            spans: Arc::new(ValueStore::new()),
             root: OpId::INVALID,
             target: dark_lang_features::target::TargetSpec::new(target_triple),
             symbols: Default::default(),
@@ -70,7 +76,7 @@ impl Module {
         m
     }
 
-    fn init_root(&mut self) {
+    pub(super) fn init_root(&mut self) {
         let name = self.intern_string("builtin.module");
         let mut op = Op::new(name);
         op.flags |= OpFlags::ISOLATED_FROM_ABOVE | OpFlags::SYMBOL_TABLE;
@@ -231,7 +237,11 @@ impl Module {
 
     /// Removes an operation and all regions nested inside it.
     pub fn remove_op(&mut self, op: OpId) -> Option<Op> {
-        if let Some(o) = self.ops.get(op).filter(|o| o.flags.intersects(OpFlags::SYMBOL | OpFlags::SYMBOL_TABLE)) {
+        if let Some(o) = self
+            .ops
+            .get(op)
+            .filter(|o| o.flags.intersects(OpFlags::SYMBOL | OpFlags::SYMBOL_TABLE))
+        {
             let (name, parent) = (o.sym_name, o.parent);
             let table = self.enclosing_table(parent);
             self.symbols.forget(op, table, name);
@@ -287,7 +297,10 @@ impl Module {
 // MARK: Helpers
 impl Module {
     pub fn add_location(&mut self, loc: Loc) -> LocId {
-        self.locations.add(loc)
+        match Arc::get_mut(&mut self.locations) {
+            Some(store) => store.add(loc),
+            None => LocId::INVALID,
+        }
     }
 
     pub fn location(&self, loc: LocId) -> &Loc {
@@ -347,7 +360,9 @@ impl Module {
     }
 
     pub fn add_asm_operands(&mut self, operands: impl Into<Box<[AsmOperand]>>) -> AsmOperandsId {
-        let id = AsmOperandsId::new(dark_lang_common::index::checked_index(self.asm_operands.len()));
+        let id = AsmOperandsId::new(dark_lang_common::index::checked_index(
+            self.asm_operands.len(),
+        ));
         self.asm_operands.push(operands.into());
         id
     }
@@ -391,7 +406,9 @@ impl Module {
 
     /// The key of attribute `text`: a field read for the common ones, an interning otherwise.
     pub fn attr_key(&self, text: &str) -> StringLiteralId {
-        self.keys.get(text).unwrap_or_else(|| self.intern_string(text))
+        self.keys
+            .get(text)
+            .unwrap_or_else(|| self.intern_string(text))
     }
 
     pub fn intern_int(&self, n: i128) -> IntId {
@@ -414,7 +431,10 @@ impl Module {
     }
 
     pub fn intern_token_span(&mut self, span: TokenSpan) -> TokenSpanIndex {
-        self.spans.add(span)
+        match Arc::get_mut(&mut self.spans) {
+            Some(store) => store.add(span),
+            None => TokenSpanIndex::INVALID,
+        }
     }
 
     pub fn get_ident(&self, id: IdentifierId) -> &'static str {

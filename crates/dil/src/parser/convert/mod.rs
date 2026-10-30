@@ -89,7 +89,15 @@ pub fn convert(
     consumer: &Arc<dyn Consumer>,
     codes: Arc<DiagnosticCodeRegistry>,
 ) -> ConvertOutput {
-    convert_with(ctx, buf, cst, registry, consumer, codes, &ParallelConfig::default())
+    convert_with(
+        ctx,
+        buf,
+        cst,
+        registry,
+        consumer,
+        codes,
+        &ParallelConfig::default(),
+    )
 }
 
 /// [`convert`] with control over when to convert on several threads. The module and the
@@ -153,7 +161,12 @@ pub(crate) struct Converter<'a> {
     symbol_uses: Vec<crate::parser::ir::symbols::SymbolUse>,
     /// While an alias is converted, the symbols its value mentions; each use of the alias
     /// replays them where it is used.
-    alias_syms: Vec<Vec<(smallvec::SmallVec<[dark_lang_common::value_store::IdentifierId; 2]>, smallvec::SmallVec<[TokenIndex; 2]>)>>,
+    alias_syms: Vec<
+        Vec<(
+            smallvec::SmallVec<[dark_lang_common::value_store::IdentifierId; 2]>,
+            smallvec::SmallVec<[TokenIndex; 2]>,
+        )>,
+    >,
     /// The block of the op being converted: where its symbol references are made from.
     cur_block: BlockId,
 
@@ -189,7 +202,8 @@ pub(crate) struct Converter<'a> {
     par: bool,
     /// Answers of `lookup_dialect` by parse context: the global registry is behind a lock that
     /// every token type would otherwise take.
-    dialect_lookups: [std::cell::RefCell<HashMap<String, crate::parser::ir::dialect::reg::DialectId>>; 4],
+    dialect_lookups:
+        [std::cell::RefCell<HashMap<String, crate::parser::ir::dialect::reg::DialectId>>; 4],
     /// Interned identifiers, so the shared pool is asked once per distinct name, not per use.
     idents: std::cell::RefCell<HashMap<String, dark_lang_common::value_store::IdentifierId>>,
 }
@@ -255,7 +269,10 @@ impl Converter<'_> {
 
     /// Converts top-level `items` into the module block. Returns the names of the SSA values
     /// they defined at the top level.
-    fn convert_items(&mut self, items: &[NodeId]) -> Vec<dark_lang_common::value_store::IdentifierId> {
+    fn convert_items(
+        &mut self,
+        items: &[NodeId],
+    ) -> Vec<dark_lang_common::value_store::IdentifierId> {
         let block = self.module.module_block();
         self.cur_block = block;
         self.scopes.push(ops::Scope::default());
@@ -269,7 +286,11 @@ impl Converter<'_> {
                 _ => {}
             }
         }
-        let defined = self.scopes.last().map(|s| s.value_names()).unwrap_or_default();
+        let defined = self
+            .scopes
+            .last()
+            .map(|s| s.value_names())
+            .unwrap_or_default();
         self.finish_scope();
         self.regions.pop();
         defined
@@ -397,7 +418,11 @@ impl Converter<'_> {
         let last = self.cst.node(node).token.end_index();
         Where {
             first,
-            last: if last.is_valid() && last.value() >= first.value() { last } else { first },
+            last: if last.is_valid() && last.value() >= first.value() {
+                last
+            } else {
+                first
+            },
         }
     }
 
@@ -419,7 +444,11 @@ impl Converter<'_> {
         &mut self,
         at: impl Into<Where>,
         diag: impl IntoDiag,
-        notes: Vec<(Where, Mark, dark_lang_diagnostics::annotated_string::AnnotatedString)>,
+        notes: Vec<(
+            Where,
+            Mark,
+            dark_lang_diagnostics::annotated_string::AnnotatedString,
+        )>,
         fixes: Vec<dark_lang_diagnostics::basic::Fix>,
     ) {
         let at = at.into();
@@ -447,9 +476,15 @@ impl Converter<'_> {
 
     /// An edit that replaces the source text from the first token of `at` to the end of its last
     /// with `text`.
-    fn replace_fix(&self, at: Where, text: &str, description: &str) -> dark_lang_diagnostics::basic::Fix {
+    fn replace_fix(
+        &self,
+        at: Where,
+        text: &str,
+        description: &str,
+    ) -> dark_lang_diagnostics::basic::Fix {
         let start = self.buf.get_token_offset(at.first) as usize;
-        let end = self.buf.get_token_offset(at.last) as usize + self.buf.get_token_text(at.last).len();
+        let end =
+            self.buf.get_token_offset(at.last) as usize + self.buf.get_token_text(at.last).len();
         dark_lang_diagnostics::basic::Fix::replace(
             dark_lang_diagnostics::span::Span::new(start, end),
             text.to_owned(),
@@ -479,7 +514,8 @@ impl Converter<'_> {
             return None;
         }
         let start = self.buf.get_token_offset(at.first) as usize;
-        let end = self.buf.get_token_offset(at.last) as usize + self.buf.get_token_text(at.last).len();
+        let end =
+            self.buf.get_token_offset(at.last) as usize + self.buf.get_token_text(at.last).len();
         end.checked_sub(start).filter(|&n| n > 0)
     }
 }

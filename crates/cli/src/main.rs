@@ -6,23 +6,20 @@
 use std::{path::Path, sync::Arc};
 
 use clap::Parser;
-use dark_lang_common::{
-    lexer::source_manager::SourceManager,
-    value_store::SharedValueStores,
-};
+use dark_lang_common::{lexer::source_manager::SourceManager, value_store::SharedValueStores};
 use dark_lang_diagnostics::consumer::{ColorChoice, Consumer, StreamConsumer};
 use dark_lang_dil::{
     instrument::{
-        ChromeTraceHook, Instrument, Instrumentation, IrPrintHook, PhaseEvent, PrintFilter, StatisticsHook,
-        TimingHook,
+        ChromeTraceHook, Instrument, Instrumentation, IrPrintHook, PhaseEvent, PrintFilter,
+        StatisticsHook, TimingHook,
     },
     lexer::lex::lex_with,
     parser::{
         convert::convert_with,
         cst::{parallel::ParallelConfig, parse_cst_with},
         ir::{context::Context, dumper::Writer},
-        passes::{LOWER, STANDARD, register_standard},
         pass::{PassManager, PassRegistry, Pipeline},
+        passes::{LOWER, STANDARD, register_standard},
     },
 };
 
@@ -75,7 +72,8 @@ unsafe impl std::alloc::GlobalAlloc for Allocator {
                 (false, false) => mimalloc::MiMalloc.realloc(ptr, layout, new_size),
                 _ => {
                     // changes sides: a new block, the contents moved, the old one freed
-                    let new_layout = std::alloc::Layout::from_size_align_unchecked(new_size, layout.align());
+                    let new_layout =
+                        std::alloc::Layout::from_size_align_unchecked(new_size, layout.align());
                     let new = self.alloc(new_layout);
                     if !new.is_null() {
                         std::ptr::copy_nonoverlapping(ptr, new, layout.size().min(new_size));
@@ -214,8 +212,11 @@ fn hooks(args: &Args) -> Vec<Arc<dyn Instrumentation>> {
     }
     if !args.print_ir_before.is_empty() || !args.print_ir_after.is_empty() {
         all.push(Arc::new(
-            IrPrintHook::new(print_filter(&args.print_ir_before), print_filter(&args.print_ir_after))
-                .only_if_changed(args.print_ir_after_change),
+            IrPrintHook::new(
+                print_filter(&args.print_ir_before),
+                print_filter(&args.print_ir_after),
+            )
+            .only_if_changed(args.print_ir_after_change),
         ));
     }
     all
@@ -236,8 +237,16 @@ fn main() {
     let cfg = ParallelConfig {
         threads: args.threads,
         // `--threads 1` means one: a pool of one is not worth building
-        min_tokens: if args.threads == 1 { usize::MAX } else { ParallelConfig::default().min_tokens },
-        min_bytes: if args.threads == 1 { usize::MAX } else { ParallelConfig::default().min_bytes },
+        min_tokens: if args.threads == 1 {
+            usize::MAX
+        } else {
+            ParallelConfig::default().min_tokens
+        },
+        min_bytes: if args.threads == 1 {
+            usize::MAX
+        } else {
+            ParallelConfig::default().min_bytes
+        },
         ..ParallelConfig::default()
     };
     let hooks = hooks(&args);
@@ -281,7 +290,17 @@ fn main() {
     if !has_error {
         let mut converted = instr.phase(
             "ir",
-            || convert_with(&ctx, Arc::new(buf), &out.cst, out.registry, &consumer, codes.clone(), &cfg),
+            || {
+                convert_with(
+                    &ctx,
+                    Arc::new(buf),
+                    &out.cst,
+                    out.registry,
+                    &consumer,
+                    codes.clone(),
+                    &cfg,
+                )
+            },
             |c| vec![("ops", c.module.ops.len() as u64)],
         );
         has_error = converted.has_error;
@@ -291,20 +310,29 @@ fn main() {
         let mut passes_ran = false;
         if !has_error {
             let lowered = format!("{STANDARD}, {LOWER}");
-            let standard = if args.lower { lowered.as_str() } else { STANDARD };
+            let standard = if args.lower {
+                lowered.as_str()
+            } else {
+                STANDARD
+            };
             if let Some(text) = args.pipeline.as_deref().or(args.check.then_some(standard)) {
                 let mut registry = PassRegistry::new();
                 register_standard(&mut registry);
-                let unspecialized = args.no_specialize.then(|| text.replace("specialize, simplify-instances, ", ""));
+                let unspecialized = args
+                    .no_specialize
+                    .then(|| text.replace("specialize, simplify-instances, ", ""));
                 let text = unspecialized.as_deref().unwrap_or(text);
-                let erasing = args.erase_generics.then(|| text.replace("specialize", "specialize, erase-generics"));
+                let erasing = args
+                    .erase_generics
+                    .then(|| text.replace("specialize", "specialize, erase-generics"));
                 let text = erasing.as_deref().unwrap_or(text);
                 let mut pipeline = Pipeline::parse(text, &registry).unwrap_or_else(|error| {
                     eprintln!("error: {error}");
                     std::process::exit(2);
                 });
                 if args.verify_each {
-                    pipeline.verify_each(&|| Box::new(dark_lang_dil::parser::verify::TypeVerifyPass));
+                    pipeline
+                        .verify_each(&|| Box::new(dark_lang_dil::parser::verify::TypeVerifyPass));
                 }
                 // the target, with its core and features; without `--target`, this machine, probed
                 converted.module.target = match &args.target {
@@ -315,11 +343,16 @@ fn main() {
                     None => dark_lang_features::target::TargetSpec::host(true),
                 };
                 let mut manager = PassManager::new();
-                manager.set_pipeline(pipeline).threads(args.threads).keep_going(args.keep_going);
+                manager
+                    .set_pipeline(pipeline)
+                    .threads(args.threads)
+                    .keep_going(args.keep_going);
                 for hook in &hooks {
                     manager.instrument(hook.clone());
                 }
-                has_error = manager.run(&ctx, &mut converted.module, &consumer, &codes).is_err();
+                has_error = manager
+                    .run(&ctx, &mut converted.module, &consumer, &codes)
+                    .is_err();
                 passes_ran = true;
             }
         }

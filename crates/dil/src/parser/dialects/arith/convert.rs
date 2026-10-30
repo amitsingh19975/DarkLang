@@ -22,7 +22,9 @@ use super::{
     ops::{Cast, FLOAT_PREDICATES, INT_PREDICATES, OpClass, classify},
 };
 
-use crate::parser::declarative::shape::{bool_like, element, is_float_like, is_i1_like, is_int_like};
+use crate::parser::declarative::shape::{
+    bool_like, element, is_float_like, is_i1_like, is_int_like,
+};
 
 /// Bit width of an integer or float element, if it has one.
 fn width(cx: &OpConv, ty: TypeId) -> Option<u32> {
@@ -54,8 +56,20 @@ impl IrConverter for ArithDialect {
             OpClass::Constant => constant(cx, name),
             // described declaratively (see specs.rs)
             OpClass::IntBinary | OpClass::FloatBinary | OpClass::FloatUnary => {}
-            OpClass::CmpI => compare(cx, name, INT_PREDICATES, |cx, ty| is_int_like(cx, ty), "an integer type"),
-            OpClass::CmpF => compare(cx, name, FLOAT_PREDICATES, |cx, ty| is_float_like(cx, ty), "a float type"),
+            OpClass::CmpI => compare(
+                cx,
+                name,
+                INT_PREDICATES,
+                |cx, ty| is_int_like(cx, ty),
+                "an integer type",
+            ),
+            OpClass::CmpF => compare(
+                cx,
+                name,
+                FLOAT_PREDICATES,
+                |cx, ty| is_float_like(cx, ty),
+                "a float type",
+            ),
             OpClass::Select => select(cx, name),
             OpClass::Cast(kind) => cast(cx, name, kind),
         }
@@ -64,7 +78,12 @@ impl IrConverter for ArithDialect {
 }
 
 /// Reports a wrong number of operands; false if it is wrong.
-fn arity(cx: &mut OpConv, name: &str, list: Option<crate::parser::cst::NodeId>, expected: usize) -> bool {
+fn arity(
+    cx: &mut OpConv,
+    name: &str,
+    list: Option<crate::parser::cst::NodeId>,
+    expected: usize,
+) -> bool {
     let got = list.map_or(0, |l| {
         cx.children(l)
             .into_iter()
@@ -104,7 +123,9 @@ fn constant(cx: &mut OpConv, name: &str) {
     let at = cx.at();
     let value = cx.attr(node);
     let ty = match cx.ctx().get_attr(value).cloned() {
-        Some(AttrValue::Typed { value: inner, ty, .. }) => {
+        Some(AttrValue::Typed {
+            value: inner, ty, ..
+        }) => {
             let ok = match cx.ctx().get_attr(inner) {
                 Some(AttrValue::Int(..)) => is_int_like(cx, ty),
                 Some(AttrValue::Real(..)) => is_float_like(cx, ty),
@@ -115,7 +136,12 @@ fn constant(cx: &mut OpConv, name: &str) {
                 let found = cx.type_string(ty);
                 cx.error(
                     at,
-                    OperandTypeMismatch::diag("the operand", name, "a type the literal fits", &found),
+                    OperandTypeMismatch::diag(
+                        "the operand",
+                        name,
+                        "a type the literal fits",
+                        &found,
+                    ),
                 );
             } else {
                 cx.check_literal_range(inner, ty, at);
@@ -193,7 +219,10 @@ fn select(cx: &mut OpConv, name: &str) {
                 let cond_ty = cx.value_ty(cond);
                 if cond_ty != TypeId::PENDING && !is_i1_like(cx, cond_ty) {
                     let (at, found) = (cx.loc_of(u), cx.type_string(cond_ty));
-                    cx.error(at, OperandTypeMismatch::diag("the operand", name, "i1", &found));
+                    cx.error(
+                        at,
+                        OperandTypeMismatch::diag("the operand", name, "i1", &found),
+                    );
                 }
             } else {
                 cx.operand(u, Some(ty));
@@ -241,7 +270,15 @@ fn cast(cx: &mut OpConv, name: &str, kind: Cast) {
     if !ok {
         let at = cx.at();
         let (found, expected) = (cx.type_string(dst), cx.type_string(src));
-        cx.error(at, TypeMismatch::diag("the operand", name, &found, &format!("a valid result for {expected}")));
+        cx.error(
+            at,
+            TypeMismatch::diag(
+                "the operand",
+                name,
+                &found,
+                &format!("a valid result for {expected}"),
+            ),
+        );
     }
     cx.results(&[dst]);
 }

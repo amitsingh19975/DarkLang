@@ -113,7 +113,12 @@ impl<'buf, 'emit, 'bump> Parser<'buf, 'emit, 'bump> {
 
     /// Parse only tokens `start..limit` (a chunk of the file), seeing the aliases other chunks
     /// define through `seed`.
-    pub(super) fn set_range(&mut self, start: TokenIndex, limit: TokenIndex, seed: Arc<super::parallel::AliasSeed>) {
+    pub(super) fn set_range(
+        &mut self,
+        start: TokenIndex,
+        limit: TokenIndex,
+        seed: Arc<super::parallel::AliasSeed>,
+    ) {
         self.pos = start;
         self.limit = limit.value();
         self.seed = Some(seed);
@@ -131,7 +136,9 @@ impl<'buf, 'emit, 'bump> Parser<'buf, 'emit, 'bump> {
         };
         match splices.get(self.next_splice) {
             Some(&(start, end)) if start == self.pos.value() => {
-                self.events.events.push(Event::Splice(self.next_splice as u32));
+                self.events
+                    .events
+                    .push(Event::Splice(self.next_splice as u32));
                 self.splice_depths.push(self.depth);
                 self.next_splice += 1;
                 self.pos = TokenIndex::new(end);
@@ -152,8 +159,11 @@ impl<'buf, 'emit, 'bump> Parser<'buf, 'emit, 'bump> {
     }
 
     /// The aliases this parser declared: `(attribute, type)`, each by name and defining token.
-    pub(super) fn declared_aliases(&self) -> (Vec<(String, TokenIndex)>, Vec<(String, TokenIndex)>) {
-        let own = |m: &HashMap<&str, TokenIndex>| m.iter().map(|(k, v)| (k.to_string(), *v)).collect();
+    pub(super) fn declared_aliases(
+        &self,
+    ) -> (Vec<(String, TokenIndex)>, Vec<(String, TokenIndex)>) {
+        let own =
+            |m: &HashMap<&str, TokenIndex>| m.iter().map(|(k, v)| (k.to_string(), *v)).collect();
         (own(&self.attr_aliases), own(&self.type_aliases))
     }
 
@@ -284,12 +294,18 @@ impl<'bump> Parser<'_, '_, 'bump> {
 
     pub fn is_attr_alias(&self, name: &str) -> bool {
         self.attr_aliases.contains_key(name)
-            || self.seed.as_ref().is_some_and(|s| s.attr(name).is_some_and(|at| at < self.pos))
+            || self
+                .seed
+                .as_ref()
+                .is_some_and(|s| s.attr(name).is_some_and(|at| at < self.pos))
     }
 
     pub fn is_type_alias(&self, name: &str) -> bool {
         self.type_aliases.contains_key(name)
-            || self.seed.as_ref().is_some_and(|s| s.ty(name).is_some_and(|at| at < self.pos))
+            || self
+                .seed
+                .as_ref()
+                .is_some_and(|s| s.ty(name).is_some_and(|at| at < self.pos))
     }
 }
 

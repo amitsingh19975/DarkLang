@@ -17,15 +17,13 @@
 //! `T` is not compared across arms. When the function is instantiated, only the arm its types select
 //! is checked.
 
-use dark_lang_diagnostics::errors::diganostic_error::{TypeIfBadValue, TypeIfNeedsElse, TypeIfUnknownParam};
+use dark_lang_diagnostics::errors::diganostic_error::{
+    TypeIfBadValue, TypeIfNeedsElse, TypeIfUnknownParam,
+};
 
 use crate::parser::{
     convert::dialect::{ConvertResult, OpConv},
-    cst::{
-        dialect::CstParserResult,
-        node::NodeKind,
-        parser::Parser,
-    },
+    cst::{dialect::CstParserResult, node::NodeKind, parser::Parser},
     ir::{
         attr::AttrValue,
         context::Context,
@@ -83,7 +81,14 @@ pub(super) fn convert(cx: &mut OpConv<'_, '_>) -> ConvertResult {
     for node in cx.nodes() {
         let kind = cx.kind(node);
         if kind == NodeKind::ExprList
-            || matches!(kind, NodeKind::BuiltinType | NodeKind::Type | NodeKind::TypeRef | NodeKind::FuncType | NodeKind::SymbolType)
+            || matches!(
+                kind,
+                NodeKind::BuiltinType
+                    | NodeKind::Type
+                    | NodeKind::TypeRef
+                    | NodeKind::FuncType
+                    | NodeKind::SymbolType
+            )
         {
             results = cx.types(node);
             break;
@@ -97,7 +102,11 @@ pub(super) fn convert(cx: &mut OpConv<'_, '_>) -> ConvertResult {
 pub(super) fn convert_yield(cx: &mut OpConv<'_, '_>) -> ConvertResult {
     let tys = cx.colon_types();
     if let Some(list) = cx.find(NodeKind::OperandList) {
-        let uses: Vec<_> = cx.children(list).into_iter().filter(|&n| cx.kind(n) == NodeKind::ValueUse).collect();
+        let uses: Vec<_> = cx
+            .children(list)
+            .into_iter()
+            .filter(|&n| cx.kind(n) == NodeKind::ValueUse)
+            .collect();
         for (i, u) in uses.into_iter().enumerate() {
             cx.operand(u, tys.get(i).copied());
         }
@@ -173,8 +182,14 @@ pub(super) fn dump(
 
 // MARK: Reading the op
 
-fn queries_of(module: &Module, ctx: &Context, op: &crate::parser::ir::op::Op) -> Option<Vec<AttrValue>> {
-    let AttrValue::Dict(items, _) = ctx.get_attr(op.attrs)? else { return None };
+fn queries_of(
+    module: &Module,
+    ctx: &Context,
+    op: &crate::parser::ir::op::Op,
+) -> Option<Vec<AttrValue>> {
+    let AttrValue::Dict(items, _) = ctx.get_attr(op.attrs)? else {
+        return None;
+    };
     let key = module.keys.arms;
     let (_, list) = items.iter().find(|(k, _)| *k == key)?;
     match ctx.get_attr(*list)? {
@@ -184,9 +199,18 @@ fn queries_of(module: &Module, ctx: &Context, op: &crate::parser::ir::op::Op) ->
 }
 
 /// The `(parameter name, value)` pairs of arm `arm` of the `type.if` `op`.
-fn arm_query(module: &Module, ctx: &Context, op: OpId, arm: usize) -> Vec<(&'static str, AttrValue)> {
-    let Some(queries) = queries_of(module, ctx, module.op(op)) else { return Vec::new() };
-    let Some(AttrValue::Dict(items, _)) = queries.get(arm) else { return Vec::new() };
+fn arm_query(
+    module: &Module,
+    ctx: &Context,
+    op: OpId,
+    arm: usize,
+) -> Vec<(&'static str, AttrValue)> {
+    let Some(queries) = queries_of(module, ctx, module.op(op)) else {
+        return Vec::new();
+    };
+    let Some(AttrValue::Dict(items, _)) = queries.get(arm) else {
+        return Vec::new();
+    };
     items
         .iter()
         .filter_map(|(k, v)| Some((module.get_string(*k), ctx.get_attr(*v)?.clone())))
@@ -239,12 +263,19 @@ fn enclosing_func(module: &Module, op: OpId) -> Option<OpId> {
 
 /// The parameter of `func` called `name`.
 fn var_named(module: &Module, ctx: &Context, func: OpId, name: &str) -> Option<GenericVar> {
-    let AttrValue::Dict(items, _) = ctx.get_attr(module.op(func).attrs)? else { return None };
+    let AttrValue::Dict(items, _) = ctx.get_attr(module.op(func).attrs)? else {
+        return None;
+    };
     let key = module.keys.generics;
     let (_, list) = items.iter().find(|(k, _)| *k == key)?;
-    let AttrValue::List(entries, _) = ctx.get_attr(*list)? else { return None };
+    let AttrValue::List(entries, _) = ctx.get_attr(*list)? else {
+        return None;
+    };
     (0..entries.len())
-        .map(|i| GenericVar { owner: func, index: i as u32 })
+        .map(|i| GenericVar {
+            owner: func,
+            index: i as u32,
+        })
         .find(|&var| generic_param_name(ctx, module, var) == Some(name))
 }
 
@@ -260,9 +291,16 @@ fn trait_of(ctx: &Context, ty: TypeId) -> &'static str {
 /// What parameter `var` is known to be at `op`: its declared constraint, narrowed by every
 /// enclosing `type.if` arm that asks about it (innermost first). The `else` arm and a negated
 /// query narrow nothing.
-pub fn effective_constraint(module: &Module, ctx: &Context, op: OpId, var: GenericVar) -> Option<String> {
+pub fn effective_constraint(
+    module: &Module,
+    ctx: &Context,
+    op: OpId,
+    var: GenericVar,
+) -> Option<String> {
     for (owner, arm) in enclosing_arms(module, op) {
-        let Some(func) = enclosing_func(module, owner) else { continue };
+        let Some(func) = enclosing_func(module, owner) else {
+            continue;
+        };
         for (key, value) in arm_query(module, ctx, owner, arm) {
             if var_named(module, ctx, func, key) != Some(var) {
                 continue;
@@ -300,7 +338,9 @@ fn query_holds(module: &Module, ctx: &Context, ty: TypeId, value: &AttrValue) ->
                 Satisfaction::Deferred => true,
             }
         }
-        AttrValue::Type(wanted, _) => *wanted == ty || matches!(ctx.get_type(ty.base()), Some(Type::Generic(_))),
+        AttrValue::Type(wanted, _) => {
+            *wanted == ty || matches!(ctx.get_type(ty.base()), Some(Type::Generic(_)))
+        }
         _ => true,
     }
 }
@@ -344,21 +384,46 @@ pub fn innermost_arm(module: &Module, op: OpId) -> Option<(OpId, usize)> {
 fn check_yield(cx: &VerifyCx<'_>, op: OpId) {
     use dark_lang_diagnostics::errors::diganostic_error::{YieldArityMismatch, YieldTypeMismatch};
     let module = cx.module();
-    let Some(block) = module.blocks.get(module.op(op).parent) else { return };
+    let Some(block) = module.blocks.get(module.op(op).parent) else {
+        return;
+    };
     let owner = module.region(block.parent).parent;
     if !module.ops.contains(owner) || !is_type_if(module, owner) {
         return;
     }
-    let expected: Vec<TypeId> = module.op(owner).results.iter().map(|(v, _)| module.value(*v).ty).collect();
-    let given: Vec<TypeId> = module.op(op).operands.iter().map(|u| module.value(u.value).ty).collect();
+    let expected: Vec<TypeId> = module
+        .op(owner)
+        .results
+        .iter()
+        .map(|(v, _)| module.value(*v).ty)
+        .collect();
+    let given: Vec<TypeId> = module
+        .op(op)
+        .operands
+        .iter()
+        .map(|u| module.value(u.value).ty)
+        .collect();
     if expected.len() != given.len() {
-        report_diag(cx, op, Severity::Error, YieldArityMismatch::diag(&given.len().to_string(), &expected.len().to_string()));
+        report_diag(
+            cx,
+            op,
+            Severity::Error,
+            YieldArityMismatch::diag(&given.len().to_string(), &expected.len().to_string()),
+        );
         return;
     }
     for (i, (have, want)) in given.iter().zip(&expected).enumerate() {
         if have != want {
-            let (have, want) = (crate::parser::verify::type_string(cx, *have), crate::parser::verify::type_string(cx, *want));
-            report_diag(cx, op, Severity::Error, YieldTypeMismatch::diag(i, &have, &want));
+            let (have, want) = (
+                crate::parser::verify::type_string(cx, *have),
+                crate::parser::verify::type_string(cx, *want),
+            );
+            report_diag(
+                cx,
+                op,
+                Severity::Error,
+                YieldTypeMismatch::diag(i, &have, &want),
+            );
         }
     }
 }
@@ -386,12 +451,28 @@ impl DialectVerify for TypeDialect {
                 for (key, value) in arm_query(module, ctx, op, arm) {
                     if func.and_then(|f| var_named(module, ctx, f, key)).is_none() {
                         let names: Vec<&str> = func
-                            .map(|f| (0..8u32).filter_map(|i| generic_param_name(ctx, module, GenericVar { owner: f, index: i })).collect())
+                            .map(|f| {
+                                (0..8u32)
+                                    .filter_map(|i| {
+                                        generic_param_name(
+                                            ctx,
+                                            module,
+                                            GenericVar { owner: f, index: i },
+                                        )
+                                    })
+                                    .collect()
+                            })
                             .unwrap_or_default();
                         let mut diag = TypeIfUnknownParam::diag(key);
                         diag = match names.is_empty() {
-                            true => with_detail(diag, "the enclosing function has no generic parameters"),
-                            false => with_detail(diag, format!("its parameters are {}", names.join(", "))),
+                            true => with_detail(
+                                diag,
+                                "the enclosing function has no generic parameters",
+                            ),
+                            false => with_detail(
+                                diag,
+                                format!("its parameters are {}", names.join(", ")),
+                            ),
                         };
                         report_diag(cx, op, Severity::Error, diag);
                     }

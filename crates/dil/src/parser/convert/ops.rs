@@ -6,11 +6,12 @@
 
 use ahash::AHashMap as HashMap;
 
-use dark_lang_diagnostics::errors::diganostic_error::{
-    BranchArgArity, BranchArgType, DuplicateBlockLabel, DuplicateSsaDefinition, UseTypeMismatch, OperandTypeMismatch, ResultArityMismatch,
-    UndefinedSsaValue, UnexpectedOperandCount, UnknownBlockLabel,
-};
 use dark_lang_common::value_store::IdentifierId;
+use dark_lang_diagnostics::errors::diganostic_error::{
+    BranchArgArity, BranchArgType, DuplicateBlockLabel, DuplicateSsaDefinition,
+    OperandTypeMismatch, ResultArityMismatch, UndefinedSsaValue, UnexpectedOperandCount,
+    UnknownBlockLabel, UseTypeMismatch,
+};
 use smallvec::{SmallVec, smallvec};
 
 use super::*;
@@ -85,8 +86,18 @@ impl Converter<'_> {
         self.define_value_id(key, ty, def, at)
     }
 
-    fn define_value_id(&mut self, key: IdentifierId, ty: TypeId, def: ValueDef, at: Where) -> ValueId {
-        if self.scopes.last().is_some_and(|s| s.values.contains_key(&key)) {
+    fn define_value_id(
+        &mut self,
+        key: IdentifierId,
+        ty: TypeId,
+        def: ValueDef,
+        at: Where,
+    ) -> ValueId {
+        if self
+            .scopes
+            .last()
+            .is_some_and(|s| s.values.contains_key(&key))
+        {
             let name = self.module.get_ident(key);
             self.error(at, DuplicateSsaDefinition::diag(name));
             return self.new_value("", ty, def);
@@ -102,7 +113,10 @@ impl Converter<'_> {
                 if used_as != TypeId::PENDING && ty != TypeId::PENDING && used_as != ty {
                     let (defined, used) = (self.type_str(ty), self.type_str(used_as));
                     let name = self.module.get_ident(key);
-                    self.error(at, UseTypeMismatch::diag(&format!("%{name}"), &used, &defined));
+                    self.error(
+                        at,
+                        UseTypeMismatch::diag(&format!("%{name}"), &used, &defined),
+                    );
                 }
                 let value = self.module.value_mut(id);
                 if ty != TypeId::PENDING {
@@ -118,14 +132,24 @@ impl Converter<'_> {
         }
         // where it is named, so a message can point at the `%s` that defines it
         if at.first.is_valid() {
-            let span = self.module.intern_token_span(crate::parser::ir::loc::TokenSpan::from_toks(at.first, at.last));
+            let span = self
+                .module
+                .intern_token_span(crate::parser::ir::loc::TokenSpan::from_toks(
+                    at.first, at.last,
+                ));
             self.module.value_mut(id).name_span = span;
         }
         id
     }
 
     /// Resolves a `ValueUse` node. `expected` is the type the op's signature gives this operand.
-    pub(super) fn use_value(&mut self, node: NodeId, op: &str, index: usize, expected: Option<TypeId>) -> Use {
+    pub(super) fn use_value(
+        &mut self,
+        node: NodeId,
+        op: &str,
+        index: usize,
+        expected: Option<TypeId>,
+    ) -> Use {
         let at = self.loc(node);
         // `%` name [# index]: the name is one token unless it carries a `#index`, so it is
         // borrowed from the buffer and only interned
@@ -159,7 +183,10 @@ impl Converter<'_> {
         let id = match found {
             Some(id) => id,
             None => {
-                let existing = self.scopes.last().and_then(|s| s.forward.get(&key).map(|f| f.0));
+                let existing = self
+                    .scopes
+                    .last()
+                    .and_then(|s| s.forward.get(&key).map(|f| f.0));
                 match existing {
                     Some(id) => id,
                     None => {
@@ -183,7 +210,10 @@ impl Converter<'_> {
                 self.error(at, OperandTypeMismatch::diag(&label, op, &e, &f));
             }
         }
-        Use { value: id, span: NO_SPAN }
+        Use {
+            value: id,
+            span: NO_SPAN,
+        }
     }
 
     pub(super) fn type_str(&self, ty: TypeId) -> String {
@@ -251,18 +281,19 @@ impl Converter<'_> {
         let at = self.loc(name_node);
 
         // the signature: operand types and result types
-        let (in_tys, out_tys): (Vec<TypeId>, Vec<TypeId>) = match self.find(node, NodeKind::TypeSign) {
-            Some(sign) => match self.child_nodes(sign).first().copied() {
-                Some(fty) => match self.type_node(fty) {
-                    ty => match self.ctx.get_type(ty.base()) {
-                        Some(Type::Func(sig)) => (sig.inputs.to_vec(), sig.outputs.to_vec()),
-                        _ => (Vec::new(), Vec::new()),
+        let (in_tys, out_tys): (Vec<TypeId>, Vec<TypeId>) =
+            match self.find(node, NodeKind::TypeSign) {
+                Some(sign) => match self.child_nodes(sign).first().copied() {
+                    Some(fty) => match self.type_node(fty) {
+                        ty => match self.ctx.get_type(ty.base()) {
+                            Some(Type::Func(sig)) => (sig.inputs.to_vec(), sig.outputs.to_vec()),
+                            _ => (Vec::new(), Vec::new()),
+                        },
                     },
+                    None => (Vec::new(), Vec::new()),
                 },
                 None => (Vec::new(), Vec::new()),
-            },
-            None => (Vec::new(), Vec::new()),
-        };
+            };
 
         let mut op = Op::new(self.module.intern_string(&name));
         op.dialect = self.lookup_dialect(&name, ParseContext::OpBody);
@@ -345,7 +376,10 @@ impl Converter<'_> {
     }
 
     /// The symbol named by a `sym_name = "f"` attribute.
-    fn symbol_name_attr(&mut self, attrs: AttrId) -> Option<dark_lang_common::value_store::IdentifierId> {
+    fn symbol_name_attr(
+        &mut self,
+        attrs: AttrId,
+    ) -> Option<dark_lang_common::value_store::IdentifierId> {
         let Some(AttrValue::Dict(items, _)) = self.ctx.get_attr(attrs).cloned() else {
             return None;
         };
@@ -503,7 +537,11 @@ impl Converter<'_> {
                 } else if have != *want {
                     let name = {
                         let n = self.module.value(arg.value).name;
-                        if n.is_valid() { self.module.get_ident(n) } else { "_" }
+                        if n.is_valid() {
+                            self.module.get_ident(n)
+                        } else {
+                            "_"
+                        }
                     };
                     let (expected, found) = (self.type_str(*want), self.type_str(have));
                     self.error(at, BranchArgType::diag(name, &label, &expected, &found));
@@ -599,8 +637,8 @@ impl Converter<'_> {
                 None => format!("bb{i}"),
             };
             let at = label_node.map_or_else(|| Where::from(self.at(b)), |l| self.loc(l));
-            let duplicate = label_node.is_some()
-                && self.regions.last().is_some_and(|m| m.contains_key(&label));
+            let duplicate =
+                label_node.is_some() && self.regions.last().is_some_and(|m| m.contains_key(&label));
             if duplicate {
                 self.error(at, DuplicateBlockLabel::diag(&label));
             }
@@ -652,11 +690,20 @@ impl Converter<'_> {
             let blocks = blocks
                 .into_iter()
                 .map(|(b, id)| {
-                    let items = self.child_nodes(b).into_iter().filter(|&n| self.kind(n) == NodeKind::Op).collect();
+                    let items = self
+                        .child_nodes(b)
+                        .into_iter()
+                        .filter(|&n| self.kind(n) == NodeKind::Op)
+                        .collect();
                     (id, items)
                 })
                 .collect();
-            self.deferred.push(Deferred { op: parent, region, isolated, blocks });
+            self.deferred.push(Deferred {
+                op: parent,
+                region,
+                isolated,
+                blocks,
+            });
         } else {
             for (b, id) in blocks {
                 for item in self.child_nodes(b) {
@@ -675,23 +722,40 @@ impl Converter<'_> {
     /// Converts `items`, written in `block` of the deferred region `d`, as `region_with` would
     /// have: the region's scope (names outside are out of reach if it is isolated) and its
     /// blocks' labels. Returns the names the items defined.
-    pub(super) fn convert_deferred(&mut self, d: &Deferred, block: BlockId, items: &[NodeId]) -> Vec<IdentifierId> {
+    pub(super) fn convert_deferred(
+        &mut self,
+        d: &Deferred,
+        block: BlockId,
+        items: &[NodeId],
+    ) -> Vec<IdentifierId> {
         self.cur_block = block;
         self.scopes.push(Scope::default());
         self.regions.push(HashMap::new());
-        self.scopes.push(Scope { barrier: d.isolated, ..Scope::default() });
+        self.scopes.push(Scope {
+            barrier: d.isolated,
+            ..Scope::default()
+        });
         let labels: HashMap<String, BlockId> = self
             .module
             .region(d.region)
             .blocks
             .iter()
-            .map(|&b| (self.module.get_ident(self.module.block(b).label).to_owned(), b))
+            .map(|&b| {
+                (
+                    self.module.get_ident(self.module.block(b).label).to_owned(),
+                    b,
+                )
+            })
             .collect();
         self.regions.push(labels);
         for &item in items {
             self.op(item, block);
         }
-        let defined = self.scopes.last().map(|s| s.value_names()).unwrap_or_default();
+        let defined = self
+            .scopes
+            .last()
+            .map(|s| s.value_names())
+            .unwrap_or_default();
         self.regions.pop();
         self.finish_scope();
         self.regions.pop();

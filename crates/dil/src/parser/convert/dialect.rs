@@ -56,7 +56,12 @@ pub trait IrConverter: IrDialect {
     /// The attribute `#name<…>` (`node` is its `AttrValue` node) when this dialect interprets it:
     /// `Some` replaces the generic list-of-parameters form. Report problems through `cx` and
     /// return a poison attribute (`cx.poison()`) rather than `None`, which means "not mine".
-    fn convert_attr(&self, _cx: &mut AttrConv<'_, '_>, _name: &str, _node: NodeId) -> Option<AttrId> {
+    fn convert_attr(
+        &self,
+        _cx: &mut AttrConv<'_, '_>,
+        _name: &str,
+        _node: NodeId,
+    ) -> Option<AttrId> {
         None
     }
 
@@ -105,7 +110,11 @@ impl AttrConv<'_, '_> {
     }
 
     /// A dialect attribute named `name` carrying `payload`, with no body.
-    pub fn attr(&mut self, name: &str, payload: crate::parser::ir::dialect::ids::DialectPayload) -> AttrId {
+    pub fn attr(
+        &mut self,
+        name: &str,
+        payload: crate::parser::ir::dialect::ids::DialectPayload,
+    ) -> AttrId {
         let name = self.conv.module.intern_ident(name);
         self.conv.ctx.intern_attr(AttrValue::Dialect {
             name,
@@ -167,7 +176,11 @@ impl FinishCx<'_, '_> {
     }
 
     /// The op a reference made from `op` names (resolving `path` as symbol resolution did).
-    pub fn resolve(&self, op: OpId, path: &[dark_lang_common::value_store::IdentifierId]) -> Option<OpId> {
+    pub fn resolve(
+        &self,
+        op: OpId,
+        path: &[dark_lang_common::value_store::IdentifierId],
+    ) -> Option<OpId> {
         resolve(&self.conv.module, op, path)
     }
 
@@ -185,7 +198,11 @@ impl FinishCx<'_, '_> {
         let problems: Vec<Problem> = {
             let (module, ctx) = (&self.conv.module, self.conv.ctx);
             let run = |slice: &[OpId]| {
-                let mut cx = CheckCx { module, ctx, problems: Vec::new() };
+                let mut cx = CheckCx {
+                    module,
+                    ctx,
+                    problems: Vec::new(),
+                };
                 check(&mut cx, slice);
                 cx.problems
             };
@@ -223,7 +240,11 @@ pub struct CheckCx<'m> {
 impl<'m> CheckCx<'m> {
     /// A view of `module` to check ops of it with ([`IrConverter::check`]).
     pub fn new(module: &'m crate::parser::ir::module::Module, ctx: &'m Context) -> Self {
-        CheckCx { module, ctx, problems: Vec::new() }
+        CheckCx {
+            module,
+            ctx,
+            problems: Vec::new(),
+        }
     }
 
     /// What was found, with the op each finding is about when the check named it.
@@ -234,7 +255,10 @@ impl<'m> CheckCx<'m> {
     /// What was found, as `(first token, message)`: the message is the plain text of the
     /// diagnostic.
     pub fn into_problems(self) -> Vec<(Where, String)> {
-        self.problems.into_iter().map(|p| (p.at, p.diag.message.to_plain_string())).collect()
+        self.problems
+            .into_iter()
+            .map(|p| (p.at, p.diag.message.to_plain_string()))
+            .collect()
     }
 }
 
@@ -257,7 +281,8 @@ impl CheckCx<'_> {
 
     pub fn type_string(&self, ty: TypeId) -> String {
         let mut out = String::new();
-        let _ = crate::parser::ir::dumper::Writer::new(&mut out).write_type(self.ctx, self.module, ty);
+        let _ =
+            crate::parser::ir::dumper::Writer::new(&mut out).write_type(self.ctx, self.module, ty);
         out
     }
 
@@ -282,7 +307,11 @@ impl CheckCx<'_> {
         attr_of(self.module, self.ctx, op, key)
     }
 
-    pub fn resolve(&self, op: OpId, path: &[dark_lang_common::value_store::IdentifierId]) -> Option<OpId> {
+    pub fn resolve(
+        &self,
+        op: OpId,
+        path: &[dark_lang_common::value_store::IdentifierId],
+    ) -> Option<OpId> {
         resolve(self.module, op, path)
     }
 }
@@ -309,7 +338,12 @@ fn op_loc(module: &crate::parser::ir::module::Module, op: OpId) -> Where {
     }
 }
 
-fn attr_of(module: &crate::parser::ir::module::Module, ctx: &Context, op: OpId, key: &str) -> Option<AttrValue> {
+fn attr_of(
+    module: &crate::parser::ir::module::Module,
+    ctx: &Context,
+    op: OpId,
+    key: &str,
+) -> Option<AttrValue> {
     let key = module.attr_key(key);
     let dict = module.ops.get(op)?.attrs;
     match ctx.get_attr(dict)? {
@@ -339,13 +373,23 @@ fn resolve(
 impl Converter<'_> {
     /// Asks the dialect that owns `#name<…>` to convert it.
     pub(super) fn dialect_convert_attr(&mut self, name: &str, node: NodeId) -> Option<AttrId> {
-        let id = self.lookup_dialect(name.trim_start_matches('#'), crate::parser::ir::dialect::dialect::ParseContext::AttrValue);
+        let id = self.lookup_dialect(
+            name.trim_start_matches('#'),
+            crate::parser::ir::dialect::dialect::ParseContext::AttrValue,
+        );
         if !id.is_valid() {
             return None;
         }
         let dialect = self.module.resolve_dialect(self.ctx, id)?;
         let converter = dialect.as_converter()?;
-        converter.convert_attr(&mut AttrConv { conv: self, dialect: id }, name.trim_start_matches('#'), node)
+        converter.convert_attr(
+            &mut AttrConv {
+                conv: self,
+                dialect: id,
+            },
+            name.trim_start_matches('#'),
+            node,
+        )
     }
 
     /// Runs each used dialect's `finish` hook.
@@ -417,7 +461,9 @@ impl Converter<'_> {
         }
         // the span covers the whole name, so post-passes can mark it
         let name_len = (at.last.value() - at.first.value()).max(0) as usize;
-        op.name_span = self.module.intern_token_span(TokenSpan::new(at.first, name_len));
+        op.name_span = self
+            .module
+            .intern_token_span(TokenSpan::new(at.first, name_len));
         self.note_dialect_used(dialect_id);
         // an op created ahead of time keeps its identity (generic parameters are owned by it)
         let id = match self.predeclared.remove(&node) {
@@ -554,7 +600,10 @@ impl<'a> OpConv<'_, 'a> {
     }
 
     /// The string of a `StringLiteral` token.
-    pub fn string_literal(&self, token: TokenIndex) -> dark_lang_common::value_store::StringLiteralId {
+    pub fn string_literal(
+        &self,
+        token: TokenIndex,
+    ) -> dark_lang_common::value_store::StringLiteralId {
         self.conv.buf.get_string_literal(token)
     }
 
@@ -775,13 +824,25 @@ impl<'a> OpConv<'_, 'a> {
     /// The finding for `ty` where `trait_word` (`integer`, `float`) is needed: when `ty` is a
     /// parameter whose bound does not promise it, what the bound lacks; otherwise what was
     /// expected. `expected` describes it for the second case.
-    pub fn trait_mismatch(&self, op: &str, trait_word: Option<&str>, expected: &str, ty: TypeId) -> dark_lang_diagnostics::errors::Diag {
-        use dark_lang_diagnostics::errors::diganostic_error::{OperandTypeMismatch, TraitNotGuaranteed};
+    pub fn trait_mismatch(
+        &self,
+        op: &str,
+        trait_word: Option<&str>,
+        expected: &str,
+        ty: TypeId,
+    ) -> dark_lang_diagnostics::errors::Diag {
+        use dark_lang_diagnostics::errors::diganostic_error::{
+            OperandTypeMismatch, TraitNotGuaranteed,
+        };
         let elem = crate::parser::declarative::shape::element(self, ty);
         if let (Some(word), Some(Type::Generic(var))) = (trait_word, self.type_of(elem)) {
             if let (Some(declared), Some(name)) = (
                 self.generic_constraint(var),
-                crate::parser::ir::dumper::generic_param_name(self.conv.ctx, &self.conv.module, var),
+                crate::parser::ir::dumper::generic_param_name(
+                    self.conv.ctx,
+                    &self.conv.module,
+                    var,
+                ),
             ) {
                 return TraitNotGuaranteed::diag(name, op, word, &declared);
             }
@@ -856,7 +917,9 @@ impl<'a> OpConv<'_, 'a> {
             .into_iter()
             .filter(|&n| self.conv.kind(n) == NodeKind::ValueUse)
             .collect();
-        uses.into_iter().map(|n| self.operand(n, expected)).collect()
+        uses.into_iter()
+            .map(|n| self.operand(n, expected))
+            .collect()
     }
 
     /// A `Successor` node (`^bb1(%x : i32)`) as the next successor. False if its block is
@@ -893,7 +956,11 @@ impl<'a> OpConv<'_, 'a> {
     /// Makes sure every block of `region` ends in a terminator, adding an operand-less op called
     /// `terminator` (of this op's dialect) to a block that does not: `scf.for` regions that omit
     /// their `scf.yield`. An empty region gets a block first.
-    pub fn ensure_terminator(&mut self, region: crate::parser::ir::ids::RegionId, terminator: &str) {
+    pub fn ensure_terminator(
+        &mut self,
+        region: crate::parser::ir::ids::RegionId,
+        terminator: &str,
+    ) {
         use crate::parser::ir::{flags::OpFlags, ids::BlockId, op::Block};
         let module = &mut self.conv.module;
         if module.region(region).blocks.is_empty() {
@@ -960,14 +1027,21 @@ impl<'a> OpConv<'_, 'a> {
     /// Sets several attributes of the op being converted in one step: one dictionary is made, not
     /// one per attribute.
     pub fn set_attrs(&mut self, set: &[(&str, AttrId)]) {
-        let keys: smallvec::SmallVec<[_; 4]> =
-            set.iter().map(|&(name, value)| (self.conv.module.attr_key(name), value)).collect();
+        let keys: smallvec::SmallVec<[_; 4]> = set
+            .iter()
+            .map(|&(name, value)| (self.conv.module.attr_key(name), value))
+            .collect();
         let current = self.conv.module.op(self.id).attrs;
         let dict = self.conv.ctx.attr_dict_with(current, &keys);
         self.conv.module.op_mut(self.id).attrs = dict;
     }
 
-    fn set_attr_key_on(&mut self, op: OpId, key: dark_lang_common::value_store::StringLiteralId, value: AttrId) {
+    fn set_attr_key_on(
+        &mut self,
+        op: OpId,
+        key: dark_lang_common::value_store::StringLiteralId,
+        value: AttrId,
+    ) {
         let current = self.conv.module.op(op).attrs;
         let mut entries = match self.conv.ctx.get_attr(current).cloned() {
             Some(AttrValue::Dict(items, _)) => items,
@@ -1016,7 +1090,12 @@ impl<'a> OpConv<'_, 'a> {
 
     /// A new op called `name`, of this op's dialect, at the end of `block`; `at` is the token
     /// diagnostics point at.
-    pub fn child_op(&mut self, block: crate::parser::ir::ids::BlockId, name: &str, at: TokenIndex) -> OpId {
+    pub fn child_op(
+        &mut self,
+        block: crate::parser::ir::ids::BlockId,
+        name: &str,
+        at: TokenIndex,
+    ) -> OpId {
         let module = &mut self.conv.module;
         let dialect_id = module.op(self.id).dialect;
         let flags = module
@@ -1040,7 +1119,11 @@ impl<'a> OpConv<'_, 'a> {
     }
 
     /// Dialect-owned data for `op`.
-    pub fn set_payload_on(&mut self, op: OpId, payload: crate::parser::ir::dialect::ids::DialectPayload) {
+    pub fn set_payload_on(
+        &mut self,
+        op: OpId,
+        payload: crate::parser::ir::dialect::ids::DialectPayload,
+    ) {
         self.conv.module.op_mut(op).payload = payload;
     }
 
@@ -1084,7 +1167,8 @@ impl<'a> OpConv<'_, 'a> {
         // the signature check is the dialect's; bind names and types are compared here
         let _ = at;
         let at = self.loc;
-        self.conv.define_results_for(node, self.id, &name, types, true, at);
+        self.conv
+            .define_results_for(node, self.id, &name, types, true, at);
     }
 
     // MARK: Diagnostics
@@ -1106,7 +1190,11 @@ impl<'a> OpConv<'_, 'a> {
         &mut self,
         at: impl Into<Where>,
         diag: impl IntoDiag,
-        notes: Vec<(Where, Mark, dark_lang_diagnostics::annotated_string::AnnotatedString)>,
+        notes: Vec<(
+            Where,
+            Mark,
+            dark_lang_diagnostics::annotated_string::AnnotatedString,
+        )>,
         fixes: Vec<dark_lang_diagnostics::basic::Fix>,
     ) {
         let at = self.widen(at.into());
@@ -1114,7 +1202,12 @@ impl<'a> OpConv<'_, 'a> {
     }
 
     /// An edit replacing the source text of `at` with `text`; `description` says what it does.
-    pub fn replace_fix(&self, at: Where, text: &str, description: &str) -> dark_lang_diagnostics::basic::Fix {
+    pub fn replace_fix(
+        &self,
+        at: Where,
+        text: &str,
+        description: &str,
+    ) -> dark_lang_diagnostics::basic::Fix {
         self.conv.replace_fix(at, text, description)
     }
 
@@ -1122,7 +1215,10 @@ impl<'a> OpConv<'_, 'a> {
     /// `node`, so a mistake about them can point there (and offer to change them).
     pub fn set_results_site(&mut self, region: crate::parser::ir::ids::RegionId, node: NodeId) {
         let at = self.conv.loc(node);
-        let span = self.conv.module.intern_token_span(TokenSpan::from_toks(at.first, at.last));
+        let span = self
+            .conv
+            .module
+            .intern_token_span(TokenSpan::from_toks(at.first, at.last));
         self.conv.module.region_mut(region).ret_span = span;
     }
 
@@ -1141,7 +1237,11 @@ impl<'a> OpConv<'_, 'a> {
 
     /// Where the enclosing function's result types were written, if the source says.
     pub fn results_site(&self) -> Option<Where> {
-        self.conv.result_sites.last().copied().filter(|w| w.first.is_valid())
+        self.conv
+            .result_sites
+            .last()
+            .copied()
+            .filter(|w| w.first.is_valid())
     }
 
     /// The token a value was named at (`%s` where it is defined), if it was written.
@@ -1157,13 +1257,20 @@ impl<'a> OpConv<'_, 'a> {
             return None;
         }
         let tokens = module.get_token_span(span);
-        Some(Where { first: tokens.start_index(), last: tokens.end_index() })
+        Some(Where {
+            first: tokens.start_index(),
+            last: tokens.end_index(),
+        })
     }
 
     /// The name of a value as written (`%s`), or `this value`.
     pub fn value_name(&self, value: ValueId) -> String {
         let v = self.conv.module.value(value);
-        if v.name.is_valid() { format!("%{}", self.conv.module.get_ident(v.name)) } else { "this value".to_owned() }
+        if v.name.is_valid() {
+            format!("%{}", self.conv.module.get_ident(v.name))
+        } else {
+            "this value".to_owned()
+        }
     }
 
     /// Reports `diag` on all the tokens of `node`.

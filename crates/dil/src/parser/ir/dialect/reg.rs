@@ -47,7 +47,6 @@ pub struct DialectRegistry {
 
     /// RadixTrie for O(prefix-length) cold lookup.
     op_trie: RadixTrie<DialectId>,
-
 }
 
 thread_local! {
@@ -75,7 +74,10 @@ impl DialectRegistry {
     /// order.
     pub fn fork_with(&self, dialects: Vec<ArcDialect>) -> Option<DialectRegistry> {
         let same = dialects.len() == self.dialects.len()
-            && dialects.iter().zip(&self.dialects).all(|(a, b)| a.name() == b.name());
+            && dialects
+                .iter()
+                .zip(&self.dialects)
+                .all(|(a, b)| a.name() == b.name());
         if !same {
             return None;
         }
@@ -144,7 +146,10 @@ impl DialectRegistry {
 
     /// The dialect called `name` (`"scf"`).
     pub fn by_name(&self, name: &str) -> Option<ArcDialect> {
-        self.dialects.iter().find(|d| d.name() == name).map(Arc::clone)
+        self.dialects
+            .iter()
+            .find(|d| d.name() == name)
+            .map(Arc::clone)
     }
 
     pub fn get_dialect(&self, id: DialectId) -> Option<ArcDialect> {

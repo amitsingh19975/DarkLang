@@ -87,9 +87,35 @@ static NEGF: OpSpec = OpSpec {
 };
 
 pub(super) static ALL: &[&OpSpec] = &[
-    &ADDI, &SUBI, &MULI, &DIVSI, &DIVUI, &REMSI, &REMUI, &CEILDIVSI, &FLOORDIVSI, &ANDI, &ORI,
-    &XORI, &SHLI, &SHRSI, &SHRUI, &MAXSI, &MAXUI, &MINSI, &MINUI, &ADDF, &SUBF, &MULF, &DIVF,
-    &REMF, &MAXIMUMF, &MINIMUMF, &MAXNUMF, &MINNUMF, &NEGF,
+    &ADDI,
+    &SUBI,
+    &MULI,
+    &DIVSI,
+    &DIVUI,
+    &REMSI,
+    &REMUI,
+    &CEILDIVSI,
+    &FLOORDIVSI,
+    &ANDI,
+    &ORI,
+    &XORI,
+    &SHLI,
+    &SHRSI,
+    &SHRUI,
+    &MAXSI,
+    &MAXUI,
+    &MINSI,
+    &MINUI,
+    &ADDF,
+    &SUBF,
+    &MULF,
+    &DIVF,
+    &REMF,
+    &MAXIMUMF,
+    &MINIMUMF,
+    &MAXNUMF,
+    &MINNUMF,
+    &NEGF,
 ];
 
 pub(super) fn find(name: &str) -> Option<&'static OpSpec> {

@@ -51,8 +51,7 @@ fn block(p: &mut Parser) {
             bindings(p, &*arch, true);
         } else if at_word(p, "clobbers") {
             clobbers(p, &*arch);
-        } else if p.opt_keyword("volatile") || p.opt_keyword("pure") || p.opt_keyword("readonly")
-        {
+        } else if p.opt_keyword("volatile") || p.opt_keyword("pure") || p.opt_keyword("readonly") {
         } else if p.opt_attributes() {
         } else {
             break;
@@ -199,7 +198,11 @@ fn block_syntax() -> AnnotatedString {
             .punct("(x9, nzcv)")
     });
     let b = row(b, "modifiers", |s| {
-        s.keyword("volatile").plain("  ").keyword("pure").plain("  ").keyword("readonly")
+        s.keyword("volatile")
+            .plain("  ")
+            .keyword("pure")
+            .plain("  ")
+            .keyword("readonly")
     });
     b.build()
 }

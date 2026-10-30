@@ -27,19 +27,13 @@ use dark_lang_common::{
     lexer::token_buffer::{TokenDiagnosticConverter, TokenIndex, TokenKind},
 };
 use dark_lang_diagnostics::{
-    code_registry::DiagnosticCodeRegistry,
-    consumer::Consumer,
-    basic::Diagnostic,
-    emitter::Emitter,
+    basic::Diagnostic, code_registry::DiagnosticCodeRegistry, consumer::Consumer, emitter::Emitter,
 };
 
 use crate::{
     lexer::{lex::TokenizedBuffer, tokens::IrTokenKind},
     parser::{
-        cst::{
-            Cst, CstOutput, builder, grammar,
-            parser::Parser,
-        },
+        cst::{Cst, CstOutput, builder, grammar, parser::Parser},
         ir::{
             context::Context,
             dialect::{builtins, reg::DialectRegistry},
@@ -149,13 +143,28 @@ fn alias_name(buf: &TokenizedBuffer, at: i32) -> Option<String> {
     if t == StringLiteral {
         return Some(buf.get_token_text(TokenIndex::new(at)).into_owned());
     }
-    let literal = |t| matches!(t, StringLiteral | IntLiteral | CharLiteral | FloatLiteral | TrueBoolLiteral | FalseBoolLiteral);
+    let literal = |t| {
+        matches!(
+            t,
+            StringLiteral
+                | IntLiteral
+                | CharLiteral
+                | FloatLiteral
+                | TrueBoolLiteral
+                | FalseBoolLiteral
+        )
+    };
     if t != Identifier && !literal(t) {
         return None;
     }
     let mut name = buf.get_token_text(TokenIndex::new(at)).into_owned();
     let mut i = at + 1;
-    while kind(i) == Dot && matches!(kind(i + 1), Identifier | TrueBoolLiteral | IntLiteral | FalseBoolLiteral | FloatLiteral) {
+    while kind(i) == Dot
+        && matches!(
+            kind(i + 1),
+            Identifier | TrueBoolLiteral | IntLiteral | FalseBoolLiteral | FloatLiteral
+        )
+    {
         name.push('.');
         name.push_str(&buf.get_token_text(TokenIndex::new(i + 1)));
         i += 2;
@@ -221,7 +230,9 @@ impl<'a> Lines<'a> {
         let offset = self.buf.get_token_offset(TokenIndex::new(t));
         while self
             .buf
-            .try_get_line_info(dark_lang_common::lexer::token_buffer::LineIndex::new(self.line as i32 + 1))
+            .try_get_line_info(dark_lang_common::lexer::token_buffer::LineIndex::new(
+                self.line as i32 + 1,
+            ))
             .is_some_and(|next| next.start <= offset)
         {
             self.line += 1;
@@ -237,7 +248,11 @@ fn group(ranges: &[(i32, i32)], target: i32, kind: ChunkKind, out: &mut Vec<Chun
         let (from, size) = start.get_or_insert((s, 0));
         *size += e - s;
         if *size >= target || n + 1 == ranges.len() {
-            out.push(Chunk { start: *from, end: e, kind });
+            out.push(Chunk {
+                start: *from,
+                end: e,
+                kind,
+            });
             start = None;
         }
     }
@@ -260,7 +275,11 @@ fn plan(buf: &TokenizedBuffer, cfg: &ParallelConfig, threads: usize) -> Option<P
         let sigil = kind(s);
         if sigil == Hash || sigil == Bang {
             if let Some(name) = alias_name(buf, s + 1) {
-                let table = if sigil == Hash { &mut seed.attrs } else { &mut seed.types };
+                let table = if sigil == Hash {
+                    &mut seed.attrs
+                } else {
+                    &mut seed.types
+                };
                 table.entry(name).or_insert(TokenIndex::new(s + 1));
             }
         }
@@ -273,15 +292,24 @@ fn plan(buf: &TokenizedBuffer, cfg: &ParallelConfig, threads: usize) -> Option<P
     for &(s, e) in &items {
         // `module … { body }` with a body worth splitting: its statements are chunks, and the
         // module itself is left to the ordinary parser
-        let body = (kind(s) == Identifier && buf.get_token_text(TokenIndex::new(s)) == "module"
+        let body = (kind(s) == Identifier
+            && buf.get_token_text(TokenIndex::new(s)) == "module"
             && kind(e - 1) == RBrace)
-            .then(|| buf.get_matched_opening_token(TokenIndex::new(e - 1)).value())
+            .then(|| {
+                buf.get_matched_opening_token(TokenIndex::new(e - 1))
+                    .value()
+            })
             .filter(|&open| open > s && (e - 1) - (open + 1) >= big_module);
         match body {
             Some(open) => {
                 group(&run, target, ChunkKind::Items, &mut chunks);
                 run.clear();
-                group(&split(buf, open + 1, e - 1)?, target, ChunkKind::Statements, &mut chunks);
+                group(
+                    &split(buf, open + 1, e - 1)?,
+                    target,
+                    ChunkKind::Statements,
+                    &mut chunks,
+                );
             }
             None => run.push((s, e)),
         }
@@ -312,7 +340,11 @@ fn parse_chunk(
 
     let mut p = Parser::new(ctx.clone(), buf, &emitter, &alloc);
     p.registry = registry;
-    p.set_range(TokenIndex::new(chunk.start), TokenIndex::new(chunk.end), seed.clone());
+    p.set_range(
+        TokenIndex::new(chunk.start),
+        TokenIndex::new(chunk.end),
+        seed.clone(),
+    );
     p.set_depth(depth);
     match chunk.kind {
         ChunkKind::Items => grammar::parse_items_chunk(&mut p),
@@ -363,7 +395,9 @@ pub fn parse_cst_parallel(
     let mut main = Parser::new(ctx.clone(), buf, &emitter, &alloc);
     main.registry = registry.clone();
     main.set_range(TokenIndex::new(0), TokenIndex::new(i32::MAX), seed.clone());
-    main.set_splices(Arc::new(plan.chunks.iter().map(|c| (c.start, c.end)).collect()));
+    main.set_splices(Arc::new(
+        plan.chunks.iter().map(|c| (c.start, c.end)).collect(),
+    ));
     grammar::parse(&mut main);
     let (spliced, depths) = main.spliced();
     if main.had_error() || spliced != plan.chunks.len() {
@@ -381,7 +415,9 @@ pub fn parse_cst_parallel(
             .zip(depths.par_iter())
             .map_init(
                 || registry.fork_with(builtins()).map(Arc::new),
-                |own, (chunk, &depth)| parse_chunk(&ctx, own.clone()?, buf, &codes, &seed, *chunk, depth),
+                |own, (chunk, &depth)| {
+                    parse_chunk(&ctx, own.clone()?, buf, &codes, &seed, *chunk, depth)
+                },
             )
             .collect()
     });

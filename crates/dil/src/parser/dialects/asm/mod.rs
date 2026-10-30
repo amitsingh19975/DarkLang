@@ -47,7 +47,13 @@ impl IrDialect for AsmDialect {
     }
 
     fn valid_ops(&self) -> &'static [&'static str] {
-        &["asm.block", "asm.inst", "asm.label", "asm.directive", "asm.raw"]
+        &[
+            "asm.block",
+            "asm.inst",
+            "asm.label",
+            "asm.directive",
+            "asm.raw",
+        ]
     }
 
     fn init_store(&self, ctx: &Context) {
@@ -112,11 +118,15 @@ impl crate::parser::ir::symbols::SymbolRefs for AsmDialect {
             return;
         }
         let (id, _) = payload.to_u32s();
-        let Some(operands) = module.asm_operands.get(id as usize) else { return };
+        let Some(operands) = module.asm_operands.get(id as usize) else {
+            return;
+        };
         for operand in operands.iter() {
             if let AsmOperand::SymbolRef(path) = operand {
                 let ids: smallvec::SmallVec<[_; 2]> = path.iter().map(|(id, _)| *id).collect();
-                let at = path.first().map_or(TokenSpanIndex::INVALID, |(_, span)| *span);
+                let at = path
+                    .first()
+                    .map_or(TokenSpanIndex::INVALID, |(_, span)| *span);
                 sink.path(&ids, at);
             }
         }

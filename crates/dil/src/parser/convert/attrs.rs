@@ -2,10 +2,10 @@
 //! `dense` data (packed into blobs, see `ir::dense`).
 
 use dark_lang_common::value_store::Real;
-use rug::Integer;
 use dark_lang_diagnostics::errors::diganostic_error::{
     DenseElementCount, IntegerLiteralOutOfRange, InvalidConstantLiteral, InvalidShape,
 };
+use rug::Integer;
 use smallvec::SmallVec;
 
 use super::*;
@@ -181,15 +181,16 @@ impl Converter<'_> {
                     AttrValue::Real(id, NO_SPAN)
                 }
             }
-            IrTokenKind::StringLiteral => {
-                AttrValue::Str(self.buf.get_string_literal(tok), NO_SPAN)
-            }
+            IrTokenKind::StringLiteral => AttrValue::Str(self.buf.get_string_literal(tok), NO_SPAN),
             IrTokenKind::TrueBoolLiteral => AttrValue::Bool(true, NO_SPAN),
             IrTokenKind::FalseBoolLiteral => AttrValue::Bool(false, NO_SPAN),
             // a character is its code point, an integer
             IrTokenKind::CharLiteral => {
                 let text = self.tok_str(tok);
-                let inner = text.strip_prefix('\'').and_then(|t| t.strip_suffix('\'')).unwrap_or(&text);
+                let inner = text
+                    .strip_prefix('\'')
+                    .and_then(|t| t.strip_suffix('\''))
+                    .unwrap_or(&text);
                 match inner.chars().next() {
                     Some(c) if inner.chars().count() == 1 => {
                         let value = Integer::from(c as u32);
@@ -220,7 +221,10 @@ impl Converter<'_> {
         };
         let int = self.buf.value_store.get_int(id).clone();
         if !int_fits(&int, bits) {
-            self.error(at, IntegerLiteralOutOfRange::diag(&int.to_string(), &format!("i{bits}")));
+            self.error(
+                at,
+                IntegerLiteralOutOfRange::diag(&int.to_string(), &format!("i{bits}")),
+            );
         }
     }
 
@@ -238,11 +242,7 @@ impl Converter<'_> {
             let key = self.key_text(key_node);
             let key = self.module.intern_string(&key);
             // the value is whatever node follows the key (`AttrValue`, a symbol, a type, ...)
-            let value = match self
-                .child_nodes(entry)
-                .into_iter()
-                .find(|&n| n != key_node)
-            {
+            let value = match self.child_nodes(entry).into_iter().find(|&n| n != key_node) {
                 Some(v) => self.attr_node(v),
                 None => self.intern_attr(AttrValue::Unit(NO_SPAN)),
             };
@@ -368,7 +368,10 @@ impl Converter<'_> {
             Some(Type::Vector { dims, .. }) => dims.len(),
             _ => {
                 if ty != TypeId::POISON {
-                    self.error(at, InvalidShape::diag("sparse needs a tensor, memref or vector type"));
+                    self.error(
+                        at,
+                        InvalidShape::diag("sparse needs a tensor, memref or vector type"),
+                    );
                 }
                 return self.poison_attr();
             }
@@ -391,7 +394,12 @@ impl Converter<'_> {
                 _ => 1,
             };
             if len != rank {
-                self.error(at, InvalidShape::diag(&format!("an index with {len} coordinate(s) for rank {rank}")));
+                self.error(
+                    at,
+                    InvalidShape::diag(&format!(
+                        "an index with {len} coordinate(s) for rank {rank}"
+                    )),
+                );
                 return self.poison_attr();
             }
         }
@@ -441,7 +449,10 @@ impl Converter<'_> {
             ),
             _ => {
                 if ty != TypeId::POISON {
-                    self.error(at, InvalidShape::diag("dense needs a tensor, memref or vector type"));
+                    self.error(
+                        at,
+                        InvalidShape::diag("dense needs a tensor, memref or vector type"),
+                    );
                 }
                 return self.poison_attr();
             }
@@ -471,7 +482,9 @@ impl Converter<'_> {
 
         let elem_ty = self.ctx.get_type(elem.base()).cloned();
         let data = match elem_ty {
-            Some(Type::Integer(bits)) if bits <= 64 => self.dense_ints(&scalars, bits, count, was_list, at),
+            Some(Type::Integer(bits)) if bits <= 64 => {
+                self.dense_ints(&scalars, bits, count, was_list, at)
+            }
             Some(Type::Index) => self.dense_ints(&scalars, 64, count, was_list, at),
             Some(Type::Float(kind @ (FloatKind::F32 | FloatKind::F64))) => {
                 let bits = if kind == FloatKind::F32 { 32 } else { 64 };
@@ -566,12 +579,18 @@ impl Converter<'_> {
                 Scalar::Int(i) => i.clone(),
                 Scalar::Bool(b) => Integer::from(*b as i32),
                 Scalar::Real(r) => {
-                    self.error(at, InvalidConstantLiteral::diag(&r.to_string(), &format!("i{bits}")));
+                    self.error(
+                        at,
+                        InvalidConstantLiteral::diag(&r.to_string(), &format!("i{bits}")),
+                    );
                     return None;
                 }
             };
             if !int_fits(&v, bits) {
-                self.error(at, IntegerLiteralOutOfRange::diag(&v.to_string(), &format!("i{bits}")));
+                self.error(
+                    at,
+                    IntegerLiteralOutOfRange::diag(&v.to_string(), &format!("i{bits}")),
+                );
                 return None;
             }
             // canonical form: sign extended from the element width, so `255` and `-1` are one
@@ -580,9 +599,13 @@ impl Converter<'_> {
             let shift = 64 - bits;
             values.push((raw << shift) >> shift);
         }
-        Some(self.finish_dense(values, count, |me, v| pack_ints(me.ctx, bits, v.into_iter()), |v| {
-            AttrValue::Int(v, NO_SPAN)
-        }, bits))
+        Some(self.finish_dense(
+            values,
+            count,
+            |me, v| pack_ints(me.ctx, bits, v.into_iter()),
+            |v| AttrValue::Int(v, NO_SPAN),
+            bits,
+        ))
     }
 
     fn dense_floats(
@@ -602,7 +625,10 @@ impl Converter<'_> {
                 Scalar::Real(r) => real_to_f64(r),
                 Scalar::Int(i) => i.to_f64(),
                 Scalar::Bool(_) => {
-                    self.error(at, InvalidConstantLiteral::diag("bool", &format!("f{bits}")));
+                    self.error(
+                        at,
+                        InvalidConstantLiteral::diag("bool", &format!("f{bits}")),
+                    );
                     return None;
                 }
             });

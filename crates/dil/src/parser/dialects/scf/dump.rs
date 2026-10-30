@@ -45,10 +45,17 @@ fn types(w: &mut Writer<'_>, ctx: &Context, module: &Module, tys: &[TypeId]) -> 
 }
 
 fn result_tys(module: &Module, op: &Op) -> Vec<TypeId> {
-    op.results.iter().map(|(v, _)| module.value(*v).ty).collect()
+    op.results
+        .iter()
+        .map(|(v, _)| module.value(*v).ty)
+        .collect()
 }
 
-fn entry_args(module: &Module, op: &Op, region: usize) -> Option<Vec<crate::parser::ir::ids::ValueId>> {
+fn entry_args(
+    module: &Module,
+    op: &Op,
+    region: usize,
+) -> Option<Vec<crate::parser::ir::ids::ValueId>> {
     let r = *op.regions.get(region)?;
     let entry = *module.region(r).blocks.first()?;
     Some(module.block(entry).args.to_vec())
@@ -116,7 +123,11 @@ fn while_op(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) -> Opti
             w.write_uses(module, &op.operands[i..i + 1])?;
         }
         w.write_str(") : (")?;
-        let ins: Vec<_> = op.operands.iter().map(|u| module.value(u.value).ty).collect();
+        let ins: Vec<_> = op
+            .operands
+            .iter()
+            .map(|u| module.value(u.value).ty)
+            .collect();
         types(w, ctx, module, &ins)?;
         w.write_str(") -> (")?;
         types(w, ctx, module, &result_tys(module, op))?;
@@ -129,7 +140,14 @@ fn while_op(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) -> Opti
 }
 
 /// `scf.yield %a, %b : T, U` / `scf.condition(%c) %a : T`; `lead` operands come before the list.
-fn yield_op(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op, name: &str, lead: usize) -> fmt::Result {
+fn yield_op(
+    w: &mut Writer<'_>,
+    ctx: &Context,
+    module: &Module,
+    op: &Op,
+    name: &str,
+    lead: usize,
+) -> fmt::Result {
     w.write_str(name)?;
     if lead == 1 {
         w.write_str("(")?;

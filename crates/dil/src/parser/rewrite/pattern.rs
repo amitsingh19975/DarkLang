@@ -80,15 +80,33 @@ impl PatternBuilder<'_> {
     }
 
     /// A cheap pure pre-filter (see [`Pattern::filter`]).
-    pub fn filter(mut self, f: impl Fn(&Matchers<'_>, OpId) -> bool + Send + Sync + 'static) -> Self {
+    pub fn filter(
+        mut self,
+        f: impl Fn(&Matchers<'_>, OpId) -> bool + Send + Sync + 'static,
+    ) -> Self {
         self.filter = Some(Box::new(f));
         self
     }
 
     /// Adds the pattern.
-    pub fn run(self, apply: impl Fn(&mut Rewriter<'_, '_>, OpId) -> Outcome + Send + Sync + 'static) {
-        let PatternBuilder { set, root, name, benefit, filter } = self;
-        set.add(FnPattern { root, name, benefit, filter, apply: Box::new(apply) });
+    pub fn run(
+        self,
+        apply: impl Fn(&mut Rewriter<'_, '_>, OpId) -> Outcome + Send + Sync + 'static,
+    ) {
+        let PatternBuilder {
+            set,
+            root,
+            name,
+            benefit,
+            filter,
+        } = self;
+        set.add(FnPattern {
+            root,
+            name,
+            benefit,
+            filter,
+            apply: Box::new(apply),
+        });
     }
 }
 

@@ -25,7 +25,13 @@ pub struct PatternPass {
 
 impl PatternPass {
     pub fn new(name: &'static str, patterns: PatternSet) -> Self {
-        PatternPass { name, unfrozen: Some(patterns), frozen: None, folder: None, config: GreedyConfig::default() }
+        PatternPass {
+            name,
+            unfrozen: Some(patterns),
+            frozen: None,
+            folder: None,
+            config: GreedyConfig::default(),
+        }
     }
 
     pub fn with_folder(mut self, folder: Arc<dyn Folder>) -> Self {
@@ -54,7 +60,8 @@ impl Pass for PatternPass {
             self.frozen = Some(Arc::new(set.freeze(cx.module())));
         }
         let frozen = self.frozen.clone().expect("just set");
-        apply_patterns_greedily(cx, target, &frozen, self.folder.as_deref(), &self.config).map(|_| ())
+        apply_patterns_greedily(cx, target, &frozen, self.folder.as_deref(), &self.config)
+            .map(|_| ())
     }
 }
 
@@ -66,6 +73,14 @@ impl PatternPass {
             self.frozen = Some(Arc::new(set.freeze(cx.module())));
         }
         let frozen = self.frozen.clone().expect("just set");
-        super::driver::apply_patterns_to(cx, roots, OpId::INVALID, &frozen, self.folder.as_deref(), &self.config).map(|_| ())
+        super::driver::apply_patterns_to(
+            cx,
+            roots,
+            OpId::INVALID,
+            &frozen,
+            self.folder.as_deref(),
+            &self.config,
+        )
+        .map(|_| ())
     }
 }

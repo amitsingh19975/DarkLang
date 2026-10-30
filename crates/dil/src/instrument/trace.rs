@@ -38,7 +38,11 @@ pub struct ChromeTraceHook {
 impl ChromeTraceHook {
     /// Writes the trace to `path` in `finish`.
     pub fn new(path: impl Into<PathBuf>) -> Self {
-        Self { epoch: Instant::now(), spans: Mutex::new(Vec::new()), to: Destination::File(path.into()) }
+        Self {
+            epoch: Instant::now(),
+            spans: Mutex::new(Vec::new()),
+            to: Destination::File(path.into()),
+        }
     }
 
     pub fn with_writer(out: impl Write + Send + 'static) -> Self {
@@ -50,12 +54,23 @@ impl ChromeTraceHook {
     }
 
     /// A span that just ended and lasted `duration`: it started `duration` ago.
-    fn record(&self, name: &str, category: &'static str, duration: Duration, thread: usize, args: Vec<(&'static str, String)>) {
+    fn record(
+        &self,
+        name: &str,
+        category: &'static str,
+        duration: Duration,
+        thread: usize,
+        args: Vec<(&'static str, String)>,
+    ) {
         let start = self.epoch.elapsed().saturating_sub(duration);
-        self.spans
-            .lock()
-            .expect("trace spans")
-            .push(Span { name: name.to_owned(), category, start, duration, thread, args });
+        self.spans.lock().expect("trace spans").push(Span {
+            name: name.to_owned(),
+            category,
+            start,
+            duration,
+            thread,
+            args,
+        });
     }
 
     /// The trace as JSON text.
@@ -68,15 +83,22 @@ impl ChromeTraceHook {
         threads.sort_unstable();
         threads.dedup();
         for t in threads {
-            let name = if t == 0 { "main".to_owned() } else { format!("worker {t}") };
+            let name = if t == 0 {
+                "main".to_owned()
+            } else {
+                format!("worker {t}")
+            };
             events.push(format!(
                 r#"{{"name":"thread_name","ph":"M","pid":1,"tid":{t},"args":{{"name":{}}}}}"#,
                 json_string(&name)
             ));
         }
         for s in spans.iter() {
-            let args: Vec<String> =
-                s.args.iter().map(|(k, v)| format!("{}:{}", json_string(k), json_string(v))).collect();
+            let args: Vec<String> = s
+                .args
+                .iter()
+                .map(|(k, v)| format!("{}:{}", json_string(k), json_string(v)))
+                .collect();
             events.push(format!(
                 r#"{{"name":{},"cat":"{}","ph":"X","ts":{},"dur":{},"pid":1,"tid":{},"args":{{{}}}}}"#,
                 json_string(&s.name),
@@ -87,13 +109,20 @@ impl ChromeTraceHook {
                 args.join(",")
             ));
         }
-        format!("{{\"traceEvents\":[\n{}\n],\"displayTimeUnit\":\"ms\"}}\n", events.join(",\n"))
+        format!(
+            "{{\"traceEvents\":[\n{}\n],\"displayTimeUnit\":\"ms\"}}\n",
+            events.join(",\n")
+        )
     }
 }
 
 impl Instrumentation for ChromeTraceHook {
     fn phase(&self, e: &PhaseEvent) {
-        let args = e.counters.iter().map(|(k, v)| (*k, v.to_string())).collect();
+        let args = e
+            .counters
+            .iter()
+            .map(|(k, v)| (*k, v.to_string()))
+            .collect();
         self.record(e.name, "phase", e.duration, 0, args);
     }
 
@@ -108,7 +137,13 @@ impl Instrumentation for ChromeTraceHook {
 
     fn analysis_finished(&self, e: &AnalysisEvent) {
         let args = vec![("target", format!("op{}", ArenaKey::index(e.target)))];
-        self.record(e.analysis, "analysis", e.duration.unwrap_or_default(), e.thread, args);
+        self.record(
+            e.analysis,
+            "analysis",
+            e.duration.unwrap_or_default(),
+            e.thread,
+            args,
+        );
     }
 
     fn finish(&self) {
@@ -173,7 +208,11 @@ mod tests {
     fn each_thread_gets_a_named_lane_and_each_span_a_bar() {
         let built = Arc::new(module());
         let hook = ChromeTraceHook::with_writer(std::io::sink());
-        hook.phase(&PhaseEvent { name: "lex", duration: Duration::from_micros(500), counters: vec![("tokens", 9)] });
+        hook.phase(&PhaseEvent {
+            name: "lex",
+            duration: Duration::from_micros(500),
+            counters: vec![("tokens", 9)],
+        });
         for thread in [0, 1, 2] {
             hook.after_pass(&PassEvent {
                 pass: "verify",
@@ -194,10 +233,20 @@ mod tests {
 
         let json = hook.render();
         assert!(json.starts_with("{\"traceEvents\":["), "{json}");
-        assert_eq!(json.matches(r#""ph":"M""#).count(), 3, "three lanes: {json}");
-        assert!(json.contains(r#""name":"main""#) && json.contains(r#""name":"worker 2""#), "{json}");
+        assert_eq!(
+            json.matches(r#""ph":"M""#).count(),
+            3,
+            "three lanes: {json}"
+        );
+        assert!(
+            json.contains(r#""name":"main""#) && json.contains(r#""name":"worker 2""#),
+            "{json}"
+        );
         assert_eq!(json.matches(r#""ph":"X""#).count(), 5, "{json}");
-        assert!(json.contains(r#""cat":"analysis""#) && json.contains(r#""tokens":"9""#), "{json}");
+        assert!(
+            json.contains(r#""cat":"analysis""#) && json.contains(r#""tokens":"9""#),
+            "{json}"
+        );
         assert!(json.contains(r#""status":"Changed""#), "{json}");
         // brackets and braces balance, so it is at least well-formed
         assert_eq!(json.matches('{').count(), json.matches('}').count());
@@ -208,7 +257,11 @@ mod tests {
     fn finish_writes_the_file() {
         let path = std::env::temp_dir().join(format!("dil-trace-test-{}.json", std::process::id()));
         let hook = ChromeTraceHook::new(&path);
-        hook.phase(&PhaseEvent { name: "cst", duration: Duration::from_micros(10), counters: vec![] });
+        hook.phase(&PhaseEvent {
+            name: "cst",
+            duration: Duration::from_micros(10),
+            counters: vec![],
+        });
         hook.finish();
         let written = std::fs::read_to_string(&path).expect("the trace was written");
         std::fs::remove_file(&path).ok();

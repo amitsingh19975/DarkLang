@@ -48,11 +48,7 @@ const X86_CLASSES: ClassAliases = &[
     ("zmm", "VR512"),
 ];
 
-const RISCV_CLASSES: ClassAliases = &[
-    ("gp64", "GPR"),
-    ("fp32", "FPR32"),
-    ("fp64", "FPR64"),
-];
+const RISCV_CLASSES: ClassAliases = &[("gp64", "GPR"), ("fp32", "FPR32"), ("fp64", "FPR64")];
 
 /// PTX registers come in a few widths whatever the type: `.s32`, `.u32`, `.f32` and `.b32` all
 /// live in a 32-bit register. There are no 8-bit registers; bytes use the 16-bit class.
@@ -110,7 +106,18 @@ fn amdgcn_aliases(word: &str) -> bool {
         }
         _ => matches!(
             word,
-            "vcc" | "vcc_lo" | "vcc_hi" | "exec" | "exec_lo" | "exec_hi" | "m0" | "scc" | "null" | "flat_scratch" | "flat_scratch_lo" | "flat_scratch_hi"
+            "vcc"
+                | "vcc_lo"
+                | "vcc_hi"
+                | "exec"
+                | "exec_lo"
+                | "exec_hi"
+                | "m0"
+                | "scc"
+                | "null"
+                | "flat_scratch"
+                | "flat_scratch_lo"
+                | "flat_scratch_hi"
         ),
     }
 }
@@ -148,9 +155,16 @@ fn mips_aliases(word: &str) -> bool {
     let numbered = |prefix: &str, max: u32| {
         word.strip_prefix(prefix)
             .and_then(|n| n.parse::<u32>().ok())
-            .is_some_and(|n| n <= max && word.bytes().skip(prefix.len()).all(|b| b.is_ascii_digit()))
+            .is_some_and(|n| {
+                n <= max && word.bytes().skip(prefix.len()).all(|b| b.is_ascii_digit())
+            })
     };
-    word == "at" || numbered("v", 1) || numbered("a", 3) || numbered("t", 9) || numbered("s", 7) || numbered("k", 1)
+    word == "at"
+        || numbered("v", 1)
+        || numbered("a", 3)
+        || numbered("t", 9)
+        || numbered("s", 7)
+        || numbered("k", 1)
 }
 
 /// RISC-V ABI names: `zero ra sp gp tp fp`, `t0-t6`, `s0-s11`, `a0-a7`, and `ft`/`fs`/`fa`.
@@ -209,7 +223,10 @@ impl IsaArch {
     /// The blob class name for a friendly class word (`gp64` -> `GPR64`), or the word itself
     /// when it already names a blob class.
     pub fn blob_class(&self, word: &str) -> Option<&str> {
-        if let Some((_, class)) = self.classes.iter().find(|(alias, _)| alias.eq_ignore_ascii_case(word))
+        if let Some((_, class)) = self
+            .classes
+            .iter()
+            .find(|(alias, _)| alias.eq_ignore_ascii_case(word))
         {
             return Some(class);
         }
@@ -303,17 +320,35 @@ pub fn register_builtin(archs: &AsmArchs) {
     shared_arch!(
         archs,
         "aarch64",
-        IsaArch::load("aarch64", blob!("aarch64"), &[], AARCH64_CLASSES, aarch64_aliases)
+        IsaArch::load(
+            "aarch64",
+            blob!("aarch64"),
+            &[],
+            AARCH64_CLASSES,
+            aarch64_aliases
+        )
     );
     shared_arch!(
         archs,
         "x86_64",
-        IsaArch::load("x86_64", blob!("x86_64"), X86_PREFIXES, X86_CLASSES, no_aliases)
+        IsaArch::load(
+            "x86_64",
+            blob!("x86_64"),
+            X86_PREFIXES,
+            X86_CLASSES,
+            no_aliases
+        )
     );
     shared_arch!(
         archs,
         "riscv64",
-        IsaArch::load("riscv64", blob!("riscv64"), &[], RISCV_CLASSES, riscv_aliases)
+        IsaArch::load(
+            "riscv64",
+            blob!("riscv64"),
+            &[],
+            RISCV_CLASSES,
+            riscv_aliases
+        )
     );
     shared_arch!(
         archs,
@@ -370,12 +405,26 @@ pub fn register_builtin(archs: &AsmArchs) {
         "arm",
         IsaArch::load("arm", blob!("arm"), &[], &[], no_aliases)
     );
-    shared_arch!(archs, "wasm", IsaArch::load("wasm", blob!("wasm"), &[], &[], wasm_aliases));
+    shared_arch!(
+        archs,
+        "wasm",
+        IsaArch::load("wasm", blob!("wasm"), &[], &[], wasm_aliases)
+    );
     archs.register(Arc::new(super::spirv::SpirvArch));
-    shared_arch!(archs, "ptx", IsaArch::load("ptx", blob!("ptx"), &[], PTX_CLASSES, ptx_aliases));
+    shared_arch!(
+        archs,
+        "ptx",
+        IsaArch::load("ptx", blob!("ptx"), &[], PTX_CLASSES, ptx_aliases)
+    );
     shared_arch!(
         archs,
         "amdgcn",
-        IsaArch::load("amdgcn", blob!("amdgcn"), &[], AMDGCN_CLASSES, amdgcn_aliases)
+        IsaArch::load(
+            "amdgcn",
+            blob!("amdgcn"),
+            &[],
+            AMDGCN_CLASSES,
+            amdgcn_aliases
+        )
     );
 }

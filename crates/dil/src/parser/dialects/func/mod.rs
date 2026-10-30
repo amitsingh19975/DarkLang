@@ -81,7 +81,11 @@ impl IrDialect for FuncDialect {
 impl crate::parser::verify::DialectVerify for FuncDialect {
     /// A `target` attribute that `target-eval` could not answer (it would have removed the
     /// function, or kept it) is a mistake in the attribute.
-    fn verify(&self, cx: &crate::parser::verify::VerifyCx<'_>, ops: &[crate::parser::ir::ids::OpId]) {
+    fn verify(
+        &self,
+        cx: &crate::parser::verify::VerifyCx<'_>,
+        ops: &[crate::parser::ir::ids::OpId],
+    ) {
         use crate::parser::dialects::target::{answer_dict, report_query_error, target_attribute};
         for &op in ops {
             // The structure was checked before the target was settled, so a callee that cannot be
@@ -99,13 +103,23 @@ impl crate::parser::verify::DialectVerify for FuncDialect {
 }
 
 impl FuncDialect {
-    fn check_callee_kept(&self, cx: &crate::parser::verify::VerifyCx<'_>, call: crate::parser::ir::ids::OpId) {
+    fn check_callee_kept(
+        &self,
+        cx: &crate::parser::verify::VerifyCx<'_>,
+        call: crate::parser::ir::ids::OpId,
+    ) {
         use crate::parser::ir::{attr::AttrValue, symbols::SymbolUse};
         let module = cx.module();
         let key = module.keys.callee;
-        let Some(AttrValue::Dict(items, _)) = cx.ctx().get_attr(module.op(call).attrs) else { return };
-        let Some((_, value)) = items.iter().find(|(k, _)| *k == key) else { return };
-        let Some(AttrValue::SymbolRef(path, _)) = cx.ctx().get_attr(*value) else { return };
+        let Some(AttrValue::Dict(items, _)) = cx.ctx().get_attr(module.op(call).attrs) else {
+            return;
+        };
+        let Some((_, value)) = items.iter().find(|(k, _)| *k == key) else {
+            return;
+        };
+        let Some(AttrValue::SymbolRef(path, _)) = cx.ctx().get_attr(*value) else {
+            return;
+        };
         let use_ = SymbolUse {
             block: module.op(call).parent,
             op: call,
@@ -114,23 +128,35 @@ impl FuncDialect {
             ends: Default::default(),
         };
         if module.symbols.resolve(module, &use_).is_err() {
-            let name: Vec<String> = path.iter().map(|&id| format!("@{}", module.get_ident(id))).collect();
+            let name: Vec<String> = path
+                .iter()
+                .map(|&id| format!("@{}", module.get_ident(id)))
+                .collect();
             crate::parser::verify::report_diag(
                 cx,
                 call,
                 crate::parser::verify::Severity::Error,
-                dark_lang_diagnostics::errors::diganostic_error::CalleeRemoved::diag(&name.join("::"), &module.target.triple.llvm_string()),
+                dark_lang_diagnostics::errors::diganostic_error::CalleeRemoved::diag(
+                    &name.join("::"),
+                    &module.target.triple.llvm_string(),
+                ),
             );
         }
     }
 }
 
 impl crate::parser::verify::TypeVerify for FuncDialect {
-
     /// A `func.return` returns what its function declares.
-    fn verify_types(&self, cx: &crate::parser::verify::VerifyCx<'_>, ops: &[crate::parser::ir::ids::OpId]) {
+    fn verify_types(
+        &self,
+        cx: &crate::parser::verify::VerifyCx<'_>,
+        ops: &[crate::parser::ir::ids::OpId],
+    ) {
         let module = cx.module();
-        let (ret, function_type) = (module.intern_string("func.return"), module.keys.function_type);
+        let (ret, function_type) = (
+            module.intern_string("func.return"),
+            module.keys.function_type,
+        );
         for &op in ops {
             if module.op(op).name == ret {
                 crate::parser::verify::check_return_with(cx, op, function_type);

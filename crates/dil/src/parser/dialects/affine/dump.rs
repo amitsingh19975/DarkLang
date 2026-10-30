@@ -2,7 +2,6 @@
 
 use std::fmt;
 
-
 use crate::parser::ir::{
     attr::AttrValue,
     context::Context,
@@ -77,7 +76,10 @@ fn apply(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) -> Option<
     }
     Some((|| {
         w.write_str("affine.apply ")?;
-        w.write_str(&format!("#{}", store.display_map(AffineMapId::new(id as i32))))?;
+        w.write_str(&format!(
+            "#{}",
+            store.display_map(AffineMapId::new(id as i32))
+        ))?;
         w.write_str("(")?;
         w.write_uses(module, &op.operands[..dims])?;
         w.write_str(")")?;

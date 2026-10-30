@@ -111,13 +111,22 @@ fn apply(cx: &mut OpConv) {
     let dims = take(cx, lists.first());
     let symbols = take(cx, lists.get(1));
     if dims != map.dims as usize {
-        cx.error(at, UnexpectedOperandCount::diag("affine.apply dimensions", &map.dims.to_string(), dims));
+        cx.error(
+            at,
+            UnexpectedOperandCount::diag("affine.apply dimensions", &map.dims.to_string(), dims),
+        );
     }
     if symbols != map.symbols as usize {
-        cx.error(at, UnexpectedOperandCount::diag("affine.apply symbols", &map.symbols.to_string(), symbols));
+        cx.error(
+            at,
+            UnexpectedOperandCount::diag("affine.apply symbols", &map.symbols.to_string(), symbols),
+        );
     }
     if map.results.len() != 1 {
-        cx.error(at, InvalidAffine::diag("affine.apply needs a map with exactly one result"));
+        cx.error(
+            at,
+            InvalidAffine::diag("affine.apply needs a map with exactly one result"),
+        );
     }
     cx.results(&[index]);
 }

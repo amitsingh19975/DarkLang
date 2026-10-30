@@ -2,7 +2,6 @@
 
 use std::fmt;
 
-
 use crate::parser::ir::{
     attr::AttrValue,
     context::Context,
@@ -52,7 +51,10 @@ fn string(ctx: &Context, module: &Module, op: &Op, key: &str) -> Option<&'static
     }
 }
 
-fn operands<'a>(module: &'a Module, op: &Op) -> Option<&'a [crate::parser::ir::operands::AsmOperand]> {
+fn operands<'a>(
+    module: &'a Module,
+    op: &Op,
+) -> Option<&'a [crate::parser::ir::operands::AsmOperand]> {
     if !op.payload.is_valid() {
         return None;
     }
@@ -80,9 +82,16 @@ fn instruction(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) -> O
         Some(AttrValue::List(items, _)) => items
             .iter()
             .filter_map(|v| {
-                let AttrValue::Dict(fields, _) = v else { return None };
+                let AttrValue::Dict(fields, _) = v else {
+                    return None;
+                };
                 let key = |k: &str| module.attr_key(k);
-                let field = |k| fields.iter().find(|(f, _)| *f == k).and_then(|(_, v)| ctx.get_attr(*v));
+                let field = |k| {
+                    fields
+                        .iter()
+                        .find(|(f, _)| *f == k)
+                        .and_then(|(_, v)| ctx.get_attr(*v))
+                };
                 let index = match field(key("operand"))? {
                     AttrValue::Int(id, _) => module.integer(*id)?.to_usize()?,
                     _ => return None,
@@ -161,7 +170,12 @@ fn raw(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) -> Option<fm
 }
 
 /// `ins(...)` / `outs(...)` entry registers: `(class, register)`.
-fn registers(ctx: &Context, module: &Module, op: &Op, key: &str) -> Vec<(Option<&'static str>, &'static str)> {
+fn registers(
+    ctx: &Context,
+    module: &Module,
+    op: &Op,
+    key: &str,
+) -> Vec<(Option<&'static str>, &'static str)> {
     let Some(AttrValue::List(items, _)) = attr(ctx, module, op, key) else {
         return Vec::new();
     };
@@ -169,8 +183,15 @@ fn registers(ctx: &Context, module: &Module, op: &Op, key: &str) -> Vec<(Option<
     items
         .iter()
         .filter_map(|v| {
-            let AttrValue::Dict(fields, _) = v else { return None };
-            let field = |k| fields.iter().find(|(f, _)| *f == k).and_then(|(_, v)| ctx.get_attr(*v));
+            let AttrValue::Dict(fields, _) = v else {
+                return None;
+            };
+            let field = |k| {
+                fields
+                    .iter()
+                    .find(|(f, _)| *f == k)
+                    .and_then(|(_, v)| ctx.get_attr(*v))
+            };
             let reg = match field(reg_key)? {
                 AttrValue::Str(s, _) => module.get_string(*s),
                 _ => return None,
@@ -250,7 +271,16 @@ fn block(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) -> Option<
             ctx,
             module,
             op.attrs,
-            &["arch", "inputs", "outputs", "clobbers", "exact_clobbers", "volatile", "pure", "readonly"],
+            &[
+                "arch",
+                "inputs",
+                "outputs",
+                "clobbers",
+                "exact_clobbers",
+                "volatile",
+                "pure",
+                "readonly",
+            ],
             " attributes ",
         )?;
 

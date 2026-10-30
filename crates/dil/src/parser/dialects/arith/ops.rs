@@ -91,11 +91,13 @@ const CASTS: &[(&str, Cast)] = &[
     ("arith.bitcast", Cast::Bitcast),
 ];
 
-pub(crate) const INT_PREDICATES: &[&str] =
-    &["eq", "ne", "slt", "sle", "sgt", "sge", "ult", "ule", "ugt", "uge"];
+pub(crate) const INT_PREDICATES: &[&str] = &[
+    "eq", "ne", "slt", "sle", "sgt", "sge", "ult", "ule", "ugt", "uge",
+];
 
 pub(crate) const FLOAT_PREDICATES: &[&str] = &[
-    "oeq", "ogt", "oge", "olt", "ole", "one", "ord", "ueq", "ugt", "uge", "ult", "ule", "une", "uno",
+    "oeq", "ogt", "oge", "olt", "ole", "one", "ord", "ueq", "ugt", "uge", "ult", "ule", "une",
+    "uno",
 ];
 
 pub(crate) const ALL: &[&str] = &[

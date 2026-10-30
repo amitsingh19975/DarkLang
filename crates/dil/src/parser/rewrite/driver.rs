@@ -114,7 +114,16 @@ pub fn apply_patterns_to(
     if config.prefilter {
         let seeds: Vec<OpId> = roots
             .iter()
-            .flat_map(|&root| seed(cx.module(), ctx, root, patterns, folder.filter(|_| config.fold), config))
+            .flat_map(|&root| {
+                seed(
+                    cx.module(),
+                    ctx,
+                    root,
+                    patterns,
+                    folder.filter(|_| config.fold),
+                    config,
+                )
+            })
             .collect();
         if seeds.is_empty() {
             result.converged = true;
@@ -137,7 +146,16 @@ pub fn apply_patterns_to(
                 Some(seeds) => seeds,
                 None => roots
                     .iter()
-                    .flat_map(|&root| seed(rw.module(), ctx, root, patterns, folder.filter(|_| config.fold), config))
+                    .flat_map(|&root| {
+                        seed(
+                            rw.module(),
+                            ctx,
+                            root,
+                            patterns,
+                            folder.filter(|_| config.fold),
+                            config,
+                        )
+                    })
                     .collect(),
             };
             for &op in seeds.iter().rev() {
@@ -149,7 +167,16 @@ pub fn apply_patterns_to(
                 if result.applications >= config.max_applications {
                     break 'rounds;
                 }
-                if process(&mut rw, op, target, patterns, folder, config, &mut result, &mut stats) {
+                if process(
+                    &mut rw,
+                    op,
+                    target,
+                    patterns,
+                    folder,
+                    config,
+                    &mut result,
+                    &mut stats,
+                ) {
                     changed = true;
                 }
             }
@@ -195,17 +222,28 @@ fn seed(
     }
     let parallel = ops.len() >= PAR_SEED;
     let used: Vec<AtomicBool> = if config.erase_trivially_dead {
-        let used: Vec<AtomicBool> = (0..module.values.slots()).map(|_| AtomicBool::new(false)).collect();
+        let used: Vec<AtomicBool> = (0..module.values.slots())
+            .map(|_| AtomicBool::new(false))
+            .collect();
         let mark = |op: &OpId| {
             let data = module.op(*op);
-            let reads = data.operands.iter().map(|u| u.value).chain(data.successors.iter().flat_map(|s| s.args.iter().map(|u| u.value)));
+            let reads = data.operands.iter().map(|u| u.value).chain(
+                data.successors
+                    .iter()
+                    .flat_map(|s| s.args.iter().map(|u| u.value)),
+            );
             for value in reads {
-                if let Some(flag) = used.get(dark_lang_adt::arena::ArenaKey::index(value) as usize) {
+                if let Some(flag) = used.get(dark_lang_adt::arena::ArenaKey::index(value) as usize)
+                {
                     flag.store(true, Ordering::Relaxed);
                 }
             }
         };
-        if parallel { ops.par_iter().for_each(mark) } else { ops.iter().for_each(mark) }
+        if parallel {
+            ops.par_iter().for_each(mark)
+        } else {
+            ops.iter().for_each(mark)
+        }
         used
     } else {
         Vec::new()
@@ -213,11 +251,14 @@ fn seed(
     let dead = |op: OpId| {
         let data = module.op(op);
         !data.flags.has_side_effects()
-            && !data.flags.intersects(crate::parser::ir::flags::OpFlags::TERMINATOR | crate::parser::ir::flags::OpFlags::SYMBOL | crate::parser::ir::flags::OpFlags::SYMBOL_TABLE)
-            && data
-                .results
-                .iter()
-                .all(|(r, _)| !used[dark_lang_adt::arena::ArenaKey::index(*r) as usize].load(Ordering::Relaxed))
+            && !data.flags.intersects(
+                crate::parser::ir::flags::OpFlags::TERMINATOR
+                    | crate::parser::ir::flags::OpFlags::SYMBOL
+                    | crate::parser::ir::flags::OpFlags::SYMBOL_TABLE,
+            )
+            && data.results.iter().all(|(r, _)| {
+                !used[dark_lang_adt::arena::ArenaKey::index(*r) as usize].load(Ordering::Relaxed)
+            })
     };
     let wanted = |op: &OpId| {
         let m = Matchers::new(module, ctx);
@@ -317,7 +358,8 @@ fn try_fold(rw: &mut Rewriter<'_, '_>, op: OpId, folder: &dyn Folder) -> bool {
                     None => return false,
                 }
             }
-            let mut values = dark_lang_adt::sync_bump::ArenaVec::with_capacity_in(specs.len(), rw.scratch());
+            let mut values =
+                dark_lang_adt::sync_bump::ArenaVec::with_capacity_in(specs.len(), rw.scratch());
             for spec in specs {
                 let made = rw.create_before(op, spec);
                 values.push(rw.results(made)[0]);
@@ -352,7 +394,9 @@ mod tests {
         let consumer: Arc<dyn dark_lang_diagnostics::consumer::Consumer> =
             dark_lang_diagnostics::consumer::StringConsumer::new();
         let codes = dark_lang_diagnostics::code_registry();
-        manager.run(&built.ctx, &mut built.module, &consumer, &codes).expect("the run succeeds");
+        manager
+            .run(&built.ctx, &mut built.module, &consumer, &codes)
+            .expect("the run succeeds");
     }
 
     /// `x + 0 -> x`
@@ -419,7 +463,10 @@ mod tests {
         run(&mut m, &mut built);
         let text = built.text();
         assert!(text.contains("arith.addi %x, %x : i32"), "{text}");
-        assert!(!text.contains("muli") && !text.contains("constant"), "the multiply and its constant are gone: {text}");
+        assert!(
+            !text.contains("muli") && !text.contains("constant"),
+            "the multiply and its constant are gone: {text}"
+        );
         // the return reads the new value, which is named so the text parses back
         assert!(text.contains("func.return %r"), "{text}");
         crate::testing::convert::round_trip(&text);
@@ -450,7 +497,11 @@ mod tests {
         run(&mut m, &mut built);
         assert_eq!(stats.get("canon", "high"), 1);
         assert_eq!(stats.get("canon", "low"), 0);
-        assert_eq!(stats.get("canon", "erased-dead"), 1, "the constant that nothing reads");
+        assert_eq!(
+            stats.get("canon", "erased-dead"),
+            1,
+            "the constant that nothing reads"
+        );
     }
 
     #[test]
@@ -458,7 +509,11 @@ mod tests {
         let mut b = Builder::new();
         let i32 = b.i32();
         b.func("f").arg("x", i32).define(|b, a| {
-            b.op("test.pure").flags(crate::parser::ir::flags::OpFlags::PURE).operand(a[0]).result(i32).build();
+            b.op("test.pure")
+                .flags(crate::parser::ir::flags::OpFlags::PURE)
+                .operand(a[0])
+                .result(i32)
+                .build();
             b.op("test.effect").operand(a[0]).result(i32).build();
         });
         let mut built = b.finish_lenient().0;
@@ -476,19 +531,39 @@ mod tests {
             if m.name(op) != "arith.addi" {
                 return FoldOutcome::None;
             }
-            let Some([a, b]) = m.operands::<2>(op) else { return FoldOutcome::None };
+            let Some([a, b]) = m.operands::<2>(op) else {
+                return FoldOutcome::None;
+            };
             let (Some(x), Some(y)) = (m.const_integer(a), m.const_integer(b)) else {
                 return FoldOutcome::None;
             };
             let ty = m.module().value(m.results(op)[0]).ty;
-            let sum = m.module().buf.value_store.intern_int(rug::Integer::from(x + y));
-            let inner = m.ctx.intern_attr(AttrValue::Int(sum, TokenSpanIndex::INVALID));
-            let typed = m.ctx.intern_attr(AttrValue::Typed { value: inner, ty, span: TokenSpanIndex::INVALID });
+            let sum = m
+                .module()
+                .buf
+                .value_store
+                .intern_int(rug::Integer::from(x + y));
+            let inner = m
+                .ctx
+                .intern_attr(AttrValue::Int(sum, TokenSpanIndex::INVALID));
+            let typed = m.ctx.intern_attr(AttrValue::Typed {
+                value: inner,
+                ty,
+                span: TokenSpanIndex::INVALID,
+            });
             FoldOutcome::Constants(vec![(typed, ty)])
         }
 
-        fn materialize(&self, value: crate::parser::ir::ids::AttrId, ty: crate::parser::ir::ids::TypeId) -> Option<OpSpec> {
-            Some(OpSpec::new("arith.constant").result(ty).attr("value", value))
+        fn materialize(
+            &self,
+            value: crate::parser::ir::ids::AttrId,
+            ty: crate::parser::ir::ids::TypeId,
+        ) -> Option<OpSpec> {
+            Some(
+                OpSpec::new("arith.constant")
+                    .result(ty)
+                    .attr("value", value),
+            )
         }
     }
 
@@ -507,7 +582,10 @@ mod tests {
         m.add(PatternPass::new("fold", PatternSet::new()).with_folder(Arc::new(ConstantFolder)));
         run(&mut m, &mut built);
         let text = built.text();
-        assert!(text.contains("arith.constant 9 : i32"), "2 + 3 + 4 folded all the way: {text}");
+        assert!(
+            text.contains("arith.constant 9 : i32"),
+            "2 + 3 + 4 folded all the way: {text}"
+        );
         assert!(!text.contains("addi"), "{text}");
         crate::testing::convert::round_trip(&text);
     }
@@ -520,9 +598,15 @@ mod tests {
         set.on("arith.addi").named("again").run(|rw, op| {
             let [lhs, rhs] = rw.operands(op)?;
             let ty = rw.module().value(rw.results(op)[0]).ty;
-            rw.replace_with(op, OpSpec::new("arith.addi").operands(&[lhs, rhs]).result(ty))
+            rw.replace_with(
+                op,
+                OpSpec::new("arith.addi").operands(&[lhs, rhs]).result(ty),
+            )
         });
-        let config = GreedyConfig { max_applications: 25, ..GreedyConfig::default() };
+        let config = GreedyConfig {
+            max_applications: 25,
+            ..GreedyConfig::default()
+        };
         let mut m = PassManager::new();
         m.add(PatternPass::new("loop", set).with_config(config));
         run(&mut m, &mut built);
@@ -548,7 +632,11 @@ mod tests {
     fn modify_changes_operands_and_attributes_in_place() {
         let mut b = Builder::new();
         let i32 = b.i32();
-        b.func("f").arg("x", i32).arg("y", i32).returns(&[i32]).define(|b, a| b.addi(a[0], a[0]));
+        b.func("f")
+            .arg("x", i32)
+            .arg("y", i32)
+            .returns(&[i32])
+            .define(|b, a| b.addi(a[0], a[0]));
         let mut built = b.finish().expect("builds");
         let mut set = PatternSet::new();
         set.on("arith.addi")
@@ -562,7 +650,11 @@ mod tests {
         let mut m = PassManager::new();
         m.add(PatternPass::new("modify", set));
         run(&mut m, &mut built);
-        assert!(built.text().contains("arith.addi %x, %y"), "{}", built.text());
+        assert!(
+            built.text().contains("arith.addi %x, %y"),
+            "{}",
+            built.text()
+        );
     }
 
     #[test]
@@ -570,7 +662,11 @@ mod tests {
         let mut b = Builder::new();
         let f32 = b.f32();
         b.func("f").arg("x", f32).returns(&[f32]).define(|b, a| {
-            let (one, half, neg) = (b.const_float(f32, 1.0), b.const_float(f32, 0.5), b.const_float(f32, -2.25));
+            let (one, half, neg) = (
+                b.const_float(f32, 1.0),
+                b.const_float(f32, 0.5),
+                b.const_float(f32, -2.25),
+            );
             let y = b.mulf(a[0], one);
             let z = b.mulf(y, half);
             b.mulf(z, neg)
@@ -584,7 +680,9 @@ mod tests {
         let mut set = PatternSet::new();
         set.on("arith.mulf").named("x*1.0").run(move |rw, op| {
             let [lhs, rhs] = rw.operands(op)?;
-            seen.lock().unwrap().push((rw.const_float(rhs), rw.const_int(rhs)));
+            seen.lock()
+                .unwrap()
+                .push((rw.const_float(rhs), rw.const_int(rhs)));
             if rw.const_float(rhs)? != 1.0 {
                 return no_match();
             }
@@ -595,11 +693,22 @@ mod tests {
         run(&mut m, &mut built);
 
         let text = built.text();
-        assert!(!text.contains("%y") && text.matches("arith.mulf").count() == 2, "only x * 1.0 folded: {text}");
-        let mut values: Vec<f64> = read.lock().unwrap().iter().filter_map(|(f, _)| *f).collect();
+        assert!(
+            !text.contains("%y") && text.matches("arith.mulf").count() == 2,
+            "only x * 1.0 folded: {text}"
+        );
+        let mut values: Vec<f64> = read
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|(f, _)| *f)
+            .collect();
         values.sort_by(f64::total_cmp);
         values.dedup();
         assert_eq!(values, [-2.25, 0.5, 1.0]);
-        assert!(read.lock().unwrap().iter().all(|(_, i)| i.is_none()), "not integers");
+        assert!(
+            read.lock().unwrap().iter().all(|(_, i)| i.is_none()),
+            "not integers"
+        );
     }
 }

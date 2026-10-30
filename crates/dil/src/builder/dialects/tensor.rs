@@ -42,13 +42,21 @@ impl TensorOps for Builder {
         }
         let Some(shape) = self.shape_of(ty, false) else {
             let found = self.type_string(ty);
-            self.fail(Some("tensor.empty"), format!("expected a tensor type, found {found}"), at);
+            self.fail(
+                Some("tensor.empty"),
+                format!("expected a tensor type, found {found}"),
+                at,
+            );
             return Value::POISON;
         };
         if !self.check_sizes("tensor.empty", sizes, &shape, at) {
             return Value::POISON;
         }
-        OpBuilder::start(self, "tensor.empty", at).operands(sizes).result(ty).build().one()
+        OpBuilder::start(self, "tensor.empty", at)
+            .operands(sizes)
+            .result(ty)
+            .build()
+            .one()
     }
 
     #[track_caller]
@@ -63,7 +71,12 @@ impl TensorOps for Builder {
         if !self.check_indices("tensor.extract", indices, shape.rank(), at) {
             return Value::POISON;
         }
-        OpBuilder::start(self, "tensor.extract", at).operand(t).operands(indices).result(shape.elem).build().one()
+        OpBuilder::start(self, "tensor.extract", at)
+            .operand(t)
+            .operands(indices)
+            .result(shape.elem)
+            .build()
+            .one()
     }
 
     #[track_caller]
@@ -77,13 +90,23 @@ impl TensorOps for Builder {
         };
         if v.ty != shape.elem {
             let (have, want) = (self.type_string(v.ty), self.type_string(shape.elem));
-            self.fail(Some("tensor.insert"), format!("the value is {have}, the tensor holds {want}"), at);
+            self.fail(
+                Some("tensor.insert"),
+                format!("the value is {have}, the tensor holds {want}"),
+                at,
+            );
             return Value::POISON;
         }
         if !self.check_indices("tensor.insert", indices, shape.rank(), at) {
             return Value::POISON;
         }
-        OpBuilder::start(self, "tensor.insert", at).operand(v).operand(t).operands(indices).result(t.ty).build().one()
+        OpBuilder::start(self, "tensor.insert", at)
+            .operand(v)
+            .operand(t)
+            .operands(indices)
+            .result(t.ty)
+            .build()
+            .one()
     }
 
     #[track_caller]
@@ -94,15 +117,27 @@ impl TensorOps for Builder {
         }
         let Some(shape) = self.shape_of(ty, false) else {
             let found = self.type_string(ty);
-            self.fail(Some("tensor.splat"), format!("expected a tensor type, found {found}"), at);
+            self.fail(
+                Some("tensor.splat"),
+                format!("expected a tensor type, found {found}"),
+                at,
+            );
             return Value::POISON;
         };
         if v.ty != shape.elem {
             let (have, want) = (self.type_string(v.ty), self.type_string(shape.elem));
-            self.fail(Some("tensor.splat"), format!("the value is {have}, the tensor holds {want}"), at);
+            self.fail(
+                Some("tensor.splat"),
+                format!("the value is {have}, the tensor holds {want}"),
+                at,
+            );
             return Value::POISON;
         }
-        OpBuilder::start(self, "tensor.splat", at).operand(v).result(ty).build().one()
+        OpBuilder::start(self, "tensor.splat", at)
+            .operand(v)
+            .result(ty)
+            .build()
+            .one()
     }
 
     #[track_caller]
@@ -113,26 +148,49 @@ impl TensorOps for Builder {
         }
         let Some(shape) = self.shape_of(ty, false) else {
             let found = self.type_string(ty);
-            self.fail(Some("tensor.from_elements"), format!("expected a tensor type, found {found}"), at);
+            self.fail(
+                Some("tensor.from_elements"),
+                format!("expected a tensor type, found {found}"),
+                at,
+            );
             return Value::POISON;
         };
         match shape.elements() {
             Some(n) if n as usize != elements.len() => {
-                self.fail(Some("tensor.from_elements"), format!("the type holds {n} element(s), {} given", elements.len()), at);
+                self.fail(
+                    Some("tensor.from_elements"),
+                    format!("the type holds {n} element(s), {} given", elements.len()),
+                    at,
+                );
                 return Value::POISON;
             }
             None => {
-                self.fail(Some("tensor.from_elements"), "a tensor with a `?` dimension cannot be made from elements", at);
+                self.fail(
+                    Some("tensor.from_elements"),
+                    "a tensor with a `?` dimension cannot be made from elements",
+                    at,
+                );
                 return Value::POISON;
             }
             _ => {}
         }
         if let Some(bad) = elements.iter().position(|e| e.ty != shape.elem) {
-            let (have, want) = (self.type_string(elements[bad].ty), self.type_string(shape.elem));
-            self.fail(Some("tensor.from_elements"), format!("element {} is {have}, the tensor holds {want}", bad + 1), at);
+            let (have, want) = (
+                self.type_string(elements[bad].ty),
+                self.type_string(shape.elem),
+            );
+            self.fail(
+                Some("tensor.from_elements"),
+                format!("element {} is {have}, the tensor holds {want}", bad + 1),
+                at,
+            );
             return Value::POISON;
         }
-        OpBuilder::start(self, "tensor.from_elements", at).operands(elements).result(ty).build().one()
+        OpBuilder::start(self, "tensor.from_elements", at)
+            .operands(elements)
+            .result(ty)
+            .build()
+            .one()
     }
 
     #[track_caller]
@@ -146,11 +204,20 @@ impl TensorOps for Builder {
         }
         if !self.is_index(dimension.ty) {
             let found = self.type_string(dimension.ty);
-            self.fail(Some("tensor.dim"), format!("the dimension must be an `index`, found {found}"), at);
+            self.fail(
+                Some("tensor.dim"),
+                format!("the dimension must be an `index`, found {found}"),
+                at,
+            );
             return Value::POISON;
         }
         let index = self.index();
-        OpBuilder::start(self, "tensor.dim", at).operand(t).operand(dimension).result(index).build().one()
+        OpBuilder::start(self, "tensor.dim", at)
+            .operand(t)
+            .operand(dimension)
+            .result(index)
+            .build()
+            .one()
     }
 
     #[track_caller]
@@ -164,12 +231,20 @@ impl TensorOps for Builder {
         };
         let Some(dest) = self.shape_of(to, false) else {
             let found = self.type_string(to);
-            self.fail(Some("tensor.cast"), format!("expected a tensor type, found {found}"), at);
+            self.fail(
+                Some("tensor.cast"),
+                format!("expected a tensor type, found {found}"),
+                at,
+            );
             return Value::POISON;
         };
         if !self.check_cast("tensor.cast", &from, &dest, at) {
             return Value::POISON;
         }
-        OpBuilder::start(self, "tensor.cast", at).operand(t).result(to).build().one()
+        OpBuilder::start(self, "tensor.cast", at)
+            .operand(t)
+            .result(to)
+            .build()
+            .one()
     }
 }

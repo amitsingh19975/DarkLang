@@ -82,7 +82,11 @@ impl PackedChild {
 
     /// The same child with every node id moved by `by` (a spliced chunk's nodes); tokens stay.
     pub fn shifted(self, by: i32) -> Self {
-        if self.0 & Self::TOKEN != 0 { self } else { PackedChild((self.0 as i32 + by) as u32) }
+        if self.0 & Self::TOKEN != 0 {
+            self
+        } else {
+            PackedChild((self.0 as i32 + by) as u32)
+        }
     }
 }
 
@@ -98,7 +102,9 @@ impl std::fmt::Debug for PackedChild {
 pub struct Children<'a>(&'a [PackedChild]);
 
 impl<'a> Children<'a> {
-    pub fn iter(&self) -> impl DoubleEndedIterator<Item = CstChild> + ExactSizeIterator + Clone + 'a {
+    pub fn iter(
+        &self,
+    ) -> impl DoubleEndedIterator<Item = CstChild> + ExactSizeIterator + Clone + 'a {
         self.0.iter().map(|c| c.unpack())
     }
 
@@ -272,7 +278,14 @@ pub fn parse_cst(
     codes: Arc<DiagnosticCodeRegistry>,
     alloc: &dark_lang_adt::sync_bump::SyncBump,
 ) -> CstOutput {
-    parse_cst_with(ctx, buf, consumer, codes, alloc, &parallel::ParallelConfig::default())
+    parse_cst_with(
+        ctx,
+        buf,
+        consumer,
+        codes,
+        alloc,
+        &parallel::ParallelConfig::default(),
+    )
 }
 
 /// [`parse_cst`] with control over when to parse in parallel. The tree is the same either way.
@@ -291,7 +304,10 @@ pub fn parse_cst_with(
     let emitter = Emitter::with_registry(consumer, &conv, codes);
 
     let mut p = Parser::new(ctx, buf, &emitter, alloc);
-    register_builtins(Arc::get_mut(&mut p.registry).expect("registry is not shared yet"), &p.ctx);
+    register_builtins(
+        Arc::get_mut(&mut p.registry).expect("registry is not shared yet"),
+        &p.ctx,
+    );
     grammar::parse(&mut p);
 
     let has_error = p.had_error();

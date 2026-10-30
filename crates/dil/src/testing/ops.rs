@@ -52,11 +52,21 @@ mod generic_form {
 
     #[test]
     fn result_groups_and_members() {
-        let p = parse_ok("%r:2 = \"d.split\"(%x) : (i64) -> (i32, i32)\n%s = \"d.add\"(%r#0, %r#1) : (i32, i32) -> i32");
+        let p = parse_ok(
+            "%r:2 = \"d.split\"(%x) : (i64) -> (i32, i32)\n%s = \"d.add\"(%r#0, %r#1) : (i32, i32) -> i32",
+        );
         assert_eq!(p.count(K::ValueDef), 2);
-        let uses: Vec<_> = p.nodes(K::ValueUse).into_iter().map(|n| p.text(n)).collect();
+        let uses: Vec<_> = p
+            .nodes(K::ValueUse)
+            .into_iter()
+            .map(|n| p.text(n))
+            .collect();
         assert_eq!(uses, ["% x", "% r # 0", "% r # 1"]);
-        let defs: Vec<_> = p.nodes(K::ValueDef).into_iter().map(|n| p.text(n)).collect();
+        let defs: Vec<_> = p
+            .nodes(K::ValueDef)
+            .into_iter()
+            .map(|n| p.text(n))
+            .collect();
         assert_eq!(defs, ["% r : 2", "% s"]);
     }
 
@@ -84,14 +94,18 @@ mod generic_form {
 
     #[test]
     fn several_regions() {
-        let p = parse_ok("\"d.if\"(%c) ({ \"d.a\"() : () -> () }, { \"d.b\"() : () -> () }) : (i1) -> ()");
+        let p = parse_ok(
+            "\"d.if\"(%c) ({ \"d.a\"() : () -> () }, { \"d.b\"() : () -> () }) : (i1) -> ()",
+        );
         assert_eq!(p.count(K::Region), 2);
         assert_eq!(p.count(K::RegionList), 1);
     }
 
     #[test]
     fn attribute_dictionary_alone_and_dialect_attributes_inside() {
-        let p = parse_ok("%v = \"d.op\"() {map = #affine.map<(d0) -> (d0)>, t = i32, s = @f} : () -> i32");
+        let p = parse_ok(
+            "%v = \"d.op\"() {map = #affine.map<(d0) -> (d0)>, t = i32, s = @f} : () -> i32",
+        );
         assert_eq!(p.count(K::AttrDict), 1);
         assert_eq!(p.count(K::AttrDialect), 1);
     }
@@ -198,10 +212,17 @@ mod custom_form {
 
     #[test]
     fn module_with_and_without_a_name() {
-        for src in ["module { }", "module @m { }", "module @m attributes {k = 1} { test.noop }"] {
+        for src in [
+            "module { }",
+            "module @m { }",
+            "module @m attributes {k = 1} { test.noop }",
+        ] {
             let p = parse_ok(src);
             assert_eq!(p.count(K::Region), 1, "{src}");
-            assert!(matches!(op_kind(&p, ops(&p)[0]), OpKind::Known { .. }), "{src}");
+            assert!(
+                matches!(op_kind(&p, ops(&p)[0]), OpKind::Known { .. }),
+                "{src}"
+            );
         }
     }
 }
@@ -221,7 +242,9 @@ mod where_ops_end {
     #[test]
     fn newlines_do_not_matter() {
         let one_line = parse_ok("%a = test.binary %x, %y : i32 test.ret %a : i32");
-        let spread = parse_ok("%a =\n  test.binary\n    %x,\n    %y\n  :\n  i32\ntest.ret\n  %a\n  :\n  i32\n");
+        let spread = parse_ok(
+            "%a =\n  test.binary\n    %x,\n    %y\n  :\n  i32\ntest.ret\n  %a\n  :\n  i32\n",
+        );
         assert_eq!(one_line.shape(), spread.shape());
     }
 
@@ -418,8 +441,15 @@ mod braces {
     #[test]
     fn errors_inside_either_reading_terminate() {
         for src in [
-            "test.scope {", "test.scope { a", "test.scope { a =", "test.scope #{", "test.scope #",
-            "test.scope { ^", "test.scope { ^bb0", "test.scope { a = } {", "test.scope #{ } {",
+            "test.scope {",
+            "test.scope { a",
+            "test.scope { a =",
+            "test.scope #{",
+            "test.scope #",
+            "test.scope { ^",
+            "test.scope { ^bb0",
+            "test.scope { a = } {",
+            "test.scope #{ } {",
         ] {
             let p = parse(src);
             assert_lossless(&p);
@@ -470,9 +500,7 @@ mod regions_and_blocks {
     /// `^` starts a label at a statement start and a reference inside an op: both in a row.
     #[test]
     fn successor_then_label() {
-        let p = parse_ok(
-            "test.func @f() { ^a: test.br ^b(%x : i32) ^b(%y: i32): test.br ^a }",
-        );
+        let p = parse_ok("test.func @f() { ^a: test.br ^b(%x : i32) ^b(%y: i32): test.br ^a }");
         assert_eq!(p.count(K::Block), 2);
         assert_eq!(p.count(K::Successor), 2);
         assert_eq!(p.count(K::BlockLabel), 2);
@@ -488,9 +516,8 @@ mod regions_and_blocks {
 
     #[test]
     fn regions_in_the_generic_form_hold_custom_ops_and_the_reverse() {
-        let p = parse_ok(
-            "\"d.outer\"() ({ test.func @f() { \"d.inner\"() : () -> () } }) : () -> ()",
-        );
+        let p =
+            parse_ok("\"d.outer\"() ({ test.func @f() { \"d.inner\"() : () -> () } }) : () -> ()");
         assert_eq!(p.count(K::Region), 2);
         assert_eq!(ops(&p).len(), 3);
     }
@@ -508,12 +535,18 @@ mod values {
 
     fn uses(src: &str) -> Vec<String> {
         let p = parse_ok(src);
-        p.nodes(K::ValueUse).into_iter().map(|n| p.text(n)).collect()
+        p.nodes(K::ValueUse)
+            .into_iter()
+            .map(|n| p.text(n))
+            .collect()
     }
 
     #[test]
     fn names_numbers_and_dotted_names() {
-        assert_eq!(uses("test.ret %a, %0, %arg0, %x.y"), ["% a", "% 0", "% arg0", "% x . y"]);
+        assert_eq!(
+            uses("test.ret %a, %0, %arg0, %x.y"),
+            ["% a", "% 0", "% arg0", "% x . y"]
+        );
     }
 
     #[test]
@@ -531,7 +564,11 @@ mod values {
     #[test]
     fn definitions_in_result_lists() {
         let p = parse_ok("%a, %b:2, %c = \"d.op\"() : () -> (i32, i32, i32, i32)");
-        let defs: Vec<_> = p.nodes(K::ValueDef).into_iter().map(|n| p.text(n)).collect();
+        let defs: Vec<_> = p
+            .nodes(K::ValueDef)
+            .into_iter()
+            .map(|n| p.text(n))
+            .collect();
         assert_eq!(defs, ["% a", "% b : 2", "% c"]);
     }
 }
@@ -549,15 +586,34 @@ mod locations {
         assert_eq!(loc_count("test.noop loc(unknown)", K::LocUnknown), 1);
         assert_eq!(loc_count("test.noop loc(\"f.dil\":3:5)", K::LocFile), 1);
         assert_eq!(loc_count("test.noop loc(\"name\")", K::LocName), 1);
-        assert_eq!(loc_count("test.noop loc(\"name\"(unknown))", K::LocUnknown), 1);
-        assert_eq!(loc_count("test.noop loc(callsite(unknown at \"f\":1:2))", K::LocCallsite), 1);
-        assert_eq!(loc_count("test.noop loc(fused[\"a\", \"b\":1:2, unknown])", K::LocFused), 1);
-        assert_eq!(loc_count("test.noop loc(fused<\"meta\">[unknown])", K::LocFused), 1);
+        assert_eq!(
+            loc_count("test.noop loc(\"name\"(unknown))", K::LocUnknown),
+            1
+        );
+        assert_eq!(
+            loc_count(
+                "test.noop loc(callsite(unknown at \"f\":1:2))",
+                K::LocCallsite
+            ),
+            1
+        );
+        assert_eq!(
+            loc_count(
+                "test.noop loc(fused[\"a\", \"b\":1:2, unknown])",
+                K::LocFused
+            ),
+            1
+        );
+        assert_eq!(
+            loc_count("test.noop loc(fused<\"meta\">[unknown])", K::LocFused),
+            1
+        );
     }
 
     #[test]
     fn nested_locations() {
-        let p = parse_ok("test.noop loc(callsite(callsite(\"a\" at \"b\") at fused[\"c\", \"d\"]))");
+        let p =
+            parse_ok("test.noop loc(callsite(callsite(\"a\" at \"b\") at fused[\"c\", \"d\"]))");
         assert_eq!(p.count(K::LocCallsite), 2);
         assert_eq!(p.count(K::LocFused), 1);
         assert_eq!(p.count(K::LocName), 4);
@@ -565,7 +621,8 @@ mod locations {
 
     #[test]
     fn location_aliases() {
-        let p = parse_ok("#l = loc(\"f.dil\":1:2) test.noop loc(#l) test.noop loc(fused[#l, unknown])");
+        let p =
+            parse_ok("#l = loc(\"f.dil\":1:2) test.noop loc(#l) test.noop loc(fused[#l, unknown])");
         assert_eq!(p.count(K::LocRef), 2);
         assert_eq!(p.count(K::AttrRef), 2);
         // the alias itself is an attribute holding a location
@@ -574,7 +631,9 @@ mod locations {
 
     #[test]
     fn on_generic_and_custom_ops() {
-        let p = parse_ok("%a = \"d.op\"() : () -> i32 loc(\"x\":1:1) %b = test.const 1 : i32 loc(\"y\":2:2)");
+        let p = parse_ok(
+            "%a = \"d.op\"() : () -> i32 loc(\"x\":1:1) %b = test.const 1 : i32 loc(\"y\":2:2)",
+        );
         assert_eq!(p.count(K::Loc), 2);
     }
 
@@ -741,23 +800,43 @@ mod errors {
     fn errors_carry_the_ops_own_syntax_help() {
         // the innermost rule's help wins: a missing `:` is the op's, a missing type is the type's
         let p = parse("%r = test.binary %a %b : i32");
-        assert!(p.diagnostics.contains("syntax: test.binary"), "{}", p.diagnostics);
+        assert!(
+            p.diagnostics.contains("syntax: test.binary"),
+            "{}",
+            p.diagnostics
+        );
 
         let p = parse("%r = test.binary %a, %b :");
-        assert!(p.diagnostics.contains("a type is one of"), "{}", p.diagnostics);
+        assert!(
+            p.diagnostics.contains("a type is one of"),
+            "{}",
+            p.diagnostics
+        );
 
         // (an unclosed `(` is repaired by the lexer first, so leave out the type instead)
         let p = parse("%r = \"d.op\"(%a)");
         assert!(p.diagnostics.contains("generic form"), "{}", p.diagnostics);
 
         let p = parse("test.func @f() { ^bb0 test.noop }");
-        assert!(p.diagnostics.contains("a region is blocks in braces"), "{}", p.diagnostics);
+        assert!(
+            p.diagnostics.contains("a region is blocks in braces"),
+            "{}",
+            p.diagnostics
+        );
 
         let p = parse("module @m attributes");
-        assert!(p.diagnostics.contains("syntax: module"), "{}", p.diagnostics);
+        assert!(
+            p.diagnostics.contains("syntax: module"),
+            "{}",
+            p.diagnostics
+        );
 
         let p = parse("test.noop loc(bogus)");
-        assert!(p.diagnostics.contains("a location is one of"), "{}", p.diagnostics);
+        assert!(
+            p.diagnostics.contains("a location is one of"),
+            "{}",
+            p.diagnostics
+        );
     }
 }
 
@@ -774,14 +853,56 @@ mod termination {
     #[test]
     fn junk() {
         for src in [
-            "%", "%a", "%a =", "%a, =", "%a:", "%a:2", "%a:2 =", "%a, %b",
-            "\"", "\"d.op\"", "\"d.op\"(", "\"d.op\"()", "\"d.op\"() :", "\"d.op\"()[", "\"d.op\"() <{",
-            "\"d.op\"() ({", "\"d.op\"() ({ ^", "test.", "test.noop ^", "test.br ^", "test.br ^bb(",
-            "test.br ^bb(%x", "test.br ^bb(%x :", "^", "^a", "^a:", "{", "}", "(", ")", "[ ]",
-            "module", "module {", "module @", "module @m attributes", "test.func", "test.func @",
-            "test.func @f(", "test.func @f(%a", "test.func @f(%a:", "test.func @f() -> ",
-            "test.for", "test.for %i", "test.for %i =", "test.for %i = %a to", "test.load %m[",
-            "loc(", "test.noop loc", "test.noop loc(", "test.noop loc(callsite(",
+            "%",
+            "%a",
+            "%a =",
+            "%a, =",
+            "%a:",
+            "%a:2",
+            "%a:2 =",
+            "%a, %b",
+            "\"",
+            "\"d.op\"",
+            "\"d.op\"(",
+            "\"d.op\"()",
+            "\"d.op\"() :",
+            "\"d.op\"()[",
+            "\"d.op\"() <{",
+            "\"d.op\"() ({",
+            "\"d.op\"() ({ ^",
+            "test.",
+            "test.noop ^",
+            "test.br ^",
+            "test.br ^bb(",
+            "test.br ^bb(%x",
+            "test.br ^bb(%x :",
+            "^",
+            "^a",
+            "^a:",
+            "{",
+            "}",
+            "(",
+            ")",
+            "[ ]",
+            "module",
+            "module {",
+            "module @",
+            "module @m attributes",
+            "test.func",
+            "test.func @",
+            "test.func @f(",
+            "test.func @f(%a",
+            "test.func @f(%a:",
+            "test.func @f() -> ",
+            "test.for",
+            "test.for %i",
+            "test.for %i =",
+            "test.for %i = %a to",
+            "test.load %m[",
+            "loc(",
+            "test.noop loc",
+            "test.noop loc(",
+            "test.noop loc(callsite(",
         ] {
             complete(src);
         }
@@ -795,7 +916,11 @@ mod termination {
             assert!(p.has_error, "depth {depth} should be rejected");
             assert_lossless(&p);
 
-            let src = format!("{}\"d.t\"() : () -> (){}", "\"d.op\"() ({ ".repeat(depth), " }) : () -> ()".repeat(depth));
+            let src = format!(
+                "{}\"d.t\"() : () -> (){}",
+                "\"d.op\"() ({ ".repeat(depth),
+                " }) : () -> ()".repeat(depth)
+            );
             let p = parse(&src);
             assert!(p.has_error, "depth {depth} should be rejected");
             assert_lossless(&p);
@@ -805,7 +930,11 @@ mod termination {
     #[test]
     fn nesting_within_the_limit_is_fine() {
         let depth = 30;
-        let src = format!("{}test.noop{}", "test.func @f() { ".repeat(depth), " }".repeat(depth));
+        let src = format!(
+            "{}test.noop{}",
+            "test.func @f() { ".repeat(depth),
+            " }".repeat(depth)
+        );
         let p = parse(&src);
         assert!(p.is_clean(), "{}", p.diagnostics);
         assert_eq!(p.count(K::Region), depth);
@@ -877,7 +1006,10 @@ module @kernels {
     fn op_names_in_order() {
         let p = parse_ok(PROGRAM);
         let names: Vec<_> = ops(&p).into_iter().map(|o| op_name(&p, o)).collect();
-        assert_eq!(&names[..4], ["module", "test . func", "test . const", "test . const"]);
+        assert_eq!(
+            &names[..4],
+            ["module", "test . func", "test . const", "test . const"]
+        );
         assert!(names.contains(&"\"d.generic\"".to_owned()));
         assert!(names.contains(&"\"d.yield\"".to_owned()));
     }

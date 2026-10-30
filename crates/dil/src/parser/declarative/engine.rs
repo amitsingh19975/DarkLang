@@ -11,18 +11,9 @@ use crate::{
     lexer::tokens::IrTokenKind,
     parser::{
         convert::dialect::{Item as CstItem, OpConv},
-        cst::{
-            dialect::CstParserResult,
-            node::NodeKind,
-            parser::Parser,
-        },
+        cst::{dialect::CstParserResult, node::NodeKind, parser::Parser},
         ir::{
-            attr::AttrValue,
-            context::Context,
-            dumper::Writer,
-            ids::TypeId,
-            module::Module,
-            op::Op,
+            attr::AttrValue, context::Context, dumper::Writer, ids::TypeId, module::Module, op::Op,
             types::Type,
         },
     },
@@ -71,10 +62,11 @@ pub fn parse(p: &mut Parser, spec: &OpSpec) -> CstParserResult {
                 loop {
                     p.ty();
                     i += 1;
-                    let joins = matches!(
-                        items.get(i).map(|n| &n.elem),
-                        Some(Elem::Keyword(_) | Elem::Punct(IrTokenKind::Comma, _))
-                    ) && matches!(items.get(i + 1).map(|n| &n.elem), Some(Elem::Type(_)));
+                    let joins =
+                        matches!(
+                            items.get(i).map(|n| &n.elem),
+                            Some(Elem::Keyword(_) | Elem::Punct(IrTokenKind::Comma, _))
+                        ) && matches!(items.get(i + 1).map(|n| &n.elem), Some(Elem::Type(_)));
                     if !joins {
                         break;
                     }
@@ -139,9 +131,11 @@ pub fn convert(cx: &mut OpConv, spec: &OpSpec) {
                     .filter(|&c| cx.kind(c) == NodeKind::ValueUse)
                     .collect(),
             ),
-            NodeKind::TypeSign => {
-                type_nodes.extend(cx.children(n).into_iter().filter(|&c| is_type_node(cx.kind(c))))
-            }
+            NodeKind::TypeSign => type_nodes.extend(
+                cx.children(n)
+                    .into_iter()
+                    .filter(|&c| is_type_node(cx.kind(c))),
+            ),
             k if is_type_node(k) => type_nodes.push(n),
             _ => {}
         }
@@ -164,7 +158,9 @@ pub fn convert(cx: &mut OpConv, spec: &OpSpec) {
     let mut values: Vec<(&OperandSpec, Vec<crate::parser::cst::NodeId>)> = Vec::new();
     for it in &items {
         let Elem::Var(name) = &it.elem else { continue };
-        let Some(o) = operand_spec(spec, name) else { continue };
+        let Some(o) = operand_spec(spec, name) else {
+            continue;
+        };
         let nodes = match o.arity {
             Arity::One => singles.next().into_iter().collect(),
             _ => groups.next().unwrap_or_default(),
@@ -187,7 +183,12 @@ pub fn convert(cx: &mut OpConv, spec: &OpSpec) {
                 let shown = cx.type_string(ty);
                 let diag = match o.constraint.custom_diag(&shown) {
                     Some(diag) => diag,
-                    None => cx.trait_mismatch(spec.name, o.constraint.trait_word(), o.constraint.describe(), ty),
+                    None => cx.trait_mismatch(
+                        spec.name,
+                        o.constraint.trait_word(),
+                        o.constraint.describe(),
+                        ty,
+                    ),
                 };
                 cx.error(at, diag);
             }
@@ -201,13 +202,14 @@ pub fn convert(cx: &mut OpConv, spec: &OpSpec) {
 
     // the types that belong to no value are kept in attributes
     for ta in spec.type_attrs {
-        let Some(&ty) = written.get(ta.name) else { continue };
+        let Some(&ty) = written.get(ta.name) else {
+            continue;
+        };
         if !ta.constraint.holds(cx, ty) {
             let (at, shown) = (cx.at(), cx.type_string(ty));
-            let diag = ta
-                .constraint
-                .custom_diag(&shown)
-                .unwrap_or_else(|| TypeMismatch::diag("the type", spec.name, &shown, ta.constraint.describe()));
+            let diag = ta.constraint.custom_diag(&shown).unwrap_or_else(|| {
+                TypeMismatch::diag("the type", spec.name, &shown, ta.constraint.describe())
+            });
             cx.error(at, diag);
         }
         let attr = cx.type_attr(ty);
@@ -226,7 +228,10 @@ pub fn convert(cx: &mut OpConv, spec: &OpSpec) {
         if let Some(want) = want {
             if nodes.len() != want {
                 let at = cx.at();
-                cx.error(at, UnexpectedOperandCount::diag(spec.name, &want.to_string(), nodes.len()));
+                cx.error(
+                    at,
+                    UnexpectedOperandCount::diag(spec.name, &want.to_string(), nodes.len()),
+                );
             }
         }
     }
@@ -291,7 +296,8 @@ pub fn dump(
     op: &Op,
     spec: &OpSpec,
 ) -> Option<fmt::Result> {
-    if op.results.len() != spec.results.len() || !op.regions.is_empty() || !op.successors.is_empty() {
+    if op.results.len() != spec.results.len() || !op.regions.is_empty() || !op.successors.is_empty()
+    {
         return None;
     }
 
@@ -305,7 +311,11 @@ pub fn dump(
             Arity::Variadic => 0,
         })
         .sum();
-    let variadic = spec.operands.iter().filter(|o| o.arity == Arity::Variadic).count();
+    let variadic = spec
+        .operands
+        .iter()
+        .filter(|o| o.arity == Arity::Variadic)
+        .count();
     if variadic > 1 || op.operands.len() < fixed || (variadic == 0 && op.operands.len() != fixed) {
         return None;
     }
@@ -328,7 +338,9 @@ pub fn dump(
         }
         if let Some(ta) = spec.type_attrs.iter().find(|t| t.name == name) {
             let key = module.attr_key(ta.attr);
-            let AttrValue::Dict(items, _) = ctx.get_attr(op.attrs)? else { return None };
+            let AttrValue::Dict(items, _) = ctx.get_attr(op.attrs)? else {
+                return None;
+            };
             let (_, value) = items.iter().find(|(k, _)| *k == key)?;
             return match ctx.get_attr(*value)? {
                 AttrValue::Type(ty, _) => Some(*ty),
@@ -339,7 +351,12 @@ pub fn dump(
         Some(module.value(op.results[i].0).ty)
     };
     // the attributes that are part of the syntax are not shown again in the dictionary
-    let hidden: Vec<&str> = spec.hidden.iter().copied().chain(spec.type_attrs.iter().map(|t| t.attr)).collect();
+    let hidden: Vec<&str> = spec
+        .hidden
+        .iter()
+        .copied()
+        .chain(spec.type_attrs.iter().map(|t| t.attr))
+        .collect();
 
     let items: Vec<Item> = compile(spec.format);
     // every type the format prints must exist
@@ -383,6 +400,8 @@ pub fn dump_item(
     item: crate::parser::ir::dumper::DumpItem<'_>,
     find: fn(&str) -> Option<&'static OpSpec>,
 ) -> Option<fmt::Result> {
-    let crate::parser::ir::dumper::DumpItem::Operation(op) = item else { return None };
+    let crate::parser::ir::dumper::DumpItem::Operation(op) = item else {
+        return None;
+    };
     dump(w, ctx, module, op, find(module.get_string(op.name))?)
 }

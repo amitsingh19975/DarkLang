@@ -7,10 +7,15 @@ use crate::{
 
 /// The text of what was built, which must be a fixed point of parse-and-print.
 fn text(b: Builder) -> String {
-    let built = b.finish().unwrap_or_else(|e| panic!("the build failed:\n{e}"));
+    let built = b
+        .finish()
+        .unwrap_or_else(|e| panic!("the build failed:\n{e}"));
     let text = built.text();
     let again = dump(&text);
-    assert_eq!(text, again, "what was built does not print the way it parses");
+    assert_eq!(
+        text, again,
+        "what was built does not print the way it parses"
+    );
     text
 }
 
@@ -28,7 +33,11 @@ mod functions {
     fn a_function_with_arguments_and_a_result() {
         let mut b = Builder::new();
         let i64 = b.i64();
-        b.func("add").arg("a", i64).arg("b", i64).returns(&[i64]).define(|b, a| b.addi(a[0], a[1]));
+        b.func("add")
+            .arg("a", i64)
+            .arg("b", i64)
+            .returns(&[i64])
+            .define(|b, a| b.addi(a[0], a[1]));
         assert_eq!(
             text(b),
             "func.func @add(%a: i64, %b: i64) -> i64 {\n  %0 = arith.addi %a, %b : i64\n  func.return %0 : i64\n}\n"
@@ -39,9 +48,15 @@ mod functions {
     fn it_prints_what_the_parser_would_make_of_the_same_function() {
         let mut b = Builder::new();
         let i64 = b.i64();
-        b.func("add").arg("a", i64).arg("b", i64).returns(&[i64]).define(|b, a| b.addi(a[0], a[1]));
+        b.func("add")
+            .arg("a", i64)
+            .arg("b", i64)
+            .returns(&[i64])
+            .define(|b, a| b.addi(a[0], a[1]));
         let built = text(b);
-        let parsed = round_trip("func.func @add(%a: i64, %b: i64) -> i64 {\n %0 = arith.addi %a, %b : i64\n func.return %0 : i64\n}");
+        let parsed = round_trip(
+            "func.func @add(%a: i64, %b: i64) -> i64 {\n %0 = arith.addi %a, %b : i64\n func.return %0 : i64\n}",
+        );
         assert_eq!(built, parsed);
     }
 
@@ -56,7 +71,11 @@ mod functions {
     fn declarations_and_visibility() {
         let mut b = Builder::new();
         let f32 = b.f32();
-        b.func("external").arg("x", f32).returns(&[f32]).private().declare();
+        b.func("external")
+            .arg("x", f32)
+            .returns(&[f32])
+            .private()
+            .declare();
         assert_eq!(text(b), "func.func private @external(f32) -> f32\n");
     }
 
@@ -64,7 +83,11 @@ mod functions {
     fn calls_check_and_infer() {
         let mut b = Builder::new();
         let i32 = b.i32();
-        let callee = b.func("id").arg("x", i32).returns(&[i32]).define(|_, a| a[0]);
+        let callee = b
+            .func("id")
+            .arg("x", i32)
+            .returns(&[i32])
+            .define(|_, a| a[0]);
         b.func("main").returns(&[i32]).define(|b, _| {
             let c = b.const_int(i32, 7);
             b.call(&callee, &[c]).one()
@@ -78,7 +101,10 @@ mod functions {
         let mut b = Builder::new();
         let i32 = b.i32();
         let later = b.func("later").arg("x", i32).returns(&[i32]).declare();
-        b.func("first").arg("x", i32).returns(&[i32]).define(|b, a| b.call(&later, &[a[0]]).one());
+        b.func("first")
+            .arg("x", i32)
+            .returns(&[i32])
+            .define(|b, a| b.call(&later, &[a[0]]).one());
         b.func("later_again").define(|_, _| ());
         let t = text(b);
         assert!(t.contains("func.func @later(i32) -> i32"), "{t}");
@@ -107,8 +133,14 @@ mod functions {
     fn nested_modules_and_calls_into_them() {
         let mut b = Builder::new();
         let i32 = b.i32();
-        let (_, inner) = b.module_op("lib", |b| b.func("one").returns(&[i32]).define(|b, _| b.const_int(i32, 1)));
-        b.func("main").returns(&[i32]).define(|b, _| b.call(&inner, &[]).one());
+        let (_, inner) = b.module_op("lib", |b| {
+            b.func("one")
+                .returns(&[i32])
+                .define(|b, _| b.const_int(i32, 1))
+        });
+        b.func("main")
+            .returns(&[i32])
+            .define(|b, _| b.call(&inner, &[]).one());
         let t = text(b);
         assert!(t.contains("module @lib {"), "{t}");
         assert!(t.contains("func.call @lib::@one()"), "{t}");
@@ -122,9 +154,15 @@ mod handles {
     fn a_types_handle_does_not_borrow_the_builder() {
         let mut b = Builder::new();
         let t = b.types();
-        b.func("f").arg("n", t.index()).arg("v", t.tensor(&[4], t.f32())).define(|_, _| ());
+        b.func("f")
+            .arg("n", t.index())
+            .arg("v", t.tensor(&[4], t.f32()))
+            .define(|_, _| ());
         let text = text(b);
-        assert!(text.contains("func.func @f(%n: index, %v: tensor<4xf32>)"), "{text}");
+        assert!(
+            text.contains("func.func @f(%n: index, %v: tensor<4xf32>)"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -132,7 +170,13 @@ mod handles {
         let b = Builder::new();
         let (f32, i8) = (b.f32(), b.i8());
         let t = b.tensor(&[4, -1], f32);
-        assert_eq!(b.kind(t), TyKind::Tensor { elem: f32, dims: vec![Dim::Fixed(4), Dim::Dynamic] });
+        assert_eq!(
+            b.kind(t),
+            TyKind::Tensor {
+                elem: f32,
+                dims: vec![Dim::Fixed(4), Dim::Dynamic]
+            }
+        );
         assert_eq!(b.element(t), f32);
         assert!(b.is_int_like(i8) && b.is_float_like(f32) && !b.is_float_like(i8));
         assert_eq!(b.type_string(t), "tensor<4x?xf32>");
@@ -144,7 +188,9 @@ mod handles {
         let mut b = Builder::new();
         let i32 = b.i32();
         b.module_op("lib", |b| {
-            b.func("one").returns(&[i32]).define(|b, _| b.const_int(i32, 1));
+            b.func("one")
+                .returns(&[i32])
+                .define(|b, _| b.const_int(i32, 1));
         });
         let built = b.finish().unwrap();
         let m = &built.module;
@@ -204,18 +250,22 @@ mod dialects {
             |b| {
                 let (i32, i64, f32, f64) = (b.i32(), b.i64(), b.f32(), b.f64());
                 let index = b.index();
-                b.func("m").arg("a", i32).arg("f", f32).returns(&[i64]).define(|b, x| {
-                    let s = b.addi(x[0], x[0]);
-                    let n = b.negf(x[1]);
-                    let lt = b.cmpi(IntPredicate::Slt, s, x[0]);
-                    b.cmpf(FloatPredicate::Olt, n, x[1]);
-                    let pick = b.select(lt, s, x[0]);
-                    let wide = b.extsi(pick, i64);
-                    let fl = b.sitofp(wide, f64);
-                    b.truncf(fl, f32);
-                    b.index_cast(wide, index);
-                    wide
-                });
+                b.func("m")
+                    .arg("a", i32)
+                    .arg("f", f32)
+                    .returns(&[i64])
+                    .define(|b, x| {
+                        let s = b.addi(x[0], x[0]);
+                        let n = b.negf(x[1]);
+                        let lt = b.cmpi(IntPredicate::Slt, s, x[0]);
+                        b.cmpf(FloatPredicate::Olt, n, x[1]);
+                        let pick = b.select(lt, s, x[0]);
+                        let wide = b.extsi(pick, i64);
+                        let fl = b.sitofp(wide, f64);
+                        b.truncf(fl, f32);
+                        b.index_cast(wide, index);
+                        wide
+                    });
             },
         );
     }
@@ -256,7 +306,10 @@ mod dialects {
             }
         });
         let t = text(b);
-        assert!(t.contains("cf.switch %x : i32, [default: ^bb1, 1: ^bb2, 2: ^bb3]"), "{t}");
+        assert!(
+            t.contains("cf.switch %x : i32, [default: ^bb1, 1: ^bb2, 2: ^bb3]"),
+            "{t}"
+        );
     }
 
     #[test]
@@ -265,15 +318,19 @@ mod dialects {
             "func.func @s(%n: index, %c: i1) -> i64 {\n %0 = arith.constant 0 : index\n %1 = arith.constant 1 : index\n %2 = arith.constant 0 : i64\n %3 = scf.for %4 = %0 to %n step %1 iter_args(%5 = %2) -> (i64) {\n %6 = arith.index_cast %4 : index to i64\n %7 = arith.addi %5, %6 : i64\n scf.yield %7 : i64\n }\n func.return %3 : i64\n}",
             |b| {
                 let (index, i64, i1) = (b.index(), b.i64(), b.i1());
-                b.func("s").arg("n", index).arg("c", i1).returns(&[i64]).define(|b, a| {
-                    let (zero, one) = (b.const_index(0), b.const_index(1));
-                    let init = b.const_int(i64, 0);
-                    let total = b.for_loop(zero, a[0], one, &[init], |b, i, carried| {
-                        let i = b.index_cast(i, i64);
-                        b.addi(carried[0], i)
+                b.func("s")
+                    .arg("n", index)
+                    .arg("c", i1)
+                    .returns(&[i64])
+                    .define(|b, a| {
+                        let (zero, one) = (b.const_index(0), b.const_index(1));
+                        let init = b.const_int(i64, 0);
+                        let total = b.for_loop(zero, a[0], one, &[init], |b, i, carried| {
+                            let i = b.index_cast(i, i64);
+                            b.addi(carried[0], i)
+                        });
+                        total[0]
                     });
-                    total[0]
-                });
             },
         );
     }
@@ -282,19 +339,23 @@ mod dialects {
     fn while_loops() {
         let mut b = Builder::new();
         let i32 = b.i32();
-        b.func("f").arg("a", i32).arg("n", i32).returns(&[i32]).define(|b, a| {
-            let (n, init) = (a[1], a[0]);
-            let r = b.while_loop(
-                &[init],
-                &[i32],
-                |b, x| {
-                    let go = b.cmpi(IntPredicate::Slt, x[0], n);
-                    (go, x[0])
-                },
-                |b, y| b.addi(y[0], y[0]),
-            );
-            r[0]
-        });
+        b.func("f")
+            .arg("a", i32)
+            .arg("n", i32)
+            .returns(&[i32])
+            .define(|b, a| {
+                let (n, init) = (a[1], a[0]);
+                let r = b.while_loop(
+                    &[init],
+                    &[i32],
+                    |b, x| {
+                        let go = b.cmpi(IntPredicate::Slt, x[0], n);
+                        (go, x[0])
+                    },
+                    |b, y| b.addi(y[0], y[0]),
+                );
+                r[0]
+            });
         let t = text(b);
         assert!(t.contains("scf.while (%"), "{t}");
         assert!(t.contains("} do {"), "{t}");
@@ -316,9 +377,13 @@ mod dialects {
     fn while_mismatches_are_errors() {
         let mut b = Builder::new();
         let (i32, f32, i1) = (b.i32(), b.f32(), b.i1());
-        b.func("f").arg("a", i32).arg("f", f32).arg("c", i1).define(|b, a| {
-            b.while_loop(&[a[0]], &[i32], |_, _| (a[2], a[1]), |_, y| y[0]);
-        });
+        b.func("f")
+            .arg("a", i32)
+            .arg("f", f32)
+            .arg("c", i1)
+            .define(|b, a| {
+                b.while_loop(&[a[0]], &[i32], |_, _| (a[2], a[1]), |_, y| y[0]);
+            });
         assert!(failure(b).mentions("forwarded is f32"));
     }
 
@@ -368,22 +433,30 @@ mod dialects {
         use crate::builder::asm::*;
         let mut b = Builder::new();
         let i64 = b.i64();
-        b.func("f").arg("a", i64).arg("b", i64).returns(&[i64]).define(|b, a| {
-            let block = AsmBlock::new("aarch64")
-                .input("x0", a[0])
-                .input("x1", a[1])
-                .output("x0", i64)
-                .clobbers(["x9", "nzcv"])
-                .volatile();
-            let sum = b.asm_block(block, |asm| {
-                asm.inst("adds", ["x0", "x0", "x1"]);
-                asm.label("done");
-                asm.emit(AsmInst::new("ldr").operand("x9").operand(AsmMemory::new().reg("x1").comma_imm(8).writeback()));
-                asm.directive_commas("word", [imm(1), imm(2)]);
-                asm.raw(&[0xd503201f]);
+        b.func("f")
+            .arg("a", i64)
+            .arg("b", i64)
+            .returns(&[i64])
+            .define(|b, a| {
+                let block = AsmBlock::new("aarch64")
+                    .input("x0", a[0])
+                    .input("x1", a[1])
+                    .output("x0", i64)
+                    .clobbers(["x9", "nzcv"])
+                    .volatile();
+                let sum = b.asm_block(block, |asm| {
+                    asm.inst("adds", ["x0", "x0", "x1"]);
+                    asm.label("done");
+                    asm.emit(
+                        AsmInst::new("ldr")
+                            .operand("x9")
+                            .operand(AsmMemory::new().reg("x1").comma_imm(8).writeback()),
+                    );
+                    asm.directive_commas("word", [imm(1), imm(2)]);
+                    asm.raw(&[0xd503201f]);
+                });
+                sum[0]
             });
-            sum[0]
-        });
         let t = text(b);
         let parsed = round_trip(
             "func.func @f(%a: i64, %b: i64) -> i64 {\n %0 = asm.block aarch64 ins(x0 = %a, x1 = %b) outs(x0 : i64) clobbers(x9, nzcv) volatile {\n adds x0, x0, x1\n done:\n ldr x9, [x1, #8]!\n .word 1, 2\n .inst 0xd503201f\n }\n func.return %0 : i64\n}",
@@ -425,7 +498,11 @@ mod dialects {
         let t = d.generic("T", "type");
         let pair = d.define(|b, _| b.tuple(&[t, t]));
         let mut d = b.type_def("matrix");
-        let (t, m, n) = (d.generic("T", "type"), d.const_generic("M", index), d.const_generic("N", index));
+        let (t, m, n) = (
+            d.generic("T", "type"),
+            d.const_generic("M", index),
+            d.const_generic("N", index),
+        );
         let matrix = d.define(|b, _| b.tensor(&[m, n], t));
         let ints = pair.apply(&mut b, &[i32.into()]);
         let m44 = matrix.apply(&mut b, &[f32.into(), 4u64.into(), 4u64.into()]);
@@ -496,7 +573,13 @@ mod dialects {
         b.func("f").define(|b, _| {
             b.const_int(i8, 256);
             b.const_int(i8, -129);
-            b.const_int(i200, IntValue::parse("0x1_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000").unwrap());
+            b.const_int(
+                i200,
+                IntValue::parse(
+                    "0x1_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000",
+                )
+                .unwrap(),
+            );
         });
         let e = failure(b);
         assert!(e.mentions("256 does not fit in i8"), "{e}");
@@ -539,16 +622,20 @@ mod dialects {
             |b| {
                 let f32 = b.f32();
                 let (t4, t2) = (b.tensor(&[4], f32), b.tensor(&[2], f32));
-                b.func("t").arg("t", t4).arg("v", f32).returns(&[t4]).define(|b, a| {
-                    let i = b.const_index(0);
-                    b.extract(a[0], &[i]);
-                    let ins = b.insert(a[1], a[0], &[i]);
-                    b.splat(a[1], t4);
-                    b.tensor_dim(a[0], i);
-                    b.empty(t2, &[]);
-                    b.from_elements(&[a[1], a[1]], t2);
-                    ins
-                });
+                b.func("t")
+                    .arg("t", t4)
+                    .arg("v", f32)
+                    .returns(&[t4])
+                    .define(|b, a| {
+                        let i = b.const_index(0);
+                        b.extract(a[0], &[i]);
+                        let ins = b.insert(a[1], a[0], &[i]);
+                        b.splat(a[1], t4);
+                        b.tensor_dim(a[0], i);
+                        b.empty(t2, &[]);
+                        b.from_elements(&[a[1], a[1]], t2);
+                        ins
+                    });
             },
         );
     }
@@ -561,14 +648,18 @@ mod dialects {
                 let (i32, f32) = (b.i32(), b.f32());
                 let point = b.struct_type(&[("x", f32), ("y", f32)]);
                 let bits = b.union_type(&[("i", i32), ("f", f32)]);
-                b.func("s").arg("p", point).arg("u", bits).returns(&[f32]).define(|b, a| {
-                    let x = b.struct_extract(a[0], "x");
-                    let m = b.struct_make(point, &[x, x]);
-                    b.struct_insert(x, m, "y");
-                    let f = b.union_extract(a[1], "f");
-                    b.union_make(bits, "f", f);
-                    x
-                });
+                b.func("s")
+                    .arg("p", point)
+                    .arg("u", bits)
+                    .returns(&[f32])
+                    .define(|b, a| {
+                        let x = b.struct_extract(a[0], "x");
+                        let m = b.struct_make(point, &[x, x]);
+                        b.struct_insert(x, m, "y");
+                        let f = b.union_extract(a[1], "f");
+                        b.union_make(bits, "f", f);
+                        x
+                    });
             },
         );
     }
@@ -583,7 +674,10 @@ mod dialects {
             b.addi(a[0], a[0]);
         });
         let t = text(b);
-        assert!(t.contains("%twice = ") && t.contains("%twice_1 = ") && t.contains("%0 = "), "{t}");
+        assert!(
+            t.contains("%twice = ") && t.contains("%twice_1 = ") && t.contains("%0 = "),
+            "{t}"
+        );
     }
 
     #[test]
@@ -591,11 +685,19 @@ mod dialects {
         let mut b = Builder::new();
         let i32 = b.i32();
         b.func("f").define(|b, _| {
-            let v = b.op("test.make").result(i32).attr("tag", Attr::str("x")).build().one();
+            let v = b
+                .op("test.make")
+                .result(i32)
+                .attr("tag", Attr::str("x"))
+                .build()
+                .one();
             b.op("test.use").operand(v).build();
         });
         let t = text(b);
-        assert!(t.contains("\"test.make\"() {tag = \"x\"} : () -> i32") || t.contains("test.make"), "{t}");
+        assert!(
+            t.contains("\"test.make\"() {tag = \"x\"} : () -> i32") || t.contains("test.make"),
+            "{t}"
+        );
     }
 }
 
@@ -612,7 +714,15 @@ mod mistakes {
         let e = failure(b);
         assert!(e.mentions("different types"), "{e}");
         assert_eq!(e.len(), 1, "{e}");
-        assert!(e.iter().next().unwrap().at.file().ends_with("builder_api.rs"), "{e}");
+        assert!(
+            e.iter()
+                .next()
+                .unwrap()
+                .at
+                .file()
+                .ends_with("builder_api.rs"),
+            "{e}"
+        );
     }
 
     #[test]
@@ -620,15 +730,18 @@ mod mistakes {
         // everything built from the bad value is skipped
         let mut b = Builder::new();
         let (i32, f32) = (b.i32(), b.f32());
-        b.func("f").arg("a", i32).arg("x", f32).returns(&[i32]).define(|b, a| {
-            let bad = b.addi(a[0], a[1]);
-            let more = b.muli(bad, bad);
-            let again = b.subi(more, bad);
-            again
-        });
+        b.func("f")
+            .arg("a", i32)
+            .arg("x", f32)
+            .returns(&[i32])
+            .define(|b, a| {
+                let bad = b.addi(a[0], a[1]);
+                let more = b.muli(bad, bad);
+                let again = b.subi(more, bad);
+                again
+            });
         assert_eq!(failure(b).len(), 1);
     }
-
 
     #[test]
     fn building_after_a_terminator() {
@@ -645,7 +758,9 @@ mod mistakes {
     fn the_wrong_return() {
         let mut b = Builder::new();
         let (i32, f32) = (b.i32(), b.f32());
-        b.func("f").returns(&[i32]).define(|b, _| b.const_float(f32, 1.0));
+        b.func("f")
+            .returns(&[i32])
+            .define(|b, _| b.const_float(f32, 1.0));
         assert!(failure(b).mentions("returns i32"));
     }
 
@@ -659,7 +774,10 @@ mod mistakes {
             b.call(&callee, &[]);
         });
         let e = failure(b);
-        assert!(e.mentions("expected i32, found f32") && e.mentions("takes 1 argument"), "{e}");
+        assert!(
+            e.mentions("expected i32, found f32") && e.mentions("takes 1 argument"),
+            "{e}"
+        );
     }
 
     #[test]
@@ -679,7 +797,6 @@ mod mistakes {
         assert!(failure(b).mentions("cannot infer"));
     }
 
-
     #[test]
     fn a_branch_with_the_wrong_arguments() {
         let mut b = Builder::new();
@@ -692,10 +809,11 @@ mod mistakes {
             b.ret(&[]);
         });
         let e = failure(b);
-        assert!(e.mentions("is f32, it takes i32") && e.mentions("takes 1 argument"), "{e}");
+        assert!(
+            e.mentions("is f32, it takes i32") && e.mentions("takes 1 argument"),
+            "{e}"
+        );
     }
-
-
 
     #[test]
     fn a_value_from_an_enclosing_region_is_fine() {
@@ -710,8 +828,6 @@ mod mistakes {
         });
         text(b);
     }
-
-
 
     #[test]
     fn a_yield_that_does_not_match_its_op() {

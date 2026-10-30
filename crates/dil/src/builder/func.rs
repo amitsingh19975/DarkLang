@@ -164,7 +164,12 @@ impl Builder {
         if args.len() != f.sig.inputs.len() {
             self.fail(
                 Some(name),
-                format!("@{} takes {} argument(s), {} given", f.name, f.sig.inputs.len(), args.len()),
+                format!(
+                    "@{} takes {} argument(s), {} given",
+                    f.name,
+                    f.sig.inputs.len(),
+                    args.len()
+                ),
                 at,
             );
             return poison(f.sig.outputs.len());
@@ -176,18 +181,39 @@ impl Builder {
             if given.len() != f.generics.len() {
                 self.fail(
                     Some(name),
-                    format!("@{} has {} generic parameter(s), {} given", f.name, f.generics.len(), given.len()),
+                    format!(
+                        "@{} has {} generic parameter(s), {} given",
+                        f.name,
+                        f.generics.len(),
+                        given.len()
+                    ),
                     at,
                 );
                 return poison(f.sig.outputs.len());
             }
             for ((param, var), arg) in f.generics.iter().zip(given) {
                 match (param, arg) {
-                    (GenericParam::Type { .. }, CalleeArg::Type(t)) => bindings.insert(*var, Binding::Type(t.0)),
-                    (GenericParam::Const { .. }, CalleeArg::Int(n)) => bindings.insert(*var, Binding::Extent(*n)),
+                    (GenericParam::Type { .. }, CalleeArg::Type(t)) => {
+                        bindings.insert(*var, Binding::Type(t.0))
+                    }
+                    (GenericParam::Const { .. }, CalleeArg::Int(n)) => {
+                        bindings.insert(*var, Binding::Extent(*n))
+                    }
                     (p, _) => {
-                        let wanted = if matches!(p, GenericParam::Type { .. }) { "a type" } else { "an integer" };
-                        self.fail(Some(name), format!("generic parameter `{}` of @{} needs {wanted}", p.name(), f.name), at);
+                        let wanted = if matches!(p, GenericParam::Type { .. }) {
+                            "a type"
+                        } else {
+                            "an integer"
+                        };
+                        self.fail(
+                            Some(name),
+                            format!(
+                                "generic parameter `{}` of @{} needs {wanted}",
+                                p.name(),
+                                f.name
+                            ),
+                            at,
+                        );
                         return poison(f.sig.outputs.len());
                     }
                 }
@@ -199,7 +225,11 @@ impl Builder {
                 let found = self.type_string(arg.ty);
                 self.fail(
                     Some(name),
-                    format!("argument {} of @{}: expected {expected}, found {found}", i + 1, f.name),
+                    format!(
+                        "argument {} of @{}: expected {expected}, found {found}",
+                        i + 1,
+                        f.name
+                    ),
                     at,
                 );
                 return poison(f.sig.outputs.len());
@@ -209,13 +239,22 @@ impl Builder {
             if bindings.get(*var).is_none() {
                 self.fail(
                     Some(name),
-                    format!("cannot infer `{}` for @{}; give it with `call_with`", param.name(), f.name),
+                    format!(
+                        "cannot infer `{}` for @{}; give it with `call_with`",
+                        param.name(),
+                        f.name
+                    ),
                     at,
                 );
                 return poison(f.sig.outputs.len());
             }
         }
-        let outs: Vec<Ty> = f.sig.outputs.iter().map(|t| Ty(subst(&self.ctx, t.0, &bindings))).collect();
+        let outs: Vec<Ty> = f
+            .sig
+            .outputs
+            .iter()
+            .map(|t| Ty(subst(&self.ctx, t.0, &bindings)))
+            .collect();
 
         let Some(path) = self.symbol_path(f.op, self.block) else {
             self.fail(
@@ -225,8 +264,17 @@ impl Builder {
             );
             return poison(outs.len());
         };
-        let callee = self.attr_id(&Attr::Symbol(path.iter().map(|&p| self.module.get_ident(p).to_owned()).collect()), at);
-        let mut call = super::OpBuilder::start(self, name, at).operands(args).results(&outs);
+        let callee = self.attr_id(
+            &Attr::Symbol(
+                path.iter()
+                    .map(|&p| self.module.get_ident(p).to_owned())
+                    .collect(),
+            ),
+            at,
+        );
+        let mut call = super::OpBuilder::start(self, name, at)
+            .operands(args)
+            .results(&outs);
         call = call.attr_by_id("callee", callee);
         if let Some(given) = explicit {
             let items = given
@@ -244,7 +292,11 @@ impl Builder {
 
     /// The path a call from `from` writes to reach the symbol `callee`: its name, behind the
     /// modules between the table `from` is in and the one it is in.
-    fn symbol_path(&self, callee: OpId, from: BlockId) -> Option<SmallVec<[dark_lang_common::value_store::IdentifierId; 2]>> {
+    fn symbol_path(
+        &self,
+        callee: OpId,
+        from: BlockId,
+    ) -> Option<SmallVec<[dark_lang_common::value_store::IdentifierId; 2]>> {
         let op = self.module.op(callee);
         let mut path: SmallVec<_> = SmallVec::new();
         path.push(op.sym_name);
@@ -279,7 +331,11 @@ impl Builder {
             if values.len() != expected.outputs.len() {
                 self.fail(
                     Some("func.return"),
-                    format!("the function returns {} value(s), {} given", expected.outputs.len(), values.len()),
+                    format!(
+                        "the function returns {} value(s), {} given",
+                        expected.outputs.len(),
+                        values.len()
+                    ),
                     at,
                 );
                 return;
@@ -287,12 +343,18 @@ impl Builder {
             for (i, (v, want)) in values.iter().zip(&expected.outputs).enumerate() {
                 if v.ty != *want {
                     let (found, want) = (self.type_string(v.ty), self.type_string(*want));
-                    self.fail(Some("func.return"), format!("value {} is {found}, the function returns {want}", i + 1), at);
+                    self.fail(
+                        Some("func.return"),
+                        format!("value {} is {found}, the function returns {want}", i + 1),
+                        at,
+                    );
                     return;
                 }
             }
         }
-        super::OpBuilder::start(self, "func.return", at).operands(values).build();
+        super::OpBuilder::start(self, "func.return", at)
+            .operands(values)
+            .build();
     }
 
     /// The signature of the function the current block is in.
@@ -335,17 +397,26 @@ impl Builder {
 impl Builder {
     /// The `generics` attribute: one `{name, constraint}` entry per parameter (the constraint of
     /// a constant parameter is its type).
-    pub(crate) fn generics_attr(&mut self, generics: &[(GenericParam, GenericVar)], at: &'static Location<'static>) -> crate::parser::ir::ids::AttrId {
+    pub(crate) fn generics_attr(
+        &mut self,
+        generics: &[(GenericParam, GenericVar)],
+        at: &'static Location<'static>,
+    ) -> crate::parser::ir::ids::AttrId {
         let (name_key, constraint_key) = (self.module.keys.name, self.module.keys.constraint);
         let entries = generics
             .iter()
             .map(|(p, _)| {
                 let name = self.attr_id(&Attr::Str(p.name().to_owned()), at);
                 let constraint = match p {
-                    GenericParam::Type { constraint, .. } => self.attr_id(&Attr::Str(constraint.clone()), at),
+                    GenericParam::Type { constraint, .. } => {
+                        self.attr_id(&Attr::Str(constraint.clone()), at)
+                    }
                     GenericParam::Const { ty, .. } => self.attr_id(&Attr::Type(*ty), at),
                 };
-                AttrValue::Dict(vec![(name_key, name), (constraint_key, constraint)], NO_SPAN)
+                AttrValue::Dict(
+                    vec![(name_key, name), (constraint_key, constraint)],
+                    NO_SPAN,
+                )
             })
             .collect();
         self.ctx.intern_attr(AttrValue::List(entries, NO_SPAN))
@@ -358,11 +429,21 @@ impl<'b> FuncBuilder<'b> {
     pub fn generic(&mut self, name: &str, constraint: &str) -> Ty {
         let table = self.b.ctx.extension::<TraitTable>();
         if !table.is_trait(constraint) {
-            self.b.fail(Some("func.func"), format!("`{constraint}` is not a trait"), self.at);
+            self.b.fail(
+                Some("func.func"),
+                format!("`{constraint}` is not a trait"),
+                self.at,
+            );
         }
-        let var = GenericVar { owner: self.op, index: self.generics.len() as u32 };
+        let var = GenericVar {
+            owner: self.op,
+            index: self.generics.len() as u32,
+        };
         self.generics.push((
-            GenericParam::Type { name: name.to_owned(), constraint: constraint.to_owned() },
+            GenericParam::Type {
+                name: name.to_owned(),
+                constraint: constraint.to_owned(),
+            },
             var,
         ));
         Ty(self.b.ctx.intern_type(Type::Generic(var)))
@@ -371,8 +452,17 @@ impl<'b> FuncBuilder<'b> {
     /// Adds a constant parameter `N` of type `ty` (`index`, say), and returns the dimension that
     /// stands for it: `b.tensor(&[n], f32)`.
     pub fn const_generic(&mut self, name: &str, ty: Ty) -> Dim {
-        let var = GenericVar { owner: self.op, index: self.generics.len() as u32 };
-        self.generics.push((GenericParam::Const { name: name.to_owned(), ty }, var));
+        let var = GenericVar {
+            owner: self.op,
+            index: self.generics.len() as u32,
+        };
+        self.generics.push((
+            GenericParam::Const {
+                name: name.to_owned(),
+                ty,
+            },
+            var,
+        ));
         Dim::Param(var)
     }
 
@@ -461,9 +551,16 @@ impl<'b> FuncBuilder<'b> {
     /// returned from the function (`b.addi(..)` as the last expression is `func.return`); a body
     /// that ends the function itself (`b.ret(..)`, a branch) returns `()`. A function that
     /// returns nothing and has no terminator gets a `func.return`.
-    pub fn define<R: IntoValues>(&mut self, body: impl FnOnce(&mut Builder, &Values) -> R) -> FuncRef {
+    pub fn define<R: IntoValues>(
+        &mut self,
+        body: impl FnOnce(&mut Builder, &Values) -> R,
+    ) -> FuncRef {
         self.set_attributes();
-        let args: Vec<(Option<&str>, Ty)> = self.params.iter().map(|(n, t)| (Some(n.as_str()), *t)).collect();
+        let args: Vec<(Option<&str>, Ty)> = self
+            .params
+            .iter()
+            .map(|(n, t)| (Some(n.as_str()), *t))
+            .collect();
 
         self.b.scopes.push(NameScope::default());
         let region = self.b.new_region(self.op, RegionKind::SsaCfg);
@@ -480,7 +577,11 @@ impl<'b> FuncBuilder<'b> {
                     b.ret_impl(&[], at);
                 }
             } else if !out.is_empty() {
-                b.fail(Some("func.func"), "the body returned values but already ended the function", at);
+                b.fail(
+                    Some("func.func"),
+                    "the body returned values but already ended the function",
+                    at,
+                );
             }
             out
         });

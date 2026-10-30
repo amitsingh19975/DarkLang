@@ -68,7 +68,10 @@ impl Pass for SpecializePass {
                             let o = module.op(op);
                             if o.name == func_name {
                                 any |= has_attr(module, ctx, op, generics);
-                            } else if o.flags.contains(crate::parser::ir::flags::OpFlags::SYMBOL_TABLE) {
+                            } else if o
+                                .flags
+                                .contains(crate::parser::ir::flags::OpFlags::SYMBOL_TABLE)
+                            {
                                 tables.push(op);
                             }
                         }
@@ -101,7 +104,11 @@ impl Pass for SpecializePass {
             let mut ed = cx.edit()?;
             // a call from a generic function names the function's own parameters, which no instance
             // answers: only the ones that give real types are looked at. Instances add their own.
-            let mut work: Vec<OpId> = found.iter().filter(|&&(_, generic)| !generic).map(|&(op, _)| op).collect();
+            let mut work: Vec<OpId> = found
+                .iter()
+                .filter(|&&(_, generic)| !generic)
+                .map(|&(op, _)| op)
+                .collect();
             let mut cache: AHashMap<(OpId, Bindings), OpId> = AHashMap::new();
             let mut names: AHashMap<String, u32> = AHashMap::new();
             // what each instance holds, as a list of numbers that does not depend on how its values
@@ -109,12 +116,17 @@ impl Pass for SpecializePass {
             let mut by_content: AHashMap<Vec<u64>, OpId> = AHashMap::new();
 
             while let Some(call) = work.pop() {
-                let Some((callee, bindings)) = answerable(ed.module(), ctx, call, generics) else { continue };
+                let Some((callee, bindings)) = answerable(ed.module(), ctx, call, generics) else {
+                    continue;
+                };
                 let instance = match cache.get(&(callee, bindings.clone())) {
                     Some(&known) => known,
                     None => {
                         let name = instance_name(ed.module(), ctx, callee, &bindings, &mut names);
-                        let Some(new) = clone_instance(&mut ed, ctx, callee, &bindings, &name) else { continue };
+                        let Some(new) = clone_instance(&mut ed, ctx, callee, &bindings, &name)
+                        else {
+                            continue;
+                        };
                         let content = fingerprint(ed.module(), ctx, new);
                         let kept = match by_content.get(&content) {
                             // the same function under another set of types (a parameter the body does not use)
@@ -148,7 +160,11 @@ impl Pass for SpecializePass {
         if made > 0 {
             let mut ed = cx.edit()?;
             let module = ed.parts().0;
-            let kept: Vec<OpId> = instances.iter().copied().filter(|&op| module.ops.contains(op)).collect();
+            let kept: Vec<OpId> = instances
+                .iter()
+                .copied()
+                .filter(|&op| module.ops.contains(op))
+                .collect();
             module.instances.extend(kept);
         }
         cx.stat("instances", made);
@@ -161,7 +177,12 @@ fn is_function(module: &Module, op: OpId) -> bool {
     module.get_string(module.op(op).name) == "func.func"
 }
 
-fn has_attr(module: &Module, ctx: &Context, op: OpId, key: dark_lang_common::value_store::StringLiteralId) -> bool {
+fn has_attr(
+    module: &Module,
+    ctx: &Context,
+    op: OpId,
+    key: dark_lang_common::value_store::StringLiteralId,
+) -> bool {
     matches!(ctx.get_attr(module.op(op).attrs), Some(AttrValue::Dict(items, _)) if items.iter().any(|(k, _)| *k == key))
 }
 
@@ -174,9 +195,13 @@ fn answerable(
     generics: dark_lang_common::value_store::StringLiteralId,
 ) -> Option<(OpId, Bindings)> {
     let key = module.keys.callee;
-    let AttrValue::Dict(items, _) = ctx.get_attr(module.op(call).attrs)? else { return None };
+    let AttrValue::Dict(items, _) = ctx.get_attr(module.op(call).attrs)? else {
+        return None;
+    };
     let (_, value) = items.iter().find(|(k, _)| *k == key)?;
-    let AttrValue::SymbolRef(path, _) = ctx.get_attr(*value)? else { return None };
+    let AttrValue::SymbolRef(path, _) = ctx.get_attr(*value)? else {
+        return None;
+    };
     let use_ = SymbolUse {
         block: module.op(call).parent,
         op: call,
@@ -188,12 +213,19 @@ fn answerable(
     if !is_function(module, callee) {
         return None;
     }
-    let AttrValue::Dict(items, _) = ctx.get_attr(module.op(callee).attrs)? else { return None };
+    let AttrValue::Dict(items, _) = ctx.get_attr(module.op(callee).attrs)? else {
+        return None;
+    };
     let (_, list) = items.iter().find(|(k, _)| *k == generics)?;
-    let AttrValue::List(params, _) = ctx.get_attr(*list)? else { return None };
+    let AttrValue::List(params, _) = ctx.get_attr(*list)? else {
+        return None;
+    };
     let bindings = bindings_for_call(module, ctx, call, callee)?;
     for i in 0..params.len() {
-        match bindings.get(GenericVar { owner: callee, index: i as u32 })? {
+        match bindings.get(GenericVar {
+            owner: callee,
+            index: i as u32,
+        })? {
             Binding::Type(ty) if !is_generic(ctx, ty) => {}
             Binding::Extent(_) | Binding::Dynamic => {}
             _ => return None,
@@ -204,26 +236,43 @@ fn answerable(
 
 /// `mix$i32`: the function's name and the types, in characters a name may hold; a second instance
 /// that would get the same name is numbered.
-fn instance_name(module: &Module, ctx: &Context, callee: OpId, bindings: &Bindings, used: &mut AHashMap<String, u32>) -> String {
+fn instance_name(
+    module: &Module,
+    ctx: &Context,
+    callee: OpId,
+    bindings: &Bindings,
+    used: &mut AHashMap<String, u32>,
+) -> String {
     let mut name = format!("{}", module.get_ident(module.op(callee).sym_name));
     let params = match ctx.get_attr(module.op(callee).attrs) {
         Some(AttrValue::Dict(items, _)) => {
             let key = module.keys.generics;
-            items.iter().find(|(k, _)| *k == key).and_then(|(_, v)| ctx.get_attr(*v)).and_then(|v| match v {
-                AttrValue::List(p, _) => Some(p.len()),
-                _ => None,
-            })
+            items
+                .iter()
+                .find(|(k, _)| *k == key)
+                .and_then(|(_, v)| ctx.get_attr(*v))
+                .and_then(|v| match v {
+                    AttrValue::List(p, _) => Some(p.len()),
+                    _ => None,
+                })
         }
         _ => None,
     }
     .unwrap_or(0);
     for i in 0..params {
         name.push('$');
-        match bindings.get(GenericVar { owner: callee, index: i as u32 }) {
+        match bindings.get(GenericVar {
+            owner: callee,
+            index: i as u32,
+        }) {
             Some(Binding::Type(ty)) => {
                 let mut text = String::new();
-                let _ = crate::parser::ir::dumper::Writer::new(&mut text).write_type(ctx, module, ty);
-                name.extend(text.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }));
+                let _ =
+                    crate::parser::ir::dumper::Writer::new(&mut text).write_type(ctx, module, ty);
+                name.extend(
+                    text.chars()
+                        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }),
+                );
             }
             Some(Binding::Extent(n)) => name.push_str(&n.to_string()),
             _ => name.push('_'),
@@ -254,13 +303,27 @@ struct Copy<'a> {
 }
 
 /// Makes the instance of `callee` for `bindings` named `name`, next to it, and defines the symbol.
-fn clone_instance(ed: &mut crate::parser::pass::Editor<'_>, ctx: &Context, callee: OpId, bindings: &Bindings, name: &str) -> Option<OpId> {
+fn clone_instance(
+    ed: &mut crate::parser::pass::Editor<'_>,
+    ctx: &Context,
+    callee: OpId,
+    bindings: &Bindings,
+    name: &str,
+) -> Option<OpId> {
     let (module, uses, log) = ed.parts();
     // an arm that is not one block cannot be spliced: leave such a function generic
     if !splices_cleanly(module, ctx, callee, bindings) {
         return None;
     }
-    let mut cp = Copy { ctx, bindings, values: AHashMap::new(), alias: AHashMap::new(), blocks: AHashMap::new(), fill: Vec::new(), failed: false };
+    let mut cp = Copy {
+        ctx,
+        bindings,
+        values: AHashMap::new(),
+        alias: AHashMap::new(),
+        blocks: AHashMap::new(),
+        fill: Vec::new(),
+        failed: false,
+    };
 
     let new = copy_op(module, &mut cp, callee, BlockId::INVALID, None)?;
     // the copy is not generic and has its own name
@@ -271,7 +334,12 @@ fn clone_instance(ed: &mut crate::parser::pass::Editor<'_>, ctx: &Context, calle
         let text = module.intern_string(name);
         let name_attr = ctx.intern_attr(AttrValue::Str(text, TokenSpanIndex::INVALID));
         let items = match ctx.get_attr(module.op(new).attrs) {
-            Some(AttrValue::Dict(items, _)) => items.iter().filter(|(k, _)| *k != gen_key && *k != sym).cloned().chain(std::iter::once((sym, name_attr))).collect(),
+            Some(AttrValue::Dict(items, _)) => items
+                .iter()
+                .filter(|(k, _)| *k != gen_key && *k != sym)
+                .cloned()
+                .chain(std::iter::once((sym, name_attr)))
+                .collect(),
             _ => vec![(sym, name_attr)],
         };
         module.op_mut(new).attrs = ctx.intern_attr(AttrValue::Dict(items, TokenSpanIndex::INVALID));
@@ -279,14 +347,29 @@ fn clone_instance(ed: &mut crate::parser::pass::Editor<'_>, ctx: &Context, calle
     }
     // operands and branch arguments, now that every value has a copy
     for (old, copy) in std::mem::take(&mut cp.fill) {
-        let operands: Vec<Use> = module.op(old).operands.iter().map(|u| Use { value: resolve(&cp, u.value), span: u.span }).collect();
+        let operands: Vec<Use> = module
+            .op(old)
+            .operands
+            .iter()
+            .map(|u| Use {
+                value: resolve(&cp, u.value),
+                span: u.span,
+            })
+            .collect();
         let successors: Vec<_> = module
             .op(old)
             .successors
             .iter()
             .map(|s| crate::parser::ir::op::Successor {
                 block: cp.blocks.get(&s.block).copied().unwrap_or(s.block),
-                args: s.args.iter().map(|u| Use { value: resolve(&cp, u.value), span: u.span }).collect(),
+                args: s
+                    .args
+                    .iter()
+                    .map(|u| Use {
+                        value: resolve(&cp, u.value),
+                        span: u.span,
+                    })
+                    .collect(),
                 span: s.span,
             })
             .collect();
@@ -302,10 +385,20 @@ fn clone_instance(ed: &mut crate::parser::pass::Editor<'_>, ctx: &Context, calle
     uses.add_tree(module, new);
     let table = module.enclosing_table(module.op(new).parent);
     if let Some(table) = table {
-        module.symbols.define(table, ident, new, dark_lang_common::lexer::token_buffer::TokenIndex::INVALID);
+        module.symbols.define(
+            table,
+            ident,
+            new,
+            dark_lang_common::lexer::token_buffer::TokenIndex::INVALID,
+        );
     }
     log.push(MutationEvent {
-        changes: ChangeSet::STRUCTURE | ChangeSet::SSA | ChangeSet::CFG | ChangeSet::TYPES | ChangeSet::SYMBOLS | ChangeSet::EFFECTS,
+        changes: ChangeSet::STRUCTURE
+            | ChangeSet::SSA
+            | ChangeSet::CFG
+            | ChangeSet::TYPES
+            | ChangeSet::SYMBOLS
+            | ChangeSet::EFFECTS,
         op: module.root,
     });
     Some(new)
@@ -313,16 +406,18 @@ fn clone_instance(ed: &mut crate::parser::pass::Editor<'_>, ctx: &Context, calle
 
 /// Whether every `type.if` in `func` selects, for `bindings`, an arm of one block (or none).
 fn splices_cleanly(module: &Module, ctx: &Context, func: OpId, bindings: &Bindings) -> bool {
-    crate::parser::ir::walk::ops_under(module, func).into_iter().all(|op| {
-        if module.get_string(module.op(op).name) != "type.if" {
-            return true;
-        }
-        let k = guard::selected_region(module, ctx, op, bindings);
-        match module.op(op).regions.get(k) {
-            Some(&region) => module.region(region).blocks.len() == 1,
-            None => module.op(op).results.is_empty(),
-        }
-    })
+    crate::parser::ir::walk::ops_under(module, func)
+        .into_iter()
+        .all(|op| {
+            if module.get_string(module.op(op).name) != "type.if" {
+                return true;
+            }
+            let k = guard::selected_region(module, ctx, op, bindings);
+            match module.op(op).regions.get(k) {
+                Some(&region) => module.region(region).blocks.len() == 1,
+                None => module.op(op).results.is_empty(),
+            }
+        })
 }
 
 /// The copy of `value`, following a `type.if` result to what its arm yields.
@@ -334,7 +429,9 @@ fn resolve(cp: &Copy<'_>, mut value: ValueId) -> ValueId {
 }
 
 fn subst_attr(ctx: &Context, id: AttrId, bindings: &Bindings) -> AttrId {
-    let Some(value) = ctx.get_attr(id) else { return id };
+    let Some(value) = ctx.get_attr(id) else {
+        return id;
+    };
     let changed = match value {
         AttrValue::Type(ty, span) => {
             let new = subst(ctx, *ty, bindings);
@@ -344,14 +441,24 @@ fn subst_attr(ctx: &Context, id: AttrId, bindings: &Bindings) -> AttrId {
             AttrValue::Type(new, *span)
         }
         AttrValue::List(items, span) => {
-            let items: Vec<_> = items.iter().map(|v| subst_value(ctx, v, bindings)).collect();
+            let items: Vec<_> = items
+                .iter()
+                .map(|v| subst_value(ctx, v, bindings))
+                .collect();
             AttrValue::List(items, *span)
         }
         AttrValue::Dict(items, span) => {
-            let items: Vec<_> = items.iter().map(|(k, v)| (*k, subst_attr(ctx, *v, bindings))).collect();
+            let items: Vec<_> = items
+                .iter()
+                .map(|(k, v)| (*k, subst_attr(ctx, *v, bindings)))
+                .collect();
             AttrValue::Dict(items, *span)
         }
-        AttrValue::Typed { value, ty, span } => AttrValue::Typed { value: subst_attr(ctx, *value, bindings), ty: subst(ctx, *ty, bindings), span: *span },
+        AttrValue::Typed { value, ty, span } => AttrValue::Typed {
+            value: subst_attr(ctx, *value, bindings),
+            ty: subst(ctx, *ty, bindings),
+            span: *span,
+        },
         _ => return id,
     };
     ctx.intern_attr(changed)
@@ -360,25 +467,60 @@ fn subst_attr(ctx: &Context, id: AttrId, bindings: &Bindings) -> AttrId {
 fn subst_value(ctx: &Context, value: &AttrValue, bindings: &Bindings) -> AttrValue {
     match value {
         AttrValue::Type(ty, span) => AttrValue::Type(subst(ctx, *ty, bindings), *span),
-        AttrValue::List(items, span) => AttrValue::List(items.iter().map(|v| subst_value(ctx, v, bindings)).collect(), *span),
-        AttrValue::Dict(items, span) => AttrValue::Dict(items.iter().map(|(k, v)| (*k, subst_attr(ctx, *v, bindings))).collect(), *span),
+        AttrValue::List(items, span) => AttrValue::List(
+            items
+                .iter()
+                .map(|v| subst_value(ctx, v, bindings))
+                .collect(),
+            *span,
+        ),
+        AttrValue::Dict(items, span) => AttrValue::Dict(
+            items
+                .iter()
+                .map(|(k, v)| (*k, subst_attr(ctx, *v, bindings)))
+                .collect(),
+            *span,
+        ),
         other => other.clone(),
     }
 }
 
 fn copy_value(module: &mut Module, cp: &mut Copy<'_>, old: ValueId, def: ValueDef) -> ValueId {
     let v = module.value(old).clone();
-    let new = module.add_value(Value { ty: subst(cp.ctx, v.ty, cp.bindings), def, ..v });
+    let new = module.add_value(Value {
+        ty: subst(cp.ctx, v.ty, cp.bindings),
+        def,
+        ..v
+    });
     cp.values.insert(old, new);
     new
 }
 
 /// Copies `op` and what is nested in it. Returns the copy, which is not yet linked into a block.
 /// A `type.if` is not copied: see [`splice_type_if`].
-fn copy_op(module: &mut Module, cp: &mut Copy<'_>, op: OpId, parent: BlockId, _at: Option<()>) -> Option<OpId> {
+fn copy_op(
+    module: &mut Module,
+    cp: &mut Copy<'_>,
+    op: OpId,
+    parent: BlockId,
+    _at: Option<()>,
+) -> Option<OpId> {
     let old = module.op(op).clone();
-    let mut new = Op { operands: Default::default(), results: Default::default(), successors: Default::default(), regions: Default::default(), parent: BlockId::INVALID, prev: OpId::INVALID, next: OpId::INVALID, ..old.clone() };
-    new.attrs = if old.attrs.is_valid() { subst_attr(cp.ctx, old.attrs, cp.bindings) } else { old.attrs };
+    let mut new = Op {
+        operands: Default::default(),
+        results: Default::default(),
+        successors: Default::default(),
+        regions: Default::default(),
+        parent: BlockId::INVALID,
+        prev: OpId::INVALID,
+        next: OpId::INVALID,
+        ..old.clone()
+    };
+    new.attrs = if old.attrs.is_valid() {
+        subst_attr(cp.ctx, old.attrs, cp.bindings)
+    } else {
+        old.attrs
+    };
     let id = module.add_op(new);
     for &(result, span) in &old.results {
         let value = copy_value(module, cp, result, ValueDef::OpResult { op: id });
@@ -393,15 +535,43 @@ fn copy_op(module: &mut Module, cp: &mut Copy<'_>, op: OpId, parent: BlockId, _a
     Some(id)
 }
 
-fn copy_region(module: &mut Module, cp: &mut Copy<'_>, region: RegionId, owner: OpId) -> Option<RegionId> {
+fn copy_region(
+    module: &mut Module,
+    cp: &mut Copy<'_>,
+    region: RegionId,
+    owner: OpId,
+) -> Option<RegionId> {
     let old = module.region(region).clone();
-    let new = module.add_region(Region { blocks: Default::default(), kind: old.kind, parent: owner, params: Vec::new(), ret_span: old.ret_span });
+    let new = module.add_region(Region {
+        blocks: Default::default(),
+        kind: old.kind,
+        parent: owner,
+        params: Vec::new(),
+        ret_span: old.ret_span,
+    });
     // every block first, so a branch can name one that comes later
     for &block in &old.blocks {
         let b = module.block(block).clone();
-        let nb = module.add_block(Block { label: b.label, label_span: b.label_span, args: Default::default(), head: OpId::INVALID, tail: OpId::INVALID, preds: Vec::new(), attrs: b.attrs, parent: new });
+        let nb = module.add_block(Block {
+            label: b.label,
+            label_span: b.label_span,
+            args: Default::default(),
+            head: OpId::INVALID,
+            tail: OpId::INVALID,
+            preds: Vec::new(),
+            attrs: b.attrs,
+            parent: new,
+        });
         for (i, &arg) in b.args.iter().enumerate() {
-            let value = copy_value(module, cp, arg, ValueDef::BlockArg { block: nb, index: i as u32 });
+            let value = copy_value(
+                module,
+                cp,
+                arg,
+                ValueDef::BlockArg {
+                    block: nb,
+                    index: i as u32,
+                },
+            );
             module.block_mut(nb).args.push(value);
         }
         cp.blocks.insert(block, nb);
@@ -420,14 +590,24 @@ fn copy_region(module: &mut Module, cp: &mut Copy<'_>, region: RegionId, owner: 
     // predecessors, for the analyses that read them
     for &block in &old.blocks {
         let nb = cp.blocks[&block];
-        let preds: Vec<BlockId> = module.block(block).preds.iter().filter_map(|p| cp.blocks.get(p).copied()).collect();
+        let preds: Vec<BlockId> = module
+            .block(block)
+            .preds
+            .iter()
+            .filter_map(|p| cp.blocks.get(p).copied())
+            .collect();
         module.block_mut(nb).preds = preds;
     }
     Some(new)
 }
 
 /// The ops of `from`, copied to the end of `to`; a `type.if` among them is replaced by its arm.
-fn copy_block_ops(module: &mut Module, cp: &mut Copy<'_>, from: BlockId, to: BlockId) -> Option<()> {
+fn copy_block_ops(
+    module: &mut Module,
+    cp: &mut Copy<'_>,
+    from: BlockId,
+    to: BlockId,
+) -> Option<()> {
     let ops: Vec<OpId> = module.block_ops(from).collect();
     for op in ops {
         if module.get_string(module.op(op).name) == "type.if" {
@@ -444,8 +624,12 @@ fn copy_block_ops(module: &mut Module, cp: &mut Copy<'_>, from: BlockId, to: Blo
 /// `to`, and each result is the value the arm yields. No arm and no `else` leaves nothing.
 fn splice_type_if(module: &mut Module, cp: &mut Copy<'_>, op: OpId, to: BlockId) -> Option<()> {
     let k = guard::selected_region(module, cp.ctx, op, cp.bindings);
-    let Some(&region) = module.op(op).regions.get(k) else { return Some(()) };
-    let &[block] = module.region(region).blocks.as_slice() else { return None };
+    let Some(&region) = module.op(op).regions.get(k) else {
+        return Some(());
+    };
+    let &[block] = module.region(region).blocks.as_slice() else {
+        return None;
+    };
     let ops: Vec<OpId> = module.block_ops(block).collect();
     let mut yielded: Vec<ValueId> = Vec::new();
     for inner in ops {
@@ -546,21 +730,30 @@ fn fingerprint(module: &Module, ctx: &Context, func: OpId) -> Vec<u64> {
 }
 
 /// Makes `call` call `instance`: the symbol it names, and no generic arguments.
-fn point_call_at(ed: &mut crate::parser::pass::Editor<'_>, ctx: &Context, call: OpId, instance: OpId) {
+fn point_call_at(
+    ed: &mut crate::parser::pass::Editor<'_>,
+    ctx: &Context,
+    call: OpId,
+    instance: OpId,
+) {
     let module = ed.module();
     let key = module.keys.callee;
     let instance_name: IdentifierId = module.op(instance).sym_name;
     let new = match ctx.get_attr(module.op(call).attrs) {
-        Some(AttrValue::Dict(items, _)) => items.iter().find(|(k, _)| *k == key).and_then(|(_, v)| ctx.get_attr(*v)).and_then(|v| match v {
-            AttrValue::SymbolRef(path, span) => {
-                let mut path = path.clone();
-                if let Some(last) = path.last_mut() {
-                    *last = instance_name;
+        Some(AttrValue::Dict(items, _)) => items
+            .iter()
+            .find(|(k, _)| *k == key)
+            .and_then(|(_, v)| ctx.get_attr(*v))
+            .and_then(|v| match v {
+                AttrValue::SymbolRef(path, span) => {
+                    let mut path = path.clone();
+                    if let Some(last) = path.last_mut() {
+                        *last = instance_name;
+                    }
+                    Some(AttrValue::SymbolRef(path, *span))
                 }
-                Some(AttrValue::SymbolRef(path, *span))
-            }
-            _ => None,
-        }),
+                _ => None,
+            }),
         _ => None,
     };
     if let Some(new) = new {

@@ -9,19 +9,26 @@ fn main() {
     let (i64, index) = (b.i64(), b.index());
 
     // func.func @square(%x: i64) -> i64
-    let square = b.func("square").arg("x", i64).returns(&[i64]).define(|b, a| b.muli(a[0], a[0]));
+    let square = b
+        .func("square")
+        .arg("x", i64)
+        .returns(&[i64])
+        .define(|b, a| b.muli(a[0], a[0]));
 
     // sum of squares below n, with a loop that carries the total and a call in the body
-    b.func("sum_squares").arg("n", index).returns(&[i64]).define(|b, a| {
-        let (zero, one) = (b.const_index(0), b.const_index(1));
-        let init = b.const_int(i64, 0);
-        let total = b.for_loop(zero, a[0], one, &[init], |b, i, carried| {
-            let i = b.index_cast(i, i64);
-            let sq = b.call(&square, &[i]).one();
-            b.addi(carried[0], sq)
+    b.func("sum_squares")
+        .arg("n", index)
+        .returns(&[i64])
+        .define(|b, a| {
+            let (zero, one) = (b.const_index(0), b.const_index(1));
+            let init = b.const_int(i64, 0);
+            let total = b.for_loop(zero, a[0], one, &[init], |b, i, carried| {
+                let i = b.index_cast(i, i64);
+                let sq = b.call(&square, &[i]).one();
+                b.addi(carried[0], sq)
+            });
+            total[0]
         });
-        total[0]
-    });
 
     // branches with block arguments
     b.func("abs").arg("x", i64).returns(&[i64]).define(|b, a| {

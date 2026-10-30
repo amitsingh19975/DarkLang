@@ -35,7 +35,13 @@ impl IrDialect for AffineDialect {
     }
 
     fn valid_ops(&self) -> &'static [&'static str] {
-        &["affine.map", "affine.set", "affine.apply", "affine.for", "affine.yield"]
+        &[
+            "affine.map",
+            "affine.set",
+            "affine.apply",
+            "affine.for",
+            "affine.yield",
+        ]
     }
 
     fn op_flags(&self, name: &str) -> crate::parser::ir::flags::OpFlags {

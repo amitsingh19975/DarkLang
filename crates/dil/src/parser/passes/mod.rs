@@ -51,7 +51,8 @@ pub const OPTIMIZE: &str = "verify-structure, verify-types, simplify";
 pub const SPECIALIZE: &str = "specialize, simplify-instances, verify-dialects";
 
 /// Both, one after the other: the pass names the standard pipeline is written with.
-pub const STANDARD: &str = "verify-structure, verify-types, simplify, specialize, simplify-instances, verify-dialects";
+pub const STANDARD: &str =
+    "verify-structure, verify-types, simplify, specialize, simplify-instances, verify-dialects";
 
 /// The lowering pipeline, after the standard one (`dark --check --lower`): every dialect that can be
 /// lowered is, until none is left (structured control flow becomes blocks and branches), and then the stack slots that are only loaded and stored become
@@ -63,7 +64,10 @@ pub const LOWER: &str = "lower, mem2reg, simplify, verify-structure, verify-type
 /// a type parameter does not touch, target selection, constant folding). Nothing is specialized.
 pub fn optimize_pipeline() -> Pipeline {
     let mut pipeline = Pipeline::new(PassTarget::Module);
-    pipeline.add(StructuralVerifyPass).add(TypeVerifyPass).add(simplify());
+    pipeline
+        .add(StructuralVerifyPass)
+        .add(TypeVerifyPass)
+        .add(simplify());
     pipeline
 }
 
@@ -84,7 +88,10 @@ pub fn lower_pipeline() -> Pipeline {
 /// instances), and the dialects check what is left.
 pub fn specialize_pipeline() -> Pipeline {
     let mut pipeline = Pipeline::new(PassTarget::Module);
-    pipeline.add(SpecializePass).add(simplify_instances()).add(DialectVerifyPass::new());
+    pipeline
+        .add(SpecializePass)
+        .add(simplify_instances())
+        .add(DialectVerifyPass::new());
     pipeline
 }
 
@@ -121,24 +128,35 @@ mod tests {
         testing::convert::run,
     };
     use dark_lang_diagnostics::consumer::{Consumer, StringConsumer};
-    use dark_lang_features::{cpu::CpuArch, os::OperatingSystem, target::TargetSpec, triple::TargetTriple};
+    use dark_lang_features::{
+        cpu::CpuArch, os::OperatingSystem, target::TargetSpec, triple::TargetTriple,
+    };
 
     /// What running the standard pipeline on `src` for `arch` gives: the module as text, the
     /// diagnostics (boxes and wrapping flattened), and whether it ran clean.
     fn standard(src: &str, arch: CpuArch) -> (String, String, bool) {
-        standard_for(src, TargetSpec::new(TargetTriple::new(arch, OperatingSystem::Linux)))
+        standard_for(
+            src,
+            TargetSpec::new(TargetTriple::new(arch, OperatingSystem::Linux)),
+        )
     }
 
     fn standard_for(src: &str, spec: TargetSpec) -> (String, String, bool) {
         let mut c = run(src);
-        assert!(!c.has_error, "the source itself converts: {}", c.diagnostics);
+        assert!(
+            !c.has_error,
+            "the source itself converts: {}",
+            c.diagnostics
+        );
         c.module.target = spec;
         let capture = StringConsumer::new();
         let consumer: Arc<dyn Consumer> = capture.clone();
         let codes = dark_lang_diagnostics::code_registry();
         let mut manager = PassManager::new();
         manager.set_pipeline(standard_pipeline()).keep_going(true);
-        let ok = manager.run(&c.ctx, &mut c.module, &consumer, &codes).is_ok();
+        let ok = manager
+            .run(&c.ctx, &mut c.module, &consumer, &codes)
+            .is_ok();
         (text(&c.ctx, &c.module), flatten(&capture.take()), ok)
     }
 
@@ -148,14 +166,22 @@ mod tests {
 
     fn text(ctx: &crate::parser::ir::context::Context, module: &Module) -> String {
         let mut out = String::new();
-        crate::parser::ir::dumper::Writer::new(&mut out).write_module(ctx, module).unwrap();
+        crate::parser::ir::dumper::Writer::new(&mut out)
+            .write_module(ctx, module)
+            .unwrap();
         out
     }
 
     fn flatten(report: &str) -> String {
         report
             .chars()
-            .map(|c| if "│╭╮╰╯─┤├┆┌┐└┘┬┴┼╎".contains(c) { ' ' } else { c })
+            .map(|c| {
+                if "│╭╮╰╯─┤├┆┌┐└┘┬┴┼╎".contains(c) {
+                    ' '
+                } else {
+                    c
+                }
+            })
             .collect::<String>()
             .split_whitespace()
             .collect::<Vec<_>>()
@@ -175,12 +201,18 @@ mod tests {
     fn the_branch_for_another_target_is_gone_before_the_dialects_are_checked() {
         let (text, report, ok) = standard(GUARDED, CpuArch::AArch64);
         assert!(ok, "{report}");
-        assert!(text.contains("asm.block aarch64") && !text.contains("x86_64"), "{text}");
+        assert!(
+            text.contains("asm.block aarch64") && !text.contains("x86_64"),
+            "{text}"
+        );
         assert!(!text.contains("target.if"), "the query is gone: {text}");
 
         let (text, report, ok) = standard(GUARDED, CpuArch::X86_64);
         assert!(ok, "{report}");
-        assert!(text.contains("asm.block x86_64") && !text.contains("aarch64"), "{text}");
+        assert!(
+            text.contains("asm.block x86_64") && !text.contains("aarch64"),
+            "{text}"
+        );
     }
 
     /// One body per architecture, chosen by a `target.if` chain.
@@ -199,14 +231,23 @@ mod tests {
         ] {
             let (text, report, ok) = standard(CHAIN, arch);
             assert!(ok, "{report}");
-            assert!(text.contains(kept) && gone.iter().all(|g| !text.contains(g)), "{text}");
-            assert!(!text.contains("target.if") && !text.contains("target.yield"), "{text}");
+            assert!(
+                text.contains(kept) && gone.iter().all(|g| !text.contains(g)),
+                "{text}"
+            );
+            assert!(
+                !text.contains("target.if") && !text.contains("target.yield"),
+                "{text}"
+            );
         }
         // no arm holds and there is no `else`: nothing is left
         let src = "func.func @f(%a: i64) {\n target.if {arch = \"aarch64\"} { asm.block aarch64 ins(x0 = %a) { nop } }\n func.return\n}";
         let (text, report, ok) = standard(src, CpuArch::X86_64);
         assert!(ok, "{report}");
-        assert!(!text.contains("asm.block") && !text.contains("target.if"), "{text}");
+        assert!(
+            !text.contains("asm.block") && !text.contains("target.if"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -214,7 +255,12 @@ mod tests {
         let src = "func.func @f(%a: i64) {\n target.if {os = \"linux\"} {\n  target.if {arch = \"aarch64\"} { asm.block aarch64 ins(x0 = %a) { nop } } else { asm.block x86_64 ins(rax = %a) { nop } }\n }\n func.return\n}";
         let (text, report, ok) = standard(src, CpuArch::AArch64);
         assert!(ok, "{report}");
-        assert!(text.contains("asm.block aarch64") && !text.contains("x86_64") && !text.contains("target.if"), "{text}");
+        assert!(
+            text.contains("asm.block aarch64")
+                && !text.contains("x86_64")
+                && !text.contains("target.if"),
+            "{text}"
+        );
     }
 
     /// `<T>` is universal: uses are accepted where the function is written and checked where it
@@ -223,15 +269,25 @@ mod tests {
 
     #[test]
     fn a_universal_parameter_is_checked_where_it_is_instantiated() {
-        let ok = format!("{UNIVERSAL}func.func @main(%n: i32) {{\n %r = func.call @add(%n, %n) : (i32, i32) -> i32\n func.return\n}}");
+        let ok = format!(
+            "{UNIVERSAL}func.func @main(%n: i32) {{\n %r = func.call @add(%n, %n) : (i32, i32) -> i32\n func.return\n}}"
+        );
         let (_, report, ok) = standard(&ok, CpuArch::AArch64);
         assert!(ok, "an integer instantiation works: {report}");
 
-        let bad = format!("{UNIVERSAL}func.func @main(%x: f32) {{\n %r = func.call @add(%x, %x) : (f32, f32) -> f32\n func.return\n}}");
+        let bad = format!(
+            "{UNIVERSAL}func.func @main(%x: f32) {{\n %r = func.call @add(%x, %x) : (f32, f32) -> f32\n func.return\n}}"
+        );
         let (_, report, ok) = standard(&bad, CpuArch::AArch64);
         assert!(!ok);
-        assert!(report.contains("instantiating @add with T = f32 fails"), "{report}");
-        assert!(report.contains("must be an integer type, found f32"), "{report}");
+        assert!(
+            report.contains("instantiating @add with T = f32 fails"),
+            "{report}"
+        );
+        assert!(
+            report.contains("must be an integer type, found f32"),
+            "{report}"
+        );
         assert!(report.contains("bound the parameter"), "{report}");
     }
 
@@ -240,7 +296,10 @@ mod tests {
         let src = "func.func @mix<T>(%a: T, %b: T) -> T {\n %s = arith.addi %a, %b : T\n %t = arith.addf %s, %b : T\n func.return %t : T\n}";
         let (_, report, ok) = standard(src, CpuArch::AArch64);
         assert!(!ok);
-        assert!(report.contains("T is used as both integer and float"), "{report}");
+        assert!(
+            report.contains("T is used as both integer and float"),
+            "{report}"
+        );
         assert!(report.contains("needs integer, here"), "{report}");
         // two uses of one kind are fine, and so are two different parameters
         let ok_src = "func.func @twice<T, U>(%a: T, %b: T, %x: U, %y: U) -> T {\n %s = arith.addi %a, %b : T\n %t = arith.muli %s, %b : T\n %f = arith.addf %x, %y : U\n func.return %t : T\n}";
@@ -261,7 +320,9 @@ mod tests {
         assert!(ok, "{report}");
         // instantiated: only the arm the types select is checked
         for ty in ["i32", "f32"] {
-            let src = format!("{BY_TYPE}func.func @main(%x: {ty}) {{\n %r = func.call @add(%x, %x) : ({ty}, {ty}) -> {ty}\n func.return\n}}");
+            let src = format!(
+                "{BY_TYPE}func.func @main(%x: {ty}) {{\n %r = func.call @add(%x, %x) : ({ty}, {ty}) -> {ty}\n func.return\n}}"
+            );
             let (_, report, ok) = standard(&src, CpuArch::AArch64);
             assert!(ok, "{ty}: {report}");
         }
@@ -273,7 +334,10 @@ mod tests {
         let src = "func.func @bad<T>(%a: T, %b: T) -> T {\n type.if {T = \"float\"} {\n %s = arith.addi %a, %b : T\n}\n func.return %a : T\n}";
         let (_, report, ok) = standard(src, CpuArch::AArch64);
         assert!(!ok);
-        assert!(report.contains("T is only known to be float, but arith.addi needs integer"), "{report}");
+        assert!(
+            report.contains("T is only known to be float, but arith.addi needs integer"),
+            "{report}"
+        );
     }
 
     #[test]
@@ -288,11 +352,17 @@ mod tests {
     fn a_type_if_query_names_a_parameter_and_a_trait() {
         let src = "func.func @f<T>(%a: T) {\n type.if {U = \"integer\"} { }\n func.return\n}";
         let (_, report, ok) = standard(src, CpuArch::AArch64);
-        assert!(!ok && report.contains("U, which is no parameter of the enclosing function"), "{report}");
+        assert!(
+            !ok && report.contains("U, which is no parameter of the enclosing function"),
+            "{report}"
+        );
         assert!(report.contains("its parameters are T"), "{report}");
         let src = "func.func @f<T>(%a: T) {\n type.if {T = \"nonsense\"} { }\n func.return\n}";
         let (_, report, ok) = standard(src, CpuArch::AArch64);
-        assert!(!ok && report.contains("nonsense is not a trait or a type"), "{report}");
+        assert!(
+            !ok && report.contains("nonsense is not a trait or a type"),
+            "{report}"
+        );
     }
 
     /// A value that depends on the type: every arm yields one of the same type.
@@ -306,18 +376,27 @@ mod tests {
     fn a_type_if_can_yield_a_value_of_one_type_from_every_arm() {
         let (_, report, ok) = standard(YIELDING, CpuArch::AArch64);
         assert!(ok, "{report}");
-        let src = format!("{YIELDING}func.func @main(%x: i32, %y: f32) {{\n %p = func.call @mix(%x, %x) : (i32, i32) -> i32\n %q = func.call @mix(%y, %y) : (f32, f32) -> f32\n func.return\n}}");
+        let src = format!(
+            "{YIELDING}func.func @main(%x: i32, %y: f32) {{\n %p = func.call @mix(%x, %x) : (i32, i32) -> i32\n %q = func.call @mix(%y, %y) : (f32, f32) -> f32\n func.return\n}}"
+        );
         let (_, report, ok) = standard(&src, CpuArch::AArch64);
         assert!(ok, "{report}");
         let text = crate::testing::convert::round_trip(YIELDING);
-        assert!(text.contains(r#"%r = type.if {T = "integer"} -> (T) {"#) && text.contains("type.yield %s : T"), "{text}");
+        assert!(
+            text.contains(r#"%r = type.if {T = "integer"} -> (T) {"#)
+                && text.contains("type.yield %s : T"),
+            "{text}"
+        );
     }
 
     #[test]
     fn a_type_if_with_results_needs_an_else_and_matching_yields() {
         let src = "func.func @f<T>(%a: T) -> T {\n %r = type.if {T = \"integer\"} -> (T) {\n type.yield %a : T\n}\n func.return %r : T\n}";
         let (_, report, ok) = standard(src, CpuArch::AArch64);
-        assert!(!ok && report.contains("type.if with results needs an else arm"), "{report}");
+        assert!(
+            !ok && report.contains("type.if with results needs an else arm"),
+            "{report}"
+        );
         let src = "func.func @f<T>(%a: T, %n: i32) -> T {\n %r = type.if {T = \"integer\"} -> (T) {\n type.yield %n : i32\n} else {\n type.yield %a : T\n}\n func.return %r : T\n}";
         let (_, report, ok) = standard(src, CpuArch::AArch64);
         assert!(!ok, "{report}");
@@ -325,11 +404,19 @@ mod tests {
 
     #[test]
     fn an_instantiation_failure_offers_the_bound_its_uses_need() {
-        let src = format!("{UNIVERSAL}func.func @main(%x: f32) {{\n %r = func.call @add(%x, %x) : (f32, f32) -> f32\n func.return\n}}");
+        let src = format!(
+            "{UNIVERSAL}func.func @main(%x: f32) {{\n %r = func.call @add(%x, %x) : (f32, f32) -> f32\n func.return\n}}"
+        );
         let (_, report, _) = standard(&src, CpuArch::AArch64);
-        assert!(report.contains("bound `T` by `integer`, which is all its uses need"), "{report}");
+        assert!(
+            report.contains("bound `T` by `integer`, which is all its uses need"),
+            "{report}"
+        );
         assert!(report.contains("T → T: integer"), "{report}");
-        assert!(report.contains("T is declared here, with no bound"), "{report}");
+        assert!(
+            report.contains("T is declared here, with no bound"),
+            "{report}"
+        );
     }
 
     #[test]
@@ -342,7 +429,15 @@ mod tests {
             ptr.store %z, %a : i64\n %q = ptr.offset %a, %one : i64\n %v = ptr.load %q : i64\n %i = ptr.to_int %q : ptr to i64\n \
             %p = ptr.from_int %i : i64 to ptr\n %null = ptr.null\n func.return %v : i64\n}";
         let text = crate::testing::convert::round_trip(src);
-        for line in ["ptr.from_memref %m : memref<?xi64> to ptr", "ptr.store %z, %a : i64", "ptr.offset %a, %one : i64", "ptr.load %q : i64", "ptr.to_int %q : ptr to i64", "ptr.from_int %i : i64 to ptr", "ptr.null"] {
+        for line in [
+            "ptr.from_memref %m : memref<?xi64> to ptr",
+            "ptr.store %z, %a : i64",
+            "ptr.offset %a, %one : i64",
+            "ptr.load %q : i64",
+            "ptr.to_int %q : ptr to i64",
+            "ptr.from_int %i : i64 to ptr",
+            "ptr.null",
+        ] {
             assert!(text.contains(line), "{line} in\n{text}");
         }
         let (_, report, ok) = standard(src, CpuArch::AArch64);
@@ -359,7 +454,12 @@ mod tests {
             %fixed = ptr.to_memref %p : ptr to memref<4xi32>\n %view = ptr.to_memref %p, %n : ptr to memref<?xi32>\n \
             %two = ptr.to_memref %p, %n, %n : ptr to memref<?x?xf32>\n func.return\n}";
         let text = crate::testing::convert::round_trip(src);
-        for line in ["ptr.from_memref %m : memref<4xi32> to ptr", "ptr.to_memref %p : ptr to memref<4xi32>", "ptr.to_memref %p, %n : ptr to memref<?xi32>", "ptr.to_memref %p, %n, %n : ptr to memref<?x?xf32>"] {
+        for line in [
+            "ptr.from_memref %m : memref<4xi32> to ptr",
+            "ptr.to_memref %p : ptr to memref<4xi32>",
+            "ptr.to_memref %p, %n : ptr to memref<?xi32>",
+            "ptr.to_memref %p, %n, %n : ptr to memref<?x?xf32>",
+        ] {
             assert!(text.contains(line), "{line} in\n{text}");
         }
         let (_, report, ok) = standard(src, CpuArch::AArch64);
@@ -368,12 +468,21 @@ mod tests {
         let said = |src: &str| {
             let c = crate::testing::convert::run(src);
             assert!(c.has_error, "{src}");
-            c.diagnostics.split_whitespace().collect::<Vec<_>>().join(" ")
+            c.diagnostics
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
         };
         // one index per `?`
         assert!(said("func.func @f(%p: ptr, %n: index) {\n %v = ptr.to_memref %p : ptr to memref<?xi32>\n func.return\n}").contains("expects 2"));
-        assert!(said("func.func @f(%x: i32) {\n %a = ptr.from_memref %x : i32 to ptr\n func.return\n}").contains("must be a memref, found i32"));
-        assert!(said("func.func @f(%p: ptr) {\n %a = ptr.to_memref %p : ptr to i32\n func.return\n}").contains("a memref"));
+        assert!(
+            said("func.func @f(%x: i32) {\n %a = ptr.from_memref %x : i32 to ptr\n func.return\n}")
+                .contains("must be a memref, found i32")
+        );
+        assert!(
+            said("func.func @f(%p: ptr) {\n %a = ptr.to_memref %p : ptr to i32\n func.return\n}")
+                .contains("a memref")
+        );
     }
 
     const OPTION: &str = "type.def @Option<T: type> = struct<tag: i1, payload: union<some: T>>\n\
@@ -382,7 +491,8 @@ mod tests {
     #[test]
     fn option_and_result_are_a_struct_of_a_tag_and_a_union() {
         // written with the alias everywhere, over a type parameter, and called with real types
-        let src = format!("{OPTION}\
+        let src = format!(
+            "{OPTION}\
             func.func @some<T>(%x: T) -> @Option<T> {{\n\
              %p = union.make %x, some : union<some: T>\n %t = arith.constant true\n\
              %o = struct.make %t, %p : @Option<T>\n\
@@ -403,21 +513,30 @@ mod tests {
              %o = func.call @some<i32>(%x) : (i32) -> @Option<i32>\n\
              %v = func.call @unwrap_or<i32>(%o, %d) : (@Option<i32>, i32) -> i32\n\
              %r = func.call @ok<i32, f32>(%x) : (i32) -> @Result<i32, f32>\n\
-             func.return %v : i32\n}}");
+             func.return %v : i32\n}}"
+        );
         let (text, report, ok) = standard(&src, CpuArch::AArch64);
         assert!(ok, "{report}\n{text}");
         // each generic function got an instance with the real payload type
-        assert!(text.contains("func.func @\"some$i32\"") && text.contains("func.func @\"unwrap_or$i32\""), "{text}");
+        assert!(
+            text.contains("func.func @\"some$i32\"")
+                && text.contains("func.func @\"unwrap_or$i32\""),
+            "{text}"
+        );
         assert!(text.contains("union<ok: i32, err: f32>"), "{text}");
     }
 
     #[test]
     fn a_wrong_field_of_an_option_is_caught() {
         let said = |body: &str| {
-            let src = format!("{OPTION}func.func @f(%o: @Option<i32>) {{\n{body}\n func.return\n}}");
+            let src =
+                format!("{OPTION}func.func @f(%o: @Option<i32>) {{\n{body}\n func.return\n}}");
             let c = crate::testing::convert::run(&src);
             assert!(c.has_error, "{body}");
-            c.diagnostics.split_whitespace().collect::<Vec<_>>().join(" ")
+            c.diagnostics
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
         };
         // a field the struct does not have, and a variant the union does not have
         assert!(said(" %t = struct.extract %o, kind : @Option<i32>").contains("kind"));
@@ -433,7 +552,10 @@ mod tests {
         // before the lowering the accesses are in a nested region: the slot stays in memory
         let (text, report, ok) = standard(src, CpuArch::AArch64);
         assert!(ok, "{report}\n{text}");
-        assert!(text.contains("memref.alloca") && text.contains("scf.for"), "{text}");
+        assert!(
+            text.contains("memref.alloca") && text.contains("scf.for"),
+            "{text}"
+        );
         // after it they are in one CFG region
         let mut c = run(src);
         let capture = StringConsumer::new();
@@ -441,10 +563,15 @@ mod tests {
         let codes = dark_lang_diagnostics::code_registry();
         let mut manager = PassManager::new();
         manager.set_pipeline(lower_pipeline()).keep_going(true);
-        let ok = manager.run(&c.ctx, &mut c.module, &consumer, &codes).is_ok();
+        let ok = manager
+            .run(&c.ctx, &mut c.module, &consumer, &codes)
+            .is_ok();
         let text = text_of(&c.ctx, &c.module);
         assert!(ok, "{}\n{text}", flatten(&capture.take()));
-        assert!(!text.contains("memref.") && !text.contains("scf."), "{text}");
+        assert!(
+            !text.contains("memref.") && !text.contains("scf."),
+            "{text}"
+        );
     }
 
     #[test]
@@ -452,39 +579,83 @@ mod tests {
         let said = |src: &str| {
             let c = crate::testing::convert::run(src);
             assert!(c.has_error, "{src}");
-            c.diagnostics.split_whitespace().collect::<Vec<_>>().join(" ")
+            c.diagnostics
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
         };
-        assert!(said("func.func @f(%x: i32) {\n %v = ptr.load %x : i32\n func.return\n}").contains("must be ptr, found i32"));
-        assert!(said("func.func @f(%p: ptr, %x: i32) {\n %q = ptr.offset %p, %x : i32\n func.return\n}").contains("must be index, found i32"));
-        assert!(said("func.func @f(%x: i32) {\n %r = ptr.to_int %x : i32 to i64\n func.return\n}").contains("must be ptr, found i32"));
-        assert!(said("func.func @f(%p: ptr) {\n %r = ptr.from_int %p : ptr to ptr\n func.return\n}").contains("must be an integer type, found ptr"));
-        assert!(said("func.func @f(%p: ptr) {\n %v = ptr.load %p : (i32) -> i32\n func.return\n}").contains("cannot lead to"));
+        assert!(
+            said("func.func @f(%x: i32) {\n %v = ptr.load %x : i32\n func.return\n}")
+                .contains("must be ptr, found i32")
+        );
+        assert!(
+            said(
+                "func.func @f(%p: ptr, %x: i32) {\n %q = ptr.offset %p, %x : i32\n func.return\n}"
+            )
+            .contains("must be index, found i32")
+        );
+        assert!(
+            said("func.func @f(%x: i32) {\n %r = ptr.to_int %x : i32 to i64\n func.return\n}")
+                .contains("must be ptr, found i32")
+        );
+        assert!(
+            said("func.func @f(%p: ptr) {\n %r = ptr.from_int %p : ptr to ptr\n func.return\n}")
+                .contains("must be an integer type, found ptr")
+        );
+        assert!(
+            said("func.func @f(%p: ptr) {\n %v = ptr.load %p : (i32) -> i32\n func.return\n}")
+                .contains("cannot lead to")
+        );
         // arithmetic on an address goes through an integer
-        assert!(said("func.func @f(%p: ptr) {\n %s = arith.addi %p, %p : ptr\n func.return\n}").contains("must be an integer type, found ptr"));
+        assert!(
+            said("func.func @f(%p: ptr) {\n %s = arith.addi %p, %p : ptr\n func.return\n}")
+                .contains("must be an integer type, found ptr")
+        );
     }
 
     #[test]
     fn a_generic_function_called_with_real_types_gets_an_instance_per_set_of_types() {
-        let src = format!("{YIELDING}func.func @main(%x: i32, %y: f32) {{\n %p = func.call @mix(%x, %x) : (i32, i32) -> i32\n %q = func.call @mix(%y, %y) : (f32, f32) -> f32\n func.return\n}}");
+        let src = format!(
+            "{YIELDING}func.func @main(%x: i32, %y: f32) {{\n %p = func.call @mix(%x, %x) : (i32, i32) -> i32\n %q = func.call @mix(%y, %y) : (f32, f32) -> f32\n func.return\n}}"
+        );
         let (text, report, ok) = standard(&src, CpuArch::AArch64);
         assert!(ok, "{report}\n{text}");
         // each instance holds only the arm its types select, and no `type.if`
         let instance = |name: &str| {
-            let at = text.find(&format!("@\"{name}\"(")).unwrap_or_else(|| panic!("no {name} in\n{text}"));
+            let at = text
+                .find(&format!("@\"{name}\"("))
+                .unwrap_or_else(|| panic!("no {name} in\n{text}"));
             text[at..].split("\n}").next().unwrap().to_owned()
         };
         let int = instance("mix$i32");
-        assert!(int.contains("arith.addi") && !int.contains("arith.addf") && !int.contains("type.if"), "{int}");
+        assert!(
+            int.contains("arith.addi") && !int.contains("arith.addf") && !int.contains("type.if"),
+            "{int}"
+        );
         let float = instance("mix$f32");
-        assert!(float.contains("arith.addf") && !float.contains("arith.addi") && !float.contains("type.if"), "{float}");
+        assert!(
+            float.contains("arith.addf")
+                && !float.contains("arith.addi")
+                && !float.contains("type.if"),
+            "{float}"
+        );
         // the calls name them, and the generic function is still there
-        assert!(text.contains("func.call @\"mix$i32\"(%x, %x)") && text.contains("func.call @\"mix$f32\"(%y, %y)"), "{text}");
+        assert!(
+            text.contains("func.call @\"mix$i32\"(%x, %x)")
+                && text.contains("func.call @\"mix$f32\"(%y, %y)"),
+            "{text}"
+        );
         assert!(text.contains("func.func @mix<T>("), "{text}");
         // a type that no arm names takes the `else`
-        let src = format!("{YIELDING}func.func @main(%b: ptr) {{\n %c = func.call @mix(%b, %b) : (ptr, ptr) -> ptr\n func.return\n}}");
+        let src = format!(
+            "{YIELDING}func.func @main(%b: ptr) {{\n %c = func.call @mix(%b, %b) : (ptr, ptr) -> ptr\n func.return\n}}"
+        );
         let (text, report, ok) = standard(&src, CpuArch::AArch64);
         assert!(ok, "{report}\n{text}");
-        assert!(text.contains("func.func @\"mix$ptr\"(%a: ptr, %b: ptr) -> ptr"), "{text}");
+        assert!(
+            text.contains("func.func @\"mix$ptr\"(%a: ptr, %b: ptr) -> ptr"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -505,7 +676,11 @@ mod tests {
             func.func @main(%x: i32) {\n %p = func.call @g<i32, f32>(%x) : (i32) -> i32\n %q = func.call @g<i32, i64>(%x) : (i32) -> i32\n func.return\n}";
         let (text, report, ok) = standard(src, CpuArch::AArch64);
         assert!(ok, "{report}\n{text}");
-        assert_eq!(text.matches("func.func @\"g$").count(), 1, "one instance for both: {text}");
+        assert_eq!(
+            text.matches("func.func @\"g$").count(),
+            1,
+            "one instance for both: {text}"
+        );
         let named = text.matches("func.call @\"g$").count();
         assert_eq!(named, 2, "{text}");
     }
@@ -513,8 +688,13 @@ mod tests {
     /// Runs the standard passes with `erase-generics` after `specialize`.
     fn erasing(src: &str) -> (String, String, bool) {
         let mut c = run(src);
-        assert!(!c.has_error, "the source itself converts: {}", c.diagnostics);
-        c.module.target = TargetSpec::new(TargetTriple::new(CpuArch::AArch64, OperatingSystem::Linux));
+        assert!(
+            !c.has_error,
+            "the source itself converts: {}",
+            c.diagnostics
+        );
+        c.module.target =
+            TargetSpec::new(TargetTriple::new(CpuArch::AArch64, OperatingSystem::Linux));
         let capture = StringConsumer::new();
         let consumer: Arc<dyn Consumer> = capture.clone();
         let codes = dark_lang_diagnostics::code_registry();
@@ -523,7 +703,9 @@ mod tests {
         let pipeline = Pipeline::parse("verify-structure, verify-types, simplify, specialize, erase-generics, simplify-instances, verify-dialects", &registry).unwrap();
         let mut manager = PassManager::new();
         manager.set_pipeline(pipeline).keep_going(true);
-        let ok = manager.run(&c.ctx, &mut c.module, &consumer, &codes).is_ok();
+        let ok = manager
+            .run(&c.ctx, &mut c.module, &consumer, &codes)
+            .is_ok();
         (text(&c.ctx, &c.module), flatten(&capture.take()), ok)
     }
 
@@ -536,8 +718,14 @@ mod tests {
         let (text, report, ok) = erasing(&src);
         assert!(ok, "{report}\n{text}");
         // `mix` was specialized and nothing else refers to it; `unused` was never called
-        assert!(!text.contains("func.func @mix<T>") && !text.contains("@unused"), "{text}");
-        assert!(text.contains("func.func @\"mix$i32\"") && text.contains("func.call @\"mix$i32\""), "{text}");
+        assert!(
+            !text.contains("func.func @mix<T>") && !text.contains("@unused"),
+            "{text}"
+        );
+        assert!(
+            text.contains("func.func @\"mix$i32\"") && text.contains("func.call @\"mix$i32\""),
+            "{text}"
+        );
     }
 
     #[test]
@@ -548,7 +736,10 @@ mod tests {
             func.func @main(%x: i32) {\n func.return\n}";
         let (text, report, ok) = erasing(src);
         assert!(ok, "{report}\n{text}");
-        assert!(!text.contains("@inner") && !text.contains("@outer") && text.contains("@main"), "{text}");
+        assert!(
+            !text.contains("@inner") && !text.contains("@outer") && text.contains("@main"),
+            "{text}"
+        );
         // a generic function that a function which stays refers to is kept, even uninstantiated
         let src = "func.func @g<T>(%a: T) -> T {\n func.return %a : T\n}\n\
             func.func @main(%x: i32) {\n \"x.use\"() {callee = @g} : () -> ()\n func.return\n}";
@@ -564,7 +755,10 @@ mod tests {
             func.func @main(%x: i64) {\n %y = func.call @outer(%x) : (i64) -> i64\n func.return\n}";
         let (text, report, ok) = standard(src, CpuArch::AArch64);
         assert!(ok, "{report}\n{text}");
-        assert!(text.contains("func.func @\"outer$i64\"") && text.contains("func.func @\"inner$i64\""), "{text}");
+        assert!(
+            text.contains("func.func @\"outer$i64\"") && text.contains("func.func @\"inner$i64\""),
+            "{text}"
+        );
         assert!(text.contains("func.call @\"inner$i64\"(%a)"), "{text}");
     }
 
@@ -591,13 +785,19 @@ mod tests {
     #[test]
     fn a_type_if_prints_as_it_is_written() {
         let text = crate::testing::convert::round_trip(BY_TYPE);
-        assert!(text.contains(r#"type.if {T = "integer"} {"#) && text.contains(r#"else if {T = "float"} {"#), "{text}");
+        assert!(
+            text.contains(r#"type.if {T = "integer"} {"#)
+                && text.contains(r#"else if {T = "float"} {"#),
+            "{text}"
+        );
         assert!(!text.contains("type.yield"), "{text}");
     }
 
     #[test]
     fn an_instantiation_is_checked_once_for_the_same_types() {
-        let src = format!("{UNIVERSAL}func.func @main(%x: f32) {{\n %a = func.call @add(%x, %x) : (f32, f32) -> f32\n %b = func.call @add(%x, %x) : (f32, f32) -> f32\n func.return\n}}");
+        let src = format!(
+            "{UNIVERSAL}func.func @main(%x: f32) {{\n %a = func.call @add(%x, %x) : (f32, f32) -> f32\n %b = func.call @add(%x, %x) : (f32, f32) -> f32\n func.return\n}}"
+        );
         let (_, report, _) = standard(&src, CpuArch::AArch64);
         assert_eq!(report.matches("instantiating @add").count(), 1, "{report}");
     }
@@ -605,19 +805,36 @@ mod tests {
     #[test]
     fn a_bounded_parameter_is_checked_against_its_bound_where_it_is_written() {
         let check = |bound: &str| {
-            let src = format!("func.func @add<T: {bound}>(%a: T, %b: T) -> T {{\n %s = arith.addi %a, %b : T\n func.return %s : T\n}}");
+            let src = format!(
+                "func.func @add<T: {bound}>(%a: T, %b: T) -> T {{\n %s = arith.addi %a, %b : T\n func.return %s : T\n}}"
+            );
             let c = run(&src);
-            (c.has_error, c.diagnostics.split_whitespace().collect::<Vec<_>>().join(" "))
+            (
+                c.has_error,
+                c.diagnostics
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            )
         };
         // `type` promises nothing: addi cannot use it
         let (failed, report) = check("type");
-        assert!(failed && report.contains("T is only known to be type, but arith.addi needs integer"), "{report}");
-        assert!(report.contains("strengthen the bound") && report.contains("universal"), "{report}");
+        assert!(
+            failed && report.contains("T is only known to be type, but arith.addi needs integer"),
+            "{report}"
+        );
+        assert!(
+            report.contains("strengthen the bound") && report.contains("universal"),
+            "{report}"
+        );
         // `integer` promises enough, `float` does not
         let (failed, report) = check("integer");
         assert!(!failed, "{report}");
         let (failed, report) = check("float");
-        assert!(failed && report.contains("T is only known to be float"), "{report}");
+        assert!(
+            failed && report.contains("T is only known to be float"),
+            "{report}"
+        );
     }
 
     #[test]
@@ -629,8 +846,15 @@ mod tests {
     #[test]
     fn a_target_if_prints_as_it_is_written() {
         let text = crate::testing::convert::round_trip(CHAIN);
-        assert!(text.contains(r#"target.if {arch = "aarch64"} {"#) && text.contains(r#"else if {arch = "x86_64", os = "linux"} {"#), "{text}");
-        assert!(text.contains("} else {") && !text.contains("target.yield"), "{text}");
+        assert!(
+            text.contains(r#"target.if {arch = "aarch64"} {"#)
+                && text.contains(r#"else if {arch = "x86_64", os = "linux"} {"#),
+            "{text}"
+        );
+        assert!(
+            text.contains("} else {") && !text.contains("target.yield"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -638,7 +862,11 @@ mod tests {
         let src = "func.func @f() {\n target.if {flavour = \"x\"} { } else if {os = \"plan10\"} { }\n func.return\n}";
         let (_, report, ok) = standard(src, CpuArch::AArch64);
         assert!(!ok);
-        assert!(report.contains("flavour is not a property") && report.contains("plan10 is not a value of the target property os"), "{report}");
+        assert!(
+            report.contains("flavour is not a property")
+                && report.contains("plan10 is not a value of the target property os"),
+            "{report}"
+        );
     }
 
     #[test]
@@ -681,9 +909,16 @@ mod tests {
         let codes = dark_lang_diagnostics::code_registry();
         let mut manager = PassManager::new();
         manager.set_pipeline(standard_pipeline());
-        assert!(manager.run(&built.ctx, &mut built.module, &consumer, &codes).is_err());
+        assert!(
+            manager
+                .run(&built.ctx, &mut built.module, &consumer, &codes)
+                .is_err()
+        );
         let report = flatten(&capture.take());
-        assert!(report.contains("passes 0 argument(s), but the block declares 1"), "{report}");
+        assert!(
+            report.contains("passes 0 argument(s), but the block declares 1"),
+            "{report}"
+        );
         // it stopped there: the dialects were not asked
         assert!(!report.contains("warning"), "{report}");
     }
@@ -694,8 +929,14 @@ mod tests {
         let (text, report, ok) = standard(src, CpuArch::AArch64);
         assert!(!ok);
         assert!(text.contains("target.if"), "left alone: {text}");
-        assert!(report.contains("flavour is not a property of the target"), "{report}");
-        assert!(report.contains("properties and values: arch"), "with how to write it: {report}");
+        assert!(
+            report.contains("flavour is not a property of the target"),
+            "{report}"
+        );
+        assert!(
+            report.contains("properties and values: arch"),
+            "with how to write it: {report}"
+        );
     }
 
     #[test]
@@ -715,9 +956,18 @@ mod tests {
         assert!(ok, "{report}");
         assert!(text.contains("arith.constant 42 : i32"), "6 * 7: {text}");
         assert!(text.contains("arith.constant true"), "6 < 7: {text}");
-        assert!(text.contains("arith.constant 0 : i8"), "255 + 1 wraps in i8: {text}");
-        assert!(text.contains("arith.divsi"), "a division by zero is not folded: {text}");
-        assert!(!text.contains("arith.muli") && !text.contains("arith.cmpi"), "{text}");
+        assert!(
+            text.contains("arith.constant 0 : i8"),
+            "255 + 1 wraps in i8: {text}"
+        );
+        assert!(
+            text.contains("arith.divsi"),
+            "a division by zero is not folded: {text}"
+        );
+        assert!(
+            !text.contains("arith.muli") && !text.contains("arith.cmpi"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -738,21 +988,39 @@ mod tests {
             func.return\n}";
         let (text, report, ok) = standard(src, CpuArch::AArch64);
         assert!(ok, "{report}");
-        assert!(text.contains("x.then") && !text.contains("x.else") && !text.contains("target.if"), "{text}");
+        assert!(
+            text.contains("x.then") && !text.contains("x.else") && !text.contains("target.if"),
+            "{text}"
+        );
         crate::testing::convert::round_trip(&text);
     }
 
     #[test]
     fn the_standard_pipeline_is_the_two_pipelines_in_a_row() {
-        assert_eq!(optimize_pipeline().describe(), "module(verify-structure, verify-types, simplify)");
-        assert_eq!(specialize_pipeline().describe(), "module(specialize, simplify-instances, verify-dialects)");
+        assert_eq!(
+            optimize_pipeline().describe(),
+            "module(verify-structure, verify-types, simplify)"
+        );
+        assert_eq!(
+            specialize_pipeline().describe(),
+            "module(specialize, simplify-instances, verify-dialects)"
+        );
         let mut registry = PassRegistry::new();
         register_standard(&mut registry);
-        for (text, pipeline) in [(OPTIMIZE, optimize_pipeline()), (SPECIALIZE, specialize_pipeline())] {
-            assert_eq!(Pipeline::parse(text, &registry).unwrap().describe(), pipeline.describe());
+        for (text, pipeline) in [
+            (OPTIMIZE, optimize_pipeline()),
+            (SPECIALIZE, specialize_pipeline()),
+        ] {
+            assert_eq!(
+                Pipeline::parse(text, &registry).unwrap().describe(),
+                pipeline.describe()
+            );
         }
         assert_eq!(format!("{OPTIMIZE}, {SPECIALIZE}"), STANDARD);
-        assert_eq!(Pipeline::parse(LOWER, &registry).unwrap().describe(), lower_pipeline().describe());
+        assert_eq!(
+            Pipeline::parse(LOWER, &registry).unwrap().describe(),
+            lower_pipeline().describe()
+        );
     }
 
     #[test]
@@ -763,7 +1031,8 @@ mod tests {
             func.func @g<T>(%x: T) -> i32 {\n %a = arith.constant 6 : i32\n %b = arith.constant 7 : i32\n %p = arith.muli %a, %b : i32\n func.return %p : i32\n}\n\
             func.func @main(%n: i32) {\n %r = func.call @g(%n) : (i32) -> i32\n func.return\n}";
         let mut c = run(src);
-        c.module.target = TargetSpec::new(TargetTriple::new(CpuArch::AArch64, OperatingSystem::Linux));
+        c.module.target =
+            TargetSpec::new(TargetTriple::new(CpuArch::AArch64, OperatingSystem::Linux));
         let capture = StringConsumer::new();
         let consumer: Arc<dyn Consumer> = capture.clone();
         let codes = dark_lang_diagnostics::code_registry();
@@ -771,30 +1040,47 @@ mod tests {
         register_standard(&mut registry);
         let mut manager = PassManager::new();
         manager.set_pipeline(Pipeline::parse("specialize, simplify-instances", &registry).unwrap());
-        assert!(manager.run(&c.ctx, &mut c.module, &consumer, &codes).is_ok());
+        assert!(
+            manager
+                .run(&c.ctx, &mut c.module, &consumer, &codes)
+                .is_ok()
+        );
         let out = text(&c.ctx, &c.module);
         let body = |name: &str| {
             let at = out.find(name).unwrap_or_else(|| panic!("{name} in\n{out}"));
             out[at..].split("\n}").next().unwrap().to_owned()
         };
         let instance = body("func.func @\"g$i32\"");
-        assert!(instance.contains("arith.constant 42") && !instance.contains("arith.muli"), "{instance}");
+        assert!(
+            instance.contains("arith.constant 42") && !instance.contains("arith.muli"),
+            "{instance}"
+        );
         let plain = body("func.func @plain");
-        assert!(plain.contains("arith.muli"), "the round does not walk what was already there: {plain}");
+        assert!(
+            plain.contains("arith.muli"),
+            "the round does not walk what was already there: {plain}"
+        );
         assert!(c.module.instances.is_empty(), "looked at once");
     }
 
     #[test]
     fn the_first_pipeline_alone_leaves_generic_functions_alone() {
         // the first pipeline optimizes without specializing: no instance appears
-        let mut c = run(&format!("{YIELDING}func.func @main(%x: i32) {{\n %p = func.call @mix(%x, %x) : (i32, i32) -> i32\n func.return\n}}"));
-        c.module.target = TargetSpec::new(TargetTriple::new(CpuArch::AArch64, OperatingSystem::Linux));
+        let mut c = run(&format!(
+            "{YIELDING}func.func @main(%x: i32) {{\n %p = func.call @mix(%x, %x) : (i32, i32) -> i32\n func.return\n}}"
+        ));
+        c.module.target =
+            TargetSpec::new(TargetTriple::new(CpuArch::AArch64, OperatingSystem::Linux));
         let capture = StringConsumer::new();
         let consumer: Arc<dyn Consumer> = capture.clone();
         let codes = dark_lang_diagnostics::code_registry();
         let mut manager = PassManager::new();
         manager.set_pipeline(optimize_pipeline());
-        assert!(manager.run(&c.ctx, &mut c.module, &consumer, &codes).is_ok());
+        assert!(
+            manager
+                .run(&c.ctx, &mut c.module, &consumer, &codes)
+                .is_ok()
+        );
         let out = text(&c.ctx, &c.module);
         assert!(!out.contains("mix$") && out.contains("type.if"), "{out}");
     }
@@ -817,7 +1103,10 @@ mod tests {
         register_standard(&mut registry);
         let mut pipeline = Pipeline::parse(STANDARD, &registry).unwrap();
         pipeline.verify_each(&|| Box::new(crate::parser::verify::TypeVerifyPass));
-        assert_eq!(pipeline.describe(), "module(verify-structure, verify-types, simplify, verify-types, specialize, verify-types, simplify-instances, verify-types, verify-dialects)");
+        assert_eq!(
+            pipeline.describe(),
+            "module(verify-structure, verify-types, simplify, verify-types, specialize, verify-types, simplify-instances, verify-types, verify-dialects)"
+        );
     }
 
     /// `simplify` is the two stages in one walk: it must leave what the three left, one after the other.
@@ -834,8 +1123,12 @@ mod tests {
             let mut registry = PassRegistry::new();
             register_standard(&mut registry);
             let mut manager = PassManager::new();
-            manager.set_pipeline(Pipeline::parse(STAGES, &registry).unwrap()).keep_going(true);
-            let ok = manager.run(&c.ctx, &mut c.module, &consumer, &codes).is_ok();
+            manager
+                .set_pipeline(Pipeline::parse(STAGES, &registry).unwrap())
+                .keep_going(true);
+            let ok = manager
+                .run(&c.ctx, &mut c.module, &consumer, &codes)
+                .is_ok();
             (text(&c.ctx, &c.module), flatten(&capture.take()), ok)
         };
         let sources = [
@@ -865,23 +1158,35 @@ mod tests {
     fn a_function_stays_only_on_the_targets_its_attribute_names() {
         let (aarch64, diagnostics, ok) = standard(BY_ATTRIBUTE, CpuArch::AArch64);
         assert!(ok, "{diagnostics}");
-        assert!(aarch64.contains("@f") && !aarch64.contains("@g") && aarch64.contains("@h"), "{aarch64}");
+        assert!(
+            aarch64.contains("@f") && !aarch64.contains("@g") && aarch64.contains("@h"),
+            "{aarch64}"
+        );
 
         let (x86, diagnostics, ok) = standard(BY_ATTRIBUTE, CpuArch::X86_64);
         assert!(ok, "{diagnostics}");
-        assert!(x86.contains("@g") && !x86.contains("@f") && x86.contains("@h"), "{x86}");
+        assert!(
+            x86.contains("@g") && !x86.contains("@f") && x86.contains("@h"),
+            "{x86}"
+        );
 
         // no function for this target is fine, and the assembly of the others is not checked
         let (riscv, diagnostics, ok) = standard(BY_ATTRIBUTE, CpuArch::RiscV64);
         assert!(ok, "{diagnostics}");
-        assert!(!riscv.contains("@f") && !riscv.contains("@g") && riscv.contains("@h"), "{riscv}");
+        assert!(
+            !riscv.contains("@f") && !riscv.contains("@g") && riscv.contains("@h"),
+            "{riscv}"
+        );
     }
 
     #[test]
     fn a_target_attribute_that_cannot_be_answered_is_reported() {
         let src = "func.func @f() #{target = {arch = \"x87\"}} {\n  func.return\n}";
         let (_, diagnostics, ok) = standard(src, CpuArch::X86_64);
-        assert!(!ok && diagnostics.contains("x87 is not a value of the target property arch"), "{diagnostics}");
+        assert!(
+            !ok && diagnostics.contains("x87 is not a value of the target property arch"),
+            "{diagnostics}"
+        );
     }
 
     #[test]
@@ -889,7 +1194,10 @@ mod tests {
         let src = "func.func @gone(%a: i64) -> i64 #{target = {arch = \"aarch64\"}} {\n  func.return %a : i64\n}\n\
             func.func @user(%a: i64) -> i64 {\n  %r = func.call @gone(%a) : (i64) -> i64\n  func.return %r : i64\n}";
         let (_, diagnostics, ok) = standard(src, CpuArch::X86_64);
-        assert!(!ok && diagnostics.contains("the callee @gone does not exist for the target"), "{diagnostics}");
+        assert!(
+            !ok && diagnostics.contains("the callee @gone does not exist for the target"),
+            "{diagnostics}"
+        );
         let (_, diagnostics, ok) = standard(src, CpuArch::AArch64);
         assert!(ok, "{diagnostics}");
     }
@@ -904,11 +1212,17 @@ mod tests {
         let kept = |target: &str| {
             let (text, diagnostics, ok) = standard_for(SRC, target.parse().unwrap());
             assert!(ok, "{target}: {diagnostics}");
-            ["any_of", "avx512", "tensor", "metal"].into_iter().filter(|f| text.contains(&format!("@{f}("))).collect::<Vec<_>>()
+            ["any_of", "avx512", "tensor", "metal"]
+                .into_iter()
+                .filter(|f| text.contains(&format!("@{f}(")))
+                .collect::<Vec<_>>()
         };
         assert_eq!(kept("aarch64-apple-darwin:apple-m4"), ["any_of"]);
         assert_eq!(kept("x86_64-unknown-linux-gnu"), ["any_of"]);
-        assert_eq!(kept("x86_64-unknown-linux-gnu:znver4"), ["any_of", "avx512"]);
+        assert_eq!(
+            kept("x86_64-unknown-linux-gnu:znver4"),
+            ["any_of", "avx512"]
+        );
         assert_eq!(kept("x86_64-pc-windows-msvc:znver4"), ["avx512"]);
         assert_eq!(kept("nvptx64-nvidia-cuda:sm_90"), ["tensor"]);
         assert_eq!(kept("nvptx64-nvidia-cuda:sm_70"), Vec::<&str>::new());

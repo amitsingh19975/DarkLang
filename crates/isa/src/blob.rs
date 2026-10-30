@@ -36,8 +36,7 @@ pub enum BlobError {
 /// load-once use behind a `OnceLock`, where the ISA data lives for the whole
 /// process anyway.
 pub fn load_zlib(zz: &[u8]) -> Result<Isa<'static>, BlobError> {
-    let raw = miniz_oxide::inflate::decompress_to_vec_zlib(zz)
-        .map_err(|_| BlobError::Inflate)?;
+    let raw = miniz_oxide::inflate::decompress_to_vec_zlib(zz).map_err(|_| BlobError::Inflate)?;
     Isa::from_blob(Box::leak(raw.into_boxed_slice()))
 }
 
@@ -74,7 +73,11 @@ impl ImmRange {
     /// The smallest and largest value, scale included.
     pub fn bounds(&self) -> (i128, i128) {
         let n = self.bits as u32;
-        let (lo, hi) = if self.signed { (-(1i128 << (n - 1)), (1i128 << (n - 1)) - 1) } else { (0, (1i128 << n) - 1) };
+        let (lo, hi) = if self.signed {
+            (-(1i128 << (n - 1)), (1i128 << (n - 1)) - 1)
+        } else {
+            (0, (1i128 << n) - 1)
+        };
         (lo << self.scale_log2, hi << self.scale_log2)
     }
     pub fn holds(&self, v: i128) -> bool {
@@ -105,9 +108,12 @@ impl Operand {
     }
     /// Register-class index, for register-kind operands only.
     pub fn reg_class(&self) -> Option<usize> {
-        matches!(self.ty, optype::REGISTER | optype::VECLIST | optype::PREDICATE)
-            .then_some(())
-            .and(usize::try_from(self.class_id).ok())
+        matches!(
+            self.ty,
+            optype::REGISTER | optype::VECLIST | optype::PREDICATE
+        )
+        .then_some(())
+        .and(usize::try_from(self.class_id).ok())
     }
     /// Value-class index, for symbolic operands only (CONDCODE/BARRIER/...).
     pub fn value_class(&self) -> Option<usize> {
@@ -136,7 +142,11 @@ impl Operand {
             2 => true,
             _ => return None,
         };
-        Some(ImmRange { bits: (c & 0x7f) as u8, scale_log2: ((c >> 7) & 7) as u8, signed })
+        Some(ImmRange {
+            bits: (c & 0x7f) as u8,
+            scale_log2: ((c >> 7) & 7) as u8,
+            signed,
+        })
     }
     pub fn has_arrangement(&self, a: u8) -> bool {
         self.arrangement & a != 0
@@ -228,7 +238,7 @@ pub struct Isa<'a> {
 
     // derived lookups
     pub(crate) mnemonic_forms: HashMap<&'a str, Vec<usize>>,
-    valid_reg: HashSet<String>,          // lowercased physical reg names
+    valid_reg: HashSet<String>,           // lowercased physical reg names
     reg_class_sets: Vec<HashSet<String>>, // per class, lowercased
     value_class_sets: Vec<HashSet<&'a str>>,
 }
@@ -371,8 +381,10 @@ impl<'a> Isa<'a> {
             .iter()
             .map(|rc| rc.regs.iter().map(|r| r.to_ascii_lowercase()).collect())
             .collect();
-        let valid_reg: HashSet<String> =
-            reg_class_sets.iter().flat_map(|s| s.iter().cloned()).collect();
+        let valid_reg: HashSet<String> = reg_class_sets
+            .iter()
+            .flat_map(|s| s.iter().cloned())
+            .collect();
         let value_class_sets: Vec<HashSet<&str>> = value_classes
             .iter()
             .map(|vc| vc.values.iter().copied().collect())
@@ -395,7 +407,9 @@ impl<'a> Isa<'a> {
 
     /// All encoding-form indices that share `mnemonic`.
     pub fn forms(&self, mnemonic: &str) -> &[usize] {
-        self.mnemonic_forms.get(mnemonic).map_or(&[], |v| v.as_slice())
+        self.mnemonic_forms
+            .get(mnemonic)
+            .map_or(&[], |v| v.as_slice())
     }
 
     /// Case-insensitive; strips a NEON arrangement suffix (`v0.2d` -> `v0`).
@@ -434,7 +448,9 @@ impl<'a> Isa<'a> {
 
 /// NEON `v<N>` -> the LLVM per-width names `q<N>/d<N>/s<N>/h<N>/b<N>`.
 fn v_aliases(base: &str) -> impl Iterator<Item = String> + '_ {
-    let n = base.strip_prefix('v').filter(|n| n.bytes().all(|c| c.is_ascii_digit()));
+    let n = base
+        .strip_prefix('v')
+        .filter(|n| n.bytes().all(|c| c.is_ascii_digit()));
     ["q", "d", "s", "h", "b"]
         .into_iter()
         .filter_map(move |p| n.map(|n| format!("{p}{n}")))

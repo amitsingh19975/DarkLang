@@ -277,7 +277,10 @@ select_native_simd!();
 // Vector extensions
 // =============================================================================
 
-use crate::{cpu::CpuArch, features::{CpuFeature, get_features}};
+use crate::{
+    cpu::CpuArch,
+    features::{CpuFeature, get_features},
+};
 
 /// The best SIMD capability of a target. Ordered weakest to strongest within a family, so `>=`
 /// works inside one; comparing across families compiles but means nothing.
@@ -305,8 +308,19 @@ pub enum VecExt {
 impl VecExt {
     /// Every extension.
     pub const ALL: &'static [VecExt] = &[
-        VecExt::None, VecExt::Sse2, VecExt::Sse4_2, VecExt::Avx, VecExt::Avx2, VecExt::Avx512F, VecExt::Avx512Bw,
-        VecExt::Neon32, VecExt::Neon, VecExt::Sve, VecExt::Sve2, VecExt::RvV, VecExt::Simd128,
+        VecExt::None,
+        VecExt::Sse2,
+        VecExt::Sse4_2,
+        VecExt::Avx,
+        VecExt::Avx2,
+        VecExt::Avx512F,
+        VecExt::Avx512Bw,
+        VecExt::Neon32,
+        VecExt::Neon,
+        VecExt::Sve,
+        VecExt::Sve2,
+        VecExt::RvV,
+        VecExt::Simd128,
     ];
 
     /// Whether `arch` can have this extension.
@@ -314,9 +328,18 @@ impl VecExt {
         use VecExt::*;
         match self {
             None => true,
-            Sse2 | Sse4_2 | Avx | Avx2 | Avx512F | Avx512Bw => matches!(arch, CpuArch::X86_64 | CpuArch::X86_32),
+            Sse2 | Sse4_2 | Avx | Avx2 | Avx512F | Avx512Bw => {
+                matches!(arch, CpuArch::X86_64 | CpuArch::X86_32)
+            }
             Neon32 | Neon | Sve | Sve2 => {
-                matches!(arch, CpuArch::AArch64 | CpuArch::AArch32 | CpuArch::AArch64Be | CpuArch::AArch32Be | CpuArch::Arm64_32)
+                matches!(
+                    arch,
+                    CpuArch::AArch64
+                        | CpuArch::AArch32
+                        | CpuArch::AArch64Be
+                        | CpuArch::AArch32Be
+                        | CpuArch::Arm64_32
+                )
             }
             RvV => matches!(arch, CpuArch::RiscV64 | CpuArch::RiscV32),
             Simd128 => matches!(arch, CpuArch::Wasm32 | CpuArch::Wasm64),

@@ -125,16 +125,22 @@ impl DominanceInfo {
         use dark_lang_adt::arena::ArenaKey;
         let build = || match module.region(region).kind {
             RegionKind::Graph | RegionKind::Asm => None,
-            RegionKind::SsaCfg | RegionKind::Callable => module.region(region).blocks.first().map(|&entry| {
-                Arc::new(KeyedDomTree::build(entry, |block, out| {
-                    let tail = module.block_tail(block);
-                    if tail.is_valid() {
-                        out.extend(module.op(tail).successors.iter().map(|s| s.block));
-                    }
-                }))
-            }),
+            RegionKind::SsaCfg | RegionKind::Callable => {
+                module.region(region).blocks.first().map(|&entry| {
+                    Arc::new(KeyedDomTree::build(entry, |block, out| {
+                        let tail = module.block_tail(block);
+                        if tail.is_valid() {
+                            out.extend(module.op(tail).successors.iter().map(|s| s.block));
+                        }
+                    }))
+                })
+            }
         };
-        let slots = self.trees.get_or_init(|| (0..module.regions.slots()).map(|_| OnceLock::new()).collect());
+        let slots = self.trees.get_or_init(|| {
+            (0..module.regions.slots())
+                .map(|_| OnceLock::new())
+                .collect()
+        });
         match slots.get(region.index() as usize) {
             Some(slot) => slot.get_or_init(build).clone(),
             // the module grew since the table was sized: build without keeping it
@@ -145,9 +151,21 @@ impl DominanceInfo {
     /// Whether `a` comes before `b` in `block` (they are not the same op).
     fn before(&self, module: &Module, block: BlockId, a: OpId, b: OpId) -> bool {
         use dark_lang_adt::arena::ArenaKey;
-        let position = self.order.position.get_or_init(|| (0..module.ops.slots()).map(|_| AtomicU32::new(NO_POSITION)).collect());
-        let done = self.order.done.get_or_init(|| (0..module.blocks.slots()).map(|_| AtomicBool::new(false)).collect());
-        let (block_slot, a_slot, b_slot) = (block.index() as usize, a.index() as usize, b.index() as usize);
+        let position = self.order.position.get_or_init(|| {
+            (0..module.ops.slots())
+                .map(|_| AtomicU32::new(NO_POSITION))
+                .collect()
+        });
+        let done = self.order.done.get_or_init(|| {
+            (0..module.blocks.slots())
+                .map(|_| AtomicBool::new(false))
+                .collect()
+        });
+        let (block_slot, a_slot, b_slot) = (
+            block.index() as usize,
+            a.index() as usize,
+            b.index() as usize,
+        );
         if block_slot >= done.len() || a_slot >= position.len() || b_slot >= position.len() {
             // the module grew since the tables were sized: walk the block
             let mut seen_a = false;
@@ -165,7 +183,10 @@ impl DominanceInfo {
             }
             done[block_slot].store(true, Ordering::Release);
         }
-        let (a, b) = (position[a_slot].load(Ordering::Relaxed), position[b_slot].load(Ordering::Relaxed));
+        let (a, b) = (
+            position[a_slot].load(Ordering::Relaxed),
+            position[b_slot].load(Ordering::Relaxed),
+        );
         a != NO_POSITION && b != NO_POSITION && a < b
     }
 }
@@ -236,7 +257,8 @@ mod tests {
         let mut blocks = None;
         let mut defined = None;
         b.func("f").arg("c", i1).arg("x", i32).define(|b, a| {
-            let (then, other, join, dead) = (b.block(&[]), b.block(&[]), b.block(&[]), b.block(&[]));
+            let (then, other, join, dead) =
+                (b.block(&[]), b.block(&[]), b.block(&[]), b.block(&[]));
             let in_entry = b.addi(a[1], a[1]);
             b.cond_br(a[0], (then, &[]), (other, &[]));
             b.at(then);
@@ -274,9 +296,15 @@ mod tests {
         let (m, dom) = (&d.built.module, DominanceInfo::default());
         assert!(dom.block_dominates(m, d.entry, d.join));
         assert!(dom.block_dominates(m, d.entry, d.then));
-        assert!(dom.block_dominates(m, d.join, d.join), "a block dominates itself");
+        assert!(
+            dom.block_dominates(m, d.join, d.join),
+            "a block dominates itself"
+        );
         assert!(!dom.block_strictly_dominates(m, d.join, d.join));
-        assert!(!dom.block_dominates(m, d.then, d.join), "the other branch can reach it");
+        assert!(
+            !dom.block_dominates(m, d.then, d.join),
+            "the other branch can reach it"
+        );
         assert!(!dom.block_dominates(m, d.then, d.other));
         assert!(!dom.block_dominates(m, d.join, d.entry));
     }
@@ -314,7 +342,10 @@ mod tests {
         let second = m.op(first).next;
         assert!(dom.properly_dominates(m, first, second));
         assert!(!dom.properly_dominates(m, second, first));
-        assert!(!dom.properly_dominates(m, first, first), "an op is not visible to itself");
+        assert!(
+            !dom.properly_dominates(m, first, first),
+            "an op is not visible to itself"
+        );
     }
 
     #[test]
@@ -340,8 +371,14 @@ mod tests {
             _ => unreachable!(),
         };
         let dom = DominanceInfo::default();
-        assert!(dom.properly_dominates(m, def_op(outside), def_op(inner)), "nested sees outer");
-        assert!(!dom.properly_dominates(m, def_op(inner), def_op(after)), "outer does not see nested");
+        assert!(
+            dom.properly_dominates(m, def_op(outside), def_op(inner)),
+            "nested sees outer"
+        );
+        assert!(
+            !dom.properly_dominates(m, def_op(inner), def_op(after)),
+            "outer does not see nested"
+        );
     }
 
     #[test]
@@ -357,12 +394,19 @@ mod tests {
         let built = b.finish_lenient().0;
         let m = &built.module;
         let find = |name: &str| {
-            m.ops.iter().find(|(_, o)| m.get_string(o.name) == name).map(|(id, _)| id).unwrap()
+            m.ops
+                .iter()
+                .find(|(_, o)| m.get_string(o.name) == name)
+                .map(|(id, _)| id)
+                .unwrap()
         };
         let (a, b_op) = (find("test.a"), find("test.b"));
         let dom = DominanceInfo::default();
         assert!(dom.properly_dominates(m, a, b_op));
-        assert!(dom.properly_dominates(m, b_op, a), "a graph region has no order");
+        assert!(
+            dom.properly_dominates(m, b_op, a),
+            "a graph region has no order"
+        );
         assert!(!dom.properly_dominates(m, a, a));
     }
 
@@ -373,7 +417,9 @@ mod tests {
         let m = &d.built.module;
         let func = m.body_ops(m.root).next().unwrap();
         let mut manager = AnalysisManager::new();
-        let info = manager.get::<DominanceInfo>(m, &d.built.ctx, &InstrumentManager::new(), func).unwrap();
+        let info = manager
+            .get::<DominanceInfo>(m, &d.built.ctx, &InstrumentManager::new(), func)
+            .unwrap();
         assert!(info.block_dominates(m, d.entry, d.join));
     }
 }

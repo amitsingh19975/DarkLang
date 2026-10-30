@@ -31,6 +31,8 @@ mod asm;
 #[cfg(test)]
 mod builder;
 #[cfg(test)]
+mod builder_api;
+#[cfg(test)]
 pub(crate) mod convert;
 #[cfg(test)]
 mod declarative;
@@ -45,11 +47,9 @@ mod grammar;
 #[cfg(test)]
 mod ir;
 #[cfg(test)]
-mod ops;
-#[cfg(test)]
-mod builder_api;
-#[cfg(test)]
 mod lexer;
+#[cfg(test)]
+mod ops;
 #[cfg(test)]
 mod parallel;
 #[cfg(test)]
@@ -183,7 +183,11 @@ impl Parsed {
 #[track_caller]
 pub fn parse_ok(src: &str) -> Parsed {
     let p = parse(src);
-    assert!(p.is_clean(), "unexpected diagnostics for {src:?}:\n{}", p.diagnostics);
+    assert!(
+        p.is_clean(),
+        "unexpected diagnostics for {src:?}:\n{}",
+        p.diagnostics
+    );
     p
 }
 

@@ -7,7 +7,10 @@
 
 use std::sync::Arc;
 
-use crate::parser::{ir::ids::OpId, pass::{Effect, Pass, PassCx, PassResult}};
+use crate::parser::{
+    ir::ids::OpId,
+    pass::{Effect, Pass, PassCx, PassResult},
+};
 
 use crate::parser::{
     passes::{const_fold::ArithFolder, target_eval},
@@ -21,7 +24,10 @@ pub fn simplify() -> PatternPass {
     PatternPass::new("simplify", patterns)
         .with_folder(Arc::new(ArithFolder))
         // every rewrite re-queues what it touches, so one walk reaches the fixpoint
-        .with_config(GreedyConfig { reseed: false, ..GreedyConfig::default() })
+        .with_config(GreedyConfig {
+            reseed: false,
+            ..GreedyConfig::default()
+        })
 }
 
 /// The second round of simplification: [`simplify`], but only on the functions `specialize` made
@@ -45,7 +51,12 @@ impl Pass for OnInstances {
     fn run(&mut self, cx: &mut PassCx<'_>, _target: OpId) -> PassResult {
         let roots: Vec<OpId> = {
             let module = cx.module();
-            module.instances.iter().copied().filter(|&op| module.ops.contains(op)).collect()
+            module
+                .instances
+                .iter()
+                .copied()
+                .filter(|&op| module.ops.contains(op))
+                .collect()
         };
         if roots.is_empty() {
             return Ok(());

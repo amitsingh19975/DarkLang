@@ -1,8 +1,4 @@
-use crate::parser::{
-    analysis::AnalysisSet,
-    ir::ids::OpId,
-    pass::session::PassCx,
-};
+use crate::parser::{analysis::AnalysisSet, ir::ids::OpId, pass::session::PassCx};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PassFailure;

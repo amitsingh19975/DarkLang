@@ -62,7 +62,10 @@ mod interning {
     fn identity_map() {
         let s = store();
         let m = s.identity_map(3);
-        assert_eq!(s.display_map(m).to_string(), "affine.map<(d0, d1, d2) -> (d0, d1, d2)>");
+        assert_eq!(
+            s.display_map(m).to_string(),
+            "affine.map<(d0, d1, d2) -> (d0, d1, d2)>"
+        );
         assert_eq!(m, s.identity_map(3));
     }
 
@@ -111,18 +114,28 @@ mod simplification {
     fn constant_moves_to_the_right() {
         let s = store();
         let x = s.dim(0);
-        assert_eq!(s.add(s.constant(4), x).unwrap(), s.add(x, s.constant(4)).unwrap());
-        assert_eq!(s.mul(s.constant(4), x).unwrap(), s.mul(x, s.constant(4)).unwrap());
+        assert_eq!(
+            s.add(s.constant(4), x).unwrap(),
+            s.add(x, s.constant(4)).unwrap()
+        );
+        assert_eq!(
+            s.mul(s.constant(4), x).unwrap(),
+            s.mul(x, s.constant(4)).unwrap()
+        );
     }
 
     #[test]
     fn constants_reassociate() {
         let s = store();
         let x = s.dim(0);
-        let a = s.add(s.add(x, s.constant(1)).unwrap(), s.constant(2)).unwrap();
+        let a = s
+            .add(s.add(x, s.constant(1)).unwrap(), s.constant(2))
+            .unwrap();
         assert_eq!(a, s.add(x, s.constant(3)).unwrap());
 
-        let m = s.mul(s.mul(x, s.constant(2)).unwrap(), s.constant(3)).unwrap();
+        let m = s
+            .mul(s.mul(x, s.constant(2)).unwrap(), s.constant(3))
+            .unwrap();
         assert_eq!(m, s.mul(x, s.constant(6)).unwrap());
 
         // (x + 1) + y -> (x + y) + 1, and x + (y + 1) too
@@ -145,13 +158,22 @@ mod simplification {
         let s = store();
         let x = s.dim(0);
         let six_x = s.mul(x, s.constant(6)).unwrap();
-        assert_eq!(s.floordiv(six_x, s.constant(3)).unwrap(), s.mul(x, s.constant(2)).unwrap());
-        assert_eq!(s.ceildiv(six_x, s.constant(3)).unwrap(), s.mul(x, s.constant(2)).unwrap());
+        assert_eq!(
+            s.floordiv(six_x, s.constant(3)).unwrap(),
+            s.mul(x, s.constant(2)).unwrap()
+        );
+        assert_eq!(
+            s.ceildiv(six_x, s.constant(3)).unwrap(),
+            s.mul(x, s.constant(2)).unwrap()
+        );
         assert_eq!(s.rem(six_x, s.constant(3)).unwrap(), s.constant(0));
         // 4 does not divide 6: left alone
         assert!(matches!(
             s.expr(s.floordiv(six_x, s.constant(4)).unwrap()),
-            AffineExpr::Binary { op: AffineBinOp::FloorDiv, .. }
+            AffineExpr::Binary {
+                op: AffineBinOp::FloorDiv,
+                ..
+            }
         ));
     }
 
@@ -174,7 +196,10 @@ mod simplification {
         let s = store();
         let x = s.dim(0);
         let inner = s.rem(x, s.constant(8)).unwrap();
-        assert_eq!(s.rem(inner, s.constant(4)).unwrap(), s.rem(x, s.constant(4)).unwrap());
+        assert_eq!(
+            s.rem(inner, s.constant(4)).unwrap(),
+            s.rem(x, s.constant(4)).unwrap()
+        );
         // 8 is not a multiple of 3: kept
         let kept = s.rem(inner, s.constant(3)).unwrap();
         assert_eq!(show(&s, kept), "d0 mod 8 mod 3");
@@ -209,8 +234,15 @@ mod errors {
     #[test]
     fn dimensional_divisor() {
         let s = store();
-        for f in [AffineStore::floordiv, AffineStore::ceildiv, AffineStore::rem] {
-            assert_eq!(f(&s, s.dim(0), s.dim(1)), Err(AffineError::NonAffineDivisor));
+        for f in [
+            AffineStore::floordiv,
+            AffineStore::ceildiv,
+            AffineStore::rem,
+        ] {
+            assert_eq!(
+                f(&s, s.dim(0), s.dim(1)),
+                Err(AffineError::NonAffineDivisor)
+            );
         }
     }
 
@@ -218,7 +250,11 @@ mod errors {
     fn non_positive_constant_divisor() {
         let s = store();
         for d in [0, -1, -8] {
-            for f in [AffineStore::floordiv, AffineStore::ceildiv, AffineStore::rem] {
+            for f in [
+                AffineStore::floordiv,
+                AffineStore::ceildiv,
+                AffineStore::rem,
+            ] {
                 assert_eq!(
                     f(&s, s.dim(0), s.constant(d)),
                     Err(AffineError::NonPositiveDivisor(d))
@@ -241,17 +277,32 @@ mod errors {
         let d1 = s.dim(1);
         assert_eq!(
             s.make_map(1, 0, [d1]),
-            Err(AffineError::OutOfRange { kind: "dimension", pos: 1, arity: 1 })
+            Err(AffineError::OutOfRange {
+                kind: "dimension",
+                pos: 1,
+                arity: 1
+            })
         );
         assert_eq!(
             s.make_map(1, 1, [s.symbol(1)]),
-            Err(AffineError::OutOfRange { kind: "symbol", pos: 1, arity: 1 })
+            Err(AffineError::OutOfRange {
+                kind: "symbol",
+                pos: 1,
+                arity: 1
+            })
         );
         assert_eq!(
             s.make_set(0, 0, [(s.dim(0), false)]),
-            Err(AffineError::OutOfRange { kind: "dimension", pos: 0, arity: 0 })
+            Err(AffineError::OutOfRange {
+                kind: "dimension",
+                pos: 0,
+                arity: 0
+            })
         );
-        assert!(s.make_map(2, 1, [s.add(s.dim(1), s.symbol(0)).unwrap()]).is_ok());
+        assert!(
+            s.make_map(2, 1, [s.add(s.dim(1), s.symbol(0)).unwrap()])
+                .is_ok()
+        );
     }
 
     #[test]
@@ -260,7 +311,10 @@ mod errors {
         let c = s.dim(0);
         assert_eq!(
             s.make_set_parts(1, 0, &[c, c], &[true]),
-            Err(AffineError::ConstraintFlagMismatch { constraints: 2, flags: 1 })
+            Err(AffineError::ConstraintFlagMismatch {
+                constraints: 2,
+                flags: 1
+            })
         );
         assert!(s.make_set_parts(1, 0, &[c], &[true]).is_ok());
     }
@@ -268,7 +322,11 @@ mod errors {
     #[test]
     fn errors_have_readable_messages() {
         assert!(AffineError::NonAffineMul.to_string().contains("not affine"));
-        assert!(AffineError::NonPositiveDivisor(-2).to_string().contains("-2"));
+        assert!(
+            AffineError::NonPositiveDivisor(-2)
+                .to_string()
+                .contains("-2")
+        );
     }
 }
 
@@ -293,7 +351,10 @@ mod printing {
         assert_eq!(show(&s, s.add(d0, s.constant(3)).unwrap()), "d0 + 3");
         let two_s0 = s.mul(s0, s.constant(2)).unwrap();
         assert_eq!(show(&s, s.sub(d0, two_s0).unwrap()), "d0 - s0 * 2");
-        assert_eq!(show(&s, s.add(s.add(d0, d1).unwrap(), s0).unwrap()), "d0 + d1 + s0");
+        assert_eq!(
+            show(&s, s.add(s.add(d0, d1).unwrap(), s0).unwrap()),
+            "d0 + d1 + s0"
+        );
     }
 
     #[test]
@@ -301,23 +362,41 @@ mod printing {
         let s = store();
         let (d0, d1, s0) = (s.dim(0), s.dim(1), s.symbol(0));
         let sum = s.add(d0, d1).unwrap();
-        assert_eq!(show(&s, s.mul(sum, s.constant(2)).unwrap()), "(d0 + d1) * 2");
-        assert_eq!(show(&s, s.floordiv(sum, s.constant(2)).unwrap()), "(d0 + d1) floordiv 2");
+        assert_eq!(
+            show(&s, s.mul(sum, s.constant(2)).unwrap()),
+            "(d0 + d1) * 2"
+        );
+        assert_eq!(
+            show(&s, s.floordiv(sum, s.constant(2)).unwrap()),
+            "(d0 + d1) floordiv 2"
+        );
         // product on the right of a sum needs no parentheses, a sum on the right does
         let prod = s.mul(d1, s.constant(4)).unwrap();
         assert_eq!(show(&s, s.add(d0, prod).unwrap()), "d0 + d1 * 4");
-        assert_eq!(show(&s, s.add(d0, s.add(d1, s0).unwrap()).unwrap()), "d0 + (d1 + s0)");
+        assert_eq!(
+            show(&s, s.add(d0, s.add(d1, s0).unwrap()).unwrap()),
+            "d0 + (d1 + s0)"
+        );
         // right operand of a strong operator that is itself binary keeps its parentheses
         let sym_prod = s.mul(s0, s.constant(2)).unwrap();
-        assert_eq!(show(&s, s.floordiv(d0, sym_prod).unwrap()), "d0 floordiv (s0 * 2)");
+        assert_eq!(
+            show(&s, s.floordiv(d0, sym_prod).unwrap()),
+            "d0 floordiv (s0 * 2)"
+        );
     }
 
     #[test]
     fn division_keywords() {
         let s = store();
         let d0 = s.dim(0);
-        assert_eq!(show(&s, s.floordiv(d0, s.constant(4)).unwrap()), "d0 floordiv 4");
-        assert_eq!(show(&s, s.ceildiv(d0, s.constant(4)).unwrap()), "d0 ceildiv 4");
+        assert_eq!(
+            show(&s, s.floordiv(d0, s.constant(4)).unwrap()),
+            "d0 floordiv 4"
+        );
+        assert_eq!(
+            show(&s, s.ceildiv(d0, s.constant(4)).unwrap()),
+            "d0 ceildiv 4"
+        );
         assert_eq!(show(&s, s.rem(d0, s.constant(4)).unwrap()), "d0 mod 4");
     }
 
@@ -346,9 +425,15 @@ mod printing {
     #[test]
     fn map_without_symbols_or_results() {
         let s = store();
-        assert_eq!(s.display_map(s.make_map(0, 0, []).unwrap()).to_string(), "affine.map<() -> ()>");
+        assert_eq!(
+            s.display_map(s.make_map(0, 0, []).unwrap()).to_string(),
+            "affine.map<() -> ()>"
+        );
         let c = s.constant(7);
-        assert_eq!(s.display_map(s.make_map(1, 0, [c]).unwrap()).to_string(), "affine.map<(d0) -> (7)>");
+        assert_eq!(
+            s.display_map(s.make_map(1, 0, [c]).unwrap()).to_string(),
+            "affine.map<(d0) -> (7)>"
+        );
     }
 
     #[test]
@@ -374,7 +459,13 @@ mod evaluation {
         let f = s.floordiv(d0, s.constant(3)).unwrap();
         let c = s.ceildiv(d0, s.constant(3)).unwrap();
         let m = s.rem(d0, s.constant(3)).unwrap();
-        for (x, floor, ceil, rem) in [(7, 2, 3, 1), (-7, -3, -2, 2), (6, 2, 2, 0), (-6, -2, -2, 0), (0, 0, 0, 0)] {
+        for (x, floor, ceil, rem) in [
+            (7, 2, 3, 1),
+            (-7, -3, -2, 2),
+            (6, 2, 2, 0),
+            (-6, -2, -2, 0),
+            (0, 0, 0, 0),
+        ] {
             assert_eq!(s.eval(f, &[x], &[]), Some(floor), "floordiv {x}");
             assert_eq!(s.eval(c, &[x], &[]), Some(ceil), "ceildiv {x}");
             assert_eq!(s.eval(m, &[x], &[]), Some(rem), "mod {x}");
@@ -443,7 +534,11 @@ mod property {
     /// Symbolic-or-constant expression (legal as a multiplier or divisor).
     fn gen_sym(r: &mut Rng, depth: u32, positive: bool) -> Ast {
         match r.below(if depth == 0 { 2 } else { 3 }) {
-            0 => Ast::C(if positive { 1 + r.below(6) as i64 } else { r.below(11) as i64 - 5 }),
+            0 => Ast::C(if positive {
+                1 + r.below(6) as i64
+            } else {
+                r.below(11) as i64 - 5
+            }),
             1 => Ast::S(r.below(2) as u32),
             _ => Ast::Add(
                 Box::new(gen_sym(r, depth - 1, positive)),
@@ -547,7 +642,10 @@ mod property {
                 }
             }
         }
-        assert!(built > 2000, "generator too restrictive: built {built}, skipped {skipped}");
+        assert!(
+            built > 2000,
+            "generator too restrictive: built {built}, skipped {skipped}"
+        );
     }
 
     #[test]
@@ -583,10 +681,12 @@ fn affine_attr(p: &Parsed) -> NodeId {
 fn canon(src: &str) -> Result<String, ElabError> {
     let p = parse_ok(&format!("#a = #{src};"));
     let store = store();
-    Ok(match elaborate_attr(&p.cst, &p.buf, &store, affine_attr(&p))? {
-        AffineAttr::Map(m) => store.display_map(m).to_string(),
-        AffineAttr::Set(s) => store.display_set(s).to_string(),
-    })
+    Ok(
+        match elaborate_attr(&p.cst, &p.buf, &store, affine_attr(&p))? {
+            AffineAttr::Map(m) => store.display_map(m).to_string(),
+            AffineAttr::Set(s) => store.display_set(s).to_string(),
+        },
+    )
 }
 
 #[track_caller]
@@ -719,21 +819,48 @@ mod elaboration {
 
     #[test]
     fn expressions_simplify() {
-        becomes("affine.map<(d0) -> (d0 * 1 + 0)>", "affine.map<(d0) -> (d0)>");
-        becomes("affine.map<(d0) -> (d0 + 1 + 2)>", "affine.map<(d0) -> (d0 + 3)>");
-        becomes("affine.map<(d0) -> (d0 - 1 - 2)>", "affine.map<(d0) -> (d0 - 3)>");
+        becomes(
+            "affine.map<(d0) -> (d0 * 1 + 0)>",
+            "affine.map<(d0) -> (d0)>",
+        );
+        becomes(
+            "affine.map<(d0) -> (d0 + 1 + 2)>",
+            "affine.map<(d0) -> (d0 + 3)>",
+        );
+        becomes(
+            "affine.map<(d0) -> (d0 - 1 - 2)>",
+            "affine.map<(d0) -> (d0 - 3)>",
+        );
         becomes("affine.map<(d0) -> ((d0))>", "affine.map<(d0) -> (d0)>");
-        becomes("affine.map<(d0) -> (2 + 3 * 4)>", "affine.map<(d0) -> (14)>");
-        becomes("affine.map<(d0) -> (d0 * 6 floordiv 3)>", "affine.map<(d0) -> (d0 * 2)>");
+        becomes(
+            "affine.map<(d0) -> (2 + 3 * 4)>",
+            "affine.map<(d0) -> (14)>",
+        );
+        becomes(
+            "affine.map<(d0) -> (d0 * 6 floordiv 3)>",
+            "affine.map<(d0) -> (d0 * 2)>",
+        );
         becomes("affine.map<(d0) -> (-d0)>", "affine.map<(d0) -> (d0 * -1)>");
-        becomes("affine.map<(d0, d1) -> (d1 - d0)>", "affine.map<(d0, d1) -> (d1 - d0)>");
+        becomes(
+            "affine.map<(d0, d1) -> (d1 - d0)>",
+            "affine.map<(d0, d1) -> (d1 - d0)>",
+        );
     }
 
     #[test]
     fn precedence_and_associativity() {
-        becomes("affine.map<(d0, d1) -> (d0 + d1 * 2)>", "affine.map<(d0, d1) -> (d0 + d1 * 2)>");
-        becomes("affine.map<(d0, d1) -> ((d0 + d1) * 2)>", "affine.map<(d0, d1) -> ((d0 + d1) * 2)>");
-        becomes("affine.map<(d0) -> (d0 + 8 floordiv 4)>", "affine.map<(d0) -> (d0 + 2)>");
+        becomes(
+            "affine.map<(d0, d1) -> (d0 + d1 * 2)>",
+            "affine.map<(d0, d1) -> (d0 + d1 * 2)>",
+        );
+        becomes(
+            "affine.map<(d0, d1) -> ((d0 + d1) * 2)>",
+            "affine.map<(d0, d1) -> ((d0 + d1) * 2)>",
+        );
+        becomes(
+            "affine.map<(d0) -> (d0 + 8 floordiv 4)>",
+            "affine.map<(d0) -> (d0 + 2)>",
+        );
         // `a floordiv b * c` is `(a floordiv b) * c`, not `a floordiv (b * c)`
         becomes(
             "affine.map<(d0) -> (d0 floordiv 2 * 3)>",
@@ -743,10 +870,22 @@ mod elaboration {
 
     #[test]
     fn constraint_forms_normalise_to_zero_comparisons() {
-        becomes("affine.set<(d0) : (d0 >= 5)>", "affine.set<(d0) : (d0 - 5 >= 0)>");
-        becomes("affine.set<(d0, d1) : (d0 <= d1)>", "affine.set<(d0, d1) : (d1 - d0 >= 0)>");
-        becomes("affine.set<(d0) : (d0 == 3)>", "affine.set<(d0) : (d0 - 3 == 0)>");
-        becomes("affine.set<(d0) : (5 >= d0)>", "affine.set<(d0) : (d0 * -1 + 5 >= 0)>");
+        becomes(
+            "affine.set<(d0) : (d0 >= 5)>",
+            "affine.set<(d0) : (d0 - 5 >= 0)>",
+        );
+        becomes(
+            "affine.set<(d0, d1) : (d0 <= d1)>",
+            "affine.set<(d0, d1) : (d1 - d0 >= 0)>",
+        );
+        becomes(
+            "affine.set<(d0) : (d0 == 3)>",
+            "affine.set<(d0) : (d0 - 3 == 0)>",
+        );
+        becomes(
+            "affine.set<(d0) : (5 >= d0)>",
+            "affine.set<(d0) : (d0 * -1 + 5 >= 0)>",
+        );
     }
 
     #[test]
@@ -791,7 +930,8 @@ mod elaboration {
     fn evaluates_after_elaboration() {
         let s = store();
         let p = parse_ok("#a = #affine.map<(i, j)[n] -> (i * n + j, j floordiv 2)>;");
-        let AffineAttr::Map(m) = elaborate_attr(&p.cst, &p.buf, &s, affine_attr(&p)).unwrap() else {
+        let AffineAttr::Map(m) = elaborate_attr(&p.cst, &p.buf, &s, affine_attr(&p)).unwrap()
+        else {
             panic!("a map")
         };
         assert_eq!(s.eval_map(m, &[3, 5], &[10]), Some(vec![35, 2]));
@@ -801,7 +941,8 @@ mod elaboration {
     fn set_membership_after_elaboration() {
         let s = store();
         let p = parse_ok("#a = #affine.set<(i)[n] : (i >= 0, n - i - 1 >= 0)>;");
-        let AffineAttr::Set(set) = elaborate_attr(&p.cst, &p.buf, &s, affine_attr(&p)).unwrap() else {
+        let AffineAttr::Set(set) = elaborate_attr(&p.cst, &p.buf, &s, affine_attr(&p)).unwrap()
+        else {
             panic!("a set")
         };
         assert_eq!(s.set_contains(set, &[0], &[4]), Some(true));
@@ -881,7 +1022,16 @@ mod elaboration_errors {
         assert!(p.has_error);
         let s = store();
         let r = elaborate_attr(&p.cst, &p.buf, &s, affine_attr(&p));
-        assert!(matches!(r, Err(ElabError { kind: ElabErrorKind::Malformed, .. })), "{r:?}");
+        assert!(
+            matches!(
+                r,
+                Err(ElabError {
+                    kind: ElabErrorKind::Malformed,
+                    ..
+                })
+            ),
+            "{r:?}"
+        );
     }
 }
 

@@ -14,19 +14,21 @@
 use std::cell::{Cell, RefCell};
 
 use ahash::AHashMap;
+use dark_lang_common::index::Index;
+use dark_lang_diagnostics::errors::diganostic_error::{
+    OperandTypeMismatch, ResultArityMismatch, ResultTypeMismatch, ReturnArityMismatch,
+    ReturnDeclaredHere, ReturnTypeMismatch, TraitNotGuaranteed, TypeMismatch,
+    UnexpectedOperandCount, UntypedValue,
+};
 use dark_lang_diagnostics::{
     basic::{Applicability, Confidence},
     errors::Diag,
 };
-use dark_lang_diagnostics::errors::diganostic_error::{
-    OperandTypeMismatch, ResultArityMismatch, ResultTypeMismatch, ReturnArityMismatch, ReturnTypeMismatch,
-    TraitNotGuaranteed, TypeMismatch, UnexpectedOperandCount, UntypedValue, ReturnDeclaredHere,
-};
-use dark_lang_common::index::Index;
 use rayon::prelude::*;
 
 use crate::parser::{
     declarative::{Arity, Constraint, OpSpec, TypeRule},
+    dialects::typedef::guard::{effective_constraint, innermost_arm},
     ir::{
         attr::AttrValue,
         context::Context,
@@ -37,11 +39,7 @@ use crate::parser::{
         types::{Bindings, GenericVar, Type, subst},
     },
     pass::{Effect, Pass, PassCx, PassFailure, PassResult},
-    dialects::typedef::guard::{effective_constraint, innermost_arm},
-    verify::{
-        VerifyCx, VerifyOptions,
-        dialect::group_by_dialect,
-    },
+    verify::{VerifyCx, VerifyOptions, dialect::group_by_dialect},
 };
 
 /// What a type check found, before it is reported: the same check serves a function as written
@@ -85,7 +83,14 @@ pub enum Exact {
 
 impl<'a> TypeEnv<'a> {
     pub fn new(module: &'a Module, ctx: &'a Context, bindings: Option<&'a Bindings>) -> Self {
-        TypeEnv { module, ctx, bindings, current: Cell::new(OpId::INVALID), collecting: Cell::new(false), needs: RefCell::new(None) }
+        TypeEnv {
+            module,
+            ctx,
+            bindings,
+            current: Cell::new(OpId::INVALID),
+            collecting: Cell::new(false),
+            needs: RefCell::new(None),
+        }
     }
 
     /// The op the checks that follow are about.
@@ -107,7 +112,9 @@ impl<'a> TypeEnv<'a> {
     fn record(&self, constraint: Constraint, ty: TypeId) {
         let mut needs = self.needs.borrow_mut();
         let Some(needs) = needs.as_mut() else { return };
-        let Some(Type::Generic(var)) = self.ctx.get_type(element(self.ctx, ty)) else { return };
+        let Some(Type::Generic(var)) = self.ctx.get_type(element(self.ctx, ty)) else {
+            return;
+        };
         let (kinds, exact, word) = match constraint {
             Constraint::IntLike => (INT, None, "integer"),
             Constraint::FloatLike => (FLOAT, None, "float"),
@@ -116,7 +123,14 @@ impl<'a> TypeEnv<'a> {
             _ => return,
         };
         let op = self.current.get();
-        needs.push(Need { var: *var, op, arm: innermost_arm(self.module, op), kinds, exact, word });
+        needs.push(Need {
+            var: *var,
+            op,
+            arm: innermost_arm(self.module, op),
+            kinds,
+            exact,
+            word,
+        });
     }
 
     /// `ty` with the parameters this environment binds replaced by their types.
@@ -133,7 +147,8 @@ impl<'a> TypeEnv<'a> {
     /// How a type reads in a message.
     pub fn show(&self, ty: TypeId) -> String {
         let mut out = String::new();
-        let _ = crate::parser::ir::dumper::Writer::new(&mut out).write_type(self.ctx, self.module, ty);
+        let _ =
+            crate::parser::ir::dumper::Writer::new(&mut out).write_type(self.ctx, self.module, ty);
         out
     }
 
@@ -158,8 +173,14 @@ impl<'a> TypeEnv<'a> {
     }
 
     fn answer(&self, constraint: Constraint, ty: TypeId) -> Satisfaction {
-        if let Some(yes) = crate::parser::declarative::shape::structural(constraint, self.ctx.get_type(ty)) {
-            return if yes { Satisfaction::Yes } else { Satisfaction::No };
+        if let Some(yes) =
+            crate::parser::declarative::shape::structural(constraint, self.ctx.get_type(ty))
+        {
+            return if yes {
+                Satisfaction::Yes
+            } else {
+                Satisfaction::No
+            };
         }
         // the common case first, with no table and no search for what a parameter is known to be:
         // a type that is not a parameter answers from its own kind
@@ -181,7 +202,11 @@ impl<'a> TypeEnv<'a> {
                 Constraint::Index => index,
                 _ => true,
             };
-            return if yes { Satisfaction::Yes } else { Satisfaction::No };
+            return if yes {
+                Satisfaction::Yes
+            } else {
+                Satisfaction::No
+            };
         }
 
         let table = self.ctx.extension::<TraitTable>();
@@ -204,14 +229,22 @@ impl<'a> TypeEnv<'a> {
     /// The finding for an operand of `ty` that `constraint` does not accept: a bounded parameter
     /// is told what its bound lacks, anything else what was expected. None when it is accepted
     /// (or not known yet).
-    pub fn constraint_diag(&self, constraint: Constraint, ty: TypeId, operand: &str, op_name: &str) -> Option<Diag> {
+    pub fn constraint_diag(
+        &self,
+        constraint: Constraint,
+        ty: TypeId,
+        operand: &str,
+        op_name: &str,
+    ) -> Option<Diag> {
         if self.satisfies(constraint, ty) != Satisfaction::No {
             return None;
         }
         if let Some(Type::Generic(var)) = self.ctx.get_type(element(self.ctx, ty)) {
-            if let (Some(name), Some(declared), Some(needed)) =
-                (generic_param_name(self.ctx, self.module, *var), self.declared(*var), constraint.trait_word())
-            {
+            if let (Some(name), Some(declared), Some(needed)) = (
+                generic_param_name(self.ctx, self.module, *var),
+                self.declared(*var),
+                constraint.trait_word(),
+            ) {
                 return Some(TraitNotGuaranteed::diag(name, op_name, needed, &declared));
             }
         }
@@ -219,7 +252,12 @@ impl<'a> TypeEnv<'a> {
         if let Some(diag) = constraint.custom_diag(&shown) {
             return Some(diag);
         }
-        Some(OperandTypeMismatch::diag(operand, op_name, constraint.describe(), &shown))
+        Some(OperandTypeMismatch::diag(
+            operand,
+            op_name,
+            constraint.describe(),
+            &shown,
+        ))
     }
 }
 
@@ -246,7 +284,9 @@ pub trait TypeVerify: Send + Sync {
 pub fn op_findings(env: &TypeEnv<'_>, op: OpId, out: &mut Vec<Finding>) {
     env.current.set(op);
     let data = env.module.op(op);
-    let Some(dialect) = env.module.resolve_dialect(env.ctx, data.dialect) else { return };
+    let Some(dialect) = env.module.resolve_dialect(env.ctx, data.dialect) else {
+        return;
+    };
     if let Some(spec) = dialect.op_spec(env.module.get_string(data.name)) {
         spec_findings(env, op, spec, out);
     }
@@ -284,20 +324,28 @@ impl Pass for TypeVerifyPass {
         let (groups, total) = group_by_dialect(module, target);
         let parallel = total >= PAR_MIN;
         for (id, ops) in &groups {
-            let Some(dialect) = module.resolve_dialect(ctx, *id) else { continue };
+            let Some(dialect) = module.resolve_dialect(ctx, *id) else {
+                continue;
+            };
             let verifier = dialect.as_type_verifier();
             let check = |chunk: &[OpId]| {
                 // one per chunk: it records as it checks, so threads do not share it
                 let env = TypeEnv::new(module, ctx, None);
                 // what to do for each op name met, found once, not once per op
-                let mut by_name: AHashMap<dark_lang_common::value_store::StringLiteralId, (Option<&'static OpSpec>, bool)> = AHashMap::new();
+                let mut by_name: AHashMap<
+                    dark_lang_common::value_store::StringLiteralId,
+                    (Option<&'static OpSpec>, bool),
+                > = AHashMap::new();
                 for &op in chunk {
                     env.current_op(op);
                     check_defined(&vcx, op);
                     let name = module.op(op).name;
                     let &mut (spec, finds) = by_name.entry(name).or_insert_with(|| {
                         let text = module.get_string(name);
-                        (dialect.op_spec(text), verifier.is_some_and(|v| v.checks_op(text)))
+                        (
+                            dialect.op_spec(text),
+                            verifier.is_some_and(|v| v.checks_op(text)),
+                        )
                     });
                     if spec.is_none() && !finds {
                         continue;
@@ -326,7 +374,11 @@ impl Pass for TypeVerifyPass {
             }
         }
 
-        if vcx.diagnostics().error_count() > before { Err(PassFailure) } else { Ok(()) }
+        if vcx.diagnostics().error_count() > before {
+            Err(PassFailure)
+        } else {
+            Ok(())
+        }
     }
 }
 
@@ -358,7 +410,11 @@ fn untyped(cx: &VerifyCx<'_>, op: OpId, value: crate::parser::ir::ids::ValueId) 
     let module = cx.module();
     let v = module.value(value);
     if cx.ctx().is_pending(v.ty) {
-        let name = if v.name.is_valid() { format!("%{}", module.get_ident(v.name)) } else { "this value".to_owned() };
+        let name = if v.name.is_valid() {
+            format!("%{}", module.get_ident(v.name))
+        } else {
+            "this value".to_owned()
+        };
         cx.diagnostics().error_at(op, UntypedValue::diag(&name));
     }
 }
@@ -368,7 +424,9 @@ fn untyped(cx: &VerifyCx<'_>, op: OpId, value: crate::parser::ir::ids::ValueId) 
 /// The element type of a shaped type, or the type itself.
 fn element(ctx: &Context, ty: TypeId) -> TypeId {
     match ctx.get_type(ty) {
-        Some(Type::Vector { elem, .. }) | Some(Type::Tensor { elem, .. }) | Some(Type::Memref { elem, .. }) => *elem,
+        Some(Type::Vector { elem, .. })
+        | Some(Type::Tensor { elem, .. })
+        | Some(Type::Memref { elem, .. }) => *elem,
         _ => ty,
     }
 }
@@ -378,7 +436,11 @@ pub fn bool_like(ctx: &Context, ty: TypeId) -> TypeId {
     let i1 = ctx.intern_type(Type::Integer(1));
     match ctx.get_type(ty).cloned() {
         Some(Type::Vector { dims, .. }) => ctx.intern_type(Type::Vector { elem: i1, dims }),
-        Some(Type::Tensor { dims, attrs, .. }) => ctx.intern_type(Type::Tensor { elem: i1, dims, attrs }),
+        Some(Type::Tensor { dims, attrs, .. }) => ctx.intern_type(Type::Tensor {
+            elem: i1,
+            dims,
+            attrs,
+        }),
         _ => i1,
     }
 }
@@ -390,7 +452,8 @@ fn spec_findings(env: &TypeEnv<'_>, op: OpId, spec: &OpSpec, out: &mut Vec<Findi
 
     // the operands, split between the entries of the description
     let ty_of = |i: usize| env.ty(data.operands[i].value);
-    let mut entries: smallvec::SmallVec<[(&str, std::ops::Range<usize>, Constraint); 3]> = smallvec::SmallVec::new();
+    let mut entries: smallvec::SmallVec<[(&str, std::ops::Range<usize>, Constraint); 3]> =
+        smallvec::SmallVec::new();
     let mut at = 0usize;
     let fixed: usize = spec
         .operands
@@ -401,9 +464,16 @@ fn spec_findings(env: &TypeEnv<'_>, op: OpId, spec: &OpSpec, out: &mut Vec<Findi
             Arity::Variadic => 0,
         })
         .sum();
-    let variadic = spec.operands.iter().any(|o| matches!(o.arity, Arity::Variadic));
+    let variadic = spec
+        .operands
+        .iter()
+        .any(|o| matches!(o.arity, Arity::Variadic));
     if (!variadic && data.operands.len() != fixed) || data.operands.len() < fixed {
-        report(UnexpectedOperandCount::diag(spec.name, &fixed.to_string(), data.operands.len()));
+        report(UnexpectedOperandCount::diag(
+            spec.name,
+            &fixed.to_string(),
+            data.operands.len(),
+        ));
         return;
     }
     for o in spec.operands {
@@ -424,9 +494,15 @@ fn spec_findings(env: &TypeEnv<'_>, op: OpId, spec: &OpSpec, out: &mut Vec<Findi
             for i in range.clone() {
                 let ty = ty_of(i);
                 // the name of the operand is built only when there is something to say about it
-                let label = || crate::parser::utils::operand_label(module, data.operands[i].value, i);
+                let label =
+                    || crate::parser::utils::operand_label(module, data.operands[i].value, i);
                 if ty != first {
-                    report(OperandTypeMismatch::diag(&label(), spec.name, &env.show(first), &env.show(ty)));
+                    report(OperandTypeMismatch::diag(
+                        &label(),
+                        spec.name,
+                        &env.show(first),
+                        &env.show(ty),
+                    ));
                 } else if env.satisfies(*constraint, ty) == Satisfaction::No {
                     if let Some(diag) = env.constraint_diag(*constraint, ty, &label(), spec.name) {
                         report(diag);
@@ -439,11 +515,26 @@ fn spec_findings(env: &TypeEnv<'_>, op: OpId, spec: &OpSpec, out: &mut Vec<Findi
 
     // the results follow from the operands
     if data.results.len() != spec.results.len() {
-        report(ResultArityMismatch::diag(spec.name, data.results.len(), spec.results.len()));
+        report(ResultArityMismatch::diag(
+            spec.name,
+            data.results.len(),
+            spec.results.len(),
+        ));
         return;
     }
-    let result_ty = |name: &str| spec.results.iter().position(|r| r.name == name).map(|i| env.ty(data.results[i].0));
-    let named = |name: &str| types.iter().find(|(n, _)| *n == name).and_then(|(_, t)| *t).or_else(|| result_ty(name));
+    let result_ty = |name: &str| {
+        spec.results
+            .iter()
+            .position(|r| r.name == name)
+            .map(|i| env.ty(data.results[i].0))
+    };
+    let named = |name: &str| {
+        types
+            .iter()
+            .find(|(n, _)| *n == name)
+            .and_then(|(_, t)| *t)
+            .or_else(|| result_ty(name))
+    };
     for (i, r) in spec.results.iter().enumerate() {
         let actual = env.ty(data.results[i].0);
         let expected = match r.ty {
@@ -457,9 +548,16 @@ fn spec_findings(env: &TypeEnv<'_>, op: OpId, spec: &OpSpec, out: &mut Vec<Findi
         };
         if let Some(expected) = expected {
             if expected != actual {
-                report(ResultTypeMismatch::diag(i, spec.name, &env.show(expected), &env.show(actual)));
+                report(ResultTypeMismatch::diag(
+                    i,
+                    spec.name,
+                    &env.show(expected),
+                    &env.show(actual),
+                ));
             }
-        } else if r.constraint != Constraint::Any && env.satisfies(r.constraint, actual) == Satisfaction::No {
+        } else if r.constraint != Constraint::Any
+            && env.satisfies(r.constraint, actual) == Satisfaction::No
+        {
             // a result type the format writes, which its constraint does not accept
             let shown = env.show(actual);
             report(r.constraint.custom_diag(&shown).unwrap_or_else(|| {
@@ -471,11 +569,19 @@ fn spec_findings(env: &TypeEnv<'_>, op: OpId, spec: &OpSpec, out: &mut Vec<Findi
     // the types the op names that belong to no value
     for attr in spec.type_attrs {
         let key = module.attr_key(attr.attr);
-        let Some(AttrValue::Dict(items, _)) = ctx.get_attr(data.attrs) else { continue };
-        let Some((_, value)) = items.iter().find(|(k, _)| *k == key) else { continue };
-        let Some(AttrValue::Type(ty, _)) = ctx.get_attr(*value) else { continue };
+        let Some(AttrValue::Dict(items, _)) = ctx.get_attr(data.attrs) else {
+            continue;
+        };
+        let Some((_, value)) = items.iter().find(|(k, _)| *k == key) else {
+            continue;
+        };
+        let Some(AttrValue::Type(ty, _)) = ctx.get_attr(*value) else {
+            continue;
+        };
         let ty = env.resolve(*ty);
-        if attr.constraint != Constraint::Any && env.satisfies(attr.constraint, ty) == Satisfaction::No {
+        if attr.constraint != Constraint::Any
+            && env.satisfies(attr.constraint, ty) == Satisfaction::No
+        {
             let shown = env.show(ty);
             report(attr.constraint.custom_diag(&shown).unwrap_or_else(|| {
                 TypeMismatch::diag("the type", spec.name, &shown, attr.constraint.describe())
@@ -503,9 +609,13 @@ pub fn declared_returns_with(
     if !module.ops.contains(r.parent) {
         return None;
     }
-    let AttrValue::Dict(items, _) = ctx.get_attr(module.op(r.parent).attrs)? else { return None };
+    let AttrValue::Dict(items, _) = ctx.get_attr(module.op(r.parent).attrs)? else {
+        return None;
+    };
     let (_, value) = items.iter().find(|(k, _)| *k == key)?;
-    let AttrValue::Type(ty, _) = ctx.get_attr(*value)? else { return None };
+    let AttrValue::Type(ty, _) = ctx.get_attr(*value)? else {
+        return None;
+    };
     match ctx.get_type(*ty)? {
         Type::Func(sig) => Some(sig.outputs.to_vec()),
         _ => None,
@@ -514,12 +624,23 @@ pub fn declared_returns_with(
 
 /// An edit replacing the source text of a recorded token span with `text`; none when the IR was
 /// not read from text.
-fn replace_fix(module: &Module, span: crate::parser::ir::loc::TokenSpanIndex, text: &str, description: String) -> Option<dark_lang_diagnostics::basic::Fix> {
+fn replace_fix(
+    module: &Module,
+    span: crate::parser::ir::loc::TokenSpanIndex,
+    text: &str,
+    description: String,
+) -> Option<dark_lang_diagnostics::basic::Fix> {
     if !span.is_valid() {
         return None;
     }
     let tokens = module.get_token_span(span);
-    crate::parser::utils::replace_tokens_fix(module, tokens.start_index(), tokens.end_index(), text, description)
+    crate::parser::utils::replace_tokens_fix(
+        module,
+        tokens.start_index(),
+        tokens.end_index(),
+        text,
+        description,
+    )
 }
 
 /// A `return`-like op `op` (`func.return`) against the function body it is in: how many values and
@@ -530,24 +651,40 @@ pub fn check_return(cx: &VerifyCx<'_>, op: OpId) {
 }
 
 /// [`check_return`] with the key of `function_type` already interned.
-pub fn check_return_with(cx: &VerifyCx<'_>, op: OpId, function_type: dark_lang_common::value_store::StringLiteralId) {
+pub fn check_return_with(
+    cx: &VerifyCx<'_>,
+    op: OpId,
+    function_type: dark_lang_common::value_store::StringLiteralId,
+) {
     use crate::parser::pass::PassLoc;
     let module = cx.module();
     let data = module.op(op);
-    let Some(block) = module.blocks.get(data.parent) else { return };
+    let Some(block) = module.blocks.get(data.parent) else {
+        return;
+    };
     // a return in the body of a function; one in a nested region is that region's owner's business
     let owner = module.region(block.parent).parent;
     if !module.ops.contains(owner) || module.get_string(module.op(owner).name) != "func.func" {
         return;
     }
-    let Some(expected) = declared_returns_with(module, cx.ctx(), block.parent, function_type) else { return };
+    let Some(expected) = declared_returns_with(module, cx.ctx(), block.parent, function_type)
+    else {
+        return;
+    };
     let func = module.region(block.parent).parent;
     let site = module.region(block.parent).ret_span;
-    let shown = expected.iter().map(|&t| type_string(cx, t)).collect::<Vec<_>>().join(", ");
+    let shown = expected
+        .iter()
+        .map(|&t| type_string(cx, t))
+        .collect::<Vec<_>>()
+        .join(", ");
     if data.operands.len() != expected.len() {
         cx.diagnostics().error_with(
             op,
-            ReturnArityMismatch::diag(&data.operands.len().to_string(), &expected.len().to_string()),
+            ReturnArityMismatch::diag(
+                &data.operands.len().to_string(),
+                &expected.len().to_string(),
+            ),
             |b| b.expected_at_loc(PassLoc::Op(func), ReturnDeclaredHere::diag(&shown).message),
         );
         return;
@@ -560,16 +697,30 @@ pub fn check_return_with(cx: &VerifyCx<'_>, op: OpId, function_type: dark_lang_c
         let (found, wanted) = (type_string(cx, have), type_string(cx, want));
         // the one result the value does not match: the function may be the one to change
         let fix = (expected.len() == 1)
-            .then(|| replace_fix(module, site, &found, format!("make the function return {found}")))
+            .then(|| {
+                replace_fix(
+                    module,
+                    site,
+                    &found,
+                    format!("make the function return {found}"),
+                )
+            })
             .flatten()
-            .map(|f| f.with_confidence(Confidence::Medium).with_applicability(Applicability::MaybeIncorrect));
+            .map(|f| {
+                f.with_confidence(Confidence::Medium)
+                    .with_applicability(Applicability::MaybeIncorrect)
+            });
         let name = crate::parser::utils::operand_label(module, u.value, i);
         let fixes: Vec<_> = fix.into_iter().collect();
-        cx.diagnostics().error_with(op, ReturnTypeMismatch::diag(&found, &wanted), |b| {
-            b.expected_at_loc(PassLoc::Op(func), ReturnDeclaredHere::diag(&wanted).message)
-                .found_at_loc(PassLoc::Operand { op, index: i }, format!("{} is {found}", name.trim_start_matches("operand ")))
-                .fixes(fixes)
-        });
+        cx.diagnostics()
+            .error_with(op, ReturnTypeMismatch::diag(&found, &wanted), |b| {
+                b.expected_at_loc(PassLoc::Op(func), ReturnDeclaredHere::diag(&wanted).message)
+                    .found_at_loc(
+                        PassLoc::Operand { op, index: i },
+                        format!("{} is {found}", name.trim_start_matches("operand ")),
+                    )
+                    .fixes(fixes)
+            });
     }
 }
 
@@ -579,7 +730,10 @@ mod tests {
 
     use super::*;
     use crate::{
-        parser::{ir::module::Module, pass::{PassManager, PassTarget, Pipeline}},
+        parser::{
+            ir::module::Module,
+            pass::{PassManager, PassTarget, Pipeline},
+        },
         testing::convert::run,
     };
     use dark_lang_diagnostics::consumer::{Consumer, StringConsumer};
@@ -588,7 +742,11 @@ mod tests {
     /// returns what `verify-types` says.
     fn verify(src: &str, tamper: impl FnOnce(&mut Module, &Context)) -> (String, bool) {
         let mut c = run(src);
-        assert!(!c.has_error, "the source itself converts: {}", c.diagnostics);
+        assert!(
+            !c.has_error,
+            "the source itself converts: {}",
+            c.diagnostics
+        );
         tamper(&mut c.module, &c.ctx);
         let capture = StringConsumer::new();
         let consumer: Arc<dyn Consumer> = capture.clone();
@@ -597,15 +755,27 @@ mod tests {
         pipeline.add(TypeVerifyPass);
         let mut manager = PassManager::new();
         manager.set_pipeline(pipeline).keep_going(true);
-        let ok = manager.run(&c.ctx, &mut c.module, &consumer, &codes).is_ok();
-        let report = capture.take().split_whitespace().collect::<Vec<_>>().join(" ");
+        let ok = manager
+            .run(&c.ctx, &mut c.module, &consumer, &codes)
+            .is_ok();
+        let report = capture
+            .take()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
         (report, ok)
     }
 
     const SRC: &str = "func.func @f(%a: i32, %b: i32) -> i32 {\n %s = arith.addi %a, %b : i32\n %c = arith.cmpi slt, %a, %b : i32\n func.return %s : i32\n}";
 
     fn result_of(module: &Module, name: &str) -> crate::parser::ir::ids::ValueId {
-        module.values.iter().find_map(|(id, v)| (v.name.is_valid() && module.get_ident(v.name) == name).then_some(id)).unwrap()
+        module
+            .values
+            .iter()
+            .find_map(|(id, v)| {
+                (v.name.is_valid() && module.get_ident(v.name) == name).then_some(id)
+            })
+            .unwrap()
     }
 
     #[test]
@@ -628,10 +798,14 @@ mod tests {
     fn a_result_must_follow_from_the_operands() {
         let (report, ok) = verify(SRC, |m, ctx| {
             let v = result_of(m, "s");
-            m.value_mut(v).ty = ctx.intern_type(Type::Float(crate::parser::ir::types::FloatKind::F32));
+            m.value_mut(v).ty =
+                ctx.intern_type(Type::Float(crate::parser::ir::types::FloatKind::F32));
         });
         assert!(!ok);
-        assert!(report.contains("arith.addi") && report.contains("f32"), "{report}");
+        assert!(
+            report.contains("arith.addi") && report.contains("f32"),
+            "{report}"
+        );
         // a comparison gives an i1
         let (report, ok) = verify(SRC, |m, ctx| {
             let v = result_of(m, "c");
@@ -644,7 +818,8 @@ mod tests {
     fn operands_must_agree_and_satisfy_the_constraint() {
         let (report, ok) = verify(SRC, |m, ctx| {
             let v = result_of(m, "a");
-            m.value_mut(v).ty = ctx.intern_type(Type::Float(crate::parser::ir::types::FloatKind::F32));
+            m.value_mut(v).ty =
+                ctx.intern_type(Type::Float(crate::parser::ir::types::FloatKind::F32));
         });
         assert!(!ok);
         assert!(report.contains("arith.addi"), "{report}");
@@ -657,6 +832,9 @@ mod tests {
             m.value_mut(v).ty = ctx.intern_type(Type::Integer(64));
         });
         assert!(!ok);
-        assert!(report.contains("returns i64, but the function returns i32"), "{report}");
+        assert!(
+            report.contains("returns i64, but the function returns i32"),
+            "{report}"
+        );
     }
 }

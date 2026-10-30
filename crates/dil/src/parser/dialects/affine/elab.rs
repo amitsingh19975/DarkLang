@@ -45,7 +45,10 @@ impl fmt::Display for ElabError {
         match &self.kind {
             ElabErrorKind::Malformed => write!(f, "malformed affine syntax"),
             ElabErrorKind::UnknownName(n) => {
-                write!(f, "`{n}` is not a dimension or symbol of this affine expression")
+                write!(
+                    f,
+                    "`{n}` is not a dimension or symbol of this affine expression"
+                )
             }
             ElabErrorKind::DuplicateName(n) => write!(f, "`{n}` is declared more than once"),
             ElabErrorKind::BadNumber(n) => write!(f, "`{n}` is not a valid 64-bit integer"),
@@ -130,11 +133,16 @@ impl Elab<'_> {
         let kids = self.nodes(attr_value);
         let (Some(&name), Some(&body)) = (
             kids.iter().find(|&&n| self.kind(n) == NodeKind::Name),
-            kids.iter().find(|&&n| self.kind(n) == NodeKind::AttrDialect),
+            kids.iter()
+                .find(|&&n| self.kind(n) == NodeKind::AttrDialect),
         ) else {
             return Err(self.err(ElabErrorKind::Malformed, attr_value));
         };
-        let name: String = self.tokens(name).into_iter().map(|t| self.text(t)).collect();
+        let name: String = self
+            .tokens(name)
+            .into_iter()
+            .map(|t| self.text(t))
+            .collect();
         Ok((name, body))
     }
 
@@ -236,7 +244,11 @@ impl Elab<'_> {
             return Err(self.err(ElabErrorKind::Malformed, node));
         };
         let (l, r) = (self.expr(scope, lhs)?, self.expr(scope, rhs)?);
-        let op: Vec<String> = self.tokens(node).into_iter().map(|t| self.text(t)).collect();
+        let op: Vec<String> = self
+            .tokens(node)
+            .into_iter()
+            .map(|t| self.text(t))
+            .collect();
 
         let (diff, is_eq) = match op.iter().map(String::as_str).collect::<Vec<_>>()[..] {
             [">="] => (self.store.sub(l, r), false),
@@ -252,7 +264,11 @@ impl Elab<'_> {
         let at = |e| self.err(ElabErrorKind::Affine(e), node);
         match self.kind(node) {
             NodeKind::Literal => {
-                let text = self.tokens(node).first().map(|&t| self.text(t)).unwrap_or_default();
+                let text = self
+                    .tokens(node)
+                    .first()
+                    .map(|&t| self.text(t))
+                    .unwrap_or_default();
                 text.parse::<i64>()
                     .map(|v| self.store.constant(v))
                     .map_err(|_| self.err(ElabErrorKind::BadNumber(text), node))
@@ -277,7 +293,11 @@ impl Elab<'_> {
                 let [lhs, rhs] = self.nodes(node)[..] else {
                     return Err(self.err(ElabErrorKind::Malformed, node));
                 };
-                let op = self.tokens(node).first().map(|&t| self.text(t)).unwrap_or_default();
+                let op = self
+                    .tokens(node)
+                    .first()
+                    .map(|&t| self.text(t))
+                    .unwrap_or_default();
                 let (l, r) = (self.expr(scope, lhs)?, self.expr(scope, rhs)?);
                 match op.as_str() {
                     "+" => self.store.add(l, r),

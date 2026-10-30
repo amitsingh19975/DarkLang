@@ -30,7 +30,11 @@ impl StatisticsHook {
     }
 
     pub fn with_output(out: impl Write + Send + 'static) -> Self {
-        Self { counters: DashMap::new(), show_zero: false, out: Mutex::new(Box::new(out)) }
+        Self {
+            counters: DashMap::new(),
+            show_zero: false,
+            out: Mutex::new(Box::new(out)),
+        }
     }
 
     pub fn show_zero(mut self, on: bool) -> Self {
@@ -64,8 +68,16 @@ impl StatisticsHook {
         if rows.is_empty() {
             return String::new();
         }
-        let name_width = rows.iter().map(|&(_, name, _)| name.len()).max().unwrap_or(0);
-        let value_width = rows.iter().map(|&(_, _, v)| v.to_string().len()).max().unwrap_or(0);
+        let name_width = rows
+            .iter()
+            .map(|&(_, name, _)| name.len())
+            .max()
+            .unwrap_or(0);
+        let value_width = rows
+            .iter()
+            .map(|&(_, _, v)| v.to_string().len())
+            .max()
+            .unwrap_or(0);
         let mut out = String::from("Pass statistics\n");
         let mut current = "";
         for (pass, name, value) in rows {

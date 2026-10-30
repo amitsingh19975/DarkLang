@@ -1,8 +1,8 @@
 //! IR for the `scf` ops, and the check that what is yielded is what the op produces.
 
 use dark_lang_diagnostics::errors::diganostic_error::{
-    OperandTypeMismatch, ResultArityMismatch, ResultTypeMismatch,
-    UnexpectedOperandCount, YieldArityMismatch, YieldTypeMismatch,
+    OperandTypeMismatch, ResultArityMismatch, ResultTypeMismatch, UnexpectedOperandCount,
+    YieldArityMismatch, YieldTypeMismatch,
 };
 
 use crate::parser::{
@@ -91,10 +91,18 @@ fn bindings(cx: &OpConv) -> Vec<(String, Option<NodeId>)> {
 
 /// `scf.for %i = %lb to %ub step %s [: T] [iter_args(%a = %x) -> (U)] { … }`
 fn for_op(cx: &mut OpConv) {
-    let iv_ty = cx.colon_type().unwrap_or_else(|| cx.intern_type(Type::Index));
-    if !matches!(cx.type_of(iv_ty), Some(Type::Integer(_)) | Some(Type::Index)) {
+    let iv_ty = cx
+        .colon_type()
+        .unwrap_or_else(|| cx.intern_type(Type::Index));
+    if !matches!(
+        cx.type_of(iv_ty),
+        Some(Type::Integer(_)) | Some(Type::Index)
+    ) {
         let (at, found) = (cx.at(), cx.type_string(iv_ty));
-        cx.error(at, OperandTypeMismatch::diag("the operand", "scf.for", "an integer type", &found));
+        cx.error(
+            at,
+            OperandTypeMismatch::diag("the operand", "scf.for", "an integer type", &found),
+        );
     }
     let iv_name = cx
         .find(NodeKind::ValueDef)
@@ -106,10 +114,17 @@ fn for_op(cx: &mut OpConv) {
     for u in bounds {
         cx.operand(u, Some(iv_ty));
     }
-    let count = cx.nodes().iter().filter(|&&n| cx.kind(n) == NodeKind::ValueUse).count();
+    let count = cx
+        .nodes()
+        .iter()
+        .filter(|&&n| cx.kind(n) == NodeKind::ValueUse)
+        .count();
     if count != 3 {
         let at = cx.at();
-        cx.error(at, UnexpectedOperandCount::diag("scf.for bounds", "3", count));
+        cx.error(
+            at,
+            UnexpectedOperandCount::diag("scf.for bounds", "3", count),
+        );
     }
 
     // loop-carried values
@@ -127,16 +142,26 @@ fn for_op(cx: &mut OpConv) {
         entry.push((name, ty));
         carried.push(ty);
     }
-    let types = if declared.is_empty() { carried.clone() } else { declared.clone() };
+    let types = if declared.is_empty() {
+        carried.clone()
+    } else {
+        declared.clone()
+    };
     if !declared.is_empty() || !carried.is_empty() {
         if declared.len() != carried.len() {
             let at = cx.at();
-            cx.error(at, ResultArityMismatch::diag("scf.for", declared.len(), carried.len()));
+            cx.error(
+                at,
+                ResultArityMismatch::diag("scf.for", declared.len(), carried.len()),
+            );
         } else {
             for (i, (d, c)) in declared.iter().zip(&carried).enumerate() {
                 if d != c {
                     let (at, found, expected) = (cx.at(), cx.type_string(*d), cx.type_string(*c));
-                    cx.error(at, ResultTypeMismatch::diag(i, "scf.for", &found, &expected));
+                    cx.error(
+                        at,
+                        ResultTypeMismatch::diag(i, "scf.for", &found, &expected),
+                    );
                 }
             }
         }
@@ -227,7 +252,11 @@ fn yield_op(cx: &mut OpConv) {
 
 fn operand_types(cx: &CheckCx, op: OpId) -> Vec<TypeId> {
     let m = cx.module();
-    m.op(op).operands.iter().map(|u| m.value(u.value).ty).collect()
+    m.op(op)
+        .operands
+        .iter()
+        .map(|u| m.value(u.value).ty)
+        .collect()
 }
 
 /// Each yield matches what its op produces; each `scf.condition` what its loop produces.
@@ -239,22 +268,36 @@ fn check_yields(cx: &mut CheckCx, ops: &[OpId]) {
             continue;
         }
         // the op around the region the terminator sits in
-        let Some(block) = m.blocks.get(m.op(op).parent) else { continue };
+        let Some(block) = m.blocks.get(m.op(op).parent) else {
+            continue;
+        };
         let region = block.parent;
-        let Some(owner) = m.regions.get(region).map(|r| r.parent) else { continue };
-        let Some(owner_op) = m.ops.get(owner) else { continue };
+        let Some(owner) = m.regions.get(region).map(|r| r.parent) else {
+            continue;
+        };
+        let Some(owner_op) = m.ops.get(owner) else {
+            continue;
+        };
         let owner_name = m.get_string(owner_op.name);
 
         let expected: Option<Vec<TypeId>> = match (name, owner_name) {
             ("scf.yield", "scf.for") => Some(
-                owner_op.results.iter().map(|(v, _)| m.value(*v).ty).collect(),
+                owner_op
+                    .results
+                    .iter()
+                    .map(|(v, _)| m.value(*v).ty)
+                    .collect(),
             ),
             // the after region sends values back to the before region's arguments
             ("scf.yield", "scf.while") if owner_op.regions.get(1) == Some(&region) => {
                 Some(operand_types(cx, owner))
             }
             ("scf.condition", "scf.while") => Some(
-                owner_op.results.iter().map(|(v, _)| m.value(*v).ty).collect(),
+                owner_op
+                    .results
+                    .iter()
+                    .map(|(v, _)| m.value(*v).ty)
+                    .collect(),
             ),
             _ => None,
         };

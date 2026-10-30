@@ -29,13 +29,19 @@ impl Builder {
 
     /// `loc(callsite(callee at caller))`
     pub fn loc_callsite(&mut self, callee: Loc, caller: Loc) -> Loc {
-        Loc(self.module.add_location(IrLoc::Callsite { callee: callee.0, caller: caller.0 }))
+        Loc(self.module.add_location(IrLoc::Callsite {
+            callee: callee.0,
+            caller: caller.0,
+        }))
     }
 
     /// `loc(fused[a, b])`
     pub fn loc_fused(&mut self, locs: &[Loc]) -> Loc {
         let locs = locs.iter().map(|l| l.0).collect();
-        Loc(self.module.add_location(IrLoc::Fused { locs, metadata: None }))
+        Loc(self.module.add_location(IrLoc::Fused {
+            locs,
+            metadata: None,
+        }))
     }
 
     /// `loc(fused<"meta">[a, b])`

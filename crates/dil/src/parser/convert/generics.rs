@@ -91,7 +91,9 @@ impl Converter<'_> {
             .then(|| self.find(constraint, NodeKind::Name))
             .flatten()
             .map(|n| self.name_text(n));
-            let table = self.ctx.extension::<crate::parser::ir::traits::TraitTable>();
+            let table = self
+                .ctx
+                .extension::<crate::parser::ir::traits::TraitTable>();
             let constraint_kind = match word {
                 Some(w) if table.is_trait(&w) => Constraint::Trait(w),
                 _ => {
@@ -123,7 +125,11 @@ impl Converter<'_> {
     }
 
     /// Puts `decls` in scope, owned by `owner`, until [`Self::pop_generics`].
-    pub(super) fn push_generics(&mut self, decls: &[GenericDecl], owner: crate::parser::ir::ids::OpId) -> Vec<GenericVar> {
+    pub(super) fn push_generics(
+        &mut self,
+        decls: &[GenericDecl],
+        owner: crate::parser::ir::ids::OpId,
+    ) -> Vec<GenericVar> {
         let mut scope = GenericScope::new();
         let mut vars = Vec::new();
         for (index, d) in decls.iter().enumerate() {
@@ -172,13 +178,20 @@ impl Converter<'_> {
             .iter()
             .map(|d| {
                 let text = self.module.intern_string(&d.name);
-                let name = self.ctx.intern_attr(AttrValue::Str(text, TokenSpanIndex::INVALID));
+                let name = self
+                    .ctx
+                    .intern_attr(AttrValue::Str(text, TokenSpanIndex::INVALID));
                 // the tokens the name and the constraint were written with (token indices, which
                 // every module of one file shares), for a fix that edits them: name first and last,
                 // then the constraint's, or -1 for none
                 let tokens = {
                     let c = d.constraint_at;
-                    [Some(d.name_at.first), Some(d.name_at.last), c.map(|w| w.first), c.map(|w| w.last)]
+                    [
+                        Some(d.name_at.first),
+                        Some(d.name_at.last),
+                        c.map(|w| w.first),
+                        c.map(|w| w.last),
+                    ]
                 };
                 let at = AttrValue::List(
                     tokens
@@ -194,11 +207,12 @@ impl Converter<'_> {
                 let constraint = match &d.constraint {
                     Constraint::Trait(t) => {
                         let s = self.module.intern_string(t);
-                        self.ctx.intern_attr(AttrValue::Str(s, TokenSpanIndex::INVALID))
+                        self.ctx
+                            .intern_attr(AttrValue::Str(s, TokenSpanIndex::INVALID))
                     }
-                    Constraint::Type(ty) => {
-                        self.ctx.intern_attr(AttrValue::Type(*ty, TokenSpanIndex::INVALID))
-                    }
+                    Constraint::Type(ty) => self
+                        .ctx
+                        .intern_attr(AttrValue::Type(*ty, TokenSpanIndex::INVALID)),
                 };
                 AttrValue::Dict(
                     vec![(name_key, name), (constraint_key, constraint), (at_key, at)],
@@ -213,7 +227,9 @@ impl Converter<'_> {
     /// Whether `ty` satisfies the trait `constraint`. A parameter of an enclosing symbol
     /// satisfies what its own constraint implies.
     pub(super) fn satisfies(&self, constraint: &str, ty: TypeId) -> bool {
-        let table = self.ctx.extension::<crate::parser::ir::traits::TraitTable>();
+        let table = self
+            .ctx
+            .extension::<crate::parser::ir::traits::TraitTable>();
         table.holds(self.ctx, constraint, ty, &|v| self.var_constraint(v))
     }
 }

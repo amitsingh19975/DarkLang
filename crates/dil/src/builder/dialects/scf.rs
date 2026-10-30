@@ -7,46 +7,94 @@ use crate::parser::ir::op::RegionKind;
 
 impl Builder {
     /// `scf.yield` with `values`, checked against the types the op around the region produces.
-    fn yield_checked(&mut self, owner: &str, values: &[Value], expected: &[Ty], at: &'static Location<'static>) {
+    fn yield_checked(
+        &mut self,
+        owner: &str,
+        values: &[Value],
+        expected: &[Ty],
+        at: &'static Location<'static>,
+    ) {
         if values.iter().any(|v| v.is_poison()) {
             return;
         }
         if values.len() != expected.len() {
-            self.fail(Some(owner), format!("the region yields {} value(s), the op produces {}", values.len(), expected.len()), at);
+            self.fail(
+                Some(owner),
+                format!(
+                    "the region yields {} value(s), the op produces {}",
+                    values.len(),
+                    expected.len()
+                ),
+                at,
+            );
             return;
         }
         for (i, (v, want)) in values.iter().zip(expected).enumerate() {
             if v.ty != *want {
                 let (have, want) = (self.type_string(v.ty), self.type_string(*want));
-                self.fail(Some(owner), format!("value {} yielded is {have}, the op produces {want}", i + 1), at);
+                self.fail(
+                    Some(owner),
+                    format!("value {} yielded is {have}, the op produces {want}", i + 1),
+                    at,
+                );
                 return;
             }
         }
-        OpBuilder::start(self, "scf.yield", at).operands(values).build();
+        OpBuilder::start(self, "scf.yield", at)
+            .operands(values)
+            .build();
     }
 
     /// `scf.condition(%cond) forwarded`, checked against the types the loop produces.
-    fn condition_checked(&mut self, cond: Value, forwarded: &[Value], expected: &[Ty], at: &'static Location<'static>) {
+    fn condition_checked(
+        &mut self,
+        cond: Value,
+        forwarded: &[Value],
+        expected: &[Ty],
+        at: &'static Location<'static>,
+    ) {
         if cond.is_poison() || forwarded.iter().any(|v| v.is_poison()) {
             return;
         }
         if self.kind(cond.ty) != TyKind::Int(1) {
             let found = self.type_string(cond.ty);
-            self.fail(Some("scf.while"), format!("the condition must be i1, found {found}"), at);
+            self.fail(
+                Some("scf.while"),
+                format!("the condition must be i1, found {found}"),
+                at,
+            );
             return;
         }
         if forwarded.len() != expected.len() {
-            self.fail(Some("scf.while"), format!("the condition forwards {} value(s), the loop produces {}", forwarded.len(), expected.len()), at);
+            self.fail(
+                Some("scf.while"),
+                format!(
+                    "the condition forwards {} value(s), the loop produces {}",
+                    forwarded.len(),
+                    expected.len()
+                ),
+                at,
+            );
             return;
         }
         for (i, (v, want)) in forwarded.iter().zip(expected).enumerate() {
             if v.ty != *want {
                 let (have, want) = (self.type_string(v.ty), self.type_string(*want));
-                self.fail(Some("scf.while"), format!("value {} forwarded is {have}, the loop produces {want}", i + 1), at);
+                self.fail(
+                    Some("scf.while"),
+                    format!(
+                        "value {} forwarded is {have}, the loop produces {want}",
+                        i + 1
+                    ),
+                    at,
+                );
                 return;
             }
         }
-        OpBuilder::start(self, "scf.condition", at).operand(cond).operands(forwarded).build();
+        OpBuilder::start(self, "scf.condition", at)
+            .operand(cond)
+            .operands(forwarded)
+            .build();
     }
 }
 
@@ -113,12 +161,19 @@ impl ScfOps for Builder {
     ) -> Values {
         let at = Location::caller();
         let poison = || inits.iter().map(|_| Value::POISON).collect::<Values>();
-        if [lower, upper, step].iter().chain(inits).any(|v| v.is_poison()) {
+        if [lower, upper, step]
+            .iter()
+            .chain(inits)
+            .any(|v| v.is_poison())
+        {
             return poison();
         }
         let iv_ty = lower.ty;
         let problem = if !self.is_int_like(iv_ty) || self.element(iv_ty) != iv_ty {
-            Some(format!("the bounds must be integers or `index`, found {}", self.type_string(iv_ty)))
+            Some(format!(
+                "the bounds must be integers or `index`, found {}",
+                self.type_string(iv_ty)
+            ))
         } else if upper.ty != iv_ty || step.ty != iv_ty {
             Some(format!(
                 "the bounds and step must have one type: {}, {}, {}",
@@ -164,13 +219,20 @@ impl ScfOps for Builder {
         after: impl FnOnce(&mut Builder, &Values) -> A,
     ) -> Values {
         let at = Location::caller();
-        let poison = || result_types.iter().map(|_| Value::POISON).collect::<Values>();
+        let poison = || {
+            result_types
+                .iter()
+                .map(|_| Value::POISON)
+                .collect::<Values>()
+        };
         if inits.iter().any(|v| v.is_poison()) {
             return poison();
         }
         let init_types: Vec<Ty> = inits.iter().map(|v| v.ty).collect();
         let results = result_types.to_vec();
-        let mut op = OpBuilder::start(self, "scf.while", at).operands(inits).results(result_types);
+        let mut op = OpBuilder::start(self, "scf.while", at)
+            .operands(inits)
+            .results(result_types);
         let entry: Vec<_> = init_types.iter().map(|&t| (None, t)).collect();
         op.with_region(RegionKind::SsaCfg, &entry, |b, args| {
             let (cond, forwarded) = before(b, args);
@@ -195,7 +257,10 @@ impl ScfOps for Builder {
         if cond.is_poison() || forwarded.iter().any(|v| v.is_poison()) {
             return;
         }
-        OpBuilder::start(self, "scf.condition", at).operand(cond).operands(forwarded).build();
+        OpBuilder::start(self, "scf.condition", at)
+            .operand(cond)
+            .operands(forwarded)
+            .build();
     }
 
     #[track_caller]
@@ -204,6 +269,8 @@ impl ScfOps for Builder {
         if values.iter().any(|v| v.is_poison()) {
             return;
         }
-        OpBuilder::start(self, "scf.yield", at).operands(values).build();
+        OpBuilder::start(self, "scf.yield", at)
+            .operands(values)
+            .build();
     }
 }

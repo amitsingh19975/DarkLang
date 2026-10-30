@@ -25,7 +25,11 @@ use crate::parser::{
 static POISON: OpSpec = OpSpec {
     name: "ub.poison",
     operands: &[],
-    results: &[ResultSpec { name: "out", ty: TypeRule::Free, constraint: Constraint::Sized }],
+    results: &[ResultSpec {
+        name: "out",
+        ty: TypeRule::Free,
+        constraint: Constraint::Sized,
+    }],
     format: "attr-dict : type($out)",
     flags: OpFlags::PURE,
     hidden: &[],

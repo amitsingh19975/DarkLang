@@ -88,13 +88,25 @@ impl UseDefInfo {
         while let Some(op) = pending.pop() {
             let o = module.op(op);
             for (i, used) in o.operands.iter().enumerate() {
-                pairs.push((ArenaKey::index(used.value), UseSite { op, slot: UseSlot::Operand(i as u32) }));
+                pairs.push((
+                    ArenaKey::index(used.value),
+                    UseSite {
+                        op,
+                        slot: UseSlot::Operand(i as u32),
+                    },
+                ));
             }
             for (s, successor) in o.successors.iter().enumerate() {
                 for (a, used) in successor.args.iter().enumerate() {
                     pairs.push((
                         ArenaKey::index(used.value),
-                        UseSite { op, slot: UseSlot::Successor { succ: s as u32, arg: a as u32 } },
+                        UseSite {
+                            op,
+                            slot: UseSlot::Successor {
+                                succ: s as u32,
+                                arg: a as u32,
+                            },
+                        },
                     ));
                 }
             }
@@ -107,7 +119,11 @@ impl UseDefInfo {
         }
 
         // 2. count per slot, prefix-sum into starts
-        let slots = pairs.iter().map(|&(slot, _)| slot as usize + 1).max().unwrap_or(0);
+        let slots = pairs
+            .iter()
+            .map(|&(slot, _)| slot as usize + 1)
+            .max()
+            .unwrap_or(0);
         let mut starts = vec![0u32; slots + 1];
         for &(slot, _) in &pairs {
             starts[slot as usize + 1] += 1;
@@ -118,7 +134,13 @@ impl UseDefInfo {
 
         // 3. place each use, keeping program order within a value
         let mut next = starts.clone();
-        let mut uses = vec![UseSite { op: root, slot: UseSlot::Operand(0) }; pairs.len()];
+        let mut uses = vec![
+            UseSite {
+                op: root,
+                slot: UseSlot::Operand(0)
+            };
+            pairs.len()
+        ];
         for (slot, site) in pairs {
             uses[next[slot as usize] as usize] = site;
             next[slot as usize] += 1;
@@ -143,9 +165,7 @@ impl Analysis for UseDefInfo {
 mod tests {
     use super::*;
     use crate::{
-        builder::prelude::*,
-        instrument::InstrumentManager,
-        parser::analysis::AnalysisManager,
+        builder::prelude::*, instrument::InstrumentManager, parser::analysis::AnalysisManager,
     };
 
     fn info(built: &crate::builder::Built, op: OpId) -> std::sync::Arc<UseDefInfo> {
@@ -159,12 +179,16 @@ mod tests {
         let mut b = Builder::new();
         let i32 = b.i32();
         let mut ids = None;
-        b.func("f").arg("x", i32).arg("y", i32).returns(&[i32]).define(|b, a| {
-            let first = b.addi(a[0], a[0]);
-            let second = b.addi(first, a[0]);
-            ids = Some((a[0], a[1], first, second));
-            second
-        });
+        b.func("f")
+            .arg("x", i32)
+            .arg("y", i32)
+            .returns(&[i32])
+            .define(|b, a| {
+                let first = b.addi(a[0], a[0]);
+                let second = b.addi(first, a[0]);
+                ids = Some((a[0], a[1], first, second));
+                second
+            });
         let built = b.finish().expect("builds");
         let (x, y, first, second) = ids.unwrap();
         let info = info(&built, built.module.root);
@@ -180,7 +204,11 @@ mod tests {
         let sites = info.uses_of(x.id);
         assert_eq!(
             sites.iter().map(|s| s.slot).collect::<Vec<_>>(),
-            [UseSlot::Operand(0), UseSlot::Operand(1), UseSlot::Operand(1)]
+            [
+                UseSlot::Operand(0),
+                UseSlot::Operand(1),
+                UseSlot::Operand(1)
+            ]
         );
     }
 
@@ -204,8 +232,16 @@ mod tests {
         let x = ids.unwrap();
         let info = info(&built, built.module.root);
         let sites = info.uses_of(x.id);
-        assert_eq!(sites.len(), 3, "two in the nested addi, one as a branch argument");
-        assert!(sites.iter().any(|s| matches!(s.slot, UseSlot::Successor { succ: 0, arg: 0 })));
+        assert_eq!(
+            sites.len(),
+            3,
+            "two in the nested addi, one as a branch argument"
+        );
+        assert!(
+            sites
+                .iter()
+                .any(|s| matches!(s.slot, UseSlot::Successor { succ: 0, arg: 0 }))
+        );
     }
 
     #[test]
@@ -220,7 +256,14 @@ mod tests {
         let built = b.finish().expect("builds");
         let f = built.module.body_ops(built.module.root).next().unwrap();
         let (whole, one) = (info(&built, built.module.root), info(&built, f));
-        let total = |i: &UseDefInfo| built.module.values.iter().map(|(v, _)| i.use_count(v)).sum::<usize>();
+        let total = |i: &UseDefInfo| {
+            built
+                .module
+                .values
+                .iter()
+                .map(|(v, _)| i.use_count(v))
+                .sum::<usize>()
+        };
         assert_eq!(total(&one) * 2, total(&whole));
     }
 

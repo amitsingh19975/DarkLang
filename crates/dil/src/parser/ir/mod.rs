@@ -14,6 +14,7 @@ pub mod merge;
 pub mod module;
 pub mod op;
 pub mod operands;
+pub mod shard;
 pub mod symbols;
 pub mod traits;
 pub mod types;

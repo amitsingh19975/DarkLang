@@ -4,10 +4,7 @@ use std::panic::Location;
 
 use smallvec::SmallVec;
 
-use super::{
-    Attr, Builder, CalleeArg, Dim, GenericParam, Ty,
-    op::OpBuilder,
-};
+use super::{Attr, Builder, CalleeArg, Dim, GenericParam, Ty, op::OpBuilder};
 use crate::parser::ir::{
     ids::OpId,
     traits::TraitTable,
@@ -85,31 +82,48 @@ impl Builder {
         let at = Location::caller();
         let op = self.create_op("type.def", at);
         self.define_symbol(op, name);
-        TypeDefBuilder { b: self, op, name: name.to_owned(), at, generics: Vec::new() }
+        TypeDefBuilder {
+            b: self,
+            op,
+            name: name.to_owned(),
+            at,
+            generics: Vec::new(),
+        }
     }
 
     /// The trait `constraint` of the parameter `var`, if its owner says.
     fn declared_constraint(&self, var: GenericVar) -> Option<String> {
         let key = self.module.keys.generics;
-        let crate::parser::ir::attr::AttrValue::Dict(items, _) = self.ctx.get_attr(self.module.op(var.owner).attrs)? else {
+        let crate::parser::ir::attr::AttrValue::Dict(items, _) =
+            self.ctx.get_attr(self.module.op(var.owner).attrs)?
+        else {
             return None;
         };
         let (_, list) = items.iter().find(|(k, _)| *k == key)?;
         let crate::parser::ir::attr::AttrValue::List(entries, _) = self.ctx.get_attr(*list)? else {
             return None;
         };
-        let crate::parser::ir::attr::AttrValue::Dict(fields, _) = entries.get(var.index as usize)? else {
+        let crate::parser::ir::attr::AttrValue::Dict(fields, _) =
+            entries.get(var.index as usize)?
+        else {
             return None;
         };
         let key = self.module.keys.constraint;
         let (_, v) = fields.iter().find(|(k, _)| *k == key)?;
         match self.ctx.get_attr(*v)? {
-            crate::parser::ir::attr::AttrValue::Str(s, _) => Some(self.module.get_string(*s).to_owned()),
+            crate::parser::ir::attr::AttrValue::Str(s, _) => {
+                Some(self.module.get_string(*s).to_owned())
+            }
             _ => None,
         }
     }
 
-    fn apply_type_def(&mut self, def: TypeDef, given: &[CalleeArg], at: &'static Location<'static>) -> Ty {
+    fn apply_type_def(
+        &mut self,
+        def: TypeDef,
+        given: &[CalleeArg],
+        at: &'static Location<'static>,
+    ) -> Ty {
         let Some(info) = self.type_defs.get(&def.0).cloned() else {
             self.fail(None, "this is not a type definition of this builder", at);
             return self.poison_type();
@@ -118,7 +132,11 @@ impl Builder {
         if given.len() != info.params.len() {
             self.fail(
                 None,
-                format!("{display} has {} parameter(s), {} given", info.params.len(), given.len()),
+                format!(
+                    "{display} has {} parameter(s), {} given",
+                    info.params.len(),
+                    given.len()
+                ),
                 at,
             );
             return self.poison_type();
@@ -143,8 +161,16 @@ impl Builder {
                     bindings.insert(*var, Binding::Extent(*n));
                 }
                 (p, _) => {
-                    let wanted = if matches!(p, GenericParam::Type { .. }) { "a type" } else { "an integer" };
-                    self.fail(None, format!("parameter `{}` of {display} needs {wanted}", p.name()), at);
+                    let wanted = if matches!(p, GenericParam::Type { .. }) {
+                        "a type"
+                    } else {
+                        "an integer"
+                    };
+                    self.fail(
+                        None,
+                        format!("parameter `{}` of {display} needs {wanted}", p.name()),
+                        at,
+                    );
                     return self.poison_type();
                 }
             }
@@ -173,11 +199,21 @@ impl<'b> TypeDefBuilder<'b> {
     pub fn generic(&mut self, name: &str, constraint: &str) -> Ty {
         let table = self.b.ctx.extension::<TraitTable>();
         if !table.is_trait(constraint) {
-            self.b.fail(Some("type.def"), format!("`{constraint}` is not a trait"), self.at);
+            self.b.fail(
+                Some("type.def"),
+                format!("`{constraint}` is not a trait"),
+                self.at,
+            );
         }
-        let var = GenericVar { owner: self.op, index: self.generics.len() as u32 };
+        let var = GenericVar {
+            owner: self.op,
+            index: self.generics.len() as u32,
+        };
         self.generics.push((
-            GenericParam::Type { name: name.to_owned(), constraint: constraint.to_owned() },
+            GenericParam::Type {
+                name: name.to_owned(),
+                constraint: constraint.to_owned(),
+            },
             var,
         ));
         Ty(self.b.ctx.intern_type(Type::Generic(var)))
@@ -186,8 +222,17 @@ impl<'b> TypeDefBuilder<'b> {
     /// Adds a constant parameter `N` of type `ty` (`index`, say), and returns the dimension that
     /// stands for it.
     pub fn const_generic(&mut self, name: &str, ty: Ty) -> Dim {
-        let var = GenericVar { owner: self.op, index: self.generics.len() as u32 };
-        self.generics.push((GenericParam::Const { name: name.to_owned(), ty }, var));
+        let var = GenericVar {
+            owner: self.op,
+            index: self.generics.len() as u32,
+        };
+        self.generics.push((
+            GenericParam::Const {
+                name: name.to_owned(),
+                ty,
+            },
+            var,
+        ));
         Dim::Param(var)
     }
 
@@ -201,7 +246,12 @@ impl<'b> TypeDefBuilder<'b> {
         }
         self.b.type_defs.insert(
             self.op,
-            TypeDefInfo { name: self.name.clone(), params: self.generics.clone(), body: None, recursive: false },
+            TypeDefInfo {
+                name: self.name.clone(),
+                params: self.generics.clone(),
+                body: None,
+                recursive: false,
+            },
         );
         let ty = body(self.b, def);
         if ty.0 == crate::parser::ir::ids::TypeId::POISON {

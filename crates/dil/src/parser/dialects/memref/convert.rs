@@ -18,13 +18,17 @@ impl IrConverter for MemrefDialect {
         match name {
             "memref.alloc" | "memref.alloca" => alloc(cx, name),
             "memref.dealloc" => {
-                let Some((ty, _)) = colon_shaped(cx, name, Kind::Memref) else { return ConvertResult::Success };
+                let Some((ty, _)) = colon_shaped(cx, name, Kind::Memref) else {
+                    return ConvertResult::Success;
+                };
                 if let Some(&m) = op_uses(cx).first() {
                     cx.operand(m, Some(ty));
                 }
             }
             "memref.load" => {
-                let Some((ty, s)) = colon_shaped(cx, name, Kind::Memref) else { return ConvertResult::Success };
+                let Some((ty, s)) = colon_shaped(cx, name, Kind::Memref) else {
+                    return ConvertResult::Success;
+                };
                 if let Some(&m) = op_uses(cx).first() {
                     cx.operand(m, Some(ty));
                 }
@@ -33,7 +37,9 @@ impl IrConverter for MemrefDialect {
                 cx.results(&[s.elem]);
             }
             "memref.store" => {
-                let Some((ty, s)) = colon_shaped(cx, name, Kind::Memref) else { return ConvertResult::Success };
+                let Some((ty, s)) = colon_shaped(cx, name, Kind::Memref) else {
+                    return ConvertResult::Success;
+                };
                 let uses = op_uses(cx);
                 if let (Some(&v), Some(&m)) = (uses.first(), uses.get(1)) {
                     cx.operand(v, Some(s.elem));
@@ -43,7 +49,9 @@ impl IrConverter for MemrefDialect {
                 attrs(cx);
             }
             "memref.dim" => {
-                let Some((ty, _)) = colon_shaped(cx, name, Kind::Memref) else { return ConvertResult::Success };
+                let Some((ty, _)) = colon_shaped(cx, name, Kind::Memref) else {
+                    return ConvertResult::Success;
+                };
                 let index = cx.intern_type(Type::Index);
                 let uses = op_uses(cx);
                 if let (Some(&m), Some(&i)) = (uses.first(), uses.get(1)) {
@@ -53,7 +61,9 @@ impl IrConverter for MemrefDialect {
                 cx.results(&[index]);
             }
             "memref.cast" => {
-                let Some((a, b)) = cast_shaped(cx, name, Kind::Memref) else { return ConvertResult::Success };
+                let Some((a, b)) = cast_shaped(cx, name, Kind::Memref) else {
+                    return ConvertResult::Success;
+                };
                 if let Some(&m) = op_uses(cx).first() {
                     cx.operand(m, Some(a.0));
                 }
@@ -61,7 +71,9 @@ impl IrConverter for MemrefDialect {
                 cx.results(&[b.0]);
             }
             "memref.copy" => {
-                let Some((a, b)) = cast_shaped(cx, name, Kind::Memref) else { return ConvertResult::Success };
+                let Some((a, b)) = cast_shaped(cx, name, Kind::Memref) else {
+                    return ConvertResult::Success;
+                };
                 let uses = op_uses(cx);
                 if let (Some(&src), Some(&dst)) = (uses.first(), uses.get(1)) {
                     cx.operand(src, Some(a.0));
@@ -85,7 +97,9 @@ fn attrs(cx: &mut OpConv) {
 
 /// `%m = memref.alloc(%n) : memref<?x4xf32>`: one size per `?`.
 fn alloc(cx: &mut OpConv, name: &str) {
-    let Some((ty, s)) = colon_shaped(cx, name, Kind::Memref) else { return };
+    let Some((ty, s)) = colon_shaped(cx, name, Kind::Memref) else {
+        return;
+    };
     let index = cx.intern_type(Type::Index);
     let list = cx.find(NodeKind::OperandList);
     let uses = list
@@ -99,7 +113,11 @@ fn alloc(cx: &mut OpConv, name: &str) {
         let at = cx.at();
         cx.error(
             at,
-            UnexpectedOperandCount::diag(name, &format!("{} (one per `?` dimension)", s.dynamic()), got),
+            UnexpectedOperandCount::diag(
+                name,
+                &format!("{} (one per `?` dimension)", s.dynamic()),
+                got,
+            ),
         );
     }
     attrs(cx);

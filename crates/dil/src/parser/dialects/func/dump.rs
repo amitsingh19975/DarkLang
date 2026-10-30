@@ -42,7 +42,12 @@ fn attr<'c>(ctx: &'c Context, module: &Module, op: &Op, key: &str) -> Option<&'c
     }
 }
 
-fn types(w: &mut Writer<'_>, ctx: &Context, module: &Module, tys: &[crate::parser::ir::ids::TypeId]) -> fmt::Result {
+fn types(
+    w: &mut Writer<'_>,
+    ctx: &Context,
+    module: &Module,
+    tys: &[crate::parser::ir::ids::TypeId],
+) -> fmt::Result {
     for (i, ty) in tys.iter().enumerate() {
         if i != 0 {
             w.write_str(", ")?;
@@ -173,10 +178,18 @@ fn call(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) -> Option<f
         w.write_str(")")?;
         w.write_extra_attrs(ctx, module, op.attrs, &["callee", "bindings"], " ")?;
         w.write_str(" : (")?;
-        let ins: Vec<_> = op.operands.iter().map(|u| module.value(u.value).ty).collect();
+        let ins: Vec<_> = op
+            .operands
+            .iter()
+            .map(|u| module.value(u.value).ty)
+            .collect();
         types(w, ctx, module, &ins)?;
         w.write_str(") -> (")?;
-        let outs: Vec<_> = op.results.iter().map(|(v, _)| module.value(*v).ty).collect();
+        let outs: Vec<_> = op
+            .results
+            .iter()
+            .map(|(v, _)| module.value(*v).ty)
+            .collect();
         types(w, ctx, module, &outs)?;
         w.write_str(")")
     })())
@@ -188,7 +201,11 @@ fn ret(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) -> fmt::Resu
         w.write_str(" ")?;
         w.write_uses(module, &op.operands)?;
         w.write_str(" : ")?;
-        let tys: Vec<_> = op.operands.iter().map(|u| module.value(u.value).ty).collect();
+        let tys: Vec<_> = op
+            .operands
+            .iter()
+            .map(|u| module.value(u.value).ty)
+            .collect();
         types(w, ctx, module, &tys)?;
     }
     Ok(())

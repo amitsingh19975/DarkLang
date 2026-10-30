@@ -8,17 +8,30 @@ use crate::parser::{
 };
 
 const fn one(name: &'static str, constraint: Constraint, ty: TypeRule) -> OperandSpec {
-    OperandSpec { name, arity: Arity::One, constraint, ty }
+    OperandSpec {
+        name,
+        arity: Arity::One,
+        constraint,
+        ty,
+    }
 }
 
 const ADDRESS: OperandSpec = one("ptr", Constraint::Ptr, TypeRule::Ptr);
 
 const fn result(ty: TypeRule, constraint: Constraint) -> ResultSpec {
-    ResultSpec { name: "out", ty, constraint }
+    ResultSpec {
+        name: "out",
+        ty,
+        constraint,
+    }
 }
 
 /// The type an op reads, writes or steps over, kept in the `elem` attribute.
-const ELEM: TypeAttrSpec = TypeAttrSpec { name: "elem", attr: "elem", constraint: Constraint::Sized };
+const ELEM: TypeAttrSpec = TypeAttrSpec {
+    name: "elem",
+    attr: "elem",
+    constraint: Constraint::Sized,
+};
 
 /// `%p = ptr.null`
 static NULL: OpSpec = OpSpec {
@@ -97,7 +110,15 @@ static FROM_MEMREF: OpSpec = OpSpec {
     type_attrs: &[],
 };
 
-pub(super) static ALL: &[&OpSpec] = &[&NULL, &LOAD, &STORE, &OFFSET, &TO_INT, &FROM_INT, &FROM_MEMREF];
+pub(super) static ALL: &[&OpSpec] = &[
+    &NULL,
+    &LOAD,
+    &STORE,
+    &OFFSET,
+    &TO_INT,
+    &FROM_INT,
+    &FROM_MEMREF,
+];
 
 pub(super) fn find(name: &str) -> Option<&'static OpSpec> {
     ALL.iter().copied().find(|s| s.name == name)

@@ -35,7 +35,13 @@ pub struct TargetSpec {
 impl TargetSpec {
     /// A target with the architecture's baseline vector extension and the generic CPU.
     pub fn new(triple: TargetTriple) -> Self {
-        TargetSpec { triple, cpu: CpuModel::Generic, vec_ext: VecExt::baseline(triple.arch), probed: false, features: Vec::new() }
+        TargetSpec {
+            triple,
+            cpu: CpuModel::Generic,
+            vec_ext: VecExt::baseline(triple.arch),
+            probed: false,
+            features: Vec::new(),
+        }
     }
 
     /// The machine the compiler runs on. `probe` also asks the CPU what vector extensions it has.
@@ -44,7 +50,11 @@ impl TargetSpec {
         TargetSpec {
             triple,
             cpu: CpuModel::Native,
-            vec_ext: if probe { VecExt::detect_host() } else { VecExt::baseline(triple.arch) },
+            vec_ext: if probe {
+                VecExt::detect_host()
+            } else {
+                VecExt::baseline(triple.arch)
+            },
             probed: probe,
             features: Vec::new(),
         }
@@ -165,16 +175,25 @@ impl FromStr for TargetSpec {
             None => (s, ""),
         };
         let mut parts = tail.split(',').map(str::trim);
-        let cpu = parts.next().map(|c| c.parse::<CpuModel>().unwrap_or_default()).unwrap_or_default();
+        let cpu = parts
+            .next()
+            .map(|c| c.parse::<CpuModel>().unwrap_or_default())
+            .unwrap_or_default();
         let features: Vec<String> = parts.filter(|f| !f.is_empty()).map(str::to_owned).collect();
         let mut spec = TargetSpec::new(triple.parse()?);
         // a named core says more than its architecture's baseline does
-        if let Some(ext) = target_features::vec_ext_of(spec.triple.arch, cpu.as_str()).filter(|ext| ext.fits(spec.triple.arch)) {
+        if let Some(ext) = target_features::vec_ext_of(spec.triple.arch, cpu.as_str())
+            .filter(|ext| ext.fits(spec.triple.arch))
+        {
             if ext > spec.vec_ext || spec.vec_ext == VecExt::None {
                 spec.vec_ext = ext;
             }
         }
-        Ok(TargetSpec { cpu, features, ..spec })
+        Ok(TargetSpec {
+            cpu,
+            features,
+            ..spec
+        })
     }
 }
 
@@ -212,7 +231,11 @@ mod tests {
 
     #[test]
     fn round_trips() {
-        for s in ["x86_64-unknown-linux-gnu:znver4", "aarch64-apple-darwin", "x86_64-pc-windows-msvc"] {
+        for s in [
+            "x86_64-unknown-linux-gnu:znver4",
+            "aarch64-apple-darwin",
+            "x86_64-pc-windows-msvc",
+        ] {
             assert_eq!(s.parse::<TargetSpec>().unwrap().to_string(), s);
         }
     }
@@ -233,7 +256,10 @@ mod tests {
 
     #[test]
     fn errors_are_typed() {
-        assert!(matches!("x86_64-linux".parse::<TargetSpec>(), Err(ParseTargetError::Shape(_))));
+        assert!(matches!(
+            "x86_64-linux".parse::<TargetSpec>(),
+            Err(ParseTargetError::Shape(_))
+        ));
     }
 
     #[test]
@@ -250,9 +276,17 @@ mod tests {
     fn any_llvm_core_answers_from_the_generated_tables() {
         // cores the `CpuModel` table has no variant for: LLVM's own tables decide
         let haswell: TargetSpec = "x86_64-unknown-linux-gnu:haswell".parse().unwrap();
-        assert!(haswell.has_feature("avx2") && haswell.has_feature("fma") && haswell.has_feature("bmi2"));
+        assert!(
+            haswell.has_feature("avx2")
+                && haswell.has_feature("fma")
+                && haswell.has_feature("bmi2")
+        );
         assert!(!haswell.has_feature("avx512f"));
-        assert_eq!(haswell.vec_ext, VecExt::Avx2, "derived from the core's features");
+        assert_eq!(
+            haswell.vec_ext,
+            VecExt::Avx2,
+            "derived from the core's features"
+        );
         let icl: TargetSpec = "x86_64-unknown-linux-gnu:icelake-server".parse().unwrap();
         assert!(icl.has_feature("avx512bw") && icl.has_feature("vaes"));
         assert_eq!(icl.vec_ext, VecExt::Avx512Bw);

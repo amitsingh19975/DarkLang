@@ -36,19 +36,33 @@ pub trait MemrefOps {
 }
 
 impl Builder {
-    fn allocation(&mut self, name: &'static str, ty: Ty, sizes: &[Value], at: &'static Location<'static>) -> Value {
+    fn allocation(
+        &mut self,
+        name: &'static str,
+        ty: Ty,
+        sizes: &[Value],
+        at: &'static Location<'static>,
+    ) -> Value {
         if sizes.iter().any(|s| s.is_poison()) {
             return Value::POISON;
         }
         let Some(shape) = self.shape_of(ty, true) else {
             let found = self.type_string(ty);
-            self.fail(Some(name), format!("expected a memref type, found {found}"), at);
+            self.fail(
+                Some(name),
+                format!("expected a memref type, found {found}"),
+                at,
+            );
             return Value::POISON;
         };
         if !self.check_sizes(name, sizes, &shape, at) {
             return Value::POISON;
         }
-        OpBuilder::start(self, name, at).operands(sizes).result(ty).build().one()
+        OpBuilder::start(self, name, at)
+            .operands(sizes)
+            .result(ty)
+            .build()
+            .one()
     }
 }
 
@@ -71,7 +85,9 @@ impl MemrefOps for Builder {
         if m.is_poison() || self.expect_shaped("memref.dealloc", m, true, at).is_none() {
             return;
         }
-        OpBuilder::start(self, "memref.dealloc", at).operand(m).build();
+        OpBuilder::start(self, "memref.dealloc", at)
+            .operand(m)
+            .build();
     }
 
     #[track_caller]
@@ -86,7 +102,12 @@ impl MemrefOps for Builder {
         if !self.check_indices("memref.load", indices, shape.rank(), at) {
             return Value::POISON;
         }
-        OpBuilder::start(self, "memref.load", at).operand(m).operands(indices).result(shape.elem).build().one()
+        OpBuilder::start(self, "memref.load", at)
+            .operand(m)
+            .operands(indices)
+            .result(shape.elem)
+            .build()
+            .one()
     }
 
     #[track_caller]
@@ -100,13 +121,21 @@ impl MemrefOps for Builder {
         };
         if v.ty != shape.elem {
             let (have, want) = (self.type_string(v.ty), self.type_string(shape.elem));
-            self.fail(Some("memref.store"), format!("the value is {have}, the memref holds {want}"), at);
+            self.fail(
+                Some("memref.store"),
+                format!("the value is {have}, the memref holds {want}"),
+                at,
+            );
             return;
         }
         if !self.check_indices("memref.store", indices, shape.rank(), at) {
             return;
         }
-        OpBuilder::start(self, "memref.store", at).operand(v).operand(m).operands(indices).build();
+        OpBuilder::start(self, "memref.store", at)
+            .operand(v)
+            .operand(m)
+            .operands(indices)
+            .build();
     }
 
     #[track_caller]
@@ -120,11 +149,20 @@ impl MemrefOps for Builder {
         }
         if !self.is_index(dimension.ty) {
             let found = self.type_string(dimension.ty);
-            self.fail(Some("memref.dim"), format!("the dimension must be an `index`, found {found}"), at);
+            self.fail(
+                Some("memref.dim"),
+                format!("the dimension must be an `index`, found {found}"),
+                at,
+            );
             return Value::POISON;
         }
         let index = self.index();
-        OpBuilder::start(self, "memref.dim", at).operand(m).operand(dimension).result(index).build().one()
+        OpBuilder::start(self, "memref.dim", at)
+            .operand(m)
+            .operand(dimension)
+            .result(index)
+            .build()
+            .one()
     }
 
     #[track_caller]
@@ -138,13 +176,21 @@ impl MemrefOps for Builder {
         };
         let Some(dest) = self.shape_of(to, true) else {
             let found = self.type_string(to);
-            self.fail(Some("memref.cast"), format!("expected a memref type, found {found}"), at);
+            self.fail(
+                Some("memref.cast"),
+                format!("expected a memref type, found {found}"),
+                at,
+            );
             return Value::POISON;
         };
         if !self.check_cast("memref.cast", &from, &dest, at) {
             return Value::POISON;
         }
-        OpBuilder::start(self, "memref.cast", at).operand(m).result(to).build().one()
+        OpBuilder::start(self, "memref.cast", at)
+            .operand(m)
+            .result(to)
+            .build()
+            .one()
     }
 
     #[track_caller]
@@ -159,9 +205,13 @@ impl MemrefOps for Builder {
         ) else {
             return;
         };
-        if (a.elem != b.elem || a.rank() != b.rank()) && !self.check_cast("memref.copy", &a, &b, at) {
+        if (a.elem != b.elem || a.rank() != b.rank()) && !self.check_cast("memref.copy", &a, &b, at)
+        {
             return;
         }
-        OpBuilder::start(self, "memref.copy", at).operand(src).operand(dst).build();
+        OpBuilder::start(self, "memref.copy", at)
+            .operand(src)
+            .operand(dst)
+            .build();
     }
 }

@@ -57,7 +57,10 @@ const RECENT_LIMIT: usize = 1 << 16;
 
 impl<K: std::hash::Hash + Eq + Clone, V: Copy> Recent<K, V> {
     fn new() -> Self {
-        Recent { uid: u64::MAX, map: ahash::AHashMap::new() }
+        Recent {
+            uid: u64::MAX,
+            map: ahash::AHashMap::new(),
+        }
     }
 
     fn intern(&mut self, uid: u64, key: K, pool: impl FnOnce(K) -> V) -> V {
@@ -128,7 +131,10 @@ impl Context {
     }
 
     pub fn intern_type(&self, ty: Type) -> TypeId {
-        TYPES.with(|c| c.borrow_mut().intern(self.uid, ty, |t| self.types.intern(t)))
+        TYPES.with(|c| {
+            c.borrow_mut()
+                .intern(self.uid, ty, |t| self.types.intern(t))
+        })
     }
 
     pub fn get_type(&self, id: TypeId) -> Option<&Type> {
@@ -181,7 +187,10 @@ impl Context {
     }
 
     pub fn intern_attr(&self, value: AttrValue) -> AttrId {
-        ATTRS.with(|c| c.borrow_mut().intern(self.uid, value, |v| self.attrs.intern(v)))
+        ATTRS.with(|c| {
+            c.borrow_mut()
+                .intern(self.uid, value, |v| self.attrs.intern(v))
+        })
     }
 
     /// The dictionary `dict` (or an empty one, if it is not a dictionary) with each of `set` put in
@@ -201,7 +210,10 @@ impl Context {
                 None => entries.push((key, value)),
             }
         }
-        self.intern_attr(AttrValue::Dict(entries, crate::parser::ir::loc::TokenSpanIndex::INVALID))
+        self.intern_attr(AttrValue::Dict(
+            entries,
+            crate::parser::ir::loc::TokenSpanIndex::INVALID,
+        ))
     }
 
     pub fn get_attr(&self, id: AttrId) -> Option<&AttrValue> {
@@ -250,7 +262,10 @@ mod capacity_tests {
 
     #[test]
     fn full_error_names_the_pool() {
-        let e = ContextFull { pool: "attrs", used: CAPACITY_WARN + 1 };
+        let e = ContextFull {
+            pool: "attrs",
+            used: CAPACITY_WARN + 1,
+        };
         assert!(e.to_string().contains("attrs"));
     }
 }

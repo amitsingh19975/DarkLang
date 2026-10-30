@@ -25,4 +25,6 @@ pub mod shape;
 pub mod spec;
 
 pub use engine::{convert, dump, dump_item, parse};
-pub use spec::{Arity, Constraint, Declarative, OpSpec, OperandSpec, ResultSpec, TypeAttrSpec, TypeRule};
+pub use spec::{
+    Arity, Constraint, Declarative, OpSpec, OperandSpec, ResultSpec, TypeAttrSpec, TypeRule,
+};

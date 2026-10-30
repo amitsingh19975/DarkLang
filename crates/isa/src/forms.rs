@@ -46,7 +46,9 @@ pub enum Given<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Wanted {
     /// A register of the class named `class`.
-    Register { class: String },
+    Register {
+        class: String,
+    },
     Immediate,
 }
 
@@ -66,10 +68,15 @@ pub enum OperandCheck {
     /// The mnemonic names no instruction.
     UnknownMnemonic,
     /// No form takes this many operands; these are the counts that exist, sorted.
-    Arity { counts: Vec<usize> },
+    Arity {
+        counts: Vec<usize>,
+    },
     /// Position `position` (0-based) cannot be what was written, in the form that agreed with the
     /// most positions before it.
-    Mismatch { position: usize, wanted: Wanted },
+    Mismatch {
+        position: usize,
+        wanted: Wanted,
+    },
 }
 
 impl<'a> Isa<'a> {
@@ -80,7 +87,9 @@ impl<'a> Isa<'a> {
 
     /// The index of the register class `name` (as the blob names it, `GPR64`).
     pub fn reg_class_index(&self, name: &str) -> Option<usize> {
-        self.reg_classes.iter().position(|c| c.name.eq_ignore_ascii_case(name))
+        self.reg_classes
+            .iter()
+            .position(|c| c.name.eq_ignore_ascii_case(name))
     }
 
     /// The forms of `mnemonic` as signatures for a help message: `add <GPR64>, <GPR64>, <shift>`.
@@ -94,7 +103,11 @@ impl<'a> Isa<'a> {
                 .operands
                 .iter()
                 .map(|o| {
-                    let class = |index: Option<usize>| index.and_then(|i| self.reg_classes.get(i)).map_or("reg", |c| c.name);
+                    let class = |index: Option<usize>| {
+                        index
+                            .and_then(|i| self.reg_classes.get(i))
+                            .map_or("reg", |c| c.name)
+                    };
                     match o.ty {
                         optype::REGISTER => format!("<{}>", class(o.reg_class())),
                         optype::VECLIST => format!("{{<{}>, ...}}", class(o.reg_class())),
@@ -112,7 +125,11 @@ impl<'a> Isa<'a> {
                     }
                 })
                 .collect();
-            let signature = if operands.is_empty() { mnemonic.to_owned() } else { format!("{mnemonic} {}", operands.join(", ")) };
+            let signature = if operands.is_empty() {
+                mnemonic.to_owned()
+            } else {
+                format!("{mnemonic} {}", operands.join(", "))
+            };
             if !signatures.contains(&signature) {
                 signatures.push(signature);
             }
@@ -150,7 +167,10 @@ impl<'a> Isa<'a> {
             .filter(|&f| (lo..=hi).contains(&self.instrs[f].operands.len()))
             .collect();
         if candidates.is_empty() {
-            let mut counts: Vec<usize> = forms.iter().map(|&f| self.instrs[f].operands.len()).collect();
+            let mut counts: Vec<usize> = forms
+                .iter()
+                .map(|&f| self.instrs[f].operands.len())
+                .collect();
             counts.sort_unstable();
             counts.dedup();
             return OperandCheck::Arity { counts };
@@ -164,7 +184,12 @@ impl<'a> Isa<'a> {
     /// complete (`flat`: registers, integers and the terms of memory operands). A form is
     /// considered only when it has `flat` operands and as many immediates as the text has
     /// integers; they are paired in order.
-    pub fn immediate_out_of_range(&self, mnemonic: &str, flat: usize, values: &[i128]) -> Option<(usize, ImmRange, i128)> {
+    pub fn immediate_out_of_range(
+        &self,
+        mnemonic: &str,
+        flat: usize,
+        values: &[i128],
+    ) -> Option<(usize, ImmRange, i128)> {
         let mut first = None;
         for &f in self.forms(mnemonic) {
             let ops = &self.instrs[f].operands;
@@ -175,10 +200,14 @@ impl<'a> Isa<'a> {
             if imms.len() != values.len() {
                 continue;
             }
-            let bad = imms.iter().zip(values).enumerate().find_map(|(i, (op, v))| {
-                let range = op.imm_range()?;
-                (!range.holds(*v)).then_some((i, range, *v))
-            });
+            let bad = imms
+                .iter()
+                .zip(values)
+                .enumerate()
+                .find_map(|(i, (op, v))| {
+                    let range = op.imm_range()?;
+                    (!range.holds(*v)).then_some((i, range, *v))
+                });
             match bad {
                 None => return None, // some form takes them
                 Some(b) => first = first.or(Some(b)),
@@ -190,7 +219,10 @@ impl<'a> Isa<'a> {
     /// Position by position, when the text and the forms have the same shape.
     fn check_positions(&self, candidates: &[usize], given: &[Given<'_>]) -> OperandCheck {
         let plain_text = given.iter().all(|g| {
-            matches!(g, Given::Reg(_) | Given::AliasReg | Given::Virtual { .. } | Given::Imm)
+            matches!(
+                g,
+                Given::Reg(_) | Given::AliasReg | Given::Virtual { .. } | Given::Imm
+            )
         });
         let plain_forms = candidates.iter().all(|&f| {
             self.instrs[f]
@@ -220,7 +252,11 @@ impl<'a> Isa<'a> {
         }
     }
 
-    fn first_disagreement(&self, operands: &[Operand], given: &[Given<'_>]) -> Option<(usize, Wanted)> {
+    fn first_disagreement(
+        &self,
+        operands: &[Operand],
+        given: &[Given<'_>],
+    ) -> Option<(usize, Wanted)> {
         for (position, (operand, given)) in operands.iter().zip(given).enumerate() {
             let wanted = match operand.ty {
                 optype::REGISTER => {
@@ -232,7 +268,10 @@ impl<'a> Isa<'a> {
                         _ => false,
                     };
                     (!fits).then(|| Wanted::Register {
-                        class: class.and_then(|c| self.reg_classes.get(c)).map_or("?", |c| c.name).to_owned(),
+                        class: class
+                            .and_then(|c| self.reg_classes.get(c))
+                            .map_or("?", |c| c.name)
+                            .to_owned(),
                     })
                 }
                 optype::IMMEDIATE => (!matches!(given, Given::Imm)).then_some(Wanted::Immediate),
@@ -258,12 +297,18 @@ mod tests {
     #[test]
     fn unknown_mnemonics_and_wrong_counts() {
         let isa = load_zlib(AARCH64).unwrap();
-        assert_eq!(isa.check_operands("frobnicate", &[]), OperandCheck::UnknownMnemonic);
+        assert_eq!(
+            isa.check_operands("frobnicate", &[]),
+            OperandCheck::UnknownMnemonic
+        );
         match isa.check_operands("add", &[Given::Reg("x0")]) {
             OperandCheck::Arity { counts } => assert!(counts.contains(&3), "{counts:?}"),
             other => panic!("{other:?}"),
         }
-        let ok = isa.check_operands("add", &[Given::Reg("x0"), Given::Reg("x1"), Given::Reg("x2")]);
+        let ok = isa.check_operands(
+            "add",
+            &[Given::Reg("x0"), Given::Reg("x1"), Given::Reg("x2")],
+        );
         assert_eq!(ok, OperandCheck::Ok);
         let ok = isa.check_operands("add", &[Given::Reg("x0"), Given::Reg("x1"), Given::Imm]);
         assert_eq!(ok, OperandCheck::Ok);
@@ -273,20 +318,37 @@ mod tests {
     fn a_shift_and_a_memory_operand_are_counted_loosely() {
         let isa = load_zlib(AARCH64).unwrap();
         // `add x0, x1, x2, lsl #2`: four things in the text, three operands in the form
-        let shifted = [Given::Reg("x0"), Given::Reg("x1"), Given::Reg("x2"), Given::Shift];
+        let shifted = [
+            Given::Reg("x0"),
+            Given::Reg("x1"),
+            Given::Reg("x2"),
+            Given::Shift,
+        ];
         assert_eq!(isa.check_operands("add", &shifted), OperandCheck::Ok);
         // `ldr x0, [x1, #8]`: two things in the text, a register, a base and an offset in the form
-        assert_eq!(isa.check_operands("ldr", &[Given::Reg("x0"), Given::Mem]), OperandCheck::Ok);
+        assert_eq!(
+            isa.check_operands("ldr", &[Given::Reg("x0"), Given::Mem]),
+            OperandCheck::Ok
+        );
         // but a memory operand still cannot stand for no operands at all
-        assert!(matches!(isa.check_operands("ldr", &[Given::Mem]), OperandCheck::Ok | OperandCheck::Arity { .. }));
+        assert!(matches!(
+            isa.check_operands("ldr", &[Given::Mem]),
+            OperandCheck::Ok | OperandCheck::Arity { .. }
+        ));
     }
 
     #[test]
     fn plain_forms_are_checked_position_by_position() {
         let isa = load_zlib(RISCV64).unwrap();
         // `a0` is an ABI name the blob does not list, so the caller passes it as an alias
-        assert_eq!(isa.check_operands("addi", &[Given::AliasReg, Given::AliasReg, Given::Imm]), OperandCheck::Ok);
-        assert_eq!(isa.check_operands("addi", &[Given::Reg("x10"), Given::Reg("x11"), Given::Imm]), OperandCheck::Ok);
+        assert_eq!(
+            isa.check_operands("addi", &[Given::AliasReg, Given::AliasReg, Given::Imm]),
+            OperandCheck::Ok
+        );
+        assert_eq!(
+            isa.check_operands("addi", &[Given::Reg("x10"), Given::Reg("x11"), Given::Imm]),
+            OperandCheck::Ok
+        );
         // an immediate where the second register goes
         match isa.check_operands("addi", &[Given::AliasReg, Given::Imm, Given::Imm]) {
             OperandCheck::Mismatch { position, wanted } => {
@@ -305,9 +367,18 @@ mod tests {
     #[test]
     fn x86_register_classes_by_position() {
         let isa = load_zlib(X86_64).unwrap();
-        assert_eq!(isa.check_operands("mov", &[Given::Reg("rax"), Given::Reg("rbx")]), OperandCheck::Ok);
-        assert_eq!(isa.check_operands("mov", &[Given::Reg("rax"), Given::Imm]), OperandCheck::Ok);
-        let counts = isa.check_operands("mov", &[Given::Reg("rax"), Given::Reg("rbx"), Given::Reg("rcx")]);
+        assert_eq!(
+            isa.check_operands("mov", &[Given::Reg("rax"), Given::Reg("rbx")]),
+            OperandCheck::Ok
+        );
+        assert_eq!(
+            isa.check_operands("mov", &[Given::Reg("rax"), Given::Imm]),
+            OperandCheck::Ok
+        );
+        let counts = isa.check_operands(
+            "mov",
+            &[Given::Reg("rax"), Given::Reg("rbx"), Given::Reg("rcx")],
+        );
         assert!(matches!(counts, OperandCheck::Arity { .. }), "{counts:?}");
     }
 
@@ -317,7 +388,10 @@ mod tests {
         let gpr = isa.reg_class_index("GPR").expect("the class exists");
         let fpr = isa.reg_class_index("FPR32").expect("the class exists");
         let v = |class| Given::Virtual { class };
-        assert_eq!(isa.check_operands("addi", &[v(gpr), v(gpr), Given::Imm]), OperandCheck::Ok);
+        assert_eq!(
+            isa.check_operands("addi", &[v(gpr), v(gpr), Given::Imm]),
+            OperandCheck::Ok
+        );
         assert!(matches!(
             isa.check_operands("addi", &[v(fpr), v(gpr), Given::Imm]),
             OperandCheck::Mismatch { position: 0, .. }
@@ -328,7 +402,12 @@ mod tests {
     fn forms_are_described_for_help() {
         let isa = load_zlib(RISCV64).unwrap();
         let forms = isa.describe_forms("addi", 3);
-        assert!(forms.iter().any(|f| f.starts_with("addi <GPR") && f.ends_with("#imm")), "{forms:?}");
+        assert!(
+            forms
+                .iter()
+                .any(|f| f.starts_with("addi <GPR") && f.ends_with("#imm")),
+            "{forms:?}"
+        );
         let many = load_zlib(AARCH64).unwrap().describe_forms("add", 1);
         assert_eq!(many.len(), 2);
         assert!(many[1].starts_with("... and "), "{many:?}");

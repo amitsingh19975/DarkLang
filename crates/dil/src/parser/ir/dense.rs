@@ -11,7 +11,11 @@ use super::{
 };
 
 /// Packs `bits`-wide integers (`bits` in 1..=64, stored in `ceil(bits / 8)` bytes each).
-pub fn pack_ints(ctx: &Context, bits: u32, values: impl ExactSizeIterator<Item = i64>) -> DenseData {
+pub fn pack_ints(
+    ctx: &Context,
+    bits: u32,
+    values: impl ExactSizeIterator<Item = i64>,
+) -> DenseData {
     debug_assert!((1..=64).contains(&bits));
     let width = bits.div_ceil(8) as usize;
     let count = values.len() as u64;
@@ -28,7 +32,11 @@ pub fn pack_ints(ctx: &Context, bits: u32, values: impl ExactSizeIterator<Item =
 }
 
 /// Packs 32 or 64 bit floats.
-pub fn pack_floats(ctx: &Context, bits: u32, values: impl ExactSizeIterator<Item = f64>) -> DenseData {
+pub fn pack_floats(
+    ctx: &Context,
+    bits: u32,
+    values: impl ExactSizeIterator<Item = f64>,
+) -> DenseData {
     debug_assert!(bits == 32 || bits == 64);
     let count = values.len() as u64;
     let mut bytes = Vec::with_capacity((bits as usize / 8) * values.len());
@@ -49,7 +57,13 @@ pub fn pack_floats(ctx: &Context, bits: u32, values: impl ExactSizeIterator<Item
 
 /// Reads element `i` of packed integer data (sign extended).
 pub fn unpack_int(ctx: &Context, data: &DenseData, i: u64) -> Option<i64> {
-    let DenseData::Packed { kind: ElemKind::Int, bits, count, blob } = data else {
+    let DenseData::Packed {
+        kind: ElemKind::Int,
+        bits,
+        count,
+        blob,
+    } = data
+    else {
         return None;
     };
     if i >= *count {
@@ -67,7 +81,13 @@ pub fn unpack_int(ctx: &Context, data: &DenseData, i: u64) -> Option<i64> {
 
 /// Reads element `i` of packed float data.
 pub fn unpack_float(ctx: &Context, data: &DenseData, i: u64) -> Option<f64> {
-    let DenseData::Packed { kind: ElemKind::Float, bits, count, blob } = data else {
+    let DenseData::Packed {
+        kind: ElemKind::Float,
+        bits,
+        count,
+        blob,
+    } = data
+    else {
         return None;
     };
     if i >= *count {

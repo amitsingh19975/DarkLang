@@ -65,7 +65,16 @@ impl IrCstParser for CfDialect {
 fn br_syntax() -> AnnotatedString {
     AnnotatedString::builder()
         .plain("syntax: ")
-        .syntax(|s| s.keyword("cf.br").plain(" ").global("^dest").punct("(").value("%a").plain(" : ").ty("type").punct(")"))
+        .syntax(|s| {
+            s.keyword("cf.br")
+                .plain(" ")
+                .global("^dest")
+                .punct("(")
+                .value("%a")
+                .plain(" : ")
+                .ty("type")
+                .punct(")")
+        })
         .build()
 }
 

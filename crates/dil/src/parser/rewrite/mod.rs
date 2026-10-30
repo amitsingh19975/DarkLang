@@ -50,7 +50,9 @@ mod rewriter;
 mod set;
 mod worklist;
 
-pub use conversion::{ConversionResult, ConversionTarget, apply_conversion, apply_patterns_once, report_illegal};
+pub use conversion::{
+    ConversionResult, ConversionTarget, apply_conversion, apply_patterns_once, report_illegal,
+};
 pub use driver::{GreedyConfig, GreedyResult, apply_patterns_greedily};
 pub use fold::{FoldOutcome, Folder};
 pub use matchers::Matchers;

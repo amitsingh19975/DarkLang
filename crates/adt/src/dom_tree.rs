@@ -202,7 +202,12 @@ impl<I: NodeIndex> DomTree<I> {
         let mut ancestor = vec![NONE; m];
         let mut path: Vec<u32> = Vec::new();
 
-        let eval = |v: u32, semi: &[u32], label: &mut [u32], ancestor: &mut [u32], path: &mut Vec<u32>| -> u32 {
+        let eval = |v: u32,
+                    semi: &[u32],
+                    label: &mut [u32],
+                    ancestor: &mut [u32],
+                    path: &mut Vec<u32>|
+         -> u32 {
             if ancestor[v as usize] == NONE {
                 return v;
             }
@@ -284,7 +289,10 @@ impl<I: NodeIndex> DomTree<I> {
         while let Some(v) = stack.pop() {
             self.tin[v as usize] = self.order.len() as u32;
             self.order.push(v);
-            let (s, e) = (self.child_start[v as usize] as usize, self.child_start[v as usize + 1] as usize);
+            let (s, e) = (
+                self.child_start[v as usize] as usize,
+                self.child_start[v as usize + 1] as usize,
+            );
             for &c in self.child_list[s..e].iter().rev() {
                 stack.push(c);
             }
@@ -366,8 +374,13 @@ impl<I: NodeIndex> DomTree<I> {
     }
 
     pub fn children(&self, b: I) -> impl ExactSizeIterator<Item = I> + '_ {
-        let (s, e) = (self.child_start[b.index()] as usize, self.child_start[b.index() + 1] as usize);
-        self.child_list[s..e].iter().map(|&c| I::from_index(c as usize))
+        let (s, e) = (
+            self.child_start[b.index()] as usize,
+            self.child_start[b.index() + 1] as usize,
+        );
+        self.child_list[s..e]
+            .iter()
+            .map(|&c| I::from_index(c as usize))
     }
 
     /// Distance from the entry in the tree (0 for the entry and for unreachable nodes).
@@ -414,7 +427,11 @@ impl<I: NodeIndex> DomTree<I> {
         let mut x = ai;
         while !self.dom(x, bi) {
             let j = self.jump[x] as usize;
-            x = if self.dom(j, bi) { self.idom[x] as usize } else { j };
+            x = if self.dom(j, bi) {
+                self.idom[x] as usize
+            } else {
+                j
+            };
         }
         Some(I::from_index(x))
     }
@@ -433,7 +450,11 @@ impl<I: NodeIndex> DomTree<I> {
         }
         while self.depth[x] > target {
             let j = self.jump[x] as usize;
-            x = if self.depth[j] >= target { j } else { self.idom[x] as usize };
+            x = if self.depth[j] >= target {
+                j
+            } else {
+                self.idom[x] as usize
+            };
         }
         I::from_index(x)
     }
@@ -518,11 +539,18 @@ impl<I: NodeIndex> DomFrontiers<I> {
             list[fill[r] as usize] = y;
             fill[r] += 1;
         });
-        DomFrontiers { start, list, _node: std::marker::PhantomData }
+        DomFrontiers {
+            start,
+            list,
+            _node: std::marker::PhantomData,
+        }
     }
 
     pub fn frontier(&self, b: I) -> impl ExactSizeIterator<Item = I> + '_ {
-        let (s, e) = (self.start[b.index()] as usize, self.start[b.index() + 1] as usize);
+        let (s, e) = (
+            self.start[b.index()] as usize,
+            self.start[b.index() + 1] as usize,
+        );
         self.list[s..e].iter().map(|&y| I::from_index(y as usize))
     }
 
@@ -598,7 +626,13 @@ impl DenseCfg {
         };
         let (succ_start, succs) = csr(|e| e.0, |e| e.1);
         let (pred_start, preds) = csr(|e| e.1, |e| e.0);
-        DenseCfg { n, succ_start, succs, pred_start, preds }
+        DenseCfg {
+            n,
+            succ_start,
+            succs,
+            pred_start,
+            preds,
+        }
     }
 }
 
@@ -708,11 +742,16 @@ impl<K: Copy + Eq + Hash> KeyedDomTree<K> {
     }
 
     pub fn lca(&self, a: K, b: K) -> Option<K> {
-        self.tree.lca(self.local(a)?, self.local(b)?).map(|l| self.key(l))
+        self.tree
+            .lca(self.local(a)?, self.local(b)?)
+            .map(|l| self.key(l))
     }
 
     pub fn children(&self, k: K) -> impl Iterator<Item = K> + '_ {
-        self.local(k).into_iter().flat_map(move |l| self.tree.children(l)).map(|l| self.key(l))
+        self.local(k)
+            .into_iter()
+            .flat_map(move |l| self.tree.children(l))
+            .map(|l| self.key(l))
     }
 
     /// The blocks in the tree, dominators first.
@@ -722,7 +761,10 @@ impl<K: Copy + Eq + Hash> KeyedDomTree<K> {
 
     /// `(latch, header)` pairs.
     pub fn back_edges(&self) -> impl Iterator<Item = (K, K)> + '_ {
-        self.tree.back_edges().iter().map(|e| (self.key(e.from()), self.key(e.to())))
+        self.tree
+            .back_edges()
+            .iter()
+            .map(|e| (self.key(e.from()), self.key(e.to())))
     }
 
     /// The underlying tree and the numbering, for [`DomFrontiers`] and loop analysis.
@@ -745,7 +787,12 @@ impl<K: Copy + Eq + Hash> KeyedDomTree<K> {
 
 impl<I: NodeIndex + std::fmt::Display> std::fmt::Display for DomTree<I> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        writeln!(f, "DomTree ({} nodes, {} reachable):", self.n, self.order.len())?;
+        writeln!(
+            f,
+            "DomTree ({} nodes, {} reachable):",
+            self.n,
+            self.order.len()
+        )?;
         for &v in &self.order {
             let b = I::from_index(v as usize);
             let d = self.depth(b);
@@ -887,7 +934,11 @@ mod tests {
                     .iter()
                     .copied()
                     .find(|&c| strict.iter().all(|&a| dom[c].as_ref().unwrap()[a]));
-                assert_eq!(tree.idom(Local(b as u32)).map(|l| l.index()), want, "round {round}: idom({b})");
+                assert_eq!(
+                    tree.idom(Local(b as u32)).map(|l| l.index()),
+                    want,
+                    "round {round}: idom({b})"
+                );
             }
         }
     }
@@ -947,7 +998,9 @@ mod tests {
                         t.is_reachable(lx)
                             && t.is_reachable(ly)
                             && !t.strictly_dominates(lx, ly)
-                            && g.preds(ly).iter().any(|&p| t.is_reachable(p) && t.dominates(lx, p))
+                            && g.preds(ly)
+                                .iter()
+                                .any(|&p| t.is_reachable(p) && t.dominates(lx, p))
                     })
                     .collect();
                 let mut got: Vec<u32> = df.frontier(lx).map(|l| l.0).collect();
@@ -967,7 +1020,10 @@ mod tests {
         assert_eq!(t.idom(Local(4)), Some(Local(1)));
         assert_eq!(t.idom(Local(2)), Some(Local(1)));
         assert_eq!(t.back_edges().len(), 1);
-        assert_eq!((t.back_edges()[0].from(), t.back_edges()[0].to()), (Local(4), Local(1)));
+        assert_eq!(
+            (t.back_edges()[0].from(), t.back_edges()[0].to()),
+            (Local(4), Local(1))
+        );
         assert_eq!(t.dominated_set(Local(1)).len(), 4);
         let df = DomFrontiers::compute(&t, &g);
         assert_eq!(df.idf([Local(2)]).len(), 2); // 4, then 1

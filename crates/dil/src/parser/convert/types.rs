@@ -81,11 +81,19 @@ impl Converter<'_> {
                 self.intern(Type::Tuple(types))
             }
             "struct" | "union" => {
-                let kind = if name == "struct" { AggKind::Struct } else { AggKind::Union };
+                let kind = if name == "struct" {
+                    AggKind::Struct
+                } else {
+                    AggKind::Union
+                };
                 self.aggregate(kind, params)
             }
             _ if self.local_type(name).is_some() => self.local_type(name).unwrap_or(TypeId::POISON),
-            _ => match self.type_param(name).map(Type::Generic).or_else(|| scalar_type(name)) {
+            _ => match self
+                .type_param(name)
+                .map(Type::Generic)
+                .or_else(|| scalar_type(name))
+            {
                 Some(ty) => self.intern(ty),
                 None => {
                     self.error(at, UnknownType::diag(name));
@@ -177,22 +185,23 @@ impl Converter<'_> {
                     .iter()
                     .map(|&n| {
                         let id = self.attr_node(n);
-                        self.ctx
-                            .get_attr(id)
-                            .cloned()
-                            .unwrap_or_default()
+                        self.ctx.get_attr(id).cloned().unwrap_or_default()
                     })
                     .collect();
-                self.ctx.intern_attr(crate::parser::ir::attr::AttrValue::List(
-                    values,
-                    crate::parser::ir::loc::TokenSpanIndex::INVALID,
-                ))
+                self.ctx
+                    .intern_attr(crate::parser::ir::attr::AttrValue::List(
+                        values,
+                        crate::parser::ir::loc::TokenSpanIndex::INVALID,
+                    ))
             }
         };
 
         if matches!(dims.as_slice(), [RawDim::Unranked]) {
             if kind == "vector" {
-                self.error(at, InvalidShape::diag("*x (only tensors and memrefs can be unranked)"));
+                self.error(
+                    at,
+                    InvalidShape::diag("*x (only tensors and memrefs can be unranked)"),
+                );
                 return TypeId::POISON;
             }
             return self.intern(Type::Unranked {
@@ -224,15 +233,26 @@ impl Converter<'_> {
                 RawDim::Param(var) => out.push(Dim::Param(var)),
                 RawDim::Dynamic => out.push(Dim::Dynamic),
                 RawDim::Scalable(_) | RawDim::Unranked => {
-                    self.error(at, InvalidShape::diag("[n] (scalable dimensions are for vectors)"));
+                    self.error(
+                        at,
+                        InvalidShape::diag("[n] (scalable dimensions are for vectors)"),
+                    );
                     return TypeId::POISON;
                 }
             }
         }
         if kind == "tensor" {
-            self.intern(Type::Tensor { elem, dims: out, attrs })
+            self.intern(Type::Tensor {
+                elem,
+                dims: out,
+                attrs,
+            })
         } else {
-            self.intern(Type::Memref { elem, dims: out, attrs })
+            self.intern(Type::Memref {
+                elem,
+                dims: out,
+                attrs,
+            })
         }
     }
 
@@ -257,7 +277,6 @@ impl Converter<'_> {
         nested: impl AsRef<[NodeId]>,
         at: Where,
     ) -> Option<(Vec<RawDim>, TypeId)> {
-
         let nested = nested.as_ref();
         let bytes = text.as_bytes();
         let mut i = 0;
@@ -323,7 +342,10 @@ impl Converter<'_> {
         let elem_name = &text[i..];
         let elem = if elem_name.is_empty() {
             // the element type is the dialect type that ends the run
-            match nested.iter().find(|&&n| self.kind(n) != NodeKind::TypeParams) {
+            match nested
+                .iter()
+                .find(|&&n| self.kind(n) != NodeKind::TypeParams)
+            {
                 Some(&ty) => self.type_node(ty),
                 None => {
                     self.error(at, InvalidShape::diag(&text));
@@ -397,7 +419,10 @@ impl Converter<'_> {
 
     /// A name a `where` clause gave to a type.
     fn local_type(&self, name: &str) -> Option<TypeId> {
-        self.local_types.iter().rev().find_map(|s| s.get(name).copied())
+        self.local_types
+            .iter()
+            .rev()
+            .find_map(|s| s.get(name).copied())
     }
 
     /// The type parameter `name` of an enclosing generic symbol.

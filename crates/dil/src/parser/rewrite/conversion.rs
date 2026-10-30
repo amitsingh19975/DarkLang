@@ -29,7 +29,10 @@ pub struct ConversionTarget {
 
 impl ConversionTarget {
     pub fn new(to: &str) -> Self {
-        ConversionTarget { to: to.to_owned(), ..Default::default() }
+        ConversionTarget {
+            to: to.to_owned(),
+            ..Default::default()
+        }
     }
 
     /// Every op of `dialect` (`"scf"`) must be gone.
@@ -71,9 +74,18 @@ pub struct ConversionResult {
 
 /// Applies `patterns` under `root` once, with no folding and no cleanup, and returns how many
 /// applied. What `target` calls illegal may well be left (a step of a lowering that goes on).
-pub fn apply_patterns_once(cx: &mut PassCx<'_>, root: OpId, patterns: PatternSet) -> PassResult<usize> {
+pub fn apply_patterns_once(
+    cx: &mut PassCx<'_>,
+    root: OpId,
+    patterns: PatternSet,
+) -> PassResult<usize> {
     let frozen = patterns.freeze(cx.module());
-    let config = GreedyConfig { fold: false, erase_trivially_dead: false, reseed: false, ..GreedyConfig::default() };
+    let config = GreedyConfig {
+        fold: false,
+        erase_trivially_dead: false,
+        reseed: false,
+        ..GreedyConfig::default()
+    };
     Ok(apply_patterns_greedily(cx, root, &frozen, None, &config)?.applications)
 }
 
@@ -88,7 +100,8 @@ pub fn report_illegal(cx: &PassCx<'_>, root: OpId, target: &ConversionTarget) ->
         })
         .collect();
     for &(op, name) in &left {
-        cx.diagnostics().error_at(op, NoLowering::diag(name, &target.to));
+        cx.diagnostics()
+            .error_at(op, NoLowering::diag(name, &target.to));
     }
     left.len()
 }
@@ -103,8 +116,15 @@ pub fn apply_conversion(
 ) -> PassResult<ConversionResult> {
     let applications = apply_patterns_once(cx, root, patterns)?;
     let remaining = report_illegal(cx, root, target);
-    let result = ConversionResult { applications, remaining };
-    if remaining == 0 { Ok(result) } else { Err(PassFailure) }
+    let result = ConversionResult {
+        applications,
+        remaining,
+    };
+    if remaining == 0 {
+        Ok(result)
+    } else {
+        Err(PassFailure)
+    }
 }
 
 #[cfg(test)]
@@ -113,7 +133,9 @@ mod tests {
 
     #[test]
     fn a_dialect_is_illegal_except_for_the_ops_made_legal() {
-        let target = ConversionTarget::new("cf").illegal_dialect("scf").legal_op("scf.keep");
+        let target = ConversionTarget::new("cf")
+            .illegal_dialect("scf")
+            .legal_op("scf.keep");
         assert!(target.is_illegal("scf.for"));
         assert!(!target.is_illegal("scf.keep"));
         assert!(!target.is_illegal("cf.br"));

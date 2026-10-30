@@ -6,19 +6,39 @@ use super::super::{Attr, Builder, OpBuilder, Ty, TyKind, Value};
 
 impl Builder {
     /// The fields of a struct (or union) type, or an error.
-    fn fields_of(&mut self, op: &str, ty: Ty, union: bool, at: &'static Location<'static>) -> Option<Vec<(String, Ty)>> {
+    fn fields_of(
+        &mut self,
+        op: &str,
+        ty: Ty,
+        union: bool,
+        at: &'static Location<'static>,
+    ) -> Option<Vec<(String, Ty)>> {
         match (self.kind(ty), union) {
             (TyKind::Struct(fields), false) | (TyKind::Union(fields), true) => Some(fields),
             _ => {
                 let found = self.type_string(ty);
-                self.fail(Some(op), format!("expected a {} type, found {found}", if union { "union" } else { "struct" }), at);
+                self.fail(
+                    Some(op),
+                    format!(
+                        "expected a {} type, found {found}",
+                        if union { "union" } else { "struct" }
+                    ),
+                    at,
+                );
                 None
             }
         }
     }
 
     /// The type of field `name`, or an error.
-    fn field_type(&mut self, op: &str, ty: Ty, fields: &[(String, Ty)], name: &str, at: &'static Location<'static>) -> Option<Ty> {
+    fn field_type(
+        &mut self,
+        op: &str,
+        ty: Ty,
+        fields: &[(String, Ty)],
+        name: &str,
+        at: &'static Location<'static>,
+    ) -> Option<Ty> {
         let found = fields.iter().find(|(n, _)| n == name).map(|(_, t)| *t);
         if found.is_none() {
             let agg = self.type_string(ty);
@@ -65,17 +85,33 @@ impl AggregateOps for Builder {
             return Value::POISON;
         };
         if declared.len() != fields.len() {
-            self.fail(Some("struct.make"), format!("the struct has {} field(s), {} value(s) given", declared.len(), fields.len()), at);
+            self.fail(
+                Some("struct.make"),
+                format!(
+                    "the struct has {} field(s), {} value(s) given",
+                    declared.len(),
+                    fields.len()
+                ),
+                at,
+            );
             return Value::POISON;
         }
         for ((name, want), v) in declared.iter().zip(fields) {
             if v.ty != *want {
                 let (have, want) = (self.type_string(v.ty), self.type_string(*want));
-                self.fail(Some("struct.make"), format!("field `{name}` is {want}, the value is {have}"), at);
+                self.fail(
+                    Some("struct.make"),
+                    format!("field `{name}` is {want}, the value is {have}"),
+                    at,
+                );
                 return Value::POISON;
             }
         }
-        OpBuilder::start(self, "struct.make", at).operands(fields).result(ty).build().one()
+        OpBuilder::start(self, "struct.make", at)
+            .operands(fields)
+            .result(ty)
+            .build()
+            .one()
     }
 
     #[track_caller]
@@ -90,7 +126,12 @@ impl AggregateOps for Builder {
         let Some(ty) = self.field_type("struct.extract", s.ty, &declared, field, at) else {
             return Value::POISON;
         };
-        OpBuilder::start(self, "struct.extract", at).operand(s).result(ty).attr("field", Attr::str(field)).build().one()
+        OpBuilder::start(self, "struct.extract", at)
+            .operand(s)
+            .result(ty)
+            .attr("field", Attr::str(field))
+            .build()
+            .one()
     }
 
     #[track_caller]
@@ -107,10 +148,20 @@ impl AggregateOps for Builder {
         };
         if v.ty != want {
             let (have, want) = (self.type_string(v.ty), self.type_string(want));
-            self.fail(Some("struct.insert"), format!("field `{field}` is {want}, the value is {have}"), at);
+            self.fail(
+                Some("struct.insert"),
+                format!("field `{field}` is {want}, the value is {have}"),
+                at,
+            );
             return Value::POISON;
         }
-        OpBuilder::start(self, "struct.insert", at).operand(v).operand(s).result(s.ty).attr("field", Attr::str(field)).build().one()
+        OpBuilder::start(self, "struct.insert", at)
+            .operand(v)
+            .operand(s)
+            .result(s.ty)
+            .attr("field", Attr::str(field))
+            .build()
+            .one()
     }
 
     #[track_caller]
@@ -127,10 +178,19 @@ impl AggregateOps for Builder {
         };
         if v.ty != want {
             let (have, want) = (self.type_string(v.ty), self.type_string(want));
-            self.fail(Some("union.make"), format!("field `{field}` is {want}, the value is {have}"), at);
+            self.fail(
+                Some("union.make"),
+                format!("field `{field}` is {want}, the value is {have}"),
+                at,
+            );
             return Value::POISON;
         }
-        OpBuilder::start(self, "union.make", at).operand(v).result(ty).attr("field", Attr::str(field)).build().one()
+        OpBuilder::start(self, "union.make", at)
+            .operand(v)
+            .result(ty)
+            .attr("field", Attr::str(field))
+            .build()
+            .one()
     }
 
     #[track_caller]
@@ -145,6 +205,11 @@ impl AggregateOps for Builder {
         let Some(ty) = self.field_type("union.extract", u.ty, &declared, field, at) else {
             return Value::POISON;
         };
-        OpBuilder::start(self, "union.extract", at).operand(u).result(ty).attr("field", Attr::str(field)).build().one()
+        OpBuilder::start(self, "union.extract", at)
+            .operand(u)
+            .result(ty)
+            .attr("field", Attr::str(field))
+            .build()
+            .one()
     }
 }

@@ -1,20 +1,23 @@
 //! IR for `func.func`, `func.call` and `func.return`.
 
-use dark_lang_diagnostics::errors::diganostic_error::{
-    ReturnArityMismatch, ReturnDeclaredHere, ValueTypeHere, ReturnTypeMismatch, UnexpectedOperandCount,
-};
 use dark_lang_common::index::Index as _;
 use dark_lang_diagnostics::basic::{Applicability, Confidence};
+use dark_lang_diagnostics::errors::diganostic_error::{
+    ReturnArityMismatch, ReturnDeclaredHere, ReturnTypeMismatch, UnexpectedOperandCount,
+    ValueTypeHere,
+};
 use smallvec::SmallVec;
 
 use dark_lang_common::value_store::IdentifierId;
 use dark_lang_diagnostics::errors::diganostic_error::{
-    CallArityMismatch, CallTypeMismatch, CannotInferType, ConstraintNotSatisfied,
-    GenericArgCount,
+    CallArityMismatch, CallTypeMismatch, CannotInferType, ConstraintNotSatisfied, GenericArgCount,
 };
 
 use crate::parser::{
-    convert::{Mark, Where, dialect::{CheckCx, ConvertResult, FinishCx, IrConverter, OpConv}},
+    convert::{
+        Mark, Where,
+        dialect::{CheckCx, ConvertResult, FinishCx, IrConverter, OpConv},
+    },
     cst::{NodeId, node::NodeKind},
     ir::{
         attr::AttrValue,
@@ -168,7 +171,11 @@ fn function(cx: &mut OpConv) {
     let ty_attr = cx.type_attr(func_ty);
     // one dictionary for the three: they are set together, and the name is different in every function
     match visibility {
-        Some(vis) => cx.set_attrs(&[("sym_name", sym_attr), ("sym_visibility", vis), ("function_type", ty_attr)]),
+        Some(vis) => cx.set_attrs(&[
+            ("sym_name", sym_attr),
+            ("sym_visibility", vis),
+            ("function_type", ty_attr),
+        ]),
         None => cx.set_attrs(&[("sym_name", sym_attr), ("function_type", ty_attr)]),
     }
 
@@ -335,11 +342,17 @@ fn ret(cx: &mut OpConv) {
     let Some(expected) = &expected else { return };
     let declared = cx.results_site();
     // the function's result type, shown where it was written
-    let declared_note = |_: &OpConv, ty: &str| declared.map(|d| (d, Mark::Expected, ReturnDeclaredHere::diag(ty).message));
+    let declared_note = |_: &OpConv, ty: &str| {
+        declared.map(|d| (d, Mark::Expected, ReturnDeclaredHere::diag(ty).message))
+    };
 
     if uses.len() != expected.len() {
         let at = cx.at();
-        let shown = expected.iter().map(|t| cx.type_string(*t)).collect::<Vec<_>>().join(", ");
+        let shown = expected
+            .iter()
+            .map(|t| cx.type_string(*t))
+            .collect::<Vec<_>>()
+            .join(", ");
         let notes = declared_note(cx, &shown).into_iter().collect();
         cx.error_enriched(
             at,
@@ -352,13 +365,18 @@ fn ret(cx: &mut OpConv) {
 
     // the `: types` written on the return must be the function's
     for (i, ty) in annotated.iter().enumerate() {
-        let Some(want) = expected.get(i) else { continue };
+        let Some(want) = expected.get(i) else {
+            continue;
+        };
         if want == ty {
             continue;
         }
         // the mark spans the whole statement, `func.return %s : i32`
         let at = match written.get(i) {
-            Some(&node) => Where { first: cx.at(), last: cx.loc_of(node).last },
+            Some(&node) => Where {
+                first: cx.at(),
+                last: cx.loc_of(node).last,
+            },
             None => Where::from(cx.at()),
         };
         let (found, wanted) = (cx.type_string(*ty), cx.type_string(*want));
@@ -367,17 +385,28 @@ fn ret(cx: &mut OpConv) {
 
         // who is right? the value says: if it has the function's type, the written type is the
         // mistake; if it has the written type, the function's result is
-        let actual = values.get(i).map(|&v| cx.value_ty(v)).filter(|&t| t != TypeId::PENDING);
+        let actual = values
+            .get(i)
+            .map(|&v| cx.value_ty(v))
+            .filter(|&t| t != TypeId::PENDING);
         if let Some(value) = values.get(i).copied() {
             if let Some(site) = cx.value_site(value) {
                 let have = cx.type_string(cx.value_ty(value));
-                notes.push((site, Mark::Found, ValueTypeHere::diag(&cx.value_name(value), &have).message));
+                notes.push((
+                    site,
+                    Mark::Found,
+                    ValueTypeHere::diag(&cx.value_name(value), &have).message,
+                ));
             }
         }
         if actual == Some(*want) {
             if let Some(&node) = written.get(i) {
                 let site = cx.loc_of(node);
-                fixes.push(cx.replace_fix(site, &wanted, &format!("write {wanted}, the type the function returns")));
+                fixes.push(cx.replace_fix(
+                    site,
+                    &wanted,
+                    &format!("write {wanted}, the type the function returns"),
+                ));
             }
         } else if actual == Some(*ty) && expected.len() == 1 {
             if let Some(site) = declared {
@@ -432,7 +461,9 @@ fn generics_of(cx: &CheckCx, func: OpId) -> Vec<GenericParamInfo> {
 }
 
 fn satisfies(cx: &CheckCx, constraint: &str, ty: TypeId) -> bool {
-    let table = cx.ctx().extension::<crate::parser::ir::traits::TraitTable>();
+    let table = cx
+        .ctx()
+        .extension::<crate::parser::ir::traits::TraitTable>();
     table.holds(cx.ctx(), constraint, ty, &|var| {
         generics_of(cx, var.owner)
             .get(var.index as usize)
@@ -478,8 +509,14 @@ fn check_calls(cx: &mut CheckCx, calls: &[OpId]) {
         let (given_in, given_out): (Vec<TypeId>, Vec<TypeId>) = {
             let op = cx.module().op(call);
             (
-                op.operands.iter().map(|u| cx.module().value(u.value).ty).collect(),
-                op.results.iter().map(|(v, _)| cx.module().value(*v).ty).collect(),
+                op.operands
+                    .iter()
+                    .map(|u| cx.module().value(u.value).ty)
+                    .collect(),
+                op.results
+                    .iter()
+                    .map(|(v, _)| cx.module().value(*v).ty)
+                    .collect(),
             )
         };
 
@@ -487,7 +524,11 @@ fn check_calls(cx: &mut CheckCx, calls: &[OpId]) {
         if given_in.len() != sig.inputs.len() {
             cx.error_at_op(
                 call,
-                CallArityMismatch::diag(&callee_name, &sig.inputs.len().to_string(), given_in.len()),
+                CallArityMismatch::diag(
+                    &callee_name,
+                    &sig.inputs.len().to_string(),
+                    given_in.len(),
+                ),
             );
             continue;
         }
@@ -506,12 +547,18 @@ fn check_calls(cx: &mut CheckCx, calls: &[OpId]) {
 
         let params = generics_of(cx, callee);
         let mut bindings = Bindings::new();
-        let var = |i: usize| GenericVar { owner: callee, index: i as u32 };
+        let var = |i: usize| GenericVar {
+            owner: callee,
+            index: i as u32,
+        };
 
         // explicit arguments: `@f<i32, 16>`
         if let Some(AttrValue::List(args, _)) = cx.attr_of(call, "bindings") {
             if args.len() != params.len() {
-                cx.error_at_op(call, GenericArgCount::diag(&callee_name, params.len(), args.len()));
+                cx.error_at_op(
+                    call,
+                    GenericArgCount::diag(&callee_name, params.len(), args.len()),
+                );
                 continue;
             }
             let mut ok = true;
@@ -523,7 +570,8 @@ fn check_calls(cx: &mut CheckCx, calls: &[OpId]) {
                         match n {
                             Some(n) => bindings.insert(var(i), Binding::Extent(n)),
                             None => {
-                                cx.error_at_op(call,
+                                cx.error_at_op(
+                                    call,
                                     ConstraintNotSatisfied::diag(
                                         &format!("argument {}", i + 1),
                                         &param.name,
@@ -535,8 +583,13 @@ fn check_calls(cx: &mut CheckCx, calls: &[OpId]) {
                         }
                     }
                     _ => {
-                        let what = if param.constraint.is_some() { "a type" } else { "an integer" };
-                        cx.error_at_op(call,
+                        let what = if param.constraint.is_some() {
+                            "a type"
+                        } else {
+                            "an integer"
+                        };
+                        cx.error_at_op(
+                            call,
                             ConstraintNotSatisfied::diag(
                                 &format!("argument {}", i + 1),
                                 &param.name,
@@ -562,14 +615,24 @@ fn check_calls(cx: &mut CheckCx, calls: &[OpId]) {
             .iter()
             .zip(&given_in)
             .map(|(p, a)| ("argument", p, a))
-            .chain(sig.outputs.iter().zip(&given_out).map(|(p, a)| ("result", p, a)));
+            .chain(
+                sig.outputs
+                    .iter()
+                    .zip(&given_out)
+                    .map(|(p, a)| ("result", p, a)),
+            );
         let mut failed = false;
         for (i, (what, pattern, actual)) in pairs.enumerate() {
             if !unify(cx.ctx(), *pattern, *actual, &mut bindings) {
                 let expected = cx.type_string(subst(cx.ctx(), *pattern, &bindings));
                 let found = cx.type_string(*actual);
-                let index = if what == "argument" { i } else { i - sig.inputs.len() };
-                cx.error_at_op(call,
+                let index = if what == "argument" {
+                    i
+                } else {
+                    i - sig.inputs.len()
+                };
+                cx.error_at_op(
+                    call,
                     CallTypeMismatch::diag(
                         &format!("{what} {}", index + 1),
                         &callee_name,
@@ -592,7 +655,10 @@ fn check_calls(cx: &mut CheckCx, calls: &[OpId]) {
                     if let Some(c) = &param.constraint {
                         if !satisfies(cx, c, ty) {
                             let arg = cx.type_string(ty);
-                            cx.error_at_op(call, ConstraintNotSatisfied::diag(&arg, &param.name, c));
+                            cx.error_at_op(
+                                call,
+                                ConstraintNotSatisfied::diag(&arg, &param.name, c),
+                            );
                         }
                     }
                 }

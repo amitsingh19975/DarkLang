@@ -542,10 +542,7 @@ mod tests {
     use std::sync::Mutex;
 
     use super::*;
-    use crate::{
-        builder::prelude::*,
-        parser::pass::Preserved,
-    };
+    use crate::{builder::prelude::*, parser::pass::Preserved};
 
     fn run(
         manager: &mut PassManager,

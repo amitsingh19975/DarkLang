@@ -26,7 +26,15 @@ fn aggregate(cx: &mut OpConv, name: &str, kind: AggKind) -> Option<(TypeId, Smal
         }
     }
     let (at, found) = (cx.at(), cx.type_string(ty));
-    cx.error(at, OperandTypeMismatch::diag("the operand", name, &format!("a {} type", kind.name()), &found));
+    cx.error(
+        at,
+        OperandTypeMismatch::diag(
+            "the operand",
+            name,
+            &format!("a {} type", kind.name()),
+            &found,
+        ),
+    );
     None
 }
 
@@ -35,7 +43,11 @@ fn field_of(cx: &mut OpConv, ty: TypeId, fields: &[Field]) -> Option<Field> {
     // the last direct `Name`: the first is the op's own name
     let node = cx.find_all(NodeKind::Name).last().copied()?;
     let text = cx.name_text(node);
-    let at = cx.tokens_of(node).first().copied().unwrap_or_else(|| cx.at());
+    let at = cx
+        .tokens_of(node)
+        .first()
+        .copied()
+        .unwrap_or_else(|| cx.at());
     let id = cx.string_id(&text);
     let attr = cx.str_attr(&text);
     cx.set_attr("field", attr);
@@ -57,7 +69,11 @@ fn attrs(cx: &mut OpConv) {
 
 impl IrConverter for AggregateDialect {
     fn convert_op(&self, cx: &mut OpConv<'_, '_>, name: &str) -> ConvertResult {
-        let kind = if name.starts_with("struct.") { AggKind::Struct } else { AggKind::Union };
+        let kind = if name.starts_with("struct.") {
+            AggKind::Struct
+        } else {
+            AggKind::Union
+        };
         let Some((ty, fields)) = aggregate(cx, name, kind) else {
             cx.results(&[TypeId::POISON]);
             return ConvertResult::Success;
@@ -72,7 +88,11 @@ impl IrConverter for AggregateDialect {
                     let at = cx.at();
                     cx.error(
                         at,
-                        UnexpectedOperandCount::diag(name, &format!("{} (one per field)", fields.len()), uses.len()),
+                        UnexpectedOperandCount::diag(
+                            name,
+                            &format!("{} (one per field)", fields.len()),
+                            uses.len(),
+                        ),
                     );
                 }
                 for (i, u) in uses.into_iter().enumerate() {

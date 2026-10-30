@@ -1008,17 +1008,33 @@ fn render_inline_transform(
 
     // `Fix ·` label, description (plain), the transform, then the confidence tag. When they do
     // not fit on one row the transform and tag go on a second one, under the description.
-    let description = fix.description.as_ref().map(|d| d.to_plain_string()).filter(|d| !d.is_empty());
+    let description = fix
+        .description
+        .as_ref()
+        .map(|d| d.to_plain_string())
+        .filter(|d| !d.is_empty());
     let new_shown = if new.is_empty() { "(removed)" } else { new };
     let tag = format!("   [{}]", fix_tag(fix));
-    let transform_width = UnicodeWidthStr::width(old) + 3 + UnicodeWidthStr::width(new_shown) + UnicodeWidthStr::width(tag.as_str());
-    let head_width = 6 + description.as_ref().map_or(0, |d| UnicodeWidthStr::width(d.as_str()) + 3);
+    let transform_width = UnicodeWidthStr::width(old)
+        + 3
+        + UnicodeWidthStr::width(new_shown)
+        + UnicodeWidthStr::width(tag.as_str());
+    let head_width = 6 + description
+        .as_ref()
+        .map_or(0, |d| UnicodeWidthStr::width(d.as_str()) + 3);
     let two_rows = description.is_some()
-        && cursor.content_start as usize + head_width + transform_width > cursor.content_end as usize;
+        && cursor.content_start as usize + head_width + transform_width
+            > cursor.content_end as usize;
 
     let mut x = cursor.content_start as usize;
     x = term.put_str(x, y, "Fix", layer::MESSAGE, green.clone().with_bold(true));
-    x = term.put_str(x, y, " · ", layer::MESSAGE, Style::default().with_dimmed(true));
+    x = term.put_str(
+        x,
+        y,
+        " · ",
+        layer::MESSAGE,
+        Style::default().with_dimmed(true),
+    );
     let mut row = y;
     if let Some(description) = &description {
         x = term.put_str(x, y, description, layer::MESSAGE, green.clone());
@@ -1026,7 +1042,13 @@ fn render_inline_transform(
             row = y + 1;
             x = cursor.content_start as usize + 2;
             if continues {
-                term.put(cursor.ruler_end as usize, row, box_charset::VERTICAL, layer::CONNECTOR, green.clone());
+                term.put(
+                    cursor.ruler_end as usize,
+                    row,
+                    box_charset::VERTICAL,
+                    layer::CONNECTOR,
+                    green.clone(),
+                );
             }
         } else {
             x = term.put_str(x, y, "   ", layer::MESSAGE, Style::default());
@@ -1037,15 +1059,35 @@ fn render_inline_transform(
         row,
         old,
         layer::MESSAGE,
-        Style::default().with_fg(Some(Color::Red)).with_strikethrough(true),
+        Style::default()
+            .with_fg(Some(Color::Red))
+            .with_strikethrough(true),
     );
-    x = term.put_str(x, row, " → ", layer::MESSAGE, Style::default().with_dimmed(true));
+    x = term.put_str(
+        x,
+        row,
+        " → ",
+        layer::MESSAGE,
+        Style::default().with_dimmed(true),
+    );
     x = if new.is_empty() {
-        term.put_str(x, row, new_shown, layer::MESSAGE, green.clone().with_dimmed(true))
+        term.put_str(
+            x,
+            row,
+            new_shown,
+            layer::MESSAGE,
+            green.clone().with_dimmed(true),
+        )
     } else {
         term.put_str(x, row, new, layer::MESSAGE, green.clone().with_bold(true))
     };
-    term.put_str(x, row, &tag, layer::MESSAGE, Style::default().with_dimmed(true));
+    term.put_str(
+        x,
+        row,
+        &tag,
+        layer::MESSAGE,
+        Style::default().with_dimmed(true),
+    );
     cursor.y += row - y;
 
     cursor.y += 1;
@@ -1449,10 +1491,14 @@ fn render_content(
                 }
                 display_end = col + tok.token_width(col, tab);
                 for marker in &tok.markers {
-                    let Some(idx) = marker.message_idx() else { continue };
+                    let Some(idx) = marker.message_idx() else {
+                        continue;
+                    };
                     let text = strings[idx].to_plain_string();
                     let width = UnicodeWidthStr::width(text.as_str());
-                    if text.contains('\n') || cursor.content_start as usize + display_end + 2 + width > room {
+                    if text.contains('\n')
+                        || cursor.content_start as usize + display_end + 2 + width > room
+                    {
                         fits = false;
                         break 'lines;
                     }
@@ -1889,15 +1935,24 @@ fn render_tagged(
             let y = pts.iter().map(|(p, _)| p.y()).min()?;
             let x = pts.iter().map(|(p, _)| p.x()).min()?;
             let end = pts.iter().map(|(p, w)| p.x() + (*w).max(1)).max()?;
-            Some(Tag { x, y, width: end.saturating_sub(x).max(1), marker: *marker })
+            Some(Tag {
+                x,
+                y,
+                width: end.saturating_sub(x).max(1),
+                marker: *marker,
+            })
         })
         .collect();
 
     // a message beside its underline needs one line and the room for it
     let fits = tags.iter().all(|tag| {
-        let Some(idx) = tag.marker.message_idx() else { return true };
+        let Some(idx) = tag.marker.message_idx() else {
+            return true;
+        };
         let text = strings[idx].to_plain_string();
-        !text.contains('\n') && tag.x + tag.width + 2 + UnicodeWidthStr::width(text.as_str()) <= cursor.content_end as usize
+        !text.contains('\n')
+            && tag.x + tag.width + 2 + UnicodeWidthStr::width(text.as_str())
+                <= cursor.content_end as usize
     });
     if !fits {
         return render_figure(term, cursor, positions, strings, source_rows);
@@ -2153,7 +2208,10 @@ fn render_marker_message(
             .map(|(m, len)| match m {
                 Marker::Primary { level, .. } => (MessageType::from(level), None, None, 0, len),
                 Marker::Secondary {
-                    message_idx, level, role, ..
+                    message_idx,
+                    level,
+                    role,
+                    ..
                 } => {
                     let kind = match role {
                         LabelRole::Expected => MessageType::Expected,
@@ -2935,7 +2993,12 @@ impl Terminal {
                 current_col = tok_col + token_widths[i];
             }
 
-            let new_y = cursor.y + if cursor.airy && max_bottom_padding > 0 { max_bottom_padding.max(2) } else { max_bottom_padding };
+            let new_y = cursor.y
+                + if cursor.airy && max_bottom_padding > 0 {
+                    max_bottom_padding.max(2)
+                } else {
+                    max_bottom_padding
+                };
             render_ruler_range(self, None, None, cursor, cursor.y..new_y, RulerKind::Dotted)?;
             cursor.y = new_y;
         } else if !has_markers {
@@ -2980,7 +3043,12 @@ impl Terminal {
                 Style::default().with_dimmed(true),
             );
 
-            let new_y = cursor.y + if cursor.airy && max_bottom_padding > 0 { max_bottom_padding.max(2) } else { max_bottom_padding };
+            let new_y = cursor.y
+                + if cursor.airy && max_bottom_padding > 0 {
+                    max_bottom_padding.max(2)
+                } else {
+                    max_bottom_padding
+                };
             render_ruler_range(self, None, None, cursor, cursor.y..new_y, RulerKind::Dotted)?;
             cursor.y = new_y;
         } else {
@@ -2999,7 +3067,12 @@ impl Terminal {
                 .collect();
 
             if marker_cols.is_empty() {
-                let new_y = cursor.y + if cursor.airy && max_bottom_padding > 0 { max_bottom_padding.max(2) } else { max_bottom_padding };
+                let new_y = cursor.y
+                    + if cursor.airy && max_bottom_padding > 0 {
+                        max_bottom_padding.max(2)
+                    } else {
+                        max_bottom_padding
+                    };
                 render_ruler_range(self, None, None, cursor, cursor.y..new_y, RulerKind::Dotted)?;
                 cursor.y = new_y;
                 return Ok(());
@@ -3142,7 +3215,12 @@ impl Terminal {
                 );
             }
 
-            let new_y = cursor.y + if cursor.airy && max_bottom_padding > 0 { max_bottom_padding.max(2) } else { max_bottom_padding };
+            let new_y = cursor.y
+                + if cursor.airy && max_bottom_padding > 0 {
+                    max_bottom_padding.max(2)
+                } else {
+                    max_bottom_padding
+                };
             render_ruler_range(self, None, None, cursor, cursor.y..new_y, RulerKind::Dotted)?;
             cursor.y = new_y;
         }
@@ -4127,24 +4205,55 @@ mod tests {
         let third = "func.return %s : i32";
         let (second_at, third_at) = (100usize, 200usize);
         let mut d = Diagnostic::default();
-        d.lines.push(Location::plain("t.dil", 3, third_at, third, third_at));
+        d.lines
+            .push(Location::plain("t.dil", 3, third_at, third, third_at));
         d.lines.push(Location::plain("t.dil", 1, 0, first, 0));
-        d.lines.push(Location::plain("t.dil", 2, second_at, second, second_at));
-        d.labels.push(Label::primary(Some(Span::from_size(third_at, 11)), "bad return", Level::Error));
-        d.labels.push(Label::secondary(Some(Span::from_size(18, 3)), "declared here", Level::Note));
-        d.labels.push(Label::secondary(Some(Span::from_size(second_at + 2, 2)), "defined here", Level::Error));
+        d.lines
+            .push(Location::plain("t.dil", 2, second_at, second, second_at));
+        d.labels.push(Label::primary(
+            Some(Span::from_size(third_at, 11)),
+            "bad return",
+            Level::Error,
+        ));
+        d.labels.push(Label::secondary(
+            Some(Span::from_size(18, 3)),
+            "declared here",
+            Level::Note,
+        ));
+        d.labels.push(Label::secondary(
+            Some(Span::from_size(second_at + 2, 2)),
+            "defined here",
+            Level::Error,
+        ));
 
         let out = render_to_string(d);
-        assert!(!out.contains('╭') && !out.contains("├─1"), "tagged: no boxes, no legend:
-{out}");
-        let row = |needle: &str| out.lines().position(|l| l.contains(needle)).unwrap_or_else(|| panic!("{needle} in:\n{out}"));
+        assert!(
+            !out.contains('╭') && !out.contains("├─1"),
+            "tagged: no boxes, no legend:
+{out}"
+        );
+        let row = |needle: &str| {
+            out.lines()
+                .position(|l| l.contains(needle))
+                .unwrap_or_else(|| panic!("{needle} in:\n{out}"))
+        };
         let lines: Vec<&str> = out.lines().collect();
         // the message is on the underline row, right under its code line
         assert_eq!(row("declared here"), row("func.func") + 1, "{out}");
         assert_eq!(row("defined here"), row("%s = op") + 1, "{out}");
         // and a blank gutter row follows each marked line
-        assert!(lines[row("declared here") + 1].trim_matches(|c: char| c == ' ' || c == '┆').is_empty(), "{out}");
-        assert!(lines[row("^^^") + 1].trim_matches(|c: char| c == ' ' || c == '┆').is_empty(), "{out}");
+        assert!(
+            lines[row("declared here") + 1]
+                .trim_matches(|c: char| c == ' ' || c == '┆')
+                .is_empty(),
+            "{out}"
+        );
+        assert!(
+            lines[row("^^^") + 1]
+                .trim_matches(|c: char| c == ' ' || c == '┆')
+                .is_empty(),
+            "{out}"
+        );
     }
 
     /// An expected/found label in a box is titled by what it is, not by its level.
@@ -4153,16 +4262,26 @@ mod tests {
         let line = Location::plain("t.dl", 1, 0, "let x: i64 = y;", 0);
         let mut d = Diagnostic::default();
         d.lines.push(line);
-        d.labels.push(Label::primary(Some(Span::from_size(13, 1)), "mismatch", Level::Error));
-        d.labels.push(Label::expected(Some(Span::from_size(7, 3)), "declared i64"));
+        d.labels.push(Label::primary(
+            Some(Span::from_size(13, 1)),
+            "mismatch",
+            Level::Error,
+        ));
+        d.labels
+            .push(Label::expected(Some(Span::from_size(7, 3)), "declared i64"));
         let out = render_to_string(d);
         assert!(out.contains("Expected") && !out.contains("Note"), "{out}");
 
         let line = Location::plain("t.dl", 1, 0, "let x: i64 = y;", 0);
         let mut d = Diagnostic::default();
         d.lines.push(line);
-        d.labels.push(Label::primary(Some(Span::from_size(7, 3)), "mismatch", Level::Error));
-        d.labels.push(Label::found(Some(Span::from_size(13, 1)), "this is i32"));
+        d.labels.push(Label::primary(
+            Some(Span::from_size(7, 3)),
+            "mismatch",
+            Level::Error,
+        ));
+        d.labels
+            .push(Label::found(Some(Span::from_size(13, 1)), "this is i32"));
         let out = render_to_string(d);
         assert!(out.contains("Found") && !out.contains("Error ─"), "{out}");
     }
@@ -4172,17 +4291,34 @@ mod tests {
     #[test]
     fn the_spine_runs_on_from_a_legend_to_the_fix_and_help() {
         let mut d = Diagnostic::default();
-        d.lines.push(Location::builder("t.dl", 1, 0)
-            .with_token("aa", 0, TokenKind::Plain)
-            .with_token("bb", 3, TokenKind::Plain)
-            .with_token("cc", 6, TokenKind::Plain)
-            .build());
-        d.labels.push(Label::primary(Some(Span::from_size(0, 8)), "bad", Level::Error));
-        d.labels.push(Label::secondary(Some(Span::from_size(3, 2)), "second thing", Level::Warning));
-        d.labels.push(Label::secondary(Some(Span::from_size(6, 2)), "third thing", Level::Note));
+        d.lines.push(
+            Location::builder("t.dl", 1, 0)
+                .with_token("aa", 0, TokenKind::Plain)
+                .with_token("bb", 3, TokenKind::Plain)
+                .with_token("cc", 6, TokenKind::Plain)
+                .build(),
+        );
+        d.labels.push(Label::primary(
+            Some(Span::from_size(0, 8)),
+            "bad",
+            Level::Error,
+        ));
+        d.labels.push(Label::secondary(
+            Some(Span::from_size(3, 2)),
+            "second thing",
+            Level::Warning,
+        ));
+        d.labels.push(Label::secondary(
+            Some(Span::from_size(6, 2)),
+            "third thing",
+            Level::Note,
+        ));
         d.help.push("the way out".into());
         let out = render_to_string(d);
-        assert!(!out.contains("╰─2"), "the last legend row must not close the spine:\n{out}");
+        assert!(
+            !out.contains("╰─2"),
+            "the last legend row must not close the spine:\n{out}"
+        );
         assert!(out.contains("├─2"), "{out}");
     }
 

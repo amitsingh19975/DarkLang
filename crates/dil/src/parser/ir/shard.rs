@@ -1,0 +1,476 @@
+//! Shards: a module split so that its functions can be edited on several threads.
+//!
+//! A function is isolated from above, so what it holds (its ops, regions, blocks and values) is
+//! only reached from inside it. The arenas are stored in segments (`Arena`), so a group of
+//! functions that fill whole segments between them can be handed to a module of its own: the
+//! segments move (nothing is copied or renumbered, an id means the same slot), the shard edits them
+//! with all the usual machinery (`Editor`, patterns, the pass manager), and they move back. New
+//! slots a shard makes go in segment numbers reserved for it, so ids are the same whichever thread
+//! ran first.
+//!
+//! Functions that share a segment cannot be split apart, so the shards are made of *groups*:
+//! functions joined by a shared segment in any of the four arenas. Fragments that are aligned to
+//! segment boundaries when they are joined (see `Module::align_segments`) are such groups; a module
+//! in which every segment holds a piece of two neighbours is one group and cannot be split.
+//!
+//! A shard is a `Module` with a root and a module block of its own holding its functions. It shares
+//! the spans and locations of the module, which it can read but not extend (a span or a location
+//! made in a shard is `INVALID`), and it knows no symbols: it is for passes that look at one
+//! function at a time.
+
+use ahash::{AHashMap, AHashSet};
+use dark_lang_adt::arena::Arena;
+use dark_lang_common::{index::Index, value_store::IdentifierId};
+use rayon::prelude::*;
+
+use super::{
+    flags::OpFlags,
+    ids::{BlockId, OpId, RegionId, ValueId},
+    module::Module,
+    op::{Block, Op, Region},
+    value::Value,
+};
+
+/// Segments one function's parts are in, per arena, sorted.
+struct Footprint {
+    ops: Vec<u32>,
+    regions: Vec<u32>,
+    blocks: Vec<u32>,
+    values: Vec<u32>,
+    /// Ops, to balance shards by.
+    weight: usize,
+}
+
+fn footprint(m: &Module, root: OpId) -> Footprint {
+    let mut f = Footprint { ops: vec![], regions: vec![], blocks: vec![], values: vec![], weight: 0 };
+    let mut stack = vec![root];
+    while let Some(op) = stack.pop() {
+        f.weight += 1;
+        f.ops.push(Arena::<Op, OpId>::segment_of(op));
+        let data = m.op(op);
+        for &(v, _) in &data.results {
+            f.values.push(Arena::<Value, ValueId>::segment_of(v));
+        }
+        for &r in &data.regions {
+            f.regions.push(Arena::<Region, RegionId>::segment_of(r));
+            let region = m.region(r);
+            for p in &region.params {
+                f.values.push(Arena::<Value, ValueId>::segment_of(p.value));
+            }
+            for &b in &region.blocks {
+                f.blocks.push(Arena::<Block, BlockId>::segment_of(b));
+                for &arg in &m.block(b).args {
+                    f.values.push(Arena::<Value, ValueId>::segment_of(arg));
+                }
+                stack.extend(m.block_ops(b));
+            }
+        }
+    }
+    for list in [&mut f.ops, &mut f.regions, &mut f.blocks, &mut f.values] {
+        list.sort_unstable();
+        list.dedup();
+    }
+    f
+}
+
+/// Groups of functions that cannot be told apart by their segments, in order.
+fn groups(footprints: &[Footprint], segments: [u32; 4]) -> Vec<Vec<usize>> {
+    let mut parent: Vec<usize> = (0..footprints.len()).collect();
+    fn find(parent: &mut [usize], mut x: usize) -> usize {
+        while parent[x] != x {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
+        }
+        x
+    }
+    // the first function met in each segment of each arena
+    let mut first: [Vec<usize>; 4] = segments.map(|n| vec![usize::MAX; n as usize]);
+    for (i, f) in footprints.iter().enumerate() {
+        for (kind, list) in [&f.ops, &f.regions, &f.blocks, &f.values].into_iter().enumerate() {
+            for &seg in list {
+                let slot = &mut first[kind][seg as usize];
+                if *slot == usize::MAX {
+                    *slot = i;
+                } else {
+                    let (a, b) = (find(&mut parent, i), find(&mut parent, *slot));
+                    if a != b {
+                        parent[a.max(b)] = a.min(b);
+                    }
+                }
+            }
+        }
+    }
+    let mut by_root: AHashMap<usize, Vec<usize>> = AHashMap::new();
+    let mut order: Vec<usize> = Vec::new();
+    for i in 0..footprints.len() {
+        let root = find(&mut parent, i);
+        by_root
+            .entry(root)
+            .or_insert_with(|| {
+                order.push(root);
+                Vec::new()
+            })
+            .push(i);
+    }
+    order.into_iter().map(|r| by_root.remove(&r).expect("every root has members")).collect()
+}
+
+/// A module split into shards. The module is borrowed until [`ShardSet::join`], so nothing can
+/// look at it (its functions are not there) in the meantime.
+pub struct ShardSet<'m> {
+    main: &'m mut Module,
+    pub shards: Vec<Module>,
+    /// The ops of the module block before the split, in order.
+    order: Vec<OpId>,
+    /// The shard each op that was moved went to.
+    owner: AHashMap<OpId, usize>,
+    /// The names of the functions moved, for the symbol table afterwards.
+    names: AHashMap<OpId, IdentifierId>,
+}
+
+impl Module {
+    /// Starts every run of ops made from now on in a segment of its own: whatever follows can be
+    /// lent to a shard whole. Called between top-level items (by the converter, every so many).
+    pub fn align_segments(&mut self) {
+        self.ops.align();
+        self.regions.align();
+        self.blocks.align();
+        self.values.align();
+    }
+
+    /// Splits the functions of the module into at most `wanted` shards, balanced by size. `None`
+    /// when it cannot be: fewer than two groups of functions, or ops that carry data a shard does
+    /// not have (asm operands).
+    pub fn split_shards(&mut self, wanted: usize) -> Option<ShardSet<'_>> {
+        if wanted < 2 || !self.asm_operands.is_empty() {
+            return None;
+        }
+        let block = self.module_block();
+        let order: Vec<OpId> = self.block_ops(block).collect();
+        let candidates: Vec<OpId> = order
+            .iter()
+            .copied()
+            .filter(|&op| {
+                let flags = self.op(op).flags;
+                flags.contains(OpFlags::ISOLATED_FROM_ABOVE) && !flags.contains(OpFlags::SYMBOL_TABLE)
+            })
+            .collect();
+        let me: &Module = self;
+        let footprints: Vec<Footprint> = candidates.par_iter().map(|&f| footprint(me, f)).collect();
+        let groups = groups(
+            &footprints,
+            [self.ops.segment_count(), self.regions.segment_count(), self.blocks.segment_count(), self.values.segment_count()],
+        );
+        if groups.len() < 2 {
+            return None;
+        }
+
+        // consecutive groups into shards of about the same number of ops
+        let total: usize = footprints.iter().map(|f| f.weight).sum();
+        let goal = total.div_ceil(wanted.min(groups.len()));
+        let mut packs: Vec<Vec<usize>> = vec![Vec::new()];
+        let mut weight = 0;
+        for group in groups {
+            let w: usize = group.iter().map(|&i| footprints[i].weight).sum();
+            if weight >= goal && packs.len() < wanted {
+                packs.push(Vec::new());
+                weight = 0;
+            }
+            weight += w;
+            packs.last_mut().expect("there is a pack").extend(group);
+        }
+
+        let mut cursors = [
+            self.ops.segment_count(),
+            self.regions.segment_count(),
+            self.blocks.segment_count(),
+            self.values.segment_count(),
+        ];
+        let mut shards = Vec::with_capacity(packs.len());
+        let mut owner = AHashMap::new();
+        let mut names = AHashMap::new();
+        let mut moved: Vec<Vec<OpId>> = Vec::with_capacity(packs.len());
+        let mut lents = Vec::with_capacity(packs.len());
+        for (k, pack) in packs.iter().enumerate() {
+            let mut segs: [Vec<u32>; 4] = Default::default();
+            let mut funcs = Vec::with_capacity(pack.len());
+            for &i in pack {
+                let f = &footprints[i];
+                segs[0].extend_from_slice(&f.ops);
+                segs[1].extend_from_slice(&f.regions);
+                segs[2].extend_from_slice(&f.blocks);
+                segs[3].extend_from_slice(&f.values);
+                funcs.push(candidates[i]);
+            }
+            for s in &mut segs {
+                s.sort_unstable();
+                s.dedup();
+            }
+            // room for what the shard makes: as many segments again as it holds, and a few
+            let bases = [0, 1, 2, 3].map(|a| {
+                let base = cursors[a];
+                cursors[a] += 2 + segs[a].len() as u32;
+                base
+            });
+            for &f in &funcs {
+                owner.insert(f, k);
+                if self.op(f).sym_name.is_valid() {
+                    names.insert(f, self.op(f).sym_name);
+                }
+            }
+            lents.push((
+                (self.ops.lend(&segs[0]), self.regions.lend(&segs[1]), self.blocks.lend(&segs[2]), self.values.lend(&segs[3])),
+                bases,
+            ));
+            moved.push(funcs);
+        }
+        // the module block no longer lists what is gone; `join` writes the list again
+        {
+            let b = self.block_mut(block);
+            b.head = OpId::INVALID;
+            b.tail = OpId::INVALID;
+        }
+        for (((ops, regions, blocks, values), bases), funcs) in lents.into_iter().zip(moved) {
+            let mut shard = Module {
+                buf: self.buf.clone(),
+                loc_reg: self.loc_reg.clone(),
+                ops: Arena::from_lent(ops, bases[0]),
+                regions: Arena::from_lent(regions, bases[1]),
+                blocks: Arena::from_lent(blocks, bases[2]),
+                values: Arena::from_lent(values, bases[3]),
+                funcs: Arena::new(),
+                asm_operands: Vec::new(),
+                locations: self.locations.clone(),
+                spans: self.spans.clone(),
+                root: OpId::INVALID,
+                target: self.target.clone(),
+                symbols: Default::default(),
+                instances: Vec::new(),
+                keys: self.keys,
+            };
+            shard.init_root();
+            let shard_block = shard.module_block();
+            for f in funcs {
+                shard.append_op(shard_block, f);
+            }
+            shards.push(shard);
+        }
+        Some(ShardSet { main: self, shards, order, owner, names })
+    }
+}
+
+impl ShardSet<'_> {
+    /// Puts everything back: what each shard holds, and what it made, returns to the module, the
+    /// functions in the order they had (a function a shard erased is gone, one it made goes last).
+    pub fn join(self) {
+        let ShardSet { main, mut shards, order, owner, names } = self;
+        let block = main.module_block();
+        let mut present: Vec<AHashSet<OpId>> = Vec::with_capacity(shards.len());
+        let mut added: Vec<OpId> = Vec::new();
+        for (k, shard) in shards.iter_mut().enumerate() {
+            let shard_block = shard.module_block();
+            let children: Vec<OpId> = shard.block_ops(shard_block).collect();
+            // take the functions out of the shell, then drop the shell
+            for &op in &children {
+                shard.unlink_op(op);
+            }
+            let root = shard.root;
+            shard.remove_op(root);
+            added.extend(children.iter().copied().filter(|op| !owner.contains_key(op)));
+            present.push(children.into_iter().collect());
+            main.ops.reclaim(std::mem::take(&mut shard.ops));
+            main.regions.reclaim(std::mem::take(&mut shard.regions));
+            main.blocks.reclaim(std::mem::take(&mut shard.blocks));
+            main.values.reclaim(std::mem::take(&mut shard.values));
+            let _ = k;
+        }
+
+        let mut list: Vec<OpId> = Vec::with_capacity(order.len() + added.len());
+        for &op in &order {
+            match owner.get(&op) {
+                Some(&k) if present[k].contains(&op) => list.push(op),
+                Some(_) => {
+                    if let Some(&name) = names.get(&op) {
+                        main.symbols.forget(op, Some(main.root), name);
+                    }
+                }
+                None if main.ops.contains(op) => list.push(op),
+                None => {}
+            }
+        }
+        for &op in &added {
+            let name = main.op(op).sym_name;
+            if name.is_valid() {
+                main.symbols.define(main.root, name, op, dark_lang_common::lexer::token_buffer::TokenIndex::INVALID);
+            }
+        }
+        list.extend(added);
+        {
+            let b = main.block_mut(block);
+            b.head = OpId::INVALID;
+            b.tail = OpId::INVALID;
+        }
+        for op in list {
+            main.append_op(block, op);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use dark_lang_diagnostics::consumer::{Consumer, StringConsumer};
+    use rayon::prelude::*;
+
+    use crate::{
+        parser::{
+            ir::{context::Context, module::Module},
+            pass::PassManager,
+            passes::simplify,
+            verify::StructuralVerifyPass,
+        },
+        testing::convert::run,
+    };
+
+    fn source(n: usize) -> String {
+        (0..n)
+            .map(|k| {
+                format!(
+                    "func.func @f{k}(%a: i32) -> i32 {{\n %c1 = arith.constant {k} : i32\n %c2 = arith.constant 2 : i32\n \
+                     %s = arith.addi %c1, %c2 : i32\n %t = arith.addi %a, %s : i32\n func.return %t : i32\n}}\n"
+                )
+            })
+            .collect()
+    }
+
+    /// The functions of `src` in a module where each starts in segments of its own.
+    fn aligned(src: &str) -> (Arc<Context>, Module) {
+        let c = run(src);
+        assert!(!c.has_error, "{}", c.diagnostics);
+        let mut m = Module::new(c.module.buf.clone(), c.module.loc_reg.clone(), c.module.target.triple.clone());
+        m.target = c.module.target.clone();
+        let block = m.module_block();
+        for f in c.module.block_ops(c.module.module_block()).collect::<Vec<_>>() {
+            m.align_segments();
+            let copy = c.module.copy_subtree_to(&mut m, f);
+            m.append_op(block, copy);
+        }
+        (c.ctx, m)
+    }
+
+    fn text(ctx: &Context, m: &Module) -> String {
+        let mut out = String::new();
+        crate::parser::ir::dumper::Writer::new(&mut out).write_module(ctx, m).unwrap();
+        out
+    }
+
+    /// Names a pass made (`%r12`, `%a40`) come from ids, which differ between a shard and the
+    /// whole; the rest of the text must not.
+    fn without_made_names(text: &str) -> String {
+        let mut out = String::new();
+        let mut chars = text.chars().peekable();
+        while let Some(c) = chars.next() {
+            out.push(c);
+            if c == '%' && matches!(chars.peek(), Some('r' | 'a')) {
+                let letter = chars.next().unwrap();
+                out.push(letter);
+                if chars.peek().is_some_and(char::is_ascii_digit) {
+                    out.push('N');
+                    while chars.peek().is_some_and(char::is_ascii_digit) {
+                        chars.next();
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn simplified(ctx: &Arc<Context>, m: &mut Module) {
+        let consumer: Arc<dyn Consumer> = StringConsumer::new();
+        let codes = dark_lang_diagnostics::code_registry();
+        PassManager::new().add(simplify()).run(ctx, m, &consumer, &codes).expect("simplify runs");
+    }
+
+    #[test]
+    fn a_pass_on_the_shards_does_what_it_does_on_the_whole() {
+        let src = source(9);
+        let (ctx, mut whole) = aligned(&src);
+        simplified(&ctx, &mut whole);
+
+        let (ctx2, mut split) = aligned(&src);
+        let before = text(&ctx2, &split);
+        {
+            let mut set = split.split_shards(3).expect("nine aligned functions split");
+            assert_eq!(set.shards.len(), 3);
+            set.shards.par_iter_mut().for_each(|shard| simplified(&ctx2, shard));
+            set.join();
+        }
+        let after = text(&ctx2, &split);
+        assert_ne!(before, after, "the pass did something");
+        assert_eq!(without_made_names(&after), without_made_names(&text(&ctx, &whole)));
+        assert!(after.find("@f0").unwrap() < after.find("@f8").unwrap(), "the functions keep their order");
+
+        // what came back is a sound module
+        let consumer: Arc<dyn Consumer> = StringConsumer::new();
+        let codes = dark_lang_diagnostics::code_registry();
+        PassManager::new().add(StructuralVerifyPass).run(&ctx2, &mut split, &consumer, &codes).expect("the joined module verifies");
+    }
+
+    #[test]
+    fn a_module_whose_functions_share_segments_is_not_split() {
+        let mut c = run(&source(9));
+        assert!(c.module.split_shards(3).is_none(), "one group: every segment holds pieces of neighbours");
+    }
+
+    #[test]
+    fn the_shards_have_their_own_ids_for_what_they_make_and_the_whole_gets_them_back() {
+        let (ctx, mut m) = aligned(&source(6));
+        let ops_before = m.ops.len();
+        let mut set = m.split_shards(2).expect("splits");
+        set.shards.par_iter_mut().for_each(|shard| simplified(&ctx, shard));
+        // what the shards hold, less the root op each made for itself, plus the module's own
+        let made: usize = set.shards.iter().map(|s| s.ops.len() - 1).sum::<usize>() + 1;
+        set.join();
+        assert_eq!(m.ops.len(), made, "everything the shards hold is back and nothing else");
+        assert!(m.ops.len() < ops_before + 6, "{} {}", m.ops.len(), ops_before);
+    }
+
+    /// `DIL_BIG=file cargo test --release -p dark-lang-dil shard::tests::cost -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn cost() {
+        use std::time::Instant;
+        let src = std::fs::read_to_string(std::env::var("DIL_BIG").expect("DIL_BIG names a .dil file")).unwrap();
+        let consumer: Arc<dyn Consumer> = StringConsumer::new();
+        let codes = dark_lang_diagnostics::code_registry();
+
+        let mut whole = run(&src);
+        let t = Instant::now();
+        PassManager::new().add(simplify()).run(&whole.ctx, &mut whole.module, &consumer, &codes).unwrap();
+        let sequential = t.elapsed();
+        let expected = whole.module.ops.len();
+        drop(whole);
+
+        let mut c = run(&src);
+        let t = Instant::now();
+        let mut set = c.module.split_shards(rayon::current_num_threads()).expect("the converted module splits");
+        let split = t.elapsed();
+        let shards = set.shards.len();
+
+        let t = Instant::now();
+        set.shards.par_iter_mut().for_each(|shard| {
+            PassManager::new().add(simplify()).run(&c.ctx, shard, &consumer, &codes).unwrap();
+        });
+        let parallel = t.elapsed();
+
+        let t = Instant::now();
+        set.join();
+        let join = t.elapsed();
+        eprintln!(
+            "{shards} shards\n sequential simplify   {sequential:?}\n split (zero copy)     {split:?}\n simplify in parallel  {parallel:?}\n join                  {join:?}\n split+parallel+join   {:?}",
+            split + parallel + join
+        );
+        assert_eq!(c.module.ops.len(), expected, "the same ops are left as when run whole");
+    }
+}

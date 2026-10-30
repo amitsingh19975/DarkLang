@@ -119,13 +119,17 @@ impl Converter<'_> {
             }
             match op_name.as_str() {
                 "type.def" => {
-                    let Some(sym) = self.symbol_name_of(item) else { continue };
+                    let Some(sym) = self.symbol_name_of(item) else {
+                        continue;
+                    };
                     let mut key = table.clone();
                     key.push(sym);
                     if self.type_defs.contains_key(&key) {
                         continue; // the symbol pass reports the duplicate
                     }
-                    let op = self.module.add_op(Op::new(self.module.intern_string("type.def")));
+                    let op = self
+                        .module
+                        .add_op(Op::new(self.module.intern_string("type.def")));
                     self.predeclared.insert(item, op);
                     self.type_defs.insert(
                         key.clone(),
@@ -197,7 +201,9 @@ impl Converter<'_> {
 
     /// Converts the definition `key` (once): its parameters and its body.
     pub(super) fn complete_type_def(&mut self, key: &[String]) {
-        let Some(def) = self.type_defs.get_mut(key) else { return };
+        let Some(def) = self.type_defs.get_mut(key) else {
+            return;
+        };
         if def.state != DefState::Pending {
             return;
         }
@@ -252,7 +258,11 @@ impl Converter<'_> {
             .filter(|&n| self.kind(n) == NodeKind::Name)
             .map(|n| self.name_text(n))
             .collect();
-        let display = segments.iter().map(|s| format!("@{s}")).collect::<Vec<_>>().join("::");
+        let display = segments
+            .iter()
+            .map(|s| format!("@{s}"))
+            .collect::<Vec<_>>()
+            .join("::");
 
         let mut key = self.table_path(self.cur_block);
         key.extend(segments);
@@ -341,7 +351,9 @@ impl Converter<'_> {
         };
         if is_type_kind(self.kind(inner)) {
             // a lone name that is a constant parameter in scope passes that parameter on
-            if self.kind(inner) == NodeKind::BuiltinType && self.find(inner, NodeKind::TypeParams).is_none() {
+            if self.kind(inner) == NodeKind::BuiltinType
+                && self.find(inner, NodeKind::TypeParams).is_none()
+            {
                 if let Some(name) = self.find(inner, NodeKind::Name) {
                     let text = self.name_text(name);
                     let found = self
@@ -380,7 +392,10 @@ impl Converter<'_> {
                     Constraint::Trait(c) => c.clone(),
                     Constraint::Type(t) => format!("a constant of type {}", self.type_str(*t)),
                 };
-                self.error(at, ConstraintNotSatisfied::diag(&shown, &decl.name, &wanted));
+                self.error(
+                    at,
+                    ConstraintNotSatisfied::diag(&shown, &decl.name, &wanted),
+                );
                 ok = false;
             }
         }
@@ -413,7 +428,10 @@ fn is_relevant(cst: &Cst, buf: &TokenizedBuffer, item: NodeId) -> bool {
             });
             let mut tokens = tokens.peekable();
             // written as a string: the generic form, which has no generic header or custom name
-            if tokens.peek().is_some_and(|&t| buf.get_kind(t) == IrTokenKind::StringLiteral) {
+            if tokens
+                .peek()
+                .is_some_and(|&t| buf.get_kind(t) == IrTokenKind::StringLiteral)
+            {
                 return false;
             }
             if header {

@@ -2,9 +2,9 @@
 //! A dialect of your own is one more trait like these.
 
 pub(crate) mod affine;
-pub mod asm;
 pub(crate) mod aggregate;
 pub(crate) mod arith;
+pub mod asm;
 pub(crate) mod cf;
 pub(crate) mod memref;
 pub(crate) mod scf;
@@ -13,8 +13,8 @@ pub(crate) mod tensor;
 
 pub use affine::{Aff, AffMap, AffSet, AffineCx, AffineOps, Bound};
 pub use aggregate::AggregateOps;
-pub use asm::{AsmArg, AsmBlock, AsmBody, AsmInst, AsmMemory, AsmOps};
 pub use arith::ArithOps;
+pub use asm::{AsmArg, AsmBlock, AsmBody, AsmInst, AsmMemory, AsmOps};
 pub use cf::CfOps;
 pub use memref::MemrefOps;
 pub use scf::ScfOps;

@@ -226,7 +226,10 @@ enum Piece<'a, T> {
 }
 
 /// Splits `room` into the stretches of `lens`, in order.
-fn stretches<'a, T>(mut room: &'a mut [MaybeUninit<T>], lens: impl Iterator<Item = usize>) -> Vec<&'a mut [MaybeUninit<T>]> {
+fn stretches<'a, T>(
+    mut room: &'a mut [MaybeUninit<T>],
+    lens: impl Iterator<Item = usize>,
+) -> Vec<&'a mut [MaybeUninit<T>]> {
     lens.map(|len| {
         let (mine, rest) = std::mem::take(&mut room).split_at_mut(len);
         room = rest;
@@ -239,7 +242,14 @@ fn stretches<'a, T>(mut room: &'a mut [MaybeUninit<T>], lens: impl Iterator<Item
 /// where it was spliced in, shifted as it is written.
 fn assemble(b: Builder, chunks: Vec<Cst>, mut ops: Vec<OpInfo>) -> Cst {
     let mut chunks: Vec<Option<Cst>> = chunks.into_iter().map(Some).collect();
-    let Builder { own_nodes, own_children, next_id, child_len, spliced, root } = b;
+    let Builder {
+        own_nodes,
+        own_children,
+        next_id,
+        child_len,
+        spliced,
+        root,
+    } = b;
 
     let mut nodes: Vec<CstNode> = Vec::with_capacity(next_id);
     let mut children: Vec<PackedChild> = Vec::with_capacity(child_len);
@@ -253,7 +263,11 @@ fn assemble(b: Builder, chunks: Vec<Cst>, mut ops: Vec<OpInfo>) -> Cst {
         let root_children = chunk.node(chunk.root).children.as_range().start;
         ops.extend_from_slice(&chunk.ops);
         // the chunk's root (its first node) stands for the node it is spliced into
-        let Cst { nodes, mut children, .. } = chunk;
+        let Cst {
+            nodes,
+            mut children,
+            ..
+        } = chunk;
         children.truncate(root_children);
         node_pieces.push(Piece::Own(&own_nodes[n_at..s.own_nodes]));
         node_lens.push(s.own_nodes - n_at);
@@ -284,26 +298,31 @@ fn assemble(b: Builder, chunks: Vec<Cst>, mut ops: Vec<OpInfo>) -> Cst {
                 let mut n = n;
                 let r = n.children.as_range();
                 n.children = Span::new(r.start + s.child_off, r.end + s.child_off);
-                n.op = n.op.and_then(|o| std::num::NonZeroU32::new(o.get() + s.op_off));
+                n.op =
+                    n.op.and_then(|o| std::num::NonZeroU32::new(o.get() + s.op_off));
                 dst.write(n);
             }
         }
     };
-    let fill_children = |(room, piece): (&mut [MaybeUninit<PackedChild>], Piece<PackedChild>)| match piece {
-        Piece::Own(src) => {
-            for (dst, c) in room.iter_mut().zip(src.iter()) {
-                dst.write(*c);
+    let fill_children =
+        |(room, piece): (&mut [MaybeUninit<PackedChild>], Piece<PackedChild>)| match piece {
+            Piece::Own(src) => {
+                for (dst, c) in room.iter_mut().zip(src.iter()) {
+                    dst.write(*c);
+                }
             }
-        }
-        Piece::Chunk(children, s) => {
-            for (dst, c) in room.iter_mut().zip(children) {
-                dst.write(c.shifted(s.node_off as i32));
+            Piece::Chunk(children, s) => {
+                for (dst, c) in room.iter_mut().zip(children) {
+                    dst.write(c.shifted(s.node_off as i32));
+                }
             }
-        }
-    };
+        };
     // a chunk's nodes and children are filled in by the same task, so each chunk is freed as
     // soon as it is in place and the old and new copies are not both whole at once
-    let tasks = node_room.into_iter().zip(node_pieces).zip(child_room.into_iter().zip(child_pieces));
+    let tasks = node_room
+        .into_iter()
+        .zip(node_pieces)
+        .zip(child_room.into_iter().zip(child_pieces));
     if next_id >= 1 << 16 {
         tasks
             .collect::<Vec<_>>()
@@ -324,5 +343,10 @@ fn assemble(b: Builder, chunks: Vec<Cst>, mut ops: Vec<OpInfo>) -> Cst {
         children.set_len(child_len);
     }
 
-    Cst { nodes, children, ops, root }
+    Cst {
+        nodes,
+        children,
+        ops,
+        root,
+    }
 }

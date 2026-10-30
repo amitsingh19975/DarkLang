@@ -132,14 +132,24 @@ pub trait AsmArch: Send + Sync + 'static {
 
     /// What is wrong with the operands of `mnemonic`, for an architecture whose grammar says what
     /// each operand is. `None` when they fit, or when the architecture has no such grammar.
-    fn operand_problem(&self, _mnemonic: &str, _args: &[AsmArg<'_>], _result_first: bool) -> Option<dark_lang_diagnostics::errors::Diag> {
+    fn operand_problem(
+        &self,
+        _mnemonic: &str,
+        _args: &[AsmArg<'_>],
+        _result_first: bool,
+    ) -> Option<dark_lang_diagnostics::errors::Diag> {
         None
     }
 
     /// What is wrong with the instructions of a block taken together: in SPIR-V, an id used where
     /// nothing has defined it. `inputs` and `outputs` are the registers `ins(...)` and `outs(...)`
     /// bind, by name.
-    fn block_problems(&self, _insts: &[BlockInst<'_>], _inputs: &[&str], _outputs: &[&str]) -> Vec<BlockProblem> {
+    fn block_problems(
+        &self,
+        _insts: &[BlockInst<'_>],
+        _inputs: &[&str],
+        _outputs: &[&str],
+    ) -> Vec<BlockProblem> {
         Vec::new()
     }
 
@@ -455,10 +465,8 @@ fn decorator_len(p: &Parser) -> Option<usize> {
 fn glued_run(p: &mut Parser) {
     p.bump_any();
     loop {
-        let dotted = p.glued()
-            && p.at(Dot)
-            && matches!(p.nth(1), Identifier | IntLiteral)
-            && p.glued_nth(1);
+        let dotted =
+            p.glued() && p.at(Dot) && matches!(p.nth(1), Identifier | IntLiteral) && p.glued_nth(1);
         if dotted {
             p.bump_any();
             p.bump_any();
@@ -489,7 +497,13 @@ fn reg_name(p: &mut Parser, _arch: &dyn AsmArch) -> CompletedMarker {
         }
     }
     // `v[0:3]`, `s[2:3]`: a register range (AMDGPU)
-    if p.at(LBracket) && p.glued() && p.nth_at(1, IntLiteral) && p.nth_at(2, Colon) && p.nth_at(3, IntLiteral) && p.nth_at(4, RBracket) {
+    if p.at(LBracket)
+        && p.glued()
+        && p.nth_at(1, IntLiteral)
+        && p.nth_at(2, Colon)
+        && p.nth_at(3, IntLiteral)
+        && p.nth_at(4, RBracket)
+    {
         for _ in 0..5 {
             p.bump_any();
         }
@@ -726,8 +740,15 @@ fn row(b: AnnotatedStringBuilder, label: &str, example: Row) -> AnnotatedStringB
 }
 
 fn body_syntax() -> AnnotatedString {
-    let b = AnnotatedString::builder().plain("an assembly body is statements, one per line or separated by `;`:");
-    let b = row(b, "label", |s| s.block("1:").plain("   ").block("done:").plain("   ").block(".Lloop:"));
+    let b = AnnotatedString::builder()
+        .plain("an assembly body is statements, one per line or separated by `;`:");
+    let b = row(b, "label", |s| {
+        s.block("1:")
+            .plain("   ")
+            .block("done:")
+            .plain("   ")
+            .block(".Lloop:")
+    });
     let b = row(b, "directive", |s| s.keyword(".align").plain(" 4"));
     let b = row(b, "inst", |s| s.keyword("add").plain(" x0, x1, x2"));
     b.build()
@@ -736,7 +757,13 @@ fn body_syntax() -> AnnotatedString {
 fn raw_inst_syntax() -> AnnotatedString {
     AnnotatedString::builder()
         .plain("syntax: ")
-        .syntax(|s| s.keyword(".inst").plain(" ").number("0xd503437f").punct(", ").number("0x..."))
+        .syntax(|s| {
+            s.keyword(".inst")
+                .plain(" ")
+                .number("0xd503437f")
+                .punct(", ")
+                .number("0x...")
+        })
         .plain("\n  encoded instruction words, inserted as they are")
         .build()
 }
@@ -748,13 +775,46 @@ fn inst_syntax() -> AnnotatedString {
             .keyword("mnemonic")
             .plain(" dst, src, ...")
     });
-    let b = row(b, "register", |s| s.value("x0").punct(", ").value("rax").punct(", ").value("v0.4s").punct(", ").value("$a"));
-    let b = row(b, "immediate", |s| s.number("#8").punct(", ").number("8").punct(", ").number("#0xff"));
-    let b = row(b, "memory", |s| {
-        s.punct("[").value("x1").punct(", ").number("#8").punct("]!")
-            .plain("   ")
-            .punct("[").value("rbx").plain(" + ").value("rcx").plain("*").number("4").plain(" + ").number("8").punct("] : ").ty("i64")
+    let b = row(b, "register", |s| {
+        s.value("x0")
+            .punct(", ")
+            .value("rax")
+            .punct(", ")
+            .value("v0.4s")
+            .punct(", ")
+            .value("$a")
     });
-    let b = row(b, "list", |s| s.punct("{").value("v0.4s").punct(", ").value("v1.4s").punct("}"));
+    let b = row(b, "immediate", |s| {
+        s.number("#8")
+            .punct(", ")
+            .number("8")
+            .punct(", ")
+            .number("#0xff")
+    });
+    let b = row(b, "memory", |s| {
+        s.punct("[")
+            .value("x1")
+            .punct(", ")
+            .number("#8")
+            .punct("]!")
+            .plain("   ")
+            .punct("[")
+            .value("rbx")
+            .plain(" + ")
+            .value("rcx")
+            .plain("*")
+            .number("4")
+            .plain(" + ")
+            .number("8")
+            .punct("] : ")
+            .ty("i64")
+    });
+    let b = row(b, "list", |s| {
+        s.punct("{")
+            .value("v0.4s")
+            .punct(", ")
+            .value("v1.4s")
+            .punct("}")
+    });
     b.build()
 }

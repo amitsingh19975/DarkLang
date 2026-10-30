@@ -54,11 +54,7 @@
 //!   [`prelude`]; an op without a trait is [`Builder::op`], and a dialect of your own adds its
 //!   own trait the same way.
 
-use std::{
-    collections::HashSet,
-    panic::Location,
-    sync::Arc,
-};
+use std::{collections::HashSet, panic::Location, sync::Arc};
 
 use dark_lang_common::{
     index::Index,
@@ -89,24 +85,27 @@ use crate::{
 mod attr;
 mod dialects;
 mod error;
-mod loc;
 mod func;
+mod loc;
 mod op;
 mod typedef;
 mod types;
 
 pub use attr::{Attr, IntValue};
 pub use dialects::{
-    Aff, AffMap, AffSet, AffineCx, AffineOps, Bound, AggregateOps, AsmArg, AsmBlock, AsmBody, AsmInst, AsmMemory, AsmOps, ArithOps, CfOps, MemrefOps, ScfOps, TensorOps, arith::Predicate as IntPredicate,
-    arith::FloatPredicate,
+    Aff, AffMap, AffSet, AffineCx, AffineOps, AggregateOps, ArithOps, AsmArg, AsmBlock, AsmBody,
+    AsmInst, AsmMemory, AsmOps, Bound, CfOps, MemrefOps, ScfOps, TensorOps, arith::FloatPredicate,
+    arith::Predicate as IntPredicate,
 };
 pub mod asm {
     //! Operand constructors for assembly bodies.
-    pub use super::dialects::asm::{AsmArg, AsmBlock, AsmBody, AsmInst, AsmMemory, AsmOps, hash_imm, imm, label, reg};
+    pub use super::dialects::asm::{
+        AsmArg, AsmBlock, AsmBody, AsmInst, AsmMemory, AsmOps, hash_imm, imm, label, reg,
+    };
 }
-pub use loc::Loc;
 pub use error::{BuildError, BuildErrors};
 pub use func::{CalleeArg, FuncBuilder, FuncRef, FuncSig, GenericParam};
+pub use loc::Loc;
 pub use op::OpBuilder;
 pub use typedef::{TypeDef, TypeDefBuilder};
 pub use types::{Dim, IntoDim, TyKind, Types, VecDim};
@@ -116,9 +115,11 @@ pub use crate::parser::ir::op::RegionKind as Kind;
 /// Everything for writing builder code: the builder, the handles, the dialect traits.
 pub mod prelude {
     pub use super::{
-        IntValue, Aff, AffMap, AffSet, AffineCx, AffineOps, Bound, AggregateOps, AsmArg, AsmBlock, AsmBody, AsmInst, AsmMemory, AsmOps, ArithOps, Attr, Block, Builder, BuildError, BuildErrors, CalleeArg, CfOps, Dim,
-        FuncRef, IntPredicate, TypeDef, TypeDefBuilder, Loc, FloatPredicate, MemrefOps, Op, OpBuilder, ScfOps, TensorOps, Ty,
-        TyKind, Types, Value, Values, VecDim,
+        Aff, AffMap, AffSet, AffineCx, AffineOps, AggregateOps, ArithOps, AsmArg, AsmBlock,
+        AsmBody, AsmInst, AsmMemory, AsmOps, Attr, Block, Bound, BuildError, BuildErrors, Builder,
+        CalleeArg, CfOps, Dim, FloatPredicate, FuncRef, IntPredicate, IntValue, Loc, MemrefOps, Op,
+        OpBuilder, ScfOps, TensorOps, Ty, TyKind, TypeDef, TypeDefBuilder, Types, Value, Values,
+        VecDim,
     };
 }
 
@@ -319,7 +320,12 @@ impl Builder {
         let store = Arc::new(SharedValueStores::new());
         let source = Arc::new(SourceManager::from_string("<builder>", String::new()));
         let consumer: Arc<dyn Consumer> = StringConsumer::new();
-        let buf = Arc::new(lex(store, source, consumer, dark_lang_diagnostics::code_registry()));
+        let buf = Arc::new(lex(
+            store,
+            source,
+            consumer,
+            dark_lang_diagnostics::code_registry(),
+        ));
 
         let mut registry = DialectRegistry::default();
         register_builtins(&mut registry, &ctx);
@@ -327,7 +333,10 @@ impl Builder {
         let module = Module::new(buf, registry.clone(), TargetTriple::default());
         let block = module.module_block();
         Builder {
-            types: Types { ctx: ctx.clone(), buf: module.buf.clone() },
+            types: Types {
+                ctx: ctx.clone(),
+                buf: module.buf.clone(),
+            },
             ctx,
             module,
             registry,
@@ -380,7 +389,10 @@ impl Builder {
     /// The name a value prints with (without the `%`).
     pub fn value_name(&self, v: Value) -> Option<&'static str> {
         let value = self.ir_value(v)?;
-        value.name.is_valid().then(|| self.module.get_ident(value.name))
+        value
+            .name
+            .is_valid()
+            .then(|| self.module.get_ident(value.name))
     }
 
     /// The text of a type, as the printer writes it.
@@ -393,7 +405,12 @@ impl Builder {
     // MARK: Errors
 
     /// Records a mistake.
-    pub(crate) fn fail(&mut self, op: Option<&str>, message: impl Into<String>, at: &'static Location<'static>) {
+    pub(crate) fn fail(
+        &mut self,
+        op: Option<&str>,
+        message: impl Into<String>,
+        at: &'static Location<'static>,
+    ) {
         let message = message.into();
         if self.strict {
             match op {
@@ -540,11 +557,19 @@ impl Builder {
 
     /// A new block at the end of `region`, labelled `label` or `bb<n>`, with arguments of the
     /// given types (named as values are).
-    pub(crate) fn new_block(&mut self, region: RegionId, label: Option<&str>, args: &[(Option<&str>, Ty)]) -> Block {
+    pub(crate) fn new_block(
+        &mut self,
+        region: RegionId,
+        label: Option<&str>,
+        args: &[(Option<&str>, Ty)],
+    ) -> Block {
         let used = self.labels.entry(region).or_default();
         let label = match label {
             Some(l) => l.to_owned(),
-            None => (used.len()..).map(|n| format!("bb{n}")).find(|l| !used.contains(&self.module.intern_ident(l))).expect("a free label"),
+            None => (used.len()..)
+                .map(|n| format!("bb{n}"))
+                .find(|l| !used.contains(&self.module.intern_ident(l)))
+                .expect("a free label"),
         };
         let mut text = label.clone();
         let mut n = 0;
@@ -565,7 +590,13 @@ impl Builder {
         self.module.region_mut(region).blocks.push(id);
         for (i, (name, ty)) in args.iter().enumerate() {
             self.pending_name = name.map(str::to_owned);
-            let v = self.new_value(*ty, ValueDef::BlockArg { block: id, index: i as u32 });
+            let v = self.new_value(
+                *ty,
+                ValueDef::BlockArg {
+                    block: id,
+                    index: i as u32,
+                },
+            );
             self.module.block_mut(id).args.push(v.id);
         }
         Block(id)
@@ -591,7 +622,11 @@ impl Builder {
         let at = Location::caller();
         let region = self.module.block(self.block).parent;
         if self.module.region(region).kind == RegionKind::Graph {
-            self.fail(None, "a block cannot be added to a graph region (the module's own ops have no blocks)", at);
+            self.fail(
+                None,
+                "a block cannot be added to a graph region (the module's own ops have no blocks)",
+                at,
+            );
             return Block(self.block);
         }
         self.new_block(region, label, args)
@@ -616,7 +651,11 @@ impl Builder {
         match self.block_args(block).get(i) {
             Some(&v) => v,
             None => {
-                self.fail(None, format!("the block has no argument {i}"), Location::caller());
+                self.fail(
+                    None,
+                    format!("the block has no argument {i}"),
+                    Location::caller(),
+                );
                 Value::POISON
             }
         }
@@ -636,7 +675,9 @@ impl Builder {
             Some(slot) => slot.1 = value,
             None => items.push((key, value)),
         }
-        let dict = self.ctx.intern_attr(AttrValue::Dict(items, TokenSpanIndex::INVALID));
+        let dict = self
+            .ctx
+            .intern_attr(AttrValue::Dict(items, TokenSpanIndex::INVALID));
         self.module.op_mut(op).attrs = dict;
     }
 
@@ -688,7 +729,13 @@ impl Builder {
     pub(crate) fn successor(&mut self, block: Block, args: &[Value]) -> Successor {
         Successor {
             block: block.0,
-            args: args.iter().map(|v| Use { value: v.id, span: TokenSpanIndex::INVALID }).collect(),
+            args: args
+                .iter()
+                .map(|v| Use {
+                    value: v.id,
+                    span: TokenSpanIndex::INVALID,
+                })
+                .collect(),
             span: TokenSpanIndex::INVALID,
         }
     }
@@ -708,7 +755,9 @@ impl Builder {
             at: dark_lang_common::lexer::token_buffer::TokenIndex::new(0),
         });
         let text = self.module.intern_string(name);
-        let attr = self.ctx.intern_attr(AttrValue::Str(text, TokenSpanIndex::INVALID));
+        let attr = self
+            .ctx
+            .intern_attr(AttrValue::Str(text, TokenSpanIndex::INVALID));
         self.set_attr_id(op, "sym_name", attr);
     }
 
@@ -777,7 +826,9 @@ impl Builder {
         // ops that were not built (a mistake in them) took their definitions with them
         let defs: Vec<_> = std::mem::take(&mut self.defs)
             .into_iter()
-            .filter(|d| self.module.ops.get(d.op).is_some() && self.module.blocks.get(d.block).is_some())
+            .filter(|d| {
+                self.module.ops.get(d.op).is_some() && self.module.blocks.get(d.block).is_some()
+            })
             .collect();
         let uses: Vec<_> = std::mem::take(&mut self.uses)
             .into_iter()
@@ -814,7 +865,9 @@ impl std::fmt::Display for Built {
 
 impl std::fmt::Debug for Built {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Built").field("ops", &self.module.ops.len()).finish()
+        f.debug_struct("Built")
+            .field("ops", &self.module.ops.len())
+            .finish()
     }
 }
 

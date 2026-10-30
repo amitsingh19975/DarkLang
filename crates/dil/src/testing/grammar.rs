@@ -284,8 +284,8 @@ mod builtin_types {
     #[test]
     fn scalars() {
         for name in [
-            "i1", "i8", "i32", "i64", "i128", "f16", "bf16", "f32", "f64", "f80",
-            "f128", "index", "none",
+            "i1", "i8", "i32", "i64", "i128", "f16", "bf16", "f32", "f64", "f80", "f128", "index",
+            "none",
         ] {
             assert_eq!(builtin(name), name);
         }
@@ -533,7 +533,12 @@ mod symbols {
     #[test]
     fn nested_path_repeats_the_at_sign() {
         let p = parse_ok("#a = @outer::@inner::@leaf;");
-        let names: Vec<_> = p.nodes(K::Name).into_iter().skip(1).map(|n| p.text(n)).collect();
+        let names: Vec<_> = p
+            .nodes(K::Name)
+            .into_iter()
+            .skip(1)
+            .map(|n| p.text(n))
+            .collect();
         assert_eq!(names, ["outer", "inner", "leaf"]);
         assert_eq!(p.count(K::SymboldRef), 1);
     }
@@ -565,7 +570,11 @@ mod builtin_attributes {
     #[test]
     fn unit() {
         let p = parse_ok("#a = unit; #b = {flag = unit};");
-        assert_eq!(p.count(K::BuiltinType), 0, "`unit` is an attribute, not a type");
+        assert_eq!(
+            p.count(K::BuiltinType),
+            0,
+            "`unit` is an attribute, not a type"
+        );
     }
 
     #[test]
@@ -578,13 +587,17 @@ mod builtin_attributes {
 
     #[test]
     fn dense_splat_and_nested() {
-        let p = parse_ok("#a = dense<0> : tensor<4xi8>; #b = dense<[[1, 2], [3, 4]]> : tensor<2x2xi32>;");
+        let p = parse_ok(
+            "#a = dense<0> : tensor<4xi8>; #b = dense<[[1, 2], [3, 4]]> : tensor<2x2xi32>;",
+        );
         assert_eq!(p.count(K::AttrDialect), 2);
     }
 
     #[test]
     fn sparse_and_dense_resource() {
-        let p = parse_ok("#a = sparse<[[0, 0]], [1]> : tensor<2x2xi8>; #b = dense_resource<\"blob\"> : tensor<4xf32>;");
+        let p = parse_ok(
+            "#a = sparse<[[0, 0]], [1]> : tensor<2x2xi8>; #b = dense_resource<\"blob\"> : tensor<4xf32>;",
+        );
         assert_eq!(p.count(K::AttrDialect), 2);
     }
 
@@ -767,7 +780,11 @@ mod nesting_limit {
     fn nesting_within_the_limit_is_fine() {
         let p = parse(&format!("#a = {}1{};", "[".repeat(100), "]".repeat(100)));
         assert!(p.is_clean(), "{}", p.diagnostics);
-        let p = parse(&format!("!a = {}i32{};", "tensor<".repeat(40), ">".repeat(40)));
+        let p = parse(&format!(
+            "!a = {}i32{};",
+            "tensor<".repeat(40),
+            ">".repeat(40)
+        ));
         assert!(p.is_clean(), "{}", p.diagnostics);
     }
 }

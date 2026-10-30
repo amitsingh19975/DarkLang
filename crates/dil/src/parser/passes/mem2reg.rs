@@ -127,17 +127,31 @@ fn find_plans(module: &Module, ctx: &Context, target: OpId) -> Vec<Plan> {
             continue;
         }
         let result = data.results[0].0;
-        let Some(Type::Memref { elem, dims, attrs }) = ctx.get_type(module.value(result).ty).cloned() else { continue };
+        let Some(Type::Memref { elem, dims, attrs }) =
+            ctx.get_type(module.value(result).ty).cloned()
+        else {
+            continue;
+        };
         let one_element = dims.iter().all(|d| matches!(d, Dim::Fixed(1)));
         if !one_element || attrs.is_valid() || !data.parent.is_valid() {
             continue;
         }
         let region = module.block(data.parent).parent;
-        if !matches!(module.region(region).kind, RegionKind::SsaCfg | RegionKind::Callable) {
+        if !matches!(
+            module.region(region).kind,
+            RegionKind::SsaCfg | RegionKind::Callable
+        ) {
             continue;
         }
         by_value.insert(result, slots.len());
-        slots.push(Slot { alloca: op, elem, region, accesses: Vec::new(), deallocs: Vec::new(), escaped: false });
+        slots.push(Slot {
+            alloca: op,
+            elem,
+            region,
+            accesses: Vec::new(),
+            deallocs: Vec::new(),
+            escaped: false,
+        });
     }
     if slots.is_empty() {
         return Vec::new();
@@ -146,7 +160,9 @@ fn find_plans(module: &Module, ctx: &Context, target: OpId) -> Vec<Plan> {
     // every use of every slot
     let m = Matchers::new(module, ctx);
     let zero_indices = |op: OpId, from: usize| {
-        module.op(op).operands[from..].iter().all(|u| m.const_int(u.value) == Some(0))
+        module.op(op).operands[from..]
+            .iter()
+            .all(|u| m.const_int(u.value) == Some(0))
     };
     for &op in &ops {
         let data = module.op(op);
@@ -158,11 +174,16 @@ fn find_plans(module: &Module, ctx: &Context, target: OpId) -> Vec<Plan> {
             }
         }
         for (i, used) in data.operands.iter().enumerate() {
-            let Some(&s) = by_value.get(&used.value) else { continue };
+            let Some(&s) = by_value.get(&used.value) else {
+                continue;
+            };
             let slot = &mut slots[s];
-            let in_region = data.parent.is_valid() && module.block(data.parent).parent == slot.region;
+            let in_region =
+                data.parent.is_valid() && module.block(data.parent).parent == slot.region;
             match (module.get_string(data.name), i) {
-                ("memref.load", 0) if in_region && data.results.len() == 1 && zero_indices(op, 1) => {
+                ("memref.load", 0)
+                    if in_region && data.results.len() == 1 && zero_indices(op, 1) =>
+                {
                     let r = data.results[0].0;
                     if module.value(r).ty == slot.elem {
                         slot.accesses.push((op, Kind::Load(r)));
@@ -170,7 +191,9 @@ fn find_plans(module: &Module, ctx: &Context, target: OpId) -> Vec<Plan> {
                         slot.escaped = true;
                     }
                 }
-                ("memref.store", 1) if in_region && data.operands.len() >= 2 && zero_indices(op, 2) => {
+                ("memref.store", 1)
+                    if in_region && data.operands.len() >= 2 && zero_indices(op, 2) =>
+                {
                     let v = data.operands[0].value;
                     if module.value(v).ty == slot.elem && !by_value.contains_key(&v) {
                         slot.accesses.push((op, Kind::Store(v)));
@@ -187,7 +210,9 @@ fn find_plans(module: &Module, ctx: &Context, target: OpId) -> Vec<Plan> {
     let mut regions: AHashMap<RegionId, AHashMap<BlockId, Vec<Edge>>> = AHashMap::new();
     let mut plans = Vec::new();
     for slot in slots.into_iter().filter(|s| !s.escaped) {
-        let edges = regions.entry(slot.region).or_insert_with(|| edges_of(module, slot.region));
+        let edges = regions
+            .entry(slot.region)
+            .or_insert_with(|| edges_of(module, slot.region));
         plans.push(plan_slot(module, edges, slot));
     }
     plans
@@ -253,7 +278,12 @@ impl Walk<'_> {
                 }
                 _ => {
                     let id = self.phis.len();
-                    self.phis.push(Phi { block: cur, edges: edges.to_vec(), ops: Vec::new(), replaced: None });
+                    self.phis.push(Phi {
+                        block: cur,
+                        edges: edges.to_vec(),
+                        ops: Vec::new(),
+                        replaced: None,
+                    });
                     self.todo.push(id);
                     break Val::Phi(id);
                 }
@@ -278,7 +308,11 @@ impl Walk<'_> {
 
 fn plan_slot(module: &Module, edges: &AHashMap<BlockId, Vec<Edge>>, slot: Slot) -> Plan {
     // the accesses block by block, in program order
-    let blocks: AHashSet<BlockId> = slot.accesses.iter().map(|(op, _)| module.op(*op).parent).collect();
+    let blocks: AHashSet<BlockId> = slot
+        .accesses
+        .iter()
+        .map(|(op, _)| module.op(*op).parent)
+        .collect();
     let kinds: AHashMap<OpId, &Kind> = slot.accesses.iter().map(|(op, k)| (*op, k)).collect();
     let mut walk = Walk {
         edges,
@@ -289,7 +323,10 @@ fn plan_slot(module: &Module, edges: &AHashMap<BlockId, Vec<Edge>>, slot: Slot) 
     };
     let mut order: Vec<Vec<OpId>> = Vec::new();
     for &block in &blocks {
-        let ops: Vec<OpId> = module.block_ops(block).filter(|op| kinds.contains_key(op)).collect();
+        let ops: Vec<OpId> = module
+            .block_ops(block)
+            .filter(|op| kinds.contains_key(op))
+            .collect();
         for op in &ops {
             if let Kind::Store(v) = kinds[op] {
                 walk.last_store.insert(block, Val::Real(*v));
@@ -535,22 +572,42 @@ mod tests {
 
     fn promoted(src: &str) -> (String, String, bool) {
         let mut c = run(src);
-        assert!(!c.has_error, "the source itself converts: {}", c.diagnostics);
+        assert!(
+            !c.has_error,
+            "the source itself converts: {}",
+            c.diagnostics
+        );
         let capture = StringConsumer::new();
         let consumer: Arc<dyn Consumer> = capture.clone();
         let codes = dark_lang_diagnostics::code_registry();
         let mut registry = PassRegistry::new();
         register_standard(&mut registry);
-        let pipeline = Pipeline::parse("verify-structure, mem2reg, verify-structure, verify-types", &registry).expect("known passes");
+        let pipeline = Pipeline::parse(
+            "verify-structure, mem2reg, verify-structure, verify-types",
+            &registry,
+        )
+        .expect("known passes");
         let mut manager = PassManager::new();
         manager.set_pipeline(pipeline).keep_going(true);
-        let ok = manager.run(&c.ctx, &mut c.module, &consumer, &codes).is_ok();
-        (text(&c.ctx, &c.module), capture.take().split_whitespace().collect::<Vec<_>>().join(" "), ok)
+        let ok = manager
+            .run(&c.ctx, &mut c.module, &consumer, &codes)
+            .is_ok();
+        (
+            text(&c.ctx, &c.module),
+            capture
+                .take()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" "),
+            ok,
+        )
     }
 
     fn text(ctx: &Context, module: &Module) -> String {
         let mut out = String::new();
-        crate::parser::ir::dumper::Writer::new(&mut out).write_module(ctx, module).expect("prints");
+        crate::parser::ir::dumper::Writer::new(&mut out)
+            .write_module(ctx, module)
+            .expect("prints");
         out
     }
 
@@ -558,7 +615,9 @@ mod tests {
 
     #[test]
     fn a_store_and_a_load_in_one_block_become_the_stored_value() {
-        let src = format!("func.func @f(%x: i32) -> i32 {{\n{SLOT} memref.store %x, %m[%z] : memref<1xi32>\n %v = memref.load %m[%z] : memref<1xi32>\n func.return %v : i32\n}}");
+        let src = format!(
+            "func.func @f(%x: i32) -> i32 {{\n{SLOT} memref.store %x, %m[%z] : memref<1xi32>\n %v = memref.load %m[%z] : memref<1xi32>\n func.return %v : i32\n}}"
+        );
         let (text, report, ok) = promoted(&src);
         assert!(ok, "{report}\n{text}");
         assert!(!text.contains("memref."), "{text}");
@@ -576,8 +635,14 @@ mod tests {
         let (text, report, ok) = promoted(&src);
         assert!(ok, "{report}\n{text}");
         assert!(!text.contains("memref."), "{text}");
-        assert!(text.contains("cf.br ^bb") || text.contains("cf.br ^j"), "{text}");
-        assert!(text.contains("(%x : i32)") && text.contains("(%y : i32)"), "{text}");
+        assert!(
+            text.contains("cf.br ^bb") || text.contains("cf.br ^j"),
+            "{text}"
+        );
+        assert!(
+            text.contains("(%x : i32)") && text.contains("(%y : i32)"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -593,12 +658,17 @@ mod tests {
         assert!(ok, "{report}\n{text}");
         assert!(!text.contains("memref."), "{text}");
         // the header takes the counter from the entry and from the back edge
-        assert!(text.contains("%zero : i32") && text.contains("%next : i32"), "{text}");
+        assert!(
+            text.contains("%zero : i32") && text.contains("%next : i32"),
+            "{text}"
+        );
     }
 
     #[test]
     fn a_slot_that_is_only_stored_to_disappears() {
-        let src = format!("func.func @f(%x: i32) {{\n{SLOT} memref.store %x, %m[%z] : memref<1xi32>\n func.return\n}}");
+        let src = format!(
+            "func.func @f(%x: i32) {{\n{SLOT} memref.store %x, %m[%z] : memref<1xi32>\n func.return\n}}"
+        );
         let (text, report, ok) = promoted(&src);
         assert!(ok, "{report}\n{text}");
         assert!(!text.contains("memref."), "{text}");
@@ -611,12 +681,17 @@ mod tests {
              func.call @g(%m) : (memref<1xi32>) -> ()\n %v = memref.load %m[%z] : memref<1xi32>\n func.return %v : i32\n}}"
         );
         let (text, _, _) = promoted(&src);
-        assert!(text.contains("memref.alloca") && text.contains("memref.load"), "{text}");
+        assert!(
+            text.contains("memref.alloca") && text.contains("memref.load"),
+            "{text}"
+        );
     }
 
     #[test]
     fn a_read_before_any_store_reads_a_poison_value() {
-        let src = format!("func.func @f() -> i32 {{\n{SLOT} %v = memref.load %m[%z] : memref<1xi32>\n func.return %v : i32\n}}");
+        let src = format!(
+            "func.func @f() -> i32 {{\n{SLOT} %v = memref.load %m[%z] : memref<1xi32>\n func.return %v : i32\n}}"
+        );
         let (text, report, ok) = promoted(&src);
         assert!(ok, "{report}\n{text}");
         assert!(!text.contains("memref."), "{text}");
@@ -633,7 +708,10 @@ mod tests {
         let (text, report, ok) = promoted(&src);
         assert!(ok, "{report}\n{text}");
         assert!(!text.contains("memref."), "{text}");
-        assert!(text.contains("ub.poison : i32") && text.contains("(%x : i32)"), "{text}");
+        assert!(
+            text.contains("ub.poison : i32") && text.contains("(%x : i32)"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -649,18 +727,27 @@ mod tests {
         assert!(ok, "{report}\n{text}");
         assert!(!text.contains("memref."), "{text}");
         // no block takes an argument: the value is %x everywhere
-        assert!(text.contains("func.return %x : i32") && !text.contains("(%a"), "{text}");
+        assert!(
+            text.contains("func.return %x : i32") && !text.contains("(%a"),
+            "{text}"
+        );
     }
 
     #[test]
     fn a_slot_many_merges_away_from_its_store_is_still_promoted() {
         // 6000 if-then merges in a row between the store and the load
-        let mut body = format!("{SLOT} %zero = arith.constant 0 : i32\n memref.store %zero, %m[%z] : memref<1xi32>\n cf.br ^m0\n");
+        let mut body = format!(
+            "{SLOT} %zero = arith.constant 0 : i32\n memref.store %zero, %m[%z] : memref<1xi32>\n cf.br ^m0\n"
+        );
         let n = 6000;
         for k in 0..n {
-            body += &format!(" ^m{k}:\n cf.cond_br %c, ^a{k}, ^m{next}\n ^a{k}:\n memref.store %x, %m[%z] : memref<1xi32>\n cf.br ^m{next}\n", next = k + 1);
+            body += &format!(
+                " ^m{k}:\n cf.cond_br %c, ^a{k}, ^m{next}\n ^a{k}:\n memref.store %x, %m[%z] : memref<1xi32>\n cf.br ^m{next}\n",
+                next = k + 1
+            );
         }
-        body += &format!(" ^m{n}:\n %v = memref.load %m[%z] : memref<1xi32>\n func.return %v : i32\n");
+        body +=
+            &format!(" ^m{n}:\n %v = memref.load %m[%z] : memref<1xi32>\n func.return %v : i32\n");
         let src = format!("func.func @f(%c: i1, %x: i32) -> i32 {{\n{body}}}");
         let (text, report, ok) = promoted(&src);
         assert!(ok, "{report}");

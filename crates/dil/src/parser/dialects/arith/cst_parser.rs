@@ -4,16 +4,17 @@ use dark_lang_diagnostics::annotated_string::AnnotatedString;
 
 use crate::{
     lexer::tokens::IrTokenKind::*,
-    parser::{
-        cst::{
-            dialect::{CstParserResult, IrCstParser},
-            node::NodeKind,
-            parser::Parser,
-        },
+    parser::cst::{
+        dialect::{CstParserResult, IrCstParser},
+        node::NodeKind,
+        parser::Parser,
     },
 };
 
-use super::{ArithDialect, ops::{Cast, OpClass, classify}};
+use super::{
+    ArithDialect,
+    ops::{Cast, OpClass, classify},
+};
 use crate::parser::declarative::Declarative;
 
 impl IrCstParser for ArithDialect {
@@ -82,7 +83,13 @@ impl IrCstParser for ArithDialect {
 fn constant_syntax() -> AnnotatedString {
     AnnotatedString::builder()
         .plain("syntax: ")
-        .syntax(|s| s.keyword("arith.constant").plain(" ").attr("value").plain(" : ").ty("type"))
+        .syntax(|s| {
+            s.keyword("arith.constant")
+                .plain(" ")
+                .attr("value")
+                .plain(" : ")
+                .ty("type")
+        })
         .plain("\n  e.g. arith.constant 42 : i32")
         .build()
 }

@@ -1,7 +1,7 @@
 use std::{borrow::Cow, fmt::Display, sync::Arc};
 
-use dark_lang_adt::sync_bump::SyncBump;
 use dark_lang_adt::bit_vec::BitVector;
+use dark_lang_adt::sync_bump::SyncBump;
 use dark_lang_diagnostics::{
     converter::LocationConverter,
     location::{Location, LocationBuilder},

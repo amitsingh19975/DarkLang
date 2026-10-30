@@ -10,10 +10,13 @@ fn main() {
 
     // struct and union types are structural
     let point = b.struct_type(&[("x", f32), ("y", f32)]);
-    b.func("flip").arg("p", point).returns(&[point]).define(|b, a| {
-        let (x, y) = (b.struct_extract(a[0], "x"), b.struct_extract(a[0], "y"));
-        b.struct_make(point, &[y, x])
-    });
+    b.func("flip")
+        .arg("p", point)
+        .returns(&[point])
+        .define(|b, a| {
+            let (x, y) = (b.struct_extract(a[0], "x"), b.struct_extract(a[0], "y"));
+            b.struct_make(point, &[y, x])
+        });
 
     // type.def @pair<T: type> = tuple<T, T>
     let mut d = b.type_def("pair");
@@ -30,11 +33,17 @@ fn main() {
     });
     let list_of_ints = list.apply(&mut b, &[i32.into()]);
 
-    b.func("use").arg("p", pair_of_ints).arg("l", list_of_ints).define(|_, _| ());
+    b.func("use")
+        .arg("p", pair_of_ints)
+        .arg("l", list_of_ints)
+        .define(|_, _| ());
 
     // integers wider than i128
-    let all_ones = IntValue::parse("0xFFFF_FFFF_FFFF_FFFF_FFFF_FFFF_FFFF_FFFF_FFFF").expect("a number");
-    b.func("wide").returns(&[i256]).define(|b, _| b.const_int(i256, all_ones.clone()));
+    let all_ones =
+        IntValue::parse("0xFFFF_FFFF_FFFF_FFFF_FFFF_FFFF_FFFF_FFFF_FFFF").expect("a number");
+    b.func("wide")
+        .returns(&[i256])
+        .define(|b, _| b.const_int(i256, all_ones.clone()));
 
     println!("{}", b.finish().expect("the module is well formed").text());
 }

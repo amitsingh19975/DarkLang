@@ -79,7 +79,10 @@ impl TimingHook {
     }
 
     pub fn with_output(out: impl Write + Send + 'static) -> Self {
-        Self { state: Mutex::new(State::default()), out: Mutex::new(Box::new(out)) }
+        Self {
+            state: Mutex::new(State::default()),
+            out: Mutex::new(Box::new(out)),
+        }
     }
 
     /// The report as text.
@@ -94,10 +97,19 @@ impl TimingHook {
             }
             let mut label = label;
             if !row.counters.is_empty() {
-                let counters: Vec<String> = row.counters.iter().map(|(k, v)| format!("{k}={v}")).collect();
+                let counters: Vec<String> = row
+                    .counters
+                    .iter()
+                    .map(|(k, v)| format!("{k}={v}"))
+                    .collect();
                 label = format!("{label}  ({})", counters.join(", "));
             }
-            rows.push([label, format!("{:?}", row.wall), format!("{:?}", row.cpu), row.calls.to_string()]);
+            rows.push([
+                label,
+                format!("{:?}", row.wall),
+                format!("{:?}", row.cpu),
+                row.calls.to_string(),
+            ]);
         };
 
         for key in state.order.iter().filter(|k| k.kind == Kind::Phase) {
@@ -110,17 +122,36 @@ impl TimingHook {
                 .iter()
                 .filter(|k| k.kind == Kind::Analysis && k.parent == pass.name)
             {
-                add(format!("  {}", analysis.name), &state.rows[analysis], false, &mut rows);
+                add(
+                    format!("  {}", analysis.name),
+                    &state.rows[analysis],
+                    false,
+                    &mut rows,
+                );
             }
         }
         // analyses asked for outside any pass
-        for analysis in state.order.iter().filter(|k| k.kind == Kind::Analysis && k.parent.is_empty()) {
-            add(format!("{} (outside a pass)", analysis.name), &state.rows[analysis], false, &mut rows);
+        for analysis in state
+            .order
+            .iter()
+            .filter(|k| k.kind == Kind::Analysis && k.parent.is_empty())
+        {
+            add(
+                format!("{} (outside a pass)", analysis.name),
+                &state.rows[analysis],
+                false,
+                &mut rows,
+            );
         }
         if rows.is_empty() {
             return String::new();
         }
-        rows.push(["total".into(), format!("{wall_total:?}"), format!("{cpu_total:?}"), String::new()]);
+        rows.push([
+            "total".into(),
+            format!("{wall_total:?}"),
+            format!("{cpu_total:?}"),
+            String::new(),
+        ]);
         grid("Timing", ["Name", "Wall", "CPU", "Runs"], &rows)
     }
 }
@@ -134,7 +165,11 @@ impl Default for TimingHook {
 impl Instrumentation for TimingHook {
     fn phase(&self, e: &PhaseEvent) {
         let mut state = self.state.lock().expect("timing state");
-        let row = state.row(Key { kind: Kind::Phase, parent: "", name: e.name });
+        let row = state.row(Key {
+            kind: Kind::Phase,
+            parent: "",
+            name: e.name,
+        });
         row.calls += 1;
         row.wall += e.duration;
         row.cpu += e.duration;
@@ -145,7 +180,11 @@ impl Instrumentation for TimingHook {
         CURRENT_PASS.with(|c| c.set(Some(e.pass)));
         let now = Instant::now();
         let mut state = self.state.lock().expect("timing state");
-        let row = state.row(Key { kind: Kind::Pass, parent: "", name: e.pass });
+        let row = state.row(Key {
+            kind: Kind::Pass,
+            parent: "",
+            name: e.pass,
+        });
         if row.active == 0 {
             row.since = Some(now);
         }
@@ -156,7 +195,11 @@ impl Instrumentation for TimingHook {
         CURRENT_PASS.with(|c| c.set(None));
         let now = Instant::now();
         let mut state = self.state.lock().expect("timing state");
-        let row = state.row(Key { kind: Kind::Pass, parent: "", name: e.pass });
+        let row = state.row(Key {
+            kind: Kind::Pass,
+            parent: "",
+            name: e.pass,
+        });
         row.calls += 1;
         row.cpu += e.duration;
         row.active = row.active.saturating_sub(1);
@@ -172,7 +215,11 @@ impl Instrumentation for TimingHook {
         let parent = CURRENT_PASS.with(|c| c.get()).unwrap_or("");
         let duration = e.duration.unwrap_or_default();
         let mut state = self.state.lock().expect("timing state");
-        let row = state.row(Key { kind: Kind::Analysis, parent, name: e.analysis });
+        let row = state.row(Key {
+            kind: Kind::Analysis,
+            parent,
+            name: e.analysis,
+        });
         row.calls += 1;
         row.wall += duration;
         row.cpu += duration;
@@ -191,7 +238,11 @@ impl Instrumentation for TimingHook {
 /// A box-drawn table: first column left-aligned, the rest right-aligned.
 fn grid(title: &str, headings: [&str; 4], rows: &[[String; 4]]) -> String {
     let widths: [usize; 4] = std::array::from_fn(|c| {
-        rows.iter().map(|r| r[c].chars().count()).max().unwrap_or(0).max(headings[c].len())
+        rows.iter()
+            .map(|r| r[c].chars().count())
+            .max()
+            .unwrap_or(0)
+            .max(headings[c].len())
     });
     let border = |l: char, j: char, r: char| {
         let cells: Vec<String> = widths.iter().map(|w| "─".repeat(w + 2)).collect();
@@ -250,7 +301,11 @@ mod tests {
         b.finish().expect("builds")
     }
 
-    fn pass_event<'a>(built: &'a crate::builder::Built, pass: &'static str, took: Duration) -> PassEvent<'a> {
+    fn pass_event<'a>(
+        built: &'a crate::builder::Built,
+        pass: &'static str,
+        took: Duration,
+    ) -> PassEvent<'a> {
         PassEvent {
             pass,
             target: built.module.root,
@@ -267,7 +322,11 @@ mod tests {
         let built = module();
         let out = Capture::default();
         let hook = TimingHook::with_output(out.clone());
-        hook.phase(&PhaseEvent { name: "lex", duration: Duration::from_millis(3), counters: vec![("tokens", 40)] });
+        hook.phase(&PhaseEvent {
+            name: "lex",
+            duration: Duration::from_millis(3),
+            counters: vec![("tokens", 40)],
+        });
         let e = pass_event(&built, "cse", Duration::from_millis(5));
         hook.before_pass(&e);
         hook.analysis_finished(&AnalysisEvent {
@@ -307,11 +366,19 @@ mod tests {
             }
         });
         let state = hook.state.lock().unwrap();
-        let row = &state.rows[&Key { kind: Kind::Pass, parent: "", name: "verify" }];
+        let row = &state.rows[&Key {
+            kind: Kind::Pass,
+            parent: "",
+            name: "verify",
+        }];
         assert_eq!(row.calls, 4);
         assert_eq!(row.cpu, Duration::from_millis(80));
         assert!(row.wall >= Duration::from_millis(20), "{:?}", row.wall);
-        assert!(row.wall < Duration::from_millis(70), "overlap counted once: {:?}", row.wall);
+        assert!(
+            row.wall < Duration::from_millis(70),
+            "overlap counted once: {:?}",
+            row.wall
+        );
     }
 
     #[test]

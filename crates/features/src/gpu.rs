@@ -131,17 +131,42 @@ impl GpuInfo {
             GpuVendor::Apple => (None, None, parse_apple(&chip)),
             GpuVendor::Khronos => (None, None, None),
         };
-        Some(GpuInfo { vendor, arch: spec.arch(), chip, capability, gfx, family })
+        Some(GpuInfo {
+            vendor,
+            arch: spec.arch(),
+            chip,
+            capability,
+            gfx,
+            family,
+        })
     }
 
     /// Every name [`has`](Self::has) knows.
     pub const CAPABILITIES: &'static [&'static str] = &[
         // NVIDIA
-        "fp16", "bf16", "tf32", "fp8", "tensor_cores", "async_copy", "cluster", "tma", "dp4a", "cooperative_groups",
+        "fp16",
+        "bf16",
+        "tf32",
+        "fp8",
+        "tensor_cores",
+        "async_copy",
+        "cluster",
+        "tma",
+        "dp4a",
+        "cooperative_groups",
         // AMD
-        "wave32", "wave64", "mfma", "wmma", "dot_product",
+        "wave32",
+        "wave64",
+        "mfma",
+        "wmma",
+        "dot_product",
         // Apple (Metal)
-        "simdgroup_matrix", "mesh_shaders", "ray_tracing", "hw_ray_tracing", "dynamic_caching", "tile_shaders",
+        "simdgroup_matrix",
+        "mesh_shaders",
+        "ray_tracing",
+        "hw_ray_tracing",
+        "dynamic_caching",
+        "tile_shaders",
     ];
 
     /// Whether `name` is a capability [`has`](Self::has) can answer: one of
@@ -166,7 +191,8 @@ impl GpuInfo {
         if self.chip.is_empty() {
             return false;
         }
-        let cc = |major: u32, minor: u32| self.capability.is_some_and(|have| have >= (major, minor));
+        let cc =
+            |major: u32, minor: u32| self.capability.is_some_and(|have| have >= (major, minor));
         match (self.vendor, capability) {
             (GpuVendor::Nvidia, "fp16") => cc(5, 3),
             (GpuVendor::Nvidia, "dp4a") => cc(6, 1),
@@ -175,18 +201,26 @@ impl GpuInfo {
             (GpuVendor::Nvidia, "bf16" | "tf32" | "async_copy") => cc(8, 0),
             (GpuVendor::Nvidia, "fp8") => cc(8, 9),
             (GpuVendor::Nvidia, "cluster" | "tma") => cc(9, 0),
-            (GpuVendor::Amd, "wave64") => self.llvm_has("wavefrontsize64") || self.llvm_has("gfx10-insts"),
+            (GpuVendor::Amd, "wave64") => {
+                self.llvm_has("wavefrontsize64") || self.llvm_has("gfx10-insts")
+            }
             (GpuVendor::Amd, "wave32") => self.llvm_has("gfx10-insts"),
             (GpuVendor::Amd, "wmma") => self.llvm_has("gfx11-insts"),
             (GpuVendor::Amd, "mfma") => self.llvm_has("mai-insts"),
             (GpuVendor::Amd, "dot_product") => {
-                target_features::core_features(self.arch, &self.chip).iter().any(|f| f.starts_with("dot") && f.ends_with("-insts"))
+                target_features::core_features(self.arch, &self.chip)
+                    .iter()
+                    .any(|f| f.starts_with("dot") && f.ends_with("-insts"))
             }
             (GpuVendor::Apple, "fp16") => self.family.is_some(),
             (GpuVendor::Apple, "tile_shaders") => self.family.is_some_and(|n| n >= 4),
             (GpuVendor::Apple, "ray_tracing") => self.family.is_some_and(|n| n >= 6),
-            (GpuVendor::Apple, "simdgroup_matrix" | "mesh_shaders") => self.family.is_some_and(|n| n >= 7),
-            (GpuVendor::Apple, "hw_ray_tracing" | "dynamic_caching") => self.family.is_some_and(|n| n >= 9),
+            (GpuVendor::Apple, "simdgroup_matrix" | "mesh_shaders") => {
+                self.family.is_some_and(|n| n >= 7)
+            }
+            (GpuVendor::Apple, "hw_ray_tracing" | "dynamic_caching") => {
+                self.family.is_some_and(|n| n >= 9)
+            }
             // any other name is a feature LLVM lists for the chip
             (GpuVendor::Amd | GpuVendor::Nvidia, name) => self.llvm_has(name),
             _ => false,
@@ -202,7 +236,9 @@ impl GpuInfo {
 
 /// `sm_90`, `sm_90a`, `sm_100`: the compute capability.
 fn parse_sm(chip: &str) -> Option<(u32, u32)> {
-    let digits = chip.strip_prefix("sm_")?.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+    let digits = chip
+        .strip_prefix("sm_")?
+        .trim_end_matches(|c: char| c.is_ascii_alphabetic());
     let n: u32 = digits.parse().ok()?;
     Some((n / 10, n % 10))
 }
@@ -220,7 +256,11 @@ fn parse_gfx(chip: &str) -> Option<(u32, u32, u32)> {
     }
     let (rest, step) = id.split_at(id.len() - 1);
     let (major, minor) = rest.split_at(rest.len() - 1);
-    Some((major.parse().ok()?, minor.parse().ok()?, u32::from_str_radix(step, 16).ok()?))
+    Some((
+        major.parse().ok()?,
+        minor.parse().ok()?,
+        u32::from_str_radix(step, 16).ok()?,
+    ))
 }
 
 #[cfg(test)]
@@ -242,39 +282,75 @@ mod tests {
         assert_eq!(gpu("amdgcn-amd-amdhsa:gfx1100").gfx, Some((11, 0, 0)));
         assert_eq!(gpu("spirv64-unknown-vulkan1.3").vendor, GpuVendor::Khronos);
         assert_eq!(gpu("air64-apple-macosx14.0:apple9").family, Some(9));
-        assert_eq!(gpu("air64-apple-macosx14.0:apple9").vendor, GpuVendor::Apple);
+        assert_eq!(
+            gpu("air64-apple-macosx14.0:apple9").vendor,
+            GpuVendor::Apple
+        );
         assert!(GpuInfo::of(&"x86_64-unknown-linux-gnu".parse().unwrap()).is_none());
     }
 
     #[test]
     fn capabilities_follow_the_chip() {
         let hopper = gpu("nvptx64-nvidia-cuda:sm_90");
-        for cap in ["fp16", "bf16", "tf32", "fp8", "tensor_cores", "async_copy", "cluster", "tma"] {
+        for cap in [
+            "fp16",
+            "bf16",
+            "tf32",
+            "fp8",
+            "tensor_cores",
+            "async_copy",
+            "cluster",
+            "tma",
+        ] {
             assert!(hopper.has(cap), "{cap}");
         }
         let volta = gpu("nvptx64-nvidia-cuda:sm_70");
         assert!(volta.has("tensor_cores") && volta.has("fp16"));
         assert!(!volta.has("bf16") && !volta.has("cluster"));
-        assert!(!gpu("nvptx64-nvidia-cuda").has("fp16"), "no chip named, nothing known");
+        assert!(
+            !gpu("nvptx64-nvidia-cuda").has("fp16"),
+            "no chip named, nothing known"
+        );
 
         assert!(gpu("amdgcn-amd-amdhsa:gfx942").has("mfma"));
         assert!(!gpu("amdgcn-amd-amdhsa:gfx942").has("wmma"));
         assert!(gpu("amdgcn-amd-amdhsa:gfx1100").has("wmma"));
-        assert!(gpu("amdgcn-amd-amdhsa:gfx1100").has("wave32") && gpu("amdgcn-amd-amdhsa:gfx1100").has("wave64"));
+        assert!(
+            gpu("amdgcn-amd-amdhsa:gfx1100").has("wave32")
+                && gpu("amdgcn-amd-amdhsa:gfx1100").has("wave64")
+        );
         assert!(!gpu("amdgcn-amd-amdhsa:gfx90a").has("wave32"));
 
         // AMD answers come from LLVM's tables, so a feature LLVM lists for the chip is a capability
-        assert!(gpu("amdgcn-amd-amdhsa:gfx942").has("fp8-insts") && gpu("amdgcn-amd-amdhsa:gfx942").has("dot_product"));
-        assert!(!gpu("amdgcn-amd-amdhsa:gfx1100").has("fp8-insts") && gpu("amdgcn-amd-amdhsa:gfx1100").has("dot_product"));
+        assert!(
+            gpu("amdgcn-amd-amdhsa:gfx942").has("fp8-insts")
+                && gpu("amdgcn-amd-amdhsa:gfx942").has("dot_product")
+        );
+        assert!(
+            !gpu("amdgcn-amd-amdhsa:gfx1100").has("fp8-insts")
+                && gpu("amdgcn-amd-amdhsa:gfx1100").has("dot_product")
+        );
         assert!(gpu("amdgcn-amd-amdhsa:gfx1200").has("fp8-conversion-insts"));
-        assert!(GpuInfo::knows("fp8-insts") && GpuInfo::knows("tensor_cores") && !GpuInfo::knows("warp_drive"));
+        assert!(
+            GpuInfo::knows("fp8-insts")
+                && GpuInfo::knows("tensor_cores")
+                && !GpuInfo::knows("warp_drive")
+        );
 
         let m1 = gpu("air64-apple-macosx14.0:apple7");
-        assert!(m1.has("simdgroup_matrix") && m1.has("mesh_shaders") && m1.has("ray_tracing") && m1.has("fp16"));
+        assert!(
+            m1.has("simdgroup_matrix")
+                && m1.has("mesh_shaders")
+                && m1.has("ray_tracing")
+                && m1.has("fp16")
+        );
         assert!(!m1.has("hw_ray_tracing") && !m1.has("dynamic_caching"));
         let m3 = gpu("air64-apple-macosx14.0:apple9");
         assert!(m3.has("hw_ray_tracing") && m3.has("dynamic_caching"));
-        assert!(!gpu("air64-apple-ios17.0").has("simdgroup_matrix"), "no family named, nothing known");
+        assert!(
+            !gpu("air64-apple-ios17.0").has("simdgroup_matrix"),
+            "no family named, nothing known"
+        );
     }
 
     #[test]

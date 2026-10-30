@@ -35,7 +35,12 @@ pub(super) fn dump(
     let name = module.get_string(op.name);
     let n = op.operands.len();
     let one_result = op.results.len() == 1;
-    let result_ty = || op.results.first().map(|(v, _)| module.value(*v).ty).unwrap_or(TypeId::POISON);
+    let result_ty = || {
+        op.results
+            .first()
+            .map(|(v, _)| module.value(*v).ty)
+            .unwrap_or(TypeId::POISON)
+    };
     // the aggregate type is the first operand's, or the result's when the op builds one
     let agg_ty = |i: usize| module.value(op.operands[i].value).ty;
     Some(match name {

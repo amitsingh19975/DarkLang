@@ -64,11 +64,17 @@ fn same(src: &str) {
     let (buf2, capture, ctx2) = lexed(src);
     let consumer: Arc<dyn Consumer> = capture;
     let bump = dark_lang_adt::sync_bump::SyncBump::new();
-    let never = ParallelConfig { min_tokens: usize::MAX, ..cfg() };
+    let never = ParallelConfig {
+        min_tokens: usize::MAX,
+        ..cfg()
+    };
     let seq = parse_cst_with(ctx2, &buf2, &consumer, codes, &bump, &never);
 
     assert_eq!(shape(&par.cst, &buf), shape(&seq.cst, &buf2));
-    assert_eq!(format!("{:?}", par.cst.children), format!("{:?}", seq.cst.children));
+    assert_eq!(
+        format!("{:?}", par.cst.children),
+        format!("{:?}", seq.cst.children)
+    );
     assert!(!par.has_error && !seq.has_error);
 }
 
@@ -108,7 +114,11 @@ fn single_line_items_between_functions() {
 
 #[test]
 fn comments_and_blank_lines() {
-    same(&format!("// a header\n\n{}\n// between\n\n{}", functions(3), functions(3)));
+    same(&format!(
+        "// a header\n\n{}\n// between\n\n{}",
+        functions(3),
+        functions(3)
+    ));
 }
 
 /// The parallel parse declines `src`.
@@ -162,7 +172,11 @@ fn aliases_used_inside_a_module_body() {
 #[test]
 fn statements_that_are_not_ops_in_a_module_body_are_declined() {
     // a block label starts a new block of the module's region: not a statement of the first
-    let src = format!("module @m {{\n{}^bb1:\n{}}}\n", functions_from(0, 30), functions_from(100, 30));
+    let src = format!(
+        "module @m {{\n{}^bb1:\n{}}}\n",
+        functions_from(0, 30),
+        functions_from(100, 30)
+    );
     assert!(declined(&src));
 }
 
@@ -176,7 +190,11 @@ fn nesting_depth_inside_a_module_is_what_the_whole_parse_sees() {
     for _ in 0..126 {
         deep.push_str("}) : () -> ()\n");
     }
-    let src = format!("module @m {{\n{}{deep}{}}}\n", functions_from(0, 30), functions_from(100, 30));
+    let src = format!(
+        "module @m {{\n{}{deep}{}}}\n",
+        functions_from(0, 30),
+        functions_from(100, 30)
+    );
     let (buf, capture, ctx) = lexed(&src);
     let codes = dark_lang_diagnostics::code_registry();
     let consumer: Arc<dyn Consumer> = capture.clone();
@@ -184,7 +202,17 @@ fn nesting_depth_inside_a_module_is_what_the_whole_parse_sees() {
     let par = parse_cst_with(ctx, &buf, &consumer, codes.clone(), &bump, &cfg());
     let (buf2, capture2, ctx2) = lexed(&src);
     let consumer2: Arc<dyn Consumer> = capture2.clone();
-    let seq = parse_cst_with(ctx2, &buf2, &consumer2, codes, &bump, &ParallelConfig { min_tokens: usize::MAX, ..cfg() });
+    let seq = parse_cst_with(
+        ctx2,
+        &buf2,
+        &consumer2,
+        codes,
+        &bump,
+        &ParallelConfig {
+            min_tokens: usize::MAX,
+            ..cfg()
+        },
+    );
     assert_eq!(par.has_error, seq.has_error);
     assert_eq!(capture.take(), capture2.take());
 }
@@ -204,7 +232,9 @@ fn an_alias_defined_in_an_earlier_chunk_is_seen_by_later_ones() {
 #[test]
 fn nested_modules_and_regions() {
     let inner = functions(4);
-    same(&format!("module @m {{\n{inner}}}\nmodule @n {{\n{inner}}}\n"));
+    same(&format!(
+        "module @m {{\n{inner}}}\nmodule @n {{\n{inner}}}\n"
+    ));
 }
 
 #[test]
@@ -222,7 +252,10 @@ fn the_fixture_and_the_examples() {
             let (buf2, capture, ctx2) = lexed(src);
             let consumer: Arc<dyn Consumer> = capture;
             let bump = dark_lang_adt::sync_bump::SyncBump::new();
-            let never = ParallelConfig { min_tokens: usize::MAX, ..cfg() };
+            let never = ParallelConfig {
+                min_tokens: usize::MAX,
+                ..cfg()
+            };
             let seq = parse_cst_with(ctx2, &buf2, &consumer, codes, &bump, &never);
             assert_eq!(shape(&par.cst, &buf), shape(&seq.cst, &buf2));
         }
@@ -262,12 +295,12 @@ fn small_files_are_not_split() {
 
 mod convert {
     use super::*;
-    use dark_lang_adt::arena::ArenaKey;
-    use dark_lang_common::index::Index;
     use crate::parser::{
         convert::convert_with,
         ir::{dumper::Writer, module::Module},
     };
+    use dark_lang_adt::arena::ArenaKey;
+    use dark_lang_common::index::Index;
 
     struct Out {
         text: String,
@@ -282,9 +315,19 @@ mod convert {
         let codes = dark_lang_diagnostics::code_registry();
         let bump = dark_lang_adt::sync_bump::SyncBump::new();
         let parsed = parse_cst_with(ctx.clone(), &buf, &consumer, codes.clone(), &bump, cfg);
-        let out = convert_with(&ctx, Arc::new(buf), &parsed.cst, parsed.registry, &consumer, codes, cfg);
+        let out = convert_with(
+            &ctx,
+            Arc::new(buf),
+            &parsed.cst,
+            parsed.registry,
+            &consumer,
+            codes,
+            cfg,
+        );
         let mut text = String::new();
-        Writer::new(&mut text).write_module(&ctx, &out.module).unwrap();
+        Writer::new(&mut text)
+            .write_module(&ctx, &out.module)
+            .unwrap();
         Out {
             text,
             diagnostics: capture.take(),
@@ -294,48 +337,81 @@ mod convert {
     }
 
     fn sequential() -> ParallelConfig {
-        ParallelConfig { min_tokens: usize::MAX, ..cfg() }
+        ParallelConfig {
+            min_tokens: usize::MAX,
+            ..cfg()
+        }
     }
 
-    /// Everything about a module's graph that is an id into its own arenas.
+    /// Everything about a module's graph that is an id into its own arenas, with each id given as
+    /// its rank among the live slots of its arena: the parallel converter starts every group on a
+    /// segment boundary, which leaves gaps in the numbers and changes nothing else.
     fn graph(m: &Module) -> Vec<String> {
+        use std::collections::HashMap;
+        let ranks = |ids: Vec<u32>| -> HashMap<u32, u32> {
+            ids.into_iter().enumerate().map(|(rank, id)| (id, rank as u32)).collect()
+        };
+        let ops = ranks(m.ops.iter().map(|(id, _)| id.index()).collect());
+        let regions = ranks(m.regions.iter().map(|(id, _)| id.index()).collect());
+        let blocks = ranks(m.blocks.iter().map(|(id, _)| id.index()).collect());
+        let values = ranks(m.values.iter().map(|(id, _)| id.index()).collect());
+        let at = |ranks: &HashMap<u32, u32>, index: u32| ranks.get(&index).copied().unwrap_or(u32::MAX);
+        let op = |id: crate::parser::ir::ids::OpId| at(&ops, id.index());
+        let region = |id: crate::parser::ir::ids::RegionId| at(&regions, id.index());
+        let block = |id: crate::parser::ir::ids::BlockId| at(&blocks, id.index());
+        let value = |id: crate::parser::ir::ids::ValueId| at(&values, id.index());
         let mut out = Vec::new();
-        for (id, op) in m.ops.iter() {
+        for (id, o) in m.ops.iter() {
             out.push(format!(
                 "op {} {} flags={:?} parent={} prev={} next={} operands={:?} results={:?} regions={:?} succ={:?} sym={:?}",
-                id.index(),
-                m.get_string(op.name),
-                op.flags,
-                op.parent.index(),
-                op.prev.index(),
-                op.next.index(),
-                op.operands.iter().map(|u| u.value.index()).collect::<Vec<_>>(),
-                op.results.iter().map(|(v, _)| v.index()).collect::<Vec<_>>(),
-                op.regions.iter().map(|r| r.index()).collect::<Vec<_>>(),
-                op.successors
+                op(id),
+                m.get_string(o.name),
+                o.flags,
+                block(o.parent),
+                op(o.prev),
+                op(o.next),
+                o.operands.iter().map(|u| value(u.value)).collect::<Vec<_>>(),
+                o.results.iter().map(|(v, _)| value(*v)).collect::<Vec<_>>(),
+                o.regions.iter().map(|r| region(*r)).collect::<Vec<_>>(),
+                o.successors
                     .iter()
-                    .map(|s| (s.block.index(), s.args.iter().map(|u| u.value.index()).collect::<Vec<_>>()))
+                    .map(|s| (block(s.block), s.args.iter().map(|u| value(u.value)).collect::<Vec<_>>()))
                     .collect::<Vec<_>>(),
-                op.sym_name.is_valid().then(|| m.get_ident(op.sym_name)),
+                o.sym_name.is_valid().then(|| m.get_ident(o.sym_name)),
             ));
         }
         for (id, r) in m.regions.iter() {
-            out.push(format!("region {} {:?} parent={} blocks={:?}", id.index(), r.kind, r.parent.index(), r.blocks.iter().map(|b| b.index()).collect::<Vec<_>>()));
+            out.push(format!(
+                "region {} {:?} parent={} blocks={:?}",
+                region(id),
+                r.kind,
+                op(r.parent),
+                r.blocks.iter().map(|b| block(*b)).collect::<Vec<_>>()
+            ));
         }
         for (id, b) in m.blocks.iter() {
             out.push(format!(
                 "block {} {} parent={} head={} tail={} args={:?} preds={:?}",
-                id.index(),
+                block(id),
                 m.get_ident(b.label),
-                b.parent.index(),
-                b.head.index(),
-                b.tail.index(),
-                b.args.iter().map(|a| a.index()).collect::<Vec<_>>(),
-                b.preds.iter().map(|p| p.index()).collect::<Vec<_>>(),
+                region(b.parent),
+                op(b.head),
+                op(b.tail),
+                b.args.iter().map(|a| value(*a)).collect::<Vec<_>>(),
+                b.preds.iter().map(|p| block(*p)).collect::<Vec<_>>(),
             ));
         }
         for (id, v) in m.values.iter() {
-            out.push(format!("value {} {:?} name={:?}", id.index(), v.def, v.name.is_valid().then(|| m.get_ident(v.name))));
+            out.push(format!(
+                "value {} {:?} name={:?}",
+                value(id),
+                match v.def {
+                    crate::parser::ir::value::ValueDef::OpResult { op: o } => format!("OpResult({})", op(o)),
+                    crate::parser::ir::value::ValueDef::BlockArg { block: b, index } => format!("BlockArg({}, {index})", block(b)),
+                    other => format!("{other:?}"),
+                },
+                v.name.is_valid().then(|| m.get_ident(v.name))
+            ));
         }
         out.push(format!("spans {}", m.spans.len()));
         out
@@ -347,7 +423,14 @@ mod convert {
         let consumer: Arc<dyn Consumer> = capture;
         let codes = dark_lang_diagnostics::code_registry();
         let bump = dark_lang_adt::sync_bump::SyncBump::new();
-        let parsed = parse_cst_with(ctx.clone(), &buf, &consumer, codes.clone(), &bump, &sequential());
+        let parsed = parse_cst_with(
+            ctx.clone(),
+            &buf,
+            &consumer,
+            codes.clone(),
+            &bump,
+            &sequential(),
+        );
         crate::parser::convert::parallel::convert_parallel(
             &ctx,
             &Arc::new(buf),
@@ -412,7 +495,9 @@ mod convert {
 
     #[test]
     fn types_aliases_and_attributes() {
-        let mut src = String::from("!pair = tuple<i32, i32>\n#cfg = {a = 1 : i32}\ntype.def @point = struct<x: f32, y: f32>\n");
+        let mut src = String::from(
+            "!pair = tuple<i32, i32>\n#cfg = {a = 1 : i32}\ntype.def @point = struct<x: f32, y: f32>\n",
+        );
         for i in 0..30 {
             src.push_str(&format!(
                 "func.func @f{i}(%p: !pair, %q: @point) -> !pair attributes {{k = #cfg}} {{\n func.return %p : !pair\n}}\n"
@@ -464,7 +549,10 @@ mod convert {
         let src = functions(80);
         let base = converted(&src, &ParallelConfig::always(2, 1)).text;
         for threads in [3, 4, 7] {
-            assert_eq!(converted(&src, &ParallelConfig::always(threads, 1)).text, base);
+            assert_eq!(
+                converted(&src, &ParallelConfig::always(threads, 1)).text,
+                base
+            );
         }
     }
 
@@ -562,7 +650,10 @@ mod convert {
         let src = format!("module @m {{\n{}}}\n", functions(120));
         let base = converted(&src, &ParallelConfig::always(2, 1)).text;
         for threads in [3, 5, 8] {
-            assert_eq!(converted(&src, &ParallelConfig::always(threads, 1)).text, base);
+            assert_eq!(
+                converted(&src, &ParallelConfig::always(threads, 1)).text,
+                base
+            );
         }
     }
 
@@ -571,7 +662,8 @@ mod convert {
     /// Many calls, a few wrong: the checks run on several threads and report in op order.
     #[test]
     fn checks_over_many_ops_report_in_order() {
-        let mut src = String::from("func.func @callee(%a: i64) -> i64 {\n func.return %a : i64\n}\n");
+        let mut src =
+            String::from("func.func @callee(%a: i64) -> i64 {\n func.return %a : i64\n}\n");
         for i in 0..24_000 {
             // every 4000th call has the wrong arity; every 5000th the wrong result type
             let call = if i % 4000 == 7 {
@@ -581,7 +673,9 @@ mod convert {
             } else {
                 "%r = func.call @callee(%a) : (i64) -> i64".to_string()
             };
-            src.push_str(&format!("func.func @g{i}(%a: i64) -> i64 {{\n {call}\n func.return %r : i64\n}}\n"));
+            src.push_str(&format!(
+                "func.func @g{i}(%a: i64) -> i64 {{\n {call}\n func.return %r : i64\n}}\n"
+            ));
         }
         let par = converted(&src, &cfg());
         let seq = converted(&src, &sequential());
@@ -606,7 +700,10 @@ mod convert {
 
     /// The source has a problem the parallel path must not paper over: both paths agree.
     fn falls_back(src: &str, code: &str) {
-        assert!(!takes(src), "the parallel converter took a source with errors");
+        assert!(
+            !takes(src),
+            "the parallel converter took a source with errors"
+        );
         let par = converted(src, &cfg());
         let seq = converted(src, &sequential());
         assert!(par.diagnostics.contains(code), "{}", par.diagnostics);
@@ -616,7 +713,11 @@ mod convert {
 
     #[test]
     fn an_unresolved_symbol_is_reported_in_order() {
-        let src = format!("{}func.func @c() {{\n %r = func.call @nope() : () -> ()\n func.return\n}}\n{}", functions(10), functions(10));
+        let src = format!(
+            "{}func.func @c() {{\n %r = func.call @nope() : () -> ()\n func.return\n}}\n{}",
+            functions(10),
+            functions(10)
+        );
         falls_back(&src, "E063");
     }
 
@@ -638,7 +739,10 @@ mod convert {
 
     #[test]
     fn a_top_level_name_used_across_groups_is_reported_or_agrees() {
-        let src = format!("%c = arith.constant 1 : i32\n{}%d = arith.addi %c, %c : i32\n", functions(30));
+        let src = format!(
+            "%c = arith.constant 1 : i32\n{}%d = arith.addi %c, %c : i32\n",
+            functions(30)
+        );
         let par = converted(&src, &cfg());
         let seq = converted(&src, &sequential());
         assert_eq!(par.text, seq.text);
@@ -648,7 +752,10 @@ mod convert {
     #[test]
     fn locations_stay_sequential() {
         // declined, and the sequential path is the answer
-        let src = format!("#where = loc(\"a.dil\":1:2)\n{}func.func @g() {{\n func.return\n}} loc(#where)\n", functions(10));
+        let src = format!(
+            "#where = loc(\"a.dil\":1:2)\n{}func.func @g() {{\n func.return\n}} loc(#where)\n",
+            functions(10)
+        );
         let par = converted(&src, &cfg());
         let seq = converted(&src, &sequential());
         assert_eq!(par.text, seq.text);
@@ -684,7 +791,10 @@ mod lexer {
     }
 
     fn sequential() -> ParallelConfig {
-        ParallelConfig { min_bytes: usize::MAX, ..ParallelConfig::always(4, 1) }
+        ParallelConfig {
+            min_bytes: usize::MAX,
+            ..ParallelConfig::always(4, 1)
+        }
     }
 
     /// The parallel buffer must be the sequential one: every token (value ids included), line,
@@ -707,7 +817,11 @@ mod lexer {
         assert_eq!(pstore.usage(), sstore.usage());
         for i in 0..sstore.usage().strings {
             let id = IdentifierId::new(i as i32);
-            assert_eq!(pstore.identifiers_ref().get(id), sstore.identifiers_ref().get(id), "string {i}");
+            assert_eq!(
+                pstore.identifiers_ref().get(id),
+                sstore.identifiers_ref().get(id),
+                "string {i}"
+            );
         }
         for i in 0..sstore.usage().ints {
             let id = IntId::new(i as i32);
@@ -726,7 +840,10 @@ mod lexer {
     fn declines(src: &str) {
         let codes = dark_lang_diagnostics::code_registry();
         let (store, source) = fresh(src);
-        assert!(lex_parallel(&store, &source, &codes, &cfg()).is_none(), "the parallel lexer took:\n{src}");
+        assert!(
+            lex_parallel(&store, &source, &codes, &cfg()).is_none(),
+            "the parallel lexer took:\n{src}"
+        );
     }
 
     #[test]
@@ -783,7 +900,9 @@ mod lexer {
     fn unicode_names_and_aliases() {
         let mut src = String::from("!pair = tuple<i32, i32>\n#cfg = {a = 1 : i32}\n");
         for i in 0..60 {
-            src.push_str(&format!("func.func @función_{i}(%é: !pair) {{\n func.return\n}}\n"));
+            src.push_str(&format!(
+                "func.func @función_{i}(%é: !pair) {{\n func.return\n}}\n"
+            ));
         }
         same(&src, &cfg());
     }
@@ -799,7 +918,8 @@ mod lexer {
         for threads in [3, 5, 8] {
             let codes = dark_lang_diagnostics::code_registry();
             let (store, source) = fresh(&src);
-            let b = lex_parallel(&store, &source, &codes, &ParallelConfig::always(threads, 1)).unwrap();
+            let b =
+                lex_parallel(&store, &source, &codes, &ParallelConfig::always(threads, 1)).unwrap();
             assert_eq!(b.token_infos.as_slice(), reference.token_infos.as_slice());
         }
     }
@@ -876,12 +996,20 @@ mod lexer {
 
     #[test]
     fn unbalanced_brackets_are_declined() {
-        declines(&format!("{}func.func @open() {{\n{}", functions(40), functions_from(100, 40)));
+        declines(&format!(
+            "{}func.func @open() {{\n{}",
+            functions(40),
+            functions_from(100, 40)
+        ));
     }
 
     #[test]
     fn a_lexical_error_is_declined_and_reported_in_order() {
-        let src = format!("{}func.func @bad(%a: i32) {{ ` }}\n{}", functions(40), functions_from(100, 40));
+        let src = format!(
+            "{}func.func @bad(%a: i32) {{ ` }}\n{}",
+            functions(40),
+            functions_from(100, 40)
+        );
         declines(&src);
         // and the entry point still reports it
         let capture = StringConsumer::new();

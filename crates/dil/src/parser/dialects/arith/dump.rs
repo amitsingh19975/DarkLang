@@ -32,7 +32,9 @@ pub(super) fn dump(
 
     // validate before writing anything: `None` means "print me generically"
     let shaped = match class {
-        OpClass::Constant => operands == 0 && results == 1 && attr(ctx, module, op, "value").is_some(),
+        OpClass::Constant => {
+            operands == 0 && results == 1 && attr(ctx, module, op, "value").is_some()
+        }
         // printed by the declarative engine above
         OpClass::IntBinary | OpClass::FloatBinary | OpClass::FloatUnary => false,
         OpClass::CmpI | OpClass::CmpF => {

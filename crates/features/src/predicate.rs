@@ -77,7 +77,11 @@ impl PredicateContext {
     /// Context resolving everything about `spec`, the CPU features and the ABI too: what a
     /// cross-compile asks, as the host's CPU says nothing about the target's.
     pub fn for_spec(spec: TargetSpec) -> Self {
-        PredicateContext { user_predicates: HashMap::new(), target: spec.triple, spec: Some(spec) }
+        PredicateContext {
+            user_predicates: HashMap::new(),
+            target: spec.triple,
+            spec: Some(spec),
+        }
     }
 
     pub fn define(&mut self, name: String, value: bool) {
@@ -88,15 +92,21 @@ impl PredicateContext {
         match predicate {
             // ── Target-triple-derived: resolved against `self.target` ──────────
             Predicate::Cpu(cpu) => CpuArch::from_str(cpu) == Some(self.target.arch),
-            Predicate::Os(os) => OperatingSystem::from_str(os).is_some_and(|os| same_os(os, self.target.os)),
-            Predicate::Gpu(vendor) => match (&self.spec, crate::gpu::GpuVendor::of(self.target.arch)) {
-                (_, None) => false,
-                (_, Some(_)) if vendor.eq_ignore_ascii_case("any") => true,
-                (_, Some(own)) => crate::gpu::GpuVendor::from_name(vendor) == Some(own),
-            },
-            Predicate::GpuFeature(name) => {
-                self.spec.as_ref().and_then(crate::gpu::GpuInfo::of).is_some_and(|gpu| gpu.has(name))
+            Predicate::Os(os) => {
+                OperatingSystem::from_str(os).is_some_and(|os| same_os(os, self.target.os))
             }
+            Predicate::Gpu(vendor) => {
+                match (&self.spec, crate::gpu::GpuVendor::of(self.target.arch)) {
+                    (_, None) => false,
+                    (_, Some(_)) if vendor.eq_ignore_ascii_case("any") => true,
+                    (_, Some(own)) => crate::gpu::GpuVendor::from_name(vendor) == Some(own),
+                }
+            }
+            Predicate::GpuFeature(name) => self
+                .spec
+                .as_ref()
+                .and_then(crate::gpu::GpuInfo::of)
+                .is_some_and(|gpu| gpu.has(name)),
             Predicate::ComputeCapability(cmp, major, minor) => self
                 .spec
                 .as_ref()

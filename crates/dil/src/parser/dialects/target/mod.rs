@@ -60,16 +60,16 @@ use dark_lang_features::{
 };
 
 use crate::parser::{
+    convert::dialect::{ConvertResult, IrConverter, OpConv},
     cst::{
         dialect::{CstParserResult, IrCstParser},
         parser::Parser,
     },
-    convert::dialect::{ConvertResult, IrConverter, OpConv},
     ir::{
+        attr::AttrValue,
         dialect::{dialect::IrDialect, match_rule::MatchRule},
         flags::OpFlags,
         ids::OpId,
-        attr::AttrValue,
         loc::TokenSpanIndex,
     },
     verify::{DialectVerify, VerifyCx},
@@ -118,8 +118,12 @@ impl IrDialect for TargetDialect {
         module: &crate::parser::ir::module::Module,
         item: crate::parser::ir::dumper::DumpItem<'_>,
     ) -> Option<std::fmt::Result> {
-        let crate::parser::ir::dumper::DumpItem::Operation(op) = item else { return None };
-        (module.get_string(op.name) == "target.if").then(|| dump_if(w, ctx, module, op)).flatten()
+        let crate::parser::ir::dumper::DumpItem::Operation(op) = item else {
+            return None;
+        };
+        (module.get_string(op.name) == "target.if")
+            .then(|| dump_if(w, ctx, module, op))
+            .flatten()
     }
 }
 
@@ -183,12 +187,26 @@ pub enum QueryError {
     NotAValue(String),
     UnknownKey(String),
     /// The property is known; the value cannot be one of its values.
-    BadValue { key: &'static str, value: String },
+    BadValue {
+        key: &'static str,
+        value: String,
+    },
 }
 
 /// The keys a query can ask about.
 pub const KEYS: &[&str] = &[
-    "arch", "family", "os", "env", "pointer_width", "endian", "cpu", "feature", "abi", "gpu", "gpu_feature", "compute_capability",
+    "arch",
+    "family",
+    "os",
+    "env",
+    "pointer_width",
+    "endian",
+    "cpu",
+    "feature",
+    "abi",
+    "gpu",
+    "gpu_feature",
+    "compute_capability",
 ];
 
 /// The environments `env` takes (the empty one is a target that names none).
@@ -197,15 +215,25 @@ const ENVS: &[&str] = &["gnu", "musl", "msvc", "android", "eabi", "eabihf", ""];
 /// The `features` predicate for `key = value`, or why it is not one. The value is as the user wrote
 /// it, without a leading `!`.
 pub fn predicate(key: &str, value: &str) -> Result<Predicate, QueryError> {
-    let key_name = KEYS.iter().copied().find(|k| *k == key).ok_or_else(|| QueryError::UnknownKey(key.to_owned()))?;
-    let bad = || QueryError::BadValue { key: key_name, value: value.to_owned() };
+    let key_name = KEYS
+        .iter()
+        .copied()
+        .find(|k| *k == key)
+        .ok_or_else(|| QueryError::UnknownKey(key.to_owned()))?;
+    let bad = || QueryError::BadValue {
+        key: key_name,
+        value: value.to_owned(),
+    };
     Ok(match key_name {
         "arch" => {
             CpuArch::from_str(value).ok_or_else(bad)?;
             Predicate::Cpu(value.to_owned())
         }
         "family" => {
-            if !CpuArch::FAMILIES.iter().any(|f| f.eq_ignore_ascii_case(value)) {
+            if !CpuArch::FAMILIES
+                .iter()
+                .any(|f| f.eq_ignore_ascii_case(value))
+            {
                 return Err(bad());
             }
             Predicate::Family(value.to_owned())
@@ -221,7 +249,11 @@ pub fn predicate(key: &str, value: &str) -> Result<Predicate, QueryError> {
             Predicate::Env(value.to_owned())
         }
         "pointer_width" => {
-            let bits = value.parse::<u32>().ok().filter(|w| matches!(w, 16 | 32 | 64 | 128)).ok_or_else(bad)?;
+            let bits = value
+                .parse::<u32>()
+                .ok()
+                .filter(|w| matches!(w, 16 | 32 | 64 | 128))
+                .ok_or_else(bad)?;
             Predicate::Arch(bits)
         }
         "endian" => {
@@ -293,7 +325,11 @@ pub fn answer_dict(
     let text = |value: &AttrValue, key: &str| -> Result<Cow<'static, str>, QueryError> {
         match value {
             AttrValue::Str(s, _) => Ok(module.get_string(*s).into()),
-            AttrValue::Int(id, _) => Ok(module.integer(*id).map(|n| n.to_string()).unwrap_or_default().into()),
+            AttrValue::Int(id, _) => Ok(module
+                .integer(*id)
+                .map(|n| n.to_string())
+                .unwrap_or_default()
+                .into()),
             _ => Err(QueryError::NotAValue(key.to_owned())),
         }
     };
@@ -370,10 +406,14 @@ fn dump_if(
     op: &crate::parser::ir::op::Op,
 ) -> Option<std::fmt::Result> {
     let dict = ctx.get_attr(op.attrs)?;
-    let AttrValue::Dict(items, _) = dict else { return None };
+    let AttrValue::Dict(items, _) = dict else {
+        return None;
+    };
     let key = module.keys.arms;
     let (_, list) = items.iter().find(|(k, _)| *k == key)?;
-    let Some(AttrValue::List(arms, _)) = ctx.get_attr(*list) else { return None };
+    let Some(AttrValue::List(arms, _)) = ctx.get_attr(*list) else {
+        return None;
+    };
     if arms.is_empty() || !(arms.len()..=arms.len() + 1).contains(&op.regions.len()) {
         return None;
     }
@@ -414,8 +454,10 @@ pub fn target_attribute(
 /// Says what is wrong with a query that cannot be answered, and for a misspelled property or
 /// value, offers the nearest one.
 pub fn report_query_error(cx: &VerifyCx<'_>, op: OpId, error: QueryError) {
-    use dark_lang_diagnostics::errors::diganostic_error::{QueryBadValue, QueryEmpty, QueryNotAValue, QueryUnknownKey};
     use crate::parser::verify::{Severity, report_diag, with_detail};
+    use dark_lang_diagnostics::errors::diganostic_error::{
+        QueryBadValue, QueryEmpty, QueryNotAValue, QueryUnknownKey,
+    };
     let help = describe_keys();
     let diag = match error {
         QueryError::Empty => with_detail(QueryEmpty::diag(), help),
@@ -469,7 +511,11 @@ mod tests {
     fn queries_are_answered_for_the_target() {
         let arm = linux(CpuArch::AArch64);
         assert_eq!(evaluate("arch", "aarch64", &arm), Ok(true));
-        assert_eq!(evaluate("arch", "arm64", &arm), Ok(true), "a spelling of the same architecture");
+        assert_eq!(
+            evaluate("arch", "arm64", &arm),
+            Ok(true),
+            "a spelling of the same architecture"
+        );
         assert_eq!(evaluate("arch", "x86_64", &arm), Ok(false));
         assert_eq!(evaluate("os", "linux", &arm), Ok(true));
         assert_eq!(evaluate("os", "windows", &arm), Ok(false));
@@ -479,7 +525,11 @@ mod tests {
         assert_eq!(evaluate("endian", "little", &arm), Ok(true));
         assert_eq!(evaluate("endian", "big", &linux(CpuArch::Ppc64)), Ok(true));
         assert_eq!(
-            evaluate("os", "macos", &TargetSpec::new(TargetTriple::new(CpuArch::AArch64, OperatingSystem::Darwin))),
+            evaluate(
+                "os",
+                "macos",
+                &TargetSpec::new(TargetTriple::new(CpuArch::AArch64, OperatingSystem::Darwin))
+            ),
             Ok(true),
             "macos and darwin are one system"
         );
@@ -488,10 +538,22 @@ mod tests {
     #[test]
     fn what_cannot_be_answered_says_why() {
         let t = linux(CpuArch::X86_64);
-        assert_eq!(evaluate("flavour", "x", &t), Err(QueryError::UnknownKey("flavour".into())));
-        assert!(matches!(evaluate("arch", "x87", &t), Err(QueryError::BadValue { key: "arch", .. })));
-        assert!(matches!(evaluate("pointer_width", "63", &t), Err(QueryError::BadValue { .. })));
-        assert!(matches!(evaluate("endian", "middle", &t), Err(QueryError::BadValue { .. })));
+        assert_eq!(
+            evaluate("flavour", "x", &t),
+            Err(QueryError::UnknownKey("flavour".into()))
+        );
+        assert!(matches!(
+            evaluate("arch", "x87", &t),
+            Err(QueryError::BadValue { key: "arch", .. })
+        ));
+        assert!(matches!(
+            evaluate("pointer_width", "63", &t),
+            Err(QueryError::BadValue { .. })
+        ));
+        assert!(matches!(
+            evaluate("endian", "middle", &t),
+            Err(QueryError::BadValue { .. })
+        ));
     }
 
     #[test]
@@ -499,7 +561,10 @@ mod tests {
         let text = crate::testing::convert::round_trip(
             "func.func @f() {\n  target.if {arch = \"aarch64\", os = \"linux\"} {\n    \"x.y\"() : () -> ()\n  }\n  func.return\n}",
         );
-        assert!(text.contains(r#"target.if {arch = "aarch64", os = "linux"} {"#), "{text}");
+        assert!(
+            text.contains(r#"target.if {arch = "aarch64", os = "linux"} {"#),
+            "{text}"
+        );
     }
 
     fn spec(text: &str) -> TargetSpec {
@@ -514,7 +579,11 @@ mod tests {
         assert_eq!(evaluate("cpu", "apple-m4", &m4), Ok(true));
         assert_eq!(evaluate("feature", "neon", &m4), Ok(true));
         assert_eq!(evaluate("feature", "fp16", &m4), Ok(true));
-        assert_eq!(evaluate("feature", "avx2", &m4), Ok(false), "the target's features, not the host's");
+        assert_eq!(
+            evaluate("feature", "avx2", &m4),
+            Ok(false),
+            "the target's features, not the host's"
+        );
         assert_eq!(evaluate("abi", "aapcs", &m4), Ok(true));
         let zen = spec("x86_64-unknown-linux-gnu:znver4");
         assert_eq!(evaluate("feature", "avx512bw", &zen), Ok(true));
@@ -526,7 +595,10 @@ mod tests {
         let with = spec("x86_64-unknown-linux-gnu:generic,+avx2,-sse2");
         assert_eq!(evaluate("feature", "avx2", &with), Ok(true));
         assert_eq!(evaluate("feature", "sse2", &with), Ok(false));
-        assert!(matches!(evaluate("feature", "flux-capacitor", &plain), Err(QueryError::BadValue { key: "feature", .. })));
+        assert!(matches!(
+            evaluate("feature", "flux-capacitor", &plain),
+            Err(QueryError::BadValue { key: "feature", .. })
+        ));
     }
 
     #[test]
@@ -548,7 +620,11 @@ mod tests {
         assert_eq!(evaluate("compute_capability", "!=9.0", &hopper), Ok(false));
         assert_eq!(evaluate("gpu_feature", "tensor_cores", &hopper), Ok(true));
         assert_eq!(evaluate("gpu_feature", "fp8", &hopper), Ok(true));
-        assert_eq!(evaluate("cpu", "sm_90", &hopper), Ok(true), "the chip is the cpu name");
+        assert_eq!(
+            evaluate("cpu", "sm_90", &hopper),
+            Ok(true),
+            "the chip is the cpu name"
+        );
         let cpu = spec("x86_64-unknown-linux-gnu");
         assert_eq!(evaluate("gpu", "any", &cpu), Ok(false));
         assert_eq!(evaluate("gpu_feature", "tensor_cores", &cpu), Ok(false));
@@ -560,12 +636,25 @@ mod tests {
 
         let apple = spec("air64-apple-macosx14.0:apple9");
         assert_eq!(evaluate("gpu", "apple", &apple), Ok(true));
-        assert_eq!(evaluate("gpu", "metal", &apple), Ok(true), "a name for the same vendor");
-        assert_eq!(evaluate("gpu_feature", "simdgroup_matrix", &apple), Ok(true));
+        assert_eq!(
+            evaluate("gpu", "metal", &apple),
+            Ok(true),
+            "a name for the same vendor"
+        );
+        assert_eq!(
+            evaluate("gpu_feature", "simdgroup_matrix", &apple),
+            Ok(true)
+        );
         assert_eq!(evaluate("gpu_feature", "hw_ray_tracing", &apple), Ok(true));
         assert_eq!(evaluate("os", "macos", &apple), Ok(true));
         assert_eq!(evaluate("family", "air", &apple), Ok(true));
-        assert!(matches!(evaluate("gpu", "matrox", &cpu), Err(QueryError::BadValue { key: "gpu", .. })));
-        assert!(matches!(evaluate("compute_capability", "big", &hopper), Err(QueryError::BadValue { .. })));
+        assert!(matches!(
+            evaluate("gpu", "matrox", &cpu),
+            Err(QueryError::BadValue { key: "gpu", .. })
+        ));
+        assert!(matches!(
+            evaluate("compute_capability", "big", &hopper),
+            Err(QueryError::BadValue { .. })
+        ));
     }
 }

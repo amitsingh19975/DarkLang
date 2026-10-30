@@ -15,20 +15,21 @@
 use std::sync::Arc;
 
 use super::convert::run;
+use crate::parser::convert::dialect::{ConvertResult, IrConverter, OpConv};
 use crate::parser::{
     cst::{
         dialect::{CstParserResult, IrCstParser},
         parser::Parser,
     },
     declarative::{
-        Arity, Constraint, Declarative, OpSpec, OperandSpec, ResultSpec, TypeRule, convert, dump, format::compile, parse,
+        Arity, Constraint, Declarative, OpSpec, OperandSpec, ResultSpec, TypeRule, convert, dump,
+        format::compile, parse,
     },
     ir::{
         dialect::{dialect::IrDialect, match_rule::MatchRule},
         flags::OpFlags,
     },
 };
-use crate::parser::convert::dialect::{ConvertResult, IrConverter, OpConv};
 
 const X: OperandSpec = OperandSpec {
     name: "x",
@@ -40,7 +41,11 @@ const X: OperandSpec = OperandSpec {
 static NEG: OpSpec = OpSpec {
     name: "decl.neg",
     operands: &[X],
-    results: &[ResultSpec { name: "r", ty: TypeRule::Same("x"), constraint: Constraint::Any }],
+    results: &[ResultSpec {
+        name: "r",
+        ty: TypeRule::Same("x"),
+        constraint: Constraint::Any,
+    }],
     format: "$x attr-dict : type($x)",
     flags: OpFlags::PURE,
     hidden: &[],
@@ -50,7 +55,11 @@ static NEG: OpSpec = OpSpec {
 static CAST: OpSpec = OpSpec {
     name: "decl.cast",
     operands: &[OperandSpec { name: "in", ..X }],
-    results: &[ResultSpec { name: "out", ty: TypeRule::Free, constraint: Constraint::Any }],
+    results: &[ResultSpec {
+        name: "out",
+        ty: TypeRule::Free,
+        constraint: Constraint::Any,
+    }],
     format: "$in : type($in) to type($out)",
     flags: OpFlags::PURE,
     hidden: &[],
@@ -65,7 +74,11 @@ static CMP: OpSpec = OpSpec {
         constraint: Constraint::IntLike,
         ty: TypeRule::Free,
     }],
-    results: &[ResultSpec { name: "r", ty: TypeRule::BoolLike("ab"), constraint: Constraint::Any }],
+    results: &[ResultSpec {
+        name: "r",
+        ty: TypeRule::BoolLike("ab"),
+        constraint: Constraint::Any,
+    }],
     format: "$ab : type($ab)",
     flags: OpFlags::PURE,
     hidden: &[],
@@ -83,7 +96,11 @@ static LOAD: OpSpec = OpSpec {
             ty: TypeRule::Index,
         },
     ],
-    results: &[ResultSpec { name: "r", ty: TypeRule::Element("m"), constraint: Constraint::Any }],
+    results: &[ResultSpec {
+        name: "r",
+        ty: TypeRule::Element("m"),
+        constraint: Constraint::Any,
+    }],
     format: "$m[$idx] : type($m)",
     flags: OpFlags::MAY_LOAD,
     hidden: &[],
@@ -111,8 +128,16 @@ static PUT: OpSpec = OpSpec {
 
 static IDX: OpSpec = OpSpec {
     name: "decl.idx",
-    operands: &[OperandSpec { name: "i", constraint: Constraint::Index, ..X }],
-    results: &[ResultSpec { name: "r", ty: TypeRule::Index, constraint: Constraint::Any }],
+    operands: &[OperandSpec {
+        name: "i",
+        constraint: Constraint::Index,
+        ..X
+    }],
+    results: &[ResultSpec {
+        name: "r",
+        ty: TypeRule::Index,
+        constraint: Constraint::Any,
+    }],
     format: "$i : type($i)",
     flags: OpFlags::PURE,
     hidden: &[],
@@ -127,7 +152,11 @@ static SUM: OpSpec = OpSpec {
         constraint: Constraint::IntLike,
         ty: TypeRule::Free,
     }],
-    results: &[ResultSpec { name: "r", ty: TypeRule::Same("xs"), constraint: Constraint::Any }],
+    results: &[ResultSpec {
+        name: "r",
+        ty: TypeRule::Same("xs"),
+        constraint: Constraint::Any,
+    }],
     format: "$xs : type($xs)",
     flags: OpFlags::PURE,
     hidden: &[],
@@ -142,7 +171,11 @@ static FN: OpSpec = OpSpec {
         constraint: Constraint::Any,
         ty: TypeRule::Free,
     }],
-    results: &[ResultSpec { name: "r", ty: TypeRule::Free, constraint: Constraint::Any }],
+    results: &[ResultSpec {
+        name: "r",
+        ty: TypeRule::Free,
+        constraint: Constraint::Any,
+    }],
     format: "( $args ) : type($args) -> type($r)",
     flags: OpFlags::empty(),
     hidden: &[],
@@ -188,7 +221,9 @@ impl IrDialect for DeclDialect {
         module: &crate::parser::ir::module::Module,
         item: crate::parser::ir::dumper::DumpItem<'_>,
     ) -> Option<std::fmt::Result> {
-        let crate::parser::ir::dumper::DumpItem::Operation(op) = item else { return None };
+        let crate::parser::ir::dumper::DumpItem::Operation(op) = item else {
+            return None;
+        };
         let spec = self.spec(module.get_string(op.name))?;
         dump(w, ctx, module, op, spec)
     }
@@ -243,7 +278,11 @@ mod formats {
             for it in &items {
                 match &it.elem {
                     crate::parser::declarative::format::Elem::Var(n) => {
-                        assert!(spec.operands.iter().any(|o| o.name == n), "{}: ${n}", spec.name)
+                        assert!(
+                            spec.operands.iter().any(|o| o.name == n),
+                            "{}: ${n}",
+                            spec.name
+                        )
                     }
                     crate::parser::declarative::format::Elem::Type(n) => assert!(
                         spec.operands.iter().any(|o| o.name == n)
@@ -256,7 +295,8 @@ mod formats {
             }
             for o in spec.operands {
                 assert!(
-                    items.iter().any(|i| i.elem == crate::parser::declarative::format::Elem::Var(o.name.to_owned())),
+                    items.iter().any(|i| i.elem
+                        == crate::parser::declarative::format::Elem::Var(o.name.to_owned())),
                     "{}: operand {} is not in the format",
                     spec.name,
                     o.name
@@ -271,7 +311,9 @@ mod ops {
 
     #[test]
     fn unary_with_an_attribute_dictionary() {
-        let t = ok(&func(" %r = decl.neg %a {k = 1} : i32\n %s = decl.neg %x : f32"));
+        let t = ok(&func(
+            " %r = decl.neg %a {k = 1} : i32\n %s = decl.neg %x : f32",
+        ));
         assert!(t.contains("%r = decl.neg %a {k = 1} : i32"), "{t}");
         assert!(t.contains("%s = decl.neg %x : f32"), "{t}");
     }
@@ -281,19 +323,25 @@ mod ops {
         let t = ok(&func(" %c = decl.cast %a : i32 to i64"));
         assert!(t.contains("%c = decl.cast %a : i32 to i64"), "{t}");
         // the result type is the second one written
-        ok(&func(" %c = decl.cast %a : i32 to i64\n %d = decl.neg %c : i64"));
+        ok(&func(
+            " %c = decl.cast %a : i32 to i64\n %d = decl.neg %c : i64",
+        ));
     }
 
     #[test]
     fn a_result_shaped_like_the_operands() {
-        let t = ok("func.func @f(%v: vector<4xi32>) {\n %c = decl.cmp %v, %v : vector<4xi32>\n %d = decl.neg %c : vector<4xi1>\n}");
+        let t = ok(
+            "func.func @f(%v: vector<4xi32>) {\n %c = decl.cmp %v, %v : vector<4xi32>\n %d = decl.neg %c : vector<4xi1>\n}",
+        );
         assert!(t.contains("%c = decl.cmp %v, %v : vector<4xi32>"), "{t}");
         ok(&func(" %c = decl.cmp %a, %b : i32\n %d = decl.neg %c : i1"));
     }
 
     #[test]
     fn element_types_and_glued_brackets() {
-        let t = ok(&func(" %e = decl.load %m[%i] : memref<4xf32>\n %f = decl.neg %e : f32"));
+        let t = ok(&func(
+            " %e = decl.load %m[%i] : memref<4xf32>\n %f = decl.neg %e : f32",
+        ));
         assert!(t.contains("%e = decl.load %m[%i] : memref<4xf32>"), "{t}");
     }
 
@@ -325,7 +373,12 @@ mod ops {
     #[test]
     fn constraints_are_checked_once_per_entry() {
         let c = run_decl(&func(" %r = decl.cmp %x, %x : f32"));
-        assert_eq!(c.diagnostics.matches("error[E051]").count(), 1, "{}", c.diagnostics);
+        assert_eq!(
+            c.diagnostics.matches("error[E051]").count(),
+            1,
+            "{}",
+            c.diagnostics
+        );
     }
 
     #[test]
@@ -350,7 +403,9 @@ mod ops {
 
     #[test]
     fn truncated_inputs_do_not_panic() {
-        let src = func(" %e = decl.load %m[%i] : memref<4xf32>\n decl.put %x into %m[%i] : memref<4xf32>\n %c = decl.cast %a : i32 to i64");
+        let src = func(
+            " %e = decl.load %m[%i] : memref<4xf32>\n decl.put %x into %m[%i] : memref<4xf32>\n %c = decl.cast %a : i32 to i64",
+        );
         for end in 0..=src.len() {
             if src.is_char_boundary(end) {
                 let _ = run_decl(&src[..end]);

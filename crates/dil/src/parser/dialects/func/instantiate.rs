@@ -10,6 +10,7 @@ use ahash::AHashSet;
 use dark_lang_diagnostics::errors::diganostic_error::{ConflictingNeeds, InstantiationFails};
 
 use crate::parser::{
+    dialects::typedef::guard::in_unselected_arm,
     ir::{
         attr::AttrValue,
         dumper::generic_param_name,
@@ -18,7 +19,6 @@ use crate::parser::{
         traits::{UNIVERSAL, declared_constraint},
         types::{Binding, Bindings, GenericVar, Type, unify},
     },
-    dialects::typedef::guard::in_unselected_arm,
     pass::PassLoc,
     verify::{Finding, Need, TypeEnv, VerifyCx, op_findings},
 };
@@ -34,8 +34,13 @@ pub(super) fn verify_instantiations(cx: &VerifyCx<'_>, ops: &[OpId]) {
     let key = |name: &str| module.attr_key(name);
     let (callee_key, generics_key) = (key("callee"), key("generics"));
     let attr = |op: OpId, wanted| -> Option<&AttrValue> {
-        let AttrValue::Dict(items, _) = ctx.get_attr(module.op(op).attrs)? else { return None };
-        items.iter().find(|(k, _)| *k == wanted).and_then(|(_, v)| ctx.get_attr(*v))
+        let AttrValue::Dict(items, _) = ctx.get_attr(module.op(op).attrs)? else {
+            return None;
+        };
+        items
+            .iter()
+            .find(|(k, _)| *k == wanted)
+            .and_then(|(_, v)| ctx.get_attr(*v))
     };
 
     let call_name = module.intern_string("func.call");
@@ -43,7 +48,9 @@ pub(super) fn verify_instantiations(cx: &VerifyCx<'_>, ops: &[OpId]) {
         if module.op(call).name != call_name {
             continue;
         }
-        let Some(AttrValue::SymbolRef(path, _)) = attr(call, callee_key) else { continue };
+        let Some(AttrValue::SymbolRef(path, _)) = attr(call, callee_key) else {
+            continue;
+        };
         let use_ = SymbolUse {
             block: module.op(call).parent,
             op: call,
@@ -51,23 +58,47 @@ pub(super) fn verify_instantiations(cx: &VerifyCx<'_>, ops: &[OpId]) {
             at: dark_lang_common::lexer::token_buffer::TokenIndex::INVALID,
             ends: Default::default(),
         };
-        let Ok(callee) = module.symbols.resolve(module, &use_) else { continue };
-        if !module.ops.contains(callee) || module.get_string(module.op(callee).name) != "func.func" {
+        let Ok(callee) = module.symbols.resolve(module, &use_) else {
+            continue;
+        };
+        if !module.ops.contains(callee) || module.get_string(module.op(callee).name) != "func.func"
+        {
             continue;
         }
         // only a parameter with no bound is checked here
-        let Some(AttrValue::List(params, _)) = attr(callee, generics_key) else { continue };
+        let Some(AttrValue::List(params, _)) = attr(callee, generics_key) else {
+            continue;
+        };
         let universal: Vec<usize> = (0..params.len())
-            .filter(|&i| declared_constraint(module, ctx, GenericVar { owner: callee, index: i as u32 }).as_deref() == Some(UNIVERSAL))
+            .filter(|&i| {
+                declared_constraint(
+                    module,
+                    ctx,
+                    GenericVar {
+                        owner: callee,
+                        index: i as u32,
+                    },
+                )
+                .as_deref()
+                    == Some(UNIVERSAL)
+            })
             .collect();
         if universal.is_empty() {
             continue;
         }
 
         // the types the parameters were given: written (`@f<i32>`), else what the call's types say
-        let var = |i: usize| GenericVar { owner: callee, index: i as u32 };
-        let Some(bindings) = bindings_for_call(module, ctx, call, callee) else { continue };
-        if !universal.iter().all(|&i| matches!(bindings.get(var(i)), Some(Binding::Type(_)))) {
+        let var = |i: usize| GenericVar {
+            owner: callee,
+            index: i as u32,
+        };
+        let Some(bindings) = bindings_for_call(module, ctx, call, callee) else {
+            continue;
+        };
+        if !universal
+            .iter()
+            .all(|&i| matches!(bindings.get(var(i)), Some(Binding::Type(_))))
+        {
             continue; // an unbound parameter is reported by the call check
         }
         if !done.insert((callee, bindings.clone())) {
@@ -87,11 +118,19 @@ pub(super) fn verify_instantiations(cx: &VerifyCx<'_>, ops: &[OpId]) {
             continue;
         }
 
-        let name: String = path.iter().map(|&id| format!("@{}", module.get_ident(id))).collect::<Vec<_>>().join("::");
+        let name: String = path
+            .iter()
+            .map(|&id| format!("@{}", module.get_ident(id)))
+            .collect::<Vec<_>>()
+            .join("::");
         let given = universal
             .iter()
             .filter_map(|&i| match bindings.get(var(i)) {
-                Some(Binding::Type(ty)) => Some(format!("{} = {}", generic_param_name(ctx, module, var(i)).unwrap_or("T"), env.show(ty))),
+                Some(Binding::Type(ty)) => Some(format!(
+                    "{} = {}",
+                    generic_param_name(ctx, module, var(i)).unwrap_or("T"),
+                    env.show(ty)
+                )),
                 _ => None,
             })
             .collect::<Vec<_>>()
@@ -102,30 +141,38 @@ pub(super) fn verify_instantiations(cx: &VerifyCx<'_>, ops: &[OpId]) {
         let more = found.len().saturating_sub(SHOWN);
         // what the callee's uses need of each universal parameter, as a bound it could be given
         let needs = needs_of(module, ctx, callee);
-        let fixes: Vec<_> = universal.iter().filter_map(|&i| add_bound_fix(module, ctx, var(i), &needs)).collect();
+        let fixes: Vec<_> = universal
+            .iter()
+            .filter_map(|&i| add_bound_fix(module, ctx, var(i), &needs))
+            .collect();
         // where each parameter is declared, so the fix has its line to show
         let declared_at: Vec<_> = universal
             .iter()
             .filter_map(|&i| {
-                let (name_tokens, _) = crate::parser::ir::traits::declared_sites(module, ctx, var(i))?;
+                let (name_tokens, _) =
+                    crate::parser::ir::traits::declared_sites(module, ctx, var(i))?;
                 Some((name_tokens[0], generic_param_name(ctx, module, var(i))?))
             })
             .collect();
-        cx.diagnostics().error_with(call, InstantiationFails::diag(&name, &given), |b| {
-            let mut b = b.fixes(fixes);
-            if !given.is_empty() {
-                for (token, param) in &declared_at {
-                    b = b.expected_at_loc(PassLoc::Token(*token), format!("{param} is declared here, with no bound"));
+        cx.diagnostics()
+            .error_with(call, InstantiationFails::diag(&name, &given), |b| {
+                let mut b = b.fixes(fixes);
+                if !given.is_empty() {
+                    for (token, param) in &declared_at {
+                        b = b.expected_at_loc(
+                            PassLoc::Token(*token),
+                            format!("{param} is declared here, with no bound"),
+                        );
+                    }
                 }
-            }
-            for f in found.into_iter().take(SHOWN) {
-                b = b.found_at_loc(PassLoc::Op(f.op), f.diag.message);
-            }
-            if more > 0 {
-                b = b.note(format!("and {more} more use(s) in the body"));
-            }
-            b
-        });
+                for f in found.into_iter().take(SHOWN) {
+                    b = b.found_at_loc(PassLoc::Op(f.op), f.diag.message);
+                }
+                if more > 0 {
+                    b = b.note(format!("and {more} more use(s) in the body"));
+                }
+                b
+            });
     }
 }
 
@@ -141,10 +188,18 @@ pub(crate) fn bindings_for_call(
     let key = |name: &str| module.attr_key(name);
     let (bindings_key, function_key) = (key("bindings"), key("function_type"));
     let attr = |op: OpId, wanted| -> Option<&AttrValue> {
-        let AttrValue::Dict(items, _) = ctx.get_attr(module.op(op).attrs)? else { return None };
-        items.iter().find(|(k, _)| *k == wanted).and_then(|(_, v)| ctx.get_attr(*v))
+        let AttrValue::Dict(items, _) = ctx.get_attr(module.op(op).attrs)? else {
+            return None;
+        };
+        items
+            .iter()
+            .find(|(k, _)| *k == wanted)
+            .and_then(|(_, v)| ctx.get_attr(*v))
     };
-    let var = |i: usize| GenericVar { owner: callee, index: i as u32 };
+    let var = |i: usize| GenericVar {
+        owner: callee,
+        index: i as u32,
+    };
     let mut bindings = Bindings::new();
     if let Some(AttrValue::List(args, _)) = attr(call, bindings_key) {
         for (i, arg) in args.iter().enumerate() {
@@ -153,13 +208,22 @@ pub(crate) fn bindings_for_call(
             }
         }
     }
-    let Some(AttrValue::Type(fty, _)) = attr(callee, function_key) else { return None };
-    let Some(Type::Func(sig)) = ctx.get_type(*fty) else { return None };
+    let Some(AttrValue::Type(fty, _)) = attr(callee, function_key) else {
+        return None;
+    };
+    let Some(Type::Func(sig)) = ctx.get_type(*fty) else {
+        return None;
+    };
     let data = module.op(call);
     let given_in = data.operands.iter().map(|u| module.value(u.value).ty);
     let given_out = data.results.iter().map(|(v, _)| module.value(*v).ty);
     let mut consistent = true;
-    for (pattern, actual) in sig.inputs.iter().zip(given_in).chain(sig.outputs.iter().zip(given_out)) {
+    for (pattern, actual) in sig
+        .inputs
+        .iter()
+        .zip(given_in)
+        .chain(sig.outputs.iter().zip(given_out))
+    {
         consistent &= unify(ctx, *pattern, actual, &mut bindings);
     }
     consistent.then_some(bindings)
@@ -168,7 +232,11 @@ pub(crate) fn bindings_for_call(
 // MARK: What a parameter is used as
 
 /// What the ops of `func`'s body ask of its parameters, in body order.
-fn needs_of(module: &crate::parser::ir::module::Module, ctx: &crate::parser::ir::context::Context, func: OpId) -> Vec<Need> {
+fn needs_of(
+    module: &crate::parser::ir::module::Module,
+    ctx: &crate::parser::ir::context::Context,
+    func: OpId,
+) -> Vec<Need> {
     let env = TypeEnv::new(module, ctx, None);
     env.collect_needs();
     let mut ignored = Vec::new();
@@ -191,7 +259,10 @@ fn bound_for(kinds: u8) -> Option<&'static str> {
 
 /// Everything one parameter's uses ask for, together: the kinds a type must have to serve them all.
 fn kinds_needed(needs: &[Need], var: GenericVar) -> u8 {
-    needs.iter().filter(|n| n.var == var).fold(0, |acc, n| acc | n.kinds)
+    needs
+        .iter()
+        .filter(|n| n.var == var)
+        .fold(0, |acc, n| acc | n.kinds)
 }
 
 /// An edit that gives the universal parameter `var` the bound its uses need (`T` -> `T: integer`),
@@ -206,8 +277,17 @@ fn add_bound_fix(
     let word = bound_for(kinds_needed(needs, var))?;
     let name = generic_param_name(ctx, module, var)?;
     let ([first, last], _) = crate::parser::ir::traits::declared_sites(module, ctx, var)?;
-    let fix = crate::parser::utils::replace_tokens_fix(module, first, last, &format!("{name}: {word}"), format!("bound `{name}` by `{word}`, which is all its uses need"))?;
-    Some(fix.with_confidence(Confidence::Medium).with_applicability(Applicability::MaybeIncorrect))
+    let fix = crate::parser::utils::replace_tokens_fix(
+        module,
+        first,
+        last,
+        &format!("{name}: {word}"),
+        format!("bound `{name}` by `{word}`, which is all its uses need"),
+    )?;
+    Some(
+        fix.with_confidence(Confidence::Medium)
+            .with_applicability(Applicability::MaybeIncorrect),
+    )
 }
 
 /// A universal parameter stands for one type, so what the body asks of it has to be satisfiable
@@ -222,18 +302,31 @@ pub(super) fn verify_definitions(cx: &VerifyCx<'_>, ops: &[OpId]) {
         if module.op(func).name != func_name {
             continue;
         }
-        let Some(AttrValue::Dict(items, _)) = ctx.get_attr(module.op(func).attrs) else { continue };
-        let Some((_, list)) = items.iter().find(|(k, _)| *k == generics_key) else { continue };
-        let Some(AttrValue::List(params, _)) = ctx.get_attr(*list) else { continue };
-        let var = |i: usize| GenericVar { owner: func, index: i as u32 };
-        let declared: Vec<Option<String>> = (0..params.len()).map(|i| declared_constraint(module, ctx, var(i))).collect();
+        let Some(AttrValue::Dict(items, _)) = ctx.get_attr(module.op(func).attrs) else {
+            continue;
+        };
+        let Some((_, list)) = items.iter().find(|(k, _)| *k == generics_key) else {
+            continue;
+        };
+        let Some(AttrValue::List(params, _)) = ctx.get_attr(*list) else {
+            continue;
+        };
+        let var = |i: usize| GenericVar {
+            owner: func,
+            index: i as u32,
+        };
+        let declared: Vec<Option<String>> = (0..params.len())
+            .map(|i| declared_constraint(module, ctx, var(i)))
+            .collect();
         let any_universal = declared.iter().any(|d| d.as_deref() == Some(UNIVERSAL));
         if !any_universal {
             continue;
         }
 
         let needs = needs_of(module, ctx, func);
-        let is_universal = |v: GenericVar| declared.get(v.index as usize).and_then(|d| d.as_deref()) == Some(UNIVERSAL);
+        let is_universal = |v: GenericVar| {
+            declared.get(v.index as usize).and_then(|d| d.as_deref()) == Some(UNIVERSAL)
+        };
 
         let mut reported: AHashSet<GenericVar> = AHashSet::new();
         for (i, need) in needs.iter().enumerate() {
@@ -243,17 +336,19 @@ pub(super) fn verify_definitions(cx: &VerifyCx<'_>, ops: &[OpId]) {
             let clash = needs[..i].iter().find(|earlier| {
                 earlier.var == need.var
                     && earlier.arm == need.arm
-                    && (earlier.kinds & need.kinds == 0 || matches!((earlier.exact, need.exact), (Some(a), Some(b)) if a != b))
+                    && (earlier.kinds & need.kinds == 0
+                        || matches!((earlier.exact, need.exact), (Some(a), Some(b)) if a != b))
             });
             let Some(earlier) = clash else { continue };
             reported.insert(need.var);
             let name = generic_param_name(ctx, module, need.var).unwrap_or("T");
             let (first, second) = (earlier.word, need.word);
             let first_op = earlier.op;
-            cx.diagnostics().error_with(need.op, ConflictingNeeds::diag(name, first, second), |b| {
-                b.expected_at_loc(PassLoc::Op(first_op), format!("needs {first}, here"))
-            });
+            cx.diagnostics().error_with(
+                need.op,
+                ConflictingNeeds::diag(name, first, second),
+                |b| b.expected_at_loc(PassLoc::Op(first_op), format!("needs {first}, here")),
+            );
         }
-
     }
 }

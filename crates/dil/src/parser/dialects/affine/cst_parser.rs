@@ -21,7 +21,9 @@
 //! set constraint is an `InfixOp` whose operator is `>=`, `<=` or `= =` (the lexer has no
 //! `==` token). Turning this into store ids is `elab.rs`; nothing here knows about the store.
 
-use dark_lang_diagnostics::annotated_string::{AnnotatedString, AnnotatedStringBuilder, SyntaxScope};
+use dark_lang_diagnostics::annotated_string::{
+    AnnotatedString, AnnotatedStringBuilder, SyntaxScope,
+};
 
 use super::{AffineDialect, ops::Op};
 use crate::{
@@ -276,9 +278,24 @@ fn map_syntax() -> AnnotatedString {
             .plain(" 2")
             .punct(")>")
     });
-    let b = row(b, "dims", |s| s.punct("(").plain("d0, d1").punct(")").comment("  any names"));
-    let b = row(b, "symbols", |s| s.punct("[").plain("s0").punct("]").comment("      optional"));
-    let b = row(b, "results", |s| s.punct("(").plain("e0, e1").punct(")").comment("  one expression each"));
+    let b = row(b, "dims", |s| {
+        s.punct("(")
+            .plain("d0, d1")
+            .punct(")")
+            .comment("  any names")
+    });
+    let b = row(b, "symbols", |s| {
+        s.punct("[")
+            .plain("s0")
+            .punct("]")
+            .comment("      optional")
+    });
+    let b = row(b, "results", |s| {
+        s.punct("(")
+            .plain("e0, e1")
+            .punct(")")
+            .comment("  one expression each")
+    });
     operators(b).build()
 }
 

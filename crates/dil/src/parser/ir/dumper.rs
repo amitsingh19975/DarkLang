@@ -283,7 +283,12 @@ impl<'a> Writer<'a> {
 
     /// `%a, %b:2, %c`. A group (`r#0`, `r#1`, ...) prints as `%r:N`; unnamed results are skipped.
     /// Returns whether anything was written.
-    fn write_results(&mut self, ctx: &Context, module: &Module, op: &Op) -> Result<bool, fmt::Error> {
+    fn write_results(
+        &mut self,
+        ctx: &Context,
+        module: &Module,
+        op: &Op,
+    ) -> Result<bool, fmt::Error> {
         let mut wrote = false;
         let mut i = 0;
         while i < op.results.len() {
@@ -421,7 +426,11 @@ impl<'a> Writer<'a> {
             }
             self.output.write_char('%')?;
             let name = module.value(used.value).name;
-            self.write_value_name(if name.is_valid() { module.get_ident(name) } else { "_" })?;
+            self.write_value_name(if name.is_valid() {
+                module.get_ident(name)
+            } else {
+                "_"
+            })?;
         }
         Ok(())
     }
@@ -443,10 +452,7 @@ impl<'a> Writer<'a> {
         let Some(AttrValue::List(entries, _)) = ctx.get_attr(*list) else {
             return Ok(());
         };
-        let (name_key, constraint_key) = (
-            module.keys.name,
-            module.keys.constraint,
-        );
+        let (name_key, constraint_key) = (module.keys.name, module.keys.constraint);
         self.output.write_char('<')?;
         for (i, entry) in entries.iter().enumerate() {
             let AttrValue::Dict(fields, _) = entry else {
@@ -465,7 +471,8 @@ impl<'a> Writer<'a> {
                 self.output.write_str(module.get_string(*name))?;
             }
             // `<T>`: a universal parameter has no constraint to show
-            if matches!(field(constraint_key), Some(AttrValue::Str(c, _)) if module.get_string(*c) == super::traits::UNIVERSAL) {
+            if matches!(field(constraint_key), Some(AttrValue::Str(c, _)) if module.get_string(*c) == super::traits::UNIVERSAL)
+            {
                 continue;
             }
             self.output.write_str(": ")?;
@@ -503,7 +510,11 @@ impl<'a> Writer<'a> {
     }
 
     /// `%name` for a value.
-    pub(crate) fn write_value_ref(&mut self, module: &Module, id: super::ids::ValueId) -> fmt::Result {
+    pub(crate) fn write_value_ref(
+        &mut self,
+        module: &Module,
+        id: super::ids::ValueId,
+    ) -> fmt::Result {
         let name = module.value(id).name;
         self.output.write_char('%')?;
         self.write_value_name(if name.is_valid() {
@@ -618,7 +629,12 @@ impl<'a> Writer<'a> {
     }
 
     /// The ops of a block, one per line at the current indentation.
-    pub(crate) fn write_block_ops(&mut self, ctx: &Context, module: &Module, block: BlockId) -> fmt::Result {
+    pub(crate) fn write_block_ops(
+        &mut self,
+        ctx: &Context,
+        module: &Module,
+        block: BlockId,
+    ) -> fmt::Result {
         for op in module.block_ops(block) {
             self.pad()?;
             self.write_op(ctx, module, op)?;
@@ -658,7 +674,9 @@ impl<'a> Writer<'a> {
                 }
                 self.output.write_char('}')
             }
-            AsmOperand::Shift { kind, amount, hash, .. } => {
+            AsmOperand::Shift {
+                kind, amount, hash, ..
+            } => {
                 word(self, *kind)?;
                 if let Some(amount) = amount {
                     let value = module.integer(*amount).ok_or(fmt::Error)?;
@@ -668,7 +686,12 @@ impl<'a> Writer<'a> {
             }
             AsmOperand::Mem(mem) => self.write_asm_mem(ctx, module, mem),
             AsmOperand::Imm {
-                id, ty, radix, neg, hash, ..
+                id,
+                ty,
+                radix,
+                neg,
+                hash,
+                ..
             } => {
                 if *hash {
                     self.output.write_char('#')?;
@@ -678,10 +701,18 @@ impl<'a> Writer<'a> {
                 }
                 let value = module.integer(*id).ok_or(fmt::Error)?;
                 match radix {
-                    dark_lang_common::value_store::Radix::Binary => write!(self.output, "0b{value:b}")?,
-                    dark_lang_common::value_store::Radix::Octal => write!(self.output, "0o{value:o}")?,
-                    dark_lang_common::value_store::Radix::Decimal => write!(self.output, "{value}")?,
-                    dark_lang_common::value_store::Radix::Hexadecimal => write!(self.output, "0x{value:x}")?,
+                    dark_lang_common::value_store::Radix::Binary => {
+                        write!(self.output, "0b{value:b}")?
+                    }
+                    dark_lang_common::value_store::Radix::Octal => {
+                        write!(self.output, "0o{value:o}")?
+                    }
+                    dark_lang_common::value_store::Radix::Decimal => {
+                        write!(self.output, "{value}")?
+                    }
+                    dark_lang_common::value_store::Radix::Hexadecimal => {
+                        write!(self.output, "0x{value:x}")?
+                    }
                 }
                 if ty.is_valid() {
                     self.output.write_str(" : ")?;
@@ -689,7 +720,9 @@ impl<'a> Writer<'a> {
                 }
                 Ok(())
             }
-            AsmOperand::Real { id, ty, neg, hash, .. } => {
+            AsmOperand::Real {
+                id, ty, neg, hash, ..
+            } => {
                 if *hash {
                     self.output.write_char('#')?;
                 }
@@ -739,32 +772,41 @@ impl<'a> Writer<'a> {
         self.output.write_char('[')?;
         let mut first = true;
         // a separator before every term but the first: a comma, or the sign
-        let sep = |out: &mut dyn fmt::Write, comma: bool, neg: bool, first: &mut bool| -> fmt::Result {
-            if !*first {
-                out.write_str(if comma {
-                    ", "
+        let sep =
+            |out: &mut dyn fmt::Write, comma: bool, neg: bool, first: &mut bool| -> fmt::Result {
+                if !*first {
+                    out.write_str(if comma {
+                        ", "
+                    } else if neg {
+                        " - "
+                    } else {
+                        " + "
+                    })?;
+                    if comma && neg {
+                        out.write_char('-')?;
+                    }
                 } else if neg {
-                    " - "
-                } else {
-                    " + "
-                })?;
-                if comma && neg {
                     out.write_char('-')?;
                 }
-            } else if neg {
-                out.write_char('-')?;
-            }
-            *first = false;
-            Ok(())
-        };
+                *first = false;
+                Ok(())
+            };
 
         for term in &mem.terms {
             match term {
-                AsmMemTerm::Reg { name, neg, comma, .. } => {
+                AsmMemTerm::Reg {
+                    name, neg, comma, ..
+                } => {
                     sep(self.output, *comma, *neg, &mut first)?;
                     word(self, *name)?;
                 }
-                AsmMemTerm::Imm { value, neg, hash, comma, .. } => {
+                AsmMemTerm::Imm {
+                    value,
+                    neg,
+                    hash,
+                    comma,
+                    ..
+                } => {
                     sep(self.output, *comma, *neg && !*comma, &mut first)?;
                     if *hash {
                         self.output.write_char('#')?;
@@ -774,7 +816,9 @@ impl<'a> Writer<'a> {
                     }
                     write!(self.output, "{}", int(*value)?)?;
                 }
-                AsmMemTerm::Scaled { reg, scale, comma, .. } => {
+                AsmMemTerm::Scaled {
+                    reg, scale, comma, ..
+                } => {
                     sep(self.output, *comma, false, &mut first)?;
                     word(self, *reg)?;
                     write!(self.output, "*{}", int(*scale)?)?;
@@ -783,11 +827,18 @@ impl<'a> Writer<'a> {
                     sep(self.output, *comma, false, &mut first)?;
                     word(self, *name)?;
                 }
-                AsmMemTerm::Shift { kind, amount, hash, .. } => {
+                AsmMemTerm::Shift {
+                    kind, amount, hash, ..
+                } => {
                     self.output.write_str(", ")?;
                     word(self, *kind)?;
                     if let Some(amount) = amount {
-                        write!(self.output, " {}{}", if *hash { "#" } else { "" }, int(*amount)?)?;
+                        write!(
+                            self.output,
+                            " {}{}",
+                            if *hash { "#" } else { "" },
+                            int(*amount)?
+                        )?;
                     }
                 }
             }
@@ -845,14 +896,20 @@ impl<'a> Writer<'a> {
             }
             Type::Complex(inner) => self.write_unary_type(ctx, module, "complex", *inner),
             Type::Unranked { memref, elem } => {
-                self.output.write_str(if *memref { "memref<*x" } else { "tensor<*x" })?;
+                self.output
+                    .write_str(if *memref { "memref<*x" } else { "tensor<*x" })?;
                 self.write_type(ctx, module, *elem)?;
                 self.output.write_char('>')
             }
             Type::Func(signature) => self.write_type_signature(ctx, module, signature),
             Type::Generic(var) => self.write_generic_name(ctx, module, *var, "T"),
             Type::Apply { def, args } => {
-                match module.ops.get(*def).map(|o| o.sym_name).filter(|n| n.is_valid()) {
+                match module
+                    .ops
+                    .get(*def)
+                    .map(|o| o.sym_name)
+                    .filter(|n| n.is_valid())
+                {
                     Some(name) => {
                         self.output.write_char('@')?;
                         self.write_identifier(module, name)?;
@@ -871,7 +928,9 @@ impl<'a> Writer<'a> {
                                 Some(value) => self.write_attr_value(ctx, module, value, true)?,
                                 None => self.output.write_str("?")?,
                             },
-                            GenericArg::Param(v) => self.write_generic_name(ctx, module, *v, "N")?,
+                            GenericArg::Param(v) => {
+                                self.write_generic_name(ctx, module, *v, "N")?
+                            }
                         }
                     }
                     self.output.write_char('>')?;
@@ -1027,7 +1086,12 @@ impl<'a> Writer<'a> {
                 self.output.write_str("> : ")?;
                 self.write_type(ctx, module, *ty)
             }
-            AttrValue::Sparse { ty, indices, values, .. } => {
+            AttrValue::Sparse {
+                ty,
+                indices,
+                values,
+                ..
+            } => {
                 self.output.write_str("sparse<")?;
                 if let Some(v) = ctx.get_attr(*indices) {
                     self.write_attr_value(ctx, module, v, true)?;
@@ -1280,7 +1344,11 @@ impl<'a> Writer<'a> {
         }
     }
 
-    pub(crate) fn write_symbol_ref(&mut self, module: &Module, path: &[IdentifierId]) -> fmt::Result {
+    pub(crate) fn write_symbol_ref(
+        &mut self,
+        module: &Module,
+        path: &[IdentifierId],
+    ) -> fmt::Result {
         for (index, id) in path.iter().copied().enumerate() {
             if index != 0 {
                 self.output.write_str("::")?;

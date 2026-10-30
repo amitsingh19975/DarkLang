@@ -29,7 +29,10 @@ impl Pass for EraseGenericsPass {
 
     fn run(&mut self, cx: &mut PassCx<'_>, target: OpId) -> PassResult {
         let ctx = cx.ctx_shared();
-        let (generics, func_name) = (cx.module().keys.generics, cx.module().intern_string("func.func"));
+        let (generics, func_name) = (
+            cx.module().keys.generics,
+            cx.module().intern_string("func.func"),
+        );
         let funcs: Vec<(OpId, bool)> = {
             let module = cx.module();
             crate::parser::ir::walk::collect(module, target, false, |op, out| {
@@ -45,7 +48,11 @@ impl Pass for EraseGenericsPass {
         if !funcs.iter().any(|&(_, generic)| generic) {
             return Ok(());
         }
-        let generic: AHashSet<OpId> = funcs.iter().filter(|&&(_, g)| g).map(|&(op, _)| op).collect();
+        let generic: AHashSet<OpId> = funcs
+            .iter()
+            .filter(|&&(_, g)| g)
+            .map(|&(op, _)| op)
+            .collect();
 
         // who refers to whom: the function a reference is made in (none: outside any function) and
         // what it names
@@ -55,7 +62,9 @@ impl Pass for EraseGenericsPass {
         for (use_, resolved) in info.resolved() {
             let Some(to) = resolved else { continue };
             if generic.contains(to) {
-                refs.entry(enclosing_function(module, use_.op, func_name)).or_default().push(*to);
+                refs.entry(enclosing_function(module, use_.op, func_name))
+                    .or_default()
+                    .push(*to);
             }
         }
 
@@ -71,7 +80,11 @@ impl Pass for EraseGenericsPass {
             }
         }
 
-        let doomed: Vec<OpId> = funcs.iter().filter(|&&(op, g)| g && !kept.contains(&op)).map(|&(op, _)| op).collect();
+        let doomed: Vec<OpId> = funcs
+            .iter()
+            .filter(|&&(op, g)| g && !kept.contains(&op))
+            .map(|&(op, _)| op)
+            .collect();
         drop(info);
         if doomed.is_empty() {
             return Ok(());
@@ -88,7 +101,11 @@ impl Pass for EraseGenericsPass {
 }
 
 /// The function `op` is in, if it is in one.
-fn enclosing_function(module: &Module, op: OpId, func_name: dark_lang_common::value_store::StringLiteralId) -> Option<OpId> {
+fn enclosing_function(
+    module: &Module,
+    op: OpId,
+    func_name: dark_lang_common::value_store::StringLiteralId,
+) -> Option<OpId> {
     if !op.is_valid() || !module.ops.contains(op) {
         return None;
     }

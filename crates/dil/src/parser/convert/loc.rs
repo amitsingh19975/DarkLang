@@ -83,7 +83,12 @@ impl Converter<'_> {
                     }
                     Some(_) => {
                         let at = self.loc(node);
-                        self.error(at, dark_lang_diagnostics::errors::diganostic_error::InfiniteType::diag(&name));
+                        self.error(
+                            at,
+                            dark_lang_diagnostics::errors::diganostic_error::InfiniteType::diag(
+                                &name,
+                            ),
+                        );
                         Loc::Unknown
                     }
                     None => {
@@ -96,7 +101,9 @@ impl Converter<'_> {
                         } else {
                             self.error(
                                 at,
-                                dark_lang_diagnostics::errors::diganostic_error::UnknownAlias::diag(&name, "location"),
+                                dark_lang_diagnostics::errors::diganostic_error::UnknownAlias::diag(
+                                    &name, "location",
+                                ),
                             );
                         }
                         Loc::Unknown
@@ -123,10 +130,6 @@ impl Converter<'_> {
 
     fn number(&self, t: TokenIndex) -> u32 {
         let id = self.buf.get_int_literal(t);
-        self.buf
-            .value_store
-            .get_int(&id)
-            .to_u32()
-            .unwrap_or(0)
+        self.buf.value_store.get_int(&id).to_u32().unwrap_or(0)
     }
 }

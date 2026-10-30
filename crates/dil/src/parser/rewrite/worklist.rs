@@ -20,7 +20,10 @@ pub struct Worklist {
 #[allow(dead_code)] // the rest of the container's API
 impl Worklist {
     pub fn with_capacity(ops: usize) -> Self {
-        Worklist { stack: Vec::with_capacity(ops), queued: vec![0; ops.div_ceil(64)] }
+        Worklist {
+            stack: Vec::with_capacity(ops),
+            queued: vec![0; ops.div_ceil(64)],
+        }
     }
 
     /// Queues `op` unless it is already queued. Returns whether it was added.
@@ -107,7 +110,11 @@ mod tests {
         w.push(list[0]);
         w.push(list[1]);
         built.module.remove_op(list[1]);
-        assert_eq!(w.pop(&built.module), Some(list[0]), "the erased one is skipped");
+        assert_eq!(
+            w.pop(&built.module),
+            Some(list[0]),
+            "the erased one is skipped"
+        );
     }
 
     #[test]

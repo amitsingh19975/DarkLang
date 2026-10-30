@@ -31,7 +31,12 @@ impl Converter<'_> {
 
     /// A reference `path`, made from the op being converted. Inside an alias it is held back and
     /// replayed wherever the alias is used.
-    pub(super) fn record_symbol_use(&mut self, path: SmallVec<[IdentifierId; 2]>, at: Where, ends: SmallVec<[TokenIndex; 2]>) {
+    pub(super) fn record_symbol_use(
+        &mut self,
+        path: SmallVec<[IdentifierId; 2]>,
+        at: Where,
+        ends: SmallVec<[TokenIndex; 2]>,
+    ) {
         match self.alias_syms.last_mut() {
             Some(frame) => frame.push((path, ends)),
             None => self.symbol_uses.push(SymbolUse {
@@ -52,7 +57,13 @@ impl Converter<'_> {
 
         let (mut tables, duplicates) = SymbolTables::build(&self.module, &defs, self.par);
         for error in duplicates {
-            if let SymbolError::Duplicate { name, first, second, .. } = error {
+            if let SymbolError::Duplicate {
+                name,
+                first,
+                second,
+                ..
+            } = error
+            {
                 let name = self.module.get_ident(name);
                 self.has_error = true;
                 self.emitter
@@ -99,9 +110,14 @@ impl Converter<'_> {
         if self.over_report_cap() {
             return;
         }
-        let mut builder = self.emitter.error(use_.at, UnresolvedSymbol::diag(&display));
+        let mut builder = self
+            .emitter
+            .error(use_.at, UnresolvedSymbol::diag(&display));
         let last = use_.ends.get(segment).copied().unwrap_or(use_.at);
-        if let Some(len) = self.marker_len(Where { first: use_.at, last }) {
+        if let Some(len) = self.marker_len(Where {
+            first: use_.at,
+            last,
+        }) {
             builder = builder.set_primary_marker_len(len);
         }
         match table {

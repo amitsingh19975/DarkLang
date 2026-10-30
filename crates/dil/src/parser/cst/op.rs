@@ -42,9 +42,7 @@ use crate::{
     parser::{
         cst::{
             dialect::CstParserResult,
-            grammar::{
-                parse_attr_dict, parse_op_name, parse_symbol_ref, parse_type,
-            },
+            grammar::{parse_attr_dict, parse_op_name, parse_symbol_ref, parse_type},
             marker::CompletedMarker,
             node::{NodeKind, OpInfo, OpKind},
             parser::{Parser, TokenSet},
@@ -87,7 +85,9 @@ fn generic_name_at(p: &Parser, at: usize) -> bool {
 fn custom_name_at(p: &Parser, at: usize) -> bool {
     p.nth_at(at, Identifier)
         && ((p.nth_at(at + 1, Dot) && p.nth_at(at + 2, Identifier))
-            || p.buf.get_token_text(TokenIndex::new(p.pos().value() + at as i32)) == "module")
+            || p.buf
+                .get_token_text(TokenIndex::new(p.pos().value() + at as i32))
+                == "module")
 }
 
 /// An operation starts `at` tokens ahead.
@@ -305,7 +305,12 @@ fn custom_op(p: &mut Parser) -> Option<OpInfo> {
             dialect: id,
         },
         _ => {
-            unknown_op(p, name, name_tok, owner.as_ref().map(|d| (d.name(), d.valid_ops())));
+            unknown_op(
+                p,
+                name,
+                name_tok,
+                owner.as_ref().map(|d| (d.name(), d.valid_ops())),
+            );
             // the dialect did not parse the body: skip to the next statement
             p.recover(TokenSet::EMPTY);
             OpKind::Unknown(interned)
@@ -502,9 +507,12 @@ fn region_inner(p: &mut Parser) -> CompletedMarker {
     p.bump(LBrace);
     p.scope(TokenSet::EMPTY.with(RBrace), |p| {
         p.with_statement_start(at_statement_start, |p| {
-            p.repeat(|p| p.at(RBrace), |p| {
-                block(p);
-            });
+            p.repeat(
+                |p| p.at(RBrace),
+                |p| {
+                    block(p);
+                },
+            );
         });
     });
     p.expect(RBrace);
@@ -521,11 +529,14 @@ fn block(p: &mut Parser) -> CompletedMarker {
         }
         p.expect(Colon);
     }
-    p.repeat(|p| p.at(RBrace) || at_block_label(p), |p| {
-        if !p.try_splice() {
-            statement(p)
-        }
-    });
+    p.repeat(
+        |p| p.at(RBrace) || at_block_label(p),
+        |p| {
+            if !p.try_splice() {
+                statement(p)
+            }
+        },
+    );
     m.complete(p, NodeKind::Block)
 }
 
@@ -825,7 +836,8 @@ impl Parser<'_, '_, '_> {
 
     /// `public`, `private` or `nested`, if one follows.
     pub fn visibility(&mut self) -> bool {
-        if self.at(Identifier) && matches!(self.cur_text().as_ref(), "public" | "private" | "nested")
+        if self.at(Identifier)
+            && matches!(self.cur_text().as_ref(), "public" | "private" | "nested")
         {
             let m = self.start();
             self.bump_any();
@@ -881,12 +893,25 @@ fn op_syntax() -> AnnotatedString {
 }
 
 fn generic_op_syntax() -> AnnotatedString {
-    let b = AnnotatedString::builder().plain("generic form, parts in this order (all but the type are optional):");
-    let b = row(b, "operands", |s| s.punct("(").value("%a").punct(", ").value("%b").punct(")"));
-    let b = row(b, "successors", |s| s.punct("[").block("^bb1").punct(", ").block("^bb2").punct("]"));
-    let b = row(b, "properties", |s| s.punct("<{ ").plain("key = value").punct(" }>"));
+    let b = AnnotatedString::builder()
+        .plain("generic form, parts in this order (all but the type are optional):");
+    let b = row(b, "operands", |s| {
+        s.punct("(").value("%a").punct(", ").value("%b").punct(")")
+    });
+    let b = row(b, "successors", |s| {
+        s.punct("[")
+            .block("^bb1")
+            .punct(", ")
+            .block("^bb2")
+            .punct("]")
+    });
+    let b = row(b, "properties", |s| {
+        s.punct("<{ ").plain("key = value").punct(" }>")
+    });
     let b = row(b, "regions", |s| s.punct("({ ... }, { ... })"));
-    let b = row(b, "attributes", |s| s.punct("{ ").plain("key = value").punct(" }"));
+    let b = row(b, "attributes", |s| {
+        s.punct("{ ").plain("key = value").punct(" }")
+    });
     let b = row(b, "type", |s| {
         s.punct(": (")
             .ty("i32")
@@ -909,16 +934,43 @@ fn region_syntax() -> AnnotatedString {
             .punct("):")
             .plain("  ops...")
     });
-    let b = row(b, "entry", |s| s.punct("{ ").plain("ops...").punct(" }").comment("   first label is optional"));
+    let b = row(b, "entry", |s| {
+        s.punct("{ ")
+            .plain("ops...")
+            .punct(" }")
+            .comment("   first label is optional")
+    });
     b.build()
 }
 
 fn loc_syntax() -> AnnotatedString {
     let b = AnnotatedString::builder().plain("a location is one of:");
-    let b = row(b, "file", |s| s.keyword("loc").punct("(").string("\"f.dil\"").punct(":").number("3").punct(":").number("5").punct(")"));
-    let b = row(b, "name", |s| s.keyword("loc").punct("(").string("\"name\"").punct(")"));
-    let b = row(b, "unknown", |s| s.keyword("loc").punct("(").keyword("unknown").punct(")"));
-    let b = row(b, "callsite", |s| s.keyword("callsite").punct("(").plain("a ").keyword("at").plain(" b").punct(")"));
-    let b = row(b, "fused", |s| s.keyword("fused").punct("[").plain("a, b").punct("]"));
+    let b = row(b, "file", |s| {
+        s.keyword("loc")
+            .punct("(")
+            .string("\"f.dil\"")
+            .punct(":")
+            .number("3")
+            .punct(":")
+            .number("5")
+            .punct(")")
+    });
+    let b = row(b, "name", |s| {
+        s.keyword("loc").punct("(").string("\"name\"").punct(")")
+    });
+    let b = row(b, "unknown", |s| {
+        s.keyword("loc").punct("(").keyword("unknown").punct(")")
+    });
+    let b = row(b, "callsite", |s| {
+        s.keyword("callsite")
+            .punct("(")
+            .plain("a ")
+            .keyword("at")
+            .plain(" b")
+            .punct(")")
+    });
+    let b = row(b, "fused", |s| {
+        s.keyword("fused").punct("[").plain("a, b").punct("]")
+    });
     b.build()
 }

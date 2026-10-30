@@ -21,7 +21,13 @@ pub struct BuildError {
 impl fmt::Display for BuildError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.op {
-            Some(op) => write!(f, "{}:{}: `{op}`: {}", self.at.file(), self.at.line(), self.message),
+            Some(op) => write!(
+                f,
+                "{}:{}: `{op}`: {}",
+                self.at.file(),
+                self.at.line(),
+                self.message
+            ),
             None => write!(f, "{}:{}: {}", self.at.file(), self.at.line(), self.message),
         }
     }

@@ -108,7 +108,14 @@ enum Cast {
 }
 
 impl Builder {
-    fn binary(&mut self, name: &'static str, float: bool, a: Value, b: Value, at: &'static Location<'static>) -> Value {
+    fn binary(
+        &mut self,
+        name: &'static str,
+        float: bool,
+        a: Value,
+        b: Value,
+        at: &'static Location<'static>,
+    ) -> Value {
         if a.is_poison() || b.is_poison() {
             return Value::POISON;
         }
@@ -118,9 +125,16 @@ impl Builder {
             (self.is_int_like(a.ty), "an integer")
         };
         let problem = if !fits {
-            Some(format!("operands must be {wanted} (or a vector or tensor of them), found {}", self.type_string(a.ty)))
+            Some(format!(
+                "operands must be {wanted} (or a vector or tensor of them), found {}",
+                self.type_string(a.ty)
+            ))
         } else if a.ty != b.ty {
-            Some(format!("operands have different types: {} and {}", self.type_string(a.ty), self.type_string(b.ty)))
+            Some(format!(
+                "operands have different types: {} and {}",
+                self.type_string(a.ty),
+                self.type_string(b.ty)
+            ))
         } else {
             None
         };
@@ -132,11 +146,17 @@ impl Builder {
         op.operand(a).operand(b).result(a.ty).build().one()
     }
 
-    fn unary_float(&mut self, name: &'static str, a: Value, at: &'static Location<'static>) -> Value {
+    fn unary_float(
+        &mut self,
+        name: &'static str,
+        a: Value,
+        at: &'static Location<'static>,
+    ) -> Value {
         if a.is_poison() {
             return Value::POISON;
         }
-        let problem = (!self.is_float_like(a.ty)).then(|| format!("operand must be a float, found {}", self.type_string(a.ty)));
+        let problem = (!self.is_float_like(a.ty))
+            .then(|| format!("operand must be a float, found {}", self.type_string(a.ty)));
         let mut op = OpBuilder::start(self, name, at);
         if let Some(p) = problem {
             op.error(p);
@@ -145,7 +165,14 @@ impl Builder {
         op.operand(a).result(a.ty).build().one()
     }
 
-    fn cast(&mut self, name: &'static str, kind: Cast, v: Value, to: Ty, at: &'static Location<'static>) -> Value {
+    fn cast(
+        &mut self,
+        name: &'static str,
+        kind: Cast,
+        v: Value,
+        to: Ty,
+        at: &'static Location<'static>,
+    ) -> Value {
         if v.is_poison() {
             return Value::POISON;
         }
@@ -154,24 +181,45 @@ impl Builder {
         let (from_float, to_float) = (self.is_float_like(v.ty), self.is_float_like(to));
         let same_shape = self.with_element(v.ty, self.element(to)) == to;
         let problem = match kind {
-            Cast::ExtInt if !(from_int && to_int && !self.is_index(self.element(v.ty)) && !self.is_index(self.element(to))) => {
+            Cast::ExtInt
+                if !(from_int
+                    && to_int
+                    && !self.is_index(self.element(v.ty))
+                    && !self.is_index(self.element(to))) =>
+            {
                 Some("an extension is from an integer to a wider integer")
             }
-            Cast::TruncInt if !(from_int && to_int && !self.is_index(self.element(v.ty)) && !self.is_index(self.element(to))) => {
+            Cast::TruncInt
+                if !(from_int
+                    && to_int
+                    && !self.is_index(self.element(v.ty))
+                    && !self.is_index(self.element(to))) =>
+            {
                 Some("a truncation is from an integer to a narrower integer")
             }
-            Cast::ExtFloat | Cast::TruncFloat if !(from_float && to_float) => Some("this cast is between floats"),
-            Cast::IntToFloat if !(from_int && to_float) => Some("this cast is from an integer to a float"),
-            Cast::FloatToInt if !(from_float && to_int) => Some("this cast is from a float to an integer"),
+            Cast::ExtFloat | Cast::TruncFloat if !(from_float && to_float) => {
+                Some("this cast is between floats")
+            }
+            Cast::IntToFloat if !(from_int && to_float) => {
+                Some("this cast is from an integer to a float")
+            }
+            Cast::FloatToInt if !(from_float && to_int) => {
+                Some("this cast is from a float to an integer")
+            }
             Cast::IndexCast
-                if !((self.is_index(self.element(v.ty)) && to_int) || (from_int && self.is_index(self.element(to)))) =>
+                if !((self.is_index(self.element(v.ty)) && to_int)
+                    || (from_int && self.is_index(self.element(to)))) =>
             {
                 Some("an index cast is between `index` and an integer")
             }
             Cast::Bitcast if from_w != to_w => Some("a bitcast keeps the width"),
             _ if !same_shape => Some("the cast keeps the shape and changes the element type"),
-            Cast::ExtInt | Cast::ExtFloat if from_w >= to_w => Some("the result must be wider than the operand"),
-            Cast::TruncInt | Cast::TruncFloat if from_w <= to_w => Some("the result must be narrower than the operand"),
+            Cast::ExtInt | Cast::ExtFloat if from_w >= to_w => {
+                Some("the result must be wider than the operand")
+            }
+            Cast::TruncInt | Cast::TruncFloat if from_w <= to_w => {
+                Some("the result must be narrower than the operand")
+            }
             _ => None,
         };
         let mut op = OpBuilder::start(self, name, at);
@@ -291,7 +339,9 @@ impl ArithOps for Builder {
             TyKind::Index => None,
             _ => {
                 let found = op.builder().type_string(ty);
-                op.error(format!("an integer constant needs an integer type or `index`, found {found}"));
+                op.error(format!(
+                    "an integer constant needs an integer type or `index`, found {found}"
+                ));
                 return op.build().one();
             }
         };
@@ -302,7 +352,10 @@ impl ArithOps for Builder {
                 return op.build().one();
             }
         }
-        op.result(ty).attr("value", Attr::TypedInt(value, ty)).build().one()
+        op.result(ty)
+            .attr("value", Attr::TypedInt(value, ty))
+            .build()
+            .one()
     }
 
     #[track_caller]
@@ -311,17 +364,26 @@ impl ArithOps for Builder {
         let mut op = OpBuilder::start(self, "arith.constant", at);
         if !op.builder().is_float_like(ty) {
             let found = op.builder().type_string(ty);
-            op.error(format!("a float constant needs a float type, found {found}"));
+            op.error(format!(
+                "a float constant needs a float type, found {found}"
+            ));
             return op.build().one();
         }
-        op.result(ty).attr("value", Attr::Float(value, ty)).build().one()
+        op.result(ty)
+            .attr("value", Attr::Float(value, ty))
+            .build()
+            .one()
     }
 
     #[track_caller]
     fn const_bool(&mut self, value: bool) -> Value {
         let at = Location::caller();
         let i1 = self.i1();
-        OpBuilder::start(self, "arith.constant", at).result(i1).attr("value", Attr::Bool(value)).build().one()
+        OpBuilder::start(self, "arith.constant", at)
+            .result(i1)
+            .attr("value", Attr::Bool(value))
+            .build()
+            .one()
     }
 
     #[track_caller]
@@ -339,7 +401,10 @@ impl ArithOps for Builder {
     fn const_attr(&mut self, value: Attr) -> Value {
         let at = Location::caller();
         let ty = match &value {
-            Attr::DenseInts(ty, _) | Attr::DenseFloats(ty, _) | Attr::SplatInt(ty, _) | Attr::SplatFloat(ty, _) => Some(*ty),
+            Attr::DenseInts(ty, _)
+            | Attr::DenseFloats(ty, _)
+            | Attr::SplatInt(ty, _)
+            | Attr::SplatFloat(ty, _) => Some(*ty),
             _ => None,
         };
         let mut op = OpBuilder::start(self, "arith.constant", at);
@@ -392,9 +457,16 @@ impl ArithOps for Builder {
             return Value::POISON;
         }
         let problem = if !self.is_bool_like(cond.ty) {
-            Some(format!("the condition must be i1, found {}", self.type_string(cond.ty)))
+            Some(format!(
+                "the condition must be i1, found {}",
+                self.type_string(cond.ty)
+            ))
         } else if a.ty != b.ty {
-            Some(format!("the two choices have different types: {} and {}", self.type_string(a.ty), self.type_string(b.ty)))
+            Some(format!(
+                "the two choices have different types: {} and {}",
+                self.type_string(a.ty),
+                self.type_string(b.ty)
+            ))
         } else {
             None
         };
@@ -403,7 +475,12 @@ impl ArithOps for Builder {
             op.error(p);
             return op.build().one();
         }
-        op.operand(cond).operand(a).operand(b).result(a.ty).build().one()
+        op.operand(cond)
+            .operand(a)
+            .operand(b)
+            .result(a.ty)
+            .build()
+            .one()
     }
 
     cast_ops! {
@@ -423,11 +500,23 @@ impl ArithOps for Builder {
 }
 
 impl Builder {
-    fn compare(&mut self, name: &'static str, predicate: &'static str, float: bool, a: Value, b: Value, at: &'static Location<'static>) -> Value {
+    fn compare(
+        &mut self,
+        name: &'static str,
+        predicate: &'static str,
+        float: bool,
+        a: Value,
+        b: Value,
+        at: &'static Location<'static>,
+    ) -> Value {
         if a.is_poison() || b.is_poison() {
             return Value::POISON;
         }
-        let fits = if float { self.is_float_like(a.ty) } else { self.is_int_like(a.ty) };
+        let fits = if float {
+            self.is_float_like(a.ty)
+        } else {
+            self.is_int_like(a.ty)
+        };
         let problem = if !fits {
             Some(format!(
                 "operands must be {} , found {}",
@@ -435,7 +524,11 @@ impl Builder {
                 self.type_string(a.ty)
             ))
         } else if a.ty != b.ty {
-            Some(format!("operands have different types: {} and {}", self.type_string(a.ty), self.type_string(b.ty)))
+            Some(format!(
+                "operands have different types: {} and {}",
+                self.type_string(a.ty),
+                self.type_string(b.ty)
+            ))
         } else {
             None
         };
@@ -446,6 +539,11 @@ impl Builder {
             op.error(p);
             return op.build().one();
         }
-        op.operand(a).operand(b).result(result).attr("predicate", Attr::Str(predicate.to_owned())).build().one()
+        op.operand(a)
+            .operand(b)
+            .result(result)
+            .attr("predicate", Attr::Str(predicate.to_owned()))
+            .build()
+            .one()
     }
 }

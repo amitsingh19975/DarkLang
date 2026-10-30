@@ -6,25 +6,48 @@ use super::super::{Attr, Block, Builder, OpBuilder, Value};
 
 impl Builder {
     /// Whether `args` are what `target` takes (and `target` is in the region being built).
-    fn check_branch(&mut self, op: &str, target: Block, args: &[Value], at: &'static Location<'static>) -> bool {
+    fn check_branch(
+        &mut self,
+        op: &str,
+        target: Block,
+        args: &[Value],
+        at: &'static Location<'static>,
+    ) -> bool {
         if args.iter().any(|a| a.is_poison()) {
             return false;
         }
         let region = self.module.block(self.block).parent;
-        if self.module.blocks.get(target.0).is_none() || self.module.block(target.0).parent != region {
+        if self.module.blocks.get(target.0).is_none()
+            || self.module.block(target.0).parent != region
+        {
             self.fail(Some(op), "the target is a block of another region", at);
             return false;
         }
         let wanted: Vec<_> = self.block_args(target).into_vec();
         let label = self.module.get_ident(self.module.block(target.0).label);
         if wanted.len() != args.len() {
-            self.fail(Some(op), format!("block `{label}` takes {} argument(s), {} passed", wanted.len(), args.len()), at);
+            self.fail(
+                Some(op),
+                format!(
+                    "block `{label}` takes {} argument(s), {} passed",
+                    wanted.len(),
+                    args.len()
+                ),
+                at,
+            );
             return false;
         }
         for (i, (have, want)) in args.iter().zip(&wanted).enumerate() {
             if have.ty != want.ty {
                 let (have, want) = (self.type_string(have.ty), self.type_string(want.ty));
-                self.fail(Some(op), format!("argument {} passed to block `{label}` is {have}, it takes {want}", i + 1), at);
+                self.fail(
+                    Some(op),
+                    format!(
+                        "argument {} passed to block `{label}` is {have}, it takes {want}",
+                        i + 1
+                    ),
+                    at,
+                );
                 return false;
             }
         }
@@ -57,7 +80,12 @@ pub trait CfOps {
     /// `cf.cond_br %cond, ^then(args), ^else(args)`
     fn cond_br(&mut self, cond: Value, then: (Block, &[Value]), otherwise: (Block, &[Value]));
     /// `cf.switch %flag : T, [default: ^d, 1: ^a, 2: ^b]`
-    fn switch(&mut self, flag: Value, default: (Block, &[Value]), cases: &[(i128, Block, &[Value])]);
+    fn switch(
+        &mut self,
+        flag: Value,
+        default: (Block, &[Value]),
+        cases: &[(i128, Block, &[Value])],
+    );
 }
 
 impl CfOps for Builder {
@@ -67,7 +95,9 @@ impl CfOps for Builder {
         if !self.check_branch("cf.br", target, args, at) {
             return;
         }
-        OpBuilder::start(self, "cf.br", at).successor(target, args).build();
+        OpBuilder::start(self, "cf.br", at)
+            .successor(target, args)
+            .build();
     }
 
     #[track_caller]
@@ -78,10 +108,16 @@ impl CfOps for Builder {
         }
         if !self.is_bool_like(cond.ty) || self.kind(cond.ty) != super::super::TyKind::Int(1) {
             let found = self.type_string(cond.ty);
-            self.fail(Some("cf.cond_br"), format!("the condition must be i1, found {found}"), at);
+            self.fail(
+                Some("cf.cond_br"),
+                format!("the condition must be i1, found {found}"),
+                at,
+            );
             return;
         }
-        if !self.check_branch("cf.cond_br", then.0, then.1, at) || !self.check_branch("cf.cond_br", otherwise.0, otherwise.1, at) {
+        if !self.check_branch("cf.cond_br", then.0, then.1, at)
+            || !self.check_branch("cf.cond_br", otherwise.0, otherwise.1, at)
+        {
             return;
         }
         OpBuilder::start(self, "cf.cond_br", at)
@@ -92,14 +128,23 @@ impl CfOps for Builder {
     }
 
     #[track_caller]
-    fn switch(&mut self, flag: Value, default: (Block, &[Value]), cases: &[(i128, Block, &[Value])]) {
+    fn switch(
+        &mut self,
+        flag: Value,
+        default: (Block, &[Value]),
+        cases: &[(i128, Block, &[Value])],
+    ) {
         let at = Location::caller();
         if flag.is_poison() {
             return;
         }
         if !self.is_int_like(flag.ty) || self.element(flag.ty) != flag.ty {
             let found = self.type_string(flag.ty);
-            self.fail(Some("cf.switch"), format!("the flag must be an integer, found {found}"), at);
+            self.fail(
+                Some("cf.switch"),
+                format!("the flag must be an integer, found {found}"),
+                at,
+            );
             return;
         }
         let mut ok = self.check_branch("cf.switch", default.0, default.1, at);
@@ -109,8 +154,15 @@ impl CfOps for Builder {
         if !ok {
             return;
         }
-        let values = Attr::List(cases.iter().map(|&(v, ..)| Attr::int_of(flag.ty, v)).collect());
-        let mut op = OpBuilder::start(self, "cf.switch", at).operand(flag).successor(default.0, default.1);
+        let values = Attr::List(
+            cases
+                .iter()
+                .map(|&(v, ..)| Attr::int_of(flag.ty, v))
+                .collect(),
+        );
+        let mut op = OpBuilder::start(self, "cf.switch", at)
+            .operand(flag)
+            .successor(default.0, default.1);
         for &(_, block, args) in cases {
             op = op.successor(block, args);
         }

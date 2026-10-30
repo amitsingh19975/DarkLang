@@ -12,13 +12,7 @@
 use ahash::AHashSet;
 
 use crate::parser::{
-    ir::{
-        context::Context,
-        dialect::reg::ArcDialect,
-        ids::OpId,
-        module::Module,
-        walk::ops_under,
-    },
+    ir::{context::Context, dialect::reg::ArcDialect, ids::OpId, module::Module, walk::ops_under},
     pass::{Effect, Pass, PassCx, PassFailure, PassResult},
     rewrite::{ConversionTarget, PatternSet, apply_patterns_once, report_illegal},
 };
@@ -46,7 +40,9 @@ fn lowerable(module: &Module, ctx: &Context, root: OpId) -> Vec<ArcDialect> {
         // the whole module: the arena is the cheapest walk
         module.ops.iter().for_each(|(_, op)| look(op));
     } else {
-        ops_under(module, root).into_iter().for_each(|op| look(module.op(op)));
+        ops_under(module, root)
+            .into_iter()
+            .for_each(|op| look(module.op(op)));
     }
     found
 }
@@ -80,7 +76,11 @@ impl Pass for LowerPass {
         // what is left cannot be lowered (or never ends): say which ops
         for dialect in &dialects {
             let to = dialect.lowers_to()[0];
-            report_illegal(cx, target, &ConversionTarget::new(to).illegal_dialect(dialect.name()));
+            report_illegal(
+                cx,
+                target,
+                &ConversionTarget::new(to).illegal_dialect(dialect.name()),
+            );
         }
         Err(PassFailure)
     }
@@ -103,7 +103,11 @@ mod tests {
     /// The module as text after `passes`, the diagnostics, and whether the run was clean.
     fn lowered(src: &str, passes: &str) -> (String, String, bool) {
         let mut c = run(src);
-        assert!(!c.has_error, "the source itself converts: {}", c.diagnostics);
+        assert!(
+            !c.has_error,
+            "the source itself converts: {}",
+            c.diagnostics
+        );
         let capture = StringConsumer::new();
         let consumer: Arc<dyn Consumer> = capture.clone();
         let codes = dark_lang_diagnostics::code_registry();
@@ -112,14 +116,22 @@ mod tests {
         let pipeline = Pipeline::parse(passes, &registry).expect("a known pipeline");
         let mut manager = PassManager::new();
         manager.set_pipeline(pipeline).keep_going(true);
-        let ok = manager.run(&c.ctx, &mut c.module, &consumer, &codes).is_ok();
+        let ok = manager
+            .run(&c.ctx, &mut c.module, &consumer, &codes)
+            .is_ok();
         (text(&c.ctx, &c.module), flatten(&capture.take()), ok)
     }
 
     fn flatten(report: &str) -> String {
         report
             .chars()
-            .map(|c| if "│╭╮╰╯─┤├┆┌┐└┘┬┴┼╎".contains(c) { ' ' } else { c })
+            .map(|c| {
+                if "│╭╮╰╯─┤├┆┌┐└┘┬┴┼╎".contains(c) {
+                    ' '
+                } else {
+                    c
+                }
+            })
             .collect::<String>()
             .split_whitespace()
             .collect::<Vec<_>>()
@@ -128,7 +140,9 @@ mod tests {
 
     fn text(ctx: &Context, module: &Module) -> String {
         let mut out = String::new();
-        crate::parser::ir::dumper::Writer::new(&mut out).write_module(ctx, module).expect("prints");
+        crate::parser::ir::dumper::Writer::new(&mut out)
+            .write_module(ctx, module)
+            .expect("prints");
         out
     }
 
@@ -143,7 +157,12 @@ mod tests {
         let (text, report, ok) = lowered(SUM, "lower, verify-structure, verify-types");
         assert!(ok, "{report}\n{text}");
         assert!(!text.contains("scf."), "{text}");
-        assert!(text.contains("arith.cmpi slt") && text.contains("cf.cond_br") && text.contains("cf.br"), "{text}");
+        assert!(
+            text.contains("arith.cmpi slt")
+                && text.contains("cf.cond_br")
+                && text.contains("cf.br"),
+            "{text}"
+        );
         // the result is read from the block the loop exits to
         assert!(text.contains("func.return"), "{text}");
     }
@@ -160,7 +179,10 @@ mod tests {
         let (text, report, ok) = lowered(src, "lower, verify-structure, verify-types");
         assert!(ok, "{report}\n{text}");
         assert!(!text.contains("scf."), "{text}");
-        assert!(text.matches("cf.br").count() >= 2 && text.contains("cf.cond_br"), "{text}");
+        assert!(
+            text.matches("cf.br").count() >= 2 && text.contains("cf.cond_br"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -203,8 +225,12 @@ mod tests {
                     $name
                 }
 
-                fn match_rules(&self) -> &'static [crate::parser::ir::dialect::match_rule::MatchRule] {
-                    &[crate::parser::ir::dialect::match_rule::MatchRule::Prefix(concat!($name, "."))]
+                fn match_rules(
+                    &self,
+                ) -> &'static [crate::parser::ir::dialect::match_rule::MatchRule] {
+                    &[crate::parser::ir::dialect::match_rule::MatchRule::Prefix(
+                        concat!($name, "."),
+                    )]
                 }
 
                 fn valid_ops(&self) -> &'static [&'static str] {
@@ -215,7 +241,11 @@ mod tests {
                     $into
                 }
 
-                fn lowering_patterns(&self, _to: &str, patterns: &mut crate::parser::rewrite::PatternSet) -> bool {
+                fn lowering_patterns(
+                    &self,
+                    _to: &str,
+                    patterns: &mut crate::parser::rewrite::PatternSet,
+                ) -> bool {
                     patterns.on($op).run(|rw, op| {
                         if let Some(next) = $becomes {
                             rw.create_before(op, crate::parser::rewrite::OpSpec::new(next));
@@ -233,9 +263,17 @@ mod tests {
     step!(Ping, "ping", "ping.x", &["pong"], Some("pong.x"));
     step!(Pong, "pong", "pong.x", &["ping"], Some("ping.x"));
 
-    fn lowered_with(src: &str, passes: &str, dialects: &[Arc<dyn crate::parser::ir::dialect::dialect::IrDialect>]) -> (String, String, bool) {
+    fn lowered_with(
+        src: &str,
+        passes: &str,
+        dialects: &[Arc<dyn crate::parser::ir::dialect::dialect::IrDialect>],
+    ) -> (String, String, bool) {
         let mut c = crate::testing::convert::run_with_dialects(src, dialects);
-        assert!(!c.has_error, "the source itself converts: {}", c.diagnostics);
+        assert!(
+            !c.has_error,
+            "the source itself converts: {}",
+            c.diagnostics
+        );
         let capture = StringConsumer::new();
         let consumer: Arc<dyn Consumer> = capture.clone();
         let codes = dark_lang_diagnostics::code_registry();
@@ -244,14 +282,20 @@ mod tests {
         let pipeline = Pipeline::parse(passes, &registry).expect("a known pipeline");
         let mut manager = PassManager::new();
         manager.set_pipeline(pipeline).keep_going(true);
-        let ok = manager.run(&c.ctx, &mut c.module, &consumer, &codes).is_ok();
+        let ok = manager
+            .run(&c.ctx, &mut c.module, &consumer, &codes)
+            .is_ok();
         (text(&c.ctx, &c.module), flatten(&capture.take()), ok)
     }
 
     #[test]
     fn a_dialect_that_lowers_to_another_that_lowers_on_is_lowered_all_the_way() {
         let src = "func.func @g(%a: index, %b: index, %c: index) {\n \"hop.make\"() : () -> ()\n scf.for %i = %a to %b step %c {\n }\n func.return\n}";
-        let (text, report, ok) = lowered_with(src, "lower, verify-structure", &[Arc::new(Hop), Arc::new(Hop2)]);
+        let (text, report, ok) = lowered_with(
+            src,
+            "lower, verify-structure",
+            &[Arc::new(Hop), Arc::new(Hop2)],
+        );
         assert!(ok, "{report}\n{text}");
         // hop -> hop2 -> nothing in one pass, and the loop beside it became blocks
         assert!(!text.contains("hop") && !text.contains("scf."), "{text}");

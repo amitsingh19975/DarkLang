@@ -22,12 +22,14 @@ use crate::parser::{
         loc::TokenSpanIndex,
         types::Type,
     },
-    rewrite::{Outcome, OpSpec, PatternSet, Rewriter},
+    rewrite::{OpSpec, Outcome, PatternSet, Rewriter},
 };
 
 pub(super) fn patterns(set: &mut PatternSet) {
     set.on("scf.for").named("scf-for-to-cf").run(lower_for);
-    set.on("scf.while").named("scf-while-to-cf").run(lower_while);
+    set.on("scf.while")
+        .named("scf-while-to-cf")
+        .run(lower_while);
 }
 
 fn is_named(rw: &Rewriter<'_, '_>, op: OpId, name: &str) -> bool {
@@ -36,12 +38,21 @@ fn is_named(rw: &Rewriter<'_, '_>, op: OpId, name: &str) -> bool {
 }
 
 fn operands_of(rw: &Rewriter<'_, '_>, op: OpId) -> SmallVec<[ValueId; 6]> {
-    rw.module().op(op).operands.iter().map(|u| u.value).collect()
+    rw.module()
+        .op(op)
+        .operands
+        .iter()
+        .map(|u| u.value)
+        .collect()
 }
 
 fn result_types(rw: &Rewriter<'_, '_>, op: OpId) -> SmallVec<[TypeId; 2]> {
     let m = rw.module();
-    m.op(op).results.iter().map(|&(v, _)| m.value(v).ty).collect()
+    m.op(op)
+        .results
+        .iter()
+        .map(|&(v, _)| m.value(v).ty)
+        .collect()
 }
 
 /// Where the loop sits and what comes after it. `None` when the op is not where a lowering can
@@ -55,14 +66,25 @@ struct Site {
 fn site(rw: &Rewriter<'_, '_>, op: OpId) -> Option<Site> {
     let m = rw.module();
     let (block, next) = (m.op(op).parent, m.op(op).next);
-    (block.is_valid() && next.is_valid()).then(|| Site { block, region: m.block(block).parent, next })
+    (block.is_valid() && next.is_valid()).then(|| Site {
+        block,
+        region: m.block(block).parent,
+        next,
+    })
 }
 
 /// Cuts the block after the loop: the ops that follow it move to a block that takes the loop's
 /// results as arguments.
-fn cut_after(rw: &mut Rewriter<'_, '_>, op: OpId, site: &Site) -> (BlockId, SmallVec<[ValueId; 2]>) {
+fn cut_after(
+    rw: &mut Rewriter<'_, '_>,
+    op: OpId,
+    site: &Site,
+) -> (BlockId, SmallVec<[ValueId; 2]>) {
     let end = rw.split_block(site.next);
-    let args = result_types(rw, op).into_iter().map(|ty| rw.add_block_arg(end, ty)).collect();
+    let args = result_types(rw, op)
+        .into_iter()
+        .map(|ty| rw.add_block_arg(end, ty))
+        .collect();
     (end, args)
 }
 
@@ -91,9 +113,19 @@ fn lower_for(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
     // every `scf.yield` of the body steps the counter and goes round again
     let iv = rw.block_args(entry)[0];
     for block in body_blocks {
-        let Some(term) = rw.terminator(block).filter(|&t| is_named(rw, t, "scf.yield")) else { continue };
+        let Some(term) = rw
+            .terminator(block)
+            .filter(|&t| is_named(rw, t, "scf.yield"))
+        else {
+            continue;
+        };
         let yielded = operands_of(rw, term);
-        let next = rw.create_before(term, OpSpec::new("arith.addi").operands(&[iv, step]).result(iv_ty));
+        let next = rw.create_before(
+            term,
+            OpSpec::new("arith.addi")
+                .operands(&[iv, step])
+                .result(iv_ty),
+        );
         let mut args: SmallVec<[ValueId; 4]> = SmallVec::new();
         args.push(rw.results(next)[0]);
         args.extend(yielded);
@@ -104,15 +136,23 @@ fn lower_for(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
     // the test: stay in the loop while the counter is below the bound
     let i1 = rw.ctx().intern_type(Type::Integer(1));
     let slt = rw.module().intern_string("slt");
-    let predicate = rw.ctx().intern_attr(AttrValue::Str(slt, TokenSpanIndex::INVALID));
+    let predicate = rw
+        .ctx()
+        .intern_attr(AttrValue::Str(slt, TokenSpanIndex::INVALID));
     let test = rw.create_at_end(
         cond,
-        OpSpec::new("arith.cmpi").operands(&[cond_args[0], ub]).result(i1).attr("predicate", predicate),
+        OpSpec::new("arith.cmpi")
+            .operands(&[cond_args[0], ub])
+            .result(i1)
+            .attr("predicate", predicate),
     );
     let go = rw.results(test)[0];
     rw.create_at_end(
         cond,
-        OpSpec::new("cf.cond_br").operand(go).successor(entry, &cond_args).successor(end, &cond_args[1..]),
+        OpSpec::new("cf.cond_br")
+            .operand(go)
+            .successor(entry, &cond_args)
+            .successor(end, &cond_args[1..]),
     );
 
     let mut first: SmallVec<[ValueId; 4]> = SmallVec::new();
@@ -140,9 +180,16 @@ fn lower_while(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
 
     // `scf.condition(%c) args` either enters the loop body or leaves with the values
     for block in before_blocks {
-        let Some(term) = rw.terminator(block).filter(|&t| is_named(rw, t, "scf.condition")) else { continue };
+        let Some(term) = rw
+            .terminator(block)
+            .filter(|&t| is_named(rw, t, "scf.condition"))
+        else {
+            continue;
+        };
         let operands = operands_of(rw, term);
-        let Some((&test, forwarded)) = operands.split_first() else { continue };
+        let Some((&test, forwarded)) = operands.split_first() else {
+            continue;
+        };
         rw.create_before(
             term,
             OpSpec::new("cf.cond_br")
@@ -154,12 +201,20 @@ fn lower_while(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
     }
     // `scf.yield` of the body goes back to the test
     for block in after_blocks {
-        let Some(term) = rw.terminator(block).filter(|&t| is_named(rw, t, "scf.yield")) else { continue };
+        let Some(term) = rw
+            .terminator(block)
+            .filter(|&t| is_named(rw, t, "scf.yield"))
+        else {
+            continue;
+        };
         let yielded = operands_of(rw, term);
         rw.create_before(term, OpSpec::new("cf.br").successor(before_entry, &yielded));
         rw.erase(term);
     }
 
-    rw.create_at_end(site.block, OpSpec::new("cf.br").successor(before_entry, &inits));
+    rw.create_at_end(
+        site.block,
+        OpSpec::new("cf.br").successor(before_entry, &inits),
+    );
     rw.replace(op, &results)
 }

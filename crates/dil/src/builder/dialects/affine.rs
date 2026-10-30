@@ -149,7 +149,12 @@ impl AffineCx {
 /// ```
 pub trait AffineOps {
     /// Makes a map of `dims` dimensions and `symbols` symbols; `results` builds its results.
-    fn affine_map(&mut self, dims: u32, symbols: u32, results: impl FnOnce(&mut AffineCx) -> Vec<Aff>) -> AffMap;
+    fn affine_map(
+        &mut self,
+        dims: u32,
+        symbols: u32,
+        results: impl FnOnce(&mut AffineCx) -> Vec<Aff>,
+    ) -> AffMap;
 
     /// Makes a set; `constraints` pairs each expression with `true` for `== 0` or `false`
     /// for `>= 0`.
@@ -179,10 +184,18 @@ pub trait AffineOps {
 
 impl Builder {
     fn affine_cx(&self) -> AffineCx {
-        AffineCx { store: self.ctx.extension::<AffineStore>(), problems: Vec::new() }
+        AffineCx {
+            store: self.ctx.extension::<AffineStore>(),
+            problems: Vec::new(),
+        }
     }
 
-    fn report_affine(&mut self, owner: &str, problems: Vec<String>, at: &'static Location<'static>) -> bool {
+    fn report_affine(
+        &mut self,
+        owner: &str,
+        problems: Vec<String>,
+        at: &'static Location<'static>,
+    ) -> bool {
         let bad = !problems.is_empty();
         for p in problems {
             self.fail(Some(owner), p, at);
@@ -193,7 +206,12 @@ impl Builder {
 
 impl AffineOps for Builder {
     #[track_caller]
-    fn affine_map(&mut self, dims: u32, symbols: u32, results: impl FnOnce(&mut AffineCx) -> Vec<Aff>) -> AffMap {
+    fn affine_map(
+        &mut self,
+        dims: u32,
+        symbols: u32,
+        results: impl FnOnce(&mut AffineCx) -> Vec<Aff>,
+    ) -> AffMap {
         let at = Location::caller();
         let mut cx = self.affine_cx();
         let exprs = results(&mut cx);
@@ -209,7 +227,12 @@ impl AffineOps for Builder {
                 cx.store.identity_map(dims)
             }
         };
-        AffMap { id, dims, symbols, results: count }
+        AffMap {
+            id,
+            dims,
+            symbols,
+            results: count,
+        }
     }
 
     #[track_caller]
@@ -223,13 +246,19 @@ impl AffineOps for Builder {
         let mut cx = self.affine_cx();
         let list = constraints(&mut cx);
         let problems = std::mem::take(&mut cx.problems);
-        let made = cx.store.make_set(dims, symbols, list.iter().map(|(e, eq)| (e.0, *eq)));
+        let made = cx
+            .store
+            .make_set(dims, symbols, list.iter().map(|(e, eq)| (e.0, *eq)));
         self.report_affine("affine.set", problems, at);
         match made {
             Ok(id) => AffSet(id),
             Err(e) => {
                 self.fail(Some("affine.set"), e.to_string(), at);
-                AffSet(cx.store.make_set(dims, symbols, []).expect("an empty set is valid"))
+                AffSet(
+                    cx.store
+                        .make_set(dims, symbols, [])
+                        .expect("an empty set is valid"),
+                )
             }
         }
     }
@@ -242,15 +271,27 @@ impl AffineOps for Builder {
             return Value::POISON;
         }
         let problem = if dims.len() != map.dims() {
-            Some(format!("the map has {} dimension(s), {} given", map.dims(), dims.len()))
+            Some(format!(
+                "the map has {} dimension(s), {} given",
+                map.dims(),
+                dims.len()
+            ))
         } else if symbols.len() != map.symbols() {
-            Some(format!("the map has {} symbol(s), {} given", map.symbols(), symbols.len()))
+            Some(format!(
+                "the map has {} symbol(s), {} given",
+                map.symbols(),
+                symbols.len()
+            ))
         } else if map.results() != 1 {
-            Some(format!("needs a map with exactly one result, this has {}", map.results()))
+            Some(format!(
+                "needs a map with exactly one result, this has {}",
+                map.results()
+            ))
         } else {
-            dims.iter().chain(symbols).find(|v| v.ty != index).map(|v| {
-                format!("operands must be `index`, found {}", self.type_string(v.ty))
-            })
+            dims.iter()
+                .chain(symbols)
+                .find(|v| v.ty != index)
+                .map(|v| format!("operands must be `index`, found {}", self.type_string(v.ty)))
         };
         if let Some(p) = problem {
             self.fail(Some("affine.apply"), p, at);
@@ -277,7 +318,11 @@ impl AffineOps for Builder {
         let index = self.index();
         let (lower, upper) = (lower.into(), upper.into());
         if step < 1 {
-            self.fail(Some("affine.for"), format!("the step must be positive, found {step}"), at);
+            self.fail(
+                Some("affine.for"),
+                format!("the step must be positive, found {step}"),
+                at,
+            );
             return;
         }
         let mut op = OpBuilder::start(self, "affine.for", at);
@@ -287,7 +332,9 @@ impl AffineOps for Builder {
                 Bound::Value(v) => {
                     if !v.is_poison() && v.ty != index {
                         let found = op.builder().type_string(v.ty);
-                        op.error(format!("a bound must be an integer constant or `index`, found {found}"));
+                        op.error(format!(
+                            "a bound must be an integer constant or `index`, found {found}"
+                        ));
                     }
                     op.operand(v)
                 }

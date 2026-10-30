@@ -172,7 +172,12 @@ impl<'b> OpBuilder<'b> {
 
     /// Builds a region of the op: a closure that builds into its entry block, given the
     /// entry block's arguments (of types `args`). The op's results exist already.
-    pub fn region<R>(mut self, kind: RegionKind, args: &[Ty], body: impl FnOnce(&mut Builder, &Values) -> R) -> Self {
+    pub fn region<R>(
+        mut self,
+        kind: RegionKind,
+        args: &[Ty],
+        body: impl FnOnce(&mut Builder, &Values) -> R,
+    ) -> Self {
         let named: Vec<_> = args.iter().map(|&t| (None, t)).collect();
         self.with_region(kind, &named, body);
         self
@@ -189,7 +194,12 @@ impl<'b> OpBuilder<'b> {
         self.make_results();
         let region = self.b.new_region(self.op, kind);
         let block = self.b.new_block(region, None, args);
-        let isolated = self.b.module.op(self.op).flags.contains(OpFlags::ISOLATED_FROM_ABOVE);
+        let isolated = self
+            .b
+            .module
+            .op(self.op)
+            .flags
+            .contains(OpFlags::ISOLATED_FROM_ABOVE);
         if isolated {
             self.b.scopes.push(NameScope::default());
         }
@@ -211,7 +221,11 @@ impl<'b> OpBuilder<'b> {
         let mut out = Values::new();
         for &ty in &self.result_tys.clone() {
             let v = self.b.new_value(ty, ValueDef::OpResult { op: self.op });
-            self.b.module.op_mut(self.op).results.push((v.id, TokenSpanIndex::INVALID));
+            self.b
+                .module
+                .op_mut(self.op)
+                .results
+                .push((v.id, TokenSpanIndex::INVALID));
             out.0.push(v);
         }
         self.results = Some(out.clone());

@@ -119,7 +119,12 @@ pub fn report(
 
 /// Reports a catalogued diagnostic (`SpirvUndefinedId::diag(..)`): its code, its styled message and
 /// the help and notes it carries, at `loc`.
-pub fn report_diag(cx: &VerifyCx<'_>, loc: impl Into<PassLoc>, severity: Severity, diag: dark_lang_diagnostics::errors::Diag) {
+pub fn report_diag(
+    cx: &VerifyCx<'_>,
+    loc: impl Into<PassLoc>,
+    severity: Severity,
+    diag: dark_lang_diagnostics::errors::Diag,
+) {
     match severity {
         Severity::Error => cx.diagnostics.error_at(loc, diag),
         Severity::Warning => cx.diagnostics.warning_at(loc, diag),
@@ -128,11 +133,20 @@ pub fn report_diag(cx: &VerifyCx<'_>, loc: impl Into<PassLoc>, severity: Severit
 
 /// `diag` with one more line of help: the specifics (the registers there are, the forms of an
 /// instruction) after the general idea its entry teaches.
-pub fn with_detail(mut diag: dark_lang_diagnostics::errors::Diag, detail: impl Into<String>) -> dark_lang_diagnostics::errors::Diag {
+pub fn with_detail(
+    mut diag: dark_lang_diagnostics::errors::Diag,
+    detail: impl Into<String>,
+) -> dark_lang_diagnostics::errors::Diag {
     let more = detail.into();
     diag.help = Some(match diag.help.take() {
-        Some(help) => dark_lang_diagnostics::annotated_string::AnnotatedString::builder().extend(help).plain("\n").plain(more).build(),
-        None => dark_lang_diagnostics::annotated_string::AnnotatedString::builder().plain(more).build(),
+        Some(help) => dark_lang_diagnostics::annotated_string::AnnotatedString::builder()
+            .extend(help)
+            .plain("\n")
+            .plain(more)
+            .build(),
+        None => dark_lang_diagnostics::annotated_string::AnnotatedString::builder()
+            .plain(more)
+            .build(),
     });
     diag
 }
@@ -255,7 +269,10 @@ impl Pass for DialectVerifyPass {
 ///
 /// The walk is cut into runs on several threads, each grouping its own ops; the runs are joined in
 /// order, which keeps both orders.
-pub(super) fn group_by_dialect(module: &Module, root: OpId) -> (Vec<(DialectId, Vec<OpId>)>, usize) {
+pub(super) fn group_by_dialect(
+    module: &Module,
+    root: OpId,
+) -> (Vec<(DialectId, Vec<OpId>)>, usize) {
     #[derive(Default)]
     struct Run {
         groups: Vec<(DialectId, Vec<OpId>)>,

@@ -15,7 +15,10 @@
 //! above it are the copy's own and shift.
 
 use dark_lang_adt::arena::{Arena, ArenaKey};
-use dark_lang_common::{index::Index, value_store::{StringLiteralId, ValueStore}};
+use dark_lang_common::{
+    index::Index,
+    value_store::{StringLiteralId, ValueStore},
+};
 use smallvec::SmallVec;
 
 use super::{
@@ -40,6 +43,19 @@ pub struct Marks {
     pub spans: u32,
 }
 
+impl Marks {
+    /// The marks with the four arenas rounded up to a segment boundary: where the first slot of
+    /// a run made after `Module::align_segments` lands. Spans and asm operand lists are not in
+    /// segments.
+    pub fn aligned(self) -> Marks {
+        let up = |n: u32| {
+            let seg = Arena::<u8>::SEGMENT_SLOTS as u32;
+            n.div_ceil(seg) * seg
+        };
+        Marks { ops: up(self.ops), regions: up(self.regions), blocks: up(self.blocks), values: up(self.values), ..self }
+    }
+}
+
 /// One id domain: ids below `mark` stay, the rest move to start at `base`.
 #[derive(Debug, Clone, Copy)]
 struct Domain {
@@ -49,7 +65,11 @@ struct Domain {
 
 impl Domain {
     fn map(self, index: u32) -> u32 {
-        if index < self.mark { index } else { self.base + (index - self.mark) }
+        if index < self.mark {
+            index
+        } else {
+            self.base + (index - self.mark)
+        }
     }
 }
 
@@ -92,19 +112,35 @@ impl Remap {
     }
 
     pub fn op(&self, id: OpId) -> OpId {
-        if id.is_valid() { OpId::new(self.ops.map(id.index()), 0) } else { id }
+        if id.is_valid() {
+            OpId::new(self.ops.map(id.index()), 0)
+        } else {
+            id
+        }
     }
 
     pub fn region(&self, id: RegionId) -> RegionId {
-        if id.is_valid() { RegionId::new(self.regions.map(id.index()), 0) } else { id }
+        if id.is_valid() {
+            RegionId::new(self.regions.map(id.index()), 0)
+        } else {
+            id
+        }
     }
 
     pub fn block(&self, id: BlockId) -> BlockId {
-        if id.is_valid() { BlockId::new(self.blocks.map(id.index()), 0) } else { id }
+        if id.is_valid() {
+            BlockId::new(self.blocks.map(id.index()), 0)
+        } else {
+            id
+        }
     }
 
     pub fn value(&self, id: ValueId) -> ValueId {
-        if id.is_valid() { ValueId::new(self.values.map(id.index()), 0) } else { id }
+        if id.is_valid() {
+            ValueId::new(self.values.map(id.index()), 0)
+        } else {
+            id
+        }
     }
 
     fn span(&self, id: TokenSpanIndex) -> TokenSpanIndex {
@@ -231,7 +267,10 @@ impl Fragment {
             v.ty_span = r.span(v.ty_span);
             v.name_span = r.span(v.name_span);
             v.def = match v.def {
-                ValueDef::BlockArg { block, index } => ValueDef::BlockArg { block: r.block(block), index },
+                ValueDef::BlockArg { block, index } => ValueDef::BlockArg {
+                    block: r.block(block),
+                    index,
+                },
                 ValueDef::OpResult { op } => ValueDef::OpResult { op: r.op(op) },
                 other => other,
             };
@@ -269,8 +308,8 @@ impl Module {
             values: self.values.clone(),
             funcs: Arena::new(),
             asm_operands: self.asm_operands.clone(),
-            locations: ValueStore::new(),
-            spans: self.spans.clone(),
+            locations: std::sync::Arc::new(ValueStore::new()),
+            spans: std::sync::Arc::new((*self.spans).clone()),
             root: self.root,
             target: self.target.clone(),
             symbols: Default::default(),
@@ -282,7 +321,12 @@ impl Module {
     /// What this module (forked at `mark`) added, with `rewritten` the pre-existing ops it
     /// filled in. `None` if it holds something that cannot be moved (locations, functions) or
     /// had ops removed.
-    pub fn into_fragment(mut self, mark: Marks, rewritten: &[OpId], containers: &[BlockId]) -> Option<Fragment> {
+    pub fn into_fragment(
+        mut self,
+        mark: Marks,
+        rewritten: &[OpId],
+        containers: &[BlockId],
+    ) -> Option<Fragment> {
         if self.locations.len() != 0 || self.funcs.len() != 0 {
             return None;
         }
@@ -294,10 +338,16 @@ impl Module {
             .iter()
             .map(|&id| self.ops.get(id).cloned().map(|op| (id, op)))
             .collect::<Option<Vec<_>>>()?;
-        let asm_name = ["asm.inst", "asm.label", "asm.directive", "asm.raw", "asm.block"]
-            .iter()
-            .map(|n| self.intern_string(n))
-            .collect();
+        let asm_name = [
+            "asm.inst",
+            "asm.label",
+            "asm.directive",
+            "asm.raw",
+            "asm.block",
+        ]
+        .iter()
+        .map(|n| self.intern_string(n))
+        .collect();
         Some(Fragment {
             mark,
             ops: self.ops.take_tail(mark.ops as usize)?,
@@ -326,14 +376,15 @@ impl Module {
             values.push(f.values);
             rest.push((f.asm, f.spans, f.rewritten, f.containers));
         }
-        self.ops.extend_dense_par(ops);
-        self.regions.extend_dense_par(regions);
-        self.blocks.extend_dense_par(blocks);
-        self.values.extend_dense_par(values);
+        // each fragment starts on a segment boundary, so that a fragment can be lent whole
+        self.ops.extend_aligned_par(ops);
+        self.regions.extend_aligned_par(regions);
+        self.blocks.extend_aligned_par(blocks);
+        self.values.extend_aligned_par(values);
         for (asm, spans, rewritten, containers) in rest {
             self.asm_operands.extend(asm);
             for span in spans {
-                self.spans.add(span);
+                std::sync::Arc::get_mut(&mut self.spans).expect("spans are not shared while fragments are joined").add(span);
             }
             for (id, op) in rewritten {
                 self.ops[id] = op;

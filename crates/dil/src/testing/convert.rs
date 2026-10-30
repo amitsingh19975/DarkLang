@@ -7,10 +7,7 @@ use dark_lang_common::lexer::source_manager::SourceManager;
 use dark_lang_diagnostics::consumer::{Consumer, StringConsumer};
 
 use super::*;
-use crate::parser::{
-    convert::convert,
-    ir::dumper::Writer,
-};
+use crate::parser::{convert::convert, ir::dumper::Writer};
 
 pub struct Converted {
     pub ctx: Arc<Context>,
@@ -27,7 +24,10 @@ pub fn run(src: &str) -> Converted {
 }
 
 /// Like [`run`], with one more dialect registered.
-pub fn run_with(src: &str, extra: Arc<dyn crate::parser::ir::dialect::dialect::IrDialect>) -> Converted {
+pub fn run_with(
+    src: &str,
+    extra: Arc<dyn crate::parser::ir::dialect::dialect::IrDialect>,
+) -> Converted {
     run_with_dialects(src, &[Arc::new(dialect::TestDialect), extra])
 }
 
@@ -59,7 +59,9 @@ pub(crate) fn run_with_dialects(
         codes,
     );
     let mut text = String::new();
-    Writer::new(&mut text).write_module(&ctx, &out.module).unwrap();
+    Writer::new(&mut text)
+        .write_module(&ctx, &out.module)
+        .unwrap();
     Converted {
         ctx,
         module: out.module,
@@ -97,7 +99,10 @@ mod ops {
 
     #[test]
     fn minimal() {
-        assert_eq!(round_trip("\"d.op\"() : () -> ()"), "\"d.op\"() : () -> ()\n");
+        assert_eq!(
+            round_trip("\"d.op\"() : () -> ()"),
+            "\"d.op\"() : () -> ()\n"
+        );
     }
 
     #[test]
@@ -115,7 +120,9 @@ mod ops {
 
     #[test]
     fn result_groups() {
-        let text = round_trip("%r:2 = \"d.op\"() : () -> (i32, i64)\n\"d.u\"(%r#1, %r) : (i64, i32) -> ()");
+        let text = round_trip(
+            "%r:2 = \"d.op\"() : () -> (i32, i64)\n\"d.u\"(%r#1, %r) : (i64, i32) -> ()",
+        );
         assert!(text.contains("%r:2 = "), "{text}");
         assert!(text.contains("\"d.u\"(%r#1, %r#0)"), "{text}");
     }
@@ -159,7 +166,9 @@ mod ops {
 
     #[test]
     fn values_of_enclosing_regions_are_visible() {
-        round_trip("%a = \"d.c\"() : () -> i32\n\"d.op\"() ({ \"d.u\"(%a) : (i32) -> () }) : () -> ()");
+        round_trip(
+            "%a = \"d.c\"() : () -> i32\n\"d.op\"() ({ \"d.u\"(%a) : (i32) -> () }) : () -> ()",
+        );
     }
 
     #[test]
@@ -304,9 +313,8 @@ mod attrs {
 
     #[test]
     fn symbols() {
-        let t = round_trip(
-            "\"d.def\"() {sym_name = \"f\"} : () -> ()\n\"d.op\"() {k = @f} : () -> ()",
-        );
+        let t =
+            round_trip("\"d.def\"() {sym_name = \"f\"} : () -> ()\n\"d.op\"() {k = @f} : () -> ()");
         assert!(t.contains("k = @f"), "{t}");
         let t = round_trip(
             "module @a { module @b { \"d.def\"() {sym_name = \"c\"} : () -> () } }\n\
@@ -359,7 +367,9 @@ mod dense {
 
     #[test]
     fn integer_lists() {
-        assert!(dense("dense<[1, 2, 3]> : tensor<3xi32>").contains("dense<[1, 2, 3]> : tensor<3xi32>"));
+        assert!(
+            dense("dense<[1, 2, 3]> : tensor<3xi32>").contains("dense<[1, 2, 3]> : tensor<3xi32>")
+        );
     }
 
     #[test]
@@ -415,7 +425,10 @@ mod dense {
     #[test]
     fn resources() {
         let t = dense("dense_resource<\"blob\"> : tensor<2xi32>");
-        assert!(t.contains("dense_resource<\"blob\"> : tensor<2xi32>"), "{t}");
+        assert!(
+            t.contains("dense_resource<\"blob\"> : tensor<2xi32>"),
+            "{t}"
+        );
     }
 
     #[test]
@@ -443,7 +456,11 @@ mod errors {
 
     fn only(src: &str, code: &str) {
         let c = run(src);
-        assert!(has_code(&c, code), "expected {code} for {src:?}:\n{}", c.diagnostics);
+        assert!(
+            has_code(&c, code),
+            "expected {code} for {src:?}:\n{}",
+            c.diagnostics
+        );
         assert_eq!(
             c.diagnostics.matches("error[").count(),
             1,
@@ -500,7 +517,10 @@ mod errors {
 
     #[test]
     fn unknown_block() {
-        only("\"d.op\"() ({ ^bb0: \"d.y\"()[^nope] : () -> () }) : () -> ()", "E079");
+        only(
+            "\"d.op\"() ({ ^bb0: \"d.y\"()[^nope] : () -> () }) : () -> ()",
+            "E079",
+        );
     }
 
     #[test]
@@ -537,7 +557,8 @@ mod errors {
 
     #[test]
     fn errors_do_not_hide_later_ops() {
-        let c = run("\"d.op\"() : () -> (wat)\n%a = \"d.c\"() : () -> i32\n\"d.u\"(%a) : (f32) -> ()");
+        let c =
+            run("\"d.op\"() : () -> (wat)\n%a = \"d.c\"() : () -> i32\n\"d.u\"(%a) : (f32) -> ()");
         assert!(has_code(&c, "E096"));
         assert!(has_code(&c, "E051"), "{}", c.diagnostics);
     }
@@ -560,13 +581,19 @@ mod custom {
     #[test]
     fn const_keeps_its_value_and_type() {
         let t = round_trip("%a = test.const 42 : i32");
-        assert!(t.contains("%a = \"test.const\"() {value = 42 : i32} : () -> (i32)"), "{t}");
+        assert!(
+            t.contains("%a = \"test.const\"() {value = 42 : i32} : () -> (i32)"),
+            "{t}"
+        );
     }
 
     #[test]
     fn cmp_yields_an_i1_and_keeps_the_predicate() {
         let t = round_trip("%a = test.const 1 : i32\n%c = test.cmp slt, %a, %a : i32");
-        assert!(t.contains("%c = \"test.cmp\"(%a, %a) {predicate = \"slt\"} : (i32, i32) -> (i1)"), "{t}");
+        assert!(
+            t.contains("%c = \"test.cmp\"(%a, %a) {predicate = \"slt\"} : (i32, i32) -> (i1)"),
+            "{t}"
+        );
     }
 
     #[test]
@@ -591,7 +618,10 @@ mod custom {
             "\"d.region\"() ({ ^entry(%c: i1, %x: i32): test.cond_br %c, ^t(%x : i32), ^f \
              ^t(%y: i32): test.br ^f ^f: test.noop }) : () -> ()",
         );
-        assert!(t.contains("\"test.cond_br\"(%c)[^t(%x), ^f] : (i1) -> ()"), "{t}");
+        assert!(
+            t.contains("\"test.cond_br\"(%c)[^t(%x), ^f] : (i1) -> ()"),
+            "{t}"
+        );
         assert!(t.contains("\"test.br\"()[^f]"), "{t}");
     }
 
@@ -601,15 +631,16 @@ mod custom {
             "\"d.def\"() {sym_name = \"f\"} : () -> ()\n\
              %a = test.const 1 : i32\n%r = test.call @f(%a) : (i32) -> i32",
         );
-        assert!(t.contains("\"test.call\"(%a) {callee = @f} : (i32) -> (i32)"), "{t}");
+        assert!(
+            t.contains("\"test.call\"(%a) {callee = @f} : (i32) -> (i32)"),
+            "{t}"
+        );
     }
 
     #[test]
     fn call_with_a_wrong_operand_type() {
-        let c = run(
-            "\"d.def\"() {sym_name = \"f\"} : () -> ()\n\
-             %a = test.const 1 : i32\n%r = test.call @f(%a) : (f32) -> i32",
-        );
+        let c = run("\"d.def\"() {sym_name = \"f\"} : () -> ()\n\
+             %a = test.const 1 : i32\n%r = test.call @f(%a) : (f32) -> i32");
         assert!(has_code(&c, "E051"), "{}", c.diagnostics);
     }
 
@@ -647,7 +678,9 @@ mod custom {
 
     #[test]
     fn induction_variable_is_not_visible_outside() {
-        let c = run("%a = \"d.i\"() : () -> index\ntest.for %i = %a to %a { test.noop }\n\"d.use\"(%i) : (index) -> ()");
+        let c = run(
+            "%a = \"d.i\"() : () -> index\ntest.for %i = %a to %a { test.noop }\n\"d.use\"(%i) : (index) -> ()",
+        );
         assert!(has_code(&c, "E054"), "{}", c.diagnostics);
     }
 
@@ -733,7 +766,12 @@ mod symbols {
     fn unresolved_symbol() {
         let c = run(&uses("@nope"));
         assert!(has_code(&c, "E063"), "{}", c.diagnostics);
-        assert_eq!(c.diagnostics.matches("error[").count(), 1, "{}", c.diagnostics);
+        assert_eq!(
+            c.diagnostics.matches("error[").count(),
+            1,
+            "{}",
+            c.diagnostics
+        );
         assert!(c.diagnostics.contains("@nope"), "{}", c.diagnostics);
     }
 
@@ -745,7 +783,11 @@ mod symbols {
             "\"d.def\"() {{sym_name = \"counter\"}} : () -> ()\n{}",
             uses("@countr")
         ));
-        assert!(c.diagnostics.contains("the closest name in scope"), "{}", c.diagnostics);
+        assert!(
+            c.diagnostics.contains("the closest name in scope"),
+            "{}",
+            c.diagnostics
+        );
         assert!(c.diagnostics.contains("@counter"), "{}", c.diagnostics);
     }
 
@@ -753,8 +795,17 @@ mod symbols {
     fn duplicate_definitions_point_at_the_first() {
         let c = run(&format!("{DEF_F}{DEF_F}"));
         assert!(has_code(&c, "E064"), "{}", c.diagnostics);
-        assert_eq!(c.diagnostics.matches("error[").count(), 1, "{}", c.diagnostics);
-        assert!(c.diagnostics.contains("first defined here"), "{}", c.diagnostics);
+        assert_eq!(
+            c.diagnostics.matches("error[").count(),
+            1,
+            "{}",
+            c.diagnostics
+        );
+        assert!(
+            c.diagnostics.contains("first defined here"),
+            "{}",
+            c.diagnostics
+        );
     }
 
     #[test]
@@ -798,7 +849,11 @@ mod symbols {
     fn a_path_through_something_that_is_not_a_table() {
         let c = run(&format!("{DEF_F}{}", uses("@f::@x")));
         assert!(has_code(&c, "E063"), "{}", c.diagnostics);
-        assert!(c.diagnostics.contains("does not contain symbols"), "{}", c.diagnostics);
+        assert!(
+            c.diagnostics.contains("does not contain symbols"),
+            "{}",
+            c.diagnostics
+        );
     }
 
     #[test]
@@ -826,12 +881,19 @@ mod symbols {
             uses("#r")
         ));
         assert!(has_code(&c, "E063"), "{}", c.diagnostics);
-        assert_eq!(c.diagnostics.matches("error[").count(), 1, "{}", c.diagnostics);
+        assert_eq!(
+            c.diagnostics.matches("error[").count(),
+            1,
+            "{}",
+            c.diagnostics
+        );
     }
 
     #[test]
     fn symbols_in_lists_and_dictionaries() {
-        let c = run(&format!("{DEF_F}\"d.op\"() {{k = [@f, {{x = @f}}]}} : () -> ()"));
+        let c = run(&format!(
+            "{DEF_F}\"d.op\"() {{k = [@f, {{x = @f}}]}} : () -> ()"
+        ));
         assert!(!c.has_error, "{}", c.diagnostics);
         let c = run("\"d.op\"() {k = [@a, {x = @b}]}} : () -> ()");
         assert!(c.has_error);
@@ -855,11 +917,18 @@ mod symbols {
             src.push_str(&format!("\"d.def\"() {{sym_name = \"s{i}\"}} : () -> ()\n"));
         }
         for i in 0..n {
-            src.push_str(&format!("\"d.use\"() {{k = @s{}}} : () -> ()\n", (i * 7) % n));
+            src.push_str(&format!(
+                "\"d.use\"() {{k = @s{}}} : () -> ()\n",
+                (i * 7) % n
+            ));
         }
         let t = std::time::Instant::now();
         let c = run(&src);
-        assert!(!c.has_error, "{}", &c.diagnostics[..c.diagnostics.len().min(300)]);
+        assert!(
+            !c.has_error,
+            "{}",
+            &c.diagnostics[..c.diagnostics.len().min(300)]
+        );
         assert!(t.elapsed().as_secs() < 20);
     }
 }
@@ -908,19 +977,42 @@ mod arith {
     #[test]
     fn integer_binary_ops() {
         for op in [
-            "addi", "subi", "muli", "divsi", "divui", "remsi", "remui", "andi", "ori", "xori",
-            "shli", "shrsi", "shrui", "maxsi", "minui", "ceildivsi", "floordivsi",
+            "addi",
+            "subi",
+            "muli",
+            "divsi",
+            "divui",
+            "remsi",
+            "remui",
+            "andi",
+            "ori",
+            "xori",
+            "shli",
+            "shrsi",
+            "shrui",
+            "maxsi",
+            "minui",
+            "ceildivsi",
+            "floordivsi",
         ] {
             let t = rt(&format!("%r = arith.{op} %a, %b : i32"));
-            assert!(t.contains(&format!("%r = arith.{op} %a, %b : i32")), "{op}: {t}");
+            assert!(
+                t.contains(&format!("%r = arith.{op} %a, %b : i32")),
+                "{op}: {t}"
+            );
         }
     }
 
     #[test]
     fn float_ops() {
-        for op in ["addf", "subf", "mulf", "divf", "remf", "maximumf", "minnumf"] {
+        for op in [
+            "addf", "subf", "mulf", "divf", "remf", "maximumf", "minnumf",
+        ] {
             let t = rt(&format!("%r = arith.{op} %x, %y : f32"));
-            assert!(t.contains(&format!("%r = arith.{op} %x, %y : f32")), "{op}: {t}");
+            assert!(
+                t.contains(&format!("%r = arith.{op} %x, %y : f32")),
+                "{op}: {t}"
+            );
         }
         let t = rt("%r = arith.negf %x : f32");
         assert!(t.contains("%r = arith.negf %x : f32"), "{t}");
@@ -943,10 +1035,14 @@ mod arith {
 
     #[test]
     fn every_predicate() {
-        for p in ["eq", "ne", "slt", "sle", "sgt", "sge", "ult", "ule", "ugt", "uge"] {
+        for p in [
+            "eq", "ne", "slt", "sle", "sgt", "sge", "ult", "ule", "ugt", "uge",
+        ] {
             rt(&format!("%c = arith.cmpi {p}, %a, %b : i32"));
         }
-        for p in ["oeq", "ogt", "oge", "olt", "ole", "one", "ord", "ueq", "une", "uno"] {
+        for p in [
+            "oeq", "ogt", "oge", "olt", "ole", "one", "ord", "ueq", "une", "uno",
+        ] {
             rt(&format!("%c = arith.cmpf {p}, %x, %y : f32"));
         }
     }
@@ -992,11 +1088,13 @@ mod arith {
             ("index_cast", "i64", "index"),
             ("bitcast", "i32", "f32"),
         ] {
-            let src = format!(
-                "func.func @f(%v: {from}) {{\n %r = arith.{op} %v : {from} to {to}\n}}"
-            );
+            let src =
+                format!("func.func @f(%v: {from}) {{\n %r = arith.{op} %v : {from} to {to}\n}}");
             let t = round_trip(&src);
-            assert!(t.contains(&format!("%r = arith.{op} %v : {from} to {to}")), "{t}");
+            assert!(
+                t.contains(&format!("%r = arith.{op} %v : {from} to {to}")),
+                "{t}"
+            );
         }
     }
 
@@ -1014,7 +1112,11 @@ mod arith {
             let c = run(&format!(
                 "func.func @f(%v: {from}) {{\n %r = arith.{op} %v : {from} to {to}\n}}"
             ));
-            assert!(has_code(&c, "E059"), "{op} {from} to {to}: {}", c.diagnostics);
+            assert!(
+                has_code(&c, "E059"),
+                "{op} {from} to {to}: {}",
+                c.diagnostics
+            );
         }
     }
 
@@ -1063,9 +1165,8 @@ mod arith {
     #[test]
     fn custom_and_generic_forms_agree() {
         let custom = dump("func.func @f(%a: i32) {\n %r = arith.addi %a, %a : i32\n}");
-        let generic = dump(
-            "func.func @f(%a: i32) {\n %r = \"arith.addi\"(%a, %a) : (i32, i32) -> i32\n}",
-        );
+        let generic =
+            dump("func.func @f(%a: i32) {\n %r = \"arith.addi\"(%a, %a) : (i32, i32) -> i32\n}");
         assert_eq!(custom, generic);
     }
 
@@ -1077,7 +1178,9 @@ mod arith {
 
     #[test]
     fn flags_come_from_the_dialect() {
-        let c = run("%c = arith.constant 1 : i32\n%d = arith.addi %c, %c : i32\n%e = arith.divsi %c, %c : i32");
+        let c = run(
+            "%c = arith.constant 1 : i32\n%d = arith.addi %c, %c : i32\n%e = arith.divsi %c, %c : i32",
+        );
         let ops: Vec<_> = c.module.body_ops(c.module.root).collect();
         let flags = |i: usize| c.module.op(ops[i]).flags;
         use crate::parser::ir::flags::OpFlags;
@@ -1098,14 +1201,20 @@ mod func {
     #[test]
     fn a_definition() {
         let t = round_trip(ADD);
-        assert!(t.starts_with("func.func @add(%a: i32, %b: i32) -> i32 {"), "{t}");
+        assert!(
+            t.starts_with("func.func @add(%a: i32, %b: i32) -> i32 {"),
+            "{t}"
+        );
         assert!(t.contains("  func.return %r : i32"), "{t}");
     }
 
     #[test]
     fn a_declaration() {
         let t = round_trip("func.func private @ext(i32, f32) -> (i32, f32)");
-        assert!(t.contains("func.func private @ext(i32, f32) -> (i32, f32)"), "{t}");
+        assert!(
+            t.contains("func.func private @ext(i32, f32) -> (i32, f32)"),
+            "{t}"
+        );
     }
 
     #[test]
@@ -1150,7 +1259,10 @@ mod func {
             "{ADD}func.func @main(%x: i32) -> i32 {{\n\
              %r = func.call @add(%x, %x) : (i32, i32) -> i32\n func.return %r : i32\n}}"
         ));
-        assert!(t.contains("%r = func.call @add(%x, %x) : (i32, i32) -> (i32)"), "{t}");
+        assert!(
+            t.contains("%r = func.call @add(%x, %x) : (i32, i32) -> (i32)"),
+            "{t}"
+        );
     }
 
     #[test]
@@ -1169,14 +1281,23 @@ mod func {
 
     #[test]
     fn call_a_declaration() {
-        round_trip("func.func private @ext(i32) -> i32\nfunc.func @f(%x: i32) {\n %r = func.call @ext(%x) : (i32) -> i32\n func.return\n}");
+        round_trip(
+            "func.func private @ext(i32) -> i32\nfunc.func @f(%x: i32) {\n %r = func.call @ext(%x) : (i32) -> i32\n func.return\n}",
+        );
     }
 
     #[test]
     fn calling_nothing() {
-        let c = run("func.func @f(%x: i32) {\n %r = func.call @nope(%x) : (i32) -> i32\n func.return\n}");
+        let c = run(
+            "func.func @f(%x: i32) {\n %r = func.call @nope(%x) : (i32) -> i32\n func.return\n}",
+        );
         assert!(has_code(&c, "E063"), "{}", c.diagnostics);
-        assert_eq!(c.diagnostics.matches("error[").count(), 1, "{}", c.diagnostics);
+        assert_eq!(
+            c.diagnostics.matches("error[").count(),
+            1,
+            "{}",
+            c.diagnostics
+        );
     }
 
     #[test]
@@ -1185,15 +1306,28 @@ mod func {
             "{ADD}func.func @main(%x: i32) {{\n %r = func.call @ad(%x, %x) : (i32, i32) -> i32\n func.return\n}}"
         ));
         assert!(c.diagnostics.contains("@add"), "{}", c.diagnostics);
-        assert!(c.diagnostics.contains("the closest name in scope"), "{}", c.diagnostics);
+        assert!(
+            c.diagnostics.contains("the closest name in scope"),
+            "{}",
+            c.diagnostics
+        );
     }
 
     #[test]
     fn two_functions_with_one_name() {
         let c = run("func.func @f()\nfunc.func @f()");
         assert!(has_code(&c, "E064"), "{}", c.diagnostics);
-        assert!(c.diagnostics.contains("first defined here"), "{}", c.diagnostics);
-        assert_eq!(c.diagnostics.matches("error[").count(), 1, "{}", c.diagnostics);
+        assert!(
+            c.diagnostics.contains("first defined here"),
+            "{}",
+            c.diagnostics
+        );
+        assert_eq!(
+            c.diagnostics.matches("error[").count(),
+            1,
+            "{}",
+            c.diagnostics
+        );
     }
 
     #[test]
@@ -1218,7 +1352,9 @@ mod func {
 
     #[test]
     fn call_result_count() {
-        let c = run("func.func private @f() -> (i32, i32)\nfunc.func @m() {\n %r = func.call @f() : () -> (i32, i32)\n func.return\n}");
+        let c = run(
+            "func.func private @f() -> (i32, i32)\nfunc.func @m() {\n %r = func.call @f() : () -> (i32, i32)\n func.return\n}",
+        );
         assert!(has_code(&c, "E085"), "{}", c.diagnostics);
     }
 
@@ -1229,7 +1365,11 @@ mod func {
         let c = run("func.func @f(%a: i32) -> i32 {\n func.return %a, %a : i32, i32\n}");
         assert!(has_code(&c, "E058"), "{}", c.diagnostics);
         let c = run("func.func @f(%a: i32) -> f32 {\n func.return %a : i32\n}");
-        assert!(has_code(&c, "E051") || has_code(&c, "E057"), "{}", c.diagnostics);
+        assert!(
+            has_code(&c, "E051") || has_code(&c, "E057"),
+            "{}",
+            c.diagnostics
+        );
     }
 
     #[test]
@@ -1240,13 +1380,17 @@ mod func {
 
     #[test]
     fn a_function_cannot_see_outer_values() {
-        let c = run("%v = arith.constant 1 : i32\nfunc.func @f() {\n %r = arith.addi %v, %v : i32\n func.return\n}");
+        let c = run(
+            "%v = arith.constant 1 : i32\nfunc.func @f() {\n %r = arith.addi %v, %v : i32\n func.return\n}",
+        );
         assert!(has_code(&c, "E054"), "{}", c.diagnostics);
     }
 
     #[test]
     fn parameters_are_scoped_to_their_function() {
-        let c = run("func.func @f(%a: i32) {\n func.return\n}\nfunc.func @g() {\n %r = arith.addi %a, %a : i32\n func.return\n}");
+        let c = run(
+            "func.func @f(%a: i32) {\n func.return\n}\nfunc.func @g() {\n %r = arith.addi %a, %a : i32\n func.return\n}",
+        );
         assert!(has_code(&c, "E054"), "{}", c.diagnostics);
     }
 
@@ -1299,7 +1443,12 @@ mod func {
         assert!(flags.contains(OpFlags::SYMBOL | OpFlags::ISOLATED_FROM_ABOVE));
         assert!(!flags.contains(OpFlags::SYMBOL_TABLE));
         let ret = c.module.body_ops(f).next().unwrap();
-        assert!(c.module.op(ret).flags.contains(OpFlags::TERMINATOR | OpFlags::RETURN));
+        assert!(
+            c.module
+                .op(ret)
+                .flags
+                .contains(OpFlags::TERMINATOR | OpFlags::RETURN)
+        );
     }
 
     #[test]
@@ -1330,7 +1479,10 @@ mod generics {
     #[test]
     fn a_generic_function_round_trips_by_parameter_name() {
         let t = round_trip(ID);
-        assert!(t.starts_with("func.func @id<T: integer>(%a: T) -> T {"), "{t}");
+        assert!(
+            t.starts_with("func.func @id<T: integer>(%a: T) -> T {"),
+            "{t}"
+        );
         assert!(t.contains("func.return %a : T"), "{t}");
     }
 
@@ -1339,7 +1491,10 @@ mod generics {
         let t = round_trip(
             "func.func @f<T: type, U: number, V: float, N: index>(%a: T, %b: U, %c: V) {\n func.return\n}",
         );
-        assert!(t.contains("<T: type, U: number, V: float, N: index>"), "{t}");
+        assert!(
+            t.contains("<T: type, U: number, V: float, N: index>"),
+            "{t}"
+        );
     }
 
     #[test]
@@ -1355,12 +1510,18 @@ mod generics {
 
     #[test]
     fn the_constraint_forbids_the_wrong_operations() {
-        let c = run("func.func @f<T: float>(%a: T) -> T {\n %r = arith.addi %a, %a : T\n func.return %r : T\n}");
+        let c = run(
+            "func.func @f<T: float>(%a: T) -> T {\n %r = arith.addi %a, %a : T\n func.return %r : T\n}",
+        );
         assert!(has_code(&c, "E154"), "{}", c.diagnostics);
-        let c = run("func.func @f<T: type>(%a: T) -> T {\n %r = arith.addi %a, %a : T\n func.return %r : T\n}");
+        let c = run(
+            "func.func @f<T: type>(%a: T) -> T {\n %r = arith.addi %a, %a : T\n func.return %r : T\n}",
+        );
         assert!(has_code(&c, "E154"), "{}", c.diagnostics);
         // no bound at all: universal, so nothing is held against the body here
-        let c = run("func.func @f<T>(%a: T) -> T {\n %r = arith.addi %a, %a : T\n func.return %r : T\n}");
+        let c = run(
+            "func.func @f<T>(%a: T) -> T {\n %r = arith.addi %a, %a : T\n func.return %r : T\n}",
+        );
         assert!(!c.has_error, "{}", c.diagnostics);
     }
 
@@ -1393,7 +1554,9 @@ mod generics {
         );
         assert!(t.contains("tensor<NxT>"), "{t}");
         assert!(t.contains("vector<NxT>"), "{t}");
-        round_trip("func.func @g<T: type, N: index>(%a: tensor<4xT>, %b: tensor<Nx4xT>, %c: tensor<?xT>) {\n func.return\n}");
+        round_trip(
+            "func.func @g<T: type, N: index>(%a: tensor<4xT>, %b: tensor<Nx4xT>, %c: tensor<?xT>) {\n func.return\n}",
+        );
     }
 
     // MARK: Calls
@@ -1447,7 +1610,9 @@ mod generics {
             "{ID}func.func @m(%x: i32) {{\n %r = func.call @id<i32, i64>(%x) : (i32) -> i32\n func.return\n}}"
         ));
         assert!(has_code(&c, "E102"), "{}", c.diagnostics);
-        let c = run("func.func @plain(%x: i32) {\n func.return\n}\nfunc.func @m(%x: i32) {\n func.call @plain<i32>(%x) : (i32) -> ()\n func.return\n}");
+        let c = run(
+            "func.func @plain(%x: i32) {\n func.return\n}\nfunc.func @m(%x: i32) {\n func.call @plain<i32>(%x) : (i32) -> ()\n func.return\n}",
+        );
         assert!(has_code(&c, "E102"), "{}", c.diagnostics);
     }
 
@@ -1529,29 +1694,21 @@ mod generics {
 
     #[test]
     fn plain_calls_are_checked_against_the_callee() {
-        let c = run(
-            "func.func @f(%a: i32) -> i32 {\n func.return %a : i32\n}\n\
-             func.func @m(%x: i64) {\n %r = func.call @f(%x) : (i64) -> i32\n func.return\n}",
-        );
+        let c = run("func.func @f(%a: i32) -> i32 {\n func.return %a : i32\n}\n\
+             func.func @m(%x: i64) {\n %r = func.call @f(%x) : (i64) -> i32\n func.return\n}");
         assert!(has_code(&c, "E066"), "{}", c.diagnostics);
-        let c = run(
-            "func.func @f(%a: i32) -> i32 {\n func.return %a : i32\n}\n\
-             func.func @m(%x: i32, %y: i32) {\n %r = func.call @f(%x, %y) : (i32, i32) -> i32\n func.return\n}",
-        );
+        let c = run("func.func @f(%a: i32) -> i32 {\n func.return %a : i32\n}\n\
+             func.func @m(%x: i32, %y: i32) {\n %r = func.call @f(%x, %y) : (i32, i32) -> i32\n func.return\n}");
         assert!(has_code(&c, "E065"), "{}", c.diagnostics);
-        let c = run(
-            "func.func @f(%a: i32) -> i32 {\n func.return %a : i32\n}\n\
-             func.func @m(%x: i32) {\n %r = func.call @f(%x) : (i32) -> f32\n func.return\n}",
-        );
+        let c = run("func.func @f(%a: i32) -> i32 {\n func.return %a : i32\n}\n\
+             func.func @m(%x: i32) {\n %r = func.call @f(%x) : (i32) -> f32\n func.return\n}");
         assert!(has_code(&c, "E066"), "{}", c.diagnostics);
     }
 
     #[test]
     fn a_declaration_is_a_callee_too() {
-        let c = run(
-            "func.func private @ext(i32) -> i32\n\
-             func.func @m(%x: f32) {\n %r = func.call @ext(%x) : (f32) -> i32\n func.return\n}",
-        );
+        let c = run("func.func private @ext(i32) -> i32\n\
+             func.func @m(%x: f32) {\n %r = func.call @ext(%x) : (f32) -> i32\n func.return\n}");
         assert!(has_code(&c, "E066"), "{}", c.diagnostics);
     }
 
@@ -1593,7 +1750,9 @@ mod cf {
 
     #[test]
     fn the_condition_must_be_an_i1() {
-        let c = run(&func(" cf.cond_br %a, ^t, ^f\n^t:\n func.return\n^f:\n func.return"));
+        let c = run(&func(
+            " cf.cond_br %a, ^t, ^f\n^t:\n func.return\n^f:\n func.return",
+        ));
         assert!(has_code(&c, "E051"), "{}", c.diagnostics);
     }
 
@@ -1611,7 +1770,9 @@ mod cf {
     fn branch_argument_count_is_checked() {
         let c = run(&func(" cf.br ^next\n^next(%x: i32):\n func.return"));
         assert!(has_code(&c, "E068"), "{}", c.diagnostics);
-        let c = run(&func(" cf.br ^next(%a, %a : i32, i32)\n^next(%x: i32):\n func.return"));
+        let c = run(&func(
+            " cf.br ^next(%a, %a : i32, i32)\n^next(%x: i32):\n func.return",
+        ));
         assert!(has_code(&c, "E068"), "{}", c.diagnostics);
     }
 
@@ -1621,7 +1782,12 @@ mod cf {
             "func.func @f(%f: f32) {\n cf.br ^next(%f : f32)\n^next(%x: i32):\n func.return\n}",
         );
         assert!(has_code(&c, "E069"), "{}", c.diagnostics);
-        assert_eq!(c.diagnostics.matches("error[").count(), 1, "{}", c.diagnostics);
+        assert_eq!(
+            c.diagnostics.matches("error[").count(),
+            1,
+            "{}",
+            c.diagnostics
+        );
     }
 
     #[test]
@@ -1646,7 +1812,9 @@ mod cf {
              ^other(%x: i32):\n func.return\n^zero:\n func.return\n^seven(%y: i32):\n func.return\n}",
         );
         assert!(
-            t.contains("cf.switch %flag : i32, [default: ^other(%a : i32), 0: ^zero, 7: ^seven(%a : i32)]"),
+            t.contains(
+                "cf.switch %flag : i32, [default: ^other(%a : i32), 0: ^zero, 7: ^seven(%a : i32)]"
+            ),
             "{t}"
         );
     }
@@ -1664,25 +1832,33 @@ mod cf {
 
     #[test]
     fn switch_needs_a_default() {
-        let c = run("func.func @f(%flag: i32) {\n cf.switch %flag : i32, [1: ^a]\n^a:\n func.return\n}");
+        let c = run(
+            "func.func @f(%flag: i32) {\n cf.switch %flag : i32, [1: ^a]\n^a:\n func.return\n}",
+        );
         assert!(c.has_error, "{}", c.diagnostics);
     }
 
     #[test]
     fn switch_flag_must_be_an_integer() {
-        let c = run("func.func @f(%flag: f32) {\n cf.switch %flag : f32, [default: ^a]\n^a:\n func.return\n}");
+        let c = run(
+            "func.func @f(%flag: f32) {\n cf.switch %flag : f32, [default: ^a]\n^a:\n func.return\n}",
+        );
         assert!(has_code(&c, "E051"), "{}", c.diagnostics);
     }
 
     #[test]
     fn switch_case_values_must_fit() {
-        let c = run("func.func @f(%flag: i8) {\n cf.switch %flag : i8, [default: ^a, 300: ^a]\n^a:\n func.return\n}");
+        let c = run(
+            "func.func @f(%flag: i8) {\n cf.switch %flag : i8, [default: ^a, 300: ^a]\n^a:\n func.return\n}",
+        );
         assert!(has_code(&c, "E089"), "{}", c.diagnostics);
     }
 
     #[test]
     fn negative_case_values() {
-        round_trip("func.func @f(%flag: i32) {\n cf.switch %flag : i32, [default: ^a, -1: ^a]\n^a:\n func.return\n}");
+        round_trip(
+            "func.func @f(%flag: i32) {\n cf.switch %flag : i32, [default: ^a, -1: ^a]\n^a:\n func.return\n}",
+        );
     }
 
     #[test]
@@ -1692,13 +1868,20 @@ mod cf {
         let f = c.module.body_ops(c.module.root).next().unwrap();
         let entry = c.module.region(c.module.op(f).regions[0]).blocks[0];
         let br = c.module.block_ops(entry).next().unwrap();
-        assert!(c.module.op(br).flags.contains(OpFlags::TERMINATOR | OpFlags::BRANCH));
+        assert!(
+            c.module
+                .op(br)
+                .flags
+                .contains(OpFlags::TERMINATOR | OpFlags::BRANCH)
+        );
     }
 
     #[test]
     fn the_generic_form_is_the_same_branch() {
         let custom = dump(&func(" cf.br ^e(%a : i32)\n^e(%x: i32):\n func.return"));
-        let generic = dump(&func(" \"cf.br\"()[^e(%a)] : () -> ()\n^e(%x: i32):\n func.return"));
+        let generic = dump(&func(
+            " \"cf.br\"()[^e(%a)] : () -> ()\n^e(%x: i32):\n func.return",
+        ));
         assert_eq!(custom, generic);
     }
 }
@@ -1707,28 +1890,43 @@ mod scf {
     use super::*;
 
     fn func(body: &str) -> String {
-        format!("func.func @f(%c: i1, %a: i32, %b: i32, %lb: index, %ub: index, %st: index) {{\n{body}\n}}")
+        format!(
+            "func.func @f(%c: i1, %a: i32, %b: i32, %lb: index, %ub: index, %st: index) {{\n{body}\n}}"
+        )
     }
 
     #[test]
     fn the_implicit_yield_is_in_the_ir() {
         use crate::parser::ir::flags::OpFlags;
-        let t = round_trip(&func(" scf.for %i = %lb to %ub step %st {\n %x = arith.addi %a, %b : i32\n }"));
+        let t = round_trip(&func(
+            " scf.for %i = %lb to %ub step %st {\n %x = arith.addi %a, %b : i32\n }",
+        ));
         // the yield is implicit
         assert!(!t.contains("scf.yield"), "{t}");
-        let c = run(&func(" scf.for %i = %lb to %ub step %st {\n %x = arith.addi %a, %b : i32\n }"));
+        let c = run(&func(
+            " scf.for %i = %lb to %ub step %st {\n %x = arith.addi %a, %b : i32\n }",
+        ));
         let f = c.module.body_ops(c.module.root).next().unwrap();
         let entry = c.module.region(c.module.op(f).regions[0]).blocks[0];
         let looop = c.module.block_ops(entry).next().unwrap();
         let body = c.module.region(c.module.op(looop).regions[0]).blocks[0];
         let tail = c.module.block_tail(body);
         assert_eq!(c.module.get_string(c.module.op(tail).name), "scf.yield");
-        assert!(c.module.op(tail).flags.contains(OpFlags::TERMINATOR | OpFlags::YIELD));
+        assert!(
+            c.module
+                .op(tail)
+                .flags
+                .contains(OpFlags::TERMINATOR | OpFlags::YIELD)
+        );
     }
 
     #[test]
     fn yield_must_match_the_results() {
-        let carried = |body: &str| func(&format!(" %r = scf.for %i = %lb to %ub step %st iter_args(%x = %a) -> (i32) {{\n {body}\n }}"));
+        let carried = |body: &str| {
+            func(&format!(
+                " %r = scf.for %i = %lb to %ub step %st iter_args(%x = %a) -> (i32) {{\n {body}\n }}"
+            ))
+        };
         let c = run(&carried("scf.yield %lb : index"));
         assert!(has_code(&c, "E088"), "{}", c.diagnostics);
         let c = run(&carried("scf.yield %a, %b : i32, i32"));
@@ -1739,7 +1937,9 @@ mod scf {
 
     #[test]
     fn a_simple_loop() {
-        let t = round_trip(&func(" scf.for %i = %lb to %ub step %st {\n %x = arith.addi %a, %b : i32\n }"));
+        let t = round_trip(&func(
+            " scf.for %i = %lb to %ub step %st {\n %x = arith.addi %a, %b : i32\n }",
+        ));
         assert!(t.contains("scf.for %i = %lb to %ub step %st {"), "{t}");
     }
 
@@ -1803,7 +2003,9 @@ mod scf {
 
     #[test]
     fn the_induction_variable_stays_inside() {
-        let c = run(&func(" scf.for %i = %lb to %ub step %st {\n }\n %j = arith.addi %i, %i : index"));
+        let c = run(&func(
+            " scf.for %i = %lb to %ub step %st {\n }\n %j = arith.addi %i, %i : index",
+        ));
         assert!(has_code(&c, "E054"), "{}", c.diagnostics);
     }
 
@@ -1904,8 +2106,14 @@ mod memref {
             " %m = memref.alloc() : memref<4x4xf32>\n %x = memref.load %m[%i, %j] : memref<4x4xf32>\n\
              memref.store %x, %m[%j, %i] : memref<4x4xf32>\n memref.dealloc %m : memref<4x4xf32>",
         ));
-        assert!(t.contains("%x = memref.load %m[%i, %j] : memref<4x4xf32>"), "{t}");
-        assert!(t.contains("memref.store %x, %m[%j, %i] : memref<4x4xf32>"), "{t}");
+        assert!(
+            t.contains("%x = memref.load %m[%i, %j] : memref<4x4xf32>"),
+            "{t}"
+        );
+        assert!(
+            t.contains("memref.store %x, %m[%j, %i] : memref<4x4xf32>"),
+            "{t}"
+        );
         assert!(t.contains("memref.dealloc %m : memref<4x4xf32>"), "{t}");
     }
 
@@ -1918,21 +2126,29 @@ mod memref {
 
     #[test]
     fn index_count_is_the_rank() {
-        let c = run(&func(" %m = memref.alloc() : memref<4x4xf32>\n %x = memref.load %m[%i] : memref<4x4xf32>"));
+        let c = run(&func(
+            " %m = memref.alloc() : memref<4x4xf32>\n %x = memref.load %m[%i] : memref<4x4xf32>",
+        ));
         assert!(has_code(&c, "E052"), "{}", c.diagnostics);
-        let c = run(&func(" %m = memref.alloc() : memref<4xf32>\n memref.store %v, %m[%i, %j] : memref<4xf32>"));
+        let c = run(&func(
+            " %m = memref.alloc() : memref<4xf32>\n memref.store %v, %m[%i, %j] : memref<4xf32>",
+        ));
         assert!(has_code(&c, "E052"), "{}", c.diagnostics);
     }
 
     #[test]
     fn indices_are_of_type_index() {
-        let c = run(&func(" %m = memref.alloc() : memref<4xf32>\n %x = memref.load %m[%w] : memref<4xf32>"));
+        let c = run(&func(
+            " %m = memref.alloc() : memref<4xf32>\n %x = memref.load %m[%w] : memref<4xf32>",
+        ));
         assert!(has_code(&c, "E051"), "{}", c.diagnostics);
     }
 
     #[test]
     fn stored_values_have_the_element_type() {
-        let c = run(&func(" %m = memref.alloc() : memref<4xf32>\n memref.store %w, %m[%i] : memref<4xf32>"));
+        let c = run(&func(
+            " %m = memref.alloc() : memref<4xf32>\n memref.store %w, %m[%i] : memref<4xf32>",
+        ));
         assert!(has_code(&c, "E051"), "{}", c.diagnostics);
     }
 
@@ -1966,16 +2182,25 @@ mod memref {
             " %m = memref.alloc() : memref<4xf32>\n %c = memref.cast %m : memref<4xf32> to memref<?xf32>\n\
              %d = memref.cast %c : memref<?xf32> to memref<4xf32>",
         ));
-        assert!(t.contains("memref.cast %m : memref<4xf32> to memref<?xf32>"), "{t}");
+        assert!(
+            t.contains("memref.cast %m : memref<4xf32> to memref<?xf32>"),
+            "{t}"
+        );
     }
 
     #[test]
     fn cast_cannot_change_the_shape_for_real() {
-        let c = run(&func(" %m = memref.alloc() : memref<4xf32>\n %c = memref.cast %m : memref<4xf32> to memref<5xf32>"));
+        let c = run(&func(
+            " %m = memref.alloc() : memref<4xf32>\n %c = memref.cast %m : memref<4xf32> to memref<5xf32>",
+        ));
         assert!(has_code(&c, "E059"), "{}", c.diagnostics);
-        let c = run(&func(" %m = memref.alloc() : memref<4xf32>\n %c = memref.cast %m : memref<4xf32> to memref<4xi32>"));
+        let c = run(&func(
+            " %m = memref.alloc() : memref<4xf32>\n %c = memref.cast %m : memref<4xf32> to memref<4xi32>",
+        ));
         assert!(has_code(&c, "E059"), "{}", c.diagnostics);
-        let c = run(&func(" %m = memref.alloc() : memref<4xf32>\n %c = memref.cast %m : memref<4xf32> to memref<2x2xf32>"));
+        let c = run(&func(
+            " %m = memref.alloc() : memref<4xf32>\n %c = memref.cast %m : memref<4xf32> to memref<2x2xf32>",
+        ));
         assert!(has_code(&c, "E059"), "{}", c.diagnostics);
     }
 
@@ -2019,7 +2244,9 @@ mod tensor {
 
     #[test]
     fn empty() {
-        let t = round_trip(&func(" %a = tensor.empty() : tensor<4x4xf32>\n %b = tensor.empty(%n) : tensor<?x4xf32>"));
+        let t = round_trip(&func(
+            " %a = tensor.empty() : tensor<4x4xf32>\n %b = tensor.empty(%n) : tensor<?x4xf32>",
+        ));
         assert!(t.contains("%b = tensor.empty(%n) : tensor<?x4xf32>"), "{t}");
         let c = run(&func(" %b = tensor.empty() : tensor<?xf32>"));
         assert!(has_code(&c, "E052"), "{}", c.diagnostics);
@@ -2031,21 +2258,33 @@ mod tensor {
             " %t = tensor.empty() : tensor<4x4xf32>\n %x = tensor.extract %t[%i, %j] : tensor<4x4xf32>\n\
              %u = tensor.insert %x into %t[%j, %i] : tensor<4x4xf32>",
         ));
-        assert!(t.contains("%x = tensor.extract %t[%i, %j] : tensor<4x4xf32>"), "{t}");
-        assert!(t.contains("%u = tensor.insert %x into %t[%j, %i] : tensor<4x4xf32>"), "{t}");
+        assert!(
+            t.contains("%x = tensor.extract %t[%i, %j] : tensor<4x4xf32>"),
+            "{t}"
+        );
+        assert!(
+            t.contains("%u = tensor.insert %x into %t[%j, %i] : tensor<4x4xf32>"),
+            "{t}"
+        );
     }
 
     #[test]
     fn indices_are_checked() {
-        let c = run(&func(" %t = tensor.empty() : tensor<4x4xf32>\n %x = tensor.extract %t[%i] : tensor<4x4xf32>"));
+        let c = run(&func(
+            " %t = tensor.empty() : tensor<4x4xf32>\n %x = tensor.extract %t[%i] : tensor<4x4xf32>",
+        ));
         assert!(has_code(&c, "E052"), "{}", c.diagnostics);
-        let c = run(&func(" %t = tensor.empty() : tensor<4xf32>\n %x = tensor.extract %t[%w] : tensor<4xf32>"));
+        let c = run(&func(
+            " %t = tensor.empty() : tensor<4xf32>\n %x = tensor.extract %t[%w] : tensor<4xf32>",
+        ));
         assert!(has_code(&c, "E051"), "{}", c.diagnostics);
     }
 
     #[test]
     fn insert_checks_the_element_type() {
-        let c = run(&func(" %t = tensor.empty() : tensor<4xf32>\n %u = tensor.insert %w into %t[%i] : tensor<4xf32>"));
+        let c = run(&func(
+            " %t = tensor.empty() : tensor<4xf32>\n %u = tensor.insert %w into %t[%i] : tensor<4xf32>",
+        ));
         assert!(has_code(&c, "E051"), "{}", c.diagnostics);
     }
 
@@ -2059,8 +2298,13 @@ mod tensor {
 
     #[test]
     fn from_elements() {
-        let t = round_trip(&func(" %a = tensor.from_elements %v, %v : tensor<2xf32>\n %b = tensor.from_elements %v, %v, %v, %v : tensor<2x2xf32>"));
-        assert!(t.contains("tensor.from_elements %v, %v : tensor<2xf32>"), "{t}");
+        let t = round_trip(&func(
+            " %a = tensor.from_elements %v, %v : tensor<2xf32>\n %b = tensor.from_elements %v, %v, %v, %v : tensor<2x2xf32>",
+        ));
+        assert!(
+            t.contains("tensor.from_elements %v, %v : tensor<2xf32>"),
+            "{t}"
+        );
         let c = run(&func(" %a = tensor.from_elements %v : tensor<2xf32>"));
         assert!(has_code(&c, "E052"), "{}", c.diagnostics);
     }
@@ -2071,7 +2315,9 @@ mod tensor {
             " %t = tensor.empty(%n) : tensor<?xf32>\n %d = tensor.dim %t, %i : tensor<?xf32>\n\
              %c = tensor.cast %t : tensor<?xf32> to tensor<4xf32>",
         ));
-        let c = run(&func(" %t = tensor.empty() : tensor<4xf32>\n %c = tensor.cast %t : tensor<4xf32> to tensor<5xf32>"));
+        let c = run(&func(
+            " %t = tensor.empty() : tensor<4xf32>\n %c = tensor.cast %t : tensor<4xf32> to tensor<5xf32>",
+        ));
         assert!(has_code(&c, "E059"), "{}", c.diagnostics);
     }
 
@@ -2115,7 +2361,10 @@ mod type_def {
             using(" %x = \"d.make\"() : () -> @pair<i32>")
         ));
         assert!(t.contains("-> (tuple<i32, i32>)"), "{t}");
-        assert!(!t.contains("@pair<i32>"), "nothing of the application is kept: {t}");
+        assert!(
+            !t.contains("@pair<i32>"),
+            "nothing of the application is kept: {t}"
+        );
     }
 
     #[test]
@@ -2188,9 +2437,7 @@ mod type_def {
         // the same application is one type; different arguments are different types
         round_trip(&format!(
             "type.def @list<T: type> = tuple<T, @list<T>>\n{}",
-            using(
-                " %x = \"d.make\"() : () -> @list<i32>\n \"d.use\"(%x) : (@list<i32>) -> ()"
-            )
+            using(" %x = \"d.make\"() : () -> @list<i32>\n \"d.use\"(%x) : (@list<i32>) -> ()")
         ));
         let c = run(&format!(
             "type.def @list<T: type> = tuple<T, @list<T>>\n{}",
@@ -2210,17 +2457,29 @@ mod type_def {
 
     #[test]
     fn the_wrong_number_of_arguments() {
-        let c = run(&format!("type.def @pair<T: type> = tuple<T, T>\n{}", using(" %x = \"d.make\"() : () -> @pair<i32, i32>")));
+        let c = run(&format!(
+            "type.def @pair<T: type> = tuple<T, T>\n{}",
+            using(" %x = \"d.make\"() : () -> @pair<i32, i32>")
+        ));
         assert!(has_code(&c, "E102"), "{}", c.diagnostics);
-        let c = run(&format!("type.def @pair<T: type> = tuple<T, T>\n{}", using(" %x = \"d.make\"() : () -> @pair")));
+        let c = run(&format!(
+            "type.def @pair<T: type> = tuple<T, T>\n{}",
+            using(" %x = \"d.make\"() : () -> @pair")
+        ));
         assert!(has_code(&c, "E102"), "{}", c.diagnostics);
     }
 
     #[test]
     fn arguments_satisfy_their_constraints() {
-        let c = run(&format!("type.def @num<T: integer> = tuple<T, T>\n{}", using(" %x = \"d.make\"() : () -> @num<f32>")));
+        let c = run(&format!(
+            "type.def @num<T: integer> = tuple<T, T>\n{}",
+            using(" %x = \"d.make\"() : () -> @num<f32>")
+        ));
         assert!(has_code(&c, "E103"), "{}", c.diagnostics);
-        round_trip(&format!("type.def @num<T: integer> = tuple<T, T>\n{}", using(" %x = \"d.make\"() : () -> @num<i8>")));
+        round_trip(&format!(
+            "type.def @num<T: integer> = tuple<T, T>\n{}",
+            using(" %x = \"d.make\"() : () -> @num<i8>")
+        ));
     }
 
     #[test]
@@ -2241,7 +2500,12 @@ mod type_def {
     fn an_unknown_definition() {
         let c = run(&using(" %x = \"d.make\"() : () -> @nope<i32>"));
         assert!(has_code(&c, "E063"), "{}", c.diagnostics);
-        assert_eq!(c.diagnostics.matches("error[").count(), 1, "{}", c.diagnostics);
+        assert_eq!(
+            c.diagnostics.matches("error[").count(),
+            1,
+            "{}",
+            c.diagnostics
+        );
     }
 
     #[test]
@@ -2287,7 +2551,12 @@ mod type_def {
             "type.def @bad<T: type> = tuple<T, wat>\n{}",
             using(" %x = \"d.make\"() : () -> @bad<i32>\n %y = \"d.make\"() : () -> @bad<i64>")
         ));
-        assert_eq!(c.diagnostics.matches("error[E096]").count(), 1, "{}", c.diagnostics);
+        assert_eq!(
+            c.diagnostics.matches("error[E096]").count(),
+            1,
+            "{}",
+            c.diagnostics
+        );
     }
 
     #[test]
@@ -2317,7 +2586,10 @@ mod affine {
     #[test]
     fn names_are_numbered_by_position() {
         let t = round_trip("\"d.op\"() {m = #affine.map<(i, j)[n] -> (i * 2 + n, j)>} : () -> ()");
-        assert!(t.contains("#affine.map<(d0, d1)[s0] -> (d0 * 2 + s0, d1)>"), "{t}");
+        assert!(
+            t.contains("#affine.map<(d0, d1)[s0] -> (d0 * 2 + s0, d1)>"),
+            "{t}"
+        );
     }
 
     #[test]
@@ -2329,21 +2601,36 @@ mod affine {
 
     #[test]
     fn sets() {
-        let t = round_trip("\"d.op\"() {s = #affine.set<(d0)[s0] : (d0 - 5 >= 0, s0 - d0 == 0)>} : () -> ()");
-        assert!(t.contains("#affine.set<(d0)[s0] : (d0 - 5 >= 0, s0 - d0 == 0)>"), "{t}");
+        let t = round_trip(
+            "\"d.op\"() {s = #affine.set<(d0)[s0] : (d0 - 5 >= 0, s0 - d0 == 0)>} : () -> ()",
+        );
+        assert!(
+            t.contains("#affine.set<(d0)[s0] : (d0 - 5 >= 0, s0 - d0 == 0)>"),
+            "{t}"
+        );
     }
 
     #[test]
     fn maps_in_aliases() {
-        let t = round_trip("#m = #affine.map<(d0) -> (d0 floordiv 2)>;\n\"d.op\"() {k = #m} : () -> ()");
-        assert!(t.contains("k = #affine.map<(d0) -> (d0 floordiv 2)>"), "{t}");
+        let t = round_trip(
+            "#m = #affine.map<(d0) -> (d0 floordiv 2)>;\n\"d.op\"() {k = #m} : () -> ()",
+        );
+        assert!(
+            t.contains("k = #affine.map<(d0) -> (d0 floordiv 2)>"),
+            "{t}"
+        );
     }
 
     #[test]
     fn affine_errors_are_diagnostics() {
         let c = run("\"d.op\"() {m = #affine.map<(d0, d1) -> (d0 * d1)>} : () -> ()");
         assert!(has_code(&c, "E105"), "{}", c.diagnostics);
-        assert_eq!(c.diagnostics.matches("error[").count(), 1, "{}", c.diagnostics);
+        assert_eq!(
+            c.diagnostics.matches("error[").count(),
+            1,
+            "{}",
+            c.diagnostics
+        );
         let c = run("\"d.op\"() {m = #affine.map<(d0) -> (d1)>} : () -> ()");
         assert!(has_code(&c, "E105"), "{}", c.diagnostics);
         let c = run("\"d.op\"() {m = #affine.map<(d0) -> (d0 floordiv 0)>} : () -> ()");
@@ -2356,21 +2643,33 @@ mod affine {
             " %a = affine.apply #affine.map<(d0, d1) -> (d0 + d1 * 2)>(%i, %j)\n\
              %b = affine.apply #affine.map<(d0)[s0] -> (d0 + s0)>(%i)[%n]",
         ));
-        assert!(t.contains("%a = affine.apply #affine.map<(d0, d1) -> (d0 + d1 * 2)>(%i, %j)"), "{t}");
-        assert!(t.contains("%b = affine.apply #affine.map<(d0)[s0] -> (d0 + s0)>(%i)[%n]"), "{t}");
+        assert!(
+            t.contains("%a = affine.apply #affine.map<(d0, d1) -> (d0 + d1 * 2)>(%i, %j)"),
+            "{t}"
+        );
+        assert!(
+            t.contains("%b = affine.apply #affine.map<(d0)[s0] -> (d0 + s0)>(%i)[%n]"),
+            "{t}"
+        );
     }
 
     #[test]
     fn apply_checks_the_arity() {
-        let c = run(&func(" %a = affine.apply #affine.map<(d0, d1) -> (d0 + d1)>(%i)"));
+        let c = run(&func(
+            " %a = affine.apply #affine.map<(d0, d1) -> (d0 + d1)>(%i)",
+        ));
         assert!(has_code(&c, "E052"), "{}", c.diagnostics);
-        let c = run(&func(" %a = affine.apply #affine.map<(d0)[s0] -> (d0 + s0)>(%i)"));
+        let c = run(&func(
+            " %a = affine.apply #affine.map<(d0)[s0] -> (d0 + s0)>(%i)",
+        ));
         assert!(has_code(&c, "E052"), "{}", c.diagnostics);
     }
 
     #[test]
     fn apply_wants_one_result() {
-        let c = run(&func(" %a = affine.apply #affine.map<(d0) -> (d0, d0)>(%i)"));
+        let c = run(&func(
+            " %a = affine.apply #affine.map<(d0) -> (d0, d0)>(%i)",
+        ));
         assert!(has_code(&c, "E105"), "{}", c.diagnostics);
     }
 
@@ -2382,7 +2681,9 @@ mod affine {
 
     #[test]
     fn for_loops_with_constant_bounds() {
-        let t = round_trip(&func(" affine.for %k = 0 to 10 {\n %x = arith.addi %k, %k : index\n }"));
+        let t = round_trip(&func(
+            " affine.for %k = 0 to 10 {\n %x = arith.addi %k, %k : index\n }",
+        ));
         assert!(t.contains("affine.for %k = 0 to 10 {"), "{t}");
         let t = round_trip(&func(" affine.for %k = 2 to 20 step 4 {\n }"));
         assert!(t.contains("affine.for %k = 2 to 20 step 4 {"), "{t}");
@@ -2390,7 +2691,9 @@ mod affine {
 
     #[test]
     fn for_loops_with_value_bounds() {
-        let t = round_trip(&func(" affine.for %k = %i to %n {\n }\n affine.for %m = 0 to %n {\n }\n affine.for %q = %i to 8 step 2 {\n }"));
+        let t = round_trip(&func(
+            " affine.for %k = %i to %n {\n }\n affine.for %m = 0 to %n {\n }\n affine.for %q = %i to 8 step 2 {\n }",
+        ));
         assert!(t.contains("affine.for %k = %i to %n {"), "{t}");
         assert!(t.contains("affine.for %m = 0 to %n {"), "{t}");
         assert!(t.contains("affine.for %q = %i to 8 step 2 {"), "{t}");
@@ -2417,7 +2720,9 @@ mod affine {
 
     #[test]
     fn a_variable_stays_inside_its_loop() {
-        let c = run(&func(" affine.for %k = 0 to 4 {\n }\n %x = arith.addi %k, %k : index"));
+        let c = run(&func(
+            " affine.for %k = 0 to 4 {\n }\n %x = arith.addi %k, %k : index",
+        ));
         assert!(has_code(&c, "E054"), "{}", c.diagnostics);
     }
 
@@ -2479,7 +2784,11 @@ mod spans {
         assert_eq!(marker(&c), "arith.addi".len(), "{}", c.diagnostics);
         // a generic name is one string token
         let c = run("func.func private @g(i32)\nfunc.func @f() {\n func.call @g() : () -> ()\n}");
-        assert!(has_code(&c, "E065") || has_code(&c, "E052"), "{}", c.diagnostics);
+        assert!(
+            has_code(&c, "E065") || has_code(&c, "E052"),
+            "{}",
+            c.diagnostics
+        );
     }
 
     #[test]
@@ -2502,7 +2811,9 @@ mod spans {
 
     #[test]
     fn a_duplicate_block_label_is_marked_whole() {
-        let c = run("\"d.op\"() ({ ^bb0: \"d.a\"() : () -> () ^bb0: \"d.b\"() : () -> () }) : () -> ()");
+        let c = run(
+            "\"d.op\"() ({ ^bb0: \"d.a\"() : () -> () ^bb0: \"d.b\"() : () -> () }) : () -> ()",
+        );
         assert!(has_code(&c, "E077"), "{}", c.diagnostics);
         assert_eq!(marker(&c), "^bb0".len(), "{}", c.diagnostics);
     }
@@ -2511,7 +2822,11 @@ mod spans {
     fn a_defined_after_use_mismatch_has_its_own_message() {
         let c = run("\"d.use\"(%x) : (i32) -> ()\n%x = \"d.def\"() : () -> f32");
         assert!(has_code(&c, "E106"), "{}", c.diagnostics);
-        assert!(c.diagnostics.contains("%x was used as"), "{}", c.diagnostics);
+        assert!(
+            c.diagnostics.contains("%x was used as"),
+            "{}",
+            c.diagnostics
+        );
     }
 
     #[test]
@@ -2561,13 +2876,18 @@ mod asm {
         let t = round_trip(&func(
             " %s = asm.block aarch64 ins(x0 = %a, x1 = %b) outs(x0 : i64) volatile {\n adds x0, x0, x1\n }\n func.return",
         ));
-        line(&t, "%s = asm.block aarch64 ins(x0 = %a, x1 = %b) outs(x0 : i64) volatile {");
+        line(
+            &t,
+            "%s = asm.block aarch64 ins(x0 = %a, x1 = %b) outs(x0 : i64) volatile {",
+        );
         line(&t, "adds x0, x0, x1");
     }
 
     #[test]
     fn inputs_are_operands_and_outputs_are_results() {
-        let c = run(&func(" %s = asm.block aarch64 ins(x0 = %a, x1 = %b) outs(x0 : i64) {\n nop\n }"));
+        let c = run(&func(
+            " %s = asm.block aarch64 ins(x0 = %a, x1 = %b) outs(x0 : i64) {\n nop\n }",
+        ));
         assert!(!c.has_error, "{}", c.diagnostics);
         let f = c.module.body_ops(c.module.root).next().unwrap();
         let block = c.module.body_ops(f).next().unwrap();
@@ -2581,14 +2901,18 @@ mod asm {
 
     #[test]
     fn virtual_registers_keep_their_class() {
-        let t = round_trip(&func(" %r = asm.block aarch64 ins(gp64 $t = %v) outs(x0 : i64) {\n mov x0, $t\n }"));
+        let t = round_trip(&func(
+            " %r = asm.block aarch64 ins(gp64 $t = %v) outs(x0 : i64) {\n mov x0, $t\n }",
+        ));
         line(&t, "ins(gp64 $t = %v)");
         line(&t, "mov x0, $t");
     }
 
     #[test]
     fn clobbers_are_kept_as_written() {
-        let t = round_trip(&func(" asm.block aarch64 clobbers(x9, memory) { nop }\n asm.block aarch64 clobbers exact(nzcv) { nop }\n asm.block aarch64 clobbers exact() { nop }"));
+        let t = round_trip(&func(
+            " asm.block aarch64 clobbers(x9, memory) { nop }\n asm.block aarch64 clobbers exact(nzcv) { nop }\n asm.block aarch64 clobbers exact() { nop }",
+        ));
         line(&t, "clobbers(x9, memory)");
         line(&t, "clobbers exact(nzcv)");
         line(&t, "clobbers exact()");
@@ -2596,7 +2920,9 @@ mod asm {
 
     #[test]
     fn modifiers_and_attributes() {
-        let t = round_trip(&func(" asm.block aarch64 volatile pure readonly attributes {tag = 1} { nop }"));
+        let t = round_trip(&func(
+            " asm.block aarch64 volatile pure readonly attributes {tag = 1} { nop }",
+        ));
         line(&t, "volatile pure readonly attributes {tag = 1}");
     }
 
@@ -2652,7 +2978,9 @@ mod asm {
 
     #[test]
     fn displacement_addressing() {
-        let t = round_trip(&func(" asm.block riscv64 {\n lw a0, 8(a1)\n sw a0, -4(sp)\n addi a0, a0, -4\n }"));
+        let t = round_trip(&func(
+            " asm.block riscv64 {\n lw a0, 8(a1)\n sw a0, -4(sp)\n addi a0, a0, -4\n }",
+        ));
         line(&t, "lw a0, 8(a1)");
         line(&t, "sw a0, -4(sp)");
         line(&t, "addi a0, a0, -4");
@@ -2716,7 +3044,9 @@ mod asm {
 
     #[test]
     fn results_follow_the_outputs() {
-        let c = run(&func(" %a2, %b2 = asm.block aarch64 outs(x0 : i64) { nop }"));
+        let c = run(&func(
+            " %a2, %b2 = asm.block aarch64 outs(x0 : i64) { nop }",
+        ));
         assert!(has_code(&c, "E085"), "{}", c.diagnostics);
     }
 
@@ -2782,7 +3112,8 @@ mod small {
     #[test]
     fn unranked_types_are_types_of_their_own() {
         // a ranked tensor is not an unranked one
-        let c = run("%a = \"d.make\"() : () -> tensor<*xf32>\n\"d.use\"(%a) : (tensor<4xf32>) -> ()");
+        let c =
+            run("%a = \"d.make\"() : () -> tensor<*xf32>\n\"d.use\"(%a) : (tensor<4xf32>) -> ()");
         assert!(has_code(&c, "E051"), "{}", c.diagnostics);
     }
 
@@ -2797,14 +3128,18 @@ mod small {
         let t = round_trip(
             "\"d.op\"() {s = sparse<[[0, 0], [1, 2]], [1.5, 2.5]> : tensor<2x3xf32>} : () -> ()",
         );
-        assert!(t.contains("sparse<[[0, 0], [1, 2]], [1.5, 2.5]> : tensor<2x3xf32>"), "{t}");
+        assert!(
+            t.contains("sparse<[[0, 0], [1, 2]], [1.5, 2.5]> : tensor<2x3xf32>"),
+            "{t}"
+        );
     }
 
     #[test]
     fn sparse_checks_the_rank_and_the_count() {
         let c = run("\"d.op\"() {s = sparse<[[0]], [1.0]> : tensor<2x3xf32>} : () -> ()");
         assert!(has_code(&c, "E097"), "{}", c.diagnostics);
-        let c = run("\"d.op\"() {s = sparse<[[0, 0], [1, 1]], [1.0]> : tensor<2x3xf32>} : () -> ()");
+        let c =
+            run("\"d.op\"() {s = sparse<[[0, 0], [1, 1]], [1.0]> : tensor<2x3xf32>} : () -> ()");
         assert!(has_code(&c, "E099"), "{}", c.diagnostics);
         let c = run("\"d.op\"() {s = sparse<[[0, 0]], [1.0]> : i32} : () -> ()");
         assert!(has_code(&c, "E097"), "{}", c.diagnostics);
@@ -2926,12 +3261,19 @@ mod small {
             "func.func @f(%a: M) where M = i32 {\n func.return\n}\nfunc.func @g(%b: M) {\n func.return\n}",
         );
         assert!(has_code(&c, "E096"), "{}", c.diagnostics);
-        assert_eq!(c.diagnostics.matches("error[").count(), 1, "{}", c.diagnostics);
+        assert_eq!(
+            c.diagnostics.matches("error[").count(),
+            1,
+            "{}",
+            c.diagnostics
+        );
     }
 
     #[test]
     fn where_works_without_generics() {
-        let t = round_trip("func.func @f(%a: P) -> P where P = tuple<i32, i32> {\n func.return %a : P\n}");
+        let t = round_trip(
+            "func.func @f(%a: P) -> P where P = tuple<i32, i32> {\n func.return %a : P\n}",
+        );
         assert!(t.contains("tuple<i32, i32>"), "{t}");
     }
 
@@ -3074,7 +3416,9 @@ mod aggregate_tests {
 
     #[test]
     fn make_checks_count_and_types() {
-        let c = run(&format!("func.func @f(%a: f32) {{\n %p = struct.make %a : {POINT}\n func.return\n}}"));
+        let c = run(&format!(
+            "func.func @f(%a: f32) {{\n %p = struct.make %a : {POINT}\n func.return\n}}"
+        ));
         assert!(has_code(&c, "E052"), "{}", c.diagnostics);
         let c = run(&format!(
             "func.func @f(%a: f32, %b: i32) {{\n %p = struct.make %a, %b : {POINT}\n func.return\n}}"

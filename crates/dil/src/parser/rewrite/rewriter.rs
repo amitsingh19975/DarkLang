@@ -88,7 +88,13 @@ impl<'e, 'd> Rewriter<'e, 'd> {
         touched: &'d mut Vec<OpId>,
         scratch: &'d SyncBump,
     ) -> Self {
-        Rewriter { editor, ctx, worklist, touched, scratch }
+        Rewriter {
+            editor,
+            ctx,
+            worklist,
+            touched,
+            scratch,
+        }
     }
 
     /// Memory for a pattern's temporaries (`ArenaVec::new_in(rw.scratch())`): freed with the pass,
@@ -170,8 +176,11 @@ impl<'e, 'd> Rewriter<'e, 'd> {
     }
 
     fn create_at(&mut self, place: Place, spec: OpSpec) -> OpId {
-        let successors: SmallVec<[(BlockId, &[ValueId]); 2]> =
-            spec.successors.iter().map(|(b, args)| (*b, args.as_slice())).collect();
+        let successors: SmallVec<[(BlockId, &[ValueId]); 2]> = spec
+            .successors
+            .iter()
+            .map(|(b, args)| (*b, args.as_slice()))
+            .collect();
         let new = self.editor.create_op_at(
             self.ctx,
             place,
@@ -198,7 +207,13 @@ impl<'e, 'd> Rewriter<'e, 'd> {
         self.touched.push(op);
         let results = self.results(op);
         for result in results {
-            let users: SmallVec<[OpId; 4]> = self.editor.uses().uses_of(result).iter().map(|u| u.op).collect();
+            let users: SmallVec<[OpId; 4]> = self
+                .editor
+                .uses()
+                .uses_of(result)
+                .iter()
+                .map(|u| u.op)
+                .collect();
             self.touched.extend(users);
         }
         Some(())
@@ -225,7 +240,12 @@ impl<'e, 'd> Rewriter<'e, 'd> {
 
     /// Makes an empty block in `region`, after `after` (first when `None`), with one argument per
     /// type in `arg_types`; read them with [`Self::block_args`].
-    pub fn create_block(&mut self, region: RegionId, after: Option<BlockId>, arg_types: &[TypeId]) -> BlockId {
+    pub fn create_block(
+        &mut self,
+        region: RegionId,
+        after: Option<BlockId>,
+        arg_types: &[TypeId],
+    ) -> BlockId {
         self.editor.create_block(region, after, arg_types)
     }
 
@@ -240,7 +260,12 @@ impl<'e, 'd> Rewriter<'e, 'd> {
 
     /// The blocks of `region`, first to last.
     pub fn blocks_of(&self, region: RegionId) -> SmallVec<[BlockId; 4]> {
-        self.module().region(region).blocks.iter().copied().collect()
+        self.module()
+            .region(region)
+            .blocks
+            .iter()
+            .copied()
+            .collect()
     }
 
     /// The last op of `block`, its terminator once it is finished.

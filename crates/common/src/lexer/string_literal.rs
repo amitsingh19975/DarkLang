@@ -1,6 +1,6 @@
-use dark_lang_adt::sync_bump::{SyncBump, SyncBumpAlloc};
 use compact_str::CompactString;
 use dark_lang_adt::string::AString;
+use dark_lang_adt::sync_bump::{SyncBump, SyncBumpAlloc};
 use dark_lang_diagnostics::{
     basic::Fix,
     emitter::Emitter,
@@ -8,8 +8,8 @@ use dark_lang_diagnostics::{
         CharLiteralControlCharacter, CharLiteralHexEscape, CharLiteralOverflow, CharLiteralRaw,
         ContentBeforeStringTerminator, DecimalEscapeSequence, EmptyCharLiteral,
         HexadecimalEscapeMissingDigits, HexadecimalEscapeNotValid,
-        InvalidHorizontalWhitespaceInString, MismatchedIndentInString,
-        UnicodeEscapeDigitsTooLarge, UnicodeEscapeInvalidDigits, UnicodeEscapeMissingBracedDigits,
+        InvalidHorizontalWhitespaceInString, MismatchedIndentInString, UnicodeEscapeDigitsTooLarge,
+        UnicodeEscapeInvalidDigits, UnicodeEscapeMissingBracedDigits,
         UnicodeEscapeMissingClosingBrace, UnicodeEscapeMissingOpeningBrace, UnicodeEscapeSurrogate,
         UnicodeEscapeTooLarge, UnknownEscapeSequence,
     },
@@ -158,9 +158,9 @@ impl<'a> StringLiteral<'a> {
     }
 
     #[inline]
-    unsafe fn reborrow<'b>(s: &str) -> &'b str { unsafe {
-        std::mem::transmute(s)
-    }}
+    unsafe fn reborrow<'b>(s: &str) -> &'b str {
+        unsafe { std::mem::transmute(s) }
+    }
 
     pub fn compute_value<'b>(
         &self,
@@ -176,7 +176,8 @@ impl<'a> StringLiteral<'a> {
             ""
         };
 
-        let mut buffer = AString::with_capacity_in(self.content.len(), SyncBumpAlloc::new(allocator));
+        let mut buffer =
+            AString::with_capacity_in(self.content.len(), SyncBumpAlloc::new(allocator));
 
         if !self.content_needs_validation && indent.is_empty() {
             buffer.push_str(self.content);

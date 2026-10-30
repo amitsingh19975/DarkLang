@@ -26,7 +26,9 @@ fn operand_count(p: &Parsed, inst: NodeId) -> usize {
             p.cst
                 .children_of(ops)
                 .iter()
-                .filter(|c| matches!(c, CstChild::Node(n) if p.cst.node(*n).kind != K::AsmDecorator))
+                .filter(
+                    |c| matches!(c, CstChild::Node(n) if p.cst.node(*n).kind != K::AsmDecorator),
+                )
                 .count()
         })
         .unwrap_or(0)
@@ -49,7 +51,9 @@ mod block {
 
     #[test]
     fn virtual_registers_with_a_class() {
-        let p = parse_ok("%r = asm.block aarch64 ins(gp64 $a = %a, gp64 $b = %b) outs(gp64 $r : i64) {\n  add $r, $a, $b\n}");
+        let p = parse_ok(
+            "%r = asm.block aarch64 ins(gp64 $a = %a, gp64 $b = %b) outs(gp64 $r : i64) {\n  add $r, $a, $b\n}",
+        );
         assert_eq!(p.count(K::AsmBinding), 3);
         let regs: Vec<_> = p.nodes(K::RegName).into_iter().map(|n| p.text(n)).collect();
         assert!(regs.contains(&"$ a".to_owned()), "{regs:?}");
@@ -58,12 +62,15 @@ mod block {
 
     #[test]
     fn physical_and_virtual_mixed() {
-        parse_ok("%r = asm.block aarch64 ins(x0 = %a, gp64 $t = %b) outs(x0 : i64) {\n  add x0, x0, $t\n}");
+        parse_ok(
+            "%r = asm.block aarch64 ins(x0 = %a, gp64 $t = %b) outs(x0 : i64) {\n  add x0, x0, $t\n}",
+        );
     }
 
     #[test]
     fn several_results() {
-        let p = parse_ok("%lo, %hi = asm.block x86_64 outs(eax : i32, edx : i32) volatile { rdtsc }");
+        let p =
+            parse_ok("%lo, %hi = asm.block x86_64 outs(eax : i32, edx : i32) volatile { rdtsc }");
         assert_eq!(p.count(K::AsmBinding), 2);
         assert_eq!(p.count(K::ResultBindList), 1);
     }
@@ -77,7 +84,9 @@ mod block {
 
     #[test]
     fn clauses_in_any_order_and_modifiers() {
-        parse_ok("asm.block aarch64 volatile outs(x0 : i64) pure ins(x1 = %a) readonly { mov x0, x1 }");
+        parse_ok(
+            "asm.block aarch64 volatile outs(x0 : i64) pure ins(x1 = %a) readonly { mov x0, x1 }",
+        );
     }
 
     #[test]
@@ -97,7 +106,10 @@ mod block {
         use crate::parser::cst::node::OpKind;
         let p = parse_ok("asm.block aarch64 { nop }");
         let op = p.nodes(K::Op)[0];
-        assert!(matches!(p.cst.op_info(op).unwrap().kind, OpKind::Known { .. }));
+        assert!(matches!(
+            p.cst.op_info(op).unwrap().kind,
+            OpKind::Known { .. }
+        ));
     }
 
     #[test]
@@ -125,7 +137,11 @@ mod clobbers {
     fn exact_list() {
         let p = parse_ok("asm.block aarch64 clobbers exact(x9, nzcv, memory) { nop }");
         let list = p.nodes(K::ClobberList)[0];
-        assert!(p.text(list).starts_with("clobbers exact"), "{}", p.text(list));
+        assert!(
+            p.text(list).starts_with("clobbers exact"),
+            "{}",
+            p.text(list)
+        );
         assert_eq!(p.count(K::RegName), 3);
     }
 
@@ -151,14 +167,20 @@ mod instructions {
 
     #[test]
     fn aarch64_arithmetic_and_shifts() {
-        let p = body("aarch64", "add x0, x1, x2\nadd x0, x1, x2, lsl #2\nmovz x0, #0xffff, lsl #16\nsub w0, w1, #8");
+        let p = body(
+            "aarch64",
+            "add x0, x1, x2\nadd x0, x1, x2, lsl #2\nmovz x0, #0xffff, lsl #16\nsub w0, w1, #8",
+        );
         assert_eq!(p.count(K::AsmInst), 4);
         assert_eq!(p.count(K::AsmShift), 2);
     }
 
     #[test]
     fn aarch64_memory_forms() {
-        let p = body("aarch64", "ldr x0, [x1]\nldr x0, [x1, #8]\nldr x0, [x1, #8]!\nldr x0, [x1, x2, lsl 3]\nldr x0, [x1], #8");
+        let p = body(
+            "aarch64",
+            "ldr x0, [x1]\nldr x0, [x1, #8]\nldr x0, [x1, #8]!\nldr x0, [x1, x2, lsl 3]\nldr x0, [x1], #8",
+        );
         assert_eq!(p.count(K::AsmMemAddr), 5);
         assert_eq!(p.count(K::AsmPreIndex), 1);
         // the post-indexed form is two operands: `[x1]` and `#8`
@@ -168,7 +190,10 @@ mod instructions {
 
     #[test]
     fn aarch64_vector_arrangements_and_lists() {
-        let p = body("aarch64", "add v0.4s, v1.4s, v2.4s\nld1 {v0.4s, v1.4s}, [x0], #32\nld1 {v0.4s - v3.4s}, [x0]\nfmov v0.s[1], w0");
+        let p = body(
+            "aarch64",
+            "add v0.4s, v1.4s, v2.4s\nld1 {v0.4s, v1.4s}, [x0], #32\nld1 {v0.4s - v3.4s}, [x0]\nfmov v0.s[1], w0",
+        );
         assert_eq!(p.count(K::AsmRegList), 2);
         let names: Vec<_> = p.nodes(K::RegName).into_iter().map(|n| p.text(n)).collect();
         assert!(names.contains(&"v0 . 4 s".to_owned()), "{names:?}");
@@ -192,7 +217,10 @@ mod instructions {
 
     #[test]
     fn x86_intel_operand_order_and_scaled_addressing() {
-        let p = body("x86_64", "mov rax, [rbx + rcx*4 + 8] : i64\nlea rdx, [rax + rax*2]\nmov [rdi] : i32, 1");
+        let p = body(
+            "x86_64",
+            "mov rax, [rbx + rcx*4 + 8] : i64\nlea rdx, [rax + rax*2]\nmov [rdi] : i32, 1",
+        );
         assert_eq!(p.count(K::AsmMemAddr), 3);
         assert_eq!(p.count(K::InfixOp), 5);
     }
@@ -220,7 +248,10 @@ mod instructions {
 
     #[test]
     fn riscv_abi_names_and_offset_base_memory() {
-        let p = body("riscv64", "addi a0, a0, 1\nld t0, 8(a1)\nsd t0, -16(sp)\nrdcycle a2");
+        let p = body(
+            "riscv64",
+            "addi a0, a0, 1\nld t0, 8(a1)\nsd t0, -16(sp)\nrdcycle a2",
+        );
         assert_eq!(p.count(K::AsmInst), 4);
         // `offset(base)` is a memory operand, same node as `[base, #offset]`
         assert_eq!(p.count(K::AsmMemAddr), 2);
@@ -325,8 +356,16 @@ mod raw_instructions {
     #[test]
     fn the_error_names_what_is_expected() {
         let p = parse("asm.block aarch64 { .inst x0 }");
-        assert!(p.diagnostics.contains("encoded instruction word"), "{}", p.diagnostics);
-        assert!(p.diagnostics.contains(".inst"), "syntax help: {}", p.diagnostics);
+        assert!(
+            p.diagnostics.contains("encoded instruction word"),
+            "{}",
+            p.diagnostics
+        );
+        assert!(
+            p.diagnostics.contains(".inst"),
+            "syntax help: {}",
+            p.diagnostics
+        );
     }
 
     #[test]
@@ -369,7 +408,11 @@ mod statements {
     fn two_instructions_on_one_line_need_a_separator() {
         let p = parse("asm.block aarch64 { add x0, x1 nop }");
         assert!(p.has_error);
-        assert!(p.diagnostics.contains("newline or `;`"), "{}", p.diagnostics);
+        assert!(
+            p.diagnostics.contains("newline or `;`"),
+            "{}",
+            p.diagnostics
+        );
         assert_eq!(p.count(K::AsmInst), 2);
     }
 
@@ -383,14 +426,17 @@ mod statements {
 
     #[test]
     fn labels_named_and_numeric_and_dotted() {
-        let p = parse_ok("asm.block aarch64 {\nstart:\n  nop\n1: ldaxr w1, [x0]\n.Ldone:\n  ret\n}");
+        let p =
+            parse_ok("asm.block aarch64 {\nstart:\n  nop\n1: ldaxr w1, [x0]\n.Ldone:\n  ret\n}");
         assert_eq!(p.count(K::AsmLabel), 3);
         assert_eq!(p.count(K::AsmInst), 3);
     }
 
     #[test]
     fn label_references_including_local_numeric() {
-        let p = parse_ok("asm.block aarch64 {\n1: nop\n  cbnz w3, 1b\n  b 1f\n  b .Lend\n  bl func\n1: ret\n}");
+        let p = parse_ok(
+            "asm.block aarch64 {\n1: nop\n  cbnz w3, 1b\n  b 1f\n  b .Lend\n  bl func\n1: ret\n}",
+        );
         let names: Vec<_> = p.nodes(K::Name).into_iter().map(|n| p.text(n)).collect();
         assert!(names.contains(&"1 b".to_owned()), "{names:?}");
         assert!(names.contains(&"1 f".to_owned()), "{names:?}");
@@ -406,7 +452,9 @@ mod statements {
 
     #[test]
     fn comments_are_ignored() {
-        let p = parse_ok("asm.block aarch64 {\n  // add the inputs\n  add x0, x0, x1  // and return\n}");
+        let p = parse_ok(
+            "asm.block aarch64 {\n  // add the inputs\n  add x0, x0, x1  // and return\n}",
+        );
         assert_eq!(p.count(K::AsmInst), 1);
     }
 
@@ -427,7 +475,11 @@ mod architectures {
         let p = parse("asm.block aarch65 {\n  add x0, x1\n  ret\n}\ntest.noop");
         assert_eq!(p.error_count(), 1, "{}", p.diagnostics);
         assert!(p.diagnostics.contains("aarch65"), "{}", p.diagnostics);
-        assert!(p.diagnostics.contains("aarch64"), "did you mean: {}", p.diagnostics);
+        assert!(
+            p.diagnostics.contains("aarch64"),
+            "did you mean: {}",
+            p.diagnostics
+        );
         assert_eq!(p.count(K::AsmInst), 2);
         assert_eq!(p.nodes(K::Op).len(), 2);
     }
@@ -501,7 +553,10 @@ mod architectures {
             ("ptx", "f32"),
             ("ptx", "pred"),
         ] {
-            assert!(archs.get(arch).unwrap().is_reg_class(class), "{arch} {class}");
+            assert!(
+                archs.get(arch).unwrap().is_reg_class(class),
+                "{arch} {class}"
+            );
         }
         let _ = std::any::type_name::<IsaArch>();
     }
@@ -545,7 +600,11 @@ mod architectures {
             LOADS.fetch_add(1, Ordering::SeqCst);
             Arc::new(Toy)
         });
-        assert_eq!(LOADS.load(Ordering::SeqCst), 0, "not loaded until first use");
+        assert_eq!(
+            LOADS.load(Ordering::SeqCst),
+            0,
+            "not loaded until first use"
+        );
         archs.get("toy");
         archs.get("toy");
         assert_eq!(LOADS.load(Ordering::SeqCst), 1);
@@ -600,7 +659,11 @@ mod errors {
     #[test]
     fn errors_carry_asm_help() {
         let p = parse("asm.block aarch64 ins(x0 %a) { nop }");
-        assert!(p.diagnostics.contains("syntax: asm.block"), "{}", p.diagnostics);
+        assert!(
+            p.diagnostics.contains("syntax: asm.block"),
+            "{}",
+            p.diagnostics
+        );
 
         let p = parse("asm.block aarch64 {\n  add x0, x1, ?\n}");
         assert!(p.diagnostics.contains("syntax:"), "{}", p.diagnostics);
@@ -619,14 +682,40 @@ mod termination {
     #[test]
     fn junk() {
         for src in [
-            "asm.block", "asm.block aarch64", "asm.block aarch64 {", "asm.block aarch64 ins", "asm.block aarch64 ins(",
-            "asm.block aarch64 ins(x0", "asm.block aarch64 ins(x0 =", "asm.block aarch64 outs(x0 :", "asm.block aarch64 clobbers",
-            "asm.block aarch64 clobbers exact", "asm.block aarch64 clobbers exact(", "asm.block aarch64 { [", "asm.block aarch64 { {",
-            "asm.block aarch64 { @", "asm.block aarch64 { @!", "asm.block aarch64 { .", "asm.block aarch64 { 1:", "asm.block aarch64 { ldr x0, [",
-            "asm.block aarch64 { ldr x0, [x1,", "asm.block aarch64 { ldr x0, [x1] :", "asm.block aarch64 { add x0, #", "asm.block aarch64 { add x0, $",
-            "asm.block aarch64 { add x0, %", "asm.block aarch64 { add {v0", "asm.block aarch64 { add x0 {", "asm.block aarch64 { add x0 {k1",
-            "asm.block aarch64 { 1b", "asm.block aarch64 { ; ; ;", "asm.block x86_64 { lock", "asm.block x86_64 { lock lock lock",
-            "asm.block aarch64 { ldr x0, [x1, lsl", "asm.block aarch64 { add x0, -", "asm.block aarch64 { add x0, 1.", "asm.block ptx { @%",
+            "asm.block",
+            "asm.block aarch64",
+            "asm.block aarch64 {",
+            "asm.block aarch64 ins",
+            "asm.block aarch64 ins(",
+            "asm.block aarch64 ins(x0",
+            "asm.block aarch64 ins(x0 =",
+            "asm.block aarch64 outs(x0 :",
+            "asm.block aarch64 clobbers",
+            "asm.block aarch64 clobbers exact",
+            "asm.block aarch64 clobbers exact(",
+            "asm.block aarch64 { [",
+            "asm.block aarch64 { {",
+            "asm.block aarch64 { @",
+            "asm.block aarch64 { @!",
+            "asm.block aarch64 { .",
+            "asm.block aarch64 { 1:",
+            "asm.block aarch64 { ldr x0, [",
+            "asm.block aarch64 { ldr x0, [x1,",
+            "asm.block aarch64 { ldr x0, [x1] :",
+            "asm.block aarch64 { add x0, #",
+            "asm.block aarch64 { add x0, $",
+            "asm.block aarch64 { add x0, %",
+            "asm.block aarch64 { add {v0",
+            "asm.block aarch64 { add x0 {",
+            "asm.block aarch64 { add x0 {k1",
+            "asm.block aarch64 { 1b",
+            "asm.block aarch64 { ; ; ;",
+            "asm.block x86_64 { lock",
+            "asm.block x86_64 { lock lock lock",
+            "asm.block aarch64 { ldr x0, [x1, lsl",
+            "asm.block aarch64 { add x0, -",
+            "asm.block aarch64 { add x0, 1.",
+            "asm.block ptx { @%",
         ] {
             let p = parse(src);
             assert_lossless(&p);
@@ -643,7 +732,11 @@ mod termination {
 
     #[test]
     fn deeply_nested_memory_operands_do_not_overflow_the_stack() {
-        let src = format!("asm.block aarch64 {{\n  ldr x0, {}x1{}\n}}", "[".repeat(5_000), "]".repeat(5_000));
+        let src = format!(
+            "asm.block aarch64 {{\n  ldr x0, {}x1{}\n}}",
+            "[".repeat(5_000),
+            "]".repeat(5_000)
+        );
         let p = parse(&src);
         assert!(p.has_error);
         assert_lossless(&p);

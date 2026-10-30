@@ -29,7 +29,11 @@ impl Fixture {
         let p = parse("");
         Self {
             ctx: Context::new(),
-            module: Module::new(Arc::new(p.buf), Arc::new(DialectRegistry::new()), TargetTriple::default()),
+            module: Module::new(
+                Arc::new(p.buf),
+                Arc::new(DialectRegistry::new()),
+                TargetTriple::default(),
+            ),
         }
     }
 
@@ -115,7 +119,11 @@ fn no_operands_no_results() {
     let op = f.op("test.noop", &[], &[]);
     let id = f.module.add_op(op);
     f.module.append_op(block, id);
-    assert!(f.dump().contains("\"test.noop\"() : () -> ()"), "{}", f.dump());
+    assert!(
+        f.dump().contains("\"test.noop\"() : () -> ()"),
+        "{}",
+        f.dump()
+    );
 }
 
 #[test]
@@ -150,11 +158,12 @@ fn successors_regions_and_attrs() {
 
     let key = f.module.intern_string("note");
     let one = f.module.intern_int(1.into());
-    let value = f.ctx.intern_attr(AttrValue::Int(one, TokenSpanIndex::INVALID));
-    let attrs = f.ctx.intern_attr(AttrValue::Dict(
-        vec![(key, value)],
-        TokenSpanIndex::INVALID,
-    ));
+    let value = f
+        .ctx
+        .intern_attr(AttrValue::Int(one, TokenSpanIndex::INVALID));
+    let attrs = f
+        .ctx
+        .intern_attr(AttrValue::Dict(vec![(key, value)], TokenSpanIndex::INVALID));
 
     let mut holder = f.op("test.holder", &[x], &[]);
     holder.regions.push(region);
@@ -184,7 +193,9 @@ fn function_link_round_trips_through_the_payload() {
     use crate::parser::ir::{flags::OpFlags, func::FuncInfo};
     let mut f = Fixture::new();
     let name = f.module.intern_ident("f");
-    let func = f.module.add_func(FuncInfo::new_empty(name, AttrId::INVALID));
+    let func = f
+        .module
+        .add_func(FuncInfo::new_empty(name, AttrId::INVALID));
     let mut op = f.op("func.func", &[], &[]);
     op.flags |= OpFlags::SYMBOL;
     let op = f.module.add_op(op);

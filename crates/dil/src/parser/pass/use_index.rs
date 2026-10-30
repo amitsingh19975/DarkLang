@@ -11,7 +11,6 @@
 use dark_lang_adt::arena::ArenaKey;
 use smallvec::SmallVec;
 
-
 use crate::parser::ir::{
     ids::{OpId, RegionId, ValueId},
     module::Module,
@@ -38,21 +37,32 @@ pub struct UseSite {
 /// stay inline, so the index is one allocation however many values there are.
 #[derive(Debug, Default)]
 pub struct UseIndex {
-    uses: Vec<SmallVec<[UseSite; 2]>>,
+    /// By segment of value slots (the arena's segments): one is made when a value in it is first
+    /// used, so an index over the values of one shard of a module costs what they do and not what
+    /// the largest value index does.
+    segments: Vec<Option<Vec<SmallVec<[UseSite; 2]>>>>,
 }
+
+/// Value slots per segment (the arena's, see `Arena`).
+const SHIFT: usize = 12;
+const SEGMENT: usize = 1 << SHIFT;
 
 impl UseIndex {
     /// Indexes every op under `root` (the module op, or one isolated function).
     pub fn build(module: &Module, root: OpId) -> Self {
-        let mut index = UseIndex { uses: Vec::new() };
+        let mut index = UseIndex {
+            segments: Vec::new(),
+        };
         index.add_tree(module, root);
         index
     }
 
     pub fn uses_of(&self, v: ValueId) -> &[UseSite] {
-        self.uses
-            .get(ArenaKey::index(v) as usize)
-            .map_or(&[], |u| u.as_slice())
+        let i = ArenaKey::index(v) as usize;
+        match self.segments.get(i >> SHIFT) {
+            Some(Some(segment)) => segment[i & (SEGMENT - 1)].as_slice(),
+            _ => &[],
+        }
     }
 
     pub fn has_uses(&self, v: ValueId) -> bool {
@@ -65,7 +75,15 @@ impl UseIndex {
 
     /// An index from already collected lists, by value arena slot (see `UseDefInfo::to_index`).
     pub(crate) fn from_lists(uses: Vec<SmallVec<[UseSite; 2]>>) -> Self {
-        UseIndex { uses }
+        let mut index = UseIndex {
+            segments: Vec::new(),
+        };
+        for (i, list) in uses.into_iter().enumerate() {
+            if !list.is_empty() {
+                *index.slot_at(i) = list;
+            }
+        }
+        index
     }
 
     // MARK: Keeping it current (the editor's side)
@@ -164,9 +182,10 @@ impl UseIndex {
     /// Moves every use of `from` to `to`; the caller rewrites the operands the sites name.
     /// Returns the sites that moved.
     pub(crate) fn take_uses(&mut self, from: ValueId) -> SmallVec<[UseSite; 2]> {
-        match self.uses.get_mut(ArenaKey::index(from) as usize) {
-            Some(list) => std::mem::take(list),
-            None => SmallVec::new(),
+        let i = ArenaKey::index(from) as usize;
+        match self.segments.get_mut(i >> SHIFT) {
+            Some(Some(segment)) => std::mem::take(&mut segment[i & (SEGMENT - 1)]),
+            _ => SmallVec::new(),
         }
     }
 
@@ -175,11 +194,20 @@ impl UseIndex {
     }
 
     fn slot(&mut self, v: ValueId) -> &mut SmallVec<[UseSite; 2]> {
-        let i = ArenaKey::index(v) as usize;
-        if i >= self.uses.len() {
-            self.uses.resize_with(i + 1, SmallVec::new);
+        self.slot_at(ArenaKey::index(v) as usize)
+    }
+
+    fn slot_at(&mut self, i: usize) -> &mut SmallVec<[UseSite; 2]> {
+        let s = i >> SHIFT;
+        if s >= self.segments.len() {
+            self.segments.resize_with(s + 1, || None);
         }
-        &mut self.uses[i]
+        let segment = self.segments[s].get_or_insert_with(|| {
+            let mut v = Vec::with_capacity(SEGMENT);
+            v.resize_with(SEGMENT, SmallVec::new);
+            v
+        });
+        &mut segment[i & (SEGMENT - 1)]
     }
 
     fn add(&mut self, v: ValueId, site: UseSite) {

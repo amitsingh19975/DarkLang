@@ -15,7 +15,9 @@ impl IrConverter for TensorDialect {
     fn convert_op(&self, cx: &mut OpConv<'_, '_>, name: &str) -> ConvertResult {
         match name {
             "tensor.empty" => {
-                let Some((ty, s)) = colon_shaped(cx, name, Kind::Tensor) else { return ConvertResult::Success };
+                let Some((ty, s)) = colon_shaped(cx, name, Kind::Tensor) else {
+                    return ConvertResult::Success;
+                };
                 let index = cx.intern_type(Type::Index);
                 let uses = cx
                     .find(NodeKind::OperandList)
@@ -40,7 +42,9 @@ impl IrConverter for TensorDialect {
                 cx.results(&[ty]);
             }
             "tensor.extract" => {
-                let Some((ty, s)) = colon_shaped(cx, name, Kind::Tensor) else { return ConvertResult::Success };
+                let Some((ty, s)) = colon_shaped(cx, name, Kind::Tensor) else {
+                    return ConvertResult::Success;
+                };
                 if let Some(&t) = op_uses(cx).first() {
                     cx.operand(t, Some(ty));
                 }
@@ -49,7 +53,9 @@ impl IrConverter for TensorDialect {
                 cx.results(&[s.elem]);
             }
             "tensor.insert" => {
-                let Some((ty, s)) = colon_shaped(cx, name, Kind::Tensor) else { return ConvertResult::Success };
+                let Some((ty, s)) = colon_shaped(cx, name, Kind::Tensor) else {
+                    return ConvertResult::Success;
+                };
                 let uses = op_uses(cx);
                 if let (Some(&v), Some(&t)) = (uses.first(), uses.get(1)) {
                     cx.operand(v, Some(s.elem));
@@ -60,14 +66,18 @@ impl IrConverter for TensorDialect {
                 cx.results(&[ty]);
             }
             "tensor.splat" => {
-                let Some((ty, s)) = colon_shaped(cx, name, Kind::Tensor) else { return ConvertResult::Success };
+                let Some((ty, s)) = colon_shaped(cx, name, Kind::Tensor) else {
+                    return ConvertResult::Success;
+                };
                 if let Some(&v) = op_uses(cx).first() {
                     cx.operand(v, Some(s.elem));
                 }
                 cx.results(&[ty]);
             }
             "tensor.from_elements" => {
-                let Some((ty, s)) = colon_shaped(cx, name, Kind::Tensor) else { return ConvertResult::Success };
+                let Some((ty, s)) = colon_shaped(cx, name, Kind::Tensor) else {
+                    return ConvertResult::Success;
+                };
                 let uses = cx
                     .find(NodeKind::OperandList)
                     .map(|l| uses_of(cx, l))
@@ -90,7 +100,9 @@ impl IrConverter for TensorDialect {
                 cx.results(&[ty]);
             }
             "tensor.dim" => {
-                let Some((ty, _)) = colon_shaped(cx, name, Kind::Tensor) else { return ConvertResult::Success };
+                let Some((ty, _)) = colon_shaped(cx, name, Kind::Tensor) else {
+                    return ConvertResult::Success;
+                };
                 let index = cx.intern_type(Type::Index);
                 let uses = op_uses(cx);
                 if let (Some(&t), Some(&i)) = (uses.first(), uses.get(1)) {
@@ -100,7 +112,9 @@ impl IrConverter for TensorDialect {
                 cx.results(&[index]);
             }
             "tensor.cast" => {
-                let Some((a, b)) = cast_shaped(cx, name, Kind::Tensor) else { return ConvertResult::Success };
+                let Some((a, b)) = cast_shaped(cx, name, Kind::Tensor) else {
+                    return ConvertResult::Success;
+                };
                 if let Some(&t) = op_uses(cx).first() {
                     cx.operand(t, Some(a.0));
                 }

@@ -25,7 +25,10 @@ impl Shaped {
 
     /// How many dimensions are `?`: the sizes an allocation must be given.
     pub fn dynamic(&self) -> usize {
-        self.dims.iter().filter(|d| matches!(d, Dim::Dynamic)).count()
+        self.dims
+            .iter()
+            .filter(|d| matches!(d, Dim::Dynamic))
+            .count()
     }
 
     /// The number of elements, when every dimension is fixed.
@@ -93,7 +96,10 @@ pub(crate) fn indices(cx: &mut OpConv, name: &str, want: usize) {
     }
     if got != want {
         let at = cx.at();
-        cx.error(at, UnexpectedOperandCount::diag(name, &format!("{want} (one per dimension)"), got));
+        cx.error(
+            at,
+            UnexpectedOperandCount::diag(name, &format!("{want} (one per dimension)"), got),
+        );
     }
 }
 
@@ -108,21 +114,33 @@ pub(crate) fn colon_shaped(cx: &mut OpConv, name: &str, kind: Kind) -> Option<(T
                 Kind::Memref => "a memref type",
                 Kind::Tensor => "a tensor type",
             };
-            cx.error(at, OperandTypeMismatch::diag("the operand", name, want, &found));
+            cx.error(
+                at,
+                OperandTypeMismatch::diag("the operand", name, want, &found),
+            );
             None
         }
     }
 }
 
 /// The two types of a `CastTypeSig`, each checked to be a `kind`.
-pub(crate) fn cast_shaped(cx: &mut OpConv, name: &str, kind: Kind) -> Option<((TypeId, Shaped), (TypeId, Shaped))> {
+pub(crate) fn cast_shaped(
+    cx: &mut OpConv,
+    name: &str,
+    kind: Kind,
+) -> Option<((TypeId, Shaped), (TypeId, Shaped))> {
     let sign = cx.find(NodeKind::CastTypeSig)?;
     let nodes = cx.children(sign);
-    let [a, b] = nodes.as_slice() else { return None };
+    let [a, b] = nodes.as_slice() else {
+        return None;
+    };
     let (a, b) = (cx.ty(*a), cx.ty(*b));
     let (Some(sa), Some(sb)) = (shaped(cx.ctx(), a, kind), shaped(cx.ctx(), b, kind)) else {
         let (at, found) = (cx.at(), cx.type_string(a));
-        cx.error(at, OperandTypeMismatch::diag("the operand", name, "shaped types of one kind", &found));
+        cx.error(
+            at,
+            OperandTypeMismatch::diag("the operand", name, "shaped types of one kind", &found),
+        );
         return None;
     };
     Some(((a, sa), (b, sb)))
@@ -132,6 +150,14 @@ pub(crate) fn cast_shaped(cx: &mut OpConv, name: &str, kind: Kind) -> Option<((T
 pub(crate) fn check_cast(cx: &mut OpConv, name: &str, a: (TypeId, &Shaped), b: (TypeId, &Shaped)) {
     if !cast_compatible(a.1, b.1) {
         let (at, from, to) = (cx.at(), cx.type_string(a.0), cx.type_string(b.0));
-        cx.error(at, TypeMismatch::diag("the operand", name, &to, &format!("a shape compatible with {from}")));
+        cx.error(
+            at,
+            TypeMismatch::diag(
+                "the operand",
+                name,
+                &to,
+                &format!("a shape compatible with {from}"),
+            ),
+        );
     }
 }

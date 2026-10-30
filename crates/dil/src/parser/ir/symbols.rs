@@ -104,9 +104,13 @@ impl SymbolTables {
         let mut errors = Vec::new();
         let owners: Vec<Option<OpId>> = if par && defs.len() >= PAR_MIN {
             use rayon::prelude::*;
-            defs.par_iter().map(|d| module.enclosing_table(d.block)).collect()
+            defs.par_iter()
+                .map(|d| module.enclosing_table(d.block))
+                .collect()
         } else {
-            defs.iter().map(|d| module.enclosing_table(d.block)).collect()
+            defs.iter()
+                .map(|d| module.enclosing_table(d.block))
+                .collect()
         };
         for (def, table) in defs.iter().zip(owners) {
             let Some(table) = table else {
@@ -149,7 +153,11 @@ impl SymbolTables {
     /// Defines `name` as `op` in `table`: a symbol made after the tables were built (an instance of
     /// a generic function). A name already there keeps its first definition.
     pub fn define(&mut self, table: OpId, name: IdentifierId, op: OpId, at: TokenIndex) {
-        self.tables.entry(table).or_default().entry(name).or_insert((op, at));
+        self.tables
+            .entry(table)
+            .or_default()
+            .entry(name)
+            .or_insert((op, at));
     }
 
     /// The symbol `name` defined directly in `table`.
@@ -166,7 +174,11 @@ impl SymbolTables {
     }
 
     /// The op a reference names, or the index of the first segment that names nothing.
-    pub fn resolve(&self, module: &Module, use_: &SymbolUse) -> Result<OpId, (usize, Option<OpId>)> {
+    pub fn resolve(
+        &self,
+        module: &Module,
+        use_: &SymbolUse,
+    ) -> Result<OpId, (usize, Option<OpId>)> {
         let mut table = module.enclosing_table(use_.block);
         let mut found = None;
         for (i, &segment) in use_.path.iter().enumerate() {
@@ -174,7 +186,10 @@ impl SymbolTables {
                 return Err((i, None));
             };
             // a definition that was erased since the tables were built is not there any more
-            let Some(op) = self.lookup(t, segment).filter(|&op| module.ops.get(op).is_some()) else {
+            let Some(op) = self
+                .lookup(t, segment)
+                .filter(|&op| module.ops.get(op).is_some())
+            else {
                 return Err((i, Some(t)));
             };
             found = Some(op);
@@ -190,7 +205,12 @@ impl SymbolTables {
 
     /// Resolves every reference, remembering the results (see [`Self::resolved`]). With `par`
     /// the lookups run on several threads; the results are gathered in order.
-    pub fn resolve_all(&mut self, module: &Module, uses: Vec<SymbolUse>, par: bool) -> Vec<SymbolError> {
+    pub fn resolve_all(
+        &mut self,
+        module: &Module,
+        uses: Vec<SymbolUse>,
+        par: bool,
+    ) -> Vec<SymbolError> {
         let mut errors = Vec::new();
         let results: Vec<Result<OpId, (usize, Option<OpId>)>> = if par && uses.len() >= PAR_MIN {
             use rayon::prelude::*;

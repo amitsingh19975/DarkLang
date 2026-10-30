@@ -12,10 +12,7 @@ use dashmap::DashMap;
 use rug::Integer;
 use smallvec::SmallVec;
 
-use crate::{
-    define_index,
-    index::Index,
-};
+use crate::{define_index, index::Index};
 
 define_index!(IntId {});
 define_index!(RealId {});
@@ -329,7 +326,10 @@ impl<V: Hash + Eq, I: Index> UniqueValueStore<V, I> {
     fn rebuild_map(&mut self) {
         let mut map = HashMap::with_capacity(self.values.len());
         for (i, b) in self.values.iter().enumerate() {
-            map.insert(PtrKey(b.as_ref() as *const V), I::from_raw(crate::index::checked_index(i)));
+            map.insert(
+                PtrKey(b.as_ref() as *const V),
+                I::from_raw(crate::index::checked_index(i)),
+            );
         }
         self.map = Some(map);
     }
@@ -756,15 +756,29 @@ impl SharedValueStores {
     /// occurrence, and so is the replay.
     pub fn absorb(&self, local: &SharedValueStores) -> IdMap {
         let strings = (0..local.strings.len())
-            .map(|i| self.strings.intern(local.strings.get(StringId::new(i as i32))).value())
+            .map(|i| {
+                self.strings
+                    .intern(local.strings.get(StringId::new(i as i32)))
+                    .value()
+            })
             .collect();
         let ints = (0..local.ints.len())
-            .map(|i| self.intern_int(local.ints.get(&IntId::new(i as i32)).clone()).value())
+            .map(|i| {
+                self.intern_int(local.ints.get(&IntId::new(i as i32)).clone())
+                    .value()
+            })
             .collect();
         let reals = (0..local.reals.len())
-            .map(|i| self.intern_real(local.reals.get(&RealId::new(i as i32)).clone()).value())
+            .map(|i| {
+                self.intern_real(local.reals.get(&RealId::new(i as i32)).clone())
+                    .value()
+            })
             .collect();
-        IdMap { strings, ints, reals }
+        IdMap {
+            strings,
+            ints,
+            reals,
+        }
     }
 
     pub fn identifiers(&self) -> StringStoreView<'_, IdentifierId> {

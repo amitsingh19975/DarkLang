@@ -43,7 +43,13 @@ impl TraitTable {
     }
 
     pub fn is_trait(&self, name: &str) -> bool {
-        name == UNIVERSAL || BUILTIN.contains(&name) || self.defined.read().expect("trait table lock").contains_key(name)
+        name == UNIVERSAL
+            || BUILTIN.contains(&name)
+            || self
+                .defined
+                .read()
+                .expect("trait table lock")
+                .contains_key(name)
     }
 
     /// The kinds a trait covers; `None` for a name that is no trait (or a definition that
@@ -64,7 +70,12 @@ impl TraitTable {
         if depth > 16 {
             return None;
         }
-        let members = self.defined.read().expect("trait table lock").get(name)?.clone();
+        let members = self
+            .defined
+            .read()
+            .expect("trait table lock")
+            .get(name)?
+            .clone();
         members
             .iter()
             .try_fold(0, |acc, m| self.kinds_at(m, depth + 1).map(|k| acc | k))
@@ -118,14 +129,24 @@ pub enum Satisfaction {
 
 /// The constraint parameter `var` was declared with (`integer`, `*` for none), from the
 /// `generics` attribute of its owner.
-pub fn declared_constraint(module: &super::module::Module, ctx: &Context, var: GenericVar) -> Option<String> {
+pub fn declared_constraint(
+    module: &super::module::Module,
+    ctx: &Context,
+    var: GenericVar,
+) -> Option<String> {
     use super::attr::AttrValue;
     let owner = module.ops.get(var.owner)?;
-    let AttrValue::Dict(items, _) = ctx.get_attr(owner.attrs)? else { return None };
+    let AttrValue::Dict(items, _) = ctx.get_attr(owner.attrs)? else {
+        return None;
+    };
     let key = module.keys.generics;
     let (_, list) = items.iter().find(|(k, _)| *k == key)?;
-    let AttrValue::List(entries, _) = ctx.get_attr(*list)? else { return None };
-    let AttrValue::Dict(fields, _) = entries.get(var.index as usize)? else { return None };
+    let AttrValue::List(entries, _) = ctx.get_attr(*list)? else {
+        return None;
+    };
+    let AttrValue::Dict(fields, _) = entries.get(var.index as usize)? else {
+        return None;
+    };
     let key = module.keys.constraint;
     let (_, value) = fields.iter().find(|(k, _)| *k == key)?;
     match ctx.get_attr(*value)? {
@@ -140,20 +161,35 @@ pub fn declared_sites(
     module: &super::module::Module,
     ctx: &Context,
     var: GenericVar,
-) -> Option<([dark_lang_common::lexer::token_buffer::TokenIndex; 2], Option<[dark_lang_common::lexer::token_buffer::TokenIndex; 2]>)> {
+) -> Option<(
+    [dark_lang_common::lexer::token_buffer::TokenIndex; 2],
+    Option<[dark_lang_common::lexer::token_buffer::TokenIndex; 2]>,
+)> {
     use super::attr::AttrValue;
     use dark_lang_common::lexer::token_buffer::TokenIndex;
     let owner = module.ops.get(var.owner)?;
-    let AttrValue::Dict(items, _) = ctx.get_attr(owner.attrs)? else { return None };
+    let AttrValue::Dict(items, _) = ctx.get_attr(owner.attrs)? else {
+        return None;
+    };
     let key = module.keys.generics;
     let (_, list) = items.iter().find(|(k, _)| *k == key)?;
-    let AttrValue::List(entries, _) = ctx.get_attr(*list)? else { return None };
-    let AttrValue::Dict(fields, _) = entries.get(var.index as usize)? else { return None };
+    let AttrValue::List(entries, _) = ctx.get_attr(*list)? else {
+        return None;
+    };
+    let AttrValue::Dict(fields, _) = entries.get(var.index as usize)? else {
+        return None;
+    };
     let key = module.intern_string("at");
     let (_, value) = fields.iter().find(|(k, _)| *k == key)?;
-    let AttrValue::List(tokens, _) = ctx.get_attr(*value)? else { return None };
+    let AttrValue::List(tokens, _) = ctx.get_attr(*value)? else {
+        return None;
+    };
     let token = |i: usize| match tokens.get(i)? {
-        AttrValue::Int(id, _) => module.integer(*id).and_then(|n| n.to_i32()).filter(|&n| n >= 0).map(TokenIndex::new),
+        AttrValue::Int(id, _) => module
+            .integer(*id)
+            .and_then(|n| n.to_i32())
+            .filter(|&n| n >= 0)
+            .map(TokenIndex::new),
         _ => None,
     };
     let name = [token(0)?, token(1)?];
@@ -164,10 +200,20 @@ pub fn declared_sites(
 impl TraitTable {
     /// Whether `ty` (a shaped type counts as its element) satisfies the trait `need`. A parameter
     /// satisfies what its declared constraint implies; a universal one defers the question.
-    pub fn satisfaction(&self, ctx: &Context, need: &str, ty: TypeId, declared: &dyn Fn(GenericVar) -> Option<String>) -> Satisfaction {
-        let Some(wanted) = self.kinds(need) else { return Satisfaction::Yes };
+    pub fn satisfaction(
+        &self,
+        ctx: &Context,
+        need: &str,
+        ty: TypeId,
+        declared: &dyn Fn(GenericVar) -> Option<String>,
+    ) -> Satisfaction {
+        let Some(wanted) = self.kinds(need) else {
+            return Satisfaction::Yes;
+        };
         let elem = match ctx.get_type(ty.base()) {
-            Some(Type::Vector { elem, .. } | Type::Tensor { elem, .. } | Type::Memref { elem, .. }) => *elem,
+            Some(
+                Type::Vector { elem, .. } | Type::Tensor { elem, .. } | Type::Memref { elem, .. },
+            ) => *elem,
             _ => ty,
         };
         match ctx.get_type(elem.base()) {

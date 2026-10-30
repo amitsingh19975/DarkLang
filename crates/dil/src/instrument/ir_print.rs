@@ -1,7 +1,4 @@
-use std::{
-    io::Write,
-    sync::Mutex,
-};
+use std::{io::Write, sync::Mutex};
 
 use dark_lang_common::index::Index;
 
@@ -45,8 +42,17 @@ impl IrPrintHook {
     }
 
     /// Prints to `out` (a file, or a buffer in tests).
-    pub fn with_output(before: PrintFilter, after: PrintFilter, out: impl Write + Send + 'static) -> Self {
-        Self { before, after, only_if_changed: false, out: Mutex::new(Box::new(out)) }
+    pub fn with_output(
+        before: PrintFilter,
+        after: PrintFilter,
+        out: impl Write + Send + 'static,
+    ) -> Self {
+        Self {
+            before,
+            after,
+            only_if_changed: false,
+            out: Mutex::new(Box::new(out)),
+        }
     }
 
     pub fn only_if_changed(mut self, on: bool) -> Self {
@@ -132,7 +138,11 @@ mod tests {
         }
     }
 
-    fn event<'a>(built: &'a crate::builder::Built, pass: &'static str, status: PassStatus) -> PassEvent<'a> {
+    fn event<'a>(
+        built: &'a crate::builder::Built,
+        pass: &'static str,
+        status: PassStatus,
+    ) -> PassEvent<'a> {
         let func = built.module.body_ops(built.module.root).next().unwrap();
         PassEvent {
             pass,
@@ -148,7 +158,10 @@ mod tests {
     fn module() -> crate::builder::Built {
         let mut b = Builder::new();
         let i32 = b.i32();
-        b.func("f").arg("a", i32).returns(&[i32]).define(|b, a| b.addi(a[0], a[0]));
+        b.func("f")
+            .arg("a", i32)
+            .returns(&[i32])
+            .define(|b, a| b.addi(a[0], a[0]));
         b.finish().expect("builds")
     }
 
@@ -159,7 +172,10 @@ mod tests {
         let hook = IrPrintHook::with_output(PrintFilter::All, PrintFilter::None, out.clone());
         hook.before_pass(&event(&built, "cse", PassStatus::Unchanged));
         let text = out.text();
-        assert!(text.starts_with("// -----// IR before cse on func.func @f //----- //\n"), "{text}");
+        assert!(
+            text.starts_with("// -----// IR before cse on func.func @f //----- //\n"),
+            "{text}"
+        );
         assert!(text.contains("arith.addi %a, %a"), "{text}");
         assert!(text.ends_with("\n\n"), "{text}");
     }
@@ -175,13 +191,20 @@ mod tests {
         )
         .only_if_changed(true);
         // another pass: nothing
-        assert_eq!(hook.after_pass(&event(&built, "cse", PassStatus::Changed)), Verdict::Continue);
+        assert_eq!(
+            hook.after_pass(&event(&built, "cse", PassStatus::Changed)),
+            Verdict::Continue
+        );
         // the right pass, but it changed nothing: nothing
         hook.after_pass(&event(&built, "dce", PassStatus::Unchanged));
         assert_eq!(out.text(), "");
         // the right pass, and it changed something
         hook.after_pass(&event(&built, "dce", PassStatus::Changed));
-        assert!(out.text().contains("IR after dce on func.func @f"), "{}", out.text());
+        assert!(
+            out.text().contains("IR after dce on func.func @f"),
+            "{}",
+            out.text()
+        );
     }
 
     #[test]

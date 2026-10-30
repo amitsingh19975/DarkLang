@@ -71,8 +71,15 @@ impl IrDialect for ArithDialect {
                 };
                 if matches!(
                     name,
-                    "arith.addi" | "arith.muli" | "arith.andi" | "arith.ori" | "arith.xori"
-                        | "arith.maxsi" | "arith.maxui" | "arith.minsi" | "arith.minui"
+                    "arith.addi"
+                        | "arith.muli"
+                        | "arith.andi"
+                        | "arith.ori"
+                        | "arith.xori"
+                        | "arith.maxsi"
+                        | "arith.maxui"
+                        | "arith.minsi"
+                        | "arith.minui"
                 ) {
                     flags |= OpFlags::COMMUTATIVE;
                 }
@@ -121,8 +128,14 @@ impl crate::parser::verify::TypeVerify for ArithDialect {
         op: crate::parser::ir::ids::OpId,
         out: &mut Vec<crate::parser::verify::Finding>,
     ) {
-        use crate::parser::{declarative::Constraint, ir::traits::Satisfaction, verify::{Finding, bool_like}};
-        use dark_lang_diagnostics::errors::diganostic_error::{OperandTypeMismatch, ResultTypeMismatch};
+        use crate::parser::{
+            declarative::Constraint,
+            ir::traits::Satisfaction,
+            verify::{Finding, bool_like},
+        };
+        use dark_lang_diagnostics::errors::diganostic_error::{
+            OperandTypeMismatch, ResultTypeMismatch,
+        };
         let module = env.module;
         let data = module.op(op);
         let name = module.get_string(data.name);
@@ -135,17 +148,33 @@ impl crate::parser::verify::TypeVerify for ArithDialect {
         };
         let ty = |i: usize| data.operands.get(i).map(|u| env.ty(u.value));
         let result = data.results.first().map(|(v, _)| env.ty(*v));
-        let label = |i: usize| crate::parser::utils::operand_label(module, data.operands[i].value, i);
-        let (constraint, operands, expected): (Constraint, &[usize], Option<crate::parser::ir::ids::TypeId>) = match class {
-            OpClass::CmpI => (Constraint::IntLike, &[0, 1], ty(0).map(|t| bool_like(env.ctx, t))),
-            OpClass::CmpF => (Constraint::FloatLike, &[0, 1], ty(0).map(|t| bool_like(env.ctx, t))),
+        let label =
+            |i: usize| crate::parser::utils::operand_label(module, data.operands[i].value, i);
+        let (constraint, operands, expected): (
+            Constraint,
+            &[usize],
+            Option<crate::parser::ir::ids::TypeId>,
+        ) = match class {
+            OpClass::CmpI => (
+                Constraint::IntLike,
+                &[0, 1],
+                ty(0).map(|t| bool_like(env.ctx, t)),
+            ),
+            OpClass::CmpF => (
+                Constraint::FloatLike,
+                &[0, 1],
+                ty(0).map(|t| bool_like(env.ctx, t)),
+            ),
             OpClass::Select => (Constraint::Any, &[1, 2], ty(1)),
             _ => return,
         };
         if class == OpClass::Select {
             if let Some(c) = ty(0) {
                 if env.satisfies(Constraint::I1Like, c) == Satisfaction::No {
-                    out.push(Finding { op, diag: OperandTypeMismatch::diag(&label(0), name, "i1", &env.show(c)) });
+                    out.push(Finding {
+                        op,
+                        diag: OperandTypeMismatch::diag(&label(0), name, "i1", &env.show(c)),
+                    });
                 }
             }
         }
@@ -154,14 +183,20 @@ impl crate::parser::verify::TypeVerify for ArithDialect {
             let Some(t) = ty(i) else { continue };
             if Some(t) != first {
                 let want = first.map(|f| env.show(f)).unwrap_or_default();
-                out.push(Finding { op, diag: OperandTypeMismatch::diag(&label(i), name, &want, &env.show(t)) });
+                out.push(Finding {
+                    op,
+                    diag: OperandTypeMismatch::diag(&label(i), name, &want, &env.show(t)),
+                });
             } else if let Some(diag) = env.constraint_diag(constraint, t, &label(i), name) {
                 out.push(Finding { op, diag });
             }
         }
         if let (Some(expected), Some(actual)) = (expected, result) {
             if expected != actual {
-                out.push(Finding { op, diag: ResultTypeMismatch::diag(0, name, &env.show(expected), &env.show(actual)) });
+                out.push(Finding {
+                    op,
+                    diag: ResultTypeMismatch::diag(0, name, &env.show(expected), &env.show(actual)),
+                });
             }
         }
     }

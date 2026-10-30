@@ -229,7 +229,10 @@ impl LocationConverter for PassLocConverter<'_> {
 
     fn convert(&self, loc: PassLoc, context: &mut dyn DiagnosticBuilderContext) -> Option<Span> {
         if let PassLoc::Token(token) = loc {
-            return token.is_valid().then(|| self.tokens.convert(token, context)).flatten();
+            return token
+                .is_valid()
+                .then(|| self.tokens.convert(token, context))
+                .flatten();
         }
         if let Some(recorded) = self.recorded(loc) {
             let span = self.module.get_token_span(recorded);
@@ -239,8 +242,10 @@ impl LocationConverter for PassLocConverter<'_> {
                     // the whole span when it is on one line, not just its first token
                     let last = span.end_index();
                     let buf = &self.module.buf;
-                    if last.is_valid() && last != first && buf.get_line(first) == buf.get_line(last) {
-                        let end = buf.get_token_offset(last) as usize + buf.get_token_text(last).len();
+                    if last.is_valid() && last != first && buf.get_line(first) == buf.get_line(last)
+                    {
+                        let end =
+                            buf.get_token_offset(last) as usize + buf.get_token_text(last).len();
                         let start = marker.start();
                         if end > start {
                             return Some(Span::from_size(start, end - start));

@@ -27,7 +27,11 @@ pub struct Matchers<'a> {
 
 impl<'a> Matchers<'a> {
     pub fn new(module: &'a Module, ctx: &'a Context) -> Self {
-        Matchers { module, ctx, uses: None }
+        Matchers {
+            module,
+            ctx,
+            uses: None,
+        }
     }
 
     pub fn with_uses(mut self, uses: &'a UseIndex) -> Self {
@@ -186,17 +190,20 @@ impl<'a> Matchers<'a> {
     /// The value of a float constant as an `f64`. A literal that needs more than 64 bits (`f128`)
     /// is rounded; compare with [`const_real`](Self::const_real) when exactness matters.
     pub fn const_float(&self, v: ValueId) -> Option<f64> {
-        self.const_real(v).map(crate::parser::convert::attrs::real_to_f64)
+        self.const_real(v)
+            .map(crate::parser::convert::attrs::real_to_f64)
     }
 
     /// Whether operand `index` of `op` is a float constant.
     pub fn operand_is_const_float(&self, op: OpId, index: usize) -> bool {
-        self.operand(op, index).is_some_and(|v| self.const_real(v).is_some())
+        self.operand(op, index)
+            .is_some_and(|v| self.const_real(v).is_some())
     }
 
     /// Whether operand `index` of `op` is an integer constant.
     pub fn operand_is_const(&self, op: OpId, index: usize) -> bool {
-        self.operand(op, index).is_some_and(|v| self.const_integer(v).is_some())
+        self.operand(op, index)
+            .is_some_and(|v| self.const_integer(v).is_some())
     }
 
     /// Whether `v` has exactly one use (always false in a `filter`, which does not know the uses).
@@ -214,7 +221,9 @@ impl<'a> Matchers<'a> {
     pub fn is_trivially_dead(&self, op: OpId) -> bool {
         let o = self.module.op(op);
         !o.flags.has_side_effects()
-            && !o.flags.intersects(OpFlags::TERMINATOR | OpFlags::SYMBOL | OpFlags::SYMBOL_TABLE)
+            && !o
+                .flags
+                .intersects(OpFlags::TERMINATOR | OpFlags::SYMBOL | OpFlags::SYMBOL_TABLE)
             && o.results.iter().all(|(r, _)| self.is_unused(*r))
     }
 }

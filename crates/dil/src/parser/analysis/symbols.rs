@@ -9,12 +9,12 @@ use crate::parser::{
     ir::{
         attr::AttrValue,
         context::Context,
+        dialect::reg::{ArcDialect, DialectId},
         ids::{AttrId, OpId, TypeId},
         loc::TokenSpanIndex,
         module::Module,
         symbols::{RefSink, SymbolDef, SymbolError, SymbolTables, SymbolUse},
         types::{GenericArg, Type},
-        dialect::reg::{ArcDialect, DialectId},
     },
     pass::{ChangeSet, PassResult},
 };
@@ -100,7 +100,11 @@ impl SymbolTableInfo {
     /// Whether anything refers to the symbol-defining op `def`: a path that resolved to it, or a
     /// type that applies it.
     pub fn is_referenced(&self, def: OpId) -> bool {
-        self.is_type_used(def) || self.resolved().iter().any(|(_, target)| *target == Some(def))
+        self.is_type_used(def)
+            || self
+                .resolved()
+                .iter()
+                .any(|(_, target)| *target == Some(def))
     }
 }
 
@@ -119,7 +123,10 @@ impl Analysis for SymbolTableInfo {
         // The walk is cut into runs that are walked on several threads, each with its own
         // accumulator; they are joined in program order, so definitions come out in the order a
         // single walk finds them (a repeated name keeps its first definition, as in the converter).
-        let parts = crate::parser::ir::walk::fold(module, op, true, Collected::default, |acc, current| collect_op(module, ctx, acc, current));
+        let parts =
+            crate::parser::ir::walk::fold(module, op, true, Collected::default, |acc, current| {
+                collect_op(module, ctx, acc, current)
+            });
         let mut defs: Vec<SymbolDef> = Vec::with_capacity(parts.iter().map(|p| p.defs.len()).sum());
         let mut uses: Vec<SymbolUse> = Vec::with_capacity(parts.iter().map(|p| p.uses.len()).sum());
         let mut type_uses: Vec<TypeUse> = Vec::new();
@@ -132,7 +139,11 @@ impl Analysis for SymbolTableInfo {
 
         let (mut tables, mut errors) = SymbolTables::build(module, &defs, true);
         errors.extend(tables.resolve_all(module, uses, true));
-        Ok(SymbolTableInfo { tables, errors, type_uses })
+        Ok(SymbolTableInfo {
+            tables,
+            errors,
+            type_uses,
+        })
     }
 }
 
@@ -150,7 +161,14 @@ struct Collected {
 
 /// The definitions, references and type uses of `current` itself.
 fn collect_op(module: &Module, ctx: &Context, acc: &mut Collected, current: OpId) {
-    let Collected { defs, uses, type_uses, seen_types, found, dialects } = acc;
+    let Collected {
+        defs,
+        uses,
+        type_uses,
+        seen_types,
+        found,
+        dialects,
+    } = acc;
     let o = module.op(current);
     if o.sym_name.is_valid() {
         defs.push(SymbolDef {
@@ -183,12 +201,22 @@ fn collect_op(module: &Module, ctx: &Context, acc: &mut Collected, current: OpId
     // what the op's dialect says it refers to (payloads, side tables)
     if let Some(dialect) = dialect_of(module, ctx, dialects, o.dialect) {
         if let Some(refs) = dialect.as_symbol_refs() {
-            let mut sink = Sink { block: o.parent, op: current, module, uses, defs: found };
+            let mut sink = Sink {
+                block: o.parent,
+                op: current,
+                module,
+                uses,
+                defs: found,
+            };
             refs.collect(module, ctx, current, &mut sink);
         }
     }
     for &def in found.iter() {
-        type_uses.push(TypeUse { op: current, def, defined: module.ops.contains(def) });
+        type_uses.push(TypeUse {
+            op: current,
+            def,
+            defined: module.ops.contains(def),
+        });
     }
 }
 
@@ -291,8 +319,15 @@ fn applied_defs(ctx: &Context, ty: TypeId, seen: &mut AHashSet<TypeId>, out: &mu
 
 /// The types written in an attribute dictionary (`function_type`, a `type` attribute, a typed
 /// literal), however deep.
-fn collect_attr_types(ctx: &Context, attrs: AttrId, seen: &mut AHashSet<TypeId>, out: &mut Vec<OpId>) {
-    let Some(root) = ctx.get_attr(attrs) else { return };
+fn collect_attr_types(
+    ctx: &Context,
+    attrs: AttrId,
+    seen: &mut AHashSet<TypeId>,
+    out: &mut Vec<OpId>,
+) {
+    let Some(root) = ctx.get_attr(attrs) else {
+        return;
+    };
     let mut pending: SmallVec<[&AttrValue; 8]> = SmallVec::new();
     pending.push(root);
     while let Some(value) = pending.pop() {
@@ -302,7 +337,9 @@ fn collect_attr_types(ctx: &Context, attrs: AttrId, seen: &mut AHashSet<TypeId>,
                 applied_defs(ctx, *ty, seen, out);
                 pending.extend(ctx.get_attr(*value));
             }
-            AttrValue::Dict(items, _) => pending.extend(items.iter().filter_map(|(_, id)| ctx.get_attr(*id))),
+            AttrValue::Dict(items, _) => {
+                pending.extend(items.iter().filter_map(|(_, id)| ctx.get_attr(*id)))
+            }
             AttrValue::List(items, _) => pending.extend(items.iter()),
             _ => {}
         }
@@ -503,7 +540,9 @@ mod tests {
         module
             .ops
             .iter()
-            .find(|(_, o)| module.get_string(o.name) == "type.def" && module.get_ident(o.sym_name) == name)
+            .find(|(_, o)| {
+                module.get_string(o.name) == "type.def" && module.get_ident(o.sym_name) == name
+            })
             .map(|(id, _)| id)
             .unwrap_or_else(|| panic!("no type.def @{name}"))
     }
@@ -523,11 +562,17 @@ mod tests {
         );
         assert!(!c.has_error, "{}", c.diagnostics);
         let info = analyse(&c.module, &c.ctx);
-        let (list, unused) = (type_def_of(&c.module, "list"), type_def_of(&c.module, "unused"));
+        let (list, unused) = (
+            type_def_of(&c.module, "list"),
+            type_def_of(&c.module, "unused"),
+        );
 
         assert!(info.is_type_used(list), "{:?}", info.type_uses);
         assert!(info.is_referenced(list));
-        assert!(!info.is_type_used(unused) && !info.is_referenced(unused), "nothing applies @unused");
+        assert!(
+            !info.is_type_used(unused) && !info.is_referenced(unused),
+            "nothing applies @unused"
+        );
         assert!(info.type_uses.iter().all(|u| u.defined));
         // the use is on the function (its parameter) or on the type.def itself (its own body)
         assert!(info.type_uses_of(list).count() >= 1);
@@ -545,7 +590,12 @@ mod tests {
             .type_uses_of(list)
             .filter(|u| c.module.get_string(c.module.op(u.op).name) == "func.func")
             .collect();
-        assert_eq!(on_g.len(), 1, "one use for the function, however many times it mentions the type: {:?}", info.type_uses);
+        assert_eq!(
+            on_g.len(),
+            1,
+            "one use for the function, however many times it mentions the type: {:?}",
+            info.type_uses
+        );
     }
 
     #[test]
@@ -582,7 +632,11 @@ mod tests {
         let list = type_def_of(&c.module, "list");
         c.module.remove_op(list);
         let info = analyse(&c.module, &c.ctx);
-        assert!(info.type_uses.iter().any(|u| !u.defined), "{:?}", info.type_uses);
+        assert!(
+            info.type_uses.iter().any(|u| !u.defined),
+            "{:?}",
+            info.type_uses
+        );
         assert!(info.has_errors());
     }
 
@@ -594,7 +648,11 @@ mod tests {
              func.func @caller() {\n asm.block aarch64 {\n bl @callee\n bl @missing\n }\n func.return\n}",
             std::sync::Arc::new(AsmDialect),
         );
-        assert!(!c.has_error || c.diagnostics.contains("missing"), "{}", c.diagnostics);
+        assert!(
+            !c.has_error || c.diagnostics.contains("missing"),
+            "{}",
+            c.diagnostics
+        );
         let info = analyse(&c.module, &c.ctx);
         let callee = c
             .module
@@ -603,8 +661,16 @@ mod tests {
             .find(|(_, o)| o.sym_name.is_valid() && c.module.get_ident(o.sym_name) == "callee")
             .map(|(id, _)| id)
             .unwrap();
-        assert!(info.is_referenced(callee), "the `bl @callee` in the asm body: {:?}", info.resolved().len());
-        let unresolved = info.errors.iter().filter(|e| matches!(e, SymbolError::Unresolved { .. })).count();
+        assert!(
+            info.is_referenced(callee),
+            "the `bl @callee` in the asm body: {:?}",
+            info.resolved().len()
+        );
+        let unresolved = info
+            .errors
+            .iter()
+            .filter(|e| matches!(e, SymbolError::Unresolved { .. }))
+            .count();
         assert_eq!(unresolved, 1, "`bl @missing`: {:?}", info.errors);
     }
 }

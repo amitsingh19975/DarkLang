@@ -137,10 +137,7 @@ mod postfix {
     fn binds_tighter_than_everything_else() {
         assert_expr("a * b!", "(InfixOp (Name a) * (PostfixOp (Name b) !))");
         assert_expr("-a!", "(PrefixOp - (PostfixOp (Name a) !))");
-        assert_expr(
-            "a ^ b!",
-            "(InfixOp (Name a) ^ (PostfixOp (Name b) !))",
-        );
+        assert_expr("a ^ b!", "(InfixOp (Name a) ^ (PostfixOp (Name b) !))");
     }
 
     #[test]
@@ -221,7 +218,11 @@ mod errors {
 
     #[test]
     fn unclosed_index_and_paren() {
-        for src in ["#a = #test.expr<a[1>;", "#a = #test.expr<(1 + 2>;", "#a = #test.expr<a[>;"] {
+        for src in [
+            "#a = #test.expr<a[1>;",
+            "#a = #test.expr<(1 + 2>;",
+            "#a = #test.expr<a[>;",
+        ] {
             // the lexer repairs unbalanced brackets (E038), so the parser may see a balanced
             // stream; either way something is reported
             let p = parse(src);
@@ -268,7 +269,14 @@ mod limits {
 
     #[test]
     fn within_the_limit_is_fine() {
-        assert!(parse(&format!("#a = #test.expr<{}1{}>;", "(".repeat(100), ")".repeat(100))).is_clean());
+        assert!(
+            parse(&format!(
+                "#a = #test.expr<{}1{}>;",
+                "(".repeat(100),
+                ")".repeat(100)
+            ))
+            .is_clean()
+        );
         assert!(parse(&format!("#a = #test.expr<{}1>;", "- ".repeat(100))).is_clean());
     }
 

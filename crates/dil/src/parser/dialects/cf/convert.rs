@@ -5,13 +5,9 @@ use dark_lang_diagnostics::errors::diganostic_error::{
 };
 
 use crate::parser::{
-    convert::dialect::{ConvertResult, Item, IrConverter, OpConv},
+    convert::dialect::{ConvertResult, IrConverter, Item, OpConv},
     cst::node::NodeKind,
-    ir::{
-        attr::AttrValue,
-        loc::TokenSpanIndex,
-        types::Type,
-    },
+    ir::{attr::AttrValue, loc::TokenSpanIndex, types::Type},
 };
 
 use super::CfDialect;
@@ -34,7 +30,11 @@ impl IrConverter for CfDialect {
                     let at = cx.at();
                     cx.error(
                         at,
-                        UnexpectedOperandCount::diag("cf.cond_br successors", "2", successors.len()),
+                        UnexpectedOperandCount::diag(
+                            "cf.cond_br successors",
+                            "2",
+                            successors.len(),
+                        ),
                     );
                 }
                 for s in successors {
@@ -64,7 +64,10 @@ fn switch(cx: &mut OpConv) {
     if let Some(ty) = flag_ty {
         if !matches!(cx.type_of(ty), Some(Type::Integer(_)) | Some(Type::Index)) {
             let (at, found) = (cx.at(), cx.type_string(ty));
-            cx.error(at, OperandTypeMismatch::diag("the operand", "cf.switch", "an integer type", &found));
+            cx.error(
+                at,
+                OperandTypeMismatch::diag("the operand", "cf.switch", "an integer type", &found),
+            );
         }
     }
     if let Some(flag) = cx.find(NodeKind::ValueUse) {
@@ -75,7 +78,10 @@ fn switch(cx: &mut OpConv) {
     let mut default = None;
     let mut cases = Vec::new();
     for case in cx.find_all(NodeKind::SwitchCase) {
-        let successor = cx.children(case).into_iter().find(|&n| cx.kind(n) == NodeKind::Successor);
+        let successor = cx
+            .children(case)
+            .into_iter()
+            .find(|&n| cx.kind(n) == NodeKind::Successor);
         let label = cx.items_of(case).into_iter().find_map(|i| match i {
             Item::Node(n) if cx.kind(n) == NodeKind::AttrValue => Some(Some(n)),
             Item::Token(_) => None,

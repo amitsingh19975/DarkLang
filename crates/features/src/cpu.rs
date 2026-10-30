@@ -194,10 +194,10 @@ impl CpuArch {
     pub const fn bits(self) -> u32 {
         use CpuArch::*;
         match self {
-            X86_64 | AArch64 | RiscV64 | Mips64 | Ppc64 | Wasm64
-            | Sparc64 | SystemZ | Bpf | Ve | LoongArch64 | Nvptx64 | Spirv64 | Amdgcn | AArch64Be | Air64 => 64,
-            X86_32 | AArch32 | RiscV32 | Mips32 | Ppc32 | Wasm32
-            | Sparc32 | Hexagon | Lanai | XCore | LoongArch32 | Nvptx32 | Spirv32 | AArch32Be | Arm64_32 | Air32 => 32,
+            X86_64 | AArch64 | RiscV64 | Mips64 | Ppc64 | Wasm64 | Sparc64 | SystemZ | Bpf | Ve
+            | LoongArch64 | Nvptx64 | Spirv64 | Amdgcn | AArch64Be | Air64 => 64,
+            X86_32 | AArch32 | RiscV32 | Mips32 | Ppc32 | Wasm32 | Sparc32 | Hexagon | Lanai
+            | XCore | LoongArch32 | Nvptx32 | Spirv32 | AArch32Be | Arm64_32 | Air32 => 32,
             Avr | Msp430 => 16,
             Unknown => 0,
         }
@@ -212,7 +212,19 @@ impl CpuArch {
     /// (Bi-endian variants aren't distinguished by this enum.)
     pub const fn is_little_endian(self) -> bool {
         use CpuArch::*;
-        !matches!(self, Mips64 | Mips32 | Ppc64 | Ppc32 | Sparc32 | Sparc64 | SystemZ | Lanai | AArch64Be | AArch32Be)
+        !matches!(
+            self,
+            Mips64
+                | Mips32
+                | Ppc64
+                | Ppc32
+                | Sparc32
+                | Sparc64
+                | SystemZ
+                | Lanai
+                | AArch64Be
+                | AArch32Be
+        )
     }
 
     /// The family of architectures this one belongs to: every ARM architecture is `arm`, both x86
@@ -246,8 +258,26 @@ impl CpuArch {
 
     /// Every name [`family`](Self::family) returns.
     pub const FAMILIES: &'static [&'static str] = &[
-        "x86", "arm", "riscv", "mips", "powerpc", "wasm", "sparc", "loongarch", "nvptx", "spirv", "systemz", "avr",
-        "msp430", "hexagon", "bpf", "lanai", "xcore", "ve", "amdgpu", "air",
+        "x86",
+        "arm",
+        "riscv",
+        "mips",
+        "powerpc",
+        "wasm",
+        "sparc",
+        "loongarch",
+        "nvptx",
+        "spirv",
+        "systemz",
+        "avr",
+        "msp430",
+        "hexagon",
+        "bpf",
+        "lanai",
+        "xcore",
+        "ve",
+        "amdgpu",
+        "air",
     ];
 
     /// Stable numeric ID for the `target.arch` query (declaration order). This

@@ -60,9 +60,13 @@ pub(super) fn convert(cx: &mut OpConv<'_, '_>) -> ConvertResult {
         Some(list) => uses_of(cx, list),
         None => op_uses(cx),
     };
-    let Some(sign) = cx.find(NodeKind::CastTypeSig) else { return ConvertResult::Success };
+    let Some(sign) = cx.find(NodeKind::CastTypeSig) else {
+        return ConvertResult::Success;
+    };
     let tys: Vec<TypeId> = cx.children(sign).into_iter().map(|n| cx.ty(n)).collect();
-    let [src, dst] = tys.as_slice() else { return ConvertResult::Success };
+    let [src, dst] = tys.as_slice() else {
+        return ConvertResult::Success;
+    };
     let (src, dst) = (*src, *dst);
 
     // the address, then one index per dynamic dimension
@@ -71,7 +75,14 @@ pub(super) fn convert(cx: &mut OpConv<'_, '_>) -> ConvertResult {
         _ => 0,
     };
     if uses.len() != 1 + dynamic {
-        cx.error(at, UnexpectedOperandCount::diag(NAME, &format!("{} (the address and one index per `?`)", 1 + dynamic), uses.len()));
+        cx.error(
+            at,
+            UnexpectedOperandCount::diag(
+                NAME,
+                &format!("{} (the address and one index per `?`)", 1 + dynamic),
+                uses.len(),
+            ),
+        );
     } else {
         cx.operand(uses[0], Some(src));
         for &u in &uses[1..] {
@@ -80,19 +91,32 @@ pub(super) fn convert(cx: &mut OpConv<'_, '_>) -> ConvertResult {
     }
     if cx.type_of(src) != Some(Type::Ptr) {
         let found = cx.type_string(src);
-        cx.error(at, OperandTypeMismatch::diag("the operand", NAME, "ptr", &found));
+        cx.error(
+            at,
+            OperandTypeMismatch::diag("the operand", NAME, "ptr", &found),
+        );
     }
     if !matches!(cx.type_of(dst), Some(Type::Memref { .. })) {
         let found = cx.type_string(dst);
-        cx.error(at, TypeMismatch::diag("the result", NAME, &found, "a memref"));
+        cx.error(
+            at,
+            TypeMismatch::diag("the result", NAME, &found, "a memref"),
+        );
     }
     let _ = ptr;
     cx.results(&[dst]);
     ConvertResult::Success
 }
 
-pub(super) fn dump(w: &mut Writer<'_>, ctx: &Context, module: &Module, item: DumpItem<'_>) -> Option<fmt::Result> {
-    let DumpItem::Operation(op) = item else { return None };
+pub(super) fn dump(
+    w: &mut Writer<'_>,
+    ctx: &Context,
+    module: &Module,
+    item: DumpItem<'_>,
+) -> Option<fmt::Result> {
+    let DumpItem::Operation(op) = item else {
+        return None;
+    };
     if module.get_string(op.name) != NAME || op.operands.is_empty() || op.results.len() != 1 {
         return None;
     }
@@ -119,11 +143,17 @@ impl TypeVerify for PtrDialect {
         let data = module.op(op);
         let kind = |t| env.ctx.get_type(t);
         let mut push = |diag| out.push(Finding { op, diag });
-        let label = |i: usize| crate::parser::utils::operand_label(module, data.operands[i].value, i);
+        let label =
+            |i: usize| crate::parser::utils::operand_label(module, data.operands[i].value, i);
         if let Some(first) = data.operands.first() {
             let t = env.ty(first.value);
             if !matches!(kind(t), Some(Type::Ptr)) {
-                push(OperandTypeMismatch::diag(&label(0), NAME, "ptr", &env.show(t)));
+                push(OperandTypeMismatch::diag(
+                    &label(0),
+                    NAME,
+                    "ptr",
+                    &env.show(t),
+                ));
             }
         }
         let result = data.results.first().map(|(v, _)| env.ty(*v));
@@ -131,18 +161,32 @@ impl TypeVerify for PtrDialect {
             Some(Type::Memref { dims, .. }) => {
                 let want = 1 + dynamic_dims(dims);
                 if want != data.operands.len() {
-                    push(UnexpectedOperandCount::diag(NAME, &format!("{want} (the address and one index per `?`)"), data.operands.len()));
+                    push(UnexpectedOperandCount::diag(
+                        NAME,
+                        &format!("{want} (the address and one index per `?`)"),
+                        data.operands.len(),
+                    ));
                 }
             }
             Some(_) => {
-                push(ResultTypeMismatch::diag(0, NAME, "a memref", &env.show(result.unwrap_or(TypeId::POISON))));
+                push(ResultTypeMismatch::diag(
+                    0,
+                    NAME,
+                    "a memref",
+                    &env.show(result.unwrap_or(TypeId::POISON)),
+                ));
             }
             None => {}
         }
         for i in 1..data.operands.len() {
             let t = env.ty(data.operands[i].value);
             if !matches!(kind(t), Some(Type::Index)) {
-                push(OperandTypeMismatch::diag(&label(i), NAME, "index", &env.show(t)));
+                push(OperandTypeMismatch::diag(
+                    &label(i),
+                    NAME,
+                    "index",
+                    &env.show(t),
+                ));
             }
         }
     }

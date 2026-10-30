@@ -117,7 +117,9 @@ impl Type {
         let Type::Aggregate { fields, .. } = self else {
             return None;
         };
-        fields.iter().position(|f| module.get_string(f.name) == name)
+        fields
+            .iter()
+            .position(|f| module.get_string(f.name) == name)
     }
 
     /// A type that stands for something of unbounded size or identity behind a reference, so a
@@ -279,10 +281,7 @@ pub fn unify(ctx: &Context, pattern: TypeId, actual: TypeId, bindings: &mut Bind
 
     match (pt, at) {
         (Type::Generic(var), _) => bind(bindings, *var, Binding::Type(a)),
-        (
-            Type::Vector { elem: pe, dims: pd },
-            Type::Vector { elem: ae, dims: ad },
-        ) => {
+        (Type::Vector { elem: pe, dims: pd }, Type::Vector { elem: ae, dims: ad }) => {
             pd.len() == ad.len()
                 && pd.iter().zip(ad).all(|(p, a)| match (p, a) {
                     (VecDim::Param(var), VecDim::Fixed(n)) => {
@@ -293,12 +292,28 @@ pub fn unify(ctx: &Context, pattern: TypeId, actual: TypeId, bindings: &mut Bind
                 && unify(ctx, *pe, *ae, bindings)
         }
         (
-            Type::Tensor { elem: pe, dims: pd, attrs: pa },
-            Type::Tensor { elem: ae, dims: ad, attrs: aa },
+            Type::Tensor {
+                elem: pe,
+                dims: pd,
+                attrs: pa,
+            },
+            Type::Tensor {
+                elem: ae,
+                dims: ad,
+                attrs: aa,
+            },
         )
         | (
-            Type::Memref { elem: pe, dims: pd, attrs: pa },
-            Type::Memref { elem: ae, dims: ad, attrs: aa },
+            Type::Memref {
+                elem: pe,
+                dims: pd,
+                attrs: pa,
+            },
+            Type::Memref {
+                elem: ae,
+                dims: ad,
+                attrs: aa,
+            },
         ) => {
             pa == aa
                 && pd.len() == ad.len()
@@ -311,15 +326,31 @@ pub fn unify(ctx: &Context, pattern: TypeId, actual: TypeId, bindings: &mut Bind
         }
         (Type::Complex(p), Type::Complex(a)) => unify(ctx, *p, *a, bindings),
         (
-            Type::Unranked { memref: pm, elem: pe },
-            Type::Unranked { memref: am, elem: ae },
+            Type::Unranked {
+                memref: pm,
+                elem: pe,
+            },
+            Type::Unranked {
+                memref: am,
+                elem: ae,
+            },
         ) => pm == am && unify(ctx, *pe, *ae, bindings),
         (Type::Tuple(ps), Type::Tuple(as_)) => {
-            ps.len() == as_.len() && ps.iter().zip(as_).all(|(p, a)| unify(ctx, *p, *a, bindings))
+            ps.len() == as_.len()
+                && ps
+                    .iter()
+                    .zip(as_)
+                    .all(|(p, a)| unify(ctx, *p, *a, bindings))
         }
         (
-            Type::Aggregate { kind: pk, fields: pf },
-            Type::Aggregate { kind: ak, fields: af },
+            Type::Aggregate {
+                kind: pk,
+                fields: pf,
+            },
+            Type::Aggregate {
+                kind: ak,
+                fields: af,
+            },
         ) => {
             pk == ak
                 && pf.len() == af.len()
@@ -521,7 +552,10 @@ impl Subst<'_> {
                 kind: *kind,
                 fields: fields
                     .iter()
-                    .map(|f| Field { name: f.name, ty: self.ty(f.ty) })
+                    .map(|f| Field {
+                        name: f.name,
+                        ty: self.ty(f.ty),
+                    })
                     .collect(),
             },
             Type::Func(sig) => Type::Func(TypeSig {
@@ -630,7 +664,10 @@ mod tests {
             .with(t, Binding::Type(i32_(&ctx)))
             .with(n, Binding::Extent(16));
         let concrete = subst(&ctx, generic, &b);
-        assert_eq!(concrete, tensor(&ctx, i32_(&ctx), &[Dim::Fixed(16), Dim::Fixed(4)]));
+        assert_eq!(
+            concrete,
+            tensor(&ctx, i32_(&ctx), &[Dim::Fixed(16), Dim::Fixed(4)])
+        );
         assert!(!is_generic(&ctx, concrete));
     }
 
@@ -641,7 +678,10 @@ mod tests {
         let n = var(o, 0);
         let g = tensor(&ctx, i32_(&ctx), &[Dim::Param(n)]);
         let b = Bindings::new().with(n, Binding::Dynamic);
-        assert_eq!(subst(&ctx, g, &b), tensor(&ctx, i32_(&ctx), &[Dim::Dynamic]));
+        assert_eq!(
+            subst(&ctx, g, &b),
+            tensor(&ctx, i32_(&ctx), &[Dim::Dynamic])
+        );
     }
 
     #[test]
@@ -676,7 +716,10 @@ mod tests {
             outputs: smallvec![gt],
         }));
         let b = Bindings::new()
-            .with(t, Binding::Type(ctx.intern_type(Type::Float(FloatKind::F32))))
+            .with(
+                t,
+                Binding::Type(ctx.intern_type(Type::Float(FloatKind::F32))),
+            )
             .with(n, Binding::Extent(8));
         let out = subst(&ctx, f, &b);
         assert!(!is_generic(&ctx, out));

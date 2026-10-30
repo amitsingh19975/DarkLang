@@ -1,10 +1,7 @@
 use dark_lang_common::value_store::{IdentifierId, IntId, Radix, RealId, StringLiteralId};
 use smallvec::SmallVec;
 
-use super::{
-    ids::TypeId,
-    loc::TokenSpanIndex,
-};
+use super::{ids::TypeId, loc::TokenSpanIndex};
 
 /// An operand of an asm instruction. SSA values never appear here: they enter an `asm.block`
 /// only through its `ins(...)` bindings, and ordinary ops keep plain `ValueId` operands.

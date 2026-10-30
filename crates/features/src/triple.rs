@@ -42,8 +42,9 @@ impl TargetEnv {
     fn parse(s: &str) -> Option<Self> {
         Some(match s {
             // the shader stage of a Vulkan triple (`spirv64-unknown-vulkan1.3-compute`)
-            "" | "compute" | "vertex" | "fragment" | "pixel" | "geometry" | "library" | "mesh" | "amplification" | "callable"
-            | "raygeneration" | "intersection" | "anyhit" | "closesthit" | "miss" | "hull" | "domain" => TargetEnv::None,
+            "" | "compute" | "vertex" | "fragment" | "pixel" | "geometry" | "library" | "mesh"
+            | "amplification" | "callable" | "raygeneration" | "intersection" | "anyhit"
+            | "closesthit" | "miss" | "hull" | "domain" => TargetEnv::None,
             "gnu" | "gnueabi" | "gnueabihf" => TargetEnv::Gnu,
             "musl" | "musleabi" | "musleabihf" => TargetEnv::Musl,
             "msvc" => TargetEnv::Msvc,
@@ -97,7 +98,10 @@ impl fmt::Display for ParseTargetError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ParseTargetError::Shape(s) => {
-                write!(f, "invalid target `{s}`: expected arch-vendor-os[-env][:cpu], or `native`")
+                write!(
+                    f,
+                    "invalid target `{s}`: expected arch-vendor-os[-env][:cpu], or `native`"
+                )
             }
             ParseTargetError::UnknownArch(s) => write!(f, "unknown architecture `{s}`"),
             ParseTargetError::UnknownOs(s) => write!(f, "unknown operating system `{s}`"),
@@ -111,12 +115,20 @@ impl std::error::Error for ParseTargetError {}
 impl TargetTriple {
     /// The host triple the compiler is running on.
     pub const fn current() -> Self {
-        Self { arch: CpuArch::current(), os: OperatingSystem::current(), env: TargetEnv::current() }
+        Self {
+            arch: CpuArch::current(),
+            os: OperatingSystem::current(),
+            env: TargetEnv::current(),
+        }
     }
 
     /// `arch` and `os` with the environment that `os` implies.
     pub const fn new(arch: CpuArch, os: OperatingSystem) -> Self {
-        Self { arch, os, env: TargetEnv::default_for(os) }
+        Self {
+            arch,
+            os,
+            env: TargetEnv::default_for(os),
+        }
     }
 
     pub const fn with_env(mut self, env: TargetEnv) -> Self {
@@ -163,7 +175,13 @@ impl TargetTriple {
         };
         match self.env {
             TargetEnv::None => format!("{}-{}-{}", self.arch.llvm_name(), self.vendor(), os),
-            env => format!("{}-{}-{}-{}", self.arch.llvm_name(), self.vendor(), os, env.as_str()),
+            env => format!(
+                "{}-{}-{}-{}",
+                self.arch.llvm_name(),
+                self.vendor(),
+                os,
+                env.as_str()
+            ),
         }
     }
 }
@@ -186,7 +204,9 @@ impl FromStr for TargetTriple {
         let os = OperatingSystem::from_str(os_name)
             .ok_or_else(|| ParseTargetError::UnknownOs(parts[2].to_owned()))?;
         let env = match parts.get(3) {
-            Some(e) => TargetEnv::parse(e).ok_or_else(|| ParseTargetError::UnknownEnv((*e).to_owned()))?,
+            Some(e) => {
+                TargetEnv::parse(e).ok_or_else(|| ParseTargetError::UnknownEnv((*e).to_owned()))?
+            }
             None => TargetEnv::default_for(os),
         };
         Ok(Self { arch, os, env })
@@ -212,7 +232,10 @@ mod tests {
     #[test]
     fn parse_and_print() {
         let t: TargetTriple = "x86_64-unknown-linux-gnu".parse().unwrap();
-        assert_eq!((t.arch, t.os, t.env), (CpuArch::X86_64, OperatingSystem::Linux, TargetEnv::Gnu));
+        assert_eq!(
+            (t.arch, t.os, t.env),
+            (CpuArch::X86_64, OperatingSystem::Linux, TargetEnv::Gnu)
+        );
         assert_eq!(t.llvm_string(), "x86_64-unknown-linux-gnu");
         let t: TargetTriple = "aarch64-apple-darwin".parse().unwrap();
         assert_eq!(t.llvm_string(), "aarch64-apple-darwin");
@@ -226,10 +249,27 @@ mod tests {
     #[test]
     fn llvm_architectures_parse() {
         for arch in [
-            "sparc", "sparcv9", "s390x", "avr", "msp430", "hexagon", "bpfel", "lanai", "xcore", "ve",
-            "loongarch32", "loongarch64", "nvptx", "nvptx64", "spirv32", "spirv64", "amdgcn",
+            "sparc",
+            "sparcv9",
+            "s390x",
+            "avr",
+            "msp430",
+            "hexagon",
+            "bpfel",
+            "lanai",
+            "xcore",
+            "ve",
+            "loongarch32",
+            "loongarch64",
+            "nvptx",
+            "nvptx64",
+            "spirv32",
+            "spirv64",
+            "amdgcn",
         ] {
-            let t: TargetTriple = format!("{arch}-unknown-none").parse().unwrap_or_else(|e| panic!("{arch}: {e}"));
+            let t: TargetTriple = format!("{arch}-unknown-none")
+                .parse()
+                .unwrap_or_else(|e| panic!("{arch}: {e}"));
             assert_eq!(t.arch.llvm_name(), arch);
         }
         let t: TargetTriple = "s390x-ibm-linux-gnu".parse().unwrap();
@@ -240,18 +280,41 @@ mod tests {
             ("arm64_32-apple-watchos", 32, true),
         ] {
             let t: TargetTriple = triple.parse().unwrap_or_else(|e| panic!("{triple}: {e}"));
-            assert_eq!((t.pointer_width(), t.arch.is_little_endian()), (bits, little), "{triple}");
+            assert_eq!(
+                (t.pointer_width(), t.arch.is_little_endian()),
+                (bits, little),
+                "{triple}"
+            );
         }
         for triple in [
-            "nvptx64-nvidia-cuda", "amdgcn-amd-amdhsa", "wasm32-unknown-wasi", "wasm32-unknown-emscripten",
-            "aarch64-unknown-fuchsia", "x86_64-unknown-uefi", "aarch64-apple-tvos", "aarch64-apple-visionos",
+            "nvptx64-nvidia-cuda",
+            "amdgcn-amd-amdhsa",
+            "wasm32-unknown-wasi",
+            "wasm32-unknown-emscripten",
+            "aarch64-unknown-fuchsia",
+            "x86_64-unknown-uefi",
+            "aarch64-apple-tvos",
+            "aarch64-apple-visionos",
         ] {
             let t: TargetTriple = triple.parse().unwrap_or_else(|e| panic!("{triple}: {e}"));
-            assert_eq!(t.llvm_string().split('-').next(), triple.split('-').next(), "{triple}");
+            assert_eq!(
+                t.llvm_string().split('-').next(),
+                triple.split('-').next(),
+                "{triple}"
+            );
         }
-        for triple in ["spirv64-unknown-unknown", "spirv64-unknown-vulkan1.3-compute", "spirv32-unknown-opencl", "aarch64-apple-ios17.0"] {
+        for triple in [
+            "spirv64-unknown-unknown",
+            "spirv64-unknown-vulkan1.3-compute",
+            "spirv32-unknown-opencl",
+            "aarch64-apple-ios17.0",
+        ] {
             let t: TargetTriple = triple.parse().unwrap_or_else(|e| panic!("{triple}: {e}"));
-            assert_eq!(t.arch.llvm_name().starts_with("spirv"), triple.starts_with("spirv"), "{triple}");
+            assert_eq!(
+                t.arch.llvm_name().starts_with("spirv"),
+                triple.starts_with("spirv"),
+                "{triple}"
+            );
         }
         let t: TargetTriple = "avr-unknown-none".parse().unwrap();
         assert_eq!(t.pointer_width(), 16);
@@ -259,10 +322,22 @@ mod tests {
 
     #[test]
     fn rejects_bad_triples() {
-        assert!(matches!("x86_64-linux".parse::<TargetTriple>(), Err(ParseTargetError::Shape(_))));
-        assert!(matches!("vax-unknown-linux".parse::<TargetTriple>(), Err(ParseTargetError::UnknownArch(_))));
-        assert!(matches!("x86_64-unknown-plan9".parse::<TargetTriple>(), Err(ParseTargetError::UnknownOs(_))));
-        assert!(matches!("".parse::<TargetTriple>(), Err(ParseTargetError::Shape(_))));
+        assert!(matches!(
+            "x86_64-linux".parse::<TargetTriple>(),
+            Err(ParseTargetError::Shape(_))
+        ));
+        assert!(matches!(
+            "vax-unknown-linux".parse::<TargetTriple>(),
+            Err(ParseTargetError::UnknownArch(_))
+        ));
+        assert!(matches!(
+            "x86_64-unknown-plan9".parse::<TargetTriple>(),
+            Err(ParseTargetError::UnknownOs(_))
+        ));
+        assert!(matches!(
+            "".parse::<TargetTriple>(),
+            Err(ParseTargetError::Shape(_))
+        ));
     }
 
     #[test]

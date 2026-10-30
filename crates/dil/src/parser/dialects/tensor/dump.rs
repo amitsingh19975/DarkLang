@@ -19,7 +19,12 @@ pub(super) fn dump(
         return None;
     };
     let ty_of = |i: usize| module.value(op.operands[i].value).ty;
-    let result_ty = || op.results.first().map(|(v, _)| module.value(*v).ty).unwrap_or(TypeId::POISON);
+    let result_ty = || {
+        op.results
+            .first()
+            .map(|(v, _)| module.value(*v).ty)
+            .unwrap_or(TypeId::POISON)
+    };
     let n = op.operands.len();
     let one_result = op.results.len() == 1;
     let name = module.get_string(op.name);

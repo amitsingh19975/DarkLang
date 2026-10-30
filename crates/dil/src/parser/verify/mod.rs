@@ -27,6 +27,12 @@ mod dialect;
 mod structural;
 mod types;
 
-pub use dialect::{DialectVerify, DialectVerifyPass, Severity, VerifyCx, VerifyOptions, report, report_diag, report_rich, with_detail};
+pub use dialect::{
+    DialectVerify, DialectVerifyPass, Severity, VerifyCx, VerifyOptions, report, report_diag,
+    report_rich, with_detail,
+};
 pub use structural::StructuralVerifyPass;
-pub use types::{Exact, Finding, Need, TypeEnv, TypeVerify, TypeVerifyPass, bool_like, check_return, check_return_with, declared_returns, declared_returns_with, op_findings, type_string};
+pub use types::{
+    Exact, Finding, Need, TypeEnv, TypeVerify, TypeVerifyPass, bool_like, check_return,
+    check_return_with, declared_returns, declared_returns_with, op_findings, type_string,
+};

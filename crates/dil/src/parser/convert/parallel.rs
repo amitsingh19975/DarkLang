@@ -64,6 +64,9 @@ enum Entry {
     Shell(OpId),
 }
 
+/// Most groups a file is cut into.
+const MAX_GROUPS: usize = 64;
+
 /// Contiguous runs of entries of about equal size (in tokens).
 fn groups(cst: &Cst, cfg: &ParallelConfig, threads: usize, entries: Vec<Entry>) -> Vec<Vec<Entry>> {
     let weight = |e: &Entry| match e {
@@ -71,7 +74,11 @@ fn groups(cst: &Cst, cfg: &ParallelConfig, threads: usize, entries: Vec<Entry>) 
         Entry::Shell(_) => 1,
     };
     let total: usize = entries.iter().map(weight).sum();
-    let target = (total / (threads * 4)).max(cfg.min_chunk_tokens).max(1);
+    // a size that depends on the input alone, not on how many threads there are: where a group
+    // starts is where the ids restart on a segment boundary, and the module must come out the
+    // same whatever the number of threads
+    let _ = threads;
+    let target = (total / MAX_GROUPS).max(cfg.min_chunk_tokens).max(1);
 
     let mut out: Vec<Vec<Entry>> = Vec::new();
     let mut size = 0;
@@ -88,16 +95,17 @@ fn groups(cst: &Cst, cfg: &ParallelConfig, threads: usize, entries: Vec<Entry>) 
 
 /// The top-level `module` ops big enough for their bodies to be worth converting in pieces, each
 /// with its region.
-fn big_modules(cst: &Cst, buf: &TokenizedBuffer, cfg: &ParallelConfig, items: &[NodeId]) -> Vec<(NodeId, NodeId)> {
+fn big_modules(
+    cst: &Cst,
+    buf: &TokenizedBuffer,
+    cfg: &ParallelConfig,
+    items: &[NodeId],
+) -> Vec<(NodeId, NodeId)> {
     let is_module = |item: NodeId| {
-        let Some(name) = cst
-            .children_of(item)
-            .iter()
-            .find_map(|c| match c {
-                CstChild::Node(n) if cst.node(n).kind == NodeKind::Name => Some(n),
-                _ => None,
-            })
-        else {
+        let Some(name) = cst.children_of(item).iter().find_map(|c| match c {
+            CstChild::Node(n) if cst.node(n).kind == NodeKind::Name => Some(n),
+            _ => None,
+        }) else {
             return false;
         };
         let text: String = cst
@@ -113,7 +121,9 @@ fn big_modules(cst: &Cst, buf: &TokenizedBuffer, cfg: &ParallelConfig, items: &[
     items
         .iter()
         .copied()
-        .filter(|&item| cst.node(item).token.len() >= cfg.min_chunk_tokens.saturating_mul(4) && is_module(item))
+        .filter(|&item| {
+            cst.node(item).token.len() >= cfg.min_chunk_tokens.saturating_mul(4) && is_module(item)
+        })
         .filter_map(|item| {
             let region = cst.children_of(item).iter().find_map(|c| match c {
                 CstChild::Node(n) if cst.node(n).kind == NodeKind::Region => Some(n),
@@ -179,7 +189,9 @@ pub(crate) fn convert_parallel(
     // big modules are converted as far as their op (name, attributes, empty body); their ops
     // are what the entries after them convert. The module ops leave the module block here and
     // take their place again in the entry order.
-    master.shell_regions.extend(shells.iter().map(|&(_, region)| region));
+    master
+        .shell_regions
+        .extend(shells.iter().map(|&(_, region)| region));
     let shell_items: Vec<NodeId> = shells.iter().map(|&(item, _)| item).collect();
     master.convert_items(&shell_items);
     if master.has_error {
@@ -204,7 +216,11 @@ pub(crate) fn convert_parallel(
                 let d = &master.deferred[k];
                 entries.push(Entry::Shell(d.op));
                 for (block, nodes) in &d.blocks {
-                    entries.extend(nodes.iter().map(|&n| Entry::Convert(Container::Deferred(k, *block), n)));
+                    entries.extend(
+                        nodes
+                            .iter()
+                            .map(|&n| Entry::Convert(Container::Deferred(k, *block), n)),
+                    );
                 }
             }
             None => entries.push(Entry::Convert(Container::Top, item)),
@@ -215,10 +231,16 @@ pub(crate) fn convert_parallel(
         return None;
     }
     let containers: Vec<BlockId> = std::iter::once(top)
-        .chain(master.deferred.iter().flat_map(|d| d.blocks.iter().map(|(b, _)| *b)))
+        .chain(
+            master
+                .deferred
+                .iter()
+                .flat_map(|d| d.blocks.iter().map(|(b, _)| *b)),
+        )
         .collect();
 
-    let mark = master.module.marks();
+    // the first slot of every group is on a segment boundary, so are the ids a group lands at
+    let mark = master.module.marks().aligned();
     let skeleton = &master.module;
     let type_defs = &master.type_defs;
     let type_def_keys = &master.type_def_keys;
@@ -239,6 +261,7 @@ pub(crate) fn convert_parallel(
                     let conv = TokenDiagnosticConverter::new(&diag_buf);
                     let emitter = Emitter::with_registry(&consumer, &conv, codes.clone());
                     let mut module = skeleton.fork();
+                    module.align_segments();
                     module.loc_reg = own.clone()?;
                     let mut c = Converter::new(ctx, buf.clone(), cst, &emitter, module);
                     c.type_aliases = pristine.0.clone();
@@ -251,16 +274,21 @@ pub(crate) fn convert_parallel(
                     // consecutive items of one container convert together, in one scope
                     let mut run: Vec<NodeId> = Vec::new();
                     let mut run_in: Option<Container> = None;
-                    let mut flush = |c: &mut Converter, run: &mut Vec<NodeId>, run_in: &mut Option<Container>| {
-                        if let Some(container) = run_in.take() {
-                            let defined = match container {
-                                Container::Top => c.convert_items(run),
-                                Container::Deferred(k, block) => c.convert_deferred(&deferred[k], block, run),
-                            };
-                            names.push((container, defined));
-                        }
-                        run.clear();
-                    };
+                    let mut flush =
+                        |c: &mut Converter,
+                         run: &mut Vec<NodeId>,
+                         run_in: &mut Option<Container>| {
+                            if let Some(container) = run_in.take() {
+                                let defined = match container {
+                                    Container::Top => c.convert_items(run),
+                                    Container::Deferred(k, block) => {
+                                        c.convert_deferred(&deferred[k], block, run)
+                                    }
+                                };
+                                names.push((container, defined));
+                            }
+                            run.clear();
+                        };
                     for e in entries {
                         match *e {
                             Entry::Shell(op) => {
@@ -297,7 +325,11 @@ pub(crate) fn convert_parallel(
 
     // names live in one scope per container, so groups must not both define one
     let mut seen = HashSet::new();
-    if !done.iter().all(|g| g.names.iter().all(|(c, ns)| ns.iter().all(|n| seen.insert((*c, *n))))) {
+    if !done.iter().all(|g| {
+        g.names
+            .iter()
+            .all(|(c, ns)| ns.iter().all(|n| seen.insert((*c, *n))))
+    }) {
         return None;
     }
 
@@ -305,6 +337,7 @@ pub(crate) fn convert_parallel(
     let mut at = mark;
     let mut remaps = Vec::with_capacity(done.len());
     for g in &done {
+        at = at.aligned();
         remaps.push(Remap::new(g.fragment.mark(), at));
         let n = g.fragment.counts();
         at = Marks {
@@ -317,17 +350,20 @@ pub(crate) fn convert_parallel(
         };
     }
     crate::parser::par::install(cfg.threads, || {
-        done.par_iter_mut().zip(remaps.par_iter()).for_each(|(g, r)| {
-            g.fragment.remap(r);
-            g.defs.iter_mut().for_each(|d| r.symbol_def(d));
-            g.uses.iter_mut().for_each(|u| r.symbol_use(u));
-        });
+        done.par_iter_mut()
+            .zip(remaps.par_iter())
+            .for_each(|(g, r)| {
+                g.fragment.remap(r);
+                g.defs.iter_mut().for_each(|d| r.symbol_def(d));
+                g.uses.iter_mut().for_each(|u| r.symbol_use(u));
+            });
     });
 
     let mut fragments = Vec::with_capacity(done.len());
-    let mut expected = master.module.marks().ops;
+    let mut expected = mark.ops;
     for g in done {
         // the ids the groups were moved to are where they land
+        expected = Marks { ops: expected, ..mark }.aligned().ops;
         assert_eq!(expected, g.fragment.expected_base().ops);
         expected += g.fragment.counts().ops;
         fragments.push(g.fragment);

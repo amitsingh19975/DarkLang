@@ -77,7 +77,11 @@ mod single_mistakes {
     fn a_result_list_without_an_op_name_is_skipped_to_the_next_item() {
         let p = parse("%x = 1;\n#a = 1;");
         assert_eq!(p.error_count(), 1, "{}", p.diagnostics);
-        assert!(p.diagnostics.contains("an operation name"), "{}", p.diagnostics);
+        assert!(
+            p.diagnostics.contains("an operation name"),
+            "{}",
+            p.diagnostics
+        );
         assert_eq!(p.count(K::AttrAlias), 1);
     }
 
@@ -146,7 +150,12 @@ mod dialect_syntax {
 
     #[test]
     fn unclosed_dialect_syntax_terminates() {
-        for src in ["!x = !test.pair(", "!x = !test.pair(a,", "#a = #test.attr(1,", "!x = !test.pair(a b c"] {
+        for src in [
+            "!x = !test.pair(",
+            "!x = !test.pair(a,",
+            "#a = #test.attr(1,",
+            "!x = !test.pair(a b c",
+        ] {
             assert_complete(src);
         }
     }
@@ -154,7 +163,11 @@ mod dialect_syntax {
     #[test]
     fn errors_inside_dialect_types_carry_the_type_syntax_help() {
         let p = parse("!x = !test.pair(a b);");
-        assert!(p.diagnostics.contains("a type is one of"), "{}", p.diagnostics);
+        assert!(
+            p.diagnostics.contains("a type is one of"),
+            "{}",
+            p.diagnostics
+        );
     }
 }
 
@@ -180,7 +193,11 @@ mod duplicate_aliases {
     #[test]
     fn diagnostic_points_back_at_the_first_definition() {
         let p = parse("#a = 1;\n#a = 2;");
-        assert!(p.diagnostics.contains("first defined here"), "{}", p.diagnostics);
+        assert!(
+            p.diagnostics.contains("first defined here"),
+            "{}",
+            p.diagnostics
+        );
     }
 
     #[test]
@@ -251,8 +268,16 @@ mod syntax_help {
     #[test]
     fn attr_value_help_is_one_form_per_line() {
         let p = parse("#a = [=];");
-        let lines: Vec<_> = p.diagnostics.lines().filter(|l| l.contains("dialect") || l.contains("symbol") || l.contains("literal")).collect();
-        assert!(lines.len() >= 3, "expected separate lines:\n{}", p.diagnostics);
+        let lines: Vec<_> = p
+            .diagnostics
+            .lines()
+            .filter(|l| l.contains("dialect") || l.contains("symbol") || l.contains("literal"))
+            .collect();
+        assert!(
+            lines.len() >= 3,
+            "expected separate lines:\n{}",
+            p.diagnostics
+        );
     }
 
     #[test]
@@ -265,8 +290,16 @@ mod syntax_help {
     fn innermost_rule_wins() {
         // the list rule's help, not the enclosing alias rule's
         let p = parse("#a = [1 2];");
-        assert!(p.diagnostics.contains("[ value, ... ]"), "{}", p.diagnostics);
-        assert!(!p.diagnostics.contains("#name = attribute"), "{}", p.diagnostics);
+        assert!(
+            p.diagnostics.contains("[ value, ... ]"),
+            "{}",
+            p.diagnostics
+        );
+        assert!(
+            !p.diagnostics.contains("#name = attribute"),
+            "{}",
+            p.diagnostics
+        );
     }
 }
 
@@ -300,7 +333,14 @@ mod termination {
 
     #[test]
     fn unclosed_constructs() {
-        for src in ["#a = [1, 2", "#a = {x = 1", "#a = [[[", "#a = {", "#a = [", "#a = x<"] {
+        for src in [
+            "#a = [1, 2",
+            "#a = {x = 1",
+            "#a = [[[",
+            "#a = {",
+            "#a = [",
+            "#a = x<",
+        ] {
             assert_complete(src);
         }
     }
@@ -323,7 +363,25 @@ mod termination {
             "#a = {,,,};",
             "#a = {= = =};",
             "#a = [1 ) ) 2];",
-            "!", "!t", "!t =", "!t = !", "!t = !x<", "@", "@a", "#a = @", "#a = @b::", "#a = @b::@", "!t = tensor<", "!t = tensor<4x", "!t = tensor<4x?xf32,", "!t = (i32", "!t = (i32) ->", "#a = dense<[1,", "#a = 1 :", "#a = #", "#a = #b.c<",
+            "!",
+            "!t",
+            "!t =",
+            "!t = !",
+            "!t = !x<",
+            "@",
+            "@a",
+            "#a = @",
+            "#a = @b::",
+            "#a = @b::@",
+            "!t = tensor<",
+            "!t = tensor<4x",
+            "!t = tensor<4x?xf32,",
+            "!t = (i32",
+            "!t = (i32) ->",
+            "#a = dense<[1,",
+            "#a = 1 :",
+            "#a = #",
+            "#a = #b.c<",
         ] {
             assert_complete(src);
         }
@@ -369,7 +427,10 @@ mod termination {
     fn errors_are_flagged_not_hidden() {
         for src in ["#a", "#a =", "#a = [1 2", "foo"] {
             let p = parse(src);
-            assert!(p.has_error || !p.diagnostics.is_empty(), "{src:?} reported nothing");
+            assert!(
+                p.has_error || !p.diagnostics.is_empty(),
+                "{src:?} reported nothing"
+            );
         }
     }
 }

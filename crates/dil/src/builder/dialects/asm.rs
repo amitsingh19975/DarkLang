@@ -25,13 +25,23 @@ pub enum AsmArg {
     /// `{v0.4s, v1.4s}`
     RegList(Vec<String>),
     /// An immediate; `hash` writes it `#8`.
-    Imm { value: i128, hash: bool },
+    Imm {
+        value: i128,
+        hash: bool,
+    },
     /// A float immediate.
-    Real { value: f64, hash: bool },
+    Real {
+        value: f64,
+        hash: bool,
+    },
     /// `"text"`, for directives.
     Str(String),
     /// `lsl #2`, `sxtw`
-    Shift { kind: String, amount: Option<i128>, hash: bool },
+    Shift {
+        kind: String,
+        amount: Option<i128>,
+        hash: bool,
+    },
     /// `eq`, `ish`, `sy`
     Sym(String),
     /// A label: `done`, `.Lloop`, `1b`.
@@ -72,11 +82,30 @@ pub struct AsmMemory {
 
 #[derive(Debug, Clone, PartialEq)]
 enum MemTerm {
-    Reg { name: String, neg: bool, comma: bool },
-    Imm { value: i128, hash: bool, comma: bool },
-    Scaled { reg: String, scale: i128, comma: bool },
-    Shift { kind: String, amount: Option<i128>, hash: bool },
-    Symbol { name: String, comma: bool },
+    Reg {
+        name: String,
+        neg: bool,
+        comma: bool,
+    },
+    Imm {
+        value: i128,
+        hash: bool,
+        comma: bool,
+    },
+    Scaled {
+        reg: String,
+        scale: i128,
+        comma: bool,
+    },
+    Shift {
+        kind: String,
+        amount: Option<i128>,
+        hash: bool,
+    },
+    Symbol {
+        name: String,
+        comma: bool,
+    },
 }
 
 impl AsmMemory {
@@ -87,43 +116,70 @@ impl AsmMemory {
     /// The first register of the address, or one added with a sign (`+ rcx`).
     pub fn reg(mut self, name: impl Into<String>) -> Self {
         let comma = false;
-        self.terms.push(MemTerm::Reg { name: name.into(), neg: false, comma });
+        self.terms.push(MemTerm::Reg {
+            name: name.into(),
+            neg: false,
+            comma,
+        });
         self
     }
 
     /// A register after a comma: `[x1, x2]`.
     pub fn comma_reg(mut self, name: impl Into<String>) -> Self {
-        self.terms.push(MemTerm::Reg { name: name.into(), neg: false, comma: true });
+        self.terms.push(MemTerm::Reg {
+            name: name.into(),
+            neg: false,
+            comma: true,
+        });
         self
     }
 
     /// A displacement written with a sign: `+ 8`.
     pub fn disp(mut self, value: i128) -> Self {
-        self.terms.push(MemTerm::Imm { value, hash: false, comma: false });
+        self.terms.push(MemTerm::Imm {
+            value,
+            hash: false,
+            comma: false,
+        });
         self
     }
 
     /// A displacement after a comma, `#8`: `[x1, #8]`.
     pub fn comma_imm(mut self, value: i128) -> Self {
-        self.terms.push(MemTerm::Imm { value, hash: true, comma: true });
+        self.terms.push(MemTerm::Imm {
+            value,
+            hash: true,
+            comma: true,
+        });
         self
     }
 
     /// `rcx*4`
     pub fn scaled(mut self, reg: impl Into<String>, scale: i128) -> Self {
-        self.terms.push(MemTerm::Scaled { reg: reg.into(), scale, comma: false });
+        self.terms.push(MemTerm::Scaled {
+            reg: reg.into(),
+            scale,
+            comma: false,
+        });
         self
     }
 
     /// `, lsl 3`
     pub fn shift(mut self, kind: impl Into<String>, amount: Option<i128>) -> Self {
-        self.terms.push(MemTerm::Shift { kind: kind.into(), amount, hash: false });
+        self.terms.push(MemTerm::Shift {
+            kind: kind.into(),
+            amount,
+            hash: false,
+        });
         self
     }
 
     /// A symbol as displacement: `[rip + counter]`.
     pub fn symbol(mut self, name: impl Into<String>) -> Self {
-        self.terms.push(MemTerm::Symbol { name: name.into(), comma: false });
+        self.terms.push(MemTerm::Symbol {
+            name: name.into(),
+            comma: false,
+        });
         self
     }
 
@@ -171,7 +227,10 @@ pub struct AsmInst {
 
 impl AsmInst {
     pub fn new(mnemonic: impl Into<String>) -> Self {
-        AsmInst { mnemonic: mnemonic.into(), ..Self::default() }
+        AsmInst {
+            mnemonic: mnemonic.into(),
+            ..Self::default()
+        }
     }
 
     pub fn operand(mut self, arg: impl Into<AsmArg>) -> Self {
@@ -239,25 +298,59 @@ impl AsmBlock {
 
     /// `ins(x0 = %v)`: register `reg` holds `value` on entry.
     pub fn input(mut self, reg: impl Into<String>, value: Value) -> Self {
-        self.inputs.push((Binding { class: None, reg: reg.into() }, value));
+        self.inputs.push((
+            Binding {
+                class: None,
+                reg: reg.into(),
+            },
+            value,
+        ));
         self
     }
 
     /// `ins(gp64 $a = %v)`: a virtual register of class `class`, left to the allocator.
-    pub fn virtual_input(mut self, class: impl Into<String>, reg: impl Into<String>, value: Value) -> Self {
-        self.inputs.push((Binding { class: Some(class.into()), reg: reg.into() }, value));
+    pub fn virtual_input(
+        mut self,
+        class: impl Into<String>,
+        reg: impl Into<String>,
+        value: Value,
+    ) -> Self {
+        self.inputs.push((
+            Binding {
+                class: Some(class.into()),
+                reg: reg.into(),
+            },
+            value,
+        ));
         self
     }
 
     /// `outs(x0 : i64)`: a result that is read from `reg` on exit.
     pub fn output(mut self, reg: impl Into<String>, ty: Ty) -> Self {
-        self.outputs.push((Binding { class: None, reg: reg.into() }, ty));
+        self.outputs.push((
+            Binding {
+                class: None,
+                reg: reg.into(),
+            },
+            ty,
+        ));
         self
     }
 
     /// `outs(gp64 $r : i64)`
-    pub fn virtual_output(mut self, class: impl Into<String>, reg: impl Into<String>, ty: Ty) -> Self {
-        self.outputs.push((Binding { class: Some(class.into()), reg: reg.into() }, ty));
+    pub fn virtual_output(
+        mut self,
+        class: impl Into<String>,
+        reg: impl Into<String>,
+        ty: Ty,
+    ) -> Self {
+        self.outputs.push((
+            Binding {
+                class: Some(class.into()),
+                reg: reg.into(),
+            },
+            ty,
+        ));
         self
     }
 
@@ -298,7 +391,11 @@ pub struct AsmBody<'b> {
 impl AsmBody<'_> {
     /// `mnemonic operands…`
     #[track_caller]
-    pub fn inst<A: Into<AsmArg>>(&mut self, mnemonic: &str, operands: impl IntoIterator<Item = A>) -> &mut Self {
+    pub fn inst<A: Into<AsmArg>>(
+        &mut self,
+        mnemonic: &str,
+        operands: impl IntoIterator<Item = A>,
+    ) -> &mut Self {
         self.emit(AsmInst::new(mnemonic).operands(operands))
     }
 
@@ -306,20 +403,31 @@ impl AsmBody<'_> {
     #[track_caller]
     pub fn emit(&mut self, inst: AsmInst) -> &mut Self {
         let at = Location::caller();
-        let AsmInst { mnemonic, prefixes, predicate, operands, decorators } = inst;
+        let AsmInst {
+            mnemonic,
+            prefixes,
+            predicate,
+            operands,
+            decorators,
+        } = inst;
         let operands = self.b.asm_operands(&operands, at);
         let payload = self.b.asm_payload(operands);
-        let mut op = OpBuilder::start(self.b, "asm.inst", at).attr("mnemonic", Attr::Str(mnemonic)).payload(payload);
+        let mut op = OpBuilder::start(self.b, "asm.inst", at)
+            .attr("mnemonic", Attr::Str(mnemonic))
+            .payload(payload);
         if !prefixes.is_empty() {
-            op = op.attr("prefixes", Attr::List(prefixes.into_iter().map(Attr::Str).collect()));
+            op = op.attr(
+                "prefixes",
+                Attr::List(prefixes.into_iter().map(Attr::Str).collect()),
+            );
         }
         if let Some(p) = predicate {
             op = op.attr("predicate", Attr::Str(p));
         }
         if !decorators.is_empty() {
-            let entries = decorators
-                .into_iter()
-                .map(|(i, text)| Attr::dict([("operand", Attr::int(i)), ("text", Attr::Str(text))]));
+            let entries = decorators.into_iter().map(|(i, text)| {
+                Attr::dict([("operand", Attr::int(i)), ("text", Attr::Str(text))])
+            });
             op = op.attr("decorators", Attr::List(entries.collect()));
         }
         op.build();
@@ -330,29 +438,46 @@ impl AsmBody<'_> {
     #[track_caller]
     pub fn label(&mut self, name: &str) -> &mut Self {
         let at = Location::caller();
-        OpBuilder::start(self.b, "asm.label", at).attr("name", Attr::str(name)).build();
+        OpBuilder::start(self.b, "asm.label", at)
+            .attr("name", Attr::str(name))
+            .build();
         self
     }
 
     /// `.name operands…`, separated by spaces.
     #[track_caller]
-    pub fn directive<A: Into<AsmArg>>(&mut self, name: &str, operands: impl IntoIterator<Item = A>) -> &mut Self {
+    pub fn directive<A: Into<AsmArg>>(
+        &mut self,
+        name: &str,
+        operands: impl IntoIterator<Item = A>,
+    ) -> &mut Self {
         self.directive_with(name, false, operands)
     }
 
     /// `.name a, b, c`
     #[track_caller]
-    pub fn directive_commas<A: Into<AsmArg>>(&mut self, name: &str, operands: impl IntoIterator<Item = A>) -> &mut Self {
+    pub fn directive_commas<A: Into<AsmArg>>(
+        &mut self,
+        name: &str,
+        operands: impl IntoIterator<Item = A>,
+    ) -> &mut Self {
         self.directive_with(name, true, operands)
     }
 
     #[track_caller]
-    fn directive_with<A: Into<AsmArg>>(&mut self, name: &str, comma: bool, operands: impl IntoIterator<Item = A>) -> &mut Self {
+    fn directive_with<A: Into<AsmArg>>(
+        &mut self,
+        name: &str,
+        comma: bool,
+        operands: impl IntoIterator<Item = A>,
+    ) -> &mut Self {
         let at = Location::caller();
         let args: Vec<AsmArg> = operands.into_iter().map(Into::into).collect();
         let operands = self.b.asm_operands(&args, at);
         let payload = self.b.asm_payload(operands);
-        let mut op = OpBuilder::start(self.b, "asm.directive", at).attr("name", Attr::str(name)).payload(payload);
+        let mut op = OpBuilder::start(self.b, "asm.directive", at)
+            .attr("name", Attr::str(name))
+            .payload(payload);
         if comma {
             op = op.attr("comma", Attr::Unit);
         }
@@ -365,7 +490,10 @@ impl AsmBody<'_> {
     pub fn raw(&mut self, words: &[i128]) -> &mut Self {
         let at = Location::caller();
         OpBuilder::start(self.b, "asm.raw", at)
-            .attr("words", Attr::List(words.iter().map(|&w| Attr::int(w)).collect()))
+            .attr(
+                "words",
+                Attr::List(words.iter().map(|&w| Attr::int(w)).collect()),
+            )
             .build();
         self
     }
@@ -422,13 +550,17 @@ impl Builder {
     }
 
     fn asm_operands(&mut self, args: &[AsmArg], at: &'static Location<'static>) -> Vec<AsmOperand> {
-        args.iter().filter_map(|a| self.asm_operand(a, at)).collect()
+        args.iter()
+            .filter_map(|a| self.asm_operand(a, at))
+            .collect()
     }
 
     fn asm_operand(&mut self, arg: &AsmArg, at: &'static Location<'static>) -> Option<AsmOperand> {
         Some(match arg {
             AsmArg::Reg(r) => AsmOperand::Reg(self.asm_ident(r), NO_SPAN),
-            AsmArg::RegList(rs) => AsmOperand::RegList(rs.iter().map(|r| (self.asm_ident(r), NO_SPAN)).collect()),
+            AsmArg::RegList(rs) => {
+                AsmOperand::RegList(rs.iter().map(|r| (self.asm_ident(r), NO_SPAN)).collect())
+            }
             AsmArg::Imm { value, hash } => AsmOperand::Imm {
                 id: self.asm_int(value.unsigned_abs() as i128),
                 ty: crate::parser::ir::ids::TypeId::INVALID,
@@ -446,7 +578,11 @@ impl Builder {
                     span: NO_SPAN,
                 },
                 None => {
-                    self.fail(Some("asm.inst"), format!("{value} is not a finite number"), at);
+                    self.fail(
+                        Some("asm.inst"),
+                        format!("{value} is not a finite number"),
+                        at,
+                    );
                     return None;
                 }
             },
@@ -459,17 +595,22 @@ impl Builder {
             },
             AsmArg::Sym(s) => AsmOperand::SymbolicImm(self.asm_ident(s)),
             AsmArg::Label(l) => AsmOperand::Label(self.asm_ident(l), NO_SPAN),
-            AsmArg::SymbolRef(path) => {
-                AsmOperand::SymbolRef(path.iter().map(|p| (self.asm_ident(p), NO_SPAN)).collect::<SmallVec<_>>())
-            }
+            AsmArg::SymbolRef(path) => AsmOperand::SymbolRef(
+                path.iter()
+                    .map(|p| (self.asm_ident(p), NO_SPAN))
+                    .collect::<SmallVec<_>>(),
+            ),
             AsmArg::Mem(m) => {
                 let terms = m
                     .terms
                     .iter()
                     .map(|t| match t {
-                        MemTerm::Reg { name, neg, comma } => {
-                            AsmMemTerm::Reg { name: self.asm_ident(name), neg: *neg, comma: *comma, span: NO_SPAN }
-                        }
+                        MemTerm::Reg { name, neg, comma } => AsmMemTerm::Reg {
+                            name: self.asm_ident(name),
+                            neg: *neg,
+                            comma: *comma,
+                            span: NO_SPAN,
+                        },
                         MemTerm::Imm { value, hash, comma } => AsmMemTerm::Imm {
                             value: self.asm_int(value.unsigned_abs() as i128),
                             neg: *value < 0,
@@ -489,13 +630,17 @@ impl Builder {
                             hash: *hash,
                             span: NO_SPAN,
                         },
-                        MemTerm::Symbol { name, comma } => {
-                            AsmMemTerm::Symbol { name: self.asm_ident(name), comma: *comma, span: NO_SPAN }
-                        }
+                        MemTerm::Symbol { name, comma } => AsmMemTerm::Symbol {
+                            name: self.asm_ident(name),
+                            comma: *comma,
+                            span: NO_SPAN,
+                        },
                     })
                     .collect();
                 AsmOperand::Mem(Box::new(AsmMem {
-                    ty: m.ty.map_or(crate::parser::ir::ids::TypeId::INVALID, |t| t.0),
+                    ty: m
+                        .ty
+                        .map_or(crate::parser::ir::ids::TypeId::INVALID, |t| t.0),
                     terms,
                     writeback: m.writeback,
                     disp_form: m.disp_form,
@@ -528,18 +673,31 @@ impl AsmOps for Builder {
             .operands(&block.inputs.iter().map(|(_, v)| *v).collect::<Vec<_>>())
             .results(&out_types);
         if !block.inputs.is_empty() {
-            op = op.attr("inputs", Attr::List(block.inputs.iter().map(|(b, _)| binding_attr(b)).collect()));
+            op = op.attr(
+                "inputs",
+                Attr::List(block.inputs.iter().map(|(b, _)| binding_attr(b)).collect()),
+            );
         }
         if !block.outputs.is_empty() {
-            op = op.attr("outputs", Attr::List(block.outputs.iter().map(|(b, _)| binding_attr(b)).collect()));
+            op = op.attr(
+                "outputs",
+                Attr::List(block.outputs.iter().map(|(b, _)| binding_attr(b)).collect()),
+            );
         }
         if !block.clobbers.is_empty() || block.exact {
-            op = op.attr("clobbers", Attr::List(block.clobbers.iter().map(Attr::str).collect()));
+            op = op.attr(
+                "clobbers",
+                Attr::List(block.clobbers.iter().map(Attr::str).collect()),
+            );
             if block.exact {
                 op = op.attr("exact_clobbers", Attr::Unit);
             }
         }
-        for (set, key) in [(block.volatile, "volatile"), (block.pure, "pure"), (block.readonly, "readonly")] {
+        for (set, key) in [
+            (block.volatile, "volatile"),
+            (block.pure, "pure"),
+            (block.readonly, "readonly"),
+        ] {
             if set {
                 op = op.attr(key, Attr::Unit);
             }

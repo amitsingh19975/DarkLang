@@ -107,7 +107,11 @@ impl Pipeline {
     /// The result is a pipeline over the module. An error says where in `text` the problem is,
     /// and for an unknown pass or target suggests the nearest name.
     pub fn parse(text: &str, registry: &PassRegistry) -> Result<Pipeline, PipelineParseError> {
-        let mut parser = Parser { text, at: 0, registry };
+        let mut parser = Parser {
+            text,
+            at: 0,
+            registry,
+        };
         parser.skip_space();
         // `module(…)` around everything is the same as nothing around it
         let root = if parser.peek_module_wrapper() {
@@ -119,7 +123,10 @@ impl Pipeline {
             Pipeline { target, steps }
         } else {
             let steps = parser.steps(None)?;
-            Pipeline { target: PassTarget::Module, steps }
+            Pipeline {
+                target: PassTarget::Module,
+                steps,
+            }
         };
         Ok(root)
     }
@@ -151,7 +158,10 @@ fn parse_target(word: &str) -> Option<PassTarget> {
         "any" => PassTarget::Any,
         _ => {
             if let Some(bits) = word.strip_prefix("flags=") {
-                return bits.parse::<u32>().ok().map(|b| PassTarget::Flagged(OpFlags::from_bits_retain(b)));
+                return bits
+                    .parse::<u32>()
+                    .ok()
+                    .map(|b| PassTarget::Flagged(OpFlags::from_bits_retain(b)));
             }
             if word.contains('.') {
                 // an op name lives as long as the program: a handful of them per run
@@ -185,7 +195,11 @@ impl PassRegistry {
     }
 
     /// Makes `name` available. A later registration of the same name replaces the earlier one.
-    pub fn register<P: Pass>(&mut self, name: &'static str, make: impl Fn() -> P + Send + Sync + 'static) -> &mut Self {
+    pub fn register<P: Pass>(
+        &mut self,
+        name: &'static str,
+        make: impl Fn() -> P + Send + Sync + 'static,
+    ) -> &mut Self {
         self.passes.insert(name, Box::new(move || Box::new(make())));
         self
     }
@@ -246,12 +260,18 @@ impl Parser<'_> {
     }
 
     fn error(&self, message: impl Into<String>) -> PipelineParseError {
-        PipelineParseError { at: self.at, message: message.into() }
+        PipelineParseError {
+            at: self.at,
+            message: message.into(),
+        }
     }
 
     fn word(&mut self) -> &str {
         let start = self.at;
-        while self.peek().is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '=')) {
+        while self
+            .peek()
+            .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '='))
+        {
             self.at += self.peek().map_or(0, char::len_utf8);
         }
         &self.text[start..self.at]
@@ -272,7 +292,9 @@ impl Parser<'_> {
         })?;
         self.skip_space();
         if self.peek() != Some('(') {
-            return Err(self.error(format!("`{word}` is a target: it needs its passes in parentheses")));
+            return Err(self.error(format!(
+                "`{word}` is a target: it needs its passes in parentheses"
+            )));
         }
         self.at += 1;
         let steps = self.steps(Some(')'))?;
@@ -298,13 +320,19 @@ impl Parser<'_> {
             let start = self.at;
             let word = self.word().to_owned();
             if word.is_empty() {
-                return Err(self.error(format!("expected a pass or a target, found `{}`", self.peek().unwrap_or(' '))));
+                return Err(self.error(format!(
+                    "expected a pass or a target, found `{}`",
+                    self.peek().unwrap_or(' ')
+                )));
             }
             self.skip_space();
             if self.peek() == Some('(') {
                 self.at = start;
                 let (target, inner) = self.item_with_target()?;
-                steps.push(Step::Nested(Pipeline { target, steps: inner }));
+                steps.push(Step::Nested(Pipeline {
+                    target,
+                    steps: inner,
+                }));
             } else {
                 match self.registry.make(&word) {
                     Some(pass) => steps.push(Step::Pass(pass)),
@@ -340,8 +368,8 @@ impl Parser<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::parser::pass::{PassCx, PassResult};
     use crate::parser::ir::ids::OpId;
+    use crate::parser::pass::{PassCx, PassResult};
 
     macro_rules! test_pass {
         ($ty:ident, $name:literal) => {
@@ -380,15 +408,26 @@ mod tests {
 
     #[test]
     fn nested_targets_and_every_kind_of_target() {
-        let p = Pipeline::parse("verify, func(cse, dce), scf.for(licm), any(dce), flags=32768(verify)", &registry()).unwrap();
+        let p = Pipeline::parse(
+            "verify, func(cse, dce), scf.for(licm), any(dce), flags=32768(verify)",
+            &registry(),
+        )
+        .unwrap();
         assert_eq!(
             p.describe(),
             "module(verify, func(cse, dce), scf.for(licm), any(dce), flags=32768(verify))"
         );
-        let Step::Nested(func) = &p.steps()[1] else { panic!("a nested pipeline") };
+        let Step::Nested(func) = &p.steps()[1] else {
+            panic!("a nested pipeline")
+        };
         assert_eq!(*func.target(), PassTarget::Function);
-        let Step::Nested(flagged) = &p.steps()[4] else { panic!("a nested pipeline") };
-        assert_eq!(*flagged.target(), PassTarget::Flagged(OpFlags::ISOLATED_FROM_ABOVE));
+        let Step::Nested(flagged) = &p.steps()[4] else {
+            panic!("a nested pipeline")
+        };
+        assert_eq!(
+            *flagged.target(),
+            PassTarget::Flagged(OpFlags::ISOLATED_FROM_ABOVE)
+        );
     }
 
     #[test]
@@ -415,10 +454,16 @@ mod tests {
     fn mistakes_say_where_and_suggest() {
         let e = Pipeline::parse("verify, dcee", &registry()).unwrap_err();
         assert_eq!(e.at, 8);
-        assert!(e.message.contains("unknown pass `dcee`") && e.message.contains("did you mean `dce`"), "{e}");
+        assert!(
+            e.message.contains("unknown pass `dcee`") && e.message.contains("did you mean `dce`"),
+            "{e}"
+        );
 
         let e = Pipeline::parse("fun(cse)", &registry()).unwrap_err();
-        assert!(e.message.contains("unknown target `fun`") && e.message.contains("`func`"), "{e}");
+        assert!(
+            e.message.contains("unknown target `fun`") && e.message.contains("`func`"),
+            "{e}"
+        );
 
         let e = Pipeline::parse("func(cse", &registry()).unwrap_err();
         assert!(e.message.contains("missing `)`"), "{e}");
@@ -430,7 +475,10 @@ mod tests {
         assert!(e.message.contains("expected `,`"), "{e}");
 
         let e = Pipeline::parse("func", &registry()).unwrap_err();
-        assert!(e.message.contains("unknown pass `func`") || e.message.contains("needs its passes"), "{e}");
+        assert!(
+            e.message.contains("unknown pass `func`") || e.message.contains("needs its passes"),
+            "{e}"
+        );
     }
 
     #[test]

@@ -25,12 +25,24 @@ impl PatternSet {
 
     /// Starts a closure pattern rooted at `op_name`.
     pub fn on(&mut self, op_name: &'static str) -> PatternBuilder<'_> {
-        PatternBuilder { set: self, root: Some(op_name), name: op_name, benefit: 1, filter: None }
+        PatternBuilder {
+            set: self,
+            root: Some(op_name),
+            name: op_name,
+            benefit: 1,
+            filter: None,
+        }
     }
 
     /// Starts a closure pattern tried on every op (use sparingly: it defeats the buckets).
     pub fn on_any(&mut self) -> PatternBuilder<'_> {
-        PatternBuilder { set: self, root: None, name: "any", benefit: 1, filter: None }
+        PatternBuilder {
+            set: self,
+            root: None,
+            name: "any",
+            benefit: 1,
+            filter: None,
+        }
     }
 
     pub fn add(&mut self, pattern: impl Pattern) -> &mut Self {
@@ -63,11 +75,18 @@ impl PatternSet {
         let mut any_root = Vec::new();
         for (index, pattern) in patterns.iter().enumerate() {
             match pattern.root() {
-                Some(name) => by_root.entry(module.intern_string(name)).or_default().push(index as u32),
+                Some(name) => by_root
+                    .entry(module.intern_string(name))
+                    .or_default()
+                    .push(index as u32),
                 None => any_root.push(index as u32),
             }
         }
-        FrozenPatternSet { patterns, by_root, any_root }
+        FrozenPatternSet {
+            patterns,
+            by_root,
+            any_root,
+        }
     }
 }
 
@@ -90,8 +109,15 @@ impl FrozenPatternSet {
     }
 
     /// The patterns to try on `op`, in order: its bucket, then the unrooted ones.
-    pub fn for_op<'a>(&'a self, module: &Module, op: OpId) -> impl Iterator<Item = &'a dyn Pattern> + 'a {
-        let rooted: &[u32] = self.by_root.get(&module.op(op).name).map_or(&[], |b| b.as_slice());
+    pub fn for_op<'a>(
+        &'a self,
+        module: &Module,
+        op: OpId,
+    ) -> impl Iterator<Item = &'a dyn Pattern> + 'a {
+        let rooted: &[u32] = self
+            .by_root
+            .get(&module.op(op).name)
+            .map_or(&[], |b| b.as_slice());
         rooted
             .iter()
             .chain(&self.any_root)
@@ -118,7 +144,10 @@ mod tests {
     fn an_op_meets_its_bucket_best_benefit_first_then_the_unrooted() {
         let mut set = PatternSet::new();
         set.on("arith.addi").named("low").run(|_, _| None);
-        set.on("arith.addi").named("high").benefit(5).run(|_, _| None);
+        set.on("arith.addi")
+            .named("high")
+            .benefit(5)
+            .run(|_, _| None);
         set.on("arith.addi").named("also-low").run(|_, _| None);
         set.on("arith.muli").named("other").run(|_, _| None);
         set.on_any().named("everywhere").run(|_, _| None);
@@ -139,11 +168,20 @@ mod tests {
         };
         let (sum, product) = ops.unwrap();
 
-        let names: Vec<_> = frozen.for_op(&built.module, op_of(sum)).map(|p| p.name()).collect();
+        let names: Vec<_> = frozen
+            .for_op(&built.module, op_of(sum))
+            .map(|p| p.name())
+            .collect();
         assert_eq!(names, ["high", "low", "also-low", "everywhere"]);
-        let names: Vec<_> = frozen.for_op(&built.module, op_of(product)).map(|p| p.name()).collect();
+        let names: Vec<_> = frozen
+            .for_op(&built.module, op_of(product))
+            .map(|p| p.name())
+            .collect();
         assert_eq!(names, ["other", "everywhere"]);
-        assert!(frozen.has_root(&built.module, "arith.addi") && !frozen.has_root(&built.module, "arith.subi"));
+        assert!(
+            frozen.has_root(&built.module, "arith.addi")
+                && !frozen.has_root(&built.module, "arith.subi")
+        );
         assert_eq!(frozen.len(), 5);
     }
 }

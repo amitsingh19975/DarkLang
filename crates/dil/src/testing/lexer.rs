@@ -9,7 +9,10 @@ use dark_lang_common::{
 };
 use dark_lang_diagnostics::consumer::{Consumer, StringConsumer};
 
-use crate::lexer::{lex::{TokenizedBuffer, lex}, tokens::IrTokenKind};
+use crate::lexer::{
+    lex::{TokenizedBuffer, lex},
+    tokens::IrTokenKind,
+};
 
 fn lexed(src: &str) -> (TokenizedBuffer, Arc<StringConsumer>) {
     let capture = StringConsumer::new();
@@ -26,7 +29,11 @@ fn tokens(src: &str) -> Vec<(IrTokenKind, String, i32)> {
     (1..buf.size() as i32 - 1)
         .map(|i| {
             let t = TokenIndex::new(i);
-            (buf.get_kind(t), buf.get_token_text(t).into_owned(), buf.get_line(t).value())
+            (
+                buf.get_kind(t),
+                buf.get_token_text(t).into_owned(),
+                buf.get_line(t).value(),
+            )
         })
         .collect()
 }
@@ -37,14 +44,20 @@ mod block_comments {
     #[test]
     fn a_comment_on_one_line() {
         let t = tokens("a /* x */ b\nc\n");
-        assert_eq!(t.iter().map(|t| t.1.as_str()).collect::<Vec<_>>(), ["a", "b", "c"]);
+        assert_eq!(
+            t.iter().map(|t| t.1.as_str()).collect::<Vec<_>>(),
+            ["a", "b", "c"]
+        );
     }
 
     #[test]
     fn a_comment_across_lines_is_skipped_once() {
         let t = tokens("a\n/* first\n   second\n   third */\nb\n");
         // nothing inside the comment is lexed, and what follows is on its own line
-        assert_eq!(t.iter().map(|t| t.1.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+        assert_eq!(
+            t.iter().map(|t| t.1.as_str()).collect::<Vec<_>>(),
+            ["a", "b"]
+        );
         assert_eq!(t[0].2, 0);
         assert_eq!(t[1].2, 4);
     }
@@ -52,19 +65,28 @@ mod block_comments {
     #[test]
     fn code_after_the_end_of_a_multi_line_comment_keeps_its_line() {
         let t = tokens("/* one\n two */ x y\nz\n");
-        assert_eq!(t.iter().map(|t| (t.1.as_str(), t.2)).collect::<Vec<_>>(), [("x", 1), ("y", 1), ("z", 2)]);
+        assert_eq!(
+            t.iter().map(|t| (t.1.as_str(), t.2)).collect::<Vec<_>>(),
+            [("x", 1), ("y", 1), ("z", 2)]
+        );
     }
 
     #[test]
     fn nested_comments() {
         let t = tokens("a /* outer\n /* inner\n */ still outer\n */ b\n");
-        assert_eq!(t.iter().map(|t| (t.1.as_str(), t.2)).collect::<Vec<_>>(), [("a", 0), ("b", 3)]);
+        assert_eq!(
+            t.iter().map(|t| (t.1.as_str(), t.2)).collect::<Vec<_>>(),
+            [("a", 0), ("b", 3)]
+        );
     }
 
     #[test]
     fn lines_inside_a_comment_have_their_indent() {
         let (buf, _) = lexed("a\n/* x\n    y\n\t z */\nb\n");
-        let indent = |line| buf.get_line_info(dark_lang_common::lexer::token_buffer::LineIndex::new(line)).indent;
+        let indent = |line| {
+            buf.get_line_info(dark_lang_common::lexer::token_buffer::LineIndex::new(line))
+                .indent
+        };
         assert_eq!((indent(2), indent(3)), (4, 2));
     }
 
@@ -83,7 +105,16 @@ mod unterminated {
         let (buf, capture) = lexed("a\n/* never closed\nb\n");
         assert!(buf.has_error());
         assert!(capture.take().contains("error"));
-        let kinds: Vec<_> = (0..buf.size() as i32).map(|i| buf.get_kind(TokenIndex::new(i))).collect();
-        assert_eq!(kinds, [IrTokenKind::FileStart, IrTokenKind::Identifier, IrTokenKind::FileEnd]);
+        let kinds: Vec<_> = (0..buf.size() as i32)
+            .map(|i| buf.get_kind(TokenIndex::new(i)))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                IrTokenKind::FileStart,
+                IrTokenKind::Identifier,
+                IrTokenKind::FileEnd
+            ]
+        );
     }
 }

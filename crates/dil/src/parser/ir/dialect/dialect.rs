@@ -91,7 +91,11 @@ pub trait IrDialect: std::fmt::Debug + Send + Sync + 'static {
     /// Adds to `patterns` the rewrites that turn this dialect's ops into ops of dialect `to` (one
     /// of [`Self::lowers_to`]). Returns false when the dialect does not lower to `to`. Each
     /// pattern removes the op it is rooted at.
-    fn lowering_patterns(&self, _to: &str, _patterns: &mut crate::parser::rewrite::PatternSet) -> bool {
+    fn lowering_patterns(
+        &self,
+        _to: &str,
+        _patterns: &mut crate::parser::rewrite::PatternSet,
+    ) -> bool {
         false
     }
 

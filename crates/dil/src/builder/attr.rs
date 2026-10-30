@@ -71,7 +71,8 @@ impl IntValue {
         } else {
             (10, lower)
         };
-        let value = Integer::from_str_radix(&body, radix).map_err(|_| format!("`{text}` is not an integer"))?;
+        let value = Integer::from_str_radix(&body, radix)
+            .map_err(|_| format!("`{text}` is not an integer"))?;
         Ok(IntValue(if neg { -value } else { value }))
     }
 
@@ -105,7 +106,9 @@ macro_rules! int_value_from {
         }
     )*};
 }
-int_value_from!(i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize);
+int_value_from!(
+    i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize
+);
 
 impl From<Integer> for IntValue {
     fn from(v: Integer) -> IntValue {
@@ -232,16 +235,28 @@ impl Builder {
             Attr::Int(v) => self.int_attr(v),
             Attr::TypedInt(v, ty) => {
                 let value = self.int_attr(v);
-                self.ctx.intern_attr(AttrValue::Typed { value, ty: ty.0, span: NO_SPAN })
+                self.ctx.intern_attr(AttrValue::Typed {
+                    value,
+                    ty: ty.0,
+                    span: NO_SPAN,
+                })
             }
             Attr::Float(v, ty) => match real_from_f64(*v) {
                 Some(real) => {
                     let id = self.module.buf.value_store.intern_real(real);
                     let value = self.ctx.intern_attr(AttrValue::Real(id, NO_SPAN));
-                    self.ctx.intern_attr(AttrValue::Typed { value, ty: ty.0, span: NO_SPAN })
+                    self.ctx.intern_attr(AttrValue::Typed {
+                        value,
+                        ty: ty.0,
+                        span: NO_SPAN,
+                    })
                 }
                 None => {
-                    self.fail(None, format!("{v} cannot be an attribute (it is not a finite number)"), at);
+                    self.fail(
+                        None,
+                        format!("{v} cannot be an attribute (it is not a finite number)"),
+                        at,
+                    );
                     AttrId::INVALID
                 }
             },
@@ -271,7 +286,11 @@ impl Builder {
             }
             Attr::DenseInts(ty, values) => {
                 let Some(bits) = self.element_bits_of(*ty) else {
-                    self.fail(None, "dense integers need a tensor or vector of integers", at);
+                    self.fail(
+                        None,
+                        "dense integers need a tensor or vector of integers",
+                        at,
+                    );
                     return AttrId::INVALID;
                 };
                 let data = dense::pack_ints(&self.ctx, bits, values.iter().copied());
@@ -288,16 +307,22 @@ impl Builder {
             Attr::AffineMap(id) => self.affine_attr("#affine.map", 0, id.value() as u32),
             Attr::AffineSet(id) => self.affine_attr("#affine.set", 1, id.value() as u32),
             Attr::SplatInt(ty, v) => {
-                let inner = AttrValue::Int(self.module.buf.value_store.intern_int(v.0.clone()), NO_SPAN);
+                let inner =
+                    AttrValue::Int(self.module.buf.value_store.intern_int(v.0.clone()), NO_SPAN);
                 dense::dense(&self.ctx, ty.0, DenseData::Splat(Box::new(inner)))
             }
             Attr::SplatFloat(ty, v) => match real_from_f64(*v) {
                 Some(real) => {
-                    let inner = AttrValue::Real(self.module.buf.value_store.intern_real(real), NO_SPAN);
+                    let inner =
+                        AttrValue::Real(self.module.buf.value_store.intern_real(real), NO_SPAN);
                     dense::dense(&self.ctx, ty.0, DenseData::Splat(Box::new(inner)))
                 }
                 None => {
-                    self.fail(None, format!("{v} cannot be an attribute (it is not a finite number)"), at);
+                    self.fail(
+                        None,
+                        format!("{v} cannot be an attribute (it is not a finite number)"),
+                        at,
+                    );
                     AttrId::INVALID
                 }
             },
@@ -317,7 +342,8 @@ impl Builder {
             TyKind::Int(bits) => Some(bits),
             TyKind::Index => Some(64),
             TyKind::Float(kind) => Some(match kind {
-                crate::parser::ir::types::FloatKind::F16 | crate::parser::ir::types::FloatKind::BF16 => 16,
+                crate::parser::ir::types::FloatKind::F16
+                | crate::parser::ir::types::FloatKind::BF16 => 16,
                 crate::parser::ir::types::FloatKind::F32 => 32,
                 crate::parser::ir::types::FloatKind::F64 => 64,
                 crate::parser::ir::types::FloatKind::F80 => 80,
@@ -330,7 +356,10 @@ impl Builder {
     fn affine_attr(&mut self, name: &str, kind: u32, id: u32) -> AttrId {
         use crate::parser::dialects::affine::AffineStore;
         let _ = self.ctx.extension::<AffineStore>();
-        let dialect = self.registry.lookup("affine.map", crate::parser::ir::dialect::dialect::ParseContext::OpBody);
+        let dialect = self.registry.lookup(
+            "affine.map",
+            crate::parser::ir::dialect::dialect::ParseContext::OpBody,
+        );
         let name = self.module.intern_ident(name);
         self.ctx.intern_attr(AttrValue::Dialect {
             name,

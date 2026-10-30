@@ -76,12 +76,14 @@ impl DualMappedArena {
         unsafe { std::slice::from_raw_parts_mut(self.rw, self.capacity) }
     }
 
-    pub unsafe fn as_fn<F: Copy>(&self) -> F { unsafe {
-        assert_eq!(std::mem::size_of::<F>(), std::mem::size_of::<*const ()>());
-        // Ensure memory is synchronized before execution
-        std::sync::atomic::fence(Ordering::SeqCst);
-        std::ptr::read(&self.rx as *const *const u8 as *const F)
-    }}
+    pub unsafe fn as_fn<F: Copy>(&self) -> F {
+        unsafe {
+            assert_eq!(std::mem::size_of::<F>(), std::mem::size_of::<*const ()>());
+            // Ensure memory is synchronized before execution
+            std::sync::atomic::fence(Ordering::SeqCst);
+            std::ptr::read(&self.rx as *const *const u8 as *const F)
+        }
+    }
 
     pub fn push(&self, byte: u8) -> Result<(), ArenaError> {
         let offset = self.cursor.fetch_add(1, Ordering::Relaxed);
@@ -224,12 +226,14 @@ impl DualMappedArena {
     }
 
     /// Cast the executable pointer at `offset` to a typed function pointer.
-    pub unsafe fn fn_ptr_at<F: Copy>(&self, offset: usize) -> F { unsafe {
-        assert!(offset <= self.len());
-        assert_eq!(std::mem::size_of::<F>(), std::mem::size_of::<*const ()>());
-        let ptr = self.rx.add(offset);
-        std::ptr::read(&ptr as *const *const u8 as *const F)
-    }}
+    pub unsafe fn fn_ptr_at<F: Copy>(&self, offset: usize) -> F {
+        unsafe {
+            assert!(offset <= self.len());
+            assert_eq!(std::mem::size_of::<F>(), std::mem::size_of::<*const ()>());
+            let ptr = self.rx.add(offset);
+            std::ptr::read(&ptr as *const *const u8 as *const F)
+        }
+    }
 
     /// Current write position — snapshot before writing a function,
     /// then use as the argument to rx_at() after.

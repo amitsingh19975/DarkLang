@@ -169,13 +169,25 @@ impl AnalysisManager {
 
     /// Like [`invalidate`](Self::invalidate), but results of the analyses in `keep` stay: for a
     /// pass that said what it preserved.
-    pub fn invalidate_keeping(&mut self, module: &Module, event: &MutationEvent, keep: &AnalysisSet) {
+    pub fn invalidate_keeping(
+        &mut self,
+        module: &Module,
+        event: &MutationEvent,
+        keep: &AnalysisSet,
+    ) {
         if self.cache.is_empty() {
             return;
         }
         let kept: Vec<(Key, Cached)> = {
-            let keys: Vec<Key> = self.cache.keys().filter(|(_, ty)| keep.contains(*ty)).copied().collect();
-            keys.into_iter().filter_map(|k| self.cache.remove(&k).map(|c| (k, c))).collect()
+            let keys: Vec<Key> = self
+                .cache
+                .keys()
+                .filter(|(_, ty)| keep.contains(*ty))
+                .copied()
+                .collect();
+            keys.into_iter()
+                .filter_map(|k| self.cache.remove(&k).map(|c| (k, c)))
+                .collect()
         };
         self.invalidate(module, event);
         for (k, c) in kept {

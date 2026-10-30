@@ -3,14 +3,11 @@
 use std::sync::Arc;
 
 use super::{Builder, Ty};
-use crate::{
-    lexer::lex::TokenizedBuffer,
-    parser::ir::context::Context,
-};
 use crate::parser::ir::{
     ids::AttrId,
     types::{AggKind, Field, FloatKind, Type, TypeSig},
 };
+use crate::{lexer::lex::TokenizedBuffer, parser::ir::context::Context};
 
 pub use crate::parser::ir::types::{Dim, VecDim};
 
@@ -28,7 +25,11 @@ impl IntoDim for Dim {
 
 impl IntoDim for i64 {
     fn into_dim(self) -> Dim {
-        if self < 0 { Dim::Dynamic } else { Dim::Fixed(self as u64) }
+        if self < 0 {
+            Dim::Dynamic
+        } else {
+            Dim::Fixed(self as u64)
+        }
     }
 }
 
@@ -56,13 +57,28 @@ pub enum TyKind {
     Int(u32),
     Float(FloatKind),
     Index,
-    Vector { elem: Ty, dims: Vec<VecDim> },
-    Tensor { elem: Ty, dims: Vec<Dim> },
-    Memref { elem: Ty, dims: Vec<Dim> },
-    Unranked { memref: bool, elem: Ty },
+    Vector {
+        elem: Ty,
+        dims: Vec<VecDim>,
+    },
+    Tensor {
+        elem: Ty,
+        dims: Vec<Dim>,
+    },
+    Memref {
+        elem: Ty,
+        dims: Vec<Dim>,
+    },
+    Unranked {
+        memref: bool,
+        elem: Ty,
+    },
     Complex(Ty),
     Tuple(Vec<Ty>),
-    Func { inputs: Vec<Ty>, outputs: Vec<Ty> },
+    Func {
+        inputs: Vec<Ty>,
+        outputs: Vec<Ty>,
+    },
     Struct(Vec<(String, Ty)>),
     Union(Vec<(String, Ty)>),
     /// A parameter of a generic function.
@@ -144,7 +160,10 @@ impl Types {
 
     /// `vector<4x[8]xf32>`
     pub fn vector(&self, dims: &[VecDim], elem: Ty) -> Ty {
-        self.intern(Type::Vector { elem: elem.0, dims: dims.iter().copied().collect() })
+        self.intern(Type::Vector {
+            elem: elem.0,
+            dims: dims.iter().copied().collect(),
+        })
     }
 
     /// `tensor<4x?xf32>`: `b.tensor(&[4, -1], f32)`.
@@ -167,12 +186,18 @@ impl Types {
 
     /// `tensor<*xf32>`
     pub fn unranked_tensor(&self, elem: Ty) -> Ty {
-        self.intern(Type::Unranked { memref: false, elem: elem.0 })
+        self.intern(Type::Unranked {
+            memref: false,
+            elem: elem.0,
+        })
     }
 
     /// `memref<*xf32>`
     pub fn unranked_memref(&self, elem: Ty) -> Ty {
-        self.intern(Type::Unranked { memref: true, elem: elem.0 })
+        self.intern(Type::Unranked {
+            memref: true,
+            elem: elem.0,
+        })
     }
 
     // MARK: Compound
@@ -206,10 +231,22 @@ impl Types {
             Type::Integer(bits) => TyKind::Int(*bits),
             Type::Float(kind) => TyKind::Float(*kind),
             Type::Index => TyKind::Index,
-            Type::Vector { elem, dims } => TyKind::Vector { elem: wrap(*elem), dims: dims.to_vec() },
-            Type::Tensor { elem, dims, .. } => TyKind::Tensor { elem: wrap(*elem), dims: dims.to_vec() },
-            Type::Memref { elem, dims, .. } => TyKind::Memref { elem: wrap(*elem), dims: dims.to_vec() },
-            Type::Unranked { memref, elem } => TyKind::Unranked { memref: *memref, elem: wrap(*elem) },
+            Type::Vector { elem, dims } => TyKind::Vector {
+                elem: wrap(*elem),
+                dims: dims.to_vec(),
+            },
+            Type::Tensor { elem, dims, .. } => TyKind::Tensor {
+                elem: wrap(*elem),
+                dims: dims.to_vec(),
+            },
+            Type::Memref { elem, dims, .. } => TyKind::Memref {
+                elem: wrap(*elem),
+                dims: dims.to_vec(),
+            },
+            Type::Unranked { memref, elem } => TyKind::Unranked {
+                memref: *memref,
+                elem: wrap(*elem),
+            },
             Type::Complex(elem) => TyKind::Complex(wrap(*elem)),
             Type::Tuple(elems) => TyKind::Tuple(elems.iter().map(|t| wrap(*t)).collect()),
             Type::Func(sig) => TyKind::Func {
@@ -219,7 +256,16 @@ impl Types {
             Type::Aggregate { kind, fields } => {
                 let fields = fields
                     .iter()
-                    .map(|f| (self.buf.value_store.string_literals_ref().get(f.name).to_owned(), wrap(f.ty)))
+                    .map(|f| {
+                        (
+                            self.buf
+                                .value_store
+                                .string_literals_ref()
+                                .get(f.name)
+                                .to_owned(),
+                            wrap(f.ty),
+                        )
+                    })
                     .collect();
                 match kind {
                     AggKind::Struct => TyKind::Struct(fields),
@@ -290,17 +336,25 @@ impl Builder {
         self.aggregate(AggKind::Union, fields, std::panic::Location::caller())
     }
 
-    fn aggregate(&mut self, kind: AggKind, fields: &[(&str, Ty)], at: &'static std::panic::Location<'static>) -> Ty {
+    fn aggregate(
+        &mut self,
+        kind: AggKind,
+        fields: &[(&str, Ty)],
+        at: &'static std::panic::Location<'static>,
+    ) -> Ty {
         let mut out: smallvec::SmallVec<[Field; 3]> = smallvec::SmallVec::new();
         for &(name, ty) in fields {
             let name = self.module.intern_string(name);
             if out.iter().any(|f| f.name == name) {
-                self.fail(None, format!("field `{}` is declared twice", self.module.get_string(name)), at);
+                self.fail(
+                    None,
+                    format!("field `{}` is declared twice", self.module.get_string(name)),
+                    at,
+                );
                 continue;
             }
             out.push(Field { name, ty: ty.0 });
         }
         self.types.intern(Type::Aggregate { kind, fields: out })
     }
-
 }

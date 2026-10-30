@@ -15,7 +15,8 @@
 
 use ahash::AHashMap;
 use dark_lang_diagnostics::errors::diganostic_error::{
-    AsmBoundTwice, AsmCannotClobber, AsmClassMissing, AsmNotPrefix, AsmNotRegister, AsmUndeclaredVirtual, AsmUnknownClass,
+    AsmBoundTwice, AsmCannotClobber, AsmClassMissing, AsmNotPrefix, AsmNotRegister,
+    AsmUndeclaredVirtual, AsmUnknownClass,
 };
 
 use crate::parser::{
@@ -34,32 +35,48 @@ use super::verify::{BINDING_SYNTAX, SPECIAL_CLOBBERS, binding, has_attr, list_at
 /// The register syntax of the architecture, for the help of a message about a register.
 fn register_syntax(arch: &dyn AsmArch) -> &'static str {
     match arch.name() {
-        "ptx" => "PTX registers start with `%`: `%r1`, `%rd2`, `%p0`, `%tid.x`; or declare a virtual one with a class: `ins(f32 $a = %a)`",
-        "amdgcn" => "AMDGPU registers are `v0`, `s7`, `a3`, ranges like `v[0:3]`, and `vcc`, `exec`, `m0`",
+        "ptx" => {
+            "PTX registers start with `%`: `%r1`, `%rd2`, `%p0`, `%tid.x`; or declare a virtual one with a class: `ins(f32 $a = %a)`"
+        }
+        "amdgcn" => {
+            "AMDGPU registers are `v0`, `s7`, `a3`, ranges like `v[0:3]`, and `vcc`, `exec`, `m0`"
+        }
         _ => "write a register of the architecture, or declare a virtual one with a class",
     }
 }
 
 /// Checks `ins(...)` and `outs(...)`; returns the virtual registers they declare.
-pub(super) fn check_bindings<'m>(cx: &VerifyCx<'m>, block: OpId, arch: &dyn AsmArch) -> AHashMap<&'static str, ()> {
+pub(super) fn check_bindings<'m>(
+    cx: &VerifyCx<'m>,
+    block: OpId,
+    arch: &dyn AsmArch,
+) -> AHashMap<&'static str, ()> {
     let mut virtuals = AHashMap::new();
     let mut bound_inputs: Vec<&str> = Vec::new();
     for (key, is_input) in [("inputs", true), ("outputs", false)] {
         for entry in list_attr(cx, block, key).unwrap_or(&[]) {
-            let Some((reg, class)) = binding(cx, entry) else { continue };
+            let Some((reg, class)) = binding(cx, entry) else {
+                continue;
+            };
             if let Some(name) = reg.strip_prefix('$') {
                 match class {
                     None => report_diag(
                         cx,
                         block,
                         Severity::Error,
-                        with_detail(AsmClassMissing::diag(&format!("${name}")), format!("a class such as `{}`", class_example(arch))),
+                        with_detail(
+                            AsmClassMissing::diag(&format!("${name}")),
+                            format!("a class such as `{}`", class_example(arch)),
+                        ),
                     ),
                     Some(word) if !arch.is_reg_class(word) => report_diag(
                         cx,
                         block,
                         Severity::Error,
-                        with_detail(AsmUnknownClass::diag(word), format!("write a class such as `{}`", class_example(arch))),
+                        with_detail(
+                            AsmUnknownClass::diag(word),
+                            format!("write a class such as `{}`", class_example(arch)),
+                        ),
                     ),
                     Some(_) => {}
                 }
@@ -68,12 +85,22 @@ pub(super) fn check_bindings<'m>(cx: &VerifyCx<'m>, block: OpId, arch: &dyn AsmA
                 }
             } else {
                 if !arch.is_register(reg) {
-                    report_diag(cx, block, Severity::Error, with_detail(AsmNotRegister::diag(reg), register_syntax(arch)));
+                    report_diag(
+                        cx,
+                        block,
+                        Severity::Error,
+                        with_detail(AsmNotRegister::diag(reg), register_syntax(arch)),
+                    );
                     continue;
                 }
                 if is_input {
                     if bound_inputs.contains(&reg) {
-                        report_diag(cx, block, Severity::Error, with_detail(AsmBoundTwice::diag(reg), BINDING_SYNTAX));
+                        report_diag(
+                            cx,
+                            block,
+                            Severity::Error,
+                            with_detail(AsmBoundTwice::diag(reg), BINDING_SYNTAX),
+                        );
                     }
                     bound_inputs.push(reg);
                 }
@@ -93,26 +120,54 @@ fn class_example(arch: &dyn AsmArch) -> &'static str {
 
 pub(super) fn check_clobbers(cx: &VerifyCx<'_>, block: OpId, arch: &dyn AsmArch) {
     for entry in list_attr(cx, block, "clobbers").unwrap_or(&[]) {
-        let AttrValue::Str(name, _) = entry else { continue };
+        let AttrValue::Str(name, _) = entry else {
+            continue;
+        };
         let name = cx.module().get_string(*name);
-        if !arch.is_register(name) && !SPECIAL_CLOBBERS.contains(&name.to_ascii_lowercase().as_str()) {
-            let diag = with_detail(AsmCannotClobber::diag(name), format!("{}; the specials are {}", register_syntax(arch), SPECIAL_CLOBBERS.join(", ")));
+        if !arch.is_register(name)
+            && !SPECIAL_CLOBBERS.contains(&name.to_ascii_lowercase().as_str())
+        {
+            let diag = with_detail(
+                AsmCannotClobber::diag(name),
+                format!(
+                    "{}; the specials are {}",
+                    register_syntax(arch),
+                    SPECIAL_CLOBBERS.join(", ")
+                ),
+            );
             report_diag(cx, block, Severity::Error, diag);
         }
     }
 }
 
-fn check_register(cx: &VerifyCx<'_>, inst: OpId, name: &str, arch: &dyn AsmArch, virtuals: &AHashMap<&'static str, ()>) {
+fn check_register(
+    cx: &VerifyCx<'_>,
+    inst: OpId,
+    name: &str,
+    arch: &dyn AsmArch,
+    virtuals: &AHashMap<&'static str, ()>,
+) {
     if name.starts_with('$') {
         if !virtuals.contains_key(name) {
             report_diag(cx, inst, Severity::Error, AsmUndeclaredVirtual::diag(name));
         }
     } else if !arch.is_register(name) {
-        report_diag(cx, inst, Severity::Error, with_detail(AsmNotRegister::diag(name), register_syntax(arch)));
+        report_diag(
+            cx,
+            inst,
+            Severity::Error,
+            with_detail(AsmNotRegister::diag(name), register_syntax(arch)),
+        );
     }
 }
 
-fn check_memory(cx: &VerifyCx<'_>, inst: OpId, mem: &AsmMem, arch: &dyn AsmArch, virtuals: &AHashMap<&'static str, ()>) {
+fn check_memory(
+    cx: &VerifyCx<'_>,
+    inst: OpId,
+    mem: &AsmMem,
+    arch: &dyn AsmArch,
+    virtuals: &AHashMap<&'static str, ()>,
+) {
     for term in &mem.terms {
         let id = match term {
             AsmMemTerm::Reg { name, .. } => Some(*name),
@@ -125,9 +180,16 @@ fn check_memory(cx: &VerifyCx<'_>, inst: OpId, mem: &AsmMem, arch: &dyn AsmArch,
     }
 }
 
-pub(super) fn check_instruction(cx: &VerifyCx<'_>, inst: OpId, arch: &dyn AsmArch, virtuals: &AHashMap<&'static str, ()>) {
+pub(super) fn check_instruction(
+    cx: &VerifyCx<'_>,
+    inst: OpId,
+    arch: &dyn AsmArch,
+    virtuals: &AHashMap<&'static str, ()>,
+) {
     let module = cx.module();
-    let Some(written) = str_attr(cx, inst, "mnemonic") else { return };
+    let Some(written) = str_attr(cx, inst, "mnemonic") else {
+        return;
+    };
 
     if let Some(mut problem) = arch.mnemonic_problem(written) {
         let known = arch.known_opcodes();
@@ -147,14 +209,25 @@ pub(super) fn check_instruction(cx: &VerifyCx<'_>, inst: OpId, arch: &dyn AsmArc
         if let AttrValue::Str(p, _) = prefix {
             let p = module.get_string(*p);
             if !arch.is_prefix(p) {
-                report_diag(cx, inst, Severity::Error, with_detail(AsmNotPrefix::diag(p), "this architecture has no instruction prefixes"));
+                report_diag(
+                    cx,
+                    inst,
+                    Severity::Error,
+                    with_detail(
+                        AsmNotPrefix::diag(p),
+                        "this architecture has no instruction prefixes",
+                    ),
+                );
             }
         }
     }
 
     let payload = module.op(inst).payload;
     let operands: &[AsmOperand] = if payload.is_valid() {
-        module.asm_operands.get(payload.to_u32s().0 as usize).map_or(&[], |b| &b[..])
+        module
+            .asm_operands
+            .get(payload.to_u32s().0 as usize)
+            .map_or(&[], |b| &b[..])
     } else {
         &[]
     };
@@ -165,17 +238,24 @@ pub(super) fn check_instruction(cx: &VerifyCx<'_>, inst: OpId, arch: &dyn AsmArc
             AsmOperand::Imm { .. } => AsmArg::Int,
             AsmOperand::Real { .. } => AsmArg::Real,
             AsmOperand::Str(..) => AsmArg::Str,
-            AsmOperand::Label(id, _) | AsmOperand::SymbolicImm(id) => AsmArg::Word(module.get_ident(*id)),
-            AsmOperand::SymbolRef(path) if path.len() == 1 => AsmArg::Word(module.get_ident(path[0].0)),
+            AsmOperand::Label(id, _) | AsmOperand::SymbolicImm(id) => {
+                AsmArg::Word(module.get_ident(*id))
+            }
+            AsmOperand::SymbolRef(path) if path.len() == 1 => {
+                AsmArg::Word(module.get_ident(path[0].0))
+            }
             _ => AsmArg::Other,
         })
         .collect();
-    if let Some(problem) = arch.operand_problem(written, &args, has_attr(cx, inst, "result_first")) {
+    if let Some(problem) = arch.operand_problem(written, &args, has_attr(cx, inst, "result_first"))
+    {
         report_diag(cx, inst, Severity::Error, problem);
     }
     for operand in operands {
         match operand {
-            AsmOperand::Reg(id, _) => check_register(cx, inst, module.get_ident(*id), arch, virtuals),
+            AsmOperand::Reg(id, _) => {
+                check_register(cx, inst, module.get_ident(*id), arch, virtuals)
+            }
             AsmOperand::RegList(regs) => {
                 for (id, _) in regs {
                     check_register(cx, inst, module.get_ident(*id), arch, virtuals);
@@ -193,7 +273,10 @@ fn block_inst<'m>(cx: &VerifyCx<'m>, inst: OpId) -> Option<BlockInst<'m>> {
     let mnemonic = str_attr(cx, inst, "mnemonic")?;
     let payload = module.op(inst).payload;
     let operands: &[AsmOperand] = if payload.is_valid() {
-        module.asm_operands.get(payload.to_u32s().0 as usize).map_or(&[], |b| &b[..])
+        module
+            .asm_operands
+            .get(payload.to_u32s().0 as usize)
+            .map_or(&[], |b| &b[..])
     } else {
         &[]
     };
@@ -204,16 +287,29 @@ fn block_inst<'m>(cx: &VerifyCx<'m>, inst: OpId) -> Option<BlockInst<'m>> {
             AsmOperand::Imm { .. } => AsmArg::Int,
             AsmOperand::Real { .. } => AsmArg::Real,
             AsmOperand::Str(..) => AsmArg::Str,
-            AsmOperand::Label(id, _) | AsmOperand::SymbolicImm(id) => AsmArg::Word(module.get_ident(*id)),
-            AsmOperand::SymbolRef(path) if path.len() == 1 => AsmArg::Word(module.get_ident(path[0].0)),
+            AsmOperand::Label(id, _) | AsmOperand::SymbolicImm(id) => {
+                AsmArg::Word(module.get_ident(*id))
+            }
+            AsmOperand::SymbolRef(path) if path.len() == 1 => {
+                AsmArg::Word(module.get_ident(path[0].0))
+            }
             _ => AsmArg::Other,
         })
         .collect();
-    Some(BlockInst { mnemonic, args, result_first: has_attr(cx, inst, "result_first") })
+    Some(BlockInst {
+        mnemonic,
+        args,
+        result_first: has_attr(cx, inst, "result_first"),
+    })
 }
 
 /// The checks of the architecture that need the whole block: every instruction in program order.
-pub(super) fn check_block(cx: &VerifyCx<'_>, block: OpId, arch: &dyn AsmArch, region: crate::parser::ir::ids::RegionId) {
+pub(super) fn check_block(
+    cx: &VerifyCx<'_>,
+    block: OpId,
+    arch: &dyn AsmArch,
+    region: crate::parser::ir::ids::RegionId,
+) {
     let module = cx.module();
     let mut ops = Vec::new();
     let mut insts = Vec::new();
@@ -228,12 +324,23 @@ pub(super) fn check_block(cx: &VerifyCx<'_>, block: OpId, arch: &dyn AsmArch, re
         }
     }
     let names = |key: &str| -> Vec<&'static str> {
-        list_attr(cx, block, key).unwrap_or(&[]).iter().filter_map(|entry| binding(cx, entry).map(|(reg, _)| reg)).collect()
+        list_attr(cx, block, key)
+            .unwrap_or(&[])
+            .iter()
+            .filter_map(|entry| binding(cx, entry).map(|(reg, _)| reg))
+            .collect()
     };
     let (inputs, outputs) = (names("inputs"), names("outputs"));
     for problem in arch.block_problems(&insts, &inputs, &outputs) {
-        let at = problem.inst.and_then(|i| ops.get(i).copied()).unwrap_or(block);
-        let severity = if problem.error { Severity::Error } else { Severity::Warning };
+        let at = problem
+            .inst
+            .and_then(|i| ops.get(i).copied())
+            .unwrap_or(block);
+        let severity = if problem.error {
+            Severity::Error
+        } else {
+            Severity::Warning
+        };
         report_diag(cx, at, severity, problem.message);
     }
 }

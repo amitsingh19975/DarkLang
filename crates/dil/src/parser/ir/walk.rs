@@ -57,7 +57,10 @@ pub fn fold<A: Send>(
         walk(module, &direct, &mut first, &visit);
         return vec![first];
     }
-    let chunk = direct.len().div_ceil(rayon::current_num_threads() * 4).max(256);
+    let chunk = direct
+        .len()
+        .div_ceil(rayon::current_num_threads() * 4)
+        .max(256);
     let mut parts: Vec<A> = direct
         .par_chunks(chunk)
         .map(|run| {
@@ -72,8 +75,15 @@ pub fn fold<A: Send>(
 
 /// `visit` called on every op under `root` in program order (`root` itself first, if
 /// `include_root`), each call pushing what it wants kept on the output.
-pub fn collect<T: Send>(module: &Module, root: OpId, include_root: bool, visit: impl Fn(OpId, &mut Vec<T>) + Sync) -> Vec<T> {
-    let parts = fold(module, root, include_root, Vec::new, |out, op| visit(op, out));
+pub fn collect<T: Send>(
+    module: &Module,
+    root: OpId,
+    include_root: bool,
+    visit: impl Fn(OpId, &mut Vec<T>) + Sync,
+) -> Vec<T> {
+    let parts = fold(module, root, include_root, Vec::new, |out, op| {
+        visit(op, out)
+    });
     let mut out = Vec::with_capacity(parts.iter().map(Vec::len).sum());
     for part in parts {
         out.extend(part);

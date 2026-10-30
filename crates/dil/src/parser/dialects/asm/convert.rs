@@ -114,7 +114,10 @@ fn block(cx: &mut OpConv) {
                     .find(|&n| {
                         matches!(
                             cx.kind(n),
-                            NodeKind::BuiltinType | NodeKind::Type | NodeKind::TypeRef | NodeKind::FuncType
+                            NodeKind::BuiltinType
+                                | NodeKind::Type
+                                | NodeKind::TypeRef
+                                | NodeKind::FuncType
                         )
                     })
                     .map(|n| cx.ty(n))
@@ -146,7 +149,11 @@ fn block(cx: &mut OpConv) {
             .collect();
         let list = str_list(cx, &regs);
         cx.set_attr("clobbers", list);
-        if cx.tokens_of(clobbers).iter().any(|&t| cx.token_text(t) == "exact") {
+        if cx
+            .tokens_of(clobbers)
+            .iter()
+            .any(|&t| cx.token_text(t) == "exact")
+        {
             let unit = cx.intern_attr(AttrValue::Unit(NO_SPAN));
             cx.set_attr("exact_clobbers", unit);
         }
@@ -273,7 +280,10 @@ fn directive(cx: &mut OpConv, block: BlockId, item: NodeId) {
     let mut operands = Vec::new();
     let mut comma = false;
     if let Some(list) = cx.find_in(item, NodeKind::OperandList) {
-        comma = cx.tokens_of(list).iter().any(|&t| cx.token_kind(t) == IrTokenKind::Comma);
+        comma = cx
+            .tokens_of(list)
+            .iter()
+            .any(|&t| cx.token_kind(t) == IrTokenKind::Comma);
         for o in cx.children(list) {
             if let Some(op) = operand(cx, o) {
                 operands.push(op);
@@ -357,7 +367,9 @@ fn literal(cx: &mut OpConv, node: NodeId) -> Option<AsmOperand> {
                     span: NO_SPAN,
                 });
             }
-            IrTokenKind::StringLiteral => return Some(AsmOperand::Str(cx.string_literal(t), NO_SPAN)),
+            IrTokenKind::StringLiteral => {
+                return Some(AsmOperand::Str(cx.string_literal(t), NO_SPAN));
+            }
             _ => {
                 let at = cx.loc_of(node);
                 cx.unsupported(at, "this literal in assembly");
@@ -368,10 +380,19 @@ fn literal(cx: &mut OpConv, node: NodeId) -> Option<AsmOperand> {
     None
 }
 
-fn shift(cx: &mut OpConv, node: NodeId) -> Option<(dark_lang_common::value_store::IdentifierId, Option<dark_lang_common::value_store::IntId>, bool)> {
+fn shift(
+    cx: &mut OpConv,
+    node: NodeId,
+) -> Option<(
+    dark_lang_common::value_store::IdentifierId,
+    Option<dark_lang_common::value_store::IntId>,
+    bool,
+)> {
     let tokens = cx.tokens_of(node);
     let kind = cx.ident(&cx.token_text(*tokens.first()?));
-    let hash = tokens.iter().any(|&t| cx.token_kind(t) == IrTokenKind::Hash);
+    let hash = tokens
+        .iter()
+        .any(|&t| cx.token_kind(t) == IrTokenKind::Hash);
     let amount = tokens
         .iter()
         .find(|&&t| cx.token_kind(t) == IrTokenKind::IntLiteral)
@@ -395,7 +416,12 @@ fn operand(cx: &mut OpConv, node: NodeId) -> Option<AsmOperand> {
         NodeKind::AsmSymImm => AsmOperand::SymbolicImm(cx.ident(&cx.text_of(node))),
         NodeKind::AsmShift => {
             let (kind, amount, hash) = shift(cx, node)?;
-            AsmOperand::Shift { kind, amount, hash, span: NO_SPAN }
+            AsmOperand::Shift {
+                kind,
+                amount,
+                hash,
+                span: NO_SPAN,
+            }
         }
         NodeKind::AsmMemAddr => AsmOperand::Mem(Box::new(mem(cx, node)?)),
         NodeKind::SymboldRef => {
@@ -420,7 +446,8 @@ fn operand(cx: &mut OpConv, node: NodeId) -> Option<AsmOperand> {
 /// `[x0, #8]!`, `[rbx + rcx*4 + 8] : i64`, `8(a1)`.
 fn mem(cx: &mut OpConv, node: NodeId) -> Option<AsmMem> {
     let items = cx.items_of(node);
-    let bracketed = matches!(items.first(), Some(Item::Token(t)) if cx.token_kind(*t) == IrTokenKind::LBracket);
+    let bracketed =
+        matches!(items.first(), Some(Item::Token(t)) if cx.token_kind(*t) == IrTokenKind::LBracket);
     let mut m = AsmMem {
         ty: TypeId::INVALID,
         terms: SmallVec::new(),
@@ -458,7 +485,13 @@ fn mem(cx: &mut OpConv, node: NodeId) -> Option<AsmMem> {
 }
 
 /// One component of a memory operand, flattening `a + b*4 - 8`.
-fn term(cx: &mut OpConv, node: NodeId, neg: bool, comma: bool, out: &mut SmallVec<[AsmMemTerm; 3]>) -> Option<()> {
+fn term(
+    cx: &mut OpConv,
+    node: NodeId,
+    neg: bool,
+    comma: bool,
+    out: &mut SmallVec<[AsmMemTerm; 3]>,
+) -> Option<()> {
     match cx.kind(node) {
         NodeKind::RegName => out.push(AsmMemTerm::Reg {
             name: cx.ident(&cx.text_of(node)),
@@ -467,7 +500,9 @@ fn term(cx: &mut OpConv, node: NodeId, neg: bool, comma: bool, out: &mut SmallVe
             span: NO_SPAN,
         }),
         NodeKind::Literal => match literal(cx, node)? {
-            AsmOperand::Imm { id, neg: n, hash, .. } => out.push(AsmMemTerm::Imm {
+            AsmOperand::Imm {
+                id, neg: n, hash, ..
+            } => out.push(AsmMemTerm::Imm {
                 value: id,
                 neg: neg ^ n,
                 hash,
@@ -482,7 +517,12 @@ fn term(cx: &mut OpConv, node: NodeId, neg: bool, comma: bool, out: &mut SmallVe
         },
         NodeKind::AsmShift => {
             let (kind, amount, hash) = shift(cx, node)?;
-            out.push(AsmMemTerm::Shift { kind, amount, hash, span: NO_SPAN });
+            out.push(AsmMemTerm::Shift {
+                kind,
+                amount,
+                hash,
+                span: NO_SPAN,
+            });
         }
         NodeKind::Name => out.push(AsmMemTerm::Symbol {
             name: cx.ident(&cx.text_of(node)),
@@ -506,7 +546,9 @@ fn term(cx: &mut OpConv, node: NodeId, neg: bool, comma: bool, out: &mut SmallVe
                     _ => None,
                 })
                 .collect();
-            let [lhs, rhs] = nodes.as_slice() else { return None };
+            let [lhs, rhs] = nodes.as_slice() else {
+                return None;
+            };
             match operator.as_str() {
                 "+" => {
                     term(cx, *lhs, neg, comma, out)?;
@@ -527,7 +569,9 @@ fn term(cx: &mut OpConv, node: NodeId, neg: bool, comma: bool, out: &mut SmallVe
                             return None;
                         }
                     };
-                    let AsmOperand::Imm { id, .. } = literal(cx, scale)? else { return None };
+                    let AsmOperand::Imm { id, .. } = literal(cx, scale)? else {
+                        return None;
+                    };
                     out.push(AsmMemTerm::Scaled {
                         reg: cx.ident(&cx.text_of(reg)),
                         scale: id,

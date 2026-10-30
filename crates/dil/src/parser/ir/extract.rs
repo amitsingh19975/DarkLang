@@ -28,7 +28,11 @@ struct Maps {
 }
 
 fn span(src: &Module, dst: &mut Module, index: TokenSpanIndex) -> TokenSpanIndex {
-    if index.is_valid() { dst.intern_token_span(src.get_token_span(index)) } else { index }
+    if index.is_valid() {
+        dst.intern_token_span(src.get_token_span(index))
+    } else {
+        index
+    }
 }
 
 impl Module {
@@ -60,7 +64,13 @@ impl Module {
             for &r in &self.op(op).regions {
                 let old = self.region(r);
                 let ret_span = span(self, dst, old.ret_span);
-                let nr = dst.add_region(Region { blocks: smallvec![], kind: old.kind, parent: new, params: Vec::new(), ret_span });
+                let nr = dst.add_region(Region {
+                    blocks: smallvec![],
+                    kind: old.kind,
+                    parent: new,
+                    params: Vec::new(),
+                    ret_span,
+                });
                 maps.regions.insert(r, nr);
                 for p in &old.params {
                     let value = self.copy_value(dst, p.value, self.value(p.value).def);
@@ -82,7 +92,14 @@ impl Module {
                     maps.blocks.insert(b, nb);
                     dst.region_mut(nr).blocks.push(nb);
                     for (i, &arg) in ob.args.iter().enumerate() {
-                        let value = self.copy_value(dst, arg, ValueDef::BlockArg { block: nb, index: i as u32 });
+                        let value = self.copy_value(
+                            dst,
+                            arg,
+                            ValueDef::BlockArg {
+                                block: nb,
+                                index: i as u32,
+                            },
+                        );
                         maps.values.insert(arg, value);
                         dst.block_mut(nb).args.push(value);
                     }
@@ -100,7 +117,10 @@ impl Module {
             let operands: Vec<Use> = old
                 .operands
                 .iter()
-                .map(|u| Use { value: maps.values.get(&u.value).copied().unwrap_or(u.value), span: span(self, dst, u.span) })
+                .map(|u| Use {
+                    value: maps.values.get(&u.value).copied().unwrap_or(u.value),
+                    span: span(self, dst, u.span),
+                })
                 .collect();
             let successors: Vec<Successor> = old
                 .successors
@@ -110,7 +130,10 @@ impl Module {
                     args: s
                         .args
                         .iter()
-                        .map(|u| Use { value: maps.values.get(&u.value).copied().unwrap_or(u.value), span: span(self, dst, u.span) })
+                        .map(|u| Use {
+                            value: maps.values.get(&u.value).copied().unwrap_or(u.value),
+                            span: span(self, dst, u.span),
+                        })
                         .collect(),
                     span: span(self, dst, s.span),
                 })
@@ -159,7 +182,13 @@ impl Module {
         let old = self.value(v);
         let ty_span = span(self, dst, old.ty_span);
         let name_span = span(self, dst, old.name_span);
-        dst.add_value(Value { ty: old.ty, ty_span, def, name: old.name, name_span })
+        dst.add_value(Value {
+            ty: old.ty,
+            ty_span,
+            def,
+            name: old.name,
+            name_span,
+        })
     }
 }
 
@@ -186,16 +215,24 @@ mod tests {
     #[test]
     fn a_copied_function_prints_as_the_original() {
         let src = "func.func @f(%a: i32, %b: i32) -> i32 {\n %c = arith.addi %a, %b : i32\n cf.cond_br %c0, ^x(%c : i32), ^y\n^x(%v: i32):\n func.return %v : i32\n^y:\n func.return %a : i32\n}";
-        let src = src.replace("%c0", "%t").replace("(%a: i32, %b: i32)", "(%a: i32, %b: i32, %t: i1)");
+        let src = src
+            .replace("%c0", "%t")
+            .replace("(%a: i32, %b: i32)", "(%a: i32, %b: i32, %t: i1)");
         let c = run(&src);
         assert!(!c.has_error, "{}", c.diagnostics);
-        let mut sub = Module::new(c.module.buf.clone(), c.module.loc_reg.clone(), c.module.target.triple.clone());
+        let mut sub = Module::new(
+            c.module.buf.clone(),
+            c.module.loc_reg.clone(),
+            c.module.target.triple.clone(),
+        );
         let f = functions(&c.module)[0];
         let copy = c.module.copy_subtree_to(&mut sub, f);
         let block = sub.module_block();
         sub.append_op(block, copy);
         let mut text = String::new();
-        crate::parser::ir::dumper::Writer::new(&mut text).write_module(&c.ctx, &sub).unwrap();
+        crate::parser::ir::dumper::Writer::new(&mut text)
+            .write_module(&c.ctx, &sub)
+            .unwrap();
         assert_eq!(text, c.text, "the copy differs");
     }
 
@@ -211,7 +248,10 @@ mod tests {
         // the baseline: simplify over the whole module
         let mut base = run(&src);
         let t = Instant::now();
-        PassManager::new().add(simplify()).run(&base.ctx, &mut base.module, &consumer, &codes).unwrap();
+        PassManager::new()
+            .add(simplify())
+            .run(&base.ctx, &mut base.module, &consumer, &codes)
+            .unwrap();
         let sequential = t.elapsed();
         drop(base);
 
@@ -223,7 +263,11 @@ mod tests {
         let mut subs: Vec<(Module, Vec<OpId>)> = funcs
             .par_chunks(chunk)
             .map(|fs| {
-                let mut sub = Module::new(c.module.buf.clone(), c.module.loc_reg.clone(), c.module.target.triple.clone());
+                let mut sub = Module::new(
+                    c.module.buf.clone(),
+                    c.module.loc_reg.clone(),
+                    c.module.target.triple.clone(),
+                );
                 sub.target = c.module.target.clone();
                 let block = sub.module_block();
                 let copies = fs
@@ -241,7 +285,10 @@ mod tests {
 
         let t = Instant::now();
         subs.par_iter_mut().for_each(|(sub, _)| {
-            PassManager::new().add(simplify()).run(&c.ctx, sub, &consumer, &codes).unwrap();
+            PassManager::new()
+                .add(simplify())
+                .run(&c.ctx, sub, &consumer, &codes)
+                .unwrap();
         });
         let parallel = t.elapsed();
 
@@ -264,7 +311,9 @@ mod tests {
         }
         let copy_back = t.elapsed();
         let merge = removal + copy_back;
-        eprintln!(" merge: removing the old functions {removal:?}, copying the new ones back {copy_back:?}");
+        eprintln!(
+            " merge: removing the old functions {removal:?}, copying the new ones back {copy_back:?}"
+        );
         eprintln!(
             "{} functions, {} chunks\n sequential simplify   {sequential:?}\n extract (parallel)    {extract:?}\n simplify (parallel)   {parallel:?}\n merge (sequential)    {merge:?}\n extract+simplify+merge {:?}",
             total,

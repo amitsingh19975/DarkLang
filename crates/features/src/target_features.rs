@@ -34,7 +34,10 @@ pub fn table_of(arch: CpuArch) -> Option<&'static Table> {
 
 /// The processor `name` of a table: the sorted indexes of the features it enables.
 fn processor(table: &'static Table, name: &str) -> Option<&'static [u16]> {
-    let at = table.cpus.binary_search_by(|(known, _)| (*known).cmp(name)).ok()?;
+    let at = table
+        .cpus
+        .binary_search_by(|(known, _)| (*known).cmp(name))
+        .ok()?;
     Some(table.cpus[at].1)
 }
 
@@ -56,7 +59,10 @@ fn generic(arch: CpuArch, table: &'static Table) -> &'static [u16] {
         LoongArch32 => &["generic-la32", "generic"],
         _ => &[],
     };
-    names.iter().find_map(|name| processor(table, name)).unwrap_or(&[])
+    names
+        .iter()
+        .find_map(|name| processor(table, name))
+        .unwrap_or(&[])
 }
 
 /// The index of the feature `query` in the table: its spelling, or one of the usual others
@@ -85,27 +91,39 @@ fn find_feature(table: &'static Table, query: &str) -> Option<u16> {
 pub fn core_has(arch: CpuArch, cpu: &str, feature: &str) -> Option<bool> {
     let table = table_of(arch)?;
     let index = find_feature(table, feature)?;
-    let set = processor(table, cpu).filter(|_| cpu != "generic").unwrap_or_else(|| generic(arch, table));
+    let set = processor(table, cpu)
+        .filter(|_| cpu != "generic")
+        .unwrap_or_else(|| generic(arch, table));
     Some(set.binary_search(&index).is_ok())
 }
 
 /// The names of the processors LLVM has for the architecture, sorted.
 pub fn cpu_names(arch: CpuArch) -> Vec<&'static str> {
-    table_of(arch).map(|table| table.cpus.iter().map(|(name, _)| *name).collect()).unwrap_or_default()
+    table_of(arch)
+        .map(|table| table.cpus.iter().map(|(name, _)| *name).collect())
+        .unwrap_or_default()
 }
 
 /// The processors of the architecture that enable every one of `features`, the ones with the
 /// fewest features first (the oldest, plainest cores that have them).
 pub fn cores_with(arch: CpuArch, features: &[&str]) -> Vec<&'static str> {
-    let Some(table) = table_of(arch) else { return Vec::new() };
-    let wanted: Vec<u16> = match features.iter().map(|f| find_feature(table, f)).collect::<Option<Vec<_>>>() {
+    let Some(table) = table_of(arch) else {
+        return Vec::new();
+    };
+    let wanted: Vec<u16> = match features
+        .iter()
+        .map(|f| find_feature(table, f))
+        .collect::<Option<Vec<_>>>()
+    {
         Some(indexes) => indexes,
         None => return Vec::new(),
     };
     let mut found: Vec<(&'static str, usize)> = table
         .cpus
         .iter()
-        .filter(|(name, set)| !name.contains("generic") && wanted.iter().all(|i| set.binary_search(i).is_ok()))
+        .filter(|(name, set)| {
+            !name.contains("generic") && wanted.iter().all(|i| set.binary_search(i).is_ok())
+        })
         .map(|(name, set)| (*name, set.len()))
         .collect();
     found.sort_by_key(|(_, size)| *size);
@@ -119,8 +137,12 @@ pub fn knows_cpu(arch: CpuArch, cpu: &str) -> bool {
 
 /// The names of the features the core enables (the architecture's baseline for an unknown one).
 pub fn core_features(arch: CpuArch, cpu: &str) -> Vec<&'static str> {
-    let Some(table) = table_of(arch) else { return Vec::new() };
-    let set = processor(table, cpu).filter(|_| cpu != "generic").unwrap_or_else(|| generic(arch, table));
+    let Some(table) = table_of(arch) else {
+        return Vec::new();
+    };
+    let set = processor(table, cpu)
+        .filter(|_| cpu != "generic")
+        .unwrap_or_else(|| generic(arch, table));
     set.iter().map(|&i| table.features[i as usize]).collect()
 }
 
@@ -131,10 +153,21 @@ pub fn is_known_for(arch: CpuArch, name: &str) -> bool {
 
 /// Whether any architecture's table names `name` as a feature.
 pub fn is_known(name: &str) -> bool {
-    ["x86", "aarch64", "arm", "riscv", "mips", "powerpc", "systemz", "loongarch", "amdgcn", "nvptx"]
-        .iter()
-        .filter_map(|family| cpu_tables::table(family))
-        .any(|table| find_feature(table, name).is_some())
+    [
+        "x86",
+        "aarch64",
+        "arm",
+        "riscv",
+        "mips",
+        "powerpc",
+        "systemz",
+        "loongarch",
+        "amdgcn",
+        "nvptx",
+    ]
+    .iter()
+    .filter_map(|family| cpu_tables::table(family))
+    .any(|table| find_feature(table, name).is_some())
 }
 
 /// The vector extension the core has, from its features: what a core says beyond the baseline of
@@ -154,10 +187,14 @@ pub fn vec_ext_of(arch: CpuArch, cpu: &str) -> Option<VecExt> {
         .into_iter()
         .find(|(feature, _)| has(feature))
         .map(|(_, ext)| ext),
-        AArch64 | AArch64Be | Arm64_32 => [("sve2", VecExt::Sve2), ("sve", VecExt::Sve), ("neon", VecExt::Neon)]
-            .into_iter()
-            .find(|(feature, _)| has(feature))
-            .map(|(_, ext)| ext),
+        AArch64 | AArch64Be | Arm64_32 => [
+            ("sve2", VecExt::Sve2),
+            ("sve", VecExt::Sve),
+            ("neon", VecExt::Neon),
+        ]
+        .into_iter()
+        .find(|(feature, _)| has(feature))
+        .map(|(_, ext)| ext),
         AArch32 | AArch32Be => has("neon").then_some(VecExt::Neon32),
         RiscV64 | RiscV32 => has("v").then_some(VecExt::RvV),
         _ => None,
