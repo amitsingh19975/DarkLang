@@ -32,6 +32,7 @@ mod mem2reg;
 mod ownership;
 mod promote;
 mod simplify;
+mod symbol_dce;
 mod simplify_cfg;
 mod sroa;
 mod specialize;
@@ -43,6 +44,7 @@ pub use inline::InlinePass;
 pub use lower::LowerPass;
 pub use promote::PromoteAllocsPass;
 pub use simplify_cfg::SimplifyCfgPass;
+pub use symbol_dce::SymbolDcePass;
 pub use sroa::SroaPass;
 pub use memref_types::ConvertMemrefTypesPass;
 pub use ownership::{OwnershipVerifyPass, StripOwnershipPass};
@@ -70,7 +72,7 @@ pub const STANDARD: &str =
 /// is lowered until none is left (structured control flow becomes blocks and branches), then the stack
 /// slots that are only loaded and stored become values, which they can only be once every access is in
 /// one CFG region, and last `memref` becomes `ptr` (what was not promoted).
-pub const LOWER: &str = "lower-control, inline, simplify-cfg, promote-allocs, mem2reg, lower, convert-memref-types, sroa, strip-ownership, simplify, simplify-cfg, verify-structure, verify-types";
+pub const LOWER: &str = "lower-control, inline, simplify-cfg, promote-allocs, mem2reg, lower, convert-memref-types, sroa, strip-ownership, simplify, simplify-cfg, symbol-dce, verify-structure, verify-types";
 
 /// The first pipeline: the structure and the types are checked, then the code is optimized as far
 /// as it can be without knowing the types a generic function gets (the ops
@@ -100,6 +102,7 @@ pub fn lower_pipeline() -> Pipeline {
         .add(StripOwnershipPass)
         .add(simplify())
         .add(SimplifyCfgPass)
+        .add(SymbolDcePass)
         .add(StructuralVerifyPass)
         .add(TypeVerifyPass);
     pipeline
@@ -139,6 +142,7 @@ pub fn register_standard(registry: &mut PassRegistry) {
         .register("lower", LowerPass::default)
         .register("inline", InlinePass::default)
         .register("sroa", SroaPass::default)
+        .register("symbol-dce", SymbolDcePass::default)
         .register("promote-allocs", PromoteAllocsPass::default)
         .register("simplify-cfg", SimplifyCfgPass::default)
         .register("convert-memref-types", ConvertMemrefTypesPass::default)

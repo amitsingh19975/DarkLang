@@ -30,7 +30,7 @@ be lowered, applies them once, and looks again. `--check --lower` runs the lower
 the standard one:
 
 ```text
-lower-control, inline, simplify-cfg, promote-allocs, mem2reg, lower, convert-memref-types, sroa, strip-ownership, simplify, simplify-cfg, verify-structure, verify-types
+lower-control, inline, simplify-cfg, promote-allocs, mem2reg, lower, convert-memref-types, sroa, strip-ownership, simplify, simplify-cfg, symbol-dce, verify-structure, verify-types
 ```
 
 A dialect takes part by naming what it lowers to (`IrDialect::lowers_to`, the preferred first; none
@@ -134,6 +134,11 @@ together), and it cannot escape: it is only loaded, stored into, measured, copie
 `subview`) and freed, or passed to a call whose parameter is `{borrow}`, `{mut}` or `{out}` (a
 declaration's modes are trusted). Returning it, storing it, branching with it, or passing it to an
 `{own}` or an unmoded parameter keeps it on the heap. `mem2reg` then often removes the slot.
+
+`symbol-dce` (last in `LOWER`) removes a `private` function with a body that nothing kept reaches: the
+roots are the functions that are not private and anything referred to outside every function, and
+a function is kept when a kept one names it (a call, or any symbol reference in an attribute). A
+declaration is never removed. After `inline` it takes away the callees that were inlined everywhere.
 
 ## Reports, and how a front end shows them
 
