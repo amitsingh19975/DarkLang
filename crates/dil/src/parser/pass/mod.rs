@@ -13,7 +13,7 @@ mod target;
 pub use changes::{ChangeSet, Editor, MutationEvent, MutationLog, Place};
 pub use diagnostics::{DiagCounts, PassDiagnostics, PassLoc, PassLocConverter};
 pub use manager::{PassManager, RunSummary};
-pub use pass::{Effect, Pass, PassFailure, PassResult, Preserved};
+pub use pass::{Effect, Pass, PassFailure, PassResult, Preserved, ShardFactory};
 pub use pipeline::{PassRegistry, Pipeline, PipelineParseError, Step};
 pub use session::PassCx;
 pub use target::PassTarget;

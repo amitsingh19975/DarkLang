@@ -56,6 +56,10 @@ impl Pass for LowerPass {
         Effect::Mutates
     }
 
+    fn shard_factory(&mut self, _module: &Module) -> Option<crate::parser::pass::ShardFactory> {
+        Some(std::sync::Arc::new(|| Box::new(LowerPass)))
+    }
+
     fn run(&mut self, cx: &mut PassCx<'_>, target: OpId) -> PassResult {
         let mut dialects = lowerable(cx.module(), cx.ctx(), target);
         for _ in 0..MAX_ROUNDS {

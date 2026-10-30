@@ -1,4 +1,8 @@
-use crate::parser::{analysis::AnalysisSet, ir::ids::OpId, pass::session::PassCx};
+use crate::parser::{
+    analysis::AnalysisSet,
+    ir::{ids::OpId, module::Module},
+    pass::session::PassCx,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PassFailure;
@@ -21,6 +25,9 @@ pub enum Preserved {
     /// Keep these analyses whatever the log says; the rest follow the log.
     Only(AnalysisSet),
 }
+
+/// Makes a copy of a pass for each shard of a module (see [`Pass::shard_factory`]).
+pub type ShardFactory = std::sync::Arc<dyn Fn() -> Box<dyn Pass> + Send + Sync>;
 
 pub trait Pass: Send + 'static {
     /// The name used by instrumentation, `--print-ir-after=<name>` and diagnostics.
@@ -49,6 +56,15 @@ pub trait Pass: Send + 'static {
     /// A copy for another thread. A `ReadOnly` pass returns `Some` to be run in parallel; the
     /// default `None` runs it sequentially. Per-run state (counters) belongs in the copy.
     fn fork(&self) -> Option<Box<dyn Pass>> {
+        None
+    }
+
+    /// For a pass that looks at one function at a time (it reads and edits only what is inside the
+    /// functions under its target, and reads the module's shape, not its symbols): a way to make
+    /// a copy of it for each shard of the module, so that it runs on several threads. `module` is
+    /// the whole module, for a pass that needs it to get ready. The default `None` runs the pass
+    /// on the whole module.
+    fn shard_factory(&mut self, _module: &Module) -> Option<ShardFactory> {
         None
     }
 }

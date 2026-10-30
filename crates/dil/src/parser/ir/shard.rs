@@ -436,6 +436,41 @@ mod tests {
         assert!(m.ops.len() < ops_before + 6, "{} {}", m.ops.len(), ops_before);
     }
 
+    #[test]
+    fn the_pass_manager_runs_function_passes_on_shards() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use crate::instrument::{Instrumentation, PassEvent};
+        use crate::parser::passes::{LowerPass, Mem2RegPass};
+
+        struct Count(Arc<AtomicUsize>);
+        impl Instrumentation for Count {
+            fn before_pass(&self, event: &PassEvent<'_>) {
+                if event.pass == "simplify" {
+                    self.0.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }
+
+        let src = source(12);
+        let consumer: Arc<dyn Consumer> = StringConsumer::new();
+        let codes = dark_lang_diagnostics::code_registry();
+        let run = |sharded: bool| {
+            let (ctx, mut m) = aligned(&src);
+            let runs = Arc::new(AtomicUsize::new(0));
+            let mut manager = PassManager::new();
+            manager.add(LowerPass).add(Mem2RegPass).add(simplify()).instrument(Count(runs.clone()));
+            manager.threads(4).shard_min_ops(if sharded { 0 } else { usize::MAX });
+            manager.run(&ctx, &mut m, &consumer, &codes).expect("the pipeline runs");
+            (text(&ctx, &m), runs.load(Ordering::Relaxed))
+        };
+        let (whole, whole_runs) = run(false);
+        let (split, split_runs) = run(true);
+        assert_eq!(whole_runs, 1, "one run over the whole module");
+        assert!(split_runs > 1, "one run per shard, got {split_runs}");
+        assert_eq!(without_made_names(&split), without_made_names(&whole));
+    }
+
     /// `DIL_BIG=file cargo test --release -p dark-lang-dil shard::tests::cost -- --ignored --nocapture`
     #[test]
     #[ignore]

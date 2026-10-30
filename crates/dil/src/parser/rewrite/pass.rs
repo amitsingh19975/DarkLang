@@ -21,6 +21,8 @@ pub struct PatternPass {
     frozen: Option<Arc<FrozenPatternSet>>,
     folder: Option<Arc<dyn Folder>>,
     config: GreedyConfig,
+    /// The patterns look at one function at a time, so the pass can run on shards.
+    shardable: bool,
 }
 
 impl PatternPass {
@@ -31,7 +33,15 @@ impl PatternPass {
             frozen: None,
             folder: None,
             config: GreedyConfig::default(),
+            shardable: false,
         }
+    }
+
+    /// Says the patterns (and the folder) read and edit only what is inside the function they are
+    /// applied to, which lets the pass run on shards of the module.
+    pub fn shardable(mut self) -> Self {
+        self.shardable = true;
+        self
     }
 
     pub fn with_folder(mut self, folder: Arc<dyn Folder>) -> Self {
@@ -63,6 +73,24 @@ impl Pass for PatternPass {
         apply_patterns_greedily(cx, target, &frozen, self.folder.as_deref(), &self.config)
             .map(|_| ())
     }
+
+    fn shard_factory(&mut self, module: &crate::parser::ir::module::Module) -> Option<crate::parser::pass::ShardFactory> {
+        if !self.shardable {
+            return None;
+        }
+        let frozen = self.freeze(module)?;
+        let (name, folder, config) = (self.name, self.folder.clone(), self.config.clone());
+        Some(Arc::new(move || {
+            Box::new(PatternPass {
+                name,
+                unfrozen: None,
+                frozen: Some(frozen.clone()),
+                folder: folder.clone(),
+                config: config.clone(),
+                shardable: true,
+            })
+        }))
+    }
 }
 
 impl PatternPass {
@@ -82,5 +110,15 @@ impl PatternPass {
             &self.config,
         )
         .map(|_| ())
+    }
+}
+
+impl PatternPass {
+    fn freeze(&mut self, module: &crate::parser::ir::module::Module) -> Option<Arc<FrozenPatternSet>> {
+        if self.frozen.is_none() {
+            let set = self.unfrozen.take()?;
+            self.frozen = Some(Arc::new(set.freeze(module)));
+        }
+        self.frozen.clone()
     }
 }

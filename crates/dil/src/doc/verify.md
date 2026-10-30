@@ -51,6 +51,21 @@ with no folding or cleanup: `create_block`, `add_block_arg`, `inline_region_afte
 blocks into the parent region), `split_block`, `create_at_end`, and `OpSpec::successor` for branches.
 An `scf.for` compares its counter signed (`slt`).
 
+## Passes on shards
+
+A pass that looks at one function at a time can run on several threads. `Pass::shard_factory`
+says so (and gives a copy of the pass for each shard): `simplify`, `mem2reg` and `lower` do. When the
+pass manager meets a run of such passes at the start of a pipeline over the module, and the module is
+big (`PassManager::shard_min_ops`, 50,000 ops) and splits, it cuts the module into shards
+(`Module::split_shards`: modules of their own over whole segments of the arenas, nothing copied),
+runs the whole run of passes on every shard at the same time, and joins the shards. A module splits
+when it was converted in parallel (its groups start on segment boundaries); a small or sequentially
+converted module is one group, and the passes run on it as usual. A hook that reads the whole module
+around each pass (`--print-ir-after`, `--verify-each`) keeps the passes on the whole module, and
+so does `--threads 1`. In a shard the spans and locations are read-only, and the functions are all
+that is there, so the pass must not look up symbols or touch other functions. The names a pass
+generates (`%r12`) come from ids, which differ between a shard and the whole.
+
 `simplify` is two passes run as one walk: `target-eval` (`target.if` chains, and a function whose
 `target` attribute does not hold) and `fold-constants` (arithmetic on constants). Each stays
 available by name, and `--pipeline 'verify-structure, verify-types, target-eval, fold-constants, verify-dialects'`

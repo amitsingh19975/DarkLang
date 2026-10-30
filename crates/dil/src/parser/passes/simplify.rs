@@ -22,6 +22,7 @@ pub fn simplify() -> PatternPass {
     let mut patterns = PatternSet::new();
     target_eval::add_patterns(&mut patterns);
     PatternPass::new("simplify", patterns)
+        .shardable()
         .with_folder(Arc::new(ArithFolder))
         // every rewrite re-queues what it touches, so one walk reaches the fixpoint
         .with_config(GreedyConfig {

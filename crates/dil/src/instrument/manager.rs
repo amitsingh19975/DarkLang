@@ -23,6 +23,11 @@ impl InstrumentManager {
         self.hooks.is_empty()
     }
 
+    /// Whether some hook reads the whole module around each pass.
+    pub fn needs_whole_module(&self) -> bool {
+        self.hooks.iter().any(|h| h.needs_whole_module())
+    }
+
     pub fn phase<T>(
         &self,
         name: &'static str,

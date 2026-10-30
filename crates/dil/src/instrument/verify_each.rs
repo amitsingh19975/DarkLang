@@ -16,6 +16,10 @@ impl VerifyEachHook {
 }
 
 impl Instrumentation for VerifyEachHook {
+    fn needs_whole_module(&self) -> bool {
+        true
+    }
+
     fn after_pass(&self, e: &PassEvent<'_>) -> Verdict {
         if e.status != PassStatus::Changed {
             return Verdict::Continue;

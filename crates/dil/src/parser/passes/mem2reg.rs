@@ -48,6 +48,10 @@ impl Pass for Mem2RegPass {
         Effect::Mutates
     }
 
+    fn shard_factory(&mut self, _module: &Module) -> Option<crate::parser::pass::ShardFactory> {
+        Some(std::sync::Arc::new(|| Box::new(Mem2RegPass)))
+    }
+
     fn run(&mut self, cx: &mut PassCx<'_>, target: OpId) -> PassResult {
         let plans = find_plans(cx.module(), cx.ctx(), target);
         if plans.is_empty() {

@@ -73,6 +73,13 @@ pub trait Instrumentation: Send + Sync + 'static {
 
     /// Once, after the run, including a run that stopped early. Print the report here.
     fn finish(&self) {}
+
+    /// Whether the hook reads the whole module in `before_pass`/`after_pass` (it prints it, or
+    /// checks it). A pass run on shards of the module shows each of them a part, so a run with
+    /// such a hook does not use shards.
+    fn needs_whole_module(&self) -> bool {
+        false
+    }
 }
 
 /// A shared hook is a hook: one `Arc` can be handed to the front end and to the pass manager, and
@@ -104,5 +111,8 @@ impl Instrumentation for std::sync::Arc<dyn Instrumentation> {
     }
     fn finish(&self) {
         (**self).finish()
+    }
+    fn needs_whole_module(&self) -> bool {
+        (**self).needs_whole_module()
     }
 }

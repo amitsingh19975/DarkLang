@@ -93,6 +93,10 @@ impl IrPrintHook {
 }
 
 impl Instrumentation for IrPrintHook {
+    fn needs_whole_module(&self) -> bool {
+        true
+    }
+
     fn before_pass(&self, e: &PassEvent<'_>) {
         if self.before.matches(e.pass) {
             self.print("before", e);

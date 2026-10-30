@@ -42,7 +42,12 @@ pub struct PassManager {
     threads: Option<usize>,
     /// Stop at the first failed pass (default) or run the rest to collect more diagnostics.
     keep_going: bool,
+    /// Modules with fewer ops than this are not split into shards (see `try_sharded`).
+    shard_min_ops: usize,
 }
+
+/// A module has to be this big for splitting it to pay.
+pub const SHARD_MIN_OPS: usize = 50_000;
 
 impl PassManager {
     pub fn new() -> Self {
@@ -51,6 +56,7 @@ impl PassManager {
             instrument: InstrumentManager::new(),
             threads: None,
             keep_going: false,
+            shard_min_ops: SHARD_MIN_OPS,
         }
     }
 
@@ -80,6 +86,13 @@ impl PassManager {
 
     pub fn threads(&mut self, n: usize) -> &mut Self {
         self.threads = Some(n);
+        self
+    }
+
+    /// The size (in ops) from which a run of passes that look at one function at a time is run
+    /// on shards of the module, on several threads. `0` shards every module that can be split.
+    pub fn shard_min_ops(&mut self, n: usize) -> &mut Self {
+        self.shard_min_ops = n;
         self
     }
 
@@ -113,11 +126,14 @@ impl PassManager {
             passes_changed: &changed,
             keep_going: self.keep_going,
             stop: AtomicBool::new(false),
+            shard_threads: crate::parser::par::threads(self.threads.unwrap_or(0)),
+            shard_min_ops: self.shard_min_ops,
         };
         let mut local = Local {
             analyses: AnalysisManager::new(),
             log: MutationLog::default(),
             uses: None,
+            no_shards: false,
         };
         let root = module.root;
         let threads = self.threads.unwrap_or(0);
@@ -162,6 +178,9 @@ struct Shared<'a> {
     keep_going: bool,
     /// Set by a failure when not `keep_going`, so tasks that have not started can skip.
     stop: AtomicBool,
+    /// How many shards to cut a module into, and the size it has to be for that.
+    shard_threads: usize,
+    shard_min_ops: usize,
 }
 
 /// What only the sequential part of a run touches.
@@ -169,6 +188,8 @@ struct Local {
     analyses: AnalysisManager,
     log: MutationLog,
     uses: Option<UseIndex>,
+    /// The module was found not to split: do not look again.
+    no_shards: bool,
 }
 
 /// Runs `pipeline` over every op under `search_root` that matches its target.
@@ -250,11 +271,19 @@ fn run_steps_target_major(
     failed: &mut bool,
 ) -> PassResult {
     for &target in targets {
-        for step in &mut pipeline.steps {
+        let mut index = 0;
+        while index < pipeline.steps.len() {
             if !module.ops.contains(target) {
                 break;
             }
-            let outcome = match step {
+            // a run of passes that look at one function at a time goes to shards of the module
+            if depth == 0 && target == module.root {
+                if let Some(ran) = try_sharded(&mut pipeline.steps[index..], module, shared, local, failed)? {
+                    index += ran;
+                    continue;
+                }
+            }
+            let outcome = match &mut pipeline.steps[index] {
                 Step::Pass(pass) => run_one(pass.as_mut(), module, shared, local, target),
                 Step::Nested(inner) => {
                     run_pipeline(inner, module, shared, local, target, depth + 1)
@@ -266,9 +295,91 @@ fn run_steps_target_major(
                     return Err(PassFailure);
                 }
             }
+            index += 1;
         }
     }
     Ok(())
+}
+
+/// The passes at the start of `steps` that look at one function at a time (`Pass::shard_factory`),
+/// run on shards of the module on several threads: the module is split (`Module::split_shards`),
+/// every shard gets a copy of each pass and runs them in order, and the shards are joined again.
+/// Returns how many steps ran, or `None` when none did: the module is small, a hook needs to see all
+/// of it, or it does not split (only a module converted in parallel does). Then nothing changed
+/// and the steps run as usual.
+fn try_sharded(
+    steps: &mut [Step],
+    module: &mut Module,
+    shared: &Shared<'_>,
+    local: &mut Local,
+    failed: &mut bool,
+) -> Result<Option<usize>, PassFailure> {
+    if local.no_shards
+        || shared.shard_threads < 2
+        || module.ops.len() < shared.shard_min_ops
+        || shared.instrument.needs_whole_module()
+    {
+        return Ok(None);
+    }
+    let mut factories = Vec::new();
+    for step in steps.iter_mut() {
+        let Step::Pass(pass) = step else { break };
+        if pass.effect() != Effect::Mutates {
+            break;
+        }
+        match pass.shard_factory(module) {
+            Some(factory) => factories.push(factory),
+            None => break,
+        }
+    }
+    if factories.is_empty() {
+        return Ok(None);
+    }
+    let Some(mut set) = module.split_shards(shared.shard_threads) else {
+        local.no_shards = true;
+        return Ok(None);
+    };
+    let results: Vec<PassResult> = set
+        .shards
+        .par_iter_mut()
+        .map(|shard| {
+            let (mut analyses, mut log, mut uses) = (AnalysisManager::new(), MutationLog::default(), None);
+            let target = shard.root;
+            for factory in &factories {
+                if shared.stop.load(Ordering::Relaxed) {
+                    return Ok(());
+                }
+                let mut pass = factory();
+                let outcome = invoke(
+                    pass.as_mut(),
+                    ModuleAccess::Exclusive(shard),
+                    shared,
+                    &mut analyses,
+                    &mut log,
+                    &mut uses,
+                    target,
+                );
+                if outcome.is_err() {
+                    if !shared.keep_going {
+                        shared.stop.store(true, Ordering::Relaxed);
+                    }
+                    return outcome;
+                }
+            }
+            Ok(())
+        })
+        .collect();
+    set.join();
+    // the module changed under what was cached about it
+    local.analyses = AnalysisManager::new();
+    local.uses = None;
+    if results.iter().any(|r| r.is_err()) {
+        *failed = true;
+        if !shared.keep_going {
+            return Err(PassFailure);
+        }
+    }
+    Ok(Some(factories.len()))
 }
 
 /// Each step goes over every target before the next step starts; runs of read-only passes that can
