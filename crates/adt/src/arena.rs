@@ -655,6 +655,24 @@ impl<T, K: ArenaKey> Arena<T, K> {
             })
     }
 
+    /// [`iter`](Self::iter) on several threads, a segment at a time: for a pass over every value
+    /// of a big arena that does not care about the order.
+    pub fn par_iter(&self) -> impl rayon::iter::ParallelIterator<Item = (K, &T)>
+    where
+        T: Sync,
+        K: Send,
+    {
+        use rayon::prelude::*;
+        self.segments.par_iter().enumerate().flat_map_iter(|(s, segment)| {
+            segment.entries.iter().enumerate().filter_map(move |(i, e)| match e {
+                Entry::Occupied { generation, value } => {
+                    Some((K::new(((s as u32) << SHIFT) | i as u32, *generation), value))
+                }
+                Entry::Free { .. } => None,
+            })
+        })
+    }
+
     /// Keys of all live slots.
     pub fn keys(&self) -> impl Iterator<Item = K> + '_ {
         self.iter().map(|(k, _)| k)
@@ -1066,5 +1084,20 @@ mod tests {
         assert_eq!(a.len(), 10 + SEGMENT + 5 + 3);
         // appends carry on after the last part
         assert_eq!(a.insert(9).index() as usize, 3 * SEGMENT + 3);
+    }
+
+    #[test]
+    fn par_iter_visits_the_live_slots_once() {
+        use rayon::prelude::*;
+        let mut a: Arena<u32, TestId> = Arena::new();
+        let keys: Vec<TestId> = (0..3 * SEGMENT as u32 + 9).map(|i| a.insert(i)).collect();
+        a.remove(keys[5]);
+        a.remove(keys[SEGMENT + 1]);
+        let mut seen: Vec<u32> = a.par_iter().map(|(_, v)| *v).collect();
+        seen.sort_unstable();
+        let mut want: Vec<u32> = a.values().copied().collect();
+        want.sort_unstable();
+        assert_eq!(seen, want);
+        assert!(a.par_iter().all(|(k, v)| a.get(k) == Some(v)));
     }
 }

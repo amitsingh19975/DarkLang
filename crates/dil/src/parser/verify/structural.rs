@@ -88,6 +88,12 @@ impl Pass for StructuralVerifyPass {
 
 /// Every region nested under `root`, in program order.
 fn regions_under(module: &Module, root: OpId) -> Vec<RegionId> {
+    // the whole of a big module: its regions are the arena, taken a segment at a time on several
+    // threads (they are checked on several threads, in no order, so the order does not matter)
+    if root == module.root && module.regions.len() >= PAR_MIN {
+        use rayon::prelude::*;
+        return module.regions.par_iter().map(|(id, _)| id).collect();
+    }
     crate::parser::ir::walk::collect(module, root, true, |op, out| {
         out.extend_from_slice(&module.op(op).regions)
     })

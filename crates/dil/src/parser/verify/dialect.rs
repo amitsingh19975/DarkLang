@@ -273,12 +273,52 @@ pub(super) fn group_by_dialect(
     module: &Module,
     root: OpId,
 ) -> (Vec<(DialectId, Vec<OpId>)>, usize) {
-    #[derive(Default)]
-    struct Run {
-        groups: Vec<(DialectId, Vec<OpId>)>,
-        total: usize,
+    // the whole of a big module: its ops are the arena, and a thread takes a segment at a time,
+    // with no walk of the tree to cut it up
+    let runs = if root == module.root && module.ops.len() >= WHOLE_ARENA_MIN {
+        use rayon::prelude::*;
+        module
+            .ops
+            .par_iter()
+            .fold(GroupRun::default, |mut run, (op, data)| {
+                run.total += 1;
+                if op != root && data.dialect.is_valid() {
+                    match run.groups.iter_mut().find(|(id, _)| *id == data.dialect) {
+                        Some((_, ops)) => ops.push(op),
+                        None => run.groups.push((data.dialect, vec![op])),
+                    }
+                }
+                run
+            })
+            .collect::<Vec<GroupRun>>()
+    } else {
+        group_runs_by_walk(module, root)
+    };
+    merge_groups(runs.into_iter().map(|r| (r.groups, r.total)))
+}
+
+/// A module this big is grouped from its arena instead of by walking the tree.
+const WHOLE_ARENA_MIN: usize = 16 * 1024;
+
+fn merge_groups(
+    runs: impl Iterator<Item = (Vec<(DialectId, Vec<OpId>)>, usize)>,
+) -> (Vec<(DialectId, Vec<OpId>)>, usize) {
+    let mut groups: Vec<(DialectId, Vec<OpId>)> = Vec::new();
+    let mut total = 0;
+    for (found, count) in runs {
+        total += count;
+        for (id, ops) in found {
+            match groups.iter_mut().find(|(known, _)| *known == id) {
+                Some((_, all)) => all.extend(ops),
+                None => groups.push((id, ops)),
+            }
+        }
     }
-    let runs = crate::parser::ir::walk::fold(module, root, true, Run::default, |run, op| {
+    (groups, total)
+}
+
+fn group_runs_by_walk(module: &Module, root: OpId) -> Vec<GroupRun> {
+    crate::parser::ir::walk::fold(module, root, true, GroupRun::default, |run, op| {
         run.total += 1;
         let dialect = module.op(op).dialect;
         if op != root && dialect.is_valid() {
@@ -288,17 +328,11 @@ pub(super) fn group_by_dialect(
                 None => run.groups.push((dialect, vec![op])),
             }
         }
-    });
-    let mut groups: Vec<(DialectId, Vec<OpId>)> = Vec::new();
-    let mut total = 0;
-    for run in runs {
-        total += run.total;
-        for (id, ops) in run.groups {
-            match groups.iter_mut().find(|(known, _)| *known == id) {
-                Some((_, all)) => all.extend(ops),
-                None => groups.push((id, ops)),
-            }
-        }
-    }
-    (groups, total)
+    })
+}
+
+#[derive(Default)]
+struct GroupRun {
+    groups: Vec<(DialectId, Vec<OpId>)>,
+    total: usize,
 }

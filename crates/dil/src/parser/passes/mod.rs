@@ -575,6 +575,25 @@ mod tests {
     }
 
     #[test]
+    fn a_big_module_is_checked_from_its_arenas_and_finds_what_a_walk_would() {
+        // past the size from which the verifiers take the ops and regions from the arenas
+        let mut src: String = (0..7000)
+            .map(|k| format!("func.func @f{k}(%a: i32) -> i32 {{\n %c = arith.addi %a, %a : i32\n func.return %c : i32\n}}\n"))
+            .collect();
+        // a value used where its definition does not dominate the use: the structure check's
+        src += "func.func @bad(%a: i32) -> i32 {\n cf.br ^b\n^c:\n %x = arith.addi %a, %a : i32\n cf.br ^b\n^b:\n func.return %x : i32\n}\n";
+        let (_, report, ok) = standard(&src, CpuArch::AArch64);
+        assert!(!ok, "the mistake is found among thousands of correct functions");
+        assert_eq!(report.matches("E070").count(), 1, "{report}");
+        // and a module with nothing wrong in it passes
+        let clean: String = (0..7000)
+            .map(|k| format!("func.func @f{k}(%a: i32) -> i32 {{\n %c = arith.addi %a, %a : i32\n func.return %c : i32\n}}\n"))
+            .collect();
+        let (_, report, ok) = standard(&clean, CpuArch::AArch64);
+        assert!(ok, "{report}");
+    }
+
+    #[test]
     fn what_a_pointer_op_takes_is_checked() {
         let said = |src: &str| {
             let c = crate::testing::convert::run(src);

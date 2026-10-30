@@ -730,8 +730,12 @@ mod tests {
         let trace = Trace::default();
         let mut m = PassManager::new();
         m.add(Recorder::new("first", &trace));
-        m.nest(PassTarget::Function)
-            .add(Recorder::new("per-function", &trace));
+        // a mutating pass runs one target after another; a read-only one that can be forked runs
+        // them on threads, in no order (the test after this one)
+        m.nest(PassTarget::Function).add(Recorder {
+            effect: Effect::Mutates,
+            ..Recorder::new("per-function", &trace)
+        });
         m.add(Recorder::new("last", &trace));
         let summary = run(&mut m, &mut built).expect("runs");
 
