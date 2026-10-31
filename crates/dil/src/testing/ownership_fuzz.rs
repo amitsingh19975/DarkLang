@@ -1032,14 +1032,13 @@ impl Tally {
     }
 }
 
-/// `src` with `insert-drops` run: whether the verifier then accepts it, and what the interpreter finds.
+/// `src` through the fused `ownership` pass (drops, then the check): whether the verifier then accepts it, and what the interpreter finds.
 fn with_drops(src: &str) -> Option<(bool, Vec<oracle::Violation>)> {
     let mut c = run(src);
     if c.has_error || !passes(&mut c, "verify-structure, verify-types") {
         return None;
     }
-    passes(&mut c, "insert-drops");
-    let accepted = passes(&mut c, "verify-ownership");
+    let accepted = passes(&mut c, "ownership");
     Some((accepted, oracle::explore(&c.module, &c.ctx, "main")))
 }
 

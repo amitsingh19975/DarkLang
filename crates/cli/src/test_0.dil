@@ -645,3 +645,13 @@ func.func @resource_auto(%path: index) -> i32 {
 //     %s = struct.make %a : struct<a: memref<?xi32>>
 //     func.return
 // }
+
+// {drop = "manual"}: this exact type is never dropped for you. The front end writes every drop, and a
+// missing one is E169. (Here: buffers of f64.)
+func.func private @release_f64(memref<?xf64> {own}) attributes {drop = "manual"}
+
+func.func @manual_drop(%n: index) {
+    %a = memref.alloc(%n) : memref<?xf64>
+    func.call @release_f64(%a) : (memref<?xf64>) -> ()
+    func.return
+}

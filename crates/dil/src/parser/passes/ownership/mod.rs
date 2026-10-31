@@ -120,11 +120,13 @@ pub struct OwnershipVerifyPass {
     pub leaks: bool,
     /// Insert the drops of owners a path ends without consuming (`insert-drops`), instead of checking.
     pub drops: bool,
+    /// With `drops`: also check, from the same dataflow when nothing had to be dropped (the standard `ownership` pass).
+    pub fused: bool,
 }
 
 impl Default for OwnershipVerifyPass {
     fn default() -> Self {
-        OwnershipVerifyPass { instances: false, explain: false, leaks: true, drops: false }
+        OwnershipVerifyPass { instances: false, explain: false, leaks: true, drops: false, fused: false }
     }
 }
 

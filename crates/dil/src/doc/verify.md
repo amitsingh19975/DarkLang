@@ -192,7 +192,8 @@ path that ends without one is `E169` (the check is part of `verify-ownership`, a
 `insert-drops` runs just before it and writes the drops the front end left out, at the last use of the
 owner and of its views, for a `memref` (`memref.dealloc`) and for a type with a function marked
 `attributes {drop}` (`func.func private @close(!res.fd {own}) attributes {drop}`). It leaves structs,
-unions and memory that holds owners to the front end, so those still report `E169`. A drop that is
+unions and memory that holds owners to the front end, so those still report `E169`; so does a type whose
+drop function is marked `attributes {drop = "manual"}`. A drop that is
 already written consumes the owner, so the pass adds nothing to it.
 `memref.leak %b : T` gives up the lifetime of an owned buffer: it consumes `%b` (so a use, a free or a
 second leak after it is `E163`; only an owner can leak, so a borrow is `E164` and a stack slot `E173`),

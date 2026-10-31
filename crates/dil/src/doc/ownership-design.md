@@ -140,9 +140,11 @@ non-generic code before it. A generic body's own check covers the values whose t
 
 ## Dropping
 
-`insert-drops` runs before `verify-ownership` in every standard pipeline. It runs the verifier's own
-dataflow, so it drops only what is surely owned and never what a path moved; a drop already written
-consumes the owner and is left as it is.
+The standard pipelines run the fused pass `ownership` (`insert-drops` and `verify-ownership` from one
+dataflow: when every drop is already written it is only the check, otherwise the drops go in and the
+result is checked again). `insert-drops` alone and `verify-ownership` alone remain, for tests and tools.
+It drops only what is surely owned and never what a path moved; a drop already written consumes the
+owner and is left as it is.
 
 * **Where.** After the last use of the owner and of everything made from it (views, structs they are in,
   memory they are stored in). Where a path leaves that range along an edge, on the edge (a block of its
@@ -150,7 +152,9 @@ consumes the owner and is left as it is.
 * **How.** `memref.dealloc` for a `memref`; for any other type the function marked `attributes {drop}`
   that takes it as `{own}` and returns nothing (`func.func private @close(!res.fd {own}) attributes {drop}`).
   One such function per type (`E171` otherwise), and it must be in the same module as its caller. A type
-  with none is not dropped, and a missing drop is `E169`.
+  with none is not dropped, and a missing drop is `E169`. `attributes {drop = "manual"}` names the drop
+  function of a type but turns the automatic drop off for exactly that type (`memref<?xi32>` or `!res.fd`):
+  the front end writes every drop, and a missing one is `E169`.
 * **Checked by** the fuzz: clean programs with their frees removed get them back, are accepted, and the
   interpreter finds nothing wrong (12,616 of 12,616).
 

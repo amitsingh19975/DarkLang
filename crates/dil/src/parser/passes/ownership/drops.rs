@@ -10,6 +10,8 @@
 //!   leaves the live range along an edge, on that edge (a block of its own when the branch has two ways).
 //! * A `memref` is dropped with `memref.dealloc`. Any other type is dropped by the function marked
 //!   `attributes {drop}` that takes it as `{own}`: `func.func private @close(!res.fd {own}) attributes {drop}`.
+//! * A type the front end wants to drop itself is marked `attributes {drop = "manual"}` on a function that takes
+//!   it as `{own}`: nothing is inserted for that type, and a missing drop is `E169`.
 //! * Several drops at one place go in the reverse of the order the values were made.
 //! * A struct, union or memory that holds owners is not dropped: the front end knows what its destructor
 //!   does, so it writes the drop, and the verifier reports it when it does not.
@@ -57,6 +59,8 @@ pub(super) struct Placement {
 pub(super) struct DropPlan {
     /// The function that drops a type.
     pub(super) drop_fns: AHashMap<TypeId, OpId>,
+    /// The types the front end drops itself (`{drop = "manual"}`): nothing is inserted for them.
+    pub(super) manual: AHashSet<TypeId>,
     /// Who is asked about what: `(op, value)` pairs, answered when the dataflow gets to the op.
     queries: std::cell::RefCell<AHashMap<OpId, Vec<ValueId>>>,
     answers: std::cell::RefCell<AHashMap<(OpId, ValueId), bool>>,
@@ -66,8 +70,8 @@ pub(super) struct DropPlan {
 }
 
 impl DropPlan {
-    pub(super) fn new(drop_fns: AHashMap<TypeId, OpId>) -> Self {
-        DropPlan { drop_fns, ..DropPlan::default() }
+    pub(super) fn new(drop_fns: AHashMap<TypeId, OpId>, manual: AHashSet<TypeId>) -> Self {
+        DropPlan { drop_fns, manual, ..DropPlan::default() }
     }
 
     /// Called by the dataflow before it runs `op`.
@@ -85,6 +89,9 @@ impl DropPlan {
 
 impl Checks<'_> {
     fn drop_how(&self, plan: &DropPlan, ty: TypeId) -> Option<How> {
+        if plan.manual.contains(&ty.base()) {
+            return None;
+        }
         match self.ctx.get_type(ty.base()) {
             Some(Type::Memref { .. } | Type::Unranked { memref: true, .. }) => Some(How::Dealloc),
             _ => plan.drop_fns.get(&ty.base()).map(|f| How::Call(*f)),

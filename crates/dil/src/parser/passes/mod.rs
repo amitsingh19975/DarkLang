@@ -10,8 +10,10 @@
 //! specialize         a generic function called with real types gets an instance, `type.if` resolved
 //! simplify-instances round 2: the same, but only on the instances `specialize` made (the rest has
 //!                      not changed since round 1), where the types are known
-//! insert-drops       an owner a path ends without consuming is dropped at its last use (`memref.dealloc`,
-//!                      or the `{drop}` function of its type); what is already dropped is left alone
+//! ownership          drops the owners a path ends without consuming at their last use (`memref.dealloc`,
+//!                      or the `{drop}` function of its type; what is already dropped is left alone), then
+//!                      checks ownership: `insert-drops` and `verify-ownership` from one dataflow
+//! ownership-instances  the same on the instances: a generic body's values of a type
 //! verify-ownership-instances  the ownership of the instances: a generic body's values of a type
 //!                      parameter cannot be followed until the type is known
 //! verify-dialects    every dialect checks its own ops, on what is left
@@ -71,14 +73,14 @@ use crate::parser::{
 };
 
 /// The first pipeline, written as pass names: check, then optimize what needs no instance.
-pub const OPTIMIZE: &str = "verify-structure, verify-types, insert-drops, verify-ownership, verify-purity, simplify";
+pub const OPTIMIZE: &str = "verify-structure, verify-types, ownership, verify-purity, simplify";
 
 /// The second pipeline: specialize, apply the optimizing round again to what that made, check.
-pub const SPECIALIZE: &str = "specialize, simplify-instances, insert-drops-instances, verify-ownership-instances, verify-dialects";
+pub const SPECIALIZE: &str = "specialize, simplify-instances, ownership-instances, verify-dialects";
 
 /// Both, one after the other: the pass names the standard pipeline is written with.
 pub const STANDARD: &str =
-    "verify-structure, verify-types, insert-drops, verify-ownership, verify-purity, simplify, specialize, simplify-instances, insert-drops-instances, verify-ownership-instances, verify-dialects";
+    "verify-structure, verify-types, ownership, verify-purity, simplify, specialize, simplify-instances, ownership-instances, verify-dialects";
 
 /// The lowering pipeline, after the standard one (`dark --check --lower`): every dialect but `memref`
 /// is lowered until none is left (structured control flow becomes blocks and branches), then the stack
@@ -94,8 +96,7 @@ pub fn optimize_pipeline() -> Pipeline {
     pipeline
         .add(StructuralVerifyPass)
         .add(TypeVerifyPass)
-        .add(OwnershipVerifyPass { drops: true, ..OwnershipVerifyPass::default() })
-        .add(OwnershipVerifyPass::default())
+        .add(OwnershipVerifyPass { drops: true, fused: true, ..OwnershipVerifyPass::default() })
         .add(PurityVerifyPass)
         .add(simplify());
     pipeline
@@ -134,8 +135,7 @@ pub fn specialize_pipeline() -> Pipeline {
     pipeline
         .add(SpecializePass)
         .add(simplify_instances())
-        .add(OwnershipVerifyPass { drops: true, instances: true, ..OwnershipVerifyPass::default() })
-        .add(OwnershipVerifyPass { instances: true, ..OwnershipVerifyPass::default() })
+        .add(OwnershipVerifyPass { drops: true, fused: true, instances: true, ..OwnershipVerifyPass::default() })
         .add(DialectVerifyPass::new());
     pipeline
 }
@@ -175,6 +175,8 @@ pub fn register_standard(registry: &mut PassRegistry) {
         .register("verify-ownership", OwnershipVerifyPass::default)
         .register("insert-drops", || OwnershipVerifyPass { drops: true, ..OwnershipVerifyPass::default() })
         .register("insert-drops-instances", || OwnershipVerifyPass { drops: true, instances: true, ..OwnershipVerifyPass::default() })
+        .register("ownership", || OwnershipVerifyPass { drops: true, fused: true, ..OwnershipVerifyPass::default() })
+        .register("ownership-instances", || OwnershipVerifyPass { drops: true, fused: true, instances: true, ..OwnershipVerifyPass::default() })
         .register("verify-ownership-instances", || OwnershipVerifyPass { instances: true, ..OwnershipVerifyPass::default() })
         .register("explain-ownership", || OwnershipVerifyPass { explain: true, ..OwnershipVerifyPass::default() })
         .register("audit-ownership", || AuditOwnershipPass)
@@ -1083,11 +1085,11 @@ mod tests {
     fn the_standard_pipeline_is_the_two_pipelines_in_a_row() {
         assert_eq!(
             optimize_pipeline().describe(),
-            "module(verify-structure, verify-types, insert-drops, verify-ownership, verify-purity, simplify)"
+            "module(verify-structure, verify-types, ownership, verify-purity, simplify)"
         );
         assert_eq!(
             specialize_pipeline().describe(),
-            "module(specialize, simplify-instances, insert-drops-instances, verify-ownership-instances, verify-dialects)"
+            "module(specialize, simplify-instances, ownership-instances, verify-dialects)"
         );
         let mut registry = PassRegistry::new();
         register_standard(&mut registry);
@@ -1177,7 +1179,7 @@ mod tests {
         assert_eq!(parsed.describe(), standard_pipeline().describe());
         assert_eq!(
             parsed.describe(),
-            "module(verify-structure, verify-types, insert-drops, verify-ownership, verify-purity, simplify, specialize, simplify-instances, insert-drops-instances, verify-ownership-instances, verify-dialects)"
+            "module(verify-structure, verify-types, ownership, verify-purity, simplify, specialize, simplify-instances, ownership-instances, verify-dialects)"
         );
     }
 
@@ -1189,7 +1191,7 @@ mod tests {
         pipeline.verify_each(&|| Box::new(crate::parser::verify::TypeVerifyPass));
         assert_eq!(
             pipeline.describe(),
-            "module(verify-structure, verify-types, insert-drops, verify-types, verify-ownership, verify-purity, simplify, verify-types, specialize, verify-types, simplify-instances, verify-types, insert-drops-instances, verify-types, verify-ownership-instances, verify-dialects)"
+            "module(verify-structure, verify-types, ownership, verify-types, verify-purity, simplify, verify-types, specialize, verify-types, simplify-instances, verify-types, ownership-instances, verify-types, verify-dialects)"
         );
     }
 

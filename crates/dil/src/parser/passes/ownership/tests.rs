@@ -1524,3 +1524,27 @@ fn a_drop_function_takes_one_owned_value_and_there_is_one_for_a_type() {
 const RES_WITH_DROP: &str = "func.func private @open() -> !res.fd attributes {res_attrs = [{own}]}\n\
     func.func private @close(!res.fd {own}) attributes {drop}\n\
     func.func private @read(!res.fd {borrow}) -> i32\n";
+
+#[test]
+fn a_type_marked_manual_is_dropped_by_the_front_end() {
+    // a memref type the front end drops itself: nothing is inserted, and a missing drop is E169
+    let manual = format!("func.func private @release({BUF} {{own}}) attributes {{drop = \"manual\"}}\n");
+    let leaky = format!("{manual}func.func @f(%n: index) {{\n %a = memref.alloc(%n) : {BUF}\n func.return\n}}");
+    let (text, ok) = dropped(&leaky);
+    assert!(!ok && text.contains("E169") && lines_with(text.split("error[").next().unwrap(), "dealloc").is_empty(), "{text}");
+    // written, it passes
+    let (text, ok) = dropped(&format!("{manual}func.func @f(%n: index) {{\n %a = memref.alloc(%n) : {BUF}\n func.call @release(%a) : ({BUF}) -> ()\n func.return\n}}"));
+    assert!(ok, "{text}");
+    // another memref type is still dropped for it
+    let (text, ok) = dropped(&format!("{manual}func.func @f(%n: index) {{\n %a = memref.alloc(%n) : memref<?xf32>\n func.return\n}}"));
+    assert!(ok && lines_with(&text, "dealloc").len() == 1, "{text}");
+    // a resource marked manual is not dropped either, though it has a function that could
+    let (text, ok) = dropped(&format!(
+        "func.func private @open() -> !res.fd attributes {{res_attrs = [{{own}}]}}\nfunc.func private @close(!res.fd {{own}}) attributes {{drop = \"manual\"}}\n\
+         func.func @f() {{\n %f = func.call @open() : () -> !res.fd\n func.return\n}}"
+    ));
+    assert!(!ok && text.contains("E169"), "{text}");
+    // any other value is a mistake
+    let (report, passed) = check("func.func private @c(!res.fd {own}) attributes {drop = \"sometimes\"}", "verify-ownership");
+    assert!(!passed && report.contains("E171"), "{report}");
+}
