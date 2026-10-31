@@ -527,6 +527,13 @@ fn index_of(segment: &str) -> Option<Vec<i64>> {
     body.split(',').map(|t| t.trim().parse::<i64>().ok()).collect()
 }
 
+/// An element index that is a number of cells past a base only known at run time (`[b1f+3]`).
+fn sym_of(segment: &str) -> Option<(u64, i64)> {
+    let body = segment.strip_prefix("[b")?.strip_suffix(']')?;
+    let (base, k) = body.split_once('+')?;
+    Some((u64::from_str_radix(base, 16).ok()?, k.parse().ok()?))
+}
+
 /// Whether the element at `index` is one the window visits: `Some(false)` when it is certainly not.
 fn window_has(dims: &[Dim], index: &[i64]) -> bool {
     if dims.len() != index.len() {
@@ -549,6 +556,15 @@ fn compose_windows(path: Path) -> Path {
     for seg in path {
         if seg.0.starts_with('[') {
             if let Some(window) = out.last().and_then(|l| window_dims(&l.0)) {
+                // a window that starts past a base known only at run time: the index stays past that base
+                if let (Some(idx), [Dim { offset: Some(Off { base, k }), stride: Some(t), .. }]) = (index_of(&seg.0), window.as_slice()) {
+                    if *base != 0 && idx.len() == 1 {
+                        if let Some(at) = idx[0].checked_mul(*t).and_then(|d| d.checked_add(*k)) {
+                            *out.last_mut().expect("there is a last") = (format!("[b{base:x}+{at}]"), false);
+                            continue;
+                        }
+                    }
+                }
                 let absolute = index_of(&seg.0).and_then(|idx| {
                     (idx.len() == window.len())
                         .then(|| window.iter().zip(&idx).map(|(d, &i)| d.offset.filter(|o| o.base == 0).zip(d.stride).and_then(|(o, t)| i.checked_mul(t)?.checked_add(o.k))).collect::<Option<Vec<i64>>>())
@@ -605,6 +621,11 @@ fn windows_disjoint(a: &[Dim], b: &[Dim]) -> bool {
         if xo.base != yo.base || xs < 1 || ys < 1 || xt == 0 || yt == 0 {
             return false;
         }
+        // small enough to look at the cells: the ranges may meet where the cells do not (0, 2 and 1)
+        if xs <= 512 && ys <= 512 {
+            let cells: AHashSet<i64> = (0..xs).filter_map(|k| k.checked_mul(xt)?.checked_add(xo.k)).collect();
+            return !(0..ys).filter_map(|k| k.checked_mul(yt)?.checked_add(yo.k)).any(|c| cells.contains(&c));
+        }
         // the first and last element, whichever way it steps
         let span = |o: i64, s: i64, t: i64| -> Option<(i64, i64)> {
             let end = (s - 1).checked_mul(t)?.checked_add(o)?;
@@ -635,18 +656,31 @@ fn paths_overlap(pa: &Path, pb: &Path) -> bool {
             }
             continue;
         }
-        // element against element: apart when both are known and differ
+        // element against element: apart when both are known and differ, or past the same base by different amounts
         if x.0.starts_with('[') && y.0.starts_with('[') {
             if let (Some(a), Some(b)) = (index_of(&x.0), index_of(&y.0)) {
                 if a != b {
                     return false;
                 }
             }
+            if let (Some((bx, kx)), Some((by, ky))) = (sym_of(&x.0), sym_of(&y.0)) {
+                if bx == by && kx != ky {
+                    return false;
+                }
+            }
             continue;
         }
         // an element against a window: apart when the window does not visit it
-        let element_in = |w: &str, e: &str| match (window_dims(w), index_of(e)) {
-            (Some(dims), Some(idx)) => window_has(&dims, &idx),
+        let element_in = |w: &str, e: &str| match (window_dims(w), index_of(e), sym_of(e)) {
+            (Some(dims), Some(idx), _) => window_has(&dims, &idx),
+            // past a base: it is in the window if the window starts past the same base and reaches it
+            (Some(dims), None, Some((base, k))) => match dims.as_slice() {
+                [Dim { offset: Some(o), size: Some(n), stride: Some(t) }] if o.base == base && *t != 0 && *n >= 0 => {
+                    let rel = k - o.k;
+                    rel % t == 0 && (0..*n).contains(&(rel / t))
+                }
+                _ => true,
+            },
             _ => true,
         };
         if (x.0.starts_with('#') && y.0.starts_with('[') && !element_in(&x.0, &y.0))
@@ -2000,9 +2034,9 @@ impl Checks<'_> {
                             if let (Some(u), Some(&(r, _))) = (d.operands.first(), d.results.first()) {
                                 if let Some(&k) = flow.kinds.get(&u.value) {
                                     flow.kind(r, k, PassLoc::Op(op), rep::Origin::Cast { from: u.value, mode: k.label() });
-                                    // the same object: what the operand holds, the result holds
+                                    // the same object: what the operand holds, the result holds, and neither waits for the other
                                     let held = flow.loans.get(&u.value).cloned().unwrap_or_default();
-                                    flow.set_loans(r, Some(u.value), held);
+                                    flow.set_loans(r, None, held);
                                 }
                             }
                         }
@@ -2217,6 +2251,27 @@ impl Checks<'_> {
                         _ => {}
                     }
                     found.push(Some(a));
+                }
+            }
+            // a buffer handed to a loop, yielded, forwarded or returned is moved out of its place
+            "scf.for" | "affine.for" => {
+                for i in operands.len().saturating_sub(data.results.len())..operands.len() {
+                    found.push(if owned(i) { at(i, true, "moved") } else { None });
+                }
+            }
+            "scf.while" => {
+                for i in 0..operands.len() {
+                    found.push(if owned(i) { at(i, true, "moved") } else { None });
+                }
+            }
+            "scf.yield" | "affine.yield" | "target.yield" | "func.return" => {
+                for i in 0..operands.len() {
+                    found.push(if owned(i) { at(i, true, "moved") } else { None });
+                }
+            }
+            "scf.condition" => {
+                for i in 1..operands.len() {
+                    found.push(if owned(i) { at(i, true, "moved") } else { None });
                 }
             }
             "struct.unpack" => found.push(match self.unpack_mode(op) {
@@ -2680,13 +2735,38 @@ impl LoanScan<'_, '_> {
                 .into_iter()
                 .flatten()
                 .filter_map(|g| {
-                    let exclusive = g.loans.iter().find_map(|(_, l)| {
-                        let same = own.is_some_and(|o| o.iter().any(|(_, m)| m == l));
-                        let clash = l.root == acc.place.0 && paths_overlap(&l.path, &acc.place.1) && (l.exclusive || acc.exclusive);
-                        (clash && !same).then_some(l.exclusive)
-                    })?;
+                    let clashing: Vec<&Loan> = g
+                        .loans
+                        .iter()
+                        .map(|(_, l)| l)
+                        .filter(|l| l.root == acc.place.0 && paths_overlap(&l.path, &acc.place.1) && (l.exclusive || acc.exclusive))
+                        .collect();
+                    let first = clashing.first()?;
+                    // the value accessed holds these loans itself: what holds them with it is the same party,
+                    // unless it was made from the value, which it then must be done with
+                    let same = own.is_some_and(|o| clashing.iter().all(|l| o.iter().any(|(_, m)| m == *l)));
+                    let exclusive = first.exclusive;
                     let holder = g.holders.iter().copied().find(|&h| {
                         if !(live.contains(&h) || d.operands.iter().any(|u| u.value == h)) || d.results.iter().any(|(r, _)| *r == h) {
+                            return false;
+                        }
+                        // made from the value that is accessed: it is a reborrow, and the value waits for it
+                        let derived = {
+                            let mut up = parent.get(&h).copied();
+                            let mut found = false;
+                            for _ in 0..16 {
+                                match up {
+                                    Some(p) if p == acc.value => {
+                                        found = true;
+                                        break;
+                                    }
+                                    Some(p) => up = parent.get(&p).copied(),
+                                    None => break,
+                                }
+                            }
+                            found
+                        };
+                        if same && !derived {
                             return false;
                         }
                         // memory holds a loan only once a view was put in it
@@ -3453,7 +3533,12 @@ impl Env<'_, '_> {
         let stored = Moved { op, index: Some(0), action: rep::Action::Store("memref.store".to_owned()) };
         let base = slot.text();
         if slot.dynamic() {
-            // some element of the array: it may be any, so no element is surely empty or surely full
+            // some element of the array: it may be any, so no element is surely empty or surely full. If any may
+            // hold a buffer, this may be the one it is stored over
+            if st.slots.keys().any(|k| k.0 == slot.root) {
+                let field = if base.is_empty() { "slot".to_owned() } else { base.clone() };
+                out.push(self.with_origin(slot.root, report(rep::Kind::OverwriteOwned { value: slot.root, field }, PassLoc::Operand { op, index: 1 })));
+            }
             for p in owned {
                 st.slots.insert((slot.root, join(&base, &p)), stored.clone());
             }
@@ -3518,7 +3603,12 @@ impl Env<'_, '_> {
             let kind = rep::Kind::EmptySlot { value: slot.root, place: place_text(key), certain };
             out.push(self.with_origin(slot.root, report(kind, loc)));
         }
+        // what is stored may be a view, which the memory does not own and so cannot give
         if mode == Mode::Own {
+            if let Some(key) = keys.iter().find(|k| st.viewed.contains(&(slot.root, (*k).clone()))) {
+                let wrong = rep::Kind::ConsumeBorrowed { value: slot.root, mode: "view", action: rep::Action::Take { field: place_text(key) } };
+                out.push(self.with_origin(slot.root, report(wrong, loc)));
+            }
             for key in keys {
                 st.slots.remove(&(slot.root, key.clone()));
                 st.viewed.remove(&(slot.root, key.clone()));
@@ -4468,6 +4558,12 @@ mod tests {
         assert!(!super::windows_disjoint(&dims("#1:2:-1"), &dims("#2:2:-1")));
         // 6, 4, 2, 0 and 5, 3, 1: interleaved
         assert!(super::windows_disjoint(&dims("#6:4:-2"), &dims("#5:3:-2")));
+        // 0, 2 and 1: the ranges meet, the cells do not
+        assert!(super::windows_disjoint(&dims("#0:2:2"), &dims("#1:1:1")));
+        // 4, 6 and 5
+        assert!(super::windows_disjoint(&dims("#4:2:2"), &dims("#5:1:1")));
+        // 0, 2 and 2
+        assert!(!super::windows_disjoint(&dims("#0:2:2"), &dims("#2:1:1")));
         // a step of zero is unknown
         assert!(!super::windows_disjoint(&dims("#0:2:0"), &dims("#5:2:1")));
     }
@@ -4793,6 +4889,14 @@ mod tests {
             "func.func @f(%n: index, %i: index) {{\n %c0 = arith.constant 0 : index\n %c1 = arith.constant 1 : index\n %b = memref.alloc(%n) : {BUF}\n %d = memref.alloc(%n) : {BUF}\n \
              %a = memref.alloc() : {ARR}\n {body}\n {tail}\n func.return\n}}"
         )
+    }
+
+    #[test]
+    fn a_store_at_a_run_time_index_over_a_full_array_may_overwrite_an_owner() {
+        let put = |buf: &str, at: &str| format!("memref.store %{buf}, %a[%{at}] : {ARR}\n ");
+        let free_a = format!("memref.dealloc %a : {ARR}");
+        // element 0 is full, and %i may be 0
+        fails(&array(&format!("{}{}", put("b", "c0"), put("d", "i")), &free_a), "E175");
     }
 
     #[test]
@@ -5300,6 +5404,19 @@ mod tests {
         assert!(text.contains("unchecked  @f: func.call"), "{text}");
         assert!(text.contains("leak       @f: memref.leak %y"), "{text}");
         assert!(text.contains("1 unchecked, 1 alias, 1 leak"), "{text}");
+    }
+
+    #[test]
+    fn a_slot_that_holds_a_view_cannot_give_it_away_as_an_owner() {
+        let slot = format!("%c = memref.alloc() : {SLOT}\n %y = memref.alloc(%n) : {BUF}\n %v = func.call @pick(%y) : ({BUF}) -> {BUF}\n memref.store %v, %c[] : {SLOT}\n ");
+        let decl = format!("func.func private @pick({BUF} {{mut, region = \"a\"}}) -> {BUF} attributes {{res_attrs = [{{mut, holds = [\"a\"]}}]}}\n");
+        let body = |take: &str| {
+            format!("{decl}{}", one(&format!("{slot}{take}memref.dealloc %c : {SLOT}\n memref.dealloc %y : {BUF}\n memref.dealloc %x : {BUF}\n func.return")))
+        };
+        // taken out as an owner and freed: it is a view of %y
+        fails(&body(&format!("%t = memref.load %c[] {{own}} : {SLOT}\n memref.dealloc %t : {BUF}\n ")), "E164");
+        // read through, or lent, it is fine
+        ok(&body(&format!("%t = memref.load %c[] : {SLOT}\n %r = func.call @peek(%t) : ({BUF}) -> i32\n ")));
     }
 
     #[test]

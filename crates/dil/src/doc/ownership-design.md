@@ -121,7 +121,7 @@ non-generic code before it. A generic body's own check covers the values whose t
 2. **Generics checked after specialization.** *Done.* `verify-ownership-instances`, and modes on type
    parameters.
 3. **Tooling.** *Done.* `explain-ownership`, `audit-ownership`.
-4. **Wider comparison.** *Open.* The generator and the interpreter should learn windows, array elements,
+4. **Wider comparison.** *Done.* The generator and the interpreter learned windows, array elements,
    per-field modes, `iter_args`, `while`, `{alias}` and `{unchecked}`; each bug found is pinned as a test.
 5. **Maintainability.** *Open.* `ownership.rs` is split by concern: modes and signatures, places and paths,
    the state and slots, loans, regions, reports.

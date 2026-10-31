@@ -300,7 +300,12 @@ a buffer put into one struct twice with a way to change it (`E182`), a call that
 exclusive view of it, and a buffer taken out of a slot while a borrow of it is used after. A quick run is
 part of the tests; `FUZZ_COUNT=60000 FUZZ_SEED=1 cargo test -p dark-lang-dil --lib fuzz_long -- --ignored
 --nocapture` runs more. The fuzz writes buffers, structs of them, slots, calls, regions, branches and
-loops; windows, array elements and per-field modes are held by the unit tests only.
+loops (carried and `while`), windows, array elements, per-field modes, `{alias}` and `{unchecked}` (a
+violation after an unchecked op ran is counted as excused, not as a miss). It found, and the tests pin: a
+view of a view whose parent is used while the child lives, a store at a run-time index over a possibly full
+array (`E175`), a move into a loop, `yield`, `condition` or `return` while a view is live, and an owning
+load from a slot that holds a view. Windows are compared by the cells they visit, so `[0::2]` and the
+element at `1` do not conflict.
 
 A parameter's `holds` can name regions for the whole value (`holds = ["a"]`) or for each field of a struct
 (`holds = {a = ["x"], b = ["y"]}`), and on memory that holds views (a slot, an array) it says what is stored

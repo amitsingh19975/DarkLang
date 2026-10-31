@@ -63,6 +63,10 @@ struct View {
     exclusive: bool,
     parent: Option<usize>,
     born: usize,
+    /// The cells of the buffer it covers; none is all of them.
+    cells: Option<Vec<usize>>,
+    /// Made by `memref.subview`: exclusive if it, or what was made from it, is written through.
+    inferred: bool,
 }
 
 struct Alloc {
@@ -70,7 +74,7 @@ struct Alloc {
     leaked: bool,
     data: Vec<i64>,
     /// For memory that holds a buffer: what it holds.
-    slot: Option<Box<V>>,
+    slots: Vec<Option<Box<V>>>,
     is_slot: bool,
 }
 
@@ -82,6 +86,10 @@ struct Access {
     /// Views the access is allowed to meet, as long as they are not used after it: a call that names the
     /// region it works on, and the arguments that hold views of it.
     exempt: Vec<usize>,
+    /// The cells it uses; none is all of them.
+    cells: Option<Vec<usize>>,
+    /// The view this access made, if it made one: it is exclusive if that view turns out to be written.
+    derives: Option<usize>,
 }
 
 /// Why execution stopped before the end.
@@ -93,6 +101,8 @@ enum Stop {
 enum Exit {
     Return(Vec<V>),
     Yield(Vec<V>),
+    /// An `scf.condition`: whether to go on, and what it forwards.
+    Cond(bool, Vec<V>),
 }
 
 struct Machine<'a> {
@@ -111,6 +121,12 @@ struct Machine<'a> {
     /// When set, a branch goes the way this stream says each time it is run, whatever its condition is.
     stream: Option<u64>,
     branches: u64,
+    /// Running an op marked `{unchecked}`: it is trusted, so nothing it does is held against it or recorded.
+    trust: bool,
+    /// An op marked `{unchecked}` has run: what goes wrong after may be what it was trusted with.
+    trusted_ran: bool,
+    /// A trusted op went wrong and ended the run: nothing after it was watched.
+    inconclusive: bool,
 }
 
 type Env = AHashMap<ValueId, V>;
@@ -131,10 +147,18 @@ impl<'a> Machine<'a> {
             steps: 0,
             stream: None,
             branches: 0,
+            trust: false,
+            trusted_ran: false,
+            inconclusive: false,
         }
     }
 
     fn fail(&mut self, kind: &'static str, detail: impl Into<String>) -> Stop {
+        // a trusted op that goes wrong ends the watching: it said it knew better
+        if self.trust {
+            self.inconclusive = true;
+            return Stop::Done;
+        }
         self.violations.push(Violation { kind, at: self.t, detail: detail.into() });
         Stop::Violation
     }
@@ -193,6 +217,49 @@ impl<'a> Machine<'a> {
             }
         }
         (whole, fields)
+    }
+
+    /// The mode of each part of argument `i` of `f` that has a mode of its own: the fields of a struct, or the
+    /// value as a whole. `{own = ["a"], borrow = ["b"]}` gives each field its mode; `{borrow}` all of them.
+    fn modes_for(&self, f: OpId, i: usize, v: &V) -> Vec<Option<String>> {
+        let Some(AttrValue::List(items, _)) = self.m.attr(f, "arg_attrs") else { return vec![None; Self::units(v).len()] };
+        let Some(AttrValue::Dict(entries, _)) = items.get(i) else { return vec![None; Self::units(v).len()] };
+        let mut whole: Option<String> = None;
+        let mut fields: Vec<(String, String)> = Vec::new();
+        for (k, value) in entries {
+            let key = self.module.get_string(*k);
+            if !["own", "borrow", "mut", "alias", "out"].contains(&key) {
+                continue;
+            }
+            match self.ctx.get_attr(*value) {
+                Some(AttrValue::List(names, _)) => {
+                    for n in names {
+                        if let AttrValue::Str(s, _) = n {
+                            fields.push((self.module.get_string(*s).to_owned(), key.to_owned()));
+                        }
+                    }
+                }
+                Some(AttrValue::Str(s, _)) => fields.push((self.module.get_string(*s).to_owned(), key.to_owned())),
+                _ => whole = Some(key.to_owned()),
+            }
+        }
+        match v {
+            V::Struct(items) => {
+                let names = self.param_type(f, i).map(|t| self.field_names(t)).unwrap_or_default();
+                (0..items.len())
+                    .map(|k| names.get(k).and_then(|n| fields.iter().find(|(f, _)| f == n)).map(|(_, m)| m.clone()).or_else(|| whole.clone()))
+                    .collect()
+            }
+            _ => vec![whole],
+        }
+    }
+
+    /// The parts of an argument that have a mode of their own.
+    fn units(v: &V) -> Vec<&V> {
+        match v {
+            V::Struct(items) => items.iter().collect(),
+            other => vec![other],
+        }
     }
 
     fn param_type(&self, f: OpId, i: usize) -> Option<TypeId> {
@@ -271,9 +338,18 @@ impl<'a> Machine<'a> {
             if !dims.is_empty() && !matches!(self.ctx.get_type(elem.base()), Some(Type::Memref { .. })))
     }
 
+    /// Memory that holds buffers: one slot, or an array of them.
     fn is_slot(&self, ty: TypeId) -> bool {
-        matches!(self.ctx.get_type(ty.base()), Some(Type::Memref { elem, dims, .. })
-            if dims.is_empty() && matches!(self.ctx.get_type(elem.base()), Some(Type::Memref { .. })))
+        matches!(self.ctx.get_type(ty.base()), Some(Type::Memref { elem, .. })
+            if matches!(self.ctx.get_type(elem.base()), Some(Type::Memref { .. })))
+    }
+
+    /// How many buffers memory of this type holds.
+    fn slot_count(&self, ty: TypeId) -> usize {
+        match self.ctx.get_type(ty.base()) {
+            Some(Type::Memref { dims, .. }) if !dims.is_empty() => dims.iter().map(|d| d.value().unwrap_or(4) as usize).product::<usize>().max(1),
+            _ => 1,
+        }
     }
 
     // ---- values
@@ -298,8 +374,10 @@ impl<'a> Machine<'a> {
                     at = self.views[id].parent;
                 }
                 // memory that holds a view holds it for as long as the memory is used
-                if let Some(Alloc { slot: Some(inner), .. }) = self.allocs.get(b.alloc) {
-                    self.reachable(inner, into);
+                if let Some(a) = self.allocs.get(b.alloc) {
+                    for inner in a.slots.iter().flatten() {
+                        self.reachable(inner, into);
+                    }
                 }
             }
             V::Struct(items) => items.iter().for_each(|i| self.reachable(i, into)),
@@ -317,39 +395,91 @@ impl<'a> Machine<'a> {
 
     fn make_view(&mut self, b: &Buf, exclusive: bool) -> Buf {
         // lending is a use of the memory: of the kind the loan is
-        self.accesses.push(Access { t: self.t, alloc: b.alloc, exclusive, via: b.view, exempt: Vec::new() });
+        if !self.trust {
+            let cells = self.cells_of(b);
+            self.accesses.push(Access { t: self.t, alloc: b.alloc, exclusive, via: b.view, exempt: Vec::new(), cells, derives: None });
+        }
         self.make_view_quiet(b, exclusive)
+    }
+
+    /// The cells a buffer value covers: those of its window, else all.
+    fn cells_of(&self, b: &Buf) -> Option<Vec<usize>> {
+        b.view.and_then(|v| self.views[v].cells.clone())
+    }
+
+    /// The cell of the buffer that index `i` of this value is: through its window, if it is one.
+    fn cell_of(&self, b: &Buf, i: i64) -> Option<usize> {
+        if i < 0 {
+            return None;
+        }
+        match self.cells_of(b) {
+            Some(cells) => cells.get(i as usize).copied(),
+            None => Some(i as usize).filter(|x| *x < self.allocs[b.alloc].data.len()),
+        }
     }
 
     /// A view that is not a use of its own: the views a call's parameters are, which the call's own
     /// use of its arguments already stands for.
     fn make_view_quiet(&mut self, b: &Buf, exclusive: bool) -> Buf {
         let id = self.views.len();
-        self.views.push(View { alloc: b.alloc, exclusive, parent: b.view, born: self.t });
+        let cells = self.cells_of(b);
+        self.views.push(View { alloc: b.alloc, exclusive, parent: b.view, born: self.t, cells, inferred: false });
         Buf { alloc: b.alloc, owner: false, view: Some(id) }
+    }
+
+    /// Whether a write may go through the view: a lent one says; a window can if what it is a window of can.
+    fn can_write(&self, mut view: usize) -> bool {
+        loop {
+            let v = &self.views[view];
+            if !v.inferred {
+                return v.exclusive;
+            }
+            match v.parent {
+                Some(p) => view = p,
+                None => return true,
+            }
+        }
     }
 
     /// A use of the memory of `b`: it has to be allocated, and a write cannot go through a read only view.
     fn touch(&mut self, b: &Buf, exclusive: bool) -> Result<(), Stop> {
+        let cells = self.cells_of(b);
+        self.touch_cells(b, exclusive, cells)
+    }
+
+    /// A use of some cells of the memory of `b`.
+    fn touch_cells(&mut self, b: &Buf, exclusive: bool, cells: Option<Vec<usize>>) -> Result<(), Stop> {
         if !self.allocs[b.alloc].live {
             return Err(self.fail("UseAfterFree", format!("alloc {}", b.alloc)));
         }
         if exclusive {
             if let Some(v) = b.view {
-                if !self.views[v].exclusive {
+                if !self.can_write(v) {
                     return Err(self.fail("WriteThroughBorrow", format!("view {v}")));
                 }
             }
         }
-        self.accesses.push(Access { t: self.t, alloc: b.alloc, exclusive, via: b.view, exempt: Vec::new() });
+        if !self.trust {
+            self.accesses.push(Access { t: self.t, alloc: b.alloc, exclusive, via: b.view, exempt: Vec::new(), cells, derives: None });
+        }
+        Ok(())
+    }
+
+    /// A use that only needs the memory to be there: what an `{alias}` parameter gets.
+    fn touch_alive(&mut self, b: &Buf) -> Result<(), Stop> {
+        if !self.allocs[b.alloc].live {
+            return Err(self.fail("UseAfterFree", format!("alloc {}", b.alloc)));
+        }
         Ok(())
     }
 
     /// Like `touch`, for a call: the views in `exempt` are the ones the callee knows about.
     fn touch_knowing(&mut self, b: &Buf, exclusive: bool, exempt: Vec<usize>) -> Result<(), Stop> {
         self.touch(b, exclusive)?;
-        if let Some(last) = self.accesses.last_mut() {
-            last.exempt = exempt;
+        if !self.trust {
+            if let Some(last) = self.accesses.last_mut() {
+                last.exempt = exempt;
+            }
         }
         Ok(())
     }
@@ -401,24 +531,36 @@ impl<'a> Machine<'a> {
         self.depth -= 1;
         match out? {
             Exit::Return(values) => Ok(values),
-            Exit::Yield(_) => Ok(Vec::new()),
+            Exit::Yield(_) | Exit::Cond(..) => Ok(Vec::new()),
         }
     }
 
     /// A function with no body: it does what its modes say. It takes what it owns and drops it, writes
     /// what it may change and reads what it borrows, and makes the buffers it says it returns.
     fn black_box(&mut self, f: OpId, args: Vec<V>) -> Result<Vec<V>, Stop> {
-        let params = self.modes(f, "arg_attrs");
         for (i, arg) in args.iter().enumerate() {
-            let mode = params.get(i).and_then(|m| m.first()).map(String::as_str);
-            let mut bufs = Vec::new();
-            Self::buffers(arg, &mut bufs);
-            for b in bufs {
-                if mode == Some("own") {
-                    if !b.owner {
-                        return Err(self.fail("FreeNonOwner", "a view given to an {own} parameter"));
+            let modes = self.modes_for(f, i, arg);
+            for (unit, mode) in Self::units(arg).into_iter().zip(modes) {
+                let mut bufs = Vec::new();
+                Self::buffers(unit, &mut bufs);
+                for b in bufs {
+                    if mode.as_deref() == Some("own") {
+                        if !b.owner {
+                            return Err(self.fail("FreeNonOwner", "a view given to an {own} parameter"));
+                        }
+                        self.allocs[b.alloc].live = false;
+                        // a callee that takes memory of buffers drops what is in it
+                        let held: Vec<Buf> = self.allocs[b.alloc]
+                            .slots
+                            .iter()
+                            .flatten()
+                            .filter_map(|v| if let V::Buf(inner) = &**v { Some(inner.clone()) } else { None })
+                            .filter(|inner| inner.owner)
+                            .collect();
+                        for inner in held {
+                            self.allocs[inner.alloc].live = false;
+                        }
                     }
-                    self.allocs[b.alloc].live = false;
                 }
             }
         }
@@ -437,7 +579,7 @@ impl<'a> Machine<'a> {
             let exclusive = results.get(i).is_some_and(|m| m.iter().any(|k| k == "mut"));
             if self.is_buffer(*ty) && owns {
                 let id = self.allocs.len();
-                self.allocs.push(Alloc { live: true, leaked: false, data: vec![0; 4], slot: None, is_slot: false });
+                self.allocs.push(Alloc { live: true, leaked: false, data: vec![0; 4], slots: Vec::new(), is_slot: false });
                 out.push(V::Buf(Buf { alloc: id, owner: true, view: None }));
             } else if self.is_buffer(*ty) && !holds.is_empty() {
                 // a view of the memory the region names
@@ -492,6 +634,25 @@ impl<'a> Machine<'a> {
                         }
                         return Ok(Exit::Yield(out));
                     }
+                    "scf.condition" => {
+                        let ops = &module.op(op).operands;
+                        let c = self.get(env, ops[0].value)?;
+                        let mut go = !matches!(c, V::Int(0));
+                        if let Some(seed) = self.stream {
+                            self.branches += 1;
+                            let mixed = (seed ^ self.branches.wrapping_mul(0x9E37_79B9_7F4A_7C15)).wrapping_mul(0x2545_F491_4F6C_DD1D);
+                            go = (mixed >> 33) & 1 == 1;
+                        }
+                        let mut out = Vec::new();
+                        for u in ops.iter().skip(1) {
+                            let v = self.get(env, u.value)?;
+                            self.used(&v);
+                            self.move_out(&v)?;
+                            env.insert(u.value, V::Moved("forwarded"));
+                            out.push(v);
+                        }
+                        return Ok(Exit::Cond(go, out));
+                    }
                     "cf.br" => {
                         let s = &module.op(op).successors[0];
                         let mut vals = Vec::new();
@@ -526,7 +687,14 @@ impl<'a> Machine<'a> {
                         next = Some((s.block, vals));
                         break;
                     }
-                    _ => self.step(op, env)?,
+                    _ => {
+                        let trusted = self.flag(op, "unchecked");
+                        self.trust = trusted;
+                        self.trusted_ran |= trusted;
+                        let done = self.step(op, env);
+                        self.trust = false;
+                        done?;
+                    }
                 }
             }
             match next {
@@ -572,10 +740,14 @@ impl<'a> Machine<'a> {
                 let ty = module.value(r).ty;
                 let n = match operand(0) {
                     Some(v) => self.int(env, v)?,
-                    None => 4,
+                    None => match self.ctx.get_type(ty.base()) {
+                        Some(Type::Memref { dims, .. }) if !dims.is_empty() => dims.iter().map(|d| d.value().unwrap_or(4) as i64).product(),
+                        _ => 4,
+                    },
                 };
                 let id = self.allocs.len();
-                self.allocs.push(Alloc { live: true, leaked: false, data: vec![0; n.clamp(0, 64) as usize], slot: None, is_slot: self.is_slot(ty) });
+                let count = if self.is_slot(ty) { self.slot_count(ty) } else { 0 };
+                self.allocs.push(Alloc { live: true, leaked: false, data: vec![0; n.clamp(0, 64) as usize], slots: vec![None; count], is_slot: self.is_slot(ty) });
                 env.insert(r, V::Buf(Buf { alloc: id, owner: true, view: None }));
             }
             "memref.dealloc" => {
@@ -608,7 +780,16 @@ impl<'a> Machine<'a> {
                 let V::Buf(c) = container else { return Ok(()) };
                 if self.allocs[c.alloc].is_slot {
                     self.touch(&c, self.flag(op, "own") || self.flag(op, "mut"))?;
-                    let held = self.allocs[c.alloc].slot.as_deref().cloned();
+                    let at = match operand(1) {
+                        Some(v) => self.int(env, v)?,
+                        None => 0,
+                    };
+                    // out of bounds is not something the rules say anything about: this run ends
+                    if at < 0 || at as usize >= self.allocs[c.alloc].slots.len() {
+                        return Err(Stop::Done);
+                    }
+                    let at = at as usize;
+                    let held = self.allocs[c.alloc].slots[at].as_deref().cloned();
                     let Some(held) = held else { return Err(self.fail("EmptyLoad", format!("alloc {}", c.alloc))) };
                     let V::Buf(inner) = held else { return Err(self.fail("EmptyLoad", "a slot that holds no buffer")) };
                     let out = if self.flag(op, "own") {
@@ -617,7 +798,7 @@ impl<'a> Machine<'a> {
                         }
                         // the buffer leaves the memory: no view of it may be used after
                         self.move_out(&V::Buf(inner.clone()))?;
-                        self.allocs[c.alloc].slot = None;
+                        self.allocs[c.alloc].slots[at] = None;
                         inner
                     } else if inner.owner {
                         self.make_view(&inner, self.flag(op, "mut"))
@@ -626,12 +807,13 @@ impl<'a> Machine<'a> {
                     };
                     env.insert(result.unwrap(), V::Buf(out));
                 } else {
-                    self.touch(&c, false)?;
                     let i = match operand(1) {
                         Some(v) => self.int(env, v)?,
                         None => 0,
                     };
-                    let value = self.allocs[c.alloc].data.get(i as usize).copied().unwrap_or(0);
+                    let Some(cell) = self.cell_of(&c, i) else { return Err(Stop::Done) };
+                    self.touch_cells(&c, false, Some(vec![cell]))?;
+                    let value = self.allocs[c.alloc].data.get(cell).copied().unwrap_or(0);
                     env.insert(result.unwrap(), V::Int(value));
                 }
             }
@@ -641,9 +823,18 @@ impl<'a> Machine<'a> {
                 self.used(&value);
                 self.used(&container);
                 let V::Buf(c) = container else { return Ok(()) };
-                self.touch(&c, true)?;
                 if self.allocs[c.alloc].is_slot {
-                    if let Some(old) = self.allocs[c.alloc].slot.as_deref() {
+                    self.touch(&c, true)?;
+                    let at = match operand(2) {
+                        Some(v) => self.int(env, v)?,
+                        None => 0,
+                    };
+                    // out of bounds is not something the rules say anything about: this run ends
+                    if at < 0 || at as usize >= self.allocs[c.alloc].slots.len() {
+                        return Err(Stop::Done);
+                    }
+                    let at = at as usize;
+                    if let Some(old) = self.allocs[c.alloc].slots[at].as_deref() {
                         if matches!(old, V::Buf(b) if b.owner) {
                             return Err(self.fail("OverwriteOwned", format!("alloc {}", c.alloc)));
                         }
@@ -652,20 +843,21 @@ impl<'a> Machine<'a> {
                         self.move_out(&value)?;
                         env.insert(operand(0).unwrap(), V::Moved("stored"));
                     }
-                    self.allocs[c.alloc].slot = Some(Box::new(value));
+                    self.allocs[c.alloc].slots[at] = Some(Box::new(value));
                 } else if let V::Int(k) = value {
                     let i = match operand(2) {
                         Some(v) => self.int(env, v)?,
                         None => 0,
                     };
-                    if let Some(cell) = self.allocs[c.alloc].data.get_mut(i as usize) {
-                        *cell = k;
+                    let Some(cell) = self.cell_of(&c, i) else { return Err(Stop::Done) };
+                    self.touch_cells(&c, true, Some(vec![cell]))?;
+                    if let Some(slot) = self.allocs[c.alloc].data.get_mut(cell) {
+                        *slot = k;
                     }
                 }
             }
             "func.call" => {
                 let Some(f) = self.callee(op) else { return Ok(()) };
-                let params = self.modes(f, "arg_attrs");
                 let regions: Vec<Vec<String>> = (0..data.operands.len()).map(|i| self.param_names(f, i, "region")).collect();
                 // every region a parameter holds anything of, and for a struct the regions of each field
                 let held_by: Vec<(Vec<String>, Vec<(String, Vec<String>)>)> = (0..data.operands.len()).map(|i| self.holds_of(f, i)).collect();
@@ -721,9 +913,11 @@ impl<'a> Machine<'a> {
                     }
                 }
                 let mut args = Vec::new();
+                // (alloc, can change it, argument): what the call reaches, for the check that it is not reached twice
+                let mut reached: Vec<(usize, bool, usize)> = Vec::new();
                 for (i, u) in data.operands.iter().enumerate() {
                     let v = values[i].clone();
-                    let mode = params.get(i).and_then(|m| m.first()).map(String::as_str);
+                    let unit_modes = self.modes_for(f, i, &v);
                     // the views the callee knows about: those held by arguments that name the region this one is
                     let mut known: Vec<usize> = Vec::new();
                     for (j, other) in values.iter().enumerate() {
@@ -733,31 +927,46 @@ impl<'a> Machine<'a> {
                             known.extend(seen);
                         }
                     }
-                    // the call reads or writes what it is given
-                    let mut bufs = Vec::new();
-                    Self::buffers(&v, &mut bufs);
-                    for b in &bufs {
-                        self.touch_knowing(b, matches!(mode, Some("own" | "mut")), known.clone())?;
+                    // each part of the argument is used the way its parameter says
+                    let mut handed: Vec<V> = Vec::new();
+                    let mut kept: Vec<V> = Vec::new();
+                    for (unit, mode) in Self::units(&v).into_iter().zip(&unit_modes) {
+                        let mode = mode.as_deref();
+                        if let (V::Moved(why), Some(_)) = (unit, mode) {
+                            return Err(self.fail("UseAfterMove", format!("a field that was {why}")));
+                        }
+                        let mut bufs = Vec::new();
+                        Self::buffers(unit, &mut bufs);
+                        for b in &bufs {
+                            if mode == Some("alias") {
+                                self.touch_alive(b)?;
+                            } else {
+                                self.touch_knowing(b, matches!(mode, Some("own" | "mut")), known.clone())?;
+                                reached.push((b.alloc, matches!(mode, Some("mut" | "own")), i));
+                            }
+                        }
+                        if mode == Some("own") {
+                            handed.push(unit.clone());
+                            kept.push(V::Moved("given to a call"));
+                        } else {
+                            handed.push(self.lend(unit, mode));
+                            kept.push(unit.clone());
+                        }
                     }
-                    if mode == Some("own") {
-                        env.insert(u.value, V::Moved("given to a call"));
-                        args.push(v);
-                    } else {
-                        let lent = self.lend(&v, mode);
-                        args.push(lent);
-                    }
-                }
-                // one buffer reached twice, with a way to change it among them, unless a parameter says it may be
-                let mut reached: Vec<(usize, bool, usize)> = Vec::new();
-                for (i, a) in args.iter().enumerate() {
-                    let mode = params.get(i).and_then(|m| m.first()).map(String::as_str);
-                    if mode == Some("alias") {
-                        continue;
-                    }
-                    let mut bufs = Vec::new();
-                    Self::buffers(a, &mut bufs);
-                    for b in bufs {
-                        reached.push((b.alloc, matches!(mode, Some("mut" | "own")), i));
+                    match &v {
+                        V::Struct(_) => {
+                            // a field the callee owns is out of the caller's struct; the rest is still there
+                            if unit_modes.iter().any(|m| m.as_deref() == Some("own")) {
+                                env.insert(u.value, V::Struct(kept));
+                            }
+                            args.push(V::Struct(handed));
+                        }
+                        _ => {
+                            if unit_modes.first().is_some_and(|m| m.as_deref() == Some("own")) {
+                                env.insert(u.value, V::Moved("given to a call"));
+                            }
+                            args.push(handed.into_iter().next().unwrap_or(v));
+                        }
                     }
                 }
                 for i in 0..reached.len() {
@@ -765,7 +974,7 @@ impl<'a> Machine<'a> {
                         let (a, b) = (reached[i].2, reached[j].2);
                         // a callee that says one holds views of the other knows
                         let declared = regions[a].iter().any(|r| holds[b].contains(r)) || regions[b].iter().any(|r| holds[a].contains(r));
-                        if reached[i].0 == reached[j].0 && (reached[i].1 || reached[j].1) && a != b && !declared {
+                        if reached[i].0 == reached[j].0 && (reached[i].1 || reached[j].1) && !declared && a != b {
                             return Err(self.fail("AliasInCall", format!("alloc {} passed twice", reached[i].0)));
                         }
                     }
@@ -862,6 +1071,67 @@ impl<'a> Machine<'a> {
                     env.insert(*r, v);
                 }
             }
+            "memref.subview" => {
+                let v = self.get(env, operand(0).unwrap())?;
+                self.used(&v);
+                let V::Buf(b) = v else { return Ok(()) };
+                // offsets, sizes and strides: an integer, or the next operand
+                let mut dynamic = data.operands.iter().skip(1).map(|u| u.value);
+                let mut list = |this: &mut Self, key: &str| -> Result<Vec<i64>, Stop> {
+                    let mut out = Vec::new();
+                    if let Some(AttrValue::List(items, _)) = this.m.attr(op, key) {
+                        for item in items {
+                            out.push(match item {
+                                AttrValue::Int(id, _) => this.module.integer(*id).and_then(|n| n.to_i64()).unwrap_or(0),
+                                _ => match dynamic.next() {
+                                    Some(v) => this.int(env, v)?,
+                                    None => 0,
+                                },
+                            });
+                        }
+                    }
+                    Ok(out)
+                };
+                let (o, n, t) = (list(self, "static_offsets")?, list(self, "static_sizes")?, list(self, "static_strides")?);
+                let (o, n, t) = (o.first().copied().unwrap_or(0), n.first().copied().unwrap_or(0), t.first().copied().unwrap_or(1));
+                // the cells of the buffer that this is a window onto: through the window it is taken from
+                let cells: Vec<usize> = (0..n).filter_map(|k| self.cell_of(&b, o + k * t)).collect();
+                let id = self.views.len();
+                if !self.trust {
+                    self.accesses.push(Access { t: self.t, alloc: b.alloc, exclusive: false, via: b.view, exempt: Vec::new(), cells: Some(cells.clone()), derives: Some(id) });
+                }
+                self.views.push(View { alloc: b.alloc, exclusive: false, parent: b.view, born: self.t, cells: Some(cells), inferred: true });
+                env.insert(result.unwrap(), V::Buf(Buf { alloc: b.alloc, owner: false, view: Some(id) }));
+            }
+            "scf.while" => {
+                let mut carried = Vec::new();
+                for u in data.operands.iter() {
+                    let v = self.get(env, u.value)?;
+                    self.used(&v);
+                    self.move_out(&v)?;
+                    env.insert(u.value, V::Moved("carried into a loop"));
+                    carried.push(v);
+                }
+                let before = module.region(data.regions[0]).blocks.to_vec();
+                let after = module.region(data.regions[1]).blocks.to_vec();
+                let mut trips = 0;
+                let results = loop {
+                    match self.run_blocks(&before, std::mem::take(&mut carried), env)? {
+                        Exit::Cond(true, forwarded) if trips < 3 => match self.run_blocks(&after, forwarded, env)? {
+                            Exit::Yield(values) => {
+                                carried = values;
+                                trips += 1;
+                            }
+                            _ => return Err(Stop::Done),
+                        },
+                        Exit::Cond(_, forwarded) => break forwarded,
+                        _ => return Err(Stop::Done),
+                    }
+                };
+                for ((r, _), v) in data.results.iter().zip(results) {
+                    env.insert(*r, v);
+                }
+            }
             "scf.for" => {
                 let (lb, ub, step) = (self.int(env, operand(0).unwrap())?, self.int(env, operand(1).unwrap())?, self.int(env, operand(2).unwrap())?.max(1));
                 let mut carried = Vec::new();
@@ -880,11 +1150,7 @@ impl<'a> Machine<'a> {
                     args.extend(carried.drain(..));
                     match self.run_blocks(&blocks, args, env)? {
                         Exit::Yield(values) => carried = values,
-                        Exit::Return(values) => {
-                            // a return leaves the whole function: not modelled
-                            let _ = values;
-                            return Err(Stop::Done);
-                        }
+                        Exit::Return(_) | Exit::Cond(..) => return Err(Stop::Done),
                     }
                     i += step;
                     trips += 1;
@@ -900,7 +1166,37 @@ impl<'a> Machine<'a> {
 
     // ---- after the run
 
+    /// What was found; if a trusted op ran, it is `Excused`: the program said it knew better, and what went
+    /// wrong may be what it was trusted with.
+    fn excused(mut self) -> Vec<Violation> {
+        if self.inconclusive && self.violations.is_empty() {
+            self.violations.push(Violation { kind: "Excused", at: self.t, detail: "a trusted op went wrong".to_owned() });
+        }
+        if self.trusted_ran {
+            for v in &mut self.violations {
+                v.kind = "Excused";
+            }
+        }
+        self.violations
+    }
+
+    fn trace(&self) {
+        if std::env::var("ORACLE_TRACE").is_err() {
+            return;
+        }
+        for (i, v) in self.views.iter().enumerate() {
+            eprintln!("view {i}: alloc {} excl {} parent {:?} born {}", v.alloc, v.exclusive, v.parent, v.born);
+        }
+        for (t, vs) in &self.uses {
+            eprintln!("use at {t}: views {vs:?}");
+        }
+        for a in &self.accesses {
+            eprintln!("access at {}: alloc {} excl {} via {:?} exempt {:?}", a.t, a.alloc, a.exclusive, a.via, a.exempt);
+        }
+    }
+
     fn conflicts(&mut self) {
+        self.trace();
         // the last time anything used each view
         let mut last: AHashMap<usize, usize> = AHashMap::new();
         for (t, views) in &self.uses {
@@ -917,9 +1213,19 @@ impl<'a> Machine<'a> {
             }
             set
         };
+        // a window is exclusive if it, or what was made from it, was written through
+        let mut written: AHashSet<usize> = AHashSet::new();
+        for a in self.accesses.iter().filter(|a| a.exclusive) {
+            written.extend(ancestors(&self.views, a.via));
+        }
+        let overlap = |x: &Option<Vec<usize>>, y: &Option<Vec<usize>>| match (x, y) {
+            (Some(x), Some(y)) => x.iter().any(|c| y.contains(c)),
+            _ => true,
+        };
         let mut found = Vec::new();
         for (id, view) in self.views.iter().enumerate() {
             let Some(&end) = last.get(&id) else { continue };
+            let view_exclusive = view.exclusive || (view.inferred && written.contains(&id));
             for a in &self.accesses {
                 if a.alloc != view.alloc || a.t <= view.born || a.t > end {
                     continue;
@@ -932,7 +1238,11 @@ impl<'a> Machine<'a> {
                 if ancestors(&self.views, a.via).contains(&id) {
                     continue;
                 }
-                if view.exclusive || a.exclusive {
+                if !overlap(&view.cells, &a.cells) {
+                    continue;
+                }
+                let access_exclusive = a.exclusive || a.derives.is_some_and(|d| self.views[d].inferred && written.contains(&d));
+                if view_exclusive || access_exclusive {
                     found.push(Violation { kind: "Conflict", at: a.t, detail: format!("view {id} of alloc {} is used until {end}", a.alloc) });
                 }
             }
@@ -961,7 +1271,8 @@ pub fn explore(module: &Module, ctx: &Context, entry: &str) -> Vec<Violation> {
         .collect();
     // every combination of the booleans, and a few sizes
     let booleans = kinds.iter().filter(|b| **b).count().min(4);
-    let sizes: [i64; 3] = [0, 1, 2];
+    // small sizes, and the large ones that reach the far cells of a buffer of eight
+    let sizes: [i64; 8] = [0, 1, 2, 3, 4, 5, 6, 7];
     for mask in 0..(1usize << booleans) {
         for size in sizes {
             let mut machine = Machine::new(module, ctx);
@@ -982,14 +1293,14 @@ pub fn explore(module: &Module, ctx: &Context, entry: &str) -> Vec<Violation> {
                 machine.leaks();
             }
             machine.conflicts();
-            if !machine.violations.is_empty() {
-                return machine.violations;
+            if !machine.violations.is_empty() || machine.inconclusive {
+                return machine.excused();
             }
         }
     }
     // branches that go different ways each time they are run
     for seed in 1..=8u64 {
-        for size in [1i64, 2] {
+        for size in [1i64, 6] {
             let mut machine = Machine::new(module, ctx);
             machine.stream = Some(seed.wrapping_mul(0xA24B_AED4_963E_E407));
             let args: Vec<V> = kinds.iter().map(|is_bool| V::Int(if *is_bool { 1 } else { size })).collect();
@@ -998,8 +1309,8 @@ pub fn explore(module: &Module, ctx: &Context, entry: &str) -> Vec<Violation> {
                 machine.leaks();
             }
             machine.conflicts();
-            if !machine.violations.is_empty() {
-                return machine.violations;
+            if !machine.violations.is_empty() || machine.inconclusive {
+                return machine.excused();
             }
         }
     }

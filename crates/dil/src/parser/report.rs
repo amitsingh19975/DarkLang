@@ -704,9 +704,12 @@ pub fn render_default(cx: &MapCx<'_>, report: &Report) -> Rendered {
                 "borrow" => "a {borrow} is lent for the call: the caller keeps ownership and decides when its lifetime ends",
                 "mut" => "a {mut} is lent exclusively for the call: the caller keeps ownership and decides when its lifetime ends",
                 "alias" => "an {alias} may be shared with others: the caller keeps ownership and decides when its lifetime ends",
+                "view" => "memory that was given a view holds a view, not a buffer it owns, and cannot give it away as one",
                 _ => "an {out} slot belongs to the caller, who decides when its lifetime ends",
             };
-            let fix = if *mode == "stack" {
+            let fix = if *mode == "view" {
+                "store the buffer itself, not a view of it, if it is to be taken out as an owner"
+            } else if *mode == "stack" {
                 "use memref.alloc for a buffer that must be freed explicitly"
             } else {
                 "make the parameter {own} if this function should take it, or copy it first"

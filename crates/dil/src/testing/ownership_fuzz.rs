@@ -30,6 +30,15 @@ pub const PRELUDE: &str = "func.func private @peek(memref<?xi32> {borrow}) -> i3
     func.func private @mix(memref<?xi32> {mut}, memref<?xi32> {borrow})\n\
     func.func private @use(memref<?xi32> {mut, region = \"a\"}, struct<a: memref<?xi32>, b: memref<?xi32>> {borrow, holds = [\"a\"]})\n\
     func.func private @view_of(memref<?xi32> {mut, region = \"a\"}) -> memref<?xi32> attributes {res_attrs = [{mut, holds = [\"a\"]}]}\n\
+    func.func private @peek_wa(memref<2xi32, strided<[1], offset: ?>> {borrow}) -> i32\n\
+    func.func private @fill_wa(memref<2xi32, strided<[1], offset: ?>> {mut})\n\
+    func.func private @peek_wb(memref<2xi32, strided<[2], offset: ?>> {borrow}) -> i32\n\
+    func.func private @fill_wb(memref<2xi32, strided<[2], offset: ?>> {mut})\n\
+    func.func private @peek_w1(memref<1xi32, strided<[1], offset: ?>> {borrow}) -> i32\n\
+    func.func private @fill_w1(memref<1xi32, strided<[1], offset: ?>> {mut})\n\
+    func.func private @drop_all(memref<4xmemref<?xi32>> {own})\n\
+    func.func private @eat_a(struct<a: memref<?xi32>, b: memref<?xi32>> {own = [\"a\"], borrow = [\"b\"]})\n\
+    func.func private @share(memref<?xi32> {alias}, memref<?xi32> {alias})\n\
     func.func private @two(memref<?xi32> {mut, region = \"a\"}, memref<?xi32> {mut, region = \"b\"}, struct<a: memref<?xi32>, b: memref<?xi32>> {borrow, holds = {a = [\"a\"], b = [\"b\"]}})\n\
     func.func private @use_slot(memref<?xi32> {mut, region = \"a\"}, memref<memref<?xi32>> {borrow, holds = [\"a\"]})\n\
     func.func @sink(%x: memref<?xi32> {own}) {\n memref.dealloc %x : memref<?xi32>\n func.return\n}\n\
@@ -152,6 +161,14 @@ mod oracle_tests {
 const BUF: &str = "memref<?xi32>";
 const ST: &str = "struct<a: memref<?xi32>, b: memref<?xi32>>";
 const SLOT: &str = "memref<memref<?xi32>>";
+const ARR: &str = "memref<4xmemref<?xi32>>";
+const B8: &str = "memref<8xi32>";
+/// The kinds of window: two cells with a step of one, two with a step of two, one cell.
+const WINDOWS: [(&str, &str, &str, usize, usize); 3] = [
+    ("memref<2xi32, strided<[1], offset: ?>>", "peek_wa", "fill_wa", 2, 1),
+    ("memref<2xi32, strided<[2], offset: ?>>", "peek_wb", "fill_wb", 2, 2),
+    ("memref<1xi32, strided<[1], offset: ?>>", "peek_w1", "fill_w1", 1, 1),
+];
 
 /// A small deterministic generator of numbers (xorshift): the same seed makes the same program.
 #[derive(Clone)]
@@ -192,6 +209,13 @@ enum Var {
     Buf(String, State),
     Struct(String, [State; 2], bool),
     Slot(String, bool, bool),
+    /// An array of buffers: which of the first two elements are full, whether a run-time index was stored at,
+    /// and whether it is still there.
+    Arr(String, [bool; 2], bool, bool),
+    /// A buffer of eight cells, and the state of the value that has it.
+    Cells(String, State),
+    /// A window onto one: which kind (an index into `WINDOWS`).
+    Win(String, usize),
 }
 
 /// Writes programs. It believes things about what it wrote (which variables own a buffer, which are
@@ -205,11 +229,13 @@ pub struct Gen {
     n: usize,
     /// Variables below this are outside the block being written: it only reads and lends them.
     floor: usize,
+    /// A feature this program leans on: 1 windows, 2 arrays and slots, 3 loops and structs.
+    focus: usize,
 }
 
 impl Gen {
     pub fn new(seed: u64, chaos: u64) -> Self {
-        Gen { rng: Rng::new(seed), chaos, out: Vec::new(), vars: Vec::new(), n: 0, floor: 0 }
+        Gen { rng: Rng::new(seed), chaos, out: Vec::new(), vars: Vec::new(), n: 0, floor: 0, focus: 0 }
     }
 
     fn fresh(&mut self) -> String {
@@ -237,7 +263,7 @@ impl Gen {
 
     fn name(&self, i: usize) -> String {
         match &self.vars[i] {
-            Var::Buf(n, _) | Var::Struct(n, _, _) | Var::Slot(n, _, _) => n.clone(),
+            Var::Buf(n, _) | Var::Struct(n, _, _) | Var::Slot(n, _, _) | Var::Arr(n, _, _, _) | Var::Cells(n, _) | Var::Win(n, _) => n.clone(),
         }
     }
 
@@ -260,13 +286,23 @@ impl Gen {
     /// One action. `top` is whether it may give things away that were made outside the block.
     fn action(&mut self, depth: usize) {
         let floor = self.floor;
-        match self.rng.below(23) {
+        // a program that leans on one feature draws most of its actions from it
+        if self.focus != 0 && self.rng.percent(65) {
+            match self.focus {
+                1 => return self.windows(),
+                2 => return if self.rng.percent(60) { self.arrays() } else { self.slots() },
+                _ => return if self.rng.percent(50) { self.carry_loop() } else { self.make_struct() },
+            }
+        }
+        match self.rng.below(36) {
             0 | 1 => self.alloc(),
             2 => {
                 // free
                 if let Some(i) = self.pick_buf(&[State::Owner], floor) {
                     let n = self.name(i);
-                    self.emit(format!("memref.dealloc {n} : {BUF}"));
+                    // trusted, and right: the same move
+                    let attr = if self.rng.percent(25) { " {unchecked}" } else { "" };
+                    self.emit(format!("memref.dealloc {n}{attr} : {BUF}"));
                     self.set(i, State::Moved);
                 }
             }
@@ -313,6 +349,12 @@ impl Gen {
             16 => self.defined_call(),
             17 => self.region_two(),
             18 => self.region_slot(),
+            19 => self.field_modes(),
+            20 => self.aliased(),
+            21 => self.carry_loop(),
+            22 => self.while_loop(),
+            23 => self.arrays(),
+            24 | 25 | 26 => self.windows(),
             _ => self.alloc(),
         }
     }
@@ -330,6 +372,246 @@ impl Gen {
             let (v, r) = (self.fresh(), self.fresh());
             self.emit(format!("{v} = struct.extract {s}, a : {ST}"));
             self.emit(format!("{r} = func.call @peek({v}) : ({BUF}) -> i32"));
+        }
+    }
+
+    /// A buffer of eight cells and windows onto it: made, looked through, written through, and got in the
+    /// way of by reading, writing and freeing the buffer itself.
+    fn windows(&mut self) {
+        let owners: Vec<usize> = (0..self.vars.len()).filter(|&i| matches!(&self.vars[i], Var::Cells(_, State::Owner))).collect();
+        let wins: Vec<usize> = (0..self.vars.len()).filter(|&i| matches!(&self.vars[i], Var::Win(..))).collect();
+        let any = self.rng.percent(self.chaos);
+        let cells: Vec<usize> = if any { (0..self.vars.len()).filter(|&i| matches!(&self.vars[i], Var::Cells(..))).collect() } else { owners.clone() };
+        let index = |g: &mut Self| ["%c0", "%c1", "%c2", "%c3", "%c4", "%c5", "%c6", "%c7", "%n"][g.rng.below(9)];
+        match self.rng.below(9) {
+            0 | 1 => {
+                // a window onto the buffer, or onto a window
+                let kind = self.rng.below(3);
+                let (ty, _, _, size, step) = WINDOWS[kind];
+                if self.rng.percent(25) && !wins.is_empty() {
+                    let w = wins[self.rng.below(wins.len())];
+                    if let Var::Win(src, 0) = self.vars[w].clone() {
+                        let (v, k) = (self.fresh(), self.rng.below(2));
+                        let (t, ..) = WINDOWS[2];
+                        self.emit(format!("{v} = memref.subview {src}[{k}][1][1] : {} to {t}", WINDOWS[0].0));
+                        self.vars.push(Var::Win(v, 2));
+                    }
+                    return;
+                }
+                let Some(&i) = cells.get(self.rng.below(cells.len().max(1))) else {
+                    let b = self.fresh();
+                    self.emit(format!("{b} = memref.alloc() : {B8}"));
+                    self.vars.push(Var::Cells(b, State::Owner));
+                    return;
+                };
+                let b = self.name(i);
+                let last = 8 - ((size - 1) * step + 1);
+                let (v, off) = (self.fresh(), self.rng.below(last + 1));
+                // an offset only known at run time, when it is in range
+                let at = if self.rng.percent(20) && last >= 2 { "%n".to_owned() } else { off.to_string() };
+                self.emit(format!("{v} = memref.subview {b}[{at}][{size}][{step}] : {B8} to {ty}"));
+                self.vars.push(Var::Win(v, kind));
+            }
+            2 | 3 => {
+                // look at it, or change it, through a window
+                if let Some(&w) = wins.get(self.rng.below(wins.len().max(1))) {
+                    if let Var::Win(v, kind) = self.vars[w].clone() {
+                        let (ty, peek, fill, size, _) = WINDOWS[kind];
+                        match self.rng.below(4) {
+                            0 => {
+                                let r = self.fresh();
+                                self.emit(format!("{r} = func.call @{peek}({v}) : ({ty}) -> i32"));
+                            }
+                            1 => self.emit(format!("func.call @{fill}({v}) : ({ty}) -> ()")),
+                            2 => {
+                                let (r, k) = (self.fresh(), self.rng.below(size));
+                                self.emit(format!("{r} = memref.load {v}[%c{k}] : {ty}"));
+                            }
+                            _ => {
+                                let k = self.rng.below(size);
+                                self.emit(format!("memref.store %z0, {v}[%c{k}] : {ty}"));
+                            }
+                        }
+                    }
+                }
+            }
+            4 | 5 => {
+                // the buffer itself, by an index known or not
+                if let Some(&i) = cells.get(self.rng.below(cells.len().max(1))) {
+                    let (b, at) = (self.name(i), index(self));
+                    if self.rng.percent(50) {
+                        let r = self.fresh();
+                        self.emit(format!("{r} = memref.load {b}[{at}] : {B8}"));
+                    } else {
+                        self.emit(format!("memref.store %z0, {b}[{at}] : {B8}"));
+                    }
+                }
+            }
+            6 => {
+                // free it, whatever windows there are
+                if let Some(&i) = cells.get(self.rng.below(cells.len().max(1))) {
+                    if let Var::Cells(b, State::Owner) = self.vars[i].clone() {
+                        if self.rng.percent(30) {
+                            self.emit(format!("memref.dealloc {b} : {B8}"));
+                            self.vars[i] = Var::Cells(b, State::Moved);
+                        }
+                    }
+                }
+            }
+            _ => {
+                let b = self.fresh();
+                self.emit(format!("{b} = memref.alloc() : {B8}"));
+                self.vars.push(Var::Cells(b, State::Owner));
+            }
+        }
+    }
+
+    /// An array of buffers: elements stored and taken out by constant index, one stored by a run-time index.
+    fn arrays(&mut self) {
+        let alive = (0..self.vars.len()).find(|&i| matches!(&self.vars[i], Var::Arr(_, _, _, true)));
+        let Some(i) = alive else {
+            let a = self.fresh();
+            self.emit(format!("{a} = memref.alloc() : {ARR}"));
+            self.vars.push(Var::Arr(a, [false; 2], false, true));
+            return;
+        };
+        let Var::Arr(a, full, dynamic, _) = self.vars[i].clone() else { return };
+        let k = self.rng.below(2);
+        let ck = ["%c0", "%c1"][k];
+        match self.rng.below(5) {
+            0 | 1 => {
+                // store by constant index, over a full element only with the chaos
+                if (!full[k] && !dynamic) || self.rng.percent(self.chaos) {
+                    if let Some(b) = self.pick_buf(&[State::Owner], self.floor) {
+                        let n = self.name(b);
+                        self.emit(format!("memref.store {n}, {a}[{ck}] : {ARR}"));
+                        self.set(b, State::Moved);
+                        let mut now = full;
+                        now[k] = true;
+                        self.vars[i] = Var::Arr(a, now, dynamic, true);
+                    }
+                }
+            }
+            2 => {
+                // take one out and keep it
+                if (full[k] && !dynamic) || self.rng.percent(self.chaos) {
+                    let t = self.fresh();
+                    self.emit(format!("{t} = memref.load {a}[{ck}] {{own}} : {ARR}"));
+                    let mut now = full;
+                    now[k] = false;
+                    self.vars[i] = Var::Arr(a, now, dynamic, true);
+                    self.vars.push(Var::Buf(t, State::Owner));
+                }
+            }
+            3 => {
+                // look at one
+                if full[k] || self.rng.percent(self.chaos) {
+                    let (v, r) = (self.fresh(), self.fresh());
+                    self.emit(format!("{v} = memref.load {a}[{ck}] : {ARR}"));
+                    self.emit(format!("{r} = func.call @peek({v}) : ({BUF}) -> i32"));
+                }
+            }
+            _ => {
+                // one stored by an index only known at run time: only into an array with nothing in it
+                if (!dynamic && full == [false; 2]) || self.rng.percent(self.chaos) {
+                    if let Some(b) = self.pick_buf(&[State::Owner], self.floor) {
+                        let n = self.name(b);
+                        self.emit(format!("memref.store {n}, {a}[%n] : {ARR}"));
+                        self.set(b, State::Moved);
+                        self.vars[i] = Var::Arr(a, full, true, true);
+                    }
+                }
+            }
+        }
+    }
+
+    /// What a loop body does with the buffer it carries.
+    fn carried_body(&mut self, acc: &str, yielded: &str) -> Vec<String> {
+        let mut body = Vec::new();
+        match self.rng.below(4) {
+            0 => body.push(format!("func.call @fill({acc}) : ({BUF}) -> ()")),
+            1 => {
+                let r = self.fresh();
+                body.push(format!("{r} = func.call @peek({acc}) : ({BUF}) -> i32"));
+            }
+            2 => {
+                // replaced each time: the old one is freed and a new one carried on
+                let n = self.fresh();
+                body.push(format!("memref.dealloc {acc} : {BUF}"));
+                body.push(format!("{n} = func.call @mk(%n) : (index) -> {BUF}"));
+                body.push(format!("{yielded} {n}"));
+                return body;
+            }
+            _ => {}
+        }
+        body.push(format!("{yielded} {acc}"));
+        body
+    }
+
+    /// A buffer handed to a loop, which gives one back.
+    fn carry_loop(&mut self) {
+        let Some(i) = self.pick_buf(&[State::Owner], self.floor) else { return };
+        self.n += 1;
+        let (id, x, r) = (self.n, self.name(i), self.fresh());
+        let acc = format!("%acc{id}");
+        let body = self.carried_body(&acc, "scf.yield");
+        self.emit(format!("{r} = scf.for %i{id} = %c0 to %n step %c1 iter_args({acc} = {x}) -> ({BUF}) {{"));
+        // the buffer was handed to the loop: using it inside is using what has gone
+        if self.rng.percent(self.chaos * 2) {
+            let q = self.fresh();
+            self.emit(format!("{q} = func.call @peek({x}) : ({BUF}) -> i32"));
+        }
+        for line in body {
+            let line = if line.starts_with("scf.yield") { format!("{line} : {BUF}") } else { line };
+            self.emit(line);
+        }
+        self.emit("}".to_owned());
+        self.set(i, State::Moved);
+        self.vars.push(Var::Buf(r, State::Owner));
+    }
+
+    /// The same with `scf.while`: the condition block forwards what it was given, the body works on it.
+    fn while_loop(&mut self) {
+        let Some(i) = self.pick_buf(&[State::Owner], self.floor) else { return };
+        self.n += 1;
+        let (id, x, r) = (self.n, self.name(i), self.fresh());
+        let (a, b) = (format!("%wa{id}"), format!("%wb{id}"));
+        let body = self.carried_body(&b, "scf.yield");
+        self.emit(format!("{r} = scf.while ({a} = {x}) : ({BUF}) -> {BUF} {{"));
+        self.emit(format!("scf.condition(%g2) {a} : {BUF}"));
+        self.emit("} do {".to_owned());
+        self.out.push(format!("^bb0({b}: {BUF}):"));
+        for line in body {
+            let line = if line.starts_with("scf.yield") { format!("{line} : {BUF}") } else { line };
+            self.emit(line);
+        }
+        self.emit("}".to_owned());
+        self.set(i, State::Moved);
+        self.vars.push(Var::Buf(r, State::Owner));
+    }
+
+    /// A struct whose fields have modes of their own: the callee takes `a`, and `b` is only lent.
+    fn field_modes(&mut self) {
+        let (a, b) = (self.pick_buf(&[State::Owner], self.floor), self.pick_buf(&[State::Owner], self.floor));
+        let (Some(a), Some(b)) = (a, b) else { return };
+        if a == b && !self.rng.percent(self.chaos) {
+            return;
+        }
+        let (x, y, s) = (self.name(a), self.name(b), self.fresh());
+        self.emit(format!("{s} = struct.make {x}, {y} : {ST}"));
+        self.set(a, State::Moved);
+        self.set(b, State::Moved);
+        self.emit(format!("func.call @eat_a({s}) : ({ST}) -> ()"));
+        // `a` went with the call; `b` is still the struct's
+        self.vars.push(Var::Struct(s, [State::Moved, State::Owner], true));
+    }
+
+    /// Two arguments that may be the same buffer, to a callee that says they may.
+    fn aliased(&mut self) {
+        let (a, b) = (self.pick_buf(&[State::Owner, State::View], 0), self.pick_buf(&[State::Owner, State::View], 0));
+        if let (Some(a), Some(b)) = (a, b) {
+            let (x, y) = (self.name(a), self.name(b));
+            self.emit(format!("func.call @share({x}, {y}) : ({BUF}, {BUF}) -> ()"));
         }
     }
 
@@ -600,6 +882,17 @@ impl Gen {
                     self.emit(format!("memref.dealloc {n} : {BUF}"));
                     self.vars[i] = Var::Buf(n, State::Moved);
                 }
+                Var::Struct(s, states, true) if states.contains(&State::Moved) => {
+                    // a field was taken: what is left is taken out one by one
+                    for (field, st) in ["a", "b"].into_iter().zip(states) {
+                        if st == State::Owner {
+                            let t = self.fresh();
+                            self.emit(format!("{t} = struct.extract {s}, {field} {{own}} : {ST}"));
+                            self.emit(format!("memref.dealloc {t} : {BUF}"));
+                        }
+                    }
+                    self.vars[i] = Var::Struct(s, states, false);
+                }
                 Var::Struct(s, states, true) => {
                     let (x, y) = (self.fresh(), self.fresh());
                     self.emit(format!("{x}, {y} = struct.unpack {s} : {ST}"));
@@ -609,6 +902,26 @@ impl Gen {
                         }
                     }
                     self.vars[i] = Var::Struct(s, states, false);
+                }
+                Var::Cells(b, State::Owner) => {
+                    self.emit(format!("memref.dealloc {b} : {B8}"));
+                    self.vars[i] = Var::Cells(b, State::Moved);
+                }
+                Var::Arr(a, full, dynamic, true) => {
+                    if dynamic {
+                        // what a run-time index put there is dropped by something that takes the array
+                        self.emit(format!("func.call @drop_all({a}) : ({ARR}) -> ()"));
+                    } else {
+                        for (k, ck) in ["%c0", "%c1"].into_iter().enumerate() {
+                            if full[k] {
+                                let t = self.fresh();
+                                self.emit(format!("{t} = memref.load {a}[{ck}] {{own}} : {ARR}"));
+                                self.emit(format!("memref.dealloc {t} : {BUF}"));
+                            }
+                        }
+                        self.emit(format!("memref.dealloc {a} : {ARR}"));
+                    }
+                    self.vars[i] = Var::Arr(a, full, dynamic, false);
                 }
                 Var::Slot(c, full, true) => {
                     if full {
@@ -632,6 +945,10 @@ impl Gen {
         self.floor = 0;
         self.emit("%c0 = arith.constant 0 : index".to_owned());
         self.emit("%c1 = arith.constant 1 : index".to_owned());
+        for k in 2..8 {
+            self.emit(format!("%c{k} = arith.constant {k} : index"));
+        }
+        self.emit("%z0 = arith.constant 0 : i32".to_owned());
         for _ in 0..actions {
             self.action(0);
         }
@@ -681,6 +998,10 @@ pub struct Tally {
     pub converted: usize,
     pub wrong: usize,
     pub clean: usize,
+    /// Went wrong after an `{unchecked}` op ran: not held against the checker.
+    pub excused: usize,
+    /// Of the valid programs: how many use windows, arrays, per-field modes, loops that carry a buffer.
+    pub features: [usize; 4],
     pub unsound: Vec<String>,
     pub imprecise: Vec<String>,
 }
@@ -691,7 +1012,8 @@ pub fn fuzz(seed: u64, count: usize, chaos: u64, mutate_percent: u64) -> Tally {
     let mut rng = Rng::new(seed ^ 0xABCD);
     for k in 0..count {
         let mut writer = Gen::new(seed.wrapping_add(k as u64), chaos);
-        let size = 3 + rng.below(10);
+        writer.focus = rng.below(4);
+        let size = 3 + rng.below(if writer.focus == 1 { 16 } else { 10 });
         let mut lines = writer.program(size);
         if rng.percent(mutate_percent) {
             lines = mutate(&lines, &mut rng);
@@ -700,7 +1022,16 @@ pub fn fuzz(seed: u64, count: usize, chaos: u64, mutate_percent: u64) -> Tally {
         tally.programs += 1;
         let Some(rejected) = static_rejects(&src) else { continue };
         tally.converted += 1;
+        for (k, needle) in ["memref.subview", "4xmemref", "@eat_a", "iter_args"].into_iter().enumerate() {
+            if lines.iter().any(|l| l.contains(needle)) {
+                tally.features[k] += 1;
+            }
+        }
         let found = dynamic(&src);
+        if !found.is_empty() && found.iter().all(|v| v.kind == "Excused") {
+            tally.excused += 1;
+            continue;
+        }
         if found.is_empty() {
             tally.clean += 1;
             if rejected {
@@ -722,8 +1053,8 @@ mod fuzz_tests {
 
     fn report(name: &str, t: &Tally) {
         eprintln!(
-            "{name}: {} programs, {} valid, {} wrong on some path, {} clean; unsound {}, rejected though clean {}",
-            t.programs, t.converted, t.wrong, t.clean, t.unsound.len(), t.imprecise.len()
+            "{name}: {} programs, {} valid, {} wrong on some path, {} clean, {} after an unchecked op; unsound {}, rejected though clean {}",
+            t.programs, t.converted, t.wrong, t.clean, t.excused, t.unsound.len(), t.imprecise.len()
         );
     }
 
@@ -737,12 +1068,16 @@ mod fuzz_tests {
             all.converted += t.converted;
             all.wrong += t.wrong;
             all.clean += t.clean;
+            all.excused += t.excused;
+            for k in 0..4 {
+                all.features[k] += t.features[k];
+            }
             all.unsound.extend(t.unsound);
             all.imprecise.extend(t.imprecise);
         }
         report("all", &all);
-        for (i, p) in all.unsound.iter().take(3).enumerate() {
-            eprintln!("---- unsound {i}\n{p}");
+        for (i, p) in all.unsound.iter().take(5).enumerate() {
+            eprintln!("---- unsound {i}\n{}", p.split_once("func.func @main").map_or(p.as_str(), |x| x.1));
         }
         let show = std::env::var("SHOW_IMPRECISE").is_ok();
         for (i, p) in all.imprecise.iter().take(if show { 100 } else { 0 }).enumerate() {
@@ -767,16 +1102,30 @@ mod fuzz_tests {
             all.converted += t.converted;
             all.wrong += t.wrong;
             all.clean += t.clean;
+            all.excused += t.excused;
+            for k in 0..4 {
+                all.features[k] += t.features[k];
+            }
             all.unsound.extend(t.unsound);
             all.imprecise.extend(t.imprecise);
         }
         report("all", &all);
+        eprintln!("programs with windows {}, arrays {}, per-field modes {}, carried loops {}", all.features[0], all.features[1], all.features[2], all.features[3]);
         for (i, p) in all.unsound.iter().take(5).enumerate() {
-            eprintln!("---- unsound {i}\n{p}");
+            eprintln!("---- unsound {i}\n{}", p.split_once("func.func @main").map_or(p.as_str(), |x| x.1));
         }
         for (i, p) in all.imprecise.iter().take(5).enumerate() {
             eprintln!("---- rejected though clean {i}\n{}\n{}", p.split_once("func.func @main").map_or(p.as_str(), |x| x.1), explain(p));
         }
         assert!(all.unsound.is_empty(), "{} programs went wrong and were accepted", all.unsound.len());
+    }
+
+    #[test]
+    #[ignore]
+    fn debug_one() {
+        let body = std::fs::read_to_string(std::env::var("DEBUG_BODY").expect("DEBUG_BODY")).expect("a file");
+        let src = format!("{PRELUDE}func.func @main(%n: index, %g0: i1, %g1: i1, %g2: i1) {{\n{body}\n func.return\n}}");
+        eprintln!("static rejects: {:?}", static_rejects(&src));
+        eprintln!("dynamic: {:?}", dynamic(&src));
     }
 }
