@@ -707,6 +707,12 @@ pub mod diganostic_error {
                      "\npass the memory " code(name) " views as that argument, or build " code(name) " from the memory that is passed"]
             , class: User
         };
+        CannotBufferize("E184", op: &str, why: &str) {
+            msg: [code(op) " cannot be bufferized: " val(why)]
+            , help: ["a tensor becomes a " code("memref") " only through the " code("tensor") " ops, calls, returns, branches and loop-carried values"
+                     "\nlower the op on tensors first, or write it on a " code("memref")]
+            , class: User
+        };
         InvalidAffine("E105", why: &str) {
             msg: ["invalid affine expression: " val(why)]
         };

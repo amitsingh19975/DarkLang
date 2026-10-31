@@ -12,9 +12,18 @@
 //! ^bb0(%b: i32):
 //!   scf.yield %b : i32
 //! }
+//!
+//! %r = scf.execute_region -> i32 { … scf.yield %x : i32 }        a region run once, with blocks of its own
+//! %r = scf.index_switch %i -> i32 case 2 { … } case 5 { … } default { … }
+//! scf.parallel (%i, %j) = (%l0, %l1) to (%u0, %u1) step (%s0, %s1) { … }
+//! %s = scf.parallel (%i) = (%l) to (%u) step (%st) init (%z) -> f32 {
+//!   scf.reduce(%x : f32) { ^bb0(%a: f32, %b: f32): %c = arith.addf %a, %b : f32  scf.reduce.return %c : f32 }
+//! }
+//! scf.forall (%i, %j) in (%n, %m) { … }                          or  = (%lb) to (%ub) step (%st)
 //! ```
 //!
-//! A region without results may omit its `scf.yield`; conversion adds it, so the IR is always
+//! `parallel` and `forall` say that their iterations may run in any order, in parallel. `forall` has no
+//! `shared_outs` yet. A region without results may omit its `scf.yield`; conversion adds it, so the IR is always
 //! terminated. What is yielded must match what the op produces (`E087`, `E088`).
 
 use crate::parser::{
@@ -43,13 +52,24 @@ impl IrDialect for ScfDialect {
     }
 
     fn valid_ops(&self) -> &'static [&'static str] {
-        &["scf.for", "scf.while", "scf.condition", "scf.yield"]
+        &[
+            "scf.for",
+            "scf.while",
+            "scf.condition",
+            "scf.yield",
+            "scf.execute_region",
+            "scf.index_switch",
+            "scf.parallel",
+            "scf.forall",
+            "scf.reduce",
+            "scf.reduce.return",
+        ]
     }
 
     fn op_flags(&self, name: &str) -> OpFlags {
         match name {
             "scf.yield" => OpFlags::TERMINATOR | OpFlags::YIELD,
-            "scf.condition" => OpFlags::TERMINATOR,
+            "scf.condition" | "scf.reduce" | "scf.reduce.return" => OpFlags::TERMINATOR,
             _ => OpFlags::empty(),
         }
     }

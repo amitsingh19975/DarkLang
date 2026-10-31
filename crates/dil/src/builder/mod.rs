@@ -94,7 +94,7 @@ mod types;
 pub use attr::{Attr, IntValue};
 pub use dialects::{
     Aff, AffMap, AffSet, AffineCx, AffineOps, AggregateOps, ArithOps, AsmArg, AsmBlock, AsmBody,
-    AsmInst, AsmMemory, AsmOps, Bound, CfOps, MemrefOps, ScfOps, TensorOps, arith::FloatPredicate,
+    AsmInst, AsmMemory, AsmOps, Bound, CfOps, MathOps, MemrefOps, ScfOps, TensorOps, arith::FloatPredicate,
     arith::Predicate as IntPredicate,
 };
 pub mod asm {
@@ -117,7 +117,7 @@ pub mod prelude {
     pub use super::{
         Aff, AffMap, AffSet, AffineCx, AffineOps, AggregateOps, ArithOps, AsmArg, AsmBlock,
         AsmBody, AsmInst, AsmMemory, AsmOps, Attr, Block, Bound, BuildError, BuildErrors, Builder,
-        CalleeArg, CfOps, Dim, FloatPredicate, FuncRef, IntPredicate, IntValue, Loc, MemrefOps, Op,
+        CalleeArg, CfOps, Dim, FloatPredicate, FuncRef, IntPredicate, IntValue, Loc, MathOps, MemrefOps, Op,
         OpBuilder, ScfOps, TensorOps, Ty, TyKind, TypeDef, TypeDefBuilder, Types, Value, Values,
         VecDim,
     };

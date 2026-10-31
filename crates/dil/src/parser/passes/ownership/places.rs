@@ -18,7 +18,8 @@ pub(super) fn place_of(module: &Module, ctx: &Context, mut v: ValueId) -> (Value
         let data = module.op(op);
         let Some(src) = data.operands.first().map(|u| u.value) else { break };
         match module.get_string(data.name) {
-            "memref.cast" => v = src,
+            // a view over the same memory with another shape: the place is the whole of it
+            "memref.cast" | "memref.collapse_shape" | "memref.expand_shape" | "memref.transpose" | "memref.reshape" | "memref.reinterpret_cast" | "memref.view" | "memref.assume_alignment" => v = src,
             // a window onto part of the buffer: which part, when it is written in the op
             "memref.subview" => {
                 path.push((window_segment(module, ctx, op), false));

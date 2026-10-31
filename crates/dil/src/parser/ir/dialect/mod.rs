@@ -6,7 +6,7 @@ use reg::ArcDialect;
 
 use crate::parser::dialects::{
     affine::AffineDialect, aggregate::AggregateDialect, arith::ArithDialect, asm::AsmDialect,
-    builtin::BuiltinDialect, cf::CfDialect, func::FuncDialect, memref::MemrefDialect,
+    builtin::BuiltinDialect, cf::CfDialect, func::FuncDialect, math::MathDialect, memref::MemrefDialect,
     ptr::PtrDialect, scf::ScfDialect, target::TargetDialect, tensor::TensorDialect,
     typedef::TypeDialect, ub::UbDialect,
 };
@@ -24,6 +24,7 @@ pub fn builtins() -> Vec<ArcDialect> {
         Arc::new(AffineDialect),
         Arc::new(AsmDialect),
         Arc::new(ArithDialect),
+        Arc::new(MathDialect),
         Arc::new(CfDialect),
         Arc::new(FuncDialect),
         Arc::new(ScfDialect),

@@ -93,6 +93,8 @@ pub enum Origin {
     Taken { from: ValueId, field: String },
     /// `memref.subview`: a window onto part of a buffer.
     Window { from: ValueId, mode: &'static str },
+    /// `memref.get_global`: static memory, shared by everyone and never freed.
+    Global,
     /// A load from a slot of memory that holds a buffer: a view of it, or the buffer itself moved out.
     Slot { from: ValueId, mode: &'static str },
     /// A value that holds a loan of memory it does not own, from the place it is made.
@@ -627,7 +629,7 @@ fn action_how(cx: &MapCx<'_>, action: &Action) -> (String, String) {
             format!("{op} moved it into the aggregate: the aggregate owns it now"),
             "use it before it is put in, or take it back out of the aggregate with struct.extract {own}".into(),
         ),
-        Action::Carry(op) if op.ends_with("yield") || op == "scf.condition" => (
+        Action::Carry(op) if op.ends_with("yield") || op == "scf.condition" || op == "scf.reduce" => (
             format!("{op} passed it out of its region: the value that receives it owns it now"),
             "use it before it is yielded, or use the value it became".into(),
         ),
@@ -683,6 +685,7 @@ pub(crate) fn origin_text(cx: &MapCx<'_>, value: ValueId, origin: &Origin) -> St
         }
         Origin::Aggregate { op } => format!("{n} is owned from here: {op} moved owned buffers into it, so it must be taken apart, passed on or returned"),
         Origin::Window { from, mode } => format!("{n} is {{{mode}}} from here: a window onto {}", cx.value_name(*from)),
+        Origin::Global => format!("{n} is shared from here: the memory of a global, which may be reached by anyone and is never freed"),
         Origin::Slot { from, mode } => format!("{n} is {{{mode}}} from here: the buffer held in {}", cx.value_name(*from)),
         Origin::Holds => format!("{n} holds a loan from here: it keeps the memory it was made from lent for as long as it is used"),
         Origin::Taken { from, field } => format!("{n} is owned from here: moved out of the field {field} of {}", cx.value_name(*from)),

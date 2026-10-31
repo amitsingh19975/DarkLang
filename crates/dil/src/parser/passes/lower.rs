@@ -193,6 +193,38 @@ mod tests {
         func.return %s : index\n}";
 
     #[test]
+    fn execute_region_and_index_switch_become_blocks_and_a_switch() {
+        let (text, report, ok) = lowered(
+            "func.func @f(%i: index, %x: i32, %c: i1) -> i32 {\n \
+             %a = scf.execute_region -> i32 {\n cf.cond_br %c, ^p, ^q\n ^p:\n scf.yield %x : i32\n ^q:\n scf.yield %x : i32\n }\n \
+             %r = scf.index_switch %i -> i32\n case 2 {\n scf.yield %a : i32\n }\n case 5 {\n scf.yield %x : i32\n }\n default {\n scf.yield %x : i32\n }\n \
+             func.return %r : i32\n}",
+            "lower, verify-structure, verify-types",
+        );
+        assert!(ok, "{report}\n{text}");
+        assert!(!text.contains("scf."), "{text}");
+        assert!(text.contains("cf.switch %i : index, [default:") && text.contains("2: ") && text.contains("5: "), "{text}");
+    }
+
+    #[test]
+    fn parallel_loops_and_foralls_become_one_loop_over_all_the_iterations() {
+        let (text, report, ok) = lowered(
+            "func.func @f(%m: memref<?x?xf32> {mut}, %n: index, %k: index, %z: f32) -> f32 {\n \
+             %c0 = arith.constant 0 : index\n %c1 = arith.constant 1 : index\n \
+             scf.forall (%i, %j) in (%n, %k) {\n %v = memref.load %m[%i, %j] : memref<?x?xf32>\n }\n \
+             %s = scf.parallel (%i) = (%c0) to (%n) step (%c1) init (%z) -> (f32) {\n %v = memref.load %m[%i, %c0] : memref<?x?xf32>\n \
+             scf.reduce(%v : f32) {\n ^bb0(%a: f32, %b: f32):\n %d = arith.addf %a, %b : f32\n scf.reduce.return %d : f32\n }\n }\n \
+             func.return %s : f32\n}",
+            "lower, verify-structure, verify-types",
+        );
+        assert!(ok, "{report}\n{text}");
+        assert!(!text.contains("scf."), "{text}");
+        // the reduction is the accumulator and the new value added in the loop, not a call
+        assert!(text.contains("arith.addf") && text.contains("arith.remsi") && text.contains("arith.divsi"), "{text}");
+        assert_eq!(text.matches("arith.cmpi slt").count(), 2, "{text}");
+    }
+
+    #[test]
     fn a_for_loop_becomes_blocks_and_branches() {
         let (text, report, ok) = lowered(SUM, "lower, verify-structure, verify-types");
         assert!(ok, "{report}\n{text}");

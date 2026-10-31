@@ -1,0 +1,205 @@
+//! The `math` dialect: elementwise functions on floats (and a few on integers), on scalars and on shaped
+//! values (`vector`, `tensor`) of them. Syntax follows MLIR, and every op is described by a table:
+//! syntax, conversion, printing and type checks all come from it.
+//!
+//! ```text
+//! %r = math.sqrt %a : f32                  one float: absf, ceil, cos, exp, floor, log, sin, tanh, ...
+//! %r = math.atan2 %a, %b : f32             two floats: atan2, copysign, powf
+//! %r = math.fma %a, %b, %c : f32           a * b + c, rounded once
+//! %r = math.fpowi %a, %n : f32, i32        a float to an integer power
+//! %r = math.absi %a : i32                  one integer: absi, ctlz, cttz, ctpop
+//! %r = math.ipowi %a, %b : i32             an integer to an integer power
+//! %b = math.isnan %a : f32                 -> i1 (or a shaped i1): isfinite, isinf, isnan, isnormal
+//! ```
+//!
+//! None of them traps. Nothing is evaluated at compile time yet.
+
+use crate::parser::{
+    cst::dialect::{CstParserResult, IrCstParser},
+    declarative::{Arity, Constraint, OpSpec, OperandSpec, ResultSpec, TypeRule},
+    ir::{
+        dialect::{dialect::IrDialect, match_rule::MatchRule},
+        flags::OpFlags,
+    },
+};
+
+const fn operand(name: &'static str, arity: Arity, constraint: Constraint) -> OperandSpec {
+    OperandSpec { name, arity, constraint, ty: TypeRule::Free }
+}
+
+macro_rules! same_type {
+    ($(($ident:ident, $name:literal, $constraint:expr, $n:expr)),* $(,)?) => {$(
+        static $ident: OpSpec = OpSpec {
+            name: $name,
+            operands: &[operand("operands", Arity::Exactly($n), $constraint)],
+            results: &[ResultSpec { name: "result", ty: TypeRule::Same("operands"), constraint: Constraint::Any }],
+            format: "$operands attr-dict : type($operands)",
+            flags: OpFlags::PURE,
+            hidden: &[],
+            type_attrs: &[],
+        };
+    )*};
+}
+
+macro_rules! float_test {
+    ($(($ident:ident, $name:literal)),* $(,)?) => {$(
+        static $ident: OpSpec = OpSpec {
+            name: $name,
+            operands: &[operand("operand", Arity::One, Constraint::FloatLike)],
+            results: &[ResultSpec { name: "result", ty: TypeRule::BoolLike("operand"), constraint: Constraint::Any }],
+            format: "$operand attr-dict : type($operand)",
+            flags: OpFlags::PURE,
+            hidden: &[],
+            type_attrs: &[],
+        };
+    )*};
+}
+
+same_type! {
+    (ABSF, "math.absf", Constraint::FloatLike, 1),
+    (ACOS, "math.acos", Constraint::FloatLike, 1),
+    (ACOSH, "math.acosh", Constraint::FloatLike, 1),
+    (ASIN, "math.asin", Constraint::FloatLike, 1),
+    (ASINH, "math.asinh", Constraint::FloatLike, 1),
+    (ATAN, "math.atan", Constraint::FloatLike, 1),
+    (ATANH, "math.atanh", Constraint::FloatLike, 1),
+    (CBRT, "math.cbrt", Constraint::FloatLike, 1),
+    (CEIL, "math.ceil", Constraint::FloatLike, 1),
+    (COS, "math.cos", Constraint::FloatLike, 1),
+    (COSH, "math.cosh", Constraint::FloatLike, 1),
+    (ERF, "math.erf", Constraint::FloatLike, 1),
+    (ERFC, "math.erfc", Constraint::FloatLike, 1),
+    (EXP, "math.exp", Constraint::FloatLike, 1),
+    (EXP2, "math.exp2", Constraint::FloatLike, 1),
+    (EXPM1, "math.expm1", Constraint::FloatLike, 1),
+    (FLOOR, "math.floor", Constraint::FloatLike, 1),
+    (LOG, "math.log", Constraint::FloatLike, 1),
+    (LOG10, "math.log10", Constraint::FloatLike, 1),
+    (LOG1P, "math.log1p", Constraint::FloatLike, 1),
+    (LOG2, "math.log2", Constraint::FloatLike, 1),
+    (ROUND, "math.round", Constraint::FloatLike, 1),
+    (ROUNDEVEN, "math.roundeven", Constraint::FloatLike, 1),
+    (RSQRT, "math.rsqrt", Constraint::FloatLike, 1),
+    (SIN, "math.sin", Constraint::FloatLike, 1),
+    (SINH, "math.sinh", Constraint::FloatLike, 1),
+    (SQRT, "math.sqrt", Constraint::FloatLike, 1),
+    (TAN, "math.tan", Constraint::FloatLike, 1),
+    (TANH, "math.tanh", Constraint::FloatLike, 1),
+    (TRUNC, "math.trunc", Constraint::FloatLike, 1),
+    (ATAN2, "math.atan2", Constraint::FloatLike, 2),
+    (COPYSIGN, "math.copysign", Constraint::FloatLike, 2),
+    (POWF, "math.powf", Constraint::FloatLike, 2),
+    (FMA, "math.fma", Constraint::FloatLike, 3),
+    (ABSI, "math.absi", Constraint::IntLike, 1),
+    (CTLZ, "math.ctlz", Constraint::IntLike, 1),
+    (CTTZ, "math.cttz", Constraint::IntLike, 1),
+    (CTPOP, "math.ctpop", Constraint::IntLike, 1),
+    (IPOWI, "math.ipowi", Constraint::IntLike, 2),
+}
+
+float_test! {
+    (ISFINITE, "math.isfinite"),
+    (ISINF, "math.isinf"),
+    (ISNAN, "math.isnan"),
+    (ISNORMAL, "math.isnormal"),
+}
+
+/// `%r = math.fpowi %a, %n : f32, i32`: a float to an integer power.
+static FPOWI: OpSpec = OpSpec {
+    name: "math.fpowi",
+    operands: &[operand("base", Arity::One, Constraint::FloatLike), operand("power", Arity::One, Constraint::IntLike)],
+    results: &[ResultSpec { name: "result", ty: TypeRule::Same("base"), constraint: Constraint::Any }],
+    format: "$base, $power attr-dict : type($base), type($power)",
+    flags: OpFlags::PURE,
+    hidden: &[],
+    type_attrs: &[],
+};
+
+static ALL: &[&OpSpec] = &[
+    &ABSF, &ACOS, &ACOSH, &ASIN, &ASINH, &ATAN, &ATANH, &CBRT, &CEIL, &COS, &COSH, &ERF, &ERFC, &EXP, &EXP2, &EXPM1, &FLOOR, &LOG, &LOG10, &LOG1P,
+    &LOG2, &ROUND, &ROUNDEVEN, &RSQRT, &SIN, &SINH, &SQRT, &TAN, &TANH, &TRUNC, &ATAN2, &COPYSIGN, &POWF, &FMA, &ABSI, &CTLZ, &CTTZ, &CTPOP, &IPOWI,
+    &ISFINITE, &ISINF, &ISNAN, &ISNORMAL, &FPOWI,
+];
+
+const NAMES: &[&str] = &[
+    "math.absf", "math.acos", "math.acosh", "math.asin", "math.asinh", "math.atan", "math.atanh", "math.cbrt", "math.ceil", "math.cos", "math.cosh",
+    "math.erf", "math.erfc", "math.exp", "math.exp2", "math.expm1", "math.floor", "math.log", "math.log10", "math.log1p", "math.log2", "math.round",
+    "math.roundeven", "math.rsqrt", "math.sin", "math.sinh", "math.sqrt", "math.tan", "math.tanh", "math.trunc", "math.atan2", "math.copysign",
+    "math.powf", "math.fma", "math.absi", "math.ctlz", "math.cttz", "math.ctpop", "math.ipowi", "math.isfinite", "math.isinf", "math.isnan",
+    "math.isnormal", "math.fpowi",
+];
+
+fn find(name: &str) -> Option<&'static OpSpec> {
+    ALL.iter().copied().find(|s| s.name == name)
+}
+
+#[derive(Debug, Default)]
+pub struct MathDialect;
+
+impl crate::parser::declarative::Declarative for MathDialect {
+    fn spec(&self, name: &str) -> Option<&'static OpSpec> {
+        find(name)
+    }
+}
+
+impl IrDialect for MathDialect {
+    fn name(&self) -> &'static str {
+        "math"
+    }
+
+    fn op_spec(&self, name: &str) -> Option<&'static OpSpec> {
+        find(name)
+    }
+
+    fn match_rules(&self) -> &'static [MatchRule] {
+        &[MatchRule::Prefix("math.")]
+    }
+
+    fn valid_ops(&self) -> &'static [&'static str] {
+        NAMES
+    }
+
+    fn op_flags(&self, name: &str) -> OpFlags {
+        find(name).map_or(OpFlags::empty(), |s| s.flags)
+    }
+
+    fn as_cst_parser(&self) -> Option<&dyn IrCstParser> {
+        Some(self)
+    }
+
+    fn as_converter(&self) -> Option<&dyn crate::parser::convert::dialect::IrConverter> {
+        Some(self)
+    }
+
+    fn dump(
+        &self,
+        writer: &mut crate::parser::ir::dumper::Writer<'_>,
+        ctx: &crate::parser::ir::context::Context,
+        module: &crate::parser::ir::module::Module,
+        item: crate::parser::ir::dumper::DumpItem<'_>,
+    ) -> Option<std::fmt::Result> {
+        crate::parser::declarative::dump_item(writer, ctx, module, item, find)
+    }
+}
+
+impl IrCstParser for MathDialect {
+    fn parse_op(&self, p: &mut crate::parser::cst::parser::Parser, name: &str) -> CstParserResult {
+        match find(name) {
+            Some(spec) => crate::parser::declarative::parse(p, spec),
+            None => CstParserResult::Skip,
+        }
+    }
+}
+
+impl crate::parser::convert::dialect::IrConverter for MathDialect {
+    fn convert_op(&self, cx: &mut crate::parser::convert::dialect::OpConv<'_, '_>, name: &str) -> crate::parser::convert::dialect::ConvertResult {
+        use crate::parser::convert::dialect::ConvertResult;
+        match find(name) {
+            Some(spec) => {
+                crate::parser::declarative::convert(cx, spec);
+                ConvertResult::Success
+            }
+            None => ConvertResult::Skip,
+        }
+    }
+}

@@ -155,3 +155,24 @@ pub(super) fn dump(w: &mut Writer<'_>, ctx: &Context, module: &Module, body: Att
     }
     w.write_str(">")
 }
+
+/// The attribute of a layout, for a type made by a pass: `strided<[s0, s1], offset: o>` (a `None` is a `?`).
+pub(crate) fn layout_attr(ctx: &Context, module: &Module, layout: &Layout) -> AttrId {
+    let number = |n: Option<i64>| match n {
+        Some(n) => AttrValue::Int(module.intern_int(i128::from(n)), TokenSpanIndex::INVALID),
+        None => AttrValue::Unit(TokenSpanIndex::INVALID),
+    };
+    let strides = ctx.intern_attr(AttrValue::List(layout.strides.iter().map(|s| number(*s)).collect(), TokenSpanIndex::INVALID));
+    let offset = ctx.intern_attr(number(layout.offset));
+    let body = ctx.intern_attr(AttrValue::Dict(
+        vec![(module.attr_key("strides"), strides), (module.attr_key("offset"), offset)],
+        TokenSpanIndex::INVALID,
+    ));
+    let id = ctx.registry.read().lookup(NAME, crate::parser::ir::dialect::dialect::ParseContext::TypeInner);
+    ctx.intern_attr(AttrValue::Dialect {
+        name: module.intern_ident(NAME),
+        id,
+        body,
+        payload: crate::parser::ir::dialect::ids::DialectPayload::INVALID,
+    })
+}

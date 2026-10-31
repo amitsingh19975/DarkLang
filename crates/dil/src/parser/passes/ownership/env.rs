@@ -24,7 +24,7 @@ pub(super) struct CfgRun {
 
 /// Whether an op ends a region by handing control and values to the op that owns it.
 pub(super) fn is_region_exit(name: &str) -> bool {
-    matches!(name, "scf.yield" | "affine.yield" | "target.yield" | "scf.condition")
+    matches!(name, "scf.yield" | "affine.yield" | "target.yield" | "scf.condition" | "scf.reduce")
 }
 
 pub(super) struct Env<'a, 'b> {
@@ -65,7 +65,7 @@ impl Env<'_, '_> {
         let operands: Vec<ValueId> = data.operands.iter().map(|u| u.value).collect();
         let name = module.get_string(data.name);
 
-        if matches!(name, "scf.for" | "affine.for" | "scf.while" | "target.if") {
+        if matches!(name, "scf.for" | "affine.for" | "scf.while" | "target.if" | "scf.execute_region" | "scf.index_switch" | "scf.parallel" | "scf.forall") {
             self.region_op(op, st, out);
             for &(r, _) in &data.results {
                 if self.kinds.get(&r) == Some(&Kind::Owned) {
@@ -147,6 +147,9 @@ impl Env<'_, '_> {
                 if self.kinds.get(operands.first().unwrap_or(&ValueId::INVALID)) == Some(&Kind::Owned) { Role::Consume } else { Role::Touch },
             ),
             "memref.load" => set(&mut roles, 0, Role::Read),
+            "memref.atomic_rmw" => set(&mut roles, 1, Role::Update),
+            // the old buffer goes: a consume, like a free
+            "memref.realloc" => set(&mut roles, 0, Role::Consume),
             "memref.store" => {
                 // an owned buffer moves in; a view of memory that is lent stays a view, held by the memory
                 let view = operands.first().is_some_and(|v| matches!(self.kinds.get(v), Some(Kind::Borrowed | Kind::Exclusive)));
@@ -159,7 +162,7 @@ impl Env<'_, '_> {
             }
             "ptr.store" => set(&mut roles, 0, Role::Consume),
             // what a region yields leaves it: the value that receives it owns it
-            "scf.yield" | "affine.yield" | "target.yield" => roles.iter_mut().for_each(|r| *r = Role::Pass),
+            "scf.yield" | "affine.yield" | "target.yield" | "scf.reduce" => roles.iter_mut().for_each(|r| *r = Role::Pass),
             "scf.condition" => roles.iter_mut().skip(1).for_each(|r| *r = Role::Pass),
             // an owned value is moved into the aggregate unless the op lends it
             "struct.make" | "union.make" | "struct.insert" => {
@@ -490,7 +493,7 @@ impl Env<'_, '_> {
 
         // bounds are read; a value a loop carries is handed to it
         let carried_from = match name {
-            "scf.for" | "affine.for" => data.operands.len().saturating_sub(data.results.len()),
+            "scf.for" | "affine.for" | "scf.parallel" => data.operands.len().saturating_sub(data.results.len()),
             "scf.while" => 0,
             _ => data.operands.len(),
         };
@@ -510,7 +513,7 @@ impl Env<'_, '_> {
         };
 
         match name {
-            "scf.for" | "affine.for" => {
+            "scf.for" | "affine.for" | "scf.parallel" | "scf.forall" => {
                 let blocks = self.region_blocks(op, 0);
                 if blocks.is_empty() {
                     return;
@@ -596,7 +599,9 @@ impl Env<'_, '_> {
                     _ => data.regions.len(),
                 };
                 let entry = st.clone();
-                let mut result: Option<State> = (data.regions.len() <= queries).then(|| entry.clone());
+                // a region that always runs, or one of several of which one is chosen: none can be skipped
+                let one_of = matches!(name, "scf.execute_region" | "scf.index_switch");
+                let mut result: Option<State> = (!one_of && data.regions.len() <= queries).then(|| entry.clone());
                 for i in 0..data.regions.len() {
                     let blocks = self.region_blocks(op, i);
                     let inner = region_values(i);

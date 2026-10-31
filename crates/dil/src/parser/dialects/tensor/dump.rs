@@ -88,6 +88,56 @@ pub(super) fn dump(
             w.write_str(" to ")?;
             w.write_type(ctx, module, result_ty())
         })(),
+        "tensor.rank" if n == 1 && one_result => (|| {
+            w.write_str("tensor.rank ")?;
+            w.write_uses(module, &op.operands)?;
+            w.write_str(" : ")?;
+            w.write_type(ctx, module, ty_of(0))
+        })(),
+        "tensor.extract_slice" if n >= 1 && one_result => (|| {
+            w.write_str("tensor.extract_slice ")?;
+            w.write_uses(module, &op.operands[0..1])?;
+            crate::parser::dialects::shaped::write_slice(w, ctx, module, op, 1)?;
+            w.write_str(" : ")?;
+            w.write_type(ctx, module, ty_of(0))?;
+            w.write_str(" to ")?;
+            w.write_type(ctx, module, result_ty())
+        })(),
+        "tensor.insert_slice" if n >= 2 && one_result => (|| {
+            w.write_str("tensor.insert_slice ")?;
+            w.write_uses(module, &op.operands[0..1])?;
+            w.write_str(" into ")?;
+            w.write_uses(module, &op.operands[1..2])?;
+            crate::parser::dialects::shaped::write_slice(w, ctx, module, op, 2)?;
+            w.write_str(" : ")?;
+            w.write_type(ctx, module, ty_of(0))?;
+            w.write_str(" into ")?;
+            w.write_type(ctx, module, ty_of(1))
+        })(),
+        "tensor.concat" if n >= 1 && one_result => (|| {
+            use crate::parser::ir::attr::AttrValue;
+            let dim = match ctx.get_attr(op.attrs) {
+                Some(AttrValue::Dict(items, _)) => {
+                    let key = module.attr_key("dim");
+                    items.iter().find(|(k, _)| *k == key).and_then(|(_, v)| match ctx.get_attr(*v) {
+                        Some(AttrValue::Int(id, _)) => module.get_int(*id).map(|n| n.to_string()),
+                        _ => None,
+                    })
+                }
+                _ => None,
+            };
+            write!(w, "tensor.concat dim({}) ", dim.as_deref().unwrap_or("?"))?;
+            w.write_uses(module, &op.operands)?;
+            w.write_str(" : (")?;
+            for i in 0..n {
+                if i != 0 {
+                    w.write_str(", ")?;
+                }
+                w.write_type(ctx, module, ty_of(i))?;
+            }
+            w.write_str(") -> ")?;
+            w.write_type(ctx, module, result_ty())
+        })(),
         _ => return None,
     })
 }

@@ -12,6 +12,7 @@ use crate::{
 };
 
 use super::TensorDialect;
+use crate::parser::dialects::shaped::{parse_slice_lists, parse_type_pair};
 
 impl IrCstParser for TensorDialect {
     fn parse_op(&self, p: &mut Parser, name: &str) -> CstParserResult {
@@ -65,6 +66,38 @@ impl IrCstParser for TensorDialect {
                     p.ty();
                 }
                 m.complete(p, NodeKind::CastTypeSig);
+            }
+            // tensor.rank %t : tensor<…>
+            "tensor.rank" => {
+                p.value_use();
+                p.colon_type();
+            }
+            // tensor.extract_slice %t[offsets][sizes][strides] : S to D
+            "tensor.extract_slice" => {
+                p.value_use();
+                parse_slice_lists(p);
+                parse_type_pair(p, "to");
+            }
+            // tensor.insert_slice %src into %dst[offsets][sizes][strides] : S into D
+            "tensor.insert_slice" => {
+                p.value_use();
+                p.expect_kw("into");
+                p.value_use();
+                parse_slice_lists(p);
+                parse_type_pair(p, "into");
+            }
+            // tensor.concat dim(0) %a, %b : (A, B) -> R
+            "tensor.concat" => {
+                p.expect_kw("dim");
+                let list = p.start();
+                if p.expect(LParen) {
+                    p.delimited(RParen, Some(Comma), |p| {
+                        p.attr_value_untyped();
+                    });
+                }
+                list.complete(p, NodeKind::ExprList);
+                p.operands();
+                p.colon_type();
             }
             _ => return CstParserResult::Skip,
         }

@@ -55,8 +55,75 @@ impl IrCstParser for ScfDialect {
                     p.colon_types();
                 }
             }
+            // scf.execute_region [-> types] { … }
+            "scf.execute_region" => {
+                p.opt_result_types();
+                p.region();
+                p.opt_attributes();
+            }
+            // scf.index_switch %i [-> types] case 2 { … } case 5 { … } default { … }
+            "scf.index_switch" => {
+                p.value_use();
+                p.opt_result_types();
+                while p.opt_keyword("case") {
+                    let value = p.start();
+                    p.attr_value_untyped();
+                    value.complete(p, NodeKind::ParamItem);
+                    p.region();
+                }
+                p.expect_kw("default");
+                p.region();
+                p.opt_attributes();
+            }
+            // scf.parallel (%i, %j) = (%l0, %l1) to (%u0, %u1) step (%s0, %s1) [init (%z) -> types] { … }
+            "scf.parallel" => {
+                names(p);
+                p.expect(Eq);
+                p.operands_in(LParen, RParen);
+                p.expect_kw("to");
+                p.operands_in(LParen, RParen);
+                p.expect_kw("step");
+                p.operands_in(LParen, RParen);
+                if p.opt_keyword("init") {
+                    p.operands_in(LParen, RParen);
+                    p.opt_result_types();
+                }
+                p.region();
+                p.opt_attributes();
+            }
+            // scf.forall (%i, %j) in (%n, %m) { … }     scf.forall (%i) = (%l) to (%u) step (%s) { … }
+            "scf.forall" => {
+                names(p);
+                if p.opt_keyword("in") {
+                    p.operands_in(LParen, RParen);
+                } else {
+                    p.expect(Eq);
+                    p.operands_in(LParen, RParen);
+                    p.expect_kw("to");
+                    p.operands_in(LParen, RParen);
+                    p.expect_kw("step");
+                    p.operands_in(LParen, RParen);
+                }
+                p.region();
+                p.opt_attributes();
+            }
+            // scf.reduce(%x : f32, %y : i32) { ^bb0(%a: f32, %b: f32): … scf.reduce.return %c : f32 } { … }
+            "scf.reduce" => {
+                if p.expect(LParen) {
+                    p.delimited(RParen, Some(Comma), |p| {
+                        let item = p.start();
+                        p.value_use();
+                        p.expect(Colon);
+                        p.ty();
+                        item.complete(p, NodeKind::ParamItem);
+                    });
+                }
+                while p.at(LBrace) {
+                    p.region();
+                }
+            }
             // scf.yield [%a, %b : types]
-            "scf.yield" => {
+            "scf.yield" | "scf.reduce.return" => {
                 p.operands();
                 if p.at(Colon) {
                     p.colon_types();
@@ -74,6 +141,17 @@ impl IrCstParser for ScfDialect {
             _ => None,
         }
     }
+}
+
+/// `(%i, %j)`: the induction variables of a `parallel` or `forall`.
+fn names(p: &mut Parser) {
+    let m = p.start();
+    if p.expect(LParen) {
+        p.delimited(RParen, Some(Comma), |p| {
+            p.value_def();
+        });
+    }
+    m.complete(p, NodeKind::ParamList);
 }
 
 /// `(%a = %init, %b = %init2)`: a `ParamList` of `ParamItem(ValueDef = ValueUse)`.

@@ -1548,3 +1548,120 @@ fn a_type_marked_manual_is_dropped_by_the_front_end() {
     let (report, passed) = check("func.func private @c(!res.fd {own}) attributes {drop = \"sometimes\"}", "verify-ownership");
     assert!(!passed && report.contains("E171"), "{report}");
 }
+
+#[test]
+fn a_reshaped_or_transposed_view_borrows_the_buffer_like_a_window() {
+    let body = |use_view: &str, free: &str| {
+        format!(
+            "func.func private @read2(memref<6xf32> {{borrow}}) -> f32\n\
+             func.func @f() {{\n %a = memref.alloc() : memref<2x3xf32>\n \
+             %v = memref.collapse_shape %a [[0, 1]] : memref<2x3xf32> into memref<6xf32>\n {use_view}{free}\n func.return\n}}"
+        )
+    };
+    let read = "%r = func.call @read2(%v) : (memref<6xf32>) -> f32\n ";
+    let free = "memref.dealloc %a : memref<2x3xf32>";
+    // used, then the buffer freed
+    let (report, ok) = check(&body(read, free), "verify-ownership");
+    assert!(ok, "{report}");
+    // freed while the view is used after
+    let (report, ok) = check(&body("", &format!("{free}\n {read}")), "verify-ownership");
+    assert!(!ok && report.contains("E176"), "{report}");
+    // a view cannot be freed
+    let (report, ok) = check(&body("", "memref.dealloc %v : memref<6xf32>"), "verify-ownership");
+    assert!(!ok && report.contains("E164"), "{report}");
+    // the other two views behave the same
+    let (report, ok) = check(
+        "func.func @g() {\n %a = memref.alloc() : memref<2x3xf32>\n %t = memref.transpose %a [1, 0] : memref<2x3xf32> to memref<3x2xf32, strided<[1, 3], offset: 0>>\n \
+         memref.dealloc %a : memref<2x3xf32>\n %c = arith.constant 0 : index\n %x = memref.load %t[%c, %c] : memref<3x2xf32, strided<[1, 3], offset: 0>>\n func.return\n}",
+        "verify-ownership",
+    );
+    assert!(!ok && report.contains("E176"), "{report}");
+}
+
+#[test]
+fn an_atomic_update_writes_and_realloc_moves_the_buffer() {
+    let atomic = |mode: &str| {
+        format!(
+            "func.func @f(%m: memref<?xf32> {{{mode}}}, %i: index, %v: f32) {{\n %o = memref.atomic_rmw addf %v, %m[%i] : (f32, memref<?xf32>) -> f32\n func.return\n}}"
+        )
+    };
+    let (report, ok) = check(&atomic("mut"), "verify-ownership");
+    assert!(ok, "{report}");
+    let (report, ok) = check(&atomic("borrow"), "verify-ownership");
+    assert!(!ok && report.contains("E165"), "{report}");
+    // the old buffer is gone, the new one is ours to free
+    let grow = |tail: &str| {
+        format!(
+            "func.func @f(%n: index) {{\n %a = memref.alloc(%n) : memref<?xf32>\n %b = memref.realloc %a(%n) : memref<?xf32> to memref<?xf32>\n {tail}\n func.return\n}}"
+        )
+    };
+    let (report, ok) = check(&grow("memref.dealloc %b : memref<?xf32>"), "verify-ownership");
+    assert!(ok, "{report}");
+    let (report, ok) = check(&grow("memref.dealloc %a : memref<?xf32>\n memref.dealloc %b : memref<?xf32>"), "verify-ownership");
+    assert!(!ok && report.contains("E163"), "{report}");
+    let (report, ok) = check(&grow(""), "verify-ownership");
+    assert!(!ok && report.contains("E169"), "{report}");
+    // dropped for you
+    let (text, ok) = dropped(&grow(""));
+    assert!(ok && lines_with(&text, "memref.dealloc %b").len() == 1, "{text}");
+}
+
+#[test]
+fn global_memory_is_shared_and_never_freed() {
+    let decl = "memref.global @table : memref<2xf32>\n";
+    let (report, ok) = check(&format!("{decl}func.func @f(%v: f32) {{\n %g = memref.get_global @table : memref<2xf32>\n %c = arith.constant 0 : index\n memref.store %v, %g[%c] : memref<2xf32>\n func.return\n}}"), "verify-ownership");
+    assert!(ok, "{report}");
+    let (report, ok) = check(&format!("{decl}func.func @f() {{\n %g = memref.get_global @table : memref<2xf32>\n memref.dealloc %g : memref<2xf32>\n func.return\n}}"), "verify-ownership");
+    assert!(!ok && report.contains("E164"), "{report}");
+}
+
+#[test]
+fn a_chosen_region_moves_what_every_choice_moves() {
+    // an owner is given away on every way, so nothing is left to drop; on one way only, the other keeps it
+    let switch = |first: &str, default: &str| {
+        format!(
+            "{DECLS}func.func @f(%i: index, %n: index) {{\n %a = memref.alloc(%n) : {BUF}\n \
+             scf.index_switch %i\n case 1 {{\n {first}\n }}\n default {{\n {default}\n }}\n func.return\n}}"
+        )
+    };
+    let take = format!("func.call @take(%a) : ({BUF}) -> ()");
+    let fill = format!("func.call @fill(%a) : ({BUF}) -> ()");
+    let (report, ok) = check(&switch(&take, &take), "verify-ownership");
+    assert!(ok, "{report}");
+    // one way keeps it: not freed on that way. `insert-drops` does not go into the regions of an op for an owner
+    // made outside it, so the front end writes that drop
+    let (report, ok) = check(&switch(&take, &fill), "verify-ownership");
+    assert!(!ok && report.contains("E169"), "{report}");
+    let (report, ok) = check(&switch(&take, &format!("{fill}\n memref.dealloc %a : {BUF}")), "verify-ownership");
+    assert!(ok, "{report}");
+    // and used again after moving on every way
+    let (report, ok) = check(
+        &format!(
+            "{DECLS}func.func @f(%i: index, %n: index) {{\n %a = memref.alloc(%n) : {BUF}\n \
+             scf.execute_region {{\n {take}\n }}\n {fill}\n func.return\n}}"
+        ),
+        "verify-ownership",
+    );
+    assert!(!ok && report.contains("E163"), "{report}");
+}
+
+#[test]
+fn the_body_of_a_parallel_loop_runs_again_for_every_iteration() {
+    // an owner made outside and given away inside moves again on the next iteration
+    let (report, ok) = check(
+        &format!(
+            "{DECLS}func.func @f(%n: index) {{\n %c0 = arith.constant 0 : index\n %c1 = arith.constant 1 : index\n %a = memref.alloc(%n) : {BUF}\n \
+             scf.forall (%i) in (%n) {{\n func.call @take(%a) : ({BUF}) -> ()\n }}\n func.return\n}}"
+        ),
+        "verify-ownership",
+    );
+    assert!(!ok && report.contains("E163"), "{report}");
+    // one made and freed inside is fine
+    let (report, ok) = check(
+        &format!(
+            "{DECLS}func.func @f(%n: index) {{\n scf.parallel (%i) = (%n) to (%n) step (%n) {{\n %t = memref.alloc(%n) : {BUF}\n memref.dealloc %t : {BUF}\n }}\n func.return\n}}"
+        ),
+        "verify-ownership",
+    );
+    assert!(ok, "{report}");
+}

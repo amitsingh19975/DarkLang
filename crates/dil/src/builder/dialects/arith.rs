@@ -284,6 +284,7 @@ pub trait ArithOps {
     fn remsi(&mut self, a: Value, b: Value) -> Value;
     fn remui(&mut self, a: Value, b: Value) -> Value;
     fn ceildivsi(&mut self, a: Value, b: Value) -> Value;
+    fn ceildivui(&mut self, a: Value, b: Value) -> Value;
     fn floordivsi(&mut self, a: Value, b: Value) -> Value;
     fn andi(&mut self, a: Value, b: Value) -> Value;
     fn ori(&mut self, a: Value, b: Value) -> Value;
@@ -420,7 +421,7 @@ impl ArithOps for Builder {
     binary_ops! { false;
         addi => "arith.addi", subi => "arith.subi", muli => "arith.muli", divsi => "arith.divsi",
         divui => "arith.divui", remsi => "arith.remsi", remui => "arith.remui",
-        ceildivsi => "arith.ceildivsi", floordivsi => "arith.floordivsi", andi => "arith.andi",
+        ceildivsi => "arith.ceildivsi", ceildivui => "arith.ceildivui", floordivsi => "arith.floordivsi", andi => "arith.andi",
         ori => "arith.ori", xori => "arith.xori", shli => "arith.shli", shrsi => "arith.shrsi",
         shrui => "arith.shrui", maxsi => "arith.maxsi", maxui => "arith.maxui",
         minsi => "arith.minsi", minui => "arith.minui",

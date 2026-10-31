@@ -49,6 +49,7 @@ binary! {
     (REMSI, "arith.remsi", Constraint::IntLike, TRAPS),
     (REMUI, "arith.remui", Constraint::IntLike, TRAPS),
     (CEILDIVSI, "arith.ceildivsi", Constraint::IntLike, TRAPS),
+    (CEILDIVUI, "arith.ceildivui", Constraint::IntLike, TRAPS),
     (FLOORDIVSI, "arith.floordivsi", Constraint::IntLike, TRAPS),
     (ANDI, "arith.andi", Constraint::IntLike, COMM),
     (ORI, "arith.ori", Constraint::IntLike, COMM),
@@ -86,7 +87,48 @@ static NEGF: OpSpec = OpSpec {
     type_attrs: &[],
 };
 
+/// `%sum, %overflow = arith.addui_extended %a, %b : i32, i1`: the sum, and whether it wrapped.
+static ADDUI_EXTENDED: OpSpec = OpSpec {
+    name: "arith.addui_extended",
+    operands: &[OperandSpec { constraint: Constraint::IntLike, ..TWO }],
+    results: &[
+        ResultSpec { name: "sum", ty: TypeRule::Same("operands"), constraint: Constraint::Any },
+        ResultSpec { name: "overflow", ty: TypeRule::Free, constraint: Constraint::I1Like },
+    ],
+    format: "$operands attr-dict : type($operands), type($overflow)",
+    flags: OpFlags::PURE.union(OpFlags::COMMUTATIVE),
+    hidden: &[],
+    type_attrs: &[],
+};
+
+/// `%low, %high = arith.mulsi_extended %a, %b : i32`: the product at twice the width, as two halves.
+macro_rules! mul_extended {
+    ($(($ident:ident, $name:literal)),* $(,)?) => {$(
+        static $ident: OpSpec = OpSpec {
+            name: $name,
+            operands: &[OperandSpec { constraint: Constraint::IntLike, ..TWO }],
+            results: &[
+                ResultSpec { name: "low", ty: TypeRule::Same("operands"), constraint: Constraint::Any },
+                ResultSpec { name: "high", ty: TypeRule::Same("operands"), constraint: Constraint::Any },
+            ],
+            format: "$operands attr-dict : type($operands)",
+            flags: COMM,
+            hidden: &[],
+            type_attrs: &[],
+        };
+    )*};
+}
+
+mul_extended! {
+    (MULSI_EXTENDED, "arith.mulsi_extended"),
+    (MULUI_EXTENDED, "arith.mului_extended"),
+}
+
 pub(super) static ALL: &[&OpSpec] = &[
+    &CEILDIVUI,
+    &ADDUI_EXTENDED,
+    &MULSI_EXTENDED,
+    &MULUI_EXTENDED,
     &ADDI,
     &SUBI,
     &MULI,

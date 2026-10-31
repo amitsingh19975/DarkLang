@@ -73,20 +73,112 @@ impl IrCstParser for MemrefDialect {
             // memref.subview %m[offsets][sizes][strides] : S to D; an entry is a value or an integer
             "memref.subview" => {
                 p.value_use();
-                for _ in 0..3 {
-                    let list = p.start();
-                    if p.expect(LBracket) {
-                        p.delimited(RBracket, Some(Comma), |p| {
-                            if p.at(Percentage) {
-                                p.value_use();
-                            } else {
-                                p.attr_value_untyped();
-                            }
-                        });
-                    }
-                    list.complete(p, NodeKind::ExprList);
+                crate::parser::dialects::shaped::parse_slice_lists(p);
+                cast_sign(p);
+            }
+            // memref.atomic_rmw addf %v, %m[%i] : (f32, memref<?xf32>) -> f32
+            "memref.atomic_rmw" => {
+                p.expect(Identifier);
+                p.value_use();
+                p.expect(Comma);
+                p.value_use();
+                p.operands_in(LBracket, RBracket);
+                p.opt_attr_dict();
+                p.colon_type();
+            }
+            // memref.realloc %m(%size) : memref<?xf32> to memref<?xf32>
+            "memref.realloc" => {
+                p.value_use();
+                if p.at(LParen) {
+                    p.operands_in(LParen, RParen);
                 }
                 cast_sign(p);
+            }
+            // memref.global @name {attrs} : memref<2xf32> [= dense<[1.0, 2.0]> : tensor<2xf32>]
+            "memref.global" => {
+                p.symbol_ref();
+                p.opt_attr_dict();
+                p.colon_type();
+                if p.eat(Eq) {
+                    let init = p.start();
+                    p.attr_value();
+                    init.complete(p, NodeKind::ExprList);
+                }
+            }
+            // memref.get_global @name : memref<2xf32>
+            "memref.get_global" => {
+                p.symbol_ref();
+                p.colon_type();
+            }
+            // memref.collapse_shape %m [[0, 1], [2]] : S into D
+            "memref.collapse_shape" => {
+                p.value_use();
+                parse_reassociation(p);
+                crate::parser::dialects::shaped::parse_type_pair(p, "into");
+            }
+            // memref.expand_shape %m [[0, 1], [2]] [2, %n, 4] : S into D
+            "memref.expand_shape" => {
+                p.value_use();
+                parse_reassociation(p);
+                parse_flat_list(p);
+                crate::parser::dialects::shaped::parse_type_pair(p, "into");
+            }
+            // memref.transpose %m [1, 0] : S to D
+            "memref.transpose" => {
+                p.value_use();
+                parse_flat_list(p);
+                cast_sign(p);
+            }
+            // memref.reshape %src(%shape) : (memref<4x4xf32>, memref<2xindex>) -> memref<?x?xf32>
+            "memref.reshape" => {
+                p.value_use();
+                p.operands_in(LParen, RParen);
+                p.colon_type();
+            }
+            // memref.reinterpret_cast %src to offset: [0], sizes: [10, %n], strides: [%n, 1] : S to D
+            "memref.reinterpret_cast" => {
+                p.value_use();
+                p.expect_kw("to");
+                for (i, word) in ["offset", "sizes", "strides"].into_iter().enumerate() {
+                    if i != 0 {
+                        p.expect(Comma);
+                    }
+                    p.expect_kw(word);
+                    p.expect(Colon);
+                    parse_flat_list(p);
+                }
+                cast_sign(p);
+            }
+            // memref.view %src[%byte_shift][%size, …] : S to D
+            "memref.view" => {
+                p.value_use();
+                parse_flat_list(p);
+                parse_flat_list(p);
+                cast_sign(p);
+            }
+            // memref.assume_alignment %m, 16 : memref<…>
+            "memref.assume_alignment" => {
+                p.value_use();
+                p.expect(Comma);
+                let alignment = p.start();
+                p.attr_value_untyped();
+                alignment.complete(p, NodeKind::ExprList);
+                p.colon_type();
+            }
+            // memref.prefetch %m[%i], read, locality<3>, data : memref<…>
+            "memref.prefetch" => {
+                p.value_use();
+                p.operands_in(LBracket, RBracket);
+                p.expect(Comma);
+                p.expect(Identifier);
+                p.expect(Comma);
+                p.expect_kw("locality");
+                p.expect(LAngle);
+                p.expect(IntLiteral);
+                p.expect(RAngle);
+                p.expect(Comma);
+                p.expect(Identifier);
+                p.colon_type();
             }
             // memref.cast %m : S to D
             "memref.cast" => {
@@ -125,6 +217,38 @@ impl IrCstParser for MemrefDialect {
 }
 
 /// `: S to D`
+/// `[[0, 1], [2]]`: groups of dimensions.
+fn parse_reassociation(p: &mut Parser) {
+    let outer = p.start();
+    if p.expect(LBracket) {
+        p.delimited(RBracket, Some(Comma), |p| {
+            let group = p.start();
+            if p.expect(LBracket) {
+                p.delimited(RBracket, Some(Comma), |p| {
+                    p.attr_value_untyped();
+                });
+            }
+            group.complete(p, NodeKind::ExprList);
+        });
+    }
+    outer.complete(p, NodeKind::ExprList);
+}
+
+/// `[1, 0]` or `[2, %n, 4]`: a value or an integer each.
+fn parse_flat_list(p: &mut Parser) {
+    let list = p.start();
+    if p.expect(LBracket) {
+        p.delimited(RBracket, Some(Comma), |p| {
+            if p.at(Percentage) {
+                p.value_use();
+            } else {
+                p.attr_value_untyped();
+            }
+        });
+    }
+    list.complete(p, NodeKind::ExprList);
+}
+
 fn cast_sign(p: &mut Parser) {
     let m = p.start();
     if p.expect(Colon) {

@@ -655,3 +655,130 @@ func.func @manual_drop(%n: index) {
     func.call @release_f64(%a) : (memref<?xf64>) -> ()
     func.return
 }
+
+// MARK: tensors become buffers
+
+// `bufferize` (before the ownership check in the standard pipelines) gives a tensor the memref of its
+// shape: the parameter is lent, the result is owned by the caller, and the buffers it makes are freed by
+// `ownership` at their last use. @fill_two writes in place (nothing else uses the tensor); @pass_on has
+// to copy, since a parameter is not its to give away. See the result with
+//   cargo run -- --pipeline "verify-structure, verify-types, bufferize, verify-types, ownership" --print-ir-after ownership ./crates/cli/src/test_0.dil
+func.func @fill_two(%x: f32) -> tensor<2xf32> {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %t = tensor.empty() : tensor<2xf32>
+    %u = tensor.insert %x into %t[%c0] : tensor<2xf32>
+    %w = tensor.insert %x into %u[%c1] : tensor<2xf32>
+    func.return %w : tensor<2xf32>
+}
+
+func.func @pass_on(%t: tensor<?xf32>) -> tensor<?xf32> {
+    func.return %t : tensor<?xf32>
+}
+
+// Slices and concat of tensors work through `bufferize` (see the pipeline above) but are commented out here:
+// they copy between strided views, and `--lower` copies only whole contiguous buffers (E161 on memref.copy).
+// Uncomment to try them with `--pipeline "verify-structure, verify-types, bufferize, verify-types, ownership"`.
+// // slices of a tensor: `rank` is the constant it is, a slice is copied out and a slice is copied in (in place
+// // when the destination is a buffer made here that nothing else uses), `concat` joins along one dimension
+// func.func @tensor_slices(%t: tensor<8x16xf32>, %i: index, %n: index) -> tensor<8x16xf32> {
+//     %r = tensor.rank %t : tensor<8x16xf32>
+//     %s = tensor.extract_slice %t[%i, 0][4, %n][1, 2] : tensor<8x16xf32> to tensor<4x?xf32>
+//     %u = tensor.insert_slice %s into %t[%i, 0][4, %n][1, 2] : tensor<4x?xf32> into tensor<8x16xf32>
+//     func.return %u : tensor<8x16xf32>
+// }
+//
+// func.func @tensor_join(%a: tensor<2x4xf32>, %b: tensor<3x4xf32>) -> tensor<5x4xf32> {
+//     %k = tensor.concat dim(0) %a, %b : (tensor<2x4xf32>, tensor<3x4xf32>) -> tensor<5x4xf32>
+//     func.return %k : tensor<5x4xf32>
+// }
+
+// MARK: math
+
+// elementwise functions, on floats (and a few on integers), scalars or tensors. Nothing is evaluated at
+// compile time yet. `arith` also has the wide integer ops: a sum and whether it wrapped, a product as two halves.
+func.func @hypot(%a: f32, %b: f32) -> f32 {
+    %aa = arith.mulf %a, %a : f32
+    %bb = arith.mulf %b, %b : f32
+    %s = arith.addf %aa, %bb : f32
+    %r = math.sqrt %s : f32
+    func.return %r : f32
+}
+
+func.func @wide(%a: i32, %b: i32) -> i32 {
+    %sum, %wrapped = arith.addui_extended %a, %b : i32, i1
+    %low, %high = arith.mului_extended %a, %b : i32
+    %c = arith.ceildivui %low, %high : i32
+    %p = math.ctpop %sum : i32
+    %r = arith.addi %c, %p : i32
+    func.return %r : i32
+}
+
+// MARK: more memref ops
+//
+// `rank`, `atomic_rmw`, `realloc`, `global`/`get_global`, `collapse_shape`, `expand_shape`, `transpose`, `reshape`,
+// `reinterpret_cast`, `view`, `assume_alignment` and `prefetch` check, print and take part in the ownership check
+// (a reshaped view borrows its buffer like a window; `realloc` consumes the old buffer), but `--lower` has no
+// form for them yet (E161). Uncomment to try, with `--check`:
+//
+// memref.global @table {constant} : memref<2xf32> = dense<[1.0, 2.0]> : tensor<2xf32>
+// func.func @grow(%b: memref<?xf32> {own}, %n: index, %v: f32, %i: index) -> memref<?xf32> attributes {res_attrs = [{own}]} {
+//     %old = memref.atomic_rmw addf %v, %b[%i] : (f32, memref<?xf32>) -> f32
+//     %big = memref.realloc %b(%n) : memref<?xf32> to memref<?xf32>
+//     func.return %big : memref<?xf32>
+// }
+
+// MARK: more structured control flow
+
+// a region run once (its blocks may branch among themselves), a choice by an index, loops whose iterations
+// may run in any order, and a reduction that folds the values of the iterations. `--lower` turns them into
+// blocks: the region and the switch in place, a parallel loop or forall into one loop over every iteration.
+func.func @scf_region(%x: i32, %c: i1) -> i32 {
+    %r = scf.execute_region -> i32 {
+        cf.cond_br %c, ^a, ^b
+    ^a:
+        scf.yield %x : i32
+    ^b:
+        %y = arith.addi %x, %x : i32
+        scf.yield %y : i32
+    }
+    func.return %r : i32
+}
+
+func.func @scf_switch(%i: index, %x: i32) -> i32 {
+    %r = scf.index_switch %i -> i32
+    case 2 {
+        scf.yield %x : i32
+    }
+    case 5 {
+        %y = arith.addi %x, %x : i32
+        scf.yield %y : i32
+    }
+    default {
+        %z = arith.constant 0 : i32
+        scf.yield %z : i32
+    }
+    func.return %r : i32
+}
+
+func.func @scf_sum(%m: memref<?x?xf32> {borrow}, %n: index, %k: index) -> f32 {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %z = arith.constant 0.0 : f32
+    %s = scf.parallel (%i) = (%c0) to (%n) step (%c1) init (%z) -> (f32) {
+        %v = memref.load %m[%i, %c0] : memref<?x?xf32>
+        scf.reduce(%v : f32) {
+        ^bb0(%a: f32, %b: f32):
+            %d = arith.addf %a, %b : f32
+            scf.reduce.return %d : f32
+        }
+    }
+    func.return %s : f32
+}
+
+func.func @scf_each(%m: memref<?x?xf32> {mut}, %n: index, %k: index, %v: f32) {
+    scf.forall (%i, %j) in (%n, %k) {
+        memref.store %v, %m[%i, %j] : memref<?x?xf32>
+    }
+    func.return
+}

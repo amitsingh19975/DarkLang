@@ -993,6 +993,7 @@ mod arith {
             "maxsi",
             "minui",
             "ceildivsi",
+            "ceildivui",
             "floordivsi",
         ] {
             let t = rt(&format!("%r = arith.{op} %a, %b : i32"));
@@ -1016,6 +1017,50 @@ mod arith {
         }
         let t = rt("%r = arith.negf %x : f32");
         assert!(t.contains("%r = arith.negf %x : f32"), "{t}");
+    }
+
+    /// `body` in a function that has a float, integer and tensor of each kind to use.
+    fn rt_math(body: &str) -> String {
+        round_trip(&format!(
+            "func.func @f(%a: f32, %b: f32, %c: f32, %x: f32, %y: f32, %n: i32, %i: i32, %j: i32, %t: tensor<4xf32>) {{\n{body}\n}}"
+        ))
+    }
+
+    #[test]
+    fn the_extended_integer_ops_give_two_results() {
+        let t = rt_math("%s, %o = arith.addui_extended %i, %j : i32, i1");
+        assert!(t.contains("%s, %o = arith.addui_extended %i, %j : i32, i1"), "{t}");
+        for op in ["mulsi_extended", "mului_extended"] {
+            let t = rt_math(&format!("%l, %h = arith.{op} %i, %j : i32"));
+            assert!(t.contains(&format!("%l, %h = arith.{op} %i, %j : i32")), "{op}: {t}");
+        }
+    }
+
+    #[test]
+    fn math_functions_print_as_they_are_written() {
+        for op in [
+            "absf", "acos", "acosh", "asin", "asinh", "atan", "atanh", "cbrt", "ceil", "cos", "cosh", "erf", "erfc", "exp", "exp2", "expm1", "floor", "log",
+            "log10", "log1p", "log2", "round", "roundeven", "rsqrt", "sin", "sinh", "sqrt", "tan", "tanh", "trunc",
+        ] {
+            let t = rt_math(&format!("%r = math.{op} %x : f32"));
+            assert!(t.contains(&format!("%r = math.{op} %x : f32")), "{op}: {t}");
+        }
+        for op in ["atan2", "copysign", "powf"] {
+            let t = rt_math(&format!("%r = math.{op} %x, %y : f32"));
+            assert!(t.contains(&format!("%r = math.{op} %x, %y : f32")), "{op}: {t}");
+        }
+        for op in ["absi", "ctlz", "cttz", "ctpop"] {
+            let t = rt_math(&format!("%r = math.{op} %i : i32"));
+            assert!(t.contains(&format!("%r = math.{op} %i : i32")), "{op}: {t}");
+        }
+        for op in ["isfinite", "isinf", "isnan", "isnormal"] {
+            let t = rt_math(&format!("%r = math.{op} %x : f32"));
+            assert!(t.contains(&format!("%r = math.{op} %x : f32")), "{op}: {t}");
+        }
+        assert!(rt_math("%r = math.fma %a, %b, %c : f32").contains("%r = math.fma %a, %b, %c : f32"));
+        assert!(rt_math("%r = math.fpowi %a, %n : f32, i32").contains("%r = math.fpowi %a, %n : f32, i32"));
+        assert!(rt_math("%r = math.ipowi %i, %j : i32").contains("%r = math.ipowi %i, %j : i32"));
+        assert!(rt_math("%r = math.exp %t : tensor<4xf32>").contains("%r = math.exp %t : tensor<4xf32>"));
     }
 
     #[test]
@@ -1895,6 +1940,80 @@ mod scf {
         )
     }
 
+    /// A function with a buffer, bounds and values to use.
+    fn work(body: &str) -> String {
+        format!(
+            "func.func @f(%c: i1, %x: i32, %i0: index, %n: index, %k: index, %c0: index, %c1: index, %z: f32, %m: memref<?x?xf32>) {{\n{body}\n}}"
+        )
+    }
+
+    #[test]
+    fn execute_region_and_index_switch_print_as_they_are_written() {
+        let t = round_trip(&work(
+            " %r = scf.execute_region -> i32 {\n cf.cond_br %c, ^a, ^b\n ^a:\n scf.yield %x : i32\n ^b:\n scf.yield %x : i32\n }\n \
+             scf.execute_region {\n %q = arith.addi %x, %x : i32\n }",
+        ));
+        assert!(t.contains("%r = scf.execute_region -> (i32) {"), "{t}");
+        assert!(t.contains("scf.execute_region {"), "{t}");
+        let t = round_trip(&work(
+            " %r = scf.index_switch %n -> i32\n case 2 {\n scf.yield %x : i32\n }\n case 5 {\n scf.yield %x : i32\n }\n default {\n scf.yield %x : i32\n }\n \
+             scf.index_switch %n\n default {\n }",
+        ));
+        assert!(t.contains("%r = scf.index_switch %n -> (i32) case 2 {"), "{t}");
+        assert!(t.contains("} case 5 {") && t.contains("} default {"), "{t}");
+        assert!(t.contains("scf.index_switch %n default {"), "{t}");
+    }
+
+    #[test]
+    fn what_a_chosen_region_yields_is_what_the_op_gives() {
+        let c = run(&work(" %r = scf.execute_region -> i32 {\n scf.yield %z : f32\n }"));
+        assert!(has_code(&c, "E088"), "{}", c.diagnostics);
+        let c = run(&work(" %r = scf.index_switch %n -> i32\n case 1 {\n scf.yield %x : i32\n }\n default {\n scf.yield\n }"));
+        assert!(has_code(&c, "E087"), "{}", c.diagnostics);
+        let c = run(&work(" scf.index_switch %n\n case 1 {\n }\n case 1 {\n }\n default {\n }"));
+        assert!(c.has_error, "two cases with one value: {}", c.diagnostics);
+    }
+
+    #[test]
+    fn parallel_loops_forall_and_reductions_print_as_they_are_written() {
+        let t = round_trip(&work(
+            " scf.parallel (%i, %j) = (%c0, %c0) to (%n, %k) step (%c1, %c1) {\n %v = memref.load %m[%i, %j] : memref<?x?xf32>\n }\n \
+             %s = scf.parallel (%i) = (%c0) to (%n) step (%c1) init (%z) -> (f32) {\n %v = memref.load %m[%i, %c0] : memref<?x?xf32>\n \
+             scf.reduce(%v : f32) {\n ^bb0(%a: f32, %b: f32):\n %d = arith.addf %a, %b : f32\n scf.reduce.return %d : f32\n }\n }\n \
+             scf.forall (%i, %j) in (%n, %k) {\n %v = memref.load %m[%i, %j] : memref<?x?xf32>\n }\n \
+             scf.forall (%i) = (%c0) to (%n) step (%c1) {\n }",
+        ));
+        for needle in [
+            "scf.parallel (%i, %j) = (%c0, %c0) to (%n, %k) step (%c1, %c1) {",
+            "%s = scf.parallel (%i) = (%c0) to (%n) step (%c1) init (%z) -> (f32) {",
+            "scf.reduce(%v : f32) {",
+            "scf.reduce.return %d : f32",
+            "scf.forall (%i, %j) in (%n, %k) {",
+            "scf.forall (%i) = (%c0) to (%n) step (%c1) {",
+        ] {
+            assert!(t.contains(needle), "{needle}: {t}");
+        }
+    }
+
+    #[test]
+    fn a_parallel_loop_reduces_to_the_type_it_gives() {
+        // the loop gives a float and the reduction combines an integer
+        let c = run(&work(
+            " %s = scf.parallel (%i) = (%c0) to (%n) step (%c1) init (%z) -> (f32) {\n \
+             scf.reduce(%x : i32) {\n ^bb0(%a: i32, %b: i32):\n scf.reduce.return %a : i32\n }\n }",
+        ));
+        assert!(has_code(&c, "E088"), "{}", c.diagnostics);
+        // a reduction gives back a value of the type it combines
+        let c = run(&work(
+            " %s = scf.parallel (%i) = (%c0) to (%n) step (%c1) init (%z) -> (f32) {\n \
+             scf.reduce(%z : f32) {\n ^bb0(%a: f32, %b: f32):\n scf.reduce.return %x : i32\n }\n }",
+        ));
+        assert!(has_code(&c, "E088"), "{}", c.diagnostics);
+        // one bound for each induction variable
+        let c = run(&work(" scf.parallel (%i, %j) = (%c0) to (%n, %k) step (%c1, %c1) {\n }"));
+        assert!(c.has_error, "{}", c.diagnostics);
+    }
+
     #[test]
     fn the_implicit_yield_is_in_the_ir() {
         use crate::parser::ir::flags::OpFlags;
@@ -2078,6 +2197,78 @@ mod memref {
 
     fn func(body: &str) -> String {
         format!("func.func @f(%i: index, %j: index, %n: index, %v: f32, %w: i32) {{\n{body}\n}}")
+    }
+
+    /// A function that has memory of several shapes to work on.
+    fn memory(body: &str) -> String {
+        format!(
+            "func.func @f(%i: index, %n: index, %v: f32, %m: memref<?xf32>, %c: memref<2x3x4xf32>, %e: memref<6x4xf32>, %t: memref<4x8xf32>, \
+             %src: memref<4x4xf32>, %shape: memref<2xindex>, %bytes: memref<2048xi8>) {{\n{body}\n}}"
+        )
+    }
+
+    #[test]
+    fn rank_atomics_and_realloc() {
+        let t = round_trip(&memory(
+            " %r = memref.rank %m : memref<?xf32>\n %o = memref.atomic_rmw addf %v, %m[%i] : (f32, memref<?xf32>) -> f32\n \
+             %g = memref.realloc %m(%n) : memref<?xf32> to memref<?xf32>",
+        ));
+        assert!(t.contains("%r = memref.rank %m : memref<?xf32>"), "{t}");
+        assert!(t.contains("%o = memref.atomic_rmw addf %v, %m[%i] : (f32, memref<?xf32>) -> f32"), "{t}");
+        assert!(t.contains("%g = memref.realloc %m(%n) : memref<?xf32> to memref<?xf32>"), "{t}");
+        let c = run(&memory(" %o = memref.atomic_rmw nope %v, %m[%i] : (f32, memref<?xf32>) -> f32"));
+        assert!(c.has_error, "an unknown kind: {}", c.diagnostics);
+        let c = run(&memory(" %g = memref.realloc %m : memref<?xf32> to memref<?xf32>"));
+        assert!(c.has_error, "a size is needed for the `?`: {}", c.diagnostics);
+    }
+
+    #[test]
+    fn globals() {
+        let t = round_trip(
+            "memref.global @table {constant} : memref<2xf32> = dense<[1.0, 2.0]> : tensor<2xf32>\nmemref.global @scratch : memref<8xi32>\n\
+             func.func @f() {\n %g = memref.get_global @table : memref<2xf32>\n}",
+        );
+        assert!(t.contains("memref.global @table {constant} : memref<2xf32> = dense<[1.0, 2.0]> : tensor<2xf32>"), "{t}");
+        assert!(t.contains("memref.global @scratch : memref<8xi32>"), "{t}");
+        assert!(t.contains("%g = memref.get_global @table : memref<2xf32>"), "{t}");
+    }
+
+    #[test]
+    fn views_that_change_the_shape() {
+        let t = round_trip(&memory(
+            " %a = memref.collapse_shape %c [[0, 1], [2]] : memref<2x3x4xf32> into memref<6x4xf32>\n \
+             %b = memref.expand_shape %e [[0, 1], [2]] [2, 3, 4] : memref<6x4xf32> into memref<2x3x4xf32>\n \
+             %d = memref.transpose %t [1, 0] : memref<4x8xf32> to memref<8x4xf32, strided<[1, 8]>>\n \
+             %r = memref.reshape %src(%shape) : (memref<4x4xf32>, memref<2xindex>) -> memref<?x?xf32>\n \
+             %k = memref.reinterpret_cast %m to offset: [0], sizes: [10, %n], strides: [%n, 1] : memref<?xf32> to memref<?x?xf32, strided<[?, 1]>>\n \
+             %w = memref.view %bytes[%i][%n, %n] : memref<2048xi8> to memref<?x?xf32>\n \
+             %z = memref.assume_alignment %m, 16 : memref<?xf32>\n memref.prefetch %m[%i], write, locality<2>, data : memref<?xf32>",
+        ));
+        for needle in [
+            "memref.collapse_shape %c [[0, 1], [2]] : memref<2x3x4xf32> into memref<6x4xf32>",
+            "memref.expand_shape %e [[0, 1], [2]] [2, 3, 4] : memref<6x4xf32> into memref<2x3x4xf32>",
+            "memref.transpose %t [1, 0] : memref<4x8xf32> to",
+            "memref.reshape %src(%shape) : (memref<4x4xf32>, memref<2xindex>) -> memref<?x?xf32>",
+            "memref.reinterpret_cast %m to offset: [0], sizes: [10, %n], strides: [%n, 1]",
+            "memref.view %bytes[%i][%n, %n] : memref<2048xi8> to memref<?x?xf32>",
+            "memref.assume_alignment %m, 16 : memref<?xf32>",
+            "memref.prefetch %m[%i], write, locality<2>, data : memref<?xf32>",
+        ] {
+            assert!(t.contains(needle), "{needle}: {t}");
+        }
+    }
+
+    #[test]
+    fn reshapes_must_regroup_the_dimensions_as_written() {
+        // the groups do not multiply out
+        let c = run(&memory(" %a = memref.collapse_shape %c [[0, 1], [2]] : memref<2x3x4xf32> into memref<5x4xf32>"));
+        assert!(c.has_error, "{}", c.diagnostics);
+        // a dimension is left out
+        let c = run(&memory(" %a = memref.collapse_shape %c [[0], [2]] : memref<2x3x4xf32> into memref<2x4xf32>"));
+        assert!(c.has_error, "{}", c.diagnostics);
+        // not a permutation
+        let c = run(&memory(" %d = memref.transpose %t [0, 0] : memref<4x8xf32> to memref<4x8xf32, strided<[8, 1]>>"));
+        assert!(c.has_error, "{}", c.diagnostics);
     }
 
     #[test]

@@ -26,7 +26,12 @@ pub(super) fn dump(
     match module.get_string(op.name) {
         "scf.for" => for_op(w, ctx, module, op),
         "scf.while" => while_op(w, ctx, module, op),
-        "scf.yield" if op.results.is_empty() => Some(yield_op(w, ctx, module, op, "scf.yield", 0)),
+        "scf.execute_region" => execute_region(w, ctx, module, op),
+        "scf.index_switch" => index_switch(w, ctx, module, op),
+        "scf.parallel" => parallel(w, ctx, module, op),
+        "scf.forall" => forall(w, ctx, module, op),
+        "scf.reduce" => reduce(w, ctx, module, op),
+        "scf.yield" | "scf.reduce.return" if op.results.is_empty() => Some(yield_op(w, ctx, module, op, module.get_string(op.name), 0)),
         "scf.condition" if op.results.is_empty() && !op.operands.is_empty() => {
             Some(yield_op(w, ctx, module, op, "scf.condition", 1))
         }
@@ -163,4 +168,143 @@ fn yield_op(
         types(w, ctx, module, &tys)?;
     }
     Ok(())
+}
+
+fn execute_region(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) -> Option<fmt::Result> {
+    if op.regions.len() != 1 || !op.operands.is_empty() {
+        return None;
+    }
+    Some((|| {
+        w.write_str("scf.execute_region")?;
+        if !op.results.is_empty() {
+            arrow(w, ctx, module, &result_tys(module, op))?;
+        }
+        w.write_str(" ")?;
+        w.write_region_body(ctx, module, op.regions[0], false, YIELD)?;
+        w.write_extra_attrs(ctx, module, op.attrs, &[], " attributes ")
+    })())
+}
+
+fn index_switch(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) -> Option<fmt::Result> {
+    use crate::parser::ir::attr::AttrValue;
+    let cases = crate::parser::dialects::shaped::list_attr(ctx, module, op, "cases")?;
+    if op.regions.len() != cases.len() + 1 || op.operands.len() != 1 {
+        return None;
+    }
+    Some((|| {
+        w.write_str("scf.index_switch ")?;
+        w.write_uses(module, &op.operands)?;
+        if !op.results.is_empty() {
+            arrow(w, ctx, module, &result_tys(module, op))?;
+        }
+        for (case, region) in cases.iter().zip(&op.regions) {
+            w.write_str(" case ")?;
+            if let AttrValue::Int(id, _) = case {
+                w.write_str(&module.get_int(*id).map_or("?".to_owned(), |n| n.to_string()))?;
+            }
+            w.write_str(" ")?;
+            w.write_region_body(ctx, module, *region, false, YIELD)?;
+        }
+        w.write_str(" default ")?;
+        w.write_region_body(ctx, module, op.regions[op.regions.len() - 1], false, YIELD)?;
+        w.write_extra_attrs(ctx, module, op.attrs, &["cases"], " attributes ")
+    })())
+}
+
+/// `(%a, %b)`: values from operand `from`, `n` of them.
+fn tuple(w: &mut Writer<'_>, module: &Module, op: &Op, from: usize, n: usize) -> fmt::Result {
+    w.write_str("(")?;
+    for i in 0..n {
+        if i != 0 {
+            w.write_str(", ")?;
+        }
+        w.write_uses(module, &op.operands[from + i..from + i + 1])?;
+    }
+    w.write_str(")")
+}
+
+fn induction_variables(w: &mut Writer<'_>, module: &Module, args: &[crate::parser::ir::ids::ValueId]) -> fmt::Result {
+    w.write_str("(")?;
+    for (i, arg) in args.iter().enumerate() {
+        if i != 0 {
+            w.write_str(", ")?;
+        }
+        w.write_value_ref(module, *arg)?;
+    }
+    w.write_str(")")
+}
+
+fn parallel(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) -> Option<fmt::Result> {
+    let args = entry_args(module, op, 0)?;
+    let n = args.len();
+    if op.regions.len() != 1 || op.operands.len() != 3 * n + op.results.len() {
+        return None;
+    }
+    Some((|| {
+        w.write_str("scf.parallel ")?;
+        induction_variables(w, module, &args)?;
+        w.write_str(" = ")?;
+        tuple(w, module, op, 0, n)?;
+        w.write_str(" to ")?;
+        tuple(w, module, op, n, n)?;
+        w.write_str(" step ")?;
+        tuple(w, module, op, 2 * n, n)?;
+        if !op.results.is_empty() {
+            w.write_str(" init ")?;
+            tuple(w, module, op, 3 * n, op.results.len())?;
+            arrow(w, ctx, module, &result_tys(module, op))?;
+        }
+        w.write_str(" ")?;
+        w.write_region_body(ctx, module, op.regions[0], false, Some("scf.reduce"))?;
+        w.write_extra_attrs(ctx, module, op.attrs, &[], " attributes ")
+    })())
+}
+
+fn forall(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) -> Option<fmt::Result> {
+    let args = entry_args(module, op, 0)?;
+    let n = args.len();
+    if op.regions.len() != 1 || !(op.operands.len() == n || op.operands.len() == 3 * n) {
+        return None;
+    }
+    Some((|| {
+        w.write_str("scf.forall ")?;
+        induction_variables(w, module, &args)?;
+        if op.operands.len() == n {
+            w.write_str(" in ")?;
+            tuple(w, module, op, 0, n)?;
+        } else {
+            w.write_str(" = ")?;
+            tuple(w, module, op, 0, n)?;
+            w.write_str(" to ")?;
+            tuple(w, module, op, n, n)?;
+            w.write_str(" step ")?;
+            tuple(w, module, op, 2 * n, n)?;
+        }
+        w.write_str(" ")?;
+        w.write_region_body(ctx, module, op.regions[0], false, YIELD)?;
+        w.write_extra_attrs(ctx, module, op.attrs, &[], " attributes ")
+    })())
+}
+
+fn reduce(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) -> Option<fmt::Result> {
+    if op.regions.len() != op.operands.len() {
+        return None;
+    }
+    Some((|| {
+        w.write_str("scf.reduce(")?;
+        for (i, u) in op.operands.iter().enumerate() {
+            if i != 0 {
+                w.write_str(", ")?;
+            }
+            w.write_uses(module, std::slice::from_ref(u))?;
+            w.write_str(" : ")?;
+            w.write_type(ctx, module, module.value(u.value).ty)?;
+        }
+        w.write_str(")")?;
+        for region in &op.regions {
+            w.write_str(" ")?;
+            w.write_region_body(ctx, module, *region, true, None)?;
+        }
+        Ok(())
+    })())
 }

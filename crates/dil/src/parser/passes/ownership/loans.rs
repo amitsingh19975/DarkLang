@@ -269,7 +269,7 @@ impl LoanScan<'_, '_> {
             // in the body defines such a holder, so those are the holders it uses at all; a carried value
             // keeps what it came from alive for as long as it lives. That is the whole fixpoint, so the
             // body is scanned once.
-            "scf.for" | "affine.for" => {
+            "scf.for" | "affine.for" | "scf.parallel" | "scf.forall" => {
                 let blocks = self.region_blocks(op, 0);
                 if blocks.is_empty() {
                     self.transfer(op, live);
@@ -340,7 +340,7 @@ impl LoanScan<'_, '_> {
                 *live = b;
                 self.transfer(op, live);
             }
-            "target.if" => {
+            "target.if" | "scf.execute_region" | "scf.index_switch" => {
                 let after = live.clone();
                 let mut all = after.clone();
                 for region in 0..data.regions.len() {

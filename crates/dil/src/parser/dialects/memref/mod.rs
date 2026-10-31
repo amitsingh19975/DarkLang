@@ -10,6 +10,16 @@
 //! %w = memref.subview %m[%i, 0][4, %n][1, 2] : memref<8x16xf32> to memref<4x?xf32, strided<[16, 2], offset: ?>>
 //! memref.copy %src, %dst : memref<4xf32> to memref<4xf32>
 //! %f = memref.field %s, a : memref<struct<a: i32, b: f64>> to memref<i32>
+//! %r = memref.rank %m : memref<?x4xf32>
+//! %o = memref.atomic_rmw addf %v, %m[%i] : (f32, memref<?xf32>) -> f32     (addf addi assign maximumf maxs maxu minimumf mins minu mulf muli ori andi)
+//! %b = memref.realloc %a(%n) : memref<?xf32> to memref<?xf32>             the old buffer is consumed
+//! memref.global @t {constant} : memref<2xf32> = dense<[1.0, 2.0]> : tensor<2xf32>     %g = memref.get_global @t : memref<2xf32>
+//! %c = memref.collapse_shape %m [[0, 1], [2]] : memref<2x3x4xf32> into memref<6x4xf32>     (and expand_shape, with the sizes: [[0, 1], [2]] [2, 3, 4])
+//! %t = memref.transpose %m [1, 0] : memref<4x8xf32> to memref<8x4xf32, strided<[1, 8]>>
+//! %r = memref.reshape %src(%shape) : (memref<4x4xf32>, memref<2xindex>) -> memref<?x?xf32>
+//! %k = memref.reinterpret_cast %m to offset: [0], sizes: [10, %n], strides: [%n, 1] : S to D
+//! %w = memref.view %bytes[%shift][%n, %n] : memref<2048xi8> to memref<?x?xf32>
+//! %a = memref.assume_alignment %m, 16 : memref<?xf32>        memref.prefetch %m[%i], read, locality<3>, data : memref<?xf32>
 //! memref.leak %b : memref<?xi32>                   gives up the lifetime of an owned buffer: it is never freed
 //! %s = memref.leak %b : memref<?xi32>              the same, and a view of it that is never freed either
 //! ```
@@ -56,6 +66,19 @@ pub(crate) const OPS: &[&str] = &[
     "memref.leak",
     "memref.descriptor",
     "memref.from_descriptor",
+    "memref.rank",
+    "memref.atomic_rmw",
+    "memref.realloc",
+    "memref.global",
+    "memref.get_global",
+    "memref.collapse_shape",
+    "memref.expand_shape",
+    "memref.transpose",
+    "memref.reshape",
+    "memref.reinterpret_cast",
+    "memref.view",
+    "memref.assume_alignment",
+    "memref.prefetch",
 ];
 
 impl IrDialect for MemrefDialect {
@@ -81,7 +104,11 @@ impl IrDialect for MemrefDialect {
         }
         match name {
             "memref.load" => OpFlags::MAY_LOAD,
-            "memref.store" | "memref.dealloc" => OpFlags::MAY_STORE,
+            "memref.store" | "memref.dealloc" | "memref.realloc" => OpFlags::MAY_STORE,
+            "memref.atomic_rmw" => OpFlags::MAY_LOAD | OpFlags::MAY_STORE,
+            "memref.global" => OpFlags::SYMBOL | OpFlags::PURE,
+            "memref.get_global" | "memref.collapse_shape" | "memref.expand_shape" | "memref.transpose" | "memref.reshape" | "memref.reinterpret_cast" | "memref.view" => OpFlags::PURE,
+            "memref.assume_alignment" | "memref.prefetch" => OpFlags::MAY_STORE,
             "memref.copy" => OpFlags::MAY_LOAD | OpFlags::MAY_STORE,
             "memref.dim" | "memref.cast" | "memref.subview" | "memref.field" => OpFlags::PURE,
             _ => OpFlags::empty(),
@@ -129,4 +156,17 @@ impl IrDialect for MemrefDialect {
         crate::parser::declarative::dump_item(writer, ctx, module, item, specs::find)
             .or_else(|| dump::dump(writer, ctx, module, item))
     }
+}
+
+/// The memref type of `elem` and `dims` laid out with the given strides and offset (a `None` is `?`).
+pub(crate) fn strided_memref(
+    ctx: &crate::parser::ir::context::Context,
+    module: &crate::parser::ir::module::Module,
+    elem: crate::parser::ir::ids::TypeId,
+    dims: smallvec::SmallVec<[crate::parser::ir::types::Dim; 2]>,
+    strides: Vec<Option<i64>>,
+    offset: Option<i64>,
+) -> crate::parser::ir::ids::TypeId {
+    let attrs = layout::layout_attr(ctx, module, &layout::Layout { strides, offset });
+    ctx.intern_type(crate::parser::ir::types::Type::Memref { elem, dims, attrs })
 }

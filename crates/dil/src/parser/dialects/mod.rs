@@ -5,6 +5,7 @@ pub mod asm;
 pub mod builtin;
 pub mod cf;
 pub mod func;
+pub mod math;
 pub mod memref;
 pub mod ptr;
 pub mod scf;

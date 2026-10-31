@@ -129,8 +129,12 @@ non-generic code before it. A generic body's own check covers the values whose t
 
 ## Other types
 
-* **Tensors** are values with no identity: nothing to own. Ownership begins at bufferization, which makes
-  `memref`s, and the verifier runs after it.
+* **Tensors** are values with no identity: nothing to own. Ownership begins at bufferization (`bufferize`,
+  before `ownership` in the standard pipelines): a tensor parameter becomes a `{borrow}` memref, a tensor
+  result an `{own}` one, `tensor.empty` / `from_elements` / `splat` an allocation, and `tensor.insert` a store
+  in place when the buffer is one this function made and nothing else uses, a copy and a store otherwise. The
+  buffers are not freed there: `ownership` drops them at their last use. A slice is copied out into a buffer of
+  its own, copied in through a view of the destination, and `concat` copies each operand into its place.
 * **Custom types** made of `struct`, `union`, `memref` and `ptr` are tracked field by field (leaves).
 * **Resources** (`!res.name`: a file, a socket, a device buffer) are opaque handles with no `memref` inside.
   A type spelled `!res.…` is ownable: it is made by a call with an `{own}` result, lent with `{borrow}` /

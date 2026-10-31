@@ -8,9 +8,17 @@
 //! %f = tensor.from_elements %a, %b : tensor<2xf32>
 //! %n = tensor.dim %t, %c0 : tensor<?x4xf32>
 //! %c = tensor.cast %t : tensor<4xf32> to tensor<?xf32>
+//! %r = tensor.rank %t : tensor<?x4xf32>
+//! %s = tensor.extract_slice %t[%i, 0][4, %n][1, 2] : tensor<8x16xf32> to tensor<4x?xf32>
+//! %u = tensor.insert_slice %s into %t[%i, 0][4, %n][1, 2] : tensor<4x?xf32> into tensor<8x16xf32>
+//! %k = tensor.concat dim(0) %a, %b : (tensor<2x4xf32>, tensor<3x4xf32>) -> tensor<5x4xf32>
 //! ```
 //!
 //! Indices are `index`, one per dimension. `empty` is given one size per `?`.
+//!
+//! A slice is `[offsets][sizes][strides]`, one entry per dimension in each: an integer, or an `index` value.
+//! The slice keeps the rank (a slice that drops dimensions is not written yet). `concat` joins its operands
+//! along `dim`; the other dimensions are the same.
 
 use crate::parser::{
     cst::dialect::IrCstParser,
@@ -35,6 +43,10 @@ pub(crate) const OPS: &[&str] = &[
     "tensor.from_elements",
     "tensor.dim",
     "tensor.cast",
+    "tensor.rank",
+    "tensor.extract_slice",
+    "tensor.insert_slice",
+    "tensor.concat",
 ];
 
 impl IrDialect for TensorDialect {

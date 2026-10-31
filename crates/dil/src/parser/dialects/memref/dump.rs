@@ -1,5 +1,6 @@
 //! Printing `memref` ops in their custom syntax.
 
+use dark_lang_common::index::Index;
 use std::fmt;
 
 use crate::parser::ir::{
@@ -70,38 +71,214 @@ pub(super) fn dump(
             w.write_type(ctx, module, ty_of(0))
         })(),
         "memref.subview" if n >= 1 && op.results.len() == 1 => (|| {
-            let list = |key: &str| match ctx.get_attr(op.attrs) {
+            w.write_str("memref.subview ")?;
+            w.write_uses(module, &op.operands[0..1])?;
+            crate::parser::dialects::shaped::write_slice(w, ctx, module, op, 1)?;
+            w.write_str(" : ")?;
+            w.write_type(ctx, module, ty_of(0))?;
+            w.write_str(" to ")?;
+            w.write_type(ctx, module, result_ty().unwrap_or(TypeId::POISON))
+        })(),
+        "memref.atomic_rmw" if n >= 2 && op.results.len() == 1 => (|| {
+            let kind = match ctx.get_attr(op.attrs) {
                 Some(AttrValue::Dict(items, _)) => {
-                    let key = module.attr_key(key);
+                    let key = module.attr_key("kind");
                     items.iter().find(|(k, _)| *k == key).and_then(|(_, v)| match ctx.get_attr(*v) {
-                        Some(AttrValue::List(entries, _)) => Some(entries.clone()),
+                        Some(AttrValue::Str(s, _)) => Some(module.get_string(*s).to_owned()),
                         _ => None,
                     })
                 }
                 _ => None,
             };
-            w.write_str("memref.subview ")?;
+            write!(w, "memref.atomic_rmw {} ", kind.as_deref().unwrap_or("?"))?;
             w.write_uses(module, &op.operands[0..1])?;
-            let mut next = 1;
-            for key in ["static_offsets", "static_sizes", "static_strides"] {
+            w.write_str(", ")?;
+            w.write_uses(module, &op.operands[1..2])?;
+            w.write_str("[")?;
+            w.write_uses(module, &op.operands[2..])?;
+            w.write_str("]")?;
+            w.write_extra_attrs(ctx, module, op.attrs, &["kind"], " ")?;
+            w.write_str(" : (")?;
+            w.write_type(ctx, module, ty_of(0))?;
+            w.write_str(", ")?;
+            w.write_type(ctx, module, ty_of(1))?;
+            w.write_str(") -> ")?;
+            w.write_type(ctx, module, result_ty().unwrap_or(TypeId::POISON))
+        })(),
+        "memref.realloc" if n >= 1 && op.results.len() == 1 => (|| {
+            w.write_str("memref.realloc ")?;
+            w.write_uses(module, &op.operands[0..1])?;
+            if n > 1 {
+                w.write_str("(")?;
+                w.write_uses(module, &op.operands[1..])?;
+                w.write_str(")")?;
+            }
+            w.write_str(" : ")?;
+            w.write_type(ctx, module, ty_of(0))?;
+            w.write_str(" to ")?;
+            w.write_type(ctx, module, result_ty().unwrap_or(TypeId::POISON))
+        })(),
+        "memref.global" if op.sym_name.is_valid() => (|| {
+            w.write_str("memref.global ")?;
+            w.write_symbol_ref(module, &[op.sym_name])?;
+            w.write_extra_attrs(ctx, module, op.attrs, &["sym_name", "type", "initial_value"], " ")?;
+            let entry = |key: &str| match ctx.get_attr(op.attrs) {
+                Some(AttrValue::Dict(items, _)) => {
+                    let key = module.attr_key(key);
+                    items.iter().find(|(k, _)| *k == key).map(|(_, v)| *v)
+                }
+                _ => None,
+            };
+            w.write_str(" : ")?;
+            if let Some(AttrValue::Type(ty, _)) = entry("type").and_then(|a| ctx.get_attr(a)) {
+                w.write_type(ctx, module, *ty)?;
+            }
+            if let Some(value) = entry("initial_value").and_then(|a| ctx.get_attr(a)) {
+                w.write_str(" = ")?;
+                w.write_attr_value(ctx, module, value, false)?;
+            }
+            Ok(())
+        })(),
+        "memref.get_global" if op.results.len() == 1 => (|| {
+            let name = match ctx.get_attr(op.attrs) {
+                Some(AttrValue::Dict(items, _)) => {
+                    let key = module.attr_key("name");
+                    items.iter().find(|(k, _)| *k == key).map(|(_, v)| *v)
+                }
+                _ => None,
+            };
+            w.write_str("memref.get_global ")?;
+            if let Some(value) = name.and_then(|a| ctx.get_attr(a)) {
+                w.write_attr_value(ctx, module, value, false)?;
+            }
+            w.write_str(" : ")?;
+            w.write_type(ctx, module, result_ty().unwrap_or(TypeId::POISON))
+        })(),
+        "memref.collapse_shape" | "memref.expand_shape" if n >= 1 && op.results.len() == 1 => (|| {
+            let groups = crate::parser::dialects::shaped::list_attr(ctx, module, op, "reassociation").unwrap_or_default();
+            w.write_str(name)?;
+            w.write_str(" ")?;
+            w.write_uses(module, &op.operands[0..1])?;
+            w.write_str(" [")?;
+            for (i, g) in groups.iter().enumerate() {
+                if i != 0 {
+                    w.write_str(", ")?;
+                }
                 w.write_str("[")?;
-                for (i, entry) in list(key).unwrap_or_default().iter().enumerate() {
-                    if i != 0 {
-                        w.write_str(", ")?;
-                    }
-                    match entry {
-                        AttrValue::Int(id, _) => w.write_str(&module.get_int(*id).map_or("?".to_owned(), |n| n.to_string()))?,
-                        _ => {
-                            if let Some(used) = op.operands.get(next..next + 1) {
-                                w.write_uses(module, used)?;
-                            }
-                            next += 1;
+                if let AttrValue::List(items, _) = g {
+                    for (k, item) in items.iter().enumerate() {
+                        if k != 0 {
+                            w.write_str(", ")?;
+                        }
+                        if let AttrValue::Int(id, _) = item {
+                            w.write_str(&module.get_int(*id).map_or("?".to_owned(), |v| v.to_string()))?;
                         }
                     }
                 }
                 w.write_str("]")?;
             }
+            w.write_str("]")?;
+            if name == "memref.expand_shape" {
+                if let Some(shape) = crate::parser::dialects::shaped::list_attr(ctx, module, op, "static_output_shape") {
+                    w.write_str(" ")?;
+                    crate::parser::dialects::shaped::write_entries(w, module, op, &shape, 1)?;
+                }
+            }
             w.write_str(" : ")?;
+            w.write_type(ctx, module, ty_of(0))?;
+            w.write_str(" into ")?;
+            w.write_type(ctx, module, result_ty().unwrap_or(TypeId::POISON))
+        })(),
+        "memref.reshape" if n == 2 && op.results.len() == 1 => (|| {
+            w.write_str("memref.reshape ")?;
+            w.write_uses(module, &op.operands[0..1])?;
+            w.write_str("(")?;
+            w.write_uses(module, &op.operands[1..2])?;
+            w.write_str(") : (")?;
+            w.write_type(ctx, module, ty_of(0))?;
+            w.write_str(", ")?;
+            w.write_type(ctx, module, ty_of(1))?;
+            w.write_str(") -> ")?;
+            w.write_type(ctx, module, result_ty().unwrap_or(TypeId::POISON))
+        })(),
+        "memref.reinterpret_cast" if n >= 1 && op.results.len() == 1 => (|| {
+            use crate::parser::dialects::shaped::{list_attr, write_entries};
+            w.write_str("memref.reinterpret_cast ")?;
+            w.write_uses(module, &op.operands[0..1])?;
+            let mut next = 1;
+            for (key, word) in [("static_offsets", " to offset: "), ("static_sizes", ", sizes: "), ("static_strides", ", strides: ")] {
+                w.write_str(word)?;
+                next = write_entries(w, module, op, &list_attr(ctx, module, op, key).unwrap_or_default(), next)?;
+            }
+            w.write_str(" : ")?;
+            w.write_type(ctx, module, ty_of(0))?;
+            w.write_str(" to ")?;
+            w.write_type(ctx, module, result_ty().unwrap_or(TypeId::POISON))
+        })(),
+        "memref.view" if n >= 1 && op.results.len() == 1 => (|| {
+            use crate::parser::dialects::shaped::{list_attr, write_entries};
+            w.write_str("memref.view ")?;
+            w.write_uses(module, &op.operands[0..1])?;
+            let mut next = 1;
+            for key in ["static_byte_shift", "static_sizes"] {
+                next = write_entries(w, module, op, &list_attr(ctx, module, op, key).unwrap_or_default(), next)?;
+            }
+            w.write_str(" : ")?;
+            w.write_type(ctx, module, ty_of(0))?;
+            w.write_str(" to ")?;
+            w.write_type(ctx, module, result_ty().unwrap_or(TypeId::POISON))
+        })(),
+        "memref.assume_alignment" if n == 1 && op.results.len() == 1 => (|| {
+            let alignment = match ctx.get_attr(op.attrs) {
+                Some(AttrValue::Dict(items, _)) => {
+                    let key = module.attr_key("alignment");
+                    items.iter().find(|(k, _)| *k == key).and_then(|(_, v)| match ctx.get_attr(*v) {
+                        Some(AttrValue::Int(id, _)) => module.get_int(*id).map(|n| n.to_string()),
+                        _ => None,
+                    })
+                }
+                _ => None,
+            };
+            w.write_str("memref.assume_alignment ")?;
+            w.write_uses(module, &op.operands)?;
+            write!(w, ", {} : ", alignment.as_deref().unwrap_or("?"))?;
+            w.write_type(ctx, module, ty_of(0))
+        })(),
+        "memref.prefetch" if n >= 1 && op.results.is_empty() => (|| {
+            let get = |key: &str| match ctx.get_attr(op.attrs) {
+                Some(AttrValue::Dict(items, _)) => {
+                    let key = module.attr_key(key);
+                    items.iter().find(|(k, _)| *k == key).and_then(|(_, v)| ctx.get_attr(*v))
+                }
+                _ => None,
+            };
+            let write = matches!(get("is_write"), Some(AttrValue::Bool(true, _)));
+            let data = !matches!(get("is_data_cache"), Some(AttrValue::Bool(false, _)));
+            let locality = match get("locality_hint") {
+                Some(AttrValue::Int(id, _)) => module.get_int(*id).map_or(3, |n| n as i64),
+                _ => 3,
+            };
+            w.write_str("memref.prefetch ")?;
+            w.write_uses(module, &op.operands[0..1])?;
+            w.write_str("[")?;
+            w.write_uses(module, &op.operands[1..])?;
+            write!(w, "], {}, locality<{locality}>, {} : ", if write { "write" } else { "read" }, if data { "data" } else { "instr" })?;
+            w.write_type(ctx, module, ty_of(0))
+        })(),
+        "memref.transpose" if n == 1 && op.results.len() == 1 => (|| {
+            let perm = crate::parser::dialects::shaped::list_attr(ctx, module, op, "permutation").unwrap_or_default();
+            w.write_str("memref.transpose ")?;
+            w.write_uses(module, &op.operands[0..1])?;
+            w.write_str(" [")?;
+            for (k, item) in perm.iter().enumerate() {
+                if k != 0 {
+                    w.write_str(", ")?;
+                }
+                if let AttrValue::Int(id, _) = item {
+                    w.write_str(&module.get_int(*id).map_or("?".to_owned(), |v| v.to_string()))?;
+                }
+            }
+            w.write_str("] : ")?;
             w.write_type(ctx, module, ty_of(0))?;
             w.write_str(" to ")?;
             w.write_type(ctx, module, result_ty().unwrap_or(TypeId::POISON))

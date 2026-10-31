@@ -43,15 +43,17 @@ impl Pass for OwnershipVerifyPass {
     fn run(&mut self, cx: &mut PassCx<'_>, target: OpId) -> PassResult {
         let (module, ctx) = (cx.module(), cx.ctx());
         // most programs name no mode: look in the arena before walking the tree
-        let (func, alloc, alloca) = (
+        let (func, alloc, alloca, global) = (
             module.intern_string("func.func"),
             module.intern_string("memref.alloc"),
             module.intern_string("memref.alloca"),
+            module.intern_string("memref.get_global"),
         );
         let m = Matchers::new(module, ctx);
         let used = module.ops.iter().any(|(id, op)| {
             op.name == alloc
                 || op.name == alloca
+                || op.name == global
                 || (op.name == func && (m.attr(id, "arg_attrs").is_some() || m.attr(id, "res_attrs").is_some()))
         });
         if !used {

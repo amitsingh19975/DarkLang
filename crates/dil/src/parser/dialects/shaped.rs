@@ -161,3 +161,184 @@ pub(crate) fn check_cast(cx: &mut OpConv, name: &str, a: (TypeId, &Shaped), b: (
         );
     }
 }
+
+// MARK: Slices: `[offsets][sizes][strides]`, shared by `memref.subview` and the `tensor` slice ops
+
+/// The three bracketed lists of a slice: an entry is a value or an integer.
+pub(crate) fn parse_slice_lists(p: &mut crate::parser::cst::parser::Parser) {
+    use crate::lexer::tokens::IrTokenKind::{Comma, LBracket, Percentage, RBracket};
+    for _ in 0..3 {
+        let list = p.start();
+        if p.expect(LBracket) {
+            p.delimited(RBracket, Some(Comma), |p| {
+                if p.at(Percentage) {
+                    p.value_use();
+                } else {
+                    p.attr_value_untyped();
+                }
+            });
+        }
+        list.complete(p, NodeKind::ExprList);
+    }
+}
+
+/// `: S <word> D`, the two types of a cast-like op (`to`, or `into`).
+pub(crate) fn parse_type_pair(p: &mut crate::parser::cst::parser::Parser, word: &str) {
+    use crate::lexer::tokens::IrTokenKind::Colon;
+    let m = p.start();
+    if p.expect(Colon) {
+        p.ty();
+        p.expect_kw(word);
+        p.ty();
+    }
+    m.complete(p, NodeKind::CastTypeSig);
+}
+
+/// One bracketed list of entries as attribute values: an integer for an entry that is one, a unit for one that is
+/// an `index` value (which becomes the next operand).
+pub(crate) fn entries(cx: &mut OpConv, list: NodeId) -> Vec<crate::parser::ir::attr::AttrValue> {
+    use crate::parser::ir::{attr::AttrValue, loc::TokenSpanIndex};
+    let index = cx.intern_type(Type::Index);
+    let mut found = Vec::new();
+    for item in cx.children(list) {
+        match cx.kind(item) {
+            NodeKind::ValueUse => {
+                cx.operand(item, Some(index));
+                found.push(AttrValue::Unit(TokenSpanIndex::INVALID));
+            }
+            _ => {
+                let id = cx.attr(item);
+                match cx.ctx().get_attr(id).cloned() {
+                    Some(int @ AttrValue::Int(..)) => found.push(int),
+                    _ => {
+                        let at = cx.at();
+                        cx.unsupported(at, "an entry that is neither an index value nor an integer");
+                    }
+                }
+            }
+        }
+    }
+    found
+}
+
+/// The lists of a slice become the attributes `static_offsets`, `static_sizes`, `static_strides` (an integer
+/// for an entry that is one, a unit for one that is a value) and the values their operands, in that order.
+/// There is one entry per dimension in each list.
+pub(crate) fn slice_lists(cx: &mut OpConv, name: &str, rank: usize) {
+    use crate::parser::ir::{attr::AttrValue, loc::TokenSpanIndex};
+    let index = cx.intern_type(Type::Index);
+    let lists: Vec<_> = cx.children(cx.node()).into_iter().filter(|&n| cx.kind(n) == NodeKind::ExprList).collect();
+    let keys = ["static_offsets", "static_sizes", "static_strides"];
+    for (list, key) in lists.into_iter().zip(keys) {
+        let mut entries: Vec<AttrValue> = Vec::new();
+        for item in cx.children(list) {
+            match cx.kind(item) {
+                NodeKind::ValueUse => {
+                    cx.operand(item, Some(index));
+                    entries.push(AttrValue::Unit(TokenSpanIndex::INVALID));
+                }
+                _ => {
+                    let id = cx.attr(item);
+                    match cx.ctx().get_attr(id).cloned() {
+                        Some(int @ AttrValue::Int(..)) => entries.push(int),
+                        _ => {
+                            let at = cx.at();
+                            cx.unsupported(at, "an entry that is neither an index value nor an integer");
+                        }
+                    }
+                }
+            }
+        }
+        if entries.len() != rank {
+            let at = cx.at();
+            cx.error(at, UnexpectedOperandCount::diag(name, &format!("{rank} (one per dimension in each list)"), entries.len()));
+        }
+        let list = cx.intern_attr(AttrValue::List(entries, TokenSpanIndex::INVALID));
+        cx.set_attr(key, list);
+    }
+}
+
+/// The entries of a list attribute `key` of `op`.
+pub(crate) fn list_attr(ctx: &Context, module: &crate::parser::ir::module::Module, op: &crate::parser::ir::op::Op, key: &str) -> Option<Vec<crate::parser::ir::attr::AttrValue>> {
+    use crate::parser::ir::attr::AttrValue;
+    match ctx.get_attr(op.attrs) {
+        Some(AttrValue::Dict(items, _)) => {
+            let key = module.attr_key(key);
+            items.iter().find(|(k, _)| *k == key).and_then(|(_, v)| match ctx.get_attr(*v) {
+                Some(AttrValue::List(entries, _)) => Some(entries.clone()),
+                _ => None,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Prints a bracketed list of entries: integers as they are, values from the operands starting at `next`.
+/// Returns where the next list's values start.
+pub(crate) fn write_entries(
+    w: &mut crate::parser::ir::dumper::Writer<'_>,
+    module: &crate::parser::ir::module::Module,
+    op: &crate::parser::ir::op::Op,
+    entries: &[crate::parser::ir::attr::AttrValue],
+    mut next: usize,
+) -> Result<usize, std::fmt::Error> {
+    use crate::parser::ir::attr::AttrValue;
+    w.write_str("[")?;
+    for (i, entry) in entries.iter().enumerate() {
+        if i != 0 {
+            w.write_str(", ")?;
+        }
+        match entry {
+            AttrValue::Int(id, _) => w.write_str(&module.get_int(*id).map_or("?".to_owned(), |n| n.to_string()))?,
+            _ => {
+                if let Some(used) = op.operands.get(next..next + 1) {
+                    w.write_uses(module, used)?;
+                }
+                next += 1;
+            }
+        }
+    }
+    w.write_str("]")?;
+    Ok(next)
+}
+
+/// Prints the three lists of a slice op whose values start at operand `from`.
+pub(crate) fn write_slice(
+    w: &mut crate::parser::ir::dumper::Writer<'_>,
+    ctx: &Context,
+    module: &crate::parser::ir::module::Module,
+    op: &crate::parser::ir::op::Op,
+    from: usize,
+) -> std::fmt::Result {
+    use crate::parser::ir::attr::AttrValue;
+    let list = |key: &str| match ctx.get_attr(op.attrs) {
+        Some(AttrValue::Dict(items, _)) => {
+            let key = module.attr_key(key);
+            items.iter().find(|(k, _)| *k == key).and_then(|(_, v)| match ctx.get_attr(*v) {
+                Some(AttrValue::List(entries, _)) => Some(entries.clone()),
+                _ => None,
+            })
+        }
+        _ => None,
+    };
+    let mut next = from;
+    for key in ["static_offsets", "static_sizes", "static_strides"] {
+        w.write_str("[")?;
+        for (i, entry) in list(key).unwrap_or_default().iter().enumerate() {
+            if i != 0 {
+                w.write_str(", ")?;
+            }
+            match entry {
+                AttrValue::Int(id, _) => w.write_str(&module.get_int(*id).map_or("?".to_owned(), |n| n.to_string()))?,
+                _ => {
+                    if let Some(used) = op.operands.get(next..next + 1) {
+                        w.write_uses(module, used)?;
+                    }
+                    next += 1;
+                }
+            }
+        }
+        w.write_str("]")?;
+    }
+    Ok(())
+}
