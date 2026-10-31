@@ -596,7 +596,7 @@ fn place_with(loans: &AHashMap<ValueId, Loans>, module: &Module, ctx: &Context, 
 
 /// What a view or a struct field holds on the memory it was taken from, for as long as the view or the
 /// struct lives.
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
 struct Loan {
     root: ValueId,
     path: Path,
@@ -1757,16 +1757,31 @@ impl Checks<'_> {
         if loans.is_empty() {
             return;
         }
-        let mut by_root: AHashMap<ValueId, Vec<ValueId>> = AHashMap::new();
+        let mut same: AHashMap<&Loans, Vec<ValueId>> = AHashMap::new();
         for (holder, held) in loans {
-            for (_, l) in held {
-                let list = by_root.entry(l.root).or_default();
-                if !list.contains(holder) {
-                    list.push(*holder);
+            same.entry(held).or_default().push(*holder);
+        }
+        let mut by_root: AHashMap<ValueId, RootIndex> = AHashMap::new();
+        for (held, mut holders) in same {
+            holders.sort_by_key(|v| module_value_order(self.module, *v));
+            let mut roots: Vec<ValueId> = held.iter().map(|(_, l)| l.root).collect();
+            roots.sort_by_key(|v| module_value_order(self.module, *v));
+            roots.dedup();
+            for root in roots {
+                let index = by_root.entry(root).or_default();
+                let at = index.groups.len();
+                index.groups.push(Group { loans: held.clone(), holders: holders.clone() });
+                // where each loan of this memory begins
+                for (_, l) in held.iter().filter(|(_, l)| l.root == root) {
+                    match key_of(&l.path) {
+                        Key::Field(f) => index.fields.entry(f).or_default().push(at),
+                        Key::Span(lo, hi) => index.spans.push((lo, hi, at)),
+                        Key::Whole | Key::Wild => index.wild.push(at),
+                    }
                 }
             }
         }
-        by_root.values_mut().for_each(|l| l.sort_by_key(|v| module_value_order(self.module, *v)));
+        by_root.values_mut().for_each(RootIndex::finish);
         let scan = LoanScan { c: self, kinds, loans, parent, origin, sig, params, by_root };
         scan.cfg(blocks, &AHashSet::new(), Some((out, true)));
     }
@@ -1892,8 +1907,93 @@ struct LoanScan<'a, 'b> {
     origin: &'b AHashMap<ValueId, (PassLoc, rep::Origin)>,
     sig: &'b Sig,
     params: &'b [ValueId],
-    /// For each memory, the values that hold a loan of it, in the order they were made.
-    by_root: AHashMap<ValueId, Vec<ValueId>>,
+    /// For each memory, the loans held of it, so an access looks only at those that could meet it.
+    by_root: AHashMap<ValueId, RootIndex>,
+}
+
+/// Values that hold the same loans.
+struct Group {
+    loans: Loans,
+    /// In the order they were written.
+    holders: Vec<ValueId>,
+}
+
+/// Where the first step of a path goes from its memory: a field, a span of elements, or anywhere.
+enum Key {
+    /// The whole memory.
+    Whole,
+    Field(String),
+    /// The elements from `.0` to `.1` along the first dimension (an element is a span of one).
+    Span(i64, i64),
+    /// A union's field, or an element or window that is only known at run time.
+    Wild,
+}
+
+fn key_of(path: &Path) -> Key {
+    let Some((name, union)) = path.first() else { return Key::Whole };
+    if *union {
+        return Key::Wild;
+    }
+    if let Some(dims) = window_dims(name) {
+        return match dims.first() {
+            Some(Dim { offset: Some(Off { base: 0, k }), size: Some(n), stride: Some(t) }) if *n >= 1 && *t != 0 => {
+                match (n - 1).checked_mul(*t).and_then(|d| k.checked_add(d)) {
+                    Some(end) => Key::Span((*k).min(end), (*k).max(end)),
+                    None => Key::Wild,
+                }
+            }
+            _ => Key::Wild,
+        };
+    }
+    if name.starts_with('[') {
+        return match index_of(name) {
+            Some(i) if !i.is_empty() => Key::Span(i[0], i[0]),
+            _ => Key::Wild,
+        };
+    }
+    Key::Field(name.clone())
+}
+
+/// The loans held of one memory, sorted by where they begin so that those an access could meet are found
+/// without looking at the others. A loan that is not a field or a span of known elements is always looked at.
+#[derive(Default)]
+struct RootIndex {
+    groups: Vec<Group>,
+    fields: AHashMap<String, Vec<usize>>,
+    /// `(first, last, group)` by `first`, and the largest `last` up to each.
+    spans: Vec<(i64, i64, usize)>,
+    reach: Vec<i64>,
+    wild: Vec<usize>,
+}
+
+impl RootIndex {
+    fn finish(&mut self) {
+        self.spans.sort_by_key(|s| s.0);
+        let mut most = i64::MIN;
+        self.reach = self.spans.iter().map(|s| { most = most.max(s.1); most }).collect();
+    }
+
+    /// The groups whose loans could meet an access at `path`.
+    fn near(&self, path: &Path) -> Vec<&Group> {
+        let mut found: Vec<usize> = Vec::new();
+        match key_of(path) {
+            Key::Whole | Key::Wild => return self.groups.iter().collect(),
+            Key::Field(f) => found.extend(self.fields.get(&f).into_iter().flatten().copied()),
+            Key::Span(lo, hi) => {
+                let upto = self.spans.partition_point(|s| s.0 <= hi);
+                for i in (0..upto).rev() {
+                    if self.reach[i] < lo {
+                        break;
+                    }
+                    if self.spans[i].1 >= lo {
+                        found.push(self.spans[i].2);
+                    }
+                }
+            }
+        }
+        found.extend(self.wild.iter().copied());
+        found.into_iter().map(|i| &self.groups[i]).collect()
+    }
 }
 
 impl LoanScan<'_, '_> {
@@ -2027,6 +2127,29 @@ impl LoanScan<'_, '_> {
         at_entry
     }
 
+    /// Every holder used anywhere under `op`, and every value defined there (block arguments and results).
+    fn flat(&self, op: OpId) -> (AHashSet<ValueId>, AHashSet<ValueId>) {
+        let module = self.c.module;
+        let (mut used, mut defs) = (AHashSet::new(), AHashSet::new());
+        let mut work: Vec<RegionId> = module.op(op).regions.to_vec();
+        while let Some(r) = work.pop() {
+            for &b in module.region(r).blocks.iter() {
+                defs.extend(module.block(b).args.iter().copied());
+                for o in module.block_ops(b) {
+                    let d = module.op(o);
+                    defs.extend(d.results.iter().map(|(v, _)| *v));
+                    for u in d.operands.iter().chain(d.successors.iter().flat_map(|s| s.args.iter())) {
+                        if self.loans.contains_key(&u.value) {
+                            used.insert(u.value);
+                        }
+                    }
+                    work.extend(d.regions.iter().copied());
+                }
+            }
+        }
+        (used, defs)
+    }
+
     fn op(&self, op: OpId, later: &[OpId], live: &mut AHashSet<ValueId>, mut found: Option<&mut Vec<rep::Report>>) {
         let module = self.c.module;
         if let Some(found) = found.as_deref_mut() {
@@ -2034,8 +2157,10 @@ impl LoanScan<'_, '_> {
         }
         let data = module.op(op);
         match module.get_string(data.name) {
-            // a body runs again: what it uses of the holders from outside is live all through it, and
-            // a value it carries keeps what it came from alive for as long as the carrier lives
+            // A body runs again, so what it uses of the holders from outside is live all through it. Nothing
+            // in the body defines such a holder, so those are the holders it uses at all; a carried value
+            // keeps what it came from alive for as long as it lives. That is the whole fixpoint, so the
+            // body is scanned once.
             "scf.for" | "affine.for" => {
                 let blocks = self.region_blocks(op, 0);
                 if blocks.is_empty() {
@@ -2046,30 +2171,16 @@ impl LoanScan<'_, '_> {
                 let yielded: AHashSet<ValueId> = self.c.exit_operands(op, 0).into_iter().flatten().collect();
                 let args: Vec<ValueId> = module.block(blocks[0]).args.to_vec();
                 let after = live.clone();
-                // what is live at the end of the body: after the loop, round again, and what feeds a live carrier
-                let body_exit = |head: &AHashSet<ValueId>| -> AHashSet<ValueId> {
-                    let mut exit = after.clone();
-                    exit.extend(head.iter().filter(|v| !args.contains(v)).copied());
-                    for (f, t) in &pairs {
-                        if yielded.contains(f) && (after.contains(t) || head.contains(t)) {
-                            exit.insert(*f);
-                        }
+                let (used, defs) = self.flat(op);
+                let carriers: AHashSet<ValueId> = args.iter().filter(|a| used.contains(a)).copied().collect();
+                let mut exit = after.clone();
+                exit.extend(used.iter().filter(|v| !defs.contains(v)).copied());
+                for (f, t) in &pairs {
+                    if yielded.contains(f) && (after.contains(t) || carriers.contains(t)) {
+                        exit.insert(*f);
                     }
-                    exit
-                };
-                // the pass from a head it does not change is the settled one: it reports
-                let mut head: AHashSet<ValueId> = AHashSet::new();
-                for round in 0..8 {
-                    let mut buf = Vec::new();
-                    let next = self.cfg(&blocks, &body_exit(&head), found.is_some().then_some((&mut buf, false)));
-                    if next == head || round == 7 {
-                        if let Some(f) = found.as_deref_mut() {
-                            f.extend(buf);
-                        }
-                        break;
-                    }
-                    head = next;
                 }
+                let head = self.cfg(&blocks, &exit, found.as_deref_mut().map(|f| (f, false)));
                 let mut before = after.clone();
                 before.extend(head.iter().filter(|v| !args.contains(v)).copied());
                 // what the loop is given stays live while the carrier made from it does
@@ -2092,37 +2203,25 @@ impl LoanScan<'_, '_> {
                 let yielded: AHashSet<ValueId> = self.c.exit_operands(op, 1).into_iter().flatten().collect();
                 let (bargs, aargs): (Vec<ValueId>, Vec<ValueId>) = (module.block(before[0]).args.to_vec(), module.block(after[0]).args.to_vec());
                 let exit = live.clone();
-                // one round, backward: the body, then the condition block; with `found` it reports
-                let round = |head: &AHashSet<ValueId>, mut found: Option<&mut Vec<rep::Report>>| -> AHashSet<ValueId> {
-                    let mut a_out: AHashSet<ValueId> = head.iter().filter(|v| !bargs.contains(v)).copied().collect();
-                    for (f, t) in &pairs {
-                        if yielded.contains(f) && head.contains(t) {
-                            a_out.insert(*f);
-                        }
+                let (used, defs) = self.flat(op);
+                // live through both blocks: after the loop, or used in it from outside
+                let mut through = exit.clone();
+                through.extend(used.iter().filter(|v| !defs.contains(v)).copied());
+                let mut a_out = through.clone();
+                for (y, t) in &pairs {
+                    if yielded.contains(y) && bargs.contains(t) && used.contains(t) {
+                        a_out.insert(*y);
                     }
-                    let a_in = self.cfg(&after, &a_out, found.as_deref_mut().map(|f| (f, false)));
-                    let mut b_out = exit.clone();
-                    b_out.extend(a_in.iter().filter(|v| !aargs.contains(v)).copied());
-                    for (f, t) in &pairs {
-                        if cond.contains(f) && (a_in.contains(t) || exit.contains(t)) {
-                            b_out.insert(*f);
-                        }
-                    }
-                    self.cfg(&before, &b_out, found.as_deref_mut().map(|f| (f, false)))
-                };
-                // the pass from a head it does not change is the settled one: it reports, back to front
-                let mut head: AHashSet<ValueId> = AHashSet::new();
-                for r in 0..8 {
-                    let mut buf = Vec::new();
-                    let next = round(&head, found.is_some().then_some(&mut buf));
-                    if next == head || r == 7 {
-                        if let Some(f) = found.as_deref_mut() {
-                            f.extend(buf);
-                        }
-                        break;
-                    }
-                    head = next;
                 }
+                let mut b_out = through;
+                for (f, t) in &pairs {
+                    if cond.contains(f) && ((aargs.contains(t) && used.contains(t)) || exit.contains(t)) {
+                        b_out.insert(*f);
+                    }
+                }
+                // reported back to front: the body, then the condition
+                self.cfg(&after, &a_out, found.as_deref_mut().map(|f| (f, false)));
+                let head = self.cfg(&before, &b_out, found.as_deref_mut().map(|f| (f, false)));
                 let mut b = exit;
                 b.extend(head.iter().filter(|v| !bargs.contains(v)).copied());
                 for (f, t) in &pairs {
@@ -2196,29 +2295,42 @@ impl LoanScan<'_, '_> {
         let is_call = module.get_string(d.name) == "func.call";
         for acc in accesses {
             let own = loans.get(&acc.value);
-            // only what holds a loan of this memory, and is still held: used later or by this op
-            let hit = self.by_root.get(&acc.place.0).into_iter().flatten().find_map(|&h| {
-                if !(live.contains(&h) || d.operands.iter().any(|u| u.value == h)) || d.results.iter().any(|(r, _)| *r == h) {
-                    return None;
-                }
-                if h == acc.value || (is_call && d.operands.iter().any(|u| u.value == h)) {
-                    return None;
-                }
-                // taken from what it is used through: not another party
-                let mut up = parent.get(&acc.value).copied();
-                for _ in 0..16 {
-                    match up {
-                        Some(p) if p == h => return None,
-                        Some(p) => up = parent.get(&p).copied(),
-                        None => break,
-                    }
-                }
-                loans[&h].iter().find_map(|(_, l)| {
-                    let same = own.is_some_and(|o| o.iter().any(|(_, m)| m == l));
-                    let clash = l.root == acc.place.0 && paths_overlap(&l.path, &acc.place.1) && (l.exclusive || acc.exclusive);
-                    (clash && !same).then_some((h, l.exclusive))
+            // The holders of a loan of this memory: the loans of a group either clash with the access
+            // or not, whichever of its values it is; then the first one that is still held and is not
+            // the access itself, or what it is used through, stands for the group.
+            let hit = self
+                .by_root
+                .get(&acc.place.0)
+                .map(|index| index.near(&acc.place.1))
+                .into_iter()
+                .flatten()
+                .filter_map(|g| {
+                    let exclusive = g.loans.iter().find_map(|(_, l)| {
+                        let same = own.is_some_and(|o| o.iter().any(|(_, m)| m == l));
+                        let clash = l.root == acc.place.0 && paths_overlap(&l.path, &acc.place.1) && (l.exclusive || acc.exclusive);
+                        (clash && !same).then_some(l.exclusive)
+                    })?;
+                    let holder = g.holders.iter().copied().find(|&h| {
+                        if !(live.contains(&h) || d.operands.iter().any(|u| u.value == h)) || d.results.iter().any(|(r, _)| *r == h) {
+                            return false;
+                        }
+                        if h == acc.value || (is_call && d.operands.iter().any(|u| u.value == h)) {
+                            return false;
+                        }
+                        // taken from what it is used through: not another party
+                        let mut up = parent.get(&acc.value).copied();
+                        for _ in 0..16 {
+                            match up {
+                                Some(p) if p == h => return false,
+                                Some(p) => up = parent.get(&p).copied(),
+                                None => break,
+                            }
+                        }
+                        true
+                    })?;
+                    Some((holder, exclusive))
                 })
-            });
+                .min_by_key(|(h, _)| module_value_order(module, *h));
             if let Some((holder, exclusive)) = hit {
                 let loc = PassLoc::Operand { op, index: acc.index };
                 let mut r = report(rep::Kind::LoanConflict { value: acc.value, holder, exclusive, access: acc.what }, loc);
@@ -4350,6 +4462,70 @@ mod tests {
         // a mistake at the bottom of the nest is still found, once
         let bad = looped(&inner.replace("%r = func.call @peek(%x) : (memref<?xi32>) -> i32", &format!("memref.dealloc %x : {BUF}")), "");
         fails(&bad, "E163");
+        assert!(started.elapsed() < std::time::Duration::from_secs(20), "took {:?}", started.elapsed());
+    }
+
+    #[test]
+    fn many_loans_held_at_once_are_found_without_looking_at_each_one() {
+        // windows of every other element of a buffer, held at once, none of them meeting another
+        let n = 300;
+        let w = "memref<1xi32, strided<[1], offset: ?>>";
+        let program = |extra: &str| {
+            let mut text = format!("func.func private @poke({w} {{borrow}}) -> i32\nfunc.func @wins() {{\n %x = memref.alloc() : memref<{n}xi32>\n");
+            for i in (0..n).step_by(2) {
+                text += &format!(" %w{i} = memref.subview %x[{i}][1][1] : memref<{n}xi32> to {w}\n");
+            }
+            text += extra;
+            for i in (0..n).step_by(2) {
+                text += &format!(" %r{i} = func.call @poke(%w{i}) : ({w}) -> i32\n");
+            }
+            text + &format!(" memref.dealloc %x : memref<{n}xi32>\n func.return\n}}")
+        };
+        let store = |at: usize| format!(" %c = arith.constant {at} : index\n %z = arith.constant 0 : i32\n memref.store %z, %x[%c] : memref<{n}xi32>\n");
+        let started = std::time::Instant::now();
+        ok(&program(""));
+        // an element between the windows is free to write; one a window visits is held
+        ok(&program(&store(77)));
+        fails(&program(&store(78)), "E176");
+        // one only known at run time may be any of them
+        fails(&program(" %z = arith.constant 0 : i32\n memref.store %z, %x[%i] : memref<300xi32>\n").replace("@wins() {", "@wins(%i: index) {"), "E176");
+        assert!(started.elapsed() < std::time::Duration::from_secs(20), "took {:?}", started.elapsed());
+        // the same, of fields: three hundred views of one field held at once
+        let f = "memref<struct<a: i32, b: i32>>";
+        let views = |more: &str| {
+            let mut text = format!("func.func private @p(memref<i32> {{borrow}}) -> i32\nfunc.func private @m(memref<i32> {{mut}})\nfunc.func @views() {{\n %s = memref.alloc() : {f}\n");
+            for i in 0..n {
+                text += &format!(" %v{i} = memref.field %s, a : {f} to memref<i32>\n");
+            }
+            text += more;
+            for i in 0..n {
+                text += &format!(" %r{i} = func.call @p(%v{i}) : (memref<i32>) -> i32\n");
+            }
+            text + &format!(" memref.dealloc %s : {f}\n func.return\n}}")
+        };
+        ok(&views(""));
+        // another field is apart from all of them; the same field lent mutably is not
+        ok(&views(&format!(" %q = memref.field %s, b : {f} to memref<i32>\n func.call @m(%q) : (memref<i32>) -> ()\n")));
+        fails(&views(&format!(" %q = memref.field %s, a : {f} to memref<i32>\n func.call @m(%q) : (memref<i32>) -> ()\n")), "E176");
+    }
+
+    #[test]
+    fn loans_held_across_deeply_nested_loops_are_still_found() {
+        let lend = format!("%s = struct.make %x {{mut = [\"m\"]}} : {A}\n ");
+        let use_s = format!("%v = struct.extract %s, m : {A}\n %r = func.call @peek(%v) : ({BUF}) -> i32\n ");
+        let write_x = format!("func.call @fill(%x) : ({BUF}) -> ()\n ");
+        let free = format!("memref.dealloc %x : {BUF}");
+        let nest = |body: &str| {
+            let mut text = body.to_owned();
+            for k in 0..30 {
+                text = format!("scf.for %i{k} = %c0 to %n step %c1 {{\n {text}\n }}");
+            }
+            text
+        };
+        let started = std::time::Instant::now();
+        // the loan is used at the bottom, the write is at the top of the nest: held through all of it
+        fails(&looped(&format!("{lend}{}", nest(&format!("{write_x}{use_s}"))), &free), "E176");
+        ok(&looped(&format!("{lend}{use_s}{}", nest(&write_x)), &free));
         assert!(started.elapsed() < std::time::Duration::from_secs(20), "took {:?}", started.elapsed());
     }
 
