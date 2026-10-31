@@ -22,7 +22,7 @@ use std::sync::{Arc, RwLock};
 use dark_lang_diagnostics::errors::{
     Diag,
     diganostic_error::{
-        AliasInCall, BadOwnershipMode, ConsumeBorrowed, FreeUnowned, MixedOwnership, OutNotInitialized,
+        AliasInAggregate, AliasInCall, BadOwnershipMode, RegionMismatch, ConsumeBorrowed, FreeUnowned, MixedOwnership, OutNotInitialized,
         LoanConflict, EmptySlot, OverwriteOwned, ReturnsLocalView, SlotStillOwns, ReturnsOtherView, ViewOutlives, OwnershipLeak, ReadUninitialized, StackEscapes, UseAfterMove, WriteThroughBorrow,
     },
 };
@@ -108,6 +108,10 @@ pub enum BadMode {
     NotOwnable,
     /// A mode names a field that holds no buffer, or that the struct does not have.
     NoSuchField(String),
+    /// Two parameters are the same region.
+    DuplicateRegion(String),
+    /// A parameter or result holds views of a region no parameter is.
+    UnknownRegion(String),
 }
 
 /// What was found.
@@ -117,6 +121,10 @@ pub enum Kind {
     ConsumeBorrowed { value: ValueId, mode: &'static str, action: Action },
     WriteThroughBorrow { value: ValueId },
     AliasInCall { value: ValueId, callee: Option<OpId> },
+    /// `value` holds views of memory other than what the call passes as the regions it names.
+    RegionMismatch { value: ValueId, regions: String },
+    /// One buffer put into a struct (or union) twice, with a way to change it among them.
+    AliasInAggregate { value: ValueId, op: String },
     OutNotInitialized { value: ValueId },
     ReadUninitialized { value: ValueId },
     OwnershipLeak { value: ValueId },
@@ -162,6 +170,8 @@ impl Kind {
             Kind::ConsumeBorrowed { .. } => "ConsumeBorrowed",
             Kind::WriteThroughBorrow { .. } => "WriteThroughBorrow",
             Kind::AliasInCall { .. } => "AliasInCall",
+            Kind::AliasInAggregate { .. } => "AliasInAggregate",
+            Kind::RegionMismatch { .. } => "RegionMismatch",
             Kind::OutNotInitialized { .. } => "OutNotInitialized",
             Kind::ReadUninitialized { .. } => "ReadUninitialized",
             Kind::OwnershipLeak { .. } => "OwnershipLeak",
@@ -448,6 +458,14 @@ fn kind_args(cx: &MapCx<'_>, kind: &Kind) -> Vec<(&'static str, String)> {
             args.push(("value", cx.value_name(*value)));
             args.push(("callee", cx.symbol_name(*callee)));
         }
+        Kind::AliasInAggregate { value, op } => {
+            args.push(("value", cx.value_name(*value)));
+            args.push(("op", op.clone()));
+        }
+        Kind::RegionMismatch { value, regions } => {
+            args.push(("value", cx.value_name(*value)));
+            args.push(("regions", regions.clone()));
+        }
         Kind::OverwriteOwned { value, field } => {
             args.push(("value", cx.value_name(*value)));
             args.push(("field", field.clone()));
@@ -697,6 +715,8 @@ pub fn render_default(cx: &MapCx<'_>, report: &Report) -> Rendered {
         }
         Kind::WriteThroughBorrow { value } => WriteThroughBorrow::diag(&cx.value_name(*value)),
         Kind::AliasInCall { value, callee } => AliasInCall::diag(&cx.value_name(*value), &cx.symbol_name(*callee)),
+        Kind::AliasInAggregate { value, op } => AliasInAggregate::diag(&cx.value_name(*value), op),
+        Kind::RegionMismatch { value, regions } => RegionMismatch::diag(&cx.value_name(*value), regions),
         Kind::OutNotInitialized { value } => OutNotInitialized::diag(&cx.value_name(*value)),
         Kind::ReadUninitialized { value } => ReadUninitialized::diag(&cx.value_name(*value)),
         Kind::OwnershipLeak { value } => OwnershipLeak::diag(&cx.value_name(*value)),
@@ -724,6 +744,8 @@ pub fn render_default(cx: &MapCx<'_>, report: &Report) -> Rendered {
             BadMode::Both(a, b) => format!("both {{{a}}} and {{{b}}}"),
             BadMode::NotOwnable => "a mode on a type that is not a memref or a ptr".to_owned(),
             BadMode::NoSuchField(f) => format!("the field {f} is not one that holds a buffer"),
+            BadMode::DuplicateRegion(n) => format!("two parameters are the region {n}"),
+            BadMode::UnknownRegion(n) => format!("no parameter is the region {n}"),
         }),
     };
     let labels = report

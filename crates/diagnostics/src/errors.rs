@@ -695,6 +695,18 @@ pub mod diganostic_error {
                      "\nstore a view only of memory the caller lent, or move the buffer itself in"]
             , class: User
         };
+        AliasInAggregate("E182", name: &str, op: &str) {
+            msg: [code(name) " is put into one " code(op) " twice, and one of them can change it"]
+            , help: ["moving a buffer in, or lending it " code("mut") ", leaves no other way to reach it while the struct is built"
+                     "\nput it in once, or lend it read only (" code("borrow") ") both times"]
+            , class: User
+        };
+        RegionMismatch("E183", name: &str, regions: &str) {
+            msg: [code(name) " holds views of memory other than what this call passes as " val(regions)]
+            , help: ["the callee takes " code(name) " to be views of the argument it names as " val(regions) ", and works on them as such"
+                     "\npass the memory " code(name) " views as that argument, or build " code(name) " from the memory that is passed"]
+            , class: User
+        };
         InvalidAffine("E105", why: &str) {
             msg: ["invalid affine expression: " val(why)]
         };

@@ -281,6 +281,27 @@ parameter) is `E181`; a container that holds one cannot be returned (`E177`). An
 is checked against the windows held of it: an index the window does not visit does not conflict, one it
 visits or one only known at run time does.
 
+Regions say how a function's views relate to its arguments, the way a lifetime does. A parameter
+named `{mut, region = "a"}` is the memory `a`; another parameter or a result marked `holds = ["a"]` has views of
+it. In the callee those views are views of that parameter (so changing it while they are used is `E176`);
+a result that holds `a` is a view of the argument passed for `a`, and the function can return nothing else
+(`E178`); a call whose argument holds views of other memory than what it passes as `a` is `E183`. The callee
+is allowed to use the memory and its views together, since it knows which is which, so a caller does not
+get `E166` for passing both; but if it may change the region (`{mut}`, `{own}`) the views are not what they
+were after the call, and using the argument again is a conflict.
+
+Checked against a reference: `testing/oracle.rs` is an interpreter that runs a program and watches its
+memory by the rules above (heap, moves, views that live to their last use), without any of the checker's
+analysis. `testing/ownership_fuzz.rs` writes programs (mostly correct, with some chaos and with statements
+deleted, repeated or swapped), runs both, and holds the checker to it: if an execution does something the
+rules forbid, the checker must reject the program, and a program the generator wrote correctly and the
+interpreter finds correct must be accepted. 240,000 programs have agreed. It found, and the tests now pin:
+a buffer put into one struct twice with a way to change it (`E182`), a call that reads a buffer beside an
+exclusive view of it, and a buffer taken out of a slot while a borrow of it is used after. A quick run is
+part of the tests; `FUZZ_COUNT=60000 FUZZ_SEED=1 cargo test -p dark-lang-dil --lib fuzz_long -- --ignored
+--nocapture` runs more. The fuzz writes buffers, structs of them, slots, calls, regions, branches and
+loops; windows, array elements and per-field modes are held by the unit tests only.
+
 Where the program knows better, it says so. A parameter marked `{alias}` may be the same memory as another
 argument: the callee can read and write it, and not free it or give it away (`E164`); nothing is promised
 of it, so a caller can pass one buffer to two `{alias}` parameters, or to an `{alias}` and a `{mut}` one,

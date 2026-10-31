@@ -51,6 +51,10 @@ mod lexer;
 #[cfg(test)]
 mod ops;
 #[cfg(test)]
+pub(crate) mod oracle;
+#[cfg(test)]
+mod ownership_fuzz;
+#[cfg(test)]
 mod parallel;
 #[cfg(test)]
 mod recovery;

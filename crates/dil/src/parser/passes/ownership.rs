@@ -22,6 +22,15 @@
 //!
 //! Functions are found by name, whole-module: a call to a function that is not here is unchecked.
 //!
+//! # Regions
+//!
+//! A parameter can be named as a region of memory, `{mut, region = "a"}`, and another parameter or a result
+//! can say its views are views of it: `{borrow, holds = ["a"]}`. Inside the callee the views are of that
+//! parameter, so writing it while they are used is a conflict; at a call the argument that holds views must
+//! hold views of what is passed as the region (`E183`), and the callee is allowed to use both (it knows),
+//! but the views are not what they were after it if it may change the region. A result that holds a region
+//! is a view of the argument passed for it, and the function can return nothing else (`E178`).
+//!
 //! # Escape hatches
 //!
 //! The checks are the IR's, and the program can say where it knows better. A parameter marked `{alias}`
@@ -181,6 +190,9 @@ struct Sig {
     /// field and its mode. A field not listed has the mode of the whole, if there is one.
     param_paths: Vec<Vec<(String, Mode)>>,
     result_paths: Vec<Vec<(String, Mode)>>,
+    /// The region each parameter is, and the regions each parameter's views are of.
+    param_region: Vec<Option<String>>,
+    param_holds: Vec<Vec<String>>,
 }
 
 /// The mode of the leaf `leaf` of a struct: the most specific field that names it, else the whole.
@@ -199,6 +211,10 @@ fn leaf_mode(paths: &[(String, Mode)], whole: Option<Mode>, leaf: &str) -> Optio
 struct Declared {
     whole: Option<Mode>,
     paths: Vec<(String, Mode)>,
+    /// `region = "a"`: this parameter is the memory called `a`, which others can say they hold views of.
+    region: Option<String>,
+    /// `holds = ["a"]`: the views in this parameter or result are views of those regions.
+    holds: Vec<String>,
 }
 
 /// The mode a dictionary names, or why it names several for the whole.
@@ -209,11 +225,23 @@ fn declared_of(module: &Module, ctx: &Context, dict: &AttrValue) -> Result<Decla
     let mut found = Declared::default();
     for (key, value) in items {
         let text = module.get_string(*key);
-        let Some(&(_, mode)) = Mode::KEYS.iter().find(|(k, _)| *k == text) else { continue };
         let name = |a: &AttrValue| match a {
             AttrValue::Str(s, _) => Some(module.get_string(*s).to_owned()),
             _ => None,
         };
+        if text == "region" {
+            found.region = ctx.get_attr(*value).and_then(name);
+            continue;
+        }
+        if text == "holds" {
+            match ctx.get_attr(*value) {
+                Some(AttrValue::List(names, _)) => found.holds.extend(names.iter().filter_map(name)),
+                Some(single @ AttrValue::Str(..)) => found.holds.extend(name(single)),
+                _ => {}
+            }
+            continue;
+        }
+        let Some(&(_, mode)) = Mode::KEYS.iter().find(|(k, _)| *k == text) else { continue };
         match ctx.get_attr(*value) {
             Some(AttrValue::List(names, _)) => found.paths.extend(names.iter().filter_map(name).map(|n| (n, mode))),
             Some(single @ AttrValue::Str(..)) => found.paths.extend(name(single).map(|n| (n, mode))),
@@ -853,17 +881,55 @@ impl Pass for OwnershipVerifyPass {
                     }
                 }
             }
+            // the regions of the function: named once, and held only if they are named
+            let mut regions: Vec<&str> = Vec::new();
+            for d in &params {
+                if let Some(r) = &d.region {
+                    if regions.contains(&r.as_str()) {
+                        bad.push(rep::BadMode::DuplicateRegion(r.clone()));
+                    }
+                    regions.push(r);
+                }
+            }
+            for d in params.iter().chain(&results) {
+                for h in d.holds.iter().filter(|h| !regions.contains(&h.as_str())) {
+                    bad.push(rep::BadMode::UnknownRegion(h.clone()));
+                }
+            }
             for why in bad {
                 found.push(rep::Report { kind: rep::Kind::BadMode(why), primary: PassLoc::Op(f), labels: Vec::new() });
             }
-            if params.iter().chain(&results).any(|d| d.whole.is_some() || !d.paths.is_empty()) {
-                let result_from = froms(module, ctx, m.attr(f, "res_attrs"), sig.outputs.len());
+            let regional = params.iter().chain(&results).any(|d| d.region.is_some() || !d.holds.is_empty());
+            if regional || params.iter().chain(&results).any(|d| d.whole.is_some() || !d.paths.is_empty()) {
+                let mut result_from = froms(module, ctx, m.attr(f, "res_attrs"), sig.outputs.len());
+                // a result that holds regions is a view of the arguments that are those regions
+                for (i, d) in results.iter().enumerate() {
+                    if d.holds.is_empty() {
+                        continue;
+                    }
+                    let mut at: Vec<usize> = params
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, p)| p.region.as_ref().is_some_and(|r| d.holds.contains(r)))
+                        .map(|(j, _)| j)
+                        .collect();
+                    if let Some(Some(explicit)) = result_from.get(i) {
+                        at.extend(explicit.iter().copied());
+                    }
+                    at.sort_unstable();
+                    at.dedup();
+                    if let Some(slot) = result_from.get_mut(i) {
+                        *slot = Some(at);
+                    }
+                }
                 sigs.insert(
                     f,
                     Sig {
                         params: params.iter().map(|d| d.whole).collect(),
                         results: results.iter().map(|d| d.whole).collect(),
                         result_from,
+                        param_region: params.iter().map(|d| d.region.clone()).collect(),
+                        param_holds: params.iter().map(|d| d.holds.clone()).collect(),
                         param_paths: params.into_iter().map(|d| d.paths).collect(),
                         result_paths: results.into_iter().map(|d| d.paths).collect(),
                     },
@@ -1493,6 +1559,29 @@ impl Checks<'_> {
                 flow.origin.insert(*arg, (PassLoc::Value(*arg), why));
             }
         }
+        // views a parameter holds are views of the regions it names: the callee knows what they are of
+        let entry_args = module.block(entry).args.to_vec();
+        for (index, arg) in entry_args.iter().enumerate() {
+            let holds = sig.param_holds.get(index).map_or(&[][..], |h| h.as_slice());
+            if holds.is_empty() {
+                continue;
+            }
+            let roots: Vec<ValueId> = holds
+                .iter()
+                .filter_map(|name| sig.param_region.iter().position(|r| r.as_deref() == Some(name.as_str())))
+                .filter_map(|j| entry_args.get(j).copied())
+                .collect();
+            let lent = |k: Kind| matches!(k, Kind::Borrowed | Kind::Exclusive);
+            let mut held: Loans = Vec::new();
+            if let Some(leaves) = flow.leaves.get(arg) {
+                for (p, k) in leaves.iter().filter(|(_, k)| lent(*k)) {
+                    held.extend(roots.iter().map(|&root| (p.clone(), Loan { root, path: Vec::new(), exclusive: *k == Kind::Exclusive })));
+                }
+            } else if let Some(&k) = flow.kinds.get(arg).filter(|k| lent(**k)) {
+                held.extend(roots.iter().map(|&root| (String::new(), Loan { root, path: Vec::new(), exclusive: k == Kind::Exclusive })));
+            }
+            flow.set_loans(*arg, None, held);
+        }
         let nested = ops_under(module, f);
         while flow.changed {
             flow.changed = false;
@@ -1754,7 +1843,8 @@ impl Checks<'_> {
         params: &[ValueId],
         out: &mut Vec<rep::Report>,
     ) {
-        if loans.is_empty() {
+        // nothing to hold against anything, and no result that says what it is a view of
+        if loans.is_empty() && sig.result_from.iter().all(Option::is_none) {
             return;
         }
         let mut same: AHashMap<&Loans, Vec<ValueId>> = AHashMap::new();
@@ -2247,6 +2337,33 @@ impl LoanScan<'_, '_> {
         }
     }
 
+    /// Whether the callee of `op` says that its parameter `holder` is passed as holds views of the region the
+    /// parameter `other` is, or the other way round.
+    fn declared_between(&self, op: OpId, holder: ValueId, other: usize) -> bool {
+        let c = self.c;
+        let Some(sig) = c.sig_of(op) else { return false };
+        let holds = |a: usize, b: usize| {
+            sig.param_region.get(b).cloned().flatten().is_some_and(|r| sig.param_holds.get(a).is_some_and(|h| h.contains(&r)))
+        };
+        c.module.op(op).operands.iter().enumerate().any(|(i, u)| u.value == holder && (holds(i, other) || holds(other, i)))
+    }
+
+    /// Whether `op`, a call, takes `holder` as a parameter that holds a region which another parameter
+    /// lets the callee change or take.
+    fn region_changed_for(&self, op: OpId, holder: ValueId) -> bool {
+        let c = self.c;
+        let Some(sig) = c.sig_of(op) else { return false };
+        let operands = &c.module.op(op).operands;
+        operands.iter().enumerate().any(|(i, u)| {
+            u.value == holder
+                && sig.param_holds.get(i).is_some_and(|holds| {
+                    sig.param_region.iter().enumerate().any(|(j, r)| {
+                        r.as_ref().is_some_and(|r| holds.contains(r)) && matches!(sig.params.get(j).copied().flatten(), Some(Mode::Mut | Mode::Own | Mode::Out))
+                    })
+                })
+        })
+    }
+
     /// What `op` does against the loans that are held at it (`live` is what is live after it).
     fn check(&self, op: OpId, later: &[OpId], live: &AHashSet<ValueId>, found: &mut Vec<rep::Report>) {
         let (c, kinds, loans, parent, origin) = (self.c, self.kinds, self.loans, self.parent, self.origin);
@@ -2261,11 +2378,15 @@ impl LoanScan<'_, '_> {
                 });
                 // a result that names the parameters it is a view of is a view of those
                 let other = self.sig.result_from.get(index).cloned().flatten().and_then(|from| {
-                    loans.get(&u.value).into_iter().flatten().find_map(|(_, l)| {
-                        let at = self.params.iter().position(|p| *p == l.root)?;
+                    // what is returned is a view of the parameters its loans are on, or is a parameter
+                    let lent = matches!(kinds.get(&u.value), Some(Kind::Borrowed | Kind::Exclusive | Kind::Alias));
+                    let own: Option<ValueId> = (lent && self.params.contains(&u.value)).then_some(u.value);
+                    let roots = loans.get(&u.value).into_iter().flatten().map(|(_, l)| l.root).chain(own);
+                    roots.into_iter().find_map(|root| {
+                        let at = self.params.iter().position(|p| *p == root)?;
                         (!from.contains(&at)).then(|| {
                             let n: Vec<String> = from.iter().map(|i| (i + 1).to_string()).collect();
-                            (l.root, format!("parameter {}", n.join(" and ")))
+                            (root, format!("parameter {}", n.join(" and ")))
                         })
                     })
                 });
@@ -2314,7 +2435,13 @@ impl LoanScan<'_, '_> {
                         if !(live.contains(&h) || d.operands.iter().any(|u| u.value == h)) || d.results.iter().any(|(r, _)| *r == h) {
                             return false;
                         }
-                        if h == acc.value || (is_call && d.operands.iter().any(|u| u.value == h)) {
+                        // an operand of the call is looked at by the call itself; unless it holds a region the call
+                        // lets the callee change, and is used after: its views are not what they were
+                        let invalidated = is_call && live.contains(&h) && self.region_changed_for(op, h);
+                        // an operand that holds a loan of what the call also uses is a conflict like any other, unless the
+                        // callee says that the one holds views of the other
+                        let known = is_call && self.declared_between(op, h, acc.index);
+                        if h == acc.value || (known && !invalidated) {
                             return false;
                         }
                         // taken from what it is used through: not another party
@@ -2430,7 +2557,10 @@ impl Env<'_, '_> {
                         continue;
                     }
                     let role = match sig.and_then(|s| s.params.get(i).copied().flatten()) {
-                        Some(Mode::Own) => Role::Consume,
+                        Some(Mode::Own) => {
+                            exclusive.push((i, v));
+                            Role::Consume
+                        }
                         Some(Mode::Mut) => {
                             exclusive.push((i, v));
                             Role::Update
@@ -2457,7 +2587,14 @@ impl Env<'_, '_> {
                             continue;
                         }
                         let exclusive_pair = exclusive.iter().any(|(k, _)| *k == i || *k == first);
-                        if exclusive_pair && places_overlap(module, c.ctx, operands[first], operands[i]) {
+                        // the callee says the one holds views of the other: it knows
+                        let declared = sig.is_some_and(|s| {
+                            let holds = |a: usize, b: usize| {
+                                s.param_region.get(b).cloned().flatten().is_some_and(|r| s.param_holds.get(a).is_some_and(|h| h.contains(&r)))
+                            };
+                            holds(i, first) || holds(first, i)
+                        });
+                        if exclusive_pair && !declared && self.reaches_alike(operands[first], operands[i]) {
                             let mut r = report(rep::Kind::AliasInCall { value: operands[i], callee }, PassLoc::Operand { op, index: i });
                             r.labels.push((rep::Role::FirstUse { value: operands[first] }, PassLoc::Operand { op, index: first }));
                             out.push(r);
@@ -2526,6 +2663,20 @@ impl Env<'_, '_> {
             }
             _ => {}
         }
+        // one buffer put in twice, with a way to change it among them: the struct would hold two ways in
+        if matches!(name, "struct.make" | "union.make" | "struct.insert") && !c.is_unchecked(op) {
+            let changes = |k: usize| matches!(roles[k], Role::Update | Role::Consume | Role::Write);
+            'pairs: for i in 1..operands.len() {
+                for first in 0..i {
+                    if (changes(i) || changes(first)) && places_overlap(module, c.ctx, operands[first], operands[i]) {
+                        let mut r = report(rep::Kind::AliasInAggregate { value: operands[i], op: name.to_owned() }, PassLoc::Operand { op, index: i });
+                        r.labels.push((rep::Role::FirstUse { value: operands[first] }, PassLoc::Operand { op, index: first }));
+                        out.push(r);
+                        break 'pairs;
+                    }
+                }
+            }
+        }
         // a branch passes a value on: it is consumed
         let branch_args: Vec<ValueId> = data
             .successors
@@ -2551,6 +2702,9 @@ impl Env<'_, '_> {
             }
             "func.return" => self.return_paths(op, st, out),
             _ => {}
+        }
+        if name == "func.call" && !c.is_unchecked(op) {
+            self.call_regions(op, out);
         }
         for &(r, _) in &data.results {
             if self.kinds.get(&r) == Some(&Kind::Owned) {
@@ -3071,6 +3225,43 @@ impl Env<'_, '_> {
                 st.slots.remove(&(slot.root, key.clone()));
                 st.viewed.remove(&(slot.root, key.clone()));
                 st.maybe_empty.insert((slot.root, key));
+            }
+        }
+    }
+
+    /// The memory a value reaches: where it is, and what the views it holds are of.
+    fn reach(&self, v: ValueId) -> Vec<(ValueId, Path)> {
+        let c = self.checks;
+        let mut found = vec![place_with(self.loans, c.module, c.ctx, v)];
+        found.extend(self.loans.get(&v).into_iter().flatten().map(|(_, l)| (l.root, l.path.clone())));
+        found
+    }
+
+    /// Whether two values can reach the same memory.
+    fn reaches_alike(&self, a: ValueId, b: ValueId) -> bool {
+        let (ra, rb) = (self.reach(a), self.reach(b));
+        ra.iter().any(|x| rb.iter().any(|y| x.0 == y.0 && paths_overlap(&x.1, &y.1)))
+    }
+
+    /// An argument that holds views of a region has to hold views of what the call passes as that region.
+    fn call_regions(&self, op: OpId, out: &mut Vec<rep::Report>) {
+        let c = self.checks;
+        let Some(sig) = c.sig_of(op) else { return };
+        let operands: Vec<ValueId> = c.module.op(op).operands.iter().map(|u| u.value).collect();
+        for (i, &v) in operands.iter().enumerate() {
+            let Some(holds) = sig.param_holds.get(i).filter(|h| !h.is_empty()) else { continue };
+            // the memory the call passes for those regions
+            let given: Vec<ValueId> = sig
+                .param_region
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| r.as_ref().is_some_and(|r| holds.contains(r)))
+                .filter_map(|(j, _)| operands.get(j).map(|&a| place_with(self.loans, c.module, c.ctx, a).0))
+                .collect();
+            let stray = self.loans.get(&v).into_iter().flatten().find(|(_, l)| !given.contains(&l.root));
+            if stray.is_some() {
+                let kind = rep::Kind::RegionMismatch { value: v, regions: holds.join(", ") };
+                out.push(self.with_origin(v, report(kind, PassLoc::Operand { op, index: i })));
             }
         }
     }
@@ -4527,6 +4718,129 @@ mod tests {
         fails(&looped(&format!("{lend}{}", nest(&format!("{write_x}{use_s}"))), &free), "E176");
         ok(&looped(&format!("{lend}{use_s}{}", nest(&write_x)), &free));
         assert!(started.elapsed() < std::time::Duration::from_secs(20), "took {:?}", started.elapsed());
+    }
+
+    #[test]
+    fn a_parameter_can_say_which_region_its_views_are_of() {
+        let st = format!("struct<a: {BUF}, b: {BUF}>");
+        let sig = format!("%x: {BUF} {{mut, region = \"a\"}}, %s: {st} {{borrow, holds = [\"a\"]}}");
+        let callee = |body: &str| format!("func.func @g({sig}) {{\n {body}\n func.return\n}}");
+        let read_s = format!("%v = struct.extract %s, a : {st}\n %r = func.call @peek(%v) : ({BUF}) -> i32\n ");
+        let write_x = format!("func.call @fill(%x) : ({BUF}) -> ()\n ");
+        // inside: the struct is a view of the memory %x is, so %x cannot be written while it is used
+        fails(&callee(&format!("{write_x}{read_s}")), "E176");
+        ok(&callee(&format!("{read_s}{write_x}")));
+        // the same with no region: the callee cannot know, and the call is rejected on its own terms
+        ok(&format!("func.func @g(%x: {BUF} {{mut}}, %s: {st} {{borrow}}) {{\n {write_x}{read_s}\n func.return\n}}"));
+    }
+
+    #[test]
+    fn a_call_passes_the_memory_a_region_names() {
+        let st = format!("struct<a: {BUF}, b: {BUF}>");
+        let decl = format!("func.func private @use({BUF} {{mut, region = \"a\"}}, {st} {{borrow, holds = [\"a\"]}})\n");
+        let make = |of: &str| format!("%s = struct.make %{of}, %{of} {{borrow = [\"a\", \"b\"]}} : {st}\n ");
+        let body = |of: &str| {
+            format!(
+                "{decl}func.func @f(%n: index) {{\n %x = memref.alloc(%n) : {BUF}\n %y = memref.alloc(%n) : {BUF}\n %o = memref.alloc(%n) : {BUF}\n {}\
+                 func.call @use(%x, %s) : ({BUF}, {st}) -> ()\n memref.dealloc %x : {BUF}\n memref.dealloc %y : {BUF}\n memref.dealloc %o : {BUF}\n func.return\n}}",
+                make(of)
+            )
+        };
+        // views of the memory that is passed for the region: the callee may write it, and read them
+        ok(&body("x"));
+        // views of other memory
+        fails(&body("y"), "E183");
+    }
+
+    #[test]
+    fn a_result_can_hold_a_region() {
+        let sig = format!("%x: {BUF} {{mut, region = \"a\"}}, %y: {BUF} {{mut}}");
+        let res = "attributes {res_attrs = [{mut, holds = [\"a\"]}]}";
+        let f = |returned: &str| format!("func.func @f({sig}) -> {BUF} {res} {{\n func.return %{returned} : {BUF}\n}}");
+        ok(&f("x"));
+        fails(&f("y"), "E178");
+        // the caller holds only the region's argument against the result
+        let pick = format!("func.func private @pick({BUF} {{mut, region = \"a\"}}, {BUF} {{mut}}) -> {BUF} {res}\n");
+        let call = |tail: &str| {
+            format!(
+                "{pick}func.func @c(%n: index) {{\n %x = memref.alloc(%n) : {BUF}\n %y = memref.alloc(%n) : {BUF}\n %v = func.call @pick(%x, %y) : ({BUF}, {BUF}) -> {BUF}\n {tail}\n func.return\n}}"
+            )
+        };
+        ok(&call(&format!("memref.dealloc %y : {BUF}\n func.call @fill(%v) : ({BUF}) -> ()\n memref.dealloc %x : {BUF}")));
+        fails(&call(&format!("memref.dealloc %x : {BUF}\n func.call @fill(%v) : ({BUF}) -> ()\n memref.dealloc %y : {BUF}")), "E176");
+    }
+
+    #[test]
+    fn a_region_has_to_be_named_once_and_held_only_if_named() {
+        fails(&format!("func.func private @f({BUF} {{mut, region = \"a\"}}, {BUF} {{borrow, holds = [\"b\"]}})"), "E171");
+        fails(&format!("func.func private @f({BUF} {{mut, region = \"a\"}}, {BUF} {{mut, region = \"a\"}})"), "E171");
+        ok(&format!("func.func private @f({BUF} {{mut, region = \"a\"}}, {BUF} {{borrow, holds = [\"a\"]}})"));
+    }
+
+    // What the fuzz tests against the reference interpreter (`testing::ownership_fuzz`) found, kept as cases.
+
+    #[test]
+    fn one_buffer_cannot_be_put_in_a_struct_twice_if_one_of_them_can_change_it() {
+        let st = format!("struct<a: {BUF}, b: {BUF}>");
+        let make = |attrs: &str| one(&format!("%s = struct.make %x, %x {attrs}: {st}\n %p, %q = struct.unpack %s : {st}\n func.return"));
+        // moved in and lent mutably, or lent mutably and read only
+        fails(&make("{mut = [\"a\"]} "), "E182");
+        fails(&make("{borrow = [\"a\"], mut = [\"b\"]} "), "E182");
+        // read only twice is two readers
+        let twice = one(&format!("%s = struct.make %x, %x {{borrow = [\"a\", \"b\"]}} : {st}\n %v = struct.extract %s, a : {st}\n %r = func.call @peek(%v) : ({BUF}) -> i32\n memref.dealloc %x : {BUF}\n func.return"));
+        ok(&twice);
+    }
+
+    #[test]
+    fn a_call_cannot_use_a_buffer_and_an_exclusive_view_of_it_together() {
+        let lend = format!("%s = struct.make %x {{mut = [\"a\"]}} : struct<a: {BUF}>\n %v = struct.extract %s, a {{mut}} : struct<a: {BUF}>\n ");
+        let both = |args: &str| {
+            format!(
+                "func.func private @peek2({BUF} {{borrow}}, {BUF} {{borrow}}) -> i32\n{}",
+                one(&format!("{lend}%r = func.call @peek2({args}) : ({BUF}, {BUF}) -> i32\n memref.dealloc %x : {BUF}\n func.return"))
+            )
+        };
+        // the view may be changed through, so the buffer cannot be read beside it
+        fails(&both("%x, %v"), "E176");
+        // a view that is only read leaves the buffer free to be read
+        let shared = format!("%s = struct.make %x {{borrow = [\"a\"]}} : struct<a: {BUF}>\n %v = struct.extract %s, a : struct<a: {BUF}>\n ");
+        ok(&format!(
+            "func.func private @peek2({BUF} {{borrow}}, {BUF} {{borrow}}) -> i32\n{}",
+            one(&format!("{shared}%r = func.call @peek2(%x, %v) : ({BUF}, {BUF}) -> i32\n memref.dealloc %x : {BUF}\n func.return"))
+        ));
+    }
+
+    #[test]
+    fn a_buffer_moved_out_of_a_slot_cannot_be_borrowed_after() {
+        let slot = format!("%c = memref.alloc() : {SLOT}\n memref.store %x, %c[] : {SLOT}\n %v = memref.load %c[] : {SLOT}\n ");
+        let take = format!("%t = memref.load %c[] {{own}} : {SLOT}\n ");
+        let read = format!("%r = func.call @peek(%v) : ({BUF}) -> i32\n ");
+        let end = format!("memref.dealloc %t : {BUF}\n memref.dealloc %c : {SLOT}\n func.return");
+        fails(&one(&format!("{slot}{take}{read}{end}")), "E176");
+        ok(&one(&format!("{slot}{read}{take}{end}")));
+    }
+
+    #[test]
+    fn a_region_holder_used_after_the_callee_may_have_changed_its_region_is_a_conflict() {
+        let st = format!("struct<a: {BUF}, b: {BUF}>");
+        let decl = format!("func.func private @use({BUF} {{mut, region = \"a\"}}, {st} {{borrow, holds = [\"a\"]}})\n");
+        let body = |after: &str| {
+            format!(
+                "{decl}{}",
+                one(&format!(
+                    "%s = struct.make %x, %x {{borrow = [\"a\", \"b\"]}} : {st}\n func.call @use(%x, %s) : ({BUF}, {st}) -> ()\n {after}memref.dealloc %x : {BUF}\n func.return"
+                ))
+            )
+        };
+        ok(&body(""));
+        fails(&body(&format!("%v = struct.extract %s, a : {st}\n %r = func.call @peek(%v) : ({BUF}) -> i32\n ")), "E176");
+    }
+
+    #[test]
+    fn a_result_that_names_a_region_cannot_return_another_parameter() {
+        let f = |returned: &str| format!("func.func @f(%x: {BUF} {{mut, region = \"a\"}}, %y: {BUF} {{mut}}) -> {BUF} attributes {{res_attrs = [{{mut, holds = [\"a\"]}}]}} {{\n func.return %{returned} : {BUF}\n}}");
+        ok(&f("x"));
+        fails(&f("y"), "E178");
     }
 
     #[test]
