@@ -28,6 +28,10 @@
 //!
 //! `@alloc : (index) -> ptr`, `@free : (ptr) -> ()` and `@memcpy : (ptr, ptr, index) -> ()` are
 //! symbols the program declares: which allocator backs a `memref` is its choice, not the IR's.
+//! `@realloc : (ptr, index) -> ptr` is declared too when `memref.realloc` is used. A copy between memrefs that are not
+//! both contiguous is a loop over the elements. `rank`, `assume_alignment` and `prefetch` leave nothing behind but a
+//! constant; the views that change the shape (`transpose`, `collapse_shape`, `expand_shape`, `reshape`, `reinterpret_cast`,
+//! `view`) are descriptors of their own over the same buffer. `global`, `get_global` and `atomic_rmw` have no form here yet.
 //! A memref with a layout, an unranked one, an element whose size is not known here, or a `dim`
 //! with an index that is not a constant is left as it is.
 
@@ -58,6 +62,19 @@ pub(super) fn patterns(set: &mut PatternSet) {
     set.on("memref.dim").named("memref-dim-to-ptr").run(lower_dim);
     set.on("memref.cast").named("memref-cast-to-ptr").run(lower_cast);
     set.on("memref.subview").named("memref-subview-to-ptr").run(lower_subview);
+    set.on("memref.rank").named("memref-rank-to-constant").run(lower_rank);
+    set.on("memref.assume_alignment").named("memref-assume-alignment").run(|rw, op| {
+        let [m] = operands(rw, op)[..] else { return None };
+        rw.replace(op, &[m])
+    });
+    set.on("memref.prefetch").named("memref-prefetch").run(|rw, op| rw.erase(op));
+    set.on("memref.realloc").named("memref-realloc-to-ptr").run(lower_realloc);
+    set.on("memref.transpose").named("memref-transpose-to-ptr").run(lower_transpose);
+    set.on("memref.collapse_shape").named("memref-collapse-to-ptr").run(lower_collapse);
+    set.on("memref.expand_shape").named("memref-expand-to-ptr").run(lower_expand);
+    set.on("memref.reshape").named("memref-reshape-to-ptr").run(lower_reshape);
+    set.on("memref.reinterpret_cast").named("memref-reinterpret-to-ptr").run(lower_reinterpret_cast);
+    set.on("memref.view").named("memref-view-to-ptr").run(lower_view);
     set.on("memref.field").named("memref-field-to-ptr").run(lower_field);
     set.on("memref.leak").named("memref-leak").run(|rw, op| {
         let [m] = operands(rw, op)[..] else { return None };
@@ -409,6 +426,10 @@ fn lower_dealloc(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
 
 fn lower_copy(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
     let [src, dst] = operands(rw, op)[..] else { return None };
+    // a copy of memrefs that are not both contiguous goes element by element
+    if plain(shape_of(rw, src)?).is_none() || plain(shape_of(rw, dst)?).is_none() {
+        return lower_copy_loop(rw, op);
+    }
     let (from, to) = (plain(shape_of(rw, src)?)?, plain(shape_of(rw, dst)?)?);
     if from.elem != to.elem || from.dims.len() != to.dims.len() {
         return None;
@@ -663,4 +684,337 @@ fn lower_ptr_field(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
     let ptr = emit.ptr;
     let moved = emit.make(OpSpec::new("ptr.offset").operands(&[p, k]).result(ptr).attr("elem", step));
     rw.replace(op, &[moved])
+}
+
+// MARK: ranks, hints, and views that change the shape
+
+fn int_list(rw: &Rewriter<'_, '_>, op: OpId, key: &str) -> Option<Vec<i64>> {
+    match rw.m().attr(op, key)? {
+        AttrValue::List(items, _) => items
+            .iter()
+            .map(|e| match e {
+                AttrValue::Int(id, _) => rw.module().get_int(*id).and_then(|n| i64::try_from(n).ok()),
+                _ => None,
+            })
+            .collect(),
+        _ => None,
+    }
+}
+
+/// Entries of a list attribute: the constant, or `None` for an entry that is a value.
+fn entry_list(rw: &Rewriter<'_, '_>, op: OpId, key: &str) -> Option<Vec<Option<i64>>> {
+    match rw.m().attr(op, key)? {
+        AttrValue::List(items, _) => items
+            .iter()
+            .map(|e| match e {
+                AttrValue::Int(id, _) => Some(rw.module().get_int(*id).and_then(|n| i64::try_from(n).ok())),
+                _ => Some(None),
+            })
+            .collect(),
+        _ => None,
+    }
+}
+
+/// A view over the buffer of the memref with descriptor `d`, with an offset, sizes and strides of its own.
+fn view_over(emit: &mut Emit<'_, '_, '_>, d: ValueId, source_rank: usize, offset: ValueId, sizes: &[ValueId], strides: &[ValueId], ty: TypeId) -> ValueId {
+    let (alloc, aligned) = (emit.field(d, source_rank, ALLOC), emit.field(d, source_rank, ALIGNED));
+    let mut fields = vec![alloc, aligned, offset];
+    fields.extend_from_slice(sizes);
+    fields.extend_from_slice(strides);
+    let desc_ty = emit.descriptor_ty(sizes.len());
+    let made = emit.make(OpSpec::new("struct.make").operands(&fields).result(desc_ty));
+    emit.make(OpSpec::new("memref.from_descriptor").operand(made).result(ty))
+}
+
+fn lower_rank(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
+    let [m] = operands(rw, op)[..] else { return None };
+    let rank = shape_of(rw, m)?.dims.len();
+    let c = Emit::new(rw, op).constant(rank as i64);
+    rw.replace(op, &[c])
+}
+
+/// `memref.realloc %m(%n)`: `@realloc(aligned, bytes)`, a descriptor of the new size over what it returns.
+fn lower_realloc(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
+    let given = operands(rw, op);
+    let (&src, dynamic) = given.split_first()?;
+    let [result] = rw.results(op)[..] else { return None };
+    let ty = rw.module().value(result).ty;
+    let from = plain(shape_of(rw, src)?)?;
+    let to = plain(shape_of_type(rw, ty)?)?;
+    if from.dims.len() != 1 || to.dims.len() != 1 {
+        return None;
+    }
+    let elem_bytes = bytes_of(rw, to.elem)?;
+    let mut emit = Emit::new(rw, op);
+    let sizes = emit.sizes_from(&to.dims, &mut dynamic.iter().copied())?;
+    let bytes = emit.total_bytes(&sizes, elem_bytes);
+    let d = emit.descriptor(src, 1);
+    let old = emit.field(d, 1, ALLOC);
+    let ptr = emit.ptr;
+    let call = emit.call("realloc", &[old, bytes], Some(ptr));
+    let address = emit.rw.results(call)[0];
+    let made = emit.build(address, &to.dims, &sizes, None)?;
+    let m = emit.make(OpSpec::new("memref.from_descriptor").operand(made).result(ty));
+    rw.replace(op, &[m])
+}
+
+fn lower_transpose(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
+    let [src] = operands(rw, op)[..] else { return None };
+    let [result] = rw.results(op)[..] else { return None };
+    let ty = rw.module().value(result).ty;
+    let shape = shape_of(rw, src)?;
+    let rank = shape.dims.len();
+    let perm = int_list(rw, op, "permutation")?;
+    if perm.len() != rank || perm.iter().any(|&p| p < 0 || p as usize >= rank) {
+        return None;
+    }
+    let mut emit = Emit::new(rw, op);
+    let d = emit.descriptor(src, rank);
+    let offset = match emit.offset(d, &shape) {
+        Some(o) => o,
+        None => emit.constant(0),
+    };
+    let mut sizes = Vec::new();
+    let mut strides = Vec::new();
+    for &p in &perm {
+        sizes.push(emit.size(d, &shape, p as usize)?);
+        strides.push(emit.stride(d, &shape, p as usize)?);
+    }
+    let view = view_over(&mut emit, d, rank, offset, &sizes, &strides, ty);
+    rw.replace(op, &[view])
+}
+
+fn groups_of(rw: &Rewriter<'_, '_>, op: OpId) -> Option<Vec<Vec<usize>>> {
+    match rw.m().attr(op, "reassociation")? {
+        AttrValue::List(groups, _) => groups
+            .iter()
+            .map(|g| match g {
+                AttrValue::List(items, _) => items
+                    .iter()
+                    .map(|e| match e {
+                        AttrValue::Int(id, _) => rw.module().get_int(*id).and_then(|n| usize::try_from(n).ok()),
+                        _ => None,
+                    })
+                    .collect(),
+                _ => None,
+            })
+            .collect(),
+        _ => None,
+    }
+}
+
+/// `memref.collapse_shape`: a group of dimensions is one, as large as they are together, stepping as the last of them does.
+fn lower_collapse(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
+    let [src] = operands(rw, op)[..] else { return None };
+    let [result] = rw.results(op)[..] else { return None };
+    let ty = rw.module().value(result).ty;
+    let shape = shape_of(rw, src)?;
+    let rank = shape.dims.len();
+    let groups = groups_of(rw, op)?;
+    let mut emit = Emit::new(rw, op);
+    let d = emit.descriptor(src, rank);
+    let offset = match emit.offset(d, &shape) {
+        Some(o) => o,
+        None => emit.constant(0),
+    };
+    let (mut sizes, mut strides) = (Vec::new(), Vec::new());
+    for g in &groups {
+        let mut size = emit.size(d, &shape, *g.first()?)?;
+        for &k in &g[1..] {
+            let next = emit.size(d, &shape, k)?;
+            size = emit.binary("arith.muli", size, next);
+        }
+        sizes.push(size);
+        strides.push(emit.stride(d, &shape, *g.last()?)?);
+    }
+    let view = view_over(&mut emit, d, rank, offset, &sizes, &strides, ty);
+    rw.replace(op, &[view])
+}
+
+/// `memref.expand_shape`: a dimension is several, the last stepping as it did and each before it by the sizes after.
+fn lower_expand(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
+    let given = operands(rw, op);
+    let (&src, dynamic) = given.split_first()?;
+    let [result] = rw.results(op)[..] else { return None };
+    let ty = rw.module().value(result).ty;
+    let shape = shape_of(rw, src)?;
+    let to = shape_of_type(rw, ty)?;
+    let rank = shape.dims.len();
+    let groups = groups_of(rw, op)?;
+    let entries = entry_list(rw, op, "static_output_shape");
+    let mut emit = Emit::new(rw, op);
+    let d = emit.descriptor(src, rank);
+    let offset = match emit.offset(d, &shape) {
+        Some(o) => o,
+        None => emit.constant(0),
+    };
+    // the sizes of the result: the ones written, or the next value
+    let mut values = dynamic.iter().copied();
+    let mut sizes: Vec<ValueId> = Vec::new();
+    for k in 0..to.dims.len() {
+        let written = entries.as_ref().and_then(|e| e.get(k)).copied().flatten();
+        sizes.push(match (written, &to.dims[k]) {
+            (Some(n), _) => emit.constant(n),
+            (None, Dim::Fixed(n)) => emit.constant(i64::try_from(*n).ok()?),
+            (None, _) => values.next()?,
+        });
+    }
+    let mut strides = vec![ValueId::INVALID; to.dims.len()];
+    for (g, group) in groups.iter().enumerate() {
+        let mut stride = emit.stride(d, &shape, g)?;
+        for &k in group.iter().rev() {
+            strides[k] = stride;
+            stride = emit.binary("arith.muli", stride, sizes[k]);
+        }
+    }
+    if strides.iter().any(|s| *s == ValueId::INVALID) {
+        return None;
+    }
+    let view = view_over(&mut emit, d, rank, offset, &sizes, &strides, ty);
+    rw.replace(op, &[view])
+}
+
+/// `memref.reshape %src(%shape)`: the sizes are read from the shape memref, the strides are those of a row-major buffer.
+fn lower_reshape(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
+    let [src, shape_m] = operands(rw, op)[..] else { return None };
+    let [result] = rw.results(op)[..] else { return None };
+    let ty = rw.module().value(result).ty;
+    let shape = plain(shape_of(rw, src)?)?;
+    let to = plain(shape_of_type(rw, ty)?)?;
+    let shape_shape = shape_of(rw, shape_m)?;
+    let rank = shape.dims.len();
+    let mut emit = Emit::new(rw, op);
+    let d = emit.descriptor(src, rank);
+    let offset = emit.constant(0);
+    let mut sizes = Vec::new();
+    for k in 0..to.dims.len() {
+        let at = emit.constant(k as i64);
+        let address = emit.element(shape_m, &shape_shape, &[at])?;
+        let index = emit.index;
+        sizes.push(emit.make(OpSpec::new("ptr.load").operand(address).result(index)));
+    }
+    let strides = emit.strides_of(&to.dims, &sizes)?;
+    let view = view_over(&mut emit, d, rank, offset, &sizes, &strides, ty);
+    rw.replace(op, &[view])
+}
+
+/// `memref.reinterpret_cast`: the buffer of the source with the offset, sizes and strides written.
+fn lower_reinterpret_cast(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
+    let given = operands(rw, op);
+    let (&src, dynamic) = given.split_first()?;
+    let [result] = rw.results(op)[..] else { return None };
+    let ty = rw.module().value(result).ty;
+    let shape = shape_of(rw, src)?;
+    let rank = shape.dims.len();
+    let lists = [entry_list(rw, op, "static_offsets")?, entry_list(rw, op, "static_sizes")?, entry_list(rw, op, "static_strides")?];
+    let mut emit = Emit::new(rw, op);
+    let d = emit.descriptor(src, rank);
+    let mut values = dynamic.iter().copied();
+    let mut rows: Vec<Vec<ValueId>> = Vec::new();
+    for list in &lists {
+        let mut row = Vec::new();
+        for entry in list {
+            row.push(match entry {
+                Some(n) => emit.constant(*n),
+                None => values.next()?,
+            });
+        }
+        rows.push(row);
+    }
+    let offset = *rows[0].first()?;
+    let view = view_over(&mut emit, d, rank, offset, &rows[1], &rows[2], ty);
+    rw.replace(op, &[view])
+}
+
+/// `memref.view %bytes[%shift][sizes]`: the buffer moved on by the shift, seen as the elements of the result.
+fn lower_view(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
+    let given = operands(rw, op);
+    let (&src, dynamic) = given.split_first()?;
+    let [result] = rw.results(op)[..] else { return None };
+    let ty = rw.module().value(result).ty;
+    let from = plain(shape_of(rw, src)?)?;
+    let to = plain(shape_of_type(rw, ty)?)?;
+    let shift_entries = entry_list(rw, op, "static_byte_shift")?;
+    let mut emit = Emit::new(rw, op);
+    let mut values = dynamic.iter().copied();
+    let shift = match shift_entries.first()? {
+        Some(n) => emit.constant(*n),
+        None => values.next()?,
+    };
+    let sizes = emit.sizes_from(&to.dims, &mut values)?;
+    let d = emit.descriptor(src, 1);
+    let aligned = emit.field(d, 1, ALIGNED);
+    let bytes_elem = emit.rw.ctx().intern_attr(AttrValue::Type(from.elem, TokenSpanIndex::INVALID));
+    let ptr = emit.ptr;
+    let address = emit.make(OpSpec::new("ptr.offset").operands(&[aligned, shift]).result(ptr).attr("elem", bytes_elem));
+    let made = emit.build(address, &to.dims, &sizes, None)?;
+    let m = emit.make(OpSpec::new("memref.from_descriptor").operand(made).result(ty));
+    rw.replace(op, &[m])
+}
+
+/// `memref.copy` between views: one loop over `0 .. size₀·size₁·…`, the position worked out from the counter, the
+/// element read through one memref and written through the other.
+fn lower_copy_loop(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
+    let [src, dst] = operands(rw, op)[..] else { return None };
+    let (from, to) = (shape_of(rw, src)?, shape_of(rw, dst)?);
+    let rank = from.dims.len();
+    if rank != to.dims.len() || from.elem != to.elem {
+        return None;
+    }
+    let (block, next) = (rw.module().op(op).parent, rw.module().op(op).next);
+    if !block.is_valid() || !next.is_valid() {
+        return None;
+    }
+    let region = rw.module().block(block).parent;
+    let index = rw.ctx().intern_type(Type::Index);
+    let i1 = rw.ctx().intern_type(Type::Integer(1));
+    let end = rw.split_block(next);
+    let cond = rw.create_block(region, Some(block), &[index]);
+    let body = rw.create_block(region, Some(cond), &[]);
+    let counter = rw.block_args(cond)[0];
+
+    // how many elements there are, and the first counter
+    let (zero, total) = {
+        let mut emit = Emit::new(rw, op);
+        let d = emit.descriptor(src, rank);
+        let mut total = emit.constant(1);
+        for k in 0..rank {
+            let size = emit.size(d, &from, k)?;
+            total = emit.binary("arith.muli", total, size);
+        }
+        (emit.constant(0), total)
+    };
+    let slt = rw.module().intern_string("slt");
+    let predicate = rw.ctx().intern_attr(AttrValue::Str(slt, TokenSpanIndex::INVALID));
+    let test = rw.create_at_end(cond, OpSpec::new("arith.cmpi").operands(&[counter, total]).result(i1).attr("predicate", predicate));
+    let go = rw.results(test)[0];
+    rw.create_at_end(cond, OpSpec::new("cf.cond_br").operand(go).successor(body, &[]).successor(end, &[]));
+
+    // the body: where the counter is, the element there copied, the counter moved on
+    let marker = rw.create_at_end(body, OpSpec::new("arith.constant").result(index).attr("value", {
+        let id = rw.module().intern_int(0);
+        let inner = rw.ctx().intern_attr(AttrValue::Int(id, TokenSpanIndex::INVALID));
+        rw.ctx().intern_attr(AttrValue::Typed { value: inner, ty: index, span: TokenSpanIndex::INVALID })
+    }));
+    let advanced = {
+        let mut emit = Emit::new(rw, marker);
+        let d = emit.descriptor(src, rank);
+        let mut remaining = counter;
+        let mut at = vec![counter; rank];
+        for k in (0..rank).rev() {
+            let size = emit.size(d, &from, k)?;
+            at[k] = emit.binary("arith.remsi", remaining, size);
+            remaining = emit.binary("arith.divsi", remaining, size);
+        }
+        let read = emit.element(src, &from, &at)?;
+        let write = emit.element(dst, &to, &at)?;
+        let value = emit.make(OpSpec::new("ptr.load").operand(read).result(from.elem));
+        emit.make_store(value, write);
+        let one = emit.constant(1);
+        emit.binary("arith.addi", counter, one)
+    };
+    rw.create_at_end(body, OpSpec::new("cf.br").successor(cond, &[advanced]));
+    rw.erase(marker);
+    rw.create_at_end(block, OpSpec::new("cf.br").successor(cond, &[zero]));
+    rw.erase(op)
 }

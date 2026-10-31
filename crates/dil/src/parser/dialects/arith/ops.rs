@@ -133,6 +133,7 @@ pub(crate) const ALL: &[&str] = &[
     "arith.maxnumf",
     "arith.minnumf",
     "arith.negf",
+    "arith.scaleb",
     "arith.addui_extended",
     "arith.mulsi_extended",
     "arith.mului_extended",

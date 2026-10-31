@@ -120,10 +120,10 @@ impl IrConverter for MemrefDialect {
             "memref.realloc" => realloc(cx, name),
             "memref.global" => global(cx, name),
             "memref.get_global" => get_global(cx, name),
-            "memref.collapse_shape" => regroup(cx, name, true),
-            "memref.expand_shape" => regroup(cx, name, false),
+            "memref.collapse_shape" => regroup(cx, name, true, Kind::Memref),
+            "memref.expand_shape" => regroup(cx, name, false, Kind::Memref),
             "memref.transpose" => transpose(cx, name),
-            "memref.reshape" => reshape(cx, name),
+            "memref.reshape" => reshape(cx, name, Kind::Memref),
             "memref.reinterpret_cast" => reinterpret_cast(cx, name),
             "memref.view" => view(cx, name),
             "memref.assume_alignment" => assume_alignment(cx, name),
@@ -388,9 +388,9 @@ fn integers(cx: &mut OpConv, list: crate::parser::cst::NodeId) -> Vec<i64> {
 /// `memref.collapse_shape %m [[0, 1], [2]] : S into D` (fewer dimensions) and
 /// `memref.expand_shape %m [[0, 1], [2]] [2, %n, 4] : S into D` (more): the groups say which dimensions of the
 /// bigger shape are one of the smaller.
-fn regroup(cx: &mut OpConv, name: &str, collapse: bool) {
+pub(crate) fn regroup(cx: &mut OpConv, name: &str, collapse: bool, kind: Kind) {
     use crate::parser::ir::{attr::AttrValue, loc::TokenSpanIndex};
-    let Some((a, b)) = cast_shaped(cx, name, Kind::Memref) else { return };
+    let Some((a, b)) = cast_shaped(cx, name, kind) else { return };
     if let Some(&m) = op_uses(cx).first() {
         cx.operand(m, Some(a.0));
     }
@@ -493,7 +493,7 @@ fn transpose(cx: &mut OpConv, name: &str) {
 
 /// `memref.reshape %src(%shape) : (memref<4x4xf32>, memref<2xindex>) -> memref<?x?xf32>`: the same elements with the
 /// shape the one dimensional memref of sizes says.
-fn reshape(cx: &mut OpConv, name: &str) {
+pub(crate) fn reshape(cx: &mut OpConv, name: &str, kind: Kind) {
     use crate::parser::dialects::shaped::shaped;
     use dark_lang_diagnostics::errors::diganostic_error::OperandTypeMismatch;
     let Some(sig) = cx.colon_type() else { return };
@@ -521,7 +521,7 @@ fn reshape(cx: &mut OpConv, name: &str) {
         cx.error(at, UnexpectedOperandCount::diag(name, "1 (the shape)", given.len()));
     }
     let index = cx.intern_type(Type::Index);
-    let (src, shape, result) = (shaped(cx.ctx(), src_ty, Kind::Memref), shaped(cx.ctx(), shape_ty, Kind::Memref), shaped(cx.ctx(), *out, Kind::Memref));
+    let (src, shape, result) = (shaped(cx.ctx(), src_ty, kind), shaped(cx.ctx(), shape_ty, kind), shaped(cx.ctx(), *out, kind));
     let fits = matches!((&src, &shape, &result), (Some(a), Some(s), Some(r)) if a.elem == r.elem && s.rank() == 1 && s.elem == index && s.dims[0].value().is_none_or(|n| n as usize == r.rank()));
     if !fits {
         let (at, found) = (cx.at(), cx.type_string(*out));

@@ -19,6 +19,8 @@ pub enum Constraint {
     Ptr,
     /// A `memref` of any shape.
     Memref,
+    /// A `vector`.
+    Vector,
     /// A type with a size: not a function type, and not one that is unresolved.
     Sized,
 }

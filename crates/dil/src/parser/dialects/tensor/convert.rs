@@ -156,6 +156,9 @@ impl IrConverter for TensorDialect {
                 cx.results(&[b.0]);
             }
             "tensor.concat" => concat(cx, name),
+            "tensor.collapse_shape" => crate::parser::dialects::memref::convert::regroup(cx, name, true, Kind::Tensor),
+            "tensor.expand_shape" => crate::parser::dialects::memref::convert::regroup(cx, name, false, Kind::Tensor),
+            "tensor.reshape" => crate::parser::dialects::memref::convert::reshape(cx, name, Kind::Tensor),
             _ => return ConvertResult::Skip,
         }
         ConvertResult::Success

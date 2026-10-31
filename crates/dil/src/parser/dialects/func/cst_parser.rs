@@ -47,6 +47,18 @@ impl IrCstParser for FuncDialect {
                 p.opt_attr_dict();
                 p.colon_type();
             }
+            // %f = func.constant @add : (i32, i32) -> i32
+            "func.constant" => {
+                p.symbol_ref();
+                p.colon_type();
+            }
+            // %r = func.call_indirect %f(%a, %b) : (i32, i32) -> i32
+            "func.call_indirect" => {
+                p.value_use();
+                p.operands_in(LParen, RParen);
+                p.opt_attr_dict();
+                p.colon_type();
+            }
             // func.return [%a, %b : i32, i64]
             "func.return" => {
                 p.operands();

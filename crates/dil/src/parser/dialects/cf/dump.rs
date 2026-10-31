@@ -23,6 +23,21 @@ pub(super) fn dump(
         return None;
     }
     match module.get_string(op.name) {
+        "cf.assert" if op.operands.len() == 1 => Some((|| {
+            let message = match ctx.get_attr(op.attrs) {
+                Some(AttrValue::Dict(items, _)) => {
+                    let key = module.attr_key("msg");
+                    items.iter().find(|(k, _)| *k == key).and_then(|(_, v)| match ctx.get_attr(*v) {
+                        Some(AttrValue::Str(s, _)) => Some(module.get_string(*s).to_owned()),
+                        _ => None,
+                    })
+                }
+                _ => None,
+            };
+            w.write_str("cf.assert ")?;
+            w.write_uses(module, &op.operands)?;
+            write!(w, ", \"{}\"", message.as_deref().unwrap_or(""))
+        })()),
         "cf.br" if op.operands.is_empty() && op.successors.len() == 1 => Some((|| {
             w.write_str("cf.br ")?;
             w.write_successor(ctx, module, &op.successors[0])

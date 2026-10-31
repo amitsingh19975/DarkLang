@@ -7,6 +7,8 @@
 //! }
 //! func.func private @ext(i32, f32) -> i32          a declaration: types only, no body
 //! %r = func.call @add(%x, %y) : (i32, i32) -> i32
+//! %f = func.constant @add : (i32, i32) -> i32      a function as a value
+//! %r = func.call_indirect %f(%x, %y) : (i32, i32) -> i32
 //! ```
 //!
 //! `func.func` defines the symbol `@name`, is isolated from above (it cannot use values of the
@@ -39,13 +41,14 @@ impl IrDialect for FuncDialect {
     }
 
     fn valid_ops(&self) -> &'static [&'static str] {
-        &["func.func", "func.call", "func.return"]
+        &["func.func", "func.call", "func.return", "func.constant", "func.call_indirect"]
     }
 
     fn op_flags(&self, name: &str) -> OpFlags {
         match name {
             "func.func" => OpFlags::SYMBOL | OpFlags::ISOLATED_FROM_ABOVE,
-            "func.call" => OpFlags::CALL,
+            "func.call" | "func.call_indirect" => OpFlags::CALL,
+            "func.constant" => OpFlags::PURE,
             "func.return" => OpFlags::TERMINATOR | OpFlags::RETURN | OpFlags::NORETURN,
             _ => OpFlags::empty(),
         }

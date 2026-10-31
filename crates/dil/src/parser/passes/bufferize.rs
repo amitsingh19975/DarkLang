@@ -20,8 +20,8 @@
 //!   keeps. A parameter, or a tensor that is also passed on, is copied.
 //! * **Slices.** `extract_slice` copies the slice into a buffer of its own (a view would give the result another
 //!   layout than every other tensor has); `insert_slice` copies the source into a view of the destination,
-//!   which is the destination itself when it may be written in place; `concat` (static shapes) copies each
-//!   operand into its place in a new buffer; `rank` is a constant.
+//!   which is the destination itself when it may be written in place; `concat` copies each operand into its place
+//!   in a new buffer (a `?` size is read with `memref.dim`); `rank` is a constant.
 //! * **Not yet.** An op on tensors other than the ones above (`arith` on a tensor, a constant tensor) is
 //!   `E184`; `tensor.splat` is written out one element at a time, so its shape has to be known and small.
 
@@ -167,12 +167,6 @@ fn analyse(module: &Module, ctx: &Context, root: OpId) -> Result<Plan, Vec<(OpId
                 bad.push((op, format!("its shape has to be known and at most {SPLAT_LIMIT} elements")));
             }
         }
-        if name == "tensor.concat" {
-            let known = d.operands.iter().map(|u| module.value(u.value).ty).chain(d.results.iter().map(|(r, _)| module.value(*r).ty)).all(|t| elements(ctx, Some(t)).is_some());
-            if !known {
-                bad.push((op, "its shapes have to be known".to_owned()));
-            }
-        }
         for u in d.operands.iter().chain(d.successors.iter().flat_map(|s| s.args.iter())) {
             uses.entry(u.value).or_default().push(op);
         }
@@ -187,7 +181,7 @@ fn analyse(module: &Module, ctx: &Context, root: OpId) -> Result<Plan, Vec<(OpId
             ValueDef::OpResult { op } => {
                 matches!(
                     module.get_string(module.op(op).name),
-                    "tensor.empty" | "tensor.from_elements" | "tensor.splat" | "tensor.insert" | "tensor.insert_slice" | "tensor.extract_slice" | "tensor.concat" | "func.call"
+                    "tensor.empty" | "tensor.from_elements" | "tensor.splat" | "tensor.insert" | "tensor.insert_slice" | "tensor.extract_slice" | "tensor.concat" | "tensor.collapse_shape" | "tensor.expand_shape" | "tensor.reshape" | "func.call"
                 )
             }
             _ => false,
@@ -369,19 +363,84 @@ fn rewrite_ops(set: &mut PatternSet, plan: &Arc<Plan>) {
             Some(AttrValue::Int(id, _)) => rw.module().get_int(*id).and_then(|n| usize::try_from(n).ok())?,
             _ => return None,
         };
-        let buffer = alloc_for(rw, op, ty, &[]);
-        let mut running = 0i64;
+        let result_dims = memref_dims(rw.ctx(), ty)?;
+        let first = *ops.first()?;
+        // the sizes of the result a `?` leaves open: along the dimension all the operands' together, elsewhere the first's
+        let mut dynamic = Vec::new();
+        for (k, d) in result_dims.iter().enumerate() {
+            if d.is_fixed() {
+                continue;
+            }
+            dynamic.push(if k == dim {
+                let mut total: Option<ValueId> = None;
+                for &v in &ops {
+                    let size = extent(rw, op, v, k)?;
+                    total = Some(match total {
+                        Some(sum) => index_binary(rw, op, "arith.addi", sum, size),
+                        None => size,
+                    });
+                }
+                total?
+            } else {
+                extent(rw, op, first, k)?
+            });
+        }
+        let buffer = alloc_for(rw, op, ty, &dynamic);
+        // each operand goes after the ones before it along the dimension
+        let mut running = Entry::Static(0);
         for v in ops {
-            let shape = static_shape(rw.ctx(), rw.module().value(v).ty)?;
-            let offsets = (0..shape.len()).map(|k| Entry::Static(if k == dim { running } else { 0 })).collect();
-            let sizes = shape.iter().map(|n| Entry::Static(*n)).collect();
-            let strides = shape.iter().map(|_| Entry::Static(1)).collect();
+            let dims = memref_dims(rw.ctx(), rw.module().value(v).ty)?;
+            let (mut offsets, mut sizes) = (Vec::new(), Vec::new());
+            for (k, d) in dims.iter().enumerate() {
+                offsets.push(if k == dim { running } else { Entry::Static(0) });
+                sizes.push(match d.value().and_then(|n| i64::try_from(n).ok()) {
+                    Some(n) => Entry::Static(n),
+                    None => Entry::Value(extent(rw, op, v, k)?),
+                });
+            }
+            let strides = dims.iter().map(|_| Entry::Static(1)).collect();
+            let along = sizes[dim];
             let view = view_of(rw, op, buffer, &[offsets, sizes, strides]);
             rw.create_before(op, OpSpec::new("memref.copy").operands(&[v, view]));
-            running += shape[dim];
+            running = match (running, along) {
+                (Entry::Static(a), Entry::Static(b)) => Entry::Static(a + b),
+                (a, b) => {
+                    let (a, b) = (entry_value(rw, op, a), entry_value(rw, op, b));
+                    Entry::Value(index_binary(rw, op, "arith.addi", a, b))
+                }
+            };
         }
         rw.replace(op, &[buffer])
     });
+    // a reshape is a view of the buffer with another shape; the tensor it gives is a buffer of its own, so it is copied
+    for (from, to) in [
+        ("tensor.collapse_shape", "memref.collapse_shape"),
+        ("tensor.expand_shape", "memref.expand_shape"),
+        ("tensor.reshape", "memref.reshape"),
+    ] {
+        set.on(from).named("bufferize-reshape").run(move |rw, op| {
+            let ops: Vec<ValueId> = rw.module().op(op).operands.iter().map(|u| u.value).collect();
+            let ty = rw.module().value(rw.results(op)[0]).ty;
+            let mut spec = OpSpec::new(to).operands(&ops).result(ty);
+            for key in ["reassociation", "static_output_shape"] {
+                if let Some(value) = rw.m().attr(op, key).cloned() {
+                    let id = rw.ctx().intern_attr(value);
+                    spec = spec.attr(key, id);
+                }
+            }
+            let made = rw.create_before(op, spec);
+            let view = rw.results(made)[0];
+            let mut dynamic = Vec::new();
+            for (k, d) in memref_dims(rw.ctx(), ty)?.iter().enumerate() {
+                if !d.is_fixed() {
+                    dynamic.push(extent(rw, op, view, k)?);
+                }
+            }
+            let buffer = alloc_for(rw, op, ty, &dynamic);
+            rw.create_before(op, OpSpec::new("memref.copy").operands(&[view, buffer]));
+            rw.replace(op, &[buffer])
+        });
+    }
     let p = Arc::clone(plan);
     set.on("func.return").named("bufferize-return").run(move |rw, op| {
         let mut changed = false;
@@ -397,6 +456,41 @@ fn rewrite_ops(set: &mut PatternSet, plan: &Arc<Plan>) {
         }
         changed.then_some(())
     });
+}
+
+fn memref_dims(ctx: &Context, ty: TypeId) -> Option<Vec<crate::parser::ir::types::Dim>> {
+    match ctx.get_type(ty.base())? {
+        Type::Memref { dims, .. } => Some(dims.to_vec()),
+        _ => None,
+    }
+}
+
+/// The size of dimension `k` of `v` as a value: a constant for a fixed one, `memref.dim` for a `?`.
+fn extent(rw: &mut crate::parser::rewrite::Rewriter<'_, '_>, before: OpId, v: ValueId, k: usize) -> Option<ValueId> {
+    let dims = memref_dims(rw.ctx(), rw.module().value(v).ty)?;
+    match dims.get(k)?.value().and_then(|n| i64::try_from(n).ok()) {
+        Some(n) => Some(index_const(rw, before, n)),
+        None => {
+            let at = index_const(rw, before, k as i64);
+            let index = rw.ctx().intern_type(Type::Index);
+            let made = rw.create_before(before, OpSpec::new("memref.dim").operands(&[v, at]).result(index));
+            Some(rw.results(made)[0])
+        }
+    }
+}
+
+fn index_binary(rw: &mut crate::parser::rewrite::Rewriter<'_, '_>, before: OpId, name: &'static str, a: ValueId, b: ValueId) -> ValueId {
+    let index = rw.ctx().intern_type(Type::Index);
+    let made = rw.create_before(before, OpSpec::new(name).operands(&[a, b]).result(index));
+    rw.results(made)[0]
+}
+
+/// An entry as a value.
+fn entry_value(rw: &mut crate::parser::rewrite::Rewriter<'_, '_>, before: OpId, e: Entry) -> ValueId {
+    match e {
+        Entry::Static(n) => index_const(rw, before, n),
+        Entry::Value(v) => v,
+    }
 }
 
 fn static_rank(ctx: &Context, ty: TypeId) -> Option<usize> {
@@ -691,5 +785,34 @@ mod tests {
         assert!(ok, "{text}");
         assert!(text.contains("subview %r") && text.contains("[0, 0][2, 4][1, 1]") && text.contains("[2, 0][3, 4][1, 1]"), "{text}");
         assert_eq!((lines(&text, "memref.alloc"), lines(&text, "memref.copy"), lines(&text, "memref.dealloc")), (1, 2, 0), "{text}");
+    }
+
+    #[test]
+    fn concat_of_unknown_sizes_reads_them_with_dim() {
+        let (text, ok) = through(
+            "func.func @j(%a: tensor<?x4xf32>, %b: tensor<?x4xf32>) -> tensor<?x4xf32> {\n \
+             %k = tensor.concat dim(0) %a, %b : (tensor<?x4xf32>, tensor<?x4xf32>) -> tensor<?x4xf32>\n func.return %k : tensor<?x4xf32>\n}",
+            PIPELINE,
+        );
+        assert!(ok, "{text}");
+        // the rows add up, and the second goes after the first
+        assert_eq!((lines(&text, "memref.alloc"), lines(&text, "memref.copy")), (1, 2), "{text}");
+        assert!(text.contains("arith.addi") && lines(&text, "memref.dim") >= 3, "{text}");
+        assert!(text.contains("memref.subview %r") || text.contains("subview"), "{text}");
+    }
+
+    #[test]
+    fn a_reshaped_tensor_is_a_copy_of_a_view() {
+        let (text, ok) = through(
+            "func.func @r(%t: tensor<2x3x4xf32>, %u: tensor<6x4xf32>, %s: tensor<2xindex>, %w: tensor<4x4xf32>) -> tensor<6x4xf32> {\n \
+             %a = tensor.collapse_shape %t [[0, 1], [2]] : tensor<2x3x4xf32> into tensor<6x4xf32>\n \
+             %b = tensor.expand_shape %u [[0, 1], [2]] [2, 3, 4] : tensor<6x4xf32> into tensor<2x3x4xf32>\n \
+             %c = tensor.reshape %w(%s) : (tensor<4x4xf32>, tensor<2xindex>) -> tensor<?x?xf32>\n func.return %a : tensor<6x4xf32>\n}",
+            PIPELINE,
+        );
+        assert!(ok, "{text}");
+        assert!(!text.contains("tensor"), "{text}");
+        assert_eq!((lines(&text, "memref.copy"), lines(&text, "memref.collapse_shape"), lines(&text, "memref.expand_shape"), lines(&text, "memref.reshape")), (3, 1, 1, 1), "{text}");
+        crate::testing::convert::round_trip("func.func @r(%t: tensor<2x3x4xf32>) {\n %a = tensor.collapse_shape %t [[0, 1], [2]] : tensor<2x3x4xf32> into tensor<6x4xf32>\n}");
     }
 }

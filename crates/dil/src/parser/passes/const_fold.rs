@@ -1,6 +1,7 @@
 //! `fold-constants`: arithmetic on constants becomes a constant.
 //!
-//! Integers of a fixed width and booleans; `index` is abstract (its width is the target's, and a
+//! Integers of a fixed width and booleans, with the rounding divisions, the extended add and multiply that give two
+//! results, and the integer `math` functions (`absi`, `ctlz`, `cttz`, `ctpop`, `ipowi`); `index` is abstract (its width is the target's, and a
 //! lowering decides it) and is left alone, and so are floats. Arithmetic wraps, as it does in
 //! the IR. A division by zero, a shift by the width or more, and `INT_MIN / -1` are not folded:
 //! what they mean is for whoever runs the program.
@@ -31,12 +32,18 @@ pub fn fold_constants() -> PatternPass {
         })
 }
 
+/// An op that has no effect but that it may trap (a division): folded when its operands say it does not.
+fn only_traps(flags: crate::parser::ir::flags::OpFlags) -> bool {
+    use crate::parser::ir::flags::OpFlags;
+    flags.contains(OpFlags::MAY_TRAP) && !flags.intersects(OpFlags::MAY_LOAD | OpFlags::MAY_STORE | OpFlags::CALL | OpFlags::TERMINATOR)
+}
+
 impl Folder for ArithFolder {
     /// Everything it folds is pure, is not itself a constant, and reads constants: all its operands,
     /// or the condition of a `select`.
     fn may_fold(&self, m: &Matchers<'_>, op: OpId) -> bool {
         let data = m.module().op(op);
-        if data.flags.has_side_effects()
+        if (data.flags.has_side_effects() && !only_traps(data.flags))
             || data
                 .flags
                 .contains(crate::parser::ir::flags::OpFlags::IS_CONST)
@@ -60,7 +67,8 @@ impl Folder for ArithFolder {
 
     fn fold(&self, m: &Matchers<'_>, op: OpId) -> FoldOutcome {
         // everything it folds is pure: the flags rule out most ops before their name is looked at
-        if m.module().op(op).flags.has_side_effects() {
+        let flags = m.module().op(op).flags;
+        if flags.has_side_effects() && !only_traps(flags) {
             return FoldOutcome::None;
         }
         let name = m.name(op);
@@ -71,6 +79,9 @@ impl Folder for ArithFolder {
             return compare(m, op).unwrap_or(FoldOutcome::None);
         }
         if let Some(done) = identity(m, op, name) {
+            return done;
+        }
+        if let Some(done) = extra(m, op, name) {
             return done;
         }
         binary(m, op, name).unwrap_or(FoldOutcome::None)
@@ -491,6 +502,192 @@ mod arithmetic_tests {
                     }
                 }
             }
+        }
+    }
+}
+
+/// The ops that are not a plain binary operation: the rounding divisions, the ones with two results, and the integer
+/// `math` functions. Done in big integers whatever the width.
+fn extra(m: &Matchers<'_>, op: OpId, name: &str) -> Option<FoldOutcome> {
+    use std::cmp::Ordering;
+    let operands = m.module.op(op).operands.iter().map(|u| u.value).collect::<Vec<_>>();
+    let results = m.results(op);
+    let first = *operands.first()?;
+    let ty = m.module.value(first).ty;
+    let bits = width(m, ty)?;
+    if bits == 0 || operands.iter().any(|v| m.module.value(*v).ty != ty && name != "math.ipowi") {
+        return None;
+    }
+    let value = |v: ValueId| m.const_value(v).map(|x| unsigned(&x, bits));
+    let one = |x: &Integer| constant(m, ty, bits, x);
+    match name {
+        "arith.ceildivsi" | "arith.ceildivui" | "arith.floordivsi" => {
+            let [a, b] = operands[..] else { return None };
+            let (ua, ub) = (value(a)?, value(b)?);
+            let unsigned_op = name == "arith.ceildivui";
+            let (x, y) = if unsigned_op { (ua, ub) } else { (signed(&ua, bits), signed(&ub, bits)) };
+            if y == 0 {
+                return None;
+            }
+            let (mut q, r) = x.clone().div_rem(y.clone());
+            if r != 0 {
+                let same_sign = (r < 0) == (y < 0);
+                if name == "floordivsi" || name == "arith.floordivsi" {
+                    if !same_sign {
+                        q -= 1;
+                    }
+                } else if same_sign {
+                    q += 1;
+                }
+            }
+            // the one quotient that does not fit is not folded
+            let limit = if unsigned_op { Integer::from(1) << bits } else { Integer::from(1) << (bits - 1) };
+            if (unsigned_op && q >= limit) || (!unsigned_op && (q >= limit || q < -limit.clone())) {
+                return None;
+            }
+            Some(FoldOutcome::Constants(vec![one(&q)]))
+        }
+        "arith.addui_extended" => {
+            let [a, b] = operands[..] else { return None };
+            let sum = value(a)? + value(b)?;
+            let wrapped = sum >= (Integer::from(1) << bits);
+            let flag_ty = m.module.value(*results.get(1)?).ty;
+            let flag_bits = width(m, flag_ty)?;
+            if flag_bits != 1 {
+                return None;
+            }
+            Some(FoldOutcome::Constants(vec![one(&sum), constant(m, flag_ty, 1, &Integer::from(u8::from(wrapped)))]))
+        }
+        "arith.mulsi_extended" | "arith.mului_extended" => {
+            let [a, b] = operands[..] else { return None };
+            let (ua, ub) = (value(a)?, value(b)?);
+            let product = if name == "arith.mulsi_extended" { signed(&ua, bits) * signed(&ub, bits) } else { ua * ub };
+            let high = product.clone() >> bits;
+            Some(FoldOutcome::Constants(vec![one(&product), one(&high)]))
+        }
+        "math.absi" => {
+            let x = signed(&value(first)?, bits);
+            Some(FoldOutcome::Constants(vec![one(&x.abs())]))
+        }
+        "math.ctpop" => {
+            let x = value(first)?;
+            Some(FoldOutcome::Constants(vec![one(&Integer::from(x.count_ones()?))]))
+        }
+        "math.ctlz" => {
+            let x = value(first)?;
+            let lead = if x == 0 { bits } else { bits - x.significant_bits() };
+            Some(FoldOutcome::Constants(vec![one(&Integer::from(lead))]))
+        }
+        "math.cttz" => {
+            let x = value(first)?;
+            let trail = if x == 0 { bits } else { x.find_one(0)? };
+            Some(FoldOutcome::Constants(vec![one(&Integer::from(trail))]))
+        }
+        "math.ipowi" => {
+            let [a, e] = operands[..] else { return None };
+            let (base, exponent) = (value(a)?, signed(&value(e)?, bits));
+            let result = match exponent.cmp(&Integer::ZERO) {
+                Ordering::Equal => Integer::from(1),
+                Ordering::Greater => {
+                    let modulus = Integer::from(1) << bits;
+                    base.pow_mod(&exponent, &modulus).ok()?
+                }
+                // a negative power of an integer is 1, -1, or 0 (and of 0 nothing)
+                Ordering::Less => {
+                    let b = signed(&base, bits);
+                    if b == 1 {
+                        Integer::from(1)
+                    } else if b == -1 {
+                        if exponent.is_even() { Integer::from(1) } else { Integer::from(-1) }
+                    } else if b == 0 {
+                        return None;
+                    } else {
+                        Integer::ZERO
+                    }
+                }
+            };
+            Some(FoldOutcome::Constants(vec![one(&result)]))
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod extra_tests {
+    use std::sync::Arc;
+
+    use dark_lang_diagnostics::consumer::{Consumer, StringConsumer};
+
+    use crate::parser::{
+        pass::{PassManager, PassRegistry, Pipeline},
+        passes::register_standard,
+    };
+    use crate::testing::convert::run;
+
+    /// The text of `body` (in a function of `i8` and `i32` arguments) after `fold-constants, symbol-dce`.
+    fn folded(body: &str) -> String {
+        let mut c = run(&format!("func.func @f() -> i32 {{\n{body}\n}}"));
+        assert!(!c.has_error, "{}", c.diagnostics);
+        let capture = StringConsumer::new();
+        let consumer: Arc<dyn Consumer> = capture.clone();
+        let codes = dark_lang_diagnostics::code_registry();
+        let mut registry = PassRegistry::new();
+        register_standard(&mut registry);
+        let mut manager = PassManager::new();
+        manager.set_pipeline(Pipeline::parse("fold-constants", &registry).unwrap()).keep_going(true);
+        manager.run(&c.ctx, &mut c.module, &consumer, &codes).expect("folds");
+        let mut text = String::new();
+        crate::parser::ir::dumper::Writer::new(&mut text).write_module(&c.ctx, &c.module).expect("prints");
+        text
+    }
+
+    fn returns(text: &str, value: &str) -> bool {
+        // the returned value is a constant with this value
+        let ret = text.lines().find(|l| l.trim_start().starts_with("func.return")).unwrap_or("");
+        let name = ret.split_whitespace().nth(1).unwrap_or("").trim_end_matches(',');
+        text.lines().any(|l| l.trim_start().starts_with(&format!("{name} = arith.constant {value} :")))
+    }
+
+    #[test]
+    fn the_rounding_divisions_fold() {
+        for (op, a, b, want) in [
+            ("ceildivsi", 7, 2, "4"),
+            ("ceildivsi", -7, 2, "-3"),
+            ("floordivsi", -7, 2, "-4"),
+            ("floordivsi", 7, 2, "3"),
+            ("ceildivui", 7, 2, "4"),
+            ("ceildivui", 6, 3, "2"),
+        ] {
+            let t = folded(&format!(" %a = arith.constant {a} : i32\\n %b = arith.constant {b} : i32\\n %r = arith.{op} %a, %b : i32\\n func.return %r : i32").replace("\\n", "\n"));
+            assert!(returns(&t, want), "{op} {a} {b}: {t}");
+        }
+        // by zero: left for whoever runs it
+        let t = folded(" %a = arith.constant 7 : i32\n %b = arith.constant 0 : i32\n %r = arith.ceildivsi %a, %b : i32\n func.return %r : i32");
+        assert!(t.contains("arith.ceildivsi"), "{t}");
+    }
+
+    #[test]
+    fn the_extended_ops_fold_to_two_constants() {
+        // 200 + 100 wraps in 8 bits: 44, and it overflowed
+        let t = folded(" %a = arith.constant -56 : i8\n %b = arith.constant 100 : i8\n %s, %o = arith.addui_extended %a, %b : i8, i1\n %w = arith.extui %s : i8 to i32\n func.return %w : i32");
+        assert!(!t.contains("addui_extended"), "{t}");
+        let t = folded(" %a = arith.constant 100 : i8\n %b = arith.constant 3 : i8\n %lo, %hi = arith.mului_extended %a, %b : i8\n %w = arith.extui %hi : i8 to i32\n func.return %w : i32");
+        // 300 = 0x012C: the high half is 1
+        assert!(!t.contains("mului_extended") && t.contains("arith.constant 1 : i8"), "{t}");
+        let t = folded(" %a = arith.constant -2 : i8\n %b = arith.constant 3 : i8\n %lo, %hi = arith.mulsi_extended %a, %b : i8\n %w = arith.extsi %hi : i8 to i32\n func.return %w : i32");
+        // -6 in 16 bits is 0xFFFA: the high half is -1
+        assert!(!t.contains("mulsi_extended") && t.contains("arith.constant -1 : i8"), "{t}");
+    }
+
+    #[test]
+    fn the_integer_math_functions_fold() {
+        for (op, a, want) in [("absi", "-5", "5"), ("ctpop", "255", "8"), ("ctlz", "1", "31"), ("cttz", "8", "3"), ("ctpop", "0", "0")] {
+            let t = folded(&format!(" %a = arith.constant {a} : i32\n %r = math.{op} %a : i32\n func.return %r : i32"));
+            assert!(returns(&t, want), "{op} {a}: {t}");
+        }
+        for (a, e, want) in [("3", "4", "81"), ("2", "0", "1"), ("2", "-1", "0"), ("-1", "-3", "-1"), ("2", "31", "-2147483648")] {
+            let t = folded(&format!(" %a = arith.constant {a} : i32\n %e = arith.constant {e} : i32\n %r = math.ipowi %a, %e : i32\n func.return %r : i32"));
+            assert!(returns(&t, want), "ipowi {a} {e}: {t}");
         }
     }
 }

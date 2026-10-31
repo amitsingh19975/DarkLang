@@ -12,7 +12,7 @@ use crate::{
 };
 
 use super::TensorDialect;
-use crate::parser::dialects::shaped::{parse_slice_lists, parse_type_pair};
+use crate::parser::dialects::shaped::{parse_flat_list, parse_reassociation, parse_slice_lists, parse_type_pair};
 
 impl IrCstParser for TensorDialect {
     fn parse_op(&self, p: &mut Parser, name: &str) -> CstParserResult {
@@ -97,6 +97,25 @@ impl IrCstParser for TensorDialect {
                 }
                 list.complete(p, NodeKind::ExprList);
                 p.operands();
+                p.colon_type();
+            }
+            // tensor.collapse_shape %t [[0, 1], [2]] : S into D
+            "tensor.collapse_shape" => {
+                p.value_use();
+                parse_reassociation(p);
+                parse_type_pair(p, "into");
+            }
+            // tensor.expand_shape %t [[0, 1], [2]] [2, %n, 4] : S into D
+            "tensor.expand_shape" => {
+                p.value_use();
+                parse_reassociation(p);
+                parse_flat_list(p);
+                parse_type_pair(p, "into");
+            }
+            // tensor.reshape %t(%shape) : (tensor<…>, tensor<Nxindex>) -> tensor<…>
+            "tensor.reshape" => {
+                p.value_use();
+                p.operands_in(LParen, RParen);
                 p.colon_type();
             }
             _ => return CstParserResult::Skip,

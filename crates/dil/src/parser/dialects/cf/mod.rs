@@ -4,6 +4,7 @@
 //! cf.br ^bb1(%x : i32)
 //! cf.cond_br %c, ^then(%a : i32), ^else
 //! cf.switch %flag : i32, [default: ^other, 0: ^zero(%a : i32), 7: ^seven]
+//! cf.assert %ok, "what was wrong"                  traps with the message when %ok is false
 //! ```
 //!
 //! All three are terminators. The values passed to a block must match the arguments it declares
@@ -34,12 +35,13 @@ impl IrDialect for CfDialect {
     }
 
     fn valid_ops(&self) -> &'static [&'static str] {
-        &["cf.br", "cf.cond_br", "cf.switch"]
+        &["cf.br", "cf.cond_br", "cf.switch", "cf.assert"]
     }
 
     fn op_flags(&self, name: &str) -> OpFlags {
         match name {
             "cf.br" | "cf.cond_br" | "cf.switch" => OpFlags::TERMINATOR | OpFlags::BRANCH,
+            "cf.assert" => OpFlags::MAY_TRAP,
             _ => OpFlags::empty(),
         }
     }

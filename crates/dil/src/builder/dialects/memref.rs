@@ -2,7 +2,7 @@
 
 use std::panic::Location;
 
-use super::super::{Builder, OpBuilder, Ty, Value};
+use super::super::{Attr, Builder, OpBuilder, Ty, Value};
 
 /// The `memref` dialect.
 ///
@@ -33,6 +33,18 @@ pub trait MemrefOps {
     fn memref_cast(&mut self, m: Value, to: Ty) -> Value;
     /// `memref.copy %src, %dst`
     fn copy(&mut self, src: Value, dst: Value);
+    /// `memref.rank %m`.
+    fn rank(&mut self, m: Value) -> Value;
+    /// `memref.transpose %m [perm] : S to D`.
+    fn transpose(&mut self, m: Value, permutation: &[i64], to: Ty) -> Value;
+    /// `memref.collapse_shape %m [[0, 1], [2]] : S into D`.
+    fn collapse_shape(&mut self, m: Value, groups: &[&[i64]], to: Ty) -> Value;
+    /// `memref.expand_shape %m [[0, 1], [2]] [sizes] : S into D`; the sizes are the result's, a value for a `?`.
+    fn expand_shape(&mut self, m: Value, groups: &[&[i64]], sizes: &[IntOrValue], to: Ty) -> Value;
+    /// `memref.realloc %m(%size) : S to D`: the old buffer is consumed.
+    fn realloc(&mut self, m: Value, size: Option<Value>, to: Ty) -> Value;
+    /// `memref.atomic_rmw kind %v, %m[idx]`: the old value comes back.
+    fn atomic_rmw(&mut self, kind: &str, v: Value, m: Value, indices: &[Value]) -> Value;
 }
 
 impl Builder {
@@ -214,4 +226,124 @@ impl MemrefOps for Builder {
             .operand(dst)
             .build();
     }
+
+    #[track_caller]
+    fn rank(&mut self, m: Value) -> Value {
+        let at = Location::caller();
+        if m.is_poison() {
+            return Value::POISON;
+        }
+        if self.expect_shaped("memref.rank", m, true, at).is_none() {
+            return Value::POISON;
+        }
+        let index = self.index();
+        OpBuilder::start(self, "memref.rank", at).operand(m).result(index).build().one()
+    }
+
+    #[track_caller]
+    fn transpose(&mut self, m: Value, permutation: &[i64], to: Ty) -> Value {
+        let at = Location::caller();
+        if m.is_poison() {
+            return Value::POISON;
+        }
+        let Some(from) = self.expect_shaped("memref.transpose", m, true, at) else { return Value::POISON };
+        let mut sorted = permutation.to_vec();
+        sorted.sort_unstable();
+        if !sorted.iter().copied().eq(0..from.rank() as i64) {
+            self.fail(Some("memref.transpose"), format!("{permutation:?} is not a permutation of 0 to {}", from.rank().saturating_sub(1)), at);
+            return Value::POISON;
+        }
+        OpBuilder::start(self, "memref.transpose", at)
+            .operand(m)
+            .attr("permutation", Attr::list(permutation.iter().map(|&p| Attr::int(p))))
+            .result(to)
+            .build()
+            .one()
+    }
+
+    #[track_caller]
+    fn collapse_shape(&mut self, m: Value, groups: &[&[i64]], to: Ty) -> Value {
+        let at = Location::caller();
+        if m.is_poison() {
+            return Value::POISON;
+        }
+        if self.expect_shaped("memref.collapse_shape", m, true, at).is_none() {
+            return Value::POISON;
+        }
+        OpBuilder::start(self, "memref.collapse_shape", at)
+            .operand(m)
+            .attr("reassociation", reassociation(groups))
+            .result(to)
+            .build()
+            .one()
+    }
+
+    #[track_caller]
+    fn expand_shape(&mut self, m: Value, groups: &[&[i64]], sizes: &[IntOrValue], to: Ty) -> Value {
+        let at = Location::caller();
+        if m.is_poison() {
+            return Value::POISON;
+        }
+        if self.expect_shaped("memref.expand_shape", m, true, at).is_none() {
+            return Value::POISON;
+        }
+        let mut op = OpBuilder::start(self, "memref.expand_shape", at).operand(m);
+        let mut entries = Vec::new();
+        for size in sizes {
+            match size {
+                IntOrValue::Int(n) => entries.push(Attr::int(*n)),
+                IntOrValue::Value(v) => {
+                    op = op.operand(*v);
+                    entries.push(Attr::unit());
+                }
+            }
+        }
+        op.attr("reassociation", reassociation(groups)).attr("static_output_shape", Attr::list(entries)).result(to).build().one()
+    }
+
+    #[track_caller]
+    fn realloc(&mut self, m: Value, size: Option<Value>, to: Ty) -> Value {
+        let at = Location::caller();
+        if m.is_poison() || size.is_some_and(|s| s.is_poison()) {
+            return Value::POISON;
+        }
+        if self.expect_shaped("memref.realloc", m, true, at).is_none() {
+            return Value::POISON;
+        }
+        let mut op = OpBuilder::start(self, "memref.realloc", at).operand(m);
+        if let Some(size) = size {
+            op = op.operand(size);
+        }
+        op.result(to).build().one()
+    }
+
+    #[track_caller]
+    fn atomic_rmw(&mut self, kind: &str, v: Value, m: Value, indices: &[Value]) -> Value {
+        let at = Location::caller();
+        if v.is_poison() || m.is_poison() || indices.iter().any(|i| i.is_poison()) {
+            return Value::POISON;
+        }
+        if self.expect_shaped("memref.atomic_rmw", m, true, at).is_none() {
+            return Value::POISON;
+        }
+        OpBuilder::start(self, "memref.atomic_rmw", at)
+            .operand(v)
+            .operand(m)
+            .operands(indices)
+            .attr("kind", Attr::str(kind))
+            .result(v.ty)
+            .build()
+            .one()
+    }
+}
+
+/// A size in a shape: a number written, or a value known when the program runs.
+#[derive(Debug, Clone, Copy)]
+pub enum IntOrValue {
+    Int(i64),
+    Value(Value),
+}
+
+fn reassociation(groups: &[&[i64]]) -> Attr {
+    Attr::list(groups.iter().map(|g| Attr::list(g.iter().map(|&d| Attr::int(d)))))
 }

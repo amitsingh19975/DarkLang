@@ -18,6 +18,6 @@ pub use arith::ArithOps;
 pub use asm::{AsmArg, AsmBlock, AsmBody, AsmInst, AsmMemory, AsmOps};
 pub use cf::CfOps;
 pub use math::MathOps;
-pub use memref::MemrefOps;
-pub use scf::ScfOps;
+pub use memref::{IntOrValue, MemrefOps};
+pub use scf::{CaseBody, ScfOps};
 pub use tensor::TensorOps;

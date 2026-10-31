@@ -342,3 +342,37 @@ pub(crate) fn write_slice(
     }
     Ok(())
 }
+
+/// `[[0, 1], [2]]`: groups of dimensions.
+pub(crate) fn parse_reassociation(p: &mut crate::parser::cst::parser::Parser) {
+    use crate::lexer::tokens::IrTokenKind::{Comma, LBracket, RBracket};
+    let outer = p.start();
+    if p.expect(LBracket) {
+        p.delimited(RBracket, Some(Comma), |p| {
+            let group = p.start();
+            if p.expect(LBracket) {
+                p.delimited(RBracket, Some(Comma), |p| {
+                    p.attr_value_untyped();
+                });
+            }
+            group.complete(p, NodeKind::ExprList);
+        });
+    }
+    outer.complete(p, NodeKind::ExprList);
+}
+
+/// `[1, 0]` or `[2, %n, 4]`: a value or an integer each.
+pub(crate) fn parse_flat_list(p: &mut crate::parser::cst::parser::Parser) {
+    use crate::lexer::tokens::IrTokenKind::{Comma, LBracket, Percentage, RBracket};
+    let list = p.start();
+    if p.expect(LBracket) {
+        p.delimited(RBracket, Some(Comma), |p| {
+            if p.at(Percentage) {
+                p.value_use();
+            } else {
+                p.attr_value_untyped();
+            }
+        });
+    }
+    list.complete(p, NodeKind::ExprList);
+}

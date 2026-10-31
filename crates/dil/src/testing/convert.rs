@@ -1027,6 +1027,14 @@ mod arith {
     }
 
     #[test]
+    fn scaleb_takes_a_float_and_an_integer() {
+        let t = rt_math("%r = arith.scaleb %x, %n : f32, i32");
+        assert!(t.contains("%r = arith.scaleb %x, %n : f32, i32"), "{t}");
+        let c = run("func.func @f(%x: f32, %y: f32) {\n%r = arith.scaleb %x, %y : f32, f32\n}");
+        assert!(c.has_error, "the exponent is an integer: {}", c.diagnostics);
+    }
+
+    #[test]
     fn the_extended_integer_ops_give_two_results() {
         let t = rt_math("%s, %o = arith.addui_extended %i, %j : i32, i1");
         assert!(t.contains("%s, %o = arith.addui_extended %i, %j : i32, i1"), "{t}");
@@ -3632,5 +3640,70 @@ mod aggregate_tests {
             "func.func @f(%a: f32) {{\n %w = union.make %a, x : {POINT}\n func.return\n}}"
         ));
         assert!(has_code(&c, "E051"), "{}", c.diagnostics);
+    }
+}
+
+mod control_extras {
+    use super::*;
+
+    #[test]
+    fn assert_func_constant_and_indirect_calls_print_as_written() {
+        let t = round_trip(
+            "func.func @add(%a: i32, %b: i32) -> i32 {\n %r = arith.addi %a, %b : i32\n func.return %r : i32\n}\n\
+             func.func @f(%x: i32, %ok: i1) -> i32 {\n cf.assert %ok, \"x must be positive\"\n \
+             %fn = func.constant @add : (i32, i32) -> i32\n %r = func.call_indirect %fn(%x, %x) : (i32, i32) -> i32\n func.return %r : i32\n}",
+        );
+        assert!(t.contains("cf.assert %ok, \"x must be positive\""), "{t}");
+        assert!(t.contains("%fn = func.constant @add : (i32, i32) -> (i32)"), "{t}");
+        assert!(t.contains("%r = func.call_indirect %fn(%x, %x) : (i32, i32) -> (i32)"), "{t}");
+    }
+
+    #[test]
+    fn an_indirect_call_has_the_arguments_its_type_says() {
+        let c = run("func.func @f(%x: i32, %g: (i32, i32) -> i32) -> i32 {\n %r = func.call_indirect %g(%x) : (i32, i32) -> i32\n func.return %r : i32\n}");
+        assert!(c.has_error, "{}", c.diagnostics);
+        let c = run("func.func @f(%x: i32, %ok: i32) {\n cf.assert %ok, \"m\"\n}");
+        assert!(c.has_error, "an assertion takes an i1: {}", c.diagnostics);
+    }
+}
+
+mod vector {
+    use super::*;
+
+    fn lanes(body: &str) -> String {
+        format!("func.func @f(%x: f32, %i: index, %a: vector<4xf32>, %b: vector<4xf32>, %n: i32) {{\n{body}\n}}")
+    }
+
+    #[test]
+    fn vector_ops_print_as_they_are_written() {
+        let t = round_trip(&lanes(
+            " %s = vector.splat %x : vector<4xf32>\n %r = vector.broadcast %x : f32 to vector<4xf32>\n %f = vector.fma %a, %b, %s : vector<4xf32>\n \
+             %e = vector.extractelement %f[%i] : vector<4xf32>\n %w = vector.insertelement %e, %r[%i] : vector<4xf32>\n \
+             %t = vector.reduction add, %w : vector<4xf32> into f32\n %m = vector.reduction maxnumf, %a : vector<4xf32> into f32",
+        ));
+        for needle in [
+            "%s = vector.splat %x : vector<4xf32>",
+            "%r = vector.broadcast %x : f32 to vector<4xf32>",
+            "%f = vector.fma %a, %b, %s : vector<4xf32>",
+            "%e = vector.extractelement %f[%i] : vector<4xf32>",
+            "%w = vector.insertelement %e, %r[%i] : vector<4xf32>",
+            "%t = vector.reduction add, %w : vector<4xf32> into f32",
+        ] {
+            assert!(t.contains(needle), "{needle}: {t}");
+        }
+    }
+
+    #[test]
+    fn the_lanes_and_the_scalar_must_agree() {
+        // a splat of an integer into a float vector
+        assert!(run(&lanes(" %s = vector.splat %n : vector<4xf32>")).has_error);
+        // a reduction gives the element type
+        assert!(run(&lanes(" %t = vector.reduction add, %a : vector<4xf32> into i32")).has_error);
+        // and has a kind it knows
+        assert!(run(&lanes(" %t = vector.reduction average, %a : vector<4xf32> into f32")).has_error);
+        // an element is picked by an index
+        assert!(run(&lanes(" %e = vector.extractelement %a[%n] : vector<4xf32>")).has_error);
+        // fma wants floats
+        assert!(run("func.func @f(%a: vector<4xi32>) {\n %r = vector.fma %a, %a, %a : vector<4xi32>\n}").has_error);
     }
 }

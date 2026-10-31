@@ -124,7 +124,22 @@ mul_extended! {
     (MULUI_EXTENDED, "arith.mului_extended"),
 }
 
+/// `%r = arith.scaleb %x, %e : f32, i32`: `x · 2ᵉ`.
+static SCALEB: OpSpec = OpSpec {
+    name: "arith.scaleb",
+    operands: &[
+        OperandSpec { name: "value", arity: Arity::One, constraint: Constraint::FloatLike, ty: TypeRule::Free },
+        OperandSpec { name: "exponent", arity: Arity::One, constraint: Constraint::IntLike, ty: TypeRule::Free },
+    ],
+    results: &[ResultSpec { name: "result", ty: TypeRule::Same("value"), constraint: Constraint::Any }],
+    format: "$value, $exponent attr-dict : type($value), type($exponent)",
+    flags: OpFlags::PURE,
+    hidden: &[],
+    type_attrs: &[],
+};
+
 pub(super) static ALL: &[&OpSpec] = &[
+    &SCALEB,
     &CEILDIVUI,
     &ADDUI_EXTENDED,
     &MULSI_EXTENDED,

@@ -1,0 +1,181 @@
+//! The `vector` dialect: operations on fixed-size vectors of scalars. Syntax follows MLIR, with the simplifications
+//! noted. Every op but `reduction` is described by a table.
+//!
+//! ```text
+//! %v = vector.splat %x : vector<4xf32>                         the scalar in every lane
+//! %v = vector.broadcast %x : f32 to vector<4xf32>              a scalar or a smaller vector in every position
+//! %r = vector.fma %a, %b, %c : vector<4xf32>                   a * b + c, rounded once
+//! %x = vector.extractelement %v[%i] : vector<4xf32>            (MLIR writes %i : index)
+//! %w = vector.insertelement %x, %v[%i] : vector<4xf32>
+//! %s = vector.reduction add, %v : vector<4xf32> into f32       (MLIR writes <add>)
+//! ```
+//!
+//! `reduction` kinds: add mul minui minsi maxui maxsi and or xor minnumf maxnumf minimumf maximumf.
+
+use crate::parser::{
+    cst::dialect::{CstParserResult, IrCstParser},
+    declarative::{Arity, Constraint, OpSpec, OperandSpec, ResultSpec, TypeRule},
+    ir::{
+        dialect::{dialect::IrDialect, match_rule::MatchRule},
+        flags::OpFlags,
+    },
+};
+
+const fn operand(name: &'static str, arity: Arity, constraint: Constraint, ty: TypeRule) -> OperandSpec {
+    OperandSpec { name, arity, constraint, ty }
+}
+
+/// `%v = vector.splat %x : vector<4xf32>`
+static SPLAT: OpSpec = OpSpec {
+    name: "vector.splat",
+    operands: &[operand("input", Arity::One, Constraint::Any, TypeRule::Element("result"))],
+    results: &[ResultSpec { name: "result", ty: TypeRule::Free, constraint: Constraint::Vector }],
+    format: "$input attr-dict : type($result)",
+    flags: OpFlags::PURE,
+    hidden: &[],
+    type_attrs: &[],
+};
+
+/// `%v = vector.broadcast %x : f32 to vector<4xf32>`
+static BROADCAST: OpSpec = OpSpec {
+    name: "vector.broadcast",
+    operands: &[operand("source", Arity::One, Constraint::Any, TypeRule::Free)],
+    results: &[ResultSpec { name: "result", ty: TypeRule::Free, constraint: Constraint::Vector }],
+    format: "$source attr-dict : type($source) to type($result)",
+    flags: OpFlags::PURE,
+    hidden: &[],
+    type_attrs: &[],
+};
+
+/// `%r = vector.fma %a, %b, %c : vector<4xf32>`
+static FMA: OpSpec = OpSpec {
+    name: "vector.fma",
+    operands: &[operand("operands", Arity::Exactly(3), Constraint::FloatLike, TypeRule::Free)],
+    results: &[ResultSpec { name: "result", ty: TypeRule::Same("operands"), constraint: Constraint::Any }],
+    format: "$operands attr-dict : type($operands)",
+    flags: OpFlags::PURE,
+    hidden: &[],
+    type_attrs: &[],
+};
+
+/// `%x = vector.extractelement %v[%i] : vector<4xf32>`
+static EXTRACTELEMENT: OpSpec = OpSpec {
+    name: "vector.extractelement",
+    operands: &[
+        operand("vector", Arity::One, Constraint::Vector, TypeRule::Free),
+        operand("position", Arity::One, Constraint::Index, TypeRule::Index),
+    ],
+    results: &[ResultSpec { name: "result", ty: TypeRule::Element("vector"), constraint: Constraint::Any }],
+    format: "$vector[$position] attr-dict : type($vector)",
+    flags: OpFlags::PURE,
+    hidden: &[],
+    type_attrs: &[],
+};
+
+/// `%w = vector.insertelement %x, %v[%i] : vector<4xf32>`
+static INSERTELEMENT: OpSpec = OpSpec {
+    name: "vector.insertelement",
+    operands: &[
+        operand("source", Arity::One, Constraint::Any, TypeRule::Element("dest")),
+        operand("dest", Arity::One, Constraint::Vector, TypeRule::Free),
+        operand("position", Arity::One, Constraint::Index, TypeRule::Index),
+    ],
+    results: &[ResultSpec { name: "result", ty: TypeRule::Same("dest"), constraint: Constraint::Any }],
+    format: "$source, $dest[$position] attr-dict : type($dest)",
+    flags: OpFlags::PURE,
+    hidden: &[],
+    type_attrs: &[],
+};
+
+static ALL: &[&OpSpec] = &[&SPLAT, &BROADCAST, &FMA, &EXTRACTELEMENT, &INSERTELEMENT];
+
+const NAMES: &[&str] = &["vector.splat", "vector.broadcast", "vector.fma", "vector.extractelement", "vector.insertelement", "vector.reduction"];
+
+pub(crate) const REDUCTIONS: &[&str] = &["add", "mul", "minui", "minsi", "maxui", "maxsi", "and", "or", "xor", "minnumf", "maxnumf", "minimumf", "maximumf"];
+
+fn find(name: &str) -> Option<&'static OpSpec> {
+    ALL.iter().copied().find(|s| s.name == name)
+}
+
+mod reduction;
+
+#[derive(Debug, Default)]
+pub struct VectorDialect;
+
+impl crate::parser::declarative::Declarative for VectorDialect {
+    fn spec(&self, name: &str) -> Option<&'static OpSpec> {
+        find(name)
+    }
+}
+
+impl IrDialect for VectorDialect {
+    fn name(&self) -> &'static str {
+        "vector"
+    }
+
+    fn op_spec(&self, name: &str) -> Option<&'static OpSpec> {
+        find(name)
+    }
+
+    fn match_rules(&self) -> &'static [MatchRule] {
+        &[MatchRule::Prefix("vector.")]
+    }
+
+    fn valid_ops(&self) -> &'static [&'static str] {
+        NAMES
+    }
+
+    fn op_flags(&self, name: &str) -> OpFlags {
+        if name == "vector.reduction" {
+            return OpFlags::PURE;
+        }
+        find(name).map_or(OpFlags::empty(), |s| s.flags)
+    }
+
+    fn as_cst_parser(&self) -> Option<&dyn IrCstParser> {
+        Some(self)
+    }
+
+    fn as_converter(&self) -> Option<&dyn crate::parser::convert::dialect::IrConverter> {
+        Some(self)
+    }
+
+    fn dump(
+        &self,
+        writer: &mut crate::parser::ir::dumper::Writer<'_>,
+        ctx: &crate::parser::ir::context::Context,
+        module: &crate::parser::ir::module::Module,
+        item: crate::parser::ir::dumper::DumpItem<'_>,
+    ) -> Option<std::fmt::Result> {
+        crate::parser::declarative::dump_item(writer, ctx, module, item, find).or_else(|| reduction::dump(writer, ctx, module, item))
+    }
+}
+
+impl IrCstParser for VectorDialect {
+    fn parse_op(&self, p: &mut crate::parser::cst::parser::Parser, name: &str) -> CstParserResult {
+        if name == "vector.reduction" {
+            return reduction::parse(p);
+        }
+        match find(name) {
+            Some(spec) => crate::parser::declarative::parse(p, spec),
+            None => CstParserResult::Skip,
+        }
+    }
+}
+
+impl crate::parser::convert::dialect::IrConverter for VectorDialect {
+    fn convert_op(&self, cx: &mut crate::parser::convert::dialect::OpConv<'_, '_>, name: &str) -> crate::parser::convert::dialect::ConvertResult {
+        use crate::parser::convert::dialect::ConvertResult;
+        if name == "vector.reduction" {
+            reduction::convert(cx);
+            return ConvertResult::Success;
+        }
+        match find(name) {
+            Some(spec) => {
+                crate::parser::declarative::convert(cx, spec);
+                ConvertResult::Success
+            }
+            None => ConvertResult::Skip,
+        }
+    }
+}

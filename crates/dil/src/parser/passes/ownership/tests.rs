@@ -1628,10 +1628,19 @@ fn a_chosen_region_moves_what_every_choice_moves() {
     let fill = format!("func.call @fill(%a) : ({BUF}) -> ()");
     let (report, ok) = check(&switch(&take, &take), "verify-ownership");
     assert!(ok, "{report}");
-    // one way keeps it: not freed on that way. `insert-drops` does not go into the regions of an op for an owner
-    // made outside it, so the front end writes that drop
+    // one way keeps it: nothing frees it on that way
     let (report, ok) = check(&switch(&take, &fill), "verify-ownership");
     assert!(!ok && report.contains("E169"), "{report}");
+    // `insert-drops` goes into the ways of the op: the one that keeps it frees it after its last use there
+    let (text, ok) = dropped(&switch(&take, &fill));
+    assert!(ok, "{text}");
+    assert_eq!(lines_with(&text, "memref.dealloc %a").len(), 1, "{text}");
+    let body = text.split("default {").nth(1).unwrap();
+    assert!(body.find("call @fill").unwrap() < body.find("dealloc %a").unwrap(), "{text}");
+    // a way that does not touch it drops it where the way begins
+    let (text, ok) = dropped(&switch(&take, ""));
+    assert!(ok, "{text}");
+    assert_eq!(lines_with(&text, "memref.dealloc %a").len(), 1, "{text}");
     let (report, ok) = check(&switch(&take, &format!("{fill}\n memref.dealloc %a : {BUF}")), "verify-ownership");
     assert!(ok, "{report}");
     // and used again after moving on every way

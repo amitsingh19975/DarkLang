@@ -12,6 +12,9 @@
 //! %s = tensor.extract_slice %t[%i, 0][4, %n][1, 2] : tensor<8x16xf32> to tensor<4x?xf32>
 //! %u = tensor.insert_slice %s into %t[%i, 0][4, %n][1, 2] : tensor<4x?xf32> into tensor<8x16xf32>
 //! %k = tensor.concat dim(0) %a, %b : (tensor<2x4xf32>, tensor<3x4xf32>) -> tensor<5x4xf32>
+//! %f = tensor.collapse_shape %t [[0, 1], [2]] : tensor<2x3x4xf32> into tensor<6x4xf32>
+//! %g = tensor.expand_shape %t [[0, 1], [2]] [2, 3, 4] : tensor<6x4xf32> into tensor<2x3x4xf32>
+//! %h = tensor.reshape %t(%shape) : (tensor<4x4xf32>, tensor<2xindex>) -> tensor<?x?xf32>
 //! ```
 //!
 //! Indices are `index`, one per dimension. `empty` is given one size per `?`.
@@ -47,6 +50,9 @@ pub(crate) const OPS: &[&str] = &[
     "tensor.extract_slice",
     "tensor.insert_slice",
     "tensor.concat",
+    "tensor.collapse_shape",
+    "tensor.expand_shape",
+    "tensor.reshape",
 ];
 
 impl IrDialect for TensorDialect {

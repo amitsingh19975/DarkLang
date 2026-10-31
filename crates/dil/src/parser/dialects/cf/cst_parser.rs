@@ -47,6 +47,12 @@ impl IrCstParser for CfDialect {
                     });
                 }
             }
+            // cf.assert %ok, "message"
+            "cf.assert" => {
+                p.value_use();
+                p.expect(Comma);
+                p.expect(StringLiteral);
+            }
             _ => return CstParserResult::Skip,
         }
         CstParserResult::Success

@@ -192,6 +192,51 @@ mod tests {
           %a = arith.addi %acc, %i : index\n scf.yield %a : index\n }\n\
         func.return %s : index\n}";
 
+    const PRELUDE: &str = "func.func private @alloc(index) -> ptr\nfunc.func private @free(ptr)\nfunc.func private @memcpy(ptr, ptr, index)\nfunc.func private @realloc(ptr, index) -> ptr\n";
+
+    #[test]
+    fn views_that_change_the_shape_are_descriptors_over_the_same_buffer() {
+        let (text, report, ok) = lowered(
+            &format!(
+                "{PRELUDE}func.func @f(%m: memref<?xf32> {{mut}}, %c: memref<2x3x4xf32> {{borrow}}, %e: memref<6x4xf32> {{borrow}}, %t: memref<4x8xf32> {{borrow}}, \
+                 %src: memref<4x4xf32> {{borrow}}, %shape: memref<2xindex> {{borrow}}, %bytes: memref<2048xi8> {{borrow}}, %n: index, %i: index, %v: f32) -> f32 {{\n \
+                 %r = memref.rank %m : memref<?xf32>\n \
+                 %a = memref.collapse_shape %c [[0, 1], [2]] : memref<2x3x4xf32> into memref<6x4xf32>\n \
+                 %b = memref.expand_shape %e [[0, 1], [2]] [2, 3, 4] : memref<6x4xf32> into memref<2x3x4xf32>\n \
+                 %d = memref.transpose %t [1, 0] : memref<4x8xf32> to memref<8x4xf32, strided<[1, 8]>>\n \
+                 %q = memref.reshape %src(%shape) : (memref<4x4xf32>, memref<2xindex>) -> memref<?x?xf32>\n \
+                 %k = memref.reinterpret_cast %m to offset: [0], sizes: [10, %n], strides: [%n, 1] : memref<?xf32> to memref<?x?xf32, strided<[?, 1]>>\n \
+                 %w = memref.view %bytes[%i][%n, %n] : memref<2048xi8> to memref<?x?xf32>\n \
+                 %z = memref.assume_alignment %m, 16 : memref<?xf32>\n memref.prefetch %m[%i], read, locality<3>, data : memref<?xf32>\n \
+                 %c0 = arith.constant 0 : index\n memref.store %v, %k[%c0, %c0] : memref<?x?xf32, strided<[?, 1]>>\n \
+                 %x = memref.load %d[%c0, %c0] : memref<8x4xf32, strided<[1, 8]>>\n func.return %x : f32\n}}"
+            ),
+            "lower, convert-memref-types, verify-structure, verify-types",
+        );
+        assert!(ok, "{report}\n{text}");
+        assert!(!text.contains("memref."), "{text}");
+        // a transpose steps the other way: the sizes and strides are those of the source in the order written
+        assert!(text.contains("struct.make"), "{text}");
+    }
+
+    #[test]
+    fn a_copy_between_views_is_a_loop_and_a_realloc_calls_the_allocator() {
+        let (text, report, ok) = lowered(
+            &format!(
+                "{PRELUDE}func.func @f(%t: memref<8x16xf32> {{borrow}}, %n: index) -> memref<?xf32> attributes {{res_attrs = [{{own}}]}} {{\n \
+                 %o = memref.alloc() : memref<4x8xf32>\n %w = memref.subview %t[0, 0][4, 8][1, 2] : memref<8x16xf32> to memref<4x8xf32, strided<[16, 2], offset: 0>>\n \
+                 memref.copy %w, %o : memref<4x8xf32, strided<[16, 2], offset: 0>> to memref<4x8xf32>\n memref.dealloc %o : memref<4x8xf32>\n \
+                 %a = memref.alloc(%n) : memref<?xf32>\n %g = memref.realloc %a(%n) : memref<?xf32> to memref<?xf32>\n func.return %g : memref<?xf32>\n}}"
+            ),
+            "lower, convert-memref-types, verify-structure, verify-types",
+        );
+        assert!(ok, "{report}\n{text}");
+        assert!(!text.contains("memref."), "{text}");
+        // the copy walks the elements; a contiguous copy would call memcpy
+        assert!(text.contains("arith.cmpi slt") && text.contains("ptr.load") && text.contains("ptr.store") && !text.contains("func.call @memcpy"), "{text}");
+        assert!(text.contains("func.call @realloc"), "{text}");
+    }
+
     #[test]
     fn execute_region_and_index_switch_become_blocks_and_a_switch() {
         let (text, report, ok) = lowered(

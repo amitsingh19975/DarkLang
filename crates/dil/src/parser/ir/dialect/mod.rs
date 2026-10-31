@@ -8,7 +8,7 @@ use crate::parser::dialects::{
     affine::AffineDialect, aggregate::AggregateDialect, arith::ArithDialect, asm::AsmDialect,
     builtin::BuiltinDialect, cf::CfDialect, func::FuncDialect, math::MathDialect, memref::MemrefDialect,
     ptr::PtrDialect, scf::ScfDialect, target::TargetDialect, tensor::TensorDialect,
-    typedef::TypeDialect, ub::UbDialect,
+    typedef::TypeDialect, ub::UbDialect, vector::VectorDialect,
 };
 
 use super::context::Context;
@@ -25,6 +25,7 @@ pub fn builtins() -> Vec<ArcDialect> {
         Arc::new(AsmDialect),
         Arc::new(ArithDialect),
         Arc::new(MathDialect),
+        Arc::new(VectorDialect),
         Arc::new(CfDialect),
         Arc::new(FuncDialect),
         Arc::new(ScfDialect),

@@ -64,6 +64,7 @@ pub fn structural(constraint: Constraint, ty: Option<&Type>) -> Option<bool> {
     Some(match constraint {
         Constraint::Ptr => ty.is_none() || matches!(ty, Some(Type::Ptr)),
         Constraint::Memref => ty.is_none() || matches!(ty, Some(Type::Memref { .. } | Type::Unranked { memref: true, .. })),
+        Constraint::Vector => ty.is_none() || matches!(ty, Some(Type::Vector { .. })),
         Constraint::Sized => sized,
         _ => return None,
     })
@@ -114,6 +115,7 @@ impl Constraint {
             Constraint::Index => "index",
             Constraint::Ptr => "ptr",
             Constraint::Memref => "a memref",
+            Constraint::Vector => "a vector",
             Constraint::Sized => "a type with a size",
         }
     }

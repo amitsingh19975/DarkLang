@@ -114,6 +114,7 @@ func.func @tiles(%a: memref<64xf32>, %n: index) {
 func.func private @alloc(index) -> ptr
 func.func private @free(ptr)
 func.func private @memcpy(ptr, ptr, index)
+func.func private @realloc(ptr, index) -> ptr
 
 // {own}: the callee takes the value and frees it. A destructor is only a function like this one.
 func.func @own_drop(%b: memref<?xi32> {own}) attributes {inline} {
@@ -676,22 +677,21 @@ func.func @pass_on(%t: tensor<?xf32>) -> tensor<?xf32> {
     func.return %t : tensor<?xf32>
 }
 
-// Slices and concat of tensors work through `bufferize` (see the pipeline above) but are commented out here:
-// they copy between strided views, and `--lower` copies only whole contiguous buffers (E161 on memref.copy).
-// Uncomment to try them with `--pipeline "verify-structure, verify-types, bufferize, verify-types, ownership"`.
-// // slices of a tensor: `rank` is the constant it is, a slice is copied out and a slice is copied in (in place
-// // when the destination is a buffer made here that nothing else uses), `concat` joins along one dimension
-// func.func @tensor_slices(%t: tensor<8x16xf32>, %i: index, %n: index) -> tensor<8x16xf32> {
-//     %r = tensor.rank %t : tensor<8x16xf32>
-//     %s = tensor.extract_slice %t[%i, 0][4, %n][1, 2] : tensor<8x16xf32> to tensor<4x?xf32>
-//     %u = tensor.insert_slice %s into %t[%i, 0][4, %n][1, 2] : tensor<4x?xf32> into tensor<8x16xf32>
-//     func.return %u : tensor<8x16xf32>
-// }
-//
-// func.func @tensor_join(%a: tensor<2x4xf32>, %b: tensor<3x4xf32>) -> tensor<5x4xf32> {
-//     %k = tensor.concat dim(0) %a, %b : (tensor<2x4xf32>, tensor<3x4xf32>) -> tensor<5x4xf32>
-//     func.return %k : tensor<5x4xf32>
-// }
+// Slices and concat of tensors go through `bufferize` (see the pipeline above): a slice is copied out of a view and
+// a slice is copied in through one. `--lower` writes those copies as loops over the elements.
+// slices of a tensor: `rank` is the constant it is, a slice is copied out and a slice is copied in (in place
+// when the destination is a buffer made here that nothing else uses), `concat` joins along one dimension
+func.func @tensor_slices(%t: tensor<8x16xf32>, %i: index, %n: index) -> tensor<8x16xf32> {
+    %r = tensor.rank %t : tensor<8x16xf32>
+    %s = tensor.extract_slice %t[%i, 0][4, %n][1, 2] : tensor<8x16xf32> to tensor<4x?xf32>
+    %u = tensor.insert_slice %s into %t[%i, 0][4, %n][1, 2] : tensor<4x?xf32> into tensor<8x16xf32>
+    func.return %u : tensor<8x16xf32>
+}
+
+func.func @tensor_join(%a: tensor<2x4xf32>, %b: tensor<3x4xf32>) -> tensor<5x4xf32> {
+    %k = tensor.concat dim(0) %a, %b : (tensor<2x4xf32>, tensor<3x4xf32>) -> tensor<5x4xf32>
+    func.return %k : tensor<5x4xf32>
+}
 
 // MARK: math
 
@@ -715,18 +715,29 @@ func.func @wide(%a: i32, %b: i32) -> i32 {
 }
 
 // MARK: more memref ops
-//
-// `rank`, `atomic_rmw`, `realloc`, `global`/`get_global`, `collapse_shape`, `expand_shape`, `transpose`, `reshape`,
-// `reinterpret_cast`, `view`, `assume_alignment` and `prefetch` check, print and take part in the ownership check
-// (a reshaped view borrows its buffer like a window; `realloc` consumes the old buffer), but `--lower` has no
-// form for them yet (E161). Uncomment to try, with `--check`:
+
+// `rank`, `realloc`, `collapse_shape`, `expand_shape`, `transpose`, `reshape`, `reinterpret_cast`, `view`,
+// `assume_alignment` and `prefetch` check, print, take part in the ownership check (a reshaped view borrows its
+// buffer like a window; `realloc` consumes the old buffer) and lower: a view is a descriptor of its own over the
+// same buffer, a `realloc` calls `@realloc`. `global`, `get_global` and `atomic_rmw` have no `--lower` form yet,
+// so they are not used below:
 //
 // memref.global @table {constant} : memref<2xf32> = dense<[1.0, 2.0]> : tensor<2xf32>
-// func.func @grow(%b: memref<?xf32> {own}, %n: index, %v: f32, %i: index) -> memref<?xf32> attributes {res_attrs = [{own}]} {
-//     %old = memref.atomic_rmw addf %v, %b[%i] : (f32, memref<?xf32>) -> f32
-//     %big = memref.realloc %b(%n) : memref<?xf32> to memref<?xf32>
-//     func.return %big : memref<?xf32>
-// }
+// %old = memref.atomic_rmw addf %v, %b[%i] : (f32, memref<?xf32>) -> f32
+func.func @grow(%b: memref<?xf32> {own}, %n: index) -> memref<?xf32> attributes {res_attrs = [{own}]} {
+    %big = memref.realloc %b(%n) : memref<?xf32> to memref<?xf32>
+    func.return %big : memref<?xf32>
+}
+
+func.func @reshapes(%c: memref<2x3x4xf32> {borrow}, %t: memref<4x8xf32> {borrow}) -> f32 {
+    %z = arith.constant 0 : index
+    %flat = memref.collapse_shape %c [[0, 1], [2]] : memref<2x3x4xf32> into memref<6x4xf32>
+    %tr = memref.transpose %t [1, 0] : memref<4x8xf32> to memref<8x4xf32, strided<[1, 8]>>
+    %a = memref.load %flat[%z, %z] : memref<6x4xf32>
+    %b = memref.load %tr[%z, %z] : memref<8x4xf32, strided<[1, 8]>>
+    %s = arith.addf %a, %b : f32
+    func.return %s : f32
+}
 
 // MARK: more structured control flow
 
@@ -781,4 +792,30 @@ func.func @scf_each(%m: memref<?x?xf32> {mut}, %n: index, %k: index, %v: f32) {
         memref.store %v, %m[%i, %j] : memref<?x?xf32>
     }
     func.return
+}
+
+// MARK: vectors, function values, assertions
+
+// `vector` ops work on fixed-size vectors (not lowered: a target decides how). `func.constant` makes a function a
+// value and `func.call_indirect` calls it; `cf.assert` traps with a message when its condition is false.
+func.func @lanes(%x: f32, %i: index, %a: vector<4xf32>, %b: vector<4xf32>) -> f32 {
+    %s = vector.splat %x : vector<4xf32>
+    %f = vector.fma %a, %b, %s : vector<4xf32>
+    %w = vector.insertelement %x, %f[%i] : vector<4xf32>
+    %r = vector.reduction add, %w : vector<4xf32> into f32
+    %e = vector.extractelement %w[%i] : vector<4xf32>
+    %t = arith.addf %r, %e : f32
+    func.return %t : f32
+}
+
+func.func @twice(%x: i32) -> i32 {
+    %y = arith.addi %x, %x : i32
+    func.return %y : i32
+}
+
+func.func @apply(%x: i32, %ok: i1) -> i32 {
+    cf.assert %ok, "x must be positive"
+    %g = func.constant @twice : (i32) -> i32
+    %r = func.call_indirect %g(%x) : (i32) -> i32
+    func.return %r : i32
 }

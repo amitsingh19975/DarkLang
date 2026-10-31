@@ -69,6 +69,13 @@ pub(super) struct DropPlan {
     pub(super) sites: std::cell::RefCell<Vec<Placement>>,
 }
 
+/// What the placing of one owner looks at: who uses what, where each op is, and the predecessors of each region's blocks.
+struct Scan<'s> {
+    users: &'s AHashMap<ValueId, Vec<OpId>>,
+    pos: &'s AHashMap<OpId, usize>,
+    preds: std::cell::RefCell<AHashMap<RegionId, AHashMap<BlockId, Vec<BlockId>>>>,
+}
+
 impl DropPlan {
     pub(super) fn new(drop_fns: AHashMap<TypeId, OpId>, manual: AHashSet<TypeId>) -> Self {
         DropPlan { drop_fns, manual, ..DropPlan::default() }
@@ -142,7 +149,7 @@ impl Checks<'_> {
                 pos.insert(op, i);
             }
         }
-        let mut preds: AHashMap<RegionId, AHashMap<BlockId, Vec<BlockId>>> = AHashMap::new();
+        let scan = Scan { users: &users, pos: &pos, preds: std::cell::RefCell::new(AHashMap::new()) };
 
         let mut placed: Vec<Placement> = Vec::new();
         for (v, how) in cands {
@@ -201,11 +208,39 @@ impl Checks<'_> {
                 }
             }
 
+            self.place_in(&scan, region, def_block, def_op, v, how, &dep, &mut placed);
+        }
+        let mut queries = plan.queries.borrow_mut();
+        for p in &placed {
+            queries.entry(p.anchor.op()).or_default().push(p.value);
+        }
+        plan.pending.borrow_mut().extend(placed);
+    }
+
+    /// Where `v` is dropped in `region`, where it is defined (`def_block`, by `def_op` or as an argument), or entered
+    /// from outside (the entry block of an arm).
+    #[allow(clippy::too_many_arguments)]
+    fn place_in(
+        &self,
+        scan: &Scan<'_>,
+        region: RegionId,
+        def_block: BlockId,
+        def_op: Option<OpId>,
+        v: ValueId,
+        how: How,
+        dep: &AHashSet<ValueId>,
+        placed: &mut Vec<Placement>,
+    ) {
+        let module = self.module;
             // the ops of this region that use them (an op with a region stands for what is in it)
             let climb = |op: OpId| -> Option<(BlockId, OpId)> {
                 let mut cur = op;
                 loop {
                     let b = module.op(cur).parent;
+                    // an op outside the region looked at: it is not one of its uses
+                    if !b.is_valid() {
+                        return None;
+                    }
                     let r = module.block(b).parent;
                     if r == region {
                         return Some((b, cur));
@@ -218,8 +253,8 @@ impl Checks<'_> {
                 }
             };
             let mut mentions: AHashMap<BlockId, Vec<OpId>> = AHashMap::new();
-            for &y in &dep {
-                for &op in users.get(&y).map_or(&[][..], |u| u.as_slice()) {
+            for &y in dep {
+                for &op in scan.users.get(&y).map_or(&[][..], |u| u.as_slice()) {
                     if let Some((b, top)) = climb(op) {
                         mentions.entry(b).or_default().push(top);
                     }
@@ -230,7 +265,7 @@ impl Checks<'_> {
                     mentions.entry(def_block).or_default().push(op);
                 }
             }
-            let region_preds = preds.entry(region).or_insert_with(|| {
+            let region_preds = scan.preds.borrow_mut().entry(region).or_insert_with(|| {
                 let mut map: AHashMap<BlockId, Vec<BlockId>> = AHashMap::new();
                 for &b in module.region(region).blocks.iter() {
                     let tail = module.block_tail(b);
@@ -241,7 +276,7 @@ impl Checks<'_> {
                     }
                 }
                 map
-            });
+            }).clone();
 
             // the blocks the owner has to be alive on entering
             let mut live_in: AHashSet<BlockId> = AHashSet::new();
@@ -267,7 +302,19 @@ impl Checks<'_> {
                 let live_out = tail.is_valid() && module.op(tail).successors.iter().any(|s| live_in.contains(&s.block));
                 let here = mentions.get(&b);
                 if !live_out {
-                    let last = here.and_then(|m| m.iter().copied().max_by_key(|o| pos.get(o).copied().unwrap_or(0)));
+                    let last = here.and_then(|m| m.iter().copied().max_by_key(|o| scan.pos.get(o).copied().unwrap_or(0)));
+                    // the last use is an op of which one region runs: the owner is dropped in each of them, where it is still owned
+                    if let Some(last) = last {
+                        let data = module.op(last);
+                        if matches!(module.get_string(data.name), "scf.execute_region" | "scf.index_switch") && !data.regions.is_empty() {
+                            for &arm in &data.regions {
+                                if let Some(&entry) = module.region(arm).blocks.first() {
+                                    self.place_in(scan, arm, entry, None, v, how, dep, placed);
+                                }
+                            }
+                            continue;
+                        }
+                    }
                     let anchor = match last {
                         Some(last) => {
                             let next = module.op(last).next;
@@ -301,12 +348,6 @@ impl Checks<'_> {
                     }
                 }
             }
-        }
-        let mut queries = plan.queries.borrow_mut();
-        for p in &placed {
-            queries.entry(p.anchor.op()).or_default().push(p.value);
-        }
-        plan.pending.borrow_mut().extend(placed);
     }
 
     /// Keeps the drops the dataflow found the owner surely owned at.

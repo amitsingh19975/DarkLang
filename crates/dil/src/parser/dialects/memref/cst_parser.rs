@@ -217,37 +217,7 @@ impl IrCstParser for MemrefDialect {
 }
 
 /// `: S to D`
-/// `[[0, 1], [2]]`: groups of dimensions.
-fn parse_reassociation(p: &mut Parser) {
-    let outer = p.start();
-    if p.expect(LBracket) {
-        p.delimited(RBracket, Some(Comma), |p| {
-            let group = p.start();
-            if p.expect(LBracket) {
-                p.delimited(RBracket, Some(Comma), |p| {
-                    p.attr_value_untyped();
-                });
-            }
-            group.complete(p, NodeKind::ExprList);
-        });
-    }
-    outer.complete(p, NodeKind::ExprList);
-}
-
-/// `[1, 0]` or `[2, %n, 4]`: a value or an integer each.
-fn parse_flat_list(p: &mut Parser) {
-    let list = p.start();
-    if p.expect(LBracket) {
-        p.delimited(RBracket, Some(Comma), |p| {
-            if p.at(Percentage) {
-                p.value_use();
-            } else {
-                p.attr_value_untyped();
-            }
-        });
-    }
-    list.complete(p, NodeKind::ExprList);
-}
+use crate::parser::dialects::shaped::{parse_flat_list, parse_reassociation};
 
 fn cast_sign(p: &mut Parser) {
     let m = p.start();

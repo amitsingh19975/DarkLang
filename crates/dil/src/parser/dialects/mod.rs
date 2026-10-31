@@ -14,3 +14,4 @@ pub mod target;
 pub mod tensor;
 pub mod typedef;
 pub mod ub;
+pub mod vector;

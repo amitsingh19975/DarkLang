@@ -153,6 +153,9 @@ owner and is left as it is.
 * **Where.** After the last use of the owner and of everything made from it (views, structs they are in,
   memory they are stored in). Where a path leaves that range along an edge, on the edge (a block of its
   own when the branch has two ways). At the same place the value made last is dropped first.
+* **Regions.** An owner whose last use is an op of which one region runs (`scf.execute_region`, `scf.index_switch`) is
+  dropped inside each region, where it is still owned: after its last use there, or where the region begins if
+  the region does not touch it.
 * **How.** `memref.dealloc` for a `memref`; for any other type the function marked `attributes {drop}`
   that takes it as `{own}` and returns nothing (`func.func private @close(!res.fd {own}) attributes {drop}`).
   One such function per type (`E171` otherwise), and it must be in the same module as its caller. A type

@@ -26,6 +26,24 @@ pub(super) fn dump(
     match module.get_string(op.name) {
         "func.func" => function(w, ctx, module, op),
         "func.call" => call(w, ctx, module, op),
+        "func.constant" if op.results.len() == 1 => Some((|| {
+            w.write_str("func.constant ")?;
+            if let Some(value) = attr(ctx, module, op, "value") {
+                w.write_attr_value(ctx, module, value, false)?;
+            }
+            w.write_str(" : ")?;
+            w.write_type(ctx, module, module.value(op.results[0].0).ty)
+        })()),
+        "func.call_indirect" if !op.operands.is_empty() => Some((|| {
+            w.write_str("func.call_indirect ")?;
+            w.write_uses(module, &op.operands[0..1])?;
+            w.write_str("(")?;
+            w.write_uses(module, &op.operands[1..])?;
+            w.write_str(")")?;
+            w.write_extra_attrs(ctx, module, op.attrs, &[], " ")?;
+            w.write_str(" : ")?;
+            w.write_type(ctx, module, module.value(op.operands[0].value).ty)
+        })()),
         "func.return" if op.results.is_empty() => Some(ret(w, ctx, module, op)),
         _ => None,
     }
