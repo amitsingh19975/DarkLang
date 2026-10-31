@@ -9,8 +9,9 @@ built; this is why they are these rules, and the plan.
 1. **The IR is explicit.** No hidden allocation, copy, reference count or destructor call. A move, a
    lend, a drop and a leak are each visible in the text.
 2. **The front end owns policy; the IR proves it.** The front end decides when a value dies and
-   inserts the drops. The IR verifies that every owner was freed, moved or leaked on purpose, and that
-   no view outlived or got in the way of what it views. Nothing here inserts or removes an op.
+   writes the drops it cares about (a struct's destructor, an order that matters). `insert-drops` adds the
+   rest, at the last use, and the IR verifies that every owner was freed, moved or leaked on purpose, and
+   that no view outlived or got in the way of what it views. The verifier itself inserts and removes nothing.
 3. **Few concepts, written down where a reader looks.** Ownership is attributes on parameters, results
    and a handful of ops. It adds no type to the type system and no inference to the checker.
 4. **Local to a function, contracts at the edges.** A body is checked against its own signature. A call is
@@ -137,11 +138,31 @@ non-generic code before it. A generic body's own check covers the values whose t
   for a buffer). The same use-after-move, leak and struct-leaf rules apply. The resource is a type name,
   not a registration, so there is no state outside the module to keep consistent.
 
+## Dropping
+
+`insert-drops` runs before `verify-ownership` in every standard pipeline. It runs the verifier's own
+dataflow, so it drops only what is surely owned and never what a path moved; a drop already written
+consumes the owner and is left as it is.
+
+* **Where.** After the last use of the owner and of everything made from it (views, structs they are in,
+  memory they are stored in). Where a path leaves that range along an edge, on the edge (a block of its
+  own when the branch has two ways). At the same place the value made last is dropped first.
+* **How.** `memref.dealloc` for a `memref`; for any other type the function marked `attributes {drop}`
+  that takes it as `{own}` and returns nothing (`func.func private @close(!res.fd {own}) attributes {drop}`).
+  One such function per type (`E171` otherwise), and it must be in the same module as its caller. A type
+  with none is not dropped, and a missing drop is `E169`.
+* **Checked by** the fuzz: clean programs with their frees removed get them back, are accepted, and the
+  interpreter finds nothing wrong (12,616 of 12,616).
+
 ## Not doing
 
 * Ownership in types or inferred regions (see above): they bring a solver and casts for little gain here.
 * Explicit borrow scopes (Swift): more IR for the front end to emit, and the fuzz already holds the
   inferred form.
 * Runtime ownership flags (MLIR bufferization): the IR is static; what cannot be proven is rejected.
-* A pass that inserts drops: the front end does, per the policy above. If one is written, it runs before
-  the verifier and the verifier proves its output.
+* Drops of structs, unions and memory that holds owners: a struct has no identity, so no destructor can
+  attach to it, and unpacking it would skip the front end's. The front end writes those; the verifier
+  reports (`E169`) the ones it forgets.
+* Run-time drop flags for a drop that cannot be placed on one path (MLIR's ownership indicator). A drop is
+  put on the path that needs it (its own block on an edge). A flag would need a trusted op the verifier
+  cannot prove; it is built only for a case the fuzz shows needs it.

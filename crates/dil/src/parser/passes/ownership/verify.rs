@@ -10,11 +10,15 @@ pub(super) struct Checks<'a> {
     pub(super) leaks: bool,
     /// What the check made of each value, as text, when it is asked to say.
     pub(super) explain: Option<std::cell::RefCell<String>>,
+    /// When the pass is `insert-drops`: what it plans, and what it asks the dataflow.
+    pub(super) drops: Option<DropPlan>,
 }
 
 impl Pass for OwnershipVerifyPass {
     fn name(&self) -> &'static str {
-        if self.explain {
+        if self.drops {
+            if self.instances { "insert-drops-instances" } else { "insert-drops" }
+        } else if self.explain {
             "explain-ownership"
         } else if self.instances {
             "verify-ownership-instances"
@@ -24,11 +28,11 @@ impl Pass for OwnershipVerifyPass {
     }
 
     fn effect(&self) -> Effect {
-        Effect::ReadOnly
+        if self.drops { Effect::Mutates } else { Effect::ReadOnly }
     }
 
     fn fork(&self) -> Option<Box<dyn Pass>> {
-        Some(Box::new(*self))
+        (!self.drops).then(|| Box::new(*self) as Box<dyn Pass>)
     }
 
     fn run(&mut self, cx: &mut PassCx<'_>, target: OpId) -> PassResult {
@@ -159,11 +163,38 @@ impl Pass for OwnershipVerifyPass {
             }
         }
 
-        let checks = Checks { module, ctx, sigs, symbols, leaks: self.leaks, explain: self.explain.then(std::cell::RefCell::default) };
+        // the function that drops a type: it takes one owned value and returns nothing
+        let mut drop_fns: AHashMap<TypeId, OpId> = AHashMap::new();
+        for &f in functions.iter().filter(|f| m.attr(**f, "drop").is_some()) {
+            let Some(AttrValue::Type(ty, _)) = m.attr(f, "function_type") else { continue };
+            let Some(Type::Func(sig)) = ctx.get_type(ty.base()) else { continue };
+            let mut ignored = Vec::new();
+            let params = declared(module, ctx, m.attr(f, "arg_attrs"), sig.inputs.len(), &mut ignored);
+            if sig.inputs.len() != 1 || !sig.outputs.is_empty() || params.first().and_then(|d| d.whole) != Some(Mode::Own) {
+                found.push(rep::Report { kind: rep::Kind::BadMode(rep::BadMode::BadDrop), primary: PassLoc::Op(f), labels: Vec::new() });
+            } else if drop_fns.insert(sig.inputs[0].base(), f).is_some() {
+                found.push(rep::Report { kind: rep::Kind::BadMode(rep::BadMode::DuplicateDrop), primary: PassLoc::Op(f), labels: Vec::new() });
+            }
+        }
+        let drops = self.drops.then(|| DropPlan::new(drop_fns.clone()));
+        let checks = Checks { module, ctx, sigs, symbols, leaks: self.leaks, explain: self.explain.then(std::cell::RefCell::default), drops };
         // every function's modes are known to a call; the bodies checked are all of them, or the instances
         let wanted: AHashSet<OpId> = if self.instances { module.instances.iter().copied().collect() } else { AHashSet::new() };
         for &f in functions.iter().filter(|f| !self.instances || wanted.contains(f)) {
             checks.function(f, &mut found);
+        }
+        if self.drops {
+            let sites = checks.drops.as_ref().map(|p| p.sites.take()).unwrap_or_default();
+            drop(checks);
+            if sites.is_empty() {
+                return Ok(());
+            }
+            let ctx = cx.ctx_shared();
+            let mut ed = cx.edit()?;
+            let count = insert(&mut ed, ctx, sites);
+            drop(ed);
+            cx.stat("dropped", count as u64);
+            return Ok(());
         }
         let explained = checks.explain.map(|t| t.into_inner());
         let failed = !found.is_empty();

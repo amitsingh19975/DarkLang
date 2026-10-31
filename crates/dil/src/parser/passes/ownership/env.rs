@@ -52,6 +52,9 @@ impl Env<'_, '_> {
     /// What `op` does to the state; what it does wrong goes to `out`.
     pub(super) fn step(&self, op: OpId, st: &mut State, out: &mut Vec<rep::Report>) {
         let c = self.checks;
+        if let Some(plan) = &c.drops {
+            plan.observe(op, st);
+        }
         if st.holding.is_empty() {
             self.holding_at.borrow_mut().remove(&op);
         } else {

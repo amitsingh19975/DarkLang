@@ -791,6 +791,7 @@ impl Checks<'_> {
                 start.holding.insert(*v, held.iter().map(|(_, l)| l.clone()).collect());
             }
         }
+        self.plan_drops(f, &kinds);
         let env = Env { checks: self, holding_at: std::cell::RefCell::new(AHashMap::new()), params: &module.block(entry).args, kinds: &kinds, leaves: &leaves, loans: &loans, origin: &origin, sig: &sig };
         let run = env.run_cfg(&blocks, &start, Some(out));
         // a block that takes an owned value must be given one on every path into it
@@ -809,6 +810,7 @@ impl Checks<'_> {
                 }
             }
         }
+        self.settle_drops();
         let holding_at = env.holding_at.take();
         self.check_loans(&blocks, &kinds, &loans, &parent, &origin, &sig, &module.block(entry).args, &holding_at, out);
     }
