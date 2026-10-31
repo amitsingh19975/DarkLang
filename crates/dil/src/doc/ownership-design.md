@@ -123,7 +123,7 @@ non-generic code before it. A generic body's own check covers the values whose t
 3. **Tooling.** *Done.* `explain-ownership`, `audit-ownership`.
 4. **Wider comparison.** *Done.* The generator and the interpreter learned windows, array elements,
    per-field modes, `iter_args`, `while`, `{alias}` and `{unchecked}`; each bug found is pinned as a test.
-5. **Maintainability.** *Open.* `ownership.rs` is split by concern: modes and signatures, places and paths,
+5. **Maintainability.** *Done.* `ownership/` is split by concern: modes and signatures, places and paths,
    the state and slots, loans, regions, reports.
 
 ## Not doing
