@@ -638,8 +638,8 @@ pub mod diganostic_error {
         };
         OwnershipLeak("E169", name: &str) {
             msg: [code(name) " is owned and a path ends without consuming it"]
-            , help: ["the owner's lifetime ends at this return, and nothing freed " code(name) ": the buffer is leaked"
-                     "\nfree it with " code("memref.dealloc") ", pass it to an " code("{own}") " parameter, or return it as " code("{own}")]
+            , help: ["the owner's lifetime ends at this return, and nothing freed " code(name) ": it is leaked"
+                     "\nfree it with " code("memref.dealloc") " (or the function that releases a resource), pass it to an " code("{own}") " parameter, or return it as " code("{own}")]
             , class: User
         };
         StackEscapes("E173", name: &str, action: &str) {

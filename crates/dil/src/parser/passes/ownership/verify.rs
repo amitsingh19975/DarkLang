@@ -67,8 +67,8 @@ impl Pass for OwnershipVerifyPass {
                 // a type parameter may be a buffer: that is known when there is an instance
                 let open = mentions_generic(ctx, *ty, 0);
                 let fits = match d.whole {
-                    Some(Mode::Out) => ownable(ctx, ty.base()) || open,
-                    Some(_) => ownable(ctx, ty.base()) || holds(module, ctx, ty.base()) || open,
+                    Some(Mode::Out) => ownable(module, ctx, ty.base()) || open,
+                    Some(_) => ownable(module, ctx, ty.base()) || holds(module, ctx, ty.base()) || open,
                     None => true,
                 };
                 if !fits {

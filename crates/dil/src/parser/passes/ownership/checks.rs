@@ -163,7 +163,7 @@ impl Checks<'_> {
             }
             let pm = sig.and_then(|s| s.params.get(j).copied().flatten());
             let vty = module.value(u.value).ty;
-            if matches!(pm, Some(Mode::Own | Mode::Out | Mode::Alias)) || !(ownable(self.ctx, vty.base()) || holds(module, self.ctx, vty)) {
+            if matches!(pm, Some(Mode::Own | Mode::Out | Mode::Alias)) || !(ownable(self.module, self.ctx, vty.base()) || holds(module, self.ctx, vty)) {
                 continue;
             }
             let exclusive = pm == Some(Mode::Mut) && result_mut;
@@ -194,7 +194,7 @@ impl Checks<'_> {
 
     /// A memory that holds a buffer or a struct of them: a slot, or an array of them.
     pub(super) fn container_of_buffers(&self, ty: TypeId) -> bool {
-        matches!(self.ctx.get_type(ty.base()), Some(Type::Memref { elem, .. }) if ownable(self.ctx, elem.base()) || holds(self.module, self.ctx, *elem))
+        matches!(self.ctx.get_type(ty.base()), Some(Type::Memref { elem, .. }) if ownable(self.module, self.ctx, elem.base()) || holds(self.module, self.ctx, *elem))
     }
 
     /// The text of an element index: `[1,2]` when every index is a constant, `[*]` when one is only
@@ -213,7 +213,7 @@ impl Checks<'_> {
     pub(super) fn slot_of(&self, container: ValueId, indices: &[ValueId]) -> Option<Slot> {
         let module = self.module;
         let Some(Type::Memref { elem, dims, .. }) = self.ctx.get_type(module.value(container).ty.base()) else { return None };
-        if dims.len() != indices.len() || !(ownable(self.ctx, elem.base()) || holds(module, self.ctx, *elem)) {
+        if dims.len() != indices.len() || !(ownable(self.module, self.ctx, elem.base()) || holds(module, self.ctx, *elem)) {
             return None;
         }
         let (root, mut path) = place_of(module, self.ctx, container);
@@ -232,7 +232,7 @@ impl Checks<'_> {
     pub(super) fn container_keys(&self, r: ValueId) -> Option<(ValueId, Vec<String>)> {
         let module = self.module;
         let Some(Type::Memref { elem, dims, .. }) = self.ctx.get_type(module.value(r).ty.base()) else { return None };
-        if !(ownable(self.ctx, elem.base()) || holds(module, self.ctx, *elem)) {
+        if !(ownable(self.module, self.ctx, elem.base()) || holds(module, self.ctx, *elem)) {
             return None;
         }
         let leaves = self.slot_leaves(*elem);
@@ -420,7 +420,7 @@ impl Checks<'_> {
             Some(Mode::Own) => rep::Origin::Taken { from, field: field.to_owned() },
             _ => rep::Origin::Extracted { from, field: field.to_owned(), mode: k.label() },
         };
-        if ownable(self.ctx, self.module.value(r).ty.base()) {
+        if ownable(self.module, self.ctx, self.module.value(r).ty.base()) {
             if let Some(k) = collapse(&parts) {
                 flow.kind(r, k, PassLoc::Op(op), why(k));
             }
@@ -691,17 +691,17 @@ impl Checks<'_> {
                                     .map(|(_, l)| l.clone())
                                     .collect()
                             };
-                            let paths: Vec<String> = if ownable(self.ctx, rty.base()) {
+                            let paths: Vec<String> = if ownable(self.module, self.ctx, rty.base()) {
                                 vec![String::new()]
                             } else if holds(module, self.ctx, rty) {
                                 self.slot_leaves(rty)
                             } else {
                                 continue;
                             };
-                            if ownable(self.ctx, rty.base()) || kind == Kind::Owned {
+                            if ownable(self.module, self.ctx, rty.base()) || kind == Kind::Owned {
                                 flow.kind(r, kind, PassLoc::Op(op), why.clone());
                             }
-                            if !ownable(self.ctx, rty.base()) {
+                            if !ownable(self.module, self.ctx, rty.base()) {
                                 flow.kind(r, kind, PassLoc::Op(op), why);
                                 flow.set_leaves(r, paths.iter().map(|p| (p.clone(), kind)).collect());
                             }

@@ -9,12 +9,19 @@ pub(super) fn mentions_generic(ctx: &Context, ty: TypeId, depth: u32) -> bool {
     }
 }
 
-/// A type that has an owner: a `memref` or a `ptr`.
-pub(super) fn ownable(ctx: &Context, ty: TypeId) -> bool {
-    matches!(
-        ctx.get_type(ty),
-        Some(Type::Memref { .. } | Type::Unranked { memref: true, .. } | Type::Ptr)
-    )
+/// A type that has an owner: a `memref`, a `ptr`, or a resource (`!res.fd`: an opaque handle that some
+/// function releases; the program says which by taking it as `{own}`).
+pub(super) fn ownable(module: &Module, ctx: &Context, ty: TypeId) -> bool {
+    match ctx.get_type(ty) {
+        Some(Type::Memref { .. } | Type::Unranked { memref: true, .. } | Type::Ptr) => true,
+        Some(Type::Dialect { kind, .. }) => is_resource(module.get_string(*kind)),
+        _ => false,
+    }
+}
+
+/// A resource type is spelled `!res.name`.
+pub(super) fn is_resource(kind: &str) -> bool {
+    kind.starts_with("res.")
 }
 
 /// The one leaf of a union: only the front end knows which member is live.
@@ -40,7 +47,7 @@ pub(super) fn fields_of(module: &Module, ctx: &Context, ty: TypeId) -> Option<(A
 
 /// The paths of the buffers a type holds, below `prefix`.
 pub(super) fn leaf_paths(module: &Module, ctx: &Context, ty: TypeId, prefix: &str, out: &mut Vec<String>, depth: u32) {
-    if ownable(ctx, ty.base()) {
+    if ownable(module, ctx, ty.base()) {
         out.push(prefix.to_owned());
         return;
     }

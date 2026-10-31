@@ -126,6 +126,17 @@ non-generic code before it. A generic body's own check covers the values whose t
 5. **Maintainability.** *Done.* `ownership/` is split by concern: modes and signatures, places and paths,
    the state and slots, loans, regions, reports.
 
+## Other types
+
+* **Tensors** are values with no identity: nothing to own. Ownership begins at bufferization, which makes
+  `memref`s, and the verifier runs after it.
+* **Custom types** made of `struct`, `union`, `memref` and `ptr` are tracked field by field (leaves).
+* **Resources** (`!res.name`: a file, a socket, a device buffer) are opaque handles with no `memref` inside.
+  A type spelled `!res.…` is ownable: it is made by a call with an `{own}` result, lent with `{borrow}` /
+  `{mut}`, and released by any function that takes it as `{own}` (the front end names the destructor, as
+  for a buffer). The same use-after-move, leak and struct-leaf rules apply. The resource is a type name,
+  not a registration, so there is no state outside the module to keep consistent.
+
 ## Not doing
 
 * Ownership in types or inferred regions (see above): they bring a solver and casts for little gain here.

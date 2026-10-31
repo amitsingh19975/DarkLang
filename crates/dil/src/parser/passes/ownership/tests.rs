@@ -1357,3 +1357,52 @@ fn code_with_no_mode_is_not_looked_at() {
     let (report, ok) = check("func.func @f(%b: memref<4xi32>) {\n memref.dealloc %b : memref<4xi32>\n memref.dealloc %b : memref<4xi32>\n func.return\n}", "verify-ownership");
     assert!(ok, "{report}");
 }
+
+const RES: &str = "func.func private @open() -> !res.fd attributes {res_attrs = [{own}]}\n\
+    func.func private @close(!res.fd {own})\n\
+    func.func private @read(!res.fd {borrow}) -> i32\n\
+    func.func private @seek(!res.fd {mut})\n";
+
+#[test]
+fn a_resource_is_owned_lent_and_released_like_a_buffer() {
+    let run = |body: &str| format!("{RES}func.func @f() {{\n %f = func.call @open() : () -> !res.fd\n {body}\n func.return\n}}");
+    let good = "%r = func.call @read(%f) : (!res.fd) -> i32\n func.call @seek(%f) : (!res.fd) -> ()\n func.call @close(%f) : (!res.fd) -> ()";
+    let (report, passed) = check(&run(good), "verify-ownership");
+    assert!(passed, "{report}");
+    // nothing releases it
+    let (report, passed) = check(&run("%r = func.call @read(%f) : (!res.fd) -> i32"), "verify-ownership");
+    assert!(!passed && report.contains("E169"), "{report}");
+    // released twice
+    let (report, passed) = check(&run("func.call @close(%f) : (!res.fd) -> ()\n func.call @close(%f) : (!res.fd) -> ()"), "verify-ownership");
+    assert!(!passed && report.contains("E163"), "{report}");
+    // used after it was released
+    let (report, passed) = check(&run("func.call @close(%f) : (!res.fd) -> ()\n %r = func.call @read(%f) : (!res.fd) -> i32"), "verify-ownership");
+    assert!(!passed && report.contains("E163"), "{report}");
+}
+
+#[test]
+fn a_resource_in_a_struct_is_tracked_field_by_field() {
+    let st = "struct<f: !res.fd, b: memref<?xi32>>";
+    let src = |tail: &str| {
+        format!(
+            "{RES}func.func @f(%n: index) {{\n %f = func.call @open() : () -> !res.fd\n %b = memref.alloc(%n) : memref<?xi32>\n \
+             %s = struct.make %f, %b : {st}\n {tail}\n func.return\n}}"
+        )
+    };
+    let (report, passed) = check(
+        &src(&format!("%f2, %b2 = struct.unpack %s : {st}\n func.call @close(%f2) : (!res.fd) -> ()\n memref.dealloc %b2 : memref<?xi32>")),
+        "verify-ownership",
+    );
+    assert!(passed, "{report}");
+    // the buffer is freed and the handle is forgotten inside the struct
+    let (report, passed) = check(&src(&format!("%b2 = struct.extract %s, b {{own}} : {st}\n memref.dealloc %b2 : memref<?xi32>")), "verify-ownership");
+    assert!(!passed && report.contains("E169"), "{report}");
+}
+
+#[test]
+fn only_resources_and_buffers_take_a_mode() {
+    let (report, passed) = check("func.func private @f(!other.fd {own})", "verify-ownership");
+    assert!(!passed && report.contains("E171"), "{report}");
+    let (report, passed) = check("func.func private @f(!res.fd {own})", "verify-ownership");
+    assert!(passed, "{report}");
+}

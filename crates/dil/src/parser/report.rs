@@ -745,7 +745,7 @@ pub fn render_default(cx: &MapCx<'_>, report: &Report) -> Rendered {
         Kind::Raw(diag) => diag.clone(),
         Kind::BadMode(bad) => BadOwnershipMode::diag(&match bad {
             BadMode::Both(a, b) => format!("both {{{a}}} and {{{b}}}"),
-            BadMode::NotOwnable => "a mode on a type that is not a memref or a ptr".to_owned(),
+            BadMode::NotOwnable => "a mode on a type that is not a memref, a ptr or a resource (!res.name)".to_owned(),
             BadMode::NoSuchField(f) => format!("the field {f} is not one that holds a buffer"),
             BadMode::DuplicateRegion(n) => format!("two parameters are the region {n}"),
             BadMode::UnknownRegion(n) => format!("no parameter is the region {n}"),

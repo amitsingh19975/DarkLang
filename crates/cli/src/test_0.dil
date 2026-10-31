@@ -534,3 +534,78 @@ func.func @one_each(%n: index) {
 //     memref.dealloc %m : memref<memref<?xi32>>
 //     func.return
 // }
+
+// MARK: regions, holds, escape hatches
+
+// `region = "a"` names the memory a parameter is. A result (or a struct, or a slot) that `holds` it is
+// a view of that memory: the caller may not free or change `%b` while the view is used, and the
+// function can return nothing else.
+func.func @region_pick(%b: memref<?xi32> {mut, region = "a"}) -> memref<?xi32>
+    attributes {res_attrs = [{mut, holds = ["a"]}]} {
+    func.return %b : memref<?xi32>
+}
+
+func.func @region_use(%n: index, %x: i32, %i: index) -> i32 {
+    %b = memref.alloc(%n) : memref<?xi32>
+    %v = func.call @region_pick(%b) : (memref<?xi32>) -> memref<?xi32>
+    func.call @own_fill(%v, %i, %x) : (memref<?xi32>, index, i32) -> ()
+    %r = func.call @own_peek(%v, %i) : (memref<?xi32>, index) -> i32
+    // the view is dead: %b may be freed
+    memref.dealloc %b : memref<?xi32>
+    func.return %r : i32
+}
+
+// uncomment for E176: %b is freed while the view of it is used after
+// func.func @bad_region_free(%n: index, %i: index) -> i32 {
+//     %b = memref.alloc(%n) : memref<?xi32>
+//     %v = func.call @region_pick(%b) : (memref<?xi32>) -> memref<?xi32>
+//     memref.dealloc %b : memref<?xi32>
+//     %r = func.call @own_peek(%v, %i) : (memref<?xi32>, index) -> i32
+//     func.return %r : i32
+// }
+
+// uncomment for E178: a result that holds `a` returns a view of something else
+// func.func @bad_region_return(%b: memref<?xi32> {mut, region = "a"}, %c: memref<?xi32> {mut}) -> memref<?xi32>
+//     attributes {res_attrs = [{mut, holds = ["a"]}]} {
+//     func.return %c : memref<?xi32>
+// }
+
+// {alias}: may be the same memory as another argument. Read and written, never freed, and one
+// buffer can be passed twice without E166.
+func.func private @alias_touch(memref<?xi32> {alias}, memref<?xi32> {alias})
+
+func.func @alias_use(%n: index) {
+    %b = memref.alloc(%n) : memref<?xi32>
+    func.call @alias_touch(%b, %b) : (memref<?xi32>, memref<?xi32>) -> ()
+    memref.dealloc %b : memref<?xi32>
+    func.return
+}
+
+// {unchecked}: the program says it knows better. What the op moves is moved; none of its operands is
+// checked. `audit-ownership` lists every such place.
+//   cargo run -- --pipeline "verify-ownership, audit-ownership" ./crates/cli/src/test_0.dil
+func.func @unchecked_free(%b: memref<?xi32> {own}) {
+    memref.dealloc %b {unchecked} : memref<?xi32>
+    func.return
+}
+
+// MARK: resources
+
+// `!res.name` is an opaque handle (a file, a socket, a GPU buffer) that some function releases. It is
+// owned, lent and moved like a buffer; the releasing function is any function that takes it as {own}.
+func.func private @open(index) -> !res.fd attributes {res_attrs = [{own}]}
+func.func private @close(!res.fd {own})
+func.func private @read_byte(!res.fd {mut}) -> i32
+
+func.func @resource_use(%path: index) -> i32 {
+    %f = func.call @open(%path) : (index) -> !res.fd
+    %b = func.call @read_byte(%f) : (!res.fd) -> i32
+    func.call @close(%f) : (!res.fd) -> ()
+    func.return %b : i32
+}
+
+// uncomment for E169: nothing closes %f
+// func.func @bad_resource_leak(%path: index) {
+//     %f = func.call @open(%path) : (index) -> !res.fd
+//     func.return
+// }
