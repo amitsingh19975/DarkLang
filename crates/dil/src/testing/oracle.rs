@@ -108,6 +108,9 @@ struct Machine<'a> {
     t: usize,
     depth: usize,
     steps: usize,
+    /// When set, a branch goes the way this stream says each time it is run, whatever its condition is.
+    stream: Option<u64>,
+    branches: u64,
 }
 
 type Env = AHashMap<ValueId, V>;
@@ -126,6 +129,8 @@ impl<'a> Machine<'a> {
             t: 0,
             depth: 0,
             steps: 0,
+            stream: None,
+            branches: 0,
         }
     }
 
@@ -157,6 +162,47 @@ impl<'a> Machine<'a> {
         let Some(AttrValue::List(items, _)) = self.m.attr(f, "arg_attrs") else { return Vec::new() };
         let Some(AttrValue::Dict(entries, _)) = items.get(i) else { return Vec::new() };
         self.dict_names(entries, key)
+    }
+
+    /// `holds` of parameter `i`: the regions for the whole, and the regions of each field (`holds = {a = ["x"]}`).
+    fn holds_of(&self, f: OpId, i: usize) -> (Vec<String>, Vec<(String, Vec<String>)>) {
+        let Some(AttrValue::List(items, _)) = self.m.attr(f, "arg_attrs") else { return (Vec::new(), Vec::new()) };
+        let Some(AttrValue::Dict(entries, _)) = items.get(i) else { return (Vec::new(), Vec::new()) };
+        let name = |a: &AttrValue| match a {
+            AttrValue::Str(s, _) => Some(self.module.get_string(*s).to_owned()),
+            _ => None,
+        };
+        let mut whole = Vec::new();
+        let mut fields = Vec::new();
+        for (k, v) in entries.iter().filter(|(k, _)| self.module.get_string(*k) == "holds") {
+            let _ = k;
+            match self.ctx.get_attr(*v) {
+                Some(AttrValue::List(items, _)) => whole.extend(items.iter().filter_map(name)),
+                Some(single @ AttrValue::Str(..)) => whole.extend(name(single)),
+                Some(AttrValue::Dict(map, _)) => {
+                    for (field, regions) in map {
+                        let names = match self.ctx.get_attr(*regions) {
+                            Some(AttrValue::List(items, _)) => items.iter().filter_map(name).collect(),
+                            Some(single @ AttrValue::Str(..)) => name(single).into_iter().collect(),
+                            _ => Vec::new(),
+                        };
+                        fields.push((self.module.get_string(*field).to_owned(), names));
+                    }
+                }
+                _ => {}
+            }
+        }
+        (whole, fields)
+    }
+
+    fn param_type(&self, f: OpId, i: usize) -> Option<TypeId> {
+        match self.m.attr(f, "function_type")? {
+            AttrValue::Type(t, _) => match self.ctx.get_type(t.base())? {
+                Type::Func(sig) => sig.inputs.get(i).copied(),
+                _ => None,
+            },
+            _ => None,
+        }
     }
 
     fn result_names(&self, f: OpId, i: usize, key: &str) -> Vec<String> {
@@ -461,7 +507,13 @@ impl<'a> Machine<'a> {
                     }
                     "cf.cond_br" => {
                         let c = self.get(env, module.op(op).operands[0].value)?;
-                        let taken = if matches!(c, V::Int(0)) { 1 } else { 0 };
+                        let mut taken = if matches!(c, V::Int(0)) { 1 } else { 0 };
+                        if let Some(seed) = self.stream {
+                            // a branch run again may go the other way: the way a loop's body can alternate
+                            self.branches += 1;
+                            let mixed = (seed ^ self.branches.wrapping_mul(0x9E37_79B9_7F4A_7C15)).wrapping_mul(0x2545_F491_4F6C_DD1D);
+                            taken = ((mixed >> 33) & 1) as usize;
+                        }
                         let s = &module.op(op).successors[taken];
                         let mut vals = Vec::new();
                         for a in &s.args {
@@ -529,7 +581,7 @@ impl<'a> Machine<'a> {
             "memref.dealloc" => {
                 let v = self.get(env, operand(0).unwrap())?;
                 let V::Buf(b) = &v else { return Ok(()) };
-                self.used(&v);
+                // freeing memory does not read what it holds, so it does not keep the views in it alive
                 if !b.owner {
                     return Err(self.fail("FreeNonOwner", format!("alloc {}", b.alloc)));
                 }
@@ -615,7 +667,12 @@ impl<'a> Machine<'a> {
                 let Some(f) = self.callee(op) else { return Ok(()) };
                 let params = self.modes(f, "arg_attrs");
                 let regions: Vec<Vec<String>> = (0..data.operands.len()).map(|i| self.param_names(f, i, "region")).collect();
-                let holds: Vec<Vec<String>> = (0..data.operands.len()).map(|i| self.param_names(f, i, "holds")).collect();
+                // every region a parameter holds anything of, and for a struct the regions of each field
+                let held_by: Vec<(Vec<String>, Vec<(String, Vec<String>)>)> = (0..data.operands.len()).map(|i| self.holds_of(f, i)).collect();
+                let holds: Vec<Vec<String>> = held_by
+                    .iter()
+                    .map(|(w, fs)| w.iter().cloned().chain(fs.iter().flat_map(|(_, n)| n.iter().cloned())).collect())
+                    .collect();
                 let mut values = Vec::new();
                 for u in data.operands.iter() {
                     let v = self.get(env, u.value)?;
@@ -627,18 +684,40 @@ impl<'a> Machine<'a> {
                     if holds[i].is_empty() {
                         continue;
                     }
-                    let given: Vec<usize> = (0..values.len())
-                        .filter(|&j| regions[j].iter().any(|r| holds[i].contains(r)))
-                        .flat_map(|j| {
-                            let mut b = Vec::new();
-                            Self::buffers(&values[j], &mut b);
-                            b.into_iter().map(|b| b.alloc).collect::<Vec<_>>()
-                        })
-                        .collect();
-                    let mut held = Vec::new();
-                    Self::buffers(v, &mut held);
-                    if held.iter().any(|b| b.view.is_some() && !given.contains(&b.alloc)) {
-                        return Err(self.fail("RegionMismatch", format!("argument {i} holds views of other memory")));
+                    // the memory passed for some regions
+                    let given_for = |names: &[String]| -> Vec<usize> {
+                        (0..values.len())
+                            .filter(|&j| regions[j].iter().any(|r| names.contains(r)))
+                            .flat_map(|j| {
+                                let mut b = Vec::new();
+                                Self::buffers(&values[j], &mut b);
+                                b.into_iter().map(|b| b.alloc).collect::<Vec<_>>()
+                            })
+                            .collect()
+                    };
+                    // the memory a value has views of, held in it or in the memory it is
+                    let viewed = |me: &Self, part: &V| -> Vec<usize> {
+                        let mut seen = AHashSet::new();
+                        me.reachable(part, &mut seen);
+                        seen.into_iter().map(|id| me.views[id].alloc).collect()
+                    };
+                    let (whole, fields) = &held_by[i];
+                    let names_of = |field: &str| fields.iter().find(|(f, _)| f == field).map_or(whole.as_slice(), |(_, n)| n.as_slice());
+                    let parts: Vec<(Vec<String>, &V)> = match (v, self.param_type(f, i)) {
+                        (V::Struct(items), Some(ty)) => {
+                            let fields = self.field_names(ty);
+                            items.iter().enumerate().map(|(k, it)| (names_of(fields.get(k).map_or("", String::as_str)).to_vec(), it)).collect()
+                        }
+                        _ => vec![(whole.clone(), v)],
+                    };
+                    for (names, part) in parts {
+                        if names.is_empty() {
+                            continue;
+                        }
+                        let given = given_for(&names);
+                        if viewed(self, part).iter().any(|alloc| !given.contains(alloc)) {
+                            return Err(self.fail("RegionMismatch", format!("argument {i} holds views of other memory")));
+                        }
                     }
                 }
                 let mut args = Vec::new();
@@ -898,6 +977,22 @@ pub fn explore(module: &Module, ctx: &Context, entry: &str) -> Vec<Violation> {
                     }
                 })
                 .collect();
+            let finished = machine.run_function(f, args);
+            if finished.is_ok() {
+                machine.leaks();
+            }
+            machine.conflicts();
+            if !machine.violations.is_empty() {
+                return machine.violations;
+            }
+        }
+    }
+    // branches that go different ways each time they are run
+    for seed in 1..=8u64 {
+        for size in [1i64, 2] {
+            let mut machine = Machine::new(module, ctx);
+            machine.stream = Some(seed.wrapping_mul(0xA24B_AED4_963E_E407));
+            let args: Vec<V> = kinds.iter().map(|is_bool| V::Int(if *is_bool { 1 } else { size })).collect();
             let finished = machine.run_function(f, args);
             if finished.is_ok() {
                 machine.leaks();

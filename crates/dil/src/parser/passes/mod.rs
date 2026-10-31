@@ -10,6 +10,8 @@
 //! specialize         a generic function called with real types gets an instance, `type.if` resolved
 //! simplify-instances round 2: the same, but only on the instances `specialize` made (the rest has
 //!                      not changed since round 1), where the types are known
+//! verify-ownership-instances  the ownership of the instances: a generic body's values of a type
+//!                      parameter cannot be followed until the type is known
 //! verify-dialects    every dialect checks its own ops, on what is left
 //! ```
 //!
@@ -55,7 +57,7 @@ pub use simplify_cfg::SimplifyCfgPass;
 pub use symbol_dce::SymbolDcePass;
 pub use sroa::SroaPass;
 pub use memref_types::ConvertMemrefTypesPass;
-pub use ownership::{OwnershipVerifyPass, StripOwnershipPass};
+pub use ownership::{AuditOwnershipPass, OwnershipVerifyPass, StripOwnershipPass};
 pub use mem2reg::Mem2RegPass;
 pub use simplify::{simplify, simplify_instances};
 pub use specialize::SpecializePass;
@@ -70,11 +72,11 @@ use crate::parser::{
 pub const OPTIMIZE: &str = "verify-structure, verify-types, verify-ownership, verify-purity, simplify";
 
 /// The second pipeline: specialize, apply the optimizing round again to what that made, check.
-pub const SPECIALIZE: &str = "specialize, simplify-instances, verify-dialects";
+pub const SPECIALIZE: &str = "specialize, simplify-instances, verify-ownership-instances, verify-dialects";
 
 /// Both, one after the other: the pass names the standard pipeline is written with.
 pub const STANDARD: &str =
-    "verify-structure, verify-types, verify-ownership, verify-purity, simplify, specialize, simplify-instances, verify-dialects";
+    "verify-structure, verify-types, verify-ownership, verify-purity, simplify, specialize, simplify-instances, verify-ownership-instances, verify-dialects";
 
 /// The lowering pipeline, after the standard one (`dark --check --lower`): every dialect but `memref`
 /// is lowered until none is left (structured control flow becomes blocks and branches), then the stack
@@ -129,6 +131,7 @@ pub fn specialize_pipeline() -> Pipeline {
     pipeline
         .add(SpecializePass)
         .add(simplify_instances())
+        .add(OwnershipVerifyPass { instances: true, ..OwnershipVerifyPass::default() })
         .add(DialectVerifyPass::new());
     pipeline
 }
@@ -166,6 +169,9 @@ pub fn register_standard(registry: &mut PassRegistry) {
         .register("convert-memref-types", ConvertMemrefTypesPass::default)
         .register("strip-ownership", StripOwnershipPass::default)
         .register("verify-ownership", OwnershipVerifyPass::default)
+        .register("verify-ownership-instances", || OwnershipVerifyPass { instances: true, ..OwnershipVerifyPass::default() })
+        .register("explain-ownership", || OwnershipVerifyPass { explain: true, ..OwnershipVerifyPass::default() })
+        .register("audit-ownership", || AuditOwnershipPass)
         .register("lower-control", LowerPass::control)
         .register("verify-dialects", DialectVerifyPass::new);
 }
@@ -1075,7 +1081,7 @@ mod tests {
         );
         assert_eq!(
             specialize_pipeline().describe(),
-            "module(specialize, simplify-instances, verify-dialects)"
+            "module(specialize, simplify-instances, verify-ownership-instances, verify-dialects)"
         );
         let mut registry = PassRegistry::new();
         register_standard(&mut registry);
@@ -1165,7 +1171,7 @@ mod tests {
         assert_eq!(parsed.describe(), standard_pipeline().describe());
         assert_eq!(
             parsed.describe(),
-            "module(verify-structure, verify-types, verify-ownership, verify-purity, simplify, specialize, simplify-instances, verify-dialects)"
+            "module(verify-structure, verify-types, verify-ownership, verify-purity, simplify, specialize, simplify-instances, verify-ownership-instances, verify-dialects)"
         );
     }
 
@@ -1177,7 +1183,7 @@ mod tests {
         pipeline.verify_each(&|| Box::new(crate::parser::verify::TypeVerifyPass));
         assert_eq!(
             pipeline.describe(),
-            "module(verify-structure, verify-types, verify-ownership, verify-purity, simplify, verify-types, specialize, verify-types, simplify-instances, verify-types, verify-dialects)"
+            "module(verify-structure, verify-types, verify-ownership, verify-purity, simplify, verify-types, specialize, verify-types, simplify-instances, verify-types, verify-ownership-instances, verify-dialects)"
         );
     }
 

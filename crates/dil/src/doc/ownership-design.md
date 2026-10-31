@@ -1,0 +1,136 @@
+# Ownership: design
+
+What `verify-ownership` is for, what it borrows from other systems, the model it checks, what a
+signature promises, and how the check itself is checked. `verify.md` is the reference for the rules as
+built; this is why they are these rules, and the plan.
+
+## Principles
+
+1. **The IR is explicit.** No hidden allocation, copy, reference count or destructor call. A move, a
+   lend, a drop and a leak are each visible in the text.
+2. **The front end owns policy; the IR proves it.** The front end decides when a value dies and
+   inserts the drops. The IR verifies that every owner was freed, moved or leaked on purpose, and that
+   no view outlived or got in the way of what it views. Nothing here inserts or removes an op.
+3. **Few concepts, written down where a reader looks.** Ownership is attributes on parameters, results
+   and a handful of ops. It adds no type to the type system and no inference to the checker.
+4. **Local to a function, contracts at the edges.** A body is checked against its own signature. A call is
+   checked against the callee's signature. Nothing looks inside a callee.
+5. **Sound before precise.** When the check cannot tell, it rejects, and the program says what it knows
+   (`region`, `holds`, `{alias}`, `{unchecked}`). The escape hatches are attributes, so they can be found.
+6. **Checked against a second implementation.** A reference interpreter runs programs and the two are
+   compared on generated programs. A rule that is not covered by that comparison is a rule to distrust.
+
+## What it takes from others
+
+| From | Taken | Left |
+|---|---|---|
+| Rust | aliasing xor mutability; a borrow lasts to its last use; regions named in signatures; partial moves | the solver for region variables; lifetimes in the type system |
+| Mojo | the vocabulary (`read` / `mut` / `var` / `out`); a result's relation to its arguments (`ref [origin]`); per-field tracking | origins as type parameters; destroy-at-last-use inserted by the compiler |
+| Swift OSSA | a verifier over an explicit ownership IR; the front end emits the destroys; "complete the lifetime" as a check | explicit begin/end borrow scopes (inferred from last use here, which the fuzz validates) |
+| MLIR bufferization | the problem: when is a `memref` freed | runtime ownership flags; the pass that inserts frees |
+
+**Why origins are not in types.** A memref type has one attribute slot, used by the layout, and a type's
+attributes are part of its identity: `memref<?xi32>` and an origin-tagged `memref<?xi32>` would be
+different types and every call would need a cast. The relation is a property of a *position in a
+signature* (this parameter, that field, what is stored in this memory), not of the value, so it is written
+there.
+
+## Model
+
+* A **buffer** is allocated once and has one **owner** value at a time. A **view** is a value that
+  refers to a buffer without owning it.
+* A **place** is a root (an allocation or a parameter) and a path into it: fields, an element, a window.
+* A **loan** is what a view or a struct field holds on a place: shared or exclusive, from the op that made
+  it to the last use of whatever holds it (the value, or anything made from it, or anything it was put in).
+* An **access** is a read, a write, a move or a free of a place. It is allowed unless a loan that is still
+  held forbids it: an exclusive loan forbids every access by someone else; a shared loan forbids every
+  access that is not a read.
+* A **region** is a name for the memory a parameter is. Other positions say which regions they hold views
+  of.
+
+## What a signature says
+
+```text
+func.func @f(%x: memref<?xi32> {mut, region = "a"},          x is the memory called a; f may change it
+             %s: !S {borrow, holds = ["a"]},                    the views in s are views of a
+             %t: !T {own = ["p"], borrow = ["q"], holds = {"q": ["a"]}},   per field
+             %c: memref<memref<?xi32>> {mut, holds = ["a"]})    views stored in c are views of a
+        -> !R attributes {res_attrs = [{borrow, holds = {"v": ["a"]}}]}   field v of the result is a view of a
+```
+
+| Position says | Callee may assume | Caller must show |
+|---|---|---|
+| `{own}` | it owns the value: free, move or return it | the value is an owner, and is not used again |
+| `{borrow}` / `{mut}` | read only / exclusive for the call | nothing else reaches it for the call |
+| `{out}` | it is uninitialized, and the callee writes it | a slot, not read before |
+| `{alias}` | nothing | nothing; the callee reads and writes and may not free |
+| `region = "a"` | this parameter is the memory a | (names it) |
+| `holds = ["a"]` / `{"f": ["a"]}` | the views (in the field `f`) are views of a | the argument's loans are on what is passed for a |
+| result `holds` | the result is a view of the argument for a | the function returns nothing else |
+
+A view that is held for a region must be of the argument passed for it; a callee that may change a
+region (`{mut}`, `{own}`) leaves the views of it as they were not.
+
+## Rules (compact)
+
+* **Use.** A value that was moved or freed cannot be used. A struct with a field taken out cannot be
+  used whole.
+* **Move.** `own` parameter, `{own}` result, `memref.store` of an owner, `struct.make` of an owner,
+  `struct.extract {own}`, `memref.load {own}`, a loop's carried value, a branch's argument. The source is
+  gone and the destination owns it. A move is an exclusive access.
+* **Lend.** `{borrow}` / `{mut}` argument, `struct.make {borrow|mut}`, `struct.extract`, `memref.load`,
+  `memref.field`, `memref.subview`. Makes a loan; the owner stays the owner.
+* **Free / drop.** Only an owner is freed. Freeing is an exclusive access. Memory that holds an owner is
+  freed only when the slot is empty.
+* **Return.** A returned view is of a region the function was given (`holds`), never of what it owns.
+  A returned owner is `{own}`.
+* **End.** On every path, every owner was freed, moved or leaked.
+* **Store.** A view stored in memory makes the memory hold the loan; storing a view of what the function
+  owns into memory it does not own is an error.
+* **Call.** Arguments are looked at together: one buffer reached twice with a way to change it among them
+  is an error, unless a region says one holds views of the other.
+
+## Generics
+
+A generic body has values whose type is a parameter; whether one holds a buffer is not known until it is
+specialized. Ownership is therefore checked on the **instances**, after `specialize`, as well as on the
+non-generic code before it. A generic body's own check covers the values whose type is concrete.
+
+## How it is checked
+
+* Unit tests for each rule and each error (`ownership.rs`).
+* A **reference interpreter** (`testing/oracle.rs`) that runs a program and watches memory by the rules,
+  without the checker's analysis, and a **generator** (`testing/ownership_fuzz.rs`) that writes and
+  mutates programs. The properties: if an execution does something forbidden, the checker rejects; if the
+  generator wrote the program correctly and the interpreter finds it correct, the checker accepts.
+* The **coverage matrix** says which features the comparison reaches. A feature not in it is a feature
+  with unit tests only, and is listed as such in `verify.md`.
+
+## Tooling
+
+* `explain-ownership`: for each function, each value's kind, its loans, the state of each slot, and why
+  (where each started). For the person who wonders why a program was rejected.
+* `audit-ownership`: every `{alias}`, `{unchecked}` and `memref.leak`, with where it is, so a review can
+  find the places where the program says it knows better.
+
+## Plan
+
+1. **Relations reach inside containers.** *Done.* `holds` takes a list or a map from field to regions; memory
+   that holds views (a slot, an array) can say what they are of; a result's fields can each name regions.
+   The callee sees them as loans; the caller checks them. The interpreter and the generator know them.
+2. **Generics checked after specialization.** *Done.* `verify-ownership-instances`, and modes on type
+   parameters.
+3. **Tooling.** *Done.* `explain-ownership`, `audit-ownership`.
+4. **Wider comparison.** *Open.* The generator and the interpreter should learn windows, array elements,
+   per-field modes, `iter_args`, `while`, `{alias}` and `{unchecked}`; each bug found is pinned as a test.
+5. **Maintainability.** *Open.* `ownership.rs` is split by concern: modes and signatures, places and paths,
+   the state and slots, loans, regions, reports.
+
+## Not doing
+
+* Ownership in types or inferred regions (see above): they bring a solver and casts for little gain here.
+* Explicit borrow scopes (Swift): more IR for the front end to emit, and the fuzz already holds the
+  inferred form.
+* Runtime ownership flags (MLIR bufferization): the IR is static; what cannot be proven is rejected.
+* A pass that inserts drops: the front end does, per the policy above. If one is written, it runs before
+  the verifier and the verifier proves its output.

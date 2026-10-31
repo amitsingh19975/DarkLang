@@ -30,6 +30,8 @@ pub const PRELUDE: &str = "func.func private @peek(memref<?xi32> {borrow}) -> i3
     func.func private @mix(memref<?xi32> {mut}, memref<?xi32> {borrow})\n\
     func.func private @use(memref<?xi32> {mut, region = \"a\"}, struct<a: memref<?xi32>, b: memref<?xi32>> {borrow, holds = [\"a\"]})\n\
     func.func private @view_of(memref<?xi32> {mut, region = \"a\"}) -> memref<?xi32> attributes {res_attrs = [{mut, holds = [\"a\"]}]}\n\
+    func.func private @two(memref<?xi32> {mut, region = \"a\"}, memref<?xi32> {mut, region = \"b\"}, struct<a: memref<?xi32>, b: memref<?xi32>> {borrow, holds = {a = [\"a\"], b = [\"b\"]}})\n\
+    func.func private @use_slot(memref<?xi32> {mut, region = \"a\"}, memref<memref<?xi32>> {borrow, holds = [\"a\"]})\n\
     func.func @sink(%x: memref<?xi32> {own}) {\n memref.dealloc %x : memref<?xi32>\n func.return\n}\n\
     func.func @pass(%x: memref<?xi32> {own}) -> memref<?xi32> attributes {res_attrs = [{own}]} {\n func.return %x : memref<?xi32>\n}\n\
     func.func @fwd(%x: memref<?xi32> {mut, region = \"a\"}) -> memref<?xi32> attributes {res_attrs = [{mut, holds = [\"a\"]}]} {\n func.return %x : memref<?xi32>\n}\n\
@@ -258,7 +260,7 @@ impl Gen {
     /// One action. `top` is whether it may give things away that were made outside the block.
     fn action(&mut self, depth: usize) {
         let floor = self.floor;
-        match self.rng.below(21) {
+        match self.rng.below(23) {
             0 | 1 => self.alloc(),
             2 => {
                 // free
@@ -309,6 +311,8 @@ impl Gen {
             14 => self.region_use(),
             15 => self.view_call(),
             16 => self.defined_call(),
+            17 => self.region_two(),
+            18 => self.region_slot(),
             _ => self.alloc(),
         }
     }
@@ -327,6 +331,34 @@ impl Gen {
             self.emit(format!("{v} = struct.extract {s}, a : {ST}"));
             self.emit(format!("{r} = func.call @peek({v}) : ({BUF}) -> i32"));
         }
+    }
+
+    /// Two buffers and a struct of views, one in each field, given to a callee that names a region for each field.
+    fn region_two(&mut self) {
+        let (a, b) = (self.pick_buf(&[State::Owner], 0), self.pick_buf(&[State::Owner], 0));
+        let (Some(a), Some(b)) = (a, b) else { return };
+        if a == b && !self.rng.percent(self.chaos) {
+            return;
+        }
+        let (x, y) = (self.name(a), self.name(b));
+        // the struct is of the two in order, or (with the chaos) the other way round
+        let (first, second) = if self.rng.percent(self.chaos * 2) { (y.clone(), x.clone()) } else { (x.clone(), y.clone()) };
+        let s = self.fresh();
+        self.emit(format!("{s} = struct.make {first}, {second} {{borrow = [\"a\", \"b\"]}} : {ST}"));
+        self.emit(format!("func.call @two({x}, {y}, {s}) : ({BUF}, {BUF}, {ST}) -> ()"));
+    }
+
+    /// A view of a buffer stored in memory, which is given with the buffer to a callee that says what is in it is of the buffer.
+    fn region_slot(&mut self) {
+        let Some(a) = self.pick_buf(&[State::Owner], 0) else { return };
+        let of = if self.rng.percent(self.chaos * 2) { self.pick_buf(&[State::Owner], 0).unwrap_or(a) } else { a };
+        let (x, y) = (self.name(a), self.name(of));
+        let (v, c) = (self.fresh(), self.fresh());
+        self.emit(format!("{v} = func.call @view_of({y}) : ({BUF}) -> {BUF}"));
+        self.emit(format!("{c} = memref.alloc() : {SLOT}"));
+        self.emit(format!("memref.store {v}, {c}[] : {SLOT}"));
+        self.emit(format!("func.call @use_slot({x}, {c}) : ({BUF}, {SLOT}) -> ()"));
+        self.emit(format!("memref.dealloc {c} : {SLOT}"));
     }
 
     /// A call of a function that has a body: it takes a buffer, hands one back, or returns its own argument.

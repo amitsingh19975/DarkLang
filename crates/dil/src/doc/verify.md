@@ -302,6 +302,15 @@ part of the tests; `FUZZ_COUNT=60000 FUZZ_SEED=1 cargo test -p dark-lang-dil --l
 --nocapture` runs more. The fuzz writes buffers, structs of them, slots, calls, regions, branches and
 loops; windows, array elements and per-field modes are held by the unit tests only.
 
+A parameter's `holds` can name regions for the whole value (`holds = ["a"]`) or for each field of a struct
+(`holds = {a = ["x"], b = ["y"]}`), and on memory that holds views (a slot, an array) it says what is stored
+in it is of those regions. In the callee the views are loans of those parameters: the struct's fields each
+of theirs, what is loaded from the memory of its. At a call each field, and what has been stored in the memory
+by that point, has to be of what is passed for its regions (`E183`); what the callee stores into such memory
+has to be of them too. A result can do the same per field, and the function can return in each field only
+what it names (`E178`). Freeing memory does not read what it holds, so a free does not keep the views stored
+in it alive.
+
 Where the program knows better, it says so. A parameter marked `{alias}` may be the same memory as another
 argument: the callee can read and write it, and not free it or give it away (`E164`); nothing is promised
 of it, so a caller can pass one buffer to two `{alias}` parameters, or to an `{alias}` and a `{mut}` one,
@@ -324,6 +333,16 @@ knows better writes `%j = %i + 4`, which is compared by the difference); a calle
 or take may do anything to its slots, so they are not followed after the call; a call to a function with no
 modes is taken to read what it is given; and memory reached through a bare `ptr` has no known origin, so a
 `ptr` is checked as a value (moved, freed, leaked) and not through what it points at.
+
+The check runs on generic code and then again on the instances that `specialize` made
+(`verify-ownership-instances`): a type parameter may be a buffer, so a generic body can only be followed as far as
+its modes show, and the instance knows what the types hold. `{own}` and the other modes are allowed on a type
+parameter and on a struct of one.
+
+Two passes say what the check did, for the person who wonders why: `explain-ownership` prints, for each
+function, each value's kind, where that began, the buffers a struct holds and the loans it holds;
+`audit-ownership` lists every `{alias}` parameter, `{unchecked}` op and `memref.leak`, with a count. Run them
+with `--pipeline "verify-structure, verify-types, explain-ownership"`.
 
 ## Reports, and how a front end shows them
 

@@ -103,6 +103,11 @@ use crate::parser::{
 /// ends without consuming.
 #[derive(Clone, Copy)]
 pub struct OwnershipVerifyPass {
+    /// Check only the functions `specialize` made: the instances of generic functions, where the types a
+    /// generic body was written for are known. The rest was checked before.
+    pub instances: bool,
+    /// Also say, for each function, what the check made of each value: its kind, what it holds, and why.
+    pub explain: bool,
     /// Also report an owned value that a path ends without consuming. On unless a test turns it off:
     /// the IR checks that everything was dropped, moved or leaked on purpose (`memref.leak`).
     pub leaks: bool,
@@ -110,7 +115,7 @@ pub struct OwnershipVerifyPass {
 
 impl Default for OwnershipVerifyPass {
     fn default() -> Self {
-        OwnershipVerifyPass { leaks: true }
+        OwnershipVerifyPass { instances: false, explain: false, leaks: true }
     }
 }
 
@@ -193,6 +198,42 @@ struct Sig {
     /// The region each parameter is, and the regions each parameter's views are of.
     param_region: Vec<Option<String>>,
     param_holds: Vec<Vec<String>>,
+    param_holds_paths: Vec<Vec<(String, Vec<String>)>>,
+    result_holds: Vec<Vec<String>>,
+    result_holds_paths: Vec<Vec<(String, Vec<String>)>>,
+}
+
+/// The regions that name the leaf `leaf`: the most specific field that names it, else the whole.
+fn holds_for<'a>(whole: &'a [String], paths: &'a [(String, Vec<String>)], leaf: &str) -> &'a [String] {
+    paths
+        .iter()
+        .filter(|(p, _)| is_under(leaf, p))
+        .max_by_key(|(p, _)| p.len())
+        .map_or(whole, |(_, names)| names.as_slice())
+}
+
+impl Sig {
+    /// The parameters that are one of the regions `names`.
+    fn region_params(&self, names: &[String]) -> Vec<usize> {
+        self.param_region.iter().enumerate().filter(|(_, r)| r.as_ref().is_some_and(|r| names.contains(r))).map(|(j, _)| j).collect()
+    }
+
+    /// Every region parameter `i` holds anything of.
+    fn holds_any(&self, i: usize) -> Vec<String> {
+        let mut found: Vec<String> = self.param_holds.get(i).cloned().unwrap_or_default();
+        found.extend(self.param_holds_paths.get(i).into_iter().flatten().flat_map(|(_, n)| n.iter().cloned()));
+        found
+    }
+
+    /// The parameters the leaf `leaf` of result `i` is a view of: those its regions name, else those `from` says,
+    /// else (when there are none) all of them.
+    fn result_sources(&self, i: usize, leaf: &str) -> Option<Vec<usize>> {
+        let names = holds_for(self.result_holds.get(i).map_or(&[], |h| h.as_slice()), self.result_holds_paths.get(i).map_or(&[], |h| h.as_slice()), leaf);
+        if names.is_empty() {
+            return self.result_from.get(i).cloned().flatten();
+        }
+        Some(self.region_params(names))
+    }
 }
 
 /// The mode of the leaf `leaf` of a struct: the most specific field that names it, else the whole.
@@ -215,6 +256,8 @@ struct Declared {
     region: Option<String>,
     /// `holds = ["a"]`: the views in this parameter or result are views of those regions.
     holds: Vec<String>,
+    /// `holds = {f = ["a"], g = ["b"]}`: the views in the field `f` are views of a, those in `g` of b.
+    holds_paths: Vec<(String, Vec<String>)>,
 }
 
 /// The mode a dictionary names, or why it names several for the whole.
@@ -237,6 +280,17 @@ fn declared_of(module: &Module, ctx: &Context, dict: &AttrValue) -> Result<Decla
             match ctx.get_attr(*value) {
                 Some(AttrValue::List(names, _)) => found.holds.extend(names.iter().filter_map(name)),
                 Some(single @ AttrValue::Str(..)) => found.holds.extend(name(single)),
+                // a field and the regions its views are of
+                Some(AttrValue::Dict(entries, _)) => {
+                    for (field, regions) in entries {
+                        let names: Vec<String> = match ctx.get_attr(*regions) {
+                            Some(AttrValue::List(items, _)) => items.iter().filter_map(name).collect(),
+                            Some(single @ AttrValue::Str(..)) => name(single).into_iter().collect(),
+                            _ => Vec::new(),
+                        };
+                        found.holds_paths.push((module.get_string(*field).to_owned(), names));
+                    }
+                }
                 _ => {}
             }
             continue;
@@ -654,6 +708,15 @@ fn segments(path: &str) -> Path {
     path.split('.').filter(|s| !s.is_empty()).map(|s| (s.to_owned(), false)).collect()
 }
 
+/// Whether a type is, or has a field that is, a type parameter: what it holds is not known until it is specialized.
+fn mentions_generic(ctx: &Context, ty: TypeId, depth: u32) -> bool {
+    match ctx.get_type(ty.base()) {
+        Some(Type::Generic(_)) => true,
+        Some(Type::Aggregate { fields, .. }) if depth < 8 => fields.iter().any(|f| mentions_generic(ctx, f.ty, depth + 1)),
+        _ => false,
+    }
+}
+
 /// A type that has an owner: a `memref` or a `ptr`.
 fn ownable(ctx: &Context, ty: TypeId) -> bool {
     matches!(
@@ -747,6 +810,7 @@ fn collapse(parts: &[(String, Kind)]) -> Option<Kind> {
 fn lent_as(k: Kind, mode: Option<Mode>) -> Kind {
     match (k, mode) {
         (Kind::Out, _) => Kind::Exclusive,
+        (Kind::Exclusive, Some(Mode::Borrow)) => Kind::Borrowed,
         (Kind::Owned, Some(Mode::Borrow)) => Kind::Borrowed,
         (Kind::Owned, Some(Mode::Mut)) => Kind::Exclusive,
         (k, _) => k,
@@ -814,11 +878,19 @@ struct Checks<'a> {
     /// What a call's callee path names, from where the call is made.
     symbols: std::sync::Arc<SymbolTableInfo>,
     leaks: bool,
+    /// What the check made of each value, as text, when it is asked to say.
+    explain: Option<std::cell::RefCell<String>>,
 }
 
 impl Pass for OwnershipVerifyPass {
     fn name(&self) -> &'static str {
-        "verify-ownership"
+        if self.explain {
+            "explain-ownership"
+        } else if self.instances {
+            "verify-ownership-instances"
+        } else {
+            "verify-ownership"
+        }
     }
 
     fn effect(&self) -> Effect {
@@ -862,9 +934,11 @@ impl Pass for OwnershipVerifyPass {
             let params = declared(module, ctx, m.attr(f, "arg_attrs"), sig.inputs.len(), &mut bad);
             let results = declared(module, ctx, m.attr(f, "res_attrs"), sig.outputs.len(), &mut bad);
             for (d, ty) in params.iter().zip(&sig.inputs).chain(results.iter().zip(&sig.outputs)) {
+                // a type parameter may be a buffer: that is known when there is an instance
+                let open = mentions_generic(ctx, *ty, 0);
                 let fits = match d.whole {
-                    Some(Mode::Out) => ownable(ctx, ty.base()),
-                    Some(_) => ownable(ctx, ty.base()) || holds(module, ctx, ty.base()),
+                    Some(Mode::Out) => ownable(ctx, ty.base()) || open,
+                    Some(_) => ownable(ctx, ty.base()) || holds(module, ctx, ty.base()) || open,
                     None => true,
                 };
                 if !fits {
@@ -892,25 +966,40 @@ impl Pass for OwnershipVerifyPass {
                 }
             }
             for d in params.iter().chain(&results) {
-                for h in d.holds.iter().filter(|h| !regions.contains(&h.as_str())) {
+                let named = d.holds.iter().chain(d.holds_paths.iter().flat_map(|(_, n)| n.iter()));
+                for h in named.filter(|h| !regions.contains(&h.as_str())) {
                     bad.push(rep::BadMode::UnknownRegion(h.clone()));
+                }
+            }
+            // a field that holds regions is a field of the struct
+            for (d, ty) in params.iter().zip(&sig.inputs).chain(results.iter().zip(&sig.outputs)) {
+                if d.holds_paths.is_empty() {
+                    continue;
+                }
+                let mut leaves = Vec::new();
+                leaf_paths(module, ctx, *ty, "", &mut leaves, 0);
+                for (field, _) in &d.holds_paths {
+                    if !leaves.iter().any(|l| is_under(l, field)) {
+                        bad.push(rep::BadMode::NoSuchField(field.clone()));
+                    }
                 }
             }
             for why in bad {
                 found.push(rep::Report { kind: rep::Kind::BadMode(why), primary: PassLoc::Op(f), labels: Vec::new() });
             }
-            let regional = params.iter().chain(&results).any(|d| d.region.is_some() || !d.holds.is_empty());
+            let regional = params.iter().chain(&results).any(|d| d.region.is_some() || !d.holds.is_empty() || !d.holds_paths.is_empty());
             if regional || params.iter().chain(&results).any(|d| d.whole.is_some() || !d.paths.is_empty()) {
                 let mut result_from = froms(module, ctx, m.attr(f, "res_attrs"), sig.outputs.len());
                 // a result that holds regions is a view of the arguments that are those regions
                 for (i, d) in results.iter().enumerate() {
-                    if d.holds.is_empty() {
+                    let named: Vec<String> = d.holds.iter().cloned().chain(d.holds_paths.iter().flat_map(|(_, n)| n.iter().cloned())).collect();
+                    if named.is_empty() {
                         continue;
                     }
                     let mut at: Vec<usize> = params
                         .iter()
                         .enumerate()
-                        .filter(|(_, p)| p.region.as_ref().is_some_and(|r| d.holds.contains(r)))
+                        .filter(|(_, p)| p.region.as_ref().is_some_and(|r| named.contains(r)))
                         .map(|(j, _)| j)
                         .collect();
                     if let Some(Some(explicit)) = result_from.get(i) {
@@ -930,6 +1019,9 @@ impl Pass for OwnershipVerifyPass {
                         result_from,
                         param_region: params.iter().map(|d| d.region.clone()).collect(),
                         param_holds: params.iter().map(|d| d.holds.clone()).collect(),
+                        param_holds_paths: params.iter().map(|d| d.holds_paths.clone()).collect(),
+                        result_holds: results.iter().map(|d| d.holds.clone()).collect(),
+                        result_holds_paths: results.iter().map(|d| d.holds_paths.clone()).collect(),
                         param_paths: params.into_iter().map(|d| d.paths).collect(),
                         result_paths: results.into_iter().map(|d| d.paths).collect(),
                     },
@@ -937,16 +1029,87 @@ impl Pass for OwnershipVerifyPass {
             }
         }
 
-        let checks = Checks { module, ctx, sigs, symbols, leaks: self.leaks };
-        for &f in &functions {
+        let checks = Checks { module, ctx, sigs, symbols, leaks: self.leaks, explain: self.explain.then(std::cell::RefCell::default) };
+        // every function's modes are known to a call; the bodies checked are all of them, or the instances
+        let wanted: AHashSet<OpId> = if self.instances { module.instances.iter().copied().collect() } else { AHashSet::new() };
+        for &f in functions.iter().filter(|f| !self.instances || wanted.contains(f)) {
             checks.function(f, &mut found);
         }
+        let explained = checks.explain.map(|t| t.into_inner());
         let failed = !found.is_empty();
         for report in &found {
             cx.diagnostics().report(report);
         }
+        if let Some(text) = explained {
+            // a test collects it; otherwise it is the output
+            EXPLAINED.with(|c| match c.borrow_mut().as_mut() {
+                Some(buffer) => buffer.push_str(&text),
+                None => print!("{text}"),
+            });
+        }
         if failed { Err(PassFailure) } else { Ok(()) }
     }
+}
+
+/// `audit-ownership`: every place the program says it knows better than the check, so a review can find
+/// them: a parameter marked `{alias}`, an op marked `{unchecked}`, a `memref.leak`.
+#[derive(Clone, Copy, Default)]
+pub struct AuditOwnershipPass;
+
+impl Pass for AuditOwnershipPass {
+    fn name(&self) -> &'static str {
+        "audit-ownership"
+    }
+
+    fn effect(&self) -> Effect {
+        Effect::ReadOnly
+    }
+
+    fn fork(&self) -> Option<Box<dyn Pass>> {
+        Some(Box::new(*self))
+    }
+
+    fn run(&mut self, cx: &mut PassCx<'_>, target: OpId) -> PassResult {
+        let (module, ctx) = (cx.module(), cx.ctx());
+        let m = Matchers::new(module, ctx);
+        let names = rep::MapCx { module, ctx };
+        let (mut unchecked, mut aliased, mut leaked) = (0, 0, 0);
+        let mut text = String::new();
+        for f in ops_under(module, target).into_iter().filter(|&o| module.get_string(module.op(o).name) == "func.func") {
+            let fname = module.get_ident(module.op(f).sym_name);
+            if let Some(modes) = parameter_modes(module, ctx, f) {
+                for (i, mode) in modes.iter().enumerate() {
+                    if *mode == Some("alias") {
+                        aliased += 1;
+                        text.push_str(&format!("alias      @{fname}: parameter {}\n", i + 1));
+                    }
+                }
+            }
+            for op in ops_under(module, f) {
+                let name = module.get_string(module.op(op).name);
+                let first = module.op(op).operands.first().map(|u| names.value_name(u.value)).unwrap_or_default();
+                if m.attr(op, "unchecked").is_some() {
+                    unchecked += 1;
+                    text.push_str(&format!("unchecked  @{fname}: {name} {first}\n"));
+                }
+                if name == "memref.leak" {
+                    leaked += 1;
+                    text.push_str(&format!("leak       @{fname}: {name} {first}\n"));
+                }
+            }
+        }
+        text.push_str(&format!("{unchecked} unchecked, {aliased} alias, {leaked} leak\n"));
+        EXPLAINED.with(|c| match c.borrow_mut().as_mut() {
+            Some(buffer) => buffer.push_str(&text),
+            None => print!("{text}"),
+        });
+        Ok(())
+    }
+}
+
+thread_local! {
+    /// Where `explain-ownership` puts its text instead of printing it, for a test that wants to read it.
+    static EXPLAINED: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
 
 /// What a use does to a value.
@@ -992,6 +1155,8 @@ struct State {
     maybe_empty: AHashSet<(ValueId, String)>,
     /// The slots (of an array) known to hold a view that is not owned: not empty, not full.
     viewed: AHashSet<(ValueId, String)>,
+    /// The loans of the views that may already have been stored in memory: until one is, the memory holds none.
+    holding: AHashMap<ValueId, Vec<Loan>>,
     /// Memory whose slots are not followed any more: it was given away, or lent to be changed.
     opaque: AHashSet<ValueId>,
 }
@@ -1010,6 +1175,14 @@ impl State {
         }
         self.maybe_empty.extend(other.maybe_empty.iter().cloned());
         self.viewed.extend(other.viewed.iter().cloned());
+        for (memory, loans) in &other.holding {
+            let mine = self.holding.entry(*memory).or_default();
+            for l in loans {
+                if !mine.contains(l) {
+                    mine.push(l.clone());
+                }
+            }
+        }
         self.opaque.extend(other.opaque.iter().copied());
         self.live.extend(other.live.iter().copied());
         self.uninit.extend(other.uninit.iter().copied());
@@ -1138,6 +1311,48 @@ impl Checks<'_> {
         Matchers::new(self.module, self.ctx).attr(op, "unchecked").is_some()
     }
 
+    /// What the check made of each value of a function, one line each: its kind and where that began, the
+    /// buffers a struct holds with their kinds, and the loans it holds.
+    fn facts(
+        &self,
+        f: OpId,
+        kinds: &AHashMap<ValueId, Kind>,
+        leaves: &AHashMap<ValueId, Leaves>,
+        loans: &AHashMap<ValueId, Loans>,
+        origin: &AHashMap<ValueId, (PassLoc, rep::Origin)>,
+    ) -> String {
+        let module = self.module;
+        let cx = rep::MapCx { module, ctx: self.ctx };
+        let mut values: Vec<ValueId> = kinds.keys().chain(leaves.keys()).chain(loans.keys()).copied().collect();
+        values.sort_by_key(|v| module.value(*v).name_span);
+        values.dedup();
+        let mut text = format!("@{}\n", module.get_ident(module.op(f).sym_name));
+        let place = |l: &Loan| {
+            let path = if l.path.is_empty() { String::new() } else { format!(".{}", path_text(&l.path)) };
+            format!("{} loan of {}{path}", if l.exclusive { "exclusive" } else { "shared" }, cx.value_name(l.root))
+        };
+        for v in values {
+            let name = cx.value_name(v);
+            let kind = kinds.get(&v).map_or("-", |k| k.label());
+            let why = origin.get(&v).map(|(_, o)| rep::origin_text(&cx, v, o)).unwrap_or_default();
+            let why = why.strip_prefix(&format!("{name} ")).map_or(why.clone(), str::to_owned);
+            text.push_str(&format!("  {name:<8} {kind:<8} {why}\n"));
+            if let Some(ls) = leaves.get(&v) {
+                let parts: Vec<String> = ls.iter().map(|(p, k)| format!("{}: {}", if p.is_empty() { "(it)" } else { p }, k.label())).collect();
+                text.push_str(&format!("           holds buffers  {}\n", parts.join(", ")));
+            }
+            for (leaf, l) in loans.get(&v).into_iter().flatten() {
+                let at = match leaf.as_str() {
+                    "" => String::new(),
+                    k if k.starts_with('@') => format!("(stored{}) ", if k.len() > 1 { format!(" at {}", &k[1..]) } else { String::new() }),
+                    k => format!("({k}) "),
+                };
+                text.push_str(&format!("           {at}{}\n", place(l)));
+            }
+        }
+        text
+    }
+
     /// The values that flow from one place to another through a structured op: what a loop is given
     /// to what its body receives, what the body yields to what the loop returns and receives next time.
     fn region_flow(&self, op: OpId) -> Vec<(ValueId, ValueId)> {
@@ -1191,11 +1406,12 @@ impl Checks<'_> {
     /// The loans a view that a call returns holds: one on everything the callee was lent that the
     /// result can be a view of (all of the arguments unless the result says `from`). A loan is
     /// exclusive when the argument was lent `{mut}` and the result is `{mut}` too.
-    fn call_loans(&self, flow: &Flow, op: OpId, result: usize, result_mut: bool) -> Vec<Loan> {
+    fn call_loans(&self, flow: &Flow, op: OpId, result: usize, result_mut: bool, leaf: &str) -> Vec<Loan> {
         let module = self.module;
         let d = module.op(op);
         let sig = self.sig_of(op);
-        let from = sig.and_then(|s| s.result_from.get(result).cloned().flatten());
+        // the arguments this part of the result is a view of: those its regions name, else all that were lent
+        let from = sig.and_then(|s| s.result_sources(result, leaf));
         let mut found = Vec::new();
         for (j, u) in d.operands.iter().enumerate() {
             if from.as_ref().is_some_and(|f| !f.contains(&j)) {
@@ -1230,6 +1446,11 @@ impl Checks<'_> {
         } else {
             Mode::Borrow
         }
+    }
+
+    /// A memory that holds a buffer or a struct of them: a slot, or an array of them.
+    fn container_of_buffers(&self, ty: TypeId) -> bool {
+        matches!(self.ctx.get_type(ty.base()), Some(Type::Memref { elem, .. }) if ownable(self.ctx, elem.base()) || holds(self.module, self.ctx, *elem))
     }
 
     /// The text of an element index: `[1,2]` when every index is a constant, `[*]` when one is only
@@ -1380,7 +1601,12 @@ impl Checks<'_> {
                             Some((_, l)) => Some(l.clone()),
                             None if matches!(mode, Some(Mode::Borrow | Mode::Mut)) && k == Kind::Owned || matches!(k, Kind::Borrowed | Kind::Exclusive) => {
                                 let (root, path) = flow.place(module, self.ctx, u.value);
-                                let exclusive = mode == Some(Mode::Mut) || k == Kind::Exclusive;
+                                // asked for read only, it is read only, even of memory lent exclusively
+                                let exclusive = match mode {
+                                    Some(Mode::Borrow) => false,
+                                    Some(Mode::Mut) => true,
+                                    _ => k == Kind::Exclusive,
+                                };
                                 Some(Loan { root, path, exclusive })
                             }
                             None => None,
@@ -1559,26 +1785,32 @@ impl Checks<'_> {
                 flow.origin.insert(*arg, (PassLoc::Value(*arg), why));
             }
         }
-        // views a parameter holds are views of the regions it names: the callee knows what they are of
+        // views a parameter holds are views of the regions it names: the callee knows what they are of. A field
+        // can have regions of its own, and the views stored in memory a parameter is can have regions too.
         let entry_args = module.block(entry).args.to_vec();
         for (index, arg) in entry_args.iter().enumerate() {
-            let holds = sig.param_holds.get(index).map_or(&[][..], |h| h.as_slice());
-            if holds.is_empty() {
+            let whole: &[String] = sig.param_holds.get(index).map_or(&[], |h| h.as_slice());
+            let paths: &[(String, Vec<String>)] = sig.param_holds_paths.get(index).map_or(&[], |h| h.as_slice());
+            if whole.is_empty() && paths.is_empty() {
                 continue;
             }
-            let roots: Vec<ValueId> = holds
-                .iter()
-                .filter_map(|name| sig.param_region.iter().position(|r| r.as_deref() == Some(name.as_str())))
-                .filter_map(|j| entry_args.get(j).copied())
-                .collect();
+            let roots_of = |names: &[String]| -> Vec<ValueId> { sig.region_params(names).into_iter().filter_map(|j| entry_args.get(j).copied()).collect() };
             let lent = |k: Kind| matches!(k, Kind::Borrowed | Kind::Exclusive);
             let mut held: Loans = Vec::new();
             if let Some(leaves) = flow.leaves.get(arg) {
                 for (p, k) in leaves.iter().filter(|(_, k)| lent(*k)) {
-                    held.extend(roots.iter().map(|&root| (p.clone(), Loan { root, path: Vec::new(), exclusive: *k == Kind::Exclusive })));
+                    held.extend(roots_of(holds_for(whole, paths, p)).into_iter().map(|root| (p.clone(), Loan { root, path: Vec::new(), exclusive: *k == Kind::Exclusive })));
                 }
             } else if let Some(&k) = flow.kinds.get(arg).filter(|k| lent(**k)) {
-                held.extend(roots.iter().map(|&root| (String::new(), Loan { root, path: Vec::new(), exclusive: k == Kind::Exclusive })));
+                let ty = module.value(*arg).ty;
+                if let Some(Type::Memref { elem, dims, .. }) = self.ctx.get_type(ty.base()).filter(|_| self.container_of_buffers(ty)) {
+                    // memory that holds views: what is stored in it is a view of the region
+                    let _ = elem;
+                    let key = if dims.is_empty() { "@" } else { "@[*]" };
+                    held.extend(roots_of(whole).into_iter().map(|root| (key.to_owned(), Loan { root, path: Vec::new(), exclusive: false })));
+                } else {
+                    held.extend(roots_of(whole).into_iter().map(|root| (String::new(), Loan { root, path: Vec::new(), exclusive: k == Kind::Exclusive })));
+                }
             }
             flow.set_loans(*arg, None, held);
         }
@@ -1646,7 +1878,7 @@ impl Checks<'_> {
                                 let mut held: Loans = Vec::new();
                                 for (path, mode) in &modes {
                                     if matches!(mode, Mode::Borrow | Mode::Mut) {
-                                        held.extend(self.call_loans(&flow, op, i, *mode == Mode::Mut).into_iter().map(|l| (path.clone(), l)));
+                                        held.extend(self.call_loans(&flow, op, i, *mode == Mode::Mut, path).into_iter().map(|l| (path.clone(), l)));
                                     }
                                 }
                                 flow.set_loans(r, d.operands.first().map(|u| u.value), held);
@@ -1796,6 +2028,9 @@ impl Checks<'_> {
             }
         }
         let Flow { kinds, leaves, origin, loans, parent, .. } = flow;
+        if let Some(text) = &self.explain {
+            text.borrow_mut().push_str(&self.facts(f, &kinds, &leaves, &loans, &origin));
+        }
 
         let mut start = State::default();
         for (arg, mode) in module.block(entry).args.iter().zip(&sig.params) {
@@ -1807,7 +2042,12 @@ impl Checks<'_> {
             }
         }
 
-        let env = Env { checks: self, kinds: &kinds, leaves: &leaves, loans: &loans, origin: &origin, sig: &sig };
+        for (v, held) in &loans {
+            if module.block(entry).args.contains(v) && held.iter().all(|(k, _)| k.starts_with('@')) {
+                start.holding.insert(*v, held.iter().map(|(_, l)| l.clone()).collect());
+            }
+        }
+        let env = Env { checks: self, holding_at: std::cell::RefCell::new(AHashMap::new()), params: &module.block(entry).args, kinds: &kinds, leaves: &leaves, loans: &loans, origin: &origin, sig: &sig };
         let run = env.run_cfg(&blocks, &start, Some(out));
         // a block that takes an owned value must be given one on every path into it
         for &b in &blocks {
@@ -1825,7 +2065,8 @@ impl Checks<'_> {
                 }
             }
         }
-        self.check_loans(&blocks, &kinds, &loans, &parent, &origin, &sig, &module.block(entry).args, out);
+        let holding_at = env.holding_at.take();
+        self.check_loans(&blocks, &kinds, &loans, &parent, &origin, &sig, &module.block(entry).args, &holding_at, out);
     }
 
     /// A loan lasts as long as what holds it lives. Wherever memory is used, any loan of the same
@@ -1841,6 +2082,7 @@ impl Checks<'_> {
         origin: &AHashMap<ValueId, (PassLoc, rep::Origin)>,
         sig: &Sig,
         params: &[ValueId],
+        holding_at: &AHashMap<OpId, AHashSet<ValueId>>,
         out: &mut Vec<rep::Report>,
     ) {
         // nothing to hold against anything, and no result that says what it is a view of
@@ -1872,7 +2114,8 @@ impl Checks<'_> {
             }
         }
         by_root.values_mut().for_each(RootIndex::finish);
-        let scan = LoanScan { c: self, kinds, loans, parent, origin, sig, params, by_root };
+        let stored_only: AHashSet<ValueId> = loans.iter().filter(|(_, l)| l.iter().all(|(k, _)| k.starts_with('@'))).map(|(v, _)| *v).collect();
+        let scan = LoanScan { c: self, kinds, loans, parent, origin, sig, params, by_root, holding_at, stored_only };
         scan.cfg(blocks, &AHashSet::new(), Some((out, true)));
     }
 
@@ -1999,6 +2242,9 @@ struct LoanScan<'a, 'b> {
     params: &'b [ValueId],
     /// For each memory, the loans held of it, so an access looks only at those that could meet it.
     by_root: AHashMap<ValueId, RootIndex>,
+    /// Where each memory has been given a view, and the memory whose only loans are of that kind.
+    holding_at: &'b AHashMap<OpId, AHashSet<ValueId>>,
+    stored_only: AHashSet<ValueId>,
 }
 
 /// Values that hold the same loans.
@@ -2094,8 +2340,10 @@ impl LoanScan<'_, '_> {
         for &(r, _) in &d.results {
             live.remove(&r);
         }
+        // freeing memory does not read what it holds: the views in it are not kept alive by that
+        let dropping = matches!(self.c.module.get_string(d.name), "memref.dealloc" | "memref.leak");
         for u in d.operands.iter().chain(d.successors.iter().flat_map(|s| s.args.iter())) {
-            if self.loans.contains_key(&u.value) {
+            if self.loans.contains_key(&u.value) && !dropping {
                 live.insert(u.value);
             }
         }
@@ -2343,7 +2591,7 @@ impl LoanScan<'_, '_> {
         let c = self.c;
         let Some(sig) = c.sig_of(op) else { return false };
         let holds = |a: usize, b: usize| {
-            sig.param_region.get(b).cloned().flatten().is_some_and(|r| sig.param_holds.get(a).is_some_and(|h| h.contains(&r)))
+            sig.param_region.get(b).cloned().flatten().is_some_and(|r| sig.holds_any(a).contains(&r))
         };
         c.module.op(op).operands.iter().enumerate().any(|(i, u)| u.value == holder && (holds(i, other) || holds(other, i)))
     }
@@ -2355,12 +2603,12 @@ impl LoanScan<'_, '_> {
         let Some(sig) = c.sig_of(op) else { return false };
         let operands = &c.module.op(op).operands;
         operands.iter().enumerate().any(|(i, u)| {
-            u.value == holder
-                && sig.param_holds.get(i).is_some_and(|holds| {
-                    sig.param_region.iter().enumerate().any(|(j, r)| {
-                        r.as_ref().is_some_and(|r| holds.contains(r)) && matches!(sig.params.get(j).copied().flatten(), Some(Mode::Mut | Mode::Own | Mode::Out))
-                    })
+            u.value == holder && {
+                let holds = sig.holds_any(i);
+                sig.param_region.iter().enumerate().any(|(j, r)| {
+                    r.as_ref().is_some_and(|r| holds.contains(r)) && matches!(sig.params.get(j).copied().flatten(), Some(Mode::Mut | Mode::Own | Mode::Out))
                 })
+            }
         })
     }
 
@@ -2376,20 +2624,26 @@ impl LoanScan<'_, '_> {
                     Some(Kind::Stack) => Some((l.root, "it is a stack slot, freed with the frame when the function returns")),
                     _ => None,
                 });
-                // a result that names the parameters it is a view of is a view of those
-                let other = self.sig.result_from.get(index).cloned().flatten().and_then(|from| {
-                    // what is returned is a view of the parameters its loans are on, or is a parameter
+                // a result that names the parameters it is a view of is a view of those: each field of it of its own
+                let other = (|| {
+                    let named = |from: &Vec<usize>| {
+                        let n: Vec<String> = from.iter().map(|i| (i + 1).to_string()).collect();
+                        format!("parameter {}", n.join(" and "))
+                    };
+                    for (leaf, l) in loans.get(&u.value).into_iter().flatten() {
+                        let Some(from) = self.sig.result_sources(index, leaf) else { continue };
+                        if let Some(at) = self.params.iter().position(|p| *p == l.root) {
+                            if !from.contains(&at) {
+                                return Some((l.root, named(&from)));
+                            }
+                        }
+                    }
+                    // a parameter returned as it is
+                    let from = self.sig.result_sources(index, "")?;
                     let lent = matches!(kinds.get(&u.value), Some(Kind::Borrowed | Kind::Exclusive | Kind::Alias));
-                    let own: Option<ValueId> = (lent && self.params.contains(&u.value)).then_some(u.value);
-                    let roots = loans.get(&u.value).into_iter().flatten().map(|(_, l)| l.root).chain(own);
-                    roots.into_iter().find_map(|root| {
-                        let at = self.params.iter().position(|p| *p == root)?;
-                        (!from.contains(&at)).then(|| {
-                            let n: Vec<String> = from.iter().map(|i| (i + 1).to_string()).collect();
-                            (root, format!("parameter {}", n.join(" and ")))
-                        })
-                    })
-                });
+                    let at = self.params.iter().position(|p| *p == u.value).filter(|_| lent)?;
+                    (!from.contains(&at)).then(|| (u.value, named(&from)))
+                })();
                 if let Some((root, from)) = other {
                     let mut r = report(rep::Kind::ReturnsOtherView { value: u.value, root, from }, PassLoc::Operand { op, index });
                     if let Some((l, o)) = origin.get(&u.value) {
@@ -2433,6 +2687,10 @@ impl LoanScan<'_, '_> {
                     })?;
                     let holder = g.holders.iter().copied().find(|&h| {
                         if !(live.contains(&h) || d.operands.iter().any(|u| u.value == h)) || d.results.iter().any(|(r, _)| *r == h) {
+                            return false;
+                        }
+                        // memory holds a loan only once a view was put in it
+                        if self.stored_only.contains(&h) && !self.holding_at.get(&op).is_some_and(|s| s.contains(&h)) {
                             return false;
                         }
                         // an operand of the call is looked at by the call itself; unless it holds a region the call
@@ -2506,6 +2764,10 @@ fn is_region_exit(name: &str) -> bool {
 
 struct Env<'a, 'b> {
     checks: &'b Checks<'a>,
+    /// For each op that is run, the memory that may already hold a stored view before it (the last pass wins).
+    holding_at: std::cell::RefCell<AHashMap<OpId, AHashSet<ValueId>>>,
+    /// The function's own parameters.
+    params: &'b [ValueId],
     kinds: &'b AHashMap<ValueId, Kind>,
     leaves: &'b AHashMap<ValueId, Leaves>,
     loans: &'b AHashMap<ValueId, Loans>,
@@ -2525,6 +2787,11 @@ impl Env<'_, '_> {
     /// What `op` does to the state; what it does wrong goes to `out`.
     fn step(&self, op: OpId, st: &mut State, out: &mut Vec<rep::Report>) {
         let c = self.checks;
+        if st.holding.is_empty() {
+            self.holding_at.borrow_mut().remove(&op);
+        } else {
+            self.holding_at.borrow_mut().insert(op, st.holding.keys().copied().collect());
+        }
         let module = c.module;
         let data = module.op(op);
         let operands: Vec<ValueId> = data.operands.iter().map(|u| u.value).collect();
@@ -2590,7 +2857,7 @@ impl Env<'_, '_> {
                         // the callee says the one holds views of the other: it knows
                         let declared = sig.is_some_and(|s| {
                             let holds = |a: usize, b: usize| {
-                                s.param_region.get(b).cloned().flatten().is_some_and(|r| s.param_holds.get(a).is_some_and(|h| h.contains(&r)))
+                                s.param_region.get(b).cloned().flatten().is_some_and(|r| s.holds_any(a).contains(&r))
                             };
                             holds(i, first) || holds(first, i)
                         });
@@ -2704,7 +2971,7 @@ impl Env<'_, '_> {
             _ => {}
         }
         if name == "func.call" && !c.is_unchecked(op) {
-            self.call_regions(op, out);
+            self.call_regions(op, st, out);
         }
         for &(r, _) in &data.results {
             if self.kinds.get(&r) == Some(&Kind::Owned) {
@@ -2780,6 +3047,7 @@ impl Env<'_, '_> {
         st.slots.retain(|k, _| !inner.contains(&k.0));
         st.maybe_empty.retain(|k| !inner.contains(&k.0));
         st.viewed.retain(|k| !inner.contains(&k.0));
+        st.holding.retain(|v, _| !inner.contains(v));
         st.opaque.retain(|v| !inner.contains(v));
     }
 
@@ -3132,6 +3400,25 @@ impl Env<'_, '_> {
         let operands: Vec<ValueId> = data.operands.iter().map(|u| u.value).collect();
         let (Some(&v), Some(&container)) = (operands.first(), operands.get(1)) else { return };
         let Some(slot) = c.slot_of(container, &operands[2..]) else { return };
+        // from here the memory holds the loans of what it was given, if that was a view
+        let brought: Vec<Loan> = match self.loans.get(&v) {
+            Some(held) => held.iter().map(|(_, l)| l.clone()).collect(),
+            None => match self.kinds.get(&v) {
+                Some(&k @ (Kind::Borrowed | Kind::Exclusive)) => {
+                    let (root, path) = place_with(self.loans, c.module, c.ctx, v);
+                    vec![Loan { root, path, exclusive: k == Kind::Exclusive }]
+                }
+                _ => Vec::new(),
+            },
+        };
+        {
+            let mine = st.holding.entry(slot.root).or_default();
+            for l in brought {
+                if !mine.contains(&l) {
+                    mine.push(l);
+                }
+            }
+        }
         // a view of something this function owns, in memory it does not
         if !slot.local {
             let own_root = self.loans.get(&v).into_iter().flatten().find_map(|(_, l)| match self.kinds.get(&l.root) {
@@ -3141,6 +3428,17 @@ impl Env<'_, '_> {
             if let Some(root) = own_root {
                 let kind = rep::Kind::ViewOutlives { value: v, root, container: slot.root };
                 out.push(self.with_origin(v, report(kind, PassLoc::Operand { op, index: 0 })));
+            }
+        }
+        // memory the caller gave, that says its views are of a region: what is stored is a view of it
+        if let Some(index) = self.params.iter().position(|p| *p == slot.root) {
+            let named: &[String] = self.sig.param_holds.get(index).map_or(&[], |h| h.as_slice());
+            if !named.is_empty() {
+                let roots: Vec<ValueId> = self.sig.region_params(named).into_iter().filter_map(|j| self.params.get(j).copied()).collect();
+                if self.loans.get(&v).into_iter().flatten().any(|(_, l)| !roots.contains(&l.root)) {
+                    let kind = rep::Kind::RegionMismatch { value: v, regions: named.join(", ") };
+                    out.push(self.with_origin(v, report(kind, PassLoc::Operand { op, index: 0 })));
+                }
             }
         }
         if !self.followed(&slot, st) {
@@ -3244,23 +3542,42 @@ impl Env<'_, '_> {
     }
 
     /// An argument that holds views of a region has to hold views of what the call passes as that region.
-    fn call_regions(&self, op: OpId, out: &mut Vec<rep::Report>) {
+    /// Each field is held to the regions it names; the views stored in memory that is passed, to its own.
+    fn call_regions(&self, op: OpId, st: &State, out: &mut Vec<rep::Report>) {
         let c = self.checks;
         let Some(sig) = c.sig_of(op) else { return };
         let operands: Vec<ValueId> = c.module.op(op).operands.iter().map(|u| u.value).collect();
         for (i, &v) in operands.iter().enumerate() {
-            let Some(holds) = sig.param_holds.get(i).filter(|h| !h.is_empty()) else { continue };
-            // the memory the call passes for those regions
-            let given: Vec<ValueId> = sig
-                .param_region
-                .iter()
-                .enumerate()
-                .filter(|(_, r)| r.as_ref().is_some_and(|r| holds.contains(r)))
-                .filter_map(|(j, _)| operands.get(j).map(|&a| place_with(self.loans, c.module, c.ctx, a).0))
-                .collect();
-            let stray = self.loans.get(&v).into_iter().flatten().find(|(_, l)| !given.contains(&l.root));
-            if stray.is_some() {
-                let kind = rep::Kind::RegionMismatch { value: v, regions: holds.join(", ") };
+            let whole: &[String] = sig.param_holds.get(i).map_or(&[], |h| h.as_slice());
+            let paths: &[(String, Vec<String>)] = sig.param_holds_paths.get(i).map_or(&[], |h| h.as_slice());
+            if whole.is_empty() && paths.is_empty() {
+                continue;
+            }
+            let mut stray: Option<String> = None;
+            // what is held now: a field's own loans, and the views that have been stored in memory by here
+            let now = self
+                .loans
+                .get(&v)
+                .into_iter()
+                .flatten()
+                .filter(|(leaf, _)| !leaf.starts_with('@'))
+                .map(|(leaf, l)| (leaf.clone(), l.clone()))
+                .chain(st.holding.get(&v).into_iter().flatten().map(|l| (String::new(), l.clone())));
+            for (leaf, l) in now {
+                let key = leaf.as_str();
+                let names = holds_for(whole, paths, key);
+                if names.is_empty() {
+                    continue;
+                }
+                // the memory the call passes for those regions
+                let given: Vec<ValueId> = sig.region_params(names).into_iter().filter_map(|j| operands.get(j).map(|&a| place_with(self.loans, c.module, c.ctx, a).0)).collect();
+                if !given.contains(&l.root) {
+                    stray = Some(names.join(", "));
+                    break;
+                }
+            }
+            if let Some(regions) = stray {
+                let kind = rep::Kind::RegionMismatch { value: v, regions };
                 out.push(self.with_origin(v, report(kind, PassLoc::Operand { op, index: i })));
             }
         }
@@ -4541,8 +4858,10 @@ mod tests {
         fails(&format!("func.func @f(%c: {SLOT} {{mut}}, %n: index) {{\n {head}memref.store %v, %c[] : {SLOT}\n %q = struct.unpack %s : {st}\n memref.dealloc %q : {BUF}\n func.return\n}}"), "E181");
         // a view of what the caller lent is fine
         ok(&format!("func.func @f(%c: {SLOT} {{mut}}, %v: {BUF} {{borrow}}) {{\n memref.store %v, %c[] : {SLOT}\n func.return\n}}"));
-        // in local memory, the struct is held while the memory lives
-        fails(&format!("func.func @f(%n: index) {{\n {head}%m = memref.alloc() : {SLOT}\n memref.store %v, %m[] : {SLOT}\n %q = struct.unpack %s : {st}\n memref.dealloc %q : {BUF}\n memref.dealloc %m : {SLOT}\n func.return\n}}"), "E176");
+        // in local memory, the struct is held while the memory is read
+        fails(&format!("func.func @f(%n: index) {{\n {head}%m = memref.alloc() : {SLOT}\n memref.store %v, %m[] : {SLOT}\n %q = struct.unpack %s : {st}\n memref.dealloc %q : {BUF}\n %w = memref.load %m[] : {SLOT}\n %t = func.call @peek(%w) : ({BUF}) -> i32\n memref.dealloc %m : {SLOT}\n func.return\n}}"), "E176");
+        // freeing the memory does not read the view in it
+        ok(&format!("func.func @f(%n: index) {{\n {head}%m = memref.alloc() : {SLOT}\n memref.store %v, %m[] : {SLOT}\n %q = struct.unpack %s : {st}\n memref.dealloc %q : {BUF}\n memref.dealloc %m : {SLOT}\n func.return\n}}"));
         // the memory is finished with first
         ok(&format!("func.func @f(%n: index) {{\n {head}%m = memref.alloc() : {SLOT}\n memref.store %v, %m[] : {SLOT}\n memref.dealloc %m : {SLOT}\n %q = struct.unpack %s : {st}\n memref.dealloc %q : {BUF}\n func.return\n}}"));
         // and a view of local memory cannot leave in a container that is returned
@@ -4841,6 +5160,146 @@ mod tests {
         let f = |returned: &str| format!("func.func @f(%x: {BUF} {{mut, region = \"a\"}}, %y: {BUF} {{mut}}) -> {BUF} attributes {{res_attrs = [{{mut, holds = [\"a\"]}}]}} {{\n func.return %{returned} : {BUF}\n}}");
         ok(&f("x"));
         fails(&f("y"), "E178");
+    }
+
+    #[test]
+    fn each_field_of_a_struct_can_hold_a_region_of_its_own() {
+        let st = format!("struct<a: {BUF}, b: {BUF}>");
+        let sig = format!("%x: {BUF} {{mut, region = \"a\"}}, %y: {BUF} {{mut, region = \"b\"}}, %s: {st} {{borrow, holds = {{a = [\"a\"], b = [\"b\"]}}}}");
+        let callee = |body: &str| format!("func.func @g({sig}) {{\n {body}\n func.return\n}}");
+        let read_s = format!("%v = struct.extract %s, a : {st}\n %r = func.call @peek(%v) : ({BUF}) -> i32\n ");
+        // y is the region of the field b: it is free once the struct is no longer used
+        ok(&callee(&format!("{read_s}func.call @fill(%y) : ({BUF}) -> ()")));
+        fails(&callee(&format!("func.call @fill(%y) : ({BUF}) -> ()\n {read_s}")), "E176");
+        // the call: the views in a are of what is passed for a, those in b of what is passed for b
+        let decl = format!("func.func private @two({BUF} {{mut, region = \"a\"}}, {BUF} {{mut, region = \"b\"}}, {st} {{borrow, holds = {{a = [\"a\"], b = [\"b\"]}}}})\n");
+        let call = |first: &str, second: &str| {
+            format!(
+                "{decl}func.func @c(%n: index) {{\n %x = memref.alloc(%n) : {BUF}\n %y = memref.alloc(%n) : {BUF}\n %s = struct.make %{first}, %{second} {{borrow = [\"a\", \"b\"]}} : {st}\n \
+                 func.call @two(%x, %y, %s) : ({BUF}, {BUF}, {st}) -> ()\n memref.dealloc %x : {BUF}\n memref.dealloc %y : {BUF}\n func.return\n}}"
+            )
+        };
+        ok(&call("x", "y"));
+        fails(&call("y", "x"), "E183");
+        fails(&call("x", "x"), "E183");
+    }
+
+    #[test]
+    fn views_stored_in_memory_a_parameter_is_can_be_of_a_region() {
+        let sig = format!("%x: {BUF} {{mut, region = \"a\"}}, %c: {SLOT} {{borrow, holds = [\"a\"]}}");
+        let callee = |body: &str| format!("func.func @g({sig}) {{\n {body}\n func.return\n}}");
+        let view = format!("%v = memref.load %c[] : {SLOT}\n ");
+        let read = format!("%r = func.call @peek(%v) : ({BUF}) -> i32\n ");
+        let write = format!("func.call @fill(%x) : ({BUF}) -> ()\n ");
+        // what is loaded from it is a view of x
+        fails(&callee(&format!("{view}{write}{read}")), "E176");
+        ok(&callee(&format!("{view}{read}{write}")));
+        // what the callee stores into memory that holds a region is a view of it
+        let store = format!("func.func @h(%x: {BUF} {{mut, region = \"a\"}}, %z: {BUF} {{mut}}, %c: {SLOT} {{mut, holds = [\"a\"]}}, %v: {BUF} {{borrow}}) {{\n memref.store %v, %c[] : {SLOT}\n func.return\n}}");
+        let _ = store;
+        let into = |viewed: &str| format!("func.func @h(%x: {BUF} {{mut, region = \"a\"}}, %z: {BUF} {{mut}}, %c: {SLOT} {{mut, holds = [\"a\"]}}) {{\n %s = struct.make %{viewed} {{borrow = [\"a\"]}} : struct<a: {BUF}>\n %v = struct.extract %s, a : struct<a: {BUF}>\n memref.store %v, %c[] : {SLOT}\n func.return\n}}");
+        ok(&into("x"));
+        fails(&into("z"), "E183");
+        // the call: what is stored in the memory passed has to be of what is passed for the region
+        let decl = format!("func.func private @use({BUF} {{mut, region = \"a\"}}, {SLOT} {{borrow, holds = [\"a\"]}})\n");
+        let caller = |viewed: &str| {
+            format!(
+                "{decl}func.func @c(%n: index) {{\n %x = memref.alloc(%n) : {BUF}\n %y = memref.alloc(%n) : {BUF}\n %s = struct.make %{viewed} {{borrow = [\"a\"]}} : struct<a: {BUF}>\n \
+                 %v = struct.extract %s, a : struct<a: {BUF}>\n %c = memref.alloc() : {SLOT}\n memref.store %v, %c[] : {SLOT}\n func.call @use(%x, %c) : ({BUF}, {SLOT}) -> ()\n \
+                 memref.dealloc %c : {SLOT}\n memref.dealloc %x : {BUF}\n memref.dealloc %y : {BUF}\n func.return\n}}"
+            )
+        };
+        ok(&caller("x"));
+        fails(&caller("y"), "E183");
+    }
+
+    #[test]
+    fn each_field_of_a_result_can_be_a_view_of_a_region() {
+        let st = format!("struct<a: {BUF}, b: {BUF}>");
+        let res = "attributes {res_attrs = [{borrow, holds = {a = [\"a\"], b = [\"b\"]}}]}";
+        let sig = format!("%x: {BUF} {{mut, region = \"a\"}}, %y: {BUF} {{mut, region = \"b\"}}");
+        let f = |first: &str, second: &str| {
+            format!("func.func @f({sig}) -> {st} {res} {{\n %s = struct.make %{first}, %{second} {{borrow = [\"a\", \"b\"]}} : {st}\n func.return %s : {st}\n}}")
+        };
+        ok(&f("x", "y"));
+        fails(&f("y", "x"), "E178");
+        // the caller holds each field of the result against its own region
+        let decl = format!("func.func private @pair_of({BUF} {{mut, region = \"a\"}}, {BUF} {{mut, region = \"b\"}}) -> {st} {res}\n");
+        let caller = |tail: &str| {
+            format!(
+                "{decl}func.func @c(%n: index) {{\n %x = memref.alloc(%n) : {BUF}\n %y = memref.alloc(%n) : {BUF}\n %r = func.call @pair_of(%x, %y) : ({BUF}, {BUF}) -> {st}\n {tail}\n func.return\n}}"
+            )
+        };
+        let use_r = format!("%v = struct.extract %r, a : {st}\n %p = func.call @peek(%v) : ({BUF}) -> i32\n ");
+        ok(&caller(&format!("{use_r}memref.dealloc %x : {BUF}\n memref.dealloc %y : {BUF}")));
+        fails(&caller(&format!("memref.dealloc %x : {BUF}\n {use_r}memref.dealloc %y : {BUF}")), "E176");
+    }
+
+    #[test]
+    fn a_field_that_holds_regions_has_to_be_a_field_and_name_regions() {
+        let st = format!("struct<a: {BUF}, b: {BUF}>");
+        fails(&format!("func.func private @f({BUF} {{mut, region = \"a\"}}, {st} {{borrow, holds = {{zzz = [\"a\"]}}}})"), "E171");
+        fails(&format!("func.func private @f({BUF} {{mut, region = \"a\"}}, {st} {{borrow, holds = {{a = [\"q\"]}}}})"), "E171");
+        ok(&format!("func.func private @f({BUF} {{mut, region = \"a\"}}, {st} {{borrow, holds = {{a = [\"a\"]}}}})"));
+    }
+
+    #[test]
+    fn generic_code_is_checked_again_once_its_types_are_known() {
+        // in the body `T` is not known to hold a buffer, so what is taken out of the struct is not followed
+        let drops = |dropped: &str| {
+            format!(
+                "func.func private @sink_t<T>(T {{own}})\n\
+                 func.func @unwrap<T>(%s: struct<a: T> {{own}}) {{\n %y = struct.unpack %s : struct<a: T>\n {dropped}func.return\n}}\n\
+                 func.func @main(%n: index) {{\n %b = memref.alloc(%n) : {BUF}\n %s = struct.make %b : struct<a: {BUF}>\n func.call @unwrap<{BUF}>(%s) : (struct<a: {BUF}>) -> ()\n func.return\n}}"
+            )
+        };
+        let before = "verify-structure, verify-types, verify-ownership";
+        let after = "verify-structure, verify-types, verify-ownership, specialize, verify-ownership-instances";
+        // the field is never dropped: the generic body cannot tell, the instance can
+        let bad = drops("");
+        let (report, passed) = check(&bad, before);
+        assert!(passed, "{report}");
+        let (report, passed) = check(&bad, after);
+        assert!(!passed && report.contains("E169"), "{report}");
+        // dropped by a generic callee that takes it
+        let good = drops("func.call @sink_t<T>(%y) : (T) -> ()\n ");
+        let (report, passed) = check(&good, after);
+        assert!(passed, "{report}");
+    }
+
+    /// What `pipeline` says (the text of `explain-ownership` or `audit-ownership`) about `src`.
+    fn said(src: &str, pipeline: &str) -> String {
+        super::EXPLAINED.with(|c| *c.borrow_mut() = Some(String::new()));
+        let _ = check(src, pipeline);
+        super::EXPLAINED.with(|c| c.borrow_mut().take().unwrap_or_default())
+    }
+
+    #[test]
+    fn explain_says_what_the_check_made_of_each_value() {
+        let st = format!("struct<a: {BUF}>");
+        let src = format!(
+            "{DECLS}func.func @f(%n: index) {{\n %x = memref.alloc(%n) : {BUF}\n %s = struct.make %x {{mut = [\"a\"]}} : {st}\n %v = struct.extract %s, a : {st}\n \
+             %r = func.call @peek(%v) : ({BUF}) -> i32\n memref.dealloc %x : {BUF}\n func.return\n}}"
+        );
+        let text = said(&src, "explain-ownership");
+        assert!(text.contains("@f"), "{text}");
+        // the owner, the struct that lends it, and the view
+        assert!(text.contains("%x") && text.contains("own") && text.contains("memref.alloc"), "{text}");
+        assert!(text.contains("%s") && text.contains("exclusive loan of %x"), "{text}");
+        assert!(text.contains("%v") && text.contains("borrow"), "{text}");
+    }
+
+    #[test]
+    fn audit_lists_where_the_program_says_it_knows_better() {
+        let src = format!(
+            "{DECLS}func.func private @shared({BUF} {{alias}})\nfunc.func @f(%n: index) {{\n %x = memref.alloc(%n) : {BUF}\n %y = memref.alloc(%n) : {BUF}\n \
+             func.call @fill(%x) {{unchecked}} : ({BUF}) -> ()\n memref.leak %y : {BUF}\n memref.dealloc %x : {BUF}\n func.return\n}}"
+        );
+        let text = said(&src, "audit-ownership");
+        assert!(text.contains("alias      @shared: parameter 1"), "{text}");
+        assert!(text.contains("unchecked  @f: func.call"), "{text}");
+        assert!(text.contains("leak       @f: memref.leak %y"), "{text}");
+        assert!(text.contains("1 unchecked, 1 alias, 1 leak"), "{text}");
     }
 
     #[test]

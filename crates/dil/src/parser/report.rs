@@ -656,7 +656,7 @@ fn action_verb(cx: &MapCx<'_>, action: &Action) -> String {
     }
 }
 
-fn origin_text(cx: &MapCx<'_>, value: ValueId, origin: &Origin) -> String {
+pub(crate) fn origin_text(cx: &MapCx<'_>, value: ValueId, origin: &Origin) -> String {
     let n = cx.value_name(value);
     match origin {
         Origin::Param { mode, func } => {
