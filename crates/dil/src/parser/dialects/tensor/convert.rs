@@ -12,7 +12,21 @@ use crate::parser::{
 use super::TensorDialect;
 
 impl IrConverter for TensorDialect {
+    fn finish(&self, cx: &mut crate::parser::convert::dialect::FinishCx<'_, '_>) {
+        cx.par_check(super::regions::check);
+    }
+
+    fn check(&self, cx: &mut crate::parser::convert::dialect::CheckCx<'_>, ops: &[crate::parser::ir::ids::OpId]) {
+        super::regions::check(cx, ops);
+    }
+
     fn convert_op(&self, cx: &mut OpConv<'_, '_>, name: &str) -> ConvertResult {
+        if let Some(done) = super::regions::convert(cx, name) {
+            return done;
+        }
+        if let Some(done) = super::more::convert(cx, name) {
+            return done;
+        }
         match name {
             "tensor.empty" => {
                 let Some((ty, s)) = colon_shaped(cx, name, Kind::Tensor) else {
@@ -139,10 +153,11 @@ impl IrConverter for TensorDialect {
                     cx.operand(t, Some(a.0));
                 }
                 slice_lists(cx, name, a.1.rank());
-                same_element_and_rank(cx, name, (a.0, &a.1), (b.0, &b.1));
+                let sizes = slice_sizes(cx);
+                reduced_slice(cx, name, (a.0, &a.1), (b.0, &b.1), &sizes, false);
                 cx.results(&[b.0]);
             }
-            "tensor.insert_slice" => {
+            "tensor.insert_slice" | "tensor.parallel_insert_slice" => {
                 let Some((a, b)) = cast_shaped(cx, name, Kind::Tensor) else {
                     return ConvertResult::Success;
                 };
@@ -152,8 +167,13 @@ impl IrConverter for TensorDialect {
                     cx.operand(dst, Some(b.0));
                 }
                 slice_lists(cx, name, b.1.rank());
-                same_element_and_rank(cx, name, (a.0, &a.1), (b.0, &b.1));
-                cx.results(&[b.0]);
+                let sizes = slice_sizes(cx);
+                reduced_slice(cx, name, (b.0, &b.1), (a.0, &a.1), &sizes, true);
+                if name == "tensor.insert_slice" {
+                    cx.results(&[b.0]);
+                } else {
+                    cx.results(&[]);
+                }
             }
             "tensor.concat" => concat(cx, name),
             "tensor.collapse_shape" => crate::parser::dialects::memref::convert::regroup(cx, name, true, Kind::Tensor),
@@ -168,22 +188,6 @@ impl IrConverter for TensorDialect {
 fn attrs(cx: &mut OpConv) {
     if let Some(dict) = cx.find(NodeKind::AttrDict) {
         cx.attrs_from(dict);
-    }
-}
-
-/// A slice keeps the element and the number of dimensions.
-fn same_element_and_rank(cx: &mut OpConv, name: &str, a: (crate::parser::ir::ids::TypeId, &crate::parser::dialects::shaped::Shaped), b: (crate::parser::ir::ids::TypeId, &crate::parser::dialects::shaped::Shaped)) {
-    if a.1.elem != b.1.elem || a.1.rank() != b.1.rank() {
-        let (at, from, to) = (cx.at(), cx.type_string(a.0), cx.type_string(b.0));
-        cx.error(
-            at,
-            dark_lang_diagnostics::errors::diganostic_error::TypeMismatch::diag(
-                "the result",
-                name,
-                &to,
-                &format!("a tensor of the same element and rank as {from}"),
-            ),
-        );
     }
 }
 
@@ -242,4 +246,53 @@ fn concat(cx: &mut OpConv, name: &str) {
         cx.error(at, TypeMismatch::diag("the result", name, &found, "the operands joined along dim, the other dimensions equal"));
     }
     cx.results(&[*out]);
+}
+
+/// The sizes a slice takes: a number, or `None` for one known when the program runs.
+fn slice_sizes(cx: &mut OpConv) -> Vec<Option<i64>> {
+    let lists: Vec<_> = cx.children(cx.node()).into_iter().filter(|&n| cx.kind(n) == NodeKind::ExprList).collect();
+    match lists.get(1) {
+        Some(&list) => cx.children(list).into_iter().map(|n| if cx.kind(n) == NodeKind::ValueUse { None } else { cx.text_of(n).trim().parse::<i64>().ok() }).collect(),
+        None => Vec::new(),
+    }
+}
+
+/// A slice keeps the element, and may drop dimensions that are 1 (a row of a matrix is a vector). `whole` is the tensor
+/// that is sliced, `part` the slice; `insert` says which way round the op reads them.
+fn reduced_slice(
+    cx: &mut OpConv,
+    name: &str,
+    whole: (crate::parser::ir::ids::TypeId, &crate::parser::dialects::shaped::Shaped),
+    part: (crate::parser::ir::ids::TypeId, &crate::parser::dialects::shaped::Shaped),
+    sizes: &[Option<i64>],
+    insert: bool,
+) {
+    let mut kept = part.1.dims.iter();
+    let mut next = kept.next();
+    let mut fits = whole.1.elem == part.1.elem && sizes.len() == whole.1.rank();
+    if fits {
+        for size in sizes {
+            match next {
+                Some(d) if size.is_none() || d.value().is_none() || d.value().map(|n| n as i64) == *size => next = kept.next(),
+                _ if *size == Some(1) => {}
+                _ => {
+                    fits = false;
+                    break;
+                }
+            }
+        }
+        fits &= next.is_none();
+    }
+    if !fits {
+        let (at, to) = (cx.at(), cx.type_string(if insert { part.0 } else { part.0 }));
+        cx.error(
+            at,
+            TypeMismatch::diag(
+                if insert { "the source" } else { "the result" },
+                name,
+                &to,
+                &format!("a tensor of the element of {} with the sizes of the slice, leaving out the ones that are 1", cx.type_string(whole.0)),
+            ),
+        );
+    }
 }

@@ -16,6 +16,12 @@ use crate::parser::dialects::shaped::{parse_flat_list, parse_reassociation, pars
 
 impl IrCstParser for TensorDialect {
     fn parse_op(&self, p: &mut Parser, name: &str) -> CstParserResult {
+        if let Some(done) = super::regions::parse(p, name) {
+            return done;
+        }
+        if let Some(done) = super::more::parse(p, name) {
+            return done;
+        }
         match name {
             // tensor.empty(%dyn…) : tensor<…>
             "tensor.empty" => {
@@ -79,7 +85,7 @@ impl IrCstParser for TensorDialect {
                 parse_type_pair(p, "to");
             }
             // tensor.insert_slice %src into %dst[offsets][sizes][strides] : S into D
-            "tensor.insert_slice" => {
+            "tensor.insert_slice" | "tensor.parallel_insert_slice" => {
                 p.value_use();
                 p.expect_kw("into");
                 p.value_use();

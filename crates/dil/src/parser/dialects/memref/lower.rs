@@ -31,7 +31,9 @@
 //! `@realloc : (ptr, index) -> ptr` is declared too when `memref.realloc` is used. A copy between memrefs that are not
 //! both contiguous is a loop over the elements. `rank`, `assume_alignment` and `prefetch` leave nothing behind but a
 //! constant; the views that change the shape (`transpose`, `collapse_shape`, `expand_shape`, `reshape`, `reinterpret_cast`,
-//! `view`) are descriptors of their own over the same buffer. `global`, `get_global` and `atomic_rmw` have no form here yet.
+//! `view`) are descriptors of their own over the same buffer. a `dma_start` is a `@memcpy` of the elements from where its indices say (the copy is done when it returns, so `dma_wait` is
+//! nothing). `global` becomes a `ptr.global` of the bytes it takes, `get_global` the address of it under a descriptor, and
+//! `atomic_rmw` a `ptr.atomic_rmw` on the address of the element.
 //! A memref with a layout, an unranked one, an element whose size is not known here, or a `dim`
 //! with an index that is not a constant is left as it is.
 
@@ -62,6 +64,13 @@ pub(super) fn patterns(set: &mut PatternSet) {
     set.on("memref.dim").named("memref-dim-to-ptr").run(lower_dim);
     set.on("memref.cast").named("memref-cast-to-ptr").run(lower_cast);
     set.on("memref.subview").named("memref-subview-to-ptr").run(lower_subview);
+    set.on("memref.global").named("memref-global-to-ptr").run(lower_global);
+    set.on("memref.get_global").named("memref-get-global-to-ptr").run(lower_get_global);
+    set.on("memref.atomic_rmw").named("memref-atomic-to-ptr").run(lower_atomic_rmw);
+    set.on("memref.extract_aligned_pointer_as_index").named("memref-aligned-pointer").run(lower_aligned_pointer);
+    set.on("memref.extract_strided_metadata").named("memref-strided-metadata").run(lower_strided_metadata);
+    set.on("memref.dma_start").named("memref-dma-to-memcpy").run(lower_dma_start);
+    set.on("memref.dma_wait").named("memref-dma-wait").run(|rw, op| rw.erase(op));
     set.on("memref.rank").named("memref-rank-to-constant").run(lower_rank);
     set.on("memref.assume_alignment").named("memref-assume-alignment").run(|rw, op| {
         let [m] = operands(rw, op)[..] else { return None };
@@ -1016,5 +1025,120 @@ fn lower_copy_loop(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
     rw.create_at_end(body, OpSpec::new("cf.br").successor(cond, &[advanced]));
     rw.erase(marker);
     rw.create_at_end(block, OpSpec::new("cf.br").successor(cond, &[zero]));
+    rw.erase(op)
+}
+
+/// `memref.global`: the same symbol, as the bytes it takes.
+fn lower_global(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
+    let ty = match rw.m().attr(op, "type")? {
+        AttrValue::Type(ty, _) => *ty,
+        _ => return None,
+    };
+    let shape = shape_of_type(rw, ty)?;
+    let elem_bytes = bytes_of(rw, shape.elem)?;
+    let count = shape.dims.iter().try_fold(1i64, |n, d| n.checked_mul(i64::try_from(d.value()?).ok()?))?;
+    let bytes = count.checked_mul(elem_bytes)?;
+    let id = rw.module().intern_int(i128::from(bytes));
+    let attr = rw.ctx().intern_attr(AttrValue::Int(id, TokenSpanIndex::INVALID));
+    rw.modify(op, |m| {
+        m.rename("ptr.global");
+        m.set_attr("bytes", attr);
+        m.remove_attr("type");
+    })
+}
+
+/// `memref.get_global @t`: a descriptor over the address of the bytes.
+fn lower_get_global(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
+    let [result] = rw.results(op)[..] else { return None };
+    let ty = rw.module().value(result).ty;
+    let shape = plain(shape_of_type(rw, ty)?)?;
+    let name = rw.m().attr(op, "name")?.clone();
+    let name = rw.ctx().intern_attr(name);
+    let mut emit = Emit::new(rw, op);
+    let ptr = emit.ptr;
+    let address = emit.make(OpSpec::new("ptr.global_address").result(ptr).attr("name", name));
+    let sizes = emit.sizes_from(&shape.dims, &mut std::iter::empty())?;
+    let made = emit.build(address, &shape.dims, &sizes, None)?;
+    let m = emit.make(OpSpec::new("memref.from_descriptor").operand(made).result(ty));
+    rw.replace(op, &[m])
+}
+
+/// `memref.atomic_rmw kind %v, %m[idx]`: `ptr.atomic_rmw` on the address of the element.
+fn lower_atomic_rmw(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
+    let given = operands(rw, op);
+    let [value, m, indices @ ..] = given.as_slice() else { return None };
+    let shape = shape_of(rw, *m)?;
+    if indices.len() != shape.dims.len() {
+        return None;
+    }
+    let ty = rw.module().value(*value).ty;
+    let kind = rw.m().attr(op, "kind")?.clone();
+    let kind = rw.ctx().intern_attr(kind);
+    let mut emit = Emit::new(rw, op);
+    let at = emit.element(*m, &shape, indices)?;
+    rw.replace_with(op, OpSpec::new("ptr.atomic_rmw").operands(&[*value, at]).result(ty).attr("kind", kind))
+}
+
+/// `memref.extract_aligned_pointer_as_index`: the aligned field as an integer.
+fn lower_aligned_pointer(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
+    let [m] = operands(rw, op)[..] else { return None };
+    let rank = shape_of(rw, m)?.dims.len();
+    let mut emit = Emit::new(rw, op);
+    let d = emit.descriptor(m, rank);
+    let aligned = emit.field(d, rank, ALIGNED);
+    let index = emit.index;
+    let address = emit.make(OpSpec::new("ptr.to_int").operand(aligned).result(index));
+    rw.replace(op, &[address])
+}
+
+/// `memref.extract_strided_metadata`: the buffer as a rank 0 memref, and the offset, sizes and strides as values.
+fn lower_strided_metadata(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
+    let [m] = operands(rw, op)[..] else { return None };
+    let results = rw.results(op);
+    let base_ty = rw.module().value(*results.first()?).ty;
+    let shape = shape_of(rw, m)?;
+    let rank = shape.dims.len();
+    let mut emit = Emit::new(rw, op);
+    let d = emit.descriptor(m, rank);
+    let offset = match emit.offset(d, &shape) {
+        Some(o) => o,
+        None => emit.constant(0),
+    };
+    let (alloc, aligned) = (emit.field(d, rank, ALLOC), emit.field(d, rank, ALIGNED));
+    let zero = emit.constant(0);
+    let desc_ty = emit.descriptor_ty(0);
+    let made = emit.make(OpSpec::new("struct.make").operands(&[alloc, aligned, zero]).result(desc_ty));
+    let base = emit.make(OpSpec::new("memref.from_descriptor").operand(made).result(base_ty));
+    let mut values = vec![base, offset];
+    for k in 0..rank {
+        values.push(emit.size(d, &shape, k)?);
+    }
+    for k in 0..rank {
+        values.push(emit.stride(d, &shape, k)?);
+    }
+    rw.replace(op, &values)
+}
+
+/// `memref.dma_start %src[i…], %dst[j…], %n, %tag[k…]`: the `n` elements from the element at `i` to the element at `j`,
+/// the bytes copied at once.
+fn lower_dma_start(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
+    let given = operands(rw, op);
+    let src = *given.first()?;
+    let src_shape = shape_of(rw, src)?;
+    let dst_at = 1 + src_shape.dims.len();
+    let dst = *given.get(dst_at)?;
+    let dst_shape = shape_of(rw, dst)?;
+    let count = *given.get(dst_at + 1 + dst_shape.dims.len())?;
+    if src_shape.elem != dst_shape.elem {
+        return None;
+    }
+    let elem_bytes = bytes_of(rw, src_shape.elem)?;
+    let (src_indices, dst_indices) = (given[1..dst_at].to_vec(), given[dst_at + 1..dst_at + 1 + dst_shape.dims.len()].to_vec());
+    let mut emit = Emit::new(rw, op);
+    let from = emit.element(src, &src_shape, &src_indices)?;
+    let to = emit.element(dst, &dst_shape, &dst_indices)?;
+    let width = emit.constant(elem_bytes);
+    let bytes = emit.binary("arith.muli", count, width);
+    emit.call("memcpy", &[to, from, bytes], None);
     rw.erase(op)
 }

@@ -104,8 +104,17 @@ impl IrCstParser for ScfDialect {
                     p.expect_kw("step");
                     p.operands_in(LParen, RParen);
                 }
+                // shared_outs(%o = %t) -> (tensor<…>): the tensors the iterations fill in
+                if p.opt_keyword("shared_outs") {
+                    bindings(p);
+                    p.opt_result_types();
+                }
                 p.region();
                 p.opt_attributes();
+            }
+            // scf.forall.in_parallel { tensor.parallel_insert_slice … }
+            "scf.forall.in_parallel" => {
+                p.region();
             }
             // scf.reduce(%x : f32, %y : i32) { ^bb0(%a: f32, %b: f32): … scf.reduce.return %c : f32 } { … }
             "scf.reduce" => {

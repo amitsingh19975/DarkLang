@@ -29,6 +29,12 @@ pub(super) fn dump(
     let n = op.operands.len();
     let one_result = op.results.len() == 1;
     let name = module.get_string(op.name);
+    if super::regions::OPS.contains(&name) {
+        return super::regions::dump(w, ctx, module, op);
+    }
+    if super::more::OPS.contains(&name) {
+        return super::more::dump(w, ctx, module, op);
+    }
     Some(match name {
         "tensor.empty" if one_result => (|| {
             w.write_str("tensor.empty(")?;
@@ -104,8 +110,9 @@ pub(super) fn dump(
             w.write_str(" to ")?;
             w.write_type(ctx, module, result_ty())
         })(),
-        "tensor.insert_slice" if n >= 2 && one_result => (|| {
-            w.write_str("tensor.insert_slice ")?;
+        "tensor.insert_slice" | "tensor.parallel_insert_slice" if n >= 2 && (one_result || op.results.is_empty()) => (|| {
+            w.write_str(name)?;
+            w.write_str(" ")?;
             w.write_uses(module, &op.operands[0..1])?;
             w.write_str(" into ")?;
             w.write_uses(module, &op.operands[1..2])?;

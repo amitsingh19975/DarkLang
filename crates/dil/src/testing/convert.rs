@@ -2267,6 +2267,30 @@ mod memref {
     }
 
     #[test]
+    fn dma_atomic_regions_and_metadata_print_as_written() {
+        let t = round_trip(
+            "func.func @f(%src: memref<64xf32>, %dst: memref<64xf32>, %tag: memref<1xi32>, %m: memref<?xf32>, %i: index, %n: index, %v: f32, %k: index) {\n \
+             memref.dma_start %src[%i], %dst[%i], %n, %tag[%k] : memref<64xf32>, memref<64xf32>, memref<1xi32>\n \
+             memref.dma_wait %tag[%k], %n : memref<1xi32>\n \
+             %r = memref.generic_atomic_rmw %m[%i] : memref<?xf32> {\n ^bb0(%cur: f32):\n %new = arith.addf %cur, %v : f32\n memref.atomic_yield %new : f32\n }\n \
+             %b, %o, %s, %t = memref.extract_strided_metadata %m : memref<?xf32>\n %p = memref.extract_aligned_pointer_as_index %m : memref<?xf32>\n}",
+        );
+        for needle in [
+            "memref.dma_start %src[%i], %dst[%i], %n, %tag[%k] : memref<64xf32>, memref<64xf32>, memref<1xi32>",
+            "memref.dma_wait %tag[%k], %n : memref<1xi32>",
+            "%r = memref.generic_atomic_rmw %m[%i] : memref<?xf32> {",
+            "memref.atomic_yield %new : f32",
+            "%b, %o, %s, %t = memref.extract_strided_metadata %m : memref<?xf32>",
+            "%p = memref.extract_aligned_pointer_as_index %m : memref<?xf32>",
+        ] {
+            assert!(t.contains(needle), "{needle}: {t}");
+        }
+        // an atomic region gives back the element it updates
+        let c = run("func.func @f(%m: memref<?xf32>, %i: index, %w: i32) {\n %r = memref.generic_atomic_rmw %m[%i] : memref<?xf32> {\n ^bb0(%cur: f32):\n memref.atomic_yield %w : i32\n }\n}");
+        assert!(c.has_error, "{}", c.diagnostics);
+    }
+
+    #[test]
     fn reshapes_must_regroup_the_dimensions_as_written() {
         // the groups do not multiply out
         let c = run(&memory(" %a = memref.collapse_shape %c [[0, 1], [2]] : memref<2x3x4xf32> into memref<5x4xf32>"));
@@ -3705,5 +3729,58 @@ mod vector {
         assert!(run(&lanes(" %e = vector.extractelement %a[%n] : vector<4xf32>")).has_error);
         // fma wants floats
         assert!(run("func.func @f(%a: vector<4xi32>) {\n %r = vector.fma %a, %a, %a : vector<4xi32>\n}").has_error);
+    }
+
+    fn memory(body: &str) -> String {
+        format!(
+            "func.func @f(%m: memref<?xf32>, %i: index, %n: index, %pad: f32, %a: vector<4xf32>, %b: vector<4xf32>, %q: vector<2x3xf32>, %acc: vector<4xf32>) {{\n{body}\n}}"
+        )
+    }
+
+    #[test]
+    fn memory_lanes_products_and_contraction_print_as_written() {
+        let t = round_trip(&memory(
+            " %l = vector.load %m[%i] : memref<?xf32>, vector<4xf32>\n vector.store %l, %m[%i] : memref<?xf32>, vector<4xf32>\n \
+             %t = vector.transfer_read %m[%i], %pad : memref<?xf32>, vector<4xf32>\n vector.transfer_write %t, %m[%i] : vector<4xf32>, memref<?xf32>\n \
+             %s = vector.shuffle %a, %b [0, 5, 1] : vector<4xf32>, vector<4xf32>\n %c = vector.shape_cast %q : vector<2x3xf32> to vector<6xf32>\n \
+             %x = vector.bitcast %a : vector<4xf32> to vector<4xi32>\n %r = vector.transpose %q, [1, 0] : vector<2x3xf32> to vector<3x2xf32>\n \
+             %o = vector.outerproduct %a, %b : vector<4xf32>, vector<4xf32>\n %e = vector.extract %q[1, 2] : f32 from vector<2x3xf32>\n \
+             %w = vector.insert %e, %q[0, 1] : f32 into vector<2x3xf32>\n %k = vector.create_mask %n : vector<4xi1>\n vector.print %w : vector<2x3xf32>\n \
+             %p = vector.contract {iterator_types = [\"reduction\"]} %a, %b, %acc : vector<4xf32>, vector<4xf32> into vector<4xf32>",
+        ));
+        for needle in [
+            "%l = vector.load %m[%i] : memref<?xf32>, vector<4xf32>",
+            "vector.store %l, %m[%i] : memref<?xf32>, vector<4xf32>",
+            "%t = vector.transfer_read %m[%i], %pad : memref<?xf32>, vector<4xf32>",
+            "vector.transfer_write %t, %m[%i] : vector<4xf32>, memref<?xf32>",
+            "%s = vector.shuffle %a, %b [0, 5, 1] : vector<4xf32>, vector<4xf32>",
+            "%c = vector.shape_cast %q : vector<2x3xf32> to vector<6xf32>",
+            "%r = vector.transpose %q, [1, 0] : vector<2x3xf32> to vector<3x2xf32>",
+            "%o = vector.outerproduct %a, %b : vector<4xf32>, vector<4xf32>",
+            "%e = vector.extract %q[1, 2] : f32 from vector<2x3xf32>",
+            "%w = vector.insert %e, %q[0, 1] : f32 into vector<2x3xf32>",
+            "%k = vector.create_mask %n : vector<4xi1>",
+            "vector.print %w : vector<2x3xf32>",
+            "vector.contract {iterator_types = [\"reduction\"]} %a, %b, %acc : vector<4xf32>, vector<4xf32> into vector<4xf32>",
+        ] {
+            assert!(t.contains(needle), "{needle}: {t}");
+        }
+    }
+
+    #[test]
+    fn lanes_and_positions_must_fit() {
+        // a lane that is not there
+        assert!(run(&memory(" %s = vector.shuffle %a, %b [9] : vector<4xf32>, vector<4xf32>")).has_error);
+        // as many lanes after a cast as before
+        assert!(run(&memory(" %c = vector.shape_cast %q : vector<2x3xf32> to vector<5xf32>")).has_error);
+        // a permutation of the dimensions
+        assert!(run(&memory(" %r = vector.transpose %q, [0, 0] : vector<2x3xf32> to vector<2x3xf32>")).has_error);
+        // a position inside the vector, of the type left
+        assert!(run(&memory(" %e = vector.extract %q[2, 0] : f32 from vector<2x3xf32>")).has_error);
+        assert!(run(&memory(" %e = vector.extract %q[1] : f32 from vector<2x3xf32>")).has_error);
+        // the memory and the vector have one element type
+        assert!(run(&memory(" %l = vector.load %m[%i] : memref<?xf32>, vector<4xi32>")).has_error);
+        // one index per dimension
+        assert!(run(&memory(" %l = vector.load %m[%i, %i] : memref<?xf32>, vector<4xf32>")).has_error);
     }
 }

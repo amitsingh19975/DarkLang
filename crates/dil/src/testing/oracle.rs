@@ -113,7 +113,9 @@ struct Machine<'a> {
     views: Vec<View>,
     accesses: Vec<Access>,
     /// `(time, views)`: an operand that holds, or is made from, these views was used.
-    uses: Vec<(usize, Vec<usize>)>,
+    /// Each use of a value: when, every view it reaches (the view and what it was made from), and the views it is of
+    /// itself (the ones nothing else reached is made from).
+    uses: Vec<(usize, Vec<usize>, Vec<usize>)>,
     violations: Vec<Violation>,
     t: usize,
     depth: usize,
@@ -389,7 +391,8 @@ impl<'a> Machine<'a> {
         let mut seen = AHashSet::new();
         self.reachable(v, &mut seen);
         if !seen.is_empty() {
-            self.uses.push((self.t, seen.into_iter().collect()));
+            let leaves: Vec<usize> = seen.iter().copied().filter(|id| !seen.iter().any(|o| self.views[*o].parent == Some(*id))).collect();
+            self.uses.push((self.t, seen.into_iter().collect(), leaves));
         }
     }
 
@@ -1187,7 +1190,7 @@ impl<'a> Machine<'a> {
         for (i, v) in self.views.iter().enumerate() {
             eprintln!("view {i}: alloc {} excl {} parent {:?} born {}", v.alloc, v.exclusive, v.parent, v.born);
         }
-        for (t, vs) in &self.uses {
+        for (t, vs, _) in &self.uses {
             eprintln!("use at {t}: views {vs:?}");
         }
         for a in &self.accesses {
@@ -1199,10 +1202,13 @@ impl<'a> Machine<'a> {
         self.trace();
         // the last time anything used each view
         let mut last: AHashMap<usize, usize> = AHashMap::new();
-        for (t, views) in &self.uses {
+        // and, for each view, the uses of it or of what was made from it: when, and of which views
+        let mut by_view: AHashMap<usize, Vec<(usize, Vec<usize>)>> = AHashMap::new();
+        for (t, views, leaves) in &self.uses {
             for v in views {
                 let e = last.entry(*v).or_insert(0);
                 *e = (*e).max(*t);
+                by_view.entry(*v).or_default().push((*t, leaves.clone()));
             }
         }
         let ancestors = |views: &Vec<View>, mut at: Option<usize>| {
@@ -1224,10 +1230,25 @@ impl<'a> Machine<'a> {
         };
         let mut found = Vec::new();
         for (id, view) in self.views.iter().enumerate() {
-            let Some(&end) = last.get(&id) else { continue };
+            if last.get(&id).is_none() {
+                continue;
+            }
             let view_exclusive = view.exclusive || (view.inferred && written.contains(&id));
             for a in &self.accesses {
-                if a.alloc != view.alloc || a.t <= view.born || a.t > end {
+                if a.alloc != view.alloc || a.t <= view.born {
+                    continue;
+                }
+                // the view is alive for this access while it, or something made from it, is used later on cells the access
+                // reaches: a window inside it does not keep the rest of it alive
+                let end = by_view
+                    .get(&id)
+                    .into_iter()
+                    .flatten()
+                    .filter(|(_, leaves)| leaves.iter().any(|l| overlap(&self.views[*l].cells, &a.cells)))
+                    .map(|(t, _)| *t)
+                    .max()
+                    .unwrap_or(0);
+                if a.t > end {
                     continue;
                 }
                 // a call that knows about the view, and the view is not used after it

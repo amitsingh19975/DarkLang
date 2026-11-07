@@ -89,7 +89,28 @@ static INSERTELEMENT: OpSpec = OpSpec {
 
 static ALL: &[&OpSpec] = &[&SPLAT, &BROADCAST, &FMA, &EXTRACTELEMENT, &INSERTELEMENT];
 
-const NAMES: &[&str] = &["vector.splat", "vector.broadcast", "vector.fma", "vector.extractelement", "vector.insertelement", "vector.reduction"];
+const NAMES: &[&str] = &[
+    "vector.splat",
+    "vector.broadcast",
+    "vector.fma",
+    "vector.extractelement",
+    "vector.insertelement",
+    "vector.reduction",
+    "vector.load",
+    "vector.store",
+    "vector.transfer_read",
+    "vector.transfer_write",
+    "vector.shuffle",
+    "vector.shape_cast",
+    "vector.bitcast",
+    "vector.transpose",
+    "vector.outerproduct",
+    "vector.extract",
+    "vector.insert",
+    "vector.create_mask",
+    "vector.print",
+    "vector.contract",
+];
 
 pub(crate) const REDUCTIONS: &[&str] = &["add", "mul", "minui", "minsi", "maxui", "maxsi", "and", "or", "xor", "minnumf", "maxnumf", "minimumf", "maximumf"];
 
@@ -97,6 +118,7 @@ fn find(name: &str) -> Option<&'static OpSpec> {
     ALL.iter().copied().find(|s| s.name == name)
 }
 
+mod more;
 mod reduction;
 
 #[derive(Debug, Default)]
@@ -126,8 +148,13 @@ impl IrDialect for VectorDialect {
     }
 
     fn op_flags(&self, name: &str) -> OpFlags {
-        if name == "vector.reduction" {
-            return OpFlags::PURE;
+        match name {
+            "vector.reduction" => return OpFlags::PURE,
+            "vector.load" | "vector.transfer_read" => return OpFlags::MAY_LOAD,
+            "vector.store" | "vector.transfer_write" => return OpFlags::MAY_STORE,
+            "vector.print" => return OpFlags::MAY_STORE,
+            n if more::OPS.contains(&n) => return OpFlags::PURE,
+            _ => {}
         }
         find(name).map_or(OpFlags::empty(), |s| s.flags)
     }
@@ -147,7 +174,12 @@ impl IrDialect for VectorDialect {
         module: &crate::parser::ir::module::Module,
         item: crate::parser::ir::dumper::DumpItem<'_>,
     ) -> Option<std::fmt::Result> {
-        crate::parser::declarative::dump_item(writer, ctx, module, item, find).or_else(|| reduction::dump(writer, ctx, module, item))
+        crate::parser::declarative::dump_item(writer, ctx, module, item, find)
+            .or_else(|| reduction::dump(writer, ctx, module, item))
+            .or_else(|| match item {
+                crate::parser::ir::dumper::DumpItem::Operation(op) => more::dump(writer, ctx, module, op),
+                _ => None,
+            })
     }
 }
 
@@ -155,6 +187,9 @@ impl IrCstParser for VectorDialect {
     fn parse_op(&self, p: &mut crate::parser::cst::parser::Parser, name: &str) -> CstParserResult {
         if name == "vector.reduction" {
             return reduction::parse(p);
+        }
+        if let Some(done) = more::parse(p, name) {
+            return done;
         }
         match find(name) {
             Some(spec) => crate::parser::declarative::parse(p, spec),
@@ -169,6 +204,9 @@ impl crate::parser::convert::dialect::IrConverter for VectorDialect {
         if name == "vector.reduction" {
             reduction::convert(cx);
             return ConvertResult::Success;
+        }
+        if let Some(done) = more::convert(cx, name) {
+            return done;
         }
         match find(name) {
             Some(spec) => {

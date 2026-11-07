@@ -368,6 +368,38 @@ impl<'m> Editor<'m> {
         });
     }
 
+    /// Gives `op` a new region of `kind` with one block that takes an argument of each of `arg_types`; the caller fills
+    /// the block and ends it. Logs `STRUCTURE | CFG | SSA`.
+    pub fn create_region(
+        &mut self,
+        op: OpId,
+        kind: crate::parser::ir::op::RegionKind,
+        arg_types: &[crate::parser::ir::ids::TypeId],
+    ) -> (RegionId, BlockId) {
+        let region = self.module.add_region(crate::parser::ir::op::Region {
+            blocks: Default::default(),
+            kind,
+            parent: op,
+            params: Vec::new(),
+            ret_span: TokenSpanIndex::INVALID,
+        });
+        self.module.op_mut(op).regions.push(region);
+        let block = self.create_block(region, None, arg_types);
+        (region, block)
+    }
+
+    /// Moves region `index` of `from` to `to`, as its last region: the blocks and ops stay as they are, the region has
+    /// a new owner. Logs `STRUCTURE`.
+    pub fn adopt_region(&mut self, to: OpId, from: OpId, index: usize) -> Option<RegionId> {
+        let region = *self.module.op(from).regions.get(index)?;
+        self.module.op_mut(from).regions.remove(index);
+        self.module.op_mut(to).regions.push(region);
+        self.module.region_mut(region).parent = to;
+        let scope = self.enclosing_op(to);
+        self.log.push(MutationEvent { changes: ChangeSet::STRUCTURE, op: scope });
+        Some(region)
+    }
+
     /// Makes the operands of `op` exactly `values` (their number may change). Logs `SSA`.
     pub fn set_operands(&mut self, op: OpId, values: &[ValueId]) {
         use crate::parser::ir::op::Use;

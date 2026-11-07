@@ -14,6 +14,14 @@ use crate::parser::dialects::shaped::{
 };
 
 impl IrConverter for MemrefDialect {
+    fn finish(&self, cx: &mut crate::parser::convert::dialect::FinishCx<'_, '_>) {
+        cx.par_check(super::extras::check);
+    }
+
+    fn check(&self, cx: &mut crate::parser::convert::dialect::CheckCx<'_>, ops: &[crate::parser::ir::ids::OpId]) {
+        super::extras::check(cx, ops);
+    }
+
     fn convert_attr(
         &self,
         cx: &mut crate::parser::convert::dialect::AttrConv<'_, '_>,
@@ -30,6 +38,9 @@ impl IrConverter for MemrefDialect {
         if let Some(spec) = super::specs::find(name) {
             crate::parser::declarative::convert(cx, spec);
             return ConvertResult::Success;
+        }
+        if let Some(done) = super::extras::convert(cx, name) {
+            return done;
         }
         match name {
             "memref.alloc" | "memref.alloca" => alloc(cx, name),

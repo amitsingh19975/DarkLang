@@ -135,6 +135,11 @@ non-generic code before it. A generic body's own check covers the values whose t
   in place when the buffer is one this function made and nothing else uses, a copy and a store otherwise. The
   buffers are not freed there: `ownership` drops them at their last use. A slice is copied out into a buffer of
   its own, copied in through a view of the destination, and `concat` copies each operand into its place.
+  `generate` and `pad` become a `scf.forall` whose body is their region (a store replaces the `tensor.yield`), a
+  `forall` with `shared_outs` writes the buffers of its tensors (the slices are copies into views), and a loop's
+  carried tensor is written in place when the loop starts from a buffer made here and each round hands one on.
+  `gather`, `scatter`, `bitcast`, `pack`, `unpack`, a slice that drops dimensions and a parallel loop that reduces
+  tensors have no buffer form yet (`E184`).
 * **Custom types** made of `struct`, `union`, `memref` and `ptr` are tracked field by field (leaves).
 * **Resources** (`!res.name`: a file, a socket, a device buffer) are opaque handles with no `memref` inside.
   A type spelled `!res.…` is ownable: it is made by a call with an `{own}` result, lent with `{borrow}` /

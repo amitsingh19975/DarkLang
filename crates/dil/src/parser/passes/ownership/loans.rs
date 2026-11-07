@@ -340,7 +340,7 @@ impl LoanScan<'_, '_> {
                 *live = b;
                 self.transfer(op, live);
             }
-            "target.if" | "scf.execute_region" | "scf.index_switch" => {
+            "target.if" | "scf.execute_region" | "scf.index_switch" | "memref.generic_atomic_rmw" => {
                 let after = live.clone();
                 let mut all = after.clone();
                 for region in 0..data.regions.len() {

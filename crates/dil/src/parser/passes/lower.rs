@@ -195,6 +195,46 @@ mod tests {
     const PRELUDE: &str = "func.func private @alloc(index) -> ptr\nfunc.func private @free(ptr)\nfunc.func private @memcpy(ptr, ptr, index)\nfunc.func private @realloc(ptr, index) -> ptr\n";
 
     #[test]
+    fn a_global_is_static_bytes_and_an_atomic_update_is_one_on_the_address() {
+        let (text, report, ok) = lowered(
+            "memref.global @table {constant} : memref<2xf32> = dense<[1.0, 2.0]> : tensor<2xf32>\n\
+             func.func @f(%v: f32, %i: index, %m: memref<?xf32> {mut}) -> f32 {\n %g = memref.get_global @table : memref<2xf32>\n \
+             %c = memref.load %g[%i] : memref<2xf32>\n %o = memref.atomic_rmw addf %v, %m[%i] : (f32, memref<?xf32>) -> f32\n \
+             %s = arith.addf %c, %o : f32\n func.return %s : f32\n}",
+            "lower, convert-memref-types, verify-structure, verify-types",
+        );
+        assert!(ok, "{report}\n{text}");
+        assert!(!text.contains("memref."), "{text}");
+        assert!(text.contains("ptr.global @table {constant, bytes = 8} = dense<[1.0, 2.0]> : tensor<2xf32>"), "{text}");
+        assert!(text.contains("ptr.global_address @table") && text.contains("ptr.atomic_rmw %v") && text.contains("{kind = \"addf\"}"), "{text}");
+    }
+
+    #[test]
+    fn metadata_and_the_aligned_pointer_are_fields_of_the_descriptor() {
+        let (text, report, ok) = lowered(
+            "func.func @f(%m: memref<?x4xf32> {borrow}) -> index {\n %b, %o, %s0, %s1, %t0, %t1 = memref.extract_strided_metadata %m : memref<?x4xf32>\n \
+             %p = memref.extract_aligned_pointer_as_index %m : memref<?x4xf32>\n %r = arith.addi %p, %s0 : index\n func.return %r : index\n}",
+            "lower, convert-memref-types, verify-structure, verify-types",
+        );
+        assert!(ok, "{report}\n{text}");
+        assert!(!text.contains("memref."), "{text}");
+        assert!(text.contains("ptr.to_int"), "{text}");
+    }
+
+    #[test]
+    fn a_dma_is_a_memcpy_of_the_elements() {
+        let (text, report, ok) = lowered(
+            &format!(
+                "{PRELUDE}func.func @f(%s: memref<64xf32> {{borrow}}, %d: memref<64xf32> {{mut}}, %t: memref<1xi32> {{mut}}, %i: index, %j: index, %n: index, %k: index) {{\n \
+                 memref.dma_start %s[%i], %d[%j], %n, %t[%k] : memref<64xf32>, memref<64xf32>, memref<1xi32>\n memref.dma_wait %t[%k], %n : memref<1xi32>\n func.return\n}}"
+            ),
+            "lower, convert-memref-types, verify-structure, verify-types",
+        );
+        assert!(ok, "{report}\n{text}");
+        assert!(!text.contains("memref.") && text.contains("func.call @memcpy"), "{text}");
+    }
+
+    #[test]
     fn views_that_change_the_shape_are_descriptors_over_the_same_buffer() {
         let (text, report, ok) = lowered(
             &format!(

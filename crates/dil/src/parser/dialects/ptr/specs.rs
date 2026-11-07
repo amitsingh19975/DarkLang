@@ -122,7 +122,19 @@ static ALLOCA: OpSpec = OpSpec {
     type_attrs: &[],
 };
 
+/// `%old = ptr.atomic_rmw %v, %p {kind = "addf"} : f32`: the value there is combined with `%v` in one indivisible step.
+static ATOMIC_RMW: OpSpec = OpSpec {
+    name: "ptr.atomic_rmw",
+    operands: &[one("value", Constraint::Sized, TypeRule::Free), ADDRESS],
+    results: &[ResultSpec { name: "out", ty: TypeRule::Same("value"), constraint: Constraint::Any }],
+    format: "$value, $ptr attr-dict : type($value)",
+    flags: OpFlags::MAY_LOAD.union(OpFlags::MAY_STORE).union(OpFlags::MAY_TRAP),
+    hidden: &[],
+    type_attrs: &[],
+};
+
 pub(super) static ALL: &[&OpSpec] = &[
+    &ATOMIC_RMW,
     &ALLOCA,
     &NULL,
     &LOAD,

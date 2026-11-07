@@ -1674,3 +1674,68 @@ fn the_body_of_a_parallel_loop_runs_again_for_every_iteration() {
     );
     assert!(ok, "{report}");
 }
+
+#[test]
+fn a_dma_reads_its_source_and_writes_its_destination() {
+    let copy = |dst: &str| {
+        format!(
+            "func.func @f(%s: memref<64xf32> {{borrow}}, %d: memref<64xf32> {{{dst}}}, %t: memref<1xi32> {{mut}}, %i: index, %n: index, %k: index) {{\n \
+             memref.dma_start %s[%i], %d[%i], %n, %t[%k] : memref<64xf32>, memref<64xf32>, memref<1xi32>\n func.return\n}}"
+        )
+    };
+    let (report, ok) = check(&copy("mut"), "verify-ownership");
+    assert!(ok, "{report}");
+    let (report, ok) = check(&copy("borrow"), "verify-ownership");
+    assert!(!ok && report.contains("E165"), "{report}");
+}
+
+#[test]
+fn a_vector_store_writes_and_a_vector_load_reads() {
+    let at = |mode: &str, op: &str| {
+        format!("func.func @f(%m: memref<?xf32> {{{mode}}}, %i: index, %v: vector<4xf32>) {{\n {op}\n func.return\n}}")
+    };
+    let store = "vector.store %v, %m[%i] : memref<?xf32>, vector<4xf32>";
+    let load = "%l = vector.load %m[%i] : memref<?xf32>, vector<4xf32>";
+    let (report, ok) = check(&at("mut", store), "verify-ownership");
+    assert!(ok, "{report}");
+    let (report, ok) = check(&at("borrow", store), "verify-ownership");
+    assert!(!ok && report.contains("E165"), "{report}");
+    let (report, ok) = check(&at("borrow", load), "verify-ownership");
+    assert!(ok, "{report}");
+}
+
+#[test]
+fn a_window_inside_a_window_keeps_only_its_own_cells_alive() {
+    let w = |sizes: &str| format!("memref<{sizes}xi32, strided<[1], offset: ?>>");
+    let body = |write: &str| {
+        format!(
+            "func.func private @poke({}  {{mut}})\nfunc.func @f() {{\n %c3 = arith.constant 3 : index\n %c4 = arith.constant 4 : index\n %z = arith.constant 0 : i32\n %b = memref.alloc() : memref<8xi32>\n \
+             %outer = memref.subview %b[3][2][1] : memref<8xi32> to {}\n %inner = memref.subview %outer[1][1][1] : {} to {}\n \
+             memref.store %z, %b[{write}] : memref<8xi32>\n func.call @poke(%inner) : ({}) -> ()\n memref.dealloc %b : memref<8xi32>\n func.return\n}}",
+            w("1"),
+            w("2"),
+            w("2"),
+            w("1"),
+            w("1")
+        )
+    };
+    // cell 3 is in the outer window but not in the inner one, which is what is used after
+    let (report, ok) = check(&body("%c3"), "verify-ownership");
+    assert!(ok, "{report}");
+    // cell 4 is the inner window's
+    let (report, ok) = check(&body("%c4"), "verify-ownership");
+    assert!(!ok && report.contains("E176"), "{report}");
+}
+
+#[test]
+fn a_loan_that_is_live_on_one_way_only_is_held_where_it_is_made() {
+    // %b is borrowed twice, the two windows overlapping at cell 7: one way uses the first, the other the second. The
+    // check holds a loan from where it is made to its last use on any path, so it rejects what no single run does wrong
+    let src = "func.func private @peek(memref<1xi32, strided<[1], offset: ?>> {borrow})\nfunc.func private @poke(memref<2xi32, strided<[2], offset: ?>> {mut})\n\
+        func.func @f(%g: i1) {\n %b = memref.alloc() : memref<8xi32>\n %first = memref.subview %b[6][2][1] : memref<8xi32> to memref<2xi32, strided<[1], offset: ?>>\n \
+        %second = memref.subview %b[5][2][2] : memref<8xi32> to memref<2xi32, strided<[2], offset: ?>>\n cf.cond_br %g, ^a, ^b\n^a:\n \
+        %cell = memref.subview %first[1][1][1] : memref<2xi32, strided<[1], offset: ?>> to memref<1xi32, strided<[1], offset: ?>>\n func.call @peek(%cell) : (memref<1xi32, strided<[1], offset: ?>>) -> ()\n cf.br ^done\n^b:\n \
+        func.call @poke(%second) : (memref<2xi32, strided<[2], offset: ?>>) -> ()\n cf.br ^done\n^done:\n memref.dealloc %b : memref<8xi32>\n func.return\n}";
+    let (report, ok) = check(src, "verify-ownership");
+    assert!(!ok && report.contains("E176"), "{report}");
+}

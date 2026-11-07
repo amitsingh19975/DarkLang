@@ -55,6 +55,10 @@ pub struct BufferizePass;
 struct Plan {
     /// `tensor.insert` ops that write into the buffer they start from.
     in_place: AHashSet<OpId>,
+    /// `(scf.for, operand)` pairs: a tensor a loop starts from that is not the loop's to write, copied first.
+    for_copy: std::sync::Mutex<AHashSet<(OpId, usize)>>,
+    /// `(scf.forall, shared out)` pairs whose tensor is written in place.
+    forall_in_place: AHashSet<(OpId, usize)>,
     /// `(func.return, operand)` pairs that return a copy.
     copy_return: std::sync::Mutex<AHashSet<(OpId, usize)>>,
 }
@@ -146,7 +150,7 @@ fn has_tensor(ctx: &Context, ty: TypeId) -> bool {
 
 /// The ops allowed to take or give a tensor.
 fn bufferizable(name: &str) -> bool {
-    name.starts_with("tensor.") || matches!(name, "func.call" | "func.return" | "cf.br" | "cf.cond_br" | "scf.yield" | "scf.for" | "affine.for" | "affine.yield")
+    name.starts_with("tensor.") || matches!(name, "scf.forall" | "scf.forall.in_parallel" | "func.call" | "func.return" | "cf.br" | "cf.cond_br" | "scf.yield" | "scf.for" | "affine.for" | "affine.yield")
 }
 
 /// Decides, for each insert and return, whether it may use the buffer it is given; or says which ops cannot be bufferized.
@@ -160,6 +164,27 @@ fn analyse(module: &Module, ctx: &Context, root: OpId) -> Result<Plan, Vec<(OpId
         let touches = d.operands.iter().map(|u| module.value(u.value).ty).chain(d.results.iter().map(|(r, _)| module.value(*r).ty)).any(|t| has_tensor(ctx, t));
         if touches && !bufferizable(name) {
             bad.push((op, "an op on tensors that has no buffer form yet".to_owned()));
+        }
+        if matches!(name, "tensor.pack" | "tensor.unpack") {
+            // only whole tiles: a static dimension has to be a multiple of its tile
+            let (plain, tiles, positions) = (
+                if name == "tensor.pack" { d.operands.first() } else { d.operands.get(1) }.map(|u| module.value(u.value).ty),
+                crate::parser::dialects::shaped::list_attr(ctx, module, d, "inner_tiles").unwrap_or_default(),
+                crate::parser::dialects::shaped::list_attr(ctx, module, d, "inner_dims_pos").unwrap_or_default(),
+            );
+            let int = |a: &AttrValue| match a {
+                AttrValue::Int(id, _) => module.get_int(*id).and_then(|n| i64::try_from(n).ok()),
+                _ => None,
+            };
+            if let Some(Type::Tensor { dims, .. }) = plain.and_then(|t| ctx.get_type(t.base())) {
+                for (pos, tile) in positions.iter().zip(&tiles) {
+                    if let (Some(p), Some(t)) = (int(pos), int(tile)) {
+                        if dims.get(p as usize).and_then(|d| d.value()).is_some_and(|n| t == 0 || n as i64 % t != 0) {
+                            bad.push((op, "a dimension that is not a whole number of tiles has no buffer form yet".to_owned()));
+                        }
+                    }
+                }
+            }
         }
         if name == "tensor.splat" || name == "tensor.from_elements" {
             let ty = d.results.first().map(|(r, _)| module.value(*r).ty);
@@ -175,23 +200,79 @@ fn analyse(module: &Module, ctx: &Context, root: OpId) -> Result<Plan, Vec<(OpId
         return Err(bad);
     }
     // a buffer this function made, and that nobody else holds yet
-    let fresh = |v: ValueId| -> bool {
+    let made_here = |v: ValueId| -> bool {
         use crate::parser::ir::value::ValueDef;
         match module.value(v).def {
-            ValueDef::OpResult { op } => {
-                matches!(
-                    module.get_string(module.op(op).name),
-                    "tensor.empty" | "tensor.from_elements" | "tensor.splat" | "tensor.insert" | "tensor.insert_slice" | "tensor.extract_slice" | "tensor.concat" | "tensor.collapse_shape" | "tensor.expand_shape" | "tensor.reshape" | "func.call"
-                )
-            }
+            ValueDef::OpResult { op } => matches!(
+                module.get_string(module.op(op).name),
+                "tensor.empty"
+                    | "tensor.from_elements"
+                    | "tensor.splat"
+                    | "tensor.insert"
+                    | "tensor.insert_slice"
+                    | "tensor.extract_slice"
+                    | "tensor.concat"
+                    | "tensor.collapse_shape"
+                    | "tensor.expand_shape"
+                    | "tensor.reshape"
+                    | "tensor.generate"
+                    | "tensor.pad"
+                    | "scf.forall"
+                    | "scf.for"
+                    | "func.call"
+            ),
             _ => false,
         }
     };
+    // a value a loop carries is ours alone when what it starts as is, and every round hands on a buffer made there: the
+    // body may then write it where it is
+    let carried = |v: ValueId| -> bool {
+        use crate::parser::ir::value::ValueDef;
+        let ValueDef::BlockArg { block, index } = module.value(v).def else { return false };
+        let region = module.block(block).parent;
+        let owner = module.region(region).parent;
+        if !owner.is_valid() || module.get_string(module.op(owner).name) != "scf.for" || index == 0 || module.region(region).blocks.first() != Some(&block) {
+            return false;
+        }
+        let j = index as usize - 1;
+        let d = module.op(owner);
+        let Some(start) = d.operands.len().checked_sub(d.results.len()).and_then(|first| d.operands.get(first + j)).map(|u| u.value) else { return false };
+        if !made_here(start) || uses.get(&start).is_none_or(|u| u.len() != 1) {
+            return false;
+        }
+        module.region(region).blocks.iter().all(|&b| {
+            let tail = module.block_tail(b);
+            !tail.is_valid()
+                || module.get_string(module.op(tail).name) != "scf.yield"
+                || module.op(tail).operands.get(j).is_some_and(|u| made_here(u.value) && uses.get(&u.value).is_some_and(|x| x.len() == 1))
+        })
+    };
+    let fresh = |v: ValueId| -> bool { made_here(v) || carried(v) };
     let mut plan = Plan::default();
     for &op in &ops {
         let d = module.op(op);
         match module.get_string(d.name) {
-            "tensor.insert" | "tensor.insert_slice" => {
+            "scf.for" => {
+                let first = d.operands.len().saturating_sub(d.results.len());
+                for (j, u) in d.operands.iter().enumerate().skip(first) {
+                    let _ = j;
+                    if has_tensor(ctx, module.value(u.value).ty) && !(made_here(u.value) && uses.get(&u.value).is_some_and(|x| x.len() == 1)) {
+                        plan.for_copy.get_mut().expect("not shared yet").insert((op, j));
+                    }
+                }
+            }
+            "scf.forall" => {
+                let r = d.results.len();
+                let first = d.operands.len().saturating_sub(r);
+                for j in 0..r {
+                    if let Some(t) = d.operands.get(first + j).map(|u| u.value) {
+                        if fresh(t) && uses.get(&t).is_some_and(|u| u.len() == 1) {
+                            plan.forall_in_place.insert((op, j));
+                        }
+                    }
+                }
+            }
+            "tensor.insert" | "tensor.insert_slice" | "tensor.scatter" => {
                 if let Some(t) = d.operands.get(1).map(|u| u.value) {
                     if fresh(t) && uses.get(&t).is_some_and(|u| u.len() == 1) {
                         plan.in_place.insert(op);
@@ -340,6 +421,10 @@ fn rewrite_ops(set: &mut PatternSet, plan: &Arc<Plan>) {
         let src = rw.module().op(op).operands.first()?.value;
         let ty = rw.module().value(rw.results(op)[0]).ty;
         let entries = slice_entries(rw, op, 1)?;
+        if memref_dims(rw.ctx(), ty)?.len() != memref_dims(rw.ctx(), rw.module().value(src).ty)?.len() {
+            let buffer = extract_reduced(rw, op, src, ty, &entries)?;
+            return rw.replace(op, &[buffer]);
+        }
         let dynamic: Vec<ValueId> = entries[1].iter().filter_map(|e| if let Entry::Value(v) = e { Some(*v) } else { None }).collect();
         let buffer = alloc_for(rw, op, ty, &dynamic);
         let view = view_of(rw, op, src, &entries);
@@ -352,10 +437,122 @@ fn rewrite_ops(set: &mut PatternSet, plan: &Arc<Plan>) {
         let (src, dst) = (*ops.first()?, *ops.get(1)?);
         let entries = slice_entries(rw, op, 2)?;
         let target = if p.in_place.contains(&op) { dst } else { copy_of(rw, op, dst) };
+        let src_dims = memref_dims(rw.ctx(), rw.module().value(src).ty)?;
+        if src_dims.len() != memref_dims(rw.ctx(), rw.module().value(dst).ty)?.len() {
+            // a slice with fewer dimensions: its elements go where the sizes that are not 1 say
+            let map = kept_dims(&entries[1], &src_dims)?;
+            let bounds = extents(rw, op, src)?;
+            element_loop(rw, op, &bounds, |rw, block, ivs| {
+                let at = slice_position(rw, block, &entries, &map, ivs);
+                let value = load_in(rw, block, src, ivs)?;
+                store_in(rw, block, value, target, &at);
+                Some(())
+            })?;
+            return rw.replace(op, &[target]);
+        }
         let view = view_of(rw, op, target, &entries);
         rw.create_before(op, OpSpec::new("memref.copy").operands(&[src, view]));
         rw.replace(op, &[target])
     });
+    set.on("tensor.bitcast").named("bufferize-bitcast").run(|rw, op| {
+        let src = rw.module().op(op).operands.first()?.value;
+        let ty = rw.module().value(rw.results(op)[0]).ty;
+        let bounds = extents(rw, op, src)?;
+        let dims = memref_dims(rw.ctx(), ty)?;
+        let dynamic: Vec<ValueId> = dims.iter().enumerate().filter(|(_, d)| !d.is_fixed()).map(|(k, _)| bounds[k]).collect();
+        let buffer = alloc_for(rw, op, ty, &dynamic);
+        let to = element_type(rw, buffer)?;
+        element_loop(rw, op, &bounds, |rw, block, ivs| {
+            let value = load_in(rw, block, src, ivs)?;
+            let cast = made_in(rw, block, OpSpec::new("arith.bitcast").operand(value).result(to));
+            store_in(rw, block, cast, buffer, ivs);
+            Some(())
+        })?;
+        rw.replace(op, &[buffer])
+    });
+    set.on("tensor.gather").named("bufferize-gather").run(|rw, op| {
+        let given: Vec<ValueId> = rw.module().op(op).operands.iter().map(|u| u.value).collect();
+        let (src, indices) = (*given.first()?, *given.get(1)?);
+        let ty = rw.module().value(rw.results(op)[0]).ty;
+        let gather = int_attr_list(rw, op, "gather_dims");
+        let (src_rank, result_dims) = (memref_dims(rw.ctx(), rw.module().value(src).ty)?.len(), memref_dims(rw.ctx(), ty)?);
+        let batch = memref_dims(rw.ctx(), rw.module().value(indices).ty)?.len().checked_sub(1)?;
+        let unit_form = if result_dims.len() == batch + src_rank - gather.len() { false } else if result_dims.len() == batch + src_rank { true } else { return None };
+        // the sizes of the result: a batch dimension is the index tensor's, the others are the source's
+        let (index_sizes, src_sizes) = (extents(rw, op, indices)?, extents(rw, op, src)?);
+        let mut bounds = index_sizes[..batch].to_vec();
+        for d in 0..src_rank {
+            if !gather.iter().any(|&g| g as usize == d) || unit_form {
+                bounds.push(src_sizes[d]);
+            }
+        }
+        let dynamic: Vec<ValueId> = result_dims.iter().enumerate().filter(|(_, d)| !d.is_fixed()).map(|(k, _)| bounds[k]).collect();
+        let buffer = alloc_for(rw, op, ty, &dynamic);
+        element_loop(rw, op, &bounds, |rw, block, ivs| {
+            let at = indexed_position(rw, block, indices, batch, &gather, src_rank, ivs, unit_form)?;
+            let value = load_in(rw, block, src, &at)?;
+            store_in(rw, block, value, buffer, ivs);
+            Some(())
+        })?;
+        rw.replace(op, &[buffer])
+    });
+    let p = Arc::clone(plan);
+    set.on("tensor.scatter").named("bufferize-scatter").run(move |rw, op| {
+        let given: Vec<ValueId> = rw.module().op(op).operands.iter().map(|u| u.value).collect();
+        let (value, dest, indices) = (*given.first()?, *given.get(1)?, *given.get(2)?);
+        let scatter = int_attr_list(rw, op, "scatter_dims");
+        let dest_rank = memref_dims(rw.ctx(), rw.module().value(dest).ty)?.len();
+        let value_rank = memref_dims(rw.ctx(), rw.module().value(value).ty)?.len();
+        let batch = memref_dims(rw.ctx(), rw.module().value(indices).ty)?.len().checked_sub(1)?;
+        let unit_form = if value_rank == batch + dest_rank - scatter.len() { false } else if value_rank == batch + dest_rank { true } else { return None };
+        let target = if p.in_place.contains(&op) { dest } else { copy_of(rw, op, dest) };
+        let bounds = extents(rw, op, value)?;
+        element_loop(rw, op, &bounds, |rw, block, ivs| {
+            let at = indexed_position(rw, block, indices, batch, &scatter, dest_rank, ivs, unit_form)?;
+            let element = load_in(rw, block, value, ivs)?;
+            store_in(rw, block, element, target, &at);
+            Some(())
+        })?;
+        rw.replace(op, &[target])
+    });
+    for (op_name, packing) in [("tensor.pack", true), ("tensor.unpack", false)] {
+        set.on(op_name).named("bufferize-pack").run(move |rw, op| {
+            let given: Vec<ValueId> = rw.module().op(op).operands.iter().map(|u| u.value).collect();
+            let (from, shape) = (*given.first()?, *given.get(1)?);
+            let ty = rw.module().value(rw.results(op)[0]).ty;
+            let (positions, tiles) = (int_attr_list(rw, op, "inner_dims_pos"), int_attr_list(rw, op, "inner_tiles"));
+            // the loop runs over the packed side, which is the destination of a pack and the source of an unpack
+            let packed = if packing { shape } else { from };
+            let bounds = extents(rw, op, packed)?;
+            let plain_rank = bounds.len().checked_sub(tiles.len())?;
+            let dims = memref_dims(rw.ctx(), ty)?;
+            let shape_sizes = extents(rw, op, shape)?;
+            let dynamic: Vec<ValueId> = dims.iter().enumerate().filter(|(_, d)| !d.is_fixed()).map(|(k, _)| shape_sizes[k]).collect();
+            let buffer = alloc_for(rw, op, ty, &dynamic);
+            element_loop(rw, op, &bounds, |rw, block, ivs| {
+                let mut at = Vec::new();
+                for d in 0..plain_rank {
+                    at.push(match positions.iter().position(|&p| p as usize == d) {
+                        Some(k) => {
+                            let tile = const_in(rw, block, tiles[k]);
+                            let base = bin_in(rw, block, "arith.muli", ivs[d], tile);
+                            bin_in(rw, block, "arith.addi", base, ivs[plain_rank + k])
+                        }
+                        None => ivs[d],
+                    });
+                }
+                if packing {
+                    let value = load_in(rw, block, from, &at)?;
+                    store_in(rw, block, value, buffer, ivs);
+                } else {
+                    let value = load_in(rw, block, from, ivs)?;
+                    store_in(rw, block, value, buffer, &at);
+                }
+                Some(())
+            })?;
+            rw.replace(op, &[buffer])
+        });
+    }
     set.on("tensor.concat").named("bufferize-concat").run(|rw, op| {
         let ops: Vec<ValueId> = rw.module().op(op).operands.iter().map(|u| u.value).collect();
         let ty = rw.module().value(rw.results(op)[0]).ty;
@@ -410,6 +607,132 @@ fn rewrite_ops(set: &mut PatternSet, plan: &Arc<Plan>) {
                 }
             };
         }
+        rw.replace(op, &[buffer])
+    });
+    // a loop starts from a buffer of its own: what is not the loop's to write is copied first
+    let p = Arc::clone(plan);
+    set.on("scf.for").named("bufferize-for").run(move |rw, op| {
+        let n = rw.module().op(op).operands.len();
+        let mut changed = false;
+        for j in 0..n {
+            if p.for_copy.lock().expect("not poisoned").remove(&(op, j)) {
+                let start = rw.module().op(op).operands[j].value;
+                let copy = copy_of(rw, op, start);
+                rw.modify(op, |m| m.set_operand(j, copy))?;
+                changed = true;
+            }
+        }
+        changed.then_some(())
+    });
+    let p = Arc::clone(plan);
+    set.on("scf.forall").named("bufferize-forall").run(move |rw, op| {
+        let results = rw.results(op).len();
+        if results == 0 {
+            return None;
+        }
+        let operands: Vec<ValueId> = rw.module().op(op).operands.iter().map(|u| u.value).collect();
+        let region = *rw.module().op(op).regions.first()?;
+        let entry = *rw.module().region(region).blocks.first()?;
+        let args = rw.block_args(entry);
+        let ivs = args.len().checked_sub(results)?;
+        let (bounds, inits) = operands.split_at(operands.len().checked_sub(results)?);
+        // each shared tensor is written where it is, if it is ours alone, and in a copy if it is not
+        let mut buffers = Vec::new();
+        for (i, init) in inits.iter().enumerate() {
+            buffers.push(if p.forall_in_place.contains(&(op, i)) { *init } else { copy_of(rw, op, *init) });
+        }
+        let each = rw.create_before(op, OpSpec::new("scf.forall").operands(bounds));
+        let region = rw.adopt_region(each, op, 0)?;
+        for i in (0..results).rev() {
+            rw.replace_all_uses(args[ivs + i], buffers[i]);
+            rw.editor.remove_block_arg(entry, ivs + i, &[]);
+        }
+        // `in_parallel` holds the slices every iteration writes: each is a copy into a view of the buffer
+        for block in rw.blocks_of(region) {
+            let Some(term) = rw.terminator(block).filter(|&t| rw.module().get_string(rw.module().op(t).name) == "scf.forall.in_parallel") else { continue };
+            let inner = *rw.module().op(term).regions.first()?;
+            for b in rw.blocks_of(inner) {
+                let inserts: Vec<OpId> = rw.module().block_ops(b).collect();
+                for insert in inserts {
+                    if rw.module().get_string(rw.module().op(insert).name) != "tensor.parallel_insert_slice" {
+                        continue;
+                    }
+                    let given: Vec<ValueId> = rw.module().op(insert).operands.iter().map(|u| u.value).collect();
+                    let (src, dest) = (*given.first()?, *given.get(1)?);
+                    let entries = slice_entries(rw, insert, 2)?;
+                    let view = view_of(rw, term, dest, &entries);
+                    rw.create_before(term, OpSpec::new("memref.copy").operands(&[src, view]));
+                }
+            }
+            rw.create_before(term, OpSpec::new("scf.yield"));
+            rw.erase(term);
+        }
+        rw.replace(op, &buffers)
+    });
+    set.on("tensor.generate").named("bufferize-generate").run(|rw, op| {
+        let extents: Vec<ValueId> = rw.module().op(op).operands.iter().map(|u| u.value).collect();
+        let ty = rw.module().value(rw.results(op)[0]).ty;
+        let dims = memref_dims(rw.ctx(), ty)?;
+        if dims.is_empty() {
+            return None;
+        }
+        let buffer = alloc_for(rw, op, ty, &extents);
+        let mut next = extents.iter().copied();
+        let mut bounds = Vec::new();
+        for d in &dims {
+            bounds.push(match d.value().and_then(|n| i64::try_from(n).ok()) {
+                Some(n) => index_const(rw, op, n),
+                None => next.next()?,
+            });
+        }
+        // the region becomes the body of a loop over every index, storing what it yields
+        let each = rw.create_before(op, OpSpec::new("scf.forall").operands(&bounds));
+        let region = rw.adopt_region(each, op, 0)?;
+        fill_yields(rw, region, buffer)?;
+        rw.replace(op, &[buffer])
+    });
+    set.on("tensor.pad").named("bufferize-pad").run(|rw, op| {
+        let src = rw.module().op(op).operands.first()?.value;
+        let ty = rw.module().value(rw.results(op)[0]).ty;
+        let dims = memref_dims(rw.ctx(), ty)?;
+        let src_dims = memref_dims(rw.ctx(), rw.module().value(src).ty)?;
+        if dims.is_empty() || dims.len() != src_dims.len() {
+            return None;
+        }
+        let mut lists = entry_lists(rw, op, &["static_low", "static_high"], 1)?.into_iter();
+        let (low, high) = (lists.next()?, lists.next()?);
+        // the size of a `?` dimension of the result: the source's with the padding on both sides
+        let mut dynamic = Vec::new();
+        for (k, d) in dims.iter().enumerate() {
+            if d.is_fixed() {
+                continue;
+            }
+            let mut size = extent(rw, op, src, k)?;
+            for pad in [low[k], high[k]] {
+                let pad = entry_value(rw, op, pad);
+                size = index_binary(rw, op, "arith.addi", size, pad);
+            }
+            dynamic.push(size);
+        }
+        let buffer = alloc_for(rw, op, ty, &dynamic);
+        let mut bounds = Vec::new();
+        for k in 0..dims.len() {
+            bounds.push(extent(rw, op, buffer, k)?);
+        }
+        let each = rw.create_before(op, OpSpec::new("scf.forall").operands(&bounds));
+        let region = rw.adopt_region(each, op, 0)?;
+        fill_yields(rw, region, buffer)?;
+        // then the source goes where the low padding leaves room
+        let mut sizes = Vec::new();
+        for (k, d) in src_dims.iter().enumerate() {
+            sizes.push(match d.value().and_then(|n| i64::try_from(n).ok()) {
+                Some(n) => Entry::Static(n),
+                None => Entry::Value(extent(rw, op, src, k)?),
+            });
+        }
+        let strides = src_dims.iter().map(|_| Entry::Static(1)).collect();
+        let view = view_of(rw, op, buffer, &[low, sizes, strides]);
+        rw.create_before(op, OpSpec::new("memref.copy").operands(&[src, view]));
         rw.replace(op, &[buffer])
     });
     // a reshape is a view of the buffer with another shape; the tensor it gives is a buffer of its own, so it is copied
@@ -493,6 +816,191 @@ fn entry_value(rw: &mut crate::parser::rewrite::Rewriter<'_, '_>, before: OpId, 
     }
 }
 
+/// A `scf.forall` over `bounds` before `before`, whose body `body` fills (it is given the block and the indices); the
+/// loop's own `scf.yield` ends it.
+fn element_loop(
+    rw: &mut crate::parser::rewrite::Rewriter<'_, '_>,
+    before: OpId,
+    bounds: &[ValueId],
+    body: impl FnOnce(&mut crate::parser::rewrite::Rewriter<'_, '_>, crate::parser::ir::ids::BlockId, &[ValueId]) -> Option<()>,
+) -> Option<()> {
+    if bounds.is_empty() {
+        return None;
+    }
+    let index = rw.ctx().intern_type(Type::Index);
+    let each = rw.create_before(before, OpSpec::new("scf.forall").operands(bounds));
+    let (_, block) = rw.create_region(each, &vec![index; bounds.len()]);
+    let ivs: Vec<ValueId> = rw.block_args(block).to_vec();
+    body(rw, block, &ivs)?;
+    rw.create_at_end(block, OpSpec::new("scf.yield"));
+    Some(())
+}
+
+fn made_in(rw: &mut crate::parser::rewrite::Rewriter<'_, '_>, block: crate::parser::ir::ids::BlockId, spec: OpSpec) -> ValueId {
+    let made = rw.create_at_end(block, spec);
+    rw.results(made).first().copied().unwrap_or(ValueId::INVALID)
+}
+
+fn const_in(rw: &mut crate::parser::rewrite::Rewriter<'_, '_>, block: crate::parser::ir::ids::BlockId, n: i64) -> ValueId {
+    let index = rw.ctx().intern_type(Type::Index);
+    let id = rw.module().intern_int(i128::from(n));
+    let inner = rw.ctx().intern_attr(AttrValue::Int(id, TokenSpanIndex::INVALID));
+    let typed = rw.ctx().intern_attr(AttrValue::Typed { value: inner, ty: index, span: TokenSpanIndex::INVALID });
+    made_in(rw, block, OpSpec::new("arith.constant").result(index).attr("value", typed))
+}
+
+fn bin_in(rw: &mut crate::parser::rewrite::Rewriter<'_, '_>, block: crate::parser::ir::ids::BlockId, name: &'static str, a: ValueId, b: ValueId) -> ValueId {
+    let index = rw.ctx().intern_type(Type::Index);
+    made_in(rw, block, OpSpec::new(name).operands(&[a, b]).result(index))
+}
+
+fn entry_in(rw: &mut crate::parser::rewrite::Rewriter<'_, '_>, block: crate::parser::ir::ids::BlockId, e: Entry) -> ValueId {
+    match e {
+        Entry::Static(n) => const_in(rw, block, n),
+        Entry::Value(v) => v,
+    }
+}
+
+fn element_type(rw: &crate::parser::rewrite::Rewriter<'_, '_>, memref: ValueId) -> Option<TypeId> {
+    match rw.ctx().get_type(rw.module().value(memref).ty.base())? {
+        Type::Memref { elem, .. } => Some(*elem),
+        _ => None,
+    }
+}
+
+fn load_in(rw: &mut crate::parser::rewrite::Rewriter<'_, '_>, block: crate::parser::ir::ids::BlockId, memref: ValueId, at: &[ValueId]) -> Option<ValueId> {
+    let elem = element_type(rw, memref)?;
+    let mut operands = vec![memref];
+    operands.extend_from_slice(at);
+    Some(made_in(rw, block, OpSpec::new("memref.load").operands(&operands).result(elem)))
+}
+
+fn store_in(rw: &mut crate::parser::rewrite::Rewriter<'_, '_>, block: crate::parser::ir::ids::BlockId, value: ValueId, memref: ValueId, at: &[ValueId]) {
+    let mut operands = vec![value, memref];
+    operands.extend_from_slice(at);
+    rw.create_at_end(block, OpSpec::new("memref.store").operands(&operands));
+}
+
+/// The sizes of every dimension of `memref` as values (constants for the fixed ones).
+fn extents(rw: &mut crate::parser::rewrite::Rewriter<'_, '_>, before: OpId, memref: ValueId) -> Option<Vec<ValueId>> {
+    let rank = memref_dims(rw.ctx(), rw.module().value(memref).ty)?.len();
+    (0..rank).map(|k| extent(rw, before, memref, k)).collect()
+}
+
+/// For each dimension of the whole, the dimension of the part it becomes (`None` for one that is dropped, which has
+/// to be a size of 1). `part` is the dimensions of what is kept.
+fn kept_dims(sizes: &[Entry], part: &[crate::parser::ir::types::Dim]) -> Option<Vec<Option<usize>>> {
+    let mut next = 0;
+    let mut map = Vec::new();
+    for size in sizes {
+        let fits = part.get(next).is_some_and(|d| match (size, d.value()) {
+            (Entry::Static(n), Some(m)) => *n == m as i64,
+            _ => true,
+        });
+        if fits {
+            map.push(Some(next));
+            next += 1;
+        } else if matches!(size, Entry::Static(1)) {
+            map.push(None);
+        } else {
+            return None;
+        }
+    }
+    (next == part.len()).then_some(map)
+}
+
+/// Where an element of a slice is in the whole: each dimension starts at its offset and steps by its stride.
+fn slice_position(
+    rw: &mut crate::parser::rewrite::Rewriter<'_, '_>,
+    block: crate::parser::ir::ids::BlockId,
+    entries: &[Vec<Entry>; 3],
+    map: &[Option<usize>],
+    ivs: &[ValueId],
+) -> Vec<ValueId> {
+    let mut at = Vec::new();
+    for (d, kept) in map.iter().enumerate() {
+        let base = entry_in(rw, block, entries[0][d]);
+        at.push(match kept {
+            Some(k) => {
+                let stride = entry_in(rw, block, entries[2][d]);
+                let scaled = bin_in(rw, block, "arith.muli", ivs[*k], stride);
+                bin_in(rw, block, "arith.addi", base, scaled)
+            }
+            None => base,
+        });
+    }
+    at
+}
+
+/// A slice that drops dimensions, element by element: out of `src` into a buffer of its own.
+fn extract_reduced(rw: &mut crate::parser::rewrite::Rewriter<'_, '_>, op: OpId, src: ValueId, ty: TypeId, entries: &[Vec<Entry>; 3]) -> Option<ValueId> {
+    let dims = memref_dims(rw.ctx(), ty)?;
+    let map = kept_dims(&entries[1], &dims)?;
+    // the sizes of what is kept, and the values for the ones not known
+    let kept: Vec<Entry> = entries[1].iter().zip(&map).filter(|(_, m)| m.is_some()).map(|(e, _)| *e).collect();
+    let dynamic: Vec<ValueId> = kept.iter().zip(&dims).filter(|(_, d)| !d.is_fixed()).filter_map(|(e, _)| if let Entry::Value(v) = e { Some(*v) } else { None }).collect();
+    let buffer = alloc_for(rw, op, ty, &dynamic);
+    let mut bounds = Vec::new();
+    for e in &kept {
+        bounds.push(entry_value(rw, op, *e));
+    }
+    element_loop(rw, op, &bounds, |rw, block, ivs| {
+        let at = slice_position(rw, block, entries, &map, ivs);
+        let value = load_in(rw, block, src, &at)?;
+        store_in(rw, block, value, buffer, ivs);
+        Some(())
+    })?;
+    Some(buffer)
+}
+
+/// Where a gathered or scattered element is: the batch indices pick a row of the index tensor, which names the
+/// gathered dimensions; the others are the loop's own.
+fn indexed_position(
+    rw: &mut crate::parser::rewrite::Rewriter<'_, '_>,
+    block: crate::parser::ir::ids::BlockId,
+    indices: ValueId,
+    batch: usize,
+    gather_dims: &[i64],
+    source_rank: usize,
+    ivs: &[ValueId],
+    unit_form: bool,
+) -> Option<Vec<ValueId>> {
+    let (batch_ivs, rest) = ivs.split_at(batch);
+    let mut named = Vec::new();
+    for k in 0..gather_dims.len() {
+        let slot = const_in(rw, block, k as i64);
+        let mut at = batch_ivs.to_vec();
+        at.push(slot);
+        named.push(load_in(rw, block, indices, &at)?);
+    }
+    let mut rest = rest.iter();
+    let mut position = Vec::new();
+    for d in 0..source_rank {
+        if let Some(k) = gather_dims.iter().position(|&g| g as usize == d) {
+            if unit_form {
+                rest.next();
+            }
+            position.push(named[k]);
+        } else {
+            position.push(*rest.next()?);
+        }
+    }
+    Some(position)
+}
+
+fn int_attr_list(rw: &crate::parser::rewrite::Rewriter<'_, '_>, op: OpId, key: &str) -> Vec<i64> {
+    match rw.m().attr(op, key) {
+        Some(AttrValue::List(items, _)) => items
+            .iter()
+            .filter_map(|e| match e {
+                AttrValue::Int(id, _) => rw.module().get_int(*id).and_then(|n| i64::try_from(n).ok()),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 fn static_rank(ctx: &Context, ty: TypeId) -> Option<usize> {
     match ctx.get_type(ty.base())? {
         Type::Memref { dims, .. } => Some(dims.len()),
@@ -509,11 +1017,18 @@ enum Entry {
 
 /// The offsets, sizes and strides of a slice op whose values start at operand `first`.
 fn slice_entries(rw: &crate::parser::rewrite::Rewriter<'_, '_>, op: OpId, first: usize) -> Option<[Vec<Entry>; 3]> {
+    let mut lists = entry_lists(rw, op, &["static_offsets", "static_sizes", "static_strides"], first)?.into_iter();
+    Some([lists.next()?, lists.next()?, lists.next()?])
+}
+
+/// The lists of entries kept in the attributes `keys`, their values taken in turn from operand `first` on.
+fn entry_lists(rw: &crate::parser::rewrite::Rewriter<'_, '_>, op: OpId, keys: &[&str], first: usize) -> Option<Vec<Vec<Entry>>> {
     let operands: Vec<ValueId> = rw.module().op(op).operands.iter().map(|u| u.value).collect();
     let mut next = first;
-    let mut lists: [Vec<Entry>; 3] = Default::default();
-    for (list, key) in lists.iter_mut().zip(["static_offsets", "static_sizes", "static_strides"]) {
+    let mut lists: Vec<Vec<Entry>> = Vec::new();
+    for key in keys {
         let Some(AttrValue::List(items, _)) = rw.m().attr(op, key) else { return None };
+        let mut list = Vec::new();
         for item in items {
             match item {
                 AttrValue::Int(id, _) => list.push(Entry::Static(rw.module().get_int(*id).and_then(|n| i64::try_from(n).ok())?)),
@@ -523,8 +1038,31 @@ fn slice_entries(rw: &crate::parser::rewrite::Rewriter<'_, '_>, op: OpId, first:
                 }
             }
         }
+        lists.push(list);
     }
     Some(lists)
+}
+
+/// Every `tensor.yield` of `region` (moved into a loop that has an index for each dimension) stores what it yields
+/// at the indices, and the loop's own `scf.yield` ends it.
+fn fill_yields(rw: &mut crate::parser::rewrite::Rewriter<'_, '_>, region: crate::parser::ir::ids::RegionId, buffer: ValueId) -> Option<()> {
+    let blocks = rw.blocks_of(region);
+    let args = rw.block_args(*blocks.first()?);
+    for block in blocks {
+        let Some(term) = rw.terminator(block) else { continue };
+        if rw.module().get_string(rw.module().op(term).name) != "tensor.yield" {
+            continue;
+        }
+        let value = rw.module().op(term).operands.first()?.value;
+        let mut store = vec![value, buffer];
+        store.extend(args.iter().copied());
+        rw.create_before(term, OpSpec::new("memref.store").operands(&store));
+        rw.modify(term, |m| {
+            m.rename("scf.yield");
+            m.set_operands(&[]);
+        })?;
+    }
+    Some(())
 }
 
 /// A view of `source` for a slice: a `memref.subview` whose layout has the source's strides times the steps.
@@ -814,5 +1352,149 @@ mod tests {
         assert!(!text.contains("tensor"), "{text}");
         assert_eq!((lines(&text, "memref.copy"), lines(&text, "memref.collapse_shape"), lines(&text, "memref.expand_shape"), lines(&text, "memref.reshape")), (3, 1, 1, 1), "{text}");
         crate::testing::convert::round_trip("func.func @r(%t: tensor<2x3x4xf32>) {\n %a = tensor.collapse_shape %t [[0, 1], [2]] : tensor<2x3x4xf32> into tensor<6x4xf32>\n}");
+    }
+
+    #[test]
+    fn generate_and_pad_move_their_region_into_a_loop() {
+        let (text, ok) = through(
+            "func.func @g(%n: index, %c: f32, %t: tensor<4xf32>) -> tensor<?x4xindex> {\n \
+             %g = tensor.generate %n {\n ^bb0(%i: index, %j: index):\n %v = arith.addi %i, %j : index\n tensor.yield %v : index\n } : tensor<?x4xindex>\n \
+             %p = tensor.pad %t low[1] high[2] {\n ^bb0(%i: index):\n tensor.yield %c : f32\n } : tensor<4xf32> to tensor<7xf32>\n \
+             func.return %g : tensor<?x4xindex>\n}",
+            PIPELINE,
+        );
+        assert!(ok, "{text}");
+        assert!(!text.contains("tensor."), "{text}");
+        // each region is the body of a loop over every index, storing what it yielded
+        assert_eq!(lines(&text, "scf.forall"), 2, "{text}");
+        assert!(text.contains("memref.store %v, %r") && text.contains("memref.store %c, %r"), "{text}");
+        // the padded buffer gets the source where the low padding leaves room, and is freed (it is not returned)
+        assert!(text.contains("memref.subview") && text.contains("[1][4][1]") && lines(&text, "memref.dealloc") == 1, "{text}");
+        let lowered = through(
+            "func.func private @alloc(index) -> ptr\nfunc.func private @free(ptr)\nfunc.func private @memcpy(ptr, ptr, index)\n\
+             func.func @g(%n: index) -> tensor<?xindex> {\n %g = tensor.generate %n {\n ^bb0(%i: index):\n tensor.yield %i : index\n } : tensor<?xindex>\n func.return %g : tensor<?xindex>\n}",
+            "verify-structure, verify-types, bufferize, verify-types, ownership, lower, convert-memref-types, verify-structure, verify-types",
+        );
+        assert!(lowered.1, "{}", lowered.0);
+        assert!(!lowered.0.contains("memref.") && !lowered.0.contains("scf.") && !lowered.0.contains("tensor."), "{}", lowered.0);
+    }
+
+    #[test]
+    fn what_a_generate_yields_is_an_element() {
+        let c = run("func.func @g(%n: index, %x: f32) -> tensor<?xindex> {\n %g = tensor.generate %n {\n ^bb0(%i: index):\n tensor.yield %x : f32\n } : tensor<?xindex>\n func.return %g : tensor<?xindex>\n}");
+        assert!(c.has_error, "{}", c.diagnostics);
+        let c = run("func.func @g(%x: f32) -> tensor<?xf32> {\n %g = tensor.generate {\n ^bb0(%i: index):\n tensor.yield %x : f32\n } : tensor<?xf32>\n func.return %g : tensor<?xf32>\n}");
+        assert!(c.has_error, "one size for the `?`: {}", c.diagnostics);
+    }
+
+    #[test]
+    fn index_tile_and_reduced_slice_ops_are_loops_over_the_elements() {
+        let src = "func.func @m(%src: tensor<4x4xf32>, %idx: tensor<2x1xindex>, %v: tensor<2x4xf32>, %i: tensor<4xi32>, %big: tensor<64x64xf32>, %pk: tensor<8x8x8x8xf32>, %row: tensor<4xf32>) \
+            -> (tensor<2x4xf32>, tensor<4x4xf32>, tensor<4xf32>, tensor<8x8x8x8xf32>, tensor<64x64xf32>, tensor<4xf32>, tensor<4x4xf32>) {\n \
+            %g = tensor.gather %src[%idx] gather_dims([0]) : (tensor<4x4xf32>, tensor<2x1xindex>) -> tensor<2x4xf32>\n \
+            %s = tensor.scatter %v into %src[%idx] scatter_dims([0]) : (tensor<2x4xf32>, tensor<4x4xf32>, tensor<2x1xindex>) -> tensor<4x4xf32>\n \
+            %b = tensor.bitcast %i : tensor<4xi32> to tensor<4xf32>\n \
+            %p = tensor.pack %big inner_dims_pos = [0, 1] inner_tiles = [8, 8] into %pk : tensor<64x64xf32> -> tensor<8x8x8x8xf32>\n \
+            %u = tensor.unpack %pk inner_dims_pos = [0, 1] inner_tiles = [8, 8] into %big : tensor<8x8x8x8xf32> -> tensor<64x64xf32>\n \
+            %r = tensor.extract_slice %src[1, 0][1, 4][1, 1] : tensor<4x4xf32> to tensor<4xf32>\n \
+            %w = tensor.insert_slice %row into %src[2, 0][1, 4][1, 1] : tensor<4xf32> into tensor<4x4xf32>\n \
+            func.return %g, %s, %b, %p, %u, %r, %w : tensor<2x4xf32>, tensor<4x4xf32>, tensor<4xf32>, tensor<8x8x8x8xf32>, tensor<64x64xf32>, tensor<4xf32>, tensor<4x4xf32>\n}";
+        let (text, ok) = through(src, PIPELINE);
+        assert!(ok, "{text}");
+        assert!(!text.contains("tensor."), "{text}");
+        // one loop for each, none of them a copy of a view but the scatter's and the insert's copy of the parameter
+        assert_eq!(lines(&text, "scf.forall"), 7, "{text}");
+        assert!(text.contains("arith.bitcast") && text.contains("arith.muli"), "{text}");
+        // and all of it lowers
+        let lowered = through(
+            &format!("func.func private @alloc(index) -> ptr\nfunc.func private @free(ptr)\nfunc.func private @memcpy(ptr, ptr, index)\n{src}"),
+            "verify-structure, verify-types, bufferize, verify-types, ownership, lower, convert-memref-types, verify-structure, verify-types",
+        );
+        assert!(lowered.1 && !lowered.0.contains("scf.") && !lowered.0.contains("memref."), "{}", lowered.0);
+    }
+
+    #[test]
+    fn a_pack_with_a_partial_tile_is_reported() {
+        let (text, ok) = through(
+            "func.func @f(%b: tensor<10x8xf32>, %p: tensor<2x1x8x8xf32>) -> tensor<2x1x8x8xf32> {\n \
+             %x = tensor.pack %b inner_dims_pos = [0, 1] inner_tiles = [8, 8] into %p : tensor<10x8xf32> -> tensor<2x1x8x8xf32>\n func.return %x : tensor<2x1x8x8xf32>\n}",
+            PIPELINE,
+        );
+        assert!(!ok && text.contains("E184"), "{text}");
+    }
+
+    #[test]
+    fn slices_may_drop_dimensions_of_size_one() {
+        let (text, _) = through(
+            "func.func @f(%s: tensor<4x4xf32>, %v: tensor<4xf32>) -> tensor<4x4xf32> {\n \
+             %r = tensor.extract_slice %s[0, 0][1, 4][1, 1] : tensor<4x4xf32> to tensor<4xf32>\n \
+             %u = tensor.insert_slice %v into %s[1, 0][1, 4][1, 1] : tensor<4xf32> into tensor<4x4xf32>\n func.return %u : tensor<4x4xf32>\n}",
+            "verify-structure, verify-types",
+        );
+        assert!(text.contains("tensor.extract_slice %s[0, 0][1, 4][1, 1] : tensor<4x4xf32> to tensor<4xf32>"), "{text}");
+        let c = run("func.func @f(%s: tensor<4x4xf32>) {\n %r = tensor.extract_slice %s[0, 0][2, 4][1, 1] : tensor<4x4xf32> to tensor<4xf32>\n func.return\n}");
+        assert!(c.has_error, "dropping a dimension of size 2: {}", c.diagnostics);
+    }
+
+    #[test]
+    fn index_and_tile_ops_print_as_written_and_check_their_shapes() {
+        let t = crate::testing::convert::round_trip(
+            "func.func @m(%src: tensor<4x4xf32>, %idx: tensor<2x1xindex>, %v: tensor<2x4xf32>, %i: tensor<4xi32>, %big: tensor<64x64xf32>, %pk: tensor<8x8x8x8xf32>) {\n \
+             %g = tensor.gather %src[%idx] gather_dims([0]) : (tensor<4x4xf32>, tensor<2x1xindex>) -> tensor<2x4xf32>\n \
+             %s = tensor.scatter %v into %src[%idx] scatter_dims([0]) : (tensor<2x4xf32>, tensor<4x4xf32>, tensor<2x1xindex>) -> tensor<4x4xf32>\n \
+             %b = tensor.bitcast %i : tensor<4xi32> to tensor<4xf32>\n \
+             %p = tensor.pack %big inner_dims_pos = [0, 1] inner_tiles = [8, 8] into %pk : tensor<64x64xf32> -> tensor<8x8x8x8xf32>\n \
+             %u = tensor.unpack %pk inner_dims_pos = [0, 1] inner_tiles = [8, 8] into %big : tensor<8x8x8x8xf32> -> tensor<64x64xf32>\n}",
+        );
+        assert!(t.contains("gather_dims([0])") && t.contains("scatter_dims([0])") && t.contains("inner_tiles = [8, 8]"), "{t}");
+        // a bitcast keeps the width; a pack counts the tiles
+        assert!(run("func.func @f(%i: tensor<4xi32>) {\n %b = tensor.bitcast %i : tensor<4xi32> to tensor<4xf64>\n}").has_error);
+        assert!(run("func.func @f(%b: tensor<64x64xf32>, %p: tensor<7x8x8x8xf32>) {\n %x = tensor.pack %b inner_dims_pos = [0, 1] inner_tiles = [8, 8] into %p : tensor<64x64xf32> -> tensor<7x8x8x8xf32>\n}").has_error);
+    }
+
+    #[test]
+    fn a_forall_with_shared_outs_writes_slices_into_buffers() {
+        let src = "func.func @fill(%n: index, %t: tensor<?xf32>, %x: f32) -> tensor<?xf32> {\n \
+            %r = scf.forall (%i) in (%n) shared_outs(%o = %t) -> (tensor<?xf32>) {\n %s = tensor.splat %x : tensor<1xf32>\n \
+            scf.forall.in_parallel {\n tensor.parallel_insert_slice %s into %o[%i][1][1] : tensor<1xf32> into tensor<?xf32>\n }\n }\n func.return %r : tensor<?xf32>\n}";
+        crate::testing::convert::round_trip(src);
+        let (text, ok) = through(src, PIPELINE);
+        assert!(ok, "{text}");
+        assert!(!text.contains("tensor.") && !text.contains("shared_outs") && !text.contains("in_parallel"), "{text}");
+        // the parameter is not ours: the loop writes a copy, and each slice is copied in through a view
+        assert!(text.contains("scf.forall (%i) in (%n) {") && lines(&text, "memref.subview") == 1, "{text}");
+        assert_eq!(lines(&text, "memref.copy"), 2, "{text}");
+        // a tensor made here and given only to the loop is written where it is
+        let (text, ok) = through(
+            "func.func @fill(%n: index, %x: f32) -> tensor<?xf32> {\n %t = tensor.empty(%n) : tensor<?xf32>\n \
+             %r = scf.forall (%i) in (%n) shared_outs(%o = %t) -> (tensor<?xf32>) {\n %s = tensor.splat %x : tensor<1xf32>\n \
+             scf.forall.in_parallel {\n tensor.parallel_insert_slice %s into %o[%i][1][1] : tensor<1xf32> into tensor<?xf32>\n }\n }\n func.return %r : tensor<?xf32>\n}",
+            PIPELINE,
+        );
+        assert!(ok, "{text}");
+        assert_eq!(lines(&text, "memref.copy"), 1, "{text}");
+        let lowered = through(
+            &format!("func.func private @alloc(index) -> ptr\nfunc.func private @free(ptr)\nfunc.func private @memcpy(ptr, ptr, index)\n{src}"),
+            "verify-structure, verify-types, bufferize, verify-types, ownership, lower, convert-memref-types, verify-structure, verify-types",
+        );
+        assert!(lowered.1 && !lowered.0.contains("scf.") && !lowered.0.contains("memref."), "{}", lowered.0);
+    }
+
+    #[test]
+    fn a_tensor_a_loop_carries_is_written_in_place_when_the_loop_owns_it() {
+        let loop_over = |start: &str, param: &str| {
+            format!(
+                "func.func @f({param}%n: index, %x: f32) -> tensor<?xf32> {{\n %c0 = arith.constant 0 : index\n %c1 = arith.constant 1 : index\n {start}\n \
+                 %r = scf.for %i = %c0 to %n step %c1 iter_args(%acc = %t) -> (tensor<?xf32>) {{\n %u = tensor.insert %x into %acc[%i] : tensor<?xf32>\n scf.yield %u : tensor<?xf32>\n }}\n func.return %r : tensor<?xf32>\n}}"
+            )
+        };
+        // made here and given to the loop alone: written where it is, nothing is copied
+        let (text, ok) = through(&loop_over("%t = tensor.empty(%n) : tensor<?xf32>", ""), PIPELINE);
+        assert!(ok, "{text}");
+        assert_eq!((lines(&text, "memref.alloc"), lines(&text, "memref.copy")), (1, 0), "{text}");
+        // a parameter is not the loop's to write: each round copies
+        let (text, ok) = through(&loop_over("", "%t: tensor<?xf32>, "), PIPELINE);
+        assert!(ok, "{text}");
+        assert!(lines(&text, "memref.copy") >= 1, "{text}");
     }
 }

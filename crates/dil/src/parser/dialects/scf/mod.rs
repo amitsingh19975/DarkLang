@@ -20,10 +20,13 @@
 //!   scf.reduce(%x : f32) { ^bb0(%a: f32, %b: f32): %c = arith.addf %a, %b : f32  scf.reduce.return %c : f32 }
 //! }
 //! scf.forall (%i, %j) in (%n, %m) { … }                          or  = (%lb) to (%ub) step (%st)
+//! %r = scf.forall (%i) in (%n) shared_outs(%o = %t) -> (tensor<?xf32>) {
+//!   scf.forall.in_parallel { tensor.parallel_insert_slice %v into %o[%i][1][1] : tensor<1xf32> into tensor<?xf32> }
+//! }
 //! ```
 //!
-//! `parallel` and `forall` say that their iterations may run in any order, in parallel. `forall` has no
-//! `shared_outs` yet. A region without results may omit its `scf.yield`; conversion adds it, so the IR is always
+//! `parallel` and `forall` say that their iterations may run in any order, in parallel. The `shared_outs` of a
+//! `forall` are tensors every iteration writes a slice of; they are the results. A region without results may omit its `scf.yield`; conversion adds it, so the IR is always
 //! terminated. What is yielded must match what the op produces (`E087`, `E088`).
 
 use crate::parser::{
@@ -63,13 +66,14 @@ impl IrDialect for ScfDialect {
             "scf.forall",
             "scf.reduce",
             "scf.reduce.return",
+            "scf.forall.in_parallel",
         ]
     }
 
     fn op_flags(&self, name: &str) -> OpFlags {
         match name {
             "scf.yield" => OpFlags::TERMINATOR | OpFlags::YIELD,
-            "scf.condition" | "scf.reduce" | "scf.reduce.return" => OpFlags::TERMINATOR,
+            "scf.condition" | "scf.reduce" | "scf.reduce.return" | "scf.forall.in_parallel" => OpFlags::TERMINATOR,
             _ => OpFlags::empty(),
         }
     }

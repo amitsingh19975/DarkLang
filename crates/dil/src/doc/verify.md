@@ -310,7 +310,9 @@ loops (carried and `while`), windows, array elements, per-field modes, `{alias}`
 violation after an unchecked op ran is counted as excused, not as a miss). It found, and the tests pin: a
 view of a view whose parent is used while the child lives, a store at a run-time index over a possibly full
 array (`E175`), a move into a loop, `yield`, `condition` or `return` while a view is live, and an owning
-load from a slot that holds a view. Windows are compared by the cells they visit, so `[0::2]` and the
+load from a slot that holds a view. A view stays alive for an access only through the cells of what is used later (a window inside it does not keep the rest
+alive). One kind of program the check rejects and no single run gets wrong: two windows that overlap, each used on a different
+way of a branch, since a loan is held from where it is made to its last use on any path. Windows are compared by the cells they visit, so `[0::2]` and the
 element at `1` do not conflict.
 
 A parameter's `holds` can name regions for the whole value (`holds = ["a"]`) or for each field of a struct

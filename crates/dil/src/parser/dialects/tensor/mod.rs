@@ -14,6 +14,8 @@
 //! %k = tensor.concat dim(0) %a, %b : (tensor<2x4xf32>, tensor<3x4xf32>) -> tensor<5x4xf32>
 //! %f = tensor.collapse_shape %t [[0, 1], [2]] : tensor<2x3x4xf32> into tensor<6x4xf32>
 //! %g = tensor.expand_shape %t [[0, 1], [2]] [2, 3, 4] : tensor<6x4xf32> into tensor<2x3x4xf32>
+//! %g = tensor.generate %n { ^bb0(%i: index): tensor.yield %v : f32 } : tensor<?xf32>
+//! %d = tensor.pad %t low[1] high[2] { ^bb0(%i: index): tensor.yield %c : f32 } : tensor<4xf32> to tensor<7xf32>
 //! %h = tensor.reshape %t(%shape) : (tensor<4x4xf32>, tensor<2xindex>) -> tensor<?x?xf32>
 //! ```
 //!
@@ -34,6 +36,8 @@ use crate::parser::{
 mod convert;
 mod cst_parser;
 mod dump;
+mod more;
+mod regions;
 
 #[derive(Debug, Default)]
 pub struct TensorDialect;
@@ -53,6 +57,15 @@ pub(crate) const OPS: &[&str] = &[
     "tensor.collapse_shape",
     "tensor.expand_shape",
     "tensor.reshape",
+    "tensor.generate",
+    "tensor.pad",
+    "tensor.yield",
+    "tensor.parallel_insert_slice",
+    "tensor.gather",
+    "tensor.scatter",
+    "tensor.bitcast",
+    "tensor.pack",
+    "tensor.unpack",
 ];
 
 impl IrDialect for TensorDialect {
@@ -69,7 +82,11 @@ impl IrDialect for TensorDialect {
     }
 
     fn op_flags(&self, name: &str) -> OpFlags {
-        if OPS.contains(&name) {
+        if name == "tensor.yield" {
+            OpFlags::TERMINATOR | OpFlags::YIELD
+        } else if name == "tensor.parallel_insert_slice" {
+            OpFlags::MAY_STORE
+        } else if OPS.contains(&name) {
             OpFlags::PURE
         } else {
             OpFlags::empty()

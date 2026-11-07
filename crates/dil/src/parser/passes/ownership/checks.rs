@@ -26,7 +26,7 @@ impl Checks<'_> {
                     let mode = self.sig_of(op).and_then(|s| s.params.get(i).copied().flatten());
                     mode == Some(Mode::Borrow)
                 }
-                "memref.cast" | "memref.field" | "memref.subview" | "memref.collapse_shape" | "memref.expand_shape" | "memref.transpose" | "memref.reshape" | "memref.reinterpret_cast" | "memref.view" | "memref.assume_alignment" => {
+                "memref.cast" | "memref.field" | "memref.subview" | "memref.collapse_shape" | "memref.expand_shape" | "memref.transpose" | "memref.reshape" | "memref.reinterpret_cast" | "memref.view" | "memref.assume_alignment" | "memref.extract_strided_metadata" => {
                     i == 0 && d.results.first().is_some_and(|&(r, _)| self.only_read(r, uses, depth + 1))
                 }
                 _ => false,
@@ -467,7 +467,7 @@ impl Checks<'_> {
             "memref.cast" => rep::Action::Cast,
             "memref.leak" => rep::Action::Leak,
             "struct.make" | "union.make" | "struct.insert" | "struct.unpack" => rep::Action::Pack(module.get_string(data.name).to_owned()),
-            "scf.for" | "affine.for" | "scf.while" | "scf.parallel" | "scf.yield" | "affine.yield" | "target.yield" | "scf.condition" | "scf.reduce" => {
+            "scf.for" | "affine.for" | "scf.while" | "scf.parallel" | "scf.yield" | "affine.yield" | "target.yield" | "scf.condition" | "scf.reduce" | "memref.atomic_yield" => {
                 rep::Action::Carry(module.get_string(data.name).to_owned())
             }
             other => rep::Action::Store(other.to_owned()),
@@ -654,7 +654,7 @@ impl Checks<'_> {
                             }
                         }
                         // a window is a view of part of the buffer: written to like the whole, freed never
-                        "memref.subview" | "memref.collapse_shape" | "memref.expand_shape" | "memref.transpose" | "memref.reshape" | "memref.reinterpret_cast" | "memref.view" | "memref.assume_alignment" => {
+                        "memref.subview" | "memref.collapse_shape" | "memref.expand_shape" | "memref.transpose" | "memref.reshape" | "memref.reinterpret_cast" | "memref.view" | "memref.assume_alignment" | "memref.extract_strided_metadata" => {
                             if let (Some(u), Some(&(r, _))) = (d.operands.first(), d.results.first()) {
                                 if let Some(&k) = flow.kinds.get(&u.value) {
                                     let view = if matches!(k, Kind::Owned | Kind::Out) { Kind::Exclusive } else { k };
@@ -923,6 +923,8 @@ impl Checks<'_> {
                 Mode::Mut => element(0, 1, true, "lent mutably"),
                 _ => element(0, 1, false, "read"),
             }),
+            "vector.load" | "vector.transfer_read" => found.push(element(0, 1, false, "read")),
+            "vector.store" | "vector.transfer_write" => found.push(element(1, 2, true, "written")),
             "memref.store" => {
                 found.push(if owned(0) { at(0, true, "moved") } else { at(0, false, "read") });
                 found.push(element(1, 2, true, "written"));
@@ -933,12 +935,27 @@ impl Checks<'_> {
             }
             // the old value is read and a new one written: an exclusive access to the element
             "memref.atomic_rmw" => found.push(element(1, 2, true, "written")),
+            "memref.generic_atomic_rmw" => found.push(element(0, 1, true, "written")),
+            // the source is read, the destination written
+            "memref.dma_start" => {
+                let rank = |i: usize| match self.ctx.get_type(module.value(operands[i]).ty.base()) {
+                    Some(Type::Memref { dims, .. }) => dims.len(),
+                    _ => 0,
+                };
+                if !operands.is_empty() {
+                    found.push(at(0, false, "read"));
+                    let dst = 1 + rank(0);
+                    if dst < operands.len() {
+                        found.push(at(dst, true, "written"));
+                    }
+                }
+            }
             // the old buffer is consumed, the new one is the caller's
             "memref.realloc" => found.push(at(0, true, "moved")),
             // freeing ends the memory; a leak and a cast keep it (the views taken before stay valid)
             "memref.dealloc" => found.push(at(0, true, "freed")),
             // a view is a loan of the part it names
-            "memref.field" | "memref.subview" | "memref.collapse_shape" | "memref.expand_shape" | "memref.transpose" | "memref.reshape" | "memref.reinterpret_cast" | "memref.view" | "memref.assume_alignment" => {
+            "memref.field" | "memref.subview" | "memref.collapse_shape" | "memref.expand_shape" | "memref.transpose" | "memref.reshape" | "memref.reinterpret_cast" | "memref.view" | "memref.assume_alignment" | "memref.extract_strided_metadata" => {
                 if let (Some(&(r, _)), Some(u)) = (data.results.first(), operands.first()) {
                     if let Some((_, l)) = loans.get(&r).and_then(|l| l.first()) {
                         let what = if l.exclusive { "lent mutably" } else { "borrowed" };
@@ -986,7 +1003,7 @@ impl Checks<'_> {
                     found.push(if owned(i) { at(i, true, "moved") } else { None });
                 }
             }
-            "scf.yield" | "affine.yield" | "target.yield" | "scf.reduce" | "func.return" => {
+            "scf.yield" | "affine.yield" | "target.yield" | "scf.reduce" | "memref.atomic_yield" | "func.return" => {
                 for i in 0..operands.len() {
                     found.push(if owned(i) { at(i, true, "moved") } else { None });
                 }

@@ -31,6 +31,7 @@ pub(super) fn dump(
         "scf.parallel" => parallel(w, ctx, module, op),
         "scf.forall" => forall(w, ctx, module, op),
         "scf.reduce" => reduce(w, ctx, module, op),
+        "scf.forall.in_parallel" => in_parallel(w, ctx, module, op),
         "scf.yield" | "scf.reduce.return" if op.results.is_empty() => Some(yield_op(w, ctx, module, op, module.get_string(op.name), 0)),
         "scf.condition" if op.results.is_empty() && !op.operands.is_empty() => {
             Some(yield_op(w, ctx, module, op, "scf.condition", 1))
@@ -262,14 +263,16 @@ fn parallel(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) -> Opti
 
 fn forall(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) -> Option<fmt::Result> {
     let args = entry_args(module, op, 0)?;
-    let n = args.len();
-    if op.regions.len() != 1 || !(op.operands.len() == n || op.operands.len() == 3 * n) {
+    let shared = op.results.len();
+    let n = args.len().checked_sub(shared)?;
+    let bounds = op.operands.len().checked_sub(shared)?;
+    if op.regions.len() != 1 || n == 0 || !(bounds == n || bounds == 3 * n) {
         return None;
     }
     Some((|| {
         w.write_str("scf.forall ")?;
-        induction_variables(w, module, &args)?;
-        if op.operands.len() == n {
+        induction_variables(w, module, &args[..n])?;
+        if bounds == n {
             w.write_str(" in ")?;
             tuple(w, module, op, 0, n)?;
         } else {
@@ -280,9 +283,32 @@ fn forall(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) -> Option
             w.write_str(" step ")?;
             tuple(w, module, op, 2 * n, n)?;
         }
+        if shared > 0 {
+            w.write_str(" shared_outs(")?;
+            for i in 0..shared {
+                if i != 0 {
+                    w.write_str(", ")?;
+                }
+                w.write_value_ref(module, args[n + i])?;
+                w.write_str(" = ")?;
+                w.write_uses(module, &op.operands[bounds + i..bounds + i + 1])?;
+            }
+            w.write_str(")")?;
+            arrow(w, ctx, module, &result_tys(module, op))?;
+        }
         w.write_str(" ")?;
-        w.write_region_body(ctx, module, op.regions[0], false, YIELD)?;
+        w.write_region_body(ctx, module, op.regions[0], false, if shared == 0 { YIELD } else { None })?;
         w.write_extra_attrs(ctx, module, op.attrs, &[], " attributes ")
+    })())
+}
+
+fn in_parallel(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) -> Option<fmt::Result> {
+    if op.regions.len() != 1 || !op.operands.is_empty() {
+        return None;
+    }
+    Some((|| {
+        w.write_str("scf.forall.in_parallel ")?;
+        w.write_region_body(ctx, module, op.regions[0], false, YIELD)
     })())
 }
 

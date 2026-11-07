@@ -28,6 +28,13 @@ impl IrConverter for ScfDialect {
             "scf.index_switch" => index_switch(cx),
             "scf.parallel" => parallel(cx),
             "scf.forall" => forall(cx),
+            "scf.forall.in_parallel" => {
+                if let Some(region) = cx.find(NodeKind::Region) {
+                    let r = cx.region(region);
+                    cx.ensure_terminator(r, "scf.yield");
+                }
+                cx.results(&[]);
+            }
             "scf.reduce" => reduce(cx),
             _ => return ConvertResult::Skip,
         }
@@ -357,21 +364,46 @@ fn parallel(cx: &mut OpConv) {
     cx.results(&declared);
 }
 
-/// `scf.forall (%i, %j) in (%n, %m) { … }` and `scf.forall (%i) = (%lb) to (%ub) step (%st) { … }`
+/// `scf.forall (%i, %j) in (%n, %m) { … }`, `scf.forall (%i) = (%lb) to (%ub) step (%st) { … }`, and either with
+/// `shared_outs(%o = %t) -> (tensor<…>)`: tensors each iteration fills a slice of, which the loop gives.
 fn forall(cx: &mut OpConv) {
     let names = induction_names(cx);
     let index = cx.intern_type(Type::Index);
     let wanted = cx.find_all(NodeKind::OperandList).len();
     bound_lists(cx, wanted, names.len(), "scf.forall bounds");
+    let declared = result_types(cx);
+    let mut entry: Vec<(String, TypeId)> = names.into_iter().map(|n| (n, index)).collect();
+    // the second list of names is the shared outs
+    let lists = cx.find_all(NodeKind::ParamList);
+    let mut given = 0;
+    if let Some(&list) = lists.get(1) {
+        let items: Vec<NodeId> = cx.children(list).into_iter().filter(|&n| cx.kind(n) == NodeKind::ParamItem).collect();
+        for item in items {
+            let name = cx.find_in(item, NodeKind::ValueDef).map(|d| var_name(cx, d)).unwrap_or_default();
+            let init = cx.find_in(item, NodeKind::ValueUse);
+            let ty = match init {
+                Some(init) => {
+                    let v = cx.operand(init, declared.get(given).copied());
+                    cx.value_ty(v)
+                }
+                None => TypeId::POISON,
+            };
+            entry.push((name, ty));
+            given += 1;
+        }
+    }
+    if given != declared.len() {
+        let at = cx.at();
+        cx.error(at, ResultArityMismatch::diag("scf.forall", declared.len(), given));
+    }
     if let Some(region) = cx.find(NodeKind::Region) {
-        let entry: Vec<(String, TypeId)> = names.into_iter().map(|n| (n, index)).collect();
         let r = cx.region_with(region, RegionKind::SsaCfg, &entry);
-        cx.ensure_terminator(r, "scf.yield");
+        cx.ensure_terminator(r, if declared.is_empty() { "scf.yield" } else { "scf.forall.in_parallel" });
     }
     if let Some(dict) = cx.find(NodeKind::AttrDict) {
         cx.attrs_from(dict);
     }
-    cx.results(&[]);
+    cx.results(&declared);
 }
 
 /// `scf.reduce(%x : T) { ^bb0(%a: T, %b: T): … scf.reduce.return %c : T }`: how the values of the iterations
@@ -445,7 +477,7 @@ fn check_yields(cx: &mut CheckCx, ops: &[OpId]) {
             }
             // a region that runs once or is chosen: what it yields is what the op gives
             ("scf.yield", "scf.execute_region" | "scf.index_switch") => Some(owner_op.results.iter().map(|(v, _)| m.value(*v).ty).collect()),
-            ("scf.yield", "scf.forall") => Some(Vec::new()),
+            ("scf.yield", "scf.forall" | "scf.forall.in_parallel") => Some(Vec::new()),
             // the end of a parallel body hands the values to be combined, of the types the loop gives
             ("scf.reduce", "scf.parallel") => Some(owner_op.results.iter().map(|(v, _)| m.value(*v).ty).collect()),
             // a reduction region gives back one value of the type it combines

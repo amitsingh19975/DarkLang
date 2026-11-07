@@ -198,6 +198,8 @@ impl IrCstParser for PtrDialect {
             Some(spec) => crate::parser::declarative::parse(p, spec),
             None if name == NAME => parse(p),
             None if name == super::field::NAME => super::field::parse(p),
+            None if name == super::static_data::GLOBAL => super::static_data::parse_global(p),
+            None if name == super::static_data::ADDRESS => super::static_data::parse_address(p),
             None => CstParserResult::Skip,
         }
     }
@@ -212,6 +214,8 @@ impl IrConverter for PtrDialect {
             }
             None if name == NAME => convert(cx),
             None if name == super::field::NAME => super::field::convert(cx),
+            None if name == super::static_data::GLOBAL => super::static_data::convert_global(cx),
+            None if name == super::static_data::ADDRESS => super::static_data::convert_address(cx),
             None => ConvertResult::Skip,
         }
     }

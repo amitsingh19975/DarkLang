@@ -18,6 +18,9 @@ impl IrCstParser for MemrefDialect {
         if let Some(spec) = super::specs::find(name) {
             return crate::parser::declarative::parse(p, spec);
         }
+        if let Some(done) = super::extras::parse(p, name) {
+            return done;
+        }
         match name {
             // memref.alloc(%dyn…) : memref<…>
             "memref.alloc" | "memref.alloca" => {

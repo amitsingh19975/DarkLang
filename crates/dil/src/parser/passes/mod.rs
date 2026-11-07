@@ -10,6 +10,7 @@
 //! specialize         a generic function called with real types gets an instance, `type.if` resolved
 //! simplify-instances round 2: the same, but only on the instances `specialize` made (the rest has
 //!                      not changed since round 1), where the types are known
+//! lower-math         (not in the standard pipelines) a `math` function on a float is a call of the C library function
 //! bufferize          tensors become memrefs: `tensor` ops become `memref` ops, a tensor parameter a `{borrow}`
 //!                      buffer and a tensor result an `{own}` one (the `ownership` pass after it drops them)
 //! ownership          drops the owners a path ends without consuming at their last use (`memref.dealloc`,
@@ -41,6 +42,7 @@ mod memref_types;
 mod mem2reg;
 mod mem_opt;
 mod bufferize;
+mod lower_math;
 mod ownership;
 mod promote;
 mod purity;
@@ -65,6 +67,7 @@ pub use symbol_dce::SymbolDcePass;
 pub use sroa::SroaPass;
 pub use memref_types::ConvertMemrefTypesPass;
 pub use bufferize::BufferizePass;
+pub use lower_math::lower_math;
 pub use ownership::{AuditOwnershipPass, OwnershipVerifyPass, StripOwnershipPass};
 pub use mem2reg::Mem2RegPass;
 pub use simplify::{simplify, simplify_instances};
@@ -177,6 +180,7 @@ pub fn register_standard(registry: &mut PassRegistry) {
         .register("simplify-cfg", SimplifyCfgPass::default)
         .register("convert-memref-types", ConvertMemrefTypesPass::default)
         .register("bufferize", BufferizePass::default)
+        .register("lower-math", lower_math)
         .register("strip-ownership", StripOwnershipPass::default)
         .register("verify-ownership", OwnershipVerifyPass::default)
         .register("insert-drops", || OwnershipVerifyPass { drops: true, ..OwnershipVerifyPass::default() })

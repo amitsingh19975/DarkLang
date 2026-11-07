@@ -25,6 +25,9 @@ pub(super) fn dump(
     let result_ty = || op.results.first().map(|(v, _)| module.value(*v).ty);
     let n = op.operands.len();
     let name = module.get_string(op.name);
+    if super::extras::OPS.contains(&name) {
+        return super::extras::dump(w, ctx, module, op);
+    }
     Some(match name {
         "memref.alloc" | "memref.alloca" if op.results.len() == 1 => (|| {
             w.write_str(name)?;

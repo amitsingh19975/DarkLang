@@ -224,6 +224,20 @@ impl<'e, 'd> Rewriter<'e, 'd> {
         Some(())
     }
 
+    /// A new region for `op` (made without one) with a block that has an argument of each type.
+    pub fn create_region(&mut self, op: OpId, arg_types: &[TypeId]) -> (RegionId, BlockId) {
+        let made = self.editor.create_region(op, crate::parser::ir::op::RegionKind::SsaCfg, arg_types);
+        self.touched.push(op);
+        made
+    }
+
+    /// Moves region `index` of `from` into `to`, an op made without one; `from` can then be replaced.
+    pub fn adopt_region(&mut self, to: OpId, from: OpId, index: usize) -> Option<RegionId> {
+        let region = self.editor.adopt_region(to, from, index)?;
+        self.touched.push(to);
+        Some(region)
+    }
+
     pub fn replace_all_uses(&mut self, from: ValueId, to: ValueId) {
         let users = self.editor.replace_all_uses(from, to);
         self.touched.extend(users);

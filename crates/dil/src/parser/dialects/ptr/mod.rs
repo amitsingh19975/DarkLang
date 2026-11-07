@@ -8,6 +8,8 @@
 //! %i = ptr.to_int %p : ptr to i64     %p = ptr.from_int %i : i64 to ptr
 //! %p = ptr.from_memref %m : memref<4xi32> to ptr          the address of a buffer's first element
 //! %m = ptr.to_memref %p, %n : ptr to memref<?xi32>        a buffer view; one index per `?` dimension
+//! %o = ptr.atomic_rmw %v, %p {kind = "addf"} : f32          update in one indivisible step; the old value comes back
+//! ptr.global @t {bytes = 8, constant} = dense<[1.0, 2.0]> : tensor<2xf32>     %a = ptr.global_address @t
 //! ```
 //!
 //! `ptr` is one type, not a pointer to something: an address says where, not what. The type an op
@@ -30,6 +32,7 @@ use crate::parser::{
 mod bridge;
 mod field;
 mod specs;
+mod static_data;
 
 pub(crate) const OPS: &[&str] = &[
     "ptr.null",
@@ -42,6 +45,9 @@ pub(crate) const OPS: &[&str] = &[
     "ptr.to_memref",
     "ptr.alloca",
     "ptr.field",
+    "ptr.atomic_rmw",
+    "ptr.global",
+    "ptr.global_address",
 ];
 
 #[derive(Debug, Default)]
@@ -70,7 +76,8 @@ impl IrDialect for PtrDialect {
         match self.spec(name) {
             Some(spec) => spec.flags,
             // the view is the address and the sizes: nothing is read or written
-            None if name == "ptr.to_memref" || name == "ptr.field" => OpFlags::PURE,
+            None if name == "ptr.to_memref" || name == "ptr.field" || name == "ptr.global_address" => OpFlags::PURE,
+            None if name == "ptr.global" => OpFlags::SYMBOL | OpFlags::PURE,
             None => OpFlags::empty(),
         }
     }
@@ -89,6 +96,9 @@ impl IrDialect for PtrDialect {
             "ptr.to_int",
             "ptr.from_int",
             "ptr.alloca",
+            "ptr.atomic_rmw",
+            "ptr.global",
+            "ptr.global_address",
         ]
     }
 
@@ -130,7 +140,7 @@ impl IrDialect for PtrDialect {
         crate::parser::declarative::dump_item(writer, ctx, module, item, specs::find)
             .or_else(|| bridge::dump(writer, ctx, module, item))
             .or_else(|| match item {
-                crate::parser::ir::dumper::DumpItem::Operation(op) => field::dump(writer, ctx, module, op),
+                crate::parser::ir::dumper::DumpItem::Operation(op) => field::dump(writer, ctx, module, op).or_else(|| static_data::dump(writer, ctx, module, op)),
                 _ => None,
             })
     }

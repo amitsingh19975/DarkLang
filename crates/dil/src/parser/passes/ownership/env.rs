@@ -24,7 +24,7 @@ pub(super) struct CfgRun {
 
 /// Whether an op ends a region by handing control and values to the op that owns it.
 pub(super) fn is_region_exit(name: &str) -> bool {
-    matches!(name, "scf.yield" | "affine.yield" | "target.yield" | "scf.condition" | "scf.reduce")
+    matches!(name, "scf.yield" | "affine.yield" | "target.yield" | "scf.condition" | "scf.reduce" | "memref.atomic_yield")
 }
 
 pub(super) struct Env<'a, 'b> {
@@ -65,7 +65,7 @@ impl Env<'_, '_> {
         let operands: Vec<ValueId> = data.operands.iter().map(|u| u.value).collect();
         let name = module.get_string(data.name);
 
-        if matches!(name, "scf.for" | "affine.for" | "scf.while" | "target.if" | "scf.execute_region" | "scf.index_switch" | "scf.parallel" | "scf.forall") {
+        if matches!(name, "scf.for" | "affine.for" | "scf.while" | "target.if" | "scf.execute_region" | "scf.index_switch" | "scf.parallel" | "scf.forall" | "memref.generic_atomic_rmw") {
             self.region_op(op, st, out);
             for &(r, _) in &data.results {
                 if self.kinds.get(&r) == Some(&Kind::Owned) {
@@ -146,8 +146,28 @@ impl Env<'_, '_> {
                 0,
                 if self.kinds.get(operands.first().unwrap_or(&ValueId::INVALID)) == Some(&Kind::Owned) { Role::Consume } else { Role::Touch },
             ),
-            "memref.load" => set(&mut roles, 0, Role::Read),
+            "memref.load" | "vector.load" | "vector.transfer_read" => set(&mut roles, 0, Role::Read),
+            "vector.store" | "vector.transfer_write" => set(&mut roles, 1, Role::Write),
             "memref.atomic_rmw" => set(&mut roles, 1, Role::Update),
+            "memref.generic_atomic_rmw" => set(&mut roles, 0, Role::Update),
+            // the source is read, the destination and the tag written; the indices of each come after it
+            "memref.dma_start" => {
+                let rank = |i: usize| match c.ctx.get_type(module.value(operands[i]).ty.base()) {
+                    Some(Type::Memref { dims, .. }) => dims.len(),
+                    _ => 0,
+                };
+                if !operands.is_empty() {
+                    set(&mut roles, 0, Role::Read);
+                    let dst = 1 + rank(0);
+                    if dst < operands.len() {
+                        set(&mut roles, dst, Role::Write);
+                        let tag = dst + 2 + rank(dst);
+                        if tag < operands.len() {
+                            set(&mut roles, tag, Role::Write);
+                        }
+                    }
+                }
+            }
             // the old buffer goes: a consume, like a free
             "memref.realloc" => set(&mut roles, 0, Role::Consume),
             "memref.store" => {
@@ -162,7 +182,7 @@ impl Env<'_, '_> {
             }
             "ptr.store" => set(&mut roles, 0, Role::Consume),
             // what a region yields leaves it: the value that receives it owns it
-            "scf.yield" | "affine.yield" | "target.yield" | "scf.reduce" => roles.iter_mut().for_each(|r| *r = Role::Pass),
+            "scf.yield" | "affine.yield" | "target.yield" | "scf.reduce" | "memref.atomic_yield" => roles.iter_mut().for_each(|r| *r = Role::Pass),
             "scf.condition" => roles.iter_mut().skip(1).for_each(|r| *r = Role::Pass),
             // an owned value is moved into the aggregate unless the op lends it
             "struct.make" | "union.make" | "struct.insert" => {
@@ -600,7 +620,7 @@ impl Env<'_, '_> {
                 };
                 let entry = st.clone();
                 // a region that always runs, or one of several of which one is chosen: none can be skipped
-                let one_of = matches!(name, "scf.execute_region" | "scf.index_switch");
+                let one_of = matches!(name, "scf.execute_region" | "scf.index_switch" | "memref.generic_atomic_rmw");
                 let mut result: Option<State> = (!one_of && data.regions.len() <= queries).then(|| entry.clone());
                 for i in 0..data.regions.len() {
                     let blocks = self.region_blocks(op, i);
