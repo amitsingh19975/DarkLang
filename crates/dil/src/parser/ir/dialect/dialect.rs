@@ -39,6 +39,14 @@ pub trait IrDialect: std::fmt::Debug + Send + Sync + 'static {
         crate::parser::ir::flags::OpFlags::empty()
     }
 
+    /// The operand `op` is equal to, when its operands make it a no-op (`x + 0` is `x`). Only for an op with one
+    /// result of the operand's type, that has no effect: `gvn` replaces the result by the operand. The dialect
+    /// decides what an identity is, because it knows the semantics (`x * 1` is `x` for integers, not for a float
+    /// that may be NaN).
+    fn identity(&self, _m: &crate::parser::rewrite::Matchers<'_>, _op: crate::parser::ir::ids::OpId) -> Option<crate::parser::ir::ids::ValueId> {
+        None
+    }
+
     /// All the valid ops this dialect can handle.
     fn valid_ops(&self) -> &'static [&'static str] {
         &[]

@@ -22,6 +22,7 @@ use crate::parser::{
 mod convert;
 mod cst_parser;
 mod dump;
+mod identity;
 mod specs;
 
 mod ops;
@@ -39,6 +40,10 @@ impl crate::parser::declarative::Declarative for ArithDialect {
 impl IrDialect for ArithDialect {
     fn name(&self) -> &'static str {
         "arith"
+    }
+
+    fn identity(&self, m: &crate::parser::rewrite::Matchers<'_>, op: crate::parser::ir::ids::OpId) -> Option<crate::parser::ir::ids::ValueId> {
+        identity::identity(m, op)
     }
 
     fn as_type_verifier(&self) -> Option<&dyn crate::parser::verify::TypeVerify> {

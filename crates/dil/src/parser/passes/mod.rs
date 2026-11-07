@@ -34,6 +34,7 @@
 
 mod const_fold;
 mod cse;
+mod gvn;
 mod erase_generics;
 mod inline;
 mod licm;
@@ -56,6 +57,7 @@ mod target_eval;
 pub use const_fold::{ArithFolder, fold_constants};
 pub use erase_generics::EraseGenericsPass;
 pub use cse::CsePass;
+pub use gvn::GvnPass;
 pub use inline::InlinePass;
 pub use licm::LicmPass;
 pub use lower::LowerPass;
@@ -93,7 +95,7 @@ pub const STANDARD: &str =
 /// is lowered until none is left (structured control flow becomes blocks and branches), then the stack
 /// slots that are only loaded and stored become values, which they can only be once every access is in
 /// one CFG region, and last `memref` becomes `ptr` (what was not promoted).
-pub const LOWER: &str = "purity, licm, lower-control, inline, simplify-cfg, promote-allocs, mem2reg, mem-opt, lower, convert-memref-types, sroa, strip-ownership, simplify, cse, simplify-cfg, symbol-dce, verify-structure, verify-types";
+pub const LOWER: &str = "purity, licm, lower-control, inline, simplify-cfg, promote-allocs, mem2reg, mem-opt, lower, convert-memref-types, sroa, strip-ownership, simplify, gvn, simplify-cfg, symbol-dce, verify-structure, verify-types";
 
 /// The first pipeline: the structure and the types are checked, then the code is optimized as far
 /// as it can be without knowing the types a generic function gets (the ops
@@ -127,7 +129,7 @@ pub fn lower_pipeline() -> Pipeline {
         .add(SroaPass)
         .add(StripOwnershipPass)
         .add(simplify())
-        .add(CsePass)
+        .add(GvnPass)
         .add(SimplifyCfgPass)
         .add(SymbolDcePass)
         .add(StructuralVerifyPass)
@@ -172,6 +174,7 @@ pub fn register_standard(registry: &mut PassRegistry) {
         .register("inline", InlinePass::default)
         .register("sroa", SroaPass::default)
         .register("cse", CsePass::default)
+        .register("gvn", GvnPass::default)
         .register("purity", PurityPass::default)
         .register("verify-purity", PurityVerifyPass::default)
         .register("mem-opt", MemOptPass::default)
