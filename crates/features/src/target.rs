@@ -64,10 +64,53 @@ impl TargetSpec {
         self.triple.arch
     }
 
-    /// Whether memory holds a multi-byte integer least significant byte first. (The architecture's default: a bi-endian
-    /// variant such as `aarch64_be` is not told apart.)
+    /// Whether memory holds a multi-byte integer least significant byte first: what the triple says (`powerpc64le`,
+    /// `aarch64_be`), else what the architecture does.
     pub fn is_little_endian(&self) -> bool {
-        self.triple.arch.is_little_endian()
+        self.triple.is_little_endian()
+    }
+
+    /// The bytes of a line of the data cache: the core's if the table knows it, else every Apple silicon Mac's, iPhone's and
+    /// the like 128, else what the architecture usually has.
+    pub fn cache_line_bytes(&self) -> usize {
+        if let Some(bytes) = self.cpu.cache_line_bytes() {
+            return bytes;
+        }
+        let apple = matches!(
+            self.triple.os,
+            crate::os::OperatingSystem::MacOS
+                | crate::os::OperatingSystem::Darwin
+                | crate::os::OperatingSystem::IOS
+                | crate::os::OperatingSystem::TvOS
+                | crate::os::OperatingSystem::WatchOS
+                | crate::os::OperatingSystem::VisionOS
+        );
+        if apple && matches!(self.triple.arch, CpuArch::AArch64) {
+            return 128;
+        }
+        self.triple.arch.cache_line_bytes()
+    }
+
+    /// The data caches, closest first. The host (`native`, compiling for the machine it runs on) asks the system what it has; every
+    /// other target gets the same generic levels, with its architecture's line, until it is tuned.
+    pub fn cache_levels(&self) -> Vec<crate::cache::CacheLevel> {
+        if self.cpu == CpuModel::Native && self.triple.arch.is_current() {
+            if let Some((levels, _)) = crate::cache::host() {
+                return levels;
+            }
+        }
+        crate::cache::generic(self.cache_line_bytes())
+    }
+
+    /// The bytes of the closest data cache, 0 when there is none: what a tile of a loop nest should fit in.
+    pub fn l1_data_bytes(&self) -> usize {
+        self.cache_levels().first().map_or(0, |l| l.size)
+    }
+
+    /// How far apart data written by different threads should be to not share a line (at least the line; see
+    /// [`CpuArch::false_sharing_bytes`]).
+    pub fn false_sharing_bytes(&self) -> usize {
+        self.cache_line_bytes().max(self.triple.arch.false_sharing_bytes())
     }
 
     pub fn pointer_width(&self) -> u32 {
@@ -310,5 +353,33 @@ mod tests {
         assert!(odd.has_feature("sse2") && !odd.has_feature("avx2"));
         assert!(TargetSpec::knows_feature("avx512vnni") && TargetSpec::knows_feature("sve2"));
         assert!(!TargetSpec::knows_feature("flux-capacitor"));
+    }
+
+    #[test]
+    fn the_cache_line_follows_the_architecture_and_the_core() {
+        let line = |t: &str| t.parse::<TargetSpec>().unwrap().cache_line_bytes();
+        assert_eq!(line("x86_64-unknown-linux-gnu"), 64);
+        assert_eq!(line("aarch64-unknown-linux-gnu"), 64);
+        // Apple silicon has 128 byte lines, by the system or by the core
+        assert_eq!(line("aarch64-apple-darwin"), 128);
+        assert_eq!(line("aarch64-apple-ios"), 128);
+        // a core that differs from its architecture says so
+        let mut spec: TargetSpec = "aarch64-unknown-linux-gnu".parse().unwrap();
+        spec.cpu = CpuModel::AppleM2;
+        assert_eq!(spec.cache_line_bytes(), 128);
+        spec.cpu = CpuModel::NeoverseV1;
+        assert_eq!(spec.cache_line_bytes(), 64);
+        assert_eq!(line("powerpc64le-unknown-linux-gnu"), 128);
+        assert_eq!(line("s390x-ibm-linux-gnu"), 256);
+        assert_eq!(line("mips-unknown-linux-gnu"), 32);
+        assert_eq!(line("riscv64-unknown-linux-gnu"), 64);
+        assert_eq!(line("wasm32-unknown-wasi"), 64);
+        assert_eq!(line("avr-unknown-none"), 1);
+        assert_eq!(line("nvptx64-nvidia-cuda"), 128);
+        // data written by different threads is kept two lines apart where the hardware fetches them in pairs
+        let spec: TargetSpec = "x86_64-unknown-linux-gnu".parse().unwrap();
+        assert_eq!((spec.cache_line_bytes(), spec.false_sharing_bytes()), (64, 128));
+        let spec: TargetSpec = "riscv64-unknown-linux-gnu".parse().unwrap();
+        assert_eq!(spec.false_sharing_bytes(), 64);
     }
 }

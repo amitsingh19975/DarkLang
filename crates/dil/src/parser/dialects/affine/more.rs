@@ -58,20 +58,80 @@ pub(super) fn map_operands(p: &mut Parser) {
     }
 }
 
+/// What follows the memref of an access: `[%i + 1, symbol(%n)]` as MLIR writes it, or `, #affine.map<…>(%dims)[%symbols]`.
+pub(super) fn subscripts_or_map(p: &mut Parser) {
+    if p.at(LBracket) {
+        let m = p.start();
+        p.bump(LBracket);
+        p.delimited(RBracket, Some(Comma), |p| {
+            p.expr(&SubscriptGrammar);
+        });
+        m.complete(p, NodeKind::ExprList);
+    } else {
+        p.expect(Comma);
+        map_operands(p);
+    }
+}
+
+/// An affine expression over values: `%i` is a dimension, `symbol(%n)` a symbol, and the operators are those of a map.
+struct SubscriptGrammar;
+
+impl crate::parser::cst::expr::ExprGrammar for SubscriptGrammar {
+    fn infix(&self, p: &Parser) -> Option<crate::parser::cst::expr::Infix> {
+        use crate::lexer::tokens::IrTokenKind::{Identifier, Minus, Plus, Star};
+        use crate::parser::cst::expr::Infix;
+        Some(match p.peek() {
+            Plus | Minus => Infix::left(1, 1),
+            Star => Infix::left(2, 1),
+            Identifier if matches!(&*p.cur_text(), "floordiv" | "ceildiv" | "mod") => Infix::left(2, 1),
+            _ => return None,
+        })
+    }
+
+    fn prefix(&self, p: &Parser) -> Option<crate::parser::cst::expr::Prefix> {
+        use crate::lexer::tokens::IrTokenKind::{Identifier, Minus};
+        use crate::parser::cst::expr::Prefix;
+        if p.at(Minus) {
+            return Some(Prefix::new(3));
+        }
+        (p.at(Identifier) && p.cur_text() == "symbol" && p.nth_at(1, LParen)).then(|| Prefix::new(4))
+    }
+
+    fn atom(&self, p: &mut Parser) -> Option<crate::parser::cst::marker::CompletedMarker> {
+        use crate::lexer::tokens::IrTokenKind::{IntLiteral, Percentage};
+        if p.at(Percentage) {
+            return Some(p.value_use());
+        }
+        if p.at(IntLiteral) {
+            let m = p.start();
+            p.bump_any();
+            return Some(m.complete(p, NodeKind::Literal));
+        }
+        None
+    }
+
+    fn stops(&self) -> crate::parser::cst::parser::TokenSet {
+        use crate::lexer::tokens::IrTokenKind::RAngle;
+        crate::parser::cst::parser::TokenSet::new(&[Comma, RBracket, RParen, RAngle])
+    }
+
+    fn what(&self) -> &'static str {
+        "an affine subscript"
+    }
+}
+
 pub(super) fn parse(p: &mut Parser, name: &str) -> Option<CstParserResult> {
     match name {
         "affine.load" => {
             p.value_use();
-            p.expect(Comma);
-            map_operands(p);
+            subscripts_or_map(p);
             p.colon_type();
         }
         "affine.store" => {
             p.value_use();
             p.expect(Comma);
             p.value_use();
-            p.expect(Comma);
-            map_operands(p);
+            subscripts_or_map(p);
             p.colon_type();
         }
         "affine.min" | "affine.max" => map_operands(p),
@@ -101,6 +161,12 @@ pub(super) fn payload(cx: &OpConv, attr: AttrId, want: u32) -> Option<u32> {
 /// Reads `#affine.map<…>(%dims)[%symbols]` into the attribute `key` and the operands, checking the counts. Returns the
 /// number of dimensions and of symbols the attribute asks for, or `None` when it is not what was wanted.
 pub(super) fn attribute_and_operands(cx: &mut OpConv, name: &str, key: &str, want: u32) -> Option<(u32, u32, u32)> {
+    // subscripts written as MLIR does: the map is made from them
+    if want == MAP {
+        if let Some(done) = inline_subscripts(cx, name, key) {
+            return done;
+        }
+    }
     let index = cx.intern_type(Type::Index);
     let node = cx.find(NodeKind::AttrValue)?;
     let attr = cx.attr(node);
@@ -136,6 +202,135 @@ pub(super) fn attribute_and_operands(cx: &mut OpConv, name: &str, key: &str, wan
     Some((dims, symbols, id))
 }
 
+/// The `[…]` of an access written as subscripts (`None` when it is not: the map is written out). Each value in them is a
+/// dimension of the map, in the order they first appear, or a symbol when it is written `symbol(%n)`; the map is what they
+/// make, and the operands follow, dimensions and then symbols.
+fn inline_subscripts(cx: &mut OpConv, name: &str, key: &str) -> Option<Option<(u32, u32, u32)>> {
+    use crate::parser::cst::NodeId;
+    let list = cx.find(NodeKind::ExprList)?;
+    let exprs: Vec<NodeId> = cx.children(list).into_iter().collect();
+    let first = *exprs.first()?;
+    if !matches!(cx.kind(first), NodeKind::InfixOp | NodeKind::PrefixOp | NodeKind::Paren | NodeKind::Literal | NodeKind::ValueUse) {
+        return None;
+    }
+    let index = cx.intern_type(Type::Index);
+    let at = cx.at();
+
+    // the values: dimensions and symbols, by name, in order of first use
+    fn walk(cx: &OpConv, node: NodeId, symbol: bool, dims: &mut Vec<(String, NodeId)>, syms: &mut Vec<(String, NodeId)>) {
+        match cx.kind(node) {
+            NodeKind::ValueUse => {
+                let n = cx.text_of(node).trim().to_owned();
+                let list = if symbol { syms } else { dims };
+                if !list.iter().any(|(k, _)| *k == n) {
+                    list.push((n, node));
+                }
+            }
+            NodeKind::PrefixOp => {
+                let is_symbol = cx.tokens_of(node).first().is_some_and(|&t| cx.token_text(t) == "symbol");
+                for c in cx.children(node) {
+                    walk(cx, c, symbol || is_symbol, dims, syms);
+                }
+            }
+            _ => {
+                for c in cx.children(node) {
+                    walk(cx, c, symbol, dims, syms);
+                }
+            }
+        }
+    }
+    let (mut dims, mut syms): (Vec<(String, NodeId)>, Vec<(String, NodeId)>) = (Vec::new(), Vec::new());
+    for &e in &exprs {
+        walk(cx, e, false, &mut dims, &mut syms);
+    }
+    if let Some((n, _)) = dims.iter().find(|(n, _)| syms.iter().any(|(s, _)| s == n)) {
+        cx.error(at, InvalidAffine::diag(&format!("{n} is both a dimension and a symbol in {name}")));
+        return Some(None);
+    }
+
+    // the expressions
+    let store = cx.ctx().extension::<AffineStore>();
+    fn build(cx: &mut OpConv, store: &AffineStore, node: NodeId, dims: &[(String, NodeId)], syms: &[(String, NodeId)]) -> Option<super::AffineExprId> {
+        let at = cx.at();
+        let fail = |cx: &mut OpConv, e: super::AffineError| {
+            cx.error(at, InvalidAffine::diag(&e.to_string()));
+        };
+        match cx.kind(node) {
+            NodeKind::Literal => match cx.text_of(node).trim().parse::<i64>() {
+                Ok(n) => Some(store.constant(n)),
+                Err(_) => {
+                    cx.error(at, InvalidAffine::diag("a subscript has an integer that is not a 64-bit one"));
+                    None
+                }
+            },
+            NodeKind::ValueUse => {
+                let n = cx.text_of(node).trim().to_owned();
+                dims.iter().position(|(k, _)| *k == n).map(|i| store.dim(i as u32))
+            }
+            NodeKind::Paren => {
+                let inner = cx.children(node).first().copied()?;
+                build(cx, store, inner, dims, syms)
+            }
+            NodeKind::PrefixOp => {
+                let operand = cx.children(node).first().copied()?;
+                let is_symbol = cx.tokens_of(node).first().is_some_and(|&t| cx.token_text(t) == "symbol");
+                if is_symbol {
+                    let mut inner = operand;
+                    while cx.kind(inner) == NodeKind::Paren {
+                        inner = cx.children(inner).first().copied()?;
+                    }
+                    let n = cx.text_of(inner).trim().to_owned();
+                    return syms.iter().position(|(k, _)| *k == n).map(|i| store.symbol(i as u32));
+                }
+                let v = build(cx, store, operand, dims, syms)?;
+                store.neg(v).map_err(|e| fail(cx, e)).ok()
+            }
+            NodeKind::InfixOp => {
+                let parts = cx.children(node);
+                let [lhs, rhs] = parts[..] else { return None };
+                let op = cx
+                    .items_of(node)
+                    .into_iter()
+                    .find_map(|i| match i {
+                        crate::parser::convert::dialect::Item::Token(t) => Some(cx.token_text(t)),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                let (l, r) = (build(cx, store, lhs, dims, syms)?, build(cx, store, rhs, dims, syms)?);
+                match op.as_str() {
+                    "+" => store.add(l, r),
+                    "-" => store.sub(l, r),
+                    "*" => store.mul(l, r),
+                    "floordiv" => store.floordiv(l, r),
+                    "ceildiv" => store.ceildiv(l, r),
+                    "mod" => store.rem(l, r),
+                    _ => return None,
+                }
+                .map_err(|e| fail(cx, e))
+                .ok()
+            }
+            _ => None,
+        }
+    }
+    let mut results = Vec::new();
+    for &e in &exprs {
+        results.push(build(cx, &store, e, &dims, &syms)?);
+    }
+    let map = match store.make_map(dims.len() as u32, syms.len() as u32, results) {
+        Ok(m) => m,
+        Err(e) => {
+            cx.error(at, InvalidAffine::diag(&e.to_string()));
+            return Some(None);
+        }
+    };
+    let attr = cx.dialect_attr("#affine.map", crate::parser::ir::dialect::ids::DialectPayload::from_u32s(MAP, dark_lang_common::index::Index::value(&map) as u32));
+    cx.set_attr(key, attr);
+    for (_, node) in dims.iter().chain(&syms) {
+        cx.operand(*node, Some(index));
+    }
+    Some(Some((dims.len() as u32, syms.len() as u32, dark_lang_common::index::Index::value(&map) as u32)))
+}
+
 pub(super) fn convert(cx: &mut OpConv, name: &str) -> Option<ConvertResult> {
     let index = cx.intern_type(Type::Index);
     let leading = |cx: &OpConv| -> Vec<crate::parser::cst::NodeId> { cx.nodes().into_iter().filter(|&n| cx.kind(n) == NodeKind::ValueUse).collect() };
@@ -153,9 +348,8 @@ pub(super) fn convert(cx: &mut OpConv, name: &str) -> Option<ConvertResult> {
             if let Some(m) = memref {
                 cx.operand(m, Some(ty));
             }
-            if let Some((..)) = attribute_and_operands(cx, name, "map", MAP) {
-                let id = cx.find(NodeKind::AttrValue).map(|n| cx.attr(n)).and_then(|a| payload(cx, a, MAP));
-                if let Some(id) = id {
+            if let Some((_, _, id)) = attribute_and_operands(cx, name, "map", MAP) {
+                {
                     let results = cx.ctx().extension::<AffineStore>().map(AffineMapId::new(id as i32)).results.len();
                     if results != shaped.rank() {
                         let at = cx.at();

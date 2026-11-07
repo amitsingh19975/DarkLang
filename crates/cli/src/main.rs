@@ -154,6 +154,11 @@ struct Args {
     #[arg(long, default_value_t = false)]
     lower: bool,
 
+    /// Write what the modes and purity tell a backend as hints on the IR (`noalias`, `readonly`, `nocapture`, `memory`), for IR
+    /// that goes to MLIR or Cranelift as it is.
+    #[arg(long, default_value_t = false)]
+    export_facts: bool,
+
     /// With `--lower`: also run the optimizing passes (`purity`, `licm`, `inline`, `gvn`).
     #[arg(long, default_value_t = false)]
     optimize: bool,
@@ -320,6 +325,8 @@ fn main() {
             } else {
                 STANDARD
             };
+            let with_facts = format!("{standard}, export-facts");
+            let standard = if args.export_facts && !args.lower { with_facts.as_str() } else { standard };
             if let Some(text) = args.pipeline.as_deref().or(args.check.then_some(standard)) {
                 let mut registry = PassRegistry::new();
                 register_standard(&mut registry);

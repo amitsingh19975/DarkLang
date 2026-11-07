@@ -40,6 +40,8 @@ pub(crate) const OPS: &[&str] = &[
     "layout.size_of",
     "layout.align_of",
     "layout.offset_of",
+    "layout.cache_line",
+    "layout.cache_pad",
 ];
 
 impl IrDialect for AggregateDialect {

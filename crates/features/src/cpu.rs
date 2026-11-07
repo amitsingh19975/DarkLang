@@ -208,8 +208,9 @@ impl CpuArch {
         (self.bits() / 8) as usize
     }
 
-    /// Default byte order. MIPS, PowerPC, SPARC, SystemZ and Lanai default big-endian; the rest little.
-    /// (Bi-endian variants aren't distinguished by this enum.)
+    /// Default byte order. MIPS, PowerPC, SPARC, SystemZ and Lanai default big-endian; the rest little (`AArch64Be` and
+    /// `AArch32Be` are their own architectures). The little endian variants of the big endian ones (`powerpc64le`, `mipsel`) are
+    /// told by the triple: use `TargetTriple::is_little_endian`.
     pub const fn is_little_endian(self) -> bool {
         use CpuArch::*;
         !matches!(
@@ -225,6 +226,34 @@ impl CpuArch {
                 | AArch64Be
                 | AArch32Be
         )
+    }
+
+    /// The bytes of a line of the data cache the architecture's usual cores have, which is the grain the cache moves memory in.
+    /// A core that differs says so (`CpuModel::cache_line_bytes`: Apple's are 128). 1 for a target with no data cache.
+    pub const fn cache_line_bytes(self) -> usize {
+        use CpuArch::*;
+        match self {
+            X86_64 | X86_32 | AArch64 | AArch64Be | AArch32 | AArch32Be | Arm64_32 | RiscV64 | RiscV32 | LoongArch64 | LoongArch32 | Mips64 | Sparc64
+            | Wasm32 | Wasm64 | Lanai | Hexagon | Ve | Spirv32 | Spirv64 | Unknown => 64,
+            Mips32 | Ppc32 | Sparc32 | XCore => 32,
+            Ppc64 => 128,
+            SystemZ => 256,
+            // GPUs: the line of the L2
+            Nvptx32 | Nvptx64 | Amdgcn | Air32 | Air64 => 128,
+            // microcontrollers and a VM without a cache in front of memory
+            Avr | Msp430 | Bpf => 1,
+        }
+    }
+
+    /// The distance data written by different threads should be apart to not share a line, as `crossbeam` and C++'s
+    /// `hardware_destructive_interference_size` take it: a line, or two where the hardware fetches lines in pairs (x86-64's
+    /// adjacent line prefetcher, AArch64 server and Apple cores).
+    pub const fn false_sharing_bytes(self) -> usize {
+        use CpuArch::*;
+        match self {
+            X86_64 | AArch64 | AArch64Be => 128,
+            other => other.cache_line_bytes(),
+        }
     }
 
     /// The family of architectures this one belongs to: every ARM architecture is `arm`, both x86
@@ -353,6 +382,14 @@ macro_rules! cpu_models {
         impl CpuModel {
             /// Every model the table names.
             pub const NAMED: &'static [CpuModel] = &[$(CpuModel::$variant,)*];
+
+            /// The line of the data cache of this core, when it is not the architecture's usual one.
+            pub fn cache_line_bytes(&self) -> Option<usize> {
+                match self {
+                    CpuModel::AppleM1 | CpuModel::AppleM2 | CpuModel::AppleM3 | CpuModel::AppleM4 => Some(128),
+                    _ => None,
+                }
+            }
 
             pub fn as_str(&self) -> &str {
                 match self {

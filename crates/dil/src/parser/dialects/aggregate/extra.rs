@@ -6,6 +6,8 @@
 //! %n = layout.size_of : struct<a: i8, b: i32>           the layout of a type, in bytes, as an `index`
 //! %m = layout.align_of : struct<a: i8, b: i32>
 //! %o = layout.offset_of b : struct<a: i8, b: i32>       where a field starts
+//! %l = layout.cache_line                                  the target's cache line, in bytes
+//! %p = layout.cache_pad                                   how far apart threads keep their data (a line, or two)
 //! ```
 //!
 //! The `layout` ops fold to constants once the type is concrete (`simplify`): a generic parameter has
@@ -60,6 +62,10 @@ pub(super) fn parse(p: &mut Parser, name: &str) -> CstParserResult {
         "layout.size_of" | "layout.align_of" => {
             p.colon_type();
         }
+        // layout.cache_line      layout.cache_pad
+        "layout.cache_line" | "layout.cache_pad" => {
+            p.opt_attr_dict();
+        }
         "layout.offset_of" => {
             name_node(p);
             p.colon_type();
@@ -92,6 +98,10 @@ pub(super) fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> ConvertResult {
             attrs(cx);
             let tys: Vec<TypeId> = fields.iter().map(|f: &Field| f.ty).collect();
             cx.results(&tys);
+        }
+        "layout.cache_line" | "layout.cache_pad" => {
+            attrs(cx);
+            cx.results(&[index]);
         }
         "layout.size_of" | "layout.align_of" | "layout.offset_of" => {
             let Some(ty) = cx.colon_type() else { return ConvertResult::Success };
@@ -142,6 +152,10 @@ pub(super) fn dump(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) 
             w.write_str(" : ")?;
             w.write_type(ctx, module, operand_ty(0))
         })(),
+        "layout.cache_line" | "layout.cache_pad" if n == 0 => (|| {
+            w.write_str(name)?;
+            w.write_extra_attrs(ctx, module, op.attrs, &[], " ")
+        })(),
         "layout.size_of" | "layout.align_of" if n == 0 => {
             let AttrValue::Type(ty, _) = attr(ctx, module, op, "type")? else { return None };
             (|| {
@@ -173,6 +187,20 @@ pub(crate) fn add_layout_patterns(patterns: &mut crate::parser::rewrite::Pattern
         ir::{layout, loc::TokenSpanIndex},
         rewrite::OpSpec,
     };
+    // the target's cache line, and how far apart threads should keep their data
+    for (op_name, padded) in [("layout.cache_line", false), ("layout.cache_pad", true)] {
+        patterns.on(op_name).named("fold-cache-line").run(move |rw, op| {
+            let target = &rw.module().target;
+            let value = if padded { target.false_sharing_bytes() } else { target.cache_line_bytes() } as i128;
+            let index = rw.ctx().intern_type(Type::Index);
+            let id = rw.module().intern_int(value);
+            let inner = rw.ctx().intern_attr(AttrValue::Int(id, TokenSpanIndex::INVALID));
+            let typed = rw.ctx().intern_attr(AttrValue::Typed { value: inner, ty: index, span: TokenSpanIndex::INVALID });
+            let made = rw.create_before(op, OpSpec::new("arith.constant").result(index).attr("value", typed));
+            let c = rw.results(made)[0];
+            rw.replace(op, &[c])
+        });
+    }
     for (op_name, which) in [("layout.size_of", 0), ("layout.align_of", 1), ("layout.offset_of", 2)] {
         patterns.on(op_name).named("fold-layout").run(move |rw, op| {
             let AttrValue::Type(ty, _) = rw.m().attr(op, "type")? else { return None };
@@ -303,5 +331,26 @@ mod tests {
         assert!(!text.contains("ptr.offset"), "{text}");
         let c = run(&format!("func.func @f(%p: ptr) {{\n %q = ptr.field %p, nope : {S}\n func.return\n}}"));
         assert!(c.has_error);
+    }
+
+    #[test]
+    fn the_cache_line_is_the_targets() {
+        let src = "func.func @f() -> (index, index) {\n %l = layout.cache_line\n %p = layout.cache_pad\n func.return %l, %p : index, index\n}";
+        for (target, line, pad) in [("x86_64-unknown-linux-gnu", 64, 128), ("aarch64-apple-darwin", 128, 128), ("s390x-ibm-linux-gnu", 256, 256), ("riscv64-unknown-linux-gnu", 64, 64)] {
+            let mut c = run(src);
+            assert!(!c.has_error, "{}", c.diagnostics);
+            c.module.target = target.parse().unwrap();
+            let capture = StringConsumer::new();
+            let consumer: Arc<dyn Consumer> = capture.clone();
+            let codes = dark_lang_diagnostics::code_registry();
+            let mut registry = PassRegistry::new();
+            register_standard(&mut registry);
+            let mut manager = PassManager::new();
+            manager.set_pipeline(Pipeline::parse("simplify", &registry).unwrap());
+            manager.run(&c.ctx, &mut c.module, &consumer, &codes).expect("folds");
+            let mut text = String::new();
+            crate::parser::ir::dumper::Writer::new(&mut text).write_module(&c.ctx, &c.module).expect("prints");
+            assert!(!text.contains("layout.") && text.contains(&format!("arith.constant {line} : index")) && text.contains(&format!("arith.constant {pad} : index")), "{target}: {text}");
+        }
     }
 }

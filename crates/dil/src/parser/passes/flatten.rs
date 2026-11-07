@@ -748,4 +748,40 @@ mod tests {
         let (text, ok2) = after(&format!("func.func @g(%s: {st}) -> i32 {{\n %n = struct.extract %s, n : {st}\n func.return %n : i32\n}}"), ALL);
         assert!(!ok2 && text.contains("E161"), "{text} {ok}");
     }
+
+    #[test]
+    fn a_struct_of_scalars_can_be_a_field_of_a_union_in_a_register() {
+        let un = "union<p: struct<lo: i16, hi: i16>, w: i32>";
+        let make = format!("func.func @f(%a: i16, %b: i16) -> i32 {{\n %s = struct.make %a, %b : struct<lo: i16, hi: i16>\n %u = union.make %s, p : {un}\n %r = union.extract %u, w : {un}\n func.return %r : i32\n}}");
+        // little endian: lo is the low half, hi is shifted up by 16
+        let (text, ok) = after_on(&make, ALL, Some("x86_64-unknown-linux-gnu"));
+        assert!(ok, "{text}");
+        assert!(!text.contains("union.") && !text.contains("struct.") && text.contains("arith.shli") && text.contains("16"), "{text}");
+        // and back: the fields are read out of the integer
+        let back = format!("func.func @f(%w: i32) -> i16 {{\n %u = union.make %w, w : {un}\n %s = union.extract %u, p : {un}\n %h = struct.extract %s, hi : struct<lo: i16, hi: i16>\n func.return %h : i16\n}}");
+        let (text, ok) = after_on(&back, ALL, Some("x86_64-unknown-linux-gnu"));
+        assert!(ok && text.contains("arith.shrui") && text.contains("arith.trunci") && !text.contains("union."), "{text}");
+        // big endian: the first field is the high half, so `lo` is the one that is shifted up
+        let (text, ok) = after_on(&make, ALL, Some("s390x-unknown-linux-gnu"));
+        assert!(ok && text.contains("arith.shli") && !text.contains("union."), "{text}");
+    }
+
+    #[test]
+    fn a_little_endian_powerpc_or_mips_is_little_endian() {
+        let w = "union<b: i8, w: i32>";
+        let src = format!("func.func @f(%x: i8) -> i32 {{\n %u = union.make %x, b : {w}\n %r = union.extract %u, w : {w}\n func.return %r : i32\n}}");
+        for (target, shifts) in [("powerpc64le-unknown-linux-gnu", false), ("mipsel-unknown-linux-gnu", false), ("powerpc64-unknown-linux-gnu", true), ("mips-unknown-linux-gnu", true)] {
+            let (text, ok) = after_on(&src, ALL, Some(target));
+            assert!(ok && text.contains("arith.shli") == shifts, "{target}: {text}");
+        }
+    }
+
+    #[test]
+    fn a_field_of_odd_width_is_placed_by_the_room_it_takes() {
+        // an i24 takes 4 bytes in memory: on a big endian target it is still the low bits of the integer
+        let w = "union<t: i24, w: i32>";
+        let src = format!("func.func @f(%x: i24) -> i32 {{\n %u = union.make %x, t : {w}\n %r = union.extract %u, w : {w}\n func.return %r : i32\n}}");
+        let (text, ok) = after_on(&src, ALL, Some("s390x-unknown-linux-gnu"));
+        assert!(ok && !text.contains("arith.shli"), "{text}");
+    }
 }

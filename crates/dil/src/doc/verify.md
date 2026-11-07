@@ -57,7 +57,7 @@ templates and are not looked at).
 `--optimize` adds `purity`, `licm` (before the loops become blocks), `inline` (after) and `gvn` (once lowered):
 
 ```text
-purity, licm, lower-control, inline, lower-packed, lower-unions, simplify-cfg, promote-allocs, split-slots, mem2reg, lower, convert-memref-types, sroa, strip-ownership, simplify, gvn, simplify-cfg, symbol-dce, verify-structure, verify-types, verify-lowered
+affine-loop-fusion, affine-loop-interchange, affine-loop-tile, affine-loop-unroll, purity, licm, lower-control, inline, lower-packed, lower-unions, simplify-cfg, promote-allocs, split-slots, mem2reg, lower, convert-memref-types, sroa, strip-ownership, simplify, gvn, simplify-cfg, symbol-dce, verify-structure, verify-types, verify-lowered
 ```
 
 A dialect takes part by naming what it lowers to (`IrDialect::lowers_to`, the preferred first; none

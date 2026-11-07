@@ -14,7 +14,7 @@
 //! ```
 //!
 //! `parallel` can reduce: `affine.parallel (%i) = (0) to (%n) reduce ("addf") -> (f32) { … affine.yield %x : f32 }` combines
-//! what each iteration yields with the named operation (`addf mulf addi muli andi ori maxs mins maxu minu`). It lowers to an
+//! what each iteration yields with the named operation (`addf mulf addi muli andi ori maxs mins maxu minu maximumf minimumf maxnumf minnumf`; a float maximum starts from minus infinity). It lowers to an
 //! `scf.parallel` with the identity of each operation as its start and an `scf.reduce` region for each.
 
 use std::fmt;
@@ -43,7 +43,7 @@ use super::{
     AffineMapId, AffineStore,
     convert::MAP,
     lower::Emit,
-    more::{attr_of, attribute_and_operands, described, evaluated_with, map_operands, map_part, operands_of, payload},
+    more::{attr_of, attribute_and_operands, described, evaluated_with, map_operands, map_part, operands_of, payload, subscripts_or_map},
 };
 
 // MARK: Syntax
@@ -89,8 +89,7 @@ pub(super) fn parse(p: &mut Parser, name: &str) -> Option<CstParserResult> {
     match name {
         "affine.prefetch" => {
             p.value_use();
-            p.expect(Comma);
-            map_operands(p);
+            subscripts_or_map(p);
             p.expect(Comma);
             p.expect(crate::lexer::tokens::IrTokenKind::Identifier);
             p.expect(Comma);
@@ -114,16 +113,14 @@ pub(super) fn parse(p: &mut Parser, name: &str) -> Option<CstParserResult> {
         }
         "affine.vector_load" => {
             p.value_use();
-            p.expect(Comma);
-            map_operands(p);
+            subscripts_or_map(p);
             p.colon_types();
         }
         "affine.vector_store" => {
             p.value_use();
             p.expect(Comma);
             p.value_use();
-            p.expect(Comma);
-            map_operands(p);
+            subscripts_or_map(p);
             p.colon_types();
         }
         "affine.parallel" => {
@@ -200,9 +197,8 @@ pub(super) fn convert(cx: &mut OpConv, name: &str) -> Option<ConvertResult> {
             if let Some(&m) = leading_uses(cx).first() {
                 cx.operand(m, Some(ty));
             }
-            if attribute_and_operands(cx, name, "map", MAP).is_some() {
-                let id = cx.find(NodeKind::AttrValue).map(|n| cx.attr(n)).and_then(|a| payload(cx, a, MAP));
-                if let Some(id) = id {
+            if let Some((_, _, id)) = attribute_and_operands(cx, name, "map", MAP) {
+                {
                     let results = cx.ctx().extension::<AffineStore>().map(AffineMapId::new(id as i32)).results.len();
                     if results != shaped.rank() {
                         let at = cx.at();
@@ -284,9 +280,8 @@ pub(super) fn convert(cx: &mut OpConv, name: &str) -> Option<ConvertResult> {
             } else if let Some(&m) = uses.first() {
                 cx.operand(m, Some(memory));
             }
-            if attribute_and_operands(cx, name, "map", MAP).is_some() {
-                let id = cx.find(NodeKind::AttrValue).map(|n| cx.attr(n)).and_then(|a| payload(cx, a, MAP));
-                if let Some(id) = id {
+            if let Some((_, _, id)) = attribute_and_operands(cx, name, "map", MAP) {
+                {
                     let results = cx.ctx().extension::<AffineStore>().map(AffineMapId::new(id as i32)).results.len();
                     if results != shaped.rank() {
                         let at = cx.at();
@@ -304,7 +299,7 @@ pub(super) fn convert(cx: &mut OpConv, name: &str) -> Option<ConvertResult> {
 }
 
 /// The reductions `affine.parallel` knows, and what each starts from (`None`: the type decides).
-const REDUCTIONS: &[&str] = &["addf", "mulf", "addi", "muli", "andi", "ori", "maxs", "mins", "maxu", "minu"];
+const REDUCTIONS: &[&str] = &["addf", "mulf", "addi", "muli", "andi", "ori", "maxs", "mins", "maxu", "minu", "maximumf", "minimumf", "maxnumf", "minnumf"];
 
 /// `affine.parallel (%i, %j) = (0, %a) to (8, %n) [step (1, 2)] [reduce ("addf") -> (f32)] { … }`
 fn parallel(cx: &mut OpConv) {
@@ -778,6 +773,35 @@ fn lower_vector_store(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
 
 /// What the reduction `kind` starts from in `ty`, and the `arith` op that combines two values.
 fn reduction(rw: &mut Rewriter<'_, '_>, anchor: OpId, kind: &str, ty: crate::parser::ir::ids::TypeId) -> Option<(ValueId, &'static str)> {
+    // a float maximum starts from minus infinity and a minimum from plus infinity, which no literal is: `1.0 / 0.0` is one,
+    // and `0.0 - inf` the other
+    if let Some(combine) = match kind {
+        "maximumf" => Some("arith.maximumf"),
+        "minimumf" => Some("arith.minimumf"),
+        "maxnumf" => Some("arith.maxnumf"),
+        "minnumf" => Some("arith.minnumf"),
+        _ => None,
+    } {
+        if !matches!(rw.ctx().get_type(ty.base())?, Type::Float(_)) {
+            return None;
+        }
+        let float = |rw: &mut Rewriter<'_, '_>, tenths: i64| {
+            let real = dark_lang_common::value_store::Real::new(rug::Integer::from(tenths), rug::Integer::from(-1), true);
+            let inner = rw.ctx().intern_attr(AttrValue::Real(rw.module().buf.value_store.intern_real(real), TokenSpanIndex::INVALID));
+            let typed = rw.ctx().intern_attr(AttrValue::Typed { value: inner, ty, span: TokenSpanIndex::INVALID });
+            rw.constant(anchor, typed, ty)
+        };
+        let (one, zero) = (float(rw, 10), float(rw, 0));
+        let infinity = rw.create_before(anchor, OpSpec::new("arith.divf").operands(&[one, zero]).result(ty));
+        let infinity = rw.results(infinity)[0];
+        let start = if kind.starts_with("max") {
+            let negative = rw.create_before(anchor, OpSpec::new("arith.subf").operands(&[zero, infinity]).result(ty));
+            rw.results(negative)[0]
+        } else {
+            infinity
+        };
+        return Some((start, combine));
+    }
     let (identity, combine): (Identity, &'static str) = match kind {
         "addf" => (Identity::Float(0), "arith.addf"),
         "mulf" => (Identity::Float(1), "arith.mulf"),

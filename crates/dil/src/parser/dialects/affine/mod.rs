@@ -25,6 +25,9 @@ pub use map::{AffineMap, AffineSet};
 pub use print::AffineDisplay;
 pub use store::AffineStore;
 
+/// The kind of payload a `#affine.map` attribute carries (the other is a set).
+pub const MAP_KIND: u32 = convert::MAP;
+
 #[derive(Debug, Default)]
 pub struct AffineDialect;
 

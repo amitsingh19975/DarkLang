@@ -121,7 +121,7 @@ impl PredicateContext {
             Predicate::Arch(bits) => self.target.arch.bits() == *bits,
             Predicate::PointerSize(size) => self.target.arch.pointer_size() == *size as usize,
             Predicate::Endian(e) => {
-                (e.eq_ignore_ascii_case("little")) == self.target.arch.is_little_endian()
+                (e.eq_ignore_ascii_case("little")) == self.target.is_little_endian()
             }
             // ── Capability / build queries: still host-based (need a target ────
             //    capability spec for full cross-compile; correct when target=host)

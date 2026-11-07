@@ -33,6 +33,8 @@
 //! The structure is checked first, because everything after it reads the IR assuming it holds.
 
 mod const_fold;
+mod affine_opt;
+mod facts;
 mod flatten;
 mod packed;
 mod split_slots;
@@ -59,6 +61,8 @@ mod target_eval;
 
 pub use const_fold::{ArithFolder, fold_constants};
 pub use erase_generics::EraseGenericsPass;
+pub use affine_opt::{distribution, fusion, permutation, tiling, unrolling};
+pub use facts::ExportFactsPass;
 pub use flatten::FlattenAggregatesPass;
 pub use packed::LowerPackedPass;
 pub use split_slots::split_slots;
@@ -108,7 +112,7 @@ pub const LOWER: &str = "lower-control, lower-packed, lower-unions, simplify-cfg
 /// [`LOWER`] with the optimizing passes added (`dark --check --lower --optimize`): `purity` and `licm` before the loops
 /// become blocks, `inline` after, and `gvn` once the code is lowered. For a run of the IR itself that is worth a longer
 /// compile.
-pub const LOWER_OPTIMIZED: &str = "purity, licm, lower-control, inline, lower-packed, lower-unions, simplify-cfg, promote-allocs, split-slots, mem2reg, lower, convert-memref-types, sroa, strip-ownership, simplify, gvn, simplify-cfg, symbol-dce, verify-structure, verify-types, verify-lowered";
+pub const LOWER_OPTIMIZED: &str = "affine-loop-fusion, affine-loop-interchange, affine-loop-tile, affine-loop-unroll, purity, licm, lower-control, inline, lower-packed, lower-unions, simplify-cfg, promote-allocs, split-slots, mem2reg, lower, convert-memref-types, sroa, strip-ownership, simplify, gvn, simplify-cfg, symbol-dce, verify-structure, verify-types, verify-lowered";
 
 /// The first pipeline: the structure and the types are checked, then the code is optimized as far
 /// as it can be without knowing the types a generic function gets (the ops
@@ -129,7 +133,8 @@ pub fn optimize_pipeline() -> Pipeline {
 pub fn lower_pipeline(optimize: bool) -> Pipeline {
     let mut pipeline = Pipeline::new(PassTarget::Module);
     if optimize {
-        pipeline.add(PurityPass).add(LicmPass);
+        // the loops are still `affine.for` here: cut and ordered for the cache before they become blocks
+        pipeline.add(fusion()).add(permutation()).add(tiling()).add(unrolling()).add(PurityPass).add(LicmPass);
     }
     pipeline.add(LowerPass::control());
     if optimize {
@@ -196,6 +201,12 @@ pub fn register_standard(registry: &mut PassRegistry) {
         .register("inline", InlinePass::default)
         .register("sroa", SroaPass::default)
         .register("gvn", GvnPass::default)
+        .register("export-facts", ExportFactsPass::default)
+        .register("affine-loop-fusion", fusion)
+        .register("affine-loop-fission", distribution)
+        .register("affine-loop-interchange", permutation)
+        .register("affine-loop-tile", tiling)
+        .register("affine-loop-unroll", unrolling)
         .register("lower-packed", LowerPackedPass::default)
         .register("lower-unions", LowerUnionsPass::default)
         .register("split-slots", split_slots)

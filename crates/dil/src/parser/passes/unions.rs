@@ -13,7 +13,8 @@
 //! %r = union.extract %u, i : union<i: i32, f: f32>=>  %u itself, an i32
 //! ```
 //!
-//! A union that does not fit (a field that is a struct, or 3, 12 or more than 16 bytes) is a rank 0 `memref` of the union
+//! A struct of scalars is a field too: each scalar goes where memory puts it. A union that does not fit (a field that is a
+//! union or holds a buffer, or 3, 12 or more than 16 bytes) is a rank 0 `memref` of the union
 //! instead, the stack slot that holds it (never the heap), and then everything that crosses a function or a block is a
 //! `memref`, which the passes after this one already know how to pass.
 //!
@@ -100,10 +101,32 @@ fn scalar_bits(ctx: &Context, module: &Module, ty: TypeId) -> Option<u64> {
     }
 }
 
-/// The integer a union is held as, when it fits a register: every field a scalar, and a size of 1, 2, 4, 8 or 16 bytes.
+/// The scalars `ty` is made of with the byte offset and size each has in memory: the type itself for a scalar, the leaves of
+/// the fields for a struct (nested ones too). `None` for anything else (a union, a buffer).
+fn leaves_of(ctx: &Context, module: &Module, ty: TypeId, base: u64, out: &mut Vec<(TypeId, u64, u64)>) -> Option<()> {
+    if scalar_bits(ctx, module, ty).is_some() {
+        out.push((ty, base, layout_of(module, ctx, ty)?.size));
+        return Some(());
+    }
+    let Some(Type::Aggregate { kind: AggKind::Struct, fields, .. }) = ctx.get_type(ty.base()).cloned() else { return None };
+    let offsets = crate::parser::ir::layout::field_offsets(module, ctx, ty)?;
+    for (f, o) in fields.iter().zip(offsets) {
+        leaves_of(ctx, module, f.ty, base + o, out)?;
+    }
+    Some(())
+}
+
+/// Where a scalar of `size` bytes at byte `offset` sits in the integer of a union of `whole` bytes: its low bits shifted up by
+/// `offset` bytes on a little endian target, and counted from the other end on a big endian one (the first byte of memory is the
+/// most significant).
+fn field_shift(little: bool, whole: u64, offset: u64, size: u64) -> u32 {
+    (if little { offset } else { whole - offset - size } * 8) as u32
+}
+
+/// The integer a union is held as, when it fits a register: every field a scalar or a struct of them, and a size of 1, 2, 4, 8 or 16 bytes.
 fn register_form(ctx: &Context, module: &Module, union: TypeId) -> Option<TypeId> {
     let Some(Type::Aggregate { kind: AggKind::Union, fields, .. }) = ctx.get_type(union.base()) else { return None };
-    if fields.is_empty() || !fields.iter().all(|f| scalar_bits(ctx, module, f.ty).is_some()) {
+    if fields.is_empty() || !fields.iter().all(|f| leaves_of(ctx, module, f.ty, 0, &mut Vec::new()).is_some()) {
         return None;
     }
     let size = layout_of(module, ctx, union)?.size;
@@ -527,6 +550,56 @@ pub(super) fn int_constant(rw: &mut Rewriter<'_, '_>, anchor: OpId, ty: TypeId, 
     rw.constant(anchor, typed, ty)
 }
 
+/// The scalar values a value of `ty` is made of, in the order of `leaves_of` (a struct is taken apart with `struct.unpack`).
+fn leaf_values(rw: &mut Rewriter<'_, '_>, anchor: OpId, v: ValueId) -> Option<Vec<ValueId>> {
+    let ty = rw.module().value(v).ty;
+    let Some(Type::Aggregate { kind: AggKind::Struct, fields, .. }) = rw.ctx().get_type(ty.base()).cloned() else { return Some(vec![v]) };
+    let types: Vec<TypeId> = fields.iter().map(|f| f.ty).collect();
+    let unpack = types.iter().fold(OpSpec::new("struct.unpack").operand(v), |spec, t| spec.result(*t));
+    let unpacked = rw.create_before(anchor, unpack);
+    let parts: Vec<ValueId> = rw.results(unpacked).to_vec();
+    let mut out = Vec::new();
+    for p in parts {
+        out.extend(leaf_values(rw, anchor, p)?);
+    }
+    Some(out)
+}
+
+/// The field of type `ty` that starts at byte `base` of the union integer `u` of `whole` bytes: a scalar is shifted down and
+/// narrowed, a struct is made of its fields taken the same way.
+fn take_field(rw: &mut Rewriter<'_, '_>, op: OpId, u: ValueId, whole: u64, little: bool, ty: TypeId, base: u64) -> Option<ValueId> {
+    let int_ty = rw.module().value(u).ty;
+    let n = rw.ctx().get_type(int_ty.base())?.int_bits()?;
+    if let Some(bits) = scalar_bits(rw.ctx(), rw.module(), ty) {
+        let size = layout_of(rw.module(), rw.ctx(), ty)?.size;
+        let by = field_shift(little, whole, base, size);
+        let shifted = if by > 0 {
+            let amount = int_constant(rw, op, int_ty, i128::from(by));
+            let made = rw.create_before(op, OpSpec::new("arith.shrui").operands(&[u, amount]).result(int_ty));
+            rw.results(made)[0]
+        } else {
+            u
+        };
+        let width = bits as u32;
+        let narrow = if width < n {
+            let small = rw.ctx().intern_type(Type::Integer(width));
+            let made = rw.create_before(op, OpSpec::new("arith.trunci").operand(shifted).result(small));
+            rw.results(made)[0]
+        } else {
+            shifted
+        };
+        return from_bits(rw, op, narrow, ty);
+    }
+    let Some(Type::Aggregate { kind: AggKind::Struct, fields, .. }) = rw.ctx().get_type(ty.base()).cloned() else { return None };
+    let offsets = crate::parser::ir::layout::field_offsets(rw.module(), rw.ctx(), ty)?;
+    let mut parts = Vec::new();
+    for (f, o) in fields.iter().zip(offsets) {
+        parts.push(take_field(rw, op, u, whole, little, f.ty, base + o)?);
+    }
+    let made = rw.create_before(op, OpSpec::new("struct.make").operands(&parts).result(ty));
+    Some(rw.results(made)[0])
+}
+
 /// `little`: memory holds the least significant byte first, so a field that is narrower than the union is its low bits;
 /// on a big endian target it is the high bits (the first bytes), as the same bytes read as the smaller field are.
 fn patterns(set: &mut PatternSet, little: bool) {
@@ -536,23 +609,42 @@ fn patterns(set: &mut PatternSet, little: bool) {
         let x = rw.m().operand(op, 0)?;
         let [result] = rw.results(op)[..] else { return None };
         let ty = rw.module().value(result).ty;
-        // held as an integer: the bits of the field, widened
+        // held as an integer: the bits of the field (of each scalar in it), widened and put where memory puts them
         if let Some(Type::Integer(n)) = rw.ctx().get_type(ty.base()).cloned() {
-            let (bits, width) = to_bits(rw, op, x)?;
-            let value = if width < n {
-                let made = rw.create_before(op, OpSpec::new("arith.extui").operand(bits).result(ty));
-                let wide = rw.results(made)[0];
-                if little {
-                    wide
+            let whole = u64::from(n / 8);
+            let x_ty = rw.module().value(x).ty;
+            let mut shape = Vec::new();
+            leaves_of(rw.ctx(), rw.module(), x_ty, 0, &mut shape)?;
+            let values = leaf_values(rw, op, x)?;
+            if values.len() != shape.len() {
+                return None;
+            }
+            let mut acc: Option<ValueId> = None;
+            for (v, (_, offset, size)) in values.into_iter().zip(shape) {
+                let (bits, width) = to_bits(rw, op, v)?;
+                let wide = if width < n {
+                    let made = rw.create_before(op, OpSpec::new("arith.extui").operand(bits).result(ty));
+                    rw.results(made)[0]
                 } else {
-                    let by = int_constant(rw, op, ty, i128::from(n - width));
-                    let moved = rw.create_before(op, OpSpec::new("arith.shli").operands(&[wide, by]).result(ty));
-                    rw.results(moved)[0]
-                }
-            } else {
-                bits
-            };
-            return rw.replace(op, &[value]);
+                    bits
+                };
+                let by = field_shift(little, whole, offset, size);
+                let placed = if by > 0 {
+                    let amount = int_constant(rw, op, ty, i128::from(by));
+                    let made = rw.create_before(op, OpSpec::new("arith.shli").operands(&[wide, amount]).result(ty));
+                    rw.results(made)[0]
+                } else {
+                    wide
+                };
+                acc = Some(match acc {
+                    None => placed,
+                    Some(all) => {
+                        let made = rw.create_before(op, OpSpec::new("arith.ori").operands(&[all, placed]).result(ty));
+                        rw.results(made)[0]
+                    }
+                });
+            }
+            return rw.replace(op, &[acc?]);
         }
         let s = new_slot(rw, op, ty);
         let to = view(rw, op, s, &name, rw.module().value(x).ty);
@@ -566,33 +658,8 @@ fn patterns(set: &mut PatternSet, little: bool) {
         let [result] = rw.results(op)[..] else { return None };
         let ty = rw.module().value(result).ty;
         if let Some(Type::Integer(n)) = rw.ctx().get_type(rw.module().value(u).ty.base()).cloned() {
-            // the low bits of the integer, as the field
-            let (_, field_bits) = {
-                let int = match rw.ctx().get_type(ty.base())? {
-                    Type::Integer(w) | Type::Signed(w) | Type::Unsigned(w) => *w,
-                    Type::Float(crate::parser::ir::types::FloatKind::F16 | crate::parser::ir::types::FloatKind::BF16) => 16,
-                    Type::Float(crate::parser::ir::types::FloatKind::F32) => 32,
-                    Type::Float(crate::parser::ir::types::FloatKind::F64) => 64,
-                    _ => 64,
-                };
-                (ty, int)
-            };
-            let narrow = if field_bits < n {
-                let int = rw.ctx().intern_type(Type::Integer(field_bits));
-                let unsigned = if little {
-                    u
-                } else {
-                    let ty_n = rw.module().value(u).ty;
-                    let by = int_constant(rw, op, ty_n, i128::from(n - field_bits));
-                    let moved = rw.create_before(op, OpSpec::new("arith.shrui").operands(&[u, by]).result(ty_n));
-                    rw.results(moved)[0]
-                };
-                let made = rw.create_before(op, OpSpec::new("arith.trunci").operand(unsigned).result(int));
-                rw.results(made)[0]
-            } else {
-                u
-            };
-            let value = from_bits(rw, op, narrow, ty)?;
+            // the bits of the integer where the field is, as the field
+            let value = take_field(rw, op, u, u64::from(n / 8), little, ty, 0)?;
             return rw.replace(op, &[value]);
         }
         let from = view(rw, op, u, &name, ty);

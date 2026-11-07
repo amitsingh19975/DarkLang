@@ -385,11 +385,15 @@ fn lower_load(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
     }
     let result = rw.module().value(rw.results(op)[0]).ty;
     let align = rw.m().attr(op, "align").cloned().map(|a| rw.ctx().intern_attr(a));
+    let readonly = rw.m().attr(op, "readonly").cloned().map(|a| rw.ctx().intern_attr(a));
     let mut emit = Emit::new(rw, op);
     let at = emit.element(m, &shape, indices)?;
     let mut load = OpSpec::new("ptr.load").operand(at).result(result);
     if let Some(a) = align {
         load = load.attr("align", a);
+    }
+    if let Some(a) = readonly {
+        load = load.attr("readonly", a);
     }
     rw.replace_with(op, load)
 }

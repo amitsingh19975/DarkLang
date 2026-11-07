@@ -45,7 +45,7 @@ impl TargetEnv {
             "" | "compute" | "vertex" | "fragment" | "pixel" | "geometry" | "library" | "mesh"
             | "amplification" | "callable" | "raygeneration" | "intersection" | "anyhit"
             | "closesthit" | "miss" | "hull" | "domain" => TargetEnv::None,
-            "gnu" | "gnueabi" | "gnueabihf" => TargetEnv::Gnu,
+            "gnu" | "gnueabi" | "gnueabihf" | "gnuabi64" | "gnuabin32" | "gnux32" | "gnuspe" => TargetEnv::Gnu,
             "musl" | "musleabi" | "musleabihf" => TargetEnv::Musl,
             "msvc" => TargetEnv::Msvc,
             "android" | "androideabi" => TargetEnv::Android,
@@ -82,6 +82,9 @@ pub struct TargetTriple {
     pub arch: CpuArch,
     pub os: OperatingSystem,
     pub env: TargetEnv,
+    /// The byte order when the triple says it against the architecture's default: `powerpc64le`, `mipsel`, `mips64el`,
+    /// `powerpcle`, `sparcel` are little endian. `None` is the default of `arch` (see [`CpuArch::is_little_endian`]).
+    pub little: Option<bool>,
 }
 
 /// Why a triple string was rejected.
@@ -119,6 +122,7 @@ impl TargetTriple {
             arch: CpuArch::current(),
             os: OperatingSystem::current(),
             env: TargetEnv::current(),
+            little: None,
         }
     }
 
@@ -128,6 +132,16 @@ impl TargetTriple {
             arch,
             os,
             env: TargetEnv::default_for(os),
+            little: None,
+        }
+    }
+
+    /// Whether memory holds a multi-byte integer least significant byte first: what the triple says, else what the
+    /// architecture does.
+    pub const fn is_little_endian(&self) -> bool {
+        match self.little {
+            Some(little) => little,
+            None => self.arch.is_little_endian(),
         }
     }
 
@@ -197,7 +211,16 @@ impl FromStr for TargetTriple {
         if parts.len() < 3 {
             return Err(ParseTargetError::Shape(s.to_owned()));
         }
-        let arch = CpuArch::from_str(parts[0])
+        // the architectures that are big endian unless the name says `le` or `el`
+        let (arch_name, little) = match parts[0].to_ascii_lowercase().as_str() {
+            "powerpc64le" | "ppc64le" => ("powerpc64", Some(true)),
+            "powerpcle" | "ppcle" | "ppc32le" => ("powerpc", Some(true)),
+            "mipsel" => ("mips", Some(true)),
+            "mips64el" => ("mips64", Some(true)),
+            "sparcel" => ("sparc", Some(true)),
+            _ => (parts[0], None),
+        };
+        let arch = CpuArch::from_str(arch_name)
             .ok_or_else(|| ParseTargetError::UnknownArch(parts[0].to_owned()))?;
         // `vulkan1.3`, `ios17.0`, `freebsd14`: the version is not part of the system
         let os_name = parts[2].trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
@@ -209,7 +232,7 @@ impl FromStr for TargetTriple {
             }
             None => TargetEnv::default_for(os),
         };
-        Ok(Self { arch, os, env })
+        Ok(Self { arch, os, env, little })
     }
 }
 
@@ -221,7 +244,15 @@ impl Default for TargetTriple {
 
 impl fmt::Display for TargetTriple {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}-{}", self.arch, self.os)
+        // a byte order other than the architecture's default is part of its name
+        match (self.little, self.arch) {
+            (Some(true), CpuArch::Ppc64) => write!(f, "powerpc64le-{}", self.os),
+            (Some(true), CpuArch::Ppc32) => write!(f, "powerpcle-{}", self.os),
+            (Some(true), CpuArch::Mips32) => write!(f, "mipsel-{}", self.os),
+            (Some(true), CpuArch::Mips64) => write!(f, "mips64el-{}", self.os),
+            (Some(true), CpuArch::Sparc32) => write!(f, "sparcel-{}", self.os),
+            _ => write!(f, "{}-{}", self.arch, self.os),
+        }
     }
 }
 
@@ -273,7 +304,21 @@ mod tests {
             assert_eq!(t.arch.llvm_name(), arch);
         }
         let t: TargetTriple = "s390x-ibm-linux-gnu".parse().unwrap();
-        assert!(t.is_64bit() && !t.arch.is_little_endian());
+        assert!(t.is_64bit() && !t.arch.is_little_endian() && !t.is_little_endian());
+        // the little endian variants of the architectures that default to big endian
+        for (triple, little, bits) in [
+            ("powerpc64le-unknown-linux-gnu", true, 64),
+            ("powerpc64-unknown-linux-gnu", false, 64),
+            ("mipsel-unknown-linux-gnu", true, 32),
+            ("mips64el-unknown-linux-gnuabi64", true, 64),
+            ("mips-unknown-linux-gnu", false, 32),
+            ("aarch64_be-unknown-linux-gnu", false, 64),
+            ("aarch64-unknown-linux-gnu", true, 64),
+        ] {
+            let t: TargetTriple = triple.parse().unwrap_or_else(|e| panic!("{triple}: {e}"));
+            assert_eq!((t.is_little_endian(), t.pointer_width()), (little, bits), "{triple}");
+        }
+        assert_eq!("powerpc64le-unknown-linux-gnu".parse::<TargetTriple>().unwrap().to_string(), "powerpc64le-linux");
         for (triple, bits, little) in [
             ("aarch64_be-unknown-linux-gnu", 64, false),
             ("armeb-unknown-linux-gnueabi", 32, false),

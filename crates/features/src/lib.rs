@@ -124,6 +124,7 @@
 //! and this crate only says which target and CPU the blob is consulted for.
 
 pub mod abi;
+pub mod cache;
 pub mod config;
 pub mod cpu;
 pub mod features;

@@ -156,3 +156,4 @@ use self::audit::EXPLAINED;
 pub(super) use self::modes::parameter_modes;
 pub use self::audit::AuditOwnershipPass;
 pub use self::strip::StripOwnershipPass;
+pub(in crate::parser::passes) use self::strip::hints_for;

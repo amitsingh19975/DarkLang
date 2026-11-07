@@ -521,6 +521,14 @@ impl Converter<'_> {
 }
 
 impl<'a> OpConv<'_, 'a> {
+    /// A dialect attribute of the op's own dialect, named `name` and carrying `payload` (an affine map the op's text wrote
+    /// out as subscripts, say, instead of as `#affine.map<…>`).
+    pub fn dialect_attr(&mut self, name: &str, payload: crate::parser::ir::dialect::ids::DialectPayload) -> AttrId {
+        let dialect = self.conv.module.op(self.id).dialect;
+        let name = self.conv.module.intern_ident(name);
+        self.conv.ctx.intern_attr(AttrValue::Dialect { name, id: dialect, body: AttrId::INVALID, payload })
+    }
+
     // MARK: The tree
 
     /// The `Op` node.

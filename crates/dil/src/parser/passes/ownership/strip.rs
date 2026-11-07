@@ -46,7 +46,7 @@ impl Pass for StripOwnershipPass {
 /// | `borrow` | `readonly`, `nocapture`: it is only read, and not kept after the call |
 /// | `mut` | `noalias`, `nocapture`: exclusive for the call, and not kept |
 /// | `out` | `noalias`, `writeonly`, `nocapture`: written before it is read, and not kept |
-pub(super) fn hints_for(mode: &str) -> &'static [&'static str] {
+pub(in crate::parser::passes) fn hints_for(mode: &str) -> &'static [&'static str] {
     match mode {
         "own" => &["noalias"],
         "borrow" => &["readonly", "nocapture"],

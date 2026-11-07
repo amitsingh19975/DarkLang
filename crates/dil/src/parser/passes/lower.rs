@@ -422,6 +422,53 @@ mod tests {
     }
 
     #[test]
+    fn a_float_maximum_reduction_starts_from_minus_infinity() {
+        let (text, report, ok) = lowered(
+            &format!(
+                "{PRELUDE}func.func @f(%m: memref<?xf32> {{borrow}}, %n: index) -> (f32, f32) {{\n \
+                 %hi, %lo = affine.parallel (%i) = (0) to (%n) reduce (\"maximumf\", \"minnumf\") -> (f32, f32) {{\n \
+                 %x = memref.load %m[%i] : memref<?xf32>\n affine.yield %x, %x : f32, f32\n }}\n func.return %hi, %lo : f32, f32\n}}"
+            ),
+            "lower, verify-structure, verify-types",
+        );
+        assert!(ok, "{report}\n{text}");
+        assert!(!text.contains("affine.") && !text.contains("scf."), "{text}");
+        assert!(text.contains("arith.maximumf") && text.contains("arith.minnumf") && text.contains("arith.divf") && text.contains("arith.subf"), "{text}");
+    }
+
+    #[test]
+    fn subscripts_written_as_mlir_does_make_the_map() {
+        let src = format!(
+            "{PRELUDE}func.func @f(%m: memref<?x?xf32> {{mut}}, %i: index, %j: index, %n: index, %v: vector<4xf32>) -> f32 {{\n \
+             %x = affine.load %m[%i + 1, %j * 2] : memref<?x?xf32>\n affine.store %x, %m[symbol(%n) + %i, 0] : memref<?x?xf32>\n \
+             %w = affine.vector_load %m[%i floordiv 2, -%j + 3] : memref<?x?xf32>, vector<4xf32>\n \
+             affine.prefetch %m[%i, %j], read, locality<3>, data : memref<?x?xf32>\n func.return %x : f32\n}}"
+        );
+        // read back as the maps they stand for
+        let c = crate::testing::convert::run(&src);
+        assert!(!c.has_error, "{}", c.diagnostics);
+        let mut printed = String::new();
+        crate::parser::ir::dumper::Writer::new(&mut printed).write_module(&c.ctx, &c.module).expect("prints");
+        assert!(printed.contains("affine.load %m, #affine.map<(d0, d1) -> (d0 + 1, d1 * 2)>(%i, %j)"), "{printed}");
+        assert!(printed.contains("affine.store %x, %m, #affine.map<(d0)[s0] -> (s0 + d0, 0)>(%i)[%n]"), "{printed}");
+        // and the printed text is read back as the same thing
+        let again = crate::testing::convert::run(&printed);
+        assert!(!again.has_error, "{}\n{printed}", again.diagnostics);
+        let (text, report, ok) = lowered(&src, "lower, verify-structure, verify-types");
+        assert!(ok, "{report}\n{text}");
+        assert!(!text.contains("affine.") && text.contains("arith.muli") && text.contains("vector.load"), "{text}");
+    }
+
+    #[test]
+    fn a_subscript_that_is_not_affine_is_reported() {
+        let c = crate::testing::convert::run("func.func @f(%m: memref<?xf32>, %i: index, %j: index) -> f32 {\n %x = affine.load %m[%i * %j] : memref<?xf32>\n func.return %x : f32\n}");
+        assert!(c.has_error, "{}", c.diagnostics);
+        // a rank that does not fit the memref
+        let c = crate::testing::convert::run("func.func @f(%m: memref<?x?xf32>, %i: index) -> f32 {\n %x = affine.load %m[%i] : memref<?x?xf32>\n func.return %x : f32\n}");
+        assert!(c.has_error && c.diagnostics.contains("map results"), "{}", c.diagnostics);
+    }
+
+    #[test]
     fn a_dma_is_a_memcpy_of_the_elements() {
         let (text, report, ok) = lowered(
             &format!(
