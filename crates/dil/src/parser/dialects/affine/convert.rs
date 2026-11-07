@@ -50,6 +50,7 @@ impl IrConverter for AffineDialect {
             "affine.apply" => apply(cx),
             "affine.for" => for_loop(cx),
             "affine.yield" => {
+                let tys = cx.colon_types();
                 let uses = cx
                     .find(NodeKind::OperandList)
                     .map(|l| cx.children(l))
@@ -58,11 +59,11 @@ impl IrConverter for AffineDialect {
                     .into_iter()
                     .filter(|&n| cx.kind(n) == NodeKind::ValueUse)
                     .collect();
-                for u in uses {
-                    cx.operand(u, None);
+                for (i, u) in uses.into_iter().enumerate() {
+                    cx.operand(u, tys.get(i).copied());
                 }
             }
-            _ => return ConvertResult::Skip,
+            _ => return super::more::convert(cx, name).unwrap_or(ConvertResult::Skip),
         }
         ConvertResult::Success
     }

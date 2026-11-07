@@ -112,7 +112,7 @@ fn identity(m: &Matchers<'_>, op: OpId, name: &str) -> Option<FoldOutcome> {
     let [a, b] = m.operands::<2>(op)?;
     let ty = m.module().value(a).ty;
     match m.ctx.get_type(ty)? {
-        Type::Integer(bits) if *bits > 1 => {}
+        Type::Integer(bits) | Type::Signed(bits) | Type::Unsigned(bits) if *bits > 1 => {}
         Type::Index => {}
         _ => return None,
     }
@@ -148,10 +148,7 @@ fn identity(m: &Matchers<'_>, op: OpId, name: &str) -> Option<FoldOutcome> {
 
 /// The width of a fixed-width integer type.
 fn width(m: &Matchers<'_>, ty: TypeId) -> Option<u32> {
-    match m.ctx.get_type(ty)? {
-        Type::Integer(bits) => Some(*bits),
-        _ => None,
-    }
+    m.ctx.get_type(ty)?.int_bits()
 }
 
 /// `x` as an unsigned number of `bits` bits.
@@ -579,6 +576,18 @@ fn extra(m: &Matchers<'_>, op: OpId, name: &str) -> Option<FoldOutcome> {
             let x = signed(&value(first)?, bits);
             Some(FoldOutcome::Constants(vec![one(&x.abs())]))
         }
+        "math.bswap" => {
+            if bits % 8 != 0 {
+                return None;
+            }
+            let x = value(first)?;
+            let mut swapped = Integer::new();
+            for i in 0..bits / 8 {
+                let byte = (x.clone() >> (8 * i)) & Integer::from(0xff);
+                swapped |= byte << (bits - 8 - 8 * i);
+            }
+            Some(FoldOutcome::Constants(vec![one(&swapped)]))
+        }
         "math.ctpop" => {
             let x = value(first)?;
             Some(FoldOutcome::Constants(vec![one(&Integer::from(x.count_ones()?))]))
@@ -687,6 +696,14 @@ mod extra_tests {
         let t = folded(" %a = arith.constant -2 : i8\n %b = arith.constant 3 : i8\n %lo, %hi = arith.mulsi_extended %a, %b : i8\n %w = arith.extsi %hi : i8 to i32\n func.return %w : i32");
         // -6 in 16 bits is 0xFFFA: the high half is -1
         assert!(!t.contains("mulsi_extended") && t.contains("arith.constant -1 : i8"), "{t}");
+    }
+
+    #[test]
+    fn bswap_reverses_the_bytes() {
+        for (a, ty, want) in [("287454020", "i32", "1144201745"), ("4660", "i16", "13330"), ("1", "i64", "72057594037927936")] {
+            let t = folded_as(ty, &format!(" %a = arith.constant {a} : {ty}\n %r = math.bswap %a : {ty}\n func.return %r : {ty}"));
+            assert!(t.contains(&format!("arith.constant {want} : {ty}")), "{ty} {a}: {t}");
+        }
     }
 
     #[test]

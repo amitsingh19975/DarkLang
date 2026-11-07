@@ -13,7 +13,9 @@ mod elab;
 mod expr;
 mod lower;
 mod map;
+mod more;
 mod ops;
+mod rest;
 mod print;
 mod store;
 
@@ -42,13 +44,31 @@ impl IrDialect for AffineDialect {
             "affine.apply",
             "affine.for",
             "affine.yield",
+            "affine.load",
+            "affine.store",
+            "affine.min",
+            "affine.max",
+            "affine.if",
+            "affine.prefetch",
+            "affine.linearize_index",
+            "affine.delinearize_index",
+            "affine.vector_load",
+            "affine.vector_store",
+            "affine.parallel",
+            "affine.dma_start",
+            "affine.dma_wait",
         ]
     }
 
     fn op_flags(&self, name: &str) -> crate::parser::ir::flags::OpFlags {
         use crate::parser::ir::flags::OpFlags;
         match name {
-            "affine.apply" => OpFlags::PURE,
+            "affine.apply" | "affine.min" | "affine.max" => OpFlags::PURE,
+            "affine.linearize_index" | "affine.delinearize_index" => OpFlags::PURE,
+            "affine.load" | "affine.vector_load" => OpFlags::MAY_LOAD | OpFlags::MAY_TRAP,
+            "affine.store" | "affine.vector_store" => OpFlags::MAY_STORE | OpFlags::MAY_TRAP,
+            "affine.prefetch" => OpFlags::MAY_STORE,
+            "affine.dma_start" | "affine.dma_wait" => OpFlags::MAY_LOAD | OpFlags::MAY_STORE,
             "affine.yield" => OpFlags::TERMINATOR | OpFlags::YIELD,
             _ => OpFlags::empty(),
         }

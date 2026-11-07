@@ -26,11 +26,38 @@ the part that grows (`cse` and `dce` go in the round both pipelines share).
 A lowering turns the ops of one dialect into ops of simpler ones. What a dialect lowers into may be
 lowered in turn (`affine` into `scf`, `scf` into `cf`), so the `lower` pass goes on until nothing
 is left to lower: each round it collects the rewrites of every dialect the module still has that can
-be lowered, applies them once, and looks again. `--check --lower` runs the lowering pipeline after
-the standard one:
+be lowered, applies them once, and looks again.
+
+Lowering is for what runs the IR itself: the VM and a debug build, where the compile has to be fast. A backend that
+optimizes (MLIR, Cranelift) takes the IR the standard pipeline leaves, as it is: it has its own lowering and does
+value numbering, loop motion and inlining better, so none of that is done here for it. `--check --lower` runs the
+lowering pipeline after the standard one, with only cheap clean-up:
 
 ```text
-purity, licm, lower-control, inline, simplify-cfg, promote-allocs, mem2reg, mem-opt, lower, convert-memref-types, sroa, strip-ownership, simplify, cse, simplify-cfg, symbol-dce, verify-structure, verify-types
+lower-control, lower-packed, lower-unions, simplify-cfg, promote-allocs, split-slots, mem2reg, lower, convert-memref-types, sroa, strip-ownership, simplify, simplify-cfg, symbol-dce, verify-structure, verify-types, verify-lowered
+```
+
+Structs stay values in the lowered IR (MLIR takes them by value; a backend with none, such as Cranelift, runs
+`flatten-aggregates` itself: it passes every struct that crosses a function boundary or a block edge field by field, a
+struct in a struct recursively, and reads and writes a struct in memory a field at a time at the offsets `ir::layout`
+gives). A union has no form in any backend, so `lower-unions` (first after `lower-control`) always removes it. One whose
+fields are all scalars and that is 1, 2, 4, 8 or 16 bytes is the integer of that many bits: it lives in a register,
+`union.make` widens a field's bits into it (`arith.bitcast`, `ptr.to_int`, `arith.extui`) and `union.extract` narrows them
+out (`arith.trunci` and the cast back), and it passes through calls, returns and blocks as any integer. Any other union
+is the rank 0 `memref` of its stack slot (never the heap): `union.make` is a store through a `memref.field` view,
+`union.extract` a load through another view of the same bytes, one read or written whole in memory a `memref.copy`, and
+a union result an extra leading slot the caller makes and the callee copies into. `split-slots` then turns a struct slot
+used only a field at a time (and a union slot used through one field) into a one element slot for each field, which
+`mem2reg` keeps in registers: no memory at all. How a struct is laid out is the language's choice, per type (`struct<packed, …>`, `struct<reorder, …>`, `c`: see `types.md`). `vector` and `math` ops are final: the VM runs them itself and the JIT backends have
+them (`lower-math` is for a target without the functions). `verify-lowered` ends the pipeline: every op in a function must
+be of a dialect a backend takes (`arith`, `cf`, `func`, `ptr`, `ub`, `math`, `vector`, `builtin`, `struct`, `layout`,
+plus the descriptor bridges), else `E161` names it, which is how a missing lowering shows up (generic functions are
+templates and are not looked at).
+
+`--optimize` adds `purity`, `licm` (before the loops become blocks), `inline` (after) and `gvn` (once lowered):
+
+```text
+purity, licm, lower-control, inline, lower-packed, lower-unions, simplify-cfg, promote-allocs, split-slots, mem2reg, lower, convert-memref-types, sroa, strip-ownership, simplify, gvn, simplify-cfg, symbol-dce, verify-structure, verify-types, verify-lowered
 ```
 
 A dialect takes part by naming what it lowers to (`IrDialect::lowers_to`, the preferred first; none
@@ -140,8 +167,9 @@ roots are the functions that are not private and anything referred to outside ev
 a function is kept when a kept one names it (a call, or any symbol reference in an attribute). A
 declaration is never removed. After `inline` it takes away the callees that were inlined everywhere.
 
-`mem-opt` works within a block on `memref.load` and `memref.store`: a load of a place just stored to or
-loaded from is that value, and a store overwritten before anything may read it is erased. What a store
+The memory part of `gvn` works on `memref.load` and `memref.store`: a load of a place
+stored to or loaded from on every path into its block (a dataflow over the function) is that value, and a store overwritten
+within its block before anything may read it is erased. What a store
 may change is decided by the ownership: the same buffer at indices that differ by a constant, two
 buffers one of which is exclusive (`{own}`, `{mut}`, `{out}`), or a local allocation that has not
 escaped, do not alias. A call ends what is known about the buffers it may reach; a `{borrow}`
@@ -150,7 +178,7 @@ parameter, an exclusive parameter not given to it, and a non-escaping local allo
 `licm` (first in `LOWER`, while loops are still `scf.for` / `affine.for`) moves out of a loop what it
 does again and again unchanged, innermost loop first: a pure op whose operands are defined outside; an
 op that may trap (a division) only when the loop certainly runs (constant bounds, lower below upper);
-a `memref.load` of a place nothing in the loop may write (the same alias rules as `mem-opt`); and a
+a `memref.load` of a place nothing in the loop may write (the same alias rules as `gvn`); and a
 `memref.alloc` in the body, sized from outside, freed in the body and never leaving its turn (not
 yielded, stored out or given as `{own}`): it is made once before the loop and freed once after it.
 
@@ -159,12 +187,21 @@ functions, does nothing else with an effect, and ends; it may read what it is gi
 (`E174`) checks the body, a declaration is trusted. Then: `purity` marks a call to it that is given no
 memref or pointer as a pure op (so `simplify`, `licm` and the rest move, share and drop it) and erases
 a call whose result is unused; `licm` moves a pure call that reads buffers out of a loop that writes
-none of them; `mem-opt` makes two equal pure calls with no write between one, and a pure call no
+none of them; `gvn` makes two equal pure calls with no write between one, and a pure call no
 longer ends what is known about memory (it only reads what it is given).
 
-`cse` makes two pure ops of a block that are equal (name, operands, attributes, result types; either order
-for a commutative op) one, which includes calls `purity` has marked. `inline` gives the values of
-the body it copies new names, so that a function never names two values alike.
+`gvn` is the one value-numbering pass (it replaced `cse` and `mem-opt`). In rounds, until nothing changes, it:
+moves the constants of blocks other than the entry to the top of the entry; makes two pure ops that are equal (name,
+operands, attributes, result types; either order for a commutative op; a comparison and its swap, `slt a, b` and
+`sgt b, a`; calls `purity` has marked) one when the earlier dominates the later; replaces an op the dialect says is an
+identity (`IrDialect::identity`, answering with an operand or an integer: `arith` knows `x + 0`, `x * 1`, `x - x`,
+`x ^ x`, `x * 0`, `x < x`, `select` of a constant, for integers) by it; removes a block argument every branch fills
+with one value, and merges two filled alike; on the only edge into a block, takes what a branch condition says (the
+condition is true there, and `a == b` makes the two one value, the constant if one is); and does the memory part above,
+which includes load PRE: a load that opens a block and is known at the end of all but one predecessor is made on
+that one, and the block takes the value as an argument (round a loop this lifts the load before it, or carries a stored
+value round the back edge). `inline` gives the values of the body it copies new names, so that a function never names
+two values alike.
 
 `memref.field %s, a : memref<struct<a: i32, b: f64>> to memref<i32>` is a view of one field of a struct
 or union that lives in memory (a rank-0 `memref<struct<…>>`): a memref of the field over the same

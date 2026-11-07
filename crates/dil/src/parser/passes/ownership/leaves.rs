@@ -41,7 +41,7 @@ pub(super) fn join(prefix: &str, name: &str) -> String {
 
 /// The fields of a struct or union type, in order.
 pub(super) fn fields_of(module: &Module, ctx: &Context, ty: TypeId) -> Option<(AggKind, Vec<(String, TypeId)>)> {
-    let Some(Type::Aggregate { kind, fields }) = ctx.get_type(ty.base()) else { return None };
+    let Some(Type::Aggregate { kind, fields, .. }) = ctx.get_type(ty.base()) else { return None };
     Some((*kind, fields.iter().map(|f| (module.get_string(f.name).to_owned(), f.ty)).collect()))
 }
 

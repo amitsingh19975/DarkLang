@@ -33,7 +33,10 @@
 //! The structure is checked first, because everything after it reads the IR assuming it holds.
 
 mod const_fold;
-mod cse;
+mod flatten;
+mod packed;
+mod split_slots;
+mod unions;
 mod gvn;
 mod erase_generics;
 mod inline;
@@ -56,12 +59,14 @@ mod target_eval;
 
 pub use const_fold::{ArithFolder, fold_constants};
 pub use erase_generics::EraseGenericsPass;
-pub use cse::CsePass;
+pub use flatten::FlattenAggregatesPass;
+pub use packed::LowerPackedPass;
+pub use split_slots::split_slots;
+pub use unions::LowerUnionsPass;
 pub use gvn::GvnPass;
 pub use inline::InlinePass;
 pub use licm::LicmPass;
-pub use lower::LowerPass;
-pub use mem_opt::MemOptPass;
+pub use lower::{LowerPass, VerifyLoweredPass};
 pub use promote::PromoteAllocsPass;
 pub use purity::{PurityPass, PurityVerifyPass};
 pub use simplify_cfg::SimplifyCfgPass;
@@ -91,11 +96,19 @@ pub const SPECIALIZE: &str = "specialize, simplify-instances, ownership-instance
 pub const STANDARD: &str =
     "verify-structure, verify-types, bufferize, ownership, verify-purity, simplify, specialize, simplify-instances, ownership-instances, verify-dialects";
 
-/// The lowering pipeline, after the standard one (`dark --check --lower`): every dialect but `memref`
-/// is lowered until none is left (structured control flow becomes blocks and branches), then the stack
-/// slots that are only loaded and stored become values, which they can only be once every access is in
-/// one CFG region, and last `memref` becomes `ptr` (what was not promoted).
-pub const LOWER: &str = "purity, licm, lower-control, inline, simplify-cfg, promote-allocs, mem2reg, mem-opt, lower, convert-memref-types, sroa, strip-ownership, simplify, gvn, simplify-cfg, symbol-dce, verify-structure, verify-types";
+/// The lowering pipeline, after the standard one (`dark --check --lower`), for what runs the IR itself (the VM, a
+/// debug build): every dialect but `memref` is lowered until none is left (structured control flow becomes blocks
+/// and branches), then the stack slots that are only loaded and stored become values, which they can only be once
+/// every access is in one CFG region, and last `memref` becomes `ptr` (what was not promoted). Only cheap clean-up
+/// besides: what a backend that optimizes (MLIR, Cranelift) does better is left to it, and structs stay values (MLIR has
+/// them; a backend that has none runs `flatten-aggregates` itself), and it takes the IR from the
+/// standard pipeline as it is, without lowering.
+pub const LOWER: &str = "lower-control, lower-packed, lower-unions, simplify-cfg, promote-allocs, split-slots, mem2reg, lower, convert-memref-types, sroa, strip-ownership, simplify, simplify-cfg, symbol-dce, verify-structure, verify-types, verify-lowered";
+
+/// [`LOWER`] with the optimizing passes added (`dark --check --lower --optimize`): `purity` and `licm` before the loops
+/// become blocks, `inline` after, and `gvn` once the code is lowered. For a run of the IR itself that is worth a longer
+/// compile.
+pub const LOWER_OPTIMIZED: &str = "purity, licm, lower-control, inline, lower-packed, lower-unions, simplify-cfg, promote-allocs, split-slots, mem2reg, lower, convert-memref-types, sroa, strip-ownership, simplify, gvn, simplify-cfg, symbol-dce, verify-structure, verify-types, verify-lowered";
 
 /// The first pipeline: the structure and the types are checked, then the code is optimized as far
 /// as it can be without knowing the types a generic function gets (the ops
@@ -112,28 +125,37 @@ pub fn optimize_pipeline() -> Pipeline {
     pipeline
 }
 
-/// The lowering pipeline (see [`LOWER`]).
-pub fn lower_pipeline() -> Pipeline {
+/// The lowering pipeline: [`LOWER`], or [`LOWER_OPTIMIZED`] when `optimize`.
+pub fn lower_pipeline(optimize: bool) -> Pipeline {
     let mut pipeline = Pipeline::new(PassTarget::Module);
+    if optimize {
+        pipeline.add(PurityPass).add(LicmPass);
+    }
+    pipeline.add(LowerPass::control());
+    if optimize {
+        pipeline.add(InlinePass::default());
+    }
     pipeline
-        .add(PurityPass)
-        .add(LicmPass)
-        .add(LowerPass::control())
-        .add(InlinePass::default())
+        .add(LowerPackedPass)
+        .add(LowerUnionsPass)
         .add(SimplifyCfgPass)
         .add(PromoteAllocsPass::default())
+        .add(split_slots())
         .add(Mem2RegPass)
-        .add(MemOptPass)
         .add(LowerPass::default())
         .add(ConvertMemrefTypesPass)
         .add(SroaPass)
         .add(StripOwnershipPass)
-        .add(simplify())
-        .add(GvnPass)
+        .add(simplify());
+    if optimize {
+        pipeline.add(GvnPass);
+    }
+    pipeline
         .add(SimplifyCfgPass)
         .add(SymbolDcePass)
         .add(StructuralVerifyPass)
-        .add(TypeVerifyPass);
+        .add(TypeVerifyPass)
+        .add(VerifyLoweredPass);
     pipeline
 }
 
@@ -173,11 +195,14 @@ pub fn register_standard(registry: &mut PassRegistry) {
         .register("licm", LicmPass::default)
         .register("inline", InlinePass::default)
         .register("sroa", SroaPass::default)
-        .register("cse", CsePass::default)
         .register("gvn", GvnPass::default)
+        .register("lower-packed", LowerPackedPass::default)
+        .register("lower-unions", LowerUnionsPass::default)
+        .register("split-slots", split_slots)
+        .register("flatten-aggregates", FlattenAggregatesPass::default)
+        .register("verify-lowered", VerifyLoweredPass::default)
         .register("purity", PurityPass::default)
         .register("verify-purity", PurityVerifyPass::default)
-        .register("mem-opt", MemOptPass::default)
         .register("symbol-dce", SymbolDcePass::default)
         .register("promote-allocs", PromoteAllocsPass::default)
         .register("simplify-cfg", SimplifyCfgPass::default)
@@ -642,7 +667,7 @@ mod tests {
         let consumer: Arc<dyn Consumer> = capture.clone();
         let codes = dark_lang_diagnostics::code_registry();
         let mut manager = PassManager::new();
-        manager.set_pipeline(lower_pipeline()).keep_going(true);
+        manager.set_pipeline(lower_pipeline(true)).keep_going(true);
         let ok = manager
             .run(&c.ctx, &mut c.module, &consumer, &codes)
             .is_ok();
@@ -1116,10 +1141,9 @@ mod tests {
             );
         }
         assert_eq!(format!("{OPTIMIZE}, {SPECIALIZE}"), STANDARD);
-        assert_eq!(
-            Pipeline::parse(LOWER, &registry).unwrap().describe(),
-            lower_pipeline().describe()
-        );
+        for (text, optimize) in [(LOWER, false), (LOWER_OPTIMIZED, true)] {
+            assert_eq!(Pipeline::parse(text, &registry).unwrap().describe(), lower_pipeline(optimize).describe());
+        }
     }
 
     #[test]

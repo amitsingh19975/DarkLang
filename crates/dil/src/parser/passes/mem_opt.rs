@@ -1,6 +1,7 @@
-//! `mem-opt`: a value stored is not loaded again, and a store nobody reads is not made.
+//! Memory part of `gvn`: a value stored is not loaded again, and a store nobody reads is not made.
 //!
-//! Within one block, for `memref.load` and `memref.store`:
+//! For `memref.load` and `memref.store`. A load is forwarded from what is known on every path into its block (found
+//! by dataflow over the function); a dead store is only found within a block:
 //!
 //! ```text
 //! memref.store %x, %m[%i]          memref.store %x, %m[%i]
@@ -36,16 +37,13 @@ use crate::parser::{
         value::ValueDef,
         walk::ops_under,
     },
-    pass::{Editor, Effect, Pass, PassCx, PassResult, UseSlot},
+    pass::{Editor, UseSlot},
     passes::{
         ownership::parameter_modes,
         purity::{callee_name, points_at_memory, pure_functions},
     },
     rewrite::Matchers,
 };
-
-#[derive(Clone, Copy, Default)]
-pub struct MemOptPass;
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) enum Idx {
@@ -84,58 +82,234 @@ pub(super) enum Root {
     Unknown,
 }
 
-impl Pass for MemOptPass {
-    fn name(&self) -> &'static str {
-        "mem-opt"
-    }
+/// What `forward` needs from the whole module: the functions, what the parameters of each say about aliasing, and
+/// the functions that are pure. `None` when there is nothing to do (most programs touch no memref and make no call).
+pub(super) struct Facts {
+    functions: Vec<OpId>,
+    modes: AHashMap<IdentifierId, Vec<Option<&'static str>>>,
+    pure: AHashSet<IdentifierId>,
+}
 
-    fn effect(&self) -> Effect {
-        Effect::Mutates
+pub(super) fn facts(module: &Module, ctx: &Context, target: OpId) -> Option<Facts> {
+    let names = ["memref.load", "memref.store", "ptr.load", "ptr.store", "func.call"].map(|n| module.intern_string(n));
+    if !module.ops.iter().any(|(_, op)| names.contains(&op.name)) {
+        return None;
     }
+    let root = module.root;
+    let pure = pure_functions(module, ctx, root);
+    let func = module.intern_string("func.func");
+    let functions: Vec<OpId> = ops_under(module, target).into_iter().filter(|&o| module.op(o).name == func).collect();
+    let modes: AHashMap<IdentifierId, Vec<Option<&'static str>>> = ops_under(module, root)
+        .into_iter()
+        .filter(|&o| module.op(o).name == func && module.op(o).sym_name.is_valid())
+        .filter_map(|o| Some((module.op(o).sym_name, parameter_modes(module, ctx, o)?)))
+        .collect();
+    Some(Facts { functions, modes, pure })
+}
 
-    fn run(&mut self, cx: &mut PassCx<'_>, target: OpId) -> PassResult {
-        let ctx = cx.ctx_shared();
-        let (load, store, call) = (
-            cx.module().intern_string("memref.load"),
-            cx.module().intern_string("memref.store"),
-            cx.module().intern_string("func.call"),
-        );
-        // most programs touch no memref and make no call: one look at the arena
-        if !cx.module().ops.iter().any(|(_, op)| op.name == load || op.name == store || op.name == call) {
-            return Ok(());
+/// Forwards loads and drops dead stores in every function: (loads removed, stores removed).
+pub(super) fn forward(ed: &mut Editor<'_>, ctx: &Context, facts: &Facts) -> (u64, u64) {
+    let (mut forwarded, mut dead) = (0u64, 0u64);
+    for &f in &facts.functions {
+        let Some(&region) = ed.module().op(f).regions.first() else { continue };
+        if !matches!(ed.module().region(region).kind, RegionKind::SsaCfg | RegionKind::Callable) {
+            continue;
         }
-        let root = cx.module().root;
-        let (functions, modes, pure) = {
-            let module = cx.module();
-            let pure = pure_functions(module, ctx, root);
-            let func = module.intern_string("func.func");
-            let functions: Vec<OpId> = ops_under(module, target).into_iter().filter(|&o| module.op(o).name == func).collect();
-            let modes: AHashMap<IdentifierId, Vec<Option<&'static str>>> = ops_under(module, root)
-                .into_iter()
-                .filter(|&o| module.op(o).name == func && module.op(o).sym_name.is_valid())
-                .filter_map(|o| Some((module.op(o).sym_name, parameter_modes(module, ctx, o)?)))
-                .collect();
-            (functions, modes, pure)
-        };
-        let mut ed = cx.edit()?;
-        let (mut forwarded, mut dead) = (0u64, 0u64);
-        for f in functions {
-            let Some(&region) = ed.module().op(f).regions.first() else { continue };
-            if !matches!(ed.module().region(region).kind, RegionKind::SsaCfg | RegionKind::Callable) {
+        let roots = roots_of(ed, ctx, f, region, &facts.modes);
+        let (fw, de) = function(ed, ctx, region, &roots, &facts.pure);
+        forwarded += fw;
+        dead += de;
+    }
+    (forwarded, dead)
+}
+
+/// Partial redundancy of loads. A load that is the first thing a block does (nothing but pure ops and other loads
+/// before it) of a place that is known at the end of all but one of the blocks that branch to it is made redundant
+/// on that path too: the missing path loads it (it was going to anyway), and the block takes the value as an argument.
+/// Round a loop this lifts the load out: the back edge passes the argument on, which makes it trivial, and what is left
+/// is one load before the loop. Returns how many loads were replaced.
+fn load_pre(ed: &mut Editor<'_>, ctx: &Context, region: RegionId, order: &[BlockId], outs: &AHashMap<BlockId, Known>) -> u64 {
+    use crate::parser::ir::flags::OpFlags;
+    let dom = crate::parser::analysis::DominanceInfo::default();
+    // every branch into each block: the op, which successor, the block it is in
+    let mut edges: AHashMap<BlockId, Vec<(OpId, usize, BlockId)>> = AHashMap::new();
+    let all: Vec<BlockId> = ed.module().region(region).blocks.to_vec();
+    for &b in &all {
+        let tail = ed.module().block_tail(b);
+        if tail.is_valid() {
+            for (i, s) in ed.module().op(tail).successors.iter().enumerate() {
+                edges.entry(s.block).or_default().push((tail, i, b));
+            }
+        }
+    }
+    let mut done = 0;
+    for &b in order.iter().skip(1) {
+        let Some(into) = edges.get(&b).cloned() else { continue };
+        // a branch from a block nothing reaches would need an argument too, and has no value to give
+        if into.len() < 2 || into.iter().any(|(_, _, p)| !outs.contains_key(p)) {
+            continue;
+        }
+        let ops: Vec<OpId> = ed.module().block_ops(b).collect();
+        for op in ops {
+            let module = ed.module();
+            let data = module.op(op);
+            let name = module.get_string(data.name);
+            let load = matches!(name, "memref.load" | "ptr.load") && data.results.len() == 1 && !data.operands.is_empty();
+            if !load {
+                // anything but a pure op ends the stretch in which a load is certain to happen before an effect
+                if data.flags.has_side_effects() || data.flags.intersects(OpFlags::MAY_LOAD | OpFlags::MAY_STORE) {
+                    break;
+                }
                 continue;
             }
-            let roots = roots_of(&ed, ctx, f, region, &modes);
-            let blocks: Vec<BlockId> = ed.module().region(region).blocks.to_vec();
-            for b in blocks {
-                let (fw, de) = block(&mut ed, ctx, b, &roots, &pure);
-                forwarded += fw;
-                dead += de;
+            let no_attrs = match ctx.get_attr(data.attrs) {
+                None => true,
+                Some(AttrValue::Dict(items, _)) => items.is_empty(),
+                Some(_) => false,
+            };
+            if !no_attrs {
+                continue;
+            }
+            let operands: Vec<ValueId> = data.operands.iter().map(|u| u.value).collect();
+            let (result, ty) = (data.results[0].0, module.value(data.results[0].0).ty);
+            let key = key_of(&Matchers::new(module, ctx), operands[0], &operands[1..]);
+            // what each predecessor knows about the place
+            let mut value_in: AHashMap<BlockId, ValueId> = AHashMap::new();
+            let mut missing: Vec<BlockId> = Vec::new();
+            for &(_, _, p) in &into {
+                if value_in.contains_key(&p) || missing.contains(&p) {
+                    continue;
+                }
+                match outs.get(&p).and_then(|o| o.iter().find(|(k, v)| *k == key && module.value(*v).ty == ty)) {
+                    Some((_, v)) => {
+                        value_in.insert(p, *v);
+                    }
+                    None => missing.push(p),
+                }
+            }
+            let [lacking] = missing[..] else { continue };
+            if value_in.is_empty() {
+                continue;
+            }
+            // the only way out of the missing block is into this one, and the address is there to be read
+            let tail = module.block_tail(lacking);
+            let straight = tail.is_valid() && module.get_string(module.op(tail).name) == "cf.br" && module.op(tail).successors.len() == 1;
+            if !straight || !operands.iter().all(|&v| dom.value_dominates(module, v, tail)) {
+                continue;
+            }
+            let name = name.to_owned();
+            let loaded = ed.create_op_before(ctx, tail, &name, &operands, &[ty], &[]);
+            let new = ed.module().op(loaded).results[0].0;
+            let arg = ed.add_block_arg(b, ty);
+            for &(branch, succ, p) in &into {
+                ed.append_successor_arg(branch, succ, if p == lacking { new } else { value_in[&p] });
+            }
+            ed.replace_all_uses(result, arg);
+            ed.erase_op(op);
+            done += 1;
+        }
+    }
+    done
+}
+
+/// Intersection of what is known at the end of each predecessor: a place and its value must be there on every one.
+fn meet(outs: &[&Known]) -> Known {
+    let Some((first, rest)) = outs.split_first() else { return Vec::new() };
+    first.iter().filter(|entry| rest.iter().all(|o| o.contains(entry))).cloned().collect()
+}
+
+/// Whether two sets of facts hold the same places and values (in any order).
+fn same(a: &Known, b: &Known) -> bool {
+    a.len() == b.len() && a.iter().all(|e| b.contains(e))
+}
+
+/// The most rounds the dataflow over a function's blocks may take before it gives up on knowledge across blocks.
+const ROUNDS: usize = 12;
+
+/// One function: what is known at the start of each block is what is known at the end of every block that branches
+/// to it (found by iterating from "everything is known" down, as a must-analysis), and each block is then
+/// optimized from that. Dead stores stay within a block: whether another path reads a store is not known here.
+fn function(ed: &mut Editor<'_>, ctx: &Context, region: RegionId, roots: &AHashMap<ValueId, Root>, pure: &AHashSet<IdentifierId>) -> (u64, u64) {
+    let order = super::gvn::reverse_post_order(ed.module(), region);
+    let reachable: AHashSet<BlockId> = order.iter().copied().collect();
+    let mut preds: AHashMap<BlockId, Vec<BlockId>> = AHashMap::new();
+    for &b in &order {
+        let tail = ed.module().block_tail(b);
+        if tail.is_valid() {
+            for s in ed.module().op(tail).successors.iter() {
+                preds.entry(s.block).or_default().push(b);
             }
         }
-        cx.stat("forwarded", forwarded);
-        cx.stat("dead-stores", dead);
-        Ok(())
     }
+    let mut replaced: AHashMap<ValueId, ValueId> = AHashMap::new();
+    // what is known at the start and the end of each block, and whether the iteration settled
+    let analyse = |ed: &mut Editor<'_>, replaced: &mut AHashMap<ValueId, ValueId>| {
+        let mut outs: AHashMap<BlockId, Known> = AHashMap::new();
+        let mut ins: AHashMap<BlockId, Known> = AHashMap::new();
+        let mut converged = false;
+        for _ in 0..ROUNDS {
+            let mut changed = false;
+            for (i, &b) in order.iter().enumerate() {
+                let known = if i == 0 {
+                    Vec::new()
+                } else {
+                    let seen: Vec<&Known> = preds.get(&b).into_iter().flatten().filter_map(|p| outs.get(p)).collect();
+                    meet(&seen)
+                };
+                let (_, _, out) = block(ed, ctx, b, roots, pure, &known, false, replaced);
+                ins.insert(b, known);
+                if outs.get(&b).is_none_or(|old| !same(old, &out)) {
+                    outs.insert(b, out);
+                    changed = true;
+                }
+            }
+            if !changed {
+                converged = true;
+                break;
+            }
+        }
+        (ins, outs, converged)
+    };
+    let (mut ins, mut outs, mut converged) = analyse(ed, &mut replaced);
+    let mut partial = 0;
+    if converged {
+        partial = load_pre(ed, ctx, region, &order, &outs);
+        if partial > 0 {
+            // the new loads and block arguments change what is known
+            replaced.clear();
+            (ins, outs, converged) = analyse(ed, &mut replaced);
+        }
+    }
+    let _ = &outs;
+    let (mut forwarded, mut dead) = (partial, 0);
+    let blocks: Vec<BlockId> = ed.module().region(region).blocks.to_vec();
+    // blocks in reverse post order first: a value one of them replaces is replaced in what the next ones start with
+    let canon = |v: ValueId, replaced: &AHashMap<ValueId, ValueId>| {
+        let mut v = v;
+        while let Some(&to) = replaced.get(&v) {
+            v = to;
+        }
+        v
+    };
+    for b in order.iter().copied().chain(blocks.into_iter().filter(|b| !reachable.contains(b))) {
+        let entry: Known = match ins.get(&b).filter(|_| converged) {
+            Some(known) => known
+                .iter()
+                .map(|(k, v)| {
+                    let idx = k.1.iter().map(|i| match i {
+                        Idx::Val(x) => Idx::Val(canon(*x, &replaced)),
+                        c => c.clone(),
+                    });
+                    (Key(canon(k.0, &replaced), idx.collect()), canon(*v, &replaced))
+                })
+                .collect(),
+            None => Vec::new(),
+        };
+        let (fw, de, _) = block(ed, ctx, b, roots, pure, &entry, true, &mut replaced);
+        forwarded += fw;
+        dead += de;
+    }
+    (forwarded, dead)
 }
 
 /// What each memref the function can name is, for the memrefs that start somewhere: the parameters
@@ -279,15 +453,22 @@ pub(super) fn key_of(m: &Matchers<'_>, memref: ValueId, indices: &[ValueId]) -> 
     )
 }
 
-/// One block: (loads removed, stores removed).
+/// What is known of the places a block starts with: each place and the value in it.
+type Known = Vec<(Key, ValueId)>;
+
+/// One block: (loads removed, stores removed, what is known at its end). `entry` is what is known on every path in.
+/// With `edit` off nothing changes: the block is only read, for what it leaves known.
 fn block(
     ed: &mut Editor<'_>,
     ctx: &Context,
     b: BlockId,
     roots: &AHashMap<ValueId, Root>,
     pure: &AHashSet<IdentifierId>,
-) -> (u64, u64) {
-    let mut facts: Vec<(Key, Fact)> = Vec::new();
+    entry: &[(Key, ValueId)],
+    edit: bool,
+    replaced: &mut AHashMap<ValueId, ValueId>,
+) -> (u64, u64, Known) {
+    let mut facts: Vec<(Key, Fact)> = entry.iter().map(|(k, v)| (k.clone(), Fact { value: *v, store: None, read: false })).collect();
     // pure calls made, and whether they read memory (a write may change what they give)
     let mut calls: Vec<CallFact> = Vec::new();
     let (mut forwarded, mut dead) = (0u64, 0u64);
@@ -300,15 +481,18 @@ fn block(
         let alias = Alias { module, roots };
         let m = Matchers::new(module, ctx);
         match name.as_str() {
-            "memref.load" if !operands.is_empty() && data.results.len() == 1 => {
+            "memref.load" | "ptr.load" if !operands.is_empty() && data.results.len() == 1 => {
                 let key = key_of(&m, operands[0], &operands[1..]);
                 let result = data.results[0].0;
                 match facts.iter().find(|(k, _)| *k == key) {
                     Some((_, fact)) if module.value(fact.value).ty == module.value(result).ty => {
                         let value = fact.value;
-                        ed.replace_all_uses(result, value);
-                        ed.erase_op(op);
-                        forwarded += 1;
+                        if edit {
+                            ed.replace_all_uses(result, value);
+                            ed.erase_op(op);
+                            replaced.insert(result, value);
+                            forwarded += 1;
+                        }
                     }
                     _ => {
                         // it may read what other places hold: their stores are read now
@@ -322,7 +506,7 @@ fn block(
                     }
                 }
             }
-            "memref.store" if operands.len() >= 2 => {
+            "memref.store" | "ptr.store" if operands.len() >= 2 => {
                 let key = key_of(&m, operands[1], &operands[2..]);
                 calls.retain(|c| !c.reads_memory);
                 let mut earlier: Option<OpId> = None;
@@ -336,7 +520,7 @@ fn block(
                     !alias.may_alias(k, &key)
                 });
                 facts.push((key, Fact { value: operands[0], store: Some(op), read: false }));
-                if let Some(old) = earlier {
+                if let Some(old) = earlier.filter(|_| edit) {
                     ed.erase_op(old);
                     dead += 1;
                 }
@@ -364,12 +548,15 @@ fn block(
                             && e.results.iter().zip(&results).all(|(a, b)| module.value(*a).ty == module.value(*b).ty)
                     });
                     if let Some(earlier) = same {
-                        let earlier = earlier.results.clone();
-                        for (old, new) in results.iter().zip(earlier) {
-                            ed.replace_all_uses(*old, new);
+                        if edit {
+                            let earlier = earlier.results.clone();
+                            for (old, new) in results.iter().zip(earlier) {
+                                ed.replace_all_uses(*old, new);
+                                replaced.insert(*old, new);
+                            }
+                            ed.erase_op(op);
+                            forwarded += 1;
                         }
-                        ed.erase_op(op);
-                        forwarded += 1;
                         continue;
                     }
                     // it reads what it is given, and writes nothing: what is known stays known
@@ -401,7 +588,7 @@ fn block(
             }
         }
     }
-    (forwarded, dead)
+    (forwarded, dead, facts.into_iter().map(|(k, f)| (k, f.value)).collect())
 }
 
 impl Alias<'_> {
@@ -437,7 +624,7 @@ mod tests {
         let codes = dark_lang_diagnostics::code_registry();
         let mut registry = PassRegistry::new();
         register_standard(&mut registry);
-        let pipeline = Pipeline::parse("mem-opt, verify-structure, verify-types", &registry).expect("a known pipeline");
+        let pipeline = Pipeline::parse("gvn, verify-structure, verify-types", &registry).expect("a known pipeline");
         let mut manager = PassManager::new();
         manager.set_pipeline(pipeline).keep_going(true);
         let ok = manager.run(&c.ctx, &mut c.module, &consumer, &codes).is_ok();

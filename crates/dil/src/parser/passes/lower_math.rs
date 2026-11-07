@@ -7,8 +7,10 @@
 //!
 //! The program declares what it calls (`func.func private @sinf(f32) -> f32`), as it does for `@alloc`: which math
 //! library backs a program is its choice. A target with an instruction for the function does not run this pass.
-//! Only scalar `f32` and `f64` are lowered, and only the functions a C library has; the others (`rsqrt`, `ipowi`,
-//! the classifications, and anything on a vector or a tensor) are left as they are.
+//! Only scalar `f32` and `f64` are lowered. What no C function is but is easy to write is written out: `absi` is a select,
+//! `rsqrt` is `1 / sqrt`, `isnan` is an unordered comparison with itself and `fpowi` is `pow` of the converted exponent.
+//! The others (`ipowi`, `ctpop` and its kin, `isinf`, `isfinite`, `isnormal`, `bswap`, and anything on a vector or a tensor)
+//! are left as they are, for a target that has an instruction for them.
 
 use smallvec::smallvec;
 
@@ -70,6 +72,76 @@ pub fn lower_math() -> PatternPass {
             rw.replace_with(op, OpSpec::new("func.call").operands(&operands).result(ty).attr("callee", sym))
         });
     }
+    // `|x|` of an integer: negated when it is below zero
+    set.on("math.absi").named("math-absi").run(|rw, op| {
+        let [x] = rw.operands::<1>(op)?;
+        let ty = rw.module().value(x).ty;
+        if !matches!(rw.ctx().get_type(ty)?, Type::Integer(_) | Type::Signed(_)) {
+            return None;
+        }
+        let zero_attr = {
+            let id = rw.module().intern_int(0);
+            let inner = rw.ctx().intern_attr(AttrValue::Int(id, TokenSpanIndex::INVALID));
+            rw.ctx().intern_attr(AttrValue::Typed { value: inner, ty, span: TokenSpanIndex::INVALID })
+        };
+        let zero = rw.constant(op, zero_attr, ty);
+        let negated = rw.create_before(op, OpSpec::new("arith.subi").operands(&[zero, x]).result(ty));
+        let negated = rw.results(negated)[0];
+        let i1 = rw.ctx().intern_type(Type::Integer(1));
+        let slt = rw.module().intern_string("slt");
+        let predicate = rw.ctx().intern_attr(AttrValue::Str(slt, TokenSpanIndex::INVALID));
+        let below = rw.create_before(op, OpSpec::new("arith.cmpi").operands(&[x, zero]).result(i1).attr("predicate", predicate));
+        let below = rw.results(below)[0];
+        rw.replace_with(op, OpSpec::new("arith.select").operands(&[below, negated, x]).result(ty))
+    });
+    // `1 / sqrt(x)`
+    set.on("math.rsqrt").named("math-rsqrt").run(|rw, op| {
+        let [x] = rw.operands::<1>(op)?;
+        let ty = rw.module().value(x).ty;
+        let suffix = match rw.ctx().get_type(ty)? {
+            Type::Float(FloatKind::F32) => "f",
+            Type::Float(FloatKind::F64) => "",
+            _ => return None,
+        };
+        let name = rw.module().intern_ident(&format!("sqrt{suffix}"));
+        let sym = rw.ctx().intern_attr(AttrValue::SymbolRef(smallvec![name], TokenSpanIndex::INVALID));
+        let root = rw.create_before(op, OpSpec::new("func.call").operand(x).result(ty).attr("callee", sym));
+        let root = rw.results(root)[0];
+        let one = {
+            let real = dark_lang_common::value_store::Real::new(rug::Integer::from(10), rug::Integer::from(-1), true);
+            let inner = rw.ctx().intern_attr(AttrValue::Real(rw.module().buf.value_store.intern_real(real), TokenSpanIndex::INVALID));
+            let typed = rw.ctx().intern_attr(AttrValue::Typed { value: inner, ty, span: TokenSpanIndex::INVALID });
+            rw.constant(op, typed, ty)
+        };
+        rw.replace_with(op, OpSpec::new("arith.divf").operands(&[one, root]).result(ty))
+    });
+    // not equal to itself
+    set.on("math.isnan").named("math-isnan").run(|rw, op| {
+        let [x] = rw.operands::<1>(op)?;
+        let ty = rw.module().value(x).ty;
+        if !matches!(rw.ctx().get_type(ty)?, Type::Float(FloatKind::F32 | FloatKind::F64)) {
+            return None;
+        }
+        let i1 = rw.ctx().intern_type(Type::Integer(1));
+        let uno = rw.module().intern_string("uno");
+        let predicate = rw.ctx().intern_attr(AttrValue::Str(uno, TokenSpanIndex::INVALID));
+        rw.replace_with(op, OpSpec::new("arith.cmpf").operands(&[x, x]).result(i1).attr("predicate", predicate))
+    });
+    // `pow(x, (float) n)`
+    set.on("math.fpowi").named("math-fpowi").run(|rw, op| {
+        let [x, n] = rw.operands::<2>(op)?;
+        let ty = rw.module().value(x).ty;
+        let suffix = match rw.ctx().get_type(ty)? {
+            Type::Float(FloatKind::F32) => "f",
+            Type::Float(FloatKind::F64) => "",
+            _ => return None,
+        };
+        let exponent = rw.create_before(op, OpSpec::new("arith.sitofp").operand(n).result(ty));
+        let exponent = rw.results(exponent)[0];
+        let name = rw.module().intern_ident(&format!("pow{suffix}"));
+        let sym = rw.ctx().intern_attr(AttrValue::SymbolRef(smallvec![name], TokenSpanIndex::INVALID));
+        rw.replace_with(op, OpSpec::new("func.call").operands(&[x, exponent]).result(ty).attr("callee", sym))
+    });
     PatternPass::new("lower-math", set).with_config(GreedyConfig { reseed: false, ..GreedyConfig::default() })
 }
 
@@ -105,5 +177,25 @@ mod tests {
         assert!(text.contains("= func.call @pow(%y, %y) : (f64, f64) -> (f64)"), "{text}");
         // a vector is not a scalar: left as it is
         assert!(text.contains("math.exp %v : vector<4xf32>"), "{text}");
+    }
+
+    #[test]
+    fn what_is_no_c_function_is_written_out() {
+        let mut c = run("func.func private @sqrtf(f32) -> f32\nfunc.func private @powf(f32, f32) -> f32\n\
+            func.func @f(%i: i32, %x: f32, %n: i32) -> (i32, f32, i1, f32) {\n %a = math.absi %i : i32\n %b = math.rsqrt %x : f32\n %c = math.isnan %x : f32\n %d = math.fpowi %x, %n : f32, i32\n \
+            func.return %a, %b, %c, %d : i32, f32, i1, f32\n}");
+        assert!(!c.has_error, "{}", c.diagnostics);
+        let capture = StringConsumer::new();
+        let consumer: Arc<dyn Consumer> = capture.clone();
+        let codes = dark_lang_diagnostics::code_registry();
+        let mut registry = PassRegistry::new();
+        register_standard(&mut registry);
+        let mut manager = PassManager::new();
+        manager.set_pipeline(Pipeline::parse("lower-math, verify-structure, verify-types", &registry).unwrap());
+        manager.run(&c.ctx, &mut c.module, &consumer, &codes).unwrap_or_else(|_| panic!("{}", capture.take()));
+        let mut text = String::new();
+        crate::parser::ir::dumper::Writer::new(&mut text).write_module(&c.ctx, &c.module).expect("prints");
+        assert!(!text.contains("math."), "{text}");
+        assert!(text.contains("arith.select") && text.contains("arith.divf") && text.contains("cmpf uno") && text.contains("func.call @powf"), "{text}");
     }
 }

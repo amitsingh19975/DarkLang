@@ -100,7 +100,7 @@ impl Converter<'_> {
                     let ty = self.type_node(constraint);
                     if matches!(
                         self.ctx.get_type(ty.base()),
-                        Some(Type::Integer(_)) | Some(Type::Index) | Some(Type::Float(_))
+                        Some(Type::Integer(_) | Type::Signed(_) | Type::Unsigned(_)) | Some(Type::Index) | Some(Type::Float(_))
                     ) {
                         Constraint::Type(ty)
                     } else {

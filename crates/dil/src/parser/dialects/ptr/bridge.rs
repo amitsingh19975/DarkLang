@@ -134,13 +134,17 @@ pub(super) fn dump(
 
 impl TypeVerify for PtrDialect {
     fn checks_op(&self, name: &str) -> bool {
-        name == NAME
+        name == NAME || ACCESSES.contains(&name)
     }
 
     /// The address is a `ptr`, the result a `memref`, and there is an `index` for each `?`.
     fn type_findings(&self, env: &TypeEnv<'_>, op: OpId, out: &mut Vec<Finding>) {
         let module = env.module;
         let data = module.op(op);
+        if ACCESSES.contains(&module.get_string(data.name)) {
+            alignment(env, op, out);
+            return;
+        }
         let kind = |t| env.ctx.get_type(t);
         let mut push = |diag| out.push(Finding { op, diag });
         let label =
@@ -218,5 +222,33 @@ impl IrConverter for PtrDialect {
             None if name == super::static_data::ADDRESS => super::static_data::convert_address(cx),
             None => ConvertResult::Skip,
         }
+    }
+}
+
+/// The ops that read or write memory at an address: each may say how that address is aligned.
+const ACCESSES: &[&str] = &["ptr.load", "ptr.store", "ptr.atomic_rmw", "ptr.atomic_cas"];
+
+/// `{align = N}`: a power of two; an atomic access is aligned at least as the type is.
+fn alignment(env: &TypeEnv<'_>, op: OpId, out: &mut Vec<Finding>) {
+    use crate::parser::{ir::attr::AttrValue, rewrite::Matchers};
+    use dark_lang_diagnostics::errors::diganostic_error::BadAlignment;
+    let module = env.module;
+    let data = module.op(op);
+    let name = module.get_string(data.name);
+    let Some(AttrValue::Int(id, _)) = Matchers::new(module, env.ctx).attr(op, "align") else { return };
+    let given = module.get_int(*id).and_then(|n| u64::try_from(n).ok());
+    let mut push = |why: &str| out.push(Finding { op, diag: BadAlignment::diag(name, why) });
+    let Some(n) = given.filter(|n| n.is_power_of_two()) else {
+        push("a power of two, at least 1");
+        return;
+    };
+    // the type the access works on
+    let accessed = match name {
+        "ptr.store" => data.operands.first().map(|u| env.ty(u.value)),
+        _ => data.results.first().map(|(v, _)| env.ty(*v)),
+    };
+    let natural = accessed.and_then(|t| crate::parser::ir::layout::layout_of(module, env.ctx, t)).map(|l| l.align);
+    if name.starts_with("ptr.atomic") && natural.is_some_and(|a| n < a) {
+        push("an atomic access is aligned at least as its type is");
     }
 }

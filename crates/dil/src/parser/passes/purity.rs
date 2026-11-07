@@ -14,7 +14,7 @@
 //!   and is marked as a pure op, which every pass that moves, shares or drops pure ops then does;
 //! - a call to a pure function whose result is unused is erased, whatever it is given.
 //!
-//! `licm` and `mem-opt` use the rest: a pure call that reads a buffer moves out of a loop that does
+//! `licm` and `gvn` use the rest: a pure call that reads a buffer moves out of a loop that does
 //! not write it, two equal pure calls with no write between are one, and a pure call does not end
 //! what is known about memory.
 

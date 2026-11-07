@@ -8,6 +8,7 @@ type ::= builtin-type | dialect-type | function-type
 
 ```text
 i1  i7  i32  i128  i4096     integers of ANY width, signless
+si8 si32  ui8 ui64           integers of any width that are signed or unsigned
 f16 bf16 f32 f64 f80 f128    floats
 index  none                  target-width integer, unit
 ```
@@ -16,8 +17,12 @@ The parser turns **any** bare identifier in type position into a `BuiltinType` n
 identifier. It does not know which names are valid; the converter's table decides (`i` followed by
 digits is an integer of that width, and a width above `u32::MAX` is an error there).
 
-Integers are **signless**. `si32` and `ui32` do not exist: signedness belongs to operations
-(`divsi`, `divui`, `cmpi slt`), which is how MLIR's `arith` already works.
+`iN` is **signless**, as in MLIR: its sign is the operation applied (`divsi`, `divui`, `cmpi slt`). `siN` and `uiN` carry
+a sign in the type, and `arith` takes all three. The operations for one sign refuse the other (`E185`): `divsi`, `remsi`,
+`shrsi`, `maxsi`, `minsi`, `extsi`, `sitofp`, `cmpi slt/sle/sgt/sge` and `fptosi`'s result want a signed or signless type;
+`divui`, `remui`, `shrui`, `maxui`, `minui`, `extui`, `uitofp`, `cmpi ult/ule/ugt/uge` and `fptoui`'s result want an unsigned
+or signless one. The rest (`addi`, `muli`, `andi`, `trunci`, `select`, `cmpi eq/ne`, …) take any, and their operands are of one
+type (`si32 + ui32` is `E051`). `arith.bitcast` changes the sign at one width (`si32` to `ui32` to `i32`).
 
 ## `ptr`
 
@@ -45,6 +50,7 @@ complex<f32>                     takes a type
 tuple<i32, f32, tensor<2xi8>>    takes types
 struct<x: f32, y: f32>           named fields, all present
 union<i: i32, f: f32>            named fields, sharing storage
+struct<packed, a: i8, b: i32>    a bare word first says how it is laid out in memory
 ```
 
 A dimension list is written without spaces (`4x8xf32`). The lexer splits it into glued tokens
@@ -56,7 +62,22 @@ dimensions belongs to that element type and nests as another `TypeParams`.
 attributes. Scalable brackets are accepted on any shaped type; rejecting them outside `vector` is the
 converter's job.
 
-`struct` and `union` take `name: type` fields. They are structural: two field lists with the same
+`struct` and `union` take `name: type` fields, and before them a word for the layout, as Zig has `extern`, `struct` and
+`packed struct`: `c` (the default: fields as declared, each at a multiple of its alignment, what C does), `reorder` (by
+decreasing alignment: no padding between fields, the smallest the struct can be, for one no C code sees) or `packed`.
+A packed aggregate is **one integer** of as many bits as its fields hold, the first field in the least significant
+bits, on every target: `struct<packed, a: i3, b: i5>` is an `i8` with `a` in bits 0..3 and `b` in bits 3..8 (so it is
+how a bitfield is written). It holds integers, floats, pointers and other packed aggregates, at most 128 bits; a field of
+it has no address (`memref.field` of one is refused). A packed union is as wide as its widest field. The type keeps its
+declared order whatever the layout (`struct.make` takes the fields as declared); only the offsets move, and
+`layout.size_of`, `offset_of` and every lowering use the same rule. The layout is part of the type:
+`struct<packed, a: i8>` and `struct<a: i8>` are two types.
+
+**Byte order.** Memory holds a multi-byte integer as the target does (`TargetSpec::is_little_endian`), and values in
+registers have no byte order. So `arith.bitcast` of a float and an integer, and the bit positions of a packed struct,
+mean the same everywhere, while a union read as a smaller field than the one written follows memory: its low bits on a
+little endian target and its high bits on a big endian one (`lower-unions` shifts). Data in the other byte order is
+converted with `math.bswap`, never through types. They are structural: two field lists with the same
 names, order and types are one type, and a repeated name is `E108`. Give one a name, and generics,
 with `type.def`: `type.def @bits<T: type> = union<i: i32, f: T>`. The ops on them are in the
 standard library chapter.

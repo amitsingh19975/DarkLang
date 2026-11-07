@@ -120,9 +120,10 @@ impl Converter {
                 inputs: sig.inputs.iter().map(|t| self.convert(ctx, module, *t)).collect(),
                 outputs: sig.outputs.iter().map(|t| self.convert(ctx, module, *t)).collect(),
             })),
-            Some(Type::Aggregate { kind, fields }) if has_memref(ctx, base) => ctx.intern_type(Type::Aggregate {
+            Some(Type::Aggregate { kind, fields, repr }) if has_memref(ctx, base) => ctx.intern_type(Type::Aggregate {
                 kind,
                 fields: fields.iter().map(|f| Field { name: f.name, ty: self.convert(ctx, module, f.ty) }).collect(),
+repr,
             }),
             _ => base,
         };

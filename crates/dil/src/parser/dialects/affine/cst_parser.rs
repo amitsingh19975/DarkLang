@@ -67,8 +67,11 @@ impl IrCstParser for AffineDialect {
             // affine.yield
             "affine.yield" => {
                 p.operands();
+                if p.at(Colon) {
+                    p.colon_types();
+                }
             }
-            _ => return CstParserResult::Skip,
+            _ => return super::more::parse(p, name).unwrap_or(CstParserResult::Skip),
         }
         CstParserResult::Success
     }

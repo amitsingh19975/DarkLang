@@ -282,7 +282,7 @@ fn var_named(module: &Module, ctx: &Context, func: OpId, name: &str) -> Option<G
 /// The trait a type has, as a name the trait table knows.
 fn trait_of(ctx: &Context, ty: TypeId) -> &'static str {
     match ctx.get_type(ty.base()) {
-        Some(Type::Integer(_) | Type::Index) => "integer",
+        Some(Type::Integer(_) | Type::Signed(_) | Type::Unsigned(_) | Type::Index) => "integer",
         Some(Type::Float(_)) => "float",
         _ => "type",
     }

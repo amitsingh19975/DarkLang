@@ -135,3 +135,6 @@ Next to `IrCstParser`, a dialect implements `IrConverter` (`as_converter`) to bu
 its parser made; see [`converter`](crate::doc::converter). The builtin dialect converts `module`; the
 test dialect (`testing/dialect.rs`) converts a dozen ops as worked examples (binary, const, load,
 branches, a loop with an induction variable, a region).
+
+
+`ptr.load`, `ptr.store` and the atomics take `{align = N}`: the address is a multiple of N bytes (a power of two, 1 for any address). Without it the address is aligned as its type is; an atomic access cannot be less aligned (`E186`). `memref.load` and `memref.store` pass it on when they lower.

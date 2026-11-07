@@ -113,7 +113,7 @@ struct Plan {
 fn bytes_of(module: &Module, ctx: &Context, ty: crate::parser::ir::ids::TypeId) -> Option<u64> {
     let word = u64::from(module.target.pointer_width() / 8);
     match ctx.get_type(ty)?.clone() {
-        Type::Integer(n) if (1..=128).contains(&n) => Some(u64::from(n.div_ceil(8).next_power_of_two())),
+        Type::Integer(n) | Type::Signed(n) | Type::Unsigned(n) if (1..=128).contains(&n) => Some(u64::from(n.div_ceil(8).next_power_of_two())),
         Type::Float(FloatKind::F16 | FloatKind::BF16) => Some(2),
         Type::Float(FloatKind::F32) => Some(4),
         Type::Float(FloatKind::F64) => Some(8),

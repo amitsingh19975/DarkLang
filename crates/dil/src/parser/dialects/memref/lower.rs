@@ -107,7 +107,7 @@ pub(crate) fn unranked_descriptor_type(ctx: &Context, module: &Module) -> TypeId
     ctx.intern_type(Type::Aggregate {
         kind: AggKind::Struct,
         fields: smallvec![field("rank", index), field("descriptor", ptr)],
-    })
+repr: crate::parser::ir::types::Repr::C })
 }
 
 const ALLOC: &str = "alloc";
@@ -121,7 +121,7 @@ pub(crate) fn descriptor_type(ctx: &Context, module: &Module, rank: usize) -> Ty
     let mut fields = smallvec![field(ALLOC, ptr), field(ALIGNED, ptr), field(OFFSET, index)];
     fields.extend((0..rank).map(|k| field(&format!("size{k}"), index)));
     fields.extend((0..rank).map(|k| field(&format!("stride{k}"), index)));
-    ctx.intern_type(Type::Aggregate { kind: AggKind::Struct, fields })
+    ctx.intern_type(Type::Aggregate { kind: AggKind::Struct, fields, repr: crate::parser::ir::types::Repr::C })
 }
 
 /// A ranked memref: its element, dimensions and layout (none is the identity).
@@ -163,7 +163,7 @@ fn shape_of(rw: &Rewriter<'_, '_>, value: ValueId) -> Option<Shape> {
 fn bytes_of(rw: &Rewriter<'_, '_>, ty: TypeId) -> Option<i64> {
     let word = i64::from(rw.module().target.pointer_width() / 8);
     match rw.ctx().get_type(ty)?.clone() {
-        Type::Integer(n) if (1..=128).contains(&n) => Some(i64::from(n.div_ceil(8).next_power_of_two())),
+        Type::Integer(n) | Type::Signed(n) | Type::Unsigned(n) if (1..=128).contains(&n) => Some(i64::from(n.div_ceil(8).next_power_of_two())),
         Type::Float(FloatKind::F16 | FloatKind::BF16) => Some(2),
         Type::Float(FloatKind::F32) => Some(4),
         Type::Float(FloatKind::F64) => Some(8),
@@ -384,9 +384,14 @@ fn lower_load(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
         return None;
     }
     let result = rw.module().value(rw.results(op)[0]).ty;
+    let align = rw.m().attr(op, "align").cloned().map(|a| rw.ctx().intern_attr(a));
     let mut emit = Emit::new(rw, op);
     let at = emit.element(m, &shape, indices)?;
-    rw.replace_with(op, OpSpec::new("ptr.load").operand(at).result(result))
+    let mut load = OpSpec::new("ptr.load").operand(at).result(result);
+    if let Some(a) = align {
+        load = load.attr("align", a);
+    }
+    rw.replace_with(op, load)
 }
 
 fn lower_store(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
@@ -396,9 +401,14 @@ fn lower_store(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
     if indices.len() != shape.dims.len() {
         return None;
     }
+    let align = rw.m().attr(op, "align").cloned().map(|a| rw.ctx().intern_attr(a));
     let mut emit = Emit::new(rw, op);
     let at = emit.element(*m, &shape, indices)?;
-    rw.replace_with(op, OpSpec::new("ptr.store").operands(&[*value, at]))
+    let mut store = OpSpec::new("ptr.store").operands(&[*value, at]);
+    if let Some(a) = align {
+        store = store.attr("align", a);
+    }
+    rw.replace_with(op, store)
 }
 
 fn lower_alloc(rw: &mut Rewriter<'_, '_>, op: OpId, on_stack: bool) -> Outcome {

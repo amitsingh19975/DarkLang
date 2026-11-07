@@ -713,6 +713,18 @@ pub mod diganostic_error {
                      "\nlower the op on tensors first, or write it on a " code("memref")]
             , class: User
         };
+        BadAlignment("E186", op: &str, why: &str) {
+            msg: [code(op) " has an unusable " code("align") ": " val(why)]
+            , help: ["" code("align") " is the number of bytes the address is a multiple of: a power of two, 1 when the access may be at any address"
+                     "\nleave it out for the alignment of the type, and give an atomic access no less than that"]
+            , class: User
+        };
+        SignMismatch("E185", op: &str, wants: &str, found: &str) {
+            msg: [code(op) " works on " val(wants) " integers, found " val(found)]
+            , help: ["a " code("siN") " integer is signed and a " code("uiN") " one is unsigned; an " code("iN") " has no sign of its own and takes either"
+                     "\nuse the operation for the sign of the type (" code("divsi") " for signed, " code("divui") " for unsigned), or change the sign with " code("arith.bitcast")]
+            , class: User
+        };
         InvalidAffine("E105", why: &str) {
             msg: ["invalid affine expression: " val(why)]
         };

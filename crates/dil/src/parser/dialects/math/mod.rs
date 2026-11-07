@@ -7,7 +7,8 @@
 //! %r = math.atan2 %a, %b : f32             two floats: atan2, copysign, powf
 //! %r = math.fma %a, %b, %c : f32           a * b + c, rounded once
 //! %r = math.fpowi %a, %n : f32, i32        a float to an integer power
-//! %r = math.absi %a : i32                  one integer: absi, ctlz, cttz, ctpop
+//! %r = math.absi %a : i32                  one integer: absi, ctlz, cttz, ctpop, bswap (the bytes in the other order: how
+//!                                          data in the other byte order is read and written; the width is a multiple of 8)
 //! %r = math.ipowi %a, %b : i32             an integer to an integer power
 //! %b = math.isnan %a : f32                 -> i1 (or a shaped i1): isfinite, isinf, isnan, isnormal
 //! ```
@@ -95,6 +96,7 @@ same_type! {
     (CTTZ, "math.cttz", Constraint::IntLike, 1),
     (CTPOP, "math.ctpop", Constraint::IntLike, 1),
     (IPOWI, "math.ipowi", Constraint::IntLike, 2),
+    (BSWAP, "math.bswap", Constraint::IntLike, 1),
 }
 
 float_test! {
@@ -117,7 +119,7 @@ static FPOWI: OpSpec = OpSpec {
 
 static ALL: &[&OpSpec] = &[
     &ABSF, &ACOS, &ACOSH, &ASIN, &ASINH, &ATAN, &ATANH, &CBRT, &CEIL, &COS, &COSH, &ERF, &ERFC, &EXP, &EXP2, &EXPM1, &FLOOR, &LOG, &LOG10, &LOG1P,
-    &LOG2, &ROUND, &ROUNDEVEN, &RSQRT, &SIN, &SINH, &SQRT, &TAN, &TANH, &TRUNC, &ATAN2, &COPYSIGN, &POWF, &FMA, &ABSI, &CTLZ, &CTTZ, &CTPOP, &IPOWI,
+    &LOG2, &ROUND, &ROUNDEVEN, &RSQRT, &SIN, &SINH, &SQRT, &TAN, &TANH, &TRUNC, &ATAN2, &COPYSIGN, &POWF, &FMA, &ABSI, &CTLZ, &CTTZ, &CTPOP, &IPOWI, &BSWAP,
     &ISFINITE, &ISINF, &ISNAN, &ISNORMAL, &FPOWI,
 ];
 
@@ -125,7 +127,7 @@ const NAMES: &[&str] = &[
     "math.absf", "math.acos", "math.acosh", "math.asin", "math.asinh", "math.atan", "math.atanh", "math.cbrt", "math.ceil", "math.cos", "math.cosh",
     "math.erf", "math.erfc", "math.exp", "math.exp2", "math.expm1", "math.floor", "math.log", "math.log10", "math.log1p", "math.log2", "math.round",
     "math.roundeven", "math.rsqrt", "math.sin", "math.sinh", "math.sqrt", "math.tan", "math.tanh", "math.trunc", "math.atan2", "math.copysign",
-    "math.powf", "math.fma", "math.absi", "math.ctlz", "math.cttz", "math.ctpop", "math.ipowi", "math.isfinite", "math.isinf", "math.isnan",
+    "math.powf", "math.fma", "math.absi", "math.ctlz", "math.cttz", "math.ctpop", "math.ipowi", "math.bswap", "math.isfinite", "math.isinf", "math.isnan",
     "math.isnormal", "math.fpowi",
 ];
 

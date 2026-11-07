@@ -108,7 +108,7 @@ fn for_op(cx: &mut OpConv) {
         .unwrap_or_else(|| cx.intern_type(Type::Index));
     if !matches!(
         cx.type_of(iv_ty),
-        Some(Type::Integer(_)) | Some(Type::Index)
+        Some(Type::Integer(_) | Type::Signed(_) | Type::Unsigned(_)) | Some(Type::Index)
     ) {
         let (at, found) = (cx.at(), cx.type_string(iv_ty));
         cx.error(

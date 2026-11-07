@@ -140,6 +140,11 @@ impl<'e, 'd> Rewriter<'e, 'd> {
         self.m().const_float(v)
     }
 
+    /// The ops that read `v`.
+    pub fn user_ops(&self, v: ValueId) -> Vec<OpId> {
+        self.editor.uses().uses_of(v).iter().map(|site| site.op).collect()
+    }
+
     pub fn has_one_use(&self, v: ValueId) -> bool {
         self.m().has_one_use(v)
     }

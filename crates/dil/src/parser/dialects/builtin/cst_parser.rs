@@ -132,6 +132,12 @@ fn type_params(p: &mut Parser, kind: Params) -> CompletedMarker {
                 Params::Types => {
                     p.ty();
                 }
+                // a bare word is how the type is laid out: `struct<packed, a: i8>`
+                Params::Fields if p.at(Identifier) && (p.nth_at(1, Comma) || p.nth_at(1, RAngle)) => {
+                    let n = p.start();
+                    p.bump_any();
+                    n.complete(p, NodeKind::Name);
+                }
                 Params::Fields => {
                     let f = p.start();
                     let n = p.start();

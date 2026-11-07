@@ -126,6 +126,57 @@ impl Pass for LowerPass {
     }
 }
 
+/// What a backend that runs lowered code takes: the dialects whose ops are final. Everything else is a step on the way
+/// (`tensor` is bufferized, `scf` and `affine` are blocks, `memref` is pointers, `target` and `type` are chosen), so an
+/// op of one of them that is still there means a lowering is missing.
+const FINAL: &[&str] = &["arith", "cf", "func", "ptr", "ub", "math", "vector", "builtin"];
+// (and `struct.*` and `layout.*`: a backend takes structs by value, or runs `flatten-aggregates` first. A union has no
+// backend form, so `union.*` is not final.)
+
+/// `verify-lowered`: after the lowering pipeline, every op is one a backend takes (`E161` otherwise, naming the op).
+#[derive(Clone, Copy, Default)]
+pub struct VerifyLoweredPass;
+
+impl Pass for VerifyLoweredPass {
+    fn name(&self) -> &'static str {
+        "verify-lowered"
+    }
+
+    fn effect(&self) -> Effect {
+        Effect::ReadOnly
+    }
+
+    fn run(&mut self, cx: &mut PassCx<'_>, target: OpId) -> PassResult {
+        let ctx = cx.ctx_shared();
+        let module = cx.module();
+        let (generics, func_name) = (module.keys.generics, module.intern_string("func.func"));
+        // the functions that are code: a generic one is a template, and stays as it is
+        let functions: Vec<OpId> = crate::parser::ir::walk::collect(module, target, false, |op, out| {
+            let generic = matches!(
+                ctx.get_attr(module.op(op).attrs),
+                Some(crate::parser::ir::attr::AttrValue::Dict(items, _)) if items.iter().any(|(k, _)| *k == generics)
+            );
+            if module.op(op).name == func_name && !generic {
+                out.push(op);
+            }
+        });
+        let mut left = 0;
+        for f in functions {
+            for op in ops_under(module, f) {
+                let name = module.get_string(module.op(op).name);
+                let dialect = name.split('.').next().unwrap_or(name);
+                if FINAL.contains(&dialect) || matches!(name, "memref.descriptor" | "memref.from_descriptor") || name.starts_with("struct.") || name.starts_with("layout.") {
+                    continue;
+                }
+                cx.diagnostics().error_at(op, dark_lang_diagnostics::errors::diganostic_error::NoLowering::diag(name, "what a backend takes"));
+                left += 1;
+            }
+        }
+        if left == 0 { Ok(()) } else { Err(PassFailure) }
+    }
+}
+
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -247,6 +298,127 @@ mod tests {
         );
         assert!(ok, "{report}\n{text}");
         assert!(!text.contains("memref.") && text.contains("ptr.atomic_cas") && text.contains("cf.cond_br"), "{text}");
+    }
+
+    #[test]
+    fn affine_loads_stores_and_extremes_become_memref_and_arith_ops() {
+        let (text, report, ok) = lowered(
+            &format!(
+                "{PRELUDE}func.func @f(%m: memref<?xf32> {{mut}}, %i: index, %n: index, %v: f32) -> index {{\n \
+                 %x = affine.load %m, #affine.map<(d0)[s0] -> (d0 + s0)>(%i)[%n] : memref<?xf32>\n \
+                 affine.store %x, %m, #affine.map<(d0) -> (d0 * 2)>(%i) : memref<?xf32>\n \
+                 %lo = affine.min #affine.map<(d0)[s0] -> (d0 + 4, s0)>(%i)[%n]\n \
+                 %hi = affine.max #affine.map<(d0) -> (d0, 0)>(%i)\n \
+                 %r = arith.addi %lo, %hi : index\n func.return %r : index\n}}"
+            ),
+            "lower, verify-structure, verify-types",
+        );
+        assert!(ok, "{report}\n{text}");
+        assert!(!text.contains("affine."), "{text}");
+        assert!(text.contains("ptr.load") && text.contains("ptr.store") && text.contains("arith.minsi") && text.contains("arith.maxsi"), "{text}");
+    }
+
+    #[test]
+    fn an_affine_if_is_a_conditional_branch_and_yields_into_the_block_after() {
+        let (text, report, ok) = lowered(
+            &format!(
+                "{PRELUDE}func.func @f(%i: index, %n: index, %a: f32, %b: f32) -> f32 {{\n \
+                 %r = affine.if #affine.set<(d0)[s0] : (d0 - s0 >= 0, d0 == 0)>(%i)[%n] -> (f32) {{\n affine.yield %a : f32\n }} else {{\n affine.yield %b : f32\n }}\n func.return %r : f32\n}}"
+            ),
+            "lower, verify-structure, verify-types",
+        );
+        assert!(ok, "{report}\n{text}");
+        assert!(!text.contains("affine."), "{text}");
+        assert!(text.contains("cf.cond_br") && text.contains("arith.andi") && text.contains("sge") && text.contains("eq"), "{text}");
+    }
+
+    #[test]
+    fn an_affine_if_with_no_else_and_no_results_skips_its_body() {
+        let (text, report, ok) = lowered(
+            &format!(
+                "{PRELUDE}func.func @f(%m: memref<?xf32> {{mut}}, %i: index, %v: f32) {{\n \
+                 affine.if #affine.set<(d0) : (d0 >= 0)>(%i) {{\n memref.store %v, %m[%i] : memref<?xf32>\n }}\n func.return\n}}"
+            ),
+            "lower, verify-structure, verify-types",
+        );
+        assert!(ok, "{report}\n{text}");
+        assert!(!text.contains("affine.") && text.contains("cf.cond_br"), "{text}");
+    }
+
+    #[test]
+    fn a_map_with_the_wrong_number_of_results_for_the_memref_is_reported() {
+        let c = crate::testing::convert::run(
+            "func.func @f(%m: memref<4x4xf32>, %i: index) -> f32 {\n %x = affine.load %m, #affine.map<(d0) -> (d0)>(%i) : memref<4x4xf32>\n func.return %x : f32\n}",
+        );
+        assert!(c.has_error && c.diagnostics.contains("map results"), "{}", c.diagnostics);
+    }
+
+    #[test]
+    fn the_rest_of_the_affine_ops_lower_too() {
+        let (text, report, ok) = lowered(
+            &format!(
+                "{PRELUDE}func.func @f(%m: memref<?xf32> {{mut}}, %t: memref<1xi32> {{mut}}, %i: index, %n: index, %v: vector<4xf32>) -> index {{\n \
+                 affine.prefetch %m, #affine.map<(d0) -> (d0 + 8)>(%i), read, locality<3>, data : memref<?xf32>\n \
+                 %k = affine.linearize_index [%i, %n] by (3, 4)\n \
+                 %a, %b = affine.delinearize_index %k into (3, 4)\n \
+                 %w = affine.vector_load %m, #affine.map<(d0) -> (d0 * 4)>(%i) : memref<?xf32>, vector<4xf32>\n \
+                 affine.vector_store %w, %m, #affine.map<(d0) -> (d0 * 4)>(%i) : memref<?xf32>, vector<4xf32>\n \
+                 affine.parallel (%p, %q) = (0, %i) to (8, %n) step (1, 2) {{\n affine.yield\n }}\n \
+                 affine.dma_start %m, #affine.map<(d0) -> (d0)>(%i), %m, #affine.map<(d0) -> (d0 + 1)>(%i), %t, #affine.map<() -> (0)>(), %n : memref<?xf32>, memref<?xf32>, memref<1xi32>\n \
+                 affine.dma_wait %t, #affine.map<() -> (0)>(), %n : memref<1xi32>\n \
+                 %r = arith.addi %a, %b : index\n func.return %r : index\n}}"
+            ),
+            "lower, verify-structure, verify-types",
+        );
+        assert!(ok, "{report}\n{text}");
+        assert!(!text.contains("affine."), "{text}");
+        assert!(text.contains("vector.load") && text.contains("vector.store") && text.contains("func.call @memcpy") && text.contains("arith.floordivsi"), "{text}");
+    }
+
+    #[test]
+    fn linearizing_then_delinearizing_gives_the_strides_of_the_basis() {
+        let (text, report, ok) = lowered(
+            &format!("{PRELUDE}func.func @f(%i: index, %j: index) -> index {{\n %k = affine.linearize_index [%i, %j] by (3, 4)\n func.return %k : index\n}}"),
+            "lower, verify-structure, verify-types",
+        );
+        assert!(ok, "{report}\n{text}");
+        // i * 4 + j
+        assert!(text.contains("arith.constant 4") && text.contains("arith.muli") && text.contains("arith.addi"), "{text}");
+    }
+
+    #[test]
+    fn an_affine_parallel_that_reduces_starts_from_the_identity_and_combines_in_a_region() {
+        let (text, report, ok) = lowered(
+            &format!(
+                "{PRELUDE}func.func @f(%m: memref<?xf32> {{borrow}}, %n: index) -> (f32, i32) {{\n \
+                 %s, %c = affine.parallel (%i) = (0) to (%n) reduce (\"addf\", \"maxs\") -> (f32, i32) {{\n \
+                 %x = memref.load %m[%i] : memref<?xf32>\n %k = arith.constant 1 : i32\n affine.yield %x, %k : f32, i32\n }}\n func.return %s, %c : f32, i32\n}}"
+            ),
+            "lower, verify-structure, verify-types",
+        );
+        assert!(ok, "{report}\n{text}");
+        assert!(!text.contains("affine.") && !text.contains("scf."), "{text}");
+        // the starts: 0.0 for the sum, the smallest i32 for the maximum
+        assert!(text.contains("arith.addf") && text.contains("arith.maxsi") && text.contains("-2147483648"), "{text}");
+    }
+
+    #[test]
+    fn an_access_may_say_how_its_address_is_aligned_and_it_goes_through_lowering() {
+        let (text, report, ok) = lowered(
+            &format!("{PRELUDE}func.func @f(%m: memref<?xi8> {{borrow}}, %p: ptr, %i: index) -> i8 {{\n %a = ptr.load %p {{align = 1}} : i32\n %b = memref.load %m[%i] {{align = 1}} : memref<?xi8>\n ptr.store %a, %p {{align = 2}} : i32\n func.return %b : i8\n}}"),
+            "lower, verify-structure, verify-types",
+        );
+        assert!(ok, "{report}\n{text}");
+        assert_eq!(text.matches("{align = 1}").count(), 2, "{text}");
+        assert!(text.contains("{align = 2}"), "{text}");
+    }
+
+    #[test]
+    fn a_bad_alignment_is_reported() {
+        for body in ["%a = ptr.load %p {align = 3} : i32", "%a = ptr.load %p {align = 0} : i32", "%a = ptr.atomic_rmw %v, %p {kind = \"addi\", align = 2} : i32"] {
+            let (_, report, ok) = lowered(&format!("{PRELUDE}func.func @f(%p: ptr, %v: i32) {{\n {body}\n func.return\n}}"), "verify-structure, verify-types");
+            assert!(!ok && report.contains("E186"), "{body}: {report}");
+        }
     }
 
     #[test]

@@ -39,11 +39,11 @@ pub trait IrDialect: std::fmt::Debug + Send + Sync + 'static {
         crate::parser::ir::flags::OpFlags::empty()
     }
 
-    /// The operand `op` is equal to, when its operands make it a no-op (`x + 0` is `x`). Only for an op with one
-    /// result of the operand's type, that has no effect: `gvn` replaces the result by the operand. The dialect
+    /// What `op` is equal to, when its operands decide it: one of them (`x + 0` is `x`) or an integer constant
+    /// (`x - x` is `0`). Only for an op with one result and no effect: `gvn` replaces the result. The dialect
     /// decides what an identity is, because it knows the semantics (`x * 1` is `x` for integers, not for a float
     /// that may be NaN).
-    fn identity(&self, _m: &crate::parser::rewrite::Matchers<'_>, _op: crate::parser::ir::ids::OpId) -> Option<crate::parser::ir::ids::ValueId> {
+    fn identity(&self, _m: &crate::parser::rewrite::Matchers<'_>, _op: crate::parser::ir::ids::OpId) -> Option<Identity> {
         None
     }
 
@@ -123,4 +123,13 @@ pub trait IrDialect: std::fmt::Debug + Send + Sync + 'static {
     fn as_symbol_refs(&self) -> Option<&dyn crate::parser::ir::symbols::SymbolRefs> {
         None
     }
+}
+
+/// What an op with one result is equal to (see `IrDialect::identity`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Identity {
+    /// One of its operands.
+    Operand(crate::parser::ir::ids::ValueId),
+    /// This integer, in the type of the result (a boolean is 0 or 1).
+    Int(i128),
 }

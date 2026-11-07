@@ -20,7 +20,7 @@ use super::AggregateDialect;
 /// The type after the `:`, checked to be an aggregate of `kind`.
 fn aggregate(cx: &mut OpConv, name: &str, kind: AggKind) -> Option<(TypeId, SmallVec<[Field; 3]>)> {
     let ty = cx.colon_type()?;
-    if let Some(Type::Aggregate { kind: k, fields }) = cx.type_of(ty) {
+    if let Some(Type::Aggregate { kind: k, fields, .. }) = cx.type_of(ty) {
         if k == kind {
             return Some((ty, fields));
         }

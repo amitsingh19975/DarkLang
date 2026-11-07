@@ -467,6 +467,27 @@ impl<'m> Editor<'m> {
         });
     }
 
+    /// Gives `to` the name, and the source position, of `from`: a value that stands for another one (a parameter that was
+    /// passed on as it was) reads the same in the output.
+    pub fn copy_name(&mut self, from: ValueId, to: ValueId) {
+        let (name, name_span, loc) = {
+            let v = self.module.value(from);
+            (v.name, v.name_span, v.loc)
+        };
+        let target = self.module.value_mut(to);
+        target.name = name;
+        target.name_span = name_span;
+        target.loc = loc;
+    }
+
+    /// Replaces the parameters a function's body names (`func.func @f(%a: T, …)`): they are the entry block's arguments, in
+    /// order, so a caller that changed those changes this to match. Logs `STRUCTURE`.
+    pub fn set_region_params(&mut self, region: RegionId, params: Vec<crate::parser::ir::op::Param>) {
+        self.module.region_mut(region).params = params;
+        let owner = self.module.region(region).parent;
+        self.log.push(MutationEvent { changes: ChangeSet::STRUCTURE, op: owner });
+    }
+
     /// Gives every value, block argument and function parameter the type `f` makes of its own:
     /// the types of a whole module changed at once (a type conversion). The types in attributes
     /// are the caller's to change (`set_attr`). Logs `TYPES`.

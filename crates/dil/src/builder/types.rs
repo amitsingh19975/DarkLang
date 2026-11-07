@@ -213,7 +213,7 @@ impl Types {
             .enumerate()
             .map(|(i, t)| crate::parser::ir::types::Field { name: self.buf.value_store.string_literals().intern(&i.to_string()), ty: t.0 })
             .collect();
-        self.intern(Type::Aggregate { kind: crate::parser::ir::types::AggKind::Struct, fields })
+        self.intern(Type::Aggregate { kind: crate::parser::ir::types::AggKind::Struct, fields, repr: crate::parser::ir::types::Repr::C })
     }
 
     /// `(i32, f32) -> i64`
@@ -233,7 +233,7 @@ impl Types {
             return TyKind::Other;
         };
         match t {
-            Type::Integer(bits) => TyKind::Int(*bits),
+            Type::Integer(bits) | Type::Signed(bits) | Type::Unsigned(bits) => TyKind::Int(*bits),
             Type::Float(kind) => TyKind::Float(*kind),
             Type::Index => TyKind::Index,
             Type::Vector { elem, dims } => TyKind::Vector {
@@ -257,7 +257,7 @@ impl Types {
                 inputs: sig.inputs.iter().map(|t| wrap(*t)).collect(),
                 outputs: sig.outputs.iter().map(|t| wrap(*t)).collect(),
             },
-            Type::Aggregate { kind, fields } => {
+            Type::Aggregate { kind, fields, .. } => {
                 let fields = fields
                     .iter()
                     .map(|f| {
@@ -359,6 +359,6 @@ impl Builder {
             }
             out.push(Field { name, ty: ty.0 });
         }
-        self.types.intern(Type::Aggregate { kind, fields: out })
+        self.types.intern(Type::Aggregate { kind, fields: out, repr: crate::parser::ir::types::Repr::C })
     }
 }

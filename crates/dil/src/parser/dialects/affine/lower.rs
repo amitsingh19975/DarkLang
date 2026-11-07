@@ -29,26 +29,27 @@ use crate::parser::{
 use super::{AffineExprId, AffineMapId, AffineStore, AffineExpr, AffineBinOp, convert::MAP};
 
 pub(super) fn patterns(set: &mut PatternSet) {
+    super::more::patterns(set);
     set.on("affine.apply").named("affine-apply-to-arith").run(lower_apply);
     set.on("affine.for").named("affine-for-to-scf").run(lower_for);
     set.on("affine.yield").named("affine-yield-to-scf").run(|rw, op| rw.replace_with(op, OpSpec::new("scf.yield")));
 }
 
 /// Makes the ops of one lowering before `anchor`, remembering the constants it made.
-struct Emit<'a, 'e, 'd> {
-    rw: &'a mut Rewriter<'e, 'd>,
-    anchor: OpId,
-    index: crate::parser::ir::ids::TypeId,
+pub(super) struct Emit<'a, 'e, 'd> {
+    pub(super) rw: &'a mut Rewriter<'e, 'd>,
+    pub(super) anchor: OpId,
+    pub(super) index: crate::parser::ir::ids::TypeId,
     constants: Vec<(i64, ValueId)>,
 }
 
 impl Emit<'_, '_, '_> {
-    fn new<'a, 'e, 'd>(rw: &'a mut Rewriter<'e, 'd>, anchor: OpId) -> Emit<'a, 'e, 'd> {
+    pub(super) fn new<'a, 'e, 'd>(rw: &'a mut Rewriter<'e, 'd>, anchor: OpId) -> Emit<'a, 'e, 'd> {
         let index = rw.ctx().intern_type(Type::Index);
         Emit { rw, anchor, index, constants: Vec::new() }
     }
 
-    fn constant(&mut self, n: i64) -> ValueId {
+    pub(super) fn constant(&mut self, n: i64) -> ValueId {
         if let Some(&(_, v)) = self.constants.iter().find(|(c, _)| *c == n) {
             return v;
         }
@@ -61,13 +62,13 @@ impl Emit<'_, '_, '_> {
         value
     }
 
-    fn binary(&mut self, name: &'static str, lhs: ValueId, rhs: ValueId) -> ValueId {
+    pub(super) fn binary(&mut self, name: &'static str, lhs: ValueId, rhs: ValueId) -> ValueId {
         let made = self.rw.create_before(self.anchor, OpSpec::new(name).operands(&[lhs, rhs]).result(self.index));
         self.rw.results(made)[0]
     }
 
     /// The value of `expr`, for dimensions and symbols `operands` (dimensions first).
-    fn expr(&mut self, store: &AffineStore, expr: AffineExprId, operands: &[ValueId], dims: usize) -> ValueId {
+    pub(super) fn expr(&mut self, store: &AffineStore, expr: AffineExprId, operands: &[ValueId], dims: usize) -> ValueId {
         match store.expr(expr).clone() {
             AffineExpr::Const(n) => self.constant(n),
             AffineExpr::Dim(i) => operands[i as usize],

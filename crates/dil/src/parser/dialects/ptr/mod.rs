@@ -12,6 +12,10 @@
 //! ptr.global @t {bytes = 8, constant} = dense<[1.0, 2.0]> : tensor<2xf32>     %a = ptr.global_address @t
 //! ```
 //!
+//! `ptr.load`, `ptr.store` and the atomics take `{align = N}`: the address is a multiple of N bytes (a power of two; 1 for any
+//! address, as when a `u32` is read out of a byte buffer). Without it the address is aligned as the type is. An atomic
+//! access cannot be less aligned than its type (`E186`). A backend that wants the alignment on the access gets it there.
+//!
 //! `ptr` is one type, not a pointer to something: an address says where, not what. The type an op
 //! reads, writes or steps over is written on the op, as every type in dil is. Arithmetic and
 //! comparisons on addresses go through `ptr.to_int`. `ptr` has the trait `type` only.

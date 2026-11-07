@@ -39,10 +39,22 @@ pub(super) fn dump(
         DumpItem::Operation(op) => match module.get_string(op.name) {
             "affine.apply" => apply(w, ctx, module, op),
             "affine.for" => for_loop(w, ctx, module, op),
-            "affine.yield" if op.results.is_empty() && op.operands.is_empty() => {
-                Some(w.write_str("affine.yield"))
-            }
-            _ => None,
+            "affine.yield" if op.results.is_empty() => Some((|| {
+                w.write_str("affine.yield")?;
+                if !op.operands.is_empty() {
+                    w.write_str(" ")?;
+                    w.write_uses(module, &op.operands)?;
+                    w.write_str(" : ")?;
+                    for (i, u) in op.operands.iter().enumerate() {
+                        if i != 0 {
+                            w.write_str(", ")?;
+                        }
+                        w.write_type(ctx, module, module.value(u.value).ty)?;
+                    }
+                }
+                Ok(())
+            })()),
+            _ => super::more::dump(w, ctx, module, op),
         },
         _ => None,
     }

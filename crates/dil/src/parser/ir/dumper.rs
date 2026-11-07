@@ -863,6 +863,8 @@ impl<'a> Writer<'a> {
 
         match ty {
             Type::Integer(bits) => write!(self.output, "i{bits}"),
+            Type::Signed(bits) => write!(self.output, "si{bits}"),
+            Type::Unsigned(bits) => write!(self.output, "ui{bits}"),
             Type::Float(kind) => self.output.write_str(kind.name()),
             Type::Index => self.output.write_str("index"),
             Type::Ptr => self.output.write_str("ptr"),
@@ -882,7 +884,7 @@ impl<'a> Writer<'a> {
                 self.write_shaped(ctx, module, "memref", *elem, dims, *attrs)
             }
             // a struct whose fields are named 0, 1, 2…: written as the tuple it is
-            Type::Aggregate { kind: crate::parser::ir::types::AggKind::Struct, fields }
+            Type::Aggregate { kind: crate::parser::ir::types::AggKind::Struct, fields, repr: crate::parser::ir::types::Repr::C }
                 if !fields.is_empty()
                     && fields.iter().enumerate().all(|(i, f)| module.get_string(f.name) == i.to_string()) =>
             {
@@ -895,8 +897,14 @@ impl<'a> Writer<'a> {
                 }
                 self.output.write_char('>')
             }
-            Type::Aggregate { kind, fields } => {
+            Type::Aggregate { kind, fields, repr } => {
                 write!(self.output, "{}<", kind.name())?;
+                if let Some(word) = repr.keyword() {
+                    self.output.write_str(word)?;
+                    if !fields.is_empty() {
+                        self.output.write_str(", ")?;
+                    }
+                }
                 for (i, f) in fields.iter().enumerate() {
                     if i > 0 {
                         self.output.write_str(", ")?;

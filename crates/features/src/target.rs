@@ -64,6 +64,12 @@ impl TargetSpec {
         self.triple.arch
     }
 
+    /// Whether memory holds a multi-byte integer least significant byte first. (The architecture's default: a bi-endian
+    /// variant such as `aarch64_be` is not told apart.)
+    pub fn is_little_endian(&self) -> bool {
+        self.triple.arch.is_little_endian()
+    }
+
     pub fn pointer_width(&self) -> u32 {
         self.triple.pointer_width()
     }

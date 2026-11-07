@@ -84,7 +84,7 @@ impl Converter<'_> {
                     .enumerate()
                     .map(|(i, ty)| Field { name: self.module.intern_string(&i.to_string()), ty })
                     .collect();
-                self.intern(Type::Aggregate { kind: AggKind::Struct, fields })
+                self.intern(Type::Aggregate { kind: AggKind::Struct, fields, repr: crate::parser::ir::types::Repr::C })
             }
             "struct" | "union" => {
                 let kind = if name == "struct" {
@@ -109,14 +109,27 @@ impl Converter<'_> {
         }
     }
 
-    /// `struct<x: f32, y: T>`: the `Field` children of a `TypeParams` node.
+    /// `struct<x: f32, y: T>`: the `Field` children of a `TypeParams` node. A bare word among them says how it is laid
+    /// out: `struct<packed, a: i8, b: i32>`, `struct<reorder, …>`, or `c` (the default).
     fn aggregate(&mut self, kind: AggKind, params: Option<NodeId>) -> TypeId {
+        use crate::parser::ir::types::Repr;
         let mut fields: SmallVec<[Field; 3]> = SmallVec::new();
+        let mut repr = Repr::C;
         let Some(params) = params else {
-            return self.intern(Type::Aggregate { kind, fields });
+            return self.intern(Type::Aggregate { kind, fields, repr });
         };
         for f in self.child_nodes(params) {
             if self.kind(f) != NodeKind::Field {
+                // a word that is not a field: the layout
+                match self.name_text(f).as_str() {
+                    "c" => repr = Repr::C,
+                    "reorder" => repr = Repr::Reorder,
+                    "packed" => repr = Repr::Packed,
+                    other => {
+                        let at = self.loc(f);
+                        self.unsupported(at, &format!("`{other}` in a {}: the layout is `c`, `reorder` or `packed`", kind.name()));
+                    }
+                }
                 continue;
             }
             let parts = self.child_nodes(f);
@@ -133,7 +146,18 @@ impl Converter<'_> {
             }
             fields.push(Field { name, ty });
         }
-        self.intern(Type::Aggregate { kind, fields })
+        if repr == Repr::Packed {
+            for f in fields.iter().filter(|f| !crate::parser::ir::layout::packable(self.ctx, f.ty) && f.ty != TypeId::POISON) {
+                let at = self.loc(params);
+                self.unsupported(at, &format!("field `{}` in a packed {}: it holds integers, floats, pointers and packed aggregates only", self.module.get_string(f.name), kind.name()));
+            }
+        }
+        let made = self.intern(Type::Aggregate { kind, fields, repr });
+        if repr == Repr::Packed && crate::parser::ir::layout::bit_size(&self.module, self.ctx, made).is_some_and(|bits| bits > 128) {
+            let at = self.loc(params);
+            self.unsupported(at, &format!("a packed {} of more than 128 bits", kind.name()));
+        }
+        made
     }
 
     /// The type children of a `TypeParams` node.
@@ -485,12 +509,18 @@ fn scalar_type(name: &str) -> Option<Type> {
     if let Some(kind) = FloatKind::parse(name) {
         return Some(Type::Float(kind));
     }
-    let digits = name.strip_prefix('i')?;
+    let (digits, make): (&str, fn(u32) -> Type) = if let Some(d) = name.strip_prefix("si") {
+        (d, Type::Signed)
+    } else if let Some(d) = name.strip_prefix("ui") {
+        (d, Type::Unsigned)
+    } else {
+        (name.strip_prefix('i')?, Type::Integer)
+    };
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
     match digits.parse::<u32>() {
-        Ok(bits) if bits > 0 => Some(Type::Integer(bits)),
+        Ok(bits) if bits > 0 => Some(make(bits)),
         _ => None,
     }
 }

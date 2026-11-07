@@ -226,7 +226,7 @@ impl Converter<'_> {
             return;
         };
         let bits = match self.ctx.get_type(ty.base()) {
-            Some(Type::Integer(bits)) => *bits,
+            Some(Type::Integer(bits) | Type::Signed(bits) | Type::Unsigned(bits)) => *bits,
             Some(Type::Index) => 64,
             _ => return,
         };
@@ -493,7 +493,7 @@ impl Converter<'_> {
 
         let elem_ty = self.ctx.get_type(elem.base()).cloned();
         let data = match elem_ty {
-            Some(Type::Integer(bits)) if bits <= 64 => {
+            Some(Type::Integer(bits) | Type::Signed(bits) | Type::Unsigned(bits)) if bits <= 64 => {
                 self.dense_ints(&scalars, bits, count, was_list, at)
             }
             Some(Type::Index) => self.dense_ints(&scalars, 64, count, was_list, at),

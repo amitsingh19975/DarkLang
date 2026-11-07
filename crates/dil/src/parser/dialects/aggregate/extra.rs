@@ -80,7 +80,7 @@ pub(super) fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> ConvertResult {
     match name {
         "struct.unpack" => {
             let Some(ty) = cx.colon_type() else { return ConvertResult::Success };
-            let Some(Type::Aggregate { kind: crate::parser::ir::types::AggKind::Struct, fields }) = cx.type_of(ty) else {
+            let Some(Type::Aggregate { kind: crate::parser::ir::types::AggKind::Struct, fields, .. }) = cx.type_of(ty) else {
                 let (at, found) = (cx.at(), cx.type_string(ty));
                 cx.error(at, TypeMismatch::diag("the operand", name, &found, "a struct type"));
                 cx.results(&[TypeId::POISON]);

@@ -24,8 +24,13 @@ use dark_lang_common::value_store::StringLiteralId;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Type {
-    /// `iN`. There is no signed or unsigned integer: that depends on the operation applied.
+    /// `iN`: a signless integer. Whether it is signed is up to the operation (`divsi`, `divui`), as in MLIR.
     Integer(u32),
+    /// `siN`: an integer that is signed. The sign-sensitive operations (`divsi`, `shrsi`, `extsi`, `cmpi slt`, …) take it
+    /// and refuse an unsigned one; the others do not care. `arith.bitcast` turns it into `iN` or `uiN`.
+    Signed(u32),
+    /// `uiN`: an integer that is unsigned (`divui`, `shrui`, `extui`, `cmpi ult`, …).
+    Unsigned(u32),
     Float(FloatKind),
     /// Target-sized integer; its width is chosen by the `target` preprocessor.
     Index,
@@ -60,6 +65,8 @@ pub enum Type {
     Aggregate {
         kind: AggKind,
         fields: SmallVec<[Field; 3]>,
+        /// How it is laid out in memory (see [`Repr`]).
+        repr: Repr,
     },
     /// `(A, B) -> (C)`
     Func(TypeSig),
@@ -103,6 +110,31 @@ impl AggKind {
     }
 }
 
+/// How an aggregate is laid out in memory: the language decides, per type, as C's `repr` and `packed` do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Repr {
+    /// The fields in the order they are declared, each at a multiple of its alignment: what C does. The default.
+    #[default]
+    C,
+    /// The fields placed by decreasing alignment, so no padding lies between them: the smallest the struct can be, at
+    /// the cost of an offset that is not the order of the declaration. For a struct no C code sees.
+    Reorder,
+    /// As Zig's `packed struct`: one integer of as many bits as the fields hold, the first field in its least significant
+    /// bits, whatever the target (so a field of 3 bits and one of 5 make a byte). It holds integers, floats, pointers
+    /// and other packed aggregates only. In memory the integer is stored as the target stores any integer.
+    Packed,
+}
+
+impl Repr {
+    pub fn keyword(self) -> Option<&'static str> {
+        match self {
+            Repr::C => None,
+            Repr::Reorder => Some("reorder"),
+            Repr::Packed => Some("packed"),
+        }
+    }
+}
+
 /// A named field of an aggregate type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Field {
@@ -111,6 +143,19 @@ pub struct Field {
 }
 
 impl Type {
+    /// The width of an integer of any signedness.
+    pub fn int_bits(&self) -> Option<u32> {
+        match self {
+            Type::Integer(n) | Type::Signed(n) | Type::Unsigned(n) => Some(*n),
+            _ => None,
+        }
+    }
+
+    /// Whether this is an integer of any signedness (not `index`).
+    pub fn is_int(&self) -> bool {
+        self.int_bits().is_some()
+    }
+
     /// The index of the field called `name` in an aggregate.
     pub fn field_index(&self, module: &super::module::Module, name: &str) -> Option<usize> {
         let Type::Aggregate { fields, .. } = self else {
@@ -338,11 +383,11 @@ pub fn unify(ctx: &Context, pattern: TypeId, actual: TypeId, bindings: &mut Bind
             Type::Aggregate {
                 kind: pk,
                 fields: pf,
-            },
+.. },
             Type::Aggregate {
                 kind: ak,
                 fields: af,
-            },
+.. },
         ) => {
             pk == ak
                 && pf.len() == af.len()
@@ -538,7 +583,7 @@ impl Subst<'_> {
                 memref: *memref,
                 elem: self.ty(*elem),
             },
-            Type::Aggregate { kind, fields } => Type::Aggregate {
+            Type::Aggregate { kind, fields, repr } => Type::Aggregate {
                 kind: *kind,
                 fields: fields
                     .iter()
@@ -547,6 +592,7 @@ impl Subst<'_> {
                         ty: self.ty(f.ty),
                     })
                     .collect(),
+                repr: *repr,
             },
             Type::Func(sig) => Type::Func(TypeSig {
                 inputs: sig.inputs.iter().map(|t| self.ty(*t)).collect(),
@@ -629,6 +675,7 @@ mod tests {
                 .enumerate()
                 .map(|(i, t)| Field { name: store.string_literals().intern(&i.to_string()), ty: *t })
                 .collect(),
+            repr: Repr::C,
         })
     }
 

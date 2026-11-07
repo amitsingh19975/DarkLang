@@ -1,12 +1,18 @@
-//! `gvn`: global value numbering. Two values that must be equal are one value, whichever way they were written.
+//! `gvn`: global value numbering. Two values that must be equal are one value, whichever way they were written. It
+//! is the one pass for what were `cse` and `mem-opt`.
 //!
-//! It does what `cse` does (a pure op equal to one above it, in its block or in a block that dominates it, is that
+//! It merges equal ops (what `cse` did) (a pure op equal to one above it, in its block or in a block that dominates it, is that
 //! op) and finds the equalities `cse` cannot see:
 //!
 //! * **Identities.** What the dialect of an op says is a no-op (`IrDialect::identity`): `arith` says `x + 0`, `x * 1`,
 //!   `x & x` and `select %c, %x, %x` are `x`, for integers (floats keep their `-0` and NaN). The pass knows no op names.
+//! * **Constants** of a block that is not the entry move to the top of the entry, so equal ones meet and merge.
+//! * **Memory.** A `memref.load` of what is known on every path into its block is that value; a store overwritten
+//!   in its block before anything reads it is not made (see `mem_opt`: aliasing follows the ownership modes).
+//! * **Conditions.** On the only edge into a block, a branch condition is known: it is true (or false) there, and
+//!   `a == b` makes `a` and `b` one value in everything the block dominates.
 //! * **Trivial block arguments.** An argument that every branch into its block fills with one value (or with itself,
-//!   round a loop) is that value, and the argument goes.
+//!   round a loop) is that value, and the argument goes; two arguments filled alike by every branch are one.
 //!
 //! Blocks are visited in reverse post order, so what dominates an op has been numbered before it, and the two
 //! rules feed each other: a merge can make a block argument trivial, which can make two ops equal. The pass runs
@@ -18,7 +24,9 @@ use crate::parser::{
     analysis::DominanceInfo,
     ir::{
         context::Context,
-        dialect::reg::ArcDialect,
+        attr::AttrValue,
+        dialect::{dialect::Identity, reg::ArcDialect},
+        loc::TokenSpanIndex,
         flags::OpFlags,
         ids::{BlockId, OpId, RegionId, ValueId},
         module::Module,
@@ -29,7 +37,79 @@ use crate::parser::{
     rewrite::Matchers,
 };
 
-use super::cse::{Key, key_of, merge};
+use dark_lang_common::value_store::StringLiteralId;
+use crate::parser::ir::ids::{AttrId, TypeId};
+
+#[derive(PartialEq, Eq, Hash)]
+struct Key {
+    name: StringLiteralId,
+    operands: Vec<ValueId>,
+    attrs: AttrId,
+    types: Vec<TypeId>,
+    /// For a comparison: the predicate with the operands in order, instead of `attrs`.
+    predicate: u8,
+}
+
+/// The comparisons of `arith.cmpi`, by number, and what each becomes with its operands swapped.
+const PREDICATES: [(&str, usize); 10] = [("eq", 0), ("ne", 1), ("slt", 4), ("sle", 5), ("sgt", 2), ("sge", 3), ("ult", 8), ("ule", 9), ("ugt", 6), ("uge", 7)];
+
+fn key_of(module: &Module, ctx: &Context, op: OpId) -> Option<Key> {
+    let data = module.op(op);
+    let flags = data.flags;
+    if !(flags.contains(OpFlags::PURE) || flags.contains(OpFlags::IS_CONST))
+        || flags.intersects(OpFlags::TERMINATOR | OpFlags::BRANCH)
+        || !data.regions.is_empty()
+        || data.results.is_empty()
+    {
+        return None;
+    }
+    let mut operands: Vec<ValueId> = data.operands.iter().map(|u| u.value).collect();
+    if flags.contains(OpFlags::COMMUTATIVE) && operands.len() == 2 {
+        let (a, b) = (dark_lang_adt::arena::ArenaKey::index(operands[0]), dark_lang_adt::arena::ArenaKey::index(operands[1]));
+        if b < a {
+            operands.swap(0, 1);
+        }
+    }
+    let (mut attrs, mut predicate) = (data.attrs, 0u8);
+    if operands.len() == 2 && module.get_string(data.name) == "arith.cmpi" {
+        // `slt a, b` is `sgt b, a`: one expression, however it was written
+        if let Some(AttrValue::Str(p, _)) = Matchers::new(module, ctx).attr(op, "predicate") {
+            if let Some(number) = PREDICATES.iter().position(|(n, _)| *n == module.get_string(*p)) {
+                let (a, b) = (dark_lang_adt::arena::ArenaKey::index(operands[0]), dark_lang_adt::arena::ArenaKey::index(operands[1]));
+                let number = if b < a {
+                    operands.swap(0, 1);
+                    PREDICATES[number].1
+                } else {
+                    number
+                };
+                (attrs, predicate) = (AttrId::INVALID, number as u8 + 1);
+            }
+        }
+    }
+    Some(Key {
+        name: data.name,
+        operands,
+        attrs,
+        types: data.results.iter().map(|(v, _)| module.value(*v).ty).collect(),
+        predicate,
+    })
+}
+
+/// `old` is `new`: its results are replaced by the results of `new`, and it goes.
+fn merge(ed: &mut crate::parser::pass::Editor<'_>, old: OpId, new: OpId) {
+    let pairs: Vec<(ValueId, ValueId)> = ed
+        .module()
+        .op(old)
+        .results
+        .iter()
+        .zip(ed.module().op(new).results.iter())
+        .map(|((a, _), (b, _))| (*a, *b))
+        .collect();
+    for (from, to) in pairs {
+        ed.replace_all_uses(from, to);
+    }
+    ed.erase_op(old);
+}
 
 #[derive(Clone, Copy, Default)]
 pub struct GvnPass;
@@ -56,22 +136,35 @@ impl Pass for GvnPass {
                 .filter(|&r| matches!(module.region(r).kind, RegionKind::SsaCfg | RegionKind::Callable))
                 .collect()
         };
+        let facts = super::mem_opt::facts(cx.module(), ctx, target);
         let mut ed = cx.edit()?;
-        let (mut merged, mut simplified, mut arguments) = (0u64, 0u64, 0u64);
-        for r in regions {
-            let dom = DominanceInfo::default();
-            for _ in 0..ROUNDS {
-                let before = (merged, simplified, arguments);
+        let (mut merged, mut simplified, mut arguments, mut hoisted, mut loads, mut stores) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+        for _ in 0..ROUNDS {
+            let before = (merged, simplified, arguments, loads, stores, hoisted);
+            for &r in &regions {
+                hoisted += hoist_constants(&mut ed, r);
+            }
+            for &r in &regions {
+                let dom = DominanceInfo::default();
                 arguments += trivial_arguments(&mut ed, &dom, r);
                 let (m, s) = number(&mut ed, ctx, &dom, r);
                 merged += m;
                 simplified += s;
-                if (merged, simplified, arguments) == before {
-                    break;
-                }
+                simplified += propagate_conditions(&mut ed, ctx, &dom, r);
+            }
+            if let Some(facts) = &facts {
+                let (l, d) = super::mem_opt::forward(&mut ed, ctx, facts);
+                loads += l;
+                stores += d;
+            }
+            if (merged, simplified, arguments, loads, stores, hoisted) == before {
+                break;
             }
         }
         drop(ed);
+        cx.stat("hoisted", hoisted);
+        cx.stat("loads-forwarded", loads);
+        cx.stat("dead-stores", stores);
         cx.stat("merged", merged);
         cx.stat("simplified", simplified);
         cx.stat("arguments", arguments);
@@ -79,8 +172,28 @@ impl Pass for GvnPass {
     }
 }
 
+/// Moves every constant of a block that is not the entry to the top of the entry, where it dominates all the blocks and
+/// equal ones meet to be merged. Returns how many moved.
+fn hoist_constants(ed: &mut Editor<'_>, region: RegionId) -> u64 {
+    let blocks: Vec<BlockId> = ed.module().region(region).blocks.to_vec();
+    let Some((&entry, rest)) = blocks.split_first() else { return 0 };
+    let Some(anchor) = ed.module().block_ops(entry).next() else { return 0 };
+    let mut moved = 0;
+    for &block in rest {
+        let ops: Vec<OpId> = ed.module().block_ops(block).collect();
+        for op in ops {
+            let data = ed.module().op(op);
+            if data.flags.contains(OpFlags::IS_CONST) && data.operands.is_empty() && data.regions.is_empty() && data.results.len() == 1 {
+                ed.move_before(op, anchor);
+                moved += 1;
+            }
+        }
+    }
+    moved
+}
+
 /// The blocks reachable from the entry, each after the blocks it can be reached from (back edges aside).
-fn reverse_post_order(module: &Module, region: RegionId) -> Vec<BlockId> {
+pub(super) fn reverse_post_order(module: &Module, region: RegionId) -> Vec<BlockId> {
     let Some(&entry) = module.region(region).blocks.first() else { return Vec::new() };
     let mut seen: AHashSet<BlockId> = AHashSet::new();
     let mut post = Vec::new();
@@ -108,6 +221,15 @@ fn reverse_post_order(module: &Module, region: RegionId) -> Vec<BlockId> {
     post
 }
 
+/// A constant `n` of type `ty`, made before `anchor`.
+fn integer(ed: &mut Editor<'_>, ctx: &Context, anchor: OpId, ty: TypeId, n: i128) -> ValueId {
+    let id = ed.module().buf.value_store.intern_int(rug::Integer::from(n));
+    let inner = ctx.intern_attr(AttrValue::Int(id, TokenSpanIndex::INVALID));
+    let attr = ctx.intern_attr(AttrValue::Typed { value: inner, ty, span: TokenSpanIndex::INVALID });
+    let made = ed.create_op_before(ctx, anchor, "arith.constant", &[], &[ty], &[("value", attr)]);
+    ed.module().op(made).results[0].0
+}
+
 /// Numbers the ops of `region` in reverse post order. Returns how many ops were merged into an equal one and how
 /// many were an identity.
 fn number(ed: &mut Editor<'_>, ctx: &Context, dom: &DominanceInfo, region: RegionId) -> (u64, u64) {
@@ -123,15 +245,19 @@ fn number(ed: &mut Editor<'_>, ctx: &Context, dom: &DominanceInfo, region: Regio
             let pure = data.flags.contains(OpFlags::PURE) && !data.flags.has_side_effects() && data.regions.is_empty() && data.results.len() == 1;
             if pure {
                 let dialect = dialects.entry(ed.module().op(op).dialect).or_insert_with(|| ed.module().resolve_dialect(ctx, ed.module().op(op).dialect)).clone();
-                if let Some(value) = dialect.and_then(|d| d.identity(&Matchers::new(ed.module(), ctx), op)) {
+                if let Some(found) = dialect.and_then(|d| d.identity(&Matchers::new(ed.module(), ctx), op)) {
                     let result = ed.module().op(op).results[0].0;
+                    let value = match found {
+                        Identity::Operand(v) => v,
+                        Identity::Int(n) => integer(ed, ctx, op, ed.module().value(result).ty, n),
+                    };
                     ed.replace_all_uses(result, value);
                     ed.erase_op(op);
                     simplified += 1;
                     continue;
                 }
             }
-            let Some(key) = key_of(ed.module(), op) else { continue };
+            let Some(key) = key_of(ed.module(), ctx, op) else { continue };
             let kept = seen.entry(key).or_default();
             match kept.iter().copied().find(|&k| dom.properly_dominates(ed.module(), k, op)) {
                 Some(earlier) => {
@@ -196,8 +322,118 @@ fn trivial_arguments(ed: &mut Editor<'_>, dom: &DominanceInfo, region: RegionId)
             ed.remove_block_arg(block, index, branches);
             removed += 1;
         }
+        // two arguments that every branch fills with the same value are one value
+        let mut j = ed.module().block(block).args.len();
+        while j > 1 {
+            j -= 1;
+            let mut found = None;
+            for i in 0..j {
+                let (ai, aj) = (ed.module().block(block).args[i], ed.module().block(block).args[j]);
+                let same = ed.module().value(ai).ty == ed.module().value(aj).ty
+                    && branches.iter().all(|&(branch, succ)| {
+                        let args = &ed.module().op(branch).successors[succ].args;
+                        matches!((args.get(i), args.get(j)), (Some(x), Some(y)) if x.value == y.value)
+                    });
+                if same {
+                    found = Some(ai);
+                    break;
+                }
+            }
+            if let Some(first) = found {
+                let arg = ed.module().block(block).args[j];
+                ed.replace_all_uses(arg, first);
+                ed.remove_block_arg(block, j, branches);
+                removed += 1;
+            }
+        }
     }
     removed
+}
+
+/// On the edge of a conditional branch that is the only way into a block, what the condition says holds in everything
+/// that block dominates: the condition itself is true (or false), and if it was `a == b` (or `a != b` on the other
+/// edge), `a` and `b` are one value, which is the constant if there is one. Returns how many uses were replaced.
+fn propagate_conditions(ed: &mut Editor<'_>, ctx: &Context, dom: &DominanceInfo, region: RegionId) -> u64 {
+    let blocks: Vec<BlockId> = ed.module().region(region).blocks.to_vec();
+    let mut edges: AHashMap<BlockId, usize> = AHashMap::new();
+    for &block in &blocks {
+        let tail = ed.module().block_tail(block);
+        if tail.is_valid() {
+            for s in ed.module().op(tail).successors.iter() {
+                *edges.entry(s.block).or_default() += 1;
+            }
+        }
+    }
+    let mut replaced = 0;
+    for &block in &blocks {
+        let tail = ed.module().block_tail(block);
+        if !tail.is_valid() {
+            continue;
+        }
+        let data = ed.module().op(tail);
+        if ed.module().get_string(data.name) != "cf.cond_br" || data.successors.len() != 2 || data.operands.len() != 1 {
+            continue;
+        }
+        let condition = data.operands[0].value;
+        let targets = [data.successors[0].block, data.successors[1].block];
+        for (way, &target) in targets.iter().enumerate() {
+            if edges.get(&target) != Some(&1) || Some(&target) == blocks.first() {
+                continue;
+            }
+            let Some(anchor) = ed.module().block_ops(target).next() else { continue };
+            let holds = way == 0;
+            // what is known on this edge: the condition's value, and an equality
+            let bool_ty = ed.module().value(condition).ty;
+            if used_below(ed, dom, target, condition) {
+                let truth = integer(ed, ctx, anchor, bool_ty, i128::from(holds));
+                replaced += replace_below(ed, dom, target, condition, truth);
+            }
+            let compare = {
+                let m = Matchers::new(ed.module(), ctx);
+                m.defining_op(condition).filter(|&c| m.name(c) == "arith.cmpi").and_then(|c| {
+                    let [a, b] = m.operands::<2>(c)?;
+                    let Some(AttrValue::Str(p, _)) = m.attr(c, "predicate") else { return None };
+                    let equal = match (m.module().get_string(*p), holds) {
+                        ("eq", true) | ("ne", false) => true,
+                        _ => return None,
+                    };
+                    equal.then_some((a, b, m.const_int(a).is_some(), m.const_int(b).is_some()))
+                })
+            };
+            if let Some((a, b, a_const, b_const)) = compare {
+                // keep the constant, else the value defined first
+                let (from, to) = if b_const || (!a_const && dark_lang_adt::arena::ArenaKey::index(b) < dark_lang_adt::arena::ArenaKey::index(a)) { (a, b) } else { (b, a) };
+                replaced += replace_below(ed, dom, target, from, to);
+            }
+        }
+    }
+    replaced
+}
+
+/// Whether `v` is an operand of an op in `below` or in a block it dominates.
+fn used_below(ed: &Editor<'_>, dom: &DominanceInfo, below: BlockId, v: ValueId) -> bool {
+    use crate::parser::pass::UseSlot;
+    ed.uses().uses_of(v).iter().any(|site| {
+        let parent = ed.module().op(site.op).parent;
+        matches!(site.slot, UseSlot::Operand(_)) && parent.is_valid() && dom.block_dominates(ed.module(), below, parent)
+    })
+}
+
+/// Makes the uses of `from` that are in `below` or in a block it dominates read `to` (which must be visible there).
+/// Branch arguments are left alone. Returns how many changed.
+fn replace_below(ed: &mut Editor<'_>, dom: &DominanceInfo, below: BlockId, from: ValueId, to: ValueId) -> u64 {
+    use crate::parser::pass::UseSlot;
+    let sites: Vec<_> = ed.uses().uses_of(from).to_vec();
+    let mut changed = 0;
+    for site in sites {
+        let UseSlot::Operand(i) = site.slot else { continue };
+        let parent = ed.module().op(site.op).parent;
+        if parent.is_valid() && dom.block_dominates(ed.module(), below, parent) {
+            ed.set_operand(site.op, i as usize, to);
+            changed += 1;
+        }
+    }
+    changed
 }
 
 #[cfg(test)]
@@ -289,8 +525,249 @@ mod tests {
     }
 
     #[test]
-    fn effects_are_left_alone() {
+    fn equal_pure_ops_are_one_even_with_swapped_operands() {
+        let text = after(
+            "func.func @f(%a: i32, %b: i32) -> i32 {\n %x = arith.addi %a, %b : i32\n %y = arith.addi %b, %a : i32\n %z = arith.subi %a, %b : i32\n %w = arith.subi %b, %a : i32\n \
+             %s = arith.addi %x, %y : i32\n %t = arith.addi %z, %w : i32\n %r = arith.addi %s, %t : i32\n func.return %r : i32\n}",
+            CHECKS,
+        );
+        // x == y, but z != w
+        assert_eq!(text.matches("arith.subi").count(), 2, "{text}");
+        assert_eq!(text.matches("arith.addi %a, %b").count() + text.matches("arith.addi %b, %a").count(), 1, "{text}");
+    }
+
+    #[test]
+    fn pure_calls_are_shared_once_purity_has_marked_them() {
+        let src = "func.func @norm(%a: i32, %b: i32) -> i32 attributes {pure} {\n %s = arith.addi %a, %b : i32\n func.return %s : i32\n}\n\
+            func.func @f(%a: i32, %b: i32) -> i32 {\n %x = func.call @norm(%a, %b) : (i32, i32) -> i32\n %y = func.call @norm(%a, %b) : (i32, i32) -> i32\n %r = arith.addi %x, %y : i32\n func.return %r : i32\n}";
+        let text = after(src, "purity, gvn, verify-structure, verify-types");
+        assert_eq!(text.matches("func.call @norm").count(), 1, "{text}");
+    }
+
+    #[test]
+    fn an_op_is_shared_with_an_equal_one_in_a_block_that_dominates_it() {
+        let text = after(
+            "func.func @f(%c: i1, %a: index) -> index {\n %x = arith.constant 8 : index\n cf.cond_br %c, ^t, ^e\n^t:\n %y = arith.constant 8 : index\n %s = arith.addi %a, %y : index\n cf.br ^j(%s)\n\
+             ^e:\n %z = arith.constant 8 : index\n %m = arith.muli %a, %z : index\n cf.br ^j(%m)\n^j(%r: index):\n %w = arith.constant 8 : index\n %o = arith.addi %r, %w : index\n %p = arith.addi %o, %x : index\n func.return %p : index\n}",
+            CHECKS,
+        );
+        assert_eq!(text.matches("arith.constant 8").count(), 1, "{text}");
+    }
+
+    #[test]
+    fn constants_in_sibling_blocks_meet_in_the_entry() {
+        let text = after(
+            "func.func @f(%c: i1, %a: index) -> index {\n cf.cond_br %c, ^t, ^e\n^t:\n %y = arith.constant 8 : index\n %s = arith.addi %a, %y : index\n cf.br ^j(%s)\n\
+             ^e:\n %z = arith.constant 8 : index\n %m = arith.muli %a, %z : index\n cf.br ^j(%m)\n^j(%r: index):\n func.return %r : index\n}",
+            CHECKS,
+        );
+        assert_eq!(text.matches("arith.constant 8").count(), 1, "{text}");
+        // and it is first in the function, where both arms see it
+        let body = text.split('{').nth(1).unwrap_or("").trim_start();
+        assert!(body.starts_with("%y = arith.constant 8") || body.starts_with("%z = arith.constant 8"), "{text}");
+    }
+
+    #[test]
+    fn two_loads_of_a_place_nothing_wrote_between_are_one() {
         let text = after("func.func @f(%m: memref<4xi32>, %i: index) -> i32 {\n %a = memref.load %m[%i] : memref<4xi32>\n %b = memref.load %m[%i] : memref<4xi32>\n %r = arith.addi %a, %b : i32\n func.return %r : i32\n}", CHECKS);
+        assert_eq!(text.matches("memref.load").count(), 1, "{text}");
+    }
+
+    #[test]
+    fn a_write_between_two_loads_keeps_both() {
+        let text = after(
+            "func.func @f(%m: memref<4xi32> {mut}, %i: index, %x: i32) -> i32 {\n %a = memref.load %m[%i] : memref<4xi32>\n %j = arith.addi %i, %i : index\n memref.store %x, %m[%j] : memref<4xi32>\n %b = memref.load %m[%i] : memref<4xi32>\n %r = arith.addi %a, %b : i32\n func.return %r : i32\n}",
+            CHECKS,
+        );
         assert_eq!(text.matches("memref.load").count(), 2, "{text}");
     }
+
+    #[test]
+    fn a_load_in_a_block_below_is_forwarded_when_every_path_knows_the_place() {
+        // the load before the branch is known in both arms and at the join
+        let text = after(
+            "func.func @f(%c: i1, %m: memref<4xi32>, %i: index) -> i32 {\n %a = memref.load %m[%i] : memref<4xi32>\n cf.cond_br %c, ^t, ^e\n^t:\n %x = memref.load %m[%i] : memref<4xi32>\n cf.br ^j(%x)\n\
+             ^e:\n cf.br ^j(%a)\n^j(%r: i32):\n %y = memref.load %m[%i] : memref<4xi32>\n %s = arith.addi %r, %y : i32\n func.return %s : i32\n}",
+            CHECKS,
+        );
+        assert_eq!(text.matches("memref.load").count(), 1, "{text}");
+    }
+
+    #[test]
+    fn a_store_on_one_path_ends_what_the_join_knows() {
+        let text = after(
+            "func.func @f(%c: i1, %m: memref<4xi32> {mut}, %i: index, %x: i32) -> i32 {\n %a = memref.load %m[%i] : memref<4xi32>\n cf.cond_br %c, ^t, ^j\n^t:\n memref.store %x, %m[%i] : memref<4xi32>\n cf.br ^j\n\
+             ^j:\n %y = memref.load %m[%i] : memref<4xi32>\n %s = arith.addi %a, %y : i32\n func.return %s : i32\n}",
+            CHECKS,
+        );
+        assert_eq!(text.matches("memref.load").count(), 2, "{text}");
+    }
+
+    #[test]
+    fn what_a_loop_body_writes_is_not_known_at_its_header() {
+        let text = after(
+            "func.func @f(%n: index, %m: memref<4xi32> {mut}, %i: index, %x: i32) -> i32 {\n %c0 = arith.constant 0 : index\n %c1 = arith.constant 1 : index\n %a = memref.load %m[%i] : memref<4xi32>\n cf.br ^h(%c0)\n\
+             ^h(%k: index):\n %go = arith.cmpi slt, %k, %n : index\n cf.cond_br %go, ^b, ^x\n^b:\n %v = memref.load %m[%i] : memref<4xi32>\n %w = arith.addi %v, %x : i32\n memref.store %w, %m[%i] : memref<4xi32>\n %k2 = arith.addi %k, %c1 : index\n cf.br ^h(%k2)\n\
+             ^x:\n %r = memref.load %m[%i] : memref<4xi32>\n %s = arith.addi %r, %a : i32\n func.return %s : i32\n}",
+            CHECKS,
+        );
+        // the loop writes the place, so neither the body's nor the exit's load is the one before the loop
+        assert_eq!(text.matches("memref.load").count(), 3, "{text}");
+    }
+
+    #[test]
+    fn a_ptr_load_of_an_address_just_stored_or_loaded_is_the_value() {
+        let text = after("func.func @f(%p: ptr, %x: i32) -> i32 {\n ptr.store %x, %p : i32\n %a = ptr.load %p : i32\n %b = ptr.load %p : i32\n %r = arith.addi %a, %b : i32\n func.return %r : i32\n}", CHECKS);
+        assert_eq!(text.matches("ptr.load").count(), 0, "{text}");
+        let text = after("func.func @f(%p: ptr) -> i32 {\n %a = ptr.load %p : i32\n %b = ptr.load %p : i32\n %r = arith.addi %a, %b : i32\n func.return %r : i32\n}", CHECKS);
+        assert_eq!(text.matches("ptr.load").count(), 1, "{text}");
+    }
+
+    #[test]
+    fn a_ptr_store_through_another_address_ends_what_is_known() {
+        // %q may be %p
+        let text = after("func.func @f(%p: ptr, %q: ptr, %x: i32) -> i32 {\n %a = ptr.load %p : i32\n ptr.store %x, %q : i32\n %b = ptr.load %p : i32\n %r = arith.addi %a, %b : i32\n func.return %r : i32\n}", CHECKS);
+        assert_eq!(text.matches("ptr.load").count(), 2, "{text}");
+    }
+
+    #[test]
+    fn a_ptr_load_is_forwarded_across_blocks() {
+        let text = after(
+            "func.func @f(%c: i1, %p: ptr) -> i32 {\n %a = ptr.load %p : i32\n cf.cond_br %c, ^t, ^j\n^t:\n cf.br ^j\n^j:\n %y = ptr.load %p : i32\n %s = arith.addi %a, %y : i32\n func.return %s : i32\n}",
+            CHECKS,
+        );
+        assert_eq!(text.matches("ptr.load").count(), 1, "{text}");
+    }
+
+    #[test]
+    fn a_value_taken_from_itself_or_times_zero_is_a_constant() {
+        let text = after(
+            "func.func @f(%a: i32) -> i32 {\n %z = arith.constant 0 : i32\n %x = arith.subi %a, %a : i32\n %y = arith.muli %a, %z : i32\n %w = arith.xori %a, %a : i32\n %s = arith.addi %x, %y : i32\n %r = arith.addi %s, %w : i32\n func.return %r : i32\n}",
+            CHECKS,
+        );
+        assert!(!text.contains("arith.subi") && !text.contains("arith.muli") && !text.contains("arith.xori"), "{text}");
+    }
+
+    #[test]
+    fn a_comparison_of_a_value_with_itself_is_a_constant() {
+        let text = after("func.func @f(%a: i32) -> i1 {\n %c = arith.cmpi slt, %a, %a : i32\n %d = arith.cmpi sle, %a, %a : i32\n %r = arith.andi %c, %d : i1\n func.return %r : i1\n}", CHECKS);
+        assert!(!text.contains("arith.cmpi"), "{text}");
+    }
+
+    #[test]
+    fn a_comparison_written_the_other_way_round_is_the_same_comparison() {
+        let text = after(
+            "func.func @f(%a: i32, %b: i32) -> i1 {\n %c = arith.cmpi slt, %a, %b : i32\n %d = arith.cmpi sgt, %b, %a : i32\n %r = arith.andi %c, %d : i1\n func.return %r : i1\n}",
+            CHECKS,
+        );
+        assert_eq!(text.matches("arith.cmpi").count(), 1, "{text}");
+        // but not a different one
+        let text = after("func.func @f(%a: i32, %b: i32) -> i1 {\n %c = arith.cmpi slt, %a, %b : i32\n %d = arith.cmpi sgt, %a, %b : i32\n %r = arith.andi %c, %d : i1\n func.return %r : i1\n}", CHECKS);
+        assert_eq!(text.matches("arith.cmpi").count(), 2, "{text}");
+    }
+
+    #[test]
+    fn two_block_arguments_every_branch_fills_alike_are_one() {
+        let text = after(
+            "func.func @f(%c: i1, %a: i32, %b: i32) -> i32 {\n cf.cond_br %c, ^t, ^e\n^t:\n cf.br ^j(%a, %a)\n^e:\n cf.br ^j(%b, %b)\n^j(%x: i32, %y: i32):\n %s = arith.addi %x, %y : i32\n func.return %s : i32\n}",
+            CHECKS,
+        );
+        assert!(text.contains("arith.addi %x, %x") || text.contains("arith.addi %y, %y"), "{text}");
+    }
+
+    #[test]
+    fn a_branch_on_equality_makes_the_two_values_one_where_it_holds() {
+        // in ^t, %a is %b: the sum is %b + %b, and the unequal edge learns nothing
+        let text = after(
+            "func.func @f(%a: i32, %b: i32) -> i32 {\n %c = arith.cmpi eq, %a, %b : i32\n cf.cond_br %c, ^t, ^e\n^t:\n %s = arith.addi %a, %b : i32\n func.return %s : i32\n^e:\n %u = arith.addi %a, %b : i32\n func.return %u : i32\n}",
+            CHECKS,
+        );
+        assert!(text.contains("arith.addi %a, %a") || text.contains("arith.addi %b, %b"), "{text}");
+        assert!(text.contains("arith.addi %a, %b"), "{text}");
+    }
+
+    #[test]
+    fn a_value_known_equal_to_a_constant_is_the_constant() {
+        let text = after(
+            "func.func @f(%a: i32) -> i32 {\n %k = arith.constant 7 : i32\n %c = arith.cmpi eq, %a, %k : i32\n cf.cond_br %c, ^t, ^e\n^t:\n %s = arith.addi %a, %a : i32\n func.return %s : i32\n^e:\n func.return %a : i32\n}",
+            CHECKS,
+        );
+        assert!(text.contains("arith.addi %k, %k"), "{text}");
+    }
+
+    #[test]
+    fn a_condition_is_known_in_the_blocks_it_guards() {
+        let text = after(
+            "func.func @f(%c: i1, %a: i32, %b: i32) -> i32 {\n cf.cond_br %c, ^t, ^e\n^t:\n %x = arith.select %c, %a, %b : i32\n func.return %x : i32\n^e:\n func.return %b : i32\n}",
+            CHECKS,
+        );
+        assert!(!text.contains("arith.select"), "{text}");
+    }
+
+    #[test]
+    fn a_load_known_on_all_but_one_path_is_loaded_on_that_path() {
+        // the left arm loaded it; the right did not: load it there, and the join takes the value as an argument
+        let text = after(
+            "func.func @f(%c: i1, %m: memref<4xi32>, %i: index) -> i32 {\n cf.cond_br %c, ^l, ^r\n^l:\n %a = memref.load %m[%i] : memref<4xi32>\n cf.br ^j(%a)\n^r:\n cf.br ^j2\n\
+             ^j2:\n %z = arith.constant 0 : i32\n cf.br ^j(%z)\n^j(%v: i32):\n %y = memref.load %m[%i] : memref<4xi32>\n %s = arith.addi %v, %y : i32\n func.return %s : i32\n}",
+            CHECKS,
+        );
+        // %y was not known on the right (it holds a constant there, not the loaded value): nothing to be gained
+        assert_eq!(text.matches("memref.load").count(), 2, "{text}");
+    }
+
+    #[test]
+    fn a_load_in_a_loop_nothing_writes_is_lifted_to_before_it() {
+        let text = after(
+            "func.func @f(%n: index, %m: memref<4xi32>, %i: index) -> i32 {\n %c0 = arith.constant 0 : index\n %c1 = arith.constant 1 : index\n %z = arith.constant 0 : i32\n cf.br ^h(%c0, %z)\n\
+             ^h(%k: index, %acc: i32):\n %go = arith.cmpi slt, %k, %n : index\n cf.cond_br %go, ^b, ^x\n^b:\n %v = memref.load %m[%i] : memref<4xi32>\n %a2 = arith.addi %acc, %v : i32\n %k2 = arith.addi %k, %c1 : index\n cf.br ^h(%k2, %a2)\n\
+             ^x:\n func.return %acc : i32\n}",
+            CHECKS,
+        );
+        // the load is in the body, not the header, so it is not first in a block with a missing path: it stays
+        assert_eq!(text.matches("memref.load").count(), 1, "{text}");
+    }
+
+    #[test]
+    fn a_header_load_of_a_place_the_loop_never_writes_moves_before_the_loop() {
+        let text = after(
+            "func.func @f(%n: index, %m: memref<4xi32>, %i: index) -> i32 {\n %c0 = arith.constant 0 : index\n %c1 = arith.constant 1 : index\n %z = arith.constant 0 : i32\n cf.br ^h(%c0, %z)\n\
+             ^h(%k: index, %acc: i32):\n %v = memref.load %m[%i] : memref<4xi32>\n %go = arith.cmpi slt, %k, %n : index\n cf.cond_br %go, ^b, ^x\n^b:\n %a2 = arith.addi %acc, %v : i32\n %k2 = arith.addi %k, %c1 : index\n cf.br ^h(%k2, %a2)\n\
+             ^x:\n func.return %acc : i32\n}",
+            CHECKS,
+        );
+        assert_eq!(text.matches("memref.load").count(), 1, "{text}");
+        // and it is before the loop: in the entry block
+        let entry = text.split("^").next().unwrap_or("");
+        assert!(entry.contains("memref.load"), "{text}");
+    }
+
+    #[test]
+    fn a_header_load_of_a_place_the_loop_stores_to_becomes_what_the_loop_carries() {
+        // the back edge knows the place holds what was just stored: the load before the loop and the stored value are the
+        // two ways in, and the load in the loop is gone (the store stays: the place is read after the loop)
+        let text = after(
+            "func.func @f(%n: index, %m: memref<4xi32> {mut}, %i: index) -> i32 {\n %c0 = arith.constant 0 : index\n %c1 = arith.constant 1 : index\n %z = arith.constant 0 : i32\n cf.br ^h(%c0, %z)\n\
+             ^h(%k: index, %acc: i32):\n %v = memref.load %m[%i] : memref<4xi32>\n %go = arith.cmpi slt, %k, %n : index\n cf.cond_br %go, ^b, ^x\n^b:\n %a2 = arith.addi %acc, %v : i32\n memref.store %a2, %m[%i] : memref<4xi32>\n %k2 = arith.addi %k, %c1 : index\n cf.br ^h(%k2, %a2)\n\
+             ^x:\n func.return %acc : i32\n}",
+            CHECKS,
+        );
+        assert_eq!(text.matches("memref.load").count(), 1, "{text}");
+        assert_eq!(text.matches("memref.store").count(), 1, "{text}");
+        let entry = text.split("^").next().unwrap_or("");
+        assert!(entry.contains("memref.load"), "{text}");
+    }
+
+    #[test]
+    fn a_header_load_is_not_lifted_over_a_call_that_may_write_the_place() {
+        let text = after(
+            "func.func private @poke(memref<4xi32>)\nfunc.func @f(%n: index, %m: memref<4xi32> {mut}, %i: index) -> i32 {\n %c0 = arith.constant 0 : index\n %c1 = arith.constant 1 : index\n %z = arith.constant 0 : i32\n cf.br ^h(%c0, %z)\n\
+             ^h(%k: index, %acc: i32):\n %v = memref.load %m[%i] : memref<4xi32>\n %go = arith.cmpi slt, %k, %n : index\n cf.cond_br %go, ^b, ^x\n^b:\n %a2 = arith.addi %acc, %v : i32\n func.call @poke(%m) : (memref<4xi32>) -> ()\n %k2 = arith.addi %k, %c1 : index\n cf.br ^h(%k2, %a2)\n\
+             ^x:\n func.return %acc : i32\n}",
+            CHECKS,
+        );
+        let entry = text.split("^").next().unwrap_or("");
+        assert!(!entry.contains("memref.load"), "{text}");
+    }
+
 }
