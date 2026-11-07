@@ -5,6 +5,7 @@
 //! (through the `Editor` underneath) and the worklist (which ops to look at again).
 
 use dark_lang_adt::sync_bump::SyncBump;
+use crate::parser::ir::attr::AttrValue;
 use smallvec::SmallVec;
 
 use crate::parser::{
@@ -222,6 +223,34 @@ impl<'e, 'd> Rewriter<'e, 'd> {
             self.touched.extend(users);
         }
         Some(())
+    }
+
+    /// The constant `value` (an attribute with its type, as `arith.constant` keeps it) of type `ty`, as a value that is
+    /// there before `anchor`: one made earlier in the same block (looking back a little way), else a new one before the
+    /// anchor. Two requests for one constant are one value.
+    pub fn constant(&mut self, anchor: OpId, value: AttrId, ty: TypeId) -> ValueId {
+        let key = self.editor.module().attr_key("value");
+        let mut at = self.editor.module().op(anchor).prev;
+        for _ in 0..128 {
+            if !at.is_valid() {
+                break;
+            }
+            let data = self.editor.module().op(at);
+            if self.editor.module().get_string(data.name) == "arith.constant" {
+                let same = matches!(self.ctx.get_attr(data.attrs), Some(AttrValue::Dict(items, _))
+                    if items.iter().any(|(k, v)| *k == key && *v == value));
+                if same {
+                    if let Some(&(r, _)) = data.results.first() {
+                        if self.editor.module().value(r).ty == ty {
+                            return r;
+                        }
+                    }
+                }
+            }
+            at = data.prev;
+        }
+        let made = self.create_before(anchor, OpSpec::new("arith.constant").result(ty).attr("value", value));
+        self.results(made)[0]
     }
 
     /// A new region for `op` (made without one) with a block that has an argument of each type.

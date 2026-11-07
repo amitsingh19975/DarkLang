@@ -222,6 +222,34 @@ mod tests {
     }
 
     #[test]
+    fn a_constant_a_lowering_needs_twice_is_one_value() {
+        let (text, report, ok) = lowered(
+            &format!(
+                "{PRELUDE}func.func @f(%m: memref<4x4xf32> {{mut}}, %i: index, %v: f32) {{\n memref.store %v, %m[%i, %i] : memref<4x4xf32>\n \
+                 %x = memref.load %m[%i, %i] : memref<4x4xf32>\n memref.store %x, %m[%i, %i] : memref<4x4xf32>\n func.return\n}}"
+            ),
+            "lower, convert-memref-types, verify-structure, verify-types",
+        );
+        assert!(ok, "{report}\n{text}");
+        // the strides 4 and 1 are each made once, though three accesses need them
+        assert_eq!(text.matches("arith.constant 4 : index").count(), 1, "{text}");
+        assert_eq!(text.matches("arith.constant 1 : index").count(), 1, "{text}");
+    }
+
+    #[test]
+    fn a_generic_atomic_update_is_a_compare_and_swap_loop() {
+        let (text, report, ok) = lowered(
+            &format!(
+                "{PRELUDE}func.func @f(%m: memref<?xf32> {{mut}}, %i: index, %v: f32) -> f32 {{\n \
+                 %r = memref.generic_atomic_rmw %m[%i] : memref<?xf32> {{\n ^bb0(%c: f32):\n %n = arith.addf %c, %v : f32\n memref.atomic_yield %n : f32\n }}\n func.return %r : f32\n}}"
+            ),
+            "lower, convert-memref-types, verify-structure, verify-types",
+        );
+        assert!(ok, "{report}\n{text}");
+        assert!(!text.contains("memref.") && text.contains("ptr.atomic_cas") && text.contains("cf.cond_br"), "{text}");
+    }
+
+    #[test]
     fn a_dma_is_a_memcpy_of_the_elements() {
         let (text, report, ok) = lowered(
             &format!(

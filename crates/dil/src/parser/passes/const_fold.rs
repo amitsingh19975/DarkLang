@@ -29,7 +29,9 @@ pub struct ArithFolder;
 
 /// A pass that folds with [`ArithFolder`] and erases what that leaves unused.
 pub fn fold_constants() -> PatternPass {
-    PatternPass::new("fold-constants", PatternSet::new())
+    let mut set = PatternSet::new();
+    crate::parser::dialects::vector::fold_patterns(&mut set);
+    PatternPass::new("fold-constants", set)
         .with_folder(std::sync::Arc::new(ArithFolder))
         .with_config(GreedyConfig {
             reseed: false,
@@ -698,6 +700,19 @@ mod extra_tests {
             assert!(returns(&t, want), "ipowi {a} {e}: {t}");
         }
     }
+    #[test]
+    fn a_lane_of_a_splat_or_an_insert_is_what_was_put_there() {
+        // splat: any lane is the scalar
+        let t = folded_as("f32", " %x = arith.constant 2.5 : f32\n %i = arith.constant 3 : index\n %v = vector.splat %x : vector<4xf32>\n %r = vector.extractelement %v[%i] : vector<4xf32>\n func.return %r : f32".replace("\\n", "\n").as_str());
+        assert!(!t.contains("vector."), "{t}");
+        // insert then extract at the same lane
+        let t = folded_as("f32", " %x = arith.constant 2.5 : f32\n %y = arith.constant 1.5 : f32\n %i = arith.constant 3 : index\n %v = vector.splat %y : vector<4xf32>\n %w = vector.insertelement %x, %v[%i] : vector<4xf32>\n %r = vector.extractelement %w[%i] : vector<4xf32>\n func.return %r : f32".replace("\\n", "\n").as_str());
+        assert!(!t.contains("vector."), "{t}");
+        // another lane reads through the insert, to the splat under it
+        let t = folded_as("f32", " %x = arith.constant 2.5 : f32\n %y = arith.constant 1.5 : f32\n %i = arith.constant 3 : index\n %j = arith.constant 0 : index\n %v = vector.splat %y : vector<4xf32>\n %w = vector.insertelement %x, %v[%i] : vector<4xf32>\n %r = vector.extractelement %w[%j] : vector<4xf32>\n func.return %r : f32".replace("\\n", "\n").as_str());
+        assert!(!t.contains("vector.extractelement") && !t.contains("vector.insertelement"), "{t}");
+    }
+
     fn folded_as(ret: &str, body: &str) -> String {
         let src = format!("func.func @f() -> {ret} {{\n{body}\n}}");
         let mut c = run(&src);

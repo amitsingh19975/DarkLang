@@ -285,8 +285,7 @@ fn index_constant(rw: &mut Rewriter<'_, '_>, before: OpId, n: i64) -> ValueId {
     let id = rw.module().intern_int(i128::from(n));
     let inner = rw.ctx().intern_attr(AttrValue::Int(id, TokenSpanIndex::INVALID));
     let typed = rw.ctx().intern_attr(AttrValue::Typed { value: inner, ty: index, span: TokenSpanIndex::INVALID });
-    let made = rw.create_before(before, OpSpec::new("arith.constant").result(index).attr("value", typed));
-    rw.results(made)[0]
+    rw.constant(before, typed, index)
 }
 
 fn index_binary(rw: &mut Rewriter<'_, '_>, before: OpId, name: &'static str, a: ValueId, b: ValueId) -> ValueId {

@@ -67,6 +67,7 @@ pub(super) fn patterns(set: &mut PatternSet) {
     set.on("memref.global").named("memref-global-to-ptr").run(lower_global);
     set.on("memref.get_global").named("memref-get-global-to-ptr").run(lower_get_global);
     set.on("memref.atomic_rmw").named("memref-atomic-to-ptr").run(lower_atomic_rmw);
+    set.on("memref.generic_atomic_rmw").named("memref-generic-atomic-to-cas").run(lower_generic_atomic_rmw);
     set.on("memref.extract_aligned_pointer_as_index").named("memref-aligned-pointer").run(lower_aligned_pointer);
     set.on("memref.extract_strided_metadata").named("memref-strided-metadata").run(lower_strided_metadata);
     set.on("memref.dma_start").named("memref-dma-to-memcpy").run(lower_dma_start);
@@ -204,8 +205,7 @@ impl<'a, 'e, 'd> Emit<'a, 'e, 'd> {
         let id = self.rw.module().intern_int(i128::from(n));
         let inner = self.rw.ctx().intern_attr(AttrValue::Int(id, TokenSpanIndex::INVALID));
         let typed = self.rw.ctx().intern_attr(AttrValue::Typed { value: inner, ty: self.index, span: TokenSpanIndex::INVALID });
-        let made = self.rw.create_before(self.anchor, OpSpec::new("arith.constant").result(self.index).attr("value", typed));
-        let value = self.rw.results(made)[0];
+        let value = self.rw.constant(self.anchor, typed, self.index);
         self.constants.push((n, value));
         value
     }
@@ -1077,6 +1077,44 @@ fn lower_atomic_rmw(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
     let mut emit = Emit::new(rw, op);
     let at = emit.element(*m, &shape, indices)?;
     rw.replace_with(op, OpSpec::new("ptr.atomic_rmw").operands(&[*value, at]).result(ty).attr("kind", kind))
+}
+
+/// `memref.generic_atomic_rmw %m[idx] { ^bb(%cur): … atomic_yield %new }`: read the element, run the body on it, and
+/// try to swap the result in with `ptr.atomic_cas`; if another thread got there first, go round again with what it left.
+fn lower_generic_atomic_rmw(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
+    let given = operands(rw, op);
+    let (&m, indices) = given.split_first()?;
+    let shape = shape_of(rw, m)?;
+    let [result] = rw.results(op)[..] else { return None };
+    if indices.len() != shape.dims.len() {
+        return None;
+    }
+    let elem = rw.module().value(result).ty;
+    let body = *rw.module().op(op).regions.first()?;
+    let entry = *rw.module().region(body).blocks.first()?;
+    let body_blocks = rw.blocks_of(body);
+    let (block, next) = (rw.module().op(op).parent, rw.module().op(op).next);
+    if !block.is_valid() || !next.is_valid() {
+        return None;
+    }
+    let i1 = rw.ctx().intern_type(Type::Integer(1));
+    let end = rw.split_block(next);
+    let done = rw.add_block_arg(end, elem);
+    let at = Emit::new(rw, op).element(m, &shape, indices)?;
+    let first = rw.create_before(op, OpSpec::new("ptr.load").operand(at).result(elem));
+    let first = rw.results(first)[0];
+    rw.inline_region_after(body, block);
+    for b in body_blocks {
+        let Some(term) = rw.terminator(b).filter(|&t| { let n = rw.module().op(t).name; rw.module().get_string(n) == "memref.atomic_yield" }) else { continue };
+        let new = operands(rw, term)[0];
+        let current = rw.block_args(entry)[0];
+        let cas = rw.create_before(term, OpSpec::new("ptr.atomic_cas").operands(&[at, current, new]).result(elem).result(i1));
+        let (seen, ok) = (rw.results(cas)[0], rw.results(cas)[1]);
+        rw.create_before(term, OpSpec::new("cf.cond_br").operand(ok).successor(end, &[new]).successor(entry, &[seen]));
+        rw.erase(term);
+    }
+    rw.create_at_end(block, OpSpec::new("cf.br").successor(entry, &[first]));
+    rw.replace(op, &[done])
 }
 
 /// `memref.extract_aligned_pointer_as_index`: the aligned field as an integer.

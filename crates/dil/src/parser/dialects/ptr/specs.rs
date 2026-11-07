@@ -133,7 +133,23 @@ static ATOMIC_RMW: OpSpec = OpSpec {
     type_attrs: &[],
 };
 
+/// `%old, %ok = ptr.atomic_cas %p, %expected, %new : f32`: if the value there is `%expected` (bit for bit), it becomes
+/// `%new`. What was there comes back either way, and `%ok` says whether the swap happened.
+static ATOMIC_CAS: OpSpec = OpSpec {
+    name: "ptr.atomic_cas",
+    operands: &[ADDRESS, one("expected", Constraint::Sized, TypeRule::Free), one("new", Constraint::Sized, TypeRule::Same("expected"))],
+    results: &[
+        ResultSpec { name: "old", ty: TypeRule::Same("expected"), constraint: Constraint::Any },
+        ResultSpec { name: "ok", ty: TypeRule::I1, constraint: Constraint::Any },
+    ],
+    format: "$ptr, $expected, $new attr-dict : type($expected)",
+    flags: OpFlags::MAY_LOAD.union(OpFlags::MAY_STORE).union(OpFlags::MAY_TRAP),
+    hidden: &[],
+    type_attrs: &[],
+};
+
 pub(super) static ALL: &[&OpSpec] = &[
+    &ATOMIC_CAS,
     &ATOMIC_RMW,
     &ALLOCA,
     &NULL,

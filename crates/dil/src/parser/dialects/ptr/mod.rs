@@ -46,6 +46,7 @@ pub(crate) const OPS: &[&str] = &[
     "ptr.alloca",
     "ptr.field",
     "ptr.atomic_rmw",
+    "ptr.atomic_cas",
     "ptr.global",
     "ptr.global_address",
 ];
@@ -97,6 +98,7 @@ impl IrDialect for PtrDialect {
             "ptr.from_int",
             "ptr.alloca",
             "ptr.atomic_rmw",
+            "ptr.atomic_cas",
             "ptr.global",
             "ptr.global_address",
         ]

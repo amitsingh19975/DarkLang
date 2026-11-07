@@ -22,6 +22,8 @@
 //!   layout than every other tensor has); `insert_slice` copies the source into a view of the destination,
 //!   which is the destination itself when it may be written in place; `concat` copies each operand into its place
 //!   in a new buffer (a `?` size is read with `memref.dim`); `rank` is a constant.
+//! * **Reductions.** `scf.parallel` starts from a buffer of its own like a `for` does; `scf.reduce` then combines
+//!   buffers, and its region is bufferized as any other.
 //! * **Not yet.** An op on tensors other than the ones above (`arith` on a tensor, a constant tensor) is
 //!   `E184`; `tensor.splat` is written out one element at a time, so its shape has to be known and small.
 
@@ -150,7 +152,7 @@ fn has_tensor(ctx: &Context, ty: TypeId) -> bool {
 
 /// The ops allowed to take or give a tensor.
 fn bufferizable(name: &str) -> bool {
-    name.starts_with("tensor.") || matches!(name, "scf.forall" | "scf.forall.in_parallel" | "func.call" | "func.return" | "cf.br" | "cf.cond_br" | "scf.yield" | "scf.for" | "affine.for" | "affine.yield")
+    name.starts_with("tensor.") || matches!(name, "scf.forall" | "scf.forall.in_parallel" | "func.call" | "func.return" | "cf.br" | "cf.cond_br" | "scf.yield" | "scf.for" | "scf.parallel" | "scf.reduce" | "scf.reduce.return" | "affine.for" | "affine.yield")
 }
 
 /// Decides, for each insert and return, whether it may use the buffer it is given; or says which ops cannot be bufferized.
@@ -219,6 +221,7 @@ fn analyse(module: &Module, ctx: &Context, root: OpId) -> Result<Plan, Vec<(OpId
                     | "tensor.pad"
                     | "scf.forall"
                     | "scf.for"
+                    | "scf.parallel"
                     | "func.call"
             ),
             _ => false,
@@ -252,7 +255,7 @@ fn analyse(module: &Module, ctx: &Context, root: OpId) -> Result<Plan, Vec<(OpId
     for &op in &ops {
         let d = module.op(op);
         match module.get_string(d.name) {
-            "scf.for" => {
+            "scf.for" | "scf.parallel" => {
                 let first = d.operands.len().saturating_sub(d.results.len());
                 for (j, u) in d.operands.iter().enumerate().skip(first) {
                     let _ = j;
@@ -610,8 +613,9 @@ fn rewrite_ops(set: &mut PatternSet, plan: &Arc<Plan>) {
         rw.replace(op, &[buffer])
     });
     // a loop starts from a buffer of its own: what is not the loop's to write is copied first
+    for (name, label) in [("scf.for", "bufferize-for"), ("scf.parallel", "bufferize-parallel")] {
     let p = Arc::clone(plan);
-    set.on("scf.for").named("bufferize-for").run(move |rw, op| {
+    set.on(name).named(label).run(move |rw, op| {
         let n = rw.module().op(op).operands.len();
         let mut changed = false;
         for j in 0..n {
@@ -624,6 +628,7 @@ fn rewrite_ops(set: &mut PatternSet, plan: &Arc<Plan>) {
         }
         changed.then_some(())
     });
+    }
     let p = Arc::clone(plan);
     set.on("scf.forall").named("bufferize-forall").run(move |rw, op| {
         let results = rw.results(op).len();
@@ -1138,8 +1143,7 @@ fn index_const(rw: &mut crate::parser::rewrite::Rewriter<'_, '_>, before: OpId, 
     let id = rw.module().intern_int(i128::from(n));
     let inner = rw.ctx().intern_attr(AttrValue::Int(id, TokenSpanIndex::INVALID));
     let typed = rw.ctx().intern_attr(AttrValue::Typed { value: inner, ty: index, span: TokenSpanIndex::INVALID });
-    let made = rw.create_before(before, OpSpec::new("arith.constant").result(index).attr("value", typed));
-    rw.results(made)[0]
+    rw.constant(before, typed, index)
 }
 
 fn store_at(rw: &mut crate::parser::rewrite::Rewriter<'_, '_>, before: OpId, value: ValueId, buffer: ValueId, at: &[i64]) {
@@ -1411,6 +1415,23 @@ mod tests {
             "verify-structure, verify-types, bufferize, verify-types, ownership, lower, convert-memref-types, verify-structure, verify-types",
         );
         assert!(lowered.1 && !lowered.0.contains("scf.") && !lowered.0.contains("memref."), "{}", lowered.0);
+    }
+
+    const PARALLEL: &str = "func.func @f(%t: tensor<4xf32>, %n: index, %x: f32) -> tensor<4xf32> {\n \
+        %c0 = arith.constant 0 : index\n %c1 = arith.constant 1 : index\n \
+        %r = scf.parallel (%i) = (%c0) to (%n) step (%c1) init (%t) -> tensor<4xf32> {\n %s = tensor.splat %x : tensor<4xf32>\n \
+        scf.reduce(%s : tensor<4xf32>) {\n ^bb0(%a: tensor<4xf32>, %b: tensor<4xf32>):\n %e = tensor.extract %b[%c0] : tensor<4xf32>\n \
+        %u = tensor.insert %e into %a[%c0] : tensor<4xf32>\n scf.reduce.return %u : tensor<4xf32>\n }\n }\n func.return %r : tensor<4xf32>\n}";
+
+    #[test]
+    fn a_parallel_loop_that_reduces_tensors_starts_from_a_copy_and_combines_buffers() {
+        let (text, ok) = through(PARALLEL, PIPELINE);
+        assert!(ok && !text.contains("tensor.") && lines(&text, "memref.copy") >= 1, "{text}");
+        let lowered = through(
+            &format!("func.func private @alloc(index) -> ptr\nfunc.func private @free(ptr)\nfunc.func private @memcpy(ptr, ptr, index)\n{PARALLEL}"),
+            "verify-structure, verify-types, bufferize, verify-types, ownership, lower, convert-memref-types, verify-structure, verify-types",
+        );
+        assert!(lowered.1 && !lowered.0.contains("memref.") && !lowered.0.contains("tensor."), "{}", lowered.0);
     }
 
     #[test]

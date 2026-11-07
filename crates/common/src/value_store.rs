@@ -28,7 +28,7 @@ pub enum Radix {
     Hexadecimal = 16,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Default, Hash)]
 pub struct Real {
     pub mantissa: Integer,
     pub exponent: Integer,
@@ -723,6 +723,8 @@ pub struct SharedValueStores {
     /// Literals that fit an `i64` are deduplicated, so repeated `0`, `1`, `4096`, ... share one id.
     small_ints: DashMap<i64, IntId, ahash::RandomState>,
     reals: ConcurrentVec<Real, RealId>,
+    /// A real written the same way twice is one id, so equal constants are equal attributes.
+    real_ids: DashMap<Real, RealId, ahash::RandomState>,
     strings: ConcurrentStringStore,
 }
 
@@ -834,7 +836,10 @@ impl SharedValueStores {
     }
 
     pub fn intern_real(&self, value: Real) -> RealId {
-        self.reals.push(value)
+        if let Some(id) = self.real_ids.get(&value) {
+            return *id;
+        }
+        *self.real_ids.entry(value.clone()).or_insert_with(|| self.reals.push(value))
     }
 
     pub fn get_real(&self, id: &RealId) -> &Real {
@@ -870,5 +875,19 @@ mod small_int_tests {
         let b = s.intern_int(big.clone());
         assert_ne!(a, b);
         assert_eq!(*s.get_int(&a), big);
+    }
+}
+
+#[cfg(test)]
+mod interning_tests {
+    use super::*;
+
+    #[test]
+    fn equal_numbers_are_one_id() {
+        let stores = SharedValueStores::default();
+        assert_eq!(stores.intern_int(Integer::from(7)), stores.intern_int(Integer::from(7)));
+        assert_ne!(stores.intern_int(Integer::from(7)), stores.intern_int(Integer::from(8)));
+        let real = || Real::new(Integer::from(15), Integer::from(-1), true);
+        assert_eq!(stores.intern_real(real()), stores.intern_real(real()));
     }
 }

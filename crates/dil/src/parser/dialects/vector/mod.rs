@@ -118,8 +118,14 @@ fn find(name: &str) -> Option<&'static OpSpec> {
     ALL.iter().copied().find(|s| s.name == name)
 }
 
+mod fold;
 mod more;
 mod reduction;
+
+/// Registers the folds that read through the lanes of a vector.
+pub fn fold_patterns(set: &mut crate::parser::rewrite::PatternSet) {
+    fold::register(set);
+}
 
 #[derive(Debug, Default)]
 pub struct VectorDialect;
