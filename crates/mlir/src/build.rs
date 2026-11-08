@@ -227,6 +227,85 @@ pub fn set_source_name(name: &str) {
     SOURCE_NAME.with(|n| *n.borrow_mut() = name.to_owned());
 }
 
+/// The module for continuing `func` of an IR module (what the VM interprets, lowered) from its block number `header` in native code, with the
+/// signature of its boxed entry `{name}$boxed`: a function `name` whose parameters are what [`dark_lang_dil::vm::osr::plan`] says the loop needs,
+/// which runs the blocks reachable from the header and returns what `func` returns. Every function of the module is declared (the calls go through
+/// the entry cells of the shared runtime) and the static data is the runtime's already.
+pub fn build_osr<'c>(context: &'c Context, dil: &std::sync::Arc<DilContext>, ours: &DilModule, func: OpId, header: usize, name: &str) -> Result<(Module<'c>, Signature), String> {
+    let location = Location::unknown(context);
+    let mut module = Module::new(location);
+    if ours.target.pointer_width() != 64 {
+        return Err(format!("a pointer width of {} bits: the MLIR path builds for 64 bit targets", ours.target.pointer_width()));
+    }
+    {
+        let mut operation = module.as_operation_mut();
+        operation.set_attribute("llvm.target_triple", StringAttribute::new(context, &ours.target.triple.llvm_string()).into());
+    }
+    let body = module.body();
+    let mut errors = Vec::new();
+    let mut main = Builder::new(context, ours, dil);
+    let mut helpers = std::collections::BTreeSet::new();
+    for op in ours.block_ops(ours.module_block()).collect::<Vec<_>>() {
+        main.reset();
+        let is_function = ours.op(op).sym_name.is_valid() && ours.op(op).regions.iter().any(|&r| !ours.region(r).blocks.is_empty()) && ir_attr(dil, ours, op, "function_type").is_some();
+        if is_function {
+            // defined elsewhere (the VM, or native code made before): declared here
+            main.declare_only = true;
+            let placed = main.place(op, &body);
+            main.declare_only = false;
+            if let Err(e) = placed {
+                errors.push(e);
+            }
+        } else if let Err(e) = main.place(op, &body) {
+            errors.push(e);
+        }
+        helpers.extend(main.helpers.drain(..));
+    }
+    main.reset();
+    let signature = match main.place_osr(func, header, name, &body) {
+        Ok(s) => Some(s),
+        Err(e) => {
+            errors.push(e);
+            None
+        }
+    };
+    helpers.extend(main.helpers.drain(..));
+    for helper in &helpers {
+        if let Err(e) = crate::boxed::declare_helper(context, &body, helper) {
+            errors.push(e);
+        }
+    }
+    if let Some((types, outputs)) = &signature {
+        let mut osr_type = DilType::Func(dark_lang_dil::parser::ir::types::TypeSig { inputs: types.iter().copied().collect(), outputs: outputs.iter().copied().collect() });
+        let id = dil.intern_type(std::mem::replace(&mut osr_type, DilType::Index));
+        match Signature::of(dil, id, false) {
+            Ok(sig) => {
+                let params: Result<Vec<_>, String> = sig.params.iter().zip(types).map(|(k, t)| Ok((*k, main.ty(*t)?))).collect();
+                let ret = match (sig.ret, outputs.first()) {
+                    (dark_lang_dil::vm::ffi::Kind::Void, _) | (_, None) => Ok(None),
+                    (k, Some(t)) => main.ty(*t).map(|ty| Some((k, ty))),
+                };
+                match (params, ret) {
+                    (Ok(params), Ok(ret)) => {
+                        if let Err(e) = crate::boxed::add_wrapper(context, &body, name, main.line_of(func), &params, ret) {
+                            errors.push(e);
+                        }
+                        if errors.is_empty() {
+                            if !module.as_operation().verify() {
+                                return Err("MLIR rejected the continuation of the loop (see its diagnostics)".into());
+                            }
+                            return Ok((module, sig));
+                        }
+                    }
+                    (Err(e), _) | (_, Err(e)) => errors.push(e),
+                }
+            }
+            Err(e) => errors.push(format!("the continuation has no C signature: {e}")),
+        }
+    }
+    Err(errors.join("\n"))
+}
+
 struct Builder<'c, 'm> {
     ctx: &'c Context,
     ours: &'m DilModule,
@@ -701,6 +780,60 @@ impl<'c, 'm> Builder<'c, 'm> {
             .add_successors(&successor_refs)
             .build()
             .map_err(|e| at(format!("{e}")))
+    }
+
+    /// Builds the function `name` that continues `func` from the block number `header` (see [`build_osr`]); returns its parameter and result types.
+    fn place_osr(&mut self, func: OpId, header: usize, name: &str, module_body: &BlockRef<'c, '_>) -> Result<(Vec<TypeId>, Vec<TypeId>), String> {
+        let plan = dark_lang_dil::vm::osr::plan(self.ours, func, header).ok_or("this loop cannot be continued in native code (it has ops with regions, or uses a value nothing defines)")?;
+        let Some(MlirAttr::Ir(AttrValue::Type(function_type, _))) = ir_attr(self.dil, self.ours, func, "function_type") else {
+            return Err("a function with no type".into());
+        };
+        let Some(DilType::Func(signature)) = self.dil.get_type(function_type.base()).cloned() else { return Err("a function with no type".into()) };
+        let inputs: Vec<TypeId> = plan.inputs.iter().map(|v| self.ours.value(*v).ty).collect();
+        self.line = self.line_of(func).max(1);
+        let region = Region::new();
+        let typed = inputs.iter().map(|t| Ok((self.ty(*t)?, self.location()))).collect::<Result<Vec<_>, String>>()?;
+        let entry = region.append_block(Block::new(&typed));
+        let mut refs: Vec<BlockRef<'c, '_>> = Vec::new();
+        for &b in &plan.blocks {
+            let args: Vec<ValueId> = self.ours.block(b).args.to_vec();
+            let typed = args.iter().map(|v| Ok((self.ty(self.ours.value(*v).ty)?, self.location()))).collect::<Result<Vec<_>, String>>()?;
+            let appended = region.append_block(Block::new(&typed));
+            self.blocks.insert(b, appended.to_raw());
+            for (i, v) in args.iter().enumerate() {
+                let argument = appended.argument(i).map_err(|e| e.to_string())?;
+                self.values.insert(*v, Value::from(argument).to_raw());
+            }
+            refs.push(appended);
+        }
+        // the values the loop uses that were made before it are the parameters
+        for (i, v) in plan.inputs.iter().enumerate().skip(plan.header_args) {
+            let argument = entry.argument(i).map_err(|e| e.to_string())?;
+            self.values.insert(*v, Value::from(argument).to_raw());
+        }
+        for (b, block) in plan.blocks.iter().zip(&refs) {
+            for op in self.ours.block_ops(*b).collect::<Vec<_>>() {
+                self.place(op, block)?;
+            }
+        }
+        // the entry goes to the header with the values the header's arguments had
+        let at = plan.blocks.iter().position(|b| *b == plan.header).ok_or("the header is not among the blocks")?;
+        let passed: Vec<Value<'c, '_>> = (0..plan.header_args).map(|i| entry.argument(i).map(Value::from).map_err(|e| e.to_string())).collect::<Result<_, _>>()?;
+        let branch = OperationBuilder::new("cf.br", self.location()).add_operands(&passed).add_successors(&[&*refs[at]]).build().map_err(|e| format!("{e}"))?;
+        entry.append_operation(branch);
+        drop(refs);
+        let input_types = inputs.iter().map(|t| self.ty(*t)).collect::<Result<Vec<_>, _>>()?;
+        let output_types = signature.outputs.iter().map(|t| self.ty(*t)).collect::<Result<Vec<_>, _>>()?;
+        let function = OperationBuilder::new("func.func", self.location())
+            .add_attributes(&[
+                (Identifier::new(self.ctx, "sym_name"), StringAttribute::new(self.ctx, name).into()),
+                (Identifier::new(self.ctx, "function_type"), TypeAttribute::new(FunctionType::new(self.ctx, &input_types, &output_types).into()).into()),
+            ])
+            .add_regions([region])
+            .build()
+            .map_err(|e| format!("{name}: {e}"))?;
+        module_body.append_operation(function);
+        Ok((inputs, signature.outputs.to_vec()))
     }
 
     fn region(&mut self, id: RegionId) -> Result<Region<'c>, String> {

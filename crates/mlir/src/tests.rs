@@ -1640,3 +1640,77 @@ fn a_program_with_threads_is_compared_thread_by_thread() {
     assert_eq!(d.site.as_ref().map(|s| s.value.as_str()), Some("%thread"));
     assert!(crate::diff::address_hint(&d).unwrap().contains("--ignore thread"));
 }
+
+const SUM_LOOP: &str = "func.func @sum_to(%n: i64) -> i64 {\n %zero = arith.constant 0 : i64\n cf.br ^head(%zero, %zero : i64, i64)\n^head(%i: i64, %acc: i64):\n %done = arith.cmpi sge, %i, %n : i64\n cf.cond_br %done, ^exit(%acc : i64), ^body(%i, %acc : i64, i64)\n^body(%j: i64, %t: i64):\n %one = arith.constant 1 : i64\n %next = arith.addi %j, %one : i64\n %sum = arith.addi %t, %next : i64\n cf.br ^head(%next, %sum : i64, i64)\n^exit(%r: i64):\n func.return %r : i64\n}";
+
+#[test]
+fn a_loop_that_runs_hot_in_the_vm_continues_in_native_code() {
+    use crate::tier::{Policy, Tiering};
+    use dark_lang_common::runtime::Runtime;
+    use dark_lang_dil::vm::{Value, Vm};
+    let runtime = Arc::new(Runtime::new());
+    let vm = Vm::with_runtime(runtime.clone());
+    vm.add_source(SUM_LOOP).unwrap();
+    // the function itself is never handed to the JIT (its threshold is out of reach): only the loop is
+    let tiering = Arc::new(Tiering::start(runtime, SUM_LOOP, Policy { threshold: u32::MAX, level: 2 }).unwrap());
+    tiering.set_osr_threshold(100);
+    vm.set_osr_hook(Some(tiering.osr_hook()));
+    // one call, a long loop: the entry cell would never help
+    let n = 3_000_000i64;
+    let started = std::time::Instant::now();
+    let result = vm.call("sum_to", &[Value::Int(n)]);
+    let took = started.elapsed();
+    assert_eq!(result, Ok(Value::Int(n * (n + 1) / 2)));
+    // the header is the second block (position 1); the code for it was made while the loop ran
+    assert_eq!(tiering.osr_outcome("sum_to", 1), Some(Ok(())), "native code for the loop was made");
+    // the interpreter alone does this loop in about a second in a debug build: continuing natively is a fraction of that
+    let plain = Vm::new();
+    plain.add_source(SUM_LOOP).unwrap();
+    let started = std::time::Instant::now();
+    assert_eq!(plain.call("sum_to", &[Value::Int(n)]), Ok(Value::Int(n * (n + 1) / 2)));
+    let interpreted = started.elapsed();
+    eprintln!("with OSR {took:?}, interpreted {interpreted:?}");
+    assert!(took < interpreted, "OSR {took:?} is not faster than the interpreter {interpreted:?}");
+}
+
+/// The program under a VM with OSR at a low threshold, and under a plain one: both must say the same.
+fn osr_agrees(source: &str, function: &str, args: &[dark_lang_dil::vm::Value]) -> (Arc<crate::tier::Tiering>, Result<dark_lang_dil::vm::Value, String>) {
+    use crate::tier::{Policy, Tiering};
+    use dark_lang_common::runtime::Runtime;
+    use dark_lang_dil::vm::Vm;
+    let runtime = Arc::new(Runtime::new());
+    let vm = Vm::with_runtime(runtime.clone());
+    vm.add_source(source).unwrap();
+    let tiering = Arc::new(Tiering::start(runtime, source, Policy { threshold: u32::MAX, level: 1 }).unwrap());
+    tiering.set_osr_threshold(8);
+    vm.set_osr_hook(Some(tiering.osr_hook()));
+    let with = vm.call(function, args);
+    let plain = Vm::new();
+    plain.add_source(source).unwrap();
+    assert_eq!(with, plain.call(function, args), "OSR changed what {function} computes");
+    tiering.wait_idle(std::time::Duration::from_secs(60));
+    (tiering, with)
+}
+
+#[test]
+fn osr_carries_the_values_made_before_the_loop_and_nested_loops() {
+    use dark_lang_dil::vm::Value;
+    // `%k` and `%n` are made before the loops and used in them; the inner loop gets hot first and the function goes on natively from there,
+    // outer loop included
+    let source = "func.func @nested(%n: i64, %x: f64) -> f64 {\n %zero = arith.constant 0 : i64\n %k = arith.constant 7 : i64\n %one = arith.constant 1 : i64\n %fz = arith.constant 0.0 : f64\n %half = arith.constant 0.5 : f64\n cf.br ^outer(%zero, %fz : i64, f64)\n^outer(%i: i64, %acc: f64):\n %more = arith.cmpi slt, %i, %n : i64\n cf.cond_br %more, ^inner0, ^done\n^inner0:\n cf.br ^inner(%zero, %acc : i64, f64)\n^inner(%j: i64, %a: f64):\n %jm = arith.cmpi slt, %j, %n : i64\n cf.cond_br %jm, ^step, ^next\n^step:\n %p = arith.muli %i, %j : i64\n %q = arith.addi %p, %k : i64\n %qf = arith.sitofp %q : i64 to f64\n %t = arith.mulf %qf, %half : f64\n %a2 = arith.addf %a, %t : f64\n %a3 = arith.addf %a2, %x : f64\n %j2 = arith.addi %j, %one : i64\n cf.br ^inner(%j2, %a3 : i64, f64)\n^next:\n %i2 = arith.addi %i, %one : i64\n cf.br ^outer(%i2, %a : i64, f64)\n^done:\n func.return %acc : f64\n}";
+    let (tiering, result) = osr_agrees(source, "nested", &[Value::Int(40), Value::Float(0.25)]);
+    assert!(matches!(result, Ok(Value::Float(_))), "{result:?}");
+    // some loop header was continued natively (which one gets hot first is the interpreter's business)
+    let made = (0..8).filter(|h| tiering.osr_outcome("nested", *h) == Some(Ok(()))).count();
+    assert!(made >= 1, "no loop was continued in native code");
+}
+
+#[test]
+fn osr_works_with_memory_and_calls() {
+    use dark_lang_dil::vm::Value;
+    // a buffer on the VM's stack that the native code goes on filling, and a call of another function (through its entry cell)
+    let source = "func.func @sq(%x: i64) -> i64 {\n %r = arith.muli %x, %x : i64\n func.return %r : i64\n}\nfunc.func @fill(%n: i64) -> i64 {\n %zero = arith.constant 0 : i64\n %one = arith.constant 1 : i64\n %eight = arith.constant 8 : index\n %len = arith.index_cast %n : i64 to index\n %bytes = arith.muli %len, %eight : index\n %buf = ptr.alloca %bytes\n cf.br ^fill(%zero : i64)\n^fill(%i: i64):\n %more = arith.cmpi slt, %i, %n : i64\n cf.cond_br %more, ^put, ^sum0\n^put:\n %at = arith.index_cast %i : i64 to index\n %slot = ptr.offset %buf, %at : i64\n %v = func.call @sq(%i) : (i64) -> i64\n ptr.store %v, %slot : i64\n %i2 = arith.addi %i, %one : i64\n cf.br ^fill(%i2 : i64)\n^sum0:\n cf.br ^sum(%zero, %zero : i64, i64)\n^sum(%j: i64, %acc: i64):\n %m = arith.cmpi slt, %j, %n : i64\n cf.cond_br %m, ^add, ^out\n^add:\n %aj = arith.index_cast %j : i64 to index\n %sl = ptr.offset %buf, %aj : i64\n %x = ptr.load %sl : i64\n %acc2 = arith.addi %acc, %x : i64\n %j2 = arith.addi %j, %one : i64\n cf.br ^sum(%j2, %acc2 : i64, i64)\n^out:\n func.return %acc : i64\n}";
+    let (tiering, result) = osr_agrees(source, "fill", &[Value::Int(500)]);
+    assert_eq!(result, Ok(Value::Int((0..500i64).map(|i| i * i).sum())));
+    assert!((0..8).any(|h| tiering.osr_outcome("fill", h) == Some(Ok(()))), "a loop of fill was continued natively");
+}

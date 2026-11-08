@@ -196,6 +196,10 @@ struct Args {
     #[arg(long, value_name = "N", default_value_t = 2)]
     opt: u8,
 
+    /// With `--run`: interpret only (no JIT for hot functions and loops).
+    #[arg(long, default_value_t = false, requires = "run")]
+    no_jit: bool,
+
     /// With `--diff`: floats within N units in the last place count as equal.
     #[arg(long, value_name = "N", default_value_t = 0)]
     ulps: u64,
@@ -278,7 +282,7 @@ fn run_function(args: &Args, function: &str) -> ! {
         .iter()
         .map(|a| parse_value(a))
         .collect::<Result<Vec<_>, _>>()
-        .and_then(|values| run(Job { file: args.input.clone(), function: function.to_owned(), args: values, mode, level: args.opt, ulps: args.ulps, ignore: args.ignore.clone() }));
+        .and_then(|values| run(Job { file: args.input.clone(), function: function.to_owned(), args: values, mode, level: args.opt, ulps: args.ulps, ignore: args.ignore.clone(), tier: !args.no_jit }));
     match result {
         Ok(()) => std::process::exit(0),
         Err(e) => {

@@ -544,8 +544,10 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("prog.dil");
         std::fs::write(&file, PROGRAM).unwrap();
-        let job = |mode| Job { file: file.to_string_lossy().into_owned(), function: "main".into(), args: vec![Value::Int(5)], mode, level: 1, ulps: 0, ignore: vec![] };
+        let job = |mode| Job { file: file.to_string_lossy().into_owned(), function: "main".into(), args: vec![Value::Int(5)], mode, level: 1, ulps: 0, ignore: vec![], tier: false };
+        let tiered = |mode| Job { tier: true, ..job(mode) };
         run(job(Mode::Run)).unwrap();
+        run(tiered(Mode::Run)).unwrap();
         run(job(Mode::Diff)).unwrap();
         // a function that does not exist, and a file that does not, are errors and not panics
         let mut missing = job(Mode::Run);

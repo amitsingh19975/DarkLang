@@ -14,6 +14,7 @@
 
 pub mod boxed;
 pub(crate) mod code;
+pub mod osr;
 pub mod debug;
 pub mod emu;
 pub mod ffi;
@@ -515,6 +516,8 @@ unsafe extern "C" fn stub_entry(_cif: &libffi::low::ffi_cif, _result: &mut (), a
 }
 
 struct Inner {
+    /// What moves a loop that gets hot into native code while it runs (see [`osr`]).
+    osr: RwLock<Option<Arc<dyn osr::OsrHook>>>,
     /// The signatures a program declares for host functions it calls (what native code needs to call them).
     host_sigs: DashMap<String, Signature>,
     debugging: std::sync::atomic::AtomicBool,
@@ -625,6 +628,7 @@ impl Vm {
                 max_depth: std::sync::atomic::AtomicUsize::new(MAX_DEPTH),
                 debugger: RwLock::new(None),
                 host_sigs: DashMap::new(),
+                osr: RwLock::new(None),
                 debugging: std::sync::atomic::AtomicBool::new(false),
             }),
         }
@@ -643,6 +647,11 @@ impl Vm {
     /// The linker for static archives and object files (`lib = \"x.a\"`); see [`library::ObjectLoader`].
     pub fn set_object_loader(&self, loader: Arc<dyn ObjectLoader>) {
         *self.inner.loader.write().expect("not poisoned") = Some(loader);
+    }
+
+    /// Installs (or removes) the hook that gives a loop native code to continue in when it has run often enough (see [`osr`]).
+    pub fn set_osr_hook(&self, hook: Option<Arc<dyn osr::OsrHook>>) {
+        *self.inner.osr.write().expect("not poisoned") = hook;
     }
 
     /// Installs (or removes) a debugger: it is asked before every op of the IR the VM interprets (see [`debug`]). Native code is not stepped.
@@ -1017,6 +1026,8 @@ impl Vm {
         let mut regs: Vec<Value> = Vec::new();
         let mut acts: Vec<Activation> = Vec::new();
         let debugger = self.inner.debugger.read().expect("not poisoned").clone();
+        // a debugger steps IR: nothing moves into native code under one
+        let osr = self.inner.osr.read().expect("not poisoned").clone().filter(|_| debugger.is_none());
         let first = Activation::new(name.into(), unit.clone(), func, code, &mut regs);
         if let Err(e) = first.enter_block(&mut regs, 0, args.to_vec()) {
             return Err(e);
@@ -1063,8 +1074,17 @@ impl Vm {
                             continue;
                         }
                         Some(code::Step::Jump(to)) => {
+                            let from = block;
                             block = to;
                             pc = 0;
+                            if let Some(hook) = &osr {
+                                if to <= from {
+                                    let top = acts.last_mut().expect("running");
+                                    if let Some(r) = self.osr_continue(&**hook, top, &regs, to) {
+                                        break r.map(|v| Flow::Return(Some(v)));
+                                    }
+                                }
+                            }
                             continue;
                         }
                         Some(code::Step::Return(value)) => break Ok(Flow::Return(value)),
@@ -1089,8 +1109,17 @@ impl Vm {
                         if let Err(e) = top.enter_block(&mut regs, to, values) {
                             break Err(e);
                         }
+                        let from = block;
                         block = to;
                         pc = 0;
+                        if let Some(hook) = &osr {
+                            if to <= from {
+                                let top = acts.last_mut().expect("running");
+                                if let Some(r) = self.osr_continue(&**hook, top, &regs, to) {
+                                    break r.map(|v| Flow::Return(Some(v)));
+                                }
+                            }
+                        }
                     }
                     Ok(Some(other)) => break Ok(other),
                 }
@@ -1126,6 +1155,33 @@ impl Vm {
                 return Err(e);
             }
         }
+    }
+
+    /// The top activation has just branched back to block `to`, a loop header. Counts it; once the loop is hot, asks the hook for native code that
+    /// continues the function from there, and if there is some runs it with the values the loop needs. `Some` is how the function ends (its value or
+    /// its error): the interpreter is done with it.
+    fn osr_continue(&self, hook: &dyn osr::OsrHook, act: &mut Activation, regs: &[Value], to: usize) -> Option<Result<Value, String>> {
+        if act.back.len() < act.code.blocks.len() {
+            act.back.resize(act.code.blocks.len(), 0);
+        }
+        act.back[to] += 1;
+        let (count, threshold) = (act.back[to], hook.threshold());
+        // asked when the loop gets hot, and again every few hundred entries while the code is not ready
+        if count < threshold || (count - threshold) % 256 != 0 {
+            return None;
+        }
+        let plan = act.code.osr_plan(&act.unit.module, act.func, to)?;
+        let site = osr::OsrSite { unit: osr::OsrUnit(act.unit.clone()), function: &act.name, func: act.func, header: to, count };
+        let entry = hook.back_edge(&site)?;
+        let values: Option<Vec<Value>> = plan.inputs.iter().map(|v| act.code.slot(*v).map(|s| regs[act.base + s].clone())).collect();
+        let values = values?;
+        let _ = take_error();
+        // SAFETY: the entry is a boxed function of this signature (the JIT's `f$osr$N$boxed`), made for exactly these inputs
+        let result = unsafe { boxed::call(entry.address, &entry.sig, &values) };
+        Some(match take_error() {
+            Some(error) => Err(error),
+            None => result,
+        })
     }
 
     /// Starts a call of `callee`: an IR function the VM interprets becomes the top activation; anything else (a host function, a library function,
@@ -1174,6 +1230,8 @@ struct Activation {
     base: usize,
     block: usize,
     pc: usize,
+    /// How many times each block has been entered by a backward branch (a loop header's heat); empty until the first one.
+    back: Vec<u32>,
     /// Releases its allocas when the activation ends (the activations end in reverse order, so the checkpoints nest).
     _allocas: Frame,
 }
@@ -1182,7 +1240,7 @@ impl Activation {
     fn new(name: Arc<str>, unit: Arc<Unit>, func: OpId, code: Arc<code::FuncCode>, regs: &mut Vec<Value>) -> Activation {
         let base = regs.len();
         regs.resize(base + code.slots, Value::Int(0));
-        Activation { name, unit, func, code, base, block: 0, pc: 0, _allocas: Frame::enter() }
+        Activation { name, unit, func, code, base, block: 0, pc: 0, back: Vec::new(), _allocas: Frame::enter() }
     }
 
     /// Puts the values a branch passes into the arguments of block `to`.

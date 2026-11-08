@@ -109,14 +109,21 @@ pub struct Job {
     pub level: u8,
     pub ulps: u64,
     pub ignore: Vec<String>,
+    /// For [`Mode::Run`]: let the JIT take hot functions and hot loops (tiering and on-stack replacement), not only the interpreter.
+    pub tier: bool,
 }
 
 /// Does the job: opens the debugger, compares the VM with the JIT, or runs natively for an attached debugger.
 pub fn run(job: Job) -> Result<(), String> {
-    let Job { file, function, args: values, mode, level, ulps, ignore } = job;
+    let Job { file, function, args: values, mode, level, ulps, ignore, tier } = job;
     let source = std::fs::read_to_string(&file).map_err(|e| format!("{file}: {e}"))?;
     let _ = (ulps, &ignore);
     if mode == Mode::Run {
+        #[cfg(feature = "jit")]
+        if tier {
+            return run_tiered(&source, &function, &values, level);
+        }
+        let _ = tier;
         let vm = Vm::new();
         host_functions(&vm)?;
         vm.add_source(&source)?;
@@ -260,5 +267,22 @@ fn native_run(file: &str, source: &str, function: &str, args: &[Value], level: u
         println!("{function}({args:?}) = {:?}", vm.call(function, args));
         println!("(Enter to run again, q to quit)");
     }
+    Ok(())
+}
+
+/// `Mode::Run` with the JIT: functions that are called a lot and loops that run a lot move into native code while the program runs.
+#[cfg(feature = "jit")]
+fn run_tiered(source: &str, function: &str, args: &[Value], level: u8) -> Result<(), String> {
+    use std::sync::Arc;
+    let runtime = Arc::new(dark_lang_common::runtime::Runtime::new());
+    let vm = Vm::with_runtime(runtime.clone());
+    host_functions(&vm)?;
+    vm.add_source(source)?;
+    let tiering = Arc::new(dark_lang_mlir::tier::Tiering::start(runtime, source, dark_lang_mlir::tier::Policy { level, ..Default::default() })?);
+    let hook = tiering.clone();
+    vm.set_call_hook(move |id| hook.called(id));
+    vm.set_osr_hook(Some(tiering.osr_hook()));
+    let result = vm.call(function, args)?;
+    println!("{function}({args:?}) = {result:?}");
     Ok(())
 }

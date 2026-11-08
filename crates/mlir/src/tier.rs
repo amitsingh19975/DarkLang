@@ -17,7 +17,35 @@ use std::time::{Duration, Instant};
 use dark_lang_common::{index::Index as _, runtime::{FuncId, Runtime, Tier}};
 use dark_lang_dil::parser::ir::mlir::{MlirAttr, ir_attr};
 
+use dark_lang_dil::vm::{ffi::Signature, osr::{OsrEntry, OsrHook, OsrSite, OsrUnit}};
+
 use crate::{build, frontend, jit, orc::OrcJit};
+
+/// What the worker is asked to do.
+enum Request {
+    /// Compile a function (it becomes the entry of its cell).
+    Func(FuncId),
+    /// Compile native code that continues a function from a loop header (see [`dark_lang_dil::vm::osr`]).
+    Osr(OsrJob),
+}
+
+struct OsrJob {
+    unit: OsrUnit,
+    function: String,
+    func: dark_lang_dil::parser::ir::ids::OpId,
+    header: usize,
+}
+
+/// What became of a request to continue a loop in native code.
+#[derive(Clone)]
+enum OsrState {
+    Pending,
+    Ready(usize, Signature),
+    Failed(String),
+}
+
+/// How many entries of a loop header before it is worth asking for native code (what `dark-dbg` and the examples use).
+pub const OSR_THRESHOLD: u32 = 2000;
 
 /// When a function is worth compiling.
 #[derive(Clone, Copy, Debug)]
@@ -46,6 +74,8 @@ pub enum Outcome {
 #[derive(Default)]
 struct Shared {
     outcomes: Mutex<HashMap<FuncId, Outcome>>,
+    /// The loops that were asked for: `(function, header block)` and how it went.
+    osr: Mutex<HashMap<(String, usize), OsrState>>,
     /// Requests sent and not finished.
     pending: Mutex<usize>,
     idle: Condvar,
@@ -56,7 +86,8 @@ pub struct Tiering {
     policy: Policy,
     shared: Arc<Shared>,
     requested: Mutex<HashSet<FuncId>>,
-    sender: Mutex<Option<Sender<FuncId>>>,
+    sender: Mutex<Option<Sender<Request>>>,
+    osr_threshold: std::sync::atomic::AtomicU32,
     worker: Mutex<Option<JoinHandle<()>>>,
     functions: Vec<(String, FuncId)>,
 }
@@ -117,6 +148,16 @@ fn reachable(compiled: &crate::frontend::Compiled, name: &str, done: &std::colle
 }
 
 impl Native {
+    /// Compiles the continuation of a loop (see [`build::build_osr`]) and returns the address of its boxed entry and its signature.
+    fn compile_osr(&mut self, runtime: &Runtime, job: &OsrJob) -> Result<(usize, Signature), String> {
+        let name = format!("{}$osr{}", job.function, job.header);
+        let (mut module, sig) = build::build_osr(&self.context, job.unit.ctx(), job.unit.module(), job.func, job.header, &name)?;
+        jit::lower(&self.context, &mut module)?;
+        self.orc.publish(runtime)?;
+        self.orc.add_module(&module, self.level)?;
+        Ok((self.orc.lookup(&format!("{name}$boxed"))?, sig))
+    }
+
     /// Makes sure `name` is compiled, and returns the address of its boxed entry.
     fn compile(&mut self, runtime: &Runtime, name: &str) -> Result<usize, String> {
         if !self.done.contains(name) {
@@ -187,6 +228,7 @@ impl Tiering {
             shared,
             requested: Mutex::new(HashSet::new()),
             sender: Mutex::new(Some(sender)),
+            osr_threshold: std::sync::atomic::AtomicU32::new(OSR_THRESHOLD),
             worker: Mutex::new(Some(worker)),
             functions,
         };
@@ -226,6 +268,17 @@ impl Tiering {
         true
     }
 
+    /// How many entries of a loop header the VM counts before it asks for native code to continue the loop in (default [`OSR_THRESHOLD`]).
+    pub fn set_osr_threshold(&self, n: u32) {
+        self.osr_threshold.store(n.max(1), std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The hook to give the VM (`Vm::set_osr_hook`): a loop that runs hot in the interpreter continues in native code from where it is. The code is
+    /// made in the background; the loop goes on in the VM until it is ready, and takes it at its next entry of the header after that.
+    pub fn osr_hook(self: &Arc<Self>) -> Arc<dyn OsrHook> {
+        Arc::new(TieringOsr(self.clone()))
+    }
+
     /// Hands a function to the JIT now (once; asking again does nothing).
     pub fn request(&self, id: FuncId) {
         if !self.requested.lock().expect("not poisoned").insert(id) {
@@ -234,7 +287,7 @@ impl Tiering {
         let sender = self.sender.lock().expect("not poisoned");
         if let Some(sender) = sender.as_ref() {
             *self.shared.pending.lock().expect("not poisoned") += 1;
-            if sender.send(id).is_err() {
+            if sender.send(Request::Func(id)).is_err() {
                 self.finish(id, Outcome::Failed("the JIT thread is gone".into()));
             }
         }
@@ -260,6 +313,44 @@ impl Tiering {
     }
 }
 
+struct TieringOsr(Arc<Tiering>);
+
+impl OsrHook for TieringOsr {
+    fn threshold(&self) -> u32 {
+        self.0.osr_threshold.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn back_edge(&self, site: &OsrSite<'_>) -> Option<OsrEntry> {
+        let key = (site.function.to_owned(), site.header);
+        let mut states = self.0.shared.osr.lock().expect("not poisoned");
+        match states.get(&key) {
+            Some(OsrState::Ready(address, sig)) => return Some(OsrEntry { address: *address, sig: sig.clone() }),
+            Some(_) => return None,
+            None => {}
+        }
+        // ask once; the loop goes on in the VM meanwhile
+        let sender = self.0.sender.lock().expect("not poisoned");
+        let sent = sender.as_ref().is_some_and(|s| {
+            *self.0.shared.pending.lock().expect("not poisoned") += 1;
+            s.send(Request::Osr(OsrJob { unit: site.unit.clone(), function: site.function.to_owned(), func: site.func, header: site.header })).is_ok()
+        });
+        states.insert(key, if sent { OsrState::Pending } else { OsrState::Failed("the JIT thread is gone".into()) });
+        None
+    }
+}
+
+impl Tiering {
+    /// What became of the request to continue `function` in native code from its loop header number `header`: `Some(Ok(()))` when the code is there,
+    /// `Some(Err(why))` when it could not be made (the loop stays in the VM), `None` when none was asked for or it is still being made.
+    pub fn osr_outcome(&self, function: &str, header: usize) -> Option<Result<(), String>> {
+        match self.shared.osr.lock().expect("not poisoned").get(&(function.to_owned(), header))? {
+            OsrState::Ready(..) => Some(Ok(())),
+            OsrState::Failed(why) => Some(Err(why.clone())),
+            OsrState::Pending => None,
+        }
+    }
+}
+
 fn finish(shared: &Shared, id: FuncId, outcome: Outcome) {
     shared.outcomes.lock().expect("not poisoned").insert(id, outcome);
     let mut pending = shared.pending.lock().expect("not poisoned");
@@ -277,11 +368,29 @@ impl Drop for Tiering {
     }
 }
 
-fn worker(runtime: Arc<Runtime>, shared: Arc<Shared>, requests: Receiver<FuncId>, jit: Option<Arc<OrcJit>>, source: String, names: HashMap<FuncId, String>, level: u8) {
+fn worker(runtime: Arc<Runtime>, shared: Arc<Shared>, requests: Receiver<Request>, jit: Option<Arc<OrcJit>>, source: String, names: HashMap<FuncId, String>, level: u8) {
     // built when the first request arrives; a failure to build fails every request the same way
     let mut native: Option<Result<Native, String>> = None;
-    for id in requests {
+    for request in requests {
         let built = native.get_or_insert_with(|| build_native(jit.clone(), &source, level));
+        let id = match request {
+            Request::Func(id) => id,
+            Request::Osr(job) => {
+                let key = (job.function.clone(), job.header);
+                let state = match built {
+                    Err(why) => OsrState::Failed(why.clone()),
+                    Ok(native) => match native.compile_osr(&runtime, &job) {
+                        Ok((address, sig)) => OsrState::Ready(address, sig),
+                        Err(why) => OsrState::Failed(why),
+                    },
+                };
+                shared.osr.lock().expect("not poisoned").insert(key, state);
+                let mut pending = shared.pending.lock().expect("not poisoned");
+                *pending = pending.saturating_sub(1);
+                shared.idle.notify_all();
+                continue;
+            }
+        };
         let outcome = match built {
             Err(why) => Outcome::Failed(why.clone()),
             Ok(native) => match names.get(&id) {

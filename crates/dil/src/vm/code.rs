@@ -236,6 +236,8 @@ pub struct FuncCode {
     value_base: u32,
     block_base: u32,
     block_index: Vec<u32>,
+    /// The plans for continuing the function in native code from a loop header (`osr`), made when a loop gets hot.
+    osr: std::sync::Mutex<std::collections::HashMap<usize, Option<std::sync::Arc<super::osr::Plan>>>>,
 }
 
 impl FuncCode {
@@ -286,7 +288,7 @@ impl FuncCode {
             out.push(BlockCode { id: block, args, instrs });
         }
         let defined = ids.iter().map(|&v| (v, (v.index() - value_base) as usize)).collect();
-        let mut code = FuncCode { blocks: out, slots, defined, value_base, block_base, block_index };
+        let mut code = FuncCode { blocks: out, slots, defined, value_base, block_base, block_index, osr: Default::default() };
         for b in 0..code.blocks.len() {
             for i in 0..code.blocks[b].instrs.len() {
                 let fast = code.fast_of(ctx, module, code.blocks[b].instrs[i].op, &code.blocks[b].instrs[i].name);
@@ -415,6 +417,12 @@ impl FuncCode {
     pub fn slot(&self, value: ValueId) -> Option<usize> {
         let at = value.index().checked_sub(self.value_base)? as usize;
         (at < self.slots).then_some(at)
+    }
+
+    /// The plan for native code that continues the function from block number `header`, made once.
+    pub fn osr_plan(&self, module: &Module, func: OpId, header: usize) -> Option<std::sync::Arc<super::osr::Plan>> {
+        let mut plans = self.osr.lock().expect("not poisoned");
+        plans.entry(header).or_insert_with(|| super::osr::plan(module, func, header).map(std::sync::Arc::new)).clone()
     }
 
     pub fn value_base(&self) -> u32 {
