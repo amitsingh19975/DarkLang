@@ -71,6 +71,12 @@ impl Debugger {
         self.handle().set_native_views(views);
     }
 
+    /// Says whether the program is IR text (the default): then the source and the IR are the same and `source+ir` shows one pane. A front end that
+    /// compiles another language to IR says `false` and gets both.
+    pub fn set_source_is_ir(&self, yes: bool) {
+        self.engine.with(|i| i.source_is_ir = yes);
+    }
+
     /// A handle that other threads can use while the program runs (to add the native tabs when they are ready, or to write to the console).
     pub fn handle(&self) -> Handle {
         Handle(self.engine.clone())
@@ -428,6 +434,29 @@ mod tests {
             e.exec("thread 2");
             e.exec("info threads");
             assert!(console(e).contains("stopped in @work"), "{}", console(e));
+        });
+    }
+
+    #[test]
+    fn ops_know_their_line_in_the_source() {
+        session(|e| {
+            e.exec("break inc");
+            go(e, "continue");
+            let stop = e.lock().selected_stop().unwrap();
+            let frame = &stop.frames[0];
+            let text = frame.unit.source_text();
+            let line = frame.unit.source_line(frame.op).expect("an op of the source has a line");
+            // the first op of @inc is `%one = ...` on the second line of the program
+            assert!(text.lines().nth(line).unwrap().contains("%one = arith.constant"), "line {line}: {:?}", text.lines().nth(line));
+            let listing = frame.unit.listing(frame.func);
+            let lines: Vec<_> = listing.iter().filter_map(|l| l.op.map(|_| l.source)).collect();
+            assert!(lines.iter().all(Option::is_some), "{lines:?}");
+            assert!(lines.windows(2).all(|w| w[0] <= w[1]), "lines grow with the ops: {lines:?}");
+            // the caller's current op is the call, on its own line
+            let caller = &stop.frames[1];
+            let cl = caller.unit.source_line(caller.op).unwrap();
+            assert!(caller.unit.source_text().lines().nth(cl).unwrap().contains("func.call @inc"), "{:?}", caller.unit.source_text().lines().nth(cl));
+            e.exec("delete");
         });
     }
 

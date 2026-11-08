@@ -145,6 +145,26 @@ impl DebugUnit {
         format!("%{}", if v.name.is_valid() { self.module().get_ident(v.name) } else { "_" })
     }
 
+    /// The program text this unit was parsed from.
+    pub fn source_text(&self) -> &str {
+        self.module().buf.source().as_str()
+    }
+
+    /// The line (0 based) of the source an op was written on; `None` for an op a pass made (it has no place in the source).
+    pub fn source_line(&self, op: OpId) -> Option<usize> {
+        let module = self.module();
+        let span_id = module.op(op).name_span;
+        if !span_id.is_valid() {
+            return None;
+        }
+        let span = module.get_token_span(span_id);
+        if !span.is_valid() {
+            return None;
+        }
+        let n = module.buf.get_line_number_from_token_index(span.start_index());
+        usize::try_from(n).ok()
+    }
+
     /// The IR of a function line by line: a block header, then its ops. `op` is the op a line is, if it is one.
     pub fn listing(&self, func: OpId) -> Vec<Line> {
         let (ctx, module) = (self.ctx(), self.module());
@@ -155,11 +175,21 @@ impl DebugUnit {
             let _ = Writer::new(&mut text).write_block(ctx, module, block);
             // `write_block` prints the ops too: the header is its first line
             let header = text.lines().next().unwrap_or("").to_owned();
-            lines.push(Line { block, op: None, text: header });
+            lines.push(Line { block, op: None, text: header, source: None });
             for op in module.block_ops(block) {
                 let mut text = String::new();
                 let _ = Writer::new(&mut text).write_op(ctx, module, op);
-                lines.push(Line { block, op: Some(op), text: format!("  {text}") });
+                lines.push(Line { block, op: Some(op), text: format!("  {text}"), source: self.source_line(op) });
+            }
+        }
+        // an op a pass made sits where the op before it was
+        let mut last = None;
+        for line in &mut lines {
+            if line.op.is_some() {
+                match line.source {
+                    Some(l) => last = Some(l),
+                    None => line.source = last,
+                }
             }
         }
         lines
@@ -167,10 +197,13 @@ impl DebugUnit {
 }
 
 /// A line of [`DebugUnit::listing`].
+#[derive(Clone)]
 pub struct Line {
     pub block: BlockId,
     pub op: Option<OpId>,
     pub text: String,
+    /// The line of the source this op comes from (0 based): its own, else that of the nearest op before it that has one (an op made by a pass).
+    pub source: Option<usize>,
 }
 
 pub(super) fn frames(acts: &[Activation], regs: &[Value]) -> Vec<FrameView> {

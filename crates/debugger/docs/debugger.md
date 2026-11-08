@@ -32,6 +32,9 @@ Expressions: see [expressions.md](expressions.md) for the language (`%name`, `$`
 
 Watchpoints are software: the expression is evaluated before every op of the watched function (at the call depth where it was set) and the program stops before the op after the change; the watch is deleted when its frame returns.
 
+## Source and IR views
+`source` shows the program text the IR was parsed from; each op knows the line it was written on (`DebugUnit::source_line`, from the op's token span), and an op that a pass made (the VM runs the *lowered* IR) takes the line of the op before it, so the current line, breakpoints (click a source line: the first op written on it) and the caller's call line all work on the source. `source+ir` stacks the source above the IR when they differ; when the program is IR text (`.dil`, the default: `Debugger::set_source_is_ir`) the source and the IR are the same thing and `source+ir` shows the IR alone, as designed. A front end that compiles another language to IR sets `set_source_is_ir(false)` and gets both panes. The kitty keyboard protocol is only asked of terminals known to speak it (kitty, WezTerm, Ghostty, iTerm, Alacritty, foot; `DARK_DBG_KITTY=1/0` forces it): asking another one waited for an answer that never came and swallowed the keys typed meanwhile.
+
 ## Native code (JIT) views
 `dark-dbg` (feature `jit`, on by default) adds tabs to the code pane for what the selected function compiles to: `dil` (the checked IR), `mlir` (the module built for MLIR), `llvm-dialect` (after MLIR's lowering), `llvm-ir`, `optimized` (after `default<O2>`; `--opt N` changes the level) and `asm` (the host's machine code). `view mlir` / `view asm` / `v` switch; the function follows the selected frame. The text comes from `dark_lang_mlir::inspect` (`stages`, `function_text`), which uses the same translation and target machine as the JIT, so it is the code the JIT would run (a function the optimizer inlined has no `optimized`/`asm` text of its own: the tab says so). The debugger crate only knows the `NativeViews` trait; the JIT crate is an optional dependency of the binary. Stepping is still in the VM (a debugged VM never enters native code), so the question "what does the JIT do differently" is answered by reading these tabs next to the VM's values; running the JIT side by side is the planned differential run below.
 
@@ -41,6 +44,5 @@ Watchpoints are software: the expression is evaluated before every op of the wat
 API: `dark_lang_mlir::diff::{instrument, compare, compare_within, first_difference_within}`; the pass is `dark_lang_dil::parser::passes::trace::trace_values`.
 
 ## Planned
-- Source view: ops need a source location that maps to a line (Loc::Source tokens); `Both` shows source and IR side by side, or only the IR when the text is the same.
 - Native side: the differential run inside the TUI (a `diff` command that opens the debugger on the diverging site); later DWARF + the GDB JIT interface so lldb can step native code. Like the JVM, stepping is always done in the interpreter (deoptimise on breakpoint); frames already running in native code cannot be stepped.
 - Hardware-style watch on memory ranges, `call FUNCTION(args)`, tbreak/until/advance, `thread apply`, a `--debug` flag of the `dark` CLI once it runs comptime.

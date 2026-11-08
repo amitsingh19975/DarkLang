@@ -110,6 +110,8 @@ pub struct Inner {
     pub view: crate::view::View,
     /// The stages of native code to look at, if the program has a JIT.
     pub native: Option<Arc<dyn crate::view::NativeViews>>,
+    /// The program is IR text (a `.dil` file): its source and its IR are the same thing.
+    pub source_is_ir: bool,
     /// Asks the interface to show a bottom tab (0 console, 1 memory).
     pub want_tab: Option<usize>,
     /// A line number of the code pane to scroll to.
@@ -266,6 +268,7 @@ impl Engine {
                 memory: None,
                 view: crate::view::View::Ir,
                 native: None,
+                source_is_ir: true,
                 want_tab: None,
                 want_line: None,
                 stops: 0,

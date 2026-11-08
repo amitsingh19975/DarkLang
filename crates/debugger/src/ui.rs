@@ -111,7 +111,7 @@ pub fn run(engine: Arc<Engine>) -> io::Result<()> {
         // not answer is waited for), so it is done after the first screen is up, not before
         if !asked_keyboard && ui.version != 0 {
             asked_keyboard = true;
-            if terminal::supports_keyboard_enhancement().unwrap_or(false) {
+            if likely_kitty_protocol() && terminal::supports_keyboard_enhancement().unwrap_or(false) {
                 let _ = execute!(io::stdout(), PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES));
                 restore.0.set(true);
             }
@@ -147,6 +147,19 @@ pub fn run(engine: Arc<Engine>) -> io::Result<()> {
             _ => {}
         }
     }
+}
+
+/// Whether the terminal is one that speaks the kitty keyboard protocol. Asking one that does not waits for an answer that never comes and eats the
+/// keys typed meanwhile, so only the known ones are asked (`DARK_DBG_KITTY=1` forces it, `=0` forbids it).
+fn likely_kitty_protocol() -> bool {
+    match std::env::var("DARK_DBG_KITTY").as_deref() {
+        Ok("1") => return true,
+        Ok("0") => return false,
+        _ => {}
+    }
+    let program = std::env::var("TERM_PROGRAM").unwrap_or_default().to_lowercase();
+    let term = std::env::var("TERM").unwrap_or_default().to_lowercase();
+    ["kitty", "wezterm", "ghostty", "iterm", "alacritty", "foot"].iter().any(|t| program.contains(t) || term.contains(t))
 }
 
 fn exited(engine: &Engine) -> bool {
@@ -327,6 +340,18 @@ fn toggle_breakpoint(engine: &Engine, line: usize) {
         let Some(stop) = inner.selected_stop() else { return };
         let Some(frame) = stop.frames.get(inner.frame) else { return };
         let listing = frame.unit.listing(frame.func);
+        // in the source view the line is a line of the source: the first op written on it
+        let line = if inner.view == View::Source {
+            match listing.iter().position(|l| l.op.is_some() && l.source == Some(line)) {
+                Some(i) => i,
+                None => {
+                    inner.err(format!("no op was written on line {}", line + 1));
+                    return;
+                }
+            }
+        } else {
+            line
+        };
         let Some(op) = listing.get(line).and_then(|l| l.op) else {
             if !matches!(inner.view, View::Native(_)) {
                 inner.err(format!("line {line} is not an op (breakpoints go on ops)"));
@@ -475,12 +500,29 @@ fn draw(engine: &Engine, ui: &mut Ui) -> io::Result<()> {
     for (r, v) in tab_rects.iter().zip(views.iter().copied()) {
         ui.hits.push((*r, Hit::CodeTab(v)));
     }
-    ui.regions.code = code_in;
+    // source and IR together split the pane (source above); when the program is IR, the IR is the source and there is one pane
+    let split = matches!(view, View::Both) && !inner.source_is_ir;
+    let src_h = if split { code_in.h / 2 } else { 0 };
+    let pane = Rect { x: code_in.x, y: code_in.y + src_h, w: code_in.w, h: code_in.h - src_h };
+    ui.regions.code = pane;
     match &stop {
         None => screen.put(code_in.x + 1, code_in.y + 1, code_in.w, if inner.exited.is_some() { "the program has exited" } else { "the program is running" }, Style::DIM),
         Some(stop) => {
             let frame = &stop.frames[frame_index];
             let native_view = matches!(view, View::Native(_));
+            let source_view = matches!(view, View::Source);
+            let ir = frame.unit.listing(frame.func);
+            // the line of the source the current op was written on
+            let cur_src = ir.iter().find(|l| l.op == Some(frame.op)).and_then(|l| l.source);
+            // the lines of the source that have a breakpoint
+            let bp_ops: Vec<_> = inner.breaks.iter().filter(|b| b.enabled).filter_map(|b| match &b.target {
+                crate::engine::Target::Op { op, function, .. } if *function == frame.function => Some(*op),
+                _ => None,
+            }).collect();
+            let bp_source: Vec<usize> = ir.iter().filter(|l| l.op.is_some_and(|o| bp_ops.contains(&o))).filter_map(|l| l.source).collect();
+            let source_lines = |frame_unit: &dark_lang_dil::vm::debug::DebugUnit| -> Vec<dark_lang_dil::vm::debug::Line> {
+                frame_unit.source_text().lines().enumerate().map(|(i, t)| dark_lang_dil::vm::debug::Line { block: dark_lang_dil::parser::ir::ids::BlockId::INVALID, op: None, text: t.to_owned(), source: Some(i) }).collect()
+            };
             let listing = match view {
                 View::Native(i) => {
                     let text = match inner.native.as_ref().map(|n| n.function(i, &frame.function)) {
@@ -488,64 +530,79 @@ fn draw(engine: &Engine, ui: &mut Ui) -> io::Result<()> {
                         Some(Err(why)) => format!("({why})"),
                         None => String::new(),
                     };
-                    text.lines().map(|t| dark_lang_dil::vm::debug::Line { block: dark_lang_dil::parser::ir::ids::BlockId::INVALID, op: None, text: t.to_owned() }).collect()
+                    text.lines().map(|t| dark_lang_dil::vm::debug::Line { block: dark_lang_dil::parser::ir::ids::BlockId::INVALID, op: None, text: t.to_owned(), source: None }).collect()
                 }
-                _ => frame.unit.listing(frame.func),
+                View::Source => source_lines(&frame.unit),
+                _ => ir.clone(),
             };
-            let current = if native_view { 0 } else { listing.iter().position(|l| l.op == Some(frame.op)).unwrap_or(0) };
+            let current = if native_view {
+                0
+            } else if source_view {
+                cur_src.unwrap_or(0)
+            } else {
+                listing.iter().position(|l| l.op == Some(frame.op)).unwrap_or(0)
+            };
             let key = (stop.thread, format!("{:?}{:?}", frame.op, view), stop.frames.len(), frame_index);
             if ui.shown.as_ref() != Some(&key) {
                 ui.shown = Some(key.clone());
                 ui.cursor = current;
-                ui.scroll = current.saturating_sub(code_in.h / 2);
+                ui.scroll = current.saturating_sub(pane.h / 2);
             }
             if let Some(line) = inner.want_line.take() {
                 ui.cursor = line.min(listing.len().saturating_sub(1));
-                ui.scroll = ui.cursor.saturating_sub(code_in.h / 2);
+                ui.scroll = ui.cursor.saturating_sub(pane.h / 2);
             }
             ui.cursor = ui.cursor.min(listing.len().saturating_sub(1));
             if ui.cursor < ui.scroll {
                 ui.scroll = ui.cursor;
             }
-            if ui.cursor >= ui.scroll + code_in.h {
-                ui.scroll = ui.cursor + 1 - code_in.h;
+            if ui.cursor >= ui.scroll + pane.h {
+                ui.scroll = ui.cursor + 1 - pane.h;
             }
             ui.scroll = ui.scroll.min(listing.len().saturating_sub(1));
-            let note = match view {
-                View::Ir | View::Native(_) => None,
-                View::Source => Some("source view: ops carry no source locations yet"),
-                View::Both => Some("source+ir: no source mapping yet, showing the IR"),
-            };
-            let (first, rows) = if note.is_some() && matches!(view, View::Source) {
-                screen.put(code_in.x + 1, code_in.y + 1, code_in.w, note.unwrap_or(""), Style::DIM);
-                (0, 0)
-            } else {
-                (ui.scroll, code_in.h)
-            };
-            for (row, (i, line)) in listing.iter().enumerate().skip(first).take(rows).enumerate().map(|(r, x)| (r, x)) {
-                let y = code_in.y + row;
-                let is_current = line.op.is_some() && line.op == Some(frame.op);
-                let bp = line.op.is_some_and(|op| inner.breaks.iter().any(|b| matches!(&b.target, crate::engine::Target::Op { op: o, function, .. } if *o == op && *function == frame.function && b.enabled)));
+
+            // the source above the IR (split view): it follows the current op, no cursor
+            if split {
+                let lines = source_lines(&frame.unit);
+                let top = cur_src.unwrap_or(0).saturating_sub(src_h / 2).min(lines.len().saturating_sub(src_h.max(1)));
+                for (row, (i, line)) in lines.iter().enumerate().skip(top).take(src_h.saturating_sub(1)).enumerate() {
+                    let y = code_in.y + row;
+                    let here = Some(i) == cur_src;
+                    let bp = bp_source.contains(&i);
+                    screen.put(code_in.x, y, code_in.w, &format!("{:>4} {} {} {}", i + 1, if bp { '●' } else { ' ' }, if here { '▶' } else { ' ' }, line.text), Style::PLAIN);
+                    if here {
+                        screen.paint(code_in.x + 7, y, code_in.w.saturating_sub(7), if running { Style::DIM } else { Style::CURRENT });
+                    }
+                    if bp {
+                        screen.put(code_in.x + 5, y, 1, "●", Style::BREAK);
+                    }
+                }
+                screen.put(code_in.x, code_in.y + src_h - 1, code_in.w, &"─".repeat(code_in.w), Style::DIM);
+            }
+
+            for (row, (i, line)) in listing.iter().enumerate().skip(ui.scroll).take(pane.h).enumerate() {
+                let y = pane.y + row;
+                let is_current = if source_view { Some(i) == cur_src } else { line.op.is_some() && line.op == Some(frame.op) };
+                let bp = if source_view { bp_source.contains(&i) } else { line.op.is_some_and(|op| bp_ops.contains(&op)) };
                 let marker = if is_current { if frame_index == 0 { '▶' } else { '↳' } } else { ' ' };
-                let text = format!("{i:>4} {} {marker} {}", if bp { '●' } else { ' ' }, line.text);
-                let style = if line.op.is_none() && !native_view { Style::BLOCK } else { Style::PLAIN };
-                screen.put(code_in.x, y, code_in.w, &text, style);
+                let number = if source_view { i + 1 } else { i };
+                let text = format!("{number:>4} {} {marker} {}", if bp { '●' } else { ' ' }, line.text);
+                let style = if line.op.is_none() && !native_view && !source_view { Style::BLOCK } else { Style::PLAIN };
+                screen.put(pane.x, y, pane.w, &text, style);
                 if i == ui.cursor {
-                    screen.paint(code_in.x, y, code_in.w, Style::CURSOR);
+                    screen.paint(pane.x, y, pane.w, Style::CURSOR);
                 }
                 if is_current {
-                    screen.paint(code_in.x + 7, y, code_in.w.saturating_sub(7), if running { Style::DIM } else { Style::CURRENT });
+                    screen.paint(pane.x + 7, y, pane.w.saturating_sub(7), if running { Style::DIM } else { Style::CURRENT });
                 }
                 if bp {
-                    screen.put(code_in.x + 5, y, 1, "●", Style::BREAK);
+                    screen.put(pane.x + 5, y, 1, "●", Style::BREAK);
                 }
-                ui.hits.push((Rect { x: code_in.x, y, w: 7, h: 1 }, Hit::Gutter(i)));
-                ui.hits.push((Rect { x: code_in.x + 7, y, w: code_in.w.saturating_sub(7), h: 1 }, Hit::Code(i)));
+                ui.hits.push((Rect { x: pane.x, y, w: 7, h: 1 }, Hit::Gutter(i)));
+                ui.hits.push((Rect { x: pane.x + 7, y, w: pane.w.saturating_sub(7), h: 1 }, Hit::Code(i)));
             }
-            if let Some(n) = note {
-                if matches!(view, View::Both) {
-                    screen.put(code_r.x + 2, code_r.y + code_r.h - 1, code_r.w.saturating_sub(4), &format!(" {n} "), Style::DIM);
-                }
+            if matches!(view, View::Both) && inner.source_is_ir {
+                screen.put(code_r.x + 2, code_r.y + code_r.h - 1, code_r.w.saturating_sub(4), " the program is IR: source and IR are the same, showing the IR ", Style::DIM);
             }
         }
     }
