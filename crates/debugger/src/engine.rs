@@ -350,20 +350,24 @@ impl VmDebugger for Hook {
             }
             if let Some(i) = hit {
                 let cond = inner.breaks[i].cond.clone();
-                let ok = match cond {
-                    None => true,
+                // a condition that cannot be evaluated stops the program, and says why
+                let (ok, problem) = match cond {
+                    None => (true, None),
                     Some(c) => {
                         let lookup = |n: &str| event.regs.named(n);
-                        match expr::eval(&c, &Scope { lookup: &lookup, history: &inner.history }) {
-                            Ok(v) => expr::truthy(&v).unwrap_or(true),
-                            Err(_) => true,
+                        match expr::eval(&c, &Scope { lookup: &lookup, history: &inner.history }).and_then(|v| expr::truthy(&v)) {
+                            Ok(t) => (t, None),
+                            Err(e) => (true, Some(e)),
                         }
                     }
                 };
                 if ok {
                     let b = &mut inner.breaks[i];
                     b.hits += 1;
-                    reason = Some(format!("breakpoint {} in @{}", b.id, event.function));
+                    reason = Some(match problem {
+                        None => format!("breakpoint {} in @{}", b.id, event.function),
+                        Some(e) => format!("breakpoint {} in @{}: the condition failed: {e}", b.id, event.function),
+                    });
                     if b.temp {
                         inner.breaks.remove(i);
                     }

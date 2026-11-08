@@ -100,4 +100,4 @@ Where an expression names a *place* (`set` and the `x` command) the same syntax 
 
 ## Errors
 
-Messages are short and name the problem: `unexpected ')'`, `the expression ends too early`, `no value named '%x' in this frame`, `division by zero`, `no such value in the history`, `unknown type 'foo'`, `cannot access memory at 0x…`, `operands must be numbers`, `'%' is not defined on floats`. A condition of `break … if` that cannot be evaluated stops the program (so the mistake is noticed) and says why.
+Messages are short and name the problem: ``unexpected `)` ``, `the expression ends too early`, ``no value named `%x` in this frame``, `division by zero`, `no such value in the history`, ``unknown type `foo` ``, `cannot access memory at 0x…`, `operands must be numbers`, ``unknown word `x` (values are written %name)``. A condition of `break … if` that cannot be evaluated stops the program (so the mistake is noticed) and the stop reason says why (`the condition failed: …`).
