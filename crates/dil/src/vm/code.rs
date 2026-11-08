@@ -15,6 +15,7 @@ use crate::parser::ir::{
     dialect::reg::ArcDialect,
     ids::{BlockId, OpId, ValueId},
     module::Module,
+    types::FloatKind,
 };
 
 /// One op of a block.
@@ -51,6 +52,23 @@ pub enum Pred {
     Uge,
 }
 
+/// How a scalar sits in memory.
+#[derive(Clone, Copy)]
+pub enum Mem {
+    /// An integer of `bytes` bytes (8, 16, 32 or 64 bits), read zero extended.
+    Int(u8),
+    F32,
+    F64,
+}
+
+#[derive(Clone, Copy)]
+pub enum FBin {
+    Add,
+    Sub,
+    Mul,
+    Div,
+}
+
 /// Moves of a branch: `(source slot, slot of the block argument)`.
 type Moves = SmallVec<[(usize, usize); 4]>;
 
@@ -63,6 +81,10 @@ pub enum Fast {
     Br { to: usize, moves: Moves },
     CondBr { cond: usize, then: (usize, Moves), otherwise: (usize, Moves) },
     Ret { src: Option<usize> },
+    Load { addr: usize, dst: usize, mem: Mem },
+    Store { value: usize, addr: usize, mem: Mem },
+    Offset { base: usize, count: usize, step: i64, dst: usize },
+    Float { op: FBin, a: usize, b: usize, dst: usize, single: bool },
 }
 
 /// What a fast op did to the flow.
@@ -125,6 +147,56 @@ impl Fast {
                 Some(Step::Jump(*to))
             }
             Fast::Ret { src } => Some(Step::Return(src.map(|s| regs[s].clone()))),
+            Fast::Load { addr, dst, mem } => {
+                let Value::Int(at) = &regs[*addr] else { return None };
+                let at = *at as u64 as usize;
+                // SAFETY: the program's pointer, as in the dialect's `ptr.load`
+                let v = unsafe {
+                    match mem {
+                        Mem::Int(1) => Value::Int((at as *const u8).read_unaligned() as i64),
+                        Mem::Int(2) => Value::Int((at as *const u16).read_unaligned() as i64),
+                        Mem::Int(4) => Value::Int((at as *const u32).read_unaligned() as i64),
+                        Mem::Int(_) => Value::Int((at as *const u64).read_unaligned() as i64),
+                        Mem::F32 => Value::Float((at as *const f32).read_unaligned() as f64),
+                        Mem::F64 => Value::Float((at as *const f64).read_unaligned()),
+                    }
+                };
+                regs[*dst] = v;
+                Some(Step::Next)
+            }
+            Fast::Store { value, addr, mem } => {
+                let Value::Int(at) = &regs[*addr] else { return None };
+                let at = *at as u64 as usize;
+                // SAFETY: as for the load
+                unsafe {
+                    match (mem, &regs[*value]) {
+                        (Mem::Int(1), Value::Int(n)) => (at as *mut u8).write_unaligned(*n as u8),
+                        (Mem::Int(2), Value::Int(n)) => (at as *mut u16).write_unaligned(*n as u16),
+                        (Mem::Int(4), Value::Int(n)) => (at as *mut u32).write_unaligned(*n as u32),
+                        (Mem::Int(_), Value::Int(n)) => (at as *mut u64).write_unaligned(*n as u64),
+                        (Mem::F32, Value::Float(f)) => (at as *mut f32).write_unaligned(*f as f32),
+                        (Mem::F64, Value::Float(f)) => (at as *mut f64).write_unaligned(*f),
+                        _ => return None,
+                    }
+                }
+                Some(Step::Next)
+            }
+            Fast::Offset { base, count, step, dst } => {
+                let (Value::Int(b), Value::Int(c)) = (&regs[*base], &regs[*count]) else { return None };
+                regs[*dst] = Value::Int(b.wrapping_add(c.wrapping_mul(*step)));
+                Some(Step::Next)
+            }
+            Fast::Float { op, a, b, dst, single } => {
+                let (Value::Float(x), Value::Float(y)) = (&regs[*a], &regs[*b]) else { return None };
+                let r = match op {
+                    FBin::Add => x + y,
+                    FBin::Sub => x - y,
+                    FBin::Mul => x * y,
+                    FBin::Div => x / y,
+                };
+                regs[*dst] = Value::Float(if *single { r as f32 as f64 } else { r });
+                Some(Step::Next)
+            }
         }
     }
 }
@@ -256,6 +328,44 @@ impl FuncCode {
                     other => NAMES.get(int_of(module, ctx, other)? as usize)?.1,
                 };
                 Some(Fast::Cmp { pred, a: slot(a.value)?, b: slot(b.value)?, dst: slot(result)?, bits: bits_of(a.value)? })
+            }
+            "ptr.load" | "ptr.store" => {
+                let (ty, addr, value) = if name == "ptr.load" {
+                    (module.value(data.results.first()?.0).ty, slot(data.operands.first()?.value)?, slot(data.results.first()?.0)?)
+                } else {
+                    (module.value(data.operands.first()?.value).ty, slot(data.operands.get(1)?.value)?, slot(data.operands.first()?.value)?)
+                };
+                let mem = if let Some(bits) = num::int_bits(ctx, ty, module.target.pointer_width()).filter(|b| matches!(b, 8 | 16 | 32 | 64)) {
+                    Mem::Int((bits / 8) as u8)
+                } else {
+                    match num::float_kind(ctx, ty)? {
+                        FloatKind::F32 => Mem::F32,
+                        FloatKind::F64 => Mem::F64,
+                        _ => return None,
+                    }
+                };
+                Some(if name == "ptr.load" { Fast::Load { addr, dst: value, mem } } else { Fast::Store { value, addr, mem } })
+            }
+            "ptr.offset" => {
+                let AttrValue::Type(elem, _) = attr_of(ctx, module, op, "elem")? else { return None };
+                let step = super::memory::size_of(module, ctx, *elem).ok()? as i64;
+                let [base, count] = &data.operands[..] else { return None };
+                Some(Fast::Offset { base: slot(base.value)?, count: slot(count.value)?, step, dst: slot(data.results.first()?.0)? })
+            }
+            "arith.addf" | "arith.subf" | "arith.mulf" | "arith.divf" => {
+                let (&(result, _), [a, b]) = (data.results.first()?, &data.operands[..]) else { return None };
+                let single = match num::float_kind(ctx, module.value(result).ty)? {
+                    FloatKind::F32 => true,
+                    FloatKind::F64 => false,
+                    _ => return None,
+                };
+                let op = match name {
+                    "arith.addf" => FBin::Add,
+                    "arith.subf" => FBin::Sub,
+                    "arith.mulf" => FBin::Mul,
+                    _ => FBin::Div,
+                };
+                Some(Fast::Float { op, a: slot(a.value)?, b: slot(b.value)?, dst: slot(result)?, single })
             }
             "cf.br" => {
                 let (to, moves) = moves(0)?;
