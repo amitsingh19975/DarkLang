@@ -16,6 +16,8 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("delete", "d", "delete [N | display N]   remove breakpoints/watchpoints (all when no number)"),
     ("disable", "dis", "disable N"),
     ("enable", "en", "enable N"),
+    ("ignore", "ig", "ignore N COUNT   let the next COUNT hits of breakpoint N go by"),
+    ("diff", "df", "diff [ulps N]   run the program in the VM and in the JIT and set a breakpoint where they first differ"),
     ("watch", "w", "watch EXPR   stop when the value of EXPR changes (%x, %a + %b, *(i32*)%p)"),
     ("display", "disp", "display[/F] EXPR   show EXPR in the watch pane at every stop"),
     ("undisplay", "undisp", "undisplay N"),
@@ -98,6 +100,28 @@ fn run(inner: &mut Inner, name: &str, fmt: Option<&str>, rest: &str) -> Result<(
             inner.resume(Mode::Finish(depth))?
         }
         "interrupt" => inner.interrupt(),
+        "ignore" => {
+            let (n, count) = rest.split_once(char::is_whitespace).ok_or("ignore N COUNT")?;
+            let (n, count): (usize, u32) = (n.parse().map_err(|_| "a breakpoint number")?, count.trim().parse().map_err(|_| "a count")?);
+            let b = inner.breaks.iter_mut().find(|b| b.id == n).ok_or("no such breakpoint")?;
+            b.ignore = count;
+            inner.say(format!("breakpoint {n} will let the next {count} hits go by"));
+        }
+        "diff" => {
+            if inner.differ.is_none() {
+                return Err("this program cannot be compared: there is no JIT to compare with (dark-dbg with the `jit` feature)".into());
+            }
+            let ulps = rest.trim_start_matches("ulps").trim();
+            let ulps: u64 = if ulps.is_empty() { 0 } else { ulps.parse().map_err(|_| "diff [ulps N]")? };
+            if inner.diff_request.is_some() {
+                return Err("a diff is already running".into());
+            }
+            inner.diff_request = Some(ulps);
+            inner.say("comparing the VM and the JIT: the program runs twice, apart from this session; the result comes in a moment");
+            if inner.started {
+                inner.say("note: this program has already run: the breakpoint counts the occurrences from the start, so it is exact only if the value was not computed yet");
+            }
+        }
         "backtrace" => {
             let stop = need_stop(inner)?;
             for (i, f) in stop.frames.iter().enumerate() {
@@ -187,7 +211,7 @@ fn run(inner: &mut Inner, name: &str, fmt: Option<&str>, rest: &str) -> Result<(
                 Target::Function(f) => format!("function @{f}"),
                 Target::Op { function, line, .. } => format!("line {line} of @{function}"),
             };
-            inner.breaks.push(Breakpoint { id, target, enabled: true, temp: name == "tbreak", cond, hits: 0 });
+            inner.breaks.push(Breakpoint { id, target, enabled: true, temp: name == "tbreak", cond, hits: 0, ignore: 0 });
             inner.say(format!("breakpoint {id} at {what}"));
         }
         "delete" => {
@@ -460,4 +484,28 @@ pub fn format_value(v: &Value, f: Option<char>) -> String {
         (Value::Float(x), _) => format!("{x}"),
         (other, _) => format!("{other:?}"),
     }
+}
+
+/// What the `diff` found: printed, and a breakpoint on the op that computes the value where the two runs first differ, to stop there.
+pub fn apply_diff(inner: &mut Inner, outcome: Result<crate::view::DiffOutcome, String>) {
+    let outcome = match outcome {
+        Ok(o) => o,
+        Err(e) => return inner.err(format!("diff: {e}")),
+    };
+    for line in &outcome.lines {
+        inner.say(line.clone());
+    }
+    let Some(site) = outcome.site else { return };
+    let Some(stop) = inner.selected_stop().or_else(|| inner.last_stop.clone()) else {
+        return inner.err("cannot set the breakpoint: the program has not stopped yet (stop it with Ctrl-C and run diff again)");
+    };
+    let unit = &stop.frames[0].unit;
+    let found = unit.function_op(&site.function).and_then(|f| unit.value_def(f, &site.value).map(|op| (f, op)));
+    let Some((func, op)) = found else {
+        return inner.err(format!("the value %{} of @{} is not in the code the VM runs (a pass removed it)", site.value, site.function));
+    };
+    let line = unit.listing(func).iter().position(|l| l.op == Some(op)).unwrap_or(0);
+    let id = inner.new_id();
+    inner.breaks.push(Breakpoint { id, target: Target::Op { function: site.function.clone(), op, line }, enabled: true, temp: false, cond: None, hits: 0, ignore: site.nth.saturating_sub(1) });
+    inner.say(format!("breakpoint {id}: stops where @{} computes %{} for the {}{} time (line {line}); continue to get there, then step once to see the value", site.function, site.value, site.nth, match site.nth { 1 => "st", 2 => "nd", 3 => "rd", _ => "th" }));
 }

@@ -25,7 +25,7 @@ use std::{sync::Arc, thread::JoinHandle};
 
 use dark_lang_dil::vm::Vm;
 
-pub use view::{NativeCode, NativeViews, View};
+pub use view::{DiffOutcome, DiffSite, Differ, NativeCode, NativeViews, View};
 
 /// What threads other than the debugger's owner can do with it.
 #[derive(Clone)]
@@ -34,6 +34,11 @@ pub struct Handle(Arc<engine::Engine>);
 impl Handle {
     pub fn set_native_views(&self, views: Arc<dyn NativeViews>) {
         self.0.with(|i| i.native = Some(views));
+    }
+
+    /// Gives the console its `diff` command (see [`Differ`]).
+    pub fn set_differ(&self, differ: Arc<dyn Differ>) {
+        self.0.with(|i| i.differ = Some(differ));
     }
 
     /// Writes a line to the console.
@@ -69,6 +74,11 @@ impl Debugger {
     /// Gives the code pane tabs for the native code of the program (MLIR, LLVM IR, machine code...).
     pub fn set_native_views(&self, views: Arc<dyn NativeViews>) {
         self.handle().set_native_views(views);
+    }
+
+    /// Gives the console its `diff` command (see [`Differ`]).
+    pub fn set_differ(&self, differ: Arc<dyn Differ>) {
+        self.handle().set_differ(differ);
     }
 
     /// Says whether the program is IR text (the default): then the source and the IR are the same and `source+ir` shows one pane. A front end that
@@ -456,6 +466,45 @@ mod tests {
             let caller = &stop.frames[1];
             let cl = caller.unit.source_line(caller.op).unwrap();
             assert!(caller.unit.source_text().lines().nth(cl).unwrap().contains("func.call @inc"), "{:?}", caller.unit.source_text().lines().nth(cl));
+            e.exec("delete");
+        });
+    }
+
+    #[test]
+    fn a_diff_sets_a_breakpoint_where_the_runs_differ() {
+        use crate::{DiffOutcome, DiffSite};
+        session(|e| {
+            // the runs differ at the second time @inc computes %y (its second call, with %x = 6)
+            let outcome = DiffOutcome { lines: vec!["the first difference is value #3".into()], site: Some(DiffSite { function: "inc".into(), value: "y".into(), nth: 2 }) };
+            crate::command::apply_diff(&mut e.lock(), Ok(outcome));
+            assert!(console(e).contains("stops where @inc computes %y for the 2nd time"), "{}", console(e));
+            go(e, "continue");
+            e.exec("p %x");
+            e.exec("bt");
+            let text = console(e);
+            assert!(text.contains("$1 = 6"), "the second call of inc: {text}");
+            assert!(text.contains("breakpoint 1 in @inc"), "{text}");
+            // a value that is not in the program is said so
+            crate::command::apply_diff(&mut e.lock(), Ok(DiffOutcome { lines: vec![], site: Some(DiffSite { function: "inc".into(), value: "nope".into(), nth: 1 }) }));
+            assert!(console(e).contains("is not in the code the VM runs"), "{}", console(e));
+            crate::command::apply_diff(&mut e.lock(), Err("no JIT".into()));
+            assert!(console(e).contains("diff: no JIT"));
+            e.exec("delete");
+        });
+    }
+
+    #[test]
+    fn ignore_lets_hits_go_by_and_diff_needs_a_differ() {
+        session(|e| {
+            e.exec("break inc");
+            e.exec("ignore 1 1");
+            go(e, "continue");
+            e.exec("p %x");
+            assert!(console(e).contains("$1 = 6"), "the first call was let go by: {}", console(e));
+            e.exec("ignore 9 1");
+            assert!(console(e).contains("no such breakpoint"), "{}", console(e));
+            e.exec("diff");
+            assert!(console(e).contains("there is no JIT to compare with"), "{}", console(e));
             e.exec("delete");
         });
     }

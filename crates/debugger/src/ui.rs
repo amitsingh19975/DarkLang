@@ -106,6 +106,8 @@ pub fn run(engine: Arc<Engine>) -> io::Result<()> {
         front: Vec::new(),
     };
     let mut dirty = true;
+    let mut diff_running = false;
+    let diff_done = Arc::new(std::sync::atomic::AtomicBool::new(false));
     loop {
         // terminals that speak the kitty keyboard protocol report Cmd/Option/Ctrl combinations exactly; asking can take a moment (a terminal that does
         // not answer is waited for), so it is done after the first screen is up, not before
@@ -115,6 +117,27 @@ pub fn run(engine: Arc<Engine>) -> io::Result<()> {
                 let _ = execute!(io::stdout(), PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES));
                 restore.0.set(true);
             }
+        }
+        // a `diff` the console asked for runs on its own thread (it takes seconds and must not hold the screen)
+        let request = engine.lock().diff_request.filter(|_| !diff_running);
+        if let Some(ulps) = request {
+            diff_running = true;
+            let (engine, finished) = (engine.clone(), diff_done.clone());
+            std::thread::spawn(move || {
+                let differ = engine.lock().differ.clone();
+                let outcome = match differ {
+                    Some(d) => d.diff(ulps),
+                    None => Err("no differ".into()),
+                };
+                engine.with(|inner| {
+                    inner.diff_request = None;
+                    crate::command::apply_diff(inner, outcome);
+                });
+                finished.store(true, std::sync::atomic::Ordering::SeqCst);
+            });
+        }
+        if diff_done.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            diff_running = false;
         }
         {
             let inner = engine.lock();
@@ -370,6 +393,7 @@ fn toggle_breakpoint(engine: &Engine, line: usize) {
                 temp: false,
                 cond: None,
                 hits: 0,
+                ignore: 0,
             });
             inner.say(format!("breakpoint {id} at line {line} of @{}", frame.function));
         }

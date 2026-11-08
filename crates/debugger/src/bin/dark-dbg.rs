@@ -40,6 +40,48 @@ impl dark_lang_debugger::NativeViews for Native {
     }
 }
 
+/// The `diff` command: the program, its entry and arguments, compared in the VM and in the JIT.
+#[cfg(feature = "jit")]
+struct Compare {
+    source: String,
+    function: String,
+    args: Vec<Value>,
+    level: u8,
+}
+
+#[cfg(feature = "jit")]
+impl dark_lang_debugger::Differ for Compare {
+    fn diff(&self, ulps: u64) -> Result<dark_lang_debugger::DiffOutcome, String> {
+        use dark_lang_mlir::diff::{compare_within, show_bits};
+        let report = compare_within(&self.source, &self.function, &self.args, self.level, ulps)?;
+        let mut lines = vec![
+            format!("VM:  {:?}   ({} values traced)", report.vm.result, report.vm.trace.len()),
+            format!("JIT: {:?}   ({} values traced, -O{})", report.jit.result, report.jit.trace.len(), self.level),
+        ];
+        let Some(d) = &report.divergence else {
+            lines.push(format!("the VM and the JIT agree on every value ({} sites)", report.sites.len()));
+            return Ok(dark_lang_debugger::DiffOutcome { lines, site: None });
+        };
+        let shown = |side: &Option<(u64, u64)>| match side {
+            Some((_, bits)) => show_bits(d.site.as_ref(), *bits),
+            None => "(its run had ended)".to_owned(),
+        };
+        let Some(site) = &d.site else {
+            lines.push(format!("the runs differ at value #{} (a site that is not in the table)", d.at));
+            return Ok(dark_lang_debugger::DiffOutcome { lines, site: None });
+        };
+        lines.push(format!("the first difference is value #{}: @{} {} : {}", d.at, site.function, site.value, site.ty));
+        lines.push(format!("  VM:  {}", shown(&d.vm)));
+        lines.push(format!("  JIT: {}", shown(&d.jit)));
+        // which time that value is computed (the runs agreed on all the earlier ones)
+        let nth = report.vm.trace[..=d.at.min(report.vm.trace.len().saturating_sub(1))].iter().filter(|(id, _)| *id == site.id).count().max(1) as u32;
+        Ok(dark_lang_debugger::DiffOutcome {
+            lines,
+            site: Some(dark_lang_debugger::DiffSite { function: site.function.clone(), value: site.value.trim_start_matches('%').to_owned(), nth }),
+        })
+    }
+}
+
 fn run() -> Result<(), String> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let mut level = 2u8;
@@ -85,6 +127,8 @@ fn run() -> Result<(), String> {
             Err(why) => engine.say(format!("no native views: {}", why.lines().next().unwrap_or(""))),
         });
     }
+    #[cfg(feature = "jit")]
+    debugger.set_differ(std::sync::Arc::new(Compare { source: source.clone(), function: function.clone(), args: values.clone(), level }));
     #[cfg(not(feature = "jit"))]
     let _ = level;
     let result = vm.call(&function, &values);

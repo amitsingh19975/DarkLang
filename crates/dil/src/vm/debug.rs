@@ -145,6 +145,36 @@ impl DebugUnit {
         format!("%{}", if v.name.is_valid() { self.module().get_ident(v.name) } else { "_" })
     }
 
+    /// The `func.func` op of the function called `name`.
+    pub fn function_op(&self, name: &str) -> Option<OpId> {
+        let module = self.module();
+        module
+            .block_ops(module.module_block())
+            .find(|&op| module.op(op).sym_name.is_valid() && module.get_ident(module.op(op).sym_name) == name && !module.op(op).regions.is_empty())
+    }
+
+    /// The op of function `func` that makes the value called `name` (without the `%`): the op whose result has that name, or the first op of the
+    /// block whose argument it is.
+    pub fn value_def(&self, func: OpId, name: &str) -> Option<OpId> {
+        let module = self.module();
+        let &region = module.op(func).regions.first()?;
+        for &block in &module.region(region).blocks {
+            let named = |v: ValueId| {
+                let n = module.value(v).name;
+                n.is_valid() && module.get_ident(n) == name
+            };
+            if module.block(block).args.iter().any(|&a| named(a)) {
+                return module.block_ops(block).next();
+            }
+            for op in module.block_ops(block) {
+                if module.op(op).results.iter().any(|&(r, _)| named(r)) {
+                    return Some(op);
+                }
+            }
+        }
+        None
+    }
+
     /// The program text this unit was parsed from.
     pub fn source_text(&self) -> &str {
         self.module().buf.source().as_str()

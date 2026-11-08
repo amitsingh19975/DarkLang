@@ -42,3 +42,24 @@ pub struct NativeCode {
     /// For each line of `text`, the line (0 based) of the program source it comes from, if it has one: what the code pane follows and highlights.
     pub lines: Vec<Option<usize>>,
 }
+
+/// What a differential run (`diff`) found, as the console shows it.
+pub struct DiffOutcome {
+    /// What to print.
+    pub lines: Vec<String>,
+    /// Where the two runs first differ, if they do.
+    pub site: Option<DiffSite>,
+}
+
+/// The place two runs differ: the value `value` (without the `%`) of `function`, the `nth` time (1 based) that value is computed.
+pub struct DiffSite {
+    pub function: String,
+    pub value: String,
+    pub nth: u32,
+}
+
+/// Runs the program in the VM and in the JIT and compares them (`dark-dbg` gives one that knows the program, its function and arguments).
+pub trait Differ: Send + Sync {
+    /// `ulps`: floats within this many units in the last place count as equal.
+    fn diff(&self, ulps: u64) -> Result<DiffOutcome, String>;
+}

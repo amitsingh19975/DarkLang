@@ -43,6 +43,8 @@ pub struct Breakpoint {
     pub temp: bool,
     pub cond: Option<String>,
     pub hits: u32,
+    /// Hits to let go by before stopping (`ignore N COUNT`).
+    pub ignore: u32,
 }
 
 pub struct Watch {
@@ -112,6 +114,12 @@ pub struct Inner {
     pub native: Option<Arc<dyn crate::view::NativeViews>>,
     /// The program is IR text (a `.dil` file): its source and its IR are the same thing.
     pub source_is_ir: bool,
+    /// Compares the VM and the JIT (`diff`), if the program can be.
+    pub differ: Option<Arc<dyn crate::view::Differ>>,
+    /// A `diff` the console asked for (ulps) and the interface has not started yet.
+    pub diff_request: Option<u64>,
+    /// The program has been resumed at least once (what `diff` counts occurrences from).
+    pub started: bool,
     /// Asks the interface to show a bottom tab (0 console, 1 memory).
     pub want_tab: Option<usize>,
     /// A line number of the code pane to scroll to.
@@ -191,6 +199,7 @@ impl Inner {
             edits.entry(thread).or_default().push(edit);
         }
         self.epoch += 1;
+        self.started = true;
         self.stopped = None;
         for (id, t) in self.threads.iter_mut() {
             if matches!(t.status, Status::Stopped { .. }) {
@@ -269,6 +278,9 @@ impl Engine {
                 view: crate::view::View::Ir,
                 native: None,
                 source_is_ir: true,
+                differ: None,
+                diff_request: None,
+                started: false,
                 want_tab: None,
                 want_line: None,
                 stops: 0,
@@ -406,7 +418,10 @@ impl VmDebugger for Hook {
                         }
                     }
                 };
-                if ok {
+                if ok && inner.breaks[i].ignore > 0 {
+                    // a hit that is let go by
+                    inner.breaks[i].ignore -= 1;
+                } else if ok {
                     let b = &mut inner.breaks[i];
                     b.hits += 1;
                     reason = Some(match problem {
