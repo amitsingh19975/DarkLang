@@ -26,7 +26,7 @@ fn predicate(frame: &VmFrame<'_>, op: OpId, names: &[&str]) -> Result<String, St
 }
 
 pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, String> {
-    let name = frame.module.get_string(frame.module.op(op).name);
+    let name = frame.op_name();
     if name == "arith.constant" {
         let value = constant(frame, op)?;
         return finish(frame, op, value);

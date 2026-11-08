@@ -19,7 +19,7 @@ fn position(frame: &VmFrame<'_>, op: OpId, at: usize) -> Result<usize, String> {
 }
 
 pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, String> {
-    match frame.module.get_string(frame.module.op(op).name) {
+    match frame.op_name() {
         "struct.make" => {
             let fields = frame.operands(op)?;
             frame.set(op, 0, Value::Struct(Arc::new(fields)))?;

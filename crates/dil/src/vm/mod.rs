@@ -13,6 +13,7 @@
 //!   (patched into the runtime by a JIT) is called directly.
 
 pub mod boxed;
+pub mod code;
 pub mod emu;
 pub mod ffi;
 pub mod lane;
@@ -20,9 +21,9 @@ pub mod library;
 pub mod memory;
 
 use std::cell::Cell;
-use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
+use dark_lang_adt::arena::ArenaKey;
 use dashmap::DashMap;
 
 use ffi::Signature;
@@ -53,9 +54,11 @@ use crate::{
 
 /// What the entry cell holds for a function the VM interprets (not an address).
 pub const IN_VM: usize = 1;
-/// Calls nested deeper than this are an error, not a stack overflow (see [`Vm::set_max_depth`]; each level uses real stack, so run deep
-/// programs on a thread with a big stack).
-pub const MAX_DEPTH: usize = 256;
+/// Calls nested deeper than this are an error, not a stack overflow (see [`Vm::set_max_depth`]). The calls of IR functions live on the VM's own stack (a
+/// register file each, 16 bytes a value), not on the thread's.
+pub const MAX_DEPTH: usize = 1_000_000;
+/// How many times the VM can be entered from inside itself through native code or a host function (that nesting is real Rust stack).
+const MAX_REENTRY: usize = 200;
 
 /// A value the VM computes with.
 ///
@@ -144,6 +147,9 @@ pub enum Flow {
     Next,
     /// Continue in `block` with these block arguments.
     Jump(BlockId, Vec<Value>),
+    /// Call the IR function `callee` and go on with the next op when it returns (its value is result 0 of the op, if the op has one). The VM does the call on its own
+    /// stack, so a deep recursion is not a deep Rust stack.
+    Call { callee: String, args: Vec<Value> },
     /// Leave the function.
     Return(Option<Value>),
 }
@@ -154,10 +160,26 @@ pub struct VmFrame<'a> {
     pub vm: &'a Vm,
     pub ctx: &'a Context,
     pub module: &'a Module,
-    env: HashMap<ValueId, Value>,
+    /// The register file of the running function (see [`code::FuncCode`]).
+    regs: &'a mut [Value],
+    value_base: u32,
+    name: &'a str,
 }
 
-impl VmFrame<'_> {
+impl<'a> VmFrame<'a> {
+    /// The name of the op that runs (cached: no lookup).
+    pub fn op_name(&self) -> &'a str {
+        self.name
+    }
+
+    fn reg(&self, value: ValueId) -> Result<&Value, String> {
+        value
+            .index()
+            .checked_sub(self.value_base)
+            .and_then(|i| self.regs.get(i as usize))
+            .ok_or_else(|| "a value used before it is set".to_owned())
+    }
+
     /// The value of operand `i` of `op`.
     pub fn operand(&self, op: OpId, i: usize) -> Result<Value, String> {
         let used = self
@@ -166,10 +188,7 @@ impl VmFrame<'_> {
             .operands
             .get(i)
             .ok_or_else(|| format!("operand {i} is missing"))?;
-        self.env
-            .get(&used.value)
-            .cloned()
-            .ok_or_else(|| "a value used before it is set".to_owned())
+        self.reg(used.value).cloned()
     }
 
     pub fn operands(&self, op: OpId) -> Result<Vec<Value>, String> {
@@ -186,7 +205,8 @@ impl VmFrame<'_> {
             .results
             .get(i)
             .ok_or_else(|| format!("result {i} is missing"))?;
-        self.env.insert(result, value);
+        let at = result.index().checked_sub(self.value_base).ok_or("a result outside its function")? as usize;
+        *self.regs.get_mut(at).ok_or("a result outside its function")? = value;
         Ok(())
     }
 
@@ -277,12 +297,7 @@ impl VmFrame<'_> {
         let args = target
             .args
             .iter()
-            .map(|u| {
-                self.env
-                    .get(&u.value)
-                    .cloned()
-                    .ok_or_else(|| "a value used before it is set".to_owned())
-            })
+            .map(|u| self.reg(u.value).cloned())
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Flow::Jump(target.block, args))
     }
@@ -306,6 +321,8 @@ enum Callable {
         sig: Option<Signature>,
         /// The boxed entry that interprets it (what its cell holds while it is in the VM); 0 when it has no boxed signature.
         stub: usize,
+        /// The function ready to interpret (built the first time it runs).
+        code: std::sync::OnceLock<Arc<code::FuncCode>>,
     },
     Host(HostFn),
     /// A function of a dynamic library, declared in IR with `lib = "..."`: the address `dlsym` found, called with the convention `cc` names.
@@ -743,7 +760,7 @@ impl Vm {
                     return Err(format!("`{name}` is already defined"));
                 }
                 dashmap::Entry::Vacant(slot) => {
-                    slot.insert(Arc::new(Callable::Ir { unit: unit.clone(), op, id, sig, stub }));
+                    slot.insert(Arc::new(Callable::Ir { unit: unit.clone(), op, id, sig, stub, code: Default::default() }));
                 }
             }
             if self.inner.runtime.entry(id) == 0 {
@@ -874,18 +891,41 @@ impl Vm {
     fn run_entry(&self, name: &str, args: &[Value]) -> Result<Value, String> {
         let callable = self.inner.functions.get(name).map(|c| c.clone()).ok_or_else(|| format!("no function `{name}`"))?;
         match &*callable {
-            Callable::Ir { unit, op, .. } => self.interpret(name, unit, *op, args),
+            Callable::Ir { unit, op, code, .. } => self.interpret(name, unit, *op, code, args),
             Callable::Extern { address, sig, .. } => unsafe { ffi::call(*address, sig, args) },
             Callable::Host(f) => f(args),
         }
     }
 
-    fn interpret(&self, name: &str, unit: &Unit, op: OpId, args: &[Value]) -> Result<Value, String> {
+    fn interpret(&self, name: &str, unit: &Arc<Unit>, op: OpId, code: &std::sync::OnceLock<Arc<code::FuncCode>>, args: &[Value]) -> Result<Value, String> {
         let depth = DEPTH.with(|d| d.replace(d.get() + 1));
-        let max = self.inner.max_depth.load(std::sync::atomic::Ordering::Relaxed);
-        let result = if depth >= max { Err(format!("calls nested deeper than {max}")) } else { self.run(unit, op, args) };
+        let result = if depth >= MAX_REENTRY {
+            Err(format!("the VM entered from native code nested deeper than {MAX_REENTRY}"))
+        } else {
+            self.function_code(unit, op, code).and_then(|c| self.run(name, unit, c, args))
+        };
         DEPTH.with(|d| d.set(depth));
         result.map_err(|e| format!("{name}: {e}"))
+    }
+
+    fn function_code(&self, unit: &Unit, op: OpId, code: &std::sync::OnceLock<Arc<code::FuncCode>>) -> Result<Arc<code::FuncCode>, String> {
+        if let Some(c) = code.get() {
+            return Ok(c.clone());
+        }
+        let built = Arc::new(code::FuncCode::build(&unit.ctx, &unit.module, op)?);
+        Ok(code.get_or_init(|| built).clone())
+    }
+
+    /// The entry the runtime holds for a function (the hook of a JIT decides, or the runtime counts the call).
+    fn entry_of(&self, id: FuncId) -> usize {
+        let hook = self.inner.hook.read().expect("not poisoned").clone();
+        match hook {
+            Some(hook) => hook(id),
+            None => {
+                self.inner.runtime.note_call(id);
+                self.inner.runtime.entry(id)
+            }
+        }
     }
 
     /// Calls a function by name.
@@ -900,18 +940,11 @@ impl Vm {
             Callable::Host(f) => f(args),
             // SAFETY: the declaration's author wrote this signature for this symbol
             Callable::Extern { address, sig, .. } => unsafe { ffi::call(*address, sig, args) }.map_err(|e| format!("{name}: {e}")),
-            Callable::Ir { unit, op, id, sig, stub } => {
-                let hook = self.inner.hook.read().expect("not poisoned").clone();
-                let entry = match hook {
-                    Some(hook) => hook(*id),
-                    None => {
-                        self.inner.runtime.note_call(*id);
-                        self.inner.runtime.entry(*id)
-                    }
-                };
+            Callable::Ir { unit, op, id, sig, stub, code } => {
+                let entry = self.entry_of(*id);
                 // the cell holds the VM's own entry (or nothing) while the function is interpreted, and a boxed entry of native code after
                 if entry == *stub || entry <= IN_VM {
-                    return self.interpret(name, unit, *op, args);
+                    return self.interpret(name, unit, *op, code, args);
                 }
                 let sig = sig.as_ref().ok_or_else(|| format!("{name}: native code needs a signature of integers, floats and pointers"))?;
                 // SAFETY: the entry is a boxed function of this signature (the JIT's `f$boxed`)
@@ -926,58 +959,155 @@ impl Vm {
         }
     }
 
-    /// Interprets a function: each op is the business of its dialect.
-    fn run(&self, unit: &Unit, func: OpId, args: &[Value]) -> Result<Value, String> {
-        let module = &unit.module;
-        let entry = *module
-            .region(module.op(func).regions[0])
-            .blocks
-            .first()
-            .ok_or("a function with no body")?;
-        let _allocas = Frame::enter();
-        let mut frame = VmFrame {
-            vm: self,
-            ctx: &unit.ctx,
-            module,
-            env: HashMap::new(),
-        };
-        let mut block = entry;
-        let mut pass: Vec<Value> = args.to_vec();
-        'blocks: loop {
-            let params = &module.block(block).args;
-            if params.len() != pass.len() {
-                return Err(format!(
-                    "a block takes {} values, got {}",
-                    params.len(),
-                    pass.len()
-                ));
-            }
-            for (param, value) in params.iter().zip(pass.drain(..)) {
-                frame.env.insert(*param, value);
-            }
-            for op in module.block_ops(block).collect::<Vec<_>>() {
-                let name = module.get_string(module.op(op).name);
-                let dialect = module
-                    .resolve_dialect(&unit.ctx, module.op(op).dialect)
-                    .ok_or_else(|| format!("`{name}` belongs to no dialect"))?;
-                match dialect.vm_exec(&mut frame, op)? {
-                    None => {
-                        return Err(format!(
-                            "`{name}` has no interpretation in dialect `{}`",
-                            dialect.name()
-                        ));
-                    }
-                    Some(Flow::Next) => {}
-                    Some(Flow::Jump(to, values)) => {
-                        block = to;
-                        pass = values;
-                        continue 'blocks;
-                    }
-                    Some(Flow::Return(value)) => return Ok(value.unwrap_or(Value::Int(0))),
-                }
-            }
-            return Err("a block does not end in a branch or a return".into());
+    /// Interprets a function: each op is the business of its dialect. Calls of IR functions do not recurse in Rust: each is an [`Activation`] on a stack of
+    /// them, all sharing one register file, and this loop runs the one on top.
+    fn run(&self, name: &str, unit: &Arc<Unit>, code: Arc<code::FuncCode>, args: &[Value]) -> Result<Value, String> {
+        let max = self.inner.max_depth.load(std::sync::atomic::Ordering::Relaxed);
+        let mut regs: Vec<Value> = Vec::new();
+        let mut acts: Vec<Activation> = Vec::new();
+        let mut first = Activation::new(name.to_owned(), unit.clone(), code, &mut regs);
+        if let Err(e) = first.enter_block(&mut regs, 0, args.to_vec()) {
+            return Err(e);
         }
+        acts.push(first);
+        loop {
+            let (unit, code, base, mut block, mut pc) = {
+                let a = acts.last().expect("an activation is running");
+                (a.unit.clone(), a.code.clone(), a.base, a.block, a.pc)
+            };
+            let (ctx, module) = (&unit.ctx, &unit.module);
+            // runs ops of the top activation until it calls or returns
+            let flow: Result<Flow, String> = loop {
+                let Some(instr) = code.blocks[block].instrs.get(pc) else { break Err("a block does not end in a branch or a return".into()) };
+                if let Some(fast) = &instr.fast {
+                    match fast.run(&mut regs[base..base + code.slots]) {
+                        Some(code::Step::Next) => {
+                            pc += 1;
+                            continue;
+                        }
+                        Some(code::Step::Jump(to)) => {
+                            block = to;
+                            pc = 0;
+                            continue;
+                        }
+                        Some(code::Step::Return(value)) => break Ok(Flow::Return(value)),
+                        None => {}
+                    }
+                }
+                let Some(dialect) = &instr.dialect else { break Err(format!("`{}` belongs to no dialect", instr.name)) };
+                let mut frame = VmFrame { vm: self, ctx, module, regs: &mut regs[base..base + code.slots], value_base: code.value_base(), name: &instr.name };
+                match dialect.vm_exec(&mut frame, instr.op) {
+                    Err(e) => break Err(e),
+                    Ok(None) => break Err(format!("`{}` has no interpretation in dialect `{}`", instr.name, dialect.name())),
+                    Ok(Some(Flow::Next)) => pc += 1,
+                    Ok(Some(Flow::Jump(to, values))) => {
+                        let Some(to) = code.block(to) else { break Err("a branch to a block outside the function".into()) };
+                        let top = acts.last().expect("running");
+                        if let Err(e) = top.enter_block(&mut regs, to, values) {
+                            break Err(e);
+                        }
+                        block = to;
+                        pc = 0;
+                    }
+                    Ok(Some(other)) => break Ok(other),
+                }
+            };
+            {
+                let top = acts.last_mut().expect("running");
+                top.block = block;
+                top.pc = pc;
+            }
+            let done: Result<Option<Value>, String> = match flow {
+                Err(e) => Err(e),
+                Ok(Flow::Return(value)) => {
+                    let finished = acts.pop().expect("running");
+                    regs.truncate(finished.base);
+                    drop(finished);
+                    match acts.last_mut() {
+                        None => return Ok(value.unwrap_or(Value::Int(0))),
+                        Some(caller) => caller.finish_call(&mut regs, value),
+                    }
+                    .map(|_| None)
+                }
+                Ok(Flow::Call { callee, args }) => self.start_call(&mut acts, &mut regs, max, callee, args).map(|_| None),
+                Ok(Flow::Next | Flow::Jump(..)) => Err("an op returned a flow the interpreter cannot continue from".into()),
+            };
+            if let Err(mut e) = done {
+                // the error goes out through each caller, which puts its name in front (the outermost name is added by `interpret`); the
+                // activations end innermost first, so their allocas are released in order
+                while acts.len() > 1 {
+                    let a = acts.pop().expect("more than one");
+                    e = format!("{}: {e}", a.name);
+                    regs.truncate(a.base);
+                }
+                return Err(e);
+            }
+        }
+    }
+
+    /// Starts a call of `callee`: an IR function the VM interprets becomes the top activation; anything else (a host function, a library function,
+    /// native code) is called and its value is put where the caller expects it.
+    fn start_call(&self, acts: &mut Vec<Activation>, regs: &mut Vec<Value>, max: usize, callee: String, args: Vec<Value>) -> Result<(), String> {
+        let callable = self.inner.functions.get(&callee).map(|c| c.clone()).ok_or_else(|| format!("no function `{callee}`"))?;
+        if let Callable::Ir { unit, op, id, stub, code, .. } = &*callable {
+            let entry = self.entry_of(*id);
+            if entry == *stub || entry <= IN_VM {
+                if acts.len() >= max {
+                    return Err(format!("calls nested deeper than {max}"));
+                }
+                let built = self.function_code(unit, *op, code)?;
+                let mut act = Activation::new(callee, unit.clone(), built, regs);
+                act.enter_block(regs, 0, args)?;
+                acts.push(act);
+                return Ok(());
+            }
+        }
+        let value = self.call(&callee, &args)?;
+        acts.last_mut().expect("a caller").finish_call(regs, Some(value))
+    }
+}
+
+/// One running call of an IR function.
+struct Activation {
+    name: String,
+    unit: Arc<Unit>,
+    code: Arc<code::FuncCode>,
+    /// Where its registers start in the shared register file.
+    base: usize,
+    block: usize,
+    pc: usize,
+    /// Releases its allocas when the activation ends (the activations end in reverse order, so the checkpoints nest).
+    _allocas: Frame,
+}
+
+impl Activation {
+    fn new(name: String, unit: Arc<Unit>, code: Arc<code::FuncCode>, regs: &mut Vec<Value>) -> Activation {
+        let base = regs.len();
+        regs.resize(base + code.slots, Value::Int(0));
+        Activation { name, unit, code, base, block: 0, pc: 0, _allocas: Frame::enter() }
+    }
+
+    /// Puts the values a branch passes into the arguments of block `to`.
+    fn enter_block(&self, regs: &mut [Value], to: usize, values: Vec<Value>) -> Result<(), String> {
+        let params = &self.code.blocks[to].args;
+        if params.len() != values.len() {
+            return Err(format!("a block takes {} values, got {}", params.len(), values.len()));
+        }
+        for (slot, value) in params.iter().zip(values) {
+            regs[self.base + slot] = value;
+        }
+        Ok(())
+    }
+
+    /// The call at the current op returned `value`: it is the op's result, and the activation goes on after the call.
+    fn finish_call(&mut self, regs: &mut [Value], value: Option<Value>) -> Result<(), String> {
+        let instr = &self.code.blocks[self.block].instrs[self.pc];
+        if let Some(&(result, _)) = self.unit.module.op(instr.op).results.first() {
+            let slot = self.code.slot(result).ok_or("a result outside its function")?;
+            regs[self.base + slot] = value.unwrap_or(Value::Int(0));
+        }
+        self.pc += 1;
+        Ok(())
     }
 }
 
@@ -1112,6 +1242,15 @@ mod tests {
                 .unwrap_err()
                 .contains("deeper")
         );
+    }
+
+    #[test]
+    fn deep_recursion_uses_the_vm_stack_not_the_threads() {
+        let vm = Vm::new();
+        vm.add_source("func.func @down(%n: i64) -> i64 {\n %z = arith.constant 0 : i64\n %c = arith.cmpi eq, %n, %z : i64\n cf.cond_br %c, ^done, ^more\n^done:\n func.return %z : i64\n^more:\n %one = arith.constant 1 : i64\n %m = arith.subi %n, %one : i64\n %r = func.call @down(%m) : (i64) -> i64\n %s = arith.addi %r, %one : i64\n func.return %s : i64\n}", None).unwrap();
+        // 200_000 nested calls on a thread with a small stack
+        let out = std::thread::Builder::new().stack_size(256 * 1024).spawn(move || vm.call("down", &[Value::Int(200_000)])).unwrap().join().unwrap();
+        assert_eq!(out, Ok(Value::Int(200_000)));
     }
 
     #[test]
@@ -1889,5 +2028,23 @@ mod tests {
             assert_eq!(r[0], 41 + schedule(rounds), "thread {tag}: one corrupted word in every frame");
             assert_eq!((r[1], r[2]), (0, 0), "but the stack itself was fine");
         }
+    }
+
+    /// `cargo test -p dark-lang-dil --release --lib -- --ignored --nocapture interpreter_speed`: how fast the interpreter is.
+    #[test]
+    #[ignore]
+    fn interpreter_speed() {
+        let vm = Vm::new();
+        vm.set_max_depth(1_000_000);
+        vm.add_source(&format!("{LOOP}\nfunc.func @fib(%n: i64) -> i64 {{\n %two = arith.constant 2 : i64\n %small = arith.cmpi slt, %n, %two : i64\n cf.cond_br %small, ^base, ^rec\n^base:\n func.return %n : i64\n^rec:\n %one = arith.constant 1 : i64\n %a = arith.subi %n, %one : i64\n %b = arith.subi %n, %two : i64\n %x = func.call @fib(%a) : (i64) -> i64\n %y = func.call @fib(%b) : (i64) -> i64\n %r = arith.addi %x, %y : i64\n func.return %r : i64\n}}\n\
+            func.func @down(%n: i64) -> i64 {{\n %zero = arith.constant 0 : i64\n %done = arith.cmpi eq, %n, %zero : i64\n cf.cond_br %done, ^base, ^rec\n^base:\n func.return %zero : i64\n^rec:\n %one = arith.constant 1 : i64\n %k = arith.subi %n, %one : i64\n %r = func.call @down(%k) : (i64) -> i64\n %s = arith.addi %r, %one : i64\n func.return %s : i64\n}}"), None).unwrap();
+        let time = |label: &str, f: &dyn Fn() -> Result<Value, String>| {
+            let start = std::time::Instant::now();
+            let value = f();
+            println!("{label:<22} {:>10.2?}  {value:?}", start.elapsed());
+        };
+        time("loop 1_000_000", &|| vm.call("sum_to", &[Value::Int(1_000_000)]));
+        time("fib(25)", &|| vm.call("fib", &[Value::Int(25)]));
+        time("recursion 5_000 deep", &|| vm.call("down", &[Value::Int(5_000)]));
     }
 }

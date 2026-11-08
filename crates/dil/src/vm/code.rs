@@ -1,0 +1,321 @@
+//! A function ready to interpret: the work that does not change between runs is done once. Each op knows its dialect and its name, each value
+//! of the function is a slot of a flat register file, and each block is an index. The interpreter then does no hashing and no lookups.
+
+use dark_lang_adt::arena::ArenaKey;
+
+use smallvec::SmallVec;
+
+use super::{
+    Value,
+    num::{self, mask, sext},
+};
+use crate::parser::ir::{
+    attr::AttrValue,
+    context::Context,
+    dialect::reg::ArcDialect,
+    ids::{BlockId, OpId, ValueId},
+    module::Module,
+};
+
+/// One op of a block.
+pub struct Instr {
+    pub op: OpId,
+    /// `None` when the op belongs to no dialect (an error only when the op runs).
+    pub dialect: Option<ArcDialect>,
+    pub name: Box<str>,
+    /// The op as a few machine instructions when it is a plain scalar integer op (`None`: the dialect runs it).
+    pub fast: Option<Fast>,
+}
+
+#[derive(Clone, Copy)]
+pub enum Bin {
+    Add,
+    Sub,
+    Mul,
+    And,
+    Or,
+    Xor,
+}
+
+#[derive(Clone, Copy)]
+pub enum Pred {
+    Eq,
+    Ne,
+    Slt,
+    Sle,
+    Sgt,
+    Sge,
+    Ult,
+    Ule,
+    Ugt,
+    Uge,
+}
+
+/// Moves of a branch: `(source slot, slot of the block argument)`.
+type Moves = SmallVec<[(usize, usize); 4]>;
+
+/// The ops that dominate loops, with their operands already resolved to slots: scalar integers of up to 64 bits, constants, compares, branches and
+/// returns. They do what the dialect would do and skip its generality (operand vectors, type queries, attribute lookups).
+pub enum Fast {
+    Const { dst: usize, value: Value },
+    Bin { op: Bin, a: usize, b: usize, dst: usize, bits: u32 },
+    Cmp { pred: Pred, a: usize, b: usize, dst: usize, bits: u32 },
+    Br { to: usize, moves: Moves },
+    CondBr { cond: usize, then: (usize, Moves), otherwise: (usize, Moves) },
+    Ret { src: Option<usize> },
+}
+
+/// What a fast op did to the flow.
+pub enum Step {
+    Next,
+    Jump(usize),
+    Return(Option<Value>),
+}
+
+impl Fast {
+    /// Runs the op on the registers of its function; `None` when a value is not what was assumed (the dialect then runs the op and reports it).
+    #[inline]
+    pub fn run(&self, regs: &mut [Value]) -> Option<Step> {
+        match self {
+            Fast::Const { dst, value } => {
+                regs[*dst] = value.clone();
+                Some(Step::Next)
+            }
+            Fast::Bin { op, a, b, dst, bits } => {
+                let (Value::Int(x), Value::Int(y)) = (&regs[*a], &regs[*b]) else { return None };
+                let (x, y) = (*x as u64 & mask(*bits), *y as u64 & mask(*bits));
+                let r = match op {
+                    Bin::Add => x.wrapping_add(y),
+                    Bin::Sub => x.wrapping_sub(y),
+                    Bin::Mul => x.wrapping_mul(y),
+                    Bin::And => x & y,
+                    Bin::Or => x | y,
+                    Bin::Xor => x ^ y,
+                } & mask(*bits);
+                regs[*dst] = Value::Int(r as i64);
+                Some(Step::Next)
+            }
+            Fast::Cmp { pred, a, b, dst, bits } => {
+                let (Value::Int(x), Value::Int(y)) = (&regs[*a], &regs[*b]) else { return None };
+                let (ux, uy) = (*x as u64 & mask(*bits), *y as u64 & mask(*bits));
+                let (sx, sy) = (sext(*x, *bits), sext(*y, *bits));
+                let r = match pred {
+                    Pred::Eq => ux == uy,
+                    Pred::Ne => ux != uy,
+                    Pred::Slt => sx < sy,
+                    Pred::Sle => sx <= sy,
+                    Pred::Sgt => sx > sy,
+                    Pred::Sge => sx >= sy,
+                    Pred::Ult => ux < uy,
+                    Pred::Ule => ux <= uy,
+                    Pred::Ugt => ux > uy,
+                    Pred::Uge => ux >= uy,
+                };
+                regs[*dst] = Value::Int(r as i64);
+                Some(Step::Next)
+            }
+            Fast::Br { to, moves } => {
+                shuffle(regs, moves);
+                Some(Step::Jump(*to))
+            }
+            Fast::CondBr { cond, then, otherwise } => {
+                let Value::Int(c) = &regs[*cond] else { return None };
+                let (to, moves) = if *c != 0 { then } else { otherwise };
+                shuffle(regs, moves);
+                Some(Step::Jump(*to))
+            }
+            Fast::Ret { src } => Some(Step::Return(src.map(|s| regs[s].clone()))),
+        }
+    }
+}
+
+/// All reads happen before any write (a block can pass its own arguments to itself in another order).
+#[inline]
+fn shuffle(regs: &mut [Value], moves: &Moves) {
+    if let [(from, to)] = moves.as_slice() {
+        regs[*to] = regs[*from].clone();
+        return;
+    }
+    let held: SmallVec<[Value; 4]> = moves.iter().map(|(from, _)| regs[*from].clone()).collect();
+    for ((_, to), value) in moves.iter().zip(held) {
+        regs[*to] = value;
+    }
+}
+
+/// One block: the slots its arguments go to, and its ops in order.
+pub struct BlockCode {
+    pub args: Vec<usize>,
+    pub instrs: Vec<Instr>,
+}
+
+/// A function: its blocks (the first is the entry) and the size of its register file.
+pub struct FuncCode {
+    pub blocks: Vec<BlockCode>,
+    /// Slots of the register file (one per value the function defines, in a range of value ids).
+    pub slots: usize,
+    value_base: u32,
+    block_base: u32,
+    block_index: Vec<u32>,
+}
+
+impl FuncCode {
+    pub fn build(ctx: &Context, module: &Module, func: OpId) -> Result<FuncCode, String> {
+        let region = *module.op(func).regions.first().ok_or("a function with no body")?;
+        let blocks = module.region(region).blocks.clone();
+        if blocks.is_empty() {
+            return Err("a function with no body".into());
+        }
+        // the range of value ids the function defines (nested regions too)
+        let (mut low, mut high) = (u32::MAX, 0u32);
+        let mut note = |v: ValueId| {
+            low = low.min(v.index());
+            high = high.max(v.index());
+        };
+        fn walk(module: &Module, region: crate::parser::ir::ids::RegionId, note: &mut impl FnMut(ValueId)) {
+            for &block in &module.region(region).blocks {
+                module.block(block).args.iter().for_each(|&a| note(a));
+                for op in module.block_ops(block) {
+                    module.op(op).results.iter().for_each(|&(r, _)| note(r));
+                    for &inner in module.op(op).regions.iter() {
+                        walk(module, inner, note);
+                    }
+                }
+            }
+        }
+        walk(module, region, &mut note);
+        let (value_base, slots) = if low == u32::MAX { (0, 0) } else { (low, (high - low + 1) as usize) };
+
+        let block_base = blocks.iter().map(|b| b.index()).min().expect("not empty");
+        let block_top = blocks.iter().map(|b| b.index()).max().expect("not empty");
+        let mut block_index = vec![u32::MAX; (block_top - block_base + 1) as usize];
+        let mut out = Vec::with_capacity(blocks.len());
+        for (i, &block) in blocks.iter().enumerate() {
+            block_index[(block.index() - block_base) as usize] = i as u32;
+            let args = module.block(block).args.iter().map(|a| (a.index() - value_base) as usize).collect();
+            let instrs = module
+                .block_ops(block)
+                .map(|op| Instr {
+                    op,
+                    dialect: module.resolve_dialect(ctx, module.op(op).dialect),
+                    name: module.get_string(module.op(op).name).into(),
+                    fast: None,
+                })
+                .collect();
+            out.push(BlockCode { args, instrs });
+        }
+        let mut code = FuncCode { blocks: out, slots, value_base, block_base, block_index };
+        for b in 0..code.blocks.len() {
+            for i in 0..code.blocks[b].instrs.len() {
+                let fast = code.fast_of(ctx, module, code.blocks[b].instrs[i].op, &code.blocks[b].instrs[i].name);
+                code.blocks[b].instrs[i].fast = fast;
+            }
+        }
+        Ok(code)
+    }
+
+    fn fast_of(&self, ctx: &Context, module: &Module, op: OpId, name: &str) -> Option<Fast> {
+        let data = module.op(op);
+        let slot = |v: ValueId| self.slot(v);
+        let bits_of = |v: ValueId| num::int_bits(ctx, module.value(v).ty, module.target.pointer_width()).filter(|b| (1..=64).contains(b));
+        let moves = |succ: usize| -> Option<(usize, Moves)> {
+            let s = data.successors.get(succ)?;
+            let to = self.block(s.block)?;
+            let params = &self.blocks[to].args;
+            if params.len() != s.args.len() {
+                return None;
+            }
+            let moves = s.args.iter().zip(params).map(|(u, &dst)| Some((slot(u.value)?, dst))).collect::<Option<Moves>>()?;
+            Some((to, moves))
+        };
+        match name {
+            "arith.constant" => {
+                let &(result, _) = data.results.first()?;
+                let bits = bits_of(result)?;
+                let n = attr_integer(ctx, module, op, "value")?;
+                num::fits(&n, bits).then_some(())?;
+                Some(Fast::Const { dst: slot(result)?, value: num::from_integer(n, bits) })
+            }
+            "arith.addi" | "arith.subi" | "arith.muli" | "arith.andi" | "arith.ori" | "arith.xori" => {
+                let (&(result, _), [a, b]) = (data.results.first()?, &data.operands[..]) else { return None };
+                let op = match name {
+                    "arith.addi" => Bin::Add,
+                    "arith.subi" => Bin::Sub,
+                    "arith.muli" => Bin::Mul,
+                    "arith.andi" => Bin::And,
+                    "arith.ori" => Bin::Or,
+                    _ => Bin::Xor,
+                };
+                Some(Fast::Bin { op, a: slot(a.value)?, b: slot(b.value)?, dst: slot(result)?, bits: bits_of(result)? })
+            }
+            "arith.cmpi" => {
+                let (&(result, _), [a, b]) = (data.results.first()?, &data.operands[..]) else { return None };
+                const NAMES: [(&str, Pred); 10] = [("eq", Pred::Eq), ("ne", Pred::Ne), ("slt", Pred::Slt), ("sle", Pred::Sle), ("sgt", Pred::Sgt), ("sge", Pred::Sge), ("ult", Pred::Ult), ("ule", Pred::Ule), ("ugt", Pred::Ugt), ("uge", Pred::Uge)];
+                let pred = match attr_of(ctx, module, op, "predicate")? {
+                    AttrValue::Id(id, _) => NAMES.iter().find(|(n, _)| *n == module.get_ident(*id))?.1,
+                    AttrValue::Str(id, _) => NAMES.iter().find(|(n, _)| *n == module.get_string(*id))?.1,
+                    other => NAMES.get(int_of(module, ctx, other)? as usize)?.1,
+                };
+                Some(Fast::Cmp { pred, a: slot(a.value)?, b: slot(b.value)?, dst: slot(result)?, bits: bits_of(a.value)? })
+            }
+            "cf.br" => {
+                let (to, moves) = moves(0)?;
+                Some(Fast::Br { to, moves })
+            }
+            "cf.cond_br" => Some(Fast::CondBr { cond: slot(data.operands.first()?.value)?, then: moves(0)?, otherwise: moves(1)? }),
+            "func.return" => match &data.operands[..] {
+                [] => Some(Fast::Ret { src: None }),
+                [v] => Some(Fast::Ret { src: Some(slot(v.value)?) }),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The position of `block` in [`FuncCode::blocks`].
+    pub fn block(&self, block: BlockId) -> Option<usize> {
+        let at = block.index().checked_sub(self.block_base)? as usize;
+        match *self.block_index.get(at)? {
+            u32::MAX => None,
+            i => Some(i as usize),
+        }
+    }
+
+    /// The slot of a value of this function.
+    pub fn slot(&self, value: ValueId) -> Option<usize> {
+        let at = value.index().checked_sub(self.value_base)? as usize;
+        (at < self.slots).then_some(at)
+    }
+
+    pub fn value_base(&self) -> u32 {
+        self.value_base
+    }
+}
+
+fn attr_of<'a>(ctx: &'a Context, module: &Module, op: OpId, key: &str) -> Option<&'a AttrValue> {
+    let key = module.attr_key(key);
+    match ctx.get_attr(module.op(op).attrs)? {
+        AttrValue::Dict(items, _) => items.iter().find(|(k, _)| *k == key).and_then(|(_, v)| ctx.get_attr(*v)),
+        _ => None,
+    }
+}
+
+fn int_of(module: &Module, ctx: &Context, attr: &AttrValue) -> Option<i64> {
+    match attr {
+        AttrValue::Int(id, _) => module.get_int(*id).map(|n| n as i64),
+        AttrValue::Bool(b, _) => Some(*b as i64),
+        AttrValue::Typed { value, .. } => ctx.get_attr(*value).and_then(|v| int_of(module, ctx, v)),
+        _ => None,
+    }
+}
+
+fn attr_integer(ctx: &Context, module: &Module, op: OpId, key: &str) -> Option<rug::Integer> {
+    fn of(ctx: &Context, module: &Module, attr: &AttrValue) -> Option<rug::Integer> {
+        match attr {
+            AttrValue::Int(id, _) => module.integer(*id).cloned(),
+            AttrValue::Bool(b, _) => Some(rug::Integer::from(*b as i32)),
+            AttrValue::Typed { value, .. } => ctx.get_attr(*value).and_then(|v| of(ctx, module, v)),
+            _ => None,
+        }
+    }
+    of(ctx, module, attr_of(ctx, module, op, key)?)
+}

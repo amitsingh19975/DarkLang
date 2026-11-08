@@ -75,7 +75,7 @@ fn window(dims: &[usize], position: &[usize]) -> Result<(usize, usize), String> 
 }
 
 pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, String> {
-    let name = frame.module.get_string(frame.module.op(op).name);
+    let name = frame.op_name();
     let result_ty = frame.result_type(op, 0).ok();
     let make = |frame: &VmFrame<'_>, lanes: Vec<Value>| -> Value { match result_ty {
         Some(t) => make_vector(frame.ctx, t, lanes),
@@ -418,7 +418,7 @@ fn element_address(frame: &VmFrame<'_>, op: OpId, _operands: usize, base: usize)
         element += frame.operand(op, first + k)?.int()? * word(3 + rank + k)?;
     }
     // the element type of the memref is the lane type of the vector: the size of one lane
-    let vector_ty = if frame.module.get_string(frame.module.op(op).name) == "vector.load" { frame.result_type(op, 0)? } else { frame.operand_type(op, 0)? };
+    let vector_ty = if frame.op_name() == "vector.load" { frame.result_type(op, 0)? } else { frame.operand_type(op, 0)? };
     let (_, lane) = lanes(frame.ctx, vector_ty).ok_or("a vector type")?;
     let step = crate::vm::memory::size_of(frame.module, frame.ctx, lane)? as i64;
     Ok(((aligned + element * step) as usize, indices))

@@ -20,7 +20,7 @@ fn address(frame: &VmFrame<'_>, op: OpId, i: usize) -> Result<usize, String> {
 }
 
 pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, String> {
-    let name = frame.module.get_string(frame.module.op(op).name);
+    let name = frame.op_name();
     let value = match name {
         "ptr.null" => Value::Int(0),
         "ptr.load" => {

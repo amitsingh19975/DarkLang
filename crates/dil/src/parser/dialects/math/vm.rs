@@ -16,7 +16,7 @@ use crate::{
 };
 
 pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, String> {
-    let name = frame.module.get_string(frame.module.op(op).name);
+    let name = frame.op_name();
     let value = elementwise(frame, op, &|lane| scalar(frame, name, lane))?;
     match value {
         Some(value) => {
