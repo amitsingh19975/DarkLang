@@ -21,6 +21,46 @@ use dark_lang_dil::vm::{ffi::Signature, osr::{OsrEntry, OsrHook, OsrSite, OsrUni
 
 use crate::{build, frontend, jit, orc::OrcJit};
 
+/// The requests the JIT thread has not started, hottest first: the most calls (counted *now*, a function that kept running while it waited has
+/// moved up), or the most trips round a loop; the older of equals. What is compiled first is what pays most, and a burst of requests (a program
+/// that starts hot everywhere) is not served in the order it was asked.
+#[derive(Default)]
+struct Queue {
+    items: Vec<(u64, u64, Request)>,
+    next: u64,
+}
+
+impl Queue {
+    fn push(&mut self, priority: u64, request: Request) {
+        self.next += 1;
+        self.items.push((self.next, priority, request));
+    }
+
+    fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    /// The hottest request now.
+    fn pop(&mut self, runtime: &Runtime) -> Option<Request> {
+        let heat = |request: &Request, asked: u64| match request {
+            Request::Func(id) => u64::from(runtime.calls(*id)).max(asked),
+            Request::Osr(_) => asked,
+        };
+        let best = (0..self.items.len()).max_by(|&a, &b| {
+            let (x, y) = (&self.items[a], &self.items[b]);
+            // older (smaller sequence number) first among equals
+            heat(&x.2, x.1).cmp(&heat(&y.2, y.1)).then(y.0.cmp(&x.0))
+        })?;
+        Some(self.items.remove(best).2)
+    }
+}
+
+/// A request, with how hot what it asks for is.
+struct Asked {
+    priority: u64,
+    request: Request,
+}
+
 /// What the worker is asked to do.
 enum Request {
     /// Compile a function (it becomes the entry of its cell).
@@ -86,7 +126,7 @@ pub struct Tiering {
     policy: Policy,
     shared: Arc<Shared>,
     requested: Mutex<HashSet<FuncId>>,
-    sender: Mutex<Option<Sender<Request>>>,
+    sender: Mutex<Option<Sender<Asked>>>,
     osr_threshold: std::sync::atomic::AtomicU32,
     worker: Mutex<Option<JoinHandle<()>>>,
     functions: Vec<(String, FuncId)>,
@@ -287,7 +327,9 @@ impl Tiering {
         let sender = self.sender.lock().expect("not poisoned");
         if let Some(sender) = sender.as_ref() {
             *self.shared.pending.lock().expect("not poisoned") += 1;
-            if sender.send(Request::Func(id)).is_err() {
+            // as hot as the calls counted so far (a function forced at start has none: it goes first, before what is merely warm)
+            let priority = u64::from(self.runtime.calls(id)).max(1);
+            if sender.send(Asked { priority, request: Request::Func(id) }).is_err() {
                 self.finish(id, Outcome::Failed("the JIT thread is gone".into()));
             }
         }
@@ -332,7 +374,9 @@ impl OsrHook for TieringOsr {
         let sender = self.0.sender.lock().expect("not poisoned");
         let sent = sender.as_ref().is_some_and(|s| {
             *self.0.shared.pending.lock().expect("not poisoned") += 1;
-            s.send(Request::Osr(OsrJob { unit: site.unit.clone(), function: site.function.to_owned(), func: site.func, header: site.header })).is_ok()
+            // a loop is as hot as the trips round it so far, counted like calls
+            let job = Request::Osr(OsrJob { unit: site.unit.clone(), function: site.function.to_owned(), func: site.func, header: site.header });
+            s.send(Asked { priority: u64::from(site.count), request: job }).is_ok()
         });
         states.insert(key, if sent { OsrState::Pending } else { OsrState::Failed("the JIT thread is gone".into()) });
         None
@@ -368,10 +412,22 @@ impl Drop for Tiering {
     }
 }
 
-fn worker(runtime: Arc<Runtime>, shared: Arc<Shared>, requests: Receiver<Request>, jit: Option<Arc<OrcJit>>, source: String, names: HashMap<FuncId, String>, level: u8) {
+fn worker(runtime: Arc<Runtime>, shared: Arc<Shared>, requests: Receiver<Asked>, jit: Option<Arc<OrcJit>>, source: String, names: HashMap<FuncId, String>, level: u8) {
     // built when the first request arrives; a failure to build fails every request the same way
     let mut native: Option<Result<Native, String>> = None;
-    for request in requests {
+    let mut queue = Queue::default();
+    loop {
+        // everything asked for so far is ranked, and the hottest is compiled next; when nothing is waiting the thread sleeps until something is
+        if queue.is_empty() {
+            match requests.recv() {
+                Ok(asked) => queue.push(asked.priority, asked.request),
+                Err(_) => break,
+            }
+        }
+        while let Ok(asked) = requests.try_recv() {
+            queue.push(asked.priority, asked.request);
+        }
+        let Some(request) = queue.pop(&runtime) else { continue };
         let built = native.get_or_insert_with(|| build_native(jit.clone(), &source, level));
         let id = match request {
             Request::Func(id) => id,
@@ -420,4 +476,39 @@ fn build_native(jit: Option<Arc<OrcJit>>, source: &str, level: u8) -> Result<Nat
 /// Whether a function runs natively now.
 pub fn is_native(runtime: &Runtime, id: FuncId) -> bool {
     runtime.tier(id) == Tier::Native
+}
+
+#[cfg(test)]
+mod queue_tests {
+    use super::*;
+
+    fn id_of(request: Request) -> u32 {
+        match request {
+            Request::Func(id) => id.0,
+            Request::Osr(_) => u32::MAX,
+        }
+    }
+
+    #[test]
+    fn the_hottest_function_is_compiled_first_and_heat_counts_as_it_is_when_the_turn_comes() {
+        let runtime = Runtime::new();
+        let ids: Vec<FuncId> = (0..4).map(|i| runtime.declare_function(&format!("f{i}")).unwrap()).collect();
+        // f0 asked first and warm; f1 hotter; f2 as hot as f0 but asked later; f3 cold
+        for (id, calls) in [(0, 10), (1, 500), (2, 10), (3, 1)] {
+            for _ in 0..calls {
+                runtime.note_call(ids[id]);
+            }
+        }
+        let mut queue = Queue::default();
+        for id in &ids {
+            queue.push(u64::from(runtime.calls(*id)).max(1), Request::Func(*id));
+        }
+        // f3 keeps being called while it waits: it overtakes the others
+        for _ in 0..1000 {
+            runtime.note_call(ids[3]);
+        }
+        let order: Vec<u32> = std::iter::from_fn(|| queue.pop(&runtime)).map(id_of).collect();
+        assert_eq!(order, [ids[3].0, ids[1].0, ids[0].0, ids[2].0], "hottest now first, then the older of equals");
+        assert!(queue.is_empty());
+    }
 }

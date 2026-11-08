@@ -234,6 +234,11 @@ impl Runtime {
     }
 
     /// Counts a call and returns the count so far (what the tiering heuristic reads).
+    /// How many calls of `id` have been counted.
+    pub fn calls(&self, id: FuncId) -> u32 {
+        self.func(id).calls.load(Ordering::Relaxed)
+    }
+
     pub fn note_call(&self, id: FuncId) -> u32 {
         self.func(id).calls.fetch_add(1, Ordering::Relaxed)
     }
