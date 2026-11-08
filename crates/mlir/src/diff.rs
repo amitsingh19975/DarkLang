@@ -126,7 +126,7 @@ fn interpreted(program: &str, function: &str, args: &[Value], setup: Setup<'_>) 
         out.lock().expect("not poisoned").push(a[0].int()? as u64, a[1].int()? as u64);
         Ok(a[1].clone())
     })?;
-    vm.add_source(program, None)?;
+    vm.add_source(program)?;
     let result = vm.call(function, args);
     let (trace, threads) = sink.lock().expect("not poisoned").finish();
     Ok(Run { result, trace, threads })
@@ -141,9 +141,9 @@ fn compiled_natively(program: &str, function: &str, args: &[Value], level: u8, s
         JIT_TRACE.lock().expect("not poisoned").push(a[0].int()? as u64, a[1].int()? as u64);
         Ok(a[1].clone())
     })?;
-    vm.add_source(program, None)?;
+    vm.add_source(program)?;
     let orc = Arc::new(OrcJit::new()?);
-    orc.define(TRACER, native_trace as usize)?;
+    orc.define(TRACER, native_trace as *const () as usize)?;
     let tiering = Arc::new(Tiering::start_with(runtime, Some(orc), program, Policy { threshold: 1, level })?);
     for (_, id) in tiering.functions().to_vec() {
         tiering.request(id);

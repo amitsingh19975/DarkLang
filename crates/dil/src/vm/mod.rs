@@ -13,7 +13,7 @@
 //!   (patched into the runtime by a JIT) is called directly.
 
 pub mod boxed;
-pub mod code;
+pub(crate) mod code;
 pub mod debug;
 pub mod emu;
 pub mod ffi;
@@ -308,12 +308,12 @@ type HostFn = Arc<dyn Fn(&[Value]) -> Result<Value, String> + Send + Sync>;
 type CallHook = Arc<dyn Fn(FuncId) -> usize + Send + Sync>;
 
 /// A compiled piece of IR, lowered for the VM.
-struct Unit {
+pub(crate) struct Unit {
     ctx: Arc<Context>,
     module: Module,
 }
 
-enum Callable {
+pub(crate) enum Callable {
     /// IR the VM interprets, or native code once a JIT patched the entry. `sig` is its C signature when it has one.
     Ir {
         unit: Arc<Unit>,
@@ -330,7 +330,10 @@ enum Callable {
     Extern {
         address: usize,
         sig: Signature,
+        /// Kept for the introspection a debugger will want (which convention a library call uses).
+        #[allow(dead_code)]
         cc: Cc,
+        #[allow(dead_code)]
         stub: usize,
     },
 }
@@ -718,8 +721,8 @@ impl Vm {
     ///
     /// A declaration with a `lib` attribute is an external function: the library is opened (`dlopen`), the symbol found (`dlsym`), and the address
     /// patched into the function's entry cell. Calls go through libffi with the declared signature. See [`library`].
-    pub fn add_source(&self, source: &str, target: Option<&str>) -> Result<Vec<String>, String> {
-        let (ctx, mut module) = compile_front(source, target)?;
+    pub fn add_source(&self, source: &str) -> Result<Vec<String>, String> {
+        let (ctx, mut module) = compile_front(source)?;
         // externals are read before lowering: nothing calls a declaration that only exists to be patched, and dead code removal would drop it
         let externs = self.externs(&ctx, &module)?;
         lower(&ctx, &mut module)?;
@@ -1014,7 +1017,7 @@ impl Vm {
         let mut regs: Vec<Value> = Vec::new();
         let mut acts: Vec<Activation> = Vec::new();
         let debugger = self.inner.debugger.read().expect("not poisoned").clone();
-        let mut first = Activation::new(name.into(), unit.clone(), func, code, &mut regs);
+        let first = Activation::new(name.into(), unit.clone(), func, code, &mut regs);
         if let Err(e) = first.enter_block(&mut regs, 0, args.to_vec()) {
             return Err(e);
         }
@@ -1150,7 +1153,7 @@ impl Vm {
                     return Err(format!("calls nested deeper than {max}"));
                 }
                 let built = self.function_code(unit, *op, code)?;
-                let mut act = Activation::new(callee, unit.clone(), *op, built, regs);
+                let act = Activation::new(callee, unit.clone(), *op, built, regs);
                 act.enter_block(regs, 0, args)?;
                 acts.push(act);
                 return Ok(());
@@ -1207,7 +1210,7 @@ impl Activation {
 }
 
 /// Source to IR that passed the checks, not lowered yet; the diagnostics are the error.
-fn compile_front(src: &str, target: Option<&str>) -> Result<(Arc<Context>, Module), String> {
+fn compile_front(src: &str) -> Result<(Arc<Context>, Module), String> {
     let capture = StringConsumer::new();
     let consumer: Arc<dyn Consumer> = capture.clone();
     let store = Arc::new(SharedValueStores::new());
@@ -1229,10 +1232,8 @@ fn compile_front(src: &str, target: Option<&str>) -> Result<(Arc<Context>, Modul
     if parsed.has_error || converted.has_error {
         return Err(capture.take());
     }
-    converted.module.target = match target {
-        Some(t) => t.parse().map_err(|e| format!("{e}"))?,
-        None => dark_lang_features::target::TargetSpec::host(true),
-    };
+    // the VM runs on the machine it is on
+    converted.module.target = dark_lang_features::target::TargetSpec::host(true);
     let mut registry = PassRegistry::new();
     register_standard(&mut registry);
     let pipeline = Pipeline::parse(&STANDARD.to_owned(), &registry).map_err(|e| format!("{e}"))?;
@@ -1293,7 +1294,7 @@ mod tests {
     #[test]
     fn source_is_added_and_called() {
         let vm = Vm::new();
-        assert_eq!(vm.add_source(LOOP, None).unwrap(), ["sum_to"]);
+        assert_eq!(vm.add_source(LOOP).unwrap(), ["sum_to"]);
         assert_eq!(vm.call("sum_to", &[Value::Int(100)]), Ok(Value::Int(5050)));
         assert!(vm.call("nope", &[]).is_err());
     }
@@ -1301,11 +1302,11 @@ mod tests {
     #[test]
     fn later_source_calls_earlier_functions_and_names_are_unique() {
         let vm = Vm::new();
-        vm.add_source(LOOP, None).unwrap();
-        vm.add_source("func.func private @sum_to(i64) -> i64\nfunc.func @twice(%n: i64) -> i64 {\n %a = func.call @sum_to(%n) : (i64) -> i64\n %b = arith.addi %a, %a : i64\n func.return %b : i64\n}", None).unwrap();
+        vm.add_source(LOOP).unwrap();
+        vm.add_source("func.func private @sum_to(i64) -> i64\nfunc.func @twice(%n: i64) -> i64 {\n %a = func.call @sum_to(%n) : (i64) -> i64\n %b = arith.addi %a, %a : i64\n func.return %b : i64\n}").unwrap();
         assert_eq!(vm.call("twice", &[Value::Int(10)]), Ok(Value::Int(110)));
         assert!(
-            vm.add_source(LOOP, None)
+            vm.add_source(LOOP)
                 .unwrap_err()
                 .contains("already defined")
         );
@@ -1321,7 +1322,7 @@ mod tests {
             Ok(Value::Int(args[0].int()? * 10))
         })
         .unwrap();
-        vm.add_source("func.func private @note(i64) -> i64\nfunc.func @go(%a: i64) -> i64 {\n %r = func.call @note(%a) : (i64) -> i64\n func.return %r : i64\n}", None).unwrap();
+        vm.add_source("func.func private @note(i64) -> i64\nfunc.func @go(%a: i64) -> i64 {\n %r = func.call @note(%a) : (i64) -> i64\n func.return %r : i64\n}").unwrap();
         assert_eq!(vm.call("go", &[Value::Int(4)]), Ok(Value::Int(40)));
         assert_eq!(*seen.lock().unwrap(), [4]);
         assert!(vm.add_host_function("note", |_| Ok(Value::Int(0))).is_err());
@@ -1331,7 +1332,7 @@ mod tests {
     fn runaway_recursion_is_an_error() {
         let vm = Vm::new();
         vm.set_max_depth(50);
-        vm.add_source("func.func @f(%n: i64) -> i64 {\n %r = func.call @f(%n) : (i64) -> i64\n func.return %r : i64\n}", None).unwrap();
+        vm.add_source("func.func @f(%n: i64) -> i64 {\n %r = func.call @f(%n) : (i64) -> i64\n func.return %r : i64\n}").unwrap();
         assert!(
             vm.call("f", &[Value::Int(1)])
                 .unwrap_err()
@@ -1342,7 +1343,7 @@ mod tests {
     #[test]
     fn deep_recursion_uses_the_vm_stack_not_the_threads() {
         let vm = Vm::new();
-        vm.add_source("func.func @down(%n: i64) -> i64 {\n %z = arith.constant 0 : i64\n %c = arith.cmpi eq, %n, %z : i64\n cf.cond_br %c, ^done, ^more\n^done:\n func.return %z : i64\n^more:\n %one = arith.constant 1 : i64\n %m = arith.subi %n, %one : i64\n %r = func.call @down(%m) : (i64) -> i64\n %s = arith.addi %r, %one : i64\n func.return %s : i64\n}", None).unwrap();
+        vm.add_source("func.func @down(%n: i64) -> i64 {\n %z = arith.constant 0 : i64\n %c = arith.cmpi eq, %n, %z : i64\n cf.cond_br %c, ^done, ^more\n^done:\n func.return %z : i64\n^more:\n %one = arith.constant 1 : i64\n %m = arith.subi %n, %one : i64\n %r = func.call @down(%m) : (i64) -> i64\n %s = arith.addi %r, %one : i64\n func.return %s : i64\n}").unwrap();
         // 200_000 nested calls on a thread with a small stack
         let out = std::thread::Builder::new().stack_size(256 * 1024).spawn(move || vm.call("down", &[Value::Int(200_000)])).unwrap().join().unwrap();
         assert_eq!(out, Ok(Value::Int(200_000)));
@@ -1355,11 +1356,11 @@ mod tests {
             unsafe { (*ret).lo = (*args).lo * 1000 };
         }
         let vm = Vm::new();
-        vm.add_source(LOOP, None).unwrap();
+        vm.add_source(LOOP).unwrap();
         let own = vm.runtime().entry(vm.function_id("sum_to").unwrap());
         let on = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flag = on.clone();
-        vm.set_call_hook(move |_| if flag.load(std::sync::atomic::Ordering::Relaxed) { native_answer as usize } else { own });
+        vm.set_call_hook(move |_| if flag.load(std::sync::atomic::Ordering::Relaxed) { native_answer as *const () as usize } else { own });
         assert_eq!(vm.call("sum_to", &[Value::Int(3)]), Ok(Value::Int(6)));
         on.store(true, std::sync::atomic::Ordering::Relaxed);
         assert_eq!(vm.call("sum_to", &[Value::Int(3)]), Ok(Value::Int(3000)));
@@ -1370,7 +1371,7 @@ mod tests {
         // inline assembly has no VM lowering (it is for the JIT): the error is at `add_source`, not in the middle of a run
         let vm = Vm::new();
         let error = vm
-            .add_source("func.func @f(%a: i64, %b: i64) -> i64 {\n %s = asm.block aarch64 ins(x0 = %a, x1 = %b) outs(x0 : i64) {\n adds x0, x0, x1\n }\n func.return %s : i64\n}", None)
+            .add_source("func.func @f(%a: i64, %b: i64) -> i64 {\n %s = asm.block aarch64 ins(x0 = %a, x1 = %b) outs(x0 : i64) {\n adds x0, x0, x1\n }\n func.return %s : i64\n}")
             .unwrap_err();
         assert!(error.contains("E161") && error.contains("asm.block"), "{error}");
     }
@@ -1383,9 +1384,7 @@ mod tests {
             "func.func private @strlen(ptr) -> i64 attributes {lib = \"c\", cc = \"c\"}\n\
              func.func private @abs(i32) -> i32 attributes {lib = \"c\", cc = \"c\"}\n\
              func.func private @cos(f64) -> f64 attributes {lib = \"m\", cc = \"c\"}\n\
-             func.func @len(%p: ptr) -> i64 {\n %n = func.call @strlen(%p) : (ptr) -> i64\n func.return %n : i64\n}",
-            None,
-        )
+             func.func @len(%p: ptr) -> i64 {\n %n = func.call @strlen(%p) : (ptr) -> i64\n func.return %n : i64\n}")
         .unwrap();
         assert_eq!(vm.call("strlen", &[text.clone()]), Ok(Value::Int(13)));
         assert_eq!(vm.call("abs", &[Value::Int(-7)]), Ok(Value::Int(7)));
@@ -1400,9 +1399,7 @@ mod tests {
         let out = vm.add_buffer("out", 64).unwrap();
         let format = vm.add_data("format", b"%ld-%ld\0").unwrap();
         vm.add_source(
-            "func.func private @snprintf(ptr, i64, ptr) -> i32 attributes {lib = \"c\", cc = \"c\", variadic}",
-            None,
-        )
+            "func.func private @snprintf(ptr, i64, ptr) -> i32 attributes {lib = \"c\", cc = \"c\", variadic}")
         .unwrap();
         let written = vm
             .call(
@@ -1420,25 +1417,19 @@ mod tests {
         let vm = Vm::new();
         assert!(
             vm.add_source(
-                "func.func private @f(i32) -> i32 attributes {lib = \"nosuchlib_xyz\", cc = \"c\"}",
-                None
-            )
+                "func.func private @f(i32) -> i32 attributes {lib = \"nosuchlib_xyz\", cc = \"c\"}")
             .unwrap_err()
             .contains("nosuchlib_xyz")
         );
         assert!(
             vm.add_source(
-                "func.func private @nosuchsym_xyz(i32) -> i32 attributes {lib = \"c\", cc = \"c\"}",
-                None
-            )
+                "func.func private @nosuchsym_xyz(i32) -> i32 attributes {lib = \"c\", cc = \"c\"}")
             .unwrap_err()
             .contains("nosuchsym_xyz")
         );
         assert!(
             vm.add_source(
-                "func.func private @g(i32) -> i32 attributes {lib = \"c\", cc = \"c\", symbol = \"abs\"}",
-                None
-            )
+                "func.func private @g(i32) -> i32 attributes {lib = \"c\", cc = \"c\", symbol = \"abs\"}")
             .is_ok()
         );
         assert_eq!(vm.call("g", &[Value::Int(-3)]), Ok(Value::Int(3)));
@@ -1446,7 +1437,7 @@ mod tests {
 
     fn run(source: &str, name: &str, args: &[Value]) -> Result<Value, String> {
         let vm = Vm::new();
-        vm.add_source(source, None)?;
+        vm.add_source(source)?;
         vm.call(name, args)
     }
 
@@ -1546,15 +1537,13 @@ mod tests {
         vm.add_source(
             "func.func private @labs(i64) -> i64 attributes {lib = \"c\", cc = \"c\"}\n\
              func.func private @llabs(i64) -> i64 attributes {lib = \"c\", cc = \"sysv\"}\n\
-             func.func private @imaxabs(i64) -> i64 attributes {lib = \"c\", cc = \"c\"}",
-            None,
-        )
+             func.func private @imaxabs(i64) -> i64 attributes {lib = \"c\", cc = \"c\"}")
         .unwrap();
         for f in ["labs", "llabs", "imaxabs"] {
             assert_eq!(vm.call(f, &[Value::Int(-9)]), Ok(Value::Int(9)), "{f}");
         }
         // a convention this target does not have, and one that does not exist, are errors that list what there is
-        let error = vm.add_source("func.func private @a(i64) -> i64 attributes {lib = \"c\", cc = \"stdcall64\"}", None).unwrap_err();
+        let error = vm.add_source("func.func private @a(i64) -> i64 attributes {lib = \"c\", cc = \"stdcall64\"}").unwrap_err();
         assert!(error.contains("stdcall64") && error.contains("have: c, dark"), "{error}");
     }
 
@@ -1562,7 +1551,7 @@ mod tests {
     fn a_function_is_called_through_its_cell_like_native_code_would() {
         // the cell of an interpreted function holds a boxed entry: call it the way a JIT's code does
         let vm = Vm::new();
-        vm.add_source(LOOP, None).unwrap();
+        vm.add_source(LOOP).unwrap();
         let id = vm.function_id("sum_to").unwrap();
         let entry = vm.runtime().entry(id);
         assert!(entry > IN_VM);
@@ -1571,7 +1560,7 @@ mod tests {
         unsafe { std::mem::transmute::<usize, boxed::BoxedFn>(entry)(slots.as_mut_ptr(), &mut ret) };
         assert_eq!(ret.lo, 5050);
         // an external function's cell is a boxed entry too
-        vm.add_source("func.func private @labs(i64) -> i64 attributes {lib = \"c\", cc = \"c\"}", None).unwrap();
+        vm.add_source("func.func private @labs(i64) -> i64 attributes {lib = \"c\", cc = \"c\"}").unwrap();
         let entry = vm.runtime().entry(vm.runtime().declare_function("labs").unwrap());
         slots[0].lo = (-7i64) as u64;
         unsafe { std::mem::transmute::<usize, boxed::BoxedFn>(entry)(slots.as_mut_ptr(), &mut ret) };
@@ -1598,7 +1587,7 @@ mod tests {
         // a VM function reached through its boxed entry (as native code would) fails: the error is kept and the VM call that is
         // running natively gets it
         let vm = Vm::new();
-        vm.add_source("func.func @boom(%a: i64) -> i64 {\n %z = arith.constant 0 : i64\n %r = arith.divsi %a, %z : i64\n func.return %r : i64\n}", None).unwrap();
+        vm.add_source("func.func @boom(%a: i64) -> i64 {\n %z = arith.constant 0 : i64\n %r = arith.divsi %a, %z : i64\n func.return %r : i64\n}").unwrap();
         let entry = vm.runtime().entry(vm.function_id("boom").unwrap());
         // `call` takes the native branch when the cell holds something that is not the VM's own entry: make one that forwards to it
         static FORWARD: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -1607,7 +1596,7 @@ mod tests {
             let to = FORWARD.load(std::sync::atomic::Ordering::Relaxed);
             unsafe { std::mem::transmute::<usize, boxed::BoxedFn>(to)(args, ret) };
         }
-        vm.set_call_hook(|_| forward as usize);
+        vm.set_call_hook(|_| forward as *const () as usize);
         let error = vm.call("boom", &[Value::Int(1)]).unwrap_err();
         assert!(error.contains("division by zero"), "{error}");
         // and the error does not leak into the next call
@@ -1627,9 +1616,7 @@ mod tests {
             "func.func @fill(%m: memref<4xi64> {mut}) {\n affine.for %i = 0 to 4 {\n %v = arith.index_cast %i : index to i64\n %w = arith.muli %v, %v : i64\n affine.store %w, %m[%i] : memref<4xi64>\n }\n func.return\n}\n\
              func.func @total(%m: memref<4xi64>) -> i64 {\n %acc = memref.alloca() : memref<1xi64>\n %z = arith.constant 0 : i64\n %zero = arith.constant 0 : index\n memref.store %z, %acc[%zero] : memref<1xi64>\n \
              affine.for %i = 0 to 4 {\n %v = affine.load %m[%i] : memref<4xi64>\n %a = memref.load %acc[%zero] : memref<1xi64>\n %n = arith.addi %a, %v : i64\n memref.store %n, %acc[%zero] : memref<1xi64>\n }\n \
-             %r = memref.load %acc[%zero] : memref<1xi64>\n func.return %r : i64\n}",
-            None,
-        )
+             %r = memref.load %acc[%zero] : memref<1xi64>\n func.return %r : i64\n}")
         .unwrap_or_else(|e| panic!("{e}"));
         let buffer = vm.add_buffer("squares", 32).unwrap();
         vm.call("fill", &[descriptor(&buffer, 4)]).unwrap_or_else(|e| panic!("{e}"));
@@ -1645,9 +1632,7 @@ mod tests {
             "func.func @pair(%a: i64, %b: i64) -> i64 {\n %s = struct.make %a, %b : struct<x: i64, y: i64>\n %y = struct.extract %s, y : struct<x: i64, y: i64>\n \
              %t = struct.insert %y into %s, x : struct<x: i64, y: i64>\n %x = struct.extract %t, x : struct<x: i64, y: i64>\n %r = arith.addi %x, %y : i64\n func.return %r : i64\n}\n\
              ptr.global @table {bytes = 16, constant} = dense<[10, 20, 30, 40]> : tensor<4xi32>\n\
-             func.func @third() -> i32 {\n %a = ptr.global_address @table\n %i = arith.constant 2 : index\n %p = ptr.offset %a, %i : i32\n %v = ptr.load %p : i32\n func.return %v : i32\n}",
-            None,
-        )
+             func.func @third() -> i32 {\n %a = ptr.global_address @table\n %i = arith.constant 2 : index\n %p = ptr.offset %a, %i : i32\n %v = ptr.load %p : i32\n func.return %v : i32\n}")
         .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(vm.call("pair", &[Value::Int(3), Value::Int(4)]), Ok(Value::Int(8)), "x becomes y: 4 + 4");
         assert_eq!(vm.call("third", &[]), Ok(Value::Int(30)));
@@ -1658,16 +1643,14 @@ mod tests {
         let vm = Vm::new();
         vm.add_source(
             "func.func @add(%a: vector<4xi32>, %b: vector<4xi32>) -> vector<4xi32> {\n %r = arith.addi %a, %b : vector<4xi32>\n func.return %r : vector<4xi32>\n}\n\
-             func.func @pick(%i: index) -> i32 {\n %c = arith.constant dense<[10, 20, 30, 40]> : vector<4xi32>\n %s = vector.splat %i2 : vector<4xi32>\n func.return %c : vector<4xi32>\n}",
-            None,
-        )
+             func.func @pick(%i: index) -> i32 {\n %c = arith.constant dense<[10, 20, 30, 40]> : vector<4xi32>\n %s = vector.splat %i2 : vector<4xi32>\n func.return %c : vector<4xi32>\n}")
         .err();
         let source = "func.func @add(%a: vector<4xi32>, %b: vector<4xi32>) -> vector<4xi32> {\n %r = arith.addi %a, %b : vector<4xi32>\n func.return %r : vector<4xi32>\n}\n\
             func.func @lane(%x: i32) -> i32 {\n %c = arith.constant dense<[10, 20, 30, 40]> : vector<4xi32>\n %s = vector.splat %x : vector<4xi32>\n %r = arith.muli %c, %s : vector<4xi32>\n \
             %e = vector.extract %r[2] : i32 from vector<4xi32>\n func.return %e : i32\n}\n\
             func.func @wrap(%x: i8) -> vector<2xi8> {\n %s = vector.splat %x : vector<2xi8>\n %r = arith.addi %s, %s : vector<2xi8>\n func.return %r : vector<2xi8>\n}";
         let vm2 = Vm::new();
-        vm2.add_source(source, None).unwrap_or_else(|e| panic!("{e}"));
+        vm2.add_source(source).unwrap_or_else(|e| panic!("{e}"));
         let lanes = |v: &[i64]| Value::Vector(Arc::new(v.iter().map(|n| Value::Int(*n)).collect()));
         assert_eq!(vm2.call("add", &[lanes(&[1, 2, 3, 4]), lanes(&[10, 20, 30, 0xFFFF_FFFF])]), Ok(lanes(&[11, 22, 33, 3])), "each lane wraps at 32 bits");
         assert_eq!(vm2.call("lane", &[Value::Int(3)]), Ok(Value::Int(90)));
@@ -1707,9 +1690,7 @@ mod tests {
     fn allocas_are_released_when_a_function_returns() {
         let vm = Vm::new();
         vm.add_source(
-            "func.func @f(%n: i64) -> i64 {\n %m = memref.alloca() : memref<4xi64>\n %i = arith.constant 0 : index\n memref.store %n, %m[%i] : memref<4xi64>\n %r = memref.load %m[%i] : memref<4xi64>\n func.return %r : i64\n}",
-            None,
-        )
+            "func.func @f(%n: i64) -> i64 {\n %m = memref.alloca() : memref<4xi64>\n %i = arith.constant 0 : index\n memref.store %n, %m[%i] : memref<4xi64>\n %r = memref.load %m[%i] : memref<4xi64>\n func.return %r : i64\n}")
         .unwrap();
         // many calls: if each leaked its alloca, the thread's stack would grow without end
         for n in 0..5000 {
@@ -1727,9 +1708,7 @@ mod tests {
              func.func @mix(%a: vector<4xi32>, %b: vector<4xi32>) -> vector<3xi32> {\n %r = vector.shuffle %a, %b [0, 5, 1] : vector<4xi32>, vector<4xi32>\n func.return %r : vector<3xi32>\n}\n\
              func.func @row() -> vector<3xi32> {\n %m = arith.constant dense<[[1, 2, 3], [4, 5, 6]]> : vector<2x3xi32>\n %r = vector.extract %m[1] : vector<3xi32> from vector<2x3xi32>\n func.return %r : vector<3xi32>\n}\n\
              func.func @one() -> i32 {\n %m = arith.constant dense<[[1, 2, 3], [4, 5, 6]]> : vector<2x3xi32>\n %r = vector.extract %m[1, 2] : i32 from vector<2x3xi32>\n func.return %r : i32\n}\n\
-             func.func @flip() -> vector<3x2xi32> {\n %m = arith.constant dense<[[1, 2, 3], [4, 5, 6]]> : vector<2x3xi32>\n %r = vector.transpose %m, [1, 0] : vector<2x3xi32> to vector<3x2xi32>\n func.return %r : vector<3x2xi32>\n}",
-            None,
-        )
+             func.func @flip() -> vector<3x2xi32> {\n %m = arith.constant dense<[[1, 2, 3], [4, 5, 6]]> : vector<2x3xi32>\n %r = vector.transpose %m, [1, 0] : vector<2x3xi32> to vector<3x2xi32>\n func.return %r : vector<3x2xi32>\n}")
         .unwrap_or_else(|e| panic!("{e}"));
         let lanes = |v: &[i64]| Value::Vector(Arc::new(v.iter().map(|n| Value::Int(*n)).collect()));
         assert_eq!(vm.call("sum", &[lanes(&[1, 2, 3, 4])]), Ok(Value::Int(10)));
@@ -1745,9 +1724,7 @@ mod tests {
         let vm = Vm::new();
         vm.add_source(
             "func.func @bump(%p: ptr) -> i64 {\n %one = arith.constant 1 : i64\n %old = ptr.atomic_rmw %one, %p {kind = \"addi\"} : i64\n func.return %old : i64\n}\n\
-             func.func @swap(%p: ptr, %e: i64, %n: i64) -> i1 {\n %old, %ok = ptr.atomic_cas %p, %e, %n : i64\n func.return %ok : i1\n}",
-            None,
-        )
+             func.func @swap(%p: ptr, %e: i64, %n: i64) -> i1 {\n %old, %ok = ptr.atomic_cas %p, %e, %n : i64\n func.return %ok : i1\n}")
         .unwrap_or_else(|e| panic!("{e}"));
         let counter = vm.add_buffer("counter", 8).unwrap();
         let handles: Vec<_> = (0..4)
@@ -1784,9 +1761,7 @@ mod tests {
         vm.add_source(
             "func.func @addf(%a: vector<4xf32>, %b: vector<4xf32>) -> vector<4xf32> {\n %r = arith.addf %a, %b : vector<4xf32>\n func.return %r : vector<4xf32>\n}\n\
              func.func @addi8(%a: vector<4xi8>, %b: vector<4xi8>) -> vector<4xi8> {\n %r = arith.addi %a, %b : vector<4xi8>\n func.return %r : vector<4xi8>\n}\n\
-             func.func @dot(%a: vector<4xf32>, %b: vector<4xf32>) -> f32 {\n %p = arith.mulf %a, %b : vector<4xf32>\n %r = vector.reduction add, %p : vector<4xf32> into f32\n func.return %r : f32\n}",
-            None,
-        )
+             func.func @dot(%a: vector<4xf32>, %b: vector<4xf32>) -> f32 {\n %p = arith.mulf %a, %b : vector<4xf32>\n %r = vector.reduction add, %p : vector<4xf32> into f32\n func.return %r : f32\n}")
         .unwrap_or_else(|e| panic!("{e}"));
         let floats = |v: &[f64]| Value::Vector(Arc::new(v.iter().map(|n| Value::Float(*n)).collect()));
         let ints = |v: &[i64]| Value::Vector(Arc::new(v.iter().map(|n| Value::Int(*n)).collect()));
@@ -1808,9 +1783,7 @@ mod tests {
              %r = vector.load %m[%i] : memref<8xf32>, vector<4xf32>\n func.return %r : vector<4xf32>\n}\n\
              func.func @bits(%v: vector<4xi32>) -> vector<4xf32> {\n %r = vector.bitcast %v : vector<4xi32> to vector<4xf32>\n func.return %r : vector<4xf32>\n}\n\
              func.func @mask(%n: index) -> vector<4xi1> {\n %m = vector.create_mask %n : vector<4xi1>\n func.return %m : vector<4xi1>\n}\n\
-             func.func @outer(%a: vector<2xi32>, %b: vector<3xi32>) -> vector<2x3xi32> {\n %r = vector.outerproduct %a, %b : vector<2xi32>, vector<3xi32>\n func.return %r : vector<2x3xi32>\n}",
-            None,
-        )
+             func.func @outer(%a: vector<2xi32>, %b: vector<3xi32>) -> vector<2x3xi32> {\n %r = vector.outerproduct %a, %b : vector<2xi32>, vector<3xi32>\n func.return %r : vector<2x3xi32>\n}")
         .unwrap_or_else(|e| panic!("{e}"));
         let buffer = vm.add_buffer("buf", 32).unwrap();
         let descriptor = Value::Struct(Arc::new(vec![buffer.clone(), buffer.clone(), Value::Int(0), Value::Int(8), Value::Int(1)]));
@@ -1829,9 +1802,7 @@ mod tests {
         let vm = Vm::new();
         vm.add_source(
             "func.func @read(%m: memref<4xf32>, %i: index, %pad: f32) -> vector<4xf32> {\n %v = vector.transfer_read %m[%i], %pad : memref<4xf32>, vector<4xf32>\n func.return %v : vector<4xf32>\n}\n\
-             func.func @write(%m: memref<4xf32> {mut}, %i: index, %v: vector<4xf32>) {\n vector.transfer_write %v, %m[%i] : vector<4xf32>, memref<4xf32>\n func.return\n}",
-            None,
-        )
+             func.func @write(%m: memref<4xf32> {mut}, %i: index, %v: vector<4xf32>) {\n vector.transfer_write %v, %m[%i] : vector<4xf32>, memref<4xf32>\n func.return\n}")
         .unwrap_or_else(|e| panic!("{e}"));
         let buffer = vm.add_buffer("t", 16).unwrap();
         unsafe { (buffer.int().unwrap() as *mut f32).copy_from([1.0f32, 2.0, 3.0, 4.0].as_ptr(), 4) };
@@ -1849,9 +1820,7 @@ mod tests {
         vm.add_source(
             "#ma = #affine.map<(d0, d1, d2) -> (d0, d2)>\n#mb = #affine.map<(d0, d1, d2) -> (d2, d1)>\n#mc = #affine.map<(d0, d1, d2) -> (d0, d1)>\n\
              func.func @mm(%a: vector<2x3xi32>, %b: vector<3x2xi32>, %c: vector<2x2xi32>) -> vector<2x2xi32> {\n \
-             %r = vector.contract {indexing_maps = [#ma, #mb, #mc], iterator_types = [\"parallel\", \"parallel\", \"reduction\"]} %a, %b, %c : vector<2x3xi32>, vector<3x2xi32> into vector<2x2xi32>\n func.return %r : vector<2x2xi32>\n}",
-            None,
-        )
+             %r = vector.contract {indexing_maps = [#ma, #mb, #mc], iterator_types = [\"parallel\", \"parallel\", \"reduction\"]} %a, %b, %c : vector<2x3xi32>, vector<3x2xi32> into vector<2x2xi32>\n func.return %r : vector<2x2xi32>\n}")
         .unwrap_or_else(|e| panic!("{e}"));
         let ints = |v: &[i64]| Value::Vector(Arc::new(v.iter().map(|n| Value::Int(*n)).collect()));
         // [[1,2,3],[4,5,6]] x [[7,8],[9,10],[11,12]] = [[58,64],[139,154]]; plus the accumulator [[1,1],[1,1]]
@@ -1866,9 +1835,7 @@ mod tests {
              func.func @conv(%a: vector<4xi32>, %k: vector<3xi32>, %c: vector<2xi32>) -> vector<2xi32> {\n \
              %r = vector.contract {indexing_maps = [#ma, #mb, #mc], iterator_types = [\"parallel\", \"reduction\"]} %a, %k, %c : vector<4xi32>, vector<3xi32> into vector<2xi32>\n func.return %r : vector<2xi32>\n}\n\
              func.func @best(%a: vector<4xi32>, %k: vector<3xi32>, %c: vector<2xi32>) -> vector<2xi32> {\n \
-             %r = vector.contract {indexing_maps = [#ma, #mb, #mc], iterator_types = [\"parallel\", \"reduction\"], kind = \"maxsi\"} %a, %k, %c : vector<4xi32>, vector<3xi32> into vector<2xi32>\n func.return %r : vector<2xi32>\n}",
-            None,
-        )
+             %r = vector.contract {indexing_maps = [#ma, #mb, #mc], iterator_types = [\"parallel\", \"reduction\"], kind = \"maxsi\"} %a, %k, %c : vector<4xi32>, vector<3xi32> into vector<2xi32>\n func.return %r : vector<2xi32>\n}")
         .unwrap_or_else(|e| panic!("{e}"));
         let ints = |v: &[i64]| Value::Vector(Arc::new(v.iter().map(|n| Value::Int(*n)).collect()));
         // c[i] = sum_j a[i + j] * k[j]: [1,2,3,4] * [1,10,100] = [321, 432]
@@ -1885,9 +1852,7 @@ mod tests {
              func.func @transposed(%m: memref<2x3xi32>, %pad: i32) -> vector<3x2xi32> {\n %z = arith.constant 0 : index\n \
              %v = \"vector.transfer_read\"(%m, %z, %z, %pad) {permutation_map = #t} : (memref<2x3xi32>, index, index, i32) -> vector<3x2xi32>\n func.return %v : vector<3x2xi32>\n}\n\
              func.func @spread(%m: memref<4xi32>, %pad: i32) -> vector<4xi32> {\n %i = arith.constant 2 : index\n \
-             %v = \"vector.transfer_read\"(%m, %i, %pad) {permutation_map = #b} : (memref<4xi32>, index, i32) -> vector<4xi32>\n func.return %v : vector<4xi32>\n}",
-            None,
-        )
+             %v = \"vector.transfer_read\"(%m, %i, %pad) {permutation_map = #b} : (memref<4xi32>, index, i32) -> vector<4xi32>\n func.return %v : vector<4xi32>\n}")
         .unwrap_or_else(|e| panic!("{e}"));
         let buffer = vm.add_buffer("m", 24).unwrap();
         unsafe { (buffer.int().unwrap() as *mut i32).copy_from([1, 2, 3, 4, 5, 6].as_ptr(), 6) };
@@ -1904,7 +1869,7 @@ mod tests {
     fn math_is_correctly_rounded_in_every_float_type() {
         let call1 = |ty: &str, op: &str, x: Value| {
             let vm = Vm::new();
-            vm.add_source(&format!("func.func @f(%x: {ty}) -> {ty} {{\n %r = math.{op} %x : {ty}\n func.return %r : {ty}\n}}"), None).unwrap_or_else(|e| panic!("{e}"));
+            vm.add_source(&format!("func.func @f(%x: {ty}) -> {ty} {{\n %r = math.{op} %x : {ty}\n func.return %r : {ty}\n}}")).unwrap_or_else(|e| panic!("{e}"));
             vm.call("f", &[x]).unwrap_or_else(|e| panic!("{e}"))
         };
         assert_eq!(call1("f64", "sqrt", Value::Float(2.0)), Value::Float(2f64.sqrt()));
@@ -1938,9 +1903,7 @@ mod tests {
              func.func @atan2(%y: f64, %x: f64) -> f64 {\n %r = math.atan2 %y, %x : f64\n func.return %r : f64\n}\n\
              func.func @fma(%a: f64, %b: f64, %c: f64) -> f64 {\n %r = math.fma %a, %b, %c : f64\n func.return %r : f64\n}\n\
              func.func @copysign(%a: f64, %b: f64) -> f64 {\n %r = math.copysign %a, %b : f64\n func.return %r : f64\n}\n\
-             func.func @exps(%v: vector<4xf32>) -> vector<4xf32> {\n %r = math.exp %v : vector<4xf32>\n func.return %r : vector<4xf32>\n}",
-            None,
-        )
+             func.func @exps(%v: vector<4xf32>) -> vector<4xf32> {\n %r = math.exp %v : vector<4xf32>\n func.return %r : vector<4xf32>\n}")
         .unwrap_or_else(|e| panic!("{e}"));
         let int = |n: i64| Value::Int(n);
         assert_eq!(vm.call("ctlz", &[int(1)]), Ok(int(7)));
@@ -1969,9 +1932,7 @@ mod tests {
              func.func @stretch(%v: vector<2x1xi32>) -> vector<2x3xi32> {\n %r = vector.broadcast %v : vector<2x1xi32> to vector<2x3xi32>\n func.return %r : vector<2x3xi32>\n}\n\
              func.func @cube(%v: vector<2x3x4xi32>) -> vector<4x2x3xi32> {\n %r = vector.transpose %v, [2, 0, 1] : vector<2x3x4xi32> to vector<4x2x3xi32>\n func.return %r : vector<4x2x3xi32>\n}\n\
              func.func @scalable(%a: vector<[4]xi32>, %b: vector<[4]xi32>) -> vector<[4]xi32> {\n %r = arith.addi %a, %b : vector<[4]xi32>\n func.return %r : vector<[4]xi32>\n}\n\
-             func.func @fused(%a: vector<2xf128>, %b: vector<2xf128>, %c: vector<2xf128>) -> vector<2xf128> {\n %r = vector.fma %a, %b, %c : vector<2xf128>\n func.return %r : vector<2xf128>\n}",
-            None,
-        )
+             func.func @fused(%a: vector<2xf128>, %b: vector<2xf128>, %c: vector<2xf128>) -> vector<2xf128> {\n %r = vector.fma %a, %b, %c : vector<2xf128>\n func.return %r : vector<2xf128>\n}")
         .unwrap_or_else(|e| panic!("{e}"));
         let ints = |v: &[i64]| Value::Vector(Arc::new(v.iter().map(|n| Value::Int(*n)).collect()));
         assert_eq!(vm.call("spread", &[ints(&[1, 2, 3])]), Ok(ints(&[1, 2, 3, 1, 2, 3])));
@@ -2000,9 +1961,9 @@ mod tests {
     #[test]
     fn an_external_function_must_name_its_calling_convention() {
         let vm = Vm::new();
-        let error = vm.add_source("func.func private @labs(i64) -> i64 attributes {lib = \"c\"}", None).unwrap_err();
+        let error = vm.add_source("func.func private @labs(i64) -> i64 attributes {lib = \"c\"}").unwrap_err();
         assert!(error.contains("labs") && error.contains("calling convention") && error.contains("cc = \"c\""), "{error}");
-        assert!(vm.add_source("func.func private @labs(i64) -> i64 attributes {lib = \"c\", cc = \"c\"}", None).is_ok());
+        assert!(vm.add_source("func.func private @labs(i64) -> i64 attributes {lib = \"c\", cc = \"c\"}").is_ok());
     }
 
     #[test]
@@ -2015,9 +1976,7 @@ mod tests {
              %zero = arith.constant 0 : i64\n %done = arith.cmpi eq, %n, %zero : i64\n cf.cond_br %done, ^base, ^rec\n^base:\n %v = memref.load %m[%i] : memref<2xi64>\n func.return %v : i64\n^rec:\n \
              %one = arith.constant 1 : i64\n %k = arith.subi %n, %one : i64\n %r = func.call @deep(%k, %tag) : (i64, i64) -> i64\n %mine = memref.load %m[%i] : memref<2xi64>\n %same = arith.cmpi eq, %mine, %tag : i64\n \
              %out = arith.select %same, %r, %zero : i64\n func.return %out : i64\n}\n\
-             func.func @fail(%a: i64) -> i64 {\n %z = arith.constant 0 : i64\n %r = arith.divsi %a, %z : i64\n func.return %r : i64\n}",
-            None,
-        )
+             func.func @fail(%a: i64) -> i64 {\n %z = arith.constant 0 : i64\n %r = arith.divsi %a, %z : i64\n func.return %r : i64\n}")
         .unwrap_or_else(|e| panic!("{e}"));
         let handles: Vec<_> = (0..8i64)
             .map(|t| {
@@ -2043,7 +2002,7 @@ mod tests {
     #[test]
     fn libc_threads_run_ir_through_a_function_pointer() {
         let vm = Vm::new();
-        vm.add_source(include_str!("../../../../examples/dil/threads.dil"), None).unwrap_or_else(|e| panic!("{e}"));
+        vm.add_source(include_str!("../../../../examples/dil/threads.dil")).unwrap_or_else(|e| panic!("{e}"));
         for threads in [1i64, 2, 8, 16] {
             let expected = 1000 * threads * (threads + 1) / 2;
             assert_eq!(vm.call("run", &[Value::Int(threads)]), Ok(Value::Int(expected)), "{threads} threads");
@@ -2077,7 +2036,7 @@ mod tests {
         for (threads, rounds) in [(1i64, 20i64), (4, 40), (8, 30)] {
             let vm = Vm::new();
             vm.add_stack_probes().unwrap();
-            vm.add_source(STACK_THREADS, None).unwrap_or_else(|e| panic!("{e}"));
+            vm.add_source(STACK_THREADS).unwrap_or_else(|e| panic!("{e}"));
             assert_eq!(vm.call("run", &[Value::Int(threads), Value::Int(rounds)]), Ok(Value::Int(0)), "{threads} threads, {rounds} rounds");
             for tag in 1..=threads as usize {
                 // no violations, and every thread did all its rounds
@@ -2096,7 +2055,7 @@ mod tests {
         let leaky = STACK_THREADS
             .replace("func.func private @stack_used() -> i64", "func.func private @stack_used() -> i64\nfunc.func private @leak_stack() -> i64")
             .replace("%corrupt2 = arith.addi %corrupt, %bad : i64", "%leaked = func.call @leak_stack() : () -> i64\n  %corrupt2 = arith.addi %corrupt, %bad : i64");
-        vm.add_source(&leaky, None).unwrap_or_else(|e| panic!("{e}"));
+        vm.add_source(&leaky).unwrap_or_else(|e| panic!("{e}"));
         let rounds = 20;
         assert_ne!(vm.call("run", &[Value::Int(2), Value::Int(rounds)]), Ok(Value::Int(0)));
         for tag in 1..=2 {
@@ -2115,7 +2074,7 @@ mod tests {
         let scribbled = STACK_THREADS
             .replace("func.func private @stack_used() -> i64", "func.func private @stack_used() -> i64\nfunc.func private @scribble(ptr) -> i64")
             .replace("func.call @fill(%buf, %words, %seed) : (ptr, i64, i64) -> ()", "func.call @fill(%buf, %words, %seed) : (ptr, i64, i64) -> ()\n  %hit = func.call @scribble(%buf) : (ptr) -> i64");
-        vm.add_source(&scribbled, None).unwrap_or_else(|e| panic!("{e}"));
+        vm.add_source(&scribbled).unwrap_or_else(|e| panic!("{e}"));
         assert_ne!(vm.call("run", &[Value::Int(3), Value::Int(rounds)]), Ok(Value::Int(0)));
         for tag in 1..=3 {
             let r = report(&vm, tag);
@@ -2132,9 +2091,9 @@ mod tests {
         let vm = Vm::new();
         vm.set_max_depth(1_000_000);
         vm.add_source(&format!("{LOOP}\nfunc.func @fib(%n: i64) -> i64 {{\n %two = arith.constant 2 : i64\n %small = arith.cmpi slt, %n, %two : i64\n cf.cond_br %small, ^base, ^rec\n^base:\n func.return %n : i64\n^rec:\n %one = arith.constant 1 : i64\n %a = arith.subi %n, %one : i64\n %b = arith.subi %n, %two : i64\n %x = func.call @fib(%a) : (i64) -> i64\n %y = func.call @fib(%b) : (i64) -> i64\n %r = arith.addi %x, %y : i64\n func.return %r : i64\n}}\n\
-            func.func @down(%n: i64) -> i64 {{\n %zero = arith.constant 0 : i64\n %done = arith.cmpi eq, %n, %zero : i64\n cf.cond_br %done, ^base, ^rec\n^base:\n func.return %zero : i64\n^rec:\n %one = arith.constant 1 : i64\n %k = arith.subi %n, %one : i64\n %r = func.call @down(%k) : (i64) -> i64\n %s = arith.addi %r, %one : i64\n func.return %s : i64\n}}"), None).unwrap();
+            func.func @down(%n: i64) -> i64 {{\n %zero = arith.constant 0 : i64\n %done = arith.cmpi eq, %n, %zero : i64\n cf.cond_br %done, ^base, ^rec\n^base:\n func.return %zero : i64\n^rec:\n %one = arith.constant 1 : i64\n %k = arith.subi %n, %one : i64\n %r = func.call @down(%k) : (i64) -> i64\n %s = arith.addi %r, %one : i64\n func.return %s : i64\n}}")).unwrap();
         // fills a buffer of f64 and sums it: loads, stores, offsets and float ops
-        vm.add_source("func.func @fsum(%n: index) -> f64 {\n %eight = arith.constant 8 : index\n %bytes = arith.muli %n, %eight : index\n %buf = ptr.alloca %bytes\n %zero = arith.constant 0 : index\n %fz = arith.constant 0.0 : f64\n %fh = arith.constant 0.5 : f64\n cf.br ^fill(%zero, %fz : index, f64)\n^fill(%i: index, %x: f64):\n %d = arith.cmpi sge, %i, %n : index\n cf.cond_br %d, ^sum0, ^fb(%i, %x : index, f64)\n^fb(%j: index, %y: f64):\n %p = ptr.offset %buf, %j : f64\n ptr.store %y, %p : f64\n %one = arith.constant 1 : index\n %k = arith.addi %j, %one : index\n %y2 = arith.addf %y, %fh : f64\n cf.br ^fill(%k, %y2 : index, f64)\n^sum0:\n cf.br ^sum(%zero, %fz : index, f64)\n^sum(%a: index, %acc: f64):\n %e = arith.cmpi sge, %a, %n : index\n cf.cond_br %e, ^out(%acc : f64), ^sb(%a, %acc : index, f64)\n^sb(%b: index, %t: f64):\n %q = ptr.offset %buf, %b : f64\n %v = ptr.load %q : f64\n %t2 = arith.addf %t, %v : f64\n %o = arith.constant 1 : index\n %b2 = arith.addi %b, %o : index\n cf.br ^sum(%b2, %t2 : index, f64)\n^out(%r: f64):\n func.return %r : f64\n}", None).unwrap();
+        vm.add_source("func.func @fsum(%n: index) -> f64 {\n %eight = arith.constant 8 : index\n %bytes = arith.muli %n, %eight : index\n %buf = ptr.alloca %bytes\n %zero = arith.constant 0 : index\n %fz = arith.constant 0.0 : f64\n %fh = arith.constant 0.5 : f64\n cf.br ^fill(%zero, %fz : index, f64)\n^fill(%i: index, %x: f64):\n %d = arith.cmpi sge, %i, %n : index\n cf.cond_br %d, ^sum0, ^fb(%i, %x : index, f64)\n^fb(%j: index, %y: f64):\n %p = ptr.offset %buf, %j : f64\n ptr.store %y, %p : f64\n %one = arith.constant 1 : index\n %k = arith.addi %j, %one : index\n %y2 = arith.addf %y, %fh : f64\n cf.br ^fill(%k, %y2 : index, f64)\n^sum0:\n cf.br ^sum(%zero, %fz : index, f64)\n^sum(%a: index, %acc: f64):\n %e = arith.cmpi sge, %a, %n : index\n cf.cond_br %e, ^out(%acc : f64), ^sb(%a, %acc : index, f64)\n^sb(%b: index, %t: f64):\n %q = ptr.offset %buf, %b : f64\n %v = ptr.load %q : f64\n %t2 = arith.addf %t, %v : f64\n %o = arith.constant 1 : index\n %b2 = arith.addi %b, %o : index\n cf.br ^sum(%b2, %t2 : index, f64)\n^out(%r: f64):\n func.return %r : f64\n}").unwrap();
         let time = |label: &str, f: &dyn Fn() -> Result<Value, String>| {
             let start = std::time::Instant::now();
             let value = f();

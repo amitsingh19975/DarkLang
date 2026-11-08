@@ -23,7 +23,6 @@ use crate::parser::{
         ids::OpId,
         mlir::{MlirAttr, MlirAttrs, MlirEmit},
         module::Module,
-        walk::ops_under,
     },
     pass::{Effect, Pass, PassCx, PassFailure, PassResult},
 };
@@ -250,7 +249,6 @@ mod tests {
     use crate::{
         parser::{
             ir::{
-                attr::AttrValue,
                 mlir::{MlirAttr, MlirAttrs},
                 walk::ops_under,
             },

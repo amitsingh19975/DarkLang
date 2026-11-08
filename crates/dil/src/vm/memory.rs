@@ -14,7 +14,7 @@ use crate::parser::ir::{
     ids::TypeId,
     layout::{field_offsets, layout_of},
     module::Module,
-    types::{AggKind, FloatKind, Type, VecDim},
+    types::{FloatKind, Type, VecDim},
 };
 
 /// `vscale`: how many 128-bit granules a scalable vector has on this machine, so `vector<[4]xf32>` is `4 * vscale()` lanes. It is what native code

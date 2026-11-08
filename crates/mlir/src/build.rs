@@ -566,6 +566,7 @@ impl<'c, 'm> Builder<'c, 'm> {
     }
 
     // ── ops, regions, blocks ─────────────────────────────────────────────────────────────────────────────────────
+    #[allow(dead_code)]
     fn value(&self, id: ValueId) -> Result<Value<'c, '_>, String> {
         let raw = self.values.get(&id).ok_or_else(|| format!("a value used before it is defined ({})", self.ours.get_ident(self.ours.value(id).name)))?;
         // SAFETY: the handle was made from a value of a block that is still alive (everything built here lives in the module being built)

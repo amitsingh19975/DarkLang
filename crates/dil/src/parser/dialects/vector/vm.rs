@@ -9,7 +9,7 @@ use std::sync::Arc;
 use crate::{
     parser::{
         dialects::arith::vm::apply,
-        ir::{attr::AttrValue, ids::{OpId, TypeId}, types::{FloatKind, Type, VecDim}},
+        ir::{attr::AttrValue, ids::{OpId, TypeId}, types::{Type, VecDim}},
     },
     vm::{
         Flow, Value, VmFrame,

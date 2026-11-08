@@ -91,7 +91,7 @@ fn main() -> Result<(), String> {
         Some(path) => std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?,
         None => DEMO.to_owned(),
     };
-    let names = vm.add_source(&source, None)?;
+    let names = vm.add_source(&source)?;
     println!("functions: {}", names.join(", "));
 
     if let Some(name) = args.next() {

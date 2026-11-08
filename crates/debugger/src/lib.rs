@@ -3,7 +3,7 @@
 //!
 //! ```ignore
 //! let vm = Vm::new();
-//! vm.add_source(src, None)?;
+//! vm.add_source(src)?;
 //! let debugger = Debugger::attach(&vm)?;     // takes the terminal; every thread that interprets stops at its first op
 //! let result = vm.call("main", &[]);
 //! debugger.finish(format!("{result:?}"));    // shows the result and waits for the user to close it
@@ -130,7 +130,7 @@ mod tests {
     /// Runs `main(5)` under the engine on another thread; the test plays the user.
     fn session(test: impl FnOnce(&Arc<Engine>)) -> Value {
         let vm = Vm::new();
-        vm.add_source(PROGRAM, None).unwrap();
+        vm.add_source(PROGRAM).unwrap();
         let engine = Arc::new(Engine::new());
         vm.set_debugger(Some(Arc::new(Hook(engine.clone()))));
         let runner = std::thread::spawn(move || vm.call("main", &[Value::Int(5)]));
@@ -381,7 +381,7 @@ mod tests {
     /// Two threads run `work`; the test is the user.
     fn two_threads(test: impl FnOnce(&Arc<Engine>)) {
         let vm = Vm::new();
-        vm.add_source(WORK, None).unwrap();
+        vm.add_source(WORK).unwrap();
         let engine = Arc::new(Engine::new());
         vm.set_debugger(Some(Arc::new(Hook(engine.clone()))));
         let runners: Vec<_> = (0..2)

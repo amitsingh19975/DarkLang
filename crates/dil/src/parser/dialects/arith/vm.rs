@@ -65,7 +65,7 @@ pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, St
     }
     let operands = frame.operands(op)?;
     let types: Vec<TypeId> = (0..operands.len()).map(|i| frame.operand_type(op, i)).collect::<Result<_, _>>()?;
-    let result = frame.result_type(op, 0)?;
+    let _result = frame.result_type(op, 0)?;
     // two registers of a shape that has one: a single vector instruction
     if operands.len() == 2 {
         if let (Some(a), Some(b)) = (register(frame, types[0], &operands[0]), register(frame, types[1], &operands[1])) {

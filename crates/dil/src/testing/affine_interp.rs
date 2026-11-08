@@ -1,3 +1,4 @@
+#![allow(dead_code)] // the interpreter is kept for the tests that will check the affine passes against it
 //! A small interpreter for the affine subset, to check that a loop transformation leaves what the program computes alone: the
 //! memory a function ends with is compared before and after the passes.
 //!

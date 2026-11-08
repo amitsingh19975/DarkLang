@@ -250,7 +250,7 @@ fn infer(module: &Module, ctx: &Context, isa: Option<&dark_lang_isa::Isa<'static
                         None => Vec::new(),
                     };
                     let forms = &fitting[..];
-                    let (mut defs, mut flags, mut known) = (0usize, false, !forms.is_empty());
+                    let (mut defs, mut flags, known) = (0usize, false, !forms.is_empty());
                     let mut implicit: Vec<&str> = Vec::new();
                     for &f in forms {
                         let ins = &isa.expect("forms came from it").instrs[f];
@@ -274,7 +274,7 @@ fn infer(module: &Module, ctx: &Context, isa: Option<&dark_lang_isa::Isa<'static
                     }
                     if !known {
                         if let (true, Some((n, f))) = (arch == "aarch64", aarch64_alias(&mnemonic)) {
-                            (defs, flags, known) = (n, f, true);
+                            (defs, flags) = (n, f);
                         } else {
                             // not in the table: the destination is first by convention, and nothing can be said of memory
                             (defs, out.memory) = (1, true);

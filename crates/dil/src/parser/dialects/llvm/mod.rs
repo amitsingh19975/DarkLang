@@ -22,7 +22,6 @@ use crate::parser::ir::{
     },
     dumper::{DumpItem, Writer},
     ids::TypeId,
-    mlir::MlirAttr,
     module::Module,
     op::Op,
     types::Type,
@@ -321,12 +320,14 @@ impl IrDialect for LlvmDialect {
 }
 
 /// An integer attribute, for the ops a lowering makes.
+#[allow(dead_code)]
 pub(crate) fn make_int(rw: &crate::parser::rewrite::Rewriter<'_, '_>, n: i128) -> crate::parser::ir::ids::AttrId {
     let id = rw.module().intern_int(n);
     rw.ctx().intern_attr(AttrValue::Int(id, crate::parser::ir::loc::TokenSpanIndex::INVALID))
 }
 
 /// The attribute `from` of `op`, interned again, to put on the op that replaces it.
+#[allow(dead_code)]
 pub(crate) fn copy_attr(rw: &crate::parser::rewrite::Rewriter<'_, '_>, op: crate::parser::ir::ids::OpId, from: &str) -> Option<crate::parser::ir::ids::AttrId> {
     rw.m().attr(op, from).cloned().map(|a| rw.ctx().intern_attr(a))
 }

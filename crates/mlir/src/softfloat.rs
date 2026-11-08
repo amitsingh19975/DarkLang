@@ -143,32 +143,32 @@ extern "C" fn to_i128(a: Quad) -> i128 {
 pub(crate) fn routines() -> Vec<(String, usize)> {
     let _ = (Special::Nan, Float::new(1));
     let mut all: Vec<(String, usize)> = [
-        ("__addtf3", add as usize),
-        ("__subtf3", sub as usize),
-        ("__multf3", mul as usize),
-        ("__divtf3", div as usize),
-        ("__eqtf2", eq as usize),
-        ("__netf2", eq as usize),
-        ("__lttf2", lt as usize),
-        ("__letf2", le as usize),
-        ("__gttf2", gt as usize),
-        ("__getf2", ge as usize),
-        ("__unordtf2", unord as usize),
-        ("__extendsftf2", extend_f32 as usize),
-        ("__extenddftf2", extend_f64 as usize),
-        ("__trunctfsf2", trunc_f32 as usize),
-        ("__trunctfdf2", trunc_f64 as usize),
-        ("__floatsitf", from_i32 as usize),
-        ("__floatditf", from_i64 as usize),
-        ("__floatunsitf", from_u32 as usize),
-        ("__floatunditf", from_u64 as usize),
-        ("__floattitf", from_i128 as usize),
-        ("__fixtfsi", to_i32 as usize),
-        ("__fixtfdi", to_i64 as usize),
-        ("__fixunstfsi", to_u32 as usize),
-        ("__fixunstfdi", to_u64 as usize),
-        ("__fixtfti", to_i128 as usize),
-        ("__fixunstfti", to_u128 as usize),
+        ("__addtf3", add as *const () as usize),
+        ("__subtf3", sub as *const () as usize),
+        ("__multf3", mul as *const () as usize),
+        ("__divtf3", div as *const () as usize),
+        ("__eqtf2", eq as *const () as usize),
+        ("__netf2", eq as *const () as usize),
+        ("__lttf2", lt as *const () as usize),
+        ("__letf2", le as *const () as usize),
+        ("__gttf2", gt as *const () as usize),
+        ("__getf2", ge as *const () as usize),
+        ("__unordtf2", unord as *const () as usize),
+        ("__extendsftf2", extend_f32 as *const () as usize),
+        ("__extenddftf2", extend_f64 as *const () as usize),
+        ("__trunctfsf2", trunc_f32 as *const () as usize),
+        ("__trunctfdf2", trunc_f64 as *const () as usize),
+        ("__floatsitf", from_i32 as *const () as usize),
+        ("__floatditf", from_i64 as *const () as usize),
+        ("__floatunsitf", from_u32 as *const () as usize),
+        ("__floatunditf", from_u64 as *const () as usize),
+        ("__floattitf", from_i128 as *const () as usize),
+        ("__fixtfsi", to_i32 as *const () as usize),
+        ("__fixtfdi", to_i64 as *const () as usize),
+        ("__fixunstfsi", to_u32 as *const () as usize),
+        ("__fixunstfdi", to_u64 as *const () as usize),
+        ("__fixtfti", to_i128 as *const () as usize),
+        ("__fixunstfti", to_u128 as *const () as usize),
     ]
     .into_iter()
     .map(|(n, a)| (n.to_owned(), a))
@@ -384,7 +384,7 @@ extern "C" fn h_convert<const E: u8, const S: u8>(a: u128) -> u128 {
 }
 
 macro_rules! pointers {
-    ($f:ident, $e:literal, $($o:literal)*) => { vec![$($f::<$e, $o> as usize),*] };
+    ($f:ident, $e:literal, $($o:literal)*) => { vec![$($f::<$e, $o> as *const () as usize),*] };
 }
 
 /// Every helper of one kind: `(name, address)`.
@@ -401,18 +401,18 @@ fn family<const E: u8>(unary_ptrs: Vec<usize>, binary_ptrs: Vec<usize>, predicat
         out.push((format!("__dark_{tag}_{name}"), address));
     }
     let named: [(&str, usize); 12] = [
-        ("print", h_print::<E> as usize),
-        ("fma", h_fma::<E> as usize),
-        ("fpowi", h_fpowi::<E> as usize),
-        ("cmp", h_cmp::<E> as usize),
-        ("from_f64", h_from_f64::<E> as usize),
-        ("to_f64", h_to_f64::<E> as usize),
-        ("from_i64", h_from_i64::<E> as usize),
-        ("from_u64", h_from_u64::<E> as usize),
-        ("to_i64", h_to_i64::<E> as usize),
-        ("to_u64", h_to_u64::<E> as usize),
-        ("from_wide", h_from_wide::<E> as usize),
-        ("to_wide", h_to_wide::<E> as usize),
+        ("print", h_print::<E> as *const () as usize),
+        ("fma", h_fma::<E> as *const () as usize),
+        ("fpowi", h_fpowi::<E> as *const () as usize),
+        ("cmp", h_cmp::<E> as *const () as usize),
+        ("from_f64", h_from_f64::<E> as *const () as usize),
+        ("to_f64", h_to_f64::<E> as *const () as usize),
+        ("from_i64", h_from_i64::<E> as *const () as usize),
+        ("from_u64", h_from_u64::<E> as *const () as usize),
+        ("to_i64", h_to_i64::<E> as *const () as usize),
+        ("to_u64", h_to_u64::<E> as *const () as usize),
+        ("from_wide", h_from_wide::<E> as *const () as usize),
+        ("to_wide", h_to_wide::<E> as *const () as usize),
     ];
     for (name, address) in named {
         out.push((format!("__dark_{tag}_{name}"), address));
@@ -482,25 +482,25 @@ fn helpers() -> Vec<(String, usize)> {
     all.extend(kind!(2));
     // between kinds
     let cross: [(&str, usize); 6] = [
-        ("__dark_f80_from_ppc", h_convert::<F80, PPC> as usize),
-        ("__dark_f80_from_f128", h_convert::<F80, F128> as usize),
-        ("__dark_ppc_from_f80", h_convert::<PPC, F80> as usize),
-        ("__dark_ppc_from_f128", h_convert::<PPC, F128> as usize),
-        ("__dark_f128_from_f80", h_convert::<F128, F80> as usize),
-        ("__dark_f128_from_ppc", h_convert::<F128, PPC> as usize),
+        ("__dark_f80_from_ppc", h_convert::<F80, PPC> as *const () as usize),
+        ("__dark_f80_from_f128", h_convert::<F80, F128> as *const () as usize),
+        ("__dark_ppc_from_f80", h_convert::<PPC, F80> as *const () as usize),
+        ("__dark_ppc_from_f128", h_convert::<PPC, F128> as *const () as usize),
+        ("__dark_f128_from_f80", h_convert::<F128, F80> as *const () as usize),
+        ("__dark_f128_from_ppc", h_convert::<F128, PPC> as *const () as usize),
     ];
     all.extend(cross.into_iter().map(|(n, a)| (n.to_owned(), a)));
     let printers: [(&str, usize); 10] = [
-        ("printWide", print_wide as usize),
-        ("printI128", print_i128 as usize),
-        ("printI64", print_i64 as usize),
-        ("printU64", print_u64 as usize),
-        ("printF32", print_f32 as usize),
-        ("printF64", print_f64 as usize),
-        ("printOpen", print_open as usize),
-        ("printClose", print_close as usize),
-        ("printComma", print_comma as usize),
-        ("printNewline", print_newline as usize),
+        ("printWide", print_wide as *const () as usize),
+        ("printI128", print_i128 as *const () as usize),
+        ("printI64", print_i64 as *const () as usize),
+        ("printU64", print_u64 as *const () as usize),
+        ("printF32", print_f32 as *const () as usize),
+        ("printF64", print_f64 as *const () as usize),
+        ("printOpen", print_open as *const () as usize),
+        ("printClose", print_close as *const () as usize),
+        ("printComma", print_comma as *const () as usize),
+        ("printNewline", print_newline as *const () as usize),
     ];
     all.extend(printers.into_iter().map(|(n, a)| (n.to_owned(), a)));
     all

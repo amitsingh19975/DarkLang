@@ -86,7 +86,7 @@ fn main() -> Result<(), String> {
         println!("  [host] log({})", args[0].int()?);
         Ok(args[0].clone())
     })?;
-    let names = vm.add_source(&source, None)?;
+    let names = vm.add_source(&source)?;
     println!("functions: {}", names.join(", "));
 
     // tiering: every call of an IR function is reported; the hot ones are compiled in the background

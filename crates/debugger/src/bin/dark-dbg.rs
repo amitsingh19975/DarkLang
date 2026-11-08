@@ -157,7 +157,7 @@ fn run() -> Result<(), String> {
     let vm = Vm::new();
     vm.add_host_function("log", |args| Ok(args[0].clone()))?;
     vm.add_stack_probes()?;
-    vm.add_source(&source, None)?;
+    vm.add_source(&source)?;
     let debugger = dark_lang_debugger::Debugger::attach(&vm)?;
     // the native stages take a moment to compile: the screen is up first and the tabs appear when they are ready
     #[cfg(feature = "jit")]
@@ -245,7 +245,7 @@ fn native_run(file: &str, source: &str, function: &str, args: &[Value], level: u
     let runtime = Arc::new(dark_lang_common::runtime::Runtime::new());
     let vm = Vm::with_runtime(runtime.clone());
     vm.add_host_function("log", |args| Ok(args[0].clone()))?;
-    vm.add_source(source, None)?;
+    vm.add_source(source)?;
     let orc = Arc::new(dark_lang_mlir::orc::OrcJit::new()?);
     // from here on what is compiled carries the file name and its line tables, and is registered with debuggers
     orc.enable_debugger_support(&path)?;

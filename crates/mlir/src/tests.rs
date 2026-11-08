@@ -338,7 +338,7 @@ fn the_bridge_knows_no_op_names() {
 
 mod fork {
     use super::*;
-    use melior::ir::operation::OperationLike;
+    
 
     const PROGRAM: &str = "func.func @shift(%a: memref<16xf32>, %b: memref<16xf32> {mut}) {\n affine.for %i = 0 to 15 {\n %v = affine.load %a[%i + 1] : memref<16xf32>\n affine.store %v, %b[%i] : memref<16xf32>\n }\n func.return\n}\n\
          func.func @field(%p: ptr) -> i32 {\n %q = ptr.field %p, b : struct<a: i8, b: i32>\n %v = ptr.load %q : i32\n func.return %v : i32\n}";
@@ -501,7 +501,7 @@ mod cells {
     fn a_call_goes_through_the_entry_cell_and_follows_a_patch() {
         let rt = Runtime::new();
         let f = rt.declare_function("callee").unwrap();
-        rt.set_entry(f, double as usize, Tier::Vm);
+        rt.set_entry(f, double as *const () as usize, Tier::Vm);
         let compiled = frontend::compile(
             "func.func private @callee(i64) -> i64 attributes {runtime}\n\
              func.func @caller(%a: i64) -> i64 {\n %r = func.call @callee(%a) : (i64) -> i64\n func.return %r : i64\n}",
@@ -515,7 +515,7 @@ mod cells {
         orc.add_module(&module, 2).expect("adds");
         let caller: extern "C" fn(i64) -> i64 = function(&orc, "caller");
         assert_eq!(caller(7), 14);
-        assert!(rt.patch_entry(f, double as usize, triple as usize));
+        assert!(rt.patch_entry(f, double as *const () as usize, triple as *const () as usize));
         assert_eq!(caller(7), 21, "the next call takes the patched entry");
     }
 }
@@ -549,7 +549,7 @@ mod tiering {
         let rt = Arc::new(Runtime::new());
         let t = Tiering::start(rt.clone(), PROGRAM, Policy { threshold: 10, level: 2 }).unwrap_or_else(|e| panic!("{e}"));
         let inc = t.id("inc").unwrap();
-        rt.set_entry(inc, in_the_vm as usize, Tier::Vm);
+        rt.set_entry(inc, in_the_vm as *const () as usize, Tier::Vm);
         for _ in 0..9 {
             assert_eq!(call(&t, "inc", 1), 1001);
         }
@@ -577,7 +577,7 @@ mod tiering {
         let rt = Arc::new(Runtime::new());
         let t = Arc::new(Tiering::start(rt.clone(), PROGRAM, Policy { threshold: 50, level: 1 }).unwrap_or_else(|e| panic!("{e}")));
         let inc = t.id("inc").unwrap();
-        rt.set_entry(inc, in_the_vm as usize, Tier::Vm);
+        rt.set_entry(inc, in_the_vm as *const () as usize, Tier::Vm);
         let handles: Vec<_> = (0..8)
             .map(|_| {
                 let t = t.clone();
@@ -634,7 +634,7 @@ mod archives {
         let vm = Vm::new();
         // without a loader the archive cannot be opened, and the error says why
         let declaration = format!("func.func private @add3(i64) -> i64 attributes {{lib = \"{path}\", cc = \"c\"}}");
-        assert!(vm.add_source(&declaration, None).unwrap_err().contains("object loader"));
+        assert!(vm.add_source(&declaration).unwrap_err().contains("object loader"));
 
         vm.set_object_loader(std::sync::Arc::new(ArchiveLoader { jit: std::sync::Arc::new(OrcJit::new().expect("a JIT")) }));
         let text = vm.add_data("text", b"abcd\0").unwrap();
@@ -642,15 +642,13 @@ mod archives {
             &format!(
                 "{declaration}\nfunc.func private @len_plus(ptr, i64) -> i64 attributes {{lib = \"{path}\", cc = \"c\"}}\n\
                  func.func @go(%n: i64) -> i64 {{\n %r = func.call @add3(%n) : (i64) -> i64\n func.return %r : i64\n}}"
-            ),
-            None,
-        )
+            ))
         .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(vm.call("add3", &[Value::Int(5)]), Ok(Value::Int(8)));
         assert_eq!(vm.call("go", &[Value::Int(10)]), Ok(Value::Int(13)));
         // a member that calls libc (`strlen`) and another function of the archive
         assert_eq!(vm.call("len_plus", &[text.clone(), Value::Int(100)]), Ok(Value::Int(107)));
-        assert!(vm.add_source("func.func private @nope(i64) -> i64 attributes {lib = \"/no/such/file.a\", cc = \"c\"}", None).is_err());
+        assert!(vm.add_source("func.func private @nope(i64) -> i64 attributes {lib = \"/no/such/file.a\", cc = \"c\"}").is_err());
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -671,7 +669,7 @@ mod archives {
             "func.func private @add3(i64) -> i64 attributes {{lib = \"{path}\", cc = \"c\"}}\n\
              func.func @go(%n: i64) -> i64 attributes {{\"force-jit\"}} {{\n %r = func.call @add3(%n) : (i64) -> i64\n func.return %r : i64\n}}"
         );
-        vm.add_source(&source, None).unwrap_or_else(|e| panic!("{e}"));
+        vm.add_source(&source).unwrap_or_else(|e| panic!("{e}"));
         let go = vm.function_id("go").unwrap();
         assert_eq!(vm.call("go", &[Value::Int(1)]), Ok(Value::Int(4)), "interpreted, the archive reached through the VM");
         let tiering = std::sync::Arc::new(Tiering::start_with(vm.runtime().clone(), Some(jit), &source, Policy::default()).unwrap_or_else(|e| panic!("{e}")));
@@ -709,7 +707,7 @@ mod archives {
         assert!(jit.has_platform());
         let vm = Vm::new();
         vm.set_object_loader(std::sync::Arc::new(ArchiveLoader { jit }));
-        vm.add_source(&format!("func.func private @read_counter() -> i64 attributes {{lib = \"{}\", cc = \"c\"}}", archive.display()), None).unwrap_or_else(|e| panic!("{e}"));
+        vm.add_source(&format!("func.func private @read_counter() -> i64 attributes {{lib = \"{}\", cc = \"c\"}}", archive.display())).unwrap_or_else(|e| panic!("{e}"));
         // `counter` starts at 1; the constructor made it 41; the function adds one
         assert_eq!(vm.call("read_counter", &[]), Ok(Value::Int(42)));
         let _ = std::fs::remove_dir_all(dir);
@@ -734,9 +732,9 @@ mod boxed_entries {
     #[test]
     fn interpreted_and_native_agree_for_every_kind_of_argument() {
         let interpreted = Vm::new();
-        interpreted.add_source(TYPED, None).unwrap();
+        interpreted.add_source(TYPED).unwrap();
         let compiled = Vm::new();
-        compiled.add_source(TYPED, None).unwrap();
+        compiled.add_source(TYPED).unwrap();
         let tiering = Tiering::start(compiled.runtime().clone(), TYPED, Policy { threshold: u32::MAX, level: 1 }).unwrap_or_else(|e| panic!("{e}"));
         assert!(tiering.wait_idle(Duration::from_secs(60)));
         for name in ["narrow", "single", "half", "wide", "flag", "huge", "odd", "tiny"] {
@@ -770,7 +768,7 @@ mod boxed_entries {
     fn native_code_calls_a_function_that_is_still_interpreted() {
         // `leaf` runs in the VM; the JIT's `caller` reaches it through its cell, which holds the VM's boxed entry
         let vm = Vm::new();
-        vm.add_source("func.func @leaf(%x: i64) -> i64 {\n %two = arith.constant 2 : i64\n %r = arith.muli %x, %two : i64\n func.return %r : i64\n}", None).unwrap();
+        vm.add_source("func.func @leaf(%x: i64) -> i64 {\n %two = arith.constant 2 : i64\n %r = arith.muli %x, %two : i64\n func.return %r : i64\n}").unwrap();
         let compiled = frontend::compile(
             "func.func private @leaf(i64) -> i64 attributes {runtime}\n\
              func.func @caller(%a: i64) -> i64 {\n %r = func.call @leaf(%a) : (i64) -> i64\n %one = arith.constant 1 : i64\n %s = arith.addi %r, %one : i64\n func.return %s : i64\n}",
@@ -805,7 +803,7 @@ mod open_items {
         vm.set_object_loader(Arc::new(ArchiveLoader { jit: jit.clone() }));
         let source = "func.func private @g(i64) -> i64 attributes {lib = \"c\", cc = \"c\", symbol = \"labs\"}\n\
                       func.func @go(%x: i64) -> i64 attributes {\"force-jit\"} {\n %r = func.call @g(%x) : (i64) -> i64\n func.return %r : i64\n}";
-        vm.add_source(source, None).unwrap_or_else(|e| panic!("{e}"));
+        vm.add_source(source).unwrap_or_else(|e| panic!("{e}"));
         let go = vm.function_id("go").unwrap();
         let tiering = Tiering::start_with(vm.runtime().clone(), Some(jit), source, Policy::default()).unwrap_or_else(|e| panic!("{e}"));
         assert!(tiering.wait_idle(Duration::from_secs(60)));
@@ -818,7 +816,7 @@ mod open_items {
     fn a_function_can_be_given_up_and_is_tried_again_after_more_calls() {
         let vm = Vm::new();
         let source = "func.func @inc(%a: i64) -> i64 {\n %one = arith.constant 1 : i64\n %r = arith.addi %a, %one : i64\n func.return %r : i64\n}";
-        vm.add_source(source, None).unwrap();
+        vm.add_source(source).unwrap();
         let tiering = Arc::new(Tiering::start(vm.runtime().clone(), source, Policy { threshold: 10, level: 1 }).unwrap_or_else(|e| panic!("{e}")));
         let hook = tiering.clone();
         vm.set_call_hook(move |id| hook.called(id));
@@ -849,7 +847,7 @@ mod open_items {
             func.func @unrelated(%x: i64) -> i64 {\n func.return %x : i64\n}";
         let jit = Arc::new(OrcJit::new().expect("a JIT"));
         let vm = Vm::new();
-        vm.add_source(source, None).unwrap();
+        vm.add_source(source).unwrap();
         let tiering = Tiering::start_with(vm.runtime().clone(), Some(jit.clone()), source, Policy { threshold: u32::MAX, level: 1 }).unwrap_or_else(|e| panic!("{e}"));
         let id = |n: &str| vm.function_id(n).unwrap();
         // `c` first: only `c`
@@ -873,7 +871,7 @@ mod open_items {
 
 
 mod extended_floats {
-    use super::*;
+    
     use crate::tier::{Policy, Tiering};
     use dark_lang_dil::vm::{Value, Vm};
     use std::{sync::Arc, time::Duration};
@@ -890,9 +888,9 @@ mod extended_floats {
         for (ty, p) in [("f128", 113u32), ("f80", 64)] {
             let source = program(ty);
             let interpreted = Vm::new();
-            interpreted.add_source(&source, None).unwrap_or_else(|e| panic!("{e}"));
+            interpreted.add_source(&source).unwrap_or_else(|e| panic!("{e}"));
             let compiled = Vm::new();
-            compiled.add_source(&source, None).unwrap();
+            compiled.add_source(&source).unwrap();
             let tiering = Tiering::start(compiled.runtime().clone(), &source, Policy { threshold: u32::MAX, level: 1 }).unwrap_or_else(|e| panic!("{e}"));
             assert!(tiering.wait_idle(Duration::from_secs(60)));
             let id = compiled.function_id("f").unwrap();
@@ -927,7 +925,7 @@ mod memref_entries {
     #[test]
     fn a_function_with_a_memref_parameter_is_compiled_and_works_on_the_same_memory() {
         let vm = Vm::new();
-        vm.add_source(PROGRAM, None).unwrap_or_else(|e| panic!("{e}"));
+        vm.add_source(PROGRAM).unwrap_or_else(|e| panic!("{e}"));
         let buffer = vm.add_buffer("squares", 32).unwrap();
         let (fill, total) = (vm.function_id("fill").unwrap(), vm.function_id("total").unwrap());
         // interpreted first
@@ -951,9 +949,9 @@ mod memref_entries {
     fn a_memref_result_comes_back_through_the_boxed_entry() {
         let source = "func.func @pass(%m: memref<4xi64>) -> memref<4xi64> attributes {\"force-jit\"} {\n func.return %m : memref<4xi64>\n}";
         let interpreted = Vm::new();
-        interpreted.add_source(source, None).unwrap_or_else(|e| panic!("{e}"));
+        interpreted.add_source(source).unwrap_or_else(|e| panic!("{e}"));
         let compiled = Vm::new();
-        compiled.add_source(source, None).unwrap();
+        compiled.add_source(source).unwrap();
         let tiering = Tiering::start(compiled.runtime().clone(), source, Policy { threshold: u32::MAX, level: 1 }).unwrap_or_else(|e| panic!("{e}"));
         assert!(tiering.wait_idle(Duration::from_secs(60)));
         let id = compiled.function_id("pass").unwrap();
@@ -971,9 +969,7 @@ mod memref_entries {
         // `leaf` runs in the VM: it writes 7 at element 1 of the memref it is given and returns the memref
         let vm = Vm::new();
         vm.add_source(
-            "func.func @leaf(%m: memref<4xi64> {mut}) -> memref<4xi64> {\n %i = arith.constant 1 : index\n %seven = arith.constant 7 : i64\n memref.store %seven, %m[%i] : memref<4xi64>\n func.return %m : memref<4xi64>\n}",
-            None,
-        )
+            "func.func @leaf(%m: memref<4xi64> {mut}) -> memref<4xi64> {\n %i = arith.constant 1 : index\n %seven = arith.constant 7 : i64\n memref.store %seven, %m[%i] : memref<4xi64>\n func.return %m : memref<4xi64>\n}")
         .unwrap_or_else(|e| panic!("{e}"));
         // native `caller` passes its memref to `leaf` through the cell and reads element 1 of what comes back
         let compiled = frontend::compile(
@@ -1006,9 +1002,9 @@ mod memref_entries {
              func.func @convert(%x: f64, %n: i32) -> f64 attributes {\"force-jit\"} {\n %w = arith.extf %x : f64 to f80\n %i = arith.sitofp %n : i32 to f80\n %s = arith.addf %w, %i : f80\n %r = arith.truncf %s : f80 to f64\n func.return %r : f64\n}\n\
              func.func @truncate(%x: f80) -> i32 attributes {\"force-jit\"} {\n %r = arith.fptosi %x : f80 to i32\n func.return %r : i32\n}";
         let interpreted = Vm::new();
-        interpreted.add_source(source, None).unwrap_or_else(|e| panic!("{e}"));
+        interpreted.add_source(source).unwrap_or_else(|e| panic!("{e}"));
         let compiled = Vm::new();
-        compiled.add_source(source, None).unwrap();
+        compiled.add_source(source).unwrap();
         let tiering = Tiering::start(compiled.runtime().clone(), source, Policy { threshold: u32::MAX, level: 1 }).unwrap_or_else(|e| panic!("{e}"));
         assert!(tiering.wait_idle(Duration::from_secs(60)));
         for name in ["arith", "compare", "literal", "convert", "truncate"] {
@@ -1036,7 +1032,7 @@ mod memref_entries {
 }
 
 mod emulated_floats {
-    use super::*;
+    
     use crate::tier::{Policy, Tiering};
     use dark_lang_dil::vm::{Value, Vm};
     use std::{sync::Arc, time::Duration};
@@ -1062,9 +1058,9 @@ mod emulated_floats {
     fn check(ty: &str, p: u32) {
         let source = program(ty, p);
         let interpreted = Vm::new();
-        interpreted.add_source(&source, None).unwrap_or_else(|e| panic!("{ty}: {e}"));
+        interpreted.add_source(&source).unwrap_or_else(|e| panic!("{ty}: {e}"));
         let compiled = Vm::new();
-        compiled.add_source(&source, None).unwrap();
+        compiled.add_source(&source).unwrap();
         let tiering = Tiering::start(compiled.runtime().clone(), &source, Policy { threshold: u32::MAX, level: 1 }).unwrap_or_else(|e| panic!("{ty}: {e}"));
         assert!(tiering.wait_idle(Duration::from_secs(120)));
         for (name, id) in tiering.functions() {
@@ -1115,7 +1111,7 @@ mod emulated_floats {
 }
 
 mod vector_entries {
-    use super::*;
+    
     use crate::tier::{Policy, Tiering};
     use dark_lang_dil::vm::{Value, Vm};
     use std::{sync::Arc, time::Duration};
@@ -1135,9 +1131,9 @@ mod vector_entries {
     #[test]
     fn vectors_cross_the_boxed_entry_in_every_shape() {
         let interpreted = Vm::new();
-        interpreted.add_source(PROGRAM, None).unwrap_or_else(|e| panic!("{e}"));
+        interpreted.add_source(PROGRAM).unwrap_or_else(|e| panic!("{e}"));
         let compiled = Vm::new();
-        compiled.add_source(PROGRAM, None).unwrap();
+        compiled.add_source(PROGRAM).unwrap();
         let tiering = Tiering::start(compiled.runtime().clone(), PROGRAM, Policy { threshold: u32::MAX, level: 1 }).unwrap_or_else(|e| panic!("{e}"));
         assert!(tiering.wait_idle(Duration::from_secs(120)));
         for (name, id) in tiering.functions() {
@@ -1171,7 +1167,7 @@ mod vector_entries {
 
 
 mod every_vector_op {
-    use super::*;
+    
     use crate::tier::{Policy, Tiering};
     use dark_lang_dil::vm::{Value, Vm};
     use std::{sync::Arc, time::Duration};
@@ -1241,9 +1237,9 @@ mod every_vector_op {
     fn every_op_of_the_vector_dialect_runs_natively_and_agrees_with_the_vm() {
         let source = program();
         let interpreted = Vm::new();
-        interpreted.add_source(&source, None).unwrap_or_else(|e| panic!("{e}"));
+        interpreted.add_source(&source).unwrap_or_else(|e| panic!("{e}"));
         let compiled = Vm::new();
-        compiled.add_source(&source, None).unwrap();
+        compiled.add_source(&source).unwrap();
         let tiering = Tiering::start(compiled.runtime().clone(), &source, Policy { threshold: u32::MAX, level: 1 }).unwrap_or_else(|e| panic!("{e}"));
         assert!(tiering.wait_idle(Duration::from_secs(300)));
         let mut failed = Vec::new();
@@ -1313,7 +1309,7 @@ mod every_vector_op {
 }
 
 mod scalable_vectors {
-    use super::*;
+    
     use crate::tier::{Policy, Tiering};
     use dark_lang_dil::vm::{Value, Vm, memory::vscale};
     use std::{sync::Arc, time::Duration};
@@ -1333,9 +1329,9 @@ mod scalable_vectors {
             return;
         }
         let interpreted = Vm::new();
-        interpreted.add_source(PROGRAM, None).unwrap_or_else(|e| panic!("{e}"));
+        interpreted.add_source(PROGRAM).unwrap_or_else(|e| panic!("{e}"));
         let compiled = Vm::new();
-        compiled.add_source(PROGRAM, None).unwrap();
+        compiled.add_source(PROGRAM).unwrap();
         let tiering = Tiering::start(compiled.runtime().clone(), PROGRAM, Policy { threshold: u32::MAX, level: 1 }).unwrap_or_else(|e| panic!("{e}"));
         assert!(tiering.wait_idle(Duration::from_secs(120)));
         for (name, id) in tiering.functions() {
