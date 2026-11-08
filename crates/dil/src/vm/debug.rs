@@ -175,6 +175,29 @@ impl DebugUnit {
         None
     }
 
+    /// The name of the source (a path, or `<input>`).
+    pub fn name(&self) -> &str {
+        &self.0.name
+    }
+
+    /// The line, the column and the length of the first token of `op` in the source (all 0 based), when the op was written there.
+    pub fn source_position(&self, op: OpId) -> Option<(usize, usize, usize)> {
+        let module = self.module();
+        let span_id = module.op(op).name_span;
+        if !span_id.is_valid() {
+            return None;
+        }
+        let span = module.get_token_span(span_id);
+        if !span.is_valid() {
+            return None;
+        }
+        let first = span.start_index();
+        let line = usize::try_from(module.buf.get_line_number_from_token_index(first)).ok()?;
+        let col = usize::try_from(module.buf.get_column_number(first)).ok()?.saturating_sub(1);
+        let len = module.buf.get_token_text(first).chars().count();
+        Some((line, col, len))
+    }
+
     /// The program text this unit was parsed from.
     pub fn source_text(&self) -> &str {
         self.module().buf.source().as_str()

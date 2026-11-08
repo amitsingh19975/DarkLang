@@ -1,0 +1,190 @@
+//! Where in the program something happened: the call stack of the VM at an error or at an allocation, with each frame's function, the line of
+//! the source it was at, and the values the op there reads. Captured only when it is needed (an error, an allocation of a tracked heap), so
+//! running costs nothing for it.
+//!
+//! A stack that goes through native code (the JIT, a C library) has a marker frame where the VM was left and entered again: the frames of the
+//! native code itself are not known.
+
+use dark_lang_diagnostics::{
+    config::RendererConfig,
+    location::Location,
+    span::Span,
+    stacktrace::{Frame, FrameVar, StackTrace, StackTraceOptions, Thread, ThreadInfo, thread_to_string, write_thread},
+};
+
+use super::{Activation, Value, debug::DebugUnit};
+use crate::parser::ir::ids::OpId;
+
+/// One call of the stack.
+#[derive(Clone)]
+pub struct TraceFrame {
+    pub function: String,
+    /// The IR the function is in; `None` for a marker of native code.
+    pub unit: Option<DebugUnit>,
+    /// The op the function was at (the call, for a function that is not the innermost).
+    pub op: OpId,
+    /// The values the op reads: `(name, type, value)`.
+    pub vars: Vec<(String, String, String)>,
+    /// A marker: the VM was left for native code here.
+    pub native: bool,
+}
+
+impl TraceFrame {
+    /// The line (0 based), column (0 based) and length of the op's name in the source, when the op comes from it.
+    pub fn position(&self) -> Option<(usize, usize, usize)> {
+        self.unit.as_ref()?.source_position(self.op)
+    }
+}
+
+/// The frames, innermost first.
+#[derive(Clone, Default)]
+pub struct Backtrace {
+    pub frames: Vec<TraceFrame>,
+}
+
+fn show(v: &Value) -> String {
+    let text = match v {
+        Value::Int(n) => n.to_string(),
+        Value::Float(f) => f.to_string(),
+        other => format!("{other:?}"),
+    };
+    if text.chars().count() > 48 { format!("{}…", text.chars().take(47).collect::<String>()) } else { text }
+}
+
+impl Backtrace {
+    /// The stack of a run that is stopped where `acts` says (the top is the innermost).
+    pub(super) fn capture(acts: &[Activation], regs: &[Value]) -> Backtrace {
+        let frames = acts
+            .iter()
+            .rev()
+            .map(|a| {
+                let block = &a.code.blocks[a.block];
+                let op = block.instrs.get(a.pc).map(|i| i.op).unwrap_or(OpId::INVALID);
+                let unit = DebugUnit(a.unit.clone());
+                let mut vars = Vec::new();
+                if op.is_valid() {
+                    for used in unit.module().op(op).operands.iter() {
+                        if let Some(slot) = a.code.slot(used.value) {
+                            vars.push((unit.value_name(used.value), unit.value_type(used.value), show(&regs[a.base + slot])));
+                        }
+                    }
+                }
+                TraceFrame { function: a.name.to_string(), unit: Some(unit), op, vars, native: false }
+            })
+            .collect();
+        Backtrace { frames }
+    }
+
+    /// A marker for the place where the VM was left for native code and entered again, then the frames of the outer run.
+    pub(super) fn append_outer(&mut self, outer: Backtrace) {
+        self.frames.push(TraceFrame { function: "‹native code›".into(), unit: None, op: OpId::INVALID, vars: Vec::new(), native: true });
+        self.frames.extend(outer.frames);
+    }
+
+    /// The stack as the diagnostics crate's stack trace (what [`VmError::render`] draws), `message` first.
+    pub fn to_stack_trace(&self, message: &str) -> StackTrace {
+        let mut trace = StackTrace::new(message);
+        for f in &self.frames {
+            if f.native {
+                trace = trace.frame(Frame::new(f.function.as_str()).note("the VM was left for native code here (its own frames are not known)"));
+                continue;
+            }
+            let mut frame = Frame::new(format!("@{}", f.function).as_str());
+            if let Some((line, col, len)) = f.position() {
+                let unit = f.unit.as_ref().expect("a position needs a unit");
+                let text = unit.source_text().lines().nth(line).unwrap_or("");
+                frame = frame
+                    .at(Location::plain(unit.name(), line + 1, 0, text, col))
+                    .snippet(text)
+                    .call_span(Span::new(col, col + len.max(1)));
+            }
+            for (name, ty, value) in &f.vars {
+                frame = frame.var(FrameVar::typed(name.as_str(), ty.as_str(), value.as_str()));
+            }
+            trace = trace.frame(frame);
+        }
+        trace
+    }
+}
+
+/// A failure of a call, and where it happened.
+#[derive(Clone)]
+pub struct VmError {
+    /// What went wrong, without the names of the functions it passed through.
+    pub message: String,
+    pub backtrace: Backtrace,
+    /// The name of the thread it happened on, if it has one.
+    pub thread: Option<String>,
+}
+
+impl VmError {
+    pub(crate) fn bare(message: String) -> VmError {
+        VmError { message, backtrace: Backtrace::default(), thread: std::thread::current().name().map(str::to_owned) }
+    }
+
+    /// The error as a stack trace for the diagnostics renderer.
+    pub fn to_thread(&self) -> Thread {
+        let mut info = ThreadInfo::new().crashed();
+        if let Some(name) = &self.thread {
+            info = ThreadInfo::named(name.clone()).crashed();
+        }
+        Thread::new(info, self.backtrace.to_stack_trace(&self.message))
+    }
+
+    /// Plain text: the message, then the frames (the innermost with its source line, a caret and the values it reads).
+    pub fn render(&self) -> String {
+        thread_to_string(&self.to_thread(), &StackTraceOptions::default(), &RendererConfig::default())
+    }
+
+    /// Coloured, to a terminal.
+    pub fn render_to<W: termcolor::WriteColor>(&self, w: &mut W, options: &StackTraceOptions) -> std::io::Result<()> {
+        write_thread(w, &self.to_thread(), options, &RendererConfig::default())
+    }
+}
+
+impl std::fmt::Display for VmError {
+    /// The one-line form the string errors of [`super::Vm::call`] have: the functions it passed through, then the message.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for frame in self.backtrace.frames.iter().rev().filter(|f| !f.native) {
+            write!(f, "{}: ", frame.function)?;
+        }
+        write!(f, "{}", self.message)
+    }
+}
+
+impl std::fmt::Debug for VmError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self}")
+    }
+}
+
+impl std::error::Error for VmError {}
+
+thread_local! {
+    /// The failure of the call that is going out through this thread's runs: set where it began (the innermost run), added to by each outer run
+    /// that it goes through (native code in between).
+    static FAILURE: std::cell::RefCell<Option<VmError>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Records that a run failed with `message` at `backtrace`: the first record is the failure; a later one (an outer run the error went through)
+/// adds its frames to it.
+pub(super) fn record(message: &str, backtrace: Backtrace) {
+    FAILURE.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        match slot.as_mut() {
+            Some(failure) => failure.backtrace.append_outer(backtrace),
+            None => *slot = Some(VmError { message: message.to_owned(), backtrace, thread: std::thread::current().name().map(str::to_owned) }),
+        }
+    });
+}
+
+/// Forgets a failure that nobody took (a call that started afresh).
+pub(super) fn clear() {
+    FAILURE.with(|slot| *slot.borrow_mut() = None);
+}
+
+/// The failure of the call that just failed, if it was recorded.
+pub(super) fn take() -> Option<VmError> {
+    FAILURE.with(|slot| slot.borrow_mut().take())
+}
+

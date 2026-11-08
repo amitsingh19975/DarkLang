@@ -121,13 +121,13 @@ pub fn run(job: Job) -> Result<(), String> {
     if mode == Mode::Run {
         #[cfg(feature = "jit")]
         if tier {
-            return run_tiered(&source, &function, &values, level);
+            return run_tiered(&file, &source, &function, &values, level);
         }
         let _ = tier;
         let vm = Vm::new();
         host_functions(&vm)?;
-        vm.add_source(&source)?;
-        let result = vm.call(&function, &values)?;
+        vm.add_source_named(&source, &file)?;
+        let result = vm.call_traced(&function, &values).map_err(|e| e.render())?;
         println!("{function}({values:?}) = {result:?}");
         return Ok(());
     }
@@ -145,7 +145,7 @@ pub fn run(job: Job) -> Result<(), String> {
     }
     let vm = Vm::new();
     host_functions(&vm)?;
-    vm.add_source(&source)?;
+    vm.add_source_named(&source, &file)?;
     let debugger = crate::Debugger::attach(&vm)?;
     // the native stages take a moment to compile: the screen is up first and the tabs appear when they are ready
     #[cfg(feature = "jit")]
@@ -234,7 +234,7 @@ pub(crate) fn native_prepare(file: &str, source: &str, function: &str, level: u8
     let runtime = Arc::new(dark_lang_common::runtime::Runtime::new());
     let vm = Vm::with_runtime(runtime.clone());
     host_functions(&vm)?;
-    vm.add_source(source)?;
+    vm.add_source_named(source, &path)?;
     let orc = Arc::new(dark_lang_mlir::orc::OrcJit::new()?);
     // from here on what is compiled carries the file name and its line tables, and is registered with debuggers
     orc.enable_debugger_support(&path)?;
@@ -279,17 +279,17 @@ fn native_run(file: &str, source: &str, function: &str, args: &[Value], level: u
 
 /// `Mode::Run` with the JIT: functions that are called a lot and loops that run a lot move into native code while the program runs.
 #[cfg(feature = "jit")]
-fn run_tiered(source: &str, function: &str, args: &[Value], level: u8) -> Result<(), String> {
+fn run_tiered(file: &str, source: &str, function: &str, args: &[Value], level: u8) -> Result<(), String> {
     use std::sync::Arc;
     let runtime = Arc::new(dark_lang_common::runtime::Runtime::new());
     let vm = Vm::with_runtime(runtime.clone());
     host_functions(&vm)?;
-    vm.add_source(source)?;
+    vm.add_source_named(source, file)?;
     let tiering = Arc::new(dark_lang_mlir::tier::Tiering::start(runtime, source, dark_lang_mlir::tier::Policy { level, ..Default::default() })?);
     let hook = tiering.clone();
     vm.set_call_hook(move |id| hook.called(id));
     vm.set_osr_hook(Some(tiering.osr_hook()));
-    let result = vm.call(function, args)?;
+    let result = vm.call_traced(function, args).map_err(|e| e.render())?;
     println!("{function}({args:?}) = {result:?}");
     Ok(())
 }

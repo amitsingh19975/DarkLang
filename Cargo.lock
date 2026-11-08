@@ -472,6 +472,7 @@ dependencies = [
  "rayon",
  "rug",
  "smallvec",
+ "termcolor",
  "thin-vec",
  "wide",
 ]

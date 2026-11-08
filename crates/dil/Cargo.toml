@@ -24,6 +24,7 @@ dashmap.workspace = true
 rayon.workspace = true
 libffi = "5.2.0"
 libc.workspace = true
+termcolor = "1.4.1"
 
 [dev-dependencies]
 expect-test.workspace = true

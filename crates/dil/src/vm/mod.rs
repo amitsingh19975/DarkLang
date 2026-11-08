@@ -13,6 +13,7 @@
 //!   (patched into the runtime by a JIT) is called directly.
 
 pub mod boxed;
+pub mod backtrace;
 pub(crate) mod code;
 pub mod osr;
 pub mod debug;
@@ -312,6 +313,8 @@ type CallHook = Arc<dyn Fn(FuncId) -> usize + Send + Sync>;
 pub(crate) struct Unit {
     ctx: Arc<Context>,
     module: Module,
+    /// What the source is called in messages (a path, or `<input>`).
+    name: String,
 }
 
 pub(crate) enum Callable {
@@ -731,11 +734,16 @@ impl Vm {
     /// A declaration with a `lib` attribute is an external function: the library is opened (`dlopen`), the symbol found (`dlsym`), and the address
     /// patched into the function's entry cell. Calls go through libffi with the declared signature. See [`library`].
     pub fn add_source(&self, source: &str) -> Result<Vec<String>, String> {
-        let (ctx, mut module) = compile_front(source)?;
+        self.add_source_named(source, "<input>")
+    }
+
+    /// [`Vm::add_source`] for a source that has a name (a path): the stack traces of errors point at it.
+    pub fn add_source_named(&self, source: &str, name: &str) -> Result<Vec<String>, String> {
+        let (ctx, mut module) = compile_front(source, name)?;
         // externals are read before lowering: nothing calls a declaration that only exists to be patched, and dead code removal would drop it
         let externs = self.externs(&ctx, &module)?;
         lower(&ctx, &mut module)?;
-        let unit = Arc::new(Unit { ctx, module });
+        let unit = Arc::new(Unit { ctx, module, name: name.to_owned() });
         // what the dialects define for the VM to hold (the data of `ptr.global`)
         for op in unit.module.block_ops(unit.module.module_block()) {
             if let Some(dialect) = unit.module.resolve_dialect(&unit.ctx, unit.module.op(op).dialect) {
@@ -955,6 +963,10 @@ impl Vm {
 
     fn interpret(&self, name: &str, unit: &Arc<Unit>, op: OpId, code: &std::sync::OnceLock<Arc<code::FuncCode>>, args: &[Value]) -> Result<Value, String> {
         let depth = DEPTH.with(|d| d.replace(d.get() + 1));
+        // a call from outside starts afresh: a failure nobody took is not this one's
+        if depth == 0 {
+            backtrace::clear();
+        }
         let result = if depth >= MAX_REENTRY {
             Err(format!("the VM entered from native code nested deeper than {MAX_REENTRY}"))
         } else {
@@ -986,6 +998,12 @@ impl Vm {
                 self.inner.runtime.entry(id)
             }
         }
+    }
+
+    /// [`Vm::call`] with the failure as a [`backtrace::VmError`]: the message, and the stack of functions it went through with the source line,
+    /// the op and the values it reads at each (`VmError::render`).
+    pub fn call_traced(&self, name: &str, args: &[Value]) -> Result<Value, backtrace::VmError> {
+        self.call(name, args).map_err(|text| backtrace::take().unwrap_or_else(|| backtrace::VmError::bare(text)))
     }
 
     /// Calls a function by name.
@@ -1145,6 +1163,8 @@ impl Vm {
                 Ok(Flow::Next | Flow::Jump(..)) => Err("an op returned a flow the interpreter cannot continue from".into()),
             };
             if let Err(mut e) = done {
+                // where it happened, while the activations are still there
+                backtrace::record(&e, backtrace::Backtrace::capture(&acts, &regs));
                 // the error goes out through each caller, which puts its name in front (the outermost name is added by `interpret`); the
                 // activations end innermost first, so their allocas are released in order
                 while acts.len() > 1 {
@@ -1268,11 +1288,11 @@ impl Activation {
 }
 
 /// Source to IR that passed the checks, not lowered yet; the diagnostics are the error.
-fn compile_front(src: &str) -> Result<(Arc<Context>, Module), String> {
+fn compile_front(src: &str, name: &str) -> Result<(Arc<Context>, Module), String> {
     let capture = StringConsumer::new();
     let consumer: Arc<dyn Consumer> = capture.clone();
     let store = Arc::new(SharedValueStores::new());
-    let source = Arc::new(SourceManager::from_string("<input>", src.to_owned()));
+    let source = Arc::new(SourceManager::from_string(name, src.to_owned()));
     let codes = dark_lang_diagnostics::code_registry();
 
     let buf = lex(store, source, consumer.clone(), codes.clone());
@@ -1405,6 +1425,37 @@ mod tests {
         // 200_000 nested calls on a thread with a small stack
         let out = std::thread::Builder::new().stack_size(256 * 1024).spawn(move || vm.call("down", &[Value::Int(200_000)])).unwrap().join().unwrap();
         assert_eq!(out, Ok(Value::Int(200_000)));
+    }
+
+    #[test]
+    fn an_error_has_a_stack_trace_with_the_source_lines_and_values() {
+        let vm = Vm::new();
+        let source = "func.func @leaf(%a: i64, %b: i64) -> i64 {\n %q = arith.divsi %a, %b : i64\n func.return %q : i64\n}\nfunc.func @mid(%x: i64) -> i64 {\n %zero = arith.constant 0 : i64\n %r = func.call @leaf(%x, %zero) : (i64, i64) -> i64\n func.return %r : i64\n}\nfunc.func @main(%n: i64) -> i64 {\n %r = func.call @mid(%n) : (i64) -> i64\n func.return %r : i64\n}";
+        vm.add_source_named(source, "prog.dil").unwrap();
+        let error = vm.call_traced("main", &[Value::Int(7)]).unwrap_err();
+        assert_eq!(error.message, "division by zero");
+        let names: Vec<&str> = error.backtrace.frames.iter().map(|f| f.function.as_str()).collect();
+        assert_eq!(names, ["leaf", "mid", "main"], "innermost first");
+        // each frame is at the line of the op it was running (0 based)
+        let lines: Vec<usize> = error.backtrace.frames.iter().map(|f| f.position().expect("a position").0).collect();
+        assert_eq!(lines, [1, 6, 10]);
+        // the innermost shows the values the op reads
+        assert_eq!(error.backtrace.frames[0].vars, [("%a".to_owned(), "i64".to_owned(), "7".to_owned()), ("%b".to_owned(), "i64".to_owned(), "0".to_owned())]);
+        // the old one-line form is still what Display says
+        assert_eq!(error.to_string(), "main: mid: leaf: division by zero");
+        assert_eq!(vm.call("main", &[Value::Int(7)]), Err(error.to_string()));
+        let text = error.render();
+        for want in ["division by zero", "@leaf", "@mid", "@main", "prog.dil:2", "arith.divsi", "%a", "%b"] {
+            assert!(text.contains(want), "missing `{want}` in:\n{text}");
+        }
+        // a call that works leaves nothing behind for the next failure to find
+        assert_eq!(vm.call("leaf", &[Value::Int(6), Value::Int(3)]), Ok(Value::Int(2)));
+        let again = vm.call_traced("leaf", &[Value::Int(1), Value::Int(0)]).unwrap_err();
+        assert_eq!(again.backtrace.frames.len(), 1);
+        // an error that is not in a run at all (no such function) has a message and no frames
+        let none = vm.call_traced("nothing", &[]).unwrap_err();
+        assert!(none.message.contains("no function"));
+        assert!(none.backtrace.frames.is_empty());
     }
 
     #[test]
