@@ -26,7 +26,10 @@ pub fn lower(context: &Context, module: &mut Module) -> Result<(), String> {
     let manager = PassManager::new(context);
     manager.add_pass(pass::transform::create_canonicalizer());
     manager.add_pass(pass::conversion::create_lower_affine());
+    // vector transfers become loops, and the lowerings of the vector dialect (masks, shapes, transposes, products) are the vector pass's
+    manager.add_pass(pass::conversion::create_vector_to_scf());
     manager.add_pass(pass::conversion::create_scf_to_control_flow());
+    manager.add_pass(pass::conversion::create_vector_to_llvm());
     manager.add_pass(pass::conversion::create_to_llvm());
     manager.add_pass(pass::conversion::create_reconcile_unrealized_casts());
     manager.run(module).map_err(|e| format!("{e}"))

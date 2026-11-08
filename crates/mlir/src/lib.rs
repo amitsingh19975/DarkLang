@@ -12,6 +12,7 @@ pub mod build;
 pub mod frontend;
 pub mod jit;
 pub mod orc;
+mod softfloat;
 pub mod tier;
 
 #[cfg(test)]

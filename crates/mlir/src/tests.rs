@@ -4,7 +4,7 @@ use crate::{frontend, jit, orc::OrcJit};
 
 /// Source to a JIT holding it: compile, print, parse in MLIR, lower, translate, and add to ORC.
 fn jitted(src: &str) -> OrcJit {
-    let compiled = frontend::compile(src, None).unwrap_or_else(|e| panic!("{e}"));
+    let compiled = frontend::compile(src).unwrap_or_else(|e| panic!("{e}"));
     let context = jit::context();
     let mut module = crate::build::build(&context, &compiled).unwrap_or_else(|e| panic!("{e}:\n{}", compiled.text()));
     jit::lower(&context, &mut module).expect("lowers");
@@ -178,7 +178,7 @@ mod hints {
 
     /// The LLVM IR of `src`, after everything MLIR does to it.
     fn ir(src: &str) -> String {
-        let compiled = frontend::compile(src, None).unwrap_or_else(|e| panic!("{e}"));
+        let compiled = frontend::compile(src).unwrap_or_else(|e| panic!("{e}"));
         let context = jit::context();
         let mut module = crate::build::build(&context, &compiled).unwrap_or_else(|e| panic!("{e}:\n{}", compiled.text()));
         jit::lower(&context, &mut module).expect("lowers");
@@ -236,7 +236,7 @@ mod attributes {
 
     /// Source through our passes, MLIR's parser, and printed back by MLIR: what MLIR holds.
     fn held(src: &str) -> String {
-        let compiled = frontend::compile(src, None).unwrap_or_else(|e| panic!("{e}"));
+        let compiled = frontend::compile(src).unwrap_or_else(|e| panic!("{e}"));
         let context = jit::context();
         let module = crate::build::build(&context, &compiled).unwrap_or_else(|e| panic!("{e}:\n{}", compiled.text()));
         module.as_operation().to_string()
@@ -274,7 +274,7 @@ mod attributes {
 
     #[test]
     fn the_target_and_the_alignment_of_an_access_arrive() {
-        let compiled = frontend::compile("func.func @f(%p: ptr, %v: i32) -> i32 {\n ptr.store %v, %p {align = 1} : i32\n %x = ptr.load %p {align = 2} : i32\n func.return %x : i32\n}", Some("aarch64-unknown-linux-gnu")).unwrap_or_else(|e| panic!("{e}"));
+        let compiled = frontend::compile_for("func.func @f(%p: ptr, %v: i32) -> i32 {\n ptr.store %v, %p {align = 1} : i32\n %x = ptr.load %p {align = 2} : i32\n func.return %x : i32\n}", "aarch64-unknown-linux-gnu").unwrap_or_else(|e| panic!("{e}"));
         let context = jit::context();
         let mut module = crate::build::build(&context, &compiled).unwrap_or_else(|e| panic!("{e}:
 {}", compiled.text()));
@@ -297,7 +297,6 @@ mod shared {
              func.func @two(%a: memref<8xf32> {mut}, %v: f32) {\n %c = arith.constant 0 : index\n memref.store %v, %a[%c] : memref<8xf32>\n func.return\n}\n\
              func.func @three(%p: memref<8xf32> {borrow}, %q: memref<8xf32> {borrow}) -> f32 attributes {pure} {\n %c = arith.constant 0 : index\n %v = memref.load %p[%c] : memref<8xf32>\n %w = memref.load %q[%c] : memref<8xf32>\n %r = arith.addf %v, %w : f32\n func.return %r : f32\n}\n\
              func.func @four(%p: memref<8xf32> {borrow}, %q: memref<8xf32> {borrow}) -> f32 attributes {pure} {\n %c = arith.constant 0 : index\n %v = memref.load %p[%c] : memref<8xf32>\n %w = memref.load %q[%c] : memref<8xf32>\n %r = arith.addf %v, %w : f32\n func.return %r : f32\n}",
-            None,
         )
         .unwrap_or_else(|e| panic!("{e}"));
         let context = jit::context();
@@ -346,7 +345,7 @@ mod fork {
 
     #[test]
     fn building_mlir_leaves_the_ir_as_it_was() {
-        let compiled = frontend::compile(PROGRAM, None).unwrap_or_else(|e| panic!("{e}"));
+        let compiled = frontend::compile(PROGRAM).unwrap_or_else(|e| panic!("{e}"));
         let before = compiled.text();
         let context = jit::context();
         crate::build::build(&context, &compiled).unwrap_or_else(|e| panic!("{e}"));
@@ -356,7 +355,7 @@ mod fork {
     #[test]
     fn the_vm_lowering_after_the_mlir_build_needs_no_copy() {
         let context = jit::context();
-        let both = frontend::compile_both(&context, PROGRAM, None).unwrap_or_else(|e| panic!("{e}"));
+        let both = frontend::compile_both(&context, PROGRAM).unwrap_or_else(|e| panic!("{e}"));
         // the MLIR module has the structured loop and the `llvm` ops...
         let mlir = both.mlir.as_operation().to_string();
         assert!(mlir.contains("affine.for") && mlir.contains("llvm.getelementptr"), "{mlir}");
@@ -368,7 +367,7 @@ mod fork {
     #[test]
     fn the_jit_runs_what_was_built_before_the_vm_lowering() {
         let context = jit::context();
-        let mut both = frontend::compile_both(&context, PROGRAM, None).unwrap_or_else(|e| panic!("{e}"));
+        let mut both = frontend::compile_both(&context, PROGRAM).unwrap_or_else(|e| panic!("{e}"));
         jit::lower(&context, &mut both.mlir).expect("lowers");
         let orc = OrcJit::new().expect("a JIT");
         orc.add_module(&both.mlir, 2).expect("adds");
@@ -427,7 +426,7 @@ mod globals {
 
     /// Source through the MLIR build with a shared runtime, published to a JIT.
     fn run(src: &str, rt: &Runtime) -> OrcJit {
-        let compiled = frontend::compile(src, None).unwrap_or_else(|e| panic!("{e}"));
+        let compiled = frontend::compile(src).unwrap_or_else(|e| panic!("{e}"));
         let context = jit::context();
         let mut module = crate::build::build_with(&context, &compiled, Some(rt)).unwrap_or_else(|e| panic!("{e}"));
         jit::lower(&context, &mut module).expect("lowers");
@@ -506,7 +505,6 @@ mod cells {
         let compiled = frontend::compile(
             "func.func private @callee(i64) -> i64 attributes {runtime}\n\
              func.func @caller(%a: i64) -> i64 {\n %r = func.call @callee(%a) : (i64) -> i64\n func.return %r : i64\n}",
-            None,
         )
         .unwrap_or_else(|e| panic!("{e}"));
         let context = jit::context();
@@ -549,7 +547,7 @@ mod tiering {
     #[test]
     fn a_function_moves_to_native_code_after_the_threshold() {
         let rt = Arc::new(Runtime::new());
-        let t = Tiering::start(rt.clone(), PROGRAM, None, Policy { threshold: 10, level: 2 }).unwrap_or_else(|e| panic!("{e}"));
+        let t = Tiering::start(rt.clone(), PROGRAM, Policy { threshold: 10, level: 2 }).unwrap_or_else(|e| panic!("{e}"));
         let inc = t.id("inc").unwrap();
         rt.set_entry(inc, in_the_vm as usize, Tier::Vm);
         for _ in 0..9 {
@@ -566,7 +564,7 @@ mod tiering {
     #[test]
     fn force_jit_compiles_at_once_with_no_counting() {
         let rt = Arc::new(Runtime::new());
-        let t = Tiering::start(rt.clone(), PROGRAM, None, Policy { threshold: u32::MAX, level: 2 }).unwrap_or_else(|e| panic!("{e}"));
+        let t = Tiering::start(rt.clone(), PROGRAM, Policy { threshold: u32::MAX, level: 2 }).unwrap_or_else(|e| panic!("{e}"));
         let hot = t.id("hot").unwrap();
         assert!(t.wait_idle(Duration::from_secs(60)));
         assert_eq!(rt.tier(hot), Tier::Native);
@@ -577,7 +575,7 @@ mod tiering {
     #[test]
     fn many_threads_hand_a_function_over_once() {
         let rt = Arc::new(Runtime::new());
-        let t = Arc::new(Tiering::start(rt.clone(), PROGRAM, None, Policy { threshold: 50, level: 1 }).unwrap_or_else(|e| panic!("{e}")));
+        let t = Arc::new(Tiering::start(rt.clone(), PROGRAM, Policy { threshold: 50, level: 1 }).unwrap_or_else(|e| panic!("{e}")));
         let inc = t.id("inc").unwrap();
         rt.set_entry(inc, in_the_vm as usize, Tier::Vm);
         let handles: Vec<_> = (0..8)
@@ -603,7 +601,7 @@ mod tiering {
     #[test]
     fn a_program_that_does_not_compile_does_not_start() {
         let rt = Arc::new(Runtime::new());
-        assert!(Tiering::start(rt, "func.func @f( {", None, Policy::default()).is_err());
+        assert!(Tiering::start(rt, "func.func @f( {", Policy::default()).is_err());
     }
 }
 
@@ -635,14 +633,14 @@ mod archives {
         };
         let vm = Vm::new();
         // without a loader the archive cannot be opened, and the error says why
-        let declaration = format!("func.func private @add3(i64) -> i64 attributes {{lib = \"{path}\"}}");
+        let declaration = format!("func.func private @add3(i64) -> i64 attributes {{lib = \"{path}\", cc = \"c\"}}");
         assert!(vm.add_source(&declaration, None).unwrap_err().contains("object loader"));
 
         vm.set_object_loader(std::sync::Arc::new(ArchiveLoader { jit: std::sync::Arc::new(OrcJit::new().expect("a JIT")) }));
         let text = vm.add_data("text", b"abcd\0").unwrap();
         vm.add_source(
             &format!(
-                "{declaration}\nfunc.func private @len_plus(ptr, i64) -> i64 attributes {{lib = \"{path}\"}}\n\
+                "{declaration}\nfunc.func private @len_plus(ptr, i64) -> i64 attributes {{lib = \"{path}\", cc = \"c\"}}\n\
                  func.func @go(%n: i64) -> i64 {{\n %r = func.call @add3(%n) : (i64) -> i64\n func.return %r : i64\n}}"
             ),
             None,
@@ -652,7 +650,7 @@ mod archives {
         assert_eq!(vm.call("go", &[Value::Int(10)]), Ok(Value::Int(13)));
         // a member that calls libc (`strlen`) and another function of the archive
         assert_eq!(vm.call("len_plus", &[text.clone(), Value::Int(100)]), Ok(Value::Int(107)));
-        assert!(vm.add_source("func.func private @nope(i64) -> i64 attributes {lib = \"/no/such/file.a\"}", None).is_err());
+        assert!(vm.add_source("func.func private @nope(i64) -> i64 attributes {lib = \"/no/such/file.a\", cc = \"c\"}", None).is_err());
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -670,13 +668,13 @@ mod archives {
         let vm = Vm::new();
         vm.set_object_loader(std::sync::Arc::new(ArchiveLoader { jit: jit.clone() }));
         let source = format!(
-            "func.func private @add3(i64) -> i64 attributes {{lib = \"{path}\"}}\n\
+            "func.func private @add3(i64) -> i64 attributes {{lib = \"{path}\", cc = \"c\"}}\n\
              func.func @go(%n: i64) -> i64 attributes {{\"force-jit\"}} {{\n %r = func.call @add3(%n) : (i64) -> i64\n func.return %r : i64\n}}"
         );
         vm.add_source(&source, None).unwrap_or_else(|e| panic!("{e}"));
         let go = vm.function_id("go").unwrap();
         assert_eq!(vm.call("go", &[Value::Int(1)]), Ok(Value::Int(4)), "interpreted, the archive reached through the VM");
-        let tiering = std::sync::Arc::new(Tiering::start_with(vm.runtime().clone(), Some(jit), &source, None, Policy::default()).unwrap_or_else(|e| panic!("{e}")));
+        let tiering = std::sync::Arc::new(Tiering::start_with(vm.runtime().clone(), Some(jit), &source, Policy::default()).unwrap_or_else(|e| panic!("{e}")));
         assert!(tiering.wait_idle(Duration::from_secs(60)));
         assert_eq!(tiering.outcome(go), Some(Outcome::Native), "{:?}", tiering.outcome(go));
         assert_eq!(vm.runtime().tier(go), Tier::Native);
@@ -711,7 +709,7 @@ mod archives {
         assert!(jit.has_platform());
         let vm = Vm::new();
         vm.set_object_loader(std::sync::Arc::new(ArchiveLoader { jit }));
-        vm.add_source(&format!("func.func private @read_counter() -> i64 attributes {{lib = \"{}\"}}", archive.display()), None).unwrap_or_else(|e| panic!("{e}"));
+        vm.add_source(&format!("func.func private @read_counter() -> i64 attributes {{lib = \"{}\", cc = \"c\"}}", archive.display()), None).unwrap_or_else(|e| panic!("{e}"));
         // `counter` starts at 1; the constructor made it 41; the function adds one
         assert_eq!(vm.call("read_counter", &[]), Ok(Value::Int(42)));
         let _ = std::fs::remove_dir_all(dir);
@@ -728,7 +726,10 @@ mod boxed_entries {
         func.func @single(%a: f32, %b: f32) -> f32 attributes {\"force-jit\"} {\n %r = arith.mulf %a, %b : f32\n func.return %r : f32\n}\n\
         func.func @half(%a: f16, %b: f16) -> f16 attributes {\"force-jit\"} {\n %r = arith.addf %a, %b : f16\n func.return %r : f16\n}\n\
         func.func @wide(%a: i128, %b: i128) -> i128 attributes {\"force-jit\"} {\n %r = arith.muli %a, %b : i128\n func.return %r : i128\n}\n\
-        func.func @flag(%a: i32, %b: i32) -> i1 attributes {\"force-jit\"} {\n %r = arith.cmpi slt, %a, %b : i32\n func.return %r : i1\n}";
+        func.func @flag(%a: i32, %b: i32) -> i1 attributes {\"force-jit\"} {\n %r = arith.cmpi slt, %a, %b : i32\n func.return %r : i1\n}\n\
+        func.func @huge(%a: i256, %b: i256) -> i256 attributes {\"force-jit\"} {\n %r = arith.addi %a, %b : i256\n func.return %r : i256\n}\n\
+        func.func @odd(%a: i100, %b: i100) -> i100 attributes {\"force-jit\"} {\n %r = arith.muli %a, %b : i100\n func.return %r : i100\n}\n\
+        func.func @tiny(%a: i3, %b: i3) -> i3 attributes {\"force-jit\"} {\n %r = arith.addi %a, %b : i3\n func.return %r : i3\n}";
 
     #[test]
     fn interpreted_and_native_agree_for_every_kind_of_argument() {
@@ -736,9 +737,9 @@ mod boxed_entries {
         interpreted.add_source(TYPED, None).unwrap();
         let compiled = Vm::new();
         compiled.add_source(TYPED, None).unwrap();
-        let tiering = Tiering::start(compiled.runtime().clone(), TYPED, None, Policy { threshold: u32::MAX, level: 1 }).unwrap_or_else(|e| panic!("{e}"));
+        let tiering = Tiering::start(compiled.runtime().clone(), TYPED, Policy { threshold: u32::MAX, level: 1 }).unwrap_or_else(|e| panic!("{e}"));
         assert!(tiering.wait_idle(Duration::from_secs(60)));
-        for name in ["narrow", "single", "half", "wide", "flag"] {
+        for name in ["narrow", "single", "half", "wide", "flag", "huge", "odd", "tiny"] {
             let id = compiled.function_id(name).unwrap();
             assert_eq!(compiled.runtime().tier(id), dark_lang_common::runtime::Tier::Native, "{name}: {:?}", tiering.outcome(id));
         }
@@ -753,6 +754,10 @@ mod boxed_entries {
             ("wide", vec![big(-5), big(7)]),
             ("flag", vec![Value::Int(-1), Value::Int(0)]),
             ("flag", vec![Value::Int(5), Value::Int(5)]),
+            ("huge", vec![Value::Wide(std::sync::Arc::new((rug::Integer::from(1) << 255) + 1)), Value::Wide(std::sync::Arc::new((rug::Integer::from(1) << 255) + 5))]),
+            ("huge", vec![Value::Wide(std::sync::Arc::new(rug::Integer::from(1) << 200)), Value::Wide(std::sync::Arc::new((rug::Integer::from(3) << 100) + 9))]),
+            ("odd", vec![Value::Wide(std::sync::Arc::new((rug::Integer::from(1) << 70) + 3)), Value::Wide(std::sync::Arc::new(rug::Integer::from(1) << 40))]),
+            ("tiny", vec![Value::Int(5), Value::Int(6)]),
         ];
         for (name, args) in cases {
             let a = interpreted.call(name, &args).unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -769,7 +774,6 @@ mod boxed_entries {
         let compiled = frontend::compile(
             "func.func private @leaf(i64) -> i64 attributes {runtime}\n\
              func.func @caller(%a: i64) -> i64 {\n %r = func.call @leaf(%a) : (i64) -> i64\n %one = arith.constant 1 : i64\n %s = arith.addi %r, %one : i64\n func.return %s : i64\n}",
-            None,
         )
         .unwrap_or_else(|e| panic!("{e}"));
         let context = jit::context();
@@ -782,3 +786,578 @@ mod boxed_entries {
         assert_eq!(caller(20), 41, "2 * 20 + 1: the multiplication ran in the VM, called from native code");
     }
 }
+
+mod open_items {
+    use super::*;
+    use crate::{
+        orc::ArchiveLoader,
+        tier::{Outcome, Policy, Tiering},
+    };
+    use dark_lang_common::runtime::Tier;
+    use dark_lang_dil::vm::{Value, Vm};
+    use std::{sync::Arc, time::Duration};
+
+    #[test]
+    fn native_code_reaches_an_external_function_the_vm_found_with_dlsym() {
+        // `g` is libc's `labs` under another name: the VM resolved it with dlsym, told the JIT, and `go` (native) calls it
+        let jit = Arc::new(OrcJit::new().expect("a JIT"));
+        let vm = Vm::new();
+        vm.set_object_loader(Arc::new(ArchiveLoader { jit: jit.clone() }));
+        let source = "func.func private @g(i64) -> i64 attributes {lib = \"c\", cc = \"c\", symbol = \"labs\"}\n\
+                      func.func @go(%x: i64) -> i64 attributes {\"force-jit\"} {\n %r = func.call @g(%x) : (i64) -> i64\n func.return %r : i64\n}";
+        vm.add_source(source, None).unwrap_or_else(|e| panic!("{e}"));
+        let go = vm.function_id("go").unwrap();
+        let tiering = Tiering::start_with(vm.runtime().clone(), Some(jit), source, Policy::default()).unwrap_or_else(|e| panic!("{e}"));
+        assert!(tiering.wait_idle(Duration::from_secs(60)));
+        assert_eq!(tiering.outcome(go), Some(Outcome::Native), "{:?}", tiering.outcome(go));
+        assert_eq!(vm.runtime().tier(go), Tier::Native);
+        assert_eq!(vm.call("go", &[Value::Int(-12)]), Ok(Value::Int(12)));
+    }
+
+    #[test]
+    fn a_function_can_be_given_up_and_is_tried_again_after_more_calls() {
+        let vm = Vm::new();
+        let source = "func.func @inc(%a: i64) -> i64 {\n %one = arith.constant 1 : i64\n %r = arith.addi %a, %one : i64\n func.return %r : i64\n}";
+        vm.add_source(source, None).unwrap();
+        let tiering = Arc::new(Tiering::start(vm.runtime().clone(), source, Policy { threshold: 10, level: 1 }).unwrap_or_else(|e| panic!("{e}")));
+        let hook = tiering.clone();
+        vm.set_call_hook(move |id| hook.called(id));
+        let inc = vm.function_id("inc").unwrap();
+        let native = |vm: &Vm| vm.runtime().tier(inc) == Tier::Native;
+        for _ in 0..10 {
+            vm.call("inc", &[Value::Int(1)]).unwrap();
+        }
+        assert!(tiering.wait_idle(Duration::from_secs(60)) && native(&vm), "native after 10 calls");
+        // give it up: back in the VM, and the answers stay right
+        assert!(tiering.deoptimize(inc));
+        assert!(!native(&vm) && vm.runtime().reverts(inc) == 1);
+        assert!(!tiering.deoptimize(inc), "not native now");
+        for _ in 0..19 {
+            assert_eq!(vm.call("inc", &[Value::Int(41)]), Ok(Value::Int(42)));
+        }
+        assert!(!native(&vm), "the second try waits for twice as many calls");
+        vm.call("inc", &[Value::Int(1)]).unwrap();
+        assert!(tiering.wait_idle(Duration::from_secs(60)) && native(&vm), "native again at the 20th call");
+        assert_eq!(vm.call("inc", &[Value::Int(41)]), Ok(Value::Int(42)));
+    }
+
+    #[test]
+    fn a_request_compiles_the_function_and_what_it_calls_not_the_program() {
+        let source = "func.func @c(%x: i64) -> i64 {\n %one = arith.constant 1 : i64\n %r = arith.addi %x, %one : i64\n func.return %r : i64\n}\n\
+            func.func @b(%x: i64) -> i64 {\n %y = func.call @c(%x) : (i64) -> i64\n %r = func.call @c(%y) : (i64) -> i64\n func.return %r : i64\n}\n\
+            func.func @a(%x: i64) -> i64 {\n %r = func.call @b(%x) : (i64) -> i64\n func.return %r : i64\n}\n\
+            func.func @unrelated(%x: i64) -> i64 {\n func.return %x : i64\n}";
+        let jit = Arc::new(OrcJit::new().expect("a JIT"));
+        let vm = Vm::new();
+        vm.add_source(source, None).unwrap();
+        let tiering = Tiering::start_with(vm.runtime().clone(), Some(jit.clone()), source, Policy { threshold: u32::MAX, level: 1 }).unwrap_or_else(|e| panic!("{e}"));
+        let id = |n: &str| vm.function_id(n).unwrap();
+        // `c` first: only `c`
+        tiering.request(id("c"));
+        assert!(tiering.wait_idle(Duration::from_secs(60)));
+        assert!(jit.lookup("c$boxed").is_ok() && jit.lookup("b$boxed").is_err(), "only c so far");
+        // then `a`: `a` and `b` are added (`c` is only declared there, and resolves to the module added before)
+        tiering.request(id("a"));
+        assert!(tiering.wait_idle(Duration::from_secs(60)));
+        assert!(jit.lookup("b$boxed").is_ok() && jit.lookup("unrelated$boxed").is_err(), "a and b, not the rest of the program");
+        assert_eq!(tiering.outcome(id("a")), Some(Outcome::Native), "{:?}", tiering.outcome(id("a")));
+        assert_eq!(vm.call("a", &[Value::Int(10)]), Ok(Value::Int(12)), "a -> b -> c twice, across two modules");
+        // `b` was compiled with `a`: handing it over costs a lookup
+        tiering.request(id("b"));
+        tiering.request(id("unrelated"));
+        assert!(tiering.wait_idle(Duration::from_secs(60)));
+        assert_eq!(vm.runtime().tier(id("b")), Tier::Native);
+        assert_eq!(vm.call("unrelated", &[Value::Int(7)]), Ok(Value::Int(7)));
+    }
+}
+
+
+mod extended_floats {
+    use super::*;
+    use crate::tier::{Policy, Tiering};
+    use dark_lang_dil::vm::{Value, Vm};
+    use std::{sync::Arc, time::Duration};
+
+    #[test]
+    fn f80_and_f128_functions_run_natively_and_agree_with_the_vm() {
+        // (1 + 2^-100) - 1: a value only the wide types keep; the arguments cross the boxed entry as IEEE bits
+        let program = |ty: &str| {
+            format!(
+                "func.func @f(%a: {ty}, %b: {ty}) -> {ty} attributes {{\"force-jit\"}} {{\n %s = arith.addf %a, %b : {ty}\n %d = arith.subf %s, %a : {ty}\n func.return %d : {ty}\n}}"
+            )
+        };
+        // f80 is x87 on x86; elsewhere it is emulated (an i128 of its bits and helper calls)
+        for (ty, p) in [("f128", 113u32), ("f80", 64)] {
+            let source = program(ty);
+            let interpreted = Vm::new();
+            interpreted.add_source(&source, None).unwrap_or_else(|e| panic!("{e}"));
+            let compiled = Vm::new();
+            compiled.add_source(&source, None).unwrap();
+            let tiering = Tiering::start(compiled.runtime().clone(), &source, Policy { threshold: u32::MAX, level: 1 }).unwrap_or_else(|e| panic!("{e}"));
+            assert!(tiering.wait_idle(Duration::from_secs(60)));
+            let id = compiled.function_id("f").unwrap();
+            assert_eq!(compiled.runtime().tier(id), dark_lang_common::runtime::Tier::Native, "{ty}: {:?}", tiering.outcome(id));
+            let big = |x: rug::Float| Value::BigFloat(Arc::new(x));
+            let one = rug::Float::with_val(p, 1);
+            let tiny = rug::Float::with_val(p, 1) >> (p - 5);
+            for (a, b) in [(one.clone(), tiny.clone()), (rug::Float::with_val(p, -3.5), rug::Float::with_val(p, 0.25))] {
+                let args = [big(a), big(b)];
+                assert_eq!(interpreted.call("f", &args), compiled.call("f", &args), "{ty}");
+            }
+        }
+    }
+}
+
+
+mod memref_entries {
+    use super::*;
+    use crate::tier::{Policy, Tiering};
+    use dark_lang_dil::vm::{Value, Vm};
+    use std::{sync::Arc, time::Duration};
+
+    const PROGRAM: &str = "func.func @fill(%m: memref<4xi64> {mut}) attributes {\"force-jit\"} {\n affine.for %i = 0 to 4 {\n %v = arith.index_cast %i : index to i64\n %w = arith.muli %v, %v : i64\n affine.store %w, %m[%i] : memref<4xi64>\n }\n func.return\n}\n\
+        func.func @total(%m: memref<4xi64>) -> i64 attributes {\"force-jit\"} {\n %acc = memref.alloca() : memref<1xi64>\n %z = arith.constant 0 : i64\n %zero = arith.constant 0 : index\n memref.store %z, %acc[%zero] : memref<1xi64>\n \
+        affine.for %i = 0 to 4 {\n %v = affine.load %m[%i] : memref<4xi64>\n %a = memref.load %acc[%zero] : memref<1xi64>\n %n = arith.addi %a, %v : i64\n memref.store %n, %acc[%zero] : memref<1xi64>\n }\n \
+        %r = memref.load %acc[%zero] : memref<1xi64>\n func.return %r : i64\n}";
+
+    fn descriptor(buffer: &Value) -> Value {
+        Value::Struct(Arc::new(vec![buffer.clone(), buffer.clone(), Value::Int(0), Value::Int(4), Value::Int(1)]))
+    }
+
+    #[test]
+    fn a_function_with_a_memref_parameter_is_compiled_and_works_on_the_same_memory() {
+        let vm = Vm::new();
+        vm.add_source(PROGRAM, None).unwrap_or_else(|e| panic!("{e}"));
+        let buffer = vm.add_buffer("squares", 32).unwrap();
+        let (fill, total) = (vm.function_id("fill").unwrap(), vm.function_id("total").unwrap());
+        // interpreted first
+        vm.call("fill", &[descriptor(&buffer)]).unwrap();
+        let read = || unsafe { std::slice::from_raw_parts(buffer.int().unwrap() as *const i64, 4).to_vec() };
+        assert_eq!(read(), [0, 1, 4, 9]);
+        assert_eq!(vm.call("total", &[descriptor(&buffer)]), Ok(Value::Int(14)));
+        // then both are compiled; the cells are patched; the same calls run natively, through the descriptor
+        let tiering = Tiering::start(vm.runtime().clone(), PROGRAM, Policy { threshold: u32::MAX, level: 1 }).unwrap_or_else(|e| panic!("{e}"));
+        assert!(tiering.wait_idle(Duration::from_secs(60)));
+        for id in [fill, total] {
+            assert_eq!(vm.runtime().tier(id), dark_lang_common::runtime::Tier::Native, "{:?}", tiering.outcome(id));
+        }
+        unsafe { std::ptr::write_bytes(buffer.int().unwrap() as *mut u8, 0, 32) };
+        vm.call("fill", &[descriptor(&buffer)]).unwrap();
+        assert_eq!(read(), [0, 1, 4, 9], "native code wrote the host's memory");
+        assert_eq!(vm.call("total", &[descriptor(&buffer)]), Ok(Value::Int(14)));
+    }
+
+    #[test]
+    fn a_memref_result_comes_back_through_the_boxed_entry() {
+        let source = "func.func @pass(%m: memref<4xi64>) -> memref<4xi64> attributes {\"force-jit\"} {\n func.return %m : memref<4xi64>\n}";
+        let interpreted = Vm::new();
+        interpreted.add_source(source, None).unwrap_or_else(|e| panic!("{e}"));
+        let compiled = Vm::new();
+        compiled.add_source(source, None).unwrap();
+        let tiering = Tiering::start(compiled.runtime().clone(), source, Policy { threshold: u32::MAX, level: 1 }).unwrap_or_else(|e| panic!("{e}"));
+        assert!(tiering.wait_idle(Duration::from_secs(60)));
+        let id = compiled.function_id("pass").unwrap();
+        assert_eq!(compiled.runtime().tier(id), dark_lang_common::runtime::Tier::Native, "{:?}", tiering.outcome(id));
+        let buffer = compiled.add_buffer("b", 32).unwrap();
+        let args = [descriptor(&buffer)];
+        let (a, b) = (interpreted.call("pass", &args).unwrap(), compiled.call("pass", &args).unwrap());
+        assert_eq!(a, b, "interpreted and native return the same descriptor");
+        assert_eq!(b, descriptor(&buffer));
+    }
+
+    #[test]
+    fn native_code_passes_and_receives_memrefs_through_an_entry_cell() {
+        use dark_lang_dil::vm::boxed::{BoxedFn, RawValue};
+        // `leaf` runs in the VM: it writes 7 at element 1 of the memref it is given and returns the memref
+        let vm = Vm::new();
+        vm.add_source(
+            "func.func @leaf(%m: memref<4xi64> {mut}) -> memref<4xi64> {\n %i = arith.constant 1 : index\n %seven = arith.constant 7 : i64\n memref.store %seven, %m[%i] : memref<4xi64>\n func.return %m : memref<4xi64>\n}",
+            None,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        // native `caller` passes its memref to `leaf` through the cell and reads element 1 of what comes back
+        let compiled = frontend::compile(
+            "func.func private @leaf(memref<4xi64>) -> memref<4xi64> attributes {runtime}\n\
+             func.func @caller(%m: memref<4xi64> {mut}) -> i64 {\n %r = func.call @leaf(%m) : (memref<4xi64>) -> memref<4xi64>\n %i = arith.constant 1 : index\n %v = memref.load %r[%i] : memref<4xi64>\n func.return %v : i64\n}",
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let context = jit::context();
+        let mut module = crate::build::build_with(&context, &compiled, Some(vm.runtime())).unwrap_or_else(|e| panic!("{e}"));
+        jit::lower(&context, &mut module).expect("lowers");
+        let orc = OrcJit::new().expect("a JIT");
+        orc.publish(vm.runtime()).unwrap();
+        orc.add_module(&module, 1).expect("adds");
+        let entry = orc.lookup("caller$boxed").unwrap_or_else(|e| panic!("{e}"));
+        let buffer = vm.add_buffer("cells", 32).unwrap();
+        let address = buffer.int().unwrap() as u64;
+        let words: [u64; 5] = [address, address, 0, 4, 1];
+        let mut slots = [RawValue { lo: words.as_ptr() as u64, hi: 0 }, RawValue::default()];
+        let mut ret = RawValue::default();
+        unsafe { std::mem::transmute::<usize, BoxedFn>(entry)(slots.as_mut_ptr(), &mut ret) };
+        assert_eq!(ret.lo, 7, "the VM wrote through the descriptor native code built, and native code read it through the one that came back");
+        assert_eq!(unsafe { *(address as *const i64).add(1) }, 7);
+    }
+
+    #[test]
+    fn f80_operations_match_the_vm() {
+        let source = "func.func @arith(%a: f80, %b: f80) -> f80 attributes {\"force-jit\"} {\n %m = arith.mulf %a, %b : f80\n %d = arith.divf %m, %b : f80\n %n = arith.negf %d : f80\n %s = arith.subf %n, %a : f80\n func.return %s : f80\n}\n\
+             func.func @compare(%a: f80, %b: f80) -> i1 attributes {\"force-jit\"} {\n %c = arith.cmpf olt, %a, %b : f80\n func.return %c : i1\n}\n\
+             func.func @literal() -> f80 attributes {\"force-jit\"} {\n %c = arith.constant 0.1 : f80\n func.return %c : f80\n}\n\
+             func.func @convert(%x: f64, %n: i32) -> f64 attributes {\"force-jit\"} {\n %w = arith.extf %x : f64 to f80\n %i = arith.sitofp %n : i32 to f80\n %s = arith.addf %w, %i : f80\n %r = arith.truncf %s : f80 to f64\n func.return %r : f64\n}\n\
+             func.func @truncate(%x: f80) -> i32 attributes {\"force-jit\"} {\n %r = arith.fptosi %x : f80 to i32\n func.return %r : i32\n}";
+        let interpreted = Vm::new();
+        interpreted.add_source(source, None).unwrap_or_else(|e| panic!("{e}"));
+        let compiled = Vm::new();
+        compiled.add_source(source, None).unwrap();
+        let tiering = Tiering::start(compiled.runtime().clone(), source, Policy { threshold: u32::MAX, level: 1 }).unwrap_or_else(|e| panic!("{e}"));
+        assert!(tiering.wait_idle(Duration::from_secs(60)));
+        for name in ["arith", "compare", "literal", "convert", "truncate"] {
+            let id = compiled.function_id(name).unwrap();
+            assert_eq!(compiled.runtime().tier(id), dark_lang_common::runtime::Tier::Native, "{name}: {:?}", tiering.outcome(id));
+        }
+        let big = |x: f64| Value::BigFloat(Arc::new(rug::Float::with_val(64, x)));
+        let cases: Vec<(&str, Vec<Value>)> = vec![
+            ("arith", vec![big(3.5), big(-0.25)]),
+            ("arith", vec![big(1e300), big(7.0)]),
+            ("compare", vec![big(1.0), big(2.0)]),
+            ("compare", vec![big(2.0), big(1.0)]),
+            ("literal", vec![]),
+            ("convert", vec![Value::Float(0.1), Value::Int(41)]),
+            ("convert", vec![Value::Float(-2.5), Value::Int(0xFFFF_FFFF)]),
+            ("truncate", vec![big(-7.9)]),
+            ("truncate", vec![big(123456.75)]),
+        ];
+        for (name, args) in cases {
+            let a = interpreted.call(name, &args).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let b = compiled.call(name, &args).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(a, b, "{name}({args:?}): interpreted {a:?}, native {b:?}");
+        }
+    }
+}
+
+mod emulated_floats {
+    use super::*;
+    use crate::tier::{Policy, Tiering};
+    use dark_lang_dil::vm::{Value, Vm};
+    use std::{sync::Arc, time::Duration};
+
+    /// A function of every shape, on the float type `ty` of `p` bits of precision.
+    fn program(ty: &str, bits: u32) -> String {
+        let f = "attributes {\"force-jit\"}";
+        format!(
+            "func.func @unary(%x: {ty}) -> {ty} {f} {{\n %a = math.sqrt %x : {ty}\n %b = math.sin %a : {ty}\n %c = math.exp %b : {ty}\n %d = math.log1p %c : {ty}\n %e = math.round %d : {ty}\n func.return %d : {ty}\n}}\n\
+             func.func @binary(%a: {ty}, %b: {ty}) -> {ty} {f} {{\n %x = math.atan2 %a, %b : {ty}\n %y = arith.remf %a, %b : {ty}\n %z = math.powf %a, %b : {ty}\n %w = math.copysign %x, %y : {ty}\n %s = arith.addf %w, %z : {ty}\n func.return %s : {ty}\n}}\n\
+             func.func @fused(%a: {ty}, %b: {ty}, %c: {ty}) -> {ty} {f} {{\n %r = math.fma %a, %b, %c : {ty}\n func.return %r : {ty}\n}}\n\
+             func.func @pick(%a: {ty}, %b: {ty}) -> {ty} {f} {{\n %x = arith.maximumf %a, %b : {ty}\n %y = arith.minnumf %a, %b : {ty}\n %r = arith.subf %x, %y : {ty}\n func.return %r : {ty}\n}}\n\
+             func.func @tests(%x: {ty}) -> i1 {f} {{\n %a = math.isnan %x : {ty}\n %b = math.isfinite %x : {ty}\n %c = math.isnormal %x : {ty}\n %d = arith.xori %a, %b : i1\n %r = arith.andi %d, %c : i1\n func.return %r : i1\n}}\n\
+             func.func @order(%a: {ty}, %b: {ty}) -> i1 {f} {{\n %c = arith.cmpf ole, %a, %b : {ty}\n func.return %c : i1\n}}\n\
+             func.func @literals() -> {ty} {f} {{\n %a = arith.constant 0.1 : {ty}\n %b = arith.constant 3.75 : {ty}\n %r = arith.mulf %a, %b : {ty}\n func.return %r : {ty}\n}}\n\
+             func.func @narrow(%x: {ty}, %f: f64) -> f64 {f} {{\n %w = arith.extf %f : f64 to {ty}\n %s = arith.addf %x, %w : {ty}\n %r = arith.truncf %s : {ty} to f64\n func.return %r : f64\n}}\n\
+             func.func @integers(%x: {ty}, %n: i128) -> {ty} {f} {{\n %i = arith.fptosi %x : {ty} to i128\n %j = arith.addi %i, %n : i128\n %r = arith.sitofp %j : i128 to {ty}\n func.return %r : {ty}\n}}\n\
+             func.func @huge(%x: {ty}) -> {ty} {f} {{\n %i = arith.fptoui %x : {ty} to i200\n %one = arith.constant 1 : i200\n %j = arith.addi %i, %one : i200\n %r = arith.uitofp %j : i200 to {ty}\n func.return %r : {ty}\n}}\n\
+             func.func @powi(%x: {ty}, %n: i32) -> {ty} {f} {{\n %r = math.fpowi %x, %n : {ty}, i32\n func.return %r : {ty}\n}}\n",
+        ) + &if bits == 128 { String::new() } else { String::new() }
+    }
+
+    fn check(ty: &str, p: u32) {
+        let source = program(ty, p);
+        let interpreted = Vm::new();
+        interpreted.add_source(&source, None).unwrap_or_else(|e| panic!("{ty}: {e}"));
+        let compiled = Vm::new();
+        compiled.add_source(&source, None).unwrap();
+        let tiering = Tiering::start(compiled.runtime().clone(), &source, Policy { threshold: u32::MAX, level: 1 }).unwrap_or_else(|e| panic!("{ty}: {e}"));
+        assert!(tiering.wait_idle(Duration::from_secs(120)));
+        for (name, id) in tiering.functions() {
+            assert_eq!(compiled.runtime().tier(*id), dark_lang_common::runtime::Tier::Native, "{ty} {name}: {:?}", tiering.outcome(*id));
+        }
+        let big = |x: f64| Value::BigFloat(Arc::new(rug::Float::with_val(p, x)));
+        let int = |n: i64| Value::Int(n);
+        let cases: Vec<(&str, Vec<Value>)> = vec![
+            ("unary", vec![big(2.0)]),
+            ("unary", vec![big(0.3)]),
+            ("binary", vec![big(5.5), big(2.25)]),
+            ("binary", vec![big(1.5), big(0.75)]),
+            ("fused", vec![big(1.1), big(2.2), big(3.3)]),
+            ("pick", vec![big(-4.0), big(2.5)]),
+            ("tests", vec![big(1.0)]),
+            ("tests", vec![big(0.0)]),
+            ("order", vec![big(1.0), big(1.0)]),
+            ("order", vec![big(2.0), big(1.0)]),
+            ("literals", vec![]),
+            ("narrow", vec![big(1.5), Value::Float(0.1)]),
+            ("integers", vec![big(1234.75), int(1000)]),
+            ("integers", vec![big(-9.5), int(3)]),
+            ("huge", vec![big(1e30)]),
+            ("powi", vec![big(1.5), int(7)]),
+            ("powi", vec![big(2.0), int(-3i32 as u32 as i64)]),
+        ];
+        for (name, args) in cases {
+            let a = interpreted.call(name, &args).unwrap_or_else(|e| panic!("{ty} {name}: {e}"));
+            let b = compiled.call(name, &args).unwrap_or_else(|e| panic!("{ty} {name}: {e}"));
+            assert_eq!(a, b, "{ty} {name}({args:?}): interpreted {a:?}, native {b:?}");
+        }
+    }
+
+    #[test]
+    fn f80_is_complete() {
+        check("f80", 64);
+    }
+
+    #[test]
+    fn f128_is_complete() {
+        check("f128", 113);
+    }
+
+    #[test]
+    fn ppcf128_is_complete() {
+        check("ppcf128", 106);
+    }
+}
+
+mod vector_entries {
+    use super::*;
+    use crate::tier::{Policy, Tiering};
+    use dark_lang_dil::vm::{Value, Vm};
+    use std::{sync::Arc, time::Duration};
+
+    pub(super) const PROGRAM: &str = "func.func @f32s(%a: vector<4xf32>, %b: vector<4xf32>) -> vector<4xf32> attributes {\"force-jit\"} {\n %r = arith.addf %a, %b : vector<4xf32>\n func.return %r : vector<4xf32>\n}\n\
+        func.func @i8s(%a: vector<4xi8>, %b: vector<4xi8>) -> vector<4xi8> attributes {\"force-jit\"} {\n %r = arith.addi %a, %b : vector<4xi8>\n func.return %r : vector<4xi8>\n}\n\
+        func.func @i3s(%a: vector<4xi3>, %b: vector<4xi3>) -> vector<4xi3> attributes {\"force-jit\"} {\n %r = arith.addi %a, %b : vector<4xi3>\n func.return %r : vector<4xi3>\n}\n\
+        func.func @masks(%n: index) -> vector<4xi1> attributes {\"force-jit\"} {\n %m = vector.create_mask %n : vector<4xi1>\n func.return %m : vector<4xi1>\n}\n\
+        func.func @cube(%a: vector<2x3xi32>, %b: vector<2x3xi32>) -> vector<3x2xi32> attributes {\"force-jit\"} {\n %s = arith.addi %a, %b : vector<2x3xi32>\n %t = vector.transpose %s, [1, 0] : vector<2x3xi32> to vector<3x2xi32>\n func.return %t : vector<3x2xi32>\n}\n\
+        func.func @halves(%a: vector<4xf16>, %b: vector<4xf16>) -> vector<4xf16> attributes {\"force-jit\"} {\n %r = arith.mulf %a, %b : vector<4xf16>\n func.return %r : vector<4xf16>\n}\n\
+        func.func @indexes(%a: vector<4xindex>, %b: vector<4xindex>) -> vector<4xindex> attributes {\"force-jit\"} {\n %r = arith.addi %a, %b : vector<4xindex>\n func.return %r : vector<4xindex>\n}\n\
+        func.func @sums(%a: vector<8xi32>) -> i32 attributes {\"force-jit\"} {\n %r = vector.reduction add, %a : vector<8xi32> into i32\n func.return %r : i32\n}\n\
+        func.func @wide(%a: vector<2xf128>, %b: vector<2xf128>) -> vector<2xf128> attributes {\"force-jit\"} {\n %s = arith.addf %a, %b : vector<2xf128>\n %e = math.exp %s : vector<2xf128>\n func.return %e : vector<2xf128>\n}\n\
+        func.func @extended(%a: vector<2xf80>, %b: vector<2xf80>) -> vector<2xf80> attributes {\"force-jit\"} {\n %s = arith.addf %a, %b : vector<2xf80>\n %e = math.sqrt %s : vector<2xf80>\n func.return %e : vector<2xf80>\n}\n\
+        func.func @doubled(%a: vector<2xppcf128>, %b: vector<2xppcf128>) -> vector<2xppcf128> attributes {\"force-jit\"} {\n %s = arith.mulf %a, %b : vector<2xppcf128>\n %e = math.sin %s : vector<2xppcf128>\n func.return %e : vector<2xppcf128>\n}";
+
+    #[test]
+    fn vectors_cross_the_boxed_entry_in_every_shape() {
+        let interpreted = Vm::new();
+        interpreted.add_source(PROGRAM, None).unwrap_or_else(|e| panic!("{e}"));
+        let compiled = Vm::new();
+        compiled.add_source(PROGRAM, None).unwrap();
+        let tiering = Tiering::start(compiled.runtime().clone(), PROGRAM, Policy { threshold: u32::MAX, level: 1 }).unwrap_or_else(|e| panic!("{e}"));
+        assert!(tiering.wait_idle(Duration::from_secs(120)));
+        for (name, id) in tiering.functions() {
+            assert_eq!(compiled.runtime().tier(*id), dark_lang_common::runtime::Tier::Native, "{name}: {:?}", tiering.outcome(*id));
+        }
+        let v = |items: Vec<Value>| Value::Vector(Arc::new(items));
+        let ints = |a: &[i64]| v(a.iter().map(|n| Value::Int(*n)).collect());
+        let floats = |a: &[f64]| v(a.iter().map(|n| Value::Float(*n)).collect());
+        let big = |bits: u32, a: &[f64]| v(a.iter().map(|n| Value::BigFloat(Arc::new(rug::Float::with_val(bits, *n)))).collect());
+        let cases: Vec<(&str, Vec<Value>)> = vec![
+            ("f32s", vec![floats(&[1.5, 2.25, -3.0, 0.1]), floats(&[0.5, 0.25, 3.0, 0.2])]),
+            ("i8s", vec![ints(&[200, 1, 127, 255]), ints(&[100, 255, 1, 1])]),
+            ("i3s", vec![ints(&[7, 3, 5, 1]), ints(&[1, 6, 4, 7])]),
+            ("masks", vec![Value::Int(2)]),
+            ("masks", vec![Value::Int(0)]),
+            ("cube", vec![ints(&[1, 2, 3, 4, 5, 6]), ints(&[10, 20, 30, 40, 50, 60])]),
+            ("halves", vec![floats(&[1.5, 2.0, 100.0, 0.0009765625]), floats(&[2.0, 0.5, 1000.0, 3.0])]),
+            ("indexes", vec![ints(&[1, 2, 3, 4]), ints(&[10, 20, 30, 40])]),
+            ("sums", vec![ints(&[1, 2, 3, 4, 5, 6, 7, 0xFFFF_FFFF])]),
+            ("wide", vec![big(113, &[0.5, 1.0]), big(113, &[0.25, -1.0])]),
+            ("extended", vec![big(64, &[1.0, 2.0]), big(64, &[3.0, 7.0])]),
+            ("doubled", vec![big(106, &[0.5, 1.0]), big(106, &[0.25, 0.5])]),
+        ];
+        for (name, args) in cases {
+            let a = interpreted.call(name, &args).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let b = compiled.call(name, &args).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(a, b, "{name}({args:?}): interpreted {a:?}, native {b:?}");
+        }
+    }
+}
+
+
+mod every_vector_op {
+    use super::*;
+    use crate::tier::{Policy, Tiering};
+    use dark_lang_dil::vm::{Value, Vm};
+    use std::{sync::Arc, time::Duration};
+
+    const F: &str = "attributes {\"force-jit\"}";
+
+    fn program() -> String {
+        let functions = [
+            "func.func @splat(%x: i32) -> vector<4xi32> F {\n %r = vector.splat %x : vector<4xi32>\n func.return %r : vector<4xi32>\n}",
+            "func.func @spread(%v: vector<3xi32>) -> vector<2x3xi32> F {\n %r = vector.broadcast %v : vector<3xi32> to vector<2x3xi32>\n func.return %r : vector<2x3xi32>\n}",
+            "func.func @scalar_spread(%x: f32) -> vector<4xf32> F {\n %r = vector.broadcast %x : f32 to vector<4xf32>\n func.return %r : vector<4xf32>\n}",
+            "func.func @fused(%a: vector<4xf32>, %b: vector<4xf32>, %c: vector<4xf32>) -> vector<4xf32> F {\n %r = vector.fma %a, %b, %c : vector<4xf32>\n func.return %r : vector<4xf32>\n}",
+            "func.func @element(%v: vector<4xi32>, %i: index) -> i32 F {\n %r = vector.extractelement %v[%i] : vector<4xi32>\n func.return %r : i32\n}",
+            "func.func @put(%x: i32, %v: vector<4xi32>, %i: index) -> vector<4xi32> F {\n %r = vector.insertelement %x, %v[%i] : vector<4xi32>\n func.return %r : vector<4xi32>\n}",
+            "func.func @add(%v: vector<4xi32>) -> i32 F {\n %r = vector.reduction add, %v : vector<4xi32> into i32\n func.return %r : i32\n}",
+            "func.func @biggest(%v: vector<4xi32>) -> i32 F {\n %r = vector.reduction maxsi, %v : vector<4xi32> into i32\n func.return %r : i32\n}",
+            "func.func @product(%v: vector<4xf32>) -> f32 F {\n %r = vector.reduction mul, %v : vector<4xf32> into f32\n func.return %r : f32\n}",
+            "func.func @load(%m: memref<8xf32>, %i: index) -> vector<4xf32> F {\n %r = vector.load %m[%i] : memref<8xf32>, vector<4xf32>\n func.return %r : vector<4xf32>\n}",
+            "func.func @store(%m: memref<8xf32> {mut}, %v: vector<4xf32>, %i: index) F {\n vector.store %v, %m[%i] : memref<8xf32>, vector<4xf32>\n func.return\n}",
+            "func.func @read(%m: memref<4xf32>, %i: index, %pad: f32) -> vector<4xf32> F {\n %r = vector.transfer_read %m[%i], %pad : memref<4xf32>, vector<4xf32>\n func.return %r : vector<4xf32>\n}",
+            "func.func @write(%m: memref<4xf32> {mut}, %v: vector<4xf32>, %i: index) F {\n vector.transfer_write %v, %m[%i] : vector<4xf32>, memref<4xf32>\n func.return\n}",
+            "func.func @mix(%a: vector<4xi32>, %b: vector<4xi32>) -> vector<3xi32> F {\n %r = vector.shuffle %a, %b [0, 5, 1] : vector<4xi32>, vector<4xi32>\n func.return %r : vector<3xi32>\n}",
+            "func.func @reshape(%v: vector<2x3xi32>) -> vector<6xi32> F {\n %r = vector.shape_cast %v : vector<2x3xi32> to vector<6xi32>\n func.return %r : vector<6xi32>\n}",
+            "func.func @bits(%v: vector<4xi32>) -> vector<4xf32> F {\n %r = vector.bitcast %v : vector<4xi32> to vector<4xf32>\n func.return %r : vector<4xf32>\n}",
+            "func.func @flip(%v: vector<2x3xi32>) -> vector<3x2xi32> F {\n %r = vector.transpose %v, [1, 0] : vector<2x3xi32> to vector<3x2xi32>\n func.return %r : vector<3x2xi32>\n}",
+            "func.func @cube(%v: vector<2x3x4xi32>) -> vector<4x2x3xi32> F {\n %r = vector.transpose %v, [2, 0, 1] : vector<2x3x4xi32> to vector<4x2x3xi32>\n func.return %r : vector<4x2x3xi32>\n}",
+            "func.func @outer(%a: vector<2xi32>, %b: vector<3xi32>) -> vector<2x3xi32> F {\n %r = vector.outerproduct %a, %b : vector<2xi32>, vector<3xi32>\n func.return %r : vector<2x3xi32>\n}",
+            "func.func @row(%m: vector<2x3xi32>) -> vector<3xi32> F {\n %r = vector.extract %m[1] : vector<3xi32> from vector<2x3xi32>\n func.return %r : vector<3xi32>\n}",
+            "func.func @one(%m: vector<2x3xi32>) -> i32 F {\n %r = vector.extract %m[1, 2] : i32 from vector<2x3xi32>\n func.return %r : i32\n}",
+            "func.func @replace(%x: i32, %m: vector<2x3xi32>) -> vector<2x3xi32> F {\n %r = vector.insert %x, %m[1, 0] : i32 into vector<2x3xi32>\n func.return %r : vector<2x3xi32>\n}",
+            "func.func @mask(%n: index) -> vector<4xi1> F {\n %m = vector.create_mask %n : vector<4xi1>\n func.return %m : vector<4xi1>\n}",
+            "func.func @mask2(%a: index, %b: index) -> vector<2x3xi1> F {\n %m = vector.create_mask %a, %b : vector<2x3xi1>\n func.return %m : vector<2x3xi1>\n}",
+            "func.func @show(%v: vector<4xi32>) F {\n vector.print %v : vector<4xi32>\n func.return\n}",
+            "func.func @show_wide(%v: vector<2xi128>) F {\n vector.print %v : vector<2xi128>\n func.return\n}",
+            "func.func @show_huge(%v: vector<2xi200>) F {\n vector.print %v : vector<2xi200>\n func.return\n}",
+            "func.func @show_f80(%v: vector<2xf80>) F {\n vector.print %v : vector<2xf80>\n func.return\n}",
+            "func.func @show_f128(%v: vector<2xf128>) F {\n vector.print %v : vector<2xf128>\n func.return\n}",
+            "func.func @show_ppc(%v: vector<2xppcf128>) F {\n vector.print %v : vector<2xppcf128>\n func.return\n}",
+            "func.func @show_half(%v: vector<2xf16>) F {\n vector.print %v : vector<2xf16>\n func.return\n}",
+            "func.func @show_nd(%v: vector<2x2xi32>) F {\n vector.print %v : vector<2x2xi32>\n func.return\n}",
+            "func.func @matmul(%a: vector<2x3xi32>, %b: vector<3x2xi32>, %c: vector<2x2xi32>) -> vector<2x2xi32> F {\n \
+             %r = vector.contract {indexing_maps = [#ma, #mb, #mc], iterator_types = [\"parallel\", \"parallel\", \"reduction\"]} %a, %b, %c : vector<2x3xi32>, vector<3x2xi32> into vector<2x2xi32>\n func.return %r : vector<2x2xi32>\n}",
+            "func.func @conv(%a: vector<4xi32>, %k: vector<3xi32>, %c: vector<2xi32>) -> vector<2xi32> F {\n \
+             %r = vector.contract {indexing_maps = [#cv_a, #cv_b, #cv_c], iterator_types = [\"parallel\", \"reduction\"]} %a, %k, %c : vector<4xi32>, vector<3xi32> into vector<2xi32>\n func.return %r : vector<2xi32>\n}",
+            "func.func @best(%a: vector<4xi32>, %k: vector<3xi32>, %c: vector<2xi32>) -> vector<2xi32> F {\n \
+             %r = vector.contract {indexing_maps = [#cv_a, #cv_b, #cv_c], iterator_types = [\"parallel\", \"reduction\"], kind = \"maxsi\"} %a, %k, %c : vector<4xi32>, vector<3xi32> into vector<2xi32>\n func.return %r : vector<2xi32>\n}",
+        ];
+        let maps = "#ma = #affine.map<(d0, d1, d2) -> (d0, d2)>\n#mb = #affine.map<(d0, d1, d2) -> (d2, d1)>\n#mc = #affine.map<(d0, d1, d2) -> (d0, d1)>\n\
+                    #cv_a = #affine.map<(d0, d1) -> (d0 + d1)>\n#cv_b = #affine.map<(d0, d1) -> (d1)>\n#cv_c = #affine.map<(d0, d1) -> (d0)>\n";
+        maps.to_owned() + &functions.iter().map(|f| f.replace(" F {", &format!(" {F} {{")).replace(" F\n", &format!(" {F}\n"))).collect::<Vec<_>>().join("\n")
+    }
+
+    fn v(items: Vec<Value>) -> Value {
+        Value::Vector(Arc::new(items))
+    }
+    fn ints(a: &[i64]) -> Value {
+        v(a.iter().map(|n| Value::Int(*n)).collect())
+    }
+    fn floats(a: &[f64]) -> Value {
+        v(a.iter().map(|n| Value::Float(*n)).collect())
+    }
+    fn descriptor(buffer: &Value, n: i64) -> Value {
+        Value::Struct(Arc::new(vec![buffer.clone(), buffer.clone(), Value::Int(0), Value::Int(n), Value::Int(1)]))
+    }
+
+    #[test]
+    fn every_op_of_the_vector_dialect_runs_natively_and_agrees_with_the_vm() {
+        let source = program();
+        let interpreted = Vm::new();
+        interpreted.add_source(&source, None).unwrap_or_else(|e| panic!("{e}"));
+        let compiled = Vm::new();
+        compiled.add_source(&source, None).unwrap();
+        let tiering = Tiering::start(compiled.runtime().clone(), &source, Policy { threshold: u32::MAX, level: 1 }).unwrap_or_else(|e| panic!("{e}"));
+        assert!(tiering.wait_idle(Duration::from_secs(300)));
+        let mut failed = Vec::new();
+        for (name, id) in tiering.functions() {
+            if compiled.runtime().tier(*id) != dark_lang_common::runtime::Tier::Native {
+                failed.push(format!("{name}: {:?}", tiering.outcome(*id)));
+            }
+        }
+        assert!(failed.is_empty(), "not compiled:\n{}", failed.join("\n"));
+        let cube: Vec<i64> = (0..24).collect();
+        // memory shared by both runs would hide a difference, so each VM gets its own buffer
+        let run = |vm: &Vm, name: &str, args: &[Value]| vm.call(name, args).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let cases: Vec<(&str, Vec<Value>)> = vec![
+            ("splat", vec![Value::Int(7)]),
+            ("spread", vec![ints(&[1, 2, 3])]),
+            ("scalar_spread", vec![Value::Float(1.5)]),
+            ("fused", vec![floats(&[1.0, 2.0, 3.0, 4.0]), floats(&[0.5, 0.25, 2.0, 1.0]), floats(&[1.0, 1.0, 1.0, 1.0])]),
+            ("element", vec![ints(&[5, 6, 7, 8]), Value::Int(2)]),
+            ("put", vec![Value::Int(99), ints(&[5, 6, 7, 8]), Value::Int(1)]),
+            ("add", vec![ints(&[1, 2, 3, 0xFFFF_FFFF])]),
+            ("biggest", vec![ints(&[1, 0xFFFF_FFFF, 3, 2])]),
+            ("product", vec![floats(&[1.5, 2.0, 3.0, 0.5])]),
+            ("mix", vec![ints(&[10, 11, 12, 13]), ints(&[20, 21, 22, 23])]),
+            ("reshape", vec![ints(&[1, 2, 3, 4, 5, 6])]),
+            ("bits", vec![ints(&[0x3F80_0000, 0x4000_0000, 0, 0xBF80_0000])]),
+            ("flip", vec![ints(&[1, 2, 3, 4, 5, 6])]),
+            ("cube", vec![ints(&cube)]),
+            ("outer", vec![ints(&[1, 2]), ints(&[10, 20, 30])]),
+            ("row", vec![ints(&[1, 2, 3, 4, 5, 6])]),
+            ("one", vec![ints(&[1, 2, 3, 4, 5, 6])]),
+            ("replace", vec![Value::Int(77), ints(&[1, 2, 3, 4, 5, 6])]),
+            ("mask", vec![Value::Int(3)]),
+            ("mask", vec![Value::Int(9)]),
+            ("mask2", vec![Value::Int(1), Value::Int(2)]),
+            ("show", vec![ints(&[1, 2, 3, 4])]),
+            ("show_wide", vec![v(vec![Value::Wide(Arc::new(rug::Integer::from(1) << 100)), Value::Wide(Arc::new((rug::Integer::from(1) << 128) - 1))])]),
+            ("show_huge", vec![v(vec![Value::Wide(Arc::new(rug::Integer::from(1) << 150)), Value::Wide(Arc::new((rug::Integer::from(1) << 200) - 1))])]),
+            ("show_f80", vec![v(vec![Value::BigFloat(Arc::new(rug::Float::with_val(64, 1.5))), Value::BigFloat(Arc::new(rug::Float::with_val(64, -2.25)))])]),
+            ("show_f128", vec![v(vec![Value::BigFloat(Arc::new(rug::Float::with_val(113, 1.5))), Value::BigFloat(Arc::new(rug::Float::with_val(113, 0.125)))])]),
+            ("show_ppc", vec![v(vec![Value::BigFloat(Arc::new(rug::Float::with_val(106, 1.5))), Value::BigFloat(Arc::new(rug::Float::with_val(106, 3.0)))])]),
+            ("show_half", vec![floats(&[1.5, 0.25])]),
+            ("show_nd", vec![ints(&[1, 2, 3, 4])]),
+            ("matmul", vec![ints(&[1, 2, 3, 4, 5, 6]), ints(&[7, 8, 9, 10, 11, 12]), ints(&[1, 1, 1, 1])]),
+            ("conv", vec![ints(&[1, 2, 3, 4]), ints(&[1, 10, 100]), ints(&[0, 0])]),
+            ("best", vec![ints(&[1, 2, 3, 4]), ints(&[1, 10, 100]), ints(&[0, 0])]),
+        ];
+        for (name, args) in cases {
+            let a = run(&interpreted, name, &args);
+            let b = run(&compiled, name, &args);
+            assert_eq!(a, b, "{name}({args:?}): interpreted {a:?}, native {b:?}");
+        }
+        // the ops that use memory: each VM has its own buffer, and they must end up with the same bytes
+        let (ia, ib) = (interpreted.add_buffer("b", 32).unwrap(), compiled.add_buffer("b", 32).unwrap());
+        for (vm, buffer) in [(&interpreted, &ia), (&compiled, &ib)] {
+            unsafe { (buffer.int().unwrap() as *mut f32).copy_from([1.0f32, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0].as_ptr(), 8) };
+            let eight = descriptor(buffer, 8);
+            let four = descriptor(buffer, 4);
+            assert_eq!(run(vm, "load", &[eight.clone(), Value::Int(2)]), floats(&[3.0, 4.0, 5.0, 6.0]));
+            run(vm, "store", &[eight, floats(&[9.0, 8.0, 7.0, 6.0]), Value::Int(4)]);
+            assert_eq!(run(vm, "read", &[four.clone(), Value::Int(2), Value::Float(-1.0)]), floats(&[3.0, 4.0, -1.0, -1.0]), "padded past the end");
+            run(vm, "write", &[four, floats(&[0.5, 0.25, 0.125, 0.0625]), Value::Int(3)]);
+        }
+        let bytes = |b: &Value| unsafe { std::slice::from_raw_parts(b.int().unwrap() as *const f32, 8).to_vec() };
+        assert_eq!(bytes(&ia), bytes(&ib), "the same memory afterwards");
+        assert_eq!(bytes(&ib), [1.0, 2.0, 3.0, 0.5, 9.0, 8.0, 7.0, 6.0]);
+    }
+}
+
+mod scalable_vectors {
+    use super::*;
+    use crate::tier::{Policy, Tiering};
+    use dark_lang_dil::vm::{Value, Vm, memory::vscale};
+    use std::{sync::Arc, time::Duration};
+
+    const PROGRAM: &str = "func.func @add(%a: vector<[4]xf32>, %b: vector<[4]xf32>) -> vector<[4]xf32> attributes {\"force-jit\"} {\n %r = arith.addf %a, %b : vector<[4]xf32>\n func.return %r : vector<[4]xf32>\n}\n\
+        func.func @sum(%a: vector<[4]xi32>) -> i32 attributes {\"force-jit\"} {\n %r = vector.reduction add, %a : vector<[4]xi32> into i32\n func.return %r : i32\n}\n\
+        func.func @fused(%a: vector<[4]xf32>, %b: vector<[4]xf32>, %c: vector<[4]xf32>) -> vector<[4]xf32> attributes {\"force-jit\"} {\n %r = vector.fma %a, %b, %c : vector<[4]xf32>\n func.return %r : vector<[4]xf32>\n}\n\
+        func.func @root(%a: vector<[4]xf32>) -> vector<[4]xf32> attributes {\"force-jit\"} {\n %r = math.sqrt %a : vector<[4]xf32>\n func.return %r : vector<[4]xf32>\n}\n\
+        func.func @clamp(%a: vector<[4]xi32>, %limit: i32) -> vector<[4]xi32> attributes {\"force-jit\"} {\n %l = vector.broadcast %limit : i32 to vector<[4]xi32>\n %c = arith.cmpi slt, %a, %l : vector<[4]xi32>\n %r = arith.select %c, %a, %l : vector<[4]xi32>\n func.return %r : vector<[4]xi32>\n}\n\
+        func.func @mask(%n: index) -> vector<[4]xi1> attributes {\"force-jit\"} {\n %m = vector.create_mask %n : vector<[4]xi1>\n func.return %m : vector<[4]xi1>\n}\n\
+        func.func @scaled(%a: vector<[8]xi16>, %x: i16) -> vector<[8]xi16> attributes {\"force-jit\"} {\n %s = vector.broadcast %x : i16 to vector<[8]xi16>\n %r = arith.muli %a, %s : vector<[8]xi16>\n func.return %r : vector<[8]xi16>\n}";
+
+    #[test]
+    fn scalable_vectors_run_natively_at_the_machines_vscale() {
+        if vscale() == 1 {
+            eprintln!("no scalable vectors on this machine: skipped");
+            return;
+        }
+        let interpreted = Vm::new();
+        interpreted.add_source(PROGRAM, None).unwrap_or_else(|e| panic!("{e}"));
+        let compiled = Vm::new();
+        compiled.add_source(PROGRAM, None).unwrap();
+        let tiering = Tiering::start(compiled.runtime().clone(), PROGRAM, Policy { threshold: u32::MAX, level: 1 }).unwrap_or_else(|e| panic!("{e}"));
+        assert!(tiering.wait_idle(Duration::from_secs(120)));
+        for (name, id) in tiering.functions() {
+            assert_eq!(compiled.runtime().tier(*id), dark_lang_common::runtime::Tier::Native, "{name}: {:?}", tiering.outcome(*id));
+        }
+        let lanes = |n: usize, f: &dyn Fn(usize) -> Value| Value::Vector(Arc::new((0..n).map(f).collect()));
+        let n4 = 4 * vscale();
+        let n8 = 8 * vscale();
+        let cases: Vec<(&str, Vec<Value>)> = vec![
+            ("add", vec![lanes(n4, &|i| Value::Float(i as f64 + 0.5)), lanes(n4, &|i| Value::Float(100.0 - i as f64))]),
+            ("sum", vec![lanes(n4, &|i| Value::Int(i as i64 + 1))]),
+            ("fused", vec![lanes(n4, &|i| Value::Float(i as f64)), lanes(n4, &|_| Value::Float(2.0)), lanes(n4, &|_| Value::Float(0.5))]),
+            ("root", vec![lanes(n4, &|i| Value::Float((i * i) as f64))]),
+            ("clamp", vec![lanes(n4, &|i| Value::Int(i as i64 * 10)), Value::Int(50)]),
+            ("mask", vec![Value::Int(3)]),
+            ("scaled", vec![lanes(n8, &|i| Value::Int(i as i64 * 1000)), Value::Int(7)]),
+        ];
+        for (name, args) in cases {
+            let a = interpreted.call(name, &args).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let b = compiled.call(name, &args).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(a, b, "{name}: interpreted {a:?}, native {b:?}");
+        }
+    }
+}
+

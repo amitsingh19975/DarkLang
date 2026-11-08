@@ -14,8 +14,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use dark_lang_common::runtime::{FuncId, Runtime, Tier};
-use dark_lang_dil::parser::ir::mlir::ir_attr;
+use dark_lang_common::{index::Index as _, runtime::{FuncId, Runtime, Tier}};
+use dark_lang_dil::parser::ir::mlir::{MlirAttr, ir_attr};
 
 use crate::{build, frontend, jit, orc::OrcJit};
 
@@ -61,24 +61,79 @@ pub struct Tiering {
     functions: Vec<(String, FuncId)>,
 }
 
-/// The native side, made when the first request arrives.
+/// The native side, made when the first request arrives: the program compiled once for MLIR (the IR is read, never changed), the MLIR
+/// context, the JIT, and which functions are compiled already. Each request adds a module with the function and the functions it calls that
+/// are not compiled yet, not the whole program.
 struct Native {
     orc: Arc<OrcJit>,
+    compiled: crate::frontend::Compiled,
+    context: melior::Context,
+    done: std::collections::HashSet<String>,
+    /// Whether the program's static data is still to be put in the runtime (the first module does it).
+    first: bool,
+    level: u8,
+}
+
+/// The names of the functions `name` calls, directly or not, that are defined in the program and not in `done`; `name` too.
+fn reachable(compiled: &crate::frontend::Compiled, name: &str, done: &std::collections::HashSet<String>) -> std::collections::HashSet<String> {
+    use dark_lang_dil::parser::{ir::attr::AttrValue, passes::to_mlir::visit};
+    let module = &compiled.module;
+    let functions: HashMap<&str, dark_lang_dil::parser::ir::ids::OpId> = module
+        .block_ops(module.module_block())
+        .filter(|&op| module.op(op).sym_name.is_valid() && module.op(op).regions.iter().any(|&r| !module.region(r).blocks.is_empty()))
+        .map(|op| (module.get_ident(module.op(op).sym_name), op))
+        .collect();
+    let mut seen = std::collections::HashSet::new();
+    let mut pending = vec![name.to_owned()];
+    while let Some(next) = pending.pop() {
+        if done.contains(&next) || !seen.insert(next.clone()) {
+            continue;
+        }
+        let Some(&root) = functions.get(next.as_str()) else { continue };
+        visit(module, root, &mut |op| {
+            if module.get_string(module.op(op).name) == "func.call" {
+                if let Some(MlirAttr::Ir(AttrValue::SymbolRef(path, _))) = ir_attr(&compiled.ctx, module, op, "callee") {
+                    if let Some(callee) = path.last() {
+                        pending.push(module.get_ident(*callee).to_owned());
+                    }
+                }
+            }
+            true
+        });
+    }
+    seen.retain(|n| functions.contains_key(n.as_str()));
+    seen
+}
+
+impl Native {
+    /// Makes sure `name` is compiled, and returns the address of its boxed entry.
+    fn compile(&mut self, runtime: &Runtime, name: &str) -> Result<usize, String> {
+        if !self.done.contains(name) {
+            let closure = reachable(&self.compiled, name, &self.done);
+            let mut module = build::build_functions(&self.context, &self.compiled, Some(runtime), &closure, self.first)?;
+            self.first = false;
+            jit::lower(&self.context, &mut module)?;
+            self.orc.publish(runtime)?;
+            self.orc.add_module(&module, self.level)?;
+            self.done.extend(closure);
+        }
+        self.orc.lookup(&format!("{name}$boxed"))
+    }
 }
 
 impl Tiering {
     /// Starts tiering for the program `source`: every function it defines is declared in `runtime` (so the VM can give it an entry),
     /// and the ones marked `force-jit` are handed to the JIT now.
-    pub fn start(runtime: Arc<Runtime>, source: &str, target: Option<&str>, policy: Policy) -> Result<Tiering, String> {
-        Tiering::start_with(runtime, None, source, target, policy)
+    pub fn start(runtime: Arc<Runtime>, source: &str, policy: Policy) -> Result<Tiering, String> {
+        Tiering::start_with(runtime, None, source, policy)
     }
 
     /// [`Tiering::start`] on a JIT that something else shares: the VM's archive loader ([`crate::orc::ArchiveLoader`]) uses the same one, so
     /// native code can call the functions of a static archive the VM loaded (they are the same symbols in the same JIT), and anything else
     /// added to it (more archives, other modules) is visible to the code compiled here.
-    pub fn start_with(runtime: Arc<Runtime>, jit: Option<Arc<OrcJit>>, source: &str, target: Option<&str>, policy: Policy) -> Result<Tiering, String> {
+    pub fn start_with(runtime: Arc<Runtime>, jit: Option<Arc<OrcJit>>, source: &str, policy: Policy) -> Result<Tiering, String> {
         // the program is compiled here once to learn its functions; the worker compiles its own copy
-        let probe = frontend::compile(source, target)?;
+        let probe = frontend::compile(source)?;
         let mut functions = Vec::new();
         let mut forced = Vec::new();
         for op in probe.module.block_ops(probe.module.module_block()) {
@@ -100,11 +155,11 @@ impl Tiering {
         let (sender, receiver) = channel();
         let worker = {
             let (runtime, shared) = (runtime.clone(), shared.clone());
-            let (source, target) = (source.to_owned(), target.map(str::to_owned));
+            let source = source.to_owned();
             let names: HashMap<FuncId, String> = functions.iter().map(|(n, id)| (*id, n.clone())).collect();
             std::thread::Builder::new()
                 .name("dark-jit".into())
-                .spawn(move || worker(runtime, shared, receiver, jit, source, target, names, policy.level))
+                .spawn(move || worker(runtime, shared, receiver, jit, source, names, policy.level))
                 .map_err(|e| e.to_string())?
         };
         let tiering = Tiering {
@@ -133,10 +188,23 @@ impl Tiering {
 
     /// The VM reports a call of `id`. Returns the entry to run now. The call that reaches the threshold hands the function to the JIT.
     pub fn called(&self, id: FuncId) -> usize {
-        if self.runtime.note_call(id) + 1 == self.policy.threshold {
+        // each time the native code was given up, the next try waits for twice as many calls (up to 1024 times the threshold)
+        let wanted = self.policy.threshold.saturating_mul(1 << self.runtime.reverts(id).min(10));
+        if self.runtime.note_call(id) + 1 == wanted {
             self.request(id);
         }
         self.runtime.entry(id)
+    }
+
+    /// Gives up the native code of a function: its entry goes back to the VM, its calls are counted again, and it may be handed to the JIT
+    /// again (after more calls each time). Native code already running finishes. `false` if it was not native.
+    pub fn deoptimize(&self, id: FuncId) -> bool {
+        if !self.runtime.revert(id) {
+            return false;
+        }
+        self.requested.lock().expect("not poisoned").remove(&id);
+        self.shared.outcomes.lock().expect("not poisoned").remove(&id);
+        true
     }
 
     /// Hands a function to the JIT now (once; asking again does nothing).
@@ -190,16 +258,16 @@ impl Drop for Tiering {
     }
 }
 
-fn worker(runtime: Arc<Runtime>, shared: Arc<Shared>, requests: Receiver<FuncId>, jit: Option<Arc<OrcJit>>, source: String, target: Option<String>, names: HashMap<FuncId, String>, level: u8) {
+fn worker(runtime: Arc<Runtime>, shared: Arc<Shared>, requests: Receiver<FuncId>, jit: Option<Arc<OrcJit>>, source: String, names: HashMap<FuncId, String>, level: u8) {
     // built when the first request arrives; a failure to build fails every request the same way
     let mut native: Option<Result<Native, String>> = None;
     for id in requests {
-        let built = native.get_or_insert_with(|| build_native(&runtime, jit.clone(), &source, target.as_deref(), level));
+        let built = native.get_or_insert_with(|| build_native(jit.clone(), &source, level));
         let outcome = match built {
             Err(why) => Outcome::Failed(why.clone()),
             Ok(native) => match names.get(&id) {
                 None => Outcome::Failed("not a function of the program".into()),
-                Some(name) => native.orc.lookup(&format!("{name}$boxed")).map(|address| {
+                Some(name) => native.compile(&runtime, name).map(|address| {
                     // patch the entry only if nobody changed it since we looked
                     let seen = runtime.entry(id);
                     if runtime.patch_entry(id, seen, address) { Outcome::Native } else { Outcome::Failed("the entry changed while compiling".into()) }
@@ -210,19 +278,15 @@ fn worker(runtime: Arc<Runtime>, shared: Arc<Shared>, requests: Receiver<FuncId>
     }
 }
 
-fn build_native(runtime: &Runtime, jit: Option<Arc<OrcJit>>, source: &str, target: Option<&str>, level: u8) -> Result<Native, String> {
-    let compiled = frontend::compile(source, target)?;
-    let context = jit::context();
-    let mut module = build::build_with(&context, &compiled, Some(runtime))?;
-    jit::lower(&context, &mut module)?;
+fn build_native(jit: Option<Arc<OrcJit>>, source: &str, level: u8) -> Result<Native, String> {
+    let compiled = frontend::compile(source)?;
     let orc = match jit {
         Some(shared) => shared,
         None => Arc::new(OrcJit::new()?),
     };
-    orc.publish(runtime)?;
-    orc.add_module(&module, level)?;
-    // `orc` owns the translated code now; the MLIR module and context can go
-    Ok(Native { orc })
+    // soft-float and wide integer routines for code that needs them; an install without the archive just lacks them
+    let _ = orc.add_builtins();
+    Ok(Native { orc, compiled, context: jit::context(), done: Default::default(), first: true, level })
 }
 
 /// Whether a function runs natively now.

@@ -49,8 +49,17 @@ impl Compiled {
     }
 }
 
-/// Compiles `src` for `target` (a triple, or the host when `None`); the diagnostics are the error.
-pub fn compile(src: &str, target: Option<&str>) -> Result<Compiled, String> {
+/// Compiles `src` for the machine it runs on (the JIT is native: no triple to name); the diagnostics are the error.
+pub fn compile(src: &str) -> Result<Compiled, String> {
+    compile_with(src, None)
+}
+
+/// [`compile`] for another machine (a triple), to look at the IR it gets there: JIT code only runs on the machine it is built for.
+pub fn compile_for(src: &str, triple: &str) -> Result<Compiled, String> {
+    compile_with(src, Some(triple))
+}
+
+fn compile_with(src: &str, target: Option<&str>) -> Result<Compiled, String> {
     let capture = StringConsumer::new();
     let consumer: Arc<dyn Consumer> = capture.clone();
     let store = Arc::new(SharedValueStores::new());
@@ -88,8 +97,8 @@ pub struct Both<'c> {
 }
 
 /// Source through the checks, then MLIR first and the VM lowering second, with no copy of the IR in between.
-pub fn compile_both<'c>(context: &'c melior::Context, src: &str, target: Option<&str>) -> Result<Both<'c>, String> {
-    let mut vm = compile(src, target)?;
+pub fn compile_both<'c>(context: &'c melior::Context, src: &str) -> Result<Both<'c>, String> {
+    let mut vm = compile(src)?;
     let mlir = crate::build::build(context, &vm)?;
     vm.lower_for_vm()?;
     Ok(Both { mlir, vm })

@@ -110,6 +110,56 @@ unsafe fn apply_facts(context: LLVMContextRef, ir: LLVMModuleRef, facts: &[Facts
     }
 }
 
+/// On a machine whose scalable vectors are SME's streaming mode (Apple's: SME without SVE), a function that has a scalable vector type anywhere must
+/// run in streaming mode: LLVM's `aarch64_pstate_sm_body` makes it switch (`smstart` on entry, `smstop` on exit) with a non-streaming interface, so
+/// callers need not know; the function is also allowed the SME and SVE instructions.
+unsafe fn mark_streaming(context: LLVMContextRef, ir: LLVMModuleRef) {
+    use llvm_sys::core::{
+        LLVMAddAttributeAtIndex, LLVMCountParams, LLVMCreateStringAttribute, LLVMGetFirstBasicBlock, LLVMGetFirstFunction, LLVMGetFirstInstruction,
+        LLVMGetNextBasicBlock, LLVMGetNextFunction, LLVMGetNextInstruction, LLVMGetNumOperands, LLVMGetOperand, LLVMGetParam, LLVMGetReturnType, LLVMGetTypeKind, LLVMTypeOf, LLVMGlobalGetValueType,
+    };
+    use llvm_sys::LLVMTypeKind::LLVMScalableVectorTypeKind;
+    if !dark_lang_dil::vm::memory::streaming_sve() {
+        return;
+    }
+    let scalable = |t: llvm_sys::prelude::LLVMTypeRef| unsafe { LLVMGetTypeKind(t) == LLVMScalableVectorTypeKind };
+    let mut function = unsafe { LLVMGetFirstFunction(ir) };
+    while !function.is_null() {
+        let mut found = false;
+        unsafe {
+            let function_type = LLVMGlobalGetValueType(function);
+            found |= scalable(LLVMGetReturnType(function_type));
+            for i in 0..LLVMCountParams(function) {
+                found |= scalable(LLVMTypeOf(LLVMGetParam(function, i)));
+            }
+            let mut block = LLVMGetFirstBasicBlock(function);
+            while !block.is_null() && !found {
+                let mut instruction = LLVMGetFirstInstruction(block);
+                while !instruction.is_null() && !found {
+                    found |= scalable(LLVMTypeOf(instruction));
+                    for k in 0..LLVMGetNumOperands(instruction).max(0) as u32 {
+                        found |= scalable(LLVMTypeOf(LLVMGetOperand(instruction, k)));
+                    }
+                    instruction = LLVMGetNextInstruction(instruction);
+                }
+                block = LLVMGetNextBasicBlock(block);
+            }
+            if found {
+                // (a string attribute, written `"aarch64_pstate_sm_body"` in IR)
+                let name = "aarch64_pstate_sm_body";
+                LLVMAddAttributeAtIndex(function, llvm_sys::LLVMAttributeFunctionIndex, LLVMCreateStringAttribute(context, name.as_ptr() as *const c_char, name.len() as u32, std::ptr::null(), 0));
+                let (key, value) = ("target-features", "+sme,+sve,+sve2,+neon,+fp-armv8");
+                LLVMAddAttributeAtIndex(
+                    function,
+                    llvm_sys::LLVMAttributeFunctionIndex,
+                    LLVMCreateStringAttribute(context, key.as_ptr() as *const c_char, key.len() as u32, value.as_ptr() as *const c_char, value.len() as u32),
+                );
+            }
+        }
+        function = unsafe { LLVMGetNextFunction(function) };
+    }
+}
+
 /// Translates `module` (in the `llvm` dialect) to LLVM IR in a context of its own, with the facts of its functions on them.
 fn translate(module: &Module) -> Result<(LLVMContextRef, LLVMModuleRef), String> {
     unsafe {
@@ -120,6 +170,7 @@ fn translate(module: &Module) -> Result<(LLVMContextRef, LLVMModuleRef), String>
             return Err("MLIR could not translate the module to LLVM IR (is every op in the llvm dialect?)".into());
         }
         apply_facts(context, ir, &facts_of(module));
+        mark_streaming(context, ir);
         Ok((context, ir))
     }
 }
@@ -167,6 +218,26 @@ pub fn find_orc_runtime() -> Option<String> {
             for file in std::fs::read_dir(os.path()).ok()?.flatten() {
                 let name = file.file_name().to_string_lossy().into_owned();
                 if name.contains("orc") && name.ends_with(".a") && !name.contains("iossim") {
+                    return Some(file.path().to_string_lossy().into_owned());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// The compiler runtime archive of the LLVM install (`libclang_rt.osx.a`, `libclang_rt.builtins-<arch>.a`): the soft-float and integer routines
+/// (`__addtf3` for `f128`, `__multi3`, ...) that generated code calls when the hardware has no instruction. `DARK_BUILTINS` overrides.
+pub fn find_builtins() -> Option<String> {
+    if let Ok(path) = std::env::var("DARK_BUILTINS") {
+        return Some(path);
+    }
+    let prefix = std::env::var("LLVM_SYS_221_PREFIX").unwrap_or_else(|_| "/opt/homebrew/opt/llvm".into());
+    for version in std::fs::read_dir(format!("{prefix}/lib/clang")).ok()?.flatten() {
+        for os in std::fs::read_dir(version.path().join("lib")).ok()?.flatten() {
+            for file in std::fs::read_dir(os.path()).ok()?.flatten() {
+                let name = file.file_name().to_string_lossy().into_owned();
+                if name.ends_with(".a") && (name == "libclang_rt.osx.a" || name.starts_with("libclang_rt.builtins")) {
                     return Some(file.path().to_string_lossy().into_owned());
                 }
             }
@@ -307,8 +378,17 @@ impl OrcJit {
     /// bytes and the same cells. Call it before adding a module that refers to symbols added since the last call; symbols
     /// already published are skipped. Returns how many were defined now.
     pub fn publish(&self, runtime: &dark_lang_common::runtime::Runtime) -> Result<usize, String> {
+        self.define_all(&runtime.exports())
+    }
+
+    /// Defines one symbol (`name` at `address`) for the code this JIT compiles; a name already defined is left as it is.
+    pub fn define(&self, name: &str, address: usize) -> Result<(), String> {
+        self.define_all(&[dark_lang_common::runtime::Export { name: name.to_owned(), address }]).map(|_| ())
+    }
+
+    fn define_all(&self, exports: &[dark_lang_common::runtime::Export]) -> Result<usize, String> {
         let mut done = self.published.lock().map_err(|_| "poisoned".to_owned())?;
-        let fresh: Vec<_> = runtime.exports().into_iter().filter(|e| !done.contains(&e.name)).collect();
+        let fresh: Vec<_> = exports.iter().filter(|e| !done.contains(&e.name)).collect();
         if fresh.is_empty() {
             return Ok(0);
         }
@@ -347,6 +427,21 @@ impl OrcJit {
     /// Whether this JIT runs initializers.
     pub fn has_platform(&self) -> bool {
         self.platform
+    }
+
+    /// Makes the compiler runtime's routines ([`find_builtins`]) resolvable, for code that uses `f128` or other types the hardware lacks, and
+    /// defines our own binary128 routines (`softfloat`) when the runtime does not have them.
+    pub fn add_builtins(&self) -> Result<(), String> {
+        let archive = find_builtins().map(|path| self.add_archive(&path));
+        // an install (or a target, like Apple's arm64) whose runtime has no binary128 routines gets ours
+        let need_quad = self.lookup("__addtf3").is_err();
+        for (name, address) in crate::softfloat::routines() {
+            // the binary128 routines only when the runtime lacks them; the helpers of the emulated floats are ours alone
+            if need_quad || name.starts_with("__dark_") || name.starts_with("print") {
+                self.define(&name, address)?;
+            }
+        }
+        archive.unwrap_or(Ok(()))
     }
 
     /// Makes the symbols of a static archive (or object file) resolvable: ORC's JIT linker loads the members a symbol needs when it is looked up,
@@ -410,5 +505,9 @@ impl dark_lang_dil::vm::library::ObjectLoader for ArchiveLoader {
         // the member that defines the symbol is loaded now: run its static constructors (and those of the members it pulled in)
         self.jit.initialize().map_err(|e| format!("{path}: initializers: {e}"))?;
         Ok(address)
+    }
+
+    fn define(&self, name: &str, address: usize) -> Result<(), String> {
+        self.jit.define(name, address)
     }
 }

@@ -1,6 +1,9 @@
 // The part of ORC that LLVM's C API does not have: an LLJIT with a platform (so the initializers of loaded objects and archives can run),
 // and `LLJIT::initialize`. Errors come back as malloc'd messages (null on success); free them with `free`.
 
+#include "mlir/CAPI/IR.h"
+#include "mlir/Dialect/Vector/IR/VectorOps.h"
+#include "mlir/IR/BuiltinTypes.h"
 #include "llvm/ExecutionEngine/Orc/Core.h"
 #include "llvm/ExecutionEngine/Orc/ExecutorProcessControl.h"
 #include "llvm/ExecutionEngine/Orc/LLJIT.h"
@@ -60,5 +63,22 @@ char *dark_lljit_deinitialize(void *jit) {
   auto *j = reinterpret_cast<LLJIT *>(jit);
   if (auto e = j->deinitialize(j->getMainJITDylib())) return message(std::move(e));
   return nullptr;
+}
+
+// MLIR's C API has no constructors for the builtin `f80` and `f128` types; the C++ ones are two calls.
+MlirType dark_mlir_f80(MlirContext context) { return wrap(mlir::Float80Type::get(unwrap(context))); }
+MlirType dark_mlir_f128(MlirContext context) { return wrap(mlir::Float128Type::get(unwrap(context))); }
+
+// The attributes of the `vector` dialect that MLIR's C API cannot make: a combining kind and an iterator type, by name (a null attribute for a name
+// that is not one).
+MlirAttribute dark_mlir_vector_kind(MlirContext context, const char *name) {
+  auto kind = mlir::vector::symbolizeCombiningKind(name);
+  if (!kind) return MlirAttribute{nullptr};
+  return wrap(mlir::vector::CombiningKindAttr::get(unwrap(context), *kind));
+}
+MlirAttribute dark_mlir_iterator_type(MlirContext context, const char *name) {
+  auto kind = mlir::vector::symbolizeIteratorType(name);
+  if (!kind) return MlirAttribute{nullptr};
+  return wrap(mlir::vector::IteratorTypeAttr::get(unwrap(context), *kind));
 }
 }

@@ -61,6 +61,8 @@ impl<'c, 'b> Emitter<'c, 'b> {
 
 fn float_type<'c>(ctx: &'c Context, kind: Kind) -> Type<'c> {
     match kind {
+        Kind::F80 => crate::build::float80(ctx),
+        Kind::F128 => crate::build::float128(ctx),
         Kind::F16 => Type::float16(ctx),
         Kind::BF16 => Type::bfloat16(ctx),
         Kind::F32 => Type::float32(ctx),
@@ -73,10 +75,70 @@ fn bits(kind: Kind) -> u32 {
     match kind {
         Kind::Int { bits, .. } => bits,
         Kind::F16 | Kind::BF16 => 16,
+        Kind::Memref { .. } | Kind::Vector { .. } => 64,
         Kind::F32 => 32,
+        Kind::F80 => 80,
+        Kind::F128 | Kind::PpcF128 => 128,
         Kind::F64 | Kind::Ptr => 64,
         Kind::Void => 0,
     }
+}
+
+/// The element type and rank of a vector type.
+fn vector_parts<'c>(ty: Type<'c>) -> (Type<'c>, i64) {
+    // SAFETY: `ty` is a vector type (the signature said so)
+    unsafe { (Type::from_raw(mlir_sys::mlirShapedTypeGetElementType(ty.to_raw())), mlir_sys::mlirShapedTypeGetRank(ty.to_raw())) }
+}
+
+/// The one-dimensional vector of `lanes` lanes of `elem`; when `scalable`, `lanes` is what the machine's `vscale` makes of `lanes / vscale`.
+fn flat_vector<'c>(elem: Type<'c>, lanes: u32, scalable: bool) -> Type<'c> {
+    if scalable {
+        let shape = [(lanes as usize / dark_lang_dil::vm::memory::vscale()) as i64];
+        let flags = [true];
+        // SAFETY: a plain constructor over a valid element type
+        return unsafe { Type::from_raw(mlir_sys::mlirVectorTypeGetScalable(1, shape.as_ptr(), flags.as_ptr(), elem.to_raw())) };
+    }
+    let shape = [lanes as i64];
+    // SAFETY: a plain constructor over a valid element type
+    unsafe { Type::from_raw(mlir_sys::mlirVectorTypeGet(1, shape.as_ptr(), elem.to_raw())) }
+}
+
+/// Whether a vector type is scalable.
+fn is_scalable(ty: Type<'_>) -> bool {
+    // SAFETY: `ty` is a vector type
+    unsafe { mlir_sys::mlirVectorTypeIsScalable(ty.to_raw()) }
+}
+
+/// Declares a helper of `dark_lang_dil::vm::emu` (`func.func private @__dark_f80_add(i128, i128) -> i128`): the module calls it, the JIT defines it
+/// (`OrcJit::add_builtins`).
+pub(crate) fn declare_helper<'c>(ctx: &'c Context, module_body: &BlockRef<'c, '_>, name: &str) -> Result<(), String> {
+    use dark_lang_dil::vm::emu::{HelperType, signature};
+    let (parameters, result) = signature(name).ok_or_else(|| format!("`{name}` is not a helper"))?;
+    let location = Location::unknown(ctx);
+    let of = |t: HelperType| -> Type<'c> {
+        match t {
+            HelperType::I128 => IntegerType::new(ctx, 128).into(),
+            HelperType::I64 => IntegerType::new(ctx, 64).into(),
+            HelperType::I32 => IntegerType::new(ctx, 32).into(),
+            HelperType::F64 => Type::float64(ctx),
+            HelperType::Ptr => llvm_type::pointer(ctx, 0),
+            HelperType::Void => unreachable!("no value is void"),
+        }
+    };
+    let inputs: Vec<Type> = parameters.iter().map(|t| of(*t)).collect();
+    let results: Vec<Type> = if result == HelperType::Void { Vec::new() } else { vec![of(result)] };
+    let function_type = FunctionType::new(ctx, &inputs, &results);
+    let function = OperationBuilder::new("func.func", location)
+        .add_attributes(&[
+            (Identifier::new(ctx, "sym_name"), StringAttribute::new(ctx, name).into()),
+            (Identifier::new(ctx, "function_type"), TypeAttribute::new(function_type.into()).into()),
+            (Identifier::new(ctx, "sym_visibility"), StringAttribute::new(ctx, "private").into()),
+        ])
+        .add_regions([Region::new()])
+        .build()
+        .map_err(|e| format!("{name}: {e}"))?;
+    module_body.append_operation(function);
+    Ok(())
 }
 
 /// Adds `@{name}$boxed` for the function `name` with these parameter and result kinds, and the MLIR types the function itself has.
@@ -96,11 +158,59 @@ pub(crate) fn add_wrapper<'c>(ctx: &'c Context, module_body: &BlockRef<'c, '_>, 
             let n = bits(*kind);
             let value = match kind {
                 Kind::Int { bits: 128, .. } => raw,
+                Kind::Int { bits, .. } if *bits > 128 => {
+                    // too wide for a slot: the slot points at the words
+                    let address = e.value("llvm.trunc", &[raw], e.int(64), vec![])?;
+                    let buffer = e.value("llvm.inttoptr", &[address], ptr, vec![])?;
+                    e.value("llvm.load", &[buffer], e.int(*bits), vec![("alignment", e.i64_attr(8))])?
+                }
+                Kind::Int { bits, .. } if *bits > 64 => e.value("llvm.trunc", &[raw], e.int(*bits), vec![])?,
                 Kind::Int { .. } => {
                     let narrow = e.value("llvm.trunc", &[raw], e.int(n), vec![])?;
                     if ty.is_index() { e.value("arith.index_cast", &[narrow], *ty, vec![])? } else { narrow }
                 }
-                Kind::F16 | Kind::BF16 | Kind::F32 | Kind::F64 => {
+                Kind::Vector { elem, lanes } => {
+                    // the slot points at the lanes, laid out as in memory; they are read in the integer type of their storage and turned back
+                    let address = e.value("llvm.trunc", &[raw], e.int(64), vec![])?;
+                    let buffer = e.value("llvm.inttoptr", &[address], ptr, vec![])?;
+                    let (element, rank) = vector_parts(*ty);
+                    let storage_elem = if element.is_index() {
+                        e.int(64)
+                    } else if let dark_lang_dil::vm::ffi::Scalar::Int { .. } = elem {
+                        e.int((elem.bytes() * 8) as u32)
+                    } else {
+                        element
+                    };
+                    let scalable = is_scalable(*ty);
+                    let stored = flat_vector(storage_elem, *lanes, scalable);
+                    let mut current = e.value("llvm.load", &[buffer], stored, vec![("alignment", e.i64_attr(1))])?;
+                    let flat = flat_vector(element, *lanes, scalable);
+                    if element.is_index() {
+                        current = e.value("arith.index_cast", &[current], flat, vec![])?;
+                    } else if storage_elem != element {
+                        current = e.value("arith.trunci", &[current], flat, vec![])?;
+                    }
+                    if rank > 1 { e.value("vector.shape_cast", &[current], *ty, vec![])? } else { current }
+                }
+                Kind::Memref { rank } => {
+                    // the slot points at the descriptor; MLIR's own descriptor struct is loaded from it and cast to the memref it stands for
+                    // (the conversion to `llvm` casts it back, and the pair cancels)
+                    let address = e.value("llvm.trunc", &[raw], e.int(64), vec![])?;
+                    let buffer = e.value("llvm.inttoptr", &[address], ptr, vec![])?;
+                    let (word, array) = (e.int(64), |n| llvm_type::array(e.int(64), n));
+                    let mut fields = vec![ptr, ptr, word];
+                    if *rank > 0 {
+                        fields.push(array(*rank as u32));
+                        fields.push(array(*rank as u32));
+                    }
+                    let descriptor = llvm_type::r#struct(ctx, &fields, false);
+                    let loaded = e.value("llvm.load", &[buffer], descriptor, vec![("alignment", e.i64_attr(8))])?;
+                    e.value("builtin.unrealized_conversion_cast", &[loaded], *ty, vec![])?
+                }
+                // an emulated f80 is the i128 of its bits
+                Kind::F80 | Kind::PpcF128 if ty.is_integer() => raw,
+                Kind::F128 => e.value("llvm.bitcast", &[raw], float_type(ctx, *kind), vec![])?,
+                Kind::F16 | Kind::BF16 | Kind::F32 | Kind::F64 | Kind::F80 => {
                     let narrow = e.value("llvm.trunc", &[raw], e.int(n), vec![])?;
                     e.value("llvm.bitcast", &[narrow], float_type(ctx, *kind), vec![])?
                 }
@@ -108,20 +218,35 @@ pub(crate) fn add_wrapper<'c>(ctx: &'c Context, module_body: &BlockRef<'c, '_>, 
                     let narrow = e.value("llvm.trunc", &[raw], e.int(64), vec![])?;
                     e.value("llvm.inttoptr", &[narrow], ptr, vec![])?
                 }
+                Kind::PpcF128 => return Err("MLIR has no ppc_fp128 type".into()),
                 Kind::Void => return Err("a void parameter".into()),
             };
             values.push(value);
         }
         let results: Vec<Type> = ret.iter().map(|(_, t)| *t).collect();
         let call = e.op("func.call", &values, &results, vec![("callee", FlatSymbolRefAttribute::new(ctx, name).into())])?;
+        if let (Some((Kind::Int { bits, .. }, _)), Some(result)) = (ret, call) {
+            if bits > 128 {
+                // the caller put the address of room for the words in the result slot
+                let slot_value = e.value("llvm.load", &[e.slot(out, 0)?], i128t, vec![("alignment", e.i64_attr(16))])?;
+                let address = e.value("llvm.trunc", &[slot_value], e.int(64), vec![])?;
+                let buffer = e.value("llvm.inttoptr", &[address], ptr, vec![])?;
+                e.op("llvm.store", &[result, buffer], &[], vec![("alignment", e.i64_attr(8))])?;
+            }
+        }
         if let (Some((kind, ty)), Some(result)) = (ret, call) {
             let bits_value = match kind {
+                // (a result wider than 128 bits was stored through its buffer above)
+                Kind::Int { bits, .. } if bits > 128 => result,
                 Kind::Int { bits: 128, .. } => result,
+                Kind::Int { bits, .. } if bits > 64 => e.value("llvm.zext", &[result], i128t, vec![])?,
                 Kind::Int { .. } => {
                     let int = if ty.is_index() { e.value("arith.index_cast", &[result], e.int(64), vec![])? } else { result };
                     e.value("llvm.zext", &[int], i128t, vec![])?
                 }
-                Kind::F16 | Kind::BF16 | Kind::F32 | Kind::F64 => {
+                Kind::F80 | Kind::PpcF128 if ty.is_integer() => result,
+                Kind::F128 => e.value("llvm.bitcast", &[result], i128t, vec![])?,
+                Kind::F16 | Kind::BF16 | Kind::F32 | Kind::F64 | Kind::F80 => {
                     let int = e.value("llvm.bitcast", &[result], e.int(bits(kind)), vec![])?;
                     e.value("llvm.zext", &[int], i128t, vec![])?
                 }
@@ -129,10 +254,48 @@ pub(crate) fn add_wrapper<'c>(ctx: &'c Context, module_body: &BlockRef<'c, '_>, 
                     let int = e.value("llvm.ptrtoint", &[result], e.int(64), vec![])?;
                     e.value("llvm.zext", &[int], i128t, vec![])?
                 }
+                Kind::PpcF128 => return Err("MLIR has no ppc_fp128 type".into()),
+                Kind::Vector { elem, lanes } => {
+                    // the caller put the address of room for the lanes in the result slot
+                    let (element, rank) = vector_parts(ty);
+                    let scalable = is_scalable(ty);
+                    let mut current = if rank > 1 { e.value("vector.shape_cast", &[result], flat_vector(element, lanes, scalable), vec![])? } else { result };
+                    if element.is_index() {
+                        current = e.value("arith.index_cast", &[current], flat_vector(e.int(64), lanes, scalable), vec![])?;
+                    } else if let dark_lang_dil::vm::ffi::Scalar::Int { bits, .. } = elem {
+                        let storage = (elem.bytes() * 8) as u32;
+                        if storage != bits {
+                            current = e.value("arith.extui", &[current], flat_vector(e.int(storage), lanes, scalable), vec![])?;
+                        }
+                    }
+                    let slot_value = e.value("llvm.load", &[e.slot(out, 0)?], i128t, vec![("alignment", e.i64_attr(16))])?;
+                    let address = e.value("llvm.trunc", &[slot_value], e.int(64), vec![])?;
+                    let buffer = e.value("llvm.inttoptr", &[address], ptr, vec![])?;
+                    e.op("llvm.store", &[current, buffer], &[], vec![("alignment", e.i64_attr(1))])?;
+                    result
+                }
+                Kind::Memref { rank } => {
+                    // the caller put the address of room for the descriptor in the result slot: MLIR's descriptor struct goes there
+                    let word = e.int(64);
+                    let mut fields = vec![ptr, ptr, word];
+                    if rank > 0 {
+                        fields.push(llvm_type::array(word, rank as u32));
+                        fields.push(llvm_type::array(word, rank as u32));
+                    }
+                    let descriptor = llvm_type::r#struct(ctx, &fields, false);
+                    let as_struct = e.value("builtin.unrealized_conversion_cast", &[result], descriptor, vec![])?;
+                    let slot_value = e.value("llvm.load", &[e.slot(out, 0)?], i128t, vec![("alignment", e.i64_attr(16))])?;
+                    let address = e.value("llvm.trunc", &[slot_value], e.int(64), vec![])?;
+                    let buffer = e.value("llvm.inttoptr", &[address], ptr, vec![])?;
+                    e.op("llvm.store", &[as_struct, buffer], &[], vec![("alignment", e.i64_attr(8))])?;
+                    result
+                }
                 Kind::Void => return Err("a void result".into()),
             };
-            let target = e.slot(out, 0)?;
-            e.op("llvm.store", &[bits_value, target], &[], vec![("alignment", e.i64_attr(16))])?;
+            if !matches!(kind, Kind::Int { bits, .. } if bits > 128) && !matches!(kind, Kind::Memref { .. } | Kind::Vector { .. }) {
+                let target = e.slot(out, 0)?;
+                e.op("llvm.store", &[bits_value, target], &[], vec![("alignment", e.i64_attr(16))])?;
+            }
         }
         e.op("func.return", &[], &[], vec![])?;
     }

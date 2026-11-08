@@ -54,10 +54,62 @@ pub fn build<'c>(context: &'c Context, compiled: &Compiled) -> Result<Module<'c>
     build_with(context, compiled, None)
 }
 
+unsafe extern "C" {
+    // `shim/lljit.cpp`: the builtin types MLIR's C API cannot make
+    fn dark_mlir_f80(context: mlir_sys::MlirContext) -> mlir_sys::MlirType;
+    fn dark_mlir_f128(context: mlir_sys::MlirContext) -> mlir_sys::MlirType;
+    fn dark_mlir_vector_kind(context: mlir_sys::MlirContext, name: *const std::ffi::c_char) -> mlir_sys::MlirAttribute;
+    fn dark_mlir_iterator_type(context: mlir_sys::MlirContext, name: *const std::ffi::c_char) -> mlir_sys::MlirAttribute;
+}
+
+/// The builtin `f80` type.
+pub(crate) fn float80(ctx: &Context) -> Type<'_> {
+    // SAFETY: a type of this context, made by MLIR's own constructor
+    unsafe { Type::from_raw(dark_mlir_f80(ctx.to_raw())) }
+}
+
+/// The builtin `f128` type.
+pub(crate) fn float128(ctx: &Context) -> Type<'_> {
+    // SAFETY: as above
+    unsafe { Type::from_raw(dark_mlir_f128(ctx.to_raw())) }
+}
+
 /// [`build`], and the static data the program defines (`ptr.global`, what `memref.global` lowers to) goes into the shared `runtime`:
 /// the module only declares those symbols, [`crate::orc::OrcJit::publish`] makes them resolve to the runtime's bytes.
 pub fn build_with<'c>(context: &'c Context, compiled: &Compiled, runtime: Option<&dark_lang_common::runtime::Runtime>) -> Result<Module<'c>, String> {
+    build_impl(context, compiled, runtime, None, true)
+}
+
+/// A module with only the functions in `only` defined (and their `f$boxed` entries); every other function of the program is declared, so a
+/// call to one compiled earlier in the same JIT resolves to it. The static data is declared in every module and put in the runtime when
+/// `register_data` (once per program). This is how the tiering thread compiles a function and what it calls, not the whole program.
+pub fn build_functions<'c>(
+    context: &'c Context,
+    compiled: &Compiled,
+    runtime: Option<&dark_lang_common::runtime::Runtime>,
+    only: &std::collections::HashSet<String>,
+    register_data: bool,
+) -> Result<Module<'c>, String> {
+    build_impl(context, compiled, runtime, Some(only), register_data)
+}
+
+fn build_impl<'c>(
+    context: &'c Context,
+    compiled: &Compiled,
+    runtime: Option<&dark_lang_common::runtime::Runtime>,
+    only: Option<&std::collections::HashSet<String>>,
+    register_data: bool,
+) -> Result<Module<'c>, String> {
+    // a function the program defines, and whether this module defines it
+    let is_function = |op: OpId| {
+        let data = compiled.module.op(op);
+        data.sym_name.is_valid()
+            && data.regions.iter().any(|&r| !compiled.module.region(r).blocks.is_empty())
+            && ir_attr(&compiled.ctx, &compiled.module, op, "function_type").is_some()
+    };
+    let wanted = |op: OpId| only.is_none_or(|set| set.contains(compiled.module.get_ident(compiled.module.op(op).sym_name)));
     let mut defined = Vec::new();
+    let mut helpers = std::collections::BTreeSet::new();
     let location = Location::unknown(context);
     let mut module = Module::new(location);
     {
@@ -74,12 +126,23 @@ pub fn build_with<'c>(context: &'c Context, compiled: &Compiled, runtime: Option
     let mut main = Builder::new(context, &compiled.module, &compiled.ctx);
     for op in compiled.module.block_ops(compiled.module.module_block()).collect::<Vec<_>>() {
         main.reset();
+        if is_function(op) && !wanted(op) {
+            // defined by a module added earlier: only declared here
+            main.declare_only = true;
+            let placed = main.place(op, &body);
+            main.declare_only = false;
+            if let Err(e) = placed {
+                errors.push(e);
+            }
+            continue;
+        }
         if leftovers(&compiled.ctx, &compiled.module, op).is_empty() {
             // built from the IR as it is
             if let Err(e) = main.place(op, &body) {
                 errors.push(e);
             }
             defined.append(&mut main.data);
+            helpers.extend(main.helpers.drain(..));
         } else {
             // the ops with no MLIR form are lowered the normal way on a copy of the function; the IR is not touched
             match fallback_copy(&compiled.ctx, &compiled.module, op) {
@@ -89,16 +152,23 @@ pub fn build_with<'c>(context: &'c Context, compiled: &Compiled, runtime: Option
                         errors.push(e);
                     }
                     defined.append(&mut copy.data);
+                    helpers.extend(copy.helpers.drain(..));
                 }
                 Err(report) => errors.push(report),
             }
+        }
+    }
+    // the helpers the converted ops call (emulated floats)
+    for helper in &helpers {
+        if let Err(e) = crate::boxed::declare_helper(context, &body, helper) {
+            errors.push(e);
         }
     }
     // every function whose signature is scalars and pointers gets the boxed entry its cell is patched to (`crate::boxed`)
     main.reset();
     for op in compiled.module.block_ops(compiled.module.module_block()).collect::<Vec<_>>() {
         let data = compiled.module.op(op);
-        let defined = data.sym_name.is_valid() && data.regions.iter().any(|&r| !compiled.module.region(r).blocks.is_empty());
+        let defined = is_function(op) && wanted(op);
         let Some(MlirAttr::Ir(AttrValue::Type(function_type, _))) = ir_attr(&compiled.ctx, &compiled.module, op, "function_type").filter(|_| defined) else { continue };
         let (Ok(sig), Some(DilType::Func(types))) = (Signature::of(&compiled.ctx, function_type, false), compiled.ctx.get_type(function_type.base()).cloned()) else { continue };
         let params: Result<Vec<_>, String> = sig.params.iter().zip(&types.inputs).map(|(k, t)| Ok((*k, main.ty(*t)?))).collect();
@@ -121,7 +191,7 @@ pub fn build_with<'c>(context: &'c Context, compiled: &Compiled, runtime: Option
     if !module.as_operation().verify() {
         return Err("MLIR rejected the module it was built (see its diagnostics)".into());
     }
-    if let Some(runtime) = runtime {
+    if let Some(runtime) = runtime.filter(|_| register_data) {
         for d in &defined {
             if d.constant {
                 runtime.add_data(&d.name, &d.bytes, d.align)?;
@@ -143,6 +213,10 @@ struct Builder<'c, 'm> {
     dialects: HashMap<dark_lang_dil::parser::ir::dialect::reg::DialectId, Option<dark_lang_dil::parser::ir::dialect::reg::ArcDialect>>,
     values: HashMap<ValueId, MlirValue>,
     blocks: HashMap<BlockId, MlirBlock>,
+    /// Build the next op as a declaration (no body): a function defined by a module added earlier.
+    declare_only: bool,
+    /// The helpers the converted ops call (`vm::emu`), to be declared.
+    helpers: Vec<String>,
     /// The static data the converted ops defined (for the shared runtime).
     data: Vec<dark_lang_dil::parser::ir::mlir::MlirData>,
 }
@@ -151,7 +225,7 @@ type Fix<'c> = Vec<(String, Attribute<'c>)>;
 
 impl<'c, 'm> Builder<'c, 'm> {
     fn new(ctx: &'c Context, ours: &'m DilModule, dil: &'m DilContext) -> Self {
-        Self { ctx, ours, dil, types: MlirTypes::new(dil, ours), dialects: HashMap::new(), values: HashMap::new(), blocks: HashMap::new(), data: Vec::new() }
+        Self { ctx, ours, dil, types: MlirTypes::new(dil, ours), dialects: HashMap::new(), values: HashMap::new(), blocks: HashMap::new(), declare_only: false, helpers: Vec::new(), data: Vec::new() }
     }
 
     /// Forgets the values and blocks of the op built last (functions are isolated: nothing is shared).
@@ -189,6 +263,8 @@ impl<'c, 'm> Builder<'c, 'm> {
             DilType::Float(FloatKind::BF16) => Type::bfloat16(self.ctx),
             DilType::Float(FloatKind::F32) => Type::float32(self.ctx),
             DilType::Float(FloatKind::F64) => Type::float64(self.ctx),
+            DilType::Float(FloatKind::F80) => float80(self.ctx),
+            DilType::Float(FloatKind::F128) => float128(self.ctx),
             DilType::Float(other) => return Err(format!("the type {} (MLIR's C API has no constructor for it)", other.name())),
             DilType::Index => Type::index(self.ctx),
             DilType::Func(sig) => {
@@ -234,6 +310,10 @@ impl<'c, 'm> Builder<'c, 'm> {
                     let fields = self.dil.extension::<LlvmTypes>().fields(payload.to_u32s().0 as usize).ok_or("a struct type that is not there")?;
                     let types = fields.iter().map(|f| self.ty(*f)).collect::<Result<Vec<_>, _>>()?;
                     llvm_type::r#struct(self.ctx, &types, false)
+                }
+                "llvm.array" => {
+                    let (elem, len) = self.dil.extension::<LlvmTypes>().array(payload.to_u32s().0 as usize).ok_or("an array type that is not there")?;
+                    llvm_type::array(self.ty(elem)?, len)
                 }
                 other => return Err(format!("the dialect type !{other}")),
             },
@@ -403,6 +483,24 @@ impl<'c, 'm> Builder<'c, 'm> {
             MlirAttr::DenseI64(values) => DenseI64ArrayAttribute::new(self.ctx, values).into(),
             MlirAttr::AffineMap(id) => self.affine_map_by_id(*id),
             MlirAttr::Symbol(name) => FlatSymbolRefAttribute::new(self.ctx, name).into(),
+            MlirAttr::VectorKind(name) | MlirAttr::IteratorType(name) => {
+                let text = std::ffi::CString::new(name.as_str()).map_err(|_| "a name with a NUL".to_owned())?;
+                // SAFETY: the shim makes the attribute (null for a name that is not a kind) in this context
+                let raw = unsafe {
+                    if matches!(attr, MlirAttr::VectorKind(_)) { dark_mlir_vector_kind(self.ctx.to_raw(), text.as_ptr()) } else { dark_mlir_iterator_type(self.ctx.to_raw(), text.as_ptr()) }
+                };
+                if raw.ptr.is_null() {
+                    return Err(format!("`{name}` is not a vector kind or iterator type"));
+                }
+                // SAFETY: not null
+                unsafe { Attribute::from_raw(raw) }
+            }
+            MlirAttr::MinorIdentity { dims, results } => {
+                // SAFETY: a plain constructor of an affine map of this context
+                let map = unsafe { mlir_sys::mlirAffineMapMinorIdentityGet(self.ctx.to_raw(), *dims as isize, *results as isize) };
+                // SAFETY: the map is valid
+                unsafe { Attribute::from_raw(mlir_sys::mlirAffineMapAttrGet(map)) }
+            }
             // SAFETY: a plain constructor of the `llvm` dialect's attribute, for a context that is alive
             MlirAttr::ExternalLinkage => unsafe { Attribute::from_raw(mlir_sys::mlirLLVMLinkageAttrGet(self.ctx.to_raw(), mlir_sys::MlirLLVMLinkage_MlirLLVMLinkageExternal)) },
         })
@@ -466,6 +564,7 @@ impl<'c, 'm> Builder<'c, 'm> {
         let name = self.ours.get_string(self.ours.op(id).name);
         let at = |e: String| format!("{name}: {e}");
         self.data.extend(emit.data.iter().cloned());
+        self.helpers.extend(emit.helpers.iter().cloned());
         let mut made: Vec<Vec<MlirValue>> = Vec::new();
         let resolve = |this: &Self, made: &[Vec<MlirValue>], v: Emitted| -> Result<MlirValue, String> {
             match v {
@@ -533,7 +632,13 @@ impl<'c, 'm> Builder<'c, 'm> {
 
         let mut regions = Vec::new();
         for &r in &op.regions {
-            regions.push(self.region(r)?);
+            if !self.declare_only {
+                regions.push(self.region(r)?);
+            }
+        }
+        // a declaration is private
+        if self.declare_only && !attrs.iter().any(|(n, _)| n == "sym_visibility") {
+            attrs.push(("sym_visibility".into(), StringAttribute::new(self.ctx, "private").into()));
         }
         // MLIR may want more regions than the IR has (an empty body for a declaration)
         let wanted = self.dialect(op.dialect).map_or(regions.len(), |d| d.mlir_region_count(self.dil, self.ours, id));
