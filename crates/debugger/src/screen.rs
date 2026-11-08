@@ -3,8 +3,9 @@
 use std::io::{self, Write};
 
 use crossterm::{
-    cursor::MoveTo,
+    cursor::{Hide, MoveTo},
     queue,
+    terminal::{BeginSynchronizedUpdate, Clear, ClearType},
     style::{Attribute, Color, Print, ResetColor, SetAttribute, SetBackgroundColor, SetForegroundColor},
 };
 
@@ -67,24 +68,42 @@ impl Screen {
         }
     }
 
-    pub fn draw(&self, out: &mut impl Write) -> io::Result<()> {
-        let mut last = None;
+    /// Draws only what differs from `front` (what the terminal shows now) and updates it; everything when `front` has another size or is empty. The
+    /// cursor is hidden while drawing, and the terminal applies the update at once (synchronized output), so nothing flickers or jumps.
+    pub fn draw(&self, out: &mut impl Write, front: &mut Vec<(char, Style)>) -> io::Result<()> {
+        let full = front.len() != self.cells.len();
+        queue!(out, BeginSynchronizedUpdate, Hide)?;
+        if full {
+            queue!(out, ResetColor, SetAttribute(Attribute::Reset), Clear(ClearType::All))?;
+            *front = vec![('\0', Style::PLAIN); self.cells.len()];
+        }
+        let mut style: Option<Style> = None;
+        // where the terminal's cursor is after the last write (to skip a move between neighbouring changes)
+        let mut at: Option<(usize, usize)> = None;
         for y in 0..self.height {
-            queue!(out, MoveTo(0, y as u16))?;
             for x in 0..self.width {
-                let (c, style) = self.cells[y * self.width + x];
-                if last != Some(style) {
-                    queue!(out, ResetColor, SetAttribute(Attribute::Reset), SetForegroundColor(style.fg), SetBackgroundColor(style.bg))?;
-                    if style.bold {
+                let i = y * self.width + x;
+                if front[i] == self.cells[i] {
+                    continue;
+                }
+                front[i] = self.cells[i];
+                let (c, st) = self.cells[i];
+                if at != Some((x, y)) {
+                    queue!(out, MoveTo(x as u16, y as u16))?;
+                }
+                if style != Some(st) {
+                    queue!(out, ResetColor, SetAttribute(Attribute::Reset), SetForegroundColor(st.fg), SetBackgroundColor(st.bg))?;
+                    if st.bold {
                         queue!(out, SetAttribute(Attribute::Bold))?;
                     }
-                    last = Some(style);
+                    style = Some(st);
                 }
                 queue!(out, Print(c))?;
+                at = Some((x + 1, y));
             }
         }
         queue!(out, ResetColor, SetAttribute(Attribute::Reset))?;
-        out.flush()
+        Ok(())
     }
 }
 

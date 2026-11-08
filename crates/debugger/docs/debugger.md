@@ -14,6 +14,8 @@ Crate `dark-lang-debugger`; binary `dark-dbg prog.dil function [args...]`.
 └────────────────────────────────────────────┘└───────────────────────────┘
 (dbg) _
 ```
+The screen is double buffered: each frame is compared with what the terminal shows and only changed cells are written, inside a synchronized update with the cursor hidden (it is shown only at the prompt at the end), so nothing flickers or jumps; a resize repaints everything.
+
 Mouse: click the gutter to toggle a breakpoint, click code/frames/threads/tabs, wheel scrolls the pane under it. Keys: `F5` continue, `F10` next, `F11` step, `Shift-F11` finish, `F9` breakpoint at the cursor line, `Ctrl-C` interrupt, `Esc` normal mode (`s n f c b v u d j k`, `i` back to the prompt), `Tab` completes commands and `%names`, Up/Down history, Enter on an empty line repeats the last command, `Ctrl-D` quits.
 
 Prompt editing behaves like a system text field (`editor.rs`): Option/Ctrl+Left/Right move by word, Shift extends a selection (typing, Backspace or paste replaces it), Option/Ctrl+Backspace/Delete delete a word, Cmd+Left/Right/Backspace go to line start/end or delete to the start (terminals with the kitty keyboard protocol report Cmd; others send Ctrl-A/E/U), Option+b/f/d as Meta keys, Ctrl-K/U/W kill and Ctrl-Y yanks, bracketed paste, click in the prompt to place the cursor.

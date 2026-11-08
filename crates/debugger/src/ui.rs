@@ -10,7 +10,7 @@ use crossterm::{
     cursor::{Hide, MoveTo, Show},
     event::{self, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind},
     execute, queue,
-    terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
+    terminal::{self, EndSynchronizedUpdate, EnterAlternateScreen, LeaveAlternateScreen},
 };
 
 use crate::{
@@ -58,6 +58,8 @@ struct Ui {
     regions: Regions,
     shown: Option<(u64, String, usize, usize)>,
     version: u64,
+    /// What the terminal shows now (the screen is drawn as a difference from it).
+    front: Vec<(char, crate::screen::Style)>,
 }
 
 #[derive(Default)]
@@ -105,6 +107,7 @@ pub fn run(engine: Arc<Engine>) -> io::Result<()> {
         regions: Regions::default(),
         shown: None,
         version: 0,
+        front: Vec::new(),
     };
     let mut dirty = true;
     loop {
@@ -131,6 +134,7 @@ pub fn run(engine: Arc<Engine>) -> io::Result<()> {
                 }
             }
             Event::Mouse(m) => handle_mouse(&engine, &mut ui, m),
+            Event::Resize(..) => ui.front.clear(),
             Event::Paste(text) => {
                 ui.mode = InputMode::Command;
                 ui.ed.insert_str(text.lines().next().unwrap_or(""));
@@ -399,7 +403,8 @@ fn draw(engine: &Engine, ui: &mut Ui) -> io::Result<()> {
     ui.hits.clear();
     if w < 50 || h < 14 {
         screen.put(0, 0, w, "terminal too small (50x14 at least)", Style::PLAIN);
-        return screen.draw(&mut io::stdout());
+        screen.draw(&mut io::stdout(), &mut ui.front)?;
+        return io::stdout().flush();
     }
     let mut inner = engine.lock();
     if let Some(t) = inner.want_tab.take() {
@@ -638,11 +643,11 @@ fn draw(engine: &Engine, ui: &mut Ui) -> io::Result<()> {
     drop(inner);
 
     let mut out = io::stdout();
-    screen.draw(&mut out)?;
+    screen.draw(&mut out, &mut ui.front)?;
+    // the cursor is shown only at the end, at the prompt, inside the same synchronized update
     if ui.mode == InputMode::Command {
         queue!(out, MoveTo(cursor_x as u16, (h - 1) as u16), Show)?;
-    } else {
-        queue!(out, Hide)?;
     }
+    queue!(out, EndSynchronizedUpdate)?;
     out.flush()
 }
