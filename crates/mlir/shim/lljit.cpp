@@ -5,6 +5,7 @@
 #include "mlir/Dialect/Vector/IR/VectorOps.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "llvm/ExecutionEngine/Orc/Core.h"
+#include "llvm/ExecutionEngine/Orc/Debugging/DebuggerSupport.h"
 #include "llvm/ExecutionEngine/Orc/ExecutorProcessControl.h"
 #include "llvm/ExecutionEngine/Orc/LLJIT.h"
 #include "llvm/ExecutionEngine/Orc/MapperJITLinkMemoryManager.h"
@@ -48,6 +49,14 @@ char *dark_lljit_create(const char *orc_rt, void **out) {
                  .create();
   if (!jit) return message(jit.takeError());
   *out = reinterpret_cast<void *>(jit->release());
+  return nullptr;
+}
+
+// Makes the objects this JIT links visible to a debugger (lldb, gdb): each one is registered through the GDB JIT interface
+// (`__jit_debug_register_code`) with its DWARF, so breakpoints and stepping work on the machine code ORC made.
+char *dark_lljit_enable_debugger(void *jit) {
+  auto *j = reinterpret_cast<LLJIT *>(jit);
+  if (auto e = enableDebuggerSupport(*j)) return message(std::move(e));
   return nullptr;
 }
 

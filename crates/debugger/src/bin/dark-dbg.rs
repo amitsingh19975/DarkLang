@@ -5,6 +5,10 @@
 //! `dark-dbg --diff prog.dil function [args...]` does not open the debugger: it runs the function in the VM and in the JIT, with every scalar
 //! it computes reported, and prints the first value on which the two disagree, with the function at each stage (see `dark_lang_mlir::diff`).
 //! `--ulps N` lets floats within N units in the last place count as equal (the VM rounds `math` functions correctly; libm does not always).
+//!
+//! `dark-dbg --native prog.dil function [args...]` runs the function in the JIT (no TUI), with its machine code registered with debuggers (the GDB JIT
+//! interface) and line tables for the program's source: attach `lldb` or `gdb` to the printed process id and break on source lines, step
+//! instructions, read registers and disassemble the code the JIT made.
 
 use dark_lang_dil::vm::{Value, Vm};
 
@@ -89,6 +93,13 @@ fn run() -> Result<(), String> {
         level = args.get(at + 1).and_then(|n| n.parse().ok()).ok_or("--opt takes 0 to 3")?;
         args.drain(at..at + 2);
     }
+    let native = match args.iter().position(|a| a == "--native") {
+        Some(at) => {
+            args.remove(at);
+            true
+        }
+        None => false,
+    };
     let mut ulps = 0u64;
     if let Some(at) = args.iter().position(|a| a == "--ulps") {
         ulps = args.get(at + 1).and_then(|n| n.parse().ok()).ok_or("--ulps takes a number")?;
@@ -107,6 +118,12 @@ fn run() -> Result<(), String> {
     };
     let values = args.map(|a| parse(&a)).collect::<Result<Vec<_>, _>>()?;
     let source = std::fs::read_to_string(&file).map_err(|e| format!("{file}: {e}"))?;
+    if native {
+        #[cfg(feature = "jit")]
+        return native_run(&file, &source, &function, &values, level);
+        #[cfg(not(feature = "jit"))]
+        return Err("--native needs the `jit` feature".into());
+    }
     if diff {
         #[cfg(feature = "jit")]
         return differential(&source, &function, &values, level, ulps);
@@ -181,4 +198,47 @@ fn differential(source: &str, function: &str, args: &[Value], level: u8, ulps: u
         }
     }
     std::process::exit(2);
+}
+
+/// Runs the function natively, with the JIT's code visible to `lldb`/`gdb`, and waits for them (Enter runs it, again and again).
+#[cfg(feature = "jit")]
+fn native_run(file: &str, source: &str, function: &str, args: &[Value], level: u8) -> Result<(), String> {
+    use std::{io::BufRead, sync::Arc};
+    let path = std::fs::canonicalize(file).map_err(|e| format!("{file}: {e}"))?.to_string_lossy().into_owned();
+    let runtime = Arc::new(dark_lang_common::runtime::Runtime::new());
+    let vm = Vm::with_runtime(runtime.clone());
+    vm.add_host_function("log", |args| Ok(args[0].clone()))?;
+    vm.add_source(source, None)?;
+    let orc = Arc::new(dark_lang_mlir::orc::OrcJit::new()?);
+    // from here on what is compiled carries the file name and its line tables, and is registered with debuggers
+    orc.enable_debugger_support(&path)?;
+    let tiering = Arc::new(dark_lang_mlir::tier::Tiering::start_with(runtime, Some(orc), source, dark_lang_mlir::tier::Policy { threshold: 1, level })?);
+    for (_, id) in tiering.functions().to_vec() {
+        tiering.request(id);
+    }
+    tiering.wait_idle(std::time::Duration::from_secs(120));
+    let id = vm.function_id(function).ok_or_else(|| format!("no function `{function}`"))?;
+    if tiering.outcome(id) != Some(dark_lang_mlir::tier::Outcome::Native) {
+        return Err(format!("`{function}` was not compiled by the JIT: {:?}", tiering.outcome(id)));
+    }
+    let hook = tiering.clone();
+    vm.set_call_hook(move |id| hook.called(id));
+    let pid = std::process::id();
+    println!("the functions of {path} are compiled (-O{level}) and registered with debuggers.\n");
+    println!("attach a debugger to this process:\n");
+    println!("  lldb -p {pid}");
+    println!("    (lldb) breakpoint set -n {function}              # or: breakpoint set -f {path} -l LINE");
+    println!("    (lldb) continue");
+    println!("  gdb -p {pid}      (same breakpoints, `break {function}`)\n");
+    println!("then press Enter here to run {function}({args:?}); the debugger stops in the JIT's code. In lldb: `thread step-inst`, `next`, `register read`, `disassemble`.");
+    println!("Enter runs it again; `q` Enter quits.");
+    let stdin = std::io::stdin();
+    for line in stdin.lock().lines() {
+        if line.map_err(|e| e.to_string())?.trim() == "q" {
+            break;
+        }
+        println!("{function}({args:?}) = {:?}", vm.call(function, args));
+        println!("(Enter to run again, q to quit)");
+    }
+    Ok(())
 }

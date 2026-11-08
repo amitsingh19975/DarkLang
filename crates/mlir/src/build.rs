@@ -205,8 +205,23 @@ fn build_impl<'c>(
     Ok(module)
 }
 
-/// The file name of the locations the ops are built with (the debugger maps the line numbers back to the program text).
+/// The file name of the locations the ops are built with when nothing else is said (the debugger maps the line numbers back to the program text).
 pub const SOURCE_FILE: &str = "source";
+
+thread_local! {
+    static SOURCE_NAME: std::cell::RefCell<String> = std::cell::RefCell::new(SOURCE_FILE.to_owned());
+}
+
+/// The file name the locations of the modules built on this thread carry: `source`, or what [`set_source_name`] said (a real path, so that a
+/// debugger finds the file).
+pub fn source_name() -> String {
+    SOURCE_NAME.with(|n| n.borrow().clone())
+}
+
+/// Sets the file name for the modules built on this thread from now on.
+pub fn set_source_name(name: &str) {
+    SOURCE_NAME.with(|n| *n.borrow_mut() = name.to_owned());
+}
 
 struct Builder<'c, 'm> {
     ctx: &'c Context,
@@ -246,7 +261,7 @@ impl<'c, 'm> Builder<'c, 'm> {
     }
 
     fn location(&self) -> Location<'c> {
-        if self.line == 0 { Location::unknown(self.ctx) } else { Location::new(self.ctx, SOURCE_FILE, self.line, 1) }
+        if self.line == 0 { Location::unknown(self.ctx) } else { Location::new(self.ctx, &source_name(), self.line, 1) }
     }
 
     /// The line (1 based) of the source `id` was written on, 0 if a pass made it.

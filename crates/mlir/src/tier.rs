@@ -110,9 +110,17 @@ impl Native {
     fn compile(&mut self, runtime: &Runtime, name: &str) -> Result<usize, String> {
         if !self.done.contains(name) {
             let closure = reachable(&self.compiled, name, &self.done);
+            // for a debugger: the locations carry the file it will look for, and each function gets its line table
+            let debug = self.orc.debug_file();
+            if let Some(file) = &debug {
+                build::set_source_name(file);
+            }
             let mut module = build::build_functions(&self.context, &self.compiled, Some(runtime), &closure, self.first)?;
             self.first = false;
             jit::lower(&self.context, &mut module)?;
+            if debug.is_some() {
+                jit::add_debug_info(&self.context, &mut module)?;
+            }
             self.orc.publish(runtime)?;
             self.orc.add_module(&module, self.level)?;
             self.done.extend(closure);

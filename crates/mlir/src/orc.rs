@@ -200,6 +200,7 @@ unsafe extern "C" {
     fn dark_lljit_create(orc_rt: *const c_char, out: *mut *mut std::ffi::c_void) -> *mut c_char;
     fn dark_lljit_initialize(jit: *mut std::ffi::c_void) -> *mut c_char;
     fn dark_lljit_deinitialize(jit: *mut std::ffi::c_void) -> *mut c_char;
+    fn dark_lljit_enable_debugger(jit: *mut std::ffi::c_void) -> *mut c_char;
     fn free(p: *mut std::ffi::c_void);
 }
 
@@ -263,6 +264,8 @@ pub struct OrcJit {
     published: std::sync::Mutex<std::collections::HashSet<String>>,
     /// Whether it was made with a platform (initializers can run).
     platform: bool,
+    /// The name the source goes by in the debug information of what is compiled (set by [`OrcJit::enable_debugger_support`]).
+    debug_file: std::sync::Mutex<Option<String>>,
 }
 
 // SAFETY: the C API of `LLJIT` is thread safe (the execution session is internally locked); the target machine is only read.
@@ -345,7 +348,7 @@ impl OrcJit {
             );
             LLVMDisposeMessage(cpu);
             LLVMDisposeMessage(features);
-            Ok(OrcJit { jit, machine, triple, layout, published: Default::default(), platform: platform.is_some() })
+            Ok(OrcJit { jit, machine, triple, layout, published: Default::default(), platform: platform.is_some(), debug_file: Default::default() })
         }
     }
 
@@ -430,6 +433,25 @@ impl OrcJit {
             LLVMContextDispose(context);
             Ok(NativeText { llvm: unoptimized, optimized, asm })
         }
+    }
+
+    /// Makes what this JIT compiles visible to a debugger: each object is registered through the GDB JIT interface with its DWARF, so `lldb`
+    /// or `gdb` attached to the process can set breakpoints on the source lines (`file` is the name of the program's source, as the debugger
+    /// should find it) and on the functions, step, look at registers and disassemble. The code that is added after this carries the line tables
+    /// ([`OrcJit::debug_file`] says the callers who build modules to give their locations that file name and run [`crate::jit::add_debug_info`]).
+    pub fn enable_debugger_support(&self, file: &str) -> Result<(), String> {
+        // SAFETY: the shim wants the LLJIT this holds
+        let error = unsafe { dark_lljit_enable_debugger(self.jit as *mut std::ffi::c_void) };
+        if !error.is_null() {
+            return Err(shim_message(error));
+        }
+        *self.debug_file.lock().map_err(|_| "poisoned".to_owned())? = Some(file.to_owned());
+        Ok(())
+    }
+
+    /// The source name for debug information, when [`OrcJit::enable_debugger_support`] was called.
+    pub fn debug_file(&self) -> Option<String> {
+        self.debug_file.lock().ok().and_then(|f| f.clone())
     }
 
     /// Makes the symbols of the shared runtime (data by name, function entry cells as `name$entry`) resolvable by the code

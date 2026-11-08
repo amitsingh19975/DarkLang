@@ -1531,3 +1531,68 @@ fn every_stage_maps_its_lines_back_to_the_source() {
         assert!(!text.contains("loc(") && !text.contains("!dbg") && !text.contains(".loc"), "{name}:\n{text}");
     }
 }
+
+#[repr(C)]
+struct JitCodeEntry {
+    next: *mut JitCodeEntry,
+    prev: *mut JitCodeEntry,
+    symfile: *const u8,
+    size: u64,
+}
+
+#[repr(C)]
+struct JitDescriptor {
+    version: u32,
+    action_flag: u32,
+    relevant: *mut JitCodeEntry,
+    first: *mut JitCodeEntry,
+}
+
+unsafe extern "C" {
+    /// The list a debugger reads to find the objects of a JIT (the GDB JIT interface).
+    static __jit_debug_descriptor: JitDescriptor;
+}
+
+/// The objects registered with debuggers right now, as bytes.
+fn registered_objects() -> Vec<Vec<u8>> {
+    let mut out = Vec::new();
+    // SAFETY: the descriptor is the runtime's own list; entries are registered under its lock before the flag changes, and the test only reads
+    unsafe {
+        let mut entry = __jit_debug_descriptor.first;
+        while !entry.is_null() {
+            out.push(std::slice::from_raw_parts((*entry).symfile, (*entry).size as usize).to_vec());
+            entry = (*entry).next;
+        }
+    }
+    out
+}
+
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+#[test]
+fn the_code_a_jit_makes_is_registered_with_debuggers_with_its_line_table() {
+    // a file name only this test uses
+    let file = "/dark-debug-test/prog_for_the_jit_debugger.dil";
+    let source = "func.func @inc_for_lldb(%x: i64) -> i64 {\n %one = arith.constant 1 : i64\n %y = arith.addi %x, %one : i64\n func.return %y : i64\n}";
+    crate::build::set_source_name(file);
+    let compiled = frontend::compile(source).unwrap();
+    let context = jit::context();
+    let mut module = crate::build::build(&context, &compiled).unwrap();
+    jit::lower(&context, &mut module).unwrap();
+    jit::add_debug_info(&context, &mut module).unwrap();
+    let orc = OrcJit::new().unwrap();
+    orc.enable_debugger_support(file).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(orc.debug_file().as_deref(), Some(file));
+    orc.add_module(&module, 0).unwrap();
+    // a function is compiled (and its object registered) when it is first looked up
+    let address = orc.lookup("inc_for_lldb").unwrap();
+    let inc: extern "C" fn(i64) -> i64 = unsafe { std::mem::transmute(address) };
+    assert_eq!(inc(41), 42);
+    let mine: Vec<Vec<u8>> = registered_objects().into_iter().filter(|o| contains(o, b"prog_for_the_jit_debugger.dil")).collect();
+    assert_eq!(mine.len(), 1, "the object of the function is registered once, with the file name in its debug information ({} objects in all)", registered_objects().len());
+    // it has line tables (Mach-O `__debug_line`, ELF `.debug_line`)
+    assert!(contains(&mine[0], b"__debug_line") || contains(&mine[0], b".debug_line"), "no line table in the registered object");
+    crate::build::set_source_name("source");
+}

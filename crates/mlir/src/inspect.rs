@@ -34,11 +34,7 @@ pub fn stages(source: &str, level: u8) -> Result<Vec<Stage>, String> {
     let mlir = module.as_operation().to_string_with_flags(flags()).map_err(|e| e.to_string())?;
     jit::lower(&context, &mut module)?;
     // one DISubprogram for each function, from its location: the LLVM IR and the machine code then carry the lines
-    {
-        let manager = melior::pass::PassManager::new(&context);
-        manager.add_pass(melior::pass::llvm::create_di_scope_for_llvm_func_op_pass());
-        manager.run(&mut module).map_err(|e| format!("{e}"))?;
-    }
+    jit::add_debug_info(&context, &mut module)?;
     let llvm_dialect = module.as_operation().to_string_with_flags(flags()).map_err(|e| e.to_string())?;
     let orc = OrcJit::new()?;
     let native = orc.native_text(&module, level)?;

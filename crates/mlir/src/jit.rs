@@ -34,3 +34,11 @@ pub fn lower(context: &Context, module: &mut Module) -> Result<(), String> {
     manager.add_pass(pass::conversion::create_reconcile_unrealized_casts());
     manager.run(module).map_err(|e| format!("{e}"))
 }
+
+/// Gives every function of a module in the `llvm` dialect a `DISubprogram` (from the file and line of its location): translated to LLVM IR the
+/// module then carries line tables, which the debugger support of the JIT ([`crate::orc::OrcJit::enable_debugger_support`]) hands to `lldb`/`gdb`.
+pub fn add_debug_info(context: &Context, module: &mut Module) -> Result<(), String> {
+    let manager = PassManager::new(context);
+    manager.add_pass(pass::llvm::create_di_scope_for_llvm_func_op_pass());
+    manager.run(module).map_err(|e| format!("{e}"))
+}

@@ -422,6 +422,7 @@ name = "dark-lang-debugger"
 version = "0.1.0"
 dependencies = [
  "crossterm",
+ "dark-lang-common",
  "dark-lang-dil",
  "dark-lang-mlir",
  "libc",

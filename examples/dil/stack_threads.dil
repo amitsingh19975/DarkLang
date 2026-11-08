@@ -152,7 +152,7 @@ func.func @worker(%arg: ptr) -> ptr {
   func.return %nothing : ptr
 }
 
-func.func @run(%n: i64, %rounds: i64) -> i64 {
+func.func @run(%n: i64, %rounds: i64) -> i64 attributes { "force-jit" } {
   %zero = arith.constant 0 : i64
   %one = arith.constant 1 : i64
   %four = arith.constant 4 : i64

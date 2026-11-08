@@ -8,6 +8,7 @@ dark-lang-dil = { path = "../dil/" }
 crossterm = "0.28"
 libc.workspace = true
 dark-lang-mlir = { path = "../mlir/", optional = true }
+dark-lang-common = { path = "../common/" }
 
 [features]
 # `dark-dbg` shows MLIR, LLVM IR and machine code of the functions (needs LLVM/MLIR)
