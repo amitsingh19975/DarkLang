@@ -8,12 +8,13 @@ use std::{
 
 use crossterm::{
     cursor::{Hide, MoveTo, Show},
-    event::{self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind},
+    event::{self, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind},
     execute, queue,
     terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
 };
 
 use crate::{
+    editor::Editor,
     command::{self, format_value},
     engine::{Engine, Kind, Status},
     memory,
@@ -38,12 +39,12 @@ enum Hit {
     CodeTab(View),
     BottomTab(usize),
     WatchTab(usize),
+    Prompt,
 }
 
 struct Ui {
     mode: InputMode,
-    input: String,
-    at: usize,
+    ed: Editor,
     history: Vec<String>,
     hist_pos: Option<usize>,
     last_command: String,
@@ -66,11 +67,14 @@ struct Regions {
     values: Rect,
 }
 
-struct Restore;
+struct Restore(bool);
 
 impl Drop for Restore {
     fn drop(&mut self) {
-        let _ = execute!(io::stdout(), DisableMouseCapture, Show, LeaveAlternateScreen);
+        if self.0 {
+            let _ = execute!(io::stdout(), PopKeyboardEnhancementFlags);
+        }
+        let _ = execute!(io::stdout(), DisableBracketedPaste, DisableMouseCapture, Show, LeaveAlternateScreen);
         let _ = terminal::disable_raw_mode();
     }
 }
@@ -78,12 +82,16 @@ impl Drop for Restore {
 /// Runs the interface until the user quits (or the program ended and the user closed it).
 pub fn run(engine: Arc<Engine>) -> io::Result<()> {
     terminal::enable_raw_mode()?;
-    execute!(io::stdout(), EnterAlternateScreen, EnableMouseCapture, Hide)?;
-    let _restore = Restore;
+    execute!(io::stdout(), EnterAlternateScreen, EnableMouseCapture, EnableBracketedPaste, Hide)?;
+    // terminals that speak the kitty keyboard protocol report Cmd/Option/Ctrl combinations exactly
+    let enhanced = terminal::supports_keyboard_enhancement().unwrap_or(false);
+    if enhanced {
+        let _ = execute!(io::stdout(), PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES));
+    }
+    let _restore = Restore(enhanced);
     let mut ui = Ui {
         mode: InputMode::Command,
-        input: String::new(),
-        at: 0,
+        ed: Editor::default(),
         history: Vec::new(),
         hist_pos: None,
         last_command: String::new(),
@@ -123,6 +131,10 @@ pub fn run(engine: Arc<Engine>) -> io::Result<()> {
                 }
             }
             Event::Mouse(m) => handle_mouse(&engine, &mut ui, m),
+            Event::Paste(text) => {
+                ui.mode = InputMode::Command;
+                ui.ed.insert_str(text.lines().next().unwrap_or(""));
+            }
             _ => {}
         }
     }
@@ -160,7 +172,7 @@ fn handle_key(engine: &Engine, ui: &mut Ui, code: KeyCode, mods: KeyModifiers) -
             engine.with(|i| i.interrupt());
             return false;
         }
-        KeyCode::Char('d') if ctrl && ui.input.is_empty() => {
+        KeyCode::Char('d') if ctrl && ui.ed.is_empty() => {
             engine.quit();
             return true;
         }
@@ -174,7 +186,7 @@ fn handle_key(engine: &Engine, ui: &mut Ui, code: KeyCode, mods: KeyModifiers) -
         }
         _ => {}
     }
-    if exited(engine) && matches!(code, KeyCode::Char('q') | KeyCode::Enter | KeyCode::Esc) && ui.input.is_empty() {
+    if exited(engine) && matches!(code, KeyCode::Char('q') | KeyCode::Enter | KeyCode::Esc) && ui.ed.is_empty() {
         return true;
     }
     if ui.mode == InputMode::Normal {
@@ -200,12 +212,15 @@ fn handle_key(engine: &Engine, ui: &mut Ui, code: KeyCode, mods: KeyModifiers) -
         }
         return false;
     }
+    let word = mods.contains(KeyModifiers::ALT) || ctrl;
+    let select = mods.contains(KeyModifiers::SHIFT);
+    let cmd = mods.contains(KeyModifiers::SUPER);
     match code {
         KeyCode::Esc => ui.mode = InputMode::Normal,
         KeyCode::Enter => {
-            let line = if ui.input.trim().is_empty() { ui.last_command.clone() } else { ui.input.trim().to_owned() };
-            ui.input.clear();
-            ui.at = 0;
+            let text = ui.ed.text();
+            let line = if text.trim().is_empty() { ui.last_command.clone() } else { text.trim().to_owned() };
+            ui.ed.clear();
             ui.hist_pos = None;
             if !line.is_empty() {
                 if ui.history.last() != Some(&line) {
@@ -216,77 +231,63 @@ fn handle_key(engine: &Engine, ui: &mut Ui, code: KeyCode, mods: KeyModifiers) -
                 engine.exec(&line);
             }
         }
-        KeyCode::Backspace => {
-            if ui.at > 0 {
-                let i = char_index(&ui.input, ui.at - 1);
-                ui.input.remove(i);
-                ui.at -= 1;
-            }
-        }
-        KeyCode::Delete => {
-            if ui.at < ui.input.chars().count() {
-                let i = char_index(&ui.input, ui.at);
-                ui.input.remove(i);
-            }
-        }
-        KeyCode::Left => ui.at = ui.at.saturating_sub(1),
-        KeyCode::Right => ui.at = (ui.at + 1).min(ui.input.chars().count()),
-        KeyCode::Home => ui.at = 0,
-        KeyCode::End => ui.at = ui.input.chars().count(),
-        KeyCode::Char('a') if ctrl => ui.at = 0,
-        KeyCode::Char('e') if ctrl => ui.at = ui.input.chars().count(),
-        KeyCode::Char('u') if ctrl => {
-            ui.input.clear();
-            ui.at = 0;
-        }
-        KeyCode::Char('k') if ctrl => ui.input.truncate(char_index(&ui.input, ui.at)),
-        KeyCode::Char('w') if ctrl => {
-            let end = char_index(&ui.input, ui.at);
-            let head = ui.input[..end].trim_end();
-            let start = head.rfind(char::is_whitespace).map(|i| i + 1).unwrap_or(0);
-            ui.input.replace_range(start..end, "");
-            ui.at = ui.input[..start].chars().count();
-        }
+        KeyCode::Backspace if cmd => ui.ed.kill_to_start(),
+        KeyCode::Backspace => ui.ed.backspace(word),
+        KeyCode::Delete => ui.ed.delete(word),
+        KeyCode::Left if cmd => ui.ed.home(select),
+        KeyCode::Right if cmd => ui.ed.end(select),
+        KeyCode::Left => ui.ed.left(word, select),
+        KeyCode::Right => ui.ed.right(word, select),
+        KeyCode::Home => ui.ed.home(select),
+        KeyCode::End => ui.ed.end(select),
+        // emacs keys, which terminals also send for Cmd/Option combinations
+        KeyCode::Char('a') if ctrl => ui.ed.home(false),
+        KeyCode::Char('e') if ctrl => ui.ed.end(false),
+        KeyCode::Char('b') if ctrl => ui.ed.left(false, false),
+        KeyCode::Char('f') if ctrl => ui.ed.right(false, false),
+        KeyCode::Char('h') if ctrl => ui.ed.backspace(false),
+        KeyCode::Char('d') if ctrl => ui.ed.delete(false),
+        KeyCode::Char('u') if ctrl => ui.ed.kill_to_start(),
+        KeyCode::Char('k') if ctrl => ui.ed.kill_to_end(),
+        KeyCode::Char('w') if ctrl => ui.ed.backspace(true),
+        KeyCode::Char('y') if ctrl => ui.ed.yank(),
+        KeyCode::Char('a') if cmd => ui.ed.select_all(),
+        // Option+b/f/d/Backspace as terminals send them (Meta)
+        KeyCode::Char('b') if mods.contains(KeyModifiers::ALT) => ui.ed.left(true, false),
+        KeyCode::Char('f') if mods.contains(KeyModifiers::ALT) => ui.ed.right(true, false),
+        KeyCode::Char('d') if mods.contains(KeyModifiers::ALT) => ui.ed.delete(true),
         KeyCode::Up => {
             if ui.history.is_empty() {
                 return false;
             }
             let pos = ui.hist_pos.map(|p| p.saturating_sub(1)).unwrap_or(ui.history.len() - 1);
             ui.hist_pos = Some(pos);
-            ui.input = ui.history[pos].clone();
-            ui.at = ui.input.chars().count();
+            let text = ui.history[pos].clone();
+            ui.ed.set(&text);
         }
         KeyCode::Down => {
             if let Some(p) = ui.hist_pos {
                 if p + 1 < ui.history.len() {
                     ui.hist_pos = Some(p + 1);
-                    ui.input = ui.history[p + 1].clone();
+                    let text = ui.history[p + 1].clone();
+                    ui.ed.set(&text);
                 } else {
                     ui.hist_pos = None;
-                    ui.input.clear();
+                    ui.ed.clear();
                 }
-                ui.at = ui.input.chars().count();
             }
         }
         KeyCode::Tab => complete(engine, ui),
-        KeyCode::Char(c) if !ctrl => {
-            let i = char_index(&ui.input, ui.at);
-            ui.input.insert(i, c);
-            ui.at += 1;
-        }
+        KeyCode::Char(c) if !ctrl && !mods.contains(KeyModifiers::ALT) && !cmd => ui.ed.insert_str(&c.to_string()),
         _ => {}
     }
     false
 }
 
-fn char_index(s: &str, at: usize) -> usize {
-    s.char_indices().nth(at).map(|(i, _)| i).unwrap_or(s.len())
-}
-
 fn complete(engine: &Engine, ui: &mut Ui) {
-    let head = &ui.input[..char_index(&ui.input, ui.at)];
+    let head = ui.ed.before_cursor();
     let word_start = head.rfind(|c: char| c.is_whitespace() || "(*+-/&|^<>=!,".contains(c)).map(|i| i + 1).unwrap_or(0);
-    let word = &head[word_start..];
+    let word = head[word_start..].to_owned();
     let options: Vec<String> = if let Some(name) = word.strip_prefix('%') {
         let inner = engine.lock();
         match inner.selected_stop().and_then(|s| s.frames.get(inner.frame).cloned()) {
@@ -294,24 +295,16 @@ fn complete(engine: &Engine, ui: &mut Ui) {
             None => Vec::new(),
         }
     } else if word_start == 0 {
-        command::complete(word).into_iter().map(str::to_owned).collect()
+        command::complete(&word).into_iter().map(str::to_owned).collect()
     } else {
         Vec::new()
     };
     match options.len() {
         0 => {}
-        1 => {
-            let rest = options[0][word.len()..].to_owned();
-            let i = char_index(&ui.input, ui.at);
-            ui.input.insert_str(i, &format!("{rest} "));
-            ui.at += rest.chars().count() + 1;
-        }
+        1 => ui.ed.insert_str(&format!("{} ", &options[0][word.len()..])),
         _ => {
-            let common = options.iter().skip(1).fold(options[0].clone(), |a, b| a.chars().zip(b.chars()).take_while(|(x, y)| x == y).map(|(x, _)| x).collect());
-            let extra = common[word.len()..].to_owned();
-            let i = char_index(&ui.input, ui.at);
-            ui.input.insert_str(i, &extra);
-            ui.at += extra.chars().count();
+            let common = options.iter().skip(1).fold(options[0].clone(), |a, b| a.chars().zip(b.chars()).take_while(|(x, y)| x == y).map(|(x, _)| x).collect::<String>());
+            ui.ed.insert_str(&common[word.len()..]);
             engine.with(|i| i.say(options.join("  ")));
         }
     }
@@ -362,6 +355,15 @@ fn handle_mouse(engine: &Engine, ui: &mut Ui, m: event::MouseEvent) {
                 Some(Hit::CodeTab(v)) => engine.with(|i| i.view = v),
                 Some(Hit::BottomTab(t)) => ui.bottom_tab = t,
                 Some(Hit::WatchTab(t)) => ui.watch_tab = t,
+                Some(Hit::Prompt) => {
+                    let col = x.saturating_sub(if ui.mode == InputMode::Command { 6 } else { 9 });
+                    let len = ui.ed.len();
+                    ui.ed.set(&ui.ed.text());
+                    for _ in 0..len.saturating_sub(col) {
+                        ui.ed.left(false, false);
+                    }
+                    ui.mode = InputMode::Command;
+                }
                 None => {}
             }
         }
@@ -626,8 +628,13 @@ fn draw(engine: &Engine, ui: &mut Ui) -> io::Result<()> {
 
     // the prompt
     let prompt = if ui.mode == InputMode::Command { "(dbg) " } else { "[normal] " };
-    screen.put(0, h - 1, w, &format!("{prompt}{}", ui.input), Style::INPUT);
-    let cursor_x = (prompt.chars().count() + ui.at).min(w - 1);
+    screen.put(0, h - 1, w, &format!("{prompt}{}", ui.ed.text()), Style::INPUT);
+    let plen = prompt.chars().count();
+    if let Some((a, b)) = ui.ed.selection() {
+        screen.paint(plen + a, h - 1, b - a, Style::CURSOR);
+    }
+    ui.hits.push((Rect { x: plen, y: h - 1, w: w.saturating_sub(plen), h: 1 }, Hit::Prompt));
+    let cursor_x = (plen + ui.ed.cursor).min(w - 1);
     drop(inner);
 
     let mut out = io::stdout();

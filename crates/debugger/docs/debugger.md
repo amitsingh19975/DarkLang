@@ -16,6 +16,8 @@ Crate `dark-lang-debugger`; binary `dark-dbg prog.dil function [args...]`.
 ```
 Mouse: click the gutter to toggle a breakpoint, click code/frames/threads/tabs, wheel scrolls the pane under it. Keys: `F5` continue, `F10` next, `F11` step, `Shift-F11` finish, `F9` breakpoint at the cursor line, `Ctrl-C` interrupt, `Esc` normal mode (`s n f c b v u d j k`, `i` back to the prompt), `Tab` completes commands and `%names`, Up/Down history, Enter on an empty line repeats the last command, `Ctrl-D` quits.
 
+Prompt editing behaves like a system text field (`editor.rs`): Option/Ctrl+Left/Right move by word, Shift extends a selection (typing, Backspace or paste replaces it), Option/Ctrl+Backspace/Delete delete a word, Cmd+Left/Right/Backspace go to line start/end or delete to the start (terminals with the kitty keyboard protocol report Cmd; others send Ctrl-A/E/U), Option+b/f/d as Meta keys, Ctrl-K/U/W kill and Ctrl-Y yanks, bracketed paste, click in the prompt to place the cursor.
+
 ## Console commands
 `break [FN|LINE] [if COND]`, `tbreak`, `delete [N]`, `enable/disable N`, `watch EXPR`, `display[/F] EXPR`, `continue`, `step`, `next`, `finish`, `interrupt`, `backtrace`, `frame/up/down`, `thread [N]`, `info break|threads|locals|frame|watch|display`, `print[/xdotuc f] EXPR`, `output`, `ptype %x`, `x/NFU ADDR` (shows in the memory tab), `set var %x = EXPR`, `set *(T*)ADDR = EXPR`, `view ir|source|both|asm`, `disassemble`, `list`, `help`, `quit`. Prefixes and short forms work (`b`, `c`, `n`, `p`).
 

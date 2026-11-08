@@ -13,6 +13,7 @@
 //! debugged too. See `docs/debugger.md`.
 
 mod command;
+mod editor;
 mod engine;
 mod expr;
 mod memory;
