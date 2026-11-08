@@ -819,20 +819,12 @@ impl<'c, 'm> Builder<'c, 'm> {
         // the entry goes to the header with the values the header's arguments had
         let at = plan.blocks.iter().position(|b| *b == plan.header).ok_or("the header is not among the blocks")?;
         let passed: Vec<Value<'c, '_>> = (0..plan.header_args).map(|i| entry.argument(i).map(Value::from).map_err(|e| e.to_string())).collect::<Result<_, _>>()?;
-        let branch = OperationBuilder::new("cf.br", self.location()).add_operands(&passed).add_successors(&[&*refs[at]]).build().map_err(|e| format!("{e}"))?;
+        let branch = crate::boxed::branch(self.location(), &passed, &refs[at])?;
         entry.append_operation(branch);
         drop(refs);
         let input_types = inputs.iter().map(|t| self.ty(*t)).collect::<Result<Vec<_>, _>>()?;
         let output_types = signature.outputs.iter().map(|t| self.ty(*t)).collect::<Result<Vec<_>, _>>()?;
-        let function = OperationBuilder::new("func.func", self.location())
-            .add_attributes(&[
-                (Identifier::new(self.ctx, "sym_name"), StringAttribute::new(self.ctx, name).into()),
-                (Identifier::new(self.ctx, "function_type"), TypeAttribute::new(FunctionType::new(self.ctx, &input_types, &output_types).into()).into()),
-            ])
-            .add_regions([region])
-            .build()
-            .map_err(|e| format!("{name}: {e}"))?;
-        module_body.append_operation(function);
+        module_body.append_operation(crate::boxed::function(self.ctx, self.location(), name, FunctionType::new(self.ctx, &input_types, &output_types), region)?);
         Ok((inputs, signature.outputs.to_vec()))
     }
 

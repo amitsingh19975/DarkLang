@@ -314,3 +314,20 @@ pub(crate) fn add_wrapper<'c>(ctx: &'c Context, module_body: &BlockRef<'c, '_>, 
     module_body.append_operation(function);
     Ok(())
 }
+
+/// An unconditional branch to `target` with `operands` (what the entry of a loop's continuation ends with).
+pub(crate) fn branch<'c, 'b>(location: Location<'c>, operands: &[Value<'c, '_>], target: &BlockRef<'c, 'b>) -> Result<melior::ir::Operation<'c>, String> {
+    OperationBuilder::new("cf.br", location).add_operands(operands).add_successors(&[&**target]).build().map_err(|e| format!("{e}"))
+}
+
+/// A function `name` of this type with a body.
+pub(crate) fn function<'c>(ctx: &'c Context, location: Location<'c>, name: &str, function_type: FunctionType<'c>, body: Region<'c>) -> Result<melior::ir::Operation<'c>, String> {
+    OperationBuilder::new("func.func", location)
+        .add_attributes(&[
+            (Identifier::new(ctx, "sym_name"), StringAttribute::new(ctx, name).into()),
+            (Identifier::new(ctx, "function_type"), TypeAttribute::new(function_type.into()).into()),
+        ])
+        .add_regions([body])
+        .build()
+        .map_err(|e| format!("{name}: {e}"))
+}
