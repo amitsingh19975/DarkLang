@@ -144,8 +144,7 @@ pub fn run(job: Job) -> Result<(), String> {
         return Err("--diff needs the `jit` feature".into());
     }
     let vm = Vm::new();
-    vm.add_host_function("log", |args| Ok(args[0].clone()))?;
-    vm.add_stack_probes()?;
+    host_functions(&vm)?;
     vm.add_source(&source)?;
     let debugger = crate::Debugger::attach(&vm)?;
     // the native stages take a moment to compile: the screen is up first and the tabs appear when they are ready
@@ -227,14 +226,14 @@ fn differential(source: &str, function: &str, args: &[Value], level: u8, ulps: u
     std::process::exit(2);
 }
 
-/// Runs the function natively, with the JIT's code visible to `lldb`/`gdb`, and waits for them (Enter runs it, again and again).
+/// The VM and the tiering of a program whose functions are all compiled natively, registered with debuggers: what `--native` runs.
 #[cfg(feature = "jit")]
-fn native_run(file: &str, source: &str, function: &str, args: &[Value], level: u8) -> Result<(), String> {
-    use std::{io::BufRead, sync::Arc};
+pub(crate) fn native_prepare(file: &str, source: &str, function: &str, level: u8) -> Result<(Vm, std::sync::Arc<dark_lang_mlir::tier::Tiering>, String), String> {
+    use std::sync::Arc;
     let path = std::fs::canonicalize(file).map_err(|e| format!("{file}: {e}"))?.to_string_lossy().into_owned();
     let runtime = Arc::new(dark_lang_common::runtime::Runtime::new());
     let vm = Vm::with_runtime(runtime.clone());
-    vm.add_host_function("log", |args| Ok(args[0].clone()))?;
+    host_functions(&vm)?;
     vm.add_source(source)?;
     let orc = Arc::new(dark_lang_mlir::orc::OrcJit::new()?);
     // from here on what is compiled carries the file name and its line tables, and is registered with debuggers
@@ -250,6 +249,14 @@ fn native_run(file: &str, source: &str, function: &str, args: &[Value], level: u
     }
     let hook = tiering.clone();
     vm.set_call_hook(move |id| hook.called(id));
+    Ok((vm, tiering, path))
+}
+
+/// Runs the function natively, with the JIT's code visible to `lldb`/`gdb`, and waits for them (Enter runs it, again and again).
+#[cfg(feature = "jit")]
+fn native_run(file: &str, source: &str, function: &str, args: &[Value], level: u8) -> Result<(), String> {
+    use std::io::BufRead;
+    let (vm, _tiering, path) = native_prepare(file, source, function, level)?;
     let pid = std::process::id();
     println!("the functions of {path} are compiled (-O{level}) and registered with debuggers.\n");
     println!("attach a debugger to this process:\n");

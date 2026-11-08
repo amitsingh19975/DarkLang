@@ -652,6 +652,20 @@ mod tests {
     }
 
     #[test]
+    fn every_mode_of_the_tool_has_the_host_functions_a_program_may_call() {
+        // the example calls the stack probes (host functions): each way of running a file must provide them (`--native` once did not)
+        use crate::tool::{Job, Mode, run};
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/dil/stack_threads.dil");
+        let job = |mode| Job { file: path.to_string_lossy().into_owned(), function: "run".into(), args: vec![Value::Int(2), Value::Int(2)], mode, level: 1, ulps: 0, ignore: vec!["thread".into()], tier: true };
+        run(job(Mode::Run)).unwrap();
+        run(job(Mode::Diff)).unwrap();
+        // `--native`: every function compiles (it waits for a debugger afterwards, so only the preparation is run here)
+        let source = std::fs::read_to_string(&path).unwrap();
+        let (vm, _tiering, _) = crate::tool::native_prepare(&path.to_string_lossy(), &source, "run", 1).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(vm.call("run", &[Value::Int(2), Value::Int(2)]), Ok(Value::Int(0)));
+    }
+
+    #[test]
     fn memory_is_read_and_written_safely() {
         let buf = [1u8, 2, 3, 4, 5, 6, 7, 8];
         assert_eq!(crate::memory::read(buf.as_ptr() as usize, 8).unwrap(), buf);
