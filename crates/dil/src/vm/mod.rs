@@ -13,8 +13,11 @@
 //!   (patched into the runtime by a JIT) is called directly.
 
 pub mod boxed;
+pub mod emu;
 pub mod ffi;
+pub mod lane;
 pub mod library;
+pub mod memory;
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -61,7 +64,7 @@ pub const MAX_DEPTH: usize = 256;
 /// reading and zero on writing), a wider one is its two's complement pattern as a non-negative big integer, and a boolean is an `i1`.
 /// Floats of up to 64 bits are an `f64` that has been rounded to the type (`f32`, `f16`, `bf16`: every op rounds), `f80` and `f128` are
 /// big floats of 64 and 113 bits of precision (their exponent range is not emulated).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub enum Value {
     Int(i64),
     Float(f64),
@@ -69,13 +72,44 @@ pub enum Value {
     Wide(Arc<rug::Integer>),
     /// A float wider than 64 bits (`f80`, `f128`).
     BigFloat(Arc<rug::Float>),
+    /// A `struct` (and so a memref descriptor): its fields, in the order they are declared.
+    Struct(Arc<Vec<Value>>),
+    /// A fixed-size `vector`: its lanes.
+    Vector(Arc<Vec<Value>>),
+    /// A vector of a shape that has a native register (see [`simd`]): the same value as the `Vector` of its lanes.
+    Simd(simd::Simd),
+}
+
+impl PartialEq for Value {
+    fn eq(&self, other: &Value) -> bool {
+        match (self, other) {
+            (Value::Int(a), Value::Int(b)) => a == b,
+            (Value::Float(a), Value::Float(b)) => a == b,
+            (Value::Wide(a), Value::Wide(b)) => a == b,
+            (Value::BigFloat(a), Value::BigFloat(b)) => a == b,
+            (Value::Struct(a), Value::Struct(b)) => a == b,
+            // a vector is its lanes, however they are held
+            (a @ (Value::Vector(_) | Value::Simd(_)), b @ (Value::Vector(_) | Value::Simd(_))) => a.lanes() == b.lanes(),
+            _ => false,
+        }
+    }
 }
 
 impl Value {
+    /// The lanes of a vector value, whichever way it is held.
+    pub fn lanes(&self) -> Option<Vec<Value>> {
+        match self {
+            Value::Vector(items) => Some((**items).clone()),
+            Value::Simd(s) => Some(s.to_values()),
+            _ => None,
+        }
+    }
+
     pub fn int(&self) -> Result<i64, String> {
         match self {
             Value::Int(n) => Ok(*n),
             Value::Wide(_) => Err("expected an integer of up to 64 bits, got a wider one".into()),
+            Value::Struct(_) | Value::Vector(_) | Value::Simd(_) => Err("expected an integer, got an aggregate or a vector".into()),
             _ => Err("expected an integer, got a float".into()),
         }
     }
@@ -84,6 +118,7 @@ impl Value {
         match self {
             Value::Float(f) => Ok(*f),
             Value::BigFloat(_) => Err("expected a float of up to 64 bits, got a wider one".into()),
+            Value::Struct(_) | Value::Vector(_) | Value::Simd(_) => Err("expected a float, got an aggregate or a vector".into()),
             _ => Err("expected a float, got an integer".into()),
         }
     }
@@ -93,12 +128,14 @@ impl Value {
         match self {
             Value::Int(n) => Ok(rug::Integer::from(*n)),
             Value::Wide(w) => Ok((**w).clone()),
+            Value::Struct(_) | Value::Vector(_) | Value::Simd(_) => Err("expected an integer, got an aggregate or a vector".into()),
             _ => Err("expected an integer, got a float".into()),
         }
     }
 }
 
 pub mod num;
+pub mod simd;
 
 /// What an op does to the flow of its function.
 #[derive(Debug)]
@@ -179,6 +216,12 @@ impl VmFrame<'_> {
             }
             _ => None,
         }
+    }
+
+    /// Allocates `bytes` of zeroed memory, 16-byte aligned, that lives until the function returns (`ptr.alloca`): a bump allocation in the
+    /// thread's arena, released with the function's checkpoint.
+    pub fn alloca(&mut self, bytes: usize) -> usize {
+        bump_alloc(bytes)
     }
 
     /// The type of result `i` of `op`.
@@ -369,6 +412,59 @@ struct Stub {
 unsafe impl Send for Stub {}
 unsafe impl Sync for Stub {}
 
+/// What a C function pointer of an IR function needs when C calls it.
+struct CData {
+    vm: std::sync::Weak<Inner>,
+    name: String,
+    sig: Signature,
+}
+
+/// The entry of a C function pointer made by [`Vm::c_pointer`]: C calls it with C arguments, on any thread; the function runs in the VM and the result
+/// goes back in C's way.
+unsafe extern "C" fn c_entry(_cif: &libffi::low::ffi_cif, result: &mut u64, args: *const *const std::ffi::c_void, data: &CData) {
+    use ffi::Kind;
+    let Some(inner) = data.vm.upgrade() else { return };
+    let vm = Vm { inner };
+    let mut values = Vec::with_capacity(data.sig.params.len());
+    for (i, kind) in data.sig.params.iter().enumerate() {
+        // SAFETY: libffi gives a pointer to each argument, of the type the cif says
+        let at = unsafe { *args.add(i) };
+        values.push(unsafe {
+            match kind {
+                Kind::Int { bits, .. } => {
+                    let raw: u64 = match bits {
+                        0..=8 => *(at as *const u8) as u64,
+                        9..=16 => *(at as *const u16) as u64,
+                        17..=32 => *(at as *const u32) as u64,
+                        _ => *(at as *const u64),
+                    };
+                    Value::Int((raw & num::mask(*bits)) as i64)
+                }
+                Kind::Ptr => Value::Int(*(at as *const usize) as i64),
+                Kind::F32 => Value::Float(*(at as *const f32) as f64),
+                Kind::F64 => Value::Float(*(at as *const f64)),
+                _ => Value::Int(0),
+            }
+        });
+    }
+    let outcome = vm.run_entry(&data.name, &values);
+    match outcome {
+        Ok(value) => unsafe {
+            match data.sig.ret {
+                Kind::Void => {}
+                Kind::F32 => *(result as *mut u64 as *mut f32) = value.float().unwrap_or(0.0) as f32,
+                Kind::F64 => *(result as *mut u64 as *mut f64) = value.float().unwrap_or(0.0),
+                _ => *result = value.int().unwrap_or(0) as u64,
+            }
+        },
+        Err(e) => {
+            // C cannot take an error back: it is reported where the program can see it, and the result is zero
+            raise(format!("{}: {e}", data.name));
+            *result = 0;
+        }
+    }
+}
+
 struct StubData {
     vm: std::sync::Weak<Inner>,
     name: String,
@@ -382,15 +478,16 @@ unsafe extern "C" fn stub_entry(_cif: &libffi::low::ffi_cif, _result: &mut (), a
         let inner = data.vm.upgrade().ok_or("the VM is gone")?;
         let vm = Vm { inner };
         // SAFETY: the caller of a boxed entry passes one slot per parameter
-        let values: Vec<Value> = data.sig.params.iter().enumerate().map(|(i, k)| boxed::from_raw(*k, unsafe { *slots.add(i) })).collect();
+        let values: Vec<Value> = data.sig.params.iter().enumerate().map(|(i, k)| unsafe { boxed::from_raw(*k, *slots.add(i)) }).collect();
         let value = vm.run_entry(&data.name, &values)?;
-        boxed::to_raw(data.sig.ret, &value)
+        // SAFETY: `ret` is the slot for the result (for a wide integer its `lo` points at room for it)
+        unsafe { boxed::write_ret(data.sig.ret, &value, ret) }
     })();
-    match outcome {
-        // SAFETY: `ret` is the slot for the result
-        Ok(raw) => unsafe { *ret = raw },
-        Err(e) => {
-            eprintln!("{}: {e}", data.name);
+    if let Err(e) = outcome {
+        // the entry cannot return an error: it is kept for the VM call that native code returns to, and the result is zero
+        raise(format!("{}: {e}", data.name));
+        if !matches!(data.sig.ret, ffi::Kind::Int { bits, .. } if bits > 128) && !matches!(data.sig.ret, ffi::Kind::Memref { .. }) {
+            // SAFETY: `ret` is the slot for the result
             unsafe { *ret = boxed::RawValue::default() };
         }
     }
@@ -402,6 +499,8 @@ struct Inner {
     hook: RwLock<Option<CallHook>>,
     libraries: Libraries,
     stubs: std::sync::Mutex<Vec<Stub>>,
+    /// The C function pointers made for IR functions (`func.constant`), by name.
+    c_pointers: DashMap<String, usize>,
     loader: RwLock<Option<Arc<dyn ObjectLoader>>>,
     max_depth: std::sync::atomic::AtomicUsize,
 }
@@ -418,8 +517,70 @@ impl Default for Vm {
     }
 }
 
+/// Releases a function's allocas when it returns, however it does: the checkpoint taken when it started is restored in the thread's
+/// bump arena (`dark_lang_adt::sync_bump`), so a whole stack of calls is freed by one cursor move and the arena's chunks are reused by the
+/// next call.
+struct Frame(dark_lang_adt::sync_bump::Checkpoint);
+
+impl Frame {
+    fn enter() -> Frame {
+        Frame(BUMP.with(|b| b.borrow().checkpoint()))
+    }
+}
+
+impl Drop for Frame {
+    fn drop(&mut self) {
+        BUMP.with(|b| b.borrow_mut().reset_to(self.0));
+    }
+}
+
+/// How much of the calling thread's stack (the arena `ptr.alloca` takes from) is in use, and how much room it has taken from the system. `used` goes
+/// back to what it was when a function returns; `capacity` is the most room the thread has needed so far (the chunks are kept for the next call).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StackStats {
+    pub used: usize,
+    pub capacity: usize,
+}
+
+/// The stack of the calling thread.
+pub fn stack_stats() -> StackStats {
+    BUMP.with(|b| {
+        let b = b.borrow();
+        StackStats { used: b.allocated_bytes(), capacity: b.capacity() }
+    })
+}
+
+/// `bytes` of zeroed memory, 16-byte aligned, from the thread's bump arena (until the enclosing [`Frame`] ends).
+fn bump_alloc(bytes: usize) -> usize {
+    let layout = std::alloc::Layout::from_size_align(bytes.max(1), 16).expect("a size that fits an address space");
+    let at = BUMP.with(|b| b.borrow().alloc_layout(layout));
+    // reused memory is zeroed again: an alloca starts as zeros
+    // SAFETY: the arena just handed out `bytes` bytes at `at`
+    unsafe { std::ptr::write_bytes(at.as_ptr(), 0, bytes) };
+    at.as_ptr() as usize
+}
+
 thread_local! {
+    static BUMP: std::cell::RefCell<dark_lang_adt::sync_bump::SyncBump> = std::cell::RefCell::new(dark_lang_adt::sync_bump::SyncBump::with_first_chunk(64 * 1024));
     static DEPTH: Cell<usize> = const { Cell::new(0) };
+    /// The first error of a function that native code called through its boxed entry. The entry cannot return an error (its result is a
+    /// slot), so the VM entry stores it here and zeroes the result; [`Vm::call`] looks here when native code returns to it.
+    static PENDING_ERROR: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Records an error from a VM entry that native code called (the first one wins).
+fn raise(error: String) {
+    PENDING_ERROR.with(|e| {
+        let mut slot = e.borrow_mut();
+        if slot.is_none() {
+            *slot = Some(error);
+        }
+    });
+}
+
+/// The error recorded since the last [`clear_error`], if any.
+fn take_error() -> Option<String> {
+    PENDING_ERROR.with(|e| e.borrow_mut().take())
 }
 
 impl Vm {
@@ -434,7 +595,7 @@ impl Vm {
                 runtime,
                 functions: DashMap::new(),
                 hook: RwLock::new(None),
-                libraries: Libraries::default(), stubs: Default::default(),
+                libraries: Libraries::default(), stubs: Default::default(), c_pointers: DashMap::new(),
                 loader: RwLock::new(None),
                 max_depth: std::sync::atomic::AtomicUsize::new(MAX_DEPTH),
             }),
@@ -491,6 +652,13 @@ impl Vm {
         ))
     }
 
+    /// Adds `stack_used() -> i64` and `stack_capacity() -> i64` (host functions that report [`stack_stats`] of the thread that calls them), for programs
+    /// that check their own stack.
+    pub fn add_stack_probes(&self) -> Result<(), String> {
+        self.add_host_function("stack_used", |_| Ok(Value::Int(stack_stats().used as i64)))?;
+        self.add_host_function("stack_capacity", |_| Ok(Value::Int(stack_stats().capacity as i64)))
+    }
+
     /// Adds a function the host provides (a "method" of the language). IR calls it with `func.call @name(...)`; declare it there with
     /// `func.func private @name(i64) -> i64`.
     pub fn add_host_function(
@@ -518,6 +686,12 @@ impl Vm {
         let externs = self.externs(&ctx, &module)?;
         lower(&ctx, &mut module)?;
         let unit = Arc::new(Unit { ctx, module });
+        // what the dialects define for the VM to hold (the data of `ptr.global`)
+        for op in unit.module.block_ops(unit.module.module_block()) {
+            if let Some(dialect) = unit.module.resolve_dialect(&unit.ctx, unit.module.op(op).dialect) {
+                dialect.vm_define(&unit.ctx, &unit.module, op, &self.inner.runtime)?;
+            }
+        }
         let mut found = Vec::new();
         for op in unit.module.block_ops(unit.module.module_block()) {
             let data = unit.module.op(op);
@@ -575,6 +749,9 @@ impl Vm {
             if self.inner.runtime.entry(id) == 0 {
                 self.inner.runtime.set_entry(id, if stub != 0 { stub } else { IN_VM }, Tier::Vm);
             }
+            if stub != 0 {
+                self.inner.runtime.set_fallback(id, stub);
+            }
             names.push(name);
         }
         Ok(names)
@@ -612,10 +789,17 @@ impl Vm {
                 AttrValue::Id(id, _) => Some(module.get_ident(*id).to_owned()),
                 _ => None,
             };
-            let cc = Cc::parse(text(attr("cc")).as_deref()).map_err(|e| format!("`{}`: {e}", module.get_ident(data.sym_name)))?;
             let Some(lib) = text(attr("lib")) else {
                 continue;
             };
+            // a function from a library says how it is called: a declaration is a promise about code the compiler cannot see
+            let Some(convention) = text(attr("cc")) else {
+                return Err(format!(
+                    "`{}`: an external function (`lib = \"{lib}\"`) names its calling convention, as in `attributes {{lib = \"{lib}\", cc = \"c\"}}`",
+                    module.get_ident(data.sym_name)
+                ));
+            };
+            let cc = Cc::parse(Some(&convention)).map_err(|e| format!("`{}`: {e}", module.get_ident(data.sym_name)))?;
             let name = module.get_ident(data.sym_name).to_owned();
             let symbol = text(attr("symbol")).unwrap_or_else(|| name.clone());
             let Some(AttrValue::Type(function_type, _)) = attr("function_type") else {
@@ -630,11 +814,17 @@ impl Vm {
                     .load(&lib, &symbol)
                     .map_err(|e| format!("`{name}`: {e}"))?
             } else {
-                self.inner
+                let address = self
+                    .inner
                     .libraries
                     .get(&lib)?
                     .symbol(&symbol)
-                    .map_err(|e| format!("`{name}`: {e}"))?
+                    .map_err(|e| format!("`{name}`: {e}"))?;
+                // native code that calls `name` must reach the same function (a library other than the process, a `symbol` rename)
+                if let Some(loader) = self.inner.loader.read().expect("not poisoned").clone() {
+                    loader.define(&name, address).map_err(|e| format!("`{name}`: {e}"))?;
+                }
+                address
             };
             let mut sig = sig;
             sig.abi = cc.abi();
@@ -651,6 +841,32 @@ impl Vm {
         // SAFETY: the code pointer of a closure is a function with the prototype the cif describes
         let address = unsafe { *closure.instantiate_code_ptr::<usize>() };
         self.inner.stubs.lock().expect("not poisoned").push(Stub { _closure: closure });
+        Ok(address)
+    }
+
+    /// A C function pointer (`void *(*)(void *)`, or whatever the function's signature is in C's terms) that calls the IR function `name`: for a library
+    /// that takes a callback (`pthread_create`, `qsort`) or a program that makes a thread. The pointer lives as long as the VM and may be called on any
+    /// thread. A function with a type C does not have (`i128`, `f16`, vectors) has none.
+    pub fn c_pointer(&self, name: &str) -> Result<usize, String> {
+        if let Some(done) = self.inner.c_pointers.get(name) {
+            return Ok(*done);
+        }
+        let callable = self.inner.functions.get(name).map(|c| c.clone()).ok_or_else(|| format!("no function `{name}`"))?;
+        let sig = match &*callable {
+            Callable::Ir { sig: Some(sig), .. } | Callable::Extern { sig, .. } => sig.clone(),
+            _ => return Err(format!("`{name}` has no signature of integers, floats and pointers")),
+        };
+        if !sig.ret.is_c() && sig.ret != ffi::Kind::Void || sig.params.iter().any(|k| !k.is_c()) {
+            return Err(format!("`{name}` has a type C has no equivalent for"));
+        }
+        use libffi::middle::{Cif, Closure};
+        let data: &'static CData = Box::leak(Box::new(CData { vm: Arc::downgrade(&self.inner), name: name.to_owned(), sig: sig.clone() }));
+        let params: Vec<_> = sig.params.iter().map(|k| k.ffi()).collect();
+        let closure = Closure::try_new(Cif::new(params, sig.ret.ffi()), c_entry, data).map_err(|e| format!("{name}: {e:?}"))?;
+        // SAFETY: the code pointer of a closure is a function with the prototype the cif describes
+        let address = unsafe { *closure.instantiate_code_ptr::<usize>() };
+        self.inner.stubs.lock().expect("not poisoned").push(Stub { _closure: closure });
+        self.inner.c_pointers.insert(name.to_owned(), address);
         Ok(address)
     }
 
@@ -699,7 +915,13 @@ impl Vm {
                 }
                 let sig = sig.as_ref().ok_or_else(|| format!("{name}: native code needs a signature of integers, floats and pointers"))?;
                 // SAFETY: the entry is a boxed function of this signature (the JIT's `f$boxed`)
-                unsafe { boxed::call(entry, sig, args) }.map_err(|e| format!("{name}: {e}"))
+                let _ = take_error();
+                let result = unsafe { boxed::call(entry, sig, args) }.map_err(|e| format!("{name}: {e}"));
+                // an error in a VM function that the native code called comes back here, where there is a result to put it in
+                match take_error() {
+                    Some(error) => Err(error),
+                    None => result,
+                }
             }
         }
     }
@@ -712,6 +934,7 @@ impl Vm {
             .blocks
             .first()
             .ok_or("a function with no body")?;
+        let _allocas = Frame::enter();
         let mut frame = VmFrame {
             vm: self,
             ctx: &unit.ctx,
@@ -909,14 +1132,13 @@ mod tests {
     }
 
     #[test]
-    fn an_op_without_an_interpretation_is_reported() {
+    fn an_op_the_vm_cannot_run_is_refused_when_the_source_is_added() {
+        // inline assembly has no VM lowering (it is for the JIT): the error is at `add_source`, not in the middle of a run
         let vm = Vm::new();
-        vm.add_source("func.func @f(%a: i64) -> i64 {\n %r = arith.ceildivsi %a, %a : i64\n func.return %r : i64\n}", None).unwrap();
-        assert!(
-            vm.call("f", &[Value::Int(1)])
-                .unwrap_err()
-                .contains("no interpretation")
-        );
+        let error = vm
+            .add_source("func.func @f(%a: i64, %b: i64) -> i64 {\n %s = asm.block aarch64 ins(x0 = %a, x1 = %b) outs(x0 : i64) {\n adds x0, x0, x1\n }\n func.return %s : i64\n}", None)
+            .unwrap_err();
+        assert!(error.contains("E161") && error.contains("asm.block"), "{error}");
     }
 
     #[test]
@@ -924,9 +1146,9 @@ mod tests {
         let vm = Vm::new();
         let text = vm.add_data("text", b"hello, dlopen\0").unwrap();
         vm.add_source(
-            "func.func private @strlen(ptr) -> i64 attributes {lib = \"c\"}\n\
-             func.func private @abs(i32) -> i32 attributes {lib = \"c\"}\n\
-             func.func private @cos(f64) -> f64 attributes {lib = \"m\"}\n\
+            "func.func private @strlen(ptr) -> i64 attributes {lib = \"c\", cc = \"c\"}\n\
+             func.func private @abs(i32) -> i32 attributes {lib = \"c\", cc = \"c\"}\n\
+             func.func private @cos(f64) -> f64 attributes {lib = \"m\", cc = \"c\"}\n\
              func.func @len(%p: ptr) -> i64 {\n %n = func.call @strlen(%p) : (ptr) -> i64\n func.return %n : i64\n}",
             None,
         )
@@ -944,7 +1166,7 @@ mod tests {
         let out = vm.add_buffer("out", 64).unwrap();
         let format = vm.add_data("format", b"%ld-%ld\0").unwrap();
         vm.add_source(
-            "func.func private @snprintf(ptr, i64, ptr) -> i32 attributes {lib = \"c\", variadic}",
+            "func.func private @snprintf(ptr, i64, ptr) -> i32 attributes {lib = \"c\", cc = \"c\", variadic}",
             None,
         )
         .unwrap();
@@ -964,7 +1186,7 @@ mod tests {
         let vm = Vm::new();
         assert!(
             vm.add_source(
-                "func.func private @f(i32) -> i32 attributes {lib = \"nosuchlib_xyz\"}",
+                "func.func private @f(i32) -> i32 attributes {lib = \"nosuchlib_xyz\", cc = \"c\"}",
                 None
             )
             .unwrap_err()
@@ -972,7 +1194,7 @@ mod tests {
         );
         assert!(
             vm.add_source(
-                "func.func private @nosuchsym_xyz(i32) -> i32 attributes {lib = \"c\"}",
+                "func.func private @nosuchsym_xyz(i32) -> i32 attributes {lib = \"c\", cc = \"c\"}",
                 None
             )
             .unwrap_err()
@@ -980,7 +1202,7 @@ mod tests {
         );
         assert!(
             vm.add_source(
-                "func.func private @g(i32) -> i32 attributes {lib = \"c\", symbol = \"abs\"}",
+                "func.func private @g(i32) -> i32 attributes {lib = \"c\", cc = \"c\", symbol = \"abs\"}",
                 None
             )
             .is_ok()
@@ -1090,7 +1312,7 @@ mod tests {
         vm.add_source(
             "func.func private @labs(i64) -> i64 attributes {lib = \"c\", cc = \"c\"}\n\
              func.func private @llabs(i64) -> i64 attributes {lib = \"c\", cc = \"sysv\"}\n\
-             func.func private @imaxabs(i64) -> i64 attributes {lib = \"c\"}",
+             func.func private @imaxabs(i64) -> i64 attributes {lib = \"c\", cc = \"c\"}",
             None,
         )
         .unwrap();
@@ -1115,10 +1337,557 @@ mod tests {
         unsafe { std::mem::transmute::<usize, boxed::BoxedFn>(entry)(slots.as_mut_ptr(), &mut ret) };
         assert_eq!(ret.lo, 5050);
         // an external function's cell is a boxed entry too
-        vm.add_source("func.func private @labs(i64) -> i64 attributes {lib = \"c\"}", None).unwrap();
+        vm.add_source("func.func private @labs(i64) -> i64 attributes {lib = \"c\", cc = \"c\"}", None).unwrap();
         let entry = vm.runtime().entry(vm.runtime().declare_function("labs").unwrap());
         slots[0].lo = (-7i64) as u64;
         unsafe { std::mem::transmute::<usize, boxed::BoxedFn>(entry)(slots.as_mut_ptr(), &mut ret) };
         assert_eq!(ret.lo, 7);
+    }
+
+    #[test]
+    fn rounding_divisions_round_the_right_way() {
+        let div = |op: &str, ty: &str, a: i64, b: i64| run(&format!("func.func @f(%a: {ty}, %b: {ty}) -> {ty} {{\n %r = arith.{op} %a, %b : {ty}\n func.return %r : {ty}\n}}"), "f", &[Value::Int(a), Value::Int(b)]);
+        let pattern = |n: i8| Ok(Value::Int(n as u8 as i64));
+        assert_eq!(div("floordivsi", "i8", -7, 2), pattern(-4));
+        assert_eq!(div("ceildivsi", "i8", -7, 2), pattern(-3));
+        assert_eq!(div("floordivsi", "i8", 7, -2), pattern(-4));
+        assert_eq!(div("ceildivsi", "i8", 7, 2), pattern(4));
+        assert_eq!(div("floordivsi", "i8", 7, 2), pattern(3));
+        assert_eq!(div("ceildivui", "i8", 7, 2), Ok(Value::Int(4)));
+        assert!(div("ceildivsi", "i8", 1, 0).is_err());
+        // wide: the same through big integers
+        assert_eq!(div("floordivsi", "i128", -7, 2), Ok(Value::Wide(Arc::new((rug::Integer::from(1) << 128) - 4))));
+    }
+
+    #[test]
+    fn an_error_in_a_function_native_code_called_comes_back_to_the_caller() {
+        // a VM function reached through its boxed entry (as native code would) fails: the error is kept and the VM call that is
+        // running natively gets it
+        let vm = Vm::new();
+        vm.add_source("func.func @boom(%a: i64) -> i64 {\n %z = arith.constant 0 : i64\n %r = arith.divsi %a, %z : i64\n func.return %r : i64\n}", None).unwrap();
+        let entry = vm.runtime().entry(vm.function_id("boom").unwrap());
+        // `call` takes the native branch when the cell holds something that is not the VM's own entry: make one that forwards to it
+        static FORWARD: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        FORWARD.store(entry, std::sync::atomic::Ordering::Relaxed);
+        unsafe extern "C" fn forward(args: *mut boxed::RawValue, ret: *mut boxed::RawValue) {
+            let to = FORWARD.load(std::sync::atomic::Ordering::Relaxed);
+            unsafe { std::mem::transmute::<usize, boxed::BoxedFn>(to)(args, ret) };
+        }
+        vm.set_call_hook(|_| forward as usize);
+        let error = vm.call("boom", &[Value::Int(1)]).unwrap_err();
+        assert!(error.contains("division by zero"), "{error}");
+        // and the error does not leak into the next call
+        vm.set_call_hook(|_| 0);
+        assert!(vm.call("boom", &[Value::Int(1)]).unwrap_err().contains("division by zero"));
+    }
+
+    /// A memref descriptor (`alloc`, `aligned`, `offset`, sizes, strides) over a buffer of `sizes` elements, for a 1-D memref.
+    fn descriptor(buffer: &Value, n: i64) -> Value {
+        Value::Struct(Arc::new(vec![buffer.clone(), buffer.clone(), Value::Int(0), Value::Int(n), Value::Int(1)]))
+    }
+
+    #[test]
+    fn a_memref_function_runs_on_real_memory() {
+        let vm = Vm::new();
+        vm.add_source(
+            "func.func @fill(%m: memref<4xi64> {mut}) {\n affine.for %i = 0 to 4 {\n %v = arith.index_cast %i : index to i64\n %w = arith.muli %v, %v : i64\n affine.store %w, %m[%i] : memref<4xi64>\n }\n func.return\n}\n\
+             func.func @total(%m: memref<4xi64>) -> i64 {\n %acc = memref.alloca() : memref<1xi64>\n %z = arith.constant 0 : i64\n %zero = arith.constant 0 : index\n memref.store %z, %acc[%zero] : memref<1xi64>\n \
+             affine.for %i = 0 to 4 {\n %v = affine.load %m[%i] : memref<4xi64>\n %a = memref.load %acc[%zero] : memref<1xi64>\n %n = arith.addi %a, %v : i64\n memref.store %n, %acc[%zero] : memref<1xi64>\n }\n \
+             %r = memref.load %acc[%zero] : memref<1xi64>\n func.return %r : i64\n}",
+            None,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let buffer = vm.add_buffer("squares", 32).unwrap();
+        vm.call("fill", &[descriptor(&buffer, 4)]).unwrap_or_else(|e| panic!("{e}"));
+        let written = unsafe { std::slice::from_raw_parts(buffer.int().unwrap() as *const i64, 4) };
+        assert_eq!(written, [0, 1, 4, 9], "the VM wrote to the host's memory");
+        assert_eq!(vm.call("total", &[descriptor(&buffer, 4)]), Ok(Value::Int(14)), "and read it back (through a local alloca)");
+    }
+
+    #[test]
+    fn structs_and_globals_work() {
+        let vm = Vm::new();
+        vm.add_source(
+            "func.func @pair(%a: i64, %b: i64) -> i64 {\n %s = struct.make %a, %b : struct<x: i64, y: i64>\n %y = struct.extract %s, y : struct<x: i64, y: i64>\n \
+             %t = struct.insert %y into %s, x : struct<x: i64, y: i64>\n %x = struct.extract %t, x : struct<x: i64, y: i64>\n %r = arith.addi %x, %y : i64\n func.return %r : i64\n}\n\
+             ptr.global @table {bytes = 16, constant} = dense<[10, 20, 30, 40]> : tensor<4xi32>\n\
+             func.func @third() -> i32 {\n %a = ptr.global_address @table\n %i = arith.constant 2 : index\n %p = ptr.offset %a, %i : i32\n %v = ptr.load %p : i32\n func.return %v : i32\n}",
+            None,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(vm.call("pair", &[Value::Int(3), Value::Int(4)]), Ok(Value::Int(8)), "x becomes y: 4 + 4");
+        assert_eq!(vm.call("third", &[]), Ok(Value::Int(30)));
+    }
+
+    #[test]
+    fn vectors_are_computed_lane_by_lane() {
+        let vm = Vm::new();
+        vm.add_source(
+            "func.func @add(%a: vector<4xi32>, %b: vector<4xi32>) -> vector<4xi32> {\n %r = arith.addi %a, %b : vector<4xi32>\n func.return %r : vector<4xi32>\n}\n\
+             func.func @pick(%i: index) -> i32 {\n %c = arith.constant dense<[10, 20, 30, 40]> : vector<4xi32>\n %s = vector.splat %i2 : vector<4xi32>\n func.return %c : vector<4xi32>\n}",
+            None,
+        )
+        .err();
+        let source = "func.func @add(%a: vector<4xi32>, %b: vector<4xi32>) -> vector<4xi32> {\n %r = arith.addi %a, %b : vector<4xi32>\n func.return %r : vector<4xi32>\n}\n\
+            func.func @lane(%x: i32) -> i32 {\n %c = arith.constant dense<[10, 20, 30, 40]> : vector<4xi32>\n %s = vector.splat %x : vector<4xi32>\n %r = arith.muli %c, %s : vector<4xi32>\n \
+            %e = vector.extract %r[2] : i32 from vector<4xi32>\n func.return %e : i32\n}\n\
+            func.func @wrap(%x: i8) -> vector<2xi8> {\n %s = vector.splat %x : vector<2xi8>\n %r = arith.addi %s, %s : vector<2xi8>\n func.return %r : vector<2xi8>\n}";
+        let vm2 = Vm::new();
+        vm2.add_source(source, None).unwrap_or_else(|e| panic!("{e}"));
+        let lanes = |v: &[i64]| Value::Vector(Arc::new(v.iter().map(|n| Value::Int(*n)).collect()));
+        assert_eq!(vm2.call("add", &[lanes(&[1, 2, 3, 4]), lanes(&[10, 20, 30, 0xFFFF_FFFF])]), Ok(lanes(&[11, 22, 33, 3])), "each lane wraps at 32 bits");
+        assert_eq!(vm2.call("lane", &[Value::Int(3)]), Ok(Value::Int(90)));
+        assert_eq!(vm2.call("wrap", &[Value::Int(200)]), Ok(lanes(&[144, 144])), "i8 lanes wrap at 8 bits");
+        drop(vm);
+    }
+
+    #[test]
+    fn allocas_are_zeroed_aligned_and_freed_by_checkpoint() {
+        let outer = Frame::enter();
+        let a = bump_alloc(24);
+        assert_eq!(a % 16, 0);
+        unsafe { (a as *mut u8).write(7) };
+        let inner = Frame::enter();
+        let b = bump_alloc(100);
+        unsafe { (b as *mut u8).write(9) };
+        drop(inner);
+        let c = bump_alloc(100);
+        assert_eq!(b, c, "freed by moving the cursor back");
+        assert_eq!(unsafe { *(c as *const u8) }, 0, "and zero again");
+        assert_eq!(unsafe { *(a as *const u8) }, 7, "what was allocated before the checkpoint is untouched");
+        // past a chunk, and bigger than one: earlier addresses stay valid
+        let kept: Vec<usize> = (0..40u8).map(|i| {
+            let p = bump_alloc(4096);
+            unsafe { (p as *mut u8).write(i) };
+            p
+        }).collect();
+        let huge = bump_alloc(200_000);
+        unsafe { (huge as *mut u8).add(199_999).write(1) };
+        for (i, p) in kept.iter().enumerate() {
+            assert_eq!(unsafe { *(*p as *const u8) }, i as u8);
+        }
+        drop(outer);
+    }
+
+    #[test]
+    fn allocas_are_released_when_a_function_returns() {
+        let vm = Vm::new();
+        vm.add_source(
+            "func.func @f(%n: i64) -> i64 {\n %m = memref.alloca() : memref<4xi64>\n %i = arith.constant 0 : index\n memref.store %n, %m[%i] : memref<4xi64>\n %r = memref.load %m[%i] : memref<4xi64>\n func.return %r : i64\n}",
+            None,
+        )
+        .unwrap();
+        // many calls: if each leaked its alloca, the thread's stack would grow without end
+        for n in 0..5000 {
+            assert_eq!(vm.call("f", &[Value::Int(n)]), Ok(Value::Int(n)));
+        }
+        BUMP.with(|b| assert_eq!(b.borrow().allocated_bytes(), 0, "nothing is left allocated after the calls"));
+    }
+
+    #[test]
+    fn more_vector_ops_work() {
+        let vm = Vm::new();
+        vm.add_source(
+            "func.func @sum(%a: vector<4xi32>) -> i32 {\n %r = vector.reduction add, %a : vector<4xi32> into i32\n func.return %r : i32\n}\n\
+             func.func @biggest(%a: vector<4xi32>) -> i32 {\n %r = vector.reduction maxsi, %a : vector<4xi32> into i32\n func.return %r : i32\n}\n\
+             func.func @mix(%a: vector<4xi32>, %b: vector<4xi32>) -> vector<3xi32> {\n %r = vector.shuffle %a, %b [0, 5, 1] : vector<4xi32>, vector<4xi32>\n func.return %r : vector<3xi32>\n}\n\
+             func.func @row() -> vector<3xi32> {\n %m = arith.constant dense<[[1, 2, 3], [4, 5, 6]]> : vector<2x3xi32>\n %r = vector.extract %m[1] : vector<3xi32> from vector<2x3xi32>\n func.return %r : vector<3xi32>\n}\n\
+             func.func @one() -> i32 {\n %m = arith.constant dense<[[1, 2, 3], [4, 5, 6]]> : vector<2x3xi32>\n %r = vector.extract %m[1, 2] : i32 from vector<2x3xi32>\n func.return %r : i32\n}\n\
+             func.func @flip() -> vector<3x2xi32> {\n %m = arith.constant dense<[[1, 2, 3], [4, 5, 6]]> : vector<2x3xi32>\n %r = vector.transpose %m, [1, 0] : vector<2x3xi32> to vector<3x2xi32>\n func.return %r : vector<3x2xi32>\n}",
+            None,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let lanes = |v: &[i64]| Value::Vector(Arc::new(v.iter().map(|n| Value::Int(*n)).collect()));
+        assert_eq!(vm.call("sum", &[lanes(&[1, 2, 3, 4])]), Ok(Value::Int(10)));
+        assert_eq!(vm.call("biggest", &[lanes(&[1, 0xFFFF_FFFF, 3, 2])]), Ok(Value::Int(3)), "-1 is the smallest as signed");
+        assert_eq!(vm.call("mix", &[lanes(&[10, 11, 12, 13]), lanes(&[20, 21, 22, 23])]), Ok(lanes(&[10, 21, 11])));
+        assert_eq!(vm.call("row", &[]), Ok(lanes(&[4, 5, 6])));
+        assert_eq!(vm.call("one", &[]), Ok(Value::Int(6)));
+        assert_eq!(vm.call("flip", &[]), Ok(lanes(&[1, 4, 2, 5, 3, 6])));
+    }
+
+    #[test]
+    fn atomic_updates_are_indivisible_across_threads() {
+        let vm = Vm::new();
+        vm.add_source(
+            "func.func @bump(%p: ptr) -> i64 {\n %one = arith.constant 1 : i64\n %old = ptr.atomic_rmw %one, %p {kind = \"addi\"} : i64\n func.return %old : i64\n}\n\
+             func.func @swap(%p: ptr, %e: i64, %n: i64) -> i1 {\n %old, %ok = ptr.atomic_cas %p, %e, %n : i64\n func.return %ok : i1\n}",
+            None,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let counter = vm.add_buffer("counter", 8).unwrap();
+        let handles: Vec<_> = (0..4)
+            .map(|_| {
+                let (vm, counter) = (vm.clone(), counter.clone());
+                std::thread::spawn(move || {
+                    for _ in 0..500 {
+                        vm.call("bump", &[counter.clone()]).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+        let value = unsafe { *(counter.int().unwrap() as *const i64) };
+        assert_eq!(value, 2000, "no update was lost");
+        assert_eq!(vm.call("swap", &[counter.clone(), Value::Int(2000), Value::Int(7)]), Ok(Value::Int(1)));
+        assert_eq!(vm.call("swap", &[counter.clone(), Value::Int(2000), Value::Int(8)]), Ok(Value::Int(0)), "it is 7 now");
+        assert_eq!(unsafe { *(counter.int().unwrap() as *const i64) }, 7);
+    }
+
+    #[test]
+    fn ppc_double_double_keeps_more_than_an_f64() {
+        // 1 + 2^-100 is not an f64, but a double-double holds it (106 bits)
+        let source = "func.func @f() -> i1 {\n %one = arith.constant 1.0 : ppcf128\n %p = arith.constant 1267650600228229401496703205376.0 : ppcf128\n %eps = arith.divf %one, %p : ppcf128\n \
+                      %s = arith.addf %one, %eps : ppcf128\n %d = arith.subf %s, %one : ppcf128\n %z = arith.constant 0.0 : ppcf128\n %c = arith.cmpf ogt, %d, %z : ppcf128\n func.return %c : i1\n}";
+        assert_eq!(run(source, "f", &[]), Ok(Value::Int(1)));
+    }
+
+    #[test]
+    fn common_vector_shapes_are_native_registers() {
+        let vm = Vm::new();
+        vm.add_source(
+            "func.func @addf(%a: vector<4xf32>, %b: vector<4xf32>) -> vector<4xf32> {\n %r = arith.addf %a, %b : vector<4xf32>\n func.return %r : vector<4xf32>\n}\n\
+             func.func @addi8(%a: vector<4xi8>, %b: vector<4xi8>) -> vector<4xi8> {\n %r = arith.addi %a, %b : vector<4xi8>\n func.return %r : vector<4xi8>\n}\n\
+             func.func @dot(%a: vector<4xf32>, %b: vector<4xf32>) -> f32 {\n %p = arith.mulf %a, %b : vector<4xf32>\n %r = vector.reduction add, %p : vector<4xf32> into f32\n func.return %r : f32\n}",
+            None,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let floats = |v: &[f64]| Value::Vector(Arc::new(v.iter().map(|n| Value::Float(*n)).collect()));
+        let ints = |v: &[i64]| Value::Vector(Arc::new(v.iter().map(|n| Value::Int(*n)).collect()));
+        let sum = vm.call("addf", &[floats(&[1.0, 2.0, 3.0, 0.5]), floats(&[0.25, 0.25, 0.25, 0.25])]).unwrap();
+        assert!(matches!(sum, Value::Simd(_)), "an f32x4 add is one register op: {sum:?}");
+        assert_eq!(sum, floats(&[1.25, 2.25, 3.25, 0.75]), "and it equals the boxed lanes");
+        let bytes = vm.call("addi8", &[ints(&[200, 1, 2, 3]), ints(&[100, 1, 2, 3])]).unwrap();
+        assert!(matches!(bytes, Value::Vector(_)), "i8 lanes have no register: boxed, exact: {bytes:?}");
+        assert_eq!(bytes, ints(&[44, 2, 4, 6]));
+        // a register feeds the next op without boxing
+        assert_eq!(vm.call("dot", &[floats(&[1.0, 2.0, 3.0, 4.0]), floats(&[4.0, 3.0, 2.0, 1.0])]), Ok(Value::Float(20.0)));
+    }
+
+    #[test]
+    fn vectors_move_through_memory_and_change_shape() {
+        let vm = Vm::new();
+        vm.add_source(
+            "func.func @roundtrip(%m: memref<8xf32> {mut}, %v: vector<4xf32>) -> vector<4xf32> {\n %i = arith.constant 2 : index\n vector.store %v, %m[%i] : memref<8xf32>, vector<4xf32>\n \
+             %r = vector.load %m[%i] : memref<8xf32>, vector<4xf32>\n func.return %r : vector<4xf32>\n}\n\
+             func.func @bits(%v: vector<4xi32>) -> vector<4xf32> {\n %r = vector.bitcast %v : vector<4xi32> to vector<4xf32>\n func.return %r : vector<4xf32>\n}\n\
+             func.func @mask(%n: index) -> vector<4xi1> {\n %m = vector.create_mask %n : vector<4xi1>\n func.return %m : vector<4xi1>\n}\n\
+             func.func @outer(%a: vector<2xi32>, %b: vector<3xi32>) -> vector<2x3xi32> {\n %r = vector.outerproduct %a, %b : vector<2xi32>, vector<3xi32>\n func.return %r : vector<2x3xi32>\n}",
+            None,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let buffer = vm.add_buffer("buf", 32).unwrap();
+        let descriptor = Value::Struct(Arc::new(vec![buffer.clone(), buffer.clone(), Value::Int(0), Value::Int(8), Value::Int(1)]));
+        let floats = |v: &[f64]| Value::Vector(Arc::new(v.iter().map(|n| Value::Float(*n)).collect()));
+        let ints = |v: &[i64]| Value::Vector(Arc::new(v.iter().map(|n| Value::Int(*n)).collect()));
+        assert_eq!(vm.call("roundtrip", &[descriptor, floats(&[1.5, 2.5, 3.5, 4.5])]), Ok(floats(&[1.5, 2.5, 3.5, 4.5])));
+        let written = unsafe { std::slice::from_raw_parts((buffer.int().unwrap() as *const f32).add(2), 4) };
+        assert_eq!(written, [1.5, 2.5, 3.5, 4.5], "the lanes are in the memref's memory, at element 2");
+        assert_eq!(vm.call("bits", &[ints(&[0x3F80_0000, 0x4000_0000, 0, 0xBF80_0000])]), Ok(floats(&[1.0, 2.0, 0.0, -1.0])));
+        assert_eq!(vm.call("mask", &[Value::Int(3)]), Ok(ints(&[1, 1, 1, 0])));
+        assert_eq!(vm.call("outer", &[ints(&[1, 2]), ints(&[10, 20, 30])]), Ok(ints(&[10, 20, 30, 20, 40, 60])));
+    }
+
+    #[test]
+    fn transfers_pad_and_clip_at_the_edge_of_the_memref() {
+        let vm = Vm::new();
+        vm.add_source(
+            "func.func @read(%m: memref<4xf32>, %i: index, %pad: f32) -> vector<4xf32> {\n %v = vector.transfer_read %m[%i], %pad : memref<4xf32>, vector<4xf32>\n func.return %v : vector<4xf32>\n}\n\
+             func.func @write(%m: memref<4xf32> {mut}, %i: index, %v: vector<4xf32>) {\n vector.transfer_write %v, %m[%i] : vector<4xf32>, memref<4xf32>\n func.return\n}",
+            None,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let buffer = vm.add_buffer("t", 16).unwrap();
+        unsafe { (buffer.int().unwrap() as *mut f32).copy_from([1.0f32, 2.0, 3.0, 4.0].as_ptr(), 4) };
+        let descriptor = Value::Struct(Arc::new(vec![buffer.clone(), buffer.clone(), Value::Int(0), Value::Int(4), Value::Int(1)]));
+        let floats = |v: &[f64]| Value::Vector(Arc::new(v.iter().map(|n| Value::Float(*n)).collect()));
+        assert_eq!(vm.call("read", &[descriptor.clone(), Value::Int(2), Value::Float(-1.0)]), Ok(floats(&[3.0, 4.0, -1.0, -1.0])), "lanes past the end are the padding");
+        vm.call("write", &[descriptor.clone(), Value::Int(3), floats(&[9.0, 8.0, 7.0, 6.0])]).unwrap();
+        let after = unsafe { std::slice::from_raw_parts(buffer.int().unwrap() as *const f32, 4) };
+        assert_eq!(after, [1.0, 2.0, 3.0, 9.0], "only the lane inside is written");
+    }
+
+    #[test]
+    fn a_contraction_is_a_matrix_product_plus_the_accumulator() {
+        let vm = Vm::new();
+        vm.add_source(
+            "#ma = #affine.map<(d0, d1, d2) -> (d0, d2)>\n#mb = #affine.map<(d0, d1, d2) -> (d2, d1)>\n#mc = #affine.map<(d0, d1, d2) -> (d0, d1)>\n\
+             func.func @mm(%a: vector<2x3xi32>, %b: vector<3x2xi32>, %c: vector<2x2xi32>) -> vector<2x2xi32> {\n \
+             %r = vector.contract {indexing_maps = [#ma, #mb, #mc], iterator_types = [\"parallel\", \"parallel\", \"reduction\"]} %a, %b, %c : vector<2x3xi32>, vector<3x2xi32> into vector<2x2xi32>\n func.return %r : vector<2x2xi32>\n}",
+            None,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let ints = |v: &[i64]| Value::Vector(Arc::new(v.iter().map(|n| Value::Int(*n)).collect()));
+        // [[1,2,3],[4,5,6]] x [[7,8],[9,10],[11,12]] = [[58,64],[139,154]]; plus the accumulator [[1,1],[1,1]]
+        assert_eq!(vm.call("mm", &[ints(&[1, 2, 3, 4, 5, 6]), ints(&[7, 8, 9, 10, 11, 12]), ints(&[1, 1, 1, 1])]), Ok(ints(&[59, 65, 140, 155])));
+    }
+
+    #[test]
+    fn contractions_take_any_affine_indexing_and_any_kind() {
+        let vm = Vm::new();
+        vm.add_source(
+            "#ma = #affine.map<(d0, d1) -> (d0 + d1)>\n#mb = #affine.map<(d0, d1) -> (d1)>\n#mc = #affine.map<(d0, d1) -> (d0)>\n\
+             func.func @conv(%a: vector<4xi32>, %k: vector<3xi32>, %c: vector<2xi32>) -> vector<2xi32> {\n \
+             %r = vector.contract {indexing_maps = [#ma, #mb, #mc], iterator_types = [\"parallel\", \"reduction\"]} %a, %k, %c : vector<4xi32>, vector<3xi32> into vector<2xi32>\n func.return %r : vector<2xi32>\n}\n\
+             func.func @best(%a: vector<4xi32>, %k: vector<3xi32>, %c: vector<2xi32>) -> vector<2xi32> {\n \
+             %r = vector.contract {indexing_maps = [#ma, #mb, #mc], iterator_types = [\"parallel\", \"reduction\"], kind = \"maxsi\"} %a, %k, %c : vector<4xi32>, vector<3xi32> into vector<2xi32>\n func.return %r : vector<2xi32>\n}",
+            None,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let ints = |v: &[i64]| Value::Vector(Arc::new(v.iter().map(|n| Value::Int(*n)).collect()));
+        // c[i] = sum_j a[i + j] * k[j]: [1,2,3,4] * [1,10,100] = [321, 432]
+        assert_eq!(vm.call("conv", &[ints(&[1, 2, 3, 4]), ints(&[1, 10, 100]), ints(&[0, 0])]), Ok(ints(&[321, 432])), "a convolution: the index is d0 + d1");
+        // the kind folds with max instead of +: c[i] = max(c[i], a[i + j] * k[j]) over j
+        assert_eq!(vm.call("best", &[ints(&[1, 2, 3, 4]), ints(&[1, 10, 100]), ints(&[0, 0])]), Ok(ints(&[300, 400])));
+    }
+
+    #[test]
+    fn a_transfer_can_transpose_and_broadcast() {
+        let vm = Vm::new();
+        vm.add_source(
+            "#t = #affine.map<(d0, d1) -> (d1, d0)>\n#b = #affine.map<(d0) -> (0)>\n\
+             func.func @transposed(%m: memref<2x3xi32>, %pad: i32) -> vector<3x2xi32> {\n %z = arith.constant 0 : index\n \
+             %v = \"vector.transfer_read\"(%m, %z, %z, %pad) {permutation_map = #t} : (memref<2x3xi32>, index, index, i32) -> vector<3x2xi32>\n func.return %v : vector<3x2xi32>\n}\n\
+             func.func @spread(%m: memref<4xi32>, %pad: i32) -> vector<4xi32> {\n %i = arith.constant 2 : index\n \
+             %v = \"vector.transfer_read\"(%m, %i, %pad) {permutation_map = #b} : (memref<4xi32>, index, i32) -> vector<4xi32>\n func.return %v : vector<4xi32>\n}",
+            None,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let buffer = vm.add_buffer("m", 24).unwrap();
+        unsafe { (buffer.int().unwrap() as *mut i32).copy_from([1, 2, 3, 4, 5, 6].as_ptr(), 6) };
+        let ints = |v: &[i64]| Value::Vector(Arc::new(v.iter().map(|n| Value::Int(*n)).collect()));
+        // the 2x3 memref [[1,2,3],[4,5,6]] read through (d0, d1) -> (d1, d0) is its transpose [[1,4],[2,5],[3,6]]
+        let two_by_three = Value::Struct(Arc::new(vec![buffer.clone(), buffer.clone(), Value::Int(0), Value::Int(2), Value::Int(3), Value::Int(3), Value::Int(1)]));
+        assert_eq!(vm.call("transposed", &[two_by_three, Value::Int(0)]), Ok(ints(&[1, 4, 2, 5, 3, 6])));
+        // a broadcast dimension reads one element for every lane
+        let four = Value::Struct(Arc::new(vec![buffer.clone(), buffer.clone(), Value::Int(0), Value::Int(4), Value::Int(1)]));
+        assert_eq!(vm.call("spread", &[four, Value::Int(0)]), Ok(ints(&[3, 3, 3, 3])));
+    }
+
+    #[test]
+    fn math_is_correctly_rounded_in_every_float_type() {
+        let call1 = |ty: &str, op: &str, x: Value| {
+            let vm = Vm::new();
+            vm.add_source(&format!("func.func @f(%x: {ty}) -> {ty} {{\n %r = math.{op} %x : {ty}\n func.return %r : {ty}\n}}"), None).unwrap_or_else(|e| panic!("{e}"));
+            vm.call("f", &[x]).unwrap_or_else(|e| panic!("{e}"))
+        };
+        assert_eq!(call1("f64", "sqrt", Value::Float(2.0)), Value::Float(2f64.sqrt()));
+        assert_eq!(call1("f32", "sin", Value::Float(1.0)), Value::Float(1f32.sin() as f64));
+        assert_eq!(call1("f64", "exp", Value::Float(1.0)), Value::Float(std::f64::consts::E));
+        assert_eq!(call1("f64", "round", Value::Float(2.5)), Value::Float(3.0), "halves go away from zero");
+        assert_eq!(call1("f64", "roundeven", Value::Float(2.5)), Value::Float(2.0));
+        assert_eq!(call1("f64", "floor", Value::Float(-1.5)), Value::Float(-2.0));
+        assert_eq!(call1("f64", "log2", Value::Float(8.0)), Value::Float(3.0));
+        assert_eq!(call1("f64", "rsqrt", Value::Float(4.0)), Value::Float(0.5));
+        // a wide float keeps all its bits: sqrt(2) in 113 bits
+        let wide = call1("f128", "sqrt", Value::BigFloat(Arc::new(rug::Float::with_val(113, 2))));
+        assert_eq!(wide, Value::BigFloat(Arc::new(rug::Float::with_val(113, 2).sqrt())));
+        let Value::BigFloat(w) = wide else { panic!() };
+        assert_eq!(w.prec(), 113, "the result keeps the type's precision");
+        let wide80 = call1("f80", "cos", Value::BigFloat(Arc::new(rug::Float::with_val(64, 1))));
+        assert_eq!(wide80, Value::BigFloat(Arc::new(rug::Float::with_val(64, 1).cos())));
+    }
+
+    #[test]
+    fn math_on_integers_and_predicates_and_binary_ops() {
+        let vm = Vm::new();
+        vm.add_source(
+            "func.func @ctlz(%x: i8) -> i8 {\n %r = math.ctlz %x : i8\n func.return %r : i8\n}\n\
+             func.func @cttz(%x: i32) -> i32 {\n %r = math.cttz %x : i32\n func.return %r : i32\n}\n\
+             func.func @ctpop(%x: i64) -> i64 {\n %r = math.ctpop %x : i64\n func.return %r : i64\n}\n\
+             func.func @bswap(%x: i32) -> i32 {\n %r = math.bswap %x : i32\n func.return %r : i32\n}\n\
+             func.func @absi(%x: i8) -> i8 {\n %r = math.absi %x : i8\n func.return %r : i8\n}\n\
+             func.func @ipowi(%x: i32, %n: i32) -> i32 {\n %r = math.ipowi %x, %n : i32\n func.return %r : i32\n}\n\
+             func.func @isnan(%x: f64) -> i1 {\n %r = math.isnan %x : f64\n func.return %r : i1\n}\n\
+             func.func @atan2(%y: f64, %x: f64) -> f64 {\n %r = math.atan2 %y, %x : f64\n func.return %r : f64\n}\n\
+             func.func @fma(%a: f64, %b: f64, %c: f64) -> f64 {\n %r = math.fma %a, %b, %c : f64\n func.return %r : f64\n}\n\
+             func.func @copysign(%a: f64, %b: f64) -> f64 {\n %r = math.copysign %a, %b : f64\n func.return %r : f64\n}\n\
+             func.func @exps(%v: vector<4xf32>) -> vector<4xf32> {\n %r = math.exp %v : vector<4xf32>\n func.return %r : vector<4xf32>\n}",
+            None,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let int = |n: i64| Value::Int(n);
+        assert_eq!(vm.call("ctlz", &[int(1)]), Ok(int(7)));
+        assert_eq!(vm.call("cttz", &[int(8)]), Ok(int(3)));
+        assert_eq!(vm.call("cttz", &[int(0)]), Ok(int(32)));
+        assert_eq!(vm.call("ctpop", &[int(0xF0F0)]), Ok(int(8)));
+        assert_eq!(vm.call("bswap", &[int(0x1234_5678)]), Ok(int(0x7856_3412)));
+        assert_eq!(vm.call("absi", &[int(-5i8 as u8 as i64)]), Ok(int(5)));
+        assert_eq!(vm.call("ipowi", &[int(3), int(4)]), Ok(int(81)));
+        assert_eq!(vm.call("ipowi", &[int(2), int(-1i32 as u32 as i64)]), Ok(int(0)), "a negative power of 2 is 0 in integers");
+        assert_eq!(vm.call("isnan", &[Value::Float(f64::NAN)]), Ok(int(1)));
+        assert_eq!(vm.call("isnan", &[Value::Float(1.0)]), Ok(int(0)));
+        assert_eq!(vm.call("atan2", &[Value::Float(1.0), Value::Float(1.0)]), Ok(Value::Float(std::f64::consts::FRAC_PI_4)));
+        assert_eq!(vm.call("fma", &[Value::Float(2.0), Value::Float(3.0), Value::Float(1.0)]), Ok(Value::Float(7.0)));
+        assert_eq!(vm.call("copysign", &[Value::Float(3.0), Value::Float(-0.0)]), Ok(Value::Float(-3.0)));
+        let floats = |v: &[f64]| Value::Vector(Arc::new(v.iter().map(|n| Value::Float(*n)).collect()));
+        let out = vm.call("exps", &[floats(&[0.0, 1.0, 2.0, -1.0])]).unwrap();
+        assert_eq!(out, floats(&[1.0, 1f32.exp() as f64, 2f32.exp() as f64, (-1f32).exp() as f64]));
+    }
+
+    #[test]
+    fn vectors_broadcast_transpose_scale_and_fuse() {
+        let vm = Vm::new();
+        vm.add_source(
+            "func.func @spread(%v: vector<3xi32>) -> vector<2x3xi32> {\n %r = vector.broadcast %v : vector<3xi32> to vector<2x3xi32>\n func.return %r : vector<2x3xi32>\n}\n\
+             func.func @stretch(%v: vector<2x1xi32>) -> vector<2x3xi32> {\n %r = vector.broadcast %v : vector<2x1xi32> to vector<2x3xi32>\n func.return %r : vector<2x3xi32>\n}\n\
+             func.func @cube(%v: vector<2x3x4xi32>) -> vector<4x2x3xi32> {\n %r = vector.transpose %v, [2, 0, 1] : vector<2x3x4xi32> to vector<4x2x3xi32>\n func.return %r : vector<4x2x3xi32>\n}\n\
+             func.func @scalable(%a: vector<[4]xi32>, %b: vector<[4]xi32>) -> vector<[4]xi32> {\n %r = arith.addi %a, %b : vector<[4]xi32>\n func.return %r : vector<[4]xi32>\n}\n\
+             func.func @fused(%a: vector<2xf128>, %b: vector<2xf128>, %c: vector<2xf128>) -> vector<2xf128> {\n %r = vector.fma %a, %b, %c : vector<2xf128>\n func.return %r : vector<2xf128>\n}",
+            None,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let ints = |v: &[i64]| Value::Vector(Arc::new(v.iter().map(|n| Value::Int(*n)).collect()));
+        assert_eq!(vm.call("spread", &[ints(&[1, 2, 3])]), Ok(ints(&[1, 2, 3, 1, 2, 3])));
+        assert_eq!(vm.call("stretch", &[ints(&[7, 9])]), Ok(ints(&[7, 7, 7, 9, 9, 9])), "a dimension of 1 is stretched");
+        // the cube [2][3][4] (value = 100*i + 10*j + k) transposed by [2, 0, 1] is [4][2][3]: out[k][i][j] = in[i][j][k]
+        let cube: Vec<i64> = (0..2).flat_map(|i| (0..3).flat_map(move |j| (0..4).map(move |k| 100 * i + 10 * j + k))).collect();
+        let expected: Vec<i64> = (0..4).flat_map(|k| (0..2).flat_map(move |i| (0..3).map(move |j| 100 * i + 10 * j + k))).collect();
+        assert_eq!(vm.call("cube", &[ints(&cube)]), Ok(ints(&expected)));
+        // a scalable vector has `4 * vscale` lanes, vscale being the machine's
+        let n = 4 * memory::vscale() as i64;
+        let (a, b): (Vec<i64>, Vec<i64>) = ((1..=n).collect(), (1..=n).map(|i| i * 10).collect());
+        let sums: Vec<i64> = (1..=n).map(|i| i * 11).collect();
+        assert_eq!(vm.call("scalable", &[ints(&a), ints(&b)]), Ok(ints(&sums)));
+        let wide = |x: f64| Value::BigFloat(Arc::new(rug::Float::with_val(113, x)));
+        let third = rug::Float::with_val(113, rug::Float::with_val(113, 1) / 3);
+        let a = Value::Vector(Arc::new(vec![Value::BigFloat(Arc::new(third.clone())), wide(2.0)]));
+        let b = Value::Vector(Arc::new(vec![wide(3.0), wide(0.5)]));
+        let c = Value::Vector(Arc::new(vec![wide(-1.0), wide(1.0)]));
+        // (1/3) * 3 - 1 is exactly the rounding error of 1/3 when fused (it would be 0 if the product were rounded first)
+        let out = vm.call("fused", &[a, b, c]).unwrap().lanes().unwrap();
+        let exact = rug::Float::with_val(113, third.mul_add(&rug::Float::with_val(113, 3), &rug::Float::with_val(113, -1)));
+        assert_eq!(out[0], Value::BigFloat(Arc::new(exact)));
+        assert_eq!(out[1], wide(2.0));
+    }
+
+    #[test]
+    fn an_external_function_must_name_its_calling_convention() {
+        let vm = Vm::new();
+        let error = vm.add_source("func.func private @labs(i64) -> i64 attributes {lib = \"c\"}", None).unwrap_err();
+        assert!(error.contains("labs") && error.contains("calling convention") && error.contains("cc = \"c\""), "{error}");
+        assert!(vm.add_source("func.func private @labs(i64) -> i64 attributes {lib = \"c\", cc = \"c\"}", None).is_ok());
+    }
+
+    #[test]
+    fn threads_do_not_share_allocas_or_errors() {
+        // every OS thread has its own arena, call depth and pending error: many threads call a recursive function that keeps a value in an alloca
+        // across its recursive call, and a few of them hit an error at the same time
+        let vm = Vm::new();
+        vm.add_source(
+            "func.func @deep(%n: i64, %tag: i64) -> i64 {\n %m = memref.alloca() : memref<2xi64>\n %i = arith.constant 0 : index\n memref.store %tag, %m[%i] : memref<2xi64>\n \
+             %zero = arith.constant 0 : i64\n %done = arith.cmpi eq, %n, %zero : i64\n cf.cond_br %done, ^base, ^rec\n^base:\n %v = memref.load %m[%i] : memref<2xi64>\n func.return %v : i64\n^rec:\n \
+             %one = arith.constant 1 : i64\n %k = arith.subi %n, %one : i64\n %r = func.call @deep(%k, %tag) : (i64, i64) -> i64\n %mine = memref.load %m[%i] : memref<2xi64>\n %same = arith.cmpi eq, %mine, %tag : i64\n \
+             %out = arith.select %same, %r, %zero : i64\n func.return %out : i64\n}\n\
+             func.func @fail(%a: i64) -> i64 {\n %z = arith.constant 0 : i64\n %r = arith.divsi %a, %z : i64\n func.return %r : i64\n}",
+            None,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let handles: Vec<_> = (0..8i64)
+            .map(|t| {
+                let vm = vm.clone();
+                std::thread::spawn(move || {
+                    for round in 0..300i64 {
+                        let tag = t * 1000 + round + 1;
+                        assert_eq!(vm.call("deep", &[Value::Int(40), Value::Int(tag)]), Ok(Value::Int(tag)), "thread {t}: an alloca of another thread or frame was overwritten");
+                        if t % 3 == 0 && round % 50 == 0 {
+                            assert!(vm.call("fail", &[Value::Int(1)]).unwrap_err().contains("division by zero"));
+                        }
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+    }
+
+    /// `examples/dil/threads.dil`: pthreads made by IR call the IR function `worker` through a C function pointer (`func.constant`), and add to a shared counter
+    /// under a pthread mutex. The VM runs on threads it did not create.
+    #[test]
+    fn libc_threads_run_ir_through_a_function_pointer() {
+        let vm = Vm::new();
+        vm.add_source(include_str!("../../../../examples/dil/threads.dil"), None).unwrap_or_else(|e| panic!("{e}"));
+        for threads in [1i64, 2, 8, 16] {
+            let expected = 1000 * threads * (threads + 1) / 2;
+            assert_eq!(vm.call("run", &[Value::Int(threads)]), Ok(Value::Int(expected)), "{threads} threads");
+        }
+        // the pointer is made once per function and is a real C function: C can call it
+        let worker = vm.c_pointer("worker").unwrap();
+        assert_eq!(vm.c_pointer("worker").unwrap(), worker);
+        let call: extern "C" fn(usize) -> usize = unsafe { std::mem::transmute(worker) };
+        let counter = vm.runtime().lookup("counter").and_then(|s| match s {
+            dark_lang_common::runtime::Symbol::Data(d) => vm.runtime().data_address(d),
+            _ => None,
+        });
+        let counter = counter.expect("the global is in the runtime") as *mut i64;
+        unsafe { counter.write(0) };
+        // the mutex was initialised by `run`; one call from this thread adds 1000 * 5
+        assert_eq!(call(5), 0);
+        assert_eq!(unsafe { counter.read() }, 5000);
+    }
+
+    const STACK_THREADS: &str = include_str!("../../../../examples/dil/stack_threads.dil");
+
+    /// `(corrupted frames, rounds the stack did not shrink back, rounds it grew past the deepest, rounds done)` of thread `tag` in `@report`.
+    fn report(vm: &Vm, tag: usize) -> [i64; 4] {
+        let Some(dark_lang_common::runtime::Symbol::Data(id)) = vm.runtime().lookup("report") else { panic!("no @report") };
+        let base = vm.runtime().data_address(id).unwrap() as *const i64;
+        std::array::from_fn(|k| unsafe { base.add(tag * 4 + k).read() })
+    }
+
+    #[test]
+    fn many_threads_use_their_stacks_without_corruption_leaks_or_growth() {
+        for (threads, rounds) in [(1i64, 20i64), (4, 40), (8, 30)] {
+            let vm = Vm::new();
+            vm.add_stack_probes().unwrap();
+            vm.add_source(STACK_THREADS, None).unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(vm.call("run", &[Value::Int(threads), Value::Int(rounds)]), Ok(Value::Int(0)), "{threads} threads, {rounds} rounds");
+            for tag in 1..=threads as usize {
+                // no violations, and every thread did all its rounds
+                assert_eq!(report(&vm, tag), [0, 0, 0, rounds], "thread {tag}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_stack_checks_do_catch_a_stack_that_leaks_or_a_frame_that_is_overwritten() {
+        let schedule = |rounds: i64| -> i64 { (0..rounds).map(|r| 5 + (r * 7) % 36 + 1).sum() };
+        // 1. a stack that grows and never gives back: every round leaves 4 KiB allocated in the thread's stack
+        let vm = Vm::new();
+        vm.add_stack_probes().unwrap();
+        vm.add_host_function("leak_stack", |_| Ok(Value::Int(bump_alloc(4096) as i64))).unwrap();
+        let leaky = STACK_THREADS
+            .replace("func.func private @stack_used() -> i64", "func.func private @stack_used() -> i64\nfunc.func private @leak_stack() -> i64")
+            .replace("%corrupt2 = arith.addi %corrupt, %bad : i64", "%leaked = func.call @leak_stack() : () -> i64\n  %corrupt2 = arith.addi %corrupt, %bad : i64");
+        vm.add_source(&leaky, None).unwrap_or_else(|e| panic!("{e}"));
+        let rounds = 20;
+        assert_ne!(vm.call("run", &[Value::Int(2), Value::Int(rounds)]), Ok(Value::Int(0)));
+        for tag in 1..=2 {
+            let r = report(&vm, tag);
+            assert_eq!((r[0], r[1], r[3]), (0, rounds, rounds), "the stack never shrank back, in any round (and nothing was corrupted)");
+            assert!(r[2] > 0, "and it kept taking room: {r:?}");
+        }
+        // 2. a frame whose words are overwritten behind its back: one word of every frame, which `check` finds in every frame it checks
+        let vm = Vm::new();
+        vm.add_stack_probes().unwrap();
+        vm.add_host_function("scribble", |args| {
+            unsafe { (args[0].int()? as *mut i64).write(-1) };
+            Ok(Value::Int(0))
+        })
+        .unwrap();
+        let scribbled = STACK_THREADS
+            .replace("func.func private @stack_used() -> i64", "func.func private @stack_used() -> i64\nfunc.func private @scribble(ptr) -> i64")
+            .replace("func.call @fill(%buf, %words, %seed) : (ptr, i64, i64) -> ()", "func.call @fill(%buf, %words, %seed) : (ptr, i64, i64) -> ()\n  %hit = func.call @scribble(%buf) : (ptr) -> i64");
+        vm.add_source(&scribbled, None).unwrap_or_else(|e| panic!("{e}"));
+        assert_ne!(vm.call("run", &[Value::Int(3), Value::Int(rounds)]), Ok(Value::Int(0)));
+        for tag in 1..=3 {
+            let r = report(&vm, tag);
+            // the warm-up dive (depth 40: 41 frames) and each round's dive have one bad word per frame
+            assert_eq!(r[0], 41 + schedule(rounds), "thread {tag}: one corrupted word in every frame");
+            assert_eq!((r[1], r[2]), (0, 0), "but the stack itself was fine");
+        }
     }
 }

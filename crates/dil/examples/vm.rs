@@ -46,10 +46,10 @@ func.func @fib(%n: i64) -> i64 {
 
 // the host's function, and functions of libc and libm opened with dlopen
 func.func private @log(i64) -> i64
-func.func private @strlen(ptr) -> i64 attributes {lib = \"c\"}
-func.func private @labs(i64) -> i64 attributes {lib = \"c\"}
-func.func private @cos(f64) -> f64 attributes {lib = \"m\"}
-func.func private @snprintf(ptr, i64, ptr) -> i32 attributes {lib = \"c\", variadic}
+func.func private @strlen(ptr) -> i64 attributes {lib = \"c\", cc = \"c\"}
+func.func private @labs(i64) -> i64 attributes {lib = \"c\", cc = \"c\"}
+func.func private @cos(f64) -> f64 attributes {lib = \"m\", cc = \"c\"}
+func.func private @snprintf(ptr, i64, ptr) -> i32 attributes {lib = \"c\", cc = \"c\", variadic}
 
 func.func @shout(%x: i64) -> i64 {
   %r = func.call @log(%x) : (i64) -> i64
@@ -83,6 +83,9 @@ fn main() -> Result<(), String> {
         println!("  [host] log({})", args[0].int()?);
         Ok(args[0].clone())
     })?;
+
+    // for programs that check their own stack (`examples/dil/stack_threads.dil`)
+    vm.add_stack_probes()?;
 
     let source = match &file {
         Some(path) => std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?,

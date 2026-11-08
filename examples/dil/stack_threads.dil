@@ -1,0 +1,214 @@
+// Threads that use the VM's stack, and check that it holds.
+//
+//   cargo run --example vm -- examples/dil/stack_threads.dil run 8 200       // 8 threads, 200 rounds each: prints the number of violations (0)
+//
+// Every thread, for each round, calls @dive: a recursion of some depth in which every frame takes an alloca of 16 to 80 words (`ptr.alloca`), fills it
+// with a pattern of the thread, the depth and the word, calls deeper, and on the way back checks that its own words are still what it wrote. A frame
+// that another frame (or another thread) wrote into, or freed under, is counted as corrupted. After each round the thread also checks that the stack
+// shrank back to where it was (`stack_used`, a host function: the bytes this thread's stack has allocated) and that it did not need more room than the
+// deepest round did (`stack_capacity`): a stack that grows and never gives back would fail the first, one that leaks the second.
+//
+// `run` returns the violations of all threads; it is 0 when the stack works. Each thread's counts are in @report (slots tag * 4: corrupted frames, rounds
+// where the stack did not shrink back, rounds where it grew past the deepest one, rounds done).
+
+func.func private @stack_used() -> i64
+func.func private @stack_capacity() -> i64
+func.func private @pthread_create(ptr, ptr, (ptr) -> ptr, ptr) -> i32 attributes {lib = "c", cc = "c"}
+func.func private @pthread_join(i64, ptr) -> i32 attributes {lib = "c", cc = "c"}
+
+ptr.global @rounds {bytes = 8}
+ptr.global @threads {bytes = 1024}
+ptr.global @report {bytes = 4096}
+
+// Writes seed + k into word k.
+func.func @fill(%buf: ptr, %words: i64, %seed: i64) {
+  %zero = arith.constant 0 : i64
+  %one = arith.constant 1 : i64
+  cf.br ^head(%zero : i64)
+^head(%k: i64):
+  %more = arith.cmpi slt, %k, %words : i64
+  cf.cond_br %more, ^body, ^done
+^body:
+  %at = arith.index_cast %k : i64 to index
+  %slot = ptr.offset %buf, %at : i64
+  %value = arith.addi %seed, %k : i64
+  ptr.store %value, %slot : i64
+  %next = arith.addi %k, %one : i64
+  cf.br ^head(%next : i64)
+^done:
+  func.return
+}
+
+// The number of words that are not seed + k.
+func.func @check(%buf: ptr, %words: i64, %seed: i64) -> i64 {
+  %zero = arith.constant 0 : i64
+  %one = arith.constant 1 : i64
+  cf.br ^head(%zero, %zero : i64, i64)
+^head(%k: i64, %bad: i64):
+  %more = arith.cmpi slt, %k, %words : i64
+  cf.cond_br %more, ^body, ^done
+^body:
+  %at = arith.index_cast %k : i64 to index
+  %slot = ptr.offset %buf, %at : i64
+  %found = ptr.load %slot : i64
+  %wanted = arith.addi %seed, %k : i64
+  %same = arith.cmpi eq, %found, %wanted : i64
+  %wrong = arith.select %same, %zero, %one : i64
+  %worse = arith.addi %bad, %wrong : i64
+  %next = arith.addi %k, %one : i64
+  cf.br ^head(%next, %worse : i64, i64)
+^done:
+  func.return %bad : i64
+}
+
+// One frame of the recursion: an alloca, a pattern, the frames below, a check.
+func.func @dive(%depth: i64, %tag: i64) -> i64 {
+  %zero = arith.constant 0 : i64
+  %one = arith.constant 1 : i64
+  %five = arith.constant 5 : i64
+  %sixteen = arith.constant 16 : i64
+  %eight = arith.constant 8 : i64
+  %scale = arith.constant 1000003 : i64
+  %step = arith.constant 131 : i64
+  %m = arith.remsi %depth, %five : i64
+  %m1 = arith.addi %m, %one : i64
+  %words = arith.muli %m1, %sixteen : i64
+  %bytes = arith.muli %words, %eight : i64
+  %size = arith.index_cast %bytes : i64 to index
+  %buf = ptr.alloca %size
+  %t = arith.muli %tag, %scale : i64
+  %d = arith.muli %depth, %step : i64
+  %seed = arith.addi %t, %d : i64
+  func.call @fill(%buf, %words, %seed) : (ptr, i64, i64) -> ()
+  %bottom = arith.cmpi eq, %depth, %zero : i64
+  cf.cond_br %bottom, ^base, ^deeper
+^base:
+  %bad0 = func.call @check(%buf, %words, %seed) : (ptr, i64, i64) -> i64
+  func.return %bad0 : i64
+^deeper:
+  %below = arith.subi %depth, %one : i64
+  %inner = func.call @dive(%below, %tag) : (i64, i64) -> i64
+  %bad1 = func.call @check(%buf, %words, %seed) : (ptr, i64, i64) -> i64
+  %sum = arith.addi %inner, %bad1 : i64
+  func.return %sum : i64
+}
+
+// The body of a thread; its argument is its tag (1, 2, ...).
+func.func @worker(%arg: ptr) -> ptr {
+  %tag = ptr.to_int %arg : ptr to i64
+  %zero = arith.constant 0 : i64
+  %one = arith.constant 1 : i64
+  %four = arith.constant 4 : i64
+  %eight = arith.constant 8 : i64
+  %deepest = arith.constant 40 : i64
+  %seven = arith.constant 7 : i64
+  %span = arith.constant 36 : i64
+  %five = arith.constant 5 : i64
+  %rounds_at = ptr.global_address @rounds
+  %rounds = ptr.load %rounds_at : i64
+  %baseline = func.call @stack_used() : () -> i64
+  // the deepest round first: the stack takes all the room it will ever need
+  %warm = func.call @dive(%deepest, %tag) : (i64, i64) -> i64
+  %peak = func.call @stack_capacity() : () -> i64
+  cf.br ^head(%zero, %warm, %zero, %zero : i64, i64, i64, i64)
+^head(%r: i64, %corrupt: i64, %stuck: i64, %grew: i64):
+  %more = arith.cmpi slt, %r, %rounds : i64
+  cf.cond_br %more, ^round, ^done
+^round:
+  %x = arith.muli %r, %seven : i64
+  %y = arith.remsi %x, %span : i64
+  %depth = arith.addi %y, %five : i64
+  %bad = func.call @dive(%depth, %tag) : (i64, i64) -> i64
+  %corrupt2 = arith.addi %corrupt, %bad : i64
+  %used = func.call @stack_used() : () -> i64
+  %back = arith.cmpi eq, %used, %baseline : i64
+  %not_back = arith.select %back, %zero, %one : i64
+  %stuck2 = arith.addi %stuck, %not_back : i64
+  %capacity = func.call @stack_capacity() : () -> i64
+  %same = arith.cmpi eq, %capacity, %peak : i64
+  %not_same = arith.select %same, %zero, %one : i64
+  %grew2 = arith.addi %grew, %not_same : i64
+  %next = arith.addi %r, %one : i64
+  cf.br ^head(%next, %corrupt2, %stuck2, %grew2 : i64, i64, i64, i64)
+^done:
+  %report = ptr.global_address @report
+  %first = arith.muli %tag, %four : i64
+  %at0 = arith.index_cast %first : i64 to index
+  %slot0 = ptr.offset %report, %at0 : i64
+  ptr.store %corrupt, %slot0 : i64
+  %second = arith.addi %first, %one : i64
+  %at1 = arith.index_cast %second : i64 to index
+  %slot1 = ptr.offset %report, %at1 : i64
+  ptr.store %stuck, %slot1 : i64
+  %third = arith.addi %second, %one : i64
+  %at2 = arith.index_cast %third : i64 to index
+  %slot2 = ptr.offset %report, %at2 : i64
+  ptr.store %grew, %slot2 : i64
+  %fourth = arith.addi %third, %one : i64
+  %at3 = arith.index_cast %fourth : i64 to index
+  %slot3 = ptr.offset %report, %at3 : i64
+  ptr.store %rounds, %slot3 : i64
+  %nothing = ptr.null
+  func.return %nothing : ptr
+}
+
+func.func @run(%n: i64, %rounds: i64) -> i64 {
+  %zero = arith.constant 0 : i64
+  %one = arith.constant 1 : i64
+  %four = arith.constant 4 : i64
+  %rounds_at = ptr.global_address @rounds
+  %table = ptr.global_address @threads
+  %report = ptr.global_address @report
+  %null = ptr.null
+  ptr.store %rounds, %rounds_at : i64
+  %body = func.constant @worker : (ptr) -> ptr
+  cf.br ^start(%zero : i64)
+^start(%i: i64):
+  %more = arith.cmpi slt, %i, %n : i64
+  cf.cond_br %more, ^spawn, ^wait
+^spawn:
+  %number = arith.addi %i, %one : i64
+  %argument = ptr.from_int %number : i64 to ptr
+  %at = arith.index_cast %i : i64 to index
+  %slot = ptr.offset %table, %at : i64
+  %created = func.call @pthread_create(%slot, %null, %body, %argument) : (ptr, ptr, (ptr) -> ptr, ptr) -> i32
+  cf.br ^start(%number : i64)
+^wait:
+  cf.br ^join(%zero : i64)
+^join(%j: i64):
+  %left = arith.cmpi slt, %j, %n : i64
+  cf.cond_br %left, ^reap, ^count
+^reap:
+  %from = arith.index_cast %j : i64 to index
+  %where = ptr.offset %table, %from : i64
+  %thread = ptr.load %where : i64
+  %joined = func.call @pthread_join(%thread, %null) : (i64, ptr) -> i32
+  %after = arith.addi %j, %one : i64
+  cf.br ^join(%after : i64)
+^count:
+  cf.br ^sum(%one, %zero : i64, i64)
+^sum(%tag: i64, %total: i64):
+  %last = arith.addi %n, %one : i64
+  %inside = arith.cmpi slt, %tag, %last : i64
+  cf.cond_br %inside, ^add, ^finish
+^add:
+  %base = arith.muli %tag, %four : i64
+  %b0 = arith.index_cast %base : i64 to index
+  %s0 = ptr.offset %report, %b0 : i64
+  %v0 = ptr.load %s0 : i64
+  %n1 = arith.addi %base, %one : i64
+  %b1 = arith.index_cast %n1 : i64 to index
+  %s1 = ptr.offset %report, %b1 : i64
+  %v1 = ptr.load %s1 : i64
+  %n2 = arith.addi %n1, %one : i64
+  %b2 = arith.index_cast %n2 : i64 to index
+  %s2 = ptr.offset %report, %b2 : i64
+  %v2 = ptr.load %s2 : i64
+  %t01 = arith.addi %v0, %v1 : i64
+  %t012 = arith.addi %t01, %v2 : i64
+  %total2 = arith.addi %total, %t012 : i64
+  %nexttag = arith.addi %tag, %one : i64
+  cf.br ^sum(%nexttag, %total2 : i64, i64)
+^finish:
+  func.return %total : i64
+}

@@ -65,7 +65,23 @@ impl Declarative for PtrDialect {
     }
 }
 
+mod vm;
+
 impl IrDialect for PtrDialect {
+    fn vm_exec(&self, frame: &mut crate::vm::VmFrame<'_>, op: crate::parser::ir::ids::OpId) -> Result<Option<crate::vm::Flow>, String> {
+        vm::exec(frame, op)
+    }
+
+    fn vm_define(
+        &self,
+        ctx: &crate::parser::ir::context::Context,
+        module: &crate::parser::ir::module::Module,
+        op: crate::parser::ir::ids::OpId,
+        runtime: &dark_lang_common::runtime::Runtime,
+    ) -> Result<(), String> {
+        vm::define(ctx, module, op, runtime)
+    }
+
     fn mlir_convert(
         &self,
         ctx: &crate::parser::ir::context::Context,

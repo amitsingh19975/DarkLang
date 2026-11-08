@@ -89,6 +89,10 @@ struct Func {
     entry: AtomicUsize,
     tier: AtomicU8,
     calls: AtomicU32,
+    /// The entry to go back to (the VM's own) when native code is given up.
+    fallback: AtomicUsize,
+    /// How many times native code was given up.
+    reverts: AtomicU32,
 }
 
 /// A symbol the JIT can be given: a name and an address.
@@ -176,7 +180,7 @@ impl Runtime {
                 Symbol::Data(_) => Err(format!("`{name}` is data, not a function")),
             },
             dashmap::Entry::Vacant(slot) => {
-                let func = Func { entry: AtomicUsize::new(0), tier: AtomicU8::new(Tier::Declared as u8), calls: AtomicU32::new(0) };
+                let func = Func { entry: AtomicUsize::new(0), tier: AtomicU8::new(Tier::Declared as u8), calls: AtomicU32::new(0), fallback: AtomicUsize::new(0), reverts: AtomicU32::new(0) };
                 let id = FuncId(self.funcs.push((name.into(), func)) as u32);
                 slot.insert(Symbol::Func(id));
                 Ok(id)
@@ -230,6 +234,32 @@ impl Runtime {
     /// Counts a call and returns the count so far (what the tiering heuristic reads).
     pub fn note_call(&self, id: FuncId) -> u32 {
         self.func(id).calls.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// Records the entry to go back to when native code is given up: the VM's own.
+    pub fn set_fallback(&self, id: FuncId, address: usize) {
+        self.func(id).fallback.store(address, Ordering::Release);
+    }
+
+    /// Gives up the native code of a function: the entry goes back to the fallback, the call count starts again, and the revert is counted
+    /// (a policy can ask for more calls before trying again). Calls in flight finish on the native code. `false` when there is no fallback
+    /// or the function is not native.
+    pub fn revert(&self, id: FuncId) -> bool {
+        let f = self.func(id);
+        let fallback = f.fallback.load(Ordering::Acquire);
+        if fallback == 0 || f.tier.load(Ordering::Acquire) != Tier::Native as u8 {
+            return false;
+        }
+        f.entry.store(fallback, Ordering::Release);
+        f.tier.store(Tier::Vm as u8, Ordering::Release);
+        f.calls.store(0, Ordering::Relaxed);
+        f.reverts.fetch_add(1, Ordering::Relaxed);
+        true
+    }
+
+    /// How many times the native code of the function was given up.
+    pub fn reverts(&self, id: FuncId) -> u32 {
+        self.func(id).reverts.load(Ordering::Relaxed)
     }
 
     /// The fixed address of the entry cell, which native code loads and jumps through.

@@ -35,6 +35,7 @@ pub struct LlvmDialect;
 #[derive(Default)]
 pub struct LlvmTypes {
     structs: RwLock<Vec<Vec<TypeId>>>,
+    arrays: RwLock<Vec<(TypeId, u32)>>,
 }
 
 impl LlvmTypes {
@@ -52,6 +53,27 @@ impl LlvmTypes {
         };
         let dialect = ctx.registry.read().lookup("llvm.struct", ParseContext::OpBody);
         ctx.intern_type(Type::Dialect { kind: module.intern_string("llvm.struct"), dialect, payload: DialectPayload::from_u32s(index as u32, 0) })
+    }
+
+    /// `!llvm.array<len x elem>`.
+    pub fn array_of(&self, ctx: &Context, module: &Module, elem: TypeId, len: u32) -> TypeId {
+        let index = {
+            let mut all = self.arrays.write().expect("not poisoned");
+            match all.iter().position(|a| *a == (elem, len)) {
+                Some(i) => i,
+                None => {
+                    all.push((elem, len));
+                    all.len() - 1
+                }
+            }
+        };
+        let dialect = ctx.registry.read().lookup("llvm.array", ParseContext::OpBody);
+        ctx.intern_type(Type::Dialect { kind: module.intern_string("llvm.array"), dialect, payload: DialectPayload::from_u32s(index as u32, 0) })
+    }
+
+    /// The element type and length of the array type whose payload holds `index`.
+    pub fn array(&self, index: usize) -> Option<(TypeId, u32)> {
+        self.arrays.read().ok()?.get(index).copied()
     }
 
     /// `!llvm.ptr`.

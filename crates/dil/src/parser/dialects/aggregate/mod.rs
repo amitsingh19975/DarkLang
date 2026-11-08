@@ -46,7 +46,13 @@ pub(crate) const OPS: &[&str] = &[
     "layout.cache_size",
 ];
 
+mod vm;
+
 impl IrDialect for AggregateDialect {
+    fn vm_exec(&self, frame: &mut crate::vm::VmFrame<'_>, op: crate::parser::ir::ids::OpId) -> Result<Option<crate::vm::Flow>, String> {
+        vm::exec(frame, op)
+    }
+
     fn mlir_convert(
         &self,
         ctx: &crate::parser::ir::context::Context,

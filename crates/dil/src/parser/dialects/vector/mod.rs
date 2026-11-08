@@ -138,7 +138,27 @@ impl crate::parser::declarative::Declarative for VectorDialect {
     }
 }
 
+mod vm;
+pub(crate) use vm::contract_plan;
+
 impl IrDialect for VectorDialect {
+    fn mlir_convert(
+        &self,
+        ctx: &crate::parser::ir::context::Context,
+        module: &crate::parser::ir::module::Module,
+        op: crate::parser::ir::ids::OpId,
+        emit: &mut crate::parser::ir::mlir::MlirEmit,
+    ) -> Result<bool, String> {
+        if crate::vm::emu::involves_emulated(ctx, module, op) {
+            return crate::vm::emu::convert_vector(ctx, module, op, emit);
+        }
+        mlir::convert(ctx, module, op, emit)
+    }
+
+    fn vm_exec(&self, frame: &mut crate::vm::VmFrame<'_>, op: crate::parser::ir::ids::OpId) -> Result<Option<crate::vm::Flow>, String> {
+        vm::exec(frame, op)
+    }
+
     fn mlir_op_attrs(
         &self,
         ctx: &crate::parser::ir::context::Context,

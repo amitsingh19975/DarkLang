@@ -42,7 +42,8 @@ pub fn precision(kind: FloatKind) -> Result<u32, String> {
         FloatKind::F64 => 53,
         FloatKind::F80 => 64,
         FloatKind::F128 => 113,
-        FloatKind::PpcF128 => return Err("ppc_fp128 is not interpreted".into()),
+        // double-double: a pair of f64 whose sum is the value; computed with 106 bits and split again (see `boxed`)
+        FloatKind::PpcF128 => 106,
     })
 }
 
@@ -126,7 +127,7 @@ pub fn to_big(value: &Value, kind: FloatKind) -> Result<Float, String> {
     Ok(match value {
         Value::Float(f) => Float::with_val(p, *f),
         Value::BigFloat(b) => Float::with_val(p, &**b),
-        Value::Int(_) | Value::Wide(_) => return Err("expected a float, got an integer".into()),
+        Value::Int(_) | Value::Wide(_) | Value::Struct(_) | Value::Vector(_) | Value::Simd(_) => return Err("expected a float".into()),
     })
 }
 

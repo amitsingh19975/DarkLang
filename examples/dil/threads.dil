@@ -1,0 +1,82 @@
+// Threads from libc, running IR: `run(n)` starts n pthreads, each of which runs the IR function @worker, which adds its number to a shared counter
+// 1000 times under a pthread mutex; the main thread joins them and returns the counter.
+//
+//   cargo run --example vm -- examples/dil/threads.dil run 8        // 1000 * (1 + 2 + ... + 8) = 36000
+//
+// What it shows:
+//   * a function as a value: `func.constant @worker` is a C function pointer (a libffi closure the VM makes), so it can go to `pthread_create`;
+//   * the VM running on threads it did not create: each pthread has its own allocas, call depth and error slot;
+//   * libc called from IR with its calling convention named (`cc = "c"`), and static memory shared between the threads (`ptr.global`).
+
+func.func private @pthread_create(ptr, ptr, (ptr) -> ptr, ptr) -> i32 attributes {lib = "c", cc = "c"}
+func.func private @pthread_join(i64, ptr) -> i32 attributes {lib = "c", cc = "c"}
+func.func private @pthread_mutex_init(ptr, ptr) -> i32 attributes {lib = "c", cc = "c"}
+func.func private @pthread_mutex_lock(ptr) -> i32 attributes {lib = "c", cc = "c"}
+func.func private @pthread_mutex_unlock(ptr) -> i32 attributes {lib = "c", cc = "c"}
+
+ptr.global @counter {bytes = 8}
+ptr.global @mutex {bytes = 128}
+ptr.global @threads {bytes = 512}
+
+// The thread's body. Its argument (a pointer-sized value) is the number it adds.
+func.func @worker(%arg: ptr) -> ptr {
+  %add = ptr.to_int %arg : ptr to i64
+  %counter = ptr.global_address @counter
+  %mutex = ptr.global_address @mutex
+  %zero = arith.constant 0 : i64
+  %one = arith.constant 1 : i64
+  %rounds = arith.constant 1000 : i64
+  cf.br ^head(%zero : i64)
+^head(%i: i64):
+  %more = arith.cmpi slt, %i, %rounds : i64
+  cf.cond_br %more, ^body, ^done
+^body:
+  %locked = func.call @pthread_mutex_lock(%mutex) : (ptr) -> i32
+  %total = ptr.load %counter : i64
+  %sum = arith.addi %total, %add : i64
+  ptr.store %sum, %counter : i64
+  %unlocked = func.call @pthread_mutex_unlock(%mutex) : (ptr) -> i32
+  %next = arith.addi %i, %one : i64
+  cf.br ^head(%next : i64)
+^done:
+  %nothing = ptr.null
+  func.return %nothing : ptr
+}
+
+func.func @run(%n: i64) -> i64 {
+  %zero = arith.constant 0 : i64
+  %one = arith.constant 1 : i64
+  %counter = ptr.global_address @counter
+  %mutex = ptr.global_address @mutex
+  %table = ptr.global_address @threads
+  %null = ptr.null
+  ptr.store %zero, %counter : i64
+  %ready = func.call @pthread_mutex_init(%mutex, %null) : (ptr, ptr) -> i32
+  %body = func.constant @worker : (ptr) -> ptr
+  cf.br ^start(%zero : i64)
+^start(%i: i64):
+  %more = arith.cmpi slt, %i, %n : i64
+  cf.cond_br %more, ^spawn, ^wait_all
+^spawn:
+  %number = arith.addi %i, %one : i64
+  %argument = ptr.from_int %number : i64 to ptr
+  %at = arith.index_cast %i : i64 to index
+  %slot = ptr.offset %table, %at : i64
+  %created = func.call @pthread_create(%slot, %null, %body, %argument) : (ptr, ptr, (ptr) -> ptr, ptr) -> i32
+  cf.br ^start(%number : i64)
+^wait_all:
+  cf.br ^join(%zero : i64)
+^join(%j: i64):
+  %left = arith.cmpi slt, %j, %n : i64
+  cf.cond_br %left, ^reap, ^finish
+^reap:
+  %from = arith.index_cast %j : i64 to index
+  %where = ptr.offset %table, %from : i64
+  %thread = ptr.load %where : i64
+  %joined = func.call @pthread_join(%thread, %null) : (i64, ptr) -> i32
+  %after = arith.addi %j, %one : i64
+  cf.br ^join(%after : i64)
+^finish:
+  %result = ptr.load %counter : i64
+  func.return %result : i64
+}

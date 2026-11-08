@@ -39,11 +39,21 @@ impl crate::parser::declarative::Declarative for ArithDialect {
     }
 }
 
-mod vm;
+pub(crate) mod vm;
 
 impl IrDialect for ArithDialect {
     fn vm_exec(&self, frame: &mut crate::vm::VmFrame<'_>, op: crate::parser::ir::ids::OpId) -> Result<Option<crate::vm::Flow>, String> {
         vm::exec(frame, op)
+    }
+
+    fn mlir_convert(
+        &self,
+        ctx: &crate::parser::ir::context::Context,
+        module: &crate::parser::ir::module::Module,
+        op: crate::parser::ir::ids::OpId,
+        emit: &mut crate::parser::ir::mlir::MlirEmit,
+    ) -> Result<bool, String> {
+        mlir::convert(ctx, module, op, emit)
     }
 
     fn mlir_op_attrs(

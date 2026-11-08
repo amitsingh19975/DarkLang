@@ -1,9 +1,9 @@
 //! Dynamic libraries: opened by the VM itself (`dlopen`), so an external function is patched to the address `dlsym` gives.
 //!
 //! ```text
-//! func.func private @strlen(ptr) -> i64 attributes {lib = "c"}
-//! func.func private @cos(f64) -> f64 attributes {lib = "m", symbol = "cos"}
-//! func.func private @snprintf(ptr, i64, ptr) -> i32 attributes {lib = "c", variadic}
+//! func.func private @strlen(ptr) -> i64 attributes {lib = "c", cc = "c"}
+//! func.func private @cos(f64) -> f64 attributes {lib = "m", cc = "c", symbol = "cos"}
+//! func.func private @snprintf(ptr, i64, ptr) -> i32 attributes {lib = "c", cc = "c", variadic}
 //! ```
 //!
 //! `lib` is a library name (`"c"`, `"libm"`), a file name or a path; `"process"` is the running program itself. `symbol` is the name in the
@@ -101,6 +101,13 @@ impl Libraries {
 pub trait ObjectLoader: Send + Sync {
     /// The address of `symbol` in the archive or object file at `path`.
     fn load(&self, path: &str, symbol: &str) -> Result<usize, String>;
+
+    /// Tells the loader's JIT that `name` is at `address` (a function the VM found with `dlsym`, under the name the IR uses), so code the JIT
+    /// compiles that calls `name` reaches the same function: this is how a dylib other than the process, and a `symbol = "..."` rename, are
+    /// visible to native code. Defining a name twice is not an error.
+    fn define(&self, _name: &str, _address: usize) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// Whether a `lib` names a file for an [`ObjectLoader`], not for `dlopen`.

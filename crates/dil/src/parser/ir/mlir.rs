@@ -29,6 +29,12 @@ pub enum MlirAttr {
     AffineMap(AffineMapId),
     /// A reference to a symbol (`@name`).
     Symbol(String),
+    /// A `vector.reduction` / `vector.contract` combining kind (`#vector.kind<add>`), by name.
+    VectorKind(String),
+    /// A `vector.contract` iterator type (`#vector.iterator_type<parallel>`), by name.
+    IteratorType(String),
+    /// The minor identity affine map from `dims` dimensions to the last `results` of them.
+    MinorIdentity { dims: u32, results: u32 },
     /// The `llvm` dialect's `external` linkage: the symbol is defined elsewhere (the shared runtime).
     ExternalLinkage,
 }
@@ -135,6 +141,8 @@ pub struct MlirEmit {
     pub results: Vec<MlirValue>,
     /// Things worth telling the author that do not stop the conversion.
     pub warnings: Vec<String>,
+    /// The helpers (`vm::emu`) the emitted ops call, by name: the module needs them declared.
+    pub helpers: Vec<String>,
     /// Data the converted op defines, which the shared runtime holds (the emitted ops only refer to it by symbol).
     pub data: Vec<MlirData>,
 }
@@ -223,6 +231,8 @@ impl<'a> MlirTypes<'a> {
             })),
             Some(Type::Memref { elem, dims, attrs }) => self.ctx.intern_type(Type::Memref { elem: self.convert(elem), dims, attrs }),
             Some(Type::Vector { elem, dims }) => self.ctx.intern_type(Type::Vector { elem: self.convert(elem), dims }),
+            // no x87 here: an `f80` is its bits (see `vm::f80`)
+            Some(Type::Float(kind)) if crate::vm::emu::carried_as_integer(self.module, kind) => self.ctx.intern_type(Type::Integer(128)),
             _ => base,
         });
         self.memo.borrow_mut().insert(base, new);
