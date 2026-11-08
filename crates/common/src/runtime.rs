@@ -110,6 +110,8 @@ pub struct Runtime {
     data: boxcar::Vec<Data>,
     funcs: boxcar::Vec<(Box<str>, Func)>,
     names: DashMap<Box<str>, Symbol>,
+    /// Symbols that are neither data nor entry cells: C function pointers of host functions, for native code to call.
+    extra: DashMap<Box<str>, usize>,
 }
 
 impl Runtime {
@@ -269,6 +271,11 @@ impl Runtime {
 
     /// Every symbol published so far: data under its name, a function's entry cell under `name$entry`.
     /// Cheap to call again; the items it already returned stay valid.
+    /// Publishes `name` as a symbol at `address` (a C function pointer, say): native code refers to it by name.
+    pub fn export(&self, name: &str, address: usize) {
+        self.extra.insert(name.into(), address);
+    }
+
     pub fn exports(&self) -> Vec<Export> {
         let mut out = Vec::with_capacity(self.data.count() + self.funcs.count());
         for (id, name) in self.names.iter().map(|e| (*e.value(), e.key().to_string())) {
@@ -280,6 +287,9 @@ impl Runtime {
                 }
                 Symbol::Func(f) => out.push(Export { name: format!("{name}{ENTRY_SUFFIX}"), address: self.entry_cell(f) }),
             }
+        }
+        for e in self.extra.iter() {
+            out.push(Export { name: e.key().to_string(), address: *e.value() });
         }
         out.sort_by(|a, b| a.name.cmp(&b.name));
         out

@@ -60,6 +60,6 @@ pub struct DiffSite {
 
 /// Runs the program in the VM and in the JIT and compares them (`dark-dbg` gives one that knows the program, its function and arguments).
 pub trait Differ: Send + Sync {
-    /// `ulps`: floats within this many units in the last place count as equal.
-    fn diff(&self, ulps: u64) -> Result<DiffOutcome, String>;
+    /// `ulps`: floats within this many units in the last place count as equal; `ignore`: names of values that are not compared.
+    fn diff(&self, ulps: u64, ignore: &[String]) -> Result<DiffOutcome, String>;
 }

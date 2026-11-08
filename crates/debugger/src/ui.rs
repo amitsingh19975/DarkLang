@@ -119,14 +119,14 @@ pub fn run(engine: Arc<Engine>) -> io::Result<()> {
             }
         }
         // a `diff` the console asked for runs on its own thread (it takes seconds and must not hold the screen)
-        let request = engine.lock().diff_request.filter(|_| !diff_running);
-        if let Some(ulps) = request {
+        let request = engine.lock().diff_request.clone().filter(|_| !diff_running);
+        if let Some((ulps, ignore)) = request {
             diff_running = true;
             let (engine, finished) = (engine.clone(), diff_done.clone());
             std::thread::spawn(move || {
                 let differ = engine.lock().differ.clone();
                 let outcome = match differ {
-                    Some(d) => d.diff(ulps),
+                    Some(d) => d.diff(ulps, &ignore),
                     None => Err("no differ".into()),
                 };
                 engine.with(|inner| {

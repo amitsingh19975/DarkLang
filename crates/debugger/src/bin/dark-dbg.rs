@@ -5,12 +5,20 @@
 //! `dark-dbg --diff prog.dil function [args...]` does not open the debugger: it runs the function in the VM and in the JIT, with every scalar
 //! it computes reported, and prints the first value on which the two disagree, with the function at each stage (see `dark_lang_mlir::diff`).
 //! `--ulps N` lets floats within N units in the last place count as equal (the VM rounds `math` functions correctly; libm does not always).
+//! `--ignore a,b` leaves the values named `%a`, `%b` out of the comparison (handles and addresses that differ from run to run); on a program with
+//! several threads the VM is run twice and the values that differ between those two runs are left out by themselves.
 //!
 //! `dark-dbg --native prog.dil function [args...]` runs the function in the JIT (no TUI), with its machine code registered with debuggers (the GDB JIT
 //! interface) and line tables for the program's source: attach `lldb` or `gdb` to the printed process id and break on source lines, step
 //! instructions, read registers and disassemble the code the JIT made.
 
 use dark_lang_dil::vm::{Value, Vm};
+
+/// The host functions every program of `dark-dbg` can call: `log`, and the stack probes (`stack_used`, `stack_capacity`).
+fn host_functions(vm: &Vm) -> Result<(), String> {
+    vm.add_host_function("log", |args| Ok(args[0].clone()))?;
+    vm.add_stack_probes()
+}
 
 fn parse(arg: &str) -> Result<Value, String> {
     if let Ok(n) = arg.parse::<i64>() {
@@ -51,18 +59,20 @@ struct Compare {
     function: String,
     args: Vec<Value>,
     level: u8,
+    ignore: Vec<String>,
 }
 
 #[cfg(feature = "jit")]
 impl dark_lang_debugger::Differ for Compare {
-    fn diff(&self, ulps: u64) -> Result<dark_lang_debugger::DiffOutcome, String> {
-        use dark_lang_mlir::diff::{compare_within, show_bits};
-        let report = compare_within(&self.source, &self.function, &self.args, self.level, ulps)?;
+    fn diff(&self, ulps: u64, ignore: &[String]) -> Result<dark_lang_debugger::DiffOutcome, String> {
+        use dark_lang_mlir::diff::{Options, compare_options, show_bits};
+        let report = compare_options(&self.source, &self.function, &self.args, &Options { level: self.level, ulps, ignore: self.ignore.iter().cloned().chain(ignore.iter().cloned()).collect() }, &host_functions)?;
         let mut lines = vec![
             format!("VM:  {:?}   ({} values traced)", report.vm.result, report.vm.trace.len()),
             format!("JIT: {:?}   ({} values traced, -O{})", report.jit.result, report.jit.trace.len(), self.level),
         ];
         let Some(d) = &report.divergence else {
+            lines.extend(report.notes.iter().map(|n| format!("note: {n}")));
             lines.push(format!("the VM and the JIT agree on every value ({} sites)", report.sites.len()));
             return Ok(dark_lang_debugger::DiffOutcome { lines, site: None });
         };
@@ -74,11 +84,19 @@ impl dark_lang_debugger::Differ for Compare {
             lines.push(format!("the runs differ at value #{} (a site that is not in the table)", d.at));
             return Ok(dark_lang_debugger::DiffOutcome { lines, site: None });
         };
-        lines.push(format!("the first difference is value #{}: @{} {} : {}", d.at, site.function, site.value, site.ty));
+        lines.extend(report.notes.iter().map(|n| format!("note: {n}")));
+        lines.push(format!("the first difference is value #{}{}: @{} {} : {}", d.at, d.thread.map(|t| format!(" of thread {t}")).unwrap_or_default(), site.function, site.value, site.ty));
         lines.push(format!("  VM:  {}", shown(&d.vm)));
         lines.push(format!("  JIT: {}", shown(&d.jit)));
+        if let Some(hint) = dark_lang_mlir::diff::address_hint(d) {
+            lines.push(format!("  hint: {hint}"));
+        }
         // which time that value is computed (the runs agreed on all the earlier ones)
-        let nth = report.vm.trace[..=d.at.min(report.vm.trace.len().saturating_sub(1))].iter().filter(|(id, _)| *id == site.id).count().max(1) as u32;
+        let stream = match d.thread {
+            Some(t) => &report.vm.threads[t.min(report.vm.threads.len().saturating_sub(1))],
+            None => &report.vm.trace,
+        };
+        let nth = stream[..=d.at.min(stream.len().saturating_sub(1))].iter().filter(|(id, _)| *id == site.id).count().max(1) as u32;
         Ok(dark_lang_debugger::DiffOutcome {
             lines,
             site: Some(dark_lang_debugger::DiffSite { function: site.function.clone(), value: site.value.trim_start_matches('%').to_owned(), nth }),
@@ -105,6 +123,12 @@ fn run() -> Result<(), String> {
         ulps = args.get(at + 1).and_then(|n| n.parse().ok()).ok_or("--ulps takes a number")?;
         args.drain(at..at + 2);
     }
+    let mut ignore: Vec<String> = Vec::new();
+    while let Some(at) = args.iter().position(|a| a == "--ignore") {
+        let names = args.get(at + 1).ok_or("--ignore takes value names (`--ignore thread,handle`)")?.clone();
+        ignore.extend(names.split(',').map(|n| n.trim_start_matches('%').to_owned()));
+        args.drain(at..at + 2);
+    }
     let diff = match args.iter().position(|a| a == "--diff") {
         Some(at) => {
             args.remove(at);
@@ -126,7 +150,7 @@ fn run() -> Result<(), String> {
     }
     if diff {
         #[cfg(feature = "jit")]
-        return differential(&source, &function, &values, level, ulps);
+        return differential(&source, &function, &values, level, ulps, &ignore);
         #[cfg(not(feature = "jit"))]
         return Err("--diff needs the `jit` feature".into());
     }
@@ -145,7 +169,7 @@ fn run() -> Result<(), String> {
         });
     }
     #[cfg(feature = "jit")]
-    debugger.set_differ(std::sync::Arc::new(Compare { source: source.clone(), function: function.clone(), args: values.clone(), level }));
+    debugger.set_differ(std::sync::Arc::new(Compare { source: source.clone(), function: function.clone(), args: values.clone(), level, ignore: ignore.clone() }));
     #[cfg(not(feature = "jit"))]
     let _ = level;
     let result = vm.call(&function, &values);
@@ -157,16 +181,22 @@ fn run() -> Result<(), String> {
 }
 
 #[cfg(feature = "jit")]
-fn differential(source: &str, function: &str, args: &[Value], level: u8, ulps: u64) -> Result<(), String> {
-    use dark_lang_mlir::diff::{compare_within, show_bits};
-    let report = compare_within(source, function, args, level, ulps)?;
+fn differential(source: &str, function: &str, args: &[Value], level: u8, ulps: u64, ignore: &[String]) -> Result<(), String> {
+    use dark_lang_mlir::diff::{Options, compare_options, show_bits};
+    let report = compare_options(source, function, args, &Options { level, ulps, ignore: ignore.to_vec() }, &host_functions)?;
     println!("{function}({args:?}) in the VM:  {:?}   ({} values traced)", report.vm.result, report.vm.trace.len());
     println!("{function}({args:?}) in the JIT: {:?}   ({} values traced, -O{level})", report.jit.result, report.jit.trace.len());
+    for note in &report.notes {
+        println!("\nnote: {note}");
+    }
     let Some(d) = &report.divergence else {
         println!("\nthe VM and the JIT agree on every value ({} sites)", report.sites.len());
         return Ok(());
     };
-    println!("\nthe first difference is value #{} of the run:", d.at);
+    match d.thread {
+        Some(t) => println!("\nthe first difference is value #{} of thread {t}:", d.at),
+        None => println!("\nthe first difference is value #{} of the run:", d.at),
+    }
     match &d.site {
         Some(site) => println!("  @{} {} : {}", site.function, site.value, site.ty),
         None => println!("  (a site that is not in the table)"),
@@ -176,8 +206,15 @@ fn differential(source: &str, function: &str, args: &[Value], level: u8, ulps: u
         None => "(its run had ended)".to_owned(),
     };
     println!("  VM:  {}\n  JIT: {}", shown(&d.vm), shown(&d.jit));
+    if let Some(hint) = dark_lang_mlir::diff::address_hint(d) {
+        println!("  hint: {hint}");
+    }
     println!("\nthe values before it (both agreed):");
-    for (id, bits) in report.vm.trace[d.at.saturating_sub(5)..d.at].iter() {
+    let stream = match d.thread {
+        Some(t) => &report.vm.threads[t.min(report.vm.threads.len().saturating_sub(1))],
+        None => &report.vm.trace,
+    };
+    for (id, bits) in stream[d.at.saturating_sub(5).min(stream.len())..d.at.min(stream.len())].iter() {
         let site = report.sites.iter().find(|s| s.id == *id);
         println!("  {} {} = {}", site.map(|s| format!("@{}", s.function)).unwrap_or_default(), site.map(|s| s.value.as_str()).unwrap_or("?"), show_bits(site, *bits));
     }

@@ -117,7 +117,7 @@ pub struct Inner {
     /// Compares the VM and the JIT (`diff`), if the program can be.
     pub differ: Option<Arc<dyn crate::view::Differ>>,
     /// A `diff` the console asked for (ulps) and the interface has not started yet.
-    pub diff_request: Option<u64>,
+    pub diff_request: Option<(u64, Vec<String>)>,
     /// The program has been resumed at least once (what `diff` counts occurrences from).
     pub started: bool,
     /// Asks the interface to show a bottom tab (0 console, 1 memory).

@@ -512,6 +512,8 @@ unsafe extern "C" fn stub_entry(_cif: &libffi::low::ffi_cif, _result: &mut (), a
 }
 
 struct Inner {
+    /// The signatures a program declares for host functions it calls (what native code needs to call them).
+    host_sigs: DashMap<String, Signature>,
     debugging: std::sync::atomic::AtomicBool,
     debugger: RwLock<Option<Arc<dyn debug::Debugger>>>,
     runtime: Arc<Runtime>,
@@ -619,6 +621,7 @@ impl Vm {
                 loader: RwLock::new(None),
                 max_depth: std::sync::atomic::AtomicUsize::new(MAX_DEPTH),
                 debugger: RwLock::new(None),
+                host_sigs: DashMap::new(),
                 debugging: std::sync::atomic::AtomicBool::new(false),
             }),
         }
@@ -789,6 +792,25 @@ impl Vm {
             }
             names.push(name);
         }
+        // a host function the source declares (`func.func private @log(i64) -> i64`) can be called from native code: its C pointer is a symbol
+        for op in unit.module.block_ops(unit.module.module_block()) {
+            let data = unit.module.op(op);
+            let declaration = unit.module.get_string(data.name) == "func.func" && data.regions.iter().all(|&r| unit.module.region(r).blocks.is_empty());
+            if !declaration || !dark_lang_common::index::Index::is_valid(&data.sym_name) {
+                continue;
+            }
+            let name = unit.module.get_ident(data.sym_name);
+            if !matches!(self.inner.functions.get(name).as_deref().map(|c| &**c), Some(Callable::Host(_))) {
+                continue;
+            }
+            let Some(AttrValue::Type(ty, _)) = unit_attr(&unit, op, "function_type") else { continue };
+            let Ok(sig) = Signature::of(&unit.ctx, *ty, false) else { continue };
+            self.inner.host_sigs.insert(name.to_owned(), sig);
+            // a type C has no equivalent for just stays out of native code's reach
+            if let Ok(address) = self.c_pointer(name) {
+                self.inner.runtime.export(name, address);
+            }
+        }
         Ok(names)
     }
 
@@ -889,6 +911,10 @@ impl Vm {
         let callable = self.inner.functions.get(name).map(|c| c.clone()).ok_or_else(|| format!("no function `{name}`"))?;
         let sig = match &*callable {
             Callable::Ir { sig: Some(sig), .. } | Callable::Extern { sig, .. } => sig.clone(),
+            Callable::Host(_) => match self.inner.host_sigs.get(name) {
+                Some(sig) => sig.clone(),
+                None => return Err(format!("`{name}` is a host function that no program declared")),
+            },
             _ => return Err(format!("`{name}` has no signature of integers, floats and pointers")),
         };
         if !sig.ret.is_c() && sig.ret != ffi::Kind::Void || sig.params.iter().any(|k| !k.is_c()) {

@@ -17,7 +17,7 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("disable", "dis", "disable N"),
     ("enable", "en", "enable N"),
     ("ignore", "ig", "ignore N COUNT   let the next COUNT hits of breakpoint N go by"),
-    ("diff", "df", "diff [ulps N]   run the program in the VM and in the JIT and set a breakpoint where they first differ"),
+    ("diff", "df", "diff [ulps N] [ignore a,b]   run the program in the VM and in the JIT and set a breakpoint where they first differ (ignore: values not compared)"),
     ("watch", "w", "watch EXPR   stop when the value of EXPR changes (%x, %a + %b, *(i32*)%p)"),
     ("display", "disp", "display[/F] EXPR   show EXPR in the watch pane at every stop"),
     ("undisplay", "undisp", "undisplay N"),
@@ -111,12 +111,20 @@ fn run(inner: &mut Inner, name: &str, fmt: Option<&str>, rest: &str) -> Result<(
             if inner.differ.is_none() {
                 return Err("this program cannot be compared: there is no JIT to compare with (dark-dbg with the `jit` feature)".into());
             }
-            let ulps = rest.trim_start_matches("ulps").trim();
-            let ulps: u64 = if ulps.is_empty() { 0 } else { ulps.parse().map_err(|_| "diff [ulps N]")? };
+            let (mut ulps, mut ignore) = (0u64, Vec::new());
+            let mut words = rest.split_whitespace();
+            while let Some(word) = words.next() {
+                match word {
+                    "ulps" => ulps = words.next().and_then(|n| n.parse().ok()).ok_or("diff [ulps N] [ignore a,b]")?,
+                    "ignore" => ignore.extend(words.next().ok_or("diff [ulps N] [ignore a,b]")?.split(',').map(|n| n.trim_start_matches('%').to_owned())),
+                    n if n.parse::<u64>().is_ok() => ulps = n.parse().unwrap_or(0),
+                    _ => return Err("diff [ulps N] [ignore a,b]".into()),
+                }
+            }
             if inner.diff_request.is_some() {
                 return Err("a diff is already running".into());
             }
-            inner.diff_request = Some(ulps);
+            inner.diff_request = Some((ulps, ignore));
             inner.say("comparing the VM and the JIT: the program runs twice, apart from this session; the result comes in a moment");
             if inner.started {
                 inner.say("note: this program has already run: the breakpoint counts the occurrences from the start, so it is exact only if the value was not computed yet");

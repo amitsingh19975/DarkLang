@@ -193,6 +193,10 @@ fn build_impl<'c>(
     }
     if let Some(runtime) = runtime.filter(|_| register_data) {
         for d in &defined {
+            // the VM that shares the runtime put the program's data there when it added the source: the code built here uses the same bytes
+            if runtime.lookup(&d.name).is_some() {
+                continue;
+            }
             if d.constant {
                 runtime.add_data(&d.name, &d.bytes, d.align)?;
             } else {

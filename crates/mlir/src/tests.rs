@@ -1596,3 +1596,51 @@ fn the_code_a_jit_makes_is_registered_with_debuggers_with_its_line_table() {
     assert!(contains(&mine[0], b"__debug_line") || contains(&mine[0], b".debug_line"), "no line table in the registered object");
     crate::build::set_source_name("source");
 }
+
+#[test]
+fn a_program_with_data_and_host_functions_runs_in_both() {
+    use crate::diff::compare_with;
+    use dark_lang_dil::vm::Value;
+    // data the VM and the JIT share (it used to be "already defined"), and a host function native code calls through its C pointer
+    let source = "func.func private @note(i64) -> i64\nptr.global @counter {bytes = 8}\nfunc.func @bump(%n: i64) -> i64 {\n %p = ptr.global_address @counter\n %v = ptr.load %p : i64\n %a = arith.addi %v, %n : i64\n ptr.store %a, %p : i64\n %r = func.call @note(%a) : (i64) -> i64\n func.return %r : i64\n}";
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = calls.clone();
+    let setup = move |vm: &dark_lang_dil::vm::Vm| {
+        let seen = seen.clone();
+        vm.add_host_function("note", move |a| {
+            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(Value::Int(a[0].int()? * 10))
+        })
+    };
+    let report = compare_with(source, "bump", &[Value::Int(4)], 2, 0, &setup).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(report.vm.result, Ok(Value::Int(40)));
+    assert_eq!(report.jit.result, Ok(Value::Int(40)), "native code called the host function");
+    assert!(report.divergence.is_none());
+    // one call in the interpreted run, one from native code (the setup ran for each VM)
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+}
+
+#[test]
+fn a_program_with_threads_is_compared_thread_by_thread() {
+    use crate::diff::{Options, compare_options};
+    use dark_lang_dil::vm::Value;
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/dil/stack_threads.dil");
+    let source = std::fs::read_to_string(path).unwrap();
+    let setup = |vm: &dark_lang_dil::vm::Vm| {
+        vm.add_host_function("log", |a| Ok(a[0].clone()))?;
+        vm.add_stack_probes()
+    };
+    // `%thread` is a pthread_t: an address that differs from run to run
+    let options = Options { level: 1, ulps: 0, ignore: vec!["thread".into()] };
+    let report = compare_options(&source, "run", &[Value::Int(3), Value::Int(2)], &options, &setup).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(report.vm.result, Ok(Value::Int(0)));
+    assert_eq!(report.jit.result, Ok(Value::Int(0)));
+    assert!(report.vm.threads.len() >= 4 && report.jit.threads.len() >= 4, "main and three workers");
+    assert!(report.notes.iter().any(|n| n.contains("several threads")), "{:?}", report.notes);
+    assert!(report.divergence.is_none(), "{:?}", report.divergence.map(|d| (d.thread, d.at, d.site.map(|s| s.value), d.vm, d.jit)));
+    // without the ignore the handle is the difference, and the hint says so
+    let strict = compare_options(&source, "run", &[Value::Int(3), Value::Int(2)], &Options { level: 1, ulps: 0, ignore: vec![] }, &setup).unwrap();
+    let d = strict.divergence.expect("thread handles differ");
+    assert_eq!(d.site.as_ref().map(|s| s.value.as_str()), Some("%thread"));
+    assert!(crate::diff::address_hint(&d).unwrap().contains("--ignore thread"));
+}

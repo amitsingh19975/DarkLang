@@ -91,11 +91,22 @@ fn reachable(compiled: &crate::frontend::Compiled, name: &str, done: &std::colle
         }
         let Some(&root) = functions.get(next.as_str()) else { continue };
         visit(module, root, &mut |op| {
-            if module.get_string(module.op(op).name) == "func.call" {
-                if let Some(MlirAttr::Ir(AttrValue::SymbolRef(path, _))) = ir_attr(&compiled.ctx, module, op, "callee") {
-                    if let Some(callee) = path.last() {
-                        pending.push(module.get_ident(*callee).to_owned());
+            let op_name = module.get_string(module.op(op).name);
+            // a call, or a function used as a value (its address goes to `pthread_create`, say): both need the callee compiled
+            let key = match op_name {
+                "func.call" => Some("callee"),
+                "func.constant" => Some("value"),
+                _ => None,
+            };
+            if let Some(key) = key {
+                match ir_attr(&compiled.ctx, module, op, key) {
+                    Some(MlirAttr::Ir(AttrValue::SymbolRef(path, _))) => {
+                        if let Some(callee) = path.last() {
+                            pending.push(module.get_ident(*callee).to_owned());
+                        }
                     }
+                    Some(MlirAttr::Ir(AttrValue::Id(id, _))) => pending.push(module.get_ident(id).to_owned()),
+                    _ => {}
                 }
             }
             true
