@@ -180,10 +180,27 @@ impl DebugUnit {
         &self.0.name
     }
 
-    /// The line, the column and the length of the first token of `op` in the source (all 0 based), when the op was written there.
+    /// Where `op` is marked in the source (line, column and length, all 0 based): the symbol it names (`@malloc` of a call) when it names one, else its
+    /// own name (`arith.divsi`); `None` when the op was not written in the source.
     pub fn source_position(&self, op: OpId) -> Option<(usize, usize, usize)> {
         let module = self.module();
-        let span_id = module.op(op).name_span;
+        // the symbol an op names (the callee of a call, the function of `func.constant`): as a token when the IR kept where it was written
+        let mut symbol_name: Option<String> = None;
+        let symbol = match self.ctx().get_attr(module.op(op).attrs) {
+            Some(crate::parser::ir::attr::AttrValue::Dict(items, _)) => items.iter().find_map(|(_, v)| match self.ctx().get_attr(*v) {
+                Some(crate::parser::ir::attr::AttrValue::SymbolRef(path, span)) => {
+                    symbol_name = path.last().map(|id| module.get_ident(*id).to_owned());
+                    span.is_valid().then_some(*span)
+                }
+                _ => None,
+            }),
+            _ => None,
+        };
+        let from_symbol = symbol.is_some();
+        let span_id = match symbol {
+            Some(span) => span,
+            None => module.op(op).name_span,
+        };
         if !span_id.is_valid() {
             return None;
         }
@@ -191,11 +208,65 @@ impl DebugUnit {
         if !span.is_valid() {
             return None;
         }
-        let first = span.start_index();
+        // when the symbol has no token of its own, it is found in the text of the line (`@malloc` after the op's name)
+        if !from_symbol {
+            if let Some(name) = &symbol_name {
+                let first = span.start_index();
+                let line = usize::try_from(module.buf.get_line_number_from_token_index(first)).ok()?;
+                let col = usize::try_from(module.buf.get_column_number(first)).ok()?.saturating_sub(1);
+                if let Some(text) = self.source_text().lines().nth(line) {
+                    let wanted = format!("@{name}");
+                    let start = text.char_indices().nth(col).map(|(i, _)| i).unwrap_or(0);
+                    if let Some(found) = text[start..].find(&wanted) {
+                        let at = text[..start + found].chars().count();
+                        return Some((line, at, wanted.chars().count()));
+                    }
+                }
+            }
+        }
+        // from the start of the first token to the end of the last one of the span (one line)
+        let (first, last) = (span.start_index(), if span.len() == 0 { span.start_index() } else { span.end_index() });
         let line = usize::try_from(module.buf.get_line_number_from_token_index(first)).ok()?;
         let col = usize::try_from(module.buf.get_column_number(first)).ok()?.saturating_sub(1);
-        let len = module.buf.get_token_text(first).chars().count();
-        Some((line, col, len))
+        let width = if module.buf.get_line_number_from_token_index(last) == module.buf.get_line_number_from_token_index(first) {
+            let end = module.buf.get_token_offset(last) as usize + module.buf.get_token_text(last).chars().count();
+            end.saturating_sub(module.buf.get_token_offset(first) as usize)
+        } else {
+            module.buf.get_token_text(first).chars().count()
+        };
+        Some((line, col, width.max(1)))
+    }
+
+    /// The position of `op` in the source, or when a pass made it (a lowering's call of `malloc`, say) the position of the op before it in the function
+    /// (else the first after it that has one): where the code it comes from was written.
+    pub fn nearest_position(&self, func: OpId, op: OpId) -> Option<(usize, usize, usize)> {
+        if let Some(p) = self.source_position(op) {
+            return Some(p);
+        }
+        let module = self.module();
+        let &region = module.op(func).regions.first()?;
+        let mut before = None;
+        let mut after = None;
+        let mut seen = false;
+        for &block in &module.region(region).blocks {
+            for o in module.block_ops(block) {
+                if o == op {
+                    seen = true;
+                    continue;
+                }
+                if let Some(p) = self.source_position(o) {
+                    if seen {
+                        after = Some(p);
+                        break;
+                    }
+                    before = Some(p);
+                }
+            }
+            if after.is_some() {
+                break;
+            }
+        }
+        before.or(after)
     }
 
     /// The program text this unit was parsed from.

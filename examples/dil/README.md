@@ -33,3 +33,11 @@ cargo run -p dark-lang-dil --example builder_basics
 selection (`target.if`), constant folding, generics (`type.if`) and one verified inline-asm block per
 architecture. Run them with `--check` (add `--verify-each` to check the types after every pass) and a
 `--target` (see the header comment of each file).
+
+`heap_report.dil` shows the VM's heap and what it reports: a leak with its call stack, a double free, a free of an address nobody allocated, `memref.alloc`/`dealloc` (freed by hand, and freed by the ownership pass), a buffer leaked on purpose with `memref.leak`, a result handed to the host, and an error with a stack trace:
+
+```sh
+cargo run -p dark-lang-cli -- examples/dil/heap_report.dil --run main --no-jit
+cargo run -p dark-lang-cli -- examples/dil/heap_report.dil --run boom --arg 5 --no-jit
+cargo run -p dark-lang-dil --example heap          # the same from Rust: Vm::call_owned, call_traced, leak_report
+```

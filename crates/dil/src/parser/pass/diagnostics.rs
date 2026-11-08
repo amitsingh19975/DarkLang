@@ -317,7 +317,7 @@ impl<'a> PassLocConverter<'a> {
             PassLoc::Block(block) => snippet::block_snippet(self.ctx, self.module, block),
             PassLoc::Region(region) => snippet::region_snippet(self.ctx, self.module, region),
             PassLoc::Loc(_) => None,
-            PassLoc::Callee(op) => snippet::op_snippet(self.ctx, self.module, op, None),
+            PassLoc::Callee(op) => snippet::symbol_snippet(self.ctx, self.module, op),
             PassLoc::Value(v) => match self.module.values.get(v)?.def {
                 ValueDef::OpResult { op } => snippet::op_snippet(self.ctx, self.module, op, None),
                 ValueDef::BlockArg { block, .. } => snippet::block_snippet(self.ctx, self.module, block),
@@ -482,6 +482,7 @@ impl LocationConverter for PassLocConverter<'_> {
         if let Some(span) = self.front_end_span(loc, context) {
             return Some(span);
         }
+        // a callee is the name that is wrong, not the call that holds it: the marker goes under `@name`
         if let PassLoc::Callee(op) = loc {
             if let Some(span) = self.symbol_span(op, context) {
                 return Some(span);

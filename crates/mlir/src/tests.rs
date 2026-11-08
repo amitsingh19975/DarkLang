@@ -1850,3 +1850,39 @@ fn native_functions_share_the_heap_across_threads() {
     assert!(report.bad.is_empty());
     assert!(report.leaks.iter().all(|l| matches!(l.site, dark_lang_dil::vm::heap::Site::Native(_))));
 }
+
+#[test]
+fn memref_alloc_and_dealloc_in_native_code_use_the_vm_heap() {
+    use crate::tier::{Policy, Tiering};
+    use dark_lang_common::runtime::Runtime;
+    use dark_lang_dil::vm::{Value, Vm, heap::Site};
+    // the same program as the VM test of the memref heap: MLIR lowers `memref.alloc` and `dealloc` to `malloc` and `free`, which are the VM's
+    let source = "func.func @by_hand(%n: index) -> i32 {\n %m = memref.alloc(%n) : memref<?xi32>\n %c0 = arith.constant 0 : index\n %v = arith.constant 7 : i32\n memref.store %v, %m[%c0] : memref<?xi32>\n %r = memref.load %m[%c0] : memref<?xi32>\n memref.dealloc %m : memref<?xi32>\n func.return %r : i32\n}\n\
+        func.func @forgotten(%n: index) -> i32 {\n %m = memref.alloc(%n) : memref<?xi32>\n %c0 = arith.constant 0 : index\n %v = arith.constant 9 : i32\n memref.store %v, %m[%c0] : memref<?xi32>\n %r = memref.load %m[%c0] : memref<?xi32>\n func.return %r : i32\n}\n\
+        func.func @on_purpose(%n: index) -> i32 {\n %m = memref.alloc(%n) : memref<?xi32>\n %c0 = arith.constant 0 : index\n %v = arith.constant 5 : i32\n memref.store %v, %m[%c0] : memref<?xi32>\n %r = memref.load %m[%c0] : memref<?xi32>\n memref.leak %m : memref<?xi32>\n func.return %r : i32\n}";
+    let runtime = Arc::new(Runtime::new());
+    let vm = Vm::with_runtime(runtime.clone());
+    vm.set_leak_report(false);
+    vm.add_source(source).unwrap();
+    // a buffer nobody reads is deleted by MLIR's canonicalizer before it is ever allocated: the leaked one is read
+    let tiering = Arc::new(Tiering::start(runtime, source, Policy { threshold: 1, level: 0 }).unwrap());
+    for (_, id) in tiering.functions().to_vec() {
+        tiering.request(id);
+    }
+    tiering.wait_idle(std::time::Duration::from_secs(60));
+    for f in ["by_hand", "forgotten", "on_purpose"] {
+        assert!(crate::tier::is_native(vm.runtime(), vm.function_id(f).unwrap()), "{f} runs natively: {:?}", tiering.outcome(vm.function_id(f).unwrap()));
+    }
+    let hook = tiering.clone();
+    vm.set_call_hook(move |id| hook.called(id));
+    assert_eq!(vm.call("by_hand", &[Value::Int(10)]), Ok(Value::Int(7)));
+    assert_eq!(vm.call("forgotten", &[Value::Int(10)]), Ok(Value::Int(9)));
+    let report = vm.leak_report();
+    assert!(report.is_clean(), "{}", report.render());
+    assert_eq!((report.stats.allocations, report.stats.frees), (2, 2), "the buffer the ownership pass frees is freed in native code too");
+    assert_eq!(vm.call("on_purpose", &[Value::Int(10)]), Ok(Value::Int(5)));
+    let report = vm.leak_report();
+    assert_eq!((report.leaks.len(), report.leaks[0].size), (1, 40));
+    assert!(matches!(report.leaks[0].site, Site::Native(_)));
+    assert!(report.render().contains("@on_purpose (native"), "{}", report.render());
+}

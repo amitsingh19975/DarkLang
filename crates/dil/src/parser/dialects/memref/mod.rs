@@ -134,6 +134,16 @@ impl IrDialect for MemrefDialect {
         mlir::attrs(ctx, module, op, attrs)
     }
 
+    fn mlir_convert(
+        &self,
+        ctx: &crate::parser::ir::context::Context,
+        module: &crate::parser::ir::module::Module,
+        op: crate::parser::ir::ids::OpId,
+        emit: &mut crate::parser::ir::mlir::MlirEmit,
+    ) -> Result<bool, String> {
+        mlir::convert(ctx, module, op, emit)
+    }
+
     fn mlir_ops(&self) -> &'static [&'static str] {
         MLIR_OPS
     }

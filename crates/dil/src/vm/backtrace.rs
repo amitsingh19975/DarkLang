@@ -23,6 +23,8 @@ pub struct TraceFrame {
     pub unit: Option<DebugUnit>,
     /// The op the function was at (the call, for a function that is not the innermost).
     pub op: OpId,
+    /// The `func.func` op of the function (to find a position for an op that has none of its own).
+    pub func: OpId,
     /// The values the op reads: `(name, type, value)`.
     pub vars: Vec<(String, String, String)>,
     /// A marker: the VM was left for native code here.
@@ -32,7 +34,7 @@ pub struct TraceFrame {
 impl TraceFrame {
     /// The line (0 based), column (0 based) and length of the op's name in the source, when the op comes from it.
     pub fn position(&self) -> Option<(usize, usize, usize)> {
-        self.unit.as_ref()?.source_position(self.op)
+        self.unit.as_ref()?.nearest_position(self.func, self.op)
     }
 }
 
@@ -64,6 +66,11 @@ impl Backtrace {
                 let mut vars = Vec::new();
                 if op.is_valid() {
                     for used in unit.module().op(op).operands.iter() {
+                        // a value a pass made (`%r87`) is nobody's name: only what the program named is shown
+                        let named = dark_lang_common::index::Index::is_valid(&unit.module().value(used.value).name_span) || !matches!(unit.module().value(used.value).def, crate::parser::ir::value::ValueDef::OpResult { .. });
+                        if !named {
+                            continue;
+                        }
                         if let Some(slot) = a.code.slot(used.value) {
                             let ty = unit.value_type(used.value);
                             // a pointer is read in hex
@@ -75,7 +82,7 @@ impl Backtrace {
                         }
                     }
                 }
-                TraceFrame { function: a.name.to_string(), unit: Some(unit), op, vars, native: false }
+                TraceFrame { function: a.name.to_string(), unit: Some(unit), op, func: a.func, vars, native: false }
             })
             .collect();
         Backtrace { frames }
@@ -83,7 +90,7 @@ impl Backtrace {
 
     /// A marker for the place where the VM was left for native code and entered again, then the frames of the outer run.
     pub(super) fn append_outer(&mut self, outer: Backtrace) {
-        self.frames.push(TraceFrame { function: "‹native code›".into(), unit: None, op: OpId::INVALID, vars: Vec::new(), native: true });
+        self.frames.push(TraceFrame { function: "‹native code›".into(), unit: None, op: OpId::INVALID, func: OpId::INVALID, vars: Vec::new(), native: true });
         self.frames.extend(outer.frames);
     }
 

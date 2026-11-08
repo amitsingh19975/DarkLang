@@ -265,6 +265,18 @@ impl<'m> Editor<'m> {
                 .collect();
             op.attrs = ctx.intern_attr(AttrValue::Dict(items, TokenSpanIndex::INVALID));
         }
+        // an op a pass makes stands where the op it is made next to was written (the call of `malloc` a `memref.alloc` becomes is at the
+        // `memref.alloc`): that is the place a debugger or an error report points at
+        let near = match place {
+            Place::Before(anchor) => Some(anchor),
+            Place::End(block) => {
+                let tail = self.module.block(block).tail;
+                tail.is_valid().then_some(tail)
+            }
+        };
+        if let Some(near) = near {
+            op.name_span = self.module.op(near).name_span;
+        }
         let effects = op.flags.has_side_effects();
         let id = self.module.add_op(op);
         for &ty in result_types {

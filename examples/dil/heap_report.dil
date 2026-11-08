@@ -1,0 +1,128 @@
+// The VM's heap and what it reports. Everything a program allocates goes through `malloc`/`free`/`realloc` of the VM (the JIT's too), which know
+// every block; when the VM ends, what was not freed is a leak, and a free that makes no sense is recorded (and ignored).
+//
+//   cargo run -p dark-lang-cli -- examples/dil/heap_report.dil --run main --no-jit
+//
+// prints the result and then the report: one place that leaked three blocks (with the call stack, the source line and the values), one block that
+// was freed twice, one `free` of an address nobody allocated, and a `memref` that was leaked on purpose with `memref.leak` (the `memref` functions that
+// are freed, or that the ownership pass frees, are not in it). Try `--run clean` for a program with nothing to report, `--run boom` for an error with a
+// stack trace, and the Rust side (a result handed to the host, the same report from code) with
+//
+//   cargo run -p dark-lang-dil --example heap
+
+func.func private @malloc(index) -> ptr
+func.func private @free(ptr)
+func.func private @realloc(ptr, index) -> ptr
+
+// one block of `n` bytes with `n` stored in its first word
+func.func @make(%n: index) -> ptr {
+  %p = func.call @malloc(%n) : (index) -> ptr
+  %v = arith.index_cast %n : index to i64
+  ptr.store %v, %p : i64
+  func.return %p : ptr
+}
+
+// makes `count` blocks and drops them all on the floor: three leaks from one place, with the stack of `make` called by `fill` called by `main`
+func.func @fill(%count: i64) -> i64 {
+  %zero = arith.constant 0 : i64
+  %one = arith.constant 1 : i64
+  %size = arith.constant 64 : index
+  cf.br ^head(%zero : i64)
+^head(%i: i64):
+  %more = arith.cmpi slt, %i, %count : i64
+  cf.cond_br %more, ^body, ^done
+^body:
+  %p = func.call @make(%size) : (index) -> ptr
+  %next = arith.addi %i, %one : i64
+  cf.br ^head(%next : i64)
+^done:
+  func.return %zero : i64
+}
+
+// a free that is not a free: the block is freed twice, and an address that was never a block is freed once
+func.func @bad_frees() -> i64 {
+  %size = arith.constant 32 : index
+  %p = func.call @make(%size) : (index) -> ptr
+  func.call @free(%p) : (ptr) -> ()
+  func.call @free(%p) : (ptr) -> ()
+  %nowhere = arith.constant 4096 : i64
+  %q = ptr.from_int %nowhere : i64 to ptr
+  func.call @free(%q) : (ptr) -> ()
+  %z = arith.constant 0 : i64
+  func.return %z : i64
+}
+
+// allocates, grows, checks what it stored, and frees: nothing to report
+func.func @clean() -> i64 {
+  %size = arith.constant 16 : index
+  %p = func.call @make(%size) : (index) -> ptr
+  %big = arith.constant 4096 : index
+  %q = func.call @realloc(%p, %big) : (ptr, index) -> ptr
+  %v = ptr.load %q : i64
+  func.call @free(%q) : (ptr) -> ()
+  func.return %v : i64
+}
+
+// a block the caller must free (`own`): `Vm::call_owned` gives it to the host, which frees it by dropping it
+func.func @gift(%n: index) -> ptr attributes {res_attrs = [{own}]} {
+  %p = func.call @make(%n) : (index) -> ptr
+  func.return %p : ptr
+}
+
+// an error deep in the calls: the message, then the stack with the source line, a caret and the values the op reads
+func.func @divide(%a: i64, %b: i64) -> i64 {
+  %q = arith.divsi %a, %b : i64
+  func.return %q : i64
+}
+
+func.func @boom(%n: i64) -> i64 {
+  %zero = arith.constant 0 : i64
+  %r = func.call @divide(%n, %zero) : (i64, i64) -> i64
+  func.return %r : i64
+}
+
+// the same with `memref`: `memref.alloc` and `memref.dealloc` lower to calls of `malloc` and `free`, so the heap sees them like any other block.
+// Freed by hand: nothing to report.
+func.func @memref_clean(%n: index) -> i32 {
+  %m = memref.alloc(%n) : memref<?xi32>
+  %c0 = arith.constant 0 : index
+  %v = arith.constant 7 : i32
+  memref.store %v, %m[%c0] : memref<?xi32>
+  %r = memref.load %m[%c0] : memref<?xi32>
+  memref.dealloc %m : memref<?xi32>
+  func.return %r : i32
+}
+
+// Not freed at all: the ownership pass sees an owned buffer that goes out of scope and puts the `memref.dealloc` there itself, so this is clean too
+// (the check at the end of the run is what proves the pass did it).
+func.func @memref_forgotten(%n: index) -> i32 {
+  %m = memref.alloc(%n) : memref<?xi32>
+  %c0 = arith.constant 0 : index
+  %v = arith.constant 9 : i32
+  memref.store %v, %m[%c0] : memref<?xi32>
+  %r = memref.load %m[%c0] : memref<?xi32>
+  func.return %r : i32
+}
+
+// `memref.leak` gives the buffer up on purpose: the compiler lets it go, and the heap reports it at the end.
+func.func @memref_leak(%n: index) -> i32 {
+  %m = memref.alloc(%n) : memref<?xi32>
+  %c0 = arith.constant 0 : index
+  %v = arith.constant 5 : i32
+  memref.store %v, %m[%c0] : memref<?xi32>
+  %r = memref.load %m[%c0] : memref<?xi32>
+  memref.leak %m : memref<?xi32>
+  func.return %r : i32
+}
+
+func.func @main() -> i64 {
+  %three = arith.constant 3 : i64
+  %a = func.call @fill(%three) : (i64) -> i64
+  %b = func.call @bad_frees() : () -> i64
+  %c = func.call @clean() : () -> i64
+  %n = arith.constant 40 : index
+  %d = func.call @memref_clean(%n) : (index) -> i32
+  %e = func.call @memref_forgotten(%n) : (index) -> i32
+  %f = func.call @memref_leak(%n) : (index) -> i32
+  func.return %c : i64
+}

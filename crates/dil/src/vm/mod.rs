@@ -495,6 +495,7 @@ unsafe extern "C" fn c_entry(_cif: &libffi::low::ffi_cif, result: &mut u64, args
 
 #[derive(Clone, Copy)]
 enum HeapFn {
+    Memcpy,
     Malloc,
     Free,
     Realloc,
@@ -514,6 +515,8 @@ unsafe extern "C" fn heap_entry(_cif: &libffi::low::ffi_cif, result: &mut u64, a
     let arg = |i: usize| unsafe { *(*args.add(i) as *const usize) };
     let heap = &data.heap;
     *result = match data.which {
+        // SAFETY: the program's pointers and length, as `memcpy` says (not the heap's business)
+        HeapFn::Memcpy => unsafe { libc::memcpy(arg(0) as *mut std::ffi::c_void, arg(1) as *const std::ffi::c_void, arg(2)) as u64 },
         HeapFn::Malloc => heap.malloc(arg(0)) as u64,
         HeapFn::Calloc => heap.calloc(arg(0), arg(1)) as u64,
         HeapFn::AlignedAlloc => heap.aligned_alloc(arg(0), arg(1)) as u64,
@@ -762,7 +765,8 @@ impl Vm {
         use ffi::Kind;
         use libffi::middle::{Cif, Closure, Type};
         let word = Kind::Int { bits: 64, signed: false };
-        let table: [(&str, HeapFn, Vec<Kind>, Kind); 6] = [
+        let table: [(&str, HeapFn, Vec<Kind>, Kind); 7] = [
+            ("memcpy", HeapFn::Memcpy, vec![Kind::Ptr, Kind::Ptr, word], Kind::Ptr),
             ("malloc", HeapFn::Malloc, vec![word], Kind::Ptr),
             ("free", HeapFn::Free, vec![Kind::Ptr], Kind::Void),
             ("realloc", HeapFn::Realloc, vec![Kind::Ptr, word], Kind::Ptr),
@@ -893,7 +897,19 @@ impl Vm {
 
     /// [`Vm::add_source`] for a source that has a name (a path): the stack traces of errors point at it.
     pub fn add_source_named(&self, source: &str, name: &str) -> Result<Vec<String>, String> {
-        let (ctx, mut module) = compile_front(source, name)?;
+        // `memref.alloc`/`dealloc`/`copy` lower to calls of `malloc`, `free`, `realloc` and `memcpy`: the VM has them, so a program that does not declare
+        // them gets the declarations after its last line (nothing it wrote moves, so the lines of its stack traces stay right)
+        let mut text = String::new();
+        if source.contains("memref.") {
+            for (function, declaration) in heap::RUNTIME_DECLARATIONS {
+                if !source.contains(&format!("@{function}(")) {
+                    text.push('\n');
+                    text.push_str(declaration);
+                }
+            }
+        }
+        let source: std::borrow::Cow<'_, str> = if text.is_empty() { source.into() } else { format!("{source}\n{text}\n").into() };
+        let (ctx, mut module) = compile_front(&source, name)?;
         // externals are read before lowering: nothing calls a declaration that only exists to be patched, and dead code removal would drop it
         let externs = self.externs(&ctx, &module)?;
         // the ownership attributes are stripped by the lowering: what the host needs of them is read now
@@ -1858,6 +1874,73 @@ mod tests {
         assert_eq!(report.bad.len(), rounds, "one bad free for each round");
         assert!(report.bad.iter().all(|b| b.kind == heap::BadKind::DoubleFree), "{:?}", report.bad.iter().map(|b| b.kind).collect::<Vec<_>>().len());
         assert!(report.leaks.is_empty());
+    }
+
+    const MEMREF_HEAP: &str = "func.func private @malloc(index) -> ptr\nfunc.func private @free(ptr)\nfunc.func private @memcpy(ptr, ptr, index)\n\
+        func.func @by_hand(%n: index) -> i32 {\n %m = memref.alloc(%n) : memref<?xi32>\n %c0 = arith.constant 0 : index\n %v = arith.constant 7 : i32\n memref.store %v, %m[%c0] : memref<?xi32>\n %r = memref.load %m[%c0] : memref<?xi32>\n memref.dealloc %m : memref<?xi32>\n func.return %r : i32\n}\n\
+        func.func @forgotten(%n: index) -> i32 {\n %m = memref.alloc(%n) : memref<?xi32>\n %c0 = arith.constant 0 : index\n %v = arith.constant 9 : i32\n memref.store %v, %m[%c0] : memref<?xi32>\n %r = memref.load %m[%c0] : memref<?xi32>\n func.return %r : i32\n}\n\
+        func.func @fixed() -> i32 {\n %m = memref.alloc() : memref<4x4xi32>\n %c1 = arith.constant 1 : index\n %v = arith.constant 3 : i32\n memref.store %v, %m[%c1, %c1] : memref<4x4xi32>\n %r = memref.load %m[%c1, %c1] : memref<4x4xi32>\n memref.dealloc %m : memref<4x4xi32>\n func.return %r : i32\n}\n\
+        func.func @on_purpose(%n: index) -> i32 {\n %m = memref.alloc(%n) : memref<?xi32>\n %c0 = arith.constant 0 : index\n %v = arith.constant 5 : i32\n memref.store %v, %m[%c0] : memref<?xi32>\n %r = memref.load %m[%c0] : memref<?xi32>\n memref.leak %m : memref<?xi32>\n func.return %r : i32\n}";
+
+    #[test]
+    fn memref_alloc_and_dealloc_go_through_the_tracked_heap() {
+        let vm = Vm::new();
+        vm.set_leak_report(false);
+        vm.add_source_named(MEMREF_HEAP, "memref.dil").unwrap();
+        // freed by hand; and a small fixed shape that is freed in the same function is moved to the stack by the lowering (`promote-allocs`), so it
+        // never reaches the heap
+        assert_eq!(vm.call("by_hand", &[Value::Int(10)]), Ok(Value::Int(7)));
+        assert_eq!(vm.call("fixed", &[]), Ok(Value::Int(3)));
+        let stats = vm.leak_report().stats;
+        assert_eq!((stats.allocations, stats.frees), (1, 1));
+        // never freed in the source: the ownership pass puts the `memref.dealloc` where the buffer goes out of scope, and the heap agrees (this is the
+        // check that the pass really frees)
+        assert_eq!(vm.call("forgotten", &[Value::Int(10)]), Ok(Value::Int(9)));
+        let report = vm.leak_report();
+        assert!(report.is_clean(), "{}", report.render());
+        assert_eq!((report.stats.allocations, report.stats.frees), (2, 2));
+        // `memref.leak` gives the buffer up on purpose: the heap reports it, with the stack and the size (10 elements of 4 bytes)
+        assert_eq!(vm.call("on_purpose", &[Value::Int(10)]), Ok(Value::Int(5)));
+        let report = vm.leak_report();
+        assert_eq!((report.leaks.len(), report.leaks[0].size), (1, 40));
+        assert!(report.bad.is_empty());
+        let text = report.render();
+        assert!(text.contains("1 block (40 bytes) allocated here and never freed") && text.contains("@on_purpose") && text.contains("memref.dil:"), "{text}");
+    }
+
+    #[test]
+    fn the_marker_of_a_call_is_on_the_symbol_it_calls() {
+        let vm = Vm::new();
+        vm.set_leak_report(false);
+        vm.add_source_named(HEAP_PROGRAM, "heap.dil").unwrap();
+        vm.call("leaky", &[Value::Int(8)]).unwrap();
+        let report = vm.leak_report();
+        let heap::Site::Vm(trace) = &report.leaks[0].site else { panic!("a VM site") };
+        let (line, col, len) = trace.frames[0].position().unwrap();
+        let text = HEAP_PROGRAM.lines().nth(line).unwrap();
+        assert_eq!(&text[col..col + len], "@malloc", "the marker covers the callee, not `func.call`");
+        // an op that names no symbol is marked by its own name
+        let error = {
+            let vm = Vm::new();
+            vm.add_source("func.func @f(%a: i64) -> i64 {\n %z = arith.constant 0 : i64\n %q = arith.divsi %a, %z : i64\n func.return %q : i64\n}").unwrap();
+            vm.call_traced("f", &[Value::Int(1)]).unwrap_err()
+        };
+        let (line, col, len) = error.backtrace.frames[0].position().unwrap();
+        let source = "func.func @f(%a: i64) -> i64 {\n %z = arith.constant 0 : i64\n %q = arith.divsi %a, %z : i64\n func.return %q : i64\n}";
+        assert_eq!(&source.lines().nth(line).unwrap()[col..col + len], "arith.divsi");
+    }
+
+    #[test]
+    fn the_marker_of_an_unresolved_callee_is_under_its_name() {
+        let error = Vm::new().add_source("func.func @user() {\n  func.call @missing() : () -> ()\n  func.return\n}").unwrap_err();
+        let lines: Vec<&str> = error.lines().collect();
+        let code = lines.iter().position(|l| l.contains("func.call @missing()")).unwrap_or_else(|| panic!("{error}"));
+        let carets = lines[code + 1];
+        // columns in characters (the gutter of the marker line has a box character)
+        let column = |line: &str, c: char| line.chars().position(|x| x == c);
+        let under = column(carets, '^').unwrap_or_else(|| panic!("no marker under the line:\n{error}"));
+        assert_eq!(under, column(lines[code], '@').unwrap(), "the marker starts at the symbol:\n{error}");
+        assert_eq!(carets.matches('^').count(), "@missing".len(), "and covers all of it:\n{error}");
     }
 
     #[test]
