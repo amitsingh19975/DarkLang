@@ -1781,6 +1781,85 @@ mod tests {
         assert!(vm.leak_report().is_clean());
     }
 
+    const THREADED_HEAP: &str = "func.func private @malloc(index) -> ptr\nfunc.func private @free(ptr)\nfunc.func private @realloc(ptr, index) -> ptr\n\
+        func.func @churn(%n: i64) -> i64 {\n %zero = arith.constant 0 : i64\n %one = arith.constant 1 : i64\n %size = arith.constant 24 : index\n cf.br ^head(%zero : i64)\n\
+        ^head(%i: i64):\n %more = arith.cmpi slt, %i, %n : i64\n cf.cond_br %more, ^body, ^done\n\
+        ^body:\n %p = func.call @malloc(%size) : (index) -> ptr\n ptr.store %i, %p : i64\n %big = arith.constant 96 : index\n %q = func.call @realloc(%p, %big) : (ptr, index) -> ptr\n %back = ptr.load %q : i64\n %same = arith.cmpi eq, %back, %i : i64\n func.call @free(%q) : (ptr) -> ()\n %next = arith.addi %i, %one : i64\n cf.br ^head(%next : i64)\n\
+        ^done:\n func.return %zero : i64\n}\n\
+        func.func @leak_one() -> i64 {\n %size = arith.constant 8 : index\n %p = func.call @malloc(%size) : (index) -> ptr\n %z = arith.constant 0 : i64\n func.return %z : i64\n}\n\
+        func.func @make(%n: index) -> ptr {\n %p = func.call @malloc(%n) : (index) -> ptr\n func.return %p : ptr\n}\n\
+        func.func @release(%p: ptr) {\n func.call @free(%p) : (ptr) -> ()\n func.return\n}";
+
+    #[test]
+    fn the_heap_is_exact_under_threads() {
+        let vm = Vm::new();
+        vm.set_leak_report(false);
+        vm.add_source_named(THREADED_HEAP, "threads.dil").unwrap();
+        // threads allocate, grow, check and free in loops at once: nothing is lost or counted twice
+        let (threads, rounds) = (8usize, 2_000i64);
+        let handles: Vec<_> = (0..threads)
+            .map(|i| {
+                let vm = vm.clone();
+                std::thread::Builder::new().name(format!("worker-{i}")).spawn(move || vm.call("churn", &[Value::Int(rounds)])).unwrap()
+            })
+            .collect();
+        for h in handles {
+            assert_eq!(h.join().unwrap(), Ok(Value::Int(0)));
+        }
+        let report = vm.leak_report();
+        assert!(report.is_clean(), "{}", report.render());
+        assert_eq!((report.stats.allocations, report.stats.frees), (threads as u64 * rounds as u64, threads as u64 * rounds as u64));
+        assert_eq!((report.stats.live_blocks, report.stats.live_bytes), (0, 0));
+        // each thread leaves one block: the report has one for each, named by the thread that made it
+        let leakers: Vec<_> = (0..threads)
+            .map(|i| {
+                let vm = vm.clone();
+                std::thread::Builder::new().name(format!("leaker-{i}")).spawn(move || vm.call("leak_one", &[])).unwrap()
+            })
+            .collect();
+        for h in leakers {
+            h.join().unwrap().unwrap();
+        }
+        let report = vm.leak_report();
+        assert_eq!(report.leaks.len(), threads);
+        let mut names: Vec<_> = report.leaks.iter().map(|l| l.thread.clone().unwrap_or_default()).collect();
+        names.sort();
+        assert_eq!(names, (0..threads).map(|i| format!("leaker-{i}")).collect::<Vec<_>>());
+        let text = report.render();
+        assert!(text.contains("8 blocks (64 bytes) allocated here") && text.contains("(threads: leaker-0") && text.contains("@leak_one"), "{text}");
+    }
+
+    #[test]
+    fn two_threads_freeing_one_block_free_it_once() {
+        use std::sync::{Arc as A, Barrier};
+        let vm = Vm::new();
+        vm.set_leak_report(false);
+        vm.add_source(THREADED_HEAP).unwrap();
+        let rounds = 300;
+        let barrier = A::new(Barrier::new(2));
+        for _ in 0..rounds {
+            let address = vm.call("make", &[Value::Int(16)]).unwrap();
+            let racers: Vec<_> = (0..2)
+                .map(|_| {
+                    let (vm, barrier, address) = (vm.clone(), barrier.clone(), address.clone());
+                    std::thread::spawn(move || {
+                        barrier.wait();
+                        vm.call("release", &[address]).unwrap();
+                    })
+                })
+                .collect();
+            for r in racers {
+                r.join().unwrap();
+            }
+        }
+        // one of each pair freed it, the other freed a block that was gone: recorded, ignored, no crash
+        let report = vm.leak_report();
+        assert_eq!(report.stats.frees, rounds as u64);
+        assert_eq!(report.bad.len(), rounds, "one bad free for each round");
+        assert!(report.bad.iter().all(|b| b.kind == heap::BadKind::DoubleFree), "{:?}", report.bad.iter().map(|b| b.kind).collect::<Vec<_>>().len());
+        assert!(report.leaks.is_empty());
+    }
+
     #[test]
     fn the_hook_chooses_the_entry() {
         // a boxed entry: reads one slot, writes a slot

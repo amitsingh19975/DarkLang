@@ -1747,3 +1747,106 @@ fn native_code_allocates_through_the_vm_heap() {
         assert!(text.contains(want), "missing `{want}` in:\n{text}");
     }
 }
+
+const ALLOC_LOOPS: &str = "func.func private @malloc(index) -> ptr\nfunc.func private @free(ptr)\n\
+    func.func @free_loop(%n: i64) -> i64 {\n %zero = arith.constant 0 : i64\n %one = arith.constant 1 : i64\n %size = arith.constant 8 : index\n cf.br ^head(%zero : i64)\n\
+    ^head(%i: i64):\n %more = arith.cmpi slt, %i, %n : i64\n cf.cond_br %more, ^body, ^done\n\
+    ^body:\n %p = func.call @malloc(%size) : (index) -> ptr\n ptr.store %i, %p : i64\n func.call @free(%p) : (ptr) -> ()\n %next = arith.addi %i, %one : i64\n cf.br ^head(%next : i64)\n\
+    ^done:\n func.return %zero : i64\n}\n\
+    func.func @leak_loop(%n: i64) -> i64 {\n %zero = arith.constant 0 : i64\n %one = arith.constant 1 : i64\n %size = arith.constant 8 : index\n cf.br ^head(%zero : i64)\n\
+    ^head(%i: i64):\n %more = arith.cmpi slt, %i, %n : i64\n cf.cond_br %more, ^body, ^done\n\
+    ^body:\n %p = func.call @malloc(%size) : (index) -> ptr\n ptr.store %i, %p : i64\n %next = arith.addi %i, %one : i64\n cf.br ^head(%next : i64)\n\
+    ^done:\n func.return %zero : i64\n}";
+
+/// A VM with the heap programs, and the JIT with on-stack replacement at a low threshold.
+fn osr_vm(source: &str) -> (dark_lang_dil::vm::Vm, Arc<crate::tier::Tiering>) {
+    use crate::tier::{Policy, Tiering};
+    use dark_lang_common::runtime::Runtime;
+    use dark_lang_dil::vm::Vm;
+    let runtime = Arc::new(Runtime::new());
+    let vm = Vm::with_runtime(runtime.clone());
+    vm.set_leak_report(false);
+    vm.add_source(source).unwrap();
+    // level 0: an optimizing LLVM deletes a `malloc` whose block is only stored to (or freed): those allocations never happen, and there is nothing
+    // to count; these tests are about the ones that do
+    let tiering = Arc::new(Tiering::start(runtime, source, Policy { threshold: u32::MAX, level: 0 }).unwrap());
+    tiering.set_osr_threshold(8);
+    vm.set_osr_hook(Some(tiering.osr_hook()));
+    (vm, tiering)
+}
+
+#[test]
+fn the_heap_stays_exact_when_a_loop_moves_to_native_code_in_the_middle() {
+    use dark_lang_dil::vm::Value;
+    let (vm, tiering) = osr_vm(ALLOC_LOOPS);
+    // a first, short call has the code for the loop made (in the background); the long call then takes it at once
+    assert_eq!(vm.call("free_loop", &[Value::Int(50)]), Ok(Value::Int(0)));
+    tiering.wait_idle(std::time::Duration::from_secs(60));
+    let n = 300_000;
+    assert_eq!(vm.call("free_loop", &[Value::Int(n)]), Ok(Value::Int(0)));
+    assert!((0..6).any(|h| tiering.osr_outcome("free_loop", h) == Some(Ok(()))), "the loop was continued natively");
+    // every allocation of the interpreted part and of the native part is counted once and freed once
+    let report = vm.leak_report();
+    assert!(report.is_clean(), "{}", report.render());
+    assert_eq!((report.stats.allocations, report.stats.frees), (n as u64 + 50, n as u64 + 50));
+    assert_eq!(report.stats.live_blocks, 0);
+}
+
+#[test]
+fn leaks_show_where_the_loop_was_when_it_leaked() {
+    use dark_lang_dil::vm::{Value, heap::Site};
+    let (vm, tiering) = osr_vm(ALLOC_LOOPS);
+    // the short call is interpreted (and leaks 50 blocks from the VM); the long one starts interpreted and goes on natively as soon as the code is there
+    assert_eq!(vm.call("leak_loop", &[Value::Int(50)]), Ok(Value::Int(0)));
+    tiering.wait_idle(std::time::Duration::from_secs(60));
+    let n = 120_000;
+    assert_eq!(vm.call("leak_loop", &[Value::Int(n)]), Ok(Value::Int(0)));
+    assert!((0..6).any(|h| tiering.osr_outcome("leak_loop", h) == Some(Ok(()))), "the loop was continued natively");
+    let report = vm.leak_report();
+    assert_eq!(report.leaks.len(), n as usize + 50);
+    // the first blocks were made by the interpreter (a VM stack), the rest by the native continuation (a native one)
+    let interpreted = report.leaks.iter().filter(|l| matches!(l.site, Site::Vm(_))).count();
+    let native = report.leaks.iter().filter(|l| matches!(l.site, Site::Native(_))).count();
+    assert!(interpreted > 0 && native > 0, "{interpreted} interpreted, {native} native");
+    assert_eq!(interpreted + native, n as usize + 50);
+    let text = report.render();
+    assert!(text.contains("allocated here and never freed") && text.contains("allocated by native code and never freed"), "{text}");
+}
+
+#[test]
+fn native_functions_share_the_heap_across_threads() {
+    use crate::tier::{Policy, Tiering};
+    use dark_lang_common::runtime::Runtime;
+    use dark_lang_dil::vm::{Value, Vm};
+    let runtime = Arc::new(Runtime::new());
+    let vm = Vm::with_runtime(runtime.clone());
+    vm.set_leak_report(false);
+    vm.add_source(ALLOC_LOOPS).unwrap();
+    // level 0, as above: at higher levels the loops that only allocate and free are removed
+    let tiering = Arc::new(Tiering::start(runtime, ALLOC_LOOPS, Policy { threshold: 1, level: 0 }).unwrap());
+    for (_, id) in tiering.functions().to_vec() {
+        tiering.request(id);
+    }
+    tiering.wait_idle(std::time::Duration::from_secs(60));
+    let hook = tiering.clone();
+    vm.set_call_hook(move |id| hook.called(id));
+    assert!(crate::tier::is_native(vm.runtime(), vm.function_id("free_loop").unwrap()));
+    // eight threads run the native loops at once through the one tracker
+    let (threads, rounds) = (8, 20_000i64);
+    let handles: Vec<_> = (0..threads)
+        .map(|i| {
+            let vm = vm.clone();
+            std::thread::Builder::new().name(format!("native-{i}")).spawn(move || (vm.call("free_loop", &[Value::Int(rounds)]), vm.call("leak_loop", &[Value::Int(10)]))).unwrap()
+        })
+        .collect();
+    for h in handles {
+        let (a, b) = h.join().unwrap();
+        assert_eq!((a, b), (Ok(Value::Int(0)), Ok(Value::Int(0))));
+    }
+    let report = vm.leak_report();
+    assert_eq!(report.stats.allocations, threads as u64 * (rounds as u64 + 10));
+    assert_eq!(report.stats.frees, threads as u64 * rounds as u64);
+    assert_eq!(report.leaks.len(), threads * 10, "ten blocks leaked by each thread");
+    assert!(report.bad.is_empty());
+    assert!(report.leaks.iter().all(|l| matches!(l.site, dark_lang_dil::vm::heap::Site::Native(_))));
+}

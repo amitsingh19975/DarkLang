@@ -155,8 +155,40 @@ pub(super) fn clear_site() {
     SITE.with(|s| *s.borrow_mut() = None);
 }
 
+/// The bounds of this thread's stack, `(lowest address, one past the highest)`; `None` when the platform cannot say.
+fn stack_bounds() -> Option<(usize, usize)> {
+    thread_local! {
+        static BOUNDS: Option<(usize, usize)> = {
+            // SAFETY: plain pthread queries about the calling thread
+            #[cfg(target_os = "macos")]
+            unsafe {
+                let me = libc::pthread_self();
+                let top = libc::pthread_get_stackaddr_np(me) as usize;
+                let size = libc::pthread_get_stacksize_np(me);
+                (top != 0 && size != 0).then(|| (top - size, top))
+            }
+            #[cfg(target_os = "linux")]
+            unsafe {
+                let mut attributes: libc::pthread_attr_t = std::mem::zeroed();
+                if libc::pthread_getattr_np(libc::pthread_self(), &mut attributes) != 0 {
+                    None
+                } else {
+                    let (mut base, mut size) = (std::ptr::null_mut::<c_void>(), 0usize);
+                    let ok = libc::pthread_attr_getstack(&attributes, &mut base, &mut size) == 0;
+                    libc::pthread_attr_destroy(&mut attributes);
+                    (ok && !base.is_null()).then(|| (base as usize, base as usize + size))
+                }
+            }
+            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+            { None }
+        };
+    }
+    BOUNDS.with(|b| *b)
+}
+
 /// The machine addresses of the calling stack: the return addresses along the chain of frame pointers (JIT code has no unwind tables registered, so
-/// the system's unwinder skips it; the frame pointer chain, which the platforms' ABIs keep, does not).
+/// the system's unwinder skips it; the frame pointer chain, which the platforms' ABIs keep, does not). The chain is followed only inside this
+/// thread's own stack, so reading it needs no care.
 #[inline(never)]
 fn native_stack() -> Vec<usize> {
     let mut frame: usize;
@@ -173,46 +205,26 @@ fn native_stack() -> Vec<usize> {
     {
         frame = 0;
     }
+    let Some((low, high)) = stack_bounds() else { return Vec::new() };
     let mut out = Vec::new();
-    let start = frame;
     for _ in 0..48 {
-        // a plausible frame: aligned, and above the one before it, not absurdly far (a stack is megabytes)
-        if frame == 0 || frame % 8 != 0 || frame < start || frame - start > (1 << 28) {
+        // a frame is two words inside the stack, aligned
+        if frame % 8 != 0 || frame < low || frame + 16 > high {
             break;
         }
-        // read the saved frame pointer and the return address, without trusting that the memory is there
-        let Ok(words) = crate::vm::heap::read_words(frame) else { break };
-        let (next, ret) = (words.0, words.1);
+        // SAFETY: the two words are inside this thread's stack (checked above)
+        let (next, ret) = unsafe { (*(frame as *const usize), *((frame + 8) as *const usize)) };
         if ret == 0 {
             break;
         }
         out.push(ret);
+        // the chain goes up the stack
         if next <= frame {
             break;
         }
         frame = next;
     }
     out
-}
-
-/// Two words at `address`, read through the kernel (an unmapped address is an error, not a crash).
-fn read_words(address: usize) -> Result<(usize, usize), ()> {
-    let mut fds = [0i32; 2];
-    // SAFETY: plain libc calls on a pipe made here and closed before returning
-    unsafe {
-        if libc::pipe(fds.as_mut_ptr()) != 0 {
-            return Err(());
-        }
-        let wrote = libc::write(fds[1], address as *const c_void, 16);
-        let mut buffer = [0u8; 16];
-        let got = if wrote == 16 { libc::read(fds[0], buffer.as_mut_ptr() as *mut c_void, 16) } else { -1 };
-        libc::close(fds[0]);
-        libc::close(fds[1]);
-        if got != 16 {
-            return Err(());
-        }
-        Ok((usize::from_ne_bytes(buffer[..8].try_into().expect("8")), usize::from_ne_bytes(buffer[8..].try_into().expect("8"))))
-    }
 }
 
 static NATIVE_SYMBOLS: Mutex<Vec<(usize, String)>> = Mutex::new(Vec::new());
@@ -661,13 +673,26 @@ impl Report {
             }
         }
         let plural = |n: usize, one: &str, many: &str| if n == 1 { one.to_owned() } else { many.to_owned() };
-        for (_, count, bytes, leak) in &groups {
+        // the threads that allocated at one place, when it is more than one
+        let threads_of = |same: &dyn Fn(&Leak) -> bool| -> String {
+            let mut names: Vec<String> = self.leaks.iter().filter(|l| same(l)).map(|l| l.thread.clone().unwrap_or_else(|| "?".into())).collect();
+            names.sort();
+            names.dedup();
+            if names.len() < 2 {
+                return String::new();
+            }
+            let shown: Vec<&str> = names.iter().take(4).map(String::as_str).collect();
+            format!(" (threads: {}{})", shown.join(", "), if names.len() > 4 { ", …" } else { "" })
+        };
+        for (key, count, bytes, leak) in &groups {
             let Site::Vm(bt) = &leak.site else { continue };
-            let message = format!("{count} block{} ({bytes} byte{}) allocated here and never freed", plural(*count, "", "s"), plural(*bytes, "", "s"));
+            let same = |l: &Leak| matches!(&l.site, Site::Vm(b) if b.frames.iter().map(|f| (f.function.clone(), f.op)).eq(key.iter().cloned()));
+            let message = format!("{count} block{} ({bytes} byte{}) allocated here and never freed{}", plural(*count, "", "s"), plural(*bytes, "", "s"), threads_of(&same));
             out.push_str(&render_trace(bt.to_stack_trace(&message), leak.thread.as_deref()));
         }
         for (addrs, count, bytes, leak) in &native {
-            let message = format!("{count} block{} ({bytes} byte{}) allocated by native code and never freed", plural(*count, "", "s"), plural(*bytes, "", "s"));
+            let same = |l: &Leak| matches!(&l.site, Site::Native(a) if a == addrs);
+            let message = format!("{count} block{} ({bytes} byte{}) allocated by native code and never freed{}", plural(*count, "", "s"), plural(*bytes, "", "s"), threads_of(&same));
             out.push_str(&render_trace(native_trace(&message, addrs), leak.thread.as_deref()));
         }
         if unknown.0 > 0 {
