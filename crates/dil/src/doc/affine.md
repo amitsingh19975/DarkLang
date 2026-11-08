@@ -93,7 +93,7 @@ of two values is not affine and is refused, and the number of expressions is the
 ## Loop transformations
 
 `affine-loop-fusion`, `affine-loop-interchange`, `affine-loop-tile`, `affine-loop-unroll` (and `affine-loop-fission`, which undoes
-fusion and is not in `--optimize`) cut and order loops for the cache, which Cranelift does not. They run first in `--lower --optimize`,
+fusion and is not run by default) cut and order loops for the cache. No standard pipeline runs them (MLIR optimizes); run them by name with `--pipeline`,
 while the loops are still `affine.for`. A dependence analysis (`passes/affine_opt.rs`) decides what is legal: for two accesses to one
 memref it finds, a subscript at a time, the distance of each loop (exact when a loop variable has one coefficient on both sides, *any*
 otherwise), and a transformation that would run a dependence backwards, or that depends on one of unknown distance, is not done.
@@ -106,7 +106,18 @@ otherwise), and a transformation that would run a dependence backwards, or that 
 * **Tiling** cuts a perfect nest whose loops can be taken in any order (every distance `>= 0`) into tiles, with a loop of tiles
   outermost and the nest inside, its end cut by `affine.min`. A tile is the side whose three live `f32` arrays fit the first data
   cache of the target (`TargetSpec::l1_data_bytes`): 32 on a 32 KiB cache, 64 on Apple's 128 KiB.
-* **Unrolling** repeats the body of an innermost loop of constant bounds by the largest of 4, 3 or 2 that divides its trip count.
+* **Unrolling** writes out a loop of 4 iterations or fewer (each with its own constant); repeats the body of any other innermost
+  loop of constant bounds by the largest of 4, 3 or 2 that divides its trip count; and for a long one that nothing divides, by 4
+  with the iterations left over in a loop after it. A copy reads the variable as `iv + k * step`, which the analysis reads through.
+* **Unroll and jam** (`affine-loop-unroll-jam`) unrolls the outer loop of a perfect nest by 4 or 2 and fuses the copies of the inner
+  loop, unless a dependence goes one outer step on and backwards in the inner loop.
+* **Scalar replacement** (`affine-scalrep`) makes a load of what was stored or loaded a moment ago in the block that value, unless a
+  store that may be to the place came between.
+* **Skewing** (`affine-loop-skew`) turns a dependence that goes backwards in the inner loop of a perfect nest into
+  a forward one by running the inner loop over `j + f * i` (the least `f` up to 4). The inner loop's range then moves with `i`. `affine-loop-tile`
+  cuts such a nest over the box that holds it (inner range = `affine.max`/`affine.min` of the tile and the moving range);
+  interchange does not handle it. Run skew by hand before tiling.
+* `layout.cache_size {level = N}` is the bytes of cache level N of the target (0 if there is none).
 
-The target's caches (`TargetSpec::cache_levels`) are asked of the system for the host (`sysctl` on macOS, `/sys` on Linux) and
+The target's caches (`TargetSpec::cache_levels`) are asked of the system for the host (`sysctl` on macOS, `/sys` on Linux, `GetLogicalProcessorInformation` on Windows: compile-checked, never run) and
 are generic levels for any other target (tuning per target comes later). Main memory is what lies past the last one; storage is not a level.

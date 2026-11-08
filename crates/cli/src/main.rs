@@ -19,7 +19,7 @@ use dark_lang_dil::{
         cst::{parallel::ParallelConfig, parse_cst_with},
         ir::{context::Context, dumper::Writer},
         pass::{PassManager, PassRegistry, Pipeline},
-        passes::{LOWER, LOWER_OPTIMIZED, STANDARD, register_standard},
+        passes::{LOWER, STANDARD, register_standard},
     },
 };
 
@@ -158,10 +158,6 @@ struct Args {
     /// that goes to MLIR or Cranelift as it is.
     #[arg(long, default_value_t = false)]
     export_facts: bool,
-
-    /// With `--lower`: also run the optimizing passes (`purity`, `licm`, `inline`, `gvn`).
-    #[arg(long, default_value_t = false)]
-    optimize: bool,
 
     /// Check the types after every pass, so a pass that breaks them is the one named.
     #[arg(long, default_value_t = false)]
@@ -319,7 +315,7 @@ fn main() {
         //    finishes the hooks when it is done, so they are finished here only if it did not run.
         let mut passes_ran = false;
         if !has_error {
-            let lowered = format!("{STANDARD}, {}", if args.optimize { LOWER_OPTIMIZED } else { LOWER });
+            let lowered = format!("{STANDARD}, {LOWER}");
             let standard = if args.lower {
                 lowered.as_str()
             } else {

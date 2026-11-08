@@ -1,0 +1,18 @@
+[package]
+name = "dark-lang-mlir"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+dark-lang-dil = { path = "../dil/" }
+dark-lang-common = { path = "../common/" }
+dark-lang-diagnostics = { path = "../diagnostics/" }
+dark-lang-adt = { path = "../adt/" }
+dark-lang-features = { path = "../features/" }
+melior = "0.27"
+mlir-sys = "220"
+llvm-sys.workspace = true
+rug.workspace = true
+
+[build-dependencies]
+cc = "1"

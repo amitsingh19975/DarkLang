@@ -114,6 +114,75 @@ pub trait IrDialect: std::fmt::Debug + Send + Sync + 'static {
         false
     }
 
+    // ── lowering for the JIT (MLIR) ─────────────────────────────────────────────────────────────────────────────
+    // `lowers_to` / `lowering_patterns` above are the lowering for the VM. The JIT takes the IR as it is and hands it to MLIR, so
+    // a dialect says here how its ops (and the types it owns) become what MLIR has: the two lowerings are independent, and a
+    // dialect may have either, both or neither.
+
+    /// The ops of this dialect that MLIR has: they cross to MLIR as they are (with the attributes of [`Self::mlir_op_attrs`]). An op of the
+    /// dialect that is not listed (ours, such as `memref.field`) must have been lowered by [`Self::lower_to_mlir`] or by the normal lowering
+    /// before the module is built, and one left is reported. Empty for a dialect MLIR does not have.
+    /// Interprets `op` in the VM: reads its operands and attributes from `frame`, sets its results, and says how the function goes on. `Ok(None)` when
+    /// this dialect has no interpretation of the op. The VM names no op: what an op does is its dialect's, so a new dialect brings its own.
+    fn vm_exec(&self, _frame: &mut crate::vm::VmFrame<'_>, _op: crate::parser::ir::ids::OpId) -> Result<Option<crate::vm::Flow>, String> {
+        Ok(None)
+    }
+
+    fn mlir_ops(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// The dialects an op of this dialect that MLIR does not have is lowered to first, in the order of preference, before it goes through
+    /// [`Self::lower_to_mlir`] again. By default the lowering the VM gets ([`Self::lowers_to`]); a dialect says otherwise when a target
+    /// that suits MLIR better than the VM's is available (one MLIR has, or that it optimizes better).
+    fn mlir_lowers_to(&self) -> &'static [&'static str] {
+        self.lowers_to()
+    }
+
+    /// Converts `op` (an op of this dialect) into the ops MLIR gets in its place, without touching the IR: the bridge builds what is
+    /// emitted. `Ok(true)` when it emitted them (and said what the results are, `MlirEmit::replace_with`); `Ok(false)` when the op crosses
+    /// as it is (its dialect lists it in [`Self::mlir_ops`]). The types are the IR's own; the bridge converts them ([`Self::mlir_type`]).
+    fn mlir_convert(
+        &self,
+        _ctx: &Context,
+        _module: &crate::parser::ir::module::Module,
+        _op: crate::parser::ir::ids::OpId,
+        _emit: &mut crate::parser::ir::mlir::MlirEmit,
+    ) -> Result<bool, String> {
+        Ok(false)
+    }
+
+    /// How a type is written for MLIR, when this dialect knows (`ptr` is `!llvm.ptr`); `None` leaves it to the others and to the
+    /// structure of the type. `convert` converts a type nested in this one.
+    fn mlir_type(
+        &self,
+        _ctx: &Context,
+        _module: &crate::parser::ir::module::Module,
+        _ty: crate::parser::ir::ids::TypeId,
+        _convert: &dyn Fn(crate::parser::ir::ids::TypeId) -> crate::parser::ir::ids::TypeId,
+    ) -> Option<crate::parser::ir::ids::TypeId> {
+        None
+    }
+
+    /// Edits the attributes MLIR gets on `op` (an op of this dialect). They start as the op's own, as they are (`MlirAttr::Ir`); the
+    /// dialect replaces, adds or removes what MLIR wants otherwise: a comparison's predicate as an integer, the segment sizes of an op with
+    /// several variadic operand groups, the maps of a loop. The types are the ones `lower-to-mlir` left (a `ptr` is `!llvm.ptr`).
+    fn mlir_op_attrs(
+        &self,
+        _ctx: &Context,
+        _module: &crate::parser::ir::module::Module,
+        _op: crate::parser::ir::ids::OpId,
+        _attrs: &mut crate::parser::ir::mlir::MlirAttrs,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// How many regions MLIR's version of `op` (an op of this dialect) has: the IR's own, unless MLIR wants more (a function without a body
+    /// still has an empty one).
+    fn mlir_region_count(&self, _ctx: &Context, module: &crate::parser::ir::module::Module, op: crate::parser::ir::ids::OpId) -> usize {
+        module.op(op).regions.len()
+    }
+
     /// How the dialect checks the types of its ops, right after the structure is (see
     /// [`TypeVerify`](crate::parser::verify::TypeVerify)).
     fn as_type_verifier(&self) -> Option<&dyn crate::parser::verify::TypeVerify> {

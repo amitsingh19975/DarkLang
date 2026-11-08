@@ -1,6 +1,6 @@
 //! The data caches of a target and the memory behind them, which is what a loop transformation sizes its tiles to.
 //!
-//! The host is asked (`sysctl` on macOS, `/sys/devices/system/cpu` on Linux); any other target, or a host the system will not
+//! The host is asked (`sysctl` on macOS, `/sys/devices/system/cpu` on Linux, `GetLogicalProcessorInformation` on Windows); any other target, or a host the system will not
 //! tell, gets generic levels. A level is a *data* cache (instruction caches are not tiled for).
 //! The last level is always main memory: where a working set that fits no cache goes. Storage is not a level (see
 //! [`Memory`]).
@@ -47,8 +47,58 @@ pub fn host() -> Option<(Vec<CacheLevel>, Memory)> {
     {
         return host_linux();
     }
+    #[cfg(windows)]
+    {
+        return host_windows();
+    }
     #[allow(unreachable_code)]
     None
+}
+
+/// `GetLogicalProcessorInformation`: a record for each cache of each core (so each level is there once for each core that has
+/// it): the first of a level is kept, and it is shared when more than one core is in its mask. Main memory is not asked.
+#[cfg(windows)]
+fn host_windows() -> Option<(Vec<CacheLevel>, Memory)> {
+    // SYSTEM_LOGICAL_PROCESSOR_INFORMATION: a mask, a relationship (2 is a cache), and a union of 16 bytes, which for a cache is
+    // CACHE_DESCRIPTOR { Level: u8, Associativity: u8, LineSize: u16, Size: u32, Type: u32 }
+    #[repr(C)]
+    struct Info {
+        mask: usize,
+        relationship: u32,
+        data: [u64; 2],
+    }
+    unsafe extern "system" {
+        fn GetLogicalProcessorInformation(buffer: *mut Info, length: *mut u32) -> i32;
+    }
+    let mut length = 0u32;
+    // SAFETY: a null buffer of length 0 only asks for the size
+    unsafe { GetLogicalProcessorInformation(std::ptr::null_mut(), &mut length) };
+    if length == 0 {
+        return None;
+    }
+    let count = length as usize / std::mem::size_of::<Info>();
+    let mut records: Vec<Info> = (0..count).map(|_| Info { mask: 0, relationship: 0, data: [0; 2] }).collect();
+    // SAFETY: `records` has `length` bytes of room
+    if unsafe { GetLogicalProcessorInformation(records.as_mut_ptr(), &mut length) } == 0 {
+        return None;
+    }
+    let mut levels: Vec<CacheLevel> = Vec::new();
+    for info in &records {
+        if info.relationship != 2 {
+            continue;
+        }
+        let bytes: [u8; 16] = unsafe { std::mem::transmute(info.data) };
+        let (level, line) = (bytes[0], u16::from_ne_bytes([bytes[2], bytes[3]]) as usize);
+        let size = u32::from_ne_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
+        let kind = u32::from_ne_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]);
+        // unified (0) or data (2)
+        if !matches!(kind, 0 | 2) || levels.iter().any(|l| l.level == level) {
+            continue;
+        }
+        levels.push(CacheLevel { level, size, line: if line == 0 { 64 } else { line }, shared: info.mask.count_ones() > 1 });
+    }
+    levels.sort_by_key(|l| l.level);
+    (!levels.is_empty()).then(|| (levels, Memory { bytes: None }))
 }
 
 #[cfg(target_os = "macos")]

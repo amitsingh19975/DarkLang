@@ -1,0 +1,96 @@
+//! Source to the IR MLIR gets: lex, parse, convert, then the passes.
+
+use std::sync::Arc;
+
+use dark_lang_common::{lexer::source_manager::SourceManager, value_store::SharedValueStores};
+use dark_lang_diagnostics::consumer::{Consumer, StringConsumer};
+use dark_lang_dil::{
+    lexer::lex::lex,
+    parser::{
+        convert::convert,
+        cst::parse_cst,
+        ir::{context::Context, dumper::{DumpOptions, Writer}, module::Module},
+        pass::{PassManager, PassRegistry, Pipeline},
+        passes::{LOWER, STANDARD, register_standard},
+    },
+};
+
+/// The passes of the MLIR path, after the standard checks: what the modes and purity say becomes hints (`export-facts`), ownership is not MLIR's, packed structs and unions are integers or
+/// slots, `asm.block` is `llvm.inline_asm`, and `ptr` and `struct` are the `llvm` dialect. Nothing else is lowered or optimized
+/// here: MLIR does that.
+pub const FOR_MLIR: &str = "export-facts, strip-ownership, lower-packed, lower-unions, check-mlir";
+
+/// A module that went through the passes.
+pub struct Compiled {
+    pub ctx: Arc<Context>,
+    pub module: Module,
+}
+
+impl Compiled {
+    /// Lowers the IR in place for the VM (the lowering the VM gets: `LOWER`). Do it after the MLIR module has been built from the IR
+    /// ([`crate::build::build`] does not change the IR, so the IR needs no copy for either path).
+    pub fn lower_for_vm(&mut self) -> Result<(), String> {
+        let capture = StringConsumer::new();
+        let consumer: Arc<dyn Consumer> = capture.clone();
+        let codes = dark_lang_diagnostics::code_registry();
+        let mut registry = PassRegistry::new();
+        register_standard(&mut registry);
+        let pipeline = Pipeline::parse(LOWER, &registry).map_err(|e| format!("{e}"))?;
+        let mut manager = PassManager::new();
+        manager.set_pipeline(pipeline).keep_going(true);
+        manager.run(&self.ctx, &mut self.module, &consumer, &codes).map(|_| ()).map_err(|_| capture.take())
+    }
+
+    /// The module as text, for looking at (the JIT builds its MLIR module directly: see [`crate::build`]).
+    pub fn text(&self) -> String {
+        let mut out = String::new();
+        Writer::with_options(&mut out, DumpOptions { mlir: true, ..DumpOptions::default() }).write_module(&self.ctx, &self.module).expect("writing to a string");
+        out
+    }
+}
+
+/// Compiles `src` for `target` (a triple, or the host when `None`); the diagnostics are the error.
+pub fn compile(src: &str, target: Option<&str>) -> Result<Compiled, String> {
+    let capture = StringConsumer::new();
+    let consumer: Arc<dyn Consumer> = capture.clone();
+    let store = Arc::new(SharedValueStores::new());
+    let source = Arc::new(SourceManager::from_string("<input>", src.to_owned()));
+    let codes = dark_lang_diagnostics::code_registry();
+
+    let buf = lex(store, source, consumer.clone(), codes.clone());
+    let ctx = Arc::new(Context::new());
+    let bump = dark_lang_adt::sync_bump::SyncBump::new();
+    let parsed = parse_cst(ctx.clone(), &buf, &consumer, codes.clone(), &bump);
+    let mut converted = convert(&ctx, Arc::new(buf), &parsed.cst, parsed.registry, &consumer, codes.clone());
+    if parsed.has_error || converted.has_error {
+        return Err(capture.take());
+    }
+    converted.module.target = match target {
+        Some(t) => t.parse().map_err(|e| format!("{e}"))?,
+        None => dark_lang_features::target::TargetSpec::host(true),
+    };
+
+    let mut registry = PassRegistry::new();
+    register_standard(&mut registry);
+    let pipeline = Pipeline::parse(&format!("{STANDARD}, {FOR_MLIR}"), &registry).map_err(|e| format!("{e}"))?;
+    let mut manager = PassManager::new();
+    manager.set_pipeline(pipeline).keep_going(true);
+    if manager.run(&ctx, &mut converted.module, &consumer, &codes).is_err() {
+        return Err(capture.take());
+    }
+    Ok(Compiled { ctx, module: converted.module })
+}
+
+/// Both lowerings of one program: the MLIR module for the JIT, built from the IR as it is, and the IR lowered in place for the VM afterwards.
+pub struct Both<'c> {
+    pub mlir: melior::ir::Module<'c>,
+    pub vm: Compiled,
+}
+
+/// Source through the checks, then MLIR first and the VM lowering second, with no copy of the IR in between.
+pub fn compile_both<'c>(context: &'c melior::Context, src: &str, target: Option<&str>) -> Result<Both<'c>, String> {
+    let mut vm = compile(src, target)?;
+    let mlir = crate::build::build(context, &vm)?;
+    vm.lower_for_vm()?;
+    Ok(Both { mlir, vm })
+}

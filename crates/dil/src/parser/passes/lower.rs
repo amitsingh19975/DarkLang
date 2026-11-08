@@ -165,7 +165,7 @@ impl Pass for VerifyLoweredPass {
             for op in ops_under(module, f) {
                 let name = module.get_string(module.op(op).name);
                 let dialect = name.split('.').next().unwrap_or(name);
-                if FINAL.contains(&dialect) || matches!(name, "memref.descriptor" | "memref.from_descriptor") || name.starts_with("struct.") || name.starts_with("layout.") {
+                if FINAL.contains(&dialect) || matches!(name, "memref.descriptor" | "memref.from_descriptor" | "llvm.inline_asm") || name.starts_with("struct.") || name.starts_with("layout.") {
                     continue;
                 }
                 cx.diagnostics().error_at(op, dark_lang_diagnostics::errors::diganostic_error::NoLowering::diag(name, "what a backend takes"));
@@ -466,6 +466,16 @@ mod tests {
         // a rank that does not fit the memref
         let c = crate::testing::convert::run("func.func @f(%m: memref<?x?xf32>, %i: index) -> f32 {\n %x = affine.load %m[%i] : memref<?x?xf32>\n func.return %x : f32\n}");
         assert!(c.has_error && c.diagnostics.contains("map results"), "{}", c.diagnostics);
+    }
+
+    #[test]
+    fn an_assign_reduction_takes_what_the_iteration_gives() {
+        let (text, report, ok) = lowered(
+            &format!("{PRELUDE}func.func @f(%n: index, %v: i32) -> i32 {{\n %r = affine.parallel (%i) = (0) to (%n) reduce (\"assign\") -> (i32) {{\n affine.yield %v : i32\n }}\n func.return %r : i32\n}}"),
+            "lower, verify-structure, verify-types",
+        );
+        assert!(ok, "{report}\n{text}");
+        assert!(!text.contains("affine.") && !text.contains("scf."), "{text}");
     }
 
     #[test]

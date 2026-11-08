@@ -1,0 +1,109 @@
+//! Dynamic libraries: opened by the VM itself (`dlopen`), so an external function is patched to the address `dlsym` gives.
+//!
+//! ```text
+//! func.func private @strlen(ptr) -> i64 attributes {lib = "c"}
+//! func.func private @cos(f64) -> f64 attributes {lib = "m", symbol = "cos"}
+//! func.func private @snprintf(ptr, i64, ptr) -> i32 attributes {lib = "c", variadic}
+//! ```
+//!
+//! `lib` is a library name (`"c"`, `"libm"`), a file name or a path; `"process"` is the running program itself. `symbol` is the name in the
+//! library when it differs from the function's.
+
+use std::ffi::{CStr, CString, c_void};
+use std::sync::Arc;
+
+use dashmap::DashMap;
+
+/// An open library. Never closed while the VM lives: the addresses patched into entry cells point into it.
+pub struct Library {
+    handle: *mut c_void,
+}
+
+// SAFETY: a `dlopen` handle is a process-wide token; `dlsym` on it is thread safe.
+unsafe impl Send for Library {}
+unsafe impl Sync for Library {}
+
+fn last_error() -> String {
+    // SAFETY: `dlerror` returns null or a NUL-terminated message owned by libc
+    unsafe {
+        let e = libc::dlerror();
+        if e.is_null() { "unknown error".into() } else { CStr::from_ptr(e).to_string_lossy().into_owned() }
+    }
+}
+
+/// The file names to try for a library name, most likely first.
+fn candidates(name: &str) -> Vec<String> {
+    if name.contains('/') || name.contains('.') {
+        return vec![name.to_owned()];
+    }
+    let bare = name.strip_prefix("lib").unwrap_or(name);
+    let (extension, versioned): (&str, &[&str]) = if cfg!(target_os = "macos") { ("dylib", &[]) } else { ("so", &[".6", ".1", ".2"]) };
+    let mut out = Vec::new();
+    if bare == "c" {
+        out.push(if cfg!(target_os = "macos") { "libSystem.B.dylib".to_owned() } else { "libc.so.6".to_owned() });
+    }
+    if bare == "m" && cfg!(target_os = "macos") {
+        out.push("libSystem.B.dylib".to_owned());
+    }
+    out.push(format!("lib{bare}.{extension}"));
+    out.extend(versioned.iter().map(|v| format!("lib{bare}.{extension}{v}")));
+    out
+}
+
+impl Library {
+    pub fn open(name: &str) -> Result<Library, String> {
+        if name == "process" {
+            // SAFETY: a null path asks for the running program
+            let handle = unsafe { libc::dlopen(std::ptr::null(), libc::RTLD_NOW) };
+            return if handle.is_null() { Err(last_error()) } else { Ok(Library { handle }) };
+        }
+        let mut why = String::new();
+        for file in candidates(name) {
+            let path = CString::new(file.as_str()).map_err(|_| "a library name with a NUL".to_owned())?;
+            // SAFETY: a valid C string; the handle is kept for the life of the VM
+            let handle = unsafe { libc::dlopen(path.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
+            if !handle.is_null() {
+                return Ok(Library { handle });
+            }
+            why = last_error();
+        }
+        Err(format!("cannot open library `{name}`: {why}"))
+    }
+
+    pub fn symbol(&self, name: &str) -> Result<usize, String> {
+        let c = CString::new(name).map_err(|_| "a symbol with a NUL".to_owned())?;
+        // SAFETY: a valid handle and C string
+        let address = unsafe { libc::dlsym(self.handle, c.as_ptr()) };
+        if address.is_null() { Err(format!("no symbol `{name}`: {}", last_error())) } else { Ok(address as usize) }
+    }
+}
+
+/// The libraries a VM has opened, by the name that asked for them.
+#[derive(Default)]
+pub struct Libraries {
+    open: DashMap<String, Arc<Library>>,
+}
+
+impl Libraries {
+    pub fn get(&self, name: &str) -> Result<Arc<Library>, String> {
+        if let Some(found) = self.open.get(name) {
+            return Ok(found.clone());
+        }
+        let opened = Arc::new(Library::open(name)?);
+        Ok(self.open.entry(name.to_owned()).or_insert(opened).clone())
+    }
+}
+
+/// Opens what `dlopen` cannot: a static archive (`.a`) or an object file (`.o`) is not loadable code until something links it. The VM does
+/// not link; a loader that can is given to it ([`Vm::set_object_loader`](super::Vm::set_object_loader)): `dark-lang-mlir` has one over ORC's
+/// JIT linker, which loads only the archive members a symbol needs, resolves their own undefined symbols against the process and the other
+/// loaded code, and gives the address.
+pub trait ObjectLoader: Send + Sync {
+    /// The address of `symbol` in the archive or object file at `path`.
+    fn load(&self, path: &str, symbol: &str) -> Result<usize, String>;
+}
+
+/// Whether a `lib` names a file for an [`ObjectLoader`], not for `dlopen`.
+pub fn is_object(lib: &str) -> bool {
+    lib.ends_with(".a") || lib.ends_with(".o") || lib.ends_with(".obj") || lib.ends_with(".lib")
+}

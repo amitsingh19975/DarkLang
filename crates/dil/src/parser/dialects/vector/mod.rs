@@ -127,6 +127,8 @@ pub fn fold_patterns(set: &mut crate::parser::rewrite::PatternSet) {
     fold::register(set);
 }
 
+mod mlir;
+
 #[derive(Debug, Default)]
 pub struct VectorDialect;
 
@@ -137,6 +139,20 @@ impl crate::parser::declarative::Declarative for VectorDialect {
 }
 
 impl IrDialect for VectorDialect {
+    fn mlir_op_attrs(
+        &self,
+        ctx: &crate::parser::ir::context::Context,
+        module: &crate::parser::ir::module::Module,
+        op: crate::parser::ir::ids::OpId,
+        attrs: &mut crate::parser::ir::mlir::MlirAttrs,
+    ) -> Result<(), String> {
+        mlir::attrs(ctx, module, op, attrs)
+    }
+
+    fn mlir_ops(&self) -> &'static [&'static str] {
+        self.valid_ops()
+    }
+
     fn name(&self) -> &'static str {
         "vector"
     }

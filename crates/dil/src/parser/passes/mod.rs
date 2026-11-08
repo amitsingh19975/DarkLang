@@ -35,7 +35,9 @@
 mod const_fold;
 mod affine_opt;
 mod facts;
+pub(crate) mod asm_to_llvm;
 mod flatten;
+pub mod to_mlir;
 mod packed;
 mod split_slots;
 mod unions;
@@ -61,9 +63,10 @@ mod target_eval;
 
 pub use const_fold::{ArithFolder, fold_constants};
 pub use erase_generics::EraseGenericsPass;
-pub use affine_opt::{distribution, fusion, permutation, tiling, unrolling};
+pub use affine_opt::{distribution, fusion, permutation, scalar_replacement, skewing, tiling, unrolling, unrolling_and_jamming};
 pub use facts::ExportFactsPass;
 pub use flatten::FlattenAggregatesPass;
+pub use to_mlir::{CheckMlirPass, MlirFallbackPass};
 pub use packed::LowerPackedPass;
 pub use split_slots::split_slots;
 pub use unions::LowerUnionsPass;
@@ -109,11 +112,6 @@ pub const STANDARD: &str =
 /// standard pipeline as it is, without lowering.
 pub const LOWER: &str = "lower-control, lower-packed, lower-unions, simplify-cfg, promote-allocs, split-slots, mem2reg, lower, convert-memref-types, sroa, strip-ownership, simplify, simplify-cfg, symbol-dce, verify-structure, verify-types, verify-lowered";
 
-/// [`LOWER`] with the optimizing passes added (`dark --check --lower --optimize`): `purity` and `licm` before the loops
-/// become blocks, `inline` after, and `gvn` once the code is lowered. For a run of the IR itself that is worth a longer
-/// compile.
-pub const LOWER_OPTIMIZED: &str = "affine-loop-fusion, affine-loop-interchange, affine-loop-tile, affine-loop-unroll, purity, licm, lower-control, inline, lower-packed, lower-unions, simplify-cfg, promote-allocs, split-slots, mem2reg, lower, convert-memref-types, sroa, strip-ownership, simplify, gvn, simplify-cfg, symbol-dce, verify-structure, verify-types, verify-lowered";
-
 /// The first pipeline: the structure and the types are checked, then the code is optimized as far
 /// as it can be without knowing the types a generic function gets (the ops
 /// a type parameter does not touch, target selection, constant folding). Nothing is specialized.
@@ -129,18 +127,12 @@ pub fn optimize_pipeline() -> Pipeline {
     pipeline
 }
 
-/// The lowering pipeline: [`LOWER`], or [`LOWER_OPTIMIZED`] when `optimize`.
-pub fn lower_pipeline(optimize: bool) -> Pipeline {
+/// The lowering pipeline: [`LOWER`]. Optimizing is the backend's job (MLIR), so no pipeline runs the optimizing passes
+/// (`affine-loop-*`, `licm`, `inline`, `gvn`, ...); they stay registered by name for a pipeline written by hand.
+pub fn lower_pipeline() -> Pipeline {
     let mut pipeline = Pipeline::new(PassTarget::Module);
-    if optimize {
-        // the loops are still `affine.for` here: cut and ordered for the cache before they become blocks
-        pipeline.add(fusion()).add(permutation()).add(tiling()).add(unrolling()).add(PurityPass).add(LicmPass);
-    }
-    pipeline.add(LowerPass::control());
-    if optimize {
-        pipeline.add(InlinePass::default());
-    }
     pipeline
+        .add(LowerPass::control())
         .add(LowerPackedPass)
         .add(LowerUnionsPass)
         .add(SimplifyCfgPass)
@@ -151,11 +143,7 @@ pub fn lower_pipeline(optimize: bool) -> Pipeline {
         .add(ConvertMemrefTypesPass)
         .add(SroaPass)
         .add(StripOwnershipPass)
-        .add(simplify());
-    if optimize {
-        pipeline.add(GvnPass);
-    }
-    pipeline
+        .add(simplify())
         .add(SimplifyCfgPass)
         .add(SymbolDcePass)
         .add(StructuralVerifyPass)
@@ -207,10 +195,15 @@ pub fn register_standard(registry: &mut PassRegistry) {
         .register("affine-loop-interchange", permutation)
         .register("affine-loop-tile", tiling)
         .register("affine-loop-unroll", unrolling)
+        .register("affine-scalrep", scalar_replacement)
+        .register("affine-loop-skew", skewing)
+        .register("affine-loop-unroll-jam", unrolling_and_jamming)
         .register("lower-packed", LowerPackedPass::default)
         .register("lower-unions", LowerUnionsPass::default)
         .register("split-slots", split_slots)
         .register("flatten-aggregates", FlattenAggregatesPass::default)
+        .register("check-mlir", CheckMlirPass::default)
+        .register("mlir-fallback", MlirFallbackPass::default)
         .register("verify-lowered", VerifyLoweredPass::default)
         .register("purity", PurityPass::default)
         .register("verify-purity", PurityVerifyPass::default)
@@ -678,7 +671,7 @@ mod tests {
         let consumer: Arc<dyn Consumer> = capture.clone();
         let codes = dark_lang_diagnostics::code_registry();
         let mut manager = PassManager::new();
-        manager.set_pipeline(lower_pipeline(true)).keep_going(true);
+        manager.set_pipeline(lower_pipeline()).keep_going(true);
         let ok = manager
             .run(&c.ctx, &mut c.module, &consumer, &codes)
             .is_ok();
@@ -1152,8 +1145,8 @@ mod tests {
             );
         }
         assert_eq!(format!("{OPTIMIZE}, {SPECIALIZE}"), STANDARD);
-        for (text, optimize) in [(LOWER, false), (LOWER_OPTIMIZED, true)] {
-            assert_eq!(Pipeline::parse(text, &registry).unwrap().describe(), lower_pipeline(optimize).describe());
+        for text in [LOWER] {
+            assert_eq!(Pipeline::parse(text, &registry).unwrap().describe(), lower_pipeline().describe());
         }
     }
 

@@ -104,7 +104,8 @@ fn scalar_bits(ctx: &Context, module: &Module, ty: TypeId) -> Option<u64> {
 /// The scalars `ty` is made of with the byte offset and size each has in memory: the type itself for a scalar, the leaves of
 /// the fields for a struct (nested ones too). `None` for anything else (a union, a buffer).
 fn leaves_of(ctx: &Context, module: &Module, ty: TypeId, base: u64, out: &mut Vec<(TypeId, u64, u64)>) -> Option<()> {
-    if scalar_bits(ctx, module, ty).is_some() {
+    // another union that fits a register is its integer
+    if scalar_bits(ctx, module, ty).is_some() || register_form(ctx, module, ty).is_some() {
         out.push((ty, base, layout_of(module, ctx, ty)?.size));
         return Some(());
     }
@@ -570,6 +571,7 @@ fn leaf_values(rw: &mut Rewriter<'_, '_>, anchor: OpId, v: ValueId) -> Option<Ve
 fn take_field(rw: &mut Rewriter<'_, '_>, op: OpId, u: ValueId, whole: u64, little: bool, ty: TypeId, base: u64) -> Option<ValueId> {
     let int_ty = rw.module().value(u).ty;
     let n = rw.ctx().get_type(int_ty.base())?.int_bits()?;
+    // (a field that is a union in a register is already its integer)
     if let Some(bits) = scalar_bits(rw.ctx(), rw.module(), ty) {
         let size = layout_of(rw.module(), rw.ctx(), ty)?.size;
         let by = field_shift(little, whole, base, size);

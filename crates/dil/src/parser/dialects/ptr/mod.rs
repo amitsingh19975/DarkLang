@@ -34,6 +34,7 @@ use crate::parser::{
 };
 
 mod bridge;
+mod mlir;
 mod field;
 mod specs;
 mod static_data;
@@ -65,6 +66,26 @@ impl Declarative for PtrDialect {
 }
 
 impl IrDialect for PtrDialect {
+    fn mlir_convert(
+        &self,
+        ctx: &crate::parser::ir::context::Context,
+        module: &crate::parser::ir::module::Module,
+        op: crate::parser::ir::ids::OpId,
+        emit: &mut crate::parser::ir::mlir::MlirEmit,
+    ) -> Result<bool, String> {
+        mlir::convert(ctx, module, op, emit)
+    }
+
+    fn mlir_type(
+        &self,
+        ctx: &crate::parser::ir::context::Context,
+        module: &crate::parser::ir::module::Module,
+        ty: crate::parser::ir::ids::TypeId,
+        _convert: &dyn Fn(crate::parser::ir::ids::TypeId) -> crate::parser::ir::ids::TypeId,
+    ) -> Option<crate::parser::ir::ids::TypeId> {
+        mlir::convert_type(ctx, module, ty)
+    }
+
     fn name(&self) -> &'static str {
         "ptr"
     }

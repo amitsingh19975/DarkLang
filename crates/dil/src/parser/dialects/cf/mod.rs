@@ -22,10 +22,32 @@ mod convert;
 mod cst_parser;
 mod dump;
 
+mod mlir;
+
 #[derive(Debug, Default)]
 pub struct CfDialect;
 
+mod vm;
+
 impl IrDialect for CfDialect {
+    fn vm_exec(&self, frame: &mut crate::vm::VmFrame<'_>, op: crate::parser::ir::ids::OpId) -> Result<Option<crate::vm::Flow>, String> {
+        vm::exec(frame, op)
+    }
+
+    fn mlir_op_attrs(
+        &self,
+        ctx: &crate::parser::ir::context::Context,
+        module: &crate::parser::ir::module::Module,
+        op: crate::parser::ir::ids::OpId,
+        attrs: &mut crate::parser::ir::mlir::MlirAttrs,
+    ) -> Result<(), String> {
+        mlir::attrs(ctx, module, op, attrs)
+    }
+
+    fn mlir_ops(&self) -> &'static [&'static str] {
+        self.valid_ops()
+    }
+
     fn name(&self) -> &'static str {
         "cf"
     }

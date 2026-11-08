@@ -181,6 +181,11 @@ impl DialectRegistry {
         suggestions
     }
 
+    /// Every registered dialect, in registration order.
+    pub fn dialects(&self) -> &[ArcDialect] {
+        &self.dialects
+    }
+
     pub fn len(&self) -> usize {
         self.dialects.len()
     }

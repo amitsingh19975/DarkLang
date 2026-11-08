@@ -719,6 +719,39 @@ pub mod diganostic_error {
                      "\nleave it out for the alignment of the type, and give an atomic access no less than that"]
             , class: User
         };
+        AsmNotLowered("E187", arch: &str, why: &str) {
+            msg: ["this " code(arch) " asm block cannot become LLVM inline assembly: " val(why)]
+            , help: ["the block is written out as the assembly string of an " code("llvm.inline_asm") " whose constraints come from " code("ins") ", " code("outs") " and " code("clobbers")
+                     "\nLLVM assembles it, so the architecture must be one LLVM has an assembler for, and a register class must have an LLVM constraint letter"]
+            , class: User
+        };
+        AsmWritesInput("E188", reg: &str) {
+            msg: ["this asm block writes " code(reg) ", which is only an input"]
+            , help: ["LLVM assumes an input register still holds its value after the block, so a write to it can corrupt what the caller keeps there"
+                     "\nbind it as an output too (" code("ins(gp64 $v = %a) outs(gp64 $v : i64)") ", one tied register), or copy it into a register of its own first"]
+            , class: User
+        };
+        MlirAttrsFailed("E189", op: &str, why: &str) {
+            msg: [code(op) " cannot be given the attributes MLIR wants: " val(why)]
+            , help: ["the dialect of the op says what MLIR wants on it (" code("mlir_op_attrs") "), and this is what it could not make of the attributes written"]
+            , class: User
+        };
+        MlirFallback("E190", op: &str, lowered: &str) {
+            msg: [code(op) " has no MLIR form and is lowered to " code(lowered) " first"]
+            , help: ["the lowering the VM gets is used, and what it makes may be less than MLIR could optimize"
+                     "\nwrite the op in terms MLIR has, or give its dialect a " code("lower_to_mlir")]
+            , class: User
+        };
+        MlirConvertFailed("E191", op: &str, why: &str) {
+            msg: [code(op) " cannot be converted for MLIR: " val(why)]
+            , help: ["the dialect of the op converts it (" code("mlir_convert") ") into ops MLIR has, and could not for this one"]
+            , class: User
+        };
+        MlirNote("E192", op: &str, note: &str) {
+            msg: [code(op) ": " val(note)]
+            , help: ["this does not stop the conversion for MLIR; it is what the dialect noticed on the way"]
+            , class: User
+        };
         SignMismatch("E185", op: &str, wants: &str, found: &str) {
             msg: [code(op) " works on " val(wants) " integers, found " val(found)]
             , help: ["a " code("siN") " integer is signed and a " code("uiN") " one is unsigned; an " code("iN") " has no sign of its own and takes either"

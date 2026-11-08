@@ -46,6 +46,10 @@ mod lower;
 pub struct ScfDialect;
 
 impl IrDialect for ScfDialect {
+    fn mlir_ops(&self) -> &'static [&'static str] {
+        self.valid_ops()
+    }
+
     fn name(&self) -> &'static str {
         "scf"
     }

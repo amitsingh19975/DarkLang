@@ -784,4 +784,14 @@ mod tests {
         let (text, ok) = after_on(&src, ALL, Some("s390x-unknown-linux-gnu"));
         assert!(ok && !text.contains("arith.shli"), "{text}");
     }
+
+    #[test]
+    fn a_union_that_fits_a_register_can_be_a_field_of_a_union() {
+        let inner = "union<x: i16, y: i16>";
+        let outer = format!("union<a: {inner}, w: i32>");
+        let src = format!("func.func @f(%v: i16) -> i32 {{\n %i = union.make %v, y : {inner}\n %o = union.make %i, a : {outer}\n %r = union.extract %o, w : {outer}\n func.return %r : i32\n}}");
+        let (text, ok) = after(&src, ALL);
+        assert!(ok, "{text}");
+        assert!(!text.contains("union.") && !text.contains("ptr.alloca"), "{text}");
+    }
 }

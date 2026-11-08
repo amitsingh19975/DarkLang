@@ -69,6 +69,10 @@ pub(crate) const OPS: &[&str] = &[
 ];
 
 impl IrDialect for TensorDialect {
+    fn mlir_ops(&self) -> &'static [&'static str] {
+        self.valid_ops()
+    }
+
     fn name(&self) -> &'static str {
         "tensor"
     }

@@ -220,10 +220,25 @@ fn linear(store: &AffineStore, id: AffineExprId, operands: &[Lin], dims: usize) 
 }
 
 /// How a value in a subscript counts: the position of the loop in the nest it is the variable of, a value that is the same in
-/// every iteration of the nest, or something computed inside it.
-fn classify(module: &Module, v: ValueId, nest: &dyn Fn(ValueId) -> Option<usize>, outermost: OpId) -> Lin {
+/// every iteration of the nest, or something computed inside it. What an `affine.apply` makes of such values is read through, so a
+/// loop variable that was shifted or skewed still counts as the loop's.
+fn classify(rw: &Rewriter<'_, '_>, v: ValueId, nest: &dyn Fn(ValueId) -> Option<usize>, outermost: OpId, depth: u8) -> Lin {
     if let Some(k) = nest(v) {
         return Lin { nest: BTreeMap::from([(k, 1)]), ..Lin::default() };
+    }
+    let module = rw.module();
+    if depth < 8 {
+        if let Some(def) = rw.m().defining_op(v).filter(|&d| is_named(module, d, "affine.apply")) {
+            if let Some(AttrValue::Dialect { payload, .. }) = rw.m().attr(def, "map").cloned() {
+                let store = rw.ctx().extension::<AffineStore>();
+                let (_, id) = payload.to_u32s();
+                let map = store.map(AffineMapId::new(id as i32)).clone();
+                let lins: Vec<Lin> = module.op(def).operands.iter().map(|u| classify(rw, u.value, nest, outermost, depth + 1)).collect();
+                if let Some(lin) = map.results.first().and_then(|&e| linear(&store, e, &lins, map.dims as usize)) {
+                    return lin;
+                }
+            }
+        }
     }
     if defined_inside(module, v, outermost) {
         return Lin { free: true, ..Lin::default() };
@@ -255,7 +270,7 @@ fn accesses(rw: &Rewriter<'_, '_>, root: OpId, nest: &dyn Fn(ValueId) -> Option<
         let AttrValue::Dialect { payload, .. } = rw.m().attr(op, "map")?.clone() else { return None };
         let (_, id) = payload.to_u32s();
         let map = store.map(AffineMapId::new(id as i32)).clone();
-        let lins: Vec<Lin> = operands[leading..].iter().map(|&v| classify(module, v, nest, outermost)).collect();
+        let lins: Vec<Lin> = operands[leading..].iter().map(|&v| classify(rw, v, nest, outermost, 0)).collect();
         let subs = map
             .results
             .iter()
@@ -274,7 +289,7 @@ enum Comp {
 
 /// The distance of each of the `n` loops of the nest from an iteration of `a` to one of `b` that touch one place, or `None`
 /// when they never touch one. `trips` bounds the distances that can be.
-fn distance(a: &Access, b: &Access, n: usize, trips: &[Option<i64>]) -> Option<Vec<Comp>> {
+fn distance(a: &Access, b: &Access, n: usize, trips: &[Option<i64>], steps: &[i64]) -> Option<Vec<Comp>> {
     let mut fixed: Vec<Option<i64>> = vec![None; n];
     for (la, lb) in a.subs.iter().zip(&b.subs) {
         // a value computed in the body, or symbols that differ: nothing is learnt
@@ -295,7 +310,13 @@ fn distance(a: &Access, b: &Access, n: usize, trips: &[Option<i64>]) -> Option<V
                     if diff % ca != 0 {
                         return None;
                     }
-                    let d = diff / ca;
+                    let mut d = diff / ca;
+                    // a loop that steps by more than 1 only meets the distances that are a number of its steps
+                    let step = steps.get(k).copied().unwrap_or(1).max(1);
+                    if d % step != 0 {
+                        return None;
+                    }
+                    d /= step;
                     if trips.get(k).copied().flatten().is_some_and(|t| d.abs() >= t) {
                         return None;
                     }
@@ -325,14 +346,14 @@ fn oriented(v: Vec<Comp>) -> Vec<Comp> {
 }
 
 /// The dependences among the accesses of a nest of `n` loops: a vector for each pair, at least one of which writes.
-fn dependences(all: &[Access], n: usize, trips: &[Option<i64>]) -> Vec<Vec<Comp>> {
+fn dependences(all: &[Access], n: usize, trips: &[Option<i64>], steps: &[i64]) -> Vec<Vec<Comp>> {
     let mut out = Vec::new();
     for (i, a) in all.iter().enumerate() {
         for b in &all[i..] {
             if a.memref != b.memref || !(a.write || b.write) {
                 continue;
             }
-            if let Some(v) = distance(a, b, n, trips) {
+            if let Some(v) = distance(a, b, n, trips, steps) {
                 out.push(oriented(v));
             }
         }
@@ -447,7 +468,7 @@ fn fuse(rw: &mut Rewriter<'_, '_>, op: OpId) -> Option<()> {
                 continue;
             }
             // from an iteration of the first loop to one of the second: a negative distance would run backwards once fused
-            match distance(x, y, 1, &trip) {
+            match distance(x, y, 1, &trip, &[first.step]) {
                 None => {}
                 Some(v) => match v[0] {
                     Comp::Exact(d) if d >= 0 => {}
@@ -530,7 +551,7 @@ fn fission(rw: &mut Rewriter<'_, '_>, op: OpId) -> Option<()> {
                     continue;
                 }
                 // from an iteration of the later statement to an iteration of the earlier one that is after it
-                if let Some(v) = distance(x, y, 1, &trip) {
+                if let Some(v) = distance(x, y, 1, &trip, &[l.step]) {
                     if !matches!(v[0], Comp::Exact(d) if d <= 0) {
                         return true;
                     }
@@ -629,7 +650,7 @@ fn interchange(rw: &mut Rewriter<'_, '_>, op: OpId) -> Option<()> {
     if stride_score(&all, 1) >= stride_score(&all, 0) {
         return None;
     }
-    let deps = dependences(&all, 2, &[trips(&outer), trips(&inner)]);
+    let deps = dependences(&all, 2, &[trips(&outer), trips(&inner)], &[outer.step, inner.step]);
     if !forward_after(&deps, &[1, 0]) {
         return None;
     }
@@ -685,6 +706,15 @@ fn tile(rw: &mut Rewriter<'_, '_>, op: OpId) -> Option<()> {
     if marked(rw, op, "tiled") || inside_loop(rw, op) {
         return None;
     }
+    // what `skew` leaves: the bound computations, then the inner loop
+    let body = body_ops(rw, &outer);
+    if let Some((&last, rest)) = body.split_last() {
+        if marked(rw, op, "skewed") && rest.iter().all(|&o| is_named(rw.module(), o, "affine.apply")) {
+            if let Some(inner) = read_loop(rw, last).filter(|i| marked(rw, i.op, "skewed") && !marked(rw, i.op, "tiled")) {
+                return tile_skewed(rw, op, &outer, &inner);
+            }
+        }
+    }
     let nest = perfect_nest(rw, &outer);
     let size = tile_size(rw, nest.len());
     let ok = |l: &Loop| matches!((l.lower, l.upper), (Bound::Const(_), Bound::Const(_))) && l.step == 1 && !marked(rw, l.op, "tiled");
@@ -699,7 +729,7 @@ fn tile(rw: &mut Rewriter<'_, '_>, op: OpId) -> Option<()> {
     let nest_of = move |v: ValueId| ivs.iter().position(|&x| x == v);
     let all = accesses(rw, op, &nest_of, op)?;
     let trip_counts: Vec<Option<i64>> = nest.iter().map(trips).collect();
-    if !permutable(&dependences(&all, nest.len(), &trip_counts)) {
+    if !permutable(&dependences(&all, nest.len(), &trip_counts, &vec![1; nest.len()])) {
         return None;
     }
     let dialect = rw.module().op(op).dialect;
@@ -756,10 +786,193 @@ fn tile(rw: &mut Rewriter<'_, '_>, op: OpId) -> Option<()> {
     Some(())
 }
 
+// MARK: Skewing
+
+/// A perfect nest of constant bounds with a dependence that goes one way in the outer loop and backwards in the inner one is
+/// skewed: the inner variable becomes `j + f * i`, which adds `f` times the outer distance to the inner one, for the least `f`
+/// (up to 4) that makes every distance `>= 0`. The loops can then be taken in any order. The inner loop's range now moves with `i`
+/// (its bounds are values), and `j` is `jj - f * i` where the body reads it.
+fn skew(rw: &mut Rewriter<'_, '_>, op: OpId) -> Option<()> {
+    let outer = read_loop(rw, op)?;
+    if marked(rw, op, "skewed") || inside_loop(rw, op) {
+        return None;
+    }
+    let nest = perfect_nest(rw, &outer);
+    let [_, inner] = nest[..] else { return None };
+    let (Bound::Const(lb), Bound::Const(ub)) = (inner.lower, inner.upper) else { return None };
+    if outer.step != 1 || inner.step != 1 || trips(&outer).is_none() || marked(rw, inner.op, "skewed") {
+        return None;
+    }
+    let (ivo, ivi) = (outer.iv, inner.iv);
+    let nest_of = move |v: ValueId| if v == ivo { Some(0) } else if v == ivi { Some(1) } else { None };
+    let all = accesses(rw, op, &nest_of, op)?;
+    let deps = dependences(&all, 2, &[trips(&outer), trips(&inner)], &[1, 1]);
+    // only when something goes backwards in the inner loop, and every distance is known
+    if permutable(&deps) || deps.iter().any(|v| v.iter().any(|c| *c == Comp::Any)) {
+        return None;
+    }
+    let factor = (1..=4i64).find(|&f| deps.iter().all(|v| matches!((v[0], v[1]), (Comp::Exact(d), Comp::Exact(e)) if d >= 0 && e + f * d >= 0)))?;
+    let dialect = rw.module().op(op).dialect;
+    let index = rw.ctx().intern_type(Type::Index);
+    let store = rw.ctx().extension::<AffineStore>();
+    let make = |rw: &mut Rewriter<'_, '_>, dims: u32, expr: AffineExprId| -> Option<AttrId> {
+        let map = store.make_map(dims, 0, [expr]).ok()?;
+        Some(rw.ctx().intern_attr(AttrValue::Dialect {
+            name: rw.module().intern_ident("#affine.map"),
+            id: dialect,
+            body: AttrId::INVALID,
+            payload: crate::parser::ir::dialect::ids::DialectPayload::from_u32s(crate::parser::dialects::affine::MAP_KIND, dark_lang_common::index::Index::value(&map) as u32),
+        }))
+    };
+    // the range of `jj`: where `j` started and ended, moved on by `f * i`
+    let (scaled, _) = (store.mul(store.dim(0), store.constant(factor)).ok()?, ());
+    let lower_attr = make(rw, 1, store.add(scaled, store.constant(lb)).ok()?)?;
+    let upper_attr = make(rw, 1, store.add(scaled, store.constant(ub)).ok()?)?;
+    let lower = rw.create_before(inner.op, OpSpec::new("affine.apply").operand(ivo).result(index).attr("map", lower_attr));
+    let upper = rw.create_before(inner.op, OpSpec::new("affine.apply").operand(ivo).result(index).attr("map", upper_attr));
+    let (lower, upper) = (rw.results(lower)[0], rw.results(upper)[0]);
+    // `j = jj - f * i`, at the top of the body
+    let first = body_ops(rw, &inner).first().copied()?;
+    let back = store.sub(store.dim(0), store.mul(store.dim(1), store.constant(factor)).ok()?).ok()?;
+    let back_attr = make(rw, 2, back)?;
+    let j = rw.create_before(first, OpSpec::new("affine.apply").operands(&[ivi, ivo]).result(index).attr("map", back_attr));
+    let j = rw.results(j)[0];
+    let made = rw.m().defining_op(j);
+    let scope: AHashSet<OpId> = body_ops(rw, &inner).into_iter().filter(|&o| Some(o) != made).collect();
+    replace_in(rw, ivi, j, &scope);
+    let unit = rw.ctx().intern_attr(AttrValue::Unit(TokenSpanIndex::INVALID));
+    rw.modify(inner.op, |m| {
+        m.remove_attr("lower_bound");
+        m.remove_attr("upper_bound");
+        m.set_operands(&[lower, upper]);
+        m.set_attr("skewed", unit);
+    })?;
+    rw.modify(op, |m| m.set_attr("skewed", unit))?;
+    Some(())
+}
+
+// MARK: Tiling a skewed nest
+
+/// `a * iv + c` for a bound that is a value, when it is that of the outer loop: what `skew` leaves of a bound.
+fn skewed_bound(rw: &Rewriter<'_, '_>, bound: Bound, outer: &Loop) -> Option<(i64, i64)> {
+    let Bound::Value(v) = bound else { return None };
+    let ivo = outer.iv;
+    let lin = classify(rw, v, &|x| (x == ivo).then_some(0), outer.op, 0);
+    (!lin.free && lin.symbols.is_empty() && lin.nest.len() == 1).then(|| (lin.nest.get(&0).copied().unwrap_or(0), lin.constant))
+}
+
+/// The nest `skew` made, whose inner range moves with the outer variable, is cut into tiles of the box that holds it: a tile loop
+/// for each, and inside them the outer loop over its tile and the inner over what is in both the tile and the moving range
+/// (`max` of the two starts, `min` of the two ends).
+fn tile_skewed(rw: &mut Rewriter<'_, '_>, op: OpId, outer: &Loop, inner: &Loop) -> Option<()> {
+    let (Bound::Const(ilo), Bound::Const(ihi)) = (outer.lower, outer.upper) else { return None };
+    if outer.step != 1 || inner.step != 1 {
+        return None;
+    }
+    let (f, lb) = skewed_bound(rw, inner.lower, outer)?;
+    let (f2, ub) = skewed_bound(rw, inner.upper, outer)?;
+    if f != f2 || f <= 0 {
+        return None;
+    }
+    // `skew` marked it only after making every distance non-negative, so the loops can be cut in any order
+    let ivo = outer.iv;
+    // the box: `jj` runs from where `j` started at the first `i` to where it ends at the last
+    let (jlo, jhi) = (f * ilo + lb, f * (ihi - 1) + ub);
+    let size = tile_size(rw, 2);
+    if ihi - ilo <= size && jhi - jlo <= size {
+        return None;
+    }
+    let dialect = rw.module().op(op).dialect;
+    let index = rw.ctx().intern_type(Type::Index);
+    let store = rw.ctx().extension::<AffineStore>();
+    let map_attr = |rw: &mut Rewriter<'_, '_>, dims: u32, exprs: Vec<AffineExprId>| -> Option<AttrId> {
+        let map = store.make_map(dims, 0, exprs).ok()?;
+        Some(rw.ctx().intern_attr(AttrValue::Dialect {
+            name: rw.module().intern_ident("#affine.map"),
+            id: dialect,
+            body: AttrId::INVALID,
+            payload: crate::parser::ir::dialect::ids::DialectPayload::from_u32s(crate::parser::dialects::affine::MAP_KIND, dark_lang_common::index::Index::value(&map) as u32),
+        }))
+    };
+    let (ti_op, ti, ti_end) = new_loop(rw, op, Bound::Const(ilo), Bound::Const(ihi), size, &["tiled"]);
+    let (tj_op, tj, tj_end) = new_loop(rw, ti_end, Bound::Const(jlo), Bound::Const(jhi), size, &["tiled"]);
+    let _ = (ti_op, tj_op);
+    // the outer loop: from the start of its tile to the end of it, or of its range
+    let outer_end = {
+        let map = map_attr(rw, 1, vec![store.add(store.dim(0), store.constant(size)).ok()?, store.constant(ihi)])?;
+        let made = rw.create_before(tj_end, OpSpec::new("affine.min").operand(ti).result(index).attr("map", map));
+        rw.results(made)[0]
+    };
+    let unit = rw.ctx().intern_attr(AttrValue::Unit(TokenSpanIndex::INVALID));
+    rw.modify(op, |m| {
+        m.remove_attr("lower_bound");
+        m.remove_attr("upper_bound");
+        m.set_operands(&[ti, outer_end]);
+        m.set_attr("tiled", unit);
+    })?;
+    // the inner loop: where its tile starts or the moving range does, and where either ends
+    let scaled = store.mul(store.dim(1), store.constant(f)).ok()?;
+    let start = map_attr(rw, 2, vec![store.dim(0), store.add(scaled, store.constant(lb)).ok()?])?;
+    let end = map_attr(rw, 2, vec![store.add(store.dim(0), store.constant(size)).ok()?, store.add(scaled, store.constant(ub)).ok()?])?;
+    let lower = rw.create_before(inner.op, OpSpec::new("affine.max").operands(&[tj, ivo]).result(index).attr("map", start));
+    let upper = rw.create_before(inner.op, OpSpec::new("affine.min").operands(&[tj, ivo]).result(index).attr("map", end));
+    let (lower, upper) = (rw.results(lower)[0], rw.results(upper)[0]);
+    rw.modify(inner.op, |m| {
+        m.set_operands(&[lower, upper]);
+        m.set_attr("tiled", unit);
+    })?;
+    rw.move_before(op, tj_end)?;
+    Some(())
+}
+
 // MARK: Unrolling
 
-/// An innermost loop of constant bounds is unrolled by the largest of 2, 3 or 4 that divides its trip count: the body is
-/// there that many times, each for its own value of the variable.
+/// Copies of `ops` made before `anchor`, each reading what `renamed` says (a variable that stands for another value), and
+/// adding what its results stand for to `renamed`.
+fn clone_ops(rw: &mut Rewriter<'_, '_>, ops: &[OpId], anchor: OpId, renamed: &mut AHashMap<ValueId, ValueId>) {
+    for &o in ops {
+        let operands: Vec<ValueId> = rw.module().op(o).operands.iter().map(|u| renamed.get(&u.value).copied().unwrap_or(u.value)).collect();
+        let result_types: Vec<crate::parser::ir::ids::TypeId> = rw.results(o).iter().map(|&r| rw.module().value(r).ty).collect();
+        let attrs: Vec<(String, AttrId)> = match rw.ctx().get_attr(rw.module().op(o).attrs) {
+            Some(AttrValue::Dict(items, _)) => items.iter().map(|(key, v)| (rw.module().get_string(*key).to_owned(), *v)).collect(),
+            _ => Vec::new(),
+        };
+        let name = rw.module().get_string(rw.module().op(o).name);
+        let mut spec = OpSpec::new(name).operands(&operands);
+        for ty in &result_types {
+            spec = spec.result(*ty);
+        }
+        for (key, v) in &attrs {
+            // the names live as long as the module
+            let key: &'static str = rw.module().get_string(rw.module().intern_string(key));
+            spec = spec.attr(key, *v);
+        }
+        let made = rw.create_before(anchor, spec);
+        let (old, new) = (rw.results(o), rw.results(made));
+        for (a, b) in old.iter().zip(new.iter()) {
+            renamed.insert(*a, *b);
+        }
+    }
+}
+
+/// `iv + by`, made before `anchor`.
+fn shifted(rw: &mut Rewriter<'_, '_>, anchor: OpId, iv: ValueId, by: i64, dialect: crate::parser::ir::dialect::reg::DialectId) -> Option<ValueId> {
+    let index = rw.ctx().intern_type(Type::Index);
+    let store = rw.ctx().extension::<AffineStore>();
+    let map = store.make_map(1, 0, [store.add(store.dim(0), store.constant(by)).ok()?]).ok()?;
+    let attr = rw.ctx().intern_attr(AttrValue::Dialect {
+        name: rw.module().intern_ident("#affine.map"),
+        id: dialect,
+        body: AttrId::INVALID,
+        payload: crate::parser::ir::dialect::ids::DialectPayload::from_u32s(crate::parser::dialects::affine::MAP_KIND, dark_lang_common::index::Index::value(&map) as u32),
+    });
+    let made = rw.create_before(anchor, OpSpec::new("affine.apply").operand(iv).result(index).attr("map", attr));
+    Some(rw.results(made)[0])
+}
+
+/// A loop with few iterations is written out; any other innermost loop of constant bounds is unrolled by the largest of 4, 3 or
+/// 2 that divides its trip count, or, when none does and it is long, by 4 with the iterations that are left in a loop after it.
+/// The copies of the body each read the variable as `iv + k * step`.
 fn unroll(rw: &mut Rewriter<'_, '_>, op: OpId) -> Option<()> {
     let l = read_loop(rw, op)?;
     if marked(rw, op, "unrolled") {
@@ -767,56 +980,52 @@ fn unroll(rw: &mut Rewriter<'_, '_>, op: OpId) -> Option<()> {
     }
     let trip = trips(&l)?;
     let body = body_ops(rw, &l);
-    if body.is_empty() || body.iter().any(|&o| !rw.module().op(o).regions.is_empty()) || body.len() > 24 {
+    if trip < 1 || body.is_empty() || body.iter().any(|&o| !rw.module().op(o).regions.is_empty()) || body.len() > 24 {
         return None;
     }
-    let factor = [4i64, 3, 2].into_iter().find(|f| trip % f == 0 && trip / f >= 1)?;
-    if trip / factor < 1 || factor < 2 {
-        return None;
-    }
-    let end = terminator_of(rw, &l)?;
-    let index = rw.ctx().intern_type(Type::Index);
-    let store = rw.ctx().extension::<AffineStore>();
+    let Bound::Const(lower) = l.lower else { return None };
     let dialect = rw.module().op(op).dialect;
-    // copy k reads the variable as `iv + k * step`
-    for k in 1..factor {
-        let shifted = {
-            let map = store.make_map(1, 0, [store.add(store.dim(0), store.constant(k * l.step)).ok()?]).ok()?;
-            let attr = rw.ctx().intern_attr(AttrValue::Dialect {
-                name: rw.module().intern_ident("#affine.map"),
-                id: dialect,
-                body: AttrId::INVALID,
-                payload: crate::parser::ir::dialect::ids::DialectPayload::from_u32s(crate::parser::dialects::affine::MAP_KIND, dark_lang_common::index::Index::value(&map) as u32),
-            });
-            let made = rw.create_before(end, OpSpec::new("affine.apply").operand(l.iv).result(index).attr("map", attr));
-            rw.results(made)[0]
-        };
-        let mut renamed: AHashMap<ValueId, ValueId> = AHashMap::new();
-        renamed.insert(l.iv, shifted);
-        for &o in &body {
-            let operands: Vec<ValueId> = rw.module().op(o).operands.iter().map(|u| renamed.get(&u.value).copied().unwrap_or(u.value)).collect();
-            let result_types: Vec<crate::parser::ir::ids::TypeId> = rw.results(o).iter().map(|&r| rw.module().value(r).ty).collect();
-            let attrs: Vec<(String, AttrId)> = match rw.ctx().get_attr(rw.module().op(o).attrs) {
-                Some(AttrValue::Dict(items, _)) => items.iter().map(|(key, v)| (rw.module().get_string(*key).to_owned(), *v)).collect(),
-                _ => Vec::new(),
-            };
-            let name = rw.module().get_string(rw.module().op(o).name);
-            let mut spec = OpSpec::new(name).operands(&operands);
-            for ty in &result_types {
-                spec = spec.result(*ty);
-            }
-            for (key, v) in &attrs {
-                // the keys live as long as the module: leak-free by interning the name once as a static
-                let key: &'static str = rw.module().get_string(rw.module().intern_string(key));
-                spec = spec.attr(key, *v);
-            }
-            let made = rw.create_before(end, spec);
-            let old = rw.results(o);
-            let new = rw.results(made);
-            for (a, b) in old.iter().zip(new.iter()) {
-                renamed.insert(*a, *b);
-            }
+    let index = rw.ctx().intern_type(Type::Index);
+
+    // a handful of iterations: each is written out with its own constant, and the loop goes
+    if trip <= 4 {
+        for k in 0..trip {
+            let value = index_attr(rw, lower + k * l.step);
+            let c = rw.constant(op, value, index);
+            let mut renamed = AHashMap::new();
+            renamed.insert(l.iv, c);
+            clone_ops(rw, &body, op, &mut renamed);
         }
+        rw.erase(op)?;
+        return Some(());
+    }
+
+    let end = terminator_of(rw, &l)?;
+    let (factor, rest) = match [4i64, 3, 2].into_iter().find(|f| trip % f == 0) {
+        Some(f) => (f, 0),
+        None if trip >= 8 => (4, trip % 4),
+        None => return None,
+    };
+    // the iterations that do not fill a group of `factor` run in a loop of their own after this one
+    if rest > 0 {
+        let main_end = lower + (trip - rest) * l.step;
+        let after = rw.module().op(op).next;
+        if !after.is_valid() {
+            return None;
+        }
+        let (tail, tail_iv, tail_end) = new_loop(rw, after, Bound::Const(main_end), l.upper, l.step, &["unrolled"]);
+        let mut renamed = AHashMap::new();
+        renamed.insert(l.iv, tail_iv);
+        clone_ops(rw, &body, tail_end, &mut renamed);
+        let _ = tail;
+        let upper = index_attr(rw, main_end);
+        rw.modify(op, |m| m.set_attr("upper_bound", upper))?;
+    }
+    for k in 1..factor {
+        let at = shifted(rw, end, l.iv, k * l.step, dialect)?;
+        let mut renamed = AHashMap::new();
+        renamed.insert(l.iv, at);
+        clone_ops(rw, &body, end, &mut renamed);
     }
     let step = index_attr(rw, l.step * factor);
     let unit = rw.ctx().intern_attr(AttrValue::Unit(TokenSpanIndex::INVALID));
@@ -825,6 +1034,131 @@ fn unroll(rw: &mut Rewriter<'_, '_>, op: OpId) -> Option<()> {
         m.set_attr("unrolled", unit);
     })?;
     Some(())
+}
+
+/// The outer loop of a perfect nest is unrolled by 4 or 2 and the copies of the inner loop are fused (unroll and jam): the
+/// body of the inner loop is there once for each copy, each for its own value of the outer variable. That reorders the iterations
+/// of the inner loop, so no dependence may carry a distance of 1 to `factor - 1` in the outer loop while going backwards in the
+/// inner one.
+fn unroll_and_jam(rw: &mut Rewriter<'_, '_>, op: OpId) -> Option<()> {
+    let outer = read_loop(rw, op)?;
+    if marked(rw, op, "unrolled") || inside_loop(rw, op) {
+        return None;
+    }
+    let nest = perfect_nest(rw, &outer);
+    let [_, inner] = nest[..] else { return None };
+    let body = body_ops(rw, &inner);
+    if body.is_empty() || body.iter().any(|&o| !rw.module().op(o).regions.is_empty()) || body.len() > 24 {
+        return None;
+    }
+    let trip = trips(&outer)?;
+    trips(&inner)?;
+    let factor = [4i64, 2].into_iter().find(|f| trip % f == 0 && trip / f >= 2)?;
+    let (ivo, ivi) = (outer.iv, inner.iv);
+    let nest_of = move |v: ValueId| if v == ivo { Some(0) } else if v == ivi { Some(1) } else { None };
+    let all = accesses(rw, op, &nest_of, op)?;
+    let deps = dependences(&all, 2, &[trips(&outer), trips(&inner)], &[outer.step, inner.step]);
+    for v in &deps {
+        match (v[0], v[1]) {
+            (Comp::Exact(0), _) => {}
+            (Comp::Exact(d), Comp::Exact(e)) if d >= factor || e >= 0 => {}
+            (Comp::Exact(_), _) | (Comp::Any, _) => return None,
+        }
+    }
+    let end = terminator_of(rw, &inner)?;
+    let dialect = rw.module().op(op).dialect;
+    for k in 1..factor {
+        let at = shifted(rw, end, ivo, k * outer.step, dialect)?;
+        let mut renamed = AHashMap::new();
+        renamed.insert(ivo, at);
+        clone_ops(rw, &body, end, &mut renamed);
+    }
+    let step = index_attr(rw, outer.step * factor);
+    let unit = rw.ctx().intern_attr(AttrValue::Unit(TokenSpanIndex::INVALID));
+    rw.modify(op, |m| {
+        m.set_attr("step", step);
+        m.set_attr("unrolled", unit);
+    })?;
+    Some(())
+}
+
+// MARK: Scalar replacement
+
+fn accesses_of_one(rw: &Rewriter<'_, '_>, op: OpId) -> Option<Access> {
+    let module = rw.module();
+    let name = module.get_string(module.op(op).name);
+    if !matches!(name, "affine.load" | "affine.store") {
+        return None;
+    }
+    let store = rw.ctx().extension::<AffineStore>();
+    let leading = if name == "affine.store" { 2 } else { 1 };
+    let operands: Vec<ValueId> = module.op(op).operands.iter().map(|u| u.value).collect();
+    let memref = *operands.get(leading - 1)?;
+    let AttrValue::Dialect { payload, .. } = rw.m().attr(op, "map")?.clone() else { return None };
+    let (_, id) = payload.to_u32s();
+    let map = store.map(AffineMapId::new(id as i32)).clone();
+    let lins: Vec<Lin> = operands[leading..].iter().map(|&v| classify(rw, v, &|_| None, op, 0)).collect();
+    let subs = map.results.iter().map(|&e| linear(&store, e, &lins, map.dims as usize).unwrap_or(Lin { free: true, ..Lin::default() })).collect();
+    Some(Access { op, memref, write: name == "affine.store", subs })
+}
+
+/// Whether two accesses to one memref are certainly the same element: the same map and the same values.
+fn same_element(rw: &Rewriter<'_, '_>, a: OpId, b: OpId) -> bool {
+    let leading = |o: OpId| if is_named(rw.module(), o, "affine.store") { 2 } else { 1 };
+    let ops = |o: OpId| -> Vec<ValueId> { rw.module().op(o).operands.iter().skip(leading(o) - 1).map(|u| u.value).collect() };
+    rw.m().attr(a, "map") == rw.m().attr(b, "map") && ops(a) == ops(b)
+}
+
+/// Whether two accesses are certainly different elements of a memref: one subscript is a different constant away.
+fn different_elements(a: &Access, b: &Access) -> bool {
+    a.subs.len() == b.subs.len()
+        && a.subs.iter().zip(&b.subs).any(|(x, y)| {
+            if x.free || y.free {
+                return false;
+            }
+            let d = x.clone().add(y, -1);
+            d.is_constant() && d.constant != 0
+        })
+}
+
+/// A load of what was stored, or loaded, a moment ago in the same block is that value: reading again is not needed unless
+/// something between may have written the place.
+fn scalar_replace(rw: &mut Rewriter<'_, '_>, op: OpId) -> Option<()> {
+    if !is_named(rw.module(), op, "affine.load") {
+        return None;
+    }
+    let mine = accesses_of_one(rw, op)?;
+    let [result] = rw.results(op)[..] else { return None };
+    let mut at = rw.module().op(op).prev;
+    while at.is_valid() {
+        let name = rw.module().get_string(rw.module().op(at).name);
+        let flags = rw.module().op(at).flags;
+        match name {
+            "affine.store" | "affine.load" => {
+                let other = accesses_of_one(rw, at)?;
+                let found = if name == "affine.store" { rw.module().op(at).operands.first().map(|u| u.value) } else { rw.results(at).first().copied() };
+                if other.memref == mine.memref && same_element(rw, at, op) {
+                    let value = found?;
+                    if rw.module().value(value).ty != rw.module().value(result).ty {
+                        return None;
+                    }
+                    rw.replace(op, &[value])?;
+                    return Some(());
+                }
+                // a store that may be to the place ends the search; a load, or a store to somewhere else, does not
+                if name == "affine.store" && (other.memref != mine.memref || !different_elements(&other, &mine)) {
+                    return None;
+                }
+            }
+            _ => {
+                if flags.may_access_memory() || flags.intersects(OpFlags::CALL | OpFlags::MAY_STORE | OpFlags::WRITES_FLAGS) || !rw.module().op(at).regions.is_empty() {
+                    return None;
+                }
+            }
+        }
+        at = rw.module().op(at).prev;
+    }
+    None
 }
 
 // MARK: Passes
@@ -853,6 +1187,23 @@ pub fn permutation() -> PatternPass {
 /// `affine-loop-tile`
 pub fn tiling() -> PatternPass {
     pass("affine-loop-tile", tile)
+}
+
+/// `affine-scalrep`
+pub fn scalar_replacement() -> PatternPass {
+    let mut set = PatternSet::new();
+    set.on("affine.load").named("affine-scalrep").run(scalar_replace);
+    PatternPass::new("affine-scalrep", set).with_config(GreedyConfig { reseed: false, ..GreedyConfig::default() })
+}
+
+/// `affine-loop-skew`
+pub fn skewing() -> PatternPass {
+    pass("affine-loop-skew", skew)
+}
+
+/// `affine-loop-unroll-jam`
+pub fn unrolling_and_jamming() -> PatternPass {
+    pass("affine-loop-unroll-jam", unroll_and_jam)
 }
 
 /// `affine-loop-unroll`
@@ -1000,5 +1351,181 @@ mod tests {
         // it lowers to the same loop, four times wider
         let lowered = after(&src(8), "affine-loop-unroll, lower-control, verify-structure, verify-types");
         assert!(!lowered.contains("affine.") && lowered.matches("memref.store").count() == 4, "{lowered}");
+    }
+
+    #[test]
+    fn a_load_of_what_was_just_stored_or_loaded_is_that_value() {
+        let text = after(
+            "func.func @f(%a: memref<8xf32> {mut}, %b: memref<8xf32> {mut}, %x: f32) {\n affine.for %i = 0 to 8 {\n affine.store %x, %a[%i] : memref<8xf32>\n affine.store %x, %a[%i + 1] : memref<8xf32>\n %v = affine.load %a[%i] : memref<8xf32>\n %w = affine.load %a[%i] : memref<8xf32>\n %s = arith.addf %v, %w : f32\n affine.store %s, %b[%i] : memref<8xf32>\n }\n func.return\n}",
+            &format!("affine-scalrep, {CHECK}"),
+        );
+        // the store of `a[i + 1]` is another element, so both loads are `%x`
+        assert_eq!(text.matches("affine.load").count(), 0, "{text}");
+        // a store that may be to the place: not
+        let text = after(
+            "func.func @f(%a: memref<8xf32> {mut}, %c: memref<8xf32> {mut}, %x: f32) {\n affine.for %i = 0 to 8 {\n affine.store %x, %a[%i] : memref<8xf32>\n affine.store %x, %c[%i] : memref<8xf32>\n %v = affine.load %a[%i] : memref<8xf32>\n affine.store %v, %a[%i + 2] : memref<8xf32>\n }\n func.return\n}",
+            &format!("affine-scalrep, {CHECK}"),
+        );
+        assert_eq!(text.matches("affine.load").count(), 1, "{text}");
+        // a second read of one place, with nothing written between, is the first
+        let text = after(
+            "func.func @f(%a: memref<8xf32> {mut}, %b: memref<8xf32> {mut}) {\n affine.for %i = 0 to 8 {\n %v = affine.load %a[%i] : memref<8xf32>\n %w = affine.load %a[%i] : memref<8xf32>\n %s = arith.addf %v, %w : f32\n affine.store %s, %b[%i] : memref<8xf32>\n }\n func.return\n}",
+            &format!("affine-scalrep, {CHECK}"),
+        );
+        assert_eq!(text.matches("affine.load").count(), 1, "{text}");
+    }
+
+    #[test]
+    fn a_short_loop_is_written_out_and_a_long_one_keeps_a_loop_for_what_is_left() {
+        let src = |hi: i32| format!("func.func @f(%a: memref<{hi}xf32> {{mut}}, %x: f32) {{\n affine.for %i = 0 to {hi} {{\n affine.store %x, %a[%i] : memref<{hi}xf32>\n }}\n func.return\n}}");
+        let text = after(&src(3), &format!("affine-loop-unroll, {CHECK}"));
+        assert!(loops(&text) == 0 && text.matches("affine.store").count() == 3, "{text}");
+        // 11 iterations (no factor divides them): eight in groups of four, and three after
+        let text = after(&src(11), &format!("affine-loop-unroll, {CHECK}"));
+        assert!(loops(&text) == 2 && text.contains("step 4") && text.matches("affine.store").count() == 5, "{text}");
+        assert!(text.contains("affine.for %i = 0 to 8") && text.contains("= 8 to 11"), "{text}");
+        // and it lowers
+        let lowered = after(&src(11), "affine-loop-unroll, lower-control, verify-structure, verify-types");
+        assert!(!lowered.contains("affine.") && lowered.matches("memref.store").count() == 5, "{lowered}");
+    }
+
+    #[test]
+    fn the_outer_loop_is_unrolled_and_its_copies_of_the_inner_loop_fused() {
+        let src = |read: &str| format!("func.func @f(%a: memref<9x4xf32> {{mut}}, %b: memref<8x4xf32> {{mut}}) {{\n affine.for %i = 1 to 9 {{\n affine.for %j = 0 to 4 {{\n %v = affine.load %a[{read}] : memref<9x4xf32>\n affine.store %v, %b[%i - 1, %j] : memref<8x4xf32>\n }}\n }}\n func.return\n}}");
+        let text = after(&src("%i, %j"), &format!("affine-loop-unroll-jam, {CHECK}"));
+        // 8 outer iterations by 4: one inner loop holding the body four times
+        assert!(loops(&text) == 2 && text.contains("step 4") && text.matches("affine.store").count() == 4, "{text}");
+        // a dependence that goes one outer step on and backwards in the inner loop forbids it
+        let text = after(
+            "func.func @f(%a: memref<9x5xf32> {mut}) {\n affine.for %i = 1 to 9 {\n affine.for %j = 0 to 4 {\n %v = affine.load %a[%i - 1, %j + 1] : memref<9x5xf32>\n affine.store %v, %a[%i, %j] : memref<9x5xf32>\n }\n }\n func.return\n}",
+            &format!("affine-loop-unroll-jam, {CHECK}"),
+        );
+        assert!(!text.contains("step 4") && text.matches("affine.store").count() == 1, "{text}");
+    }
+
+    #[test]
+    fn a_dependence_that_goes_backwards_in_the_inner_loop_is_skewed_away() {
+        // A[i][j] reads A[i - 1][j + 1]: the distance (1, -1), which no tiling or interchange may take
+        let src = "func.func @f(%a: memref<9x9xf32> {mut}) {\n affine.for %i = 1 to 8 {\n affine.for %j = 0 to 7 {\n %v = affine.load %a[%i - 1, %j + 1] : memref<9x9xf32>\n affine.store %v, %a[%i, %j] : memref<9x9xf32>\n }\n }\n func.return\n}";
+        let text = after(src, &format!("affine-loop-skew, {CHECK}"));
+        // the inner loop runs over `jj = j + i` now, and j is `jj - i` where it is read
+        assert!(text.contains("affine.for %j = %") && text.contains("d0 - d1") && text.matches("affine.apply").count() == 3, "{text}");
+        // once is enough
+        let again = after(src, &format!("affine-loop-skew, affine-loop-skew, {CHECK}"));
+        assert_eq!(again.matches("affine.apply").count(), 3, "{again}");
+        // and it lowers
+        let lowered = after(src, "affine-loop-skew, lower-control, verify-structure, verify-types");
+        assert!(!lowered.contains("affine."), "{lowered}");
+        // a nest that is fine as it is is not skewed
+        let text = after(
+            "func.func @f(%a: memref<9x9xf32> {mut}) {\n affine.for %i = 1 to 8 {\n affine.for %j = 0 to 7 {\n %v = affine.load %a[%i - 1, %j] : memref<9x9xf32>\n affine.store %v, %a[%i, %j] : memref<9x9xf32>\n }\n }\n func.return\n}",
+            &format!("affine-loop-skew, {CHECK}"),
+        );
+        assert!(!text.contains("affine.apply"), "{text}");
+    }
+
+    #[test]
+    fn a_shifted_variable_still_counts_as_the_loops_in_the_analysis() {
+        // after unrolling, the copies read `%i + 1`: fusing the loop with one that follows must still see the distances
+        let text = after(
+            "func.func @f(%a: memref<8xf32> {mut}, %b: memref<8xf32> {mut}, %x: f32) {\n affine.for %i = 0 to 8 {\n affine.store %x, %a[%i] : memref<8xf32>\n }\n affine.for %j = 0 to 8 {\n %v = affine.load %a[%j] : memref<8xf32>\n affine.store %v, %b[%j] : memref<8xf32>\n }\n func.return\n}",
+            &format!("affine-loop-unroll, affine-loop-fusion, {CHECK}"),
+        );
+        // unrolled by 4 each (steps of 4): the headers still match, and what the copies touch is read through the shift: one loop
+        assert_eq!(loops(&text), 1, "{text}");
+    }
+
+    // MARK: what the program computes does not change
+
+    fn computed(src: &str) -> Vec<Vec<f64>> {
+        let c = run(src);
+        assert!(!c.has_error, "{}", c.diagnostics);
+        crate::testing::affine_interp::run(&c.module, &c.ctx)
+    }
+
+    /// The memory a program ends with, before and after `passes`; the passes must have changed the text.
+    fn same_after(src: &str, passes: &str) -> String {
+        let before = computed(src);
+        let text = after(src, &format!("{passes}, {CHECK}"));
+        assert_ne!(text.split_whitespace().collect::<Vec<_>>(), src.split_whitespace().collect::<Vec<_>>(), "the passes changed nothing: {text}");
+        assert_eq!(before, computed(&text), "the passes {passes} changed the result of\n{text}");
+        text
+    }
+
+    const COPY: &str = "func.func @f(%a: memref<70x70xf32> {mut}, %b: memref<70x70xf32> {mut}, %c: memref<70x70xf32> {mut}) {\n affine.for %i = 0 to 70 {\n affine.for %j = 0 to 70 {\n %x = affine.load %a[%i, %j] : memref<70x70xf32>\n %y = affine.load %b[%j, %i] : memref<70x70xf32>\n %s = arith.addf %x, %y : f32\n affine.store %s, %c[%i, %j] : memref<70x70xf32>\n }\n }\n func.return\n}";
+
+    #[test]
+    fn tiling_unrolling_and_interchange_keep_the_result() {
+        same_after(COPY, "affine-loop-tile");
+        same_after(COPY, "affine-loop-unroll");
+        same_after(COPY, "affine-loop-tile, affine-loop-unroll");
+        same_after(COPY, "affine-loop-unroll-jam");
+        same_after(COPY, "affine-loop-fusion, affine-loop-interchange, affine-loop-tile, affine-loop-unroll, affine-scalrep");
+        // a transposed write: the loops change places
+        same_after(
+            "func.func @f(%a: memref<6x5xf32> {mut}, %b: memref<5x6xf32> {mut}) {\n affine.for %i = 0 to 5 {\n affine.for %j = 0 to 6 {\n %x = affine.load %a[%j, %i] : memref<6x5xf32>\n affine.store %x, %b[%i, %j] : memref<5x6xf32>\n }\n }\n func.return\n}",
+            "affine-loop-interchange",
+        );
+    }
+
+    #[test]
+    fn unrolling_with_a_leftover_and_in_full_keeps_the_result() {
+        let src = |n: i32| format!("func.func @f(%a: memref<{n}xf32> {{mut}}, %b: memref<{n}xf32> {{mut}}) {{\n affine.for %i = 0 to {n} {{\n %x = affine.load %b[%i] : memref<{n}xf32>\n %y = arith.addf %x, %x : f32\n affine.store %y, %a[%i] : memref<{n}xf32>\n }}\n func.return\n}}");
+        for n in [3, 8, 9, 11, 13, 26] {
+            same_after(&src(n), "affine-loop-unroll");
+        }
+    }
+
+    #[test]
+    fn fusion_and_fission_keep_the_result() {
+        same_after(
+            "func.func @f(%a: memref<20xf32> {mut}, %b: memref<20xf32> {mut}, %x: f32) {\n affine.for %i = 0 to 20 {\n affine.store %x, %a[%i] : memref<20xf32>\n }\n affine.for %j = 0 to 20 {\n %v = affine.load %a[%j] : memref<20xf32>\n %w = arith.mulf %v, %v : f32\n affine.store %w, %b[%j] : memref<20xf32>\n }\n func.return\n}",
+            "affine-loop-fusion",
+        );
+        // the second reads the element before: still fine
+        same_after(
+            "func.func @f(%a: memref<21xf32> {mut}, %b: memref<21xf32> {mut}, %x: f32) {\n affine.for %i = 0 to 20 {\n affine.store %x, %a[%i + 1] : memref<21xf32>\n }\n affine.for %j = 0 to 20 {\n %v = affine.load %a[%j] : memref<21xf32>\n affine.store %v, %b[%j] : memref<21xf32>\n }\n func.return\n}",
+            "affine-loop-fusion",
+        );
+        same_after(
+            "func.func @f(%a: memref<20xf32> {mut}, %b: memref<20xf32> {mut}, %c: memref<20xf32> {mut}) {\n affine.for %i = 0 to 20 {\n %x = affine.load %c[%i] : memref<20xf32>\n affine.store %x, %a[%i] : memref<20xf32>\n %y = arith.addf %x, %x : f32\n affine.store %y, %b[%i] : memref<20xf32>\n }\n func.return\n}",
+            "affine-loop-fission",
+        );
+    }
+
+    #[test]
+    fn scalar_replacement_keeps_the_result() {
+        same_after(
+            "func.func @f(%a: memref<10xf32> {mut}, %b: memref<10xf32> {mut}, %x: f32) {\n affine.for %i = 0 to 9 {\n affine.store %x, %a[%i] : memref<10xf32>\n affine.store %x, %a[%i + 1] : memref<10xf32>\n %v = affine.load %a[%i] : memref<10xf32>\n %w = affine.load %a[%i + 1] : memref<10xf32>\n %s = arith.addf %v, %w : f32\n affine.store %s, %b[%i] : memref<10xf32>\n }\n func.return\n}",
+            "affine-scalrep",
+        );
+    }
+
+    #[test]
+    fn skewing_keeps_the_result() {
+        // A[i][j] = A[i - 1][j + 1] + 1: a dependence of (1, -1)
+        same_after(
+            "func.func @f(%a: memref<12x12xf32> {mut}, %one: f32) {\n affine.for %i = 1 to 11 {\n affine.for %j = 0 to 10 {\n %v = affine.load %a[%i - 1, %j + 1] : memref<12x12xf32>\n %w = arith.addf %v, %one : f32\n affine.store %w, %a[%i, %j] : memref<12x12xf32>\n }\n }\n func.return\n}",
+            "affine-loop-skew",
+        );
+    }
+
+    #[test]
+    fn the_interpreter_sees_a_difference() {
+        let a = computed("func.func @f(%a: memref<4xf32> {mut}, %x: f32) {\n affine.for %i = 0 to 4 {\n affine.store %x, %a[%i] : memref<4xf32>\n }\n func.return\n}");
+        let b = computed("func.func @f(%a: memref<4xf32> {mut}, %x: f32) {\n affine.for %i = 0 to 3 {\n affine.store %x, %a[%i] : memref<4xf32>\n }\n func.return\n}");
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn a_skewed_nest_is_tiled_over_the_box_that_holds_it() {
+        // A[i][j] = A[i - 1][j + 1] + 1, big enough for tiles: skewed, then cut
+        let src = "func.func @f(%a: memref<80x80xf32> {mut}, %one: f32) {\n affine.for %i = 1 to 79 {\n affine.for %j = 0 to 70 {\n %v = affine.load %a[%i - 1, %j + 1] : memref<80x80xf32>\n %w = arith.addf %v, %one : f32\n affine.store %w, %a[%i, %j] : memref<80x80xf32>\n }\n }\n func.return\n}";
+        let text = same_after(src, "affine-loop-skew, affine-loop-tile");
+        // two tile loops outside, the nest inside, the inner range cut by max and min
+        assert!(loops(&text) == 4 && text.contains("affine.max") && text.contains("affine.min") && text.contains("step 32"), "{text}");
+        // and it lowers
+        let lowered = after(src, "affine-loop-skew, affine-loop-tile, lower-control, verify-structure, verify-types");
+        assert!(!lowered.contains("affine."), "{lowered}");
     }
 }

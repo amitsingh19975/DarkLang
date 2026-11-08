@@ -14,7 +14,7 @@
 //! ```
 //!
 //! `parallel` can reduce: `affine.parallel (%i) = (0) to (%n) reduce ("addf") -> (f32) { … affine.yield %x : f32 }` combines
-//! what each iteration yields with the named operation (`addf mulf addi muli andi ori maxs mins maxu minu maximumf minimumf maxnumf minnumf`; a float maximum starts from minus infinity). It lowers to an
+//! what each iteration yields with the named operation (`addf mulf addi muli andi ori maxs mins maxu minu maximumf minimumf maxnumf minnumf assign`; a float maximum starts from minus infinity). It lowers to an
 //! `scf.parallel` with the identity of each operation as its start and an `scf.reduce` region for each.
 
 use std::fmt;
@@ -299,7 +299,7 @@ pub(super) fn convert(cx: &mut OpConv, name: &str) -> Option<ConvertResult> {
 }
 
 /// The reductions `affine.parallel` knows, and what each starts from (`None`: the type decides).
-const REDUCTIONS: &[&str] = &["addf", "mulf", "addi", "muli", "andi", "ori", "maxs", "mins", "maxu", "minu", "maximumf", "minimumf", "maxnumf", "minnumf"];
+const REDUCTIONS: &[&str] = &["addf", "mulf", "addi", "muli", "andi", "ori", "maxs", "mins", "maxu", "minu", "maximumf", "minimumf", "maxnumf", "minnumf", "assign"];
 
 /// `affine.parallel (%i, %j) = (0, %a) to (8, %n) [step (1, 2)] [reduce ("addf") -> (f32)] { … }`
 fn parallel(cx: &mut OpConv) {
@@ -502,9 +502,14 @@ fn ints(module: &Module, ctx: &Context, op: &Op, key: &str) -> Option<Vec<String
 
 pub(super) fn dump(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) -> Option<fmt::Result> {
     let name = module.get_string(op.name);
+    let mlir = w.mlir();
+    // none of these is written as MLIR writes it: the generic form is
+    if mlir {
+        return None;
+    }
     match name {
         "affine.prefetch" => {
-            let (dims, symbols, text) = described(ctx, module, op, "map", MAP)?;
+            let (dims, symbols, text) = described(mlir, ctx, module, op, "map", MAP)?;
             if op.operands.len() != 1 + dims + symbols {
                 return None;
             }
@@ -549,7 +554,7 @@ pub(super) fn dump(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) 
         "affine.vector_load" | "affine.vector_store" => {
             let store = name == "affine.vector_store";
             let leading = if store { 2 } else { 1 };
-            let (dims, symbols, text) = described(ctx, module, op, "map", MAP)?;
+            let (dims, symbols, text) = described(mlir, ctx, module, op, "map", MAP)?;
             if op.operands.len() != leading + dims + symbols {
                 return None;
             }
@@ -636,7 +641,7 @@ pub(super) fn dump(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) 
         "affine.dma_start" | "affine.dma_wait" => {
             let start = name == "affine.dma_start";
             let keys: &[&str] = if start { &["src_map", "dst_map", "tag_map"] } else { &["tag_map"] };
-            let maps: Vec<(usize, usize, String)> = keys.iter().map(|k| described(ctx, module, op, k, MAP)).collect::<Option<_>>()?;
+            let maps: Vec<(usize, usize, String)> = keys.iter().map(|k| described(mlir, ctx, module, op, k, MAP)).collect::<Option<_>>()?;
             let used: usize = maps.iter().map(|(d, s, _)| 1 + d + s).sum::<usize>() + 1;
             if op.operands.len() != used {
                 return None;
@@ -802,6 +807,20 @@ fn reduction(rw: &mut Rewriter<'_, '_>, anchor: OpId, kind: &str, ty: crate::par
         };
         return Some((start, combine));
     }
+    // `assign`: what an iteration gives replaces what there was (the last one, when they run in turn); it starts from zero
+    if kind == "assign" {
+        let zero = match rw.ctx().get_type(ty.base())? {
+            Type::Float(_) => {
+                let real = dark_lang_common::value_store::Real::new(rug::Integer::from(0), rug::Integer::from(-1), true);
+                AttrValue::Real(rw.module().buf.value_store.intern_real(real), TokenSpanIndex::INVALID)
+            }
+            Type::Integer(_) | Type::Signed(_) | Type::Unsigned(_) | Type::Index => AttrValue::Int(rw.module().intern_int(0), TokenSpanIndex::INVALID),
+            _ => return None,
+        };
+        let inner = rw.ctx().intern_attr(zero);
+        let typed = rw.ctx().intern_attr(AttrValue::Typed { value: inner, ty, span: TokenSpanIndex::INVALID });
+        return Some((rw.constant(anchor, typed, ty), "assign"));
+    }
     let (identity, combine): (Identity, &'static str) = match kind {
         "addf" => (Identity::Float(0), "arith.addf"),
         "mulf" => (Identity::Float(1), "arith.mulf"),
@@ -905,8 +924,12 @@ fn lower_parallel(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
         for (&combine, &ty) in combines.iter().zip(&result_types) {
             let (_, inside) = rw.create_region(reduce, &[ty, ty]);
             let [a, b] = rw.block_args(inside)[..] else { return None };
-            let joined = rw.create_at_end(inside, OpSpec::new(combine).operands(&[a, b]).result(ty));
-            let joined = rw.results(joined)[0];
+            let joined = if combine == "assign" {
+                b
+            } else {
+                let made = rw.create_at_end(inside, OpSpec::new(combine).operands(&[a, b]).result(ty));
+                rw.results(made)[0]
+            };
             rw.create_at_end(inside, OpSpec::new("scf.reduce.return").operand(joined));
         }
         rw.erase(term);

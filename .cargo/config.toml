@@ -1,0 +1,7 @@
+# The MLIR and LLVM the `dark-lang-mlir` crate builds against (Homebrew's `llvm`, 22.x). Change the prefix for another install.
+[env]
+MLIR_SYS_220_PREFIX = "/opt/homebrew/opt/llvm"
+TABLEGEN_220_PREFIX = "/opt/homebrew/opt/llvm"
+LLVM_SYS_221_PREFIX = "/opt/homebrew/opt/llvm"
+# bindgen (for `mlir-sys`) needs the system headers
+BINDGEN_EXTRA_CLANG_ARGS = "-isysroot /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk"

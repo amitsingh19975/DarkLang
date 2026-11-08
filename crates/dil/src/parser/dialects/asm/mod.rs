@@ -38,6 +38,20 @@ mod verify;
 pub struct AsmDialect;
 
 impl IrDialect for AsmDialect {
+    /// An `asm.block` is `llvm.inline_asm` (the JIT's LLVM assembles it; see `passes::asm_to_llvm`).
+    fn mlir_convert(
+        &self,
+        ctx: &Context,
+        module: &crate::parser::ir::module::Module,
+        op: crate::parser::ir::ids::OpId,
+        emit: &mut crate::parser::ir::mlir::MlirEmit,
+    ) -> Result<bool, String> {
+        if module.get_string(module.op(op).name) != "asm.block" {
+            return Ok(false);
+        }
+        crate::parser::passes::asm_to_llvm::convert(ctx, module, op, emit)
+    }
+
     fn name(&self) -> &'static str {
         "asm"
     }

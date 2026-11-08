@@ -145,6 +145,10 @@ impl crate::parser::declarative::Declarative for MathDialect {
 }
 
 impl IrDialect for MathDialect {
+    fn mlir_ops(&self) -> &'static [&'static str] {
+        self.valid_ops()
+    }
+
     fn name(&self) -> &'static str {
         "math"
     }

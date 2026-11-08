@@ -411,7 +411,12 @@ pub(super) fn attr_of<'c>(ctx: &'c Context, module: &Module, op: &Op, key: &str)
 }
 
 /// The dimensions and symbols the attribute `key` asks for, and its text.
-pub(super) fn described(ctx: &Context, module: &Module, op: &Op, key: &str, want: u32) -> Option<(usize, usize, String)> {
+/// An affine map or set as written: `#affine.map<…>` for us, `affine_map<…>` for MLIR.
+pub(super) fn spell(mlir: bool, display: String) -> String {
+    if mlir { display.replacen("affine.map<", "affine_map<", 1).replacen("affine.set<", "affine_set<", 1) } else { format!("#{display}") }
+}
+
+pub(super) fn described(mlir: bool, ctx: &Context, module: &Module, op: &Op, key: &str, want: u32) -> Option<(usize, usize, String)> {
     let AttrValue::Dialect { payload, .. } = attr_of(ctx, module, op, key)? else { return None };
     let (kind, id) = payload.to_u32s();
     if kind != want {
@@ -420,10 +425,10 @@ pub(super) fn described(ctx: &Context, module: &Module, op: &Op, key: &str, want
     let store = ctx.extension::<AffineStore>();
     Some(if want == MAP {
         let m = store.map(AffineMapId::new(id as i32));
-        (m.dims as usize, m.symbols as usize, format!("#{}", store.display_map(AffineMapId::new(id as i32))))
+        (m.dims as usize, m.symbols as usize, spell(mlir, store.display_map(AffineMapId::new(id as i32)).to_string()))
     } else {
         let s = store.set(AffineSetId::new(id as i32));
-        (s.dims as usize, s.symbols as usize, format!("#{}", store.display_set(AffineSetId::new(id as i32))))
+        (s.dims as usize, s.symbols as usize, spell(mlir, store.display_set(AffineSetId::new(id as i32)).to_string()))
     })
 }
 
@@ -442,11 +447,14 @@ pub(super) fn map_part(w: &mut Writer<'_>, module: &Module, op: &Op, from: usize
 }
 
 pub(super) fn dump(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) -> Option<fmt::Result> {
+    let mlir = w.mlir();
     match module.get_string(op.name) {
+        // MLIR writes an access with inline subscripts; the generic form says the same with the map as an attribute
+        "affine.load" | "affine.store" if mlir => None,
         "affine.load" | "affine.store" => {
             let store = module.get_string(op.name) == "affine.store";
             let leading = if store { 2 } else { 1 };
-            let (dims, symbols, text) = described(ctx, module, op, "map", MAP)?;
+            let (dims, symbols, text) = described(mlir, ctx, module, op, "map", MAP)?;
             if op.operands.len() != leading + dims + symbols || op.results.len() != usize::from(!store) {
                 return None;
             }
@@ -460,7 +468,7 @@ pub(super) fn dump(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) 
             })())
         }
         "affine.min" | "affine.max" => {
-            let (dims, symbols, text) = described(ctx, module, op, "map", MAP)?;
+            let (dims, symbols, text) = described(mlir, ctx, module, op, "map", MAP)?;
             if op.operands.len() != dims + symbols || op.results.len() != 1 {
                 return None;
             }
@@ -471,7 +479,7 @@ pub(super) fn dump(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) 
             })())
         }
         "affine.if" => {
-            let (dims, symbols, text) = described(ctx, module, op, "condition", SET)?;
+            let (dims, symbols, text) = described(mlir, ctx, module, op, "condition", SET)?;
             if op.operands.len() != dims + symbols || op.regions.is_empty() || op.regions.len() > 2 {
                 return None;
             }

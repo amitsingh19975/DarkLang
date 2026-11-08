@@ -24,6 +24,7 @@ mod convert;
 mod cst_parser;
 mod dump;
 mod extra;
+mod mlir;
 
 pub(crate) use extra::add_layout_patterns;
 
@@ -42,9 +43,30 @@ pub(crate) const OPS: &[&str] = &[
     "layout.offset_of",
     "layout.cache_line",
     "layout.cache_pad",
+    "layout.cache_size",
 ];
 
 impl IrDialect for AggregateDialect {
+    fn mlir_convert(
+        &self,
+        ctx: &crate::parser::ir::context::Context,
+        module: &crate::parser::ir::module::Module,
+        op: crate::parser::ir::ids::OpId,
+        emit: &mut crate::parser::ir::mlir::MlirEmit,
+    ) -> Result<bool, String> {
+        mlir::convert(ctx, module, op, emit)
+    }
+
+    fn mlir_type(
+        &self,
+        ctx: &crate::parser::ir::context::Context,
+        module: &crate::parser::ir::module::Module,
+        ty: crate::parser::ir::ids::TypeId,
+        convert: &dyn Fn(crate::parser::ir::ids::TypeId) -> crate::parser::ir::ids::TypeId,
+    ) -> Option<crate::parser::ir::ids::TypeId> {
+        mlir::convert_type(ctx, module, ty, convert)
+    }
+
     fn name(&self) -> &'static str {
         "aggregate"
     }

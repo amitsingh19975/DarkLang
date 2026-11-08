@@ -1,0 +1,64 @@
+// The part of ORC that LLVM's C API does not have: an LLJIT with a platform (so the initializers of loaded objects and archives can run),
+// and `LLJIT::initialize`. Errors come back as malloc'd messages (null on success); free them with `free`.
+
+#include "llvm/ExecutionEngine/Orc/Core.h"
+#include "llvm/ExecutionEngine/Orc/ExecutorProcessControl.h"
+#include "llvm/ExecutionEngine/Orc/LLJIT.h"
+#include "llvm/ExecutionEngine/Orc/MapperJITLinkMemoryManager.h"
+#include "llvm/ExecutionEngine/Orc/MemoryMapper.h"
+#include "llvm/ExecutionEngine/Orc/ObjectLinkingLayer.h"
+#include "llvm/Support/Error.h"
+#include "llvm/Support/TargetSelect.h"
+
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+#include <string>
+
+using namespace llvm;
+using namespace llvm::orc;
+
+static char *message(Error e) {
+  std::string text = toString(std::move(e));
+  char *out = static_cast<char *>(std::malloc(text.size() + 1));
+  std::memcpy(out, text.c_str(), text.size() + 1);
+  return out;
+}
+
+extern "C" {
+
+// An LLJIT whose platform comes from the ORC runtime archive at `orc_rt` (Mach-O or ELF, by host). The result is the same pointer
+// LLVMOrcLLJITRef is (the C API's wrap is a reinterpret_cast).
+char *dark_lljit_create(const char *orc_rt, void **out) {
+  InitializeNativeTarget();
+  InitializeNativeTargetAsmPrinter();
+  InitializeNativeTargetAsmParser();
+  auto jit = LLJITBuilder()
+                 .setObjectLinkingLayerCreator([](ExecutionSession &es) -> Expected<std::unique_ptr<ObjectLayer>> {
+                   // every object of the session is placed inside one reserved slab: the runtime's code and what it links against must be
+                   // within 32 bits of each other (arm64 relocations), which separate allocations do not promise
+                   auto manager = MapperJITLinkMemoryManager::CreateWithMapper<InProcessMemoryMapper>(1024ull * 1024 * 1024);
+                   if (!manager) return manager.takeError();
+                   return std::make_unique<ObjectLinkingLayer>(es, std::move(*manager));
+                 })
+                 .setPlatformSetUp(ExecutorNativePlatform(orc_rt))
+                 .create();
+  if (!jit) return message(jit.takeError());
+  *out = reinterpret_cast<void *>(jit->release());
+  return nullptr;
+}
+
+// Runs the initializers (static constructors, `__attribute__((constructor))`) of what has been loaded into the main dylib since the last call.
+char *dark_lljit_initialize(void *jit) {
+  auto *j = reinterpret_cast<LLJIT *>(jit);
+  if (auto e = j->initialize(j->getMainJITDylib())) return message(std::move(e));
+  return nullptr;
+}
+
+// Runs the deinitializers (destructors, `atexit`) of the main dylib.
+char *dark_lljit_deinitialize(void *jit) {
+  auto *j = reinterpret_cast<LLJIT *>(jit);
+  if (auto e = j->deinitialize(j->getMainJITDylib())) return message(std::move(e));
+  return nullptr;
+}
+}

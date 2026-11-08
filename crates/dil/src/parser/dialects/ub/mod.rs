@@ -71,6 +71,10 @@ impl IrConverter for UbDialect {
 }
 
 impl IrDialect for UbDialect {
+    fn mlir_ops(&self) -> &'static [&'static str] {
+        self.valid_ops()
+    }
+
     fn name(&self) -> &'static str {
         "ub"
     }

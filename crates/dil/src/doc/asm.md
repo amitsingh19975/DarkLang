@@ -280,3 +280,126 @@ interpreted. The JIT can print the explicit bindings as LLVM inline-asm constrai
 `AsmBindingList`, `AsmBinding`, `ClobberList`, `AsmBody`, `AsmInst`, `AsmRawInst`, `AsmPrefix`,
 `AsmPredicate`, `AsmLabel`, `AsmDirective`, `RegName`, `AsmMemAddr`, `AsmPreIndex`, `AsmRegList`,
 `AsmShift`, `AsmSymImm`, `AsmDecorator`.
+
+## LLVM inline assembly (`asm-to-llvm`)
+
+The JIT is MLIR to LLVM, which assembles inline asm itself, so nothing here encodes instructions. `asm-to-llvm` turns an `asm.block`
+into `llvm.inline_asm` with `asm_string`, `constraints`, `has_side_effects` and, for x86, `asm_dialect = "intel"` (the dialect
+parses Intel syntax and LLVM takes it as is: no AT&T conversion). A fixed register is the constraint `{x0}` (`={x0}` for an output) and is
+named in the text; a virtual register (`$a`) is a register LLVM picks (`r`, `w`, `f`, `x` by class) and the text says `${n}`, outputs
+numbered first, one that is bound in both `ins` and `outs` tied. A memory operand's `: i64` is the size keyword on x86
+(`qword ptr [rbx + 8]`). A label the block defines gets `${:uid}` appended so the block can be inlined twice. `clobbers` are written
+as they are (`cc`, `nzcv`, `eflags` become the target's flags register), and what the body writes is added to them (unless the block says
+`clobbers exact(...)`): the first `num_defs` operands of each instruction (from the table, narrowed to the forms that take the written
+registers, without the write-back forms unless the text writes back), a write-back or post-indexed base register, the implicit
+definitions (flags, `rdx:rax`), `memory` for a store, a call (with the link register), a raw `.inst` word, a directive or an instruction
+the table does not know. A register that is an output is not a clobber, `w3` clobbers `x3`, the zero registers and the stack pointer
+are never clobbers, and writing a virtual register that is only an input is reported (E188), since LLVM assumes inputs survive. A block with several outputs gets the one struct `llvm.inline_asm` returns (`!llvm.struct<(i64, i64)>`, from the `llvm` dialect in `dialects/llvm`) taken apart by `llvm.extractvalue`; an output that shares no register with an input is early-clobber (`=&r`), since the body writes it while it may still read the inputs. `spirv` and `wasm` are reported (E187). The pass is not in `LOWER`: it is the MLIR path's pass (`dark-lang-mlir`, `frontend::FOR_MLIR`), where `llvm.inline_asm` is printed in MLIR's own syntax and
+run by LLVM's ORCv2 JIT (see `crates/mlir`).
+
+## The lowering for the JIT (`lower-to-mlir`)
+
+The VM gets the IR lowered (`lowers_to`, `lowering_patterns`). The JIT takes it as it is and hands it to MLIR, which has most of the dialects. What
+it does not have is converted through hooks of `IrDialect` that the dialect owns; no pass names a dialect:
+
+* `mlir_ops`: the ops of the dialect that MLIR has (`arith`, `cf`, `func`, `scf`, `math`, `vector`, `memref`, `tensor`, `affine`, `ub`, `builtin`, `llvm` list theirs; `memref` leaves out its three that are ours, `field`, `descriptor` and `from_descriptor`). An op not listed has to be lowered before the module is built;
+* `mlir_lowers_to`: where an op of the dialect that MLIR does not have is lowered first, in order of preference (default: the VM's `lowers_to`); a dialect says otherwise when a target suits MLIR better;
+* `lower_to_mlir`: rewrites the dialect's ops into ops MLIR has, before any type changes (`ptr`, `struct` and `asm` have one);
+* `mlir_type`: how a type is written (`ptr` is `!llvm.ptr`, a struct `!llvm.struct<(…)>`); the types nested in functions, memrefs and
+  vectors follow, in values, block arguments and attributes;
+* `mlir_op_attrs`: edits the attributes MLIR gets on one of the dialect's ops, in the terms of `ir::mlir::MlirAttr` (an integer of a type, a string, an array, `array<i32: …>`, an affine map, an attribute of the IR as it is). It runs when the module is built; `arith` turns a predicate into its integer, `cf` and `memref` give the segment sizes of their variadic operand groups, `affine` the maps of a loop, `vector` the static position, `llvm` the alignment, positions and element types, and `func` the hints for the LLVM function. Each is tested in `dil`, without MLIR.
+
+`lower-to-mlir` runs the hooks of every dialect, and **what has no MLIR form is lowered the normal way** (`lowers_to`, only for those ops) and goes through the
+hooks again, until nothing is left or nothing changes, and each op that goes this way gets a warning (E190: MLIR may have optimized the original better): `ptr.field` has no form of its own, its normal lowering is a `ptr.offset` of the layout's byte offset, and that has
+one. The attributes each dialect asks for (`mlir_op_attrs`) are asked once in the pass, so a dialect that cannot make them is a diagnostic at the op (E189). What has neither form is reported (E161): `union` too big for a register, `ptr.global`, the atomics, `layout`/`target`/`type` ops that did not fold.
+
+The details of the converted dialects: `ptr.load/store/offset/null/to_int/from_int/alloca` are `llvm.load/store/getelementptr/mlir.zero/ptrtoint/inttoptr/alloca`
+(a `ptr.offset` index is cast to an integer of the address width, as a GEP index may not be an `index`); `struct.make/extract/insert/unpack` are `llvm.mlir.undef`,
+`insertvalue` and `extractvalue`, a `reorder` struct listing its fields in layout order so LLVM's layout is the one `ptr.field` uses. The dumper writes for MLIR with
+`DumpOptions::mlir`: an affine map is `affine_map<…>` and the affine accesses are in the generic form. `strip-ownership`, `lower-packed` and `lower-unions` run first
+(`dark-lang-mlir`'s `frontend::FOR_MLIR`).
+
+## Modes, purity and attributes for MLIR
+
+`export-facts` and `strip-ownership` run before `lower-to-mlir` (`frontend::FOR_MLIR`), and the `func` dialect's `mlir_attrs` hook hands the result to MLIR:
+a `!llvm.ptr` parameter keeps its hints as dialect attributes (`llvm.noalias`, `llvm.readonly`, `llvm.nocapture`, `llvm.writeonly`: `own` is `noalias`, `borrow` is
+`readonly nocapture`, `mut` is `noalias nocapture`, `out` is `noalias writeonly nocapture`); a **memref** parameter is expanded by MLIR into its descriptor and MLIR drops
+the parameter's attributes, so the hints are recorded as `dark.pointer_hints` (the index of the aligned pointer in the expanded argument list) and `dark-lang-mlir`
+puts them on the LLVM function when it translates the module; a `pure` function (`memory = "none"` or `"read"`) becomes `dark.memory`, which LLVM writes `memory(none)`
+or `memory(argmem: read)`. The module carries `llvm.target_triple` (and the width of `index` when it is not 64 bits). The access `align` is the `alignment` of `llvm.load`/`llvm.store`.
+Attributes are interned, so ops with equal attributes share a dictionary: every conversion builds a new value for the op and does not change the shared one (tested).
+Known gap: the purity check counts a `ptr.load` as an effect, so a `pure` function cannot read through a `ptr` parameter (a `memref` it can).
+
+## The module is built, not printed (`dark-lang-mlir::build`)
+
+No MLIR text is written or read. The IR becomes an MLIR module with MLIR's builder API (`melior`): each op is an `OperationBuilder` with its name, operands (and the
+arguments of its successors), result types, attributes, regions and successors; blocks of a region are created before the ops that branch to them; values are tracked by
+their MLIR handles. Types and attributes are made by their constructors: integer, float, index, function, `memref`, tensor, complex, vector (scalable too), the `llvm` pointer and
+struct types; typed integers, floats, strings, symbols, arrays, dictionaries, dense elements (from the packed bytes), and affine maps and integer sets, built expression by
+expression. The passes are added through the pass manager's API (`canonicalize`, `lower-affine`, `scf-to-cf`, `convert-to-llvm`, `reconcile-unrealized-casts`). A test checks that
+the bridge's sources contain no call that parses MLIR text.
+
+The IR names the attributes of MLIR's ops as MLIR does, so most pass straight through; where MLIR wants otherwise the dialect that owns the op says so (`mlir_op_attrs`: the integer of a
+`cmpi`/`cmpf` predicate, `operandSegmentSizes`, the maps of an `affine.for`, `static_position`, the `llvm` ops' `alignment`, `position`, `rawConstantIndices` and `elem_type`) and the bridge
+converts what it is told; it names no op (a test checks). The module carries `llvm.target_triple`. What cannot be built is an error that names the op, and MLIR verifies
+the module when it is built.
+
+**Hints are applied to the LLVM function**, not through MLIR. MLIR drops the attributes of a memref parameter when it expands the descriptor and has no constructor for
+`memory(...)`, so the `func` dialect's hook records `dark.pointer_hints` (the position of the pointer in LLVM's argument list and its `llvm.noalias`, `llvm.readonly`, ... ) and
+`dark.memory` (`0` none, `1` reads its arguments), and `orc::translate` puts them on the function after MLIR has translated the module (`noalias`, `readonly`, `writeonly`,
+`captures(none)`, `memory(...)`). x86 blocks are wrapped in `.intel_syntax noprefix` / `.att_syntax prefix`, since `asm_dialect` is an enum attribute with no constructor.
+
+Limits, each reported: a target whose pointer width is not 64 bits (the width of `index` is a data-layout attribute with no constructor), `f80`/`f128`, a memref with a layout or
+a memory space, a tensor with an encoding, sparse and resource attributes, and no source locations yet.
+
+## One IR, two lowerings (no clone)
+
+The JIT's MLIR module is built from the IR **as it is**: each dialect's pure `mlir_convert` hook describes the ops, types are converted on the fly, and the IR is not changed. Ops with no MLIR form (`check-mlir` lists them) are lowered on a scratch copy of that one function (`fallback_copy` + `mlir-fallback`). Only afterwards is the same IR lowered in place for the VM (`LOWER`). The shared prefix (`export-facts, strip-ownership, lower-packed, lower-unions`) is idempotent, so running it before the build and again in `LOWER` is safe. `frontend::compile_both` does both steps.
+
+## Shared runtime context
+
+`dark_lang_common::runtime::Runtime` is the one context the VM and the JIT share. It is thread-safe without a global lock:
+
+- data (`add_data`, `add_dense`, `add_zeroed`) lives in its own aligned heap block, so its address never changes; read-only data is written before its name is published;
+- a function is declared once (`declare_function`) and called through its **entry cell**, an atomic word. The VM sets it (`set_entry`); the JIT swaps it to native code with `patch_entry(id, expected, native)` (compare-and-swap, so a racing patch is never undone). `note_call` is the counter the tiering heuristic reads;
+- `exports()` lists data by name and each entry cell as `name$entry`. `OrcJit::publish(&runtime)` defines those as absolute ORC symbols (once each), so compiled code refers to the same bytes and cells and nothing is copied.
+
+Wired:
+
+- `ptr.global` (and `memref.global`, which lowers to it on the scratch copy) becomes `llvm.mlir.global external @name`; its bytes (`initial_value`, zero-padded to `bytes`) go to the runtime when the module is built with `build::build_with(ctx, compiled, Some(&runtime))`. `constant` globals are read-only data, the others writable memory shared with the host. `ptr.global_address` is `llvm.mlir.addressof`.
+- A body-less `func.func private @f(...) attributes {runtime}` is a function the runtime holds. A `func.call @f` to it loads the entry cell `f$entry` (acquire) and calls through it, so a patch from the tiering thread is taken by the next call. Arguments are scalars and pointers only (a memref is an error).
+- Order: build with the runtime, `OrcJit::publish(&runtime)`, then `add_module`.
+
+## Tiering
+
+`dark_lang_mlir::tier::Tiering` decides when a function leaves the VM. `Tiering::start(runtime, source, target, Policy { threshold, level })` declares the program's functions in the shared runtime; the VM gives each an entry (`set_entry`) and reports every call with `called(id)`, which counts it and returns the entry to run. The call that reaches the threshold hands the function to the `dark-jit` thread, which builds the program's MLIR module once (from its own IR, so the VM's is never shared), publishes the runtime, adds the module to ORC, looks the function up and patches its entry cell with a compare-and-swap. Calls in flight finish on the old entry. A function with the attribute `"force-jit"` is handed over at start. A failure keeps the function in the VM and is recorded (`outcome`); it is not retried. Not done: the VM itself does not call `called` yet, no cooldown or deopt (a native function stays native), and the thread compiles the whole module on the first request.
+
+## External functions
+
+A declaration with a `lib` attribute is patched to a native address when its source is added to the VM (`Vm::add_source`):
+
+```text
+func.func private @strlen(ptr) -> i64 attributes {lib = "c"}                       // dlopen + dlsym
+func.func private @snprintf(ptr, i64, ptr) -> i32 attributes {lib = "c", variadic}
+func.func private @add3(i64) -> i64 attributes {lib = "build/libt.a"}              // static archive, linked by ORC
+```
+
+`lib` is a library name (`c`, `m`, `libfoo`), a file or path, or `process`; `symbol = "..."` names the symbol when it differs. Calls use libffi with the declared signature (integers up to 64 bits, `f32`, `f64`, `ptr`). A `.a`/`.o` file goes to the VM's `ObjectLoader` (`Vm::set_object_loader`); `dark_lang_mlir::orc::ArchiveLoader` is one over ORC's JIT linker, which loads only the members a symbol needs and resolves their own undefined symbols against the process and the loaded code.
+
+Native code and archives share one JIT: give `ArchiveLoader` and `Tiering::start_with(runtime, Some(jit), ...)` the same `Arc<OrcJit>`, and a function compiled by the tiering thread calls an archive's functions directly. Only the archive and the process's own symbols resolve in JIT code; a dylib other than the process (`lib = "foo"`) is VM-only, and `symbol = ...` renames apply to the VM's call only. Static initializers (`__attribute__((constructor))`, C++ globals) of an archive run when it is loaded, if the JIT was made with `OrcJit::with_platform()`: a small C++ shim (`crates/mlir/shim/lljit.cpp`, built by `build.rs` with the `cc` crate) makes an LLJIT with ORC's platform and calls `LLJIT::initialize`, which LLVM's C API lacks. The platform needs the ORC runtime archive of the LLVM install (`liborc_rt*.a` under `lib/clang/<v>/lib/<os>/`; `DARK_ORC_RT` overrides). A plain `OrcJit::new()` has no platform and runs no initializers.
+
+## Numbers in the VM
+
+A `Value` carries no type; the op reads it by its type and writes the result normalised to its type (`crate::vm::num`). Integers of up to 64 bits are the low `bits` of an `i64` (the bits above are ignored on reading, zero on writing), so `i32` addition wraps at 32 bits and `ult`/`slt` read the same bits unsigned/signed. Wider integers (`i128`, `i256`, ...) are the two's complement pattern as a `rug::Integer` (`Value::Wide`). A constant that does not fit its type is an error. Floats of up to 64 bits are an `f64` rounded to the type after every op (`f32`, `f16`, `bf16` correct for `+ - * /` because `f64` has more than twice their precision); `f80` and `f128` are `rug::Float`s of 64 and 113 bits (`Value::BigFloat`), whose exponent range is MPFR's, so their overflow and subnormals are not emulated. `ppc_fp128` is not interpreted. Native calls take integers up to 64 bits, `f32`, `f64` and pointers; a wide value cannot be passed to C yet. Interpreted ops: the integer arithmetic/bitwise/shift/min/max ops, `cmpi`, `select`, `extsi`/`extui`/`trunci`/`index_cast(ui)`, `bitcast` (f32/f64 with same-width integers), and the float arithmetic, `negf`, `cmpf`, `extf`/`truncf`, `sitofp`/`uitofp`/`fptosi`/`fptoui`. Vectors and tensors are not.
+
+## The boxed entry and calling conventions
+
+For now the VM and the JIT share one calling convention at their boundary, the **boxed entry**: a C function `void f$boxed(RawValue *args, RawValue *ret)` (`dil::vm::boxed`), with one 16-byte slot per parameter and one for the result (integers up to 64 bits zero extended in the low word, `i128` in both, floats as their IEEE bits, pointers as addresses; the types are known to both sides from the signature). Whatever tier a function is in, its entry cell holds such a function:
+
+- **interpreted:** a libffi closure the VM makes (`Vm::make_stub`) that interprets the function, so native code can call it through the cell;
+- **compiled:** the `f$boxed` wrapper the JIT adds next to every function with a scalar/pointer signature (`dark_lang_mlir::boxed`), which unpacks the slots, calls `f` (whose own convention is MLIR's, not shared) and packs the result;
+- **external:** a closure that makes the C call.
+
+So VM to native, native to VM, and native to native through a cell are all the same call. A call to a `{runtime}` declaration from JIT code allocates the slots, loads the cell and calls it (`func/mlir.rs`). The tiering thread patches a cell to `f$boxed`. Errors inside a function called from native code cannot propagate: they are printed to stderr and the result slot is zero.
+
+External functions (`lib = ...`) carry `cc`: `c` (the platform's C convention), `dark` (the default, our own convention, which does not exist yet and is `c` for now), or a libffi convention of the target (`sysv`, `unix64`, `win64`, `gnuw64` on x86-64; `sysv`/`aapcs64` on aarch64; `cdecl`, `stdcall`, `fastcall`, `thiscall`, `pascal`, `register` on x86; `sysv`, `vfp` on arm). One the target lacks is an error listing what it has. `i128`, `f16` and `bf16` travel in the boxed entry but have no C equivalent, so they cannot cross a `cc` boundary.

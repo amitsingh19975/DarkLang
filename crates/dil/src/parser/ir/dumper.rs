@@ -45,6 +45,9 @@ pub enum DumpItem<'a> {
 pub struct DumpOptions {
     /// Include inferred result types next to SSA result names.
     pub show_result_types: bool,
+    /// Write for MLIR's parser rather than ours: the places where the two differ (affine maps are `affine_map<…>`, an op
+    /// MLIR has no custom syntax for is in the generic form).
+    pub mlir: bool,
 }
 
 pub struct ModuleDisplay<'a> {
@@ -66,6 +69,11 @@ pub struct Writer<'a> {
 }
 
 impl<'a> Writer<'a> {
+    /// Whether the output is for MLIR's parser (see [`DumpOptions::mlir`]).
+    pub fn mlir(&self) -> bool {
+        self.options.mlir
+    }
+
     pub fn new(output: &'a mut dyn fmt::Write) -> Self {
         Self::with_options(output, DumpOptions::default())
     }

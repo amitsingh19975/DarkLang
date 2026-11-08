@@ -28,10 +28,49 @@ mod cst_parser;
 mod dump;
 pub(crate) mod instantiate;
 
+mod mlir;
+
 #[derive(Debug, Default)]
 pub struct FuncDialect;
 
+mod vm;
+
 impl IrDialect for FuncDialect {
+    fn vm_exec(&self, frame: &mut crate::vm::VmFrame<'_>, op: crate::parser::ir::ids::OpId) -> Result<Option<crate::vm::Flow>, String> {
+        vm::exec(frame, op)
+    }
+
+    fn mlir_op_attrs(
+        &self,
+        ctx: &crate::parser::ir::context::Context,
+        module: &crate::parser::ir::module::Module,
+        op: crate::parser::ir::ids::OpId,
+        attrs: &mut crate::parser::ir::mlir::MlirAttrs,
+    ) -> Result<(), String> {
+        mlir::attrs(ctx, module, op, attrs);
+        Ok(())
+    }
+
+    fn mlir_ops(&self) -> &'static [&'static str] {
+        self.valid_ops()
+    }
+
+    fn mlir_convert(
+        &self,
+        ctx: &crate::parser::ir::context::Context,
+        module: &crate::parser::ir::module::Module,
+        op: crate::parser::ir::ids::OpId,
+        emit: &mut crate::parser::ir::mlir::MlirEmit,
+    ) -> Result<bool, String> {
+        mlir::convert(ctx, module, op, emit)
+    }
+
+    fn mlir_region_count(&self, _ctx: &crate::parser::ir::context::Context, module: &crate::parser::ir::module::Module, op: crate::parser::ir::ids::OpId) -> usize {
+        // a declaration has an empty body in MLIR
+        let regions = module.op(op).regions.len();
+        if module.get_string(module.op(op).name) == "func.func" { regions.max(1) } else { regions }
+    }
+
     fn name(&self) -> &'static str {
         "func"
     }

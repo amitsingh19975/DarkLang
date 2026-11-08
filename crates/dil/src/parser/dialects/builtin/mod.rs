@@ -17,6 +17,10 @@ mod cst_parser;
 pub struct BuiltinDialect;
 
 impl IrDialect for BuiltinDialect {
+    fn mlir_ops(&self) -> &'static [&'static str] {
+        &["builtin.module", "builtin.unrealized_conversion_cast"]
+    }
+
     fn name(&self) -> &'static str {
         "builtin"
     }

@@ -50,6 +50,8 @@ mod specs;
 
 pub(crate) use lower::{descriptor_type, lower_ptr_bridges, unranked_descriptor_type};
 
+mod mlir;
+
 #[derive(Debug, Default)]
 pub struct MemrefDialect;
 
@@ -88,7 +90,54 @@ pub(crate) const OPS: &[&str] = &[
     "memref.extract_aligned_pointer_as_index",
 ];
 
+/// The ops of `memref` that MLIR has: all but the three that are ours (the bridges to structs and descriptors).
+const MLIR_OPS: &[&str] = &[
+    "memref.alloc",
+    "memref.alloca",
+    "memref.dealloc",
+    "memref.load",
+    "memref.store",
+    "memref.dim",
+    "memref.cast",
+    "memref.copy",
+    "memref.subview",
+    "memref.leak",
+    "memref.rank",
+    "memref.atomic_rmw",
+    "memref.realloc",
+    "memref.global",
+    "memref.get_global",
+    "memref.collapse_shape",
+    "memref.expand_shape",
+    "memref.transpose",
+    "memref.reshape",
+    "memref.reinterpret_cast",
+    "memref.view",
+    "memref.assume_alignment",
+    "memref.prefetch",
+    "memref.dma_start",
+    "memref.dma_wait",
+    "memref.generic_atomic_rmw",
+    "memref.atomic_yield",
+    "memref.extract_strided_metadata",
+    "memref.extract_aligned_pointer_as_index",
+];
+
 impl IrDialect for MemrefDialect {
+    fn mlir_op_attrs(
+        &self,
+        ctx: &crate::parser::ir::context::Context,
+        module: &crate::parser::ir::module::Module,
+        op: crate::parser::ir::ids::OpId,
+        attrs: &mut crate::parser::ir::mlir::MlirAttrs,
+    ) -> Result<(), String> {
+        mlir::attrs(ctx, module, op, attrs)
+    }
+
+    fn mlir_ops(&self) -> &'static [&'static str] {
+        MLIR_OPS
+    }
+
     fn name(&self) -> &'static str {
         "memref"
     }

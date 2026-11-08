@@ -13,6 +13,7 @@ mod elab;
 mod expr;
 mod lower;
 mod map;
+mod mlir;
 mod more;
 mod ops;
 mod rest;
@@ -27,11 +28,27 @@ pub use store::AffineStore;
 
 /// The kind of payload a `#affine.map` attribute carries (the other is a set).
 pub const MAP_KIND: u32 = convert::MAP;
+/// The kind of payload of a `#affine.set` attribute.
+pub const SET_KIND: u32 = convert::SET;
 
 #[derive(Debug, Default)]
 pub struct AffineDialect;
 
 impl IrDialect for AffineDialect {
+    fn mlir_op_attrs(
+        &self,
+        ctx: &crate::parser::ir::context::Context,
+        module: &crate::parser::ir::module::Module,
+        op: crate::parser::ir::ids::OpId,
+        attrs: &mut crate::parser::ir::mlir::MlirAttrs,
+    ) -> Result<(), String> {
+        mlir::attrs(ctx, module, op, attrs)
+    }
+
+    fn mlir_ops(&self) -> &'static [&'static str] {
+        self.valid_ops()
+    }
+
     fn name(&self) -> &'static str {
         "affine"
     }

@@ -54,11 +54,8 @@ be of a dialect a backend takes (`arith`, `cf`, `func`, `ptr`, `ub`, `math`, `ve
 plus the descriptor bridges), else `E161` names it, which is how a missing lowering shows up (generic functions are
 templates and are not looked at).
 
-`--optimize` adds `purity`, `licm` (before the loops become blocks), `inline` (after) and `gvn` (once lowered):
-
-```text
-affine-loop-fusion, affine-loop-interchange, affine-loop-tile, affine-loop-unroll, purity, licm, lower-control, inline, lower-packed, lower-unions, simplify-cfg, promote-allocs, split-slots, mem2reg, lower, convert-memref-types, sroa, strip-ownership, simplify, gvn, simplify-cfg, symbol-dce, verify-structure, verify-types, verify-lowered
-```
+Optimizing is left to the backend (MLIR). The optimizing passes (`affine-loop-*`, `purity`, `licm`, `inline`, `gvn`) stay registered by name
+for a pipeline written with `--pipeline`, but no standard pipeline runs them.
 
 A dialect takes part by naming what it lowers to (`IrDialect::lowers_to`, the preferred first; none
 means its ops are what a backend takes) and giving the rewrites (`lowering_patterns(to, patterns)`).

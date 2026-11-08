@@ -143,12 +143,11 @@ def _table_features(family: str) -> set[str]:
     )
     if not m:
         return set()
-    names = json.loads("[" + m.group(1) + "]")
+    names = json.loads("[" + m.group(1).rstrip().rstrip(",") + "]")
     used: set[int] = set()
-    for line in m.group(2).splitlines():
-        row = re.match(r'\s*\(".*?", &\[(.*?)\]\),', line)
-        if row and row.group(1).strip():
-            used.update(int(i) for i in row.group(1).split(","))
+    # a row is `("core", &[index, ...])`, on one line or (as rustfmt writes it) several
+    for row in re.findall(r'\(\s*"[^"]*",\s*&\[([^\]]*)\]', m.group(2)):
+        used.update(int(i) for i in re.findall(r"\d+", row))
     # `thumb-mode`, `micromips` style switches: a mode the code is assembled in, not a capability
     return {names[i] for i in used if not names[i].endswith("-mode")}
 

@@ -8,6 +8,7 @@
 //! %o = layout.offset_of b : struct<a: i8, b: i32>       where a field starts
 //! %l = layout.cache_line                                  the target's cache line, in bytes
 //! %p = layout.cache_pad                                   how far apart threads keep their data (a line, or two)
+//! %c = layout.cache_size {level = 1}                      the bytes of that level of the data cache (0 if there is none)
 //! ```
 //!
 //! The `layout` ops fold to constants once the type is concrete (`simplify`): a generic parameter has
@@ -63,7 +64,7 @@ pub(super) fn parse(p: &mut Parser, name: &str) -> CstParserResult {
             p.colon_type();
         }
         // layout.cache_line      layout.cache_pad
-        "layout.cache_line" | "layout.cache_pad" => {
+        "layout.cache_line" | "layout.cache_pad" | "layout.cache_size" => {
             p.opt_attr_dict();
         }
         "layout.offset_of" => {
@@ -99,7 +100,7 @@ pub(super) fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> ConvertResult {
             let tys: Vec<TypeId> = fields.iter().map(|f: &Field| f.ty).collect();
             cx.results(&tys);
         }
-        "layout.cache_line" | "layout.cache_pad" => {
+        "layout.cache_line" | "layout.cache_pad" | "layout.cache_size" => {
             attrs(cx);
             cx.results(&[index]);
         }
@@ -152,7 +153,7 @@ pub(super) fn dump(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) 
             w.write_str(" : ")?;
             w.write_type(ctx, module, operand_ty(0))
         })(),
-        "layout.cache_line" | "layout.cache_pad" if n == 0 => (|| {
+        "layout.cache_line" | "layout.cache_pad" | "layout.cache_size" if n == 0 => (|| {
             w.write_str(name)?;
             w.write_extra_attrs(ctx, module, op.attrs, &[], " ")
         })(),
@@ -187,6 +188,18 @@ pub(crate) fn add_layout_patterns(patterns: &mut crate::parser::rewrite::Pattern
         ir::{layout, loc::TokenSpanIndex},
         rewrite::OpSpec,
     };
+    // the size in bytes of cache level `{level = N}` of the target (0 when it has no such level)
+    patterns.on("layout.cache_size").named("fold-cache-size").run(|rw, op| {
+        let level = rw.m().int_attr(op, "level").and_then(|n| n.to_u64())?;
+        let size = rw.module().target.cache_levels().iter().find(|l| u64::from(l.level) == level).map_or(0, |l| l.size) as i128;
+        let index = rw.ctx().intern_type(Type::Index);
+        let id = rw.module().intern_int(size);
+        let inner = rw.ctx().intern_attr(AttrValue::Int(id, TokenSpanIndex::INVALID));
+        let typed = rw.ctx().intern_attr(AttrValue::Typed { value: inner, ty: index, span: TokenSpanIndex::INVALID });
+        let made = rw.create_before(op, OpSpec::new("arith.constant").result(index).attr("value", typed));
+        let c = rw.results(made)[0];
+        rw.replace(op, &[c])
+    });
     // the target's cache line, and how far apart threads should keep their data
     for (op_name, padded) in [("layout.cache_line", false), ("layout.cache_pad", true)] {
         patterns.on(op_name).named("fold-cache-line").run(move |rw, op| {
@@ -352,5 +365,24 @@ mod tests {
             crate::parser::ir::dumper::Writer::new(&mut text).write_module(&c.ctx, &c.module).expect("prints");
             assert!(!text.contains("layout.") && text.contains(&format!("arith.constant {line} : index")) && text.contains(&format!("arith.constant {pad} : index")), "{target}: {text}");
         }
+    }
+
+    #[test]
+    fn the_size_of_a_cache_level_is_the_targets() {
+        let src = "func.func @f() -> (index, index, index) {\n %a = layout.cache_size {level = 1}\n %b = layout.cache_size {level = 3}\n %c = layout.cache_size {level = 9}\n func.return %a, %b, %c : index, index, index\n}";
+        let mut c = run(src);
+        assert!(!c.has_error, "{}", c.diagnostics);
+        c.module.target = "x86_64-unknown-linux-gnu".parse().unwrap();
+        let capture = StringConsumer::new();
+        let consumer: Arc<dyn Consumer> = capture.clone();
+        let codes = dark_lang_diagnostics::code_registry();
+        let mut registry = PassRegistry::new();
+        register_standard(&mut registry);
+        let mut manager = PassManager::new();
+        manager.set_pipeline(Pipeline::parse("simplify", &registry).unwrap());
+        manager.run(&c.ctx, &mut c.module, &consumer, &codes).expect("folds");
+        let mut text = String::new();
+        crate::parser::ir::dumper::Writer::new(&mut text).write_module(&c.ctx, &c.module).expect("prints");
+        assert!(!text.contains("layout.") && text.contains("arith.constant 32768 : index") && text.contains("arith.constant 8388608 : index") && text.contains("arith.constant 0 : index"), "{text}");
     }
 }

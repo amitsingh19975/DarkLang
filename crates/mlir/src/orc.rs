@@ -1,0 +1,414 @@
+//! LLVM's ORCv2 `LLJIT`, used directly through `llvm-sys`.
+//!
+//! A module in the `llvm` dialect is translated by MLIR to LLVM IR in an LLVM context of its own, optimized with LLVM's
+//! pass pipeline, and added to the JIT, which compiles a function when it is first looked up. Each call of [`OrcJit::add_module`]
+//! owns its context, so modules can be translated and added from a background thread while others are looked up and
+//! run: the `LLJIT` itself is thread safe.
+
+use std::ffi::{CStr, CString, c_char};
+
+use llvm_sys::{
+    core::{LLVMContextCreate, LLVMContextDispose, LLVMDisposeMessage, LLVMDisposeModule, LLVMSetDataLayout, LLVMSetTarget},
+    error::{LLVMDisposeErrorMessage, LLVMErrorRef, LLVMGetErrorMessage},
+    orc2::{
+        LLVMOrcCreateDynamicLibrarySearchGeneratorForProcess, LLVMOrcCreateNewThreadSafeContextFromLLVMContext, LLVMOrcCreateNewThreadSafeModule,
+        LLVMJITEvaluatedSymbol, LLVMJITSymbolFlags, LLVMOrcAbsoluteSymbols, LLVMOrcCSymbolMapPair, LLVMOrcCreateStaticLibrarySearchGeneratorForPath, LLVMOrcDefinitionGeneratorRef,
+        LLVMOrcDisposeMaterializationUnit, LLVMOrcJITDylibDefine, LLVMOrcDisposeThreadSafeContext, LLVMOrcDisposeThreadSafeModule, LLVMOrcJITDylibAddGenerator,
+        lljit::{
+            LLVMOrcCreateLLJIT, LLVMOrcDisposeLLJIT, LLVMOrcLLJITAddLLVMIRModule, LLVMOrcLLJITGetDataLayoutStr, LLVMOrcLLJITGetGlobalPrefix,
+            LLVMOrcLLJITGetMainJITDylib, LLVMOrcLLJITGetObjLinkingLayer, LLVMOrcLLJITGetTripleString, LLVMOrcLLJITLookup, LLVMOrcLLJITMangleAndIntern, LLVMOrcLLJITRef,
+        },
+    },
+    prelude::{LLVMContextRef, LLVMModuleRef},
+    target::{LLVM_InitializeNativeAsmParser, LLVM_InitializeNativeAsmPrinter, LLVM_InitializeNativeTarget},
+    target_machine::{
+        LLVMCodeGenOptLevel, LLVMCodeModel, LLVMCreateTargetMachine, LLVMDisposeTargetMachine, LLVMGetHostCPUFeatures, LLVMGetHostCPUName, LLVMGetTargetFromTriple,
+        LLVMRelocMode, LLVMTargetMachineRef,
+    },
+    transforms::pass_builder::{LLVMCreatePassBuilderOptions, LLVMDisposePassBuilderOptions, LLVMRunPasses},
+};
+use melior::ir::Module;
+
+/// What the modes and purity of a function say, read off the lowered module: LLVM's attributes for its parameters and for the function.
+struct Facts {
+    name: String,
+    /// `(argument, hints)`: the position in LLVM's argument list and the hints (`llvm.noalias`, ...) of the pointer there.
+    pointers: Vec<(u32, Vec<String>)>,
+    /// `memory(...)`: `0` none, `1` reads through its arguments.
+    memory: Option<u64>,
+}
+
+fn facts_of(module: &Module) -> Vec<Facts> {
+    use melior::ir::{
+        BlockLike,
+        attribute::{ArrayAttribute, IntegerAttribute, StringAttribute},
+        operation::OperationLike,
+    };
+    let mut out = Vec::new();
+    let body = module.body();
+    let mut op = body.first_operation();
+    while let Some(f) = op {
+        op = f.next_in_block();
+        if f.name().as_string_ref().as_str() != Ok("llvm.func") {
+            continue;
+        }
+        let Some(name) = f.attribute("sym_name").ok().and_then(|a| StringAttribute::try_from(a).ok()).map(|s| s.value().to_owned()) else { continue };
+        let memory = f.attribute("dark.memory").ok().and_then(|a| IntegerAttribute::try_from(a).ok()).and_then(|a| u64::try_from(a.value()).ok());
+        let mut pointers = Vec::new();
+        if let Some(list) = f.attribute("dark.pointer_hints").ok().and_then(|a| ArrayAttribute::try_from(a).ok()) {
+            for i in 0..list.len() {
+                let Some(entry) = list.element(i).ok().and_then(|e| ArrayAttribute::try_from(e).ok()) else { continue };
+                let Some(argument) = entry.element(0).ok().and_then(|e| IntegerAttribute::try_from(e).ok()).and_then(|a| u32::try_from(a.value()).ok()) else { continue };
+                let hints = (1..entry.len()).filter_map(|j| entry.element(j).ok().and_then(|e| StringAttribute::try_from(e).ok()).map(|s| s.value().to_owned())).collect();
+                pointers.push((argument, hints));
+            }
+        }
+        if memory.is_some() || !pointers.is_empty() {
+            out.push(Facts { name, pointers, memory });
+        }
+    }
+    out
+}
+
+/// Puts the facts on the LLVM functions. MLIR drops the attributes of a memref parameter when it expands the descriptor and has no
+/// constructor for `memory(...)`, so they are put on the LLVM function here.
+unsafe fn apply_facts(context: LLVMContextRef, ir: LLVMModuleRef, facts: &[Facts]) {
+    use llvm_sys::core::{LLVMAddAttributeAtIndex, LLVMCreateEnumAttribute, LLVMGetEnumAttributeKindForName, LLVMGetNamedFunction};
+    let enumeration = |name: &str, value: u64| {
+        // SAFETY: `name` is valid for the length given
+        let kind = unsafe { LLVMGetEnumAttributeKindForName(name.as_ptr() as *const c_char, name.len()) };
+        (kind != 0).then(|| unsafe { LLVMCreateEnumAttribute(context, kind, value) })
+    };
+    for fact in facts {
+        let Ok(name) = CString::new(fact.name.as_str()) else { continue };
+        let function = unsafe { LLVMGetNamedFunction(ir, name.as_ptr()) };
+        if function.is_null() {
+            continue;
+        }
+        for (argument, hints) in &fact.pointers {
+            for hint in hints {
+                // LLVM 22 spells `nocapture` as `captures(none)`
+                let attribute = match hint.as_str() {
+                    "llvm.noalias" => enumeration("noalias", 0),
+                    "llvm.readonly" => enumeration("readonly", 0),
+                    "llvm.writeonly" => enumeration("writeonly", 0),
+                    "llvm.nocapture" => enumeration("captures", 0).or_else(|| enumeration("nocapture", 0)),
+                    "llvm.nonnull" => enumeration("nonnull", 0),
+                    "llvm.noundef" => enumeration("noundef", 0),
+                    _ => None,
+                };
+                if let Some(attribute) = attribute {
+                    unsafe { LLVMAddAttributeAtIndex(function, argument + 1, attribute) };
+                }
+            }
+        }
+        if let Some(effects) = fact.memory {
+            if let Some(attribute) = enumeration("memory", effects) {
+                unsafe { LLVMAddAttributeAtIndex(function, llvm_sys::LLVMAttributeFunctionIndex, attribute) };
+            }
+        }
+    }
+}
+
+/// Translates `module` (in the `llvm` dialect) to LLVM IR in a context of its own, with the facts of its functions on them.
+fn translate(module: &Module) -> Result<(LLVMContextRef, LLVMModuleRef), String> {
+    unsafe {
+        let context: LLVMContextRef = LLVMContextCreate();
+        let ir: LLVMModuleRef = mlir_sys::mlirTranslateModuleToLLVMIR(module.as_operation().to_raw(), context as _) as LLVMModuleRef;
+        if ir.is_null() {
+            LLVMContextDispose(context);
+            return Err("MLIR could not translate the module to LLVM IR (is every op in the llvm dialect?)".into());
+        }
+        apply_facts(context, ir, &facts_of(module));
+        Ok((context, ir))
+    }
+}
+
+/// The LLVM IR a module in the `llvm` dialect translates to, as text (what the JIT compiles).
+pub fn llvm_ir(module: &Module) -> Result<String, String> {
+    let (context, ir) = translate(module)?;
+    unsafe {
+        let text = llvm_sys::core::LLVMPrintModuleToString(ir);
+        let out = CStr::from_ptr(text).to_string_lossy().into_owned();
+        LLVMDisposeMessage(text);
+        LLVMDisposeModule(ir);
+        LLVMContextDispose(context);
+        Ok(out)
+    }
+}
+
+unsafe extern "C" {
+    // `shim/lljit.cpp`: what LLVM's C API lacks. Errors are malloc'd messages (null on success).
+    fn dark_lljit_create(orc_rt: *const c_char, out: *mut *mut std::ffi::c_void) -> *mut c_char;
+    fn dark_lljit_initialize(jit: *mut std::ffi::c_void) -> *mut c_char;
+    fn dark_lljit_deinitialize(jit: *mut std::ffi::c_void) -> *mut c_char;
+    fn free(p: *mut std::ffi::c_void);
+}
+
+fn shim_message(error: *mut c_char) -> String {
+    // SAFETY: the shim returns a malloc'd NUL-terminated string
+    unsafe {
+        let text = CStr::from_ptr(error).to_string_lossy().into_owned();
+        free(error as *mut _);
+        text
+    }
+}
+
+/// The ORC runtime archive the platform needs: `DARK_ORC_RT`, or the one in the LLVM install's clang resource directory.
+pub fn find_orc_runtime() -> Option<String> {
+    if let Ok(path) = std::env::var("DARK_ORC_RT") {
+        return Some(path);
+    }
+    let prefix = std::env::var("LLVM_SYS_221_PREFIX").unwrap_or_else(|_| "/opt/homebrew/opt/llvm".into());
+    // <prefix>/lib/clang/<version>/lib/<os>/<archive>
+    for version in std::fs::read_dir(format!("{prefix}/lib/clang")).ok()?.flatten() {
+        let libs = version.path().join("lib");
+        for os in std::fs::read_dir(&libs).ok()?.flatten() {
+            for file in std::fs::read_dir(os.path()).ok()?.flatten() {
+                let name = file.file_name().to_string_lossy().into_owned();
+                if name.contains("orc") && name.ends_with(".a") && !name.contains("iossim") {
+                    return Some(file.path().to_string_lossy().into_owned());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// An ORCv2 `LLJIT` for the host.
+pub struct OrcJit {
+    jit: LLVMOrcLLJITRef,
+    machine: LLVMTargetMachineRef,
+    triple: CString,
+    layout: CString,
+    /// The runtime symbols already defined (a symbol is defined once).
+    published: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// Whether it was made with a platform (initializers can run).
+    platform: bool,
+}
+
+// SAFETY: the C API of `LLJIT` is thread safe (the execution session is internally locked); the target machine is only read.
+unsafe impl Send for OrcJit {}
+unsafe impl Sync for OrcJit {}
+
+fn message(error: LLVMErrorRef) -> String {
+    unsafe {
+        let text = LLVMGetErrorMessage(error);
+        let out = CStr::from_ptr(text).to_string_lossy().into_owned();
+        LLVMDisposeErrorMessage(text);
+        out
+    }
+}
+
+impl OrcJit {
+    /// A JIT for the host, which resolves the symbols of the running process (libc and the like) too.
+    pub fn new() -> Result<OrcJit, String> {
+        OrcJit::create(None)
+    }
+
+    /// A JIT with a platform (the ORC runtime), so the initializers of what it loads (static constructors of archives, `llvm.global_ctors`)
+    /// can run ([`OrcJit::initialize`]). Needs the ORC runtime archive of the LLVM install ([`find_orc_runtime`]).
+    pub fn with_platform() -> Result<OrcJit, String> {
+        let runtime = find_orc_runtime().ok_or("no ORC runtime archive found (set DARK_ORC_RT to liborc_rt*.a / libclang_rt.orc*.a)")?;
+        OrcJit::create(Some(runtime))
+    }
+
+    fn create(platform: Option<String>) -> Result<OrcJit, String> {
+        unsafe {
+            // the asm parser is what assembles `llvm.inline_asm`
+            if LLVM_InitializeNativeTarget() != 0 || LLVM_InitializeNativeAsmPrinter() != 0 || LLVM_InitializeNativeAsmParser() != 0 {
+                return Err("LLVM has no code generator for this machine".into());
+            }
+            let mut jit: LLVMOrcLLJITRef = std::ptr::null_mut();
+            match &platform {
+                None => {
+                    let error = LLVMOrcCreateLLJIT(&mut jit, std::ptr::null_mut());
+                    if !error.is_null() {
+                        return Err(message(error));
+                    }
+                }
+                Some(runtime) => {
+                    let runtime = CString::new(runtime.as_str()).map_err(|_| "a path with a NUL".to_owned())?;
+                    let mut out: *mut std::ffi::c_void = std::ptr::null_mut();
+                    let error = dark_lljit_create(runtime.as_ptr(), &mut out);
+                    if !error.is_null() {
+                        return Err(shim_message(error));
+                    }
+                    jit = out as LLVMOrcLLJITRef;
+                }
+            }
+            let triple = CStr::from_ptr(LLVMOrcLLJITGetTripleString(jit)).to_owned();
+            let layout = CStr::from_ptr(LLVMOrcLLJITGetDataLayoutStr(jit)).to_owned();
+
+            let mut generator: LLVMOrcDefinitionGeneratorRef = std::ptr::null_mut();
+            let error = LLVMOrcCreateDynamicLibrarySearchGeneratorForProcess(&mut generator, LLVMOrcLLJITGetGlobalPrefix(jit), None, std::ptr::null_mut());
+            if !error.is_null() {
+                return Err(message(error));
+            }
+            LLVMOrcJITDylibAddGenerator(LLVMOrcLLJITGetMainJITDylib(jit), generator);
+
+            let mut target = std::ptr::null_mut();
+            let mut failure: *mut c_char = std::ptr::null_mut();
+            if LLVMGetTargetFromTriple(triple.as_ptr(), &mut target, &mut failure) != 0 {
+                let why = CStr::from_ptr(failure).to_string_lossy().into_owned();
+                LLVMDisposeMessage(failure);
+                return Err(why);
+            }
+            let cpu = LLVMGetHostCPUName();
+            let features = LLVMGetHostCPUFeatures();
+            let machine = LLVMCreateTargetMachine(
+                target,
+                triple.as_ptr(),
+                cpu,
+                features,
+                LLVMCodeGenOptLevel::LLVMCodeGenLevelDefault,
+                LLVMRelocMode::LLVMRelocDefault,
+                LLVMCodeModel::LLVMCodeModelJITDefault,
+            );
+            LLVMDisposeMessage(cpu);
+            LLVMDisposeMessage(features);
+            Ok(OrcJit { jit, machine, triple, layout, published: Default::default(), platform: platform.is_some() })
+        }
+    }
+
+    /// Translates `module` (in the `llvm` dialect) to LLVM IR, optimizes it with `default<O{level}>` (0 to 3), and adds it.
+    /// A function is compiled when it is first looked up.
+    pub fn add_module(&self, module: &Module, level: u8) -> Result<(), String> {
+        unsafe {
+            let (context, ir) = translate(module)?;
+            LLVMSetTarget(ir, self.triple.as_ptr());
+            LLVMSetDataLayout(ir, self.layout.as_ptr());
+
+            let passes = CString::new(format!("default<O{}>", level.min(3))).expect("no nul");
+            let options = LLVMCreatePassBuilderOptions();
+            let error = LLVMRunPasses(ir, passes.as_ptr(), self.machine, options);
+            LLVMDisposePassBuilderOptions(options);
+            if !error.is_null() {
+                LLVMDisposeModule(ir);
+                LLVMContextDispose(context);
+                return Err(message(error));
+            }
+
+            // the thread safe context owns the LLVM context from here
+            let shared = LLVMOrcCreateNewThreadSafeContextFromLLVMContext(context);
+            let tsm = LLVMOrcCreateNewThreadSafeModule(ir, shared);
+            LLVMOrcDisposeThreadSafeContext(shared);
+            let error = LLVMOrcLLJITAddLLVMIRModule(self.jit, LLVMOrcLLJITGetMainJITDylib(self.jit), tsm);
+            if !error.is_null() {
+                LLVMOrcDisposeThreadSafeModule(tsm);
+                return Err(message(error));
+            }
+            Ok(())
+        }
+    }
+
+    /// Makes the symbols of the shared runtime (data by name, function entry cells as `name$entry`) resolvable by the code
+    /// this JIT compiles: they are defined as absolute addresses, so nothing is copied and the VM and the JIT see the same
+    /// bytes and the same cells. Call it before adding a module that refers to symbols added since the last call; symbols
+    /// already published are skipped. Returns how many were defined now.
+    pub fn publish(&self, runtime: &dark_lang_common::runtime::Runtime) -> Result<usize, String> {
+        let mut done = self.published.lock().map_err(|_| "poisoned".to_owned())?;
+        let fresh: Vec<_> = runtime.exports().into_iter().filter(|e| !done.contains(&e.name)).collect();
+        if fresh.is_empty() {
+            return Ok(0);
+        }
+        let mut pairs = Vec::with_capacity(fresh.len());
+        for export in &fresh {
+            let name = CString::new(export.name.as_str()).map_err(|_| "a name with a NUL".to_owned())?;
+            // interning gives the pool entry the unit takes over
+            let entry = unsafe { LLVMOrcLLJITMangleAndIntern(self.jit, name.as_ptr()) };
+            pairs.push(LLVMOrcCSymbolMapPair {
+                Name: entry,
+                Sym: LLVMJITEvaluatedSymbol { Address: export.address as u64, Flags: LLVMJITSymbolFlags { GenericFlags: 1, TargetFlags: 0 } },
+            });
+        }
+        unsafe {
+            let unit = LLVMOrcAbsoluteSymbols(pairs.as_mut_ptr(), pairs.len());
+            let error = LLVMOrcJITDylibDefine(LLVMOrcLLJITGetMainJITDylib(self.jit), unit);
+            if !error.is_null() {
+                LLVMOrcDisposeMaterializationUnit(unit);
+                return Err(message(error));
+            }
+        }
+        done.extend(fresh.iter().map(|e| e.name.clone()));
+        Ok(fresh.len())
+    }
+
+    /// Runs the initializers (static constructors, `__attribute__((constructor))`) of what has been loaded since the last call. Only a JIT made
+    /// by [`OrcJit::with_platform`] has them to run; on another this does nothing.
+    pub fn initialize(&self) -> Result<(), String> {
+        if !self.platform {
+            return Ok(());
+        }
+        let error = unsafe { dark_lljit_initialize(self.jit as *mut _) };
+        if error.is_null() { Ok(()) } else { Err(shim_message(error)) }
+    }
+
+    /// Whether this JIT runs initializers.
+    pub fn has_platform(&self) -> bool {
+        self.platform
+    }
+
+    /// Makes the symbols of a static archive (or object file) resolvable: ORC's JIT linker loads the members a symbol needs when it is looked up,
+    /// and resolves their undefined symbols against the process and the code already added. Once per path.
+    pub fn add_archive(&self, path: &str) -> Result<(), String> {
+        let mut done = self.published.lock().map_err(|_| "poisoned".to_owned())?;
+        let key = format!("\0archive:{path}");
+        if done.contains(&key) {
+            return Ok(());
+        }
+        let file = CString::new(path).map_err(|_| "a path with a NUL".to_owned())?;
+        unsafe {
+            let mut generator: LLVMOrcDefinitionGeneratorRef = std::ptr::null_mut();
+            let error = LLVMOrcCreateStaticLibrarySearchGeneratorForPath(&mut generator, LLVMOrcLLJITGetObjLinkingLayer(self.jit), file.as_ptr());
+            if !error.is_null() {
+                return Err(format!("{path}: {}", message(error)));
+            }
+            LLVMOrcJITDylibAddGenerator(LLVMOrcLLJITGetMainJITDylib(self.jit), generator);
+        }
+        done.insert(key);
+        Ok(())
+    }
+
+    /// The address of a function (compiling it now if it has not been), or why not.
+    pub fn lookup(&self, name: &str) -> Result<usize, String> {
+        let name = CString::new(name).map_err(|_| "a name with a NUL".to_owned())?;
+        let mut address = 0u64;
+        let error = unsafe { LLVMOrcLLJITLookup(self.jit, &mut address, name.as_ptr()) };
+        if error.is_null() { Ok(address as usize) } else { Err(message(error)) }
+    }
+}
+
+impl Drop for OrcJit {
+    fn drop(&mut self) {
+        unsafe {
+            if self.platform {
+                let error = dark_lljit_deinitialize(self.jit as *mut _);
+                if !error.is_null() {
+                    let _ = shim_message(error);
+                }
+            }
+            LLVMDisposeTargetMachine(self.machine);
+            let error = LLVMOrcDisposeLLJIT(self.jit);
+            if !error.is_null() {
+                let _ = message(error);
+            }
+        }
+    }
+}
+
+/// The VM's linker for static archives: ORC (see [`OrcJit::add_archive`]). Share the JIT with the tiering thread and the code it compiles can
+/// call the archive's functions directly.
+pub struct ArchiveLoader {
+    pub jit: std::sync::Arc<OrcJit>,
+}
+
+impl dark_lang_dil::vm::library::ObjectLoader for ArchiveLoader {
+    fn load(&self, path: &str, symbol: &str) -> Result<usize, String> {
+        self.jit.add_archive(path)?;
+        let address = self.jit.lookup(symbol).map_err(|e| format!("{path}: {e}"))?;
+        // the member that defines the symbol is loaded now: run its static constructors (and those of the members it pulled in)
+        self.jit.initialize().map_err(|e| format!("{path}: initializers: {e}"))?;
+        Ok(address)
+    }
+}
