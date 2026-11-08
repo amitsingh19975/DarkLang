@@ -70,10 +70,10 @@ than a chain of dialects is long (two dialects that lower into each other never 
 size0.., stride0..>` (it depends on the rank only, so `memref.cast` changes nothing). The ops that
 read or make a memref work on the fields: `memref.load` and `store` become `struct.extract`s of the
 aligned address and the strides (a static stride is a constant), `ptr.offset`, and `ptr.load` /
-`ptr.store`; `alloc` is `func.call @alloc(bytes) : (index) -> ptr` and a `struct.make`; `alloca`
+`ptr.store`; `alloc` is `func.call @malloc(bytes) : (index) -> ptr` and a `struct.make`; `alloca`
 is `ptr.alloca` and a `struct.make`; `dealloc` calls `@free` with the `alloc` field; `copy` calls
 `@memcpy`; `dim` is a constant or the size field; `ptr.from_memref` / `ptr.to_memref` read or
-build the descriptor. The program declares `@alloc`, `@free` and `@memcpy` (`func.func private`):
+build the descriptor. The program declares `@malloc`, `@free` and `@memcpy` (`func.func private`):
 which allocator backs a memref is its choice, not the IR's. `memref.descriptor` and
 `memref.from_descriptor` (MLIR's unrealized casts) join the old and new sides while the ops are
 rewritten; `convert-memref-types` then retypes every `memref` value, argument, signature and type

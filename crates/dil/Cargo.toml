@@ -24,6 +24,7 @@ dashmap.workspace = true
 rayon.workspace = true
 libffi = "5.2.0"
 libc.workspace = true
+libmimalloc-sys = "0.1"
 termcolor = "1.4.1"
 
 [dev-dependencies]

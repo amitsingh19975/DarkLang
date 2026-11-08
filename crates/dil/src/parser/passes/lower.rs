@@ -243,7 +243,7 @@ mod tests {
           %a = arith.addi %acc, %i : index\n scf.yield %a : index\n }\n\
         func.return %s : index\n}";
 
-    const PRELUDE: &str = "func.func private @alloc(index) -> ptr\nfunc.func private @free(ptr)\nfunc.func private @memcpy(ptr, ptr, index)\nfunc.func private @realloc(ptr, index) -> ptr\n";
+    const PRELUDE: &str = "func.func private @malloc(index) -> ptr\nfunc.func private @free(ptr)\nfunc.func private @memcpy(ptr, ptr, index)\nfunc.func private @realloc(ptr, index) -> ptr\n";
 
     #[test]
     fn a_global_is_static_bytes_and_an_atomic_update_is_one_on_the_address() {
@@ -775,7 +775,7 @@ mod tests {
         assert_eq!(text.matches("arith.cmpi slt").count(), 2, "{text}");
     }
 
-    const RUNTIME: &str = "func.func private @alloc(index) -> ptr\nfunc.func private @free(ptr)\nfunc.func private @memcpy(ptr, ptr, index)\n";
+    const RUNTIME: &str = "func.func private @malloc(index) -> ptr\nfunc.func private @free(ptr)\nfunc.func private @memcpy(ptr, ptr, index)\n";
     const FULL: &str = "lower, convert-memref-types, verify-structure, verify-types";
 
     #[test]
@@ -814,7 +814,7 @@ mod tests {
         let (text, report, ok) = lowered(&src, FULL);
         assert!(ok, "{report}\n{text}");
         assert!(!text.contains("memref.alloc") && !text.contains("memref.dealloc") && !text.contains("memref.copy"), "{text}");
-        for callee in ["@alloc(", "@memcpy(", "@free("] {
+        for callee in ["@malloc(", "@memcpy(", "@free("] {
             assert!(text.contains(&format!("func.call {callee}")), "{callee}: {text}");
         }
         assert!(text.contains("struct.make") && !text.contains("memref."), "{text}");
@@ -858,7 +858,7 @@ mod tests {
         let (text, report, ok) = lowered(&src, "lower, convert-memref-types, simplify, verify-structure, verify-types");
         assert!(ok, "{report}\n{text}");
         assert!(!text.contains("memref") && !text.contains("struct."), "{text}");
-        assert!(text.contains("@alloc") && text.contains("@free"), "{text}");
+        assert!(text.contains("@malloc") && text.contains("@free"), "{text}");
     }
 
     #[test]

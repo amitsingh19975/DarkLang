@@ -14,6 +14,7 @@
 
 pub mod boxed;
 pub mod backtrace;
+pub mod heap;
 pub(crate) mod code;
 pub mod osr;
 pub mod debug;
@@ -328,6 +329,8 @@ pub(crate) enum Callable {
         stub: usize,
         /// The function ready to interpret (built the first time it runs).
         code: std::sync::OnceLock<Arc<code::FuncCode>>,
+        /// Its result is marked `own` (`attributes {res_attrs = [{own}]}`): whoever gets it must free it. For the host, [`Vm::call_owned`] takes it.
+        owns_result: bool,
     },
     Host(HostFn),
     /// A function of a dynamic library, declared in IR with `lib = "..."`: the address `dlsym` found, called with the convention `cc` names.
@@ -490,6 +493,40 @@ unsafe extern "C" fn c_entry(_cif: &libffi::low::ffi_cif, result: &mut u64, args
     }
 }
 
+#[derive(Clone, Copy)]
+enum HeapFn {
+    Malloc,
+    Free,
+    Realloc,
+    Calloc,
+    AlignedAlloc,
+    PosixMemalign,
+}
+
+struct HeapData {
+    heap: Arc<heap::Heap>,
+    which: HeapFn,
+}
+
+/// The entry of a heap function (`install_heap`): C calls it, from any thread, with C arguments.
+unsafe extern "C" fn heap_entry(_cif: &libffi::low::ffi_cif, result: &mut u64, args: *const *const std::ffi::c_void, data: &HeapData) {
+    // SAFETY: libffi gives a pointer to each argument, a word or a pointer as the cif says
+    let arg = |i: usize| unsafe { *(*args.add(i) as *const usize) };
+    let heap = &data.heap;
+    *result = match data.which {
+        HeapFn::Malloc => heap.malloc(arg(0)) as u64,
+        HeapFn::Calloc => heap.calloc(arg(0), arg(1)) as u64,
+        HeapFn::AlignedAlloc => heap.aligned_alloc(arg(0), arg(1)) as u64,
+        HeapFn::Realloc => heap.realloc(arg(0) as *mut std::ffi::c_void, arg(1)) as u64,
+        // SAFETY: the program's pointer for the result, as `posix_memalign` says
+        HeapFn::PosixMemalign => (unsafe { heap.posix_memalign(arg(0) as *mut *mut std::ffi::c_void, arg(1), arg(2)) }) as i64 as u64,
+        HeapFn::Free => {
+            heap.free(arg(0) as *mut std::ffi::c_void);
+            return;
+        }
+    };
+}
+
 struct StubData {
     vm: std::sync::Weak<Inner>,
     name: String,
@@ -519,6 +556,10 @@ unsafe extern "C" fn stub_entry(_cif: &libffi::low::ffi_cif, _result: &mut (), a
 }
 
 struct Inner {
+    /// The programs' heap (`malloc`/`free`...): every block they allocate is known; what is left at the end is reported.
+    heap: Arc<heap::Heap>,
+    /// Print the memory report when the last handle of the VM goes (see [`Vm::set_leak_report`]).
+    leak_report: std::sync::atomic::AtomicBool,
     /// What moves a loop that gets hot into native code while it runs (see [`osr`]).
     osr: RwLock<Option<Arc<dyn osr::OsrHook>>>,
     /// The signatures a program declares for host functions it calls (what native code needs to call them).
@@ -540,6 +581,19 @@ struct Inner {
 #[derive(Clone)]
 pub struct Vm {
     inner: Arc<Inner>,
+}
+
+impl Drop for Inner {
+    /// The last handle of the VM is gone: whatever the programs did not free is reported, with where it was allocated.
+    fn drop(&mut self) {
+        if !self.leak_report.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        let report = self.heap.report();
+        if !report.is_clean() {
+            eprint!("{}", report.render());
+        }
+    }
 }
 
 impl Default for Vm {
@@ -621,6 +675,13 @@ impl Vm {
 
     /// A VM over a runtime that something else shares (a JIT).
     pub fn with_runtime(runtime: Arc<Runtime>) -> Vm {
+        let vm = Vm::bare(runtime);
+        // a runtime that another VM already put its heap in keeps that one's functions
+        let _ = vm.install_heap();
+        vm
+    }
+
+    fn bare(runtime: Arc<Runtime>) -> Vm {
         Vm {
             inner: Arc::new(Inner {
                 runtime,
@@ -632,9 +693,79 @@ impl Vm {
                 debugger: RwLock::new(None),
                 host_sigs: DashMap::new(),
                 osr: RwLock::new(None),
+                heap: heap::Heap::new(),
+                leak_report: std::sync::atomic::AtomicBool::new(true),
                 debugging: std::sync::atomic::AtomicBool::new(false),
             }),
         }
+    }
+
+    /// The heap of the programs this VM runs.
+    pub fn heap(&self) -> &Arc<heap::Heap> {
+        &self.inner.heap
+    }
+
+    /// What is wrong with the programs' memory now: the blocks not freed (with the stack of where they were allocated), and the bad frees.
+    pub fn leak_report(&self) -> heap::Report {
+        self.inner.heap.report()
+    }
+
+    /// Whether the report of what was not freed is printed to stderr when the VM is dropped (it is by default, when there is something to say).
+    pub fn set_leak_report(&self, on: bool) {
+        self.inner.leak_report.store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// [`Vm::call_traced`] for a function whose result is a pointer marked `own`: the block it points at is handed to the host as an [`heap::OwnedBlock`]
+    /// (the host frees it by dropping it), and it is not a leak of the VM's. A function whose result is not `own` gives `None`: the VM keeps what it
+    /// allocated, and a pointer it returns is a view.
+    pub fn call_owned(&self, name: &str, args: &[Value]) -> Result<(Value, Option<heap::OwnedBlock>), backtrace::VmError> {
+        let value = self.call_traced(name, args)?;
+        let owns = self.inner.functions.get(name).is_some_and(|c| matches!(&**c, Callable::Ir { owns_result: true, .. }));
+        let block = match (&value, owns) {
+            (Value::Int(address), true) if *address != 0 => Some(self.adopt(*address as u64 as usize).map_err(backtrace::VmError::bare)?),
+            _ => None,
+        };
+        Ok((value, block))
+    }
+
+    /// Takes the live block at `address` (a pointer a program returned) out of the VM's accounts: it is the host's, freed when the handle is dropped.
+    pub fn adopt(&self, address: usize) -> Result<heap::OwnedBlock, String> {
+        self.inner.heap.adopt(address)
+    }
+
+    /// Makes the heap functions the programs call (`malloc`, `free`, `realloc`, `calloc`, `aligned_alloc`, `posix_memalign`): C functions of the VM's
+    /// own, that know every block. They are external functions to the interpreter and symbols of the runtime for native code.
+    fn install_heap(&self) -> Result<(), String> {
+        use ffi::Kind;
+        use libffi::middle::{Cif, Closure, Type};
+        let word = Kind::Int { bits: 64, signed: false };
+        let table: [(&str, HeapFn, Vec<Kind>, Kind); 6] = [
+            ("malloc", HeapFn::Malloc, vec![word], Kind::Ptr),
+            ("free", HeapFn::Free, vec![Kind::Ptr], Kind::Void),
+            ("realloc", HeapFn::Realloc, vec![Kind::Ptr, word], Kind::Ptr),
+            ("calloc", HeapFn::Calloc, vec![word, word], Kind::Ptr),
+            ("aligned_alloc", HeapFn::AlignedAlloc, vec![word, word], Kind::Ptr),
+            ("posix_memalign", HeapFn::PosixMemalign, vec![Kind::Ptr, word, word], Kind::Int { bits: 32, signed: true }),
+        ];
+        for (name, which, params, ret) in table {
+            let sig = Signature { params: params.clone(), ret, variadic: false, abi: None };
+            let data: &'static HeapData = Box::leak(Box::new(HeapData { heap: self.inner.heap.clone(), which }));
+            let cif = Cif::new(params.iter().map(|k| k.ffi()).collect::<Vec<_>>(), match ret {
+                Kind::Void => Type::void(),
+                other => other.ffi(),
+            });
+            let closure = Closure::try_new(cif, heap_entry, data).map_err(|e| format!("{name}: {e:?}"))?;
+            // SAFETY: the code pointer of a closure is a function with the prototype the cif describes
+            let address = unsafe { *closure.instantiate_code_ptr::<usize>() };
+            self.inner.stubs.lock().expect("not poisoned").push(Stub { _closure: closure });
+            let id = self.inner.runtime.declare_function(name)?;
+            let stub = self.make_stub(name, &sig)?;
+            self.inner.functions.insert(name.to_owned(), Arc::new(Callable::Extern { address, sig, cc: Cc::C, stub }));
+            self.inner.runtime.set_entry(id, stub, Tier::Native);
+            // native code finds them by name, ahead of the process's own
+            self.inner.runtime.export(name, address);
+        }
+        Ok(())
     }
 
     pub fn runtime(&self) -> &Arc<Runtime> {
@@ -742,6 +873,12 @@ impl Vm {
         let (ctx, mut module) = compile_front(source, name)?;
         // externals are read before lowering: nothing calls a declaration that only exists to be patched, and dead code removal would drop it
         let externs = self.externs(&ctx, &module)?;
+        // the ownership attributes are stripped by the lowering: what the host needs of them is read now
+        let owning: std::collections::HashSet<String> = module
+            .block_ops(module.module_block())
+            .filter(|&op| dark_lang_common::index::Index::is_valid(&module.op(op).sym_name) && owns_result(&ctx, &module, op))
+            .map(|op| module.get_ident(module.op(op).sym_name).to_owned())
+            .collect();
         lower(&ctx, &mut module)?;
         let unit = Arc::new(Unit { ctx, module, name: name.to_owned() });
         // what the dialects define for the VM to hold (the data of `ptr.global`)
@@ -801,7 +938,7 @@ impl Vm {
                     return Err(format!("`{name}` is already defined"));
                 }
                 dashmap::Entry::Vacant(slot) => {
-                    slot.insert(Arc::new(Callable::Ir { unit: unit.clone(), op, id, sig, stub, code: Default::default() }));
+                    slot.insert(Arc::new(Callable::Ir { unit: unit.clone(), op, id, sig, stub, code: Default::default(), owns_result: owning.contains(&name) }));
                 }
             }
             if self.inner.runtime.entry(id) == 0 {
@@ -869,6 +1006,10 @@ impl Vm {
             let Some(lib) = text(attr("lib")) else {
                 continue;
             };
+            // the heap is the VM's: a declaration of `malloc` from libc (`lib = "c"`) binds to the VM's own, which knows every block
+            if heap::is_heap_function(module.get_ident(data.sym_name)) {
+                continue;
+            }
             // a function from a library says how it is called: a declaration is a promise about code the compiler cannot see
             let Some(convention) = text(attr("cc")) else {
                 return Err(format!(
@@ -1018,7 +1159,7 @@ impl Vm {
             Callable::Host(f) => f(args),
             // SAFETY: the declaration's author wrote this signature for this symbol
             Callable::Extern { address, sig, .. } => unsafe { ffi::call(*address, sig, args) }.map_err(|e| format!("{name}: {e}")),
-            Callable::Ir { unit, op, id, sig, stub, code } => {
+            Callable::Ir { unit, op, id, sig, stub, code, .. } => {
                 let entry = self.entry_of(*id);
                 // the cell holds the VM's own entry (or nothing) while the function is interpreted, and a boxed entry of native code after
                 if entry == *stub || entry <= IN_VM {
@@ -1235,7 +1376,16 @@ impl Vm {
                 return Ok(());
             }
         }
-        let value = self.call(&callee, &args)?;
+        // a heap function is told where the call comes from, for the report of what is never freed
+        let heap_call = heap::is_heap_function(&callee) && self.inner.heap.tracking_sites();
+        if heap_call {
+            heap::set_site(backtrace::Backtrace::capture(acts, regs));
+        }
+        let value = self.call(&callee, &args);
+        if heap_call {
+            heap::clear_site();
+        }
+        let value = value?;
         acts.last_mut().expect("a caller").finish_call(regs, Some(value))
     }
 }
@@ -1285,6 +1435,15 @@ impl Activation {
         self.pc += 1;
         Ok(())
     }
+}
+
+/// Whether the first result of the function `func` is marked `own`.
+fn owns_result(ctx: &Context, module: &Module, func: OpId) -> bool {
+    let Some(AttrValue::Dict(items, _)) = ctx.get_attr(module.op(func).attrs) else { return false };
+    let key = module.attr_key("res_attrs");
+    let Some(AttrValue::List(results, _)) = items.iter().find(|(k, _)| *k == key).and_then(|(_, v)| ctx.get_attr(*v)) else { return false };
+    let own = module.attr_key("own");
+    matches!(results.first(), Some(AttrValue::Dict(marks, _)) if marks.iter().any(|(k, _)| *k == own))
 }
 
 /// Source to IR that passed the checks, not lowered yet; the diagnostics are the error.
@@ -1456,6 +1615,85 @@ mod tests {
         let none = vm.call_traced("nothing", &[]).unwrap_err();
         assert!(none.message.contains("no function"));
         assert!(none.backtrace.frames.is_empty());
+    }
+
+    const HEAP_PROGRAM: &str = "func.func private @malloc(index) -> ptr\nfunc.func private @free(ptr)\nfunc.func private @realloc(ptr, index) -> ptr\n\
+        func.func @leaky(%n: index) -> i64 {\n %p = func.call @malloc(%n) : (index) -> ptr\n %q = func.call @malloc(%n) : (index) -> ptr\n func.call @free(%q) : (ptr) -> ()\n func.call @free(%q) : (ptr) -> ()\n %z = arith.constant 0 : i64\n func.return %z : i64\n}\n\
+        func.func @make(%n: index) -> ptr {\n %p = func.call @malloc(%n) : (index) -> ptr\n %v = arith.constant 42 : i64\n ptr.store %v, %p : i64\n func.return %p : ptr\n}\n\
+        func.func @grow(%n: index) -> i64 {\n %p = func.call @malloc(%n) : (index) -> ptr\n %two = arith.constant 2 : index\n %m = arith.muli %n, %two : index\n %q = func.call @realloc(%p, %m) : (ptr, index) -> ptr\n func.call @free(%q) : (ptr) -> ()\n %z = arith.constant 0 : i64\n func.return %z : i64\n}";
+
+    #[test]
+    fn the_heap_knows_what_a_program_leaks_and_frees_wrongly() {
+        use heap::{BadKind, Site};
+        let vm = Vm::new();
+        vm.set_leak_report(false);
+        vm.add_source_named(HEAP_PROGRAM, "heap.dil").unwrap();
+        assert_eq!(vm.call("leaky", &[Value::Int(32)]), Ok(Value::Int(0)));
+        let report = vm.leak_report();
+        // one block was never freed, with the stack of where it was made
+        assert_eq!(report.leaks.len(), 1);
+        assert_eq!(report.leaks[0].size, 32);
+        let Site::Vm(trace) = &report.leaks[0].site else { panic!("a VM site") };
+        assert_eq!(trace.frames[0].function, "leaky");
+        assert_eq!(trace.frames[0].position().map(|p| p.0), Some(4));
+        // the second free of the same block is a double free: recorded, and it freed nothing
+        assert_eq!(report.bad.len(), 1);
+        assert_eq!(report.bad[0].kind, BadKind::DoubleFree);
+        let stats = report.stats;
+        assert_eq!((stats.allocations, stats.frees, stats.live_blocks, stats.live_bytes), (2, 1, 1, 32));
+        let text = report.render();
+        for want in ["1 block (32 bytes) never freed", "1 bad free", "allocated here and never freed", "already freed", "@leaky", "heap.dil:5", "func.call @malloc"] {
+            assert!(text.contains(want), "missing `{want}` in:\n{text}");
+        }
+        // a free of an address the heap never made is recorded and ignored, not passed on
+        assert_eq!(vm.call("free", &[Value::Int(0x10)]), Ok(Value::Int(0)));
+        assert_eq!(vm.leak_report().bad.last().map(|b| b.kind), Some(BadKind::UnknownFree));
+        // a block that moves keeps one entry, of the new size
+        let grown = Vm::new();
+        grown.set_leak_report(false);
+        grown.add_source(HEAP_PROGRAM).unwrap();
+        assert_eq!(grown.call("grow", &[Value::Int(16)]), Ok(Value::Int(0)));
+        let report = grown.leak_report();
+        assert!(report.is_clean(), "{}", report.render());
+        assert_eq!(report.stats.allocations, 1);
+    }
+
+    #[test]
+    fn a_block_the_program_returns_can_be_adopted_by_the_host() {
+        let vm = Vm::new();
+        vm.set_leak_report(false);
+        vm.add_source(HEAP_PROGRAM).unwrap();
+        let address = vm.call("make", &[Value::Int(16)]).unwrap().int().unwrap() as usize;
+        assert_eq!(vm.leak_report().leaks.len(), 1, "until the host takes it, it is the VM's");
+        let mut block = vm.adopt(address).unwrap();
+        assert_eq!(block.len(), 16);
+        assert_eq!(block.as_slice()[0], 42);
+        block.as_mut_slice()[1] = 7;
+        assert!(vm.leak_report().is_clean(), "the host has it now: not a leak");
+        assert!(vm.adopt(address).is_err(), "it can be taken once");
+        assert!(vm.adopt(0x1234).is_err());
+        drop(block);
+        assert!(vm.leak_report().is_clean(), "the host's free is not a bad free of the VM's");
+    }
+
+    #[test]
+    fn a_result_marked_own_is_handed_to_the_host() {
+        let vm = Vm::new();
+        vm.set_leak_report(false);
+        // `make` gives its caller a block to free; `view` returns a pointer that is not the caller's to free
+        let source = "func.func private @malloc(index) -> ptr\nfunc.func @make(%n: index) -> ptr attributes {res_attrs = [{own}]} {\n %p = func.call @malloc(%n) : (index) -> ptr\n %v = arith.constant 9 : i64\n ptr.store %v, %p : i64\n func.return %p : ptr\n}\nfunc.func @view(%n: index) -> ptr {\n %p = func.call @malloc(%n) : (index) -> ptr\n func.return %p : ptr\n}";
+        vm.add_source(source).unwrap();
+        let (value, block) = vm.call_owned("make", &[Value::Int(24)]).unwrap();
+        let block = block.expect("an `own` result is the host's");
+        assert_eq!(block.len(), 24);
+        assert_eq!(block.as_slice()[0], 9);
+        assert_eq!(value, Value::Int(block.address() as i64));
+        assert!(vm.leak_report().is_clean(), "handed over: not a leak");
+        drop(block);
+        // a result that is not `own` stays the VM's: it is in the report if nobody frees it
+        let (_, none) = vm.call_owned("view", &[Value::Int(8)]).unwrap();
+        assert!(none.is_none());
+        assert_eq!(vm.leak_report().leaks.len(), 1);
     }
 
     #[test]

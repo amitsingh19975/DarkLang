@@ -65,7 +65,13 @@ impl Backtrace {
                 if op.is_valid() {
                     for used in unit.module().op(op).operands.iter() {
                         if let Some(slot) = a.code.slot(used.value) {
-                            vars.push((unit.value_name(used.value), unit.value_type(used.value), show(&regs[a.base + slot])));
+                            let ty = unit.value_type(used.value);
+                            // a pointer is read in hex
+                            let value = match (&regs[a.base + slot], ty.as_str()) {
+                                (Value::Int(n), "ptr") => format!("{:#x}", *n as u64),
+                                (other, _) => show(other),
+                            };
+                            vars.push((unit.value_name(used.value), ty, value));
                         }
                     }
                 }

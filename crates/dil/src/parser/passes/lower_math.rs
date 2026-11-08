@@ -5,7 +5,7 @@
 //! %r = math.sin %y : f64      =>   %r = func.call @sin(%y) : (f64) -> f64
 //! ```
 //!
-//! The program declares what it calls (`func.func private @sinf(f32) -> f32`), as it does for `@alloc`: which math
+//! The program declares what it calls (`func.func private @sinf(f32) -> f32`), as it does for `@malloc`: which math
 //! library backs a program is its choice. A target with an instruction for the function does not run this pass.
 //! Only scalar `f32` and `f64` are lowered. What no C function is but is easy to write is written out: `absi` is a select,
 //! `rsqrt` is `1 / sqrt`, `isnan` is an unordered comparison with itself and `fpowi` is `pow` of the converted exponent.

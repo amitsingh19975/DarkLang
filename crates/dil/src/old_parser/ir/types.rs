@@ -71,7 +71,7 @@ pub enum Type {
     TypeVal,
 
     /// Example:
-    ///   fn.generic @alloc($T) -> !ptr<!T>
+    ///   fn.generic @malloc($T) -> !ptr<!T>
     ///   - the !T in the return type is TypeParam("T")
     ///   - resolved to a concrete TypeId at each call site
     TypeParam(IdentifierId),

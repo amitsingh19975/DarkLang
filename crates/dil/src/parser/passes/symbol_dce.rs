@@ -3,7 +3,7 @@
 //! A function is kept when it is not `private` (callers outside this module may exist), or when
 //! something kept refers to it by name: a `func.call`, or any other symbol reference in an
 //! attribute. What only dead functions refer to is dead too. Declarations (no body) are kept: they
-//! stand for code outside, and the lowering of `memref` names `@alloc` and `@free` from them.
+//! stand for code outside, and the lowering of `memref` names `@malloc` and `@free` from them.
 //!
 //! After `inline` this removes the callees that were inlined everywhere they were called.
 

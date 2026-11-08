@@ -18,7 +18,7 @@
 //!      %p = ptr.offset %a, %n : f32          %v = ptr.load %p : f32
 //!
 //! %m = memref.alloc(%n) : memref<?xi32>
-//!   => %p = func.call @alloc(%bytes)  %d = struct.make %p, %p, 0, %n, 1  %m = memref.from_descriptor %d
+//!   => %p = func.call @malloc(%bytes)  %d = struct.make %p, %p, 0, %n, 1  %m = memref.from_descriptor %d
 //! memref.dealloc %m   => func.call @free(alloc field)
 //! memref.copy %a, %b  => func.call @memcpy(dst aligned, src aligned, %bytes)
 //! memref.alloca       => ptr.alloca %bytes, then the same descriptor
@@ -26,7 +26,7 @@
 //! ptr.from_memref     => the aligned field        ptr.to_memref %p, … => a descriptor round %p
 //! ```
 //!
-//! `@alloc : (index) -> ptr`, `@free : (ptr) -> ()` and `@memcpy : (ptr, ptr, index) -> ()` are
+//! `@malloc : (index) -> ptr`, `@free : (ptr) -> ()` and `@memcpy : (ptr, ptr, index) -> ()` are
 //! symbols the program declares: which allocator backs a `memref` is its choice, not the IR's.
 //! `@realloc : (ptr, index) -> ptr` is declared too when `memref.realloc` is used. A copy between memrefs that are not
 //! both contiguous is a loop over the elements. `rank`, `assume_alignment` and `prefetch` leave nothing behind but a
@@ -429,7 +429,7 @@ fn lower_alloc(rw: &mut Rewriter<'_, '_>, op: OpId, on_stack: bool) -> Outcome {
         emit.make(OpSpec::new("ptr.alloca").operand(bytes).result(ptr))
     } else {
         let ptr = emit.ptr;
-        let call = emit.call("alloc", &[bytes], Some(ptr));
+        let call = emit.call("malloc", &[bytes], Some(ptr));
         emit.rw.results(call)[0]
     };
     let d = emit.build(address, &shape.dims, &sizes, None)?;

@@ -215,6 +215,12 @@ impl Native {
             }
             self.orc.publish(runtime)?;
             self.orc.add_module(&module, self.level)?;
+            // the heap report names native frames: where each function of the module starts
+            for function in &closure {
+                if let Ok(address) = self.orc.lookup(function) {
+                    dark_lang_dil::vm::heap::register_native(function, address);
+                }
+            }
             self.done.extend(closure);
         }
         self.orc.lookup(&format!("{name}$boxed"))

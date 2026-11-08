@@ -1714,3 +1714,36 @@ fn osr_works_with_memory_and_calls() {
     assert_eq!(result, Ok(Value::Int((0..500i64).map(|i| i * i).sum())));
     assert!((0..8).any(|h| tiering.osr_outcome("fill", h) == Some(Ok(()))), "a loop of fill was continued natively");
 }
+
+#[test]
+fn native_code_allocates_through_the_vm_heap() {
+    use crate::tier::{Policy, Tiering};
+    use dark_lang_common::runtime::Runtime;
+    use dark_lang_dil::vm::{Value, Vm, heap::Site};
+    // the JIT's `malloc` and `free` are the VM's own (ORC takes them ahead of libc's): the blocks of native code are known, and the one it forgets
+    // to free is in the report with a native stack
+    let source = "func.func private @malloc(index) -> ptr\nfunc.func private @free(ptr)\nfunc.func @make(%n: index) -> ptr {\n %p = func.call @malloc(%n) : (index) -> ptr\n func.return %p : ptr\n}\nfunc.func @work(%n: index) -> i64 {\n %a = func.call @make(%n) : (index) -> ptr\n %b = func.call @make(%n) : (index) -> ptr\n func.call @free(%b) : (ptr) -> ()\n %z = arith.constant 0 : i64\n func.return %z : i64\n}";
+    let runtime = Arc::new(Runtime::new());
+    let vm = Vm::with_runtime(runtime.clone());
+    vm.set_leak_report(false);
+    vm.add_source(source).unwrap();
+    let tiering = Arc::new(Tiering::start(runtime, source, Policy { threshold: 1, level: 0 }).unwrap());
+    for (_, id) in tiering.functions().to_vec() {
+        tiering.request(id);
+    }
+    tiering.wait_idle(std::time::Duration::from_secs(60));
+    assert!(crate::tier::is_native(vm.runtime(), vm.function_id("work").unwrap()), "work runs natively");
+    let hook = tiering.clone();
+    vm.set_call_hook(move |id| hook.called(id));
+    assert_eq!(vm.call("work", &[Value::Int(24)]), Ok(Value::Int(0)));
+    let report = vm.leak_report();
+    assert_eq!(report.stats.allocations, 2, "both blocks went through the VM's heap");
+    assert_eq!((report.leaks.len(), report.leaks[0].size), (1, 24));
+    assert!(matches!(report.leaks[0].site, Site::Native(_)), "made by native code");
+    let text = report.render();
+    assert!(text.contains("allocated by native code and never freed"), "{text}");
+    // the native stack is named: `make`, called by `work`, called from the host
+    for want in ["@make (native", "@work (native", "the host called the VM here"] {
+        assert!(text.contains(want), "missing `{want}` in:\n{text}");
+    }
+}

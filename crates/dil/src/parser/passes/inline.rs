@@ -532,7 +532,7 @@ mod tests {
 
     #[test]
     fn a_memref_passed_to_a_function_has_no_descriptor_once_it_is_inlined() {
-        let src = "func.func private @alloc(index) -> ptr\nfunc.func private @free(ptr)\nfunc.func private @memcpy(ptr, ptr, index)\n\
+        let src = "func.func private @malloc(index) -> ptr\nfunc.func private @free(ptr)\nfunc.func private @memcpy(ptr, ptr, index)\n\
             func.func @fill(%m: memref<4xi32>, %x: i32) attributes {inline} {\n %z = arith.constant 0 : index\n memref.store %x, %m[%z] : memref<4xi32>\n func.return\n}\n\
             func.func @main(%x: i32) -> i32 {\n %z = arith.constant 0 : index\n %m = memref.alloc() : memref<4xi32>\n \
             func.call @fill(%m, %x) : (memref<4xi32>, i32) -> ()\n %v = memref.load %m[%z] : memref<4xi32>\n memref.dealloc %m : memref<4xi32>\n func.return %v : i32\n}";

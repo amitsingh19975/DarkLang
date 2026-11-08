@@ -111,7 +111,7 @@ func.func @tiles(%a: memref<64xf32>, %n: index) {
 // MARK: ownership
 
 // `--lower` turns memref.alloc / dealloc / copy into calls to these: the program says what allocates.
-func.func private @alloc(index) -> ptr
+func.func private @malloc(index) -> ptr
 func.func private @free(ptr)
 func.func private @memcpy(ptr, ptr, index)
 func.func private @realloc(ptr, index) -> ptr

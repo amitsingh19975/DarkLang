@@ -1375,7 +1375,7 @@ mod tests {
         // the padded buffer gets the source where the low padding leaves room, and is freed (it is not returned)
         assert!(text.contains("memref.subview") && text.contains("[1][4][1]") && lines(&text, "memref.dealloc") == 1, "{text}");
         let lowered = through(
-            "func.func private @alloc(index) -> ptr\nfunc.func private @free(ptr)\nfunc.func private @memcpy(ptr, ptr, index)\n\
+            "func.func private @malloc(index) -> ptr\nfunc.func private @free(ptr)\nfunc.func private @memcpy(ptr, ptr, index)\n\
              func.func @g(%n: index) -> tensor<?xindex> {\n %g = tensor.generate %n {\n ^bb0(%i: index):\n tensor.yield %i : index\n } : tensor<?xindex>\n func.return %g : tensor<?xindex>\n}",
             "verify-structure, verify-types, bufferize, verify-types, ownership, lower, convert-memref-types, verify-structure, verify-types",
         );
@@ -1411,7 +1411,7 @@ mod tests {
         assert!(text.contains("arith.bitcast") && text.contains("arith.muli"), "{text}");
         // and all of it lowers
         let lowered = through(
-            &format!("func.func private @alloc(index) -> ptr\nfunc.func private @free(ptr)\nfunc.func private @memcpy(ptr, ptr, index)\n{src}"),
+            &format!("func.func private @malloc(index) -> ptr\nfunc.func private @free(ptr)\nfunc.func private @memcpy(ptr, ptr, index)\n{src}"),
             "verify-structure, verify-types, bufferize, verify-types, ownership, lower, convert-memref-types, verify-structure, verify-types",
         );
         assert!(lowered.1 && !lowered.0.contains("scf.") && !lowered.0.contains("memref."), "{}", lowered.0);
@@ -1428,7 +1428,7 @@ mod tests {
         let (text, ok) = through(PARALLEL, PIPELINE);
         assert!(ok && !text.contains("tensor.") && lines(&text, "memref.copy") >= 1, "{text}");
         let lowered = through(
-            &format!("func.func private @alloc(index) -> ptr\nfunc.func private @free(ptr)\nfunc.func private @memcpy(ptr, ptr, index)\n{PARALLEL}"),
+            &format!("func.func private @malloc(index) -> ptr\nfunc.func private @free(ptr)\nfunc.func private @memcpy(ptr, ptr, index)\n{PARALLEL}"),
             "verify-structure, verify-types, bufferize, verify-types, ownership, lower, convert-memref-types, verify-structure, verify-types",
         );
         assert!(lowered.1 && !lowered.0.contains("memref.") && !lowered.0.contains("tensor."), "{}", lowered.0);
@@ -1495,7 +1495,7 @@ mod tests {
         assert!(ok, "{text}");
         assert_eq!(lines(&text, "memref.copy"), 1, "{text}");
         let lowered = through(
-            &format!("func.func private @alloc(index) -> ptr\nfunc.func private @free(ptr)\nfunc.func private @memcpy(ptr, ptr, index)\n{src}"),
+            &format!("func.func private @malloc(index) -> ptr\nfunc.func private @free(ptr)\nfunc.func private @memcpy(ptr, ptr, index)\n{src}"),
             "verify-structure, verify-types, bufferize, verify-types, ownership, lower, convert-memref-types, verify-structure, verify-types",
         );
         assert!(lowered.1 && !lowered.0.contains("scf.") && !lowered.0.contains("memref."), "{}", lowered.0);

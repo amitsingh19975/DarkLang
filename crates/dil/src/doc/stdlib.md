@@ -79,7 +79,7 @@ type an address cannot lead to (a function type).
 address of it comes from `ptr.from_memref`; a byte count is a `memref<?xi8>`. `ptr.to_memref` makes a
 view of memory it does not own, which must not go to `memref.dealloc`. The `lower` pass does the
 lowering of a `memref` to `ptr` plus index arithmetic (see `verify.md`; `alloc`, `dealloc` and `copy` call
-the program's `@alloc`, `@free` and `@memcpy`), and `ptr.to_memref` needs one
+the program's `@malloc`, `@free` and `@memcpy`), and `ptr.to_memref` needs one
 `index` for each `?` in the result type.
 
 ## Values that carry their type
@@ -90,7 +90,7 @@ it), as Rust builds `dyn Any`, and the IR does not choose where the payload live
 identified, as LLVM and MLIR do not.
 
 Allocation is the same: `memref.alloc` takes no allocator and the op is policy-free. Lowering turns an
-allocation into a call to a pair of symbols (`@alloc` and `@free` by default, renamed by a lowering
+allocation into a call to a pair of symbols (`@malloc` and `@free` by default, renamed by a lowering
 option), the way MLIR's lowering picks `malloc` and `free`. A front end that wants arenas or a context
 allocator emits ordinary `func.call`s and passes the allocator as a normal parameter; the IR has no
 allocator concept.

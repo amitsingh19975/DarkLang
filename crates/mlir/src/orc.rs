@@ -120,6 +120,21 @@ unsafe fn apply_facts(context: LLVMContextRef, ir: LLVMModuleRef, facts: &[Facts
 /// On a machine whose scalable vectors are SME's streaming mode (Apple's: SME without SVE), a function that has a scalable vector type anywhere must
 /// run in streaming mode: LLVM's `aarch64_pstate_sm_body` makes it switch (`smstart` on entry, `smstop` on exit) with a non-streaming interface, so
 /// callers need not know; the function is also allowed the SME and SVE instructions.
+/// Every function keeps a frame pointer: the stack of native code can then be walked (the heap report names the frames of the JIT's code, which has no
+/// unwind tables for the system's unwinder), and so can a debugger's backtrace.
+unsafe fn keep_frame_pointers(context: LLVMContextRef, ir: LLVMModuleRef) {
+    use llvm_sys::core::{LLVMAddAttributeAtIndex, LLVMCreateStringAttribute, LLVMGetFirstFunction, LLVMGetNextFunction};
+    // SAFETY: the module and the context are the caller's, alive for the call
+    unsafe {
+        let attribute = LLVMCreateStringAttribute(context, c"frame-pointer".as_ptr(), 13, c"all".as_ptr(), 3);
+        let mut function = LLVMGetFirstFunction(ir);
+        while !function.is_null() {
+            LLVMAddAttributeAtIndex(function, llvm_sys::LLVMAttributeFunctionIndex, attribute);
+            function = LLVMGetNextFunction(function);
+        }
+    }
+}
+
 unsafe fn mark_streaming(context: LLVMContextRef, ir: LLVMModuleRef) {
     use llvm_sys::core::{
         LLVMAddAttributeAtIndex, LLVMCountParams, LLVMCreateStringAttribute, LLVMGetFirstBasicBlock, LLVMGetFirstFunction, LLVMGetFirstInstruction,
@@ -357,6 +372,7 @@ impl OrcJit {
     pub fn add_module(&self, module: &Module, level: u8) -> Result<(), String> {
         unsafe {
             let (context, ir) = translate(module)?;
+            keep_frame_pointers(context, ir);
             LLVMSetTarget(ir, self.triple.as_ptr());
             LLVMSetDataLayout(ir, self.layout.as_ptr());
 
@@ -388,6 +404,7 @@ impl OrcJit {
     pub fn native_text(&self, module: &Module, level: u8) -> Result<NativeText, String> {
         unsafe {
             let (context, ir) = translate(module)?;
+            keep_frame_pointers(context, ir);
             LLVMSetTarget(ir, self.triple.as_ptr());
             LLVMSetDataLayout(ir, self.layout.as_ptr());
             let print = |ir: LLVMModuleRef| {

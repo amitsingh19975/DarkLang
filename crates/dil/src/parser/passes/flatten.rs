@@ -543,7 +543,7 @@ mod tests {
     // 12 bytes and a struct field: no register holds it
     const BIG: &str = "union<a: struct<x: i32, y: i32, z: i32>, b: i32>";
     const ALL: &str = "lower-unions, lower, convert-memref-types, flatten-aggregates, sroa, simplify, verify-structure, verify-types, verify-lowered";
-    const DECLS: &str = "func.func private @alloc(index) -> ptr\nfunc.func private @free(ptr)\nfunc.func private @memcpy(ptr, ptr, index)\n";
+    const DECLS: &str = "func.func private @malloc(index) -> ptr\nfunc.func private @free(ptr)\nfunc.func private @memcpy(ptr, ptr, index)\n";
 
     #[test]
     fn a_union_of_scalars_is_an_integer_and_a_field_is_its_bits() {
@@ -608,7 +608,7 @@ mod tests {
         );
         assert!(ok, "{text}");
         // the callee fills the slot the caller gave; the stack holds it, never the heap
-        assert!(!text.contains("union.") && text.contains("ptr.alloca") && !text.contains("func.call @alloc"), "{text}");
+        assert!(!text.contains("union.") && text.contains("ptr.alloca") && !text.contains("func.call @malloc"), "{text}");
     }
 
     #[test]
