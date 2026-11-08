@@ -1422,3 +1422,93 @@ fn every_example_program_has_native_stages() {
     }
     assert!(failed.is_empty(), "no native stages for:\n{}", failed.join("\n"));
 }
+
+#[test]
+fn the_vm_and_the_jit_agree_on_every_value_of_a_program() {
+    use crate::diff::compare;
+    use dark_lang_dil::vm::Value;
+    let source = "func.func @sum_to(%n: i64) -> i64 {\n %zero = arith.constant 0 : i64\n cf.br ^head(%zero, %zero : i64, i64)\n^head(%i: i64, %acc: i64):\n %done = arith.cmpi sge, %i, %n : i64\n cf.cond_br %done, ^exit(%acc : i64), ^body(%i, %acc : i64, i64)\n^body(%j: i64, %t: i64):\n %one = arith.constant 1 : i64\n %next = arith.addi %j, %one : i64\n %sum = arith.addi %t, %next : i64\n cf.br ^head(%next, %sum : i64, i64)\n^exit(%r: i64):\n func.return %r : i64\n}";
+    let report = compare(source, "sum_to", &[Value::Int(5)], 2).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(report.vm.result, Ok(Value::Int(15)));
+    assert_eq!(report.jit.result, Ok(Value::Int(15)));
+    assert!(report.vm.trace.len() > 10, "the values were traced: {:?}", report.vm.trace);
+    assert!(report.divergence.is_none(), "{:?}", report.divergence.map(|d| (d.at, d.site, d.vm, d.jit)));
+    assert_eq!(report.vm.trace, report.jit.trace);
+}
+
+#[test]
+fn the_first_difference_of_two_streams_is_found() {
+    use crate::diff::first_difference;
+    use dark_lang_dil::parser::passes::trace::TraceSite;
+    let sites: Vec<TraceSite> = (0..4).map(|id| TraceSite { id, function: "f".into(), value: format!("%v{id}"), ty: "i64".into() }).collect();
+    let a = [(0, 1), (1, 2), (2, 3), (3, 4)];
+    assert!(first_difference(&a, &a, &sites).is_none());
+    let mut b = a;
+    b[2].1 = 99;
+    let d = first_difference(&a, &b, &sites).unwrap();
+    assert_eq!((d.at, d.vm, d.jit), (2, Some((2, 3)), Some((2, 99))));
+    assert_eq!(d.site.unwrap().value, "%v2");
+    // one that stops early differs where it stops
+    let d = first_difference(&a, &a[..2], &sites).unwrap();
+    assert_eq!((d.at, d.vm, d.jit), (2, Some((2, 3)), None));
+    let d = first_difference(&a[..1], &a, &sites).unwrap();
+    assert_eq!((d.at, d.vm, d.jit), (1, None, Some((1, 2))));
+}
+
+#[test]
+fn the_instrumentation_traces_integers_floats_and_indices_and_not_pointers() {
+    use crate::diff::{compare, instrument};
+    use dark_lang_dil::vm::Value;
+    let source = "func.func @mix(%n: i32, %x: f32) -> f64 {\n %i = arith.constant 3 : index\n %j = arith.addi %i, %i : index\n %k = arith.index_cast %j : index to i32\n %m = arith.addi %n, %k : i32\n %b = arith.cmpi sgt, %m, %k : i32\n %y = arith.addf %x, %x : f32\n %w = arith.extf %y : f32 to f64\n %p = ptr.alloca %j\n %c9 = arith.constant 9 : i64\n ptr.store %c9, %p : i64\n %q = ptr.load %p : i64\n %qf = arith.sitofp %q : i64 to f64\n %bi = arith.extui %b : i1 to i32\n %t = arith.addi %m, %bi : i32\n %tf = arith.sitofp %t : i32 to f64\n  %r0 = arith.addf %w, %tf : f64\n %r = arith.subf %r0, %qf : f64\n %r2 = arith.addf %r, %qf : f64\n func.return %r2 : f64\n}";
+    let (text, sites) = instrument(source).unwrap();
+    let names: Vec<_> = sites.iter().map(|s| (s.function.as_str(), s.value.as_str(), s.ty.as_str())).collect();
+    for want in [("mix", "%j", "index"), ("mix", "%k", "i32"), ("mix", "%m", "i32"), ("mix", "%b", "i1"), ("mix", "%y", "f32"), ("mix", "%w", "f64"), ("mix", "%t", "i32"), ("mix", "%r", "f64")] {
+        assert!(names.contains(&want), "{want:?} not in {names:?}\n{text}");
+    }
+    assert!(!names.iter().any(|(_, v, _)| *v == "%p"), "pointers are not traced");
+    assert!(names.contains(&("mix", "%q", "i64")), "loaded values are");
+    assert!(!names.iter().any(|(_, v, _)| *v == "%i"), "constants are not traced");
+    let report = compare(source, "mix", &[Value::Int(4), Value::Float(1.5)], 2).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(report.vm.result, Ok(Value::Float(14.0)));
+    assert_eq!(report.jit.result, Ok(Value::Float(14.0)));
+    assert!(report.divergence.is_none(), "{:?}", report.divergence.map(|d| (d.at, d.site, d.vm, d.jit)));
+    assert_eq!(report.vm.trace.len(), sites.len(), "every site ran once");
+}
+
+#[test]
+fn floats_within_some_ulps_count_as_equal() {
+    use crate::diff::first_difference_within;
+    use dark_lang_dil::parser::passes::trace::TraceSite;
+    let sites = vec![TraceSite { id: 0, function: "f".into(), value: "%x".into(), ty: "f64".into() }, TraceSite { id: 1, function: "f".into(), value: "%n".into(), ty: "i64".into() }];
+    let x = 0.7661944787796472f64.to_bits();
+    let a = [(0, x), (1, 10)];
+    let b = [(0, x + 1), (1, 10)];
+    assert!(first_difference_within(&a, &b, &sites, 0).is_some());
+    assert!(first_difference_within(&a, &b, &sites, 1).is_none(), "one ulp apart");
+    let far = [(0, x + 5), (1, 10)];
+    assert_eq!(first_difference_within(&a, &far, &sites, 2).map(|d| d.at), Some(0));
+    // integers are never fuzzy
+    let ints = [(0, x), (1, 11)];
+    assert_eq!(first_difference_within(&a, &ints, &sites, 100).map(|d| d.at), Some(1));
+    // across zero the distance is small
+    let neg = [(0, (-0.0f64).to_bits()), (1, 10)];
+    let pos = [(0, 0.0f64.to_bits()), (1, 10)];
+    assert!(first_difference_within(&neg, &pos, &sites, 1).is_none());
+}
+
+#[test]
+fn a_real_difference_between_the_vm_and_libm_is_found_and_ulps_hides_it() {
+    use crate::diff::{compare, compare_within};
+    use dark_lang_dil::vm::Value;
+    // the VM rounds `log1p` correctly, libm may be one ulp off: the run finds the first value where they differ
+    let source = "func.func @wave(%n: i64) -> f64 {\n %zero = arith.constant 0 : i64\n %fz = arith.constant 0.0 : f64\n cf.br ^head(%zero, %fz : i64, f64)\n^head(%i: i64, %acc: f64):\n %done = arith.cmpi sge, %i, %n : i64\n cf.cond_br %done, ^exit(%acc : f64), ^body(%i, %acc : i64, f64)\n^body(%j: i64, %t: f64):\n %x = arith.sitofp %j : i64 to f64\n %s = math.sin %x : f64\n %e = math.exp %s : f64\n %l = math.log1p %e : f64\n %sum = arith.addf %t, %l : f64\n %one = arith.constant 1 : i64\n %next = arith.addi %j, %one : i64\n cf.br ^head(%next, %sum : i64, f64)\n^exit(%r: f64):\n func.return %r : f64\n}";
+    let strict = compare(source, "wave", &[Value::Int(50)], 2).unwrap_or_else(|e| panic!("{e}"));
+    if let Some(d) = &strict.divergence {
+        // when the machine's libm differs from correct rounding, it is a float of this function and within a few ulps
+        let site = d.site.as_ref().expect("a known site");
+        assert_eq!(site.function, "wave");
+        assert!(matches!(site.ty.as_str(), "f64"), "{site:?}");
+        let lenient = compare_within(source, "wave", &[Value::Int(50)], 2, 4).unwrap();
+        assert!(lenient.divergence.is_none(), "only a few ulps apart: {:?}", lenient.divergence.map(|d| (d.at, d.site, d.vm, d.jit)));
+    }
+}

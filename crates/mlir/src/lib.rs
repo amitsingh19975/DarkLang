@@ -9,6 +9,7 @@
 
 pub mod boxed;
 pub mod build;
+pub mod diff;
 pub mod frontend;
 pub mod inspect;
 pub mod jit;

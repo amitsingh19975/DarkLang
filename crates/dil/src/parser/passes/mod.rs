@@ -60,6 +60,7 @@ mod simplify_cfg;
 mod sroa;
 mod specialize;
 mod target_eval;
+pub mod trace;
 
 pub use const_fold::{ArithFolder, fold_constants};
 pub use erase_generics::EraseGenericsPass;
