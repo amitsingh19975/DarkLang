@@ -202,6 +202,95 @@ mod tests {
     }
 
     #[test]
+    fn a_failing_condition_stops_and_says_why() {
+        session(|e| {
+            e.exec("break inc if %nope > 1");
+            go(e, "continue");
+            let text = console(e);
+            assert!(text.contains("the condition failed: no value named `%nope`"), "{text}");
+            e.exec("delete");
+        });
+    }
+
+    #[test]
+    fn the_print_history_formats_and_display_work() {
+        session(|e| {
+            e.exec("print 100 * 3");
+            e.exec("print/x $");
+            e.exec("print $1 + $2");
+            e.exec("print/t 5");
+            e.exec("print/c 65");
+            e.exec("print 7.0 / 2");
+            e.exec("display %n * 2");
+            e.exec("info display");
+            let text = console(e);
+            for want in ["$1 = 300", "$2 = 0x12c", "$3 = 600", "$4 = 0b101", "$5 = 65 'A'", "$6 = 3.5", "display 1: %n * 2"] {
+                assert!(text.contains(want), "missing `{want}` in:\n{text}");
+            }
+            e.exec("print $9");
+            assert!(console(e).contains("no such value in the history"));
+        });
+    }
+
+    #[test]
+    fn memory_commands_examine_and_write() {
+        let mut cell = [0u8; 16];
+        let at = cell.as_mut_ptr() as usize;
+        session(|e| {
+            e.exec(&format!("set *(u32*){at} = 0xdeadbeef"));
+            e.exec(&format!("x/2xw {at}"));
+            e.exec(&format!("print *(u16*){at}"));
+            e.exec(&format!("print *(i8*){}", at + 3));
+            let text = console(e);
+            assert!(text.contains("0xdeadbeef"), "{text}");
+            assert!(text.contains("= 48879"), "{text}");
+            assert!(text.contains("= -34"), "{text}");
+            assert_eq!(&cell[..4], &[0xef, 0xbe, 0xad, 0xde]);
+            assert_eq!(e.lock().want_tab, Some(1), "x shows the memory tab");
+        });
+    }
+
+    #[test]
+    fn tbreak_enable_disable_and_info_break() {
+        session(|e| {
+            e.exec("tbreak inc");
+            e.exec("break main");
+            e.exec("disable 2");
+            e.exec("info break");
+            let text = console(e);
+            assert!(text.contains("temp break"), "{text}");
+            assert!(text.contains("  n  "), "{text}");
+            go(e, "continue");
+            // the temporary breakpoint is gone once hit
+            assert!(e.lock().breaks.iter().all(|b| b.id != 1));
+            e.exec("enable 2");
+            e.exec("delete 2");
+            assert!(e.lock().breaks.is_empty());
+            e.exec("delete 77");
+            assert!(console(e).contains("no breakpoint 77"));
+        });
+    }
+
+    #[test]
+    fn frames_and_selection() {
+        session(|e| {
+            e.exec("break inc");
+            go(e, "continue");
+            e.exec("up");
+            e.exec("p %n");
+            e.exec("down");
+            e.exec("p %x");
+            e.exec("frame 1");
+            e.exec("info frame");
+            e.exec("thread 1");
+            let text = console(e);
+            assert!(text.contains("$1 = 5"), "{text}");
+            assert!(text.contains("frame 1 in @main"), "{text}");
+            e.exec("delete");
+        });
+    }
+
+    #[test]
     fn memory_is_read_and_written_safely() {
         let buf = [1u8, 2, 3, 4, 5, 6, 7, 8];
         assert_eq!(crate::memory::read(buf.as_ptr() as usize, 8).unwrap(), buf);
