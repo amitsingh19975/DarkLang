@@ -112,6 +112,8 @@ pub struct Stats {
     pub live_blocks: usize,
     pub live_bytes: usize,
     pub peak_bytes: usize,
+    /// Frees of memory a C library allocated (`strdup`, ...) that the system's allocator confirmed was its own: passed on to it.
+    pub foreign_frees: u64,
 }
 
 pub struct Heap {
@@ -120,6 +122,7 @@ pub struct Heap {
     sites: AtomicBool,
     allocations: AtomicU64,
     frees: AtomicU64,
+    foreign_frees: AtomicU64,
     live_bytes: AtomicUsize,
     peak_bytes: AtomicUsize,
 }
@@ -131,6 +134,7 @@ impl Default for Heap {
             sites: AtomicBool::new(true),
             allocations: AtomicU64::new(0),
             frees: AtomicU64::new(0),
+            foreign_frees: AtomicU64::new(0),
             live_bytes: AtomicUsize::new(0),
             peak_bytes: AtomicUsize::new(0),
         }
@@ -241,6 +245,22 @@ fn symbolize(address: usize) -> String {
         }
     }
     format!("{address:#x} (native)")
+}
+
+/// Whether the system's allocator (libc's `malloc`) knows `p` as one of its live blocks. Where that can be asked safely of any pointer (macOS's
+/// `malloc_size`), it is; elsewhere no pointer is claimed (an unknown pointer is then recorded and ignored).
+#[cfg(target_os = "macos")]
+fn libc_owns(p: *mut c_void) -> bool {
+    unsafe extern "C" {
+        fn malloc_size(ptr: *const c_void) -> usize;
+    }
+    // SAFETY: `malloc_size` returns 0 for a pointer that is not a block of the system's allocator, whatever it points at
+    unsafe { malloc_size(p) > 0 }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn libc_owns(_: *mut c_void) -> bool {
+    false
 }
 
 impl Heap {
@@ -354,6 +374,14 @@ impl Heap {
                     BadKind::DoubleFree
                 } else if state.containing(address).is_some() {
                     BadKind::InteriorFree
+                } else if libc_owns(p) {
+                    // a C library's allocation (`strdup`, `getline`...) that the program frees with `free`: the system's allocator says it is its own,
+                    // so it is its to free (it is not tracked: what a library allocates and forgets is not seen)
+                    self.foreign_frees.fetch_add(1, Ordering::Relaxed);
+                    drop(state);
+                    // SAFETY: the system's allocator confirmed the block is its own and live
+                    unsafe { libc::free(p) };
+                    return;
                 } else {
                     BadKind::UnknownFree
                 };
@@ -407,6 +435,7 @@ impl Heap {
             live_blocks: state.live.len(),
             live_bytes: self.live_bytes.load(Ordering::Relaxed),
             peak_bytes: self.peak_bytes.load(Ordering::Relaxed),
+            foreign_frees: self.foreign_frees.load(Ordering::Relaxed),
         }
     }
 
@@ -418,6 +447,86 @@ impl Heap {
         let bad = state.bad.iter().map(|b| BadFree { kind: b.kind, address: b.address, site: b.site.clone(), thread: b.thread.clone() }).collect();
         drop(state);
         Report { leaks, bad, stats: self.stats() }
+    }
+}
+
+/// What a call handed over to the host (see `Vm::call_owned`).
+pub enum Owned {
+    /// Nothing: the result is not `own`, or is null.
+    None,
+    /// A block a pointer result pointed at.
+    Block(OwnedBlock),
+    /// The buffer of a memref result, with the descriptor that says how to read it.
+    Memref(OwnedMemref),
+}
+
+impl Owned {
+    pub fn is_none(&self) -> bool {
+        matches!(self, Owned::None)
+    }
+
+    pub fn block(self) -> Option<OwnedBlock> {
+        match self {
+            Owned::Block(b) => Some(b),
+            Owned::Memref(m) => Some(m.block),
+            Owned::None => None,
+        }
+    }
+
+    pub fn memref(self) -> Option<OwnedMemref> {
+        match self {
+            Owned::Memref(m) => Some(m),
+            _ => None,
+        }
+    }
+}
+
+/// A memref the VM gave to the host: the buffer it allocated and what a memref knows about it. Freed when dropped.
+pub struct OwnedMemref {
+    /// The allocation (what `free` takes: the descriptor's `alloc` pointer).
+    pub block: OwnedBlock,
+    /// Where element `[0, 0, ...]` is in the block, in bytes (the descriptor's `aligned` pointer minus its `alloc` pointer).
+    pub aligned_offset: usize,
+    /// The descriptor's offset, sizes and strides, in elements.
+    pub offset: i64,
+    pub sizes: Vec<i64>,
+    pub strides: Vec<i64>,
+    pub elem_bytes: usize,
+}
+
+impl OwnedMemref {
+    /// How many elements the memref has.
+    pub fn len(&self) -> usize {
+        self.sizes.iter().map(|s| (*s).max(0) as usize).product()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The elements as bytes in row-major order (the memref's own order, whatever its strides), copied: the offset and the strides are applied.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.len() * self.elem_bytes);
+        let rank = self.sizes.len();
+        let mut index = vec![0i64; rank];
+        let data = self.block.as_slice();
+        for _ in 0..self.len() {
+            let element = self.offset + index.iter().zip(&self.strides).map(|(i, s)| i * s).sum::<i64>();
+            let at = self.aligned_offset as i64 + element * self.elem_bytes as i64;
+            match usize::try_from(at).ok().and_then(|at| data.get(at..at + self.elem_bytes)) {
+                Some(bytes) => out.extend_from_slice(bytes),
+                None => out.extend(std::iter::repeat_n(0, self.elem_bytes)),
+            }
+            // the next index, last dimension fastest
+            for d in (0..rank).rev() {
+                index[d] += 1;
+                if index[d] < self.sizes[d] {
+                    break;
+                }
+                index[d] = 0;
+            }
+        }
+        out
     }
 }
 
@@ -568,7 +677,7 @@ impl Report {
             let what = match bad.kind {
                 BadKind::DoubleFree => format!("free of {:#x}, which was already freed (ignored)", bad.address),
                 BadKind::InteriorFree => format!("free of {:#x}, which is inside a block and not its start (ignored)", bad.address),
-                BadKind::UnknownFree => format!("free of {:#x}, which this heap did not allocate (ignored; a C library's memory, if it came from one, is not freed)", bad.address),
+                BadKind::UnknownFree => format!("free of {:#x}, which no allocator of this process knows (ignored)", bad.address),
                 BadKind::UnknownRealloc => format!("realloc of {:#x}, which is not a live block of this heap (ignored)", bad.address),
             };
             let trace = match &bad.site {

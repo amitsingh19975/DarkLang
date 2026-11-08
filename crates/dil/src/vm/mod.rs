@@ -330,7 +330,7 @@ pub(crate) enum Callable {
         /// The function ready to interpret (built the first time it runs).
         code: std::sync::OnceLock<Arc<code::FuncCode>>,
         /// Its result is marked `own` (`attributes {res_attrs = [{own}]}`): whoever gets it must free it. For the host, [`Vm::call_owned`] takes it.
-        owns_result: bool,
+        owns_result: Option<OwnedKind>,
     },
     Host(HostFn),
     /// A function of a dynamic library, declared in IR with `lib = "..."`: the address `dlsym` found, called with the convention `cc` names.
@@ -718,14 +718,37 @@ impl Vm {
     /// [`Vm::call_traced`] for a function whose result is a pointer marked `own`: the block it points at is handed to the host as an [`heap::OwnedBlock`]
     /// (the host frees it by dropping it), and it is not a leak of the VM's. A function whose result is not `own` gives `None`: the VM keeps what it
     /// allocated, and a pointer it returns is a view.
-    pub fn call_owned(&self, name: &str, args: &[Value]) -> Result<(Value, Option<heap::OwnedBlock>), backtrace::VmError> {
+    pub fn call_owned(&self, name: &str, args: &[Value]) -> Result<(Value, heap::Owned), backtrace::VmError> {
         let value = self.call_traced(name, args)?;
-        let owns = self.inner.functions.get(name).is_some_and(|c| matches!(&**c, Callable::Ir { owns_result: true, .. }));
-        let block = match (&value, owns) {
-            (Value::Int(address), true) if *address != 0 => Some(self.adopt(*address as u64 as usize).map_err(backtrace::VmError::bare)?),
+        let kind = self.inner.functions.get(name).and_then(|c| match &**c {
+            Callable::Ir { owns_result, .. } => *owns_result,
             _ => None,
+        });
+        let bare = backtrace::VmError::bare;
+        let owned = match (kind, &value) {
+            (Some(OwnedKind::Ptr), Value::Int(address)) if *address != 0 => heap::Owned::Block(self.adopt(*address as u64 as usize).map_err(bare)?),
+            // a memref is the descriptor `alloc, aligned, offset, sizes..., strides...`: the buffer it owns is the `alloc` pointer's block
+            (Some(OwnedKind::Memref { elem_bytes, rank }), Value::Struct(fields)) if fields.len() == 3 + 2 * rank => {
+                let words: Result<Vec<i64>, String> = fields.iter().map(|f| f.int()).collect();
+                let words = words.map_err(bare)?;
+                let (alloc, aligned) = (words[0] as u64 as usize, words[1] as u64 as usize);
+                if alloc == 0 {
+                    heap::Owned::None
+                } else {
+                    let block = self.adopt(alloc).map_err(bare)?;
+                    heap::Owned::Memref(heap::OwnedMemref {
+                        block,
+                        aligned_offset: aligned.saturating_sub(alloc),
+                        offset: words[2],
+                        sizes: words[3..3 + rank].to_vec(),
+                        strides: words[3 + rank..].to_vec(),
+                        elem_bytes,
+                    })
+                }
+            }
+            _ => heap::Owned::None,
         };
-        Ok((value, block))
+        Ok((value, owned))
     }
 
     /// Takes the live block at `address` (a pointer a program returned) out of the VM's accounts: it is the host's, freed when the handle is dropped.
@@ -874,10 +897,10 @@ impl Vm {
         // externals are read before lowering: nothing calls a declaration that only exists to be patched, and dead code removal would drop it
         let externs = self.externs(&ctx, &module)?;
         // the ownership attributes are stripped by the lowering: what the host needs of them is read now
-        let owning: std::collections::HashSet<String> = module
+        let owning: std::collections::HashMap<String, OwnedKind> = module
             .block_ops(module.module_block())
-            .filter(|&op| dark_lang_common::index::Index::is_valid(&module.op(op).sym_name) && owns_result(&ctx, &module, op))
-            .map(|op| module.get_ident(module.op(op).sym_name).to_owned())
+            .filter(|&op| dark_lang_common::index::Index::is_valid(&module.op(op).sym_name))
+            .filter_map(|op| owned_result(&ctx, &module, op).map(|kind| (module.get_ident(module.op(op).sym_name).to_owned(), kind)))
             .collect();
         lower(&ctx, &mut module)?;
         let unit = Arc::new(Unit { ctx, module, name: name.to_owned() });
@@ -938,7 +961,7 @@ impl Vm {
                     return Err(format!("`{name}` is already defined"));
                 }
                 dashmap::Entry::Vacant(slot) => {
-                    slot.insert(Arc::new(Callable::Ir { unit: unit.clone(), op, id, sig, stub, code: Default::default(), owns_result: owning.contains(&name) }));
+                    slot.insert(Arc::new(Callable::Ir { unit: unit.clone(), op, id, sig, stub, code: Default::default(), owns_result: owning.get(&name).copied() }));
                 }
             }
             if self.inner.runtime.entry(id) == 0 {
@@ -1437,13 +1460,33 @@ impl Activation {
     }
 }
 
-/// Whether the first result of the function `func` is marked `own`.
-fn owns_result(ctx: &Context, module: &Module, func: OpId) -> bool {
-    let Some(AttrValue::Dict(items, _)) = ctx.get_attr(module.op(func).attrs) else { return false };
+/// What the host gets of a result marked `own` (see [`Vm::call_owned`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OwnedKind {
+    /// A pointer to a block.
+    Ptr,
+    /// A memref: the buffer, `elem_bytes` per element, `rank` dimensions.
+    Memref { elem_bytes: usize, rank: usize },
+}
+
+/// What the first result of the function `func` is, if it is marked `own`.
+fn owned_result(ctx: &Context, module: &Module, func: OpId) -> Option<OwnedKind> {
+    let Some(AttrValue::Dict(items, _)) = ctx.get_attr(module.op(func).attrs) else { return None };
     let key = module.attr_key("res_attrs");
-    let Some(AttrValue::List(results, _)) = items.iter().find(|(k, _)| *k == key).and_then(|(_, v)| ctx.get_attr(*v)) else { return false };
+    let Some(AttrValue::List(results, _)) = items.iter().find(|(k, _)| *k == key).and_then(|(_, v)| ctx.get_attr(*v)) else { return None };
     let own = module.attr_key("own");
-    matches!(results.first(), Some(AttrValue::Dict(marks, _)) if marks.iter().any(|(k, _)| *k == own))
+    if !matches!(results.first(), Some(AttrValue::Dict(marks, _)) if marks.iter().any(|(k, _)| *k == own)) {
+        return None;
+    }
+    // the type of the result says how the host reads it
+    let key = module.attr_key("function_type");
+    let Some(AttrValue::Type(function_type, _)) = items.iter().find(|(k, _)| *k == key).and_then(|(_, v)| ctx.get_attr(*v)) else { return None };
+    let Some(crate::parser::ir::types::Type::Func(signature)) = ctx.get_type(function_type.base()) else { return None };
+    match ctx.get_type(signature.outputs.first()?.base())? {
+        crate::parser::ir::types::Type::Ptr => Some(OwnedKind::Ptr),
+        crate::parser::ir::types::Type::Memref { elem, dims, .. } => Some(OwnedKind::Memref { elem_bytes: memory::size_of(module, ctx, *elem).ok()?, rank: dims.len() }),
+        _ => None,
+    }
 }
 
 /// Source to IR that passed the checks, not lowered yet; the diagnostics are the error.
@@ -1658,6 +1701,24 @@ mod tests {
         assert_eq!(report.stats.allocations, 1);
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_c_librarys_block_freed_with_free_goes_to_the_system_allocator() {
+        let vm = Vm::new();
+        vm.set_leak_report(false);
+        // `strdup` allocates with libc's malloc, which the heap does not see; the program frees the copy with `free`: the VM's `free` asks the system
+        // allocator, which says the block is its own, and passes it on (no bad free, no crash)
+        vm.add_source("func.func private @strdup(ptr) -> ptr attributes {lib = \"c\", cc = \"c\"}\nfunc.func private @free(ptr)\nfunc.func @dup(%s: ptr) -> i64 {\n %c = func.call @strdup(%s) : (ptr) -> ptr\n func.call @free(%c) : (ptr) -> ()\n %z = arith.constant 0 : i64\n func.return %z : i64\n}").unwrap();
+        let text = vm.add_data("text", b"hello\0").unwrap();
+        assert_eq!(vm.call("dup", &[text]), Ok(Value::Int(0)));
+        let report = vm.leak_report();
+        assert!(report.is_clean(), "{}", report.render());
+        assert_eq!(report.stats.foreign_frees, 1);
+        // a pointer nobody knows is still recorded and ignored
+        assert_eq!(vm.call("free", &[Value::Int(0x10)]), Ok(Value::Int(0)));
+        assert_eq!(vm.leak_report().bad.len(), 1);
+    }
+
     #[test]
     fn a_block_the_program_returns_can_be_adopted_by_the_host() {
         let vm = Vm::new();
@@ -1683,8 +1744,8 @@ mod tests {
         // `make` gives its caller a block to free; `view` returns a pointer that is not the caller's to free
         let source = "func.func private @malloc(index) -> ptr\nfunc.func @make(%n: index) -> ptr attributes {res_attrs = [{own}]} {\n %p = func.call @malloc(%n) : (index) -> ptr\n %v = arith.constant 9 : i64\n ptr.store %v, %p : i64\n func.return %p : ptr\n}\nfunc.func @view(%n: index) -> ptr {\n %p = func.call @malloc(%n) : (index) -> ptr\n func.return %p : ptr\n}";
         vm.add_source(source).unwrap();
-        let (value, block) = vm.call_owned("make", &[Value::Int(24)]).unwrap();
-        let block = block.expect("an `own` result is the host's");
+        let (value, owned) = vm.call_owned("make", &[Value::Int(24)]).unwrap();
+        let block = owned.block().expect("an `own` result is the host's");
         assert_eq!(block.len(), 24);
         assert_eq!(block.as_slice()[0], 9);
         assert_eq!(value, Value::Int(block.address() as i64));
@@ -1694,6 +1755,30 @@ mod tests {
         let (_, none) = vm.call_owned("view", &[Value::Int(8)]).unwrap();
         assert!(none.is_none());
         assert_eq!(vm.leak_report().leaks.len(), 1);
+    }
+
+    #[test]
+    fn a_memref_result_marked_own_comes_with_its_descriptor() {
+        let vm = Vm::new();
+        vm.set_leak_report(false);
+        // a 2 x 3 buffer of i32 with some elements set (the rest is whatever malloc gave: the test reads only the ones that were stored)
+        let source = "func.func private @malloc(index) -> ptr\nfunc.func private @free(ptr)\nfunc.func private @memcpy(ptr, ptr, index)\n\
+            func.func @grid() -> memref<2x3xi32> attributes {res_attrs = [{own}]} {\n %m = memref.alloc() : memref<2x3xi32>\n \
+            %c0 = arith.constant 0 : index\n %c1 = arith.constant 1 : index\n %c2 = arith.constant 2 : index\n \
+            %v0 = arith.constant 5 : i32\n %v1 = arith.constant 6 : i32\n %v2 = arith.constant 7 : i32\n %v3 = arith.constant 15 : i32\n \
+            memref.store %v0, %m[%c0, %c0] : memref<2x3xi32>\n memref.store %v1, %m[%c0, %c1] : memref<2x3xi32>\n memref.store %v2, %m[%c0, %c2] : memref<2x3xi32>\n \
+            memref.store %v3, %m[%c1, %c2] : memref<2x3xi32>\n func.return %m : memref<2x3xi32>\n}";
+        vm.add_source(source).unwrap();
+        let (_, owned) = vm.call_owned("grid", &[]).unwrap();
+        let memref = owned.memref().expect("a memref result is handed over with its descriptor");
+        assert_eq!((memref.sizes.clone(), memref.strides.clone(), memref.offset, memref.elem_bytes), (vec![2, 3], vec![3, 1], 0, 4));
+        assert_eq!(memref.len(), 6);
+        assert!(vm.leak_report().is_clean(), "the buffer is the host's now");
+        let ints: Vec<i32> = memref.to_bytes().chunks(4).map(|b| i32::from_le_bytes(b.try_into().unwrap())).collect();
+        assert_eq!(ints[0..3], [5, 6, 7]);
+        assert_eq!(ints[5], 15);
+        drop(memref);
+        assert!(vm.leak_report().is_clean());
     }
 
     #[test]
