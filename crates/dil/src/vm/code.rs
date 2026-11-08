@@ -221,6 +221,7 @@ fn shuffle(regs: &mut [Value], moves: &Moves) {
 
 /// One block: the slots its arguments go to, and its ops in order.
 pub struct BlockCode {
+    pub id: BlockId,
     pub args: Vec<usize>,
     pub instrs: Vec<Instr>,
 }
@@ -230,6 +231,8 @@ pub struct FuncCode {
     pub blocks: Vec<BlockCode>,
     /// Slots of the register file (one per value the function defines, in a range of value ids).
     pub slots: usize,
+    /// The values the function defines, with their slots (what a debugger shows).
+    pub defined: Vec<(ValueId, usize)>,
     value_base: u32,
     block_base: u32,
     block_index: Vec<u32>,
@@ -244,9 +247,11 @@ impl FuncCode {
         }
         // the range of value ids the function defines (nested regions too)
         let (mut low, mut high) = (u32::MAX, 0u32);
+        let mut ids: Vec<ValueId> = Vec::new();
         let mut note = |v: ValueId| {
             low = low.min(v.index());
             high = high.max(v.index());
+            ids.push(v);
         };
         fn walk(module: &Module, region: crate::parser::ir::ids::RegionId, note: &mut impl FnMut(ValueId)) {
             for &block in &module.region(region).blocks {
@@ -278,9 +283,10 @@ impl FuncCode {
                     fast: None,
                 })
                 .collect();
-            out.push(BlockCode { args, instrs });
+            out.push(BlockCode { id: block, args, instrs });
         }
-        let mut code = FuncCode { blocks: out, slots, value_base, block_base, block_index };
+        let defined = ids.iter().map(|&v| (v, (v.index() - value_base) as usize)).collect();
+        let mut code = FuncCode { blocks: out, slots, defined, value_base, block_base, block_index };
         for b in 0..code.blocks.len() {
             for i in 0..code.blocks[b].instrs.len() {
                 let fast = code.fast_of(ctx, module, code.blocks[b].instrs[i].op, &code.blocks[b].instrs[i].name);

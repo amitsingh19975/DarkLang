@@ -14,6 +14,7 @@
 
 pub mod boxed;
 pub mod code;
+pub mod debug;
 pub mod emu;
 pub mod ffi;
 pub mod lane;
@@ -511,6 +512,8 @@ unsafe extern "C" fn stub_entry(_cif: &libffi::low::ffi_cif, _result: &mut (), a
 }
 
 struct Inner {
+    debugging: std::sync::atomic::AtomicBool,
+    debugger: RwLock<Option<Arc<dyn debug::Debugger>>>,
     runtime: Arc<Runtime>,
     functions: DashMap<String, Arc<Callable>>,
     hook: RwLock<Option<CallHook>>,
@@ -615,6 +618,8 @@ impl Vm {
                 libraries: Libraries::default(), stubs: Default::default(), c_pointers: DashMap::new(),
                 loader: RwLock::new(None),
                 max_depth: std::sync::atomic::AtomicUsize::new(MAX_DEPTH),
+                debugger: RwLock::new(None),
+                debugging: std::sync::atomic::AtomicBool::new(false),
             }),
         }
     }
@@ -632,6 +637,19 @@ impl Vm {
     /// The linker for static archives and object files (`lib = \"x.a\"`); see [`library::ObjectLoader`].
     pub fn set_object_loader(&self, loader: Arc<dyn ObjectLoader>) {
         *self.inner.loader.write().expect("not poisoned") = Some(loader);
+    }
+
+    /// Installs (or removes) a debugger: it is asked before every op of the IR the VM interprets (see [`debug`]). Native code is not stepped.
+    pub fn set_debugger(&self, debugger: Option<Arc<dyn debug::Debugger>>) {
+        self.inner.debugging.store(debugger.is_some(), std::sync::atomic::Ordering::Relaxed);
+        *self.inner.debugger.write().expect("not poisoned") = debugger;
+    }
+
+    /// The IR functions the VM interprets, by name.
+    pub fn function_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.inner.functions.iter().filter(|e| matches!(&**e.value(), Callable::Ir { .. })).map(|e| e.key().clone()).collect();
+        names.sort();
+        names
     }
 
     /// How deep calls may nest.
@@ -902,7 +920,7 @@ impl Vm {
         let result = if depth >= MAX_REENTRY {
             Err(format!("the VM entered from native code nested deeper than {MAX_REENTRY}"))
         } else {
-            self.function_code(unit, op, code).and_then(|c| self.run(name, unit, c, args))
+            self.function_code(unit, op, code).and_then(|c| self.run(name, unit, op, c, args))
         };
         DEPTH.with(|d| d.set(depth));
         result.map_err(|e| format!("{name}: {e}"))
@@ -918,6 +936,10 @@ impl Vm {
 
     /// The entry the runtime holds for a function (the hook of a JIT decides, or the runtime counts the call).
     fn entry_of(&self, id: FuncId) -> usize {
+        // a debugger steps IR: native code (a JIT's entries) is never entered while one is installed
+        if self.inner.debugging.load(std::sync::atomic::Ordering::Relaxed) {
+            return IN_VM;
+        }
         let hook = self.inner.hook.read().expect("not poisoned").clone();
         match hook {
             Some(hook) => hook(id),
@@ -961,11 +983,12 @@ impl Vm {
 
     /// Interprets a function: each op is the business of its dialect. Calls of IR functions do not recurse in Rust: each is an [`Activation`] on a stack of
     /// them, all sharing one register file, and this loop runs the one on top.
-    fn run(&self, name: &str, unit: &Arc<Unit>, code: Arc<code::FuncCode>, args: &[Value]) -> Result<Value, String> {
+    fn run(&self, name: &str, unit: &Arc<Unit>, func: OpId, code: Arc<code::FuncCode>, args: &[Value]) -> Result<Value, String> {
         let max = self.inner.max_depth.load(std::sync::atomic::Ordering::Relaxed);
         let mut regs: Vec<Value> = Vec::new();
         let mut acts: Vec<Activation> = Vec::new();
-        let mut first = Activation::new(name.into(), unit.clone(), code, &mut regs);
+        let debugger = self.inner.debugger.read().expect("not poisoned").clone();
+        let mut first = Activation::new(name.into(), unit.clone(), func, code, &mut regs);
         if let Err(e) = first.enter_block(&mut regs, 0, args.to_vec()) {
             return Err(e);
         }
@@ -979,6 +1002,20 @@ impl Vm {
             // runs ops of the top activation until it calls or returns
             let flow: Result<Flow, String> = loop {
                 let Some(instr) = code.blocks[block].instrs.get(pc) else { break Err("a block does not end in a branch or a return".into()) };
+                if let Some(d) = &debugger {
+                    let event = debug::StepEvent { depth: acts.len(), function: &acts.last().expect("running").name, op: instr.op, block, pc };
+                    if d.check(&event) {
+                        {
+                            let top = acts.last_mut().expect("running");
+                            top.block = block;
+                            top.pc = pc;
+                        }
+                        let stop = debug::Stop { frames: debug::frames(&acts, &regs) };
+                        if let debug::Control::Abort(why) = d.stop(&stop) {
+                            break Err(why);
+                        }
+                    }
+                }
                 if let Some(fast) = &instr.fast {
                     match fast.run(&mut regs[base..base + code.slots]) {
                         Some(code::Step::Next) => {
@@ -1076,7 +1113,7 @@ impl Vm {
                     return Err(format!("calls nested deeper than {max}"));
                 }
                 let built = self.function_code(unit, *op, code)?;
-                let mut act = Activation::new(callee, unit.clone(), built, regs);
+                let mut act = Activation::new(callee, unit.clone(), *op, built, regs);
                 act.enter_block(regs, 0, args)?;
                 acts.push(act);
                 return Ok(());
@@ -1091,6 +1128,7 @@ impl Vm {
 struct Activation {
     name: Arc<str>,
     unit: Arc<Unit>,
+    func: OpId,
     code: Arc<code::FuncCode>,
     /// Where its registers start in the shared register file.
     base: usize,
@@ -1101,10 +1139,10 @@ struct Activation {
 }
 
 impl Activation {
-    fn new(name: Arc<str>, unit: Arc<Unit>, code: Arc<code::FuncCode>, regs: &mut Vec<Value>) -> Activation {
+    fn new(name: Arc<str>, unit: Arc<Unit>, func: OpId, code: Arc<code::FuncCode>, regs: &mut Vec<Value>) -> Activation {
         let base = regs.len();
         regs.resize(base + code.slots, Value::Int(0));
-        Activation { name, unit, code, base, block: 0, pc: 0, _allocas: Frame::enter() }
+        Activation { name, unit, func, code, base, block: 0, pc: 0, _allocas: Frame::enter() }
     }
 
     /// Puts the values a branch passes into the arguments of block `to`.

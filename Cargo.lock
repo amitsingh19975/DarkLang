@@ -418,6 +418,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "dark-lang-debugger"
+version = "0.1.0"
+dependencies = [
+ "crossterm",
+ "dark-lang-dil",
+]
+
+[[package]]
 name = "dark-lang-diagnostics"
 version = "0.1.0"
 dependencies = [

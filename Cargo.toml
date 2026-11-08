@@ -11,6 +11,7 @@ members = [
     "crates/isa",
     "crates/dil",
     "crates/mlir",
+    "crates/debugger",
 ]
 
 [workspace.dependencies]

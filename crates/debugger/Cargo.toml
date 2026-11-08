@@ -1,0 +1,8 @@
+[package]
+name = "dark-lang-debugger"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+dark-lang-dil = { path = "../dil/" }
+crossterm = "0.28"
