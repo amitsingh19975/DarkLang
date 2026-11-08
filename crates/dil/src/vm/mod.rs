@@ -149,7 +149,7 @@ pub enum Flow {
     Jump(BlockId, Vec<Value>),
     /// Call the IR function `callee` and go on with the next op when it returns (its value is result 0 of the op, if the op has one). The VM does the call on its own
     /// stack, so a deep recursion is not a deep Rust stack.
-    Call { callee: String, args: Vec<Value> },
+    Call { callee: Arc<str>, args: Vec<Value> },
     /// Leave the function.
     Return(Option<Value>),
 }
@@ -965,7 +965,7 @@ impl Vm {
         let max = self.inner.max_depth.load(std::sync::atomic::Ordering::Relaxed);
         let mut regs: Vec<Value> = Vec::new();
         let mut acts: Vec<Activation> = Vec::new();
-        let mut first = Activation::new(name.to_owned(), unit.clone(), code, &mut regs);
+        let mut first = Activation::new(name.into(), unit.clone(), code, &mut regs);
         if let Err(e) = first.enter_block(&mut regs, 0, args.to_vec()) {
             return Err(e);
         }
@@ -991,6 +991,12 @@ impl Vm {
                             continue;
                         }
                         Some(code::Step::Return(value)) => break Ok(Flow::Return(value)),
+                        Some(code::Step::Call) => {
+                            let Some(code::Fast::Call { callee, args, cache }) = &instr.fast else { unreachable!("only a call asks for a call") };
+                            let _ = cache;
+                            let values: Vec<Value> = args.iter().map(|&a| regs[base + a].clone()).collect();
+                            break Ok(Flow::Call { callee: callee.clone(), args: values });
+                        }
                         None => {}
                     }
                 }
@@ -1047,8 +1053,22 @@ impl Vm {
 
     /// Starts a call of `callee`: an IR function the VM interprets becomes the top activation; anything else (a host function, a library function,
     /// native code) is called and its value is put where the caller expects it.
-    fn start_call(&self, acts: &mut Vec<Activation>, regs: &mut Vec<Value>, max: usize, callee: String, args: Vec<Value>) -> Result<(), String> {
-        let callable = self.inner.functions.get(&callee).map(|c| c.clone()).ok_or_else(|| format!("no function `{callee}`"))?;
+    fn start_call(&self, acts: &mut Vec<Activation>, regs: &mut Vec<Value>, max: usize, callee: Arc<str>, args: Vec<Value>) -> Result<(), String> {
+        // the call site keeps what it found: the same name is the same function
+        let site = acts.last().and_then(|a| match &a.code.blocks[a.block].instrs[a.pc].fast {
+            Some(code::Fast::Call { cache, .. }) => Some(cache.clone()),
+            _ => None,
+        });
+        let callable = match site.as_ref().and_then(|c| c.get()) {
+            Some(c) => c.clone(),
+            None => {
+                let c = self.inner.functions.get(&*callee).map(|c| c.clone()).ok_or_else(|| format!("no function `{callee}`"))?;
+                if let Some(cell) = &site {
+                    let _ = cell.set(c.clone());
+                }
+                c
+            }
+        };
         if let Callable::Ir { unit, op, id, stub, code, .. } = &*callable {
             let entry = self.entry_of(*id);
             if entry == *stub || entry <= IN_VM {
@@ -1069,7 +1089,7 @@ impl Vm {
 
 /// One running call of an IR function.
 struct Activation {
-    name: String,
+    name: Arc<str>,
     unit: Arc<Unit>,
     code: Arc<code::FuncCode>,
     /// Where its registers start in the shared register file.
@@ -1081,7 +1101,7 @@ struct Activation {
 }
 
 impl Activation {
-    fn new(name: String, unit: Arc<Unit>, code: Arc<code::FuncCode>, regs: &mut Vec<Value>) -> Activation {
+    fn new(name: Arc<str>, unit: Arc<Unit>, code: Arc<code::FuncCode>, regs: &mut Vec<Value>) -> Activation {
         let base = regs.len();
         regs.resize(base + code.slots, Value::Int(0));
         Activation { name, unit, code, base, block: 0, pc: 0, _allocas: Frame::enter() }
@@ -2038,12 +2058,15 @@ mod tests {
         vm.set_max_depth(1_000_000);
         vm.add_source(&format!("{LOOP}\nfunc.func @fib(%n: i64) -> i64 {{\n %two = arith.constant 2 : i64\n %small = arith.cmpi slt, %n, %two : i64\n cf.cond_br %small, ^base, ^rec\n^base:\n func.return %n : i64\n^rec:\n %one = arith.constant 1 : i64\n %a = arith.subi %n, %one : i64\n %b = arith.subi %n, %two : i64\n %x = func.call @fib(%a) : (i64) -> i64\n %y = func.call @fib(%b) : (i64) -> i64\n %r = arith.addi %x, %y : i64\n func.return %r : i64\n}}\n\
             func.func @down(%n: i64) -> i64 {{\n %zero = arith.constant 0 : i64\n %done = arith.cmpi eq, %n, %zero : i64\n cf.cond_br %done, ^base, ^rec\n^base:\n func.return %zero : i64\n^rec:\n %one = arith.constant 1 : i64\n %k = arith.subi %n, %one : i64\n %r = func.call @down(%k) : (i64) -> i64\n %s = arith.addi %r, %one : i64\n func.return %s : i64\n}}"), None).unwrap();
+        // fills a buffer of f64 and sums it: loads, stores, offsets and float ops
+        vm.add_source("func.func @fsum(%n: index) -> f64 {\n %eight = arith.constant 8 : index\n %bytes = arith.muli %n, %eight : index\n %buf = ptr.alloca %bytes\n %zero = arith.constant 0 : index\n %fz = arith.constant 0.0 : f64\n %fh = arith.constant 0.5 : f64\n cf.br ^fill(%zero, %fz : index, f64)\n^fill(%i: index, %x: f64):\n %d = arith.cmpi sge, %i, %n : index\n cf.cond_br %d, ^sum0, ^fb(%i, %x : index, f64)\n^fb(%j: index, %y: f64):\n %p = ptr.offset %buf, %j : f64\n ptr.store %y, %p : f64\n %one = arith.constant 1 : index\n %k = arith.addi %j, %one : index\n %y2 = arith.addf %y, %fh : f64\n cf.br ^fill(%k, %y2 : index, f64)\n^sum0:\n cf.br ^sum(%zero, %fz : index, f64)\n^sum(%a: index, %acc: f64):\n %e = arith.cmpi sge, %a, %n : index\n cf.cond_br %e, ^out(%acc : f64), ^sb(%a, %acc : index, f64)\n^sb(%b: index, %t: f64):\n %q = ptr.offset %buf, %b : f64\n %v = ptr.load %q : f64\n %t2 = arith.addf %t, %v : f64\n %o = arith.constant 1 : index\n %b2 = arith.addi %b, %o : index\n cf.br ^sum(%b2, %t2 : index, f64)\n^out(%r: f64):\n func.return %r : f64\n}", None).unwrap();
         let time = |label: &str, f: &dyn Fn() -> Result<Value, String>| {
             let start = std::time::Instant::now();
             let value = f();
             println!("{label:<22} {:>10.2?}  {value:?}", start.elapsed());
         };
         time("loop 1_000_000", &|| vm.call("sum_to", &[Value::Int(1_000_000)]));
+        time("floats+memory 100_000", &|| vm.call("fsum", &[Value::Int(100_000)]));
         time("fib(25)", &|| vm.call("fib", &[Value::Int(25)]));
         time("recursion 5_000 deep", &|| vm.call("down", &[Value::Int(5_000)]));
     }

@@ -10,7 +10,7 @@ pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, St
         "func.call" => {
             let callee = frame.attr_name(op, "callee").ok_or("a call with no callee")?;
             let args = frame.operands(op)?;
-            Ok(Some(Flow::Call { callee, args }))
+            Ok(Some(Flow::Call { callee: callee.into(), args }))
         }
         // a function as a value is a C function pointer to it
         "func.constant" => {

@@ -441,4 +441,4 @@ IR-to-IR calls do not recurse in Rust. `Vm::run` keeps a stack of activations ov
 
 A function is precompiled once (`vm::code::FuncCode`, cached in `Callable::Ir`): each op has its dialect and name cached, each value a slot, each block an index. Plain scalar integer ops (constants, `addi/subi/muli/andi/ori/xori`, `cmpi`, `cf.br`, `cf.cond_br`, `func.return`) are `Fast` instructions that skip the dialect. Allocas of an activation are released with its checkpoint, innermost first.
 
-Release timings (1M-iteration loop / fib(25) / 5,000-deep recursion): 1.36 s / 348 ms / stack overflow before; 101 ms / 46 ms / 1.5 ms after.
+Release timings (1M-iteration loop / fib(25) / 5,000-deep recursion): 1.36 s / 348 ms / stack overflow before; 92 ms / 35 ms / 1.4 ms after (a 100,000-element f64 fill+sum: 19 ms). `func.call` is a `Fast` op too: the callee is looked up once per call site.

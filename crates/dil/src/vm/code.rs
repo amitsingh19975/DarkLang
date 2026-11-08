@@ -81,6 +81,8 @@ pub enum Fast {
     Br { to: usize, moves: Moves },
     CondBr { cond: usize, then: (usize, Moves), otherwise: (usize, Moves) },
     Ret { src: Option<usize> },
+    /// A call of an IR function by name; the callee is looked up the first time and kept.
+    Call { callee: std::sync::Arc<str>, args: Vec<usize>, cache: std::sync::Arc<std::sync::OnceLock<std::sync::Arc<super::Callable>>> },
     Load { addr: usize, dst: usize, mem: Mem },
     Store { value: usize, addr: usize, mem: Mem },
     Offset { base: usize, count: usize, step: i64, dst: usize },
@@ -92,6 +94,8 @@ pub enum Step {
     Next,
     Jump(usize),
     Return(Option<Value>),
+    /// The op is a [`Fast::Call`]: the interpreter does it.
+    Call,
 }
 
 impl Fast {
@@ -147,6 +151,7 @@ impl Fast {
                 Some(Step::Jump(*to))
             }
             Fast::Ret { src } => Some(Step::Return(src.map(|s| regs[s].clone()))),
+            Fast::Call { .. } => Some(Step::Call),
             Fast::Load { addr, dst, mem } => {
                 let Value::Int(at) = &regs[*addr] else { return None };
                 let at = *at as u64 as usize;
@@ -366,6 +371,16 @@ impl FuncCode {
                     _ => FBin::Div,
                 };
                 Some(Fast::Float { op, a: slot(a.value)?, b: slot(b.value)?, dst: slot(result)?, single })
+            }
+            "func.call" => {
+                let callee = match attr_of(ctx, module, op, "callee")? {
+                    AttrValue::Id(id, _) => module.get_ident(*id).to_owned(),
+                    AttrValue::Str(id, _) => module.get_string(*id).to_owned(),
+                    AttrValue::SymbolRef(path, _) => module.get_ident(*path.last()?).to_owned(),
+                    _ => return None,
+                };
+                let args = data.operands.iter().map(|u| slot(u.value)).collect::<Option<Vec<_>>>()?;
+                Some(Fast::Call { callee: callee.into(), args, cache: Default::default() })
             }
             "cf.br" => {
                 let (to, moves) = moves(0)?;
