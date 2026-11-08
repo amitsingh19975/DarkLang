@@ -178,7 +178,7 @@ fn build_impl<'c>(
         };
         match (params, ret) {
             (Ok(params), Ok(ret)) => {
-                if let Err(e) = crate::boxed::add_wrapper(context, &body, compiled.module.get_ident(data.sym_name), &params, ret) {
+                if let Err(e) = crate::boxed::add_wrapper(context, &body, compiled.module.get_ident(data.sym_name), main.line_of(op), &params, ret) {
                     errors.push(e);
                 }
             }
@@ -205,6 +205,9 @@ fn build_impl<'c>(
     Ok(module)
 }
 
+/// The file name of the locations the ops are built with (the debugger maps the line numbers back to the program text).
+pub const SOURCE_FILE: &str = "source";
+
 struct Builder<'c, 'm> {
     ctx: &'c Context,
     ours: &'m DilModule,
@@ -219,13 +222,16 @@ struct Builder<'c, 'm> {
     helpers: Vec<String>,
     /// The static data the converted ops defined (for the shared runtime).
     data: Vec<dark_lang_dil::parser::ir::mlir::MlirData>,
+    /// The line (1 based) of the source the op being built was written on, 0 when it has no place in it: every MLIR op gets it as its location, which
+    /// is how the stages of the pipeline can be traced back to the source (debug info in the LLVM IR and the machine code).
+    line: usize,
 }
 
 type Fix<'c> = Vec<(String, Attribute<'c>)>;
 
 impl<'c, 'm> Builder<'c, 'm> {
     fn new(ctx: &'c Context, ours: &'m DilModule, dil: &'m DilContext) -> Self {
-        Self { ctx, ours, dil, types: MlirTypes::new(dil, ours), dialects: HashMap::new(), values: HashMap::new(), blocks: HashMap::new(), declare_only: false, helpers: Vec::new(), data: Vec::new() }
+        Self { ctx, ours, dil, types: MlirTypes::new(dil, ours), dialects: HashMap::new(), values: HashMap::new(), blocks: HashMap::new(), declare_only: false, helpers: Vec::new(), data: Vec::new(), line: 0 }
     }
 
     /// Forgets the values and blocks of the op built last (functions are isolated: nothing is shared).
@@ -240,7 +246,20 @@ impl<'c, 'm> Builder<'c, 'm> {
     }
 
     fn location(&self) -> Location<'c> {
-        Location::unknown(self.ctx)
+        if self.line == 0 { Location::unknown(self.ctx) } else { Location::new(self.ctx, SOURCE_FILE, self.line, 1) }
+    }
+
+    /// The line (1 based) of the source `id` was written on, 0 if a pass made it.
+    fn line_of(&self, id: OpId) -> usize {
+        let span_id = self.ours.op(id).name_span;
+        if !span_id.is_valid() {
+            return 0;
+        }
+        let span = self.ours.get_token_span(span_id);
+        if !span.is_valid() {
+            return 0;
+        }
+        self.ours.buf.get_line_number_from_token_index(span.start_index()) as usize + 1
     }
 
     // ── types ───────────────────────────────────────────────────────────────────────────────────────────────────
@@ -544,6 +563,11 @@ impl<'c, 'm> Builder<'c, 'm> {
 
     /// Builds the MLIR for the IR op `id` into `block`: the op itself, or what its dialect converts it into.
     fn place(&mut self, id: OpId, block: &BlockRef<'c, '_>) -> Result<(), String> {
+        let line = self.line_of(id);
+        // a pass-made op sits where the one before it was; the first of a block has none until a real op sets it
+        if line != 0 {
+            self.line = line;
+        }
         let (dialect, name) = (self.ours.op(id).dialect, self.ours.get_string(self.ours.op(id).name));
         if let Some(d) = self.dialect(dialect) {
             match classify(&d, self.dil, self.ours, id) {
@@ -605,6 +629,8 @@ impl<'c, 'm> Builder<'c, 'm> {
         let name = self.ours.get_string(op.name).to_owned();
         let at = |e: String| format!("{name}: {e}");
 
+        // the location is taken now: the ops of its regions change the line while they are built
+        let location = self.location();
         let mut attrs = self.attributes(id, &op).map_err(at)?;
         // an op that defines a symbol says its name
         if op.sym_name.is_valid() && !attrs.iter().any(|(n, _)| n == "sym_name") {
@@ -647,7 +673,7 @@ impl<'c, 'm> Builder<'c, 'm> {
         }
 
         let identifiers: Vec<(Identifier<'c>, Attribute<'c>)> = attrs.iter().map(|(n, v)| (Identifier::new(self.ctx, n), *v)).collect();
-        OperationBuilder::new(&name, self.location())
+        OperationBuilder::new(&name, location)
             .add_attributes(&identifiers)
             .add_operands(&operands)
             .add_results(&results)

@@ -43,6 +43,9 @@ Watchpoints are software: the expression is evaluated before every op of the wat
 
 API: `dark_lang_mlir::diff::{instrument, compare, compare_within, first_difference_within}`; the pass is `dark_lang_dil::parser::passes::trace::trace_values`.
 
+### Following the current line through the stages
+Each native tab follows the op the VM is stopped at. Every MLIR op is built with a location (`source:LINE:1`, from the op's token span, `build.rs::line_of`); `inspect::stages` runs MLIR's `DIScopeForLLVMFuncOp` pass so every function has a `DISubprogram`, which makes the translation write `!dbg` locations into the LLVM IR, LLVM keep them through optimization, and the assembler print `.loc` directives. The debug information is then taken out of each stage's text and kept as a per-line source line (`Stage::lines`: `loc(...)` in the MLIR and the llvm dialect, `!dbg !N`/`!DILocation` in LLVM IR, `.loc` in the assembly), so the tabs show clean code whose gutter shows the *source line* each line comes from (blank: none). The lines that come from the source line of the current op are highlighted and scrolled into view; when the optimizer left no code for that line (a constant folded into the next op, say) the nearest line is highlighted (the later one on a tie) and the bottom border says so. The `dil` tab (the IR text) is not mapped. The wrappers (`f$boxed`) are placed at their function's line.
+
 ## Planned
 - Native side: the differential run inside the TUI (a `diff` command that opens the debugger on the diverging site); later DWARF + the GDB JIT interface so lldb can step native code. Like the JVM, stepping is always done in the interpreter (deoptimise on breakpoint); frames already running in native code cannot be stepped.
 - Hardware-style watch on memory ranges, `call FUNCTION(args)`, tbreak/until/advance, `thread apply`, a `--debug` flag of the `dark` CLI once it runs comptime.

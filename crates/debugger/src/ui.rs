@@ -525,18 +525,25 @@ fn draw(engine: &Engine, ui: &mut Ui) -> io::Result<()> {
             };
             let listing = match view {
                 View::Native(i) => {
-                    let text = match inner.native.as_ref().map(|n| n.function(i, &frame.function)) {
-                        Some(Ok(t)) => t,
-                        Some(Err(why)) => format!("({why})"),
-                        None => String::new(),
+                    let code = match inner.native.as_ref().map(|n| n.function(i, &frame.function)) {
+                        Some(Ok(c)) => c,
+                        Some(Err(why)) => crate::NativeCode { text: format!("({why})"), lines: Vec::new() },
+                        None => crate::NativeCode { text: String::new(), lines: Vec::new() },
                     };
-                    text.lines().map(|t| dark_lang_dil::vm::debug::Line { block: dark_lang_dil::parser::ir::ids::BlockId::INVALID, op: None, text: t.to_owned(), source: None }).collect()
+                    code.text.lines().enumerate().map(|(n, t)| dark_lang_dil::vm::debug::Line { block: dark_lang_dil::parser::ir::ids::BlockId::INVALID, op: None, text: t.to_owned(), source: code.lines.get(n).copied().flatten() }).collect()
                 }
                 View::Source => source_lines(&frame.unit),
                 _ => ir.clone(),
             };
+            // in a native stage, the lines that come from the source line of the current op (else the nearest line that comes from one)
+            let exact = native_view && cur_src.is_some() && listing.iter().any(|l| l.source == cur_src);
+            let nearest: Option<usize> = match cur_src {
+                Some(want) if native_view && !exact => // on a tie the later line: a constant folded away is used by the op after it
+                    listing.iter().enumerate().filter_map(|(i, l)| l.source.map(|s| (s.abs_diff(want), usize::from(s < want), i))).min().map(|(_, _, i)| i),
+                _ => None,
+            };
             let current = if native_view {
-                0
+                listing.iter().position(|l| exact && l.source == cur_src).or(nearest).unwrap_or(0)
             } else if source_view {
                 cur_src.unwrap_or(0)
             } else {
@@ -582,10 +589,17 @@ fn draw(engine: &Engine, ui: &mut Ui) -> io::Result<()> {
 
             for (row, (i, line)) in listing.iter().enumerate().skip(ui.scroll).take(pane.h).enumerate() {
                 let y = pane.y + row;
-                let is_current = if source_view { Some(i) == cur_src } else { line.op.is_some() && line.op == Some(frame.op) };
+                let is_current = if source_view {
+                    Some(i) == cur_src
+                } else if native_view {
+                    (exact && line.source == cur_src) || nearest == Some(i)
+                } else {
+                    line.op.is_some() && line.op == Some(frame.op)
+                };
                 let bp = if source_view { bp_source.contains(&i) } else { line.op.is_some_and(|op| bp_ops.contains(&op)) };
                 let marker = if is_current { if frame_index == 0 { '▶' } else { '↳' } } else { ' ' };
-                let number = if source_view { i + 1 } else { i };
+                // a native stage numbers its lines with the source line they come from (blank when they come from none)
+                let number = if native_view { line.source.map(|l| (l + 1).to_string()).unwrap_or_default() } else if source_view { (i + 1).to_string() } else { i.to_string() };
                 let text = format!("{number:>4} {} {marker} {}", if bp { '●' } else { ' ' }, line.text);
                 let style = if line.op.is_none() && !native_view && !source_view { Style::BLOCK } else { Style::PLAIN };
                 screen.put(pane.x, y, pane.w, &text, style);
@@ -600,6 +614,15 @@ fn draw(engine: &Engine, ui: &mut Ui) -> io::Result<()> {
                 }
                 ui.hits.push((Rect { x: pane.x, y, w: 7, h: 1 }, Hit::Gutter(i)));
                 ui.hits.push((Rect { x: pane.x + 7, y, w: pane.w.saturating_sub(7), h: 1 }, Hit::Code(i)));
+            }
+            if native_view {
+                let note = match (cur_src, exact, nearest) {
+                    (None, ..) => " this op has no place in the source ".to_owned(),
+                    (Some(l), true, _) => format!(" source line {}: highlighted ", l + 1),
+                    (Some(l), false, Some(i)) => format!(" no code of this stage is from source line {} (an optimizer removed or moved it); the nearest is shown (line {}) ", l + 1, listing[i].source.map_or(0, |s| s + 1)),
+                    (Some(l), false, None) => format!(" nothing in this stage maps to source line {} ", l + 1),
+                };
+                screen.put(code_r.x + 2, code_r.y + code_r.h - 1, code_r.w.saturating_sub(4), &note, Style::DIM);
             }
             if matches!(view, View::Both) && inner.source_is_ir {
                 screen.put(code_r.x + 2, code_r.y + code_r.h - 1, code_r.w.saturating_sub(4), " the program is IR: source and IR are the same, showing the IR ", Style::DIM);

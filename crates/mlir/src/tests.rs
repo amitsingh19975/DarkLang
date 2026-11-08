@@ -1512,3 +1512,22 @@ fn a_real_difference_between_the_vm_and_libm_is_found_and_ulps_hides_it() {
         assert!(lenient.divergence.is_none(), "only a few ulps apart: {:?}", lenient.divergence.map(|d| (d.at, d.site, d.vm, d.jit)));
     }
 }
+
+#[test]
+fn every_stage_maps_its_lines_back_to_the_source() {
+    use crate::inspect::{function_lines, stages};
+    // line 1 is the function, 2 and 3 compute, 4 returns
+    let source = "func.func @twice(%x: i64) -> i64 {\n %two = arith.constant 2 : i64\n %r = arith.muli %x, %two : i64\n func.return %r : i64\n}";
+    let all = stages(source, 2).unwrap();
+    for name in ["mlir", "llvm-dialect", "llvm-ir", "optimized", "asm"] {
+        let stage = all.iter().find(|s| s.name == name).unwrap();
+        assert_eq!(stage.lines.len(), stage.text.lines().count(), "{name}: one entry for each line");
+        let (text, lines) = function_lines(stage, "twice").unwrap_or_else(|| panic!("{name}: no twice"));
+        eprintln!("--- {name}\n{}", text.lines().zip(&lines).map(|(t, l)| format!("{:>4}  {t}", l.map(|l| l.to_string()).unwrap_or_default())).collect::<Vec<_>>().join("\n"));
+        // the line of the multiplication (3) is somewhere in every stage, and nothing refers to a line the program does not have
+        assert!(lines.contains(&Some(3)), "{name}: nothing maps to the line of the multiplication:\n{text}\n{lines:?}");
+        assert!(lines.iter().flatten().all(|l| (1..=5).contains(l)), "{name}: {lines:?}");
+        // no debug information is left in the text
+        assert!(!text.contains("loc(") && !text.contains("!dbg") && !text.contains(".loc"), "{name}:\n{text}");
+    }
+}

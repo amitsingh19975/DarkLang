@@ -142,8 +142,9 @@ pub(crate) fn declare_helper<'c>(ctx: &'c Context, module_body: &BlockRef<'c, '_
 }
 
 /// Adds `@{name}$boxed` for the function `name` with these parameter and result kinds, and the MLIR types the function itself has.
-pub(crate) fn add_wrapper<'c>(ctx: &'c Context, module_body: &BlockRef<'c, '_>, name: &str, params: &[(Kind, Type<'c>)], ret: Option<(Kind, Type<'c>)>) -> Result<(), String> {
-    let location = Location::unknown(ctx);
+pub(crate) fn add_wrapper<'c>(ctx: &'c Context, module_body: &BlockRef<'c, '_>, name: &str, line: usize, params: &[(Kind, Type<'c>)], ret: Option<(Kind, Type<'c>)>) -> Result<(), String> {
+    // the wrapper is where the function is (debug info wants every op of a function to have a place)
+    let location = Location::new(ctx, crate::build::SOURCE_FILE, line.max(1), 1);
     let ptr: Type = llvm_type::pointer(ctx, 0);
     let body = Block::new(&[(ptr, location), (ptr, location)]);
     {

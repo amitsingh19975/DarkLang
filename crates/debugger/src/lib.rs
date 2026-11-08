@@ -25,7 +25,7 @@ use std::{sync::Arc, thread::JoinHandle};
 
 use dark_lang_dil::vm::Vm;
 
-pub use view::{NativeViews, View};
+pub use view::{NativeCode, NativeViews, View};
 
 /// What threads other than the debugger's owner can do with it.
 #[derive(Clone)]
@@ -330,8 +330,8 @@ mod tests {
                 vec!["mlir".into(), "asm".into()]
             }
 
-            fn function(&self, stage: usize, function: &str) -> Result<String, String> {
-                Ok(format!("stage {stage} of {function}"))
+            fn function(&self, stage: usize, function: &str) -> Result<crate::NativeCode, String> {
+                Ok(crate::NativeCode { text: format!("stage {stage} of {function}"), lines: vec![None] })
             }
         }
         assert_eq!(View::Ir.next(2), View::Source);

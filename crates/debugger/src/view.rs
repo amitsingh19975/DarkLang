@@ -32,6 +32,13 @@ impl View {
 pub trait NativeViews: Send + Sync {
     /// The names of the stages, in order (they are the tabs).
     fn stages(&self) -> Vec<String>;
-    /// The text of `function` at `stage`, or why there is none (the optimizer inlined it, say).
-    fn function(&self, stage: usize, function: &str) -> Result<String, String>;
+    /// `function` at `stage`, or why there is none (the optimizer inlined it, say).
+    fn function(&self, stage: usize, function: &str) -> Result<NativeCode, String>;
+}
+
+/// A function at one stage of the native pipeline.
+pub struct NativeCode {
+    pub text: String,
+    /// For each line of `text`, the line (0 based) of the program source it comes from, if it has one: what the code pane follows and highlights.
+    pub lines: Vec<Option<usize>>,
 }

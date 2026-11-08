@@ -32,9 +32,11 @@ impl dark_lang_debugger::NativeViews for Native {
         self.0.iter().map(|s| s.name.to_owned()).collect()
     }
 
-    fn function(&self, stage: usize, function: &str) -> Result<String, String> {
+    fn function(&self, stage: usize, function: &str) -> Result<dark_lang_debugger::NativeCode, String> {
         let s = self.0.get(stage).ok_or("no such stage")?;
-        dark_lang_mlir::inspect::function_text(s.name, &s.text, function).ok_or_else(|| format!("`{function}` is not in the {} (inlined or removed?)", s.name))
+        let (text, lines) = dark_lang_mlir::inspect::function_lines(s, function).ok_or_else(|| format!("`{function}` is not in the {} (inlined or removed?)", s.name))?;
+        // the lines of the stages are 1 based, the debugger's 0 based
+        Ok(dark_lang_debugger::NativeCode { text, lines: lines.into_iter().map(|l| l.map(|l| l - 1)).collect() })
     }
 }
 
