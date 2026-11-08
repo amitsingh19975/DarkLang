@@ -9,6 +9,8 @@ pub enum View {
     Source,
     /// Source and IR next to each other; just the IR when they are the same text or there is no source mapping.
     Both,
+    /// Machine code (for code the JIT compiled).
+    Asm,
 }
 
 impl View {
@@ -16,7 +18,8 @@ impl View {
         match self {
             View::Ir => View::Source,
             View::Source => View::Both,
-            View::Both => View::Ir,
+            View::Both => View::Asm,
+            View::Asm => View::Ir,
         }
     }
 
@@ -25,6 +28,7 @@ impl View {
             View::Ir => "ir",
             View::Source => "source",
             View::Both => "source+ir",
+            View::Asm => "asm",
         }
     }
 }

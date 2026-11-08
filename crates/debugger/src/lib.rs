@@ -1,18 +1,233 @@
-//! A terminal debugger for the VM, like gdb or lldb: step, next, finish, continue, breakpoints, the call stack and the values of the running function.
+//! A terminal debugger for the VM, in the spirit of gdb and lldb but with the panes of an IDE: code, values, watches and breakpoints, call stack,
+//! threads, a console with a prompt (`print`, `x`, `set`, `watch`, `break ... if`, `finish`, ...), memory, mouse and keyboard.
 //!
 //! ```ignore
 //! let vm = Vm::new();
 //! vm.add_source(src, None)?;
-//! let debugger = Debugger::attach(&vm)?;     // takes the terminal
-//! let result = vm.call("main", &[]);         // stops before the first op
-//! drop(debugger);                            // gives the terminal back
+//! let debugger = Debugger::attach(&vm)?;     // takes the terminal; every thread that interprets stops at its first op
+//! let result = vm.call("main", &[]);
+//! debugger.finish(format!("{result:?}"));    // shows the result and waits for the user to close it
 //! ```
 //!
-//! The debugger runs on the thread that interprets (see `dark_lang_dil::vm::debug`), so a stop is a blocking call into the user interface.
+//! The interface runs on its own thread; the threads that interpret block in the engine while stopped (all-stop), so threads of the program can be
+//! debugged too. See `docs/debugger.md`.
 
+mod command;
+mod engine;
+mod expr;
+mod memory;
 mod screen;
-mod session;
+mod ui;
 mod view;
 
-pub use session::Debugger;
+use std::{sync::Arc, thread::JoinHandle};
+
+use dark_lang_dil::vm::Vm;
+
 pub use view::View;
+
+pub struct Debugger {
+    vm: Vm,
+    engine: Arc<engine::Engine>,
+    ui: Option<JoinHandle<()>>,
+}
+
+impl Debugger {
+    /// Takes the terminal and installs the debugger in `vm`. A debugged VM never enters native code (a JIT's entries are ignored).
+    pub fn attach(vm: &Vm) -> Result<Debugger, String> {
+        let engine = Arc::new(engine::Engine::new());
+        vm.set_debugger(Some(Arc::new(engine::Hook(engine.clone()))));
+        let e = engine.clone();
+        let ui = std::thread::Builder::new()
+            .name("dark-dbg-ui".into())
+            .spawn(move || {
+                if let Err(err) = ui::run(e.clone()) {
+                    eprintln!("debugger: {err}");
+                }
+                e.quit();
+            })
+            .map_err(|e| format!("cannot start the interface: {e}"))?;
+        Ok(Debugger { vm: vm.clone(), engine, ui: Some(ui) })
+    }
+
+    /// Stops at the first op of the function `name` whenever it is called.
+    pub fn break_at_function(&self, name: &str) {
+        self.engine.exec(&format!("break {name}"));
+    }
+
+    /// The program has ended: shows how, and returns when the user closes the debugger.
+    pub fn finish(mut self, how: String) {
+        self.engine.program_exited(how);
+        if let Some(ui) = self.ui.take() {
+            let _ = ui.join();
+        }
+    }
+}
+
+impl Drop for Debugger {
+    fn drop(&mut self) {
+        self.engine.quit();
+        self.vm.set_debugger(None);
+        if let Some(ui) = self.ui.take() {
+            let _ = ui.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{sync::Arc, time::Duration};
+
+    use dark_lang_dil::vm::{Value, Vm};
+
+    use crate::engine::{Engine, Hook};
+
+    const PROGRAM: &str = "func.func @inc(%x: i64) -> i64 {\n %one = arith.constant 1 : i64\n %y = arith.addi %x, %one : i64\n func.return %y : i64\n}\n\
+        func.func @main(%n: i64) -> i64 {\n %a = func.call @inc(%n) : (i64) -> i64\n %b = func.call @inc(%a) : (i64) -> i64\n func.return %b : i64\n}";
+
+    /// Runs `main(5)` under the engine on another thread; the test plays the user.
+    fn session(test: impl FnOnce(&Arc<Engine>)) -> Value {
+        let vm = Vm::new();
+        vm.add_source(PROGRAM, None).unwrap();
+        let engine = Arc::new(Engine::new());
+        vm.set_debugger(Some(Arc::new(Hook(engine.clone()))));
+        let runner = std::thread::spawn(move || vm.call("main", &[Value::Int(5)]));
+        wait_stopped(&engine);
+        test(&engine);
+        engine.exec("continue");
+        // the program may still hit breakpoints the test left: keep continuing until it ends
+        while !runner.is_finished() {
+            std::thread::sleep(Duration::from_millis(5));
+            if engine.lock().stopped.is_some() {
+                engine.exec("continue");
+            }
+        }
+        runner.join().unwrap().unwrap()
+    }
+
+    /// Runs a command that resumes the program and waits for the next stop.
+    fn go(engine: &Engine, command: &str) {
+        let before = engine.lock().stops;
+        engine.exec(command);
+        for _ in 0..2000 {
+            if engine.lock().stops > before {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        panic!("the program did not stop again");
+    }
+
+    fn wait_stopped(engine: &Engine) {
+        for _ in 0..2000 {
+            if engine.lock().stopped.is_some() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        panic!("the program did not stop");
+    }
+
+    fn console(engine: &Engine) -> String {
+        engine.lock().console.iter().map(|(t, _)| t.clone()).collect::<Vec<_>>().join("\n")
+    }
+
+    #[test]
+    fn it_stops_first_and_prints_and_sets_values() {
+        let result = session(|e| {
+            e.exec("p %n * 2 + 1");
+            assert!(console(e).contains("$1 = 11"), "{}", console(e));
+            e.exec("set var %n = 40");
+            e.exec("p %n");
+            assert!(console(e).contains("$2 = 40"));
+        });
+        // the edit reached the program: inc(inc(40))
+        assert_eq!(result, Value::Int(42));
+    }
+
+    #[test]
+    fn breakpoints_stepping_and_finish() {
+        session(|e| {
+            e.exec("break inc");
+            go(e, "continue");
+            e.exec("bt");
+            assert!(console(e).contains("#1  @main"), "{}", console(e));
+            e.exec("p %x");
+            assert!(console(e).contains("= 5"));
+            go(e, "finish");
+            e.exec("info locals");
+            assert!(console(e).contains("%a"), "{}", console(e));
+            e.exec("delete");
+        });
+    }
+
+    #[test]
+    fn a_watchpoint_stops_when_the_value_changes_and_ends_with_its_frame() {
+        session(|e| {
+            e.exec("break inc");
+            go(e, "continue");
+            e.exec("watch %y");
+            go(e, "continue");
+            assert!(console(e).contains("watchpoint 2: %y  old = 0  new = 6"), "{}", console(e));
+            e.exec("delete 1");
+            e.exec("continue");
+            // the frame of the first call returns: the watch goes away, and the second call's %y is not the watched one
+            for _ in 0..200 {
+                if console(e).contains("deleted: the frame") {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(console(e).contains("deleted: the frame"), "{}", console(e));
+        });
+    }
+
+    #[test]
+    fn a_conditional_breakpoint_and_bad_commands() {
+        session(|e| {
+            e.exec("break inc if %x == 6");
+            go(e, "continue");
+            e.exec("p %x");
+            assert!(console(e).contains("= 6"), "{}", console(e));
+            e.exec("frobnicate");
+            e.exec("p %nope");
+            e.exec("x/4xb 8");
+            let text = console(e);
+            assert!(text.contains("unknown command"));
+            assert!(text.contains("no value named"));
+            assert!(text.contains("cannot access memory"));
+            e.exec("delete");
+        });
+    }
+
+    #[test]
+    fn memory_is_read_and_written_safely() {
+        let buf = [1u8, 2, 3, 4, 5, 6, 7, 8];
+        assert_eq!(crate::memory::read(buf.as_ptr() as usize, 8).unwrap(), buf);
+        assert!(crate::memory::read(8, 4).is_err());
+        let mut w = [0u8; 4];
+        crate::memory::write(w.as_mut_ptr() as usize, &[9, 9, 9, 9]).unwrap();
+        assert_eq!(w, [9; 4]);
+    }
+
+    #[test]
+    fn expressions_follow_c() {
+        let lookup = |n: &str| (n == "a").then_some(Value::Int(6));
+        let scope = crate::expr::Scope { lookup: &lookup, history: &[Value::Int(7)] };
+        let ev = |s: &str| crate::expr::eval(s, &scope);
+        assert_eq!(ev("1 + 2 * 3"), Ok(Value::Int(7)));
+        assert_eq!(ev("(1 + 2) * 3"), Ok(Value::Int(9)));
+        assert_eq!(ev("%a << 2 | 1"), Ok(Value::Int(25)));
+        assert_eq!(ev("%a > 5 && $ == 7"), Ok(Value::Int(1)));
+        assert_eq!(ev("-%a + 0x10"), Ok(Value::Int(10)));
+        assert_eq!(ev("(u8)300"), Ok(Value::Int(44)));
+        assert_eq!(ev("2.5 * 2"), Ok(Value::Float(5.0)));
+        let word = 0x1122334455667788u64;
+        let addr = &word as *const u64 as usize;
+        assert_eq!(ev(&format!("*(u16*){addr}")), Ok(Value::Int(0x7788)));
+        assert_eq!(ev(&format!("*{addr}")), Ok(Value::Int(word as i64)));
+        assert!(ev("1 +").is_err());
+        assert!(ev("%zzz").is_err());
+        assert!(ev("1 / 0").is_err());
+    }
+}

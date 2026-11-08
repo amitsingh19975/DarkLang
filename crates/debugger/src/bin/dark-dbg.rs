@@ -28,13 +28,11 @@ fn run() -> Result<(), String> {
     vm.add_host_function("log", |args| Ok(args[0].clone()))?;
     vm.add_stack_probes()?;
     vm.add_source(&source, None)?;
-    let result = {
-        let _debugger = dark_lang_debugger::Debugger::attach(&vm)?;
-        vm.call(&function, &values)
-    };
-    match result {
-        Ok(v) => println!("{function} = {v:?}"),
-        Err(e) => println!("{function} failed: {e}"),
-    }
+    let debugger = dark_lang_debugger::Debugger::attach(&vm)?;
+    let result = vm.call(&function, &values);
+    debugger.finish(match result {
+        Ok(v) => format!("{function} = {v:?}"),
+        Err(e) => format!("{function} failed: {e}"),
+    });
     Ok(())
 }

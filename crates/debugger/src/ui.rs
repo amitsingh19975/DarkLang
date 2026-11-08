@@ -1,0 +1,641 @@
+//! The terminal interface: panes for the code, values, watches/breakpoints, call stack, threads, and a console with a prompt. Mouse and keyboard.
+
+use std::{
+    io::{self, Write},
+    sync::Arc,
+    time::Duration,
+};
+
+use crossterm::{
+    cursor::{Hide, MoveTo, Show},
+    event::{self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind},
+    execute, queue,
+    terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
+};
+
+use crate::{
+    command::{self, format_value},
+    engine::{Engine, Kind, Status},
+    memory,
+    screen::{Rect, Screen, Style},
+    view::View,
+};
+
+#[derive(Clone, Copy, PartialEq)]
+enum InputMode {
+    /// Typed characters go to the prompt.
+    Command,
+    /// Single keys step and move (`Esc` to get here).
+    Normal,
+}
+
+#[derive(Clone, Copy)]
+enum Hit {
+    Gutter(usize),
+    Code(usize),
+    Frame(usize),
+    Thread(u64),
+    CodeTab(View),
+    BottomTab(usize),
+    WatchTab(usize),
+}
+
+struct Ui {
+    mode: InputMode,
+    input: String,
+    at: usize,
+    history: Vec<String>,
+    hist_pos: Option<usize>,
+    last_command: String,
+    cursor: usize,
+    scroll: usize,
+    console_back: usize,
+    values_scroll: usize,
+    bottom_tab: usize,
+    watch_tab: usize,
+    hits: Vec<(Rect, Hit)>,
+    regions: Regions,
+    shown: Option<(u64, String, usize, usize)>,
+    version: u64,
+}
+
+#[derive(Default)]
+struct Regions {
+    code: Rect,
+    console: Rect,
+    values: Rect,
+}
+
+struct Restore;
+
+impl Drop for Restore {
+    fn drop(&mut self) {
+        let _ = execute!(io::stdout(), DisableMouseCapture, Show, LeaveAlternateScreen);
+        let _ = terminal::disable_raw_mode();
+    }
+}
+
+/// Runs the interface until the user quits (or the program ended and the user closed it).
+pub fn run(engine: Arc<Engine>) -> io::Result<()> {
+    terminal::enable_raw_mode()?;
+    execute!(io::stdout(), EnterAlternateScreen, EnableMouseCapture, Hide)?;
+    let _restore = Restore;
+    let mut ui = Ui {
+        mode: InputMode::Command,
+        input: String::new(),
+        at: 0,
+        history: Vec::new(),
+        hist_pos: None,
+        last_command: String::new(),
+        cursor: 0,
+        scroll: 0,
+        console_back: 0,
+        values_scroll: 0,
+        bottom_tab: 0,
+        watch_tab: 0,
+        hits: Vec::new(),
+        regions: Regions::default(),
+        shown: None,
+        version: 0,
+    };
+    let mut dirty = true;
+    loop {
+        {
+            let inner = engine.lock();
+            if inner.quit {
+                return Ok(());
+            }
+            if inner.version != ui.version || dirty {
+                ui.version = inner.version;
+                drop(inner);
+                draw(&engine, &mut ui)?;
+                dirty = false;
+            }
+        }
+        if !event::poll(Duration::from_millis(40))? {
+            continue;
+        }
+        dirty = true;
+        match event::read()? {
+            Event::Key(key) if key.kind != KeyEventKind::Release => {
+                if handle_key(&engine, &mut ui, key.code, key.modifiers) {
+                    return Ok(());
+                }
+            }
+            Event::Mouse(m) => handle_mouse(&engine, &mut ui, m),
+            _ => {}
+        }
+    }
+}
+
+fn exited(engine: &Engine) -> bool {
+    engine.lock().exited.is_some()
+}
+
+/// Returns true to close the interface.
+fn handle_key(engine: &Engine, ui: &mut Ui, code: KeyCode, mods: KeyModifiers) -> bool {
+    let ctrl = mods.contains(KeyModifiers::CONTROL);
+    // keys that work in both modes
+    match code {
+        KeyCode::F(5) => {
+            engine.exec("continue");
+            return false;
+        }
+        KeyCode::F(10) => {
+            engine.exec("next");
+            return false;
+        }
+        KeyCode::F(11) => {
+            engine.exec(if mods.contains(KeyModifiers::SHIFT) { "finish" } else { "step" });
+            return false;
+        }
+        KeyCode::F(9) => {
+            toggle_breakpoint(engine, ui.cursor);
+            return false;
+        }
+        KeyCode::Char('c') if ctrl => {
+            if exited(engine) {
+                return true;
+            }
+            engine.with(|i| i.interrupt());
+            return false;
+        }
+        KeyCode::Char('d') if ctrl && ui.input.is_empty() => {
+            engine.quit();
+            return true;
+        }
+        KeyCode::PageUp => {
+            ui.cursor = ui.cursor.saturating_sub(15);
+            return false;
+        }
+        KeyCode::PageDown => {
+            ui.cursor += 15;
+            return false;
+        }
+        _ => {}
+    }
+    if exited(engine) && matches!(code, KeyCode::Char('q') | KeyCode::Enter | KeyCode::Esc) && ui.input.is_empty() {
+        return true;
+    }
+    if ui.mode == InputMode::Normal {
+        match code {
+            KeyCode::Char('i') | KeyCode::Esc | KeyCode::Enter => ui.mode = InputMode::Command,
+            KeyCode::Char('s') => engine.exec("step"),
+            KeyCode::Char('n') => engine.exec("next"),
+            KeyCode::Char('f') => engine.exec("finish"),
+            KeyCode::Char('c') => engine.exec("continue"),
+            KeyCode::Char('b') => toggle_breakpoint(engine, ui.cursor),
+            KeyCode::Char('v') => engine.with(|i| i.view = i.view.next()),
+            KeyCode::Char('u') => engine.exec("up"),
+            KeyCode::Char('d') => engine.exec("down"),
+            KeyCode::Char('j') | KeyCode::Down => ui.cursor += 1,
+            KeyCode::Char('k') | KeyCode::Up => ui.cursor = ui.cursor.saturating_sub(1),
+            KeyCode::Char('g') | KeyCode::Home => ui.cursor = 0,
+            KeyCode::Char('q') => {
+                engine.quit();
+                return true;
+            }
+            KeyCode::Tab => ui.bottom_tab = 1 - ui.bottom_tab,
+            _ => {}
+        }
+        return false;
+    }
+    match code {
+        KeyCode::Esc => ui.mode = InputMode::Normal,
+        KeyCode::Enter => {
+            let line = if ui.input.trim().is_empty() { ui.last_command.clone() } else { ui.input.trim().to_owned() };
+            ui.input.clear();
+            ui.at = 0;
+            ui.hist_pos = None;
+            if !line.is_empty() {
+                if ui.history.last() != Some(&line) {
+                    ui.history.push(line.clone());
+                }
+                ui.last_command = line.clone();
+                ui.console_back = 0;
+                engine.exec(&line);
+            }
+        }
+        KeyCode::Backspace => {
+            if ui.at > 0 {
+                let i = char_index(&ui.input, ui.at - 1);
+                ui.input.remove(i);
+                ui.at -= 1;
+            }
+        }
+        KeyCode::Delete => {
+            if ui.at < ui.input.chars().count() {
+                let i = char_index(&ui.input, ui.at);
+                ui.input.remove(i);
+            }
+        }
+        KeyCode::Left => ui.at = ui.at.saturating_sub(1),
+        KeyCode::Right => ui.at = (ui.at + 1).min(ui.input.chars().count()),
+        KeyCode::Home => ui.at = 0,
+        KeyCode::End => ui.at = ui.input.chars().count(),
+        KeyCode::Char('a') if ctrl => ui.at = 0,
+        KeyCode::Char('e') if ctrl => ui.at = ui.input.chars().count(),
+        KeyCode::Char('u') if ctrl => {
+            ui.input.clear();
+            ui.at = 0;
+        }
+        KeyCode::Char('k') if ctrl => ui.input.truncate(char_index(&ui.input, ui.at)),
+        KeyCode::Char('w') if ctrl => {
+            let end = char_index(&ui.input, ui.at);
+            let head = ui.input[..end].trim_end();
+            let start = head.rfind(char::is_whitespace).map(|i| i + 1).unwrap_or(0);
+            ui.input.replace_range(start..end, "");
+            ui.at = ui.input[..start].chars().count();
+        }
+        KeyCode::Up => {
+            if ui.history.is_empty() {
+                return false;
+            }
+            let pos = ui.hist_pos.map(|p| p.saturating_sub(1)).unwrap_or(ui.history.len() - 1);
+            ui.hist_pos = Some(pos);
+            ui.input = ui.history[pos].clone();
+            ui.at = ui.input.chars().count();
+        }
+        KeyCode::Down => {
+            if let Some(p) = ui.hist_pos {
+                if p + 1 < ui.history.len() {
+                    ui.hist_pos = Some(p + 1);
+                    ui.input = ui.history[p + 1].clone();
+                } else {
+                    ui.hist_pos = None;
+                    ui.input.clear();
+                }
+                ui.at = ui.input.chars().count();
+            }
+        }
+        KeyCode::Tab => complete(engine, ui),
+        KeyCode::Char(c) if !ctrl => {
+            let i = char_index(&ui.input, ui.at);
+            ui.input.insert(i, c);
+            ui.at += 1;
+        }
+        _ => {}
+    }
+    false
+}
+
+fn char_index(s: &str, at: usize) -> usize {
+    s.char_indices().nth(at).map(|(i, _)| i).unwrap_or(s.len())
+}
+
+fn complete(engine: &Engine, ui: &mut Ui) {
+    let head = &ui.input[..char_index(&ui.input, ui.at)];
+    let word_start = head.rfind(|c: char| c.is_whitespace() || "(*+-/&|^<>=!,".contains(c)).map(|i| i + 1).unwrap_or(0);
+    let word = &head[word_start..];
+    let options: Vec<String> = if let Some(name) = word.strip_prefix('%') {
+        let inner = engine.lock();
+        match inner.selected_stop().and_then(|s| s.frames.get(inner.frame).cloned()) {
+            Some(f) => f.values.iter().map(|(v, _)| f.unit.value_name(*v)).filter(|n| n.starts_with(&format!("%{name}"))).collect(),
+            None => Vec::new(),
+        }
+    } else if word_start == 0 {
+        command::complete(word).into_iter().map(str::to_owned).collect()
+    } else {
+        Vec::new()
+    };
+    match options.len() {
+        0 => {}
+        1 => {
+            let rest = options[0][word.len()..].to_owned();
+            let i = char_index(&ui.input, ui.at);
+            ui.input.insert_str(i, &format!("{rest} "));
+            ui.at += rest.chars().count() + 1;
+        }
+        _ => {
+            let common = options.iter().skip(1).fold(options[0].clone(), |a, b| a.chars().zip(b.chars()).take_while(|(x, y)| x == y).map(|(x, _)| x).collect());
+            let extra = common[word.len()..].to_owned();
+            let i = char_index(&ui.input, ui.at);
+            ui.input.insert_str(i, &extra);
+            ui.at += extra.chars().count();
+            engine.with(|i| i.say(options.join("  ")));
+        }
+    }
+}
+
+fn toggle_breakpoint(engine: &Engine, line: usize) {
+    engine.with(|inner| {
+        let Some(stop) = inner.selected_stop() else { return };
+        let Some(frame) = stop.frames.get(inner.frame) else { return };
+        let listing = frame.unit.listing(frame.func);
+        let Some(op) = listing.get(line).and_then(|l| l.op) else { return };
+        if let Some(i) = inner.breaks.iter().position(|b| matches!(&b.target, crate::engine::Target::Op { op: o, function, .. } if *o == op && *function == frame.function)) {
+            let id = inner.breaks.remove(i).id;
+            inner.say(format!("breakpoint {id} deleted"));
+        } else {
+            let id = inner.new_id();
+            inner.breaks.push(crate::engine::Breakpoint {
+                id,
+                target: crate::engine::Target::Op { function: frame.function.clone(), op, line },
+                enabled: true,
+                temp: false,
+                cond: None,
+                hits: 0,
+            });
+            inner.say(format!("breakpoint {id} at line {line} of @{}", frame.function));
+        }
+    });
+}
+
+fn handle_mouse(engine: &Engine, ui: &mut Ui, m: event::MouseEvent) {
+    let (x, y) = (m.column as usize, m.row as usize);
+    match m.kind {
+        MouseEventKind::Down(MouseButton::Left) => {
+            let hit = ui.hits.iter().rev().find(|(r, _)| r.contains(x, y)).map(|(_, h)| *h);
+            match hit {
+                Some(Hit::Gutter(line)) => {
+                    ui.cursor = line;
+                    toggle_breakpoint(engine, line);
+                }
+                Some(Hit::Code(line)) => ui.cursor = line,
+                Some(Hit::Frame(i)) => engine.exec(&format!("frame {i}")),
+                Some(Hit::Thread(id)) => {
+                    let number = engine.lock().threads.get(&id).map(|t| t.number);
+                    if let Some(n) = number {
+                        engine.exec(&format!("thread {n}"));
+                    }
+                }
+                Some(Hit::CodeTab(v)) => engine.with(|i| i.view = v),
+                Some(Hit::BottomTab(t)) => ui.bottom_tab = t,
+                Some(Hit::WatchTab(t)) => ui.watch_tab = t,
+                None => {}
+            }
+        }
+        MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+            let up = m.kind == MouseEventKind::ScrollUp;
+            let step = 3;
+            if ui.regions.code.contains(x, y) {
+                ui.scroll = if up { ui.scroll.saturating_sub(step) } else { ui.scroll + step };
+                ui.cursor = ui.cursor.clamp(ui.scroll, ui.scroll + ui.regions.code.h.saturating_sub(1));
+            } else if ui.regions.console.contains(x, y) {
+                ui.console_back = if up { ui.console_back + step } else { ui.console_back.saturating_sub(step) };
+            } else if ui.regions.values.contains(x, y) {
+                ui.values_scroll = if up { ui.values_scroll.saturating_sub(step) } else { ui.values_scroll + step };
+            }
+        }
+        _ => {}
+    }
+}
+
+fn kind_style(k: Kind) -> Style {
+    match k {
+        Kind::Input => Style::INPUT,
+        Kind::Output => Style::PLAIN,
+        Kind::Error => Style::ERROR,
+        Kind::Event => Style::CHANGED,
+    }
+}
+
+fn draw(engine: &Engine, ui: &mut Ui) -> io::Result<()> {
+    let (w, h) = terminal::size()?;
+    let (w, h) = (w as usize, h as usize);
+    let mut screen = Screen::new(w, h);
+    ui.hits.clear();
+    if w < 50 || h < 14 {
+        screen.put(0, 0, w, "terminal too small (50x14 at least)", Style::PLAIN);
+        return screen.draw(&mut io::stdout());
+    }
+    let mut inner = engine.lock();
+    if let Some(t) = inner.want_tab.take() {
+        ui.bottom_tab = t;
+    }
+    let stop = inner.selected_stop();
+    let frame_index = stop.as_ref().map(|s| inner.frame.min(s.frames.len() - 1)).unwrap_or(0);
+
+    // status bar
+    let status = match (&inner.exited, &stop) {
+        (Some(how), _) => format!(" program exited: {how}  (q to close) "),
+        (None, Some(stop)) => {
+            let t = inner.threads.get(&stop.thread);
+            let reason = match t.map(|t| &t.status) {
+                Some(Status::Stopped { reason, .. }) => reason.clone(),
+                _ => String::new(),
+            };
+            format!(" thread {} {} stopped: {reason} | frame {}/{} @{} ", t.map(|t| t.number).unwrap_or(0), t.map(|t| t.name.as_str()).unwrap_or(""), frame_index, stop.frames.len() - 1, stop.frames[frame_index].function)
+        }
+        _ => " running... (Ctrl-C to interrupt) ".to_owned(),
+    };
+    screen.put(0, 0, w, &format!("{:<w$}", format!("dark-dbg{status}"), w = w), Style::BAR);
+    let mode = if ui.mode == InputMode::Normal { "NORMAL" } else { "F5 cont  F10 next  F11 step  F9 break" };
+    let mw = mode.chars().count();
+    screen.put(w.saturating_sub(mw + 1), 0, mw, mode, Style::BAR);
+
+    // layout
+    let body_h = h - 2;
+    let wide = w >= 90;
+    let right_w = if wide { (w * 38 / 100).max(36) } else { 0 };
+    let left_w = w - right_w;
+    let code_h = (body_h * 58 / 100).max(6);
+    let code_r = Rect { x: 0, y: 1, w: left_w, h: code_h };
+    let bottom_r = Rect { x: 0, y: 1 + code_h, w: left_w, h: body_h - code_h };
+
+    // code pane
+    let view = inner.view;
+    let views = [View::Ir, View::Source, View::Both, View::Asm];
+    let code_in = screen.frame(code_r, "", true);
+    let tab_rects = screen.tabs(code_r, &views.iter().map(|v| v.name()).collect::<Vec<_>>(), views.iter().position(|v| *v == view).unwrap_or(0));
+    for (r, v) in tab_rects.iter().zip(views) {
+        ui.hits.push((*r, Hit::CodeTab(v)));
+    }
+    ui.regions.code = code_in;
+    match &stop {
+        None => screen.put(code_in.x + 1, code_in.y + 1, code_in.w, if inner.exited.is_some() { "the program has exited" } else { "the program is running" }, Style::DIM),
+        Some(stop) => {
+            let frame = &stop.frames[frame_index];
+            let listing = frame.unit.listing(frame.func);
+            let current = listing.iter().position(|l| l.op == Some(frame.op)).unwrap_or(0);
+            let key = (stop.thread, format!("{:?}", frame.op), stop.frames.len(), frame_index);
+            if ui.shown.as_ref() != Some(&key) {
+                ui.shown = Some(key.clone());
+                ui.cursor = current;
+                ui.scroll = current.saturating_sub(code_in.h / 2);
+            }
+            if let Some(line) = inner.want_line.take() {
+                ui.cursor = line.min(listing.len().saturating_sub(1));
+                ui.scroll = ui.cursor.saturating_sub(code_in.h / 2);
+            }
+            ui.cursor = ui.cursor.min(listing.len().saturating_sub(1));
+            if ui.cursor < ui.scroll {
+                ui.scroll = ui.cursor;
+            }
+            if ui.cursor >= ui.scroll + code_in.h {
+                ui.scroll = ui.cursor + 1 - code_in.h;
+            }
+            ui.scroll = ui.scroll.min(listing.len().saturating_sub(1));
+            let note = match view {
+                View::Ir => None,
+                View::Source => Some("source view: ops carry no source locations yet"),
+                View::Both => Some("source+ir: no source mapping yet, showing the IR"),
+                View::Asm => Some("asm view: machine code exists only for JIT-compiled functions (not built yet)"),
+            };
+            let (first, rows) = if note.is_some() && matches!(view, View::Source | View::Asm) {
+                screen.put(code_in.x + 1, code_in.y + 1, code_in.w, note.unwrap_or(""), Style::DIM);
+                (0, 0)
+            } else {
+                (ui.scroll, code_in.h)
+            };
+            for (row, (i, line)) in listing.iter().enumerate().skip(first).take(rows).enumerate().map(|(r, x)| (r, x)) {
+                let y = code_in.y + row;
+                let is_current = line.op.is_some() && line.op == Some(frame.op);
+                let bp = line.op.is_some_and(|op| inner.breaks.iter().any(|b| matches!(&b.target, crate::engine::Target::Op { op: o, function, .. } if *o == op && *function == frame.function && b.enabled)));
+                let marker = if is_current { if frame_index == 0 { '▶' } else { '↳' } } else { ' ' };
+                let text = format!("{i:>4} {} {marker} {}", if bp { '●' } else { ' ' }, line.text);
+                let style = if line.op.is_none() { Style::BLOCK } else { Style::PLAIN };
+                screen.put(code_in.x, y, code_in.w, &text, style);
+                if i == ui.cursor {
+                    screen.paint(code_in.x, y, code_in.w, Style::CURSOR);
+                }
+                if is_current {
+                    screen.paint(code_in.x + 7, y, code_in.w.saturating_sub(7), Style::CURRENT);
+                }
+                if bp {
+                    screen.put(code_in.x + 5, y, 1, "●", Style::BREAK);
+                }
+                ui.hits.push((Rect { x: code_in.x, y, w: 7, h: 1 }, Hit::Gutter(i)));
+                ui.hits.push((Rect { x: code_in.x + 7, y, w: code_in.w.saturating_sub(7), h: 1 }, Hit::Code(i)));
+            }
+            if let Some(n) = note {
+                if matches!(view, View::Both) {
+                    screen.put(code_r.x + 2, code_r.y + code_r.h - 1, code_r.w.saturating_sub(4), &format!(" {n} "), Style::DIM);
+                }
+            }
+        }
+    }
+
+    // bottom: console / memory
+    let b_in = screen.frame(bottom_r, "", false);
+    let tabs = screen.tabs(bottom_r, &["console", "memory"], ui.bottom_tab);
+    for (i, r) in tabs.iter().enumerate() {
+        ui.hits.push((*r, Hit::BottomTab(i)));
+    }
+    ui.regions.console = b_in;
+    if ui.bottom_tab == 0 {
+        let total = inner.console.len();
+        ui.console_back = ui.console_back.min(total.saturating_sub(b_in.h));
+        let end = total - ui.console_back;
+        let start = end.saturating_sub(b_in.h);
+        for (row, (text, kind)) in inner.console[start..end].iter().enumerate() {
+            screen.put(b_in.x, b_in.y + row, b_in.w, text, kind_style(*kind));
+        }
+        if ui.console_back > 0 {
+            screen.put(b_in.x + b_in.w.saturating_sub(12), b_in.y, 12, &format!("↑{} older", ui.console_back), Style::DIM);
+        }
+    } else {
+        match inner.memory {
+            None => screen.put(b_in.x + 1, b_in.y, b_in.w, "use x/16xb ADDRESS to look at memory (the address can be an expression: x/8xw %p)", Style::DIM),
+            Some((addr, len)) => match memory::read(addr, len.min(b_in.h * 16)) {
+                Ok(bytes) => {
+                    for (row, line) in memory::hexdump(addr, &bytes).iter().enumerate().take(b_in.h) {
+                        screen.put(b_in.x, b_in.y + row, b_in.w, line, Style::PLAIN);
+                    }
+                }
+                Err(e) => screen.put(b_in.x + 1, b_in.y, b_in.w, &e, Style::ERROR),
+            },
+        }
+    }
+
+    // the right column
+    if wide {
+        let rx = left_w;
+        let values_h = (body_h * 34 / 100).max(5);
+        let watch_h = (body_h * 22 / 100).max(5);
+        let stack_h = (body_h * 22 / 100).max(4);
+        let threads_h = body_h.saturating_sub(values_h + watch_h + stack_h).max(3);
+        let values_r = Rect { x: rx, y: 1, w: right_w, h: values_h };
+        let watch_r = Rect { x: rx, y: 1 + values_h, w: right_w, h: watch_h };
+        let stack_r = Rect { x: rx, y: 1 + values_h + watch_h, w: right_w, h: stack_h };
+        let threads_r = Rect { x: rx, y: 1 + values_h + watch_h + stack_h, w: right_w, h: threads_h };
+
+        let v_in = screen.frame(values_r, "values", false);
+        ui.regions.values = v_in;
+        if let Some(stop) = &stop {
+            let frame = &stop.frames[frame_index];
+            let operands: Vec<_> = frame.unit.module().op(frame.op).operands.iter().map(|u| u.value).collect();
+            let previous = inner.previous_stop();
+            let prev_frame = previous.as_ref().and_then(|p| p.frames.get(frame_index)).filter(|p| p.function == frame.function);
+            ui.values_scroll = ui.values_scroll.min(frame.values.len().saturating_sub(v_in.h));
+            for (row, (id, val)) in frame.values.iter().skip(ui.values_scroll).take(v_in.h).enumerate() {
+                let changed = prev_frame.is_some_and(|p| p.values.iter().find(|(pid, _)| pid == id).is_some_and(|(_, pv)| pv != val));
+                let used = operands.contains(id);
+                let text = format!("{}{} : {} = {}", if used { '▸' } else { ' ' }, frame.unit.value_name(*id), frame.unit.value_type(*id), format_value(val, None));
+                screen.put(v_in.x, v_in.y + row, v_in.w, &text, if changed { Style::CHANGED } else if used { Style::GOOD } else { Style::PLAIN });
+            }
+        }
+
+        let w_in = screen.frame(watch_r, "", false);
+        let tabs = screen.tabs(watch_r, &["watch", "breakpoints"], ui.watch_tab);
+        for (i, r) in tabs.iter().enumerate() {
+            ui.hits.push((*r, Hit::WatchTab(i)));
+        }
+        let mut rows: Vec<(String, Style)> = Vec::new();
+        if ui.watch_tab == 0 {
+            for wch in &inner.watches {
+                rows.push((format!("w{} {} = {}", wch.id, wch.expr, wch.last.as_ref().map(|v| format_value(v, None)).unwrap_or("?".into())), Style::CHANGED));
+            }
+            for d in &inner.displays {
+                let v = inner.eval(&d.expr).map(|v| format_value(&v, d.format)).unwrap_or_else(|e| format!("<{e}>"));
+                rows.push((format!("{}: {} = {v}", d.id, d.expr), Style::PLAIN));
+            }
+            if rows.is_empty() {
+                rows.push(("watch EXPR  /  display EXPR".into(), Style::DIM));
+            }
+        } else {
+            for b in &inner.breaks {
+                let at = match &b.target {
+                    crate::engine::Target::Function(f) => format!("@{f}"),
+                    crate::engine::Target::Op { function, line, .. } => format!("@{function}:{line}"),
+                };
+                rows.push((format!("{}{} {at}{} ({})", if b.enabled { '●' } else { '○' }, b.id, b.cond.as_ref().map(|c| format!(" if {c}")).unwrap_or_default(), b.hits), if b.enabled { Style::BREAK } else { Style::DIM }));
+            }
+            if rows.is_empty() {
+                rows.push(("no breakpoints".into(), Style::DIM));
+            }
+        }
+        for (row, (text, style)) in rows.iter().take(w_in.h).enumerate() {
+            screen.put(w_in.x, w_in.y + row, w_in.w, text, *style);
+        }
+
+        let s_in = screen.frame(stack_r, "call stack", false);
+        if let Some(stop) = &stop {
+            for (i, f) in stop.frames.iter().enumerate().take(s_in.h) {
+                let y = s_in.y + i;
+                screen.put(s_in.x, y, s_in.w, &format!("#{i} @{}", f.function), if i == frame_index { Style::CURRENT } else { Style::PLAIN });
+                ui.hits.push((Rect { x: s_in.x, y, w: s_in.w, h: 1 }, Hit::Frame(i)));
+            }
+        }
+
+        let t_in = screen.frame(threads_r, "threads", false);
+        let mut ordered: Vec<_> = inner.threads.iter().collect();
+        ordered.sort_by_key(|(_, t)| t.number);
+        for (row, (id, t)) in ordered.into_iter().enumerate().take(t_in.h) {
+            let y = t_in.y + row;
+            let state = match &t.status {
+                Status::Running => "running".to_owned(),
+                Status::Stopped { stop, .. } => format!("@{}", stop.frames[0].function),
+            };
+            let text = format!("{}{} {} {state}", if Some(*id) == inner.selected { '*' } else { ' ' }, t.number, if t.name.is_empty() { "-" } else { &t.name });
+            let style = if Some(*id) == inner.selected { Style::CURRENT } else if matches!(t.status, Status::Running) { Style::GOOD } else { Style::PLAIN };
+            screen.put(t_in.x, y, t_in.w, &text, style);
+            ui.hits.push((Rect { x: t_in.x, y, w: t_in.w, h: 1 }, Hit::Thread(*id)));
+        }
+    }
+
+    // the prompt
+    let prompt = if ui.mode == InputMode::Command { "(dbg) " } else { "[normal] " };
+    screen.put(0, h - 1, w, &format!("{prompt}{}", ui.input), Style::INPUT);
+    let cursor_x = (prompt.chars().count() + ui.at).min(w - 1);
+    drop(inner);
+
+    let mut out = io::stdout();
+    screen.draw(&mut out)?;
+    if ui.mode == InputMode::Command {
+        queue!(out, MoveTo(cursor_x as u16, (h - 1) as u16), Show)?;
+    } else {
+        queue!(out, Hide)?;
+    }
+    out.flush()
+}

@@ -1,0 +1,455 @@
+//! The debugger without a screen: threads, breakpoints, watchpoints, stepping, and the console. The interpreting threads call [`VmDebugger::check`] and
+//! [`VmDebugger::stop`]; the user interface reads and changes the state through [`Engine::lock`] and [`Engine::exec`].
+//!
+//! Stops are all-stop, as in gdb: when a thread stops, every other thread stops at its next op until the stopped one resumes.
+
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Condvar, Mutex, MutexGuard},
+};
+
+use dark_lang_dil::{
+    parser::ir::ids::OpId,
+    vm::{
+        Value,
+        debug::{Control, Debugger as VmDebugger, Edit, Stop, StepEvent},
+    },
+};
+
+use crate::expr::{self, Scope};
+
+/// When a thread stops next.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Mode {
+    /// Before every op.
+    Step,
+    /// Before the next op at this call depth or less (over calls).
+    Next(usize),
+    /// Before the next op in a caller of this depth.
+    Finish(usize),
+    /// Only at breakpoints and watchpoints.
+    Run,
+}
+
+pub enum Target {
+    Function(String),
+    Op { function: String, op: OpId, line: usize },
+}
+
+pub struct Breakpoint {
+    pub id: usize,
+    pub target: Target,
+    pub enabled: bool,
+    pub temp: bool,
+    pub cond: Option<String>,
+    pub hits: u32,
+}
+
+pub struct Watch {
+    pub id: usize,
+    pub expr: String,
+    /// The function whose values the expression reads (empty: it reads only memory, so it is checked everywhere).
+    pub function: String,
+    /// The call depth of the frame the expression belongs to (0: it reads only memory, so it is checked everywhere).
+    pub depth: usize,
+    pub last: Option<Value>,
+    pub hits: u32,
+}
+
+pub struct Display {
+    pub id: usize,
+    pub expr: String,
+    pub format: Option<char>,
+}
+
+pub enum Status {
+    Running,
+    Stopped { stop: Arc<Stop>, reason: String, previous: Option<Arc<Stop>> },
+}
+
+pub struct ThreadInfo {
+    pub number: usize,
+    pub name: String,
+    pub status: Status,
+    pub mode: Mode,
+    resume: Option<(Vec<Edit>, Mode)>,
+    reason: Option<String>,
+    last: Option<Arc<Stop>>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Kind {
+    Input,
+    Output,
+    Error,
+    Event,
+}
+
+pub struct Inner {
+    pub threads: BTreeMap<u64, ThreadInfo>,
+    /// The thread everything is stopped for.
+    pub stopped: Option<u64>,
+    pub breaks: Vec<Breakpoint>,
+    pub watches: Vec<Watch>,
+    pub displays: Vec<Display>,
+    next_id: usize,
+    pub history: Vec<Value>,
+    /// The thread and frame the user looks at.
+    pub selected: Option<u64>,
+    pub frame: usize,
+    pub exited: Option<String>,
+    pub quit: bool,
+    pub console: Vec<(String, Kind)>,
+    /// Changes whenever something the screen shows changed.
+    pub version: u64,
+    /// The memory the Memory tab shows: address and length.
+    pub memory: Option<(usize, usize)>,
+    /// What the code pane shows (set by the `view` command).
+    pub view: crate::view::View,
+    /// Asks the interface to show a bottom tab (0 console, 1 memory).
+    pub want_tab: Option<usize>,
+    /// A line number of the code pane to scroll to.
+    pub want_line: Option<usize>,
+    /// How many times the program has stopped for the user.
+    pub stops: u64,
+    edits: Vec<Edit>,
+    first: bool,
+}
+
+impl Inner {
+    pub fn say(&mut self, text: impl Into<String>) {
+        for line in text.into().lines() {
+            self.console.push((line.to_owned(), Kind::Output));
+        }
+        self.version += 1;
+    }
+
+    pub fn err(&mut self, text: impl Into<String>) {
+        self.console.push((text.into(), Kind::Error));
+        self.version += 1;
+    }
+
+    pub fn event(&mut self, text: impl Into<String>) {
+        self.console.push((text.into(), Kind::Event));
+        self.version += 1;
+    }
+
+    pub fn new_id(&mut self) -> usize {
+        self.next_id += 1;
+        self.next_id
+    }
+
+    /// The stop of the selected thread.
+    pub fn selected_stop(&self) -> Option<Arc<Stop>> {
+        match &self.threads.get(&self.selected?)?.status {
+            Status::Stopped { stop, .. } => Some(stop.clone()),
+            Status::Running => None,
+        }
+    }
+
+    pub fn previous_stop(&self) -> Option<Arc<Stop>> {
+        match &self.threads.get(&self.selected?)?.status {
+            Status::Stopped { previous, .. } => previous.clone(),
+            Status::Running => None,
+        }
+    }
+
+    /// Resumes the thread that owns the stop.
+    pub fn resume(&mut self, mode: Mode) -> Result<(), String> {
+        let owner = self.stopped.ok_or("the program is running")?;
+        let edits = std::mem::take(&mut self.edits);
+        let thread = self.threads.get_mut(&owner).ok_or("no such thread")?;
+        thread.resume = Some((edits, mode));
+        self.version += 1;
+        Ok(())
+    }
+
+    /// A value of the selected frame changes when the program goes on.
+    pub fn queue_edit(&mut self, edit: Edit) {
+        // the screen shows the new value at once
+        if let Some(stop) = self.selected_stop() {
+            let mut stop = (*stop).clone();
+            if let Some(frame) = stop.frames.get_mut(edit.frame) {
+                if let Some(slot) = frame.values.iter_mut().find(|(v, _)| *v == edit.value) {
+                    slot.1 = edit.to.clone();
+                }
+            }
+            if let Some(Status::Stopped { stop: shown, .. }) = self.selected.and_then(|t| self.threads.get_mut(&t)).map(|t| &mut t.status) {
+                *shown = Arc::new(stop);
+            }
+        }
+        self.edits.push(edit);
+        self.version += 1;
+    }
+
+    /// Asks every thread to stop at its next op.
+    pub fn interrupt(&mut self) {
+        for t in self.threads.values_mut() {
+            if matches!(t.status, Status::Running) {
+                t.mode = Mode::Step;
+            }
+        }
+        self.version += 1;
+    }
+
+    pub fn scope_value(&self, name: &str) -> Option<Value> {
+        let stop = self.selected_stop()?;
+        stop.frames.get(self.frame)?.named(name).cloned()
+    }
+
+    /// Evaluates an expression in the selected frame.
+    pub fn eval(&self, text: &str) -> Result<Value, String> {
+        let lookup = |n: &str| self.scope_value(n);
+        expr::eval(text, &Scope { lookup: &lookup, history: &self.history })
+    }
+}
+
+pub struct Engine {
+    inner: Mutex<Inner>,
+    cv: Condvar,
+}
+
+impl Engine {
+    pub fn new() -> Engine {
+        Engine {
+            inner: Mutex::new(Inner {
+                threads: BTreeMap::new(),
+                stopped: None,
+                breaks: Vec::new(),
+                watches: Vec::new(),
+                displays: Vec::new(),
+                next_id: 0,
+                history: Vec::new(),
+                selected: None,
+                frame: 0,
+                exited: None,
+                quit: false,
+                console: vec![("dark-dbg: type `help` for the commands".into(), Kind::Event)],
+                version: 1,
+                memory: None,
+                view: crate::view::View::Ir,
+                want_tab: None,
+                want_line: None,
+                stops: 0,
+                edits: Vec::new(),
+                first: true,
+            }),
+            cv: Condvar::new(),
+        }
+    }
+
+    pub fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().expect("not poisoned")
+    }
+
+    /// Runs a console command.
+    pub fn exec(&self, line: &str) {
+        let mut inner = self.lock();
+        inner.console.push((format!("(dbg) {line}"), Kind::Input));
+        crate::command::execute(&mut inner, line);
+        inner.version += 1;
+        drop(inner);
+        self.cv.notify_all();
+    }
+
+    /// Runs `f` on the state and wakes the stopped threads.
+    pub fn with(&self, f: impl FnOnce(&mut Inner)) {
+        let mut inner = self.lock();
+        f(&mut inner);
+        inner.version += 1;
+        drop(inner);
+        self.cv.notify_all();
+    }
+
+    pub fn program_exited(&self, how: String) {
+        self.with(|i| {
+            i.exited = Some(how.clone());
+            i.event(format!("program exited: {how}"));
+        });
+    }
+
+    pub fn quit(&self) {
+        self.with(|i| i.quit = true);
+    }
+}
+
+fn register(inner: &mut Inner, me: u64) {
+    if inner.threads.contains_key(&me) {
+        return;
+    }
+    let number = inner.threads.len() + 1;
+    let name = std::thread::current().name().unwrap_or("").to_owned();
+    // the first thread stops at its first op; threads that start later run until something stops them
+    let mode = if inner.first { Mode::Step } else { Mode::Run };
+    inner.first = false;
+    inner.threads.insert(me, ThreadInfo { number, name, status: Status::Running, mode, resume: None, reason: None, last: None });
+    inner.event(format!("thread {number} started"));
+}
+
+pub struct Hook(pub Arc<Engine>);
+
+impl VmDebugger for Hook {
+    fn check(&self, event: &StepEvent<'_>) -> bool {
+        let mut inner = self.0.lock();
+        if inner.quit {
+            return true;
+        }
+        let me = event.thread;
+        register(&mut inner, me);
+        if inner.stopped.is_some_and(|owner| owner != me) {
+            return true;
+        }
+        let mut reason: Option<String> = None;
+
+        // watchpoints: a changed value stops before the op after the change
+        let mut i = 0;
+        while i < inner.watches.len() {
+            let w = &inner.watches[i];
+            // a watch on the values of a frame ends with the frame
+            if w.depth > 0 && event.depth < w.depth {
+                let gone = inner.watches.remove(i);
+                inner.event(format!("watchpoint {} deleted: the frame of `{}` returned", gone.id, gone.expr));
+                continue;
+            }
+            let skip = w.depth > 0 && (w.function != event.function || w.depth != event.depth);
+            i += 1;
+            if skip {
+                continue;
+            }
+            let i = i - 1;
+            let w = &inner.watches[i];
+            let now = {
+                let lookup = |n: &str| event.regs.named(n);
+                expr::eval(&w.expr, &Scope { lookup: &lookup, history: &inner.history }).ok()
+            };
+            let w = &mut inner.watches[i];
+            if w.last.is_none() {
+                w.last = now.clone();
+            } else if now != w.last && now.is_some() {
+                let old = w.last.replace(now.clone().expect("checked"));
+                w.hits += 1;
+                reason = Some(format!("watchpoint {}: {}  old = {}  new = {}", w.id, w.expr, old.map(|v| crate::command::format_value(&v, None)).unwrap_or_default(), crate::command::format_value(&now.expect("checked"), None)));
+            }
+        }
+
+        // breakpoints
+        if reason.is_none() {
+            let mut hit = None;
+            for (i, b) in inner.breaks.iter().enumerate() {
+                if !b.enabled {
+                    continue;
+                }
+                let here = match &b.target {
+                    Target::Function(f) => event.block == 0 && event.pc == 0 && f == event.function,
+                    Target::Op { function, op, .. } => *op == event.op && function == event.function,
+                };
+                if here {
+                    hit = Some(i);
+                    break;
+                }
+            }
+            if let Some(i) = hit {
+                let cond = inner.breaks[i].cond.clone();
+                let ok = match cond {
+                    None => true,
+                    Some(c) => {
+                        let lookup = |n: &str| event.regs.named(n);
+                        match expr::eval(&c, &Scope { lookup: &lookup, history: &inner.history }) {
+                            Ok(v) => expr::truthy(&v).unwrap_or(true),
+                            Err(_) => true,
+                        }
+                    }
+                };
+                if ok {
+                    let b = &mut inner.breaks[i];
+                    b.hits += 1;
+                    reason = Some(format!("breakpoint {} in @{}", b.id, event.function));
+                    if b.temp {
+                        inner.breaks.remove(i);
+                    }
+                }
+            }
+        }
+
+        if reason.is_none() {
+            let mode = inner.threads[&me].mode;
+            let stop = match mode {
+                Mode::Step => true,
+                Mode::Next(depth) => event.depth <= depth,
+                Mode::Finish(depth) => event.depth < depth,
+                Mode::Run => false,
+            };
+            if stop {
+                reason = Some(if matches!(mode, Mode::Step) && inner.threads[&me].reason.is_none() { "step".into() } else { "stepped".into() });
+            }
+        }
+        match reason {
+            Some(r) => {
+                inner.threads.get_mut(&me).expect("registered").reason = Some(r);
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn stop(&self, stop: &Stop) -> Control {
+        let me = stop.thread;
+        let engine = &self.0;
+        let mut g = engine.lock();
+        register(&mut g, me);
+        let is_owner = match g.stopped {
+            None => {
+                g.stopped = Some(me);
+                true
+            }
+            Some(owner) => owner == me,
+        };
+        let reason = g.threads.get_mut(&me).and_then(|t| t.reason.take()).unwrap_or_else(|| if is_owner { "paused".into() } else { "stopped with the others".into() });
+        let shown = Arc::new(stop.clone());
+        let t = g.threads.get_mut(&me).expect("registered");
+        if t.name.is_empty() {
+            t.name = stop.thread_name.clone().unwrap_or_default();
+        }
+        let previous = t.last.replace(shown.clone());
+        t.status = Status::Stopped { stop: shown, reason: reason.clone(), previous };
+        let number = t.number;
+        if is_owner {
+            g.selected = Some(me);
+            g.frame = 0;
+            g.stops += 1;
+            g.event(format!("thread {number}: {reason}"));
+            g.want_line = None;
+        }
+        g.version += 1;
+        engine.cv.notify_all();
+        if is_owner {
+            loop {
+                if g.quit {
+                    return Control::Abort("stopped by the debugger".into());
+                }
+                if let Some((edits, mode)) = g.threads.get_mut(&me).and_then(|t| t.resume.take()) {
+                    let t = g.threads.get_mut(&me).expect("registered");
+                    t.mode = mode;
+                    t.status = Status::Running;
+                    g.stopped = None;
+                    g.version += 1;
+                    engine.cv.notify_all();
+                    return Control::Resume(edits);
+                }
+                g = engine.cv.wait(g).expect("not poisoned");
+            }
+        }
+        while g.stopped.is_some() && !g.quit {
+            g = engine.cv.wait(g).expect("not poisoned");
+        }
+        if let Some(t) = g.threads.get_mut(&me) {
+            t.status = Status::Running;
+            // only the thread the user steps stops at every op
+            if t.mode == Mode::Step {
+                t.mode = Mode::Run;
+            }
+        }
+        g.version += 1;
+        if g.quit { Control::Abort("stopped by the debugger".into()) } else { Control::Resume(Vec::new()) }
+    }
+}

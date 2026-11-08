@@ -1003,16 +1003,27 @@ impl Vm {
             let flow: Result<Flow, String> = loop {
                 let Some(instr) = code.blocks[block].instrs.get(pc) else { break Err("a block does not end in a branch or a return".into()) };
                 if let Some(d) = &debugger {
-                    let event = debug::StepEvent { depth: acts.len(), function: &acts.last().expect("running").name, op: instr.op, block, pc };
+                    let live = debug::Live { code: &code, regs: &regs[base..base + code.slots], unit: &unit };
+                    let event = debug::StepEvent { depth: acts.len(), function: &acts.last().expect("running").name, op: instr.op, block, pc, thread: debug::thread_key(), regs: &live };
                     if d.check(&event) {
                         {
                             let top = acts.last_mut().expect("running");
                             top.block = block;
                             top.pc = pc;
                         }
-                        let stop = debug::Stop { frames: debug::frames(&acts, &regs) };
-                        if let debug::Control::Abort(why) = d.stop(&stop) {
-                            break Err(why);
+                        let current = std::thread::current();
+                        let stop = debug::Stop { thread: debug::thread_key(), thread_name: current.name().map(str::to_owned), frames: debug::frames(&acts, &regs) };
+                        match d.stop(&stop) {
+                            debug::Control::Abort(why) => break Err(why),
+                            debug::Control::Resume(edits) => {
+                                for edit in edits {
+                                    let Some(index) = acts.len().checked_sub(1 + edit.frame) else { continue };
+                                    let act = &acts[index];
+                                    if let Some(slot) = act.code.slot(edit.value) {
+                                        regs[act.base + slot] = edit.to;
+                                    }
+                                }
+                            }
                         }
                     }
                 }

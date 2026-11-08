@@ -6,3 +6,4 @@ edition = "2024"
 [dependencies]
 dark-lang-dil = { path = "../dil/" }
 crossterm = "0.28"
+libc.workspace = true
