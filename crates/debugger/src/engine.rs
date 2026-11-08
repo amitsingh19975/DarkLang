@@ -106,6 +106,8 @@ pub struct Inner {
     pub memory: Option<(usize, usize)>,
     /// What the code pane shows (set by the `view` command).
     pub view: crate::view::View,
+    /// The stages of native code to look at, if the program has a JIT.
+    pub native: Option<Arc<dyn crate::view::NativeViews>>,
     /// Asks the interface to show a bottom tab (0 console, 1 memory).
     pub want_tab: Option<usize>,
     /// A line number of the code pane to scroll to.
@@ -228,6 +230,7 @@ impl Engine {
                 version: 1,
                 memory: None,
                 view: crate::view::View::Ir,
+                native: None,
                 want_tab: None,
                 want_line: None,
                 stops: 0,

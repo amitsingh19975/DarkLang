@@ -10,6 +10,7 @@
 pub mod boxed;
 pub mod build;
 pub mod frontend;
+pub mod inspect;
 pub mod jit;
 pub mod orc;
 mod softfloat;

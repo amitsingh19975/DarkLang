@@ -25,7 +25,7 @@ use std::{sync::Arc, thread::JoinHandle};
 
 use dark_lang_dil::vm::Vm;
 
-pub use view::View;
+pub use view::{NativeViews, View};
 
 pub struct Debugger {
     vm: Vm,
@@ -49,6 +49,11 @@ impl Debugger {
             })
             .map_err(|e| format!("cannot start the interface: {e}"))?;
         Ok(Debugger { vm: vm.clone(), engine, ui: Some(ui) })
+    }
+
+    /// Gives the code pane tabs for the native code of the program (MLIR, LLVM IR, machine code...).
+    pub fn set_native_views(&self, views: Arc<dyn NativeViews>) {
+        self.engine.with(|i| i.native = Some(views));
     }
 
     /// Stops at the first op of the function `name` whenever it is called.
@@ -287,6 +292,38 @@ mod tests {
             assert!(text.contains("$1 = 5"), "{text}");
             assert!(text.contains("frame 1 in @main"), "{text}");
             e.exec("delete");
+        });
+    }
+
+    #[test]
+    fn native_stages_are_views_of_the_code_pane() {
+        use crate::{NativeViews, View};
+        struct Fake;
+        impl NativeViews for Fake {
+            fn stages(&self) -> Vec<String> {
+                vec!["mlir".into(), "asm".into()]
+            }
+
+            fn function(&self, stage: usize, function: &str) -> Result<String, String> {
+                Ok(format!("stage {stage} of {function}"))
+            }
+        }
+        assert_eq!(View::Ir.next(2), View::Source);
+        assert_eq!(View::Both.next(2), View::Native(0));
+        assert_eq!(View::Native(1).next(2), View::Ir);
+        assert_eq!(View::Both.next(0), View::Ir);
+        session(|e| {
+            e.exec("view asm");
+            assert!(console(e).contains("view ir|source|both"), "no native stages yet: {}", console(e));
+            e.with(|i| i.native = Some(std::sync::Arc::new(Fake)));
+            e.exec("view asm");
+            assert_eq!(e.lock().view, View::Native(1));
+            e.exec("view mlir");
+            assert_eq!(e.lock().view, View::Native(0));
+            e.exec("view ir");
+            assert_eq!(e.lock().view, View::Ir);
+            e.exec("view nonsense");
+            assert!(console(e).contains("mlir|asm"), "{}", console(e));
         });
     }
 

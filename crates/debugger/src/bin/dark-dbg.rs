@@ -1,4 +1,6 @@
-//! `dark-dbg prog.dil function [args...]`: runs a function of an IR program under the terminal debugger.
+//! `dark-dbg prog.dil function [args...]`: runs a function of an IR program under the terminal debugger. With the `jit` feature (default) the code
+//! pane also has tabs for what the program compiles to: MLIR, the `llvm` dialect, LLVM IR (before and after optimization) and the host's machine
+//! code, so a bug that only the JIT has can be read in the code it runs. `--opt N` sets the LLVM optimization level of those tabs (default 2).
 
 use dark_lang_dil::vm::{Value, Vm};
 
@@ -17,8 +19,29 @@ fn main() {
     }
 }
 
+#[cfg(feature = "jit")]
+struct Native(Vec<dark_lang_mlir::inspect::Stage>);
+
+#[cfg(feature = "jit")]
+impl dark_lang_debugger::NativeViews for Native {
+    fn stages(&self) -> Vec<String> {
+        self.0.iter().map(|s| s.name.to_owned()).collect()
+    }
+
+    fn function(&self, stage: usize, function: &str) -> Result<String, String> {
+        let s = self.0.get(stage).ok_or("no such stage")?;
+        dark_lang_mlir::inspect::function_text(s.name, &s.text, function).ok_or_else(|| format!("`{function}` is not in the {} (inlined or removed?)", s.name))
+    }
+}
+
 fn run() -> Result<(), String> {
-    let mut args = std::env::args().skip(1);
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let mut level = 2u8;
+    if let Some(at) = args.iter().position(|a| a == "--opt") {
+        level = args.get(at + 1).and_then(|n| n.parse().ok()).ok_or("--opt takes 0 to 3")?;
+        args.drain(at..at + 2);
+    }
+    let mut args = args.into_iter();
     let (Some(file), Some(function)) = (args.next(), args.next()) else {
         return Err("usage: dark-dbg prog.dil function [args...]".into());
     };
@@ -28,7 +51,21 @@ fn run() -> Result<(), String> {
     vm.add_host_function("log", |args| Ok(args[0].clone()))?;
     vm.add_stack_probes()?;
     vm.add_source(&source, None)?;
+    #[cfg(feature = "jit")]
+    let native = match dark_lang_mlir::inspect::stages(&source, level) {
+        Ok(stages) => Some(std::sync::Arc::new(Native(stages))),
+        Err(why) => {
+            eprintln!("no native views: {why}");
+            None
+        }
+    };
     let debugger = dark_lang_debugger::Debugger::attach(&vm)?;
+    #[cfg(feature = "jit")]
+    if let Some(native) = native {
+        debugger.set_native_views(native);
+    }
+    #[cfg(not(feature = "jit"))]
+    let _ = level;
     let result = vm.call(&function, &values);
     debugger.finish(match result {
         Ok(v) => format!("{function} = {v:?}"),

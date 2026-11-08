@@ -201,7 +201,10 @@ fn handle_key(engine: &Engine, ui: &mut Ui, code: KeyCode, mods: KeyModifiers) -
             KeyCode::Char('f') => engine.exec("finish"),
             KeyCode::Char('c') => engine.exec("continue"),
             KeyCode::Char('b') => toggle_breakpoint(engine, ui.cursor),
-            KeyCode::Char('v') => engine.with(|i| i.view = i.view.next()),
+            KeyCode::Char('v') => engine.with(|i| {
+                let n = i.native.as_ref().map(|n| n.stages().len()).unwrap_or(0);
+                i.view = i.view.next(n);
+            }),
             KeyCode::Char('u') => engine.exec("up"),
             KeyCode::Char('d') => engine.exec("down"),
             KeyCode::Char('j') | KeyCode::Down => ui.cursor += 1,
@@ -442,10 +445,20 @@ fn draw(engine: &Engine, ui: &mut Ui) -> io::Result<()> {
 
     // code pane
     let view = inner.view;
-    let views = [View::Ir, View::Source, View::Both, View::Asm];
+    let native_names = inner.native.as_ref().map(|n| n.stages()).unwrap_or_default();
+    let mut views = vec![View::Ir, View::Source, View::Both];
+    views.extend((0..native_names.len()).map(View::Native));
+    let label = |v: &View| -> String {
+        match v {
+            View::Ir => "ir".into(),
+            View::Source => "source".into(),
+            View::Both => "source+ir".into(),
+            View::Native(i) => native_names[*i].clone(),
+        }
+    };
     let code_in = screen.frame(code_r, "", true);
-    let tab_rects = screen.tabs(code_r, &views.iter().map(|v| v.name()).collect::<Vec<_>>(), views.iter().position(|v| *v == view).unwrap_or(0));
-    for (r, v) in tab_rects.iter().zip(views) {
+    let tab_rects = screen.tabs(code_r, &views.iter().map(label).collect::<Vec<_>>().iter().map(String::as_str).collect::<Vec<_>>(), views.iter().position(|v| *v == view).unwrap_or(0));
+    for (r, v) in tab_rects.iter().zip(views.iter().copied()) {
         ui.hits.push((*r, Hit::CodeTab(v)));
     }
     ui.regions.code = code_in;
@@ -453,9 +466,20 @@ fn draw(engine: &Engine, ui: &mut Ui) -> io::Result<()> {
         None => screen.put(code_in.x + 1, code_in.y + 1, code_in.w, if inner.exited.is_some() { "the program has exited" } else { "the program is running" }, Style::DIM),
         Some(stop) => {
             let frame = &stop.frames[frame_index];
-            let listing = frame.unit.listing(frame.func);
-            let current = listing.iter().position(|l| l.op == Some(frame.op)).unwrap_or(0);
-            let key = (stop.thread, format!("{:?}", frame.op), stop.frames.len(), frame_index);
+            let native_view = matches!(view, View::Native(_));
+            let listing = match view {
+                View::Native(i) => {
+                    let text = match inner.native.as_ref().map(|n| n.function(i, &frame.function)) {
+                        Some(Ok(t)) => t,
+                        Some(Err(why)) => format!("({why})"),
+                        None => String::new(),
+                    };
+                    text.lines().map(|t| dark_lang_dil::vm::debug::Line { block: dark_lang_dil::parser::ir::ids::BlockId::INVALID, op: None, text: t.to_owned() }).collect()
+                }
+                _ => frame.unit.listing(frame.func),
+            };
+            let current = if native_view { 0 } else { listing.iter().position(|l| l.op == Some(frame.op)).unwrap_or(0) };
+            let key = (stop.thread, format!("{:?}{:?}", frame.op, view), stop.frames.len(), frame_index);
             if ui.shown.as_ref() != Some(&key) {
                 ui.shown = Some(key.clone());
                 ui.cursor = current;
@@ -474,12 +498,11 @@ fn draw(engine: &Engine, ui: &mut Ui) -> io::Result<()> {
             }
             ui.scroll = ui.scroll.min(listing.len().saturating_sub(1));
             let note = match view {
-                View::Ir => None,
+                View::Ir | View::Native(_) => None,
                 View::Source => Some("source view: ops carry no source locations yet"),
                 View::Both => Some("source+ir: no source mapping yet, showing the IR"),
-                View::Asm => Some("asm view: machine code exists only for JIT-compiled functions (not built yet)"),
             };
-            let (first, rows) = if note.is_some() && matches!(view, View::Source | View::Asm) {
+            let (first, rows) = if note.is_some() && matches!(view, View::Source) {
                 screen.put(code_in.x + 1, code_in.y + 1, code_in.w, note.unwrap_or(""), Style::DIM);
                 (0, 0)
             } else {
@@ -491,7 +514,7 @@ fn draw(engine: &Engine, ui: &mut Ui) -> io::Result<()> {
                 let bp = line.op.is_some_and(|op| inner.breaks.iter().any(|b| matches!(&b.target, crate::engine::Target::Op { op: o, function, .. } if *o == op && *function == frame.function && b.enabled)));
                 let marker = if is_current { if frame_index == 0 { '▶' } else { '↳' } } else { ' ' };
                 let text = format!("{i:>4} {} {marker} {}", if bp { '●' } else { ' ' }, line.text);
-                let style = if line.op.is_none() { Style::BLOCK } else { Style::PLAIN };
+                let style = if line.op.is_none() && !native_view { Style::BLOCK } else { Style::PLAIN };
                 screen.put(code_in.x, y, code_in.w, &text, style);
                 if i == ui.cursor {
                     screen.paint(code_in.x, y, code_in.w, Style::CURSOR);

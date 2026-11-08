@@ -29,6 +29,13 @@ use llvm_sys::{
 };
 use melior::ir::Module;
 
+/// The text of what a module compiles to (see [`OrcJit::native_text`]).
+pub struct NativeText {
+    pub llvm: String,
+    pub optimized: String,
+    pub asm: String,
+}
+
 /// What the modes and purity of a function say, read off the lowered module: LLVM's attributes for its parameters and for the function.
 struct Facts {
     name: String,
@@ -370,6 +377,58 @@ impl OrcJit {
                 return Err(message(error));
             }
             Ok(())
+        }
+    }
+
+    /// What this JIT would compile `module` (in the `llvm` dialect) to, as text: the LLVM IR as translated, the LLVM IR after the `default<O{level}>`
+    /// pipeline, and the machine code (assembly) of the host. Nothing is added to the JIT.
+    pub fn native_text(&self, module: &Module, level: u8) -> Result<NativeText, String> {
+        unsafe {
+            let (context, ir) = translate(module)?;
+            LLVMSetTarget(ir, self.triple.as_ptr());
+            LLVMSetDataLayout(ir, self.layout.as_ptr());
+            let print = |ir: LLVMModuleRef| {
+                let text = llvm_sys::core::LLVMPrintModuleToString(ir);
+                let out = CStr::from_ptr(text).to_string_lossy().into_owned();
+                LLVMDisposeMessage(text);
+                out
+            };
+            let unoptimized = print(ir);
+            let passes = CString::new(format!("default<O{}>", level.min(3))).expect("no nul");
+            let options = LLVMCreatePassBuilderOptions();
+            let error = LLVMRunPasses(ir, passes.as_ptr(), self.machine, options);
+            LLVMDisposePassBuilderOptions(options);
+            if !error.is_null() {
+                LLVMDisposeModule(ir);
+                LLVMContextDispose(context);
+                return Err(message(error));
+            }
+            let optimized = print(ir);
+            let mut buffer: llvm_sys::prelude::LLVMMemoryBufferRef = std::ptr::null_mut();
+            let mut failure: *mut c_char = std::ptr::null_mut();
+            let failed = llvm_sys::target_machine::LLVMTargetMachineEmitToMemoryBuffer(
+                self.machine,
+                ir,
+                llvm_sys::target_machine::LLVMCodeGenFileType::LLVMAssemblyFile,
+                &mut failure,
+                &mut buffer,
+            ) != 0;
+            let asm = if failed {
+                let why = CStr::from_ptr(failure).to_string_lossy().into_owned();
+                LLVMDisposeMessage(failure);
+                LLVMDisposeModule(ir);
+                LLVMContextDispose(context);
+                return Err(why);
+            } else {
+                let start = llvm_sys::core::LLVMGetBufferStart(buffer) as *const u8;
+                let len = llvm_sys::core::LLVMGetBufferSize(buffer);
+                let text = String::from_utf8_lossy(std::slice::from_raw_parts(start, len)).into_owned();
+                llvm_sys::core::LLVMDisposeMemoryBuffer(buffer);
+                text
+            };
+            LLVMDisposeModule(ir);
+            LLVMContextDispose(context);
+            Ok(NativeText { llvm: unoptimized, optimized, asm })
         }
     }
 

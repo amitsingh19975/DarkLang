@@ -34,8 +34,8 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("output", "out", "output EXPR   like print without the history"),
     ("ptype", "pt", "ptype %x   the IR type of a value"),
     ("x", "x", "x/NFU ADDR   examine memory (N count, F x d u o t c f s, U b h w g)"),
-    ("set", "set", "set var %x = EXPR | set *(T*)ADDR = EXPR | set view ir|source|both|asm"),
-    ("view", "v", "view ir|source|both|asm"),
+    ("set", "set", "set var %x = EXPR | set *(T*)ADDR = EXPR | set view ..."),
+    ("view", "v", "view ir|source|both|STAGE   (STAGE: mlir, llvm-ir, optimized, asm... when the program has a JIT)"),
     ("disassemble", "dis", "disassemble   the IR of the selected function"),
     ("list", "l", "list [LINE]   scroll the code pane"),
     ("help", "h", "help"),
@@ -319,12 +319,19 @@ fn info(inner: &mut Inner, what: &str) -> Result<(), String> {
 }
 
 fn set_view(inner: &mut Inner, what: &str) -> Result<(), String> {
+    let stages = inner.native.as_ref().map(|n| n.stages()).unwrap_or_default();
     inner.view = match what {
         "ir" => View::Ir,
         "source" => View::Source,
         "both" | "mixed" => View::Both,
-        "asm" => View::Asm,
-        _ => return Err("view ir|source|both|asm".into()),
+        other => match stages.iter().position(|s| s == other) {
+            Some(i) => View::Native(i),
+            None => {
+                let mut names = vec!["ir".to_owned(), "source".into(), "both".into()];
+                names.extend(stages);
+                return Err(format!("view {}", names.join("|")));
+            }
+        },
     };
     Ok(())
 }

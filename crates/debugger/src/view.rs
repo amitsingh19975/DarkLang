@@ -1,6 +1,6 @@
 //! What the code pane shows.
 
-/// The representation of the code in the main pane. More come with the JIT (MLIR, LLVM IR, machine code).
+/// The representation of the code in the main pane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View {
     /// The IR the VM interprets (after lowering).
@@ -9,26 +9,29 @@ pub enum View {
     Source,
     /// Source and IR next to each other; just the IR when they are the same text or there is no source mapping.
     Both,
-    /// Machine code (for code the JIT compiled).
-    Asm,
+    /// A stage of the native pipeline (see [`NativeViews`]): MLIR, LLVM IR, machine code...
+    Native(usize),
 }
 
 impl View {
-    pub fn next(self) -> View {
+    /// The next view in the tab order, given how many native stages there are.
+    pub fn next(self, native: usize) -> View {
         match self {
             View::Ir => View::Source,
             View::Source => View::Both,
-            View::Both => View::Asm,
-            View::Asm => View::Ir,
+            View::Both if native > 0 => View::Native(0),
+            View::Both => View::Ir,
+            View::Native(i) if i + 1 < native => View::Native(i + 1),
+            View::Native(_) => View::Ir,
         }
     }
+}
 
-    pub fn name(self) -> &'static str {
-        match self {
-            View::Ir => "ir",
-            View::Source => "source",
-            View::Both => "source+ir",
-            View::Asm => "asm",
-        }
-    }
+/// How the native code of a function looks at each stage of the pipeline (the debugger itself does not depend on the JIT; whoever has one
+/// gives these).
+pub trait NativeViews: Send + Sync {
+    /// The names of the stages, in order (they are the tabs).
+    fn stages(&self) -> Vec<String>;
+    /// The text of `function` at `stage`, or why there is none (the optimizer inlined it, say).
+    fn function(&self, stage: usize, function: &str) -> Result<String, String>;
 }

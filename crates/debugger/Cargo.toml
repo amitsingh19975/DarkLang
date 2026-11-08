@@ -7,3 +7,13 @@ edition = "2024"
 dark-lang-dil = { path = "../dil/" }
 crossterm = "0.28"
 libc.workspace = true
+dark-lang-mlir = { path = "../mlir/", optional = true }
+
+[features]
+# `dark-dbg` shows MLIR, LLVM IR and machine code of the functions (needs LLVM/MLIR)
+default = ["jit"]
+jit = ["dep:dark-lang-mlir"]
+
+[[bin]]
+name = "dark-dbg"
+path = "src/bin/dark-dbg.rs"

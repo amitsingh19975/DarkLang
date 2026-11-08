@@ -1361,3 +1361,36 @@ mod scalable_vectors {
     }
 }
 
+
+#[test]
+fn the_stages_of_a_program_can_be_looked_at() {
+    use crate::inspect::{function_text, stages};
+    let source = "func.func @twice(%x: i64) -> i64 {\n %two = arith.constant 2 : i64\n %r = arith.muli %x, %two : i64\n func.return %r : i64\n}";
+    let stages = stages(source, 2).unwrap();
+    let names: Vec<_> = stages.iter().map(|s| s.name).collect();
+    assert_eq!(names, ["dil", "mlir", "llvm-dialect", "llvm-ir", "optimized", "asm"]);
+    for s in &stages {
+        let f = function_text(s.name, &s.text, "twice").unwrap_or_else(|| panic!("{}: no `twice` in\n{}", s.name, s.text));
+        assert!(f.contains("twice"), "{}: {f}", s.name);
+    }
+    let asm = function_text("asm", &stages[5].text, "twice").unwrap();
+    assert!(asm.lines().count() >= 2 && asm.contains("ret"), "{asm}");
+    assert!(!asm.contains("_main") || asm.contains("twice"), "only twice: {asm}");
+    assert_eq!(asm.matches(".globl").count(), 1, "{asm}");
+    let optimized = function_text("optimized", &stages[4].text, "twice").unwrap();
+    assert!(optimized.contains("shl") || optimized.contains("mul") || optimized.contains("add"), "{optimized}");
+    assert_eq!(function_text("mlir", &stages[1].text, "nope"), None);
+}
+
+#[test]
+fn a_function_is_cut_out_of_each_stage_on_its_own() {
+    use crate::inspect::{function_text, stages};
+    let source = "func.func @inc(%x: i64) -> i64 {\n %one = arith.constant 1 : i64\n %y = arith.addi %x, %one : i64\n func.return %y : i64\n}\n\
+        func.func @dec(%x: i64) -> i64 {\n %one = arith.constant 1 : i64\n %y = arith.subi %x, %one : i64\n func.return %y : i64\n}";
+    for s in stages(source, 0).unwrap() {
+        let inc = function_text(s.name, &s.text, "inc").unwrap_or_else(|| panic!("{}: no inc", s.name));
+        assert!(!inc.contains("@dec(") && !inc.contains("_dec:"), "{}: inc contains dec:\n{inc}", s.name);
+        let dec = function_text(s.name, &s.text, "dec").unwrap_or_else(|| panic!("{}: no dec", s.name));
+        assert!(!dec.contains("@inc(") && !dec.contains("_inc:"), "{}: dec contains inc:\n{dec}", s.name);
+    }
+}
