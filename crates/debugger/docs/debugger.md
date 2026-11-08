@@ -65,6 +65,9 @@ then Enter in the `dark-dbg` terminal runs the function (Enter again runs it aga
 
 Tested: the object of a function is on the debugger list with its file name and `__debug_line` after the first lookup (`the_code_a_jit_makes_is_registered_with_debuggers_with_its_line_table`). Not tested automatically: an actual `lldb` session (attaching needs the OS's developer-tools permission and a person to allow it).
 
+## More commands
+`call FUNCTION(ARGS)` runs a function of the program now: the arguments are expressions of the selected frame, the call runs on a thread of its own that the debugger never stops (`silent`), the program stays stopped where it is, and the result goes to the history (`$N = value (from f)`). `until` runs on but never goes backwards in the function: at the bottom of a loop it runs until the loop is left (it is `next` that cannot go back), `until LINE` / `advance LINE` run to a line of the code pane (a temporary breakpoint). `watch range ADDR LEN` watches 1 to 4096 bytes of memory and stops, before the op after the change, with the old and new bytes. `thread apply all|N... COMMAND` runs a command with each of those threads selected (`thread apply all bt`). `ignore N COUNT`, `tbreak`, `x`, `set *(T*)addr`: see `help`.
+
 ## Planned
 - Like the JVM, the TUI always steps in the interpreter (deoptimise on breakpoint); frames already running in native code cannot be stepped in it (use `--native` and lldb for those).
-- Hardware-style watch on memory ranges, `call FUNCTION(args)`, tbreak/until/advance, `thread apply`, a `--debug` flag of the `dark` CLI once it runs comptime.
+- Watches that use the hardware (watch registers) instead of checking before every op.

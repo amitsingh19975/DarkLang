@@ -27,6 +27,9 @@ pub enum Mode {
     Next(usize),
     /// Before the next op in a caller of this depth.
     Finish(usize),
+    /// Before the next op that is further on in the function than `(block, pc)` (so a loop's backward branch does not stop it), or the first one
+    /// after the function returns to its caller of this depth (`until`).
+    Until { depth: usize, block: usize, pc: usize },
     /// Only at breakpoints and watchpoints.
     Run,
 }
@@ -56,6 +59,8 @@ pub struct Watch {
     pub depth: usize,
     pub last: Option<Value>,
     pub hits: u32,
+    /// A range of memory watched as bytes: the address and what it held last (`watch range ADDR LEN`).
+    pub range: Option<(usize, Vec<u8>)>,
 }
 
 pub struct Display {
@@ -116,6 +121,12 @@ pub struct Inner {
     pub source_is_ir: bool,
     /// Compares the VM and the JIT (`diff`), if the program can be.
     pub differ: Option<Arc<dyn crate::view::Differ>>,
+    /// Calls a function of the program (`call`).
+    pub caller: Option<Arc<dyn crate::view::Caller>>,
+    /// A `call` the console asked for and the interface has not started yet.
+    pub call_request: Option<(String, Vec<Value>)>,
+    /// Threads that run for the console (a `call`): the debugger never stops them.
+    pub silent: std::collections::HashSet<u64>,
     /// A `diff` the console asked for (ulps) and the interface has not started yet.
     pub diff_request: Option<(u64, Vec<String>)>,
     /// The program has been resumed at least once (what `diff` counts occurrences from).
@@ -279,6 +290,9 @@ impl Engine {
                 native: None,
                 source_is_ir: true,
                 differ: None,
+                caller: None,
+                call_request: None,
+                silent: Default::default(),
                 diff_request: None,
                 started: false,
                 want_tab: None,
@@ -350,6 +364,9 @@ impl VmDebugger for Hook {
             return true;
         }
         let me = event.thread;
+        if inner.silent.contains(&me) {
+            return false;
+        }
         register(&mut inner, me);
         if inner.stopped.is_some_and(|owner| owner != me) {
             let epoch = inner.epoch;
@@ -374,6 +391,19 @@ impl VmDebugger for Hook {
                 continue;
             }
             let i = i - 1;
+            if let Some((addr, last)) = inner.watches[i].range.clone() {
+                if let Ok(now) = crate::memory::read(addr, last.len()) {
+                    if now != last {
+                        let w = &mut inner.watches[i];
+                        w.hits += 1;
+                        let show = |b: &[u8]| b.iter().take(16).map(|x| format!("{x:02x}")).collect::<Vec<_>>().join(" ") + if b.len() > 16 { " ..." } else { "" };
+                        let first = now.iter().zip(&last).position(|(a, b)| a != b).unwrap_or(0);
+                        reason = Some(format!("watchpoint {}: {} changed (first byte {:#x}): {}  ->  {}", w.id, w.expr, addr + first, show(&last), show(&now)));
+                        w.range = Some((addr, now));
+                    }
+                }
+                continue;
+            }
             let w = &inner.watches[i];
             let now = {
                 let lookup = |n: &str| event.regs.named(n);
@@ -440,6 +470,7 @@ impl VmDebugger for Hook {
             let stop = match mode {
                 Mode::Step => true,
                 Mode::Next(depth) => event.depth <= depth,
+                Mode::Until { depth, block, pc } => event.depth < depth || (event.depth == depth && (event.block, event.pc) > (block, pc)),
                 Mode::Finish(depth) => event.depth < depth,
                 Mode::Run => false,
             };
@@ -507,4 +538,31 @@ impl VmDebugger for Hook {
             g = engine.cv.wait(g).expect("not poisoned");
         }
     }
+}
+
+/// Runs `function(args)` of the program on a thread of its own and writes the result to the console. The debugger never stops that thread, so the
+/// call completes while the program stays stopped.
+pub(crate) fn spawn_call(engine: Arc<Engine>, function: String, args: Vec<Value>) {
+    std::thread::spawn(move || {
+        let me = dark_lang_dil::vm::debug::thread_key();
+        let caller = engine.lock().caller.clone();
+        engine.with(|inner| {
+            inner.silent.insert(me);
+        });
+        let result = match caller {
+            Some(c) => c.call(&function, &args),
+            None => Err("this session cannot call functions".into()),
+        };
+        engine.with(|inner| {
+            inner.silent.remove(&me);
+            match result {
+                Ok(value) => {
+                    inner.history.push(value.clone());
+                    let n = inner.history.len();
+                    inner.say(format!("${n} = {}   (from {function})", crate::command::format_value(&value, None)));
+                }
+                Err(e) => inner.err(format!("call {function}: {e}")),
+            }
+        });
+    });
 }

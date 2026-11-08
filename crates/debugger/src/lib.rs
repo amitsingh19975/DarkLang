@@ -26,7 +26,7 @@ use std::{sync::Arc, thread::JoinHandle};
 
 use dark_lang_dil::vm::Vm;
 
-pub use view::{DiffOutcome, DiffSite, Differ, NativeCode, NativeViews, View};
+pub use view::{Caller, DiffOutcome, DiffSite, Differ, NativeCode, NativeViews, View};
 
 /// What threads other than the debugger's owner can do with it.
 #[derive(Clone)]
@@ -48,6 +48,15 @@ impl Handle {
     }
 }
 
+/// `call` on the debugged VM.
+struct VmCaller(Vm);
+
+impl Caller for VmCaller {
+    fn call(&self, function: &str, args: &[dark_lang_dil::vm::Value]) -> Result<dark_lang_dil::vm::Value, String> {
+        self.0.call(function, args)
+    }
+}
+
 pub struct Debugger {
     vm: Vm,
     engine: Arc<engine::Engine>,
@@ -59,6 +68,8 @@ impl Debugger {
     pub fn attach(vm: &Vm) -> Result<Debugger, String> {
         let engine = Arc::new(engine::Engine::new());
         vm.set_debugger(Some(Arc::new(engine::Hook(engine.clone()))));
+        let caller: Arc<dyn Caller> = Arc::new(VmCaller(vm.clone()));
+        engine.with(|i| i.caller = Some(caller));
         let e = engine.clone();
         let ui = std::thread::Builder::new()
             .name("dark-dbg-ui".into())
@@ -130,11 +141,19 @@ mod tests {
 
     /// Runs `main(5)` under the engine on another thread; the test plays the user.
     fn session(test: impl FnOnce(&Arc<Engine>)) -> Value {
+        session_of(PROGRAM, "main", &[Value::Int(5)], test)
+    }
+
+    /// [`session`] for another program and call.
+    fn session_of(source: &str, function: &str, args: &[Value], test: impl FnOnce(&Arc<Engine>)) -> Value {
         let vm = Vm::new();
-        vm.add_source(PROGRAM).unwrap();
+        vm.add_source(source).unwrap();
         let engine = Arc::new(Engine::new());
         vm.set_debugger(Some(Arc::new(Hook(engine.clone()))));
-        let runner = std::thread::spawn(move || vm.call("main", &[Value::Int(5)]));
+        let caller: Arc<dyn crate::Caller> = Arc::new(super::VmCaller(vm.clone()));
+        engine.with(|i| i.caller = Some(caller));
+        let (function, args) = (function.to_owned(), args.to_vec());
+        let runner = std::thread::spawn(move || vm.call(&function, &args));
         wait_stopped(&engine);
         test(&engine);
         engine.exec("continue");
@@ -146,6 +165,14 @@ mod tests {
             }
         }
         runner.join().unwrap().unwrap()
+    }
+
+    /// What the interface does with a `call` the console asked for.
+    fn pump_calls(engine: &Arc<Engine>) {
+        let request = engine.lock().call_request.take();
+        if let Some((function, args)) = request {
+            crate::engine::spawn_call(engine.clone(), function, args);
+        }
     }
 
     /// Runs a command that resumes the program and waits for the next stop.
@@ -528,6 +555,98 @@ mod tests {
         gone.file = dir.join("absent.dil").to_string_lossy().into_owned();
         assert!(run(gone).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn call_runs_a_function_while_the_program_stays_stopped() {
+        session(|e| {
+            e.exec("call inc(41)");
+            pump_calls(e);
+            for _ in 0..500 {
+                if console(e).contains("(from inc)") {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            // the call is made by the console's own thread: the debugger did not stop it, and the program is still where it was
+            assert!(console(e).contains("$1 = 42   (from inc)"), "{}", console(e));
+            assert!(e.lock().stopped.is_some());
+            e.exec("p %n");
+            assert!(console(e).contains("$2 = 5"), "{}", console(e));
+            // arguments are expressions of the frame; a function that is not there is an error
+            e.exec("call inc(%n * 2)");
+            pump_calls(e);
+            for _ in 0..500 {
+                if console(e).contains("$3 =") {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert!(console(e).contains("$3 = 11"), "{}", console(e));
+            e.exec("call nothing(1)");
+            pump_calls(e);
+            for _ in 0..500 {
+                if console(e).contains("call nothing:") {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert!(console(e).contains("call nothing: no function `nothing`"), "{}", console(e));
+        });
+    }
+
+    #[test]
+    fn until_leaves_a_loop_and_advance_goes_to_a_line() {
+        session_of(WORK, "work", &[Value::Int(4)], |e| {
+            // stop on the branch that goes back to the loop head
+            let line = {
+                let stop = e.lock().selected_stop().unwrap();
+                let f = &stop.frames[0];
+                f.unit.listing(f.func).iter().position(|l| l.text.contains("cf.br ^head(%next")).expect("the back edge")
+            };
+            e.exec(&format!("break {line}"));
+            go(e, "continue");
+            // `next` goes round the loop; `until` does not go back: it stops after the loop (the breakpoint on the back edge would stop it first)
+            e.exec("delete");
+            go(e, "until");
+            let stop = e.lock().selected_stop().unwrap();
+            let text = crate::command::op_text(stop.frames[0].unit.clone(), stop.frames[0].op);
+            assert!(text.contains("func.return"), "until left the loop: {text}");
+            // advance to a line
+            e.exec("advance 99");
+            assert!(console(e).contains("that line is not an op"), "{}", console(e));
+        });
+    }
+
+    #[test]
+    fn a_range_of_memory_can_be_watched() {
+        let mut cell = [0u8; 16];
+        let at = cell.as_mut_ptr() as usize;
+        session_of("func.func @poke(%p: ptr) -> i64 {\n %v = arith.constant 7 : i64\n ptr.store %v, %p : i64\n func.return %v : i64\n}", "poke", &[Value::Int(at as i64)], |e| {
+            e.exec(&format!("watch range {at} 8"));
+            e.exec(&format!("watch range {at} 0"));
+            assert!(console(e).contains("a range of 1 to 4096 bytes"), "{}", console(e));
+            go(e, "continue");
+            let text = console(e);
+            assert!(text.contains("watchpoint 1: 8 bytes at"), "{text}");
+            assert!(text.contains("00 00 00 00 00 00 00 00  ->  07 00 00 00 00 00 00 00"), "{text}");
+            e.exec("delete");
+        });
+        assert_eq!(cell[0], 7);
+    }
+
+    #[test]
+    fn thread_apply_runs_a_command_for_each_thread() {
+        two_threads(|e| {
+            e.exec("thread apply all bt");
+            let text = console(e);
+            assert!(text.contains("thread 1:") && text.contains("thread 2:"), "{text}");
+            assert_eq!(text.matches("#0  @work").count(), 2, "{text}");
+            e.exec("thread apply 2 p 1 + 1");
+            assert!(console(e).contains("= 2"), "{}", console(e));
+            e.exec("thread apply");
+            assert!(console(e).contains("thread apply all|N... COMMAND"), "{}", console(e));
+        });
     }
 
     #[test]

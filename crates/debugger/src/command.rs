@@ -18,19 +18,22 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("enable", "en", "enable N"),
     ("ignore", "ig", "ignore N COUNT   let the next COUNT hits of breakpoint N go by"),
     ("diff", "df", "diff [ulps N] [ignore a,b]   run the program in the VM and in the JIT and set a breakpoint where they first differ (ignore: values not compared)"),
-    ("watch", "w", "watch EXPR   stop when the value of EXPR changes (%x, %a + %b, *(i32*)%p)"),
+    ("watch", "w", "watch EXPR | watch range ADDR LEN   stop when the value of EXPR changes (%x, %a + %b, *(i32*)%p), or when any byte of a range of memory does"),
     ("display", "disp", "display[/F] EXPR   show EXPR in the watch pane at every stop"),
     ("undisplay", "undisp", "undisplay N"),
     ("continue", "c", "continue   run until a breakpoint or watchpoint"),
     ("step", "s", "step   run one op (into calls)"),
     ("next", "n", "next   run one op, over calls"),
     ("finish", "fin", "finish   run until the current function returns"),
+    ("until", "u", "until [LINE]   run until a line of the function further on (without LINE: until the loop is left, like next but never going back)"),
+    ("advance", "adv", "advance LINE   run until that line of the code pane"),
+    ("call", "ca", "call FUNCTION(ARGS)   call a function of the program now (on a thread of its own; the program stays stopped)"),
     ("interrupt", "int", "interrupt   stop every thread at its next op (also Ctrl-C)"),
     ("backtrace", "bt", "backtrace   the call stack of the selected thread"),
     ("frame", "f", "frame [N]   select a frame"),
     ("up", "up", "up   the caller's frame"),
     ("down", "dn", "down   the callee's frame"),
-    ("thread", "t", "thread [N]   select a thread"),
+    ("thread", "t", "thread [N] | thread apply all|N... COMMAND   select a thread, or run a command for each thread"),
     ("info", "i", "info break|threads|locals|frame|watch|display"),
     ("print", "p", "print[/F] EXPR   evaluate (F: x d u o t c f)"),
     ("output", "out", "output EXPR   like print without the history"),
@@ -100,6 +103,82 @@ fn run(inner: &mut Inner, name: &str, fmt: Option<&str>, rest: &str) -> Result<(
             inner.resume(Mode::Finish(depth))?
         }
         "interrupt" => inner.interrupt(),
+        "until" | "advance" => {
+            if rest.is_empty() && name == "advance" {
+                return Err("advance LINE".into());
+            }
+            if rest.is_empty() {
+                // the position of the current op in its function, in the order the VM runs blocks and ops
+                let stop = need_stop(inner)?;
+                let frame = &stop.frames[inner.frame.min(stop.frames.len() - 1)];
+                let (mut block, mut pc) = (0usize, 0usize);
+                let mut blocks = 0usize;
+                for line in frame.unit.listing(frame.func) {
+                    if line.op.is_none() {
+                        blocks += 1;
+                        block = blocks - 1;
+                        pc = 0;
+                        continue;
+                    }
+                    if line.op == Some(frame.op) {
+                        break;
+                    }
+                    pc += 1;
+                }
+                let depth = stop.frames.len() - inner.frame.min(stop.frames.len() - 1);
+                inner.resume(Mode::Until { depth, block, pc })?;
+            } else {
+                // a temporary breakpoint at the line, then go
+                let line: usize = rest.parse().map_err(|_| "a line number of the code pane")?;
+                let stop = need_stop(inner)?;
+                let f = &stop.frames[inner.frame.min(stop.frames.len() - 1)];
+                let listing = f.unit.listing(f.func);
+                let op = listing.get(line).and_then(|l| l.op).ok_or("that line is not an op")?;
+                let id = inner.new_id();
+                inner.breaks.push(Breakpoint { id, target: Target::Op { function: f.function.clone(), op, line }, enabled: true, temp: true, cond: None, hits: 0, ignore: 0 });
+                inner.resume(Mode::Run)?;
+            }
+        }
+        "call" => {
+            if inner.caller.is_none() {
+                return Err("this session cannot call functions".into());
+            }
+            if inner.call_request.is_some() {
+                return Err("a call is already running".into());
+            }
+            let text = rest.trim();
+            let (function, arg_text) = match text.split_once('(') {
+                Some((f, a)) => (f.trim(), a.trim_end().trim_end_matches(')')),
+                None => text.split_once(char::is_whitespace).map(|(f, a)| (f, a.trim())).unwrap_or((text, "")),
+            };
+            if function.is_empty() {
+                return Err("call FUNCTION(ARGS)".into());
+            }
+            // the arguments are expressions separated by commas that are not inside parentheses
+            let (mut parts, mut depth, mut current) = (Vec::new(), 0i32, String::new());
+            for c in arg_text.chars() {
+                match c {
+                    '(' => depth += 1,
+                    ')' => depth -= 1,
+                    ',' if depth == 0 => {
+                        parts.push(std::mem::take(&mut current));
+                        continue;
+                    }
+                    _ => {}
+                }
+                current.push(c);
+            }
+            if !current.trim().is_empty() || !parts.is_empty() {
+                parts.push(current);
+            }
+            let mut values = Vec::new();
+            for p in &parts {
+                values.push(inner.eval(p.trim())?);
+            }
+            let shown: Vec<String> = values.iter().map(|v| format_value(v, None)).collect();
+            inner.say(format!("calling {function}({})...", shown.join(", ")));
+            inner.call_request = Some((function.trim_start_matches('@').to_owned(), values));
+        }
         "ignore" => {
             let (n, count) = rest.split_once(char::is_whitespace).ok_or("ignore N COUNT")?;
             let (n, count): (usize, u32) = (n.parse().map_err(|_| "a breakpoint number")?, count.trim().parse().map_err(|_| "a count")?);
@@ -149,6 +228,30 @@ fn run(inner: &mut Inner, name: &str, fmt: Option<&str>, rest: &str) -> Result<(
             inner.want_line = None;
             let f = &stop.frames[inner.frame];
             inner.say(format!("#{}  @{}  {}", inner.frame, f.function, op_text(f.unit.clone(), f.op)));
+        }
+        "thread" if rest.starts_with("apply") => {
+            // `thread apply all CMD` / `thread apply 1 3 CMD`: the command runs with each of those threads selected
+            let words: Vec<&str> = rest["apply".len()..].split_whitespace().collect();
+            let numbers: Vec<usize> = words.iter().map_while(|w| w.parse().ok()).collect();
+            let (which, command_at) = if words.first() == Some(&"all") { (None, 1) } else { (Some(numbers.clone()), numbers.len()) };
+            if words.len() <= command_at {
+                return Err("thread apply all|N... COMMAND".into());
+            }
+            let command = words[command_at..].join(" ");
+            let before = (inner.selected, inner.frame);
+            let mut ordered: Vec<(usize, u64)> = inner.threads.iter().map(|(id, t)| (t.number, *id)).collect();
+            ordered.sort();
+            for (number, id) in ordered {
+                if which.as_ref().is_some_and(|w| !w.contains(&number)) {
+                    continue;
+                }
+                inner.selected = Some(id);
+                inner.frame = 0;
+                inner.say(format!("thread {number}:"));
+                execute(inner, &command);
+            }
+            inner.selected = before.0;
+            inner.frame = before.1;
         }
         "thread" => {
             if rest.is_empty() {
@@ -249,6 +352,22 @@ fn run(inner: &mut Inner, name: &str, fmt: Option<&str>, rest: &str) -> Result<(
             if rest.is_empty() {
                 return Err("watch what? (an expression such as %x or *(i32*)%p)".into());
             }
+            if let Some(range) = rest.strip_prefix("range ") {
+                let (addr_text, len_text) = range.trim().rsplit_once(char::is_whitespace).ok_or("watch range ADDR LEN")?;
+                let addr = match inner.eval(addr_text.trim())? {
+                    Value::Int(a) => a as u64 as usize,
+                    _ => return Err("an address is an integer".into()),
+                };
+                let len: usize = len_text.trim().parse().map_err(|_| "a length in bytes")?;
+                if len == 0 || len > 4096 {
+                    return Err("a range of 1 to 4096 bytes".into());
+                }
+                let bytes = memory::read(addr, len)?;
+                let id = inner.new_id();
+                inner.watches.push(Watch { id, expr: format!("{len} bytes at {addr:#x}"), function: String::new(), depth: 0, last: None, hits: 0, range: Some((addr, bytes)) });
+                inner.say(format!("watchpoint {id}: {len} bytes at {addr:#x}"));
+                return Ok(());
+            }
             let (function, depth) = if rest.contains('%') {
                 let stop = need_stop(inner)?;
                 (stop.frames[inner.frame].function.clone(), stop.frames.len() - inner.frame)
@@ -257,7 +376,7 @@ fn run(inner: &mut Inner, name: &str, fmt: Option<&str>, rest: &str) -> Result<(
             };
             let last = inner.eval(rest).ok();
             let id = inner.new_id();
-            inner.watches.push(Watch { id, expr: rest.to_owned(), function, depth, last, hits: 0 });
+            inner.watches.push(Watch { id, expr: rest.to_owned(), function, depth, last, hits: 0, range: None });
             inner.say(format!("watchpoint {id}: {rest}"));
         }
         "display" => {

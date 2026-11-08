@@ -136,6 +136,11 @@ pub fn run(engine: Arc<Engine>) -> io::Result<()> {
                 finished.store(true, std::sync::atomic::Ordering::SeqCst);
             });
         }
+        // a `call` the console asked for: the program is stopped, the function runs on a thread of its own that the debugger never stops
+        let call = engine.lock().call_request.take();
+        if let Some((function, args)) = call {
+            crate::engine::spawn_call(engine.clone(), function, args);
+        }
         if diff_done.swap(false, std::sync::atomic::Ordering::SeqCst) {
             diff_running = false;
         }
