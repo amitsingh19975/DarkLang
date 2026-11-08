@@ -167,6 +167,10 @@ fn lex(src: &str) -> Result<Vec<Tok>, String> {
                     out.push(Tok::Int(t.parse::<u64>().map_err(|_| format!("a bad number `{t}`"))? as i64));
                 }
             }
+        } else if ch == '%' && matches!(out.last(), Some(Tok::Int(_) | Tok::Float(_) | Tok::Name(_) | Tok::History(_))) || ch == '%' && matches!(out.last(), Some(Tok::Op(o)) if o == ")") {
+            // after a value, `%` is the remainder operator; at the start of an operand it begins a name
+            out.push(Tok::Op("%".into()));
+            i += 1;
         } else if ch == '%' || ch == '$' {
             let start = i + 1;
             i += 1;

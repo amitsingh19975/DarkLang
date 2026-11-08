@@ -223,6 +223,9 @@ mod tests {
         assert_eq!(ev("-%a + 0x10"), Ok(Value::Int(10)));
         assert_eq!(ev("(u8)300"), Ok(Value::Int(44)));
         assert_eq!(ev("2.5 * 2"), Ok(Value::Float(5.0)));
+        assert_eq!(ev("%a % 4"), Ok(Value::Int(2)));
+        assert_eq!(ev("(7) % 4 + %a%4"), Ok(Value::Int(5)));
+        assert_eq!(ev("$ % 4"), Ok(Value::Int(3)));
         let word = 0x1122334455667788u64;
         let addr = &word as *const u64 as usize;
         assert_eq!(ev(&format!("*(u16*){addr}")), Ok(Value::Int(0x7788)));

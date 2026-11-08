@@ -23,7 +23,7 @@ Prompt editing behaves like a system text field (`editor.rs`): Option/Ctrl+Left/
 ## Console commands
 `break [FN|LINE] [if COND]`, `tbreak`, `delete [N]`, `enable/disable N`, `watch EXPR`, `display[/F] EXPR`, `continue`, `step`, `next`, `finish`, `interrupt`, `backtrace`, `frame/up/down`, `thread [N]`, `info break|threads|locals|frame|watch|display`, `print[/xdotuc f] EXPR`, `output`, `ptype %x`, `x/NFU ADDR` (shows in the memory tab), `set var %x = EXPR`, `set *(T*)ADDR = EXPR`, `view ir|source|both|asm`, `disassemble`, `list`, `help`, `quit`. Prefixes and short forms work (`b`, `c`, `n`, `p`).
 
-Expressions: `%name` (a value of the selected frame), `$` and `$N` (print history), numbers, C operators, casts `(u8)x`, derefs `*(i32*)%p` (a bad address is an error, not a crash).
+Expressions: see [expressions.md](expressions.md) for the language (`%name`, `$`/`$N` history, C operators, casts, memory derefs `*(i32*)%p`).
 
 ## How it hooks in
 `Vm::set_debugger` (`dil::vm::debug`): the interpreter calls `Debugger::check(StepEvent)` before every op (one branch when none is installed; the event carries the thread, depth and a reader of the function's values), and on `true` builds the call stack and calls `Debugger::stop`, which blocks; `Control::Resume(edits)` carries value changes (`set var`). The engine (`engine.rs`) implements the hook; the interface runs on its own thread, so programs with several threads work: **all-stop** like gdb (when a thread stops the others stop at their next op and show in `threads`; native code such as `pthread_join` is not stopped). While a debugger is installed `entry_of` returns the VM entry, so a JIT's native code is never entered.
