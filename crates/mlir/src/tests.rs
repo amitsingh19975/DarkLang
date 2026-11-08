@@ -1394,3 +1394,31 @@ fn a_function_is_cut_out_of_each_stage_on_its_own() {
         assert!(!dec.contains("@inc(") && !dec.contains("_inc:"), "{}: dec contains inc:\n{dec}", s.name);
     }
 }
+
+#[test]
+fn alloca_with_an_index_size_reaches_llvm() {
+    use crate::inspect::stages;
+    // an `index` size (the only type ptr.alloca accepts) used to be handed to llvm.alloca as it was ("operand #0 must be signless integer, but got 'index'")
+    for ty in ["index"] {
+        let source = format!("func.func @buf(%n: {ty}) -> i64 {{\n %p = ptr.alloca %n\n %z = arith.constant 7 : i64\n ptr.store %z, %p : i64\n %v = ptr.load %p : i64\n func.return %v : i64\n}}");
+        let s = stages(&source, 1).unwrap_or_else(|e| panic!("size of type {ty}: {e}"));
+        assert!(s.iter().any(|s| s.name == "asm" && s.text.contains("buf")));
+    }
+}
+
+#[test]
+fn every_example_program_has_native_stages() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/dil");
+    let mut failed = Vec::new();
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|e| e == "dil") {
+            let source = std::fs::read_to_string(&path).unwrap();
+            // programs the checks reject (reference files with deliberate errors) are not the point: MLIR rejecting a checked program is
+            if let Err(why) = crate::inspect::stages(&source, 2).map(|_| ()).or_else(|why| if why.starts_with("error[E") { Ok(()) } else { Err(why) }) {
+                failed.push(format!("{}: {}", path.file_name().unwrap().to_string_lossy(), why.lines().next().unwrap_or("")));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "no native stages for:\n{}", failed.join("\n"));
+}

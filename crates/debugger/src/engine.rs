@@ -74,6 +74,8 @@ pub struct ThreadInfo {
     pub mode: Mode,
     resume: Option<(Vec<Edit>, Mode)>,
     reason: Option<String>,
+    /// The resume count when this thread was asked to join a stop (a resume since then means there is nothing to join).
+    join_epoch: u64,
     last: Option<Arc<Stop>>,
 }
 
@@ -114,7 +116,11 @@ pub struct Inner {
     pub want_line: Option<usize>,
     /// How many times the program has stopped for the user.
     pub stops: u64,
-    edits: Vec<Edit>,
+    edits: Vec<(u64, Edit)>,
+    /// How many times the program has been resumed.
+    epoch: u64,
+    /// The last stop that was shown (kept on screen while the program runs).
+    pub last_stop: Option<Arc<Stop>>,
     first: bool,
 }
 
@@ -156,12 +162,39 @@ impl Inner {
         }
     }
 
-    /// Resumes the thread that owns the stop.
+    /// Goes on: the selected thread runs in `mode` (a step, a next, a finish, or free), every other thread runs free. Edits made while stopped are
+    /// applied to the frames they were made in.
     pub fn resume(&mut self, mode: Mode) -> Result<(), String> {
-        let owner = self.stopped.ok_or("the program is running")?;
-        let edits = std::mem::take(&mut self.edits);
-        let thread = self.threads.get_mut(&owner).ok_or("no such thread")?;
-        thread.resume = Some((edits, mode));
+        if self.exited.is_some() {
+            return Err("the program has exited".into());
+        }
+        if self.stopped.is_none() {
+            return Err("the program is running".into());
+        }
+        let is_stopped = |inner: &Inner, t: u64| inner.threads.get(&t).is_some_and(|t| matches!(t.status, Status::Stopped { .. }));
+        let chosen = match self.selected.filter(|t| is_stopped(self, *t)) {
+            Some(t) => t,
+            // the selected thread runs (in native code, say): everything can still go on, but it cannot be stepped
+            None if mode == Mode::Run => self.stopped.filter(|t| is_stopped(self, *t)).ok_or("the program is running")?,
+            None => {
+                let number = self.selected.and_then(|t| self.threads.get(&t)).map(|t| t.number);
+                return Err(match number {
+                    Some(n) => format!("thread {n} is running and cannot be stepped (select a stopped thread with `thread N`)"),
+                    None => "no thread is selected".to_owned(),
+                });
+            }
+        };
+        let mut edits: std::collections::HashMap<u64, Vec<Edit>> = std::collections::HashMap::new();
+        for (thread, edit) in std::mem::take(&mut self.edits) {
+            edits.entry(thread).or_default().push(edit);
+        }
+        self.epoch += 1;
+        self.stopped = None;
+        for (id, t) in self.threads.iter_mut() {
+            if matches!(t.status, Status::Stopped { .. }) {
+                t.resume = Some((edits.remove(id).unwrap_or_default(), if *id == chosen { mode } else { Mode::Run }));
+            }
+        }
         self.version += 1;
         Ok(())
     }
@@ -180,7 +213,9 @@ impl Inner {
                 *shown = Arc::new(stop);
             }
         }
-        self.edits.push(edit);
+        if let Some(thread) = self.selected {
+            self.edits.push((thread, edit));
+        }
         self.version += 1;
     }
 
@@ -235,6 +270,8 @@ impl Engine {
                 want_line: None,
                 stops: 0,
                 edits: Vec::new(),
+                epoch: 0,
+                last_stop: None,
                 first: true,
             }),
             cv: Condvar::new(),
@@ -285,7 +322,7 @@ fn register(inner: &mut Inner, me: u64) {
     // the first thread stops at its first op; threads that start later run until something stops them
     let mode = if inner.first { Mode::Step } else { Mode::Run };
     inner.first = false;
-    inner.threads.insert(me, ThreadInfo { number, name, status: Status::Running, mode, resume: None, reason: None, last: None });
+    inner.threads.insert(me, ThreadInfo { number, name, status: Status::Running, mode, resume: None, reason: None, join_epoch: 0, last: None });
     inner.event(format!("thread {number} started"));
 }
 
@@ -300,6 +337,8 @@ impl VmDebugger for Hook {
         let me = event.thread;
         register(&mut inner, me);
         if inner.stopped.is_some_and(|owner| owner != me) {
+            let epoch = inner.epoch;
+            inner.threads.get_mut(&me).expect("registered").join_epoch = epoch;
             return true;
         }
         let mut reason: Option<String> = None;
@@ -411,6 +450,10 @@ impl VmDebugger for Hook {
             }
             Some(owner) => owner == me,
         };
+        // asked to join a stop that has been resumed since: nothing to wait for
+        if !is_owner && g.threads[&me].join_epoch != g.epoch {
+            return if g.quit { Control::Abort("stopped by the debugger".into()) } else { Control::Resume(Vec::new()) };
+        }
         let reason = g.threads.get_mut(&me).and_then(|t| t.reason.take()).unwrap_or_else(|| if is_owner { "paused".into() } else { "stopped with the others".into() });
         let shown = Arc::new(stop.clone());
         let t = g.threads.get_mut(&me).expect("registered");
@@ -418,45 +461,32 @@ impl VmDebugger for Hook {
             t.name = stop.thread_name.clone().unwrap_or_default();
         }
         let previous = t.last.replace(shown.clone());
-        t.status = Status::Stopped { stop: shown, reason: reason.clone(), previous };
+        t.status = Status::Stopped { stop: shown.clone(), reason: reason.clone(), previous };
+        t.resume = None;
         let number = t.number;
         if is_owner {
             g.selected = Some(me);
             g.frame = 0;
             g.stops += 1;
+            g.last_stop = Some(shown);
             g.event(format!("thread {number}: {reason}"));
             g.want_line = None;
         }
         g.version += 1;
         engine.cv.notify_all();
-        if is_owner {
-            loop {
-                if g.quit {
-                    return Control::Abort("stopped by the debugger".into());
-                }
-                if let Some((edits, mode)) = g.threads.get_mut(&me).and_then(|t| t.resume.take()) {
-                    let t = g.threads.get_mut(&me).expect("registered");
-                    t.mode = mode;
-                    t.status = Status::Running;
-                    g.stopped = None;
-                    g.version += 1;
-                    engine.cv.notify_all();
-                    return Control::Resume(edits);
-                }
-                g = engine.cv.wait(g).expect("not poisoned");
+        loop {
+            if g.quit {
+                return Control::Abort("stopped by the debugger".into());
             }
-        }
-        while g.stopped.is_some() && !g.quit {
+            if let Some((edits, mode)) = g.threads.get_mut(&me).and_then(|t| t.resume.take()) {
+                let t = g.threads.get_mut(&me).expect("registered");
+                t.mode = mode;
+                t.status = Status::Running;
+                g.version += 1;
+                engine.cv.notify_all();
+                return Control::Resume(edits);
+            }
             g = engine.cv.wait(g).expect("not poisoned");
         }
-        if let Some(t) = g.threads.get_mut(&me) {
-            t.status = Status::Running;
-            // only the thread the user steps stops at every op
-            if t.mode == Mode::Step {
-                t.mode = Mode::Run;
-            }
-        }
-        g.version += 1;
-        if g.quit { Control::Abort("stopped by the debugger".into()) } else { Control::Resume(Vec::new()) }
     }
 }

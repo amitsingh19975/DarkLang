@@ -92,6 +92,9 @@ fn run(inner: &mut Inner, name: &str, fmt: Option<&str>, rest: &str) -> Result<(
         }
         "finish" => {
             let depth = depth(inner)?;
+            if depth == 1 {
+                return Err("finish is not meaningful in the outermost frame (nothing is running above it)".into());
+            }
             inner.resume(Mode::Finish(depth))?
         }
         "interrupt" => inner.interrupt(),
@@ -240,7 +243,17 @@ fn run(inner: &mut Inner, name: &str, fmt: Option<&str>, rest: &str) -> Result<(
 }
 
 fn depth(inner: &Inner) -> Result<usize, String> {
-    Ok(inner.selected_stop().ok_or("the program is running")?.frames.len())
+    if let Some(stop) = inner.selected_stop() {
+        return Ok(stop.frames.len());
+    }
+    if inner.exited.is_some() {
+        return Err("the program has exited".into());
+    }
+    let number = inner.selected.and_then(|t| inner.threads.get(&t)).map(|t| t.number);
+    Err(match number {
+        Some(n) => format!("thread {n} is running and cannot be stepped (select a stopped thread with `thread N`)"),
+        None => "the program is running".to_owned(),
+    })
 }
 
 fn need_stop(inner: &Inner) -> Result<std::sync::Arc<dark_lang_dil::vm::debug::Stop>, String> {

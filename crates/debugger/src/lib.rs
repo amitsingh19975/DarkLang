@@ -27,6 +27,21 @@ use dark_lang_dil::vm::Vm;
 
 pub use view::{NativeViews, View};
 
+/// What threads other than the debugger's owner can do with it.
+#[derive(Clone)]
+pub struct Handle(Arc<engine::Engine>);
+
+impl Handle {
+    pub fn set_native_views(&self, views: Arc<dyn NativeViews>) {
+        self.0.with(|i| i.native = Some(views));
+    }
+
+    /// Writes a line to the console.
+    pub fn say(&self, text: String) {
+        self.0.with(|i| i.say(text));
+    }
+}
+
 pub struct Debugger {
     vm: Vm,
     engine: Arc<engine::Engine>,
@@ -53,7 +68,12 @@ impl Debugger {
 
     /// Gives the code pane tabs for the native code of the program (MLIR, LLVM IR, machine code...).
     pub fn set_native_views(&self, views: Arc<dyn NativeViews>) {
-        self.engine.with(|i| i.native = Some(views));
+        self.handle().set_native_views(views);
+    }
+
+    /// A handle that other threads can use while the program runs (to add the native tabs when they are ready, or to write to the console).
+    pub fn handle(&self) -> Handle {
+        Handle(self.engine.clone())
     }
 
     /// Stops at the first op of the function `name` whenever it is called.
@@ -324,6 +344,90 @@ mod tests {
             assert_eq!(e.lock().view, View::Ir);
             e.exec("view nonsense");
             assert!(console(e).contains("mlir|asm"), "{}", console(e));
+        });
+    }
+
+    const WORK: &str = "func.func @work(%n: i64) -> i64 {\n %zero = arith.constant 0 : i64\n cf.br ^head(%zero, %zero : i64, i64)\n^head(%i: i64, %acc: i64):\n %done = arith.cmpi sge, %i, %n : i64\n cf.cond_br %done, ^exit(%acc : i64), ^body(%i, %acc : i64, i64)\n^body(%j: i64, %t: i64):\n %one = arith.constant 1 : i64\n %next = arith.addi %j, %one : i64\n %sum = arith.addi %t, %next : i64\n cf.br ^head(%next, %sum : i64, i64)\n^exit(%r: i64):\n func.return %r : i64\n}";
+
+    fn all_stopped(engine: &Engine, threads: usize) {
+        for _ in 0..3000 {
+            {
+                let g = engine.lock();
+                if g.threads.len() == threads && g.threads.values().all(|t| matches!(t.status, crate::engine::Status::Stopped { .. })) {
+                    return;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        panic!("the threads did not all stop");
+    }
+
+    /// Two threads run `work`; the test is the user.
+    fn two_threads(test: impl FnOnce(&Arc<Engine>)) {
+        let vm = Vm::new();
+        vm.add_source(WORK, None).unwrap();
+        let engine = Arc::new(Engine::new());
+        vm.set_debugger(Some(Arc::new(Hook(engine.clone()))));
+        let runners: Vec<_> = (0..2)
+            .map(|i| {
+                let vm = vm.clone();
+                std::thread::Builder::new().name(format!("w{i}")).spawn(move || vm.call("work", &[Value::Int(4)])).unwrap()
+            })
+            .collect();
+        all_stopped(&engine, 2);
+        test(&engine);
+        engine.exec("delete");
+        engine.exec("continue");
+        let mut guard = 0;
+        while runners.iter().any(|r| !r.is_finished()) && guard < 4000 {
+            guard += 1;
+            std::thread::sleep(Duration::from_millis(2));
+            if engine.lock().stopped.is_some() {
+                engine.exec("continue");
+            }
+        }
+        for r in runners {
+            assert_eq!(r.join().unwrap(), Ok(Value::Int(10)));
+        }
+    }
+
+    #[test]
+    fn next_steps_the_selected_thread_not_the_one_that_stopped_first() {
+        two_threads(|e| {
+            let (owner, other) = {
+                let g = e.lock();
+                let owner = g.selected.unwrap();
+                let other = *g.threads.keys().find(|k| **k != owner).unwrap();
+                (owner, other)
+            };
+            let other_number = e.lock().threads[&other].number;
+            e.exec(&format!("thread {other_number}"));
+            assert_eq!(e.lock().selected, Some(other));
+            go(e, "next");
+            let g = e.lock();
+            assert_eq!(g.selected, Some(other), "the stop is the selected thread's, not a jump back to thread {}", g.threads[&owner].number);
+            assert_eq!(g.frame, 0);
+            drop(g);
+            assert!(console(e).contains(&format!("thread {other_number}: stepped")), "{}", console(e));
+            // several steps in a row stay on the thread
+            for _ in 0..3 {
+                go(e, "step");
+                assert_eq!(e.lock().selected, Some(other));
+            }
+        });
+    }
+
+    #[test]
+    fn a_thread_that_runs_cannot_be_stepped_and_finish_and_continue_work_per_thread() {
+        two_threads(|e| {
+            e.exec("break work");
+            e.exec("thread 1");
+            go(e, "step");
+            e.exec("finish");
+            assert!(console(e).contains("finish is not meaningful in the outermost frame"), "{}", console(e));
+            e.exec("thread 2");
+            e.exec("info threads");
+            assert!(console(e).contains("stopped in @work"), "{}", console(e));
         });
     }
 

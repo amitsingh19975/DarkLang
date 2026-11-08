@@ -51,18 +51,15 @@ fn run() -> Result<(), String> {
     vm.add_host_function("log", |args| Ok(args[0].clone()))?;
     vm.add_stack_probes()?;
     vm.add_source(&source, None)?;
-    #[cfg(feature = "jit")]
-    let native = match dark_lang_mlir::inspect::stages(&source, level) {
-        Ok(stages) => Some(std::sync::Arc::new(Native(stages))),
-        Err(why) => {
-            eprintln!("no native views: {why}");
-            None
-        }
-    };
     let debugger = dark_lang_debugger::Debugger::attach(&vm)?;
+    // the native stages take a moment to compile: the screen is up first and the tabs appear when they are ready
     #[cfg(feature = "jit")]
-    if let Some(native) = native {
-        debugger.set_native_views(native);
+    {
+        let (engine, source) = (debugger.handle(), source.clone());
+        std::thread::spawn(move || match dark_lang_mlir::inspect::stages(&source, level) {
+            Ok(stages) => engine.set_native_views(std::sync::Arc::new(Native(stages))),
+            Err(why) => engine.say(format!("no native views: {}", why.lines().next().unwrap_or(""))),
+        });
     }
     #[cfg(not(feature = "jit"))]
     let _ = level;

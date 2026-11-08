@@ -48,7 +48,15 @@ pub(super) fn convert(ctx: &Context, module: &Module, op: OpId, emit: &mut MlirE
         "ptr.from_int" => emit.op("llvm.inttoptr", &operands, &[ty.ok_or("no result")?], vec![]),
         "ptr.alloca" => {
             let byte = ctx.intern_type(Type::Integer(8));
-            emit.op("llvm.alloca", &operands, &[ty.ok_or("no result")?], vec![("elem_type", MlirAttr::Type(byte))])
+            // the size is a signless integer for LLVM; an `index` is cast to the width of an address
+            let size_ty = module.value(module.op(op).operands[0].value).ty;
+            let size = if matches!(ctx.get_type(size_ty.base()), Some(Type::Index)) {
+                let wide = ctx.intern_type(Type::Integer(module.target.pointer_width()));
+                emit.op("arith.index_cast", &operands[0..1], &[wide], vec![])[0]
+            } else {
+                operands[0]
+            };
+            emit.op("llvm.alloca", &[size], &[ty.ok_or("no result")?], vec![("elem_type", MlirAttr::Type(byte))])
         }
         super::static_data::GLOBAL => {
             // the bytes live in the shared runtime; the module only declares the symbol

@@ -69,11 +69,11 @@ struct Regions {
     values: Rect,
 }
 
-struct Restore(bool);
+struct Restore(std::cell::Cell<bool>);
 
 impl Drop for Restore {
     fn drop(&mut self) {
-        if self.0 {
+        if self.0.get() {
             let _ = execute!(io::stdout(), PopKeyboardEnhancementFlags);
         }
         let _ = execute!(io::stdout(), DisableBracketedPaste, DisableMouseCapture, Show, LeaveAlternateScreen);
@@ -85,12 +85,8 @@ impl Drop for Restore {
 pub fn run(engine: Arc<Engine>) -> io::Result<()> {
     terminal::enable_raw_mode()?;
     execute!(io::stdout(), EnterAlternateScreen, EnableMouseCapture, EnableBracketedPaste, Hide)?;
-    // terminals that speak the kitty keyboard protocol report Cmd/Option/Ctrl combinations exactly
-    let enhanced = terminal::supports_keyboard_enhancement().unwrap_or(false);
-    if enhanced {
-        let _ = execute!(io::stdout(), PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES));
-    }
-    let _restore = Restore(enhanced);
+    let restore = Restore(std::cell::Cell::new(false));
+    let mut asked_keyboard = false;
     let mut ui = Ui {
         mode: InputMode::Command,
         ed: Editor::default(),
@@ -111,6 +107,15 @@ pub fn run(engine: Arc<Engine>) -> io::Result<()> {
     };
     let mut dirty = true;
     loop {
+        // terminals that speak the kitty keyboard protocol report Cmd/Option/Ctrl combinations exactly; asking can take a moment (a terminal that does
+        // not answer is waited for), so it is done after the first screen is up, not before
+        if !asked_keyboard && ui.version != 0 {
+            asked_keyboard = true;
+            if terminal::supports_keyboard_enhancement().unwrap_or(false) {
+                let _ = execute!(io::stdout(), PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES));
+                restore.0.set(true);
+            }
+        }
         {
             let inner = engine.lock();
             if inner.quit {
@@ -322,7 +327,12 @@ fn toggle_breakpoint(engine: &Engine, line: usize) {
         let Some(stop) = inner.selected_stop() else { return };
         let Some(frame) = stop.frames.get(inner.frame) else { return };
         let listing = frame.unit.listing(frame.func);
-        let Some(op) = listing.get(line).and_then(|l| l.op) else { return };
+        let Some(op) = listing.get(line).and_then(|l| l.op) else {
+            if !matches!(inner.view, View::Native(_)) {
+                inner.err(format!("line {line} is not an op (breakpoints go on ops)"));
+            }
+            return;
+        };
         if let Some(i) = inner.breaks.iter().position(|b| matches!(&b.target, crate::engine::Target::Op { op: o, function, .. } if *o == op && *function == frame.function)) {
             let id = inner.breaks.remove(i).id;
             inner.say(format!("breakpoint {id} deleted"));
@@ -413,12 +423,16 @@ fn draw(engine: &Engine, ui: &mut Ui) -> io::Result<()> {
     if let Some(t) = inner.want_tab.take() {
         ui.bottom_tab = t;
     }
-    let stop = inner.selected_stop();
+    // while the program runs the screen keeps the last stop (dimmed), not a blank
+    let live = inner.selected_stop();
+    let running = live.is_none() && inner.exited.is_none();
+    let stop = live.or_else(|| inner.last_stop.clone());
     let frame_index = stop.as_ref().map(|s| inner.frame.min(s.frames.len() - 1)).unwrap_or(0);
 
     // status bar
     let status = match (&inner.exited, &stop) {
         (Some(how), _) => format!(" program exited: {how}  (q to close) "),
+        (None, _) if running => " running... (Ctrl-C to interrupt) ".to_owned(),
         (None, Some(stop)) => {
             let t = inner.threads.get(&stop.thread);
             let reason = match t.map(|t| &t.status) {
@@ -520,7 +534,7 @@ fn draw(engine: &Engine, ui: &mut Ui) -> io::Result<()> {
                     screen.paint(code_in.x, y, code_in.w, Style::CURSOR);
                 }
                 if is_current {
-                    screen.paint(code_in.x + 7, y, code_in.w.saturating_sub(7), Style::CURRENT);
+                    screen.paint(code_in.x + 7, y, code_in.w.saturating_sub(7), if running { Style::DIM } else { Style::CURRENT });
                 }
                 if bp {
                     screen.put(code_in.x + 5, y, 1, "●", Style::BREAK);
