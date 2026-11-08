@@ -172,6 +172,38 @@ struct Args {
     #[arg(long, value_name = "PIPELINE")]
     pipeline: Option<String>,
 
+    /// Run this function of the program instead of compiling it: in the VM (the result is printed), or with `--debug`, `--diff` or `--native` under the matching tool.
+    #[arg(long, value_name = "FUNCTION")]
+    run: Option<String>,
+
+    /// An argument of the function `--run` calls (an integer or a float); repeat it for more.
+    #[arg(long = "arg", value_name = "VALUE", allow_hyphen_values = true)]
+    run_args: Vec<String>,
+
+    /// With `--run`: open the terminal debugger on the function.
+    #[arg(long, default_value_t = false, requires = "run")]
+    debug: bool,
+
+    /// With `--run`: run the function in the VM and in the JIT and report the first value on which they differ.
+    #[arg(long, default_value_t = false, requires = "run", conflicts_with = "debug")]
+    diff: bool,
+
+    /// With `--run`: run the function in the JIT with its code registered for `lldb`/`gdb`.
+    #[arg(long, default_value_t = false, requires = "run", conflicts_with_all = ["debug", "diff"])]
+    native: bool,
+
+    /// The LLVM optimization level (0 to 3) of native code, for `--diff`, `--native` and the debugger's native tabs.
+    #[arg(long, value_name = "N", default_value_t = 2)]
+    opt: u8,
+
+    /// With `--diff`: floats within N units in the last place count as equal.
+    #[arg(long, value_name = "N", default_value_t = 0)]
+    ulps: u64,
+
+    /// With `--diff`: values (by name) that are not compared (handles, addresses).
+    #[arg(long, value_name = "NAMES", value_delimiter = ',')]
+    ignore: Vec<String>,
+
     /// The target the IR is compiled for, `arch-vendor-os[-env]` (default: this machine).
     #[arg(long, value_name = "TRIPLE")]
     target: Option<String>,
@@ -228,8 +260,46 @@ fn hooks(args: &Args) -> Vec<Arc<dyn Instrumentation>> {
     all
 }
 
+/// `--run`: the program's function in the VM, the debugger, or against the JIT.
+#[cfg(feature = "run")]
+fn run_function(args: &Args, function: &str) -> ! {
+    use dark_lang_debugger::tool::{Job, Mode, parse_value, run};
+    let mode = if args.native {
+        Mode::Native
+    } else if args.diff {
+        Mode::Diff
+    } else if args.debug {
+        Mode::Debug
+    } else {
+        Mode::Run
+    };
+    let result = args
+        .run_args
+        .iter()
+        .map(|a| parse_value(a))
+        .collect::<Result<Vec<_>, _>>()
+        .and_then(|values| run(Job { file: args.input.clone(), function: function.to_owned(), args: values, mode, level: args.opt, ulps: args.ulps, ignore: args.ignore.clone() }));
+    match result {
+        Ok(()) => std::process::exit(0),
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(1)
+        }
+    }
+}
+
 fn main() {
     let args = Args::parse();
+    if let Some(function) = &args.run {
+        #[cfg(feature = "run")]
+        run_function(&args, function);
+        #[cfg(not(feature = "run"))]
+        {
+            let _ = function;
+            eprintln!("this `dark` was built without the `run` feature");
+            std::process::exit(1);
+        }
+    }
 
     let store = Arc::new(SharedValueStores::new());
     let consumer: Arc<dyn Consumer> = StreamConsumer::stderr(ColorChoice::Auto);

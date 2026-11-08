@@ -15,4 +15,10 @@ dark-lang-adt = { path = "../adt/" }
 dark-lang-features = { path = "../features/" }
 dark-lang-dil = { path = "../dil/" }
 clap.workspace = true
+dark-lang-debugger = { path = "../debugger/", optional = true }
 mimalloc = "0.1.52"
+
+[features]
+# `dark FILE --run FUNCTION [--debug | --diff | --native]`: run a function, in the terminal debugger, against the JIT, or for lldb (needs LLVM/MLIR)
+default = ["run"]
+run = ["dep:dark-lang-debugger"]

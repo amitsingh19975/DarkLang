@@ -393,6 +393,7 @@ dependencies = [
  "clap",
  "dark-lang-adt",
  "dark-lang-common",
+ "dark-lang-debugger",
  "dark-lang-diagnostics",
  "dark-lang-dil",
  "dark-lang-driver",

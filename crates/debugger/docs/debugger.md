@@ -2,6 +2,9 @@
 
 Crate `dark-lang-debugger`; binary `dark-dbg prog.dil function [args...]`.
 
+## From the `dark` compiler
+`dark FILE --run FUNCTION [--arg VALUE]...` runs a function (prints the result); add `--debug` for the terminal debugger, `--diff` (with `--ulps N`, `--ignore a,b`) for the VM-against-JIT report, `--native` for a run that `lldb`/`gdb` can attach to; `--opt N` is the optimization level of native code. `dark-dbg` is the same tool as a program of its own (`dark-dbg [--diff | --native] prog.dil function args...`); both call `dark_lang_debugger::tool::run(Job)`. The `run` feature of `dark-lang-cli` (on by default) brings the debugger and the JIT in; without it `--run` says so.
+
 ## Screen
 ```
  status: thread, stop reason, frame                       F5 cont  F10 next  F11 step  F9 break

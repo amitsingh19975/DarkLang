@@ -19,6 +19,7 @@ mod expr;
 mod memory;
 mod screen;
 mod ui;
+pub mod tool;
 mod view;
 
 use std::{sync::Arc, thread::JoinHandle};
@@ -507,6 +508,26 @@ mod tests {
             assert!(console(e).contains("there is no JIT to compare with"), "{}", console(e));
             e.exec("delete");
         });
+    }
+
+    #[test]
+    fn the_tool_runs_a_file_in_the_vm_and_compares_it_with_the_jit() {
+        use crate::tool::{Job, Mode, run};
+        let dir = std::env::temp_dir().join(format!("dark-dbg-tool-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("prog.dil");
+        std::fs::write(&file, PROGRAM).unwrap();
+        let job = |mode| Job { file: file.to_string_lossy().into_owned(), function: "main".into(), args: vec![Value::Int(5)], mode, level: 1, ulps: 0, ignore: vec![] };
+        run(job(Mode::Run)).unwrap();
+        run(job(Mode::Diff)).unwrap();
+        // a function that does not exist, and a file that does not, are errors and not panics
+        let mut missing = job(Mode::Run);
+        missing.function = "nope".into();
+        assert!(run(missing).unwrap_err().contains("nope"));
+        let mut gone = job(Mode::Run);
+        gone.file = dir.join("absent.dil").to_string_lossy().into_owned();
+        assert!(run(gone).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
