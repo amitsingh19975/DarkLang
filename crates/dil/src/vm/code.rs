@@ -153,6 +153,10 @@ impl Fast {
             Fast::Ret { src } => Some(Step::Return(src.map(|s| regs[s].clone()))),
             Fast::Call { .. } => Some(Step::Call),
             Fast::Load { addr, dst, mem } => {
+                // memory checking looks at every access: the dialect's own load and store do it
+                if super::heap::active() {
+                    return None;
+                }
                 let Value::Int(at) = &regs[*addr] else { return None };
                 let at = *at as u64 as usize;
                 // SAFETY: the program's pointer, as in the dialect's `ptr.load`
@@ -170,6 +174,10 @@ impl Fast {
                 Some(Step::Next)
             }
             Fast::Store { value, addr, mem } => {
+                // memory checking looks at every access: the dialect's own load and store do it
+                if super::heap::active() {
+                    return None;
+                }
                 let Value::Int(at) = &regs[*addr] else { return None };
                 let at = *at as u64 as usize;
                 // SAFETY: as for the load

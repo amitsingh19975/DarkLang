@@ -52,5 +52,5 @@ fn job() -> Result<Job, String> {
         return Err("usage: dark-dbg [--diff | --native] [--opt N] [--ulps N] [--ignore a,b] prog.dil function [args...]".into());
     };
     let args = rest.map(|a| parse_value(&a)).collect::<Result<Vec<_>, _>>()?;
-    Ok(Job { file, function, args, mode: if native { Mode::Native } else if diff { Mode::Diff } else { Mode::Debug }, level, ulps, ignore, tier: true })
+    Ok(Job { file, function, args, mode: if native { Mode::Native } else if diff { Mode::Diff } else { Mode::Debug }, level, ulps, ignore, tier: true, memory: Default::default() })
 }

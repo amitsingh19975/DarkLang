@@ -111,25 +111,72 @@ pub struct Job {
     pub ignore: Vec<String>,
     /// For [`Mode::Run`]: let the JIT take hot functions and hot loops (tiering and on-stack replacement), not only the interpreter.
     pub tier: bool,
+    /// For [`Mode::Run`]: how memory is watched.
+    pub memory: MemoryMode,
+}
+
+/// What a run says about the program's memory.
+#[derive(Clone, Copy, Debug)]
+pub struct MemoryMode {
+    /// Check every load and store against the heap's blocks (out of bounds, use after free, uninitialized reads). Interpreter only: native code is not checked.
+    pub check: bool,
+    /// Print what was never freed (and the bad frees) when the run ends.
+    pub report: bool,
+    /// End with an error when there is something to report.
+    pub fail_on_leaks: bool,
+}
+
+impl Default for MemoryMode {
+    fn default() -> Self {
+        MemoryMode { check: false, report: true, fail_on_leaks: false }
+    }
+}
+
+impl MemoryMode {
+    fn apply(&self, vm: &Vm) {
+        vm.set_check_memory(self.check);
+        // with `fail_on_leaks` the report is made (and printed) by `finish`, once
+        vm.set_leak_report(self.report && !self.fail_on_leaks);
+    }
+
+    /// After the run: with `fail_on_leaks`, prints the report if there is one and turns it into the run's failure.
+    fn finish(&self, vm: &Vm) -> Result<(), String> {
+        if !self.fail_on_leaks {
+            return Ok(());
+        }
+        let report = vm.leak_report();
+        if report.is_clean() {
+            return Ok(());
+        }
+        if self.report {
+            eprint!("{}", report.render());
+        }
+        Err(format!("memory: {} block(s) never freed, {} bad free(s)", report.leaks.len(), report.bad.len()))
+    }
 }
 
 /// Does the job: opens the debugger, compares the VM with the JIT, or runs natively for an attached debugger.
 pub fn run(job: Job) -> Result<(), String> {
-    let Job { file, function, args: values, mode, level, ulps, ignore, tier } = job;
+    let Job { file, function, args: values, mode, level, ulps, ignore, tier, memory } = job;
     let source = std::fs::read_to_string(&file).map_err(|e| format!("{file}: {e}"))?;
     let _ = (ulps, &ignore);
     if mode == Mode::Run {
         #[cfg(feature = "jit")]
-        if tier {
-            return run_tiered(&file, &source, &function, &values, level);
+        if tier && !memory.check {
+            return run_tiered(&file, &source, &function, &values, level, memory);
         }
         let _ = tier;
         let vm = Vm::new();
+        memory.apply(&vm);
         host_functions(&vm)?;
         vm.add_source_named(&source, &file)?;
-        let result = vm.call_traced(&function, &values).map_err(|e| e.render())?;
+        let result = vm.call_traced(&function, &values).map_err(|e| {
+            // a run that failed freed nothing on its way out: its blocks are not leaks to report
+            vm.set_leak_report(false);
+            e.render()
+        })?;
         println!("{function}({values:?}) = {result:?}");
-        return Ok(());
+        return memory.finish(&vm);
     }
     if mode == Mode::Native {
         #[cfg(feature = "jit")]
@@ -279,17 +326,21 @@ fn native_run(file: &str, source: &str, function: &str, args: &[Value], level: u
 
 /// `Mode::Run` with the JIT: functions that are called a lot and loops that run a lot move into native code while the program runs.
 #[cfg(feature = "jit")]
-fn run_tiered(file: &str, source: &str, function: &str, args: &[Value], level: u8) -> Result<(), String> {
+fn run_tiered(file: &str, source: &str, function: &str, args: &[Value], level: u8, memory: MemoryMode) -> Result<(), String> {
     use std::sync::Arc;
     let runtime = Arc::new(dark_lang_common::runtime::Runtime::new());
     let vm = Vm::with_runtime(runtime.clone());
+    memory.apply(&vm);
     host_functions(&vm)?;
     vm.add_source_named(source, file)?;
     let tiering = Arc::new(dark_lang_mlir::tier::Tiering::start(runtime, source, dark_lang_mlir::tier::Policy { level, ..Default::default() })?);
     let hook = tiering.clone();
     vm.set_call_hook(move |id| hook.called(id));
     vm.set_osr_hook(Some(tiering.osr_hook()));
-    let result = vm.call_traced(function, args).map_err(|e| e.render())?;
+    let result = vm.call_traced(function, args).map_err(|e| {
+        vm.set_leak_report(false);
+        e.render()
+    })?;
     println!("{function}({args:?}) = {result:?}");
-    Ok(())
+    memory.finish(&vm)
 }

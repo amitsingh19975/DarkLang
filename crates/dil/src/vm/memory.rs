@@ -106,6 +106,10 @@ pub fn size_of(module: &Module, ctx: &Context, ty: TypeId) -> Result<usize, Stri
 /// # Safety
 /// `address` must point at `size_of(ty)` readable bytes.
 pub unsafe fn load(module: &Module, ctx: &Context, address: usize, ty: TypeId) -> Result<Value, String> {
+    // with memory checking on, a read is checked against the blocks of the heap first
+    if super::heap::active() {
+        super::heap::check_access(address, size_of(module, ctx, ty).unwrap_or(1), false)?;
+    }
     if let Some((n, elem)) = lanes(ctx, ty) {
         let step = size_of(module, ctx, elem)?;
         // SAFETY: the caller's contract covers every lane
@@ -140,6 +144,9 @@ pub unsafe fn load(module: &Module, ctx: &Context, address: usize, ty: TypeId) -
 /// # Safety
 /// `address` must point at `size_of(ty)` writable bytes.
 pub unsafe fn store(module: &Module, ctx: &Context, address: usize, ty: TypeId, value: &Value) -> Result<(), String> {
+    if super::heap::active() {
+        super::heap::check_access(address, size_of(module, ctx, ty).unwrap_or(1), true)?;
+    }
     if let Some((n, elem)) = lanes(ctx, ty) {
         let items = value.lanes().ok_or("a vector type holds a vector value")?;
         let step = size_of(module, ctx, elem)?;

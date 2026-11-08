@@ -1,0 +1,61 @@
+// Memory checking: `--check-memory` looks at every load and store against the heap's blocks and stops at the first one that is wrong, with the stack of
+// where it happened and where the block was allocated (and freed). Interpreter only: native code is not checked.
+//
+//   cargo run -p dark-lang-cli -- examples/dil/memory_check.dil --run fine --check-memory
+//   cargo run -p dark-lang-cli -- examples/dil/memory_check.dil --run overflow --check-memory
+//   cargo run -p dark-lang-cli -- examples/dil/memory_check.dil --run after_free --check-memory
+//   cargo run -p dark-lang-cli -- examples/dil/memory_check.dil --run uninitialized --check-memory
+//
+// `--fail-on-leaks` makes the exit code nonzero when something is never freed (for scripts), `--no-leak-report` keeps the report quiet.
+
+func.func private @malloc(index) -> ptr
+func.func private @free(ptr)
+
+// two words written, then read: nothing to say
+func.func @fine() -> i64 {
+  %n = arith.constant 16 : index
+  %p = func.call @malloc(%n) : (index) -> ptr
+  %one = arith.constant 1 : index
+  %q = ptr.offset %p, %one : i64
+  %a = arith.constant 3 : i64
+  %b = arith.constant 4 : i64
+  ptr.store %a, %p : i64
+  ptr.store %b, %q : i64
+  %x = ptr.load %p : i64
+  %y = ptr.load %q : i64
+  %r = arith.addi %x, %y : i64
+  func.call @free(%p) : (ptr) -> ()
+  func.return %r : i64
+}
+
+// a third word in a block of two
+func.func @overflow() -> i64 {
+  %n = arith.constant 16 : index
+  %p = func.call @malloc(%n) : (index) -> ptr
+  %two = arith.constant 2 : index
+  %q = ptr.offset %p, %two : i64
+  %v = arith.constant 1 : i64
+  ptr.store %v, %q : i64
+  func.call @free(%p) : (ptr) -> ()
+  func.return %v : i64
+}
+
+// reads a block after freeing it
+func.func @after_free() -> i64 {
+  %n = arith.constant 16 : index
+  %p = func.call @malloc(%n) : (index) -> ptr
+  %v = arith.constant 5 : i64
+  ptr.store %v, %p : i64
+  func.call @free(%p) : (ptr) -> ()
+  %r = ptr.load %p : i64
+  func.return %r : i64
+}
+
+// reads bytes nobody wrote
+func.func @uninitialized() -> i64 {
+  %n = arith.constant 16 : index
+  %p = func.call @malloc(%n) : (index) -> ptr
+  %r = ptr.load %p : i64
+  func.call @free(%p) : (ptr) -> ()
+  func.return %r : i64
+}

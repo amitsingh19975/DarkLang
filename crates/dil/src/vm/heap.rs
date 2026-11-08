@@ -12,7 +12,7 @@
 
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, HashSet, VecDeque},
+    collections::{BTreeMap, VecDeque},
     ffi::c_void,
     sync::{
         Arc,
@@ -60,6 +60,15 @@ struct Block {
     size: usize,
     site: Site,
     thread: Option<String>,
+    /// With memory checking on: one bit for each byte, set once the byte has been written (`None`: not tracked, every byte counts as written).
+    init: Option<Vec<u64>>,
+}
+
+/// A block that was freed lately: what a use after free is told.
+struct Freed {
+    size: usize,
+    alloc: Site,
+    freed_at: Site,
 }
 
 /// What was wrong with a `free` or a `realloc`.
@@ -85,8 +94,8 @@ pub struct BadFree {
 #[derive(Default)]
 struct State {
     live: BTreeMap<usize, Block>,
-    /// The addresses freed lately, to tell a double free from a foreign pointer.
-    freed: HashSet<usize>,
+    /// The blocks freed lately (by start address), to tell a double free from a foreign pointer, and a use after free from a stray address.
+    freed: BTreeMap<usize, Freed>,
     freed_order: VecDeque<usize>,
     bad: Vec<BadFree>,
 }
@@ -94,8 +103,8 @@ struct State {
 const REMEMBERED: usize = 1 << 16;
 
 impl State {
-    fn remember_freed(&mut self, address: usize) {
-        if self.freed.insert(address) {
+    fn remember_freed(&mut self, address: usize, block: Block, freed_at: Site) {
+        if self.freed.insert(address, Freed { size: block.size, alloc: block.site, freed_at }).is_none() {
             self.freed_order.push_back(address);
             while self.freed_order.len() > REMEMBERED {
                 if let Some(old) = self.freed_order.pop_front() {
@@ -128,6 +137,8 @@ pub struct Heap {
     state: Mutex<State>,
     /// Record where each block is allocated (the VM stack or the native one); off, only the counters and the live blocks are kept.
     sites: AtomicBool,
+    /// Check every access of the program against the blocks (see [`Heap::check`]).
+    checking: AtomicBool,
     allocations: AtomicU64,
     frees: AtomicU64,
     foreign_frees: AtomicU64,
@@ -140,6 +151,7 @@ impl Default for Heap {
         Heap {
             state: Mutex::new(State::default()),
             sites: AtomicBool::new(true),
+            checking: AtomicBool::new(false),
             allocations: AtomicU64::new(0),
             frees: AtomicU64::new(0),
             foreign_frees: AtomicU64::new(0),
@@ -235,6 +247,77 @@ fn native_stack() -> Vec<usize> {
     out
 }
 
+/// Whether any heap is checking accesses (the check in `memory::load` and `store` costs nothing while none is).
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+
+thread_local! {
+    /// The heap whose checks the program running on this thread is under.
+    static CHECKED: RefCell<Option<Arc<Heap>>> = const { RefCell::new(None) };
+}
+
+/// While alive, the accesses of the program on this thread are checked against `heap`.
+pub(super) struct CheckGuard(Option<Arc<Heap>>);
+
+pub(super) fn enter_check(heap: &Arc<Heap>) -> CheckGuard {
+    CheckGuard(CHECKED.with(|c| c.borrow_mut().replace(heap.clone())))
+}
+
+impl Drop for CheckGuard {
+    fn drop(&mut self) {
+        CHECKED.with(|c| *c.borrow_mut() = self.0.take());
+    }
+}
+
+/// Whether accesses must be checked at all (cheap).
+pub(crate) fn active() -> bool {
+    ACTIVE.load(Ordering::Relaxed)
+}
+
+/// The check `memory::load` and `store` make before they touch memory.
+pub(crate) fn check_access(address: usize, len: usize, write: bool) -> Result<(), String> {
+    if !active() {
+        return Ok(());
+    }
+    CHECKED.with(|c| match c.borrow().as_ref() {
+        Some(heap) => heap.check(address, len, write),
+        None => Ok(()),
+    })
+}
+
+fn set_bits(bits: &mut [u64], start: usize, len: usize) {
+    for byte in start..start + len {
+        if let Some(word) = bits.get_mut(byte / 64) {
+            *word |= 1u64 << (byte % 64);
+        }
+    }
+}
+
+/// The offset of the first byte of `start..start + len` whose bit is not set.
+fn first_unset(bits: &[u64], start: usize, len: usize) -> Option<usize> {
+    (start..start + len).find(|byte| bits.get(byte / 64).is_none_or(|w| w & (1u64 << (byte % 64)) == 0))
+}
+
+/// A site in a few words: the innermost functions with their lines.
+fn describe_site(site: &Site) -> String {
+    match site {
+        Site::Vm(trace) => {
+            let frames: Vec<String> = trace
+                .frames
+                .iter()
+                .filter(|f| !f.native)
+                .take(3)
+                .map(|f| match f.position() {
+                    Some((line, ..)) => format!("@{} line {}", f.function, line + 1),
+                    None => format!("@{}", f.function),
+                })
+                .collect();
+            frames.join(" ← ")
+        }
+        Site::Native(addresses) => addresses.iter().map(|a| symbolize(*a)).find(|n| n.starts_with('@')).unwrap_or_else(|| "native code".to_owned()),
+        Site::Unknown => "an unknown place".to_owned(),
+    }
+}
+
 static NATIVE_SYMBOLS: Mutex<Vec<(usize, String)>> = Mutex::new(Vec::new());
 
 /// Tells the heap where a native function starts, so that a native stack can be shown with names (the JIT does it for what it compiles).
@@ -293,6 +376,102 @@ impl Heap {
         self.sites.store(on, Ordering::Relaxed);
     }
 
+    /// Turns the checking of memory accesses on or off. Turn it on before the program allocates: only blocks made while it is on know which of their
+    /// bytes were written.
+    pub fn set_checking(&self, on: bool) {
+        if on {
+            ACTIVE.store(true, Ordering::Relaxed);
+        }
+        self.checking.store(on, Ordering::Relaxed);
+    }
+
+    pub fn checking(&self) -> bool {
+        self.checking.load(Ordering::Relaxed)
+    }
+
+    /// The program is about to read or write `len` bytes at `address`: an error message when that is a use after free, goes beyond a block (or
+    /// comes just before or after one), or reads bytes of a block that were never written. An address that is none of the heap's (the stack, static
+    /// data, a C library's memory) is not judged. A write marks its bytes as written.
+    pub fn check(&self, address: usize, len: usize, write: bool) -> Result<(), String> {
+        const NEAR: usize = 16;
+        let len = len.max(1);
+        let verb = if write { "write" } else { "read" };
+        let mut state = self.state.lock();
+        let describe = |site: &Site| describe_site(site);
+        // inside a live block (or past its end)
+        if let Some((&start, block)) = state.live.range(..=address).next_back() {
+            let end = start + block.size;
+            if address < end.max(start + 1) {
+                if address + len > end {
+                    return Err(format!(
+                        "{verb} of {len} byte{} at {address:#x} goes {} byte{} past the end of the {}-byte block at {start:#x} (allocated in {})",
+                        if len == 1 { "" } else { "s" },
+                        address + len - end,
+                        if address + len - end == 1 { "" } else { "s" },
+                        block.size,
+                        describe(&block.site)
+                    ));
+                }
+                let offset = address - start;
+                let (size, site) = (block.size, block.site.clone());
+                let block = state.live.get_mut(&start).expect("just seen");
+                if let Some(bits) = &mut block.init {
+                    if write {
+                        set_bits(bits, offset, len);
+                    } else if let Some(first) = first_unset(bits, offset, len) {
+                        return Err(format!("read of uninitialized memory: byte {first} of the {size}-byte block at {start:#x} (allocated in {}) was never written", describe(&site)));
+                    }
+                }
+                return Ok(());
+            }
+            // just after a block
+            if address - end < NEAR {
+                return Err(format!("{verb} of {len} byte{} at {address:#x} is {} byte{} after the end of the {}-byte block at {start:#x} (allocated in {})", if len == 1 { "" } else { "s" }, address - end, if address - end == 1 { "" } else { "s" }, block.size, describe(&block.site)));
+            }
+        }
+        // just before the next block
+        if let Some((&next, block)) = state.live.range(address..).next() {
+            if next - address <= NEAR && next != address {
+                return Err(format!("{verb} of {len} byte{} at {address:#x} is {} byte{} before the {}-byte block at {next:#x} (allocated in {})", if len == 1 { "" } else { "s" }, next - address, if next - address == 1 { "" } else { "s" }, block.size, describe(&block.site)));
+            }
+        }
+        // inside a block that was freed
+        if let Some((&start, freed)) = state.freed.range(..=address).next_back() {
+            if address < start + freed.size.max(1) {
+                return Err(format!(
+                    "{verb} of {len} byte{} at {address:#x} is inside a block of {} bytes that was freed (use after free); it was allocated in {} and freed in {}",
+                    if len == 1 { "" } else { "s" },
+                    freed.size,
+                    describe(&freed.alloc),
+                    describe(&freed.freed_at)
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// The program gave `address` to something the heap cannot see into (a C function, a host function): the bytes of the block it is in may be
+    /// written there, so it is not asked about uninitialized reads any more.
+    pub fn escape_containing(&self, address: usize) {
+        let mut state = self.state.lock();
+        if let Some(start) = state.containing(address) {
+            if let Some(block) = state.live.get_mut(&start) {
+                block.init = None;
+            }
+        }
+    }
+
+    /// `len` bytes at `address` were written by something that is not a load or a store of the program (`memcpy`).
+    pub fn mark_init(&self, address: usize, len: usize) {
+        let mut state = self.state.lock();
+        if let Some(start) = state.containing(address) {
+            if let Some(Block { init: Some(bits), size, .. }) = state.live.get_mut(&start) {
+                let offset = address - start;
+                set_bits(bits, offset, len.min(*size - offset));
+            }
+        }
+    }
+
     pub fn tracking_sites(&self) -> bool {
         self.sites.load(Ordering::Relaxed)
     }
@@ -312,13 +491,28 @@ impl Heap {
     }
 
     fn record(&self, address: usize, size: usize) {
+        self.record_init(address, size, false);
+    }
+
+    /// `zeroed`: the block starts written (`calloc`); else, when checking, none of its bytes are.
+    fn record_init(&self, address: usize, size: usize, zeroed: bool) {
         let site = self.site();
         self.allocations.fetch_add(1, Ordering::Relaxed);
         let live = self.live_bytes.fetch_add(size, Ordering::Relaxed) + size;
         self.peak_bytes.fetch_max(live, Ordering::Relaxed);
+        let init = self.checking().then(|| vec![if zeroed { u64::MAX } else { 0 }; size.div_ceil(64)]);
         let mut state = self.state.lock();
-        state.freed.remove(&address);
-        state.live.insert(address, Block { size, site, thread: Heap::thread() });
+        // a freed block that this address was is a block of the past once it is allocated again
+        let stale: Vec<usize> = state.freed.range(address..address + size.max(1)).map(|(a, _)| *a).collect();
+        for a in stale {
+            state.freed.remove(&a);
+        }
+        if let Some((&start, f)) = state.freed.range(..address).next_back() {
+            if start + f.size.max(1) > address {
+                state.freed.remove(&start);
+            }
+        }
+        state.live.insert(address, Block { size, site, thread: Heap::thread(), init });
     }
 
     fn bad(&self, state: &mut State, kind: BadKind, address: usize) {
@@ -340,7 +534,7 @@ impl Heap {
         // SAFETY: plain allocation
         let p = unsafe { mi::mi_zalloc(total) };
         if !p.is_null() {
-            self.record(p as usize, total);
+            self.record_init(p as usize, total, true);
         }
         p
     }
@@ -384,13 +578,15 @@ impl Heap {
             Some(block) => {
                 self.frees.fetch_add(1, Ordering::Relaxed);
                 self.live_bytes.fetch_sub(block.size, Ordering::Relaxed);
-                state.remember_freed(address);
+                // where it was freed, for the message of a use after free (only when checking: the capture costs)
+                let freed_at = if self.checking() { self.site() } else { Site::Unknown };
+                state.remember_freed(address, block, freed_at);
                 drop(state);
                 // SAFETY: the block was made by this heap and is not freed yet (it was in the map)
                 unsafe { mi::mi_free(p) };
             }
             None => {
-                let kind = if state.freed.contains(&address) {
+                let kind = if state.freed.contains_key(&address) {
                     BadKind::DoubleFree
                 } else if state.containing(address).is_some() {
                     BadKind::InteriorFree
@@ -426,9 +622,21 @@ impl Heap {
             return moved;
         }
         let mut block = state.live.remove(&address).expect("just seen");
+        // the bytes that were written stay written; the new ones are not
+        if let Some(bits) = &mut block.init {
+            bits.resize(size.div_ceil(64), 0);
+            // bits past the new end are cleared
+            if size % 64 != 0 {
+                if let Some(last) = bits.last_mut() {
+                    *last &= (1u64 << (size % 64)) - 1;
+                }
+            }
+        }
         block.size = size;
         if moved as usize != address {
-            state.remember_freed(address);
+            let freed_at = if self.checking() { self.site() } else { Site::Unknown };
+            let gone = Block { size: old, site: block.site.clone(), thread: block.thread.clone(), init: None };
+            state.remember_freed(address, gone, freed_at);
         }
         state.freed.remove(&(moved as usize));
         state.live.insert(moved as usize, block);

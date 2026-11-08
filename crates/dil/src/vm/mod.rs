@@ -754,6 +754,14 @@ impl Vm {
         Ok((value, owned))
     }
 
+    /// Checks every load and store of the interpreted code against the heap's blocks: a use after free, an access past the end of a block (or just
+    /// before or after one) and a read of bytes never written are errors, with the stack trace of the access and the places the block was allocated and
+    /// freed. Off by default (it costs a lookup for each access); turn it on before the program allocates. Native code is not checked, and neither is
+    /// memory that is not the heap's (the stack, static data, a C library's allocations).
+    pub fn set_check_memory(&self, on: bool) {
+        self.inner.heap.set_checking(on);
+    }
+
     /// Takes the live block at `address` (a pointer a program returned) out of the VM's accounts: it is the host's, freed when the handle is dropped.
     pub fn adopt(&self, address: usize) -> Result<heap::OwnedBlock, String> {
         self.inner.heap.adopt(address)
@@ -1223,6 +1231,8 @@ impl Vm {
         let max = self.inner.max_depth.load(std::sync::atomic::Ordering::Relaxed);
         let mut regs: Vec<Value> = Vec::new();
         let mut acts: Vec<Activation> = Vec::new();
+        // with memory checking on, the loads and stores of this run are checked against the heap
+        let _checked = self.inner.heap.checking().then(|| heap::enter_check(&self.inner.heap));
         let debugger = self.inner.debugger.read().expect("not poisoned").clone();
         // a debugger steps IR: nothing moves into native code under one
         let osr = self.inner.osr.read().expect("not poisoned").clone().filter(|_| debugger.is_none());
@@ -1413,6 +1423,21 @@ impl Vm {
                 act.enter_block(regs, 0, args)?;
                 acts.push(act);
                 return Ok(());
+            }
+        }
+        // memory handed to something that is not the VM's code may be written there: the bytes of that block are not asked about any more; `memcpy`
+        // is the exception, it writes its destination and the heap knows how far
+        if self.inner.heap.checking() {
+            if callee.as_ref() == "memcpy" {
+                if let (Some(Value::Int(to)), Some(Value::Int(len))) = (args.first(), args.get(2)) {
+                    self.inner.heap.mark_init(*to as u64 as usize, *len as u64 as usize);
+                }
+            } else if !heap::is_heap_function(&callee) {
+                for value in &args {
+                    if let Value::Int(address) = value {
+                        self.inner.heap.escape_containing(*address as u64 as usize);
+                    }
+                }
             }
         }
         // a heap function is told where the call comes from, for the report of what is never freed
@@ -1941,6 +1966,74 @@ mod tests {
         let under = column(carets, '^').unwrap_or_else(|| panic!("no marker under the line:\n{error}"));
         assert_eq!(under, column(lines[code], '@').unwrap(), "the marker starts at the symbol:\n{error}");
         assert_eq!(carets.matches('^').count(), "@missing".len(), "and covers all of it:\n{error}");
+    }
+
+    const CHECKED: &str = "func.func private @malloc(index) -> ptr\nfunc.func private @calloc(index, index) -> ptr\nfunc.func private @free(ptr)\nfunc.func private @realloc(ptr, index) -> ptr\nfunc.func private @memcpy(ptr, ptr, index)\nfunc.func private @fill(ptr)\n\
+        func.func @oob_write() -> i64 {\n %n = arith.constant 16 : index\n %p = func.call @malloc(%n) : (index) -> ptr\n %two = arith.constant 2 : index\n %q = ptr.offset %p, %two : i64\n %v = arith.constant 1 : i64\n ptr.store %v, %q : i64\n func.call @free(%p) : (ptr) -> ()\n func.return %v : i64\n}\n\
+        func.func @before() -> i64 {\n %n = arith.constant 16 : index\n %p = func.call @malloc(%n) : (index) -> ptr\n %m = arith.constant -1 : index\n %q = ptr.offset %p, %m : i64\n %v = ptr.load %q : i64\n func.return %v : i64\n}\n\
+        func.func @use_after_free() -> i64 {\n %n = arith.constant 16 : index\n %p = func.call @malloc(%n) : (index) -> ptr\n %v = arith.constant 5 : i64\n ptr.store %v, %p : i64\n func.call @free(%p) : (ptr) -> ()\n %r = ptr.load %p : i64\n func.return %r : i64\n}\n\
+        func.func @uninitialized() -> i64 {\n %n = arith.constant 16 : index\n %p = func.call @malloc(%n) : (index) -> ptr\n %r = ptr.load %p : i64\n func.call @free(%p) : (ptr) -> ()\n func.return %r : i64\n}\n\
+        func.func @fine() -> i64 {\n %n = arith.constant 16 : index\n %p = func.call @malloc(%n) : (index) -> ptr\n %one = arith.constant 1 : index\n %q = ptr.offset %p, %one : i64\n %a = arith.constant 3 : i64\n %b = arith.constant 4 : i64\n ptr.store %a, %p : i64\n ptr.store %b, %q : i64\n %x = ptr.load %p : i64\n %y = ptr.load %q : i64\n %r = arith.addi %x, %y : i64\n func.call @free(%p) : (ptr) -> ()\n func.return %r : i64\n}\n\
+        func.func @zeroed() -> i64 {\n %n = arith.constant 4 : index\n %eight = arith.constant 8 : index\n %p = func.call @calloc(%n, %eight) : (index, index) -> ptr\n %r = ptr.load %p : i64\n func.call @free(%p) : (ptr) -> ()\n func.return %r : i64\n}\n\
+        func.func @grown() -> i64 {\n %eight = arith.constant 8 : index\n %p = func.call @malloc(%eight) : (index) -> ptr\n %v = arith.constant 7 : i64\n ptr.store %v, %p : i64\n %big = arith.constant 64 : index\n %q = func.call @realloc(%p, %big) : (ptr, index) -> ptr\n %kept = ptr.load %q : i64\n %one = arith.constant 1 : index\n %r = ptr.offset %q, %one : i64\n %new = ptr.load %r : i64\n func.call @free(%q) : (ptr) -> ()\n func.return %new : i64\n}\n\
+        func.func @copied() -> i64 {\n %n = arith.constant 16 : index\n %a = func.call @malloc(%n) : (index) -> ptr\n %b = func.call @malloc(%n) : (index) -> ptr\n %v = arith.constant 9 : i64\n ptr.store %v, %a : i64\n %one = arith.constant 1 : index\n %a1 = ptr.offset %a, %one : i64\n ptr.store %v, %a1 : i64\n func.call @memcpy(%b, %a, %n) : (ptr, ptr, index) -> ()\n %r = ptr.load %b : i64\n func.call @free(%a) : (ptr) -> ()\n func.call @free(%b) : (ptr) -> ()\n func.return %r : i64\n}\n\
+        func.func @filled_by_the_host() -> i64 {\n %n = arith.constant 16 : index\n %p = func.call @malloc(%n) : (index) -> ptr\n func.call @fill(%p) : (ptr) -> ()\n %r = ptr.load %p : i64\n func.call @free(%p) : (ptr) -> ()\n func.return %r : i64\n}";
+
+    fn checked_vm(check: bool) -> Vm {
+        let vm = Vm::new();
+        vm.set_leak_report(false);
+        vm.set_check_memory(check);
+        // writes 8 bytes of 42 into the block it is given (what a C function does with a buffer)
+        vm.add_host_function("fill", |args| {
+            let p = args[0].int()? as usize;
+            // SAFETY: the test's block is 16 bytes
+            unsafe { std::ptr::write_unaligned(p as *mut u64, 42) };
+            Ok(Value::Int(0))
+        })
+        .unwrap();
+        vm.add_source_named(CHECKED, "checked.dil").unwrap();
+        vm
+    }
+
+    #[test]
+    fn memory_checking_finds_what_a_program_does_wrong_with_its_blocks() {
+        let vm = checked_vm(true);
+        // a failed run leaves its blocks behind, so each failure gets a machine of its own: no neighbouring block to blur which one was missed
+        let fail = |name: &str| checked_vm(true).call_traced(name, &[]).unwrap_err();
+        // past the end of a 16-byte block: the write at byte 16
+        let e = fail("oob_write");
+        assert!(e.message.contains("write of 8 bytes") && e.message.contains("0 bytes after the end"), "{}", e.message);
+        assert!(e.message.contains("16-byte block") && e.message.contains("allocated in @oob_write line"), "{}", e.message);
+        assert_eq!(e.backtrace.frames[0].function, "oob_write");
+        // just before a block
+        let e = fail("before");
+        assert!(e.message.contains("8 bytes before the 16-byte block"), "{}", e.message);
+        // after a free
+        let e = fail("use_after_free");
+        assert!(e.message.contains("use after free") && e.message.contains("freed in @use_after_free line"), "{}", e.message);
+        // bytes nobody wrote
+        let e = fail("uninitialized");
+        assert!(e.message.contains("read of uninitialized memory: byte 0 of the 16-byte block"), "{}", e.message);
+        // and the stack trace of the access says where, with the marker on the op
+        let text = e.render();
+        assert!(text.contains("@uninitialized") && text.contains("checked.dil:") && text.contains("ptr.load"), "{text}");
+        // what is fine stays fine: written then read, calloc, a block kept across realloc, memcpy, and a block a C function wrote
+        assert_eq!(vm.call("fine", &[]), Ok(Value::Int(7)));
+        assert_eq!(vm.call("zeroed", &[]), Ok(Value::Int(0)));
+        assert_eq!(vm.call("copied", &[]), Ok(Value::Int(9)));
+        assert_eq!(vm.call("filled_by_the_host", &[]), Ok(Value::Int(42)));
+        // the new bytes after a realloc are not written
+        let e = fail("grown");
+        assert!(e.message.contains("read of uninitialized memory: byte 8 of the 64-byte block"), "{}", e.message);
+    }
+
+    #[test]
+    fn without_the_flag_nothing_is_checked() {
+        let vm = checked_vm(false);
+        // the same programs run: the reads give whatever is there and nothing is said
+        for name in ["use_after_free", "uninitialized", "before"] {
+            assert!(vm.call(name, &[]).is_ok(), "{name} runs unchecked");
+        }
     }
 
     #[test]

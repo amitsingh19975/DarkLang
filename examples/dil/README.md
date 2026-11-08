@@ -41,3 +41,10 @@ cargo run -p dark-lang-cli -- examples/dil/heap_report.dil --run main --no-jit
 cargo run -p dark-lang-cli -- examples/dil/heap_report.dil --run boom --arg 5 --no-jit
 cargo run -p dark-lang-dil --example heap          # the same from Rust: Vm::call_owned, call_traced, leak_report
 ```
+
+`memory_check.dil` is for `--check-memory`: every load and store is checked against the heap's blocks, and an out-of-bounds access, a use after free or a read of bytes never written stops the run with a stack trace (also `--fail-on-leaks` for a nonzero exit, `--no-leak-report`):
+
+```sh
+cargo run -p dark-lang-cli -- examples/dil/memory_check.dil --run overflow --check-memory
+cargo run -p dark-lang-cli -- examples/dil/memory_check.dil --run fine --check-memory
+```

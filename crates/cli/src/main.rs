@@ -200,6 +200,18 @@ struct Args {
     #[arg(long, default_value_t = false, requires = "run")]
     no_jit: bool,
 
+    /// With `--run`: check every load and store against the heap's blocks (out of bounds, use after free, reads of bytes never written). Interpreter only, so no JIT.
+    #[arg(long, default_value_t = false, requires = "run")]
+    check_memory: bool,
+
+    /// With `--run`: do not print what the program never freed.
+    #[arg(long, default_value_t = false, requires = "run")]
+    no_leak_report: bool,
+
+    /// With `--run`: exit with an error when the program leaks memory or frees what it should not.
+    #[arg(long, default_value_t = false, requires = "run")]
+    fail_on_leaks: bool,
+
     /// With `--diff`: floats within N units in the last place count as equal.
     #[arg(long, value_name = "N", default_value_t = 0)]
     ulps: u64,
@@ -282,7 +294,7 @@ fn run_function(args: &Args, function: &str) -> ! {
         .iter()
         .map(|a| parse_value(a))
         .collect::<Result<Vec<_>, _>>()
-        .and_then(|values| run(Job { file: args.input.clone(), function: function.to_owned(), args: values, mode, level: args.opt, ulps: args.ulps, ignore: args.ignore.clone(), tier: !args.no_jit }));
+        .and_then(|values| run(Job { file: args.input.clone(), function: function.to_owned(), args: values, mode, level: args.opt, ulps: args.ulps, ignore: args.ignore.clone(), tier: !args.no_jit, memory: dark_lang_debugger::tool::MemoryMode { check: args.check_memory, report: !args.no_leak_report, fail_on_leaks: args.fail_on_leaks } }));
     match result {
         Ok(()) => std::process::exit(0),
         Err(e) => {
