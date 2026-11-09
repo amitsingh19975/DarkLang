@@ -5,6 +5,10 @@
 //! cf.cond_br %c, ^then(%a : i32), ^else
 //! cf.switch %flag : i32, [default: ^other, 0: ^zero(%a : i32), 7: ^seven]
 //! cf.assert %ok, "what was wrong"                  traps with the message when %ok is false
+//! cf.panic "what was wrong"                         ends the call with the message (never comes back)
+//! cf.assert %ok, "index {i} of {n}" with (i = %idx, n = %len) label index "is {i}"   ~table
+//!                                                  the message is filled in with the named values, and the parts of the source the
+//!                                                  `~table` names (a capture table) are marked with the labels
 //! ```
 //!
 //! All three are terminators. The values passed to a block must match the arguments it declares
@@ -61,13 +65,15 @@ impl IrDialect for CfDialect {
     }
 
     fn valid_ops(&self) -> &'static [&'static str] {
-        &["cf.br", "cf.cond_br", "cf.switch", "cf.assert"]
+        &["cf.br", "cf.cond_br", "cf.switch", "cf.assert", "cf.panic"]
     }
 
     fn op_flags(&self, name: &str) -> OpFlags {
         match name {
             "cf.br" | "cf.cond_br" | "cf.switch" => OpFlags::TERMINATOR | OpFlags::BRANCH,
             "cf.assert" => OpFlags::MAY_TRAP,
+            // never comes back: it ends the call with a report
+            "cf.panic" => OpFlags::TERMINATOR | OpFlags::NORETURN | OpFlags::MAY_TRAP,
             _ => OpFlags::empty(),
         }
     }

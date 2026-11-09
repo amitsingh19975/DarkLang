@@ -23,23 +23,8 @@ pub(super) fn dump(
         return None;
     }
     match module.get_string(op.name) {
-        "cf.assert" if op.operands.len() == 1 => Some((|| {
-            let message = match ctx.get_attr(op.attrs) {
-                Some(AttrValue::Dict(items, _)) => {
-                    let key = module.attr_key("msg");
-                    items.iter().find(|(k, _)| *k == key).and_then(|(_, v)| {
-                        match ctx.get_attr(*v) {
-                            Some(AttrValue::Str(s, _)) => Some(module.get_string(*s).to_owned()),
-                            _ => None,
-                        }
-                    })
-                }
-                _ => None,
-            };
-            w.write_str("cf.assert ")?;
-            w.write_uses(module, &op.operands)?;
-            write!(w, ", \"{}\"", message.as_deref().unwrap_or(""))
-        })()),
+        "cf.assert" if !op.operands.is_empty() => Some(panic_form(w, ctx, module, op, "cf.assert ", 1)),
+        "cf.panic" => Some(panic_form(w, ctx, module, op, "cf.panic", 0)),
         "cf.br" if op.operands.is_empty() && op.successors.len() == 1 => Some((|| {
             w.write_str("cf.br ")?;
             w.write_successor(ctx, module, &op.successors[0])
@@ -94,4 +79,52 @@ fn switch(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) -> Option
         }
         w.write_str("]")
     })())
+}
+
+fn attr_strings(ctx: &Context, module: &Module, op: &Op, key: &str) -> Vec<String> {
+    let Some(AttrValue::Dict(items, _)) = ctx.get_attr(op.attrs) else { return Vec::new() };
+    let key = module.attr_key(key);
+    let Some((_, value)) = items.iter().find(|(k, _)| *k == key) else { return Vec::new() };
+    match ctx.get_attr(*value) {
+        Some(AttrValue::Str(s, _)) => vec![module.get_string(*s).to_owned()],
+        Some(AttrValue::List(values, _)) => values
+            .iter()
+            .filter_map(|v| match v {
+                AttrValue::Str(s, _) => Some(module.get_string(*s).to_owned()),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// `cf.assert %ok, "msg" with (a = %x) label part "text"` and `cf.panic "msg" …`; `first` is the position of the first bound operand.
+fn panic_form(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op, head: &str, first: usize) -> fmt::Result {
+    w.write_str(head)?;
+    if first == 1 {
+        w.write_uses(module, &op.operands[..1])?;
+        w.write_str(", ")?;
+    } else {
+        w.write_str(" ")?;
+    }
+    let message = attr_strings(ctx, module, op, "msg").pop().unwrap_or_default();
+    write!(w, "\"{message}\"")?;
+    let names = attr_strings(ctx, module, op, "with");
+    if !names.is_empty() {
+        w.write_str(" with (")?;
+        for (at, (name, value)) in names.iter().zip(&op.operands[first.min(op.operands.len())..]).enumerate() {
+            if at != 0 {
+                w.write_str(", ")?;
+            }
+            write!(w, "{name} = ")?;
+            w.write_uses(module, std::slice::from_ref(value))?;
+        }
+        w.write_str(")")?;
+    }
+    for pair in attr_strings(ctx, module, op, "labels").chunks(2) {
+        if let [part, text] = pair {
+            write!(w, " label {part} \"{text}\"")?;
+        }
+    }
+    Ok(())
 }

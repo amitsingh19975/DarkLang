@@ -173,6 +173,10 @@ pub enum NodeKind {
     CaptureEntry,
     /// `~name` after an op: the table its location is tagged with (a `Name`)
     CaptureTag,
+    /// `name = %value` in the `with (…)` of `cf.panic` and `cf.assert`: a `Name` and a `ValueUse`
+    PanicBinding,
+    /// `label name "text"` of `cf.panic` and `cf.assert`: a `Name` and the text (a string token)
+    PanicLabel,
 
     /// { ^label: ... }
     Region,

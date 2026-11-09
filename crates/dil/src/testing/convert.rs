@@ -3966,3 +3966,26 @@ mod captures {
         assert!(has_code(&c, "E193"), "{}", c.diagnostics);
     }
 }
+
+mod panics {
+    use super::*;
+
+    #[test]
+    fn a_panic_and_an_assert_keep_their_message_values_and_labels() {
+        let text = round_trip(
+            "~w = [ whole = loc(\"g.dk\":1:1 to 1:20), index = loc(\"g.dk\":1:9 to 1:14) ]\n\
+             func.func @f(%ok: i1, %i: index, %n: index) {\n\
+               cf.assert %ok, \"index {i} is out of bounds for size {n}\" with (i = %i, n = %n) label index \"this index is {i}\" ~w\n\
+               cf.panic \"unreachable\"\n\
+             }",
+        );
+        assert!(text.contains("cf.assert %ok, \"index {i} is out of bounds for size {n}\" with (i = %i, n = %n) label index \"this index is {i}\" ~w"), "{text}");
+        assert!(text.contains("cf.panic \"unreachable\""), "{text}");
+    }
+
+    #[test]
+    fn a_plain_assert_is_what_it_was() {
+        let text = round_trip("func.func @f(%ok: i1) {\n cf.assert %ok, \"what was wrong\"\n}");
+        assert!(text.contains("cf.assert %ok, \"what was wrong\""), "{text}");
+    }
+}

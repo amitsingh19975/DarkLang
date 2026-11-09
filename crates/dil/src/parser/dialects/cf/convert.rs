@@ -47,16 +47,11 @@ impl IrConverter for CfDialect {
                 if let Some(cond) = cx.find(NodeKind::ValueUse) {
                     cx.operand(cond, Some(i1));
                 }
-                if let Some(&token) = cx
-                    .tokens()
-                    .iter()
-                    .find(|&&t| cx.token_text(t).starts_with('"'))
-                {
-                    let text = cx.token_text(token);
-                    let message = text.trim_matches('"').to_owned();
-                    let attr = cx.str_attr(&message);
-                    cx.set_attr("msg", attr);
-                }
+                panic_parts(cx);
+                cx.results(&[]);
+            }
+            "cf.panic" => {
+                panic_parts(cx);
                 cx.results(&[]);
             }
             _ => return ConvertResult::Skip,
@@ -143,4 +138,47 @@ fn switch(cx: &mut OpConv) {
     }
     let list = cx.intern_attr(AttrValue::List(values, TokenSpanIndex::INVALID));
     cx.set_attr("case_values", list);
+}
+
+/// The message of `cf.assert` and `cf.panic` (`msg`), the names its `with (…)` gives to the operands that follow the condition (`with`, in order), and the
+/// labels (`labels`: a name and a text, one after the other).
+fn panic_parts(cx: &mut OpConv) {
+    if let Some(&token) = cx.tokens().iter().find(|&&t| cx.token_text(t).starts_with('"')) {
+        let text = cx.token_text(token);
+        let attr = cx.str_attr(unquote(&text));
+        cx.set_attr("msg", attr);
+    }
+    let mut names = Vec::new();
+    for binding in cx.find_all(NodeKind::PanicBinding) {
+        let (name, value) = (cx.find_in(binding, NodeKind::Name), cx.find_in(binding, NodeKind::ValueUse));
+        if let Some(value) = value {
+            cx.operand(value, None);
+        }
+        if let Some(name) = name {
+            names.push(string_value(cx, &cx.text_of(name)));
+        }
+    }
+    if !names.is_empty() {
+        let list = cx.intern_attr(AttrValue::List(names, TokenSpanIndex::INVALID));
+        cx.set_attr("with", list);
+    }
+    let mut labels = Vec::new();
+    for label in cx.find_all(NodeKind::PanicLabel) {
+        let Some(name) = cx.find_in(label, NodeKind::Name) else { continue };
+        let Some(&text) = cx.tokens_of(label).iter().find(|&&t| cx.token_text(t).starts_with('"')) else { continue };
+        labels.push(string_value(cx, &cx.text_of(name)));
+        labels.push(string_value(cx, unquote(&cx.token_text(text))));
+    }
+    if !labels.is_empty() {
+        let list = cx.intern_attr(AttrValue::List(labels, TokenSpanIndex::INVALID));
+        cx.set_attr("labels", list);
+    }
+}
+
+fn unquote(text: &str) -> &str {
+    text.strip_prefix('"').and_then(|t| t.strip_suffix('"')).unwrap_or(text)
+}
+
+fn string_value(cx: &OpConv, text: &str) -> AttrValue {
+    AttrValue::Str(cx.string_id(text), TokenSpanIndex::INVALID)
 }
