@@ -190,7 +190,7 @@ fn template_of(cx: &mut OpConv, node: crate::parser::cst::NodeId) -> Option<Temp
                 let part = cx.find_in(placeholder, NodeKind::Name).map(|n| cx.text_of(n));
                 let spec = cx.find_in(placeholder, NodeKind::FormatSpec).map(|n| cx.text_of(n));
                 let at = cx.at();
-                let mut bad = |cx: &mut OpConv, why: &str| cx.error(at, BadFormatString::diag(why));
+                let bad = |cx: &mut OpConv, why: &str| cx.error(at, BadFormatString::diag(why));
                 match (values.len(), part, spec.as_deref()) {
                     (1, None, None) => template.pieces.push(Piece::Value(Spec::Default)),
                     (1, None, Some("u")) => template.pieces.push(Piece::Value(Spec::Unsigned)),

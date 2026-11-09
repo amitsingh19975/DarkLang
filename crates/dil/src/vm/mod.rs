@@ -2924,6 +2924,26 @@ mod tests {
     }
 
     #[test]
+    fn a_message_is_checked_before_anything_runs() {
+        let table = "~w = [ whole = loc(\"g.dk\":1:1 to 1:20), index = loc(\"g.dk\":1:9 to 1:14) ]\n";
+        let program = |body: &str, tag: &str| format!("{table}func.func @f(%ok: i1, %i: index, %x: f64, %m: memref<4xi32>, %p: ptr) {{\n {body} {tag}\n func.return\n}}");
+        let vm = Vm::new();
+        // what is right
+        vm.add_source(&program("cf.assert %ok, f\"{%i} {%i:x} {%x} {%ok} {%p:x} {(%p, %i):str} {index:src}\" label index f\"is {%i}\"", "~w")).unwrap();
+        for (body, tag, wanted) in [
+            ("cf.assert %ok, f\"{%x:u}\"", "~w", "`:u` takes an integer"),
+            ("cf.assert %ok, f\"{%m}\"", "~w", "a value is written if"),
+            ("cf.assert %ok, f\"{(%i, %i):str}\"", "~w", "takes a pointer and a"),
+            ("cf.assert %ok, f\"{nothing:src}\"", "~w", "is not a part of its capture"),
+            ("cf.assert %ok, f\"{index:src}\"", "", "is not tagged with a capture"),
+            ("cf.assert %ok, \"x\" label nothing \"y\"", "~w", "is not a part of its capture"),
+        ] {
+            let error = Vm::new().add_source(&program(body, tag)).unwrap_err();
+            assert!(error.contains("E194") && error.contains(wanted), "{body}: {error}");
+        }
+    }
+
+    #[test]
     fn a_recursion_is_one_frame_in_a_stack_trace_until_something_changes() {
         let vm = Vm::new();
         vm.add_source(

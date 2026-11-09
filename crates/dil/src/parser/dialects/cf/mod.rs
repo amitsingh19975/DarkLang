@@ -32,6 +32,7 @@ mod mlir;
 #[derive(Debug, Default)]
 pub struct CfDialect;
 
+mod verify;
 mod vm;
 
 impl IrDialect for CfDialect {
@@ -77,6 +78,10 @@ impl IrDialect for CfDialect {
             "cf.panic" => OpFlags::TERMINATOR | OpFlags::NORETURN | OpFlags::MAY_TRAP,
             _ => OpFlags::empty(),
         }
+    }
+
+    fn as_verifier(&self) -> Option<&dyn crate::parser::verify::DialectVerify> {
+        Some(self)
     }
 
     fn as_cst_parser(&self) -> Option<&dyn IrCstParser> {
