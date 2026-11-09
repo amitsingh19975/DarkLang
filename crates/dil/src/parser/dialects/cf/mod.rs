@@ -6,9 +6,10 @@
 //! cf.switch %flag : i32, [default: ^other, 0: ^zero(%a : i32), 7: ^seven]
 //! cf.assert %ok, "what was wrong"                  traps with the message when %ok is false
 //! cf.panic "what was wrong"                         ends the call with the message (never comes back)
-//! cf.assert %ok, "index {i} of {n}" with (i = %idx, n = %len) label index "is {i}"   ~table
-//!                                                  the message is filled in with the named values, and the parts of the source the
-//!                                                  `~table` names (a capture table) are marked with the labels
+//! cf.assert %ok, f"index {%i} of {%n:u}" label index f"is {%i}"   ~table
+//!                                                  a format string: `{%v}` is a value (`:u` unsigned, `:x` hex), `{(%p, %n):str}` a string,
+//!                                                  `{part:src}` the source under a part of the `~table` (a capture table the op is tagged
+//!                                                  with); each `label part` marks that part of the source with the text
 //! ```
 //!
 //! All three are terminators. The values passed to a block must match the arguments it declares

@@ -19,6 +19,7 @@ pub mod operands;
 pub mod shard;
 pub mod source;
 pub mod symbols;
+pub mod template;
 pub mod traits;
 pub mod types;
 pub mod value;

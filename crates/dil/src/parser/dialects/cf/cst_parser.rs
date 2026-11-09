@@ -47,16 +47,16 @@ impl IrCstParser for CfDialect {
                     });
                 }
             }
-            // cf.assert %ok, "message {x}" with (x = %v) label part "text"
+            // cf.assert %ok, f"message {%x}" label part f"text"
             "cf.assert" => {
                 p.value_use();
                 p.expect(Comma);
-                p.expect(StringLiteral);
+                message(p);
                 panic_tail(p);
             }
-            // cf.panic "message {x}" with (x = %v) label part "text"
+            // cf.panic f"message {%x}" label part f"text"
             "cf.panic" => {
-                p.expect(StringLiteral);
+                message(p);
                 panic_tail(p);
             }
             _ => return CstParserResult::Skip,
@@ -124,26 +124,75 @@ fn switch_syntax() -> AnnotatedString {
         .build()
 }
 
-/// `with (name = %value, …)` and `label part "text"`, both optional: what the message of a panic is filled in with, and the parts of the source it
-/// points at (the names of the capture table the op is tagged with, `~table`).
-fn panic_tail(p: &mut Parser) {
-    if p.opt_keyword("with") && p.expect(LParen) {
-        p.delimited(RParen, Some(Comma), |p| {
-            let binding = p.start();
-            name(p);
-            if p.expect(Eq) {
-                p.value_use();
-            }
-            binding.complete(p, NodeKind::PanicBinding);
-        });
+/// The message: a format string (`f"index {%i}"`) or a plain string, which is its text as it is.
+fn message(p: &mut Parser) {
+    if p.at(FormatBegin) {
+        format_string(p);
+    } else {
+        p.expect(StringLiteral);
     }
+}
+
+/// `label part f"text"`, any number: the parts of the source (the names of the capture table the op is tagged with, `~table`) that the report marks.
+fn panic_tail(p: &mut Parser) {
     while p.at(Identifier) && p.cur_text() == "label" {
         let label = p.start();
         p.bump(Identifier);
         name(p);
-        p.expect(StringLiteral);
+        message(p);
         label.complete(p, NodeKind::PanicLabel);
     }
+}
+
+/// `f"text {%value} text {%n:u} {(%ptr, %len):str} {part:src}"`.
+fn format_string(p: &mut Parser) {
+    let m = p.start();
+    p.bump(FormatBegin);
+    loop {
+        match p.peek() {
+            FormatText => p.bump_any(),
+            LBrace => placeholder(p),
+            FormatEnd => {
+                p.bump_any();
+                break;
+            }
+            _ => {
+                p.err_expected("the end of the format string");
+                break;
+            }
+        }
+    }
+    m.complete(p, NodeKind::FormatString);
+}
+
+fn placeholder(p: &mut Parser) {
+    let m = p.start();
+    p.bump(LBrace);
+    match p.peek() {
+        Percentage => {
+            p.value_use();
+        }
+        LParen => {
+            p.bump(LParen);
+            p.value_use();
+            p.expect(Comma);
+            p.value_use();
+            p.expect(RParen);
+        }
+        Identifier => name(p),
+        _ => p.err_expected("a value (`%x`), a pair (`(%ptr, %len)`) or the name of a part of the source"),
+    }
+    if p.eat(Colon) {
+        let spec = p.start();
+        if p.at(Identifier) {
+            p.bump_any();
+        } else {
+            p.err_expected("a format spec");
+        }
+        spec.complete(p, NodeKind::FormatSpec);
+    }
+    p.expect(RBrace);
+    m.complete(p, NodeKind::FormatPlaceholder);
 }
 
 fn name(p: &mut Parser) {
@@ -164,13 +213,14 @@ fn panic_syntax() -> AnnotatedString {
                 .plain(" ")
                 .value("%ok")
                 .plain(", ")
-                .string("\"index {i} is out of range\"")
-                .plain(" with (")
-                .plain("i = ")
-                .value("%idx")
-                .plain(") label ")
+                .string("f\"index {")
+                .value("%i")
+                .string("} is out of range\"")
+                .plain(" label ")
                 .plain("part ")
-                .string("\"text\"")
+                .string("f\"this is {")
+                .value("%i")
+                .string("}\"")
                 .plain("   or   cf.panic ")
                 .string("\"message\"")
         })

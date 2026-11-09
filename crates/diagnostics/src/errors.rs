@@ -747,6 +747,10 @@ pub mod diganostic_error {
             , help: ["the dialect of the op converts it (" code("mlir_convert") ") into ops MLIR has, and could not for this one"]
             , class: User
         };
+        BadFormatString("E194", why: &str) {
+            msg: ["format string: " val(why)]
+            , help: ["a value is " code("{%x}") " (or " code("{%x:u}") ", " code("{%x:x}") "), a string " code("{(%ptr, %len):str}") ", a part of the source " code("{name:src}") "\na brace in the text is written twice"]
+        };
         DuplicateCapture("E193", name: &str, table: &str) {
             msg: ["capture " ident(name) " is named twice in " ident(table)]
             , help: ["the first one is used; give the parts of an expression different names"]

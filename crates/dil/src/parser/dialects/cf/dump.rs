@@ -8,6 +8,7 @@ use crate::parser::ir::{
     dumper::{DumpItem, Writer},
     module::Module,
     op::Op,
+    template::{Piece, Spec, Template},
 };
 
 pub(super) fn dump(
@@ -98,7 +99,7 @@ fn attr_strings(ctx: &Context, module: &Module, op: &Op, key: &str) -> Vec<Strin
     }
 }
 
-/// `cf.assert %ok, "msg" with (a = %x) label part "text"` and `cf.panic "msg" …`; `first` is the position of the first bound operand.
+/// `cf.assert %ok, f"msg {%x}" label part f"text"` and `cf.panic f"msg"`: `first` is the position of the first operand a template holds.
 fn panic_form(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op, head: &str, first: usize) -> fmt::Result {
     w.write_str(head)?;
     if first == 1 {
@@ -107,24 +108,75 @@ fn panic_form(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op, head:
     } else {
         w.write_str(" ")?;
     }
+    let mut taken = first;
     let message = attr_strings(ctx, module, op, "msg").pop().unwrap_or_default();
-    write!(w, "\"{message}\"")?;
-    let names = attr_strings(ctx, module, op, "with");
-    if !names.is_empty() {
-        w.write_str(" with (")?;
-        for (at, (name, value)) in names.iter().zip(&op.operands[first.min(op.operands.len())..]).enumerate() {
-            if at != 0 {
-                w.write_str(", ")?;
-            }
-            write!(w, "{name} = ")?;
-            w.write_uses(module, std::slice::from_ref(value))?;
-        }
-        w.write_str(")")?;
-    }
+    template(w, module, op, &message, &mut taken)?;
     for pair in attr_strings(ctx, module, op, "labels").chunks(2) {
         if let [part, text] = pair {
-            write!(w, " label {part} \"{text}\"")?;
+            write!(w, " label {part} ")?;
+            template(w, module, op, text, &mut taken)?;
         }
     }
     Ok(())
+}
+
+/// A template in the text of the IR: a plain string when it has no values or parts of the source, else a format string with the operands it takes (from
+/// `taken` on) written in its placeholders.
+fn template(w: &mut Writer<'_>, module: &Module, op: &Op, text: &str, taken: &mut usize) -> fmt::Result {
+    let Ok(template) = Template::parse(text) else {
+        // (not a template: written as the string it is)
+        return write!(w, "\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""));
+    };
+    let escape = |text: &str, plain: bool| {
+        let mut out = String::new();
+        for c in text.chars() {
+            match c {
+                '"' => out.push_str("\\\""),
+                '\\' => out.push_str("\\\\"),
+                '\n' => out.push_str("\\n"),
+                '\t' => out.push_str("\\t"),
+                '{' if !plain => out.push_str("{{"),
+                '}' if !plain => out.push_str("}}"),
+                c => out.push(c),
+            }
+        }
+        out
+    };
+    if template.pieces.iter().all(|p| matches!(p, Piece::Text(_))) {
+        let text: String = template.pieces.iter().map(|p| if let Piece::Text(t) = p { t.as_str() } else { "" }).collect();
+        return write!(w, "\"{}\"", escape(&text, true));
+    }
+    w.write_str("f\"")?;
+    for piece in &template.pieces {
+        match piece {
+            Piece::Text(text) => w.write_str(&escape(text, false))?,
+            Piece::Capture(name) => write!(w, "{{{name}:src}}")?,
+            Piece::Value(spec) => {
+                w.write_str("{")?;
+                let count = spec.operands();
+                let end = (*taken + count).min(op.operands.len());
+                if count == 2 {
+                    w.write_str("(")?;
+                }
+                for (at, value) in op.operands[(*taken).min(end)..end].iter().enumerate() {
+                    if at != 0 {
+                        w.write_str(", ")?;
+                    }
+                    w.write_uses(module, std::slice::from_ref(value))?;
+                }
+                if count == 2 {
+                    w.write_str(")")?;
+                }
+                *taken += count;
+                match spec {
+                    Spec::Default => {}
+                    Spec::Unsigned => w.write_str(":u")?,
+                    Spec::Hex => w.write_str(":x")?,
+                    Spec::Str => w.write_str(":str")?,
+                }
+                w.write_str("}")?;
+            }
+        }
+    }
+    w.write_str("\"")
 }
