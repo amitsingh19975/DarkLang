@@ -118,8 +118,8 @@ pub struct Job {
 /// What a run says about the program's memory.
 #[derive(Clone, Copy, Debug)]
 pub struct MemoryMode {
-    /// Check every load and store against the heap's blocks (out of bounds, use after free; uninitialized reads in the interpreter only). Native code is
-    /// checked too, for its `ptr` accesses (not for a `memref`'s).
+    /// Check every load and store against the heap's blocks (out of bounds, use after free, reads of bytes never written). Native code is
+    /// checked too (its `ptr` and `memref` accesses).
     pub check: bool,
     /// Print what was never freed (and the bad frees) when the run ends.
     pub report: bool,

@@ -1,5 +1,5 @@
 // Memory checking: `--check-memory` looks at every load and store against the heap's blocks and stops at the first one that is wrong, with the stack of
-// where it happened and where the block was allocated (and freed). The JIT's code is checked too for its `ptr` accesses (bounds and freed blocks).
+// where it happened and where the block was allocated (and freed). The JIT's code is checked too.
 //
 //   cargo run -p dark-lang-cli -- examples/dil/memory_check.dil --run fine --check-memory
 //   cargo run -p dark-lang-cli -- examples/dil/memory_check.dil --run overflow --check-memory

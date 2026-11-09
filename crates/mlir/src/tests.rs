@@ -1759,7 +1759,10 @@ fn native_code_is_checked_against_the_heaps_blocks() {
         func.func @fine() -> i64 {\n %n = arith.constant 16 : index\n %p = func.call @malloc(%n) : (index) -> ptr\n %v = arith.constant 7 : i64\n ptr.store %v, %p : i64\n %r = ptr.load %p : i64\n func.call @free(%p) : (ptr) -> ()\n func.return %r : i64\n}\n\
         func.func @past_the_end() -> i64 {\n %n = arith.constant 16 : index\n %p = func.call @malloc(%n) : (index) -> ptr\n %two = arith.constant 2 : index\n %q = ptr.offset %p, %two : i64\n %v = arith.constant 1 : i64\n ptr.store %v, %q : i64\n func.call @free(%p) : (ptr) -> ()\n func.return %v : i64\n}\n\
         func.func @after_free() -> i64 {\n %n = arith.constant 16 : index\n %p = func.call @malloc(%n) : (index) -> ptr\n %v = arith.constant 5 : i64\n ptr.store %v, %p : i64\n func.call @free(%p) : (ptr) -> ()\n %r = ptr.load %p : i64\n func.return %r : i64\n}\n\
-        func.func @unwritten() -> i64 {\n %n = arith.constant 16 : index\n %p = func.call @malloc(%n) : (index) -> ptr\n %r = ptr.load %p : i64\n func.call @free(%p) : (ptr) -> ()\n func.return %r : i64\n}";
+        func.func @unwritten() -> i64 {\n %n = arith.constant 16 : index\n %p = func.call @malloc(%n) : (index) -> ptr\n %r = ptr.load %p : i64\n func.call @free(%p) : (ptr) -> ()\n func.return %r : i64\n}\n\
+        func.func @unwritten_of_a_size_that_is_not_known(%n: index) -> i64 {\n %p = func.call @malloc(%n) : (index) -> ptr\n %r = ptr.load %p : i64\n func.call @free(%p) : (ptr) -> ()\n func.return %r : i64\n}\n\
+        func.func @buffer_past_the_end(%i: index) -> i32 {\n %m = memref.alloc() : memref<4xi32>\n %v = arith.constant 3 : i32\n %z = arith.constant 0 : index\n memref.store %v, %m[%z] : memref<4xi32>\n %r = memref.load %m[%i] : memref<4xi32>\n memref.dealloc %m : memref<4xi32>\n func.return %r : i32\n}\n\
+        func.func @buffer_after_dealloc() -> i32 {\n %m = memref.alloc() : memref<4xi32>\n %v = arith.constant 3 : i32\n %z = arith.constant 0 : index\n memref.store %v, %m[%z] : memref<4xi32>\n memref.dealloc %m : memref<4xi32>\n %r = memref.load %m[%z] {unchecked} : memref<4xi32>\n func.return %r : i32\n}";
     let runtime = Arc::new(Runtime::new());
     let vm = Vm::with_runtime(runtime.clone());
     vm.set_leak_report(false);
@@ -1770,15 +1773,24 @@ fn native_code_is_checked_against_the_heaps_blocks() {
         tiering.request(id);
     }
     tiering.wait_idle(std::time::Duration::from_secs(60));
-    for f in ["fine", "past_the_end", "after_free", "unwritten"] {
+    for f in ["fine", "past_the_end", "after_free", "unwritten", "unwritten_of_a_size_that_is_not_known", "buffer_past_the_end", "buffer_after_dealloc"] {
         assert!(crate::tier::is_native(vm.runtime(), vm.function_id(f).unwrap()), "{f} runs natively: {:?}", tiering.outcome(vm.function_id(f).unwrap()));
     }
     let hook = tiering.clone();
     vm.set_call_hook(move |id| hook.called(id));
     // what is right is right
     assert_eq!(vm.call("fine", &[]), Ok(Value::Int(7)));
-    // bytes nobody wrote are not asked about in native code (a C function it called may have written them)
+    // the access to a block of a size the function shows is right, and needs no question (so it is not asked about its bytes either)
     assert_eq!(vm.call("unwritten", &[]).map(|_| ()), Ok(()));
+    // one that is asked about is asked about bytes nobody wrote
+    let error = vm.call("unwritten_of_a_size_that_is_not_known", &[Value::Int(16)]).unwrap_err();
+    assert!(error.contains("read of uninitialized memory"), "{error}");
+    // a buffer: the index is held to the shape, and a buffer that was freed is found
+    assert_eq!(vm.call("buffer_past_the_end", &[Value::Int(0)]), Ok(Value::Int(3)));
+    let error = vm.call("buffer_past_the_end", &[Value::Int(9)]).unwrap_err();
+    assert!(error.contains("index 9 is out of bounds for dimension 0 of size 4"), "{error}");
+    let error = vm.call("buffer_after_dealloc", &[]).unwrap_err();
+    assert!(error.contains("freed"), "{error}");
     // past the end of a 16-byte block: the error of the native call, with the native stack under it
     let error = vm.call("past_the_end", &[]).unwrap_err();
     assert!(error.contains("write of 8 bytes") && error.contains("after the end of the 16-byte block"), "{error}");
@@ -1788,6 +1800,71 @@ fn native_code_is_checked_against_the_heaps_blocks() {
     assert!(error.contains("inside a block of 16 bytes that was freed") && error.contains("@after_free"), "{error}");
     // and the errors do not stay behind for the next call
     assert_eq!(vm.call("fine", &[]), Ok(Value::Int(7)));
+}
+
+/// How many questions the checked code asks (`dark_check` and `dark_index` calls) in a program.
+fn questions(source: &str) -> usize {
+    let compiled = crate::frontend::compile_checked(source, true).unwrap_or_else(|e| panic!("{e}"));
+    let text = compiled.text();
+    text.matches("call @dark_check(").count() + text.matches("call @dark_index(").count()
+}
+
+#[test]
+fn an_access_that_the_function_shows_is_right_is_not_asked_about() {
+    const LOOP: &str = "func.func private @malloc(index) -> ptr\nfunc.func private @free(ptr)\n\
+        func.func @f(%n: index) -> i64 {\n %bytes = arith.constant 32 : index\n %p = func.call @malloc(%bytes) : (index) -> ptr\n %zero = arith.constant 0 : index\n %one = arith.constant 1 : index\n %bound = BOUND\n %v = arith.constant 1 : i64\n cf.br ^head(%zero : index)\n\
+        ^head(%i: index):\n %more = arith.cmpi slt, %i, %bound : index\n cf.cond_br %more, ^body, ^done\n\
+        ^body:\n %q = ptr.offset %p, %i : i64\n ptr.store %v, %q : i64\n %next = arith.addi %i, %one : index\n cf.br ^head(%next : index)\n\
+        ^done:\n func.call @free(%p) : (ptr) -> ()\n func.return %v : i64\n}";
+    // a loop that counts to 4 over 4 words: every store is inside the block, which is there
+    assert_eq!(questions(&LOOP.replace("BOUND", "arith.constant 4 : index")), 0);
+    // to 5: the last one is not
+    assert!(questions(&LOOP.replace("BOUND", "arith.constant 5 : index")) > 0);
+    // to a size that is an argument: not shown
+    assert!(questions(&LOOP.replace("BOUND", "arith.addi %n, %zero : index")) > 0);
+    // a constant place in the block, and one after the block was freed
+    let straight = "func.func private @malloc(index) -> ptr\nfunc.func private @free(ptr)\n\
+        func.func @g() -> i64 {\n %n = arith.constant 16 : index\n %p = func.call @malloc(%n) : (index) -> ptr\n %one = arith.constant 1 : index\n %q = ptr.offset %p, %one : i64\n %v = arith.constant 7 : i64\n ptr.store %v, %q : i64\n %r = ptr.load %q : i64\n func.call @free(%p) : (ptr) -> ()\n func.return %r : i64\n}";
+    assert_eq!(questions(straight), 0);
+    let after = straight.replace(" %r = ptr.load %q : i64\n func.call @free(%p) : (ptr) -> ()\n", " func.call @free(%p) : (ptr) -> ()\n %r = ptr.load %q : i64\n");
+    assert!(questions(&after) > 0, "an access after the free is asked about");
+    // given to a call that may free it: the accesses after the call are asked about
+    let given = "func.func private @malloc(index) -> ptr\nfunc.func private @take(ptr)\n\
+        func.func @h() -> i64 {\n %n = arith.constant 16 : index\n %p = func.call @malloc(%n) : (index) -> ptr\n func.call @take(%p) : (ptr) -> ()\n %r = ptr.load %p : i64\n func.return %r : i64\n}";
+    assert!(questions(given) > 0);
+}
+
+/// How many of a kind of question the checked code asks.
+fn asked(source: &str, which: &str) -> usize {
+    let compiled = crate::frontend::compile_checked(source, true).unwrap_or_else(|e| panic!("{e}"));
+    compiled.text().matches(&format!("call @{which}(")).count()
+}
+
+#[test]
+fn what_the_width_of_an_integer_and_a_range_say_is_used() {
+    // an `i8` is below 256: an index made of one is inside a buffer of 256 words, and needs no question; one of 255 words does
+    let by_width = |size: u32, convert: &str| format!("func.func @f(%b: i8) -> i32 {{\n %m = memref.alloc() : memref<{size}xi32>\n %i = {convert} %b : i8 to index\n %v = arith.constant 1 : i32\n memref.store %v, %m[%i] : memref<{size}xi32>\n %r = memref.load %m[%i] : memref<{size}xi32>\n memref.dealloc %m : memref<{size}xi32>\n func.return %r : i32\n}}");
+    assert_eq!(asked(&by_width(256, "arith.extui"), "dark_index"), 0);
+    assert!(asked(&by_width(255, "arith.extui"), "dark_index") > 0);
+    // the remainder by a constant, and a mask
+    let by_op = |op: &str| format!("func.func @f(%x: index) -> i32 {{\n %m = memref.alloc() : memref<8xi32>\n %c = arith.constant 8 : index\n %i = {op}\n %v = arith.constant 1 : i32\n memref.store %v, %m[%i] : memref<8xi32>\n memref.dealloc %m : memref<8xi32>\n func.return %v : i32\n}}");
+    assert_eq!(asked(&by_op("arith.remui %x, %c : index"), "dark_index"), 0);
+    let wide = "func.func @f(%x: index) -> i32 {\n %m = memref.alloc() : memref<8xi32>\n %c = arith.constant 9 : index\n %i = arith.remui %x, %c : index\n %v = arith.constant 1 : i32\n memref.store %v, %m[%i] : memref<8xi32>\n memref.dealloc %m : memref<8xi32>\n func.return %v : i32\n}";
+    assert!(asked(wide, "dark_index") > 0, "a remainder by 9 can be 8");
+    // what the program says of a value: `{range = [lo, hi]}` on the op that made it
+    let said = |hi: i64| format!("func.func @f(%x: index, %y: index) -> i32 {{\n %m = memref.alloc() : memref<8xi32>\n %i = arith.addi %x, %y {{range = [0, {hi}]}} : index\n %v = arith.constant 1 : i32\n memref.store %v, %m[%i] : memref<8xi32>\n memref.dealloc %m : memref<8xi32>\n func.return %v : i32\n}}");
+    assert_eq!(asked(&said(7), "dark_index"), 0);
+    assert!(asked(&said(8), "dark_index") > 0);
+    // the same address asked about twice in a run of code is asked once; a read does not cover a write
+    let twice = |first: &str, second: &str| format!("func.func private @malloc(index) -> ptr\nfunc.func private @free(ptr)\nfunc.func @f(%n: index) -> i64 {{\n %p = func.call @malloc(%n) : (index) -> ptr\n %v = arith.constant 1 : i64\n {first}\n {second}\n func.call @free(%p) : (ptr) -> ()\n func.return %v : i64\n}}");
+    let load = "%a = ptr.load %p : i64";
+    let store = "ptr.store %v, %p : i64";
+    assert_eq!(asked(&twice(load, "%b = ptr.load %p : i64"), "dark_check"), 1);
+    assert_eq!(asked(&twice(store, "%b = ptr.load %p : i64"), "dark_check"), 1, "a write covers a read of the same");
+    assert_eq!(asked(&twice(load, store), "dark_check"), 2, "a read does not cover a write");
+    // a call in between may have freed it
+    let between = "func.func private @malloc(index) -> ptr\nfunc.func private @other(ptr)\nfunc.func @f(%n: index) -> i64 {\n %p = func.call @malloc(%n) : (index) -> ptr\n %a = ptr.load %p : i64\n func.call @other(%p) : (ptr) -> ()\n %b = ptr.load %p : i64\n func.return %b : i64\n}";
+    assert_eq!(asked(between, "dark_check"), 2);
 }
 
 const ALLOC_LOOPS: &str = "func.func private @malloc(index) -> ptr\nfunc.func private @free(ptr)\n\
@@ -1832,6 +1909,34 @@ fn the_heap_stays_exact_when_a_loop_moves_to_native_code_in_the_middle() {
     assert!(report.is_clean(), "{}", report.render());
     assert_eq!((report.stats.allocations, report.stats.frees), (n as u64 + 50, n as u64 + 50));
     assert_eq!(report.stats.live_blocks, 0);
+}
+
+#[test]
+fn a_hot_loop_stays_in_the_interpreter_while_the_code_is_checked() {
+    use crate::tier::{Policy, Tiering};
+    use dark_lang_common::runtime::Runtime;
+    use dark_lang_dil::vm::{Value, Vm};
+    // writes `n` words into a block of ten
+    let source = "func.func private @malloc(index) -> ptr\nfunc.func private @free(ptr)\n\
+        func.func @fill(%n: index) -> i64 {\n %bytes = arith.constant 80 : index\n %p = func.call @malloc(%bytes) : (index) -> ptr\n %zero = arith.constant 0 : index\n %one = arith.constant 1 : index\n %v = arith.constant 1 : i64\n cf.br ^head(%zero : index)\n\
+        ^head(%i: index):\n %more = arith.cmpi slt, %i, %n : index\n cf.cond_br %more, ^body, ^done\n\
+        ^body:\n %q = ptr.offset %p, %i : i64\n ptr.store %v, %q : i64\n %next = arith.addi %i, %one : index\n cf.br ^head(%next : index)\n\
+        ^done:\n func.call @free(%p) : (ptr) -> ()\n func.return %v : i64\n}";
+    let runtime = Arc::new(Runtime::new());
+    let vm = Vm::with_runtime(runtime.clone());
+    vm.set_leak_report(false);
+    vm.set_check_memory(true);
+    vm.add_source(source).unwrap();
+    let tiering = Arc::new(Tiering::start(runtime, source, Policy { threshold: u32::MAX, level: 0, check: true }).unwrap());
+    tiering.set_osr_threshold(8);
+    vm.set_osr_hook(Some(tiering.osr_hook()));
+    // while the code is checked a hot loop stays in the interpreter (the native continuation is built from what the VM interprets, where the checks are not),
+    // and the interpreter checks it: the eleventh word is refused whatever the loop does
+    assert_eq!(vm.call("fill", &[Value::Int(10)]), Ok(Value::Int(1)));
+    tiering.wait_idle(std::time::Duration::from_secs(60));
+    let error = vm.call("fill", &[Value::Int(100)]).unwrap_err();
+    assert!(error.contains("after the end of the 80-byte block"), "{error}");
+    assert!((0..6).all(|h| tiering.osr_outcome("fill", h).is_none()), "no continuation was made");
 }
 
 #[test]

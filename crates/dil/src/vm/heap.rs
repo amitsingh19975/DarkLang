@@ -142,6 +142,22 @@ impl Heap {
         self.tracker.check_native(address, len, write)
     }
 
+    /// `dark_index(i, size, dim)`: the index to use for dimension `dim` of a buffer of that size: `i`, or 0 when it is out of bounds (kept as a fault).
+    pub fn checked_index(&self, index: i64, size: i64, dim: i64) -> i64 {
+        if index >= 0 && index < size {
+            return index;
+        }
+        self.tracker.record_fault(format!("index {index} is out of bounds for dimension {dim} of size {size}"), native_stack());
+        0
+    }
+
+    /// `dark_alive(address)`: the access of a `memref` at `address` is not to a block that was freed (kept as a fault otherwise).
+    pub fn checked_alive(&self, address: usize) {
+        if let Err(message) = self.tracker.check_alive(address) {
+            self.tracker.record_fault(message, native_stack());
+        }
+    }
+
     /// What native code does before an access (`dark_check`): the address to use, which is `address` when the access is fine, and, when it is refused (kept
     /// as a fault with the native stack), a scratch buffer that is zeros to read and nobody's to write.
     pub fn checked_address(&self, address: usize, len: usize, write: bool) -> usize {

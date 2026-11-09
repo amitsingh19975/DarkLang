@@ -341,7 +341,7 @@ pub struct LiveBlock {
 pub struct Tracker {
     state: Mutex<State>,
     /// What native code did that the checks refuse (see [`Tracker::record_fault`]).
-    faults: Mutex<Vec<Fault>>,
+    faults: Mutex<std::collections::HashMap<std::thread::ThreadId, Vec<Fault>>>,
     /// Where the accesses native code made wrongly go (see [`Tracker::scratch`]).
     scratch: Mutex<Vec<u128>>,
     /// Record where each block is allocated (the VM stack or the native one); off, only the counters and the live blocks are kept.
@@ -360,7 +360,7 @@ impl Default for Tracker {
     fn default() -> Self {
         Tracker {
             state: Mutex::new(State::default()),
-            faults: Mutex::new(Vec::new()),
+            faults: Mutex::new(Default::default()),
             scratch: Mutex::new(Vec::new()),
             sites: AtomicBool::new(true),
             checking: AtomicBool::new(false),
@@ -408,10 +408,10 @@ impl Tracker {
         self.check_reading(address, len, write, true)
     }
 
-    /// [`Tracker::check`] for native code, which is asked about bounds and freed blocks but not about bytes never written: a C function it called may
-    /// have written them, and only the interpreter sees which calls those are.
+    /// [`Tracker::check`] for native code. The bytes a C function wrote are known because the code says which calls to such functions it makes
+    /// (`dark_escape`, before the call, like the interpreter does).
     pub fn check_native(&self, address: usize, len: usize, write: bool) -> Result<(), String> {
-        self.check_reading(address, len, write, false)
+        self.check_reading(address, len, write, true)
     }
 
     fn check_reading(&self, address: usize, len: usize, write: bool, uninitialized: bool) -> Result<(), String> {
@@ -593,7 +593,7 @@ impl Tracker {
     /// Native code did something the checks refuse: kept, with the machine stack it was at, until the VM takes it where the native call returns (the
     /// native code goes on: it cannot be stopped from here).
     pub fn record_fault(&self, message: String, stack: Vec<usize>) {
-        self.faults.lock().push(Fault { message, stack });
+        self.faults.lock().entry(std::thread::current().id()).or_default().push(Fault { message, stack });
     }
 
     /// A buffer of zeros of at least `len` bytes (at least a page) that is nobody's: where an access native code made wrongly goes. Zeroed again each time
@@ -611,9 +611,22 @@ impl Tracker {
         buffer.as_ptr() as usize
     }
 
-    /// The faults native code made since the last time, oldest first.
+    /// The faults native code made on this thread since the last time, oldest first (native code runs on the thread that called it: another thread's
+    /// faults are for that thread's call to return).
     pub fn take_faults(&self) -> Vec<Fault> {
-        std::mem::take(&mut *self.faults.lock())
+        self.faults.lock().remove(&std::thread::current().id()).unwrap_or_default()
+    }
+
+    /// Whether the memory at `address` is not in a block that was freed (a use after free is the only thing asked): for the access of a `memref`, whose bytes
+    /// are checked by the indices, not here.
+    pub fn check_alive(&self, address: usize) -> Result<(), String> {
+        let state = self.state.lock();
+        if let Some((&start, freed)) = state.freed.range(..=address).next_back() {
+            if address < start + freed.size.max(1) {
+                return Err(format!("access at {address:#x} is inside a block of {} bytes that was freed (use after free); it was allocated in {} and freed in {}", freed.size, describe_site(&freed.alloc), describe_site(&freed.freed_at)));
+            }
+        }
+        Ok(())
     }
 
     /// The size of the live block that starts at `address`.

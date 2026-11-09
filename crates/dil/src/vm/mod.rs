@@ -509,6 +509,12 @@ pub(crate) enum HeapFn {
     /// pass puts the calls in). It answers the address to use. A refusal is kept with the native stack until the native call returns to the VM, where it
     /// is the error of the call, and the access goes to a scratch buffer.
     Check,
+    /// `dark_index(i, size, dim)`: the index to use, 0 for one out of bounds (a `memref`'s).
+    Index,
+    /// `dark_alive(address)`: the buffer of a `memref` access is not freed.
+    Alive,
+    /// `dark_escape(address)`: the block at `address` is given to code the VM cannot see into (a C function), before the call.
+    Escape,
 }
 
 struct HeapData {
@@ -541,6 +547,15 @@ unsafe extern "C" fn heap_entry(_cif: &libffi::low::ffi_cif, result: &mut u64, a
             return;
         }
         HeapFn::Check => heap.checked_address(arg(0), arg(1), arg(2) != 0) as u64,
+        HeapFn::Index => heap.checked_index(arg(0) as i64, arg(1) as i64, arg(2) as i64) as u64,
+        HeapFn::Alive => {
+            heap.checked_alive(arg(0));
+            0
+        }
+        HeapFn::Escape => {
+            heap.escape_containing(arg(0));
+            0
+        }
     };
 }
 
@@ -793,7 +808,10 @@ impl Vm {
         use ffi::Kind;
         use libffi::middle::{Cif, Closure, Type};
         let word = Kind::Int { bits: 64, signed: false };
-        let table: [(&str, HeapFn, Vec<Kind>, Kind); 8] = [
+        let table: [(&str, HeapFn, Vec<Kind>, Kind); 11] = [
+            ("dark_index", HeapFn::Index, vec![word, word, word], word),
+            ("dark_alive", HeapFn::Alive, vec![Kind::Ptr], word),
+            ("dark_escape", HeapFn::Escape, vec![Kind::Ptr], word),
             ("dark_check", HeapFn::Check, vec![Kind::Ptr, word, word], Kind::Ptr),
             ("memcpy", HeapFn::Memcpy, vec![Kind::Ptr, Kind::Ptr, word], Kind::Ptr),
             ("malloc", HeapFn::Malloc, vec![word], Kind::Ptr),
@@ -1435,12 +1453,14 @@ impl Vm {
         let result = unsafe { boxed::call(entry.address, &entry.sig, &values) };
         Some(match take_error() {
             Some(error) => Err(error),
-            None => result,
+            // what the checks refused in the native code of the loop
+            None => match self.native_fault() {
+                Some(fault) => Err(fault),
+                None => result,
+            },
         })
     }
 
-    /// Starts a call of `callee`: an IR function the VM interprets becomes the top activation; anything else (a host function, a library function,
-    /// native code) is called and its value is put where the caller expects it.
     /// A heap function called by the interpreter: the heap's own method, no libffi marshaling in between (what the C entry does for native callers).
     fn heap_direct(&self, which: HeapFn, args: &[Value]) -> Result<Value, String> {
         let arg = |i: usize| -> Result<usize, String> { Ok(args.get(i).ok_or("a missing argument")?.int()? as u64 as usize) };
@@ -1460,9 +1480,13 @@ impl Vm {
                 Value::Int(0)
             }
             HeapFn::Check => Value::Int(heap.checked_address(arg(0)?, arg(1)?, arg(2)? != 0) as i64),
+            HeapFn::Index => Value::Int(heap.checked_index(arg(0)? as i64, arg(1)? as i64, arg(2)? as i64)),
+            HeapFn::Alive | HeapFn::Escape => Value::Int(0),
         })
     }
 
+    /// Starts a call of `callee`: an IR function the VM interprets becomes the top activation; anything else (a host function, a library function,
+    /// native code) is called and its value is put where the caller expects it.
     fn start_call(&self, acts: &mut Vec<Activation>, regs: &mut Vec<Value>, max: usize, callee: Arc<str>, args: Vec<Value>) -> Result<(), String> {
         // the call site keeps what it found: the same name is the same function
         let site = acts.last().and_then(|a| match &a.code.blocks[a.block].instrs[a.pc].fast {
@@ -2096,6 +2120,17 @@ mod tests {
         assert_eq!(vm.inner.heap.accounting(), heap::Accounting::Full);
         vm.set_accounting(heap::Accounting::Counters);
         assert_eq!(vm.inner.heap.accounting(), heap::Accounting::Full, "checking needs it");
+    }
+
+    #[test]
+    fn what_native_code_did_wrong_is_for_the_call_of_its_own_thread() {
+        let tracker = heap::Tracker::new();
+        let other = tracker.clone();
+        std::thread::spawn(move || other.record_fault("made on another thread".into(), vec![])).join().unwrap();
+        assert!(tracker.take_faults().is_empty(), "another thread's fault is not this call's");
+        tracker.record_fault("made here".into(), vec![]);
+        assert_eq!(tracker.take_faults().len(), 1);
+        assert!(tracker.take_faults().is_empty());
     }
 
     const CHECKED: &str = "func.func private @malloc(index) -> ptr\nfunc.func private @calloc(index, index) -> ptr\nfunc.func private @free(ptr)\nfunc.func private @realloc(ptr, index) -> ptr\nfunc.func private @memcpy(ptr, ptr, index)\nfunc.func private @fill(ptr)\n\

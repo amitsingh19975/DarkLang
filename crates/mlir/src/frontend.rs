@@ -68,7 +68,7 @@ pub fn compile_for(src: &str, triple: &str) -> Result<Compiled, String> {
 fn compile_with(src: &str, target: Option<&str>, check: bool) -> Result<Compiled, String> {
     let declared;
     let src = if check {
-        declared = format!("{src}\nfunc.func private @{}(ptr, i64, i64) -> ptr\n", dark_lang_dil::parser::passes::check_access::CHECK);
+        declared = format!("{src}\n{}", dark_lang_dil::parser::passes::check_access::declarations());
         declared.as_str()
     } else {
         src

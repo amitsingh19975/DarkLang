@@ -372,6 +372,11 @@ impl OsrHook for TieringOsr {
     }
 
     fn back_edge(&self, site: &OsrSite<'_>) -> Option<OsrEntry> {
+        // the continuation of a loop is built from what the VM interprets, which the checks were not put into: while the code is checked, the loop stays in the
+        // interpreter, which checks it
+        if self.0.policy.check {
+            return None;
+        }
         let key = (site.function.to_owned(), site.header);
         let mut states = self.0.shared.osr.lock().expect("not poisoned");
         match states.get(&key) {

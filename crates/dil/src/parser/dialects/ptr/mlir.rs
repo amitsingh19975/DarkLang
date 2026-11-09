@@ -44,6 +44,14 @@ pub(super) fn convert(ctx: &Context, module: &Module, op: OpId, emit: &mut MlirE
                 vec![("elem_type", elem), ("rawConstantIndices", MlirAttr::DenseI32(vec![i32::MIN]))],
             )
         }
+        "ptr.from_memref" => {
+            // the address of the first element of the buffer: MLIR has an op for it (an `index`), cast to an integer as wide as an address
+            let index = ctx.intern_type(Type::Index);
+            let wide = ctx.intern_type(Type::Integer(module.target.pointer_width()));
+            let address = emit.op("memref.extract_aligned_pointer_as_index", &operands[..1], &[index], vec![]);
+            let integer = emit.op("arith.index_cast", &address, &[wide], vec![]);
+            emit.op("llvm.inttoptr", &integer, &[ty.ok_or("no result")?], vec![])
+        }
         "ptr.to_int" => emit.op("llvm.ptrtoint", &operands, &[ty.ok_or("no result")?], vec![]),
         "ptr.from_int" => emit.op("llvm.inttoptr", &operands, &[ty.ok_or("no result")?], vec![]),
         "ptr.alloca" => {

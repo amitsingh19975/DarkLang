@@ -219,7 +219,7 @@ struct Args {
     #[arg(long, default_value_t = false, requires = "run")]
     no_jit: bool,
 
-    /// With `--run`: check every load and store against the heap's blocks (out of bounds, use after free, reads of bytes never written). The JIT's code is checked for its `ptr` accesses (bounds and freed blocks only).
+    /// With `--run`: check every load and store against the heap's blocks (out of bounds, use after free, reads of bytes never written). The JIT's code is checked too (`ptr` and `memref` accesses); a hot loop stays in the interpreter.
     #[arg(long, default_value_t = false, requires = "run")]
     check_memory: bool,
 
