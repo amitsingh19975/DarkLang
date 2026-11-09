@@ -90,6 +90,13 @@ unsafe impl std::alloc::GlobalAlloc for Allocator {
 static ALLOC: Allocator = Allocator;
 
 /// `--accounting`.
+/// `--panic`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+enum PanicArg {
+    Full,
+    Short,
+}
+
 #[derive(Clone, Copy, ValueEnum)]
 enum AccountingArg {
     Full,
@@ -252,6 +259,11 @@ struct Args {
     #[arg(long, default_value_t = false, requires = "run")]
     no_leak_report: bool,
 
+    /// With `--run`: how a panic of the program is written. `full` (the default) is the report with the source it marks, then the stack; `short` is two lines,
+    /// where it happened and the message. The exit status of a function that panicked is 101, whichever.
+    #[arg(long, value_enum, default_value_t = PanicArg::Full, requires = "run")]
+    panic: PanicArg,
+
     /// With `--run`: exit with an error when the program leaks memory or frees what it should not.
     #[arg(long, default_value_t = false, requires = "run")]
     fail_on_leaks: bool,
@@ -323,7 +335,7 @@ fn hooks(args: &Args) -> Vec<Arc<dyn Instrumentation>> {
 /// `--run`: the program's function in the VM, the debugger, or against the JIT.
 #[cfg(feature = "run")]
 fn run_function(args: &Args, function: &str) -> ! {
-    use dark_lang_debugger::tool::{Job, Mode, parse_value, run};
+    use dark_lang_debugger::tool::{Job, Mode, PanicFormat, parse_value, run_with};
     let mode = if args.native {
         Mode::Native
     } else if args.diff {
@@ -338,8 +350,14 @@ fn run_function(args: &Args, function: &str) -> ! {
         .iter()
         .map(|a| parse_value(a))
         .collect::<Result<Vec<_>, _>>()
+        .map_err(dark_lang_debugger::tool::Failure::Error)
         .and_then(|values| {
-            run(Job {
+            let format = match args.panic {
+                PanicArg::Full => PanicFormat::Full,
+                PanicArg::Short => PanicFormat::Short,
+            };
+            run_with(
+                Job {
                 file: args.input.clone(),
                 function: function.to_owned(),
                 args: values,
@@ -362,13 +380,16 @@ fn run_function(args: &Args, function: &str) -> ! {
                         })
                         .into(),
                 },
-            })
+                },
+                format,
+            )
         });
     match result {
         Ok(()) => std::process::exit(0),
-        Err(e) => {
-            eprintln!("{e}");
-            std::process::exit(1)
+        // a function that panicked has its own status (101, as Rust's); a job that could not run is 1
+        Err(failure) => {
+            eprintln!("{}", failure.message());
+            std::process::exit(failure.exit_code())
         }
     }
 }

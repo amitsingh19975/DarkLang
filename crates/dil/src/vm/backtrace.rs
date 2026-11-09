@@ -304,6 +304,20 @@ impl VmError {
         )
     }
 
+    /// Two lines, as Rust writes a panic: where it happened and the message (`thread 'main' panicked at game.dk:42:3:`).
+    pub fn render_short(&self) -> String {
+        let thread = self.thread.as_deref().unwrap_or("main");
+        let place = self
+            .report
+            .as_ref()
+            .and_then(|r| r.primary.clone())
+            .or_else(|| self.backtrace.frames.iter().find(|f| !f.native).and_then(|f| f.located()));
+        match place {
+            Some(p) => format!("thread '{thread}' panicked at {}:{}:{}:\n{}", p.file, p.line + 1, p.col + 1, self.message),
+            None => format!("thread '{thread}' panicked:\n{}", self.message),
+        }
+    }
+
     /// Coloured, to a terminal.
     pub fn render_to<W: termcolor::WriteColor>(
         &self,

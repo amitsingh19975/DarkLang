@@ -2168,7 +2168,7 @@ impl From<Level> for MessageType {
             Level::Help => Self::Help,
             Level::Warning => Self::Warning,
             Level::Error => Self::Error,
-            Level::Fatal => Self::Fatal,
+            Level::Fatal | Level::Panic => Self::Fatal,
         }
     }
 }

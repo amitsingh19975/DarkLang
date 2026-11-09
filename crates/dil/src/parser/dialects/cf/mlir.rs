@@ -34,7 +34,7 @@ pub(super) fn convert(ctx: &Context, module: &Module, op: OpId, emit: &mut crate
             attr::AttrValue,
             mlir::operands_of,
             template::{Spec, Template},
-            types::{FloatKind, Type},
+            types::Type,
         },
         vm::panic::{ArgKind, PanicSite, register_panic},
     };

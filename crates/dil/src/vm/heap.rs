@@ -330,6 +330,16 @@ impl Heap {
     }
 
     /// The `limit` biggest live blocks (see [`Tracker::largest`]).
+    /// How many allocations there have been.
+    pub fn allocation_count(&self) -> u64 {
+        self.tracker.allocation_count()
+    }
+
+    /// A call that began after `since` allocations stopped: what it made and still has is left by the stop (see `Tracker::mark_stopped`).
+    pub fn mark_stopped(&self, since: u64, reason: &str) {
+        self.tracker.mark_stopped(since, reason);
+    }
+
     pub fn largest(&self, limit: usize) -> Vec<LiveBlock> {
         self.tracker.largest(limit)
     }

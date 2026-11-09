@@ -21,6 +21,8 @@ pub enum Level {
     Error = 8,
     /// Fatal error that stops compilation immediately
     Fatal = 16,
+    /// A program that ended in a panic: its message and the source it marks. Written `panic:`; it is not a compile error, and stops nothing else.
+    Panic = 32,
 }
 
 impl Level {
@@ -31,6 +33,7 @@ impl Level {
             Self::Warning => "warning",
             Self::Error => "error",
             Self::Fatal => "fatal error",
+            Self::Panic => "panic",
         }
     }
 
@@ -40,7 +43,7 @@ impl Level {
             Self::Help => Color::Green,
             Self::Warning => Color::Yellow,
             Self::Error => Color::Red,
-            Self::Fatal => Color::Magenta,
+            Self::Fatal | Self::Panic => Color::Magenta,
         }
     }
 }
@@ -760,7 +763,7 @@ impl Diagnostic {
 
     pub fn is_error(&self) -> bool {
         self.primary_label()
-            .is_some_and(|label| matches!(label.level, Level::Error | Level::Fatal))
+            .is_some_and(|label| matches!(label.level, Level::Error | Level::Fatal | Level::Panic))
     }
 
     pub fn primary_label(&self) -> Option<&Label> {

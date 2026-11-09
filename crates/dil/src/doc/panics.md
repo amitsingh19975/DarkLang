@@ -63,6 +63,22 @@ In native code the values go to the runtime as words and the templates and place
 branch on `%ok` to that block (`lower-asserts`), which LLVM folds when it can show the assert holds. Nothing is unwound: what the stopped code allocated stays
 allocated, as for any refused access of checked code.
 
+## What a panic leaves, and what the command line does
+
+Nothing is unwound, so what the stopped call allocated and still has is left allocated. The memory report does not call those blocks the program's leaks: it says
+once that N blocks were left because a call stopped (and why), `Report::is_clean` ignores them, and `Report::stopped()` counts them. A leak of a call that went
+well is reported as before.
+
+`dark FILE --run F` exits with status **101** when the function panicked (or ended in any error of the program), as a Rust program does, and 1 when the job could not
+run (no such file or function, a program that does not check). The report goes to stderr. `--panic short` writes it as Rust does:
+
+```text
+thread 'main' panicked at examples/dil/panic.dk:2:3:
+index 9 is out of bounds for size 4 (row + 1)
+```
+
+`--panic full` (the default) is the report with the source it marks, then the stack. A line says how many bytes the call left allocated.
+
 ## The memory checks
 
 An access tagged with a table that is refused (an index out of bounds, a use after free, a read of bytes never written) is reported with the same marks: the

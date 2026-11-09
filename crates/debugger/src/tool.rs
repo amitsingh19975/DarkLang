@@ -227,8 +227,75 @@ impl MemoryMode {
     }
 }
 
+/// How a panic is written when the function that was run ends in one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PanicFormat {
+    /// The report with the source it marks, then the stack.
+    Full,
+    /// Two lines, as Rust writes a panic: where it happened, and the message.
+    Short,
+}
+
+/// Why a job failed. A function that ends in a panic (or any error of the program) is different from a job that could not run (no such file, a program that
+/// does not check): the first is the program's, and a command line gives it its own exit status.
+#[derive(Debug)]
+pub enum Failure {
+    /// The job could not be done.
+    Error(String),
+    /// The function ran and ended in a panic or an error: the text to show.
+    Panic(String),
+}
+
+impl Failure {
+    pub fn message(&self) -> &str {
+        match self {
+            Failure::Error(m) | Failure::Panic(m) => m,
+        }
+    }
+
+    /// The status a command line exits with: 1 for a job that could not run, 101 for a program that panicked (as Rust's).
+    pub fn exit_code(&self) -> i32 {
+        match self {
+            Failure::Error(_) => 1,
+            Failure::Panic(_) => 101,
+        }
+    }
+}
+
+impl From<String> for Failure {
+    fn from(message: String) -> Failure {
+        Failure::Error(message)
+    }
+}
+
+static SHORT_PANIC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The text for a function that ended in `error`: the panic as asked, and a line for what the stop left allocated.
+fn stopped(vm: &Vm, error: &dark_lang_dil::vm::backtrace::VmError) -> Failure {
+    // an error that never reached the program (no such function, a call that does not fit) is the job's, not a panic
+    if error.report.is_none() && error.backtrace.frames.is_empty() {
+        return Failure::Error(error.message.clone());
+    }
+    let mut text = if SHORT_PANIC.load(std::sync::atomic::Ordering::Relaxed) { error.render_short() } else { error.render() };
+    let (blocks, bytes) = vm.leak_report().stopped();
+    if blocks > 0 {
+        text.push_str(&format!("\nnote: {blocks} block{} ({bytes} byte{}) allocated by the call were left allocated: nothing is unwound", if blocks == 1 { "" } else { "s" }, if bytes == 1 { "" } else { "s" }));
+    }
+    Failure::Panic(text)
+}
+
+/// [`run`], with how a panic is written, and a failure that tells a panic from a job that could not run.
+pub fn run_with(job: Job, format: PanicFormat) -> Result<(), Failure> {
+    SHORT_PANIC.store(format == PanicFormat::Short, std::sync::atomic::Ordering::Relaxed);
+    run_job(job)
+}
+
 /// Does the job: opens the debugger, compares the VM with the JIT, or runs natively for an attached debugger.
 pub fn run(job: Job) -> Result<(), String> {
+    run_job(job).map_err(|f| f.message().to_owned())
+}
+
+fn run_job(job: Job) -> Result<(), Failure> {
     let Job {
         file,
         function,
@@ -254,24 +321,24 @@ pub fn run(job: Job) -> Result<(), String> {
         host_functions(&vm)?;
         vm.add_source_named(&source, &file)?;
         let result = vm.call_traced(&function, &values).map_err(|e| {
-            // a run that failed freed nothing on its way out: its blocks are not leaks to report
+            // a run that failed freed nothing on its way out: what it left is said once, not as leaks
             vm.set_leak_report(false);
-            e.render()
+            stopped(&vm, &e)
         })?;
         println!("{function}({values:?}) = {result:?}");
-        return memory.finish(&vm);
+        return Ok(memory.finish(&vm)?);
     }
     if mode == Mode::Native {
         #[cfg(feature = "jit")]
-        return native_run(&file, &source, &function, &values, level);
+        return Ok(native_run(&file, &source, &function, &values, level)?);
         #[cfg(not(feature = "jit"))]
-        return Err("--native needs the `jit` feature".into());
+        return Err(Failure::Error("--native needs the `jit` feature".into()));
     }
     if mode == Mode::Diff {
         #[cfg(feature = "jit")]
-        return differential(&source, &function, &values, level, ulps, &ignore);
+        return Ok(differential(&source, &function, &values, level, ulps, &ignore)?);
         #[cfg(not(feature = "jit"))]
-        return Err("--diff needs the `jit` feature".into());
+        return Err(Failure::Error("--diff needs the `jit` feature".into()));
     }
     let vm = Vm::new();
     // a debug build keeps the account of what the program allocates (`info heap`), and `--check-memory` stops at the access that is wrong
@@ -502,7 +569,7 @@ fn run_tiered(
     level: u8,
     eager: bool,
     memory: MemoryMode,
-) -> Result<(), String> {
+) -> Result<(), Failure> {
     use std::sync::Arc;
     let runtime = Arc::new(dark_lang_common::runtime::Runtime::new());
     let vm = Vm::with_runtime(runtime.clone());
@@ -529,8 +596,8 @@ fn run_tiered(
     vm.set_osr_hook(Some(tiering.osr_hook()));
     let result = vm.call_traced(function, args).map_err(|e| {
         vm.set_leak_report(false);
-        e.render()
+        stopped(&vm, &e)
     })?;
     println!("{function}({args:?}) = {result:?}");
-    memory.finish(&vm)
+    Ok(memory.finish(&vm)?)
 }

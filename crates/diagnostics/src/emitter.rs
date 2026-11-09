@@ -49,6 +49,11 @@ impl<'a, L> Emitter<'a, L> {
         self.build(loc, Level::Fatal, diag)
     }
 
+    /// A program that ended in a panic (`panic: message`, with the source its parts are in).
+    pub fn panic(&'a self, loc: L, diag: impl IntoDiag) -> DiagnosticBuilder<'a, L> {
+        self.build(loc, Level::Panic, diag)
+    }
+
     pub fn error(&'a self, loc: L, diag: impl IntoDiag) -> DiagnosticBuilder<'a, L> {
         self.build(loc, Level::Error, diag)
     }

@@ -2,7 +2,7 @@
 //! stack trace.
 //!
 //! ```text
-//! fatal error: index 9 is out of bounds for size 4
+//! panic: index 9 is out of bounds for size 4
 //!     ├─[game.dk:42:3]
 //!  42 |     board[row + 1] = piece
 //!     ┆   ╰ 1 ╯^╰─ 2 ─╯^^^^^^^^^
@@ -67,7 +67,7 @@ impl PanicReport {
         let converter = Places { places, shown: Default::default() };
         let emitter = Emitter::new(&consumer, &converter);
         let first_label = usize::from(self.primary.is_some());
-        let mut builder = emitter.fatal(0, self.message.as_str());
+        let mut builder = emitter.panic(0, self.message.as_str());
         for (at, label) in self.labels.iter().enumerate() {
             builder = builder.note_at_loc(first_label + at, label.text.as_str());
         }

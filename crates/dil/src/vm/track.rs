@@ -53,6 +53,10 @@ struct Block {
     thread: Option<Arc<str>>,
     /// With memory checking on: one bit for each byte, set once the byte has been written (`None`: not tracked, every byte counts as written).
     init: Option<Init>,
+    /// The number of allocations when the block was made (what a call that stops is compared with to tell its blocks).
+    seq: u64,
+    /// Why the call that made it stopped (a panic, an error), when it did: the block is then leaked by the stop and not by the program.
+    stopped: Option<Arc<str>>,
 }
 
 /// A block that was freed lately: what a use after free is told.
@@ -781,6 +785,8 @@ impl Tracker {
                 site,
                 thread: Tracker::thread(),
                 init,
+                seq: self.allocations.load(Ordering::Relaxed),
+                stopped: None,
             },
         );
     }
@@ -910,6 +916,8 @@ impl Tracker {
                 site: block.site.clone(),
                 thread: block.thread.clone(),
                 init: None,
+                seq: block.seq,
+                stopped: None,
             };
             state.remember_freed(old, gone, freed_at);
         }
@@ -948,6 +956,23 @@ impl Tracker {
     }
 
     /// The counters alone, for an allocator that does not keep the blocks (they are kept by [`Tracker::track`] and `untrack`, which call these).
+    /// How many allocations there have been (the mark a call takes before it runs).
+    pub fn allocation_count(&self) -> u64 {
+        self.allocations.load(Ordering::Relaxed)
+    }
+
+    /// The call that began after `since` allocations stopped (with a panic, an error): the blocks made since that are still live are leaked by the stop, which
+    /// the report says apart from the program's own leaks.
+    pub fn mark_stopped(&self, since: u64, reason: &str) {
+        let reason: Arc<str> = Arc::from(reason);
+        let mut state = self.state.lock();
+        for block in state.live.values_mut() {
+            if block.seq > since && block.stopped.is_none() {
+                block.stopped = Some(reason.clone());
+            }
+        }
+    }
+
     pub fn count_alloc(&self, size: usize) {
         self.allocations.fetch_add(1, Ordering::Relaxed);
         self.live_blocks.fetch_add(1, Ordering::Relaxed);
@@ -996,6 +1021,7 @@ impl Tracker {
                 size: b.size,
                 site: b.site.clone(),
                 thread: b.thread.as_ref().map(|n| n.to_string()),
+                stopped: b.stopped.as_ref().map(|r| r.to_string()),
             })
             .collect();
         leaks.sort_by(|a, b| b.size.cmp(&a.size).then(a.address.cmp(&b.address)));
@@ -1027,6 +1053,8 @@ pub struct Leak {
     pub size: usize,
     pub site: Site,
     pub thread: Option<String>,
+    /// Why the call that made it stopped, when it did: the block is not the program's leak but the stop's (nothing is unwound, so nothing was freed).
+    pub stopped: Option<String>,
 }
 
 /// What the heap found: leaks, bad frees, and the counters.
@@ -1041,7 +1069,13 @@ pub struct Report {
 impl Report {
     /// Nothing to say.
     pub fn is_clean(&self) -> bool {
-        self.leaks.is_empty() && self.bad.is_empty() && self.counted.is_none()
+        self.leaks.iter().all(|l| l.stopped.is_some()) && self.bad.is_empty() && self.counted.is_none()
+    }
+
+    /// The blocks and bytes that a call that stopped (a panic) left behind: they are not the program's leaks, and are not in the groups of the report.
+    pub fn stopped(&self) -> (usize, usize) {
+        let blocks = self.leaks.iter().filter(|l| l.stopped.is_some());
+        (blocks.clone().count(), blocks.map(|l| l.size).sum())
     }
 
     pub fn leaked_bytes(&self) -> usize {
@@ -1052,8 +1086,10 @@ impl Report {
     /// the stack, the source line and the values at the place.
     pub fn render(&self) -> String {
         let mut out = String::new();
-        let leaked = self.leaked_bytes();
-        let blocks = self.counted.map_or(self.leaks.len(), |c| c.0);
+        // what a call that stopped left is said once, below: the groups are the program's own leaks
+        let normal: Vec<&Leak> = self.leaks.iter().filter(|l| l.stopped.is_none()).collect();
+        let leaked = self.counted.map_or(0, |c| c.1) + normal.iter().map(|l| l.size).sum::<usize>();
+        let blocks = self.counted.map_or(normal.len(), |c| c.0);
         out.push_str(&format!(
             "memory: {} block{} ({} byte{}) never freed, {} bad free{} — {} allocation{}, {} free{}, peak {} bytes\n",
             blocks,
@@ -1072,7 +1108,7 @@ impl Report {
         let mut groups: Vec<(Vec<(String, OpId)>, usize, usize, &Leak)> = Vec::new();
         let mut native: Vec<(Vec<usize>, usize, usize, &Leak)> = Vec::new();
         let mut unknown = (0usize, 0usize);
-        for leak in &self.leaks {
+        for leak in normal.iter().copied() {
             match &leak.site {
                 Site::Vm(bt) => {
                     let key: Vec<(String, OpId)> = bt
@@ -1110,9 +1146,9 @@ impl Report {
         };
         // the threads that allocated at one place, when it is more than one
         let threads_of = |same: &dyn Fn(&Leak) -> bool| -> String {
-            let mut names: Vec<String> = self
-                .leaks
+            let mut names: Vec<String> = normal
                 .iter()
+                .copied()
                 .filter(|l| same(l))
                 .map(|l| l.thread.clone().unwrap_or_else(|| "?".into()))
                 .collect();
@@ -1157,6 +1193,18 @@ impl Report {
         }
         if unknown.0 > 0 {
             out.push_str(&format!("{} block{} ({} bytes) never freed, allocated at an unknown place (site tracking is off)\n", unknown.0, plural(unknown.0, "", "s"), unknown.1));
+        }
+        let (stopped_blocks, stopped_bytes) = self.stopped();
+        if stopped_blocks > 0 {
+            let mut reasons: Vec<&str> = self.leaks.iter().filter_map(|l| l.stopped.as_deref()).collect();
+            reasons.sort();
+            reasons.dedup();
+            out.push_str(&format!(
+                "{stopped_blocks} block{} ({stopped_bytes} byte{}) left allocated because a call stopped (nothing is unwound): {}\n",
+                plural(stopped_blocks, "", "s"),
+                plural(stopped_bytes, "", "s"),
+                reasons.iter().take(3).copied().collect::<Vec<_>>().join("; ")
+            ));
         }
         for bad in &self.bad {
             let what = match bad.kind {

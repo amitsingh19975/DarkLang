@@ -105,7 +105,7 @@ impl Builder {
         at: &'static Location<'static>,
     ) -> Option<(Vec<Value>, Attr, Option<Attr>)> {
         let mut all: Vec<Value> = Vec::new();
-        let mut expect = |me: &mut Builder, what: &str, template: &Template, given: &[Value], all: &mut Vec<Value>| {
+        let expect = |me: &mut Builder, what: &str, template: &Template, given: &[Value], all: &mut Vec<Value>| {
             if template.operand_count() != given.len() {
                 me.fail(Some(op), format!("{what} takes {} value(s), {} given", template.operand_count(), given.len()), at);
                 return false;

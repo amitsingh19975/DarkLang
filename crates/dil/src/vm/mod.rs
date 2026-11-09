@@ -1513,8 +1513,23 @@ impl Vm {
             .map_err(|text| backtrace::take().unwrap_or_else(|| backtrace::VmError::bare(text)))
     }
 
-    /// Calls a function by name.
+    /// Calls a function by name. When the outermost call on a thread fails (a panic, an error), what it allocated and still has is marked as left by the stop:
+    /// nothing is unwound, so the memory report says it apart from the program's own leaks.
     pub fn call(&self, name: &str, args: &[Value]) -> Result<Value, String> {
+        thread_local! {
+            static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+        }
+        let outermost = DEPTH.with(|d| d.replace(d.get() + 1)) == 0;
+        let before = outermost.then(|| self.inner.heap.allocation_count());
+        let result = self.call_inner(name, args);
+        DEPTH.with(|d| d.set(d.get() - 1));
+        if let (Err(error), Some(before)) = (&result, before) {
+            self.inner.heap.mark_stopped(before, error.lines().next().unwrap_or("an error"));
+        }
+        result
+    }
+
+    fn call_inner(&self, name: &str, args: &[Value]) -> Result<Value, String> {
         let callable = self
             .inner
             .functions
@@ -3084,6 +3099,30 @@ mod tests {
         assert_eq!(error.message, "index 7 is out of bounds for size 4 (row + 1)");
         let text = error.render();
         assert!(text.contains("this index is 7") && text.contains("board[row + 1] = piece"), "{text}");
+    }
+
+    #[test]
+    fn what_a_call_that_panicked_left_allocated_is_not_the_programs_leak() {
+        let vm = Vm::new();
+        vm.set_leak_report(false);
+        vm.add_source(
+            "func.func private @malloc(index) -> ptr\n\
+             func.func @leak() -> i64 {\n %n = arith.constant 8 : index\n %p = func.call @malloc(%n) : (index) -> ptr\n %z = arith.constant 0 : i64\n func.return %z : i64\n}\n\
+             func.func @panics() {\n %n = arith.constant 16 : index\n %p = func.call @malloc(%n) : (index) -> ptr\n %m = arith.constant 24 : index\n %q = func.call @malloc(%m) : (index) -> ptr\n cf.panic \"stopped here\"\n}",
+        )
+        .unwrap();
+        assert!(vm.call("panics", &[]).is_err());
+        // the two blocks are the stop's, and the program has no leak yet
+        let report = vm.leak_report();
+        assert_eq!(report.stopped(), (2, 40), "{}", report.render());
+        assert!(report.is_clean(), "{}", report.render());
+        assert!(report.render().contains("2 blocks (40 bytes) left allocated because a call stopped") && report.render().contains("stopped here"), "{}", report.render());
+        // a leak of a call that went well is the program's
+        assert!(vm.call("leak", &[]).is_ok());
+        let report = vm.leak_report();
+        assert!(!report.is_clean(), "{}", report.render());
+        assert!(report.render().contains("1 block (8 bytes) allocated here and never freed"), "{}", report.render());
+        assert_eq!(report.stopped(), (2, 40));
     }
 
     #[test]
