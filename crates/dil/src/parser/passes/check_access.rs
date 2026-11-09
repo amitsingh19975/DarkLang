@@ -946,9 +946,18 @@ fn already_asked(
     covers: impl Fn(&Rw<'_, '_>, OpId) -> bool,
 ) -> bool {
     let mut at = rw.module().op(op).prev;
+    let mut block = rw.module().op(op).parent;
     for _ in 0..48 {
         if !at.is_valid() {
-            return false;
+            // the start of the block: on into the block that alone leads to it (an index test cuts a block in two, and nothing runs between)
+            let preds = incoming(rw, block);
+            let [(before, terminator, _, _)] = preds.as_slice() else { return false };
+            if *before == block || rw.m().name(*terminator) != "cf.cond_br" {
+                return false;
+            }
+            block = *before;
+            at = rw.module().op(*terminator).prev;
+            continue;
         }
         if rw.m().name(at) == "func.call" {
             let Some(AttrValue::SymbolRef(path, _)) = rw.m().attr(at, "callee") else {
@@ -957,9 +966,7 @@ fn already_asked(
             let Some(id) = path.last() else { return false };
             let name = rw.module().get_ident(*id);
             if name == callee {
-                if rw.module().op(at).operands.first().map(|u| u.value) == Some(first_arg)
-                    && covers(rw, at)
-                {
+                if rw.module().op(at).operands.first().is_some_and(|u| same_value(rw, u.value, first_arg, 6)) && covers(rw, at) {
                     return true;
                 }
             } else if !is_check_name(name) {
@@ -969,6 +976,23 @@ fn already_asked(
         at = rw.module().op(at).prev;
     }
     false
+}
+
+/// Whether two values are the same one, or are made by the same pure ops from the same values (the pass makes the address of each access again).
+fn same_value(rw: &Rw<'_, '_>, a: ValueId, b: ValueId, depth: usize) -> bool {
+    if a == b {
+        return true;
+    }
+    if depth == 0 || rw.module().value(a).ty != rw.module().value(b).ty {
+        return false;
+    }
+    let (Some(x), Some(y)) = (def_op(rw, a), def_op(rw, b)) else { return false };
+    let (dx, dy) = (rw.module().op(x), rw.module().op(y));
+    let name = rw.m().name(x);
+    if dx.name != dy.name || !(name.starts_with("arith.") || matches!(name, "ptr.offset" | "ptr.from_memref" | "memref.dim")) || dx.attrs != dy.attrs || dx.operands.len() != dy.operands.len() || !dx.regions.is_empty() {
+        return false;
+    }
+    dx.operands.iter().zip(dy.operands.iter()).all(|(p, q)| same_value(rw, p.value, q.value, depth - 1))
 }
 
 /// The same, looking forward: questions already asked later in the run of code (the pass reaches the accesses in no order of its own) that this one makes
@@ -1476,15 +1500,18 @@ fn check_buffer(rw: &mut Rw<'_, '_>, op: OpId, write: bool, indices_only: bool) 
             };
             let len = constant_before(rw, op, bytes as i128, i64t);
             let flag = constant_before(rw, op, i128::from(write), i64t);
-            let check = symbol(rw, CHECK);
-            let site = site_before(rw, op);
-            let call = rw.create_before(
-                op,
-                OpSpec::new("func.call")
-                    .operands(&[address, len, flag, site])
-                    .attr("callee", check),
-            );
-            rw.editor.copy_name_span(call, op);
+            // asked already for this address, at least as much (a read of what was just written)
+            let asked = already_asked(rw, op, CHECK, address, |rw, earlier| {
+                let given: Vec<ValueId> = rw.module().op(earlier).operands.iter().map(|u| u.value).collect();
+                let (l, f) = (given.get(1).and_then(|&v| constant(rw, v)), given.get(2).and_then(|&v| constant(rw, v)));
+                matches!((l, f), (Some(l), Some(f)) if l >= bytes as i128 && (f == 1 || !write))
+            });
+            if !asked {
+                let check = symbol(rw, CHECK);
+                let site = site_before(rw, op);
+                let call = rw.create_before(op, OpSpec::new("func.call").operands(&[address, len, flag, site]).attr("callee", check));
+                rw.editor.copy_name_span(call, op);
+            }
         }
     }
     mark(rw, op);
