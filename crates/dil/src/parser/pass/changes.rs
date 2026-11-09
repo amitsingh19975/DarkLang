@@ -455,6 +455,12 @@ impl<'m> Editor<'m> {
         self.log.push(MutationEvent { changes, op: scope });
     }
 
+    /// Gives `op` the location of `from` (the front end's place, and the capture table the op is tagged with).
+    pub fn copy_loc(&mut self, op: OpId, from: OpId) {
+        let loc = self.module.op(from).loc;
+        self.module.op_mut(op).loc = loc;
+    }
+
     /// Makes `op` stand where `from` was written (what a debugger or an error report points at).
     pub fn copy_name_span(&mut self, op: OpId, from: OpId) {
         let span = self.module.op(from).name_span;

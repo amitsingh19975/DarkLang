@@ -94,6 +94,8 @@ thread_local! {
 pub struct Trapped {
     pub message: String,
     pub site: Option<CheckSite>,
+    /// The report of a panic (`cf.panic`), with the source it marks.
+    pub report: Option<super::panic::PanicReport>,
 }
 
 /// Where a check of the code the JIT builds stands: the function and the position (line and column, 0 based, in the IR text the JIT was given) of the access
@@ -148,6 +150,7 @@ pub fn trap(message: &str, site: i64) -> ! {
             *t.borrow_mut() = Some(Trapped {
                 message: message.to_owned(),
                 site,
+                report: None,
             })
         });
         guard.abort();
@@ -653,6 +656,16 @@ pub fn set_fallback(heap: &Arc<Heap>) {
     all.push(Arc::downgrade(heap));
 }
 
+/// Runs `f` with the heap native code on this thread is checked against, if there is one.
+pub(super) fn with_current_heap<R>(f: impl FnOnce(&Heap) -> R) -> Option<R> {
+    let current = CURRENT.with(std::cell::Cell::get);
+    if current.is_null() {
+        return None;
+    }
+    // SAFETY: set by `enter_native` around a call the heap's VM is making, so it is alive
+    Some(f(unsafe { &*current }))
+}
+
 fn with_heap<R: Default>(f: impl FnOnce(&Heap) -> R) -> R {
     let current = CURRENT.with(std::cell::Cell::get);
     if !current.is_null() {
@@ -745,4 +758,38 @@ pub unsafe extern "C" fn native_memcpy(to: usize, from: usize, len: usize) -> us
     });
     // SAFETY: the program's pointers and length, as `memcpy` says
     unsafe { libc::memcpy(to as *mut c_void, from as *const c_void, len) as usize }
+}
+
+/// Stops native code at a `cf.panic`: as [`trap`], with the report of the panic (the message, the source it marks) and the place the frame of its trace is.
+pub fn trap_report(report: super::panic::PanicReport, site: Option<CheckSite>) -> ! {
+    if let Some(guard) = native_guard().filter(|g| g.active()) {
+        TRAPPED.with(|t| *t.borrow_mut() = Some(Trapped { message: report.message.clone(), site, report: Some(report) }));
+        guard.abort();
+    }
+    // a thread native code made: no VM call to give the error to
+    eprintln!("{}", report.render());
+    // SAFETY: ends the process
+    unsafe { libc::_exit(1) }
+}
+
+impl Heap {
+    /// A string a message names by a pointer and a length, read for the message of a panic: with memory checking on the range must be a live block's, and
+    /// whatever it is, it is cut at 1 KiB. A panic must not fail on its own message, so a range that cannot be read is written as what it is.
+    pub fn read_message_string(&self, address: usize, length: usize) -> String {
+        const MAX: usize = 1024;
+        if address == 0 {
+            return "<null>".into();
+        }
+        let len = length.min(MAX);
+        if self.checking() && self.check(address, len, false).is_err() {
+            return "<invalid string>".into();
+        }
+        // SAFETY: the program's pointer and length, read as bytes; with checking on it was a live block of the heap
+        let bytes = unsafe { std::slice::from_raw_parts(address as *const u8, len) };
+        let mut text = String::from_utf8_lossy(bytes).into_owned();
+        if length > MAX {
+            text.push('…');
+        }
+        text
+    }
 }

@@ -37,6 +37,7 @@ pub(crate) mod asm_to_llvm;
 pub mod assume;
 mod bufferize;
 pub mod check_access;
+pub mod lower_asserts;
 mod const_fold;
 mod erase_generics;
 mod facts;
@@ -234,6 +235,7 @@ pub fn register_standard(registry: &mut PassRegistry) {
             check_access::check_accesses_in_place,
         )
         .register("check-indices", check_access::check_indices)
+        .register("lower-asserts", lower_asserts::lower_asserts)
         .register("assume-ranges", assume::assume_ranges)
         .register("strip-ownership", StripOwnershipPass::default)
         .register("verify-ownership", OwnershipVerifyPass::default)

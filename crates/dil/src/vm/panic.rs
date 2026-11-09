@@ -201,3 +201,115 @@ mod tests {
         assert_eq!(PanicReport::new("boom").render(), "panic: boom");
     }
 }
+
+// MARK: Panics of native code
+
+/// What a value of a message is, for the words native code passes: the VM knows the types of the operands of the op, native code only has their bits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArgKind {
+    Int { bits: u32, signed: Option<bool> },
+    Bool,
+    F32,
+    F64,
+    Ptr,
+    /// A pointer and a length (two words).
+    Str,
+}
+
+/// A `cf.panic` the JIT compiled: everything about it that is known without running (the templates, the places in the source), so that the code passes only a
+/// number and the bits of its values.
+pub struct PanicSite {
+    pub msg: crate::parser::ir::template::Template,
+    pub primary: Option<SourcePosition>,
+    pub labels: Vec<(SourcePosition, crate::parser::ir::template::Template)>,
+    /// The source text under each part of the source the templates name.
+    pub captures: Vec<(String, String)>,
+    /// One for each value of the message and then of each label, in order.
+    pub kinds: Vec<ArgKind>,
+    /// Where the frame of the trace is.
+    pub place: super::heap::CheckSite,
+}
+
+impl PanicSite {
+    /// Builds the report from the words the code passed.
+    pub fn report(&self, words: &[u64], heap: Option<&super::heap::Heap>) -> PanicReport {
+        let mut at = 0;
+        let mut args = Vec::new();
+        for kind in &self.kinds {
+            let word = |i: usize| words.get(i).copied().unwrap_or(0);
+            args.push(match kind {
+                ArgKind::Int { bits, signed } => {
+                    at += 1;
+                    Arg::Int { value: u128::from(word(at - 1)), bits: *bits, signed: *signed }
+                }
+                ArgKind::Bool => {
+                    at += 1;
+                    Arg::Bool(word(at - 1) & 1 != 0)
+                }
+                ArgKind::F32 => {
+                    at += 1;
+                    Arg::Float { value: f64::from_bits(word(at - 1)), single: true }
+                }
+                ArgKind::F64 => {
+                    at += 1;
+                    Arg::Float { value: f64::from_bits(word(at - 1)), single: false }
+                }
+                ArgKind::Ptr => {
+                    at += 1;
+                    Arg::Ptr(word(at - 1))
+                }
+                ArgKind::Str => {
+                    at += 2;
+                    let (pointer, length) = (word(at - 2) as usize, word(at - 1) as usize);
+                    Arg::Str(heap.map_or_else(|| "<string>".to_owned(), |h| h.read_message_string(pointer, length)))
+                }
+            });
+        }
+        let capture = |name: &str| self.captures.iter().find(|(n, _)| n == name).map(|(_, t)| t.clone());
+        let mut taken = 0;
+        let mut render = |template: &crate::parser::ir::template::Template| {
+            let count = template.value_specs().count();
+            // (a string is one argument in `args`, two words in `words`)
+            let mine = &args[taken.min(args.len())..(taken + count).min(args.len())];
+            taken += count;
+            template.render(mine, &capture)
+        };
+        let mut report = PanicReport::new(render(&self.msg));
+        report.primary = self.primary.clone();
+        for (place, template) in &self.labels {
+            let text = render(template);
+            report.labels.push(PanicLabel { at: place.clone(), text });
+        }
+        report
+    }
+}
+
+static SITES: parking_lot::Mutex<Vec<std::sync::Arc<PanicSite>>> = parking_lot::Mutex::new(Vec::new());
+
+/// Keeps a site and returns the number the compiled code passes for it.
+pub fn register_panic(site: PanicSite) -> usize {
+    let mut sites = SITES.lock();
+    sites.push(std::sync::Arc::new(site));
+    sites.len() - 1
+}
+
+thread_local! {
+    /// The words of the values of the panic native code is making, until it calls `__internal_dark_panic`.
+    static WORDS: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+}
+
+/// `__internal_dark_panic_arg(word)`: the next value of the message.
+pub unsafe extern "C" fn native_panic_arg(word: u64) {
+    WORDS.with(|w| w.borrow_mut().push(word));
+}
+
+/// `__internal_dark_panic(site)`: native code reached a `cf.panic`. It ends the code with the report.
+pub unsafe extern "C" fn native_panic(site: u64) {
+    let words = WORDS.with(|w| std::mem::take(&mut *w.borrow_mut()));
+    let found = SITES.lock().get(site as usize).cloned();
+    let Some(found) = found else {
+        super::heap::trap("cf.panic reached", -1)
+    };
+    let report = super::heap::with_current_heap(|h| found.report(&words, Some(h)));
+    super::heap::trap_report(report.unwrap_or_else(|| found.report(&words, None)), Some(found.place.clone()))
+}

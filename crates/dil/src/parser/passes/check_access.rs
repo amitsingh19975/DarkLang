@@ -875,44 +875,7 @@ fn site_before(rw: &mut Rw<'_, '_>, op: OpId) -> ValueId {
 
 /// [`site_before`] for the place of `op`, with the constant made before `anchor` (a check that is not where its access is, as a hoisted one).
 fn site_for(rw: &mut Rw<'_, '_>, anchor: OpId, op: OpId) -> ValueId {
-    let (function, line, col) = {
-        let module = rw.module();
-        let mut func = OpId::INVALID;
-        let mut at = module.op(op).parent;
-        while at.is_valid() {
-            let region = module.block(at).parent;
-            let owner = module.region(region).parent;
-            if !owner.is_valid() {
-                break;
-            }
-            if module.get_string(module.op(owner).name) == "func.func" {
-                func = owner;
-                break;
-            }
-            at = module.op(owner).parent;
-        }
-        let function = if func.is_valid() {
-            module.get_ident(module.op(func).sym_name).to_owned()
-        } else {
-            String::new()
-        };
-        let span = module.op(op).name_span;
-        let position = span
-            .is_valid()
-            .then(|| module.get_token_span(span))
-            .filter(|s| s.is_valid())
-            .and_then(|s| {
-                let first = s.start_index();
-                let line =
-                    usize::try_from(module.buf.get_line_number_from_token_index(first)).ok()?;
-                let col = usize::try_from(module.buf.get_column_number(first))
-                    .ok()?
-                    .saturating_sub(1);
-                Some((line, col))
-            });
-        let (line, col) = position.unwrap_or((usize::MAX, 0));
-        (function, line, col)
-    };
+    let (function, line, col) = crate::parser::ir::source::op_place(rw.module(), op);
     let id = crate::vm::heap::register_site(&function, line, col);
     let i64t = rw.ctx().intern_type(Type::Integer(64));
     constant_before(rw, anchor, id as i128, i64t)

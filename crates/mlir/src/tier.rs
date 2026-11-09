@@ -240,7 +240,9 @@ impl Native {
         String,
     > {
         let name = format!("{}$osr{}", job.function, job.header);
-        let (mut module, sig, inputs) = if self.check {
+        // a copy is made when the code is checked, and when it has asserts (which become branches to panics, as a backend needs them)
+        let has_asserts = job.unit.module().ops.iter().any(|(_, op)| job.unit.module().get_string(op.name) == "cf.assert");
+        let (mut module, sig, inputs) = if self.check || has_asserts {
             let original = job.unit.module();
             let region = *original
                 .op(job.func)
@@ -253,7 +255,11 @@ impl Native {
                 .get(job.header)
                 .ok_or("no such block")?;
             let mut copy = original.clone();
-            frontend::instrument(job.unit.ctx(), &mut copy)?;
+            if self.check {
+                frontend::instrument(job.unit.ctx(), &mut copy)?;
+            } else {
+                frontend::lower_asserts(job.unit.ctx(), &mut copy)?;
+            }
             let region = *copy
                 .op(job.func)
                 .regions
@@ -274,7 +280,7 @@ impl Native {
                 job.func,
                 at,
                 &name,
-                true,
+                self.check,
             )?;
             (module, sig, Some(plan.inputs.clone()))
         } else {
@@ -347,7 +353,8 @@ impl Tiering {
         policy: Policy,
     ) -> Result<Tiering, String> {
         // checked native code that is refused an access is stopped from inside, and the call that started it gets the report as its error
-        if policy.check {
+        // (and a panic ends native code the same way: a program with one needs the guard too)
+        if policy.check || source.contains("cf.panic") || source.contains("cf.assert") {
             crate::guard::install();
         }
         // the program is compiled here once to learn its functions; the worker compiles its own copy

@@ -3282,3 +3282,49 @@ fn a_block_of_a_computed_size_is_compared_in_the_code_and_a_freed_one_is_still_f
     let error = native.call("poke_after_free", &[5, 1]).unwrap_err();
     assert!(error.contains("freed"), "{error}");
 }
+
+#[test]
+fn a_panic_in_native_code_ends_the_call_with_the_same_report_the_vm_gives() {
+    use crate::tier::{Policy, Tiering};
+    use dark_lang_common::runtime::Runtime;
+    use dark_lang_dil::vm::{Value, Vm};
+    let dir = std::env::temp_dir().join(format!("dark-native-panic-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("game.dk");
+    std::fs::write(&file, "fn update():\n  board[row + 1] = piece\n").unwrap();
+    let file = file.display().to_string();
+    let source = format!(
+        "~w = [ whole = loc(\"{file}\":2:3 to 2:25), array = loc(\"{file}\":2:3 to 2:8), index = loc(\"{file}\":2:9 to 2:16) ]\n\
+         func.func @check(%i: index, %n: index) -> index {{\n\
+           %ok = arith.cmpi ult, %i, %n : index\n\
+           cf.assert %ok, f\"index {{%i}} is out of bounds for size {{%n:u}} ({{index:src}})\" label array f\"has {{%n}} elements\" label index f\"this index is {{%i:x}}\" ~w\n\
+           func.return %i : index\n\
+         }}\n\
+         func.func @never(%x: f64, %b: i1, %s: i8) {{\n cf.panic f\"x={{%x}} b={{%b}} s={{%s}} u={{%s:u}}\"\n}}"
+    );
+    let source = source.as_str();
+    let runtime = Arc::new(Runtime::new());
+    let vm = Vm::with_runtime(runtime.clone());
+    vm.add_source(source).unwrap();
+    // the VM's report, before the code is native
+    let in_vm = vm.call_traced("check", &[Value::Int(9), Value::Int(4)]).unwrap_err();
+    let tiering = Arc::new(Tiering::start(runtime, source, Policy { threshold: 1, level: 0, check: false }).unwrap());
+    for (_, id) in tiering.functions().to_vec() {
+        tiering.request(id);
+    }
+    tiering.wait_idle(std::time::Duration::from_secs(60));
+    let hook = tiering.clone();
+    vm.set_call_hook(move |id| hook.called(id));
+    assert!(crate::tier::is_native(vm.runtime(), vm.function_id("check").unwrap()), "check runs natively: {:?}", tiering.outcome(vm.function_id("check").unwrap()));
+    assert_eq!(vm.call("check", &[Value::Int(3), Value::Int(4)]), Ok(Value::Int(3)));
+    let native = vm.call_traced("check", &[Value::Int(9), Value::Int(4)]).unwrap_err();
+    assert_eq!(native.message, "index 9 is out of bounds for size 4 (row + 1)");
+    assert_eq!(native.message, in_vm.message);
+    let (a, b) = (native.report.as_ref().expect("a report"), in_vm.report.as_ref().expect("a report"));
+    assert_eq!(a.labels, b.labels, "the same labels as the VM's");
+    assert_eq!(a.labels[1].text, "this index is 0x9");
+    assert!(native.render().contains("@check"), "{}", native.render());
+    // other kinds of values
+    let error = vm.call_traced("never", &[Value::Float(1.5), Value::Int(1), Value::Int(0xff)]).unwrap_err();
+    assert_eq!(error.message, "x=1.5 b=true s=-1 u=255");
+}

@@ -579,6 +579,9 @@ pub(crate) enum HeapFn {
     Escape,
     /// `__internal_dark_bounds(block, address, bytes, write, site)`: the code has shown the access to be outside `block`; ends the native code.
     Bounds,
+    /// `__internal_dark_panic_arg(word)` and `__internal_dark_panic(site)`: native code reached a `cf.panic` (see [`panic`]).
+    PanicArg,
+    Panic,
 }
 
 struct StubData {
@@ -859,24 +862,8 @@ impl Vm {
         self.inner.heap.set_sites(on);
     }
 
-    /// A string a message names by a pointer and a length, read for the message of a panic: with memory checking on the range must be a live block's, and
-    /// whatever it is, it is cut at 1 KiB. A panic must not fail on its own message, so a range that cannot be read is written as what it is.
     pub(crate) fn read_message_string(&self, address: usize, length: usize) -> String {
-        const MAX: usize = 1024;
-        if address == 0 {
-            return "<null>".into();
-        }
-        let len = length.min(MAX);
-        if self.inner.heap.checking() && self.inner.heap.check(address, len, false).is_err() {
-            return "<invalid string>".into();
-        }
-        // SAFETY: the program's pointer and length, read as bytes; with checking on it was a live block of the heap
-        let bytes = unsafe { std::slice::from_raw_parts(address as *const u8, len) };
-        let mut text = String::from_utf8_lossy(bytes).into_owned();
-        if length > MAX {
-            text.push('…');
-        }
-        text
+        self.inner.heap.read_message_string(address, length)
     }
 
     /// Takes the live block at `address` (a pointer a program returned) out of the VM's accounts: it is the host's, freed when the handle is dropped.
@@ -892,7 +879,7 @@ impl Vm {
             bits: 64,
             signed: false,
         };
-        let table: [(&str, HeapFn, Vec<Kind>, Kind); 11] = [
+        let table: [(&str, HeapFn, Vec<Kind>, Kind); 13] = [
             (
                 "__internal_dark_bounds",
                 HeapFn::Bounds,
@@ -917,6 +904,8 @@ impl Vm {
                 vec![Kind::Ptr, word, word, word],
                 Kind::Void,
             ),
+            ("__internal_dark_panic_arg", HeapFn::PanicArg, vec![word], Kind::Void),
+            ("__internal_dark_panic", HeapFn::Panic, vec![word], Kind::Void),
             (
                 "memcpy",
                 HeapFn::Memcpy,
@@ -957,6 +946,8 @@ impl Vm {
                 HeapFn::Index => heap::native_index as *const () as usize,
                 HeapFn::Escape => heap::native_escape as *const () as usize,
                 HeapFn::Bounds => heap::native_bounds as *const () as usize,
+                HeapFn::PanicArg => panic::native_panic_arg as *const () as usize,
+                HeapFn::Panic => panic::native_panic as *const () as usize,
                 HeapFn::Malloc => heap::native_malloc as *const () as usize,
                 HeapFn::Calloc => heap::native_calloc as *const () as usize,
                 HeapFn::AlignedAlloc => heap::native_aligned_alloc as *const () as usize,
@@ -1879,6 +1870,9 @@ impl Vm {
         let Some(trap) = heap::take_trap() else {
             return Err(format!("{name}: native code was stopped"));
         };
+        if let Some(report) = trap.report.clone() {
+            panic::set_pending(report);
+        }
         if let Some(frame) = trap.site.as_ref().and_then(|site| self.site_frame(site)) {
             // (a trap is a failure of its own: what an earlier call left that nobody took is not part of it)
             backtrace::clear();
@@ -1966,7 +1960,7 @@ impl Vm {
                 ));
             }
             // (the interpreter does not run the code that calls these: it has its own check)
-            HeapFn::Check | HeapFn::Bounds => Value::Int(0),
+            HeapFn::Check | HeapFn::Bounds | HeapFn::PanicArg | HeapFn::Panic => Value::Int(0),
             HeapFn::Escape => Value::Int(0),
         })
     }

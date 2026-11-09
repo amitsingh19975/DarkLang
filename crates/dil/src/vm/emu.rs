@@ -149,6 +149,8 @@ pub fn signature(name: &str) -> Option<(Vec<HelperType>, HelperType)> {
         "__internal_dark_check" => return Some((vec![Ptr, I64, I64, I64], Void)),
         "__internal_dark_index" => return Some((vec![I64, I64, I64, I64], Void)),
         "__internal_dark_escape" => return Some((vec![Ptr], Void)),
+        "__internal_dark_panic_arg" => return Some((vec![I64], Void)),
+        "__internal_dark_panic" => return Some((vec![I64], Void)),
         "__internal_dark_bounds" => return Some((vec![Ptr, Ptr, I64, I64, I64], Void)),
         _ => {}
     }
