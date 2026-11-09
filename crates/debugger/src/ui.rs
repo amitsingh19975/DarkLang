@@ -38,6 +38,8 @@ enum Hit {
     Thread(u64),
     CodeTab(View),
     BottomTab(usize),
+    /// A row of the heap tab: the address and size of the block, to look at its bytes.
+    HeapBlock(usize, usize),
     WatchTab(usize),
     Prompt,
 }
@@ -260,7 +262,7 @@ fn handle_key(engine: &Engine, ui: &mut Ui, code: KeyCode, mods: KeyModifiers) -
                 engine.quit();
                 return true;
             }
-            KeyCode::Tab => ui.bottom_tab = 1 - ui.bottom_tab,
+            KeyCode::Tab => ui.bottom_tab = (ui.bottom_tab + 1) % 3,
             _ => {}
         }
         return false;
@@ -425,6 +427,10 @@ fn handle_mouse(engine: &Engine, ui: &mut Ui, m: event::MouseEvent) {
                 }
                 Some(Hit::CodeTab(v)) => engine.with(|i| i.view = v),
                 Some(Hit::BottomTab(t)) => ui.bottom_tab = t,
+                Some(Hit::HeapBlock(address, size)) => {
+                    engine.with(|i| i.memory = Some((address, size)));
+                    ui.bottom_tab = 1;
+                }
                 Some(Hit::WatchTab(t)) => ui.watch_tab = t,
                 Some(Hit::Prompt) => {
                     let col = x.saturating_sub(if ui.mode == InputMode::Command { 6 } else { 9 });
@@ -661,7 +667,7 @@ fn draw(engine: &Engine, ui: &mut Ui) -> io::Result<()> {
 
     // bottom: console / memory
     let b_in = screen.frame(bottom_r, "", false);
-    let tabs = screen.tabs(bottom_r, &["console", "memory"], ui.bottom_tab);
+    let tabs = screen.tabs(bottom_r, &["console", "memory", "heap"], ui.bottom_tab);
     for (i, r) in tabs.iter().enumerate() {
         ui.hits.push((*r, Hit::BottomTab(i)));
     }
@@ -676,6 +682,21 @@ fn draw(engine: &Engine, ui: &mut Ui) -> io::Result<()> {
         }
         if ui.console_back > 0 {
             screen.put(b_in.x + b_in.w.saturating_sub(12), b_in.y, 12, &format!("↑{} older", ui.console_back), Style::DIM);
+        }
+    } else if ui.bottom_tab == 2 {
+        match &inner.vm {
+            None => screen.put(b_in.x + 1, b_in.y, b_in.w, "no VM to ask", Style::DIM),
+            Some(vm) => {
+                let (head, rows) = memory::heap_rows(vm, b_in.h.saturating_sub(2));
+                screen.put(b_in.x, b_in.y, b_in.w, &head, Style::PLAIN);
+                for (row, (text, (address, size))) in rows.iter().enumerate() {
+                    let at = Rect { x: b_in.x, y: b_in.y + 1 + row, w: b_in.w, h: 1 };
+                    screen.put(at.x, at.y, at.w, text, Style::PLAIN);
+                    ui.hits.push((at, Hit::HeapBlock(*address, *size)));
+                }
+                let hint = if rows.is_empty() { "no live blocks" } else { "click a block to look at its bytes (the biggest are listed first)" };
+                screen.put(b_in.x, b_in.y + b_in.h.saturating_sub(1), b_in.w, hint, Style::DIM);
+            }
         }
     } else {
         match inner.memory {

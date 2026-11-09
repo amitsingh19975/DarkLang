@@ -253,6 +253,29 @@ mod tests {
     }
 
     #[test]
+    fn the_heap_tab_lists_the_biggest_blocks_first() {
+        let vm = Vm::new();
+        tracked(&vm);
+        vm.add_source(HEAP_PROGRAM).unwrap();
+        vm.call("main", &[Value::Int(48)]).unwrap();
+        vm.call("main", &[Value::Int(16)]).unwrap();
+        // two blocks stay live (one of each call), 48 and 16 bytes
+        let (head, rows) = crate::memory::heap_rows(&vm, 10);
+        assert!(head.contains("4 made, 2 freed, 2 live (64 bytes)"), "{head}");
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].1.1, 48);
+        assert_eq!(rows[1].1.1, 16);
+        assert!(rows[0].0.contains("48 bytes  @main line 5"), "{}", rows[0].0);
+        // fewer rows than blocks: the biggest
+        let (_, one) = crate::memory::heap_rows(&vm, 1);
+        assert_eq!(one.len(), 1);
+        assert_eq!(one[0].1.1, 48);
+        // what a click looks at is readable
+        let (address, size) = rows[0].1;
+        assert_eq!(crate::memory::read(address, size).map(|b| b.len()), Ok(48));
+    }
+
+    #[test]
     fn a_memory_error_stops_the_program_where_it_happened() {
         let result = session_vm(
             HEAP_PROGRAM,

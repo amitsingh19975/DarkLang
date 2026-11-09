@@ -154,6 +154,11 @@ impl Heap {
         self.tracker.stats()
     }
 
+    /// The `limit` biggest live blocks (see [`Tracker::largest`]).
+    pub fn largest(&self, limit: usize) -> Vec<LiveBlock> {
+        self.tracker.largest(limit)
+    }
+
     /// What is wrong with the heap right now: the blocks still live, and the bad frees so far.
     pub fn report(&self) -> Report {
         self.tracker.report()

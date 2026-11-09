@@ -46,6 +46,27 @@ pub fn write(addr: usize, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+/// What the heap tab shows: a line of totals, and a row for each of the `rows` biggest live blocks with the address and size a click looks at.
+pub fn heap_rows(vm: &dark_lang_dil::vm::Vm, rows: usize) -> (String, Vec<(String, (usize, usize))>) {
+    let heap = vm.heap();
+    let stats = heap.stats();
+    let head = format!(
+        "{} made, {} freed, {} live ({} bytes), peak {}{}",
+        stats.allocations,
+        stats.frees,
+        stats.live_blocks,
+        stats.live_bytes,
+        stats.peak_bytes,
+        if stats.allocations == 0 { "  (the program tells the runtime what it allocates: nothing yet)" } else { "" }
+    );
+    let blocks = heap
+        .largest(rows)
+        .into_iter()
+        .map(|b| (format!("{:#014x} {:>9} bytes  {}{}", b.address, b.size, b.site, b.thread.map(|t| format!("  [{t}]")).unwrap_or_default()), (b.address, b.size)))
+        .collect();
+    (head, blocks)
+}
+
 /// `address: 00 01 02 ...  |ascii|` lines of 16 bytes.
 pub fn hexdump(addr: usize, bytes: &[u8]) -> Vec<String> {
     bytes

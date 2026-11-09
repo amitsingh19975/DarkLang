@@ -313,6 +313,16 @@ fn symbolize(address: usize) -> String {
     format!("{address:#x} (native)")
 }
 
+/// A live block, for a screen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiveBlock {
+    pub address: usize,
+    pub size: usize,
+    /// Where it was made, in a few words.
+    pub site: String,
+    pub thread: Option<String>,
+}
+
 /// The record of blocks: see the module's documentation.
 pub struct Tracker {
     state: Mutex<State>,
@@ -527,6 +537,27 @@ impl Tracker {
                 BadKind::UnknownFree
             }),
         }
+    }
+
+    /// The `limit` biggest live blocks, biggest first, with the places that made them in a few words (for a screen that shows them: it does not clone
+    /// every site of a heap with a million blocks).
+    pub fn largest(&self, limit: usize) -> Vec<LiveBlock> {
+        let state = self.state.lock();
+        let mut sizes: Vec<(usize, usize)> = state.live.iter().map(|(a, b)| (b.size, *a)).collect();
+        // the `limit` biggest, ties by address
+        let cut = limit.min(sizes.len());
+        if cut < sizes.len() {
+            sizes.select_nth_unstable_by(cut, |a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+            sizes.truncate(cut);
+        }
+        sizes.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        sizes
+            .into_iter()
+            .filter_map(|(size, address)| {
+                let block = state.live.get(&address)?;
+                Some(LiveBlock { address, size, site: describe_site(&block.site), thread: block.thread.as_ref().map(|t| t.to_string()) })
+            })
+            .collect()
     }
 
     /// The size of the live block that starts at `address`.
