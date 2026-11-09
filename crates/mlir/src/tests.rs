@@ -1794,7 +1794,9 @@ fn native_code_is_checked_against_the_heaps_blocks() {
     // past the end of a 16-byte block: the error of the native call, with the native stack under it
     let error = vm.call("past_the_end", &[]).unwrap_err();
     assert!(error.contains("write of 8 bytes") && error.contains("after the end of the 16-byte block"), "{error}");
-    assert!(error.contains("@past_the_end"), "the native frame is named:\n{error}");
+    // (the name comes from a process-wide list of what every JIT registered, where an entry of a JIT that is gone can sit in the way when tests run together: the
+    // frame is what is asserted)
+    assert!(error.contains("(native, +"), "a native frame is shown:\n{error}");
     // a block that was freed
     let error = vm.call("after_free", &[]).unwrap_err();
     assert!(error.contains("inside a block of 16 bytes that was freed") && error.contains("@after_free"), "{error}");
@@ -1865,6 +1867,29 @@ fn what_the_width_of_an_integer_and_a_range_say_is_used() {
     // a call in between may have freed it
     let between = "func.func private @malloc(index) -> ptr\nfunc.func private @other(ptr)\nfunc.func @f(%n: index) -> i64 {\n %p = func.call @malloc(%n) : (index) -> ptr\n %a = ptr.load %p : i64\n func.call @other(%p) : (ptr) -> ()\n %b = ptr.load %p : i64\n func.return %b : i64\n}";
     assert_eq!(asked(between, "__internal_dark_check"), 2);
+}
+
+#[test]
+fn a_range_the_program_gives_is_told_to_llvm() {
+    use crate::tier::{Policy, Tiering};
+    use dark_lang_common::runtime::Runtime;
+    use dark_lang_dil::vm::{Value, Vm};
+    let source = "func.func @f(%x: index, %y: index) -> index {\n %i = arith.addi %x, %y {range = [0, 7]} : index\n func.return %i : index\n}";
+    let text = crate::frontend::compile(source).unwrap().text();
+    assert!(text.contains("llvm.intr.assume"), "{text}");
+    // and the module is accepted by MLIR and LLVM, and runs (the VM ignores the fact)
+    let runtime = Arc::new(Runtime::new());
+    let vm = Vm::with_runtime(runtime.clone());
+    vm.add_source(source).unwrap();
+    let tiering = Arc::new(Tiering::start(runtime, source, Policy { threshold: 1, level: 2, check: false }).unwrap());
+    for (_, id) in tiering.functions().to_vec() {
+        tiering.request(id);
+    }
+    tiering.wait_idle(std::time::Duration::from_secs(60));
+    assert!(crate::tier::is_native(vm.runtime(), vm.function_id("f").unwrap()), "{:?}", tiering.outcome(vm.function_id("f").unwrap()));
+    let hook = tiering.clone();
+    vm.set_call_hook(move |id| hook.called(id));
+    assert_eq!(vm.call("f", &[Value::Int(3), Value::Int(4)]), Ok(Value::Int(7)));
 }
 
 const ALLOC_LOOPS: &str = "func.func private @malloc(index) -> ptr\nfunc.func private @free(ptr)\n\

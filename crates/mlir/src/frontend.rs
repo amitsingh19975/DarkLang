@@ -94,7 +94,7 @@ fn compile_with(src: &str, target: Option<&str>, check: bool) -> Result<Compiled
 
     let mut registry = PassRegistry::new();
     register_standard(&mut registry);
-    let pipeline = Pipeline::parse(&if check { format!("{STANDARD}, check-accesses, {FOR_MLIR}") } else { format!("{STANDARD}, {FOR_MLIR}") }, &registry).map_err(|e| format!("{e}"))?;
+    let pipeline = Pipeline::parse(&if check { format!("{STANDARD}, check-accesses, assume-ranges, {FOR_MLIR}") } else { format!("{STANDARD}, assume-ranges, {FOR_MLIR}") }, &registry).map_err(|e| format!("{e}"))?;
     let mut manager = PassManager::new();
     manager.set_pipeline(pipeline).keep_going(true);
     if manager.run(&ctx, &mut converted.module, &consumer, &codes).is_err() {

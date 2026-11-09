@@ -281,7 +281,28 @@ impl IrDialect for LlvmDialect {
             "llvm.ptrtoint",
             "llvm.inttoptr",
             "llvm.alloca",
+            "llvm.intr.assume",
         ]
+    }
+
+    /// `llvm.intr.assume %c`: a fact LLVM may use (it is undefined behaviour when it is false). The VM takes it as given and does nothing.
+    fn vm_exec(&self, frame: &mut crate::vm::VmFrame<'_>, _op: crate::parser::ir::ids::OpId) -> Result<Option<crate::vm::Flow>, String> {
+        Ok((frame.op_name() == "llvm.intr.assume").then_some(crate::vm::Flow::Next))
+    }
+
+    /// MLIR's `assume` has operand bundles: no bundles, and the segment sizes that say so.
+    fn mlir_op_attrs(
+        &self,
+        _ctx: &Context,
+        module: &Module,
+        op: crate::parser::ir::ids::OpId,
+        attrs: &mut crate::parser::ir::mlir::MlirAttrs,
+    ) -> Result<(), String> {
+        if module.get_string(module.op(op).name) == "llvm.intr.assume" {
+            attrs.set("operandSegmentSizes", crate::parser::ir::mlir::MlirAttr::DenseI32(vec![1, 0]));
+            attrs.set("op_bundle_sizes", crate::parser::ir::mlir::MlirAttr::DenseI32(vec![]));
+        }
+        Ok(())
     }
 
     fn init_store(&self, ctx: &Context) {

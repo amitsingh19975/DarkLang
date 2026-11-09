@@ -611,6 +611,12 @@ fn check_buffer(rw: &mut Rw<'_, '_>, op: OpId, write: bool) -> Option<()> {
         let call = rw.create_before(op, OpSpec::new("func.call").operands(&[index, size, which]).result(index_ty).attr("callee", sym));
         rw.editor.copy_name_span(call, op);
         let answer = rw.results(call)[0];
+        // what the question ensures, told to LLVM: the index is in [0, size) afterwards, so what it can see of the access is settled
+        if let Some(n) = constant(rw, size) {
+            if n > 0 {
+                let _ = super::assume::assume_between(rw, call, answer, 0, n - 1, false);
+            }
+        }
         fold_later(rw, call, INDEX, index, answer, |rw, later| {
             let given: Vec<ValueId> = rw.module().op(later).operands.iter().map(|u| u.value).collect();
             given.get(1) == Some(&size) || matches!((given.get(1).and_then(|&v| constant(rw, v)), constant(rw, size)), (Some(a), Some(b)) if a == b)
