@@ -9,7 +9,7 @@ use crate::renderer::style::Style;
 
 /// A run of text tagged with a *semantic* role rather than a concrete color.
 ///
-/// The role is resolved to a [`Style`] at render time via
+/// The role is resolved to a `Style` at render time via
 /// [`Theme`](crate::theme::Theme), which lets terminal output pick colors while
 /// structured output (JSON) keeps the meaning intact.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -34,7 +34,7 @@ pub enum TextAnnotation {
 
 /// Reusable syntax-highlighting roles. A small, fixed palette for rendering
 /// source / IR / CST tokens with color. Each role resolves to a concrete
-/// [`Style`] via [`Syntax::style`] and is emitted as `TextAnnotation::Custom`
+/// `Style` via [`Syntax::style`] and is emitted as `TextAnnotation::Custom`
 /// through the builder's [`AnnotatedStringBuilder::syntax`] scope — so it reuses
 /// the whole `AnnotatedString` → `Theme` → `Terminal` rendering path, no separate
 /// color system. Callers classify their own tokens into these roles.
@@ -219,7 +219,7 @@ impl AnnotatedString {
         self.segments.iter().map(Segment::as_ref)
     }
 
-    /// Render to a [`WriteColor`], resolving each segment's annotation to a
+    /// Render to a `WriteColor`, resolving each segment's annotation to a
     /// concrete style via `theme` (a `Custom` segment carries its own style).
     /// The reusable output path for syntax-highlighted text — CST/source dumps,
     /// REPL echoes, anything.

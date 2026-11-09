@@ -72,7 +72,7 @@ pub fn streaming_sve() -> bool {
     cfg!(all(target_os = "macos", target_arch = "aarch64")) && vscale() >= 1
 }
 
-/// The number of lanes of a vector type (a scalable one at [`VSCALE`]).
+/// The number of lanes of a vector type (a scalable one at `VSCALE`).
 pub fn lanes(ctx: &Context, ty: TypeId) -> Option<(usize, TypeId)> {
     match ctx.get_type(ty.base())? {
         Type::Vector { elem, dims } => {

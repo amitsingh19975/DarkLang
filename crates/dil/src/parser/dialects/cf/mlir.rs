@@ -147,7 +147,7 @@ fn word_of(
     let ty = module.value(value).ty;
     Ok(match ctx.get_type(ty.base()).cloned() {
         Some(Type::Integer(1)) => (ArgKind::Bool, vec![emit.op("arith.extui", &[mlir], &[i64t], vec![])[0]]),
-        Some(kind @ (Type::Integer(_))) => {
+        Some(kind @ Type::Integer(_)) => {
             let Type::Integer(bits) = kind else { unreachable!() };
             if bits > 128 {
                 return Err(format!("an integer of {bits} bits cannot be in a message"));

@@ -7,7 +7,7 @@
 //! ```
 //!
 //! **Custom form**: the core parses the result list and the dotted name, then hands over to
-//! the owning dialect's [`IrCstParser::parse_op`], which consumes everything up to (not
+//! the owning dialect's `IrCstParser::parse_op`, which consumes everything up to (not
 //! including) a trailing `loc(...)`. Dialects compose their syntax from the helpers at the
 //! bottom of this file, the counterpart of MLIR's `OpAsmParser`:
 //!
@@ -30,7 +30,7 @@
 //!
 //! There is no `;` and no newline rule. An op ends where its parser stops, and the next token
 //! begins the next statement, exactly as in MLIR. Error recovery uses a *statement start*
-//! predicate ([`at_statement_start`]) so a broken op never swallows the following one.
+//! predicate (`at_statement_start`) so a broken op never swallows the following one.
 
 use dark_lang_common::{index::Index, lexer::token_buffer::TokenIndex};
 use dark_lang_diagnostics::annotated_string::{

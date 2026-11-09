@@ -52,7 +52,7 @@ pub struct LoopInfo<I: NodeIndex> {
     /// All loops in the function, indexed by LoopId.
     pub loops: Vec<Loop<I>>,
 
-    /// block_to_loop[b] = the *innermost* loop containing b, if any.
+    /// block_to_loop\[b\] = the *innermost* loop containing b, if any.
     pub block_to_loop: AHashMap<I, LoopId>,
 }
 

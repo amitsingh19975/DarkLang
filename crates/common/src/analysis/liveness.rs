@@ -13,7 +13,7 @@ pub struct BlockDefs<I: NodeIndex, V: NodeIndex> {
     /// Values *defined* in this block.
     pub defs: AHashSet<V>,
     /// φ-operands: for each predecessor P, the set of values this block's
-    /// φ-nodes consume from P.  These are placed into live_out[P] directly,
+    /// φ-nodes consume from P.  These are placed into live_out\[P\] directly,
     /// not live_in of this block.
     pub phi_uses: AHashMap<I, AHashSet<V>>,
 }
@@ -32,9 +32,9 @@ pub trait LiveDefs {
 
 #[derive(Debug)]
 pub struct LivenessInfo<I: NodeIndex, V: NodeIndex> {
-    /// live_in[b]  = values live at the entry of block b.
+    /// live_in\[b\]  = values live at the entry of block b.
     pub live_in: AHashMap<I, AHashSet<V>>,
-    /// live_out[b] = values live at the exit of block b.
+    /// live_out\[b\] = values live at the exit of block b.
     pub live_out: AHashMap<I, AHashSet<V>>,
 }
 

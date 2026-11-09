@@ -14,7 +14,7 @@
 //! that need sequence (e.g. ops within a block) thread their own intrusive
 //! links of keys through the stored values.
 //!
-//! Keys are typed: define a distinct newtype per arena with [`new_arena_key!`]
+//! Keys are typed: define a distinct newtype per arena with `new_arena_key!`
 //! so an `OpId` can never index a `Block` arena. [`DefaultKey`] is provided for
 //! one-off uses.
 
@@ -26,7 +26,7 @@ const NIL: u32 = u32::MAX;
 /// A handle into an [`Arena`]: a slot index plus the generation that slot held
 /// when the key was minted. Resolving checks the generation still matches.
 ///
-/// Implement via [`new_arena_key!`] to get a distinct type per arena.
+/// Implement via `new_arena_key!` to get a distinct type per arena.
 pub trait ArenaKey: Copy + Eq {
     /// Build a key from its raw parts. Called by the arena on insert.
     fn new(index: u32, generation: u32) -> Self;
@@ -109,7 +109,7 @@ impl<T> Lent<T> {
 
 /// Dense generational storage, in segments. See module docs.
 ///
-/// The slots are split into segments of [`SEGMENT`] slots, so that a group of segments can be
+/// The slots are split into segments of `SEGMENT` slots, so that a group of segments can be
 /// handed to another owner as a whole (nothing is copied or renumbered: a key keeps meaning
 /// the same slot) and so that a slot, once placed, can be given a stable address. A key's index is
 /// `segment << 12 | slot`, so indices stay dense.
@@ -768,7 +768,7 @@ impl ArenaKey for DefaultKey {
 
 /// Define a distinct, type-safe [`ArenaKey`] newtype.
 ///
-/// The generated type also carries an [`INVALID`](Self::INVALID) sentinel (slot
+/// The generated type also carries an `INVALID` sentinel (slot
 /// index `u32::MAX`, which the arena never allocates), an `is_valid()` query,
 /// and a `Default` of `INVALID` — so it drops in for code that uses an
 /// invalid/placeholder handle (forward declarations, transient construction).

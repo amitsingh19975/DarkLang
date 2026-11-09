@@ -3,7 +3,7 @@
 //! Reading `value` off a constant or `function_type` off a function means turning the key's text
 //! into a [`StringLiteralId`]; a pass does it for every op it looks at, and each is a hash and a
 //! table lookup in the shared string store. The keys below are looked up when the module is made
-//! and kept in `Module::keys`, so the hot paths read a field, and [`Module::attr_key`] answers any
+//! and kept in `Module::keys`, so the hot paths read a field, and `Module::attr_key` answers any
 //! other spelling the old way. The list is what MLIR's builtin and standard dialects put on ops,
 //! plus the keys this crate's dialects use.
 

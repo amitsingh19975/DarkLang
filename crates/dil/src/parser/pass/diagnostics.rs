@@ -134,7 +134,7 @@ impl<'a> PassDiagnostics<'a> {
     }
 
     /// An error with labels, notes or fixes added by `enrich`. A diagnostic a user's program can
-    /// cause (`Diag::class`) is first offered to the front end's [`DiagnosticMapper`], which may word it
+    /// cause (`Diag::class`) is first offered to the front end's `DiagnosticMapper`, which may word it
     /// again; `enrich` is the IR's wording of the labels and is dropped then.
     pub fn error_with<F>(&self, loc: impl Into<PassLoc>, diag: impl IntoDiag, enrich: F)
     where
@@ -221,7 +221,7 @@ impl<'a> PassDiagnostics<'a> {
         });
     }
 
-    /// Shows what an analysis found: in the words of the front end's [`DiagnosticMapper`] when
+    /// Shows what an analysis found: in the words of the front end's `DiagnosticMapper` when
     /// there is one that has some, else in the IR's. Where the ops were inlined from is added.
     pub fn report(&self, report: &crate::parser::report::Report) {
         use crate::parser::report::{MapCx, MapperSlot, Rendered, Tone, render_default};

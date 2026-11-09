@@ -1,4 +1,4 @@
-//! Mapping from semantic [`TextAnnotation`]s to concrete terminal [`Style`]s.
+//! Mapping from semantic [`TextAnnotation`]s to concrete terminal `Style`s.
 //!
 //! Segments in an [`AnnotatedString`] carry *meaning* (e.g. "this is the
 //! expected type") rather than a baked-in color. A [`Theme`] is consulted at
@@ -11,7 +11,7 @@
 
 use crate::{annotated_string::TextAnnotation, renderer::style::Color, renderer::style::Style};
 
-/// Resolves semantic [`TextAnnotation`]s into concrete [`Style`]s.
+/// Resolves semantic [`TextAnnotation`]s into concrete `Style`s.
 ///
 /// Each semantic role holds the style it renders with. `Plain` intentionally
 /// has no entry: it resolves to `None`, meaning "inherit the surrounding

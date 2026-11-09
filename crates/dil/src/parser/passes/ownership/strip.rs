@@ -1,7 +1,7 @@
 use super::*;
 
 /// Replaces the modes by the hints a backend can use (`noalias`, `readonly`, `writeonly`, `nocapture`;
-/// see [`hints_for`]): the modes say what the program may do and are checked before this runs, the
+/// see `hints_for`): the modes say what the program may do and are checked before this runs, the
 /// hints say what the code can rely on. `--lower` runs it.
 #[derive(Clone, Copy, Default)]
 pub struct StripOwnershipPass;

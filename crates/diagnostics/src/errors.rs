@@ -3,7 +3,7 @@
 //! Each `Kind::diag(args)` builds a [`Diag`] — an annotated message + code +
 //! optional help/notes — which `Emitter::emit(loc, diag)` turns into a
 //! pre-filled builder. Messages use semantic roles (`code`/`expected`/`found`)
-//! via [`diag_msg!`], so terminal themes colour them and JSON keeps the meaning.
+//! via `diag_msg!`, so terminal themes colour them and JSON keeps the meaning.
 
 use crate::annotated_string::AnnotatedString;
 

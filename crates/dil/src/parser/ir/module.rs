@@ -309,7 +309,7 @@ impl Module {
         }
     }
 
-    /// Makes a capture table (see [`CaptureTable`]); `INVALID` when the module is shared (a pass running on shards cannot add).
+    /// Makes a capture table (see `CaptureTable`); `INVALID` when the module is shared (a pass running on shards cannot add).
     pub fn add_capture_table(&mut self, table: super::loc::CaptureTable) -> super::loc::CaptureTableId {
         match Arc::get_mut(&mut self.capture_tables) {
             Some(store) => store.add(table),

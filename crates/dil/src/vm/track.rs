@@ -15,7 +15,7 @@
 //! println!("{}", tracker.report().render());     // what was never freed, and the bad frees
 //! ```
 //!
-//! Where a block was allocated is the VM's call stack when the interpreter said so with [`set_site`] just before (the heap does), else the machine
+//! Where a block was allocated is the VM's call stack when the interpreter said so with `set_site` just before (the heap does), else the machine
 //! stack of the calling thread.
 
 use std::{
@@ -198,7 +198,7 @@ const MAX_FRAMES: usize = 24;
 /// The most frames a capture can hold (a trap keeps this many; an allocation, which is far more often, keeps [`MAX_FRAMES`]).
 const DEEP_FRAMES: usize = 128;
 
-/// [`native_stack`], to at most `limit` frames (at most [`DEEP_FRAMES`]).
+/// [`native_stack`], to at most `limit` frames (at most `DEEP_FRAMES`).
 #[inline(never)]
 pub fn native_stack_of(limit: usize) -> Vec<usize> {
     let mut frame: usize;
@@ -1062,7 +1062,7 @@ pub struct Report {
     pub leaks: Vec<Leak>,
     pub bad: Vec<BadFree>,
     pub stats: Stats,
-    /// With [`Accounting::Counters`]: the blocks and bytes not freed, which is all that is known of them (`leaks` is empty).
+    /// With `Accounting::Counters`: the blocks and bytes not freed, which is all that is known of them (`leaks` is empty).
     pub counted: Option<(usize, usize)>,
 }
 

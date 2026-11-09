@@ -124,7 +124,7 @@ pub trait IrDialect: std::fmt::Debug + Send + Sync + 'static {
     // dialect may have either, both or neither.
 
     /// The ops of this dialect that MLIR has: they cross to MLIR as they are (with the attributes of [`Self::mlir_op_attrs`]). An op of the
-    /// dialect that is not listed (ours, such as `memref.field`) must have been lowered by [`Self::lower_to_mlir`] or by the normal lowering
+    /// dialect that is not listed (ours, such as `memref.field`) must have been lowered by `Self::lower_to_mlir` or by the normal lowering
     /// before the module is built, and one left is reported. Empty for a dialect MLIR does not have.
     /// Interprets `op` in the VM: reads its operands and attributes from `frame`, sets its results, and says how the function goes on. `Ok(None)` when
     /// this dialect has no interpretation of the op. The VM names no op: what an op does is its dialect's, so a new dialect brings its own.
@@ -153,7 +153,7 @@ pub trait IrDialect: std::fmt::Debug + Send + Sync + 'static {
     }
 
     /// The dialects an op of this dialect that MLIR does not have is lowered to first, in the order of preference, before it goes through
-    /// [`Self::lower_to_mlir`] again. By default the lowering the VM gets ([`Self::lowers_to`]); a dialect says otherwise when a target
+    /// `Self::lower_to_mlir` again. By default the lowering the VM gets ([`Self::lowers_to`]); a dialect says otherwise when a target
     /// that suits MLIR better than the VM's is available (one MLIR has, or that it optimizes better).
     fn mlir_lowers_to(&self) -> &'static [&'static str] {
         self.lowers_to()

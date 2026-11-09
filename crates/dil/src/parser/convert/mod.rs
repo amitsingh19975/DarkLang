@@ -8,8 +8,8 @@
 //! converted is reported (once) and replaced by a poison type or skipped, so one mistake does not
 //! hide the rest.
 //!
-//! Split by concern: [`alias`] (lazy alias expansion), [`types`], [`attrs`] (including `dense`
-//! packing), [`ops`] (ops, regions, blocks, values) and [`loc`].
+//! Split by concern: `alias` (lazy alias expansion), `types`, `attrs` (including `dense`
+//! packing), `ops` (ops, regions, blocks, values) and `loc`.
 
 use ahash::AHashMap as HashMap;
 use std::{borrow::Cow, sync::Arc};

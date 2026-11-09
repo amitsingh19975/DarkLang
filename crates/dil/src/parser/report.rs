@@ -3,7 +3,7 @@
 //! An analysis that finds something a user caused (a use after a move, a write through a borrow)
 //! does not write the message. It makes a [`Report`]: what kind of thing it is, its arguments as
 //! values (which value, which call moved it, which parameter) and the places that explain it, each
-//! with the role it plays (where the value began, where it was moved). [`PassDiagnostics::report`]
+//! with the role it plays (where the value began, where it was moved). `PassDiagnostics::report`
 //! then shows it:
 //!
 //! - a front end that installed a [`DiagnosticMapper`] (`set_mapper`) is asked first, and gives the

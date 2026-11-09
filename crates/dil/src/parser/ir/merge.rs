@@ -9,7 +9,7 @@
 //!    (a placeholder made ahead of time keeps its id);
 //! 2. every id in a fragment is moved to where it will land ([`Fragment::remap`]), which needs
 //!    only the counts of the fragments before it, so fragments do this in parallel;
-//! 3. the fragments are appended in item order ([`Module::absorb`]).
+//! 3. the fragments are appended in item order (`Module::absorb`).
 //!
 //! Ids below a domain's mark exist before the fork and mean the same in every copy; ids at or
 //! above it are the copy's own and shift.
