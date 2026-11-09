@@ -415,14 +415,6 @@ fn lower_store(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
     rw.replace_with(op, store)
 }
 
-/// The call that frees or allocates for `op` carries on the mark `prove-lifetimes` put on `op` (the block needs no record).
-fn mark_untracked(rw: &mut Rewriter<'_, '_>, op: OpId, call: OpId) {
-    if rw.m().attr(op, "untracked").is_some() {
-        let unit = rw.ctx().intern_attr(AttrValue::Unit(TokenSpanIndex::INVALID));
-        rw.modify(call, |m| m.set_attr("untracked", unit));
-    }
-}
-
 fn lower_alloc(rw: &mut Rewriter<'_, '_>, op: OpId, on_stack: bool) -> Outcome {
     let dynamic = operands(rw, op);
     let [result] = rw.results(op)[..] else { return None };
@@ -438,7 +430,6 @@ fn lower_alloc(rw: &mut Rewriter<'_, '_>, op: OpId, on_stack: bool) -> Outcome {
     } else {
         let ptr = emit.ptr;
         let call = emit.call("malloc", &[bytes], Some(ptr));
-        mark_untracked(emit.rw, op, call);
         emit.rw.results(call)[0]
     };
     let d = emit.build(address, &shape.dims, &sizes, None)?;
@@ -452,8 +443,7 @@ fn lower_dealloc(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
     let mut emit = Emit::new(rw, op);
     let d = emit.descriptor(m, shape.dims.len());
     let address = emit.field(d, shape.dims.len(), ALLOC);
-    let call = emit.call("free", &[address], None);
-    mark_untracked(emit.rw, op, call);
+    emit.call("free", &[address], None);
     rw.erase(op)
 }
 
