@@ -268,7 +268,7 @@ pub(crate) fn lex_parallel(
 /// brackets by file-wide token index.
 fn renumber(mut t: TokenInfo, map: &dark_lang_common::value_store::IdMap, base: i32) -> TokenInfo {
     let kind: IrTokenKind = t.kind;
-    if kind.is_identifier() || kind.is_string_literal() {
+    if kind.is_identifier() || kind.is_string_literal() || kind.is_format_text() {
         t.payload = map.strings[t.payload as usize];
     } else if kind.is_integer_literal() {
         t.payload = map.ints[t.payload as usize];

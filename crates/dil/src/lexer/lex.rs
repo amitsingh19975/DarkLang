@@ -157,6 +157,19 @@ pub(super) struct Lexer {
     /// link to be made when the chunks are joined (`orphan_closers`).
     chunk_mode: bool,
     orphan_closers: Vec<TokenIndex>,
+    /// The format strings (`f"…"`) being lexed, innermost last: in the text between placeholders, or inside the braces of one.
+    format_stack: SmallVec<[FormatState; 2]>,
+}
+
+/// Where the lexer is in a format string.
+#[derive(Clone, Copy)]
+struct FormatState {
+    /// Between placeholders (else inside the braces of one, lexing ordinary tokens until the `}` that closes it).
+    in_text: bool,
+    /// `open_groups.len()` just after the `{` that opened the placeholder being lexed.
+    depth: usize,
+    /// Where the `f"` is, for the report of one that never ends.
+    begin: u32,
 }
 
 impl Lexer {
@@ -179,6 +192,7 @@ impl Lexer {
             first_comment_indent: 0,
             chunk_mode: false,
             orphan_closers: Vec::new(),
+            format_stack: SmallVec::new(),
         }
     }
 
@@ -783,6 +797,15 @@ impl Lexer {
             .get_token_info_mut(opening_token)
             .set_closing_token_index(token);
 
+        // the `}` that ends a placeholder: back to the text of the format string
+        if kind == IrTokenKind::RBrace {
+            if let Some(top) = self.format_stack.last_mut() {
+                if !top.in_text && self.open_groups.len() + 1 == top.depth {
+                    top.in_text = true;
+                }
+            }
+        }
+
         return LexResult::from_token(token);
     }
 
@@ -903,6 +926,14 @@ impl Lexer {
 
         if !kind.is_error() {
             return self.lex_token(kind, offset).into();
+        }
+
+        // `f"`: a format string begins
+        if text == "f" && bytes.get(1) == Some(&b'"') {
+            *position += 1;
+            let token = self.lex_token(IrTokenKind::FormatBegin, offset);
+            self.format_stack.push(FormatState { in_text: true, depth: 0, begin: offset });
+            return token.into();
         }
 
         let id = self.buffer.value_store.identifiers().intern(text);
@@ -1073,9 +1104,11 @@ impl Lexer {
         let bytes = source.as_bytes();
         while position < end {
             let byte = bytes[position];
-            // SAFETY: as in `lex_helper`.
-            let f: LexFn = unsafe { std::mem::transmute(*DISPATCH.get_unchecked(byte as usize)) };
-            f(&mut lexer, source, &mut position);
+            lexer.step(source, &mut position, byte);
+        }
+        // a format string that crosses the cut cannot be lexed on its own
+        if !lexer.format_stack.is_empty() {
+            lexer.overran.set(true);
         }
         if last {
             lexer.lex_file_end(source, &mut position);
@@ -1099,15 +1132,114 @@ impl Lexer {
     fn lex_helper(&mut self, source: &str, position: &mut usize) {
         let bytes = source.as_bytes();
         while *position < bytes.len() {
-            let byte = bytes[*position];
-
-            // SAFETY: table has 256 entries; byte 0..=255.
-            // transmute: 'static fn → 'a fn, safe — handlers only use 'a data.
-            let f: LexFn = unsafe { std::mem::transmute(*DISPATCH.get_unchecked(byte as usize)) };
-            f(self, source, position);
+            self.step(source, position, bytes[*position]);
         }
 
+        self.close_format_strings(source);
         self.lex_file_end(source, position);
+    }
+
+    /// One token: the text of a format string when inside one (between its placeholders), else what the first byte says.
+    #[inline(always)]
+    fn step(&mut self, source: &str, position: &mut usize, byte: u8) {
+        if unlikely(self.format_stack.last().is_some_and(|f| f.in_text)) {
+            self.lex_format_text(source, position);
+            return;
+        }
+        // SAFETY: table has 256 entries; byte 0..=255.
+        // transmute: 'static fn → 'a fn, safe — handlers only use 'a data.
+        let f: LexFn = unsafe { std::mem::transmute(*DISPATCH.get_unchecked(byte as usize)) };
+        f(self, source, position);
+    }
+
+    /// The text of a format string up to its next placeholder or its end. `{{` and `}}` are one brace each and `\"`, `\\`, `\n` and `\t` are escapes; the
+    /// token's payload is the text with those resolved. A format string is on one line.
+    fn lex_format_text(&mut self, source: &str, position: &mut usize) {
+        let bytes = source.as_bytes();
+        let start = *position;
+        let mut text = String::new();
+        let mut at = start;
+        enum End {
+            Quote,
+            Placeholder,
+            Stray,
+            Line,
+        }
+        let end = loop {
+            let Some(&byte) = bytes.get(at) else { break End::Line };
+            match byte {
+                b'\n' | b'\r' => break End::Line,
+                b'"' => break End::Quote,
+                b'{' if bytes.get(at + 1) == Some(&b'{') => {
+                    text.push('{');
+                    at += 2;
+                }
+                b'{' => break End::Placeholder,
+                b'}' if bytes.get(at + 1) == Some(&b'}') => {
+                    text.push('}');
+                    at += 2;
+                }
+                b'}' => break End::Stray,
+                b'\\' => {
+                    match bytes.get(at + 1) {
+                        Some(b'n') => text.push('\n'),
+                        Some(b't') => text.push('\t'),
+                        Some(b'"') => text.push('"'),
+                        Some(b'\\') => text.push('\\'),
+                        Some(&other) => {
+                            text.push('\\');
+                            text.push(other as char);
+                        }
+                        None => text.push('\\'),
+                    }
+                    at += 2;
+                }
+                _ => {
+                    let c = source[at..].chars().next().expect("a character");
+                    text.push(c);
+                    at += c.len_utf8();
+                }
+            }
+        };
+        if !text.is_empty() {
+            let id = self.buffer.value_store.string_literals().intern(text);
+            self.lex_token_with_payload(IrTokenKind::FormatText, start as u32, id.value());
+        }
+        *position = at.min(bytes.len());
+        match end {
+            End::Quote => {
+                self.lex_token(IrTokenKind::FormatEnd, at as u32);
+                *position = at + 1;
+                self.format_stack.pop();
+            }
+            End::Placeholder => {
+                self.lex_opening_symbol_token(source, IrTokenKind::LBrace, position);
+                if let Some(top) = self.format_stack.last_mut() {
+                    top.in_text = false;
+                    top.depth = self.open_groups.len();
+                }
+            }
+            // a `}` that closes nothing: an error token, and the text goes on
+            End::Stray => {
+                self.lex_token_with_payload(IrTokenKind::Error, at as u32, 1);
+                *position = at + 1;
+            }
+            // the line ended inside the string
+            End::Line => {
+                let begin = self.format_stack.pop().map_or(start as u32, |f| f.begin) as usize;
+                let shown = &source[begin..at.min(source.len())];
+                self.undeterminated_string((shown.as_ptr(), shown.len()), false);
+            }
+        }
+    }
+
+    /// Format strings still open at the end of the file are reported.
+    fn close_format_strings(&mut self, source: &str) {
+        while let Some(open) = self.format_stack.pop() {
+            let shown = &source[open.begin as usize..];
+            let shown = &shown[..shown.find('\n').unwrap_or(shown.len())];
+            self.undeterminated_string((shown.as_ptr(), shown.len()), false);
+        }
     }
 
     fn diagnose_and_fix_mismatched_brackets(&mut self) {

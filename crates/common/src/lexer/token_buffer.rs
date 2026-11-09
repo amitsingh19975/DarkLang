@@ -40,6 +40,10 @@ pub trait TokenKind: Display + Sized {
     fn is_real_literal(&self) -> bool;
     fn is_integer_literal(&self) -> bool;
     fn is_string_literal(&self) -> bool;
+    /// The text between the placeholders of a format string: its payload is a string, like a string literal's, but the token is not one.
+    fn is_format_text(&self) -> bool {
+        false
+    }
     fn is_char_literal(&self) -> bool;
     fn is_bool_literal(&self) -> bool;
     fn is_file_start(&self) -> bool;
@@ -186,6 +190,11 @@ impl<K: TokenKind> TokenizedBuffer<K> {
             let relaxed_token = NumberLiteral::lex(text, info.kind.is_real_literal())
                 .expect("Could not form number literal");
             return Cow::Borrowed(relaxed_token.text());
+        }
+
+        if info.kind.is_format_text() {
+            let id = StringLiteralId::new(info.payload);
+            return Cow::Borrowed(self.value_store.string_literals_ref().get(id));
         }
 
         if info.kind.is_string_literal() || info.kind.is_char_literal() {

@@ -118,3 +118,59 @@ mod unterminated {
         );
     }
 }
+
+mod format_strings {
+    use super::*;
+    use IrTokenKind::*;
+
+    fn kinds(src: &str) -> Vec<IrTokenKind> {
+        tokens(src).into_iter().map(|t| t.0).collect()
+    }
+
+    #[test]
+    fn a_format_string_is_text_and_placeholders_made_of_ordinary_tokens() {
+        let t = tokens("f\"index {%i} of {%n:u}!\"");
+        assert_eq!(
+            t.iter().map(|t| t.0).collect::<Vec<_>>(),
+            [FormatBegin, FormatText, LBrace, Percentage, Identifier, RBrace, FormatText, LBrace, Percentage, Identifier, Colon, Identifier, RBrace, FormatText, FormatEnd]
+        );
+        let texts: Vec<&str> = t.iter().filter(|t| t.0 == FormatText).map(|t| t.1.as_str()).collect();
+        assert_eq!(texts, ["index ", " of ", "!"]);
+    }
+
+    #[test]
+    fn braces_and_quotes_in_the_text_are_escaped() {
+        let t = tokens("f\"{{x}} \\\"q\\\" \\\\ \"");
+        assert_eq!(t.iter().map(|t| t.0).collect::<Vec<_>>(), [FormatBegin, FormatText, FormatEnd]);
+        assert_eq!(t[1].1, "{x} \"q\" \\ ");
+    }
+
+    #[test]
+    fn a_format_string_nests_inside_a_placeholder() {
+        let k = kinds("f\"a {f\"b {%x}\"} c\"");
+        assert_eq!(k.iter().filter(|k| **k == FormatBegin).count(), 2);
+        assert_eq!(k.iter().filter(|k| **k == FormatEnd).count(), 2);
+        assert_eq!(k.iter().filter(|k| **k == LBrace).count(), 2);
+        assert_eq!(k.iter().filter(|k| **k == RBrace).count(), 2);
+    }
+
+    #[test]
+    fn a_plain_string_and_an_identifier_f_are_what_they_were() {
+        assert_eq!(kinds("\"a {b} c\""), [StringLiteral]);
+        assert_eq!(kinds("f \"x\""), [Identifier, StringLiteral]);
+        assert_eq!(kinds("fx\"y\""), [Identifier, StringLiteral]);
+    }
+
+    #[test]
+    fn a_format_string_that_never_ends_is_reported() {
+        let (buf, diagnostics) = lexed("f\"abc\n%x");
+        assert!(buf.has_errors);
+        let shown = diagnostics.take();
+        assert!(shown.contains("E030") && shown.contains("missing its terminator"), "{shown}");
+    }
+
+    #[test]
+    fn a_lone_closing_brace_is_an_error_token() {
+        assert!(kinds("f\"a } b\"").contains(&Error));
+    }
+}
