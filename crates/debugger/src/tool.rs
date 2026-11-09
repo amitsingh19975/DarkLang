@@ -130,7 +130,7 @@ pub struct MemoryMode {
 
 impl Default for MemoryMode {
     fn default() -> Self {
-        MemoryMode { check: false, report: true, fail_on_leaks: false, accounting: dark_lang_dil::vm::heap::Accounting::Full }
+        MemoryMode { check: false, report: true, fail_on_leaks: false, accounting: dark_lang_dil::vm::heap::Accounting::Ops }
     }
 }
 
@@ -194,6 +194,9 @@ pub fn run(job: Job) -> Result<(), String> {
         return Err("--diff needs the `jit` feature".into());
     }
     let vm = Vm::new();
+    // a debug build tells the runtime what it allocates (`info heap`, `break alloc`), and `--check-memory` stops at the access that is wrong
+    memory.apply(&vm);
+    vm.set_leak_report(false);
     host_functions(&vm)?;
     vm.add_source_named(&source, &file)?;
     let debugger = crate::Debugger::attach(&vm)?;

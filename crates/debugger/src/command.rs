@@ -3,7 +3,7 @@
 use dark_lang_dil::vm::{Value, debug::Edit};
 
 use crate::{
-    engine::{Breakpoint, Display, Inner, Mode, Status, Target, Watch},
+    engine::{Breakpoint, Display, HeapEvent, Inner, Mode, Status, Target, Watch},
     expr::{self, Scope},
     memory,
     view::View,
@@ -11,7 +11,7 @@ use crate::{
 
 /// The commands, with their shortest forms.
 pub const COMMANDS: &[(&str, &str, &str)] = &[
-    ("break", "b", "break [FUNCTION | LINE] [if COND]   stop at a function, a line of the code pane, or here"),
+    ("break", "b", "break [FUNCTION | LINE | alloc | free] [if COND]   stop at a function, a line of the code pane, here, or when a block is made (alloc) or about to be freed (free: both need the program to tell the runtime, the default of a debug build)"),
     ("tbreak", "tb", "tbreak ...   a breakpoint that is deleted when hit"),
     ("delete", "d", "delete [N | display N]   remove breakpoints/watchpoints (all when no number)"),
     ("disable", "dis", "disable N"),
@@ -34,7 +34,7 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("up", "up", "up   the caller's frame"),
     ("down", "dn", "down   the callee's frame"),
     ("thread", "t", "thread [N] | thread apply all|N... COMMAND   select a thread, or run a command for each thread"),
-    ("info", "i", "info break|threads|locals|frame|watch|display"),
+    ("info", "i", "info break|threads|locals|frame|watch|display|heap [blocks [N] | bad]"),
     ("print", "p", "print[/F] EXPR   evaluate (F: x d u o t c f)"),
     ("output", "out", "output EXPR   like print without the history"),
     ("ptype", "pt", "ptype %x   the IR type of a value"),
@@ -308,6 +308,8 @@ fn run(inner: &mut Inner, name: &str, fmt: Option<&str>, rest: &str) -> Result<(
                 let f = &stop.frames[inner.frame];
                 let line = f.unit.listing(f.func).iter().position(|l| l.op == Some(f.op)).unwrap_or(0);
                 Target::Op { function: f.function.clone(), op: f.op, line }
+            } else if spec == "alloc" || spec == "free" {
+                Target::Heap(if spec == "alloc" { HeapEvent::Alloc } else { HeapEvent::Free })
             } else if let Ok(line) = spec.parse::<usize>() {
                 let stop = need_stop(inner)?;
                 let f = &stop.frames[inner.frame];
@@ -319,6 +321,8 @@ fn run(inner: &mut Inner, name: &str, fmt: Option<&str>, rest: &str) -> Result<(
             };
             let id = inner.new_id();
             let what = match &target {
+                Target::Heap(HeapEvent::Alloc) => "every block made".to_owned(),
+                Target::Heap(HeapEvent::Free) => "every block about to be freed".to_owned(),
                 Target::Function(f) => format!("function @{f}"),
                 Target::Op { function, line, .. } => format!("line {line} of @{function}"),
             };
@@ -417,6 +421,52 @@ pub fn op_text(unit: dark_lang_dil::vm::debug::DebugUnit, op: dark_lang_dil::par
     text
 }
 
+/// `info heap`: the counters; `info heap blocks [N]`: the live blocks, the biggest first, with the place that made them; `info heap bad`: the frees that
+/// made no sense. What the runtime knows: the program must tell it (a debug build does, see `dbg.mem.track`).
+fn info_heap(inner: &mut Inner, args: &[&str]) -> Result<(), String> {
+    use dark_lang_dil::vm::heap::{BadKind, describe_site};
+    let vm = inner.vm.clone().ok_or("the debugger has no VM to ask")?;
+    let report = vm.leak_report();
+    let plural = |n: usize, one: &str| format!("{n} {one}{}", if n == 1 { "" } else { "s" });
+    match args.first().copied() {
+        None => {
+            let s = report.stats;
+            inner.say(format!("{} made, {} freed; {} live ({}); peak {}; {}", plural(s.allocations as usize, "block"), s.frees, plural(s.live_blocks, "block"), plural(s.live_bytes, "byte"), plural(s.peak_bytes, "byte"), plural(report.bad.len(), "bad free")));
+            if s.allocations == 0 && s.frees == 0 {
+                inner.say("(nothing is known: the program tells the runtime what it allocates with dbg.mem.track, and none has run yet)");
+            }
+        }
+        Some("blocks" | "block" | "live") => {
+            let limit = args.get(1).map(|n| n.parse::<usize>().map_err(|_| "a number of blocks")).transpose()?.unwrap_or(20);
+            if report.leaks.is_empty() && report.counted.is_none() {
+                inner.say("no live blocks");
+            }
+            for leak in report.leaks.iter().take(limit) {
+                inner.say(format!("  {:#x}  {:>8} bytes  {}{}", leak.address, leak.size, describe_site(&leak.site), leak.thread.as_ref().map(|t| format!("  [{t}]")).unwrap_or_default()));
+            }
+            if report.leaks.len() > limit {
+                inner.say(format!("  ... and {} more", report.leaks.len() - limit));
+            }
+        }
+        Some("bad") => {
+            if report.bad.is_empty() {
+                inner.say("no bad frees");
+            }
+            for bad in &report.bad {
+                let what = match bad.kind {
+                    BadKind::DoubleFree => "freed twice",
+                    BadKind::InteriorFree => "free of the inside of a block",
+                    BadKind::UnknownFree => "free of what nobody made",
+                    BadKind::UnknownRealloc => "realloc of what nobody made",
+                };
+                inner.say(format!("  {:#x}  {what}  {}", bad.address, describe_site(&bad.site)));
+            }
+        }
+        Some(other) => return Err(format!("info heap what? `{other}` (blocks [N], bad)")),
+    }
+    Ok(())
+}
+
 fn info(inner: &mut Inner, what: &str) -> Result<(), String> {
     match what.split_whitespace().next().unwrap_or("") {
         "break" | "breakpoints" | "b" => {
@@ -426,6 +476,8 @@ fn info(inner: &mut Inner, what: &str) -> Result<(), String> {
             let mut lines = Vec::new();
             for b in &inner.breaks {
                 let at = match &b.target {
+                    Target::Heap(HeapEvent::Alloc) => "alloc".to_owned(),
+                    Target::Heap(HeapEvent::Free) => "free".to_owned(),
                     Target::Function(f) => format!("@{f}"),
                     Target::Op { function, line, .. } => format!("@{function} line {line}"),
                 };
@@ -477,7 +529,8 @@ fn info(inner: &mut Inner, what: &str) -> Result<(), String> {
                 inner.say(l);
             }
         }
-        other => return Err(format!("info what? `{other}` (break threads locals frame watch display)")),
+        "heap" | "memory" | "mem" => info_heap(inner, what.split_whitespace().skip(1).collect::<Vec<_>>().as_slice())?,
+        other => return Err(format!("info what? `{other}` (break threads locals frame watch display heap)")),
     }
     Ok(())
 }

@@ -739,6 +739,8 @@ fn draw(engine: &Engine, ui: &mut Ui) -> io::Result<()> {
         } else {
             for b in &inner.breaks {
                 let at = match &b.target {
+                    crate::engine::Target::Heap(crate::engine::HeapEvent::Alloc) => "alloc".to_owned(),
+                    crate::engine::Target::Heap(crate::engine::HeapEvent::Free) => "free".to_owned(),
                     crate::engine::Target::Function(f) => format!("@{f}"),
                     crate::engine::Target::Op { function, line, .. } => format!("@{function}:{line}"),
                 };

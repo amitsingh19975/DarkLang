@@ -69,7 +69,10 @@ impl Debugger {
         let engine = Arc::new(engine::Engine::new());
         vm.set_debugger(Some(Arc::new(engine::Hook(engine.clone()))));
         let caller: Arc<dyn Caller> = Arc::new(VmCaller(vm.clone()));
-        engine.with(|i| i.caller = Some(caller));
+        engine.with(|i| {
+            i.caller = Some(caller);
+            i.vm = Some(vm.clone());
+        });
         let e = engine.clone();
         let ui = std::thread::Builder::new()
             .name("dark-dbg-ui".into())
@@ -146,12 +149,21 @@ mod tests {
 
     /// [`session`] for another program and call.
     fn session_of(source: &str, function: &str, args: &[Value], test: impl FnOnce(&Arc<Engine>)) -> Value {
+        session_vm(source, function, args, |_| {}, test).unwrap()
+    }
+
+    /// [`session_of`] for a VM that is set up first (accounting, memory checking), and a program that may fail: its result.
+    fn session_vm(source: &str, function: &str, args: &[Value], setup: impl FnOnce(&Vm), test: impl FnOnce(&Arc<Engine>)) -> Result<Value, String> {
         let vm = Vm::new();
+        setup(&vm);
         vm.add_source(source).unwrap();
         let engine = Arc::new(Engine::new());
         vm.set_debugger(Some(Arc::new(Hook(engine.clone()))));
         let caller: Arc<dyn crate::Caller> = Arc::new(super::VmCaller(vm.clone()));
-        engine.with(|i| i.caller = Some(caller));
+        engine.with(|i| {
+            i.caller = Some(caller);
+            i.vm = Some(vm.clone());
+        });
         let (function, args) = (function.to_owned(), args.to_vec());
         let runner = std::thread::spawn(move || vm.call(&function, &args));
         wait_stopped(&engine);
@@ -164,7 +176,7 @@ mod tests {
                 engine.exec("continue");
             }
         }
-        runner.join().unwrap().unwrap()
+        runner.join().unwrap()
     }
 
     /// What the interface does with a `call` the console asked for.
@@ -185,7 +197,7 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(1));
         }
-        panic!("the program did not stop again");
+        panic!("the program did not stop again after `{command}`:\n{}", engine.lock().console.iter().map(|(t, _)| t.clone()).collect::<Vec<_>>().join("\n"));
     }
 
     fn wait_stopped(engine: &Engine) {
@@ -200,6 +212,70 @@ mod tests {
 
     fn console(engine: &Engine) -> String {
         engine.lock().console.iter().map(|(t, _)| t.clone()).collect::<Vec<_>>().join("\n")
+    }
+
+    const HEAP_PROGRAM: &str = "func.func private @malloc(index) -> ptr\nfunc.func private @free(ptr)\n\
+        func.func @main(%n: index) -> i64 {\n %a = func.call @malloc(%n) : (index) -> ptr\n %b = func.call @malloc(%n) : (index) -> ptr\n func.call @free(%a) : (ptr) -> ()\n %z = arith.constant 0 : i64\n func.return %z : i64\n}\n\
+        func.func @bad(%n: index) -> i64 {\n %a = func.call @malloc(%n) : (index) -> ptr\n %two = arith.constant 2 : index\n %q = ptr.offset %a, %two : i64\n %v = arith.constant 1 : i64\n ptr.store %v, %q : i64\n func.call @free(%a) : (ptr) -> ()\n func.return %v : i64\n}";
+
+    fn tracked(vm: &Vm) {
+        vm.set_leak_report(false);
+        vm.set_accounting(dark_lang_dil::vm::heap::Accounting::Ops);
+    }
+
+    #[test]
+    fn the_heap_can_be_asked_about_and_stopped_on() {
+        let result = session_vm(HEAP_PROGRAM, "main", &[Value::Int(16)], tracked, |e| {
+            e.exec("break alloc");
+            e.exec("break free");
+            e.exec("info break");
+            assert!(console(e).contains("alloc") && console(e).contains("free"), "{}", console(e));
+            // the first block: stopped at the op that tells the runtime about it
+            go(e, "continue");
+            e.exec("info heap");
+            assert!(console(e).contains("0 blocks made"), "{}", console(e));
+            go(e, "step");
+            e.exec("info heap");
+            assert!(console(e).contains("1 block made") && console(e).contains("1 block live (16 bytes)"), "{}", console(e));
+            // the second, then the free
+            go(e, "continue");
+            go(e, "step");
+            e.exec("info heap blocks");
+            assert!(console(e).contains("16 bytes  @main"), "{}", console(e));
+            // the step landed on the op that frees (breakpoint 2): one more, and the first block is gone
+            assert!(console(e).contains("breakpoint 2 in @main"), "{}", console(e));
+            go(e, "step");
+            e.exec("info heap");
+            assert!(console(e).contains("1 freed") && console(e).contains("1 block live (16 bytes)"), "{}", console(e));
+            e.exec("delete");
+        });
+        assert_eq!(result, Ok(Value::Int(0)));
+    }
+
+    #[test]
+    fn a_memory_error_stops_the_program_where_it_happened() {
+        let result = session_vm(
+            HEAP_PROGRAM,
+            "bad",
+            &[Value::Int(16)],
+            |vm| {
+                tracked(vm);
+                vm.set_accounting(dark_lang_dil::vm::heap::Accounting::Full);
+                vm.set_check_memory(true);
+            },
+            |e| {
+                go(e, "continue");
+                // stopped at the store, with the error as the reason and the frame to look at
+                let text = console(e);
+                assert!(text.contains("error: write of 8 bytes") && text.contains("after the end"), "{text}");
+                e.exec("bt");
+                assert!(console(e).contains("#0  @bad"), "{}", console(e));
+                e.exec("info locals");
+                assert!(console(e).contains("%a"), "{}", console(e));
+            },
+        );
+        // let go, the error is the program's
+        assert!(result.unwrap_err().contains("after the end"));
     }
 
     #[test]

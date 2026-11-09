@@ -261,7 +261,7 @@ fn first_unset(bits: &[u64], start: usize, len: usize) -> Option<usize> {
 }
 
 /// A site in a few words: the innermost functions with their lines.
-fn describe_site(site: &Site) -> String {
+pub fn describe_site(site: &Site) -> String {
     match site {
         Site::Vm(trace) => {
             let frames: Vec<String> = trace

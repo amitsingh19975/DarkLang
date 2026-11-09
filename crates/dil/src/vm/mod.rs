@@ -1283,7 +1283,7 @@ impl Vm {
                 let Some(instr) = code.blocks[block].instrs.get(pc) else { break Err("a block does not end in a branch or a return".into()) };
                 if let Some(d) = &debugger {
                     let live = debug::Live { code: &code, regs: &regs[base..base + code.slots], unit: &unit };
-                    let event = debug::StepEvent { depth: acts.len(), function: &acts.last().expect("running").name, op: instr.op, block, pc, thread: debug::thread_key(), regs: &live };
+                    let event = debug::StepEvent { depth: acts.len(), function: &acts.last().expect("running").name, op: instr.op, name: &instr.name, block, pc, thread: debug::thread_key(), regs: &live };
                     if d.check(&event) {
                         {
                             let top = acts.last_mut().expect("running");
@@ -1350,7 +1350,20 @@ impl Vm {
                 let Some(dialect) = &instr.dialect else { break Err(format!("`{}` belongs to no dialect", instr.name)) };
                 let mut frame = VmFrame { vm: self, ctx, module, regs: &mut regs[base..base + code.slots], value_base: code.value_base(), name: &instr.name };
                 match dialect.vm_exec(&mut frame, instr.op) {
-                    Err(e) => break Err(e),
+                    Err(e) => {
+                        // a debugger looks at the failure where it happened, with every frame still there
+                        if let Some(d) = &debugger {
+                            {
+                                let top = acts.last_mut().expect("running");
+                                top.block = block;
+                                top.pc = pc;
+                            }
+                            let current = std::thread::current();
+                            let stop = debug::Stop { thread: debug::thread_key(), thread_name: current.name().map(str::to_owned), frames: debug::frames(&acts, &regs) };
+                            d.fault(&stop, &e);
+                        }
+                        break Err(e);
+                    }
                     Ok(None) => break Err(format!("`{}` has no interpretation in dialect `{}`", instr.name, dialect.name())),
                     Ok(Some(Flow::Next)) => pc += 1,
                     Ok(Some(Flow::Jump(to, values))) => {

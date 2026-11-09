@@ -20,6 +20,8 @@ pub struct StepEvent<'a> {
     pub depth: usize,
     pub function: &'a str,
     pub op: OpId,
+    /// The name of the op (`func.call`, `dbg.mem.track`...).
+    pub name: &'a str,
     /// Position in the function: block index and op index in the block (`0, 0` is the first op).
     pub block: usize,
     pub pc: usize,
@@ -63,6 +65,9 @@ pub trait Debugger: Send + Sync {
     fn check(&self, event: &StepEvent<'_>) -> bool;
     /// The program is stopped before `stop.frames[0].op`; return to go on.
     fn stop(&self, stop: &Stop) -> Control;
+    /// The op at `stop.frames[0].op` failed with `message` (a memory error, a trap): the program is stopped there to be looked at, and the error goes on
+    /// when it is let go. Nothing by default.
+    fn fault(&self, _stop: &Stop, _message: &str) {}
 }
 
 /// The call stack at a stop, innermost frame first.

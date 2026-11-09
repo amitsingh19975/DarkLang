@@ -34,7 +34,17 @@ pub enum Mode {
     Run,
 }
 
+/// What the heap does, for a breakpoint on it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum HeapEvent {
+    /// A block was made (`dbg.mem.track`).
+    Alloc,
+    /// A block is about to be freed (`dbg.mem.untrack`).
+    Free,
+}
+
 pub enum Target {
+    Heap(HeapEvent),
     Function(String),
     Op { function: String, op: OpId, line: usize },
 }
@@ -96,6 +106,8 @@ pub enum Kind {
 
 pub struct Inner {
     pub threads: BTreeMap<u64, ThreadInfo>,
+    /// The VM that runs the program, for what only it knows (`info heap`).
+    pub vm: Option<dark_lang_dil::vm::Vm>,
     /// The thread everything is stopped for.
     pub stopped: Option<u64>,
     pub breaks: Vec<Breakpoint>,
@@ -273,6 +285,7 @@ impl Engine {
         Engine {
             inner: Mutex::new(Inner {
                 threads: BTreeMap::new(),
+                vm: None,
                 stopped: None,
                 breaks: Vec::new(),
                 watches: Vec::new(),
@@ -427,6 +440,8 @@ impl VmDebugger for Hook {
                     continue;
                 }
                 let here = match &b.target {
+                    Target::Heap(HeapEvent::Alloc) => event.name == "dbg.mem.track",
+                    Target::Heap(HeapEvent::Free) => event.name == "dbg.mem.untrack",
                     Target::Function(f) => event.block == 0 && event.pc == 0 && f == event.function,
                     Target::Op { function, op, .. } => *op == event.op && function == event.function,
                 };
@@ -485,6 +500,18 @@ impl VmDebugger for Hook {
             }
             None => false,
         }
+    }
+
+    fn fault(&self, stop: &Stop, message: &str) {
+        // the stop is the usual one, with the failure as its reason; the error goes on when the user lets the program go
+        {
+            let mut g = self.0.lock();
+            register(&mut g, stop.thread);
+            if let Some(t) = g.threads.get_mut(&stop.thread) {
+                t.reason = Some(format!("error: {}", message.lines().next().unwrap_or("")));
+            }
+        }
+        let _ = self.stop(stop);
     }
 
     fn stop(&self, stop: &Stop) -> Control {
