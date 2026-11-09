@@ -269,14 +269,20 @@ pub fn describe_site(site: &Site) -> String {
                 .iter()
                 .filter(|f| !f.native)
                 .take(3)
-                .map(|f| match f.position() {
-                    Some((line, ..)) => format!("@{} line {}", f.function, line + 1),
+                .map(|f| match f.located() {
+                    Some(p) => format!("@{} line {}", f.function, p.line + 1),
                     None => format!("@{}", f.function),
                 })
                 .collect();
             frames.join(" ← ")
         }
-        Site::Native(addresses) => addresses.iter().map(|a| symbolize(*a)).find(|n| n.starts_with('@')).unwrap_or_else(|| "native code".to_owned()),
+        Site::Native(addresses) => addresses
+            .iter()
+            .map(|a| symbolize(*a))
+            // (the function the JIT made, as a name: the machine offset in it says nothing to the one who wrote the program)
+            .find(|n| n.starts_with('@'))
+            .map(|n| n.split(" (native").next().unwrap_or(&n).to_owned())
+            .unwrap_or_else(|| "native code".to_owned()),
         Site::Unknown => "an unknown place".to_owned(),
     }
 }

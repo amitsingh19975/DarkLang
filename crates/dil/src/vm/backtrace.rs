@@ -32,6 +32,11 @@ pub struct TraceFrame {
 }
 
 impl TraceFrame {
+    /// A frame of `function`, at `op` of it, that shows no values.
+    pub(super) fn at(function: String, unit: DebugUnit, op: OpId, func: OpId) -> TraceFrame {
+        TraceFrame { function, unit: Some(unit), op, func, raw: Vec::new(), native: false }
+    }
+
     /// The values the op reads: `(name, type, value)`.
     pub fn vars(&self) -> Vec<(String, String, String)> {
         let Some(unit) = &self.unit else { return Vec::new() };
@@ -50,6 +55,11 @@ impl TraceFrame {
     }
 
     /// The line (0 based), column (0 based) and length of the op's name in the source, when the op comes from it.
+    /// Where the frame is, for a trace: the front end's source when the op has a place there, else the IR text.
+    pub fn located(&self) -> Option<crate::parser::ir::source::SourcePosition> {
+        self.unit.as_ref()?.located(self.func, self.op)
+    }
+
     pub fn position(&self) -> Option<(usize, usize, usize)> {
         self.unit.as_ref()?.nearest_position(self.func, self.op)
     }
@@ -114,13 +124,11 @@ impl Backtrace {
                 continue;
             }
             let mut frame = Frame::new(format!("@{}", f.function).as_str());
-            if let Some((line, col, len)) = f.position() {
-                let unit = f.unit.as_ref().expect("a position needs a unit");
-                let text = unit.source_text().lines().nth(line).unwrap_or("");
+            if let Some(p) = f.located() {
                 frame = frame
-                    .at(Location::plain(unit.name(), line + 1, 0, text, col))
-                    .snippet(text)
-                    .call_span(Span::new(col, col + len.max(1)));
+                    .at(Location::plain(p.file.as_str(), p.line + 1, 0, p.text.as_str(), p.col))
+                    .snippet(p.text.as_str())
+                    .call_span(Span::new(p.col, p.col + p.len.max(1)));
             }
             for (name, ty, value) in &f.vars() {
                 frame = frame.var(FrameVar::typed(name.as_str(), ty.as_str(), value.as_str()));

@@ -212,7 +212,11 @@ fn run(inner: &mut Inner, name: &str, fmt: Option<&str>, rest: &str) -> Result<(
         "backtrace" => {
             let stop = need_stop(inner)?;
             for (i, f) in stop.frames.iter().enumerate() {
-                let op = op_text(f.unit.clone(), f.op);
+                // the front end's source when the op has a place there (its file, line and the line), else the IR op
+                let op = match f.unit.located(f.func, f.op) {
+                    Some(p) if p.file != f.unit.name() => format!("{}:{}:{}  {}", p.file, p.line + 1, p.col + 1, p.text.trim()),
+                    _ => op_text(f.unit.clone(), f.op),
+                };
                 inner.say(format!("{}#{i}  @{}  {op}", if i == inner.frame { "*" } else { " " }, f.function));
             }
         }

@@ -242,6 +242,61 @@ impl DebugUnit {
         Some((line, col, width.max(1)))
     }
 
+    /// Where the front end wrote what `op` is made from, when it said (a `Loc::Source` on the op): its file, line and text, not the IR's.
+    pub fn front_end_position(&self, op: OpId) -> Option<crate::parser::ir::source::SourcePosition> {
+        self.resolve_loc(self.module().op(op).loc, 0)
+    }
+
+    fn resolve_loc(&self, id: crate::parser::ir::loc::LocId, depth: usize) -> Option<crate::parser::ir::source::SourcePosition> {
+        use crate::parser::ir::loc::Loc;
+        if !dark_lang_common::index::Index::is_valid(&id) || depth > 8 {
+            return None;
+        }
+        match self.module().location(id) {
+            Loc::Source { source, first, last } => self.ctx().extension::<crate::parser::ir::source::SourceRegistry>().get(*source)?.position(*first, *last),
+            Loc::Callsite { callee, .. } => self.resolve_loc(*callee, depth + 1),
+            Loc::Fused { locs, .. } => locs.iter().find_map(|l| self.resolve_loc(*l, depth + 1)),
+            Loc::File { .. } | Loc::Name(_) | Loc::Unknown => None,
+        }
+    }
+
+    /// Where `op` of `func` is, for a stack trace: **the front end's source** when the op (or, for an op a pass made, the nearest op of the function) has a
+    /// location there, else the IR text. Only the source the user wrote is shown when there is one.
+    pub fn located(&self, func: OpId, op: OpId) -> Option<crate::parser::ir::source::SourcePosition> {
+        if let Some(p) = self.front_end_position(op) {
+            return Some(p);
+        }
+        // an op a pass made: the nearest op of the function the front end placed (before it, else after it)
+        let module = self.module();
+        if let Some(&region) = module.op(func).regions.first() {
+            let (mut before, mut after, mut seen) = (None, None, false);
+            'search: for &block in &module.region(region).blocks {
+                for o in module.block_ops(block) {
+                    if o == op {
+                        seen = true;
+                        continue;
+                    }
+                    if let Some(p) = self.front_end_position(o) {
+                        if seen {
+                            after = Some(p);
+                            break 'search;
+                        }
+                        before = Some(p);
+                    }
+                }
+            }
+            // (only when the function has a front-end position at all, else the IR text is all there is)
+            if let Some(p) = before.or(after) {
+                if self.source_position(op).is_none() {
+                    return Some(p);
+                }
+            }
+        }
+        let (line, col, len) = self.nearest_position(func, op)?;
+        let text = self.source_text().lines().nth(line).unwrap_or("").to_owned();
+        Some(crate::parser::ir::source::SourcePosition { file: self.name().to_owned(), line, col, len, text })
+    }
+
     /// The position of `op` in the source, or when a pass made it (a lowering's call of `malloc`, say) the position of the op before it in the function
     /// (else the first after it that has one): where the code it comes from was written.
     pub fn nearest_position(&self, func: OpId, op: OpId) -> Option<(usize, usize, usize)> {

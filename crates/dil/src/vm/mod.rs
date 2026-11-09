@@ -505,15 +505,15 @@ pub(crate) enum HeapFn {
     Calloc,
     AlignedAlloc,
     PosixMemalign,
-    /// `__internal_dark_check(address, bytes, write)`: what the code the JIT builds with memory checking on calls before each load and store (the `check-accesses`
-    /// pass puts the calls in). It answers the address to use. A refusal is kept with the native stack until the native call returns to the VM, where it
-    /// is the error of the call, and the access goes to a scratch buffer.
+    /// `__internal_dark_check(address, bytes, write, site)`: what the code the JIT builds with memory checking on calls before each load and store (the
+    /// `check-accesses` pass puts the calls in, with the number of the place in the source). A refusal ends the native code at once; the VM call that
+    /// started it gets the report as its error, located at the site.
     Check,
-    /// `__internal_dark_index(i, size, dim)`: the index to use, 0 for one out of bounds (a `memref`'s).
+    /// `__internal_dark_index(i, size, dim, site)`: the index of a `memref` was out of bounds; ends the native code.
     Index,
     /// `__internal_dark_escape(address)`: the block at `address` is given to code the VM cannot see into (a C function), before the call.
     Escape,
-    /// `__internal_dark_bounds(block, address, bytes, write)`: the code has shown the access to be outside `block`; the answer is a scratch buffer.
+    /// `__internal_dark_bounds(block, address, bytes, write, site)`: the code has shown the access to be outside `block`; ends the native code.
     Bounds,
 }
 
@@ -547,15 +547,15 @@ unsafe extern "C" fn heap_entry(_cif: &libffi::low::ffi_cif, result: &mut u64, a
             return;
         }
         HeapFn::Check => {
-            heap.check_or_trap(arg(0), arg(1), arg(2) != 0);
+            heap.check_or_trap(arg(0), arg(1), arg(2) != 0, arg(3) as i64);
             return;
         }
-        HeapFn::Index => heap.trap_index(arg(0) as i64, arg(1) as i64, arg(2) as i64),
+        HeapFn::Index => heap.trap_index(arg(0) as i64, arg(1) as i64, arg(2) as i64, arg(3) as i64),
         HeapFn::Escape => {
             heap.escape_containing(arg(0));
             return;
         }
-        HeapFn::Bounds => heap.trap_bounds(arg(0), arg(1), arg(2), arg(3) != 0),
+        HeapFn::Bounds => heap.trap_bounds(arg(0), arg(1), arg(2), arg(3) != 0, arg(4) as i64),
     };
 }
 
@@ -809,10 +809,10 @@ impl Vm {
         use libffi::middle::{Cif, Closure, Type};
         let word = Kind::Int { bits: 64, signed: false };
         let table: [(&str, HeapFn, Vec<Kind>, Kind); 11] = [
-            ("__internal_dark_bounds", HeapFn::Bounds, vec![Kind::Ptr, Kind::Ptr, word, word], Kind::Void),
-            ("__internal_dark_index", HeapFn::Index, vec![word, word, word], Kind::Void),
+            ("__internal_dark_bounds", HeapFn::Bounds, vec![Kind::Ptr, Kind::Ptr, word, word, word], Kind::Void),
+            ("__internal_dark_index", HeapFn::Index, vec![word, word, word, word], Kind::Void),
             ("__internal_dark_escape", HeapFn::Escape, vec![Kind::Ptr], Kind::Void),
-            ("__internal_dark_check", HeapFn::Check, vec![Kind::Ptr, word, word], Kind::Void),
+            ("__internal_dark_check", HeapFn::Check, vec![Kind::Ptr, word, word, word], Kind::Void),
             ("memcpy", HeapFn::Memcpy, vec![Kind::Ptr, Kind::Ptr, word], Kind::Ptr),
             ("malloc", HeapFn::Malloc, vec![word], Kind::Ptr),
             ("free", HeapFn::Free, vec![Kind::Ptr], Kind::Void),
@@ -956,7 +956,19 @@ impl Vm {
             }
         }
         let source: std::borrow::Cow<'_, str> = if text.is_empty() { source.into() } else { format!("{source}\n{text}\n").into() };
-        let (ctx, mut module) = compile_front(&source, name)?;
+        let (ctx, module) = compile_front(&source, name)?;
+        self.add_checked(ctx, module, name)
+    }
+
+    /// Adds a module a front end made (its ops carry `Loc::Source` of the front end's tokens: the stack traces of errors point at that source, not at IR
+    /// text). The standard checks are run on it here.
+    pub fn add_module(&self, ctx: Arc<Context>, mut module: Module, name: &str) -> Result<Vec<String>, String> {
+        module.target = dark_lang_features::target::TargetSpec::host(true);
+        standard_checks(&ctx, &mut module)?;
+        self.add_checked(ctx, module, name)
+    }
+
+    fn add_checked(&self, ctx: Arc<Context>, mut module: Module, name: &str) -> Result<Vec<String>, String> {
         // externals are read before lowering: nothing calls a declaration that only exists to be patched, and dead code removal would drop it
         let externs = self.externs(&ctx, &module)?;
         // the ownership attributes are stripped by the lowering: what the host needs of them is read now
@@ -1254,7 +1266,7 @@ impl Vm {
                 let sig = sig.as_ref().ok_or_else(|| format!("{name}: native code needs a signature of integers, floats and pointers"))?;
                 // SAFETY: the entry is a boxed function of this signature (the JIT's `f$boxed`)
                 let _ = take_error();
-                let result = Self::native_call(entry, sig, args).map_err(|e| format!("{name}: {e}"));
+                let result = self.native_call(name, entry, sig, args);
                 // an error in a VM function that the native code called comes back here, where there is a result to put it in
                 match take_error() {
                     Some(error) => Err(error),
@@ -1439,26 +1451,59 @@ impl Vm {
         let values = values?;
         let _ = take_error();
         // SAFETY: the entry is a boxed function of this signature (the JIT's `f$osr$N$boxed`), made for exactly these inputs
-        let result = Self::native_call(entry.address, &entry.sig, &values);
+        let result = self.native_call(&act.name, entry.address, &entry.sig, &values);
         Some(match take_error() {
             Some(error) => Err(error),
             None => result,
         })
     }
 
-    /// Calls native code. With a guard installed (the JIT's, when it checks memory) a refused access in it comes back as the error of the call, with the
-    /// report; without one it would end the process.
-    fn native_call(entry: usize, sig: &Signature, args: &[Value]) -> Result<Value, String> {
+    /// Calls native code. With a guard installed (the JIT's, when it checks memory) a refused access in it comes back as the error of the call: the
+    /// stack trace is recorded as a VM error's is, a frame at the access in the source (the front end's when the program has one), with no native frames.
+    fn native_call(&self, name: &str, entry: usize, sig: &Signature, args: &[Value]) -> Result<Value, String> {
         let Some(guard) = heap::native_guard() else {
             // SAFETY: the entry is a boxed function of this signature
-            return unsafe { boxed::call(entry, sig, args) };
+            return unsafe { boxed::call(entry, sig, args) }.map_err(|e| format!("{name}: {e}"));
         };
         let mut result = None;
         let finished = guard.run(&mut || {
             // SAFETY: the entry is a boxed function of this signature
             result = Some(unsafe { boxed::call(entry, sig, args) });
         });
-        if finished { result.unwrap_or_else(|| Err("native code gave no result".into())) } else { Err(heap::take_trap().unwrap_or_else(|| "native code was stopped".into())) }
+        if finished {
+            return result.unwrap_or_else(|| Err("native code gave no result".into())).map_err(|e| format!("{name}: {e}"));
+        }
+        let Some(trap) = heap::take_trap() else { return Err(format!("{name}: native code was stopped")) };
+        if let Some(frame) = trap.site.as_ref().and_then(|site| self.site_frame(site)) {
+            // (a trap is a failure of its own: what an earlier call left that nobody took is not part of it)
+            backtrace::clear();
+            backtrace::record(&trap.message, backtrace::Backtrace { frames: vec![frame] });
+        }
+        Err(trap.message)
+    }
+
+    /// The frame of the access a check guards: the function, and the op of it written at the site (its position in the source is what a trace shows).
+    fn site_frame(&self, site: &heap::CheckSite) -> Option<backtrace::TraceFrame> {
+        let callable = self.inner.functions.get(site.function.as_str()).map(|c| c.clone())?;
+        let Callable::Ir { unit, op: func, .. } = &*callable else { return None };
+        let debug = debug::DebugUnit(unit.clone());
+        let module = &unit.module;
+        let mut found = OpId::INVALID;
+        let mut stack: Vec<OpId> = vec![*func];
+        while let Some(at) = stack.pop() {
+            for &region in &module.op(at).regions {
+                for &block in &module.region(region).blocks {
+                    for o in module.block_ops(block) {
+                        if !found.is_valid() && debug.source_position(o).is_some_and(|(l, c, _)| (l, c) == (site.line, site.col)) {
+                            found = o;
+                        }
+                        stack.push(o);
+                    }
+                }
+            }
+        }
+        let op = if found.is_valid() { found } else { *func };
+        Some(backtrace::TraceFrame::at(site.function.clone(), debug, op, *func))
     }
 
     /// A heap function called by the interpreter: the heap's own method, no libffi marshaling in between (what the C entry does for native callers).
@@ -1649,18 +1694,24 @@ fn compile_front(src: &str, name: &str) -> Result<(Arc<Context>, Module), String
     }
     // the VM runs on the machine it is on
     converted.module.target = dark_lang_features::target::TargetSpec::host(true);
+    standard_checks(&ctx, &mut converted.module)?;
+    Ok((ctx, converted.module))
+}
+
+/// The standard pipeline on a module (the checks and the first clean-up).
+fn standard_checks(ctx: &Arc<Context>, module: &mut Module) -> Result<(), String> {
+    let capture = StringConsumer::new();
+    let consumer: Arc<dyn Consumer> = capture.clone();
+    let codes = dark_lang_diagnostics::code_registry();
     let mut registry = PassRegistry::new();
     register_standard(&mut registry);
     let pipeline = Pipeline::parse(&STANDARD.to_owned(), &registry).map_err(|e| format!("{e}"))?;
     let mut manager = PassManager::new();
     manager.set_pipeline(pipeline).keep_going(true);
-    if manager
-        .run(&ctx, &mut converted.module, &consumer, &codes)
-        .is_err()
-    {
+    if manager.run(ctx, module, &consumer, &codes).is_err() {
         return Err(capture.take());
     }
-    Ok((ctx, converted.module))
+    Ok(())
 }
 
 /// Lowers a checked module for the VM, in place.
@@ -2120,6 +2171,38 @@ mod tests {
         assert_eq!(vm.inner.heap.accounting(), heap::Accounting::Full);
         vm.set_accounting(heap::Accounting::Counters);
         assert_eq!(vm.inner.heap.accounting(), heap::Accounting::Full, "checking needs it");
+    }
+
+    #[test]
+    fn a_stack_trace_points_at_the_front_ends_source_and_not_at_ir_text() {
+        use crate::parser::ir::{loc::Loc, source::SourceRegistry};
+        use dark_lang_common::{lexer::{source_manager::SourceManager, token_buffer::TokenIndex}, value_store::SharedValueStores};
+        use dark_lang_diagnostics::consumer::{Consumer, StringConsumer};
+        // the IR a front end made for `fn half(a, b) { a / b }`, and the tokens it lexed that from
+        const SOURCE: &str = "fn half(a, b) {\n    a / b\n}\n";
+        let mut c = crate::testing::convert::run("func.func @half(%a: i64, %b: i64) -> i64 {\n %r = arith.divsi %a, %b : i64\n func.return %r : i64\n}");
+        assert!(!c.has_error, "{}", c.diagnostics);
+        let capture = StringConsumer::new();
+        let consumer: Arc<dyn Consumer> = capture.clone();
+        let buf = crate::lexer::lex::lex(Arc::new(SharedValueStores::new()), Arc::new(SourceManager::from_string("main.fe", SOURCE.to_owned())), consumer, dark_lang_diagnostics::code_registry());
+        let text = |i: usize| buf.get_token_text(TokenIndex::new(i as i32)).into_owned();
+        let divide = (0..buf.size()).find(|&i| text(i) == "/").expect("the slash");
+        let source = c.ctx.extension::<SourceRegistry>().add(Arc::new(buf));
+        let location = c.module.add_location(Loc::Source { source, first: divide as u32 - 1, last: divide as u32 + 1 });
+        let ops: Vec<OpId> = c.module.ops.iter().map(|(id, _)| id).collect();
+        for op in ops {
+            if c.module.get_string(c.module.op(op).name) == "arith.divsi" {
+                c.module.op_mut(op).loc = location;
+            }
+        }
+        let vm = Vm::new();
+        vm.add_module(c.ctx, c.module, "half.dil").unwrap();
+        let error = vm.call_traced("half", &[Value::Int(1), Value::Int(0)]).unwrap_err();
+        let shown = error.render();
+        // the file and the line of the language the user wrote, with that line, and the run `a / b` marked: nothing of the IR text
+        assert!(shown.contains("main.fe:2"), "{shown}");
+        assert!(shown.contains("a / b") && !shown.contains("arith.divsi"), "{shown}");
+        assert!(!shown.contains("half.dil"), "{shown}");
     }
 
     const CHECKED: &str = "func.func private @malloc(index) -> ptr\nfunc.func private @calloc(index, index) -> ptr\nfunc.func private @free(ptr)\nfunc.func private @realloc(ptr, index) -> ptr\nfunc.func private @memcpy(ptr, ptr, index)\nfunc.func private @fill(ptr)\n\

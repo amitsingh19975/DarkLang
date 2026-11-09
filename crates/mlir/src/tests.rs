@@ -1809,7 +1809,11 @@ fn native_code_is_checked_against_the_heaps_blocks() {
     // (the code stopped does not get to free what it made: that block stays, and is in the report if the VM is dropped with leak reports on)
     let error = native.call("past_the_end", &[]).unwrap_err();
     assert!(error.contains("write of 8 bytes") && error.contains("after the end of the 16-byte block"), "{error}");
-    assert!(error.contains("(native, +"), "a native frame is shown:\n{error}");
+    assert!(!error.contains("native, +"), "no machine frames:\n{error}");
+    // the trace points at the access, in the source
+    let traced = native.vm.call_traced("past_the_end", &[]).unwrap_err().render();
+    assert!(traced.contains("@past_the_end") && traced.contains("ptr.store"), "{traced}");
+    assert!(!traced.contains("dark_lang"), "{traced}");
     // one asked about is asked about bytes nobody wrote
     let error = native.call("unwritten_of_a_size_that_is_not_known", &[16]).unwrap_err();
     assert!(error.contains("read of uninitialized memory"), "{error}");

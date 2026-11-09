@@ -20,6 +20,17 @@ use dark_lang_diagnostics::{
     basic::DiagnosticBuilderContext, converter::LocationConverter, span::Span,
 };
 
+/// Where a run of tokens is written, for a stack trace: the file, the line (0 based) with its text, and the column and width of the run on it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourcePosition {
+    pub file: String,
+    pub line: usize,
+    pub col: usize,
+    pub len: usize,
+    /// The text of the line.
+    pub text: String,
+}
+
 /// A token buffer that can show a run of its tokens.
 pub trait TokenSource: Send + Sync {
     /// The name to show for it (a file name).
@@ -30,11 +41,17 @@ pub trait TokenSource: Send + Sync {
 
     /// The text of tokens `first..=last`, as written (a variable's name).
     fn text(&self, first: u32, last: u32) -> String;
+
+    /// Where tokens `first..=last` are written: what a stack trace shows of an op the front end made. `None` for a source that cannot say.
+    fn position(&self, _first: u32, _last: u32) -> Option<SourcePosition> {
+        None
+    }
 }
 
 impl<K: TokenKind + Send + Sync> TokenSource for TokenizedBuffer<K> {
     fn name(&self) -> String {
-        "<source>".to_owned()
+        // the name the front end gave the source it lexed (a path)
+        self.source().id().to_owned()
     }
 
     fn span(&self, first: u32, last: u32, cx: &mut dyn DiagnosticBuilderContext) -> Option<Span> {
@@ -53,6 +70,24 @@ impl<K: TokenKind + Send + Sync> TokenSource for TokenizedBuffer<K> {
             }
         }
         Some(marker)
+    }
+
+    fn position(&self, first: u32, last: u32) -> Option<SourcePosition> {
+        let (a, b) = (TokenIndex::new(first as i32), TokenIndex::new(last.max(first).min(self.size().saturating_sub(1) as u32) as i32));
+        if a.value() as usize >= self.size() {
+            return None;
+        }
+        let line = usize::try_from(self.get_line_number_from_token_index(a)).ok()?;
+        let col = usize::try_from(self.get_column_number(a)).ok()?.saturating_sub(1);
+        let text = self.source().as_str().lines().nth(line)?.to_owned();
+        // the whole run when it is on one line, else the first token
+        let len = if self.get_line_number_from_token_index(b) == self.get_line_number_from_token_index(a) {
+            let end = self.get_token_offset(b) as usize + self.get_token_text(b).chars().count();
+            end.saturating_sub(self.get_token_offset(a) as usize)
+        } else {
+            self.get_token_text(a).chars().count()
+        };
+        Some(SourcePosition { file: self.name(), line, col, len: len.max(1), text })
     }
 
     fn text(&self, first: u32, last: u32) -> String {

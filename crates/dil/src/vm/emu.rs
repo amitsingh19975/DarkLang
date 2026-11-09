@@ -106,6 +106,11 @@ pub fn signature(name: &str) -> Option<(Vec<HelperType>, HelperType)> {
         "printI128" => return Some((vec![I128], Void)),
         // (address of the words, width in bits): a signed integer of any width
         "printWide" => return Some((vec![Ptr, I64], Void)),
+        // what the memory checks of the code the JIT builds call (the VM defines them, as it does the heap; see `passes::check_access`)
+        "__internal_dark_check" => return Some((vec![Ptr, I64, I64, I64], Void)),
+        "__internal_dark_index" => return Some((vec![I64, I64, I64, I64], Void)),
+        "__internal_dark_escape" => return Some((vec![Ptr], Void)),
+        "__internal_dark_bounds" => return Some((vec![Ptr, Ptr, I64, I64, I64], Void)),
         _ => {}
     }
     let rest = name.strip_prefix("__dark_")?;

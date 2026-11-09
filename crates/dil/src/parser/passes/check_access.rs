@@ -57,7 +57,7 @@ pub const BOUNDS: &str = "__internal_dark_bounds";
 pub fn declarations() -> String {
     // (a name that starts with `__` is written in quotes)
     format!(
-        "func.func private @\"{CHECK}\"(ptr, i64, i64)\nfunc.func private @\"{INDEX}\"(index, index, index)\nfunc.func private @\"{ESCAPE}\"(ptr)\nfunc.func private @\"{BOUNDS}\"(ptr, ptr, i64, i64)\n"
+        "func.func private @\"{CHECK}\"(ptr, i64, i64, i64)\nfunc.func private @\"{INDEX}\"(index, index, index, i64)\nfunc.func private @\"{ESCAPE}\"(ptr)\nfunc.func private @\"{BOUNDS}\"(ptr, ptr, i64, i64, i64)\n"
     )
 }
 
@@ -430,6 +430,41 @@ fn symbol(rw: &mut Rw<'_, '_>, name: &str) -> crate::parser::ir::ids::AttrId {
     rw.ctx().intern_attr(AttrValue::SymbolRef(smallvec![callee], TokenSpanIndex::INVALID))
 }
 
+/// The number the runtime knows the place of `op` by (the function it is in, and where its name is written in the IR text), as the last operand of a check:
+/// when the check refuses, the runtime says where.
+fn site_before(rw: &mut Rw<'_, '_>, op: OpId) -> ValueId {
+    let (function, line, col) = {
+        let module = rw.module();
+        let mut func = OpId::INVALID;
+        let mut at = module.op(op).parent;
+        while at.is_valid() {
+            let region = module.block(at).parent;
+            let owner = module.region(region).parent;
+            if !owner.is_valid() {
+                break;
+            }
+            if module.get_string(module.op(owner).name) == "func.func" {
+                func = owner;
+                break;
+            }
+            at = module.op(owner).parent;
+        }
+        let function = if func.is_valid() { module.get_ident(module.op(func).sym_name).to_owned() } else { String::new() };
+        let span = module.op(op).name_span;
+        let position = span.is_valid().then(|| module.get_token_span(span)).filter(|s| s.is_valid()).and_then(|s| {
+            let first = s.start_index();
+            let line = usize::try_from(module.buf.get_line_number_from_token_index(first)).ok()?;
+            let col = usize::try_from(module.buf.get_column_number(first)).ok()?.saturating_sub(1);
+            Some((line, col))
+        });
+        let (line, col) = position.unwrap_or((usize::MAX, 0));
+        (function, line, col)
+    };
+    let id = crate::vm::heap::register_site(&function, line, col);
+    let i64t = rw.ctx().intern_type(Type::Integer(64));
+    constant_before(rw, op, id as i128, i64t)
+}
+
 fn constant_before(rw: &mut Rw<'_, '_>, anchor: OpId, n: i128, ty: crate::parser::ir::ids::TypeId) -> ValueId {
     let id = rw.module().intern_int(n);
     let inner = rw.ctx().intern_attr(AttrValue::Int(id, TokenSpanIndex::INVALID));
@@ -620,8 +655,9 @@ fn check_pointer(rw: &mut Rw<'_, '_>, op: OpId, write: bool) -> Option<()> {
         let (len, flag) = (constant_before(rw, op, bytes, i64t), constant_before(rw, op, i128::from(write), i64t));
         // the comparison is false: the access is outside the block, and the runtime says by how much, and ends the program
         let sym = symbol(rw, BOUNDS);
+        let site = site_before(rw, op);
         trap_unless(rw, op, ok, |rw, bad| {
-            let call = rw.create_at_end(bad, OpSpec::new("func.call").operands(&[root, address, len, flag]).attr("callee", sym));
+            let call = rw.create_at_end(bad, OpSpec::new("func.call").operands(&[root, address, len, flag, site]).attr("callee", sym));
             rw.editor.copy_name_span(call, op);
         });
         mark(rw, op);
@@ -640,7 +676,8 @@ fn check_pointer(rw: &mut Rw<'_, '_>, op: OpId, write: bool) -> Option<()> {
     let len = constant_before(rw, op, bytes, i64t);
     let flag = constant_before(rw, op, i128::from(write), i64t);
     let sym = symbol(rw, CHECK);
-    let call = rw.create_before(op, OpSpec::new("func.call").operands(&[address, len, flag]).attr("callee", sym));
+    let site = site_before(rw, op);
+    let call = rw.create_before(op, OpSpec::new("func.call").operands(&[address, len, flag, site]).attr("callee", sym));
     // it stands where the access was written, so a report points at it
     rw.editor.copy_name_span(call, op);
     // questions asked later for the same address, that this one covers
@@ -697,9 +734,10 @@ fn check_buffer(rw: &mut Rw<'_, '_>, op: OpId, write: bool) -> Option<()> {
         }
         // a comparison with the size, that LLVM folds when it can show it true; the call, which ends the program, only when it is false
         let which = constant_before(rw, op, k as i128, index_ty);
+        let site = site_before(rw, op);
         let ok = compare(rw, op, "ult", index, size);
         trap_unless(rw, op, ok, |rw, bad| {
-            let call = rw.create_at_end(bad, OpSpec::new("func.call").operands(&[index, size, which]).attr("callee", sym));
+            let call = rw.create_at_end(bad, OpSpec::new("func.call").operands(&[index, size, which, site]).attr("callee", sym));
             rw.editor.copy_name_span(call, op);
         });
     }
@@ -733,7 +771,8 @@ fn check_buffer(rw: &mut Rw<'_, '_>, op: OpId, write: bool) -> Option<()> {
             let len = constant_before(rw, op, bytes as i128, i64t);
             let flag = constant_before(rw, op, i128::from(write), i64t);
             let check = symbol(rw, CHECK);
-            let call = rw.create_before(op, OpSpec::new("func.call").operands(&[address, len, flag]).attr("callee", check));
+            let site = site_before(rw, op);
+            let call = rw.create_before(op, OpSpec::new("func.call").operands(&[address, len, flag, site]).attr("callee", check));
             rw.editor.copy_name_span(call, op);
         }
     }

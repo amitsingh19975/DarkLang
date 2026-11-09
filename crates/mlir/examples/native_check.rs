@@ -7,7 +7,7 @@
 //!
 //! The program is compiled by the JIT with `Policy { check: true, .. }`: before the accesses that the function does not show to be right, the code asks the
 //! runtime whether the memory is the program's (a block that is live, an index inside its shape, bytes that were written). When the answer is no, the native
-//! code is stopped at the access and the call that started it returns `Err` with the report: the message, and the frames of native code under it. The VM
+//! code is stopped at the access and the call that started it returns `Err` with the report: the message, and a stack trace that points at the access in the source. The VM
 //! goes on, and so does the same function with an argument that is right.
 
 use std::sync::Arc;
@@ -41,15 +41,12 @@ fn main() -> Result<(), String> {
     let call = |function: &str, argument: Option<i64>| {
         let arguments: Vec<Value> = argument.map(Value::Int).into_iter().collect();
         let shown = argument.map(|n| n.to_string()).unwrap_or_default();
-        match vm.call(function, &arguments) {
+        match vm.call_traced(function, &arguments) {
             Ok(value) => println!("{function}({shown}) = {value:?}"),
-            // the report: the message first, then the native frames; the first lines are what a person reads
-            Err(report) => {
-                let mut lines = report.lines();
-                println!("{function}({shown}) was stopped: {}", lines.next().unwrap_or(""));
-                for frame in lines.filter(|l| l.contains("(native")).take(2) {
-                    println!("    {}", frame.trim());
-                }
+            // a stack trace as any failure of the VM has: the access, in the source the program was written in
+            Err(error) => {
+                println!("{function}({shown}) was stopped:");
+                println!("{}", error.render());
             }
         }
     };

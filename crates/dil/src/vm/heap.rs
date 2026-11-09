@@ -77,7 +77,36 @@ static GUARD: parking_lot::RwLock<Option<Arc<dyn NativeGuard>>> = parking_lot::R
 
 thread_local! {
     /// The report of the trap that stopped native code on this thread, until the call that was stopped takes it.
-    static TRAPPED: RefCell<Option<String>> = const { RefCell::new(None) };
+    static TRAPPED: RefCell<Option<Trapped>> = const { RefCell::new(None) };
+}
+
+/// A trap: what was wrong, and the check site it was found at.
+pub struct Trapped {
+    pub message: String,
+    pub site: Option<CheckSite>,
+}
+
+/// Where a check of the code the JIT builds stands: the function and the position (line and column, 0 based, in the IR text the JIT was given) of the access
+/// it guards. The check passes its number to the runtime, which finds this again when the check refuses.
+#[derive(Clone, Debug)]
+pub struct CheckSite {
+    pub function: String,
+    pub line: usize,
+    pub col: usize,
+}
+
+static SITES: parking_lot::Mutex<Vec<CheckSite>> = parking_lot::Mutex::new(Vec::new());
+
+/// Makes a number for a check site (what the pass puts in the call).
+pub fn register_site(function: &str, line: usize, col: usize) -> usize {
+    let mut sites = SITES.lock();
+    sites.push(CheckSite { function: function.to_owned(), line, col });
+    sites.len() - 1
+}
+
+/// The check site with this number.
+pub fn check_site(id: i64) -> Option<CheckSite> {
+    SITES.lock().get(usize::try_from(id).ok()?).cloned()
 }
 
 /// Installs the way to stop native code from inside (once; the JIT does it when checks are asked for).
@@ -91,21 +120,24 @@ pub fn native_guard() -> Option<Arc<dyn NativeGuard>> {
 }
 
 /// The report of the trap that stopped the native code this thread ran, if one did (and forgets it).
-pub fn take_trap() -> Option<String> {
+pub fn take_trap() -> Option<Trapped> {
     TRAPPED.with(|t| t.borrow_mut().take())
 }
 
 /// Stops native code at a refused access, with the report: the message with the frames of native code under it. Inside a [`NativeGuard::run`] the call that
 /// started the native code comes back with the report as its error. Anywhere else (a thread native code made) the report goes to stderr and the process ends
 /// (`_exit`: other threads may be in the middle of anything, so nothing runs that could wait for them).
-pub fn trap(message: &str) -> ! {
-    let fault = Fault { message: message.to_owned(), stack: native_stack() };
-    let report = fault.render();
+pub fn trap(message: &str, site: i64) -> ! {
+    let site = check_site(site);
     if let Some(guard) = native_guard().filter(|g| g.active()) {
-        TRAPPED.with(|t| *t.borrow_mut() = Some(report));
+        TRAPPED.with(|t| *t.borrow_mut() = Some(Trapped { message: message.to_owned(), site }));
         guard.abort();
     }
-    eprintln!("{report}");
+    // a thread native code made: no VM call to give the error to
+    match &site {
+        Some(s) => eprintln!("{message}\n  at @{} (line {}, column {})", s.function, s.line + 1, s.col + 1),
+        None => eprintln!("{message}"),
+    }
     // SAFETY: ends the process
     unsafe { libc::_exit(1) }
 }
@@ -193,24 +225,24 @@ impl Heap {
 
     /// The code is stopped: the report, with the machine stack of the access, and the process ends. What native code does when a check refuses: the checks are
     /// calls that do not return when they fail, so the code needs no way to go on after a wrong access, and the report is at the access.
-    pub fn trap(&self, message: &str) -> ! {
-        trap(message)
+    pub fn trap(&self, message: &str, site: i64) -> ! {
+        trap(message, site)
     }
 
     /// `__internal_dark_index(i, size, dim)`, called when the comparison in the code found the index out of bounds.
-    pub fn trap_index(&self, index: i64, size: i64, dim: i64) -> ! {
-        trap(&format!("index {index} is out of bounds for dimension {dim} of size {size}"))
+    pub fn trap_index(&self, index: i64, size: i64, dim: i64, site: i64) -> ! {
+        trap(&format!("index {index} is out of bounds for dimension {dim} of size {size}"), site)
     }
 
     /// `__internal_dark_bounds(block, address, bytes, write)`: the code has shown that the access is outside `block`, a block it made.
-    pub fn trap_bounds(&self, block: usize, address: usize, len: usize, write: bool) -> ! {
-        trap(&self.tracker.bounds_message(block, address, len, write))
+    pub fn trap_bounds(&self, block: usize, address: usize, len: usize, write: bool, site: i64) -> ! {
+        trap(&self.tracker.bounds_message(block, address, len, write), site)
     }
 
     /// `__internal_dark_check(address, bytes, write)`: native code is about to access memory; it ends if the access is refused.
-    pub fn check_or_trap(&self, address: usize, len: usize, write: bool) {
+    pub fn check_or_trap(&self, address: usize, len: usize, write: bool, site: i64) {
         if let Err(message) = self.tracker.check_native(address, len, write) {
-            trap(&message);
+            trap(&message, site);
         }
     }
 
