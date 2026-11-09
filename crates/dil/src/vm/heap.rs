@@ -105,17 +105,42 @@ pub struct CheckSite {
     pub function: String,
     pub line: usize,
     pub col: usize,
+    /// The named parts of the source the access was written from, when the front end tagged it with a capture table (`~table`): a refusal marks them.
+    pub table: Option<std::sync::Arc<CheckTable>>,
+}
+
+/// The places of a capture table, resolved when a check is registered (the code that fails carries only a number).
+#[derive(Debug)]
+pub struct CheckTable {
+    /// The whole expression (`whole`), or where the op is written.
+    pub primary: Option<crate::parser::ir::source::SourcePosition>,
+    /// The other parts, by name.
+    pub parts: Vec<(String, crate::parser::ir::source::SourcePosition)>,
+}
+
+impl CheckTable {
+    /// The report of a refusal with `message`: the parts of the source marked, each with the text in `said` for its name, else a short one of its own.
+    pub fn report(&self, message: &str, said: &[(&str, String)]) -> super::panic::PanicReport {
+        let mut report = super::panic::PanicReport::new(message);
+        report.primary = self.primary.clone();
+        for (name, at) in &self.parts {
+            let text = said.iter().find(|(n, _)| n == name).map(|(_, t)| t.clone()).unwrap_or_else(|| format!("this {name}"));
+            report.labels.push(super::panic::PanicLabel { at: at.clone(), text });
+        }
+        report
+    }
 }
 
 static SITES: parking_lot::Mutex<Vec<CheckSite>> = parking_lot::Mutex::new(Vec::new());
 
 /// Makes a number for a check site (what the pass puts in the call).
-pub fn register_site(function: &str, line: usize, col: usize) -> usize {
+pub fn register_site(function: &str, line: usize, col: usize, table: Option<CheckTable>) -> usize {
     let mut sites = SITES.lock();
     sites.push(CheckSite {
         function: function.to_owned(),
         line,
         col,
+        table: table.map(std::sync::Arc::new),
     });
     sites.len() - 1
 }
@@ -144,13 +169,19 @@ pub fn take_trap() -> Option<Trapped> {
 /// started the native code comes back with the report as its error. Anywhere else (a thread native code made) the report goes to stderr and the process ends
 /// (`_exit`: other threads may be in the middle of anything, so nothing runs that could wait for them).
 pub fn trap(message: &str, site: i64) -> ! {
+    trap_said(message, site, &[])
+}
+
+/// [`trap`], with the text some parts of the source are marked with (`index` is `"this index is 9"`).
+pub fn trap_said(message: &str, site: i64, said: &[(&str, String)]) -> ! {
     let site = check_site(site);
+    let report = site.as_ref().and_then(|s| s.table.as_ref()).map(|t| t.report(message, said));
     if let Some(guard) = native_guard().filter(|g| g.active()) {
         TRAPPED.with(|t| {
             *t.borrow_mut() = Some(Trapped {
                 message: message.to_owned(),
                 site,
-                report: None,
+                report,
             })
         });
         guard.abort();
@@ -258,10 +289,7 @@ impl Heap {
 
     /// `__internal_dark_index(i, size, dim)`, called when the comparison in the code found the index out of bounds.
     pub fn trap_index(&self, index: i64, size: i64, dim: i64, site: i64) -> ! {
-        trap(
-            &format!("index {index} is out of bounds for dimension {dim} of size {size}"),
-            site,
-        )
+        trap_index(index, size, dim, site)
     }
 
     /// `__internal_dark_bounds(block, address, bytes, write)`: the code has shown that the access is outside `block`, a block it made.
@@ -695,13 +723,7 @@ pub unsafe extern "C" fn native_check(address: usize, bytes: usize, write: usize
 
 /// `__internal_dark_index(index, size, dim, site)`.
 pub unsafe extern "C" fn native_index(index: usize, size: usize, dim: usize, site: usize) {
-    trap(
-        &format!(
-            "index {} is out of bounds for dimension {} of size {}",
-            index as i64, dim as i64, size as i64
-        ),
-        site as i64,
-    )
+    trap_index(index as i64, size as i64, dim as i64, site as i64)
 }
 
 /// `__internal_dark_escape(address)`.
@@ -792,4 +814,13 @@ impl Heap {
         }
         text
     }
+}
+
+/// An index of a `memref` found out of bounds: the message, and the parts of the source marked (the index with its value, the array with its size).
+pub fn trap_index(index: i64, size: i64, dim: i64, site: i64) -> ! {
+    trap_said(
+        &format!("index {index} is out of bounds for dimension {dim} of size {size}"),
+        site,
+        &[("index", format!("this index is {index}")), ("array", format!("has {size} elements"))],
+    )
 }

@@ -3328,3 +3328,30 @@ fn a_panic_in_native_code_ends_the_call_with_the_same_report_the_vm_gives() {
     let error = vm.call_traced("never", &[Value::Float(1.5), Value::Int(1), Value::Int(0xff)]).unwrap_err();
     assert_eq!(error.message, "x=1.5 b=true s=-1 u=255");
 }
+
+#[test]
+fn a_refused_access_marks_the_parts_of_the_source_its_capture_table_names() {
+    use dark_lang_dil::vm::Value;
+    let dir = std::env::temp_dir().join(format!("dark-check-marks-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("game.dk");
+    std::fs::write(&file, "fn update():\n  board[row + 1] = piece\n").unwrap();
+    let file = file.display().to_string();
+    let source = format!(
+        "~w = [ whole = loc(\"{file}\":2:3 to 2:25), array = loc(\"{file}\":2:3 to 2:8), index = loc(\"{file}\":2:9 to 2:16) ]\n\
+         func.func @update(%i: index) -> i32 {{\n\
+           %m = memref.alloc() : memref<4xi32>\n\
+           %v = arith.constant 9 : i32\n\
+           memref.store %v, %m[%i] : memref<4xi32> ~w\n\
+           memref.dealloc %m : memref<4xi32>\n\
+           func.return %v : i32\n\
+         }}"
+    );
+    let native = Checked::new(&source, &["update"]);
+    assert_eq!(native.call("update", &[3]), Ok(Value::Int(9)));
+    let error = native.vm.call_traced("update", &[Value::Int(9)]).unwrap_err();
+    let report = error.report.as_ref().expect("a report");
+    assert_eq!(report.labels.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["has 4 elements", "this index is 9"]);
+    let text = error.render();
+    assert!(text.contains("index 9 is out of bounds") && text.contains("board[row + 1] = piece") && text.contains("this index is 9"), "{text}");
+}

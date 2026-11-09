@@ -876,9 +876,29 @@ fn site_before(rw: &mut Rw<'_, '_>, op: OpId) -> ValueId {
 /// [`site_before`] for the place of `op`, with the constant made before `anchor` (a check that is not where its access is, as a hoisted one).
 fn site_for(rw: &mut Rw<'_, '_>, anchor: OpId, op: OpId) -> ValueId {
     let (function, line, col) = crate::parser::ir::source::op_place(rw.module(), op);
-    let id = crate::vm::heap::register_site(&function, line, col);
+    // the parts of the source the access was written from, if the front end named them: a refusal marks them
+    let table = check_table(rw, op);
+    let id = crate::vm::heap::register_site(&function, line, col, table);
     let i64t = rw.ctx().intern_type(Type::Integer(64));
     constant_before(rw, anchor, id as i128, i64t)
+}
+
+/// The places of the capture table `op` is tagged with, resolved now (the failing code carries only a number).
+fn check_table(rw: &Rw<'_, '_>, op: OpId) -> Option<crate::vm::heap::CheckTable> {
+    let (module, ctx) = (rw.module(), rw.ctx());
+    let loc = module.op(op).loc;
+    let table = module.captures_of(loc)?;
+    let mut parts = Vec::new();
+    let mut primary = None;
+    for (name, at) in &table.entries {
+        let Some(place) = crate::parser::ir::source::position_of(ctx, module, *at) else { continue };
+        match module.get_ident(*name) {
+            "whole" => primary = Some(place),
+            other => parts.push((other.to_owned(), place)),
+        }
+    }
+    primary.is_some().then_some(()).or_else(|| (!parts.is_empty()).then_some(()))?;
+    Some(crate::vm::heap::CheckTable { primary, parts })
 }
 
 fn constant_before(

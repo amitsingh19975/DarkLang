@@ -101,7 +101,7 @@ pub(super) fn convert(ctx: &Context, module: &Module, op: OpId, emit: &mut crate
         .collect();
     let (function, line, col) = crate::parser::ir::source::op_place(module, op);
     let primary = module.capture_span(data.loc, "whole").and_then(|l| crate::parser::ir::source::position_of(ctx, module, l)).or_else(|| crate::parser::ir::source::position_of(ctx, module, data.loc));
-    let site = register_panic(PanicSite { msg, primary, labels, captures, kinds, place: crate::vm::heap::CheckSite { function, line, col } });
+    let site = register_panic(PanicSite { msg, primary, labels, captures, kinds, place: crate::vm::heap::CheckSite { function, line, col, table: None } });
 
     for word in words {
         emit.op("func.call", &[word], &[], vec![("callee", MlirAttr::Symbol("__internal_dark_panic_arg".to_owned()))]);
