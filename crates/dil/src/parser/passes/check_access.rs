@@ -57,7 +57,7 @@ pub const BOUNDS: &str = "__internal_dark_bounds";
 pub fn declarations() -> String {
     // (a name that starts with `__` is written in quotes)
     format!(
-        "func.func private @\"{CHECK}\"(ptr, i64, i64, i64)\nfunc.func private @\"{INDEX}\"(index, index, index, i64)\nfunc.func private @\"{ESCAPE}\"(ptr)\nfunc.func private @\"{BOUNDS}\"(ptr, ptr, i64, i64, i64)\n"
+        "func.func private @\"{CHECK}\"(ptr, i64, i64, i64)\nfunc.func private @\"{INDEX}\"(index, index, index, i64) attributes {{passthrough = [\"noreturn\", \"cold\", \"nounwind\"]}}\nfunc.func private @\"{ESCAPE}\"(ptr)\nfunc.func private @\"{BOUNDS}\"(ptr, ptr, i64, i64, i64) attributes {{passthrough = [\"noreturn\", \"cold\", \"nounwind\"]}}\n"
     )
 }
 
