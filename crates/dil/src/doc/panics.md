@@ -30,6 +30,21 @@ text comes out of each. A front end builds templates in memory (`Template::new()
 Anything richer than these (a `Debug` of a struct, a language's own format syntax) is the front end's: it computes the text in the block that fails, and
 passes it as a `str`.
 
+## Messages for a language's own types
+
+The IR formats the types it owns (integers, floats, `i1`, pointers, strings given as a pointer and a length) and nothing else: a language's `Point`, enum, `Option`
+or generic is not something it can know. The front end formats those itself, in the block that fails, and passes the result as a string:
+
+```text
+^fail:
+  %text, %len = func.call @point_to_text(%p) : (!Point) -> (ptr, index)     // the language's own code, run only here
+  cf.panic f"bad point {(%text, %len):str}" ~site
+```
+
+This costs nothing on the path that does not fail, needs no support from the IR, and keeps every language free to print its types its own way. If a need
+for the runtime itself to print arbitrary values appears (the debugger's `print`, leak reports that name a type), the way to go is runtime type information
+the front end emits as static data, in the style of Jai's `Type_Info` and `Any`; it is not built.
+
 ## Capture tables
 
 ```text
