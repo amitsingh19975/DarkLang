@@ -154,6 +154,17 @@ impl crate::parser::verify::DialectVerify for FuncDialect {
             if cx.module().get_string(cx.module().op(op).name) == "func.call" {
                 self.check_callee_kept(cx, op);
             }
+            // the panic strategy of a function: `abort` (a panic ends the call) is the only one there is
+            if let Some(strategy) = self.panic_strategy(cx, op) {
+                if strategy != "abort" {
+                    crate::parser::verify::report_diag(
+                        cx,
+                        op,
+                        crate::parser::verify::Severity::Error,
+                        dark_lang_diagnostics::errors::diganostic_error::UnknownPanicStrategy::diag(&strategy),
+                    );
+                }
+            }
             if let Some(dict) = target_attribute(cx.module(), cx.ctx(), op) {
                 if let Err(error) = answer_dict(cx.module(), cx.ctx(), dict, &cx.module().target) {
                     report_query_error(cx, op, error);
@@ -164,6 +175,23 @@ impl crate::parser::verify::DialectVerify for FuncDialect {
 }
 
 impl FuncDialect {
+    /// What a function's `panic` attribute says, if it has one.
+    fn panic_strategy(&self, cx: &crate::parser::verify::VerifyCx<'_>, op: crate::parser::ir::ids::OpId) -> Option<String> {
+        use crate::parser::ir::attr::AttrValue;
+        let (module, ctx) = (cx.module(), cx.ctx());
+        if module.get_string(module.op(op).name) != "func.func" {
+            return None;
+        }
+        let Some(AttrValue::Dict(items, _)) = ctx.get_attr(module.op(op).attrs) else { return None };
+        let key = module.attr_key("panic");
+        let (_, value) = items.iter().find(|(k, _)| *k == key)?;
+        match ctx.get_attr(*value)? {
+            AttrValue::Str(s, _) => Some(module.get_string(*s).to_owned()),
+            AttrValue::Id(i, _) => Some(module.get_ident(*i).to_owned()),
+            other => Some(format!("{other:?}")),
+        }
+    }
+
     fn check_callee_kept(
         &self,
         cx: &crate::parser::verify::VerifyCx<'_>,

@@ -747,6 +747,10 @@ pub mod diganostic_error {
             , help: ["the dialect of the op converts it (" code("mlir_convert") ") into ops MLIR has, and could not for this one"]
             , class: User
         };
+        UnknownPanicStrategy("E195", found: &str) {
+            msg: ["unknown panic strategy " val(found)]
+            , help: ["a function's " code("panic") " attribute is " code("\"abort\"") ": a panic ends the call, and nothing runs on the way out (what it allocated is reported as left by the stop)\nunwinding, and " code("cf.defer") " blocks that run on a panic, are not built yet"]
+        };
         BadFormatString("E194", why: &str) {
             msg: ["format string: " val(why)]
             , help: ["a value is " code("{%x}") " (or " code("{%x:u}") ", " code("{%x:x}") ", " code("{%x:b}") ", " code("{%x:o}") ", " code("{%x:e}") "), a string " code("{(%ptr, %len):str}") ", a part of the source " code("{name:src}") "\na brace in the text is written twice"]

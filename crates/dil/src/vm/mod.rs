@@ -3126,6 +3126,13 @@ mod tests {
     }
 
     #[test]
+    fn the_only_panic_strategy_is_abort() {
+        Vm::new().add_source("func.func @f() attributes {panic = \"abort\"} {\n func.return\n}").unwrap();
+        let error = Vm::new().add_source("func.func @f() attributes {panic = \"unwind\"} {\n func.return\n}").unwrap_err();
+        assert!(error.contains("E195") && error.contains("unknown panic strategy"), "{error}");
+    }
+
+    #[test]
     fn a_recursion_is_one_frame_in_a_stack_trace_until_something_changes() {
         let vm = Vm::new();
         vm.add_source(

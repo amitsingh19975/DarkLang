@@ -79,6 +79,25 @@ index 9 is out of bounds for size 4 (row + 1)
 
 `--panic full` (the default) is the report with the source it marks, then the stack. A line says how many bytes the call left allocated.
 
+## Panic strategy
+
+A panic **ends the call and nothing runs on the way out**: no destructor, no drop, no deferred block. This is `panic = "abort"` for the call (the host gets
+`Err` and goes on; only the call is stopped, not the process). It is the only strategy there is, and a function can say so with `attributes {panic = "abort"}`;
+any other value is `E195`, so a later `unwind` can be opt-in per function without changing a program that exists today.
+
+Why not unwind: with destructors at the last use, what needs cleaning at a call is the set of owners still owned there, which differs at every call, so unwinding
+would need a cleanup table for each call site (the ownership pass computes the set), and the JIT would spill owners before calls so that the runtime could find
+them. What a panic leaves allocated is reported once and apart from the program's own leaks (see above).
+
+A language with `defer` has two ways to get cleanup that do not need unwinding:
+
+* **On normal exits** the front end copies the deferred code to every exit of the scope (each `return`, `break`, the end): ordinary blocks.
+* **On a panic too**, a runtime *defer stack* (not built yet): `cf.defer @thunk(%a, %b)` pushes a record (the thunk and the values it captures, moved into
+  it, so the ownership pass adds no drop for them), `cf.run_defer` pops and runs the top one when the scope ends, `cf.drop_defer` pops without running. When a
+  call panics the runtime runs the records pushed since the catching call began, last first, on top of the panicking stack, then stops the call; a thunk that
+  panics during that aborts the process. A static check keeps the pushes and pops balanced on every path. Only what the language defers runs, nothing else,
+  and a program without `cf.defer` pays nothing.
+
 ## The memory checks
 
 An access tagged with a table that is refused (an index out of bounds, a use after free, a read of bytes never written) is reported with the same marks: the
