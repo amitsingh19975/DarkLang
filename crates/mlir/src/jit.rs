@@ -34,7 +34,12 @@ pub fn lower(context: &Context, module: &mut Module) -> Result<(), String> {
     // SAFETY: the function returns a new pass, which the pass manager takes
     manager.add_pass(unsafe { pass::Pass::from_raw(mlir_sys::mlirCreateSCFSCFForallToParallelLoop()) });
     #[cfg(dark_omp)]
-    manager.add_pass(pass::conversion::create_scf_to_open_mp());
+    {
+        manager.add_pass(pass::conversion::create_scf_to_open_mp());
+        // the conversion puts the body of an `omp` loop in a `memref.alloca_scope`, which may not have several blocks, as it gets when the loops inside it
+        // become branches: canonicalizing takes the scope away (the `omp` region is one already)
+        manager.add_pass(pass::transform::create_canonicalizer());
+    }
     manager.add_pass(pass::conversion::create_scf_to_control_flow());
     manager.add_pass(pass::conversion::create_vector_to_llvm());
     #[cfg(dark_omp)]

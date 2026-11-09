@@ -3392,6 +3392,28 @@ mod tests {
     }
 
     #[test]
+    fn parallel_loops_nest_and_hold_other_loops() {
+        let vm = Vm::new();
+        vm.set_leak_report(false);
+        vm.add_source(
+            // a parallel loop inside a parallel loop, each cell written by one iteration of the inner one
+            "func.func @nested(%n: index) -> i64 {\n %eight = arith.constant 8 : index\n %cells = arith.muli %n, %n : index\n %bytes = arith.muli %cells, %eight : index\n %out = ptr.alloca %bytes\n %zero = arith.constant 0 : index\n %one = arith.constant 1 : index\n %hundred = arith.constant 100 : i64\n \
+             scf.parallel (%i) = (%zero) to (%n) step (%one) {\n scf.parallel (%j) = (%zero) to (%n) step (%one) {\n %row = arith.muli %i, %n : index\n %cell = arith.addi %row, %j : index\n %at = ptr.offset %out, %cell : i64\n %a = arith.index_cast %i : index to i64\n %b = arith.index_cast %j : index to i64\n %t = arith.muli %a, %hundred : i64\n %v = arith.addi %t, %b : i64\n ptr.store %v, %at : i64\n scf.reduce()\n }\n scf.reduce()\n }\n \
+             %k = arith.constant 5 : index\n %rk = arith.muli %k, %n : index\n %ck = arith.addi %rk, %k : index\n %p = ptr.offset %out, %ck : i64\n %r = ptr.load %p : i64\n func.return %r : i64\n}\n\
+             func.func @rows(%n: index, %m: index) -> i64 {\n %zero = arith.constant 0 : index\n %one = arith.constant 1 : index\n %start = arith.constant 0 : i64\n \
+             %total = scf.parallel (%i) = (%zero) to (%n) step (%one) init (%start) -> i64 {\n %row = scf.for %j = %zero to %m step %one iter_args(%acc = %start) -> (i64) {\n %a = arith.index_cast %i : index to i64\n %b = arith.index_cast %j : index to i64\n %p = arith.muli %a, %b : i64\n %s = arith.addi %acc, %p : i64\n scf.yield %s : i64\n }\n scf.reduce(%row : i64) {\n ^bb0(%x: i64, %y: i64):\n %z = arith.addi %x, %y : i64\n scf.reduce.return %z : i64\n }\n }\n func.return %total : i64\n}\n\
+             func.func @inner_reduce(%n: index) -> i64 {\n %zero = arith.constant 0 : index\n %one = arith.constant 1 : index\n %start = arith.constant 0 : i64\n \
+             %total = scf.parallel (%i) = (%zero) to (%n) step (%one) init (%start) -> i64 {\n %inner = scf.parallel (%j) = (%zero) to (%n) step (%one) init (%start) -> i64 {\n %v = arith.index_cast %j : index to i64\n scf.reduce(%v : i64) {\n ^bb0(%a: i64, %b: i64):\n %s = arith.addi %a, %b : i64\n scf.reduce.return %s : i64\n }\n }\n scf.reduce(%inner : i64) {\n ^bb0(%x: i64, %y: i64):\n %z = arith.addi %x, %y : i64\n scf.reduce.return %z : i64\n }\n }\n func.return %total : i64\n}",
+        )
+        .unwrap();
+        assert_eq!(vm.call("nested", &[Value::Int(20)]), Ok(Value::Int(505)));
+        // sum over i < n of (sum over j < m of i·j) = (n(n-1)/2)(m(m-1)/2)
+        assert_eq!(vm.call("rows", &[Value::Int(30), Value::Int(40)]), Ok(Value::Int(435 * 780)));
+        // n copies of 0 + … + (n - 1)
+        assert_eq!(vm.call("inner_reduce", &[Value::Int(50)]), Ok(Value::Int(50 * 1225)));
+    }
+
+    #[test]
     fn the_only_panic_strategy_is_abort() {
         Vm::new()
             .add_source("func.func @f() attributes {panic = \"abort\"} {\n func.return\n}")

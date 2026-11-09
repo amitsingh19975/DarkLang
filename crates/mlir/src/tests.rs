@@ -3872,3 +3872,52 @@ fn a_parallel_loop_in_native_code_runs_on_several_threads() {
     }
     assert_eq!(vm.call("grid", &[Value::Int(37)]), Ok(Value::Int(3636)));
 }
+
+#[test]
+fn parallel_loops_nest_natively_and_agree_with_the_vm() {
+    use crate::tier::{Policy, Tiering};
+    use dark_lang_common::runtime::Runtime;
+    use dark_lang_dil::vm::{Value, Vm};
+    let source = "func.func @nested(%n: index) -> i64 {\n %eight = arith.constant 8 : index\n %cells = arith.muli %n, %n : index\n %bytes = arith.muli %cells, %eight : index\n %out = ptr.alloca %bytes\n %zero = arith.constant 0 : index\n %one = arith.constant 1 : index\n %hundred = arith.constant 100 : i64\n \
+        scf.parallel (%i) = (%zero) to (%n) step (%one) {\n scf.parallel (%j) = (%zero) to (%n) step (%one) {\n %row = arith.muli %i, %n : index\n %cell = arith.addi %row, %j : index\n %at = ptr.offset %out, %cell : i64\n %a = arith.index_cast %i : index to i64\n %b = arith.index_cast %j : index to i64\n %t = arith.muli %a, %hundred : i64\n %v = arith.addi %t, %b : i64\n ptr.store %v, %at : i64\n scf.reduce()\n }\n scf.reduce()\n }\n \
+        %k = arith.constant 5 : index\n %rk = arith.muli %k, %n : index\n %ck = arith.addi %rk, %k : index\n %p = ptr.offset %out, %ck : i64\n %r = ptr.load %p : i64\n func.return %r : i64\n}\n\
+        func.func @rows(%n: index, %m: index) -> i64 {\n %zero = arith.constant 0 : index\n %one = arith.constant 1 : index\n %start = arith.constant 0 : i64\n \
+        %total = scf.parallel (%i) = (%zero) to (%n) step (%one) init (%start) -> i64 {\n %row = scf.for %j = %zero to %m step %one iter_args(%acc = %start) -> (i64) {\n %a = arith.index_cast %i : index to i64\n %b = arith.index_cast %j : index to i64\n %p = arith.muli %a, %b : i64\n %s = arith.addi %acc, %p : i64\n scf.yield %s : i64\n }\n scf.reduce(%row : i64) {\n ^bb0(%x: i64, %y: i64):\n %z = arith.addi %x, %y : i64\n scf.reduce.return %z : i64\n }\n }\n func.return %total : i64\n}\n\
+        func.func @inner_reduce(%n: index) -> i64 {\n %zero = arith.constant 0 : index\n %one = arith.constant 1 : index\n %start = arith.constant 0 : i64\n \
+        %total = scf.parallel (%i) = (%zero) to (%n) step (%one) init (%start) -> i64 {\n %inner = scf.parallel (%j) = (%zero) to (%n) step (%one) init (%start) -> i64 {\n %v = arith.index_cast %j : index to i64\n scf.reduce(%v : i64) {\n ^bb0(%a: i64, %b: i64):\n %s = arith.addi %a, %b : i64\n scf.reduce.return %s : i64\n }\n }\n scf.reduce(%inner : i64) {\n ^bb0(%x: i64, %y: i64):\n %z = arith.addi %x, %y : i64\n scf.reduce.return %z : i64\n }\n }\n func.return %total : i64\n}";
+    let runtime = Arc::new(Runtime::new());
+    let vm = Vm::with_runtime(runtime.clone());
+    vm.add_source(source).unwrap();
+    // what the VM says, before anything is native
+    let want_nested = vm.call("nested", &[Value::Int(20)]);
+    let want_rows = vm.call("rows", &[Value::Int(30), Value::Int(40)]);
+    let want_inner = vm.call("inner_reduce", &[Value::Int(50)]);
+    assert_eq!(want_nested, Ok(Value::Int(505)));
+    let tiering = Arc::new(
+        Tiering::start(
+            runtime,
+            source,
+            Policy {
+                threshold: 1,
+                level: 0,
+                check: false,
+            },
+        )
+        .unwrap(),
+    );
+    for (_, id) in tiering.functions().to_vec() {
+        tiering.request(id);
+    }
+    tiering.wait_idle(std::time::Duration::from_secs(60));
+    let hook = tiering.clone();
+    vm.set_call_hook(move |id| hook.called(id));
+    for f in ["nested", "rows", "inner_reduce"] {
+        assert!(
+            crate::tier::is_native(vm.runtime(), vm.function_id(f).unwrap()),
+            "{f} runs natively"
+        );
+    }
+    assert_eq!(vm.call("nested", &[Value::Int(20)]), want_nested);
+    assert_eq!(vm.call("rows", &[Value::Int(30), Value::Int(40)]), want_rows);
+    assert_eq!(vm.call("inner_reduce", &[Value::Int(50)]), want_inner);
+}
