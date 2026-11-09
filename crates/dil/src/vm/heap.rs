@@ -138,6 +138,22 @@ impl Heap {
         self.tracker.check(address, len, write)
     }
 
+    pub fn check_native(&self, address: usize, len: usize, write: bool) -> Result<(), String> {
+        self.tracker.check_native(address, len, write)
+    }
+
+    /// What native code does before an access (`dark_check`): the address to use, which is `address` when the access is fine, and, when it is refused (kept
+    /// as a fault with the native stack), a scratch buffer that is zeros to read and nobody's to write.
+    pub fn checked_address(&self, address: usize, len: usize, write: bool) -> usize {
+        match self.tracker.check_native(address, len, write) {
+            Ok(()) => address,
+            Err(message) => {
+                self.tracker.record_fault(message, native_stack());
+                self.tracker.scratch(len)
+            }
+        }
+    }
+
     pub fn escape_containing(&self, address: usize) {
         self.tracker.escape_containing(address);
     }

@@ -505,6 +505,10 @@ pub(crate) enum HeapFn {
     Calloc,
     AlignedAlloc,
     PosixMemalign,
+    /// `dark_check(address, bytes, write)`: what the code the JIT builds with memory checking on calls before each load and store (the `check-accesses`
+    /// pass puts the calls in). It answers the address to use. A refusal is kept with the native stack until the native call returns to the VM, where it
+    /// is the error of the call, and the access goes to a scratch buffer.
+    Check,
 }
 
 struct HeapData {
@@ -519,7 +523,13 @@ unsafe extern "C" fn heap_entry(_cif: &libffi::low::ffi_cif, result: &mut u64, a
     let heap = &data.heap;
     *result = match data.which {
         // SAFETY: the program's pointers and length, as `memcpy` says (not the heap's business)
-        HeapFn::Memcpy => unsafe { libc::memcpy(arg(0) as *mut std::ffi::c_void, arg(1) as *const std::ffi::c_void, arg(2)) as u64 },
+        HeapFn::Memcpy => {
+            // native code copied into a block: the bytes are written (the interpreter's own calls are marked where it makes them)
+            if heap.checking() {
+                heap.mark_init(arg(0), arg(2));
+            }
+            unsafe { libc::memcpy(arg(0) as *mut std::ffi::c_void, arg(1) as *const std::ffi::c_void, arg(2)) as u64 }
+        }
         HeapFn::Malloc => heap.malloc(arg(0)) as u64,
         HeapFn::Calloc => heap.calloc(arg(0), arg(1)) as u64,
         HeapFn::AlignedAlloc => heap.aligned_alloc(arg(0), arg(1)) as u64,
@@ -530,6 +540,7 @@ unsafe extern "C" fn heap_entry(_cif: &libffi::low::ffi_cif, result: &mut u64, a
             heap.free(arg(0) as *mut std::ffi::c_void);
             return;
         }
+        HeapFn::Check => heap.checked_address(arg(0), arg(1), arg(2) != 0) as u64,
     };
 }
 
@@ -782,7 +793,8 @@ impl Vm {
         use ffi::Kind;
         use libffi::middle::{Cif, Closure, Type};
         let word = Kind::Int { bits: 64, signed: false };
-        let table: [(&str, HeapFn, Vec<Kind>, Kind); 7] = [
+        let table: [(&str, HeapFn, Vec<Kind>, Kind); 8] = [
+            ("dark_check", HeapFn::Check, vec![Kind::Ptr, word, word], Kind::Ptr),
             ("memcpy", HeapFn::Memcpy, vec![Kind::Ptr, Kind::Ptr, word], Kind::Ptr),
             ("malloc", HeapFn::Malloc, vec![word], Kind::Ptr),
             ("free", HeapFn::Free, vec![Kind::Ptr], Kind::Void),
@@ -882,6 +894,14 @@ impl Vm {
 
     /// Adds `stack_used() -> i64` and `stack_capacity() -> i64` (host functions that report [`stack_stats`] of the thread that calls them), for programs
     /// that check their own stack.
+    /// What native code did that the checks refuse, as the error of the call it was in.
+    fn native_fault(&self) -> Option<String> {
+        let faults = self.inner.heap.tracker().take_faults();
+        let first = faults.first()?;
+        let more = if faults.len() > 1 { format!("\n({} more memory errors in native code)", faults.len() - 1) } else { String::new() };
+        Some(format!("{}{more}", first.render()))
+    }
+
     pub fn add_stack_probes(&self) -> Result<(), String> {
         self.add_host_function("stack_used", |_| Ok(Value::Int(stack_stats().used as i64)))?;
         self.add_host_function("stack_capacity", |_| Ok(Value::Int(stack_stats().capacity as i64)))
@@ -1228,7 +1248,10 @@ impl Vm {
                 // an error in a VM function that the native code called comes back here, where there is a result to put it in
                 match take_error() {
                     Some(error) => Err(error),
-                    None => result,
+                    None => match self.native_fault() {
+                        Some(fault) => Err(fault),
+                        None => result,
+                    },
                 }
             }
         }
@@ -1436,6 +1459,7 @@ impl Vm {
                 heap.free(arg(0)? as *mut std::ffi::c_void);
                 Value::Int(0)
             }
+            HeapFn::Check => Value::Int(heap.checked_address(arg(0)?, arg(1)?, arg(2)? != 0) as i64),
         })
     }
 

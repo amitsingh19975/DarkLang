@@ -51,15 +51,28 @@ impl Compiled {
 
 /// Compiles `src` for the machine it runs on (the JIT is native: no triple to name); the diagnostics are the error.
 pub fn compile(src: &str) -> Result<Compiled, String> {
-    compile_with(src, None)
+    compile_with(src, None, false)
+}
+
+/// [`compile`], and with `check` a call before each `ptr.load` and `ptr.store` that asks the runtime whether the access is to memory the program has (the
+/// `check-accesses` pass; the declaration of what it calls is added after the program's last line, so nothing it wrote moves).
+pub fn compile_checked(src: &str, check: bool) -> Result<Compiled, String> {
+    compile_with(src, None, check)
 }
 
 /// [`compile`] for another machine (a triple), to look at the IR it gets there: JIT code only runs on the machine it is built for.
 pub fn compile_for(src: &str, triple: &str) -> Result<Compiled, String> {
-    compile_with(src, Some(triple))
+    compile_with(src, Some(triple), false)
 }
 
-fn compile_with(src: &str, target: Option<&str>) -> Result<Compiled, String> {
+fn compile_with(src: &str, target: Option<&str>, check: bool) -> Result<Compiled, String> {
+    let declared;
+    let src = if check {
+        declared = format!("{src}\nfunc.func private @{}(ptr, i64, i64) -> ptr\n", dark_lang_dil::parser::passes::check_access::CHECK);
+        declared.as_str()
+    } else {
+        src
+    };
     let capture = StringConsumer::new();
     let consumer: Arc<dyn Consumer> = capture.clone();
     let store = Arc::new(SharedValueStores::new());
@@ -81,7 +94,7 @@ fn compile_with(src: &str, target: Option<&str>) -> Result<Compiled, String> {
 
     let mut registry = PassRegistry::new();
     register_standard(&mut registry);
-    let pipeline = Pipeline::parse(&format!("{STANDARD}, {FOR_MLIR}"), &registry).map_err(|e| format!("{e}"))?;
+    let pipeline = Pipeline::parse(&if check { format!("{STANDARD}, check-accesses, {FOR_MLIR}") } else { format!("{STANDARD}, {FOR_MLIR}") }, &registry).map_err(|e| format!("{e}"))?;
     let mut manager = PassManager::new();
     manager.set_pipeline(pipeline).keep_going(true);
     if manager.run(&ctx, &mut converted.module, &consumer, &codes).is_err() {

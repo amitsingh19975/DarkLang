@@ -94,11 +94,14 @@ pub struct Policy {
     pub threshold: u32,
     /// The optimization level (0 to 3) of the native code.
     pub level: u8,
+    /// Check every load and store of the native code against the heap's blocks (the `check-accesses` pass puts a call before each; the VM
+    /// defines what it calls, `dark_check`, and turns a refusal into the error of the native call): a refusal is the error of the native call it was in.
+    pub check: bool,
 }
 
 impl Default for Policy {
     fn default() -> Self {
-        Policy { threshold: 1000, level: 2 }
+        Policy { threshold: 1000, level: 2, check: false }
     }
 }
 
@@ -239,7 +242,7 @@ impl Tiering {
     /// added to it (more archives, other modules) is visible to the code compiled here.
     pub fn start_with(runtime: Arc<Runtime>, jit: Option<Arc<OrcJit>>, source: &str, policy: Policy) -> Result<Tiering, String> {
         // the program is compiled here once to learn its functions; the worker compiles its own copy
-        let probe = frontend::compile(source)?;
+        let probe = frontend::compile_checked(source, policy.check)?;
         let mut functions = Vec::new();
         let mut forced = Vec::new();
         for op in probe.module.block_ops(probe.module.module_block()) {
@@ -265,7 +268,7 @@ impl Tiering {
             let names: HashMap<FuncId, String> = functions.iter().map(|(n, id)| (*id, n.clone())).collect();
             std::thread::Builder::new()
                 .name("dark-jit".into())
-                .spawn(move || worker(runtime, shared, receiver, jit, source, names, policy.level))
+                .spawn(move || worker(runtime, shared, receiver, jit, source, names, policy.level, policy.check))
                 .map_err(|e| e.to_string())?
         };
         let tiering = Tiering {
@@ -418,7 +421,7 @@ impl Drop for Tiering {
     }
 }
 
-fn worker(runtime: Arc<Runtime>, shared: Arc<Shared>, requests: Receiver<Asked>, jit: Option<Arc<OrcJit>>, source: String, names: HashMap<FuncId, String>, level: u8) {
+fn worker(runtime: Arc<Runtime>, shared: Arc<Shared>, requests: Receiver<Asked>, jit: Option<Arc<OrcJit>>, source: String, names: HashMap<FuncId, String>, level: u8, check: bool) {
     // built when the first request arrives; a failure to build fails every request the same way
     let mut native: Option<Result<Native, String>> = None;
     let mut queue = Queue::default();
@@ -434,7 +437,7 @@ fn worker(runtime: Arc<Runtime>, shared: Arc<Shared>, requests: Receiver<Asked>,
             queue.push(asked.priority, asked.request);
         }
         let Some(request) = queue.pop(&runtime) else { continue };
-        let built = native.get_or_insert_with(|| build_native(jit.clone(), &source, level));
+        let built = native.get_or_insert_with(|| build_native(jit.clone(), &source, level, check));
         let id = match request {
             Request::Func(id) => id,
             Request::Osr(job) => {
@@ -468,8 +471,8 @@ fn worker(runtime: Arc<Runtime>, shared: Arc<Shared>, requests: Receiver<Asked>,
     }
 }
 
-fn build_native(jit: Option<Arc<OrcJit>>, source: &str, level: u8) -> Result<Native, String> {
-    let compiled = frontend::compile(source)?;
+fn build_native(jit: Option<Arc<OrcJit>>, source: &str, level: u8, check: bool) -> Result<Native, String> {
+    let compiled = frontend::compile_checked(source, check)?;
     let orc = match jit {
         Some(shared) => shared,
         None => Arc::new(OrcJit::new()?),

@@ -118,7 +118,8 @@ pub struct Job {
 /// What a run says about the program's memory.
 #[derive(Clone, Copy, Debug)]
 pub struct MemoryMode {
-    /// Check every load and store against the heap's blocks (out of bounds, use after free, uninitialized reads). Interpreter only: native code is not checked.
+    /// Check every load and store against the heap's blocks (out of bounds, use after free; uninitialized reads in the interpreter only). Native code is
+    /// checked too, for its `ptr` accesses (not for a `memref`'s).
     pub check: bool,
     /// Print what was never freed (and the bad frees) when the run ends.
     pub report: bool,
@@ -165,7 +166,7 @@ pub fn run(job: Job) -> Result<(), String> {
     let _ = (ulps, &ignore);
     if mode == Mode::Run {
         #[cfg(feature = "jit")]
-        if tier && !memory.check {
+        if tier {
             return run_tiered(&file, &source, &function, &values, level, memory);
         }
         let _ = tier;
@@ -291,7 +292,7 @@ pub(crate) fn native_prepare(file: &str, source: &str, function: &str, level: u8
     let orc = Arc::new(dark_lang_mlir::orc::OrcJit::new()?);
     // from here on what is compiled carries the file name and its line tables, and is registered with debuggers
     orc.enable_debugger_support(&path)?;
-    let tiering = Arc::new(dark_lang_mlir::tier::Tiering::start_with(runtime, Some(orc), source, dark_lang_mlir::tier::Policy { threshold: 1, level })?);
+    let tiering = Arc::new(dark_lang_mlir::tier::Tiering::start_with(runtime, Some(orc), source, dark_lang_mlir::tier::Policy { threshold: 1, level, check: false })?);
     for (_, id) in tiering.functions().to_vec() {
         tiering.request(id);
     }
@@ -339,7 +340,7 @@ fn run_tiered(file: &str, source: &str, function: &str, args: &[Value], level: u
     memory.apply(&vm);
     host_functions(&vm)?;
     vm.add_source_named(source, file)?;
-    let tiering = Arc::new(dark_lang_mlir::tier::Tiering::start(runtime, source, dark_lang_mlir::tier::Policy { level, ..Default::default() })?);
+    let tiering = Arc::new(dark_lang_mlir::tier::Tiering::start(runtime, source, dark_lang_mlir::tier::Policy { level, check: memory.check, ..Default::default() })?);
     let hook = tiering.clone();
     vm.set_call_hook(move |id| hook.called(id));
     vm.set_osr_hook(Some(tiering.osr_hook()));
