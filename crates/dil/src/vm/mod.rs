@@ -1863,12 +1863,13 @@ impl Vm {
         sig: &Signature,
         args: &[Value],
     ) -> Result<Value, String> {
+        // (the heap functions and the checks native code calls find this VM's heap through the thread: with a guard or without one, and whatever other VMs
+        // there are)
+        let _current = heap::enter_native(&self.inner.heap);
         let Some(guard) = heap::native_guard() else {
             // SAFETY: the entry is a boxed function of this signature
             return unsafe { boxed::call(entry, sig, args) }.map_err(|e| format!("{name}: {e}"));
         };
-        // (the checks native code calls find the heap through this thread)
-        let _current = heap::enter_native(&self.inner.heap);
         let mut result = None;
         let finished = guard.run(&mut || {
             // SAFETY: the entry is a boxed function of this signature

@@ -163,6 +163,14 @@ struct Native {
     level: u8,
     /// Whether the code asks the runtime about its accesses (`Policy::check`).
     check: bool,
+    /// The addresses of the functions registered by name for stack traces: forgotten when this JIT goes away (its memory is reused).
+    registered: Vec<usize>,
+}
+
+impl Drop for Native {
+    fn drop(&mut self) {
+        dark_lang_dil::vm::heap::unregister_native(&self.registered);
+    }
 }
 
 /// The names of the functions `name` calls, directly or not, that are defined in the program and not in `done`; `name` too.
@@ -328,10 +336,12 @@ impl Native {
             for function in &closure {
                 if let Ok(address) = self.orc.lookup(function) {
                     dark_lang_dil::vm::heap::register_native(function, address);
+                    self.registered.push(address);
                 }
                 // (the boxed entry is code of its own, after the function: its frames are not the function's)
                 if let Ok(address) = self.orc.lookup(&format!("{function}$boxed")) {
                     dark_lang_dil::vm::heap::register_native(&format!("{function}$boxed"), address);
+                    self.registered.push(address);
                 }
             }
             self.done.extend(closure);
@@ -709,6 +719,7 @@ fn build_native(
         first: true,
         level,
         check,
+        registered: Vec::new(),
     })
 }
 

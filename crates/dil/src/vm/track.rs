@@ -193,7 +193,7 @@ pub fn native_stack() -> Vec<usize> {
 }
 
 /// The frames a stack is kept to: enough to reach the JIT function an allocation was made in and the VM's frames under it.
-const MAX_FRAMES: usize = 24;
+const MAX_FRAMES: usize = 40;
 
 /// The most frames a capture can hold (a trap keeps this many; an allocation, which is far more often, keeps [`MAX_FRAMES`]).
 const DEEP_FRAMES: usize = 128;
@@ -421,7 +421,15 @@ static NATIVE_SYMBOLS: Mutex<Vec<(usize, String)>> = Mutex::new(Vec::new());
 
 /// Tells the heap where a native function starts, so that a native stack can be shown with names (the JIT does it for what it compiles).
 pub fn register_native(name: &str, address: usize) {
-    NATIVE_SYMBOLS.lock().push((address, name.to_owned()));
+    let mut symbols = NATIVE_SYMBOLS.lock();
+    // (code the JIT freed and a later one took the place of is not what the old name says)
+    symbols.retain(|(a, _)| *a != address);
+    symbols.push((address, name.to_owned()));
+}
+
+/// The code at these addresses is gone (the JIT that made it was dropped): the names are no longer true.
+pub fn unregister_native(addresses: &[usize]) {
+    NATIVE_SYMBOLS.lock().retain(|(a, _)| !addresses.contains(a));
 }
 
 /// The names [`Report::render`] shows for machine addresses (what a native site is made of).
