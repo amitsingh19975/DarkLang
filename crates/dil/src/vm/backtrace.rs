@@ -13,7 +13,7 @@ use dark_lang_diagnostics::{
 };
 
 use super::{Activation, Value, debug::DebugUnit};
-use crate::parser::ir::ids::OpId;
+use crate::parser::ir::ids::{OpId, ValueId};
 
 /// One call of the stack.
 #[derive(Clone)]
@@ -25,13 +25,30 @@ pub struct TraceFrame {
     pub op: OpId,
     /// The `func.func` op of the function (to find a position for an op that has none of its own).
     pub func: OpId,
-    /// The values the op reads: `(name, type, value)`.
-    pub vars: Vec<(String, String, String)>,
+    /// The values the op reads, as they were: their names, types and text are made when a report is drawn ([`TraceFrame::vars`]), not at every allocation.
+    raw: Vec<(ValueId, Value)>,
     /// A marker: the VM was left for native code here.
     pub native: bool,
 }
 
 impl TraceFrame {
+    /// The values the op reads: `(name, type, value)`.
+    pub fn vars(&self) -> Vec<(String, String, String)> {
+        let Some(unit) = &self.unit else { return Vec::new() };
+        self.raw
+            .iter()
+            .map(|(id, v)| {
+                let ty = unit.value_type(*id);
+                // a pointer is read in hex
+                let value = match (v, ty.as_str()) {
+                    (Value::Int(n), "ptr") => format!("{:#x}", *n as u64),
+                    (other, _) => show(other),
+                };
+                (unit.value_name(*id), ty, value)
+            })
+            .collect()
+    }
+
     /// The line (0 based), column (0 based) and length of the op's name in the source, when the op comes from it.
     pub fn position(&self) -> Option<(usize, usize, usize)> {
         self.unit.as_ref()?.nearest_position(self.func, self.op)
@@ -63,7 +80,7 @@ impl Backtrace {
                 let block = &a.code.blocks[a.block];
                 let op = block.instrs.get(a.pc).map(|i| i.op).unwrap_or(OpId::INVALID);
                 let unit = DebugUnit(a.unit.clone());
-                let mut vars = Vec::new();
+                let mut raw = Vec::new();
                 if op.is_valid() {
                     for used in unit.module().op(op).operands.iter() {
                         // a value a pass made (`%r87`) is nobody's name: only what the program named is shown
@@ -72,17 +89,11 @@ impl Backtrace {
                             continue;
                         }
                         if let Some(slot) = a.code.slot(used.value) {
-                            let ty = unit.value_type(used.value);
-                            // a pointer is read in hex
-                            let value = match (&regs[a.base + slot], ty.as_str()) {
-                                (Value::Int(n), "ptr") => format!("{:#x}", *n as u64),
-                                (other, _) => show(other),
-                            };
-                            vars.push((unit.value_name(used.value), ty, value));
+                            raw.push((used.value, regs[a.base + slot].clone()));
                         }
                     }
                 }
-                TraceFrame { function: a.name.to_string(), unit: Some(unit), op, func: a.func, vars, native: false }
+                TraceFrame { function: a.name.to_string(), unit: Some(unit), op, func: a.func, raw, native: false }
             })
             .collect();
         Backtrace { frames }
@@ -90,7 +101,7 @@ impl Backtrace {
 
     /// A marker for the place where the VM was left for native code and entered again, then the frames of the outer run.
     pub(super) fn append_outer(&mut self, outer: Backtrace) {
-        self.frames.push(TraceFrame { function: "‹native code›".into(), unit: None, op: OpId::INVALID, func: OpId::INVALID, vars: Vec::new(), native: true });
+        self.frames.push(TraceFrame { function: "‹native code›".into(), unit: None, op: OpId::INVALID, func: OpId::INVALID, raw: Vec::new(), native: true });
         self.frames.extend(outer.frames);
     }
 
@@ -111,7 +122,7 @@ impl Backtrace {
                     .snippet(text)
                     .call_span(Span::new(col, col + len.max(1)));
             }
-            for (name, ty, value) in &f.vars {
+            for (name, ty, value) in &f.vars() {
                 frame = frame.var(FrameVar::typed(name.as_str(), ty.as_str(), value.as_str()));
             }
             trace = trace.frame(frame);

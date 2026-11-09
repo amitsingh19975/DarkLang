@@ -342,6 +342,8 @@ pub(crate) enum Callable {
         cc: Cc,
         #[allow(dead_code)]
         stub: usize,
+        /// One of the VM's own heap functions: the interpreter runs it directly, not through libffi (native code still calls its C entry).
+        direct: Option<HeapFn>,
     },
 }
 
@@ -494,7 +496,7 @@ unsafe extern "C" fn c_entry(_cif: &libffi::low::ffi_cif, result: &mut u64, args
 }
 
 #[derive(Clone, Copy)]
-enum HeapFn {
+pub(crate) enum HeapFn {
     Memcpy,
     Malloc,
     Free,
@@ -795,7 +797,7 @@ impl Vm {
             self.inner.stubs.lock().expect("not poisoned").push(Stub { _closure: closure });
             let id = self.inner.runtime.declare_function(name)?;
             let stub = self.make_stub(name, &sig)?;
-            self.inner.functions.insert(name.to_owned(), Arc::new(Callable::Extern { address, sig, cc: Cc::C, stub }));
+            self.inner.functions.insert(name.to_owned(), Arc::new(Callable::Extern { address, sig, cc: Cc::C, stub, direct: Some(which) }));
             self.inner.runtime.set_entry(id, stub, Tier::Native);
             // native code finds them by name, ahead of the process's own
             self.inner.runtime.export(name, address);
@@ -966,7 +968,7 @@ impl Vm {
                     return Err(format!("`{name}` is already defined"));
                 }
                 dashmap::Entry::Vacant(slot) => {
-                    slot.insert(Arc::new(Callable::Extern { address, sig, cc, stub }));
+                    slot.insert(Arc::new(Callable::Extern { address, sig, cc, stub, direct: None }));
                 }
             }
             // the cell holds a boxed entry like every other: a stub that makes the C call
@@ -1396,6 +1398,27 @@ impl Vm {
 
     /// Starts a call of `callee`: an IR function the VM interprets becomes the top activation; anything else (a host function, a library function,
     /// native code) is called and its value is put where the caller expects it.
+    /// A heap function called by the interpreter: the heap's own method, no libffi marshaling in between (what the C entry does for native callers).
+    fn heap_direct(&self, which: HeapFn, args: &[Value]) -> Result<Value, String> {
+        let arg = |i: usize| -> Result<usize, String> { Ok(args.get(i).ok_or("a missing argument")?.int()? as u64 as usize) };
+        let heap = &self.inner.heap;
+        let ptr = |p: *mut std::ffi::c_void| Value::Int(p as usize as i64);
+        Ok(match which {
+            // SAFETY: the program's pointers and length, as `memcpy` says (not the heap's business)
+            HeapFn::Memcpy => ptr(unsafe { libc::memcpy(arg(0)? as *mut std::ffi::c_void, arg(1)? as *const std::ffi::c_void, arg(2)?) }),
+            HeapFn::Malloc => ptr(heap.malloc(arg(0)?)),
+            HeapFn::Calloc => ptr(heap.calloc(arg(0)?, arg(1)?)),
+            HeapFn::AlignedAlloc => ptr(heap.aligned_alloc(arg(0)?, arg(1)?)),
+            HeapFn::Realloc => ptr(heap.realloc(arg(0)? as *mut std::ffi::c_void, arg(1)?)),
+            // SAFETY: the program's pointer for the result, as `posix_memalign` says
+            HeapFn::PosixMemalign => Value::Int((unsafe { heap.posix_memalign(arg(0)? as *mut *mut std::ffi::c_void, arg(1)?, arg(2)?) }) as u32 as i64),
+            HeapFn::Free => {
+                heap.free(arg(0)? as *mut std::ffi::c_void);
+                Value::Int(0)
+            }
+        })
+    }
+
     fn start_call(&self, acts: &mut Vec<Activation>, regs: &mut Vec<Value>, max: usize, callee: Arc<str>, args: Vec<Value>) -> Result<(), String> {
         // the call site keeps what it found: the same name is the same function
         let site = acts.last().and_then(|a| match &a.code.blocks[a.block].instrs[a.pc].fast {
@@ -1445,7 +1468,10 @@ impl Vm {
         if heap_call {
             heap::set_site(backtrace::Backtrace::capture(acts, regs));
         }
-        let value = self.call(&callee, &args);
+        let value = match &*callable {
+            Callable::Extern { direct: Some(which), .. } => self.heap_direct(*which, &args),
+            _ => self.call(&callee, &args),
+        };
         if heap_call {
             heap::clear_site();
         }
@@ -1683,7 +1709,7 @@ mod tests {
         let lines: Vec<usize> = error.backtrace.frames.iter().map(|f| f.position().expect("a position").0).collect();
         assert_eq!(lines, [1, 6, 10]);
         // the innermost shows the values the op reads
-        assert_eq!(error.backtrace.frames[0].vars, [("%a".to_owned(), "i64".to_owned(), "7".to_owned()), ("%b".to_owned(), "i64".to_owned(), "0".to_owned())]);
+        assert_eq!(error.backtrace.frames[0].vars(), [("%a".to_owned(), "i64".to_owned(), "7".to_owned()), ("%b".to_owned(), "i64".to_owned(), "0".to_owned())]);
         // the old one-line form is still what Display says
         assert_eq!(error.to_string(), "main: mid: leaf: division by zero");
         assert_eq!(vm.call("main", &[Value::Int(7)]), Err(error.to_string()));

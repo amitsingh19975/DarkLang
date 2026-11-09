@@ -59,7 +59,7 @@ pub enum Site {
 struct Block {
     size: usize,
     site: Site,
-    thread: Option<String>,
+    thread: Option<Arc<str>>,
     /// With memory checking on: one bit for each byte, set once the byte has been written (`None`: not tracked, every byte counts as written).
     init: Option<Vec<u64>>,
 }
@@ -486,8 +486,16 @@ impl Heap {
         }
     }
 
-    fn thread() -> Option<String> {
-        std::thread::current().name().map(str::to_owned)
+    /// The name of this thread, shared (made once per thread: a block records it on every allocation).
+    fn thread() -> Option<Arc<str>> {
+        thread_local! {
+            static NAME: Option<Arc<str>> = std::thread::current().name().map(Arc::from);
+        }
+        NAME.with(Clone::clone)
+    }
+
+    fn thread_name() -> Option<String> {
+        Heap::thread().map(|n| n.to_string())
     }
 
     fn record(&self, address: usize, size: usize) {
@@ -503,13 +511,14 @@ impl Heap {
         let init = self.checking().then(|| vec![if zeroed { u64::MAX } else { 0 }; size.div_ceil(64)]);
         let mut state = self.state.lock();
         // a freed block that this address was is a block of the past once it is allocated again
-        let stale: Vec<usize> = state.freed.range(address..address + size.max(1)).map(|(a, _)| *a).collect();
-        for a in stale {
-            state.freed.remove(&a);
-        }
-        if let Some((&start, f)) = state.freed.range(..address).next_back() {
-            if start + f.size.max(1) > address {
-                state.freed.remove(&start);
+        if !state.freed.is_empty() {
+            while let Some((&a, _)) = state.freed.range(address..address + size.max(1)).next() {
+                state.freed.remove(&a);
+            }
+            if let Some((&start, f)) = state.freed.range(..address).next_back() {
+                if start + f.size.max(1) > address {
+                    state.freed.remove(&start);
+                }
             }
         }
         state.live.insert(address, Block { size, site, thread: Heap::thread(), init });
@@ -517,7 +526,7 @@ impl Heap {
 
     fn bad(&self, state: &mut State, kind: BadKind, address: usize) {
         let site = self.site();
-        state.bad.push(BadFree { kind, address, site, thread: Heap::thread() });
+        state.bad.push(BadFree { kind, address, site, thread: Heap::thread_name() });
     }
 
     pub fn malloc(&self, size: usize) -> *mut c_void {
@@ -670,7 +679,7 @@ impl Heap {
     /// What is wrong with the heap right now: the blocks still live, and the bad frees so far.
     pub fn report(&self) -> Report {
         let state = self.state.lock();
-        let mut leaks: Vec<Leak> = state.live.iter().map(|(a, b)| Leak { address: *a, size: b.size, site: b.site.clone(), thread: b.thread.clone() }).collect();
+        let mut leaks: Vec<Leak> = state.live.iter().map(|(a, b)| Leak { address: *a, size: b.size, site: b.site.clone(), thread: b.thread.as_ref().map(|n| n.to_string()) }).collect();
         leaks.sort_by(|a, b| b.size.cmp(&a.size).then(a.address.cmp(&b.address)));
         let bad = state.bad.iter().map(|b| BadFree { kind: b.kind, address: b.address, site: b.site.clone(), thread: b.thread.clone() }).collect();
         drop(state);
