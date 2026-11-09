@@ -692,7 +692,7 @@ fn check_pointer(rw: &mut Rw<'_, '_>, op: OpId, write: bool) -> Option<()> {
 
 /// `memref.load` and `memref.store`: each index through `__internal_dark_index` (unless the shape contains it), and the address of the element through `__internal_dark_check`
 /// (for a buffer laid out plainly), so that a block that was freed is found and the bytes written count as written.
-fn check_buffer(rw: &mut Rw<'_, '_>, op: OpId, write: bool) -> Option<()> {
+fn check_buffer(rw: &mut Rw<'_, '_>, op: OpId, write: bool, indices_only: bool) -> Option<()> {
     if rw.m().attr(op, DONE).is_some() {
         return None;
     }
@@ -740,6 +740,11 @@ fn check_buffer(rw: &mut Rw<'_, '_>, op: OpId, write: bool) -> Option<()> {
             let call = rw.create_at_end(bad, OpSpec::new("func.call").operands(&[index, size, which, site]).attr("callee", sym));
             rw.editor.copy_name_span(call, op);
         });
+    }
+    // (the lowering that follows turns the access into a `ptr` one, which `check-accesses` asks about when the code is built)
+    if indices_only {
+        mark(rw, op);
+        return Some(());
     }
     // the element, as an address
     if plain {
@@ -823,8 +828,25 @@ pub fn check_accesses() -> PatternPass {
     let mut set = PatternSet::new();
     set.on("ptr.load").named("check-load").run(|rw, op| check_pointer(rw, op, false));
     set.on("ptr.store").named("check-store").run(|rw, op| check_pointer(rw, op, true));
-    set.on("memref.load").named("check-buffer-load").run(|rw, op| check_buffer(rw, op, false));
-    set.on("memref.store").named("check-buffer-store").run(|rw, op| check_buffer(rw, op, true));
+    set.on("memref.load").named("check-buffer-load").run(|rw, op| check_buffer(rw, op, false, false));
+    set.on("memref.store").named("check-buffer-store").run(|rw, op| check_buffer(rw, op, true, false));
     set.on("func.call").named("check-escape").run(escape_blocks);
     PatternPass::new("check-accesses", set).with_config(GreedyConfig { reseed: false, erase_trivially_dead: false, ..GreedyConfig::default() })
+}
+
+/// `check-indices`: only the test of each `memref` index against the shape (what `check-accesses` does first for a `memref` access), for a module that is
+/// about to be lowered for the VM: the lowering turns the access into a `ptr` one, where the index and the shape are no longer known, so the test is put in
+/// first and goes through the lowering as code. The module must declare `__internal_dark_index` (`vm::heap::RUNTIME_DECLARATIONS` has it); without it nothing is
+/// done.
+pub fn check_indices() -> PatternPass {
+    let mut set = PatternSet::new();
+    set.on("memref.load").named("check-index-load").run(|rw, op| declared(rw, INDEX).then(|| check_buffer(rw, op, false, true)).flatten());
+    set.on("memref.store").named("check-index-store").run(|rw, op| declared(rw, INDEX).then(|| check_buffer(rw, op, true, true)).flatten());
+    PatternPass::new("check-indices", set).with_config(GreedyConfig { reseed: false, erase_trivially_dead: false, ..GreedyConfig::default() })
+}
+
+/// Whether the module declares (or defines) a function called `name`.
+fn declared(rw: &Rw<'_, '_>, name: &str) -> bool {
+    let module = rw.module();
+    module.block_ops(module.module_block()).any(|o| module.op(o).sym_name.is_valid() && module.get_ident(module.op(o).sym_name) == name)
 }

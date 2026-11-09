@@ -2035,3 +2035,39 @@ fn a_hot_loop_goes_native_with_its_checks_and_stops_at_the_wrong_access() {
     assert!(error.contains("@scan") && error.contains("ptr.store"), "{error}");
     assert!(!error.contains("native code"), "no jump between the interpreter and the loop is shown:\n{error}");
 }
+
+const SWEEP: &str = "func.func @sweep(%n: index) -> i64 {\n %m = memref.alloc() : memref<64xi64>\n %zero = arith.constant 0 : index\n %one = arith.constant 1 : index\n %v = arith.constant 5 : i64\n cf.br ^head(%zero : index)\n\
+    ^head(%i: index):\n %more = arith.cmpi slt, %i, %n : index\n cf.cond_br %more, ^body, ^done\n\
+    ^body:\n memref.store %v, %m[%i] : memref<64xi64>\n %next = arith.addi %i, %one : index\n cf.br ^head(%next : index)\n\
+    ^done:\n memref.dealloc %m : memref<64xi64>\n func.return %v : i64\n}";
+
+#[test]
+fn a_memref_index_is_tested_in_the_interpreter_and_in_a_loop_that_went_native() {
+    use crate::tier::{Policy, Tiering};
+    use dark_lang_common::runtime::Runtime;
+    use dark_lang_dil::vm::{Value, Vm};
+    let wanted = "index 64 is out of bounds for dimension 0 of size 64";
+    // interpreted only
+    let plain = Vm::new();
+    plain.set_leak_report(false);
+    plain.set_check_memory(true);
+    plain.add_source(SWEEP).unwrap();
+    assert_eq!(plain.call("sweep", &[Value::Int(64)]), Ok(Value::Int(5)));
+    let error = plain.call_traced("sweep", &[Value::Int(100)]).unwrap_err().render();
+    assert!(error.contains(wanted) || error.contains("index 64 is out of"), "{error}");
+    // a loop that goes native with its checks
+    let runtime = Arc::new(Runtime::new());
+    let vm = Vm::with_runtime(runtime.clone());
+    vm.set_leak_report(false);
+    vm.set_check_memory(true);
+    vm.add_source(SWEEP).unwrap();
+    let tiering = Arc::new(Tiering::start(runtime, SWEEP, Policy { threshold: u32::MAX, level: 0, check: true }).unwrap());
+    tiering.set_osr_threshold(8);
+    vm.set_osr_hook(Some(tiering.osr_hook()));
+    assert_eq!(vm.call("sweep", &[Value::Int(20)]), Ok(Value::Int(5)));
+    tiering.wait_idle(std::time::Duration::from_secs(60));
+    assert!((0..6).any(|h| tiering.osr_outcome("sweep", h) == Some(Ok(()))), "the loop has native code: {:?}", (0..6).map(|h| tiering.osr_outcome("sweep", h)).collect::<Vec<_>>());
+    assert_eq!(vm.call("sweep", &[Value::Int(64)]), Ok(Value::Int(5)));
+    let error = vm.call_traced("sweep", &[Value::Int(100)]).unwrap_err().render();
+    assert!(error.contains("index 64 is out of"), "{error}");
+}

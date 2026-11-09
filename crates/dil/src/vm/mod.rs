@@ -955,6 +955,10 @@ impl Vm {
                 }
             }
         }
+        // with memory checking on, the test of each `memref` index (see `passes::check_access::check_indices`) calls the runtime: it is declared too
+        if source.contains("memref.") && self.inner.heap.checking() && !source.contains(crate::parser::passes::check_access::INDEX) {
+            text.push_str(&format!("\nfunc.func private @\"{}\"(index, index, index, i64)", crate::parser::passes::check_access::INDEX));
+        }
         let source: std::borrow::Cow<'_, str> = if text.is_empty() { source.into() } else { format!("{source}\n{text}\n").into() };
         let (ctx, module) = compile_front(&source, name)?;
         self.add_checked(ctx, module, name)
@@ -977,6 +981,10 @@ impl Vm {
             .filter(|&op| dark_lang_common::index::Index::is_valid(&module.op(op).sym_name))
             .filter_map(|op| owned_result(&ctx, &module, op).map(|kind| (module.get_ident(module.op(op).sym_name).to_owned(), kind)))
             .collect();
+        // the lowering turns a `memref` access into a `ptr` one, where the shape is gone: the index tests go in first
+        if self.inner.heap.checking() {
+            run_passes(&ctx, &mut module, "check-indices")?;
+        }
         lower(&ctx, &mut module)?;
         let unit = Arc::new(Unit { ctx, module, name: name.to_owned() });
         // what the dialects define for the VM to hold (the data of `ptr.global`)
@@ -1528,8 +1536,10 @@ impl Vm {
                 heap.free(arg(0)? as *mut std::ffi::c_void);
                 Value::Int(0)
             }
+            // the test of a `memref` index in the code (`check-indices`) found it out of bounds: the error of the access, at the call that says so
+            HeapFn::Index => return Err(format!("index {} is out of bounds for dimension {} of size {}", arg(0)? as i64, arg(2)? as i64, arg(1)? as i64)),
             // (the interpreter does not run the code that calls these: it has its own check)
-            HeapFn::Check | HeapFn::Index | HeapFn::Bounds => Value::Int(0),
+            HeapFn::Check | HeapFn::Bounds => Value::Int(0),
             HeapFn::Escape => Value::Int(0),
         })
     }
@@ -1720,12 +1730,17 @@ fn standard_checks(ctx: &Arc<Context>, module: &mut Module) -> Result<(), String
 
 /// Lowers a checked module for the VM, in place.
 fn lower(ctx: &Arc<Context>, module: &mut Module) -> Result<(), String> {
+    run_passes(ctx, module, LOWER)
+}
+
+/// Runs the passes of `pipeline` on a module, in place.
+fn run_passes(ctx: &Arc<Context>, module: &mut Module, pipeline: &str) -> Result<(), String> {
     let capture = StringConsumer::new();
     let consumer: Arc<dyn Consumer> = capture.clone();
     let codes = dark_lang_diagnostics::code_registry();
     let mut registry = PassRegistry::new();
     register_standard(&mut registry);
-    let pipeline = Pipeline::parse(LOWER, &registry).map_err(|e| format!("{e}"))?;
+    let pipeline = Pipeline::parse(pipeline, &registry).map_err(|e| format!("{e}"))?;
     let mut manager = PassManager::new();
     manager.set_pipeline(pipeline).keep_going(true);
     if manager.run(ctx, module, &consumer, &codes).is_err() {

@@ -165,7 +165,7 @@ impl Pass for VerifyLoweredPass {
             for op in ops_under(module, f) {
                 let name = module.get_string(module.op(op).name);
                 let dialect = name.split('.').next().unwrap_or(name);
-                if FINAL.contains(&dialect) || matches!(name, "memref.descriptor" | "memref.from_descriptor" | "llvm.inline_asm") || name.starts_with("struct.") || name.starts_with("layout.") {
+                if FINAL.contains(&dialect) || matches!(name, "memref.descriptor" | "memref.from_descriptor" | "llvm.inline_asm" | "llvm.unreachable" | "llvm.intr.assume") || name.starts_with("struct.") || name.starts_with("layout.") {
                     continue;
                 }
                 cx.diagnostics().error_at(op, dark_lang_diagnostics::errors::diganostic_error::NoLowering::diag(name, "what a backend takes"));

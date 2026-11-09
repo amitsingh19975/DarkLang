@@ -273,7 +273,9 @@ pub fn build_osr<'c>(context: &'c Context, dil: &std::sync::Arc<DilContext>, our
     // (a module the `check-accesses` pass ran on calls the runtime's checks, which no declaration in it names)
     if checked {
         use dark_lang_dil::parser::passes::check_access::{BOUNDS, CHECK, ESCAPE, INDEX};
-        helpers.extend([CHECK, INDEX, ESCAPE, BOUNDS].map(str::to_owned));
+        // (the index test is declared by the module when the VM put it in, and then it is not declared twice)
+        let declared: std::collections::HashSet<&str> = ours.block_ops(ours.module_block()).filter(|&o| ours.op(o).sym_name.is_valid()).map(|o| ours.get_ident(ours.op(o).sym_name)).collect();
+        helpers.extend([CHECK, INDEX, ESCAPE, BOUNDS].into_iter().filter(|n| !declared.contains(n)).map(str::to_owned));
     }
     for helper in &helpers {
         if let Err(e) = crate::boxed::declare_helper(context, &body, helper) {

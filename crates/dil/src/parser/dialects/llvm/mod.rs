@@ -284,10 +284,6 @@ impl IrDialect for LlvmDialect {
             "llvm.intr.assume",
             "llvm.unreachable",
             // the questions the checked code asks (see `passes::check_access`): calls of the runtime, made when the module is built for MLIR
-            "llvm.dark.check",
-            "llvm.dark.index",
-            "llvm.dark.escape",
-            "llvm.dark.bounds",
         ]
     }
 
@@ -307,36 +303,6 @@ impl IrDialect for LlvmDialect {
             "llvm.unreachable" => OpFlags::TERMINATOR | OpFlags::NORETURN,
             _ => OpFlags::empty(),
         }
-    }
-
-    /// The questions of the memory checks become calls of the runtime's functions (declared as helpers, so no program has to declare them); an `index` is
-    /// passed as an `i64`.
-    fn mlir_convert(
-        &self,
-        ctx: &Context,
-        module: &Module,
-        op: crate::parser::ir::ids::OpId,
-        emit: &mut crate::parser::ir::mlir::MlirEmit,
-    ) -> Result<bool, String> {
-        use crate::parser::ir::mlir::{MlirAttr, operands_of};
-        let helper = match module.get_string(module.op(op).name) {
-            "llvm.dark.check" => "__internal_dark_check",
-            "llvm.dark.index" => "__internal_dark_index",
-            "llvm.dark.escape" => "__internal_dark_escape",
-            "llvm.dark.bounds" => "__internal_dark_bounds",
-            _ => return Ok(false),
-        };
-        let wide = ctx.intern_type(Type::Integer(64));
-        let mut arguments = Vec::new();
-        for (value, mlir) in module.op(op).operands.iter().zip(operands_of(module, op)) {
-            arguments.push(match ctx.get_type(module.value(value.value).ty.base()) {
-                Some(Type::Index) => emit.op("arith.index_cast", &[mlir], &[wide], vec![])[0],
-                _ => mlir,
-            });
-        }
-        emit.helpers.push(helper.to_owned());
-        emit.op("func.call", &arguments, &[], vec![("callee", MlirAttr::Symbol(helper.to_owned()))]);
-        Ok(true)
     }
 
     /// MLIR's `assume` has operand bundles: no bundles, and the segment sizes that say so.
