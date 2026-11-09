@@ -42,6 +42,7 @@ mod cst_parser;
 mod dump;
 mod lower;
 mod mlir;
+mod verify;
 mod vm;
 
 #[derive(Debug, Default)]
@@ -54,6 +55,10 @@ impl IrDialect for ScfDialect {
         op: crate::parser::ir::ids::OpId,
     ) -> Result<Option<crate::vm::Flow>, String> {
         vm::exec(frame, op)
+    }
+
+    fn as_verifier(&self) -> Option<&dyn crate::parser::verify::DialectVerify> {
+        Some(self)
     }
 
     fn mlir_ops(&self) -> &'static [&'static str] {

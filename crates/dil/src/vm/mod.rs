@@ -3414,6 +3414,34 @@ mod tests {
     }
 
     #[test]
+    fn a_parallel_loop_that_writes_one_place_from_every_iteration_is_refused() {
+        let loop_with = |body: &str| {
+            format!(
+                "func.func @f(%n: index, %p: ptr) {{\n %zero = arith.constant 0 : index\n %one = arith.constant 1 : index\n %v = arith.constant 7 : i64\n \
+                 scf.parallel (%i) = (%zero) to (%n) step (%one) {{\n {body}\n scf.reduce()\n }}\n func.return\n}}"
+            )
+        };
+        // the same address for every iteration
+        let error = Vm::new()
+            .add_source(&loop_with("ptr.store %v, %p : i64"))
+            .unwrap_err();
+        assert!(error.contains("E196") && error.contains("ptr.store"), "{error}");
+        let error = Vm::new()
+            .add_source(&loop_with("%q = ptr.offset %p, %one : i64\n ptr.store %v, %q : i64"))
+            .unwrap_err();
+        assert!(error.contains("E196"), "{error}");
+        // an address of the iteration's own, scratch memory of its own, a store marked as knowing better, and an atomic
+        for ok in [
+            "%q = ptr.offset %p, %i : i64\n ptr.store %v, %q : i64",
+            "%eight = arith.constant 8 : index\n %mine = ptr.alloca %eight\n ptr.store %v, %mine : i64",
+            "ptr.store %v, %p {unchecked} : i64",
+            "%old = ptr.atomic_rmw %v, %p {kind = \"addi\"} : i64",
+        ] {
+            Vm::new().add_source(&loop_with(ok)).unwrap_or_else(|e| panic!("{ok}: {e}"));
+        }
+    }
+
+    #[test]
     fn the_only_panic_strategy_is_abort() {
         Vm::new()
             .add_source("func.func @f() attributes {panic = \"abort\"} {\n func.return\n}")
