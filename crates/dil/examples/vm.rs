@@ -110,7 +110,10 @@ fn main() -> Result<(), String> {
     show("shout(-7)", vm.call("shout", &[Value::Int(-7)]));
     println!("\nlibc and libm, straight from the VM:");
     let text = vm.add_data("text", b"hello, dlopen\0")?;
-    show("strlen(\"hello, dlopen\")", vm.call("strlen", &[text.clone()]));
+    show(
+        "strlen(\"hello, dlopen\")",
+        vm.call("strlen", &[text.clone()]),
+    );
     show("cos(0.0)", vm.call("cos", &[Value::Float(0.0)]));
     let out = vm.add_buffer("out", 64)?;
     let format = vm.add_data("format", b"%ld + %ld\0")?;
@@ -118,7 +121,13 @@ fn main() -> Result<(), String> {
         "snprintf(out, 64, \"%ld + %ld\", 20, 22)",
         vm.call(
             "snprintf",
-            &[out.clone(), Value::Int(64), format, Value::Int(20), Value::Int(22)],
+            &[
+                out.clone(),
+                Value::Int(64),
+                format,
+                Value::Int(20),
+                Value::Int(22),
+            ],
         ),
     );
     // SAFETY: `out` is a buffer of 64 bytes that snprintf wrote a NUL-terminated string into

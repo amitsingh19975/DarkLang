@@ -18,12 +18,7 @@ use crate::{
         convert::dialect::{ConvertResult, OpConv},
         cst::{dialect::CstParserResult, node::NodeKind, parser::Parser},
         ir::{
-            attr::AttrValue,
-            context::Context,
-            dumper::Writer,
-            module::Module,
-            op::Op,
-            types::Type,
+            attr::AttrValue, context::Context, dumper::Writer, module::Module, op::Op, types::Type,
         },
     },
 };
@@ -60,7 +55,11 @@ pub(super) fn convert_global(cx: &mut OpConv<'_, '_>) -> ConvertResult {
     if let Some(dict) = cx.find(NodeKind::AttrDict) {
         cx.attrs_from(dict);
     }
-    let init = cx.children(cx.node()).into_iter().find(|&n| cx.kind(n) == NodeKind::ExprList).and_then(|l| cx.children(l).into_iter().next());
+    let init = cx
+        .children(cx.node())
+        .into_iter()
+        .find(|&n| cx.kind(n) == NodeKind::ExprList)
+        .and_then(|l| cx.children(l).into_iter().next());
     if let Some(init) = init {
         let value = cx.attr(init);
         cx.set_attr("initial_value", value);
@@ -80,30 +79,58 @@ pub(super) fn convert_address(cx: &mut OpConv<'_, '_>) -> ConvertResult {
 }
 
 /// The bytes a `ptr.global` holds: `initial_value` laid out (little endian) up to `bytes`, or zeros.
-pub(super) fn global_data(ctx: &Context, module: &Module, op: crate::parser::ir::ids::OpId) -> Result<crate::parser::ir::mlir::MlirData, String> {
+pub(super) fn global_data(
+    ctx: &Context,
+    module: &Module,
+    op: crate::parser::ir::ids::OpId,
+) -> Result<crate::parser::ir::mlir::MlirData, String> {
     use crate::parser::ir::attr::DenseData;
     let data = module.op(op);
     let name = module.get_ident(data.sym_name).to_owned();
     let size = match attr(ctx, module, data, "bytes") {
-        Some(AttrValue::Int(id, _)) => module.get_int(*id).and_then(|n| usize::try_from(n).ok()).ok_or("`bytes` is not a size")?,
+        Some(AttrValue::Int(id, _)) => module
+            .get_int(*id)
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or("`bytes` is not a size")?,
         _ => return Err("a global needs `bytes`".into()),
     };
     let mut bytes = vec![0u8; size];
     match attr(ctx, module, data, "initial_value") {
         None => {}
-        Some(AttrValue::Dense { data: DenseData::Packed { bits, blob, .. }, .. }) if bits % 8 == 0 => {
+        Some(AttrValue::Dense {
+            data: DenseData::Packed { bits, blob, .. },
+            ..
+        }) if bits % 8 == 0 => {
             let packed = ctx.get_blob(*blob).ok_or("a dense value with no data")?;
             if packed.len() > size {
-                return Err(format!("{} bytes of initial value for a global of {size}", packed.len()));
+                return Err(format!(
+                    "{} bytes of initial value for a global of {size}",
+                    packed.len()
+                ));
             }
             bytes[..packed.len()].copy_from_slice(packed);
         }
-        Some(AttrValue::Dense { data: DenseData::Splat(v), .. }) if matches!(&**v, AttrValue::Int(id, _) if module.get_int(*id) == Some(0)) => {}
-        Some(_) => return Err("this initial value is not laid out yet (dense data of whole bytes, or a zero splat)".into()),
+        Some(AttrValue::Dense {
+            data: DenseData::Splat(v),
+            ..
+        }) if matches!(&**v, AttrValue::Int(id, _) if module.get_int(*id) == Some(0)) => {}
+        Some(_) => return Err(
+            "this initial value is not laid out yet (dense data of whole bytes, or a zero splat)"
+                .into(),
+        ),
     }
     let constant = attr(ctx, module, data, "constant").is_some();
-    let align = if size >= 16 { 16 } else { size.next_power_of_two().max(1) };
-    Ok(crate::parser::ir::mlir::MlirData { name, bytes, align, constant })
+    let align = if size >= 16 {
+        16
+    } else {
+        size.next_power_of_two().max(1)
+    };
+    Ok(crate::parser::ir::mlir::MlirData {
+        name,
+        bytes,
+        align,
+        constant,
+    })
 }
 
 fn attr<'c>(ctx: &'c Context, module: &Module, op: &Op, key: &str) -> Option<&'c AttrValue> {
@@ -117,7 +144,12 @@ fn attr<'c>(ctx: &'c Context, module: &Module, op: &Op, key: &str) -> Option<&'c
     }
 }
 
-pub(super) fn dump(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) -> Option<fmt::Result> {
+pub(super) fn dump(
+    w: &mut Writer<'_>,
+    ctx: &Context,
+    module: &Module,
+    op: &Op,
+) -> Option<fmt::Result> {
     match module.get_string(op.name) {
         GLOBAL if op.sym_name.is_valid() => Some((|| {
             w.write_str("ptr.global ")?;

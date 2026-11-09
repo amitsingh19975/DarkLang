@@ -46,18 +46,27 @@ fn is_tracer_call(rw: &Rewriter<'_, '_>, op: OpId) -> bool {
         return false;
     }
     match rw.m().attr(op, "callee") {
-        Some(AttrValue::SymbolRef(path, _)) => path.last().is_some_and(|id| rw.module().get_ident(*id) == TRACER),
+        Some(AttrValue::SymbolRef(path, _)) => path
+            .last()
+            .is_some_and(|id| rw.module().get_ident(*id) == TRACER),
         _ => false,
     }
 }
 
 /// Whether the value of `op` is already reported (or `op` is what reports it).
 fn handled(rw: &Rewriter<'_, '_>, op: OpId) -> bool {
-    let Some(&result) = rw.results(op).first() else { return true };
+    let Some(&result) = rw.results(op).first() else {
+        return true;
+    };
     rw.user_ops(result).iter().any(|&u| {
         is_tracer_call(rw, u)
-            || (matches!(rw.m().name(u), "arith.extui" | "arith.bitcast" | "arith.index_cast" | "arith.extf")
-                && rw.results(u).first().is_some_and(|&r| rw.user_ops(r).iter().any(|&w| is_tracer_call(rw, w))))
+            || (matches!(
+                rw.m().name(u),
+                "arith.extui" | "arith.bitcast" | "arith.index_cast" | "arith.extf"
+            ) && rw
+                .results(u)
+                .first()
+                .is_some_and(|&r| rw.user_ops(r).iter().any(|&w| is_tracer_call(rw, w))))
     })
 }
 
@@ -76,7 +85,10 @@ pub fn trace_values(sites: Arc<Mutex<Vec<TraceSite>>>) -> PatternPass {
     let mut set = PatternSet::new();
     set.on_any().named("trace-value").run(move |rw, op| {
         let name = rw.m().name(op);
-        if matches!(name, "arith.constant" | "func.func" | "builtin.module") || is_tracer_call(rw, op) || rw.module().op(op).results.is_empty() {
+        if matches!(name, "arith.constant" | "func.func" | "builtin.module")
+            || is_tracer_call(rw, op)
+            || rw.module().op(op).results.is_empty()
+        {
             return None;
         }
         // only inside a function
@@ -98,22 +110,33 @@ pub fn trace_values(sites: Arc<Mutex<Vec<TraceSite>>>) -> PatternPass {
         let as_i64: ValueId = match kind {
             Type::Integer(64) => value,
             Type::Integer(n) if n >= 1 => {
-                let made = rw.create_before(next, OpSpec::new("arith.extui").operand(value).result(i64t));
+                let made =
+                    rw.create_before(next, OpSpec::new("arith.extui").operand(value).result(i64t));
                 rw.results(made)[0]
             }
             Type::Index => {
-                let made = rw.create_before(next, OpSpec::new("arith.index_cast").operand(value).result(i64t));
+                let made = rw.create_before(
+                    next,
+                    OpSpec::new("arith.index_cast").operand(value).result(i64t),
+                );
                 rw.results(made)[0]
             }
             Type::Float(FloatKind::F64) => {
-                let made = rw.create_before(next, OpSpec::new("arith.bitcast").operand(value).result(i64t));
+                let made = rw.create_before(
+                    next,
+                    OpSpec::new("arith.bitcast").operand(value).result(i64t),
+                );
                 rw.results(made)[0]
             }
             Type::Float(FloatKind::F32) => {
                 let f64t = rw.ctx().intern_type(Type::Float(FloatKind::F64));
-                let wide = rw.create_before(next, OpSpec::new("arith.extf").operand(value).result(f64t));
+                let wide =
+                    rw.create_before(next, OpSpec::new("arith.extf").operand(value).result(f64t));
                 let wide = rw.results(wide)[0];
-                let made = rw.create_before(next, OpSpec::new("arith.bitcast").operand(wide).result(i64t));
+                let made = rw.create_before(
+                    next,
+                    OpSpec::new("arith.bitcast").operand(wide).result(i64t),
+                );
                 rw.results(made)[0]
             }
             _ => return None,
@@ -122,20 +145,52 @@ pub fn trace_values(sites: Arc<Mutex<Vec<TraceSite>>>) -> PatternPass {
             let mut table = sites.lock().expect("not poisoned");
             let id = table.len() as u64;
             let v = rw.module().value(value);
-            let value_name = if v.name.is_valid() { format!("%{}", rw.module().get_ident(v.name)) } else { "%_".to_owned() };
+            let value_name = if v.name.is_valid() {
+                format!("%{}", rw.module().get_ident(v.name))
+            } else {
+                "%_".to_owned()
+            };
             let mut ty_text = String::new();
-            let _ = crate::parser::ir::dumper::Writer::new(&mut ty_text).write_type(rw.ctx(), rw.module(), ty);
-            table.push(TraceSite { id, function: enclosing_function(rw, op), value: value_name, ty: ty_text });
+            let _ = crate::parser::ir::dumper::Writer::new(&mut ty_text).write_type(
+                rw.ctx(),
+                rw.module(),
+                ty,
+            );
+            table.push(TraceSite {
+                id,
+                function: enclosing_function(rw, op),
+                value: value_name,
+                ty: ty_text,
+            });
             id
         };
         let literal = rw.module().intern_int(i128::from(id));
-        let inner = rw.ctx().intern_attr(AttrValue::Int(literal, TokenSpanIndex::INVALID));
-        let attr = rw.ctx().intern_attr(AttrValue::Typed { value: inner, ty: i64t, span: TokenSpanIndex::INVALID });
+        let inner = rw
+            .ctx()
+            .intern_attr(AttrValue::Int(literal, TokenSpanIndex::INVALID));
+        let attr = rw.ctx().intern_attr(AttrValue::Typed {
+            value: inner,
+            ty: i64t,
+            span: TokenSpanIndex::INVALID,
+        });
         let site = rw.constant(next, attr, i64t);
         let tracer = rw.module().intern_ident(TRACER);
-        let sym = rw.ctx().intern_attr(AttrValue::SymbolRef(smallvec![tracer], TokenSpanIndex::INVALID));
-        rw.create_before(next, OpSpec::new("func.call").operands(&[site, as_i64]).result(i64t).attr("callee", sym));
+        let sym = rw.ctx().intern_attr(AttrValue::SymbolRef(
+            smallvec![tracer],
+            TokenSpanIndex::INVALID,
+        ));
+        rw.create_before(
+            next,
+            OpSpec::new("func.call")
+                .operands(&[site, as_i64])
+                .result(i64t)
+                .attr("callee", sym),
+        );
         Some(())
     });
-    PatternPass::new("trace-values", set).with_config(GreedyConfig { reseed: false, erase_trivially_dead: false, ..GreedyConfig::default() })
+    PatternPass::new("trace-values", set).with_config(GreedyConfig {
+        reseed: false,
+        erase_trivially_dead: false,
+        ..GreedyConfig::default()
+    })
 }

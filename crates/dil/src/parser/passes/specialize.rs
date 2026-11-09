@@ -306,7 +306,12 @@ struct Copy<'a> {
 /// A copy of the function `callee` for `bindings`, not yet in the module: its values, blocks and
 /// regions are made and its ops read the copies. The caller links it in (`insert_op_after`) or takes
 /// its blocks (inlining), and tells the use index (`add_tree`).
-pub(super) fn copy_detached(module: &mut Module, ctx: &Context, callee: OpId, bindings: &Bindings) -> Option<OpId> {
+pub(super) fn copy_detached(
+    module: &mut Module,
+    ctx: &Context,
+    callee: OpId,
+    bindings: &Bindings,
+) -> Option<OpId> {
     // an arm that is not one block cannot be spliced: leave such a function generic
     if !splices_cleanly(module, ctx, callee, bindings) {
         return None;

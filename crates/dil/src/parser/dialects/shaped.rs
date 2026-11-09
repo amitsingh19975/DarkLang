@@ -212,7 +212,10 @@ pub(crate) fn entries(cx: &mut OpConv, list: NodeId) -> Vec<crate::parser::ir::a
                     Some(int @ AttrValue::Int(..)) => found.push(int),
                     _ => {
                         let at = cx.at();
-                        cx.unsupported(at, "an entry that is neither an index value nor an integer");
+                        cx.unsupported(
+                            at,
+                            "an entry that is neither an index value nor an integer",
+                        );
                     }
                 }
             }
@@ -227,7 +230,11 @@ pub(crate) fn entries(cx: &mut OpConv, list: NodeId) -> Vec<crate::parser::ir::a
 pub(crate) fn slice_lists(cx: &mut OpConv, name: &str, rank: usize) {
     use crate::parser::ir::{attr::AttrValue, loc::TokenSpanIndex};
     let index = cx.intern_type(Type::Index);
-    let lists: Vec<_> = cx.children(cx.node()).into_iter().filter(|&n| cx.kind(n) == NodeKind::ExprList).collect();
+    let lists: Vec<_> = cx
+        .children(cx.node())
+        .into_iter()
+        .filter(|&n| cx.kind(n) == NodeKind::ExprList)
+        .collect();
     let keys = ["static_offsets", "static_sizes", "static_strides"];
     for (list, key) in lists.into_iter().zip(keys) {
         let mut entries: Vec<AttrValue> = Vec::new();
@@ -243,7 +250,10 @@ pub(crate) fn slice_lists(cx: &mut OpConv, name: &str, rank: usize) {
                         Some(int @ AttrValue::Int(..)) => entries.push(int),
                         _ => {
                             let at = cx.at();
-                            cx.unsupported(at, "an entry that is neither an index value nor an integer");
+                            cx.unsupported(
+                                at,
+                                "an entry that is neither an index value nor an integer",
+                            );
                         }
                     }
                 }
@@ -251,7 +261,14 @@ pub(crate) fn slice_lists(cx: &mut OpConv, name: &str, rank: usize) {
         }
         if entries.len() != rank {
             let at = cx.at();
-            cx.error(at, UnexpectedOperandCount::diag(name, &format!("{rank} (one per dimension in each list)"), entries.len()));
+            cx.error(
+                at,
+                UnexpectedOperandCount::diag(
+                    name,
+                    &format!("{rank} (one per dimension in each list)"),
+                    entries.len(),
+                ),
+            );
         }
         let list = cx.intern_attr(AttrValue::List(entries, TokenSpanIndex::INVALID));
         cx.set_attr(key, list);
@@ -259,15 +276,23 @@ pub(crate) fn slice_lists(cx: &mut OpConv, name: &str, rank: usize) {
 }
 
 /// The entries of a list attribute `key` of `op`.
-pub(crate) fn list_attr(ctx: &Context, module: &crate::parser::ir::module::Module, op: &crate::parser::ir::op::Op, key: &str) -> Option<Vec<crate::parser::ir::attr::AttrValue>> {
+pub(crate) fn list_attr(
+    ctx: &Context,
+    module: &crate::parser::ir::module::Module,
+    op: &crate::parser::ir::op::Op,
+    key: &str,
+) -> Option<Vec<crate::parser::ir::attr::AttrValue>> {
     use crate::parser::ir::attr::AttrValue;
     match ctx.get_attr(op.attrs) {
         Some(AttrValue::Dict(items, _)) => {
             let key = module.attr_key(key);
-            items.iter().find(|(k, _)| *k == key).and_then(|(_, v)| match ctx.get_attr(*v) {
-                Some(AttrValue::List(entries, _)) => Some(entries.clone()),
-                _ => None,
-            })
+            items
+                .iter()
+                .find(|(k, _)| *k == key)
+                .and_then(|(_, v)| match ctx.get_attr(*v) {
+                    Some(AttrValue::List(entries, _)) => Some(entries.clone()),
+                    _ => None,
+                })
         }
         _ => None,
     }
@@ -289,7 +314,11 @@ pub(crate) fn write_entries(
             w.write_str(", ")?;
         }
         match entry {
-            AttrValue::Int(id, _) => w.write_str(&module.get_int(*id).map_or("?".to_owned(), |n| n.to_string()))?,
+            AttrValue::Int(id, _) => w.write_str(
+                &module
+                    .get_int(*id)
+                    .map_or("?".to_owned(), |n| n.to_string()),
+            )?,
             _ => {
                 if let Some(used) = op.operands.get(next..next + 1) {
                     w.write_uses(module, used)?;
@@ -314,10 +343,13 @@ pub(crate) fn write_slice(
     let list = |key: &str| match ctx.get_attr(op.attrs) {
         Some(AttrValue::Dict(items, _)) => {
             let key = module.attr_key(key);
-            items.iter().find(|(k, _)| *k == key).and_then(|(_, v)| match ctx.get_attr(*v) {
-                Some(AttrValue::List(entries, _)) => Some(entries.clone()),
-                _ => None,
-            })
+            items
+                .iter()
+                .find(|(k, _)| *k == key)
+                .and_then(|(_, v)| match ctx.get_attr(*v) {
+                    Some(AttrValue::List(entries, _)) => Some(entries.clone()),
+                    _ => None,
+                })
         }
         _ => None,
     };
@@ -329,7 +361,11 @@ pub(crate) fn write_slice(
                 w.write_str(", ")?;
             }
             match entry {
-                AttrValue::Int(id, _) => w.write_str(&module.get_int(*id).map_or("?".to_owned(), |n| n.to_string()))?,
+                AttrValue::Int(id, _) => w.write_str(
+                    &module
+                        .get_int(*id)
+                        .map_or("?".to_owned(), |n| n.to_string()),
+                )?,
                 _ => {
                     if let Some(used) = op.operands.get(next..next + 1) {
                         w.write_uses(module, used)?;

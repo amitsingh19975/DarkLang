@@ -13,7 +13,9 @@
 //! no way) and a note a conversion made is a warning (`E192`).
 
 use ahash::AHashMap;
-use dark_lang_diagnostics::errors::diganostic_error::{MlirAttrsFailed, MlirConvertFailed, MlirFallback, MlirNote, NoLowering};
+use dark_lang_diagnostics::errors::diganostic_error::{
+    MlirAttrsFailed, MlirConvertFailed, MlirFallback, MlirNote, NoLowering,
+};
 
 use crate::parser::{
     ir::{
@@ -45,7 +47,13 @@ pub fn classify(dialect: &ArcDialect, ctx: &Context, module: &Module, op: OpId) 
     match dialect.mlir_convert(ctx, module, op, &mut emit) {
         Err(why) => Disposition::Failed(why),
         Ok(true) => Disposition::Converted(emit),
-        Ok(false) if dialect.mlir_ops().contains(&module.get_string(module.op(op).name)) => Disposition::Crosses,
+        Ok(false)
+            if dialect
+                .mlir_ops()
+                .contains(&module.get_string(module.op(op).name)) =>
+        {
+            Disposition::Crosses
+        }
         Ok(false) => Disposition::Left,
     }
 }
@@ -67,14 +75,25 @@ pub fn visit(module: &Module, root: OpId, f: &mut dyn FnMut(OpId) -> bool) {
 
 /// The ops under `root` with no MLIR form: `(op, dialect name, op name)`.
 pub fn leftovers(ctx: &Context, module: &Module, root: OpId) -> Vec<(OpId, &'static str, String)> {
-    let mut dialects: AHashMap<crate::parser::ir::dialect::reg::DialectId, Option<ArcDialect>> = AHashMap::new();
+    let mut dialects: AHashMap<crate::parser::ir::dialect::reg::DialectId, Option<ArcDialect>> =
+        AHashMap::new();
     let mut out = Vec::new();
     visit(module, root, &mut |op| {
         let id = module.op(op).dialect;
-        let Some(d) = dialects.entry(id).or_insert_with(|| module.resolve_dialect(ctx, id)).clone() else { return true };
+        let Some(d) = dialects
+            .entry(id)
+            .or_insert_with(|| module.resolve_dialect(ctx, id))
+            .clone()
+        else {
+            return true;
+        };
         match classify(&d, ctx, module, op) {
             Disposition::Left => {
-                out.push((op, d.name(), module.get_string(module.op(op).name).to_owned()));
+                out.push((
+                    op,
+                    d.name(),
+                    module.get_string(module.op(op).name).to_owned(),
+                ));
                 true
             }
             Disposition::Converted(_) => false,
@@ -101,7 +120,10 @@ pub fn own_attrs(ctx: &Context, module: &Module, op: OpId) -> MlirAttrs {
     if let Some(AttrValue::Dict(items, _)) = ctx.get_attr(module.op(op).attrs) {
         for (key, value) in items {
             if let Some(value) = ctx.get_attr(*value) {
-                own.push((module.get_string(*key).to_owned(), MlirAttr::Ir(value.clone())));
+                own.push((
+                    module.get_string(*key).to_owned(),
+                    MlirAttr::Ir(value.clone()),
+                ));
             }
         }
     }
@@ -124,14 +146,22 @@ impl Pass for CheckMlirPass {
         let ctx = cx.ctx_shared();
         let module = cx.module();
         let mut failed = false;
-        let mut dialects: AHashMap<crate::parser::ir::dialect::reg::DialectId, Option<ArcDialect>> = AHashMap::new();
+        let mut dialects: AHashMap<crate::parser::ir::dialect::reg::DialectId, Option<ArcDialect>> =
+            AHashMap::new();
         visit(module, target, &mut |op| {
             let id = module.op(op).dialect;
-            let Some(d) = dialects.entry(id).or_insert_with(|| module.resolve_dialect(&ctx, id)).clone() else { return true };
+            let Some(d) = dialects
+                .entry(id)
+                .or_insert_with(|| module.resolve_dialect(&ctx, id))
+                .clone()
+            else {
+                return true;
+            };
             let name = module.get_string(module.op(op).name);
             match classify(&d, &ctx, module, op) {
                 Disposition::Failed(why) => {
-                    cx.diagnostics().error_at(op, MlirConvertFailed::diag(name, &why));
+                    cx.diagnostics()
+                        .error_at(op, MlirConvertFailed::diag(name, &why));
                     failed = true;
                     false
                 }
@@ -145,7 +175,8 @@ impl Pass for CheckMlirPass {
                     // what the dialect asks for, now, so that a failure is a diagnostic at the op and not an error of the build
                     let mut attrs = own_attrs(&ctx, module, op);
                     if let Err(why) = d.mlir_op_attrs(&ctx, module, op, &mut attrs) {
-                        cx.diagnostics().error_at(op, MlirAttrsFailed::diag(name, &why));
+                        cx.diagnostics()
+                            .error_at(op, MlirAttrsFailed::diag(name, &why));
                         failed = true;
                     }
                     true
@@ -154,9 +185,14 @@ impl Pass for CheckMlirPass {
                     match fallback_target(&d, name) {
                         // the op is lowered the way the VM gets it (or the way the dialect prefers for MLIR): say so, as MLIR may have
                         // optimized the original better
-                        Some(to) => cx.diagnostics().warning_at(op, MlirFallback::diag(name, to)),
+                        Some(to) => cx
+                            .diagnostics()
+                            .warning_at(op, MlirFallback::diag(name, to)),
                         None => {
-                            cx.diagnostics().error_at(op, NoLowering::diag(name, "an MLIR op, or a lowering to one"));
+                            cx.diagnostics().error_at(
+                                op,
+                                NoLowering::diag(name, "an MLIR op, or a lowering to one"),
+                            );
                             failed = true;
                         }
                     }
@@ -194,7 +230,11 @@ impl Pass for MlirFallbackPass {
             }
             let mut applied = 0;
             for d in &dialects {
-                let names: Vec<&str> = left.iter().filter(|(_, dialect, _)| *dialect == d.name()).map(|(_, _, n)| n.as_str()).collect();
+                let names: Vec<&str> = left
+                    .iter()
+                    .filter(|(_, dialect, _)| *dialect == d.name())
+                    .map(|(_, _, n)| n.as_str())
+                    .collect();
                 if names.is_empty() {
                     continue;
                 }
@@ -217,7 +257,10 @@ impl Pass for MlirFallbackPass {
             }
         }
         for (op, _, name) in leftovers(&ctx, cx.module(), target) {
-            cx.diagnostics().error_at(op, NoLowering::diag(&name, "an MLIR op, or a lowering to one"));
+            cx.diagnostics().error_at(
+                op,
+                NoLowering::diag(&name, "an MLIR op, or a lowering to one"),
+            );
         }
         Err(PassFailure)
     }
@@ -225,9 +268,17 @@ impl Pass for MlirFallbackPass {
 
 /// A copy of the function `func` of `module` in a module of its own, with the ops that have no MLIR form lowered the normal way. The IR
 /// of `module` is not changed. The copy's locations are not those of the original.
-pub fn fallback_copy(ctx: &std::sync::Arc<Context>, module: &Module, func: OpId) -> Result<(Module, OpId), String> {
+pub fn fallback_copy(
+    ctx: &std::sync::Arc<Context>,
+    module: &Module,
+    func: OpId,
+) -> Result<(Module, OpId), String> {
     use dark_lang_diagnostics::consumer::{Consumer, StringConsumer};
-    let mut scratch = Module::new(module.buf.clone(), module.loc_reg.clone(), module.target.triple.clone());
+    let mut scratch = Module::new(
+        module.buf.clone(),
+        module.loc_reg.clone(),
+        module.target.triple.clone(),
+    );
     scratch.target = module.target.clone();
     let copy = module.copy_subtree_to(&mut scratch, func);
     let block = scratch.module_block();
@@ -238,7 +289,9 @@ pub fn fallback_copy(ctx: &std::sync::Arc<Context>, module: &Module, func: OpId)
     let codes = dark_lang_diagnostics::code_registry();
     let mut manager = crate::parser::pass::PassManager::new();
     manager.add(MlirFallbackPass);
-    manager.run(ctx, &mut scratch, &consumer, &codes).map_err(|_| capture.take())?;
+    manager
+        .run(ctx, &mut scratch, &consumer, &codes)
+        .map_err(|_| capture.take())?;
     Ok((scratch, copy))
 }
 
@@ -275,8 +328,14 @@ mod tests {
         let consumer: Arc<dyn Consumer> = capture.clone();
         let codes = dark_lang_diagnostics::code_registry();
         let mut manager = PassManager::new();
-        manager.set_pipeline(Pipeline::parse("export-facts, strip-ownership, check-mlir", &registry).unwrap()).keep_going(true);
-        let ok = manager.run(&c.ctx, &mut c.module, &consumer, &codes).is_ok();
+        manager
+            .set_pipeline(
+                Pipeline::parse("export-facts, strip-ownership, check-mlir", &registry).unwrap(),
+            )
+            .keep_going(true);
+        let ok = manager
+            .run(&c.ctx, &mut c.module, &consumer, &codes)
+            .is_ok();
         (capture.take(), ok)
     }
 
@@ -286,108 +345,203 @@ mod tests {
         assert!(!c.has_error, "{}", c.diagnostics);
         let (report, ok) = check(&mut c);
         assert!(ok, "{report}");
-        let op = ops_under(&c.module, c.module.root).into_iter().find(|&o| c.module.get_string(c.module.op(o).name) == name).unwrap_or_else(|| panic!("no {name}"));
+        let op = ops_under(&c.module, c.module.root)
+            .into_iter()
+            .find(|&o| c.module.get_string(c.module.op(o).name) == name)
+            .unwrap_or_else(|| panic!("no {name}"));
         let mut attrs = own_attrs(&c.ctx, &c.module, op);
-        let dialect = c.module.resolve_dialect(&c.ctx, c.module.op(op).dialect).expect("a dialect");
-        dialect.mlir_op_attrs(&c.ctx, &c.module, op, &mut attrs).unwrap();
+        let dialect = c
+            .module
+            .resolve_dialect(&c.ctx, c.module.op(op).dialect)
+            .expect("a dialect");
+        dialect
+            .mlir_op_attrs(&c.ctx, &c.module, op, &mut attrs)
+            .unwrap();
         attrs
     }
 
     #[test]
     fn mlir_dialects_cross_as_they_are() {
-        let (report, ok) = checked("func.func @f(%a: i64, %b: i64) -> i64 {\n %c = arith.addi %a, %b : i64\n func.return %c : i64\n}");
+        let (report, ok) = checked(
+            "func.func @f(%a: i64, %b: i64) -> i64 {\n %c = arith.addi %a, %b : i64\n func.return %c : i64\n}",
+        );
         assert!(ok && report.is_empty(), "{report}");
     }
 
     #[test]
     fn an_op_with_no_mlir_form_is_announced_when_the_normal_lowering_has_one() {
-        let (report, ok) = checked("func.func @f(%p: ptr) -> ptr {\n %q = ptr.field %p, b : struct<a: i8, b: i32>\n func.return %q : ptr\n}");
+        let (report, ok) = checked(
+            "func.func @f(%p: ptr) -> ptr {\n %q = ptr.field %p, b : struct<a: i8, b: i32>\n func.return %q : ptr\n}",
+        );
         assert!(ok, "{report}");
-        assert!(report.contains("E190") && report.contains("ptr.field"), "{report}");
+        assert!(
+            report.contains("E190") && report.contains("ptr.field"),
+            "{report}"
+        );
     }
 
     #[test]
     fn what_has_neither_form_is_reported() {
-        let (report, ok) = checked("func.func @f(%p: ptr, %v: i32) -> i32 {\n %o = ptr.atomic_rmw %v, %p {kind = \"addi\"} : i32\n func.return %o : i32\n}");
-        assert!(!ok && report.contains("E161") && report.contains("ptr.atomic_rmw"), "{report}");
+        let (report, ok) = checked(
+            "func.func @f(%p: ptr, %v: i32) -> i32 {\n %o = ptr.atomic_rmw %v, %p {kind = \"addi\"} : i32\n func.return %o : i32\n}",
+        );
+        assert!(
+            !ok && report.contains("E161") && report.contains("ptr.atomic_rmw"),
+            "{report}"
+        );
     }
 
     #[test]
     fn a_conversion_that_fails_is_a_diagnostic_at_the_op() {
-        let (report, ok) = checked("func.func @f(%a: i64) -> i64 {\n %r = asm.block aarch64 ins(frob $a = %a) outs(x0 : i64) {\n mov x0, $a\n }\n func.return %r : i64\n}");
-        assert!(!ok && report.contains("E191") && report.contains("frob"), "{report}");
+        let (report, ok) = checked(
+            "func.func @f(%a: i64) -> i64 {\n %r = asm.block aarch64 ins(frob $a = %a) outs(x0 : i64) {\n mov x0, $a\n }\n func.return %r : i64\n}",
+        );
+        assert!(
+            !ok && report.contains("E191") && report.contains("frob"),
+            "{report}"
+        );
     }
 
     #[test]
     fn a_note_a_conversion_makes_is_a_warning() {
-        let (report, ok) = checked("func.func @f(%a: i64) -> i64 {\n %r = asm.block aarch64 ins(gp64 $a = %a) outs(x0 : i64) {\n add $a, $a, #1\n mov x0, $a\n }\n func.return %r : i64\n}");
-        assert!(ok && report.contains("E192") && report.contains("$a"), "{report}");
+        let (report, ok) = checked(
+            "func.func @f(%a: i64) -> i64 {\n %r = asm.block aarch64 ins(gp64 $a = %a) outs(x0 : i64) {\n add $a, $a, #1\n mov x0, $a\n }\n func.return %r : i64\n}",
+        );
+        assert!(
+            ok && report.contains("E192") && report.contains("$a"),
+            "{report}"
+        );
     }
 
     #[test]
     fn a_hook_that_fails_is_a_diagnostic_at_the_op() {
         // the generic form is not checked by the dialect's syntax: a predicate that is no name MLIR knows reaches the hook
-        let (report, ok) = checked("func.func @f(%a: i32, %b: i32) -> i1 {\n %c = \"arith.cmpi\"(%a, %b) {predicate = \"bogus\"} : (i32, i32) -> i1\n func.return %c : i1\n}");
-        assert!(!ok && report.contains("E189") && report.contains("bogus"), "{report}");
+        let (report, ok) = checked(
+            "func.func @f(%a: i32, %b: i32) -> i1 {\n %c = \"arith.cmpi\"(%a, %b) {predicate = \"bogus\"} : (i32, i32) -> i1\n func.return %c : i1\n}",
+        );
+        assert!(
+            !ok && report.contains("E189") && report.contains("bogus"),
+            "{report}"
+        );
     }
 
     #[test]
     fn the_fallback_lowers_a_copy_and_leaves_the_function_alone() {
-        let c = run("func.func @f(%p: ptr) -> ptr {\n %q = ptr.field %p, b : struct<a: i8, b: i32>\n func.return %q : ptr\n}");
-        let f = ops_under(&c.module, c.module.root).into_iter().find(|&o| c.module.get_string(c.module.op(o).name) == "func.func").unwrap();
+        let c = run(
+            "func.func @f(%p: ptr) -> ptr {\n %q = ptr.field %p, b : struct<a: i8, b: i32>\n func.return %q : ptr\n}",
+        );
+        let f = ops_under(&c.module, c.module.root)
+            .into_iter()
+            .find(|&o| c.module.get_string(c.module.op(o).name) == "func.func")
+            .unwrap();
         let before = c.text.clone();
         let (copy, root) = fallback_copy(&c.ctx, &c.module, f).unwrap();
         // the original is as it was, the copy has the ops of `ptr.offset`
         let mut after = String::new();
-        crate::parser::ir::dumper::Writer::new(&mut after).write_module(&c.ctx, &c.module).unwrap();
+        crate::parser::ir::dumper::Writer::new(&mut after)
+            .write_module(&c.ctx, &c.module)
+            .unwrap();
         assert_eq!(after, before);
         assert!(leftovers(&c.ctx, &copy, root).is_empty());
-        let names: Vec<_> = ops_under(&copy, root).into_iter().map(|o| copy.get_string(copy.op(o).name)).collect();
-        assert!(names.contains(&"ptr.offset") && !names.contains(&"ptr.field"), "{names:?}");
+        let names: Vec<_> = ops_under(&copy, root)
+            .into_iter()
+            .map(|o| copy.get_string(copy.op(o).name))
+            .collect();
+        assert!(
+            names.contains(&"ptr.offset") && !names.contains(&"ptr.field"),
+            "{names:?}"
+        );
     }
 
     // ── what each dialect says MLIR wants on its ops (`mlir_op_attrs`): testable here, without MLIR ──────────────────────────────
 
     #[test]
     fn a_comparison_asks_for_the_integer_of_its_predicate() {
-        let a = asked("func.func @f(%a: i32, %b: i32) -> i1 {\n %c = arith.cmpi slt, %a, %b : i32\n func.return %c : i1\n}", "arith.cmpi");
+        let a = asked(
+            "func.func @f(%a: i32, %b: i32) -> i1 {\n %c = arith.cmpi slt, %a, %b : i32\n func.return %c : i1\n}",
+            "arith.cmpi",
+        );
         assert_eq!(a.get("predicate"), Some(&MlirAttr::Int(2, None)));
-        let f = asked("func.func @f(%a: f32, %b: f32) -> i1 {\n %c = arith.cmpf olt, %a, %b : f32\n func.return %c : i1\n}", "arith.cmpf");
+        let f = asked(
+            "func.func @f(%a: f32, %b: f32) -> i1 {\n %c = arith.cmpf olt, %a, %b : f32\n func.return %c : i1\n}",
+            "arith.cmpf",
+        );
         assert_eq!(f.get("predicate"), Some(&MlirAttr::Int(4, None)));
     }
 
     #[test]
     fn a_conditional_branch_and_an_allocation_ask_for_their_segment_sizes() {
-        let a = asked("func.func @f(%c: i1, %x: i32) -> i32 {\n cf.cond_br %c, ^t(%x : i32), ^f\n ^t(%a: i32):\n func.return %a : i32\n ^f:\n func.return %x : i32\n}", "cf.cond_br");
-        assert_eq!(a.get("operandSegmentSizes"), Some(&MlirAttr::DenseI32(vec![1, 1, 0])));
-        let m = asked("func.func @f(%n: index) {\n %m = memref.alloca(%n) : memref<?xf32>\n func.return\n}", "memref.alloca");
-        assert_eq!(m.get("operandSegmentSizes"), Some(&MlirAttr::DenseI32(vec![1, 0])));
+        let a = asked(
+            "func.func @f(%c: i1, %x: i32) -> i32 {\n cf.cond_br %c, ^t(%x : i32), ^f\n ^t(%a: i32):\n func.return %a : i32\n ^f:\n func.return %x : i32\n}",
+            "cf.cond_br",
+        );
+        assert_eq!(
+            a.get("operandSegmentSizes"),
+            Some(&MlirAttr::DenseI32(vec![1, 1, 0]))
+        );
+        let m = asked(
+            "func.func @f(%n: index) {\n %m = memref.alloca(%n) : memref<?xf32>\n func.return\n}",
+            "memref.alloca",
+        );
+        assert_eq!(
+            m.get("operandSegmentSizes"),
+            Some(&MlirAttr::DenseI32(vec![1, 0]))
+        );
     }
 
     #[test]
     fn a_vector_extract_asks_for_a_static_position() {
-        let a = asked("func.func @f(%v: vector<4xi32>) -> i32 {\n %e = vector.extract %v[2] : i32 from vector<4xi32>\n func.return %e : i32\n}", "vector.extract");
+        let a = asked(
+            "func.func @f(%v: vector<4xi32>) -> i32 {\n %e = vector.extract %v[2] : i32 from vector<4xi32>\n func.return %e : i32\n}",
+            "vector.extract",
+        );
         assert_eq!(a.get("static_position"), Some(&MlirAttr::DenseI64(vec![2])));
         assert!(a.get("position").is_none());
     }
 
     #[test]
     fn an_affine_loop_asks_for_its_maps_and_segments() {
-        let constant = asked("func.func @f() {\n affine.for %i = 0 to 8 {\n }\n func.return\n}", "affine.for");
-        assert_eq!(constant.get("operandSegmentSizes"), Some(&MlirAttr::DenseI32(vec![0, 0, 0])));
-        assert!(matches!(constant.get("lowerBoundMap"), Some(MlirAttr::AffineMap(_))) && matches!(constant.get("upperBoundMap"), Some(MlirAttr::AffineMap(_))));
-        let valued = asked("func.func @f(%n: index) {\n affine.for %i = 0 to %n {\n }\n func.return\n}", "affine.for");
-        assert_eq!(valued.get("operandSegmentSizes"), Some(&MlirAttr::DenseI32(vec![0, 1, 0])));
+        let constant = asked(
+            "func.func @f() {\n affine.for %i = 0 to 8 {\n }\n func.return\n}",
+            "affine.for",
+        );
+        assert_eq!(
+            constant.get("operandSegmentSizes"),
+            Some(&MlirAttr::DenseI32(vec![0, 0, 0]))
+        );
+        assert!(
+            matches!(constant.get("lowerBoundMap"), Some(MlirAttr::AffineMap(_)))
+                && matches!(constant.get("upperBoundMap"), Some(MlirAttr::AffineMap(_)))
+        );
+        let valued = asked(
+            "func.func @f(%n: index) {\n affine.for %i = 0 to %n {\n }\n func.return\n}",
+            "affine.for",
+        );
+        assert_eq!(
+            valued.get("operandSegmentSizes"),
+            Some(&MlirAttr::DenseI32(vec![0, 1, 0]))
+        );
     }
 
     #[test]
     fn a_function_asks_for_hints_on_the_pointer_and_nothing_on_its_parameters() {
-        let a = asked("func.func @f(%a: memref<8xf32> {mut}, %p: ptr {borrow}, %v: f32) attributes {pure} {\n func.return\n}", "func.func");
+        let a = asked(
+            "func.func @f(%a: memref<8xf32> {mut}, %p: ptr {borrow}, %v: f32) attributes {pure} {\n func.return\n}",
+            "func.func",
+        );
         assert!(a.get("arg_attrs").is_none());
         // the memref is five arguments (the aligned pointer is the second), the pointer comes after them
         let expected = MlirAttr::Array(vec![
-            MlirAttr::Array(vec![MlirAttr::Int(1, None), MlirAttr::Str("llvm.noalias".into()), MlirAttr::Str("llvm.nocapture".into())]),
-            MlirAttr::Array(vec![MlirAttr::Int(5, None), MlirAttr::Str("llvm.readonly".into()), MlirAttr::Str("llvm.nocapture".into())]),
+            MlirAttr::Array(vec![
+                MlirAttr::Int(1, None),
+                MlirAttr::Str("llvm.noalias".into()),
+                MlirAttr::Str("llvm.nocapture".into()),
+            ]),
+            MlirAttr::Array(vec![
+                MlirAttr::Int(5, None),
+                MlirAttr::Str("llvm.readonly".into()),
+                MlirAttr::Str("llvm.nocapture".into()),
+            ]),
         ]);
         assert_eq!(a.get("dark.pointer_hints"), Some(&expected));
         // a pure function that takes addresses reads through them
@@ -404,7 +558,9 @@ mod tests {
             "fb"
         }
         fn match_rules(&self) -> &'static [crate::parser::ir::dialect::match_rule::MatchRule] {
-            &[crate::parser::ir::dialect::match_rule::MatchRule::Prefix("fb.")]
+            &[crate::parser::ir::dialect::match_rule::MatchRule::Prefix(
+                "fb.",
+            )]
         }
         fn valid_ops(&self) -> &'static [&'static str] {
             &["fb.op"]
@@ -415,13 +571,20 @@ mod tests {
         fn mlir_lowers_to(&self) -> &'static [&'static str] {
             &["arith"]
         }
-        fn lowering_patterns(&self, to: &str, patterns: &mut crate::parser::rewrite::PatternSet) -> bool {
+        fn lowering_patterns(
+            &self,
+            to: &str,
+            patterns: &mut crate::parser::rewrite::PatternSet,
+        ) -> bool {
             if !matches!(to, "ptr" | "arith") {
                 return false;
             }
             patterns.on("fb.op").named("fb-op").run(|rw, op| {
                 let ty = rw.module().value(rw.results(op)[0]).ty;
-                rw.replace_with(op, crate::parser::rewrite::OpSpec::new("ptr.null").result(ty))
+                rw.replace_with(
+                    op,
+                    crate::parser::rewrite::OpSpec::new("ptr.null").result(ty),
+                )
             });
             true
         }
@@ -430,11 +593,17 @@ mod tests {
     #[test]
     fn a_dialect_chooses_what_its_ops_are_lowered_to_for_mlir() {
         use crate::testing::convert::run_with;
-        let mut c = run_with("func.func @f() -> ptr {\n %p = \"fb.op\"() : () -> ptr\n func.return %p : ptr\n}", Arc::new(Fb));
+        let mut c = run_with(
+            "func.func @f() -> ptr {\n %p = \"fb.op\"() : () -> ptr\n func.return %p : ptr\n}",
+            Arc::new(Fb),
+        );
         assert!(!c.has_error, "{}", c.diagnostics);
         let (report, ok) = check(&mut c);
         assert!(ok, "{report}");
         // the VM would have gone to `ptr`; MLIR's preference is `arith`
-        assert!(report.contains("lowered to arith") || report.contains("lowered to `arith`"), "{report}");
+        assert!(
+            report.contains("lowered to arith") || report.contains("lowered to `arith`"),
+            "{report}"
+        );
     }
 }

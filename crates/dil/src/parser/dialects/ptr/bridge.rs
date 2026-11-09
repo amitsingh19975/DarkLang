@@ -235,9 +235,16 @@ fn alignment(env: &TypeEnv<'_>, op: OpId, out: &mut Vec<Finding>) {
     let module = env.module;
     let data = module.op(op);
     let name = module.get_string(data.name);
-    let Some(AttrValue::Int(id, _)) = Matchers::new(module, env.ctx).attr(op, "align") else { return };
+    let Some(AttrValue::Int(id, _)) = Matchers::new(module, env.ctx).attr(op, "align") else {
+        return;
+    };
     let given = module.get_int(*id).and_then(|n| u64::try_from(n).ok());
-    let mut push = |why: &str| out.push(Finding { op, diag: BadAlignment::diag(name, why) });
+    let mut push = |why: &str| {
+        out.push(Finding {
+            op,
+            diag: BadAlignment::diag(name, why),
+        })
+    };
     let Some(n) = given.filter(|n| n.is_power_of_two()) else {
         push("a power of two, at least 1");
         return;
@@ -247,7 +254,9 @@ fn alignment(env: &TypeEnv<'_>, op: OpId, out: &mut Vec<Finding>) {
         "ptr.store" => data.operands.first().map(|u| env.ty(u.value)),
         _ => data.results.first().map(|(v, _)| env.ty(*v)),
     };
-    let natural = accessed.and_then(|t| crate::parser::ir::layout::layout_of(module, env.ctx, t)).map(|l| l.align);
+    let natural = accessed
+        .and_then(|t| crate::parser::ir::layout::layout_of(module, env.ctx, t))
+        .map(|l| l.align);
     if name.starts_with("ptr.atomic") && natural.is_some_and(|a| n < a) {
         push("an atomic access is aligned at least as its type is");
     }

@@ -92,16 +92,21 @@ pub(crate) fn op_snippet(
 pub(crate) fn symbol_snippet(ctx: &Context, module: &Module, op: OpId) -> Option<Snippet> {
     let mut snippet = op_snippet(ctx, module, op, None)?;
     let name = match ctx.get_attr(module.op(op).attrs) {
-        Some(crate::parser::ir::attr::AttrValue::Dict(items, _)) => items.iter().find_map(|(_, v)| match ctx.get_attr(*v) {
-            Some(crate::parser::ir::attr::AttrValue::SymbolRef(path, _)) => path.last().map(|id| module.get_ident(*id).to_owned()),
-            _ => None,
-        }),
+        Some(crate::parser::ir::attr::AttrValue::Dict(items, _)) => {
+            items.iter().find_map(|(_, v)| match ctx.get_attr(*v) {
+                Some(crate::parser::ir::attr::AttrValue::SymbolRef(path, _)) => {
+                    path.last().map(|id| module.get_ident(*id).to_owned())
+                }
+                _ => None,
+            })
+        }
         _ => None,
     };
     if let Some(name) = name {
         let wanted = format!("@{name}");
         // the symbol comes after the op's name (a result can be named like it)
-        let after = snippet.focus.start() + snippet.focus.end().saturating_sub(snippet.focus.start());
+        let after =
+            snippet.focus.start() + snippet.focus.end().saturating_sub(snippet.focus.start());
         if let Some(found) = snippet.text[after.min(snippet.text.len())..].find(&wanted) {
             snippet.focus = Span::from_size(after + found, wanted.len());
         }

@@ -15,7 +15,6 @@
 
 use dark_lang_common::index::Index as _;
 
-use crate::vm::ffi::Kind;
 use crate::parser::ir::{
     attr::AttrValue,
     context::Context,
@@ -24,11 +23,23 @@ use crate::parser::ir::{
     module::Module,
     types::Type,
 };
+use crate::vm::ffi::Kind;
 
-const HINTS: &[&str] = &["noalias", "nocapture", "readonly", "writeonly", "nonnull", "noundef"];
+const HINTS: &[&str] = &[
+    "noalias",
+    "nocapture",
+    "readonly",
+    "writeonly",
+    "nonnull",
+    "noundef",
+];
 
 /// The number of arguments MLIR turns a parameter of type `ty` into, and which of them is the pointer that is accessed.
-fn expansion(ctx: &Context, module: &Module, ty: crate::parser::ir::ids::TypeId) -> (usize, Option<usize>) {
+fn expansion(
+    ctx: &Context,
+    module: &Module,
+    ty: crate::parser::ir::ids::TypeId,
+) -> (usize, Option<usize>) {
     match ctx.get_type(ty.base()) {
         // the types are `lower-to-mlir`'s by now: a `ptr` is `!llvm.ptr`
         Some(Type::Dialect { kind, .. }) if module.get_string(*kind) == "llvm.ptr" => (1, Some(0)),
@@ -54,7 +65,9 @@ pub(super) fn attrs(ctx: &Context, module: &Module, op: OpId, attrs: &mut MlirAt
     if let Some(MlirAttr::Ir(AttrValue::List(entries, _))) = attrs.get("arg_attrs").cloned() {
         let mut start = 0usize;
         for (i, entry) in entries.iter().enumerate() {
-            let (width, accessed) = inputs.get(i).map_or((1, None), |t| expansion(ctx, module, *t));
+            let (width, accessed) = inputs
+                .get(i)
+                .map_or((1, None), |t| expansion(ctx, module, *t));
             if let (AttrValue::Dict(items, _), Some(at)) = (entry, accessed) {
                 let hints: Vec<MlirAttr> = items
                     .iter()
@@ -108,27 +121,61 @@ fn kind_bits(kind: Kind) -> u32 {
     }
 }
 
-pub(super) fn convert(ctx: &Context, module: &Module, op: OpId, emit: &mut crate::parser::ir::mlir::MlirEmit) -> Result<bool, String> {
-    use crate::parser::ir::mlir::{operands_of, result_type, ir_attr};
+pub(super) fn convert(
+    ctx: &Context,
+    module: &Module,
+    op: OpId,
+    emit: &mut crate::parser::ir::mlir::MlirEmit,
+) -> Result<bool, String> {
+    use crate::parser::ir::mlir::{ir_attr, operands_of, result_type};
     let name = module.get_string(module.op(op).name);
     let ptr = ctx.intern_type(Type::Ptr);
     let is_runtime = |decl: OpId| {
         let d = module.op(decl);
-        module.get_string(d.name) == "func.func" && d.sym_name.is_valid() && d.regions.is_empty() && ir_attr(ctx, module, decl, "runtime").is_some()
+        module.get_string(d.name) == "func.func"
+            && d.sym_name.is_valid()
+            && d.regions.is_empty()
+            && ir_attr(ctx, module, decl, "runtime").is_some()
     };
     match name {
         "func.func" if is_runtime(op) => {
-            let cell = format!("{}{}", module.get_ident(module.op(op).sym_name), dark_lang_common::runtime::ENTRY_SUFFIX);
-            emit.declare("llvm.mlir.global", &[], vec![("sym_name", MlirAttr::Str(cell)), ("global_type", MlirAttr::Type(ptr)), ("linkage", MlirAttr::ExternalLinkage)], 1);
+            let cell = format!(
+                "{}{}",
+                module.get_ident(module.op(op).sym_name),
+                dark_lang_common::runtime::ENTRY_SUFFIX
+            );
+            emit.declare(
+                "llvm.mlir.global",
+                &[],
+                vec![
+                    ("sym_name", MlirAttr::Str(cell)),
+                    ("global_type", MlirAttr::Type(ptr)),
+                    ("linkage", MlirAttr::ExternalLinkage),
+                ],
+                1,
+            );
             Ok(true)
         }
         "func.call" => {
-            let Some(MlirAttr::Ir(AttrValue::SymbolRef(path, _))) = ir_attr(ctx, module, op, "callee") else { return Ok(false) };
-            let Some(&callee) = path.last() else { return Ok(false) };
-            if !module.block_ops(module.module_block()).any(|d| module.op(d).sym_name == callee && is_runtime(d)) {
+            let Some(MlirAttr::Ir(AttrValue::SymbolRef(path, _))) =
+                ir_attr(ctx, module, op, "callee")
+            else {
+                return Ok(false);
+            };
+            let Some(&callee) = path.last() else {
+                return Ok(false);
+            };
+            if !module
+                .block_ops(module.module_block())
+                .any(|d| module.op(d).sym_name == callee && is_runtime(d))
+            {
                 return Ok(false);
             }
-            let cell = format!("{}{}", module.get_ident(callee), dark_lang_common::runtime::ENTRY_SUFFIX);
+            let cell = format!(
+                "{}{}",
+                module.get_ident(callee),
+                dark_lang_common::runtime::ENTRY_SUFFIX
+            );
             let args = operands_of(module, op);
             let kinds = module
                 .op(op)
@@ -136,27 +183,78 @@ pub(super) fn convert(ctx: &Context, module: &Module, op: OpId, emit: &mut crate
                 .iter()
                 .map(|u| Kind::of(ctx, module.value(u.value).ty))
                 .collect::<Result<Vec<_>, _>>()
-                .map_err(|e| format!("a call through an entry cell takes scalars and pointers: {e}"))?;
+                .map_err(|e| {
+                    format!("a call through an entry cell takes scalars and pointers: {e}")
+                })?;
             let output = result_type(module, op, 0);
             let ret_kind = match output {
-                Some(t) => Some(Kind::of(ctx, t).map_err(|e| format!("a call through an entry cell returns a scalar or a pointer: {e}"))?),
+                Some(t) => Some(Kind::of(ctx, t).map_err(|e| {
+                    format!("a call through an entry cell returns a scalar or a pointer: {e}")
+                })?),
                 None => None,
             };
             let int = |bits| ctx.intern_type(Type::Integer(bits));
             let (i64t, i128t) = (int(64), int(128));
             let aligned = || MlirAttr::Int(16, Some(i64t));
             let word_buffer = |emit: &mut crate::parser::ir::mlir::MlirEmit, bits: u32| {
-                let n = emit.op("arith.constant", &[], &[i64t], vec![("value", MlirAttr::Int(bits.div_ceil(64) as i64, Some(i64t)))]);
-                emit.op("llvm.alloca", &[n[0]], &[ptr], vec![("elem_type", MlirAttr::Type(i64t)), ("alignment", aligned())])[0]
+                let n = emit.op(
+                    "arith.constant",
+                    &[],
+                    &[i64t],
+                    vec![("value", MlirAttr::Int(bits.div_ceil(64) as i64, Some(i64t)))],
+                );
+                emit.op(
+                    "llvm.alloca",
+                    &[n[0]],
+                    &[ptr],
+                    vec![
+                        ("elem_type", MlirAttr::Type(i64t)),
+                        ("alignment", aligned()),
+                    ],
+                )[0]
             };
 
             // the cell holds a boxed entry (`dark_lang_dil::vm::boxed`): `void(RawValue *args, RawValue *ret)`
-            let address = emit.op("llvm.mlir.addressof", &[], &[ptr], vec![("global_name", MlirAttr::Symbol(cell))]);
-            let entry = emit.op("llvm.load", &[address[0]], &[ptr], vec![("alignment", MlirAttr::Int(8, Some(i64t))), ("ordering", MlirAttr::Int(4, Some(i64t)))]);
-            let slots = emit.op("arith.constant", &[], &[i64t], vec![("value", MlirAttr::Int(args.len() as i64 + 1, Some(i64t)))]);
-            let base = emit.op("llvm.alloca", &[slots[0]], &[ptr], vec![("elem_type", MlirAttr::Type(i128t)), ("alignment", aligned())]);
+            let address = emit.op(
+                "llvm.mlir.addressof",
+                &[],
+                &[ptr],
+                vec![("global_name", MlirAttr::Symbol(cell))],
+            );
+            let entry = emit.op(
+                "llvm.load",
+                &[address[0]],
+                &[ptr],
+                vec![
+                    ("alignment", MlirAttr::Int(8, Some(i64t))),
+                    ("ordering", MlirAttr::Int(4, Some(i64t))),
+                ],
+            );
+            let slots = emit.op(
+                "arith.constant",
+                &[],
+                &[i64t],
+                vec![("value", MlirAttr::Int(args.len() as i64 + 1, Some(i64t)))],
+            );
+            let base = emit.op(
+                "llvm.alloca",
+                &[slots[0]],
+                &[ptr],
+                vec![
+                    ("elem_type", MlirAttr::Type(i128t)),
+                    ("alignment", aligned()),
+                ],
+            );
             let slot = |emit: &mut crate::parser::ir::mlir::MlirEmit, i: usize| {
-                emit.op("llvm.getelementptr", &[base[0]], &[ptr], vec![("elem_type", MlirAttr::Type(i128t)), ("rawConstantIndices", MlirAttr::DenseI32(vec![i as i32]))])
+                emit.op(
+                    "llvm.getelementptr",
+                    &[base[0]],
+                    &[ptr],
+                    vec![
+                        ("elem_type", MlirAttr::Type(i128t)),
+                        ("rawConstantIndices", MlirAttr::DenseI32(vec![i as i32])),
+                    ],
+                )
             };
             for (i, (value, kind)) in args.iter().zip(&kinds).enumerate() {
                 let source = module.value(module.op(op).operands[i].value).ty;
@@ -164,20 +262,32 @@ pub(super) fn convert(ctx: &Context, module: &Module, op: OpId, emit: &mut crate
                     Kind::Int { bits, .. } if *bits > 128 => {
                         // too wide for a slot: the words go in a buffer and the slot points at it
                         let buffer = word_buffer(emit, *bits);
-                        emit.op("llvm.store", &[*value, buffer], &[], vec![("alignment", MlirAttr::Int(8, Some(i64t)))]);
+                        emit.op(
+                            "llvm.store",
+                            &[*value, buffer],
+                            &[],
+                            vec![("alignment", MlirAttr::Int(8, Some(i64t)))],
+                        );
                         let address = emit.op("llvm.ptrtoint", &[buffer], &[i64t], vec![]);
                         emit.op("llvm.zext", &[address[0]], &[i128t], vec![])[0]
                     }
                     Kind::Int { bits: 128, .. } => *value,
-                    Kind::Int { bits, .. } if *bits > 64 => emit.op("llvm.zext", &[*value], &[i128t], vec![])[0],
+                    Kind::Int { bits, .. } if *bits > 64 => {
+                        emit.op("llvm.zext", &[*value], &[i128t], vec![])[0]
+                    }
                     Kind::Int { .. } => {
                         // `index` is as wide as an address
-                        let narrow = if matches!(ctx.get_type(source.base()), Some(Type::Index)) { emit.op("arith.index_cast", &[*value], &[i64t], vec![])[0] } else { *value };
+                        let narrow = if matches!(ctx.get_type(source.base()), Some(Type::Index)) {
+                            emit.op("arith.index_cast", &[*value], &[i64t], vec![])[0]
+                        } else {
+                            *value
+                        };
                         emit.op("llvm.zext", &[narrow], &[i128t], vec![])[0]
                     }
                     Kind::F128 => emit.op("llvm.bitcast", &[*value], &[i128t], vec![])[0],
                     Kind::F16 | Kind::BF16 | Kind::F32 | Kind::F64 | Kind::F80 | Kind::PpcF128 => {
-                        let as_int = emit.op("llvm.bitcast", &[*value], &[int(kind_bits(*kind))], vec![]);
+                        let as_int =
+                            emit.op("llvm.bitcast", &[*value], &[int(kind_bits(*kind))], vec![]);
                         emit.op("llvm.zext", &[as_int[0]], &[i128t], vec![])[0]
                     }
                     Kind::Ptr => {
@@ -186,30 +296,75 @@ pub(super) fn convert(ctx: &Context, module: &Module, op: OpId, emit: &mut crate
                     }
                     Kind::Vector { elem, lanes } => {
                         // the lanes go to memory as they are laid out there, and the slot points at them
-                        let (stored, bytes) = vector_to_memory(ctx, emit, *value, source, *elem, *lanes);
-                        let count = emit.op("arith.constant", &[], &[i64t], vec![("value", MlirAttr::Int(bytes as i64, Some(i64t)))])[0];
-                        let buffer = emit.op("llvm.alloca", &[count], &[ptr], vec![("elem_type", MlirAttr::Type(int(8))), ("alignment", aligned())])[0];
-                        emit.op("llvm.store", &[stored, buffer], &[], vec![("alignment", MlirAttr::Int(1, Some(i64t)))]);
+                        let (stored, bytes) =
+                            vector_to_memory(ctx, emit, *value, source, *elem, *lanes);
+                        let count = emit.op(
+                            "arith.constant",
+                            &[],
+                            &[i64t],
+                            vec![("value", MlirAttr::Int(bytes as i64, Some(i64t)))],
+                        )[0];
+                        let buffer = emit.op(
+                            "llvm.alloca",
+                            &[count],
+                            &[ptr],
+                            vec![
+                                ("elem_type", MlirAttr::Type(int(8))),
+                                ("alignment", aligned()),
+                            ],
+                        )[0];
+                        emit.op(
+                            "llvm.store",
+                            &[stored, buffer],
+                            &[],
+                            vec![("alignment", MlirAttr::Int(1, Some(i64t)))],
+                        );
                         let address = emit.op("llvm.ptrtoint", &[buffer], &[i64t], vec![]);
                         emit.op("llvm.zext", &[address[0]], &[i128t], vec![])[0]
                     }
                     Kind::Memref { rank } => {
                         // the descriptor's words go in a buffer the slot points at: the aligned pointer (twice: the allocated one is not kept), the
                         // offset, the sizes and the strides, from the memref taken apart
-                        let Some(Type::Memref { elem, .. }) = ctx.get_type(source.base()).cloned() else { return Err("a memref argument that is not a memref".into()) };
+                        let Some(Type::Memref { elem, .. }) = ctx.get_type(source.base()).cloned()
+                        else {
+                            return Err("a memref argument that is not a memref".into());
+                        };
                         let index = ctx.intern_type(Type::Index);
-                        let base = ctx.intern_type(Type::Memref { elem, dims: Default::default(), attrs: crate::parser::ir::ids::AttrId::INVALID });
-                        let aligned = emit.op("memref.extract_aligned_pointer_as_index", &[*value], &[index], vec![]);
+                        let base = ctx.intern_type(Type::Memref {
+                            elem,
+                            dims: Default::default(),
+                            attrs: crate::parser::ir::ids::AttrId::INVALID,
+                        });
+                        let aligned = emit.op(
+                            "memref.extract_aligned_pointer_as_index",
+                            &[*value],
+                            &[index],
+                            vec![],
+                        );
                         let mut types = vec![base, index];
                         types.extend(std::iter::repeat(index).take(2 * *rank));
-                        let meta = emit.op("memref.extract_strided_metadata", &[*value], &types, vec![]);
+                        let meta =
+                            emit.op("memref.extract_strided_metadata", &[*value], &types, vec![]);
                         let mut words = vec![aligned[0], aligned[0]];
                         words.extend_from_slice(&meta[1..]);
                         let buffer = word_buffer(emit, (3 + 2 * *rank as u32) * 64);
                         for (k, word) in words.iter().enumerate() {
                             let as_int = emit.op("arith.index_cast", &[*word], &[i64t], vec![]);
-                            let at = emit.op("llvm.getelementptr", &[buffer], &[ptr], vec![("elem_type", MlirAttr::Type(i64t)), ("rawConstantIndices", MlirAttr::DenseI32(vec![k as i32]))]);
-                            emit.op("llvm.store", &[as_int[0], at[0]], &[], vec![("alignment", MlirAttr::Int(8, Some(i64t)))]);
+                            let at = emit.op(
+                                "llvm.getelementptr",
+                                &[buffer],
+                                &[ptr],
+                                vec![
+                                    ("elem_type", MlirAttr::Type(i64t)),
+                                    ("rawConstantIndices", MlirAttr::DenseI32(vec![k as i32])),
+                                ],
+                            );
+                            emit.op(
+                                "llvm.store",
+                                &[as_int[0], at[0]],
+                                &[],
+                                vec![("alignment", MlirAttr::Int(8, Some(i64t)))],
+                            );
                         }
                         let address = emit.op("llvm.ptrtoint", &[buffer], &[i64t], vec![]);
                         emit.op("llvm.zext", &[address[0]], &[i128t], vec![])[0]
@@ -217,40 +372,86 @@ pub(super) fn convert(ctx: &Context, module: &Module, op: OpId, emit: &mut crate
                     Kind::Void => return Err("a void argument".into()),
                 };
                 let target = slot(emit, i);
-                emit.op("llvm.store", &[bits, target[0]], &[], vec![("alignment", aligned())]);
+                emit.op(
+                    "llvm.store",
+                    &[bits, target[0]],
+                    &[],
+                    vec![("alignment", aligned())],
+                );
             }
             let result_slot = slot(emit, args.len());
             // a result wider than 128 bits is written where the caller says
             let wide_result = match ret_kind {
                 Some(Kind::Vector { elem, lanes }) => {
-                    let count = emit.op("arith.constant", &[], &[i64t], vec![("value", MlirAttr::Int((elem.bytes() * lanes as usize) as i64, Some(i64t)))])[0];
-                    let buffer = emit.op("llvm.alloca", &[count], &[ptr], vec![("elem_type", MlirAttr::Type(int(8))), ("alignment", aligned())])[0];
+                    let count = emit.op(
+                        "arith.constant",
+                        &[],
+                        &[i64t],
+                        vec![(
+                            "value",
+                            MlirAttr::Int((elem.bytes() * lanes as usize) as i64, Some(i64t)),
+                        )],
+                    )[0];
+                    let buffer = emit.op(
+                        "llvm.alloca",
+                        &[count],
+                        &[ptr],
+                        vec![
+                            ("elem_type", MlirAttr::Type(int(8))),
+                            ("alignment", aligned()),
+                        ],
+                    )[0];
                     let address = emit.op("llvm.ptrtoint", &[buffer], &[i64t], vec![]);
                     let widened = emit.op("llvm.zext", &[address[0]], &[i128t], vec![]);
-                    emit.op("llvm.store", &[widened[0], result_slot[0]], &[], vec![("alignment", aligned())]);
+                    emit.op(
+                        "llvm.store",
+                        &[widened[0], result_slot[0]],
+                        &[],
+                        vec![("alignment", aligned())],
+                    );
                     Some(buffer)
                 }
                 Some(Kind::Memref { rank }) => {
                     let buffer = word_buffer(emit, (3 + 2 * rank as u32) * 64);
                     let address = emit.op("llvm.ptrtoint", &[buffer], &[i64t], vec![]);
                     let widened = emit.op("llvm.zext", &[address[0]], &[i128t], vec![]);
-                    emit.op("llvm.store", &[widened[0], result_slot[0]], &[], vec![("alignment", aligned())]);
+                    emit.op(
+                        "llvm.store",
+                        &[widened[0], result_slot[0]],
+                        &[],
+                        vec![("alignment", aligned())],
+                    );
                     Some(buffer)
                 }
                 Some(Kind::Int { bits, .. }) if bits > 128 => {
                     let buffer = word_buffer(emit, bits);
                     let address = emit.op("llvm.ptrtoint", &[buffer], &[i64t], vec![]);
                     let widened = emit.op("llvm.zext", &[address[0]], &[i128t], vec![]);
-                    emit.op("llvm.store", &[widened[0], result_slot[0]], &[], vec![("alignment", aligned())]);
+                    emit.op(
+                        "llvm.store",
+                        &[widened[0], result_slot[0]],
+                        &[],
+                        vec![("alignment", aligned())],
+                    );
                     Some(buffer)
                 }
                 _ => None,
             };
-            emit.op("llvm.call", &[entry[0], base[0], result_slot[0]], &[], vec![("operandSegmentSizes", MlirAttr::DenseI32(vec![3, 0])), ("op_bundle_sizes", MlirAttr::DenseI32(vec![]))]);
+            emit.op(
+                "llvm.call",
+                &[entry[0], base[0], result_slot[0]],
+                &[],
+                vec![
+                    ("operandSegmentSizes", MlirAttr::DenseI32(vec![3, 0])),
+                    ("op_bundle_sizes", MlirAttr::DenseI32(vec![])),
+                ],
+            );
             match (ret_kind, output) {
                 (Some(kind), Some(ty)) => {
                     let value = match (kind, wide_result) {
-                        (Kind::Vector { elem, lanes }, Some(buffer)) => vector_from_memory(ctx, emit, buffer, ty, elem, lanes),
+                        (Kind::Vector { elem, lanes }, Some(buffer)) => {
+                            vector_from_memory(ctx, emit, buffer, ty, elem, lanes)
+                        }
                         (Kind::Memref { rank }, Some(buffer)) => {
                             // MLIR's descriptor struct, rebuilt from the words the callee wrote, cast to the memref it stands for
                             let llvm = ctx.extension::<crate::parser::dialects::llvm::LlvmTypes>();
@@ -261,44 +462,100 @@ pub(super) fn convert(ctx: &Context, module: &Module, op: OpId, emit: &mut crate
                             }
                             let descriptor = llvm.struct_of(ctx, module, &fields);
                             let word = |emit: &mut crate::parser::ir::mlir::MlirEmit, k: usize| {
-                                let at = emit.op("llvm.getelementptr", &[buffer], &[ptr], vec![("elem_type", MlirAttr::Type(i64t)), ("rawConstantIndices", MlirAttr::DenseI32(vec![k as i32]))]);
-                                emit.op("llvm.load", &[at[0]], &[i64t], vec![("alignment", MlirAttr::Int(8, Some(i64t)))])[0]
+                                let at = emit.op(
+                                    "llvm.getelementptr",
+                                    &[buffer],
+                                    &[ptr],
+                                    vec![
+                                        ("elem_type", MlirAttr::Type(i64t)),
+                                        ("rawConstantIndices", MlirAttr::DenseI32(vec![k as i32])),
+                                    ],
+                                );
+                                emit.op(
+                                    "llvm.load",
+                                    &[at[0]],
+                                    &[i64t],
+                                    vec![("alignment", MlirAttr::Int(8, Some(i64t)))],
+                                )[0]
                             };
-                            let mut built = emit.op("llvm.mlir.undef", &[], &[descriptor], vec![])[0];
+                            let mut built =
+                                emit.op("llvm.mlir.undef", &[], &[descriptor], vec![])[0];
                             for k in 0..3 + 2 * rank {
                                 let mut word_value = word(emit, k);
                                 if k < 2 {
-                                    word_value = emit.op("llvm.inttoptr", &[word_value], &[ptr], vec![])[0];
+                                    word_value =
+                                        emit.op("llvm.inttoptr", &[word_value], &[ptr], vec![])[0];
                                 }
-                                let position = if k < 3 { vec![k as i64] } else if k < 3 + rank { vec![3, (k - 3) as i64] } else { vec![4, (k - 3 - rank) as i64] };
-                                built = emit.op("llvm.insertvalue", &[built, word_value], &[descriptor], vec![("position", MlirAttr::DenseI64(position))])[0];
+                                let position = if k < 3 {
+                                    vec![k as i64]
+                                } else if k < 3 + rank {
+                                    vec![3, (k - 3) as i64]
+                                } else {
+                                    vec![4, (k - 3 - rank) as i64]
+                                };
+                                built = emit.op(
+                                    "llvm.insertvalue",
+                                    &[built, word_value],
+                                    &[descriptor],
+                                    vec![("position", MlirAttr::DenseI64(position))],
+                                )[0];
                             }
-                            emit.op("builtin.unrealized_conversion_cast", &[built], &[ty], vec![])[0]
+                            emit.op(
+                                "builtin.unrealized_conversion_cast",
+                                &[built],
+                                &[ty],
+                                vec![],
+                            )[0]
                         }
-                        (Kind::Int { .. }, Some(buffer)) => emit.op("llvm.load", &[buffer], &[ty], vec![("alignment", MlirAttr::Int(8, Some(i64t)))])[0],
+                        (Kind::Int { .. }, Some(buffer)) => emit.op(
+                            "llvm.load",
+                            &[buffer],
+                            &[ty],
+                            vec![("alignment", MlirAttr::Int(8, Some(i64t)))],
+                        )[0],
                         _ => {
-                            let raw = emit.op("llvm.load", &[result_slot[0]], &[i128t], vec![("alignment", aligned())]);
+                            let raw = emit.op(
+                                "llvm.load",
+                                &[result_slot[0]],
+                                &[i128t],
+                                vec![("alignment", aligned())],
+                            );
                             match kind {
                                 Kind::Int { bits: 128, .. } => raw[0],
-                                Kind::Int { bits, .. } if bits > 64 => emit.op("llvm.trunc", &[raw[0]], &[ty], vec![])[0],
+                                Kind::Int { bits, .. } if bits > 64 => {
+                                    emit.op("llvm.trunc", &[raw[0]], &[ty], vec![])[0]
+                                }
                                 Kind::Int { bits, .. } => {
                                     if matches!(ctx.get_type(ty.base()), Some(Type::Index)) {
-                                        let narrow = emit.op("llvm.trunc", &[raw[0]], &[i64t], vec![]);
+                                        let narrow =
+                                            emit.op("llvm.trunc", &[raw[0]], &[i64t], vec![]);
                                         emit.op("arith.index_cast", &[narrow[0]], &[ty], vec![])[0]
                                     } else {
                                         emit.op("llvm.trunc", &[raw[0]], &[int(bits)], vec![])[0]
                                     }
                                 }
                                 Kind::F128 => emit.op("llvm.bitcast", &[raw[0]], &[ty], vec![])[0],
-                                Kind::F16 | Kind::BF16 | Kind::F32 | Kind::F64 | Kind::F80 | Kind::PpcF128 => {
-                                    let narrow = emit.op("llvm.trunc", &[raw[0]], &[int(kind_bits(kind))], vec![]);
+                                Kind::F16
+                                | Kind::BF16
+                                | Kind::F32
+                                | Kind::F64
+                                | Kind::F80
+                                | Kind::PpcF128 => {
+                                    let narrow = emit.op(
+                                        "llvm.trunc",
+                                        &[raw[0]],
+                                        &[int(kind_bits(kind))],
+                                        vec![],
+                                    );
                                     emit.op("llvm.bitcast", &[narrow[0]], &[ty], vec![])[0]
                                 }
                                 Kind::Ptr => {
                                     let narrow = emit.op("llvm.trunc", &[raw[0]], &[i64t], vec![]);
                                     emit.op("llvm.inttoptr", &[narrow[0]], &[ptr], vec![])[0]
                                 }
-                                Kind::Memref { .. } | Kind::Vector { .. } => return Err("a result in memory is read from its buffer".into()),
+                                Kind::Memref { .. } | Kind::Vector { .. } => {
+                                    return Err("a result in memory is read from its buffer".into());
+                                }
                                 Kind::Void => return Err("a void result".into()),
                             }
                         }
@@ -314,9 +571,21 @@ pub(super) fn convert(ctx: &Context, module: &Module, op: OpId, emit: &mut crate
 }
 
 /// The vector type with `lanes` lanes of `elem`, one-dimensional.
-fn flat_vector(ctx: &Context, elem: crate::parser::ir::ids::TypeId, lanes: u32, scalable: bool) -> crate::parser::ir::ids::TypeId {
-    let dim = if scalable { crate::parser::ir::types::VecDim::Scalable(lanes / crate::vm::memory::vscale() as u32) } else { crate::parser::ir::types::VecDim::Fixed(lanes) };
-    ctx.intern_type(Type::Vector { elem, dims: smallvec::smallvec![dim] })
+fn flat_vector(
+    ctx: &Context,
+    elem: crate::parser::ir::ids::TypeId,
+    lanes: u32,
+    scalable: bool,
+) -> crate::parser::ir::ids::TypeId {
+    let dim = if scalable {
+        crate::parser::ir::types::VecDim::Scalable(lanes / crate::vm::memory::vscale() as u32)
+    } else {
+        crate::parser::ir::types::VecDim::Fixed(lanes)
+    };
+    ctx.intern_type(Type::Vector {
+        elem,
+        dims: smallvec::smallvec![dim],
+    })
 }
 
 /// Whether a vector type of the IR is scalable.
@@ -325,7 +594,10 @@ fn is_scalable(ctx: &Context, ty: crate::parser::ir::ids::TypeId) -> bool {
 }
 
 /// The element type and the shape of a vector type of the IR.
-fn vector_parts(ctx: &Context, ty: crate::parser::ir::ids::TypeId) -> Option<(crate::parser::ir::ids::TypeId, usize)> {
+fn vector_parts(
+    ctx: &Context,
+    ty: crate::parser::ir::ids::TypeId,
+) -> Option<(crate::parser::ir::ids::TypeId, usize)> {
     match ctx.get_type(ty.base()) {
         Some(Type::Vector { elem, dims }) => Some((*elem, dims.len())),
         _ => None,
@@ -345,14 +617,23 @@ fn vector_to_memory(
     let (elem, rank) = vector_parts(ctx, source).expect("a vector argument has a vector type");
     let scalable = is_scalable(ctx, source);
     let flat = flat_vector(ctx, elem, lanes, scalable);
-    let mut current = if rank > 1 { emit.op("vector.shape_cast", &[value], &[flat], vec![])[0] } else { value };
+    let mut current = if rank > 1 {
+        emit.op("vector.shape_cast", &[value], &[flat], vec![])[0]
+    } else {
+        value
+    };
     if matches!(ctx.get_type(elem.base()), Some(Type::Index)) {
         let wide = flat_vector(ctx, ctx.intern_type(Type::Integer(64)), lanes, scalable);
         current = emit.op("arith.index_cast", &[current], &[wide], vec![])[0];
     } else if let crate::vm::ffi::Scalar::Int { bits, .. } = scalar {
         let storage = (scalar.bytes() * 8) as u32;
         if storage != bits {
-            let wide = flat_vector(ctx, ctx.intern_type(Type::Integer(storage)), lanes, scalable);
+            let wide = flat_vector(
+                ctx,
+                ctx.intern_type(Type::Integer(storage)),
+                lanes,
+                scalable,
+            );
             current = emit.op("arith.extui", &[current], &[wide], vec![])[0];
         }
     }
@@ -373,17 +654,28 @@ fn vector_from_memory(
     let index = matches!(ctx.get_type(elem.base()), Some(Type::Index));
     let storage_elem = match scalar {
         crate::vm::ffi::Scalar::Int { .. } if index => i64t,
-        crate::vm::ffi::Scalar::Int { .. } => ctx.intern_type(Type::Integer((scalar.bytes() * 8) as u32)),
+        crate::vm::ffi::Scalar::Int { .. } => {
+            ctx.intern_type(Type::Integer((scalar.bytes() * 8) as u32))
+        }
         _ => elem,
     };
     let scalable = is_scalable(ctx, ty);
     let stored = flat_vector(ctx, storage_elem, lanes, scalable);
-    let mut current = emit.op("llvm.load", &[buffer], &[stored], vec![("alignment", MlirAttr::Int(1, Some(i64t)))])[0];
+    let mut current = emit.op(
+        "llvm.load",
+        &[buffer],
+        &[stored],
+        vec![("alignment", MlirAttr::Int(1, Some(i64t)))],
+    )[0];
     let flat = flat_vector(ctx, elem, lanes, scalable);
     if index {
         current = emit.op("arith.index_cast", &[current], &[flat], vec![])[0];
     } else if storage_elem != elem {
         current = emit.op("arith.trunci", &[current], &[flat], vec![])[0];
     }
-    if rank > 1 { emit.op("vector.shape_cast", &[current], &[ty], vec![])[0] } else { current }
+    if rank > 1 {
+        emit.op("vector.shape_cast", &[current], &[ty], vec![])[0]
+    } else {
+        current
+    }
 }

@@ -36,7 +36,11 @@ pub struct FuncDialect;
 mod vm;
 
 impl IrDialect for FuncDialect {
-    fn vm_exec(&self, frame: &mut crate::vm::VmFrame<'_>, op: crate::parser::ir::ids::OpId) -> Result<Option<crate::vm::Flow>, String> {
+    fn vm_exec(
+        &self,
+        frame: &mut crate::vm::VmFrame<'_>,
+        op: crate::parser::ir::ids::OpId,
+    ) -> Result<Option<crate::vm::Flow>, String> {
         vm::exec(frame, op)
     }
 
@@ -65,10 +69,19 @@ impl IrDialect for FuncDialect {
         mlir::convert(ctx, module, op, emit)
     }
 
-    fn mlir_region_count(&self, _ctx: &crate::parser::ir::context::Context, module: &crate::parser::ir::module::Module, op: crate::parser::ir::ids::OpId) -> usize {
+    fn mlir_region_count(
+        &self,
+        _ctx: &crate::parser::ir::context::Context,
+        module: &crate::parser::ir::module::Module,
+        op: crate::parser::ir::ids::OpId,
+    ) -> usize {
         // a declaration has an empty body in MLIR
         let regions = module.op(op).regions.len();
-        if module.get_string(module.op(op).name) == "func.func" { regions.max(1) } else { regions }
+        if module.get_string(module.op(op).name) == "func.func" {
+            regions.max(1)
+        } else {
+            regions
+        }
     }
 
     fn name(&self) -> &'static str {
@@ -80,7 +93,13 @@ impl IrDialect for FuncDialect {
     }
 
     fn valid_ops(&self) -> &'static [&'static str] {
-        &["func.func", "func.call", "func.return", "func.constant", "func.call_indirect"]
+        &[
+            "func.func",
+            "func.call",
+            "func.return",
+            "func.constant",
+            "func.call_indirect",
+        ]
     }
 
     fn op_flags(&self, name: &str) -> OpFlags {

@@ -35,7 +35,13 @@ use crate::{
     },
 };
 
-pub(super) const OPS: &[&str] = &["tensor.gather", "tensor.scatter", "tensor.bitcast", "tensor.pack", "tensor.unpack"];
+pub(super) const OPS: &[&str] = &[
+    "tensor.gather",
+    "tensor.scatter",
+    "tensor.bitcast",
+    "tensor.pack",
+    "tensor.unpack",
+];
 
 fn parenthesized_list(p: &mut Parser) {
     if p.expect(LParen) {
@@ -108,15 +114,30 @@ fn bits(cx: &OpConv, ty: TypeId) -> Option<u32> {
 }
 
 fn flat_lists(cx: &mut OpConv) -> Vec<Vec<i64>> {
-    let lists: Vec<_> = cx.children(cx.node()).into_iter().filter(|&n| cx.kind(n) == NodeKind::ExprList).collect();
+    let lists: Vec<_> = cx
+        .children(cx.node())
+        .into_iter()
+        .filter(|&n| cx.kind(n) == NodeKind::ExprList)
+        .collect();
     lists
         .into_iter()
-        .map(|l| cx.children(l).into_iter().filter_map(|n| cx.text_of(n).trim().parse::<i64>().ok()).collect())
+        .map(|l| {
+            cx.children(l)
+                .into_iter()
+                .filter_map(|n| cx.text_of(n).trim().parse::<i64>().ok())
+                .collect()
+        })
         .collect()
 }
 
 fn set_ints(cx: &mut OpConv, key: &str, values: &[i64]) {
-    let attr = AttrValue::List(values.iter().map(|n| AttrValue::Int(cx.int_id(i128::from(*n)), TokenSpanIndex::INVALID)).collect(), TokenSpanIndex::INVALID);
+    let attr = AttrValue::List(
+        values
+            .iter()
+            .map(|n| AttrValue::Int(cx.int_id(i128::from(*n)), TokenSpanIndex::INVALID))
+            .collect(),
+        TokenSpanIndex::INVALID,
+    );
     let attr = cx.intern_attr(attr);
     cx.set_attr(key, attr);
 }
@@ -125,14 +146,29 @@ fn function_signature(cx: &mut OpConv, name: &str, inputs: usize) -> Option<(Vec
     let sig = cx.colon_type()?;
     let Some(Type::Func(sig)) = cx.type_of(sig) else {
         let (at, found) = (cx.at(), cx.type_string(sig));
-        cx.error(at, OperandTypeMismatch::diag("the signature", name, "a function type, (A, B) -> R", &found));
+        cx.error(
+            at,
+            OperandTypeMismatch::diag(
+                "the signature",
+                name,
+                "a function type, (A, B) -> R",
+                &found,
+            ),
+        );
         return None;
     };
     match (sig.inputs.len() == inputs, sig.outputs.as_slice()) {
         (true, [out]) => Some((sig.inputs.to_vec(), *out)),
         _ => {
             let at = cx.at();
-            cx.error(at, dark_lang_diagnostics::errors::diganostic_error::UnexpectedOperandCount::diag(name, &format!("{inputs} inputs and 1 result"), sig.inputs.len()));
+            cx.error(
+                at,
+                dark_lang_diagnostics::errors::diganostic_error::UnexpectedOperandCount::diag(
+                    name,
+                    &format!("{inputs} inputs and 1 result"),
+                    sig.inputs.len(),
+                ),
+            );
             None
         }
     }
@@ -144,21 +180,46 @@ pub(super) fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> Option<ConvertResu
             let scatter = name == "tensor.scatter";
             let (inputs, out) = function_signature(cx, name, if scatter { 3 } else { 2 })?;
             let dims = flat_lists(cx).pop().unwrap_or_default();
-            set_ints(cx, if scatter { "scatter_dims" } else { "gather_dims" }, &dims);
+            set_ints(
+                cx,
+                if scatter {
+                    "scatter_dims"
+                } else {
+                    "gather_dims"
+                },
+                &dims,
+            );
             let uses = op_uses(cx);
             let list = cx.find(NodeKind::OperandList);
-            let index_use = list.map(|l| crate::parser::dialects::shaped::uses_of(cx, l)).unwrap_or_default();
+            let index_use = list
+                .map(|l| crate::parser::dialects::shaped::uses_of(cx, l))
+                .unwrap_or_default();
             // gather: source, indices; scatter: value, destination, indices
-            let order: Vec<_> = if scatter { vec![(uses.first(), 0), (uses.get(1), 1), (index_use.first(), 2)] } else { vec![(uses.first(), 0), (index_use.first(), 1)] };
+            let order: Vec<_> = if scatter {
+                vec![(uses.first(), 0), (uses.get(1), 1), (index_use.first(), 2)]
+            } else {
+                vec![(uses.first(), 0), (index_use.first(), 1)]
+            };
             for (u, i) in order {
                 if let Some(&u) = u {
                     cx.operand(u, Some(inputs[i]));
                 }
             }
-            let (source, indices) = if scatter { (inputs[1], inputs[2]) } else { (inputs[0], inputs[1]) };
-            let (Some(s), Some(ix), Some(r)) = (shaped(cx.ctx(), source, Kind::Tensor), shaped(cx.ctx(), indices, Kind::Tensor), shaped(cx.ctx(), out, Kind::Tensor)) else {
+            let (source, indices) = if scatter {
+                (inputs[1], inputs[2])
+            } else {
+                (inputs[0], inputs[1])
+            };
+            let (Some(s), Some(ix), Some(r)) = (
+                shaped(cx.ctx(), source, Kind::Tensor),
+                shaped(cx.ctx(), indices, Kind::Tensor),
+                shaped(cx.ctx(), out, Kind::Tensor),
+            ) else {
                 let (at, found) = (cx.at(), cx.type_string(out));
-                cx.error(at, OperandTypeMismatch::diag("the operands", name, "tensor types", &found));
+                cx.error(
+                    at,
+                    OperandTypeMismatch::diag("the operands", name, "tensor types", &found),
+                );
                 return Some(ConvertResult::Success);
             };
             let index = cx.intern_type(Type::Index);
@@ -173,18 +234,34 @@ pub(super) fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> Option<ConvertResu
             }
             if scatter && out != source {
                 let (at, found) = (cx.at(), cx.type_string(out));
-                cx.error(at, TypeMismatch::diag("the result", name, &found, "the type of the destination"));
+                cx.error(
+                    at,
+                    TypeMismatch::diag("the result", name, &found, "the type of the destination"),
+                );
             }
             cx.results(&[out]);
         }
         "tensor.bitcast" => {
-            let Some((a, b)) = cast_shaped(cx, name, Kind::Tensor) else { return Some(ConvertResult::Success) };
+            let Some((a, b)) = cast_shaped(cx, name, Kind::Tensor) else {
+                return Some(ConvertResult::Success);
+            };
             if let Some(&t) = op_uses(cx).first() {
                 cx.operand(t, Some(a.0));
             }
-            if a.1.dims != b.1.dims || bits(cx, a.1.elem).is_none() || bits(cx, a.1.elem) != bits(cx, b.1.elem) {
+            if a.1.dims != b.1.dims
+                || bits(cx, a.1.elem).is_none()
+                || bits(cx, a.1.elem) != bits(cx, b.1.elem)
+            {
                 let (at, to) = (cx.at(), cx.type_string(b.0));
-                cx.error(at, TypeMismatch::diag("the result", name, &to, "a tensor of the same shape, with elements as wide as the source's"));
+                cx.error(
+                    at,
+                    TypeMismatch::diag(
+                        "the result",
+                        name,
+                        &to,
+                        "a tensor of the same shape, with elements as wide as the source's",
+                    ),
+                );
             }
             cx.results(&[b.0]);
         }
@@ -192,10 +269,15 @@ pub(super) fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> Option<ConvertResu
             let pack = name == "tensor.pack";
             let sign = cx.find(NodeKind::CastTypeSig)?;
             let nodes = cx.children(sign);
-            let [a, b] = nodes.as_slice() else { return Some(ConvertResult::Success) };
+            let [a, b] = nodes.as_slice() else {
+                return Some(ConvertResult::Success);
+            };
             let (from, to) = (cx.ty(*a), cx.ty(*b));
             let lists = flat_lists(cx);
-            let (positions, tiles) = (lists.first().cloned().unwrap_or_default(), lists.get(1).cloned().unwrap_or_default());
+            let (positions, tiles) = (
+                lists.first().cloned().unwrap_or_default(),
+                lists.get(1).cloned().unwrap_or_default(),
+            );
             set_ints(cx, "inner_dims_pos", &positions);
             set_ints(cx, "inner_tiles", &tiles);
             let uses = op_uses(cx);
@@ -203,9 +285,15 @@ pub(super) fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> Option<ConvertResu
                 cx.operand(src, Some(from));
                 cx.operand(dest, Some(to));
             }
-            let (Some(f), Some(t)) = (shaped(cx.ctx(), from, Kind::Tensor), shaped(cx.ctx(), to, Kind::Tensor)) else {
+            let (Some(f), Some(t)) = (
+                shaped(cx.ctx(), from, Kind::Tensor),
+                shaped(cx.ctx(), to, Kind::Tensor),
+            ) else {
                 let (at, found) = (cx.at(), cx.type_string(from));
-                cx.error(at, OperandTypeMismatch::diag("the operands", name, "tensor types", &found));
+                cx.error(
+                    at,
+                    OperandTypeMismatch::diag("the operands", name, "tensor types", &found),
+                );
                 return Some(ConvertResult::Success);
             };
             // the packed side has the tiles after the outer dimensions, the unpacked side the dimensions they came from
@@ -217,15 +305,29 @@ pub(super) fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> Option<ConvertResu
                 && packed.rank() == outer + tiles.len();
             if ok {
                 for (k, (&p, &tile)) in positions.iter().zip(&tiles).enumerate() {
-                    ok &= tile > 0 && packed.dims[outer + k].value().is_none_or(|n| n as i64 == tile);
-                    if let (Some(d), Some(o)) = (plain.dims[p as usize].value(), packed.dims[p as usize].value()) {
+                    ok &= tile > 0
+                        && packed.dims[outer + k]
+                            .value()
+                            .is_none_or(|n| n as i64 == tile);
+                    if let (Some(d), Some(o)) = (
+                        plain.dims[p as usize].value(),
+                        packed.dims[p as usize].value(),
+                    ) {
                         ok &= (d as i64 + tile - 1) / tile == o as i64;
                     }
                 }
             }
             if !ok {
                 let (at, found) = (cx.at(), cx.type_string(to));
-                cx.error(at, TypeMismatch::diag("the result", name, &found, "outer dimensions that count the tiles, then the tiles themselves"));
+                cx.error(
+                    at,
+                    TypeMismatch::diag(
+                        "the result",
+                        name,
+                        &found,
+                        "outer dimensions that count the tiles, then the tiles themselves",
+                    ),
+                );
             }
             cx.results(&[to]);
         }
@@ -234,20 +336,39 @@ pub(super) fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> Option<ConvertResu
     Some(ConvertResult::Success)
 }
 
-fn write_ints(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op, key: &str) -> fmt::Result {
+fn write_ints(
+    w: &mut Writer<'_>,
+    ctx: &Context,
+    module: &Module,
+    op: &Op,
+    key: &str,
+) -> fmt::Result {
     w.write_str("[")?;
-    for (i, item) in list_attr(ctx, module, op, key).unwrap_or_default().iter().enumerate() {
+    for (i, item) in list_attr(ctx, module, op, key)
+        .unwrap_or_default()
+        .iter()
+        .enumerate()
+    {
         if i != 0 {
             w.write_str(", ")?;
         }
         if let AttrValue::Int(id, _) = item {
-            w.write_str(&module.get_int(*id).map_or("?".to_owned(), |n| n.to_string()))?;
+            w.write_str(
+                &module
+                    .get_int(*id)
+                    .map_or("?".to_owned(), |n| n.to_string()),
+            )?;
         }
     }
     w.write_str("]")
 }
 
-pub(super) fn dump(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) -> Option<fmt::Result> {
+pub(super) fn dump(
+    w: &mut Writer<'_>,
+    ctx: &Context,
+    module: &Module,
+    op: &Op,
+) -> Option<fmt::Result> {
     let name = module.get_string(op.name);
     if !OPS.contains(&name) {
         return None;

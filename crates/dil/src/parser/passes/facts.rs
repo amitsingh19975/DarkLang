@@ -38,17 +38,29 @@ use crate::parser::{
 pub struct ExportFactsPass;
 
 fn has_attr(module: &Module, ctx: &Context, op: OpId, key: &str) -> bool {
-    crate::parser::rewrite::Matchers::new(module, ctx).attr(op, key).is_some()
+    crate::parser::rewrite::Matchers::new(module, ctx)
+        .attr(op, key)
+        .is_some()
 }
 
 fn points_at_memory(ctx: &Context, ty: crate::parser::ir::ids::TypeId) -> bool {
-    matches!(ctx.get_type(ty.base()), Some(Type::Memref { .. } | Type::Unranked { .. } | Type::Ptr))
+    matches!(
+        ctx.get_type(ty.base()),
+        Some(Type::Memref { .. } | Type::Unranked { .. } | Type::Ptr)
+    )
 }
 
 /// `list` (a `arg_attrs` or `res_attrs`) with the hints of the modes in each entry added, for the entries of `types` that
 /// point at memory. `None` when nothing is added.
-fn with_hints(module: &Module, ctx: &Context, list: &AttrValue, types: &[crate::parser::ir::ids::TypeId]) -> Option<AttrValue> {
-    let AttrValue::List(items, span) = list else { return None };
+fn with_hints(
+    module: &Module,
+    ctx: &Context,
+    list: &AttrValue,
+    types: &[crate::parser::ir::ids::TypeId],
+) -> Option<AttrValue> {
+    let AttrValue::List(items, span) = list else {
+        return None;
+    };
     let unit = ctx.intern_attr(AttrValue::Unit(TokenSpanIndex::INVALID));
     let mut changed = false;
     let mut out = Vec::with_capacity(items.len());
@@ -89,12 +101,16 @@ impl Pass for ExportFactsPass {
         let (functions, modes, pure) = {
             let module = cx.module();
             let func = module.intern_string("func.func");
-            let functions: Vec<OpId> = ops_under(module, target).into_iter().filter(|&o| module.op(o).name == func).collect();
-            let modes: AHashMap<IdentifierId, Vec<Option<&'static str>>> = ops_under(module, module.root)
+            let functions: Vec<OpId> = ops_under(module, target)
                 .into_iter()
-                .filter(|&o| module.op(o).name == func && module.op(o).sym_name.is_valid())
-                .filter_map(|o| Some((module.op(o).sym_name, parameter_modes(module, ctx, o)?)))
+                .filter(|&o| module.op(o).name == func)
                 .collect();
+            let modes: AHashMap<IdentifierId, Vec<Option<&'static str>>> =
+                ops_under(module, module.root)
+                    .into_iter()
+                    .filter(|&o| module.op(o).name == func && module.op(o).sym_name.is_valid())
+                    .filter_map(|o| Some((module.op(o).sym_name, parameter_modes(module, ctx, o)?)))
+                    .collect();
             (functions, modes, pure_functions(module, ctx, module.root))
         };
         let mut ed = cx.edit()?;
@@ -113,10 +129,14 @@ impl Pass for ExportFactsPass {
             };
             let Some(sig) = signature else { continue };
             // the hints of the modes
-            for (key, types) in [("arg_attrs", sig.inputs.to_vec()), ("res_attrs", sig.outputs.to_vec())] {
+            for (key, types) in [
+                ("arg_attrs", sig.inputs.to_vec()),
+                ("res_attrs", sig.outputs.to_vec()),
+            ] {
                 let new = {
                     let m = crate::parser::rewrite::Matchers::new(ed.module(), ctx);
-                    m.attr(f, key).and_then(|list| with_hints(ed.module(), ctx, list, &types))
+                    m.attr(f, key)
+                        .and_then(|list| with_hints(ed.module(), ctx, list, &types))
                 };
                 if let Some(new) = new {
                     let id: AttrId = ctx.intern_attr(new);
@@ -127,23 +147,38 @@ impl Pass for ExportFactsPass {
             // what a pure function does to memory
             let sym = ed.module().op(f).sym_name;
             if sym.is_valid() && pure.contains(&sym) && !has_attr(ed.module(), ctx, f, "memory") {
-                let takes_address = sig.inputs.iter().chain(&sig.outputs).any(|t| points_at_memory(ctx, *t));
-                let id = ed.module().intern_string(if takes_address { "read" } else { "none" });
+                let takes_address = sig
+                    .inputs
+                    .iter()
+                    .chain(&sig.outputs)
+                    .any(|t| points_at_memory(ctx, *t));
+                let id = ed
+                    .module()
+                    .intern_string(if takes_address { "read" } else { "none" });
                 let value = ctx.intern_attr(AttrValue::Str(id, TokenSpanIndex::INVALID));
                 ed.set_attr(ctx, f, "memory", value);
                 hinted += 1;
             }
             // loads from what only the caller may write
-            let Some(&region) = ed.module().op(f).regions.first() else { continue };
+            let Some(&region) = ed.module().op(f).regions.first() else {
+                continue;
+            };
             let roots = roots_of(&ed, ctx, f, region, &modes);
             let loads: Vec<OpId> = ops_under(ed.module(), f)
                 .into_iter()
                 .filter(|&o| ed.module().get_string(ed.module().op(o).name) == "memref.load")
                 .collect();
             for load in loads {
-                let Some(first) = ed.module().op(load).operands.first().map(|u| u.value) else { continue };
-                let alias = Alias { module: ed.module(), roots: &roots };
-                if roots.get(&alias.root(first)) == Some(&Root::Borrowed) && !has_attr(ed.module(), ctx, load, "readonly") {
+                let Some(first) = ed.module().op(load).operands.first().map(|u| u.value) else {
+                    continue;
+                };
+                let alias = Alias {
+                    module: ed.module(),
+                    roots: &roots,
+                };
+                if roots.get(&alias.root(first)) == Some(&Root::Borrowed)
+                    && !has_attr(ed.module(), ctx, load, "readonly")
+                {
                     ed.set_attr(ctx, load, "readonly", unit);
                     readonly += 1;
                 }
@@ -179,10 +214,20 @@ mod tests {
         let mut registry = PassRegistry::new();
         register_standard(&mut registry);
         let mut manager = PassManager::new();
-        manager.set_pipeline(Pipeline::parse("purity, export-facts, verify-structure, verify-types", &registry).unwrap());
-        manager.run(&c.ctx, &mut c.module, &consumer, &codes).unwrap_or_else(|_| panic!("{}", capture.take()));
+        manager.set_pipeline(
+            Pipeline::parse(
+                "purity, export-facts, verify-structure, verify-types",
+                &registry,
+            )
+            .unwrap(),
+        );
+        manager
+            .run(&c.ctx, &mut c.module, &consumer, &codes)
+            .unwrap_or_else(|_| panic!("{}", capture.take()));
         let mut text = String::new();
-        crate::parser::ir::dumper::Writer::new(&mut text).write_module(&c.ctx, &c.module).expect("prints");
+        crate::parser::ir::dumper::Writer::new(&mut text)
+            .write_module(&c.ctx, &c.module)
+            .expect("prints");
         text
     }
 
@@ -194,8 +239,14 @@ mod tests {
     #[test]
     fn a_mode_is_the_hints_a_backend_knows_and_stays() {
         let text = exported(SRC);
-        assert!(text.contains("%a: memref<?xi32> {borrow, readonly, nocapture}"), "{text}");
-        assert!(text.contains("%d: memref<?xi32> {mut, noalias, nocapture}"), "{text}");
+        assert!(
+            text.contains("%a: memref<?xi32> {borrow, readonly, nocapture}"),
+            "{text}"
+        );
+        assert!(
+            text.contains("%d: memref<?xi32> {mut, noalias, nocapture}"),
+            "{text}"
+        );
         // a result that is owned is a buffer nobody else holds
         assert!(text.contains("res_attrs = [{own, noalias}]"), "{text}");
     }
@@ -203,13 +254,28 @@ mod tests {
     #[test]
     fn a_pure_function_says_what_it_does_to_memory() {
         let text = exported(SRC);
-        assert!(text.contains("memory = \"read\"") && text.contains("memory = \"none\""), "{text}");
+        assert!(
+            text.contains("memory = \"read\"") && text.contains("memory = \"none\""),
+            "{text}"
+        );
         // one that is not declared pure says nothing
-        let fill = text.split("func.func @fill").nth(1).unwrap_or("").split("func.func").next().unwrap_or("");
+        let fill = text
+            .split("func.func @fill")
+            .nth(1)
+            .unwrap_or("")
+            .split("func.func")
+            .next()
+            .unwrap_or("");
         assert!(!fill.contains("memory"), "{text}");
         // the one that reads through a parameter reads; the one with no address touches nothing
         let sum = text.split("func.func @sum").nth(1).unwrap_or("");
-        assert!(sum.split("func.func").next().unwrap_or("").contains("memory = \"read\""), "{text}");
+        assert!(
+            sum.split("func.func")
+                .next()
+                .unwrap_or("")
+                .contains("memory = \"read\""),
+            "{text}"
+        );
         let twice = text.split("func.func @twice").nth(1).unwrap_or("");
         assert!(twice.contains("memory = \"none\""), "{text}");
     }
@@ -217,8 +283,16 @@ mod tests {
     #[test]
     fn only_a_load_from_a_borrowed_buffer_is_readonly() {
         let text = exported(SRC);
-        assert!(text.contains("memref.load %s[%i] {readonly}") && text.contains("memref.load %a[%i] {readonly}"), "{text}");
+        assert!(
+            text.contains("memref.load %s[%i] {readonly}")
+                && text.contains("memref.load %a[%i] {readonly}"),
+            "{text}"
+        );
         // what the function may itself write is not
-        assert!(text.contains("memref.load %d[%i] :") && !text.contains("memref.load %d[%i] {readonly}"), "{text}");
+        assert!(
+            text.contains("memref.load %d[%i] :")
+                && !text.contains("memref.load %d[%i] {readonly}"),
+            "{text}"
+        );
     }
 }

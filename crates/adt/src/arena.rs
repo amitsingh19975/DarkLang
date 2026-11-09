@@ -328,7 +328,10 @@ impl<T, K: ArenaKey> Arena<T, K> {
         T: Send,
     {
         use rayon::prelude::*;
-        debug_assert!(!self.has_free(), "extend_aligned_par on an arena with free slots");
+        debug_assert!(
+            !self.has_free(),
+            "extend_aligned_par on an arena with free slots"
+        );
         let built: Vec<Vec<Segment<T>>> = parts
             .into_par_iter()
             .map(|part| {
@@ -338,7 +341,10 @@ impl<T, K: ArenaKey> Arena<T, K> {
                     let mut segment = Segment::new();
                     segment.entries.reserve_exact(SEGMENT);
                     for value in values.by_ref().take(SEGMENT) {
-                        segment.entries.push(Entry::Occupied { generation: 0, value });
+                        segment.entries.push(Entry::Occupied {
+                            generation: 0,
+                            value,
+                        });
                     }
                     segment.live = segment.entries.len() as u32;
                     out.push(segment);
@@ -356,7 +362,11 @@ impl<T, K: ArenaKey> Arena<T, K> {
             self.segments[index] = segment;
             self.next_segment += 1;
         }
-        self.tail = if self.next_segment == 0 { NIL } else { self.next_segment - 1 };
+        self.tail = if self.next_segment == 0 {
+            NIL
+        } else {
+            self.next_segment - 1
+        };
         self.version += 1;
     }
 
@@ -691,14 +701,21 @@ impl<T, K: ArenaKey> Arena<T, K> {
         K: Send,
     {
         use rayon::prelude::*;
-        self.segments.par_iter().enumerate().flat_map_iter(|(s, segment)| {
-            segment.entries.iter().enumerate().filter_map(move |(i, e)| match e {
-                Entry::Occupied { generation, value } => {
-                    Some((K::new(((s as u32) << SHIFT) | i as u32, *generation), value))
-                }
-                Entry::Free { .. } => None,
+        self.segments
+            .par_iter()
+            .enumerate()
+            .flat_map_iter(|(s, segment)| {
+                segment
+                    .entries
+                    .iter()
+                    .enumerate()
+                    .filter_map(move |(i, e)| match e {
+                        Entry::Occupied { generation, value } => {
+                            Some((K::new(((s as u32) << SHIFT) | i as u32, *generation), value))
+                        }
+                        Entry::Free { .. } => None,
+                    })
             })
-        })
     }
 
     /// Keys of all live slots.
@@ -1102,10 +1119,18 @@ mod tests {
         for i in 0..10 {
             a.insert(i);
         }
-        let parts: Vec<Vec<u32>> = vec![(100..100 + SEGMENT as u32 + 5).collect(), Vec::new(), (90_000..90_003).collect()];
+        let parts: Vec<Vec<u32>> = vec![
+            (100..100 + SEGMENT as u32 + 5).collect(),
+            Vec::new(),
+            (90_000..90_003).collect(),
+        ];
         a.extend_aligned_par(parts);
         // 10 slots, then a part at the next boundary, then another after it
-        let at = |k: u32| a.iter().find(|(_, v)| **v == k).map(|(key, _)| key.index() as usize);
+        let at = |k: u32| {
+            a.iter()
+                .find(|(_, v)| **v == k)
+                .map(|(key, _)| key.index() as usize)
+        };
         assert_eq!(at(100), Some(SEGMENT));
         assert_eq!(at(100 + SEGMENT as u32 + 4), Some(2 * SEGMENT + 4));
         assert_eq!(at(90_000), Some(3 * SEGMENT));

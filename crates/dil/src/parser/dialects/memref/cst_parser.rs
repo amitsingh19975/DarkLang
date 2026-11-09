@@ -201,10 +201,17 @@ impl IrCstParser for MemrefDialect {
         CstParserResult::Success
     }
 
-    fn parse(&self, p: &mut Parser, name: &str, ctx: crate::parser::ir::dialect::dialect::ParseContext) -> CstParserResult {
+    fn parse(
+        &self,
+        p: &mut Parser,
+        name: &str,
+        ctx: crate::parser::ir::dialect::dialect::ParseContext,
+    ) -> CstParserResult {
         use crate::parser::ir::dialect::dialect::ParseContext;
         match (name, ctx) {
-            (super::layout::NAME, ParseContext::AttrValue | ParseContext::AttrAlias) => super::layout::parse(p),
+            (super::layout::NAME, ParseContext::AttrValue | ParseContext::AttrAlias) => {
+                super::layout::parse(p)
+            }
             _ => CstParserResult::Skip,
         }
     }

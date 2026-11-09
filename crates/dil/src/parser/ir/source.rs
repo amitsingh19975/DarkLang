@@ -55,13 +55,20 @@ impl<K: TokenKind + Send + Sync> TokenSource for TokenizedBuffer<K> {
     }
 
     fn span(&self, first: u32, last: u32, cx: &mut dyn DiagnosticBuilderContext) -> Option<Span> {
-        let (a, b) = (TokenIndex::new(first as i32), TokenIndex::new(last.max(first) as i32));
+        let (a, b) = (
+            TokenIndex::new(first as i32),
+            TokenIndex::new(last.max(first) as i32),
+        );
         if a.value() as usize >= self.size() {
             return None;
         }
         let marker = TokenDiagnosticConverter::new(self).convert(a, cx)?;
         // the whole run when it is on one line, not just its first token
-        let b = if (b.value() as usize) < self.size() { b } else { a };
+        let b = if (b.value() as usize) < self.size() {
+            b
+        } else {
+            a
+        };
         if b != a && self.get_line(a) == self.get_line(b) {
             let end = self.get_token_offset(b) as usize + self.get_token_text(b).len();
             let start = marker.start();
@@ -73,21 +80,34 @@ impl<K: TokenKind + Send + Sync> TokenSource for TokenizedBuffer<K> {
     }
 
     fn position(&self, first: u32, last: u32) -> Option<SourcePosition> {
-        let (a, b) = (TokenIndex::new(first as i32), TokenIndex::new(last.max(first).min(self.size().saturating_sub(1) as u32) as i32));
+        let (a, b) = (
+            TokenIndex::new(first as i32),
+            TokenIndex::new(last.max(first).min(self.size().saturating_sub(1) as u32) as i32),
+        );
         if a.value() as usize >= self.size() {
             return None;
         }
         let line = usize::try_from(self.get_line_number_from_token_index(a)).ok()?;
-        let col = usize::try_from(self.get_column_number(a)).ok()?.saturating_sub(1);
+        let col = usize::try_from(self.get_column_number(a))
+            .ok()?
+            .saturating_sub(1);
         let text = self.source().as_str().lines().nth(line)?.to_owned();
         // the whole run when it is on one line, else the first token
-        let len = if self.get_line_number_from_token_index(b) == self.get_line_number_from_token_index(a) {
+        let len = if self.get_line_number_from_token_index(b)
+            == self.get_line_number_from_token_index(a)
+        {
             let end = self.get_token_offset(b) as usize + self.get_token_text(b).chars().count();
             end.saturating_sub(self.get_token_offset(a) as usize)
         } else {
             self.get_token_text(a).chars().count()
         };
-        Some(SourcePosition { file: self.name(), line, col, len: len.max(1), text })
+        Some(SourcePosition {
+            file: self.name(),
+            line,
+            col,
+            len: len.max(1),
+            text,
+        })
     }
 
     fn text(&self, first: u32, last: u32) -> String {
@@ -112,6 +132,10 @@ impl SourceRegistry {
     }
 
     pub fn get(&self, index: u32) -> Option<Arc<dyn TokenSource>> {
-        self.sources.read().expect("sources are not poisoned").get(index as usize).cloned()
+        self.sources
+            .read()
+            .expect("sources are not poisoned")
+            .get(index as usize)
+            .cloned()
     }
 }

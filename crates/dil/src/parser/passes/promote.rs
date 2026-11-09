@@ -47,7 +47,10 @@ pub struct PromoteAllocsPass {
 
 impl Default for PromoteAllocsPass {
     fn default() -> Self {
-        PromoteAllocsPass { max_bytes: 1024, max_total: 8192 }
+        PromoteAllocsPass {
+            max_bytes: 1024,
+            max_total: 8192,
+        }
     }
 }
 
@@ -70,7 +73,10 @@ impl Pass for PromoteAllocsPass {
         let root = cx.module().root;
         let (candidates, modes) = {
             let module = cx.module();
-            let candidates: Vec<OpId> = ops_under(module, target).into_iter().filter(|&o| module.op(o).name == alloc).collect();
+            let candidates: Vec<OpId> = ops_under(module, target)
+                .into_iter()
+                .filter(|&o| module.op(o).name == alloc)
+                .collect();
             let func = module.intern_string("func.func");
             let modes: AHashMap<IdentifierId, Vec<Option<&'static str>>> = ops_under(module, root)
                 .into_iter()
@@ -86,7 +92,9 @@ impl Pass for PromoteAllocsPass {
             if !ed.module().ops.contains(op) {
                 continue;
             }
-            let Some(plan) = plan(&ed, ctx, op, &modes, self.max_bytes) else { continue };
+            let Some(plan) = plan(&ed, ctx, op, &modes, self.max_bytes) else {
+                continue;
+            };
             let func = plan.func;
             let total = used.entry(func).or_default();
             if *total + plan.bytes > self.max_total {
@@ -113,7 +121,9 @@ struct Plan {
 fn bytes_of(module: &Module, ctx: &Context, ty: crate::parser::ir::ids::TypeId) -> Option<u64> {
     let word = u64::from(module.target.pointer_width() / 8);
     match ctx.get_type(ty)?.clone() {
-        Type::Integer(n) | Type::Signed(n) | Type::Unsigned(n) if (1..=128).contains(&n) => Some(u64::from(n.div_ceil(8).next_power_of_two())),
+        Type::Integer(n) | Type::Signed(n) | Type::Unsigned(n) if (1..=128).contains(&n) => {
+            Some(u64::from(n.div_ceil(8).next_power_of_two()))
+        }
         Type::Float(FloatKind::F16 | FloatKind::BF16) => Some(2),
         Type::Float(FloatKind::F32) => Some(4),
         Type::Float(FloatKind::F64) => Some(8),
@@ -147,11 +157,15 @@ fn plan(
 ) -> Option<Plan> {
     let module = ed.module();
     let data = module.op(alloc);
-    let [(result, _)] = data.results.as_slice() else { return None };
+    let [(result, _)] = data.results.as_slice() else {
+        return None;
+    };
     if !data.operands.is_empty() {
         return None;
     }
-    let Some(Type::Memref { elem, dims, attrs }) = ctx.get_type(module.value(*result).ty) else { return None };
+    let Some(Type::Memref { elem, dims, attrs }) = ctx.get_type(module.value(*result).ty) else {
+        return None;
+    };
     if Index::is_valid(attrs) {
         return None;
     }
@@ -164,7 +178,10 @@ fn plan(
         return None;
     }
     let func = function_of(module, alloc)?;
-    let entry = *module.region(*module.op(func).regions.first()?).blocks.first()?;
+    let entry = *module
+        .region(*module.op(func).regions.first()?)
+        .blocks
+        .first()?;
     let m = Matchers::new(module, ctx);
 
     // the buffer and the views of it, each held to the same rule
@@ -177,7 +194,9 @@ fn plan(
             continue;
         }
         for site in ed.uses().uses_of(v) {
-            let UseSlot::Operand(i) = site.slot else { return None };
+            let UseSlot::Operand(i) = site.slot else {
+                return None;
+            };
             let user = site.op;
             match (module.get_string(module.op(user).name), i) {
                 ("memref.load", 0) | ("memref.dim", 0) | ("memref.copy", _) => {}
@@ -191,7 +210,9 @@ fn plan(
                 }
                 ("memref.cast", 0) | ("memref.subview", 0) => {
                     let view = module.op(user).results.first()?.0;
-                    if module.get_string(module.op(user).name) == "memref.subview" || views.contains(&v) {
+                    if module.get_string(module.op(user).name) == "memref.subview"
+                        || views.contains(&v)
+                    {
                         views.insert(view);
                     }
                     work.push(view);
@@ -211,7 +232,12 @@ fn plan(
             }
         }
     }
-    Some(Plan { func, entry, bytes, frees })
+    Some(Plan {
+        func,
+        entry,
+        bytes,
+        frees,
+    })
 }
 
 fn apply(ed: &mut Editor<'_>, ctx: &Context, alloc: OpId, plan: &Plan) {
@@ -242,7 +268,11 @@ mod tests {
 
     fn after(src: &str, passes: &str) -> String {
         let mut c = run(src);
-        assert!(!c.has_error, "the source itself converts: {}", c.diagnostics);
+        assert!(
+            !c.has_error,
+            "the source itself converts: {}",
+            c.diagnostics
+        );
         let capture = StringConsumer::new();
         let consumer: Arc<dyn Consumer> = capture.clone();
         let codes = dark_lang_diagnostics::code_registry();
@@ -251,9 +281,13 @@ mod tests {
         let pipeline = Pipeline::parse(passes, &registry).expect("a known pipeline");
         let mut manager = PassManager::new();
         manager.set_pipeline(pipeline).keep_going(true);
-        let ok = manager.run(&c.ctx, &mut c.module, &consumer, &codes).is_ok();
+        let ok = manager
+            .run(&c.ctx, &mut c.module, &consumer, &codes)
+            .is_ok();
         let mut text = String::new();
-        crate::parser::ir::dumper::Writer::new(&mut text).write_module(&c.ctx, &c.module).expect("prints");
+        crate::parser::ir::dumper::Writer::new(&mut text)
+            .write_module(&c.ctx, &c.module)
+            .expect("prints");
         assert!(ok, "{}\n{text}", capture.take());
         text
     }
@@ -263,10 +297,17 @@ mod tests {
 
     #[test]
     fn a_local_buffer_goes_on_the_stack_and_its_free_goes() {
-        let src = format!("{DECLS}func.func @f(%x: i32, %i: index) -> i32 {{\n %m = memref.alloc() : memref<8xi32>\n memref.store %x, %m[%i] : memref<8xi32>\n \
-            %v = func.call @peek(%m, %i) : (memref<8xi32>, index) -> i32\n memref.dealloc %m : memref<8xi32>\n func.return %v : i32\n}}");
+        let src = format!(
+            "{DECLS}func.func @f(%x: i32, %i: index) -> i32 {{\n %m = memref.alloc() : memref<8xi32>\n memref.store %x, %m[%i] : memref<8xi32>\n \
+            %v = func.call @peek(%m, %i) : (memref<8xi32>, index) -> i32\n memref.dealloc %m : memref<8xi32>\n func.return %v : i32\n}}"
+        );
         let text = after(&src, CHECKED);
-        assert!(text.contains("memref.alloca") && !text.contains("memref.alloc()") && !text.contains("memref.dealloc"), "{text}");
+        assert!(
+            text.contains("memref.alloca")
+                && !text.contains("memref.alloc()")
+                && !text.contains("memref.dealloc"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -282,16 +323,28 @@ mod tests {
             "func.func @f(%s: memref<memref<8xi32>>) {\n %m = memref.alloc() : memref<8xi32>\n memref.store %m, %s[] : memref<memref<8xi32>>\n func.return\n}",
         ] {
             let text = after(&format!("{DECLS}{body}"), CHECKED);
-            assert!(text.contains("memref.alloc()") && !text.contains("memref.alloca"), "{text}");
+            assert!(
+                text.contains("memref.alloc()") && !text.contains("memref.alloca"),
+                "{text}"
+            );
         }
     }
 
     #[test]
     fn a_size_that_is_not_known_or_is_too_big_stays() {
-        let text = after("func.func @f(%n: index) {\n %m = memref.alloc(%n) : memref<?xi32>\n memref.dealloc %m : memref<?xi32>\n func.return\n}", CHECKED);
+        let text = after(
+            "func.func @f(%n: index) {\n %m = memref.alloc(%n) : memref<?xi32>\n memref.dealloc %m : memref<?xi32>\n func.return\n}",
+            CHECKED,
+        );
         assert!(text.contains("memref.alloc(%n)"), "{text}");
-        let text = after("func.func @f() {\n %m = memref.alloc() : memref<100000xi32>\n memref.dealloc %m : memref<100000xi32>\n func.return\n}", CHECKED);
-        assert!(text.contains("memref.alloc()") && !text.contains("memref.alloca"), "{text}");
+        let text = after(
+            "func.func @f() {\n %m = memref.alloc() : memref<100000xi32>\n memref.dealloc %m : memref<100000xi32>\n func.return\n}",
+            CHECKED,
+        );
+        assert!(
+            text.contains("memref.alloc()") && !text.contains("memref.alloca"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -300,15 +353,23 @@ mod tests {
             %m = memref.alloc() : memref<4xi32>\n %c = arith.constant 0 : i32\n memref.store %c, %m[%z] : memref<4xi32>\n memref.dealloc %m : memref<4xi32>\n %one = arith.constant 1 : index\n %next = arith.addi %i, %one : index\n cf.br ^head(%next : index)\n^done:\n func.return\n}";
         let text = after(src, CHECKED);
         let alloca = text.find("memref.alloca").expect("promoted");
-        assert!(alloca < text.find("^head").expect("a loop"), "the alloca is before the loop: {text}");
+        assert!(
+            alloca < text.find("^head").expect("a loop"),
+            "the alloca is before the loop: {text}"
+        );
         assert!(!text.contains("memref.dealloc"), "{text}");
     }
 
     #[test]
     fn a_view_of_the_buffer_is_held_to_the_same_rule() {
-        let src = format!("{DECLS}func.func @f(%i: index) -> i32 {{\n %m = memref.alloc() : memref<8xi32>\n %w = memref.cast %m : memref<8xi32> to memref<?xi32>\n %v = memref.load %w[%i] : memref<?xi32>\n \
-            memref.dealloc %m : memref<8xi32>\n func.return %v : i32\n}}");
+        let src = format!(
+            "{DECLS}func.func @f(%i: index) -> i32 {{\n %m = memref.alloc() : memref<8xi32>\n %w = memref.cast %m : memref<8xi32> to memref<?xi32>\n %v = memref.load %w[%i] : memref<?xi32>\n \
+            memref.dealloc %m : memref<8xi32>\n func.return %v : i32\n}}"
+        );
         let text = after(&src, CHECKED);
-        assert!(text.contains("memref.alloca") && !text.contains("memref.dealloc"), "{text}");
+        assert!(
+            text.contains("memref.alloca") && !text.contains("memref.dealloc"),
+            "{text}"
+        );
     }
 }

@@ -18,8 +18,8 @@ mod engine;
 mod expr;
 mod memory;
 mod screen;
-mod ui;
 pub mod tool;
+mod ui;
 mod view;
 
 use std::{sync::Arc, thread::JoinHandle};
@@ -52,7 +52,11 @@ impl Handle {
 struct VmCaller(Vm);
 
 impl Caller for VmCaller {
-    fn call(&self, function: &str, args: &[dark_lang_dil::vm::Value]) -> Result<dark_lang_dil::vm::Value, String> {
+    fn call(
+        &self,
+        function: &str,
+        args: &[dark_lang_dil::vm::Value],
+    ) -> Result<dark_lang_dil::vm::Value, String> {
         self.0.call(function, args)
     }
 }
@@ -83,7 +87,11 @@ impl Debugger {
                 e.quit();
             })
             .map_err(|e| format!("cannot start the interface: {e}"))?;
-        Ok(Debugger { vm: vm.clone(), engine, ui: Some(ui) })
+        Ok(Debugger {
+            vm: vm.clone(),
+            engine,
+            ui: Some(ui),
+        })
     }
 
     /// Gives the code pane tabs for the native code of the program (MLIR, LLVM IR, machine code...).
@@ -148,12 +156,23 @@ mod tests {
     }
 
     /// [`session`] for another program and call.
-    fn session_of(source: &str, function: &str, args: &[Value], test: impl FnOnce(&Arc<Engine>)) -> Value {
+    fn session_of(
+        source: &str,
+        function: &str,
+        args: &[Value],
+        test: impl FnOnce(&Arc<Engine>),
+    ) -> Value {
         session_vm(source, function, args, |_| {}, test).unwrap()
     }
 
     /// [`session_of`] for a VM that is set up first (accounting, memory checking), and a program that may fail: its result.
-    fn session_vm(source: &str, function: &str, args: &[Value], setup: impl FnOnce(&Vm), test: impl FnOnce(&Arc<Engine>)) -> Result<Value, String> {
+    fn session_vm(
+        source: &str,
+        function: &str,
+        args: &[Value],
+        setup: impl FnOnce(&Vm),
+        test: impl FnOnce(&Arc<Engine>),
+    ) -> Result<Value, String> {
         let vm = Vm::new();
         setup(&vm);
         vm.add_source(source).unwrap();
@@ -197,7 +216,16 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(1));
         }
-        panic!("the program did not stop again after `{command}`:\n{}", engine.lock().console.iter().map(|(t, _)| t.clone()).collect::<Vec<_>>().join("\n"));
+        panic!(
+            "the program did not stop again after `{command}`:\n{}",
+            engine
+                .lock()
+                .console
+                .iter()
+                .map(|(t, _)| t.clone())
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
     }
 
     fn wait_stopped(engine: &Engine) {
@@ -211,7 +239,13 @@ mod tests {
     }
 
     fn console(engine: &Engine) -> String {
-        engine.lock().console.iter().map(|(t, _)| t.clone()).collect::<Vec<_>>().join("\n")
+        engine
+            .lock()
+            .console
+            .iter()
+            .map(|(t, _)| t.clone())
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     const HEAP_PROGRAM: &str = "func.func private @malloc(index) -> ptr\nfunc.func private @free(ptr)\n\
@@ -230,13 +264,27 @@ mod tests {
             // each step runs a call: the first two make a block, the third frees the first
             go(e, "step");
             e.exec("info heap");
-            assert!(console(e).contains("1 block made") && console(e).contains("1 block live (16 bytes)"), "{}", console(e));
+            assert!(
+                console(e).contains("1 block made")
+                    && console(e).contains("1 block live (16 bytes)"),
+                "{}",
+                console(e)
+            );
             go(e, "step");
             e.exec("info heap blocks");
-            assert!(console(e).contains("16 bytes  @main line 4") && console(e).contains("16 bytes  @main line 5"), "{}", console(e));
+            assert!(
+                console(e).contains("16 bytes  @main line 4")
+                    && console(e).contains("16 bytes  @main line 5"),
+                "{}",
+                console(e)
+            );
             go(e, "step");
             e.exec("info heap");
-            assert!(console(e).contains("1 freed") && console(e).contains("1 block live (16 bytes)"), "{}", console(e));
+            assert!(
+                console(e).contains("1 freed") && console(e).contains("1 block live (16 bytes)"),
+                "{}",
+                console(e)
+            );
             e.exec("info heap bad");
             assert!(console(e).contains("no bad frees"), "{}", console(e));
         });
@@ -252,11 +300,18 @@ mod tests {
         vm.call("main", &[Value::Int(16)]).unwrap();
         // two blocks stay live (one of each call), 48 and 16 bytes
         let (head, rows) = crate::memory::heap_rows(&vm, 10);
-        assert!(head.contains("4 made, 2 freed, 2 live (64 bytes)"), "{head}");
+        assert!(
+            head.contains("4 made, 2 freed, 2 live (64 bytes)"),
+            "{head}"
+        );
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].1.1, 48);
         assert_eq!(rows[1].1.1, 16);
-        assert!(rows[0].0.contains("48 bytes  @main line 5"), "{}", rows[0].0);
+        assert!(
+            rows[0].0.contains("48 bytes  @main line 5"),
+            "{}",
+            rows[0].0
+        );
         // fewer rows than blocks: the biggest
         let (_, one) = crate::memory::heap_rows(&vm, 1);
         assert_eq!(one.len(), 1);
@@ -280,7 +335,10 @@ mod tests {
                 go(e, "continue");
                 // stopped at the store, with the error as the reason and the frame to look at
                 let text = console(e);
-                assert!(text.contains("error: write of 8 bytes") && text.contains("after the end"), "{text}");
+                assert!(
+                    text.contains("error: write of 8 bytes") && text.contains("after the end"),
+                    "{text}"
+                );
                 e.exec("bt");
                 assert!(console(e).contains("#0  @bad"), "{}", console(e));
                 e.exec("info locals");
@@ -327,7 +385,11 @@ mod tests {
             go(e, "continue");
             e.exec("watch %y");
             go(e, "continue");
-            assert!(console(e).contains("watchpoint 2: %y  old = 0  new = 6"), "{}", console(e));
+            assert!(
+                console(e).contains("watchpoint 2: %y  old = 0  new = 6"),
+                "{}",
+                console(e)
+            );
             e.exec("delete 1");
             e.exec("continue");
             // the frame of the first call returns: the watch goes away, and the second call's %y is not the watched one
@@ -365,7 +427,10 @@ mod tests {
             e.exec("break inc if %nope > 1");
             go(e, "continue");
             let text = console(e);
-            assert!(text.contains("the condition failed: no value named `%nope`"), "{text}");
+            assert!(
+                text.contains("the condition failed: no value named `%nope`"),
+                "{text}"
+            );
             e.exec("delete");
         });
     }
@@ -382,7 +447,15 @@ mod tests {
             e.exec("display %n * 2");
             e.exec("info display");
             let text = console(e);
-            for want in ["$1 = 300", "$2 = 0x12c", "$3 = 600", "$4 = 0b101", "$5 = 65 'A'", "$6 = 3.5", "display 1: %n * 2"] {
+            for want in [
+                "$1 = 300",
+                "$2 = 0x12c",
+                "$3 = 600",
+                "$4 = 0b101",
+                "$5 = 65 'A'",
+                "$6 = 3.5",
+                "display 1: %n * 2",
+            ] {
                 assert!(text.contains(want), "missing `{want}` in:\n{text}");
             }
             e.exec("print $9");
@@ -458,7 +531,10 @@ mod tests {
             }
 
             fn function(&self, stage: usize, function: &str) -> Result<crate::NativeCode, String> {
-                Ok(crate::NativeCode { text: format!("stage {stage} of {function}"), lines: vec![None] })
+                Ok(crate::NativeCode {
+                    text: format!("stage {stage} of {function}"),
+                    lines: vec![None],
+                })
             }
         }
         assert_eq!(View::Ir.next(2), View::Source);
@@ -467,7 +543,11 @@ mod tests {
         assert_eq!(View::Both.next(0), View::Ir);
         session(|e| {
             e.exec("view asm");
-            assert!(console(e).contains("view ir|source|both"), "no native stages yet: {}", console(e));
+            assert!(
+                console(e).contains("view ir|source|both"),
+                "no native stages yet: {}",
+                console(e)
+            );
             e.with(|i| i.native = Some(std::sync::Arc::new(Fake)));
             e.exec("view asm");
             assert_eq!(e.lock().view, View::Native(1));
@@ -486,7 +566,11 @@ mod tests {
         for _ in 0..3000 {
             {
                 let g = engine.lock();
-                if g.threads.len() == threads && g.threads.values().all(|t| matches!(t.status, crate::engine::Status::Stopped { .. })) {
+                if g.threads.len() == threads
+                    && g.threads
+                        .values()
+                        .all(|t| matches!(t.status, crate::engine::Status::Stopped { .. }))
+                {
                     return;
                 }
             }
@@ -504,7 +588,10 @@ mod tests {
         let runners: Vec<_> = (0..2)
             .map(|i| {
                 let vm = vm.clone();
-                std::thread::Builder::new().name(format!("w{i}")).spawn(move || vm.call("work", &[Value::Int(4)])).unwrap()
+                std::thread::Builder::new()
+                    .name(format!("w{i}"))
+                    .spawn(move || vm.call("work", &[Value::Int(4)]))
+                    .unwrap()
             })
             .collect();
         all_stopped(&engine, 2);
@@ -538,10 +625,19 @@ mod tests {
             assert_eq!(e.lock().selected, Some(other));
             go(e, "next");
             let g = e.lock();
-            assert_eq!(g.selected, Some(other), "the stop is the selected thread's, not a jump back to thread {}", g.threads[&owner].number);
+            assert_eq!(
+                g.selected,
+                Some(other),
+                "the stop is the selected thread's, not a jump back to thread {}",
+                g.threads[&owner].number
+            );
             assert_eq!(g.frame, 0);
             drop(g);
-            assert!(console(e).contains(&format!("thread {other_number}: stepped")), "{}", console(e));
+            assert!(
+                console(e).contains(&format!("thread {other_number}: stepped")),
+                "{}",
+                console(e)
+            );
             // several steps in a row stay on the thread
             for _ in 0..3 {
                 go(e, "step");
@@ -557,7 +653,11 @@ mod tests {
             e.exec("thread 1");
             go(e, "step");
             e.exec("finish");
-            assert!(console(e).contains("finish is not meaningful in the outermost frame"), "{}", console(e));
+            assert!(
+                console(e).contains("finish is not meaningful in the outermost frame"),
+                "{}",
+                console(e)
+            );
             e.exec("thread 2");
             e.exec("info threads");
             assert!(console(e).contains("stopped in @work"), "{}", console(e));
@@ -572,17 +672,43 @@ mod tests {
             let stop = e.lock().selected_stop().unwrap();
             let frame = &stop.frames[0];
             let text = frame.unit.source_text();
-            let line = frame.unit.source_line(frame.op).expect("an op of the source has a line");
+            let line = frame
+                .unit
+                .source_line(frame.op)
+                .expect("an op of the source has a line");
             // the first op of @inc is `%one = ...` on the second line of the program
-            assert!(text.lines().nth(line).unwrap().contains("%one = arith.constant"), "line {line}: {:?}", text.lines().nth(line));
+            assert!(
+                text.lines()
+                    .nth(line)
+                    .unwrap()
+                    .contains("%one = arith.constant"),
+                "line {line}: {:?}",
+                text.lines().nth(line)
+            );
             let listing = frame.unit.listing(frame.func);
-            let lines: Vec<_> = listing.iter().filter_map(|l| l.op.map(|_| l.source)).collect();
+            let lines: Vec<_> = listing
+                .iter()
+                .filter_map(|l| l.op.map(|_| l.source))
+                .collect();
             assert!(lines.iter().all(Option::is_some), "{lines:?}");
-            assert!(lines.windows(2).all(|w| w[0] <= w[1]), "lines grow with the ops: {lines:?}");
+            assert!(
+                lines.windows(2).all(|w| w[0] <= w[1]),
+                "lines grow with the ops: {lines:?}"
+            );
             // the caller's current op is the call, on its own line
             let caller = &stop.frames[1];
             let cl = caller.unit.source_line(caller.op).unwrap();
-            assert!(caller.unit.source_text().lines().nth(cl).unwrap().contains("func.call @inc"), "{:?}", caller.unit.source_text().lines().nth(cl));
+            assert!(
+                caller
+                    .unit
+                    .source_text()
+                    .lines()
+                    .nth(cl)
+                    .unwrap()
+                    .contains("func.call @inc"),
+                "{:?}",
+                caller.unit.source_text().lines().nth(cl)
+            );
             e.exec("delete");
         });
     }
@@ -592,9 +718,20 @@ mod tests {
         use crate::{DiffOutcome, DiffSite};
         session(|e| {
             // the runs differ at the second time @inc computes %y (its second call, with %x = 6)
-            let outcome = DiffOutcome { lines: vec!["the first difference is value #3".into()], site: Some(DiffSite { function: "inc".into(), value: "y".into(), nth: 2 }) };
+            let outcome = DiffOutcome {
+                lines: vec!["the first difference is value #3".into()],
+                site: Some(DiffSite {
+                    function: "inc".into(),
+                    value: "y".into(),
+                    nth: 2,
+                }),
+            };
             crate::command::apply_diff(&mut e.lock(), Ok(outcome));
-            assert!(console(e).contains("stops where @inc computes %y for the 2nd time"), "{}", console(e));
+            assert!(
+                console(e).contains("stops where @inc computes %y for the 2nd time"),
+                "{}",
+                console(e)
+            );
             go(e, "continue");
             e.exec("p %x");
             e.exec("bt");
@@ -602,8 +739,22 @@ mod tests {
             assert!(text.contains("$1 = 6"), "the second call of inc: {text}");
             assert!(text.contains("breakpoint 1 in @inc"), "{text}");
             // a value that is not in the program is said so
-            crate::command::apply_diff(&mut e.lock(), Ok(DiffOutcome { lines: vec![], site: Some(DiffSite { function: "inc".into(), value: "nope".into(), nth: 1 }) }));
-            assert!(console(e).contains("is not in the code the VM runs"), "{}", console(e));
+            crate::command::apply_diff(
+                &mut e.lock(),
+                Ok(DiffOutcome {
+                    lines: vec![],
+                    site: Some(DiffSite {
+                        function: "inc".into(),
+                        value: "nope".into(),
+                        nth: 1,
+                    }),
+                }),
+            );
+            assert!(
+                console(e).contains("is not in the code the VM runs"),
+                "{}",
+                console(e)
+            );
             crate::command::apply_diff(&mut e.lock(), Err("no JIT".into()));
             assert!(console(e).contains("diff: no JIT"));
             e.exec("delete");
@@ -617,11 +768,19 @@ mod tests {
             e.exec("ignore 1 1");
             go(e, "continue");
             e.exec("p %x");
-            assert!(console(e).contains("$1 = 6"), "the first call was let go by: {}", console(e));
+            assert!(
+                console(e).contains("$1 = 6"),
+                "the first call was let go by: {}",
+                console(e)
+            );
             e.exec("ignore 9 1");
             assert!(console(e).contains("no such breakpoint"), "{}", console(e));
             e.exec("diff");
-            assert!(console(e).contains("there is no JIT to compare with"), "{}", console(e));
+            assert!(
+                console(e).contains("there is no JIT to compare with"),
+                "{}",
+                console(e)
+            );
             e.exec("delete");
         });
     }
@@ -633,8 +792,22 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("prog.dil");
         std::fs::write(&file, PROGRAM).unwrap();
-        let job = |mode| Job { file: file.to_string_lossy().into_owned(), function: "main".into(), args: vec![Value::Int(5)], mode, level: 1, ulps: 0, ignore: vec![], tier: false, eager: false, memory: Default::default() };
-        let tiered = |mode| Job { tier: true, ..job(mode) };
+        let job = |mode| Job {
+            file: file.to_string_lossy().into_owned(),
+            function: "main".into(),
+            args: vec![Value::Int(5)],
+            mode,
+            level: 1,
+            ulps: 0,
+            ignore: vec![],
+            tier: false,
+            eager: false,
+            memory: Default::default(),
+        };
+        let tiered = |mode| Job {
+            tier: true,
+            ..job(mode)
+        };
         run(job(Mode::Run)).unwrap();
         run(tiered(Mode::Run)).unwrap();
         run(job(Mode::Diff)).unwrap();
@@ -660,7 +833,11 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(2));
             }
             // the call is made by the console's own thread: the debugger did not stop it, and the program is still where it was
-            assert!(console(e).contains("$1 = 42   (from inc)"), "{}", console(e));
+            assert!(
+                console(e).contains("$1 = 42   (from inc)"),
+                "{}",
+                console(e)
+            );
             assert!(e.lock().stopped.is_some());
             e.exec("p %n");
             assert!(console(e).contains("$2 = 5"), "{}", console(e));
@@ -682,7 +859,11 @@ mod tests {
                 }
                 std::thread::sleep(Duration::from_millis(2));
             }
-            assert!(console(e).contains("call nothing: no function `nothing`"), "{}", console(e));
+            assert!(
+                console(e).contains("call nothing: no function `nothing`"),
+                "{}",
+                console(e)
+            );
         });
     }
 
@@ -693,7 +874,11 @@ mod tests {
             let line = {
                 let stop = e.lock().selected_stop().unwrap();
                 let f = &stop.frames[0];
-                f.unit.listing(f.func).iter().position(|l| l.text.contains("cf.br ^head(%next")).expect("the back edge")
+                f.unit
+                    .listing(f.func)
+                    .iter()
+                    .position(|l| l.text.contains("cf.br ^head(%next"))
+                    .expect("the back edge")
             };
             e.exec(&format!("break {line}"));
             go(e, "continue");
@@ -705,7 +890,11 @@ mod tests {
             assert!(text.contains("func.return"), "until left the loop: {text}");
             // advance to a line
             e.exec("advance 99");
-            assert!(console(e).contains("that line is not an op"), "{}", console(e));
+            assert!(
+                console(e).contains("that line is not an op"),
+                "{}",
+                console(e)
+            );
         });
     }
 
@@ -713,16 +902,28 @@ mod tests {
     fn a_range_of_memory_can_be_watched() {
         let mut cell = [0u8; 16];
         let at = cell.as_mut_ptr() as usize;
-        session_of("func.func @poke(%p: ptr) -> i64 {\n %v = arith.constant 7 : i64\n ptr.store %v, %p : i64\n func.return %v : i64\n}", "poke", &[Value::Int(at as i64)], |e| {
-            e.exec(&format!("watch range {at} 8"));
-            e.exec(&format!("watch range {at} 0"));
-            assert!(console(e).contains("a range of 1 to 4096 bytes"), "{}", console(e));
-            go(e, "continue");
-            let text = console(e);
-            assert!(text.contains("watchpoint 1: 8 bytes at"), "{text}");
-            assert!(text.contains("00 00 00 00 00 00 00 00  ->  07 00 00 00 00 00 00 00"), "{text}");
-            e.exec("delete");
-        });
+        session_of(
+            "func.func @poke(%p: ptr) -> i64 {\n %v = arith.constant 7 : i64\n ptr.store %v, %p : i64\n func.return %v : i64\n}",
+            "poke",
+            &[Value::Int(at as i64)],
+            |e| {
+                e.exec(&format!("watch range {at} 8"));
+                e.exec(&format!("watch range {at} 0"));
+                assert!(
+                    console(e).contains("a range of 1 to 4096 bytes"),
+                    "{}",
+                    console(e)
+                );
+                go(e, "continue");
+                let text = console(e);
+                assert!(text.contains("watchpoint 1: 8 bytes at"), "{text}");
+                assert!(
+                    text.contains("00 00 00 00 00 00 00 00  ->  07 00 00 00 00 00 00 00"),
+                    "{text}"
+                );
+                e.exec("delete");
+            },
+        );
         assert_eq!(cell[0], 7);
     }
 
@@ -731,12 +932,19 @@ mod tests {
         two_threads(|e| {
             e.exec("thread apply all bt");
             let text = console(e);
-            assert!(text.contains("thread 1:") && text.contains("thread 2:"), "{text}");
+            assert!(
+                text.contains("thread 1:") && text.contains("thread 2:"),
+                "{text}"
+            );
             assert_eq!(text.matches("#0  @work").count(), 2, "{text}");
             e.exec("thread apply 2 p 1 + 1");
             assert!(console(e).contains("= 2"), "{}", console(e));
             e.exec("thread apply");
-            assert!(console(e).contains("thread apply all|N... COMMAND"), "{}", console(e));
+            assert!(
+                console(e).contains("thread apply all|N... COMMAND"),
+                "{}",
+                console(e)
+            );
         });
     }
 
@@ -744,14 +952,31 @@ mod tests {
     fn every_mode_of_the_tool_has_the_host_functions_a_program_may_call() {
         // the example calls the stack probes (host functions): each way of running a file must provide them (`--native` once did not)
         use crate::tool::{Job, Mode, run};
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/dil/stack_threads.dil");
-        let job = |mode| Job { file: path.to_string_lossy().into_owned(), function: "run".into(), args: vec![Value::Int(2), Value::Int(2)], mode, level: 1, ulps: 0, ignore: vec!["thread".into()], tier: true, eager: false, memory: Default::default() };
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/dil/stack_threads.dil");
+        let job = |mode| Job {
+            file: path.to_string_lossy().into_owned(),
+            function: "run".into(),
+            args: vec![Value::Int(2), Value::Int(2)],
+            mode,
+            level: 1,
+            ulps: 0,
+            ignore: vec!["thread".into()],
+            tier: true,
+            eager: false,
+            memory: Default::default(),
+        };
         run(job(Mode::Run)).unwrap();
         run(job(Mode::Diff)).unwrap();
         // `--native`: every function compiles (it waits for a debugger afterwards, so only the preparation is run here)
         let source = std::fs::read_to_string(&path).unwrap();
-        let (vm, _tiering, _) = crate::tool::native_prepare(&path.to_string_lossy(), &source, "run", 1).unwrap_or_else(|e| panic!("{e}"));
-        assert_eq!(vm.call("run", &[Value::Int(2), Value::Int(2)]), Ok(Value::Int(0)));
+        let (vm, _tiering, _) =
+            crate::tool::native_prepare(&path.to_string_lossy(), &source, "run", 1)
+                .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            vm.call("run", &[Value::Int(2), Value::Int(2)]),
+            Ok(Value::Int(0))
+        );
     }
 
     #[test]
@@ -767,7 +992,10 @@ mod tests {
     #[test]
     fn expressions_follow_c() {
         let lookup = |n: &str| (n == "a").then_some(Value::Int(6));
-        let scope = crate::expr::Scope { lookup: &lookup, history: &[Value::Int(7)] };
+        let scope = crate::expr::Scope {
+            lookup: &lookup,
+            history: &[Value::Int(7)],
+        };
         let ev = |s: &str| crate::expr::eval(s, &scope);
         assert_eq!(ev("1 + 2 * 3"), Ok(Value::Int(7)));
         assert_eq!(ev("(1 + 2) * 3"), Ok(Value::Int(9)));

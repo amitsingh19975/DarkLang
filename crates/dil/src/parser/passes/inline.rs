@@ -96,7 +96,9 @@ impl Pass for InlinePass {
             let mut ed = cx.edit()?;
             let mut any = false;
             for (call, callee) in calls {
-                if ed.module().ops.contains(call) && inline_call(&mut ed, ctx, call, callee).is_some() {
+                if ed.module().ops.contains(call)
+                    && inline_call(&mut ed, ctx, call, callee).is_some()
+                {
                     any = true;
                     inlined += 1;
                 }
@@ -112,7 +114,10 @@ impl Pass for InlinePass {
 
 /// The calls to inline, with the function each calls.
 fn find_calls(module: &Module, ctx: &Context, target: OpId, threshold: i64) -> Vec<(OpId, OpId)> {
-    let (func, call) = (module.intern_string("func.func"), module.intern_string("func.call"));
+    let (func, call) = (
+        module.intern_string("func.func"),
+        module.intern_string("func.call"),
+    );
     // most programs have nothing to inline: one look at the arena
     if !module.ops.iter().any(|(_, op)| op.name == call) {
         return Vec::new();
@@ -134,7 +139,10 @@ fn find_calls(module: &Module, ctx: &Context, target: OpId, threshold: i64) -> V
             continue;
         }
         let body = ops_under(module, id);
-        if body.iter().any(|&o| module.get_string(module.op(o).name) == "type.if") {
+        if body
+            .iter()
+            .any(|&o| module.get_string(module.op(o).name) == "type.if")
+        {
             continue;
         }
         eligible.insert(op.sym_name, id);
@@ -147,7 +155,8 @@ fn find_calls(module: &Module, ctx: &Context, target: OpId, threshold: i64) -> V
         .iter()
         .filter(|&(_, &id)| {
             ops_under(module, id).into_iter().all(|o| {
-                module.op(o).name != call || callee_of(module, ctx, o).is_none_or(|c| !eligible.contains_key(&c))
+                module.op(o).name != call
+                    || callee_of(module, ctx, o).is_none_or(|c| !eligible.contains_key(&c))
             })
         })
         .map(|(&name, &id)| (name, id))
@@ -158,7 +167,10 @@ fn find_calls(module: &Module, ctx: &Context, target: OpId, threshold: i64) -> V
     let mut calls_to: AHashMap<OpId, usize> = AHashMap::new();
     for (id, op) in module.ops.iter() {
         if op.name == call {
-            if let Some(&f) = callee_of(module, ctx, id).and_then(|n| eligible.get(&n)).as_ref() {
+            if let Some(&f) = callee_of(module, ctx, id)
+                .and_then(|n| eligible.get(&n))
+                .as_ref()
+            {
                 *calls_to.entry(*f).or_default() += 1;
             }
         }
@@ -168,7 +180,8 @@ fn find_calls(module: &Module, ctx: &Context, target: OpId, threshold: i64) -> V
         .into_iter()
         .filter(|&o| module.op(o).name == call)
         .filter_map(|o| {
-            let callee = callee_of(module, ctx, o).and_then(|name| candidates.get(&name).copied())?;
+            let callee =
+                callee_of(module, ctx, o).and_then(|name| candidates.get(&name).copied())?;
             // only the body of a function is split: the call's block is a block of a function's region
             let block = module.op(o).parent;
             let region = module.block(block).parent;
@@ -177,18 +190,39 @@ fn find_calls(module: &Module, ctx: &Context, target: OpId, threshold: i64) -> V
                 return None;
             }
             // the call must agree with the function it names
-            let Some(AttrValue::Type(ty, _)) = m_attr(module, ctx, callee, "function_type") else { return None };
-            let Some(Type::Func(sig)) = ctx.get_type(ty.base()) else { return None };
+            let Some(AttrValue::Type(ty, _)) = m_attr(module, ctx, callee, "function_type") else {
+                return None;
+            };
+            let Some(Type::Func(sig)) = ctx.get_type(ty.base()) else {
+                return None;
+            };
             let data = module.op(o);
             let same = data.operands.len() == sig.inputs.len()
                 && data.results.len() == sig.outputs.len()
-                && data.operands.iter().zip(&sig.inputs).all(|(u, t)| module.value(u.value).ty == *t)
-                && data.results.iter().zip(&sig.outputs).all(|((v, _), t)| module.value(*v).ty == *t);
+                && data
+                    .operands
+                    .iter()
+                    .zip(&sig.inputs)
+                    .all(|(u, t)| module.value(u.value).ty == *t)
+                && data
+                    .results
+                    .iter()
+                    .zip(&sig.outputs)
+                    .all(|((v, _), t)| module.value(*v).ty == *t);
             if !same {
                 return None;
             }
             let wanted = has_key(module, ctx, callee, force)
-                || worth_it(module, ctx, o, callee, owner, threshold, calls_to.get(&callee).copied().unwrap_or(0), &mut costs);
+                || worth_it(
+                    module,
+                    ctx,
+                    o,
+                    callee,
+                    owner,
+                    threshold,
+                    calls_to.get(&callee).copied().unwrap_or(0),
+                    &mut costs,
+                );
             wanted.then_some((o, callee))
         })
         .collect()
@@ -203,7 +237,12 @@ fn cost_of(module: &Module, callee: OpId) -> i64 {
         .map(|o| {
             let op = module.op(o);
             match module.get_string(op.name) {
-                "arith.constant" | "ub.poison" | "memref.descriptor" | "memref.from_descriptor" | "func.return" | "cf.br" => 0,
+                "arith.constant"
+                | "ub.poison"
+                | "memref.descriptor"
+                | "memref.from_descriptor"
+                | "func.return"
+                | "cf.br" => 0,
                 _ if op.name == call => CALL_PENALTY + INSTR_COST * op.operands.len() as i64,
                 _ => INSTR_COST,
             }
@@ -223,7 +262,9 @@ fn worth_it(
     call_sites: usize,
     costs: &mut AHashMap<OpId, i64>,
 ) -> bool {
-    let cost = *costs.entry(callee).or_insert_with(|| cost_of(module, callee));
+    let cost = *costs
+        .entry(callee)
+        .or_insert_with(|| cost_of(module, callee));
     let mut threshold = base;
     if has_key(module, ctx, callee, module.attr_key("inlinehint")) {
         threshold = threshold.max(HINT_THRESHOLD);
@@ -258,7 +299,12 @@ fn m_attr<'a>(module: &Module, ctx: &'a Context, op: OpId, key: &str) -> Option<
     }
 }
 
-fn has_key(module: &Module, ctx: &Context, op: OpId, key: dark_lang_common::value_store::StringLiteralId) -> bool {
+fn has_key(
+    module: &Module,
+    ctx: &Context,
+    op: OpId,
+    key: dark_lang_common::value_store::StringLiteralId,
+) -> bool {
     matches!(ctx.get_attr(module.op(op).attrs), Some(AttrValue::Dict(items, _)) if items.iter().any(|(k, _)| *k == key))
 }
 
@@ -284,7 +330,10 @@ fn callsites(ed: &mut crate::parser::pass::Editor<'_>, copy: OpId, call: OpId) {
             return caller;
         }
         *made.entry(own).or_insert_with(|| {
-            let id = module.add_location(Loc::Callsite { callee: own, caller });
+            let id = module.add_location(Loc::Callsite {
+                callee: own,
+                caller,
+            });
             // the locations are shared with shards that read them: nothing is made then
             if id.is_valid() { id } else { own }
         })
@@ -309,12 +358,18 @@ fn rename_values(ed: &mut crate::parser::pass::Editor<'_>, copy: OpId) {
     let mut names: Vec<(ValueId, String)> = Vec::new();
     for op in ops_under(module, copy) {
         for (r, _) in module.op(op).results.iter() {
-            names.push((*r, format!("r{}", dark_lang_adt::arena::ArenaKey::index(*r))));
+            names.push((
+                *r,
+                format!("r{}", dark_lang_adt::arena::ArenaKey::index(*r)),
+            ));
         }
         for region in module.op(op).regions.iter() {
             for &b in module.region(*region).blocks.iter() {
                 for a in module.block(b).args.iter() {
-                    names.push((*a, format!("a{}", dark_lang_adt::arena::ArenaKey::index(*a))));
+                    names.push((
+                        *a,
+                        format!("a{}", dark_lang_adt::arena::ArenaKey::index(*a)),
+                    ));
                 }
             }
         }
@@ -326,7 +381,12 @@ fn rename_values(ed: &mut crate::parser::pass::Editor<'_>, copy: OpId) {
 }
 
 /// Replaces `call` by a copy of the body of `callee`.
-fn inline_call(ed: &mut crate::parser::pass::Editor<'_>, ctx: &Context, call: OpId, callee: OpId) -> Option<()> {
+fn inline_call(
+    ed: &mut crate::parser::pass::Editor<'_>,
+    ctx: &Context,
+    call: OpId,
+    callee: OpId,
+) -> Option<()> {
     let copy = {
         let (module, uses, _) = ed.parts();
         let copy = copy_detached(module, ctx, callee, &Bindings::default())?;
@@ -339,7 +399,13 @@ fn inline_call(ed: &mut crate::parser::pass::Editor<'_>, ctx: &Context, call: Op
     rename_values(ed, copy);
     let region = ed.module().op(copy).regions[0];
     let entry = *ed.module().region(region).blocks.first()?;
-    let arguments: Vec<ValueId> = ed.module().op(call).operands.iter().map(|u| u.value).collect();
+    let arguments: Vec<ValueId> = ed
+        .module()
+        .op(call)
+        .operands
+        .iter()
+        .map(|u| u.value)
+        .collect();
     let params: Vec<ValueId> = ed.module().block(entry).args.to_vec();
     if params.len() != arguments.len() {
         return None;
@@ -369,7 +435,15 @@ fn inline_call(ed: &mut crate::parser::pass::Editor<'_>, ctx: &Context, call: Op
     ed.erase_op(call);
 
     let first_moved = ed.inline_region_after(region, first)?;
-    ed.create_op_at(ctx, Place::End(first), "cf.br", &[], &[], &[], &[(first_moved, &[])]);
+    ed.create_op_at(
+        ctx,
+        Place::End(first),
+        "cf.br",
+        &[],
+        &[],
+        &[],
+        &[(first_moved, &[])],
+    );
 
     // every return goes on to the second half
     let moved: Vec<BlockId> = {
@@ -383,8 +457,22 @@ fn inline_call(ed: &mut crate::parser::pass::Editor<'_>, ctx: &Context, call: Op
         if !tail.is_valid() || ed.module().get_string(ed.module().op(tail).name) != "func.return" {
             continue;
         }
-        let values: Vec<ValueId> = ed.module().op(tail).operands.iter().map(|u| u.value).collect();
-        ed.create_op_at(ctx, Place::Before(tail), "cf.br", &[], &[], &[], &[(cont, &values)]);
+        let values: Vec<ValueId> = ed
+            .module()
+            .op(tail)
+            .operands
+            .iter()
+            .map(|u| u.value)
+            .collect();
+        ed.create_op_at(
+            ctx,
+            Place::Before(tail),
+            "cf.br",
+            &[],
+            &[],
+            &[],
+            &[(cont, &values)],
+        );
         ed.erase_op(tail);
     }
     // what is left of the copy is an empty shell
@@ -409,7 +497,11 @@ mod tests {
 
     fn after(src: &str, passes: &str) -> String {
         let mut c = run(src);
-        assert!(!c.has_error, "the source itself converts: {}", c.diagnostics);
+        assert!(
+            !c.has_error,
+            "the source itself converts: {}",
+            c.diagnostics
+        );
         let capture = StringConsumer::new();
         let consumer: Arc<dyn Consumer> = capture.clone();
         let codes = dark_lang_diagnostics::code_registry();
@@ -418,9 +510,13 @@ mod tests {
         let pipeline = Pipeline::parse(passes, &registry).expect("a known pipeline");
         let mut manager = PassManager::new();
         manager.set_pipeline(pipeline).keep_going(true);
-        let ok = manager.run(&c.ctx, &mut c.module, &consumer, &codes).is_ok();
+        let ok = manager
+            .run(&c.ctx, &mut c.module, &consumer, &codes)
+            .is_ok();
         let mut text = String::new();
-        crate::parser::ir::dumper::Writer::new(&mut text).write_module(&c.ctx, &c.module).expect("prints");
+        crate::parser::ir::dumper::Writer::new(&mut text)
+            .write_module(&c.ctx, &c.module)
+            .expect("prints");
         assert!(ok, "{}\n{text}", capture.take());
         text
     }
@@ -445,7 +541,10 @@ mod tests {
             func.func @main(%c: i1, %p: i32, %q: i32) -> i32 {\n %r = func.call @pick(%c, %p, %q) : (i1, i32, i32) -> i32\n %s = arith.addi %r, %r : i32\n func.return %s : i32\n}";
         let text = after(src, CHECKED);
         let main = &text[text.find("@main").unwrap()..];
-        assert!(!main.contains("func.call") && main.contains("cf.cond_br"), "{text}");
+        assert!(
+            !main.contains("func.call") && main.contains("cf.cond_br"),
+            "{text}"
+        );
         assert_eq!(main.matches("cf.br ^").count(), 3, "{text}");
     }
 
@@ -462,20 +561,37 @@ mod tests {
     #[test]
     fn a_small_function_is_inlined_without_a_mark_and_noinline_stops_it() {
         let body = "{\n func.return %x : i32\n}\n";
-        let src = format!("func.func @small(%x: i32) -> i32 {body}func.func @kept(%x: i32) -> i32 attributes {{noinline}} {body}\
-            func.func @main(%a: i32) -> i32 {{\n %b = func.call @small(%a) : (i32) -> i32\n %c = func.call @kept(%b) : (i32) -> i32\n func.return %c : i32\n}}");
+        let src = format!(
+            "func.func @small(%x: i32) -> i32 {body}func.func @kept(%x: i32) -> i32 attributes {{noinline}} {body}\
+            func.func @main(%a: i32) -> i32 {{\n %b = func.call @small(%a) : (i32) -> i32\n %c = func.call @kept(%b) : (i32) -> i32\n func.return %c : i32\n}}"
+        );
         let text = after(&src, CHECKED);
         let main = &text[text.find("@main").unwrap()..];
-        assert!(!main.contains("func.call @small") && main.contains("func.call @kept"), "{text}");
+        assert!(
+            !main.contains("func.call @small") && main.contains("func.call @kept"),
+            "{text}"
+        );
     }
 
     /// A function of `n` adds (cost 5 each) and a main that calls it.
-    fn adds(n: usize, callee_attrs: &str, visibility: &str, caller_attrs: &str, calls: usize) -> String {
-        let ops: String = (0..n).map(|i| format!(" %v{i} = arith.addi %x, %x : i32\n")).collect();
+    fn adds(
+        n: usize,
+        callee_attrs: &str,
+        visibility: &str,
+        caller_attrs: &str,
+        calls: usize,
+    ) -> String {
+        let ops: String = (0..n)
+            .map(|i| format!(" %v{i} = arith.addi %x, %x : i32\n"))
+            .collect();
         let last = n - 1;
-        let uses: String = (0..calls).map(|i| format!(" %c{i} = func.call @f(%a) : (i32) -> i32\n")).collect();
-        format!("func.func {visibility}@f(%x: i32) -> i32 {callee_attrs} {{\n{ops} func.return %v{last} : i32\n}}\n\
-            func.func @main(%a: i32) -> i32 {caller_attrs} {{\n{uses} func.return %c0 : i32\n}}")
+        let uses: String = (0..calls)
+            .map(|i| format!(" %c{i} = func.call @f(%a) : (i32) -> i32\n"))
+            .collect();
+        format!(
+            "func.func {visibility}@f(%x: i32) -> i32 {callee_attrs} {{\n{ops} func.return %v{last} : i32\n}}\n\
+            func.func @main(%a: i32) -> i32 {caller_attrs} {{\n{uses} func.return %c0 : i32\n}}"
+        )
     }
 
     fn inlined(src: &str) -> bool {
@@ -536,8 +652,16 @@ mod tests {
             func.func @fill(%m: memref<4xi32>, %x: i32) attributes {inline} {\n %z = arith.constant 0 : index\n memref.store %x, %m[%z] : memref<4xi32>\n func.return\n}\n\
             func.func @main(%x: i32) -> i32 {\n %z = arith.constant 0 : index\n %m = memref.alloc() : memref<4xi32>\n \
             func.call @fill(%m, %x) : (memref<4xi32>, i32) -> ()\n %v = memref.load %m[%z] : memref<4xi32>\n memref.dealloc %m : memref<4xi32>\n func.return %v : i32\n}";
-        let text = after(src, "inline, lower, convert-memref-types, simplify, verify-structure, verify-types");
+        let text = after(
+            src,
+            "inline, lower, convert-memref-types, simplify, verify-structure, verify-types",
+        );
         let main = &text[text.find("@main").unwrap()..];
-        assert!(!main.contains("func.call @fill") && !main.contains("struct.make") && !main.contains("memref"), "{text}");
+        assert!(
+            !main.contains("func.call @fill")
+                && !main.contains("struct.make")
+                && !main.contains("memref"),
+            "{text}"
+        );
     }
 }

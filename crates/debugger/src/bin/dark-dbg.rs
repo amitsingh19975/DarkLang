@@ -35,23 +35,61 @@ fn job() -> Result<Job, String> {
     let mut value_of = |name: &str| -> Result<Option<String>, String> {
         match args.iter().position(|a| a == name) {
             Some(at) => {
-                let v = args.get(at + 1).ok_or_else(|| format!("{name} takes a value"))?.clone();
+                let v = args
+                    .get(at + 1)
+                    .ok_or_else(|| format!("{name} takes a value"))?
+                    .clone();
                 args.drain(at..at + 2);
                 Ok(Some(v))
             }
             None => Ok(None),
         }
     };
-    let level = value_of("--opt")?.map(|n| n.parse::<u8>().map_err(|_| "--opt takes 0 to 3".to_owned())).transpose()?.unwrap_or(2);
-    let ulps = value_of("--ulps")?.map(|n| n.parse::<u64>().map_err(|_| "--ulps takes a number".to_owned())).transpose()?.unwrap_or(0);
+    let level = value_of("--opt")?
+        .map(|n| n.parse::<u8>().map_err(|_| "--opt takes 0 to 3".to_owned()))
+        .transpose()?
+        .unwrap_or(2);
+    let ulps = value_of("--ulps")?
+        .map(|n| {
+            n.parse::<u64>()
+                .map_err(|_| "--ulps takes a number".to_owned())
+        })
+        .transpose()?
+        .unwrap_or(0);
     let mut ignore: Vec<String> = Vec::new();
     while let Some(names) = value_of("--ignore")? {
-        ignore.extend(names.split(',').map(|n| n.trim_start_matches('%').to_owned()));
+        ignore.extend(
+            names
+                .split(',')
+                .map(|n| n.trim_start_matches('%').to_owned()),
+        );
     }
     let mut rest = args.into_iter();
     let (Some(file), Some(function)) = (rest.next(), rest.next()) else {
         return Err("usage: dark-dbg [--diff | --native] [--check-memory] [--opt N] [--ulps N] [--ignore a,b] prog.dil function [args...]".into());
     };
-    let args = rest.map(|a| parse_value(&a)).collect::<Result<Vec<_>, _>>()?;
-    Ok(Job { file, function, args, mode: if native { Mode::Native } else if diff { Mode::Diff } else { Mode::Debug }, level, ulps, ignore, tier: true, eager: false, memory: dark_lang_debugger::tool::MemoryMode { check, ..Default::default() } })
+    let args = rest
+        .map(|a| parse_value(&a))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Job {
+        file,
+        function,
+        args,
+        mode: if native {
+            Mode::Native
+        } else if diff {
+            Mode::Diff
+        } else {
+            Mode::Debug
+        },
+        level,
+        ulps,
+        ignore,
+        tier: true,
+        eager: false,
+        memory: dark_lang_debugger::tool::MemoryMode {
+            check,
+            ..Default::default()
+        },
+    })
 }

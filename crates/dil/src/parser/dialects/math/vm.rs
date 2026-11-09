@@ -27,14 +27,20 @@ pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, St
     }
 }
 
-fn kind_of(frame: &VmFrame<'_>, lane: &Lane, i: usize) -> Result<crate::parser::ir::types::FloatKind, String> {
+fn kind_of(
+    frame: &VmFrame<'_>,
+    lane: &Lane,
+    i: usize,
+) -> Result<crate::parser::ir::types::FloatKind, String> {
     float_kind(frame.ctx, lane.ty(i)).ok_or_else(|| "expected a float".to_owned())
 }
 
 fn scalar(frame: &VmFrame<'_>, name: &str, a: &Lane) -> Result<Option<Value>, String> {
     // integers
     match name {
-        "math.absi" | "math.ctlz" | "math.cttz" | "math.ctpop" | "math.bswap" | "math.ipowi" => return integer(frame, name, a).map(Some),
+        "math.absi" | "math.ctlz" | "math.cttz" | "math.ctpop" | "math.bswap" | "math.ipowi" => {
+            return integer(frame, name, a).map(Some);
+        }
         _ => {}
     }
     let kind = kind_of(frame, a, 0)?;
@@ -82,7 +88,11 @@ fn scalar(frame: &VmFrame<'_>, name: &str, a: &Lane) -> Result<Option<Value>, St
         "math.fpowi" => {
             // the exponent is an integer of any width
             let bits = match frame.ctx.get_type(a.ty(1).base()) {
-                Some(crate::parser::ir::types::Type::Integer(b) | crate::parser::ir::types::Type::Signed(b) | crate::parser::ir::types::Type::Unsigned(b)) => *b,
+                Some(
+                    crate::parser::ir::types::Type::Integer(b)
+                    | crate::parser::ir::types::Type::Signed(b)
+                    | crate::parser::ir::types::Type::Unsigned(b),
+                ) => *b,
                 _ => return Err("the exponent of fpowi is an integer".into()),
             };
             let n = signed(&a.v(1)?, bits)?;
@@ -111,19 +121,35 @@ fn is_normal_in(kind: crate::parser::ir::types::FloatKind, x: &Float) -> bool {
 
 fn integer(frame: &VmFrame<'_>, name: &str, a: &Lane) -> Result<Value, String> {
     let bits = match frame.ctx.get_type(a.ty(0).base()) {
-        Some(crate::parser::ir::types::Type::Integer(b) | crate::parser::ir::types::Type::Signed(b) | crate::parser::ir::types::Type::Unsigned(b)) => *b,
+        Some(
+            crate::parser::ir::types::Type::Integer(b)
+            | crate::parser::ir::types::Type::Signed(b)
+            | crate::parser::ir::types::Type::Unsigned(b),
+        ) => *b,
         Some(crate::parser::ir::types::Type::Index) => frame.module.target.pointer_width(),
         _ => return Err("expected an integer".into()),
     };
     let pattern = unsigned(&a.v(0)?, bits)?;
     Ok(match name {
         "math.absi" => from_integer(signed(&a.v(0)?, bits)?.abs(), bits),
-        "math.ctlz" => from_integer(Integer::from(bits - pattern.significant_bits().min(bits)), bits),
-        "math.cttz" => from_integer(Integer::from(if pattern == 0 { bits } else { pattern.find_one(0).unwrap_or(bits) }), bits),
+        "math.ctlz" => from_integer(
+            Integer::from(bits - pattern.significant_bits().min(bits)),
+            bits,
+        ),
+        "math.cttz" => from_integer(
+            Integer::from(if pattern == 0 {
+                bits
+            } else {
+                pattern.find_one(0).unwrap_or(bits)
+            }),
+            bits,
+        ),
         "math.ctpop" => from_integer(Integer::from(pattern.count_ones().unwrap_or(0)), bits),
         "math.bswap" => {
             if bits % 8 != 0 {
-                return Err("bswap of an integer whose width is not a whole number of bytes".into());
+                return Err(
+                    "bswap of an integer whose width is not a whole number of bytes".into(),
+                );
             }
             let mut swapped = Integer::new();
             for byte in 0..bits / 8 {
@@ -134,14 +160,22 @@ fn integer(frame: &VmFrame<'_>, name: &str, a: &Lane) -> Result<Value, String> {
         }
         "math.ipowi" => {
             let exponent_bits = match frame.ctx.get_type(a.ty(1).base()) {
-                Some(crate::parser::ir::types::Type::Integer(b) | crate::parser::ir::types::Type::Signed(b) | crate::parser::ir::types::Type::Unsigned(b)) => *b,
+                Some(
+                    crate::parser::ir::types::Type::Integer(b)
+                    | crate::parser::ir::types::Type::Signed(b)
+                    | crate::parser::ir::types::Type::Unsigned(b),
+                ) => *b,
                 _ => bits,
             };
             let base = signed(&a.v(0)?, bits)?;
             let n = signed(&a.v(1)?, exponent_bits)?;
             let modulus = Integer::from(1) << bits;
             if n >= 0 {
-                from_integer(base.pow_mod(&n, &modulus).map_err(|_| "a power that cannot be computed".to_owned())?, bits)
+                from_integer(
+                    base.pow_mod(&n, &modulus)
+                        .map_err(|_| "a power that cannot be computed".to_owned())?,
+                    bits,
+                )
             } else if base == 1 {
                 from_integer(Integer::from(1), bits)
             } else if base == -1 {

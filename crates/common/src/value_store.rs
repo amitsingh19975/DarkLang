@@ -115,7 +115,9 @@ impl<V, I: Index> ValueStore<V, I> {
     pub fn extend(&mut self, values: impl IntoIterator<Item = V>) {
         self.values.extend(values);
         // the last id must fit
-        let _ = I::from_raw(crate::index::checked_index(self.values.len().saturating_sub(1)));
+        let _ = I::from_raw(crate::index::checked_index(
+            self.values.len().saturating_sub(1),
+        ));
     }
 
     pub fn get(&self, id: &I) -> &V {
@@ -839,7 +841,10 @@ impl SharedValueStores {
         if let Some(id) = self.real_ids.get(&value) {
             return *id;
         }
-        *self.real_ids.entry(value.clone()).or_insert_with(|| self.reals.push(value))
+        *self
+            .real_ids
+            .entry(value.clone())
+            .or_insert_with(|| self.reals.push(value))
     }
 
     pub fn get_real(&self, id: &RealId) -> &Real {
@@ -885,8 +890,14 @@ mod interning_tests {
     #[test]
     fn equal_numbers_are_one_id() {
         let stores = SharedValueStores::default();
-        assert_eq!(stores.intern_int(Integer::from(7)), stores.intern_int(Integer::from(7)));
-        assert_ne!(stores.intern_int(Integer::from(7)), stores.intern_int(Integer::from(8)));
+        assert_eq!(
+            stores.intern_int(Integer::from(7)),
+            stores.intern_int(Integer::from(7))
+        );
+        assert_ne!(
+            stores.intern_int(Integer::from(7)),
+            stores.intern_int(Integer::from(8))
+        );
         let real = || Real::new(Integer::from(15), Integer::from(-1), true);
         assert_eq!(stores.intern_real(real()), stores.intern_real(real()));
     }

@@ -192,7 +192,13 @@ fn function(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) -> Opti
             module,
             op.attrs,
             if inline_attrs.is_some() {
-                &["sym_name", "function_type", "sym_visibility", "generics", "arg_attrs"]
+                &[
+                    "sym_name",
+                    "function_type",
+                    "sym_visibility",
+                    "generics",
+                    "arg_attrs",
+                ]
             } else {
                 &["sym_name", "function_type", "sym_visibility", "generics"]
             },

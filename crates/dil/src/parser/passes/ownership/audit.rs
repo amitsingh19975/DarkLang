@@ -24,7 +24,10 @@ impl Pass for AuditOwnershipPass {
         let names = rep::MapCx { module, ctx };
         let (mut unchecked, mut aliased, mut leaked) = (0, 0, 0);
         let mut text = String::new();
-        for f in ops_under(module, target).into_iter().filter(|&o| module.get_string(module.op(o).name) == "func.func") {
+        for f in ops_under(module, target)
+            .into_iter()
+            .filter(|&o| module.get_string(module.op(o).name) == "func.func")
+        {
             let fname = module.get_ident(module.op(f).sym_name);
             if let Some(modes) = parameter_modes(module, ctx, f) {
                 for (i, mode) in modes.iter().enumerate() {
@@ -36,7 +39,12 @@ impl Pass for AuditOwnershipPass {
             }
             for op in ops_under(module, f) {
                 let name = module.get_string(module.op(op).name);
-                let first = module.op(op).operands.first().map(|u| names.value_name(u.value)).unwrap_or_default();
+                let first = module
+                    .op(op)
+                    .operands
+                    .first()
+                    .map(|u| names.value_name(u.value))
+                    .unwrap_or_default();
                 if m.attr(op, "unchecked").is_some() {
                     unchecked += 1;
                     text.push_str(&format!("unchecked  @{fname}: {name} {first}\n"));
@@ -47,7 +55,9 @@ impl Pass for AuditOwnershipPass {
                 }
             }
         }
-        text.push_str(&format!("{unchecked} unchecked, {aliased} alias, {leaked} leak\n"));
+        text.push_str(&format!(
+            "{unchecked} unchecked, {aliased} alias, {leaked} leak\n"
+        ));
         EXPLAINED.with(|c| match c.borrow_mut().as_mut() {
             Some(buffer) => buffer.push_str(&text),
             None => print!("{text}"),

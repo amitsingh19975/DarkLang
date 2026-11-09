@@ -95,7 +95,10 @@ pub struct FrameView {
 impl FrameView {
     /// The value named `name` (without the `%`).
     pub fn named(&self, name: &str) -> Option<&Value> {
-        self.values.iter().find(|(v, _)| self.unit.value_name(*v) == format!("%{name}")).map(|(_, x)| x)
+        self.values
+            .iter()
+            .find(|(v, _)| self.unit.value_name(*v) == format!("%{name}"))
+            .map(|(_, x)| x)
     }
 }
 
@@ -108,7 +111,10 @@ pub(super) struct Live<'a> {
 
 impl Registers for Live<'_> {
     fn get(&self, value: ValueId) -> Option<Value> {
-        self.code.slot(value).and_then(|s| self.regs.get(s)).cloned()
+        self.code
+            .slot(value)
+            .and_then(|s| self.regs.get(s))
+            .cloned()
     }
 
     fn named(&self, name: &str) -> Option<Value> {
@@ -140,22 +146,35 @@ impl DebugUnit {
     /// The type of a value as written (`i64`, `memref<4xf32>`).
     pub fn value_type(&self, value: ValueId) -> String {
         let mut text = String::new();
-        let _ = Writer::new(&mut text).write_type(self.ctx(), self.module(), self.module().value(value).ty);
+        let _ = Writer::new(&mut text).write_type(
+            self.ctx(),
+            self.module(),
+            self.module().value(value).ty,
+        );
         text
     }
 
     /// The name a value is printed with (`%x`; `%_` when it has none).
     pub fn value_name(&self, value: ValueId) -> String {
         let v = self.module().value(value);
-        format!("%{}", if v.name.is_valid() { self.module().get_ident(v.name) } else { "_" })
+        format!(
+            "%{}",
+            if v.name.is_valid() {
+                self.module().get_ident(v.name)
+            } else {
+                "_"
+            }
+        )
     }
 
     /// The `func.func` op of the function called `name`.
     pub fn function_op(&self, name: &str) -> Option<OpId> {
         let module = self.module();
-        module
-            .block_ops(module.module_block())
-            .find(|&op| module.op(op).sym_name.is_valid() && module.get_ident(module.op(op).sym_name) == name && !module.op(op).regions.is_empty())
+        module.block_ops(module.module_block()).find(|&op| {
+            module.op(op).sym_name.is_valid()
+                && module.get_ident(module.op(op).sym_name) == name
+                && !module.op(op).regions.is_empty()
+        })
     }
 
     /// The op of function `func` that makes the value called `name` (without the `%`): the op whose result has that name, or the first op of the
@@ -192,13 +211,17 @@ impl DebugUnit {
         // the symbol an op names (the callee of a call, the function of `func.constant`): as a token when the IR kept where it was written
         let mut symbol_name: Option<String> = None;
         let symbol = match self.ctx().get_attr(module.op(op).attrs) {
-            Some(crate::parser::ir::attr::AttrValue::Dict(items, _)) => items.iter().find_map(|(_, v)| match self.ctx().get_attr(*v) {
-                Some(crate::parser::ir::attr::AttrValue::SymbolRef(path, span)) => {
-                    symbol_name = path.last().map(|id| module.get_ident(*id).to_owned());
-                    span.is_valid().then_some(*span)
-                }
-                _ => None,
-            }),
+            Some(crate::parser::ir::attr::AttrValue::Dict(items, _)) => {
+                items
+                    .iter()
+                    .find_map(|(_, v)| match self.ctx().get_attr(*v) {
+                        Some(crate::parser::ir::attr::AttrValue::SymbolRef(path, span)) => {
+                            symbol_name = path.last().map(|id| module.get_ident(*id).to_owned());
+                            span.is_valid().then_some(*span)
+                        }
+                        _ => None,
+                    })
+            }
             _ => None,
         };
         let from_symbol = symbol.is_some();
@@ -217,8 +240,11 @@ impl DebugUnit {
         if !from_symbol {
             if let Some(name) = &symbol_name {
                 let first = span.start_index();
-                let line = usize::try_from(module.buf.get_line_number_from_token_index(first)).ok()?;
-                let col = usize::try_from(module.buf.get_column_number(first)).ok()?.saturating_sub(1);
+                let line =
+                    usize::try_from(module.buf.get_line_number_from_token_index(first)).ok()?;
+                let col = usize::try_from(module.buf.get_column_number(first))
+                    .ok()?
+                    .saturating_sub(1);
                 if let Some(text) = self.source_text().lines().nth(line) {
                     let wanted = format!("@{name}");
                     let start = text.char_indices().nth(col).map(|(i, _)| i).unwrap_or(0);
@@ -230,11 +256,23 @@ impl DebugUnit {
             }
         }
         // from the start of the first token to the end of the last one of the span (one line)
-        let (first, last) = (span.start_index(), if span.len() == 0 { span.start_index() } else { span.end_index() });
+        let (first, last) = (
+            span.start_index(),
+            if span.len() == 0 {
+                span.start_index()
+            } else {
+                span.end_index()
+            },
+        );
         let line = usize::try_from(module.buf.get_line_number_from_token_index(first)).ok()?;
-        let col = usize::try_from(module.buf.get_column_number(first)).ok()?.saturating_sub(1);
-        let width = if module.buf.get_line_number_from_token_index(last) == module.buf.get_line_number_from_token_index(first) {
-            let end = module.buf.get_token_offset(last) as usize + module.buf.get_token_text(last).chars().count();
+        let col = usize::try_from(module.buf.get_column_number(first))
+            .ok()?
+            .saturating_sub(1);
+        let width = if module.buf.get_line_number_from_token_index(last)
+            == module.buf.get_line_number_from_token_index(first)
+        {
+            let end = module.buf.get_token_offset(last) as usize
+                + module.buf.get_token_text(last).chars().count();
             end.saturating_sub(module.buf.get_token_offset(first) as usize)
         } else {
             module.buf.get_token_text(first).chars().count()
@@ -243,17 +281,32 @@ impl DebugUnit {
     }
 
     /// Where the front end wrote what `op` is made from, when it said (a `Loc::Source` on the op): its file, line and text, not the IR's.
-    pub fn front_end_position(&self, op: OpId) -> Option<crate::parser::ir::source::SourcePosition> {
+    pub fn front_end_position(
+        &self,
+        op: OpId,
+    ) -> Option<crate::parser::ir::source::SourcePosition> {
         self.resolve_loc(self.module().op(op).loc, 0)
     }
 
-    fn resolve_loc(&self, id: crate::parser::ir::loc::LocId, depth: usize) -> Option<crate::parser::ir::source::SourcePosition> {
+    fn resolve_loc(
+        &self,
+        id: crate::parser::ir::loc::LocId,
+        depth: usize,
+    ) -> Option<crate::parser::ir::source::SourcePosition> {
         use crate::parser::ir::loc::Loc;
         if !dark_lang_common::index::Index::is_valid(&id) || depth > 8 {
             return None;
         }
         match self.module().location(id) {
-            Loc::Source { source, first, last } => self.ctx().extension::<crate::parser::ir::source::SourceRegistry>().get(*source)?.position(*first, *last),
+            Loc::Source {
+                source,
+                first,
+                last,
+            } => self
+                .ctx()
+                .extension::<crate::parser::ir::source::SourceRegistry>()
+                .get(*source)?
+                .position(*first, *last),
             Loc::Callsite { callee, .. } => self.resolve_loc(*callee, depth + 1),
             Loc::Fused { locs, .. } => locs.iter().find_map(|l| self.resolve_loc(*l, depth + 1)),
             Loc::File { .. } | Loc::Name(_) | Loc::Unknown => None,
@@ -262,7 +315,11 @@ impl DebugUnit {
 
     /// Where `op` of `func` is, for a stack trace: **the front end's source** when the op (or, for an op a pass made, the nearest op of the function) has a
     /// location there, else the IR text. Only the source the user wrote is shown when there is one.
-    pub fn located(&self, func: OpId, op: OpId) -> Option<crate::parser::ir::source::SourcePosition> {
+    pub fn located(
+        &self,
+        func: OpId,
+        op: OpId,
+    ) -> Option<crate::parser::ir::source::SourcePosition> {
         if let Some(p) = self.front_end_position(op) {
             return Some(p);
         }
@@ -293,8 +350,19 @@ impl DebugUnit {
             }
         }
         let (line, col, len) = self.nearest_position(func, op)?;
-        let text = self.source_text().lines().nth(line).unwrap_or("").to_owned();
-        Some(crate::parser::ir::source::SourcePosition { file: self.name().to_owned(), line, col, len, text })
+        let text = self
+            .source_text()
+            .lines()
+            .nth(line)
+            .unwrap_or("")
+            .to_owned();
+        Some(crate::parser::ir::source::SourcePosition {
+            file: self.name().to_owned(),
+            line,
+            col,
+            len,
+            text,
+        })
     }
 
     /// The position of `op` in the source, or when a pass made it (a lowering's call of `malloc`, say) the position of the op before it in the function
@@ -345,7 +413,9 @@ impl DebugUnit {
         if !span.is_valid() {
             return None;
         }
-        let n = module.buf.get_line_number_from_token_index(span.start_index());
+        let n = module
+            .buf
+            .get_line_number_from_token_index(span.start_index());
         usize::try_from(n).ok()
     }
 
@@ -353,17 +423,29 @@ impl DebugUnit {
     pub fn listing(&self, func: OpId) -> Vec<Line> {
         let (ctx, module) = (self.ctx(), self.module());
         let mut lines = Vec::new();
-        let Some(&region) = module.op(func).regions.first() else { return lines };
+        let Some(&region) = module.op(func).regions.first() else {
+            return lines;
+        };
         for &block in &module.region(region).blocks {
             let mut text = String::new();
             let _ = Writer::new(&mut text).write_block(ctx, module, block);
             // `write_block` prints the ops too: the header is its first line
             let header = text.lines().next().unwrap_or("").to_owned();
-            lines.push(Line { block, op: None, text: header, source: None });
+            lines.push(Line {
+                block,
+                op: None,
+                text: header,
+                source: None,
+            });
             for op in module.block_ops(block) {
                 let mut text = String::new();
                 let _ = Writer::new(&mut text).write_op(ctx, module, op);
-                lines.push(Line { block, op: Some(op), text: format!("  {text}"), source: self.source_line(op) });
+                lines.push(Line {
+                    block,
+                    op: Some(op),
+                    text: format!("  {text}"),
+                    source: self.source_line(op),
+                });
             }
         }
         // an op a pass made sits where the op before it was
@@ -400,8 +482,17 @@ pub(super) fn frames(acts: &[Activation], regs: &[Value]) -> Vec<FrameView> {
                 unit: DebugUnit(a.unit.clone()),
                 func: a.func,
                 block: block.id,
-                op: block.instrs.get(a.pc).map(|i| i.op).unwrap_or(OpId::INVALID),
-                values: a.code.defined.iter().map(|&(v, slot)| (v, regs[a.base + slot].clone())).collect(),
+                op: block
+                    .instrs
+                    .get(a.pc)
+                    .map(|i| i.op)
+                    .unwrap_or(OpId::INVALID),
+                values: a
+                    .code
+                    .defined
+                    .iter()
+                    .map(|&(v, slot)| (v, regs[a.base + slot].clone()))
+                    .collect(),
             }
         })
         .collect()

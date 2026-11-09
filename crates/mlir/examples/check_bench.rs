@@ -39,6 +39,33 @@ func.func @store_loop(%n: i64) -> i64 {
   func.call @free(%p) : (ptr) -> ()
   func.return %r : i64
 }
+// as store_loop, with a second way out of the loop (so it cannot be asked about once before it): the size is compared at each trip
+func.func @store_until(%n: i64) -> i64 {
+  %eight = arith.constant 8 : index
+  %len = arith.index_cast %n : i64 to index
+  %bytes = arith.muli %len, %eight : index
+  %p = func.call @malloc(%bytes) : (index) -> ptr
+  %zero = arith.constant 0 : i64
+  %one = arith.constant 1 : i64
+  cf.br ^head(%zero : i64)
+^head(%i: i64):
+  %more = arith.cmpi slt, %i, %n : i64
+  cf.cond_br %more, ^body, ^done
+^body:
+  %at = arith.index_cast %i : i64 to index
+  %q = ptr.offset %p, %at : i64
+  ptr.store %i, %q : i64
+  %next = arith.addi %i, %one : i64
+  %stop = arith.cmpi eq, %next, %n : i64
+  cf.cond_br %stop, ^done, ^head(%next : i64)
+^done:
+  %last = arith.subi %n, %one : i64
+  %lat = arith.index_cast %last : i64 to index
+  %lq = ptr.offset %p, %lat : i64
+  %r = ptr.load %lq : i64
+  func.call @free(%p) : (ptr) -> ()
+  func.return %r : i64
+}
 // a memref swept by an index that is an argument (the shape test)
 func.func @sweep(%n: index) -> i64 {
   %m = memref.alloc() : memref<1024xi64>
@@ -100,7 +127,18 @@ fn vm_for(check: bool, native: bool) -> (Vm, Option<Arc<Tiering>>) {
     if !native {
         return (vm, None);
     }
-    let tiering = Arc::new(Tiering::start(runtime, PROGRAM, Policy { threshold: 1, level: 2, check }).unwrap());
+    let tiering = Arc::new(
+        Tiering::start(
+            runtime,
+            PROGRAM,
+            Policy {
+                threshold: 1,
+                level: 2,
+                check,
+            },
+        )
+        .unwrap(),
+    );
     for (_, id) in tiering.functions().to_vec() {
         tiering.request(id);
     }
@@ -121,17 +159,34 @@ fn main() {
         }
         return;
     }
-    let cases: [(&str, i64, i64); 3] = [("store_loop", 2_000_000, 2_000_000), ("sweep", 2_000_000, 2_000_000), ("churn", 300_000, 5_000_000)];
-    println!("{:<12} {:>12} {:>12} {:>7}   {:>12} {:>12} {:>7}", "", "vm off", "vm on", "x", "native off", "native on", "x");
+    let cases: [(&str, i64, i64); 4] = [
+        ("store_loop", 2_000_000, 2_000_000),
+        ("store_until", 2_000_000, 2_000_000),
+        ("sweep", 2_000_000, 2_000_000),
+        ("churn", 300_000, 5_000_000),
+    ];
+    println!(
+        "{:<12} {:>12} {:>12} {:>7}   {:>12} {:>12} {:>7}",
+        "", "vm off", "vm on", "x", "native off", "native on", "x"
+    );
     let interp = [vm_for(false, false), vm_for(true, false)];
     let native = [vm_for(false, true), vm_for(true, true)];
     let quiet = vm_for(true, true);
     quiet.0.set_sites(false);
     for (name, n_vm, n_native) in cases {
-        let (a, b) = (time(&interp[0].0, name, n_vm / 10, 3), time(&interp[1].0, name, n_vm / 10, 3));
-        let (c, d) = (time(&native[0].0, name, n_native, 5), time(&native[1].0, name, n_native, 5));
+        let (a, b) = (
+            time(&interp[0].0, name, n_vm / 10, 3),
+            time(&interp[1].0, name, n_vm / 10, 3),
+        );
+        let (c, d) = (
+            time(&native[0].0, name, n_native, 5),
+            time(&native[1].0, name, n_native, 5),
+        );
         let e = time(&quiet.0, name, n_native, 5);
-        println!("{:<12} {:>12} {:>12} {:>7}   {:>12} {:>12.2?}   (checking on, sites off)", "", "", "", "", "", e);
+        println!(
+            "{:<12} {:>12} {:>12} {:>7}   {:>12} {:>12.2?}   (checking on, sites off)",
+            "", "", "", "", "", e
+        );
         println!(
             "{name:<12} {:>12.2?} {:>12.2?} {:>6.1}x   {:>12.2?} {:>12.2?} {:>6.1}x   (vm n={}, native n={})",
             a,

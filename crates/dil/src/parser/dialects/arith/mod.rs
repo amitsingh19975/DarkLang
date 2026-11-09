@@ -42,7 +42,11 @@ impl crate::parser::declarative::Declarative for ArithDialect {
 pub(crate) mod vm;
 
 impl IrDialect for ArithDialect {
-    fn vm_exec(&self, frame: &mut crate::vm::VmFrame<'_>, op: crate::parser::ir::ids::OpId) -> Result<Option<crate::vm::Flow>, String> {
+    fn vm_exec(
+        &self,
+        frame: &mut crate::vm::VmFrame<'_>,
+        op: crate::parser::ir::ids::OpId,
+    ) -> Result<Option<crate::vm::Flow>, String> {
         vm::exec(frame, op)
     }
 
@@ -74,7 +78,11 @@ impl IrDialect for ArithDialect {
         "arith"
     }
 
-    fn identity(&self, m: &crate::parser::rewrite::Matchers<'_>, op: crate::parser::ir::ids::OpId) -> Option<crate::parser::ir::dialect::dialect::Identity> {
+    fn identity(
+        &self,
+        m: &crate::parser::rewrite::Matchers<'_>,
+        op: crate::parser::ir::ids::OpId,
+    ) -> Option<crate::parser::ir::dialect::dialect::Identity> {
         identity::identity(m, op)
     }
 
@@ -179,16 +187,30 @@ impl crate::parser::verify::TypeVerify for ArithDialect {
         // an operation for one sign does not take the other
         {
             use crate::parser::ir::types::Type;
-            let predicate = match crate::parser::rewrite::Matchers::new(module, env.ctx).attr(op, "predicate") {
+            let predicate = match crate::parser::rewrite::Matchers::new(module, env.ctx)
+                .attr(op, "predicate")
+            {
                 Some(crate::parser::ir::attr::AttrValue::Str(p, _)) => Some(module.get_string(*p)),
                 _ => None,
             };
-            let wants = if name == "arith.cmpi" { predicate.and_then(predicate_sign) } else { sign_of(name) };
+            let wants = if name == "arith.cmpi" {
+                predicate.and_then(predicate_sign)
+            } else {
+                sign_of(name)
+            };
             if let Some((signed, at_result)) = wants {
-                let checked = if at_result { data.results.first().map(|(v, _)| env.ty(*v)) } else { data.operands.first().map(|u| env.ty(u.value)) };
+                let checked = if at_result {
+                    data.results.first().map(|(v, _)| env.ty(*v))
+                } else {
+                    data.operands.first().map(|u| env.ty(u.value))
+                };
                 if let Some(t) = checked {
                     let elem = match env.ctx.get_type(t) {
-                        Some(Type::Vector { elem, .. } | Type::Tensor { elem, .. } | Type::Memref { elem, .. }) => *elem,
+                        Some(
+                            Type::Vector { elem, .. }
+                            | Type::Tensor { elem, .. }
+                            | Type::Memref { elem, .. },
+                        ) => *elem,
                         _ => t,
                     };
                     let wrong = match env.ctx.get_type(elem) {
@@ -199,7 +221,12 @@ impl crate::parser::verify::TypeVerify for ArithDialect {
                     if wrong {
                         out.push(Finding {
                             op,
-                            diag: dark_lang_diagnostics::errors::diganostic_error::SignMismatch::diag(name, if signed { "signed" } else { "unsigned" }, &env.show(t)),
+                            diag:
+                                dark_lang_diagnostics::errors::diganostic_error::SignMismatch::diag(
+                                    name,
+                                    if signed { "signed" } else { "unsigned" },
+                                    &env.show(t),
+                                ),
                         });
                     }
                 }
@@ -271,10 +298,26 @@ impl crate::parser::verify::TypeVerify for ArithDialect {
 /// Which sign an arith op is for: `Some((signed, checked at the result))`, or `None` when it takes either.
 fn sign_of(name: &str) -> Option<(bool, bool)> {
     Some(match name {
-        "arith.divsi" | "arith.remsi" | "arith.floordivsi" | "arith.ceildivsi" | "arith.shrsi" | "arith.maxsi" | "arith.minsi" | "arith.extsi"
-        | "arith.sitofp" | "arith.mulsi_extended" => (true, false),
-        "arith.divui" | "arith.remui" | "arith.ceildivui" | "arith.shrui" | "arith.maxui" | "arith.minui" | "arith.extui" | "arith.uitofp"
-        | "arith.addui_extended" | "arith.mului_extended" => (false, false),
+        "arith.divsi"
+        | "arith.remsi"
+        | "arith.floordivsi"
+        | "arith.ceildivsi"
+        | "arith.shrsi"
+        | "arith.maxsi"
+        | "arith.minsi"
+        | "arith.extsi"
+        | "arith.sitofp"
+        | "arith.mulsi_extended" => (true, false),
+        "arith.divui"
+        | "arith.remui"
+        | "arith.ceildivui"
+        | "arith.shrui"
+        | "arith.maxui"
+        | "arith.minui"
+        | "arith.extui"
+        | "arith.uitofp"
+        | "arith.addui_extended"
+        | "arith.mului_extended" => (false, false),
         // what a float turns into
         "arith.fptosi" => (true, true),
         "arith.fptoui" => (false, true),
@@ -307,27 +350,39 @@ mod sign_tests {
 
     fn checked(src: &str) -> (bool, String) {
         let mut c = run(src);
-        assert!(!c.has_error, "the source itself converts: {}", c.diagnostics);
+        assert!(
+            !c.has_error,
+            "the source itself converts: {}",
+            c.diagnostics
+        );
         let capture = StringConsumer::new();
         let consumer: Arc<dyn Consumer> = capture.clone();
         let codes = dark_lang_diagnostics::code_registry();
         let mut registry = PassRegistry::new();
         register_standard(&mut registry);
         let mut manager = PassManager::new();
-        manager.set_pipeline(Pipeline::parse("verify-structure, verify-types", &registry).unwrap()).keep_going(true);
-        let ok = manager.run(&c.ctx, &mut c.module, &consumer, &codes).is_ok();
+        manager
+            .set_pipeline(Pipeline::parse("verify-structure, verify-types", &registry).unwrap())
+            .keep_going(true);
+        let ok = manager
+            .run(&c.ctx, &mut c.module, &consumer, &codes)
+            .is_ok();
         (ok, capture.take())
     }
 
     #[test]
     fn a_signed_and_an_unsigned_integer_use_their_own_operations() {
-        let (ok, report) = checked("func.func @f(%a: si32, %b: si32, %c: ui8, %d: ui8) -> (si32, ui8, i1, i1) {\n %q = arith.divsi %a, %b : si32\n %u = arith.divui %c, %d : ui8\n %l = arith.cmpi slt, %a, %b : si32\n %m = arith.cmpi ult, %c, %d : ui8\n func.return %q, %u, %l, %m : si32, ui8, i1, i1\n}");
+        let (ok, report) = checked(
+            "func.func @f(%a: si32, %b: si32, %c: ui8, %d: ui8) -> (si32, ui8, i1, i1) {\n %q = arith.divsi %a, %b : si32\n %u = arith.divui %c, %d : ui8\n %l = arith.cmpi slt, %a, %b : si32\n %m = arith.cmpi ult, %c, %d : ui8\n func.return %q, %u, %l, %m : si32, ui8, i1, i1\n}",
+        );
         assert!(ok, "{report}");
     }
 
     #[test]
     fn a_signless_integer_takes_either() {
-        let (ok, report) = checked("func.func @f(%a: i32, %b: i32) -> (i32, i32, i1, i1) {\n %q = arith.divsi %a, %b : i32\n %u = arith.divui %a, %b : i32\n %l = arith.cmpi slt, %a, %b : i32\n %m = arith.cmpi ult, %a, %b : i32\n func.return %q, %u, %l, %m : i32, i32, i1, i1\n}");
+        let (ok, report) = checked(
+            "func.func @f(%a: i32, %b: i32) -> (i32, i32, i1, i1) {\n %q = arith.divsi %a, %b : i32\n %u = arith.divui %a, %b : i32\n %l = arith.cmpi slt, %a, %b : i32\n %m = arith.cmpi ult, %a, %b : i32\n func.return %q, %u, %l, %m : i32, i32, i1, i1\n}",
+        );
         assert!(ok, "{report}");
     }
 
@@ -338,31 +393,47 @@ mod sign_tests {
             "%r = arith.shrui %b, %b : si32",
             "%r = arith.maxsi %a, %a : ui32",
         ] {
-            let (ok, report) = checked(&format!("func.func @f(%a: ui32, %b: si32) {{\n {body}\n func.return\n}}"));
+            let (ok, report) = checked(&format!(
+                "func.func @f(%a: ui32, %b: si32) {{\n {body}\n func.return\n}}"
+            ));
             assert!(!ok && report.contains("E185"), "{body}: {report}");
         }
-        let (ok, report) = checked("func.func @f(%a: ui32) -> i1 {\n %r = arith.cmpi slt, %a, %a : ui32\n func.return %r : i1\n}");
+        let (ok, report) = checked(
+            "func.func @f(%a: ui32) -> i1 {\n %r = arith.cmpi slt, %a, %a : ui32\n func.return %r : i1\n}",
+        );
         assert!(!ok && report.contains("E185"), "{report}");
     }
 
     #[test]
     fn operands_of_different_sign_are_different_types() {
-        let c = run("func.func @f(%a: si32, %b: ui32) -> si32 {\n %r = arith.addi %a, %b : si32\n func.return %r : si32\n}");
-        assert!(c.has_error && c.diagnostics.contains("E051"), "{}", c.diagnostics);
+        let c = run(
+            "func.func @f(%a: si32, %b: ui32) -> si32 {\n %r = arith.addi %a, %b : si32\n func.return %r : si32\n}",
+        );
+        assert!(
+            c.has_error && c.diagnostics.contains("E051"),
+            "{}",
+            c.diagnostics
+        );
     }
 
     #[test]
     fn bitcast_changes_the_sign_and_extensions_keep_the_width_rules() {
-        let (ok, report) = checked("func.func @f(%a: si32, %b: si8, %c: ui8) -> (ui32, si32, ui32) {\n %u = arith.bitcast %a : si32 to ui32\n %w = arith.extsi %b : si8 to si32\n %x = arith.extui %c : ui8 to ui32\n func.return %u, %w, %x : ui32, si32, ui32\n}");
+        let (ok, report) = checked(
+            "func.func @f(%a: si32, %b: si8, %c: ui8) -> (ui32, si32, ui32) {\n %u = arith.bitcast %a : si32 to ui32\n %w = arith.extsi %b : si8 to si32\n %x = arith.extui %c : ui8 to ui32\n func.return %u, %w, %x : ui32, si32, ui32\n}",
+        );
         assert!(ok, "{report}");
         // widening the other way round is the other operation
-        let (ok, report) = checked("func.func @f(%b: ui8) -> si32 {\n %w = arith.extsi %b : ui8 to si32\n func.return %w : si32\n}");
+        let (ok, report) = checked(
+            "func.func @f(%b: ui8) -> si32 {\n %w = arith.extsi %b : ui8 to si32\n func.return %w : si32\n}",
+        );
         assert!(!ok && report.contains("E185"), "{report}");
     }
 
     #[test]
     fn constants_of_any_sign_fold() {
-        let (ok, report) = checked("func.func @f() -> (si8, ui8) {\n %a = arith.constant 100 : si8\n %b = arith.constant 27 : si8\n %s = arith.addi %a, %b : si8\n %c = arith.constant 200 : ui8\n %d = arith.constant 55 : ui8\n %t = arith.addi %c, %d : ui8\n func.return %s, %t : si8, ui8\n}");
+        let (ok, report) = checked(
+            "func.func @f() -> (si8, ui8) {\n %a = arith.constant 100 : si8\n %b = arith.constant 27 : si8\n %s = arith.addi %a, %b : si8\n %c = arith.constant 200 : ui8\n %d = arith.constant 55 : ui8\n %t = arith.addi %c, %d : ui8\n func.return %s, %t : si8, ui8\n}",
+        );
         assert!(ok, "{report}");
     }
 }

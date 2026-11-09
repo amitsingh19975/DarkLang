@@ -78,7 +78,11 @@ pub fn plan(module: &Module, func: OpId, header_index: usize) -> Option<Plan> {
     for &b in &blocks {
         for op in module.block_ops(b) {
             let data = module.op(op);
-            for u in data.operands.iter().chain(data.successors.iter().flat_map(|s| s.args.iter())) {
+            for u in data
+                .operands
+                .iter()
+                .chain(data.successors.iter().flat_map(|s| s.args.iter()))
+            {
                 if !defined.contains(&u.value) && !live_in.contains(&u.value) {
                     live_in.push(u.value);
                 }
@@ -92,7 +96,12 @@ pub fn plan(module: &Module, func: OpId, header_index: usize) -> Option<Plan> {
     let mut inputs: Vec<ValueId> = module.block(header).args.to_vec();
     let header_args = inputs.len();
     inputs.extend(live_in);
-    Some(Plan { header, blocks, inputs, header_args })
+    Some(Plan {
+        header,
+        blocks,
+        inputs,
+        header_args,
+    })
 }
 
 /// A compiled piece of IR, to build native code from (what the VM interprets, lowered).

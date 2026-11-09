@@ -21,7 +21,9 @@ use std::fmt;
 
 use dark_lang_diagnostics::errors::diganostic_error::{InvalidAffine, UnexpectedOperandCount};
 
-use crate::lexer::tokens::IrTokenKind::{Comma, Eq, IntLiteral, LAngle, LBracket, LParen, Percentage, RAngle, RBracket, RParen};
+use crate::lexer::tokens::IrTokenKind::{
+    Comma, Eq, IntLiteral, LAngle, LBracket, LParen, Percentage, RAngle, RBracket, RParen,
+};
 use crate::parser::{
     convert::dialect::{ConvertResult, Item, OpConv},
     cst::{dialect::CstParserResult, node::NodeKind, parser::Parser},
@@ -43,7 +45,10 @@ use super::{
     AffineMapId, AffineStore,
     convert::MAP,
     lower::Emit,
-    more::{attr_of, attribute_and_operands, described, evaluated_with, map_operands, map_part, operands_of, payload, subscripts_or_map},
+    more::{
+        attr_of, attribute_and_operands, described, evaluated_with, map_operands, map_part,
+        operands_of, payload, subscripts_or_map,
+    },
 };
 
 // MARK: Syntax
@@ -172,8 +177,14 @@ pub(super) fn parse(p: &mut Parser, name: &str) -> Option<CstParserResult> {
 
 /// The integers of the `ExprList` that holds a basis.
 fn basis_of(cx: &mut OpConv) -> Vec<AttrValue> {
-    let Some(list) = cx.find(NodeKind::ExprList) else { return Vec::new() };
-    let nodes: Vec<_> = cx.children(list).into_iter().filter(|&n| cx.kind(n) == NodeKind::AttrValue).collect();
+    let Some(list) = cx.find(NodeKind::ExprList) else {
+        return Vec::new();
+    };
+    let nodes: Vec<_> = cx
+        .children(list)
+        .into_iter()
+        .filter(|&n| cx.kind(n) == NodeKind::AttrValue)
+        .collect();
     nodes
         .into_iter()
         .filter_map(|n| {
@@ -185,7 +196,10 @@ fn basis_of(cx: &mut OpConv) -> Vec<AttrValue> {
 }
 
 fn leading_uses(cx: &OpConv) -> Vec<crate::parser::cst::NodeId> {
-    cx.nodes().into_iter().filter(|&n| cx.kind(n) == NodeKind::ValueUse).collect()
+    cx.nodes()
+        .into_iter()
+        .filter(|&n| cx.kind(n) == NodeKind::ValueUse)
+        .collect()
 }
 
 pub(super) fn convert(cx: &mut OpConv, name: &str) -> Option<ConvertResult> {
@@ -193,21 +207,36 @@ pub(super) fn convert(cx: &mut OpConv, name: &str) -> Option<ConvertResult> {
     match name {
         "affine.prefetch" => {
             use dark_lang_diagnostics::errors::diganostic_error::UnknownPredicate;
-            let Some((ty, shaped)) = colon_shaped(cx, name, Kind::Memref) else { return Some(ConvertResult::Success) };
+            let Some((ty, shaped)) = colon_shaped(cx, name, Kind::Memref) else {
+                return Some(ConvertResult::Success);
+            };
             if let Some(&m) = leading_uses(cx).first() {
                 cx.operand(m, Some(ty));
             }
             if let Some((_, _, id)) = attribute_and_operands(cx, name, "map", MAP) {
                 {
-                    let results = cx.ctx().extension::<AffineStore>().map(AffineMapId::new(id as i32)).results.len();
+                    let results = cx
+                        .ctx()
+                        .extension::<AffineStore>()
+                        .map(AffineMapId::new(id as i32))
+                        .results
+                        .len();
                     if results != shaped.rank() {
                         let at = cx.at();
-                        cx.error(at, UnexpectedOperandCount::diag("affine.prefetch map results", &shaped.rank().to_string(), results));
+                        cx.error(
+                            at,
+                            UnexpectedOperandCount::diag(
+                                "affine.prefetch map results",
+                                &shaped.rank().to_string(),
+                                results,
+                            ),
+                        );
                     }
                 }
             }
             let words: Vec<String> = cx.tokens().iter().map(|&t| cx.token_text(t)).collect();
-            let pick = |wanted: &[&str]| words.iter().find(|w| wanted.contains(&w.as_str())).cloned();
+            let pick =
+                |wanted: &[&str]| words.iter().find(|w| wanted.contains(&w.as_str())).cloned();
             match pick(&["read", "write"]) {
                 Some(w) => {
                     let v = cx.intern_attr(AttrValue::Bool(w == "write", TokenSpanIndex::INVALID));
@@ -228,7 +257,11 @@ pub(super) fn convert(cx: &mut OpConv, name: &str) -> Option<ConvertResult> {
                     cx.error(at, UnknownPredicate::diag("(none)", name, "data, instr"));
                 }
             }
-            if let Some(n) = words.iter().find(|w| !w.is_empty() && w.chars().all(|c| c.is_ascii_digit())).and_then(|w| w.parse::<i128>().ok()) {
+            if let Some(n) = words
+                .iter()
+                .find(|w| !w.is_empty() && w.chars().all(|c| c.is_ascii_digit()))
+                .and_then(|w| w.parse::<i128>().ok())
+            {
                 let id = cx.int_id(n);
                 let v = cx.intern_attr(AttrValue::Int(id, TokenSpanIndex::INVALID));
                 cx.set_attr("locality_hint", v);
@@ -241,7 +274,14 @@ pub(super) fn convert(cx: &mut OpConv, name: &str) -> Option<ConvertResult> {
                 let got = cx.operands(list, Some(index)).len();
                 if got != sizes.len() {
                     let at = cx.at();
-                    cx.error(at, UnexpectedOperandCount::diag("affine.linearize_index operands", &sizes.len().to_string(), got));
+                    cx.error(
+                        at,
+                        UnexpectedOperandCount::diag(
+                            "affine.linearize_index operands",
+                            &sizes.len().to_string(),
+                            got,
+                        ),
+                    );
                 }
             }
             let list = cx.intern_attr(AttrValue::List(sizes, TokenSpanIndex::INVALID));
@@ -263,10 +303,19 @@ pub(super) fn convert(cx: &mut OpConv, name: &str) -> Option<ConvertResult> {
             let tys = cx.colon_types();
             let [memory, vector] = tys[..] else {
                 let at = cx.at();
-                cx.error(at, UnexpectedOperandCount::diag(name, "2 types (the memref and the vector)", tys.len()));
+                cx.error(
+                    at,
+                    UnexpectedOperandCount::diag(
+                        name,
+                        "2 types (the memref and the vector)",
+                        tys.len(),
+                    ),
+                );
                 return Some(ConvertResult::Success);
             };
-            let Some(shaped) = crate::parser::dialects::shaped::shaped(cx.ctx(), memory, Kind::Memref) else {
+            let Some(shaped) =
+                crate::parser::dialects::shaped::shaped(cx.ctx(), memory, Kind::Memref)
+            else {
                 let at = cx.at();
                 cx.error(at, InvalidAffine::diag(&format!("{name} needs a memref")));
                 return Some(ConvertResult::Success);
@@ -282,10 +331,22 @@ pub(super) fn convert(cx: &mut OpConv, name: &str) -> Option<ConvertResult> {
             }
             if let Some((_, _, id)) = attribute_and_operands(cx, name, "map", MAP) {
                 {
-                    let results = cx.ctx().extension::<AffineStore>().map(AffineMapId::new(id as i32)).results.len();
+                    let results = cx
+                        .ctx()
+                        .extension::<AffineStore>()
+                        .map(AffineMapId::new(id as i32))
+                        .results
+                        .len();
                     if results != shaped.rank() {
                         let at = cx.at();
-                        cx.error(at, UnexpectedOperandCount::diag(&format!("{name} map results"), &shaped.rank().to_string(), results));
+                        cx.error(
+                            at,
+                            UnexpectedOperandCount::diag(
+                                &format!("{name} map results"),
+                                &shaped.rank().to_string(),
+                                results,
+                            ),
+                        );
                     }
                 }
             }
@@ -299,14 +360,20 @@ pub(super) fn convert(cx: &mut OpConv, name: &str) -> Option<ConvertResult> {
 }
 
 /// The reductions `affine.parallel` knows, and what each starts from (`None`: the type decides).
-const REDUCTIONS: &[&str] = &["addf", "mulf", "addi", "muli", "andi", "ori", "maxs", "mins", "maxu", "minu", "maximumf", "minimumf", "maxnumf", "minnumf", "assign"];
+const REDUCTIONS: &[&str] = &[
+    "addf", "mulf", "addi", "muli", "andi", "ori", "maxs", "mins", "maxu", "minu", "maximumf",
+    "minimumf", "maxnumf", "minnumf", "assign",
+];
 
 /// `affine.parallel (%i, %j) = (0, %a) to (8, %n) [step (1, 2)] [reduce ("addf") -> (f32)] { … }`
 fn parallel(cx: &mut OpConv) {
     let index = cx.intern_type(Type::Index);
     let unit = |cx: &mut OpConv| {
         let u = cx.intern_attr(AttrValue::Unit(TokenSpanIndex::INVALID));
-        cx.ctx().get_attr(u).cloned().unwrap_or(AttrValue::Unit(TokenSpanIndex::INVALID))
+        cx.ctx()
+            .get_attr(u)
+            .cloned()
+            .unwrap_or(AttrValue::Unit(TokenSpanIndex::INVALID))
     };
     let lists = cx.find_all(NodeKind::ParamList);
     let names: Vec<String> = lists
@@ -315,25 +382,41 @@ fn parallel(cx: &mut OpConv) {
             cx.children(l)
                 .into_iter()
                 .filter(|&n| cx.kind(n) == NodeKind::ValueDef)
-                .map(|d| cx.tokens_of(d).iter().skip(1).map(|&t| cx.token_text(t)).collect::<String>())
+                .map(|d| {
+                    cx.tokens_of(d)
+                        .iter()
+                        .skip(1)
+                        .map(|&t| cx.token_text(t))
+                        .collect::<String>()
+                })
                 .collect()
         })
         .unwrap_or_default();
     let reductions: Vec<AttrValue> = lists
         .get(1)
         .map(|&l| {
-            let nodes: Vec<_> = cx.children(l).into_iter().filter(|&n| cx.kind(n) == NodeKind::AttrValue).collect();
-            nodes.into_iter().filter_map(|n| {
-                let a = cx.attr(n);
-                cx.ctx().get_attr(a).cloned()
-            }).collect()
+            let nodes: Vec<_> = cx
+                .children(l)
+                .into_iter()
+                .filter(|&n| cx.kind(n) == NodeKind::AttrValue)
+                .collect();
+            nodes
+                .into_iter()
+                .filter_map(|n| {
+                    let a = cx.attr(n);
+                    cx.ctx().get_attr(a).cloned()
+                })
+                .collect()
         })
         .unwrap_or_default();
     let has_step = cx.tokens().iter().any(|&t| cx.token_text(t) == "step");
     let bound_lists = 2 + usize::from(has_step);
     let expr_lists = cx.find_all(NodeKind::ExprList);
     let at = cx.at();
-    for (slot, key) in ["lower_bounds", "upper_bounds", "steps"].into_iter().enumerate() {
+    for (slot, key) in ["lower_bounds", "upper_bounds", "steps"]
+        .into_iter()
+        .enumerate()
+    {
         let Some(&list) = expr_lists.get(slot).filter(|_| slot < bound_lists) else {
             if slot == 2 {
                 // no step: one in every dimension
@@ -349,7 +432,12 @@ fn parallel(cx: &mut OpConv) {
             match cx.kind(n) {
                 NodeKind::AttrValue => {
                     let a = cx.attr(n);
-                    items.push(cx.ctx().get_attr(a).cloned().unwrap_or(AttrValue::Unit(TokenSpanIndex::INVALID)));
+                    items.push(
+                        cx.ctx()
+                            .get_attr(a)
+                            .cloned()
+                            .unwrap_or(AttrValue::Unit(TokenSpanIndex::INVALID)),
+                    );
                 }
                 NodeKind::ValueUse if slot < 2 => {
                     cx.operand(n, Some(index));
@@ -363,7 +451,14 @@ fn parallel(cx: &mut OpConv) {
             }
         }
         if items.len() != names.len() {
-            cx.error(at, UnexpectedOperandCount::diag(&format!("affine.parallel {key}"), &format!("{} (one per induction variable)", names.len()), items.len()));
+            cx.error(
+                at,
+                UnexpectedOperandCount::diag(
+                    &format!("affine.parallel {key}"),
+                    &format!("{} (one per induction variable)", names.len()),
+                    items.len(),
+                ),
+            );
         }
         let v = cx.intern_attr(AttrValue::List(items, TokenSpanIndex::INVALID));
         cx.set_attr(key, v);
@@ -382,7 +477,10 @@ fn parallel(cx: &mut OpConv) {
                 found = cx.types(node);
                 break;
             }
-            if matches!(kind, NodeKind::BuiltinType | NodeKind::Type | NodeKind::TypeRef | NodeKind::FuncType) {
+            if matches!(
+                kind,
+                NodeKind::BuiltinType | NodeKind::Type | NodeKind::TypeRef | NodeKind::FuncType
+            ) {
                 found = cx.types(node);
                 break;
             }
@@ -390,18 +488,35 @@ fn parallel(cx: &mut OpConv) {
         found
     };
     if reductions.len() != types.len() {
-        cx.error(at, UnexpectedOperandCount::diag("affine.parallel results", &format!("{} (one per reduction)", reductions.len()), types.len()));
+        cx.error(
+            at,
+            UnexpectedOperandCount::diag(
+                "affine.parallel results",
+                &format!("{} (one per reduction)", reductions.len()),
+                types.len(),
+            ),
+        );
     }
     let spelled: Vec<String> = lists
         .get(1)
         .map(|&l| {
-            let nodes: Vec<_> = cx.children(l).into_iter().filter(|&n| cx.kind(n) == NodeKind::AttrValue).collect();
-            nodes.into_iter().map(|n| cx.text_of(n).trim().trim_matches('"').to_owned()).collect()
+            let nodes: Vec<_> = cx
+                .children(l)
+                .into_iter()
+                .filter(|&n| cx.kind(n) == NodeKind::AttrValue)
+                .collect();
+            nodes
+                .into_iter()
+                .map(|n| cx.text_of(n).trim().trim_matches('"').to_owned())
+                .collect()
         })
         .unwrap_or_default();
     for name in &spelled {
         if !REDUCTIONS.contains(&name.as_str()) {
-            cx.unsupported(at, &format!("a reduction other than {}", REDUCTIONS.join(", ")));
+            cx.unsupported(
+                at,
+                &format!("a reduction other than {}", REDUCTIONS.join(", ")),
+            );
         }
     }
     let list = cx.intern_attr(AttrValue::List(reductions, TokenSpanIndex::INVALID));
@@ -426,21 +541,33 @@ fn dma(cx: &mut OpConv, name: &str) {
     let wanted = if start { 3 } else { 1 };
     if tys.len() != wanted {
         let at = cx.at();
-        cx.error(at, UnexpectedOperandCount::diag(name, &format!("{wanted} memref types"), tys.len()));
+        cx.error(
+            at,
+            UnexpectedOperandCount::diag(name, &format!("{wanted} memref types"), tys.len()),
+        );
         return;
     }
-    let keys: &[&str] = if start { &["src_map", "dst_map", "tag_map"] } else { &["tag_map"] };
+    let keys: &[&str] = if start {
+        &["src_map", "dst_map", "tag_map"]
+    } else {
+        &["tag_map"]
+    };
     let store = cx.ctx().extension::<AffineStore>();
     let (mut memrefs, mut maps) = (0usize, 0usize);
     // the lists the last map still wants: dimensions, then symbols
-    let mut pending: std::collections::VecDeque<(usize, &'static str)> = std::collections::VecDeque::new();
+    let mut pending: std::collections::VecDeque<(usize, &'static str)> =
+        std::collections::VecDeque::new();
     let at = cx.at();
     for item in cx.items() {
         let Item::Node(n) = item else { continue };
         match cx.kind(n) {
             NodeKind::ValueUse => {
                 // a memref first, and after the maps the count
-                let ty = if memrefs < wanted { Some(tys[memrefs]) } else { Some(index) };
+                let ty = if memrefs < wanted {
+                    Some(tys[memrefs])
+                } else {
+                    Some(index)
+                };
                 memrefs += 1;
                 cx.operand(n, ty);
             }
@@ -448,7 +575,10 @@ fn dma(cx: &mut OpConv, name: &str) {
                 let attr = cx.attr(n);
                 let Some(id) = payload(cx, attr, MAP) else {
                     if !matches!(cx.ctx().get_attr(attr), Some(AttrValue::Unit(_))) {
-                        cx.error(at, InvalidAffine::diag(&format!("{name} needs affine maps")));
+                        cx.error(
+                            at,
+                            InvalidAffine::diag(&format!("{name} needs affine maps")),
+                        );
                     }
                     return;
                 };
@@ -465,7 +595,14 @@ fn dma(cx: &mut OpConv, name: &str) {
                 let got = cx.operands(n, Some(index)).len();
                 if let Some((want, what)) = pending.pop_front() {
                     if got != want {
-                        cx.error(at, UnexpectedOperandCount::diag(&format!("{name} {what}"), &want.to_string(), got));
+                        cx.error(
+                            at,
+                            UnexpectedOperandCount::diag(
+                                &format!("{name} {what}"),
+                                &want.to_string(),
+                                got,
+                            ),
+                        );
                     }
                 }
             }
@@ -477,7 +614,13 @@ fn dma(cx: &mut OpConv, name: &str) {
 
 // MARK: Printing
 
-fn types_of(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op, operands: &[usize]) -> fmt::Result {
+fn types_of(
+    w: &mut Writer<'_>,
+    ctx: &Context,
+    module: &Module,
+    op: &Op,
+    operands: &[usize],
+) -> fmt::Result {
     for (i, &at) in operands.iter().enumerate() {
         if i != 0 {
             w.write_str(", ")?;
@@ -488,19 +631,28 @@ fn types_of(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op, operand
 }
 
 fn ints(module: &Module, ctx: &Context, op: &Op, key: &str) -> Option<Vec<String>> {
-    let AttrValue::List(items, _) = attr_of(ctx, module, op, key)? else { return None };
+    let AttrValue::List(items, _) = attr_of(ctx, module, op, key)? else {
+        return None;
+    };
     Some(
         items
             .iter()
             .map(|a| match a {
-                AttrValue::Int(id, _) => module.get_int(*id).map_or("?".to_owned(), |n| n.to_string()),
+                AttrValue::Int(id, _) => module
+                    .get_int(*id)
+                    .map_or("?".to_owned(), |n| n.to_string()),
                 _ => "_".to_owned(),
             })
             .collect(),
     )
 }
 
-pub(super) fn dump(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) -> Option<fmt::Result> {
+pub(super) fn dump(
+    w: &mut Writer<'_>,
+    ctx: &Context,
+    module: &Module,
+    op: &Op,
+) -> Option<fmt::Result> {
     let name = module.get_string(op.name);
     let mlir = w.mlir();
     // none of these is written as MLIR writes it: the generic form is
@@ -525,7 +677,12 @@ pub(super) fn dump(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) 
                 w.write_uses(module, &op.operands[..1])?;
                 w.write_str(", ")?;
                 map_part(w, module, op, 1, dims, symbols, &text)?;
-                write!(w, ", {}, locality<{locality}>, {} : ", if write { "write" } else { "read" }, if data { "data" } else { "instr" })?;
+                write!(
+                    w,
+                    ", {}, locality<{locality}>, {} : ",
+                    if write { "write" } else { "read" },
+                    if data { "data" } else { "instr" }
+                )?;
                 w.write_type(ctx, module, module.value(op.operands[0].value).ty)
             })())
         }
@@ -559,7 +716,11 @@ pub(super) fn dump(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) 
                 return None;
             }
             let memory = module.value(op.operands[leading - 1].value).ty;
-            let vector = if store { module.value(op.operands[0].value).ty } else { module.value(op.results.first()?.0).ty };
+            let vector = if store {
+                module.value(op.operands[0].value).ty
+            } else {
+                module.value(op.results.first()?.0).ty
+            };
             Some((|| {
                 w.write_str(name)?;
                 w.write_str(" ")?;
@@ -575,7 +736,11 @@ pub(super) fn dump(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) 
         "affine.parallel" => {
             let region = *op.regions.first()?;
             let entry = *module.region(region).blocks.first()?;
-            let (lower, upper, steps) = (ints(module, ctx, op, "lower_bounds")?, ints(module, ctx, op, "upper_bounds")?, ints(module, ctx, op, "steps")?);
+            let (lower, upper, steps) = (
+                ints(module, ctx, op, "lower_bounds")?,
+                ints(module, ctx, op, "upper_bounds")?,
+                ints(module, ctx, op, "steps")?,
+            );
             let ivs = &module.block(entry).args;
             if lower.len() != ivs.len() || upper.len() != ivs.len() || steps.len() != ivs.len() {
                 return None;
@@ -640,8 +805,15 @@ pub(super) fn dump(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) 
         }
         "affine.dma_start" | "affine.dma_wait" => {
             let start = name == "affine.dma_start";
-            let keys: &[&str] = if start { &["src_map", "dst_map", "tag_map"] } else { &["tag_map"] };
-            let maps: Vec<(usize, usize, String)> = keys.iter().map(|k| described(mlir, ctx, module, op, k, MAP)).collect::<Option<_>>()?;
+            let keys: &[&str] = if start {
+                &["src_map", "dst_map", "tag_map"]
+            } else {
+                &["tag_map"]
+            };
+            let maps: Vec<(usize, usize, String)> = keys
+                .iter()
+                .map(|k| described(mlir, ctx, module, op, k, MAP))
+                .collect::<Option<_>>()?;
             let used: usize = maps.iter().map(|(d, s, _)| 1 + d + s).sum::<usize>() + 1;
             if op.operands.len() != used {
                 return None;
@@ -671,20 +843,38 @@ pub(super) fn dump(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) 
 // MARK: Lowering
 
 pub(super) fn patterns(set: &mut PatternSet) {
-    set.on("affine.prefetch").named("affine-prefetch-to-memref").run(lower_prefetch);
-    set.on("affine.linearize_index").named("affine-linearize-to-arith").run(lower_linearize);
-    set.on("affine.delinearize_index").named("affine-delinearize-to-arith").run(lower_delinearize);
-    set.on("affine.vector_load").named("affine-vector-load-to-vector").run(lower_vector_load);
-    set.on("affine.vector_store").named("affine-vector-store-to-vector").run(lower_vector_store);
-    set.on("affine.parallel").named("affine-parallel-to-scf").run(lower_parallel);
-    set.on("affine.dma_start").named("affine-dma-start-to-memref").run(lower_dma_start);
-    set.on("affine.dma_wait").named("affine-dma-wait-to-memref").run(lower_dma_wait);
+    set.on("affine.prefetch")
+        .named("affine-prefetch-to-memref")
+        .run(lower_prefetch);
+    set.on("affine.linearize_index")
+        .named("affine-linearize-to-arith")
+        .run(lower_linearize);
+    set.on("affine.delinearize_index")
+        .named("affine-delinearize-to-arith")
+        .run(lower_delinearize);
+    set.on("affine.vector_load")
+        .named("affine-vector-load-to-vector")
+        .run(lower_vector_load);
+    set.on("affine.vector_store")
+        .named("affine-vector-store-to-vector")
+        .run(lower_vector_store);
+    set.on("affine.parallel")
+        .named("affine-parallel-to-scf")
+        .run(lower_parallel);
+    set.on("affine.dma_start")
+        .named("affine-dma-start-to-memref")
+        .run(lower_dma_start);
+    set.on("affine.dma_wait")
+        .named("affine-dma-wait-to-memref")
+        .run(lower_dma_wait);
 }
 
 fn lower_prefetch(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
     let memref = *operands_of(rw, op).first()?;
     let indices = evaluated_with(rw, op, "map", 1)?;
-    let mut spec = OpSpec::new("memref.prefetch").operand(memref).operands(&indices);
+    let mut spec = OpSpec::new("memref.prefetch")
+        .operand(memref)
+        .operands(&indices);
     for key in ["is_write", "is_data_cache", "locality_hint"] {
         if let Some(v) = rw.m().attr(op, key).cloned() {
             let id = rw.ctx().intern_attr(v);
@@ -695,7 +885,9 @@ fn lower_prefetch(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
 }
 
 fn basis_values(rw: &Rewriter<'_, '_>, op: OpId) -> Option<Vec<i64>> {
-    let AttrValue::List(items, _) = rw.m().attr(op, "basis")?.clone() else { return None };
+    let AttrValue::List(items, _) = rw.m().attr(op, "basis")?.clone() else {
+        return None;
+    };
     items
         .iter()
         .map(|a| match a {
@@ -707,7 +899,9 @@ fn basis_values(rw: &Rewriter<'_, '_>, op: OpId) -> Option<Vec<i64>> {
 
 /// What each position of the basis steps by: the product of the sizes after it.
 fn strides(sizes: &[i64]) -> Vec<i64> {
-    (0..sizes.len()).map(|i| sizes[i + 1..].iter().product()).collect()
+    (0..sizes.len())
+        .map(|i| sizes[i + 1..].iter().product())
+        .collect()
 }
 
 fn lower_linearize(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
@@ -735,7 +929,9 @@ fn lower_linearize(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
 
 fn lower_delinearize(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
     let sizes = basis_values(rw, op)?;
-    let [linear] = operands_of(rw, op)[..] else { return None };
+    let [linear] = operands_of(rw, op)[..] else {
+        return None;
+    };
     if sizes.is_empty() || rw.results(op).len() != sizes.len() {
         return None;
     }
@@ -761,15 +957,25 @@ fn lower_delinearize(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
 
 fn lower_vector_load(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
     let memref = *operands_of(rw, op).first()?;
-    let [result] = rw.results(op)[..] else { return None };
+    let [result] = rw.results(op)[..] else {
+        return None;
+    };
     let ty = rw.module().value(result).ty;
     let indices = evaluated_with(rw, op, "map", 1)?;
-    rw.replace_with(op, OpSpec::new("vector.load").operand(memref).operands(&indices).result(ty))
+    rw.replace_with(
+        op,
+        OpSpec::new("vector.load")
+            .operand(memref)
+            .operands(&indices)
+            .result(ty),
+    )
 }
 
 fn lower_vector_store(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
     let given = operands_of(rw, op);
-    let [value, memref, ..] = given[..] else { return None };
+    let [value, memref, ..] = given[..] else {
+        return None;
+    };
     let indices = evaluated_with(rw, op, "map", 2)?;
     let mut all = vec![value, memref];
     all.extend(indices);
@@ -777,7 +983,12 @@ fn lower_vector_store(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
 }
 
 /// What the reduction `kind` starts from in `ty`, and the `arith` op that combines two values.
-fn reduction(rw: &mut Rewriter<'_, '_>, anchor: OpId, kind: &str, ty: crate::parser::ir::ids::TypeId) -> Option<(ValueId, &'static str)> {
+fn reduction(
+    rw: &mut Rewriter<'_, '_>,
+    anchor: OpId,
+    kind: &str,
+    ty: crate::parser::ir::ids::TypeId,
+) -> Option<(ValueId, &'static str)> {
     // a float maximum starts from minus infinity and a minimum from plus infinity, which no literal is: `1.0 / 0.0` is one,
     // and `0.0 - inf` the other
     if let Some(combine) = match kind {
@@ -791,16 +1002,35 @@ fn reduction(rw: &mut Rewriter<'_, '_>, anchor: OpId, kind: &str, ty: crate::par
             return None;
         }
         let float = |rw: &mut Rewriter<'_, '_>, tenths: i64| {
-            let real = dark_lang_common::value_store::Real::new(rug::Integer::from(tenths), rug::Integer::from(-1), true);
-            let inner = rw.ctx().intern_attr(AttrValue::Real(rw.module().buf.value_store.intern_real(real), TokenSpanIndex::INVALID));
-            let typed = rw.ctx().intern_attr(AttrValue::Typed { value: inner, ty, span: TokenSpanIndex::INVALID });
+            let real = dark_lang_common::value_store::Real::new(
+                rug::Integer::from(tenths),
+                rug::Integer::from(-1),
+                true,
+            );
+            let inner = rw.ctx().intern_attr(AttrValue::Real(
+                rw.module().buf.value_store.intern_real(real),
+                TokenSpanIndex::INVALID,
+            ));
+            let typed = rw.ctx().intern_attr(AttrValue::Typed {
+                value: inner,
+                ty,
+                span: TokenSpanIndex::INVALID,
+            });
             rw.constant(anchor, typed, ty)
         };
         let (one, zero) = (float(rw, 10), float(rw, 0));
-        let infinity = rw.create_before(anchor, OpSpec::new("arith.divf").operands(&[one, zero]).result(ty));
+        let infinity = rw.create_before(
+            anchor,
+            OpSpec::new("arith.divf").operands(&[one, zero]).result(ty),
+        );
         let infinity = rw.results(infinity)[0];
         let start = if kind.starts_with("max") {
-            let negative = rw.create_before(anchor, OpSpec::new("arith.subf").operands(&[zero, infinity]).result(ty));
+            let negative = rw.create_before(
+                anchor,
+                OpSpec::new("arith.subf")
+                    .operands(&[zero, infinity])
+                    .result(ty),
+            );
             rw.results(negative)[0]
         } else {
             infinity
@@ -811,14 +1041,27 @@ fn reduction(rw: &mut Rewriter<'_, '_>, anchor: OpId, kind: &str, ty: crate::par
     if kind == "assign" {
         let zero = match rw.ctx().get_type(ty.base())? {
             Type::Float(_) => {
-                let real = dark_lang_common::value_store::Real::new(rug::Integer::from(0), rug::Integer::from(-1), true);
-                AttrValue::Real(rw.module().buf.value_store.intern_real(real), TokenSpanIndex::INVALID)
+                let real = dark_lang_common::value_store::Real::new(
+                    rug::Integer::from(0),
+                    rug::Integer::from(-1),
+                    true,
+                );
+                AttrValue::Real(
+                    rw.module().buf.value_store.intern_real(real),
+                    TokenSpanIndex::INVALID,
+                )
             }
-            Type::Integer(_) | Type::Signed(_) | Type::Unsigned(_) | Type::Index => AttrValue::Int(rw.module().intern_int(0), TokenSpanIndex::INVALID),
+            Type::Integer(_) | Type::Signed(_) | Type::Unsigned(_) | Type::Index => {
+                AttrValue::Int(rw.module().intern_int(0), TokenSpanIndex::INVALID)
+            }
             _ => return None,
         };
         let inner = rw.ctx().intern_attr(zero);
-        let typed = rw.ctx().intern_attr(AttrValue::Typed { value: inner, ty, span: TokenSpanIndex::INVALID });
+        let typed = rw.ctx().intern_attr(AttrValue::Typed {
+            value: inner,
+            ty,
+            span: TokenSpanIndex::INVALID,
+        });
         return Some((rw.constant(anchor, typed, ty), "assign"));
     }
     let (identity, combine): (Identity, &'static str) = match kind {
@@ -827,7 +1070,14 @@ fn reduction(rw: &mut Rewriter<'_, '_>, anchor: OpId, kind: &str, ty: crate::par
         "addi" => (Identity::Int(0), "arith.addi"),
         "ori" => (Identity::Int(0), "arith.ori"),
         "muli" => (Identity::Int(1), "arith.muli"),
-        "andi" | "minu" => (Identity::Int(-1), if kind == "andi" { "arith.andi" } else { "arith.minui" }),
+        "andi" | "minu" => (
+            Identity::Int(-1),
+            if kind == "andi" {
+                "arith.andi"
+            } else {
+                "arith.minui"
+            },
+        ),
         "maxu" => (Identity::Int(0), "arith.maxui"),
         "maxs" => (Identity::Smallest, "arith.maxsi"),
         "mins" => (Identity::Largest, "arith.minsi"),
@@ -835,8 +1085,15 @@ fn reduction(rw: &mut Rewriter<'_, '_>, anchor: OpId, kind: &str, ty: crate::par
     };
     let inner = match identity {
         Identity::Float(n) => {
-            let real = dark_lang_common::value_store::Real::new(rug::Integer::from(n * 10), rug::Integer::from(-1), true);
-            AttrValue::Real(rw.module().buf.value_store.intern_real(real), TokenSpanIndex::INVALID)
+            let real = dark_lang_common::value_store::Real::new(
+                rug::Integer::from(n * 10),
+                rug::Integer::from(-1),
+                true,
+            );
+            AttrValue::Real(
+                rw.module().buf.value_store.intern_real(real),
+                TokenSpanIndex::INVALID,
+            )
         }
         other => {
             let bits = match rw.ctx().get_type(ty.base())? {
@@ -853,7 +1110,11 @@ fn reduction(rw: &mut Rewriter<'_, '_>, anchor: OpId, kind: &str, ty: crate::par
         }
     };
     let inner = rw.ctx().intern_attr(inner);
-    let typed = rw.ctx().intern_attr(AttrValue::Typed { value: inner, ty, span: TokenSpanIndex::INVALID });
+    let typed = rw.ctx().intern_attr(AttrValue::Typed {
+        value: inner,
+        ty,
+        span: TokenSpanIndex::INVALID,
+    });
     Some((rw.constant(anchor, typed, ty), combine))
 }
 
@@ -870,7 +1131,9 @@ fn lower_parallel(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
         Some(AttrValue::List(items, _)) => Some(items.clone()),
         _ => None,
     });
-    let [Some(lower), Some(upper), Some(steps)] = lists else { return None };
+    let [Some(lower), Some(upper), Some(steps)] = lists else {
+        return None;
+    };
     let kinds: Vec<String> = match rw.m().attr(op, "reductions") {
         Some(AttrValue::List(items, _)) => items
             .iter()
@@ -886,17 +1149,29 @@ fn lower_parallel(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
     if upper.len() != n || steps.len() != n {
         return None;
     }
-    let result_types: Vec<crate::parser::ir::ids::TypeId> = rw.results(op).iter().map(|&r| rw.module().value(r).ty).collect();
+    let result_types: Vec<crate::parser::ir::ids::TypeId> = rw
+        .results(op)
+        .iter()
+        .map(|&r| rw.module().value(r).ty)
+        .collect();
     if kinds.len() != result_types.len() {
         return None;
     }
     let mut from_operands = operands_of(rw, op).into_iter();
     let mut emit = Emit::new(rw, op);
-    let pick = |items: &[AttrValue], emit: &mut Emit<'_, '_, '_>, values: &mut std::vec::IntoIter<ValueId>| -> Option<Vec<ValueId>> {
+    let pick = |items: &[AttrValue],
+                emit: &mut Emit<'_, '_, '_>,
+                values: &mut std::vec::IntoIter<ValueId>|
+     -> Option<Vec<ValueId>> {
         items
             .iter()
             .map(|a| match a {
-                AttrValue::Int(id, _) => emit.rw.module().get_int(*id).and_then(|n| i64::try_from(n).ok()).map(|n| emit.constant(n)),
+                AttrValue::Int(id, _) => emit
+                    .rw
+                    .module()
+                    .get_int(*id)
+                    .and_then(|n| i64::try_from(n).ok())
+                    .map(|n| emit.constant(n)),
                 _ => values.next(),
             })
             .collect()
@@ -915,7 +1190,12 @@ fn lower_parallel(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
     // each body ends in `scf.reduce` before the op is an `scf.parallel`: the `scf` rewrites may take it this round. What
     // `affine.yield` gives is combined into each result by a region of its own
     for block in rw.blocks_of(region) {
-        let Some(term) = rw.terminator(block).filter(|&t| rw.module().get_string(rw.module().op(t).name) == "affine.yield") else { continue };
+        let Some(term) = rw
+            .terminator(block)
+            .filter(|&t| rw.module().get_string(rw.module().op(t).name) == "affine.yield")
+        else {
+            continue;
+        };
         let values = operands_of(rw, term);
         if values.len() != combines.len() {
             return None;
@@ -923,11 +1203,14 @@ fn lower_parallel(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
         let reduce = rw.create_before(term, OpSpec::new("scf.reduce").operands(&values));
         for (&combine, &ty) in combines.iter().zip(&result_types) {
             let (_, inside) = rw.create_region(reduce, &[ty, ty]);
-            let [a, b] = rw.block_args(inside)[..] else { return None };
+            let [a, b] = rw.block_args(inside)[..] else {
+                return None;
+            };
             let joined = if combine == "assign" {
                 b
             } else {
-                let made = rw.create_at_end(inside, OpSpec::new(combine).operands(&[a, b]).result(ty));
+                let made =
+                    rw.create_at_end(inside, OpSpec::new(combine).operands(&[a, b]).result(ty));
                 rw.results(made)[0]
             };
             rw.create_at_end(inside, OpSpec::new("scf.reduce.return").operand(joined));
@@ -948,13 +1231,24 @@ fn lower_parallel(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
 }
 
 /// The memref, its indices, and where the next group of operands starts, for one `memref[map]` of a DMA op at `at`.
-fn group(rw: &mut Rewriter<'_, '_>, op: OpId, key: &str, at: usize) -> Option<(ValueId, Vec<ValueId>, usize)> {
+fn group(
+    rw: &mut Rewriter<'_, '_>,
+    op: OpId,
+    key: &str,
+    at: usize,
+) -> Option<(ValueId, Vec<ValueId>, usize)> {
     let id = {
-        let AttrValue::Dialect { payload, .. } = rw.m().attr(op, key)?.clone() else { return None };
+        let AttrValue::Dialect { payload, .. } = rw.m().attr(op, key)?.clone() else {
+            return None;
+        };
         let (kind, id) = payload.to_u32s();
         (kind == MAP).then_some(id)?
     };
-    let map = rw.ctx().extension::<AffineStore>().map(AffineMapId::new(id as i32)).clone();
+    let map = rw
+        .ctx()
+        .extension::<AffineStore>()
+        .map(AffineMapId::new(id as i32))
+        .clone();
     let used = (map.dims + map.symbols) as usize;
     let memref = *operands_of(rw, op).get(at)?;
     let indices = evaluated_with(rw, op, key, at + 1).map(|mut all| {

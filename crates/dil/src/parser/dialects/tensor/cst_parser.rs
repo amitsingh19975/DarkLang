@@ -12,7 +12,9 @@ use crate::{
 };
 
 use super::TensorDialect;
-use crate::parser::dialects::shaped::{parse_flat_list, parse_reassociation, parse_slice_lists, parse_type_pair};
+use crate::parser::dialects::shaped::{
+    parse_flat_list, parse_reassociation, parse_slice_lists, parse_type_pair,
+};
 
 impl IrCstParser for TensorDialect {
     fn parse_op(&self, p: &mut Parser, name: &str) -> CstParserResult {

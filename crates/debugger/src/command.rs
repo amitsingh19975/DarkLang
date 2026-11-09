@@ -11,37 +11,121 @@ use crate::{
 
 /// The commands, with their shortest forms.
 pub const COMMANDS: &[(&str, &str, &str)] = &[
-    ("break", "b", "break [FUNCTION | LINE] [if COND]   stop at a function, a line of the code pane, or here"),
-    ("tbreak", "tb", "tbreak ...   a breakpoint that is deleted when hit"),
-    ("delete", "d", "delete [N | display N]   remove breakpoints/watchpoints (all when no number)"),
+    (
+        "break",
+        "b",
+        "break [FUNCTION | LINE] [if COND]   stop at a function, a line of the code pane, or here",
+    ),
+    (
+        "tbreak",
+        "tb",
+        "tbreak ...   a breakpoint that is deleted when hit",
+    ),
+    (
+        "delete",
+        "d",
+        "delete [N | display N]   remove breakpoints/watchpoints (all when no number)",
+    ),
     ("disable", "dis", "disable N"),
     ("enable", "en", "enable N"),
-    ("ignore", "ig", "ignore N COUNT   let the next COUNT hits of breakpoint N go by"),
-    ("diff", "df", "diff [ulps N] [ignore a,b]   run the program in the VM and in the JIT and set a breakpoint where they first differ (ignore: values not compared)"),
-    ("watch", "w", "watch EXPR | watch range ADDR LEN   stop when the value of EXPR changes (%x, %a + %b, *(i32*)%p), or when any byte of a range of memory does"),
-    ("display", "disp", "display[/F] EXPR   show EXPR in the watch pane at every stop"),
+    (
+        "ignore",
+        "ig",
+        "ignore N COUNT   let the next COUNT hits of breakpoint N go by",
+    ),
+    (
+        "diff",
+        "df",
+        "diff [ulps N] [ignore a,b]   run the program in the VM and in the JIT and set a breakpoint where they first differ (ignore: values not compared)",
+    ),
+    (
+        "watch",
+        "w",
+        "watch EXPR | watch range ADDR LEN   stop when the value of EXPR changes (%x, %a + %b, *(i32*)%p), or when any byte of a range of memory does",
+    ),
+    (
+        "display",
+        "disp",
+        "display[/F] EXPR   show EXPR in the watch pane at every stop",
+    ),
     ("undisplay", "undisp", "undisplay N"),
-    ("continue", "c", "continue   run until a breakpoint or watchpoint"),
+    (
+        "continue",
+        "c",
+        "continue   run until a breakpoint or watchpoint",
+    ),
     ("step", "s", "step   run one op (into calls)"),
     ("next", "n", "next   run one op, over calls"),
-    ("finish", "fin", "finish   run until the current function returns"),
-    ("until", "u", "until [LINE]   run until a line of the function further on (without LINE: until the loop is left, like next but never going back)"),
-    ("advance", "adv", "advance LINE   run until that line of the code pane"),
-    ("call", "ca", "call FUNCTION(ARGS)   call a function of the program now (on a thread of its own; the program stays stopped)"),
-    ("interrupt", "int", "interrupt   stop every thread at its next op (also Ctrl-C)"),
-    ("backtrace", "bt", "backtrace   the call stack of the selected thread"),
+    (
+        "finish",
+        "fin",
+        "finish   run until the current function returns",
+    ),
+    (
+        "until",
+        "u",
+        "until [LINE]   run until a line of the function further on (without LINE: until the loop is left, like next but never going back)",
+    ),
+    (
+        "advance",
+        "adv",
+        "advance LINE   run until that line of the code pane",
+    ),
+    (
+        "call",
+        "ca",
+        "call FUNCTION(ARGS)   call a function of the program now (on a thread of its own; the program stays stopped)",
+    ),
+    (
+        "interrupt",
+        "int",
+        "interrupt   stop every thread at its next op (also Ctrl-C)",
+    ),
+    (
+        "backtrace",
+        "bt",
+        "backtrace   the call stack of the selected thread",
+    ),
     ("frame", "f", "frame [N]   select a frame"),
     ("up", "up", "up   the caller's frame"),
     ("down", "dn", "down   the callee's frame"),
-    ("thread", "t", "thread [N] | thread apply all|N... COMMAND   select a thread, or run a command for each thread"),
-    ("info", "i", "info break|threads|locals|frame|watch|display|heap [blocks [N] | bad]"),
+    (
+        "thread",
+        "t",
+        "thread [N] | thread apply all|N... COMMAND   select a thread, or run a command for each thread",
+    ),
+    (
+        "info",
+        "i",
+        "info break|threads|locals|frame|watch|display|heap [blocks [N] | bad]",
+    ),
     ("print", "p", "print[/F] EXPR   evaluate (F: x d u o t c f)"),
-    ("output", "out", "output EXPR   like print without the history"),
+    (
+        "output",
+        "out",
+        "output EXPR   like print without the history",
+    ),
     ("ptype", "pt", "ptype %x   the IR type of a value"),
-    ("x", "x", "x/NFU ADDR   examine memory (N count, F x d u o t c f s, U b h w g)"),
-    ("set", "set", "set var %x = EXPR | set *(T*)ADDR = EXPR | set view ..."),
-    ("view", "v", "view ir|source|both|STAGE   (STAGE: mlir, llvm-ir, optimized, asm... when the program has a JIT)"),
-    ("disassemble", "dis", "disassemble   the IR of the selected function"),
+    (
+        "x",
+        "x",
+        "x/NFU ADDR   examine memory (N count, F x d u o t c f s, U b h w g)",
+    ),
+    (
+        "set",
+        "set",
+        "set var %x = EXPR | set *(T*)ADDR = EXPR | set view ...",
+    ),
+    (
+        "view",
+        "v",
+        "view ir|source|both|STAGE   (STAGE: mlir, llvm-ir, optimized, asm... when the program has a JIT)",
+    ),
+    (
+        "disassemble",
+        "dis",
+        "disassemble   the IR of the selected function",
+    ),
     ("list", "l", "list [LINE]   scroll the code pane"),
     ("help", "h", "help"),
     ("quit", "q", "quit   stop the program and leave"),
@@ -52,8 +136,14 @@ pub fn execute(inner: &mut Inner, line: &str) {
     if line.is_empty() {
         return;
     }
-    let (head, rest) = line.split_once(char::is_whitespace).map(|(a, b)| (a, b.trim())).unwrap_or((line, ""));
-    let (word, fmt) = head.split_once('/').map(|(a, b)| (a, Some(b))).unwrap_or((head, None));
+    let (head, rest) = line
+        .split_once(char::is_whitespace)
+        .map(|(a, b)| (a, b.trim()))
+        .unwrap_or((line, ""));
+    let (word, fmt) = head
+        .split_once('/')
+        .map(|(a, b)| (a, Some(b)))
+        .unwrap_or((head, None));
     let Some(name) = resolve(word) else {
         inner.err(format!("unknown command `{word}` (try `help`)"));
         return;
@@ -65,7 +155,10 @@ pub fn execute(inner: &mut Inner, line: &str) {
 }
 
 fn resolve(word: &str) -> Option<&'static str> {
-    if let Some(&(name, ..)) = COMMANDS.iter().find(|(name, alias, _)| *name == word || *alias == word) {
+    if let Some(&(name, ..)) = COMMANDS
+        .iter()
+        .find(|(name, alias, _)| *name == word || *alias == word)
+    {
         return Some(name);
     }
     let mut candidates = COMMANDS.iter().filter(|(name, ..)| name.starts_with(word));
@@ -77,7 +170,11 @@ fn resolve(word: &str) -> Option<&'static str> {
 
 /// The commands that start with `prefix` (for completion).
 pub fn complete(prefix: &str) -> Vec<&'static str> {
-    COMMANDS.iter().filter(|(name, ..)| name.starts_with(prefix)).map(|(n, ..)| *n).collect()
+    COMMANDS
+        .iter()
+        .filter(|(name, ..)| name.starts_with(prefix))
+        .map(|(n, ..)| *n)
+        .collect()
 }
 
 fn run(inner: &mut Inner, name: &str, fmt: Option<&str>, rest: &str) -> Result<(), String> {
@@ -98,7 +195,10 @@ fn run(inner: &mut Inner, name: &str, fmt: Option<&str>, rest: &str) -> Result<(
         "finish" => {
             let depth = depth(inner)?;
             if depth == 1 {
-                return Err("finish is not meaningful in the outermost frame (nothing is running above it)".into());
+                return Err(
+                    "finish is not meaningful in the outermost frame (nothing is running above it)"
+                        .into(),
+                );
             }
             inner.resume(Mode::Finish(depth))?
         }
@@ -133,9 +233,24 @@ fn run(inner: &mut Inner, name: &str, fmt: Option<&str>, rest: &str) -> Result<(
                 let stop = need_stop(inner)?;
                 let f = &stop.frames[inner.frame.min(stop.frames.len() - 1)];
                 let listing = f.unit.listing(f.func);
-                let op = listing.get(line).and_then(|l| l.op).ok_or("that line is not an op")?;
+                let op = listing
+                    .get(line)
+                    .and_then(|l| l.op)
+                    .ok_or("that line is not an op")?;
                 let id = inner.new_id();
-                inner.breaks.push(Breakpoint { id, target: Target::Op { function: f.function.clone(), op, line }, enabled: true, temp: true, cond: None, hits: 0, ignore: 0 });
+                inner.breaks.push(Breakpoint {
+                    id,
+                    target: Target::Op {
+                        function: f.function.clone(),
+                        op,
+                        line,
+                    },
+                    enabled: true,
+                    temp: true,
+                    cond: None,
+                    hits: 0,
+                    ignore: 0,
+                });
                 inner.resume(Mode::Run)?;
             }
         }
@@ -149,7 +264,10 @@ fn run(inner: &mut Inner, name: &str, fmt: Option<&str>, rest: &str) -> Result<(
             let text = rest.trim();
             let (function, arg_text) = match text.split_once('(') {
                 Some((f, a)) => (f.trim(), a.trim_end().trim_end_matches(')')),
-                None => text.split_once(char::is_whitespace).map(|(f, a)| (f, a.trim())).unwrap_or((text, "")),
+                None => text
+                    .split_once(char::is_whitespace)
+                    .map(|(f, a)| (f, a.trim()))
+                    .unwrap_or((text, "")),
             };
             if function.is_empty() {
                 return Err("call FUNCTION(ARGS)".into());
@@ -180,11 +298,22 @@ fn run(inner: &mut Inner, name: &str, fmt: Option<&str>, rest: &str) -> Result<(
             inner.call_request = Some((function.trim_start_matches('@').to_owned(), values));
         }
         "ignore" => {
-            let (n, count) = rest.split_once(char::is_whitespace).ok_or("ignore N COUNT")?;
-            let (n, count): (usize, u32) = (n.parse().map_err(|_| "a breakpoint number")?, count.trim().parse().map_err(|_| "a count")?);
-            let b = inner.breaks.iter_mut().find(|b| b.id == n).ok_or("no such breakpoint")?;
+            let (n, count) = rest
+                .split_once(char::is_whitespace)
+                .ok_or("ignore N COUNT")?;
+            let (n, count): (usize, u32) = (
+                n.parse().map_err(|_| "a breakpoint number")?,
+                count.trim().parse().map_err(|_| "a count")?,
+            );
+            let b = inner
+                .breaks
+                .iter_mut()
+                .find(|b| b.id == n)
+                .ok_or("no such breakpoint")?;
             b.ignore = count;
-            inner.say(format!("breakpoint {n} will let the next {count} hits go by"));
+            inner.say(format!(
+                "breakpoint {n} will let the next {count} hits go by"
+            ));
         }
         "diff" => {
             if inner.differ.is_none() {
@@ -194,8 +323,19 @@ fn run(inner: &mut Inner, name: &str, fmt: Option<&str>, rest: &str) -> Result<(
             let mut words = rest.split_whitespace();
             while let Some(word) = words.next() {
                 match word {
-                    "ulps" => ulps = words.next().and_then(|n| n.parse().ok()).ok_or("diff [ulps N] [ignore a,b]")?,
-                    "ignore" => ignore.extend(words.next().ok_or("diff [ulps N] [ignore a,b]")?.split(',').map(|n| n.trim_start_matches('%').to_owned())),
+                    "ulps" => {
+                        ulps = words
+                            .next()
+                            .and_then(|n| n.parse().ok())
+                            .ok_or("diff [ulps N] [ignore a,b]")?
+                    }
+                    "ignore" => ignore.extend(
+                        words
+                            .next()
+                            .ok_or("diff [ulps N] [ignore a,b]")?
+                            .split(',')
+                            .map(|n| n.trim_start_matches('%').to_owned()),
+                    ),
                     n if n.parse::<u64>().is_ok() => ulps = n.parse().unwrap_or(0),
                     _ => return Err("diff [ulps N] [ignore a,b]".into()),
                 }
@@ -214,24 +354,40 @@ fn run(inner: &mut Inner, name: &str, fmt: Option<&str>, rest: &str) -> Result<(
             // a recursion is one line until something changes (the frame numbers still count every frame, and the selected one is always shown)
             let mut hidden = 0;
             for (i, f) in stop.frames.iter().enumerate() {
-                let same = i > 0 && i != inner.frame && stop.frames[i - 1].function == f.function && stop.frames[i - 1].op == f.op && stop.frames[i - 1].func == f.func;
+                let same = i > 0
+                    && i != inner.frame
+                    && stop.frames[i - 1].function == f.function
+                    && stop.frames[i - 1].op == f.op
+                    && stop.frames[i - 1].func == f.func;
                 if same {
                     hidden += 1;
                     continue;
                 }
                 if hidden > 0 {
-                    inner.say(format!("      ... {hidden} more frame{} like it", if hidden == 1 { "" } else { "s" }));
+                    inner.say(format!(
+                        "      ... {hidden} more frame{} like it",
+                        if hidden == 1 { "" } else { "s" }
+                    ));
                     hidden = 0;
                 }
                 // the front end's source when the op has a place there (its file, line and the line), else the IR op
                 let op = match f.unit.located(f.func, f.op) {
-                    Some(p) if p.file != f.unit.name() => format!("{}:{}:{}  {}", p.file, p.line + 1, p.col + 1, p.text.trim()),
+                    Some(p) if p.file != f.unit.name() => {
+                        format!("{}:{}:{}  {}", p.file, p.line + 1, p.col + 1, p.text.trim())
+                    }
                     _ => op_text(f.unit.clone(), f.op),
                 };
-                inner.say(format!("{}#{i}  @{}  {op}", if i == inner.frame { "*" } else { " " }, f.function));
+                inner.say(format!(
+                    "{}#{i}  @{}  {op}",
+                    if i == inner.frame { "*" } else { " " },
+                    f.function
+                ));
             }
             if hidden > 0 {
-                inner.say(format!("      ... {hidden} more frame{} like it", if hidden == 1 { "" } else { "s" }));
+                inner.say(format!(
+                    "      ... {hidden} more frame{} like it",
+                    if hidden == 1 { "" } else { "s" }
+                ));
             }
         }
         "frame" | "up" | "down" => {
@@ -241,23 +397,39 @@ fn run(inner: &mut Inner, name: &str, fmt: Option<&str>, rest: &str) -> Result<(
                 "up" => (inner.frame + 1).min(last),
                 "down" => inner.frame.saturating_sub(1),
                 _ if rest.is_empty() => inner.frame,
-                _ => rest.parse::<usize>().map_err(|_| "a frame number")?.min(last),
+                _ => rest
+                    .parse::<usize>()
+                    .map_err(|_| "a frame number")?
+                    .min(last),
             };
             inner.want_line = None;
             let f = &stop.frames[inner.frame];
-            inner.say(format!("#{}  @{}  {}", inner.frame, f.function, op_text(f.unit.clone(), f.op)));
+            inner.say(format!(
+                "#{}  @{}  {}",
+                inner.frame,
+                f.function,
+                op_text(f.unit.clone(), f.op)
+            ));
         }
         "thread" if rest.starts_with("apply") => {
             // `thread apply all CMD` / `thread apply 1 3 CMD`: the command runs with each of those threads selected
             let words: Vec<&str> = rest["apply".len()..].split_whitespace().collect();
             let numbers: Vec<usize> = words.iter().map_while(|w| w.parse().ok()).collect();
-            let (which, command_at) = if words.first() == Some(&"all") { (None, 1) } else { (Some(numbers.clone()), numbers.len()) };
+            let (which, command_at) = if words.first() == Some(&"all") {
+                (None, 1)
+            } else {
+                (Some(numbers.clone()), numbers.len())
+            };
             if words.len() <= command_at {
                 return Err("thread apply all|N... COMMAND".into());
             }
             let command = words[command_at..].join(" ");
             let before = (inner.selected, inner.frame);
-            let mut ordered: Vec<(usize, u64)> = inner.threads.iter().map(|(id, t)| (t.number, *id)).collect();
+            let mut ordered: Vec<(usize, u64)> = inner
+                .threads
+                .iter()
+                .map(|(id, t)| (t.number, *id))
+                .collect();
             ordered.sort();
             for (number, id) in ordered {
                 if which.as_ref().is_some_and(|w| !w.contains(&number)) {
@@ -273,11 +445,22 @@ fn run(inner: &mut Inner, name: &str, fmt: Option<&str>, rest: &str) -> Result<(
         }
         "thread" => {
             if rest.is_empty() {
-                let current = inner.selected.and_then(|t| inner.threads.get(&t)).map(|t| t.number);
-                inner.say(format!("current thread: {}", current.map(|n| n.to_string()).unwrap_or("none".into())));
+                let current = inner
+                    .selected
+                    .and_then(|t| inner.threads.get(&t))
+                    .map(|t| t.number);
+                inner.say(format!(
+                    "current thread: {}",
+                    current.map(|n| n.to_string()).unwrap_or("none".into())
+                ));
             } else {
                 let n: usize = rest.parse().map_err(|_| "a thread number")?;
-                let id = inner.threads.iter().find(|(_, t)| t.number == n).map(|(id, _)| *id).ok_or("no such thread")?;
+                let id = inner
+                    .threads
+                    .iter()
+                    .find(|(_, t)| t.number == n)
+                    .map(|(id, _)| *id)
+                    .ok_or("no such thread")?;
                 inner.selected = Some(id);
                 inner.frame = 0;
                 inner.want_line = None;
@@ -300,7 +483,11 @@ fn run(inner: &mut Inner, name: &str, fmt: Option<&str>, rest: &str) -> Result<(
             let stop = need_stop(inner)?;
             let frame = &stop.frames[inner.frame];
             let id = rest.trim_start_matches('%');
-            let (v, _) = frame.values.iter().find(|(v, _)| frame.unit.value_name(*v) == format!("%{id}")).ok_or("no such value")?;
+            let (v, _) = frame
+                .values
+                .iter()
+                .find(|(v, _)| frame.unit.value_name(*v) == format!("%{id}"))
+                .ok_or("no such value")?;
             inner.say(frame.unit.value_type(*v));
         }
         "x" => examine(inner, fmt.unwrap_or(""), rest)?,
@@ -310,11 +497,19 @@ fn run(inner: &mut Inner, name: &str, fmt: Option<&str>, rest: &str) -> Result<(
             let stop = need_stop(inner)?;
             let f = &stop.frames[inner.frame];
             for (i, l) in f.unit.listing(f.func).iter().enumerate() {
-                inner.say(format!("{} {i:>3}  {}", if l.op == Some(f.op) { "=>" } else { "  " }, l.text));
+                inner.say(format!(
+                    "{} {i:>3}  {}",
+                    if l.op == Some(f.op) { "=>" } else { "  " },
+                    l.text
+                ));
             }
         }
         "list" => {
-            inner.want_line = Some(if rest.is_empty() { 0 } else { rest.parse().map_err(|_| "a line number")? });
+            inner.want_line = Some(if rest.is_empty() {
+                0
+            } else {
+                rest.parse().map_err(|_| "a line number")?
+            });
         }
         "break" | "tbreak" => {
             let (spec, cond) = match rest.split_once(" if ") {
@@ -324,14 +519,30 @@ fn run(inner: &mut Inner, name: &str, fmt: Option<&str>, rest: &str) -> Result<(
             let target = if spec.is_empty() {
                 let stop = need_stop(inner)?;
                 let f = &stop.frames[inner.frame];
-                let line = f.unit.listing(f.func).iter().position(|l| l.op == Some(f.op)).unwrap_or(0);
-                Target::Op { function: f.function.clone(), op: f.op, line }
+                let line = f
+                    .unit
+                    .listing(f.func)
+                    .iter()
+                    .position(|l| l.op == Some(f.op))
+                    .unwrap_or(0);
+                Target::Op {
+                    function: f.function.clone(),
+                    op: f.op,
+                    line,
+                }
             } else if let Ok(line) = spec.parse::<usize>() {
                 let stop = need_stop(inner)?;
                 let f = &stop.frames[inner.frame];
                 let listing = f.unit.listing(f.func);
-                let op = listing.get(line).and_then(|l| l.op).ok_or("that line is not an op")?;
-                Target::Op { function: f.function.clone(), op, line }
+                let op = listing
+                    .get(line)
+                    .and_then(|l| l.op)
+                    .ok_or("that line is not an op")?;
+                Target::Op {
+                    function: f.function.clone(),
+                    op,
+                    line,
+                }
             } else {
                 Target::Function(spec.trim_start_matches('@').to_owned())
             };
@@ -340,7 +551,15 @@ fn run(inner: &mut Inner, name: &str, fmt: Option<&str>, rest: &str) -> Result<(
                 Target::Function(f) => format!("function @{f}"),
                 Target::Op { function, line, .. } => format!("line {line} of @{function}"),
             };
-            inner.breaks.push(Breakpoint { id, target, enabled: true, temp: name == "tbreak", cond, hits: 0, ignore: 0 });
+            inner.breaks.push(Breakpoint {
+                id,
+                target,
+                enabled: true,
+                temp: name == "tbreak",
+                cond,
+                hits: 0,
+                ignore: 0,
+            });
             inner.say(format!("breakpoint {id} at {what}"));
         }
         "delete" => {
@@ -363,7 +582,11 @@ fn run(inner: &mut Inner, name: &str, fmt: Option<&str>, rest: &str) -> Result<(
         }
         "enable" | "disable" => {
             let n: usize = rest.parse().map_err(|_| "a breakpoint number")?;
-            let b = inner.breaks.iter_mut().find(|b| b.id == n).ok_or("no such breakpoint")?;
+            let b = inner
+                .breaks
+                .iter_mut()
+                .find(|b| b.id == n)
+                .ok_or("no such breakpoint")?;
             b.enabled = name == "enable";
         }
         "watch" => {
@@ -371,7 +594,10 @@ fn run(inner: &mut Inner, name: &str, fmt: Option<&str>, rest: &str) -> Result<(
                 return Err("watch what? (an expression such as %x or *(i32*)%p)".into());
             }
             if let Some(range) = rest.strip_prefix("range ") {
-                let (addr_text, len_text) = range.trim().rsplit_once(char::is_whitespace).ok_or("watch range ADDR LEN")?;
+                let (addr_text, len_text) = range
+                    .trim()
+                    .rsplit_once(char::is_whitespace)
+                    .ok_or("watch range ADDR LEN")?;
                 let addr = match inner.eval(addr_text.trim())? {
                     Value::Int(a) => a as u64 as usize,
                     _ => return Err("an address is an integer".into()),
@@ -382,24 +608,47 @@ fn run(inner: &mut Inner, name: &str, fmt: Option<&str>, rest: &str) -> Result<(
                 }
                 let bytes = memory::read(addr, len)?;
                 let id = inner.new_id();
-                inner.watches.push(Watch { id, expr: format!("{len} bytes at {addr:#x}"), function: String::new(), depth: 0, last: None, hits: 0, range: Some((addr, bytes)) });
+                inner.watches.push(Watch {
+                    id,
+                    expr: format!("{len} bytes at {addr:#x}"),
+                    function: String::new(),
+                    depth: 0,
+                    last: None,
+                    hits: 0,
+                    range: Some((addr, bytes)),
+                });
                 inner.say(format!("watchpoint {id}: {len} bytes at {addr:#x}"));
                 return Ok(());
             }
             let (function, depth) = if rest.contains('%') {
                 let stop = need_stop(inner)?;
-                (stop.frames[inner.frame].function.clone(), stop.frames.len() - inner.frame)
+                (
+                    stop.frames[inner.frame].function.clone(),
+                    stop.frames.len() - inner.frame,
+                )
             } else {
                 (String::new(), 0)
             };
             let last = inner.eval(rest).ok();
             let id = inner.new_id();
-            inner.watches.push(Watch { id, expr: rest.to_owned(), function, depth, last, hits: 0, range: None });
+            inner.watches.push(Watch {
+                id,
+                expr: rest.to_owned(),
+                function,
+                depth,
+                last,
+                hits: 0,
+                range: None,
+            });
             inner.say(format!("watchpoint {id}: {rest}"));
         }
         "display" => {
             let id = inner.new_id();
-            inner.displays.push(Display { id, expr: rest.to_owned(), format: fmt.and_then(|f| f.chars().last()) });
+            inner.displays.push(Display {
+                id,
+                expr: rest.to_owned(),
+                format: fmt.and_then(|f| f.chars().last()),
+            });
             inner.say(format!("display {id}: {rest}"));
         }
         "undisplay" => {
@@ -418,20 +667,34 @@ fn depth(inner: &Inner) -> Result<usize, String> {
     if inner.exited.is_some() {
         return Err("the program has exited".into());
     }
-    let number = inner.selected.and_then(|t| inner.threads.get(&t)).map(|t| t.number);
+    let number = inner
+        .selected
+        .and_then(|t| inner.threads.get(&t))
+        .map(|t| t.number);
     Err(match number {
-        Some(n) => format!("thread {n} is running and cannot be stepped (select a stopped thread with `thread N`)"),
+        Some(n) => format!(
+            "thread {n} is running and cannot be stepped (select a stopped thread with `thread N`)"
+        ),
         None => "the program is running".to_owned(),
     })
 }
 
 fn need_stop(inner: &Inner) -> Result<std::sync::Arc<dark_lang_dil::vm::debug::Stop>, String> {
-    inner.selected_stop().ok_or_else(|| "the program is not stopped (no frame to look at)".to_owned())
+    inner
+        .selected_stop()
+        .ok_or_else(|| "the program is not stopped (no frame to look at)".to_owned())
 }
 
-pub fn op_text(unit: dark_lang_dil::vm::debug::DebugUnit, op: dark_lang_dil::parser::ir::ids::OpId) -> String {
+pub fn op_text(
+    unit: dark_lang_dil::vm::debug::DebugUnit,
+    op: dark_lang_dil::parser::ir::ids::OpId,
+) -> String {
     let mut text = String::new();
-    let _ = dark_lang_dil::parser::ir::dumper::Writer::new(&mut text).write_op(unit.ctx(), unit.module(), op);
+    let _ = dark_lang_dil::parser::ir::dumper::Writer::new(&mut text).write_op(
+        unit.ctx(),
+        unit.module(),
+        op,
+    );
     text
 }
 
@@ -445,18 +708,39 @@ fn info_heap(inner: &mut Inner, args: &[&str]) -> Result<(), String> {
     match args.first().copied() {
         None => {
             let s = report.stats;
-            inner.say(format!("{} made, {} freed; {} live ({}); peak {}; {}", plural(s.allocations as usize, "block"), s.frees, plural(s.live_blocks, "block"), plural(s.live_bytes, "byte"), plural(s.peak_bytes, "byte"), plural(report.bad.len(), "bad free")));
+            inner.say(format!(
+                "{} made, {} freed; {} live ({}); peak {}; {}",
+                plural(s.allocations as usize, "block"),
+                s.frees,
+                plural(s.live_blocks, "block"),
+                plural(s.live_bytes, "byte"),
+                plural(s.peak_bytes, "byte"),
+                plural(report.bad.len(), "bad free")
+            ));
             if s.allocations == 0 && s.frees == 0 {
                 inner.say("(nothing is known yet: no block was allocated, or the heap keeps no account: --accounting full)");
             }
         }
         Some("blocks" | "block" | "live") => {
-            let limit = args.get(1).map(|n| n.parse::<usize>().map_err(|_| "a number of blocks")).transpose()?.unwrap_or(20);
+            let limit = args
+                .get(1)
+                .map(|n| n.parse::<usize>().map_err(|_| "a number of blocks"))
+                .transpose()?
+                .unwrap_or(20);
             if report.leaks.is_empty() && report.counted.is_none() {
                 inner.say("no live blocks");
             }
             for leak in report.leaks.iter().take(limit) {
-                inner.say(format!("  {:#x}  {:>8} bytes  {}{}", leak.address, leak.size, describe_site(&leak.site), leak.thread.as_ref().map(|t| format!("  [{t}]")).unwrap_or_default()));
+                inner.say(format!(
+                    "  {:#x}  {:>8} bytes  {}{}",
+                    leak.address,
+                    leak.size,
+                    describe_site(&leak.site),
+                    leak.thread
+                        .as_ref()
+                        .map(|t| format!("  [{t}]"))
+                        .unwrap_or_default()
+                ));
             }
             if report.leaks.len() > limit {
                 inner.say(format!("  ... and {} more", report.leaks.len() - limit));
@@ -473,7 +757,11 @@ fn info_heap(inner: &mut Inner, args: &[&str]) -> Result<(), String> {
                     BadKind::UnknownFree => "free of what nobody made",
                     BadKind::UnknownRealloc => "realloc of what nobody made",
                 };
-                inner.say(format!("  {:#x}  {what}  {}", bad.address, describe_site(&bad.site)));
+                inner.say(format!(
+                    "  {:#x}  {what}  {}",
+                    bad.address,
+                    describe_site(&bad.site)
+                ));
             }
         }
         Some(other) => return Err(format!("info heap what? `{other}` (blocks [N], bad)")),
@@ -493,10 +781,24 @@ fn info(inner: &mut Inner, what: &str) -> Result<(), String> {
                     Target::Function(f) => format!("@{f}"),
                     Target::Op { function, line, .. } => format!("@{function} line {line}"),
                 };
-                lines.push(format!("{:>3}  {}  {}{}  {at}{}  hits {}", b.id, if b.enabled { "y" } else { "n" }, if b.temp { "temp " } else { "" }, "break", b.cond.as_ref().map(|c| format!("  if {c}")).unwrap_or_default(), b.hits));
+                lines.push(format!(
+                    "{:>3}  {}  {}{}  {at}{}  hits {}",
+                    b.id,
+                    if b.enabled { "y" } else { "n" },
+                    if b.temp { "temp " } else { "" },
+                    "break",
+                    b.cond
+                        .as_ref()
+                        .map(|c| format!("  if {c}"))
+                        .unwrap_or_default(),
+                    b.hits
+                ));
             }
             for w in &inner.watches {
-                lines.push(format!("{:>3}  y  watch  {}  hits {}", w.id, w.expr, w.hits));
+                lines.push(format!(
+                    "{:>3}  y  watch  {}  hits {}",
+                    w.id, w.expr, w.hits
+                ));
             }
             for l in lines {
                 inner.say(l);
@@ -509,9 +811,20 @@ fn info(inner: &mut Inner, what: &str) -> Result<(), String> {
             for (id, t) in ordered {
                 let state = match &t.status {
                     Status::Running => "running".to_owned(),
-                    Status::Stopped { stop, reason, .. } => format!("stopped in @{} ({reason})", stop.frames[0].function),
+                    Status::Stopped { stop, reason, .. } => {
+                        format!("stopped in @{} ({reason})", stop.frames[0].function)
+                    }
                 };
-                lines.push(format!("{} {:>2}  {:<12} {state}", if Some(*id) == inner.selected { "*" } else { " " }, t.number, t.name));
+                lines.push(format!(
+                    "{} {:>2}  {:<12} {state}",
+                    if Some(*id) == inner.selected {
+                        "*"
+                    } else {
+                        " "
+                    },
+                    t.number,
+                    t.name
+                ));
             }
             for l in lines {
                 inner.say(l);
@@ -521,34 +834,77 @@ fn info(inner: &mut Inner, what: &str) -> Result<(), String> {
             let stop = need_stop(inner)?;
             let f = &stop.frames[inner.frame];
             for (v, val) in &f.values {
-                inner.say(format!("{} : {} = {}", f.unit.value_name(*v), f.unit.value_type(*v), format_value(val, None)));
+                inner.say(format!(
+                    "{} : {} = {}",
+                    f.unit.value_name(*v),
+                    f.unit.value_type(*v),
+                    format_value(val, None)
+                ));
             }
         }
         "frame" => {
             let stop = need_stop(inner)?;
             let f = &stop.frames[inner.frame];
-            inner.say(format!("frame {} in @{}, block {}, op {}", inner.frame, f.function, format!("{:?}", f.block), op_text(f.unit.clone(), f.op)));
+            inner.say(format!(
+                "frame {} in @{}, block {}, op {}",
+                inner.frame,
+                f.function,
+                format!("{:?}", f.block),
+                op_text(f.unit.clone(), f.op)
+            ));
         }
         "watch" | "watchpoints" => {
-            let lines: Vec<String> = inner.watches.iter().map(|w| format!("{:>3}  {}  = {}", w.id, w.expr, w.last.as_ref().map(|v| format_value(v, None)).unwrap_or("?".into()))).collect();
+            let lines: Vec<String> = inner
+                .watches
+                .iter()
+                .map(|w| {
+                    format!(
+                        "{:>3}  {}  = {}",
+                        w.id,
+                        w.expr,
+                        w.last
+                            .as_ref()
+                            .map(|v| format_value(v, None))
+                            .unwrap_or("?".into())
+                    )
+                })
+                .collect();
             for l in lines {
                 inner.say(l);
             }
         }
         "display" => {
-            let lines: Vec<String> = inner.displays.iter().map(|d| format!("{:>3}  {}", d.id, d.expr)).collect();
+            let lines: Vec<String> = inner
+                .displays
+                .iter()
+                .map(|d| format!("{:>3}  {}", d.id, d.expr))
+                .collect();
             for l in lines {
                 inner.say(l);
             }
         }
-        "heap" | "memory" | "mem" => info_heap(inner, what.split_whitespace().skip(1).collect::<Vec<_>>().as_slice())?,
-        other => return Err(format!("info what? `{other}` (break threads locals frame watch display heap)")),
+        "heap" | "memory" | "mem" => info_heap(
+            inner,
+            what.split_whitespace()
+                .skip(1)
+                .collect::<Vec<_>>()
+                .as_slice(),
+        )?,
+        other => {
+            return Err(format!(
+                "info what? `{other}` (break threads locals frame watch display heap)"
+            ));
+        }
     }
     Ok(())
 }
 
 fn set_view(inner: &mut Inner, what: &str) -> Result<(), String> {
-    let stages = inner.native.as_ref().map(|n| n.stages()).unwrap_or_default();
+    let stages = inner
+        .native
+        .as_ref()
+        .map(|n| n.stages())
+        .unwrap_or_default();
     inner.view = match what {
         "ir" => View::Ir,
         "source" => View::Source,
@@ -574,16 +930,25 @@ fn set(inner: &mut Inner, rest: &str) -> Result<(), String> {
     let (target, value) = (target.trim(), value.trim());
     let new = inner.eval(value)?;
     let lookup = |n: &str| inner.scope_value(n);
-    let scope = Scope { lookup: &lookup, history: &inner.history };
+    let scope = Scope {
+        lookup: &lookup,
+        history: &inner.history,
+    };
     if let Some((ty, addr)) = expr::parse_place(target, &scope)? {
         memory::write(addr, &ty.to_bytes(&new)?)?;
         inner.say(format!("{:#x} = {}", addr, format_value(&new, None)));
         return Ok(());
     }
-    let name = target.strip_prefix('%').ok_or("the target is %name or *(T*)ADDR")?;
+    let name = target
+        .strip_prefix('%')
+        .ok_or("the target is %name or *(T*)ADDR")?;
     let stop = need_stop(inner)?;
     let frame = &stop.frames[inner.frame];
-    let (id, _) = frame.values.iter().find(|(v, _)| frame.unit.value_name(*v) == format!("%{name}")).ok_or("no such value in this frame")?;
+    let (id, _) = frame
+        .values
+        .iter()
+        .find(|(v, _)| frame.unit.value_name(*v) == format!("%{name}"))
+        .ok_or("no such value in this frame")?;
     // an integer keeps its kind: a float assigned to an integer value is truncated
     let to = match (&new, frame.named(name)) {
         (Value::Float(f), Some(Value::Int(_))) => Value::Int(*f as i64),
@@ -591,14 +956,22 @@ fn set(inner: &mut Inner, rest: &str) -> Result<(), String> {
         _ => new,
     };
     let text = format_value(&to, None);
-    inner.queue_edit(Edit { frame: inner.frame, value: *id, to });
+    inner.queue_edit(Edit {
+        frame: inner.frame,
+        value: *id,
+        to,
+    });
     inner.say(format!("%{name} = {text}"));
     Ok(())
 }
 
 fn examine(inner: &mut Inner, spec: &str, rest: &str) -> Result<(), String> {
     let digits: String = spec.chars().take_while(|c| c.is_ascii_digit()).collect();
-    let count: usize = if digits.is_empty() { 1 } else { digits.parse().map_err(|_| "a count")? };
+    let count: usize = if digits.is_empty() {
+        1
+    } else {
+        digits.parse().map_err(|_| "a count")?
+    };
     let mut format = 'x';
     let mut unit = 'w';
     for c in spec[digits.len()..].chars() {
@@ -614,7 +987,10 @@ fn examine(inner: &mut Inner, spec: &str, rest: &str) -> Result<(), String> {
     if format == 's' {
         let bytes = memory::read(addr, 256.min(4096))?;
         let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
-        inner.say(format!("{addr:#x}: {:?}", String::from_utf8_lossy(&bytes[..end])));
+        inner.say(format!(
+            "{addr:#x}: {:?}",
+            String::from_utf8_lossy(&bytes[..end])
+        ));
         return Ok(());
     }
     if format == 'c' {
@@ -652,14 +1028,22 @@ fn examine(inner: &mut Inner, spec: &str, rest: &str) -> Result<(), String> {
                 }
             })
             .collect();
-        inner.say(format!("{:#x}: {}", addr + row * per_line * size, cells.join("  ")));
+        inner.say(format!(
+            "{:#x}: {}",
+            addr + row * per_line * size,
+            cells.join("  ")
+        ));
     }
     Ok(())
 }
 
 fn sign_extend(n: u64, size: usize) -> i64 {
     let bits = size * 8;
-    if bits >= 64 { n as i64 } else { ((n << (64 - bits)) as i64) >> (64 - bits) }
+    if bits >= 64 {
+        n as i64
+    } else {
+        ((n << (64 - bits)) as i64) >> (64 - bits)
+    }
 }
 
 /// A value as text; `f` is a print format (`x d u o t c f`).
@@ -692,12 +1076,33 @@ pub fn apply_diff(inner: &mut Inner, outcome: Result<crate::view::DiffOutcome, S
         return inner.err("cannot set the breakpoint: the program has not stopped yet (stop it with Ctrl-C and run diff again)");
     };
     let unit = &stop.frames[0].unit;
-    let found = unit.function_op(&site.function).and_then(|f| unit.value_def(f, &site.value).map(|op| (f, op)));
+    let found = unit
+        .function_op(&site.function)
+        .and_then(|f| unit.value_def(f, &site.value).map(|op| (f, op)));
     let Some((func, op)) = found else {
-        return inner.err(format!("the value %{} of @{} is not in the code the VM runs (a pass removed it)", site.value, site.function));
+        return inner.err(format!(
+            "the value %{} of @{} is not in the code the VM runs (a pass removed it)",
+            site.value, site.function
+        ));
     };
-    let line = unit.listing(func).iter().position(|l| l.op == Some(op)).unwrap_or(0);
+    let line = unit
+        .listing(func)
+        .iter()
+        .position(|l| l.op == Some(op))
+        .unwrap_or(0);
     let id = inner.new_id();
-    inner.breaks.push(Breakpoint { id, target: Target::Op { function: site.function.clone(), op, line }, enabled: true, temp: false, cond: None, hits: 0, ignore: site.nth.saturating_sub(1) });
+    inner.breaks.push(Breakpoint {
+        id,
+        target: Target::Op {
+            function: site.function.clone(),
+            op,
+            line,
+        },
+        enabled: true,
+        temp: false,
+        cond: None,
+        hits: 0,
+        ignore: site.nth.saturating_sub(1),
+    });
     inner.say(format!("breakpoint {id}: stops where @{} computes %{} for the {}{} time (line {line}); continue to get there, then step once to see the value", site.function, site.value, site.nth, match site.nth { 1 => "st", 2 => "nd", 3 => "rd", _ => "th" }));
 }

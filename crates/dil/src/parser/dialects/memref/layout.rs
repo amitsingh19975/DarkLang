@@ -14,18 +14,9 @@ use crate::{
     lexer::tokens::IrTokenKind::*,
     parser::{
         convert::dialect::AttrConv,
-        cst::{
-            dialect::CstParserResult,
-            node::NodeKind,
-            NodeId,
-            parser::Parser,
-        },
+        cst::{NodeId, dialect::CstParserResult, node::NodeKind, parser::Parser},
         ir::{
-            attr::AttrValue,
-            context::Context,
-            dumper::Writer,
-            ids::AttrId,
-            loc::TokenSpanIndex,
+            attr::AttrValue, context::Context, dumper::Writer, ids::AttrId, loc::TokenSpanIndex,
             module::Module,
         },
     },
@@ -44,7 +35,9 @@ pub(crate) struct Layout {
 impl Layout {
     /// The layout in the attribute slot of a memref type; none for the identity.
     pub fn of(ctx: &Context, module: &Module, attrs: AttrId) -> Option<Layout> {
-        let AttrValue::Dialect { name, body, .. } = ctx.get_attr(attrs)? else { return None };
+        let AttrValue::Dialect { name, body, .. } = ctx.get_attr(attrs)? else {
+            return None;
+        };
         if module.get_ident(*name) != NAME {
             return None;
         }
@@ -52,13 +45,21 @@ impl Layout {
     }
 
     pub fn from_body(ctx: &Context, module: &Module, body: AttrId) -> Option<Layout> {
-        let AttrValue::Dict(items, _) = ctx.get_attr(body)? else { return None };
+        let AttrValue::Dict(items, _) = ctx.get_attr(body)? else {
+            return None;
+        };
         let get = |key: &str| {
             let key = module.attr_key(key);
-            items.iter().find(|(k, _)| *k == key).and_then(|(_, v)| ctx.get_attr(*v))
+            items
+                .iter()
+                .find(|(k, _)| *k == key)
+                .and_then(|(_, v)| ctx.get_attr(*v))
         };
         let int = |v: &AttrValue| match v {
-            AttrValue::Int(id, _) => module.get_int(*id).and_then(|n| i64::try_from(n).ok()).map(Some),
+            AttrValue::Int(id, _) => module
+                .get_int(*id)
+                .and_then(|n| i64::try_from(n).ok())
+                .map(Some),
             _ => Some(None),
         };
         let strides = match get("strides")? {
@@ -77,23 +78,26 @@ impl Layout {
 pub(super) fn parse(p: &mut Parser) -> CstParserResult {
     let m = p.start();
     if p.expect(LAngle) {
-        p.scope(crate::parser::cst::parser::TokenSet::EMPTY.with(RAngle), |p| {
-            if p.expect(LBracket) {
-                p.delimited(RBracket, Some(Comma), |p| {
+        p.scope(
+            crate::parser::cst::parser::TokenSet::EMPTY.with(RAngle),
+            |p| {
+                if p.expect(LBracket) {
+                    p.delimited(RBracket, Some(Comma), |p| {
+                        if !p.eat(Question) {
+                            p.expect(IntLiteral);
+                        }
+                    });
+                }
+                if p.eat(Comma) {
+                    p.expect_kw("offset");
+                    p.expect(Colon);
                     if !p.eat(Question) {
                         p.expect(IntLiteral);
                     }
-                });
-            }
-            if p.eat(Comma) {
-                p.expect_kw("offset");
-                p.expect(Colon);
-                if !p.eat(Question) {
-                    p.expect(IntLiteral);
                 }
-            }
-            p.recover(crate::parser::cst::parser::TokenSet::EMPTY);
-        });
+                p.recover(crate::parser::cst::parser::TokenSet::EMPTY);
+            },
+        );
         p.expect(RAngle);
     }
     m.complete(p, NodeKind::AttrDialect);
@@ -143,7 +147,12 @@ pub(super) fn convert(cx: &mut AttrConv<'_, '_>, node: NodeId) -> Option<AttrId>
 }
 
 /// `strided<[2, ?], offset: 4>`
-pub(super) fn dump(w: &mut Writer<'_>, ctx: &Context, module: &Module, body: AttrId) -> fmt::Result {
+pub(super) fn dump(
+    w: &mut Writer<'_>,
+    ctx: &Context,
+    module: &Module,
+    body: AttrId,
+) -> fmt::Result {
     let Some(layout) = Layout::from_body(ctx, module, body) else {
         return w.write_str(NAME);
     };
@@ -162,13 +171,22 @@ pub(crate) fn layout_attr(ctx: &Context, module: &Module, layout: &Layout) -> At
         Some(n) => AttrValue::Int(module.intern_int(i128::from(n)), TokenSpanIndex::INVALID),
         None => AttrValue::Unit(TokenSpanIndex::INVALID),
     };
-    let strides = ctx.intern_attr(AttrValue::List(layout.strides.iter().map(|s| number(*s)).collect(), TokenSpanIndex::INVALID));
-    let offset = ctx.intern_attr(number(layout.offset));
-    let body = ctx.intern_attr(AttrValue::Dict(
-        vec![(module.attr_key("strides"), strides), (module.attr_key("offset"), offset)],
+    let strides = ctx.intern_attr(AttrValue::List(
+        layout.strides.iter().map(|s| number(*s)).collect(),
         TokenSpanIndex::INVALID,
     ));
-    let id = ctx.registry.read().lookup(NAME, crate::parser::ir::dialect::dialect::ParseContext::TypeInner);
+    let offset = ctx.intern_attr(number(layout.offset));
+    let body = ctx.intern_attr(AttrValue::Dict(
+        vec![
+            (module.attr_key("strides"), strides),
+            (module.attr_key("offset"), offset),
+        ],
+        TokenSpanIndex::INVALID,
+    ));
+    let id = ctx.registry.read().lookup(
+        NAME,
+        crate::parser::ir::dialect::dialect::ParseContext::TypeInner,
+    );
     ctx.intern_attr(AttrValue::Dialect {
         name: module.intern_ident(NAME),
         id,

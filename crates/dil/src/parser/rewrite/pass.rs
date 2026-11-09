@@ -74,7 +74,10 @@ impl Pass for PatternPass {
             .map(|_| ())
     }
 
-    fn shard_factory(&mut self, module: &crate::parser::ir::module::Module) -> Option<crate::parser::pass::ShardFactory> {
+    fn shard_factory(
+        &mut self,
+        module: &crate::parser::ir::module::Module,
+    ) -> Option<crate::parser::pass::ShardFactory> {
         if !self.shardable {
             return None;
         }
@@ -114,7 +117,10 @@ impl PatternPass {
 }
 
 impl PatternPass {
-    fn freeze(&mut self, module: &crate::parser::ir::module::Module) -> Option<Arc<FrozenPatternSet>> {
+    fn freeze(
+        &mut self,
+        module: &crate::parser::ir::module::Module,
+    ) -> Option<Arc<FrozenPatternSet>> {
         if self.frozen.is_none() {
             let set = self.unfrozen.take()?;
             self.frozen = Some(Arc::new(set.freeze(module)));

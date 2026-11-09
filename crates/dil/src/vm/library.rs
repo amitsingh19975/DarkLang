@@ -27,7 +27,11 @@ fn last_error() -> String {
     // SAFETY: `dlerror` returns null or a NUL-terminated message owned by libc
     unsafe {
         let e = libc::dlerror();
-        if e.is_null() { "unknown error".into() } else { CStr::from_ptr(e).to_string_lossy().into_owned() }
+        if e.is_null() {
+            "unknown error".into()
+        } else {
+            CStr::from_ptr(e).to_string_lossy().into_owned()
+        }
     }
 }
 
@@ -37,16 +41,28 @@ fn candidates(name: &str) -> Vec<String> {
         return vec![name.to_owned()];
     }
     let bare = name.strip_prefix("lib").unwrap_or(name);
-    let (extension, versioned): (&str, &[&str]) = if cfg!(target_os = "macos") { ("dylib", &[]) } else { ("so", &[".6", ".1", ".2"]) };
+    let (extension, versioned): (&str, &[&str]) = if cfg!(target_os = "macos") {
+        ("dylib", &[])
+    } else {
+        ("so", &[".6", ".1", ".2"])
+    };
     let mut out = Vec::new();
     if bare == "c" {
-        out.push(if cfg!(target_os = "macos") { "libSystem.B.dylib".to_owned() } else { "libc.so.6".to_owned() });
+        out.push(if cfg!(target_os = "macos") {
+            "libSystem.B.dylib".to_owned()
+        } else {
+            "libc.so.6".to_owned()
+        });
     }
     if bare == "m" && cfg!(target_os = "macos") {
         out.push("libSystem.B.dylib".to_owned());
     }
     out.push(format!("lib{bare}.{extension}"));
-    out.extend(versioned.iter().map(|v| format!("lib{bare}.{extension}{v}")));
+    out.extend(
+        versioned
+            .iter()
+            .map(|v| format!("lib{bare}.{extension}{v}")),
+    );
     out
 }
 
@@ -55,11 +71,16 @@ impl Library {
         if name == "process" {
             // SAFETY: a null path asks for the running program
             let handle = unsafe { libc::dlopen(std::ptr::null(), libc::RTLD_NOW) };
-            return if handle.is_null() { Err(last_error()) } else { Ok(Library { handle }) };
+            return if handle.is_null() {
+                Err(last_error())
+            } else {
+                Ok(Library { handle })
+            };
         }
         let mut why = String::new();
         for file in candidates(name) {
-            let path = CString::new(file.as_str()).map_err(|_| "a library name with a NUL".to_owned())?;
+            let path =
+                CString::new(file.as_str()).map_err(|_| "a library name with a NUL".to_owned())?;
             // SAFETY: a valid C string; the handle is kept for the life of the VM
             let handle = unsafe { libc::dlopen(path.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
             if !handle.is_null() {
@@ -74,7 +95,11 @@ impl Library {
         let c = CString::new(name).map_err(|_| "a symbol with a NUL".to_owned())?;
         // SAFETY: a valid handle and C string
         let address = unsafe { libc::dlsym(self.handle, c.as_ptr()) };
-        if address.is_null() { Err(format!("no symbol `{name}`: {}", last_error())) } else { Ok(address as usize) }
+        if address.is_null() {
+            Err(format!("no symbol `{name}`: {}", last_error()))
+        } else {
+            Ok(address as usize)
+        }
     }
 }
 

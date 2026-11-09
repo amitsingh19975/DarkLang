@@ -39,7 +39,11 @@ impl Converter<'_> {
                     .map(|t| self.number(t))
                     .collect();
                 match numbers.as_slice() {
-                    [source, first, last] => Loc::Source { source: *source, first: *first, last: *last },
+                    [source, first, last] => Loc::Source {
+                        source: *source,
+                        first: *first,
+                        last: *last,
+                    },
                     _ => Loc::Unknown,
                 }
             }

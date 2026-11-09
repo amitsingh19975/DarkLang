@@ -95,7 +95,18 @@ const REMEMBERED: usize = 1 << 16;
 
 impl State {
     fn remember_freed(&mut self, address: usize, block: Block, freed_at: Site) {
-        if self.freed.insert(address, Freed { size: block.size, alloc: block.site, freed_at }).is_none() {
+        if self
+            .freed
+            .insert(
+                address,
+                Freed {
+                    size: block.size,
+                    alloc: block.site,
+                    freed_at,
+                },
+            )
+            .is_none()
+        {
             self.freed_order.push_back(address);
             while self.freed_order.len() > REMEMBERED {
                 if let Some(old) = self.freed_order.pop_front() {
@@ -197,7 +208,9 @@ pub fn native_stack_of(limit: usize) -> Vec<usize> {
     {
         frame = 0;
     }
-    let Some((low, high)) = stack_bounds() else { return Vec::new() };
+    let Some((low, high)) = stack_bounds() else {
+        return Vec::new();
+    };
     // (collected on the stack, then one allocation of the exact size: the capture is on the path of every allocation)
     let mut found = [0usize; MAX_FRAMES];
     let mut count = 0;
@@ -262,13 +275,22 @@ pub(crate) fn check_access(address: usize, len: usize, write: bool) -> Result<()
 /// The mask of bits `lo..hi` of a word (`hi` up to 64).
 fn mask_of(lo: usize, hi: usize) -> u64 {
     let width = hi - lo;
-    (if width >= 64 { u64::MAX } else { (1u64 << width) - 1 }) << lo
+    (if width >= 64 {
+        u64::MAX
+    } else {
+        (1u64 << width) - 1
+    }) << lo
 }
 
 /// The words `start..start + len` (in bits) touches, each with the mask of the bits in it.
 fn spans(start: usize, len: usize) -> impl Iterator<Item = (usize, u64)> {
     let end = start + len;
-    (start / 64..end.div_ceil(64)).map(move |w| (w, mask_of(start.max(w * 64) - w * 64, end.min(w * 64 + 64) - w * 64)))
+    (start / 64..end.div_ceil(64)).map(move |w| {
+        (
+            w,
+            mask_of(start.max(w * 64) - w * 64, end.min(w * 64 + 64) - w * 64),
+        )
+    })
 }
 
 /// The bytes of a block that have been written, one bit each. A small block keeps them in its entry; a big one in words that threads share (the check
@@ -285,7 +307,11 @@ impl Init {
     fn new(size: usize, written: bool) -> Init {
         let words = size.div_ceil(64);
         let fill = if written { u64::MAX } else { 0 };
-        if words <= SMALL_WORDS { Init::Small(smallvec::smallvec![fill; words]) } else { Init::Big((0..words).map(|_| AtomicU64::new(fill)).collect()) }
+        if words <= SMALL_WORDS {
+            Init::Small(smallvec::smallvec![fill; words])
+        } else {
+            Init::Big((0..words).map(|_| AtomicU64::new(fill)).collect())
+        }
     }
 
     fn set(&mut self, start: usize, len: usize) {
@@ -330,7 +356,11 @@ impl Init {
                 *last &= (1u64 << (size % 64)) - 1;
             }
         }
-        if words.len() <= SMALL_WORDS { Init::Small(words.into_iter().collect()) } else { Init::Big(words.into_iter().map(AtomicU64::new).collect()) }
+        if words.len() <= SMALL_WORDS {
+            Init::Small(words.into_iter().collect())
+        } else {
+            Init::Big(words.into_iter().map(AtomicU64::new).collect())
+        }
     }
 }
 
@@ -397,7 +427,11 @@ fn symbolize(address: usize) -> String {
     {
         let symbols = NATIVE_SYMBOLS.lock();
         // the function that starts last before the address (a function is not 1 MiB long)
-        if let Some((start, name)) = symbols.iter().filter(|(s, _)| *s <= address && address - *s < (1 << 20)).max_by_key(|(s, _)| *s) {
+        if let Some((start, name)) = symbols
+            .iter()
+            .filter(|(s, _)| *s <= address && address - *s < (1 << 20))
+            .max_by_key(|(s, _)| *s)
+        {
             return format!("@{name} (native, +{:#x})", address - start);
         }
     }
@@ -406,7 +440,10 @@ fn symbolize(address: usize) -> String {
         let mut info: libc::Dl_info = std::mem::zeroed();
         if libc::dladdr(address as *const c_void, &mut info) != 0 && !info.dli_sname.is_null() {
             let name = std::ffi::CStr::from_ptr(info.dli_sname).to_string_lossy();
-            return format!("{name} (native, +{:#x})", address.wrapping_sub(info.dli_saddr as usize));
+            return format!(
+                "{name} (native, +{:#x})",
+                address.wrapping_sub(info.dli_saddr as usize)
+            );
         }
     }
     format!("{address:#x} (native)")
@@ -422,7 +459,10 @@ pub struct Fault {
 impl Fault {
     /// The message with the stack of native frames under it, in the shape of the other stack traces.
     pub fn render(&self) -> String {
-        render_trace(native_trace(&self.message, &self.stack), Tracker::thread().as_deref())
+        render_trace(
+            native_trace(&self.message, &self.stack),
+            Tracker::thread().as_deref(),
+        )
     }
 }
 
@@ -524,14 +564,20 @@ impl Tracker {
         CACHE.with(|cache| {
             let cache = cache.borrow();
             for entry in cache.iter().flatten() {
-                if entry.tracker == self.id && address >= entry.start && address + len <= entry.end && entry.epoch == self.epoch.load(Ordering::Relaxed) {
+                if entry.tracker == self.id
+                    && address >= entry.start
+                    && address + len <= entry.end
+                    && entry.epoch == self.epoch.load(Ordering::Relaxed)
+                {
                     return match &entry.bits {
                         None => true,
                         Some(words) if write => {
                             set_shared(words, address - entry.start, len);
                             true
                         }
-                        Some(words) => first_unset_shared(words, address - entry.start, len).is_none(),
+                        Some(words) => {
+                            first_unset_shared(words, address - entry.start, len).is_none()
+                        }
                     };
                 }
             }
@@ -539,7 +585,13 @@ impl Tracker {
         })
     }
 
-    fn check_reading(&self, address: usize, len: usize, write: bool, uninitialized: bool) -> Result<(), String> {
+    fn check_reading(
+        &self,
+        address: usize,
+        len: usize,
+        write: bool,
+        uninitialized: bool,
+    ) -> Result<(), String> {
         const NEAR: usize = 16;
         let len = len.max(1);
         let verb = if write { "write" } else { "read" };
@@ -564,15 +616,34 @@ impl Tracker {
                 if let Some(bits) = &mut block.init {
                     if write {
                         bits.set(offset, len);
-                    } else if let Some(first) = uninitialized.then(|| bits.first_unset(offset, len)).flatten() {
-                        return Err(format!("read of uninitialized memory: byte {first} of the {}-byte block at {start:#x} (allocated in {}) was never written", block.size, describe(&block.site)));
+                    } else if let Some(first) = uninitialized
+                        .then(|| bits.first_unset(offset, len))
+                        .flatten()
+                    {
+                        return Err(format!(
+                            "read of uninitialized memory: byte {first} of the {}-byte block at {start:#x} (allocated in {}) was never written",
+                            block.size,
+                            describe(&block.site)
+                        ));
                     }
                 }
                 // native code asks again for the same block at the next access: the next thing it asks is answered without the lock
                 if uninitialized {
                     match &block.init {
-                        None => remember(self.id, self.epoch.load(Ordering::Relaxed), start, end, None),
-                        Some(Init::Big(words)) => remember(self.id, self.epoch.load(Ordering::Relaxed), start, end, Some(words.clone())),
+                        None => remember(
+                            self.id,
+                            self.epoch.load(Ordering::Relaxed),
+                            start,
+                            end,
+                            None,
+                        ),
+                        Some(Init::Big(words)) => remember(
+                            self.id,
+                            self.epoch.load(Ordering::Relaxed),
+                            start,
+                            end,
+                            Some(words.clone()),
+                        ),
                         Some(Init::Small(_)) => {}
                     }
                 }
@@ -580,13 +651,27 @@ impl Tracker {
             }
             // just after a block
             if address - end < NEAR {
-                return Err(format!("{verb} of {len} byte{} at {address:#x} is {} byte{} after the end of the {}-byte block at {start:#x} (allocated in {})", if len == 1 { "" } else { "s" }, address - end, if address - end == 1 { "" } else { "s" }, block.size, describe(&block.site)));
+                return Err(format!(
+                    "{verb} of {len} byte{} at {address:#x} is {} byte{} after the end of the {}-byte block at {start:#x} (allocated in {})",
+                    if len == 1 { "" } else { "s" },
+                    address - end,
+                    if address - end == 1 { "" } else { "s" },
+                    block.size,
+                    describe(&block.site)
+                ));
             }
         }
         // just before the next block
         if let Some((&next, block)) = state.live.range(address..).next() {
             if next - address <= NEAR && next != address {
-                return Err(format!("{verb} of {len} byte{} at {address:#x} is {} byte{} before the {}-byte block at {next:#x} (allocated in {})", if len == 1 { "" } else { "s" }, next - address, if next - address == 1 { "" } else { "s" }, block.size, describe(&block.site)));
+                return Err(format!(
+                    "{verb} of {len} byte{} at {address:#x} is {} byte{} before the {}-byte block at {next:#x} (allocated in {})",
+                    if len == 1 { "" } else { "s" },
+                    next - address,
+                    if next - address == 1 { "" } else { "s" },
+                    block.size,
+                    describe(&block.site)
+                ));
             }
         }
         // inside a block that was freed
@@ -620,7 +705,12 @@ impl Tracker {
     pub fn mark_init(&self, address: usize, len: usize) {
         let mut state = self.state.lock();
         if let Some(start) = state.containing(address) {
-            if let Some(Block { init: Some(bits), size, .. }) = state.live.get_mut(&start) {
+            if let Some(Block {
+                init: Some(bits),
+                size,
+                ..
+            }) = state.live.get_mut(&start)
+            {
                 let offset = address - start;
                 bits.set(offset, len.min(*size - offset));
             }
@@ -681,7 +771,15 @@ impl Tracker {
                 }
             }
         }
-        state.live.insert(address, Block { size, site, thread: Tracker::thread(), init });
+        state.live.insert(
+            address,
+            Block {
+                size,
+                site,
+                thread: Tracker::thread(),
+                init,
+            },
+        );
     }
 
     /// The block at `address` is being freed: `Ok(its size)` and it is no longer live (the caller frees it), or the kind of bad free it would be
@@ -693,7 +791,11 @@ impl Tracker {
             Some(block) => {
                 let size = block.size;
                 // where it was freed, for the message of a use after free (only when checking: the capture costs)
-                let freed_at = if self.checking() { self.site_of(6) } else { Site::Unknown };
+                let freed_at = if self.checking() {
+                    self.site_of(6)
+                } else {
+                    Site::Unknown
+                };
                 state.remember_freed(address, block, freed_at);
                 drop(state);
                 self.count_free(size);
@@ -725,7 +827,12 @@ impl Tracker {
             .into_iter()
             .filter_map(|(size, address)| {
                 let block = state.live.get(&address)?;
-                Some(LiveBlock { address, size, site: describe_site(&block.site), thread: block.thread.as_ref().map(|t| t.to_string()) })
+                Some(LiveBlock {
+                    address,
+                    size,
+                    site: describe_site(&block.site),
+                    thread: block.thread.as_ref().map(|t| t.to_string()),
+                })
             })
             .collect()
     }
@@ -736,19 +843,37 @@ impl Tracker {
         let plural = |n: usize| if n == 1 { "" } else { "s" };
         let state = self.state.lock();
         let Some(b) = state.live.get(&block) else {
-            return format!("{verb} of {len} byte{} at {address:#x} is outside the block at {block:#x}, which is not live", plural(len));
+            return format!(
+                "{verb} of {len} byte{} at {address:#x} is outside the block at {block:#x}, which is not live",
+                plural(len)
+            );
         };
         let end = block + b.size;
         let site = describe_site(&b.site);
         if address < block {
             let by = block - address;
-            format!("{verb} of {len} byte{} at {address:#x} is {by} byte{} before the {}-byte block at {block:#x} (allocated in {site})", plural(len), plural(by), b.size)
+            format!(
+                "{verb} of {len} byte{} at {address:#x} is {by} byte{} before the {}-byte block at {block:#x} (allocated in {site})",
+                plural(len),
+                plural(by),
+                b.size
+            )
         } else if address >= end {
             let by = address - end;
-            format!("{verb} of {len} byte{} at {address:#x} is {by} byte{} after the end of the {}-byte block at {block:#x} (allocated in {site})", plural(len), plural(by), b.size)
+            format!(
+                "{verb} of {len} byte{} at {address:#x} is {by} byte{} after the end of the {}-byte block at {block:#x} (allocated in {site})",
+                plural(len),
+                plural(by),
+                b.size
+            )
         } else {
             let by = address + len - end;
-            format!("{verb} of {len} byte{} at {address:#x} goes {by} byte{} past the end of the {}-byte block at {block:#x} (allocated in {site})", plural(len), plural(by), b.size)
+            format!(
+                "{verb} of {len} byte{} at {address:#x} goes {by} byte{} past the end of the {}-byte block at {block:#x} (allocated in {site})",
+                plural(len),
+                plural(by),
+                b.size
+            )
         }
     }
 
@@ -772,8 +897,17 @@ impl Tracker {
         }
         block.size = size;
         if new != old {
-            let freed_at = if self.checking() { self.site() } else { Site::Unknown };
-            let gone = Block { size: before, site: block.site.clone(), thread: block.thread.clone(), init: None };
+            let freed_at = if self.checking() {
+                self.site()
+            } else {
+                Site::Unknown
+            };
+            let gone = Block {
+                size: before,
+                site: block.site.clone(),
+                thread: block.thread.clone(),
+                init: None,
+            };
             state.remember_freed(old, gone, freed_at);
         }
         state.freed.remove(&new);
@@ -786,7 +920,9 @@ impl Tracker {
     /// The live block at `address` is not the record's any more (it was handed to the host): not a leak, not a free either. Its size.
     pub fn forget(&self, address: usize) -> Result<usize, String> {
         self.epoch.fetch_add(1, Ordering::Relaxed);
-        let block = self.state.lock().live.remove(&address).ok_or_else(|| format!("{address:#x} is not the start of a block of the VM's heap that is still live"))?;
+        let block = self.state.lock().live.remove(&address).ok_or_else(|| {
+            format!("{address:#x} is not the start of a block of the VM's heap that is still live")
+        })?;
         self.live_blocks.fetch_sub(1, Ordering::Relaxed);
         self.live_bytes.fetch_sub(block.size, Ordering::Relaxed);
         Ok(block.size)
@@ -795,7 +931,12 @@ impl Tracker {
     /// A free that makes no sense: recorded in the report, with where it came from.
     pub fn record_bad(&self, kind: BadKind, address: usize) {
         let site = self.site();
-        self.state.lock().bad.push(BadFree { kind, address, site, thread: Tracker::thread_name() });
+        self.state.lock().bad.push(BadFree {
+            kind,
+            address,
+            site,
+            thread: Tracker::thread_name(),
+        });
     }
 
     /// A free of a block a C library made, passed on to it (counted, not recorded).
@@ -826,7 +967,8 @@ impl Tracker {
     pub fn count_resize(&self, old: usize, new: usize) {
         let live = self.live_bytes.fetch_add(new, Ordering::Relaxed) + new;
         self.live_bytes.fetch_sub(old, Ordering::Relaxed);
-        self.peak_bytes.fetch_max(live.saturating_sub(old), Ordering::Relaxed);
+        self.peak_bytes
+            .fetch_max(live.saturating_sub(old), Ordering::Relaxed);
     }
 
     pub fn stats(&self) -> Stats {
@@ -843,16 +985,39 @@ impl Tracker {
     /// What is wrong now: the blocks still live, and the bad frees so far. When blocks are only counted (no [`Tracker::track`]), `counted` has them.
     pub fn report(&self) -> Report {
         let state = self.state.lock();
-        let mut leaks: Vec<Leak> = state.live.iter().map(|(a, b)| Leak { address: *a, size: b.size, site: b.site.clone(), thread: b.thread.as_ref().map(|n| n.to_string()) }).collect();
+        let mut leaks: Vec<Leak> = state
+            .live
+            .iter()
+            .map(|(a, b)| Leak {
+                address: *a,
+                size: b.size,
+                site: b.site.clone(),
+                thread: b.thread.as_ref().map(|n| n.to_string()),
+            })
+            .collect();
         leaks.sort_by(|a, b| b.size.cmp(&a.size).then(a.address.cmp(&b.address)));
-        let bad = state.bad.iter().map(|b| BadFree { kind: b.kind, address: b.address, site: b.site.clone(), thread: b.thread.clone() }).collect();
+        let bad = state
+            .bad
+            .iter()
+            .map(|b| BadFree {
+                kind: b.kind,
+                address: b.address,
+                site: b.site.clone(),
+                thread: b.thread.clone(),
+            })
+            .collect();
         drop(state);
         let stats = self.stats();
-        let counted = (leaks.is_empty() && stats.live_blocks > 0).then_some((stats.live_blocks, stats.live_bytes));
-        Report { leaks, bad, stats, counted }
+        let counted = (leaks.is_empty() && stats.live_blocks > 0)
+            .then_some((stats.live_blocks, stats.live_bytes));
+        Report {
+            leaks,
+            bad,
+            stats,
+            counted,
+        }
     }
 }
-
 
 pub struct Leak {
     pub address: usize,
@@ -907,7 +1072,11 @@ impl Report {
         for leak in &self.leaks {
             match &leak.site {
                 Site::Vm(bt) => {
-                    let key: Vec<(String, OpId)> = bt.frames.iter().map(|f| (f.function.clone(), f.op)).collect();
+                    let key: Vec<(String, OpId)> = bt
+                        .frames
+                        .iter()
+                        .map(|f| (f.function.clone(), f.op))
+                        .collect();
                     match groups.iter_mut().find(|g| g.0 == key) {
                         Some(g) => {
                             g.1 += 1;
@@ -929,38 +1098,81 @@ impl Report {
                 }
             }
         }
-        let plural = |n: usize, one: &str, many: &str| if n == 1 { one.to_owned() } else { many.to_owned() };
+        let plural = |n: usize, one: &str, many: &str| {
+            if n == 1 {
+                one.to_owned()
+            } else {
+                many.to_owned()
+            }
+        };
         // the threads that allocated at one place, when it is more than one
         let threads_of = |same: &dyn Fn(&Leak) -> bool| -> String {
-            let mut names: Vec<String> = self.leaks.iter().filter(|l| same(l)).map(|l| l.thread.clone().unwrap_or_else(|| "?".into())).collect();
+            let mut names: Vec<String> = self
+                .leaks
+                .iter()
+                .filter(|l| same(l))
+                .map(|l| l.thread.clone().unwrap_or_else(|| "?".into()))
+                .collect();
             names.sort();
             names.dedup();
             if names.len() < 2 {
                 return String::new();
             }
             let shown: Vec<&str> = names.iter().take(4).map(String::as_str).collect();
-            format!(" (threads: {}{})", shown.join(", "), if names.len() > 4 { ", …" } else { "" })
+            format!(
+                " (threads: {}{})",
+                shown.join(", "),
+                if names.len() > 4 { ", …" } else { "" }
+            )
         };
         for (key, count, bytes, leak) in &groups {
             let Site::Vm(bt) = &leak.site else { continue };
             let same = |l: &Leak| matches!(&l.site, Site::Vm(b) if b.frames.iter().map(|f| (f.function.clone(), f.op)).eq(key.iter().cloned()));
-            let message = format!("{count} block{} ({bytes} byte{}) allocated here and never freed{}", plural(*count, "", "s"), plural(*bytes, "", "s"), threads_of(&same));
-            out.push_str(&render_trace(bt.to_stack_trace(&message), leak.thread.as_deref()));
+            let message = format!(
+                "{count} block{} ({bytes} byte{}) allocated here and never freed{}",
+                plural(*count, "", "s"),
+                plural(*bytes, "", "s"),
+                threads_of(&same)
+            );
+            out.push_str(&render_trace(
+                bt.to_stack_trace(&message),
+                leak.thread.as_deref(),
+            ));
         }
         for (addrs, count, bytes, leak) in &native {
             let same = |l: &Leak| matches!(&l.site, Site::Native(a) if a == addrs);
-            let message = format!("{count} block{} ({bytes} byte{}) allocated by native code and never freed{}", plural(*count, "", "s"), plural(*bytes, "", "s"), threads_of(&same));
-            out.push_str(&render_trace(native_trace(&message, addrs), leak.thread.as_deref()));
+            let message = format!(
+                "{count} block{} ({bytes} byte{}) allocated by native code and never freed{}",
+                plural(*count, "", "s"),
+                plural(*bytes, "", "s"),
+                threads_of(&same)
+            );
+            out.push_str(&render_trace(
+                native_trace(&message, addrs),
+                leak.thread.as_deref(),
+            ));
         }
         if unknown.0 > 0 {
             out.push_str(&format!("{} block{} ({} bytes) never freed, allocated at an unknown place (site tracking is off)\n", unknown.0, plural(unknown.0, "", "s"), unknown.1));
         }
         for bad in &self.bad {
             let what = match bad.kind {
-                BadKind::DoubleFree => format!("free of {:#x}, which was already freed (ignored)", bad.address),
-                BadKind::InteriorFree => format!("free of {:#x}, which is inside a block and not its start (ignored)", bad.address),
-                BadKind::UnknownFree => format!("free of {:#x}, which no allocator of this process knows (ignored)", bad.address),
-                BadKind::UnknownRealloc => format!("realloc of {:#x}, which is not a live block of this heap (ignored)", bad.address),
+                BadKind::DoubleFree => format!(
+                    "free of {:#x}, which was already freed (ignored)",
+                    bad.address
+                ),
+                BadKind::InteriorFree => format!(
+                    "free of {:#x}, which is inside a block and not its start (ignored)",
+                    bad.address
+                ),
+                BadKind::UnknownFree => format!(
+                    "free of {:#x}, which no allocator of this process knows (ignored)",
+                    bad.address
+                ),
+                BadKind::UnknownRealloc => format!(
+                    "realloc of {:#x}, which is not a live block of this heap (ignored)",
+                    bad.address
+                ),
             };
             let trace = match &bad.site {
                 Site::Vm(bt) => bt.to_stack_trace(&what),
@@ -979,7 +1191,12 @@ fn native_trace(message: &str, addresses: &[usize]) -> StackTrace {
     for &a in addresses {
         let name = symbolize(a);
         // the heap's own frames and libffi's closure are not where the program allocated
-        if !started && (name.contains("ffi_closure") || name.contains("heap_entry") || name.contains("4heap") || name.contains("dark_lang_dil2vm4heap")) {
+        if !started
+            && (name.contains("ffi_closure")
+                || name.contains("heap_entry")
+                || name.contains("4heap")
+                || name.contains("dark_lang_dil2vm4heap"))
+        {
             continue;
         }
         started = true;
@@ -998,7 +1215,11 @@ fn render_trace(trace: StackTrace, thread: Option<&str>) -> String {
         Some(name) => ThreadInfo::named(name.to_owned()),
         None => ThreadInfo::new(),
     };
-    let mut text = thread_to_string(&Thread::new(info, trace), &StackTraceOptions::default(), &RendererConfig::default());
+    let mut text = thread_to_string(
+        &Thread::new(info, trace),
+        &StackTraceOptions::default(),
+        &RendererConfig::default(),
+    );
     if !text.ends_with('\n') {
         text.push('\n');
     }
@@ -1025,7 +1246,19 @@ fn remember(tracker: u64, epoch: u64, start: usize, end: usize, bits: Option<Arc
     CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
         // the entry of the same block is renewed; else the older of the two goes
-        let at = cache.iter().position(|e| e.as_ref().is_some_and(|e| e.tracker == tracker && e.start == start)).unwrap_or_else(|| NEXT.with(|n| n.replace(n.get() ^ 1)));
-        cache[at] = Some(Remembered { tracker, epoch, start, end, bits });
+        let at = cache
+            .iter()
+            .position(|e| {
+                e.as_ref()
+                    .is_some_and(|e| e.tracker == tracker && e.start == start)
+            })
+            .unwrap_or_else(|| NEXT.with(|n| n.replace(n.get() ^ 1)));
+        cache[at] = Some(Remembered {
+            tracker,
+            epoch,
+            start,
+            end,
+            bits,
+        });
     });
 }

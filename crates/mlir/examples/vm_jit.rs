@@ -9,8 +9,8 @@
 //! an IR function goes through `Tiering`, which hands hot functions to the `dark-jit` thread; when that patches the entry cell, the VM calls
 //! native code instead of interpreting.
 
-use std::time::{Duration, Instant};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use dark_lang_common::runtime::{Runtime, Tier};
 use dark_lang_dil::vm::{Value, Vm};
@@ -90,7 +90,15 @@ fn main() -> Result<(), String> {
     println!("functions: {}", names.join(", "));
 
     // tiering: every call of an IR function is reported; the hot ones are compiled in the background
-    let tiering = Arc::new(Tiering::start(runtime, &source, Policy { threshold: 20, level: 2, check: false })?);
+    let tiering = Arc::new(Tiering::start(
+        runtime,
+        &source,
+        Policy {
+            threshold: 20,
+            level: 2,
+            check: false,
+        },
+    )?);
     let hook = tiering.clone();
     vm.set_call_hook(move |id| hook.called(id));
 

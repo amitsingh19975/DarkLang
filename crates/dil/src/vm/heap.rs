@@ -24,7 +24,14 @@ use libmimalloc_sys as mi;
 pub use super::track::*;
 
 /// The names of the functions of the heap, as programs call them.
-pub const NAMES: [&str; 6] = ["malloc", "free", "realloc", "calloc", "aligned_alloc", "posix_memalign"];
+pub const NAMES: [&str; 6] = [
+    "malloc",
+    "free",
+    "realloc",
+    "calloc",
+    "aligned_alloc",
+    "posix_memalign",
+];
 
 /// What `memref.alloc`, `dealloc`, `realloc` and `copy` lower to (see `dialects/memref/lower.rs`): a program that uses them need not declare these.
 pub const RUNTIME_DECLARATIONS: [(&str, &str); 4] = [
@@ -59,7 +66,10 @@ pub struct Heap {
 
 impl Default for Heap {
     fn default() -> Self {
-        Heap { tracker: Tracker::new(), accounting: AtomicU8::new(Accounting::Full as u8) }
+        Heap {
+            tracker: Tracker::new(),
+            accounting: AtomicU8::new(Accounting::Full as u8),
+        }
     }
 }
 /// Runs native code in a way that it can be stopped from inside: the JIT's front end provides one (`setjmp` and `longjmp`, in its C++ shim).
@@ -100,7 +110,11 @@ static SITES: parking_lot::Mutex<Vec<CheckSite>> = parking_lot::Mutex::new(Vec::
 /// Makes a number for a check site (what the pass puts in the call).
 pub fn register_site(function: &str, line: usize, col: usize) -> usize {
     let mut sites = SITES.lock();
-    sites.push(CheckSite { function: function.to_owned(), line, col });
+    sites.push(CheckSite {
+        function: function.to_owned(),
+        line,
+        col,
+    });
     sites.len() - 1
 }
 
@@ -130,12 +144,22 @@ pub fn take_trap() -> Option<Trapped> {
 pub fn trap(message: &str, site: i64) -> ! {
     let site = check_site(site);
     if let Some(guard) = native_guard().filter(|g| g.active()) {
-        TRAPPED.with(|t| *t.borrow_mut() = Some(Trapped { message: message.to_owned(), site }));
+        TRAPPED.with(|t| {
+            *t.borrow_mut() = Some(Trapped {
+                message: message.to_owned(),
+                site,
+            })
+        });
         guard.abort();
     }
     // a thread native code made: no VM call to give the error to
     match &site {
-        Some(s) => eprintln!("{message}\n  at @{} (line {}, column {})", s.function, s.line + 1, s.col + 1),
+        Some(s) => eprintln!(
+            "{message}\n  at @{} (line {}, column {})",
+            s.function,
+            s.line + 1,
+            s.col + 1
+        ),
         None => eprintln!("{message}"),
     }
     // SAFETY: ends the process
@@ -231,12 +255,25 @@ impl Heap {
 
     /// `__internal_dark_index(i, size, dim)`, called when the comparison in the code found the index out of bounds.
     pub fn trap_index(&self, index: i64, size: i64, dim: i64, site: i64) -> ! {
-        trap(&format!("index {index} is out of bounds for dimension {dim} of size {size}"), site)
+        trap(
+            &format!("index {index} is out of bounds for dimension {dim} of size {size}"),
+            site,
+        )
     }
 
     /// `__internal_dark_bounds(block, address, bytes, write)`: the code has shown that the access is outside `block`, a block it made.
-    pub fn trap_bounds(&self, block: usize, address: usize, len: usize, write: bool, site: i64) -> ! {
-        trap(&self.tracker.bounds_message(block, address, len, write), site)
+    pub fn trap_bounds(
+        &self,
+        block: usize,
+        address: usize,
+        len: usize,
+        write: bool,
+        site: i64,
+    ) -> ! {
+        trap(
+            &self.tracker.bounds_message(block, address, len, write),
+            site,
+        )
     }
 
     /// `__internal_dark_check(address, bytes, write)`: native code is about to access memory; it ends if the access is refused.
@@ -273,7 +310,9 @@ impl Heap {
         match self.accounting() {
             Accounting::Off => {}
             // SAFETY: a block mimalloc just made
-            Accounting::Counters => self.tracker.count_alloc(unsafe { mi::mi_usable_size(address as *const c_void) }),
+            Accounting::Counters => self
+                .tracker
+                .count_alloc(unsafe { mi::mi_usable_size(address as *const c_void) }),
             Accounting::Full if zeroed => self.tracker.track_zeroed(address, size),
             Accounting::Full => self.tracker.track(address, size),
         }
@@ -289,7 +328,9 @@ impl Heap {
     }
 
     pub fn calloc(&self, count: usize, size: usize) -> *mut c_void {
-        let Some(total) = count.checked_mul(size) else { return std::ptr::null_mut() };
+        let Some(total) = count.checked_mul(size) else {
+            return std::ptr::null_mut();
+        };
         // SAFETY: plain allocation
         let p = unsafe { mi::mi_zalloc(total) };
         if !p.is_null() {
@@ -396,7 +437,8 @@ impl Heap {
                 let moved = unsafe { mi::mi_realloc(p, size) };
                 if !moved.is_null() && level == Accounting::Counters {
                     // SAFETY: the block just made
-                    self.tracker.count_resize(old, unsafe { mi::mi_usable_size(moved) });
+                    self.tracker
+                        .count_resize(old, unsafe { mi::mi_usable_size(moved) });
                 }
                 moved
             }
@@ -407,7 +449,11 @@ impl Heap {
     pub fn adopt(self: &Arc<Self>, address: usize) -> Result<OwnedBlock, String> {
         if self.accounting() == Accounting::Full {
             let len = self.tracker.forget(address)?;
-            return Ok(OwnedBlock { ptr: address as *mut u8, len, heap: self.clone() });
+            return Ok(OwnedBlock {
+                ptr: address as *mut u8,
+                len,
+                heap: self.clone(),
+            });
         }
         if !in_heap(address as *mut c_void) {
             return Err(format!("{address:#x} is not a block of the VM's heap"));
@@ -419,7 +465,11 @@ impl Heap {
             Accounting::Counters => self.tracker.count_handover(len),
             _ => {}
         }
-        Ok(OwnedBlock { ptr: address as *mut u8, len, heap: self.clone() })
+        Ok(OwnedBlock {
+            ptr: address as *mut u8,
+            len,
+            heap: self.clone(),
+        })
     }
 }
 
@@ -484,9 +534,17 @@ impl OwnedMemref {
         let mut index = vec![0i64; rank];
         let data = self.block.as_slice();
         for _ in 0..self.len() {
-            let element = self.offset + index.iter().zip(&self.strides).map(|(i, s)| i * s).sum::<i64>();
+            let element = self.offset
+                + index
+                    .iter()
+                    .zip(&self.strides)
+                    .map(|(i, s)| i * s)
+                    .sum::<i64>();
             let at = self.aligned_offset as i64 + element * self.elem_bytes as i64;
-            match usize::try_from(at).ok().and_then(|at| data.get(at..at + self.elem_bytes)) {
+            match usize::try_from(at)
+                .ok()
+                .and_then(|at| data.get(at..at + self.elem_bytes))
+            {
                 Some(bytes) => out.extend_from_slice(bytes),
                 None => out.extend(std::iter::repeat_n(0, self.elem_bytes)),
             }
@@ -561,7 +619,6 @@ impl Drop for OwnedBlock {
     }
 }
 
-
 // MARK: The checks of native code, as plain C functions
 
 thread_local! {
@@ -572,7 +629,8 @@ thread_local! {
 /// The heaps of the VMs that are alive. A thread that has none of its own (code the host started without a VM call) is checked against the only one there
 /// is; with two or more alive nothing says which is meant, and it is not checked (a thread that native code makes enters the VM through its callback, which
 /// sets the heap, so this is for the host's own threads).
-static FALLBACK: parking_lot::Mutex<Vec<std::sync::Weak<Heap>>> = parking_lot::Mutex::new(Vec::new());
+static FALLBACK: parking_lot::Mutex<Vec<std::sync::Weak<Heap>>> =
+    parking_lot::Mutex::new(Vec::new());
 
 /// Keeps a heap as this thread's for as long as it lives (the checks that native code calls find it there).
 pub struct Current(*const Heap);
@@ -604,7 +662,11 @@ fn with_heap<R: Default>(f: impl FnOnce(&Heap) -> R) -> R {
         let only = {
             let mut all = FALLBACK.lock();
             all.retain(|w| w.strong_count() > 0);
-            if all.len() == 1 { all[0].upgrade() } else { None }
+            if all.len() == 1 {
+                all[0].upgrade()
+            } else {
+                None
+            }
         };
         match only {
             Some(heap) => f(&heap),
@@ -620,7 +682,13 @@ pub unsafe extern "C" fn native_check(address: usize, bytes: usize, write: usize
 
 /// `__internal_dark_index(index, size, dim, site)`.
 pub unsafe extern "C" fn native_index(index: usize, size: usize, dim: usize, site: usize) {
-    trap(&format!("index {} is out of bounds for dimension {} of size {}", index as i64, dim as i64, size as i64), site as i64)
+    trap(
+        &format!(
+            "index {} is out of bounds for dimension {} of size {}",
+            index as i64, dim as i64, size as i64
+        ),
+        site as i64,
+    )
 }
 
 /// `__internal_dark_escape(address)`.
@@ -629,7 +697,13 @@ pub unsafe extern "C" fn native_escape(address: usize) {
 }
 
 /// `__internal_dark_bounds(block, address, bytes, write, site)`.
-pub unsafe extern "C" fn native_bounds(block: usize, address: usize, bytes: usize, write: usize, site: usize) {
+pub unsafe extern "C" fn native_bounds(
+    block: usize,
+    address: usize,
+    bytes: usize,
+    write: usize,
+    site: usize,
+) {
     with_heap::<()>(|h| {
         h.trap_bounds(block, address, bytes, write != 0, site as i64);
     });

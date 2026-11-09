@@ -892,9 +892,15 @@ impl<'a> Writer<'a> {
                 self.write_shaped(ctx, module, "memref", *elem, dims, *attrs)
             }
             // a struct whose fields are named 0, 1, 2…: written as the tuple it is
-            Type::Aggregate { kind: crate::parser::ir::types::AggKind::Struct, fields, repr: crate::parser::ir::types::Repr::C }
-                if !fields.is_empty()
-                    && fields.iter().enumerate().all(|(i, f)| module.get_string(f.name) == i.to_string()) =>
+            Type::Aggregate {
+                kind: crate::parser::ir::types::AggKind::Struct,
+                fields,
+                repr: crate::parser::ir::types::Repr::C,
+            } if !fields.is_empty()
+                && fields
+                    .iter()
+                    .enumerate()
+                    .all(|(i, f)| module.get_string(f.name) == i.to_string()) =>
             {
                 self.output.write_str("tuple<")?;
                 for (i, f) in fields.iter().enumerate() {
@@ -1018,7 +1024,9 @@ impl<'a> Writer<'a> {
             self.output.write_str(", ")?;
             // a layout is written as it is read (`strided<…>`), not as an attribute with `#`
             match ctx.get_attr(attrs) {
-                Some(value @ AttrValue::Dialect { .. }) => self.write_attr_value(ctx, module, value, true)?,
+                Some(value @ AttrValue::Dialect { .. }) => {
+                    self.write_attr_value(ctx, module, value, true)?
+                }
                 _ => self.write_attrs(ctx, module, attrs)?,
             }
         }
@@ -1324,7 +1332,11 @@ impl<'a> Writer<'a> {
             }
             Loc::Unknown => self.output.write_str("unknown"),
             // a front end's tokens: not text the IR can read back
-            Loc::Source { source, first, last } => write!(self.output, "source({source}, {first}, {last})"),
+            Loc::Source {
+                source,
+                first,
+                last,
+            } => write!(self.output, "source({source}, {first}, {last})"),
             Loc::Name(name) => self.write_quoted(module.get_string(*name)),
             Loc::Callsite { callee, caller } => {
                 self.output.write_str("callsite(")?;

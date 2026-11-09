@@ -14,10 +14,16 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use dark_lang_common::{index::Index as _, runtime::{FuncId, Runtime, Tier}};
+use dark_lang_common::{
+    index::Index as _,
+    runtime::{FuncId, Runtime, Tier},
+};
 use dark_lang_dil::parser::ir::mlir::{MlirAttr, ir_attr};
 
-use dark_lang_dil::vm::{ffi::Signature, osr::{OsrEntry, OsrHook, OsrSite, OsrUnit}};
+use dark_lang_dil::vm::{
+    ffi::Signature,
+    osr::{OsrEntry, OsrHook, OsrSite, OsrUnit},
+};
 
 use crate::{build, frontend, jit, orc::OrcJit};
 
@@ -81,7 +87,11 @@ struct OsrJob {
 enum OsrState {
     Pending,
     /// The address, the signature, and (for code made from an instrumented copy) the values to pass, which are not always the ones the VM's own plan names.
-    Ready(usize, Signature, Option<Vec<dark_lang_dil::parser::ir::ids::ValueId>>),
+    Ready(
+        usize,
+        Signature,
+        Option<Vec<dark_lang_dil::parser::ir::ids::ValueId>>,
+    ),
     Failed(String),
 }
 
@@ -102,7 +112,11 @@ pub struct Policy {
 
 impl Default for Policy {
     fn default() -> Self {
-        Policy { threshold: 1000, level: 2, check: false }
+        Policy {
+            threshold: 1000,
+            level: 2,
+            check: false,
+        }
     }
 }
 
@@ -152,12 +166,23 @@ struct Native {
 }
 
 /// The names of the functions `name` calls, directly or not, that are defined in the program and not in `done`; `name` too.
-fn reachable(compiled: &crate::frontend::Compiled, name: &str, done: &std::collections::HashSet<String>) -> std::collections::HashSet<String> {
+fn reachable(
+    compiled: &crate::frontend::Compiled,
+    name: &str,
+    done: &std::collections::HashSet<String>,
+) -> std::collections::HashSet<String> {
     use dark_lang_dil::parser::{ir::attr::AttrValue, passes::to_mlir::visit};
     let module = &compiled.module;
     let functions: HashMap<&str, dark_lang_dil::parser::ir::ids::OpId> = module
         .block_ops(module.module_block())
-        .filter(|&op| module.op(op).sym_name.is_valid() && module.op(op).regions.iter().any(|&r| !module.region(r).blocks.is_empty()))
+        .filter(|&op| {
+            module.op(op).sym_name.is_valid()
+                && module
+                    .op(op)
+                    .regions
+                    .iter()
+                    .any(|&r| !module.region(r).blocks.is_empty())
+        })
         .map(|op| (module.get_ident(module.op(op).sym_name), op))
         .collect();
     let mut seen = std::collections::HashSet::new();
@@ -166,7 +191,9 @@ fn reachable(compiled: &crate::frontend::Compiled, name: &str, done: &std::colle
         if done.contains(&next) || !seen.insert(next.clone()) {
             continue;
         }
-        let Some(&root) = functions.get(next.as_str()) else { continue };
+        let Some(&root) = functions.get(next.as_str()) else {
+            continue;
+        };
         visit(module, root, &mut |op| {
             let op_name = module.get_string(module.op(op).name);
             // a call, or a function used as a value (its address goes to `pthread_create`, say): both need the callee compiled
@@ -182,7 +209,9 @@ fn reachable(compiled: &crate::frontend::Compiled, name: &str, done: &std::colle
                             pending.push(module.get_ident(*callee).to_owned());
                         }
                     }
-                    Some(MlirAttr::Ir(AttrValue::Id(id, _))) => pending.push(module.get_ident(id).to_owned()),
+                    Some(MlirAttr::Ir(AttrValue::Id(id, _))) => {
+                        pending.push(module.get_ident(id).to_owned())
+                    }
                     _ => {}
                 }
             }
@@ -198,21 +227,66 @@ impl Native {
     /// continuation is made from a copy of the VM's module that the `check-accesses` pass has been run on (the VM's own is not changed: it is shared), so the
     /// loop that goes native is as checked as the functions are; the values it takes are then named, as the copy may use more of the function's values than
     /// the VM's plan does.
-    fn compile_osr(&mut self, runtime: &Runtime, job: &OsrJob) -> Result<(usize, Signature, Option<Vec<dark_lang_dil::parser::ir::ids::ValueId>>), String> {
+    fn compile_osr(
+        &mut self,
+        runtime: &Runtime,
+        job: &OsrJob,
+    ) -> Result<
+        (
+            usize,
+            Signature,
+            Option<Vec<dark_lang_dil::parser::ir::ids::ValueId>>,
+        ),
+        String,
+    > {
         let name = format!("{}$osr{}", job.function, job.header);
         let (mut module, sig, inputs) = if self.check {
             let original = job.unit.module();
-            let region = *original.op(job.func).regions.first().ok_or("a function with no body")?;
-            let header = *original.region(region).blocks.get(job.header).ok_or("no such block")?;
+            let region = *original
+                .op(job.func)
+                .regions
+                .first()
+                .ok_or("a function with no body")?;
+            let header = *original
+                .region(region)
+                .blocks
+                .get(job.header)
+                .ok_or("no such block")?;
             let mut copy = original.clone();
             frontend::instrument(job.unit.ctx(), &mut copy)?;
-            let region = *copy.op(job.func).regions.first().ok_or("a function with no body")?;
-            let at = copy.region(region).blocks.iter().position(|b| *b == header).ok_or("the loop header is gone from the checked copy")?;
-            let plan = dark_lang_dil::vm::osr::plan(&copy, job.func, at).ok_or("this loop cannot be continued in native code")?;
-            let (module, sig) = build::build_osr(&self.context, job.unit.ctx(), &copy, job.func, at, &name, true)?;
+            let region = *copy
+                .op(job.func)
+                .regions
+                .first()
+                .ok_or("a function with no body")?;
+            let at = copy
+                .region(region)
+                .blocks
+                .iter()
+                .position(|b| *b == header)
+                .ok_or("the loop header is gone from the checked copy")?;
+            let plan = dark_lang_dil::vm::osr::plan(&copy, job.func, at)
+                .ok_or("this loop cannot be continued in native code")?;
+            let (module, sig) = build::build_osr(
+                &self.context,
+                job.unit.ctx(),
+                &copy,
+                job.func,
+                at,
+                &name,
+                true,
+            )?;
             (module, sig, Some(plan.inputs.clone()))
         } else {
-            let (module, sig) = build::build_osr(&self.context, job.unit.ctx(), job.unit.module(), job.func, job.header, &name, false)?;
+            let (module, sig) = build::build_osr(
+                &self.context,
+                job.unit.ctx(),
+                job.unit.module(),
+                job.func,
+                job.header,
+                &name,
+                false,
+            )?;
             (module, sig, None)
         };
         jit::lower(&self.context, &mut module)?;
@@ -230,7 +304,13 @@ impl Native {
             if let Some(file) = &debug {
                 build::set_source_name(file);
             }
-            let mut module = build::build_functions(&self.context, &self.compiled, Some(runtime), &closure, self.first)?;
+            let mut module = build::build_functions(
+                &self.context,
+                &self.compiled,
+                Some(runtime),
+                &closure,
+                self.first,
+            )?;
             self.first = false;
             jit::lower(&self.context, &mut module)?;
             if debug.is_some() {
@@ -260,7 +340,12 @@ impl Tiering {
     /// [`Tiering::start`] on a JIT that something else shares: the VM's archive loader ([`crate::orc::ArchiveLoader`]) uses the same one, so
     /// native code can call the functions of a static archive the VM loaded (they are the same symbols in the same JIT), and anything else
     /// added to it (more archives, other modules) is visible to the code compiled here.
-    pub fn start_with(runtime: Arc<Runtime>, jit: Option<Arc<OrcJit>>, source: &str, policy: Policy) -> Result<Tiering, String> {
+    pub fn start_with(
+        runtime: Arc<Runtime>,
+        jit: Option<Arc<OrcJit>>,
+        source: &str,
+        policy: Policy,
+    ) -> Result<Tiering, String> {
         // checked native code that is refused an access is stopped from inside, and the call that started it gets the report as its error
         if policy.check {
             crate::guard::install();
@@ -271,7 +356,11 @@ impl Tiering {
         let mut forced = Vec::new();
         for op in probe.module.block_ops(probe.module.module_block()) {
             let data = probe.module.op(op);
-            let defined = probe.module.get_string(data.name) == "func.func" && data.regions.iter().any(|&r| !probe.module.region(r).blocks.is_empty());
+            let defined = probe.module.get_string(data.name) == "func.func"
+                && data
+                    .regions
+                    .iter()
+                    .any(|&r| !probe.module.region(r).blocks.is_empty());
             if !defined {
                 continue;
             }
@@ -289,10 +378,22 @@ impl Tiering {
         let worker = {
             let (runtime, shared) = (runtime.clone(), shared.clone());
             let source = source.to_owned();
-            let names: HashMap<FuncId, String> = functions.iter().map(|(n, id)| (*id, n.clone())).collect();
+            let names: HashMap<FuncId, String> =
+                functions.iter().map(|(n, id)| (*id, n.clone())).collect();
             std::thread::Builder::new()
                 .name("dark-jit".into())
-                .spawn(move || worker(runtime, shared, receiver, jit, source, names, policy.level, policy.check))
+                .spawn(move || {
+                    worker(
+                        runtime,
+                        shared,
+                        receiver,
+                        jit,
+                        source,
+                        names,
+                        policy.level,
+                        policy.check,
+                    )
+                })
                 .map_err(|e| e.to_string())?
         };
         let tiering = Tiering {
@@ -317,13 +418,19 @@ impl Tiering {
     }
 
     pub fn id(&self, name: &str) -> Option<FuncId> {
-        self.functions.iter().find(|(n, _)| n == name).map(|(_, id)| *id)
+        self.functions
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, id)| *id)
     }
 
     /// The VM reports a call of `id`. Returns the entry to run now. The call that reaches the threshold hands the function to the JIT.
     pub fn called(&self, id: FuncId) -> usize {
         // each time the native code was given up, the next try waits for twice as many calls (up to 1024 times the threshold)
-        let wanted = self.policy.threshold.saturating_mul(1 << self.runtime.reverts(id).min(10));
+        let wanted = self
+            .policy
+            .threshold
+            .saturating_mul(1 << self.runtime.reverts(id).min(10));
         if self.runtime.note_call(id) + 1 == wanted {
             self.request(id);
         }
@@ -337,13 +444,18 @@ impl Tiering {
             return false;
         }
         self.requested.lock().expect("not poisoned").remove(&id);
-        self.shared.outcomes.lock().expect("not poisoned").remove(&id);
+        self.shared
+            .outcomes
+            .lock()
+            .expect("not poisoned")
+            .remove(&id);
         true
     }
 
     /// How many entries of a loop header the VM counts before it asks for native code to continue the loop in (default [`OSR_THRESHOLD`]).
     pub fn set_osr_threshold(&self, n: u32) {
-        self.osr_threshold.store(n.max(1), std::sync::atomic::Ordering::Relaxed);
+        self.osr_threshold
+            .store(n.max(1), std::sync::atomic::Ordering::Relaxed);
     }
 
     /// The hook to give the VM (`Vm::set_osr_hook`): a loop that runs hot in the interpreter continues in native code from where it is. The code is
@@ -362,7 +474,13 @@ impl Tiering {
             *self.shared.pending.lock().expect("not poisoned") += 1;
             // as hot as the calls counted so far (a function forced at start has none: it goes first, before what is merely warm)
             let priority = u64::from(self.runtime.calls(id)).max(1);
-            if sender.send(Asked { priority, request: Request::Func(id) }).is_err() {
+            if sender
+                .send(Asked {
+                    priority,
+                    request: Request::Func(id),
+                })
+                .is_err()
+            {
                 self.finish(id, Outcome::Failed("the JIT thread is gone".into()));
             }
         }
@@ -373,7 +491,12 @@ impl Tiering {
     }
 
     pub fn outcome(&self, id: FuncId) -> Option<Outcome> {
-        self.shared.outcomes.lock().expect("not poisoned").get(&id).cloned()
+        self.shared
+            .outcomes
+            .lock()
+            .expect("not poisoned")
+            .get(&id)
+            .cloned()
     }
 
     /// Waits until every request so far is done (a test or a shutdown; the VM never needs to).
@@ -381,8 +504,15 @@ impl Tiering {
         let deadline = Instant::now() + timeout;
         let mut pending = self.shared.pending.lock().expect("not poisoned");
         while *pending > 0 {
-            let Some(left) = deadline.checked_duration_since(Instant::now()) else { return false };
-            pending = self.shared.idle.wait_timeout(pending, left).expect("not poisoned").0;
+            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+                return false;
+            };
+            pending = self
+                .shared
+                .idle
+                .wait_timeout(pending, left)
+                .expect("not poisoned")
+                .0;
         }
         true
     }
@@ -392,14 +522,22 @@ struct TieringOsr(Arc<Tiering>);
 
 impl OsrHook for TieringOsr {
     fn threshold(&self) -> u32 {
-        self.0.osr_threshold.load(std::sync::atomic::Ordering::Relaxed)
+        self.0
+            .osr_threshold
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     fn back_edge(&self, site: &OsrSite<'_>) -> Option<OsrEntry> {
         let key = (site.function.to_owned(), site.header);
         let mut states = self.0.shared.osr.lock().expect("not poisoned");
         match states.get(&key) {
-            Some(OsrState::Ready(address, sig, inputs)) => return Some(OsrEntry { address: *address, sig: sig.clone(), inputs: inputs.clone() }),
+            Some(OsrState::Ready(address, sig, inputs)) => {
+                return Some(OsrEntry {
+                    address: *address,
+                    sig: sig.clone(),
+                    inputs: inputs.clone(),
+                });
+            }
             Some(_) => return None,
             None => {}
         }
@@ -408,10 +546,26 @@ impl OsrHook for TieringOsr {
         let sent = sender.as_ref().is_some_and(|s| {
             *self.0.shared.pending.lock().expect("not poisoned") += 1;
             // a loop is as hot as the trips round it so far, counted like calls
-            let job = Request::Osr(OsrJob { unit: site.unit.clone(), function: site.function.to_owned(), func: site.func, header: site.header });
-            s.send(Asked { priority: u64::from(site.count), request: job }).is_ok()
+            let job = Request::Osr(OsrJob {
+                unit: site.unit.clone(),
+                function: site.function.to_owned(),
+                func: site.func,
+                header: site.header,
+            });
+            s.send(Asked {
+                priority: u64::from(site.count),
+                request: job,
+            })
+            .is_ok()
         });
-        states.insert(key, if sent { OsrState::Pending } else { OsrState::Failed("the JIT thread is gone".into()) });
+        states.insert(
+            key,
+            if sent {
+                OsrState::Pending
+            } else {
+                OsrState::Failed("the JIT thread is gone".into())
+            },
+        );
         None
     }
 }
@@ -420,7 +574,13 @@ impl Tiering {
     /// What became of the request to continue `function` in native code from its loop header number `header`: `Some(Ok(()))` when the code is there,
     /// `Some(Err(why))` when it could not be made (the loop stays in the VM), `None` when none was asked for or it is still being made.
     pub fn osr_outcome(&self, function: &str, header: usize) -> Option<Result<(), String>> {
-        match self.shared.osr.lock().expect("not poisoned").get(&(function.to_owned(), header))? {
+        match self
+            .shared
+            .osr
+            .lock()
+            .expect("not poisoned")
+            .get(&(function.to_owned(), header))?
+        {
             OsrState::Ready(..) => Some(Ok(())),
             OsrState::Failed(why) => Some(Err(why.clone())),
             OsrState::Pending => None,
@@ -429,7 +589,11 @@ impl Tiering {
 }
 
 fn finish(shared: &Shared, id: FuncId, outcome: Outcome) {
-    shared.outcomes.lock().expect("not poisoned").insert(id, outcome);
+    shared
+        .outcomes
+        .lock()
+        .expect("not poisoned")
+        .insert(id, outcome);
     let mut pending = shared.pending.lock().expect("not poisoned");
     *pending = pending.saturating_sub(1);
     shared.idle.notify_all();
@@ -445,7 +609,16 @@ impl Drop for Tiering {
     }
 }
 
-fn worker(runtime: Arc<Runtime>, shared: Arc<Shared>, requests: Receiver<Asked>, jit: Option<Arc<OrcJit>>, source: String, names: HashMap<FuncId, String>, level: u8, check: bool) {
+fn worker(
+    runtime: Arc<Runtime>,
+    shared: Arc<Shared>,
+    requests: Receiver<Asked>,
+    jit: Option<Arc<OrcJit>>,
+    source: String,
+    names: HashMap<FuncId, String>,
+    level: u8,
+    check: bool,
+) {
     // built when the first request arrives; a failure to build fails every request the same way
     let mut native: Option<Result<Native, String>> = None;
     let mut queue = Queue::default();
@@ -460,7 +633,9 @@ fn worker(runtime: Arc<Runtime>, shared: Arc<Shared>, requests: Receiver<Asked>,
         while let Ok(asked) = requests.try_recv() {
             queue.push(asked.priority, asked.request);
         }
-        let Some(request) = queue.pop(&runtime) else { continue };
+        let Some(request) = queue.pop(&runtime) else {
+            continue;
+        };
         let built = native.get_or_insert_with(|| build_native(jit.clone(), &source, level, check));
         let id = match request {
             Request::Func(id) => id,
@@ -484,18 +659,30 @@ fn worker(runtime: Arc<Runtime>, shared: Arc<Shared>, requests: Receiver<Asked>,
             Err(why) => Outcome::Failed(why.clone()),
             Ok(native) => match names.get(&id) {
                 None => Outcome::Failed("not a function of the program".into()),
-                Some(name) => native.compile(&runtime, name).map(|address| {
-                    // patch the entry only if nobody changed it since we looked
-                    let seen = runtime.entry(id);
-                    if runtime.patch_entry(id, seen, address) { Outcome::Native } else { Outcome::Failed("the entry changed while compiling".into()) }
-                }).unwrap_or_else(Outcome::Failed),
+                Some(name) => native
+                    .compile(&runtime, name)
+                    .map(|address| {
+                        // patch the entry only if nobody changed it since we looked
+                        let seen = runtime.entry(id);
+                        if runtime.patch_entry(id, seen, address) {
+                            Outcome::Native
+                        } else {
+                            Outcome::Failed("the entry changed while compiling".into())
+                        }
+                    })
+                    .unwrap_or_else(Outcome::Failed),
             },
         };
         finish(&shared, id, outcome);
     }
 }
 
-fn build_native(jit: Option<Arc<OrcJit>>, source: &str, level: u8, check: bool) -> Result<Native, String> {
+fn build_native(
+    jit: Option<Arc<OrcJit>>,
+    source: &str,
+    level: u8,
+    check: bool,
+) -> Result<Native, String> {
     let compiled = frontend::compile_checked(source, check)?;
     let orc = match jit {
         Some(shared) => shared,
@@ -503,7 +690,15 @@ fn build_native(jit: Option<Arc<OrcJit>>, source: &str, level: u8, check: bool) 
     };
     // soft-float and wide integer routines for code that needs them; an install without the archive just lacks them
     let _ = orc.add_builtins();
-    Ok(Native { orc, compiled, context: jit::context(), done: Default::default(), first: true, level, check })
+    Ok(Native {
+        orc,
+        compiled,
+        context: jit::context(),
+        done: Default::default(),
+        first: true,
+        level,
+        check,
+    })
 }
 
 /// Whether a function runs natively now.
@@ -525,7 +720,9 @@ mod queue_tests {
     #[test]
     fn the_hottest_function_is_compiled_first_and_heat_counts_as_it_is_when_the_turn_comes() {
         let runtime = Runtime::new();
-        let ids: Vec<FuncId> = (0..4).map(|i| runtime.declare_function(&format!("f{i}")).unwrap()).collect();
+        let ids: Vec<FuncId> = (0..4)
+            .map(|i| runtime.declare_function(&format!("f{i}")).unwrap())
+            .collect();
         // f0 asked first and warm; f1 hotter; f2 as hot as f0 but asked later; f3 cold
         for (id, calls) in [(0, 10), (1, 500), (2, 10), (3, 1)] {
             for _ in 0..calls {
@@ -540,8 +737,14 @@ mod queue_tests {
         for _ in 0..1000 {
             runtime.note_call(ids[3]);
         }
-        let order: Vec<u32> = std::iter::from_fn(|| queue.pop(&runtime)).map(id_of).collect();
-        assert_eq!(order, [ids[3].0, ids[1].0, ids[0].0, ids[2].0], "hottest now first, then the older of equals");
+        let order: Vec<u32> = std::iter::from_fn(|| queue.pop(&runtime))
+            .map(id_of)
+            .collect();
+        assert_eq!(
+            order,
+            [ids[3].0, ids[1].0, ids[0].0, ids[2].0],
+            "hottest now first, then the older of equals"
+        );
         assert!(queue.is_empty());
     }
 }

@@ -11,7 +11,12 @@ use crate::parser::{
     },
 };
 
-pub(super) fn attrs(ctx: &Context, module: &Module, op: OpId, attrs: &mut MlirAttrs) -> Result<(), String> {
+pub(super) fn attrs(
+    ctx: &Context,
+    module: &Module,
+    op: OpId,
+    attrs: &mut MlirAttrs,
+) -> Result<(), String> {
     if module.get_string(module.op(op).name) != "affine.for" {
         return Ok(());
     }
@@ -19,8 +24,12 @@ pub(super) fn attrs(ctx: &Context, module: &Module, op: OpId, attrs: &mut MlirAt
     let bound = |attrs: &mut MlirAttrs, key: &str| -> Result<(MlirAttr, i32), String> {
         Ok(match attrs.take(key) {
             Some(value) => {
-                let n = value.as_int(ctx, module).ok_or_else(|| format!("`{key}` is not an integer"))?;
-                let map = store.make_map(0, 0, [store.constant(n)]).map_err(|e| format!("{e:?}"))?;
+                let n = value
+                    .as_int(ctx, module)
+                    .ok_or_else(|| format!("`{key}` is not an integer"))?;
+                let map = store
+                    .make_map(0, 0, [store.constant(n)])
+                    .map_err(|e| format!("{e:?}"))?;
                 (MlirAttr::AffineMap(map), 0)
             }
             None => (MlirAttr::AffineMap(store.identity_map(1)), 1),
@@ -30,6 +39,9 @@ pub(super) fn attrs(ctx: &Context, module: &Module, op: OpId, attrs: &mut MlirAt
     let (upper, upper_operands) = bound(attrs, "upper_bound")?;
     attrs.set("lowerBoundMap", lower);
     attrs.set("upperBoundMap", upper);
-    attrs.set("operandSegmentSizes", MlirAttr::DenseI32(vec![lower_operands, upper_operands, 0]));
+    attrs.set(
+        "operandSegmentSizes",
+        MlirAttr::DenseI32(vec![lower_operands, upper_operands, 0]),
+    );
     Ok(())
 }

@@ -51,8 +51,10 @@ impl Pass for SimplifyCfgPass {
                 .into_iter()
                 .flat_map(|op| module.op(op).regions.iter().copied().collect::<Vec<_>>())
                 .filter(|&r| {
-                    matches!(module.region(r).kind, RegionKind::SsaCfg | RegionKind::Callable)
-                        && module.region(r).blocks.len() > 0
+                    matches!(
+                        module.region(r).kind,
+                        RegionKind::SsaCfg | RegionKind::Callable
+                    ) && module.region(r).blocks.len() > 0
                 })
                 .collect()
         };
@@ -95,7 +97,11 @@ fn name(module: &Module, op: OpId) -> &str {
 }
 
 fn args_of(module: &Module, op: OpId, succ: usize) -> Vec<ValueId> {
-    module.op(op).successors[succ].args.iter().map(|u| u.value).collect()
+    module.op(op).successors[succ]
+        .args
+        .iter()
+        .map(|u| u.value)
+        .collect()
 }
 
 /// The branches to each block: the op and which of its successors.
@@ -131,7 +137,10 @@ fn fold_branches(ed: &mut Editor<'_>, ctx: &Context, region: RegionId) -> bool {
             Some(true) => Some(0),
             Some(false) => Some(1),
             None => {
-                let (a, c) = (&module.op(tail).successors[0], &module.op(tail).successors[1]);
+                let (a, c) = (
+                    &module.op(tail).successors[0],
+                    &module.op(tail).successors[1],
+                );
                 let same = a.block == c.block
                     && a.args.len() == c.args.len()
                     && a.args.iter().zip(&c.args).all(|(x, y)| x.value == y.value);
@@ -139,8 +148,19 @@ fn fold_branches(ed: &mut Editor<'_>, ctx: &Context, region: RegionId) -> bool {
             }
         };
         let Some(which) = taken else { continue };
-        let (target, args) = (module.op(tail).successors[which].block, args_of(module, tail, which));
-        ed.create_op_at(ctx, Place::Before(tail), "cf.br", &[], &[], &[], &[(target, &args)]);
+        let (target, args) = (
+            module.op(tail).successors[which].block,
+            args_of(module, tail, which),
+        );
+        ed.create_op_at(
+            ctx,
+            Place::Before(tail),
+            "cf.br",
+            &[],
+            &[],
+            &[],
+            &[(target, &args)],
+        );
         ed.erase_op(tail);
         did = true;
     }
@@ -150,7 +170,9 @@ fn fold_branches(ed: &mut Editor<'_>, ctx: &Context, region: RegionId) -> bool {
 /// Erases the blocks that cannot be reached from the first one.
 fn remove_unreachable(ed: &mut Editor<'_>, region: RegionId) -> bool {
     let blocks: Vec<BlockId> = ed.module().region(region).blocks.to_vec();
-    let Some(&entry) = blocks.first() else { return false };
+    let Some(&entry) = blocks.first() else {
+        return false;
+    };
     let mut seen: AHashSet<BlockId> = AHashSet::new();
     let mut work = vec![entry];
     while let Some(b) = work.pop() {
@@ -162,7 +184,11 @@ fn remove_unreachable(ed: &mut Editor<'_>, region: RegionId) -> bool {
             work.extend(ed.module().op(tail).successors.iter().map(|s| s.block));
         }
     }
-    let dead: Vec<BlockId> = blocks.iter().copied().filter(|b| !seen.contains(b)).collect();
+    let dead: Vec<BlockId> = blocks
+        .iter()
+        .copied()
+        .filter(|b| !seen.contains(b))
+        .collect();
     if dead.is_empty() {
         return false;
     }
@@ -179,7 +205,12 @@ fn remove_unreachable(ed: &mut Editor<'_>, region: RegionId) -> bool {
         for &b in &dead {
             let ops: Vec<OpId> = ed.module().block_ops(b).collect();
             for op in ops.into_iter().rev() {
-                let unused = ed.module().op(op).results.iter().all(|(r, _)| !ed.uses().has_uses(*r));
+                let unused = ed
+                    .module()
+                    .op(op)
+                    .results
+                    .iter()
+                    .all(|(r, _)| !ed.uses().has_uses(*r));
                 if unused {
                     ed.erase_op(op);
                     erased = true;
@@ -193,7 +224,12 @@ fn remove_unreachable(ed: &mut Editor<'_>, region: RegionId) -> bool {
     let mut did = false;
     for b in dead {
         let empty = !ed.module().block(b).head.is_valid();
-        let args_free = ed.module().block(b).args.iter().all(|a| !ed.uses().has_uses(*a));
+        let args_free = ed
+            .module()
+            .block(b)
+            .args
+            .iter()
+            .all(|a| !ed.uses().has_uses(*a));
         if empty && args_free {
             ed.erase_block(b);
             did = true;
@@ -209,10 +245,17 @@ fn skip_forwarding(ed: &mut Editor<'_>, region: RegionId) -> bool {
     for &b in blocks.iter().skip(1) {
         let module = ed.module();
         let (head, tail) = (module.block(b).head, module.block(b).tail);
-        if !head.is_valid() || head != tail || name(module, head) != "cf.br" || !module.block(b).args.is_empty() {
+        if !head.is_valid()
+            || head != tail
+            || name(module, head) != "cf.br"
+            || !module.block(b).args.is_empty()
+        {
             continue;
         }
-        let (next, args) = (module.op(head).successors[0].block, args_of(module, head, 0));
+        let (next, args) = (
+            module.op(head).successors[0].block,
+            args_of(module, head, 0),
+        );
         if next == b {
             continue;
         }
@@ -234,7 +277,9 @@ fn merge_chains(ed: &mut Editor<'_>, region: RegionId) -> bool {
     for &b in blocks.iter().skip(1) {
         let into = predecessors(ed.module(), region);
         let edges = into.get(&b).cloned().unwrap_or_default();
-        let [(branch, 0)] = edges.as_slice() else { continue };
+        let [(branch, 0)] = edges.as_slice() else {
+            continue;
+        };
         let branch = *branch;
         let module = ed.module();
         let from = module.op(branch).parent;
@@ -276,7 +321,11 @@ mod tests {
 
     fn after(src: &str, passes: &str) -> String {
         let mut c = run(src);
-        assert!(!c.has_error, "the source itself converts: {}", c.diagnostics);
+        assert!(
+            !c.has_error,
+            "the source itself converts: {}",
+            c.diagnostics
+        );
         let capture = StringConsumer::new();
         let consumer: Arc<dyn Consumer> = capture.clone();
         let codes = dark_lang_diagnostics::code_registry();
@@ -285,9 +334,13 @@ mod tests {
         let pipeline = Pipeline::parse(passes, &registry).expect("a known pipeline");
         let mut manager = PassManager::new();
         manager.set_pipeline(pipeline).keep_going(true);
-        let ok = manager.run(&c.ctx, &mut c.module, &consumer, &codes).is_ok();
+        let ok = manager
+            .run(&c.ctx, &mut c.module, &consumer, &codes)
+            .is_ok();
         let mut text = String::new();
-        crate::parser::ir::dumper::Writer::new(&mut text).write_module(&c.ctx, &c.module).expect("prints");
+        crate::parser::ir::dumper::Writer::new(&mut text)
+            .write_module(&c.ctx, &c.module)
+            .expect("prints");
         assert!(ok, "{}\n{text}", capture.take());
         text
     }
@@ -300,7 +353,12 @@ mod tests {
             %a = arith.addi %x, %z : i32\n %b = arith.muli %i, %o : index\n %c = arith.addi %zi, %b : index\n %d = arith.muli %a, %z : i32\n %e = arith.shli %c, %zi : index\n func.return %e : index\n}";
         let text = after(src, "simplify, verify-structure, verify-types");
         // x + 0, i * 1, 0 + i, (x*0 is 0, unused), i << 0: all gone
-        assert!(!text.contains("arith.addi") && !text.contains("arith.muli") && !text.contains("arith.shli"), "{text}");
+        assert!(
+            !text.contains("arith.addi")
+                && !text.contains("arith.muli")
+                && !text.contains("arith.shli"),
+            "{text}"
+        );
         assert!(text.contains("func.return %i : index"), "{text}");
     }
 
@@ -308,7 +366,10 @@ mod tests {
     fn a_chain_of_blocks_is_one_block() {
         let src = "func.func @f(%x: i32) -> i32 {\n cf.br ^a(%x : i32)\n^a(%y: i32):\n %z = arith.addi %y, %y : i32\n cf.br ^b(%z : i32)\n^b(%w: i32):\n func.return %w : i32\n}";
         let text = after(src, CHECKED);
-        assert!(!text.contains("cf.br") && !text.contains("^a") && !text.contains("^b"), "{text}");
+        assert!(
+            !text.contains("cf.br") && !text.contains("^a") && !text.contains("^b"),
+            "{text}"
+        );
         assert!(text.contains("arith.addi %x, %x"), "{text}");
     }
 
@@ -316,7 +377,10 @@ mod tests {
     fn a_constant_condition_takes_one_way_and_the_other_block_goes() {
         let src = "func.func @f(%x: i32) -> i32 {\n %t = arith.constant true\n cf.cond_br %t, ^yes, ^no\n^yes:\n func.return %x : i32\n^no:\n %z = arith.addi %x, %x : i32\n func.return %z : i32\n}";
         let text = after(src, CHECKED);
-        assert!(!text.contains("cond_br") && !text.contains("^no") && !text.contains("arith.addi"), "{text}");
+        assert!(
+            !text.contains("cond_br") && !text.contains("^no") && !text.contains("arith.addi"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -332,14 +396,20 @@ mod tests {
         let src = "func.func @f(%n: i32) -> i32 {\n %z = arith.constant 0 : i32\n cf.br ^head(%z : i32)\n^head(%i: i32):\n %go = arith.cmpi slt, %i, %n : i32\n cf.cond_br %go, ^body, ^done\n^body:\n %one = arith.constant 1 : i32\n %next = arith.addi %i, %one : i32\n cf.br ^head(%next : i32)\n^done:\n func.return %i : i32\n}";
         let text = after(src, CHECKED);
         // the entry is merged into nothing and the header keeps its two ways in
-        assert!(text.contains("^head") && text.matches("cf.cond_br").count() == 1, "{text}");
+        assert!(
+            text.contains("^head") && text.matches("cf.cond_br").count() == 1,
+            "{text}"
+        );
     }
 
     #[test]
     fn a_block_nothing_leads_to_goes_with_what_it_holds() {
         let src = "func.func @f(%x: i32) -> i32 {\n func.return %x : i32\n^dead(%y: i32):\n %z = arith.addi %y, %y : i32\n cf.br ^dead(%z : i32)\n}";
         let text = after(src, CHECKED);
-        assert!(!text.contains("^dead") && !text.contains("arith.addi"), "{text}");
+        assert!(
+            !text.contains("^dead") && !text.contains("arith.addi"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -348,6 +418,9 @@ mod tests {
             func.func @main(%a: i32) -> i32 {\n %b = func.call @leaf(%a) : (i32) -> i32\n func.return %b : i32\n}";
         let text = after(src, "inline, simplify-cfg, verify-structure, verify-types");
         let main = &text[text.find("@main").unwrap()..];
-        assert!(!main.contains("cf.br") && !main.contains("func.call"), "{text}");
+        assert!(
+            !main.contains("cf.br") && !main.contains("func.call"),
+            "{text}"
+        );
     }
 }

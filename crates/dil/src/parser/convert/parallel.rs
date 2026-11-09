@@ -365,16 +365,28 @@ pub(crate) fn convert_parallel(
     let mut expected = mark.ops;
     for g in done {
         // the ids the groups were moved to are where they land
-        expected = Marks { ops: expected, ..mark }.aligned().ops;
+        expected = Marks {
+            ops: expected,
+            ..mark
+        }
+        .aligned()
+        .ops;
         assert_eq!(expected, g.fragment.expected_base().ops);
         expected += g.fragment.counts().ops;
         {
             let (base, n) = (g.fragment.expected_base(), g.fragment.counts());
             let slots = dark_lang_adt::arena::Arena::<u8>::SEGMENT_SLOTS as u32;
-            let run = |base: u32, n: u32| -> Vec<u32> { (base / slots..(base + n).div_ceil(slots)).collect() };
+            let run = |base: u32, n: u32| -> Vec<u32> {
+                (base / slots..(base + n).div_ceil(slots)).collect()
+            };
             units.push(crate::parser::ir::shard::Unit {
                 funcs: g.fragment.ops_in(top),
-                segs: [run(base.ops, n.ops), run(base.regions, n.regions), run(base.blocks, n.blocks), run(base.values, n.values)],
+                segs: [
+                    run(base.ops, n.ops),
+                    run(base.regions, n.regions),
+                    run(base.blocks, n.blocks),
+                    run(base.values, n.values),
+                ],
                 weight: n.ops as usize,
             });
         }
@@ -386,7 +398,10 @@ pub(crate) fn convert_parallel(
         }
     }
     master.module.absorb_all(fragments);
-    let hints = crate::parser::ir::shard::ShardHints { versions: master.module.arena_versions(), units };
+    let hints = crate::parser::ir::shard::ShardHints {
+        versions: master.module.arena_versions(),
+        units,
+    };
     master.resolve_symbols();
     master.finish_dialects();
     // good if resolving and finishing made no slot

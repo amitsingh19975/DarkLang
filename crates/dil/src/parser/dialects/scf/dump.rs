@@ -32,7 +32,9 @@ pub(super) fn dump(
         "scf.forall" => forall(w, ctx, module, op),
         "scf.reduce" => reduce(w, ctx, module, op),
         "scf.forall.in_parallel" => in_parallel(w, ctx, module, op),
-        "scf.yield" | "scf.reduce.return" if op.results.is_empty() => Some(yield_op(w, ctx, module, op, module.get_string(op.name), 0)),
+        "scf.yield" | "scf.reduce.return" if op.results.is_empty() => {
+            Some(yield_op(w, ctx, module, op, module.get_string(op.name), 0))
+        }
         "scf.condition" if op.results.is_empty() && !op.operands.is_empty() => {
             Some(yield_op(w, ctx, module, op, "scf.condition", 1))
         }
@@ -171,7 +173,12 @@ fn yield_op(
     Ok(())
 }
 
-fn execute_region(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) -> Option<fmt::Result> {
+fn execute_region(
+    w: &mut Writer<'_>,
+    ctx: &Context,
+    module: &Module,
+    op: &Op,
+) -> Option<fmt::Result> {
     if op.regions.len() != 1 || !op.operands.is_empty() {
         return None;
     }
@@ -186,7 +193,12 @@ fn execute_region(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) -
     })())
 }
 
-fn index_switch(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) -> Option<fmt::Result> {
+fn index_switch(
+    w: &mut Writer<'_>,
+    ctx: &Context,
+    module: &Module,
+    op: &Op,
+) -> Option<fmt::Result> {
     use crate::parser::ir::attr::AttrValue;
     let cases = crate::parser::dialects::shaped::list_attr(ctx, module, op, "cases")?;
     if op.regions.len() != cases.len() + 1 || op.operands.len() != 1 {
@@ -201,7 +213,11 @@ fn index_switch(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) -> 
         for (case, region) in cases.iter().zip(&op.regions) {
             w.write_str(" case ")?;
             if let AttrValue::Int(id, _) = case {
-                w.write_str(&module.get_int(*id).map_or("?".to_owned(), |n| n.to_string()))?;
+                w.write_str(
+                    &module
+                        .get_int(*id)
+                        .map_or("?".to_owned(), |n| n.to_string()),
+                )?;
             }
             w.write_str(" ")?;
             w.write_region_body(ctx, module, *region, false, YIELD)?;
@@ -224,7 +240,11 @@ fn tuple(w: &mut Writer<'_>, module: &Module, op: &Op, from: usize, n: usize) ->
     w.write_str(")")
 }
 
-fn induction_variables(w: &mut Writer<'_>, module: &Module, args: &[crate::parser::ir::ids::ValueId]) -> fmt::Result {
+fn induction_variables(
+    w: &mut Writer<'_>,
+    module: &Module,
+    args: &[crate::parser::ir::ids::ValueId],
+) -> fmt::Result {
     w.write_str("(")?;
     for (i, arg) in args.iter().enumerate() {
         if i != 0 {
@@ -297,7 +317,13 @@ fn forall(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) -> Option
             arrow(w, ctx, module, &result_tys(module, op))?;
         }
         w.write_str(" ")?;
-        w.write_region_body(ctx, module, op.regions[0], false, if shared == 0 { YIELD } else { None })?;
+        w.write_region_body(
+            ctx,
+            module,
+            op.regions[0],
+            false,
+            if shared == 0 { YIELD } else { None },
+        )?;
         w.write_extra_attrs(ctx, module, op.attrs, &[], " attributes ")
     })())
 }

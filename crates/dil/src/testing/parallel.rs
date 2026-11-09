@@ -349,13 +349,17 @@ mod convert {
     fn graph(m: &Module) -> Vec<String> {
         use std::collections::HashMap;
         let ranks = |ids: Vec<u32>| -> HashMap<u32, u32> {
-            ids.into_iter().enumerate().map(|(rank, id)| (id, rank as u32)).collect()
+            ids.into_iter()
+                .enumerate()
+                .map(|(rank, id)| (id, rank as u32))
+                .collect()
         };
         let ops = ranks(m.ops.iter().map(|(id, _)| id.index()).collect());
         let regions = ranks(m.regions.iter().map(|(id, _)| id.index()).collect());
         let blocks = ranks(m.blocks.iter().map(|(id, _)| id.index()).collect());
         let values = ranks(m.values.iter().map(|(id, _)| id.index()).collect());
-        let at = |ranks: &HashMap<u32, u32>, index: u32| ranks.get(&index).copied().unwrap_or(u32::MAX);
+        let at =
+            |ranks: &HashMap<u32, u32>, index: u32| ranks.get(&index).copied().unwrap_or(u32::MAX);
         let op = |id: crate::parser::ir::ids::OpId| at(&ops, id.index());
         let region = |id: crate::parser::ir::ids::RegionId| at(&regions, id.index());
         let block = |id: crate::parser::ir::ids::BlockId| at(&blocks, id.index());
@@ -406,8 +410,10 @@ mod convert {
                 "value {} {:?} name={:?}",
                 value(id),
                 match v.def {
-                    crate::parser::ir::value::ValueDef::OpResult { op: o } => format!("OpResult({})", op(o)),
-                    crate::parser::ir::value::ValueDef::BlockArg { block: b, index } => format!("BlockArg({}, {index})", block(b)),
+                    crate::parser::ir::value::ValueDef::OpResult { op: o } =>
+                        format!("OpResult({})", op(o)),
+                    crate::parser::ir::value::ValueDef::BlockArg { block: b, index } =>
+                        format!("BlockArg({}, {index})", block(b)),
                     other => format!("{other:?}"),
                 },
                 v.name.is_valid().then(|| m.get_ident(v.name))
@@ -484,8 +490,15 @@ mod convert {
         assert!(m.shard_hints.is_some(), "conversion in groups leaves hints");
         let hinted = split_names(&mut m);
         assert!(hinted.len() >= 2);
-        assert_eq!(hinted.iter().map(Vec::len).sum::<usize>(), 80, "every function is in a shard");
-        assert!(m.shard_hints.is_some(), "joining leaves hints for the next split");
+        assert_eq!(
+            hinted.iter().map(Vec::len).sum::<usize>(),
+            80,
+            "every function is in a shard"
+        );
+        assert!(
+            m.shard_hints.is_some(),
+            "joining leaves hints for the next split"
+        );
 
         // the same shards as the ones found by looking at every function
         m.shard_hints = None;
@@ -494,7 +507,10 @@ mod convert {
         // a slot made since makes the hints stale, and the split looks again
         let name = m.intern_string("test.new");
         m.add_op(Op::new(name));
-        assert_ne!(m.shard_hints.as_ref().map(|h| h.versions), Some(m.arena_versions()));
+        assert_ne!(
+            m.shard_hints.as_ref().map(|h| h.versions),
+            Some(m.arena_versions())
+        );
         assert_eq!(split_names(&mut m), hinted);
     }
 
@@ -1072,19 +1088,40 @@ mod lexer {
 #[test]
 fn the_items_are_cut_the_same_by_several_threads() {
     use crate::parser::cst::parallel::{split_parallel, split_sequential};
-    let nested = format!("module @m {{\n{}}}\nfunc.func @after() {{\n func.return\n}}\n", functions(40));
+    let nested = format!(
+        "module @m {{\n{}}}\nfunc.func @after() {{\n func.return\n}}\n",
+        functions(40)
+    );
     let one_line = "func.func @a() { func.return }  func.func @b() { func.return }\nfunc.func @c() {\n func.return\n}\n".to_string();
     let mut comments = functions(10);
     comments.push_str("// a comment\n\n   \nfunc.func @last() {\n func.return\n}\n");
-    for src in [functions(1), functions(7), functions(500), nested, one_line, comments] {
+    for src in [
+        functions(1),
+        functions(7),
+        functions(500),
+        nested,
+        one_line,
+        comments,
+    ] {
         let (buf, ..) = lexed(&src);
         let end = buf.size() as i32 - 1;
-        assert_eq!(split_parallel(&buf, 1, end), split_sequential(&buf, 1, end), "{src}");
+        assert_eq!(
+            split_parallel(&buf, 1, end),
+            split_sequential(&buf, 1, end),
+            "{src}"
+        );
     }
     // brackets that do not pair up give nothing from either
-    for src in ["func.func @a() {\n func.return\n", "}\nfunc.func @a() {\n}\n"] {
+    for src in [
+        "func.func @a() {\n func.return\n",
+        "}\nfunc.func @a() {\n}\n",
+    ] {
         let (buf, ..) = lexed(src);
         let end = buf.size() as i32 - 1;
-        assert_eq!(split_parallel(&buf, 1, end).is_none(), split_sequential(&buf, 1, end).is_none(), "{src}");
+        assert_eq!(
+            split_parallel(&buf, 1, end).is_none(),
+            split_sequential(&buf, 1, end).is_none(),
+            "{src}"
+        );
     }
 }

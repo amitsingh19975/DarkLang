@@ -34,39 +34,63 @@ use crate::parser::{
 
 /// Forwards a field through the `struct.make` and `struct.insert` that made the struct.
 pub fn add_patterns(patterns: &mut PatternSet) {
-    patterns.on("struct.extract").named("extract-of-make").run(|rw, op| {
-        let [s] = rw.operands::<1>(op)?;
-        let make = rw.m().defined_by(s, "struct.make")?;
-        let name = field_of(rw, op)?;
-        let at = rw.ctx().get_type(rw.module().value(s).ty)?.field_index(rw.module(), &name)?;
-        let value = rw.m().operand(make, at)?;
-        rw.replace(op, &[value])
-    });
+    patterns
+        .on("struct.extract")
+        .named("extract-of-make")
+        .run(|rw, op| {
+            let [s] = rw.operands::<1>(op)?;
+            let make = rw.m().defined_by(s, "struct.make")?;
+            let name = field_of(rw, op)?;
+            let at = rw
+                .ctx()
+                .get_type(rw.module().value(s).ty)?
+                .field_index(rw.module(), &name)?;
+            let value = rw.m().operand(make, at)?;
+            rw.replace(op, &[value])
+        });
     // every field of what was just made
-    patterns.on("struct.unpack").named("unpack-of-make").run(|rw, op| {
-        let [s] = rw.operands::<1>(op)?;
-        let made = rw.m().defined_by(s, "struct.make")?;
-        let values: Vec<ValueId> = rw.module().op(made).operands.iter().map(|u| u.value).collect();
-        if values.len() != rw.results(op).len() {
-            return None;
-        }
-        rw.replace(op, &values)
-    });
-    patterns.on("struct.extract").named("extract-of-insert").run(|rw, op| {
-        let [t] = rw.operands::<1>(op)?;
-        let insert = rw.m().defined_by(t, "struct.insert")?;
-        let [value, s] = rw.operands::<2>(insert)?;
-        if field_of(rw, insert)? == field_of(rw, op)? {
-            return rw.replace(op, &[value]);
-        }
-        // another field: read it from before the insert
-        let attr = rw.m().attr(op, "field")?.clone();
-        let attr = rw.ctx().intern_attr(attr);
-        let ty = rw.module().value(rw.results(op)[0]).ty;
-        let made = rw.create_before(op, OpSpec::new("struct.extract").operand(s).result(ty).attr("field", attr));
-        let read = rw.results(made)[0];
-        rw.replace(op, &[read])
-    });
+    patterns
+        .on("struct.unpack")
+        .named("unpack-of-make")
+        .run(|rw, op| {
+            let [s] = rw.operands::<1>(op)?;
+            let made = rw.m().defined_by(s, "struct.make")?;
+            let values: Vec<ValueId> = rw
+                .module()
+                .op(made)
+                .operands
+                .iter()
+                .map(|u| u.value)
+                .collect();
+            if values.len() != rw.results(op).len() {
+                return None;
+            }
+            rw.replace(op, &values)
+        });
+    patterns
+        .on("struct.extract")
+        .named("extract-of-insert")
+        .run(|rw, op| {
+            let [t] = rw.operands::<1>(op)?;
+            let insert = rw.m().defined_by(t, "struct.insert")?;
+            let [value, s] = rw.operands::<2>(insert)?;
+            if field_of(rw, insert)? == field_of(rw, op)? {
+                return rw.replace(op, &[value]);
+            }
+            // another field: read it from before the insert
+            let attr = rw.m().attr(op, "field")?.clone();
+            let attr = rw.ctx().intern_attr(attr);
+            let ty = rw.module().value(rw.results(op)[0]).ty;
+            let made = rw.create_before(
+                op,
+                OpSpec::new("struct.extract")
+                    .operand(s)
+                    .result(ty)
+                    .attr("field", attr),
+            );
+            let read = rw.results(made)[0];
+            rw.replace(op, &[read])
+        });
 }
 
 /// The field a `struct.extract` or `struct.insert` names.
@@ -97,7 +121,10 @@ impl Pass for SroaPass {
         // most programs pass no struct between blocks: look before making an editor
         let (module, ctx) = (cx.module(), cx.ctx());
         let regions = regions_under(module, target);
-        if !regions.iter().any(|&r| !candidates(module, ctx, r).is_empty()) {
+        if !regions
+            .iter()
+            .any(|&r| !candidates(module, ctx, r).is_empty())
+        {
             return Ok(());
         }
         let ctx = cx.ctx_shared();
@@ -108,7 +135,9 @@ impl Pass for SroaPass {
             loop {
                 let found = candidates(editor.module(), ctx, region)
                     .into_iter()
-                    .find_map(|(block, index)| plan(editor.module(), ctx, editor.uses(), block, index));
+                    .find_map(|(block, index)| {
+                        plan(editor.module(), ctx, editor.uses(), block, index)
+                    });
                 let Some(plan) = found else { break };
                 apply(&mut editor, ctx, plan);
                 split += 1;
@@ -123,7 +152,12 @@ fn regions_under(module: &Module, target: OpId) -> Vec<RegionId> {
     ops_under(module, target)
         .into_iter()
         .flat_map(|op| module.op(op).regions.iter().copied().collect::<Vec<_>>())
-        .filter(|&r| matches!(module.region(r).kind, RegionKind::SsaCfg | RegionKind::Callable))
+        .filter(|&r| {
+            matches!(
+                module.region(r).kind,
+                RegionKind::SsaCfg | RegionKind::Callable
+            )
+        })
         .collect()
 }
 
@@ -132,7 +166,13 @@ fn candidates(module: &Module, ctx: &Context, region: RegionId) -> Vec<(BlockId,
     let mut out = Vec::new();
     for &block in module.region(region).blocks.iter().skip(1) {
         for (i, &arg) in module.block(block).args.iter().enumerate() {
-            if matches!(ctx.get_type(module.value(arg).ty), Some(Type::Aggregate { kind: AggKind::Struct, .. })) {
+            if matches!(
+                ctx.get_type(module.value(arg).ty),
+                Some(Type::Aggregate {
+                    kind: AggKind::Struct,
+                    ..
+                })
+            ) {
                 out.push((block, i));
             }
         }
@@ -154,33 +194,55 @@ struct Plan {
 
 /// How to split argument `index` of `block`, when every use is an extract (or the argument handed
 /// to the block again, by a branch that loops).
-fn plan(module: &Module, ctx: &Context, uses: &UseIndex, block: BlockId, index: usize) -> Option<Plan> {
+fn plan(
+    module: &Module,
+    ctx: &Context,
+    uses: &UseIndex,
+    block: BlockId,
+    index: usize,
+) -> Option<Plan> {
     let arg = module.block(block).args[index];
-    let Some(Type::Aggregate { fields: declared, .. }) = ctx.get_type(module.value(arg).ty) else { return None };
+    let Some(Type::Aggregate {
+        fields: declared, ..
+    }) = ctx.get_type(module.value(arg).ty)
+    else {
+        return None;
+    };
     let mut extracts = Vec::new();
     let mut fields: Vec<(String, TypeId)> = Vec::new();
     for site in uses.uses_of(arg) {
         match site.slot {
-            UseSlot::Operand(0) if module.get_string(module.op(site.op).name) == "struct.extract" => {
-                let AttrValue::Str(name, _) = ctx.get_attr(module.op(site.op).attrs).and_then(|a| match a {
-                    AttrValue::Dict(items, _) => {
-                        let key = module.attr_key("field");
-                        items.iter().find(|(k, _)| *k == key).and_then(|(_, v)| ctx.get_attr(*v))
-                    }
-                    _ => None,
-                })?
+            UseSlot::Operand(0)
+                if module.get_string(module.op(site.op).name) == "struct.extract" =>
+            {
+                let AttrValue::Str(name, _) =
+                    ctx.get_attr(module.op(site.op).attrs)
+                        .and_then(|a| match a {
+                            AttrValue::Dict(items, _) => {
+                                let key = module.attr_key("field");
+                                items
+                                    .iter()
+                                    .find(|(k, _)| *k == key)
+                                    .and_then(|(_, v)| ctx.get_attr(*v))
+                            }
+                            _ => None,
+                        })?
                 else {
                     return None;
                 };
                 let name = module.get_string(*name).to_owned();
                 if !fields.iter().any(|(n, _)| *n == name) {
-                    let field = declared.iter().find(|f| module.get_string(f.name) == name)?;
+                    let field = declared
+                        .iter()
+                        .find(|f| module.get_string(f.name) == name)?;
                     fields.push((name, field.ty));
                 }
                 extracts.push(site.op);
             }
             // handed back to this block by a branch that loops: it passes the fields instead
-            UseSlot::Successor { succ, arg: at } if module.op(site.op).successors[succ as usize].block == block && at as usize == index => {}
+            UseSlot::Successor { succ, arg: at }
+                if module.op(site.op).successors[succ as usize].block == block
+                    && at as usize == index => {}
             _ => return None,
         }
     }
@@ -201,11 +263,25 @@ fn plan(module: &Module, ctx: &Context, uses: &UseIndex, block: BlockId, index: 
     if branches.is_empty() {
         return None;
     }
-    Some(Plan { block, index, arg, extracts, fields, branches })
+    Some(Plan {
+        block,
+        index,
+        arg,
+        extracts,
+        fields,
+        branches,
+    })
 }
 
 fn apply(editor: &mut crate::parser::pass::Editor<'_>, ctx: &Context, plan: Plan) {
-    let Plan { block, index, arg, extracts, fields, branches } = plan;
+    let Plan {
+        block,
+        index,
+        arg,
+        extracts,
+        fields,
+        branches,
+    } = plan;
     let attrs: Vec<AttrId> = fields
         .iter()
         .map(|(name, _)| {
@@ -213,14 +289,24 @@ fn apply(editor: &mut crate::parser::pass::Editor<'_>, ctx: &Context, plan: Plan
             ctx.intern_attr(AttrValue::Str(id, TokenSpanIndex::INVALID))
         })
         .collect();
-    let new_args: Vec<ValueId> = fields.iter().map(|(_, ty)| editor.add_block_arg(block, *ty)).collect();
+    let new_args: Vec<ValueId> = fields
+        .iter()
+        .map(|(_, ty)| editor.add_block_arg(block, *ty))
+        .collect();
     for &(branch, succ) in &branches {
         let incoming = editor.module().op(branch).successors[succ].args[index].value;
         for (k, (_, ty)) in fields.iter().enumerate() {
             let value = if incoming == arg {
                 new_args[k]
             } else {
-                let made = editor.create_op_before(ctx, branch, "struct.extract", &[incoming], &[*ty], &[("field", attrs[k])]);
+                let made = editor.create_op_before(
+                    ctx,
+                    branch,
+                    "struct.extract",
+                    &[incoming],
+                    &[*ty],
+                    &[("field", attrs[k])],
+                );
                 editor.module().op(made).results[0].0
             };
             editor.append_successor_arg(branch, succ, value);
@@ -231,14 +317,21 @@ fn apply(editor: &mut crate::parser::pass::Editor<'_>, ctx: &Context, plan: Plan
         let name = match ctx.get_attr(editor.module().op(extract).attrs) {
             Some(AttrValue::Dict(items, _)) => {
                 let key = editor.module().attr_key("field");
-                items.iter().find(|(k, _)| *k == key).and_then(|(_, v)| ctx.get_attr(*v)).and_then(|a| match a {
-                    AttrValue::Str(id, _) => Some(editor.module().get_string(*id).to_owned()),
-                    _ => None,
-                })
+                items
+                    .iter()
+                    .find(|(k, _)| *k == key)
+                    .and_then(|(_, v)| ctx.get_attr(*v))
+                    .and_then(|a| match a {
+                        AttrValue::Str(id, _) => Some(editor.module().get_string(*id).to_owned()),
+                        _ => None,
+                    })
             }
             _ => None,
         };
-        let k = fields.iter().position(|(n, _)| Some(n) == name.as_ref()).expect("planned from this extract");
+        let k = fields
+            .iter()
+            .position(|(n, _)| Some(n) == name.as_ref())
+            .expect("planned from this extract");
         editor.replace_all_uses(result, new_args[k]);
         editor.erase_op(extract);
     }
@@ -263,7 +356,11 @@ mod tests {
 
     fn after(src: &str, passes: &str) -> String {
         let mut c = run(src);
-        assert!(!c.has_error, "the source itself converts: {}", c.diagnostics);
+        assert!(
+            !c.has_error,
+            "the source itself converts: {}",
+            c.diagnostics
+        );
         let capture = StringConsumer::new();
         let consumer: Arc<dyn Consumer> = capture.clone();
         let codes = dark_lang_diagnostics::code_registry();
@@ -272,18 +369,24 @@ mod tests {
         let pipeline = Pipeline::parse(passes, &registry).expect("a known pipeline");
         let mut manager = PassManager::new();
         manager.set_pipeline(pipeline).keep_going(true);
-        let ok = manager.run(&c.ctx, &mut c.module, &consumer, &codes).is_ok();
+        let ok = manager
+            .run(&c.ctx, &mut c.module, &consumer, &codes)
+            .is_ok();
         let mut text = String::new();
-        crate::parser::ir::dumper::Writer::new(&mut text).write_module(&c.ctx, &c.module).expect("prints");
+        crate::parser::ir::dumper::Writer::new(&mut text)
+            .write_module(&c.ctx, &c.module)
+            .expect("prints");
         assert!(ok, "{}\n{text}", capture.take());
         text
     }
 
     #[test]
     fn a_field_is_forwarded_through_make_and_insert() {
-        let src = format!("func.func @f(%x: i32, %y: i32, %z: i32) -> i32 {{\n %s = struct.make %x, %y : {S}\n \
+        let src = format!(
+            "func.func @f(%x: i32, %y: i32, %z: i32) -> i32 {{\n %s = struct.make %x, %y : {S}\n \
             %t = struct.insert %z into %s, a : {S}\n %a = struct.extract %t, a : {S}\n %b = struct.extract %t, b : {S}\n \
-            %r = arith.addi %a, %b : i32\n func.return %r : i32\n}}");
+            %r = arith.addi %a, %b : i32\n func.return %r : i32\n}}"
+        );
         let text = after(&src, "simplify, verify-structure, verify-types");
         assert!(!text.contains("struct."), "{text}");
         assert!(text.contains("arith.addi %z, %y"), "{text}");
@@ -309,7 +412,10 @@ mod tests {
             func.func @f(%x: i32, %c: i1) {\n %s0 = struct.make %x, %x : struct<a: i32, b: i32>\n cf.br ^next(%s0 : struct<a: i32, b: i32>)\n\
             ^next(%s: struct<a: i32, b: i32>):\n func.call @take(%s) : (struct<a: i32, b: i32>) -> ()\n func.return\n}";
         let text = after(src, "sroa, simplify, verify-structure, verify-types");
-        assert!(text.contains("^next(%s: struct<a: i32, b: i32>)") || text.contains("struct.make"), "{text}");
+        assert!(
+            text.contains("^next(%s: struct<a: i32, b: i32>)") || text.contains("struct.make"),
+            "{text}"
+        );
     }
 
     #[test]

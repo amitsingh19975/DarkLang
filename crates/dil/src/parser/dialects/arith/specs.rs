@@ -90,10 +90,21 @@ static NEGF: OpSpec = OpSpec {
 /// `%sum, %overflow = arith.addui_extended %a, %b : i32, i1`: the sum, and whether it wrapped.
 static ADDUI_EXTENDED: OpSpec = OpSpec {
     name: "arith.addui_extended",
-    operands: &[OperandSpec { constraint: Constraint::IntLike, ..TWO }],
+    operands: &[OperandSpec {
+        constraint: Constraint::IntLike,
+        ..TWO
+    }],
     results: &[
-        ResultSpec { name: "sum", ty: TypeRule::Same("operands"), constraint: Constraint::Any },
-        ResultSpec { name: "overflow", ty: TypeRule::Free, constraint: Constraint::I1Like },
+        ResultSpec {
+            name: "sum",
+            ty: TypeRule::Same("operands"),
+            constraint: Constraint::Any,
+        },
+        ResultSpec {
+            name: "overflow",
+            ty: TypeRule::Free,
+            constraint: Constraint::I1Like,
+        },
     ],
     format: "$operands attr-dict : type($operands), type($overflow)",
     flags: OpFlags::PURE.union(OpFlags::COMMUTATIVE),
@@ -128,10 +139,24 @@ mul_extended! {
 static SCALEB: OpSpec = OpSpec {
     name: "arith.scaleb",
     operands: &[
-        OperandSpec { name: "value", arity: Arity::One, constraint: Constraint::FloatLike, ty: TypeRule::Free },
-        OperandSpec { name: "exponent", arity: Arity::One, constraint: Constraint::IntLike, ty: TypeRule::Free },
+        OperandSpec {
+            name: "value",
+            arity: Arity::One,
+            constraint: Constraint::FloatLike,
+            ty: TypeRule::Free,
+        },
+        OperandSpec {
+            name: "exponent",
+            arity: Arity::One,
+            constraint: Constraint::IntLike,
+            ty: TypeRule::Free,
+        },
     ],
-    results: &[ResultSpec { name: "result", ty: TypeRule::Same("value"), constraint: Constraint::Any }],
+    results: &[ResultSpec {
+        name: "result",
+        ty: TypeRule::Same("value"),
+        constraint: Constraint::Any,
+    }],
     format: "$value, $exponent attr-dict : type($value), type($exponent)",
     flags: OpFlags::PURE,
     hidden: &[],

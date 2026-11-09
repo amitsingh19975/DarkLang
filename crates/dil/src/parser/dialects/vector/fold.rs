@@ -17,7 +17,11 @@ pub fn register(set: &mut PatternSet) {
 }
 
 /// The scalar a vector is made of lane for lane, and the position of the lane that differs when one does.
-fn lane(m: &Matchers<'_>, vector: crate::parser::ir::ids::ValueId, position: crate::parser::ir::ids::ValueId) -> Option<Lane> {
+fn lane(
+    m: &Matchers<'_>,
+    vector: crate::parser::ir::ids::ValueId,
+    position: crate::parser::ir::ids::ValueId,
+) -> Option<Lane> {
     let def = m.defining_op(vector)?;
     match m.name(def) {
         "vector.splat" => Some(Lane::Value(m.operand(def, 0)?)),
@@ -26,15 +30,22 @@ fn lane(m: &Matchers<'_>, vector: crate::parser::ir::ids::ValueId, position: cra
             // only a scalar is the same in every lane
             let result = m.module().value(m.results(def).first().copied()?).ty;
             match m.ctx.get_type(result.base())? {
-                crate::parser::ir::types::Type::Vector { elem, .. } if *elem == m.module().value(source).ty => Some(Lane::Value(source)),
+                crate::parser::ir::types::Type::Vector { elem, .. }
+                    if *elem == m.module().value(source).ty =>
+                {
+                    Some(Lane::Value(source))
+                }
                 _ => None,
             }
         }
         "vector.insertelement" => {
             let [x, dest, at] = m.operands::<3>(def)?;
-            if at == position || matches!((m.const_i128(at), m.const_i128(position)), (Some(a), Some(b)) if a == b) {
+            if at == position
+                || matches!((m.const_i128(at), m.const_i128(position)), (Some(a), Some(b)) if a == b)
+            {
                 Some(Lane::Value(x))
-            } else if matches!((m.const_i128(at), m.const_i128(position)), (Some(a), Some(b)) if a != b) {
+            } else if matches!((m.const_i128(at), m.const_i128(position)), (Some(a), Some(b)) if a != b)
+            {
                 Some(Lane::Behind(dest))
             } else {
                 None
@@ -52,17 +63,21 @@ enum Lane {
 }
 
 pub(super) fn patterns(set: &mut PatternSet) {
-    set.on("vector.extractelement").named("vector-extract-through").run(|rw, op| {
-        let [vector, position] = rw.m().operands::<2>(op)?;
-        match lane(&rw.m(), vector, position)? {
-            Lane::Value(x) => rw.replace(op, &[x]),
-            Lane::Behind(earlier) => rw.modify(op, |m| m.set_operand(0, earlier)),
-        }
-    });
-    set.on("vector.insertelement").named("vector-insert-same").run(|rw, op| {
-        let [x, dest, _] = rw.m().operands::<3>(op)?;
-        let def = rw.m().defined_by(dest, "vector.splat")?;
-        (rw.m().operand(def, 0)? == x).then_some(())?;
-        rw.replace(op, &[dest])
-    });
+    set.on("vector.extractelement")
+        .named("vector-extract-through")
+        .run(|rw, op| {
+            let [vector, position] = rw.m().operands::<2>(op)?;
+            match lane(&rw.m(), vector, position)? {
+                Lane::Value(x) => rw.replace(op, &[x]),
+                Lane::Behind(earlier) => rw.modify(op, |m| m.set_operand(0, earlier)),
+            }
+        });
+    set.on("vector.insertelement")
+        .named("vector-insert-same")
+        .run(|rw, op| {
+            let [x, dest, _] = rw.m().operands::<3>(op)?;
+            let def = rw.m().defined_by(dest, "vector.splat")?;
+            (rw.m().operand(def, 0)? == x).then_some(())?;
+            rw.replace(op, &[dest])
+        });
 }

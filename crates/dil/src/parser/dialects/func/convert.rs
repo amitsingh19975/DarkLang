@@ -689,13 +689,18 @@ fn _unused(_: IdentifierId) {}
 /// `%f = func.constant @add : (i32, i32) -> i32`: the function as a value of its type.
 fn constant(cx: &mut OpConv) {
     use dark_lang_diagnostics::errors::diganostic_error::OperandTypeMismatch;
-    let Some(sym) = cx.find(NodeKind::SymboldRef) else { return };
+    let Some(sym) = cx.find(NodeKind::SymboldRef) else {
+        return;
+    };
     let value = cx.attr(sym);
     cx.set_attr("value", value);
     let Some(ty) = cx.colon_type() else { return };
     if !matches!(cx.type_of(ty), Some(Type::Func(_))) {
         let (at, found) = (cx.at(), cx.type_string(ty));
-        cx.error(at, OperandTypeMismatch::diag("the type", "func.constant", "a function type", &found));
+        cx.error(
+            at,
+            OperandTypeMismatch::diag("the type", "func.constant", "a function type", &found),
+        );
     }
     cx.results(&[ty]);
 }
@@ -707,20 +712,46 @@ fn call_indirect(cx: &mut OpConv) {
     let Some(ty) = cx.colon_type() else { return };
     let Some(Type::Func(sig)) = cx.type_of(ty) else {
         let (at, found) = (cx.at(), cx.type_string(ty));
-        cx.error(at, OperandTypeMismatch::diag("the signature", "func.call_indirect", "a function type, (A, B) -> R", &found));
+        cx.error(
+            at,
+            OperandTypeMismatch::diag(
+                "the signature",
+                "func.call_indirect",
+                "a function type, (A, B) -> R",
+                &found,
+            ),
+        );
         return;
     };
-    if let Some(callee) = cx.children(cx.node()).into_iter().find(|&n| cx.kind(n) == NodeKind::ValueUse) {
+    if let Some(callee) = cx
+        .children(cx.node())
+        .into_iter()
+        .find(|&n| cx.kind(n) == NodeKind::ValueUse)
+    {
         cx.operand(callee, Some(ty));
     }
     if let Some(dict) = cx.find(NodeKind::AttrDict) {
         cx.attrs_from(dict);
     }
     let list = cx.find(NodeKind::OperandList);
-    let args = list.map(|l| cx.children(l).into_iter().filter(|&n| cx.kind(n) == NodeKind::ValueUse).collect::<Vec<_>>()).unwrap_or_default();
+    let args = list
+        .map(|l| {
+            cx.children(l)
+                .into_iter()
+                .filter(|&n| cx.kind(n) == NodeKind::ValueUse)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
     if args.len() != sig.inputs.len() {
         let at = cx.at();
-        cx.error(at, UnexpectedOperandCount::diag("func.call_indirect", &format!("{} (one per input type)", sig.inputs.len()), args.len()));
+        cx.error(
+            at,
+            UnexpectedOperandCount::diag(
+                "func.call_indirect",
+                &format!("{} (one per input type)", sig.inputs.len()),
+                args.len(),
+            ),
+        );
     }
     for (u, t) in args.into_iter().zip(&sig.inputs) {
         cx.operand(u, Some(*t));

@@ -1,11 +1,15 @@
 //! IR for the `tensor` ops.
 
-use dark_lang_diagnostics::errors::diganostic_error::{OperandTypeMismatch, TypeMismatch, UnexpectedOperandCount};
+use dark_lang_diagnostics::errors::diganostic_error::{
+    OperandTypeMismatch, TypeMismatch, UnexpectedOperandCount,
+};
 
 use crate::parser::{
     convert::dialect::{ConvertResult, IrConverter, OpConv},
     cst::node::NodeKind,
-    dialects::shaped::{Kind, cast_shaped, check_cast, colon_shaped, indices, op_uses, shaped, slice_lists, uses_of},
+    dialects::shaped::{
+        Kind, cast_shaped, check_cast, colon_shaped, indices, op_uses, shaped, slice_lists, uses_of,
+    },
     ir::types::Type,
 };
 
@@ -16,7 +20,11 @@ impl IrConverter for TensorDialect {
         cx.par_check(super::regions::check);
     }
 
-    fn check(&self, cx: &mut crate::parser::convert::dialect::CheckCx<'_>, ops: &[crate::parser::ir::ids::OpId]) {
+    fn check(
+        &self,
+        cx: &mut crate::parser::convert::dialect::CheckCx<'_>,
+        ops: &[crate::parser::ir::ids::OpId],
+    ) {
         super::regions::check(cx, ops);
     }
 
@@ -176,9 +184,15 @@ impl IrConverter for TensorDialect {
                 }
             }
             "tensor.concat" => concat(cx, name),
-            "tensor.collapse_shape" => crate::parser::dialects::memref::convert::regroup(cx, name, true, Kind::Tensor),
-            "tensor.expand_shape" => crate::parser::dialects::memref::convert::regroup(cx, name, false, Kind::Tensor),
-            "tensor.reshape" => crate::parser::dialects::memref::convert::reshape(cx, name, Kind::Tensor),
+            "tensor.collapse_shape" => {
+                crate::parser::dialects::memref::convert::regroup(cx, name, true, Kind::Tensor)
+            }
+            "tensor.expand_shape" => {
+                crate::parser::dialects::memref::convert::regroup(cx, name, false, Kind::Tensor)
+            }
+            "tensor.reshape" => {
+                crate::parser::dialects::memref::convert::reshape(cx, name, Kind::Tensor)
+            }
             _ => return ConvertResult::Skip,
         }
         ConvertResult::Success
@@ -197,20 +211,41 @@ fn concat(cx: &mut OpConv, name: &str) {
     let Some(sig) = cx.colon_type() else { return };
     let Some(Type::Func(sig)) = cx.type_of(sig) else {
         let (at, found) = (cx.at(), cx.type_string(sig));
-        cx.error(at, OperandTypeMismatch::diag("the signature", name, "a function type, (A, B) -> R", &found));
+        cx.error(
+            at,
+            OperandTypeMismatch::diag(
+                "the signature",
+                name,
+                "a function type, (A, B) -> R",
+                &found,
+            ),
+        );
         return;
     };
-    let uses = cx.find(NodeKind::OperandList).map(|l| uses_of(cx, l)).unwrap_or_default();
+    let uses = cx
+        .find(NodeKind::OperandList)
+        .map(|l| uses_of(cx, l))
+        .unwrap_or_default();
     if uses.len() != sig.inputs.len() {
         let at = cx.at();
-        cx.error(at, UnexpectedOperandCount::diag(name, &format!("{} (one per input type)", sig.inputs.len()), uses.len()));
+        cx.error(
+            at,
+            UnexpectedOperandCount::diag(
+                name,
+                &format!("{} (one per input type)", sig.inputs.len()),
+                uses.len(),
+            ),
+        );
     }
     for (u, ty) in uses.into_iter().zip(&sig.inputs) {
         cx.operand(u, Some(*ty));
     }
     let [out] = sig.outputs.as_slice() else {
         let at = cx.at();
-        cx.error(at, UnexpectedOperandCount::diag(name, "1 result", sig.outputs.len()));
+        cx.error(
+            at,
+            UnexpectedOperandCount::diag(name, "1 result", sig.outputs.len()),
+        );
         return;
     };
     // the dimension
@@ -226,33 +261,80 @@ fn concat(cx: &mut OpConv, name: &str) {
     }
     let Some(result) = shaped(cx.ctx(), *out, Kind::Tensor) else {
         let (at, found) = (cx.at(), cx.type_string(*out));
-        cx.error(at, OperandTypeMismatch::diag("the result", name, "a tensor type", &found));
+        cx.error(
+            at,
+            OperandTypeMismatch::diag("the result", name, "a tensor type", &found),
+        );
         return;
     };
-    let inputs: Vec<_> = sig.inputs.iter().filter_map(|t| shaped(cx.ctx(), *t, Kind::Tensor)).collect();
+    let inputs: Vec<_> = sig
+        .inputs
+        .iter()
+        .filter_map(|t| shaped(cx.ctx(), *t, Kind::Tensor))
+        .collect();
     let fits = dim_value.is_some_and(|d| d < result.rank())
         && inputs.len() == sig.inputs.len()
         && !inputs.is_empty()
-        && inputs.iter().all(|s| s.elem == result.elem && s.rank() == result.rank())
+        && inputs
+            .iter()
+            .all(|s| s.elem == result.elem && s.rank() == result.rank())
         && inputs.iter().all(|s| {
-            s.dims.iter().zip(&result.dims).enumerate().all(|(k, (a, b))| Some(k) == dim_value || matches!((a.value(), b.value()), (Some(x), Some(y)) if x == y) || a.value().is_none() || b.value().is_none())
+            s.dims
+                .iter()
+                .zip(&result.dims)
+                .enumerate()
+                .all(|(k, (a, b))| {
+                    Some(k) == dim_value
+                        || matches!((a.value(), b.value()), (Some(x), Some(y)) if x == y)
+                        || a.value().is_none()
+                        || b.value().is_none()
+                })
         })
-        && match (dim_value, inputs.iter().map(|s| dim_value.and_then(|d| s.dims[d].value())).sum::<Option<u64>>(), dim_value.and_then(|d| result.dims[d].value())) {
+        && match (
+            dim_value,
+            inputs
+                .iter()
+                .map(|s| dim_value.and_then(|d| s.dims[d].value()))
+                .sum::<Option<u64>>(),
+            dim_value.and_then(|d| result.dims[d].value()),
+        ) {
             (Some(_), Some(sum), Some(total)) => sum == total,
             _ => true,
         };
     if !fits {
         let (at, found) = (cx.at(), cx.type_string(*out));
-        cx.error(at, TypeMismatch::diag("the result", name, &found, "the operands joined along dim, the other dimensions equal"));
+        cx.error(
+            at,
+            TypeMismatch::diag(
+                "the result",
+                name,
+                &found,
+                "the operands joined along dim, the other dimensions equal",
+            ),
+        );
     }
     cx.results(&[*out]);
 }
 
 /// The sizes a slice takes: a number, or `None` for one known when the program runs.
 fn slice_sizes(cx: &mut OpConv) -> Vec<Option<i64>> {
-    let lists: Vec<_> = cx.children(cx.node()).into_iter().filter(|&n| cx.kind(n) == NodeKind::ExprList).collect();
+    let lists: Vec<_> = cx
+        .children(cx.node())
+        .into_iter()
+        .filter(|&n| cx.kind(n) == NodeKind::ExprList)
+        .collect();
     match lists.get(1) {
-        Some(&list) => cx.children(list).into_iter().map(|n| if cx.kind(n) == NodeKind::ValueUse { None } else { cx.text_of(n).trim().parse::<i64>().ok() }).collect(),
+        Some(&list) => cx
+            .children(list)
+            .into_iter()
+            .map(|n| {
+                if cx.kind(n) == NodeKind::ValueUse {
+                    None
+                } else {
+                    cx.text_of(n).trim().parse::<i64>().ok()
+                }
+            })
+            .collect(),
         None => Vec::new(),
     }
 }
@@ -262,8 +344,14 @@ fn slice_sizes(cx: &mut OpConv) -> Vec<Option<i64>> {
 fn reduced_slice(
     cx: &mut OpConv,
     name: &str,
-    whole: (crate::parser::ir::ids::TypeId, &crate::parser::dialects::shaped::Shaped),
-    part: (crate::parser::ir::ids::TypeId, &crate::parser::dialects::shaped::Shaped),
+    whole: (
+        crate::parser::ir::ids::TypeId,
+        &crate::parser::dialects::shaped::Shaped,
+    ),
+    part: (
+        crate::parser::ir::ids::TypeId,
+        &crate::parser::dialects::shaped::Shaped,
+    ),
     sizes: &[Option<i64>],
     insert: bool,
 ) {
@@ -273,7 +361,13 @@ fn reduced_slice(
     if fits {
         for size in sizes {
             match next {
-                Some(d) if size.is_none() || d.value().is_none() || d.value().map(|n| n as i64) == *size => next = kept.next(),
+                Some(d)
+                    if size.is_none()
+                        || d.value().is_none()
+                        || d.value().map(|n| n as i64) == *size =>
+                {
+                    next = kept.next()
+                }
                 _ if *size == Some(1) => {}
                 _ => {
                     fits = false;
@@ -284,7 +378,10 @@ fn reduced_slice(
         fits &= next.is_none();
     }
     if !fits {
-        let (at, to) = (cx.at(), cx.type_string(if insert { part.0 } else { part.0 }));
+        let (at, to) = (
+            cx.at(),
+            cx.type_string(if insert { part.0 } else { part.0 }),
+        );
         cx.error(
             at,
             TypeMismatch::diag(

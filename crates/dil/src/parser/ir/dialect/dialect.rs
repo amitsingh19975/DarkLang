@@ -43,7 +43,11 @@ pub trait IrDialect: std::fmt::Debug + Send + Sync + 'static {
     /// (`x - x` is `0`). Only for an op with one result and no effect: `gvn` replaces the result. The dialect
     /// decides what an identity is, because it knows the semantics (`x * 1` is `x` for integers, not for a float
     /// that may be NaN).
-    fn identity(&self, _m: &crate::parser::rewrite::Matchers<'_>, _op: crate::parser::ir::ids::OpId) -> Option<Identity> {
+    fn identity(
+        &self,
+        _m: &crate::parser::rewrite::Matchers<'_>,
+        _op: crate::parser::ir::ids::OpId,
+    ) -> Option<Identity> {
         None
     }
 
@@ -124,7 +128,11 @@ pub trait IrDialect: std::fmt::Debug + Send + Sync + 'static {
     /// before the module is built, and one left is reported. Empty for a dialect MLIR does not have.
     /// Interprets `op` in the VM: reads its operands and attributes from `frame`, sets its results, and says how the function goes on. `Ok(None)` when
     /// this dialect has no interpretation of the op. The VM names no op: what an op does is its dialect's, so a new dialect brings its own.
-    fn vm_exec(&self, _frame: &mut crate::vm::VmFrame<'_>, _op: crate::parser::ir::ids::OpId) -> Result<Option<crate::vm::Flow>, String> {
+    fn vm_exec(
+        &self,
+        _frame: &mut crate::vm::VmFrame<'_>,
+        _op: crate::parser::ir::ids::OpId,
+    ) -> Result<Option<crate::vm::Flow>, String> {
         Ok(None)
     }
 
@@ -191,7 +199,12 @@ pub trait IrDialect: std::fmt::Debug + Send + Sync + 'static {
 
     /// How many regions MLIR's version of `op` (an op of this dialect) has: the IR's own, unless MLIR wants more (a function without a body
     /// still has an empty one).
-    fn mlir_region_count(&self, _ctx: &Context, module: &crate::parser::ir::module::Module, op: crate::parser::ir::ids::OpId) -> usize {
+    fn mlir_region_count(
+        &self,
+        _ctx: &Context,
+        module: &crate::parser::ir::module::Module,
+        op: crate::parser::ir::ids::OpId,
+    ) -> usize {
         module.op(op).regions.len()
     }
 

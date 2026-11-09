@@ -11,19 +11,17 @@
 
 use ahash::AHashMap;
 
-use crate::{
-    parser::{
-        dialects::memref::{descriptor_type, unranked_descriptor_type},
-        ir::{
-            attr::AttrValue,
-            context::Context,
-            ids::{AttrId, OpId, TypeId},
-            module::Module,
-            types::{Field, Type, TypeSig},
-        },
-        pass::{Effect, Pass, PassCx, PassResult},
-        rewrite::{PatternSet, apply_patterns_once},
+use crate::parser::{
+    dialects::memref::{descriptor_type, unranked_descriptor_type},
+    ir::{
+        attr::AttrValue,
+        context::Context,
+        ids::{AttrId, OpId, TypeId},
+        module::Module,
+        types::{Field, Type, TypeSig},
     },
+    pass::{Effect, Pass, PassCx, PassResult},
+    rewrite::{PatternSet, apply_patterns_once},
 };
 
 #[derive(Clone, Copy, Default)]
@@ -62,9 +60,13 @@ impl Pass for ConvertMemrefTypesPass {
         }
         let mut attr_edits: Vec<(OpId, String, AttrId)> = Vec::new();
         for (id, op) in module.ops.iter() {
-            let Some(AttrValue::Dict(items, _)) = ctx.get_attr(op.attrs) else { continue };
+            let Some(AttrValue::Dict(items, _)) = ctx.get_attr(op.attrs) else {
+                continue;
+            };
             for (key, value) in items {
-                let Some(old) = ctx.get_attr(*value) else { continue };
+                let Some(old) = ctx.get_attr(*value) else {
+                    continue;
+                };
                 if let Some(new) = convert_attr(ctx, module, &mut conv, old) {
                     attr_edits.push((id, module.get_string(*key).to_owned(), ctx.intern_attr(new)));
                 }
@@ -96,7 +98,11 @@ impl Pass for ConvertMemrefTypesPass {
 fn has_memref(ctx: &Context, ty: TypeId) -> bool {
     match ctx.get_type(ty.base()) {
         Some(Type::Memref { .. } | Type::Unranked { memref: true, .. }) => true,
-        Some(Type::Func(sig)) => sig.inputs.iter().chain(&sig.outputs).any(|t| has_memref(ctx, *t)),
+        Some(Type::Func(sig)) => sig
+            .inputs
+            .iter()
+            .chain(&sig.outputs)
+            .any(|t| has_memref(ctx, *t)),
         Some(Type::Aggregate { fields, .. }) => fields.iter().any(|f| has_memref(ctx, f.ty)),
         _ => false,
     }
@@ -116,15 +122,32 @@ impl Converter {
         let new = match ctx.get_type(base).cloned() {
             Some(Type::Memref { dims, .. }) => descriptor_type(ctx, module, dims.len()),
             Some(Type::Unranked { memref: true, .. }) => unranked_descriptor_type(ctx, module),
-            Some(Type::Func(sig)) if has_memref(ctx, base) => ctx.intern_type(Type::Func(TypeSig {
-                inputs: sig.inputs.iter().map(|t| self.convert(ctx, module, *t)).collect(),
-                outputs: sig.outputs.iter().map(|t| self.convert(ctx, module, *t)).collect(),
-            })),
-            Some(Type::Aggregate { kind, fields, repr }) if has_memref(ctx, base) => ctx.intern_type(Type::Aggregate {
-                kind,
-                fields: fields.iter().map(|f| Field { name: f.name, ty: self.convert(ctx, module, f.ty) }).collect(),
-repr,
-            }),
+            Some(Type::Func(sig)) if has_memref(ctx, base) => {
+                ctx.intern_type(Type::Func(TypeSig {
+                    inputs: sig
+                        .inputs
+                        .iter()
+                        .map(|t| self.convert(ctx, module, *t))
+                        .collect(),
+                    outputs: sig
+                        .outputs
+                        .iter()
+                        .map(|t| self.convert(ctx, module, *t))
+                        .collect(),
+                }))
+            }
+            Some(Type::Aggregate { kind, fields, repr }) if has_memref(ctx, base) => ctx
+                .intern_type(Type::Aggregate {
+                    kind,
+                    fields: fields
+                        .iter()
+                        .map(|f| Field {
+                            name: f.name,
+                            ty: self.convert(ctx, module, f.ty),
+                        })
+                        .collect(),
+                    repr,
+                }),
             _ => base,
         };
         let new = if ty.is_const() { new.with_const() } else { new };
@@ -134,21 +157,35 @@ repr,
 }
 
 /// `value` with the types in it converted; none when it holds no `memref`.
-fn convert_attr(ctx: &Context, module: &Module, cache: &mut Converter, value: &AttrValue) -> Option<AttrValue> {
+fn convert_attr(
+    ctx: &Context,
+    module: &Module,
+    cache: &mut Converter,
+    value: &AttrValue,
+) -> Option<AttrValue> {
     match value {
-        AttrValue::Type(ty, span) if has_memref(ctx, *ty) => Some(AttrValue::Type(cache.convert(ctx, module, *ty), *span)),
+        AttrValue::Type(ty, span) if has_memref(ctx, *ty) => {
+            Some(AttrValue::Type(cache.convert(ctx, module, *ty), *span))
+        }
         AttrValue::Typed { value, ty, span } if has_memref(ctx, *ty) => Some(AttrValue::Typed {
             value: *value,
             ty: cache.convert(ctx, module, *ty),
             span: *span,
         }),
         AttrValue::List(items, span) => {
-            let converted: Vec<Option<AttrValue>> = items.iter().map(|i| convert_attr(ctx, module, cache, i)).collect();
+            let converted: Vec<Option<AttrValue>> = items
+                .iter()
+                .map(|i| convert_attr(ctx, module, cache, i))
+                .collect();
             if converted.iter().all(Option::is_none) {
                 return None;
             }
             Some(AttrValue::List(
-                converted.into_iter().zip(items).map(|(c, old)| c.unwrap_or_else(|| old.clone())).collect(),
+                converted
+                    .into_iter()
+                    .zip(items)
+                    .map(|(c, old)| c.unwrap_or_else(|| old.clone()))
+                    .collect(),
                 *span,
             ))
         }

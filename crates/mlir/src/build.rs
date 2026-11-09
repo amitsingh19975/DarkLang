@@ -14,36 +14,43 @@
 
 use std::collections::HashMap;
 
+use dark_lang_common::index::Index as _;
 use dark_lang_dil::parser::{
     dialects::{
-        affine::{AffineBinOp, AffineExpr as DilExpr, AffineExprId, AffineMapId, AffineSetId, AffineStore, MAP_KIND, SET_KIND},
+        affine::{
+            AffineBinOp, AffineExpr as DilExpr, AffineExprId, AffineMapId, AffineSetId,
+            AffineStore, MAP_KIND, SET_KIND,
+        },
         llvm::LlvmTypes,
     },
-    passes::to_mlir::{Disposition, classify, fallback_copy, leftovers},
     ir::{
         attr::{AttrValue, DenseData, ElemKind},
         context::Context as DilContext,
-        mlir::{MlirAttr, MlirAttrs, MlirTypes, MlirValue as Emitted, ir_attr},
         dense::unpack_int,
         ids::{BlockId, OpId, RegionId, TypeId, ValueId},
+        mlir::{MlirAttr, MlirAttrs, MlirTypes, MlirValue as Emitted, ir_attr},
         module::Module as DilModule,
         op::Op,
         types::{Dim, FloatKind, Type as DilType, VecDim},
     },
+    passes::to_mlir::{Disposition, classify, fallback_copy, leftovers},
 };
+use dark_lang_dil::vm::ffi::Signature;
 use melior::{
     Context,
     dialect::llvm::r#type as llvm_type,
     ir::{
-        AffineExpr, AffineMap, Attribute, Block, BlockLike, BlockRef, Identifier, Location, Module, Region, RegionLike, Type, Value,
-        attribute::{ArrayAttribute, BoolAttribute, DenseElementsAttribute, DenseI32ArrayAttribute, DenseI64ArrayAttribute, DictionaryAttribute, FlatSymbolRefAttribute, FloatAttribute, IntegerAttribute, StringAttribute, TypeAttribute},
+        AffineExpr, AffineMap, Attribute, Block, BlockLike, BlockRef, Identifier, Location, Module,
+        Region, RegionLike, Type, TypeLike, Value, ValueLike,
+        attribute::{
+            ArrayAttribute, BoolAttribute, DenseElementsAttribute, DenseI32ArrayAttribute,
+            DenseI64ArrayAttribute, DictionaryAttribute, FlatSymbolRefAttribute, FloatAttribute,
+            IntegerAttribute, StringAttribute, TypeAttribute,
+        },
         operation::{OperationBuilder, OperationLike, OperationMutLike},
         r#type::{FunctionType, IntegerType, MemRefType, RankedTensorType},
-        TypeLike, ValueLike,
     },
 };
-use dark_lang_common::index::Index as _;
-use dark_lang_dil::vm::ffi::Signature;
 use mlir_sys::{MlirBlock, MlirValue};
 
 use crate::frontend::Compiled;
@@ -58,8 +65,14 @@ unsafe extern "C" {
     // `shim/lljit.cpp`: the builtin types MLIR's C API cannot make
     fn dark_mlir_f80(context: mlir_sys::MlirContext) -> mlir_sys::MlirType;
     fn dark_mlir_f128(context: mlir_sys::MlirContext) -> mlir_sys::MlirType;
-    fn dark_mlir_vector_kind(context: mlir_sys::MlirContext, name: *const std::ffi::c_char) -> mlir_sys::MlirAttribute;
-    fn dark_mlir_iterator_type(context: mlir_sys::MlirContext, name: *const std::ffi::c_char) -> mlir_sys::MlirAttribute;
+    fn dark_mlir_vector_kind(
+        context: mlir_sys::MlirContext,
+        name: *const std::ffi::c_char,
+    ) -> mlir_sys::MlirAttribute;
+    fn dark_mlir_iterator_type(
+        context: mlir_sys::MlirContext,
+        name: *const std::ffi::c_char,
+    ) -> mlir_sys::MlirAttribute;
 }
 
 /// The builtin `f80` type.
@@ -76,7 +89,11 @@ pub(crate) fn float128(ctx: &Context) -> Type<'_> {
 
 /// [`build`], and the static data the program defines (`ptr.global`, what `memref.global` lowers to) goes into the shared `runtime`:
 /// the module only declares those symbols, [`crate::orc::OrcJit::publish`] makes them resolve to the runtime's bytes.
-pub fn build_with<'c>(context: &'c Context, compiled: &Compiled, runtime: Option<&dark_lang_common::runtime::Runtime>) -> Result<Module<'c>, String> {
+pub fn build_with<'c>(
+    context: &'c Context,
+    compiled: &Compiled,
+    runtime: Option<&dark_lang_common::runtime::Runtime>,
+) -> Result<Module<'c>, String> {
     build_impl(context, compiled, runtime, None, true)
 }
 
@@ -104,10 +121,17 @@ fn build_impl<'c>(
     let is_function = |op: OpId| {
         let data = compiled.module.op(op);
         data.sym_name.is_valid()
-            && data.regions.iter().any(|&r| !compiled.module.region(r).blocks.is_empty())
+            && data
+                .regions
+                .iter()
+                .any(|&r| !compiled.module.region(r).blocks.is_empty())
             && ir_attr(&compiled.ctx, &compiled.module, op, "function_type").is_some()
     };
-    let wanted = |op: OpId| only.is_none_or(|set| set.contains(compiled.module.get_ident(compiled.module.op(op).sym_name)));
+    let wanted = |op: OpId| {
+        only.is_none_or(|set| {
+            set.contains(compiled.module.get_ident(compiled.module.op(op).sym_name))
+        })
+    };
     let mut defined = Vec::new();
     let mut helpers = std::collections::BTreeSet::new();
     let location = Location::unknown(context);
@@ -116,15 +140,25 @@ fn build_impl<'c>(
         let target = &compiled.module.target;
         // MLIR reads the width of `index` from a data layout attribute that has no constructor; 64 bits is its default
         if target.pointer_width() != 64 {
-            return Err(format!("a pointer width of {} bits: the MLIR path builds for 64 bit targets", target.pointer_width()));
+            return Err(format!(
+                "a pointer width of {} bits: the MLIR path builds for 64 bit targets",
+                target.pointer_width()
+            ));
         }
         let mut operation = module.as_operation_mut();
-        operation.set_attribute("llvm.target_triple", StringAttribute::new(context, &target.triple.llvm_string()).into());
+        operation.set_attribute(
+            "llvm.target_triple",
+            StringAttribute::new(context, &target.triple.llvm_string()).into(),
+        );
     }
     let body = module.body();
     let mut errors = Vec::new();
     let mut main = Builder::new(context, &compiled.module, &compiled.ctx);
-    for op in compiled.module.block_ops(compiled.module.module_block()).collect::<Vec<_>>() {
+    for op in compiled
+        .module
+        .block_ops(compiled.module.module_block())
+        .collect::<Vec<_>>()
+    {
         main.reset();
         if is_function(op) && !wanted(op) {
             // defined by a module added earlier: only declared here
@@ -166,19 +200,44 @@ fn build_impl<'c>(
     }
     // every function whose signature is scalars and pointers gets the boxed entry its cell is patched to (`crate::boxed`)
     main.reset();
-    for op in compiled.module.block_ops(compiled.module.module_block()).collect::<Vec<_>>() {
+    for op in compiled
+        .module
+        .block_ops(compiled.module.module_block())
+        .collect::<Vec<_>>()
+    {
         let data = compiled.module.op(op);
         let defined = is_function(op) && wanted(op);
-        let Some(MlirAttr::Ir(AttrValue::Type(function_type, _))) = ir_attr(&compiled.ctx, &compiled.module, op, "function_type").filter(|_| defined) else { continue };
-        let (Ok(sig), Some(DilType::Func(types))) = (Signature::of(&compiled.ctx, function_type, false), compiled.ctx.get_type(function_type.base()).cloned()) else { continue };
-        let params: Result<Vec<_>, String> = sig.params.iter().zip(&types.inputs).map(|(k, t)| Ok((*k, main.ty(*t)?))).collect();
+        let Some(MlirAttr::Ir(AttrValue::Type(function_type, _))) =
+            ir_attr(&compiled.ctx, &compiled.module, op, "function_type").filter(|_| defined)
+        else {
+            continue;
+        };
+        let (Ok(sig), Some(DilType::Func(types))) = (
+            Signature::of(&compiled.ctx, function_type, false),
+            compiled.ctx.get_type(function_type.base()).cloned(),
+        ) else {
+            continue;
+        };
+        let params: Result<Vec<_>, String> = sig
+            .params
+            .iter()
+            .zip(&types.inputs)
+            .map(|(k, t)| Ok((*k, main.ty(*t)?)))
+            .collect();
         let ret = match (sig.ret, types.outputs.first()) {
             (dark_lang_dil::vm::ffi::Kind::Void, _) | (_, None) => Ok(None),
             (k, Some(t)) => main.ty(*t).map(|ty| Some((k, ty))),
         };
         match (params, ret) {
             (Ok(params), Ok(ret)) => {
-                if let Err(e) = crate::boxed::add_wrapper(context, &body, compiled.module.get_ident(data.sym_name), main.line_of(op), &params, ret) {
+                if let Err(e) = crate::boxed::add_wrapper(
+                    context,
+                    &body,
+                    compiled.module.get_ident(data.sym_name),
+                    main.line_of(op),
+                    &params,
+                    ret,
+                ) {
                     errors.push(e);
                 }
             }
@@ -202,7 +261,13 @@ fn build_impl<'c>(
             } else {
                 let id = runtime.add_zeroed(&d.name, d.bytes.len(), d.align)?;
                 // SAFETY: just created, nothing else refers to it yet
-                unsafe { std::ptr::copy_nonoverlapping(d.bytes.as_ptr(), runtime.data_address(id).ok_or("no address")? as *mut u8, d.bytes.len()) };
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        d.bytes.as_ptr(),
+                        runtime.data_address(id).ok_or("no address")? as *mut u8,
+                        d.bytes.len(),
+                    )
+                };
             }
         }
     }
@@ -231,15 +296,29 @@ pub fn set_source_name(name: &str) {
 /// signature of its boxed entry `{name}$boxed`: a function `name` whose parameters are what [`dark_lang_dil::vm::osr::plan`] says the loop needs,
 /// which runs the blocks reachable from the header and returns what `func` returns. Every function of the module is declared (the calls go through
 /// the entry cells of the shared runtime) and the static data is the runtime's already.
-pub fn build_osr<'c>(context: &'c Context, dil: &std::sync::Arc<DilContext>, ours: &DilModule, func: OpId, header: usize, name: &str, checked: bool) -> Result<(Module<'c>, Signature), String> {
+pub fn build_osr<'c>(
+    context: &'c Context,
+    dil: &std::sync::Arc<DilContext>,
+    ours: &DilModule,
+    func: OpId,
+    header: usize,
+    name: &str,
+    checked: bool,
+) -> Result<(Module<'c>, Signature), String> {
     let location = Location::unknown(context);
     let mut module = Module::new(location);
     if ours.target.pointer_width() != 64 {
-        return Err(format!("a pointer width of {} bits: the MLIR path builds for 64 bit targets", ours.target.pointer_width()));
+        return Err(format!(
+            "a pointer width of {} bits: the MLIR path builds for 64 bit targets",
+            ours.target.pointer_width()
+        ));
     }
     {
         let mut operation = module.as_operation_mut();
-        operation.set_attribute("llvm.target_triple", StringAttribute::new(context, &ours.target.triple.llvm_string()).into());
+        operation.set_attribute(
+            "llvm.target_triple",
+            StringAttribute::new(context, &ours.target.triple.llvm_string()).into(),
+        );
     }
     let body = module.body();
     let mut errors = Vec::new();
@@ -247,7 +326,13 @@ pub fn build_osr<'c>(context: &'c Context, dil: &std::sync::Arc<DilContext>, our
     let mut helpers = std::collections::BTreeSet::new();
     for op in ours.block_ops(ours.module_block()).collect::<Vec<_>>() {
         main.reset();
-        let is_function = ours.op(op).sym_name.is_valid() && ours.op(op).regions.iter().any(|&r| !ours.region(r).blocks.is_empty()) && ir_attr(dil, ours, op, "function_type").is_some();
+        let is_function = ours.op(op).sym_name.is_valid()
+            && ours
+                .op(op)
+                .regions
+                .iter()
+                .any(|&r| !ours.region(r).blocks.is_empty())
+            && ir_attr(dil, ours, op, "function_type").is_some();
         if is_function {
             // defined elsewhere (the VM, or native code made before): declared here
             main.declare_only = true;
@@ -274,8 +359,17 @@ pub fn build_osr<'c>(context: &'c Context, dil: &std::sync::Arc<DilContext>, our
     if checked {
         use dark_lang_dil::parser::passes::check_access::{BOUNDS, CHECK, ESCAPE, INDEX};
         // (the index test is declared by the module when the VM put it in, and then it is not declared twice)
-        let declared: std::collections::HashSet<&str> = ours.block_ops(ours.module_block()).filter(|&o| ours.op(o).sym_name.is_valid()).map(|o| ours.get_ident(ours.op(o).sym_name)).collect();
-        helpers.extend([CHECK, INDEX, ESCAPE, BOUNDS].into_iter().filter(|n| !declared.contains(n)).map(str::to_owned));
+        let declared: std::collections::HashSet<&str> = ours
+            .block_ops(ours.module_block())
+            .filter(|&o| ours.op(o).sym_name.is_valid())
+            .map(|o| ours.get_ident(ours.op(o).sym_name))
+            .collect();
+        helpers.extend(
+            [CHECK, INDEX, ESCAPE, BOUNDS]
+                .into_iter()
+                .filter(|n| !declared.contains(n))
+                .map(str::to_owned),
+        );
     }
     for helper in &helpers {
         if let Err(e) = crate::boxed::declare_helper(context, &body, helper) {
@@ -283,18 +377,33 @@ pub fn build_osr<'c>(context: &'c Context, dil: &std::sync::Arc<DilContext>, our
         }
     }
     if let Some((types, outputs)) = &signature {
-        let mut osr_type = DilType::Func(dark_lang_dil::parser::ir::types::TypeSig { inputs: types.iter().copied().collect(), outputs: outputs.iter().copied().collect() });
+        let mut osr_type = DilType::Func(dark_lang_dil::parser::ir::types::TypeSig {
+            inputs: types.iter().copied().collect(),
+            outputs: outputs.iter().copied().collect(),
+        });
         let id = dil.intern_type(std::mem::replace(&mut osr_type, DilType::Index));
         match Signature::of(dil, id, false) {
             Ok(sig) => {
-                let params: Result<Vec<_>, String> = sig.params.iter().zip(types).map(|(k, t)| Ok((*k, main.ty(*t)?))).collect();
+                let params: Result<Vec<_>, String> = sig
+                    .params
+                    .iter()
+                    .zip(types)
+                    .map(|(k, t)| Ok((*k, main.ty(*t)?)))
+                    .collect();
                 let ret = match (sig.ret, outputs.first()) {
                     (dark_lang_dil::vm::ffi::Kind::Void, _) | (_, None) => Ok(None),
                     (k, Some(t)) => main.ty(*t).map(|ty| Some((k, ty))),
                 };
                 match (params, ret) {
                     (Ok(params), Ok(ret)) => {
-                        if let Err(e) = crate::boxed::add_wrapper(context, &body, name, main.line_of(func), &params, ret) {
+                        if let Err(e) = crate::boxed::add_wrapper(
+                            context,
+                            &body,
+                            name,
+                            main.line_of(func),
+                            &params,
+                            ret,
+                        ) {
                             errors.push(e);
                         }
                         if errors.is_empty() {
@@ -318,7 +427,10 @@ struct Builder<'c, 'm> {
     ours: &'m DilModule,
     dil: &'m DilContext,
     types: MlirTypes<'m>,
-    dialects: HashMap<dark_lang_dil::parser::ir::dialect::reg::DialectId, Option<dark_lang_dil::parser::ir::dialect::reg::ArcDialect>>,
+    dialects: HashMap<
+        dark_lang_dil::parser::ir::dialect::reg::DialectId,
+        Option<dark_lang_dil::parser::ir::dialect::reg::ArcDialect>,
+    >,
     values: HashMap<ValueId, MlirValue>,
     blocks: HashMap<BlockId, MlirBlock>,
     /// Build the next op as a declaration (no body): a function defined by a module added earlier.
@@ -336,7 +448,19 @@ type Fix<'c> = Vec<(String, Attribute<'c>)>;
 
 impl<'c, 'm> Builder<'c, 'm> {
     fn new(ctx: &'c Context, ours: &'m DilModule, dil: &'m DilContext) -> Self {
-        Self { ctx, ours, dil, types: MlirTypes::new(dil, ours), dialects: HashMap::new(), values: HashMap::new(), blocks: HashMap::new(), declare_only: false, helpers: Vec::new(), data: Vec::new(), line: 0 }
+        Self {
+            ctx,
+            ours,
+            dil,
+            types: MlirTypes::new(dil, ours),
+            dialects: HashMap::new(),
+            values: HashMap::new(),
+            blocks: HashMap::new(),
+            declare_only: false,
+            helpers: Vec::new(),
+            data: Vec::new(),
+            line: 0,
+        }
     }
 
     /// Forgets the values and blocks of the op built last (functions are isolated: nothing is shared).
@@ -345,13 +469,23 @@ impl<'c, 'm> Builder<'c, 'm> {
         self.blocks.clear();
     }
 
-    fn dialect(&mut self, id: dark_lang_dil::parser::ir::dialect::reg::DialectId) -> Option<dark_lang_dil::parser::ir::dialect::reg::ArcDialect> {
+    fn dialect(
+        &mut self,
+        id: dark_lang_dil::parser::ir::dialect::reg::DialectId,
+    ) -> Option<dark_lang_dil::parser::ir::dialect::reg::ArcDialect> {
         let (ours, dil) = (self.ours, self.dil);
-        self.dialects.entry(id).or_insert_with(|| ours.resolve_dialect(dil, id)).clone()
+        self.dialects
+            .entry(id)
+            .or_insert_with(|| ours.resolve_dialect(dil, id))
+            .clone()
     }
 
     fn location(&self) -> Location<'c> {
-        if self.line == 0 { Location::unknown(self.ctx) } else { Location::new(self.ctx, &source_name(), self.line, 1) }
+        if self.line == 0 {
+            Location::unknown(self.ctx)
+        } else {
+            Location::new(self.ctx, &source_name(), self.line, 1)
+        }
     }
 
     /// The line (1 based) of the source `id` was written on, 0 if a pass made it.
@@ -364,14 +498,19 @@ impl<'c, 'm> Builder<'c, 'm> {
         if !span.is_valid() {
             return 0;
         }
-        self.ours.buf.get_line_number_from_token_index(span.start_index()) as usize + 1
+        self.ours
+            .buf
+            .get_line_number_from_token_index(span.start_index()) as usize
+            + 1
     }
 
     // ── types ───────────────────────────────────────────────────────────────────────────────────────────────────
     fn ty(&self, id: TypeId) -> Result<Type<'c>, String> {
         // the types are the IR's own: the dialects write them as MLIR does (`ptr` is `!llvm.ptr`)
         let id = self.types.convert(id);
-        let Some(ty) = self.dil.get_type(id.base()).cloned() else { return Err("a type that is not there".into()) };
+        let Some(ty) = self.dil.get_type(id.base()).cloned() else {
+            return Err("a type that is not there".into());
+        };
         let dimension = |d: &Dim| -> Result<i64, String> {
             match d {
                 Dim::Fixed(n) => Ok(*n as i64),
@@ -389,11 +528,24 @@ impl<'c, 'm> Builder<'c, 'm> {
             DilType::Float(FloatKind::F64) => Type::float64(self.ctx),
             DilType::Float(FloatKind::F80) => float80(self.ctx),
             DilType::Float(FloatKind::F128) => float128(self.ctx),
-            DilType::Float(other) => return Err(format!("the type {} (MLIR's C API has no constructor for it)", other.name())),
+            DilType::Float(other) => {
+                return Err(format!(
+                    "the type {} (MLIR's C API has no constructor for it)",
+                    other.name()
+                ));
+            }
             DilType::Index => Type::index(self.ctx),
             DilType::Func(sig) => {
-                let inputs = sig.inputs.iter().map(|t| self.ty(*t)).collect::<Result<Vec<_>, _>>()?;
-                let outputs = sig.outputs.iter().map(|t| self.ty(*t)).collect::<Result<Vec<_>, _>>()?;
+                let inputs = sig
+                    .inputs
+                    .iter()
+                    .map(|t| self.ty(*t))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let outputs = sig
+                    .outputs
+                    .iter()
+                    .map(|t| self.ty(*t))
+                    .collect::<Result<Vec<_>, _>>()?;
                 FunctionType::new(self.ctx, &inputs, &outputs).into()
             }
             DilType::Memref { elem, dims, attrs } => {
@@ -407,7 +559,10 @@ impl<'c, 'm> Builder<'c, 'm> {
                 if attrs.is_valid() {
                     return Err("a tensor with an encoding".into());
                 }
-                let shape = dims.iter().map(|d| dimension(d).map(|n| n as u64)).collect::<Result<Vec<_>, _>>()?;
+                let shape = dims
+                    .iter()
+                    .map(|d| dimension(d).map(|n| n as u64))
+                    .collect::<Result<Vec<_>, _>>()?;
                 RankedTensorType::new(&shape, self.ty(elem)?, None).into()
             }
             DilType::Vector { elem, dims } => {
@@ -422,7 +577,14 @@ impl<'c, 'm> Builder<'c, 'm> {
                     };
                 }
                 // SAFETY: the arrays outlive the call, and the element type is a valid type of this context
-                unsafe { Type::from_raw(mlir_sys::mlirVectorTypeGetScalable(shape.len() as isize, shape.as_ptr(), scalable.as_ptr(), elem.to_raw())) }
+                unsafe {
+                    Type::from_raw(mlir_sys::mlirVectorTypeGetScalable(
+                        shape.len() as isize,
+                        shape.as_ptr(),
+                        scalable.as_ptr(),
+                        elem.to_raw(),
+                    ))
+                }
             }
             DilType::Complex(elem) => {
                 // SAFETY: the element type is a valid type of this context
@@ -431,12 +593,23 @@ impl<'c, 'm> Builder<'c, 'm> {
             DilType::Dialect { kind, payload, .. } => match self.ours.get_string(kind) {
                 "llvm.ptr" => llvm_type::pointer(self.ctx, 0),
                 "llvm.struct" => {
-                    let fields = self.dil.extension::<LlvmTypes>().fields(payload.to_u32s().0 as usize).ok_or("a struct type that is not there")?;
-                    let types = fields.iter().map(|f| self.ty(*f)).collect::<Result<Vec<_>, _>>()?;
+                    let fields = self
+                        .dil
+                        .extension::<LlvmTypes>()
+                        .fields(payload.to_u32s().0 as usize)
+                        .ok_or("a struct type that is not there")?;
+                    let types = fields
+                        .iter()
+                        .map(|f| self.ty(*f))
+                        .collect::<Result<Vec<_>, _>>()?;
                     llvm_type::r#struct(self.ctx, &types, false)
                 }
                 "llvm.array" => {
-                    let (elem, len) = self.dil.extension::<LlvmTypes>().array(payload.to_u32s().0 as usize).ok_or("an array type that is not there")?;
+                    let (elem, len) = self
+                        .dil
+                        .extension::<LlvmTypes>()
+                        .array(payload.to_u32s().0 as usize)
+                        .ok_or("an array type that is not there")?;
                     llvm_type::array(self.ty(elem)?, len)
                 }
                 other => return Err(format!("the dialect type !{other}")),
@@ -448,7 +621,9 @@ impl<'c, 'm> Builder<'c, 'm> {
     /// The element type of a shaped type.
     fn element_of(&self, id: TypeId) -> Option<TypeId> {
         match self.dil.get_type(id.base())? {
-            DilType::Vector { elem, .. } | DilType::Tensor { elem, .. } | DilType::Memref { elem, .. } => Some(*elem),
+            DilType::Vector { elem, .. }
+            | DilType::Tensor { elem, .. }
+            | DilType::Memref { elem, .. } => Some(*elem),
             _ => None,
         }
     }
@@ -477,18 +652,32 @@ impl<'c, 'm> Builder<'c, 'm> {
         unsafe { Attribute::from_raw(mlir_sys::mlirAffineMapAttrGet(map.to_raw())) }
     }
 
-    fn dialect_attr(&self, payload: dark_lang_dil::parser::ir::dialect::ids::DialectPayload) -> Result<Attribute<'c>, String> {
+    fn dialect_attr(
+        &self,
+        payload: dark_lang_dil::parser::ir::dialect::ids::DialectPayload,
+    ) -> Result<Attribute<'c>, String> {
         let (kind, id) = payload.to_u32s();
         let store = self.dil.extension::<AffineStore>();
         match kind {
             k if k == MAP_KIND => Ok(self.affine_map_by_id(AffineMapId::new(id as i32))),
             k if k == SET_KIND => {
                 let set = store.set(AffineSetId::new(id as i32)).clone();
-                let exprs: Vec<_> = set.constraints.iter().map(|e| self.affine_expr(&store, *e).to_raw()).collect();
+                let exprs: Vec<_> = set
+                    .constraints
+                    .iter()
+                    .map(|e| self.affine_expr(&store, *e).to_raw())
+                    .collect();
                 let flags: Vec<bool> = set.eq_flags.to_vec();
                 // SAFETY: the arrays outlive the call and hold as many constraints as are counted
                 Ok(unsafe {
-                    let integer_set = mlir_sys::mlirIntegerSetGet(self.ctx.to_raw(), set.dims as isize, set.symbols as isize, exprs.len() as isize, exprs.as_ptr(), flags.as_ptr());
+                    let integer_set = mlir_sys::mlirIntegerSetGet(
+                        self.ctx.to_raw(),
+                        set.dims as isize,
+                        set.symbols as isize,
+                        exprs.len() as isize,
+                        exprs.as_ptr(),
+                        flags.as_ptr(),
+                    );
                     Attribute::from_raw(mlir_sys::mlirIntegerSetAttrGet(integer_set))
                 })
             }
@@ -500,19 +689,29 @@ impl<'c, 'm> Builder<'c, 'm> {
     fn int_of(&self, value: &AttrValue) -> Option<i64> {
         match value {
             AttrValue::Int(id, _) => self.ours.get_int(*id).and_then(|n| i64::try_from(n).ok()),
-            AttrValue::Typed { value, .. } => self.dil.get_attr(*value).and_then(|v| self.int_of(v)),
+            AttrValue::Typed { value, .. } => {
+                self.dil.get_attr(*value).and_then(|v| self.int_of(v))
+            }
             _ => None,
         }
     }
 
     /// The value of a real literal.
     fn real_of(&self, id: dark_lang_common::value_store::RealId) -> Result<f64, String> {
-        let real = self.ours.real(id).ok_or("a real literal that is not there")?;
+        let real = self
+            .ours
+            .real(id)
+            .ok_or("a real literal that is not there")?;
         let (mantissa, exponent) = (real.mantissa.to_string(), real.exponent.to_string());
         let value = if real.is_decimal {
-            format!("{mantissa}e{exponent}").parse::<f64>().map_err(|e| e.to_string())?
+            format!("{mantissa}e{exponent}")
+                .parse::<f64>()
+                .map_err(|e| e.to_string())?
         } else {
-            let (m, e): (f64, i32) = (mantissa.parse().map_err(|_| "a mantissa")?, exponent.parse().map_err(|_| "an exponent")?);
+            let (m, e): (f64, i32) = (
+                mantissa.parse().map_err(|_| "a mantissa")?,
+                exponent.parse().map_err(|_| "an exponent")?,
+            );
             m * 2f64.powi(e)
         };
         Ok(value)
@@ -522,58 +721,122 @@ impl<'c, 'm> Builder<'c, 'm> {
     fn attr(&self, value: &AttrValue, want: Option<Type<'c>>) -> Result<Attribute<'c>, String> {
         Ok(match value {
             AttrValue::Int(..) => {
-                let n = self.int_of(value).ok_or("an integer that does not fit 64 bits")?;
-                IntegerAttribute::new(want.unwrap_or_else(|| IntegerType::new(self.ctx, 64).into()), n).into()
+                let n = self
+                    .int_of(value)
+                    .ok_or("an integer that does not fit 64 bits")?;
+                IntegerAttribute::new(
+                    want.unwrap_or_else(|| IntegerType::new(self.ctx, 64).into()),
+                    n,
+                )
+                .into()
             }
-            AttrValue::Real(id, _) => FloatAttribute::new(self.ctx, want.unwrap_or_else(|| Type::float64(self.ctx)), self.real_of(*id)?).into(),
+            AttrValue::Real(id, _) => FloatAttribute::new(
+                self.ctx,
+                want.unwrap_or_else(|| Type::float64(self.ctx)),
+                self.real_of(*id)?,
+            )
+            .into(),
             AttrValue::Bool(b, _) => BoolAttribute::new(self.ctx, *b).into(),
             AttrValue::Unit(_) => Attribute::unit(self.ctx),
-            AttrValue::Typed { value: inner, ty, .. } => {
-                let inner = self.dil.get_attr(*inner).ok_or("a literal that is not there")?;
+            AttrValue::Typed {
+                value: inner, ty, ..
+            } => {
+                let inner = self
+                    .dil
+                    .get_attr(*inner)
+                    .ok_or("a literal that is not there")?;
                 self.attr(inner, Some(self.ty(*ty)?))?
             }
-            AttrValue::Str(id, _) => StringAttribute::new(self.ctx, self.ours.get_string(*id)).into(),
+            AttrValue::Str(id, _) => {
+                StringAttribute::new(self.ctx, self.ours.get_string(*id)).into()
+            }
             AttrValue::Id(id, _) => StringAttribute::new(self.ctx, self.ours.get_ident(*id)).into(),
             AttrValue::Type(ty, _) => TypeAttribute::new(self.ty(*ty)?).into(),
             AttrValue::SymbolRef(path, _) => {
-                let name = path.iter().map(|p| self.ours.get_ident(*p)).collect::<Vec<_>>().join("::");
+                let name = path
+                    .iter()
+                    .map(|p| self.ours.get_ident(*p))
+                    .collect::<Vec<_>>()
+                    .join("::");
                 FlatSymbolRefAttribute::new(self.ctx, &name).into()
             }
             AttrValue::List(items, _) => {
-                let converted = items.iter().map(|i| self.attr(i, None)).collect::<Result<Vec<_>, _>>()?;
+                let converted = items
+                    .iter()
+                    .map(|i| self.attr(i, None))
+                    .collect::<Result<Vec<_>, _>>()?;
                 ArrayAttribute::new(self.ctx, &converted).into()
             }
             AttrValue::Dict(items, _) => {
                 let mut entries = Vec::new();
                 for (key, id) in items {
                     let v = self.dil.get_attr(*id).ok_or("a missing attribute")?;
-                    entries.push((Identifier::new(self.ctx, self.ours.get_string(*key)), self.attr(v, None)?));
+                    entries.push((
+                        Identifier::new(self.ctx, self.ours.get_string(*key)),
+                        self.attr(v, None)?,
+                    ));
                 }
                 DictionaryAttribute::new(self.ctx, &entries).into()
             }
             AttrValue::Dense { ty, data, .. } => {
                 let shaped = self.ty(*ty)?;
-                let elem_id = self.element_of(*ty).ok_or("a dense attribute whose type is not shaped")?;
+                let elem_id = self
+                    .element_of(*ty)
+                    .ok_or("a dense attribute whose type is not shaped")?;
                 let elem = self.ty(elem_id)?;
                 match data {
-                    DenseData::Splat(inner) => DenseElementsAttribute::new(shaped, &[self.attr(inner, Some(elem))?]).map_err(|e| e.to_string())?.into(),
-                    DenseData::Packed { kind, bits, count, blob } if bits % 8 == 0 => {
-                        let bytes = self.dil.get_blob(*blob).ok_or("dense data that is not there")?;
+                    DenseData::Splat(inner) => {
+                        DenseElementsAttribute::new(shaped, &[self.attr(inner, Some(elem))?])
+                            .map_err(|e| e.to_string())?
+                            .into()
+                    }
+                    DenseData::Packed {
+                        kind,
+                        bits,
+                        count,
+                        blob,
+                    } if bits % 8 == 0 => {
+                        let bytes = self
+                            .dil
+                            .get_blob(*blob)
+                            .ok_or("dense data that is not there")?;
                         let _ = (kind, count);
                         // SAFETY: the buffer holds `count` packed elements of the element type, and outlives the call
-                        unsafe { Attribute::from_raw(mlir_sys::mlirDenseElementsAttrRawBufferGet(shaped.to_raw(), bytes.len(), bytes.as_ptr() as *const _)) }
+                        unsafe {
+                            Attribute::from_raw(mlir_sys::mlirDenseElementsAttrRawBufferGet(
+                                shaped.to_raw(),
+                                bytes.len(),
+                                bytes.as_ptr() as *const _,
+                            ))
+                        }
                     }
-                    DenseData::Packed { kind: ElemKind::Int, count, .. } => {
+                    DenseData::Packed {
+                        kind: ElemKind::Int,
+                        count,
+                        ..
+                    } => {
                         let values = (0..*count)
-                            .map(|i| unpack_int(self.dil, data, i).map(|v| IntegerAttribute::new(elem, v).into()).ok_or_else(|| "dense data that is not there".to_owned()))
+                            .map(|i| {
+                                unpack_int(self.dil, data, i)
+                                    .map(|v| IntegerAttribute::new(elem, v).into())
+                                    .ok_or_else(|| "dense data that is not there".to_owned())
+                            })
                             .collect::<Result<Vec<Attribute<'c>>, _>>()?;
-                        DenseElementsAttribute::new(shaped, &values).map_err(|e| e.to_string())?.into()
+                        DenseElementsAttribute::new(shaped, &values)
+                            .map_err(|e| e.to_string())?
+                            .into()
                     }
-                    DenseData::Packed { .. } => return Err("dense floats of a width that is not a whole number of bytes".into()),
+                    DenseData::Packed { .. } => {
+                        return Err(
+                            "dense floats of a width that is not a whole number of bytes".into(),
+                        );
+                    }
                 }
             }
             AttrValue::Dialect { payload, .. } => self.dialect_attr(*payload)?,
-            AttrValue::Sparse { .. } | AttrValue::DenseResource { .. } => return Err("a sparse or resource attribute".into()),
+            AttrValue::Sparse { .. } | AttrValue::DenseResource { .. } => {
+                return Err("a sparse or resource attribute".into());
+            }
         })
     }
 
@@ -581,8 +844,17 @@ impl<'c, 'm> Builder<'c, 'm> {
     fn affine_map_by_id(&self, id: AffineMapId) -> Attribute<'c> {
         let store = self.dil.extension::<AffineStore>();
         let map = store.map(id).clone();
-        let exprs: Vec<AffineExpr<'c>> = map.results.iter().map(|e| self.affine_expr(&store, *e)).collect();
-        self.affine_map_attr(AffineMap::new(self.ctx, map.dims as usize, map.symbols as usize, &exprs))
+        let exprs: Vec<AffineExpr<'c>> = map
+            .results
+            .iter()
+            .map(|e| self.affine_expr(&store, *e))
+            .collect();
+        self.affine_map_attr(AffineMap::new(
+            self.ctx,
+            map.dims as usize,
+            map.symbols as usize,
+            &exprs,
+        ))
     }
 
     /// What a dialect said an attribute is, as an MLIR attribute.
@@ -600,7 +872,10 @@ impl<'c, 'm> Builder<'c, 'm> {
             MlirAttr::Type(t) => TypeAttribute::new(self.ty(*t)?).into(),
             MlirAttr::Unit => Attribute::unit(self.ctx),
             MlirAttr::Array(items) => {
-                let converted = items.iter().map(|i| self.mlir_attr(i)).collect::<Result<Vec<_>, _>>()?;
+                let converted = items
+                    .iter()
+                    .map(|i| self.mlir_attr(i))
+                    .collect::<Result<Vec<_>, _>>()?;
                 ArrayAttribute::new(self.ctx, &converted).into()
             }
             MlirAttr::DenseI32(values) => DenseI32ArrayAttribute::new(self.ctx, values).into(),
@@ -608,10 +883,15 @@ impl<'c, 'm> Builder<'c, 'm> {
             MlirAttr::AffineMap(id) => self.affine_map_by_id(*id),
             MlirAttr::Symbol(name) => FlatSymbolRefAttribute::new(self.ctx, name).into(),
             MlirAttr::VectorKind(name) | MlirAttr::IteratorType(name) => {
-                let text = std::ffi::CString::new(name.as_str()).map_err(|_| "a name with a NUL".to_owned())?;
+                let text = std::ffi::CString::new(name.as_str())
+                    .map_err(|_| "a name with a NUL".to_owned())?;
                 // SAFETY: the shim makes the attribute (null for a name that is not a kind) in this context
                 let raw = unsafe {
-                    if matches!(attr, MlirAttr::VectorKind(_)) { dark_mlir_vector_kind(self.ctx.to_raw(), text.as_ptr()) } else { dark_mlir_iterator_type(self.ctx.to_raw(), text.as_ptr()) }
+                    if matches!(attr, MlirAttr::VectorKind(_)) {
+                        dark_mlir_vector_kind(self.ctx.to_raw(), text.as_ptr())
+                    } else {
+                        dark_mlir_iterator_type(self.ctx.to_raw(), text.as_ptr())
+                    }
                 };
                 if raw.ptr.is_null() {
                     return Err(format!("`{name}` is not a vector kind or iterator type"));
@@ -621,12 +901,23 @@ impl<'c, 'm> Builder<'c, 'm> {
             }
             MlirAttr::MinorIdentity { dims, results } => {
                 // SAFETY: a plain constructor of an affine map of this context
-                let map = unsafe { mlir_sys::mlirAffineMapMinorIdentityGet(self.ctx.to_raw(), *dims as isize, *results as isize) };
+                let map = unsafe {
+                    mlir_sys::mlirAffineMapMinorIdentityGet(
+                        self.ctx.to_raw(),
+                        *dims as isize,
+                        *results as isize,
+                    )
+                };
                 // SAFETY: the map is valid
                 unsafe { Attribute::from_raw(mlir_sys::mlirAffineMapAttrGet(map)) }
             }
             // SAFETY: a plain constructor of the `llvm` dialect's attribute, for a context that is alive
-            MlirAttr::ExternalLinkage => unsafe { Attribute::from_raw(mlir_sys::mlirLLVMLinkageAttrGet(self.ctx.to_raw(), mlir_sys::MlirLLVMLinkage_MlirLLVMLinkageExternal)) },
+            MlirAttr::ExternalLinkage => unsafe {
+                Attribute::from_raw(mlir_sys::mlirLLVMLinkageAttrGet(
+                    self.ctx.to_raw(),
+                    mlir_sys::MlirLLVMLinkage_MlirLLVMLinkageExternal,
+                ))
+            },
         })
     }
 
@@ -637,7 +928,10 @@ impl<'c, 'm> Builder<'c, 'm> {
         if let Some(AttrValue::Dict(items, _)) = self.dil.get_attr(op.attrs) {
             for (key, value) in items {
                 let value = self.dil.get_attr(*value).ok_or("a missing attribute")?;
-                own.push((self.ours.get_string(*key).to_owned(), MlirAttr::Ir(value.clone())));
+                own.push((
+                    self.ours.get_string(*key).to_owned(),
+                    MlirAttr::Ir(value.clone()),
+                ));
             }
         }
         let mut attrs = MlirAttrs::new(own);
@@ -647,14 +941,23 @@ impl<'c, 'm> Builder<'c, 'm> {
         attrs
             .into_vec()
             .into_iter()
-            .map(|(name, value)| self.mlir_attr(&value).map(|v| (name.clone(), v)).map_err(|e| format!("attribute `{name}`: {e}")))
+            .map(|(name, value)| {
+                self.mlir_attr(&value)
+                    .map(|v| (name.clone(), v))
+                    .map_err(|e| format!("attribute `{name}`: {e}"))
+            })
             .collect()
     }
 
     // ── ops, regions, blocks ─────────────────────────────────────────────────────────────────────────────────────
     #[allow(dead_code)]
     fn value(&self, id: ValueId) -> Result<Value<'c, '_>, String> {
-        let raw = self.values.get(&id).ok_or_else(|| format!("a value used before it is defined ({})", self.ours.get_ident(self.ours.value(id).name)))?;
+        let raw = self.values.get(&id).ok_or_else(|| {
+            format!(
+                "a value used before it is defined ({})",
+                self.ours.get_ident(self.ours.value(id).name)
+            )
+        })?;
         // SAFETY: the handle was made from a value of a block that is still alive (everything built here lives in the module being built)
         Ok(unsafe { Value::from_raw(*raw) })
     }
@@ -674,12 +977,17 @@ impl<'c, 'm> Builder<'c, 'm> {
         if line != 0 {
             self.line = line;
         }
-        let (dialect, name) = (self.ours.op(id).dialect, self.ours.get_string(self.ours.op(id).name));
+        let (dialect, name) = (
+            self.ours.op(id).dialect,
+            self.ours.get_string(self.ours.op(id).name),
+        );
         if let Some(d) = self.dialect(dialect) {
             match classify(&d, self.dil, self.ours, id) {
                 Disposition::Converted(emit) => return self.place_emitted(id, &emit, block),
                 Disposition::Failed(why) => return Err(format!("{name}: {why}")),
-                Disposition::Left => return Err(format!("{name} has no MLIR form and no lowering to one")),
+                Disposition::Left => {
+                    return Err(format!("{name} has no MLIR form and no lowering to one"));
+                }
                 Disposition::Crosses => {}
             }
         }
@@ -690,26 +998,56 @@ impl<'c, 'm> Builder<'c, 'm> {
     }
 
     /// Builds the ops a dialect converted the op `id` into, and says which values its results are.
-    fn place_emitted(&mut self, id: OpId, emit: &dark_lang_dil::parser::ir::mlir::MlirEmit, block: &BlockRef<'c, '_>) -> Result<(), String> {
+    fn place_emitted(
+        &mut self,
+        id: OpId,
+        emit: &dark_lang_dil::parser::ir::mlir::MlirEmit,
+        block: &BlockRef<'c, '_>,
+    ) -> Result<(), String> {
         let name = self.ours.get_string(self.ours.op(id).name);
         let at = |e: String| format!("{name}: {e}");
         self.data.extend(emit.data.iter().cloned());
         self.helpers.extend(emit.helpers.iter().cloned());
         let mut made: Vec<Vec<MlirValue>> = Vec::new();
-        let resolve = |this: &Self, made: &[Vec<MlirValue>], v: Emitted| -> Result<MlirValue, String> {
-            match v {
-                Emitted::Ir(value) => this.values.get(&value).copied().ok_or_else(|| format!("a value used before it is defined ({})", this.ours.get_ident(this.ours.value(value).name))),
-                Emitted::Emitted { op, result } => made.get(op).and_then(|r| r.get(result)).copied().ok_or_else(|| "an emitted value that is not there".to_owned()),
-            }
-        };
+        let resolve =
+            |this: &Self, made: &[Vec<MlirValue>], v: Emitted| -> Result<MlirValue, String> {
+                match v {
+                    Emitted::Ir(value) => this.values.get(&value).copied().ok_or_else(|| {
+                        format!(
+                            "a value used before it is defined ({})",
+                            this.ours.get_ident(this.ours.value(value).name)
+                        )
+                    }),
+                    Emitted::Emitted { op, result } => made
+                        .get(op)
+                        .and_then(|r| r.get(result))
+                        .copied()
+                        .ok_or_else(|| "an emitted value that is not there".to_owned()),
+                }
+            };
         for mop in &emit.ops {
-            let raw: Vec<MlirValue> = mop.operands.iter().map(|v| resolve(self, &made, *v)).collect::<Result<_, _>>().map_err(at)?;
+            let raw: Vec<MlirValue> = mop
+                .operands
+                .iter()
+                .map(|v| resolve(self, &made, *v))
+                .collect::<Result<_, _>>()
+                .map_err(at)?;
             // SAFETY: the handles are of values of blocks that are still alive (everything built here lives in the module being built)
-            let operands: Vec<Value<'c, '_>> = raw.iter().map(|r| unsafe { Value::from_raw(*r) }).collect();
-            let results: Vec<Type<'c>> = mop.results.iter().map(|t| self.ty(*t)).collect::<Result<_, _>>().map_err(at)?;
+            let operands: Vec<Value<'c, '_>> =
+                raw.iter().map(|r| unsafe { Value::from_raw(*r) }).collect();
+            let results: Vec<Type<'c>> = mop
+                .results
+                .iter()
+                .map(|t| self.ty(*t))
+                .collect::<Result<_, _>>()
+                .map_err(at)?;
             let mut identifiers = Vec::new();
             for (n, a) in &mop.attrs {
-                identifiers.push((Identifier::new(self.ctx, n), self.mlir_attr(a).map_err(|e| at(format!("attribute `{n}`: {e}")))?));
+                identifiers.push((
+                    Identifier::new(self.ctx, n),
+                    self.mlir_attr(a)
+                        .map_err(|e| at(format!("attribute `{n}`: {e}")))?,
+                ));
             }
             let built = OperationBuilder::new(mop.name, self.location())
                 .add_attributes(&identifiers)
@@ -719,11 +1057,19 @@ impl<'c, 'm> Builder<'c, 'm> {
                 .build()
                 .map_err(|e| at(format!("{}: {e}", mop.name)))?;
             let appended = block.append_operation(built);
-            made.push((0..results.len()).filter_map(|i| appended.result(i).ok().map(|r| Value::from(r).to_raw())).collect());
+            made.push(
+                (0..results.len())
+                    .filter_map(|i| appended.result(i).ok().map(|r| Value::from(r).to_raw()))
+                    .collect(),
+            );
         }
         let outcomes = self.ours.op(id).results.clone();
         for (i, (result, _)) in outcomes.iter().enumerate() {
-            let value = emit.results.get(i).copied().ok_or_else(|| at("the conversion did not say what a result is".into()))?;
+            let value = emit
+                .results
+                .get(i)
+                .copied()
+                .ok_or_else(|| at("the conversion did not say what a result is".into()))?;
             let raw = resolve(self, &made, value).map_err(at)?;
             self.values.insert(*result, raw);
         }
@@ -740,14 +1086,31 @@ impl<'c, 'm> Builder<'c, 'm> {
         let mut attrs = self.attributes(id, &op).map_err(at)?;
         // an op that defines a symbol says its name
         if op.sym_name.is_valid() && !attrs.iter().any(|(n, _)| n == "sym_name") {
-            attrs.push(("sym_name".into(), StringAttribute::new(self.ctx, self.ours.get_ident(op.sym_name)).into()));
+            attrs.push((
+                "sym_name".into(),
+                StringAttribute::new(self.ctx, self.ours.get_ident(op.sym_name)).into(),
+            ));
         }
 
-        let results: Vec<Type<'c>> = op.results.iter().map(|(r, _)| self.ty(self.ours.value(*r).ty)).collect::<Result<_, _>>().map_err(at)?;
+        let results: Vec<Type<'c>> = op
+            .results
+            .iter()
+            .map(|(r, _)| self.ty(self.ours.value(*r).ty))
+            .collect::<Result<_, _>>()
+            .map_err(at)?;
         // the operands, and after them the arguments of each successor
         let mut operands: Vec<Value<'c, '_>> = Vec::new();
-        for u in op.operands.iter().chain(op.successors.iter().flat_map(|s| s.args.iter())) {
-            let raw = *self.values.get(&u.value).ok_or_else(|| at(format!("a value used before it is defined ({})", self.ours.get_ident(self.ours.value(u.value).name))))?;
+        for u in op
+            .operands
+            .iter()
+            .chain(op.successors.iter().flat_map(|s| s.args.iter()))
+        {
+            let raw = *self.values.get(&u.value).ok_or_else(|| {
+                at(format!(
+                    "a value used before it is defined ({})",
+                    self.ours.get_ident(self.ours.value(u.value).name)
+                ))
+            })?;
             // SAFETY: see `place_emitted`
             operands.push(unsafe { Value::from_raw(raw) });
         }
@@ -755,7 +1118,10 @@ impl<'c, 'm> Builder<'c, 'm> {
             .successors
             .iter()
             .map(|s| {
-                let raw = *self.blocks.get(&s.block).ok_or_else(|| at("a branch to a block that is not built".into()))?;
+                let raw = *self
+                    .blocks
+                    .get(&s.block)
+                    .ok_or_else(|| at("a branch to a block that is not built".into()))?;
                 // SAFETY: the block belongs to the region being built, which is alive
                 Ok(unsafe { BlockRef::from_raw(raw) })
             })
@@ -770,15 +1136,23 @@ impl<'c, 'm> Builder<'c, 'm> {
         }
         // a declaration is private
         if self.declare_only && !attrs.iter().any(|(n, _)| n == "sym_visibility") {
-            attrs.push(("sym_visibility".into(), StringAttribute::new(self.ctx, "private").into()));
+            attrs.push((
+                "sym_visibility".into(),
+                StringAttribute::new(self.ctx, "private").into(),
+            ));
         }
         // MLIR may want more regions than the IR has (an empty body for a declaration)
-        let wanted = self.dialect(op.dialect).map_or(regions.len(), |d| d.mlir_region_count(self.dil, self.ours, id));
+        let wanted = self.dialect(op.dialect).map_or(regions.len(), |d| {
+            d.mlir_region_count(self.dil, self.ours, id)
+        });
         while regions.len() < wanted {
             regions.push(Region::new());
         }
 
-        let identifiers: Vec<(Identifier<'c>, Attribute<'c>)> = attrs.iter().map(|(n, v)| (Identifier::new(self.ctx, n), *v)).collect();
+        let identifiers: Vec<(Identifier<'c>, Attribute<'c>)> = attrs
+            .iter()
+            .map(|(n, v)| (Identifier::new(self.ctx, n), *v))
+            .collect();
         OperationBuilder::new(&name, location)
             .add_attributes(&identifiers)
             .add_operands(&operands)
@@ -790,21 +1164,38 @@ impl<'c, 'm> Builder<'c, 'm> {
     }
 
     /// Builds the function `name` that continues `func` from the block number `header` (see [`build_osr`]); returns its parameter and result types.
-    fn place_osr(&mut self, func: OpId, header: usize, name: &str, module_body: &BlockRef<'c, '_>) -> Result<(Vec<TypeId>, Vec<TypeId>), String> {
+    fn place_osr(
+        &mut self,
+        func: OpId,
+        header: usize,
+        name: &str,
+        module_body: &BlockRef<'c, '_>,
+    ) -> Result<(Vec<TypeId>, Vec<TypeId>), String> {
         let plan = dark_lang_dil::vm::osr::plan(self.ours, func, header).ok_or("this loop cannot be continued in native code (it has ops with regions, or uses a value nothing defines)")?;
-        let Some(MlirAttr::Ir(AttrValue::Type(function_type, _))) = ir_attr(self.dil, self.ours, func, "function_type") else {
+        let Some(MlirAttr::Ir(AttrValue::Type(function_type, _))) =
+            ir_attr(self.dil, self.ours, func, "function_type")
+        else {
             return Err("a function with no type".into());
         };
-        let Some(DilType::Func(signature)) = self.dil.get_type(function_type.base()).cloned() else { return Err("a function with no type".into()) };
+        let Some(DilType::Func(signature)) = self.dil.get_type(function_type.base()).cloned()
+        else {
+            return Err("a function with no type".into());
+        };
         let inputs: Vec<TypeId> = plan.inputs.iter().map(|v| self.ours.value(*v).ty).collect();
         self.line = self.line_of(func).max(1);
         let region = Region::new();
-        let typed = inputs.iter().map(|t| Ok((self.ty(*t)?, self.location()))).collect::<Result<Vec<_>, String>>()?;
+        let typed = inputs
+            .iter()
+            .map(|t| Ok((self.ty(*t)?, self.location())))
+            .collect::<Result<Vec<_>, String>>()?;
         let entry = region.append_block(Block::new(&typed));
         let mut refs: Vec<BlockRef<'c, '_>> = Vec::new();
         for &b in &plan.blocks {
             let args: Vec<ValueId> = self.ours.block(b).args.to_vec();
-            let typed = args.iter().map(|v| Ok((self.ty(self.ours.value(*v).ty)?, self.location()))).collect::<Result<Vec<_>, String>>()?;
+            let typed = args
+                .iter()
+                .map(|v| Ok((self.ty(self.ours.value(*v).ty)?, self.location())))
+                .collect::<Result<Vec<_>, String>>()?;
             let appended = region.append_block(Block::new(&typed));
             self.blocks.insert(b, appended.to_raw());
             for (i, v) in args.iter().enumerate() {
@@ -824,14 +1215,38 @@ impl<'c, 'm> Builder<'c, 'm> {
             }
         }
         // the entry goes to the header with the values the header's arguments had
-        let at = plan.blocks.iter().position(|b| *b == plan.header).ok_or("the header is not among the blocks")?;
-        let passed: Vec<Value<'c, '_>> = (0..plan.header_args).map(|i| entry.argument(i).map(Value::from).map_err(|e| e.to_string())).collect::<Result<_, _>>()?;
+        let at = plan
+            .blocks
+            .iter()
+            .position(|b| *b == plan.header)
+            .ok_or("the header is not among the blocks")?;
+        let passed: Vec<Value<'c, '_>> = (0..plan.header_args)
+            .map(|i| {
+                entry
+                    .argument(i)
+                    .map(Value::from)
+                    .map_err(|e| e.to_string())
+            })
+            .collect::<Result<_, _>>()?;
         let branch = crate::boxed::branch(self.location(), &passed, &refs[at])?;
         entry.append_operation(branch);
         drop(refs);
-        let input_types = inputs.iter().map(|t| self.ty(*t)).collect::<Result<Vec<_>, _>>()?;
-        let output_types = signature.outputs.iter().map(|t| self.ty(*t)).collect::<Result<Vec<_>, _>>()?;
-        module_body.append_operation(crate::boxed::function(self.ctx, self.location(), name, FunctionType::new(self.ctx, &input_types, &output_types), region)?);
+        let input_types = inputs
+            .iter()
+            .map(|t| self.ty(*t))
+            .collect::<Result<Vec<_>, _>>()?;
+        let output_types = signature
+            .outputs
+            .iter()
+            .map(|t| self.ty(*t))
+            .collect::<Result<Vec<_>, _>>()?;
+        module_body.append_operation(crate::boxed::function(
+            self.ctx,
+            self.location(),
+            name,
+            FunctionType::new(self.ctx, &input_types, &output_types),
+            region,
+        )?);
         Ok((inputs, signature.outputs.to_vec()))
     }
 
@@ -842,7 +1257,10 @@ impl<'c, 'm> Builder<'c, 'm> {
         // every block first, so that a branch can name one that comes later
         for &b in &blocks {
             let args: Vec<ValueId> = self.ours.block(b).args.to_vec();
-            let typed = args.iter().map(|v| Ok((self.ty(self.ours.value(*v).ty)?, self.location()))).collect::<Result<Vec<_>, String>>()?;
+            let typed = args
+                .iter()
+                .map(|v| Ok((self.ty(self.ours.value(*v).ty)?, self.location())))
+                .collect::<Result<Vec<_>, String>>()?;
             let appended = region.append_block(Block::new(&typed));
             self.blocks.insert(b, appended.to_raw());
             for (i, v) in args.iter().enumerate() {

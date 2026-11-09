@@ -3,14 +3,21 @@
 use libffi::middle::{Arg, Cif, CodePtr, Type as FfiType, arg};
 
 use crate::{
-    parser::ir::{context::Context, ids::TypeId, types::{FloatKind, Type}},
+    parser::ir::{
+        context::Context,
+        ids::TypeId,
+        types::{FloatKind, Type},
+    },
     vm::Value,
 };
 
 /// What a parameter or result is to the C ABI.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
-    Int { bits: u32, signed: bool },
+    Int {
+        bits: u32,
+        signed: bool,
+    },
     F16,
     BF16,
     F32,
@@ -21,10 +28,15 @@ pub enum Kind {
     /// IBM double-double (two `f64`).
     PpcF128,
     /// A fixed vector of `lanes` lanes (all the dimensions together), passed as the address of its lanes laid out as in memory.
-    Vector { elem: Scalar, lanes: u32 },
+    Vector {
+        elem: Scalar,
+        lanes: u32,
+    },
     /// A memref of `rank` dimensions, passed as the address of its descriptor: `alloc`, `aligned`, `offset`, `rank` sizes, `rank` strides, each a
     /// word (what `memref<..>` is in memory, and what the VM's lowered `struct<alloc, aligned, offset, size.., stride..>` is).
-    Memref { rank: usize },
+    Memref {
+        rank: usize,
+    },
     Ptr,
     Void,
 }
@@ -34,18 +46,35 @@ impl Kind {
         // the descriptor a lowered memref is: pointer, pointer, then words (offset, sizes, strides)
         if let Some(Type::Aggregate { fields, .. }) = ctx.get_type(ty.base()) {
             let is = |t: TypeId, want: &Type| ctx.get_type(t.base()) == Some(want);
-            if fields.len() >= 3 && (fields.len() - 3) % 2 == 0 && is(fields[0].ty, &Type::Ptr) && is(fields[1].ty, &Type::Ptr) && fields[2..].iter().all(|f| is(f.ty, &Type::Index)) {
-                return Ok(Kind::Memref { rank: (fields.len() - 3) / 2 });
+            if fields.len() >= 3
+                && (fields.len() - 3) % 2 == 0
+                && is(fields[0].ty, &Type::Ptr)
+                && is(fields[1].ty, &Type::Ptr)
+                && fields[2..].iter().all(|f| is(f.ty, &Type::Index))
+            {
+                return Ok(Kind::Memref {
+                    rank: (fields.len() - 3) / 2,
+                });
             }
         }
         if let Some(Type::Vector { elem, dims }) = ctx.get_type(ty.base()) {
             let mut lanes = 1u32;
             for d in dims {
                 match d {
-                    crate::parser::ir::types::VecDim::Fixed(n) => lanes = lanes.checked_mul(*n).ok_or("a vector with too many lanes")?,
+                    crate::parser::ir::types::VecDim::Fixed(n) => {
+                        lanes = lanes
+                            .checked_mul(*n)
+                            .ok_or("a vector with too many lanes")?
+                    }
                     // the machine's size: a scalable vector is passed as the lanes it has here
-                    crate::parser::ir::types::VecDim::Scalable(n) => lanes = lanes.checked_mul(*n * super::memory::vscale() as u32).ok_or("a vector with too many lanes")?,
-                    crate::parser::ir::types::VecDim::Param(_) => return Err("a generic vector has no size to pass".into()),
+                    crate::parser::ir::types::VecDim::Scalable(n) => {
+                        lanes = lanes
+                            .checked_mul(*n * super::memory::vscale() as u32)
+                            .ok_or("a vector with too many lanes")?
+                    }
+                    crate::parser::ir::types::VecDim::Param(_) => {
+                        return Err("a generic vector has no size to pass".into());
+                    }
                 }
             }
             let scalar = match Kind::of(ctx, *elem)? {
@@ -59,13 +88,25 @@ impl Kind {
                 Kind::PpcF128 => Scalar::PpcF128,
                 other => return Err(format!("a vector of {other:?} has no boxed form")),
             };
-            return Ok(Kind::Vector { elem: scalar, lanes });
+            return Ok(Kind::Vector {
+                elem: scalar,
+                lanes,
+            });
         }
         Ok(match ctx.get_type(ty.base()) {
             Some(Type::Memref { dims, .. }) => Kind::Memref { rank: dims.len() },
-            Some(Type::Integer(bits)) | Some(Type::Signed(bits)) if *bits >= 1 => Kind::Int { bits: *bits, signed: true },
-            Some(Type::Unsigned(bits)) if *bits >= 1 => Kind::Int { bits: *bits, signed: false },
-            Some(Type::Index) => Kind::Int { bits: 64, signed: true },
+            Some(Type::Integer(bits)) | Some(Type::Signed(bits)) if *bits >= 1 => Kind::Int {
+                bits: *bits,
+                signed: true,
+            },
+            Some(Type::Unsigned(bits)) if *bits >= 1 => Kind::Int {
+                bits: *bits,
+                signed: false,
+            },
+            Some(Type::Index) => Kind::Int {
+                bits: 64,
+                signed: true,
+            },
             Some(Type::Ptr) => Kind::Ptr,
             // a function as a value is its address
             Some(Type::Func(_)) => Kind::Ptr,
@@ -76,7 +117,11 @@ impl Kind {
             Some(Type::Float(FloatKind::F80)) => Kind::F80,
             Some(Type::Float(FloatKind::F128)) => Kind::F128,
             Some(Type::Float(FloatKind::PpcF128)) => Kind::PpcF128,
-            other => return Err(format!("{other:?} has no C representation (integers, f16 to f128, ptr)")),
+            other => {
+                return Err(format!(
+                    "{other:?} has no C representation (integers, f16 to f128, ptr)"
+                ));
+            }
         })
     }
 
@@ -97,7 +142,13 @@ impl Kind {
             Kind::Ptr => FfiType::pointer(),
             Kind::Void => FfiType::void(),
             // not C types (`call` refuses them first): they travel in the boxed entry
-            Kind::F16 | Kind::BF16 | Kind::F80 | Kind::F128 | Kind::PpcF128 | Kind::Memref { .. } | Kind::Vector { .. } => FfiType::void(),
+            Kind::F16
+            | Kind::BF16
+            | Kind::F80
+            | Kind::F128
+            | Kind::PpcF128
+            | Kind::Memref { .. }
+            | Kind::Vector { .. } => FfiType::void(),
         }
     }
 
@@ -105,7 +156,13 @@ impl Kind {
     pub fn is_c(self) -> bool {
         match self {
             Kind::Int { bits, .. } => bits <= 64,
-            Kind::F16 | Kind::BF16 | Kind::F80 | Kind::F128 | Kind::PpcF128 | Kind::Memref { .. } | Kind::Vector { .. } => false,
+            Kind::F16
+            | Kind::BF16
+            | Kind::F80
+            | Kind::F128
+            | Kind::PpcF128
+            | Kind::Memref { .. }
+            | Kind::Vector { .. } => false,
             _ => true,
         }
     }
@@ -174,14 +231,25 @@ pub struct Signature {
 impl Signature {
     /// From a function type `(A, B) -> C`.
     pub fn of(ctx: &Context, function_type: TypeId, variadic: bool) -> Result<Signature, String> {
-        let Some(Type::Func(sig)) = ctx.get_type(function_type.base()) else { return Err("not a function type".into()) };
-        let params = sig.inputs.iter().map(|t| Kind::of(ctx, *t)).collect::<Result<Vec<_>, _>>()?;
+        let Some(Type::Func(sig)) = ctx.get_type(function_type.base()) else {
+            return Err("not a function type".into());
+        };
+        let params = sig
+            .inputs
+            .iter()
+            .map(|t| Kind::of(ctx, *t))
+            .collect::<Result<Vec<_>, _>>()?;
         let ret = match sig.outputs.as_slice() {
             [] => Kind::Void,
             [one] => Kind::of(ctx, *one)?,
             _ => return Err("a C function returns one value".into()),
         };
-        Ok(Signature { params, ret, variadic, abi: None })
+        Ok(Signature {
+            params,
+            ret,
+            variadic,
+            abi: None,
+        })
     }
 }
 
@@ -218,7 +286,13 @@ fn slot(kind: Kind, value: &Value) -> Result<Slot, String> {
         Kind::F32 => Slot::F32(value.float()? as f32),
         Kind::F64 => Slot::F64(value.float()?),
         Kind::Ptr => Slot::Ptr(value.int()? as usize),
-        Kind::F16 | Kind::BF16 | Kind::F80 | Kind::F128 | Kind::PpcF128 | Kind::Memref { .. } | Kind::Vector { .. } => return Err("this type is not a C type".into()),
+        Kind::F16
+        | Kind::BF16
+        | Kind::F80
+        | Kind::F128
+        | Kind::PpcF128
+        | Kind::Memref { .. }
+        | Kind::Vector { .. } => return Err("this type is not a C type".into()),
         Kind::Void => return Err("a void parameter".into()),
     })
 }
@@ -233,7 +307,11 @@ pub unsafe fn call(entry: usize, sig: &Signature, args: &[Value]) -> Result<Valu
         return Err("this signature has a type C has no equivalent for (i128, f16, bf16)".into());
     }
     if args.len() < sig.params.len() || (!sig.variadic && args.len() != sig.params.len()) {
-        return Err(format!("takes {} arguments, got {}", sig.params.len(), args.len()));
+        return Err(format!(
+            "takes {} arguments, got {}",
+            sig.params.len(),
+            args.len()
+        ));
     }
     let kinds: Vec<Kind> = args
         .iter()
@@ -241,18 +319,31 @@ pub unsafe fn call(entry: usize, sig: &Signature, args: &[Value]) -> Result<Valu
         .map(|(i, a)| match sig.params.get(i) {
             Some(k) => Ok(*k),
             None => match a {
-                Value::Int(_) => Ok(Kind::Int { bits: 64, signed: true }),
+                Value::Int(_) => Ok(Kind::Int {
+                    bits: 64,
+                    signed: true,
+                }),
                 Value::Float(_) => Ok(Kind::F64),
-                Value::Wide(_) | Value::BigFloat(_) => Err("a value wider than 64 bits cannot be passed to C".to_owned()),
-                Value::Struct(_) | Value::Vector(_) | Value::Simd(_) => Err("an aggregate or a vector cannot be passed to C by value".to_owned()),
+                Value::Wide(_) | Value::BigFloat(_) => {
+                    Err("a value wider than 64 bits cannot be passed to C".to_owned())
+                }
+                Value::Struct(_) | Value::Vector(_) | Value::Simd(_) => {
+                    Err("an aggregate or a vector cannot be passed to C by value".to_owned())
+                }
             },
         })
         .collect::<Result<_, _>>()?;
-    let slots = kinds.iter().zip(args).map(|(k, a)| slot(*k, a)).collect::<Result<Vec<_>, _>>()?;
+    let slots = kinds
+        .iter()
+        .zip(args)
+        .map(|(k, a)| slot(*k, a))
+        .collect::<Result<Vec<_>, _>>()?;
     let types: Vec<FfiType> = kinds.iter().map(|k| k.ffi()).collect();
     let cif = match (sig.variadic, sig.abi) {
         (true, None) => Cif::new_variadic(types, sig.params.len(), sig.ret.ffi()),
-        (true, Some(abi)) => Cif::new_variadic_with_abi(types, sig.params.len(), sig.ret.ffi(), abi),
+        (true, Some(abi)) => {
+            Cif::new_variadic_with_abi(types, sig.params.len(), sig.ret.ffi(), abi)
+        }
         (false, None) => Cif::new(types, sig.ret.ffi()),
         (false, Some(abi)) => Cif::new_with_abi(types, sig.ret.ffi(), abi),
     };
@@ -283,9 +374,17 @@ pub unsafe fn call(entry: usize, sig: &Signature, args: &[Value]) -> Result<Valu
             Kind::F32 => Value::Float(cif.call::<f32>(code, &passed) as f64),
             Kind::F64 => Value::Float(cif.call::<f64>(code, &passed)),
             Kind::Ptr => Value::Int(cif.call::<usize>(code, &passed) as i64),
-            Kind::F16 | Kind::BF16 | Kind::F80 | Kind::F128 | Kind::PpcF128 | Kind::Memref { .. } | Kind::Vector { .. } => unreachable!("refused above"),
+            Kind::F16
+            | Kind::BF16
+            | Kind::F80
+            | Kind::F128
+            | Kind::PpcF128
+            | Kind::Memref { .. }
+            | Kind::Vector { .. } => unreachable!("refused above"),
             // the VM keeps an integer as its low `bits`, zero above (see `num`)
-            Kind::Int { bits, .. } => Value::Int((cif.call::<i64>(code, &passed) as u64 & super::num::mask(bits)) as i64),
+            Kind::Int { bits, .. } => {
+                Value::Int((cif.call::<i64>(code, &passed) as u64 & super::num::mask(bits)) as i64)
+            }
         }
     })
 }

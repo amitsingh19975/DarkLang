@@ -9,7 +9,10 @@ use dark_lang_diagnostics::{
     config::RendererConfig,
     location::Location,
     span::Span,
-    stacktrace::{Frame, FrameVar, StackTrace, StackTraceOptions, Thread, ThreadInfo, thread_to_string, write_thread},
+    stacktrace::{
+        Frame, FrameVar, StackTrace, StackTraceOptions, Thread, ThreadInfo, thread_to_string,
+        write_thread,
+    },
 };
 
 use super::{Activation, Value, debug::DebugUnit};
@@ -34,12 +37,21 @@ pub struct TraceFrame {
 impl TraceFrame {
     /// A frame of `function`, at `op` of it, that shows no values.
     pub(super) fn at(function: String, unit: DebugUnit, op: OpId, func: OpId) -> TraceFrame {
-        TraceFrame { function, unit: Some(unit), op, func, raw: Vec::new(), native: false }
+        TraceFrame {
+            function,
+            unit: Some(unit),
+            op,
+            func,
+            raw: Vec::new(),
+            native: false,
+        }
     }
 
     /// The values the op reads: `(name, type, value)`.
     pub fn vars(&self) -> Vec<(String, String, String)> {
-        let Some(unit) = &self.unit else { return Vec::new() };
+        let Some(unit) = &self.unit else {
+            return Vec::new();
+        };
         self.raw
             .iter()
             .map(|(id, v)| {
@@ -80,13 +92,20 @@ fn show(v: &Value) -> String {
         Value::Float(f) => f.to_string(),
         other => format!("{other:?}"),
     };
-    if text.chars().count() > 48 { format!("{}…", text.chars().take(47).collect::<String>()) } else { text }
+    if text.chars().count() > 48 {
+        format!("{}…", text.chars().take(47).collect::<String>())
+    } else {
+        text
+    }
 }
 
 impl Backtrace {
     /// A stack of these frames, innermost first.
     pub(super) fn of(frames: Vec<TraceFrame>) -> Backtrace {
-        Backtrace { frames, continued: false }
+        Backtrace {
+            frames,
+            continued: false,
+        }
     }
 
     /// The stack of a run that is stopped where `acts` says (the top is the innermost).
@@ -96,13 +115,22 @@ impl Backtrace {
             .rev()
             .map(|a| {
                 let block = &a.code.blocks[a.block];
-                let op = block.instrs.get(a.pc).map(|i| i.op).unwrap_or(OpId::INVALID);
+                let op = block
+                    .instrs
+                    .get(a.pc)
+                    .map(|i| i.op)
+                    .unwrap_or(OpId::INVALID);
                 let unit = DebugUnit(a.unit.clone());
                 let mut raw = Vec::new();
                 if op.is_valid() {
                     for used in unit.module().op(op).operands.iter() {
                         // a value a pass made (`%r87`) is nobody's name: only what the program named is shown
-                        let named = dark_lang_common::index::Index::is_valid(&unit.module().value(used.value).name_span) || !matches!(unit.module().value(used.value).def, crate::parser::ir::value::ValueDef::OpResult { .. });
+                        let named = dark_lang_common::index::Index::is_valid(
+                            &unit.module().value(used.value).name_span,
+                        ) || !matches!(
+                            unit.module().value(used.value).def,
+                            crate::parser::ir::value::ValueDef::OpResult { .. }
+                        );
                         if !named {
                             continue;
                         }
@@ -111,10 +139,35 @@ impl Backtrace {
                         }
                     }
                 }
-                TraceFrame { function: a.name.to_string(), unit: Some(unit), op, func: a.func, raw, native: false }
+                TraceFrame {
+                    function: a.name.to_string(),
+                    unit: Some(unit),
+                    op,
+                    func: a.func,
+                    raw,
+                    native: false,
+                }
             })
             .collect();
-        Backtrace { frames, continued: false }
+        Backtrace {
+            frames,
+            continued: false,
+        }
+    }
+
+    /// The innermost frames of a run, without the values they read: where a block was made (taken at every allocation, so it holds only what a report of
+    /// the place needs).
+    pub(super) fn capture_site(acts: &[Activation]) -> Backtrace {
+        let frames = acts
+            .iter()
+            .rev()
+            .take(8)
+            .map(|a| {
+                let op = a.code.blocks[a.block].instrs.get(a.pc).map(|i| i.op).unwrap_or(OpId::INVALID);
+                TraceFrame::at(a.name.to_string(), DebugUnit(a.unit.clone()), op, a.func)
+            })
+            .collect();
+        Backtrace::of(frames)
     }
 
     /// A marker for the place where the VM was left for native code and entered again, then the frames of the outer run.
@@ -127,7 +180,14 @@ impl Backtrace {
             self.frames.extend(outer.frames);
             return;
         }
-        self.frames.push(TraceFrame { function: "‹native code›".into(), unit: None, op: OpId::INVALID, func: OpId::INVALID, raw: Vec::new(), native: true });
+        self.frames.push(TraceFrame {
+            function: "‹native code›".into(),
+            unit: None,
+            op: OpId::INVALID,
+            func: OpId::INVALID,
+            raw: Vec::new(),
+            native: true,
+        });
         self.frames.extend(outer.frames);
     }
 
@@ -140,18 +200,31 @@ impl Backtrace {
             i += 1;
             // a recursion is one frame until something changes: the same function at the same op, again and again
             let mut again = 0;
-            while !f.native && self.frames.get(i).is_some_and(|g| !g.native && g.function == f.function && g.op == f.op && g.func == f.func) {
+            while !f.native
+                && self.frames.get(i).is_some_and(|g| {
+                    !g.native && g.function == f.function && g.op == f.op && g.func == f.func
+                })
+            {
                 again += 1;
                 i += 1;
             }
             if f.native {
-                trace = trace.frame(Frame::new(f.function.as_str()).note("the VM was left for native code here (its own frames are not known)"));
+                trace =
+                    trace.frame(Frame::new(f.function.as_str()).note(
+                        "the VM was left for native code here (its own frames are not known)",
+                    ));
                 continue;
             }
             let mut frame = Frame::new(format!("@{}", f.function).as_str());
             if let Some(p) = f.located() {
                 frame = frame
-                    .at(Location::plain(p.file.as_str(), p.line + 1, 0, p.text.as_str(), p.col))
+                    .at(Location::plain(
+                        p.file.as_str(),
+                        p.line + 1,
+                        0,
+                        p.text.as_str(),
+                        p.col,
+                    ))
                     .snippet(p.text.as_str())
                     .call_span(Span::new(p.col, p.col + p.len.max(1)));
             }
@@ -159,7 +232,13 @@ impl Backtrace {
                 frame = frame.var(FrameVar::typed(name.as_str(), ty.as_str(), value.as_str()));
             }
             if again > 0 {
-                frame = frame.note(format!("the same call again {again} more time{}", if again == 1 { "" } else { "s" }).as_str());
+                frame = frame.note(
+                    format!(
+                        "the same call again {again} more time{}",
+                        if again == 1 { "" } else { "s" }
+                    )
+                    .as_str(),
+                );
             }
             trace = trace.frame(frame);
         }
@@ -179,7 +258,11 @@ pub struct VmError {
 
 impl VmError {
     pub(crate) fn bare(message: String) -> VmError {
-        VmError { message, backtrace: Backtrace::default(), thread: std::thread::current().name().map(str::to_owned) }
+        VmError {
+            message,
+            backtrace: Backtrace::default(),
+            thread: std::thread::current().name().map(str::to_owned),
+        }
     }
 
     /// The error as a stack trace for the diagnostics renderer.
@@ -197,11 +280,19 @@ impl VmError {
         if self.message.contains('\n') {
             return self.message.trim_end().to_owned();
         }
-        thread_to_string(&self.to_thread(), &StackTraceOptions::default(), &RendererConfig::default())
+        thread_to_string(
+            &self.to_thread(),
+            &StackTraceOptions::default(),
+            &RendererConfig::default(),
+        )
     }
 
     /// Coloured, to a terminal.
-    pub fn render_to<W: termcolor::WriteColor>(&self, w: &mut W, options: &StackTraceOptions) -> std::io::Result<()> {
+    pub fn render_to<W: termcolor::WriteColor>(
+        &self,
+        w: &mut W,
+        options: &StackTraceOptions,
+    ) -> std::io::Result<()> {
         write_thread(w, &self.to_thread(), options, &RendererConfig::default())
     }
 }
@@ -237,7 +328,13 @@ pub(super) fn record(message: &str, backtrace: Backtrace) {
         let mut slot = slot.borrow_mut();
         match slot.as_mut() {
             Some(failure) => failure.backtrace.append_outer(backtrace),
-            None => *slot = Some(VmError { message: message.to_owned(), backtrace, thread: std::thread::current().name().map(str::to_owned) }),
+            None => {
+                *slot = Some(VmError {
+                    message: message.to_owned(),
+                    backtrace,
+                    thread: std::thread::current().name().map(str::to_owned),
+                })
+            }
         }
     });
 }
@@ -260,4 +357,3 @@ pub(super) fn clear() {
 pub(super) fn take() -> Option<VmError> {
     FAILURE.with(|slot| slot.borrow_mut().take())
 }
-

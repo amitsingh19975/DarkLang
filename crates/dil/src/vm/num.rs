@@ -52,12 +52,20 @@ pub fn is_big(kind: FloatKind) -> bool {
 }
 
 pub fn mask(bits: u32) -> u64 {
-    if bits >= 64 { u64::MAX } else { (1u64 << bits) - 1 }
+    if bits >= 64 {
+        u64::MAX
+    } else {
+        (1u64 << bits) - 1
+    }
 }
 
 /// The low `bits` of `n`, sign extended.
 pub fn sext(n: i64, bits: u32) -> i64 {
-    if bits == 0 || bits >= 64 { n } else { (n << (64 - bits)) >> (64 - bits) }
+    if bits == 0 || bits >= 64 {
+        n
+    } else {
+        (n << (64 - bits)) >> (64 - bits)
+    }
 }
 
 /// The low `bits` of `n`.
@@ -68,7 +76,11 @@ pub fn zext(n: i64, bits: u32) -> u64 {
 /// The pattern of `x` in `bits` bits as a value (`x` may be negative: two's complement).
 pub fn from_integer(x: Integer, bits: u32) -> Value {
     let pattern = x.keep_bits(bits);
-    if bits <= 64 { Value::Int(pattern.to_u64_wrapping() as i64) } else { Value::Wide(Arc::new(pattern)) }
+    if bits <= 64 {
+        Value::Int(pattern.to_u64_wrapping() as i64)
+    } else {
+        Value::Wide(Arc::new(pattern))
+    }
 }
 
 /// The unsigned meaning of an integer value of `bits` bits.
@@ -85,7 +97,11 @@ pub fn signed(value: &Value, bits: u32) -> Result<Integer, String> {
         Value::Int(n) if bits <= 64 => Integer::from(sext(*n, bits)),
         other => {
             let pattern = other.integer()?.keep_bits(bits);
-            if bits > 0 && pattern.get_bit(bits - 1) { pattern - (Integer::from(1) << bits) } else { pattern }
+            if bits > 0 && pattern.get_bit(bits - 1) {
+                pattern - (Integer::from(1) << bits)
+            } else {
+                pattern
+            }
         }
     })
 }
@@ -108,7 +124,11 @@ fn round_small(x: f64, precision: u32, emin: i32, max: f64) -> f64 {
     let quantum = 2f64.powi(exponent - (precision as i32 - 1));
     let scaled = x / quantum;
     let rounded = scaled.round_ties_even() * quantum;
-    if rounded.abs() > max { f64::INFINITY.copysign(x) } else { rounded }
+    if rounded.abs() > max {
+        f64::INFINITY.copysign(x)
+    } else {
+        rounded
+    }
 }
 
 /// A result of the float type `kind` held in an `f64`.
@@ -127,7 +147,9 @@ pub fn to_big(value: &Value, kind: FloatKind) -> Result<Float, String> {
     Ok(match value {
         Value::Float(f) => Float::with_val(p, *f),
         Value::BigFloat(b) => Float::with_val(p, &**b),
-        Value::Int(_) | Value::Wide(_) | Value::Struct(_) | Value::Vector(_) | Value::Simd(_) => return Err("expected a float".into()),
+        Value::Int(_) | Value::Wide(_) | Value::Struct(_) | Value::Vector(_) | Value::Simd(_) => {
+            return Err("expected a float".into());
+        }
     })
 }
 
@@ -141,21 +163,39 @@ pub fn float_value(kind: FloatKind, big: Float) -> Result<Value, String> {
 }
 
 /// The float a literal `mantissa * 10^exponent` (or `* 2^exponent`) is, in `kind`.
-pub fn literal(kind: FloatKind, mantissa: &Integer, exponent: &Integer, decimal: bool) -> Result<Value, String> {
-    let e = exponent.to_i32().filter(|e| e.abs() <= 20_000).ok_or("a float literal with an exponent that large")?;
+pub fn literal(
+    kind: FloatKind,
+    mantissa: &Integer,
+    exponent: &Integer,
+    decimal: bool,
+) -> Result<Value, String> {
+    let e = exponent
+        .to_i32()
+        .filter(|e| e.abs() <= 20_000)
+        .ok_or("a float literal with an exponent that large")?;
     let base = Integer::from(if decimal { 10 } else { 2 });
     let scale = Integer::from(base.pow(e.unsigned_abs()));
-    let ratio = if e >= 0 { Rational::from((mantissa.clone() * scale, Integer::from(1))) } else { Rational::from((mantissa.clone(), scale)) };
+    let ratio = if e >= 0 {
+        Rational::from((mantissa.clone() * scale, Integer::from(1)))
+    } else {
+        Rational::from((mantissa.clone(), scale))
+    };
     let p = precision(kind)?;
     // rounded once, to nearest, at the type's precision (`Rational::to_f64` rounds toward zero)
     let nearest = Float::with_val(p, &ratio);
-    Ok(if is_big(kind) { Value::BigFloat(Arc::new(nearest)) } else { Value::Float(round(kind, nearest.to_f64())) })
+    Ok(if is_big(kind) {
+        Value::BigFloat(Arc::new(nearest))
+    } else {
+        Value::Float(round(kind, nearest.to_f64()))
+    })
 }
 
 /// The integer an op gets from a float (round toward zero); NaN, infinity and out of range are errors (the IR calls them poison).
 pub fn to_integer(value: &Value, kind: FloatKind) -> Result<Integer, String> {
     let big = to_big(value, if is_big(kind) { kind } else { FloatKind::F64 })?;
-    big.to_integer_round(rug::float::Round::Zero).map(|(i, _)| i).ok_or_else(|| "a float that is not finite converted to an integer".to_owned())
+    big.to_integer_round(rug::float::Round::Zero)
+        .map(|(i, _)| i)
+        .ok_or_else(|| "a float that is not finite converted to an integer".to_owned())
 }
 
 #[cfg(test)]

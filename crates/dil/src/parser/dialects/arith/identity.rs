@@ -1,10 +1,5 @@
 use crate::parser::{
-    ir::{
-        attr::AttrValue,
-        dialect::dialect::Identity,
-        ids::OpId,
-        types::Type,
-    },
+    ir::{attr::AttrValue, dialect::dialect::Identity, ids::OpId, types::Type},
     rewrite::Matchers,
 };
 
@@ -30,21 +25,29 @@ pub(super) fn identity(m: &Matchers<'_>, op: OpId) -> Option<Identity> {
         if a == b {
             return Some(Identity::Operand(a));
         }
-        return (m.const_int(a) == Some(1) && m.const_int(b) == Some(0) && m.module().value(c).ty == ty).then_some(Identity::Operand(c));
+        return (m.const_int(a) == Some(1)
+            && m.const_int(b) == Some(0)
+            && m.module().value(c).ty == ty)
+            .then_some(Identity::Operand(c));
     }
     if name == "arith.cmpi" {
         let [a, b] = m.operands::<2>(op)?;
         if a != b {
             return None;
         }
-        let Some(AttrValue::Str(p, _)) = m.attr(op, "predicate") else { return None };
+        let Some(AttrValue::Str(p, _)) = m.attr(op, "predicate") else {
+            return None;
+        };
         return match m.module().get_string(*p) {
             "eq" | "sle" | "sge" | "ule" | "uge" => Some(Identity::Int(1)),
             "ne" | "slt" | "sgt" | "ult" | "ugt" => Some(Identity::Int(0)),
             _ => None,
         };
     }
-    if !matches!(m.ctx.get_type(ty.base())?, Type::Integer(_) | Type::Signed(_) | Type::Unsigned(_) | Type::Index) {
+    if !matches!(
+        m.ctx.get_type(ty.base())?,
+        Type::Integer(_) | Type::Signed(_) | Type::Unsigned(_) | Type::Index
+    ) {
         return None;
     }
     let [a, b] = m.operands::<2>(op)?;

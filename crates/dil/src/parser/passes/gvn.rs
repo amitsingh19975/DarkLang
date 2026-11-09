@@ -23,12 +23,12 @@ use ahash::{AHashMap, AHashSet};
 use crate::parser::{
     analysis::DominanceInfo,
     ir::{
-        context::Context,
         attr::AttrValue,
+        context::Context,
         dialect::{dialect::Identity, reg::ArcDialect},
-        loc::TokenSpanIndex,
         flags::OpFlags,
         ids::{BlockId, OpId, RegionId, ValueId},
+        loc::TokenSpanIndex,
         module::Module,
         op::RegionKind,
         walk::ops_under,
@@ -37,8 +37,8 @@ use crate::parser::{
     rewrite::Matchers,
 };
 
-use dark_lang_common::value_store::StringLiteralId;
 use crate::parser::ir::ids::{AttrId, TypeId};
+use dark_lang_common::value_store::StringLiteralId;
 
 #[derive(PartialEq, Eq, Hash)]
 struct Key {
@@ -51,7 +51,18 @@ struct Key {
 }
 
 /// The comparisons of `arith.cmpi`, by number, and what each becomes with its operands swapped.
-const PREDICATES: [(&str, usize); 10] = [("eq", 0), ("ne", 1), ("slt", 4), ("sle", 5), ("sgt", 2), ("sge", 3), ("ult", 8), ("ule", 9), ("ugt", 6), ("uge", 7)];
+const PREDICATES: [(&str, usize); 10] = [
+    ("eq", 0),
+    ("ne", 1),
+    ("slt", 4),
+    ("sle", 5),
+    ("sgt", 2),
+    ("sge", 3),
+    ("ult", 8),
+    ("ule", 9),
+    ("ugt", 6),
+    ("uge", 7),
+];
 
 fn key_of(module: &Module, ctx: &Context, op: OpId) -> Option<Key> {
     let data = module.op(op);
@@ -65,7 +76,10 @@ fn key_of(module: &Module, ctx: &Context, op: OpId) -> Option<Key> {
     }
     let mut operands: Vec<ValueId> = data.operands.iter().map(|u| u.value).collect();
     if flags.contains(OpFlags::COMMUTATIVE) && operands.len() == 2 {
-        let (a, b) = (dark_lang_adt::arena::ArenaKey::index(operands[0]), dark_lang_adt::arena::ArenaKey::index(operands[1]));
+        let (a, b) = (
+            dark_lang_adt::arena::ArenaKey::index(operands[0]),
+            dark_lang_adt::arena::ArenaKey::index(operands[1]),
+        );
         if b < a {
             operands.swap(0, 1);
         }
@@ -74,8 +88,14 @@ fn key_of(module: &Module, ctx: &Context, op: OpId) -> Option<Key> {
     if operands.len() == 2 && module.get_string(data.name) == "arith.cmpi" {
         // `slt a, b` is `sgt b, a`: one expression, however it was written
         if let Some(AttrValue::Str(p, _)) = Matchers::new(module, ctx).attr(op, "predicate") {
-            if let Some(number) = PREDICATES.iter().position(|(n, _)| *n == module.get_string(*p)) {
-                let (a, b) = (dark_lang_adt::arena::ArenaKey::index(operands[0]), dark_lang_adt::arena::ArenaKey::index(operands[1]));
+            if let Some(number) = PREDICATES
+                .iter()
+                .position(|(n, _)| *n == module.get_string(*p))
+            {
+                let (a, b) = (
+                    dark_lang_adt::arena::ArenaKey::index(operands[0]),
+                    dark_lang_adt::arena::ArenaKey::index(operands[1]),
+                );
                 let number = if b < a {
                     operands.swap(0, 1);
                     PREDICATES[number].1
@@ -90,7 +110,11 @@ fn key_of(module: &Module, ctx: &Context, op: OpId) -> Option<Key> {
         name: data.name,
         operands,
         attrs,
-        types: data.results.iter().map(|(v, _)| module.value(*v).ty).collect(),
+        types: data
+            .results
+            .iter()
+            .map(|(v, _)| module.value(*v).ty)
+            .collect(),
         predicate,
     })
 }
@@ -133,12 +157,18 @@ impl Pass for GvnPass {
             ops_under(module, target)
                 .into_iter()
                 .flat_map(|op| module.op(op).regions.iter().copied().collect::<Vec<_>>())
-                .filter(|&r| matches!(module.region(r).kind, RegionKind::SsaCfg | RegionKind::Callable))
+                .filter(|&r| {
+                    matches!(
+                        module.region(r).kind,
+                        RegionKind::SsaCfg | RegionKind::Callable
+                    )
+                })
                 .collect()
         };
         let facts = super::mem_opt::facts(cx.module(), ctx, target);
         let mut ed = cx.edit()?;
-        let (mut merged, mut simplified, mut arguments, mut hoisted, mut loads, mut stores) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+        let (mut merged, mut simplified, mut arguments, mut hoisted, mut loads, mut stores) =
+            (0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
         for _ in 0..ROUNDS {
             let before = (merged, simplified, arguments, loads, stores, hoisted);
             for &r in &regions {
@@ -176,14 +206,22 @@ impl Pass for GvnPass {
 /// equal ones meet to be merged. Returns how many moved.
 fn hoist_constants(ed: &mut Editor<'_>, region: RegionId) -> u64 {
     let blocks: Vec<BlockId> = ed.module().region(region).blocks.to_vec();
-    let Some((&entry, rest)) = blocks.split_first() else { return 0 };
-    let Some(anchor) = ed.module().block_ops(entry).next() else { return 0 };
+    let Some((&entry, rest)) = blocks.split_first() else {
+        return 0;
+    };
+    let Some(anchor) = ed.module().block_ops(entry).next() else {
+        return 0;
+    };
     let mut moved = 0;
     for &block in rest {
         let ops: Vec<OpId> = ed.module().block_ops(block).collect();
         for op in ops {
             let data = ed.module().op(op);
-            if data.flags.contains(OpFlags::IS_CONST) && data.operands.is_empty() && data.regions.is_empty() && data.results.len() == 1 {
+            if data.flags.contains(OpFlags::IS_CONST)
+                && data.operands.is_empty()
+                && data.regions.is_empty()
+                && data.results.len() == 1
+            {
                 ed.move_before(op, anchor);
                 moved += 1;
             }
@@ -194,7 +232,9 @@ fn hoist_constants(ed: &mut Editor<'_>, region: RegionId) -> u64 {
 
 /// The blocks reachable from the entry, each after the blocks it can be reached from (back edges aside).
 pub(super) fn reverse_post_order(module: &Module, region: RegionId) -> Vec<BlockId> {
-    let Some(&entry) = module.region(region).blocks.first() else { return Vec::new() };
+    let Some(&entry) = module.region(region).blocks.first() else {
+        return Vec::new();
+    };
     let mut seen: AHashSet<BlockId> = AHashSet::new();
     let mut post = Vec::new();
     // each block with the next of its successors to visit
@@ -203,7 +243,11 @@ pub(super) fn reverse_post_order(module: &Module, region: RegionId) -> Vec<Block
     while let Some(top) = stack.last_mut() {
         let block = top.0;
         let tail = module.block_tail(block);
-        let successor = if tail.is_valid() { module.op(tail).successors.get(top.1).map(|s| s.block) } else { None };
+        let successor = if tail.is_valid() {
+            module.op(tail).successors.get(top.1).map(|s| s.block)
+        } else {
+            None
+        };
         match successor {
             Some(s) => {
                 top.1 += 1;
@@ -223,10 +267,25 @@ pub(super) fn reverse_post_order(module: &Module, region: RegionId) -> Vec<Block
 
 /// A constant `n` of type `ty`, made before `anchor`.
 fn integer(ed: &mut Editor<'_>, ctx: &Context, anchor: OpId, ty: TypeId, n: i128) -> ValueId {
-    let id = ed.module().buf.value_store.intern_int(rug::Integer::from(n));
+    let id = ed
+        .module()
+        .buf
+        .value_store
+        .intern_int(rug::Integer::from(n));
     let inner = ctx.intern_attr(AttrValue::Int(id, TokenSpanIndex::INVALID));
-    let attr = ctx.intern_attr(AttrValue::Typed { value: inner, ty, span: TokenSpanIndex::INVALID });
-    let made = ed.create_op_before(ctx, anchor, "arith.constant", &[], &[ty], &[("value", attr)]);
+    let attr = ctx.intern_attr(AttrValue::Typed {
+        value: inner,
+        ty,
+        span: TokenSpanIndex::INVALID,
+    });
+    let made = ed.create_op_before(
+        ctx,
+        anchor,
+        "arith.constant",
+        &[],
+        &[ty],
+        &[("value", attr)],
+    );
     ed.module().op(made).results[0].0
 }
 
@@ -237,15 +296,24 @@ fn number(ed: &mut Editor<'_>, ctx: &Context, dom: &DominanceInfo, region: Regio
     // the ops kept for each expression: none dominates another
     let mut seen: AHashMap<Key, Vec<OpId>> = AHashMap::new();
     // the dialect of each op met, resolved once
-    let mut dialects: AHashMap<crate::parser::ir::dialect::reg::DialectId, Option<ArcDialect>> = AHashMap::new();
+    let mut dialects: AHashMap<crate::parser::ir::dialect::reg::DialectId, Option<ArcDialect>> =
+        AHashMap::new();
     for block in reverse_post_order(ed.module(), region) {
         let ops: Vec<OpId> = ed.module().block_ops(block).collect();
         for op in ops {
             let data = ed.module().op(op);
-            let pure = data.flags.contains(OpFlags::PURE) && !data.flags.has_side_effects() && data.regions.is_empty() && data.results.len() == 1;
+            let pure = data.flags.contains(OpFlags::PURE)
+                && !data.flags.has_side_effects()
+                && data.regions.is_empty()
+                && data.results.len() == 1;
             if pure {
-                let dialect = dialects.entry(ed.module().op(op).dialect).or_insert_with(|| ed.module().resolve_dialect(ctx, ed.module().op(op).dialect)).clone();
-                if let Some(found) = dialect.and_then(|d| d.identity(&Matchers::new(ed.module(), ctx), op)) {
+                let dialect = dialects
+                    .entry(ed.module().op(op).dialect)
+                    .or_insert_with(|| ed.module().resolve_dialect(ctx, ed.module().op(op).dialect))
+                    .clone();
+                if let Some(found) =
+                    dialect.and_then(|d| d.identity(&Matchers::new(ed.module(), ctx), op))
+                {
                     let result = ed.module().op(op).results[0].0;
                     let value = match found {
                         Identity::Operand(v) => v,
@@ -257,9 +325,15 @@ fn number(ed: &mut Editor<'_>, ctx: &Context, dom: &DominanceInfo, region: Regio
                     continue;
                 }
             }
-            let Some(key) = key_of(ed.module(), ctx, op) else { continue };
+            let Some(key) = key_of(ed.module(), ctx, op) else {
+                continue;
+            };
             let kept = seen.entry(key).or_default();
-            match kept.iter().copied().find(|&k| dom.properly_dominates(ed.module(), k, op)) {
+            match kept
+                .iter()
+                .copied()
+                .find(|&k| dom.properly_dominates(ed.module(), k, op))
+            {
                 Some(earlier) => {
                     merge(ed, op, earlier);
                     merged += 1;
@@ -287,7 +361,9 @@ fn trivial_arguments(ed: &mut Editor<'_>, dom: &DominanceInfo, region: RegionId)
     }
     let mut removed = 0;
     for &block in blocks.iter().skip(1) {
-        let Some(branches) = into.get(&block) else { continue };
+        let Some(branches) = into.get(&block) else {
+            continue;
+        };
         let tail = ed.module().block_tail(block);
         if !tail.is_valid() {
             continue;
@@ -298,7 +374,11 @@ fn trivial_arguments(ed: &mut Editor<'_>, dom: &DominanceInfo, region: RegionId)
             let mut only: Option<ValueId> = None;
             let mut trivial = true;
             for &(branch, succ) in branches {
-                let Some(incoming) = ed.module().op(branch).successors[succ].args.get(index).map(|u| u.value) else {
+                let Some(incoming) = ed.module().op(branch).successors[succ]
+                    .args
+                    .get(index)
+                    .map(|u| u.value)
+                else {
                     trivial = false;
                     break;
                 };
@@ -314,7 +394,9 @@ fn trivial_arguments(ed: &mut Editor<'_>, dom: &DominanceInfo, region: RegionId)
                     }
                 }
             }
-            let Some(value) = only.filter(|_| trivial) else { continue };
+            let Some(value) = only.filter(|_| trivial) else {
+                continue;
+            };
             if !dom.value_dominates(ed.module(), value, tail) {
                 continue;
             }
@@ -328,7 +410,10 @@ fn trivial_arguments(ed: &mut Editor<'_>, dom: &DominanceInfo, region: RegionId)
             j -= 1;
             let mut found = None;
             for i in 0..j {
-                let (ai, aj) = (ed.module().block(block).args[i], ed.module().block(block).args[j]);
+                let (ai, aj) = (
+                    ed.module().block(block).args[i],
+                    ed.module().block(block).args[j],
+                );
                 let same = ed.module().value(ai).ty == ed.module().value(aj).ty
                     && branches.iter().all(|&(branch, succ)| {
                         let args = &ed.module().op(branch).successors[succ].args;
@@ -353,7 +438,12 @@ fn trivial_arguments(ed: &mut Editor<'_>, dom: &DominanceInfo, region: RegionId)
 /// On the edge of a conditional branch that is the only way into a block, what the condition says holds in everything
 /// that block dominates: the condition itself is true (or false), and if it was `a == b` (or `a != b` on the other
 /// edge), `a` and `b` are one value, which is the constant if there is one. Returns how many uses were replaced.
-fn propagate_conditions(ed: &mut Editor<'_>, ctx: &Context, dom: &DominanceInfo, region: RegionId) -> u64 {
+fn propagate_conditions(
+    ed: &mut Editor<'_>,
+    ctx: &Context,
+    dom: &DominanceInfo,
+    region: RegionId,
+) -> u64 {
     let blocks: Vec<BlockId> = ed.module().region(region).blocks.to_vec();
     let mut edges: AHashMap<BlockId, usize> = AHashMap::new();
     for &block in &blocks {
@@ -371,7 +461,10 @@ fn propagate_conditions(ed: &mut Editor<'_>, ctx: &Context, dom: &DominanceInfo,
             continue;
         }
         let data = ed.module().op(tail);
-        if ed.module().get_string(data.name) != "cf.cond_br" || data.successors.len() != 2 || data.operands.len() != 1 {
+        if ed.module().get_string(data.name) != "cf.cond_br"
+            || data.successors.len() != 2
+            || data.operands.len() != 1
+        {
             continue;
         }
         let condition = data.operands[0].value;
@@ -380,7 +473,9 @@ fn propagate_conditions(ed: &mut Editor<'_>, ctx: &Context, dom: &DominanceInfo,
             if edges.get(&target) != Some(&1) || Some(&target) == blocks.first() {
                 continue;
             }
-            let Some(anchor) = ed.module().block_ops(target).next() else { continue };
+            let Some(anchor) = ed.module().block_ops(target).next() else {
+                continue;
+            };
             let holds = way == 0;
             // what is known on this edge: the condition's value, and an equality
             let bool_ty = ed.module().value(condition).ty;
@@ -390,19 +485,31 @@ fn propagate_conditions(ed: &mut Editor<'_>, ctx: &Context, dom: &DominanceInfo,
             }
             let compare = {
                 let m = Matchers::new(ed.module(), ctx);
-                m.defining_op(condition).filter(|&c| m.name(c) == "arith.cmpi").and_then(|c| {
-                    let [a, b] = m.operands::<2>(c)?;
-                    let Some(AttrValue::Str(p, _)) = m.attr(c, "predicate") else { return None };
-                    let equal = match (m.module().get_string(*p), holds) {
-                        ("eq", true) | ("ne", false) => true,
-                        _ => return None,
-                    };
-                    equal.then_some((a, b, m.const_int(a).is_some(), m.const_int(b).is_some()))
-                })
+                m.defining_op(condition)
+                    .filter(|&c| m.name(c) == "arith.cmpi")
+                    .and_then(|c| {
+                        let [a, b] = m.operands::<2>(c)?;
+                        let Some(AttrValue::Str(p, _)) = m.attr(c, "predicate") else {
+                            return None;
+                        };
+                        let equal = match (m.module().get_string(*p), holds) {
+                            ("eq", true) | ("ne", false) => true,
+                            _ => return None,
+                        };
+                        equal.then_some((a, b, m.const_int(a).is_some(), m.const_int(b).is_some()))
+                    })
             };
             if let Some((a, b, a_const, b_const)) = compare {
                 // keep the constant, else the value defined first
-                let (from, to) = if b_const || (!a_const && dark_lang_adt::arena::ArenaKey::index(b) < dark_lang_adt::arena::ArenaKey::index(a)) { (a, b) } else { (b, a) };
+                let (from, to) = if b_const
+                    || (!a_const
+                        && dark_lang_adt::arena::ArenaKey::index(b)
+                            < dark_lang_adt::arena::ArenaKey::index(a))
+                {
+                    (a, b)
+                } else {
+                    (b, a)
+                };
                 replaced += replace_below(ed, dom, target, from, to);
             }
         }
@@ -415,18 +522,28 @@ fn used_below(ed: &Editor<'_>, dom: &DominanceInfo, below: BlockId, v: ValueId) 
     use crate::parser::pass::UseSlot;
     ed.uses().uses_of(v).iter().any(|site| {
         let parent = ed.module().op(site.op).parent;
-        matches!(site.slot, UseSlot::Operand(_)) && parent.is_valid() && dom.block_dominates(ed.module(), below, parent)
+        matches!(site.slot, UseSlot::Operand(_))
+            && parent.is_valid()
+            && dom.block_dominates(ed.module(), below, parent)
     })
 }
 
 /// Makes the uses of `from` that are in `below` or in a block it dominates read `to` (which must be visible there).
 /// Branch arguments are left alone. Returns how many changed.
-fn replace_below(ed: &mut Editor<'_>, dom: &DominanceInfo, below: BlockId, from: ValueId, to: ValueId) -> u64 {
+fn replace_below(
+    ed: &mut Editor<'_>,
+    dom: &DominanceInfo,
+    below: BlockId,
+    from: ValueId,
+    to: ValueId,
+) -> u64 {
     use crate::parser::pass::UseSlot;
     let sites: Vec<_> = ed.uses().uses_of(from).to_vec();
     let mut changed = 0;
     for site in sites {
-        let UseSlot::Operand(i) = site.slot else { continue };
+        let UseSlot::Operand(i) = site.slot else {
+            continue;
+        };
         let parent = ed.module().op(site.op).parent;
         if parent.is_valid() && dom.block_dominates(ed.module(), below, parent) {
             ed.set_operand(site.op, i as usize, to);
@@ -452,7 +569,11 @@ mod tests {
 
     fn after(src: &str, passes: &str) -> String {
         let mut c = run(src);
-        assert!(!c.has_error, "the source itself converts: {}", c.diagnostics);
+        assert!(
+            !c.has_error,
+            "the source itself converts: {}",
+            c.diagnostics
+        );
         let capture = StringConsumer::new();
         let consumer: Arc<dyn Consumer> = capture.clone();
         let codes = dark_lang_diagnostics::code_registry();
@@ -461,9 +582,13 @@ mod tests {
         let pipeline = Pipeline::parse(passes, &registry).expect("a known pipeline");
         let mut manager = PassManager::new();
         manager.set_pipeline(pipeline).keep_going(true);
-        let ok = manager.run(&c.ctx, &mut c.module, &consumer, &codes).is_ok();
+        let ok = manager
+            .run(&c.ctx, &mut c.module, &consumer, &codes)
+            .is_ok();
         let mut text = String::new();
-        crate::parser::ir::dumper::Writer::new(&mut text).write_module(&c.ctx, &c.module).expect("prints");
+        crate::parser::ir::dumper::Writer::new(&mut text)
+            .write_module(&c.ctx, &c.module)
+            .expect("prints");
         assert!(ok, "{}\n{text}", capture.take());
         text
     }
@@ -476,7 +601,12 @@ mod tests {
             "func.func @f(%a: i32) -> i32 {\n %z = arith.constant 0 : i32\n %o = arith.constant 1 : i32\n %x = arith.addi %a, %z : i32\n %y = arith.muli %x, %o : i32\n %w = arith.andi %y, %y : i32\n func.return %w : i32\n}",
             CHECKS,
         );
-        assert!(!text.contains("arith.addi") && !text.contains("arith.muli") && !text.contains("arith.andi"), "{text}");
+        assert!(
+            !text.contains("arith.addi")
+                && !text.contains("arith.muli")
+                && !text.contains("arith.andi"),
+            "{text}"
+        );
         assert!(text.contains("func.return %a"), "{text}");
     }
 
@@ -492,7 +622,10 @@ mod tests {
 
     #[test]
     fn floats_keep_their_identities() {
-        let text = after("func.func @f(%a: f32) -> f32 {\n %z = arith.constant 0.0 : f32\n %x = arith.addf %a, %z : f32\n func.return %x : f32\n}", CHECKS);
+        let text = after(
+            "func.func @f(%a: f32) -> f32 {\n %z = arith.constant 0.0 : f32\n %x = arith.addf %a, %z : f32\n func.return %x : f32\n}",
+            CHECKS,
+        );
         assert!(text.contains("arith.addf"), "{text}");
     }
 
@@ -533,7 +666,11 @@ mod tests {
         );
         // x == y, but z != w
         assert_eq!(text.matches("arith.subi").count(), 2, "{text}");
-        assert_eq!(text.matches("arith.addi %a, %b").count() + text.matches("arith.addi %b, %a").count(), 1, "{text}");
+        assert_eq!(
+            text.matches("arith.addi %a, %b").count() + text.matches("arith.addi %b, %a").count(),
+            1,
+            "{text}"
+        );
     }
 
     #[test]
@@ -564,12 +701,18 @@ mod tests {
         assert_eq!(text.matches("arith.constant 8").count(), 1, "{text}");
         // and it is first in the function, where both arms see it
         let body = text.split('{').nth(1).unwrap_or("").trim_start();
-        assert!(body.starts_with("%y = arith.constant 8") || body.starts_with("%z = arith.constant 8"), "{text}");
+        assert!(
+            body.starts_with("%y = arith.constant 8") || body.starts_with("%z = arith.constant 8"),
+            "{text}"
+        );
     }
 
     #[test]
     fn two_loads_of_a_place_nothing_wrote_between_are_one() {
-        let text = after("func.func @f(%m: memref<4xi32>, %i: index) -> i32 {\n %a = memref.load %m[%i] : memref<4xi32>\n %b = memref.load %m[%i] : memref<4xi32>\n %r = arith.addi %a, %b : i32\n func.return %r : i32\n}", CHECKS);
+        let text = after(
+            "func.func @f(%m: memref<4xi32>, %i: index) -> i32 {\n %a = memref.load %m[%i] : memref<4xi32>\n %b = memref.load %m[%i] : memref<4xi32>\n %r = arith.addi %a, %b : i32\n func.return %r : i32\n}",
+            CHECKS,
+        );
         assert_eq!(text.matches("memref.load").count(), 1, "{text}");
     }
 
@@ -617,16 +760,25 @@ mod tests {
 
     #[test]
     fn a_ptr_load_of_an_address_just_stored_or_loaded_is_the_value() {
-        let text = after("func.func @f(%p: ptr, %x: i32) -> i32 {\n ptr.store %x, %p : i32\n %a = ptr.load %p : i32\n %b = ptr.load %p : i32\n %r = arith.addi %a, %b : i32\n func.return %r : i32\n}", CHECKS);
+        let text = after(
+            "func.func @f(%p: ptr, %x: i32) -> i32 {\n ptr.store %x, %p : i32\n %a = ptr.load %p : i32\n %b = ptr.load %p : i32\n %r = arith.addi %a, %b : i32\n func.return %r : i32\n}",
+            CHECKS,
+        );
         assert_eq!(text.matches("ptr.load").count(), 0, "{text}");
-        let text = after("func.func @f(%p: ptr) -> i32 {\n %a = ptr.load %p : i32\n %b = ptr.load %p : i32\n %r = arith.addi %a, %b : i32\n func.return %r : i32\n}", CHECKS);
+        let text = after(
+            "func.func @f(%p: ptr) -> i32 {\n %a = ptr.load %p : i32\n %b = ptr.load %p : i32\n %r = arith.addi %a, %b : i32\n func.return %r : i32\n}",
+            CHECKS,
+        );
         assert_eq!(text.matches("ptr.load").count(), 1, "{text}");
     }
 
     #[test]
     fn a_ptr_store_through_another_address_ends_what_is_known() {
         // %q may be %p
-        let text = after("func.func @f(%p: ptr, %q: ptr, %x: i32) -> i32 {\n %a = ptr.load %p : i32\n ptr.store %x, %q : i32\n %b = ptr.load %p : i32\n %r = arith.addi %a, %b : i32\n func.return %r : i32\n}", CHECKS);
+        let text = after(
+            "func.func @f(%p: ptr, %q: ptr, %x: i32) -> i32 {\n %a = ptr.load %p : i32\n ptr.store %x, %q : i32\n %b = ptr.load %p : i32\n %r = arith.addi %a, %b : i32\n func.return %r : i32\n}",
+            CHECKS,
+        );
         assert_eq!(text.matches("ptr.load").count(), 2, "{text}");
     }
 
@@ -645,12 +797,20 @@ mod tests {
             "func.func @f(%a: i32) -> i32 {\n %z = arith.constant 0 : i32\n %x = arith.subi %a, %a : i32\n %y = arith.muli %a, %z : i32\n %w = arith.xori %a, %a : i32\n %s = arith.addi %x, %y : i32\n %r = arith.addi %s, %w : i32\n func.return %r : i32\n}",
             CHECKS,
         );
-        assert!(!text.contains("arith.subi") && !text.contains("arith.muli") && !text.contains("arith.xori"), "{text}");
+        assert!(
+            !text.contains("arith.subi")
+                && !text.contains("arith.muli")
+                && !text.contains("arith.xori"),
+            "{text}"
+        );
     }
 
     #[test]
     fn a_comparison_of_a_value_with_itself_is_a_constant() {
-        let text = after("func.func @f(%a: i32) -> i1 {\n %c = arith.cmpi slt, %a, %a : i32\n %d = arith.cmpi sle, %a, %a : i32\n %r = arith.andi %c, %d : i1\n func.return %r : i1\n}", CHECKS);
+        let text = after(
+            "func.func @f(%a: i32) -> i1 {\n %c = arith.cmpi slt, %a, %a : i32\n %d = arith.cmpi sle, %a, %a : i32\n %r = arith.andi %c, %d : i1\n func.return %r : i1\n}",
+            CHECKS,
+        );
         assert!(!text.contains("arith.cmpi"), "{text}");
     }
 
@@ -662,7 +822,10 @@ mod tests {
         );
         assert_eq!(text.matches("arith.cmpi").count(), 1, "{text}");
         // but not a different one
-        let text = after("func.func @f(%a: i32, %b: i32) -> i1 {\n %c = arith.cmpi slt, %a, %b : i32\n %d = arith.cmpi sgt, %a, %b : i32\n %r = arith.andi %c, %d : i1\n func.return %r : i1\n}", CHECKS);
+        let text = after(
+            "func.func @f(%a: i32, %b: i32) -> i1 {\n %c = arith.cmpi slt, %a, %b : i32\n %d = arith.cmpi sgt, %a, %b : i32\n %r = arith.andi %c, %d : i1\n func.return %r : i1\n}",
+            CHECKS,
+        );
         assert_eq!(text.matches("arith.cmpi").count(), 2, "{text}");
     }
 
@@ -672,7 +835,10 @@ mod tests {
             "func.func @f(%c: i1, %a: i32, %b: i32) -> i32 {\n cf.cond_br %c, ^t, ^e\n^t:\n cf.br ^j(%a, %a)\n^e:\n cf.br ^j(%b, %b)\n^j(%x: i32, %y: i32):\n %s = arith.addi %x, %y : i32\n func.return %s : i32\n}",
             CHECKS,
         );
-        assert!(text.contains("arith.addi %x, %x") || text.contains("arith.addi %y, %y"), "{text}");
+        assert!(
+            text.contains("arith.addi %x, %x") || text.contains("arith.addi %y, %y"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -682,7 +848,10 @@ mod tests {
             "func.func @f(%a: i32, %b: i32) -> i32 {\n %c = arith.cmpi eq, %a, %b : i32\n cf.cond_br %c, ^t, ^e\n^t:\n %s = arith.addi %a, %b : i32\n func.return %s : i32\n^e:\n %u = arith.addi %a, %b : i32\n func.return %u : i32\n}",
             CHECKS,
         );
-        assert!(text.contains("arith.addi %a, %a") || text.contains("arith.addi %b, %b"), "{text}");
+        assert!(
+            text.contains("arith.addi %a, %a") || text.contains("arith.addi %b, %b"),
+            "{text}"
+        );
         assert!(text.contains("arith.addi %a, %b"), "{text}");
     }
 
@@ -769,5 +938,4 @@ mod tests {
         let entry = text.split("^").next().unwrap_or("");
         assert!(!entry.contains("memref.load"), "{text}");
     }
-
 }

@@ -25,13 +25,21 @@ use crate::parser::{
 pub fn split_slots() -> PatternPass {
     let mut set = PatternSet::new();
     set.on("memref.alloca").named("split-slot").run(|rw, op| {
-        let [slot] = rw.results(op)[..] else { return None };
+        let [slot] = rw.results(op)[..] else {
+            return None;
+        };
         let slot_ty = rw.module().value(slot).ty;
-        let Some(Type::Memref { elem, dims, .. }) = rw.ctx().get_type(slot_ty.base()).cloned() else { return None };
+        let Some(Type::Memref { elem, dims, .. }) = rw.ctx().get_type(slot_ty.base()).cloned()
+        else {
+            return None;
+        };
         if !dims.is_empty() || !rw.module().op(op).operands.is_empty() {
             return None;
         }
-        let Some(Type::Aggregate { kind, fields, .. }) = rw.ctx().get_type(elem.base()).cloned() else { return None };
+        let Some(Type::Aggregate { kind, fields, .. }) = rw.ctx().get_type(elem.base()).cloned()
+        else {
+            return None;
+        };
         // every use is a view of one field
         let users = rw.user_ops(slot);
         if users.is_empty() {
@@ -62,7 +70,11 @@ pub fn split_slots() -> PatternPass {
         for name in &used {
             let id = rw.module().intern_string(name);
             let field = fields.iter().find(|f| f.name == id)?;
-            let ty = rw.ctx().intern_type(Type::Memref { elem: field.ty, dims: Default::default(), attrs: AttrId::INVALID });
+            let ty = rw.ctx().intern_type(Type::Memref {
+                elem: field.ty,
+                dims: Default::default(),
+                attrs: AttrId::INVALID,
+            });
             let alloca = rw.create_before(op, OpSpec::new("memref.alloca").result(ty));
             made.insert(name.clone(), rw.results(alloca)[0]);
         }
@@ -74,5 +86,8 @@ pub fn split_slots() -> PatternPass {
         }
         rw.erase(op)
     });
-    PatternPass::new("split-slots", set).with_config(GreedyConfig { reseed: false, ..GreedyConfig::default() })
+    PatternPass::new("split-slots", set).with_config(GreedyConfig {
+        reseed: false,
+        ..GreedyConfig::default()
+    })
 }

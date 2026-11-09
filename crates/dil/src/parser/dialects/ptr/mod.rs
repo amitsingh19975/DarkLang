@@ -34,8 +34,8 @@ use crate::parser::{
 };
 
 mod bridge;
-mod mlir;
 mod field;
+mod mlir;
 mod specs;
 mod static_data;
 
@@ -68,7 +68,11 @@ impl Declarative for PtrDialect {
 mod vm;
 
 impl IrDialect for PtrDialect {
-    fn vm_exec(&self, frame: &mut crate::vm::VmFrame<'_>, op: crate::parser::ir::ids::OpId) -> Result<Option<crate::vm::Flow>, String> {
+    fn vm_exec(
+        &self,
+        frame: &mut crate::vm::VmFrame<'_>,
+        op: crate::parser::ir::ids::OpId,
+    ) -> Result<Option<crate::vm::Flow>, String> {
         vm::exec(frame, op)
     }
 
@@ -118,7 +122,12 @@ impl IrDialect for PtrDialect {
         match self.spec(name) {
             Some(spec) => spec.flags,
             // the view is the address and the sizes: nothing is read or written
-            None if name == "ptr.to_memref" || name == "ptr.field" || name == "ptr.global_address" => OpFlags::PURE,
+            None if name == "ptr.to_memref"
+                || name == "ptr.field"
+                || name == "ptr.global_address" =>
+            {
+                OpFlags::PURE
+            }
             None if name == "ptr.global" => OpFlags::SYMBOL | OpFlags::PURE,
             None => OpFlags::empty(),
         }
@@ -183,7 +192,10 @@ impl IrDialect for PtrDialect {
         crate::parser::declarative::dump_item(writer, ctx, module, item, specs::find)
             .or_else(|| bridge::dump(writer, ctx, module, item))
             .or_else(|| match item {
-                crate::parser::ir::dumper::DumpItem::Operation(op) => field::dump(writer, ctx, module, op).or_else(|| static_data::dump(writer, ctx, module, op)),
+                crate::parser::ir::dumper::DumpItem::Operation(op) => {
+                    field::dump(writer, ctx, module, op)
+                        .or_else(|| static_data::dump(writer, ctx, module, op))
+                }
                 _ => None,
             })
     }

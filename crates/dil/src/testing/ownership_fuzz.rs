@@ -56,7 +56,9 @@ fn passes(c: &mut super::convert::Converted, pipeline: &str) -> bool {
     let pipeline = Pipeline::parse(pipeline, &registry).expect("known passes");
     let mut manager = PassManager::new();
     manager.set_pipeline(pipeline).keep_going(true);
-    manager.run(&c.ctx, &mut c.module, &consumer, &codes).is_ok()
+    manager
+        .run(&c.ctx, &mut c.module, &consumer, &codes)
+        .is_ok()
 }
 
 /// Whether `verify-ownership` rejects `src`; `None` if `src` is not a program the other checks accept
@@ -100,7 +102,10 @@ mod oracle_tests {
     }
 
     fn kinds(body: &str) -> Vec<&'static str> {
-        let mut k: Vec<&'static str> = dynamic(&main_of(body)).into_iter().map(|v| v.kind).collect();
+        let mut k: Vec<&'static str> = dynamic(&main_of(body))
+            .into_iter()
+            .map(|v| v.kind)
+            .collect();
         k.sort();
         k.dedup();
         k
@@ -111,22 +116,40 @@ mod oracle_tests {
     #[test]
     fn a_correct_program_has_no_violation() {
         assert!(kinds(&format!(" %x = memref.alloc(%n) : {BUF}\n %r = func.call @peek(%x) : ({BUF}) -> i32\n memref.dealloc %x : {BUF}")).is_empty());
-        assert!(kinds(&format!(" %x = memref.alloc(%n) : {BUF}\n func.call @take(%x) : ({BUF}) -> ()")).is_empty());
+        assert!(
+            kinds(&format!(
+                " %x = memref.alloc(%n) : {BUF}\n func.call @take(%x) : ({BUF}) -> ()"
+            ))
+            .is_empty()
+        );
     }
 
     #[test]
     fn what_goes_wrong_is_what_the_rules_say() {
         assert_eq!(kinds(&format!(" %x = memref.alloc(%n) : {BUF}")), ["Leak"]);
-        assert_eq!(kinds(&format!(" %x = memref.alloc(%n) : {BUF}\n memref.dealloc %x : {BUF}\n memref.dealloc %x : {BUF}")), ["UseAfterMove"]);
         assert_eq!(
-            kinds(&format!(" %x = memref.alloc(%n) : {BUF}\n func.call @take(%x) : ({BUF}) -> ()\n %r = func.call @peek(%x) : ({BUF}) -> i32")),
+            kinds(&format!(
+                " %x = memref.alloc(%n) : {BUF}\n memref.dealloc %x : {BUF}\n memref.dealloc %x : {BUF}"
+            )),
+            ["UseAfterMove"]
+        );
+        assert_eq!(
+            kinds(&format!(
+                " %x = memref.alloc(%n) : {BUF}\n func.call @take(%x) : ({BUF}) -> ()\n %r = func.call @peek(%x) : ({BUF}) -> i32"
+            )),
             ["UseAfterMove"]
         );
         // a view freed
         let st = "struct<a: memref<?xi32>>";
         assert_eq!(
-            kinds(&format!(" %x = memref.alloc(%n) : {BUF}\n %s = struct.make %x : {st}\n %v = struct.extract %s, a : {st}\n memref.dealloc %v : {BUF}")),
-            ["FreeNonOwner", "Leak"].iter().copied().filter(|k| *k == "FreeNonOwner").collect::<Vec<_>>()
+            kinds(&format!(
+                " %x = memref.alloc(%n) : {BUF}\n %s = struct.make %x : {st}\n %v = struct.extract %s, a : {st}\n memref.dealloc %v : {BUF}"
+            )),
+            ["FreeNonOwner", "Leak"]
+                .iter()
+                .copied()
+                .filter(|k| *k == "FreeNonOwner")
+                .collect::<Vec<_>>()
         );
         // written through a read only view
         assert!(kinds(&format!(
@@ -138,21 +161,38 @@ mod oracle_tests {
     #[test]
     fn a_view_forbids_what_it_forbids_until_its_last_use() {
         let st = "struct<a: memref<?xi32>>";
-        let lend = format!(" %x = memref.alloc(%n) : {BUF}\n %s = struct.make %x {{mut = [\"a\"]}} : {st}\n");
-        let use_s = format!(" %v = struct.extract %s, a : {st}\n %r = func.call @peek(%v) : ({BUF}) -> i32\n");
+        let lend = format!(
+            " %x = memref.alloc(%n) : {BUF}\n %s = struct.make %x {{mut = [\"a\"]}} : {st}\n"
+        );
+        let use_s = format!(
+            " %v = struct.extract %s, a : {st}\n %r = func.call @peek(%v) : ({BUF}) -> i32\n"
+        );
         let write_x = format!(" func.call @fill(%x) : ({BUF}) -> ()\n");
         let free = format!(" memref.dealloc %x : {BUF}");
-        assert_eq!(kinds(&format!("{lend}{write_x}{use_s}{free}")), ["Conflict"]);
+        assert_eq!(
+            kinds(&format!("{lend}{write_x}{use_s}{free}")),
+            ["Conflict"]
+        );
         assert!(kinds(&format!("{lend}{use_s}{write_x}{free}")).is_empty());
     }
 
     #[test]
     fn a_slot_owns_what_is_stored_in_it() {
         let slot = "memref<memref<?xi32>>";
-        let put = format!(" %x = memref.alloc(%n) : {BUF}\n %c = memref.alloc() : {slot}\n memref.store %x, %c[] : {slot}\n");
-        assert_eq!(kinds(&format!("{put} memref.dealloc %c : {slot}")), ["Leak"]);
+        let put = format!(
+            " %x = memref.alloc(%n) : {BUF}\n %c = memref.alloc() : {slot}\n memref.store %x, %c[] : {slot}\n"
+        );
+        assert_eq!(
+            kinds(&format!("{put} memref.dealloc %c : {slot}")),
+            ["Leak"]
+        );
         assert!(kinds(&format!("{put} %t = memref.load %c[] {{own}} : {slot}\n memref.dealloc %t : {BUF}\n memref.dealloc %c : {slot}")).is_empty());
-        assert_eq!(kinds(&format!(" %c = memref.alloc() : {slot}\n %t = memref.load %c[] : {slot}\n memref.dealloc %c : {slot}")), ["EmptyLoad"]);
+        assert_eq!(
+            kinds(&format!(
+                " %c = memref.alloc() : {slot}\n %t = memref.load %c[] : {slot}\n memref.dealloc %c : {slot}"
+            )),
+            ["EmptyLoad"]
+        );
     }
 }
 
@@ -165,9 +205,27 @@ const ARR: &str = "memref<4xmemref<?xi32>>";
 const B8: &str = "memref<8xi32>";
 /// The kinds of window: two cells with a step of one, two with a step of two, one cell.
 const WINDOWS: [(&str, &str, &str, usize, usize); 3] = [
-    ("memref<2xi32, strided<[1], offset: ?>>", "peek_wa", "fill_wa", 2, 1),
-    ("memref<2xi32, strided<[2], offset: ?>>", "peek_wb", "fill_wb", 2, 2),
-    ("memref<1xi32, strided<[1], offset: ?>>", "peek_w1", "fill_w1", 1, 1),
+    (
+        "memref<2xi32, strided<[1], offset: ?>>",
+        "peek_wa",
+        "fill_wa",
+        2,
+        1,
+    ),
+    (
+        "memref<2xi32, strided<[2], offset: ?>>",
+        "peek_wb",
+        "fill_wb",
+        2,
+        2,
+    ),
+    (
+        "memref<1xi32, strided<[1], offset: ?>>",
+        "peek_w1",
+        "fill_w1",
+        1,
+        1,
+    ),
 ];
 
 /// A small deterministic generator of numbers (xorshift): the same seed makes the same program.
@@ -235,7 +293,15 @@ pub struct Gen {
 
 impl Gen {
     pub fn new(seed: u64, chaos: u64) -> Self {
-        Gen { rng: Rng::new(seed), chaos, out: Vec::new(), vars: Vec::new(), n: 0, floor: 0, focus: 0 }
+        Gen {
+            rng: Rng::new(seed),
+            chaos,
+            out: Vec::new(),
+            vars: Vec::new(),
+            n: 0,
+            floor: 0,
+            focus: 0,
+        }
     }
 
     fn fresh(&mut self) -> String {
@@ -248,7 +314,9 @@ impl Gen {
     }
 
     fn bufs(&self, states: &[State], from: usize) -> Vec<usize> {
-        (from..self.vars.len()).filter(|&i| matches!(&self.vars[i], Var::Buf(_, s) if states.contains(s))).collect()
+        (from..self.vars.len())
+            .filter(|&i| matches!(&self.vars[i], Var::Buf(_, s) if states.contains(s)))
+            .collect()
     }
 
     /// A buffer variable: one that is in a state the action wants, or (with the chaos) any.
@@ -263,7 +331,12 @@ impl Gen {
 
     fn name(&self, i: usize) -> String {
         match &self.vars[i] {
-            Var::Buf(n, _) | Var::Struct(n, _, _) | Var::Slot(n, _, _) | Var::Arr(n, _, _, _) | Var::Cells(n, _) | Var::Win(n, _) => n.clone(),
+            Var::Buf(n, _)
+            | Var::Struct(n, _, _)
+            | Var::Slot(n, _, _)
+            | Var::Arr(n, _, _, _)
+            | Var::Cells(n, _)
+            | Var::Win(n, _) => n.clone(),
         }
     }
 
@@ -290,8 +363,20 @@ impl Gen {
         if self.focus != 0 && self.rng.percent(65) {
             match self.focus {
                 1 => return self.windows(),
-                2 => return if self.rng.percent(60) { self.arrays() } else { self.slots() },
-                _ => return if self.rng.percent(50) { self.carry_loop() } else { self.make_struct() },
+                2 => {
+                    return if self.rng.percent(60) {
+                        self.arrays()
+                    } else {
+                        self.slots()
+                    };
+                }
+                _ => {
+                    return if self.rng.percent(50) {
+                        self.carry_loop()
+                    } else {
+                        self.make_struct()
+                    };
+                }
             }
         }
         match self.rng.below(36) {
@@ -301,7 +386,11 @@ impl Gen {
                 if let Some(i) = self.pick_buf(&[State::Owner], floor) {
                     let n = self.name(i);
                     // trusted, and right: the same move
-                    let attr = if self.rng.percent(25) { " {unchecked}" } else { "" };
+                    let attr = if self.rng.percent(25) {
+                        " {unchecked}"
+                    } else {
+                        ""
+                    };
                     self.emit(format!("memref.dealloc {n}{attr} : {BUF}"));
                     self.set(i, State::Moved);
                 }
@@ -327,12 +416,17 @@ impl Gen {
             }
             6 => {
                 // two buffers into one call: the pair may be the same one
-                let (a, b) = (self.pick_buf(&[State::Owner, State::View], 0), self.pick_buf(&[State::Owner, State::View], 0));
+                let (a, b) = (
+                    self.pick_buf(&[State::Owner, State::View], 0),
+                    self.pick_buf(&[State::Owner, State::View], 0),
+                );
                 if let (Some(a), Some(b)) = (a, b) {
                     let (x, y) = (self.name(a), self.name(b));
                     if self.rng.percent(50) {
                         let r = self.fresh();
-                        self.emit(format!("{r} = func.call @peek2({x}, {y}) : ({BUF}, {BUF}) -> i32"));
+                        self.emit(format!(
+                            "{r} = func.call @peek2({x}, {y}) : ({BUF}, {BUF}) -> i32"
+                        ));
                     } else if a != b || self.rng.percent(self.chaos) {
                         self.emit(format!("func.call @mix({x}, {y}) : ({BUF}, {BUF}) -> ()"));
                     }
@@ -362,10 +456,18 @@ impl Gen {
     /// A struct of views of a buffer, given with the buffer to a callee that says the struct is views of
     /// it. The struct is of that buffer, or (with the chaos) of another.
     fn region_use(&mut self) {
-        let Some(x) = self.pick_buf(&[State::Owner], 0) else { return };
-        let of = if self.rng.percent(self.chaos * 2) { self.pick_buf(&[State::Owner, State::View], 0).unwrap_or(x) } else { x };
+        let Some(x) = self.pick_buf(&[State::Owner], 0) else {
+            return;
+        };
+        let of = if self.rng.percent(self.chaos * 2) {
+            self.pick_buf(&[State::Owner, State::View], 0).unwrap_or(x)
+        } else {
+            x
+        };
         let (x, y, s) = (self.name(x), self.name(of), self.fresh());
-        self.emit(format!("{s} = struct.make {y}, {y} {{borrow = [\"a\", \"b\"]}} : {ST}"));
+        self.emit(format!(
+            "{s} = struct.make {y}, {y} {{borrow = [\"a\", \"b\"]}} : {ST}"
+        ));
         self.emit(format!("func.call @use({x}, {s}) : ({BUF}, {ST}) -> ()"));
         // the callee may have changed what the struct is views of: it is not used after, unless the chaos says
         if self.rng.percent(self.chaos * 2) {
@@ -378,11 +480,23 @@ impl Gen {
     /// A buffer of eight cells and windows onto it: made, looked through, written through, and got in the
     /// way of by reading, writing and freeing the buffer itself.
     fn windows(&mut self) {
-        let owners: Vec<usize> = (0..self.vars.len()).filter(|&i| matches!(&self.vars[i], Var::Cells(_, State::Owner))).collect();
-        let wins: Vec<usize> = (0..self.vars.len()).filter(|&i| matches!(&self.vars[i], Var::Win(..))).collect();
+        let owners: Vec<usize> = (0..self.vars.len())
+            .filter(|&i| matches!(&self.vars[i], Var::Cells(_, State::Owner)))
+            .collect();
+        let wins: Vec<usize> = (0..self.vars.len())
+            .filter(|&i| matches!(&self.vars[i], Var::Win(..)))
+            .collect();
         let any = self.rng.percent(self.chaos);
-        let cells: Vec<usize> = if any { (0..self.vars.len()).filter(|&i| matches!(&self.vars[i], Var::Cells(..))).collect() } else { owners.clone() };
-        let index = |g: &mut Self| ["%c0", "%c1", "%c2", "%c3", "%c4", "%c5", "%c6", "%c7", "%n"][g.rng.below(9)];
+        let cells: Vec<usize> = if any {
+            (0..self.vars.len())
+                .filter(|&i| matches!(&self.vars[i], Var::Cells(..)))
+                .collect()
+        } else {
+            owners.clone()
+        };
+        let index = |g: &mut Self| {
+            ["%c0", "%c1", "%c2", "%c3", "%c4", "%c5", "%c6", "%c7", "%n"][g.rng.below(9)]
+        };
         match self.rng.below(9) {
             0 | 1 => {
                 // a window onto the buffer, or onto a window
@@ -393,7 +507,10 @@ impl Gen {
                     if let Var::Win(src, 0) = self.vars[w].clone() {
                         let (v, k) = (self.fresh(), self.rng.below(2));
                         let (t, ..) = WINDOWS[2];
-                        self.emit(format!("{v} = memref.subview {src}[{k}][1][1] : {} to {t}", WINDOWS[0].0));
+                        self.emit(format!(
+                            "{v} = memref.subview {src}[{k}][1][1] : {} to {t}",
+                            WINDOWS[0].0
+                        ));
                         self.vars.push(Var::Win(v, 2));
                     }
                     return;
@@ -408,8 +525,14 @@ impl Gen {
                 let last = 8 - ((size - 1) * step + 1);
                 let (v, off) = (self.fresh(), self.rng.below(last + 1));
                 // an offset only known at run time, when it is in range
-                let at = if self.rng.percent(20) && last >= 2 { "%n".to_owned() } else { off.to_string() };
-                self.emit(format!("{v} = memref.subview {b}[{at}][{size}][{step}] : {B8} to {ty}"));
+                let at = if self.rng.percent(20) && last >= 2 {
+                    "%n".to_owned()
+                } else {
+                    off.to_string()
+                };
+                self.emit(format!(
+                    "{v} = memref.subview {b}[{at}][{size}][{step}] : {B8} to {ty}"
+                ));
                 self.vars.push(Var::Win(v, kind));
             }
             2 | 3 => {
@@ -468,14 +591,17 @@ impl Gen {
 
     /// An array of buffers: elements stored and taken out by constant index, one stored by a run-time index.
     fn arrays(&mut self) {
-        let alive = (0..self.vars.len()).find(|&i| matches!(&self.vars[i], Var::Arr(_, _, _, true)));
+        let alive =
+            (0..self.vars.len()).find(|&i| matches!(&self.vars[i], Var::Arr(_, _, _, true)));
         let Some(i) = alive else {
             let a = self.fresh();
             self.emit(format!("{a} = memref.alloc() : {ARR}"));
             self.vars.push(Var::Arr(a, [false; 2], false, true));
             return;
         };
-        let Var::Arr(a, full, dynamic, _) = self.vars[i].clone() else { return };
+        let Var::Arr(a, full, dynamic, _) = self.vars[i].clone() else {
+            return;
+        };
         let k = self.rng.below(2);
         let ck = ["%c0", "%c1"][k];
         match self.rng.below(5) {
@@ -550,19 +676,27 @@ impl Gen {
 
     /// A buffer handed to a loop, which gives one back.
     fn carry_loop(&mut self) {
-        let Some(i) = self.pick_buf(&[State::Owner], self.floor) else { return };
+        let Some(i) = self.pick_buf(&[State::Owner], self.floor) else {
+            return;
+        };
         self.n += 1;
         let (id, x, r) = (self.n, self.name(i), self.fresh());
         let acc = format!("%acc{id}");
         let body = self.carried_body(&acc, "scf.yield");
-        self.emit(format!("{r} = scf.for %i{id} = %c0 to %n step %c1 iter_args({acc} = {x}) -> ({BUF}) {{"));
+        self.emit(format!(
+            "{r} = scf.for %i{id} = %c0 to %n step %c1 iter_args({acc} = {x}) -> ({BUF}) {{"
+        ));
         // the buffer was handed to the loop: using it inside is using what has gone
         if self.rng.percent(self.chaos * 2) {
             let q = self.fresh();
             self.emit(format!("{q} = func.call @peek({x}) : ({BUF}) -> i32"));
         }
         for line in body {
-            let line = if line.starts_with("scf.yield") { format!("{line} : {BUF}") } else { line };
+            let line = if line.starts_with("scf.yield") {
+                format!("{line} : {BUF}")
+            } else {
+                line
+            };
             self.emit(line);
         }
         self.emit("}".to_owned());
@@ -572,7 +706,9 @@ impl Gen {
 
     /// The same with `scf.while`: the condition block forwards what it was given, the body works on it.
     fn while_loop(&mut self) {
-        let Some(i) = self.pick_buf(&[State::Owner], self.floor) else { return };
+        let Some(i) = self.pick_buf(&[State::Owner], self.floor) else {
+            return;
+        };
         self.n += 1;
         let (id, x, r) = (self.n, self.name(i), self.fresh());
         let (a, b) = (format!("%wa{id}"), format!("%wb{id}"));
@@ -582,7 +718,11 @@ impl Gen {
         self.emit("} do {".to_owned());
         self.out.push(format!("^bb0({b}: {BUF}):"));
         for line in body {
-            let line = if line.starts_with("scf.yield") { format!("{line} : {BUF}") } else { line };
+            let line = if line.starts_with("scf.yield") {
+                format!("{line} : {BUF}")
+            } else {
+                line
+            };
             self.emit(line);
         }
         self.emit("}".to_owned());
@@ -592,7 +732,10 @@ impl Gen {
 
     /// A struct whose fields have modes of their own: the callee takes `a`, and `b` is only lent.
     fn field_modes(&mut self) {
-        let (a, b) = (self.pick_buf(&[State::Owner], self.floor), self.pick_buf(&[State::Owner], self.floor));
+        let (a, b) = (
+            self.pick_buf(&[State::Owner], self.floor),
+            self.pick_buf(&[State::Owner], self.floor),
+        );
         let (Some(a), Some(b)) = (a, b) else { return };
         if a == b && !self.rng.percent(self.chaos) {
             return;
@@ -603,12 +746,16 @@ impl Gen {
         self.set(b, State::Moved);
         self.emit(format!("func.call @eat_a({s}) : ({ST}) -> ()"));
         // `a` went with the call; `b` is still the struct's
-        self.vars.push(Var::Struct(s, [State::Moved, State::Owner], true));
+        self.vars
+            .push(Var::Struct(s, [State::Moved, State::Owner], true));
     }
 
     /// Two arguments that may be the same buffer, to a callee that says they may.
     fn aliased(&mut self) {
-        let (a, b) = (self.pick_buf(&[State::Owner, State::View], 0), self.pick_buf(&[State::Owner, State::View], 0));
+        let (a, b) = (
+            self.pick_buf(&[State::Owner, State::View], 0),
+            self.pick_buf(&[State::Owner, State::View], 0),
+        );
         if let (Some(a), Some(b)) = (a, b) {
             let (x, y) = (self.name(a), self.name(b));
             self.emit(format!("func.call @share({x}, {y}) : ({BUF}, {BUF}) -> ()"));
@@ -617,29 +764,48 @@ impl Gen {
 
     /// Two buffers and a struct of views, one in each field, given to a callee that names a region for each field.
     fn region_two(&mut self) {
-        let (a, b) = (self.pick_buf(&[State::Owner], 0), self.pick_buf(&[State::Owner], 0));
+        let (a, b) = (
+            self.pick_buf(&[State::Owner], 0),
+            self.pick_buf(&[State::Owner], 0),
+        );
         let (Some(a), Some(b)) = (a, b) else { return };
         if a == b && !self.rng.percent(self.chaos) {
             return;
         }
         let (x, y) = (self.name(a), self.name(b));
         // the struct is of the two in order, or (with the chaos) the other way round
-        let (first, second) = if self.rng.percent(self.chaos * 2) { (y.clone(), x.clone()) } else { (x.clone(), y.clone()) };
+        let (first, second) = if self.rng.percent(self.chaos * 2) {
+            (y.clone(), x.clone())
+        } else {
+            (x.clone(), y.clone())
+        };
         let s = self.fresh();
-        self.emit(format!("{s} = struct.make {first}, {second} {{borrow = [\"a\", \"b\"]}} : {ST}"));
-        self.emit(format!("func.call @two({x}, {y}, {s}) : ({BUF}, {BUF}, {ST}) -> ()"));
+        self.emit(format!(
+            "{s} = struct.make {first}, {second} {{borrow = [\"a\", \"b\"]}} : {ST}"
+        ));
+        self.emit(format!(
+            "func.call @two({x}, {y}, {s}) : ({BUF}, {BUF}, {ST}) -> ()"
+        ));
     }
 
     /// A view of a buffer stored in memory, which is given with the buffer to a callee that says what is in it is of the buffer.
     fn region_slot(&mut self) {
-        let Some(a) = self.pick_buf(&[State::Owner], 0) else { return };
-        let of = if self.rng.percent(self.chaos * 2) { self.pick_buf(&[State::Owner], 0).unwrap_or(a) } else { a };
+        let Some(a) = self.pick_buf(&[State::Owner], 0) else {
+            return;
+        };
+        let of = if self.rng.percent(self.chaos * 2) {
+            self.pick_buf(&[State::Owner], 0).unwrap_or(a)
+        } else {
+            a
+        };
         let (x, y) = (self.name(a), self.name(of));
         let (v, c) = (self.fresh(), self.fresh());
         self.emit(format!("{v} = func.call @view_of({y}) : ({BUF}) -> {BUF}"));
         self.emit(format!("{c} = memref.alloc() : {SLOT}"));
         self.emit(format!("memref.store {v}, {c}[] : {SLOT}"));
-        self.emit(format!("func.call @use_slot({x}, {c}) : ({BUF}, {SLOT}) -> ()"));
+        self.emit(format!(
+            "func.call @use_slot({x}, {c}) : ({BUF}, {SLOT}) -> ()"
+        ));
         self.emit(format!("memref.dealloc {c} : {SLOT}"));
     }
 
@@ -670,7 +836,10 @@ impl Gen {
                 }
             }
             3 => {
-                let (a, b) = (self.pick_buf(&[State::Owner], floor), self.pick_buf(&[State::Owner], floor));
+                let (a, b) = (
+                    self.pick_buf(&[State::Owner], floor),
+                    self.pick_buf(&[State::Owner], floor),
+                );
                 if let (Some(a), Some(b)) = (a, b) {
                     if a != b || self.rng.percent(self.chaos) {
                         let (x, y, p, q) = (self.name(a), self.name(b), self.fresh(), self.fresh());
@@ -683,7 +852,9 @@ impl Gen {
                 }
             }
             _ => {
-                let alive: Vec<usize> = (0..self.vars.len()).filter(|&i| matches!(&self.vars[i], Var::Struct(_, _, true))).collect();
+                let alive: Vec<usize> = (0..self.vars.len())
+                    .filter(|&i| matches!(&self.vars[i], Var::Struct(_, _, true)))
+                    .collect();
                 if let Some(&i) = alive.get(self.rng.below(alive.len().max(1))) {
                     if let Var::Struct(s, states, _) = self.vars[i].clone() {
                         if i >= floor && states == [State::Owner, State::Owner] {
@@ -698,14 +869,19 @@ impl Gen {
 
     /// A view a callee returns of a buffer, kept for later actions to use or to get in the way of.
     fn view_call(&mut self) {
-        let Some(x) = self.pick_buf(&[State::Owner], 0) else { return };
+        let Some(x) = self.pick_buf(&[State::Owner], 0) else {
+            return;
+        };
         let (n, v) = (self.name(x), self.fresh());
         self.emit(format!("{v} = func.call @view_of({n}) : ({BUF}) -> {BUF}"));
         self.vars.push(Var::Buf(v, State::View));
     }
 
     fn make_struct(&mut self) {
-        let (a, b) = (self.pick_buf(&[State::Owner], self.floor), self.pick_buf(&[State::Owner], self.floor));
+        let (a, b) = (
+            self.pick_buf(&[State::Owner], self.floor),
+            self.pick_buf(&[State::Owner], self.floor),
+        );
         let (Some(a), Some(b)) = (a, b) else { return };
         if a == b && !self.rng.percent(self.chaos) {
             return;
@@ -731,18 +907,26 @@ impl Gen {
             }
         }
         // a field lent from a variable that is later used or moved is the point of the lending
-        let dict = if attrs.is_empty() { String::new() } else { format!(" {{{}}}", attrs.join(", ")) };
+        let dict = if attrs.is_empty() {
+            String::new()
+        } else {
+            format!(" {{{}}}", attrs.join(", "))
+        };
         self.emit(format!("{s} = struct.make {x}, {y}{dict} : {ST}"));
         self.vars.push(Var::Struct(s, states, true));
     }
 
     fn use_struct(&mut self) {
-        let alive: Vec<usize> = (0..self.vars.len()).filter(|&i| matches!(&self.vars[i], Var::Struct(_, _, true))).collect();
+        let alive: Vec<usize> = (0..self.vars.len())
+            .filter(|&i| matches!(&self.vars[i], Var::Struct(_, _, true)))
+            .collect();
         if alive.is_empty() {
             return;
         }
         let i = alive[self.rng.below(alive.len())];
-        let Var::Struct(s, states, _) = self.vars[i].clone() else { return };
+        let Var::Struct(s, states, _) = self.vars[i].clone() else {
+            return;
+        };
         let field = self.rng.below(2);
         let f = ["a", "b"][field];
         match self.rng.below(4) {
@@ -760,7 +944,14 @@ impl Gen {
                 let was = st[field];
                 st[field] = State::Moved;
                 self.vars[i] = Var::Struct(s, st, true);
-                self.vars.push(Var::Buf(v, if was == State::Owner { State::Owner } else { State::View }));
+                self.vars.push(Var::Buf(
+                    v,
+                    if was == State::Owner {
+                        State::Owner
+                    } else {
+                        State::View
+                    },
+                ));
             }
             2 if i >= self.floor || self.rng.percent(self.chaos) => {
                 // take it apart
@@ -773,8 +964,22 @@ impl Gen {
                     self.vars.push(Var::Buf(y, State::View));
                 } else {
                     self.vars[i] = Var::Struct(s, states, false);
-                    self.vars.push(Var::Buf(x, if states[0] == State::Owner { State::Owner } else { State::View }));
-                    self.vars.push(Var::Buf(y, if states[1] == State::Owner { State::Owner } else { State::View }));
+                    self.vars.push(Var::Buf(
+                        x,
+                        if states[0] == State::Owner {
+                            State::Owner
+                        } else {
+                            State::View
+                        },
+                    ));
+                    self.vars.push(Var::Buf(
+                        y,
+                        if states[1] == State::Owner {
+                            State::Owner
+                        } else {
+                            State::View
+                        },
+                    ));
                 }
             }
             _ => {
@@ -793,7 +998,9 @@ impl Gen {
             self.vars.push(Var::Slot(c, false, true));
             return;
         };
-        let Var::Slot(c, full, _) = self.vars[i].clone() else { return };
+        let Var::Slot(c, full, _) = self.vars[i].clone() else {
+            return;
+        };
         if full && i >= self.floor {
             let t = self.fresh();
             if self.rng.percent(50) {
@@ -815,14 +1022,18 @@ impl Gen {
 
     /// A view that is made, kept while something else is done, and used after.
     fn lend_and_use(&mut self) {
-        let Some(b) = self.pick_buf(&[State::Owner], self.floor) else { return };
+        let Some(b) = self.pick_buf(&[State::Owner], self.floor) else {
+            return;
+        };
         let (x, s, v, r) = (self.name(b), self.fresh(), self.fresh(), self.fresh());
         let mutt = self.rng.percent(40);
         let how = if mutt { "mut" } else { "borrow" };
         // a struct of one buffer would do, but the type has two fields: the second is a fresh one
         let other = self.fresh();
         self.emit(format!("{other} = memref.alloc(%n) : {BUF}"));
-        self.emit(format!("{s} = struct.make {x}, {other} {{{how} = [\"a\"]}} : {ST}"));
+        self.emit(format!(
+            "{s} = struct.make {x}, {other} {{{how} = [\"a\"]}} : {ST}"
+        ));
         self.emit(format!("{v} = struct.extract {s}, a : {ST}"));
         // something happens to the buffer while the view is held
         match self.rng.below(4) {
@@ -836,7 +1047,8 @@ impl Gen {
         }
         self.emit(format!("{r} = func.call @peek({v}) : ({BUF}) -> i32"));
         // the struct still owns the second buffer
-        self.vars.push(Var::Struct(s, [State::View, State::Owner], true));
+        self.vars
+            .push(Var::Struct(s, [State::View, State::Owner], true));
     }
 
     /// A block's own variables are dropped at its end, so it leaves things as it found them.
@@ -960,7 +1172,13 @@ impl Gen {
 /// The statements a mutation may change: not labels, branches, loop headers or the closing brace.
 fn simple(line: &str) -> bool {
     let t = line.trim();
-    !(t.is_empty() || t.starts_with('^') || t.starts_with("cf.") || t.starts_with("scf.") || t.starts_with('}') || t.starts_with("func.return") || t.contains("arith.constant"))
+    !(t.is_empty()
+        || t.starts_with('^')
+        || t.starts_with("cf.")
+        || t.starts_with("scf.")
+        || t.starts_with('}')
+        || t.starts_with("func.return")
+        || t.contains("arith.constant"))
 }
 
 /// A program with a statement removed, repeated or swapped with the next.
@@ -989,7 +1207,10 @@ pub fn mutate(lines: &[String], rng: &mut Rng) -> Vec<String> {
 }
 
 pub fn source(lines: &[String]) -> String {
-    format!("{PRELUDE}func.func @main(%n: index, %g0: i1, %g1: i1, %g2: i1) {{\n{}\n func.return\n}}", lines.join("\n"))
+    format!(
+        "{PRELUDE}func.func @main(%n: index, %g0: i1, %g1: i1, %g2: i1) {{\n{}\n func.return\n}}",
+        lines.join("\n")
+    )
 }
 
 #[derive(Default, Debug)]
@@ -1056,9 +1277,14 @@ pub fn fuzz(seed: u64, count: usize, chaos: u64, mutate_percent: u64) -> Tally {
         }
         let src = source(&lines);
         tally.programs += 1;
-        let Some(rejected) = static_rejects(&src) else { continue };
+        let Some(rejected) = static_rejects(&src) else {
+            continue;
+        };
         tally.converted += 1;
-        for (k, needle) in ["memref.subview", "4xmemref", "@eat_a", "iter_args"].into_iter().enumerate() {
+        for (k, needle) in ["memref.subview", "4xmemref", "@eat_a", "iter_args"]
+            .into_iter()
+            .enumerate()
+        {
             if lines.iter().any(|l| l.contains(needle)) {
                 tally.features[k] += 1;
             }
@@ -1074,14 +1300,20 @@ pub fn fuzz(seed: u64, count: usize, chaos: u64, mutate_percent: u64) -> Tally {
                 tally.imprecise.push(src);
             } else if !lines.iter().any(|l| l.contains("{unchecked}")) {
                 // the same program with its frees left to `insert-drops`
-                let bare: Vec<String> = lines.iter().filter(|l| !l.trim_start().starts_with("memref.dealloc ")).cloned().collect();
+                let bare: Vec<String> = lines
+                    .iter()
+                    .filter(|l| !l.trim_start().starts_with("memref.dealloc "))
+                    .cloned()
+                    .collect();
                 if bare.len() != lines.len() {
                     let stripped = source(&bare);
                     if let Some((accepted, violations)) = with_drops(&stripped) {
                         tally.dropped += 1;
                         tally.needed += usize::from(static_rejects(&stripped) == Some(true));
                         if !violations.is_empty() {
-                            tally.drop_wrong.push(format!("{stripped}\n// the interpreter found: {violations:?}"));
+                            tally.drop_wrong.push(format!(
+                                "{stripped}\n// the interpreter found: {violations:?}"
+                            ));
                         } else if !accepted {
                             tally.drop_rejected.push(stripped);
                         }
@@ -1091,7 +1323,9 @@ pub fn fuzz(seed: u64, count: usize, chaos: u64, mutate_percent: u64) -> Tally {
         } else {
             tally.wrong += 1;
             if !rejected {
-                tally.unsound.push(format!("{src}\n// the interpreter found: {found:?}"));
+                tally
+                    .unsound
+                    .push(format!("{src}\n// the interpreter found: {found:?}"));
             }
         }
     }
@@ -1105,7 +1339,13 @@ mod fuzz_tests {
     fn report(name: &str, t: &Tally) {
         eprintln!(
             "{name}: {} programs, {} valid, {} wrong on some path, {} clean, {} after an unchecked op; unsound {}, rejected though clean {}",
-            t.programs, t.converted, t.wrong, t.clean, t.excused, t.unsound.len(), t.imprecise.len()
+            t.programs,
+            t.converted,
+            t.wrong,
+            t.clean,
+            t.excused,
+            t.unsound.len(),
+            t.imprecise.len()
         );
     }
 
@@ -1119,52 +1359,115 @@ mod fuzz_tests {
         }
         report("all", &all);
         for (i, p) in all.unsound.iter().take(5).enumerate() {
-            eprintln!("---- unsound {i}\n{}", p.split_once("func.func @main").map_or(p.as_str(), |x| x.1));
+            eprintln!(
+                "---- unsound {i}\n{}",
+                p.split_once("func.func @main").map_or(p.as_str(), |x| x.1)
+            );
         }
         let show = std::env::var("SHOW_IMPRECISE").is_ok();
-        for (i, p) in all.imprecise.iter().take(if show { 100 } else { 0 }).enumerate() {
-            eprintln!("---- rejected though clean {i}\n{}\n{}", p.split_once("func.func @main").map_or(p.as_str(), |x| x.1), explain(p));
+        for (i, p) in all
+            .imprecise
+            .iter()
+            .take(if show { 100 } else { 0 })
+            .enumerate()
+        {
+            eprintln!(
+                "---- rejected though clean {i}\n{}\n{}",
+                p.split_once("func.func @main").map_or(p.as_str(), |x| x.1),
+                explain(p)
+            );
         }
-        assert!(all.unsound.is_empty(), "{} programs went wrong and were accepted", all.unsound.len());
-        assert!(all.converted > 200, "the generator writes programs that convert");
+        assert!(
+            all.unsound.is_empty(),
+            "{} programs went wrong and were accepted",
+            all.unsound.len()
+        );
+        assert!(
+            all.converted > 200,
+            "the generator writes programs that convert"
+        );
     }
 
     /// `FUZZ_COUNT=30000 FUZZ_SEED=7 cargo test -p dark-lang-dil --lib fuzz_long -- --ignored --nocapture`
     #[test]
     #[ignore]
     fn fuzz_long() {
-        let count: usize = std::env::var("FUZZ_COUNT").ok().and_then(|v| v.parse().ok()).unwrap_or(10_000);
-        let seed: u64 = std::env::var("FUZZ_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
+        let count: usize = std::env::var("FUZZ_COUNT")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(10_000);
+        let seed: u64 = std::env::var("FUZZ_SEED")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(1);
         let mut all = Tally::default();
         // quiet and careful, rough and mutated, and everything in between
-        for (k, (chaos, mutated)) in [(0, 0), (0, 100), (3, 40), (8, 70), (20, 30), (40, 100)].into_iter().enumerate() {
-            let t = fuzz(seed.wrapping_mul(7919).wrapping_add(k as u64 * 104_729), count / 6, chaos, mutated);
+        for (k, (chaos, mutated)) in [(0, 0), (0, 100), (3, 40), (8, 70), (20, 30), (40, 100)]
+            .into_iter()
+            .enumerate()
+        {
+            let t = fuzz(
+                seed.wrapping_mul(7919).wrapping_add(k as u64 * 104_729),
+                count / 6,
+                chaos,
+                mutated,
+            );
             report(&format!("chaos {chaos}% mutated {mutated}%"), &t);
             all.merge(t);
         }
         report("all", &all);
-        eprintln!("insert-drops on {} clean programs with their frees removed ({} leak without it): {} rejected, {} wrong", all.dropped, all.needed, all.drop_rejected.len(), all.drop_wrong.len());
+        eprintln!(
+            "insert-drops on {} clean programs with their frees removed ({} leak without it): {} rejected, {} wrong",
+            all.dropped,
+            all.needed,
+            all.drop_rejected.len(),
+            all.drop_wrong.len()
+        );
         for (i, p) in all.drop_wrong.iter().take(3).enumerate() {
-            eprintln!("---- drops wrong {i}\n{}", p.split_once("func.func @main").map_or(p.as_str(), |x| x.1));
+            eprintln!(
+                "---- drops wrong {i}\n{}",
+                p.split_once("func.func @main").map_or(p.as_str(), |x| x.1)
+            );
         }
         for (i, p) in all.drop_rejected.iter().take(3).enumerate() {
-            eprintln!("---- drops rejected {i}\n{}\n{}", p.split_once("func.func @main").map_or(p.as_str(), |x| x.1), explain(p));
+            eprintln!(
+                "---- drops rejected {i}\n{}\n{}",
+                p.split_once("func.func @main").map_or(p.as_str(), |x| x.1),
+                explain(p)
+            );
         }
-        eprintln!("programs with windows {}, arrays {}, per-field modes {}, carried loops {}", all.features[0], all.features[1], all.features[2], all.features[3]);
+        eprintln!(
+            "programs with windows {}, arrays {}, per-field modes {}, carried loops {}",
+            all.features[0], all.features[1], all.features[2], all.features[3]
+        );
         for (i, p) in all.unsound.iter().take(5).enumerate() {
-            eprintln!("---- unsound {i}\n{}", p.split_once("func.func @main").map_or(p.as_str(), |x| x.1));
+            eprintln!(
+                "---- unsound {i}\n{}",
+                p.split_once("func.func @main").map_or(p.as_str(), |x| x.1)
+            );
         }
         for (i, p) in all.imprecise.iter().take(5).enumerate() {
-            eprintln!("---- rejected though clean {i}\n{}\n{}", p.split_once("func.func @main").map_or(p.as_str(), |x| x.1), explain(p));
+            eprintln!(
+                "---- rejected though clean {i}\n{}\n{}",
+                p.split_once("func.func @main").map_or(p.as_str(), |x| x.1),
+                explain(p)
+            );
         }
-        assert!(all.unsound.is_empty(), "{} programs went wrong and were accepted", all.unsound.len());
+        assert!(
+            all.unsound.is_empty(),
+            "{} programs went wrong and were accepted",
+            all.unsound.len()
+        );
     }
 
     #[test]
     #[ignore]
     fn debug_one() {
-        let body = std::fs::read_to_string(std::env::var("DEBUG_BODY").expect("DEBUG_BODY")).expect("a file");
-        let src = format!("{PRELUDE}func.func @main(%n: index, %g0: i1, %g1: i1, %g2: i1) {{\n{body}\n func.return\n}}");
+        let body = std::fs::read_to_string(std::env::var("DEBUG_BODY").expect("DEBUG_BODY"))
+            .expect("a file");
+        let src = format!(
+            "{PRELUDE}func.func @main(%n: index, %g0: i1, %g1: i1, %g2: i1) {{\n{body}\n func.return\n}}"
+        );
         eprintln!("static rejects: {:?}", static_rejects(&src));
         eprintln!("dynamic: {:?}", dynamic(&src));
     }

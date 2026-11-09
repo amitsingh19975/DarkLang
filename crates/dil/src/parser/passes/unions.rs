@@ -57,15 +57,28 @@ use crate::parser::{
 pub struct LowerUnionsPass;
 
 fn is_union(ctx: &Context, ty: TypeId) -> bool {
-    matches!(ctx.get_type(ty.base()), Some(Type::Aggregate { kind: AggKind::Union, .. }))
+    matches!(
+        ctx.get_type(ty.base()),
+        Some(Type::Aggregate {
+            kind: AggKind::Union,
+            ..
+        })
+    )
 }
 
 fn has_union(ctx: &Context, ty: TypeId) -> bool {
     match ctx.get_type(ty.base()) {
-        Some(Type::Aggregate { kind: AggKind::Union, .. }) => true,
+        Some(Type::Aggregate {
+            kind: AggKind::Union,
+            ..
+        }) => true,
         Some(Type::Aggregate { fields, .. }) => fields.iter().any(|f| has_union(ctx, f.ty)),
         Some(Type::Memref { elem, .. }) => has_union(ctx, *elem),
-        Some(Type::Func(sig)) => sig.inputs.iter().chain(&sig.outputs).any(|t| has_union(ctx, *t)),
+        Some(Type::Func(sig)) => sig
+            .inputs
+            .iter()
+            .chain(&sig.outputs)
+            .any(|t| has_union(ctx, *t)),
         _ => false,
     }
 }
@@ -74,26 +87,45 @@ fn has_union(ctx: &Context, ty: TypeId) -> bool {
 /// of more than one. (The slot of a union, a rank 0 memref of it, is what a union became.)
 fn unplaced(ctx: &Context, ty: TypeId) -> bool {
     match ctx.get_type(ty.base()) {
-        Some(Type::Aggregate { kind: AggKind::Union, .. }) => true,
+        Some(Type::Aggregate {
+            kind: AggKind::Union,
+            ..
+        }) => true,
         Some(Type::Aggregate { fields, .. }) => fields.iter().any(|f| has_union(ctx, f.ty)),
         Some(Type::Memref { elem, dims, .. }) => {
-            if is_union(ctx, *elem) { !dims.is_empty() } else { has_union(ctx, *elem) }
+            if is_union(ctx, *elem) {
+                !dims.is_empty()
+            } else {
+                has_union(ctx, *elem)
+            }
         }
-        Some(Type::Func(sig)) => sig.inputs.iter().chain(&sig.outputs).any(|t| unplaced(ctx, *t)),
+        Some(Type::Func(sig)) => sig
+            .inputs
+            .iter()
+            .chain(&sig.outputs)
+            .any(|t| unplaced(ctx, *t)),
         _ => false,
     }
 }
 
 /// The slot type of a union: a memref of one.
 fn slot(ctx: &Context, union: TypeId) -> TypeId {
-    ctx.intern_type(Type::Memref { elem: union.base(), dims: Default::default(), attrs: AttrId::INVALID })
+    ctx.intern_type(Type::Memref {
+        elem: union.base(),
+        dims: Default::default(),
+        attrs: AttrId::INVALID,
+    })
 }
 
 /// The bits a scalar type is, when it is one a union can hold in a register.
 fn scalar_bits(ctx: &Context, module: &Module, ty: TypeId) -> Option<u64> {
     match ctx.get_type(ty.base())? {
-        Type::Integer(n) | Type::Signed(n) | Type::Unsigned(n) if (1..=128).contains(n) => Some(u64::from(*n)),
-        Type::Float(crate::parser::ir::types::FloatKind::F16 | crate::parser::ir::types::FloatKind::BF16) => Some(16),
+        Type::Integer(n) | Type::Signed(n) | Type::Unsigned(n) if (1..=128).contains(n) => {
+            Some(u64::from(*n))
+        }
+        Type::Float(
+            crate::parser::ir::types::FloatKind::F16 | crate::parser::ir::types::FloatKind::BF16,
+        ) => Some(16),
         Type::Float(crate::parser::ir::types::FloatKind::F32) => Some(32),
         Type::Float(crate::parser::ir::types::FloatKind::F64) => Some(64),
         Type::Index | Type::Ptr => Some(u64::from(module.target.pointer_width())),
@@ -103,13 +135,26 @@ fn scalar_bits(ctx: &Context, module: &Module, ty: TypeId) -> Option<u64> {
 
 /// The scalars `ty` is made of with the byte offset and size each has in memory: the type itself for a scalar, the leaves of
 /// the fields for a struct (nested ones too). `None` for anything else (a union, a buffer).
-fn leaves_of(ctx: &Context, module: &Module, ty: TypeId, base: u64, out: &mut Vec<(TypeId, u64, u64)>) -> Option<()> {
+fn leaves_of(
+    ctx: &Context,
+    module: &Module,
+    ty: TypeId,
+    base: u64,
+    out: &mut Vec<(TypeId, u64, u64)>,
+) -> Option<()> {
     // another union that fits a register is its integer
     if scalar_bits(ctx, module, ty).is_some() || register_form(ctx, module, ty).is_some() {
         out.push((ty, base, layout_of(module, ctx, ty)?.size));
         return Some(());
     }
-    let Some(Type::Aggregate { kind: AggKind::Struct, fields, .. }) = ctx.get_type(ty.base()).cloned() else { return None };
+    let Some(Type::Aggregate {
+        kind: AggKind::Struct,
+        fields,
+        ..
+    }) = ctx.get_type(ty.base()).cloned()
+    else {
+        return None;
+    };
     let offsets = crate::parser::ir::layout::field_offsets(module, ctx, ty)?;
     for (f, o) in fields.iter().zip(offsets) {
         leaves_of(ctx, module, f.ty, base + o, out)?;
@@ -121,13 +166,28 @@ fn leaves_of(ctx: &Context, module: &Module, ty: TypeId, base: u64, out: &mut Ve
 /// `offset` bytes on a little endian target, and counted from the other end on a big endian one (the first byte of memory is the
 /// most significant).
 fn field_shift(little: bool, whole: u64, offset: u64, size: u64) -> u32 {
-    (if little { offset } else { whole - offset - size } * 8) as u32
+    (if little {
+        offset
+    } else {
+        whole - offset - size
+    } * 8) as u32
 }
 
 /// The integer a union is held as, when it fits a register: every field a scalar or a struct of them, and a size of 1, 2, 4, 8 or 16 bytes.
 fn register_form(ctx: &Context, module: &Module, union: TypeId) -> Option<TypeId> {
-    let Some(Type::Aggregate { kind: AggKind::Union, fields, .. }) = ctx.get_type(union.base()) else { return None };
-    if fields.is_empty() || !fields.iter().all(|f| leaves_of(ctx, module, f.ty, 0, &mut Vec::new()).is_some()) {
+    let Some(Type::Aggregate {
+        kind: AggKind::Union,
+        fields,
+        ..
+    }) = ctx.get_type(union.base())
+    else {
+        return None;
+    };
+    if fields.is_empty()
+        || !fields
+            .iter()
+            .all(|f| leaves_of(ctx, module, f.ty, 0, &mut Vec::new()).is_some())
+    {
         return None;
     }
     let size = layout_of(module, ctx, union)?.size;
@@ -137,7 +197,11 @@ fn register_form(ctx: &Context, module: &Module, union: TypeId) -> Option<TypeId
 /// Every union type in `ty`.
 fn collect(ctx: &Context, ty: TypeId, out: &mut Vec<TypeId>) {
     match ctx.get_type(ty.base()) {
-        Some(Type::Aggregate { kind: AggKind::Union, fields, .. }) => {
+        Some(Type::Aggregate {
+            kind: AggKind::Union,
+            fields,
+            ..
+        }) => {
             out.push(ty.base());
             for f in fields {
                 collect(ctx, f.ty, out);
@@ -173,13 +237,29 @@ impl Conv {
     fn inside(&self, ctx: &Context, ty: TypeId) -> TypeId {
         let base = ty.base();
         let new = match ctx.get_type(base).cloned() {
-            Some(Type::Aggregate { kind: AggKind::Union, .. }) => self.registers.get(&base).copied().unwrap_or(base),
-            Some(Type::Aggregate { kind, fields, repr }) if has_union(ctx, base) => ctx.intern_type(Type::Aggregate {
-                kind,
-                fields: fields.iter().map(|f| crate::parser::ir::types::Field { name: f.name, ty: self.inside(ctx, f.ty) }).collect(),
-                repr,
-            }),
-            Some(Type::Memref { elem, dims, attrs }) if has_union(ctx, base) => ctx.intern_type(Type::Memref { elem: self.inside(ctx, elem), dims, attrs }),
+            Some(Type::Aggregate {
+                kind: AggKind::Union,
+                ..
+            }) => self.registers.get(&base).copied().unwrap_or(base),
+            Some(Type::Aggregate { kind, fields, repr }) if has_union(ctx, base) => ctx
+                .intern_type(Type::Aggregate {
+                    kind,
+                    fields: fields
+                        .iter()
+                        .map(|f| crate::parser::ir::types::Field {
+                            name: f.name,
+                            ty: self.inside(ctx, f.ty),
+                        })
+                        .collect(),
+                    repr,
+                }),
+            Some(Type::Memref { elem, dims, attrs }) if has_union(ctx, base) => {
+                ctx.intern_type(Type::Memref {
+                    elem: self.inside(ctx, elem),
+                    dims,
+                    attrs,
+                })
+            }
             _ => base,
         };
         if ty.is_const() { new.with_const() } else { new }
@@ -188,8 +268,17 @@ impl Conv {
     fn convert(&self, ctx: &Context, ty: TypeId) -> TypeId {
         let base = ty.base();
         let new = match ctx.get_type(base).cloned() {
-            Some(Type::Aggregate { kind: AggKind::Union, .. }) => self.registers.get(&base).copied().unwrap_or_else(|| slot(ctx, base)),
-            Some(Type::Aggregate { .. } | Type::Memref { .. }) if has_union(ctx, base) => self.inside(ctx, base),
+            Some(Type::Aggregate {
+                kind: AggKind::Union,
+                ..
+            }) => self
+                .registers
+                .get(&base)
+                .copied()
+                .unwrap_or_else(|| slot(ctx, base)),
+            Some(Type::Aggregate { .. } | Type::Memref { .. }) if has_union(ctx, base) => {
+                self.inside(ctx, base)
+            }
             Some(Type::Func(sig)) if has_union(ctx, base) => ctx.intern_type(Type::Func(TypeSig {
                 inputs: sig.inputs.iter().map(|t| self.convert(ctx, *t)).collect(),
                 outputs: sig.outputs.iter().map(|t| self.convert(ctx, *t)).collect(),
@@ -201,14 +290,28 @@ impl Conv {
 
     fn convert_attr(&self, ctx: &Context, value: &AttrValue) -> Option<AttrValue> {
         match value {
-            AttrValue::Type(ty, span) if has_union(ctx, *ty) => Some(AttrValue::Type(self.convert(ctx, *ty), *span)),
-            AttrValue::Typed { value, ty, span } if has_union(ctx, *ty) => Some(AttrValue::Typed { value: *value, ty: self.convert(ctx, *ty), span: *span }),
+            AttrValue::Type(ty, span) if has_union(ctx, *ty) => {
+                Some(AttrValue::Type(self.convert(ctx, *ty), *span))
+            }
+            AttrValue::Typed { value, ty, span } if has_union(ctx, *ty) => Some(AttrValue::Typed {
+                value: *value,
+                ty: self.convert(ctx, *ty),
+                span: *span,
+            }),
             AttrValue::List(items, span) => {
-                let converted: Vec<Option<AttrValue>> = items.iter().map(|i| self.convert_attr(ctx, i)).collect();
+                let converted: Vec<Option<AttrValue>> =
+                    items.iter().map(|i| self.convert_attr(ctx, i)).collect();
                 if converted.iter().all(Option::is_none) {
                     return None;
                 }
-                Some(AttrValue::List(converted.into_iter().zip(items).map(|(c, old)| c.unwrap_or_else(|| old.clone())).collect(), *span))
+                Some(AttrValue::List(
+                    converted
+                        .into_iter()
+                        .zip(items)
+                        .map(|(c, old)| c.unwrap_or_else(|| old.clone()))
+                        .collect(),
+                    *span,
+                ))
             }
             _ => None,
         }
@@ -223,9 +326,13 @@ struct Plan {
 
 fn signature(ctx: &Context, module: &Module, f: OpId) -> Option<TypeSig> {
     let key = module.attr_key("function_type");
-    let AttrValue::Dict(items, _) = ctx.get_attr(module.op(f).attrs)? else { return None };
+    let AttrValue::Dict(items, _) = ctx.get_attr(module.op(f).attrs)? else {
+        return None;
+    };
     let (_, v) = items.iter().find(|(k, _)| *k == key)?;
-    let AttrValue::Type(ty, _) = ctx.get_attr(*v)? else { return None };
+    let AttrValue::Type(ty, _) = ctx.get_attr(*v)? else {
+        return None;
+    };
     match ctx.get_type(ty.base())? {
         Type::Func(sig) => Some(sig.clone()),
         _ => None,
@@ -277,11 +384,21 @@ impl Pass for LowerUnionsPass {
                     }
                 }
             }
-            Conv { registers: found.into_iter().filter_map(|u| register_form(ctx, module, u).map(|i| (u, i))).collect() }
+            Conv {
+                registers: found
+                    .into_iter()
+                    .filter_map(|u| register_form(ctx, module, u).map(|i| (u, i)))
+                    .collect(),
+            }
         };
         let (func, call, ret, generics) = {
             let m = cx.module();
-            (m.intern_string("func.func"), m.intern_string("func.call"), m.intern_string("func.return"), m.keys.generics)
+            (
+                m.intern_string("func.func"),
+                m.intern_string("func.call"),
+                m.intern_string("func.return"),
+                m.keys.generics,
+            )
         };
         // what changes, found before the editor holds the module
         let mut plans: AHashMap<OpId, Plan> = AHashMap::new();
@@ -296,7 +413,13 @@ impl Pass for LowerUnionsPass {
                 if data.name == func {
                     let generic = matches!(ctx.get_attr(data.attrs), Some(AttrValue::Dict(items, _)) if items.iter().any(|(k, _)| *k == generics));
                     if let Some(old) = signature(ctx, module, op).filter(|_| !generic) {
-                        let moved: Vec<usize> = old.outputs.iter().enumerate().filter(|(_, t)| conv.is_slot(ctx, **t)).map(|(i, _)| i).collect();
+                        let moved: Vec<usize> = old
+                            .outputs
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, t)| conv.is_slot(ctx, **t))
+                            .map(|(i, _)| i)
+                            .collect();
                         if !moved.is_empty() {
                             if data.sym_name.is_valid() {
                                 by_name.insert(data.sym_name, op);
@@ -307,8 +430,12 @@ impl Pass for LowerUnionsPass {
                 }
                 // a union read or written whole, in memory
                 let value_ty = match name {
-                    "ptr.load" | "memref.load" => data.results.first().map(|(v, _)| module.value(*v).ty),
-                    "ptr.store" | "memref.store" => data.operands.first().map(|u| module.value(u.value).ty),
+                    "ptr.load" | "memref.load" => {
+                        data.results.first().map(|(v, _)| module.value(*v).ty)
+                    }
+                    "ptr.store" | "memref.store" => {
+                        data.operands.first().map(|u| module.value(u.value).ty)
+                    }
                     _ => None,
                 };
                 if value_ty.is_some_and(|t| is_union(ctx, t)) {
@@ -316,8 +443,15 @@ impl Pass for LowerUnionsPass {
                 }
                 if let Some(AttrValue::Dict(items, _)) = ctx.get_attr(data.attrs) {
                     for (key, value) in items {
-                        if let Some(new) = ctx.get_attr(*value).and_then(|old| conv.convert_attr(ctx, old)) {
-                            attr_edits.push((op, module.get_string(*key).to_owned(), ctx.intern_attr(new)));
+                        if let Some(new) = ctx
+                            .get_attr(*value)
+                            .and_then(|old| conv.convert_attr(ctx, old))
+                        {
+                            attr_edits.push((
+                                op,
+                                module.get_string(*key).to_owned(),
+                                ctx.intern_attr(new),
+                            ));
                         }
                     }
                 }
@@ -329,7 +463,13 @@ impl Pass for LowerUnionsPass {
             for &op in &marked {
                 ed.set_attr(ctx, op, "union_value", unit);
             }
-            ed.retype_values(&mut |ty| if has_union(ctx, ty) { conv.convert(ctx, ty) } else { ty });
+            ed.retype_values(&mut |ty| {
+                if has_union(ctx, ty) {
+                    conv.convert(ctx, ty)
+                } else {
+                    ty
+                }
+            });
             for (op, key, value) in attr_edits {
                 ed.set_attr(ctx, op, &key, value);
             }
@@ -339,30 +479,74 @@ impl Pass for LowerUnionsPass {
             let mut slots: AHashMap<OpId, Vec<ValueId>> = AHashMap::new();
             for f in functions {
                 let plan = &plans[&f];
-                let sret: Vec<TypeId> = plan.moved.iter().map(|&i| conv.convert(ctx, plan.old.outputs[i])).collect();
-                let inputs: Vec<TypeId> = sret.iter().copied().chain(plan.old.inputs.iter().map(|&t| conv.convert(ctx, t))).collect();
-                let outputs: Vec<TypeId> = plan.old.outputs.iter().enumerate().filter(|(i, _)| !plan.moved.contains(i)).map(|(_, &t)| conv.convert(ctx, t)).collect();
-                let new_type = ctx.intern_type(Type::Func(TypeSig { inputs: inputs.into_iter().collect(), outputs: outputs.into_iter().collect() }));
+                let sret: Vec<TypeId> = plan
+                    .moved
+                    .iter()
+                    .map(|&i| conv.convert(ctx, plan.old.outputs[i]))
+                    .collect();
+                let inputs: Vec<TypeId> = sret
+                    .iter()
+                    .copied()
+                    .chain(plan.old.inputs.iter().map(|&t| conv.convert(ctx, t)))
+                    .collect();
+                let outputs: Vec<TypeId> = plan
+                    .old
+                    .outputs
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| !plan.moved.contains(i))
+                    .map(|(_, &t)| conv.convert(ctx, t))
+                    .collect();
+                let new_type = ctx.intern_type(Type::Func(TypeSig {
+                    inputs: inputs.into_iter().collect(),
+                    outputs: outputs.into_iter().collect(),
+                }));
                 let fty = ctx.intern_attr(AttrValue::Type(new_type, TokenSpanIndex::INVALID));
                 ed.set_attr(ctx, f, "function_type", fty);
                 if let Some(list) = list_of(ctx, ed.module(), f, "arg_attrs") {
-                    let mut all = vec![AttrValue::Dict(Vec::new(), TokenSpanIndex::INVALID); sret.len()];
+                    let mut all =
+                        vec![AttrValue::Dict(Vec::new(), TokenSpanIndex::INVALID); sret.len()];
                     all.extend(list);
-                    ed.set_attr(ctx, f, "arg_attrs", ctx.intern_attr(AttrValue::List(all, TokenSpanIndex::INVALID)));
+                    ed.set_attr(
+                        ctx,
+                        f,
+                        "arg_attrs",
+                        ctx.intern_attr(AttrValue::List(all, TokenSpanIndex::INVALID)),
+                    );
                 }
                 if let Some(list) = list_of(ctx, ed.module(), f, "res_attrs") {
-                    let kept: Vec<AttrValue> = list.into_iter().enumerate().filter(|(i, _)| !plan.moved.contains(i)).map(|(_, a)| a).collect();
-                    ed.set_attr(ctx, f, "res_attrs", ctx.intern_attr(AttrValue::List(kept, TokenSpanIndex::INVALID)));
+                    let kept: Vec<AttrValue> = list
+                        .into_iter()
+                        .enumerate()
+                        .filter(|(i, _)| !plan.moved.contains(i))
+                        .map(|(_, a)| a)
+                        .collect();
+                    ed.set_attr(
+                        ctx,
+                        f,
+                        "res_attrs",
+                        ctx.intern_attr(AttrValue::List(kept, TokenSpanIndex::INVALID)),
+                    );
                 }
-                let Some(&region) = ed.module().op(f).regions.first() else { continue };
-                let Some(&entry) = ed.module().region(region).blocks.first() else { continue };
+                let Some(&region) = ed.module().op(f).regions.first() else {
+                    continue;
+                };
+                let Some(&entry) = ed.module().region(region).blocks.first() else {
+                    continue;
+                };
                 let old_args: Vec<ValueId> = ed.module().block(entry).args.to_vec();
                 let old_params: Vec<Param> = ed.module().region(region).params.clone();
                 let mut params = Vec::new();
                 let mut out_args = Vec::new();
                 for &ty in &sret {
                     let arg = ed.add_block_arg(entry, ty);
-                    params.push(Param { value: arg, value_span: TokenSpanIndex::INVALID, ty, ty_span: TokenSpanIndex::INVALID, attrs: AttrId::INVALID });
+                    params.push(Param {
+                        value: arg,
+                        value_span: TokenSpanIndex::INVALID,
+                        ty,
+                        ty_span: TokenSpanIndex::INVALID,
+                        attrs: AttrId::INVALID,
+                    });
                     out_args.push(arg);
                 }
                 for (i, &old) in old_args.iter().enumerate() {
@@ -371,7 +555,13 @@ impl Pass for LowerUnionsPass {
                     ed.copy_name(old, arg);
                     ed.replace_all_uses(old, arg);
                     if let Some(p) = old_params.get(i) {
-                        params.push(Param { value: arg, value_span: p.value_span, ty, ty_span: p.ty_span, attrs: p.attrs });
+                        params.push(Param {
+                            value: arg,
+                            value_span: p.value_span,
+                            ty,
+                            ty_span: p.ty_span,
+                            attrs: p.attrs,
+                        });
                     }
                 }
                 for i in (0..old_args.len()).rev() {
@@ -383,34 +573,51 @@ impl Pass for LowerUnionsPass {
             // what such a function returns is copied into the slots it was given
             for (&f, out_args) in &slots {
                 let moved = plans[&f].moved.clone();
-                let returns: Vec<OpId> = ops_under(ed.module(), f).into_iter().filter(|&o| ed.module().op(o).name == ret).collect();
+                let returns: Vec<OpId> = ops_under(ed.module(), f)
+                    .into_iter()
+                    .filter(|&o| ed.module().op(o).name == ret)
+                    .collect();
                 for r in returns {
-                    let operands: Vec<ValueId> = ed.module().op(r).operands.iter().map(|u| u.value).collect();
+                    let operands: Vec<ValueId> =
+                        ed.module().op(r).operands.iter().map(|u| u.value).collect();
                     for (k, &i) in moved.iter().enumerate() {
                         if let (Some(&v), Some(&to)) = (operands.get(i), out_args.get(k)) {
                             ed.create_op_before(ctx, r, "memref.copy", &[v, to], &[], &[]);
                         }
                     }
-                    let kept: Vec<ValueId> = operands.iter().enumerate().filter(|(i, _)| !moved.contains(i)).map(|(_, &v)| v).collect();
+                    let kept: Vec<ValueId> = operands
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, _)| !moved.contains(i))
+                        .map(|(_, &v)| v)
+                        .collect();
                     ed.set_operands(r, &kept);
                 }
             }
             // and the caller makes the slots
-            let calls: Vec<OpId> = ops_under(ed.module(), target).into_iter().filter(|&o| ed.module().op(o).name == call).collect();
+            let calls: Vec<OpId> = ops_under(ed.module(), target)
+                .into_iter()
+                .filter(|&o| ed.module().op(o).name == call)
+                .collect();
             for c in calls {
                 let callee = match ctx.get_attr(ed.module().op(c).attrs) {
                     Some(AttrValue::Dict(items, _)) => {
                         let key = ed.module().attr_key("callee");
-                        items.iter().find(|(k, _)| *k == key).and_then(|(_, v)| match ctx.get_attr(*v) {
-                            Some(AttrValue::SymbolRef(path, _)) => path.last().copied(),
-                            _ => None,
+                        items.iter().find(|(k, _)| *k == key).and_then(|(_, v)| {
+                            match ctx.get_attr(*v) {
+                                Some(AttrValue::SymbolRef(path, _)) => path.last().copied(),
+                                _ => None,
+                            }
                         })
                     }
                     _ => None,
                 };
-                let Some(f) = callee.and_then(|n| by_name.get(&n)).copied() else { continue };
+                let Some(f) = callee.and_then(|n| by_name.get(&n)).copied() else {
+                    continue;
+                };
                 let plan = &plans[&f];
-                let old_results: Vec<ValueId> = ed.module().op(c).results.iter().map(|(v, _)| *v).collect();
+                let old_results: Vec<ValueId> =
+                    ed.module().op(c).results.iter().map(|(v, _)| *v).collect();
                 if old_results.len() != plan.old.outputs.len() {
                     continue;
                 }
@@ -423,17 +630,37 @@ impl Pass for LowerUnionsPass {
                 }
                 let mut operands = made.clone();
                 operands.extend(ed.module().op(c).operands.iter().map(|u| u.value));
-                let outputs: Vec<TypeId> = old_results.iter().enumerate().filter(|(i, _)| !plan.moved.contains(i)).map(|(_, &r)| ed.module().value(r).ty).collect();
+                let outputs: Vec<TypeId> = old_results
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| !plan.moved.contains(i))
+                    .map(|(_, &r)| ed.module().value(r).ty)
+                    .collect();
                 let attrs: Vec<(String, AttrId)> = match ctx.get_attr(ed.module().op(c).attrs) {
-                    Some(AttrValue::Dict(items, _)) => items.iter().map(|(k, v)| (ed.module().get_string(*k).to_owned(), *v)).collect(),
+                    Some(AttrValue::Dict(items, _)) => items
+                        .iter()
+                        .map(|(k, v)| (ed.module().get_string(*k).to_owned(), *v))
+                        .collect(),
                     _ => Vec::new(),
                 };
-                let attrs: Vec<(&str, AttrId)> = attrs.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+                let attrs: Vec<(&str, AttrId)> =
+                    attrs.iter().map(|(k, v)| (k.as_str(), *v)).collect();
                 let new = ed.create_op_before(ctx, c, "func.call", &operands, &outputs, &attrs);
-                let mut fresh = ed.module().op(new).results.iter().map(|(v, _)| *v).collect::<Vec<_>>().into_iter();
+                let mut fresh = ed
+                    .module()
+                    .op(new)
+                    .results
+                    .iter()
+                    .map(|(v, _)| *v)
+                    .collect::<Vec<_>>()
+                    .into_iter();
                 let mut slots_given = made.into_iter();
                 for (i, &old) in old_results.iter().enumerate() {
-                    let to = if plan.moved.contains(&i) { slots_given.next() } else { fresh.next() };
+                    let to = if plan.moved.contains(&i) {
+                        slots_given.next()
+                    } else {
+                        fresh.next()
+                    };
                     if let Some(to) = to {
                         ed.replace_all_uses(old, to);
                     }
@@ -454,26 +681,39 @@ impl Pass for LowerUnionsPass {
             .filter(|&o| matches!(ctx.get_attr(module.op(o).attrs), Some(AttrValue::Dict(items, _)) if items.iter().any(|(k, _)| *k == key)))
             .collect();
         for &op in &left {
-            cx.diagnostics().error_at(op, NoLowering::diag(module.get_string(module.op(op).name), "a buffer"));
+            cx.diagnostics().error_at(
+                op,
+                NoLowering::diag(module.get_string(module.op(op).name), "a buffer"),
+            );
         }
         // a union that does not fit a register, inside a struct or a buffer: its slot cannot be a field
         let nested: Vec<OpId> = ops_under(module, target)
             .into_iter()
             .filter(|&o| {
                 let d = module.op(o);
-                d.operands.iter().map(|u| module.value(u.value).ty).chain(d.results.iter().map(|(v, _)| module.value(*v).ty)).any(|t| unplaced(ctx, t))
+                d.operands
+                    .iter()
+                    .map(|u| module.value(u.value).ty)
+                    .chain(d.results.iter().map(|(v, _)| module.value(*v).ty))
+                    .any(|t| unplaced(ctx, t))
             })
             .collect();
         for &op in &nested {
             cx.diagnostics().error_at(op, NoLowering::diag(module.get_string(module.op(op).name), "a register or a slot (a union too big for a register cannot be inside a struct or a buffer)"));
         }
-        if left.is_empty() && nested.is_empty() { Ok(()) } else { Err(PassFailure) }
+        if left.is_empty() && nested.is_empty() {
+            Ok(())
+        } else {
+            Err(PassFailure)
+        }
     }
 }
 
 fn list_of(ctx: &Context, module: &Module, f: OpId, key: &str) -> Option<Vec<AttrValue>> {
     let k = module.attr_key(key);
-    let AttrValue::Dict(items, _) = ctx.get_attr(module.op(f).attrs)? else { return None };
+    let AttrValue::Dict(items, _) = ctx.get_attr(module.op(f).attrs)? else {
+        return None;
+    };
     let (_, v) = items.iter().find(|(kk, _)| *kk == k)?;
     match ctx.get_attr(*v)? {
         AttrValue::List(items, _) => Some(items.clone()),
@@ -489,11 +729,29 @@ fn field(rw: &Rewriter<'_, '_>, op: OpId) -> Option<String> {
 }
 
 /// A view of the field `name` of the union slot `memref`, made before `anchor`.
-fn view(rw: &mut Rewriter<'_, '_>, anchor: OpId, memref: ValueId, name: &str, ty: TypeId) -> ValueId {
+fn view(
+    rw: &mut Rewriter<'_, '_>,
+    anchor: OpId,
+    memref: ValueId,
+    name: &str,
+    ty: TypeId,
+) -> ValueId {
     let id = rw.module().intern_string(name);
-    let attr = rw.ctx().intern_attr(AttrValue::Str(id, TokenSpanIndex::INVALID));
-    let result = rw.ctx().intern_type(Type::Memref { elem: ty, dims: Default::default(), attrs: AttrId::INVALID });
-    let made = rw.create_before(anchor, OpSpec::new("memref.field").operand(memref).result(result).attr("field", attr));
+    let attr = rw
+        .ctx()
+        .intern_attr(AttrValue::Str(id, TokenSpanIndex::INVALID));
+    let result = rw.ctx().intern_type(Type::Memref {
+        elem: ty,
+        dims: Default::default(),
+        attrs: AttrId::INVALID,
+    });
+    let made = rw.create_before(
+        anchor,
+        OpSpec::new("memref.field")
+            .operand(memref)
+            .result(result)
+            .attr("field", attr),
+    );
     rw.results(made)[0]
 }
 
@@ -509,13 +767,19 @@ fn marked(rw: &Rewriter<'_, '_>, op: OpId) -> bool {
 }
 
 /// `x` as an integer of its own width (a float's bits, a pointer's address), made before `anchor`.
-pub(super) fn to_bits(rw: &mut Rewriter<'_, '_>, anchor: OpId, x: ValueId) -> Option<(ValueId, u32)> {
+pub(super) fn to_bits(
+    rw: &mut Rewriter<'_, '_>,
+    anchor: OpId,
+    x: ValueId,
+) -> Option<(ValueId, u32)> {
     let ty = rw.module().value(x).ty;
     let (kind, width) = match rw.ctx().get_type(ty.base())? {
         Type::Integer(n) => ("", *n),
         // a sign says nothing about the bits: they are those of the signless integer
         Type::Signed(n) | Type::Unsigned(n) => ("arith.bitcast", *n),
-        Type::Float(crate::parser::ir::types::FloatKind::F16 | crate::parser::ir::types::FloatKind::BF16) => ("arith.bitcast", 16),
+        Type::Float(
+            crate::parser::ir::types::FloatKind::F16 | crate::parser::ir::types::FloatKind::BF16,
+        ) => ("arith.bitcast", 16),
         Type::Float(crate::parser::ir::types::FloatKind::F32) => ("arith.bitcast", 32),
         Type::Float(crate::parser::ir::types::FloatKind::F64) => ("arith.bitcast", 64),
         Type::Ptr => ("ptr.to_int", 64),
@@ -526,12 +790,26 @@ pub(super) fn to_bits(rw: &mut Rewriter<'_, '_>, anchor: OpId, x: ValueId) -> Op
         return Some((x, width));
     }
     let int = rw.ctx().intern_type(Type::Integer(width));
-    let made = rw.create_before(anchor, OpSpec::new(match kind { "arith.bitcast" => "arith.bitcast", "ptr.to_int" => "ptr.to_int", _ => "arith.index_castui" }).operand(x).result(int));
+    let made = rw.create_before(
+        anchor,
+        OpSpec::new(match kind {
+            "arith.bitcast" => "arith.bitcast",
+            "ptr.to_int" => "ptr.to_int",
+            _ => "arith.index_castui",
+        })
+        .operand(x)
+        .result(int),
+    );
     Some((rw.results(made)[0], width))
 }
 
 /// An integer of `width` bits as a value of `ty`, made before `anchor`.
-pub(super) fn from_bits(rw: &mut Rewriter<'_, '_>, anchor: OpId, bits: ValueId, ty: TypeId) -> Option<ValueId> {
+pub(super) fn from_bits(
+    rw: &mut Rewriter<'_, '_>,
+    anchor: OpId,
+    bits: ValueId,
+    ty: TypeId,
+) -> Option<ValueId> {
     let kind = match rw.ctx().get_type(ty.base())? {
         Type::Integer(_) => return Some(bits),
         Type::Signed(_) | Type::Unsigned(_) | Type::Float(_) => "arith.bitcast",
@@ -544,19 +822,41 @@ pub(super) fn from_bits(rw: &mut Rewriter<'_, '_>, anchor: OpId, bits: ValueId, 
 }
 
 /// The integer `n` in the type `ty`, made before `anchor`.
-pub(super) fn int_constant(rw: &mut Rewriter<'_, '_>, anchor: OpId, ty: TypeId, n: i128) -> ValueId {
+pub(super) fn int_constant(
+    rw: &mut Rewriter<'_, '_>,
+    anchor: OpId,
+    ty: TypeId,
+    n: i128,
+) -> ValueId {
     let id = rw.module().intern_int(n);
-    let inner = rw.ctx().intern_attr(AttrValue::Int(id, TokenSpanIndex::INVALID));
-    let typed = rw.ctx().intern_attr(AttrValue::Typed { value: inner, ty, span: TokenSpanIndex::INVALID });
+    let inner = rw
+        .ctx()
+        .intern_attr(AttrValue::Int(id, TokenSpanIndex::INVALID));
+    let typed = rw.ctx().intern_attr(AttrValue::Typed {
+        value: inner,
+        ty,
+        span: TokenSpanIndex::INVALID,
+    });
     rw.constant(anchor, typed, ty)
 }
 
 /// The scalar values a value of `ty` is made of, in the order of `leaves_of` (a struct is taken apart with `struct.unpack`).
 fn leaf_values(rw: &mut Rewriter<'_, '_>, anchor: OpId, v: ValueId) -> Option<Vec<ValueId>> {
     let ty = rw.module().value(v).ty;
-    let Some(Type::Aggregate { kind: AggKind::Struct, fields, .. }) = rw.ctx().get_type(ty.base()).cloned() else { return Some(vec![v]) };
+    let Some(Type::Aggregate {
+        kind: AggKind::Struct,
+        fields,
+        ..
+    }) = rw.ctx().get_type(ty.base()).cloned()
+    else {
+        return Some(vec![v]);
+    };
     let types: Vec<TypeId> = fields.iter().map(|f| f.ty).collect();
-    let unpack = types.iter().fold(OpSpec::new("struct.unpack").operand(v), |spec, t| spec.result(*t));
+    let unpack = types
+        .iter()
+        .fold(OpSpec::new("struct.unpack").operand(v), |spec, t| {
+            spec.result(*t)
+        });
     let unpacked = rw.create_before(anchor, unpack);
     let parts: Vec<ValueId> = rw.results(unpacked).to_vec();
     let mut out = Vec::new();
@@ -568,7 +868,15 @@ fn leaf_values(rw: &mut Rewriter<'_, '_>, anchor: OpId, v: ValueId) -> Option<Ve
 
 /// The field of type `ty` that starts at byte `base` of the union integer `u` of `whole` bytes: a scalar is shifted down and
 /// narrowed, a struct is made of its fields taken the same way.
-fn take_field(rw: &mut Rewriter<'_, '_>, op: OpId, u: ValueId, whole: u64, little: bool, ty: TypeId, base: u64) -> Option<ValueId> {
+fn take_field(
+    rw: &mut Rewriter<'_, '_>,
+    op: OpId,
+    u: ValueId,
+    whole: u64,
+    little: bool,
+    ty: TypeId,
+    base: u64,
+) -> Option<ValueId> {
     let int_ty = rw.module().value(u).ty;
     let n = rw.ctx().get_type(int_ty.base())?.int_bits()?;
     // (a field that is a union in a register is already its integer)
@@ -577,7 +885,12 @@ fn take_field(rw: &mut Rewriter<'_, '_>, op: OpId, u: ValueId, whole: u64, littl
         let by = field_shift(little, whole, base, size);
         let shifted = if by > 0 {
             let amount = int_constant(rw, op, int_ty, i128::from(by));
-            let made = rw.create_before(op, OpSpec::new("arith.shrui").operands(&[u, amount]).result(int_ty));
+            let made = rw.create_before(
+                op,
+                OpSpec::new("arith.shrui")
+                    .operands(&[u, amount])
+                    .result(int_ty),
+            );
             rw.results(made)[0]
         } else {
             u
@@ -585,14 +898,24 @@ fn take_field(rw: &mut Rewriter<'_, '_>, op: OpId, u: ValueId, whole: u64, littl
         let width = bits as u32;
         let narrow = if width < n {
             let small = rw.ctx().intern_type(Type::Integer(width));
-            let made = rw.create_before(op, OpSpec::new("arith.trunci").operand(shifted).result(small));
+            let made = rw.create_before(
+                op,
+                OpSpec::new("arith.trunci").operand(shifted).result(small),
+            );
             rw.results(made)[0]
         } else {
             shifted
         };
         return from_bits(rw, op, narrow, ty);
     }
-    let Some(Type::Aggregate { kind: AggKind::Struct, fields, .. }) = rw.ctx().get_type(ty.base()).cloned() else { return None };
+    let Some(Type::Aggregate {
+        kind: AggKind::Struct,
+        fields,
+        ..
+    }) = rw.ctx().get_type(ty.base()).cloned()
+    else {
+        return None;
+    };
     let offsets = crate::parser::ir::layout::field_offsets(rw.module(), rw.ctx(), ty)?;
     let mut parts = Vec::new();
     for (f, o) in fields.iter().zip(offsets) {
@@ -609,7 +932,9 @@ fn patterns(set: &mut PatternSet, little: bool) {
     set.on("union.make").named("union-make").run(move |rw, op| {
         let name = field(rw, op)?;
         let x = rw.m().operand(op, 0)?;
-        let [result] = rw.results(op)[..] else { return None };
+        let [result] = rw.results(op)[..] else {
+            return None;
+        };
         let ty = rw.module().value(result).ty;
         // held as an integer: the bits of the field (of each scalar in it), widened and put where memory puts them
         if let Some(Type::Integer(n)) = rw.ctx().get_type(ty.base()).cloned() {
@@ -625,7 +950,8 @@ fn patterns(set: &mut PatternSet, little: bool) {
             for (v, (_, offset, size)) in values.into_iter().zip(shape) {
                 let (bits, width) = to_bits(rw, op, v)?;
                 let wide = if width < n {
-                    let made = rw.create_before(op, OpSpec::new("arith.extui").operand(bits).result(ty));
+                    let made =
+                        rw.create_before(op, OpSpec::new("arith.extui").operand(bits).result(ty));
                     rw.results(made)[0]
                 } else {
                     bits
@@ -633,7 +959,12 @@ fn patterns(set: &mut PatternSet, little: bool) {
                 let by = field_shift(little, whole, offset, size);
                 let placed = if by > 0 {
                     let amount = int_constant(rw, op, ty, i128::from(by));
-                    let made = rw.create_before(op, OpSpec::new("arith.shli").operands(&[wide, amount]).result(ty));
+                    let made = rw.create_before(
+                        op,
+                        OpSpec::new("arith.shli")
+                            .operands(&[wide, amount])
+                            .result(ty),
+                    );
                     rw.results(made)[0]
                 } else {
                     wide
@@ -641,7 +972,10 @@ fn patterns(set: &mut PatternSet, little: bool) {
                 acc = Some(match acc {
                     None => placed,
                     Some(all) => {
-                        let made = rw.create_before(op, OpSpec::new("arith.ori").operands(&[all, placed]).result(ty));
+                        let made = rw.create_before(
+                            op,
+                            OpSpec::new("arith.ori").operands(&[all, placed]).result(ty),
+                        );
                         rw.results(made)[0]
                     }
                 });
@@ -654,29 +988,43 @@ fn patterns(set: &mut PatternSet, little: bool) {
         rw.replace(op, &[s])
     });
     // %x = union.extract %u, f
-    set.on("union.extract").named("union-extract").run(move |rw, op| {
-        let name = field(rw, op)?;
-        let u = rw.m().operand(op, 0)?;
-        let [result] = rw.results(op)[..] else { return None };
-        let ty = rw.module().value(result).ty;
-        if let Some(Type::Integer(n)) = rw.ctx().get_type(rw.module().value(u).ty.base()).cloned() {
-            // the bits of the integer where the field is, as the field
-            let value = take_field(rw, op, u, u64::from(n / 8), little, ty, 0)?;
-            return rw.replace(op, &[value]);
-        }
-        let from = view(rw, op, u, &name, ty);
-        let load = rw.create_before(op, OpSpec::new("memref.load").operand(from).result(ty));
-        let value = rw.results(load)[0];
-        rw.replace(op, &[value])
-    });
+    set.on("union.extract")
+        .named("union-extract")
+        .run(move |rw, op| {
+            let name = field(rw, op)?;
+            let u = rw.m().operand(op, 0)?;
+            let [result] = rw.results(op)[..] else {
+                return None;
+            };
+            let ty = rw.module().value(result).ty;
+            if let Some(Type::Integer(n)) =
+                rw.ctx().get_type(rw.module().value(u).ty.base()).cloned()
+            {
+                // the bits of the integer where the field is, as the field
+                let value = take_field(rw, op, u, u64::from(n / 8), little, ty, 0)?;
+                return rw.replace(op, &[value]);
+            }
+            let from = view(rw, op, u, &name, ty);
+            let load = rw.create_before(op, OpSpec::new("memref.load").operand(from).result(ty));
+            let value = rw.results(load)[0];
+            rw.replace(op, &[value])
+        });
     // a union read whole from memory: held as an integer it is an integer load; a slot gets a copy of what is there
     for name in ["ptr.load", "memref.load"] {
         set.on(name).named("union-load").run(move |rw, op| {
             if !marked(rw, op) {
                 return None;
             }
-            let operands: Vec<ValueId> = rw.module().op(op).operands.iter().map(|u| u.value).collect();
-            let [result] = rw.results(op)[..] else { return None };
+            let operands: Vec<ValueId> = rw
+                .module()
+                .op(op)
+                .operands
+                .iter()
+                .map(|u| u.value)
+                .collect();
+            let [result] = rw.results(op)[..] else {
+                return None;
+            };
             let ty = rw.module().value(result).ty;
             let in_register = matches!(rw.ctx().get_type(ty.base()), Some(Type::Integer(_)));
             if in_register {
@@ -686,7 +1034,8 @@ fn patterns(set: &mut PatternSet, little: bool) {
             let [from] = operands[..] else { return None };
             let is_ptr = rw.m().name(op) == "ptr.load";
             let source = if is_ptr {
-                let made = rw.create_before(op, OpSpec::new("ptr.to_memref").operand(from).result(ty));
+                let made =
+                    rw.create_before(op, OpSpec::new("ptr.to_memref").operand(from).result(ty));
                 rw.results(made)[0]
             } else {
                 from
@@ -702,8 +1051,16 @@ fn patterns(set: &mut PatternSet, little: bool) {
             if !marked(rw, op) {
                 return None;
             }
-            let operands: Vec<ValueId> = rw.module().op(op).operands.iter().map(|u| u.value).collect();
-            let Some(&u) = operands.first() else { return None };
+            let operands: Vec<ValueId> = rw
+                .module()
+                .op(op)
+                .operands
+                .iter()
+                .map(|u| u.value)
+                .collect();
+            let Some(&u) = operands.first() else {
+                return None;
+            };
             let ty = rw.module().value(u).ty;
             let in_register = matches!(rw.ctx().get_type(ty.base()), Some(Type::Integer(_)));
             if in_register {
@@ -712,7 +1069,8 @@ fn patterns(set: &mut PatternSet, little: bool) {
             let [_, to] = operands[..] else { return None };
             let is_ptr = rw.m().name(op) == "ptr.store";
             let dest = if is_ptr {
-                let made = rw.create_before(op, OpSpec::new("ptr.to_memref").operand(to).result(ty));
+                let made =
+                    rw.create_before(op, OpSpec::new("ptr.to_memref").operand(to).result(ty));
                 rw.results(made)[0]
             } else {
                 to

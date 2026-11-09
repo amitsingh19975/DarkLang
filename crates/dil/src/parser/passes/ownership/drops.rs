@@ -78,7 +78,11 @@ struct Scan<'s> {
 
 impl DropPlan {
     pub(super) fn new(drop_fns: AHashMap<TypeId, OpId>, manual: AHashSet<TypeId>) -> Self {
-        DropPlan { drop_fns, manual, ..DropPlan::default() }
+        DropPlan {
+            drop_fns,
+            manual,
+            ..DropPlan::default()
+        }
     }
 
     /// Called by the dataflow before it runs `op`.
@@ -129,7 +133,11 @@ impl Checks<'_> {
         let mut users: AHashMap<ValueId, Vec<OpId>> = AHashMap::new();
         for &op in &ops {
             let d = module.op(op);
-            for u in d.operands.iter().chain(d.successors.iter().flat_map(|s| s.args.iter())) {
+            for u in d
+                .operands
+                .iter()
+                .chain(d.successors.iter().flat_map(|s| s.args.iter()))
+            {
                 let list = users.entry(u.value).or_default();
                 if list.last() != Some(&op) {
                     list.push(op);
@@ -149,7 +157,11 @@ impl Checks<'_> {
                 pos.insert(op, i);
             }
         }
-        let scan = Scan { users: &users, pos: &pos, preds: std::cell::RefCell::new(AHashMap::new()) };
+        let scan = Scan {
+            users: &users,
+            pos: &pos,
+            preds: std::cell::RefCell::new(AHashMap::new()),
+        };
 
         let mut placed: Vec<Placement> = Vec::new();
         for (v, how) in cands {
@@ -232,40 +244,44 @@ impl Checks<'_> {
         placed: &mut Vec<Placement>,
     ) {
         let module = self.module;
-            // the ops of this region that use them (an op with a region stands for what is in it)
-            let climb = |op: OpId| -> Option<(BlockId, OpId)> {
-                let mut cur = op;
-                loop {
-                    let b = module.op(cur).parent;
-                    // an op outside the region looked at: it is not one of its uses
-                    if !b.is_valid() {
-                        return None;
-                    }
-                    let r = module.block(b).parent;
-                    if r == region {
-                        return Some((b, cur));
-                    }
-                    let owner = module.region(r).parent;
-                    if !owner.is_valid() || owner == cur {
-                        return None;
-                    }
-                    cur = owner;
+        // the ops of this region that use them (an op with a region stands for what is in it)
+        let climb = |op: OpId| -> Option<(BlockId, OpId)> {
+            let mut cur = op;
+            loop {
+                let b = module.op(cur).parent;
+                // an op outside the region looked at: it is not one of its uses
+                if !b.is_valid() {
+                    return None;
                 }
-            };
-            let mut mentions: AHashMap<BlockId, Vec<OpId>> = AHashMap::new();
-            for &y in dep {
-                for &op in scan.users.get(&y).map_or(&[][..], |u| u.as_slice()) {
-                    if let Some((b, top)) = climb(op) {
-                        mentions.entry(b).or_default().push(top);
-                    }
+                let r = module.block(b).parent;
+                if r == region {
+                    return Some((b, cur));
+                }
+                let owner = module.region(r).parent;
+                if !owner.is_valid() || owner == cur {
+                    return None;
+                }
+                cur = owner;
+            }
+        };
+        let mut mentions: AHashMap<BlockId, Vec<OpId>> = AHashMap::new();
+        for &y in dep {
+            for &op in scan.users.get(&y).map_or(&[][..], |u| u.as_slice()) {
+                if let Some((b, top)) = climb(op) {
+                    mentions.entry(b).or_default().push(top);
                 }
             }
-            if let Some(op) = def_op {
-                if module.op(op).parent == def_block {
-                    mentions.entry(def_block).or_default().push(op);
-                }
+        }
+        if let Some(op) = def_op {
+            if module.op(op).parent == def_block {
+                mentions.entry(def_block).or_default().push(op);
             }
-            let region_preds = scan.preds.borrow_mut().entry(region).or_insert_with(|| {
+        }
+        let region_preds = scan
+            .preds
+            .borrow_mut()
+            .entry(region)
+            .or_insert_with(|| {
                 let mut map: AHashMap<BlockId, Vec<BlockId>> = AHashMap::new();
                 for &b in module.region(region).blocks.iter() {
                     let tail = module.block_tail(b);
@@ -276,78 +292,111 @@ impl Checks<'_> {
                     }
                 }
                 map
-            }).clone();
+            })
+            .clone();
 
-            // the blocks the owner has to be alive on entering
-            let mut live_in: AHashSet<BlockId> = AHashSet::new();
-            let mut stack: Vec<BlockId> = Vec::new();
-            for b in mentions.keys().copied().filter(|b| *b != def_block) {
-                if live_in.insert(b) {
-                    stack.push(b);
+        // the blocks the owner has to be alive on entering
+        let mut live_in: AHashSet<BlockId> = AHashSet::new();
+        let mut stack: Vec<BlockId> = Vec::new();
+        for b in mentions.keys().copied().filter(|b| *b != def_block) {
+            if live_in.insert(b) {
+                stack.push(b);
+            }
+        }
+        while let Some(b) = stack.pop() {
+            for &p in region_preds.get(&b).map_or(&[][..], |p| p.as_slice()) {
+                if p != def_block && live_in.insert(p) {
+                    stack.push(p);
                 }
             }
-            while let Some(b) = stack.pop() {
-                for &p in region_preds.get(&b).map_or(&[][..], |p| p.as_slice()) {
-                    if p != def_block && live_in.insert(p) {
-                        stack.push(p);
-                    }
-                }
-            }
+        }
 
-            let mut scope: Vec<BlockId> = live_in.iter().copied().collect();
-            scope.push(def_block);
-            for b in scope {
-                let tail = module.block_tail(b);
-                let succs = if tail.is_valid() { module.op(tail).successors.len() } else { 0 };
-                let live_out = tail.is_valid() && module.op(tail).successors.iter().any(|s| live_in.contains(&s.block));
-                let here = mentions.get(&b);
-                if !live_out {
-                    let last = here.and_then(|m| m.iter().copied().max_by_key(|o| scan.pos.get(o).copied().unwrap_or(0)));
-                    // the last use is an op of which one region runs: the owner is dropped in each of them, where it is still owned
-                    if let Some(last) = last {
-                        let data = module.op(last);
-                        if matches!(module.get_string(data.name), "scf.execute_region" | "scf.index_switch") && !data.regions.is_empty() {
-                            for &arm in &data.regions {
-                                if let Some(&entry) = module.region(arm).blocks.first() {
-                                    self.place_in(scan, arm, entry, None, v, how, dep, placed);
-                                }
+        let mut scope: Vec<BlockId> = live_in.iter().copied().collect();
+        scope.push(def_block);
+        for b in scope {
+            let tail = module.block_tail(b);
+            let succs = if tail.is_valid() {
+                module.op(tail).successors.len()
+            } else {
+                0
+            };
+            let live_out = tail.is_valid()
+                && module
+                    .op(tail)
+                    .successors
+                    .iter()
+                    .any(|s| live_in.contains(&s.block));
+            let here = mentions.get(&b);
+            if !live_out {
+                let last = here.and_then(|m| {
+                    m.iter()
+                        .copied()
+                        .max_by_key(|o| scan.pos.get(o).copied().unwrap_or(0))
+                });
+                // the last use is an op of which one region runs: the owner is dropped in each of them, where it is still owned
+                if let Some(last) = last {
+                    let data = module.op(last);
+                    if matches!(
+                        module.get_string(data.name),
+                        "scf.execute_region" | "scf.index_switch"
+                    ) && !data.regions.is_empty()
+                    {
+                        for &arm in &data.regions {
+                            if let Some(&entry) = module.region(arm).blocks.first() {
+                                self.place_in(scan, arm, entry, None, v, how, dep, placed);
                             }
-                            continue;
                         }
-                    }
-                    let anchor = match last {
-                        Some(last) => {
-                            let next = module.op(last).next;
-                            // the last use ends the block: whatever it did with the owner is its own business
-                            if !next.is_valid() {
-                                continue;
-                            }
-                            next
-                        }
-                        // a block argument nothing uses
-                        None => {
-                            let head = module.block(b).head;
-                            if !head.is_valid() {
-                                continue;
-                            }
-                            head
-                        }
-                    };
-                    placed.push(Placement { anchor: Anchor::Before(anchor), value: v, how });
-                } else {
-                    // the owner goes on along some edges and stops at others
-                    if here.is_some_and(|m| m.contains(&tail)) {
                         continue;
                     }
-                    for (i, s) in module.op(tail).successors.iter().enumerate() {
-                        if live_in.contains(&s.block) {
+                }
+                let anchor = match last {
+                    Some(last) => {
+                        let next = module.op(last).next;
+                        // the last use ends the block: whatever it did with the owner is its own business
+                        if !next.is_valid() {
                             continue;
                         }
-                        let anchor = if succs == 1 { Anchor::Before(tail) } else { Anchor::Edge { term: tail, succ: i } };
-                        placed.push(Placement { anchor, value: v, how });
+                        next
                     }
+                    // a block argument nothing uses
+                    None => {
+                        let head = module.block(b).head;
+                        if !head.is_valid() {
+                            continue;
+                        }
+                        head
+                    }
+                };
+                placed.push(Placement {
+                    anchor: Anchor::Before(anchor),
+                    value: v,
+                    how,
+                });
+            } else {
+                // the owner goes on along some edges and stops at others
+                if here.is_some_and(|m| m.contains(&tail)) {
+                    continue;
+                }
+                for (i, s) in module.op(tail).successors.iter().enumerate() {
+                    if live_in.contains(&s.block) {
+                        continue;
+                    }
+                    let anchor = if succs == 1 {
+                        Anchor::Before(tail)
+                    } else {
+                        Anchor::Edge {
+                            term: tail,
+                            succ: i,
+                        }
+                    };
+                    placed.push(Placement {
+                        anchor,
+                        value: v,
+                        how,
+                    });
                 }
             }
+        }
     }
 
     /// Keeps the drops the dataflow found the owner surely owned at.
@@ -375,22 +424,39 @@ pub(super) fn insert(
 ) -> usize {
     let count = sites.len();
     // the value made last is dropped first
-    sites.sort_by(|a, b| ed.module().value(b.value).name_span.cmp(&ed.module().value(a.value).name_span));
+    sites.sort_by(|a, b| {
+        ed.module()
+            .value(b.value)
+            .name_span
+            .cmp(&ed.module().value(a.value).name_span)
+    });
     let make = |ed: &mut crate::parser::pass::Editor<'_>, at: Place, p: &Placement| match p.how {
         How::Dealloc => {
             ed.create_op_at(ctx, at, "memref.dealloc", &[p.value], &[], &[], &[]);
         }
         How::Call(f) => {
             let name = ed.module().op(f).sym_name;
-            let sym = ctx.intern_attr(AttrValue::SymbolRef(smallvec![name], crate::parser::ir::loc::TokenSpanIndex::INVALID));
-            ed.create_op_at(ctx, at, "func.call", &[p.value], &[], &[("callee", sym)], &[]);
+            let sym = ctx.intern_attr(AttrValue::SymbolRef(
+                smallvec![name],
+                crate::parser::ir::loc::TokenSpanIndex::INVALID,
+            ));
+            ed.create_op_at(
+                ctx,
+                at,
+                "func.call",
+                &[p.value],
+                &[],
+                &[("callee", sym)],
+                &[],
+            );
         }
     };
     let mut edges: Vec<((OpId, usize), Vec<Placement>)> = Vec::new();
     for p in sites {
         match p.anchor {
             Anchor::Before(op) => make(ed, Place::Before(op), &p),
-            Anchor::Edge { term, succ } => match edges.iter_mut().find(|(k, _)| *k == (term, succ)) {
+            Anchor::Edge { term, succ } => match edges.iter_mut().find(|(k, _)| *k == (term, succ))
+            {
                 Some((_, list)) => list.push(p),
                 None => edges.push(((term, succ), vec![p])),
             },
@@ -407,7 +473,15 @@ pub(super) fn insert(
         for p in &list {
             make(ed, Place::End(block), p);
         }
-        ed.create_op_at(ctx, Place::End(block), "cf.br", &[], &[], &[], &[(to, args.as_slice())]);
+        ed.create_op_at(
+            ctx,
+            Place::End(block),
+            "cf.br",
+            &[],
+            &[],
+            &[],
+            &[(to, args.as_slice())],
+        );
         ed.retarget_successor(term, succ, block, &[]);
     }
     count

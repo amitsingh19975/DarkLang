@@ -360,7 +360,8 @@ impl<'m> Editor<'m> {
             .module
             .resolve_dialect(ctx, dialect_id)
             .map_or(OpFlags::empty(), |dialect| dialect.op_flags(name));
-        self.made.insert(name.to_owned(), (spelling, dialect_id, flags));
+        self.made
+            .insert(name.to_owned(), (spelling, dialect_id, flags));
         (spelling, dialect_id, flags)
     }
 
@@ -408,7 +409,10 @@ impl<'m> Editor<'m> {
         self.module.op_mut(to).regions.push(region);
         self.module.region_mut(region).parent = to;
         let scope = self.enclosing_op(to);
-        self.log.push(MutationEvent { changes: ChangeSet::STRUCTURE, op: scope });
+        self.log.push(MutationEvent {
+            changes: ChangeSet::STRUCTURE,
+            op: scope,
+        });
         Some(region)
     }
 
@@ -500,16 +504,26 @@ impl<'m> Editor<'m> {
 
     /// Replaces the parameters a function's body names (`func.func @f(%a: T, …)`): they are the entry block's arguments, in
     /// order, so a caller that changed those changes this to match. Logs `STRUCTURE`.
-    pub fn set_region_params(&mut self, region: RegionId, params: Vec<crate::parser::ir::op::Param>) {
+    pub fn set_region_params(
+        &mut self,
+        region: RegionId,
+        params: Vec<crate::parser::ir::op::Param>,
+    ) {
         self.module.region_mut(region).params = params;
         let owner = self.module.region(region).parent;
-        self.log.push(MutationEvent { changes: ChangeSet::STRUCTURE, op: owner });
+        self.log.push(MutationEvent {
+            changes: ChangeSet::STRUCTURE,
+            op: owner,
+        });
     }
 
     /// Gives every value, block argument and function parameter the type `f` makes of its own:
     /// the types of a whole module changed at once (a type conversion). The types in attributes
     /// are the caller's to change (`set_attr`). Logs `TYPES`.
-    pub fn retype_values(&mut self, f: &mut dyn FnMut(crate::parser::ir::ids::TypeId) -> crate::parser::ir::ids::TypeId) {
+    pub fn retype_values(
+        &mut self,
+        f: &mut dyn FnMut(crate::parser::ir::ids::TypeId) -> crate::parser::ir::ids::TypeId,
+    ) {
         for (_, value) in self.module.values.iter_mut() {
             value.ty = f(value.ty);
         }
@@ -920,7 +934,13 @@ impl<'m> Editor<'m> {
         {
             let s = &mut self.module.op_mut(op).successors[succ];
             s.block = block;
-            s.args = args.iter().map(|&value| Use { value, span: TokenSpanIndex::INVALID }).collect();
+            s.args = args
+                .iter()
+                .map(|&value| Use {
+                    value,
+                    span: TokenSpanIndex::INVALID,
+                })
+                .collect();
         }
         self.uses.add_op(self.module, op);
         let scope = self.enclosing_op(op);
@@ -938,7 +958,11 @@ impl<'m> Editor<'m> {
             "erase_block: the block still holds ops"
         );
         debug_assert!(
-            self.module.block(block).args.iter().all(|a| !self.uses.has_uses(*a)),
+            self.module
+                .block(block)
+                .args
+                .iter()
+                .all(|a| !self.uses.has_uses(*a)),
             "erase_block: an argument is still used"
         );
         let scope = self.block_scope(block);

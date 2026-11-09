@@ -237,7 +237,11 @@ impl MemrefOps for Builder {
             return Value::POISON;
         }
         let index = self.index();
-        OpBuilder::start(self, "memref.rank", at).operand(m).result(index).build().one()
+        OpBuilder::start(self, "memref.rank", at)
+            .operand(m)
+            .result(index)
+            .build()
+            .one()
     }
 
     #[track_caller]
@@ -246,16 +250,28 @@ impl MemrefOps for Builder {
         if m.is_poison() {
             return Value::POISON;
         }
-        let Some(from) = self.expect_shaped("memref.transpose", m, true, at) else { return Value::POISON };
+        let Some(from) = self.expect_shaped("memref.transpose", m, true, at) else {
+            return Value::POISON;
+        };
         let mut sorted = permutation.to_vec();
         sorted.sort_unstable();
         if !sorted.iter().copied().eq(0..from.rank() as i64) {
-            self.fail(Some("memref.transpose"), format!("{permutation:?} is not a permutation of 0 to {}", from.rank().saturating_sub(1)), at);
+            self.fail(
+                Some("memref.transpose"),
+                format!(
+                    "{permutation:?} is not a permutation of 0 to {}",
+                    from.rank().saturating_sub(1)
+                ),
+                at,
+            );
             return Value::POISON;
         }
         OpBuilder::start(self, "memref.transpose", at)
             .operand(m)
-            .attr("permutation", Attr::list(permutation.iter().map(|&p| Attr::int(p))))
+            .attr(
+                "permutation",
+                Attr::list(permutation.iter().map(|&p| Attr::int(p))),
+            )
             .result(to)
             .build()
             .one()
@@ -267,7 +283,10 @@ impl MemrefOps for Builder {
         if m.is_poison() {
             return Value::POISON;
         }
-        if self.expect_shaped("memref.collapse_shape", m, true, at).is_none() {
+        if self
+            .expect_shaped("memref.collapse_shape", m, true, at)
+            .is_none()
+        {
             return Value::POISON;
         }
         OpBuilder::start(self, "memref.collapse_shape", at)
@@ -284,7 +303,10 @@ impl MemrefOps for Builder {
         if m.is_poison() {
             return Value::POISON;
         }
-        if self.expect_shaped("memref.expand_shape", m, true, at).is_none() {
+        if self
+            .expect_shaped("memref.expand_shape", m, true, at)
+            .is_none()
+        {
             return Value::POISON;
         }
         let mut op = OpBuilder::start(self, "memref.expand_shape", at).operand(m);
@@ -298,7 +320,11 @@ impl MemrefOps for Builder {
                 }
             }
         }
-        op.attr("reassociation", reassociation(groups)).attr("static_output_shape", Attr::list(entries)).result(to).build().one()
+        op.attr("reassociation", reassociation(groups))
+            .attr("static_output_shape", Attr::list(entries))
+            .result(to)
+            .build()
+            .one()
     }
 
     #[track_caller]
@@ -323,7 +349,10 @@ impl MemrefOps for Builder {
         if v.is_poison() || m.is_poison() || indices.iter().any(|i| i.is_poison()) {
             return Value::POISON;
         }
-        if self.expect_shaped("memref.atomic_rmw", m, true, at).is_none() {
+        if self
+            .expect_shaped("memref.atomic_rmw", m, true, at)
+            .is_none()
+        {
             return Value::POISON;
         }
         OpBuilder::start(self, "memref.atomic_rmw", at)
@@ -345,5 +374,9 @@ pub enum IntOrValue {
 }
 
 fn reassociation(groups: &[&[i64]]) -> Attr {
-    Attr::list(groups.iter().map(|g| Attr::list(g.iter().map(|&d| Attr::int(d)))))
+    Attr::list(
+        groups
+            .iter()
+            .map(|g| Attr::list(g.iter().map(|&d| Attr::int(d)))),
+    )
 }

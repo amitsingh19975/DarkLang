@@ -37,14 +37,26 @@ use super::unions::{from_bits, int_constant, to_bits};
 pub struct LowerPackedPass;
 
 fn is_packed(ctx: &Context, ty: TypeId) -> bool {
-    matches!(ctx.get_type(ty.base()), Some(Type::Aggregate { repr: Repr::Packed, .. }))
+    matches!(
+        ctx.get_type(ty.base()),
+        Some(Type::Aggregate {
+            repr: Repr::Packed,
+            ..
+        })
+    )
 }
 
 fn has_packed(ctx: &Context, ty: TypeId) -> bool {
     match ctx.get_type(ty.base()) {
-        Some(Type::Aggregate { repr: Repr::Packed, .. }) => true,
+        Some(Type::Aggregate {
+            repr: Repr::Packed, ..
+        }) => true,
         Some(Type::Aggregate { fields, .. }) => fields.iter().any(|f| has_packed(ctx, f.ty)),
-        Some(Type::Func(sig)) => sig.inputs.iter().chain(&sig.outputs).any(|t| has_packed(ctx, *t)),
+        Some(Type::Func(sig)) => sig
+            .inputs
+            .iter()
+            .chain(&sig.outputs)
+            .any(|t| has_packed(ctx, *t)),
         Some(Type::Memref { elem, .. }) => has_packed(ctx, *elem),
         _ => false,
     }
@@ -53,7 +65,9 @@ fn has_packed(ctx: &Context, ty: TypeId) -> bool {
 /// Every packed aggregate type in `ty`.
 fn collect(ctx: &Context, ty: TypeId, out: &mut Vec<TypeId>) {
     match ctx.get_type(ty.base()) {
-        Some(Type::Aggregate { repr: Repr::Packed, .. }) => out.push(ty.base()),
+        Some(Type::Aggregate {
+            repr: Repr::Packed, ..
+        }) => out.push(ty.base()),
         Some(Type::Aggregate { fields, .. }) => {
             for f in fields {
                 collect(ctx, f.ty, out);
@@ -77,17 +91,34 @@ impl Conv {
     fn convert(&self, ctx: &Context, ty: TypeId) -> TypeId {
         let base = ty.base();
         let new = match ctx.get_type(base).cloned() {
-            Some(Type::Aggregate { repr: Repr::Packed, .. }) => self.integers.get(&base).copied().unwrap_or(base),
-            Some(Type::Aggregate { kind, fields, repr }) if has_packed(ctx, base) => ctx.intern_type(Type::Aggregate {
-                kind,
-                fields: fields.iter().map(|f| crate::parser::ir::types::Field { name: f.name, ty: self.convert(ctx, f.ty) }).collect(),
-                repr,
-            }),
-            Some(Type::Func(sig)) if has_packed(ctx, base) => ctx.intern_type(Type::Func(TypeSig {
-                inputs: sig.inputs.iter().map(|t| self.convert(ctx, *t)).collect(),
-                outputs: sig.outputs.iter().map(|t| self.convert(ctx, *t)).collect(),
-            })),
-            Some(Type::Memref { elem, dims, attrs }) if has_packed(ctx, base) => ctx.intern_type(Type::Memref { elem: self.convert(ctx, elem), dims, attrs }),
+            Some(Type::Aggregate {
+                repr: Repr::Packed, ..
+            }) => self.integers.get(&base).copied().unwrap_or(base),
+            Some(Type::Aggregate { kind, fields, repr }) if has_packed(ctx, base) => ctx
+                .intern_type(Type::Aggregate {
+                    kind,
+                    fields: fields
+                        .iter()
+                        .map(|f| crate::parser::ir::types::Field {
+                            name: f.name,
+                            ty: self.convert(ctx, f.ty),
+                        })
+                        .collect(),
+                    repr,
+                }),
+            Some(Type::Func(sig)) if has_packed(ctx, base) => {
+                ctx.intern_type(Type::Func(TypeSig {
+                    inputs: sig.inputs.iter().map(|t| self.convert(ctx, *t)).collect(),
+                    outputs: sig.outputs.iter().map(|t| self.convert(ctx, *t)).collect(),
+                }))
+            }
+            Some(Type::Memref { elem, dims, attrs }) if has_packed(ctx, base) => {
+                ctx.intern_type(Type::Memref {
+                    elem: self.convert(ctx, elem),
+                    dims,
+                    attrs,
+                })
+            }
             _ => base,
         };
         if ty.is_const() { new.with_const() } else { new }
@@ -95,14 +126,30 @@ impl Conv {
 
     fn convert_attr(&self, ctx: &Context, value: &AttrValue) -> Option<AttrValue> {
         match value {
-            AttrValue::Type(ty, span) if has_packed(ctx, *ty) => Some(AttrValue::Type(self.convert(ctx, *ty), *span)),
-            AttrValue::Typed { value, ty, span } if has_packed(ctx, *ty) => Some(AttrValue::Typed { value: *value, ty: self.convert(ctx, *ty), span: *span }),
+            AttrValue::Type(ty, span) if has_packed(ctx, *ty) => {
+                Some(AttrValue::Type(self.convert(ctx, *ty), *span))
+            }
+            AttrValue::Typed { value, ty, span } if has_packed(ctx, *ty) => {
+                Some(AttrValue::Typed {
+                    value: *value,
+                    ty: self.convert(ctx, *ty),
+                    span: *span,
+                })
+            }
             AttrValue::List(items, span) => {
-                let converted: Vec<Option<AttrValue>> = items.iter().map(|i| self.convert_attr(ctx, i)).collect();
+                let converted: Vec<Option<AttrValue>> =
+                    items.iter().map(|i| self.convert_attr(ctx, i)).collect();
                 if converted.iter().all(Option::is_none) {
                     return None;
                 }
-                Some(AttrValue::List(converted.into_iter().zip(items).map(|(c, old)| c.unwrap_or_else(|| old.clone())).collect(), *span))
+                Some(AttrValue::List(
+                    converted
+                        .into_iter()
+                        .zip(items)
+                        .map(|(c, old)| c.unwrap_or_else(|| old.clone()))
+                        .collect(),
+                    *span,
+                ))
             }
             _ => None,
         }
@@ -137,13 +184,16 @@ impl Pass for LowerPackedPass {
         if found.is_empty() {
             return Ok(());
         }
-        let mut conv = Conv { integers: AHashMap::new() };
+        let mut conv = Conv {
+            integers: AHashMap::new(),
+        };
         {
             let module = cx.module();
             for &t in &found {
                 // (one over 128 bits was refused where it was written)
                 if let Some(bits) = bit_size(module, ctx, t).filter(|b| (1..=128).contains(b)) {
-                    conv.integers.insert(t, ctx.intern_type(Type::Integer(bits as u32)));
+                    conv.integers
+                        .insert(t, ctx.intern_type(Type::Integer(bits as u32)));
                 }
             }
         }
@@ -155,11 +205,17 @@ impl Pass for LowerPackedPass {
             for op in ops_under(module, target) {
                 let data = module.op(op);
                 let name = module.get_string(data.name);
-                let int = |n: u64| AttrValue::Int(module.intern_int(i128::from(n)), TokenSpanIndex::INVALID);
+                let int = |n: u64| {
+                    AttrValue::Int(module.intern_int(i128::from(n)), TokenSpanIndex::INVALID)
+                };
                 // the struct the op works on
                 let aggregate = match name {
-                    "struct.make" | "struct.insert" => data.results.first().map(|(v, _)| module.value(*v).ty),
-                    "struct.extract" | "struct.unpack" => data.operands.first().map(|u| module.value(u.value).ty),
+                    "struct.make" | "struct.insert" => {
+                        data.results.first().map(|(v, _)| module.value(*v).ty)
+                    }
+                    "struct.extract" | "struct.unpack" => {
+                        data.operands.first().map(|u| module.value(u.value).ty)
+                    }
                     "memref.field" | "ptr.field" => {
                         let ty = data.operands.first().map(|u| module.value(u.value).ty);
                         if ty.is_some_and(|t| has_packed(ctx, t)) && name == "memref.field" {
@@ -169,10 +225,20 @@ impl Pass for LowerPackedPass {
                     }
                     _ => None,
                 };
-                if let Some(t) = aggregate.filter(|t| is_packed(ctx, *t) && conv.integers.contains_key(&t.base())) {
-                    let Some(Type::Aggregate { fields, .. }) = ctx.get_type(t.base()).cloned() else { continue };
-                    let (Some(offsets), true) = (bit_offsets(module, ctx, t), true) else { continue };
-                    let widths: Vec<u64> = fields.iter().map(|f| bit_size(module, ctx, f.ty).unwrap_or(0)).collect();
+                if let Some(t) = aggregate
+                    .filter(|t| is_packed(ctx, *t) && conv.integers.contains_key(&t.base()))
+                {
+                    let Some(Type::Aggregate { fields, .. }) = ctx.get_type(t.base()).cloned()
+                    else {
+                        continue;
+                    };
+                    let (Some(offsets), true) = (bit_offsets(module, ctx, t), true) else {
+                        continue;
+                    };
+                    let widths: Vec<u64> = fields
+                        .iter()
+                        .map(|f| bit_size(module, ctx, f.ty).unwrap_or(0))
+                        .collect();
                     let mut list = Vec::new();
                     match name {
                         "struct.make" | "struct.unpack" => {
@@ -185,14 +251,19 @@ impl Pass for LowerPackedPass {
                             let wanted = match ctx.get_attr(data.attrs) {
                                 Some(AttrValue::Dict(items, _)) => {
                                     let key = module.attr_key("field");
-                                    items.iter().find(|(k, _)| *k == key).and_then(|(_, v)| match ctx.get_attr(*v) {
-                                        Some(AttrValue::Str(id, _)) => Some(module.get_string(*id).to_owned()),
-                                        _ => None,
+                                    items.iter().find(|(k, _)| *k == key).and_then(|(_, v)| {
+                                        match ctx.get_attr(*v) {
+                                            Some(AttrValue::Str(id, _)) => {
+                                                Some(module.get_string(*id).to_owned())
+                                            }
+                                            _ => None,
+                                        }
                                     })
                                 }
                                 _ => None,
                             };
-                            let at = wanted.and_then(|w| ctx.get_type(t.base())?.field_index(module, &w));
+                            let at = wanted
+                                .and_then(|w| ctx.get_type(t.base())?.field_index(module, &w));
                             if let Some(at) = at {
                                 list.push(int(offsets[at]));
                                 list.push(int(widths[at]));
@@ -203,8 +274,15 @@ impl Pass for LowerPackedPass {
                 }
                 if let Some(AttrValue::Dict(items, _)) = ctx.get_attr(data.attrs) {
                     for (key, value) in items {
-                        if let Some(new) = ctx.get_attr(*value).and_then(|old| conv.convert_attr(ctx, old)) {
-                            attr_edits.push((op, module.get_string(*key).to_owned(), ctx.intern_attr(new)));
+                        if let Some(new) = ctx
+                            .get_attr(*value)
+                            .and_then(|old| conv.convert_attr(ctx, old))
+                        {
+                            attr_edits.push((
+                                op,
+                                module.get_string(*key).to_owned(),
+                                ctx.intern_attr(new),
+                            ));
                         }
                     }
                 }
@@ -212,7 +290,13 @@ impl Pass for LowerPackedPass {
         }
         let mut broken = false;
         for &view in &views {
-            cx.diagnostics().error_at(view, NoLowering::diag("memref.field", "an address (a field of a packed struct is bits of an integer)"));
+            cx.diagnostics().error_at(
+                view,
+                NoLowering::diag(
+                    "memref.field",
+                    "an address (a field of a packed struct is bits of an integer)",
+                ),
+            );
             broken = true;
         }
         if broken {
@@ -224,7 +308,13 @@ impl Pass for LowerPackedPass {
                 let attr = ctx.intern_attr(AttrValue::List(list, TokenSpanIndex::INVALID));
                 ed.set_attr(ctx, op, key, attr);
             }
-            ed.retype_values(&mut |ty| if has_packed(ctx, ty) { conv.convert(ctx, ty) } else { ty });
+            ed.retype_values(&mut |ty| {
+                if has_packed(ctx, ty) {
+                    conv.convert(ctx, ty)
+                } else {
+                    ty
+                }
+            });
             for (op, key, value) in attr_edits {
                 ed.set_attr(ctx, op, &key, value);
             }
@@ -238,7 +328,9 @@ impl Pass for LowerPackedPass {
 
 /// The offsets and widths an op was marked with.
 fn marks(rw: &Rewriter<'_, '_>, op: OpId) -> Option<Vec<(u32, u32)>> {
-    let AttrValue::List(items, _) = rw.m().attr(op, "packed_fields")?.clone() else { return None };
+    let AttrValue::List(items, _) = rw.m().attr(op, "packed_fields")?.clone() else {
+        return None;
+    };
     let ints: Vec<u32> = items
         .iter()
         .map(|a| match a {
@@ -246,30 +338,50 @@ fn marks(rw: &Rewriter<'_, '_>, op: OpId) -> Option<Vec<(u32, u32)>> {
             _ => None,
         })
         .collect::<Option<_>>()?;
-    Some(ints.chunks(2).filter_map(|c| match c {
-        [o, w] => Some((*o, *w)),
-        _ => None,
-    }).collect())
+    Some(
+        ints.chunks(2)
+            .filter_map(|c| match c {
+                [o, w] => Some((*o, *w)),
+                _ => None,
+            })
+            .collect(),
+    )
 }
 
 fn bits_of(rw: &Rewriter<'_, '_>, v: ValueId) -> u32 {
-    rw.ctx().get_type(rw.module().value(v).ty.base()).and_then(|t| t.int_bits()).unwrap_or(0)
+    rw.ctx()
+        .get_type(rw.module().value(v).ty.base())
+        .and_then(|t| t.int_bits())
+        .unwrap_or(0)
 }
 
 /// The field at `offset` of `width` bits in the integer `u`, as a value of type `ty`.
-fn take(rw: &mut Rewriter<'_, '_>, op: OpId, u: ValueId, offset: u32, width: u32, ty: TypeId) -> Option<ValueId> {
+fn take(
+    rw: &mut Rewriter<'_, '_>,
+    op: OpId,
+    u: ValueId,
+    offset: u32,
+    width: u32,
+    ty: TypeId,
+) -> Option<ValueId> {
     let int_ty = rw.module().value(u).ty;
     let n = bits_of(rw, u);
     let shifted = if offset > 0 {
         let by = int_constant(rw, op, int_ty, i128::from(offset));
-        let made = rw.create_before(op, OpSpec::new("arith.shrui").operands(&[u, by]).result(int_ty));
+        let made = rw.create_before(
+            op,
+            OpSpec::new("arith.shrui").operands(&[u, by]).result(int_ty),
+        );
         rw.results(made)[0]
     } else {
         u
     };
     let narrow = if width < n {
         let small = rw.ctx().intern_type(Type::Integer(width));
-        let made = rw.create_before(op, OpSpec::new("arith.trunci").operand(shifted).result(small));
+        let made = rw.create_before(
+            op,
+            OpSpec::new("arith.trunci").operand(shifted).result(small),
+        );
         rw.results(made)[0]
     } else {
         shifted
@@ -278,7 +390,13 @@ fn take(rw: &mut Rewriter<'_, '_>, op: OpId, u: ValueId, offset: u32, width: u32
 }
 
 /// `x` as bits at `offset` in an integer of type `int_ty`, the rest zero.
-fn put(rw: &mut Rewriter<'_, '_>, op: OpId, x: ValueId, offset: u32, int_ty: TypeId) -> Option<ValueId> {
+fn put(
+    rw: &mut Rewriter<'_, '_>,
+    op: OpId,
+    x: ValueId,
+    offset: u32,
+    int_ty: TypeId,
+) -> Option<ValueId> {
     let (bits, width) = to_bits(rw, op, x)?;
     let n = rw.ctx().get_type(int_ty.base())?.int_bits()?;
     let wide = if width < n {
@@ -291,16 +409,29 @@ fn put(rw: &mut Rewriter<'_, '_>, op: OpId, x: ValueId, offset: u32, int_ty: Typ
         return Some(wide);
     }
     let by = int_constant(rw, op, int_ty, i128::from(offset));
-    let made = rw.create_before(op, OpSpec::new("arith.shli").operands(&[wide, by]).result(int_ty));
+    let made = rw.create_before(
+        op,
+        OpSpec::new("arith.shli")
+            .operands(&[wide, by])
+            .result(int_ty),
+    );
     Some(rw.results(made)[0])
 }
 
 fn patterns(set: &mut PatternSet) {
     set.on("struct.make").named("packed-make").run(|rw, op| {
         let fields = marks(rw, op)?;
-        let [result] = rw.results(op)[..] else { return None };
+        let [result] = rw.results(op)[..] else {
+            return None;
+        };
         let int_ty = rw.module().value(result).ty;
-        let values: Vec<ValueId> = rw.module().op(op).operands.iter().map(|u| u.value).collect();
+        let values: Vec<ValueId> = rw
+            .module()
+            .op(op)
+            .operands
+            .iter()
+            .map(|u| u.value)
+            .collect();
         if values.len() != fields.len() || values.is_empty() {
             return None;
         }
@@ -310,51 +441,85 @@ fn patterns(set: &mut PatternSet) {
             acc = Some(match acc {
                 None => piece,
                 Some(all) => {
-                    let made = rw.create_before(op, OpSpec::new("arith.ori").operands(&[all, piece]).result(int_ty));
+                    let made = rw.create_before(
+                        op,
+                        OpSpec::new("arith.ori")
+                            .operands(&[all, piece])
+                            .result(int_ty),
+                    );
                     rw.results(made)[0]
                 }
             });
         }
         rw.replace(op, &[acc?])
     });
-    set.on("struct.extract").named("packed-extract").run(|rw, op| {
-        let [(offset, width)] = marks(rw, op)?[..] else { return None };
-        let u = rw.m().operand(op, 0)?;
-        let [result] = rw.results(op)[..] else { return None };
-        let ty = rw.module().value(result).ty;
-        let value = take(rw, op, u, offset, width, ty)?;
-        rw.replace(op, &[value])
-    });
-    set.on("struct.unpack").named("packed-unpack").run(|rw, op| {
-        let fields = marks(rw, op)?;
-        let u = rw.m().operand(op, 0)?;
-        let results = rw.results(op);
-        if results.len() != fields.len() {
-            return None;
-        }
-        let mut out = Vec::new();
-        for (&r, &(offset, width)) in results.iter().zip(&fields) {
-            let ty = rw.module().value(r).ty;
-            out.push(take(rw, op, u, offset, width, ty)?);
-        }
-        rw.replace(op, &out)
-    });
+    set.on("struct.extract")
+        .named("packed-extract")
+        .run(|rw, op| {
+            let [(offset, width)] = marks(rw, op)?[..] else {
+                return None;
+            };
+            let u = rw.m().operand(op, 0)?;
+            let [result] = rw.results(op)[..] else {
+                return None;
+            };
+            let ty = rw.module().value(result).ty;
+            let value = take(rw, op, u, offset, width, ty)?;
+            rw.replace(op, &[value])
+        });
+    set.on("struct.unpack")
+        .named("packed-unpack")
+        .run(|rw, op| {
+            let fields = marks(rw, op)?;
+            let u = rw.m().operand(op, 0)?;
+            let results = rw.results(op);
+            if results.len() != fields.len() {
+                return None;
+            }
+            let mut out = Vec::new();
+            for (&r, &(offset, width)) in results.iter().zip(&fields) {
+                let ty = rw.module().value(r).ty;
+                out.push(take(rw, op, u, offset, width, ty)?);
+            }
+            rw.replace(op, &out)
+        });
     // `struct.insert %x into %s, f`: the field's bits cleared, then the new ones in
-    set.on("struct.insert").named("packed-insert").run(|rw, op| {
-        let [(offset, width)] = marks(rw, op)?[..] else { return None };
-        let [x, s] = rw.operands::<2>(op)?;
-        let int_ty = rw.module().value(s).ty;
-        let n = bits_of(rw, s);
-        let mask = if width >= 128 { -1i128 } else { ((1i128 << width) - 1) << offset };
-        let _ = n;
-        let m = int_constant(rw, op, int_ty, mask);
-        let held = rw.create_before(op, OpSpec::new("arith.andi").operands(&[s, m]).result(int_ty));
-        let held = rw.results(held)[0];
-        let cleared = rw.create_before(op, OpSpec::new("arith.xori").operands(&[s, held]).result(int_ty));
-        let cleared = rw.results(cleared)[0];
-        let piece = put(rw, op, x, offset, int_ty)?;
-        let joined = rw.create_before(op, OpSpec::new("arith.ori").operands(&[cleared, piece]).result(int_ty));
-        let joined = rw.results(joined)[0];
-        rw.replace(op, &[joined])
-    });
+    set.on("struct.insert")
+        .named("packed-insert")
+        .run(|rw, op| {
+            let [(offset, width)] = marks(rw, op)?[..] else {
+                return None;
+            };
+            let [x, s] = rw.operands::<2>(op)?;
+            let int_ty = rw.module().value(s).ty;
+            let n = bits_of(rw, s);
+            let mask = if width >= 128 {
+                -1i128
+            } else {
+                ((1i128 << width) - 1) << offset
+            };
+            let _ = n;
+            let m = int_constant(rw, op, int_ty, mask);
+            let held = rw.create_before(
+                op,
+                OpSpec::new("arith.andi").operands(&[s, m]).result(int_ty),
+            );
+            let held = rw.results(held)[0];
+            let cleared = rw.create_before(
+                op,
+                OpSpec::new("arith.xori")
+                    .operands(&[s, held])
+                    .result(int_ty),
+            );
+            let cleared = rw.results(cleared)[0];
+            let piece = put(rw, op, x, offset, int_ty)?;
+            let joined = rw.create_before(
+                op,
+                OpSpec::new("arith.ori")
+                    .operands(&[cleared, piece])
+                    .result(int_ty),
+            );
+            let joined = rw.results(joined)[0];
+            rw.replace(op, &[joined])
+        });
 }

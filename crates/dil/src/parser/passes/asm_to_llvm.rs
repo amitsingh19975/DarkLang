@@ -64,18 +64,36 @@ fn str_of(module: &Module, ctx: &Context, op: OpId, key: &str) -> Option<&'stati
 
 fn strings(module: &Module, ctx: &Context, op: OpId, key: &str) -> Vec<&'static str> {
     match attr_of(module, ctx, op, key) {
-        Some(AttrValue::List(items, _)) => items.iter().filter_map(|v| if let AttrValue::Str(s, _) = v { Some(module.get_string(*s)) } else { None }).collect(),
+        Some(AttrValue::List(items, _)) => items
+            .iter()
+            .filter_map(|v| {
+                if let AttrValue::Str(s, _) = v {
+                    Some(module.get_string(*s))
+                } else {
+                    None
+                }
+            })
+            .collect(),
         _ => Vec::new(),
     }
 }
 
 /// `(register, class)` of each entry of `inputs` or `outputs`.
-fn bindings(module: &Module, ctx: &Context, block: OpId, key: &str) -> Vec<(&'static str, Option<&'static str>)> {
-    let Some(AttrValue::List(items, _)) = attr_of(module, ctx, block, key) else { return Vec::new() };
+fn bindings(
+    module: &Module,
+    ctx: &Context,
+    block: OpId,
+    key: &str,
+) -> Vec<(&'static str, Option<&'static str>)> {
+    let Some(AttrValue::List(items, _)) = attr_of(module, ctx, block, key) else {
+        return Vec::new();
+    };
     items
         .iter()
         .filter_map(|entry| {
-            let AttrValue::Dict(fields, _) = entry else { return None };
+            let AttrValue::Dict(fields, _) = entry else {
+                return None;
+            };
             let get = |name: &str| -> Option<&'static str> {
                 let k = module.attr_key(name);
                 match ctx.get_attr(fields.iter().find(|(f, _)| *f == k)?.1)? {
@@ -101,7 +119,9 @@ fn style(arch: &str) -> Result<Style, String> {
     match arch {
         "x86_64" | "x86" => Ok(Style::Intel),
         "spirv" => Err("SPIR-V has no LLVM inline assembly".into()),
-        "wasm" | "wasm32" | "wasm64" => Err("WebAssembly is a stack machine and has no LLVM inline assembly with registers".into()),
+        "wasm" | "wasm32" | "wasm64" => Err(
+            "WebAssembly is a stack machine and has no LLVM inline assembly with registers".into(),
+        ),
         _ => Ok(Style::Gnu),
     }
 }
@@ -110,10 +130,27 @@ fn style(arch: &str) -> Result<Style, String> {
 fn class_letter(arch: &str, class: &str) -> Result<&'static str, String> {
     let c = class.to_ascii_lowercase();
     let general = c.starts_with("gp") || c.starts_with("gr") || c == "gpr";
-    let float = c.starts_with("fp") || c.starts_with("fpr") || c.starts_with('v') || c.starts_with("simd");
+    let float =
+        c.starts_with("fp") || c.starts_with("fpr") || c.starts_with('v') || c.starts_with("simd");
     match arch {
-        "aarch64" | "arm" => if general { Ok("r") } else if float { Ok("w") } else { Err(format!("no constraint letter for the class `{class}`")) },
-        "riscv64" | "riscv32" => if general { Ok("r") } else if c.starts_with("fp") || c.starts_with("fpr") { Ok("f") } else { Err(format!("no constraint letter for the class `{class}`")) },
+        "aarch64" | "arm" => {
+            if general {
+                Ok("r")
+            } else if float {
+                Ok("w")
+            } else {
+                Err(format!("no constraint letter for the class `{class}`"))
+            }
+        }
+        "riscv64" | "riscv32" => {
+            if general {
+                Ok("r")
+            } else if c.starts_with("fp") || c.starts_with("fpr") {
+                Ok("f")
+            } else {
+                Err(format!("no constraint letter for the class `{class}`"))
+            }
+        }
         "x86_64" | "x86" => match c.as_str() {
             "xmm" | "ymm" => Ok("x"),
             "zmm" => Ok("v"),
@@ -121,7 +158,9 @@ fn class_letter(arch: &str, class: &str) -> Result<&'static str, String> {
             _ => Err(format!("no constraint letter for the class `{class}`")),
         },
         _ if general => Ok("r"),
-        _ => Err(format!("no constraint letter for the class `{class}` on {arch}")),
+        _ => Err(format!(
+            "no constraint letter for the class `{class}` on {arch}"
+        )),
     }
 }
 
@@ -144,28 +183,36 @@ fn escape(text: &str) -> String {
     text.replace('$', "$$")
 }
 
-fn size_keyword(module: &Module, ctx: &Context, ty: crate::parser::ir::ids::TypeId) -> Option<&'static str> {
+fn size_keyword(
+    module: &Module,
+    ctx: &Context,
+    ty: crate::parser::ir::ids::TypeId,
+) -> Option<&'static str> {
     if !ty.is_valid() {
         return None;
     }
-    Some(match crate::parser::ir::layout::layout_of(module, ctx, ty)?.size {
-        1 => "byte ptr ",
-        2 => "word ptr ",
-        4 => "dword ptr ",
-        8 => "qword ptr ",
-        10 => "tbyte ptr ",
-        16 => "xmmword ptr ",
-        32 => "ymmword ptr ",
-        64 => "zmmword ptr ",
-        _ => return None,
-    })
+    Some(
+        match crate::parser::ir::layout::layout_of(module, ctx, ty)?.size {
+            1 => "byte ptr ",
+            2 => "word ptr ",
+            4 => "dword ptr ",
+            8 => "qword ptr ",
+            10 => "tbyte ptr ",
+            16 => "xmmword ptr ",
+            32 => "ymmword ptr ",
+            64 => "zmmword ptr ",
+            _ => return None,
+        },
+    )
 }
 
 /// An aarch64 alias (not in the table): how many leading operands it writes, and whether it writes the flags.
 fn aarch64_alias(mnemonic: &str) -> Option<(usize, bool)> {
     Some(match mnemonic {
-        "mov" | "mvn" | "neg" | "mul" | "mneg" | "smull" | "umull" | "smnegl" | "umnegl" | "cset" | "csetm" | "cinc" | "cinv" | "cneg" | "lsl" | "lsr" | "asr" | "ror" | "sxtb" | "sxth"
-        | "sxtw" | "uxtb" | "uxth" | "ubfx" | "sbfx" | "ubfiz" | "sbfiz" | "bfi" | "bfxil" | "bfc" => (1, false),
+        "mov" | "mvn" | "neg" | "mul" | "mneg" | "smull" | "umull" | "smnegl" | "umnegl"
+        | "cset" | "csetm" | "cinc" | "cinv" | "cneg" | "lsl" | "lsr" | "asr" | "ror" | "sxtb"
+        | "sxth" | "sxtw" | "uxtb" | "uxth" | "ubfx" | "sbfx" | "ubfiz" | "sbfiz" | "bfi"
+        | "bfxil" | "bfc" => (1, false),
         "negs" | "ngcs" => (1, true),
         "ngc" => (1, false),
         "cmp" | "cmn" | "tst" => (0, true),
@@ -178,7 +225,10 @@ fn aarch64_alias(mnemonic: &str) -> Option<(usize, bool)> {
 /// `d8` is `v8`). `None` for what is not a clobber: the zero registers and the stack pointer.
 fn clobber_name(arch: &str, reg: &str) -> Option<String> {
     let r = reg.split('.').next().unwrap_or(reg).to_ascii_lowercase();
-    if matches!(r.as_str(), "xzr" | "wzr" | "zero" | "sp" | "wsp" | "rsp" | "esp" | "rip") {
+    if matches!(
+        r.as_str(),
+        "xzr" | "wzr" | "zero" | "sp" | "wsp" | "rsp" | "esp" | "rip"
+    ) {
         return None;
     }
     if arch == "aarch64" {
@@ -200,8 +250,17 @@ struct Inferred {
     memory: bool,
 }
 
-fn infer(module: &Module, ctx: &Context, isa: Option<&dark_lang_isa::Isa<'static>>, arch: &str, region: crate::parser::ir::ids::RegionId) -> Inferred {
-    let mut out = Inferred { regs: Vec::new(), memory: false };
+fn infer(
+    module: &Module,
+    ctx: &Context,
+    isa: Option<&dark_lang_isa::Isa<'static>>,
+    arch: &str,
+    region: crate::parser::ir::ids::RegionId,
+) -> Inferred {
+    let mut out = Inferred {
+        regs: Vec::new(),
+        memory: false,
+    };
     let add = |out: &mut Inferred, reg: &str| {
         if let Some(n) = clobber_name(arch, reg) {
             if !out.regs.contains(&n) {
@@ -221,13 +280,29 @@ fn infer(module: &Module, ctx: &Context, isa: Option<&dark_lang_isa::Isa<'static
                 // words and directives: nothing is known of what they do
                 "asm.raw" | "asm.directive" => out.memory = true,
                 "asm.inst" => {
-                    let mnemonic = str_of(module, ctx, op, "mnemonic").unwrap_or("").to_ascii_lowercase();
+                    let mnemonic = str_of(module, ctx, op, "mnemonic")
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
                     let payload = module.op(op).payload;
-                    let ops: &[AsmOperand] = if payload.is_valid() { module.asm_operands.get(payload.to_u32s().0 as usize).map_or(&[], |b| &b[..]) } else { &[] };
+                    let ops: &[AsmOperand] = if payload.is_valid() {
+                        module
+                            .asm_operands
+                            .get(payload.to_u32s().0 as usize)
+                            .map_or(&[], |b| &b[..])
+                    } else {
+                        &[]
+                    };
                     let forms = isa.map(|i| i.forms(&mnemonic)).unwrap_or(&[]);
                     // the write-back forms (`STRXpre`, `LDPXpost`) list the base register as a destination: only when the text writes back
                     let writes_back = ops.iter().enumerate().any(|(i, o)| match o {
-                        AsmOperand::Mem(m) => m.writeback || (m.terms.len() == 1 && matches!(ops.get(i + 1), Some(AsmOperand::Imm { .. } | AsmOperand::Reg(..)))),
+                        AsmOperand::Mem(m) => {
+                            m.writeback
+                                || (m.terms.len() == 1
+                                    && matches!(
+                                        ops.get(i + 1),
+                                        Some(AsmOperand::Imm { .. } | AsmOperand::Reg(..))
+                                    ))
+                        }
                         _ => false,
                     });
                     // forms that take these registers: where the text has the shape of a form (x86 `mul rbx`, `add rax, rbx`), the form
@@ -237,15 +312,28 @@ fn infer(module: &Module, ctx: &Context, isa: Option<&dark_lang_isa::Isa<'static
                             let fits = |f: usize| {
                                 let form = &isa.instrs[f];
                                 form.operands.len() == ops.len()
-                                    && ops.iter().zip(&form.operands).all(|(o, fo)| match (o, fo.reg_class()) {
-                                        (AsmOperand::Reg(r, _), Some(class)) => isa.is_reg_in_class(module.get_ident(*r), class),
-                                        (AsmOperand::Reg(..), None) => fo.ty != dark_lang_isa::optype::MEMORY as u8,
-                                        (AsmOperand::Mem(_), _) => fo.ty == dark_lang_isa::optype::MEMORY as u8,
-                                        _ => true,
+                                    && ops.iter().zip(&form.operands).all(|(o, fo)| {
+                                        match (o, fo.reg_class()) {
+                                            (AsmOperand::Reg(r, _), Some(class)) => {
+                                                isa.is_reg_in_class(module.get_ident(*r), class)
+                                            }
+                                            (AsmOperand::Reg(..), None) => {
+                                                fo.ty != dark_lang_isa::optype::MEMORY as u8
+                                            }
+                                            (AsmOperand::Mem(_), _) => {
+                                                fo.ty == dark_lang_isa::optype::MEMORY as u8
+                                            }
+                                            _ => true,
+                                        }
                                     })
                             };
-                            let matched: Vec<usize> = forms.iter().copied().filter(|&f| fits(f)).collect();
-                            if matched.is_empty() { forms.to_vec() } else { matched }
+                            let matched: Vec<usize> =
+                                forms.iter().copied().filter(|&f| fits(f)).collect();
+                            if matched.is_empty() {
+                                forms.to_vec()
+                            } else {
+                                matched
+                            }
                         }
                         None => Vec::new(),
                     };
@@ -254,12 +342,17 @@ fn infer(module: &Module, ctx: &Context, isa: Option<&dark_lang_isa::Isa<'static
                     let mut implicit: Vec<&str> = Vec::new();
                     for &f in forms {
                         let ins = &isa.expect("forms came from it").instrs[f];
-                        if !writes_back && (ins.name.ends_with("pre") || ins.name.ends_with("post")) {
+                        if !writes_back && (ins.name.ends_with("pre") || ins.name.ends_with("post"))
+                        {
                             continue;
                         }
                         // the APX variants of x86 (`_NF` has no flags, `_ND` a new destination, `_EVEX`, `_REX2` other encodings)
                         let x86 = matches!(arch, "x86_64" | "x86");
-                        if x86 && ["_NF", "_ND", "_EVEX", "_REX2"].iter().any(|t| ins.name.contains(t)) {
+                        if x86
+                            && ["_NF", "_ND", "_EVEX", "_REX2"]
+                                .iter()
+                                .any(|t| ins.name.contains(t))
+                        {
                             continue;
                         }
                         defs = defs.max(usize::from(ins.num_defs));
@@ -273,7 +366,8 @@ fn infer(module: &Module, ctx: &Context, isa: Option<&dark_lang_isa::Isa<'static
                         implicit.extend(ins.implicit_defs.iter().copied());
                     }
                     if !known {
-                        if let (true, Some((n, f))) = (arch == "aarch64", aarch64_alias(&mnemonic)) {
+                        if let (true, Some((n, f))) = (arch == "aarch64", aarch64_alias(&mnemonic))
+                        {
                             (defs, flags) = (n, f);
                         } else {
                             // not in the table: the destination is first by convention, and nothing can be said of memory
@@ -293,14 +387,20 @@ fn infer(module: &Module, ctx: &Context, isa: Option<&dark_lang_isa::Isa<'static
                     for operand in ops.iter().take(defs) {
                         match operand {
                             AsmOperand::Reg(r, _) => add(&mut out, module.get_ident(*r)),
-                            AsmOperand::RegList(rs) => rs.iter().for_each(|(r, _)| add(&mut out, module.get_ident(*r))),
+                            AsmOperand::RegList(rs) => rs
+                                .iter()
+                                .for_each(|(r, _)| add(&mut out, module.get_ident(*r))),
                             _ => {}
                         }
                     }
                     // a write-back (`[x1, #8]!`) or post-indexed (`[x1], #8`) access moves its base register
                     for (i, operand) in ops.iter().enumerate() {
                         if let AsmOperand::Mem(m) = operand {
-                            let post = m.terms.len() == 1 && matches!(ops.get(i + 1), Some(AsmOperand::Imm { .. } | AsmOperand::Reg(..)));
+                            let post = m.terms.len() == 1
+                                && matches!(
+                                    ops.get(i + 1),
+                                    Some(AsmOperand::Imm { .. } | AsmOperand::Reg(..))
+                                );
                             if m.writeback || post {
                                 if let Some(AsmMemTerm::Reg { name, .. }) = m.terms.first() {
                                     add(&mut out, module.get_ident(*name));
@@ -328,18 +428,27 @@ struct Emitter<'a> {
 
 impl Emitter<'_> {
     fn reg(&self, name: &'static str) -> String {
-        match self.virtuals.iter().find(|(v, _)| name.starts_with(*v) && (name.len() == v.len() || name.as_bytes()[v.len()] == b'.')) {
+        match self.virtuals.iter().find(|(v, _)| {
+            name.starts_with(*v) && (name.len() == v.len() || name.as_bytes()[v.len()] == b'.')
+        }) {
             Some((v, n)) => format!("${{{n}}}{}", &name[v.len()..]),
             None => escape(name),
         }
     }
 
     fn label(&self, name: &'static str) -> String {
-        if self.labels.contains(&name) { format!("{}${{:uid}}", escape(name)) } else { escape(name) }
+        if self.labels.contains(&name) {
+            format!("{}${{:uid}}", escape(name))
+        } else {
+            escape(name)
+        }
     }
 
     fn int(&self, id: dark_lang_common::value_store::IntId, neg: bool) -> Result<String, String> {
-        let v = self.module.get_int(id).ok_or("an immediate that is not an integer")?;
+        let v = self
+            .module
+            .get_int(id)
+            .ok_or("an immediate that is not an integer")?;
         Ok(if neg { format!("-{v}") } else { v.to_string() })
     }
 
@@ -347,15 +456,36 @@ impl Emitter<'_> {
         let m = self.module;
         Ok(match operand {
             AsmOperand::Reg(name, _) => self.reg(m.get_ident(*name)),
-            AsmOperand::RegList(regs) => format!("{{{}}}", regs.iter().map(|(r, _)| self.reg(m.get_ident(*r))).collect::<Vec<_>>().join(", ")),
-            AsmOperand::Imm { id, neg, hash, .. } => format!("{}{}", if *hash { "#" } else { "" }, self.int(*id, *neg)?),
-            AsmOperand::Shift { kind, amount, hash, .. } => match amount {
-                Some(a) => format!("{} {}{}", m.get_ident(*kind), if *hash { "#" } else { "" }, self.int(*a, false)?),
+            AsmOperand::RegList(regs) => format!(
+                "{{{}}}",
+                regs.iter()
+                    .map(|(r, _)| self.reg(m.get_ident(*r)))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            AsmOperand::Imm { id, neg, hash, .. } => {
+                format!("{}{}", if *hash { "#" } else { "" }, self.int(*id, *neg)?)
+            }
+            AsmOperand::Shift {
+                kind, amount, hash, ..
+            } => match amount {
+                Some(a) => format!(
+                    "{} {}{}",
+                    m.get_ident(*kind),
+                    if *hash { "#" } else { "" },
+                    self.int(*a, false)?
+                ),
                 None => m.get_ident(*kind).to_owned(),
             },
             AsmOperand::Label(name, _) => self.label(m.get_ident(*name)),
             AsmOperand::SymbolicImm(name) => escape(m.get_ident(*name)),
-            AsmOperand::SymbolRef(path) => escape(&path.iter().map(|(p, _)| m.get_ident(*p)).collect::<Vec<_>>().join("::")),
+            AsmOperand::SymbolRef(path) => escape(
+                &path
+                    .iter()
+                    .map(|(p, _)| m.get_ident(*p))
+                    .collect::<Vec<_>>()
+                    .join("::"),
+            ),
             AsmOperand::Str(s, _) => format!("\"{}\"", escape(m.get_string(*s))),
             AsmOperand::Real { .. } => return Err("a floating-point immediate".into()),
             AsmOperand::Mem(mem) => self.mem(mem)?,
@@ -367,28 +497,67 @@ impl Emitter<'_> {
         let term = |t: &AsmMemTerm, first: bool| -> Result<String, String> {
             let (sign, body) = match t {
                 AsmMemTerm::Reg { name, neg, .. } => (*neg, self.reg(m.get_ident(*name))),
-                AsmMemTerm::Imm { value, neg, hash, .. } => (*neg, format!("{}{}", if *hash { "#" } else { "" }, self.int(*value, false)?)),
+                AsmMemTerm::Imm {
+                    value, neg, hash, ..
+                } => (
+                    *neg,
+                    format!(
+                        "{}{}",
+                        if *hash { "#" } else { "" },
+                        self.int(*value, false)?
+                    ),
+                ),
                 AsmMemTerm::Symbol { name, .. } => (false, self.label(m.get_ident(*name))),
-                AsmMemTerm::Scaled { reg, scale, .. } => (false, format!("{}*{}", self.reg(m.get_ident(*reg)), self.int(*scale, false)?)),
-                AsmMemTerm::Shift { kind, amount, hash, .. } => (
+                AsmMemTerm::Scaled { reg, scale, .. } => (
+                    false,
+                    format!(
+                        "{}*{}",
+                        self.reg(m.get_ident(*reg)),
+                        self.int(*scale, false)?
+                    ),
+                ),
+                AsmMemTerm::Shift {
+                    kind, amount, hash, ..
+                } => (
                     false,
                     match amount {
-                        Some(a) => format!("{} {}{}", m.get_ident(*kind), if *hash { "#" } else { "" }, self.int(*a, false)?),
+                        Some(a) => format!(
+                            "{} {}{}",
+                            m.get_ident(*kind),
+                            if *hash { "#" } else { "" },
+                            self.int(*a, false)?
+                        ),
                         None => m.get_ident(*kind).to_owned(),
                     },
                 ),
             };
             Ok(match (self.style, first) {
-                (Style::Intel, true) => if sign { format!("-{body}") } else { body },
+                (Style::Intel, true) => {
+                    if sign {
+                        format!("-{body}")
+                    } else {
+                        body
+                    }
+                }
                 (Style::Intel, false) => format!(" {} {body}", if sign { '-' } else { '+' }),
-                (Style::Gnu, true) => if sign { format!("-{body}") } else { body },
+                (Style::Gnu, true) => {
+                    if sign {
+                        format!("-{body}")
+                    } else {
+                        body
+                    }
+                }
                 (Style::Gnu, false) => format!(", {}{body}", if sign { "-" } else { "" }),
             })
         };
         let mut inner = String::new();
         if mem.disp_form {
             // `8(a1)`: the displacement, then the base in parentheses
-            let [disp, base] = &mem.terms[..] else { return Err("a displacement-form memory operand needs a displacement and a base".into()) };
+            let [disp, base] = &mem.terms[..] else {
+                return Err(
+                    "a displacement-form memory operand needs a displacement and a base".into(),
+                );
+            };
             let d = term(disp, true)?;
             let b = term(base, true)?;
             return Ok(format!("{d}({b})"));
@@ -397,7 +566,10 @@ impl Emitter<'_> {
             inner += &term(t, i == 0)?;
         }
         Ok(match self.style {
-            Style::Intel => format!("{}[{inner}]", size_keyword(self.module, self.ctx, mem.ty).unwrap_or("")),
+            Style::Intel => format!(
+                "{}[{inner}]",
+                size_keyword(self.module, self.ctx, mem.ty).unwrap_or("")
+            ),
             Style::Gnu => format!("[{inner}]{}", if mem.writeback { "!" } else { "" }),
         })
     }
@@ -411,7 +583,12 @@ struct Lowered {
     side_effects: bool,
 }
 
-fn lower_block(module: &Module, ctx: &Context, isa: Option<&dark_lang_isa::Isa<'static>>, block: OpId) -> Result<Lowered, String> {
+fn lower_block(
+    module: &Module,
+    ctx: &Context,
+    isa: Option<&dark_lang_isa::Isa<'static>>,
+    block: OpId,
+) -> Result<Lowered, String> {
     let arch = str_of(module, ctx, block, "arch").ok_or("the block names no architecture")?;
     let style = style(arch)?;
     let ins = bindings(module, ctx, block, "inputs");
@@ -423,16 +600,27 @@ fn lower_block(module: &Module, ctx: &Context, isa: Option<&dark_lang_isa::Isa<'
     // an output is written while the body may still read an input, so it must not share a register with one (`=&`), except
     // where the sharing is the point: a virtual register bound in `ins` and `outs` (tied), and a fixed register that is also an input
     let early = |reg: &str| -> &'static str {
-        let shared = if reg.starts_with('$') { ins.iter().any(|(r, _)| *r == reg) } else { ins.iter().any(|(r, _)| r == &reg) };
+        let shared = if reg.starts_with('$') {
+            ins.iter().any(|(r, _)| *r == reg)
+        } else {
+            ins.iter().any(|(r, _)| r == &reg)
+        };
         if shared { "" } else { "&" }
     };
     for (i, (reg, class)) in outs.iter().enumerate() {
         if reg.starts_with('$') {
-            let letter = class_letter(arch, class.ok_or_else(|| format!("the virtual register `{reg}` has no class"))?)?;
+            let letter = class_letter(
+                arch,
+                class.ok_or_else(|| format!("the virtual register `{reg}` has no class"))?,
+            )?;
             virtuals.push((reg, i));
             constraints.push(format!("={}{letter}", early(reg)));
         } else {
-            constraints.push(format!("={}{{{}}}", early(reg), reg.split('.').next().unwrap_or(reg)));
+            constraints.push(format!(
+                "={}{{{}}}",
+                early(reg),
+                reg.split('.').next().unwrap_or(reg)
+            ));
         }
     }
     for (i, (reg, class)) in ins.iter().enumerate() {
@@ -441,7 +629,10 @@ fn lower_block(module: &Module, ctx: &Context, isa: Option<&dark_lang_isa::Isa<'
             if let Some((_, tied)) = virtuals.iter().find(|(v, _)| v == reg).copied() {
                 constraints.push(tied.to_string());
             } else {
-                let letter = class_letter(arch, class.ok_or_else(|| format!("the virtual register `{reg}` has no class"))?)?;
+                let letter = class_letter(
+                    arch,
+                    class.ok_or_else(|| format!("the virtual register `{reg}` has no class"))?,
+                )?;
                 virtuals.push((reg, number));
                 constraints.push(letter.to_owned());
             }
@@ -449,7 +640,11 @@ fn lower_block(module: &Module, ctx: &Context, isa: Option<&dark_lang_isa::Isa<'
             constraints.push(format!("{{{}}}", reg.split('.').next().unwrap_or(reg)));
         }
     }
-    let region = *module.op(block).regions.first().ok_or("a block without a body")?;
+    let region = *module
+        .op(block)
+        .regions
+        .first()
+        .ok_or("a block without a body")?;
     let declared = strings(module, ctx, block, "clobbers");
     for c in &declared {
         constraints.push(clobber(arch, c));
@@ -457,8 +652,15 @@ fn lower_block(module: &Module, ctx: &Context, isa: Option<&dark_lang_isa::Isa<'
     let mut warnings: Vec<String> = Vec::new();
     if attr_of(module, ctx, block, "exact_clobbers").is_none() {
         let found = infer(module, ctx, isa, arch, region);
-        let is_out = |r: &str| outs.iter().any(|(o, _)| clobber_name(arch, o).as_deref() == Some(r));
-        let was_declared = |r: &str| declared.iter().any(|d| clobber_name(arch, d).as_deref() == Some(r));
+        let is_out = |r: &str| {
+            outs.iter()
+                .any(|(o, _)| clobber_name(arch, o).as_deref() == Some(r))
+        };
+        let was_declared = |r: &str| {
+            declared
+                .iter()
+                .any(|d| clobber_name(arch, d).as_deref() == Some(r))
+        };
         for r in &found.regs {
             // a virtual register is LLVM's: written, it must also be an output
             if let Some(v) = r.strip_prefix('$') {
@@ -477,19 +679,34 @@ fn lower_block(module: &Module, ctx: &Context, isa: Option<&dark_lang_isa::Isa<'
     for &b in &module.region(region).blocks {
         for op in module.block_ops(b) {
             if module.get_string(module.op(op).name) == "asm.label" {
-                if let Some(n) = str_of(module, ctx, op, "name").filter(|n| !n.bytes().all(|c| c.is_ascii_digit())) {
+                if let Some(n) = str_of(module, ctx, op, "name")
+                    .filter(|n| !n.bytes().all(|c| c.is_ascii_digit()))
+                {
                     labels.push(n);
                 }
             }
         }
     }
-    let em = Emitter { module, ctx, style, virtuals, labels };
+    let em = Emitter {
+        module,
+        ctx,
+        style,
+        virtuals,
+        labels,
+    };
     let mut lines: Vec<String> = Vec::new();
     for &b in &module.region(region).blocks {
         for op in module.block_ops(b) {
             let operands = || -> &[AsmOperand] {
                 let payload = module.op(op).payload;
-                if payload.is_valid() { module.asm_operands.get(payload.to_u32s().0 as usize).map_or(&[], |b| &b[..]) } else { &[] }
+                if payload.is_valid() {
+                    module
+                        .asm_operands
+                        .get(payload.to_u32s().0 as usize)
+                        .map_or(&[], |b| &b[..])
+                } else {
+                    &[]
+                }
             };
             match module.get_string(module.op(op).name) {
                 "asm.label" => {
@@ -497,18 +714,43 @@ fn lower_block(module: &Module, ctx: &Context, isa: Option<&dark_lang_isa::Isa<'
                     lines.push(format!("{}:", em.label(name)));
                 }
                 "asm.raw" => {
-                    let Some(AttrValue::List(words, _)) = attr_of(module, ctx, op, "words") else { continue };
-                    let words: Vec<String> = words.iter().filter_map(|w| if let AttrValue::Int(id, _) = w { module.get_int(*id).map(|n| format!("{n:#x}")) } else { None }).collect();
+                    let Some(AttrValue::List(words, _)) = attr_of(module, ctx, op, "words") else {
+                        continue;
+                    };
+                    let words: Vec<String> = words
+                        .iter()
+                        .filter_map(|w| {
+                            if let AttrValue::Int(id, _) = w {
+                                module.get_int(*id).map(|n| format!("{n:#x}"))
+                            } else {
+                                None
+                            }
+                        })
+                        .collect();
                     lines.push(format!(".inst {}", words.join(", ")));
                 }
                 "asm.directive" => {
-                    let name = str_of(module, ctx, op, "name").ok_or("a directive without a name")?;
-                    let sep = if attr_of(module, ctx, op, "comma").is_some() { ", " } else { " " };
-                    let list = operands().iter().map(|o| em.operand(o)).collect::<Result<Vec<_>, _>>()?;
-                    lines.push(format!(".{}{}{}", name.trim_start_matches('.'), if list.is_empty() { "" } else { " " }, list.join(sep)));
+                    let name =
+                        str_of(module, ctx, op, "name").ok_or("a directive without a name")?;
+                    let sep = if attr_of(module, ctx, op, "comma").is_some() {
+                        ", "
+                    } else {
+                        " "
+                    };
+                    let list = operands()
+                        .iter()
+                        .map(|o| em.operand(o))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    lines.push(format!(
+                        ".{}{}{}",
+                        name.trim_start_matches('.'),
+                        if list.is_empty() { "" } else { " " },
+                        list.join(sep)
+                    ));
                 }
                 "asm.inst" => {
-                    let mnemonic = str_of(module, ctx, op, "mnemonic").ok_or("an instruction without a mnemonic")?;
+                    let mnemonic = str_of(module, ctx, op, "mnemonic")
+                        .ok_or("an instruction without a mnemonic")?;
                     let mut line = String::new();
                     if let Some(p) = str_of(module, ctx, op, "predicate") {
                         line += &format!("{} ", escape(p));
@@ -517,7 +759,10 @@ fn lower_block(module: &Module, ctx: &Context, isa: Option<&dark_lang_isa::Isa<'
                         line += &format!("{} ", escape(p));
                     }
                     let _ = write!(line, "{}", escape(mnemonic));
-                    let list = operands().iter().map(|o| em.operand(o)).collect::<Result<Vec<_>, _>>()?;
+                    let list = operands()
+                        .iter()
+                        .map(|o| em.operand(o))
+                        .collect::<Result<Vec<_>, _>>()?;
                     for (i, o) in list.iter().enumerate() {
                         line += if i == 0 { " " } else { ", " };
                         line += o;
@@ -532,7 +777,11 @@ fn lower_block(module: &Module, ctx: &Context, isa: Option<&dark_lang_isa::Isa<'
     // x86 is written in Intel syntax: LLVM's assembler is switched to it for the block and back after (`asm_dialect`, MLIR's
     // way of saying it, is an enum attribute that has no constructor in MLIR's C API)
     let body = lines.join("\n");
-    let text = if style == Style::Intel { format!(".intel_syntax noprefix\n{body}\n.att_syntax prefix") } else { body };
+    let text = if style == Style::Intel {
+        format!(".intel_syntax noprefix\n{body}\n.att_syntax prefix")
+    } else {
+        body
+    };
     Ok(Lowered {
         warnings,
         text,
@@ -543,7 +792,12 @@ fn lower_block(module: &Module, ctx: &Context, isa: Option<&dark_lang_isa::Isa<'
 
 /// Converts an `asm.block` into the ops MLIR gets: one `llvm.inline_asm` (several outputs come back as a struct, taken apart by
 /// `llvm.extractvalue`). Nothing in the IR changes.
-pub(crate) fn convert(ctx: &Context, module: &Module, block: OpId, emit: &mut MlirEmit) -> Result<bool, String> {
+pub(crate) fn convert(
+    ctx: &Context,
+    module: &Module,
+    block: OpId,
+    emit: &mut MlirEmit,
+) -> Result<bool, String> {
     let arch = str_of(module, ctx, block, "arch").unwrap_or("");
     let found = ctx.extension::<AsmArchs>().get(arch);
     let isa = found.as_ref().and_then(|a| a.isa_arch()).map(|a| a.isa());
@@ -552,17 +806,43 @@ pub(crate) fn convert(ctx: &Context, module: &Module, block: OpId, emit: &mut Ml
         emit.warn(format!("the block writes `{reg}`, which is only an input: LLVM assumes inputs survive, so bind it in `outs` too"));
     }
     let data = module.op(block);
-    let operands: Vec<MlirValue> = data.operands.iter().map(|u| MlirValue::Ir(u.value)).collect();
-    let types: Vec<TypeId> = data.results.iter().map(|(v, _)| module.value(*v).ty).collect();
-    let mut attrs = vec![("asm_string", MlirAttr::Str(l.text)), ("constraints", MlirAttr::Str(l.constraints))];
+    let operands: Vec<MlirValue> = data
+        .operands
+        .iter()
+        .map(|u| MlirValue::Ir(u.value))
+        .collect();
+    let types: Vec<TypeId> = data
+        .results
+        .iter()
+        .map(|(v, _)| module.value(*v).ty)
+        .collect();
+    let mut attrs = vec![
+        ("asm_string", MlirAttr::Str(l.text)),
+        ("constraints", MlirAttr::Str(l.constraints)),
+    ];
     if l.side_effects {
         attrs.push(("has_side_effects", MlirAttr::Unit));
     }
     // `llvm.inline_asm` has one result: several outputs come back as a struct
-    let packed = if types.len() > 1 { vec![ctx.extension::<LlvmTypes>().struct_of(ctx, module, &types)] } else { types.clone() };
+    let packed = if types.len() > 1 {
+        vec![ctx.extension::<LlvmTypes>().struct_of(ctx, module, &types)]
+    } else {
+        types.clone()
+    };
     let made = emit.op("llvm.inline_asm", &operands, &packed, attrs);
     let results = if types.len() > 1 {
-        types.iter().enumerate().map(|(i, ty)| emit.op("llvm.extractvalue", &[made[0]], &[*ty], vec![("position", MlirAttr::DenseI64(vec![i as i64]))])[0]).collect()
+        types
+            .iter()
+            .enumerate()
+            .map(|(i, ty)| {
+                emit.op(
+                    "llvm.extractvalue",
+                    &[made[0]],
+                    &[*ty],
+                    vec![("position", MlirAttr::DenseI64(vec![i as i64]))],
+                )[0]
+            })
+            .collect()
     } else {
         made
     };
@@ -584,8 +864,14 @@ mod tests {
     fn converted(src: &str) -> Result<MlirEmit, String> {
         let c = run(src);
         assert!(!c.has_error, "{}", c.diagnostics);
-        let op = ops_under(&c.module, c.module.root).into_iter().find(|&o| c.module.get_string(c.module.op(o).name) == "asm.block").expect("an asm.block");
-        let dialect = c.module.resolve_dialect(&c.ctx, c.module.op(op).dialect).expect("the asm dialect");
+        let op = ops_under(&c.module, c.module.root)
+            .into_iter()
+            .find(|&o| c.module.get_string(c.module.op(o).name) == "asm.block")
+            .expect("an asm.block");
+        let dialect = c
+            .module
+            .resolve_dialect(&c.ctx, c.module.op(op).dialect)
+            .expect("the asm dialect");
         let mut emit = MlirEmit::default();
         match dialect.mlir_convert(&c.ctx, &c.module, op, &mut emit)? {
             true => Ok(emit),
@@ -639,7 +925,10 @@ mod tests {
     fn x86_is_intel_syntax_with_sized_memory_operands() {
         let e = converted("func.func @f(%a: i64, %p: ptr) -> i64 {\n %r = asm.block x86_64 ins(rax = %a, rbx = %p) outs(rax : i64) clobbers(cc) {\n add rax, [rbx + 8] : i64\n }\n func.return %r : i64\n}").unwrap();
         let text = string(&e, "asm_string");
-        assert!(text.starts_with(".intel_syntax noprefix\n") && text.ends_with("\n.att_syntax prefix"), "{text}");
+        assert!(
+            text.starts_with(".intel_syntax noprefix\n") && text.ends_with("\n.att_syntax prefix"),
+            "{text}"
+        );
         assert!(text.contains("add rax, qword ptr [rbx + 8]"), "{text}");
         assert!(constraints(&e).contains("~{flags}"));
     }
@@ -648,7 +937,10 @@ mod tests {
     fn labels_are_made_unique_per_use_of_the_block() {
         let e = converted("func.func @f(%a: i64) -> i64 {\n %r = asm.block aarch64 ins(x0 = %a) outs(x0 : i64) {\n loop:\n sub x0, x0, #1\n cbnz x0, loop\n }\n func.return %r : i64\n}").unwrap();
         let text = string(&e, "asm_string");
-        assert!(text.contains("loop${:uid}:") && text.contains("cbnz x0, loop${:uid}"), "{text}");
+        assert!(
+            text.contains("loop${:uid}:") && text.contains("cbnz x0, loop${:uid}"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -661,7 +953,10 @@ mod tests {
     fn several_outputs_come_back_as_a_struct() {
         let e = converted("func.func @f(%a: i64) -> (i64, i64) {\n %x, %y = asm.block aarch64 ins(gp64 $a = %a) outs(gp64 $x : i64, gp64 $y : i64) {\n add $x, $a, #1\n add $y, $a, #2\n }\n func.return %x, %y : i64, i64\n}").unwrap();
         let names: Vec<_> = e.ops.iter().map(|o| o.name).collect();
-        assert_eq!(names, ["llvm.inline_asm", "llvm.extractvalue", "llvm.extractvalue"]);
+        assert_eq!(
+            names,
+            ["llvm.inline_asm", "llvm.extractvalue", "llvm.extractvalue"]
+        );
         assert_eq!(constraints(&e), "=&r,=&r,r");
         assert_eq!(e.ops[2].attrs[0].1, MlirAttr::DenseI64(vec![1]));
         assert_eq!(e.results.len(), 2);
@@ -679,7 +974,8 @@ mod tests {
         let e = converted("func.func @f(%p: ptr) {\n asm.block aarch64 ins(x1 = %p) {\n str x1, [x1]\n ldr x2, [x1], #8\n ldp x3, x4, [x1, #16]!\n }\n func.return\n}").unwrap();
         // the store: memory; `ldr x2, [x1], #8`: x2 and the base x1; `ldp`: x3, x4 and the base again
         assert_eq!(constraints(&e), "{x1},~{x2},~{x1},~{x3},~{x4},~{memory}");
-        let c = converted("func.func @f() {\n asm.block aarch64 {\n bl @g\n }\n func.return\n}").unwrap();
+        let c = converted("func.func @f() {\n asm.block aarch64 {\n bl @g\n }\n func.return\n}")
+            .unwrap();
         assert!(constraints(&c).contains("~{x30}") && constraints(&c).contains("~{memory}"));
     }
 
@@ -705,6 +1001,10 @@ mod tests {
     #[test]
     fn writing_an_input_register_is_a_warning() {
         let e = converted("func.func @f(%a: i64) -> i64 {\n %r = asm.block aarch64 ins(gp64 $a = %a) outs(x0 : i64) {\n add $a, $a, #1\n mov x0, $a\n }\n func.return %r : i64\n}").unwrap();
-        assert!(e.warnings.iter().any(|w| w.contains("$a")), "{:?}", e.warnings);
+        assert!(
+            e.warnings.iter().any(|w| w.contains("$a")),
+            "{:?}",
+            e.warnings
+        );
     }
 }

@@ -27,16 +27,26 @@ pub fn layout_of(module: &Module, ctx: &Context, ty: TypeId) -> Option<TypeLayou
     let word = u64::from(module.target.pointer_width() / 8);
     let scalar = |n: u64| Some(TypeLayout { size: n, align: n });
     match ctx.get_type(ty.base())?.clone() {
-        Type::Integer(n) | Type::Signed(n) | Type::Unsigned(n) if (1..=128).contains(&n) => scalar(u64::from(n.div_ceil(8).next_power_of_two())),
+        Type::Integer(n) | Type::Signed(n) | Type::Unsigned(n) if (1..=128).contains(&n) => {
+            scalar(u64::from(n.div_ceil(8).next_power_of_two()))
+        }
         Type::Float(FloatKind::F16 | FloatKind::BF16) => scalar(2),
         Type::Float(FloatKind::F32) => scalar(4),
         Type::Float(FloatKind::F64) => scalar(8),
         Type::Index | Type::Ptr => scalar(word),
         // a memref in memory is its descriptor: two addresses, the offset, and a size and a stride a dimension
-        Type::Memref { dims, .. } => Some(TypeLayout { size: word * (3 + 2 * dims.len() as u64), align: word }),
-        Type::Unranked { memref: true, .. } => Some(TypeLayout { size: word * 2, align: word }),
+        Type::Memref { dims, .. } => Some(TypeLayout {
+            size: word * (3 + 2 * dims.len() as u64),
+            align: word,
+        }),
+        Type::Unranked { memref: true, .. } => Some(TypeLayout {
+            size: word * 2,
+            align: word,
+        }),
         // a packed aggregate is one integer of as many bits as it holds (see `bit_size`)
-        Type::Aggregate { repr: Repr::Packed, .. } => {
+        Type::Aggregate {
+            repr: Repr::Packed, ..
+        } => {
             let bits = bit_size(module, ctx, ty)?;
             match bits {
                 0 => Some(TypeLayout { size: 0, align: 1 }),
@@ -44,15 +54,32 @@ pub fn layout_of(module: &Module, ctx: &Context, ty: TypeId) -> Option<TypeLayou
                 _ => None,
             }
         }
-        Type::Aggregate { kind: AggKind::Struct, fields, repr } => {
-            let layouts = fields.iter().map(|f| layout_of(module, ctx, f.ty)).collect::<Option<Vec<_>>>()?;
+        Type::Aggregate {
+            kind: AggKind::Struct,
+            fields,
+            repr,
+        } => {
+            let layouts = fields
+                .iter()
+                .map(|f| layout_of(module, ctx, f.ty))
+                .collect::<Option<Vec<_>>>()?;
             Some(struct_layout(&layouts, repr).0)
         }
-        Type::Aggregate { kind: AggKind::Union, fields, .. } => {
-            let layouts = fields.iter().map(|f| layout_of(module, ctx, f.ty)).collect::<Option<Vec<_>>>()?;
+        Type::Aggregate {
+            kind: AggKind::Union,
+            fields,
+            ..
+        } => {
+            let layouts = fields
+                .iter()
+                .map(|f| layout_of(module, ctx, f.ty))
+                .collect::<Option<Vec<_>>>()?;
             let align = layouts.iter().map(|l| l.align).max().unwrap_or(1);
             let size = layouts.iter().map(|l| l.size).max().unwrap_or(0);
-            Some(TypeLayout { size: round_up(size, align), align })
+            Some(TypeLayout {
+                size: round_up(size, align),
+                align,
+            })
         }
         _ => None,
     }
@@ -75,7 +102,13 @@ fn struct_layout(fields: &[TypeLayout], repr: Repr) -> (TypeLayout, Vec<u64>) {
         offsets[i] = at;
         at += f.size;
     }
-    (TypeLayout { size: round_up(at, align), align }, offsets)
+    (
+        TypeLayout {
+            size: round_up(at, align),
+            align,
+        },
+        offsets,
+    )
 }
 
 /// The bits a type takes in a packed aggregate, which has no padding: an integer or a float is as wide as it is, a pointer
@@ -89,12 +122,20 @@ pub fn bit_size(module: &Module, ctx: &Context, ty: TypeId) -> Option<u64> {
         Type::Float(FloatKind::F32) => Some(32),
         Type::Float(FloatKind::F64) => Some(64),
         Type::Index | Type::Ptr => Some(word),
-        Type::Aggregate { kind: AggKind::Struct, fields, repr: Repr::Packed } => {
-            fields.iter().map(|f| bit_size(module, ctx, f.ty)).sum()
-        }
-        Type::Aggregate { kind: AggKind::Union, fields, repr: Repr::Packed } => {
-            fields.iter().map(|f| bit_size(module, ctx, f.ty)).collect::<Option<Vec<_>>>().map(|all| all.into_iter().max().unwrap_or(0))
-        }
+        Type::Aggregate {
+            kind: AggKind::Struct,
+            fields,
+            repr: Repr::Packed,
+        } => fields.iter().map(|f| bit_size(module, ctx, f.ty)).sum(),
+        Type::Aggregate {
+            kind: AggKind::Union,
+            fields,
+            repr: Repr::Packed,
+        } => fields
+            .iter()
+            .map(|f| bit_size(module, ctx, f.ty))
+            .collect::<Option<Vec<_>>>()
+            .map(|all| all.into_iter().max().unwrap_or(0)),
         _ => None,
     }
 }
@@ -104,8 +145,17 @@ pub fn packable(ctx: &Context, ty: TypeId) -> bool {
     use super::types::Repr;
     matches!(
         ctx.get_type(ty.base()),
-        Some(Type::Integer(_) | Type::Signed(_) | Type::Unsigned(_) | Type::Float(FloatKind::F16 | FloatKind::BF16 | FloatKind::F32 | FloatKind::F64) | Type::Index | Type::Ptr)
-            | Some(Type::Aggregate { repr: Repr::Packed, .. })
+        Some(
+            Type::Integer(_)
+                | Type::Signed(_)
+                | Type::Unsigned(_)
+                | Type::Float(FloatKind::F16 | FloatKind::BF16 | FloatKind::F32 | FloatKind::F64)
+                | Type::Index
+                | Type::Ptr
+        ) | Some(Type::Aggregate {
+            repr: Repr::Packed,
+            ..
+        })
     )
 }
 
@@ -115,7 +165,11 @@ pub fn packable(ctx: &Context, ty: TypeId) -> bool {
 pub fn bit_offsets(module: &Module, ctx: &Context, ty: TypeId) -> Option<Vec<u64>> {
     use super::types::Repr;
     match ctx.get_type(ty.base())?.clone() {
-        Type::Aggregate { kind: AggKind::Struct, fields, repr: Repr::Packed } => {
+        Type::Aggregate {
+            kind: AggKind::Struct,
+            fields,
+            repr: Repr::Packed,
+        } => {
             let mut at = 0;
             let mut out = Vec::with_capacity(fields.len());
             for f in fields.iter() {
@@ -124,8 +178,15 @@ pub fn bit_offsets(module: &Module, ctx: &Context, ty: TypeId) -> Option<Vec<u64
             }
             Some(out)
         }
-        Type::Aggregate { kind: AggKind::Union, fields, repr: Repr::Packed } => {
-            fields.iter().map(|f| bit_size(module, ctx, f.ty)).collect::<Option<Vec<_>>>()?;
+        Type::Aggregate {
+            kind: AggKind::Union,
+            fields,
+            repr: Repr::Packed,
+        } => {
+            fields
+                .iter()
+                .map(|f| bit_size(module, ctx, f.ty))
+                .collect::<Option<Vec<_>>>()?;
             Some(vec![0; fields.len()])
         }
         _ => None,
@@ -137,16 +198,34 @@ pub fn bit_offsets(module: &Module, ctx: &Context, ty: TypeId) -> Option<Vec<u64
 pub fn field_offsets(module: &Module, ctx: &Context, ty: TypeId) -> Option<Vec<u64>> {
     match ctx.get_type(ty.base())?.clone() {
         // the fields of a packed aggregate are bits of one integer, at no byte offset (see `bit_offsets`)
-        Type::Aggregate { repr: Repr::Packed, fields, .. } => {
+        Type::Aggregate {
+            repr: Repr::Packed,
+            fields,
+            ..
+        } => {
             bit_size(module, ctx, ty)?;
             Some(vec![0; fields.len()])
         }
-        Type::Aggregate { kind: AggKind::Struct, fields, repr } => {
-            let layouts = fields.iter().map(|f| layout_of(module, ctx, f.ty)).collect::<Option<Vec<_>>>()?;
+        Type::Aggregate {
+            kind: AggKind::Struct,
+            fields,
+            repr,
+        } => {
+            let layouts = fields
+                .iter()
+                .map(|f| layout_of(module, ctx, f.ty))
+                .collect::<Option<Vec<_>>>()?;
             Some(struct_layout(&layouts, repr).1)
         }
-        Type::Aggregate { kind: AggKind::Union, fields, .. } => {
-            fields.iter().map(|f| layout_of(module, ctx, f.ty)).collect::<Option<Vec<_>>>()?;
+        Type::Aggregate {
+            kind: AggKind::Union,
+            fields,
+            ..
+        } => {
+            fields
+                .iter()
+                .map(|f| layout_of(module, ctx, f.ty))
+                .collect::<Option<Vec<_>>>()?;
             Some(vec![0; fields.len()])
         }
         _ => None,
@@ -163,7 +242,15 @@ mod tests {
     fn of(src: &str) -> (Option<TypeLayout>, Option<Vec<u64>>) {
         let c = run(&format!("func.func private @f({src})"));
         assert!(!c.has_error, "{}", c.diagnostics);
-        let f = c.module.ops.iter().find(|(id, op)| c.module.get_string(op.name) == "func.func" && c.module.op(*id).sym_name.is_valid()).map(|(id, _)| id).unwrap();
+        let f = c
+            .module
+            .ops
+            .iter()
+            .find(|(id, op)| {
+                c.module.get_string(op.name) == "func.func" && c.module.op(*id).sym_name.is_valid()
+            })
+            .map(|(id, _)| id)
+            .unwrap();
         let key = c.module.attr_key("function_type");
         let ty = match c.ctx.get_attr(c.module.op(f).attrs) {
             Some(crate::parser::ir::attr::AttrValue::Dict(items, _)) => {
@@ -175,21 +262,37 @@ mod tests {
             }
             _ => panic!("no attrs"),
         };
-        let Some(Type::Func(sig)) = c.ctx.get_type(ty.base()) else { panic!("not a function") };
+        let Some(Type::Func(sig)) = c.ctx.get_type(ty.base()) else {
+            panic!("not a function")
+        };
         let p = sig.inputs[0];
-        (layout_of(&c.module, &c.ctx, p), field_offsets(&c.module, &c.ctx, p))
+        (
+            layout_of(&c.module, &c.ctx, p),
+            field_offsets(&c.module, &c.ctx, p),
+        )
     }
 
     #[test]
     fn the_language_picks_the_layout_of_each_struct() {
         // as C lays it out: a 0, b 8, c 16, d 20, 24 in all
         let (layout, offsets) = of("struct<a: i8, b: i64, c: i8, d: i32>");
-        assert_eq!((layout.map(|l| l.size), offsets), (Some(24), Some(vec![0, 8, 16, 20])));
+        assert_eq!(
+            (layout.map(|l| l.size), offsets),
+            (Some(24), Some(vec![0, 8, 16, 20]))
+        );
         // `c` says the same
-        assert_eq!(of("struct<c, a: i8, b: i64, c: i8, d: i32>").0.map(|l| (l.size, l.align)), Some((24, 8)));
+        assert_eq!(
+            of("struct<c, a: i8, b: i64, c: i8, d: i32>")
+                .0
+                .map(|l| (l.size, l.align)),
+            Some((24, 8))
+        );
         // reordered by alignment: b 0, d 8, a 12, c 13, 16 in all; the order of the type is untouched
         let (layout, offsets) = of("struct<reorder, a: i8, b: i64, c: i8, d: i32>");
-        assert_eq!((layout.map(|l| (l.size, l.align)), offsets), (Some((16, 8)), Some(vec![12, 0, 13, 8])));
+        assert_eq!(
+            (layout.map(|l| (l.size, l.align)), offsets),
+            (Some((16, 8)), Some(vec![12, 0, 13, 8]))
+        );
     }
 
     #[test]
@@ -198,41 +301,87 @@ mod tests {
         let (layout, _) = of("struct<packed, a: i8, b: i64, c: i8, d: i32>");
         assert_eq!(layout.map(|l| (l.size, l.align)), Some((16, 16)));
         // three and five bits make a byte
-        assert_eq!(of("struct<packed, a: i3, b: i5>").0.map(|l| (l.size, l.align)), Some((1, 1)));
+        assert_eq!(
+            of("struct<packed, a: i3, b: i5>")
+                .0
+                .map(|l| (l.size, l.align)),
+            Some((1, 1))
+        );
         // a packed struct in a packed struct is its bits too
-        assert_eq!(of("struct<packed, a: i3, b: struct<packed, x: i5, y: i8>>").0.map(|l| (l.size, l.align)), Some((2, 2)));
+        assert_eq!(
+            of("struct<packed, a: i3, b: struct<packed, x: i5, y: i8>>")
+                .0
+                .map(|l| (l.size, l.align)),
+            Some((2, 2))
+        );
         // a union of them is as wide as the widest
-        assert_eq!(of("union<packed, a: i8, b: i64>").0.map(|l| (l.size, l.align)), Some((8, 8)));
+        assert_eq!(
+            of("union<packed, a: i8, b: i64>")
+                .0
+                .map(|l| (l.size, l.align)),
+            Some((8, 8))
+        );
         // (what has no fixed bits, and one wider than 128, are refused where they are written: see `lower-packed`'s tests)
     }
 
     #[test]
     fn the_fields_of_a_packed_struct_fill_it_from_the_least_significant_bit() {
         let c = run("func.func private @f(struct<packed, a: i3, b: i5, c: i8>)");
-        let f = c.module.ops.iter().find(|(id, op)| c.module.get_string(op.name) == "func.func" && c.module.op(*id).sym_name.is_valid()).map(|(id, _)| id).unwrap();
+        let f = c
+            .module
+            .ops
+            .iter()
+            .find(|(id, op)| {
+                c.module.get_string(op.name) == "func.func" && c.module.op(*id).sym_name.is_valid()
+            })
+            .map(|(id, _)| id)
+            .unwrap();
         let key = c.module.attr_key("function_type");
-        let Some(crate::parser::ir::attr::AttrValue::Dict(items, _)) = c.ctx.get_attr(c.module.op(f).attrs) else { panic!() };
+        let Some(crate::parser::ir::attr::AttrValue::Dict(items, _)) =
+            c.ctx.get_attr(c.module.op(f).attrs)
+        else {
+            panic!()
+        };
         let (_, v) = items.iter().find(|(k, _)| *k == key).unwrap();
-        let Some(crate::parser::ir::attr::AttrValue::Type(t, _)) = c.ctx.get_attr(*v) else { panic!() };
-        let Some(Type::Func(sig)) = c.ctx.get_type(t.base()) else { panic!() };
-        assert_eq!(bit_offsets(&c.module, &c.ctx, sig.inputs[0]), Some(vec![0, 3, 8]));
+        let Some(crate::parser::ir::attr::AttrValue::Type(t, _)) = c.ctx.get_attr(*v) else {
+            panic!()
+        };
+        let Some(Type::Func(sig)) = c.ctx.get_type(t.base()) else {
+            panic!()
+        };
+        assert_eq!(
+            bit_offsets(&c.module, &c.ctx, sig.inputs[0]),
+            Some(vec![0, 3, 8])
+        );
         assert_eq!(bit_size(&c.module, &c.ctx, sig.inputs[0]), Some(16));
     }
 
     #[test]
     fn a_struct_pads_each_field_to_its_alignment_and_the_whole_to_the_largest() {
         let (l, o) = of("struct<a: i8, b: i32, c: i8>");
-        assert_eq!((l, o), (Some(TypeLayout { size: 12, align: 4 }), Some(vec![0, 4, 8])));
+        assert_eq!(
+            (l, o),
+            (Some(TypeLayout { size: 12, align: 4 }), Some(vec![0, 4, 8]))
+        );
         let (l, o) = of("struct<a: i32, b: i32>");
-        assert_eq!((l, o), (Some(TypeLayout { size: 8, align: 4 }), Some(vec![0, 4])));
+        assert_eq!(
+            (l, o),
+            (Some(TypeLayout { size: 8, align: 4 }), Some(vec![0, 4]))
+        );
         let (l, o) = of("struct<a: i8, b: f64>");
-        assert_eq!((l, o), (Some(TypeLayout { size: 16, align: 8 }), Some(vec![0, 8])));
+        assert_eq!(
+            (l, o),
+            (Some(TypeLayout { size: 16, align: 8 }), Some(vec![0, 8]))
+        );
     }
 
     #[test]
     fn a_union_puts_every_field_at_zero_and_is_as_big_as_the_largest() {
         let (l, o) = of("union<i: i8, f: f64, p: i32>");
-        assert_eq!((l, o), (Some(TypeLayout { size: 8, align: 8 }), Some(vec![0, 0, 0])));
+        assert_eq!(
+            (l, o),
+            (Some(TypeLayout { size: 8, align: 8 }), Some(vec![0, 0, 0]))
+        );
     }
 
     #[test]
@@ -240,7 +389,16 @@ mod tests {
         let (l, _) = of("struct<a: i8, in: struct<x: i16, y: i8>>");
         assert_eq!(l, Some(TypeLayout { size: 6, align: 2 }));
         let (l, o) = of("memref<4xi32>");
-        assert_eq!((l, o), (Some(TypeLayout { size: 8 * 5, align: 8 }), None));
+        assert_eq!(
+            (l, o),
+            (
+                Some(TypeLayout {
+                    size: 8 * 5,
+                    align: 8
+                }),
+                None
+            )
+        );
         assert_eq!(of("(i32) -> i32").0, None);
     }
 }

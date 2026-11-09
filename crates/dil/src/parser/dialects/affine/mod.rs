@@ -16,8 +16,8 @@ mod map;
 mod mlir;
 mod more;
 mod ops;
-mod rest;
 mod print;
+mod rest;
 mod store;
 
 pub use elab::{AffineAttr, ElabError, ElabErrorKind, elaborate_attr};
@@ -98,7 +98,11 @@ impl IrDialect for AffineDialect {
         &["scf"]
     }
 
-    fn lowering_patterns(&self, to: &str, patterns: &mut crate::parser::rewrite::PatternSet) -> bool {
+    fn lowering_patterns(
+        &self,
+        to: &str,
+        patterns: &mut crate::parser::rewrite::PatternSet,
+    ) -> bool {
         if to != "scf" {
             return false;
         }

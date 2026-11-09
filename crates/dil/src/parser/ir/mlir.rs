@@ -34,7 +34,10 @@ pub enum MlirAttr {
     /// A `vector.contract` iterator type (`#vector.iterator_type<parallel>`), by name.
     IteratorType(String),
     /// The minor identity affine map from `dims` dimensions to the last `results` of them.
-    MinorIdentity { dims: u32, results: u32 },
+    MinorIdentity {
+        dims: u32,
+        results: u32,
+    },
     /// The `llvm` dialect's `external` linkage: the symbol is defined elsewhere (the shared runtime).
     ExternalLinkage,
 }
@@ -50,11 +53,21 @@ impl MlirAttr {
     }
 
     /// The integer of an integer attribute of the IR, typed or not.
-    pub fn as_int(&self, ctx: &super::context::Context, module: &super::module::Module) -> Option<i64> {
-        fn of(ctx: &super::context::Context, module: &super::module::Module, value: &AttrValue) -> Option<i64> {
+    pub fn as_int(
+        &self,
+        ctx: &super::context::Context,
+        module: &super::module::Module,
+    ) -> Option<i64> {
+        fn of(
+            ctx: &super::context::Context,
+            module: &super::module::Module,
+            value: &AttrValue,
+        ) -> Option<i64> {
             match value {
                 AttrValue::Int(id, _) => module.get_int(*id).and_then(|n| i64::try_from(n).ok()),
-                AttrValue::Typed { value, .. } => ctx.get_attr(*value).and_then(|v| of(ctx, module, v)),
+                AttrValue::Typed { value, .. } => {
+                    ctx.get_attr(*value).and_then(|v| of(ctx, module, v))
+                }
                 _ => None,
             }
         }
@@ -66,9 +79,16 @@ impl MlirAttr {
     }
 
     /// The integers of a list attribute of the IR.
-    pub fn as_ints(&self, ctx: &super::context::Context, module: &super::module::Module) -> Option<Vec<i64>> {
+    pub fn as_ints(
+        &self,
+        ctx: &super::context::Context,
+        module: &super::module::Module,
+    ) -> Option<Vec<i64>> {
         match self {
-            MlirAttr::Ir(AttrValue::List(items, _)) => items.iter().map(|i| MlirAttr::Ir(i.clone()).as_int(ctx, module)).collect(),
+            MlirAttr::Ir(AttrValue::List(items, _)) => items
+                .iter()
+                .map(|i| MlirAttr::Ir(i.clone()).as_int(ctx, module))
+                .collect(),
             _ => None,
         }
     }
@@ -91,7 +111,10 @@ impl MlirAttrs {
 
     /// Removes the attribute and returns it.
     pub fn take(&mut self, name: &str) -> Option<MlirAttr> {
-        self.entries.iter().position(|(n, _)| n == name).map(|i| self.entries.remove(i).1)
+        self.entries
+            .iter()
+            .position(|(n, _)| n == name)
+            .map(|i| self.entries.remove(i).1)
     }
 
     /// Sets the attribute, replacing one of that name.
@@ -117,7 +140,10 @@ impl MlirAttrs {
 pub enum MlirValue {
     Ir(ValueId),
     /// Result `result` of the `op`-th op emitted.
-    Emitted { op: usize, result: usize },
+    Emitted {
+        op: usize,
+        result: usize,
+    },
 }
 
 /// An op that MLIR gets in place of an op of the IR: its name, operands, result types (IR types: the bridge writes them as MLIR's), and the
@@ -158,14 +184,34 @@ pub struct MlirData {
 
 impl MlirEmit {
     /// Emits an op; returns its results as values to use in later ones.
-    pub fn op(&mut self, name: &'static str, operands: &[MlirValue], results: &[TypeId], attrs: Vec<(&str, MlirAttr)>) -> Vec<MlirValue> {
+    pub fn op(
+        &mut self,
+        name: &'static str,
+        operands: &[MlirValue],
+        results: &[TypeId],
+        attrs: Vec<(&str, MlirAttr)>,
+    ) -> Vec<MlirValue> {
         let index = self.ops.len();
-        self.ops.push(MlirOp { name, operands: operands.to_vec(), results: results.to_vec(), attrs: attrs.into_iter().map(|(n, a)| (n.to_owned(), a)).collect(), empty_regions: 0 });
-        (0..results.len()).map(|result| MlirValue::Emitted { op: index, result }).collect()
+        self.ops.push(MlirOp {
+            name,
+            operands: operands.to_vec(),
+            results: results.to_vec(),
+            attrs: attrs.into_iter().map(|(n, a)| (n.to_owned(), a)).collect(),
+            empty_regions: 0,
+        });
+        (0..results.len())
+            .map(|result| MlirValue::Emitted { op: index, result })
+            .collect()
     }
 
     /// [`Self::op`] for an op that has `regions` regions and leaves them empty (a declaration of a symbol).
-    pub fn declare(&mut self, name: &'static str, results: &[TypeId], attrs: Vec<(&str, MlirAttr)>, regions: usize) -> Vec<MlirValue> {
+    pub fn declare(
+        &mut self,
+        name: &'static str,
+        results: &[TypeId],
+        attrs: Vec<(&str, MlirAttr)>,
+        regions: usize,
+    ) -> Vec<MlirValue> {
         let made = self.op(name, &[], results, attrs);
         if let Some(last) = self.ops.last_mut() {
             last.empty_regions = regions;
@@ -185,19 +231,41 @@ impl MlirEmit {
 
 /// The operands of `op` as values for an emitted op.
 pub fn operands_of(module: &super::module::Module, op: super::ids::OpId) -> Vec<MlirValue> {
-    module.op(op).operands.iter().map(|u| MlirValue::Ir(u.value)).collect()
+    module
+        .op(op)
+        .operands
+        .iter()
+        .map(|u| MlirValue::Ir(u.value))
+        .collect()
 }
 
 /// The IR type of result `index` of `op`.
-pub fn result_type(module: &super::module::Module, op: super::ids::OpId, index: usize) -> Option<TypeId> {
-    module.op(op).results.get(index).map(|(v, _)| module.value(*v).ty)
+pub fn result_type(
+    module: &super::module::Module,
+    op: super::ids::OpId,
+    index: usize,
+) -> Option<TypeId> {
+    module
+        .op(op)
+        .results
+        .get(index)
+        .map(|(v, _)| module.value(*v).ty)
 }
 
 /// The attribute `name` of `op`, as it is in the IR.
-pub fn ir_attr(ctx: &super::context::Context, module: &super::module::Module, op: super::ids::OpId, name: &str) -> Option<MlirAttr> {
+pub fn ir_attr(
+    ctx: &super::context::Context,
+    module: &super::module::Module,
+    op: super::ids::OpId,
+    name: &str,
+) -> Option<MlirAttr> {
     let key = module.attr_key(name);
     match ctx.get_attr(module.op(op).attrs)? {
-        AttrValue::Dict(items, _) => items.iter().find(|(k, _)| *k == key).and_then(|(_, v)| ctx.get_attr(*v)).map(|v| MlirAttr::Ir(v.clone())),
+        AttrValue::Dict(items, _) => items
+            .iter()
+            .find(|(k, _)| *k == key)
+            .and_then(|(_, v)| ctx.get_attr(*v))
+            .map(|v| MlirAttr::Ir(v.clone())),
         _ => None,
     }
 }
@@ -213,26 +281,47 @@ pub struct MlirTypes<'a> {
 
 impl<'a> MlirTypes<'a> {
     pub fn new(ctx: &'a super::context::Context, module: &'a super::module::Module) -> Self {
-        Self { ctx, module, dialects: ctx.registry.read().dialects().to_vec(), memo: Default::default() }
+        Self {
+            ctx,
+            module,
+            dialects: ctx.registry.read().dialects().to_vec(),
+            memo: Default::default(),
+        }
     }
 
     pub fn convert(&self, ty: TypeId) -> TypeId {
         use super::types::{Type, TypeSig};
         let base = ty.base();
         if let Some(&done) = self.memo.borrow().get(&base) {
-            return if ty.is_const() { done.with_const() } else { done };
+            return if ty.is_const() {
+                done.with_const()
+            } else {
+                done
+            };
         }
         let recurse = |t: TypeId| self.convert(t);
-        let owned = self.dialects.iter().find_map(|d| d.mlir_type(self.ctx, self.module, base, &recurse));
+        let owned = self
+            .dialects
+            .iter()
+            .find_map(|d| d.mlir_type(self.ctx, self.module, base, &recurse));
         let new = owned.unwrap_or_else(|| match self.ctx.get_type(base).cloned() {
             Some(Type::Func(sig)) => self.ctx.intern_type(Type::Func(TypeSig {
                 inputs: sig.inputs.iter().map(|t| self.convert(*t)).collect(),
                 outputs: sig.outputs.iter().map(|t| self.convert(*t)).collect(),
             })),
-            Some(Type::Memref { elem, dims, attrs }) => self.ctx.intern_type(Type::Memref { elem: self.convert(elem), dims, attrs }),
-            Some(Type::Vector { elem, dims }) => self.ctx.intern_type(Type::Vector { elem: self.convert(elem), dims }),
+            Some(Type::Memref { elem, dims, attrs }) => self.ctx.intern_type(Type::Memref {
+                elem: self.convert(elem),
+                dims,
+                attrs,
+            }),
+            Some(Type::Vector { elem, dims }) => self.ctx.intern_type(Type::Vector {
+                elem: self.convert(elem),
+                dims,
+            }),
             // no x87 here: an `f80` is its bits (see `vm::f80`)
-            Some(Type::Float(kind)) if crate::vm::emu::carried_as_integer(self.module, kind) => self.ctx.intern_type(Type::Integer(128)),
+            Some(Type::Float(kind)) if crate::vm::emu::carried_as_integer(self.module, kind) => {
+                self.ctx.intern_type(Type::Integer(128))
+            }
             _ => base,
         });
         self.memo.borrow_mut().insert(base, new);

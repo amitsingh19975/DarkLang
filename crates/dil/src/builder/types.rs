@@ -211,9 +211,20 @@ impl Types {
         let fields = elems
             .iter()
             .enumerate()
-            .map(|(i, t)| crate::parser::ir::types::Field { name: self.buf.value_store.string_literals().intern(&i.to_string()), ty: t.0 })
+            .map(|(i, t)| crate::parser::ir::types::Field {
+                name: self
+                    .buf
+                    .value_store
+                    .string_literals()
+                    .intern(&i.to_string()),
+                ty: t.0,
+            })
             .collect();
-        self.intern(Type::Aggregate { kind: crate::parser::ir::types::AggKind::Struct, fields, repr: crate::parser::ir::types::Repr::C })
+        self.intern(Type::Aggregate {
+            kind: crate::parser::ir::types::AggKind::Struct,
+            fields,
+            repr: crate::parser::ir::types::Repr::C,
+        })
     }
 
     /// `(i32, f32) -> i64`
@@ -359,6 +370,10 @@ impl Builder {
             }
             out.push(Field { name, ty: ty.0 });
         }
-        self.types.intern(Type::Aggregate { kind, fields: out, repr: crate::parser::ir::types::Repr::C })
+        self.types.intern(Type::Aggregate {
+            kind,
+            fields: out,
+            repr: crate::parser::ir::types::Repr::C,
+        })
     }
 }

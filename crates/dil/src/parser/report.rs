@@ -22,8 +22,10 @@ use std::sync::{Arc, RwLock};
 use dark_lang_diagnostics::errors::{
     Diag,
     diganostic_error::{
-        AliasInAggregate, AliasInCall, BadOwnershipMode, RegionMismatch, ConsumeBorrowed, FreeUnowned, MixedOwnership, OutNotInitialized,
-        LoanConflict, EmptySlot, OverwriteOwned, ReturnsLocalView, SlotStillOwns, ReturnsOtherView, ViewOutlives, OwnershipLeak, ReadUninitialized, StackEscapes, UseAfterMove, WriteThroughBorrow,
+        AliasInAggregate, AliasInCall, BadOwnershipMode, ConsumeBorrowed, EmptySlot, FreeUnowned,
+        LoanConflict, MixedOwnership, OutNotInitialized, OverwriteOwned, OwnershipLeak,
+        ReadUninitialized, RegionMismatch, ReturnsLocalView, ReturnsOtherView, SlotStillOwns,
+        StackEscapes, UseAfterMove, ViewOutlives, WriteThroughBorrow,
     },
 };
 
@@ -78,7 +80,10 @@ pub enum Origin {
     /// `memref.alloca` in the function.
     Alloca { func: OpId },
     /// The result of a call whose result has a mode.
-    CallResult { callee: Option<OpId>, mode: &'static str },
+    CallResult {
+        callee: Option<OpId>,
+        mode: &'static str,
+    },
     /// The result of a cast of another value.
     Cast { from: ValueId, mode: &'static str },
     /// A block argument given a value by every branch into the block.
@@ -86,7 +91,11 @@ pub enum Origin {
     /// The result of `memref.leak`: a view of a buffer that is never freed.
     Leaked { from: ValueId },
     /// `memref.field`: a view of one field of a struct or union held in memory.
-    Field { from: ValueId, field: String, mode: &'static str },
+    Field {
+        from: ValueId,
+        field: String,
+        mode: &'static str,
+    },
     /// A struct built from owned buffers: it owns them until they are moved out.
     Aggregate { op: String },
     /// A field moved out of a struct by `struct.extract {own}` or `struct.unpack`.
@@ -100,7 +109,11 @@ pub enum Origin {
     /// A value that holds a loan of memory it does not own, from the place it is made.
     Holds,
     /// A field read out of a struct by `struct.extract`: a view that lasts as long as the struct.
-    Extracted { from: ValueId, field: String, mode: &'static str },
+    Extracted {
+        from: ValueId,
+        field: String,
+        mode: &'static str,
+    },
 }
 
 /// A mode written wrongly.
@@ -123,37 +136,97 @@ pub enum BadMode {
 /// What was found.
 #[derive(Debug, Clone)]
 pub enum Kind {
-    UseAfterMove { value: ValueId, moved_by: Action },
-    ConsumeBorrowed { value: ValueId, mode: &'static str, action: Action },
-    WriteThroughBorrow { value: ValueId },
-    AliasInCall { value: ValueId, callee: Option<OpId> },
+    UseAfterMove {
+        value: ValueId,
+        moved_by: Action,
+    },
+    ConsumeBorrowed {
+        value: ValueId,
+        mode: &'static str,
+        action: Action,
+    },
+    WriteThroughBorrow {
+        value: ValueId,
+    },
+    AliasInCall {
+        value: ValueId,
+        callee: Option<OpId>,
+    },
     /// `value` holds views of memory other than what the call passes as the regions it names.
-    RegionMismatch { value: ValueId, regions: String },
+    RegionMismatch {
+        value: ValueId,
+        regions: String,
+    },
     /// One buffer put into a struct (or union) twice, with a way to change it among them.
-    AliasInAggregate { value: ValueId, op: String },
-    OutNotInitialized { value: ValueId },
-    ReadUninitialized { value: ValueId },
-    OwnershipLeak { value: ValueId },
-    MixedOwnership { value: ValueId, given: ValueId },
-    FreeUnowned { value: ValueId },
-    StackEscapes { value: ValueId, action: Action },
-    OverwriteOwned { value: ValueId, field: String },
+    AliasInAggregate {
+        value: ValueId,
+        op: String,
+    },
+    OutNotInitialized {
+        value: ValueId,
+    },
+    ReadUninitialized {
+        value: ValueId,
+    },
+    OwnershipLeak {
+        value: ValueId,
+    },
+    MixedOwnership {
+        value: ValueId,
+        given: ValueId,
+    },
+    FreeUnowned {
+        value: ValueId,
+    },
+    StackEscapes {
+        value: ValueId,
+        action: Action,
+    },
+    OverwriteOwned {
+        value: ValueId,
+        field: String,
+    },
     /// `value` is used in a way that `holder`, which still lives, forbids: `holder` holds a loan
     /// (`exclusive` or read only) of the same memory.
-    LoanConflict { value: ValueId, holder: ValueId, exclusive: bool, access: &'static str },
+    LoanConflict {
+        value: ValueId,
+        holder: ValueId,
+        exclusive: bool,
+        access: &'static str,
+    },
     /// `value` is returned and is a view of `root`, which this function owns (`why` says how), so it
     /// would outlive what it views.
-    ReturnsLocalView { value: ValueId, root: ValueId, why: &'static str },
+    ReturnsLocalView {
+        value: ValueId,
+        root: ValueId,
+        why: &'static str,
+    },
     /// `value` is returned as a view of `root`, a parameter that the result's `from` does not name.
-    ReturnsOtherView { value: ValueId, root: ValueId, from: String },
+    ReturnsOtherView {
+        value: ValueId,
+        root: ValueId,
+        from: String,
+    },
     /// A load from a slot of `value` (`place` says which) that holds no buffer: nothing was stored, or
     /// it was moved out.
-    EmptySlot { value: ValueId, place: String, certain: bool },
+    EmptySlot {
+        value: ValueId,
+        place: String,
+        certain: bool,
+    },
     /// `value` goes away (`how`) while its slot `place` still owns a buffer.
-    SlotStillOwns { value: ValueId, place: String, how: &'static str },
+    SlotStillOwns {
+        value: ValueId,
+        place: String,
+        how: &'static str,
+    },
     /// `value` is a view of `root`, which this function owns, and it is stored in `container`, which
     /// outlives the function.
-    ViewOutlives { value: ValueId, root: ValueId, container: ValueId },
+    ViewOutlives {
+        value: ValueId,
+        root: ValueId,
+        container: ValueId,
+    },
     BadMode(BadMode),
     /// Any other diagnostic of the catalog, as it was made: a mapper sees its code and text and may
     /// word it again (a bound that does not hold, an instance that fails).
@@ -255,7 +328,11 @@ impl MapCx<'_> {
             return None;
         }
         match self.module.location(id) {
-            Loc::Source { source, first, last } => {
+            Loc::Source {
+                source,
+                first,
+                last,
+            } => {
                 let sources = self.ctx.extension::<SourceRegistry>();
                 Some(sources.get(*source)?.text(*first, *last))
             }
@@ -364,7 +441,9 @@ impl TemplateMapper {
     pub fn parse(text: &str) -> Result<Self, String> {
         let mut mapper = TemplateMapper::new();
         let mut current: Option<(String, Template)> = None;
-        let finish = |mapper: &mut TemplateMapper, current: &mut Option<(String, Template)>| -> Result<(), String> {
+        let finish = |mapper: &mut TemplateMapper,
+                      current: &mut Option<(String, Template)>|
+         -> Result<(), String> {
             if let Some((key, template)) = current.take() {
                 if template.message.is_empty() {
                     return Err(format!("[{key}] has no message"));
@@ -425,7 +504,9 @@ impl TemplateMapper {
 fn action_args(cx: &MapCx<'_>, action: &Action, args: &mut Vec<(&'static str, String)>) {
     let (name, callee, param) = match action {
         Action::Free => ("free", None, None),
-        Action::GiveToParam { callee, param } => ("give", Some(cx.symbol_name(*callee)), Some(param + 1)),
+        Action::GiveToParam { callee, param } => {
+            ("give", Some(cx.symbol_name(*callee)), Some(param + 1))
+        }
         Action::Return => ("return", None, None),
         Action::Store(_) => ("store", None, None),
         Action::PassOn { .. } => ("pass on", None, None),
@@ -451,7 +532,11 @@ fn kind_args(cx: &MapCx<'_>, kind: &Kind) -> Vec<(&'static str, String)> {
             args.push(("value", cx.value_name(*value)));
             action_args(cx, moved_by, &mut args);
         }
-        Kind::ConsumeBorrowed { value, mode, action } => {
+        Kind::ConsumeBorrowed {
+            value,
+            mode,
+            action,
+        } => {
             args.push(("value", cx.value_name(*value)));
             args.push(("mode", (*mode).to_owned()));
             action_args(cx, action, &mut args);
@@ -476,12 +561,28 @@ fn kind_args(cx: &MapCx<'_>, kind: &Kind) -> Vec<(&'static str, String)> {
             args.push(("value", cx.value_name(*value)));
             args.push(("field", field.clone()));
         }
-        Kind::EmptySlot { value, place, certain } => {
+        Kind::EmptySlot {
+            value,
+            place,
+            certain,
+        } => {
             args.push(("value", cx.value_name(*value)));
             args.push(("place", place.clone()));
-            args.push(("state", if *certain { "holds no buffer" } else { "may hold no buffer" }.to_owned()));
+            args.push((
+                "state",
+                if *certain {
+                    "holds no buffer"
+                } else {
+                    "may hold no buffer"
+                }
+                .to_owned(),
+            ));
         }
-        Kind::ViewOutlives { value, root, container } => {
+        Kind::ViewOutlives {
+            value,
+            root,
+            container,
+        } => {
             args.push(("value", cx.value_name(*value)));
             args.push(("root", cx.value_name(*root)));
             args.push(("container", cx.value_name(*container)));
@@ -501,10 +602,18 @@ fn kind_args(cx: &MapCx<'_>, kind: &Kind) -> Vec<(&'static str, String)> {
             args.push(("root", cx.value_name(*root)));
             args.push(("why", (*why).to_owned()));
         }
-        Kind::LoanConflict { value, holder, exclusive, access } => {
+        Kind::LoanConflict {
+            value,
+            holder,
+            exclusive,
+            access,
+        } => {
             args.push(("value", cx.value_name(*value)));
             args.push(("holder", cx.value_name(*holder)));
-            args.push(("loan", if *exclusive { "exclusive" } else { "read only" }.to_owned()));
+            args.push((
+                "loan",
+                if *exclusive { "exclusive" } else { "read only" }.to_owned(),
+            ));
             args.push(("access", (*access).to_owned()));
         }
         Kind::MixedOwnership { value, given } => {
@@ -583,7 +692,10 @@ impl MapperSlot {
     }
 
     pub fn get(&self) -> Option<Arc<dyn DiagnosticMapper>> {
-        self.mapper.read().expect("the mapper is not poisoned").clone()
+        self.mapper
+            .read()
+            .expect("the mapper is not poisoned")
+            .clone()
     }
 }
 
@@ -649,11 +761,18 @@ fn action_verb(cx: &MapCx<'_>, action: &Action) -> String {
     match action {
         Action::Free => "be freed by memref.dealloc".into(),
         Action::GiveToParam { callee, param } => {
-            format!("be given to parameter {} of {}, which is {{own}}", param + 1, cx.symbol_name(*callee))
+            format!(
+                "be given to parameter {} of {}, which is {{own}}",
+                param + 1,
+                cx.symbol_name(*callee)
+            )
         }
         Action::Return => "be returned as an {own} result".into(),
         Action::Store(op) => format!("be stored by {op}"),
-        Action::PassOn { target } => format!("be passed on to {}", target.clone().unwrap_or_else(|| "the next block".into())),
+        Action::PassOn { target } => format!(
+            "be passed on to {}",
+            target.clone().unwrap_or_else(|| "the next block".into())
+        ),
         Action::Cast => "be moved by memref.cast".into(),
         Action::Leak => "be leaked by memref.leak".into(),
         Action::Pack(op) => format!("be put in an aggregate by {op}"),
@@ -668,32 +787,78 @@ pub(crate) fn origin_text(cx: &MapCx<'_>, value: ValueId, origin: &Origin) -> St
         Origin::Param { mode, func } => {
             let f = cx.symbol_name(Some(*func));
             match *mode {
-                "own" => format!("{n} is owned from here: a parameter marked {{own}} of {f}, so this function must free it, pass it on or return it"),
-                "borrow" => format!("{n} is borrowed from here: a {{borrow}} parameter of {f}, lent read only for the call"),
-                "mut" => format!("{n} is borrowed from here: a {{mut}} parameter of {f}, lent exclusively for the call"),
-                "alias" => format!("{n} is shared from here: an {{alias}} parameter of {f}, which may be the same memory as another argument"),
+                "own" => format!(
+                    "{n} is owned from here: a parameter marked {{own}} of {f}, so this function must free it, pass it on or return it"
+                ),
+                "borrow" => format!(
+                    "{n} is borrowed from here: a {{borrow}} parameter of {f}, lent read only for the call"
+                ),
+                "mut" => format!(
+                    "{n} is borrowed from here: a {{mut}} parameter of {f}, lent exclusively for the call"
+                ),
+                "alias" => format!(
+                    "{n} is shared from here: an {{alias}} parameter of {f}, which may be the same memory as another argument"
+                ),
                 _ => format!("{n} is uninitialized from here: an {{out}} parameter of {f}"),
             }
         }
-        Origin::Alloc => format!("{n} is owned from here: memref.alloc gives its caller the buffer"),
-        Origin::Alloca { func } => format!("{n} lives in this frame from here: memref.alloca, freed when {} returns", cx.symbol_name(Some(*func))),
-        Origin::CallResult { callee, mode } => format!("{n} is {{{mode}}} from here: the result of a call to {}", cx.symbol_name(*callee)),
-        Origin::Cast { from, mode } => format!("{n} is the same object as {}: memref.cast passes {mode} on", cx.value_name(*from)),
-        Origin::Leaked { from } => format!("{n} is a view of {} that is never freed: the result of memref.leak", cx.value_name(*from)),
-        Origin::Field { from, field, mode } => {
-            format!("{n} is {{{mode}}} from here: a view of the field {field} of {}", cx.value_name(*from))
+        Origin::Alloc => {
+            format!("{n} is owned from here: memref.alloc gives its caller the buffer")
         }
-        Origin::Aggregate { op } => format!("{n} is owned from here: {op} moved owned buffers into it, so it must be taken apart, passed on or returned"),
-        Origin::Window { from, mode } => format!("{n} is {{{mode}}} from here: a window onto {}", cx.value_name(*from)),
-        Origin::Global => format!("{n} is shared from here: the memory of a global, which may be reached by anyone and is never freed"),
-        Origin::Slot { from, mode } => format!("{n} is {{{mode}}} from here: the buffer held in {}", cx.value_name(*from)),
-        Origin::Holds => format!("{n} holds a loan from here: it keeps the memory it was made from lent for as long as it is used"),
-        Origin::Taken { from, field } => format!("{n} is owned from here: moved out of the field {field} of {}", cx.value_name(*from)),
+        Origin::Alloca { func } => format!(
+            "{n} lives in this frame from here: memref.alloca, freed when {} returns",
+            cx.symbol_name(Some(*func))
+        ),
+        Origin::CallResult { callee, mode } => format!(
+            "{n} is {{{mode}}} from here: the result of a call to {}",
+            cx.symbol_name(*callee)
+        ),
+        Origin::Cast { from, mode } => format!(
+            "{n} is the same object as {}: memref.cast passes {mode} on",
+            cx.value_name(*from)
+        ),
+        Origin::Leaked { from } => format!(
+            "{n} is a view of {} that is never freed: the result of memref.leak",
+            cx.value_name(*from)
+        ),
+        Origin::Field { from, field, mode } => {
+            format!(
+                "{n} is {{{mode}}} from here: a view of the field {field} of {}",
+                cx.value_name(*from)
+            )
+        }
+        Origin::Aggregate { op } => format!(
+            "{n} is owned from here: {op} moved owned buffers into it, so it must be taken apart, passed on or returned"
+        ),
+        Origin::Window { from, mode } => format!(
+            "{n} is {{{mode}}} from here: a window onto {}",
+            cx.value_name(*from)
+        ),
+        Origin::Global => format!(
+            "{n} is shared from here: the memory of a global, which may be reached by anyone and is never freed"
+        ),
+        Origin::Slot { from, mode } => format!(
+            "{n} is {{{mode}}} from here: the buffer held in {}",
+            cx.value_name(*from)
+        ),
+        Origin::Holds => format!(
+            "{n} holds a loan from here: it keeps the memory it was made from lent for as long as it is used"
+        ),
+        Origin::Taken { from, field } => format!(
+            "{n} is owned from here: moved out of the field {field} of {}",
+            cx.value_name(*from)
+        ),
         Origin::Extracted { from, field, mode } => {
-            format!("{n} is {{{mode}}} from here: the field {field} of {}, lent for as long as that struct lives", cx.value_name(*from))
+            format!(
+                "{n} is {{{mode}}} from here: the field {field} of {}, lent for as long as that struct lives",
+                cx.value_name(*from)
+            )
         }
         Origin::BlockArg { from, mode } => {
-            format!("{n} is {mode} from here: a block argument that every branch into this block gives {}", cx.value_name(*from))
+            format!(
+                "{n} is {mode} from here: a block argument that every branch into this block gives {}",
+                cx.value_name(*from)
+            )
         }
     }
 }
@@ -705,13 +870,27 @@ pub fn render_default(cx: &MapCx<'_>, report: &Report) -> Rendered {
             let (how, fix) = action_how(cx, moved_by);
             UseAfterMove::diag(&cx.value_name(*value), &how, &fix)
         }
-        Kind::ConsumeBorrowed { value, mode, action } => {
+        Kind::ConsumeBorrowed {
+            value,
+            mode,
+            action,
+        } => {
             let lent = match *mode {
-                "stack" => "a stack slot lives and dies with its frame: it is freed when the function returns",
-                "borrow" => "a {borrow} is lent for the call: the caller keeps ownership and decides when its lifetime ends",
-                "mut" => "a {mut} is lent exclusively for the call: the caller keeps ownership and decides when its lifetime ends",
-                "alias" => "an {alias} may be shared with others: the caller keeps ownership and decides when its lifetime ends",
-                "view" => "memory that was given a view holds a view, not a buffer it owns, and cannot give it away as one",
+                "stack" => {
+                    "a stack slot lives and dies with its frame: it is freed when the function returns"
+                }
+                "borrow" => {
+                    "a {borrow} is lent for the call: the caller keeps ownership and decides when its lifetime ends"
+                }
+                "mut" => {
+                    "a {mut} is lent exclusively for the call: the caller keeps ownership and decides when its lifetime ends"
+                }
+                "alias" => {
+                    "an {alias} may be shared with others: the caller keeps ownership and decides when its lifetime ends"
+                }
+                "view" => {
+                    "memory that was given a view holds a view, not a buffer it owns, and cannot give it away as one"
+                }
                 _ => "an {out} slot belongs to the caller, who decides when its lifetime ends",
             };
             let fix = if *mode == "view" {
@@ -721,29 +900,70 @@ pub fn render_default(cx: &MapCx<'_>, report: &Report) -> Rendered {
             } else {
                 "make the parameter {own} if this function should take it, or copy it first"
             };
-            ConsumeBorrowed::diag(&cx.value_name(*value), &format!("{{{mode}}}"), &action_verb(cx, action), lent, fix)
+            ConsumeBorrowed::diag(
+                &cx.value_name(*value),
+                &format!("{{{mode}}}"),
+                &action_verb(cx, action),
+                lent,
+                fix,
+            )
         }
         Kind::WriteThroughBorrow { value } => WriteThroughBorrow::diag(&cx.value_name(*value)),
-        Kind::AliasInCall { value, callee } => AliasInCall::diag(&cx.value_name(*value), &cx.symbol_name(*callee)),
+        Kind::AliasInCall { value, callee } => {
+            AliasInCall::diag(&cx.value_name(*value), &cx.symbol_name(*callee))
+        }
         Kind::AliasInAggregate { value, op } => AliasInAggregate::diag(&cx.value_name(*value), op),
-        Kind::RegionMismatch { value, regions } => RegionMismatch::diag(&cx.value_name(*value), regions),
+        Kind::RegionMismatch { value, regions } => {
+            RegionMismatch::diag(&cx.value_name(*value), regions)
+        }
         Kind::OutNotInitialized { value } => OutNotInitialized::diag(&cx.value_name(*value)),
         Kind::ReadUninitialized { value } => ReadUninitialized::diag(&cx.value_name(*value)),
         Kind::OwnershipLeak { value } => OwnershipLeak::diag(&cx.value_name(*value)),
         Kind::MixedOwnership { value, .. } => MixedOwnership::diag(&cx.value_name(*value)),
         Kind::FreeUnowned { value } => FreeUnowned::diag(&cx.value_name(*value)),
-        Kind::StackEscapes { value, action } => StackEscapes::diag(&cx.value_name(*value), &action_verb(cx, action)),
-        Kind::OverwriteOwned { value, field } => OverwriteOwned::diag(&cx.value_name(*value), field),
-        Kind::EmptySlot { value, place, certain } => {
-            EmptySlot::diag(&cx.value_name(*value), place, if *certain { "holds no buffer" } else { "may hold no buffer" })
+        Kind::StackEscapes { value, action } => {
+            StackEscapes::diag(&cx.value_name(*value), &action_verb(cx, action))
         }
-        Kind::ViewOutlives { value, root, container } => {
-            ViewOutlives::diag(&cx.value_name(*value), &cx.value_name(*root), &cx.value_name(*container))
+        Kind::OverwriteOwned { value, field } => {
+            OverwriteOwned::diag(&cx.value_name(*value), field)
         }
-        Kind::SlotStillOwns { value, place, how } => SlotStillOwns::diag(&cx.value_name(*value), place, how),
-        Kind::ReturnsOtherView { value, root, from } => ReturnsOtherView::diag(&cx.value_name(*value), &cx.value_name(*root), from),
-        Kind::ReturnsLocalView { value, root, why } => ReturnsLocalView::diag(&cx.value_name(*value), &cx.value_name(*root), why),
-        Kind::LoanConflict { value, holder, exclusive, access } => LoanConflict::diag(
+        Kind::EmptySlot {
+            value,
+            place,
+            certain,
+        } => EmptySlot::diag(
+            &cx.value_name(*value),
+            place,
+            if *certain {
+                "holds no buffer"
+            } else {
+                "may hold no buffer"
+            },
+        ),
+        Kind::ViewOutlives {
+            value,
+            root,
+            container,
+        } => ViewOutlives::diag(
+            &cx.value_name(*value),
+            &cx.value_name(*root),
+            &cx.value_name(*container),
+        ),
+        Kind::SlotStillOwns { value, place, how } => {
+            SlotStillOwns::diag(&cx.value_name(*value), place, how)
+        }
+        Kind::ReturnsOtherView { value, root, from } => {
+            ReturnsOtherView::diag(&cx.value_name(*value), &cx.value_name(*root), from)
+        }
+        Kind::ReturnsLocalView { value, root, why } => {
+            ReturnsLocalView::diag(&cx.value_name(*value), &cx.value_name(*root), why)
+        }
+        Kind::LoanConflict {
+            value,
+            holder,
+            exclusive,
+            access,
+        } => LoanConflict::diag(
             &cx.value_name(*value),
             &cx.value_name(*holder),
             if *exclusive { "exclusive" } else { "read only" },
@@ -752,11 +972,15 @@ pub fn render_default(cx: &MapCx<'_>, report: &Report) -> Rendered {
         Kind::Raw(diag) => diag.clone(),
         Kind::BadMode(bad) => BadOwnershipMode::diag(&match bad {
             BadMode::Both(a, b) => format!("both {{{a}}} and {{{b}}}"),
-            BadMode::NotOwnable => "a mode on a type that is not a memref, a ptr or a resource (!res.name)".to_owned(),
+            BadMode::NotOwnable => {
+                "a mode on a type that is not a memref, a ptr or a resource (!res.name)".to_owned()
+            }
             BadMode::NoSuchField(f) => format!("the field {f} is not one that holds a buffer"),
             BadMode::DuplicateRegion(n) => format!("two parameters are the region {n}"),
             BadMode::UnknownRegion(n) => format!("no parameter is the region {n}"),
-            BadMode::BadDrop => "a drop function takes one {own} value and returns nothing".to_owned(),
+            BadMode::BadDrop => {
+                "a drop function takes one {own} value and returns nothing".to_owned()
+            }
             BadMode::DuplicateDrop => "a second drop function for the same type".to_owned(),
         }),
     };
@@ -765,16 +989,42 @@ pub fn render_default(cx: &MapCx<'_>, report: &Report) -> Rendered {
         .iter()
         .map(|(role, loc)| match role {
             Role::Origin { value, origin } => (Tone::Note, *loc, origin_text(cx, *value, origin)),
-            Role::Moved { value, action } => {
-                (Tone::Moved, *loc, format!("{} moved here: {}", cx.value_name(*value), action_how(cx, action).0))
-            }
-            Role::FirstUse { value } => (Tone::Note, *loc, format!("{} is passed here first", cx.value_name(*value))),
-            Role::OtherUse { value } => (Tone::Note, *loc, format!("{} is passed here as an exclusive argument", cx.value_name(*value))),
-            Role::StillUsed { value } => (Tone::Note, *loc, format!("{} is used here, so its loan is still held", cx.value_name(*value))),
+            Role::Moved { value, action } => (
+                Tone::Moved,
+                *loc,
+                format!(
+                    "{} moved here: {}",
+                    cx.value_name(*value),
+                    action_how(cx, action).0
+                ),
+            ),
+            Role::FirstUse { value } => (
+                Tone::Note,
+                *loc,
+                format!("{} is passed here first", cx.value_name(*value)),
+            ),
+            Role::OtherUse { value } => (
+                Tone::Note,
+                *loc,
+                format!(
+                    "{} is passed here as an exclusive argument",
+                    cx.value_name(*value)
+                ),
+            ),
+            Role::StillUsed { value } => (
+                Tone::Note,
+                *loc,
+                format!(
+                    "{} is used here, so its loan is still held",
+                    cx.value_name(*value)
+                ),
+            ),
             Role::Given { value } => {
                 let n = cx.value_name(*value);
                 let text = match report.kind {
-                    Kind::FreeUnowned { .. } => format!("{n} has no ownership mode here, so this function does not own it"),
+                    Kind::FreeUnowned { .. } => {
+                        format!("{n} has no ownership mode here, so this function does not own it")
+                    }
                     _ => format!("{n} is not owned"),
                 };
                 (Tone::Note, *loc, text)
@@ -789,7 +1039,8 @@ mod tests {
     use std::sync::Arc;
 
     use dark_lang_common::{
-        lexer::source_manager::SourceManager, lexer::token_buffer::TokenIndex, value_store::SharedValueStores,
+        lexer::source_manager::SourceManager, lexer::token_buffer::TokenIndex,
+        value_store::SharedValueStores,
     };
     use dark_lang_diagnostics::consumer::{Consumer, StringConsumer};
 
@@ -813,7 +1064,9 @@ mod tests {
 
     impl DiagnosticMapper for Rustish {
         fn map(&self, cx: &MapCx<'_>, report: &Report) -> Option<Mapped> {
-            let Kind::UseAfterMove { value, .. } = &report.kind else { return None };
+            let Kind::UseAfterMove { value, .. } = &report.kind else {
+                return None;
+            };
             let name = cx.value_name(*value);
             let mut mapped = Mapped {
                 code: Some("E0382"),
@@ -832,13 +1085,19 @@ mod tests {
                     _ => {}
                 }
             }
-            mapped.helps.push("consider borrowing it instead".to_owned());
+            mapped
+                .helps
+                .push("consider borrowing it instead".to_owned());
             Some(mapped)
         }
     }
 
     /// The module of `IR` with the front end's tokens as the locations of its parameter and calls.
-    fn with_source() -> (crate::testing::convert::Converted, Arc<dyn Consumer>, Arc<StringConsumer>) {
+    fn with_source() -> (
+        crate::testing::convert::Converted,
+        Arc<dyn Consumer>,
+        Arc<StringConsumer>,
+    ) {
         let mut c = run(IR);
         assert!(!c.has_error, "{}", c.diagnostics);
         let capture = StringConsumer::new();
@@ -852,15 +1111,36 @@ mod tests {
         );
         // the tokens of `b`, `drop(b)` and `show(b)`
         let text = |i: usize| buf.get_token_text(TokenIndex::new(i as i32)).into_owned();
-        let at = |what: &str, nth: usize| (0..buf.size()).filter(|&i| text(i) == what).nth(nth).expect("a token");
+        let at = |what: &str, nth: usize| {
+            (0..buf.size())
+                .filter(|&i| text(i) == what)
+                .nth(nth)
+                .expect("a token")
+        };
         let (param, drop, show) = (at("b", 0), at("drop", 0), at("show", 0));
         let use_in_show = at("b", 2);
         let source = c.ctx.extension::<SourceRegistry>().add(Arc::new(buf));
         let m = &mut c.module;
-        let param_loc = m.add_location(Loc::Source { source, first: param as u32, last: param as u32 });
-        let drop_loc = m.add_location(Loc::Source { source, first: drop as u32, last: drop as u32 + 3 });
-        let show_loc = m.add_location(Loc::Source { source, first: show as u32, last: show as u32 + 3 });
-        let use_loc = m.add_location(Loc::Source { source, first: use_in_show as u32, last: use_in_show as u32 });
+        let param_loc = m.add_location(Loc::Source {
+            source,
+            first: param as u32,
+            last: param as u32,
+        });
+        let drop_loc = m.add_location(Loc::Source {
+            source,
+            first: drop as u32,
+            last: drop as u32 + 3,
+        });
+        let show_loc = m.add_location(Loc::Source {
+            source,
+            first: show as u32,
+            last: show as u32 + 3,
+        });
+        let use_loc = m.add_location(Loc::Source {
+            source,
+            first: use_in_show as u32,
+            last: use_in_show as u32,
+        });
         let ops: Vec<OpId> = m.ops.iter().map(|(id, _)| id).collect();
         for op in ops {
             match m.get_string(m.op(op).name) {
@@ -873,7 +1153,9 @@ mod tests {
                         _ => None,
                     };
                     let name = match callee {
-                        Some(crate::parser::ir::attr::AttrValue::SymbolRef(p, _)) => m.get_ident(p[0]).to_owned(),
+                        Some(crate::parser::ir::attr::AttrValue::SymbolRef(p, _)) => {
+                            m.get_ident(p[0]).to_owned()
+                        }
                         _ => String::new(),
                     };
                     m.op_mut(op).loc = if name == "drop" { drop_loc } else { show_loc };
@@ -882,7 +1164,10 @@ mod tests {
                         m.op_mut(op).operand_locs.push(use_loc);
                     }
                 }
-                "func.func" if m.get_string(m.op(op).name) == "func.func" && !m.op(op).regions.is_empty() => {
+                "func.func"
+                    if m.get_string(m.op(op).name) == "func.func"
+                        && !m.op(op).regions.is_empty() =>
+                {
                     let entry = m.region(m.op(op).regions[0]).blocks[0];
                     let arg = m.block(entry).args[0];
                     m.value_mut(arg).loc = param_loc;
@@ -893,12 +1178,18 @@ mod tests {
         (c, consumer, capture)
     }
 
-    fn check(c: &mut crate::testing::convert::Converted, consumer: &Arc<dyn Consumer>, passes: &str) {
+    fn check(
+        c: &mut crate::testing::convert::Converted,
+        consumer: &Arc<dyn Consumer>,
+        passes: &str,
+    ) {
         let codes = dark_lang_diagnostics::code_registry();
         let mut registry = PassRegistry::new();
         register_standard(&mut registry);
         let mut manager = PassManager::new();
-        manager.set_pipeline(Pipeline::parse(passes, &registry).expect("a known pipeline")).keep_going(true);
+        manager
+            .set_pipeline(Pipeline::parse(passes, &registry).expect("a known pipeline"))
+            .keep_going(true);
         let _ = manager.run(&c.ctx, &mut c.module, consumer, &codes);
     }
 
@@ -909,13 +1200,25 @@ mod tests {
         check(&mut c, &consumer, "verify-ownership");
         let out = capture.take();
         // its message and code, its labels, its file
-        assert!(out.contains("use of moved value: `b`") && out.contains("E0382"), "{out}");
-        assert!(out.contains("value used here after move") && out.contains("value moved here"), "{out}");
-        assert!(out.contains("move occurs because `b` is an owned buffer"), "{out}");
+        assert!(
+            out.contains("use of moved value: `b`") && out.contains("E0382"),
+            "{out}"
+        );
+        assert!(
+            out.contains("value used here after move") && out.contains("value moved here"),
+            "{out}"
+        );
+        assert!(
+            out.contains("move occurs because `b` is an owned buffer"),
+            "{out}"
+        );
         assert!(out.contains("consider borrowing it instead"), "{out}");
         assert!(out.contains("main.fe") || out.contains("drop(b)"), "{out}");
         // none of the IR's words
-        assert!(!out.contains("memref") && !out.contains("%b") && !out.contains("{own}"), "{out}");
+        assert!(
+            !out.contains("memref") && !out.contains("%b") && !out.contains("{own}"),
+            "{out}"
+        );
     }
 
     #[test]
@@ -930,14 +1233,19 @@ mod tests {
     #[test]
     fn a_catalog_diagnostic_a_user_can_cause_goes_to_the_mapper_too() {
         use crate::parser::pass::{DiagCounts, PassDiagnostics};
-        use dark_lang_diagnostics::errors::diganostic_error::{InstantiationFails, UnresolvedSymbol};
+        use dark_lang_diagnostics::errors::diganostic_error::{
+            InstantiationFails, UnresolvedSymbol,
+        };
         let c = run(IR);
         let capture = StringConsumer::new();
         let consumer: Arc<dyn Consumer> = capture.clone();
         let codes = dark_lang_diagnostics::code_registry();
         // the arguments the catalog entry was made with are the placeholders: `InstantiationFails(callee, binding)`
         c.ctx.extension::<MapperSlot>().set(Some(Arc::new(
-            TemplateMapper::parse("[E155]\nmessage = cannot call `{callee}` with these types ({binding})\n").unwrap(),
+            TemplateMapper::parse(
+                "[E155]\nmessage = cannot call `{callee}` with these types ({binding})\n",
+            )
+            .unwrap(),
         )));
         let counts = DiagCounts::default();
         let diagnostics = PassDiagnostics::new(&c.module, &c.ctx, &consumer, &codes, &counts);
@@ -946,21 +1254,42 @@ mod tests {
         // an invariant is not offered to the mapper, whatever it maps
         diagnostics.error_at(op, UnresolvedSymbol::diag("g"));
         let out = capture.take();
-        assert!(out.contains("cannot call `f` with these types (i32)"), "{out}");
-        assert!(out.contains("g") && out.matches("cannot call").count() == 1, "{out}");
+        assert!(
+            out.contains("cannot call `f` with these types (i32)"),
+            "{out}"
+        );
+        assert!(
+            out.contains("g") && out.matches("cannot call").count() == 1,
+            "{out}"
+        );
     }
 
     #[test]
     fn a_function_is_named_as_the_source_names_it() {
         let (mut c, consumer, capture) = with_source();
-        let drop = c.module.ops.iter().find(|(id, op)| op.sym_name.is_valid() && c.module.get_ident(op.sym_name) == "drop" && c.module.op(*id).regions.is_empty()).map(|(id, _)| id).unwrap();
+        let drop = c
+            .module
+            .ops
+            .iter()
+            .find(|(id, op)| {
+                op.sym_name.is_valid()
+                    && c.module.get_ident(op.sym_name) == "drop"
+                    && c.module.op(*id).regions.is_empty()
+            })
+            .map(|(id, _)| id)
+            .unwrap();
         let name = c.module.intern_string("destroy");
         let at = c.module.add_location(Loc::Name(name));
         c.module.op_mut(drop).loc = at;
-        c.ctx.extension::<MapperSlot>().set(Some(Arc::new(TemplateMapper::new().on(
-            "UseAfterMove",
-            Template { message: "`{value}` was given to {callee}".into(), ..Template::default() },
-        ))));
+        c.ctx
+            .extension::<MapperSlot>()
+            .set(Some(Arc::new(TemplateMapper::new().on(
+                "UseAfterMove",
+                Template {
+                    message: "`{value}` was given to {callee}".into(),
+                    ..Template::default()
+                },
+            ))));
         check(&mut c, &consumer, "verify-ownership");
         let out = capture.take();
         assert!(out.contains("`b` was given to destroy"), "{out}");
@@ -971,18 +1300,37 @@ mod tests {
         let text = "# messages\n[UseAfterMove]\ncode = E0382\nmessage = use of moved value: `{value}`\nprimary = value used here after move\n\
             label.moved = value moved here, into {callee}\nhelp = consider borrowing `{value}`\nhelp = or clone it\n";
         let (mut c, consumer, capture) = with_source();
-        c.ctx.extension::<MapperSlot>().set(Some(Arc::new(TemplateMapper::parse(text).unwrap())));
+        c.ctx
+            .extension::<MapperSlot>()
+            .set(Some(Arc::new(TemplateMapper::parse(text).unwrap())));
         check(&mut c, &consumer, "verify-ownership");
         let out = capture.take();
-        assert!(out.contains("use of moved value: `b`") && out.contains("or clone it"), "{out}");
-        assert!(TemplateMapper::parse("[X]\nmessage = m\nlabel.nowhere = x\n").unwrap_err().contains("line 3"));
-        assert!(TemplateMapper::parse("[X]\nlabel.moved = x\n").unwrap_err().contains("no message"));
-        assert!(TemplateMapper::parse("message = m\n").unwrap_err().contains("before any"));
+        assert!(
+            out.contains("use of moved value: `b`") && out.contains("or clone it"),
+            "{out}"
+        );
+        assert!(
+            TemplateMapper::parse("[X]\nmessage = m\nlabel.nowhere = x\n")
+                .unwrap_err()
+                .contains("line 3")
+        );
+        assert!(
+            TemplateMapper::parse("[X]\nlabel.moved = x\n")
+                .unwrap_err()
+                .contains("no message")
+        );
+        assert!(
+            TemplateMapper::parse("message = m\n")
+                .unwrap_err()
+                .contains("before any")
+        );
     }
 
     #[test]
     fn a_front_end_location_prints_and_reads_back() {
-        let text = crate::testing::convert::round_trip("func.func @f() {\n func.return loc(source(0, 3, 5))\n}");
+        let text = crate::testing::convert::round_trip(
+            "func.func @f() {\n func.return loc(source(0, 3, 5))\n}",
+        );
         assert!(text.contains("source(0, 3, 5)"), "{text}");
     }
 
@@ -997,7 +1345,10 @@ mod tests {
                 primary_label: Some("value used here after move".into()),
                 labels: vec![
                     ("moved", "value moved here, into {callee}".into()),
-                    ("origin", "move occurs because `{value}` is an owned buffer".into()),
+                    (
+                        "origin",
+                        "move occurs because `{value}` is an owned buffer".into(),
+                    ),
                 ],
                 helps: vec!["consider borrowing `{value}` instead".into()],
                 ..Template::default()
@@ -1006,7 +1357,10 @@ mod tests {
         c.ctx.extension::<MapperSlot>().set(Some(Arc::new(mapper)));
         check(&mut c, &consumer, "verify-ownership");
         let out = capture.take();
-        assert!(out.contains("use of moved value: `b`") && out.contains("E0382"), "{out}");
+        assert!(
+            out.contains("use of moved value: `b`") && out.contains("E0382"),
+            "{out}"
+        );
         assert!(out.contains("value moved here, into @drop"), "{out}");
         assert!(out.contains("consider borrowing `b` instead"), "{out}");
         assert!(!out.contains("%b") && !out.contains("{own}"), "{out}");
@@ -1017,11 +1371,22 @@ mod tests {
         let (mut c, consumer, capture) = with_source();
         check(&mut c, &consumer, "verify-ownership");
         let out = capture.take();
-        assert!(out.contains("E163") && out.contains("is used after it was moved"), "{out}");
+        assert!(
+            out.contains("E163") && out.contains("is used after it was moved"),
+            "{out}"
+        );
         // the source shown is the front end's, not the IR text
-        assert!(out.contains("drop(b)") && !out.contains("func.call @drop"), "{out}");
+        assert!(
+            out.contains("drop(b)") && !out.contains("func.call @drop"),
+            "{out}"
+        );
         // the name is the front end's `b`
-        assert!(out.contains("b is used after it was moved") || out.contains("`b`") || out.contains(" b "), "{out}");
+        assert!(
+            out.contains("b is used after it was moved")
+                || out.contains("`b`")
+                || out.contains(" b "),
+            "{out}"
+        );
     }
 
     #[test]
@@ -1031,16 +1396,45 @@ mod tests {
         let src = "func.func @leaf(%x: i32) -> i32 attributes {inline} {\n %y = arith.addi %x, %x : i32\n func.return %y : i32\n}\n\
             func.func @main(%a: i32) -> i32 {\n %b = func.call @leaf(%a) : (i32) -> i32\n func.return %b : i32\n}";
         let mut d = run(src);
-        let call = d.module.ops.iter().find(|(id, _)| d.module.get_string(d.module.op(*id).name) == "func.call").map(|(id, _)| id).unwrap();
-        let at = d.module.add_location(Loc::Name(d.module.intern_string("the call")));
+        let call = d
+            .module
+            .ops
+            .iter()
+            .find(|(id, _)| d.module.get_string(d.module.op(*id).name) == "func.call")
+            .map(|(id, _)| id)
+            .unwrap();
+        let at = d
+            .module
+            .add_location(Loc::Name(d.module.intern_string("the call")));
         d.module.op_mut(call).loc = at;
-        let own = d.module.add_location(Loc::Name(d.module.intern_string("the body")));
-        let add = d.module.ops.iter().find(|(id, _)| d.module.get_string(d.module.op(*id).name) == "arith.addi").map(|(id, _)| id).unwrap();
+        let own = d
+            .module
+            .add_location(Loc::Name(d.module.intern_string("the body")));
+        let add = d
+            .module
+            .ops
+            .iter()
+            .find(|(id, _)| d.module.get_string(d.module.op(*id).name) == "arith.addi")
+            .map(|(id, _)| id)
+            .unwrap();
         d.module.op_mut(add).loc = own;
         check(&mut d, &consumer, "inline");
         // the copy of the add in `main` says where it came from and where it was inlined
-        let copies: Vec<OpId> = d.module.ops.iter().filter(|(id, op)| d.module.get_string(op.name) == "arith.addi" && d.module.op(*id).parent.is_valid()).map(|(id, _)| id).collect();
-        assert!(copies.iter().any(|&o| matches!(d.module.location(d.module.op(o).loc), Loc::Callsite { .. })), "{copies:?}");
+        let copies: Vec<OpId> = d
+            .module
+            .ops
+            .iter()
+            .filter(|(id, op)| {
+                d.module.get_string(op.name) == "arith.addi" && d.module.op(*id).parent.is_valid()
+            })
+            .map(|(id, _)| id)
+            .collect();
+        assert!(
+            copies
+                .iter()
+                .any(|&o| matches!(d.module.location(d.module.op(o).loc), Loc::Callsite { .. })),
+            "{copies:?}"
+        );
         let _ = &mut c;
     }
 }

@@ -88,9 +88,9 @@
 //! `state` (the dataflow state), `checks` (per-op effects), `loans` (loan scan), `env` (the region/CFG driver),
 //! `strip` (`strip-ownership`).
 
+use crate::parser::report as rep;
 use ahash::{AHashMap, AHashSet};
 use dark_lang_common::index::Index;
-use crate::parser::report as rep;
 
 use crate::parser::{
     analysis::SymbolTableInfo,
@@ -126,34 +126,40 @@ pub struct OwnershipVerifyPass {
 
 impl Default for OwnershipVerifyPass {
     fn default() -> Self {
-        OwnershipVerifyPass { instances: false, explain: false, leaks: true, drops: false, fused: false }
+        OwnershipVerifyPass {
+            instances: false,
+            explain: false,
+            leaks: true,
+            drops: false,
+            fused: false,
+        }
     }
 }
 
+mod audit;
+mod checks;
+mod drops;
+mod env;
+mod leaves;
+mod loans;
 mod modes;
 mod places;
-mod leaves;
-mod verify;
-mod audit;
-mod drops;
 mod state;
-mod checks;
-mod loans;
-mod env;
 mod strip;
 #[cfg(test)]
 mod tests;
+mod verify;
 
+pub use self::audit::AuditOwnershipPass;
+use self::audit::EXPLAINED;
+use self::drops::*;
+use self::env::*;
+use self::leaves::*;
+use self::loans::*;
+pub(super) use self::modes::parameter_modes;
 use self::modes::*;
 use self::places::*;
-use self::leaves::*;
-use self::drops::*;
 use self::state::*;
-use self::verify::*;
-use self::loans::*;
-use self::env::*;
-use self::audit::EXPLAINED;
-pub(super) use self::modes::parameter_modes;
-pub use self::audit::AuditOwnershipPass;
 pub use self::strip::StripOwnershipPass;
 pub(in crate::parser::passes) use self::strip::hints_for;
+use self::verify::*;

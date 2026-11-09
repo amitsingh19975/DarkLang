@@ -19,23 +19,20 @@
 
 use std::fmt;
 
-use dark_lang_diagnostics::errors::diganostic_error::{TypeMismatch, UnexpectedOperandCount, YieldTypeMismatch};
+use dark_lang_diagnostics::errors::diganostic_error::{
+    TypeMismatch, UnexpectedOperandCount, YieldTypeMismatch,
+};
 
-use crate::{
-    parser::{
-        convert::dialect::{CheckCx, ConvertResult, OpConv},
-        cst::{dialect::CstParserResult, node::NodeKind, parser::Parser},
-        dialects::shaped::{Kind, cast_shaped, colon_shaped, entries, list_attr, op_uses, parse_flat_list, parse_type_pair, uses_of, write_entries},
-        ir::{
-            attr::AttrValue,
-            context::Context,
-            dumper::Writer,
-            ids::OpId,
-            loc::TokenSpanIndex,
-            module::Module,
-            op::Op,
-            types::Type,
-        },
+use crate::parser::{
+    convert::dialect::{CheckCx, ConvertResult, OpConv},
+    cst::{dialect::CstParserResult, node::NodeKind, parser::Parser},
+    dialects::shaped::{
+        Kind, cast_shaped, colon_shaped, entries, list_attr, op_uses, parse_flat_list,
+        parse_type_pair, uses_of, write_entries,
+    },
+    ir::{
+        attr::AttrValue, context::Context, dumper::Writer, ids::OpId, loc::TokenSpanIndex,
+        module::Module, op::Op, types::Type,
     },
 };
 
@@ -70,7 +67,9 @@ pub(super) fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> Option<ConvertResu
     let index = cx.intern_type(Type::Index);
     match name {
         "tensor.generate" => {
-            let Some((ty, s)) = colon_shaped(cx, name, Kind::Tensor) else { return Some(ConvertResult::Success) };
+            let Some((ty, s)) = colon_shaped(cx, name, Kind::Tensor) else {
+                return Some(ConvertResult::Success);
+            };
             let list = cx.find(NodeKind::OperandList);
             let given = list.map(|l| uses_of(cx, l)).unwrap_or_default();
             let got = given.len();
@@ -79,7 +78,14 @@ pub(super) fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> Option<ConvertResu
             }
             if got != s.dynamic() {
                 let at = cx.at();
-                cx.error(at, UnexpectedOperandCount::diag(name, &format!("{} (one per `?` dimension)", s.dynamic()), got));
+                cx.error(
+                    at,
+                    UnexpectedOperandCount::diag(
+                        name,
+                        &format!("{} (one per `?` dimension)", s.dynamic()),
+                        got,
+                    ),
+                );
             }
             if let Some(region) = cx.find(NodeKind::Region) {
                 cx.region(region);
@@ -87,13 +93,23 @@ pub(super) fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> Option<ConvertResu
             cx.results(&[ty]);
         }
         "tensor.pad" => {
-            let Some((a, b)) = cast_shaped(cx, name, Kind::Tensor) else { return Some(ConvertResult::Success) };
+            let Some((a, b)) = cast_shaped(cx, name, Kind::Tensor) else {
+                return Some(ConvertResult::Success);
+            };
             if let Some(&t) = op_uses(cx).first() {
                 cx.operand(t, Some(a.0));
             }
-            let lists: Vec<_> = cx.children(cx.node()).into_iter().filter(|&n| cx.kind(n) == NodeKind::ExprList).collect();
+            let lists: Vec<_> = cx
+                .children(cx.node())
+                .into_iter()
+                .filter(|&n| cx.kind(n) == NodeKind::ExprList)
+                .collect();
             let mut counts = [0usize; 2];
-            for (k, (list, key)) in lists.into_iter().zip(["static_low", "static_high"]).enumerate() {
+            for (k, (list, key)) in lists
+                .into_iter()
+                .zip(["static_low", "static_high"])
+                .enumerate()
+            {
                 let found = entries(cx, list);
                 counts[k] = found.len();
                 let attr = cx.intern_attr(AttrValue::List(found, TokenSpanIndex::INVALID));
@@ -128,23 +144,48 @@ pub(super) fn check(cx: &mut CheckCx<'_>, ops: &[OpId]) {
         if m.get_string(m.op(op).name) != "tensor.yield" {
             continue;
         }
-        let Some(block) = m.blocks.get(m.op(op).parent) else { continue };
-        let Some(owner) = m.regions.get(block.parent).map(|r| r.parent).and_then(|o| m.ops.get(o)) else { continue };
+        let Some(block) = m.blocks.get(m.op(op).parent) else {
+            continue;
+        };
+        let Some(owner) = m
+            .regions
+            .get(block.parent)
+            .map(|r| r.parent)
+            .and_then(|o| m.ops.get(o))
+        else {
+            continue;
+        };
         if !matches!(m.get_string(owner.name), "tensor.generate" | "tensor.pad") {
             continue;
         }
-        let Some((result, _)) = owner.results.first() else { continue };
-        let Some(Type::Tensor { elem, .. }) = cx.ctx().get_type(m.value(*result).ty.base()) else { continue };
-        let got: Vec<_> = m.op(op).operands.iter().map(|u| m.value(u.value).ty).collect();
+        let Some((result, _)) = owner.results.first() else {
+            continue;
+        };
+        let Some(Type::Tensor { elem, .. }) = cx.ctx().get_type(m.value(*result).ty.base()) else {
+            continue;
+        };
+        let got: Vec<_> = m
+            .op(op)
+            .operands
+            .iter()
+            .map(|u| m.value(u.value).ty)
+            .collect();
         if got.as_slice() != [*elem] {
-            let found = got.first().map_or("nothing".to_owned(), |t| cx.type_string(*t));
+            let found = got
+                .first()
+                .map_or("nothing".to_owned(), |t| cx.type_string(*t));
             let want = cx.type_string(*elem);
             cx.error_at_op(op, YieldTypeMismatch::diag(0, &found, &want));
         }
     }
 }
 
-pub(super) fn dump(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) -> Option<fmt::Result> {
+pub(super) fn dump(
+    w: &mut Writer<'_>,
+    ctx: &Context,
+    module: &Module,
+    op: &Op,
+) -> Option<fmt::Result> {
     let name = module.get_string(op.name);
     if !OPS.contains(&name) {
         return None;

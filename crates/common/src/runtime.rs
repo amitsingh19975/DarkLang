@@ -119,12 +119,24 @@ impl Runtime {
         Runtime::default()
     }
 
-    fn add(&self, name: &str, block: Block, len: usize, kind: DataKind, mutable: bool) -> Result<DataId, String> {
+    fn add(
+        &self,
+        name: &str,
+        block: Block,
+        len: usize,
+        kind: DataKind,
+        mutable: bool,
+    ) -> Result<DataId, String> {
         // the name is claimed under the map's shard lock, so two threads cannot publish the same name
         match self.names.entry(name.into()) {
             dashmap::Entry::Occupied(_) => Err(format!("`{name}` is already defined")),
             dashmap::Entry::Vacant(slot) => {
-                let id = DataId(self.data.push(Data { block, len, kind, mutable }) as u32);
+                let id = DataId(self.data.push(Data {
+                    block,
+                    len,
+                    kind,
+                    mutable,
+                }) as u32);
                 slot.insert(Symbol::Data(id));
                 Ok(id)
             }
@@ -139,14 +151,29 @@ impl Runtime {
     }
 
     /// Publishes a read-only dense array (`count` elements of `elem_size` bytes, aligned to the element).
-    pub fn add_dense(&self, name: &str, elem_size: usize, count: usize, bytes: &[u8]) -> Result<DataId, String> {
+    pub fn add_dense(
+        &self,
+        name: &str,
+        elem_size: usize,
+        count: usize,
+        bytes: &[u8],
+    ) -> Result<DataId, String> {
         if elem_size.checked_mul(count) != Some(bytes.len()) {
-            return Err(format!("dense `{name}`: {count} elements of {elem_size} bytes is not {} bytes", bytes.len()));
+            return Err(format!(
+                "dense `{name}`: {count} elements of {elem_size} bytes is not {} bytes",
+                bytes.len()
+            ));
         }
         let align = elem_size.next_power_of_two().clamp(1, 64);
         let block = Block::new(bytes.len(), align)?;
         unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), block.ptr, bytes.len()) };
-        self.add(name, block, bytes.len(), DataKind::Dense { elem_size, count }, false)
+        self.add(
+            name,
+            block,
+            bytes.len(),
+            DataKind::Dense { elem_size, count },
+            false,
+        )
     }
 
     /// Publishes zeroed, writable memory (a global). Who writes it and when is up to the program.
@@ -167,7 +194,11 @@ impl Runtime {
     /// The bytes of read-only data (writable data has no shared view).
     pub fn data_bytes(&self, id: DataId) -> Option<&[u8]> {
         let d = self.datum(id)?;
-        if d.mutable { None } else { Some(unsafe { std::slice::from_raw_parts(d.block.ptr, d.len) }) }
+        if d.mutable {
+            None
+        } else {
+            Some(unsafe { std::slice::from_raw_parts(d.block.ptr, d.len) })
+        }
     }
 
     pub fn data_kind(&self, id: DataId) -> Option<DataKind> {
@@ -182,7 +213,13 @@ impl Runtime {
                 Symbol::Data(_) => Err(format!("`{name}` is data, not a function")),
             },
             dashmap::Entry::Vacant(slot) => {
-                let func = Func { entry: AtomicUsize::new(0), tier: AtomicU8::new(Tier::Declared as u8), calls: AtomicU32::new(0), fallback: AtomicUsize::new(0), reverts: AtomicU32::new(0) };
+                let func = Func {
+                    entry: AtomicUsize::new(0),
+                    tier: AtomicU8::new(Tier::Declared as u8),
+                    calls: AtomicU32::new(0),
+                    fallback: AtomicUsize::new(0),
+                    reverts: AtomicU32::new(0),
+                };
                 let id = FuncId(self.funcs.push((name.into(), func)) as u32);
                 slot.insert(Symbol::Func(id));
                 Ok(id)
@@ -226,7 +263,10 @@ impl Runtime {
     /// Callers that already loaded the old entry finish on it; later calls take the new one.
     pub fn patch_entry(&self, id: FuncId, expected: usize, native: usize) -> bool {
         let f = self.func(id);
-        let swapped = f.entry.compare_exchange(expected, native, Ordering::AcqRel, Ordering::Acquire).is_ok();
+        let swapped = f
+            .entry
+            .compare_exchange(expected, native, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok();
         if swapped {
             f.tier.store(Tier::Native as u8, Ordering::Release);
         }
@@ -290,11 +330,17 @@ impl Runtime {
                         out.push(Export { name, address });
                     }
                 }
-                Symbol::Func(f) => out.push(Export { name: format!("{name}{ENTRY_SUFFIX}"), address: self.entry_cell(f) }),
+                Symbol::Func(f) => out.push(Export {
+                    name: format!("{name}{ENTRY_SUFFIX}"),
+                    address: self.entry_cell(f),
+                }),
             }
         }
         for e in self.extra.iter() {
-            out.push(Export { name: e.key().to_string(), address: *e.value() });
+            out.push(Export {
+                name: e.key().to_string(),
+                address: *e.value(),
+            });
         }
         out.sort_by(|a, b| a.name.cmp(&b.name));
         out
@@ -324,7 +370,13 @@ mod tests {
         let rt = Runtime::new();
         assert!(rt.add_dense("bad", 4, 3, &[0; 11]).is_err());
         let id = rt.add_dense("ok", 8, 2, &[7; 16]).unwrap();
-        assert_eq!(rt.data_kind(id), Some(DataKind::Dense { elem_size: 8, count: 2 }));
+        assert_eq!(
+            rt.data_kind(id),
+            Some(DataKind::Dense {
+                elem_size: 8,
+                count: 2
+            })
+        );
         assert_eq!(rt.data_address(id).unwrap() % 8, 0);
     }
 

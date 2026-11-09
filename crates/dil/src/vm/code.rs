@@ -75,23 +75,93 @@ type Moves = SmallVec<[(usize, usize); 4]>;
 /// The ops that dominate loops, with their operands already resolved to slots: scalar integers of up to 64 bits, constants, compares, branches and
 /// returns. They do what the dialect would do and skip its generality (operand vectors, type queries, attribute lookups).
 pub enum Fast {
-    Const { dst: usize, value: Value },
-    Bin { op: Bin, a: usize, b: usize, dst: usize, bits: u32 },
-    Cmp { pred: Pred, a: usize, b: usize, dst: usize, bits: u32 },
-    Br { to: usize, moves: Moves },
-    CondBr { cond: usize, then: (usize, Moves), otherwise: (usize, Moves) },
-    Ret { src: Option<usize> },
+    Const {
+        dst: usize,
+        value: Value,
+    },
+    Bin {
+        op: Bin,
+        a: usize,
+        b: usize,
+        dst: usize,
+        bits: u32,
+    },
+    Cmp {
+        pred: Pred,
+        a: usize,
+        b: usize,
+        dst: usize,
+        bits: u32,
+    },
+    Br {
+        to: usize,
+        moves: Moves,
+    },
+    CondBr {
+        cond: usize,
+        then: (usize, Moves),
+        otherwise: (usize, Moves),
+    },
+    Ret {
+        src: Option<usize>,
+    },
     /// A call of an IR function by name; the callee is looked up the first time and kept.
-    Call { callee: std::sync::Arc<str>, args: Vec<usize>, cache: std::sync::Arc<std::sync::OnceLock<std::sync::Arc<super::Callable>>> },
-    Load { addr: usize, dst: usize, mem: Mem },
-    Store { value: usize, addr: usize, mem: Mem },
-    Offset { base: usize, count: usize, step: i64, dst: usize },
-    Float { op: FBin, a: usize, b: usize, dst: usize, single: bool },
+    Call {
+        callee: std::sync::Arc<str>,
+        args: Vec<usize>,
+        cache: std::sync::Arc<std::sync::OnceLock<std::sync::Arc<super::Callable>>>,
+    },
+    Load {
+        addr: usize,
+        dst: usize,
+        mem: Mem,
+    },
+    Store {
+        value: usize,
+        addr: usize,
+        mem: Mem,
+    },
+    Offset {
+        base: usize,
+        count: usize,
+        step: i64,
+        dst: usize,
+    },
+    Float {
+        op: FBin,
+        a: usize,
+        b: usize,
+        dst: usize,
+        single: bool,
+    },
     /// `index_cast`, `extsi` (`signed`), `extui` and `trunci`: the value in `from` bits, made `to` bits wide.
-    Cast { signed: bool, src: usize, dst: usize, from: u32, to: u32 },
-    Select { cond: usize, a: usize, b: usize, dst: usize },
-    Shift { op: Sh, a: usize, b: usize, dst: usize, bits: u32 },
-    Div { op: Dv, a: usize, b: usize, dst: usize, bits: u32 },
+    Cast {
+        signed: bool,
+        src: usize,
+        dst: usize,
+        from: u32,
+        to: u32,
+    },
+    Select {
+        cond: usize,
+        a: usize,
+        b: usize,
+        dst: usize,
+    },
+    Shift {
+        op: Sh,
+        a: usize,
+        b: usize,
+        dst: usize,
+        bits: u32,
+    },
+    Div {
+        op: Dv,
+        a: usize,
+        b: usize,
+        dst: usize,
+        bits: u32,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -127,8 +197,16 @@ impl Fast {
                 regs[*dst] = value.clone();
                 Some(Step::Next)
             }
-            Fast::Bin { op, a, b, dst, bits } => {
-                let (Value::Int(x), Value::Int(y)) = (&regs[*a], &regs[*b]) else { return None };
+            Fast::Bin {
+                op,
+                a,
+                b,
+                dst,
+                bits,
+            } => {
+                let (Value::Int(x), Value::Int(y)) = (&regs[*a], &regs[*b]) else {
+                    return None;
+                };
                 let (x, y) = (*x as u64 & mask(*bits), *y as u64 & mask(*bits));
                 let r = match op {
                     Bin::Add => x.wrapping_add(y),
@@ -141,8 +219,16 @@ impl Fast {
                 regs[*dst] = Value::Int(r as i64);
                 Some(Step::Next)
             }
-            Fast::Cmp { pred, a, b, dst, bits } => {
-                let (Value::Int(x), Value::Int(y)) = (&regs[*a], &regs[*b]) else { return None };
+            Fast::Cmp {
+                pred,
+                a,
+                b,
+                dst,
+                bits,
+            } => {
+                let (Value::Int(x), Value::Int(y)) = (&regs[*a], &regs[*b]) else {
+                    return None;
+                };
                 let (ux, uy) = (*x as u64 & mask(*bits), *y as u64 & mask(*bits));
                 let (sx, sy) = (sext(*x, *bits), sext(*y, *bits));
                 let r = match pred {
@@ -164,8 +250,14 @@ impl Fast {
                 shuffle(regs, moves);
                 Some(Step::Jump(*to))
             }
-            Fast::CondBr { cond, then, otherwise } => {
-                let Value::Int(c) = &regs[*cond] else { return None };
+            Fast::CondBr {
+                cond,
+                then,
+                otherwise,
+            } => {
+                let Value::Int(c) = &regs[*cond] else {
+                    return None;
+                };
                 let (to, moves) = if *c != 0 { then } else { otherwise };
                 shuffle(regs, moves);
                 Some(Step::Jump(*to))
@@ -177,7 +269,9 @@ impl Fast {
                 if super::heap::active() {
                     return None;
                 }
-                let Value::Int(at) = &regs[*addr] else { return None };
+                let Value::Int(at) = &regs[*addr] else {
+                    return None;
+                };
                 let at = *at as u64 as usize;
                 // SAFETY: the program's pointer, as in the dialect's `ptr.load`
                 let v = unsafe {
@@ -198,7 +292,9 @@ impl Fast {
                 if super::heap::active() {
                     return None;
                 }
-                let Value::Int(at) = &regs[*addr] else { return None };
+                let Value::Int(at) = &regs[*addr] else {
+                    return None;
+                };
                 let at = *at as u64 as usize;
                 // SAFETY: as for the load
                 unsafe {
@@ -214,24 +310,57 @@ impl Fast {
                 }
                 Some(Step::Next)
             }
-            Fast::Offset { base, count, step, dst } => {
-                let (Value::Int(b), Value::Int(c)) = (&regs[*base], &regs[*count]) else { return None };
+            Fast::Offset {
+                base,
+                count,
+                step,
+                dst,
+            } => {
+                let (Value::Int(b), Value::Int(c)) = (&regs[*base], &regs[*count]) else {
+                    return None;
+                };
                 regs[*dst] = Value::Int(b.wrapping_add(c.wrapping_mul(*step)));
                 Some(Step::Next)
             }
-            Fast::Cast { signed, src, dst, from, to } => {
-                let Value::Int(x) = &regs[*src] else { return None };
-                let wide = if *signed { sext(*x, *from) as u64 } else { *x as u64 & mask(*from) };
+            Fast::Cast {
+                signed,
+                src,
+                dst,
+                from,
+                to,
+            } => {
+                let Value::Int(x) = &regs[*src] else {
+                    return None;
+                };
+                let wide = if *signed {
+                    sext(*x, *from) as u64
+                } else {
+                    *x as u64 & mask(*from)
+                };
                 regs[*dst] = Value::Int((wide & mask(*to)) as i64);
                 Some(Step::Next)
             }
             Fast::Select { cond, a, b, dst } => {
-                let Value::Int(c) = &regs[*cond] else { return None };
-                regs[*dst] = if *c & 1 != 0 { regs[*a].clone() } else { regs[*b].clone() };
+                let Value::Int(c) = &regs[*cond] else {
+                    return None;
+                };
+                regs[*dst] = if *c & 1 != 0 {
+                    regs[*a].clone()
+                } else {
+                    regs[*b].clone()
+                };
                 Some(Step::Next)
             }
-            Fast::Shift { op, a, b, dst, bits } => {
-                let (Value::Int(x), Value::Int(y)) = (&regs[*a], &regs[*b]) else { return None };
+            Fast::Shift {
+                op,
+                a,
+                b,
+                dst,
+                bits,
+            } => {
+                let (Value::Int(x), Value::Int(y)) = (&regs[*a], &regs[*b]) else {
+                    return None;
+                };
                 let by = *y as u64 & mask(*bits);
                 // (a shift by the width or more is the dialect's to report)
                 if by >= u64::from(*bits) {
@@ -246,8 +375,16 @@ impl Fast {
                 regs[*dst] = Value::Int(r as i64);
                 Some(Step::Next)
             }
-            Fast::Div { op, a, b, dst, bits } => {
-                let (Value::Int(x), Value::Int(y)) = (&regs[*a], &regs[*b]) else { return None };
+            Fast::Div {
+                op,
+                a,
+                b,
+                dst,
+                bits,
+            } => {
+                let (Value::Int(x), Value::Int(y)) = (&regs[*a], &regs[*b]) else {
+                    return None;
+                };
                 let (ux, uy) = (*x as u64 & mask(*bits), *y as u64 & mask(*bits));
                 // (a division by zero, and the one signed division that does not fit, are the dialect's to report)
                 if uy == 0 {
@@ -261,14 +398,26 @@ impl Fast {
                         if sy == -1 && sx == sext(1i64 << (*bits - 1), *bits) {
                             return None;
                         }
-                        (if matches!(op, Dv::SDiv) { sx / sy } else { sx % sy }) as u64
+                        (if matches!(op, Dv::SDiv) {
+                            sx / sy
+                        } else {
+                            sx % sy
+                        }) as u64
                     }
                 } & mask(*bits);
                 regs[*dst] = Value::Int(r as i64);
                 Some(Step::Next)
             }
-            Fast::Float { op, a, b, dst, single } => {
-                let (Value::Float(x), Value::Float(y)) = (&regs[*a], &regs[*b]) else { return None };
+            Fast::Float {
+                op,
+                a,
+                b,
+                dst,
+                single,
+            } => {
+                let (Value::Float(x), Value::Float(y)) = (&regs[*a], &regs[*b]) else {
+                    return None;
+                };
                 let r = match op {
                     FBin::Add => x + y,
                     FBin::Sub => x - y,
@@ -291,7 +440,9 @@ fn shuffle(regs: &mut [Value], moves: &Moves) {
     }
     // in order, when no write is read by a move after it (the usual loop: `%i+1` and an accumulator): no copies are held
     let moves_slice = moves.as_slice();
-    if (0..moves_slice.len()).all(|i| (i + 1..moves_slice.len()).all(|j| moves_slice[j].0 != moves_slice[i].1)) {
+    if (0..moves_slice.len())
+        .all(|i| (i + 1..moves_slice.len()).all(|j| moves_slice[j].0 != moves_slice[i].1))
+    {
         for (from, to) in moves_slice {
             if from != to {
                 regs[*to] = regs[*from].clone();
@@ -323,12 +474,18 @@ pub struct FuncCode {
     block_base: u32,
     block_index: Vec<u32>,
     /// The plans for continuing the function in native code from a loop header (`osr`), made when a loop gets hot.
-    osr: std::sync::Mutex<std::collections::HashMap<usize, Option<std::sync::Arc<super::osr::Plan>>>>,
+    osr: std::sync::Mutex<
+        std::collections::HashMap<usize, Option<std::sync::Arc<super::osr::Plan>>>,
+    >,
 }
 
 impl FuncCode {
     pub fn build(ctx: &Context, module: &Module, func: OpId) -> Result<FuncCode, String> {
-        let region = *module.op(func).regions.first().ok_or("a function with no body")?;
+        let region = *module
+            .op(func)
+            .regions
+            .first()
+            .ok_or("a function with no body")?;
         let blocks = module.region(region).blocks.clone();
         if blocks.is_empty() {
             return Err("a function with no body".into());
@@ -341,7 +498,11 @@ impl FuncCode {
             high = high.max(v.index());
             ids.push(v);
         };
-        fn walk(module: &Module, region: crate::parser::ir::ids::RegionId, note: &mut impl FnMut(ValueId)) {
+        fn walk(
+            module: &Module,
+            region: crate::parser::ir::ids::RegionId,
+            note: &mut impl FnMut(ValueId),
+        ) {
             for &block in &module.region(region).blocks {
                 module.block(block).args.iter().for_each(|&a| note(a));
                 for op in module.block_ops(block) {
@@ -353,7 +514,11 @@ impl FuncCode {
             }
         }
         walk(module, region, &mut note);
-        let (value_base, slots) = if low == u32::MAX { (0, 0) } else { (low, (high - low + 1) as usize) };
+        let (value_base, slots) = if low == u32::MAX {
+            (0, 0)
+        } else {
+            (low, (high - low + 1) as usize)
+        };
 
         let block_base = blocks.iter().map(|b| b.index()).min().expect("not empty");
         let block_top = blocks.iter().map(|b| b.index()).max().expect("not empty");
@@ -361,7 +526,12 @@ impl FuncCode {
         let mut out = Vec::with_capacity(blocks.len());
         for (i, &block) in blocks.iter().enumerate() {
             block_index[(block.index() - block_base) as usize] = i as u32;
-            let args = module.block(block).args.iter().map(|a| (a.index() - value_base) as usize).collect();
+            let args = module
+                .block(block)
+                .args
+                .iter()
+                .map(|a| (a.index() - value_base) as usize)
+                .collect();
             let instrs = module
                 .block_ops(block)
                 .map(|op| Instr {
@@ -371,13 +541,33 @@ impl FuncCode {
                     fast: None,
                 })
                 .collect();
-            out.push(BlockCode { id: block, args, instrs });
+            out.push(BlockCode {
+                id: block,
+                args,
+                instrs,
+            });
         }
-        let defined = ids.iter().map(|&v| (v, (v.index() - value_base) as usize)).collect();
-        let mut code = FuncCode { blocks: out, slots, defined, value_base, block_base, block_index, osr: Default::default() };
+        let defined = ids
+            .iter()
+            .map(|&v| (v, (v.index() - value_base) as usize))
+            .collect();
+        let mut code = FuncCode {
+            blocks: out,
+            slots,
+            defined,
+            value_base,
+            block_base,
+            block_index,
+            osr: Default::default(),
+        };
         for b in 0..code.blocks.len() {
             for i in 0..code.blocks[b].instrs.len() {
-                let fast = code.fast_of(ctx, module, code.blocks[b].instrs[i].op, &code.blocks[b].instrs[i].name);
+                let fast = code.fast_of(
+                    ctx,
+                    module,
+                    code.blocks[b].instrs[i].op,
+                    &code.blocks[b].instrs[i].name,
+                );
                 code.blocks[b].instrs[i].fast = fast;
             }
         }
@@ -387,7 +577,10 @@ impl FuncCode {
     fn fast_of(&self, ctx: &Context, module: &Module, op: OpId, name: &str) -> Option<Fast> {
         let data = module.op(op);
         let slot = |v: ValueId| self.slot(v);
-        let bits_of = |v: ValueId| num::int_bits(ctx, module.value(v).ty, module.target.pointer_width()).filter(|b| (1..=64).contains(b));
+        let bits_of = |v: ValueId| {
+            num::int_bits(ctx, module.value(v).ty, module.target.pointer_width())
+                .filter(|b| (1..=64).contains(b))
+        };
         let moves = |succ: usize| -> Option<(usize, Moves)> {
             let s = data.successors.get(succ)?;
             let to = self.block(s.block)?;
@@ -395,7 +588,12 @@ impl FuncCode {
             if params.len() != s.args.len() {
                 return None;
             }
-            let moves = s.args.iter().zip(params).map(|(u, &dst)| Some((slot(u.value)?, dst))).collect::<Option<Moves>>()?;
+            let moves = s
+                .args
+                .iter()
+                .zip(params)
+                .map(|(u, &dst)| Some((slot(u.value)?, dst)))
+                .collect::<Option<Moves>>()?;
             Some((to, moves))
         };
         match name {
@@ -404,10 +602,16 @@ impl FuncCode {
                 let bits = bits_of(result)?;
                 let n = attr_integer(ctx, module, op, "value")?;
                 num::fits(&n, bits).then_some(())?;
-                Some(Fast::Const { dst: slot(result)?, value: num::from_integer(n, bits) })
+                Some(Fast::Const {
+                    dst: slot(result)?,
+                    value: num::from_integer(n, bits),
+                })
             }
-            "arith.addi" | "arith.subi" | "arith.muli" | "arith.andi" | "arith.ori" | "arith.xori" => {
-                let (&(result, _), [a, b]) = (data.results.first()?, &data.operands[..]) else { return None };
+            "arith.addi" | "arith.subi" | "arith.muli" | "arith.andi" | "arith.ori"
+            | "arith.xori" => {
+                let (&(result, _), [a, b]) = (data.results.first()?, &data.operands[..]) else {
+                    return None;
+                };
                 let op = match name {
                     "arith.addi" => Bin::Add,
                     "arith.subi" => Bin::Sub,
@@ -416,53 +620,123 @@ impl FuncCode {
                     "arith.ori" => Bin::Or,
                     _ => Bin::Xor,
                 };
-                Some(Fast::Bin { op, a: slot(a.value)?, b: slot(b.value)?, dst: slot(result)?, bits: bits_of(result)? })
+                Some(Fast::Bin {
+                    op,
+                    a: slot(a.value)?,
+                    b: slot(b.value)?,
+                    dst: slot(result)?,
+                    bits: bits_of(result)?,
+                })
             }
             "arith.index_cast" | "arith.extsi" | "arith.extui" | "arith.trunci" => {
-                let (&(result, _), [a]) = (data.results.first()?, &data.operands[..]) else { return None };
-                Some(Fast::Cast { signed: name != "arith.extui" && name != "arith.trunci", src: slot(a.value)?, dst: slot(result)?, from: bits_of(a.value)?, to: bits_of(result)? })
+                let (&(result, _), [a]) = (data.results.first()?, &data.operands[..]) else {
+                    return None;
+                };
+                Some(Fast::Cast {
+                    signed: name != "arith.extui" && name != "arith.trunci",
+                    src: slot(a.value)?,
+                    dst: slot(result)?,
+                    from: bits_of(a.value)?,
+                    to: bits_of(result)?,
+                })
             }
             "arith.select" => {
-                let (&(result, _), [c, a, b]) = (data.results.first()?, &data.operands[..]) else { return None };
+                let (&(result, _), [c, a, b]) = (data.results.first()?, &data.operands[..]) else {
+                    return None;
+                };
                 bits_of(c.value).filter(|&b| b == 1)?;
-                Some(Fast::Select { cond: slot(c.value)?, a: slot(a.value)?, b: slot(b.value)?, dst: slot(result)? })
+                Some(Fast::Select {
+                    cond: slot(c.value)?,
+                    a: slot(a.value)?,
+                    b: slot(b.value)?,
+                    dst: slot(result)?,
+                })
             }
             "arith.shli" | "arith.shrui" | "arith.shrsi" => {
-                let (&(result, _), [a, b]) = (data.results.first()?, &data.operands[..]) else { return None };
+                let (&(result, _), [a, b]) = (data.results.first()?, &data.operands[..]) else {
+                    return None;
+                };
                 let op = match name {
                     "arith.shli" => Sh::Left,
                     "arith.shrui" => Sh::RightLogical,
                     _ => Sh::RightArith,
                 };
-                Some(Fast::Shift { op, a: slot(a.value)?, b: slot(b.value)?, dst: slot(result)?, bits: bits_of(result)? })
+                Some(Fast::Shift {
+                    op,
+                    a: slot(a.value)?,
+                    b: slot(b.value)?,
+                    dst: slot(result)?,
+                    bits: bits_of(result)?,
+                })
             }
             "arith.divsi" | "arith.divui" | "arith.remsi" | "arith.remui" => {
-                let (&(result, _), [a, b]) = (data.results.first()?, &data.operands[..]) else { return None };
+                let (&(result, _), [a, b]) = (data.results.first()?, &data.operands[..]) else {
+                    return None;
+                };
                 let op = match name {
                     "arith.divsi" => Dv::SDiv,
                     "arith.divui" => Dv::UDiv,
                     "arith.remsi" => Dv::SRem,
                     _ => Dv::URem,
                 };
-                Some(Fast::Div { op, a: slot(a.value)?, b: slot(b.value)?, dst: slot(result)?, bits: bits_of(result)? })
+                Some(Fast::Div {
+                    op,
+                    a: slot(a.value)?,
+                    b: slot(b.value)?,
+                    dst: slot(result)?,
+                    bits: bits_of(result)?,
+                })
             }
             "arith.cmpi" => {
-                let (&(result, _), [a, b]) = (data.results.first()?, &data.operands[..]) else { return None };
-                const NAMES: [(&str, Pred); 10] = [("eq", Pred::Eq), ("ne", Pred::Ne), ("slt", Pred::Slt), ("sle", Pred::Sle), ("sgt", Pred::Sgt), ("sge", Pred::Sge), ("ult", Pred::Ult), ("ule", Pred::Ule), ("ugt", Pred::Ugt), ("uge", Pred::Uge)];
+                let (&(result, _), [a, b]) = (data.results.first()?, &data.operands[..]) else {
+                    return None;
+                };
+                const NAMES: [(&str, Pred); 10] = [
+                    ("eq", Pred::Eq),
+                    ("ne", Pred::Ne),
+                    ("slt", Pred::Slt),
+                    ("sle", Pred::Sle),
+                    ("sgt", Pred::Sgt),
+                    ("sge", Pred::Sge),
+                    ("ult", Pred::Ult),
+                    ("ule", Pred::Ule),
+                    ("ugt", Pred::Ugt),
+                    ("uge", Pred::Uge),
+                ];
                 let pred = match attr_of(ctx, module, op, "predicate")? {
-                    AttrValue::Id(id, _) => NAMES.iter().find(|(n, _)| *n == module.get_ident(*id))?.1,
-                    AttrValue::Str(id, _) => NAMES.iter().find(|(n, _)| *n == module.get_string(*id))?.1,
+                    AttrValue::Id(id, _) => {
+                        NAMES.iter().find(|(n, _)| *n == module.get_ident(*id))?.1
+                    }
+                    AttrValue::Str(id, _) => {
+                        NAMES.iter().find(|(n, _)| *n == module.get_string(*id))?.1
+                    }
                     other => NAMES.get(int_of(module, ctx, other)? as usize)?.1,
                 };
-                Some(Fast::Cmp { pred, a: slot(a.value)?, b: slot(b.value)?, dst: slot(result)?, bits: bits_of(a.value)? })
+                Some(Fast::Cmp {
+                    pred,
+                    a: slot(a.value)?,
+                    b: slot(b.value)?,
+                    dst: slot(result)?,
+                    bits: bits_of(a.value)?,
+                })
             }
             "ptr.load" | "ptr.store" => {
                 let (ty, addr, value) = if name == "ptr.load" {
-                    (module.value(data.results.first()?.0).ty, slot(data.operands.first()?.value)?, slot(data.results.first()?.0)?)
+                    (
+                        module.value(data.results.first()?.0).ty,
+                        slot(data.operands.first()?.value)?,
+                        slot(data.results.first()?.0)?,
+                    )
                 } else {
-                    (module.value(data.operands.first()?.value).ty, slot(data.operands.get(1)?.value)?, slot(data.operands.first()?.value)?)
+                    (
+                        module.value(data.operands.first()?.value).ty,
+                        slot(data.operands.get(1)?.value)?,
+                        slot(data.operands.first()?.value)?,
+                    )
                 };
-                let mem = if let Some(bits) = num::int_bits(ctx, ty, module.target.pointer_width()).filter(|b| matches!(b, 8 | 16 | 32 | 64)) {
+                let mem = if let Some(bits) = num::int_bits(ctx, ty, module.target.pointer_width())
+                    .filter(|b| matches!(b, 8 | 16 | 32 | 64))
+                {
                     Mem::Int((bits / 8) as u8)
                 } else {
                     match num::float_kind(ctx, ty)? {
@@ -471,16 +745,35 @@ impl FuncCode {
                         _ => return None,
                     }
                 };
-                Some(if name == "ptr.load" { Fast::Load { addr, dst: value, mem } } else { Fast::Store { value, addr, mem } })
+                Some(if name == "ptr.load" {
+                    Fast::Load {
+                        addr,
+                        dst: value,
+                        mem,
+                    }
+                } else {
+                    Fast::Store { value, addr, mem }
+                })
             }
             "ptr.offset" => {
-                let AttrValue::Type(elem, _) = attr_of(ctx, module, op, "elem")? else { return None };
+                let AttrValue::Type(elem, _) = attr_of(ctx, module, op, "elem")? else {
+                    return None;
+                };
                 let step = super::memory::size_of(module, ctx, *elem).ok()? as i64;
-                let [base, count] = &data.operands[..] else { return None };
-                Some(Fast::Offset { base: slot(base.value)?, count: slot(count.value)?, step, dst: slot(data.results.first()?.0)? })
+                let [base, count] = &data.operands[..] else {
+                    return None;
+                };
+                Some(Fast::Offset {
+                    base: slot(base.value)?,
+                    count: slot(count.value)?,
+                    step,
+                    dst: slot(data.results.first()?.0)?,
+                })
             }
             "arith.addf" | "arith.subf" | "arith.mulf" | "arith.divf" => {
-                let (&(result, _), [a, b]) = (data.results.first()?, &data.operands[..]) else { return None };
+                let (&(result, _), [a, b]) = (data.results.first()?, &data.operands[..]) else {
+                    return None;
+                };
                 let single = match num::float_kind(ctx, module.value(result).ty)? {
                     FloatKind::F32 => true,
                     FloatKind::F64 => false,
@@ -492,7 +785,13 @@ impl FuncCode {
                     "arith.mulf" => FBin::Mul,
                     _ => FBin::Div,
                 };
-                Some(Fast::Float { op, a: slot(a.value)?, b: slot(b.value)?, dst: slot(result)?, single })
+                Some(Fast::Float {
+                    op,
+                    a: slot(a.value)?,
+                    b: slot(b.value)?,
+                    dst: slot(result)?,
+                    single,
+                })
             }
             "func.call" => {
                 let callee = match attr_of(ctx, module, op, "callee")? {
@@ -501,17 +800,31 @@ impl FuncCode {
                     AttrValue::SymbolRef(path, _) => module.get_ident(*path.last()?).to_owned(),
                     _ => return None,
                 };
-                let args = data.operands.iter().map(|u| slot(u.value)).collect::<Option<Vec<_>>>()?;
-                Some(Fast::Call { callee: callee.into(), args, cache: Default::default() })
+                let args = data
+                    .operands
+                    .iter()
+                    .map(|u| slot(u.value))
+                    .collect::<Option<Vec<_>>>()?;
+                Some(Fast::Call {
+                    callee: callee.into(),
+                    args,
+                    cache: Default::default(),
+                })
             }
             "cf.br" => {
                 let (to, moves) = moves(0)?;
                 Some(Fast::Br { to, moves })
             }
-            "cf.cond_br" => Some(Fast::CondBr { cond: slot(data.operands.first()?.value)?, then: moves(0)?, otherwise: moves(1)? }),
+            "cf.cond_br" => Some(Fast::CondBr {
+                cond: slot(data.operands.first()?.value)?,
+                then: moves(0)?,
+                otherwise: moves(1)?,
+            }),
             "func.return" => match &data.operands[..] {
                 [] => Some(Fast::Ret { src: None }),
-                [v] => Some(Fast::Ret { src: Some(slot(v.value)?) }),
+                [v] => Some(Fast::Ret {
+                    src: Some(slot(v.value)?),
+                }),
                 _ => None,
             },
             _ => None,
@@ -534,9 +847,17 @@ impl FuncCode {
     }
 
     /// The plan for native code that continues the function from block number `header`, made once.
-    pub fn osr_plan(&self, module: &Module, func: OpId, header: usize) -> Option<std::sync::Arc<super::osr::Plan>> {
+    pub fn osr_plan(
+        &self,
+        module: &Module,
+        func: OpId,
+        header: usize,
+    ) -> Option<std::sync::Arc<super::osr::Plan>> {
         let mut plans = self.osr.lock().expect("not poisoned");
-        plans.entry(header).or_insert_with(|| super::osr::plan(module, func, header).map(std::sync::Arc::new)).clone()
+        plans
+            .entry(header)
+            .or_insert_with(|| super::osr::plan(module, func, header).map(std::sync::Arc::new))
+            .clone()
     }
 
     pub fn value_base(&self) -> u32 {
@@ -547,7 +868,10 @@ impl FuncCode {
 fn attr_of<'a>(ctx: &'a Context, module: &Module, op: OpId, key: &str) -> Option<&'a AttrValue> {
     let key = module.attr_key(key);
     match ctx.get_attr(module.op(op).attrs)? {
-        AttrValue::Dict(items, _) => items.iter().find(|(k, _)| *k == key).and_then(|(_, v)| ctx.get_attr(*v)),
+        AttrValue::Dict(items, _) => items
+            .iter()
+            .find(|(k, _)| *k == key)
+            .and_then(|(_, v)| ctx.get_attr(*v)),
         _ => None,
     }
 }

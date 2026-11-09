@@ -22,11 +22,7 @@ use crate::{
     lexer::tokens::IrTokenKind::*,
     parser::{
         convert::dialect::{ConvertResult, OpConv},
-        cst::{
-            dialect::CstParserResult,
-            node::NodeKind,
-            parser::Parser,
-        },
+        cst::{dialect::CstParserResult, node::NodeKind, parser::Parser},
         dialects::shaped::op_uses,
         ir::{
             attr::AttrValue,
@@ -86,10 +82,20 @@ pub(super) fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> ConvertResult {
     let index = cx.intern_type(Type::Index);
     match name {
         "struct.unpack" => {
-            let Some(ty) = cx.colon_type() else { return ConvertResult::Success };
-            let Some(Type::Aggregate { kind: crate::parser::ir::types::AggKind::Struct, fields, .. }) = cx.type_of(ty) else {
+            let Some(ty) = cx.colon_type() else {
+                return ConvertResult::Success;
+            };
+            let Some(Type::Aggregate {
+                kind: crate::parser::ir::types::AggKind::Struct,
+                fields,
+                ..
+            }) = cx.type_of(ty)
+            else {
                 let (at, found) = (cx.at(), cx.type_string(ty));
-                cx.error(at, TypeMismatch::diag("the operand", name, &found, "a struct type"));
+                cx.error(
+                    at,
+                    TypeMismatch::diag("the operand", name, &found, "a struct type"),
+                );
                 cx.results(&[TypeId::POISON]);
                 return ConvertResult::Success;
             };
@@ -105,7 +111,9 @@ pub(super) fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> ConvertResult {
             cx.results(&[index]);
         }
         "layout.size_of" | "layout.align_of" | "layout.offset_of" => {
-            let Some(ty) = cx.colon_type() else { return ConvertResult::Success };
+            let Some(ty) = cx.colon_type() else {
+                return ConvertResult::Success;
+            };
             let attr = cx.type_attr(ty);
             cx.set_attr("type", attr);
             if name == "layout.offset_of" {
@@ -141,7 +149,12 @@ fn attr<'c>(ctx: &'c Context, module: &Module, op: &Op, key: &str) -> Option<&'c
     }
 }
 
-pub(super) fn dump(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) -> Option<fmt::Result> {
+pub(super) fn dump(
+    w: &mut Writer<'_>,
+    ctx: &Context,
+    module: &Module,
+    op: &Op,
+) -> Option<fmt::Result> {
     let name = module.get_string(op.name);
     let n = op.operands.len();
     let operand_ty = |i: usize| module.value(op.operands[i].value).ty;
@@ -158,7 +171,9 @@ pub(super) fn dump(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) 
             w.write_extra_attrs(ctx, module, op.attrs, &[], " ")
         })(),
         "layout.size_of" | "layout.align_of" if n == 0 => {
-            let AttrValue::Type(ty, _) = attr(ctx, module, op, "type")? else { return None };
+            let AttrValue::Type(ty, _) = attr(ctx, module, op, "type")? else {
+                return None;
+            };
             (|| {
                 write!(w, "{name}")?;
                 w.write_extra_attrs(ctx, module, op.attrs, &["type"], " ")?;
@@ -167,8 +182,12 @@ pub(super) fn dump(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) 
             })()
         }
         "layout.offset_of" if n == 0 => {
-            let AttrValue::Type(ty, _) = attr(ctx, module, op, "type")? else { return None };
-            let AttrValue::Str(field, _) = attr(ctx, module, op, "field")? else { return None };
+            let AttrValue::Type(ty, _) = attr(ctx, module, op, "type")? else {
+                return None;
+            };
+            let AttrValue::Str(field, _) = attr(ctx, module, op, "field")? else {
+                return None;
+            };
             (|| {
                 write!(w, "layout.offset_of ")?;
                 w.write_name(module.get_string(*field))?;
@@ -189,52 +208,115 @@ pub(crate) fn add_layout_patterns(patterns: &mut crate::parser::rewrite::Pattern
         rewrite::OpSpec,
     };
     // the size in bytes of cache level `{level = N}` of the target (0 when it has no such level)
-    patterns.on("layout.cache_size").named("fold-cache-size").run(|rw, op| {
-        let level = rw.m().int_attr(op, "level").and_then(|n| n.to_u64())?;
-        let size = rw.module().target.cache_levels().iter().find(|l| u64::from(l.level) == level).map_or(0, |l| l.size) as i128;
-        let index = rw.ctx().intern_type(Type::Index);
-        let id = rw.module().intern_int(size);
-        let inner = rw.ctx().intern_attr(AttrValue::Int(id, TokenSpanIndex::INVALID));
-        let typed = rw.ctx().intern_attr(AttrValue::Typed { value: inner, ty: index, span: TokenSpanIndex::INVALID });
-        let made = rw.create_before(op, OpSpec::new("arith.constant").result(index).attr("value", typed));
-        let c = rw.results(made)[0];
-        rw.replace(op, &[c])
-    });
+    patterns
+        .on("layout.cache_size")
+        .named("fold-cache-size")
+        .run(|rw, op| {
+            let level = rw.m().int_attr(op, "level").and_then(|n| n.to_u64())?;
+            let size = rw
+                .module()
+                .target
+                .cache_levels()
+                .iter()
+                .find(|l| u64::from(l.level) == level)
+                .map_or(0, |l| l.size) as i128;
+            let index = rw.ctx().intern_type(Type::Index);
+            let id = rw.module().intern_int(size);
+            let inner = rw
+                .ctx()
+                .intern_attr(AttrValue::Int(id, TokenSpanIndex::INVALID));
+            let typed = rw.ctx().intern_attr(AttrValue::Typed {
+                value: inner,
+                ty: index,
+                span: TokenSpanIndex::INVALID,
+            });
+            let made = rw.create_before(
+                op,
+                OpSpec::new("arith.constant")
+                    .result(index)
+                    .attr("value", typed),
+            );
+            let c = rw.results(made)[0];
+            rw.replace(op, &[c])
+        });
     // the target's cache line, and how far apart threads should keep their data
     for (op_name, padded) in [("layout.cache_line", false), ("layout.cache_pad", true)] {
-        patterns.on(op_name).named("fold-cache-line").run(move |rw, op| {
-            let target = &rw.module().target;
-            let value = if padded { target.false_sharing_bytes() } else { target.cache_line_bytes() } as i128;
-            let index = rw.ctx().intern_type(Type::Index);
-            let id = rw.module().intern_int(value);
-            let inner = rw.ctx().intern_attr(AttrValue::Int(id, TokenSpanIndex::INVALID));
-            let typed = rw.ctx().intern_attr(AttrValue::Typed { value: inner, ty: index, span: TokenSpanIndex::INVALID });
-            let made = rw.create_before(op, OpSpec::new("arith.constant").result(index).attr("value", typed));
-            let c = rw.results(made)[0];
-            rw.replace(op, &[c])
-        });
+        patterns
+            .on(op_name)
+            .named("fold-cache-line")
+            .run(move |rw, op| {
+                let target = &rw.module().target;
+                let value = if padded {
+                    target.false_sharing_bytes()
+                } else {
+                    target.cache_line_bytes()
+                } as i128;
+                let index = rw.ctx().intern_type(Type::Index);
+                let id = rw.module().intern_int(value);
+                let inner = rw
+                    .ctx()
+                    .intern_attr(AttrValue::Int(id, TokenSpanIndex::INVALID));
+                let typed = rw.ctx().intern_attr(AttrValue::Typed {
+                    value: inner,
+                    ty: index,
+                    span: TokenSpanIndex::INVALID,
+                });
+                let made = rw.create_before(
+                    op,
+                    OpSpec::new("arith.constant")
+                        .result(index)
+                        .attr("value", typed),
+                );
+                let c = rw.results(made)[0];
+                rw.replace(op, &[c])
+            });
     }
-    for (op_name, which) in [("layout.size_of", 0), ("layout.align_of", 1), ("layout.offset_of", 2)] {
-        patterns.on(op_name).named("fold-layout").run(move |rw, op| {
-            let AttrValue::Type(ty, _) = rw.m().attr(op, "type")? else { return None };
-            let ty = *ty;
-            let value: u64 = match which {
-                0 => layout::layout_of(rw.module(), rw.ctx(), ty)?.size,
-                1 => layout::layout_of(rw.module(), rw.ctx(), ty)?.align,
-                _ => {
-                    let AttrValue::Str(field, _) = rw.m().attr(op, "field")? else { return None };
-                    let at = rw.ctx().get_type(ty)?.field_index(rw.module(), rw.module().get_string(*field))?;
-                    *layout::field_offsets(rw.module(), rw.ctx(), ty)?.get(at)?
-                }
-            };
-            let index = rw.ctx().intern_type(Type::Index);
-            let id = rw.module().intern_int(i128::from(value));
-            let inner = rw.ctx().intern_attr(AttrValue::Int(id, TokenSpanIndex::INVALID));
-            let typed = rw.ctx().intern_attr(AttrValue::Typed { value: inner, ty: index, span: TokenSpanIndex::INVALID });
-            let made = rw.create_before(op, OpSpec::new("arith.constant").result(index).attr("value", typed));
-            let c = rw.results(made)[0];
-            rw.replace(op, &[c])
-        });
+    for (op_name, which) in [
+        ("layout.size_of", 0),
+        ("layout.align_of", 1),
+        ("layout.offset_of", 2),
+    ] {
+        patterns
+            .on(op_name)
+            .named("fold-layout")
+            .run(move |rw, op| {
+                let AttrValue::Type(ty, _) = rw.m().attr(op, "type")? else {
+                    return None;
+                };
+                let ty = *ty;
+                let value: u64 = match which {
+                    0 => layout::layout_of(rw.module(), rw.ctx(), ty)?.size,
+                    1 => layout::layout_of(rw.module(), rw.ctx(), ty)?.align,
+                    _ => {
+                        let AttrValue::Str(field, _) = rw.m().attr(op, "field")? else {
+                            return None;
+                        };
+                        let at = rw
+                            .ctx()
+                            .get_type(ty)?
+                            .field_index(rw.module(), rw.module().get_string(*field))?;
+                        *layout::field_offsets(rw.module(), rw.ctx(), ty)?.get(at)?
+                    }
+                };
+                let index = rw.ctx().intern_type(Type::Index);
+                let id = rw.module().intern_int(i128::from(value));
+                let inner = rw
+                    .ctx()
+                    .intern_attr(AttrValue::Int(id, TokenSpanIndex::INVALID));
+                let typed = rw.ctx().intern_attr(AttrValue::Typed {
+                    value: inner,
+                    ty: index,
+                    span: TokenSpanIndex::INVALID,
+                });
+                let made = rw.create_before(
+                    op,
+                    OpSpec::new("arith.constant")
+                        .result(index)
+                        .attr("value", typed),
+                );
+                let c = rw.results(made)[0];
+                rw.replace(op, &[c])
+            });
     }
 }
 
@@ -254,7 +336,11 @@ mod tests {
 
     fn after(src: &str, passes: &str) -> String {
         let mut c = run(src);
-        assert!(!c.has_error, "the source itself converts: {}", c.diagnostics);
+        assert!(
+            !c.has_error,
+            "the source itself converts: {}",
+            c.diagnostics
+        );
         let capture = StringConsumer::new();
         let consumer: Arc<dyn Consumer> = capture.clone();
         let codes = dark_lang_diagnostics::code_registry();
@@ -263,9 +349,13 @@ mod tests {
         let pipeline = Pipeline::parse(passes, &registry).expect("a known pipeline");
         let mut manager = PassManager::new();
         manager.set_pipeline(pipeline).keep_going(true);
-        let ok = manager.run(&c.ctx, &mut c.module, &consumer, &codes).is_ok();
+        let ok = manager
+            .run(&c.ctx, &mut c.module, &consumer, &codes)
+            .is_ok();
         let mut text = String::new();
-        crate::parser::ir::dumper::Writer::new(&mut text).write_module(&c.ctx, &c.module).expect("prints");
+        crate::parser::ir::dumper::Writer::new(&mut text)
+            .write_module(&c.ctx, &c.module)
+            .expect("prints");
         assert!(ok, "{}\n{text}", capture.take());
         text
     }
@@ -275,23 +365,40 @@ mod tests {
 
     #[test]
     fn a_tuple_is_a_struct_with_positional_fields_and_prints_as_one() {
-        let text = round_trip(&format!("func.func @f(%x: i32, %y: f32) -> f32 {{\n %t = struct.make %x, %y : {T}\n %b = struct.extract %t, 1 : {T}\n %u = struct.insert %x into %t, 0 : {T}\n \
-            %p, %q = struct.unpack %u : {T}\n func.return %b : f32\n}}"));
-        for line in ["struct.make %x, %y : tuple<i32, f32>", "struct.extract %t, 1 : tuple<i32, f32>", "struct.insert %x into %t, 0 : tuple<i32, f32>", "struct.unpack %u : tuple<i32, f32>"] {
+        let text = round_trip(&format!(
+            "func.func @f(%x: i32, %y: f32) -> f32 {{\n %t = struct.make %x, %y : {T}\n %b = struct.extract %t, 1 : {T}\n %u = struct.insert %x into %t, 0 : {T}\n \
+            %p, %q = struct.unpack %u : {T}\n func.return %b : f32\n}}"
+        ));
+        for line in [
+            "struct.make %x, %y : tuple<i32, f32>",
+            "struct.extract %t, 1 : tuple<i32, f32>",
+            "struct.insert %x into %t, 0 : tuple<i32, f32>",
+            "struct.unpack %u : tuple<i32, f32>",
+        ] {
             assert!(text.contains(line), "{line}: {text}");
         }
         // the same type, written as a struct with positions for names
         let text = round_trip("func.func private @f(struct<0: i32, 1: f32>, tuple<i32, f32>)");
         assert!(text.matches("tuple<i32, f32>").count() == 2, "{text}");
         // and with the layout of a struct
-        let text = after(&format!("func.func @f() -> index {{\n %o = layout.offset_of 1 : {T}\n func.return %o : index\n}}"), "simplify, verify-structure, verify-types");
+        let text = after(
+            &format!(
+                "func.func @f() -> index {{\n %o = layout.offset_of 1 : {T}\n func.return %o : index\n}}"
+            ),
+            "simplify, verify-structure, verify-types",
+        );
         assert!(text.contains("arith.constant 4 : index"), "{text}");
     }
 
     #[test]
     fn a_struct_is_taken_apart_into_its_fields() {
-        let text = round_trip(&format!("func.func @f(%s: {S}) -> i32 {{\n %a, %b = struct.unpack %s : {S}\n func.return %b : i32\n}}"));
-        assert!(text.contains("struct.unpack %s : struct<a: i8, b: i32>"), "{text}");
+        let text = round_trip(&format!(
+            "func.func @f(%s: {S}) -> i32 {{\n %a, %b = struct.unpack %s : {S}\n func.return %b : i32\n}}"
+        ));
+        assert!(
+            text.contains("struct.unpack %s : struct<a: i8, b: i32>"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -303,7 +410,9 @@ mod tests {
             format!("%n = layout.offset_of nope : {S}"),
             format!("%a = struct.unpack %t : {S}"),
         ] {
-            let c = run(&format!("func.func @f(%x: i32, %t: {T}) {{\n {bad}\n func.return\n}}"));
+            let c = run(&format!(
+                "func.func @f(%x: i32, %t: {T}) {{\n {bad}\n func.return\n}}"
+            ));
             assert!(c.has_error, "{bad}");
         }
     }
@@ -311,19 +420,26 @@ mod tests {
     #[test]
     fn the_layout_of_a_concrete_type_folds_to_a_constant() {
         let text = after(
-            &format!("func.func @f() -> index {{\n %s = layout.size_of : {S}\n %a = layout.align_of : {S}\n %o = layout.offset_of b : {S}\n %x = arith.addi %s, %a : index\n %y = arith.addi %x, %o : index\n func.return %y : index\n}}"),
+            &format!(
+                "func.func @f() -> index {{\n %s = layout.size_of : {S}\n %a = layout.align_of : {S}\n %o = layout.offset_of b : {S}\n %x = arith.addi %s, %a : index\n %y = arith.addi %x, %o : index\n func.return %y : index\n}}"
+            ),
             "simplify, verify-structure, verify-types",
         );
         // 8 + 4 + 4, as constants
         assert!(!text.contains("layout."), "{text}");
-        assert!(text.contains("arith.constant 8 : index") && text.contains("arith.constant 4 : index"), "{text}");
+        assert!(
+            text.contains("arith.constant 8 : index") && text.contains("arith.constant 4 : index"),
+            "{text}"
+        );
     }
 
     #[test]
     fn what_was_just_made_is_not_taken_apart_again() {
         let text = after(
-            &format!("func.func @f(%x: i32, %y: f32) -> f32 {{\n %t = struct.make %x, %y : {T}\n %b = struct.extract %t, 1 : {T}\n %p, %q = struct.unpack %t : {T}\n %s = struct.make %x, %x : struct<a: i32, b: i32>\n \
-             %c, %d = struct.unpack %s : struct<a: i32, b: i32>\n %e = arith.addi %c, %d : i32\n func.return %b : f32\n}}"),
+            &format!(
+                "func.func @f(%x: i32, %y: f32) -> f32 {{\n %t = struct.make %x, %y : {T}\n %b = struct.extract %t, 1 : {T}\n %p, %q = struct.unpack %t : {T}\n %s = struct.make %x, %x : struct<a: i32, b: i32>\n \
+             %c, %d = struct.unpack %s : struct<a: i32, b: i32>\n %e = arith.addi %c, %d : i32\n func.return %b : f32\n}}"
+            ),
             "simplify, verify-structure, verify-types",
         );
         assert!(!text.contains("struct."), "{text}");
@@ -331,25 +447,53 @@ mod tests {
 
     #[test]
     fn the_address_of_a_field_is_the_pointer_moved_by_its_offset() {
-        let src = format!("func.func @f(%p: ptr) -> ptr {{\n %q = ptr.field %p, b : {S}\n func.return %q : ptr\n}}");
+        let src = format!(
+            "func.func @f(%p: ptr) -> ptr {{\n %q = ptr.field %p, b : {S}\n func.return %q : ptr\n}}"
+        );
         let text = round_trip(&src);
-        assert!(text.contains("ptr.field %p, b : struct<a: i8, b: i32>"), "{text}");
+        assert!(
+            text.contains("ptr.field %p, b : struct<a: i8, b: i32>"),
+            "{text}"
+        );
         let text = after(&src, "lower, verify-structure, verify-types");
-        assert!(!text.contains("ptr.field") && text.contains("ptr.offset") && text.contains("arith.constant 4 : index"), "{text}");
+        assert!(
+            !text.contains("ptr.field")
+                && text.contains("ptr.offset")
+                && text.contains("arith.constant 4 : index"),
+            "{text}"
+        );
         // the first field is at 0: the address itself
-        let text = after(&format!("func.func @f(%p: ptr) -> ptr {{\n %q = ptr.field %p, a : {S}\n func.return %q : ptr\n}}"), "lower, verify-structure, verify-types");
-        assert!(!text.contains("ptr.offset") && !text.contains("ptr.field"), "{text}");
+        let text = after(
+            &format!(
+                "func.func @f(%p: ptr) -> ptr {{\n %q = ptr.field %p, a : {S}\n func.return %q : ptr\n}}"
+            ),
+            "lower, verify-structure, verify-types",
+        );
+        assert!(
+            !text.contains("ptr.offset") && !text.contains("ptr.field"),
+            "{text}"
+        );
         // a union's fields are all at 0
-        let text = after("func.func @f(%p: ptr) -> ptr {\n %q = ptr.field %p, f : union<i: i32, f: f64>\n func.return %q : ptr\n}", "lower, verify-structure, verify-types");
+        let text = after(
+            "func.func @f(%p: ptr) -> ptr {\n %q = ptr.field %p, f : union<i: i32, f: f64>\n func.return %q : ptr\n}",
+            "lower, verify-structure, verify-types",
+        );
         assert!(!text.contains("ptr.offset"), "{text}");
-        let c = run(&format!("func.func @f(%p: ptr) {{\n %q = ptr.field %p, nope : {S}\n func.return\n}}"));
+        let c = run(&format!(
+            "func.func @f(%p: ptr) {{\n %q = ptr.field %p, nope : {S}\n func.return\n}}"
+        ));
         assert!(c.has_error);
     }
 
     #[test]
     fn the_cache_line_is_the_targets() {
         let src = "func.func @f() -> (index, index) {\n %l = layout.cache_line\n %p = layout.cache_pad\n func.return %l, %p : index, index\n}";
-        for (target, line, pad) in [("x86_64-unknown-linux-gnu", 64, 128), ("aarch64-apple-darwin", 128, 128), ("s390x-ibm-linux-gnu", 256, 256), ("riscv64-unknown-linux-gnu", 64, 64)] {
+        for (target, line, pad) in [
+            ("x86_64-unknown-linux-gnu", 64, 128),
+            ("aarch64-apple-darwin", 128, 128),
+            ("s390x-ibm-linux-gnu", 256, 256),
+            ("riscv64-unknown-linux-gnu", 64, 64),
+        ] {
             let mut c = run(src);
             assert!(!c.has_error, "{}", c.diagnostics);
             c.module.target = target.parse().unwrap();
@@ -360,10 +504,19 @@ mod tests {
             register_standard(&mut registry);
             let mut manager = PassManager::new();
             manager.set_pipeline(Pipeline::parse("simplify", &registry).unwrap());
-            manager.run(&c.ctx, &mut c.module, &consumer, &codes).expect("folds");
+            manager
+                .run(&c.ctx, &mut c.module, &consumer, &codes)
+                .expect("folds");
             let mut text = String::new();
-            crate::parser::ir::dumper::Writer::new(&mut text).write_module(&c.ctx, &c.module).expect("prints");
-            assert!(!text.contains("layout.") && text.contains(&format!("arith.constant {line} : index")) && text.contains(&format!("arith.constant {pad} : index")), "{target}: {text}");
+            crate::parser::ir::dumper::Writer::new(&mut text)
+                .write_module(&c.ctx, &c.module)
+                .expect("prints");
+            assert!(
+                !text.contains("layout.")
+                    && text.contains(&format!("arith.constant {line} : index"))
+                    && text.contains(&format!("arith.constant {pad} : index")),
+                "{target}: {text}"
+            );
         }
     }
 
@@ -380,9 +533,19 @@ mod tests {
         register_standard(&mut registry);
         let mut manager = PassManager::new();
         manager.set_pipeline(Pipeline::parse("simplify", &registry).unwrap());
-        manager.run(&c.ctx, &mut c.module, &consumer, &codes).expect("folds");
+        manager
+            .run(&c.ctx, &mut c.module, &consumer, &codes)
+            .expect("folds");
         let mut text = String::new();
-        crate::parser::ir::dumper::Writer::new(&mut text).write_module(&c.ctx, &c.module).expect("prints");
-        assert!(!text.contains("layout.") && text.contains("arith.constant 32768 : index") && text.contains("arith.constant 8388608 : index") && text.contains("arith.constant 0 : index"), "{text}");
+        crate::parser::ir::dumper::Writer::new(&mut text)
+            .write_module(&c.ctx, &c.module)
+            .expect("prints");
+        assert!(
+            !text.contains("layout.")
+                && text.contains("arith.constant 32768 : index")
+                && text.contains("arith.constant 8388608 : index")
+                && text.contains("arith.constant 0 : index"),
+            "{text}"
+        );
     }
 }

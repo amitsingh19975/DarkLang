@@ -278,7 +278,9 @@ fn run_steps_target_major(
             }
             // a run of passes that look at one function at a time goes to shards of the module
             if depth == 0 && target == module.root {
-                if let Some(ran) = try_sharded(&mut pipeline.steps[index..], module, shared, local, failed)? {
+                if let Some(ran) =
+                    try_sharded(&mut pipeline.steps[index..], module, shared, local, failed)?
+                {
                     index += ran;
                     continue;
                 }
@@ -343,7 +345,8 @@ fn try_sharded(
         .shards
         .par_iter_mut()
         .map(|shard| {
-            let (mut analyses, mut log, mut uses) = (AnalysisManager::new(), MutationLog::default(), None);
+            let (mut analyses, mut log, mut uses) =
+                (AnalysisManager::new(), MutationLog::default(), None);
             let target = shard.root;
             for factory in &factories {
                 if shared.stop.load(Ordering::Relaxed) {

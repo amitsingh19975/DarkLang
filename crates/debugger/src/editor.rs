@@ -137,7 +137,11 @@ impl Editor {
                 return;
             }
         }
-        let to = if word { self.word_left(self.cursor) } else { self.cursor.saturating_sub(1) };
+        let to = if word {
+            self.word_left(self.cursor)
+        } else {
+            self.cursor.saturating_sub(1)
+        };
         self.move_to(to, select);
     }
 
@@ -149,7 +153,11 @@ impl Editor {
                 return;
             }
         }
-        let to = if word { self.word_right(self.cursor) } else { self.cursor + 1 };
+        let to = if word {
+            self.word_right(self.cursor)
+        } else {
+            self.cursor + 1
+        };
         self.move_to(to, select);
     }
 
@@ -166,7 +174,11 @@ impl Editor {
         if self.delete_selection() {
             return;
         }
-        let to = if word { self.word_left(self.cursor) } else { self.cursor.saturating_sub(1) };
+        let to = if word {
+            self.word_left(self.cursor)
+        } else {
+            self.cursor.saturating_sub(1)
+        };
         self.kill_range(to, self.cursor, word);
     }
 
@@ -175,7 +187,11 @@ impl Editor {
         if self.delete_selection() {
             return;
         }
-        let to = if word { self.word_right(self.cursor) } else { (self.cursor + 1).min(self.chars.len()) };
+        let to = if word {
+            self.word_right(self.cursor)
+        } else {
+            (self.cursor + 1).min(self.chars.len())
+        };
         self.kill_range(self.cursor, to, word);
     }
 
@@ -254,7 +270,11 @@ mod tests {
         let mut e = ed("abc");
         e.left(false, true);
         e.left(false, false);
-        assert_eq!((e.cursor, e.selection()), (2, None), "an arrow without shift goes to the start of the selection");
+        assert_eq!(
+            (e.cursor, e.selection()),
+            (2, None),
+            "an arrow without shift goes to the start of the selection"
+        );
     }
 
     #[test]

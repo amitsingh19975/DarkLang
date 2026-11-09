@@ -3,7 +3,11 @@ use super::*;
 impl Checks<'_> {
     /// The types of a function's parameters.
     pub(super) fn param_types(&self, f: OpId) -> Vec<Option<TypeId>> {
-        let Some(AttrValue::Type(ty, _)) = Matchers::new(self.module, self.ctx).attr(f, "function_type") else { return Vec::new() };
+        let Some(AttrValue::Type(ty, _)) =
+            Matchers::new(self.module, self.ctx).attr(f, "function_type")
+        else {
+            return Vec::new();
+        };
         match self.ctx.get_type(ty.base()) {
             Some(Type::Func(sig)) => sig.inputs.iter().map(|t| Some(*t)).collect(),
             _ => Vec::new(),
@@ -12,22 +16,44 @@ impl Checks<'_> {
 
     /// Whether a view is only read: loaded from, copied from or given to a `{borrow}` parameter, or a
     /// view of it is. A view that is written, kept or passed anywhere else is held exclusively.
-    pub(super) fn only_read(&self, v: ValueId, uses: &AHashMap<ValueId, Vec<(OpId, Option<usize>)>>, depth: u32) -> bool {
+    pub(super) fn only_read(
+        &self,
+        v: ValueId,
+        uses: &AHashMap<ValueId, Vec<(OpId, Option<usize>)>>,
+        depth: u32,
+    ) -> bool {
         if depth > 8 {
             return false;
         }
-        let Some(list) = uses.get(&v) else { return true };
+        let Some(list) = uses.get(&v) else {
+            return true;
+        };
         list.iter().all(|&(op, index)| {
             let Some(i) = index else { return false };
             let d = self.module.op(op);
             match self.module.get_string(d.name) {
                 "memref.load" | "memref.dim" | "memref.copy" => i == 0,
                 "func.call" => {
-                    let mode = self.sig_of(op).and_then(|s| s.params.get(i).copied().flatten());
+                    let mode = self
+                        .sig_of(op)
+                        .and_then(|s| s.params.get(i).copied().flatten());
                     mode == Some(Mode::Borrow)
                 }
-                "memref.cast" | "memref.field" | "memref.subview" | "memref.collapse_shape" | "memref.expand_shape" | "memref.transpose" | "memref.reshape" | "memref.reinterpret_cast" | "memref.view" | "memref.assume_alignment" | "memref.extract_strided_metadata" => {
-                    i == 0 && d.results.first().is_some_and(|&(r, _)| self.only_read(r, uses, depth + 1))
+                "memref.cast"
+                | "memref.field"
+                | "memref.subview"
+                | "memref.collapse_shape"
+                | "memref.expand_shape"
+                | "memref.transpose"
+                | "memref.reshape"
+                | "memref.reinterpret_cast"
+                | "memref.view"
+                | "memref.assume_alignment"
+                | "memref.extract_strided_metadata" => {
+                    i == 0
+                        && d.results
+                            .first()
+                            .is_some_and(|&(r, _)| self.only_read(r, uses, depth + 1))
                 }
                 _ => false,
             }
@@ -38,7 +64,9 @@ impl Checks<'_> {
     /// one list per such op in the region's blocks.
     pub(super) fn exit_operands(&self, op: OpId, region: usize) -> Vec<Vec<ValueId>> {
         let module = self.module;
-        let Some(&r) = module.op(op).regions.get(region) else { return Vec::new() };
+        let Some(&r) = module.op(op).regions.get(region) else {
+            return Vec::new();
+        };
         let mut found = Vec::new();
         for &b in module.region(r).blocks.iter() {
             let t = module.block_tail(b);
@@ -52,7 +80,9 @@ impl Checks<'_> {
     /// An op the program marks `{unchecked}`: its operands are trusted. What it moves is moved, and
     /// nothing it does is held against anything else.
     pub(super) fn is_unchecked(&self, op: OpId) -> bool {
-        Matchers::new(self.module, self.ctx).attr(op, "unchecked").is_some()
+        Matchers::new(self.module, self.ctx)
+            .attr(op, "unchecked")
+            .is_some()
     }
 
     /// What the check made of each value of a function, one line each: its kind and where that began, the
@@ -66,29 +96,62 @@ impl Checks<'_> {
         origin: &AHashMap<ValueId, (PassLoc, rep::Origin)>,
     ) -> String {
         let module = self.module;
-        let cx = rep::MapCx { module, ctx: self.ctx };
-        let mut values: Vec<ValueId> = kinds.keys().chain(leaves.keys()).chain(loans.keys()).copied().collect();
+        let cx = rep::MapCx {
+            module,
+            ctx: self.ctx,
+        };
+        let mut values: Vec<ValueId> = kinds
+            .keys()
+            .chain(leaves.keys())
+            .chain(loans.keys())
+            .copied()
+            .collect();
         values.sort_by_key(|v| module.value(*v).name_span);
         values.dedup();
         let mut text = format!("@{}\n", module.get_ident(module.op(f).sym_name));
         let place = |l: &Loan| {
-            let path = if l.path.is_empty() { String::new() } else { format!(".{}", path_text(&l.path)) };
-            format!("{} loan of {}{path}", if l.exclusive { "exclusive" } else { "shared" }, cx.value_name(l.root))
+            let path = if l.path.is_empty() {
+                String::new()
+            } else {
+                format!(".{}", path_text(&l.path))
+            };
+            format!(
+                "{} loan of {}{path}",
+                if l.exclusive { "exclusive" } else { "shared" },
+                cx.value_name(l.root)
+            )
         };
         for v in values {
             let name = cx.value_name(v);
             let kind = kinds.get(&v).map_or("-", |k| k.label());
-            let why = origin.get(&v).map(|(_, o)| rep::origin_text(&cx, v, o)).unwrap_or_default();
-            let why = why.strip_prefix(&format!("{name} ")).map_or(why.clone(), str::to_owned);
+            let why = origin
+                .get(&v)
+                .map(|(_, o)| rep::origin_text(&cx, v, o))
+                .unwrap_or_default();
+            let why = why
+                .strip_prefix(&format!("{name} "))
+                .map_or(why.clone(), str::to_owned);
             text.push_str(&format!("  {name:<8} {kind:<8} {why}\n"));
             if let Some(ls) = leaves.get(&v) {
-                let parts: Vec<String> = ls.iter().map(|(p, k)| format!("{}: {}", if p.is_empty() { "(it)" } else { p }, k.label())).collect();
+                let parts: Vec<String> = ls
+                    .iter()
+                    .map(|(p, k)| {
+                        format!("{}: {}", if p.is_empty() { "(it)" } else { p }, k.label())
+                    })
+                    .collect();
                 text.push_str(&format!("           holds buffers  {}\n", parts.join(", ")));
             }
             for (leaf, l) in loans.get(&v).into_iter().flatten() {
                 let at = match leaf.as_str() {
                     "" => String::new(),
-                    k if k.starts_with('@') => format!("(stored{}) ", if k.len() > 1 { format!(" at {}", &k[1..]) } else { String::new() }),
+                    k if k.starts_with('@') => format!(
+                        "(stored{}) ",
+                        if k.len() > 1 {
+                            format!(" at {}", &k[1..])
+                        } else {
+                            String::new()
+                        }
+                    ),
                     k => format!("({k}) "),
                 };
                 text.push_str(&format!("           {at}{}\n", place(l)));
@@ -102,16 +165,28 @@ impl Checks<'_> {
     pub(super) fn region_flow(&self, op: OpId) -> Vec<(ValueId, ValueId)> {
         let module = self.module;
         let data = module.op(op);
-        let entry = |region: usize| data.regions.get(region).and_then(|r| module.region(*r).blocks.first().copied());
+        let entry = |region: usize| {
+            data.regions
+                .get(region)
+                .and_then(|r| module.region(*r).blocks.first().copied())
+        };
         let mut pairs = Vec::new();
         match module.get_string(data.name) {
             "scf.for" | "affine.for" => {
-                let (Some(body), n) = (entry(0), data.results.len()) else { return pairs };
+                let (Some(body), n) = (entry(0), data.results.len()) else {
+                    return pairs;
+                };
                 let args = &module.block(body).args;
                 let inits = data.operands.len().saturating_sub(n);
                 let exits = self.exit_operands(op, 0);
                 for i in 0..n {
-                    let (Some(init), Some(arg), Some(&(res, _))) = (data.operands.get(inits + i), args.get(1 + i), data.results.get(i)) else { continue };
+                    let (Some(init), Some(arg), Some(&(res, _))) = (
+                        data.operands.get(inits + i),
+                        args.get(1 + i),
+                        data.results.get(i),
+                    ) else {
+                        continue;
+                    };
                     pairs.push((init.value, *arg));
                     pairs.push((init.value, res));
                     for y in exits.iter().filter_map(|e| e.get(i)) {
@@ -121,7 +196,9 @@ impl Checks<'_> {
                 }
             }
             "scf.while" => {
-                let (Some(before), Some(after)) = (entry(0), entry(1)) else { return pairs };
+                let (Some(before), Some(after)) = (entry(0), entry(1)) else {
+                    return pairs;
+                };
                 let (bargs, aargs) = (&module.block(before).args, &module.block(after).args);
                 for (init, arg) in data.operands.iter().zip(bargs) {
                     pairs.push((init.value, *arg));
@@ -150,7 +227,14 @@ impl Checks<'_> {
     /// The loans a view that a call returns holds: one on everything the callee was lent that the
     /// result can be a view of (all of the arguments unless the result says `from`). A loan is
     /// exclusive when the argument was lent `{mut}` and the result is `{mut}` too.
-    pub(super) fn call_loans(&self, flow: &Flow, op: OpId, result: usize, result_mut: bool, leaf: &str) -> Vec<Loan> {
+    pub(super) fn call_loans(
+        &self,
+        flow: &Flow,
+        op: OpId,
+        result: usize,
+        result_mut: bool,
+        leaf: &str,
+    ) -> Vec<Loan> {
         let module = self.module;
         let d = module.op(op);
         let sig = self.sig_of(op);
@@ -163,7 +247,9 @@ impl Checks<'_> {
             }
             let pm = sig.and_then(|s| s.params.get(j).copied().flatten());
             let vty = module.value(u.value).ty;
-            if matches!(pm, Some(Mode::Own | Mode::Out | Mode::Alias)) || !(ownable(self.module, self.ctx, vty.base()) || holds(module, self.ctx, vty)) {
+            if matches!(pm, Some(Mode::Own | Mode::Out | Mode::Alias))
+                || !(ownable(self.module, self.ctx, vty.base()) || holds(module, self.ctx, vty))
+            {
                 continue;
             }
             let exclusive = pm == Some(Mode::Mut) && result_mut;
@@ -172,7 +258,11 @@ impl Checks<'_> {
                 Some(held) => found.extend(held.iter().map(|(_, l)| l.clone())),
                 None => {
                     let (root, path) = flow.place(module, self.ctx, u.value);
-                    found.push(Loan { root, path, exclusive });
+                    found.push(Loan {
+                        root,
+                        path,
+                        exclusive,
+                    });
                 }
             }
         }
@@ -201,9 +291,15 @@ impl Checks<'_> {
     /// known at run time.
     pub(super) fn index_text(&self, indices: &[ValueId]) -> String {
         let m = Matchers::new(self.module, self.ctx);
-        let known: Option<Vec<i64>> = indices.iter().map(|&i| m.const_int(i).and_then(|k| i64::try_from(k).ok())).collect();
+        let known: Option<Vec<i64>> = indices
+            .iter()
+            .map(|&i| m.const_int(i).and_then(|k| i64::try_from(k).ok()))
+            .collect();
         match known {
-            Some(k) => format!("[{}]", k.iter().map(i64::to_string).collect::<Vec<_>>().join(",")),
+            Some(k) => format!(
+                "[{}]",
+                k.iter().map(i64::to_string).collect::<Vec<_>>().join(",")
+            ),
             None => "[*]".to_owned(),
         }
     }
@@ -212,8 +308,14 @@ impl Checks<'_> {
     /// buffer or a struct of them: a rank 0 memref (or a field of one), or one element of an array.
     pub(super) fn slot_of(&self, container: ValueId, indices: &[ValueId]) -> Option<Slot> {
         let module = self.module;
-        let Some(Type::Memref { elem, dims, .. }) = self.ctx.get_type(module.value(container).ty.base()) else { return None };
-        if dims.len() != indices.len() || !(ownable(self.module, self.ctx, elem.base()) || holds(module, self.ctx, *elem)) {
+        let Some(Type::Memref { elem, dims, .. }) =
+            self.ctx.get_type(module.value(container).ty.base())
+        else {
+            return None;
+        };
+        if dims.len() != indices.len()
+            || !(ownable(self.module, self.ctx, elem.base()) || holds(module, self.ctx, *elem))
+        {
             return None;
         }
         let (root, mut path) = place_of(module, self.ctx, container);
@@ -223,20 +325,37 @@ impl Checks<'_> {
         }
         let local = Matchers::new(module, self.ctx)
             .defining_op(root)
-            .is_some_and(|d| matches!(module.get_string(module.op(d).name), "memref.alloc" | "memref.alloca"));
-        Some(Slot { root, path, elem: *elem, local })
+            .is_some_and(|d| {
+                matches!(
+                    module.get_string(module.op(d).name),
+                    "memref.alloc" | "memref.alloca"
+                )
+            });
+        Some(Slot {
+            root,
+            path,
+            elem: *elem,
+            local,
+        })
     }
 
     /// The slots of a freshly allocated memory that can hold buffers: its memory and one key for each
     /// buffer in it (an array has the one key that stands for every element).
     pub(super) fn container_keys(&self, r: ValueId) -> Option<(ValueId, Vec<String>)> {
         let module = self.module;
-        let Some(Type::Memref { elem, dims, .. }) = self.ctx.get_type(module.value(r).ty.base()) else { return None };
+        let Some(Type::Memref { elem, dims, .. }) = self.ctx.get_type(module.value(r).ty.base())
+        else {
+            return None;
+        };
         if !(ownable(self.module, self.ctx, elem.base()) || holds(module, self.ctx, *elem)) {
             return None;
         }
         let leaves = self.slot_leaves(*elem);
-        let keys = if dims.is_empty() { leaves } else { leaves.iter().map(|p| join("[*]", p)).collect() };
+        let keys = if dims.is_empty() {
+            leaves
+        } else {
+            leaves.iter().map(|p| join("[*]", p)).collect()
+        };
         Some((r, keys))
     }
 
@@ -259,7 +378,11 @@ impl Checks<'_> {
         match module.get_string(data.name) {
             "struct.make" => {
                 let &(r, _) = data.results.first()?;
-                fields_of(module, self.ctx, module.value(r).ty)?.1.into_iter().nth(i).map(|(n, _)| n)
+                fields_of(module, self.ctx, module.value(r).ty)?
+                    .1
+                    .into_iter()
+                    .nth(i)
+                    .map(|(n, _)| n)
             }
             _ => self.field_attr(op),
         }
@@ -269,9 +392,15 @@ impl Checks<'_> {
     /// fields (`{borrow = ["a"]}`). With nothing written an owned value is moved in and a view stays the view.
     pub(super) fn store_mode(&self, op: OpId, field: &str) -> Option<Mode> {
         let m = Matchers::new(self.module, self.ctx);
-        for (key, mode) in [("own", Mode::Own), ("borrow", Mode::Borrow), ("mut", Mode::Mut)] {
+        for (key, mode) in [
+            ("own", Mode::Own),
+            ("borrow", Mode::Borrow),
+            ("mut", Mode::Mut),
+        ] {
             let listed = match m.attr(op, key) {
-                Some(AttrValue::List(items, _)) => items.iter().any(|i| matches!(i, AttrValue::Str(s, _) if self.module.get_string(*s) == field)),
+                Some(AttrValue::List(items, _)) => items.iter().any(
+                    |i| matches!(i, AttrValue::Str(s, _) if self.module.get_string(*s) == field),
+                ),
                 Some(AttrValue::Str(s, _)) => self.module.get_string(*s) == field,
                 _ => false,
             };
@@ -315,12 +444,16 @@ impl Checks<'_> {
         let name = module.get_string(data.name);
         match name {
             "struct.make" | "union.make" | "struct.insert" => {
-                let Some(&(r, _)) = data.results.first() else { return };
+                let Some(&(r, _)) = data.results.first() else {
+                    return;
+                };
                 let mut leaves: Leaves = Vec::new();
                 let mut held: Loans = Vec::new();
                 if name == "struct.insert" {
                     // the other fields stay what they were
-                    let (Some(s), Some(field)) = (data.operands.get(1), self.field_attr(op)) else { return };
+                    let (Some(s), Some(field)) = (data.operands.get(1), self.field_attr(op)) else {
+                        return;
+                    };
                     if let Some(old) = flow.leaves.get(&s.value) {
                         leaves.extend(old.iter().filter(|(p, _)| !is_under(p, &field)).cloned());
                     }
@@ -332,10 +465,16 @@ impl Checks<'_> {
                     if name == "struct.insert" && i == 1 {
                         continue;
                     }
-                    let Some(field) = self.stored_field(op, i) else { continue };
+                    let Some(field) = self.stored_field(op, i) else {
+                        continue;
+                    };
                     let mode = self.store_mode(op, &field);
                     if let Some(parts) = flow.leaves.get(&u.value) {
-                        leaves.extend(parts.iter().map(|(p, k)| (join(&field, p), lent_as(*k, mode))));
+                        leaves.extend(
+                            parts
+                                .iter()
+                                .map(|(p, k)| (join(&field, p), lent_as(*k, mode))),
+                        );
                         if let Some(inner) = flow.loans.get(&u.value) {
                             held.extend(inner.iter().map(|(p, l)| (join(&field, p), l.clone())));
                         }
@@ -343,7 +482,10 @@ impl Checks<'_> {
                         // a view brings its loan along; a buffer that is only lent is borrowed from here
                         let loan = match flow.loans.get(&u.value).and_then(|l| l.first()) {
                             Some((_, l)) => Some(l.clone()),
-                            None if matches!(mode, Some(Mode::Borrow | Mode::Mut)) && k == Kind::Owned || matches!(k, Kind::Borrowed | Kind::Exclusive) => {
+                            None if matches!(mode, Some(Mode::Borrow | Mode::Mut))
+                                && k == Kind::Owned
+                                || matches!(k, Kind::Borrowed | Kind::Exclusive) =>
+                            {
                                 let (root, path) = flow.place(module, self.ctx, u.value);
                                 // asked for read only, it is read only, even of memory lent exclusively
                                 let exclusive = match mode {
@@ -351,7 +493,11 @@ impl Checks<'_> {
                                     Some(Mode::Mut) => true,
                                     _ => k == Kind::Exclusive,
                                 };
-                                Some(Loan { root, path, exclusive })
+                                Some(Loan {
+                                    root,
+                                    path,
+                                    exclusive,
+                                })
                             }
                             None => None,
                         };
@@ -362,30 +508,71 @@ impl Checks<'_> {
                     }
                 }
                 if name == "union.make" {
-                    leaves = collapse(&leaves).map(|k| vec![(UNION_LEAF.to_owned(), k)]).unwrap_or_default();
+                    leaves = collapse(&leaves)
+                        .map(|k| vec![(UNION_LEAF.to_owned(), k)])
+                        .unwrap_or_default();
                 }
                 if name == "union.make" {
-                    held = held.into_iter().map(|(_, l)| (UNION_LEAF.to_owned(), l)).collect();
+                    held = held
+                        .into_iter()
+                        .map(|(_, l)| (UNION_LEAF.to_owned(), l))
+                        .collect();
                 }
                 if leaves.iter().any(|(_, k)| *k == Kind::Owned) {
-                    flow.kind(r, Kind::Owned, PassLoc::Op(op), rep::Origin::Aggregate { op: name.to_owned() });
+                    flow.kind(
+                        r,
+                        Kind::Owned,
+                        PassLoc::Op(op),
+                        rep::Origin::Aggregate {
+                            op: name.to_owned(),
+                        },
+                    );
                 }
                 flow.set_leaves(r, leaves);
                 flow.set_loans(r, None, held);
             }
             "struct.extract" | "union.extract" => {
-                let (Some(s), Some(&(r, _)), Some(field)) = (data.operands.first(), data.results.first(), self.field_attr(op)) else { return };
-                let Some(all) = flow.leaves.get(&s.value).cloned() else { return };
-                let parts = if name == "union.extract" { all } else { under(&all, &field) };
+                let (Some(s), Some(&(r, _)), Some(field)) = (
+                    data.operands.first(),
+                    data.results.first(),
+                    self.field_attr(op),
+                ) else {
+                    return;
+                };
+                let Some(all) = flow.leaves.get(&s.value).cloned() else {
+                    return;
+                };
+                let parts = if name == "union.extract" {
+                    all
+                } else {
+                    under(&all, &field)
+                };
                 let mode = self.extract_mode(op);
                 self.field_result(flow, op, s.value, r, &field, &parts, mode);
             }
             "struct.unpack" => {
-                let (Some(s), Some((_, fields))) = (data.operands.first(), data.operands.first().and_then(|s| fields_of(module, self.ctx, module.value(s.value).ty))) else { return };
-                let Some(all) = flow.leaves.get(&s.value).cloned() else { return };
+                let (Some(s), Some((_, fields))) = (
+                    data.operands.first(),
+                    data.operands
+                        .first()
+                        .and_then(|s| fields_of(module, self.ctx, module.value(s.value).ty)),
+                ) else {
+                    return;
+                };
+                let Some(all) = flow.leaves.get(&s.value).cloned() else {
+                    return;
+                };
                 for (&(r, _), (field, _)) in data.results.iter().zip(&fields) {
                     let parts = under(&all, field);
-                    self.field_result(flow, op, s.value, r, field, &parts, Some(self.unpack_mode(op)));
+                    self.field_result(
+                        flow,
+                        op,
+                        s.value,
+                        r,
+                        field,
+                        &parts,
+                        Some(self.unpack_mode(op)),
+                    );
                 }
             }
             _ => {}
@@ -394,20 +581,44 @@ impl Checks<'_> {
 
     /// The kind of the value `r` read out of the field `field` of the struct `from`.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn field_result(&self, flow: &mut Flow, op: OpId, from: ValueId, r: ValueId, field: &str, parts: &[(String, Kind)], mode: Option<Mode>) {
+    pub(super) fn field_result(
+        &self,
+        flow: &mut Flow,
+        op: OpId,
+        from: ValueId,
+        r: ValueId,
+        field: &str,
+        parts: &[(String, Kind)],
+        mode: Option<Mode>,
+    ) {
         let before = parts;
-        let parts: Leaves = parts.iter().map(|(p, k)| (p.clone(), lent_as(*k, mode))).collect();
+        let parts: Leaves = parts
+            .iter()
+            .map(|(p, k)| (p.clone(), lent_as(*k, mode)))
+            .collect();
         // a loan in the field goes with it; a buffer the struct owns is lent from the struct itself
         let mut held: Loans = Vec::new();
         for (rest, k) in before {
-            let full = if rest.is_empty() { field.to_owned() } else { join(field, rest) };
-            let inner = flow.loans.get(&from).and_then(|l| l.iter().find(|(p, _)| *p == full || *p == UNION_LEAF)).map(|(_, l)| l.clone());
+            let full = if rest.is_empty() {
+                field.to_owned()
+            } else {
+                join(field, rest)
+            };
+            let inner = flow
+                .loans
+                .get(&from)
+                .and_then(|l| l.iter().find(|(p, _)| *p == full || *p == UNION_LEAF))
+                .map(|(_, l)| l.clone());
             let loan = match (inner, mode) {
                 (Some(l), _) => Some(l),
                 (None, Some(Mode::Borrow | Mode::Mut)) if *k == Kind::Owned => {
                     let (root, mut path) = flow.place(self.module, self.ctx, from);
                     path.extend(segments(&full));
-                    Some(Loan { root, path, exclusive: mode == Some(Mode::Mut) })
+                    Some(Loan {
+                        root,
+                        path,
+                        exclusive: mode == Some(Mode::Mut),
+                    })
                 }
                 _ => None,
             };
@@ -417,8 +628,15 @@ impl Checks<'_> {
         }
         flow.set_loans(r, Some(from), held);
         let why = |k: Kind| match mode {
-            Some(Mode::Own) => rep::Origin::Taken { from, field: field.to_owned() },
-            _ => rep::Origin::Extracted { from, field: field.to_owned(), mode: k.label() },
+            Some(Mode::Own) => rep::Origin::Taken {
+                from,
+                field: field.to_owned(),
+            },
+            _ => rep::Origin::Extracted {
+                from,
+                field: field.to_owned(),
+                mode: k.label(),
+            },
         };
         if ownable(self.module, self.ctx, self.module.value(r).ty.base()) {
             if let Some(k) = collapse(&parts) {
@@ -462,14 +680,26 @@ impl Checks<'_> {
         };
         match module.get_string(data.name) {
             "memref.dealloc" => rep::Action::Free,
-            "func.call" => rep::Action::GiveToParam { callee: self.callee_op(op), param: i },
+            "func.call" => rep::Action::GiveToParam {
+                callee: self.callee_op(op),
+                param: i,
+            },
             "func.return" => rep::Action::Return,
             "memref.cast" => rep::Action::Cast,
             "memref.leak" => rep::Action::Leak,
-            "struct.make" | "union.make" | "struct.insert" | "struct.unpack" => rep::Action::Pack(module.get_string(data.name).to_owned()),
-            "scf.for" | "affine.for" | "scf.while" | "scf.parallel" | "scf.yield" | "affine.yield" | "target.yield" | "scf.condition" | "scf.reduce" | "memref.atomic_yield" => {
-                rep::Action::Carry(module.get_string(data.name).to_owned())
+            "struct.make" | "union.make" | "struct.insert" | "struct.unpack" => {
+                rep::Action::Pack(module.get_string(data.name).to_owned())
             }
+            "scf.for"
+            | "affine.for"
+            | "scf.while"
+            | "scf.parallel"
+            | "scf.yield"
+            | "affine.yield"
+            | "target.yield"
+            | "scf.condition"
+            | "scf.reduce"
+            | "memref.atomic_yield" => rep::Action::Carry(module.get_string(data.name).to_owned()),
             other => rep::Action::Store(other.to_owned()),
         }
     }
@@ -477,7 +707,9 @@ impl Checks<'_> {
     pub(super) fn function(&self, f: OpId, out: &mut Vec<rep::Report>) {
         let module = self.module;
         let data = module.op(f);
-        let [region] = data.regions.as_slice() else { return };
+        let [region] = data.regions.as_slice() else {
+            return;
+        };
         let blocks: Vec<BlockId> = module.region(*region).blocks.to_vec();
         let Some(&entry) = blocks.first() else { return };
         let sig = self.sigs.get(&f).cloned().unwrap_or_default();
@@ -496,20 +728,34 @@ impl Checks<'_> {
 
         // what each value is, and where that started
         let mut flow = Flow::default();
-        for (index, (arg, ty)) in module.block(entry).args.iter().zip(self.param_types(f)).enumerate() {
+        for (index, (arg, ty)) in module
+            .block(entry)
+            .args
+            .iter()
+            .zip(self.param_types(f))
+            .enumerate()
+        {
             let whole = sig.params.get(index).copied().flatten();
             let paths: &[(String, Mode)] = sig.param_paths.get(index).map_or(&[], |p| p.as_slice());
             let Some(ty) = ty else { continue };
             if whole.is_none() && paths.is_empty() {
                 continue;
             }
-            let label = whole.or(paths.first().map(|(_, m)| *m)).map_or("", Mode::name);
-            let why = rep::Origin::Param { mode: label, func: f };
+            let label = whole
+                .or(paths.first().map(|(_, m)| *m))
+                .map_or("", Mode::name);
+            let why = rep::Origin::Param {
+                mode: label,
+                func: f,
+            };
             if holds(module, self.ctx, ty) {
                 // a struct: the mode of each buffer in it is the most specific one that names it
                 let mut found = Vec::new();
                 leaf_paths(module, self.ctx, ty, "", &mut found, 0);
-                let leaves: Leaves = found.into_iter().filter_map(|p| leaf_mode(paths, whole, &p).map(|m| (p, Kind::of(m)))).collect();
+                let leaves: Leaves = found
+                    .into_iter()
+                    .filter_map(|p| leaf_mode(paths, whole, &p).map(|m| (p, Kind::of(m))))
+                    .collect();
                 let kind = if leaves.iter().any(|(_, k)| *k == Kind::Owned) {
                     Kind::Owned
                 } else if leaves.iter().any(|(_, k)| *k == Kind::Borrowed) {
@@ -534,26 +780,69 @@ impl Checks<'_> {
         let entry_args = module.block(entry).args.to_vec();
         for (index, arg) in entry_args.iter().enumerate() {
             let whole: &[String] = sig.param_holds.get(index).map_or(&[], |h| h.as_slice());
-            let paths: &[(String, Vec<String>)] = sig.param_holds_paths.get(index).map_or(&[], |h| h.as_slice());
+            let paths: &[(String, Vec<String>)] = sig
+                .param_holds_paths
+                .get(index)
+                .map_or(&[], |h| h.as_slice());
             if whole.is_empty() && paths.is_empty() {
                 continue;
             }
-            let roots_of = |names: &[String]| -> Vec<ValueId> { sig.region_params(names).into_iter().filter_map(|j| entry_args.get(j).copied()).collect() };
+            let roots_of = |names: &[String]| -> Vec<ValueId> {
+                sig.region_params(names)
+                    .into_iter()
+                    .filter_map(|j| entry_args.get(j).copied())
+                    .collect()
+            };
             let lent = |k: Kind| matches!(k, Kind::Borrowed | Kind::Exclusive);
             let mut held: Loans = Vec::new();
             if let Some(leaves) = flow.leaves.get(arg) {
                 for (p, k) in leaves.iter().filter(|(_, k)| lent(*k)) {
-                    held.extend(roots_of(holds_for(whole, paths, p)).into_iter().map(|root| (p.clone(), Loan { root, path: Vec::new(), exclusive: *k == Kind::Exclusive })));
+                    held.extend(
+                        roots_of(holds_for(whole, paths, p))
+                            .into_iter()
+                            .map(|root| {
+                                (
+                                    p.clone(),
+                                    Loan {
+                                        root,
+                                        path: Vec::new(),
+                                        exclusive: *k == Kind::Exclusive,
+                                    },
+                                )
+                            }),
+                    );
                 }
             } else if let Some(&k) = flow.kinds.get(arg).filter(|k| lent(**k)) {
                 let ty = module.value(*arg).ty;
-                if let Some(Type::Memref { elem, dims, .. }) = self.ctx.get_type(ty.base()).filter(|_| self.container_of_buffers(ty)) {
+                if let Some(Type::Memref { elem, dims, .. }) = self
+                    .ctx
+                    .get_type(ty.base())
+                    .filter(|_| self.container_of_buffers(ty))
+                {
                     // memory that holds views: what is stored in it is a view of the region
                     let _ = elem;
                     let key = if dims.is_empty() { "@" } else { "@[*]" };
-                    held.extend(roots_of(whole).into_iter().map(|root| (key.to_owned(), Loan { root, path: Vec::new(), exclusive: false })));
+                    held.extend(roots_of(whole).into_iter().map(|root| {
+                        (
+                            key.to_owned(),
+                            Loan {
+                                root,
+                                path: Vec::new(),
+                                exclusive: false,
+                            },
+                        )
+                    }));
                 } else {
-                    held.extend(roots_of(whole).into_iter().map(|root| (String::new(), Loan { root, path: Vec::new(), exclusive: k == Kind::Exclusive })));
+                    held.extend(roots_of(whole).into_iter().map(|root| {
+                        (
+                            String::new(),
+                            Loan {
+                                root,
+                                path: Vec::new(),
+                                exclusive: k == Kind::Exclusive,
+                            },
+                        )
+                    }));
                 }
             }
             flow.set_loans(*arg, None, held);
@@ -567,7 +856,15 @@ impl Checks<'_> {
                     // what a loop is given reaches its body and its results, and what the body yields comes round
                     for (from, to) in self.region_flow(op) {
                         if let Some(&k) = flow.kinds.get(&from) {
-                            flow.kind(to, k, PassLoc::Op(op), rep::Origin::BlockArg { from, mode: k.label() });
+                            flow.kind(
+                                to,
+                                k,
+                                PassLoc::Op(op),
+                                rep::Origin::BlockArg {
+                                    from,
+                                    mode: k.label(),
+                                },
+                            );
                         }
                         if let Some(l) = flow.leaves.get(&from).cloned() {
                             flow.set_leaves(to, l);
@@ -587,7 +884,11 @@ impl Checks<'_> {
                             if let Some(&(r, _)) = d.results.first() {
                                 let heap = module.get_string(d.name) != "memref.alloca";
                                 let kind = if heap { Kind::Owned } else { Kind::Stack };
-                                let why = if heap { rep::Origin::Alloc } else { rep::Origin::Alloca { func: f } };
+                                let why = if heap {
+                                    rep::Origin::Alloc
+                                } else {
+                                    rep::Origin::Alloca { func: f }
+                                };
                                 flow.kind(r, kind, PassLoc::Op(op), why);
                             }
                         }
@@ -595,7 +896,9 @@ impl Checks<'_> {
                             let sig = self.sig_of(op);
                             for (i, &(r, _)) in d.results.iter().enumerate() {
                                 let whole = sig.and_then(|s| s.results.get(i).copied().flatten());
-                                let paths: &[(String, Mode)] = sig.and_then(|s| s.result_paths.get(i)).map_or(&[], |p| p.as_slice());
+                                let paths: &[(String, Mode)] = sig
+                                    .and_then(|s| s.result_paths.get(i))
+                                    .map_or(&[], |p| p.as_slice());
                                 if whole.is_none() && paths.is_empty() {
                                     continue;
                                 }
@@ -605,7 +908,10 @@ impl Checks<'_> {
                                 if holds(module, self.ctx, ty) {
                                     let mut found = Vec::new();
                                     leaf_paths(module, self.ctx, ty, "", &mut found, 0);
-                                    modes = found.into_iter().filter_map(|p| leaf_mode(paths, whole, &p).map(|m| (p, m))).collect();
+                                    modes = found
+                                        .into_iter()
+                                        .filter_map(|p| leaf_mode(paths, whole, &p).map(|m| (p, m)))
+                                        .collect();
                                 } else if let Some(m) = whole {
                                     modes.push((String::new(), m));
                                 }
@@ -619,16 +925,36 @@ impl Checks<'_> {
                                 } else {
                                     Kind::of(modes[0].1)
                                 };
-                                let shown = whole.or(paths.first().map(|(_, m)| *m)).map_or("", Mode::name);
-                                flow.kind(r, kind, PassLoc::Op(op), rep::Origin::CallResult { callee: self.callee_op(op), mode: shown });
+                                let shown = whole
+                                    .or(paths.first().map(|(_, m)| *m))
+                                    .map_or("", Mode::name);
+                                flow.kind(
+                                    r,
+                                    kind,
+                                    PassLoc::Op(op),
+                                    rep::Origin::CallResult {
+                                        callee: self.callee_op(op),
+                                        mode: shown,
+                                    },
+                                );
                                 if holds(module, self.ctx, ty) {
-                                    flow.set_leaves(r, modes.iter().map(|(p, m)| (p.clone(), Kind::of(*m))).collect());
+                                    flow.set_leaves(
+                                        r,
+                                        modes
+                                            .iter()
+                                            .map(|(p, m)| (p.clone(), Kind::of(*m)))
+                                            .collect(),
+                                    );
                                 }
                                 // a view the callee returns is taken from what it was lent
                                 let mut held: Loans = Vec::new();
                                 for (path, mode) in &modes {
                                     if matches!(mode, Mode::Borrow | Mode::Mut) {
-                                        held.extend(self.call_loans(&flow, op, i, *mode == Mode::Mut, path).into_iter().map(|l| (path.clone(), l)));
+                                        held.extend(
+                                            self.call_loans(&flow, op, i, *mode == Mode::Mut, path)
+                                                .into_iter()
+                                                .map(|l| (path.clone(), l)),
+                                        );
                                     }
                                 }
                                 flow.set_loans(r, d.operands.first().map(|u| u.value), held);
@@ -636,44 +962,125 @@ impl Checks<'_> {
                         }
                         // the lifetime is given up: what is left is a view that is never freed
                         "memref.leak" => {
-                            if let (Some(u), Some(&(r, _))) = (d.operands.first(), d.results.first()) {
-                                flow.kind(r, Kind::Leaked, PassLoc::Op(op), rep::Origin::Leaked { from: u.value });
+                            if let (Some(u), Some(&(r, _))) =
+                                (d.operands.first(), d.results.first())
+                            {
+                                flow.kind(
+                                    r,
+                                    Kind::Leaked,
+                                    PassLoc::Op(op),
+                                    rep::Origin::Leaked { from: u.value },
+                                );
                             }
                         }
                         // a view of one field: it can be written (unless the whole is read only) but not freed
                         "memref.field" => {
-                            if let (Some(u), Some(&(r, _))) = (d.operands.first(), d.results.first()) {
+                            if let (Some(u), Some(&(r, _))) =
+                                (d.operands.first(), d.results.first())
+                            {
                                 if let Some(&k) = flow.kinds.get(&u.value) {
-                                    let view = if matches!(k, Kind::Owned | Kind::Out) { Kind::Exclusive } else { k };
-                                    let field = field_name(module, self.ctx, op).unwrap_or_default();
-                                    flow.kind(r, view, PassLoc::Op(op), rep::Origin::Field { from: u.value, field, mode: view.label() });
+                                    let view = if matches!(k, Kind::Owned | Kind::Out) {
+                                        Kind::Exclusive
+                                    } else {
+                                        k
+                                    };
+                                    let field =
+                                        field_name(module, self.ctx, op).unwrap_or_default();
+                                    flow.kind(
+                                        r,
+                                        view,
+                                        PassLoc::Op(op),
+                                        rep::Origin::Field {
+                                            from: u.value,
+                                            field,
+                                            mode: view.label(),
+                                        },
+                                    );
                                     let (root, path) = flow.place(module, self.ctx, r);
-                                    let exclusive = view == Kind::Exclusive && !self.only_read(r, &uses, 0);
-                                    flow.set_loans(r, Some(u.value), vec![(String::new(), Loan { root, path, exclusive })]);
+                                    let exclusive =
+                                        view == Kind::Exclusive && !self.only_read(r, &uses, 0);
+                                    flow.set_loans(
+                                        r,
+                                        Some(u.value),
+                                        vec![(
+                                            String::new(),
+                                            Loan {
+                                                root,
+                                                path,
+                                                exclusive,
+                                            },
+                                        )],
+                                    );
                                 }
                             }
                         }
                         // a window is a view of part of the buffer: written to like the whole, freed never
-                        "memref.subview" | "memref.collapse_shape" | "memref.expand_shape" | "memref.transpose" | "memref.reshape" | "memref.reinterpret_cast" | "memref.view" | "memref.assume_alignment" | "memref.extract_strided_metadata" => {
-                            if let (Some(u), Some(&(r, _))) = (d.operands.first(), d.results.first()) {
+                        "memref.subview"
+                        | "memref.collapse_shape"
+                        | "memref.expand_shape"
+                        | "memref.transpose"
+                        | "memref.reshape"
+                        | "memref.reinterpret_cast"
+                        | "memref.view"
+                        | "memref.assume_alignment"
+                        | "memref.extract_strided_metadata" => {
+                            if let (Some(u), Some(&(r, _))) =
+                                (d.operands.first(), d.results.first())
+                            {
                                 if let Some(&k) = flow.kinds.get(&u.value) {
-                                    let view = if matches!(k, Kind::Owned | Kind::Out) { Kind::Exclusive } else { k };
-                                    flow.kind(r, view, PassLoc::Op(op), rep::Origin::Window { from: u.value, mode: view.label() });
+                                    let view = if matches!(k, Kind::Owned | Kind::Out) {
+                                        Kind::Exclusive
+                                    } else {
+                                        k
+                                    };
+                                    flow.kind(
+                                        r,
+                                        view,
+                                        PassLoc::Op(op),
+                                        rep::Origin::Window {
+                                            from: u.value,
+                                            mode: view.label(),
+                                        },
+                                    );
                                     let (root, path) = flow.place(module, self.ctx, r);
-                                    let exclusive = view == Kind::Exclusive && !self.only_read(r, &uses, 0);
+                                    let exclusive =
+                                        view == Kind::Exclusive && !self.only_read(r, &uses, 0);
                                     if view != Kind::Alias {
-                                        flow.set_loans(r, Some(u.value), vec![(String::new(), Loan { root, path, exclusive })]);
+                                        flow.set_loans(
+                                            r,
+                                            Some(u.value),
+                                            vec![(
+                                                String::new(),
+                                                Loan {
+                                                    root,
+                                                    path,
+                                                    exclusive,
+                                                },
+                                            )],
+                                        );
                                     }
                                 }
                             }
                         }
                         // a buffer loaded from memory: borrowed from the slot, or moved out of it
                         "memref.load" => {
-                            let operands: Vec<ValueId> = d.operands.iter().map(|u| u.value).collect();
-                            let (Some(&container), Some(&(r, _))) = (operands.first(), d.results.first()) else { continue };
-                            let Some(slot) = self.slot_of(container, &operands[1..]) else { continue };
-                            let Some(&root_kind) = flow.kinds.get(&slot.root) else { continue };
-                            if !matches!(root_kind, Kind::Owned | Kind::Stack | Kind::Borrowed | Kind::Exclusive) {
+                            let operands: Vec<ValueId> =
+                                d.operands.iter().map(|u| u.value).collect();
+                            let (Some(&container), Some(&(r, _))) =
+                                (operands.first(), d.results.first())
+                            else {
+                                continue;
+                            };
+                            let Some(slot) = self.slot_of(container, &operands[1..]) else {
+                                continue;
+                            };
+                            let Some(&root_kind) = flow.kinds.get(&slot.root) else {
+                                continue;
+                            };
+                            if !matches!(
+                                root_kind,
+                                Kind::Owned | Kind::Stack | Kind::Borrowed | Kind::Exclusive
+                            ) {
                                 continue;
                             }
                             let mode = self.load_mode(op);
@@ -684,16 +1091,22 @@ impl Checks<'_> {
                                 Mode::Mut if root_kind != Kind::Borrowed => Kind::Exclusive,
                                 _ => Kind::Borrowed,
                             };
-                            let why = rep::Origin::Slot { from: container, mode: kind.label() };
+                            let why = rep::Origin::Slot {
+                                from: container,
+                                mode: kind.label(),
+                            };
                             let rty = module.value(r).ty;
                             let exclusive = kind == Kind::Exclusive;
                             let base = slot.text();
-                            let in_memory: Loans = flow.loans.get(&slot.root).cloned().unwrap_or_default();
+                            let in_memory: Loans =
+                                flow.loans.get(&slot.root).cloned().unwrap_or_default();
                             let stored = |leaf: &str| -> Vec<Loan> {
                                 let key = join(&base, leaf);
                                 in_memory
                                     .iter()
-                                    .filter(|(k, _)| k.strip_prefix('@').is_some_and(|k| keys_overlap(k, &key)))
+                                    .filter(|(k, _)| {
+                                        k.strip_prefix('@').is_some_and(|k| keys_overlap(k, &key))
+                                    })
                                     .map(|(_, l)| l.clone())
                                     .collect()
                             };
@@ -709,13 +1122,28 @@ impl Checks<'_> {
                             }
                             if !ownable(self.module, self.ctx, rty.base()) {
                                 flow.kind(r, kind, PassLoc::Op(op), why);
-                                flow.set_leaves(r, paths.iter().map(|p| (p.clone(), kind)).collect());
+                                flow.set_leaves(
+                                    r,
+                                    paths.iter().map(|p| (p.clone(), kind)).collect(),
+                                );
                             }
                             // a view of the slot, and of what was stored in it if that was a view
                             let mut held: Loans = Vec::new();
                             for p in &paths {
                                 if kind != Kind::Owned {
-                                    held.push((p.clone(), Loan { root: slot.root, path: slot.path.iter().cloned().chain(segments(p)).collect(), exclusive }));
+                                    held.push((
+                                        p.clone(),
+                                        Loan {
+                                            root: slot.root,
+                                            path: slot
+                                                .path
+                                                .iter()
+                                                .cloned()
+                                                .chain(segments(p))
+                                                .collect(),
+                                            exclusive,
+                                        },
+                                    ));
                                 }
                                 held.extend(stored(p).into_iter().map(|l| (p.clone(), l)));
                             }
@@ -723,21 +1151,38 @@ impl Checks<'_> {
                         }
                         // a view stored in memory: the memory holds its loan for as long as it lives
                         "memref.store" => {
-                            let operands: Vec<ValueId> = d.operands.iter().map(|u| u.value).collect();
-                            let (Some(&v), Some(&container)) = (operands.first(), operands.get(1)) else { continue };
-                            let Some(slot) = self.slot_of(container, &operands[2..]) else { continue };
-                            let mut brought: Loans = flow.loans.get(&v).cloned().unwrap_or_default();
+                            let operands: Vec<ValueId> =
+                                d.operands.iter().map(|u| u.value).collect();
+                            let (Some(&v), Some(&container)) = (operands.first(), operands.get(1))
+                            else {
+                                continue;
+                            };
+                            let Some(slot) = self.slot_of(container, &operands[2..]) else {
+                                continue;
+                            };
+                            let mut brought: Loans =
+                                flow.loans.get(&v).cloned().unwrap_or_default();
                             if brought.is_empty() {
-                                if let Some(&k @ (Kind::Borrowed | Kind::Exclusive)) = flow.kinds.get(&v) {
+                                if let Some(&k @ (Kind::Borrowed | Kind::Exclusive)) =
+                                    flow.kinds.get(&v)
+                                {
                                     let (root, path) = flow.place(module, self.ctx, v);
-                                    brought.push((String::new(), Loan { root, path, exclusive: k == Kind::Exclusive }));
+                                    brought.push((
+                                        String::new(),
+                                        Loan {
+                                            root,
+                                            path,
+                                            exclusive: k == Kind::Exclusive,
+                                        },
+                                    ));
                                 }
                             }
                             if brought.is_empty() {
                                 continue;
                             }
                             let base = slot.text();
-                            let mut merged = flow.loans.get(&slot.root).cloned().unwrap_or_default();
+                            let mut merged =
+                                flow.loans.get(&slot.root).cloned().unwrap_or_default();
                             for (leaf, l) in brought {
                                 let key = format!("@{}", join(&base, &leaf));
                                 if !merged.iter().any(|(k, m)| *k == key && *m == l) {
@@ -747,16 +1192,28 @@ impl Checks<'_> {
                             flow.set_loans(slot.root, None, merged);
                         }
                         "memref.cast" => {
-                            if let (Some(u), Some(&(r, _))) = (d.operands.first(), d.results.first()) {
+                            if let (Some(u), Some(&(r, _))) =
+                                (d.operands.first(), d.results.first())
+                            {
                                 if let Some(&k) = flow.kinds.get(&u.value) {
-                                    flow.kind(r, k, PassLoc::Op(op), rep::Origin::Cast { from: u.value, mode: k.label() });
+                                    flow.kind(
+                                        r,
+                                        k,
+                                        PassLoc::Op(op),
+                                        rep::Origin::Cast {
+                                            from: u.value,
+                                            mode: k.label(),
+                                        },
+                                    );
                                     // the same object: what the operand holds, the result holds, and neither waits for the other
-                                    let held = flow.loans.get(&u.value).cloned().unwrap_or_default();
+                                    let held =
+                                        flow.loans.get(&u.value).cloned().unwrap_or_default();
                                     flow.set_loans(r, None, held);
                                 }
                             }
                         }
-                        "struct.make" | "union.make" | "struct.insert" | "struct.extract" | "union.extract" | "struct.unpack" => {
+                        "struct.make" | "union.make" | "struct.insert" | "struct.extract"
+                        | "union.extract" | "struct.unpack" => {
                             self.aggregate_flow(op, &mut flow);
                         }
                         _ => {}
@@ -764,7 +1221,15 @@ impl Checks<'_> {
                     for succ in &d.successors {
                         for (arg, used) in module.block(succ.block).args.iter().zip(&succ.args) {
                             if let Some(&k) = flow.kinds.get(&used.value) {
-                                flow.kind(*arg, k, PassLoc::Block(succ.block), rep::Origin::BlockArg { from: used.value, mode: k.label() });
+                                flow.kind(
+                                    *arg,
+                                    k,
+                                    PassLoc::Block(succ.block),
+                                    rep::Origin::BlockArg {
+                                        from: used.value,
+                                        mode: k.label(),
+                                    },
+                                );
                             }
                             if let Some(l) = flow.leaves.get(&used.value).cloned() {
                                 flow.set_leaves(*arg, l);
@@ -777,9 +1242,17 @@ impl Checks<'_> {
                 }
             }
         }
-        let Flow { kinds, leaves, origin, loans, parent, .. } = flow;
+        let Flow {
+            kinds,
+            leaves,
+            origin,
+            loans,
+            parent,
+            ..
+        } = flow;
         if let Some(text) = &self.explain {
-            text.borrow_mut().push_str(&self.facts(f, &kinds, &leaves, &loans, &origin));
+            text.borrow_mut()
+                .push_str(&self.facts(f, &kinds, &leaves, &loans, &origin));
         }
 
         let mut start = State::default();
@@ -793,12 +1266,24 @@ impl Checks<'_> {
         }
 
         for (v, held) in &loans {
-            if module.block(entry).args.contains(v) && held.iter().all(|(k, _)| k.starts_with('@')) {
-                start.holding.insert(*v, held.iter().map(|(_, l)| l.clone()).collect());
+            if module.block(entry).args.contains(v) && held.iter().all(|(k, _)| k.starts_with('@'))
+            {
+                start
+                    .holding
+                    .insert(*v, held.iter().map(|(_, l)| l.clone()).collect());
             }
         }
         self.plan_drops(f, &kinds);
-        let env = Env { checks: self, holding_at: std::cell::RefCell::new(AHashMap::new()), params: &module.block(entry).args, kinds: &kinds, leaves: &leaves, loans: &loans, origin: &origin, sig: &sig };
+        let env = Env {
+            checks: self,
+            holding_at: std::cell::RefCell::new(AHashMap::new()),
+            params: &module.block(entry).args,
+            kinds: &kinds,
+            leaves: &leaves,
+            loans: &loans,
+            origin: &origin,
+            sig: &sig,
+        };
         let run = env.run_cfg(&blocks, &start, Some(out));
         // a block that takes an owned value must be given one on every path into it
         for &b in &blocks {
@@ -808,9 +1293,20 @@ impl Checks<'_> {
             }
             for succ in &module.op(tail).successors {
                 for (arg, used) in module.block(succ.block).args.iter().zip(&succ.args) {
-                    if kinds.get(arg) == Some(&Kind::Owned) && kinds.get(&used.value) != Some(&Kind::Owned) {
-                        let mut r = report(rep::Kind::MixedOwnership { value: *arg, given: used.value }, PassLoc::Op(tail));
-                        r.labels.push((rep::Role::Given { value: used.value }, PassLoc::Value(used.value)));
+                    if kinds.get(arg) == Some(&Kind::Owned)
+                        && kinds.get(&used.value) != Some(&Kind::Owned)
+                    {
+                        let mut r = report(
+                            rep::Kind::MixedOwnership {
+                                value: *arg,
+                                given: used.value,
+                            },
+                            PassLoc::Op(tail),
+                        );
+                        r.labels.push((
+                            rep::Role::Given { value: used.value },
+                            PassLoc::Value(used.value),
+                        ));
                         out.push(r);
                     }
                 }
@@ -818,7 +1314,17 @@ impl Checks<'_> {
         }
         self.settle_drops();
         let holding_at = env.holding_at.take();
-        self.check_loans(&blocks, &kinds, &loans, &parent, &origin, &sig, &module.block(entry).args, &holding_at, out);
+        self.check_loans(
+            &blocks,
+            &kinds,
+            &loans,
+            &parent,
+            &origin,
+            &sig,
+            &module.block(entry).args,
+            &holding_at,
+            out,
+        );
     }
 
     /// A loan lasts as long as what holds it lives. Wherever memory is used, any loan of the same
@@ -854,7 +1360,10 @@ impl Checks<'_> {
             for root in roots {
                 let index = by_root.entry(root).or_default();
                 let at = index.groups.len();
-                index.groups.push(Group { loans: held.clone(), holders: holders.clone() });
+                index.groups.push(Group {
+                    loans: held.clone(),
+                    holders: holders.clone(),
+                });
                 // where each loan of this memory begins
                 for (_, l) in held.iter().filter(|(_, l)| l.root == root) {
                     match key_of(&l.path) {
@@ -866,13 +1375,33 @@ impl Checks<'_> {
             }
         }
         by_root.values_mut().for_each(RootIndex::finish);
-        let stored_only: AHashSet<ValueId> = loans.iter().filter(|(_, l)| l.iter().all(|(k, _)| k.starts_with('@'))).map(|(v, _)| *v).collect();
-        let scan = LoanScan { c: self, kinds, loans, parent, origin, sig, params, by_root, holding_at, stored_only };
+        let stored_only: AHashSet<ValueId> = loans
+            .iter()
+            .filter(|(_, l)| l.iter().all(|(k, _)| k.starts_with('@')))
+            .map(|(v, _)| *v)
+            .collect();
+        let scan = LoanScan {
+            c: self,
+            kinds,
+            loans,
+            parent,
+            origin,
+            sig,
+            params,
+            by_root,
+            holding_at,
+            stored_only,
+        };
         scan.cfg(blocks, &AHashSet::new(), Some((out, true)));
     }
 
     /// The memory `op` uses, and how: shared (read, borrowed) or exclusive (written, moved, freed, lent mutably).
-    pub(super) fn accesses(&self, op: OpId, kinds: &AHashMap<ValueId, Kind>, loans: &AHashMap<ValueId, Loans>) -> Vec<Access> {
+    pub(super) fn accesses(
+        &self,
+        op: OpId,
+        kinds: &AHashMap<ValueId, Kind>,
+        loans: &AHashMap<ValueId, Loans>,
+    ) -> Vec<Access> {
         let module = self.module;
         if self.is_unchecked(op) {
             return Vec::new();
@@ -882,10 +1411,20 @@ impl Checks<'_> {
         let operands: Vec<ValueId> = data.operands.iter().map(|u| u.value).collect();
         let at = |index: usize, exclusive: bool, what: &'static str| -> Option<Access> {
             let value = *operands.get(index)?;
-            Some(Access { value, index, place: place_with(loans, module, self.ctx, value), exclusive, what })
+            Some(Access {
+                value,
+                index,
+                place: place_with(loans, module, self.ctx, value),
+                exclusive,
+                what,
+            })
         };
         // through `container[indices]`: the element when the memory is an array
-        let element = |container: usize, from: usize, exclusive: bool, what: &'static str| -> Option<Access> {
+        let element = |container: usize,
+                       from: usize,
+                       exclusive: bool,
+                       what: &'static str|
+         -> Option<Access> {
             let value = *operands.get(container)?;
             let mut place = place_with(loans, module, self.ctx, value);
             let indices = operands.get(from..).unwrap_or(&[]);
@@ -893,20 +1432,47 @@ impl Checks<'_> {
                 place.1.push((self.index_text(indices), false));
                 place.1 = compose_windows(place.1);
             }
-            Some(Access { value, index: container, place, exclusive, what })
+            Some(Access {
+                value,
+                index: container,
+                place,
+                exclusive,
+                what,
+            })
         };
-        let owned = |i: usize| operands.get(i).is_some_and(|v| kinds.get(v) == Some(&Kind::Owned));
+        let owned = |i: usize| {
+            operands
+                .get(i)
+                .is_some_and(|v| kinds.get(v) == Some(&Kind::Owned))
+        };
         let mut found: Vec<Option<Access>> = Vec::new();
         match name {
             "func.call" => {
                 let sig = self.sig_of(op);
                 for i in 0..operands.len() {
                     // a struct with modes on its fields: exclusive if the callee takes or changes any of them
-                    if let Some(paths) = sig.and_then(|s| s.param_paths.get(i)).filter(|p| !p.is_empty()) {
+                    if let Some(paths) = sig
+                        .and_then(|s| s.param_paths.get(i))
+                        .filter(|p| !p.is_empty())
+                    {
                         let whole = sig.and_then(|s| s.params.get(i).copied().flatten());
-                        let takes = paths.iter().map(|(_, m)| *m).chain(whole).any(|m| m == Mode::Own);
-                        let changes = paths.iter().map(|(_, m)| *m).chain(whole).any(|m| matches!(m, Mode::Mut | Mode::Out));
-                        found.push(if takes { at(i, true, "moved") } else if changes { at(i, true, "written") } else { at(i, false, "read") });
+                        let takes = paths
+                            .iter()
+                            .map(|(_, m)| *m)
+                            .chain(whole)
+                            .any(|m| m == Mode::Own);
+                        let changes = paths
+                            .iter()
+                            .map(|(_, m)| *m)
+                            .chain(whole)
+                            .any(|m| matches!(m, Mode::Mut | Mode::Out));
+                        found.push(if takes {
+                            at(i, true, "moved")
+                        } else if changes {
+                            at(i, true, "written")
+                        } else {
+                            at(i, false, "read")
+                        });
                         continue;
                     }
                     found.push(match sig.and_then(|s| s.params.get(i).copied().flatten()) {
@@ -926,7 +1492,11 @@ impl Checks<'_> {
             "vector.load" | "vector.transfer_read" => found.push(element(0, 1, false, "read")),
             "vector.store" | "vector.transfer_write" => found.push(element(1, 2, true, "written")),
             "memref.store" => {
-                found.push(if owned(0) { at(0, true, "moved") } else { at(0, false, "read") });
+                found.push(if owned(0) {
+                    at(0, true, "moved")
+                } else {
+                    at(0, false, "read")
+                });
                 found.push(element(1, 2, true, "written"));
             }
             "memref.copy" => {
@@ -955,11 +1525,30 @@ impl Checks<'_> {
             // freeing ends the memory; a leak and a cast keep it (the views taken before stay valid)
             "memref.dealloc" => found.push(at(0, true, "freed")),
             // a view is a loan of the part it names
-            "memref.field" | "memref.subview" | "memref.collapse_shape" | "memref.expand_shape" | "memref.transpose" | "memref.reshape" | "memref.reinterpret_cast" | "memref.view" | "memref.assume_alignment" | "memref.extract_strided_metadata" => {
+            "memref.field"
+            | "memref.subview"
+            | "memref.collapse_shape"
+            | "memref.expand_shape"
+            | "memref.transpose"
+            | "memref.reshape"
+            | "memref.reinterpret_cast"
+            | "memref.view"
+            | "memref.assume_alignment"
+            | "memref.extract_strided_metadata" => {
                 if let (Some(&(r, _)), Some(u)) = (data.results.first(), operands.first()) {
                     if let Some((_, l)) = loans.get(&r).and_then(|l| l.first()) {
-                        let what = if l.exclusive { "lent mutably" } else { "borrowed" };
-                        found.push(Some(Access { value: *u, index: 0, place: (l.root, l.path.clone()), exclusive: l.exclusive, what }));
+                        let what = if l.exclusive {
+                            "lent mutably"
+                        } else {
+                            "borrowed"
+                        };
+                        found.push(Some(Access {
+                            value: *u,
+                            index: 0,
+                            place: (l.root, l.path.clone()),
+                            exclusive: l.exclusive,
+                            what,
+                        }));
                     }
                 }
             }
@@ -969,7 +1558,9 @@ impl Checks<'_> {
                         found.push(if owned(1) { at(1, true, "moved") } else { None });
                         continue;
                     }
-                    let Some(field) = self.stored_field(op, i) else { continue };
+                    let Some(field) = self.stored_field(op, i) else {
+                        continue;
+                    };
                     found.push(match self.store_mode(op, &field) {
                         Some(Mode::Borrow) => at(i, false, "borrowed"),
                         Some(Mode::Mut) => at(i, true, "lent mutably"),
@@ -980,7 +1571,8 @@ impl Checks<'_> {
                 }
             }
             "struct.extract" | "union.extract" => {
-                if let (Some(mut a), Some(field)) = (at(0, false, "borrowed"), self.field_attr(op)) {
+                if let (Some(mut a), Some(field)) = (at(0, false, "borrowed"), self.field_attr(op))
+                {
                     if name == "struct.extract" {
                         a.place.1.extend(segments(&field));
                     }
@@ -1003,7 +1595,12 @@ impl Checks<'_> {
                     found.push(if owned(i) { at(i, true, "moved") } else { None });
                 }
             }
-            "scf.yield" | "affine.yield" | "target.yield" | "scf.reduce" | "memref.atomic_yield" | "func.return" => {
+            "scf.yield"
+            | "affine.yield"
+            | "target.yield"
+            | "scf.reduce"
+            | "memref.atomic_yield"
+            | "func.return" => {
                 for i in 0..operands.len() {
                     found.push(if owned(i) { at(i, true, "moved") } else { None });
                 }

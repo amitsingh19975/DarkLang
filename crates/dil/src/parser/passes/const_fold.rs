@@ -42,7 +42,10 @@ pub fn fold_constants() -> PatternPass {
 /// An op that has no effect but that it may trap (a division): folded when its operands say it does not.
 fn only_traps(flags: crate::parser::ir::flags::OpFlags) -> bool {
     use crate::parser::ir::flags::OpFlags;
-    flags.contains(OpFlags::MAY_TRAP) && !flags.intersects(OpFlags::MAY_LOAD | OpFlags::MAY_STORE | OpFlags::CALL | OpFlags::TERMINATOR)
+    flags.contains(OpFlags::MAY_TRAP)
+        && !flags.intersects(
+            OpFlags::MAY_LOAD | OpFlags::MAY_STORE | OpFlags::CALL | OpFlags::TERMINATOR,
+        )
 }
 
 impl Folder for ArithFolder {
@@ -123,8 +126,14 @@ fn identity(m: &Matchers<'_>, op: OpId, name: &str) -> Option<FoldOutcome> {
     let value = |v: ValueId| Some(FoldOutcome::Values(vec![v]));
     let zero = || {
         let id = m.module.buf.value_store.intern_int(Integer::from(0));
-        let inner = m.ctx.intern_attr(AttrValue::Int(id, TokenSpanIndex::INVALID));
-        let attr = m.ctx.intern_attr(AttrValue::Typed { value: inner, ty, span: TokenSpanIndex::INVALID });
+        let inner = m
+            .ctx
+            .intern_attr(AttrValue::Int(id, TokenSpanIndex::INVALID));
+        let attr = m.ctx.intern_attr(AttrValue::Typed {
+            value: inner,
+            ty,
+            span: TokenSpanIndex::INVALID,
+        });
         Some(FoldOutcome::Constants(vec![(attr, ty)]))
     };
     match name {
@@ -133,7 +142,9 @@ fn identity(m: &Matchers<'_>, op: OpId, name: &str) -> Option<FoldOutcome> {
             (Some(0), _) => value(b),
             _ => None,
         },
-        "arith.subi" | "arith.shli" | "arith.shrsi" | "arith.shrui" => (cb == Some(0)).then(|| FoldOutcome::Values(vec![a])),
+        "arith.subi" | "arith.shli" | "arith.shrsi" | "arith.shrui" => {
+            (cb == Some(0)).then(|| FoldOutcome::Values(vec![a]))
+        }
         "arith.muli" => match (ca, cb) {
             (_, Some(1)) => value(a),
             (Some(1), _) => value(b),
@@ -517,12 +528,22 @@ mod arithmetic_tests {
 /// `math` functions. Done in big integers whatever the width.
 fn extra(m: &Matchers<'_>, op: OpId, name: &str) -> Option<FoldOutcome> {
     use std::cmp::Ordering;
-    let operands = m.module.op(op).operands.iter().map(|u| u.value).collect::<Vec<_>>();
+    let operands = m
+        .module
+        .op(op)
+        .operands
+        .iter()
+        .map(|u| u.value)
+        .collect::<Vec<_>>();
     let results = m.results(op);
     let first = *operands.first()?;
     let ty = m.module.value(first).ty;
     let bits = width(m, ty)?;
-    if bits == 0 || operands.iter().any(|v| m.module.value(*v).ty != ty && name != "math.ipowi") {
+    if bits == 0
+        || operands
+            .iter()
+            .any(|v| m.module.value(*v).ty != ty && name != "math.ipowi")
+    {
         return None;
     }
     let value = |v: ValueId| m.const_value(v).map(|x| unsigned(&x, bits));
@@ -532,7 +553,11 @@ fn extra(m: &Matchers<'_>, op: OpId, name: &str) -> Option<FoldOutcome> {
             let [a, b] = operands[..] else { return None };
             let (ua, ub) = (value(a)?, value(b)?);
             let unsigned_op = name == "arith.ceildivui";
-            let (x, y) = if unsigned_op { (ua, ub) } else { (signed(&ua, bits), signed(&ub, bits)) };
+            let (x, y) = if unsigned_op {
+                (ua, ub)
+            } else {
+                (signed(&ua, bits), signed(&ub, bits))
+            };
             if y == 0 {
                 return None;
             }
@@ -548,7 +573,11 @@ fn extra(m: &Matchers<'_>, op: OpId, name: &str) -> Option<FoldOutcome> {
                 }
             }
             // the one quotient that does not fit is not folded
-            let limit = if unsigned_op { Integer::from(1) << bits } else { Integer::from(1) << (bits - 1) };
+            let limit = if unsigned_op {
+                Integer::from(1) << bits
+            } else {
+                Integer::from(1) << (bits - 1)
+            };
             if (unsigned_op && q >= limit) || (!unsigned_op && (q >= limit || q < -limit.clone())) {
                 return None;
             }
@@ -563,12 +592,19 @@ fn extra(m: &Matchers<'_>, op: OpId, name: &str) -> Option<FoldOutcome> {
             if flag_bits != 1 {
                 return None;
             }
-            Some(FoldOutcome::Constants(vec![one(&sum), constant(m, flag_ty, 1, &Integer::from(u8::from(wrapped)))]))
+            Some(FoldOutcome::Constants(vec![
+                one(&sum),
+                constant(m, flag_ty, 1, &Integer::from(u8::from(wrapped))),
+            ]))
         }
         "arith.mulsi_extended" | "arith.mului_extended" => {
             let [a, b] = operands[..] else { return None };
             let (ua, ub) = (value(a)?, value(b)?);
-            let product = if name == "arith.mulsi_extended" { signed(&ua, bits) * signed(&ub, bits) } else { ua * ub };
+            let product = if name == "arith.mulsi_extended" {
+                signed(&ua, bits) * signed(&ub, bits)
+            } else {
+                ua * ub
+            };
             let high = product.clone() >> bits;
             Some(FoldOutcome::Constants(vec![one(&product), one(&high)]))
         }
@@ -590,11 +626,17 @@ fn extra(m: &Matchers<'_>, op: OpId, name: &str) -> Option<FoldOutcome> {
         }
         "math.ctpop" => {
             let x = value(first)?;
-            Some(FoldOutcome::Constants(vec![one(&Integer::from(x.count_ones()?))]))
+            Some(FoldOutcome::Constants(vec![one(&Integer::from(
+                x.count_ones()?,
+            ))]))
         }
         "math.ctlz" => {
             let x = value(first)?;
-            let lead = if x == 0 { bits } else { bits - x.significant_bits() };
+            let lead = if x == 0 {
+                bits
+            } else {
+                bits - x.significant_bits()
+            };
             Some(FoldOutcome::Constants(vec![one(&Integer::from(lead))]))
         }
         "math.cttz" => {
@@ -617,7 +659,11 @@ fn extra(m: &Matchers<'_>, op: OpId, name: &str) -> Option<FoldOutcome> {
                     if b == 1 {
                         Integer::from(1)
                     } else if b == -1 {
-                        if exponent.is_even() { Integer::from(1) } else { Integer::from(-1) }
+                        if exponent.is_even() {
+                            Integer::from(1)
+                        } else {
+                            Integer::from(-1)
+                        }
                     } else if b == 0 {
                         return None;
                     } else {
@@ -653,18 +699,34 @@ mod extra_tests {
         let mut registry = PassRegistry::new();
         register_standard(&mut registry);
         let mut manager = PassManager::new();
-        manager.set_pipeline(Pipeline::parse("fold-constants", &registry).unwrap()).keep_going(true);
-        manager.run(&c.ctx, &mut c.module, &consumer, &codes).expect("folds");
+        manager
+            .set_pipeline(Pipeline::parse("fold-constants", &registry).unwrap())
+            .keep_going(true);
+        manager
+            .run(&c.ctx, &mut c.module, &consumer, &codes)
+            .expect("folds");
         let mut text = String::new();
-        crate::parser::ir::dumper::Writer::new(&mut text).write_module(&c.ctx, &c.module).expect("prints");
+        crate::parser::ir::dumper::Writer::new(&mut text)
+            .write_module(&c.ctx, &c.module)
+            .expect("prints");
         text
     }
 
     fn returns(text: &str, value: &str) -> bool {
         // the returned value is a constant with this value
-        let ret = text.lines().find(|l| l.trim_start().starts_with("func.return")).unwrap_or("");
-        let name = ret.split_whitespace().nth(1).unwrap_or("").trim_end_matches(',');
-        text.lines().any(|l| l.trim_start().starts_with(&format!("{name} = arith.constant {value} :")))
+        let ret = text
+            .lines()
+            .find(|l| l.trim_start().starts_with("func.return"))
+            .unwrap_or("");
+        let name = ret
+            .split_whitespace()
+            .nth(1)
+            .unwrap_or("")
+            .trim_end_matches(',');
+        text.lines().any(|l| {
+            l.trim_start()
+                .starts_with(&format!("{name} = arith.constant {value} :"))
+        })
     }
 
     #[test]
@@ -681,39 +743,81 @@ mod extra_tests {
             assert!(returns(&t, want), "{op} {a} {b}: {t}");
         }
         // by zero: left for whoever runs it
-        let t = folded(" %a = arith.constant 7 : i32\n %b = arith.constant 0 : i32\n %r = arith.ceildivsi %a, %b : i32\n func.return %r : i32");
+        let t = folded(
+            " %a = arith.constant 7 : i32\n %b = arith.constant 0 : i32\n %r = arith.ceildivsi %a, %b : i32\n func.return %r : i32",
+        );
         assert!(t.contains("arith.ceildivsi"), "{t}");
     }
 
     #[test]
     fn the_extended_ops_fold_to_two_constants() {
         // 200 + 100 wraps in 8 bits: 44, and it overflowed
-        let t = folded(" %a = arith.constant -56 : i8\n %b = arith.constant 100 : i8\n %s, %o = arith.addui_extended %a, %b : i8, i1\n %w = arith.extui %s : i8 to i32\n func.return %w : i32");
+        let t = folded(
+            " %a = arith.constant -56 : i8\n %b = arith.constant 100 : i8\n %s, %o = arith.addui_extended %a, %b : i8, i1\n %w = arith.extui %s : i8 to i32\n func.return %w : i32",
+        );
         assert!(!t.contains("addui_extended"), "{t}");
-        let t = folded(" %a = arith.constant 100 : i8\n %b = arith.constant 3 : i8\n %lo, %hi = arith.mului_extended %a, %b : i8\n %w = arith.extui %hi : i8 to i32\n func.return %w : i32");
+        let t = folded(
+            " %a = arith.constant 100 : i8\n %b = arith.constant 3 : i8\n %lo, %hi = arith.mului_extended %a, %b : i8\n %w = arith.extui %hi : i8 to i32\n func.return %w : i32",
+        );
         // 300 = 0x012C: the high half is 1
-        assert!(!t.contains("mului_extended") && t.contains("arith.constant 1 : i8"), "{t}");
-        let t = folded(" %a = arith.constant -2 : i8\n %b = arith.constant 3 : i8\n %lo, %hi = arith.mulsi_extended %a, %b : i8\n %w = arith.extsi %hi : i8 to i32\n func.return %w : i32");
+        assert!(
+            !t.contains("mului_extended") && t.contains("arith.constant 1 : i8"),
+            "{t}"
+        );
+        let t = folded(
+            " %a = arith.constant -2 : i8\n %b = arith.constant 3 : i8\n %lo, %hi = arith.mulsi_extended %a, %b : i8\n %w = arith.extsi %hi : i8 to i32\n func.return %w : i32",
+        );
         // -6 in 16 bits is 0xFFFA: the high half is -1
-        assert!(!t.contains("mulsi_extended") && t.contains("arith.constant -1 : i8"), "{t}");
+        assert!(
+            !t.contains("mulsi_extended") && t.contains("arith.constant -1 : i8"),
+            "{t}"
+        );
     }
 
     #[test]
     fn bswap_reverses_the_bytes() {
-        for (a, ty, want) in [("287454020", "i32", "1144201745"), ("4660", "i16", "13330"), ("1", "i64", "72057594037927936")] {
-            let t = folded_as(ty, &format!(" %a = arith.constant {a} : {ty}\n %r = math.bswap %a : {ty}\n func.return %r : {ty}"));
-            assert!(t.contains(&format!("arith.constant {want} : {ty}")), "{ty} {a}: {t}");
+        for (a, ty, want) in [
+            ("287454020", "i32", "1144201745"),
+            ("4660", "i16", "13330"),
+            ("1", "i64", "72057594037927936"),
+        ] {
+            let t = folded_as(
+                ty,
+                &format!(
+                    " %a = arith.constant {a} : {ty}\n %r = math.bswap %a : {ty}\n func.return %r : {ty}"
+                ),
+            );
+            assert!(
+                t.contains(&format!("arith.constant {want} : {ty}")),
+                "{ty} {a}: {t}"
+            );
         }
     }
 
     #[test]
     fn the_integer_math_functions_fold() {
-        for (op, a, want) in [("absi", "-5", "5"), ("ctpop", "255", "8"), ("ctlz", "1", "31"), ("cttz", "8", "3"), ("ctpop", "0", "0")] {
-            let t = folded(&format!(" %a = arith.constant {a} : i32\n %r = math.{op} %a : i32\n func.return %r : i32"));
+        for (op, a, want) in [
+            ("absi", "-5", "5"),
+            ("ctpop", "255", "8"),
+            ("ctlz", "1", "31"),
+            ("cttz", "8", "3"),
+            ("ctpop", "0", "0"),
+        ] {
+            let t = folded(&format!(
+                " %a = arith.constant {a} : i32\n %r = math.{op} %a : i32\n func.return %r : i32"
+            ));
             assert!(returns(&t, want), "{op} {a}: {t}");
         }
-        for (a, e, want) in [("3", "4", "81"), ("2", "0", "1"), ("2", "-1", "0"), ("-1", "-3", "-1"), ("2", "31", "-2147483648")] {
-            let t = folded(&format!(" %a = arith.constant {a} : i32\n %e = arith.constant {e} : i32\n %r = math.ipowi %a, %e : i32\n func.return %r : i32"));
+        for (a, e, want) in [
+            ("3", "4", "81"),
+            ("2", "0", "1"),
+            ("2", "-1", "0"),
+            ("-1", "-3", "-1"),
+            ("2", "31", "-2147483648"),
+        ] {
+            let t = folded(&format!(
+                " %a = arith.constant {a} : i32\n %e = arith.constant {e} : i32\n %r = math.ipowi %a, %e : i32\n func.return %r : i32"
+            ));
             assert!(returns(&t, want), "ipowi {a} {e}: {t}");
         }
     }
@@ -727,7 +831,10 @@ mod extra_tests {
         assert!(!t.contains("vector."), "{t}");
         // another lane reads through the insert, to the splat under it
         let t = folded_as("f32", " %x = arith.constant 2.5 : f32\n %y = arith.constant 1.5 : f32\n %i = arith.constant 3 : index\n %j = arith.constant 0 : index\n %v = vector.splat %y : vector<4xf32>\n %w = vector.insertelement %x, %v[%i] : vector<4xf32>\n %r = vector.extractelement %w[%j] : vector<4xf32>\n func.return %r : f32".replace("\\n", "\n").as_str());
-        assert!(!t.contains("vector.extractelement") && !t.contains("vector.insertelement"), "{t}");
+        assert!(
+            !t.contains("vector.extractelement") && !t.contains("vector.insertelement"),
+            "{t}"
+        );
     }
 
     fn folded_as(ret: &str, body: &str) -> String {
@@ -740,10 +847,16 @@ mod extra_tests {
         let mut registry = PassRegistry::new();
         register_standard(&mut registry);
         let mut manager = PassManager::new();
-        manager.set_pipeline(Pipeline::parse("fold-constants", &registry).unwrap()).keep_going(true);
-        manager.run(&c.ctx, &mut c.module, &consumer, &codes).expect("folds");
+        manager
+            .set_pipeline(Pipeline::parse("fold-constants", &registry).unwrap())
+            .keep_going(true);
+        manager
+            .run(&c.ctx, &mut c.module, &consumer, &codes)
+            .expect("folds");
         let mut text = String::new();
-        crate::parser::ir::dumper::Writer::new(&mut text).write_module(&c.ctx, &c.module).expect("prints");
+        crate::parser::ir::dumper::Writer::new(&mut text)
+            .write_module(&c.ctx, &c.module)
+            .expect("prints");
         text
     }
 
@@ -758,31 +871,66 @@ mod extra_tests {
             ("maximumf", "1.0", "2.0", "2.0"),
             ("minnumf", "1.0", "2.0", "1.0"),
         ] {
-            let t = folded_as("f32", &format!(" %a = arith.constant {a} : f32\n %b = arith.constant {b} : f32\n %r = arith.{op} %a, %b : f32\n func.return %r : f32"));
+            let t = folded_as(
+                "f32",
+                &format!(
+                    " %a = arith.constant {a} : f32\n %b = arith.constant {b} : f32\n %r = arith.{op} %a, %b : f32\n func.return %r : f32"
+                ),
+            );
             assert!(returns(&t, want), "{op} {a} {b}: {t}");
         }
-        for (op, a, want) in [("sqrt", "16.0", "4.0"), ("floor", "2.7", "2.0"), ("ceil", "2.2", "3.0"), ("trunc", "-2.7", "-2.0"), ("round", "2.5", "3.0"), ("roundeven", "2.5", "2.0"), ("absf", "-1.5", "1.5")] {
-            let t = folded_as("f64", &format!(" %a = arith.constant {a} : f64\n %r = math.{op} %a : f64\n func.return %r : f64"));
+        for (op, a, want) in [
+            ("sqrt", "16.0", "4.0"),
+            ("floor", "2.7", "2.0"),
+            ("ceil", "2.2", "3.0"),
+            ("trunc", "-2.7", "-2.0"),
+            ("round", "2.5", "3.0"),
+            ("roundeven", "2.5", "2.0"),
+            ("absf", "-1.5", "1.5"),
+        ] {
+            let t = folded_as(
+                "f64",
+                &format!(
+                    " %a = arith.constant {a} : f64\n %r = math.{op} %a : f64\n func.return %r : f64"
+                ),
+            );
             assert!(returns(&t, want), "{op} {a}: {t}");
         }
-        let t = folded_as("f32", " %a = arith.constant 2.0 : f32\n %b = arith.constant 3.0 : f32\n %c = arith.constant 1.0 : f32\n %r = math.fma %a, %b, %c : f32\n func.return %r : f32");
+        let t = folded_as(
+            "f32",
+            " %a = arith.constant 2.0 : f32\n %b = arith.constant 3.0 : f32\n %c = arith.constant 1.0 : f32\n %r = math.fma %a, %b, %c : f32\n func.return %r : f32",
+        );
         assert!(returns(&t, "7.0"), "{t}");
-        let t = folded_as("f32", " %a = arith.constant 2.0 : f32\n %r = arith.negf %a : f32\n func.return %r : f32");
+        let t = folded_as(
+            "f32",
+            " %a = arith.constant 2.0 : f32\n %r = arith.negf %a : f32\n func.return %r : f32",
+        );
         assert!(returns(&t, "-2.0"), "{t}");
         // a result that has no literal is left for whoever runs it
-        let t = folded_as("f32", " %a = arith.constant 1.0 : f32\n %b = arith.constant 0.0 : f32\n %r = arith.divf %a, %b : f32\n func.return %r : f32");
+        let t = folded_as(
+            "f32",
+            " %a = arith.constant 1.0 : f32\n %b = arith.constant 0.0 : f32\n %r = arith.divf %a, %b : f32\n func.return %r : f32",
+        );
         assert!(t.contains("arith.divf"), "{t}");
         // comparisons and classifications give a boolean
-        let t = folded_as("i1", " %a = arith.constant 1.0 : f32\n %b = arith.constant 2.0 : f32\n %r = arith.cmpf olt, %a, %b : f32\n func.return %r : i1");
+        let t = folded_as(
+            "i1",
+            " %a = arith.constant 1.0 : f32\n %b = arith.constant 2.0 : f32\n %r = arith.cmpf olt, %a, %b : f32\n func.return %r : i1",
+        );
         assert!(!t.contains("cmpf"), "{t}");
         // what a library defines is not folded
-        let t = folded_as("f32", " %a = arith.constant 1.0 : f32\n %r = math.sin %a : f32\n func.return %r : f32");
+        let t = folded_as(
+            "f32",
+            " %a = arith.constant 1.0 : f32\n %r = math.sin %a : f32\n func.return %r : f32",
+        );
         assert!(t.contains("math.sin"), "{t}");
         // f32 is rounded as f32: 0.1 + 0.2 is not the f64 sum
-        let t = folded_as("f32", " %a = arith.constant 0.1 : f32\n %b = arith.constant 0.2 : f32\n %r = arith.addf %a, %b : f32\n func.return %r : f32");
+        let t = folded_as(
+            "f32",
+            " %a = arith.constant 0.1 : f32\n %b = arith.constant 0.2 : f32\n %r = arith.addf %a, %b : f32\n func.return %r : f32",
+        );
         assert!(returns(&t, "0.3"), "{t}");
     }
-
 }
 
 /// A float constant, exactly as its type holds it.
@@ -806,10 +954,16 @@ fn read_float(m: &Matchers<'_>, v: ValueId) -> Option<Scalar> {
     let real = m.const_real(v)?;
     match m.ctx.get_type(ty)? {
         Type::Float(crate::parser::ir::types::FloatKind::F32) => {
-            let x = if real.is_decimal { real.to_string().parse::<f32>().ok()? } else { crate::parser::convert::attrs::real_to_f64(real) as f32 };
+            let x = if real.is_decimal {
+                real.to_string().parse::<f32>().ok()?
+            } else {
+                crate::parser::convert::attrs::real_to_f64(real) as f32
+            };
             Some(Scalar::F32(x))
         }
-        Type::Float(crate::parser::ir::types::FloatKind::F64) => Some(Scalar::F64(crate::parser::convert::attrs::real_to_f64(real))),
+        Type::Float(crate::parser::ir::types::FloatKind::F64) => Some(Scalar::F64(
+            crate::parser::convert::attrs::real_to_f64(real),
+        )),
         _ => None,
     }
 }
@@ -838,8 +992,15 @@ fn float_constant(m: &Matchers<'_>, ty: TypeId, x: Scalar) -> Option<(AttrId, Ty
         mantissa = -mantissa;
     }
     let real = rug_real(mantissa, exponent);
-    let inner = m.ctx.intern_attr(AttrValue::Real(m.module.buf.value_store.intern_real(real), TokenSpanIndex::INVALID));
-    let attr = m.ctx.intern_attr(AttrValue::Typed { value: inner, ty, span: TokenSpanIndex::INVALID });
+    let inner = m.ctx.intern_attr(AttrValue::Real(
+        m.module.buf.value_store.intern_real(real),
+        TokenSpanIndex::INVALID,
+    ));
+    let attr = m.ctx.intern_attr(AttrValue::Typed {
+        value: inner,
+        ty,
+        span: TokenSpanIndex::INVALID,
+    });
     Some((attr, ty))
 }
 
@@ -855,11 +1016,21 @@ fn float_fold(m: &Matchers<'_>, op: OpId, name: &str) -> Option<FoldOutcome> {
     if !matches!(m.ctx.get_type(ty)?, Type::Float(_)) {
         return None;
     }
-    let args: Vec<Scalar> = operands.iter().map(|v| read_float(m, *v)).collect::<Option<_>>()?;
+    let args: Vec<Scalar> = operands
+        .iter()
+        .map(|v| read_float(m, *v))
+        .collect::<Option<_>>()?;
     let result_ty = m.module.value(*results.first()?).ty;
     // comparisons and classifications give a boolean
     let boolean = |holds: bool| -> Option<FoldOutcome> {
-        (width(m, result_ty)? == 1).then(|| FoldOutcome::Constants(vec![constant(m, result_ty, 1, &Integer::from(u8::from(holds)))]))
+        (width(m, result_ty)? == 1).then(|| {
+            FoldOutcome::Constants(vec![constant(
+                m,
+                result_ty,
+                1,
+                &Integer::from(u8::from(holds)),
+            )])
+        })
     };
     match name {
         "arith.cmpf" => {
@@ -892,16 +1063,23 @@ fn float_fold(m: &Matchers<'_>, op: OpId, name: &str) -> Option<FoldOutcome> {
         "math.isnan" => return boolean(args[0].get().is_nan()),
         "math.isinf" => return boolean(args[0].get().is_infinite()),
         "math.isfinite" => return boolean(args[0].get().is_finite()),
-        "math.isnormal" => return boolean(match args[0] {
-            Scalar::F32(x) => x.is_normal(),
-            Scalar::F64(x) => x.is_normal(),
-        }),
+        "math.isnormal" => {
+            return boolean(match args[0] {
+                Scalar::F32(x) => x.is_normal(),
+                Scalar::F64(x) => x.is_normal(),
+            });
+        }
         _ => float_unary_or_binary(m, name, &args, result_ty),
     }
 }
 
 /// The arithmetic and the exact functions, on `f32` or `f64` by what the operands are.
-fn float_unary_or_binary(m: &Matchers<'_>, name: &str, args: &[Scalar], result_ty: TypeId) -> Option<FoldOutcome> {
+fn float_unary_or_binary(
+    m: &Matchers<'_>,
+    name: &str,
+    args: &[Scalar],
+    result_ty: TypeId,
+) -> Option<FoldOutcome> {
     let all32 = args.iter().all(|a| matches!(a, Scalar::F32(_)));
     fn compute<T: Copy + num_like::Float>(name: &str, a: &[T]) -> Option<T> {
         Some(match (name, a) {
@@ -928,13 +1106,21 @@ fn float_unary_or_binary(m: &Matchers<'_>, name: &str, args: &[Scalar], result_t
         })
     }
     let value = if all32 {
-        let a: Vec<f32> = args.iter().map(|s| match s { Scalar::F32(x) => *x, Scalar::F64(x) => *x as f32 }).collect();
+        let a: Vec<f32> = args
+            .iter()
+            .map(|s| match s {
+                Scalar::F32(x) => *x,
+                Scalar::F64(x) => *x as f32,
+            })
+            .collect();
         Scalar::F32(compute(name, &a)?)
     } else {
         let a: Vec<f64> = args.iter().map(|s| s.get()).collect();
         Scalar::F64(compute(name, &a)?)
     };
-    Some(FoldOutcome::Constants(vec![float_constant(m, result_ty, value)?]))
+    Some(FoldOutcome::Constants(vec![float_constant(
+        m, result_ty, value,
+    )?]))
 }
 
 /// The few operations folding needs, the same for `f32` and `f64`.
@@ -963,26 +1149,72 @@ mod num_like {
     macro_rules! float_impl {
         ($t:ty) => {
             impl Float for $t {
-                fn add(self, o: Self) -> Self { self + o }
-                fn sub(self, o: Self) -> Self { self - o }
-                fn mul(self, o: Self) -> Self { self * o }
-                fn div(self, o: Self) -> Self { self / o }
-                fn rem(self, o: Self) -> Self { self % o }
-                fn neg(self) -> Self { -self }
-                fn abs(self) -> Self { <$t>::abs(self) }
-                fn sqrt(self) -> Self { <$t>::sqrt(self) }
-                fn ceil(self) -> Self { <$t>::ceil(self) }
-                fn floor(self) -> Self { <$t>::floor(self) }
-                fn trunc(self) -> Self { <$t>::trunc(self) }
-                fn round(self) -> Self { <$t>::round(self) }
-                fn round_even(self) -> Self { <$t>::round_ties_even(self) }
-                fn copysign(self, o: Self) -> Self { <$t>::copysign(self, o) }
-                fn fma(self, a: Self, b: Self) -> Self { <$t>::mul_add(self, a, b) }
+                fn add(self, o: Self) -> Self {
+                    self + o
+                }
+                fn sub(self, o: Self) -> Self {
+                    self - o
+                }
+                fn mul(self, o: Self) -> Self {
+                    self * o
+                }
+                fn div(self, o: Self) -> Self {
+                    self / o
+                }
+                fn rem(self, o: Self) -> Self {
+                    self % o
+                }
+                fn neg(self) -> Self {
+                    -self
+                }
+                fn abs(self) -> Self {
+                    <$t>::abs(self)
+                }
+                fn sqrt(self) -> Self {
+                    <$t>::sqrt(self)
+                }
+                fn ceil(self) -> Self {
+                    <$t>::ceil(self)
+                }
+                fn floor(self) -> Self {
+                    <$t>::floor(self)
+                }
+                fn trunc(self) -> Self {
+                    <$t>::trunc(self)
+                }
+                fn round(self) -> Self {
+                    <$t>::round(self)
+                }
+                fn round_even(self) -> Self {
+                    <$t>::round_ties_even(self)
+                }
+                fn copysign(self, o: Self) -> Self {
+                    <$t>::copysign(self, o)
+                }
+                fn fma(self, a: Self, b: Self) -> Self {
+                    <$t>::mul_add(self, a, b)
+                }
                 // a NaN in either wins for maximum/minimum, and loses for maxnum/minnum
-                fn maximum(self, o: Self) -> Self { if self.is_nan() || o.is_nan() { <$t>::NAN } else { <$t>::max(self, o) } }
-                fn minimum(self, o: Self) -> Self { if self.is_nan() || o.is_nan() { <$t>::NAN } else { <$t>::min(self, o) } }
-                fn maxnum(self, o: Self) -> Self { <$t>::max(self, o) }
-                fn minnum(self, o: Self) -> Self { <$t>::min(self, o) }
+                fn maximum(self, o: Self) -> Self {
+                    if self.is_nan() || o.is_nan() {
+                        <$t>::NAN
+                    } else {
+                        <$t>::max(self, o)
+                    }
+                }
+                fn minimum(self, o: Self) -> Self {
+                    if self.is_nan() || o.is_nan() {
+                        <$t>::NAN
+                    } else {
+                        <$t>::min(self, o)
+                    }
+                }
+                fn maxnum(self, o: Self) -> Self {
+                    <$t>::max(self, o)
+                }
+                fn minnum(self, o: Self) -> Self {
+                    <$t>::min(self, o)
+                }
             }
         };
     }

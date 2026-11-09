@@ -78,7 +78,9 @@ pub(super) enum Root {
     /// A parameter with no mode.
     Param,
     /// A `memref.alloc` or `memref.alloca` made here; whether it ever leaves.
-    Local { escapes: bool },
+    Local {
+        escapes: bool,
+    },
     Unknown,
 }
 
@@ -91,28 +93,47 @@ pub(super) struct Facts {
 }
 
 pub(super) fn facts(module: &Module, ctx: &Context, target: OpId) -> Option<Facts> {
-    let names = ["memref.load", "memref.store", "ptr.load", "ptr.store", "func.call"].map(|n| module.intern_string(n));
+    let names = [
+        "memref.load",
+        "memref.store",
+        "ptr.load",
+        "ptr.store",
+        "func.call",
+    ]
+    .map(|n| module.intern_string(n));
     if !module.ops.iter().any(|(_, op)| names.contains(&op.name)) {
         return None;
     }
     let root = module.root;
     let pure = pure_functions(module, ctx, root);
     let func = module.intern_string("func.func");
-    let functions: Vec<OpId> = ops_under(module, target).into_iter().filter(|&o| module.op(o).name == func).collect();
+    let functions: Vec<OpId> = ops_under(module, target)
+        .into_iter()
+        .filter(|&o| module.op(o).name == func)
+        .collect();
     let modes: AHashMap<IdentifierId, Vec<Option<&'static str>>> = ops_under(module, root)
         .into_iter()
         .filter(|&o| module.op(o).name == func && module.op(o).sym_name.is_valid())
         .filter_map(|o| Some((module.op(o).sym_name, parameter_modes(module, ctx, o)?)))
         .collect();
-    Some(Facts { functions, modes, pure })
+    Some(Facts {
+        functions,
+        modes,
+        pure,
+    })
 }
 
 /// Forwards loads and drops dead stores in every function: (loads removed, stores removed).
 pub(super) fn forward(ed: &mut Editor<'_>, ctx: &Context, facts: &Facts) -> (u64, u64) {
     let (mut forwarded, mut dead) = (0u64, 0u64);
     for &f in &facts.functions {
-        let Some(&region) = ed.module().op(f).regions.first() else { continue };
-        if !matches!(ed.module().region(region).kind, RegionKind::SsaCfg | RegionKind::Callable) {
+        let Some(&region) = ed.module().op(f).regions.first() else {
+            continue;
+        };
+        if !matches!(
+            ed.module().region(region).kind,
+            RegionKind::SsaCfg | RegionKind::Callable
+        ) {
             continue;
         }
         let roots = roots_of(ed, ctx, f, region, &facts.modes);
@@ -128,7 +149,13 @@ pub(super) fn forward(ed: &mut Editor<'_>, ctx: &Context, facts: &Facts) -> (u64
 /// on that path too: the missing path loads it (it was going to anyway), and the block takes the value as an argument.
 /// Round a loop this lifts the load out: the back edge passes the argument on, which makes it trivial, and what is left
 /// is one load before the loop. Returns how many loads were replaced.
-fn load_pre(ed: &mut Editor<'_>, ctx: &Context, region: RegionId, order: &[BlockId], outs: &AHashMap<BlockId, Known>) -> u64 {
+fn load_pre(
+    ed: &mut Editor<'_>,
+    ctx: &Context,
+    region: RegionId,
+    order: &[BlockId],
+    outs: &AHashMap<BlockId, Known>,
+) -> u64 {
     use crate::parser::ir::flags::OpFlags;
     let dom = crate::parser::analysis::DominanceInfo::default();
     // every branch into each block: the op, which successor, the block it is in
@@ -144,7 +171,9 @@ fn load_pre(ed: &mut Editor<'_>, ctx: &Context, region: RegionId, order: &[Block
     }
     let mut done = 0;
     for &b in order.iter().skip(1) {
-        let Some(into) = edges.get(&b).cloned() else { continue };
+        let Some(into) = edges.get(&b).cloned() else {
+            continue;
+        };
         // a branch from a block nothing reaches would need an argument too, and has no value to give
         if into.len() < 2 || into.iter().any(|(_, _, p)| !outs.contains_key(p)) {
             continue;
@@ -154,10 +183,16 @@ fn load_pre(ed: &mut Editor<'_>, ctx: &Context, region: RegionId, order: &[Block
             let module = ed.module();
             let data = module.op(op);
             let name = module.get_string(data.name);
-            let load = matches!(name, "memref.load" | "ptr.load") && data.results.len() == 1 && !data.operands.is_empty();
+            let load = matches!(name, "memref.load" | "ptr.load")
+                && data.results.len() == 1
+                && !data.operands.is_empty();
             if !load {
                 // anything but a pure op ends the stretch in which a load is certain to happen before an effect
-                if data.flags.has_side_effects() || data.flags.intersects(OpFlags::MAY_LOAD | OpFlags::MAY_STORE) {
+                if data.flags.has_side_effects()
+                    || data
+                        .flags
+                        .intersects(OpFlags::MAY_LOAD | OpFlags::MAY_STORE)
+                {
                     break;
                 }
                 continue;
@@ -180,7 +215,10 @@ fn load_pre(ed: &mut Editor<'_>, ctx: &Context, region: RegionId, order: &[Block
                 if value_in.contains_key(&p) || missing.contains(&p) {
                     continue;
                 }
-                match outs.get(&p).and_then(|o| o.iter().find(|(k, v)| *k == key && module.value(*v).ty == ty)) {
+                match outs.get(&p).and_then(|o| {
+                    o.iter()
+                        .find(|(k, v)| *k == key && module.value(*v).ty == ty)
+                }) {
                     Some((_, v)) => {
                         value_in.insert(p, *v);
                     }
@@ -193,8 +231,14 @@ fn load_pre(ed: &mut Editor<'_>, ctx: &Context, region: RegionId, order: &[Block
             }
             // the only way out of the missing block is into this one, and the address is there to be read
             let tail = module.block_tail(lacking);
-            let straight = tail.is_valid() && module.get_string(module.op(tail).name) == "cf.br" && module.op(tail).successors.len() == 1;
-            if !straight || !operands.iter().all(|&v| dom.value_dominates(module, v, tail)) {
+            let straight = tail.is_valid()
+                && module.get_string(module.op(tail).name) == "cf.br"
+                && module.op(tail).successors.len() == 1;
+            if !straight
+                || !operands
+                    .iter()
+                    .all(|&v| dom.value_dominates(module, v, tail))
+            {
                 continue;
             }
             let name = name.to_owned();
@@ -202,7 +246,11 @@ fn load_pre(ed: &mut Editor<'_>, ctx: &Context, region: RegionId, order: &[Block
             let new = ed.module().op(loaded).results[0].0;
             let arg = ed.add_block_arg(b, ty);
             for &(branch, succ, p) in &into {
-                ed.append_successor_arg(branch, succ, if p == lacking { new } else { value_in[&p] });
+                ed.append_successor_arg(
+                    branch,
+                    succ,
+                    if p == lacking { new } else { value_in[&p] },
+                );
             }
             ed.replace_all_uses(result, arg);
             ed.erase_op(op);
@@ -214,8 +262,14 @@ fn load_pre(ed: &mut Editor<'_>, ctx: &Context, region: RegionId, order: &[Block
 
 /// Intersection of what is known at the end of each predecessor: a place and its value must be there on every one.
 fn meet(outs: &[&Known]) -> Known {
-    let Some((first, rest)) = outs.split_first() else { return Vec::new() };
-    first.iter().filter(|entry| rest.iter().all(|o| o.contains(entry))).cloned().collect()
+    let Some((first, rest)) = outs.split_first() else {
+        return Vec::new();
+    };
+    first
+        .iter()
+        .filter(|entry| rest.iter().all(|o| o.contains(entry)))
+        .cloned()
+        .collect()
 }
 
 /// Whether two sets of facts hold the same places and values (in any order).
@@ -229,7 +283,13 @@ const ROUNDS: usize = 12;
 /// One function: what is known at the start of each block is what is known at the end of every block that branches
 /// to it (found by iterating from "everything is known" down, as a must-analysis), and each block is then
 /// optimized from that. Dead stores stay within a block: whether another path reads a store is not known here.
-fn function(ed: &mut Editor<'_>, ctx: &Context, region: RegionId, roots: &AHashMap<ValueId, Root>, pure: &AHashSet<IdentifierId>) -> (u64, u64) {
+fn function(
+    ed: &mut Editor<'_>,
+    ctx: &Context,
+    region: RegionId,
+    roots: &AHashMap<ValueId, Root>,
+    pure: &AHashSet<IdentifierId>,
+) -> (u64, u64) {
     let order = super::gvn::reverse_post_order(ed.module(), region);
     let reachable: AHashSet<BlockId> = order.iter().copied().collect();
     let mut preds: AHashMap<BlockId, Vec<BlockId>> = AHashMap::new();
@@ -253,7 +313,12 @@ fn function(ed: &mut Editor<'_>, ctx: &Context, region: RegionId, roots: &AHashM
                 let known = if i == 0 {
                     Vec::new()
                 } else {
-                    let seen: Vec<&Known> = preds.get(&b).into_iter().flatten().filter_map(|p| outs.get(p)).collect();
+                    let seen: Vec<&Known> = preds
+                        .get(&b)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|p| outs.get(p))
+                        .collect();
                     meet(&seen)
                 };
                 let (_, _, out) = block(ed, ctx, b, roots, pure, &known, false, replaced);
@@ -291,7 +356,11 @@ fn function(ed: &mut Editor<'_>, ctx: &Context, region: RegionId, roots: &AHashM
         }
         v
     };
-    for b in order.iter().copied().chain(blocks.into_iter().filter(|b| !reachable.contains(b))) {
+    for b in order
+        .iter()
+        .copied()
+        .chain(blocks.into_iter().filter(|b| !reachable.contains(b)))
+    {
         let entry: Known = match ins.get(&b).filter(|_| converged) {
             Some(known) => known
                 .iter()
@@ -300,7 +369,10 @@ fn function(ed: &mut Editor<'_>, ctx: &Context, region: RegionId, roots: &AHashM
                         Idx::Val(x) => Idx::Val(canon(*x, &replaced)),
                         c => c.clone(),
                     });
-                    (Key(canon(k.0, &replaced), idx.collect()), canon(*v, &replaced))
+                    (
+                        Key(canon(k.0, &replaced), idx.collect()),
+                        canon(*v, &replaced),
+                    )
                 })
                 .collect(),
             None => Vec::new(),
@@ -340,7 +412,12 @@ pub(super) fn roots_of(
         let name = module.get_string(module.op(op).name);
         if name == "memref.alloc" || name == "memref.alloca" {
             if let Some(&(v, _)) = module.op(op).results.first() {
-                roots.insert(v, Root::Local { escapes: escapes(ed, ctx, v, modes) });
+                roots.insert(
+                    v,
+                    Root::Local {
+                        escapes: escapes(ed, ctx, v, modes),
+                    },
+                );
             }
         }
     }
@@ -349,7 +426,12 @@ pub(super) fn roots_of(
 
 /// Whether the allocation `root` (or a view of it) is used for anything but looking at it and
 /// writing into it, and lending it to a call that cannot keep it.
-pub(super) fn escapes(ed: &Editor<'_>, ctx: &Context, root: ValueId, modes: &AHashMap<IdentifierId, Vec<Option<&'static str>>>) -> bool {
+pub(super) fn escapes(
+    ed: &Editor<'_>,
+    ctx: &Context,
+    root: ValueId,
+    modes: &AHashMap<IdentifierId, Vec<Option<&'static str>>>,
+) -> bool {
     let module = ed.module();
     let m = Matchers::new(module, ctx);
     let mut seen: AHashSet<ValueId> = AHashSet::new();
@@ -359,19 +441,29 @@ pub(super) fn escapes(ed: &Editor<'_>, ctx: &Context, root: ValueId, modes: &AHa
             continue;
         }
         for site in ed.uses().uses_of(v) {
-            let UseSlot::Operand(i) = site.slot else { return true };
+            let UseSlot::Operand(i) = site.slot else {
+                return true;
+            };
             match (module.get_string(module.op(site.op).name), i) {
-                ("memref.load", 0) | ("memref.store", 1) | ("memref.dim", 0) | ("memref.copy", _) | ("memref.dealloc", 0) => {}
-                ("memref.cast", 0) | ("memref.subview", 0) => match module.op(site.op).results.first() {
-                    Some(&(view, _)) => work.push(view),
-                    None => return true,
-                },
+                ("memref.load", 0)
+                | ("memref.store", 1)
+                | ("memref.dim", 0)
+                | ("memref.copy", _)
+                | ("memref.dealloc", 0) => {}
+                ("memref.cast", 0) | ("memref.subview", 0) => {
+                    match module.op(site.op).results.first() {
+                        Some(&(view, _)) => work.push(view),
+                        None => return true,
+                    }
+                }
                 ("func.call", i) => {
                     let callee = match m.attr(site.op, "callee") {
                         Some(AttrValue::SymbolRef(path, _)) => path.last().copied(),
                         _ => None,
                     };
-                    let mode = callee.and_then(|c| modes.get(&c)).and_then(|p| p.get(i as usize).copied().flatten());
+                    let mode = callee
+                        .and_then(|c| modes.get(&c))
+                        .and_then(|p| p.get(i as usize).copied().flatten());
                     if matches!(mode, None | Some("own")) {
                         return true;
                     }
@@ -392,7 +484,9 @@ impl Alias<'_> {
     /// The memref a view is a view of, through `cast` and `subview`.
     pub(super) fn root(&self, mut v: ValueId) -> ValueId {
         loop {
-            let ValueDef::OpResult { op } = self.module.value(v).def else { return v };
+            let ValueDef::OpResult { op } = self.module.value(v).def else {
+                return v;
+            };
             let data = self.module.op(op);
             match (self.module.get_string(data.name), data.operands.first()) {
                 ("memref.cast" | "memref.subview", Some(src)) => v = src.value,
@@ -408,7 +502,11 @@ impl Alias<'_> {
     pub(super) fn may_alias(&self, a: &Key, b: &Key) -> bool {
         if a.0 == b.0 {
             // one buffer: the same place unless an index differs by a constant
-            return !a.1.iter().zip(&b.1).any(|(x, y)| matches!((x, y), (Idx::Const(p), Idx::Const(q)) if p != q));
+            return !a
+                .1
+                .iter()
+                .zip(&b.1)
+                .any(|(x, y)| matches!((x, y), (Idx::Const(p), Idx::Const(q)) if p != q));
         }
         let (ra, rb) = (self.root(a.0), self.root(b.0));
         if ra == rb {
@@ -468,7 +566,19 @@ fn block(
     edit: bool,
     replaced: &mut AHashMap<ValueId, ValueId>,
 ) -> (u64, u64, Known) {
-    let mut facts: Vec<(Key, Fact)> = entry.iter().map(|(k, v)| (k.clone(), Fact { value: *v, store: None, read: false })).collect();
+    let mut facts: Vec<(Key, Fact)> = entry
+        .iter()
+        .map(|(k, v)| {
+            (
+                k.clone(),
+                Fact {
+                    value: *v,
+                    store: None,
+                    read: false,
+                },
+            )
+        })
+        .collect();
     // pure calls made, and whether they read memory (a write may change what they give)
     let mut calls: Vec<CallFact> = Vec::new();
     let (mut forwarded, mut dead) = (0u64, 0u64);
@@ -502,7 +612,14 @@ fn block(
                             }
                         }
                         facts.retain(|(k, _)| *k != key);
-                        facts.push((key, Fact { value: result, store: None, read: false }));
+                        facts.push((
+                            key,
+                            Fact {
+                                value: result,
+                                store: None,
+                                read: false,
+                            },
+                        ));
                     }
                 }
             }
@@ -519,7 +636,14 @@ fn block(
                     }
                     !alias.may_alias(k, &key)
                 });
-                facts.push((key, Fact { value: operands[0], store: Some(op), read: false }));
+                facts.push((
+                    key,
+                    Fact {
+                        value: operands[0],
+                        store: Some(op),
+                        read: false,
+                    },
+                ));
                 if let Some(old) = earlier.filter(|_| edit) {
                     ed.erase_op(old);
                     dead += 1;
@@ -545,7 +669,10 @@ fn block(
                         e.callee == c
                             && e.operands == operands
                             && e.results.len() == results.len()
-                            && e.results.iter().zip(&results).all(|(a, b)| module.value(*a).ty == module.value(*b).ty)
+                            && e.results
+                                .iter()
+                                .zip(&results)
+                                .all(|(a, b)| module.value(*a).ty == module.value(*b).ty)
                     });
                     if let Some(earlier) = same {
                         if edit {
@@ -566,7 +693,12 @@ fn block(
                         }
                     }
                     let reads_memory = operands.iter().any(|&v| points_at_memory(module, ctx, v));
-                    calls.push(CallFact { callee: c, operands: operands.clone(), results, reads_memory });
+                    calls.push(CallFact {
+                        callee: c,
+                        operands: operands.clone(),
+                        results,
+                        reads_memory,
+                    });
                 } else {
                     calls.retain(|c| !c.reads_memory);
                     for (k, f) in facts.iter_mut() {
@@ -579,7 +711,10 @@ fn block(
             }
             _ => {
                 let flags = data.flags;
-                let terminator = flags.intersects(crate::parser::ir::flags::OpFlags::TERMINATOR | crate::parser::ir::flags::OpFlags::BRANCH);
+                let terminator = flags.intersects(
+                    crate::parser::ir::flags::OpFlags::TERMINATOR
+                        | crate::parser::ir::flags::OpFlags::BRANCH,
+                );
                 // an op with effects this does not know: nothing is known after it
                 if !terminator && (flags.may_access_memory() || flags.has_side_effects()) {
                     facts.clear();
@@ -588,7 +723,11 @@ fn block(
             }
         }
     }
-    (forwarded, dead, facts.into_iter().map(|(k, f)| (k, f.value)).collect())
+    (
+        forwarded,
+        dead,
+        facts.into_iter().map(|(k, f)| (k, f.value)).collect(),
+    )
 }
 
 impl Alias<'_> {
@@ -618,18 +757,27 @@ mod tests {
 
     fn after(src: &str) -> String {
         let mut c = run(src);
-        assert!(!c.has_error, "the source itself converts: {}", c.diagnostics);
+        assert!(
+            !c.has_error,
+            "the source itself converts: {}",
+            c.diagnostics
+        );
         let capture = StringConsumer::new();
         let consumer: Arc<dyn Consumer> = capture.clone();
         let codes = dark_lang_diagnostics::code_registry();
         let mut registry = PassRegistry::new();
         register_standard(&mut registry);
-        let pipeline = Pipeline::parse("gvn, verify-structure, verify-types", &registry).expect("a known pipeline");
+        let pipeline = Pipeline::parse("gvn, verify-structure, verify-types", &registry)
+            .expect("a known pipeline");
         let mut manager = PassManager::new();
         manager.set_pipeline(pipeline).keep_going(true);
-        let ok = manager.run(&c.ctx, &mut c.module, &consumer, &codes).is_ok();
+        let ok = manager
+            .run(&c.ctx, &mut c.module, &consumer, &codes)
+            .is_ok();
         let mut text = String::new();
-        crate::parser::ir::dumper::Writer::new(&mut text).write_module(&c.ctx, &c.module).expect("prints");
+        crate::parser::ir::dumper::Writer::new(&mut text)
+            .write_module(&c.ctx, &c.module)
+            .expect("prints");
         assert!(ok, "{}\n{text}", capture.take());
         text
     }
@@ -642,52 +790,70 @@ mod tests {
 
     #[test]
     fn a_load_of_what_was_stored_or_loaded_is_the_value() {
-        let text = after("func.func @f(%m: memref<4xi32>, %x: i32, %i: index) -> i32 {\n memref.store %x, %m[%i] : memref<4xi32>\n \
-            %a = memref.load %m[%i] : memref<4xi32>\n %b = memref.load %m[%i] : memref<4xi32>\n %c = arith.addi %a, %b : i32\n func.return %c : i32\n}");
+        let text = after(
+            "func.func @f(%m: memref<4xi32>, %x: i32, %i: index) -> i32 {\n memref.store %x, %m[%i] : memref<4xi32>\n \
+            %a = memref.load %m[%i] : memref<4xi32>\n %b = memref.load %m[%i] : memref<4xi32>\n %c = arith.addi %a, %b : i32\n func.return %c : i32\n}",
+        );
         assert_eq!(count(&text, "memref.load"), 0, "{text}");
         assert!(text.contains("arith.addi %x, %x"), "{text}");
         // a load with nothing before it stays, and the second of two is its value
-        let text = after("func.func @f(%m: memref<4xi32>, %i: index) -> i32 {\n %a = memref.load %m[%i] : memref<4xi32>\n %b = memref.load %m[%i] : memref<4xi32>\n %c = arith.addi %a, %b : i32\n func.return %c : i32\n}");
+        let text = after(
+            "func.func @f(%m: memref<4xi32>, %i: index) -> i32 {\n %a = memref.load %m[%i] : memref<4xi32>\n %b = memref.load %m[%i] : memref<4xi32>\n %c = arith.addi %a, %b : i32\n func.return %c : i32\n}",
+        );
         assert_eq!(count(&text, "memref.load"), 1, "{text}");
     }
 
     #[test]
     fn a_store_overwritten_before_it_is_read_is_not_made() {
-        let text = after("func.func @f(%m: memref<4xi32>, %x: i32, %y: i32, %i: index) {\n memref.store %x, %m[%i] : memref<4xi32>\n memref.store %y, %m[%i] : memref<4xi32>\n func.return\n}");
+        let text = after(
+            "func.func @f(%m: memref<4xi32>, %x: i32, %y: i32, %i: index) {\n memref.store %x, %m[%i] : memref<4xi32>\n memref.store %y, %m[%i] : memref<4xi32>\n func.return\n}",
+        );
         assert_eq!(count(&text, "memref.store"), 1, "{text}");
         assert!(text.contains("memref.store %y"), "{text}");
         // a call that may read it in between keeps it
-        let text = after(&format!("{DECLS}func.func @f(%m: memref<4xi32>, %x: i32, %y: i32, %i: index) {{\n memref.store %x, %m[%i] : memref<4xi32>\n \
-            func.call @mystery(%m) : (memref<4xi32>) -> ()\n memref.store %y, %m[%i] : memref<4xi32>\n func.return\n}}"));
+        let text = after(&format!(
+            "{DECLS}func.func @f(%m: memref<4xi32>, %x: i32, %y: i32, %i: index) {{\n memref.store %x, %m[%i] : memref<4xi32>\n \
+            func.call @mystery(%m) : (memref<4xi32>) -> ()\n memref.store %y, %m[%i] : memref<4xi32>\n func.return\n}}"
+        ));
         assert_eq!(count(&text, "memref.store"), 2, "{text}");
     }
 
     #[test]
     fn a_store_elsewhere_ends_what_is_known_unless_it_cannot_alias() {
         // two exclusive buffers: a store to one leaves the other alone
-        let text = after(&format!("{DECLS}func.func @f(%a: memref<4xi32> {{mut}}, %b: memref<4xi32> {{mut}}, %x: i32, %i: index) -> i32 {{\n \
-            memref.store %x, %a[%i] : memref<4xi32>\n memref.store %x, %b[%i] : memref<4xi32>\n %v = memref.load %a[%i] : memref<4xi32>\n func.return %v : i32\n}}"));
+        let text = after(&format!(
+            "{DECLS}func.func @f(%a: memref<4xi32> {{mut}}, %b: memref<4xi32> {{mut}}, %x: i32, %i: index) -> i32 {{\n \
+            memref.store %x, %a[%i] : memref<4xi32>\n memref.store %x, %b[%i] : memref<4xi32>\n %v = memref.load %a[%i] : memref<4xi32>\n func.return %v : i32\n}}"
+        ));
         assert_eq!(count(&text, "memref.load"), 0, "{text}");
         // two parameters that say nothing: they may be one buffer
-        let text = after("func.func @f(%a: memref<4xi32>, %b: memref<4xi32>, %x: i32, %y: i32, %i: index) -> i32 {\n \
-            memref.store %x, %a[%i] : memref<4xi32>\n memref.store %y, %b[%i] : memref<4xi32>\n %v = memref.load %a[%i] : memref<4xi32>\n func.return %v : i32\n}");
+        let text = after(
+            "func.func @f(%a: memref<4xi32>, %b: memref<4xi32>, %x: i32, %y: i32, %i: index) -> i32 {\n \
+            memref.store %x, %a[%i] : memref<4xi32>\n memref.store %y, %b[%i] : memref<4xi32>\n %v = memref.load %a[%i] : memref<4xi32>\n func.return %v : i32\n}",
+        );
         assert_eq!(count(&text, "memref.load"), 1, "{text}");
         // the same buffer at two constant indices are two places
-        let text = after("func.func @f(%a: memref<4xi32>, %x: i32, %y: i32) -> i32 {\n %c0 = arith.constant 0 : index\n %c1 = arith.constant 1 : index\n \
-            memref.store %x, %a[%c0] : memref<4xi32>\n memref.store %y, %a[%c1] : memref<4xi32>\n %v = memref.load %a[%c0] : memref<4xi32>\n func.return %v : i32\n}");
+        let text = after(
+            "func.func @f(%a: memref<4xi32>, %x: i32, %y: i32) -> i32 {\n %c0 = arith.constant 0 : index\n %c1 = arith.constant 1 : index\n \
+            memref.store %x, %a[%c0] : memref<4xi32>\n memref.store %y, %a[%c1] : memref<4xi32>\n %v = memref.load %a[%c0] : memref<4xi32>\n func.return %v : i32\n}",
+        );
         assert_eq!(count(&text, "memref.load"), 0, "{text}");
     }
 
     #[test]
     fn what_a_call_cannot_reach_survives_it() {
         // a borrowed buffer is not written by anyone during the call; an exclusive one not given to it either
-        let text = after(&format!("{DECLS}func.func @f(%r: memref<4xi32> {{borrow}}, %m: memref<4xi32> {{mut}}, %other: memref<4xi32> {{mut}}, %i: index) -> i32 {{\n \
+        let text = after(&format!(
+            "{DECLS}func.func @f(%r: memref<4xi32> {{borrow}}, %m: memref<4xi32> {{mut}}, %other: memref<4xi32> {{mut}}, %i: index) -> i32 {{\n \
             %a = memref.load %r[%i] : memref<4xi32>\n %b = memref.load %m[%i] : memref<4xi32>\n func.call @write(%other) : (memref<4xi32>) -> ()\n \
-            %c = memref.load %r[%i] : memref<4xi32>\n %d = memref.load %m[%i] : memref<4xi32>\n %s = arith.addi %c, %d : i32\n %t = arith.addi %s, %a : i32\n %u = arith.addi %t, %b : i32\n func.return %u : i32\n}}"));
+            %c = memref.load %r[%i] : memref<4xi32>\n %d = memref.load %m[%i] : memref<4xi32>\n %s = arith.addi %c, %d : i32\n %t = arith.addi %s, %a : i32\n %u = arith.addi %t, %b : i32\n func.return %u : i32\n}}"
+        ));
         assert_eq!(count(&text, "memref.load"), 2, "{text}");
         // the one given to the call is read again
-        let text = after(&format!("{DECLS}func.func @f(%m: memref<4xi32> {{mut}}, %i: index) -> i32 {{\n %a = memref.load %m[%i] : memref<4xi32>\n \
-            func.call @write(%m) : (memref<4xi32> ) -> ()\n %b = memref.load %m[%i] : memref<4xi32>\n %s = arith.addi %a, %b : i32\n func.return %s : i32\n}}"));
+        let text = after(&format!(
+            "{DECLS}func.func @f(%m: memref<4xi32> {{mut}}, %i: index) -> i32 {{\n %a = memref.load %m[%i] : memref<4xi32>\n \
+            func.call @write(%m) : (memref<4xi32> ) -> ()\n %b = memref.load %m[%i] : memref<4xi32>\n %s = arith.addi %a, %b : i32\n func.return %s : i32\n}}"
+        ));
         assert_eq!(count(&text, "memref.load"), 2, "{text}");
     }
 
@@ -695,34 +861,46 @@ mod tests {
 
     #[test]
     fn two_equal_pure_calls_are_one_unless_something_was_written_between() {
-        let text = after(&format!("{PURE}func.func @f(%m: memref<4xi32>, %a: i32, %b: i32) -> i32 {{\n %x = func.call @norm(%a, %b) : (i32, i32) -> i32\n %y = func.call @norm(%a, %b) : (i32, i32) -> i32\n \
-            %s = arith.addi %x, %y : i32\n func.return %s : i32\n}}"));
+        let text = after(&format!(
+            "{PURE}func.func @f(%m: memref<4xi32>, %a: i32, %b: i32) -> i32 {{\n %x = func.call @norm(%a, %b) : (i32, i32) -> i32\n %y = func.call @norm(%a, %b) : (i32, i32) -> i32\n \
+            %s = arith.addi %x, %y : i32\n func.return %s : i32\n}}"
+        ));
         assert_eq!(count(&text, "func.call @norm"), 1, "{text}");
         // one that reads a buffer: a store in between changes what it gives
-        let text = after(&format!("{PURE}func.func @f(%m: memref<4xi32>, %x: i32, %i: index) -> i32 {{\n %a = func.call @get(%m, %i) : (memref<4xi32>, index) -> i32\n \
-            memref.store %x, %m[%i] : memref<4xi32>\n %b = func.call @get(%m, %i) : (memref<4xi32>, index) -> i32\n %s = arith.addi %a, %b : i32\n func.return %s : i32\n}}"));
+        let text = after(&format!(
+            "{PURE}func.func @f(%m: memref<4xi32>, %x: i32, %i: index) -> i32 {{\n %a = func.call @get(%m, %i) : (memref<4xi32>, index) -> i32\n \
+            memref.store %x, %m[%i] : memref<4xi32>\n %b = func.call @get(%m, %i) : (memref<4xi32>, index) -> i32\n %s = arith.addi %a, %b : i32\n func.return %s : i32\n}}"
+        ));
         assert_eq!(count(&text, "func.call @get"), 2, "{text}");
         // nothing between: one
-        let text = after(&format!("{PURE}func.func @f(%m: memref<4xi32>, %i: index) -> i32 {{\n %a = func.call @get(%m, %i) : (memref<4xi32>, index) -> i32\n \
-            %b = func.call @get(%m, %i) : (memref<4xi32>, index) -> i32\n %s = arith.addi %a, %b : i32\n func.return %s : i32\n}}"));
+        let text = after(&format!(
+            "{PURE}func.func @f(%m: memref<4xi32>, %i: index) -> i32 {{\n %a = func.call @get(%m, %i) : (memref<4xi32>, index) -> i32\n \
+            %b = func.call @get(%m, %i) : (memref<4xi32>, index) -> i32\n %s = arith.addi %a, %b : i32\n func.return %s : i32\n}}"
+        ));
         assert_eq!(count(&text, "func.call @get"), 1, "{text}");
     }
 
     #[test]
     fn a_pure_call_does_not_end_what_is_known_about_memory() {
-        let text = after(&format!("{PURE}func.func @f(%m: memref<4xi32>, %x: i32, %i: index) -> i32 {{\n memref.store %x, %m[%i] : memref<4xi32>\n \
-            %g = func.call @get(%m, %i) : (memref<4xi32>, index) -> i32\n %v = memref.load %m[%i] : memref<4xi32>\n %s = arith.addi %g, %v : i32\n func.return %s : i32\n}}"));
+        let text = after(&format!(
+            "{PURE}func.func @f(%m: memref<4xi32>, %x: i32, %i: index) -> i32 {{\n memref.store %x, %m[%i] : memref<4xi32>\n \
+            %g = func.call @get(%m, %i) : (memref<4xi32>, index) -> i32\n %v = memref.load %m[%i] : memref<4xi32>\n %s = arith.addi %g, %v : i32\n func.return %s : i32\n}}"
+        ));
         assert_eq!(count(&text, "memref.load"), 0, "{text}");
         // and it reads the store, so the store is not dead
-        let text = after(&format!("{PURE}func.func @f(%m: memref<4xi32>, %x: i32, %y: i32, %i: index) -> i32 {{\n memref.store %x, %m[%i] : memref<4xi32>\n \
-            %g = func.call @get(%m, %i) : (memref<4xi32>, index) -> i32\n memref.store %y, %m[%i] : memref<4xi32>\n func.return %g : i32\n}}"));
+        let text = after(&format!(
+            "{PURE}func.func @f(%m: memref<4xi32>, %x: i32, %y: i32, %i: index) -> i32 {{\n memref.store %x, %m[%i] : memref<4xi32>\n \
+            %g = func.call @get(%m, %i) : (memref<4xi32>, index) -> i32\n memref.store %y, %m[%i] : memref<4xi32>\n func.return %g : i32\n}}"
+        ));
         assert_eq!(count(&text, "memref.store"), 2, "{text}");
     }
 
     #[test]
     fn a_local_buffer_that_never_leaves_is_known_across_a_call() {
-        let text = after(&format!("{DECLS}func.func @f(%x: i32, %other: memref<4xi32> {{mut}}) -> i32 {{\n %z = arith.constant 0 : index\n %m = memref.alloca() : memref<4xi32>\n \
-            memref.store %x, %m[%z] : memref<4xi32>\n func.call @write(%other) : (memref<4xi32>) -> ()\n %v = memref.load %m[%z] : memref<4xi32>\n func.return %v : i32\n}}"));
+        let text = after(&format!(
+            "{DECLS}func.func @f(%x: i32, %other: memref<4xi32> {{mut}}) -> i32 {{\n %z = arith.constant 0 : index\n %m = memref.alloca() : memref<4xi32>\n \
+            memref.store %x, %m[%z] : memref<4xi32>\n func.call @write(%other) : (memref<4xi32>) -> ()\n %v = memref.load %m[%z] : memref<4xi32>\n func.return %v : i32\n}}"
+        ));
         assert_eq!(count(&text, "memref.load"), 0, "{text}");
     }
 }

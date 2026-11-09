@@ -59,7 +59,9 @@ fn is_private(module: &Module, ctx: &Context, func: OpId) -> bool {
             .iter()
             .find(|(k, _)| *k == key)
             .and_then(|(_, v)| ctx.get_attr(*v))
-            .is_some_and(|v| matches!(v, AttrValue::Str(s, _) if module.get_string(*s) == "private")),
+            .is_some_and(
+                |v| matches!(v, AttrValue::Str(s, _) if module.get_string(*s) == "private"),
+            ),
         _ => false,
     }
 }
@@ -96,14 +98,22 @@ fn find_dead(module: &Module, ctx: &Context, root: OpId) -> Vec<OpId> {
     let func = module.intern_string("func.func");
     // most programs have no private function with a body: one look at the arena
     let any = module.ops.iter().any(|(id, op)| {
-        op.name == func && !op.regions.is_empty() && op.parent.is_valid() && is_private(module, ctx, id)
+        op.name == func
+            && !op.regions.is_empty()
+            && op.parent.is_valid()
+            && is_private(module, ctx, id)
     });
     if !any {
         return Vec::new();
     }
     let all = ops_under(module, root);
-    let funcs: Vec<OpId> = all.iter().copied().filter(|&o| module.op(o).name == func && module.op(o).sym_name.is_valid()).collect();
-    let by_name: AHashMap<IdentifierId, OpId> = funcs.iter().map(|&f| (module.op(f).sym_name, f)).collect();
+    let funcs: Vec<OpId> = all
+        .iter()
+        .copied()
+        .filter(|&o| module.op(o).name == func && module.op(o).sym_name.is_valid())
+        .collect();
+    let by_name: AHashMap<IdentifierId, OpId> =
+        funcs.iter().map(|&f| (module.op(f).sym_name, f)).collect();
 
     // what each function body refers to, and what is referred to from outside every function
     let mut inside: AHashMap<OpId, Vec<IdentifierId>> = AHashMap::new();
@@ -122,7 +132,11 @@ fn find_dead(module: &Module, ctx: &Context, root: OpId) -> Vec<OpId> {
     }
 
     let mut live: AHashSet<OpId> = AHashSet::new();
-    let mut work: Vec<OpId> = funcs.iter().copied().filter(|&f| !is_private(module, ctx, f)).collect();
+    let mut work: Vec<OpId> = funcs
+        .iter()
+        .copied()
+        .filter(|&f| !is_private(module, ctx, f))
+        .collect();
     work.extend(outside.iter().filter_map(|n| by_name.get(n).copied()));
     while let Some(f) = work.pop() {
         if !live.insert(f) {
@@ -154,7 +168,11 @@ mod tests {
 
     fn after(src: &str, passes: &str) -> String {
         let mut c = run(src);
-        assert!(!c.has_error, "the source itself converts: {}", c.diagnostics);
+        assert!(
+            !c.has_error,
+            "the source itself converts: {}",
+            c.diagnostics
+        );
         let capture = StringConsumer::new();
         let consumer: Arc<dyn Consumer> = capture.clone();
         let codes = dark_lang_diagnostics::code_registry();
@@ -163,9 +181,13 @@ mod tests {
         let pipeline = Pipeline::parse(passes, &registry).expect("a known pipeline");
         let mut manager = PassManager::new();
         manager.set_pipeline(pipeline).keep_going(true);
-        let ok = manager.run(&c.ctx, &mut c.module, &consumer, &codes).is_ok();
+        let ok = manager
+            .run(&c.ctx, &mut c.module, &consumer, &codes)
+            .is_ok();
         let mut text = String::new();
-        crate::parser::ir::dumper::Writer::new(&mut text).write_module(&c.ctx, &c.module).expect("prints");
+        crate::parser::ir::dumper::Writer::new(&mut text)
+            .write_module(&c.ctx, &c.module)
+            .expect("prints");
         assert!(ok, "{}\n{text}", capture.take());
         text
     }
@@ -190,8 +212,14 @@ mod tests {
              func.func @main(%x: i32) -> i32 {{\n %y = func.call @mid(%x) : (i32) -> i32\n func.return %y : i32\n}}"
         );
         let text = after(&src, CHECKED);
-        assert!(text.contains("@leaf") && text.contains("@mid") && text.contains("@main"), "{text}");
-        assert!(!text.contains("@dead_top") && !text.contains("@island"), "{text}");
+        assert!(
+            text.contains("@leaf") && text.contains("@mid") && text.contains("@main"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("@dead_top") && !text.contains("@island"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -200,7 +228,10 @@ mod tests {
             func.func private @once(%x: i32) -> i32 {\n %y = arith.addi %x, %x : i32\n func.return %y : i32\n}\n\
             func.func @main(%x: i32) -> i32 {\n %y = func.call @once(%x) : (i32) -> i32\n func.return %y : i32\n}";
         let text = after(src, "inline, symbol-dce, verify-structure, verify-types");
-        assert!(text.contains("@ext") && !text.contains("func.func private @once"), "{text}");
+        assert!(
+            text.contains("@ext") && !text.contains("func.func private @once"),
+            "{text}"
+        );
         assert!(!text.contains("func.call"), "{text}");
     }
 }

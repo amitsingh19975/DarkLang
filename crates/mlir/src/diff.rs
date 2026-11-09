@@ -16,7 +16,10 @@ use dark_lang_dil::{
     parser::{
         ir::dumper::Writer,
         pass::{PassManager, PassRegistry, Pipeline},
-        passes::{register_standard, trace::{TRACER, TraceSite, trace_values}},
+        passes::{
+            register_standard,
+            trace::{TRACER, TraceSite, trace_values},
+        },
     },
     vm::{Value, Vm},
 };
@@ -80,15 +83,24 @@ impl Sink {
 
     fn finish(&mut self) -> (Vec<(u64, u64)>, Vec<Vec<(u64, u64)>>) {
         let sink = std::mem::take(self);
-        (sink.all, sink.by_thread.into_iter().map(|(_, s)| s).collect())
+        (
+            sink.all,
+            sink.by_thread.into_iter().map(|(_, s)| s).collect(),
+        )
     }
 }
 
-static JIT_TRACE: Mutex<Sink> = Mutex::new(Sink { all: Vec::new(), by_thread: Vec::new() });
+static JIT_TRACE: Mutex<Sink> = Mutex::new(Sink {
+    all: Vec::new(),
+    by_thread: Vec::new(),
+});
 
 /// What native code calls for each value (`func.func private @__internal_dark_trace(i64, i64) -> i64`).
 extern "C" fn native_trace(site: i64, bits: i64) -> i64 {
-    JIT_TRACE.lock().expect("not poisoned").push(site as u64, bits as u64);
+    JIT_TRACE
+        .lock()
+        .expect("not poisoned")
+        .push(site as u64, bits as u64);
     bits
 }
 
@@ -108,9 +120,13 @@ pub fn instrument(source: &str) -> Result<(String, Vec<TraceSite>), String> {
     let pipeline = Pipeline::parse("trace-values", &registry).map_err(|e| format!("{e}"))?;
     let mut manager = PassManager::new();
     manager.set_pipeline(pipeline);
-    manager.run(&compiled.ctx, &mut compiled.module, &consumer, &codes).map_err(|_| capture.take())?;
+    manager
+        .run(&compiled.ctx, &mut compiled.module, &consumer, &codes)
+        .map_err(|_| capture.take())?;
     let mut text = String::new();
-    Writer::new(&mut text).write_module(&compiled.ctx, &compiled.module).map_err(|e| e.to_string())?;
+    Writer::new(&mut text)
+        .write_module(&compiled.ctx, &compiled.module)
+        .map_err(|e| e.to_string())?;
     let sites = sites.lock().expect("not poisoned").clone();
     Ok((text, sites))
 }
@@ -118,49 +134,88 @@ pub fn instrument(source: &str) -> Result<(String, Vec<TraceSite>), String> {
 /// What a caller does to each VM before the program is added: the host functions the program calls (`log`, stack probes...).
 pub type Setup<'a> = &'a dyn Fn(&Vm) -> Result<(), String>;
 
-fn interpreted(program: &str, function: &str, args: &[Value], setup: Setup<'_>) -> Result<Run, String> {
+fn interpreted(
+    program: &str,
+    function: &str,
+    args: &[Value],
+    setup: Setup<'_>,
+) -> Result<Run, String> {
     let sink = Arc::new(Mutex::new(Sink::default()));
     let vm = Vm::new();
     setup(&vm)?;
     let out = sink.clone();
     vm.add_host_function(TRACER, move |a| {
-        out.lock().expect("not poisoned").push(a[0].int()? as u64, a[1].int()? as u64);
+        out.lock()
+            .expect("not poisoned")
+            .push(a[0].int()? as u64, a[1].int()? as u64);
         Ok(a[1].clone())
     })?;
     vm.add_source(program)?;
     let result = vm.call(function, args);
     let (trace, threads) = sink.lock().expect("not poisoned").finish();
-    Ok(Run { result, trace, threads })
+    Ok(Run {
+        result,
+        trace,
+        threads,
+    })
 }
 
-fn compiled_natively(program: &str, function: &str, args: &[Value], level: u8, setup: Setup<'_>) -> Result<Run, String> {
+fn compiled_natively(
+    program: &str,
+    function: &str,
+    args: &[Value],
+    level: u8,
+    setup: Setup<'_>,
+) -> Result<Run, String> {
     let runtime = Arc::new(Runtime::new());
     let vm = Vm::with_runtime(runtime.clone());
     setup(&vm)?;
     // where the VM calls the tracer for a function that stays in it (a callee the JIT could not take)
     vm.add_host_function(TRACER, |a| {
-        JIT_TRACE.lock().expect("not poisoned").push(a[0].int()? as u64, a[1].int()? as u64);
+        JIT_TRACE
+            .lock()
+            .expect("not poisoned")
+            .push(a[0].int()? as u64, a[1].int()? as u64);
         Ok(a[1].clone())
     })?;
     vm.add_source(program)?;
     let orc = Arc::new(OrcJit::new()?);
     orc.define(TRACER, native_trace as *const () as usize)?;
-    let tiering = Arc::new(Tiering::start_with(runtime, Some(orc), program, Policy { threshold: 1, level, check: false })?);
+    let tiering = Arc::new(Tiering::start_with(
+        runtime,
+        Some(orc),
+        program,
+        Policy {
+            threshold: 1,
+            level,
+            check: false,
+        },
+    )?);
     for (_, id) in tiering.functions().to_vec() {
         tiering.request(id);
     }
     tiering.wait_idle(std::time::Duration::from_secs(120));
-    let id = vm.function_id(function).ok_or_else(|| format!("no function `{function}`"))?;
+    let id = vm
+        .function_id(function)
+        .ok_or_else(|| format!("no function `{function}`"))?;
     match tiering.outcome(id) {
         Some(Outcome::Native) => {}
-        other => return Err(format!("`{function}` was not compiled by the JIT: {other:?}")),
+        other => {
+            return Err(format!(
+                "`{function}` was not compiled by the JIT: {other:?}"
+            ));
+        }
     }
     let hook = tiering.clone();
     vm.set_call_hook(move |id| hook.called(id));
     *JIT_TRACE.lock().expect("not poisoned") = Sink::default();
     let result = vm.call(function, args);
     let (trace, threads) = JIT_TRACE.lock().expect("not poisoned").finish();
-    Ok(Run { result, trace, threads })
+    Ok(Run {
+        result,
+        trace,
+        threads,
+    })
 }
 
 /// Runs `function(args)` of `source` in the VM and in the JIT (optimization `level`, 0 to 3) and compares what they computed.
@@ -174,7 +229,13 @@ fn nothing(_: &Vm) -> Result<(), String> {
 
 /// [`compare`], where two floats within `ulps` units in the last place count as the same (the VM rounds `math` functions correctly and libm
 /// does not always: a real bug is a difference that is not just that).
-pub fn compare_within(source: &str, function: &str, args: &[Value], level: u8, ulps: u64) -> Result<Report, String> {
+pub fn compare_within(
+    source: &str,
+    function: &str,
+    args: &[Value],
+    level: u8,
+    ulps: u64,
+) -> Result<Report, String> {
     compare_with(source, function, args, level, ulps, &nothing)
 }
 
@@ -190,8 +251,25 @@ pub struct Options {
 }
 
 /// [`compare_within`] for a program that calls host functions: `setup` adds them to each VM (the interpreted run and the one the JIT runs under).
-pub fn compare_with(source: &str, function: &str, args: &[Value], level: u8, ulps: u64, setup: Setup<'_>) -> Result<Report, String> {
-    compare_options(source, function, args, &Options { level, ulps, ignore: Vec::new() }, setup)
+pub fn compare_with(
+    source: &str,
+    function: &str,
+    args: &[Value],
+    level: u8,
+    ulps: u64,
+    setup: Setup<'_>,
+) -> Result<Report, String> {
+    compare_options(
+        source,
+        function,
+        args,
+        &Options {
+            level,
+            ulps,
+            ignore: Vec::new(),
+        },
+        setup,
+    )
 }
 
 /// The sites whose values differ between two runs of the same interpreted program: they depend on the run (thread handles, addresses), not on
@@ -217,19 +295,38 @@ fn unstable_sites(a: &Run, b: &Run) -> HashSet<u64> {
 }
 
 /// [`compare_with`] with every option.
-pub fn compare_options(source: &str, function: &str, args: &[Value], options: &Options, setup: Setup<'_>) -> Result<Report, String> {
+pub fn compare_options(
+    source: &str,
+    function: &str,
+    args: &[Value],
+    options: &Options,
+    setup: Setup<'_>,
+) -> Result<Report, String> {
     let (program, sites) = instrument(source)?;
     let vm = interpreted(&program, function, args, setup)?;
     let jit = compiled_natively(&program, function, args, options.level, setup)?;
     let mut notes = Vec::new();
-    let mut ignored: HashSet<u64> = sites.iter().filter(|s| options.ignore.iter().any(|n| s.value.trim_start_matches('%') == n.trim_start_matches('%'))).map(|s| s.id).collect();
+    let mut ignored: HashSet<u64> = sites
+        .iter()
+        .filter(|s| {
+            options
+                .ignore
+                .iter()
+                .any(|n| s.value.trim_start_matches('%') == n.trim_start_matches('%'))
+        })
+        .map(|s| s.id)
+        .collect();
     let several = vm.threads.len() > 1 || jit.threads.len() > 1;
     if several {
         // a second run of the VM tells which values are the run's own (a thread handle is different each time)
         let again = interpreted(&program, function, args, setup)?;
         let noise = unstable_sites(&vm, &again);
         if !noise.is_empty() {
-            let mut names: Vec<String> = noise.iter().filter_map(|id| sites.iter().find(|s| s.id == *id)).map(|s| format!("@{} {}", s.function, s.value)).collect();
+            let mut names: Vec<String> = noise
+                .iter()
+                .filter_map(|id| sites.iter().find(|s| s.id == *id))
+                .map(|s| format!("@{} {}", s.function, s.value))
+                .collect();
             names.sort();
             names.dedup();
             notes.push(format!("{} sites differ between two runs of the VM itself (thread handles, addresses, timings) and are not compared: {}", names.len(), names.join(", ")));
@@ -250,7 +347,8 @@ pub fn compare_options(source: &str, function: &str, args: &[Value], options: &O
         let mut taken = vec![false; jit.threads.len()];
         let mut pairs: Vec<(usize, Option<usize>)> = Vec::new();
         for (i, mine) in vm.threads.iter().enumerate() {
-            let same_start = (0..jit.threads.len()).find(|&j| !taken[j] && jit.threads[j].first() == mine.first());
+            let same_start = (0..jit.threads.len())
+                .find(|&j| !taken[j] && jit.threads[j].first() == mine.first());
             let chosen = same_start.or_else(|| (0..jit.threads.len()).find(|&j| !taken[j]));
             if let Some(j) = chosen {
                 taken[j] = true;
@@ -260,19 +358,41 @@ pub fn compare_options(source: &str, function: &str, args: &[Value], options: &O
         let rest: Vec<usize> = (0..jit.threads.len()).filter(|j| !taken[*j]).collect();
         let mut found = pairs.iter().find_map(|&(i, j)| {
             let theirs = j.map(|j| &jit.threads[j]).unwrap_or(&empty);
-            first_difference_ignoring(&vm.threads[i], theirs, &sites, options.ulps, &ignored).map(|d| Divergence { thread: Some(i), ..d })
+            first_difference_ignoring(&vm.threads[i], theirs, &sites, options.ulps, &ignored).map(
+                |d| Divergence {
+                    thread: Some(i),
+                    ..d
+                },
+            )
         });
         // a thread only the JIT run had
         if found.is_none() {
-            found = rest.first().and_then(|&j| first_difference_ignoring(&empty, &jit.threads[j], &sites, options.ulps, &ignored).map(|d| Divergence { thread: Some(vm.threads.len() + j), ..d }));
+            found = rest.first().and_then(|&j| {
+                first_difference_ignoring(&empty, &jit.threads[j], &sites, options.ulps, &ignored)
+                    .map(|d| Divergence {
+                        thread: Some(vm.threads.len() + j),
+                        ..d
+                    })
+            });
         }
         found
     };
-    Ok(Report { sites, vm, jit, program, divergence, notes })
+    Ok(Report {
+        sites,
+        vm,
+        jit,
+        program,
+        divergence,
+        notes,
+    })
 }
 
 /// The first position at which two streams differ (one that ends early differs from one that goes on).
-pub fn first_difference(vm: &[(u64, u64)], jit: &[(u64, u64)], sites: &[TraceSite]) -> Option<Divergence> {
+pub fn first_difference(
+    vm: &[(u64, u64)],
+    jit: &[(u64, u64)],
+    sites: &[TraceSite],
+) -> Option<Divergence> {
     first_difference_within(vm, jit, sites, 0)
 }
 
@@ -293,26 +413,52 @@ fn ulps_apart(a: f64, b: f64) -> u64 {
 }
 
 /// [`first_difference`] where floats within `ulps` of each other (in the unit of their own type: an `f32` is compared as a single) are equal.
-pub fn first_difference_within(vm: &[(u64, u64)], jit: &[(u64, u64)], sites: &[TraceSite], ulps: u64) -> Option<Divergence> {
+pub fn first_difference_within(
+    vm: &[(u64, u64)],
+    jit: &[(u64, u64)],
+    sites: &[TraceSite],
+    ulps: u64,
+) -> Option<Divergence> {
     first_difference_ignoring(vm, jit, sites, ulps, &HashSet::new())
 }
 
 /// [`first_difference_within`] where the values of the sites in `ignored` are not compared.
-pub fn first_difference_ignoring(vm: &[(u64, u64)], jit: &[(u64, u64)], sites: &[TraceSite], ulps: u64, ignored: &HashSet<u64>) -> Option<Divergence> {
+pub fn first_difference_ignoring(
+    vm: &[(u64, u64)],
+    jit: &[(u64, u64)],
+    sites: &[TraceSite],
+    ulps: u64,
+    ignored: &HashSet<u64>,
+) -> Option<Divergence> {
     let same = |a: Option<&(u64, u64)>, b: Option<&(u64, u64)>| match (a, b) {
         (Some(x), Some(y)) if x == y => true,
         (Some(x), Some(y)) if x.0 == y.0 && ignored.contains(&x.0) => true,
-        (Some(x), Some(y)) if ulps > 0 && x.0 == y.0 => match sites.iter().find(|s| s.id == x.0).map(|s| s.ty.as_str()) {
-            Some("f64") => ulps_apart(f64::from_bits(x.1), f64::from_bits(y.1)) <= ulps,
-            Some("f32") => ulps_apart(f64::from_bits(x.1) as f32 as f64, f64::from_bits(y.1) as f32 as f64) <= ulps << 29,
-            _ => false,
-        },
+        (Some(x), Some(y)) if ulps > 0 && x.0 == y.0 => {
+            match sites.iter().find(|s| s.id == x.0).map(|s| s.ty.as_str()) {
+                Some("f64") => ulps_apart(f64::from_bits(x.1), f64::from_bits(y.1)) <= ulps,
+                Some("f32") => {
+                    ulps_apart(
+                        f64::from_bits(x.1) as f32 as f64,
+                        f64::from_bits(y.1) as f32 as f64,
+                    ) <= ulps << 29
+                }
+                _ => false,
+            }
+        }
         _ => false,
     };
-    (0..vm.len().max(jit.len())).find(|&i| !same(vm.get(i), jit.get(i))).map(|at| {
-        let id = vm.get(at).or(jit.get(at)).map(|(id, _)| *id);
-        Divergence { at, thread: None, site: id.and_then(|id| sites.iter().find(|s| s.id == id).cloned()), vm: vm.get(at).copied(), jit: jit.get(at).copied() }
-    })
+    (0..vm.len().max(jit.len()))
+        .find(|&i| !same(vm.get(i), jit.get(i)))
+        .map(|at| {
+            let id = vm.get(at).or(jit.get(at)).map(|(id, _)| *id);
+            Divergence {
+                at,
+                thread: None,
+                site: id.and_then(|id| sites.iter().find(|s| s.id == id).cloned()),
+                vm: vm.get(at).copied(),
+                jit: jit.get(at).copied(),
+            }
+        })
 }
 
 /// A value as the trace holds it: for an `f32`/`f64` the bits are the float, for the rest an integer.

@@ -20,7 +20,10 @@ impl Mode {
     ];
 
     pub(super) fn name(self) -> &'static str {
-        Mode::KEYS.iter().find(|(_, m)| *m == self).map_or("", |(k, _)| k)
+        Mode::KEYS
+            .iter()
+            .find(|(_, m)| *m == self)
+            .map_or("", |(k, _)| k)
     }
 }
 
@@ -85,7 +88,11 @@ pub(super) struct Sig {
 }
 
 /// The regions that name the leaf `leaf`: the most specific field that names it, else the whole.
-pub(super) fn holds_for<'a>(whole: &'a [String], paths: &'a [(String, Vec<String>)], leaf: &str) -> &'a [String] {
+pub(super) fn holds_for<'a>(
+    whole: &'a [String],
+    paths: &'a [(String, Vec<String>)],
+    leaf: &str,
+) -> &'a [String] {
     paths
         .iter()
         .filter(|(p, _)| is_under(leaf, p))
@@ -96,20 +103,35 @@ pub(super) fn holds_for<'a>(whole: &'a [String], paths: &'a [(String, Vec<String
 impl Sig {
     /// The parameters that are one of the regions `names`.
     pub(super) fn region_params(&self, names: &[String]) -> Vec<usize> {
-        self.param_region.iter().enumerate().filter(|(_, r)| r.as_ref().is_some_and(|r| names.contains(r))).map(|(j, _)| j).collect()
+        self.param_region
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.as_ref().is_some_and(|r| names.contains(r)))
+            .map(|(j, _)| j)
+            .collect()
     }
 
     /// Every region parameter `i` holds anything of.
     pub(super) fn holds_any(&self, i: usize) -> Vec<String> {
         let mut found: Vec<String> = self.param_holds.get(i).cloned().unwrap_or_default();
-        found.extend(self.param_holds_paths.get(i).into_iter().flatten().flat_map(|(_, n)| n.iter().cloned()));
+        found.extend(
+            self.param_holds_paths
+                .get(i)
+                .into_iter()
+                .flatten()
+                .flat_map(|(_, n)| n.iter().cloned()),
+        );
         found
     }
 
     /// The parameters the leaf `leaf` of result `i` is a view of: those its regions name, else those `from` says,
     /// else (when there are none) all of them.
     pub(super) fn result_sources(&self, i: usize, leaf: &str) -> Option<Vec<usize>> {
-        let names = holds_for(self.result_holds.get(i).map_or(&[], |h| h.as_slice()), self.result_holds_paths.get(i).map_or(&[], |h| h.as_slice()), leaf);
+        let names = holds_for(
+            self.result_holds.get(i).map_or(&[], |h| h.as_slice()),
+            self.result_holds_paths.get(i).map_or(&[], |h| h.as_slice()),
+            leaf,
+        );
         if names.is_empty() {
             return self.result_from.get(i).cloned().flatten();
         }
@@ -142,7 +164,11 @@ pub(super) struct Declared {
 }
 
 /// The mode a dictionary names, or why it names several for the whole.
-pub(super) fn declared_of(module: &Module, ctx: &Context, dict: &AttrValue) -> Result<Declared, rep::BadMode> {
+pub(super) fn declared_of(
+    module: &Module,
+    ctx: &Context,
+    dict: &AttrValue,
+) -> Result<Declared, rep::BadMode> {
     let AttrValue::Dict(items, _) = dict else {
         return Ok(Declared::default());
     };
@@ -159,27 +185,39 @@ pub(super) fn declared_of(module: &Module, ctx: &Context, dict: &AttrValue) -> R
         }
         if text == "holds" {
             match ctx.get_attr(*value) {
-                Some(AttrValue::List(names, _)) => found.holds.extend(names.iter().filter_map(name)),
+                Some(AttrValue::List(names, _)) => {
+                    found.holds.extend(names.iter().filter_map(name))
+                }
                 Some(single @ AttrValue::Str(..)) => found.holds.extend(name(single)),
                 // a field and the regions its views are of
                 Some(AttrValue::Dict(entries, _)) => {
                     for (field, regions) in entries {
                         let names: Vec<String> = match ctx.get_attr(*regions) {
-                            Some(AttrValue::List(items, _)) => items.iter().filter_map(name).collect(),
+                            Some(AttrValue::List(items, _)) => {
+                                items.iter().filter_map(name).collect()
+                            }
                             Some(single @ AttrValue::Str(..)) => name(single).into_iter().collect(),
                             _ => Vec::new(),
                         };
-                        found.holds_paths.push((module.get_string(*field).to_owned(), names));
+                        found
+                            .holds_paths
+                            .push((module.get_string(*field).to_owned(), names));
                     }
                 }
                 _ => {}
             }
             continue;
         }
-        let Some(&(_, mode)) = Mode::KEYS.iter().find(|(k, _)| *k == text) else { continue };
+        let Some(&(_, mode)) = Mode::KEYS.iter().find(|(k, _)| *k == text) else {
+            continue;
+        };
         match ctx.get_attr(*value) {
-            Some(AttrValue::List(names, _)) => found.paths.extend(names.iter().filter_map(name).map(|n| (n, mode))),
-            Some(single @ AttrValue::Str(..)) => found.paths.extend(name(single).map(|n| (n, mode))),
+            Some(AttrValue::List(names, _)) => found
+                .paths
+                .extend(names.iter().filter_map(name).map(|n| (n, mode))),
+            Some(single @ AttrValue::Str(..)) => {
+                found.paths.extend(name(single).map(|n| (n, mode)))
+            }
             _ => {
                 if let Some(first) = found.whole {
                     return Err(rep::BadMode::Both(first.name(), mode.name()));
@@ -192,17 +230,29 @@ pub(super) fn declared_of(module: &Module, ctx: &Context, dict: &AttrValue) -> R
 }
 
 /// The `from = [i, …]` of each dictionary of a list: the parameters a returned view is of.
-pub(super) fn froms(module: &Module, ctx: &Context, list: Option<&AttrValue>, len: usize) -> Vec<Option<Vec<usize>>> {
+pub(super) fn froms(
+    module: &Module,
+    ctx: &Context,
+    list: Option<&AttrValue>,
+    len: usize,
+) -> Vec<Option<Vec<usize>>> {
     let mut out = vec![None; len];
-    let Some(AttrValue::List(items, _)) = list else { return out };
+    let Some(AttrValue::List(items, _)) = list else {
+        return out;
+    };
     for (i, item) in items.iter().enumerate().take(len) {
-        let AttrValue::Dict(entries, _) = item else { continue };
+        let AttrValue::Dict(entries, _) = item else {
+            continue;
+        };
         for (key, value) in entries {
             if module.get_string(*key) != "from" {
                 continue;
             }
             let number = |a: &AttrValue| match a {
-                AttrValue::Int(id, _) => module.integer(*id).and_then(|n| n.to_i64()).and_then(|n| usize::try_from(n).ok()),
+                AttrValue::Int(id, _) => module
+                    .integer(*id)
+                    .and_then(|n| n.to_i64())
+                    .and_then(|n| usize::try_from(n).ok()),
                 _ => None,
             };
             out[i] = match ctx.get_attr(*value) {
@@ -215,7 +265,13 @@ pub(super) fn froms(module: &Module, ctx: &Context, list: Option<&AttrValue>, le
     out
 }
 
-pub(super) fn declared(module: &Module, ctx: &Context, list: Option<&AttrValue>, len: usize, bad: &mut Vec<rep::BadMode>) -> Vec<Declared> {
+pub(super) fn declared(
+    module: &Module,
+    ctx: &Context,
+    list: Option<&AttrValue>,
+    len: usize,
+    bad: &mut Vec<rep::BadMode>,
+) -> Vec<Declared> {
     let mut out = vec![Declared::default(); len];
     if let Some(AttrValue::List(items, _)) = list {
         for (i, item) in items.iter().enumerate().take(len) {
@@ -231,11 +287,25 @@ pub(super) fn declared(module: &Module, ctx: &Context, list: Option<&AttrValue>,
 /// The modes (`"own"`, `"borrow"`, `"mut"`, `"out"`) of the parameters of the function `func`,
 /// one per parameter; `None` for a parameter that has none. For the passes that need to know
 /// what a callee may do with a buffer it is given.
-pub(in crate::parser::passes) fn parameter_modes(module: &Module, ctx: &Context, func: OpId) -> Option<Vec<Option<&'static str>>> {
+pub(in crate::parser::passes) fn parameter_modes(
+    module: &Module,
+    ctx: &Context,
+    func: OpId,
+) -> Option<Vec<Option<&'static str>>> {
     let m = Matchers::new(module, ctx);
-    let Some(AttrValue::Type(ty, _)) = m.attr(func, "function_type") else { return None };
-    let Some(Type::Func(sig)) = ctx.get_type(ty.base()) else { return None };
+    let Some(AttrValue::Type(ty, _)) = m.attr(func, "function_type") else {
+        return None;
+    };
+    let Some(Type::Func(sig)) = ctx.get_type(ty.base()) else {
+        return None;
+    };
     let mut ignored = Vec::new();
-    let modes = declared(module, ctx, m.attr(func, "arg_attrs"), sig.inputs.len(), &mut ignored);
+    let modes = declared(
+        module,
+        ctx,
+        m.attr(func, "arg_attrs"),
+        sig.inputs.len(),
+        &mut ignored,
+    );
     Some(modes.into_iter().map(|d| d.whole.map(Mode::name)).collect())
 }

@@ -7,12 +7,20 @@ use crate::parser::ir::{
     module::Module,
 };
 
-pub(super) fn attrs(_ctx: &Context, module: &Module, op: OpId, attrs: &mut MlirAttrs) -> Result<(), String> {
+pub(super) fn attrs(
+    _ctx: &Context,
+    module: &Module,
+    op: OpId,
+    attrs: &mut MlirAttrs,
+) -> Result<(), String> {
     let data = module.op(op);
     if module.get_string(data.name) == "cf.cond_br" {
         let taken = data.successors.first().map_or(0, |s| s.args.len()) as i32;
         let not_taken = data.successors.get(1).map_or(0, |s| s.args.len()) as i32;
-        attrs.set("operandSegmentSizes", MlirAttr::DenseI32(vec![1, taken, not_taken]));
+        attrs.set(
+            "operandSegmentSizes",
+            MlirAttr::DenseI32(vec![1, taken, not_taken]),
+        );
     }
     Ok(())
 }

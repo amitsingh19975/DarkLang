@@ -82,9 +82,16 @@ impl Converter<'_> {
                     .param_types(params)
                     .into_iter()
                     .enumerate()
-                    .map(|(i, ty)| Field { name: self.module.intern_string(&i.to_string()), ty })
+                    .map(|(i, ty)| Field {
+                        name: self.module.intern_string(&i.to_string()),
+                        ty,
+                    })
                     .collect();
-                self.intern(Type::Aggregate { kind: AggKind::Struct, fields, repr: crate::parser::ir::types::Repr::C })
+                self.intern(Type::Aggregate {
+                    kind: AggKind::Struct,
+                    fields,
+                    repr: crate::parser::ir::types::Repr::C,
+                })
             }
             "struct" | "union" => {
                 let kind = if name == "struct" {
@@ -127,7 +134,13 @@ impl Converter<'_> {
                     "packed" => repr = Repr::Packed,
                     other => {
                         let at = self.loc(f);
-                        self.unsupported(at, &format!("`{other}` in a {}: the layout is `c`, `reorder` or `packed`", kind.name()));
+                        self.unsupported(
+                            at,
+                            &format!(
+                                "`{other}` in a {}: the layout is `c`, `reorder` or `packed`",
+                                kind.name()
+                            ),
+                        );
                     }
                 }
                 continue;
@@ -147,15 +160,23 @@ impl Converter<'_> {
             fields.push(Field { name, ty });
         }
         if repr == Repr::Packed {
-            for f in fields.iter().filter(|f| !crate::parser::ir::layout::packable(self.ctx, f.ty) && f.ty != TypeId::POISON) {
+            for f in fields.iter().filter(|f| {
+                !crate::parser::ir::layout::packable(self.ctx, f.ty) && f.ty != TypeId::POISON
+            }) {
                 let at = self.loc(params);
                 self.unsupported(at, &format!("field `{}` in a packed {}: it holds integers, floats, pointers and packed aggregates only", self.module.get_string(f.name), kind.name()));
             }
         }
         let made = self.intern(Type::Aggregate { kind, fields, repr });
-        if repr == Repr::Packed && crate::parser::ir::layout::bit_size(&self.module, self.ctx, made).is_some_and(|bits| bits > 128) {
+        if repr == Repr::Packed
+            && crate::parser::ir::layout::bit_size(&self.module, self.ctx, made)
+                .is_some_and(|bits| bits > 128)
+        {
             let at = self.loc(params);
-            self.unsupported(at, &format!("a packed {} of more than 128 bits", kind.name()));
+            self.unsupported(
+                at,
+                &format!("a packed {} of more than 128 bits", kind.name()),
+            );
         }
         made
     }

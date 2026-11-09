@@ -12,7 +12,7 @@ use dark_lang_dil::{
     parser::ir::ids::OpId,
     vm::{
         Value,
-        debug::{Control, Debugger as VmDebugger, Edit, Stop, StepEvent},
+        debug::{Control, Debugger as VmDebugger, Edit, StepEvent, Stop},
     },
 };
 
@@ -29,14 +29,22 @@ pub enum Mode {
     Finish(usize),
     /// Before the next op that is further on in the function than `(block, pc)` (so a loop's backward branch does not stop it), or the first one
     /// after the function returns to its caller of this depth (`until`).
-    Until { depth: usize, block: usize, pc: usize },
+    Until {
+        depth: usize,
+        block: usize,
+        pc: usize,
+    },
     /// Only at breakpoints and watchpoints.
     Run,
 }
 
 pub enum Target {
     Function(String),
-    Op { function: String, op: OpId, line: usize },
+    Op {
+        function: String,
+        op: OpId,
+        line: usize,
+    },
 }
 
 pub struct Breakpoint {
@@ -71,7 +79,11 @@ pub struct Display {
 
 pub enum Status {
     Running,
-    Stopped { stop: Arc<Stop>, reason: String, previous: Option<Arc<Stop>> },
+    Stopped {
+        stop: Arc<Stop>,
+        reason: String,
+        previous: Option<Arc<Stop>>,
+    },
 }
 
 pub struct ThreadInfo {
@@ -194,15 +206,28 @@ impl Inner {
         if self.stopped.is_none() {
             return Err("the program is running".into());
         }
-        let is_stopped = |inner: &Inner, t: u64| inner.threads.get(&t).is_some_and(|t| matches!(t.status, Status::Stopped { .. }));
+        let is_stopped = |inner: &Inner, t: u64| {
+            inner
+                .threads
+                .get(&t)
+                .is_some_and(|t| matches!(t.status, Status::Stopped { .. }))
+        };
         let chosen = match self.selected.filter(|t| is_stopped(self, *t)) {
             Some(t) => t,
             // the selected thread runs (in native code, say): everything can still go on, but it cannot be stepped
-            None if mode == Mode::Run => self.stopped.filter(|t| is_stopped(self, *t)).ok_or("the program is running")?,
+            None if mode == Mode::Run => self
+                .stopped
+                .filter(|t| is_stopped(self, *t))
+                .ok_or("the program is running")?,
             None => {
-                let number = self.selected.and_then(|t| self.threads.get(&t)).map(|t| t.number);
+                let number = self
+                    .selected
+                    .and_then(|t| self.threads.get(&t))
+                    .map(|t| t.number);
                 return Err(match number {
-                    Some(n) => format!("thread {n} is running and cannot be stepped (select a stopped thread with `thread N`)"),
+                    Some(n) => format!(
+                        "thread {n} is running and cannot be stepped (select a stopped thread with `thread N`)"
+                    ),
                     None => "no thread is selected".to_owned(),
                 });
             }
@@ -216,7 +241,10 @@ impl Inner {
         self.stopped = None;
         for (id, t) in self.threads.iter_mut() {
             if matches!(t.status, Status::Stopped { .. }) {
-                t.resume = Some((edits.remove(id).unwrap_or_default(), if *id == chosen { mode } else { Mode::Run }));
+                t.resume = Some((
+                    edits.remove(id).unwrap_or_default(),
+                    if *id == chosen { mode } else { Mode::Run },
+                ));
             }
         }
         self.version += 1;
@@ -233,7 +261,11 @@ impl Inner {
                     slot.1 = edit.to.clone();
                 }
             }
-            if let Some(Status::Stopped { stop: shown, .. }) = self.selected.and_then(|t| self.threads.get_mut(&t)).map(|t| &mut t.status) {
+            if let Some(Status::Stopped { stop: shown, .. }) = self
+                .selected
+                .and_then(|t| self.threads.get_mut(&t))
+                .map(|t| &mut t.status)
+            {
                 *shown = Arc::new(stop);
             }
         }
@@ -261,7 +293,13 @@ impl Inner {
     /// Evaluates an expression in the selected frame.
     pub fn eval(&self, text: &str) -> Result<Value, String> {
         let lookup = |n: &str| self.scope_value(n);
-        expr::eval(text, &Scope { lookup: &lookup, history: &self.history })
+        expr::eval(
+            text,
+            &Scope {
+                lookup: &lookup,
+                history: &self.history,
+            },
+        )
     }
 }
 
@@ -354,7 +392,19 @@ fn register(inner: &mut Inner, me: u64) {
     // the first thread stops at its first op; threads that start later run until something stops them
     let mode = if inner.first { Mode::Step } else { Mode::Run };
     inner.first = false;
-    inner.threads.insert(me, ThreadInfo { number, name, status: Status::Running, mode, resume: None, reason: None, join_epoch: 0, last: None });
+    inner.threads.insert(
+        me,
+        ThreadInfo {
+            number,
+            name,
+            status: Status::Running,
+            mode,
+            resume: None,
+            reason: None,
+            join_epoch: 0,
+            last: None,
+        },
+    );
     inner.event(format!("thread {number} started"));
 }
 
@@ -385,7 +435,10 @@ impl VmDebugger for Hook {
             // a watch on the values of a frame ends with the frame
             if w.depth > 0 && event.depth < w.depth {
                 let gone = inner.watches.remove(i);
-                inner.event(format!("watchpoint {} deleted: the frame of `{}` returned", gone.id, gone.expr));
+                inner.event(format!(
+                    "watchpoint {} deleted: the frame of `{}` returned",
+                    gone.id, gone.expr
+                ));
                 continue;
             }
             let skip = w.depth > 0 && (w.function != event.function || w.depth != event.depth);
@@ -399,9 +452,23 @@ impl VmDebugger for Hook {
                     if now != last {
                         let w = &mut inner.watches[i];
                         w.hits += 1;
-                        let show = |b: &[u8]| b.iter().take(16).map(|x| format!("{x:02x}")).collect::<Vec<_>>().join(" ") + if b.len() > 16 { " ..." } else { "" };
+                        let show = |b: &[u8]| {
+                            b.iter()
+                                .take(16)
+                                .map(|x| format!("{x:02x}"))
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                                + if b.len() > 16 { " ..." } else { "" }
+                        };
                         let first = now.iter().zip(&last).position(|(a, b)| a != b).unwrap_or(0);
-                        reason = Some(format!("watchpoint {}: {} changed (first byte {:#x}): {}  ->  {}", w.id, w.expr, addr + first, show(&last), show(&now)));
+                        reason = Some(format!(
+                            "watchpoint {}: {} changed (first byte {:#x}): {}  ->  {}",
+                            w.id,
+                            w.expr,
+                            addr + first,
+                            show(&last),
+                            show(&now)
+                        ));
                         w.range = Some((addr, now));
                     }
                 }
@@ -410,7 +477,14 @@ impl VmDebugger for Hook {
             let w = &inner.watches[i];
             let now = {
                 let lookup = |n: &str| event.regs.named(n);
-                expr::eval(&w.expr, &Scope { lookup: &lookup, history: &inner.history }).ok()
+                expr::eval(
+                    &w.expr,
+                    &Scope {
+                        lookup: &lookup,
+                        history: &inner.history,
+                    },
+                )
+                .ok()
             };
             let w = &mut inner.watches[i];
             if w.last.is_none() {
@@ -418,7 +492,14 @@ impl VmDebugger for Hook {
             } else if now != w.last && now.is_some() {
                 let old = w.last.replace(now.clone().expect("checked"));
                 w.hits += 1;
-                reason = Some(format!("watchpoint {}: {}  old = {}  new = {}", w.id, w.expr, old.map(|v| crate::command::format_value(&v, None)).unwrap_or_default(), crate::command::format_value(&now.expect("checked"), None)));
+                reason = Some(format!(
+                    "watchpoint {}: {}  old = {}  new = {}",
+                    w.id,
+                    w.expr,
+                    old.map(|v| crate::command::format_value(&v, None))
+                        .unwrap_or_default(),
+                    crate::command::format_value(&now.expect("checked"), None)
+                ));
             }
         }
 
@@ -431,7 +512,9 @@ impl VmDebugger for Hook {
                 }
                 let here = match &b.target {
                     Target::Function(f) => event.block == 0 && event.pc == 0 && f == event.function,
-                    Target::Op { function, op, .. } => *op == event.op && function == event.function,
+                    Target::Op { function, op, .. } => {
+                        *op == event.op && function == event.function
+                    }
                 };
                 if here {
                     hit = Some(i);
@@ -445,7 +528,15 @@ impl VmDebugger for Hook {
                     None => (true, None),
                     Some(c) => {
                         let lookup = |n: &str| event.regs.named(n);
-                        match expr::eval(&c, &Scope { lookup: &lookup, history: &inner.history }).and_then(|v| expr::truthy(&v)) {
+                        match expr::eval(
+                            &c,
+                            &Scope {
+                                lookup: &lookup,
+                                history: &inner.history,
+                            },
+                        )
+                        .and_then(|v| expr::truthy(&v))
+                        {
                             Ok(t) => (t, None),
                             Err(e) => (true, Some(e)),
                         }
@@ -459,7 +550,10 @@ impl VmDebugger for Hook {
                     b.hits += 1;
                     reason = Some(match problem {
                         None => format!("breakpoint {} in @{}", b.id, event.function),
-                        Some(e) => format!("breakpoint {} in @{}: the condition failed: {e}", b.id, event.function),
+                        Some(e) => format!(
+                            "breakpoint {} in @{}: the condition failed: {e}",
+                            b.id, event.function
+                        ),
                     });
                     if b.temp {
                         inner.breaks.remove(i);
@@ -473,12 +567,21 @@ impl VmDebugger for Hook {
             let stop = match mode {
                 Mode::Step => true,
                 Mode::Next(depth) => event.depth <= depth,
-                Mode::Until { depth, block, pc } => event.depth < depth || (event.depth == depth && (event.block, event.pc) > (block, pc)),
+                Mode::Until { depth, block, pc } => {
+                    event.depth < depth
+                        || (event.depth == depth && (event.block, event.pc) > (block, pc))
+                }
                 Mode::Finish(depth) => event.depth < depth,
                 Mode::Run => false,
             };
             if stop {
-                reason = Some(if matches!(mode, Mode::Step) && inner.threads[&me].reason.is_none() { "step".into() } else { "stepped".into() });
+                reason = Some(
+                    if matches!(mode, Mode::Step) && inner.threads[&me].reason.is_none() {
+                        "step".into()
+                    } else {
+                        "stepped".into()
+                    },
+                );
             }
         }
         match reason {
@@ -516,16 +619,34 @@ impl VmDebugger for Hook {
         };
         // asked to join a stop that has been resumed since: nothing to wait for
         if !is_owner && g.threads[&me].join_epoch != g.epoch {
-            return if g.quit { Control::Abort("stopped by the debugger".into()) } else { Control::Resume(Vec::new()) };
+            return if g.quit {
+                Control::Abort("stopped by the debugger".into())
+            } else {
+                Control::Resume(Vec::new())
+            };
         }
-        let reason = g.threads.get_mut(&me).and_then(|t| t.reason.take()).unwrap_or_else(|| if is_owner { "paused".into() } else { "stopped with the others".into() });
+        let reason = g
+            .threads
+            .get_mut(&me)
+            .and_then(|t| t.reason.take())
+            .unwrap_or_else(|| {
+                if is_owner {
+                    "paused".into()
+                } else {
+                    "stopped with the others".into()
+                }
+            });
         let shown = Arc::new(stop.clone());
         let t = g.threads.get_mut(&me).expect("registered");
         if t.name.is_empty() {
             t.name = stop.thread_name.clone().unwrap_or_default();
         }
         let previous = t.last.replace(shown.clone());
-        t.status = Status::Stopped { stop: shown.clone(), reason: reason.clone(), previous };
+        t.status = Status::Stopped {
+            stop: shown.clone(),
+            reason: reason.clone(),
+            previous,
+        };
         t.resume = None;
         let number = t.number;
         if is_owner {
@@ -574,7 +695,10 @@ pub(crate) fn spawn_call(engine: Arc<Engine>, function: String, args: Vec<Value>
                 Ok(value) => {
                     inner.history.push(value.clone());
                     let n = inner.history.len();
-                    inner.say(format!("${n} = {}   (from {function})", crate::command::format_value(&value, None)));
+                    inner.say(format!(
+                        "${n} = {}   (from {function})",
+                        crate::command::format_value(&value, None)
+                    ));
                 }
                 Err(e) => inner.err(format!("call {function}: {e}")),
             }

@@ -27,9 +27,11 @@ pub(super) fn dump(
             let message = match ctx.get_attr(op.attrs) {
                 Some(AttrValue::Dict(items, _)) => {
                     let key = module.attr_key("msg");
-                    items.iter().find(|(k, _)| *k == key).and_then(|(_, v)| match ctx.get_attr(*v) {
-                        Some(AttrValue::Str(s, _)) => Some(module.get_string(*s).to_owned()),
-                        _ => None,
+                    items.iter().find(|(k, _)| *k == key).and_then(|(_, v)| {
+                        match ctx.get_attr(*v) {
+                            Some(AttrValue::Str(s, _)) => Some(module.get_string(*s).to_owned()),
+                            _ => None,
+                        }
                     })
                 }
                 _ => None,

@@ -6,9 +6,10 @@ use reg::ArcDialect;
 
 use crate::parser::dialects::{
     affine::AffineDialect, aggregate::AggregateDialect, arith::ArithDialect, asm::AsmDialect,
-    builtin::BuiltinDialect, cf::CfDialect, func::FuncDialect, llvm::LlvmDialect, math::MathDialect, memref::MemrefDialect,
-    ptr::PtrDialect, scf::ScfDialect, target::TargetDialect, tensor::TensorDialect,
-    typedef::TypeDialect, ub::UbDialect, vector::VectorDialect,
+    builtin::BuiltinDialect, cf::CfDialect, func::FuncDialect, llvm::LlvmDialect,
+    math::MathDialect, memref::MemrefDialect, ptr::PtrDialect, scf::ScfDialect,
+    target::TargetDialect, tensor::TensorDialect, typedef::TypeDialect, ub::UbDialect,
+    vector::VectorDialect,
 };
 
 use super::context::Context;

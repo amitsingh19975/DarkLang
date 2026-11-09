@@ -30,8 +30,14 @@ pub(super) fn dump(
             let (kind, id) = payload.to_u32s();
             let store = ctx.extension::<AffineStore>();
             let text = match kind {
-                MAP => super::more::spell(w.mlir(), store.display_map(AffineMapId::new(id as i32)).to_string()),
-                SET => super::more::spell(w.mlir(), store.display_set(AffineSetId::new(id as i32)).to_string()),
+                MAP => super::more::spell(
+                    w.mlir(),
+                    store.display_map(AffineMapId::new(id as i32)).to_string(),
+                ),
+                SET => super::more::spell(
+                    w.mlir(),
+                    store.display_set(AffineSetId::new(id as i32)).to_string(),
+                ),
                 _ => return None,
             };
             Some(w.write_str(&text))
@@ -88,7 +94,10 @@ fn apply(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) -> Option<
     }
     Some((|| {
         w.write_str("affine.apply ")?;
-        w.write_str(&super::more::spell(w.mlir(), store.display_map(AffineMapId::new(id as i32)).to_string()))?;
+        w.write_str(&super::more::spell(
+            w.mlir(),
+            store.display_map(AffineMapId::new(id as i32)).to_string(),
+        ))?;
         w.write_str("(")?;
         w.write_uses(module, &op.operands[..dims])?;
         w.write_str(")")?;

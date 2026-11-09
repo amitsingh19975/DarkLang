@@ -14,18 +14,28 @@ use crate::parser::{
     ir::{
         context::Context,
         ids::{OpId, TypeId},
-        mlir::{MlirAttr, MlirEmit, operands_of, result_type, ir_attr},
+        mlir::{MlirAttr, MlirEmit, ir_attr, operands_of, result_type},
         module::Module,
         types::Type,
     },
 };
 
 /// The `llvm` ops an op of `ptr` becomes; `Ok(false)` for one with no form here.
-pub(super) fn convert(ctx: &Context, module: &Module, op: OpId, emit: &mut MlirEmit) -> Result<bool, String> {
+pub(super) fn convert(
+    ctx: &Context,
+    module: &Module,
+    op: OpId,
+    emit: &mut MlirEmit,
+) -> Result<bool, String> {
     let operands = operands_of(module, op);
     let ty = result_type(module, op, 0);
-    let aligned = |emit: &mut MlirEmit, name: &'static str, operands: &[crate::parser::ir::mlir::MlirValue], results: &[TypeId]| {
-        let attrs = ir_attr(ctx, module, op, "align").map(|a| vec![("alignment", a)]).unwrap_or_default();
+    let aligned = |emit: &mut MlirEmit,
+                   name: &'static str,
+                   operands: &[crate::parser::ir::mlir::MlirValue],
+                   results: &[TypeId]| {
+        let attrs = ir_attr(ctx, module, op, "align")
+            .map(|a| vec![("alignment", a)])
+            .unwrap_or_default();
         emit.op(name, operands, results, attrs)
     };
     let made = match module.get_string(module.op(op).name) {
@@ -41,19 +51,37 @@ pub(super) fn convert(ctx: &Context, module: &Module, op: OpId, emit: &mut MlirE
                 "llvm.getelementptr",
                 &[operands[0], count[0]],
                 &[ty.ok_or("no result")?],
-                vec![("elem_type", elem), ("rawConstantIndices", MlirAttr::DenseI32(vec![i32::MIN]))],
+                vec![
+                    ("elem_type", elem),
+                    ("rawConstantIndices", MlirAttr::DenseI32(vec![i32::MIN])),
+                ],
             )
         }
         "ptr.from_memref" => {
             // the address of the first element of the buffer: MLIR has an op for it (an `index`), cast to an integer as wide as an address
             let index = ctx.intern_type(Type::Index);
             let wide = ctx.intern_type(Type::Integer(module.target.pointer_width()));
-            let address = emit.op("memref.extract_aligned_pointer_as_index", &operands[..1], &[index], vec![]);
+            let address = emit.op(
+                "memref.extract_aligned_pointer_as_index",
+                &operands[..1],
+                &[index],
+                vec![],
+            );
             let integer = emit.op("arith.index_cast", &address, &[wide], vec![]);
             emit.op("llvm.inttoptr", &integer, &[ty.ok_or("no result")?], vec![])
         }
-        "ptr.to_int" => emit.op("llvm.ptrtoint", &operands, &[ty.ok_or("no result")?], vec![]),
-        "ptr.from_int" => emit.op("llvm.inttoptr", &operands, &[ty.ok_or("no result")?], vec![]),
+        "ptr.to_int" => emit.op(
+            "llvm.ptrtoint",
+            &operands,
+            &[ty.ok_or("no result")?],
+            vec![],
+        ),
+        "ptr.from_int" => emit.op(
+            "llvm.inttoptr",
+            &operands,
+            &[ty.ok_or("no result")?],
+            vec![],
+        ),
         "ptr.alloca" => {
             let byte = ctx.intern_type(Type::Integer(8));
             // the size is a signless integer for LLVM; an `index` is cast to the width of an address
@@ -64,13 +92,22 @@ pub(super) fn convert(ctx: &Context, module: &Module, op: OpId, emit: &mut MlirE
             } else {
                 operands[0]
             };
-            emit.op("llvm.alloca", &[size], &[ty.ok_or("no result")?], vec![("elem_type", MlirAttr::Type(byte))])
+            emit.op(
+                "llvm.alloca",
+                &[size],
+                &[ty.ok_or("no result")?],
+                vec![("elem_type", MlirAttr::Type(byte))],
+            )
         }
         super::static_data::GLOBAL => {
             // the bytes live in the shared runtime; the module only declares the symbol
             let data = super::static_data::global_data(ctx, module, op)?;
             let byte = ctx.intern_type(Type::Integer(8));
-            let mut attrs = vec![("sym_name", MlirAttr::Str(data.name.clone())), ("global_type", MlirAttr::Type(byte)), ("linkage", MlirAttr::ExternalLinkage)];
+            let mut attrs = vec![
+                ("sym_name", MlirAttr::Str(data.name.clone())),
+                ("global_type", MlirAttr::Type(byte)),
+                ("linkage", MlirAttr::ExternalLinkage),
+            ];
             if data.constant {
                 attrs.push(("constant", MlirAttr::Unit));
             }
@@ -79,7 +116,12 @@ pub(super) fn convert(ctx: &Context, module: &Module, op: OpId, emit: &mut MlirE
         }
         super::static_data::ADDRESS => {
             let name = ir_attr(ctx, module, op, "name").ok_or("no symbol")?;
-            emit.op("llvm.mlir.addressof", &[], &[ty.ok_or("no result")?], vec![("global_name", name)])
+            emit.op(
+                "llvm.mlir.addressof",
+                &[],
+                &[ty.ok_or("no result")?],
+                vec![("global_name", name)],
+            )
         }
         _ => return Ok(false),
     };

@@ -89,7 +89,11 @@ pub struct Scope<'a> {
 
 pub fn eval(src: &str, scope: &Scope<'_>) -> Result<Value, String> {
     let tokens = lex(src)?;
-    let mut p = Parser { tokens, at: 0, scope };
+    let mut p = Parser {
+        tokens,
+        at: 0,
+        scope,
+    };
     let (v, _) = p.binary(0)?;
     if p.at != p.tokens.len() {
         return Err(format!("unexpected `{}`", p.tokens[p.at].text()));
@@ -100,12 +104,17 @@ pub fn eval(src: &str, scope: &Scope<'_>) -> Result<Value, String> {
 /// Parses `*(T*)addr`-style targets for `set` and `watch -l`: the type and the address.
 pub fn parse_place(src: &str, scope: &Scope<'_>) -> Result<Option<(Ty, usize)>, String> {
     let src = src.trim();
-    let Some(rest) = src.strip_prefix('*') else { return Ok(None) };
+    let Some(rest) = src.strip_prefix('*') else {
+        return Ok(None);
+    };
     let rest = rest.trim_start();
     let (ty, addr) = if let Some(inner) = rest.strip_prefix('(') {
         let close = inner.find(')').ok_or("a cast is not closed")?;
         let name = inner[..close].trim().trim_end_matches('*').trim();
-        (Ty::parse(name).ok_or_else(|| format!("unknown type `{name}`"))?, &inner[close + 1..])
+        (
+            Ty::parse(name).ok_or_else(|| format!("unknown type `{name}`"))?,
+            &inner[close + 1..],
+        )
     } else {
         (Ty::I64, rest)
     };
@@ -155,19 +164,35 @@ fn lex(src: &str) -> Result<Vec<Tok>, String> {
                     i += 1;
                 }
                 let t: String = c[start + 2..i].iter().collect();
-                out.push(Tok::Int(u64::from_str_radix(&t, 16).map_err(|_| "a bad hex number")? as i64));
+                out.push(Tok::Int(
+                    u64::from_str_radix(&t, 16).map_err(|_| "a bad hex number")? as i64,
+                ));
             } else {
-                while i < c.len() && (c[i].is_ascii_digit() || c[i] == '.' || matches!(c[i], 'e' | 'E')) {
+                while i < c.len()
+                    && (c[i].is_ascii_digit() || c[i] == '.' || matches!(c[i], 'e' | 'E'))
+                {
                     i += 1;
                 }
                 let t: String = c[start..i].iter().collect();
                 if t.contains(['.', 'e', 'E']) {
-                    out.push(Tok::Float(t.parse().map_err(|_| format!("a bad number `{t}`"))?));
+                    out.push(Tok::Float(
+                        t.parse().map_err(|_| format!("a bad number `{t}`"))?,
+                    ));
                 } else {
-                    out.push(Tok::Int(t.parse::<u64>().map_err(|_| format!("a bad number `{t}`"))? as i64));
+                    out.push(Tok::Int(
+                        t.parse::<u64>()
+                            .map_err(|_| format!("a bad number `{t}`"))?
+                            as i64,
+                    ));
                 }
             }
-        } else if ch == '%' && matches!(out.last(), Some(Tok::Int(_) | Tok::Float(_) | Tok::Name(_) | Tok::History(_))) || ch == '%' && matches!(out.last(), Some(Tok::Op(o)) if o == ")") {
+        } else if ch == '%'
+            && matches!(
+                out.last(),
+                Some(Tok::Int(_) | Tok::Float(_) | Tok::Name(_) | Tok::History(_))
+            )
+            || ch == '%' && matches!(out.last(), Some(Tok::Op(o)) if o == ")")
+        {
             // after a value, `%` is the remainder operator; at the start of an operand it begins a name
             out.push(Tok::Op("%".into()));
             i += 1;
@@ -186,7 +211,10 @@ fn lex(src: &str) -> Result<Vec<Tok>, String> {
             } else if t.is_empty() {
                 out.push(Tok::History(None));
             } else {
-                out.push(Tok::History(Some(t.parse().map_err(|_| format!("`${t}` is not a history number"))?)));
+                out.push(Tok::History(Some(
+                    t.parse()
+                        .map_err(|_| format!("`${t}` is not a history number"))?,
+                )));
             }
         } else if ch.is_alphabetic() || ch == '_' {
             let start = i;
@@ -196,7 +224,10 @@ fn lex(src: &str) -> Result<Vec<Tok>, String> {
             out.push(Tok::Word(c[start..i].iter().collect()));
         } else {
             let two: String = c[i..(i + 2).min(c.len())].iter().collect();
-            if matches!(two.as_str(), "==" | "!=" | "<=" | ">=" | "&&" | "||" | "<<" | ">>") {
+            if matches!(
+                two.as_str(),
+                "==" | "!=" | "<=" | ">=" | "&&" | "||" | "<<" | ">>"
+            ) {
                 out.push(Tok::Op(two));
                 i += 2;
             } else if "+-*/%&|^~!<>()".contains(ch) {
@@ -257,29 +288,39 @@ impl Parser<'_> {
     }
 
     fn unary(&mut self) -> Result<(Value, Option<Ty>), String> {
-        let Some(tok) = self.tokens.get(self.at).cloned() else { return Err("the expression ends too early".into()) };
+        let Some(tok) = self.tokens.get(self.at).cloned() else {
+            return Err("the expression ends too early".into());
+        };
         self.at += 1;
         match tok {
             Tok::Int(n) => Ok((Value::Int(n), None)),
             Tok::Float(f) => Ok((Value::Float(f), None)),
-            Tok::Name(n) => (self.scope.lookup)(&n).map(|v| (v, None)).ok_or_else(|| format!("no value named `%{n}` in this frame")),
+            Tok::Name(n) => (self.scope.lookup)(&n)
+                .map(|v| (v, None))
+                .ok_or_else(|| format!("no value named `%{n}` in this frame")),
             Tok::History(n) => {
                 let h = self.scope.history;
                 let idx = match n {
                     Some(n) => n.checked_sub(1),
                     None => h.len().checked_sub(1),
                 };
-                idx.and_then(|i| h.get(i)).cloned().map(|v| (v, None)).ok_or_else(|| "no such value in the history".to_owned())
+                idx.and_then(|i| h.get(i))
+                    .cloned()
+                    .map(|v| (v, None))
+                    .ok_or_else(|| "no such value in the history".to_owned())
             }
             Tok::Word(w) => Err(format!("unknown word `{w}` (values are written %name)")),
             Tok::Op(o) => match o.as_str() {
                 "-" => {
                     let (v, _) = self.unary()?;
-                    Ok((match v {
-                        Value::Int(n) => Value::Int(n.wrapping_neg()),
-                        Value::Float(f) => Value::Float(-f),
-                        _ => return Err("only numbers can be negated".into()),
-                    }, None))
+                    Ok((
+                        match v {
+                            Value::Int(n) => Value::Int(n.wrapping_neg()),
+                            Value::Float(f) => Value::Float(-f),
+                            _ => return Err("only numbers can be negated".into()),
+                        },
+                        None,
+                    ))
                 }
                 "!" => {
                     let (v, _) = self.unary()?;
@@ -300,14 +341,19 @@ impl Parser<'_> {
                     if let (Some(Tok::Word(w)), true) = (self.tokens.get(self.at).cloned(), true) {
                         if let Some(ty) = Ty::parse(&w) {
                             let mut j = self.at + 1;
-                            let pointer = matches!(self.tokens.get(j), Some(Tok::Op(o)) if o == "*");
+                            let pointer =
+                                matches!(self.tokens.get(j), Some(Tok::Op(o)) if o == "*");
                             if pointer {
                                 j += 1;
                             }
                             if matches!(self.tokens.get(j), Some(Tok::Op(o)) if o == ")") {
                                 self.at = j + 1;
                                 let (v, _) = self.unary()?;
-                                return Ok(if pointer { (v, Some(ty)) } else { (ty.cast(&v)?, None) });
+                                return Ok(if pointer {
+                                    (v, Some(ty))
+                                } else {
+                                    (ty.cast(&v)?, None)
+                                });
                             }
                         }
                     }

@@ -25,7 +25,12 @@ use crate::parser::{
 };
 
 const fn operand(name: &'static str, arity: Arity, constraint: Constraint) -> OperandSpec {
-    OperandSpec { name, arity, constraint, ty: TypeRule::Free }
+    OperandSpec {
+        name,
+        arity,
+        constraint,
+        ty: TypeRule::Free,
+    }
 }
 
 macro_rules! same_type {
@@ -109,8 +114,15 @@ float_test! {
 /// `%r = math.fpowi %a, %n : f32, i32`: a float to an integer power.
 static FPOWI: OpSpec = OpSpec {
     name: "math.fpowi",
-    operands: &[operand("base", Arity::One, Constraint::FloatLike), operand("power", Arity::One, Constraint::IntLike)],
-    results: &[ResultSpec { name: "result", ty: TypeRule::Same("base"), constraint: Constraint::Any }],
+    operands: &[
+        operand("base", Arity::One, Constraint::FloatLike),
+        operand("power", Arity::One, Constraint::IntLike),
+    ],
+    results: &[ResultSpec {
+        name: "result",
+        ty: TypeRule::Same("base"),
+        constraint: Constraint::Any,
+    }],
     format: "$base, $power attr-dict : type($base), type($power)",
     flags: OpFlags::PURE,
     hidden: &[],
@@ -118,17 +130,58 @@ static FPOWI: OpSpec = OpSpec {
 };
 
 static ALL: &[&OpSpec] = &[
-    &ABSF, &ACOS, &ACOSH, &ASIN, &ASINH, &ATAN, &ATANH, &CBRT, &CEIL, &COS, &COSH, &ERF, &ERFC, &EXP, &EXP2, &EXPM1, &FLOOR, &LOG, &LOG10, &LOG1P,
-    &LOG2, &ROUND, &ROUNDEVEN, &RSQRT, &SIN, &SINH, &SQRT, &TAN, &TANH, &TRUNC, &ATAN2, &COPYSIGN, &POWF, &FMA, &ABSI, &CTLZ, &CTTZ, &CTPOP, &IPOWI, &BSWAP,
-    &ISFINITE, &ISINF, &ISNAN, &ISNORMAL, &FPOWI,
+    &ABSF, &ACOS, &ACOSH, &ASIN, &ASINH, &ATAN, &ATANH, &CBRT, &CEIL, &COS, &COSH, &ERF, &ERFC,
+    &EXP, &EXP2, &EXPM1, &FLOOR, &LOG, &LOG10, &LOG1P, &LOG2, &ROUND, &ROUNDEVEN, &RSQRT, &SIN,
+    &SINH, &SQRT, &TAN, &TANH, &TRUNC, &ATAN2, &COPYSIGN, &POWF, &FMA, &ABSI, &CTLZ, &CTTZ, &CTPOP,
+    &IPOWI, &BSWAP, &ISFINITE, &ISINF, &ISNAN, &ISNORMAL, &FPOWI,
 ];
 
 const NAMES: &[&str] = &[
-    "math.absf", "math.acos", "math.acosh", "math.asin", "math.asinh", "math.atan", "math.atanh", "math.cbrt", "math.ceil", "math.cos", "math.cosh",
-    "math.erf", "math.erfc", "math.exp", "math.exp2", "math.expm1", "math.floor", "math.log", "math.log10", "math.log1p", "math.log2", "math.round",
-    "math.roundeven", "math.rsqrt", "math.sin", "math.sinh", "math.sqrt", "math.tan", "math.tanh", "math.trunc", "math.atan2", "math.copysign",
-    "math.powf", "math.fma", "math.absi", "math.ctlz", "math.cttz", "math.ctpop", "math.ipowi", "math.bswap", "math.isfinite", "math.isinf", "math.isnan",
-    "math.isnormal", "math.fpowi",
+    "math.absf",
+    "math.acos",
+    "math.acosh",
+    "math.asin",
+    "math.asinh",
+    "math.atan",
+    "math.atanh",
+    "math.cbrt",
+    "math.ceil",
+    "math.cos",
+    "math.cosh",
+    "math.erf",
+    "math.erfc",
+    "math.exp",
+    "math.exp2",
+    "math.expm1",
+    "math.floor",
+    "math.log",
+    "math.log10",
+    "math.log1p",
+    "math.log2",
+    "math.round",
+    "math.roundeven",
+    "math.rsqrt",
+    "math.sin",
+    "math.sinh",
+    "math.sqrt",
+    "math.tan",
+    "math.tanh",
+    "math.trunc",
+    "math.atan2",
+    "math.copysign",
+    "math.powf",
+    "math.fma",
+    "math.absi",
+    "math.ctlz",
+    "math.cttz",
+    "math.ctpop",
+    "math.ipowi",
+    "math.bswap",
+    "math.isfinite",
+    "math.isinf",
+    "math.isnan",
+    "math.isnormal",
+    "math.fpowi",
 ];
 
 fn find(name: &str) -> Option<&'static OpSpec> {
@@ -157,7 +210,11 @@ impl IrDialect for MathDialect {
         crate::vm::emu::convert(ctx, module, op, emit)
     }
 
-    fn vm_exec(&self, frame: &mut crate::vm::VmFrame<'_>, op: crate::parser::ir::ids::OpId) -> Result<Option<crate::vm::Flow>, String> {
+    fn vm_exec(
+        &self,
+        frame: &mut crate::vm::VmFrame<'_>,
+        op: crate::parser::ir::ids::OpId,
+    ) -> Result<Option<crate::vm::Flow>, String> {
         vm::exec(frame, op)
     }
 
@@ -214,7 +271,11 @@ impl IrCstParser for MathDialect {
 }
 
 impl crate::parser::convert::dialect::IrConverter for MathDialect {
-    fn convert_op(&self, cx: &mut crate::parser::convert::dialect::OpConv<'_, '_>, name: &str) -> crate::parser::convert::dialect::ConvertResult {
+    fn convert_op(
+        &self,
+        cx: &mut crate::parser::convert::dialect::OpConv<'_, '_>,
+        name: &str,
+    ) -> crate::parser::convert::dialect::ConvertResult {
         use crate::parser::convert::dialect::ConvertResult;
         match find(name) {
             Some(spec) => {

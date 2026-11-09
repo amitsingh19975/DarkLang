@@ -49,7 +49,11 @@ pub(crate) const OPS: &[&str] = &[
 mod vm;
 
 impl IrDialect for AggregateDialect {
-    fn vm_exec(&self, frame: &mut crate::vm::VmFrame<'_>, op: crate::parser::ir::ids::OpId) -> Result<Option<crate::vm::Flow>, String> {
+    fn vm_exec(
+        &self,
+        frame: &mut crate::vm::VmFrame<'_>,
+        op: crate::parser::ir::ids::OpId,
+    ) -> Result<Option<crate::vm::Flow>, String> {
         vm::exec(frame, op)
     }
 
@@ -78,7 +82,11 @@ impl IrDialect for AggregateDialect {
     }
 
     fn match_rules(&self) -> &'static [MatchRule] {
-        &[MatchRule::Prefix("struct."), MatchRule::Prefix("union."), MatchRule::Prefix("layout.")]
+        &[
+            MatchRule::Prefix("struct."),
+            MatchRule::Prefix("union."),
+            MatchRule::Prefix("layout."),
+        ]
     }
 
     fn valid_ops(&self) -> &'static [&'static str] {

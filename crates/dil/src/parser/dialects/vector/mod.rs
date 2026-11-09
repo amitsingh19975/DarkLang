@@ -21,15 +21,34 @@ use crate::parser::{
     },
 };
 
-const fn operand(name: &'static str, arity: Arity, constraint: Constraint, ty: TypeRule) -> OperandSpec {
-    OperandSpec { name, arity, constraint, ty }
+const fn operand(
+    name: &'static str,
+    arity: Arity,
+    constraint: Constraint,
+    ty: TypeRule,
+) -> OperandSpec {
+    OperandSpec {
+        name,
+        arity,
+        constraint,
+        ty,
+    }
 }
 
 /// `%v = vector.splat %x : vector<4xf32>`
 static SPLAT: OpSpec = OpSpec {
     name: "vector.splat",
-    operands: &[operand("input", Arity::One, Constraint::Any, TypeRule::Element("result"))],
-    results: &[ResultSpec { name: "result", ty: TypeRule::Free, constraint: Constraint::Vector }],
+    operands: &[operand(
+        "input",
+        Arity::One,
+        Constraint::Any,
+        TypeRule::Element("result"),
+    )],
+    results: &[ResultSpec {
+        name: "result",
+        ty: TypeRule::Free,
+        constraint: Constraint::Vector,
+    }],
     format: "$input attr-dict : type($result)",
     flags: OpFlags::PURE,
     hidden: &[],
@@ -39,8 +58,17 @@ static SPLAT: OpSpec = OpSpec {
 /// `%v = vector.broadcast %x : f32 to vector<4xf32>`
 static BROADCAST: OpSpec = OpSpec {
     name: "vector.broadcast",
-    operands: &[operand("source", Arity::One, Constraint::Any, TypeRule::Free)],
-    results: &[ResultSpec { name: "result", ty: TypeRule::Free, constraint: Constraint::Vector }],
+    operands: &[operand(
+        "source",
+        Arity::One,
+        Constraint::Any,
+        TypeRule::Free,
+    )],
+    results: &[ResultSpec {
+        name: "result",
+        ty: TypeRule::Free,
+        constraint: Constraint::Vector,
+    }],
     format: "$source attr-dict : type($source) to type($result)",
     flags: OpFlags::PURE,
     hidden: &[],
@@ -50,8 +78,17 @@ static BROADCAST: OpSpec = OpSpec {
 /// `%r = vector.fma %a, %b, %c : vector<4xf32>`
 static FMA: OpSpec = OpSpec {
     name: "vector.fma",
-    operands: &[operand("operands", Arity::Exactly(3), Constraint::FloatLike, TypeRule::Free)],
-    results: &[ResultSpec { name: "result", ty: TypeRule::Same("operands"), constraint: Constraint::Any }],
+    operands: &[operand(
+        "operands",
+        Arity::Exactly(3),
+        Constraint::FloatLike,
+        TypeRule::Free,
+    )],
+    results: &[ResultSpec {
+        name: "result",
+        ty: TypeRule::Same("operands"),
+        constraint: Constraint::Any,
+    }],
     format: "$operands attr-dict : type($operands)",
     flags: OpFlags::PURE,
     hidden: &[],
@@ -65,7 +102,11 @@ static EXTRACTELEMENT: OpSpec = OpSpec {
         operand("vector", Arity::One, Constraint::Vector, TypeRule::Free),
         operand("position", Arity::One, Constraint::Index, TypeRule::Index),
     ],
-    results: &[ResultSpec { name: "result", ty: TypeRule::Element("vector"), constraint: Constraint::Any }],
+    results: &[ResultSpec {
+        name: "result",
+        ty: TypeRule::Element("vector"),
+        constraint: Constraint::Any,
+    }],
     format: "$vector[$position] attr-dict : type($vector)",
     flags: OpFlags::PURE,
     hidden: &[],
@@ -76,11 +117,20 @@ static EXTRACTELEMENT: OpSpec = OpSpec {
 static INSERTELEMENT: OpSpec = OpSpec {
     name: "vector.insertelement",
     operands: &[
-        operand("source", Arity::One, Constraint::Any, TypeRule::Element("dest")),
+        operand(
+            "source",
+            Arity::One,
+            Constraint::Any,
+            TypeRule::Element("dest"),
+        ),
         operand("dest", Arity::One, Constraint::Vector, TypeRule::Free),
         operand("position", Arity::One, Constraint::Index, TypeRule::Index),
     ],
-    results: &[ResultSpec { name: "result", ty: TypeRule::Same("dest"), constraint: Constraint::Any }],
+    results: &[ResultSpec {
+        name: "result",
+        ty: TypeRule::Same("dest"),
+        constraint: Constraint::Any,
+    }],
     format: "$source, $dest[$position] attr-dict : type($dest)",
     flags: OpFlags::PURE,
     hidden: &[],
@@ -112,7 +162,10 @@ const NAMES: &[&str] = &[
     "vector.contract",
 ];
 
-pub(crate) const REDUCTIONS: &[&str] = &["add", "mul", "minui", "minsi", "maxui", "maxsi", "and", "or", "xor", "minnumf", "maxnumf", "minimumf", "maximumf"];
+pub(crate) const REDUCTIONS: &[&str] = &[
+    "add", "mul", "minui", "minsi", "maxui", "maxsi", "and", "or", "xor", "minnumf", "maxnumf",
+    "minimumf", "maximumf",
+];
 
 fn find(name: &str) -> Option<&'static OpSpec> {
     ALL.iter().copied().find(|s| s.name == name)
@@ -155,7 +208,11 @@ impl IrDialect for VectorDialect {
         mlir::convert(ctx, module, op, emit)
     }
 
-    fn vm_exec(&self, frame: &mut crate::vm::VmFrame<'_>, op: crate::parser::ir::ids::OpId) -> Result<Option<crate::vm::Flow>, String> {
+    fn vm_exec(
+        &self,
+        frame: &mut crate::vm::VmFrame<'_>,
+        op: crate::parser::ir::ids::OpId,
+    ) -> Result<Option<crate::vm::Flow>, String> {
         vm::exec(frame, op)
     }
 
@@ -219,7 +276,9 @@ impl IrDialect for VectorDialect {
         crate::parser::declarative::dump_item(writer, ctx, module, item, find)
             .or_else(|| reduction::dump(writer, ctx, module, item))
             .or_else(|| match item {
-                crate::parser::ir::dumper::DumpItem::Operation(op) => more::dump(writer, ctx, module, op),
+                crate::parser::ir::dumper::DumpItem::Operation(op) => {
+                    more::dump(writer, ctx, module, op)
+                }
                 _ => None,
             })
     }
@@ -241,7 +300,11 @@ impl IrCstParser for VectorDialect {
 }
 
 impl crate::parser::convert::dialect::IrConverter for VectorDialect {
-    fn convert_op(&self, cx: &mut crate::parser::convert::dialect::OpConv<'_, '_>, name: &str) -> crate::parser::convert::dialect::ConvertResult {
+    fn convert_op(
+        &self,
+        cx: &mut crate::parser::convert::dialect::OpConv<'_, '_>,
+        name: &str,
+    ) -> crate::parser::convert::dialect::ConvertResult {
         use crate::parser::convert::dialect::ConvertResult;
         if name == "vector.reduction" {
             reduction::convert(cx);

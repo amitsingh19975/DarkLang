@@ -47,7 +47,11 @@ impl IrConverter for CfDialect {
                 if let Some(cond) = cx.find(NodeKind::ValueUse) {
                     cx.operand(cond, Some(i1));
                 }
-                if let Some(&token) = cx.tokens().iter().find(|&&t| cx.token_text(t).starts_with('"')) {
+                if let Some(&token) = cx
+                    .tokens()
+                    .iter()
+                    .find(|&&t| cx.token_text(t).starts_with('"'))
+                {
                     let text = cx.token_text(token);
                     let message = text.trim_matches('"').to_owned();
                     let attr = cx.str_attr(&message);

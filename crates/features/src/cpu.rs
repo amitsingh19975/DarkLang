@@ -233,8 +233,9 @@ impl CpuArch {
     pub const fn cache_line_bytes(self) -> usize {
         use CpuArch::*;
         match self {
-            X86_64 | X86_32 | AArch64 | AArch64Be | AArch32 | AArch32Be | Arm64_32 | RiscV64 | RiscV32 | LoongArch64 | LoongArch32 | Mips64 | Sparc64
-            | Wasm32 | Wasm64 | Lanai | Hexagon | Ve | Spirv32 | Spirv64 | Unknown => 64,
+            X86_64 | X86_32 | AArch64 | AArch64Be | AArch32 | AArch32Be | Arm64_32 | RiscV64
+            | RiscV32 | LoongArch64 | LoongArch32 | Mips64 | Sparc64 | Wasm32 | Wasm64 | Lanai
+            | Hexagon | Ve | Spirv32 | Spirv64 | Unknown => 64,
             Mips32 | Ppc32 | Sparc32 | XCore => 32,
             Ppc64 => 128,
             SystemZ => 256,

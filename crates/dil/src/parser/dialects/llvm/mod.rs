@@ -50,8 +50,15 @@ impl LlvmTypes {
                 }
             }
         };
-        let dialect = ctx.registry.read().lookup("llvm.struct", ParseContext::OpBody);
-        ctx.intern_type(Type::Dialect { kind: module.intern_string("llvm.struct"), dialect, payload: DialectPayload::from_u32s(index as u32, 0) })
+        let dialect = ctx
+            .registry
+            .read()
+            .lookup("llvm.struct", ParseContext::OpBody);
+        ctx.intern_type(Type::Dialect {
+            kind: module.intern_string("llvm.struct"),
+            dialect,
+            payload: DialectPayload::from_u32s(index as u32, 0),
+        })
     }
 
     /// `!llvm.array<len x elem>`.
@@ -66,8 +73,15 @@ impl LlvmTypes {
                 }
             }
         };
-        let dialect = ctx.registry.read().lookup("llvm.array", ParseContext::OpBody);
-        ctx.intern_type(Type::Dialect { kind: module.intern_string("llvm.array"), dialect, payload: DialectPayload::from_u32s(index as u32, 0) })
+        let dialect = ctx
+            .registry
+            .read()
+            .lookup("llvm.array", ParseContext::OpBody);
+        ctx.intern_type(Type::Dialect {
+            kind: module.intern_string("llvm.array"),
+            dialect,
+            payload: DialectPayload::from_u32s(index as u32, 0),
+        })
     }
 
     /// The element type and length of the array type whose payload holds `index`.
@@ -78,7 +92,11 @@ impl LlvmTypes {
     /// `!llvm.ptr`.
     pub fn ptr(ctx: &Context, module: &Module) -> TypeId {
         let dialect = ctx.registry.read().lookup("llvm.ptr", ParseContext::OpBody);
-        ctx.intern_type(Type::Dialect { kind: module.intern_string("llvm.ptr"), dialect, payload: DialectPayload::INVALID })
+        ctx.intern_type(Type::Dialect {
+            kind: module.intern_string("llvm.ptr"),
+            dialect,
+            payload: DialectPayload::INVALID,
+        })
     }
 
     /// The fields of the struct type whose payload holds `index`.
@@ -102,7 +120,9 @@ fn quoted(text: &str) -> String {
         match c {
             '"' => out.push_str("\\\""),
             '\\' => out.push_str("\\\\"),
-            c if (c as u32) < 0x20 || c as u32 == 0x7f => out.push_str(&format!("\\{:02X}", c as u32)),
+            c if (c as u32) < 0x20 || c as u32 == 0x7f => {
+                out.push_str(&format!("\\{:02X}", c as u32))
+            }
             c => out.push(c),
         }
     }
@@ -110,7 +130,12 @@ fn quoted(text: &str) -> String {
     out
 }
 
-fn inline_asm(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) -> Option<std::fmt::Result> {
+fn inline_asm(
+    w: &mut Writer<'_>,
+    ctx: &Context,
+    module: &Module,
+    op: &Op,
+) -> Option<std::fmt::Result> {
     let string = |key: &str| match attr(ctx, module, op, key)? {
         AttrValue::Str(s, _) => Some(module.get_string(*s)),
         _ => None,
@@ -145,7 +170,12 @@ fn inline_asm(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) -> Op
     })())
 }
 
-fn extractvalue(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) -> Option<std::fmt::Result> {
+fn extractvalue(
+    w: &mut Writer<'_>,
+    ctx: &Context,
+    module: &Module,
+    op: &Op,
+) -> Option<std::fmt::Result> {
     let position = match attr(ctx, module, op, "position")? {
         AttrValue::Int(id, _) => module.get_int(*id)?,
         _ => return None,
@@ -166,7 +196,12 @@ fn int_attr(ctx: &Context, module: &Module, op: &Op, key: &str) -> Option<i128> 
     }
 }
 
-fn ty_of(w: &mut Writer<'_>, ctx: &Context, module: &Module, v: crate::parser::ir::ids::ValueId) -> std::fmt::Result {
+fn ty_of(
+    w: &mut Writer<'_>,
+    ctx: &Context,
+    module: &Module,
+    v: crate::parser::ir::ids::ValueId,
+) -> std::fmt::Result {
     w.write_type(ctx, module, module.value(v).ty)
 }
 
@@ -179,83 +214,94 @@ fn alignment(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) -> std
 }
 
 /// The memory and aggregate ops, in MLIR's custom syntax.
-fn memory(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op, name: &str) -> Option<std::fmt::Result> {
+fn memory(
+    w: &mut Writer<'_>,
+    ctx: &Context,
+    module: &Module,
+    op: &Op,
+    name: &str,
+) -> Option<std::fmt::Result> {
     let result = op.results.first().map(|(r, _)| *r);
     let operand = |i: usize| op.operands.get(i).map(|u| u.value);
-    Some((|| {
-        match name {
-            "llvm.mlir.undef" | "llvm.mlir.zero" => {
-                write!(w, "{name} : ")?;
-                ty_of(w, ctx, module, result.ok_or(std::fmt::Error)?)
-            }
-            "llvm.insertvalue" => {
-                let (container, value) = (operand(0).ok_or(std::fmt::Error)?, operand(1).ok_or(std::fmt::Error)?);
-                w.write_str("llvm.insertvalue ")?;
-                w.write_uses(module, &op.operands[1..2])?;
-                w.write_str(", ")?;
-                w.write_uses(module, &op.operands[0..1])?;
-                write!(w, "[{}] : ", int_attr(ctx, module, op, "position").ok_or(std::fmt::Error)?)?;
-                let _ = value;
-                ty_of(w, ctx, module, container)
-            }
-            "llvm.load" => {
-                w.write_str("llvm.load ")?;
-                w.write_uses(module, &op.operands)?;
-                alignment(w, ctx, module, op)?;
-                w.write_str(" : ")?;
-                ty_of(w, ctx, module, operand(0).ok_or(std::fmt::Error)?)?;
-                w.write_str(" -> ")?;
-                ty_of(w, ctx, module, result.ok_or(std::fmt::Error)?)
-            }
-            "llvm.store" => {
-                let value = operand(0).ok_or(std::fmt::Error)?;
-                w.write_str("llvm.store ")?;
-                w.write_uses(module, &op.operands)?;
-                alignment(w, ctx, module, op)?;
-                w.write_str(" : ")?;
-                ty_of(w, ctx, module, value)?;
-                w.write_str(", ")?;
-                ty_of(w, ctx, module, operand(1).ok_or(std::fmt::Error)?)
-            }
-            "llvm.getelementptr" => {
-                w.write_str("llvm.getelementptr ")?;
-                w.write_uses(module, &op.operands[..1])?;
-                match int_attr(ctx, module, op, "constant_index") {
-                    Some(n) => write!(w, "[{n}] : (")?,
-                    None => {
-                        w.write_str("[")?;
-                        w.write_uses(module, &op.operands[1..2])?;
-                        w.write_str("] : (")?;
-                    }
-                }
-                ty_of(w, ctx, module, operand(0).ok_or(std::fmt::Error)?)?;
-                if let (None, Some(index)) = (int_attr(ctx, module, op, "constant_index"), operand(1)) {
-                    w.write_str(", ")?;
-                    ty_of(w, ctx, module, index)?;
-                }
-                w.write_str(") -> !llvm.ptr, ")?;
-                match attr(ctx, module, op, "elem") {
-                    Some(AttrValue::Type(t, _)) => w.write_type(ctx, module, *t),
-                    _ => Err(std::fmt::Error),
-                }
-            }
-            "llvm.ptrtoint" | "llvm.inttoptr" => {
-                write!(w, "{name} ")?;
-                w.write_uses(module, &op.operands)?;
-                w.write_str(" : ")?;
-                ty_of(w, ctx, module, operand(0).ok_or(std::fmt::Error)?)?;
-                w.write_str(" to ")?;
-                ty_of(w, ctx, module, result.ok_or(std::fmt::Error)?)
-            }
-            "llvm.alloca" => {
-                w.write_str("llvm.alloca ")?;
-                w.write_uses(module, &op.operands)?;
-                w.write_str(" x i8 : (")?;
-                ty_of(w, ctx, module, operand(0).ok_or(std::fmt::Error)?)?;
-                w.write_str(") -> !llvm.ptr")
-            }
-            _ => Err(std::fmt::Error),
+    Some((|| match name {
+        "llvm.mlir.undef" | "llvm.mlir.zero" => {
+            write!(w, "{name} : ")?;
+            ty_of(w, ctx, module, result.ok_or(std::fmt::Error)?)
         }
+        "llvm.insertvalue" => {
+            let (container, value) = (
+                operand(0).ok_or(std::fmt::Error)?,
+                operand(1).ok_or(std::fmt::Error)?,
+            );
+            w.write_str("llvm.insertvalue ")?;
+            w.write_uses(module, &op.operands[1..2])?;
+            w.write_str(", ")?;
+            w.write_uses(module, &op.operands[0..1])?;
+            write!(
+                w,
+                "[{}] : ",
+                int_attr(ctx, module, op, "position").ok_or(std::fmt::Error)?
+            )?;
+            let _ = value;
+            ty_of(w, ctx, module, container)
+        }
+        "llvm.load" => {
+            w.write_str("llvm.load ")?;
+            w.write_uses(module, &op.operands)?;
+            alignment(w, ctx, module, op)?;
+            w.write_str(" : ")?;
+            ty_of(w, ctx, module, operand(0).ok_or(std::fmt::Error)?)?;
+            w.write_str(" -> ")?;
+            ty_of(w, ctx, module, result.ok_or(std::fmt::Error)?)
+        }
+        "llvm.store" => {
+            let value = operand(0).ok_or(std::fmt::Error)?;
+            w.write_str("llvm.store ")?;
+            w.write_uses(module, &op.operands)?;
+            alignment(w, ctx, module, op)?;
+            w.write_str(" : ")?;
+            ty_of(w, ctx, module, value)?;
+            w.write_str(", ")?;
+            ty_of(w, ctx, module, operand(1).ok_or(std::fmt::Error)?)
+        }
+        "llvm.getelementptr" => {
+            w.write_str("llvm.getelementptr ")?;
+            w.write_uses(module, &op.operands[..1])?;
+            match int_attr(ctx, module, op, "constant_index") {
+                Some(n) => write!(w, "[{n}] : (")?,
+                None => {
+                    w.write_str("[")?;
+                    w.write_uses(module, &op.operands[1..2])?;
+                    w.write_str("] : (")?;
+                }
+            }
+            ty_of(w, ctx, module, operand(0).ok_or(std::fmt::Error)?)?;
+            if let (None, Some(index)) = (int_attr(ctx, module, op, "constant_index"), operand(1)) {
+                w.write_str(", ")?;
+                ty_of(w, ctx, module, index)?;
+            }
+            w.write_str(") -> !llvm.ptr, ")?;
+            match attr(ctx, module, op, "elem") {
+                Some(AttrValue::Type(t, _)) => w.write_type(ctx, module, *t),
+                _ => Err(std::fmt::Error),
+            }
+        }
+        "llvm.ptrtoint" | "llvm.inttoptr" => {
+            write!(w, "{name} ")?;
+            w.write_uses(module, &op.operands)?;
+            w.write_str(" : ")?;
+            ty_of(w, ctx, module, operand(0).ok_or(std::fmt::Error)?)?;
+            w.write_str(" to ")?;
+            ty_of(w, ctx, module, result.ok_or(std::fmt::Error)?)
+        }
+        "llvm.alloca" => {
+            w.write_str("llvm.alloca ")?;
+            w.write_uses(module, &op.operands)?;
+            w.write_str(" x i8 : (")?;
+            ty_of(w, ctx, module, operand(0).ok_or(std::fmt::Error)?)?;
+            w.write_str(") -> !llvm.ptr")
+        }
+        _ => Err(std::fmt::Error),
     })())
 }
 
@@ -289,7 +335,11 @@ impl IrDialect for LlvmDialect {
 
     /// `llvm.intr.assume %c`: a fact LLVM may use (it is undefined behaviour when it is false). The VM takes it as given and does nothing.
     /// `llvm.unreachable`: the end of a block that cannot be reached (after a call that does not return); the VM stops if it is.
-    fn vm_exec(&self, frame: &mut crate::vm::VmFrame<'_>, _op: crate::parser::ir::ids::OpId) -> Result<Option<crate::vm::Flow>, String> {
+    fn vm_exec(
+        &self,
+        frame: &mut crate::vm::VmFrame<'_>,
+        _op: crate::parser::ir::ids::OpId,
+    ) -> Result<Option<crate::vm::Flow>, String> {
         match frame.op_name() {
             "llvm.intr.assume" => Ok(Some(crate::vm::Flow::Next)),
             "llvm.unreachable" => Err("reached an unreachable".into()),
@@ -314,8 +364,14 @@ impl IrDialect for LlvmDialect {
         attrs: &mut crate::parser::ir::mlir::MlirAttrs,
     ) -> Result<(), String> {
         if module.get_string(module.op(op).name) == "llvm.intr.assume" {
-            attrs.set("operandSegmentSizes", crate::parser::ir::mlir::MlirAttr::DenseI32(vec![1, 0]));
-            attrs.set("op_bundle_sizes", crate::parser::ir::mlir::MlirAttr::DenseI32(vec![]));
+            attrs.set(
+                "operandSegmentSizes",
+                crate::parser::ir::mlir::MlirAttr::DenseI32(vec![1, 0]),
+            );
+            attrs.set(
+                "op_bundle_sizes",
+                crate::parser::ir::mlir::MlirAttr::DenseI32(vec![]),
+            );
         }
         Ok(())
     }
@@ -328,17 +384,32 @@ impl IrDialect for LlvmDialect {
         self.valid_ops()
     }
 
-    fn dump(&self, w: &mut Writer<'_>, ctx: &Context, module: &Module, item: DumpItem<'_>) -> Option<std::fmt::Result> {
+    fn dump(
+        &self,
+        w: &mut Writer<'_>,
+        ctx: &Context,
+        module: &Module,
+        item: DumpItem<'_>,
+    ) -> Option<std::fmt::Result> {
         match item {
             DumpItem::Operation(op) => match module.get_string(op.name) {
                 "llvm.inline_asm" => inline_asm(w, ctx, module, op),
                 "llvm.extractvalue" => extractvalue(w, ctx, module, op),
-                name @ ("llvm.insertvalue" | "llvm.mlir.undef" | "llvm.mlir.zero" | "llvm.load" | "llvm.store" | "llvm.getelementptr" | "llvm.ptrtoint" | "llvm.inttoptr" | "llvm.alloca") => memory(w, ctx, module, op, name),
+                name @ ("llvm.insertvalue" | "llvm.mlir.undef" | "llvm.mlir.zero" | "llvm.load"
+                | "llvm.store" | "llvm.getelementptr" | "llvm.ptrtoint"
+                | "llvm.inttoptr" | "llvm.alloca") => memory(w, ctx, module, op, name),
                 _ => None,
             },
-            DumpItem::Type { kind: "llvm.ptr", .. } => Some(w.write_str("!llvm.ptr")),
-            DumpItem::Type { kind: "llvm.struct", payload } => {
-                let fields = ctx.extension::<LlvmTypes>().fields(payload.to_u32s().0 as usize)?;
+            DumpItem::Type {
+                kind: "llvm.ptr", ..
+            } => Some(w.write_str("!llvm.ptr")),
+            DumpItem::Type {
+                kind: "llvm.struct",
+                payload,
+            } => {
+                let fields = ctx
+                    .extension::<LlvmTypes>()
+                    .fields(payload.to_u32s().0 as usize)?;
                 Some((|| {
                     w.write_str("!llvm.struct<(")?;
                     for (i, f) in fields.iter().enumerate() {
@@ -357,13 +428,26 @@ impl IrDialect for LlvmDialect {
 
 /// An integer attribute, for the ops a lowering makes.
 #[allow(dead_code)]
-pub(crate) fn make_int(rw: &crate::parser::rewrite::Rewriter<'_, '_>, n: i128) -> crate::parser::ir::ids::AttrId {
+pub(crate) fn make_int(
+    rw: &crate::parser::rewrite::Rewriter<'_, '_>,
+    n: i128,
+) -> crate::parser::ir::ids::AttrId {
     let id = rw.module().intern_int(n);
-    rw.ctx().intern_attr(AttrValue::Int(id, crate::parser::ir::loc::TokenSpanIndex::INVALID))
+    rw.ctx().intern_attr(AttrValue::Int(
+        id,
+        crate::parser::ir::loc::TokenSpanIndex::INVALID,
+    ))
 }
 
 /// The attribute `from` of `op`, interned again, to put on the op that replaces it.
 #[allow(dead_code)]
-pub(crate) fn copy_attr(rw: &crate::parser::rewrite::Rewriter<'_, '_>, op: crate::parser::ir::ids::OpId, from: &str) -> Option<crate::parser::ir::ids::AttrId> {
-    rw.m().attr(op, from).cloned().map(|a| rw.ctx().intern_attr(a))
+pub(crate) fn copy_attr(
+    rw: &crate::parser::rewrite::Rewriter<'_, '_>,
+    op: crate::parser::ir::ids::OpId,
+    from: &str,
+) -> Option<crate::parser::ir::ids::AttrId> {
+    rw.m()
+        .attr(op, from)
+        .cloned()
+        .map(|a| rw.ctx().intern_attr(a))
 }

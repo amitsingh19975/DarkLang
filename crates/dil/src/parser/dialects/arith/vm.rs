@@ -4,23 +4,38 @@
 use rug::{Float, Integer, ops::DivRounding};
 
 use crate::{
-    parser::ir::{attr::AttrValue, ids::{OpId, TypeId}, types::FloatKind},
+    parser::ir::{
+        attr::AttrValue,
+        ids::{OpId, TypeId},
+        types::FloatKind,
+    },
     vm::{
         Flow, Value, VmFrame,
         lane::{Lane, elementwise},
         memory::{lanes, make_vector},
+        num::{
+            self, float_kind, float_value, from_integer, is_big, mask, precision, round, sext,
+            signed, to_big, unsigned, zext,
+        },
         simd::{self, Simd},
-        num::{self, float_kind, float_value, from_integer, is_big, mask, precision, round, sext, signed, to_big, unsigned, zext},
     },
 };
 
-const INT_PREDICATES: [&str; 10] = ["eq", "ne", "slt", "sle", "sgt", "sge", "ult", "ule", "ugt", "uge"];
-const FLOAT_PREDICATES: [&str; 16] = ["false", "oeq", "ogt", "oge", "olt", "ole", "one", "ord", "ueq", "ugt", "uge", "ult", "ule", "une", "uno", "true"];
+const INT_PREDICATES: [&str; 10] = [
+    "eq", "ne", "slt", "sle", "sgt", "sge", "ult", "ule", "ugt", "uge",
+];
+const FLOAT_PREDICATES: [&str; 16] = [
+    "false", "oeq", "ogt", "oge", "olt", "ole", "one", "ord", "ueq", "ugt", "uge", "ult", "ule",
+    "une", "uno", "true",
+];
 
 fn predicate(frame: &VmFrame<'_>, op: OpId, names: &[&str]) -> Result<String, String> {
     match frame.attr(op, "predicate") {
         Some(AttrValue::Id(..) | AttrValue::Str(..)) => frame.attr_name(op, "predicate"),
-        _ => frame.attr_int(op, "predicate").and_then(|i| names.get(i as usize)).map(|s| s.to_string()),
+        _ => frame
+            .attr_int(op, "predicate")
+            .and_then(|i| names.get(i as usize))
+            .map(|s| s.to_string()),
     }
     .ok_or_else(|| "a comparison with no predicate".to_owned())
 }
@@ -32,7 +47,10 @@ pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, St
         return finish(frame, op, value);
     }
     // the ops with two results: `(low, high)` of a product, `(sum, overflow)` of a sum
-    if matches!(name, "arith.addui_extended" | "arith.mulsi_extended" | "arith.mului_extended") {
+    if matches!(
+        name,
+        "arith.addui_extended" | "arith.mulsi_extended" | "arith.mului_extended"
+    ) {
         for which in 0..2 {
             let kernel = |a: &Lane| -> Result<Option<Value>, String> {
                 let bits = frame.int_bits(a.ty(0))?;
@@ -44,13 +62,19 @@ pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, St
                 };
                 Ok(Some(match (name, which) {
                     (_, 0) => from_integer(exact, bits),
-                    ("arith.addui_extended", _) => Value::Int((exact.significant_bits() > bits) as i64),
+                    ("arith.addui_extended", _) => {
+                        Value::Int((exact.significant_bits() > bits) as i64)
+                    }
                     _ => from_integer(exact >> bits, bits),
                 }))
             };
             let Some(value) = elementwise(frame, op, &|lane| {
                 // the second result of a sum is a boolean, of the shape of the operands
-                let mut lane = Lane { operands: lane.operands.clone(), types: lane.types.clone(), result: lane.result };
+                let mut lane = Lane {
+                    operands: lane.operands.clone(),
+                    types: lane.types.clone(),
+                    result: lane.result,
+                };
                 if which == 1 && name == "arith.addui_extended" {
                     lane.result = lane.types[0];
                 }
@@ -64,11 +88,16 @@ pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, St
         return Ok(Some(Flow::Next));
     }
     let operands = frame.operands(op)?;
-    let types: Vec<TypeId> = (0..operands.len()).map(|i| frame.operand_type(op, i)).collect::<Result<_, _>>()?;
+    let types: Vec<TypeId> = (0..operands.len())
+        .map(|i| frame.operand_type(op, i))
+        .collect::<Result<_, _>>()?;
     let _result = frame.result_type(op, 0)?;
     // two registers of a shape that has one: a single vector instruction
     if operands.len() == 2 {
-        if let (Some(a), Some(b)) = (register(frame, types[0], &operands[0]), register(frame, types[1], &operands[1])) {
+        if let (Some(a), Some(b)) = (
+            register(frame, types[0], &operands[0]),
+            register(frame, types[1], &operands[1]),
+        ) {
             if let Some(r) = Simd::binary(name, &a, &b) {
                 return finish(frame, op, Value::Simd(r));
             }
@@ -83,26 +112,47 @@ pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, St
 
 /// An arithmetic op by name on scalars of type `ty` (`op` is the op being interpreted, only for its attributes): what an atomic update and a
 /// vector reduction fold with.
-pub(crate) fn apply(frame: &VmFrame<'_>, op: OpId, name: &str, ty: TypeId, operands: Vec<Value>) -> Result<Value, String> {
-    let lane = Lane { types: vec![ty; operands.len()], operands, result: ty };
+pub(crate) fn apply(
+    frame: &VmFrame<'_>,
+    op: OpId,
+    name: &str,
+    ty: TypeId,
+    operands: Vec<Value>,
+) -> Result<Value, String> {
+    let lane = Lane {
+        types: vec![ty; operands.len()],
+        operands,
+        result: ty,
+    };
     scalar(frame, op, name, &lane)?.ok_or_else(|| format!("`{name}` is not interpreted"))
 }
 
 /// The value of op `name` on one lane, or `None` for an op this dialect does not interpret.
 fn scalar(frame: &VmFrame<'_>, op: OpId, name: &str, a: &Lane) -> Result<Option<Value>, String> {
     let value = match name {
-        "arith.addi" | "arith.subi" | "arith.muli" | "arith.divsi" | "arith.divui" | "arith.ceildivsi" | "arith.floordivsi" | "arith.ceildivui" | "arith.remsi" | "arith.remui" | "arith.andi" | "arith.ori" | "arith.xori" | "arith.shli" | "arith.shrsi"
-        | "arith.shrui" | "arith.maxsi" | "arith.minsi" | "arith.maxui" | "arith.minui" => {
+        "arith.addi" | "arith.subi" | "arith.muli" | "arith.divsi" | "arith.divui"
+        | "arith.ceildivsi" | "arith.floordivsi" | "arith.ceildivui" | "arith.remsi"
+        | "arith.remui" | "arith.andi" | "arith.ori" | "arith.xori" | "arith.shli"
+        | "arith.shrsi" | "arith.shrui" | "arith.maxsi" | "arith.minsi" | "arith.maxui"
+        | "arith.minui" => {
             let bits = frame.int_bits(a.result)?;
             let (a, b) = (a.v(0)?, a.v(1)?);
-            if bits <= 64 { narrow(name, bits, a.int()?, b.int()?)? } else { wide(name, bits, &a, &b)? }
+            if bits <= 64 {
+                narrow(name, bits, a.int()?, b.int()?)?
+            } else {
+                wide(name, bits, &a, &b)?
+            }
         }
         "arith.cmpi" => {
             let bits = frame.int_bits(a.ty(0))?;
             let (a, b) = (a.v(0)?, a.v(1)?);
             let p = predicate(frame, op, &INT_PREDICATES)?;
-            let signed_order = || -> Result<std::cmp::Ordering, String> { Ok(signed(&a, bits)?.cmp(&signed(&b, bits)?)) };
-            let unsigned_order = || -> Result<std::cmp::Ordering, String> { Ok(unsigned(&a, bits)?.cmp(&unsigned(&b, bits)?)) };
+            let signed_order = || -> Result<std::cmp::Ordering, String> {
+                Ok(signed(&a, bits)?.cmp(&signed(&b, bits)?))
+            };
+            let unsigned_order = || -> Result<std::cmp::Ordering, String> {
+                Ok(unsigned(&a, bits)?.cmp(&unsigned(&b, bits)?))
+            };
             use std::cmp::Ordering::*;
             Value::Int(match p.as_str() {
                 "eq" => unsigned_order()? == Equal,
@@ -119,17 +169,27 @@ fn scalar(frame: &VmFrame<'_>, op: OpId, name: &str, a: &Lane) -> Result<Option<
             } as i64)
         }
         "arith.select" => {
-            if a.v(0)?.int()? & 1 != 0 { a.v(1)? } else { a.v(2)? }
+            if a.v(0)?.int()? & 1 != 0 {
+                a.v(1)?
+            } else {
+                a.v(2)?
+            }
         }
-        "arith.extsi" | "arith.extui" | "arith.trunci" | "arith.index_cast" | "arith.index_castui" => {
+        "arith.extsi" | "arith.extui" | "arith.trunci" | "arith.index_cast"
+        | "arith.index_castui" => {
             let from = frame.int_bits(a.ty(0))?;
             let to = frame.int_bits(a.result)?;
             let v = a.v(0)?;
-            let n = if matches!(name, "arith.extui" | "arith.index_castui") { unsigned(&v, from)? } else { signed(&v, from)? };
+            let n = if matches!(name, "arith.extui" | "arith.index_castui") {
+                unsigned(&v, from)?
+            } else {
+                signed(&v, from)?
+            };
             from_integer(n, to)
         }
         "arith.bitcast" => bitcast(frame, a)?,
-        "arith.addf" | "arith.subf" | "arith.mulf" | "arith.divf" | "arith.remf" | "arith.maximumf" | "arith.minimumf" | "arith.maxnumf" | "arith.minnumf" => {
+        "arith.addf" | "arith.subf" | "arith.mulf" | "arith.divf" | "arith.remf"
+        | "arith.maximumf" | "arith.minimumf" | "arith.maxnumf" | "arith.minnumf" => {
             let kind = float_kind(frame.ctx, a.result).ok_or("expected a float type")?;
             float_binary(name, kind, &a.v(0)?, &a.v(1)?)?
         }
@@ -143,7 +203,10 @@ fn scalar(frame: &VmFrame<'_>, op: OpId, name: &str, a: &Lane) -> Result<Option<
         "arith.cmpf" => {
             let kind = float_kind(frame.ctx, a.ty(0)).ok_or("expected a float type")?;
             let p = predicate(frame, op, &FLOAT_PREDICATES)?;
-            let (a, b) = (to_big(&a.v(0)?, widest(kind))?, to_big(&a.v(1)?, widest(kind))?);
+            let (a, b) = (
+                to_big(&a.v(0)?, widest(kind))?,
+                to_big(&a.v(1)?, widest(kind))?,
+            );
             let unordered = a.is_nan() || b.is_nan();
             let order = a.partial_cmp(&b);
             use std::cmp::Ordering::*;
@@ -154,10 +217,19 @@ fn scalar(frame: &VmFrame<'_>, op: OpId, name: &str, a: &Lane) -> Result<Option<
                 "uno" => (true, Box::new(|| true)),
                 "oeq" | "ueq" => (p.starts_with('u'), Box::new(move || order == Some(Equal))),
                 "ogt" | "ugt" => (p.starts_with('u'), Box::new(move || order == Some(Greater))),
-                "oge" | "uge" => (p.starts_with('u'), Box::new(move || matches!(order, Some(Greater | Equal)))),
+                "oge" | "uge" => (
+                    p.starts_with('u'),
+                    Box::new(move || matches!(order, Some(Greater | Equal))),
+                ),
                 "olt" | "ult" => (p.starts_with('u'), Box::new(move || order == Some(Less))),
-                "ole" | "ule" => (p.starts_with('u'), Box::new(move || matches!(order, Some(Less | Equal)))),
-                "one" | "une" => (p.starts_with('u'), Box::new(move || matches!(order, Some(Less | Greater)))),
+                "ole" | "ule" => (
+                    p.starts_with('u'),
+                    Box::new(move || matches!(order, Some(Less | Equal))),
+                ),
+                "one" | "une" => (
+                    p.starts_with('u'),
+                    Box::new(move || matches!(order, Some(Less | Greater))),
+                ),
                 other => return Err(format!("the predicate `{other}`")),
             };
             Value::Int(match p.as_str() {
@@ -177,14 +249,22 @@ fn scalar(frame: &VmFrame<'_>, op: OpId, name: &str, a: &Lane) -> Result<Option<
             let from = frame.int_bits(a.ty(0))?;
             let to = float_kind(frame.ctx, a.result).ok_or("expected a float type")?;
             let v = a.v(0)?;
-            let n = if name == "arith.sitofp" { signed(&v, from)? } else { unsigned(&v, from)? };
+            let n = if name == "arith.sitofp" {
+                signed(&v, from)?
+            } else {
+                unsigned(&v, from)?
+            };
             float_value(to, Float::with_val(precision(to)?, n))?
         }
         "arith.fptosi" | "arith.fptoui" => {
             let from = float_kind(frame.ctx, a.ty(0)).ok_or("expected a float type")?;
             let bits = frame.int_bits(a.result)?;
             let n = num::to_integer(&a.v(0)?, from)?;
-            let in_range = if name == "arith.fptosi" { n >= -(Integer::from(1) << (bits - 1)) && n < (Integer::from(1) << (bits - 1)) } else { n >= 0 && n < (Integer::from(1) << bits) };
+            let in_range = if name == "arith.fptosi" {
+                n >= -(Integer::from(1) << (bits - 1)) && n < (Integer::from(1) << (bits - 1))
+            } else {
+                n >= 0 && n < (Integer::from(1) << bits)
+            };
             if !in_range {
                 return Err("a float out of range converted to an integer".into());
             }
@@ -223,20 +303,33 @@ fn constant(frame: &VmFrame<'_>, op: OpId) -> Result<Value, String> {
         };
     }
     let bits = frame.int_bits(ty)?;
-    let n = frame.attr_integer(op, "value").ok_or("a constant that is not an integer (vectors and tensors are not interpreted)")?;
+    let n = frame
+        .attr_integer(op, "value")
+        .ok_or("a constant that is not an integer (vectors and tensors are not interpreted)")?;
     if !num::fits(&n, bits) {
         return Err(format!("the constant {n} does not fit in {bits} bits"));
     }
     Ok(from_integer(n, bits))
 }
 
-fn real(frame: &VmFrame<'_>, kind: FloatKind, id: dark_lang_common::value_store::RealId) -> Result<Value, String> {
+fn real(
+    frame: &VmFrame<'_>,
+    kind: FloatKind,
+    id: dark_lang_common::value_store::RealId,
+) -> Result<Value, String> {
     let r = frame.module.real(id).ok_or("a number that is not there")?;
     num::literal(kind, &r.mantissa, &r.exponent, r.is_decimal)
 }
 
-fn literal_int(frame: &VmFrame<'_>, kind: FloatKind, id: dark_lang_common::value_store::IntId) -> Result<Value, String> {
-    let n = frame.module.integer(id).ok_or("a number that is not there")?;
+fn literal_int(
+    frame: &VmFrame<'_>,
+    kind: FloatKind,
+    id: dark_lang_common::value_store::IntId,
+) -> Result<Value, String> {
+    let n = frame
+        .module
+        .integer(id)
+        .ok_or("a number that is not there")?;
     num::literal(kind, n, &Integer::from(0), true)
 }
 
@@ -307,7 +400,11 @@ fn wide(name: &str, bits: u32, a: &Value, b: &Value) -> Result<Value, String> {
             if ub == 0 {
                 return Err(zero());
             }
-            if name == "arith.divui" { ua / ub } else { ua % ub }
+            if name == "arith.divui" {
+                ua / ub
+            } else {
+                ua % ub
+            }
         }
         "arith.divsi" | "arith.remsi" | "arith.ceildivsi" | "arith.floordivsi" => {
             if sb == 0 {
@@ -334,7 +431,10 @@ fn wide(name: &str, bits: u32, a: &Value, b: &Value) -> Result<Value, String> {
         "arith.ori" => ua | ub,
         "arith.xori" => ua ^ ub,
         "arith.shli" | "arith.shrui" | "arith.shrsi" => {
-            let n = ub.to_u32().filter(|n| *n < bits).ok_or_else(|| format!("a shift of an integer of {bits} bits by {ub}"))?;
+            let n = ub
+                .to_u32()
+                .filter(|n| *n < bits)
+                .ok_or_else(|| format!("a shift of an integer of {bits} bits by {ub}"))?;
             match name {
                 "arith.shli" => ua << n,
                 "arith.shrui" => ua >> n,
@@ -359,8 +459,20 @@ fn float_binary(name: &str, kind: FloatKind, a: &Value, b: &Value) -> Result<Val
             "arith.divf" => x / y,
             "arith.remf" => x % y,
             // `maximum`/`minimum` propagate NaN; `maxnum`/`minnum` return the number
-            "arith.maximumf" => if x.is_nan() || y.is_nan() { f64::NAN } else { x.max(y) },
-            "arith.minimumf" => if x.is_nan() || y.is_nan() { f64::NAN } else { x.min(y) },
+            "arith.maximumf" => {
+                if x.is_nan() || y.is_nan() {
+                    f64::NAN
+                } else {
+                    x.max(y)
+                }
+            }
+            "arith.minimumf" => {
+                if x.is_nan() || y.is_nan() {
+                    f64::NAN
+                } else {
+                    x.min(y)
+                }
+            }
             "arith.maxnumf" => x.max(y),
             _ => x.min(y),
         };
@@ -374,8 +486,20 @@ fn float_binary(name: &str, kind: FloatKind, a: &Value, b: &Value) -> Result<Val
         "arith.mulf" => Float::with_val(p, &x * &y),
         "arith.divf" => Float::with_val(p, &x / &y),
         "arith.remf" => Float::with_val(p, &x % &y),
-        "arith.maximumf" | "arith.maxnumf" => if x.is_nan() || y.is_nan() { Float::with_val(p, f64::NAN) } else { Float::with_val(p, x.max(&y)) },
-        _ => if x.is_nan() || y.is_nan() { Float::with_val(p, f64::NAN) } else { Float::with_val(p, x.min(&y)) },
+        "arith.maximumf" | "arith.maxnumf" => {
+            if x.is_nan() || y.is_nan() {
+                Float::with_val(p, f64::NAN)
+            } else {
+                Float::with_val(p, x.max(&y))
+            }
+        }
+        _ => {
+            if x.is_nan() || y.is_nan() {
+                Float::with_val(p, f64::NAN)
+            } else {
+                Float::with_val(p, x.min(&y))
+            }
+        }
     };
     float_value(kind, r)
 }
@@ -398,9 +522,19 @@ fn bitcast(frame: &VmFrame<'_>, a: &Lane) -> Result<Value, String> {
 }
 
 /// A `dense<...>` vector constant: every lane from the packed data, or one value splatted.
-fn dense_constant(frame: &VmFrame<'_>, op: OpId, n: usize, element: TypeId) -> Result<Value, String> {
-    use crate::parser::ir::{attr::DenseData, dense::{unpack_float, unpack_int}};
-    let Some(AttrValue::Dense { data, .. }) = frame.attr(op, "value") else { return Err("a vector constant that is not dense".into()) };
+fn dense_constant(
+    frame: &VmFrame<'_>,
+    op: OpId,
+    n: usize,
+    element: TypeId,
+) -> Result<Value, String> {
+    use crate::parser::ir::{
+        attr::DenseData,
+        dense::{unpack_float, unpack_int},
+    };
+    let Some(AttrValue::Dense { data, .. }) = frame.attr(op, "value") else {
+        return Err("a vector constant that is not dense".into());
+    };
     let one = |attr: &AttrValue| -> Result<Value, String> {
         if let Some(kind) = float_kind(frame.ctx, element) {
             match attr {
@@ -412,8 +546,15 @@ fn dense_constant(frame: &VmFrame<'_>, op: OpId, n: usize, element: TypeId) -> R
             let bits = frame.int_bits(element)?;
             match attr {
                 AttrValue::Int(id, _) => {
-                    let n = frame.module.integer(*id).ok_or("a number that is not there")?;
-                    if !num::fits(n, bits) { Err(format!("the constant {n} does not fit in {bits} bits")) } else { Ok(from_integer(n.clone(), bits)) }
+                    let n = frame
+                        .module
+                        .integer(*id)
+                        .ok_or("a number that is not there")?;
+                    if !num::fits(n, bits) {
+                        Err(format!("the constant {n} does not fit in {bits} bits"))
+                    } else {
+                        Ok(from_integer(n.clone(), bits))
+                    }
                 }
                 AttrValue::Bool(b, _) => Ok(Value::Int(*b as i64)),
                 _ => Err("an integer lane that is not a number".into()),

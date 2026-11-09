@@ -152,7 +152,11 @@ pub trait ScfOps {
     fn scf_yield(&mut self, values: &[Value]);
 
     /// `scf.execute_region -> types { … }`: `body` runs once, and may branch among blocks of its own.
-    fn execute_region<R: IntoValues>(&mut self, result_types: &[Ty], body: impl FnOnce(&mut Builder) -> R) -> Values;
+    fn execute_region<R: IntoValues>(
+        &mut self,
+        result_types: &[Ty],
+        body: impl FnOnce(&mut Builder) -> R,
+    ) -> Values;
 
     /// `scf.index_switch %selector -> types case 2 { … } … default { … }`: the body of the case that is the selector
     /// runs, else `default`. Each returns the values the op gives.
@@ -168,7 +172,13 @@ pub trait ScfOps {
     fn forall(&mut self, upper_bounds: &[Value], body: impl FnOnce(&mut Builder, &Values));
 
     /// `scf.parallel (%i, …) = (lbs) to (ubs) step (steps) { … }`, with nothing to combine.
-    fn parallel(&mut self, lower: &[Value], upper: &[Value], step: &[Value], body: impl FnOnce(&mut Builder, &Values));
+    fn parallel(
+        &mut self,
+        lower: &[Value],
+        upper: &[Value],
+        step: &[Value],
+        body: impl FnOnce(&mut Builder, &Values),
+    );
 }
 
 impl ScfOps for Builder {
@@ -297,7 +307,11 @@ impl ScfOps for Builder {
     }
 
     #[track_caller]
-    fn execute_region<R: IntoValues>(&mut self, result_types: &[Ty], body: impl FnOnce(&mut Builder) -> R) -> Values {
+    fn execute_region<R: IntoValues>(
+        &mut self,
+        result_types: &[Ty],
+        body: impl FnOnce(&mut Builder) -> R,
+    ) -> Values {
         let at = Location::caller();
         let types = result_types.to_vec();
         let mut op = OpBuilder::start(self, "scf.execute_region", at).results(result_types);
@@ -319,7 +333,12 @@ impl ScfOps for Builder {
         default: impl FnOnce(&mut Builder) -> R,
     ) -> Values {
         let at = Location::caller();
-        let poison = || result_types.iter().map(|_| Value::POISON).collect::<Values>();
+        let poison = || {
+            result_types
+                .iter()
+                .map(|_| Value::POISON)
+                .collect::<Values>()
+        };
         if selector.is_poison() {
             return poison();
         }
@@ -365,18 +384,31 @@ impl ScfOps for Builder {
     }
 
     #[track_caller]
-    fn parallel(&mut self, lower: &[Value], upper: &[Value], step: &[Value], body: impl FnOnce(&mut Builder, &Values)) {
+    fn parallel(
+        &mut self,
+        lower: &[Value],
+        upper: &[Value],
+        step: &[Value],
+        body: impl FnOnce(&mut Builder, &Values),
+    ) {
         let at = Location::caller();
         if lower.iter().chain(upper).chain(step).any(|v| v.is_poison()) {
             return;
         }
         if lower.len() != upper.len() || lower.len() != step.len() {
-            self.fail(Some("scf.parallel"), "one lower bound, upper bound and step for each induction variable".to_owned(), at);
+            self.fail(
+                Some("scf.parallel"),
+                "one lower bound, upper bound and step for each induction variable".to_owned(),
+                at,
+            );
             return;
         }
         let index = self.index();
         let entry: Vec<_> = lower.iter().map(|_| (None, index)).collect();
-        let mut op = OpBuilder::start(self, "scf.parallel", at).operands(lower).operands(upper).operands(step);
+        let mut op = OpBuilder::start(self, "scf.parallel", at)
+            .operands(lower)
+            .operands(upper)
+            .operands(step);
         op.with_region(RegionKind::SsaCfg, &entry, |b, args| {
             body(b, &args.iter().copied().collect::<Values>());
             if !b.is_terminated() {

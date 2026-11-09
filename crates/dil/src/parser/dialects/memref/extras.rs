@@ -15,7 +15,9 @@
 
 use std::fmt;
 
-use dark_lang_diagnostics::errors::diganostic_error::{OperandTypeMismatch, TypeMismatch, UnexpectedOperandCount};
+use dark_lang_diagnostics::errors::diganostic_error::{
+    OperandTypeMismatch, TypeMismatch, UnexpectedOperandCount,
+};
 
 use crate::{
     lexer::tokens::IrTokenKind::*,
@@ -34,8 +36,14 @@ use crate::{
     },
 };
 
-pub(super) const OPS: &[&str] =
-    &["memref.dma_start", "memref.dma_wait", "memref.generic_atomic_rmw", "memref.atomic_yield", "memref.extract_strided_metadata", "memref.extract_aligned_pointer_as_index"];
+pub(super) const OPS: &[&str] = &[
+    "memref.dma_start",
+    "memref.dma_wait",
+    "memref.generic_atomic_rmw",
+    "memref.atomic_yield",
+    "memref.extract_strided_metadata",
+    "memref.extract_aligned_pointer_as_index",
+];
 
 pub(super) fn parse(p: &mut Parser, name: &str) -> Option<CstParserResult> {
     match name {
@@ -113,21 +121,38 @@ fn dma_start(cx: &mut OpConv<'_, '_>) {
     let tys = cx.colon_types();
     let [src_ty, dst_ty, tag_ty] = tys[..] else {
         let at = cx.at();
-        cx.error(at, UnexpectedOperandCount::diag("memref.dma_start types", "3 (source, destination and tag)", tys.len()));
+        cx.error(
+            at,
+            UnexpectedOperandCount::diag(
+                "memref.dma_start types",
+                "3 (source, destination and tag)",
+                tys.len(),
+            ),
+        );
         return;
     };
-    let (Some(src), Some(dst), Some(tag)) =
-        (shaped(cx.ctx(), src_ty, Kind::Memref), shaped(cx.ctx(), dst_ty, Kind::Memref), shaped(cx.ctx(), tag_ty, Kind::Memref))
-    else {
+    let (Some(src), Some(dst), Some(tag)) = (
+        shaped(cx.ctx(), src_ty, Kind::Memref),
+        shaped(cx.ctx(), dst_ty, Kind::Memref),
+        shaped(cx.ctx(), tag_ty, Kind::Memref),
+    ) else {
         let (at, found) = (cx.at(), cx.type_string(src_ty));
-        cx.error(at, OperandTypeMismatch::diag("the operands", "memref.dma_start", "memref types", &found));
+        cx.error(
+            at,
+            OperandTypeMismatch::diag("the operands", "memref.dma_start", "memref types", &found),
+        );
         return;
     };
     let index = cx.intern_type(Type::Index);
     let uses = op_uses(cx);
     let lists = cx.find_all(NodeKind::OperandList);
-    let list_uses = |cx: &OpConv, k: usize| lists.get(k).map(|l| uses_of(cx, *l)).unwrap_or_default();
-    let (Some(&s), Some(&d), Some(&n), Some(&t)) = (uses.first(), uses.get(1), uses.get(2), uses.get(3)) else { return };
+    let list_uses =
+        |cx: &OpConv, k: usize| lists.get(k).map(|l| uses_of(cx, *l)).unwrap_or_default();
+    let (Some(&s), Some(&d), Some(&n), Some(&t)) =
+        (uses.first(), uses.get(1), uses.get(2), uses.get(3))
+    else {
+        return;
+    };
     cx.operand(s, Some(src_ty));
     for u in list_uses(cx, 0) {
         cx.operand(u, Some(index));
@@ -145,19 +170,36 @@ fn dma_start(cx: &mut OpConv<'_, '_>) {
         let got = list_uses(cx, k).len();
         if got != rank {
             let at = cx.at();
-            cx.error(at, UnexpectedOperandCount::diag("memref.dma_start indices", &format!("{rank} (one per dimension)"), got));
+            cx.error(
+                at,
+                UnexpectedOperandCount::diag(
+                    "memref.dma_start indices",
+                    &format!("{rank} (one per dimension)"),
+                    got,
+                ),
+            );
         }
     }
     if src.elem != dst.elem {
         let (at, to) = (cx.at(), cx.type_string(dst_ty));
-        cx.error(at, TypeMismatch::diag("the destination", "memref.dma_start", &to, "memory of the source's element type"));
+        cx.error(
+            at,
+            TypeMismatch::diag(
+                "the destination",
+                "memref.dma_start",
+                &to,
+                "memory of the source's element type",
+            ),
+        );
     }
     cx.results(&[]);
 }
 
 /// `memref.dma_wait %tag[k…], %n : T`
 fn dma_wait(cx: &mut OpConv<'_, '_>) {
-    let Some((ty, s)) = colon_shaped(cx, "memref.dma_wait", Kind::Memref) else { return };
+    let Some((ty, s)) = colon_shaped(cx, "memref.dma_wait", Kind::Memref) else {
+        return;
+    };
     let index = cx.intern_type(Type::Index);
     let uses = op_uses(cx);
     if let (Some(&t), Some(&n)) = (uses.first(), uses.get(1)) {
@@ -169,7 +211,9 @@ fn dma_wait(cx: &mut OpConv<'_, '_>) {
 }
 
 fn generic_atomic_rmw(cx: &mut OpConv<'_, '_>) {
-    let Some((ty, s)) = colon_shaped(cx, "memref.generic_atomic_rmw", Kind::Memref) else { return };
+    let Some((ty, s)) = colon_shaped(cx, "memref.generic_atomic_rmw", Kind::Memref) else {
+        return;
+    };
     if let Some(&m) = op_uses(cx).first() {
         cx.operand(m, Some(ty));
     }
@@ -182,12 +226,18 @@ fn generic_atomic_rmw(cx: &mut OpConv<'_, '_>) {
 
 /// The base buffer (a rank 0 memref of the element), the offset, and a size and a stride for each dimension.
 fn strided_metadata(cx: &mut OpConv<'_, '_>, name: &str) {
-    let Some((ty, s)) = colon_shaped(cx, name, Kind::Memref) else { return };
+    let Some((ty, s)) = colon_shaped(cx, name, Kind::Memref) else {
+        return;
+    };
     if let Some(&m) = op_uses(cx).first() {
         cx.operand(m, Some(ty));
     }
     let index = cx.intern_type(Type::Index);
-    let base = cx.intern_type(Type::Memref { elem: s.elem, dims: Default::default(), attrs: AttrId::INVALID });
+    let base = cx.intern_type(Type::Memref {
+        elem: s.elem,
+        dims: Default::default(),
+        attrs: AttrId::INVALID,
+    });
     let mut results = vec![base, index];
     results.extend(std::iter::repeat(index).take(2 * s.rank()));
     cx.results(&results);
@@ -200,24 +250,50 @@ pub(super) fn check(cx: &mut CheckCx<'_>, ops: &[OpId]) {
         if m.get_string(m.op(op).name) != "memref.atomic_yield" {
             continue;
         }
-        let Some(block) = m.blocks.get(m.op(op).parent) else { continue };
-        let Some(owner) = m.regions.get(block.parent).map(|r| r.parent).and_then(|o| m.ops.get(o)) else { continue };
+        let Some(block) = m.blocks.get(m.op(op).parent) else {
+            continue;
+        };
+        let Some(owner) = m
+            .regions
+            .get(block.parent)
+            .map(|r| r.parent)
+            .and_then(|o| m.ops.get(o))
+        else {
+            continue;
+        };
         if m.get_string(owner.name) != "memref.generic_atomic_rmw" {
             continue;
         }
         let want: Vec<TypeId> = owner.results.iter().map(|(v, _)| m.value(*v).ty).collect();
-        let got: Vec<TypeId> = m.op(op).operands.iter().map(|u| m.value(u.value).ty).collect();
+        let got: Vec<TypeId> = m
+            .op(op)
+            .operands
+            .iter()
+            .map(|u| m.value(u.value).ty)
+            .collect();
         if want != got {
             let (found, expected) = (
-                got.first().map_or("nothing".to_owned(), |t| cx.type_string(*t)),
-                want.first().map_or("nothing".to_owned(), |t| cx.type_string(*t)),
+                got.first()
+                    .map_or("nothing".to_owned(), |t| cx.type_string(*t)),
+                want.first()
+                    .map_or("nothing".to_owned(), |t| cx.type_string(*t)),
             );
-            cx.error_at_op(op, dark_lang_diagnostics::errors::diganostic_error::YieldTypeMismatch::diag(0, &found, &expected));
+            cx.error_at_op(
+                op,
+                dark_lang_diagnostics::errors::diganostic_error::YieldTypeMismatch::diag(
+                    0, &found, &expected,
+                ),
+            );
         }
     }
 }
 
-pub(super) fn dump(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) -> Option<fmt::Result> {
+pub(super) fn dump(
+    w: &mut Writer<'_>,
+    ctx: &Context,
+    module: &Module,
+    op: &Op,
+) -> Option<fmt::Result> {
     let name = module.get_string(op.name);
     let ty_of = |i: usize| module.value(op.operands[i].value).ty;
     let rank_of = |i: usize| match ctx.get_type(ty_of(i).base()) {
@@ -273,7 +349,13 @@ pub(super) fn dump(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) 
             w.write_str("] : ")?;
             w.write_type(ctx, module, ty_of(0))?;
             w.write_str(" ")?;
-            w.write_region_body(ctx, module, *op.regions.first().ok_or(fmt::Error)?, true, None)
+            w.write_region_body(
+                ctx,
+                module,
+                *op.regions.first().ok_or(fmt::Error)?,
+                true,
+                None,
+            )
         }
         "memref.atomic_yield" => {
             w.write_str("memref.atomic_yield ")?;

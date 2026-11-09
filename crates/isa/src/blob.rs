@@ -544,4 +544,3 @@ mod tests {
         assert!(isa.reg_classes[rc].name.starts_with("GPR"));
     }
 }
-

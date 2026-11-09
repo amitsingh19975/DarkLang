@@ -12,18 +12,18 @@
 //! * **Tiering plugs in** through [`Vm::set_call_hook`]: it sees every call of an IR function and says which entry to use. A native entry
 //!   (patched into the runtime by a JIT) is called directly.
 
-pub mod boxed;
 pub mod backtrace;
-pub mod heap;
-pub mod track;
+pub mod boxed;
 pub(crate) mod code;
-pub mod osr;
 pub mod debug;
 pub mod emu;
 pub mod ffi;
+pub mod heap;
 pub mod lane;
 pub mod library;
 pub mod memory;
+pub mod osr;
+pub mod track;
 
 use std::cell::Cell;
 use std::sync::{Arc, RwLock};
@@ -97,7 +97,9 @@ impl PartialEq for Value {
             (Value::BigFloat(a), Value::BigFloat(b)) => a == b,
             (Value::Struct(a), Value::Struct(b)) => a == b,
             // a vector is its lanes, however they are held
-            (a @ (Value::Vector(_) | Value::Simd(_)), b @ (Value::Vector(_) | Value::Simd(_))) => a.lanes() == b.lanes(),
+            (a @ (Value::Vector(_) | Value::Simd(_)), b @ (Value::Vector(_) | Value::Simd(_))) => {
+                a.lanes() == b.lanes()
+            }
             _ => false,
         }
     }
@@ -117,7 +119,9 @@ impl Value {
         match self {
             Value::Int(n) => Ok(*n),
             Value::Wide(_) => Err("expected an integer of up to 64 bits, got a wider one".into()),
-            Value::Struct(_) | Value::Vector(_) | Value::Simd(_) => Err("expected an integer, got an aggregate or a vector".into()),
+            Value::Struct(_) | Value::Vector(_) | Value::Simd(_) => {
+                Err("expected an integer, got an aggregate or a vector".into())
+            }
             _ => Err("expected an integer, got a float".into()),
         }
     }
@@ -126,7 +130,9 @@ impl Value {
         match self {
             Value::Float(f) => Ok(*f),
             Value::BigFloat(_) => Err("expected a float of up to 64 bits, got a wider one".into()),
-            Value::Struct(_) | Value::Vector(_) | Value::Simd(_) => Err("expected a float, got an aggregate or a vector".into()),
+            Value::Struct(_) | Value::Vector(_) | Value::Simd(_) => {
+                Err("expected a float, got an aggregate or a vector".into())
+            }
             _ => Err("expected a float, got an integer".into()),
         }
     }
@@ -136,7 +142,9 @@ impl Value {
         match self {
             Value::Int(n) => Ok(rug::Integer::from(*n)),
             Value::Wide(w) => Ok((**w).clone()),
-            Value::Struct(_) | Value::Vector(_) | Value::Simd(_) => Err("expected an integer, got an aggregate or a vector".into()),
+            Value::Struct(_) | Value::Vector(_) | Value::Simd(_) => {
+                Err("expected an integer, got an aggregate or a vector".into())
+            }
             _ => Err("expected an integer, got a float".into()),
         }
     }
@@ -210,8 +218,14 @@ impl<'a> VmFrame<'a> {
             .results
             .get(i)
             .ok_or_else(|| format!("result {i} is missing"))?;
-        let at = result.index().checked_sub(self.value_base).ok_or("a result outside its function")? as usize;
-        *self.regs.get_mut(at).ok_or("a result outside its function")? = value;
+        let at = result
+            .index()
+            .checked_sub(self.value_base)
+            .ok_or("a result outside its function")? as usize;
+        *self
+            .regs
+            .get_mut(at)
+            .ok_or("a result outside its function")? = value;
         Ok(())
     }
 
@@ -250,20 +264,40 @@ impl<'a> VmFrame<'a> {
     }
 
     /// The type of result `i` of `op`.
-    pub fn result_type(&self, op: OpId, i: usize) -> Result<crate::parser::ir::ids::TypeId, String> {
-        let (result, _) = *self.module.op(op).results.get(i).ok_or_else(|| format!("result {i} is missing"))?;
+    pub fn result_type(
+        &self,
+        op: OpId,
+        i: usize,
+    ) -> Result<crate::parser::ir::ids::TypeId, String> {
+        let (result, _) = *self
+            .module
+            .op(op)
+            .results
+            .get(i)
+            .ok_or_else(|| format!("result {i} is missing"))?;
         Ok(self.module.value(result).ty)
     }
 
     /// The type of operand `i` of `op`.
-    pub fn operand_type(&self, op: OpId, i: usize) -> Result<crate::parser::ir::ids::TypeId, String> {
-        let used = self.module.op(op).operands.get(i).ok_or_else(|| format!("operand {i} is missing"))?;
+    pub fn operand_type(
+        &self,
+        op: OpId,
+        i: usize,
+    ) -> Result<crate::parser::ir::ids::TypeId, String> {
+        let used = self
+            .module
+            .op(op)
+            .operands
+            .get(i)
+            .ok_or_else(|| format!("operand {i} is missing"))?;
         Ok(self.module.value(used.value).ty)
     }
 
     /// The width of an integer type (`index` is the target's pointer width).
     pub fn int_bits(&self, ty: crate::parser::ir::ids::TypeId) -> Result<u32, String> {
-        num::int_bits(self.ctx, ty, self.module.target.pointer_width()).ok_or_else(|| "expected an integer type (vectors and tensors are not interpreted)".to_owned())
+        num::int_bits(self.ctx, ty, self.module.target.pointer_width()).ok_or_else(|| {
+            "expected an integer type (vectors and tensors are not interpreted)".to_owned()
+        })
     }
 
     /// An integer attribute of any size the IR keeps (a typed one too).
@@ -272,7 +306,9 @@ impl<'a> VmFrame<'a> {
             match attr {
                 AttrValue::Int(id, _) => frame.module.integer(*id).cloned(),
                 AttrValue::Bool(b, _) => Some(rug::Integer::from(*b as i32)),
-                AttrValue::Typed { value, .. } => frame.ctx.get_attr(*value).and_then(|v| of(frame, v)),
+                AttrValue::Typed { value, .. } => {
+                    frame.ctx.get_attr(*value).and_then(|v| of(frame, v))
+                }
                 _ => None,
             }
         }
@@ -366,11 +402,21 @@ fn named_conventions() -> &'static [(&'static str, libffi::middle::FfiAbi)] {
     use libffi::raw as r;
     #[cfg(all(target_arch = "x86_64", unix))]
     {
-        &[("sysv", r::ffi_abi_FFI_UNIX64), ("unix64", r::ffi_abi_FFI_UNIX64), ("win64", r::ffi_abi_FFI_WIN64), ("gnuw64", r::ffi_abi_FFI_GNUW64)]
+        &[
+            ("sysv", r::ffi_abi_FFI_UNIX64),
+            ("unix64", r::ffi_abi_FFI_UNIX64),
+            ("win64", r::ffi_abi_FFI_WIN64),
+            ("gnuw64", r::ffi_abi_FFI_GNUW64),
+        ]
     }
     #[cfg(all(target_arch = "x86_64", windows))]
     {
-        &[("win64", r::ffi_abi_FFI_WIN64), ("gnuw64", r::ffi_abi_FFI_GNUW64), ("sysv", r::ffi_abi_FFI_UNIX64), ("unix64", r::ffi_abi_FFI_UNIX64)]
+        &[
+            ("win64", r::ffi_abi_FFI_WIN64),
+            ("gnuw64", r::ffi_abi_FFI_GNUW64),
+            ("sysv", r::ffi_abi_FFI_UNIX64),
+            ("unix64", r::ffi_abi_FFI_UNIX64),
+        ]
     }
     #[cfg(all(target_arch = "x86", unix))]
     {
@@ -397,13 +443,21 @@ fn named_conventions() -> &'static [(&'static str, libffi::middle::FfiAbi)] {
     }
     #[cfg(target_arch = "aarch64")]
     {
-        &[("sysv", r::ffi_abi_FFI_SYSV), ("aapcs64", r::ffi_abi_FFI_SYSV)]
+        &[
+            ("sysv", r::ffi_abi_FFI_SYSV),
+            ("aapcs64", r::ffi_abi_FFI_SYSV),
+        ]
     }
     #[cfg(target_arch = "arm")]
     {
         &[("sysv", r::ffi_abi_FFI_SYSV), ("vfp", r::ffi_abi_FFI_VFP)]
     }
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64", target_arch = "arm")))]
+    #[cfg(not(any(
+        target_arch = "x86_64",
+        target_arch = "x86",
+        target_arch = "aarch64",
+        target_arch = "arm"
+    )))]
     {
         &[]
     }
@@ -452,9 +506,16 @@ struct CData {
 
 /// The entry of a C function pointer made by [`Vm::c_pointer`]: C calls it with C arguments, on any thread; the function runs in the VM and the result
 /// goes back in C's way.
-unsafe extern "C" fn c_entry(_cif: &libffi::low::ffi_cif, result: &mut u64, args: *const *const std::ffi::c_void, data: &CData) {
+unsafe extern "C" fn c_entry(
+    _cif: &libffi::low::ffi_cif,
+    result: &mut u64,
+    args: *const *const std::ffi::c_void,
+    data: &CData,
+) {
     use ffi::Kind;
-    let Some(inner) = data.vm.upgrade() else { return };
+    let Some(inner) = data.vm.upgrade() else {
+        return;
+    };
     let vm = Vm { inner };
     let mut values = Vec::with_capacity(data.sig.params.len());
     for (i, kind) in data.sig.params.iter().enumerate() {
@@ -483,7 +544,9 @@ unsafe extern "C" fn c_entry(_cif: &libffi::low::ffi_cif, result: &mut u64, args
         Ok(value) => unsafe {
             match data.sig.ret {
                 Kind::Void => {}
-                Kind::F32 => *(result as *mut u64 as *mut f32) = value.float().unwrap_or(0.0) as f32,
+                Kind::F32 => {
+                    *(result as *mut u64 as *mut f32) = value.float().unwrap_or(0.0) as f32
+                }
                 Kind::F64 => *(result as *mut u64 as *mut f64) = value.float().unwrap_or(0.0),
                 _ => *result = value.int().unwrap_or(0) as u64,
             }
@@ -523,14 +586,30 @@ struct StubData {
     sig: Signature,
 }
 
-unsafe extern "C" fn stub_entry(_cif: &libffi::low::ffi_cif, _result: &mut (), args: *const *const std::ffi::c_void, data: &StubData) {
+unsafe extern "C" fn stub_entry(
+    _cif: &libffi::low::ffi_cif,
+    _result: &mut (),
+    args: *const *const std::ffi::c_void,
+    data: &StubData,
+) {
     // SAFETY: libffi calls this with the two pointer arguments of `void(RawValue*, RawValue*)`
-    let (slots, ret) = unsafe { (*(*args as *const *mut boxed::RawValue), *(*args.add(1) as *const *mut boxed::RawValue)) };
+    let (slots, ret) = unsafe {
+        (
+            *(*args as *const *mut boxed::RawValue),
+            *(*args.add(1) as *const *mut boxed::RawValue),
+        )
+    };
     let outcome = (|| {
         let inner = data.vm.upgrade().ok_or("the VM is gone")?;
         let vm = Vm { inner };
         // SAFETY: the caller of a boxed entry passes one slot per parameter
-        let values: Vec<Value> = data.sig.params.iter().enumerate().map(|(i, k)| unsafe { boxed::from_raw(*k, *slots.add(i)) }).collect();
+        let values: Vec<Value> = data
+            .sig
+            .params
+            .iter()
+            .enumerate()
+            .map(|(i, k)| unsafe { boxed::from_raw(*k, *slots.add(i)) })
+            .collect();
         let value = vm.run_entry(&data.name, &values)?;
         // SAFETY: `ret` is the slot for the result (for a wide integer its `lo` points at room for it)
         unsafe { boxed::write_ret(data.sig.ret, &value, ret) }
@@ -538,7 +617,9 @@ unsafe extern "C" fn stub_entry(_cif: &libffi::low::ffi_cif, _result: &mut (), a
     if let Err(e) = outcome {
         // the entry cannot return an error: it is kept for the VM call that native code returns to, and the result is zero
         raise(format!("{}: {e}", data.name));
-        if !matches!(data.sig.ret, ffi::Kind::Int { bits, .. } if bits > 128) && !matches!(data.sig.ret, ffi::Kind::Memref { .. }) {
+        if !matches!(data.sig.ret, ffi::Kind::Int { bits, .. } if bits > 128)
+            && !matches!(data.sig.ret, ffi::Kind::Memref { .. })
+        {
             // SAFETY: `ret` is the slot for the result
             unsafe { *ret = boxed::RawValue::default() };
         }
@@ -621,13 +702,17 @@ pub struct StackStats {
 pub fn stack_stats() -> StackStats {
     BUMP.with(|b| {
         let b = b.borrow();
-        StackStats { used: b.allocated_bytes(), capacity: b.capacity() }
+        StackStats {
+            used: b.allocated_bytes(),
+            capacity: b.capacity(),
+        }
     })
 }
 
 /// `bytes` of zeroed memory, 16-byte aligned, from the thread's bump arena (until the enclosing [`Frame`] ends).
 fn bump_alloc(bytes: usize) -> usize {
-    let layout = std::alloc::Layout::from_size_align(bytes.max(1), 16).expect("a size that fits an address space");
+    let layout = std::alloc::Layout::from_size_align(bytes.max(1), 16)
+        .expect("a size that fits an address space");
     let at = BUMP.with(|b| b.borrow().alloc_layout(layout));
     // reused memory is zeroed again: an alloca starts as zeros
     // SAFETY: the arena just handed out `bytes` bytes at `at`
@@ -677,7 +762,9 @@ impl Vm {
                 runtime,
                 functions: DashMap::new(),
                 hook: RwLock::new(None),
-                libraries: Libraries::default(), stubs: Default::default(), c_pointers: DashMap::new(),
+                libraries: Libraries::default(),
+                stubs: Default::default(),
+                c_pointers: DashMap::new(),
                 loader: RwLock::new(None),
                 max_depth: std::sync::atomic::AtomicUsize::new(MAX_DEPTH),
                 debugger: RwLock::new(None),
@@ -702,13 +789,19 @@ impl Vm {
 
     /// Whether the report of what was not freed is printed to stderr when the VM is dropped (it is by default, when there is something to say).
     pub fn set_leak_report(&self, on: bool) {
-        self.inner.leak_report.store(on, std::sync::atomic::Ordering::Relaxed);
+        self.inner
+            .leak_report
+            .store(on, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// [`Vm::call_traced`] for a function whose result is a pointer marked `own`: the block it points at is handed to the host as an [`heap::OwnedBlock`]
     /// (the host frees it by dropping it), and it is not a leak of the VM's. A function whose result is not `own` gives `None`: the VM keeps what it
     /// allocated, and a pointer it returns is a view.
-    pub fn call_owned(&self, name: &str, args: &[Value]) -> Result<(Value, heap::Owned), backtrace::VmError> {
+    pub fn call_owned(
+        &self,
+        name: &str,
+        args: &[Value],
+    ) -> Result<(Value, heap::Owned), backtrace::VmError> {
         let value = self.call_traced(name, args)?;
         let kind = self.inner.functions.get(name).and_then(|c| match &**c {
             Callable::Ir { owns_result, .. } => *owns_result,
@@ -716,9 +809,13 @@ impl Vm {
         });
         let bare = backtrace::VmError::bare;
         let owned = match (kind, &value) {
-            (Some(OwnedKind::Ptr), Value::Int(address)) if *address != 0 => heap::Owned::Block(self.adopt(*address as u64 as usize).map_err(bare)?),
+            (Some(OwnedKind::Ptr), Value::Int(address)) if *address != 0 => {
+                heap::Owned::Block(self.adopt(*address as u64 as usize).map_err(bare)?)
+            }
             // a memref is the descriptor `alloc, aligned, offset, sizes..., strides...`: the buffer it owns is the `alloc` pointer's block
-            (Some(OwnedKind::Memref { elem_bytes, rank }), Value::Struct(fields)) if fields.len() == 3 + 2 * rank => {
+            (Some(OwnedKind::Memref { elem_bytes, rank }), Value::Struct(fields))
+                if fields.len() == 3 + 2 * rank =>
+            {
                 let words: Result<Vec<i64>, String> = fields.iter().map(|f| f.int()).collect();
                 let words = words.map_err(bare)?;
                 let (alloc, aligned) = (words[0] as u64 as usize, words[1] as u64 as usize);
@@ -770,23 +867,69 @@ impl Vm {
     /// own, that know every block. They are external functions to the interpreter and symbols of the runtime for native code.
     fn install_heap(&self) -> Result<(), String> {
         use ffi::Kind;
-        let word = Kind::Int { bits: 64, signed: false };
+        let word = Kind::Int {
+            bits: 64,
+            signed: false,
+        };
         let table: [(&str, HeapFn, Vec<Kind>, Kind); 11] = [
-            ("__internal_dark_bounds", HeapFn::Bounds, vec![Kind::Ptr, Kind::Ptr, word, word, word], Kind::Void),
-            ("__internal_dark_index", HeapFn::Index, vec![word, word, word, word], Kind::Void),
-            ("__internal_dark_escape", HeapFn::Escape, vec![Kind::Ptr], Kind::Void),
-            ("__internal_dark_check", HeapFn::Check, vec![Kind::Ptr, word, word, word], Kind::Void),
-            ("memcpy", HeapFn::Memcpy, vec![Kind::Ptr, Kind::Ptr, word], Kind::Ptr),
+            (
+                "__internal_dark_bounds",
+                HeapFn::Bounds,
+                vec![Kind::Ptr, Kind::Ptr, word, word, word],
+                Kind::Void,
+            ),
+            (
+                "__internal_dark_index",
+                HeapFn::Index,
+                vec![word, word, word, word],
+                Kind::Void,
+            ),
+            (
+                "__internal_dark_escape",
+                HeapFn::Escape,
+                vec![Kind::Ptr],
+                Kind::Void,
+            ),
+            (
+                "__internal_dark_check",
+                HeapFn::Check,
+                vec![Kind::Ptr, word, word, word],
+                Kind::Void,
+            ),
+            (
+                "memcpy",
+                HeapFn::Memcpy,
+                vec![Kind::Ptr, Kind::Ptr, word],
+                Kind::Ptr,
+            ),
             ("malloc", HeapFn::Malloc, vec![word], Kind::Ptr),
             ("free", HeapFn::Free, vec![Kind::Ptr], Kind::Void),
             ("realloc", HeapFn::Realloc, vec![Kind::Ptr, word], Kind::Ptr),
             ("calloc", HeapFn::Calloc, vec![word, word], Kind::Ptr),
-            ("aligned_alloc", HeapFn::AlignedAlloc, vec![word, word], Kind::Ptr),
-            ("posix_memalign", HeapFn::PosixMemalign, vec![Kind::Ptr, word, word], Kind::Int { bits: 32, signed: true }),
+            (
+                "aligned_alloc",
+                HeapFn::AlignedAlloc,
+                vec![word, word],
+                Kind::Ptr,
+            ),
+            (
+                "posix_memalign",
+                HeapFn::PosixMemalign,
+                vec![Kind::Ptr, word, word],
+                Kind::Int {
+                    bits: 32,
+                    signed: true,
+                },
+            ),
         ];
         heap::set_fallback(&self.inner.heap);
         for (name, which, params, ret) in table {
-            let sig = Signature { params: params.clone(), ret, variadic: false, abi: None };
+            let sig = Signature {
+                params: params.clone(),
+                ret,
+                variadic: false,
+                abi: None,
+            };
             // the checks of native code are C functions of their own (they are called at every access); the rest go through a libffi closure
             let address = match which {
                 HeapFn::Check => heap::native_check as *const () as usize,
@@ -803,7 +946,16 @@ impl Vm {
             };
             let id = self.inner.runtime.declare_function(name)?;
             let stub = self.make_stub(name, &sig)?;
-            self.inner.functions.insert(name.to_owned(), Arc::new(Callable::Extern { address, sig, cc: Cc::C, stub, direct: Some(which) }));
+            self.inner.functions.insert(
+                name.to_owned(),
+                Arc::new(Callable::Extern {
+                    address,
+                    sig,
+                    cc: Cc::C,
+                    stub,
+                    direct: Some(which),
+                }),
+            );
             self.inner.runtime.set_entry(id, stub, Tier::Native);
             // native code finds them by name, ahead of the process's own
             self.inner.runtime.export(name, address);
@@ -833,13 +985,21 @@ impl Vm {
 
     /// Installs (or removes) a debugger: it is asked before every op of the IR the VM interprets (see [`debug`]). Native code is not stepped.
     pub fn set_debugger(&self, debugger: Option<Arc<dyn debug::Debugger>>) {
-        self.inner.debugging.store(debugger.is_some(), std::sync::atomic::Ordering::Relaxed);
+        self.inner
+            .debugging
+            .store(debugger.is_some(), std::sync::atomic::Ordering::Relaxed);
         *self.inner.debugger.write().expect("not poisoned") = debugger;
     }
 
     /// The IR functions the VM interprets, by name.
     pub fn function_names(&self) -> Vec<String> {
-        let mut names: Vec<String> = self.inner.functions.iter().filter(|e| matches!(&**e.value(), Callable::Ir { .. })).map(|e| e.key().clone()).collect();
+        let mut names: Vec<String> = self
+            .inner
+            .functions
+            .iter()
+            .filter(|e| matches!(&**e.value(), Callable::Ir { .. }))
+            .map(|e| e.key().clone())
+            .collect();
         names.sort();
         names
     }
@@ -883,7 +1043,9 @@ impl Vm {
     /// that check their own stack.
     pub fn add_stack_probes(&self) -> Result<(), String> {
         self.add_host_function("stack_used", |_| Ok(Value::Int(stack_stats().used as i64)))?;
-        self.add_host_function("stack_capacity", |_| Ok(Value::Int(stack_stats().capacity as i64)))
+        self.add_host_function("stack_capacity", |_| {
+            Ok(Value::Int(stack_stats().capacity as i64))
+        })
     }
 
     /// Adds a function the host provides (a "method" of the language). IR calls it with `func.call @name(...)`; declare it there with
@@ -925,40 +1087,70 @@ impl Vm {
             }
         }
         // with memory checking on, the test of each `memref` index (see `passes::check_access::check_indices`) calls the runtime: it is declared too
-        if source.contains("memref.") && self.inner.heap.checking() && !source.contains(crate::parser::passes::check_access::INDEX) {
-            text.push_str(&format!("\nfunc.func private @\"{}\"(index, index, index, i64)", crate::parser::passes::check_access::INDEX));
+        if source.contains("memref.")
+            && self.inner.heap.checking()
+            && !source.contains(crate::parser::passes::check_access::INDEX)
+        {
+            text.push_str(&format!(
+                "\nfunc.func private @\"{}\"(index, index, index, i64)",
+                crate::parser::passes::check_access::INDEX
+            ));
         }
-        let source: std::borrow::Cow<'_, str> = if text.is_empty() { source.into() } else { format!("{source}\n{text}\n").into() };
+        let source: std::borrow::Cow<'_, str> = if text.is_empty() {
+            source.into()
+        } else {
+            format!("{source}\n{text}\n").into()
+        };
         let (ctx, module) = compile_front(&source, name)?;
         self.add_checked(ctx, module, name)
     }
 
     /// Adds a module a front end made (its ops carry `Loc::Source` of the front end's tokens: the stack traces of errors point at that source, not at IR
     /// text). The standard checks are run on it here.
-    pub fn add_module(&self, ctx: Arc<Context>, mut module: Module, name: &str) -> Result<Vec<String>, String> {
+    pub fn add_module(
+        &self,
+        ctx: Arc<Context>,
+        mut module: Module,
+        name: &str,
+    ) -> Result<Vec<String>, String> {
         module.target = dark_lang_features::target::TargetSpec::host(true);
         standard_checks(&ctx, &mut module)?;
         self.add_checked(ctx, module, name)
     }
 
-    fn add_checked(&self, ctx: Arc<Context>, mut module: Module, name: &str) -> Result<Vec<String>, String> {
+    fn add_checked(
+        &self,
+        ctx: Arc<Context>,
+        mut module: Module,
+        name: &str,
+    ) -> Result<Vec<String>, String> {
         // externals are read before lowering: nothing calls a declaration that only exists to be patched, and dead code removal would drop it
         let externs = self.externs(&ctx, &module)?;
         // the ownership attributes are stripped by the lowering: what the host needs of them is read now
         let owning: std::collections::HashMap<String, OwnedKind> = module
             .block_ops(module.module_block())
             .filter(|&op| dark_lang_common::index::Index::is_valid(&module.op(op).sym_name))
-            .filter_map(|op| owned_result(&ctx, &module, op).map(|kind| (module.get_ident(module.op(op).sym_name).to_owned(), kind)))
+            .filter_map(|op| {
+                owned_result(&ctx, &module, op)
+                    .map(|kind| (module.get_ident(module.op(op).sym_name).to_owned(), kind))
+            })
             .collect();
         // the lowering turns a `memref` access into a `ptr` one, where the shape is gone: the index tests go in first
         if self.inner.heap.checking() {
             run_passes(&ctx, &mut module, "check-indices")?;
         }
         lower(&ctx, &mut module)?;
-        let unit = Arc::new(Unit { ctx, module, name: name.to_owned() });
+        let unit = Arc::new(Unit {
+            ctx,
+            module,
+            name: name.to_owned(),
+        });
         // what the dialects define for the VM to hold (the data of `ptr.global`)
         for op in unit.module.block_ops(unit.module.module_block()) {
-            if let Some(dialect) = unit.module.resolve_dialect(&unit.ctx, unit.module.op(op).dialect) {
+            if let Some(dialect) = unit
+                .module
+                .resolve_dialect(&unit.ctx, unit.module.op(op).dialect)
+            {
                 dialect.vm_define(&unit.ctx, &unit.module, op, &self.inner.runtime)?;
             }
         }
@@ -994,7 +1186,13 @@ impl Vm {
                     return Err(format!("`{name}` is already defined"));
                 }
                 dashmap::Entry::Vacant(slot) => {
-                    slot.insert(Arc::new(Callable::Extern { address, sig, cc, stub, direct: None }));
+                    slot.insert(Arc::new(Callable::Extern {
+                        address,
+                        sig,
+                        cc,
+                        stub,
+                        direct: None,
+                    }));
                 }
             }
             // the cell holds a boxed entry like every other: a stub that makes the C call
@@ -1013,11 +1211,21 @@ impl Vm {
                     return Err(format!("`{name}` is already defined"));
                 }
                 dashmap::Entry::Vacant(slot) => {
-                    slot.insert(Arc::new(Callable::Ir { unit: unit.clone(), op, id, sig, stub, code: Default::default(), owns_result: owning.get(&name).copied() }));
+                    slot.insert(Arc::new(Callable::Ir {
+                        unit: unit.clone(),
+                        op,
+                        id,
+                        sig,
+                        stub,
+                        code: Default::default(),
+                        owns_result: owning.get(&name).copied(),
+                    }));
                 }
             }
             if self.inner.runtime.entry(id) == 0 {
-                self.inner.runtime.set_entry(id, if stub != 0 { stub } else { IN_VM }, Tier::Vm);
+                self.inner
+                    .runtime
+                    .set_entry(id, if stub != 0 { stub } else { IN_VM }, Tier::Vm);
             }
             if stub != 0 {
                 self.inner.runtime.set_fallback(id, stub);
@@ -1027,16 +1235,27 @@ impl Vm {
         // a host function the source declares (`func.func private @log(i64) -> i64`) can be called from native code: its C pointer is a symbol
         for op in unit.module.block_ops(unit.module.module_block()) {
             let data = unit.module.op(op);
-            let declaration = unit.module.get_string(data.name) == "func.func" && data.regions.iter().all(|&r| unit.module.region(r).blocks.is_empty());
+            let declaration = unit.module.get_string(data.name) == "func.func"
+                && data
+                    .regions
+                    .iter()
+                    .all(|&r| unit.module.region(r).blocks.is_empty());
             if !declaration || !dark_lang_common::index::Index::is_valid(&data.sym_name) {
                 continue;
             }
             let name = unit.module.get_ident(data.sym_name);
-            if !matches!(self.inner.functions.get(name).as_deref().map(|c| &**c), Some(Callable::Host(_))) {
+            if !matches!(
+                self.inner.functions.get(name).as_deref().map(|c| &**c),
+                Some(Callable::Host(_))
+            ) {
                 continue;
             }
-            let Some(AttrValue::Type(ty, _)) = unit_attr(&unit, op, "function_type") else { continue };
-            let Ok(sig) = Signature::of(&unit.ctx, *ty, false) else { continue };
+            let Some(AttrValue::Type(ty, _)) = unit_attr(&unit, op, "function_type") else {
+                continue;
+            };
+            let Ok(sig) = Signature::of(&unit.ctx, *ty, false) else {
+                continue;
+            };
             self.inner.host_sigs.insert(name.to_owned(), sig);
             // a type C has no equivalent for just stays out of native code's reach
             if let Ok(address) = self.c_pointer(name) {
@@ -1092,7 +1311,8 @@ impl Vm {
                     module.get_ident(data.sym_name)
                 ));
             };
-            let cc = Cc::parse(Some(&convention)).map_err(|e| format!("`{}`: {e}", module.get_ident(data.sym_name)))?;
+            let cc = Cc::parse(Some(&convention))
+                .map_err(|e| format!("`{}`: {e}", module.get_ident(data.sym_name)))?;
             let name = module.get_ident(data.sym_name).to_owned();
             let symbol = text(attr("symbol")).unwrap_or_else(|| name.clone());
             let Some(AttrValue::Type(function_type, _)) = attr("function_type") else {
@@ -1115,7 +1335,9 @@ impl Vm {
                     .map_err(|e| format!("`{name}`: {e}"))?;
                 // native code that calls `name` must reach the same function (a library other than the process, a `symbol` rename)
                 if let Some(loader) = self.inner.loader.read().expect("not poisoned").clone() {
-                    loader.define(&name, address).map_err(|e| format!("`{name}`: {e}"))?;
+                    loader
+                        .define(&name, address)
+                        .map_err(|e| format!("`{name}`: {e}"))?;
                 }
                 address
             };
@@ -1129,11 +1351,24 @@ impl Vm {
     /// A boxed entry for `name`: a C function `void(RawValue*, RawValue*)` that runs it in this VM (see [`boxed`]). Lives as long as the VM.
     fn make_stub(&self, name: &str, sig: &Signature) -> Result<usize, String> {
         use libffi::middle::{Cif, Closure, Type};
-        let data: &'static StubData = Box::leak(Box::new(StubData { vm: Arc::downgrade(&self.inner), name: name.to_owned(), sig: sig.clone() }));
-        let closure = Closure::try_new(Cif::new(vec![Type::pointer(), Type::pointer()], Type::void()), stub_entry, data).map_err(|e| format!("{name}: {e:?}"))?;
+        let data: &'static StubData = Box::leak(Box::new(StubData {
+            vm: Arc::downgrade(&self.inner),
+            name: name.to_owned(),
+            sig: sig.clone(),
+        }));
+        let closure = Closure::try_new(
+            Cif::new(vec![Type::pointer(), Type::pointer()], Type::void()),
+            stub_entry,
+            data,
+        )
+        .map_err(|e| format!("{name}: {e:?}"))?;
         // SAFETY: the code pointer of a closure is a function with the prototype the cif describes
         let address = unsafe { *closure.instantiate_code_ptr::<usize>() };
-        self.inner.stubs.lock().expect("not poisoned").push(Stub { _closure: closure });
+        self.inner
+            .stubs
+            .lock()
+            .expect("not poisoned")
+            .push(Stub { _closure: closure });
         Ok(address)
     }
 
@@ -1144,32 +1379,59 @@ impl Vm {
         if let Some(done) = self.inner.c_pointers.get(name) {
             return Ok(*done);
         }
-        let callable = self.inner.functions.get(name).map(|c| c.clone()).ok_or_else(|| format!("no function `{name}`"))?;
+        let callable = self
+            .inner
+            .functions
+            .get(name)
+            .map(|c| c.clone())
+            .ok_or_else(|| format!("no function `{name}`"))?;
         let sig = match &*callable {
             Callable::Ir { sig: Some(sig), .. } | Callable::Extern { sig, .. } => sig.clone(),
             Callable::Host(_) => match self.inner.host_sigs.get(name) {
                 Some(sig) => sig.clone(),
-                None => return Err(format!("`{name}` is a host function that no program declared")),
+                None => {
+                    return Err(format!(
+                        "`{name}` is a host function that no program declared"
+                    ));
+                }
             },
-            _ => return Err(format!("`{name}` has no signature of integers, floats and pointers")),
+            _ => {
+                return Err(format!(
+                    "`{name}` has no signature of integers, floats and pointers"
+                ));
+            }
         };
         if !sig.ret.is_c() && sig.ret != ffi::Kind::Void || sig.params.iter().any(|k| !k.is_c()) {
             return Err(format!("`{name}` has a type C has no equivalent for"));
         }
         use libffi::middle::{Cif, Closure};
-        let data: &'static CData = Box::leak(Box::new(CData { vm: Arc::downgrade(&self.inner), name: name.to_owned(), sig: sig.clone() }));
+        let data: &'static CData = Box::leak(Box::new(CData {
+            vm: Arc::downgrade(&self.inner),
+            name: name.to_owned(),
+            sig: sig.clone(),
+        }));
         let params: Vec<_> = sig.params.iter().map(|k| k.ffi()).collect();
-        let closure = Closure::try_new(Cif::new(params, sig.ret.ffi()), c_entry, data).map_err(|e| format!("{name}: {e:?}"))?;
+        let closure = Closure::try_new(Cif::new(params, sig.ret.ffi()), c_entry, data)
+            .map_err(|e| format!("{name}: {e:?}"))?;
         // SAFETY: the code pointer of a closure is a function with the prototype the cif describes
         let address = unsafe { *closure.instantiate_code_ptr::<usize>() };
-        self.inner.stubs.lock().expect("not poisoned").push(Stub { _closure: closure });
+        self.inner
+            .stubs
+            .lock()
+            .expect("not poisoned")
+            .push(Stub { _closure: closure });
         self.inner.c_pointers.insert(name.to_owned(), address);
         Ok(address)
     }
 
     /// Runs a function in this VM, whatever its cell says (what a boxed entry of the VM does).
     fn run_entry(&self, name: &str, args: &[Value]) -> Result<Value, String> {
-        let callable = self.inner.functions.get(name).map(|c| c.clone()).ok_or_else(|| format!("no function `{name}`"))?;
+        let callable = self
+            .inner
+            .functions
+            .get(name)
+            .map(|c| c.clone())
+            .ok_or_else(|| format!("no function `{name}`"))?;
         match &*callable {
             Callable::Ir { unit, op, code, .. } => self.interpret(name, unit, *op, code, args),
             Callable::Extern { address, sig, .. } => unsafe { ffi::call(*address, sig, args) },
@@ -1177,22 +1439,37 @@ impl Vm {
         }
     }
 
-    fn interpret(&self, name: &str, unit: &Arc<Unit>, op: OpId, code: &std::sync::OnceLock<Arc<code::FuncCode>>, args: &[Value]) -> Result<Value, String> {
+    fn interpret(
+        &self,
+        name: &str,
+        unit: &Arc<Unit>,
+        op: OpId,
+        code: &std::sync::OnceLock<Arc<code::FuncCode>>,
+        args: &[Value],
+    ) -> Result<Value, String> {
         let depth = DEPTH.with(|d| d.replace(d.get() + 1));
         // a call from outside starts afresh: a failure nobody took is not this one's
         if depth == 0 {
             backtrace::clear();
         }
         let result = if depth >= MAX_REENTRY {
-            Err(format!("the VM entered from native code nested deeper than {MAX_REENTRY}"))
+            Err(format!(
+                "the VM entered from native code nested deeper than {MAX_REENTRY}"
+            ))
         } else {
-            self.function_code(unit, op, code).and_then(|c| self.run(name, unit, op, c, args))
+            self.function_code(unit, op, code)
+                .and_then(|c| self.run(name, unit, op, c, args))
         };
         DEPTH.with(|d| d.set(depth));
         result.map_err(|e| format!("{name}: {e}"))
     }
 
-    fn function_code(&self, unit: &Unit, op: OpId, code: &std::sync::OnceLock<Arc<code::FuncCode>>) -> Result<Arc<code::FuncCode>, String> {
+    fn function_code(
+        &self,
+        unit: &Unit,
+        op: OpId,
+        code: &std::sync::OnceLock<Arc<code::FuncCode>>,
+    ) -> Result<Arc<code::FuncCode>, String> {
         if let Some(c) = code.get() {
             return Ok(c.clone());
         }
@@ -1203,7 +1480,11 @@ impl Vm {
     /// The entry the runtime holds for a function (the hook of a JIT decides, or the runtime counts the call).
     fn entry_of(&self, id: FuncId) -> usize {
         // a debugger steps IR: native code (a JIT's entries) is never entered while one is installed
-        if self.inner.debugging.load(std::sync::atomic::Ordering::Relaxed) {
+        if self
+            .inner
+            .debugging
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
             return IN_VM;
         }
         let hook = self.inner.hook.read().expect("not poisoned").clone();
@@ -1219,7 +1500,8 @@ impl Vm {
     /// [`Vm::call`] with the failure as a [`backtrace::VmError`]: the message, and the stack of functions it went through with the source line,
     /// the op and the values it reads at each (`VmError::render`).
     pub fn call_traced(&self, name: &str, args: &[Value]) -> Result<Value, backtrace::VmError> {
-        self.call(name, args).map_err(|text| backtrace::take().unwrap_or_else(|| backtrace::VmError::bare(text)))
+        self.call(name, args)
+            .map_err(|text| backtrace::take().unwrap_or_else(|| backtrace::VmError::bare(text)))
     }
 
     /// Calls a function by name.
@@ -1237,13 +1519,25 @@ impl Vm {
                 let _current = heap::enter_native(&self.inner.heap);
                 unsafe { ffi::call(*address, sig, args) }.map_err(|e| format!("{name}: {e}"))
             }
-            Callable::Ir { unit, op, id, sig, stub, code, .. } => {
+            Callable::Ir {
+                unit,
+                op,
+                id,
+                sig,
+                stub,
+                code,
+                ..
+            } => {
                 let entry = self.entry_of(*id);
                 // the cell holds the VM's own entry (or nothing) while the function is interpreted, and a boxed entry of native code after
                 if entry == *stub || entry <= IN_VM {
                     return self.interpret(name, unit, *op, code, args);
                 }
-                let sig = sig.as_ref().ok_or_else(|| format!("{name}: native code needs a signature of integers, floats and pointers"))?;
+                let sig = sig.as_ref().ok_or_else(|| {
+                    format!(
+                        "{name}: native code needs a signature of integers, floats and pointers"
+                    )
+                })?;
                 // SAFETY: the entry is a boxed function of this signature (the JIT's `f$boxed`)
                 let _ = take_error();
                 let result = self.native_call(name, entry, sig, args);
@@ -1258,17 +1552,37 @@ impl Vm {
 
     /// Interprets a function: each op is the business of its dialect. Calls of IR functions do not recurse in Rust: each is an [`Activation`] on a stack of
     /// them, all sharing one register file, and this loop runs the one on top.
-    fn run(&self, name: &str, unit: &Arc<Unit>, func: OpId, code: Arc<code::FuncCode>, args: &[Value]) -> Result<Value, String> {
-        let max = self.inner.max_depth.load(std::sync::atomic::Ordering::Relaxed);
+    fn run(
+        &self,
+        name: &str,
+        unit: &Arc<Unit>,
+        func: OpId,
+        code: Arc<code::FuncCode>,
+        args: &[Value],
+    ) -> Result<Value, String> {
+        let max = self
+            .inner
+            .max_depth
+            .load(std::sync::atomic::Ordering::Relaxed);
         let mut regs: Vec<Value> = Vec::new();
         let mut acts: Vec<Activation> = Vec::new();
         // with memory checking on, the loads and stores of this run are checked against the heap
-        let _checked = self.inner.heap.checking().then(|| heap::enter_check(self.inner.heap.tracker()));
+        let _checked = self
+            .inner
+            .heap
+            .checking()
+            .then(|| heap::enter_check(self.inner.heap.tracker()));
         // (the heap functions and checks that C code and native code call find this VM's heap through the thread)
         let _current = heap::enter_native(&self.inner.heap);
         let debugger = self.inner.debugger.read().expect("not poisoned").clone();
         // a debugger steps IR: nothing moves into native code under one
-        let osr = self.inner.osr.read().expect("not poisoned").clone().filter(|_| debugger.is_none());
+        let osr = self
+            .inner
+            .osr
+            .read()
+            .expect("not poisoned")
+            .clone()
+            .filter(|_| debugger.is_none());
         let first = Activation::new(name.into(), unit.clone(), func, code, &mut regs);
         if let Err(e) = first.enter_block(&mut regs, 0, args.to_vec()) {
             return Err(e);
@@ -1282,10 +1596,25 @@ impl Vm {
             let (ctx, module) = (&unit.ctx, &unit.module);
             // runs ops of the top activation until it calls or returns
             let flow: Result<Flow, String> = loop {
-                let Some(instr) = code.blocks[block].instrs.get(pc) else { break Err("a block does not end in a branch or a return".into()) };
+                let Some(instr) = code.blocks[block].instrs.get(pc) else {
+                    break Err("a block does not end in a branch or a return".into());
+                };
                 if let Some(d) = &debugger {
-                    let live = debug::Live { code: &code, regs: &regs[base..base + code.slots], unit: &unit };
-                    let event = debug::StepEvent { depth: acts.len(), function: &acts.last().expect("running").name, op: instr.op, name: &instr.name, block, pc, thread: debug::thread_key(), regs: &live };
+                    let live = debug::Live {
+                        code: &code,
+                        regs: &regs[base..base + code.slots],
+                        unit: &unit,
+                    };
+                    let event = debug::StepEvent {
+                        depth: acts.len(),
+                        function: &acts.last().expect("running").name,
+                        op: instr.op,
+                        name: &instr.name,
+                        block,
+                        pc,
+                        thread: debug::thread_key(),
+                        regs: &live,
+                    };
                     if d.check(&event) {
                         {
                             let top = acts.last_mut().expect("running");
@@ -1293,12 +1622,18 @@ impl Vm {
                             top.pc = pc;
                         }
                         let current = std::thread::current();
-                        let stop = debug::Stop { thread: debug::thread_key(), thread_name: current.name().map(str::to_owned), frames: debug::frames(&acts, &regs) };
+                        let stop = debug::Stop {
+                            thread: debug::thread_key(),
+                            thread_name: current.name().map(str::to_owned),
+                            frames: debug::frames(&acts, &regs),
+                        };
                         match d.stop(&stop) {
                             debug::Control::Abort(why) => break Err(why),
                             debug::Control::Resume(edits) => {
                                 for edit in edits {
-                                    let Some(index) = acts.len().checked_sub(1 + edit.frame) else { continue };
+                                    let Some(index) = acts.len().checked_sub(1 + edit.frame) else {
+                                        continue;
+                                    };
                                     let act = &acts[index];
                                     if let Some(slot) = act.code.slot(edit.value) {
                                         regs[act.base + slot] = edit.to;
@@ -1330,16 +1665,36 @@ impl Vm {
                         }
                         Some(code::Step::Return(value)) => break Ok(Flow::Return(value)),
                         Some(code::Step::Call) => {
-                            let Some(code::Fast::Call { callee, args, cache }) = &instr.fast else { unreachable!("only a call asks for a call") };
+                            let Some(code::Fast::Call {
+                                callee,
+                                args,
+                                cache,
+                            }) = &instr.fast
+                            else {
+                                unreachable!("only a call asks for a call")
+                            };
                             let _ = cache;
-                            let values: Vec<Value> = args.iter().map(|&a| regs[base + a].clone()).collect();
-                            break Ok(Flow::Call { callee: callee.clone(), args: values });
+                            let values: Vec<Value> =
+                                args.iter().map(|&a| regs[base + a].clone()).collect();
+                            break Ok(Flow::Call {
+                                callee: callee.clone(),
+                                args: values,
+                            });
                         }
                         None => {}
                     }
                 }
-                let Some(dialect) = &instr.dialect else { break Err(format!("`{}` belongs to no dialect", instr.name)) };
-                let mut frame = VmFrame { vm: self, ctx, module, regs: &mut regs[base..base + code.slots], value_base: code.value_base(), name: &instr.name };
+                let Some(dialect) = &instr.dialect else {
+                    break Err(format!("`{}` belongs to no dialect", instr.name));
+                };
+                let mut frame = VmFrame {
+                    vm: self,
+                    ctx,
+                    module,
+                    regs: &mut regs[base..base + code.slots],
+                    value_base: code.value_base(),
+                    name: &instr.name,
+                };
                 match dialect.vm_exec(&mut frame, instr.op) {
                     Err(e) => {
                         // a debugger looks at the failure where it happened, with every frame still there
@@ -1350,15 +1705,27 @@ impl Vm {
                                 top.pc = pc;
                             }
                             let current = std::thread::current();
-                            let stop = debug::Stop { thread: debug::thread_key(), thread_name: current.name().map(str::to_owned), frames: debug::frames(&acts, &regs) };
+                            let stop = debug::Stop {
+                                thread: debug::thread_key(),
+                                thread_name: current.name().map(str::to_owned),
+                                frames: debug::frames(&acts, &regs),
+                            };
                             d.fault(&stop, &e);
                         }
                         break Err(e);
                     }
-                    Ok(None) => break Err(format!("`{}` has no interpretation in dialect `{}`", instr.name, dialect.name())),
+                    Ok(None) => {
+                        break Err(format!(
+                            "`{}` has no interpretation in dialect `{}`",
+                            instr.name,
+                            dialect.name()
+                        ));
+                    }
                     Ok(Some(Flow::Next)) => pc += 1,
                     Ok(Some(Flow::Jump(to, values))) => {
-                        let Some(to) = code.block(to) else { break Err("a branch to a block outside the function".into()) };
+                        let Some(to) = code.block(to) else {
+                            break Err("a branch to a block outside the function".into());
+                        };
                         let top = acts.last().expect("running");
                         if let Err(e) = top.enter_block(&mut regs, to, values) {
                             break Err(e);
@@ -1395,8 +1762,12 @@ impl Vm {
                     }
                     .map(|_| None)
                 }
-                Ok(Flow::Call { callee, args }) => self.start_call(&mut acts, &mut regs, max, callee, args).map(|_| None),
-                Ok(Flow::Next | Flow::Jump(..)) => Err("an op returned a flow the interpreter cannot continue from".into()),
+                Ok(Flow::Call { callee, args }) => self
+                    .start_call(&mut acts, &mut regs, max, callee, args)
+                    .map(|_| None),
+                Ok(Flow::Next | Flow::Jump(..)) => {
+                    Err("an op returned a flow the interpreter cannot continue from".into())
+                }
             };
             if let Err(mut e) = done {
                 // where it happened, while the activations are still there
@@ -1416,7 +1787,13 @@ impl Vm {
     /// The top activation has just branched back to block `to`, a loop header. Counts it; once the loop is hot, asks the hook for native code that
     /// continues the function from there, and if there is some runs it with the values the loop needs. `Some` is how the function ends (its value or
     /// its error): the interpreter is done with it.
-    fn osr_continue(&self, hook: &dyn osr::OsrHook, act: &mut Activation, regs: &[Value], to: usize) -> Option<Result<Value, String>> {
+    fn osr_continue(
+        &self,
+        hook: &dyn osr::OsrHook,
+        act: &mut Activation,
+        regs: &[Value],
+        to: usize,
+    ) -> Option<Result<Value, String>> {
         if act.back.len() < act.code.blocks.len() {
             act.back.resize(act.code.blocks.len(), 0);
         }
@@ -1427,10 +1804,19 @@ impl Vm {
             return None;
         }
         let plan = act.code.osr_plan(&act.unit.module, act.func, to)?;
-        let site = osr::OsrSite { unit: osr::OsrUnit(act.unit.clone()), function: &act.name, func: act.func, header: to, count };
+        let site = osr::OsrSite {
+            unit: osr::OsrUnit(act.unit.clone()),
+            function: &act.name,
+            func: act.func,
+            header: to,
+            count,
+        };
         let entry = hook.back_edge(&site)?;
         let wanted = entry.inputs.as_ref().unwrap_or(&plan.inputs);
-        let values: Option<Vec<Value>> = wanted.iter().map(|v| act.code.slot(*v).map(|s| regs[act.base + s].clone())).collect();
+        let values: Option<Vec<Value>> = wanted
+            .iter()
+            .map(|v| act.code.slot(*v).map(|s| regs[act.base + s].clone()))
+            .collect();
         let values = values?;
         let _ = take_error();
         // SAFETY: the entry is a boxed function of this signature (the JIT's `f$osr$N$boxed`), made for exactly these inputs
@@ -1446,7 +1832,13 @@ impl Vm {
 
     /// Calls native code. With a guard installed (the JIT's, when it checks memory) a refused access in it comes back as the error of the call: the
     /// stack trace is recorded as a VM error's is, a frame at the access in the source (the front end's when the program has one), with no native frames.
-    fn native_call(&self, name: &str, entry: usize, sig: &Signature, args: &[Value]) -> Result<Value, String> {
+    fn native_call(
+        &self,
+        name: &str,
+        entry: usize,
+        sig: &Signature,
+        args: &[Value],
+    ) -> Result<Value, String> {
         let Some(guard) = heap::native_guard() else {
             // SAFETY: the entry is a boxed function of this signature
             return unsafe { boxed::call(entry, sig, args) }.map_err(|e| format!("{name}: {e}"));
@@ -1459,9 +1851,13 @@ impl Vm {
             result = Some(unsafe { boxed::call(entry, sig, args) });
         });
         if finished {
-            return result.unwrap_or_else(|| Err("native code gave no result".into())).map_err(|e| format!("{name}: {e}"));
+            return result
+                .unwrap_or_else(|| Err("native code gave no result".into()))
+                .map_err(|e| format!("{name}: {e}"));
         }
-        let Some(trap) = heap::take_trap() else { return Err(format!("{name}: native code was stopped")) };
+        let Some(trap) = heap::take_trap() else {
+            return Err(format!("{name}: native code was stopped"));
+        };
         if let Some(frame) = trap.site.as_ref().and_then(|site| self.site_frame(site)) {
             // (a trap is a failure of its own: what an earlier call left that nobody took is not part of it)
             backtrace::clear();
@@ -1472,8 +1868,14 @@ impl Vm {
 
     /// The frame of the access a check guards: the function, and the op of it written at the site (its position in the source is what a trace shows).
     fn site_frame(&self, site: &heap::CheckSite) -> Option<backtrace::TraceFrame> {
-        let callable = self.inner.functions.get(site.function.as_str()).map(|c| c.clone())?;
-        let Callable::Ir { unit, op: func, .. } = &*callable else { return None };
+        let callable = self
+            .inner
+            .functions
+            .get(site.function.as_str())
+            .map(|c| c.clone())?;
+        let Callable::Ir { unit, op: func, .. } = &*callable else {
+            return None;
+        };
         let debug = debug::DebugUnit(unit.clone());
         let module = &unit.module;
         let mut found = OpId::INVALID;
@@ -1482,7 +1884,11 @@ impl Vm {
             for &region in &module.op(at).regions {
                 for &block in &module.region(region).blocks {
                     for o in module.block_ops(block) {
-                        if !found.is_valid() && debug.source_position(o).is_some_and(|(l, c, _)| (l, c) == (site.line, site.col)) {
+                        if !found.is_valid()
+                            && debug
+                                .source_position(o)
+                                .is_some_and(|(l, c, _)| (l, c) == (site.line, site.col))
+                        {
                             found = o;
                         }
                         stack.push(o);
@@ -1491,29 +1897,53 @@ impl Vm {
             }
         }
         let op = if found.is_valid() { found } else { *func };
-        Some(backtrace::TraceFrame::at(site.function.clone(), debug, op, *func))
+        Some(backtrace::TraceFrame::at(
+            site.function.clone(),
+            debug,
+            op,
+            *func,
+        ))
     }
 
     /// A heap function called by the interpreter: the heap's own method, no libffi marshaling in between (what the C entry does for native callers).
     fn heap_direct(&self, which: HeapFn, args: &[Value]) -> Result<Value, String> {
-        let arg = |i: usize| -> Result<usize, String> { Ok(args.get(i).ok_or("a missing argument")?.int()? as u64 as usize) };
+        let arg = |i: usize| -> Result<usize, String> {
+            Ok(args.get(i).ok_or("a missing argument")?.int()? as u64 as usize)
+        };
         let heap = &self.inner.heap;
         let ptr = |p: *mut std::ffi::c_void| Value::Int(p as usize as i64);
         Ok(match which {
             // SAFETY: the program's pointers and length, as `memcpy` says (not the heap's business)
-            HeapFn::Memcpy => ptr(unsafe { libc::memcpy(arg(0)? as *mut std::ffi::c_void, arg(1)? as *const std::ffi::c_void, arg(2)?) }),
+            HeapFn::Memcpy => ptr(unsafe {
+                libc::memcpy(
+                    arg(0)? as *mut std::ffi::c_void,
+                    arg(1)? as *const std::ffi::c_void,
+                    arg(2)?,
+                )
+            }),
             HeapFn::Malloc => ptr(heap.malloc(arg(0)?)),
             HeapFn::Calloc => ptr(heap.calloc(arg(0)?, arg(1)?)),
             HeapFn::AlignedAlloc => ptr(heap.aligned_alloc(arg(0)?, arg(1)?)),
             HeapFn::Realloc => ptr(heap.realloc(arg(0)? as *mut std::ffi::c_void, arg(1)?)),
             // SAFETY: the program's pointer for the result, as `posix_memalign` says
-            HeapFn::PosixMemalign => Value::Int((unsafe { heap.posix_memalign(arg(0)? as *mut *mut std::ffi::c_void, arg(1)?, arg(2)?) }) as u32 as i64),
+            HeapFn::PosixMemalign => Value::Int(
+                (unsafe {
+                    heap.posix_memalign(arg(0)? as *mut *mut std::ffi::c_void, arg(1)?, arg(2)?)
+                }) as u32 as i64,
+            ),
             HeapFn::Free => {
                 heap.free(arg(0)? as *mut std::ffi::c_void);
                 Value::Int(0)
             }
             // the test of a `memref` index in the code (`check-indices`) found it out of bounds: the error of the access, at the call that says so
-            HeapFn::Index => return Err(format!("index {} is out of bounds for dimension {} of size {}", arg(0)? as i64, arg(2)? as i64, arg(1)? as i64)),
+            HeapFn::Index => {
+                return Err(format!(
+                    "index {} is out of bounds for dimension {} of size {}",
+                    arg(0)? as i64,
+                    arg(2)? as i64,
+                    arg(1)? as i64
+                ));
+            }
             // (the interpreter does not run the code that calls these: it has its own check)
             HeapFn::Check | HeapFn::Bounds => Value::Int(0),
             HeapFn::Escape => Value::Int(0),
@@ -1522,23 +1952,45 @@ impl Vm {
 
     /// Starts a call of `callee`: an IR function the VM interprets becomes the top activation; anything else (a host function, a library function,
     /// native code) is called and its value is put where the caller expects it.
-    fn start_call(&self, acts: &mut Vec<Activation>, regs: &mut Vec<Value>, max: usize, callee: Arc<str>, args: Vec<Value>) -> Result<(), String> {
+    fn start_call(
+        &self,
+        acts: &mut Vec<Activation>,
+        regs: &mut Vec<Value>,
+        max: usize,
+        callee: Arc<str>,
+        args: Vec<Value>,
+    ) -> Result<(), String> {
         // the call site keeps what it found: the same name is the same function
-        let site = acts.last().and_then(|a| match &a.code.blocks[a.block].instrs[a.pc].fast {
-            Some(code::Fast::Call { cache, .. }) => Some(cache.clone()),
-            _ => None,
-        });
+        let site = acts
+            .last()
+            .and_then(|a| match &a.code.blocks[a.block].instrs[a.pc].fast {
+                Some(code::Fast::Call { cache, .. }) => Some(cache.clone()),
+                _ => None,
+            });
         let callable = match site.as_ref().and_then(|c| c.get()) {
             Some(c) => c.clone(),
             None => {
-                let c = self.inner.functions.get(&*callee).map(|c| c.clone()).ok_or_else(|| format!("no function `{callee}`"))?;
+                let c = self
+                    .inner
+                    .functions
+                    .get(&*callee)
+                    .map(|c| c.clone())
+                    .ok_or_else(|| format!("no function `{callee}`"))?;
                 if let Some(cell) = &site {
                     let _ = cell.set(c.clone());
                 }
                 c
             }
         };
-        if let Callable::Ir { unit, op, id, stub, code, .. } = &*callable {
+        if let Callable::Ir {
+            unit,
+            op,
+            id,
+            stub,
+            code,
+            ..
+        } = &*callable
+        {
             let entry = self.entry_of(*id);
             if entry == *stub || entry <= IN_VM {
                 if acts.len() >= max {
@@ -1556,7 +2008,9 @@ impl Vm {
         if self.inner.heap.checking() {
             if callee.as_ref() == "memcpy" {
                 if let (Some(Value::Int(to)), Some(Value::Int(len))) = (args.first(), args.get(2)) {
-                    self.inner.heap.mark_init(*to as u64 as usize, *len as u64 as usize);
+                    self.inner
+                        .heap
+                        .mark_init(*to as u64 as usize, *len as u64 as usize);
                 }
             } else if !heap::is_heap_function(&callee) {
                 for value in &args {
@@ -1569,17 +2023,22 @@ impl Vm {
         // a heap function is told where the call comes from, for the report of what is never freed
         let heap_call = heap::is_heap_function(&callee) && self.inner.heap.tracking_sites();
         if heap_call {
-            heap::set_site(backtrace::Backtrace::capture(acts, regs));
+            heap::set_site(backtrace::Backtrace::capture_site(acts));
         }
         let value = match &*callable {
-            Callable::Extern { direct: Some(which), .. } => self.heap_direct(*which, &args),
+            Callable::Extern {
+                direct: Some(which),
+                ..
+            } => self.heap_direct(*which, &args),
             _ => self.call(&callee, &args),
         };
         if heap_call {
             heap::clear_site();
         }
         let value = value?;
-        acts.last_mut().expect("a caller").finish_call(regs, Some(value))
+        acts.last_mut()
+            .expect("a caller")
+            .finish_call(regs, Some(value))
     }
 }
 
@@ -1600,17 +2059,37 @@ struct Activation {
 }
 
 impl Activation {
-    fn new(name: Arc<str>, unit: Arc<Unit>, func: OpId, code: Arc<code::FuncCode>, regs: &mut Vec<Value>) -> Activation {
+    fn new(
+        name: Arc<str>,
+        unit: Arc<Unit>,
+        func: OpId,
+        code: Arc<code::FuncCode>,
+        regs: &mut Vec<Value>,
+    ) -> Activation {
         let base = regs.len();
         regs.resize(base + code.slots, Value::Int(0));
-        Activation { name, unit, func, code, base, block: 0, pc: 0, back: Vec::new(), _allocas: Frame::enter() }
+        Activation {
+            name,
+            unit,
+            func,
+            code,
+            base,
+            block: 0,
+            pc: 0,
+            back: Vec::new(),
+            _allocas: Frame::enter(),
+        }
     }
 
     /// Puts the values a branch passes into the arguments of block `to`.
     fn enter_block(&self, regs: &mut [Value], to: usize, values: Vec<Value>) -> Result<(), String> {
         let params = &self.code.blocks[to].args;
         if params.len() != values.len() {
-            return Err(format!("a block takes {} values, got {}", params.len(), values.len()));
+            return Err(format!(
+                "a block takes {} values, got {}",
+                params.len(),
+                values.len()
+            ));
         }
         for (slot, value) in params.iter().zip(values) {
             regs[self.base + slot] = value;
@@ -1622,7 +2101,10 @@ impl Activation {
     fn finish_call(&mut self, regs: &mut [Value], value: Option<Value>) -> Result<(), String> {
         let instr = &self.code.blocks[self.block].instrs[self.pc];
         if let Some(&(result, _)) = self.unit.module.op(instr.op).results.first() {
-            let slot = self.code.slot(result).ok_or("a result outside its function")?;
+            let slot = self
+                .code
+                .slot(result)
+                .ok_or("a result outside its function")?;
             regs[self.base + slot] = value.unwrap_or(Value::Int(0));
         }
         self.pc += 1;
@@ -1641,20 +2123,41 @@ pub(crate) enum OwnedKind {
 
 /// What the first result of the function `func` is, if it is marked `own`.
 fn owned_result(ctx: &Context, module: &Module, func: OpId) -> Option<OwnedKind> {
-    let Some(AttrValue::Dict(items, _)) = ctx.get_attr(module.op(func).attrs) else { return None };
+    let Some(AttrValue::Dict(items, _)) = ctx.get_attr(module.op(func).attrs) else {
+        return None;
+    };
     let key = module.attr_key("res_attrs");
-    let Some(AttrValue::List(results, _)) = items.iter().find(|(k, _)| *k == key).and_then(|(_, v)| ctx.get_attr(*v)) else { return None };
+    let Some(AttrValue::List(results, _)) = items
+        .iter()
+        .find(|(k, _)| *k == key)
+        .and_then(|(_, v)| ctx.get_attr(*v))
+    else {
+        return None;
+    };
     let own = module.attr_key("own");
-    if !matches!(results.first(), Some(AttrValue::Dict(marks, _)) if marks.iter().any(|(k, _)| *k == own)) {
+    if !matches!(results.first(), Some(AttrValue::Dict(marks, _)) if marks.iter().any(|(k, _)| *k == own))
+    {
         return None;
     }
     // the type of the result says how the host reads it
     let key = module.attr_key("function_type");
-    let Some(AttrValue::Type(function_type, _)) = items.iter().find(|(k, _)| *k == key).and_then(|(_, v)| ctx.get_attr(*v)) else { return None };
-    let Some(crate::parser::ir::types::Type::Func(signature)) = ctx.get_type(function_type.base()) else { return None };
+    let Some(AttrValue::Type(function_type, _)) = items
+        .iter()
+        .find(|(k, _)| *k == key)
+        .and_then(|(_, v)| ctx.get_attr(*v))
+    else {
+        return None;
+    };
+    let Some(crate::parser::ir::types::Type::Func(signature)) = ctx.get_type(function_type.base())
+    else {
+        return None;
+    };
     match ctx.get_type(signature.outputs.first()?.base())? {
         crate::parser::ir::types::Type::Ptr => Some(OwnedKind::Ptr),
-        crate::parser::ir::types::Type::Memref { elem, dims, .. } => Some(OwnedKind::Memref { elem_bytes: memory::size_of(module, ctx, *elem).ok()?, rank: dims.len() }),
+        crate::parser::ir::types::Type::Memref { elem, dims, .. } => Some(OwnedKind::Memref {
+            elem_bytes: memory::size_of(module, ctx, *elem).ok()?,
+            rank: dims.len(),
+        }),
         _ => None,
     }
 }
@@ -1766,11 +2269,7 @@ mod tests {
         vm.add_source(LOOP).unwrap();
         vm.add_source("func.func private @sum_to(i64) -> i64\nfunc.func @twice(%n: i64) -> i64 {\n %a = func.call @sum_to(%n) : (i64) -> i64\n %b = arith.addi %a, %a : i64\n func.return %b : i64\n}").unwrap();
         assert_eq!(vm.call("twice", &[Value::Int(10)]), Ok(Value::Int(110)));
-        assert!(
-            vm.add_source(LOOP)
-                .unwrap_err()
-                .contains("already defined")
-        );
+        assert!(vm.add_source(LOOP).unwrap_err().contains("already defined"));
     }
 
     #[test]
@@ -1806,7 +2305,12 @@ mod tests {
         let vm = Vm::new();
         vm.add_source("func.func @down(%n: i64) -> i64 {\n %z = arith.constant 0 : i64\n %c = arith.cmpi eq, %n, %z : i64\n cf.cond_br %c, ^done, ^more\n^done:\n func.return %z : i64\n^more:\n %one = arith.constant 1 : i64\n %m = arith.subi %n, %one : i64\n %r = func.call @down(%m) : (i64) -> i64\n %s = arith.addi %r, %one : i64\n func.return %s : i64\n}").unwrap();
         // 200_000 nested calls on a thread with a small stack
-        let out = std::thread::Builder::new().stack_size(256 * 1024).spawn(move || vm.call("down", &[Value::Int(200_000)])).unwrap().join().unwrap();
+        let out = std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(move || vm.call("down", &[Value::Int(200_000)]))
+            .unwrap()
+            .join()
+            .unwrap();
         assert_eq!(out, Ok(Value::Int(200_000)));
     }
 
@@ -1817,23 +2321,53 @@ mod tests {
         vm.add_source_named(source, "prog.dil").unwrap();
         let error = vm.call_traced("main", &[Value::Int(7)]).unwrap_err();
         assert_eq!(error.message, "division by zero");
-        let names: Vec<&str> = error.backtrace.frames.iter().map(|f| f.function.as_str()).collect();
+        let names: Vec<&str> = error
+            .backtrace
+            .frames
+            .iter()
+            .map(|f| f.function.as_str())
+            .collect();
         assert_eq!(names, ["leaf", "mid", "main"], "innermost first");
         // each frame is at the line of the op it was running (0 based)
-        let lines: Vec<usize> = error.backtrace.frames.iter().map(|f| f.position().expect("a position").0).collect();
+        let lines: Vec<usize> = error
+            .backtrace
+            .frames
+            .iter()
+            .map(|f| f.position().expect("a position").0)
+            .collect();
         assert_eq!(lines, [1, 6, 10]);
         // the innermost shows the values the op reads
-        assert_eq!(error.backtrace.frames[0].vars(), [("%a".to_owned(), "i64".to_owned(), "7".to_owned()), ("%b".to_owned(), "i64".to_owned(), "0".to_owned())]);
+        assert_eq!(
+            error.backtrace.frames[0].vars(),
+            [
+                ("%a".to_owned(), "i64".to_owned(), "7".to_owned()),
+                ("%b".to_owned(), "i64".to_owned(), "0".to_owned())
+            ]
+        );
         // the old one-line form is still what Display says
         assert_eq!(error.to_string(), "main: mid: leaf: division by zero");
         assert_eq!(vm.call("main", &[Value::Int(7)]), Err(error.to_string()));
         let text = error.render();
-        for want in ["division by zero", "@leaf", "@mid", "@main", "prog.dil:2", "arith.divsi", "%a", "%b"] {
+        for want in [
+            "division by zero",
+            "@leaf",
+            "@mid",
+            "@main",
+            "prog.dil:2",
+            "arith.divsi",
+            "%a",
+            "%b",
+        ] {
             assert!(text.contains(want), "missing `{want}` in:\n{text}");
         }
         // a call that works leaves nothing behind for the next failure to find
-        assert_eq!(vm.call("leaf", &[Value::Int(6), Value::Int(3)]), Ok(Value::Int(2)));
-        let again = vm.call_traced("leaf", &[Value::Int(1), Value::Int(0)]).unwrap_err();
+        assert_eq!(
+            vm.call("leaf", &[Value::Int(6), Value::Int(3)]),
+            Ok(Value::Int(2))
+        );
+        let again = vm
+            .call_traced("leaf", &[Value::Int(1), Value::Int(0)])
+            .unwrap_err();
         assert_eq!(again.backtrace.frames.len(), 1);
         // an error that is not in a run at all (no such function) has a message and no frames
         let none = vm.call_traced("nothing", &[]).unwrap_err();
@@ -1857,21 +2391,42 @@ mod tests {
         // one block was never freed, with the stack of where it was made
         assert_eq!(report.leaks.len(), 1);
         assert_eq!(report.leaks[0].size, 32);
-        let Site::Vm(trace) = &report.leaks[0].site else { panic!("a VM site") };
+        let Site::Vm(trace) = &report.leaks[0].site else {
+            panic!("a VM site")
+        };
         assert_eq!(trace.frames[0].function, "leaky");
         assert_eq!(trace.frames[0].position().map(|p| p.0), Some(4));
         // the second free of the same block is a double free: recorded, and it freed nothing
         assert_eq!(report.bad.len(), 1);
         assert_eq!(report.bad[0].kind, BadKind::DoubleFree);
         let stats = report.stats;
-        assert_eq!((stats.allocations, stats.frees, stats.live_blocks, stats.live_bytes), (2, 1, 1, 32));
+        assert_eq!(
+            (
+                stats.allocations,
+                stats.frees,
+                stats.live_blocks,
+                stats.live_bytes
+            ),
+            (2, 1, 1, 32)
+        );
         let text = report.render();
-        for want in ["1 block (32 bytes) never freed", "1 bad free", "allocated here and never freed", "already freed", "@leaky", "heap.dil:5", "func.call @malloc"] {
+        for want in [
+            "1 block (32 bytes) never freed",
+            "1 bad free",
+            "allocated here and never freed",
+            "already freed",
+            "@leaky",
+            "heap.dil:5",
+            "func.call @malloc",
+        ] {
             assert!(text.contains(want), "missing `{want}` in:\n{text}");
         }
         // a free of an address the heap never made is recorded and ignored, not passed on
         assert_eq!(vm.call("free", &[Value::Int(0x10)]), Ok(Value::Int(0)));
-        assert_eq!(vm.leak_report().bad.last().map(|b| b.kind), Some(BadKind::UnknownFree));
+        assert_eq!(
+            vm.leak_report().bad.last().map(|b| b.kind),
+            Some(BadKind::UnknownFree)
+        );
         // a block that moves keeps one entry, of the new size
         let grown = Vm::new();
         grown.set_leak_report(false);
@@ -1906,16 +2461,26 @@ mod tests {
         vm.set_leak_report(false);
         vm.add_source(HEAP_PROGRAM).unwrap();
         let address = vm.call("make", &[Value::Int(16)]).unwrap().int().unwrap() as usize;
-        assert_eq!(vm.leak_report().leaks.len(), 1, "until the host takes it, it is the VM's");
+        assert_eq!(
+            vm.leak_report().leaks.len(),
+            1,
+            "until the host takes it, it is the VM's"
+        );
         let mut block = vm.adopt(address).unwrap();
         assert_eq!(block.len(), 16);
         assert_eq!(block.as_slice()[0], 42);
         block.as_mut_slice()[1] = 7;
-        assert!(vm.leak_report().is_clean(), "the host has it now: not a leak");
+        assert!(
+            vm.leak_report().is_clean(),
+            "the host has it now: not a leak"
+        );
         assert!(vm.adopt(address).is_err(), "it can be taken once");
         assert!(vm.adopt(0x1234).is_err());
         drop(block);
-        assert!(vm.leak_report().is_clean(), "the host's free is not a bad free of the VM's");
+        assert!(
+            vm.leak_report().is_clean(),
+            "the host's free is not a bad free of the VM's"
+        );
     }
 
     #[test]
@@ -1951,11 +2516,25 @@ mod tests {
             memref.store %v3, %m[%c1, %c2] : memref<2x3xi32>\n func.return %m : memref<2x3xi32>\n}";
         vm.add_source(source).unwrap();
         let (_, owned) = vm.call_owned("grid", &[]).unwrap();
-        let memref = owned.memref().expect("a memref result is handed over with its descriptor");
-        assert_eq!((memref.sizes.clone(), memref.strides.clone(), memref.offset, memref.elem_bytes), (vec![2, 3], vec![3, 1], 0, 4));
+        let memref = owned
+            .memref()
+            .expect("a memref result is handed over with its descriptor");
+        assert_eq!(
+            (
+                memref.sizes.clone(),
+                memref.strides.clone(),
+                memref.offset,
+                memref.elem_bytes
+            ),
+            (vec![2, 3], vec![3, 1], 0, 4)
+        );
         assert_eq!(memref.len(), 6);
         assert!(vm.leak_report().is_clean(), "the buffer is the host's now");
-        let ints: Vec<i32> = memref.to_bytes().chunks(4).map(|b| i32::from_le_bytes(b.try_into().unwrap())).collect();
+        let ints: Vec<i32> = memref
+            .to_bytes()
+            .chunks(4)
+            .map(|b| i32::from_le_bytes(b.try_into().unwrap()))
+            .collect();
         assert_eq!(ints[0..3], [5, 6, 7]);
         assert_eq!(ints[5], 15);
         drop(memref);
@@ -1981,7 +2560,10 @@ mod tests {
         let handles: Vec<_> = (0..threads)
             .map(|i| {
                 let vm = vm.clone();
-                std::thread::Builder::new().name(format!("worker-{i}")).spawn(move || vm.call("churn", &[Value::Int(rounds)])).unwrap()
+                std::thread::Builder::new()
+                    .name(format!("worker-{i}"))
+                    .spawn(move || vm.call("churn", &[Value::Int(rounds)]))
+                    .unwrap()
             })
             .collect();
         for h in handles {
@@ -1989,13 +2571,22 @@ mod tests {
         }
         let report = vm.leak_report();
         assert!(report.is_clean(), "{}", report.render());
-        assert_eq!((report.stats.allocations, report.stats.frees), (threads as u64 * rounds as u64, threads as u64 * rounds as u64));
+        assert_eq!(
+            (report.stats.allocations, report.stats.frees),
+            (
+                threads as u64 * rounds as u64,
+                threads as u64 * rounds as u64
+            )
+        );
         assert_eq!((report.stats.live_blocks, report.stats.live_bytes), (0, 0));
         // each thread leaves one block: the report has one for each, named by the thread that made it
         let leakers: Vec<_> = (0..threads)
             .map(|i| {
                 let vm = vm.clone();
-                std::thread::Builder::new().name(format!("leaker-{i}")).spawn(move || vm.call("leak_one", &[])).unwrap()
+                std::thread::Builder::new()
+                    .name(format!("leaker-{i}"))
+                    .spawn(move || vm.call("leak_one", &[]))
+                    .unwrap()
             })
             .collect();
         for h in leakers {
@@ -2003,11 +2594,25 @@ mod tests {
         }
         let report = vm.leak_report();
         assert_eq!(report.leaks.len(), threads);
-        let mut names: Vec<_> = report.leaks.iter().map(|l| l.thread.clone().unwrap_or_default()).collect();
+        let mut names: Vec<_> = report
+            .leaks
+            .iter()
+            .map(|l| l.thread.clone().unwrap_or_default())
+            .collect();
         names.sort();
-        assert_eq!(names, (0..threads).map(|i| format!("leaker-{i}")).collect::<Vec<_>>());
+        assert_eq!(
+            names,
+            (0..threads)
+                .map(|i| format!("leaker-{i}"))
+                .collect::<Vec<_>>()
+        );
         let text = report.render();
-        assert!(text.contains("8 blocks (64 bytes) allocated here") && text.contains("(threads: leaker-0") && text.contains("@leak_one"), "{text}");
+        assert!(
+            text.contains("8 blocks (64 bytes) allocated here")
+                && text.contains("(threads: leaker-0")
+                && text.contains("@leak_one"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -2037,7 +2642,14 @@ mod tests {
         let report = vm.leak_report();
         assert_eq!(report.stats.frees, rounds as u64);
         assert_eq!(report.bad.len(), rounds, "one bad free for each round");
-        assert!(report.bad.iter().all(|b| b.kind == heap::BadKind::DoubleFree), "{:?}", report.bad.iter().map(|b| b.kind).collect::<Vec<_>>().len());
+        assert!(
+            report
+                .bad
+                .iter()
+                .all(|b| b.kind == heap::BadKind::DoubleFree),
+            "{:?}",
+            report.bad.iter().map(|b| b.kind).collect::<Vec<_>>().len()
+        );
         assert!(report.leaks.is_empty());
     }
 
@@ -2070,7 +2682,12 @@ mod tests {
         assert_eq!((report.leaks.len(), report.leaks[0].size), (1, 40));
         assert!(report.bad.is_empty());
         let text = report.render();
-        assert!(text.contains("1 block (40 bytes) allocated here and never freed") && text.contains("@on_purpose") && text.contains("memref.dil:"), "{text}");
+        assert!(
+            text.contains("1 block (40 bytes) allocated here and never freed")
+                && text.contains("@on_purpose")
+                && text.contains("memref.dil:"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -2080,10 +2697,16 @@ mod tests {
         vm.add_source_named(HEAP_PROGRAM, "heap.dil").unwrap();
         vm.call("leaky", &[Value::Int(8)]).unwrap();
         let report = vm.leak_report();
-        let heap::Site::Vm(trace) = &report.leaks[0].site else { panic!("a VM site") };
+        let heap::Site::Vm(trace) = &report.leaks[0].site else {
+            panic!("a VM site")
+        };
         let (line, col, len) = trace.frames[0].position().unwrap();
         let text = HEAP_PROGRAM.lines().nth(line).unwrap();
-        assert_eq!(&text[col..col + len], "@malloc", "the marker covers the callee, not `func.call`");
+        assert_eq!(
+            &text[col..col + len],
+            "@malloc",
+            "the marker covers the callee, not `func.call`"
+        );
         // an op that names no symbol is marked by its own name
         let error = {
             let vm = Vm::new();
@@ -2092,20 +2715,37 @@ mod tests {
         };
         let (line, col, len) = error.backtrace.frames[0].position().unwrap();
         let source = "func.func @f(%a: i64) -> i64 {\n %z = arith.constant 0 : i64\n %q = arith.divsi %a, %z : i64\n func.return %q : i64\n}";
-        assert_eq!(&source.lines().nth(line).unwrap()[col..col + len], "arith.divsi");
+        assert_eq!(
+            &source.lines().nth(line).unwrap()[col..col + len],
+            "arith.divsi"
+        );
     }
 
     #[test]
     fn the_marker_of_an_unresolved_callee_is_under_its_name() {
-        let error = Vm::new().add_source("func.func @user() {\n  func.call @missing() : () -> ()\n  func.return\n}").unwrap_err();
+        let error = Vm::new()
+            .add_source("func.func @user() {\n  func.call @missing() : () -> ()\n  func.return\n}")
+            .unwrap_err();
         let lines: Vec<&str> = error.lines().collect();
-        let code = lines.iter().position(|l| l.contains("func.call @missing()")).unwrap_or_else(|| panic!("{error}"));
+        let code = lines
+            .iter()
+            .position(|l| l.contains("func.call @missing()"))
+            .unwrap_or_else(|| panic!("{error}"));
         let carets = lines[code + 1];
         // columns in characters (the gutter of the marker line has a box character)
         let column = |line: &str, c: char| line.chars().position(|x| x == c);
-        let under = column(carets, '^').unwrap_or_else(|| panic!("no marker under the line:\n{error}"));
-        assert_eq!(under, column(lines[code], '@').unwrap(), "the marker starts at the symbol:\n{error}");
-        assert_eq!(carets.matches('^').count(), "@missing".len(), "and covers all of it:\n{error}");
+        let under =
+            column(carets, '^').unwrap_or_else(|| panic!("no marker under the line:\n{error}"));
+        assert_eq!(
+            under,
+            column(lines[code], '@').unwrap(),
+            "the marker starts at the symbol:\n{error}"
+        );
+        assert_eq!(
+            carets.matches('^').count(),
+            "@missing".len(),
+            "and covers all of it:\n{error}"
+        );
     }
 
     const TIERS: &str = "func.func private @malloc(index) -> ptr\nfunc.func private @free(ptr)\nfunc.func private @realloc(ptr, index) -> ptr\n\
@@ -2133,7 +2773,11 @@ mod tests {
         assert_eq!(blocks, 2);
         assert!(bytes >= 128 && bytes < 256, "{bytes}");
         assert_eq!((report.stats.allocations, report.stats.frees), (4, 2));
-        assert!(report.render().starts_with("memory: 2 blocks"), "{}", report.render());
+        assert!(
+            report.render().starts_with("memory: 2 blocks"),
+            "{}",
+            report.render()
+        );
     }
 
     #[test]
@@ -2143,18 +2787,33 @@ mod tests {
         assert_eq!(vm.call("three_one_freed", &[]), Ok(Value::Int(1)));
         let report = vm.leak_report();
         assert!(report.is_clean());
-        assert_eq!((report.stats.allocations, report.stats.frees, report.stats.live_blocks), (0, 0, 0));
+        assert_eq!(
+            (
+                report.stats.allocations,
+                report.stats.frees,
+                report.stats.live_blocks
+            ),
+            (0, 0, 0)
+        );
     }
 
     #[test]
     fn a_result_is_handed_to_the_host_at_every_level() {
-        for level in [heap::Accounting::Full, heap::Accounting::Counters, heap::Accounting::Off] {
+        for level in [
+            heap::Accounting::Full,
+            heap::Accounting::Counters,
+            heap::Accounting::Off,
+        ] {
             let vm = tiered(level);
             let (_, owned) = vm.call_owned("gift", &[]).unwrap();
             let block = owned.block().expect("an owned block");
             assert!(block.len() >= 48, "{level:?}: {}", block.len());
             drop(block);
-            assert!(vm.leak_report().is_clean(), "{level:?}: {}", vm.leak_report().render());
+            assert!(
+                vm.leak_report().is_clean(),
+                "{level:?}: {}",
+                vm.leak_report().render()
+            );
         }
     }
 
@@ -2165,7 +2824,11 @@ mod tests {
         vm.set_check_memory(true);
         assert_eq!(vm.inner.heap.accounting(), heap::Accounting::Full);
         vm.set_accounting(heap::Accounting::Counters);
-        assert_eq!(vm.inner.heap.accounting(), heap::Accounting::Full, "checking needs it");
+        assert_eq!(
+            vm.inner.heap.accounting(),
+            heap::Accounting::Full,
+            "checking needs it"
+        );
     }
 
     #[test]
@@ -2173,23 +2836,84 @@ mod tests {
         let vm = Vm::new();
         // every line makes a value and compares it with what it must be; the sum of the passes is returned
         let checks: &[(&str, &str, &str, &str)] = &[
-            ("%a = arith.constant -1 : i8\n %v = arith.extsi %a : i8 to i32", "i32", "-1", "%v"),
-            ("%a = arith.constant -1 : i8\n %v = arith.extui %a : i8 to i32", "i32", "255", "%v"),
-            ("%a = arith.constant 291 : i32\n %v = arith.trunci %a : i32 to i8", "i8", "35", "%v"),
-            ("%a = arith.constant 1 : i32\n %s = arith.constant 31 : i32\n %v = arith.shli %a, %s : i32", "i32", "-2147483648", "%v"),
-            ("%a = arith.constant -8 : i32\n %s = arith.constant 1 : i32\n %v = arith.shrsi %a, %s : i32", "i32", "-4", "%v"),
-            ("%a = arith.constant -8 : i32\n %s = arith.constant 1 : i32\n %v = arith.shrui %a, %s : i32", "i32", "2147483644", "%v"),
-            ("%a = arith.constant -7 : i32\n %b = arith.constant 2 : i32\n %v = arith.divsi %a, %b : i32", "i32", "-3", "%v"),
-            ("%a = arith.constant -7 : i32\n %b = arith.constant 2 : i32\n %v = arith.remsi %a, %b : i32", "i32", "-1", "%v"),
-            ("%a = arith.constant -7 : i32\n %b = arith.constant 2 : i32\n %v = arith.divui %a, %b : i32", "i32", "2147483644", "%v"),
-            ("%a = arith.constant 7 : i64\n %b = arith.constant 3 : i64\n %t = arith.constant 0 : i1\n %v = arith.select %t, %a, %b : i64", "i64", "3", "%v"),
-            ("%a = arith.constant -5 : i32\n %v = arith.index_cast %a : i32 to index", "index", "-5", "%v"),
+            (
+                "%a = arith.constant -1 : i8\n %v = arith.extsi %a : i8 to i32",
+                "i32",
+                "-1",
+                "%v",
+            ),
+            (
+                "%a = arith.constant -1 : i8\n %v = arith.extui %a : i8 to i32",
+                "i32",
+                "255",
+                "%v",
+            ),
+            (
+                "%a = arith.constant 291 : i32\n %v = arith.trunci %a : i32 to i8",
+                "i8",
+                "35",
+                "%v",
+            ),
+            (
+                "%a = arith.constant 1 : i32\n %s = arith.constant 31 : i32\n %v = arith.shli %a, %s : i32",
+                "i32",
+                "-2147483648",
+                "%v",
+            ),
+            (
+                "%a = arith.constant -8 : i32\n %s = arith.constant 1 : i32\n %v = arith.shrsi %a, %s : i32",
+                "i32",
+                "-4",
+                "%v",
+            ),
+            (
+                "%a = arith.constant -8 : i32\n %s = arith.constant 1 : i32\n %v = arith.shrui %a, %s : i32",
+                "i32",
+                "2147483644",
+                "%v",
+            ),
+            (
+                "%a = arith.constant -7 : i32\n %b = arith.constant 2 : i32\n %v = arith.divsi %a, %b : i32",
+                "i32",
+                "-3",
+                "%v",
+            ),
+            (
+                "%a = arith.constant -7 : i32\n %b = arith.constant 2 : i32\n %v = arith.remsi %a, %b : i32",
+                "i32",
+                "-1",
+                "%v",
+            ),
+            (
+                "%a = arith.constant -7 : i32\n %b = arith.constant 2 : i32\n %v = arith.divui %a, %b : i32",
+                "i32",
+                "2147483644",
+                "%v",
+            ),
+            (
+                "%a = arith.constant 7 : i64\n %b = arith.constant 3 : i64\n %t = arith.constant 0 : i1\n %v = arith.select %t, %a, %b : i64",
+                "i64",
+                "3",
+                "%v",
+            ),
+            (
+                "%a = arith.constant -5 : i32\n %v = arith.index_cast %a : i32 to index",
+                "index",
+                "-5",
+                "%v",
+            ),
         ];
-        let mut body = String::from("func.func @checks() -> i64 {\n %zero = arith.constant 0 : i64\n");
+        let mut body =
+            String::from("func.func @checks() -> i64 {\n %zero = arith.constant 0 : i64\n");
         let mut sum = "%zero".to_owned();
         for (i, (make, ty, want, got)) in checks.iter().enumerate() {
             // (each check has names of its own)
-            let make = make.replace("%a", &format!("%a{i}")).replace("%b", &format!("%b{i}")).replace("%s", &format!("%s{i}")).replace("%t", &format!("%t{i}")).replace("%v", &format!("%v{i}"));
+            let make = make
+                .replace("%a", &format!("%a{i}"))
+                .replace("%b", &format!("%b{i}"))
+                .replace("%s", &format!("%s{i}"))
+                .replace("%t", &format!("%t{i}"))
+                .replace("%v", &format!("%v{i}"));
             let got = got.replace("%v", &format!("%v{i}"));
             body.push_str(&format!(" {make}\n %want{i} = arith.constant {want} : {ty}\n %ok{i} = arith.cmpi eq, {got}, %want{i} : {ty}\n %n{i} = arith.extui %ok{i} : i1 to i64\n %sum{i} = arith.addi {sum}, %n{i} : i64\n"));
             sum = format!("%sum{i}");
@@ -2216,19 +2940,35 @@ mod tests {
     #[test]
     fn a_stack_trace_points_at_the_front_ends_source_and_not_at_ir_text() {
         use crate::parser::ir::{loc::Loc, source::SourceRegistry};
-        use dark_lang_common::{lexer::{source_manager::SourceManager, token_buffer::TokenIndex}, value_store::SharedValueStores};
+        use dark_lang_common::{
+            lexer::{source_manager::SourceManager, token_buffer::TokenIndex},
+            value_store::SharedValueStores,
+        };
         use dark_lang_diagnostics::consumer::{Consumer, StringConsumer};
         // the IR a front end made for `fn half(a, b) { a / b }`, and the tokens it lexed that from
         const SOURCE: &str = "fn half(a, b) {\n    a / b\n}\n";
-        let mut c = crate::testing::convert::run("func.func @half(%a: i64, %b: i64) -> i64 {\n %r = arith.divsi %a, %b : i64\n func.return %r : i64\n}");
+        let mut c = crate::testing::convert::run(
+            "func.func @half(%a: i64, %b: i64) -> i64 {\n %r = arith.divsi %a, %b : i64\n func.return %r : i64\n}",
+        );
         assert!(!c.has_error, "{}", c.diagnostics);
         let capture = StringConsumer::new();
         let consumer: Arc<dyn Consumer> = capture.clone();
-        let buf = crate::lexer::lex::lex(Arc::new(SharedValueStores::new()), Arc::new(SourceManager::from_string("main.fe", SOURCE.to_owned())), consumer, dark_lang_diagnostics::code_registry());
+        let buf = crate::lexer::lex::lex(
+            Arc::new(SharedValueStores::new()),
+            Arc::new(SourceManager::from_string("main.fe", SOURCE.to_owned())),
+            consumer,
+            dark_lang_diagnostics::code_registry(),
+        );
         let text = |i: usize| buf.get_token_text(TokenIndex::new(i as i32)).into_owned();
-        let divide = (0..buf.size()).find(|&i| text(i) == "/").expect("the slash");
+        let divide = (0..buf.size())
+            .find(|&i| text(i) == "/")
+            .expect("the slash");
         let source = c.ctx.extension::<SourceRegistry>().add(Arc::new(buf));
-        let location = c.module.add_location(Loc::Source { source, first: divide as u32 - 1, last: divide as u32 + 1 });
+        let location = c.module.add_location(Loc::Source {
+            source,
+            first: divide as u32 - 1,
+            last: divide as u32 + 1,
+        });
         let ops: Vec<OpId> = c.module.ops.iter().map(|(id, _)| id).collect();
         for op in ops {
             if c.module.get_string(c.module.op(op).name) == "arith.divsi" {
@@ -2237,11 +2977,16 @@ mod tests {
         }
         let vm = Vm::new();
         vm.add_module(c.ctx, c.module, "half.dil").unwrap();
-        let error = vm.call_traced("half", &[Value::Int(1), Value::Int(0)]).unwrap_err();
+        let error = vm
+            .call_traced("half", &[Value::Int(1), Value::Int(0)])
+            .unwrap_err();
         let shown = error.render();
         // the file and the line of the language the user wrote, with that line, and the run `a / b` marked: nothing of the IR text
         assert!(shown.contains("main.fe:2"), "{shown}");
-        assert!(shown.contains("a / b") && !shown.contains("arith.divsi"), "{shown}");
+        assert!(
+            shown.contains("a / b") && !shown.contains("arith.divsi"),
+            "{shown}"
+        );
         assert!(!shown.contains("half.dil"), "{shown}");
     }
 
@@ -2279,21 +3024,49 @@ mod tests {
         let fail = |name: &str| checked_vm(true).call_traced(name, &[]).unwrap_err();
         // past the end of a 16-byte block: the write at byte 16
         let e = fail("oob_write");
-        assert!(e.message.contains("write of 8 bytes") && e.message.contains("0 bytes after the end"), "{}", e.message);
-        assert!(e.message.contains("16-byte block") && e.message.contains("allocated in @oob_write line"), "{}", e.message);
+        assert!(
+            e.message.contains("write of 8 bytes") && e.message.contains("0 bytes after the end"),
+            "{}",
+            e.message
+        );
+        assert!(
+            e.message.contains("16-byte block")
+                && e.message.contains("allocated in @oob_write line"),
+            "{}",
+            e.message
+        );
         assert_eq!(e.backtrace.frames[0].function, "oob_write");
         // just before a block
         let e = fail("before");
-        assert!(e.message.contains("8 bytes before the 16-byte block"), "{}", e.message);
+        assert!(
+            e.message.contains("8 bytes before the 16-byte block"),
+            "{}",
+            e.message
+        );
         // after a free
         let e = fail("use_after_free");
-        assert!(e.message.contains("use after free") && e.message.contains("freed in @use_after_free line"), "{}", e.message);
+        assert!(
+            e.message.contains("use after free")
+                && e.message.contains("freed in @use_after_free line"),
+            "{}",
+            e.message
+        );
         // bytes nobody wrote
         let e = fail("uninitialized");
-        assert!(e.message.contains("read of uninitialized memory: byte 0 of the 16-byte block"), "{}", e.message);
+        assert!(
+            e.message
+                .contains("read of uninitialized memory: byte 0 of the 16-byte block"),
+            "{}",
+            e.message
+        );
         // and the stack trace of the access says where, with the marker on the op
         let text = e.render();
-        assert!(text.contains("@uninitialized") && text.contains("checked.dil:") && text.contains("ptr.load"), "{text}");
+        assert!(
+            text.contains("@uninitialized")
+                && text.contains("checked.dil:")
+                && text.contains("ptr.load"),
+            "{text}"
+        );
         // what is fine stays fine: written then read, calloc, a block kept across realloc, memcpy, and a block a C function wrote
         assert_eq!(vm.call("fine", &[]), Ok(Value::Int(7)));
         assert_eq!(vm.call("zeroed", &[]), Ok(Value::Int(0)));
@@ -2301,7 +3074,12 @@ mod tests {
         assert_eq!(vm.call("filled_by_the_host", &[]), Ok(Value::Int(42)));
         // the new bytes after a realloc are not written
         let e = fail("grown");
-        assert!(e.message.contains("read of uninitialized memory: byte 8 of the 64-byte block"), "{}", e.message);
+        assert!(
+            e.message
+                .contains("read of uninitialized memory: byte 8 of the 64-byte block"),
+            "{}",
+            e.message
+        );
     }
 
     #[test]
@@ -2324,7 +3102,13 @@ mod tests {
         let own = vm.runtime().entry(vm.function_id("sum_to").unwrap());
         let on = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flag = on.clone();
-        vm.set_call_hook(move |_| if flag.load(std::sync::atomic::Ordering::Relaxed) { native_answer as *const () as usize } else { own });
+        vm.set_call_hook(move |_| {
+            if flag.load(std::sync::atomic::Ordering::Relaxed) {
+                native_answer as *const () as usize
+            } else {
+                own
+            }
+        });
         assert_eq!(vm.call("sum_to", &[Value::Int(3)]), Ok(Value::Int(6)));
         on.store(true, std::sync::atomic::Ordering::Relaxed);
         assert_eq!(vm.call("sum_to", &[Value::Int(3)]), Ok(Value::Int(3000)));
@@ -2337,7 +3121,10 @@ mod tests {
         let error = vm
             .add_source("func.func @f(%a: i64, %b: i64) -> i64 {\n %s = asm.block aarch64 ins(x0 = %a, x1 = %b) outs(x0 : i64) {\n adds x0, x0, x1\n }\n func.return %s : i64\n}")
             .unwrap_err();
-        assert!(error.contains("E161") && error.contains("asm.block"), "{error}");
+        assert!(
+            error.contains("E161") && error.contains("asm.block"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -2368,7 +3155,13 @@ mod tests {
         let written = vm
             .call(
                 "snprintf",
-                &[out.clone(), Value::Int(64), format, Value::Int(12), Value::Int(34)],
+                &[
+                    out.clone(),
+                    Value::Int(64),
+                    format,
+                    Value::Int(12),
+                    Value::Int(34),
+                ],
             )
             .unwrap();
         assert_eq!(written, Value::Int(5));
@@ -2381,13 +3174,15 @@ mod tests {
         let vm = Vm::new();
         assert!(
             vm.add_source(
-                "func.func private @f(i32) -> i32 attributes {lib = \"nosuchlib_xyz\", cc = \"c\"}")
+                "func.func private @f(i32) -> i32 attributes {lib = \"nosuchlib_xyz\", cc = \"c\"}"
+            )
             .unwrap_err()
             .contains("nosuchlib_xyz")
         );
         assert!(
             vm.add_source(
-                "func.func private @nosuchsym_xyz(i32) -> i32 attributes {lib = \"c\", cc = \"c\"}")
+                "func.func private @nosuchsym_xyz(i32) -> i32 attributes {lib = \"c\", cc = \"c\"}"
+            )
             .unwrap_err()
             .contains("nosuchsym_xyz")
         );
@@ -2409,21 +3204,51 @@ mod tests {
     fn integers_wrap_at_their_own_width() {
         let add = "func.func @f(%a: i32, %b: i32) -> i32 {\n %r = arith.addi %a, %b : i32\n func.return %r : i32\n}";
         // 2^31 - 1 + 1 wraps to the pattern of -2^31
-        assert_eq!(run(add, "f", &[Value::Int(i32::MAX as i64), Value::Int(1)]), Ok(Value::Int(0x8000_0000)));
+        assert_eq!(
+            run(add, "f", &[Value::Int(i32::MAX as i64), Value::Int(1)]),
+            Ok(Value::Int(0x8000_0000))
+        );
         let less = "func.func @f(%a: i32, %b: i32) -> i1 {\n %r = arith.addi %a, %b : i32\n %z = arith.constant 0 : i32\n %c = arith.cmpi slt, %r, %z : i32\n func.return %c : i1\n}";
-        assert_eq!(run(less, "f", &[Value::Int(i32::MAX as i64), Value::Int(1)]), Ok(Value::Int(1)), "negative as signed");
+        assert_eq!(
+            run(less, "f", &[Value::Int(i32::MAX as i64), Value::Int(1)]),
+            Ok(Value::Int(1)),
+            "negative as signed"
+        );
         let narrow = "func.func @f(%a: i8, %b: i8) -> i8 {\n %r = arith.addi %a, %b : i8\n func.return %r : i8\n}";
-        assert_eq!(run(narrow, "f", &[Value::Int(200), Value::Int(100)]), Ok(Value::Int(44)));
+        assert_eq!(
+            run(narrow, "f", &[Value::Int(200), Value::Int(100)]),
+            Ok(Value::Int(44))
+        );
         let unsigned = "func.func @f(%a: i8, %b: i8) -> i1 {\n %c = arith.cmpi ult, %a, %b : i8\n func.return %c : i1\n}";
-        assert_eq!(run(unsigned, "f", &[Value::Int(100), Value::Int(200)]), Ok(Value::Int(1)));
+        assert_eq!(
+            run(unsigned, "f", &[Value::Int(100), Value::Int(200)]),
+            Ok(Value::Int(1))
+        );
         // -56 is the pattern of 200 in i8: the high bits the caller left are ignored
-        assert_eq!(run(unsigned, "f", &[Value::Int(100), Value::Int(-56)]), Ok(Value::Int(1)));
+        assert_eq!(
+            run(unsigned, "f", &[Value::Int(100), Value::Int(-56)]),
+            Ok(Value::Int(1))
+        );
         let signed_div = "func.func @f(%a: i8, %b: i8) -> i8 {\n %r = arith.divsi %a, %b : i8\n func.return %r : i8\n}";
-        assert_eq!(run(signed_div, "f", &[Value::Int(-100), Value::Int(7)]), Ok(Value::Int((-14i8) as u8 as i64)));
-        assert!(run(signed_div, "f", &[Value::Int(1), Value::Int(0)]).unwrap_err().contains("zero"));
-        assert!(run(signed_div, "f", &[Value::Int(-128), Value::Int(-1)]).unwrap_err().contains("overflow"));
+        assert_eq!(
+            run(signed_div, "f", &[Value::Int(-100), Value::Int(7)]),
+            Ok(Value::Int((-14i8) as u8 as i64))
+        );
+        assert!(
+            run(signed_div, "f", &[Value::Int(1), Value::Int(0)])
+                .unwrap_err()
+                .contains("zero")
+        );
+        assert!(
+            run(signed_div, "f", &[Value::Int(-128), Value::Int(-1)])
+                .unwrap_err()
+                .contains("overflow")
+        );
         let shift = "func.func @f(%a: i8, %b: i8) -> i8 {\n %r = arith.shli %a, %b : i8\n func.return %r : i8\n}";
-        assert_eq!(run(shift, "f", &[Value::Int(0x81), Value::Int(1)]), Ok(Value::Int(2)));
+        assert_eq!(
+            run(shift, "f", &[Value::Int(0x81), Value::Int(1)]),
+            Ok(Value::Int(2))
+        );
         assert!(run(shift, "f", &[Value::Int(1), Value::Int(8)]).is_err());
     }
 
@@ -2431,25 +3256,44 @@ mod tests {
     fn integers_wider_than_64_bits_work() {
         // 2^64 * 2^63 = 2^127: the pattern of the smallest i128, a wide value
         let mul = "func.func @f() -> i128 {\n %a = arith.constant 18446744073709551616 : i128\n %b = arith.constant 9223372036854775808 : i128\n %r = arith.muli %a, %b : i128\n func.return %r : i128\n}";
-        assert_eq!(run(mul, "f", &[]), Ok(Value::Wide(Arc::new(rug::Integer::from(1) << 127))));
+        assert_eq!(
+            run(mul, "f", &[]),
+            Ok(Value::Wide(Arc::new(rug::Integer::from(1) << 127)))
+        );
         // as signed it is negative: 2^127 < 0
         let sign = "func.func @f() -> i1 {\n %a = arith.constant 18446744073709551616 : i128\n %b = arith.constant 9223372036854775808 : i128\n %r = arith.muli %a, %b : i128\n %z = arith.constant 0 : i128\n %c = arith.cmpi slt, %r, %z : i128\n func.return %c : i1\n}";
         assert_eq!(run(sign, "f", &[]), Ok(Value::Int(1)));
         // 2^200 + 2^200 in 256 bits, then truncated to 8 bits is 0, and shifted down by 199 is 2
-        let big = format!("func.func @f() -> i256 {{\n %a = arith.constant {} : i256\n %r = arith.addi %a, %a : i256\n func.return %r : i256\n}}", rug::Integer::from(1) << 200);
-        assert_eq!(run(&big, "f", &[]), Ok(Value::Wide(Arc::new(rug::Integer::from(1) << 201))));
-        let shifted = format!("func.func @f() -> i8 {{\n %a = arith.constant {} : i256\n %s = arith.constant 199 : i256\n %r = arith.shrui %a, %s : i256\n %t = arith.trunci %r : i256 to i8\n func.return %t : i8\n}}", rug::Integer::from(1) << 200);
+        let big = format!(
+            "func.func @f() -> i256 {{\n %a = arith.constant {} : i256\n %r = arith.addi %a, %a : i256\n func.return %r : i256\n}}",
+            rug::Integer::from(1) << 200
+        );
+        assert_eq!(
+            run(&big, "f", &[]),
+            Ok(Value::Wide(Arc::new(rug::Integer::from(1) << 201)))
+        );
+        let shifted = format!(
+            "func.func @f() -> i8 {{\n %a = arith.constant {} : i256\n %s = arith.constant 199 : i256\n %r = arith.shrui %a, %s : i256\n %t = arith.trunci %r : i256 to i8\n func.return %t : i8\n}}",
+            rug::Integer::from(1) << 200
+        );
         assert_eq!(run(&shifted, "f", &[]), Ok(Value::Int(2)));
         // widening keeps the sign for extsi and not for extui
         let ext = "func.func @f(%a: i8) -> i128 {\n %r = arith.extsi %a : i8 to i128\n func.return %r : i128\n}";
-        assert_eq!(run(ext, "f", &[Value::Int(-1)]), Ok(Value::Wide(Arc::new((rug::Integer::from(1) << 128) - 1))));
+        assert_eq!(
+            run(ext, "f", &[Value::Int(-1)]),
+            Ok(Value::Wide(Arc::new((rug::Integer::from(1) << 128) - 1)))
+        );
         let extu = "func.func @f(%a: i8) -> i128 {\n %r = arith.extui %a : i8 to i128\n func.return %r : i128\n}";
-        assert_eq!(run(extu, "f", &[Value::Int(-1)]), Ok(Value::Wide(Arc::new(rug::Integer::from(255)))));
+        assert_eq!(
+            run(extu, "f", &[Value::Int(-1)]),
+            Ok(Value::Wide(Arc::new(rug::Integer::from(255))))
+        );
     }
 
     #[test]
     fn a_constant_that_does_not_fit_is_an_error_not_a_truncation() {
-        let source = "func.func @f() -> i8 {\n %a = arith.constant 300 : i8\n func.return %a : i8\n}";
+        let source =
+            "func.func @f() -> i8 {\n %a = arith.constant 300 : i8\n func.return %a : i8\n}";
         // either the checker or the VM refuses it; nothing may return 44
         let outcome = run(source, "f", &[]);
         assert!(outcome.is_err(), "{outcome:?}");
@@ -2458,12 +3302,21 @@ mod tests {
     #[test]
     fn floats_round_to_their_own_type() {
         let f32_add = "func.func @f() -> f32 {\n %a = arith.constant 16777216.0 : f32\n %b = arith.constant 1.0 : f32\n %r = arith.addf %a, %b : f32\n func.return %r : f32\n}";
-        assert_eq!(run(f32_add, "f", &[]), Ok(Value::Float(16777216.0)), "2^24 + 1 is not an f32");
+        assert_eq!(
+            run(f32_add, "f", &[]),
+            Ok(Value::Float(16777216.0)),
+            "2^24 + 1 is not an f32"
+        );
         let f64_add = f32_add.replace("f32", "f64");
         assert_eq!(run(&f64_add, "f", &[]), Ok(Value::Float(16777217.0)));
         let f16_mul = "func.func @f() -> f16 {\n %a = arith.constant 60000.0 : f16\n %b = arith.constant 2.0 : f16\n %r = arith.mulf %a, %b : f16\n func.return %r : f16\n}";
-        assert_eq!(run(f16_mul, "f", &[]), Ok(Value::Float(f64::INFINITY)), "f16 overflows at 65504");
-        let tenth = "func.func @f() -> f32 {\n %a = arith.constant 0.1 : f32\n func.return %a : f32\n}";
+        assert_eq!(
+            run(f16_mul, "f", &[]),
+            Ok(Value::Float(f64::INFINITY)),
+            "f16 overflows at 65504"
+        );
+        let tenth =
+            "func.func @f() -> f32 {\n %a = arith.constant 0.1 : f32\n func.return %a : f32\n}";
         assert_eq!(run(tenth, "f", &[]), Ok(Value::Float(0.1f32 as f64)));
     }
 
@@ -2482,17 +3335,27 @@ mod tests {
 
     #[test]
     fn float_comparisons_know_nan_and_conversions_truncate() {
-        let nan = |predicate: &str| format!("func.func @f() -> i1 {{\n %z = arith.constant 0.0 : f64\n %n = arith.divf %z, %z : f64\n %c = arith.cmpf {predicate}, %n, %n : f64\n func.return %c : i1\n}}");
+        let nan = |predicate: &str| {
+            format!(
+                "func.func @f() -> i1 {{\n %z = arith.constant 0.0 : f64\n %n = arith.divf %z, %z : f64\n %c = arith.cmpf {predicate}, %n, %n : f64\n func.return %c : i1\n}}"
+            )
+        };
         assert_eq!(run(&nan("oeq"), "f", &[]), Ok(Value::Int(0)));
         assert_eq!(run(&nan("ueq"), "f", &[]), Ok(Value::Int(1)));
         assert_eq!(run(&nan("uno"), "f", &[]), Ok(Value::Int(1)));
         assert_eq!(run(&nan("ord"), "f", &[]), Ok(Value::Int(0)));
         let to_int = "func.func @f(%x: f64) -> i32 {\n %r = arith.fptosi %x : f64 to i32\n func.return %r : i32\n}";
         assert_eq!(run(to_int, "f", &[Value::Float(3.99)]), Ok(Value::Int(3)));
-        assert_eq!(run(to_int, "f", &[Value::Float(-3.99)]), Ok(Value::Int(0xFFFF_FFFD)));
+        assert_eq!(
+            run(to_int, "f", &[Value::Float(-3.99)]),
+            Ok(Value::Int(0xFFFF_FFFD))
+        );
         assert!(run(to_int, "f", &[Value::Float(3e10)]).is_err());
         let to_float = "func.func @f(%x: i64) -> f32 {\n %r = arith.sitofp %x : i64 to f32\n func.return %r : f32\n}";
-        assert_eq!(run(to_float, "f", &[Value::Int(16777217)]), Ok(Value::Float(16777216.0)));
+        assert_eq!(
+            run(to_float, "f", &[Value::Int(16777217)]),
+            Ok(Value::Float(16777216.0))
+        );
     }
 
     #[test]
@@ -2501,14 +3364,22 @@ mod tests {
         vm.add_source(
             "func.func private @labs(i64) -> i64 attributes {lib = \"c\", cc = \"c\"}\n\
              func.func private @llabs(i64) -> i64 attributes {lib = \"c\", cc = \"sysv\"}\n\
-             func.func private @imaxabs(i64) -> i64 attributes {lib = \"c\", cc = \"c\"}")
+             func.func private @imaxabs(i64) -> i64 attributes {lib = \"c\", cc = \"c\"}",
+        )
         .unwrap();
         for f in ["labs", "llabs", "imaxabs"] {
             assert_eq!(vm.call(f, &[Value::Int(-9)]), Ok(Value::Int(9)), "{f}");
         }
         // a convention this target does not have, and one that does not exist, are errors that list what there is
-        let error = vm.add_source("func.func private @a(i64) -> i64 attributes {lib = \"c\", cc = \"stdcall64\"}").unwrap_err();
-        assert!(error.contains("stdcall64") && error.contains("have: c, dark"), "{error}");
+        let error = vm
+            .add_source(
+                "func.func private @a(i64) -> i64 attributes {lib = \"c\", cc = \"stdcall64\"}",
+            )
+            .unwrap_err();
+        assert!(
+            error.contains("stdcall64") && error.contains("have: c, dark"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -2519,21 +3390,39 @@ mod tests {
         let id = vm.function_id("sum_to").unwrap();
         let entry = vm.runtime().entry(id);
         assert!(entry > IN_VM);
-        let mut slots = [boxed::RawValue { lo: 100, hi: 0 }, boxed::RawValue::default()];
+        let mut slots = [
+            boxed::RawValue { lo: 100, hi: 0 },
+            boxed::RawValue::default(),
+        ];
         let mut ret = boxed::RawValue::default();
-        unsafe { std::mem::transmute::<usize, boxed::BoxedFn>(entry)(slots.as_mut_ptr(), &mut ret) };
+        unsafe {
+            std::mem::transmute::<usize, boxed::BoxedFn>(entry)(slots.as_mut_ptr(), &mut ret)
+        };
         assert_eq!(ret.lo, 5050);
         // an external function's cell is a boxed entry too
-        vm.add_source("func.func private @labs(i64) -> i64 attributes {lib = \"c\", cc = \"c\"}").unwrap();
-        let entry = vm.runtime().entry(vm.runtime().declare_function("labs").unwrap());
+        vm.add_source("func.func private @labs(i64) -> i64 attributes {lib = \"c\", cc = \"c\"}")
+            .unwrap();
+        let entry = vm
+            .runtime()
+            .entry(vm.runtime().declare_function("labs").unwrap());
         slots[0].lo = (-7i64) as u64;
-        unsafe { std::mem::transmute::<usize, boxed::BoxedFn>(entry)(slots.as_mut_ptr(), &mut ret) };
+        unsafe {
+            std::mem::transmute::<usize, boxed::BoxedFn>(entry)(slots.as_mut_ptr(), &mut ret)
+        };
         assert_eq!(ret.lo, 7);
     }
 
     #[test]
     fn rounding_divisions_round_the_right_way() {
-        let div = |op: &str, ty: &str, a: i64, b: i64| run(&format!("func.func @f(%a: {ty}, %b: {ty}) -> {ty} {{\n %r = arith.{op} %a, %b : {ty}\n func.return %r : {ty}\n}}"), "f", &[Value::Int(a), Value::Int(b)]);
+        let div = |op: &str, ty: &str, a: i64, b: i64| {
+            run(
+                &format!(
+                    "func.func @f(%a: {ty}, %b: {ty}) -> {ty} {{\n %r = arith.{op} %a, %b : {ty}\n func.return %r : {ty}\n}}"
+                ),
+                "f",
+                &[Value::Int(a), Value::Int(b)],
+            )
+        };
         let pattern = |n: i8| Ok(Value::Int(n as u8 as i64));
         assert_eq!(div("floordivsi", "i8", -7, 2), pattern(-4));
         assert_eq!(div("ceildivsi", "i8", -7, 2), pattern(-3));
@@ -2543,7 +3432,10 @@ mod tests {
         assert_eq!(div("ceildivui", "i8", 7, 2), Ok(Value::Int(4)));
         assert!(div("ceildivsi", "i8", 1, 0).is_err());
         // wide: the same through big integers
-        assert_eq!(div("floordivsi", "i128", -7, 2), Ok(Value::Wide(Arc::new((rug::Integer::from(1) << 128) - 4))));
+        assert_eq!(
+            div("floordivsi", "i128", -7, 2),
+            Ok(Value::Wide(Arc::new((rug::Integer::from(1) << 128) - 4)))
+        );
     }
 
     #[test]
@@ -2565,12 +3457,22 @@ mod tests {
         assert!(error.contains("division by zero"), "{error}");
         // and the error does not leak into the next call
         vm.set_call_hook(|_| 0);
-        assert!(vm.call("boom", &[Value::Int(1)]).unwrap_err().contains("division by zero"));
+        assert!(
+            vm.call("boom", &[Value::Int(1)])
+                .unwrap_err()
+                .contains("division by zero")
+        );
     }
 
     /// A memref descriptor (`alloc`, `aligned`, `offset`, sizes, strides) over a buffer of `sizes` elements, for a 1-D memref.
     fn descriptor(buffer: &Value, n: i64) -> Value {
-        Value::Struct(Arc::new(vec![buffer.clone(), buffer.clone(), Value::Int(0), Value::Int(n), Value::Int(1)]))
+        Value::Struct(Arc::new(vec![
+            buffer.clone(),
+            buffer.clone(),
+            Value::Int(0),
+            Value::Int(n),
+            Value::Int(1),
+        ]))
     }
 
     #[test]
@@ -2583,10 +3485,15 @@ mod tests {
              %r = memref.load %acc[%zero] : memref<1xi64>\n func.return %r : i64\n}")
         .unwrap_or_else(|e| panic!("{e}"));
         let buffer = vm.add_buffer("squares", 32).unwrap();
-        vm.call("fill", &[descriptor(&buffer, 4)]).unwrap_or_else(|e| panic!("{e}"));
+        vm.call("fill", &[descriptor(&buffer, 4)])
+            .unwrap_or_else(|e| panic!("{e}"));
         let written = unsafe { std::slice::from_raw_parts(buffer.int().unwrap() as *const i64, 4) };
         assert_eq!(written, [0, 1, 4, 9], "the VM wrote to the host's memory");
-        assert_eq!(vm.call("total", &[descriptor(&buffer, 4)]), Ok(Value::Int(14)), "and read it back (through a local alloca)");
+        assert_eq!(
+            vm.call("total", &[descriptor(&buffer, 4)]),
+            Ok(Value::Int(14)),
+            "and read it back (through a local alloca)"
+        );
     }
 
     #[test]
@@ -2598,7 +3505,11 @@ mod tests {
              ptr.global @table {bytes = 16, constant} = dense<[10, 20, 30, 40]> : tensor<4xi32>\n\
              func.func @third() -> i32 {\n %a = ptr.global_address @table\n %i = arith.constant 2 : index\n %p = ptr.offset %a, %i : i32\n %v = ptr.load %p : i32\n func.return %v : i32\n}")
         .unwrap_or_else(|e| panic!("{e}"));
-        assert_eq!(vm.call("pair", &[Value::Int(3), Value::Int(4)]), Ok(Value::Int(8)), "x becomes y: 4 + 4");
+        assert_eq!(
+            vm.call("pair", &[Value::Int(3), Value::Int(4)]),
+            Ok(Value::Int(8)),
+            "x becomes y: 4 + 4"
+        );
         assert_eq!(vm.call("third", &[]), Ok(Value::Int(30)));
     }
 
@@ -2616,9 +3527,20 @@ mod tests {
         let vm2 = Vm::new();
         vm2.add_source(source).unwrap_or_else(|e| panic!("{e}"));
         let lanes = |v: &[i64]| Value::Vector(Arc::new(v.iter().map(|n| Value::Int(*n)).collect()));
-        assert_eq!(vm2.call("add", &[lanes(&[1, 2, 3, 4]), lanes(&[10, 20, 30, 0xFFFF_FFFF])]), Ok(lanes(&[11, 22, 33, 3])), "each lane wraps at 32 bits");
+        assert_eq!(
+            vm2.call(
+                "add",
+                &[lanes(&[1, 2, 3, 4]), lanes(&[10, 20, 30, 0xFFFF_FFFF])]
+            ),
+            Ok(lanes(&[11, 22, 33, 3])),
+            "each lane wraps at 32 bits"
+        );
         assert_eq!(vm2.call("lane", &[Value::Int(3)]), Ok(Value::Int(90)));
-        assert_eq!(vm2.call("wrap", &[Value::Int(200)]), Ok(lanes(&[144, 144])), "i8 lanes wrap at 8 bits");
+        assert_eq!(
+            vm2.call("wrap", &[Value::Int(200)]),
+            Ok(lanes(&[144, 144])),
+            "i8 lanes wrap at 8 bits"
+        );
         drop(vm);
     }
 
@@ -2635,13 +3557,19 @@ mod tests {
         let c = bump_alloc(100);
         assert_eq!(b, c, "freed by moving the cursor back");
         assert_eq!(unsafe { *(c as *const u8) }, 0, "and zero again");
-        assert_eq!(unsafe { *(a as *const u8) }, 7, "what was allocated before the checkpoint is untouched");
+        assert_eq!(
+            unsafe { *(a as *const u8) },
+            7,
+            "what was allocated before the checkpoint is untouched"
+        );
         // past a chunk, and bigger than one: earlier addresses stay valid
-        let kept: Vec<usize> = (0..40u8).map(|i| {
-            let p = bump_alloc(4096);
-            unsafe { (p as *mut u8).write(i) };
-            p
-        }).collect();
+        let kept: Vec<usize> = (0..40u8)
+            .map(|i| {
+                let p = bump_alloc(4096);
+                unsafe { (p as *mut u8).write(i) };
+                p
+            })
+            .collect();
         let huge = bump_alloc(200_000);
         unsafe { (huge as *mut u8).add(199_999).write(1) };
         for (i, p) in kept.iter().enumerate() {
@@ -2660,7 +3588,13 @@ mod tests {
         for n in 0..5000 {
             assert_eq!(vm.call("f", &[Value::Int(n)]), Ok(Value::Int(n)));
         }
-        BUMP.with(|b| assert_eq!(b.borrow().allocated_bytes(), 0, "nothing is left allocated after the calls"));
+        BUMP.with(|b| {
+            assert_eq!(
+                b.borrow().allocated_bytes(),
+                0,
+                "nothing is left allocated after the calls"
+            )
+        });
     }
 
     #[test]
@@ -2676,8 +3610,15 @@ mod tests {
         .unwrap_or_else(|e| panic!("{e}"));
         let lanes = |v: &[i64]| Value::Vector(Arc::new(v.iter().map(|n| Value::Int(*n)).collect()));
         assert_eq!(vm.call("sum", &[lanes(&[1, 2, 3, 4])]), Ok(Value::Int(10)));
-        assert_eq!(vm.call("biggest", &[lanes(&[1, 0xFFFF_FFFF, 3, 2])]), Ok(Value::Int(3)), "-1 is the smallest as signed");
-        assert_eq!(vm.call("mix", &[lanes(&[10, 11, 12, 13]), lanes(&[20, 21, 22, 23])]), Ok(lanes(&[10, 21, 11])));
+        assert_eq!(
+            vm.call("biggest", &[lanes(&[1, 0xFFFF_FFFF, 3, 2])]),
+            Ok(Value::Int(3)),
+            "-1 is the smallest as signed"
+        );
+        assert_eq!(
+            vm.call("mix", &[lanes(&[10, 11, 12, 13]), lanes(&[20, 21, 22, 23])]),
+            Ok(lanes(&[10, 21, 11]))
+        );
         assert_eq!(vm.call("row", &[]), Ok(lanes(&[4, 5, 6])));
         assert_eq!(vm.call("one", &[]), Ok(Value::Int(6)));
         assert_eq!(vm.call("flip", &[]), Ok(lanes(&[1, 4, 2, 5, 3, 6])));
@@ -2706,8 +3647,15 @@ mod tests {
         }
         let value = unsafe { *(counter.int().unwrap() as *const i64) };
         assert_eq!(value, 2000, "no update was lost");
-        assert_eq!(vm.call("swap", &[counter.clone(), Value::Int(2000), Value::Int(7)]), Ok(Value::Int(1)));
-        assert_eq!(vm.call("swap", &[counter.clone(), Value::Int(2000), Value::Int(8)]), Ok(Value::Int(0)), "it is 7 now");
+        assert_eq!(
+            vm.call("swap", &[counter.clone(), Value::Int(2000), Value::Int(7)]),
+            Ok(Value::Int(1))
+        );
+        assert_eq!(
+            vm.call("swap", &[counter.clone(), Value::Int(2000), Value::Int(8)]),
+            Ok(Value::Int(0)),
+            "it is 7 now"
+        );
         assert_eq!(unsafe { *(counter.int().unwrap() as *const i64) }, 7);
     }
 
@@ -2727,16 +3675,43 @@ mod tests {
              func.func @addi8(%a: vector<4xi8>, %b: vector<4xi8>) -> vector<4xi8> {\n %r = arith.addi %a, %b : vector<4xi8>\n func.return %r : vector<4xi8>\n}\n\
              func.func @dot(%a: vector<4xf32>, %b: vector<4xf32>) -> f32 {\n %p = arith.mulf %a, %b : vector<4xf32>\n %r = vector.reduction add, %p : vector<4xf32> into f32\n func.return %r : f32\n}")
         .unwrap_or_else(|e| panic!("{e}"));
-        let floats = |v: &[f64]| Value::Vector(Arc::new(v.iter().map(|n| Value::Float(*n)).collect()));
+        let floats =
+            |v: &[f64]| Value::Vector(Arc::new(v.iter().map(|n| Value::Float(*n)).collect()));
         let ints = |v: &[i64]| Value::Vector(Arc::new(v.iter().map(|n| Value::Int(*n)).collect()));
-        let sum = vm.call("addf", &[floats(&[1.0, 2.0, 3.0, 0.5]), floats(&[0.25, 0.25, 0.25, 0.25])]).unwrap();
-        assert!(matches!(sum, Value::Simd(_)), "an f32x4 add is one register op: {sum:?}");
-        assert_eq!(sum, floats(&[1.25, 2.25, 3.25, 0.75]), "and it equals the boxed lanes");
-        let bytes = vm.call("addi8", &[ints(&[200, 1, 2, 3]), ints(&[100, 1, 2, 3])]).unwrap();
-        assert!(matches!(bytes, Value::Vector(_)), "i8 lanes have no register: boxed, exact: {bytes:?}");
+        let sum = vm
+            .call(
+                "addf",
+                &[
+                    floats(&[1.0, 2.0, 3.0, 0.5]),
+                    floats(&[0.25, 0.25, 0.25, 0.25]),
+                ],
+            )
+            .unwrap();
+        assert!(
+            matches!(sum, Value::Simd(_)),
+            "an f32x4 add is one register op: {sum:?}"
+        );
+        assert_eq!(
+            sum,
+            floats(&[1.25, 2.25, 3.25, 0.75]),
+            "and it equals the boxed lanes"
+        );
+        let bytes = vm
+            .call("addi8", &[ints(&[200, 1, 2, 3]), ints(&[100, 1, 2, 3])])
+            .unwrap();
+        assert!(
+            matches!(bytes, Value::Vector(_)),
+            "i8 lanes have no register: boxed, exact: {bytes:?}"
+        );
         assert_eq!(bytes, ints(&[44, 2, 4, 6]));
         // a register feeds the next op without boxing
-        assert_eq!(vm.call("dot", &[floats(&[1.0, 2.0, 3.0, 4.0]), floats(&[4.0, 3.0, 2.0, 1.0])]), Ok(Value::Float(20.0)));
+        assert_eq!(
+            vm.call(
+                "dot",
+                &[floats(&[1.0, 2.0, 3.0, 4.0]), floats(&[4.0, 3.0, 2.0, 1.0])]
+            ),
+            Ok(Value::Float(20.0))
+        );
     }
 
     #[test]
@@ -2750,15 +3725,36 @@ mod tests {
              func.func @outer(%a: vector<2xi32>, %b: vector<3xi32>) -> vector<2x3xi32> {\n %r = vector.outerproduct %a, %b : vector<2xi32>, vector<3xi32>\n func.return %r : vector<2x3xi32>\n}")
         .unwrap_or_else(|e| panic!("{e}"));
         let buffer = vm.add_buffer("buf", 32).unwrap();
-        let descriptor = Value::Struct(Arc::new(vec![buffer.clone(), buffer.clone(), Value::Int(0), Value::Int(8), Value::Int(1)]));
-        let floats = |v: &[f64]| Value::Vector(Arc::new(v.iter().map(|n| Value::Float(*n)).collect()));
+        let descriptor = Value::Struct(Arc::new(vec![
+            buffer.clone(),
+            buffer.clone(),
+            Value::Int(0),
+            Value::Int(8),
+            Value::Int(1),
+        ]));
+        let floats =
+            |v: &[f64]| Value::Vector(Arc::new(v.iter().map(|n| Value::Float(*n)).collect()));
         let ints = |v: &[i64]| Value::Vector(Arc::new(v.iter().map(|n| Value::Int(*n)).collect()));
-        assert_eq!(vm.call("roundtrip", &[descriptor, floats(&[1.5, 2.5, 3.5, 4.5])]), Ok(floats(&[1.5, 2.5, 3.5, 4.5])));
-        let written = unsafe { std::slice::from_raw_parts((buffer.int().unwrap() as *const f32).add(2), 4) };
-        assert_eq!(written, [1.5, 2.5, 3.5, 4.5], "the lanes are in the memref's memory, at element 2");
-        assert_eq!(vm.call("bits", &[ints(&[0x3F80_0000, 0x4000_0000, 0, 0xBF80_0000])]), Ok(floats(&[1.0, 2.0, 0.0, -1.0])));
+        assert_eq!(
+            vm.call("roundtrip", &[descriptor, floats(&[1.5, 2.5, 3.5, 4.5])]),
+            Ok(floats(&[1.5, 2.5, 3.5, 4.5]))
+        );
+        let written =
+            unsafe { std::slice::from_raw_parts((buffer.int().unwrap() as *const f32).add(2), 4) };
+        assert_eq!(
+            written,
+            [1.5, 2.5, 3.5, 4.5],
+            "the lanes are in the memref's memory, at element 2"
+        );
+        assert_eq!(
+            vm.call("bits", &[ints(&[0x3F80_0000, 0x4000_0000, 0, 0xBF80_0000])]),
+            Ok(floats(&[1.0, 2.0, 0.0, -1.0]))
+        );
         assert_eq!(vm.call("mask", &[Value::Int(3)]), Ok(ints(&[1, 1, 1, 0])));
-        assert_eq!(vm.call("outer", &[ints(&[1, 2]), ints(&[10, 20, 30])]), Ok(ints(&[10, 20, 30, 20, 40, 60])));
+        assert_eq!(
+            vm.call("outer", &[ints(&[1, 2]), ints(&[10, 20, 30])]),
+            Ok(ints(&[10, 20, 30, 20, 40, 60]))
+        );
     }
 
     #[test]
@@ -2769,13 +3765,41 @@ mod tests {
              func.func @write(%m: memref<4xf32> {mut}, %i: index, %v: vector<4xf32>) {\n vector.transfer_write %v, %m[%i] : vector<4xf32>, memref<4xf32>\n func.return\n}")
         .unwrap_or_else(|e| panic!("{e}"));
         let buffer = vm.add_buffer("t", 16).unwrap();
-        unsafe { (buffer.int().unwrap() as *mut f32).copy_from([1.0f32, 2.0, 3.0, 4.0].as_ptr(), 4) };
-        let descriptor = Value::Struct(Arc::new(vec![buffer.clone(), buffer.clone(), Value::Int(0), Value::Int(4), Value::Int(1)]));
-        let floats = |v: &[f64]| Value::Vector(Arc::new(v.iter().map(|n| Value::Float(*n)).collect()));
-        assert_eq!(vm.call("read", &[descriptor.clone(), Value::Int(2), Value::Float(-1.0)]), Ok(floats(&[3.0, 4.0, -1.0, -1.0])), "lanes past the end are the padding");
-        vm.call("write", &[descriptor.clone(), Value::Int(3), floats(&[9.0, 8.0, 7.0, 6.0])]).unwrap();
+        unsafe {
+            (buffer.int().unwrap() as *mut f32).copy_from([1.0f32, 2.0, 3.0, 4.0].as_ptr(), 4)
+        };
+        let descriptor = Value::Struct(Arc::new(vec![
+            buffer.clone(),
+            buffer.clone(),
+            Value::Int(0),
+            Value::Int(4),
+            Value::Int(1),
+        ]));
+        let floats =
+            |v: &[f64]| Value::Vector(Arc::new(v.iter().map(|n| Value::Float(*n)).collect()));
+        assert_eq!(
+            vm.call(
+                "read",
+                &[descriptor.clone(), Value::Int(2), Value::Float(-1.0)]
+            ),
+            Ok(floats(&[3.0, 4.0, -1.0, -1.0])),
+            "lanes past the end are the padding"
+        );
+        vm.call(
+            "write",
+            &[
+                descriptor.clone(),
+                Value::Int(3),
+                floats(&[9.0, 8.0, 7.0, 6.0]),
+            ],
+        )
+        .unwrap();
         let after = unsafe { std::slice::from_raw_parts(buffer.int().unwrap() as *const f32, 4) };
-        assert_eq!(after, [1.0, 2.0, 3.0, 9.0], "only the lane inside is written");
+        assert_eq!(
+            after,
+            [1.0, 2.0, 3.0, 9.0],
+            "only the lane inside is written"
+        );
     }
 
     #[test]
@@ -2788,7 +3812,17 @@ mod tests {
         .unwrap_or_else(|e| panic!("{e}"));
         let ints = |v: &[i64]| Value::Vector(Arc::new(v.iter().map(|n| Value::Int(*n)).collect()));
         // [[1,2,3],[4,5,6]] x [[7,8],[9,10],[11,12]] = [[58,64],[139,154]]; plus the accumulator [[1,1],[1,1]]
-        assert_eq!(vm.call("mm", &[ints(&[1, 2, 3, 4, 5, 6]), ints(&[7, 8, 9, 10, 11, 12]), ints(&[1, 1, 1, 1])]), Ok(ints(&[59, 65, 140, 155])));
+        assert_eq!(
+            vm.call(
+                "mm",
+                &[
+                    ints(&[1, 2, 3, 4, 5, 6]),
+                    ints(&[7, 8, 9, 10, 11, 12]),
+                    ints(&[1, 1, 1, 1])
+                ]
+            ),
+            Ok(ints(&[59, 65, 140, 155]))
+        );
     }
 
     #[test]
@@ -2803,9 +3837,22 @@ mod tests {
         .unwrap_or_else(|e| panic!("{e}"));
         let ints = |v: &[i64]| Value::Vector(Arc::new(v.iter().map(|n| Value::Int(*n)).collect()));
         // c[i] = sum_j a[i + j] * k[j]: [1,2,3,4] * [1,10,100] = [321, 432]
-        assert_eq!(vm.call("conv", &[ints(&[1, 2, 3, 4]), ints(&[1, 10, 100]), ints(&[0, 0])]), Ok(ints(&[321, 432])), "a convolution: the index is d0 + d1");
+        assert_eq!(
+            vm.call(
+                "conv",
+                &[ints(&[1, 2, 3, 4]), ints(&[1, 10, 100]), ints(&[0, 0])]
+            ),
+            Ok(ints(&[321, 432])),
+            "a convolution: the index is d0 + d1"
+        );
         // the kind folds with max instead of +: c[i] = max(c[i], a[i + j] * k[j]) over j
-        assert_eq!(vm.call("best", &[ints(&[1, 2, 3, 4]), ints(&[1, 10, 100]), ints(&[0, 0])]), Ok(ints(&[300, 400])));
+        assert_eq!(
+            vm.call(
+                "best",
+                &[ints(&[1, 2, 3, 4]), ints(&[1, 10, 100]), ints(&[0, 0])]
+            ),
+            Ok(ints(&[300, 400]))
+        );
     }
 
     #[test]
@@ -2822,11 +3869,31 @@ mod tests {
         unsafe { (buffer.int().unwrap() as *mut i32).copy_from([1, 2, 3, 4, 5, 6].as_ptr(), 6) };
         let ints = |v: &[i64]| Value::Vector(Arc::new(v.iter().map(|n| Value::Int(*n)).collect()));
         // the 2x3 memref [[1,2,3],[4,5,6]] read through (d0, d1) -> (d1, d0) is its transpose [[1,4],[2,5],[3,6]]
-        let two_by_three = Value::Struct(Arc::new(vec![buffer.clone(), buffer.clone(), Value::Int(0), Value::Int(2), Value::Int(3), Value::Int(3), Value::Int(1)]));
-        assert_eq!(vm.call("transposed", &[two_by_three, Value::Int(0)]), Ok(ints(&[1, 4, 2, 5, 3, 6])));
+        let two_by_three = Value::Struct(Arc::new(vec![
+            buffer.clone(),
+            buffer.clone(),
+            Value::Int(0),
+            Value::Int(2),
+            Value::Int(3),
+            Value::Int(3),
+            Value::Int(1),
+        ]));
+        assert_eq!(
+            vm.call("transposed", &[two_by_three, Value::Int(0)]),
+            Ok(ints(&[1, 4, 2, 5, 3, 6]))
+        );
         // a broadcast dimension reads one element for every lane
-        let four = Value::Struct(Arc::new(vec![buffer.clone(), buffer.clone(), Value::Int(0), Value::Int(4), Value::Int(1)]));
-        assert_eq!(vm.call("spread", &[four, Value::Int(0)]), Ok(ints(&[3, 3, 3, 3])));
+        let four = Value::Struct(Arc::new(vec![
+            buffer.clone(),
+            buffer.clone(),
+            Value::Int(0),
+            Value::Int(4),
+            Value::Int(1),
+        ]));
+        assert_eq!(
+            vm.call("spread", &[four, Value::Int(0)]),
+            Ok(ints(&[3, 3, 3, 3]))
+        );
     }
 
     #[test]
@@ -2836,21 +3903,54 @@ mod tests {
             vm.add_source(&format!("func.func @f(%x: {ty}) -> {ty} {{\n %r = math.{op} %x : {ty}\n func.return %r : {ty}\n}}")).unwrap_or_else(|e| panic!("{e}"));
             vm.call("f", &[x]).unwrap_or_else(|e| panic!("{e}"))
         };
-        assert_eq!(call1("f64", "sqrt", Value::Float(2.0)), Value::Float(2f64.sqrt()));
-        assert_eq!(call1("f32", "sin", Value::Float(1.0)), Value::Float(1f32.sin() as f64));
-        assert_eq!(call1("f64", "exp", Value::Float(1.0)), Value::Float(std::f64::consts::E));
-        assert_eq!(call1("f64", "round", Value::Float(2.5)), Value::Float(3.0), "halves go away from zero");
-        assert_eq!(call1("f64", "roundeven", Value::Float(2.5)), Value::Float(2.0));
-        assert_eq!(call1("f64", "floor", Value::Float(-1.5)), Value::Float(-2.0));
+        assert_eq!(
+            call1("f64", "sqrt", Value::Float(2.0)),
+            Value::Float(2f64.sqrt())
+        );
+        assert_eq!(
+            call1("f32", "sin", Value::Float(1.0)),
+            Value::Float(1f32.sin() as f64)
+        );
+        assert_eq!(
+            call1("f64", "exp", Value::Float(1.0)),
+            Value::Float(std::f64::consts::E)
+        );
+        assert_eq!(
+            call1("f64", "round", Value::Float(2.5)),
+            Value::Float(3.0),
+            "halves go away from zero"
+        );
+        assert_eq!(
+            call1("f64", "roundeven", Value::Float(2.5)),
+            Value::Float(2.0)
+        );
+        assert_eq!(
+            call1("f64", "floor", Value::Float(-1.5)),
+            Value::Float(-2.0)
+        );
         assert_eq!(call1("f64", "log2", Value::Float(8.0)), Value::Float(3.0));
         assert_eq!(call1("f64", "rsqrt", Value::Float(4.0)), Value::Float(0.5));
         // a wide float keeps all its bits: sqrt(2) in 113 bits
-        let wide = call1("f128", "sqrt", Value::BigFloat(Arc::new(rug::Float::with_val(113, 2))));
-        assert_eq!(wide, Value::BigFloat(Arc::new(rug::Float::with_val(113, 2).sqrt())));
+        let wide = call1(
+            "f128",
+            "sqrt",
+            Value::BigFloat(Arc::new(rug::Float::with_val(113, 2))),
+        );
+        assert_eq!(
+            wide,
+            Value::BigFloat(Arc::new(rug::Float::with_val(113, 2).sqrt()))
+        );
         let Value::BigFloat(w) = wide else { panic!() };
         assert_eq!(w.prec(), 113, "the result keeps the type's precision");
-        let wide80 = call1("f80", "cos", Value::BigFloat(Arc::new(rug::Float::with_val(64, 1))));
-        assert_eq!(wide80, Value::BigFloat(Arc::new(rug::Float::with_val(64, 1).cos())));
+        let wide80 = call1(
+            "f80",
+            "cos",
+            Value::BigFloat(Arc::new(rug::Float::with_val(64, 1))),
+        );
+        assert_eq!(
+            wide80,
+            Value::BigFloat(Arc::new(rug::Float::with_val(64, 1).cos()))
+        );
     }
 
     #[test]
@@ -2877,15 +3977,40 @@ mod tests {
         assert_eq!(vm.call("bswap", &[int(0x1234_5678)]), Ok(int(0x7856_3412)));
         assert_eq!(vm.call("absi", &[int(-5i8 as u8 as i64)]), Ok(int(5)));
         assert_eq!(vm.call("ipowi", &[int(3), int(4)]), Ok(int(81)));
-        assert_eq!(vm.call("ipowi", &[int(2), int(-1i32 as u32 as i64)]), Ok(int(0)), "a negative power of 2 is 0 in integers");
+        assert_eq!(
+            vm.call("ipowi", &[int(2), int(-1i32 as u32 as i64)]),
+            Ok(int(0)),
+            "a negative power of 2 is 0 in integers"
+        );
         assert_eq!(vm.call("isnan", &[Value::Float(f64::NAN)]), Ok(int(1)));
         assert_eq!(vm.call("isnan", &[Value::Float(1.0)]), Ok(int(0)));
-        assert_eq!(vm.call("atan2", &[Value::Float(1.0), Value::Float(1.0)]), Ok(Value::Float(std::f64::consts::FRAC_PI_4)));
-        assert_eq!(vm.call("fma", &[Value::Float(2.0), Value::Float(3.0), Value::Float(1.0)]), Ok(Value::Float(7.0)));
-        assert_eq!(vm.call("copysign", &[Value::Float(3.0), Value::Float(-0.0)]), Ok(Value::Float(-3.0)));
-        let floats = |v: &[f64]| Value::Vector(Arc::new(v.iter().map(|n| Value::Float(*n)).collect()));
+        assert_eq!(
+            vm.call("atan2", &[Value::Float(1.0), Value::Float(1.0)]),
+            Ok(Value::Float(std::f64::consts::FRAC_PI_4))
+        );
+        assert_eq!(
+            vm.call(
+                "fma",
+                &[Value::Float(2.0), Value::Float(3.0), Value::Float(1.0)]
+            ),
+            Ok(Value::Float(7.0))
+        );
+        assert_eq!(
+            vm.call("copysign", &[Value::Float(3.0), Value::Float(-0.0)]),
+            Ok(Value::Float(-3.0))
+        );
+        let floats =
+            |v: &[f64]| Value::Vector(Arc::new(v.iter().map(|n| Value::Float(*n)).collect()));
         let out = vm.call("exps", &[floats(&[0.0, 1.0, 2.0, -1.0])]).unwrap();
-        assert_eq!(out, floats(&[1.0, 1f32.exp() as f64, 2f32.exp() as f64, (-1f32).exp() as f64]));
+        assert_eq!(
+            out,
+            floats(&[
+                1.0,
+                1f32.exp() as f64,
+                2f32.exp() as f64,
+                (-1f32).exp() as f64
+            ])
+        );
     }
 
     #[test]
@@ -2899,11 +4024,22 @@ mod tests {
              func.func @fused(%a: vector<2xf128>, %b: vector<2xf128>, %c: vector<2xf128>) -> vector<2xf128> {\n %r = vector.fma %a, %b, %c : vector<2xf128>\n func.return %r : vector<2xf128>\n}")
         .unwrap_or_else(|e| panic!("{e}"));
         let ints = |v: &[i64]| Value::Vector(Arc::new(v.iter().map(|n| Value::Int(*n)).collect()));
-        assert_eq!(vm.call("spread", &[ints(&[1, 2, 3])]), Ok(ints(&[1, 2, 3, 1, 2, 3])));
-        assert_eq!(vm.call("stretch", &[ints(&[7, 9])]), Ok(ints(&[7, 7, 7, 9, 9, 9])), "a dimension of 1 is stretched");
+        assert_eq!(
+            vm.call("spread", &[ints(&[1, 2, 3])]),
+            Ok(ints(&[1, 2, 3, 1, 2, 3]))
+        );
+        assert_eq!(
+            vm.call("stretch", &[ints(&[7, 9])]),
+            Ok(ints(&[7, 7, 7, 9, 9, 9])),
+            "a dimension of 1 is stretched"
+        );
         // the cube [2][3][4] (value = 100*i + 10*j + k) transposed by [2, 0, 1] is [4][2][3]: out[k][i][j] = in[i][j][k]
-        let cube: Vec<i64> = (0..2).flat_map(|i| (0..3).flat_map(move |j| (0..4).map(move |k| 100 * i + 10 * j + k))).collect();
-        let expected: Vec<i64> = (0..4).flat_map(|k| (0..2).flat_map(move |i| (0..3).map(move |j| 100 * i + 10 * j + k))).collect();
+        let cube: Vec<i64> = (0..2)
+            .flat_map(|i| (0..3).flat_map(move |j| (0..4).map(move |k| 100 * i + 10 * j + k)))
+            .collect();
+        let expected: Vec<i64> = (0..4)
+            .flat_map(|k| (0..2).flat_map(move |i| (0..3).map(move |j| 100 * i + 10 * j + k)))
+            .collect();
         assert_eq!(vm.call("cube", &[ints(&cube)]), Ok(ints(&expected)));
         // a scalable vector has `4 * vscale` lanes, vscale being the machine's
         let n = 4 * memory::vscale() as i64;
@@ -2912,12 +4048,21 @@ mod tests {
         assert_eq!(vm.call("scalable", &[ints(&a), ints(&b)]), Ok(ints(&sums)));
         let wide = |x: f64| Value::BigFloat(Arc::new(rug::Float::with_val(113, x)));
         let third = rug::Float::with_val(113, rug::Float::with_val(113, 1) / 3);
-        let a = Value::Vector(Arc::new(vec![Value::BigFloat(Arc::new(third.clone())), wide(2.0)]));
+        let a = Value::Vector(Arc::new(vec![
+            Value::BigFloat(Arc::new(third.clone())),
+            wide(2.0),
+        ]));
         let b = Value::Vector(Arc::new(vec![wide(3.0), wide(0.5)]));
         let c = Value::Vector(Arc::new(vec![wide(-1.0), wide(1.0)]));
         // (1/3) * 3 - 1 is exactly the rounding error of 1/3 when fused (it would be 0 if the product were rounded first)
         let out = vm.call("fused", &[a, b, c]).unwrap().lanes().unwrap();
-        let exact = rug::Float::with_val(113, third.mul_add(&rug::Float::with_val(113, 3), &rug::Float::with_val(113, -1)));
+        let exact = rug::Float::with_val(
+            113,
+            third.mul_add(
+                &rug::Float::with_val(113, 3),
+                &rug::Float::with_val(113, -1),
+            ),
+        );
         assert_eq!(out[0], Value::BigFloat(Arc::new(exact)));
         assert_eq!(out[1], wide(2.0));
     }
@@ -2925,9 +4070,21 @@ mod tests {
     #[test]
     fn an_external_function_must_name_its_calling_convention() {
         let vm = Vm::new();
-        let error = vm.add_source("func.func private @labs(i64) -> i64 attributes {lib = \"c\"}").unwrap_err();
-        assert!(error.contains("labs") && error.contains("calling convention") && error.contains("cc = \"c\""), "{error}");
-        assert!(vm.add_source("func.func private @labs(i64) -> i64 attributes {lib = \"c\", cc = \"c\"}").is_ok());
+        let error = vm
+            .add_source("func.func private @labs(i64) -> i64 attributes {lib = \"c\"}")
+            .unwrap_err();
+        assert!(
+            error.contains("labs")
+                && error.contains("calling convention")
+                && error.contains("cc = \"c\""),
+            "{error}"
+        );
+        assert!(
+            vm.add_source(
+                "func.func private @labs(i64) -> i64 attributes {lib = \"c\", cc = \"c\"}"
+            )
+            .is_ok()
+        );
     }
 
     #[test]
@@ -2948,9 +4105,17 @@ mod tests {
                 std::thread::spawn(move || {
                     for round in 0..300i64 {
                         let tag = t * 1000 + round + 1;
-                        assert_eq!(vm.call("deep", &[Value::Int(40), Value::Int(tag)]), Ok(Value::Int(tag)), "thread {t}: an alloca of another thread or frame was overwritten");
+                        assert_eq!(
+                            vm.call("deep", &[Value::Int(40), Value::Int(tag)]),
+                            Ok(Value::Int(tag)),
+                            "thread {t}: an alloca of another thread or frame was overwritten"
+                        );
                         if t % 3 == 0 && round % 50 == 0 {
-                            assert!(vm.call("fail", &[Value::Int(1)]).unwrap_err().contains("division by zero"));
+                            assert!(
+                                vm.call("fail", &[Value::Int(1)])
+                                    .unwrap_err()
+                                    .contains("division by zero")
+                            );
                         }
                     }
                 })
@@ -2966,10 +4131,15 @@ mod tests {
     #[test]
     fn libc_threads_run_ir_through_a_function_pointer() {
         let vm = Vm::new();
-        vm.add_source(include_str!("../../../../examples/dil/threads.dil")).unwrap_or_else(|e| panic!("{e}"));
+        vm.add_source(include_str!("../../../../examples/dil/threads.dil"))
+            .unwrap_or_else(|e| panic!("{e}"));
         for threads in [1i64, 2, 8, 16] {
             let expected = 1000 * threads * (threads + 1) / 2;
-            assert_eq!(vm.call("run", &[Value::Int(threads)]), Ok(Value::Int(expected)), "{threads} threads");
+            assert_eq!(
+                vm.call("run", &[Value::Int(threads)]),
+                Ok(Value::Int(expected)),
+                "{threads} threads"
+            );
         }
         // the pointer is made once per function and is a real C function: C can call it
         let worker = vm.c_pointer("worker").unwrap();
@@ -2990,7 +4160,10 @@ mod tests {
 
     /// `(corrupted frames, rounds the stack did not shrink back, rounds it grew past the deepest, rounds done)` of thread `tag` in `@report`.
     fn report(vm: &Vm, tag: usize) -> [i64; 4] {
-        let Some(dark_lang_common::runtime::Symbol::Data(id)) = vm.runtime().lookup("report") else { panic!("no @report") };
+        let Some(dark_lang_common::runtime::Symbol::Data(id)) = vm.runtime().lookup("report")
+        else {
+            panic!("no @report")
+        };
         let base = vm.runtime().data_address(id).unwrap() as *const i64;
         std::array::from_fn(|k| unsafe { base.add(tag * 4 + k).read() })
     }
@@ -3000,8 +4173,13 @@ mod tests {
         for (threads, rounds) in [(1i64, 20i64), (4, 40), (8, 30)] {
             let vm = Vm::new();
             vm.add_stack_probes().unwrap();
-            vm.add_source(STACK_THREADS).unwrap_or_else(|e| panic!("{e}"));
-            assert_eq!(vm.call("run", &[Value::Int(threads), Value::Int(rounds)]), Ok(Value::Int(0)), "{threads} threads, {rounds} rounds");
+            vm.add_source(STACK_THREADS)
+                .unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(
+                vm.call("run", &[Value::Int(threads), Value::Int(rounds)]),
+                Ok(Value::Int(0)),
+                "{threads} threads, {rounds} rounds"
+            );
             for tag in 1..=threads as usize {
                 // no violations, and every thread did all its rounds
                 assert_eq!(report(&vm, tag), [0, 0, 0, rounds], "thread {tag}");
@@ -3015,16 +4193,24 @@ mod tests {
         // 1. a stack that grows and never gives back: every round leaves 4 KiB allocated in the thread's stack
         let vm = Vm::new();
         vm.add_stack_probes().unwrap();
-        vm.add_host_function("leak_stack", |_| Ok(Value::Int(bump_alloc(4096) as i64))).unwrap();
+        vm.add_host_function("leak_stack", |_| Ok(Value::Int(bump_alloc(4096) as i64)))
+            .unwrap();
         let leaky = STACK_THREADS
             .replace("func.func private @stack_used() -> i64", "func.func private @stack_used() -> i64\nfunc.func private @leak_stack() -> i64")
             .replace("%corrupt2 = arith.addi %corrupt, %bad : i64", "%leaked = func.call @leak_stack() : () -> i64\n  %corrupt2 = arith.addi %corrupt, %bad : i64");
         vm.add_source(&leaky).unwrap_or_else(|e| panic!("{e}"));
         let rounds = 20;
-        assert_ne!(vm.call("run", &[Value::Int(2), Value::Int(rounds)]), Ok(Value::Int(0)));
+        assert_ne!(
+            vm.call("run", &[Value::Int(2), Value::Int(rounds)]),
+            Ok(Value::Int(0))
+        );
         for tag in 1..=2 {
             let r = report(&vm, tag);
-            assert_eq!((r[0], r[1], r[3]), (0, rounds, rounds), "the stack never shrank back, in any round (and nothing was corrupted)");
+            assert_eq!(
+                (r[0], r[1], r[3]),
+                (0, rounds, rounds),
+                "the stack never shrank back, in any round (and nothing was corrupted)"
+            );
             assert!(r[2] > 0, "and it kept taking room: {r:?}");
         }
         // 2. a frame whose words are overwritten behind its back: one word of every frame, which `check` finds in every frame it checks
@@ -3039,11 +4225,18 @@ mod tests {
             .replace("func.func private @stack_used() -> i64", "func.func private @stack_used() -> i64\nfunc.func private @scribble(ptr) -> i64")
             .replace("func.call @fill(%buf, %words, %seed) : (ptr, i64, i64) -> ()", "func.call @fill(%buf, %words, %seed) : (ptr, i64, i64) -> ()\n  %hit = func.call @scribble(%buf) : (ptr) -> i64");
         vm.add_source(&scribbled).unwrap_or_else(|e| panic!("{e}"));
-        assert_ne!(vm.call("run", &[Value::Int(3), Value::Int(rounds)]), Ok(Value::Int(0)));
+        assert_ne!(
+            vm.call("run", &[Value::Int(3), Value::Int(rounds)]),
+            Ok(Value::Int(0))
+        );
         for tag in 1..=3 {
             let r = report(&vm, tag);
             // the warm-up dive (depth 40: 41 frames) and each round's dive have one bad word per frame
-            assert_eq!(r[0], 41 + schedule(rounds), "thread {tag}: one corrupted word in every frame");
+            assert_eq!(
+                r[0],
+                41 + schedule(rounds),
+                "thread {tag}: one corrupted word in every frame"
+            );
             assert_eq!((r[1], r[2]), (0, 0), "but the stack itself was fine");
         }
     }
@@ -3063,9 +4256,15 @@ mod tests {
             let value = f();
             println!("{label:<22} {:>10.2?}  {value:?}", start.elapsed());
         };
-        time("loop 1_000_000", &|| vm.call("sum_to", &[Value::Int(1_000_000)]));
-        time("floats+memory 100_000", &|| vm.call("fsum", &[Value::Int(100_000)]));
+        time("loop 1_000_000", &|| {
+            vm.call("sum_to", &[Value::Int(1_000_000)])
+        });
+        time("floats+memory 100_000", &|| {
+            vm.call("fsum", &[Value::Int(100_000)])
+        });
         time("fib(25)", &|| vm.call("fib", &[Value::Int(25)]));
-        time("recursion 5_000 deep", &|| vm.call("down", &[Value::Int(5_000)]));
+        time("recursion 5_000 deep", &|| {
+            vm.call("down", &[Value::Int(5_000)])
+        });
     }
 }

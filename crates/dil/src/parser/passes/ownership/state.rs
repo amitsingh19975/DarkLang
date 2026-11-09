@@ -79,7 +79,11 @@ impl State {
 
 /// A report with no places yet.
 pub(super) fn report(kind: rep::Kind, primary: PassLoc) -> rep::Report {
-    rep::Report { kind, primary, labels: Vec::new() }
+    rep::Report {
+        kind,
+        primary,
+        labels: Vec::new(),
+    }
 }
 
 /// What the first pass over a function finds: the kind of each value and, for the structs and unions

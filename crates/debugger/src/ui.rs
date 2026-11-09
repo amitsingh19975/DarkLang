@@ -8,14 +8,18 @@ use std::{
 
 use crossterm::{
     cursor::{Hide, MoveTo, Show},
-    event::{self, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind},
+    event::{
+        self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+        Event, KeyCode, KeyEventKind, KeyModifiers, KeyboardEnhancementFlags, MouseButton,
+        MouseEventKind, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+    },
     execute, queue,
     terminal::{self, EndSynchronizedUpdate, EnterAlternateScreen, LeaveAlternateScreen},
 };
 
 use crate::{
-    editor::Editor,
     command::{self, format_value},
+    editor::Editor,
     engine::{Engine, Kind, Status},
     memory,
     screen::{Rect, Screen, Style},
@@ -78,7 +82,13 @@ impl Drop for Restore {
         if self.0.get() {
             let _ = execute!(io::stdout(), PopKeyboardEnhancementFlags);
         }
-        let _ = execute!(io::stdout(), DisableBracketedPaste, DisableMouseCapture, Show, LeaveAlternateScreen);
+        let _ = execute!(
+            io::stdout(),
+            DisableBracketedPaste,
+            DisableMouseCapture,
+            Show,
+            LeaveAlternateScreen
+        );
         let _ = terminal::disable_raw_mode();
     }
 }
@@ -86,7 +96,13 @@ impl Drop for Restore {
 /// Runs the interface until the user quits (or the program ended and the user closed it).
 pub fn run(engine: Arc<Engine>) -> io::Result<()> {
     terminal::enable_raw_mode()?;
-    execute!(io::stdout(), EnterAlternateScreen, EnableMouseCapture, EnableBracketedPaste, Hide)?;
+    execute!(
+        io::stdout(),
+        EnterAlternateScreen,
+        EnableMouseCapture,
+        EnableBracketedPaste,
+        Hide
+    )?;
     let restore = Restore(std::cell::Cell::new(false));
     let mut asked_keyboard = false;
     let mut ui = Ui {
@@ -115,8 +131,14 @@ pub fn run(engine: Arc<Engine>) -> io::Result<()> {
         // not answer is waited for), so it is done after the first screen is up, not before
         if !asked_keyboard && ui.version != 0 {
             asked_keyboard = true;
-            if likely_kitty_protocol() && terminal::supports_keyboard_enhancement().unwrap_or(false) {
-                let _ = execute!(io::stdout(), PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES));
+            if likely_kitty_protocol() && terminal::supports_keyboard_enhancement().unwrap_or(false)
+            {
+                let _ = execute!(
+                    io::stdout(),
+                    PushKeyboardEnhancementFlags(
+                        KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
+                    )
+                );
                 restore.0.set(true);
             }
         }
@@ -187,9 +209,13 @@ fn likely_kitty_protocol() -> bool {
         Ok("0") => return false,
         _ => {}
     }
-    let program = std::env::var("TERM_PROGRAM").unwrap_or_default().to_lowercase();
+    let program = std::env::var("TERM_PROGRAM")
+        .unwrap_or_default()
+        .to_lowercase();
     let term = std::env::var("TERM").unwrap_or_default().to_lowercase();
-    ["kitty", "wezterm", "ghostty", "iterm", "alacritty", "foot"].iter().any(|t| program.contains(t) || term.contains(t))
+    ["kitty", "wezterm", "ghostty", "iterm", "alacritty", "foot"]
+        .iter()
+        .any(|t| program.contains(t) || term.contains(t))
 }
 
 fn exited(engine: &Engine) -> bool {
@@ -210,7 +236,11 @@ fn handle_key(engine: &Engine, ui: &mut Ui, code: KeyCode, mods: KeyModifiers) -
             return false;
         }
         KeyCode::F(11) => {
-            engine.exec(if mods.contains(KeyModifiers::SHIFT) { "finish" } else { "step" });
+            engine.exec(if mods.contains(KeyModifiers::SHIFT) {
+                "finish"
+            } else {
+                "step"
+            });
             return false;
         }
         KeyCode::F(9) => {
@@ -238,7 +268,10 @@ fn handle_key(engine: &Engine, ui: &mut Ui, code: KeyCode, mods: KeyModifiers) -
         }
         _ => {}
     }
-    if exited(engine) && matches!(code, KeyCode::Char('q') | KeyCode::Enter | KeyCode::Esc) && ui.ed.is_empty() {
+    if exited(engine)
+        && matches!(code, KeyCode::Char('q') | KeyCode::Enter | KeyCode::Esc)
+        && ui.ed.is_empty()
+    {
         return true;
     }
     if ui.mode == InputMode::Normal {
@@ -274,7 +307,11 @@ fn handle_key(engine: &Engine, ui: &mut Ui, code: KeyCode, mods: KeyModifiers) -
         KeyCode::Esc => ui.mode = InputMode::Normal,
         KeyCode::Enter => {
             let text = ui.ed.text();
-            let line = if text.trim().is_empty() { ui.last_command.clone() } else { text.trim().to_owned() };
+            let line = if text.trim().is_empty() {
+                ui.last_command.clone()
+            } else {
+                text.trim().to_owned()
+            };
             ui.ed.clear();
             ui.hist_pos = None;
             if !line.is_empty() {
@@ -315,7 +352,10 @@ fn handle_key(engine: &Engine, ui: &mut Ui, code: KeyCode, mods: KeyModifiers) -
             if ui.history.is_empty() {
                 return false;
             }
-            let pos = ui.hist_pos.map(|p| p.saturating_sub(1)).unwrap_or(ui.history.len() - 1);
+            let pos = ui
+                .hist_pos
+                .map(|p| p.saturating_sub(1))
+                .unwrap_or(ui.history.len() - 1);
             ui.hist_pos = Some(pos);
             let text = ui.history[pos].clone();
             ui.ed.set(&text);
@@ -333,7 +373,9 @@ fn handle_key(engine: &Engine, ui: &mut Ui, code: KeyCode, mods: KeyModifiers) -
             }
         }
         KeyCode::Tab => complete(engine, ui),
-        KeyCode::Char(c) if !ctrl && !mods.contains(KeyModifiers::ALT) && !cmd => ui.ed.insert_str(&c.to_string()),
+        KeyCode::Char(c) if !ctrl && !mods.contains(KeyModifiers::ALT) && !cmd => {
+            ui.ed.insert_str(&c.to_string())
+        }
         _ => {}
     }
     false
@@ -341,16 +383,30 @@ fn handle_key(engine: &Engine, ui: &mut Ui, code: KeyCode, mods: KeyModifiers) -
 
 fn complete(engine: &Engine, ui: &mut Ui) {
     let head = ui.ed.before_cursor();
-    let word_start = head.rfind(|c: char| c.is_whitespace() || "(*+-/&|^<>=!,".contains(c)).map(|i| i + 1).unwrap_or(0);
+    let word_start = head
+        .rfind(|c: char| c.is_whitespace() || "(*+-/&|^<>=!,".contains(c))
+        .map(|i| i + 1)
+        .unwrap_or(0);
     let word = head[word_start..].to_owned();
     let options: Vec<String> = if let Some(name) = word.strip_prefix('%') {
         let inner = engine.lock();
-        match inner.selected_stop().and_then(|s| s.frames.get(inner.frame).cloned()) {
-            Some(f) => f.values.iter().map(|(v, _)| f.unit.value_name(*v)).filter(|n| n.starts_with(&format!("%{name}"))).collect(),
+        match inner
+            .selected_stop()
+            .and_then(|s| s.frames.get(inner.frame).cloned())
+        {
+            Some(f) => f
+                .values
+                .iter()
+                .map(|(v, _)| f.unit.value_name(*v))
+                .filter(|n| n.starts_with(&format!("%{name}")))
+                .collect(),
             None => Vec::new(),
         }
     } else if word_start == 0 {
-        command::complete(&word).into_iter().map(str::to_owned).collect()
+        command::complete(&word)
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
     } else {
         Vec::new()
     };
@@ -358,7 +414,13 @@ fn complete(engine: &Engine, ui: &mut Ui) {
         0 => {}
         1 => ui.ed.insert_str(&format!("{} ", &options[0][word.len()..])),
         _ => {
-            let common = options.iter().skip(1).fold(options[0].clone(), |a, b| a.chars().zip(b.chars()).take_while(|(x, y)| x == y).map(|(x, _)| x).collect::<String>());
+            let common = options.iter().skip(1).fold(options[0].clone(), |a, b| {
+                a.chars()
+                    .zip(b.chars())
+                    .take_while(|(x, y)| x == y)
+                    .map(|(x, _)| x)
+                    .collect::<String>()
+            });
             ui.ed.insert_str(&common[word.len()..]);
             engine.with(|i| i.say(options.join("  ")));
         }
@@ -411,7 +473,12 @@ fn handle_mouse(engine: &Engine, ui: &mut Ui, m: event::MouseEvent) {
     let (x, y) = (m.column as usize, m.row as usize);
     match m.kind {
         MouseEventKind::Down(MouseButton::Left) => {
-            let hit = ui.hits.iter().rev().find(|(r, _)| r.contains(x, y)).map(|(_, h)| *h);
+            let hit = ui
+                .hits
+                .iter()
+                .rev()
+                .find(|(r, _)| r.contains(x, y))
+                .map(|(_, h)| *h);
             match hit {
                 Some(Hit::Gutter(line)) => {
                     ui.cursor = line;
@@ -448,12 +515,26 @@ fn handle_mouse(engine: &Engine, ui: &mut Ui, m: event::MouseEvent) {
             let up = m.kind == MouseEventKind::ScrollUp;
             let step = 3;
             if ui.regions.code.contains(x, y) {
-                ui.scroll = if up { ui.scroll.saturating_sub(step) } else { ui.scroll + step };
-                ui.cursor = ui.cursor.clamp(ui.scroll, ui.scroll + ui.regions.code.h.saturating_sub(1));
+                ui.scroll = if up {
+                    ui.scroll.saturating_sub(step)
+                } else {
+                    ui.scroll + step
+                };
+                ui.cursor = ui
+                    .cursor
+                    .clamp(ui.scroll, ui.scroll + ui.regions.code.h.saturating_sub(1));
             } else if ui.regions.console.contains(x, y) {
-                ui.console_back = if up { ui.console_back + step } else { ui.console_back.saturating_sub(step) };
+                ui.console_back = if up {
+                    ui.console_back + step
+                } else {
+                    ui.console_back.saturating_sub(step)
+                };
             } else if ui.regions.values.contains(x, y) {
-                ui.values_scroll = if up { ui.values_scroll.saturating_sub(step) } else { ui.values_scroll + step };
+                ui.values_scroll = if up {
+                    ui.values_scroll.saturating_sub(step)
+                } else {
+                    ui.values_scroll + step
+                };
             }
         }
         _ => {}
@@ -487,7 +568,10 @@ fn draw(engine: &Engine, ui: &mut Ui) -> io::Result<()> {
     let live = inner.selected_stop();
     let running = live.is_none() && inner.exited.is_none();
     let stop = live.or_else(|| inner.last_stop.clone());
-    let frame_index = stop.as_ref().map(|s| inner.frame.min(s.frames.len() - 1)).unwrap_or(0);
+    let frame_index = stop
+        .as_ref()
+        .map(|s| inner.frame.min(s.frames.len() - 1))
+        .unwrap_or(0);
 
     // status bar
     let status = match (&inner.exited, &stop) {
@@ -499,12 +583,29 @@ fn draw(engine: &Engine, ui: &mut Ui) -> io::Result<()> {
                 Some(Status::Stopped { reason, .. }) => reason.clone(),
                 _ => String::new(),
             };
-            format!(" thread {} {} stopped: {reason} | frame {}/{} @{} ", t.map(|t| t.number).unwrap_or(0), t.map(|t| t.name.as_str()).unwrap_or(""), frame_index, stop.frames.len() - 1, stop.frames[frame_index].function)
+            format!(
+                " thread {} {} stopped: {reason} | frame {}/{} @{} ",
+                t.map(|t| t.number).unwrap_or(0),
+                t.map(|t| t.name.as_str()).unwrap_or(""),
+                frame_index,
+                stop.frames.len() - 1,
+                stop.frames[frame_index].function
+            )
         }
         _ => " running... (Ctrl-C to interrupt) ".to_owned(),
     };
-    screen.put(0, 0, w, &format!("{:<w$}", format!("dark-dbg{status}"), w = w), Style::BAR);
-    let mode = if ui.mode == InputMode::Normal { "NORMAL" } else { "F5 cont  F10 next  F11 step  F9 break" };
+    screen.put(
+        0,
+        0,
+        w,
+        &format!("{:<w$}", format!("dark-dbg{status}"), w = w),
+        Style::BAR,
+    );
+    let mode = if ui.mode == InputMode::Normal {
+        "NORMAL"
+    } else {
+        "F5 cont  F10 next  F11 step  F9 break"
+    };
     let mw = mode.chars().count();
     screen.put(w.saturating_sub(mw + 1), 0, mw, mode, Style::BAR);
 
@@ -514,12 +615,26 @@ fn draw(engine: &Engine, ui: &mut Ui) -> io::Result<()> {
     let right_w = if wide { (w * 38 / 100).max(36) } else { 0 };
     let left_w = w - right_w;
     let code_h = (body_h * 58 / 100).max(6);
-    let code_r = Rect { x: 0, y: 1, w: left_w, h: code_h };
-    let bottom_r = Rect { x: 0, y: 1 + code_h, w: left_w, h: body_h - code_h };
+    let code_r = Rect {
+        x: 0,
+        y: 1,
+        w: left_w,
+        h: code_h,
+    };
+    let bottom_r = Rect {
+        x: 0,
+        y: 1 + code_h,
+        w: left_w,
+        h: body_h - code_h,
+    };
 
     // code pane
     let view = inner.view;
-    let native_names = inner.native.as_ref().map(|n| n.stages()).unwrap_or_default();
+    let native_names = inner
+        .native
+        .as_ref()
+        .map(|n| n.stages())
+        .unwrap_or_default();
     let mut views = vec![View::Ir, View::Source, View::Both];
     views.extend((0..native_names.len()).map(View::Native));
     let label = |v: &View| -> String {
@@ -531,60 +646,144 @@ fn draw(engine: &Engine, ui: &mut Ui) -> io::Result<()> {
         }
     };
     let code_in = screen.frame(code_r, "", true);
-    let tab_rects = screen.tabs(code_r, &views.iter().map(label).collect::<Vec<_>>().iter().map(String::as_str).collect::<Vec<_>>(), views.iter().position(|v| *v == view).unwrap_or(0));
+    let tab_rects = screen.tabs(
+        code_r,
+        &views
+            .iter()
+            .map(label)
+            .collect::<Vec<_>>()
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        views.iter().position(|v| *v == view).unwrap_or(0),
+    );
     for (r, v) in tab_rects.iter().zip(views.iter().copied()) {
         ui.hits.push((*r, Hit::CodeTab(v)));
     }
     // source and IR together split the pane (source above); when the program is IR, the IR is the source and there is one pane
     let split = matches!(view, View::Both) && !inner.source_is_ir;
     let src_h = if split { code_in.h / 2 } else { 0 };
-    let pane = Rect { x: code_in.x, y: code_in.y + src_h, w: code_in.w, h: code_in.h - src_h };
+    let pane = Rect {
+        x: code_in.x,
+        y: code_in.y + src_h,
+        w: code_in.w,
+        h: code_in.h - src_h,
+    };
     ui.regions.code = pane;
     match &stop {
-        None => screen.put(code_in.x + 1, code_in.y + 1, code_in.w, if inner.exited.is_some() { "the program has exited" } else { "the program is running" }, Style::DIM),
+        None => screen.put(
+            code_in.x + 1,
+            code_in.y + 1,
+            code_in.w,
+            if inner.exited.is_some() {
+                "the program has exited"
+            } else {
+                "the program is running"
+            },
+            Style::DIM,
+        ),
         Some(stop) => {
             let frame = &stop.frames[frame_index];
             let native_view = matches!(view, View::Native(_));
             let source_view = matches!(view, View::Source);
             let ir = frame.unit.listing(frame.func);
             // the line of the source the current op was written on
-            let cur_src = ir.iter().find(|l| l.op == Some(frame.op)).and_then(|l| l.source);
+            let cur_src = ir
+                .iter()
+                .find(|l| l.op == Some(frame.op))
+                .and_then(|l| l.source);
             // the lines of the source that have a breakpoint
-            let bp_ops: Vec<_> = inner.breaks.iter().filter(|b| b.enabled).filter_map(|b| match &b.target {
-                crate::engine::Target::Op { op, function, .. } if *function == frame.function => Some(*op),
-                _ => None,
-            }).collect();
-            let bp_source: Vec<usize> = ir.iter().filter(|l| l.op.is_some_and(|o| bp_ops.contains(&o))).filter_map(|l| l.source).collect();
+            let bp_ops: Vec<_> = inner
+                .breaks
+                .iter()
+                .filter(|b| b.enabled)
+                .filter_map(|b| match &b.target {
+                    crate::engine::Target::Op { op, function, .. }
+                        if *function == frame.function =>
+                    {
+                        Some(*op)
+                    }
+                    _ => None,
+                })
+                .collect();
+            let bp_source: Vec<usize> = ir
+                .iter()
+                .filter(|l| l.op.is_some_and(|o| bp_ops.contains(&o)))
+                .filter_map(|l| l.source)
+                .collect();
             let source_lines = |frame_unit: &dark_lang_dil::vm::debug::DebugUnit| -> Vec<dark_lang_dil::vm::debug::Line> {
                 frame_unit.source_text().lines().enumerate().map(|(i, t)| dark_lang_dil::vm::debug::Line { block: dark_lang_dil::parser::ir::ids::BlockId::INVALID, op: None, text: t.to_owned(), source: Some(i) }).collect()
             };
             let listing = match view {
                 View::Native(i) => {
-                    let code = match inner.native.as_ref().map(|n| n.function(i, &frame.function)) {
+                    let code = match inner
+                        .native
+                        .as_ref()
+                        .map(|n| n.function(i, &frame.function))
+                    {
                         Some(Ok(c)) => c,
-                        Some(Err(why)) => crate::NativeCode { text: format!("({why})"), lines: Vec::new() },
-                        None => crate::NativeCode { text: String::new(), lines: Vec::new() },
+                        Some(Err(why)) => crate::NativeCode {
+                            text: format!("({why})"),
+                            lines: Vec::new(),
+                        },
+                        None => crate::NativeCode {
+                            text: String::new(),
+                            lines: Vec::new(),
+                        },
                     };
-                    code.text.lines().enumerate().map(|(n, t)| dark_lang_dil::vm::debug::Line { block: dark_lang_dil::parser::ir::ids::BlockId::INVALID, op: None, text: t.to_owned(), source: code.lines.get(n).copied().flatten() }).collect()
+                    code.text
+                        .lines()
+                        .enumerate()
+                        .map(|(n, t)| dark_lang_dil::vm::debug::Line {
+                            block: dark_lang_dil::parser::ir::ids::BlockId::INVALID,
+                            op: None,
+                            text: t.to_owned(),
+                            source: code.lines.get(n).copied().flatten(),
+                        })
+                        .collect()
                 }
                 View::Source => source_lines(&frame.unit),
                 _ => ir.clone(),
             };
             // in a native stage, the lines that come from the source line of the current op (else the nearest line that comes from one)
-            let exact = native_view && cur_src.is_some() && listing.iter().any(|l| l.source == cur_src);
+            let exact =
+                native_view && cur_src.is_some() && listing.iter().any(|l| l.source == cur_src);
             let nearest: Option<usize> = match cur_src {
-                Some(want) if native_view && !exact => // on a tie the later line: a constant folded away is used by the op after it
-                    listing.iter().enumerate().filter_map(|(i, l)| l.source.map(|s| (s.abs_diff(want), usize::from(s < want), i))).min().map(|(_, _, i)| i),
+                Some(want) if native_view && !exact =>
+                // on a tie the later line: a constant folded away is used by the op after it
+                {
+                    listing
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, l)| {
+                            l.source
+                                .map(|s| (s.abs_diff(want), usize::from(s < want), i))
+                        })
+                        .min()
+                        .map(|(_, _, i)| i)
+                }
                 _ => None,
             };
             let current = if native_view {
-                listing.iter().position(|l| exact && l.source == cur_src).or(nearest).unwrap_or(0)
+                listing
+                    .iter()
+                    .position(|l| exact && l.source == cur_src)
+                    .or(nearest)
+                    .unwrap_or(0)
             } else if source_view {
                 cur_src.unwrap_or(0)
             } else {
-                listing.iter().position(|l| l.op == Some(frame.op)).unwrap_or(0)
+                listing
+                    .iter()
+                    .position(|l| l.op == Some(frame.op))
+                    .unwrap_or(0)
             };
-            let key = (stop.thread, format!("{:?}{:?}", frame.op, view), stop.frames.len(), frame_index);
+            let key = (
+                stop.thread,
+                format!("{:?}{:?}", frame.op, view),
+                stop.frames.len(),
+                frame_index,
+            );
             if ui.shown.as_ref() != Some(&key) {
                 ui.shown = Some(key.clone());
                 ui.cursor = current;
@@ -606,23 +805,61 @@ fn draw(engine: &Engine, ui: &mut Ui) -> io::Result<()> {
             // the source above the IR (split view): it follows the current op, no cursor
             if split {
                 let lines = source_lines(&frame.unit);
-                let top = cur_src.unwrap_or(0).saturating_sub(src_h / 2).min(lines.len().saturating_sub(src_h.max(1)));
-                for (row, (i, line)) in lines.iter().enumerate().skip(top).take(src_h.saturating_sub(1)).enumerate() {
+                let top = cur_src
+                    .unwrap_or(0)
+                    .saturating_sub(src_h / 2)
+                    .min(lines.len().saturating_sub(src_h.max(1)));
+                for (row, (i, line)) in lines
+                    .iter()
+                    .enumerate()
+                    .skip(top)
+                    .take(src_h.saturating_sub(1))
+                    .enumerate()
+                {
                     let y = code_in.y + row;
                     let here = Some(i) == cur_src;
                     let bp = bp_source.contains(&i);
-                    screen.put(code_in.x, y, code_in.w, &format!("{:>4} {} {} {}", i + 1, if bp { '●' } else { ' ' }, if here { '▶' } else { ' ' }, line.text), Style::PLAIN);
+                    screen.put(
+                        code_in.x,
+                        y,
+                        code_in.w,
+                        &format!(
+                            "{:>4} {} {} {}",
+                            i + 1,
+                            if bp { '●' } else { ' ' },
+                            if here { '▶' } else { ' ' },
+                            line.text
+                        ),
+                        Style::PLAIN,
+                    );
                     if here {
-                        screen.paint(code_in.x + 7, y, code_in.w.saturating_sub(7), if running { Style::DIM } else { Style::CURRENT });
+                        screen.paint(
+                            code_in.x + 7,
+                            y,
+                            code_in.w.saturating_sub(7),
+                            if running { Style::DIM } else { Style::CURRENT },
+                        );
                     }
                     if bp {
                         screen.put(code_in.x + 5, y, 1, "●", Style::BREAK);
                     }
                 }
-                screen.put(code_in.x, code_in.y + src_h - 1, code_in.w, &"─".repeat(code_in.w), Style::DIM);
+                screen.put(
+                    code_in.x,
+                    code_in.y + src_h - 1,
+                    code_in.w,
+                    &"─".repeat(code_in.w),
+                    Style::DIM,
+                );
             }
 
-            for (row, (i, line)) in listing.iter().enumerate().skip(ui.scroll).take(pane.h).enumerate() {
+            for (row, (i, line)) in listing
+                .iter()
+                .enumerate()
+                .skip(ui.scroll)
+                .take(pane.h)
+                .enumerate()
+            {
                 let y = pane.y + row;
                 let is_current = if source_view {
                     Some(i) == cur_src
@@ -631,36 +868,97 @@ fn draw(engine: &Engine, ui: &mut Ui) -> io::Result<()> {
                 } else {
                     line.op.is_some() && line.op == Some(frame.op)
                 };
-                let bp = if source_view { bp_source.contains(&i) } else { line.op.is_some_and(|op| bp_ops.contains(&op)) };
-                let marker = if is_current { if frame_index == 0 { '▶' } else { '↳' } } else { ' ' };
+                let bp = if source_view {
+                    bp_source.contains(&i)
+                } else {
+                    line.op.is_some_and(|op| bp_ops.contains(&op))
+                };
+                let marker = if is_current {
+                    if frame_index == 0 { '▶' } else { '↳' }
+                } else {
+                    ' '
+                };
                 // a native stage numbers its lines with the source line they come from (blank when they come from none)
-                let number = if native_view { line.source.map(|l| (l + 1).to_string()).unwrap_or_default() } else if source_view { (i + 1).to_string() } else { i.to_string() };
-                let text = format!("{number:>4} {} {marker} {}", if bp { '●' } else { ' ' }, line.text);
-                let style = if line.op.is_none() && !native_view && !source_view { Style::BLOCK } else { Style::PLAIN };
+                let number = if native_view {
+                    line.source.map(|l| (l + 1).to_string()).unwrap_or_default()
+                } else if source_view {
+                    (i + 1).to_string()
+                } else {
+                    i.to_string()
+                };
+                let text = format!(
+                    "{number:>4} {} {marker} {}",
+                    if bp { '●' } else { ' ' },
+                    line.text
+                );
+                let style = if line.op.is_none() && !native_view && !source_view {
+                    Style::BLOCK
+                } else {
+                    Style::PLAIN
+                };
                 screen.put(pane.x, y, pane.w, &text, style);
                 if i == ui.cursor {
                     screen.paint(pane.x, y, pane.w, Style::CURSOR);
                 }
                 if is_current {
-                    screen.paint(pane.x + 7, y, pane.w.saturating_sub(7), if running { Style::DIM } else { Style::CURRENT });
+                    screen.paint(
+                        pane.x + 7,
+                        y,
+                        pane.w.saturating_sub(7),
+                        if running { Style::DIM } else { Style::CURRENT },
+                    );
                 }
                 if bp {
                     screen.put(pane.x + 5, y, 1, "●", Style::BREAK);
                 }
-                ui.hits.push((Rect { x: pane.x, y, w: 7, h: 1 }, Hit::Gutter(i)));
-                ui.hits.push((Rect { x: pane.x + 7, y, w: pane.w.saturating_sub(7), h: 1 }, Hit::Code(i)));
+                ui.hits.push((
+                    Rect {
+                        x: pane.x,
+                        y,
+                        w: 7,
+                        h: 1,
+                    },
+                    Hit::Gutter(i),
+                ));
+                ui.hits.push((
+                    Rect {
+                        x: pane.x + 7,
+                        y,
+                        w: pane.w.saturating_sub(7),
+                        h: 1,
+                    },
+                    Hit::Code(i),
+                ));
             }
             if native_view {
                 let note = match (cur_src, exact, nearest) {
                     (None, ..) => " this op has no place in the source ".to_owned(),
                     (Some(l), true, _) => format!(" source line {}: highlighted ", l + 1),
-                    (Some(l), false, Some(i)) => format!(" no code of this stage is from source line {} (an optimizer removed or moved it); the nearest is shown (line {}) ", l + 1, listing[i].source.map_or(0, |s| s + 1)),
-                    (Some(l), false, None) => format!(" nothing in this stage maps to source line {} ", l + 1),
+                    (Some(l), false, Some(i)) => format!(
+                        " no code of this stage is from source line {} (an optimizer removed or moved it); the nearest is shown (line {}) ",
+                        l + 1,
+                        listing[i].source.map_or(0, |s| s + 1)
+                    ),
+                    (Some(l), false, None) => {
+                        format!(" nothing in this stage maps to source line {} ", l + 1)
+                    }
                 };
-                screen.put(code_r.x + 2, code_r.y + code_r.h - 1, code_r.w.saturating_sub(4), &note, Style::DIM);
+                screen.put(
+                    code_r.x + 2,
+                    code_r.y + code_r.h - 1,
+                    code_r.w.saturating_sub(4),
+                    &note,
+                    Style::DIM,
+                );
             }
             if matches!(view, View::Both) && inner.source_is_ir {
-                screen.put(code_r.x + 2, code_r.y + code_r.h - 1, code_r.w.saturating_sub(4), " the program is IR: source and IR are the same, showing the IR ", Style::DIM);
+                screen.put(
+                    code_r.x + 2,
+                    code_r.y + code_r.h - 1,
+                    code_r.w.saturating_sub(4),
+                    " the program is IR: source and IR are the same, showing the IR ",
+                    Style::DIM,
+                );
             }
         }
     }
@@ -681,7 +979,13 @@ fn draw(engine: &Engine, ui: &mut Ui) -> io::Result<()> {
             screen.put(b_in.x, b_in.y + row, b_in.w, text, kind_style(*kind));
         }
         if ui.console_back > 0 {
-            screen.put(b_in.x + b_in.w.saturating_sub(12), b_in.y, 12, &format!("↑{} older", ui.console_back), Style::DIM);
+            screen.put(
+                b_in.x + b_in.w.saturating_sub(12),
+                b_in.y,
+                12,
+                &format!("↑{} older", ui.console_back),
+                Style::DIM,
+            );
         }
     } else if ui.bottom_tab == 2 {
         match &inner.vm {
@@ -690,20 +994,45 @@ fn draw(engine: &Engine, ui: &mut Ui) -> io::Result<()> {
                 let (head, rows) = memory::heap_rows(vm, b_in.h.saturating_sub(2));
                 screen.put(b_in.x, b_in.y, b_in.w, &head, Style::PLAIN);
                 for (row, (text, (address, size))) in rows.iter().enumerate() {
-                    let at = Rect { x: b_in.x, y: b_in.y + 1 + row, w: b_in.w, h: 1 };
+                    let at = Rect {
+                        x: b_in.x,
+                        y: b_in.y + 1 + row,
+                        w: b_in.w,
+                        h: 1,
+                    };
                     screen.put(at.x, at.y, at.w, text, Style::PLAIN);
                     ui.hits.push((at, Hit::HeapBlock(*address, *size)));
                 }
-                let hint = if rows.is_empty() { "no live blocks" } else { "click a block to look at its bytes (the biggest are listed first)" };
-                screen.put(b_in.x, b_in.y + b_in.h.saturating_sub(1), b_in.w, hint, Style::DIM);
+                let hint = if rows.is_empty() {
+                    "no live blocks"
+                } else {
+                    "click a block to look at its bytes (the biggest are listed first)"
+                };
+                screen.put(
+                    b_in.x,
+                    b_in.y + b_in.h.saturating_sub(1),
+                    b_in.w,
+                    hint,
+                    Style::DIM,
+                );
             }
         }
     } else {
         match inner.memory {
-            None => screen.put(b_in.x + 1, b_in.y, b_in.w, "use x/16xb ADDRESS to look at memory (the address can be an expression: x/8xw %p)", Style::DIM),
+            None => screen.put(
+                b_in.x + 1,
+                b_in.y,
+                b_in.w,
+                "use x/16xb ADDRESS to look at memory (the address can be an expression: x/8xw %p)",
+                Style::DIM,
+            ),
             Some((addr, len)) => match memory::read(addr, len.min(b_in.h * 16)) {
                 Ok(bytes) => {
-                    for (row, line) in memory::hexdump(addr, &bytes).iter().enumerate().take(b_in.h) {
+                    for (row, line) in memory::hexdump(addr, &bytes)
+                        .iter()
+                        .enumerate()
+                        .take(b_in.h)
+                    {
                         screen.put(b_in.x, b_in.y + row, b_in.w, line, Style::PLAIN);
                     }
                 }
@@ -719,24 +1048,85 @@ fn draw(engine: &Engine, ui: &mut Ui) -> io::Result<()> {
         let watch_h = (body_h * 22 / 100).max(5);
         let stack_h = (body_h * 22 / 100).max(4);
         let threads_h = body_h.saturating_sub(values_h + watch_h + stack_h).max(3);
-        let values_r = Rect { x: rx, y: 1, w: right_w, h: values_h };
-        let watch_r = Rect { x: rx, y: 1 + values_h, w: right_w, h: watch_h };
-        let stack_r = Rect { x: rx, y: 1 + values_h + watch_h, w: right_w, h: stack_h };
-        let threads_r = Rect { x: rx, y: 1 + values_h + watch_h + stack_h, w: right_w, h: threads_h };
+        let values_r = Rect {
+            x: rx,
+            y: 1,
+            w: right_w,
+            h: values_h,
+        };
+        let watch_r = Rect {
+            x: rx,
+            y: 1 + values_h,
+            w: right_w,
+            h: watch_h,
+        };
+        let stack_r = Rect {
+            x: rx,
+            y: 1 + values_h + watch_h,
+            w: right_w,
+            h: stack_h,
+        };
+        let threads_r = Rect {
+            x: rx,
+            y: 1 + values_h + watch_h + stack_h,
+            w: right_w,
+            h: threads_h,
+        };
 
         let v_in = screen.frame(values_r, "values", false);
         ui.regions.values = v_in;
         if let Some(stop) = &stop {
             let frame = &stop.frames[frame_index];
-            let operands: Vec<_> = frame.unit.module().op(frame.op).operands.iter().map(|u| u.value).collect();
+            let operands: Vec<_> = frame
+                .unit
+                .module()
+                .op(frame.op)
+                .operands
+                .iter()
+                .map(|u| u.value)
+                .collect();
             let previous = inner.previous_stop();
-            let prev_frame = previous.as_ref().and_then(|p| p.frames.get(frame_index)).filter(|p| p.function == frame.function);
-            ui.values_scroll = ui.values_scroll.min(frame.values.len().saturating_sub(v_in.h));
-            for (row, (id, val)) in frame.values.iter().skip(ui.values_scroll).take(v_in.h).enumerate() {
-                let changed = prev_frame.is_some_and(|p| p.values.iter().find(|(pid, _)| pid == id).is_some_and(|(_, pv)| pv != val));
+            let prev_frame = previous
+                .as_ref()
+                .and_then(|p| p.frames.get(frame_index))
+                .filter(|p| p.function == frame.function);
+            ui.values_scroll = ui
+                .values_scroll
+                .min(frame.values.len().saturating_sub(v_in.h));
+            for (row, (id, val)) in frame
+                .values
+                .iter()
+                .skip(ui.values_scroll)
+                .take(v_in.h)
+                .enumerate()
+            {
+                let changed = prev_frame.is_some_and(|p| {
+                    p.values
+                        .iter()
+                        .find(|(pid, _)| pid == id)
+                        .is_some_and(|(_, pv)| pv != val)
+                });
                 let used = operands.contains(id);
-                let text = format!("{}{} : {} = {}", if used { '▸' } else { ' ' }, frame.unit.value_name(*id), frame.unit.value_type(*id), format_value(val, None));
-                screen.put(v_in.x, v_in.y + row, v_in.w, &text, if changed { Style::CHANGED } else if used { Style::GOOD } else { Style::PLAIN });
+                let text = format!(
+                    "{}{} : {} = {}",
+                    if used { '▸' } else { ' ' },
+                    frame.unit.value_name(*id),
+                    frame.unit.value_type(*id),
+                    format_value(val, None)
+                );
+                screen.put(
+                    v_in.x,
+                    v_in.y + row,
+                    v_in.w,
+                    &text,
+                    if changed {
+                        Style::CHANGED
+                    } else if used {
+                        Style::GOOD
+                    } else {
+                        Style::PLAIN
+                    },
+                );
             }
         }
 
@@ -748,10 +1138,24 @@ fn draw(engine: &Engine, ui: &mut Ui) -> io::Result<()> {
         let mut rows: Vec<(String, Style)> = Vec::new();
         if ui.watch_tab == 0 {
             for wch in &inner.watches {
-                rows.push((format!("w{} {} = {}", wch.id, wch.expr, wch.last.as_ref().map(|v| format_value(v, None)).unwrap_or("?".into())), Style::CHANGED));
+                rows.push((
+                    format!(
+                        "w{} {} = {}",
+                        wch.id,
+                        wch.expr,
+                        wch.last
+                            .as_ref()
+                            .map(|v| format_value(v, None))
+                            .unwrap_or("?".into())
+                    ),
+                    Style::CHANGED,
+                ));
             }
             for d in &inner.displays {
-                let v = inner.eval(&d.expr).map(|v| format_value(&v, d.format)).unwrap_or_else(|e| format!("<{e}>"));
+                let v = inner
+                    .eval(&d.expr)
+                    .map(|v| format_value(&v, d.format))
+                    .unwrap_or_else(|e| format!("<{e}>"));
                 rows.push((format!("{}: {} = {v}", d.id, d.expr), Style::PLAIN));
             }
             if rows.is_empty() {
@@ -761,9 +1165,23 @@ fn draw(engine: &Engine, ui: &mut Ui) -> io::Result<()> {
             for b in &inner.breaks {
                 let at = match &b.target {
                     crate::engine::Target::Function(f) => format!("@{f}"),
-                    crate::engine::Target::Op { function, line, .. } => format!("@{function}:{line}"),
+                    crate::engine::Target::Op { function, line, .. } => {
+                        format!("@{function}:{line}")
+                    }
                 };
-                rows.push((format!("{}{} {at}{} ({})", if b.enabled { '●' } else { '○' }, b.id, b.cond.as_ref().map(|c| format!(" if {c}")).unwrap_or_default(), b.hits), if b.enabled { Style::BREAK } else { Style::DIM }));
+                rows.push((
+                    format!(
+                        "{}{} {at}{} ({})",
+                        if b.enabled { '●' } else { '○' },
+                        b.id,
+                        b.cond
+                            .as_ref()
+                            .map(|c| format!(" if {c}"))
+                            .unwrap_or_default(),
+                        b.hits
+                    ),
+                    if b.enabled { Style::BREAK } else { Style::DIM },
+                ));
             }
             if rows.is_empty() {
                 rows.push(("no breakpoints".into(), Style::DIM));
@@ -777,8 +1195,26 @@ fn draw(engine: &Engine, ui: &mut Ui) -> io::Result<()> {
         if let Some(stop) = &stop {
             for (i, f) in stop.frames.iter().enumerate().take(s_in.h) {
                 let y = s_in.y + i;
-                screen.put(s_in.x, y, s_in.w, &format!("#{i} @{}", f.function), if i == frame_index { Style::CURRENT } else { Style::PLAIN });
-                ui.hits.push((Rect { x: s_in.x, y, w: s_in.w, h: 1 }, Hit::Frame(i)));
+                screen.put(
+                    s_in.x,
+                    y,
+                    s_in.w,
+                    &format!("#{i} @{}", f.function),
+                    if i == frame_index {
+                        Style::CURRENT
+                    } else {
+                        Style::PLAIN
+                    },
+                );
+                ui.hits.push((
+                    Rect {
+                        x: s_in.x,
+                        y,
+                        w: s_in.w,
+                        h: 1,
+                    },
+                    Hit::Frame(i),
+                ));
             }
         }
 
@@ -791,21 +1227,62 @@ fn draw(engine: &Engine, ui: &mut Ui) -> io::Result<()> {
                 Status::Running => "running".to_owned(),
                 Status::Stopped { stop, .. } => format!("@{}", stop.frames[0].function),
             };
-            let text = format!("{}{} {} {state}", if Some(*id) == inner.selected { '*' } else { ' ' }, t.number, if t.name.is_empty() { "-" } else { &t.name });
-            let style = if Some(*id) == inner.selected { Style::CURRENT } else if matches!(t.status, Status::Running) { Style::GOOD } else { Style::PLAIN };
+            let text = format!(
+                "{}{} {} {state}",
+                if Some(*id) == inner.selected {
+                    '*'
+                } else {
+                    ' '
+                },
+                t.number,
+                if t.name.is_empty() { "-" } else { &t.name }
+            );
+            let style = if Some(*id) == inner.selected {
+                Style::CURRENT
+            } else if matches!(t.status, Status::Running) {
+                Style::GOOD
+            } else {
+                Style::PLAIN
+            };
             screen.put(t_in.x, y, t_in.w, &text, style);
-            ui.hits.push((Rect { x: t_in.x, y, w: t_in.w, h: 1 }, Hit::Thread(*id)));
+            ui.hits.push((
+                Rect {
+                    x: t_in.x,
+                    y,
+                    w: t_in.w,
+                    h: 1,
+                },
+                Hit::Thread(*id),
+            ));
         }
     }
 
     // the prompt
-    let prompt = if ui.mode == InputMode::Command { "(dbg) " } else { "[normal] " };
-    screen.put(0, h - 1, w, &format!("{prompt}{}", ui.ed.text()), Style::INPUT);
+    let prompt = if ui.mode == InputMode::Command {
+        "(dbg) "
+    } else {
+        "[normal] "
+    };
+    screen.put(
+        0,
+        h - 1,
+        w,
+        &format!("{prompt}{}", ui.ed.text()),
+        Style::INPUT,
+    );
     let plen = prompt.chars().count();
     if let Some((a, b)) = ui.ed.selection() {
         screen.paint(plen + a, h - 1, b - a, Style::CURSOR);
     }
-    ui.hits.push((Rect { x: plen, y: h - 1, w: w.saturating_sub(plen), h: 1 }, Hit::Prompt));
+    ui.hits.push((
+        Rect {
+            x: plen,
+            y: h - 1,
+            w: w.saturating_sub(plen),
+            h: 1,
+        },
+        Hit::Prompt,
+    ));
     let cursor_x = (plen + ui.ed.cursor).min(w - 1);
     drop(inner);
 

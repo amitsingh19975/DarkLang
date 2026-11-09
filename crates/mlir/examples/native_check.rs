@@ -19,7 +19,13 @@ use dark_lang_mlir::tier::{Policy, Tiering};
 
 fn main() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
-    let path = args.next().unwrap_or_else(|| concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/dil/native_check.dil").to_owned());
+    let path = args.next().unwrap_or_else(|| {
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../examples/dil/native_check.dil"
+        )
+        .to_owned()
+    });
     let source = std::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
 
     let runtime = Arc::new(Runtime::new());
@@ -30,7 +36,15 @@ fn main() -> Result<(), String> {
     vm.add_source_named(&source, &path)?;
 
     // every function is compiled before the first call, so the calls below are native
-    let tiering = Arc::new(Tiering::start(runtime, &source, Policy { threshold: 1, level: 1, check: true })?);
+    let tiering = Arc::new(Tiering::start(
+        runtime,
+        &source,
+        Policy {
+            threshold: 1,
+            level: 1,
+            check: true,
+        },
+    )?);
     for (_, id) in tiering.functions().to_vec() {
         tiering.request(id);
     }
@@ -52,11 +66,19 @@ fn main() -> Result<(), String> {
     };
 
     if let (Some(function), argument) = (args.next(), args.next()) {
-        call(&function, argument.map(|n| n.parse::<i64>()).transpose().map_err(|e| format!("the argument is an integer: {e}"))?);
+        call(
+            &function,
+            argument
+                .map(|n| n.parse::<i64>())
+                .transpose()
+                .map_err(|e| format!("the argument is an integer: {e}"))?,
+        );
         return Ok(());
     }
 
-    println!("-- right: nothing is asked of a block the function shows to be right, and the rest is let through");
+    println!(
+        "-- right: nothing is asked of a block the function shows to be right, and the rest is let through"
+    );
     call("fixed", None);
     call("fill", Some(4));
     call("cell", Some(2));

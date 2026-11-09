@@ -10,12 +10,17 @@ use crate::{
 /// Where the field named by the op's `field` attribute is, among the fields of the struct type of operand `at`.
 fn position(frame: &VmFrame<'_>, op: OpId, at: usize) -> Result<usize, String> {
     let ty = frame.operand_type(op, at)?;
-    let Some(Type::Aggregate { fields, .. }) = frame.ctx.get_type(ty.base()).cloned() else { return Err("not a struct".into()) };
+    let Some(Type::Aggregate { fields, .. }) = frame.ctx.get_type(ty.base()).cloned() else {
+        return Err("not a struct".into());
+    };
     let wanted = match frame.attr(op, "field") {
         Some(AttrValue::Str(s, _)) => *s,
         _ => return Err("no field".into()),
     };
-    fields.iter().position(|f| f.name == wanted).ok_or_else(|| "an unknown field".to_owned())
+    fields
+        .iter()
+        .position(|f| f.name == wanted)
+        .ok_or_else(|| "an unknown field".to_owned())
 }
 
 pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, String> {
@@ -25,20 +30,30 @@ pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, St
             frame.set(op, 0, Value::Struct(Arc::new(fields)))?;
         }
         "struct.extract" => {
-            let Value::Struct(fields) = frame.operand(op, 0)? else { return Err("not a struct value".into()) };
+            let Value::Struct(fields) = frame.operand(op, 0)? else {
+                return Err("not a struct value".into());
+            };
             let at = position(frame, op, 0)?;
-            frame.set(op, 0, fields.get(at).cloned().ok_or("a field out of range")?)?;
+            frame.set(
+                op,
+                0,
+                fields.get(at).cloned().ok_or("a field out of range")?,
+            )?;
         }
         "struct.insert" => {
             let value = frame.operand(op, 0)?;
-            let Value::Struct(fields) = frame.operand(op, 1)? else { return Err("not a struct value".into()) };
+            let Value::Struct(fields) = frame.operand(op, 1)? else {
+                return Err("not a struct value".into());
+            };
             let at = position(frame, op, 1)?;
             let mut fields = (*fields).clone();
             *fields.get_mut(at).ok_or("a field out of range")? = value;
             frame.set(op, 0, Value::Struct(Arc::new(fields)))?;
         }
         "struct.unpack" => {
-            let Value::Struct(fields) = frame.operand(op, 0)? else { return Err("not a struct value".into()) };
+            let Value::Struct(fields) = frame.operand(op, 0)? else {
+                return Err("not a struct value".into());
+            };
             for (i, field) in fields.iter().enumerate() {
                 frame.set(op, i, field.clone())?;
             }

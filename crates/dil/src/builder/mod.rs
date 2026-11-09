@@ -94,8 +94,8 @@ mod types;
 pub use attr::{Attr, IntValue};
 pub use dialects::{
     Aff, AffMap, AffSet, AffineCx, AffineOps, AggregateOps, ArithOps, AsmArg, AsmBlock, AsmBody,
-    AsmInst, AsmMemory, AsmOps, Bound, CfOps, CaseBody, IntOrValue, MathOps, MemrefOps, ScfOps, TensorOps, arith::FloatPredicate,
-    arith::Predicate as IntPredicate,
+    AsmInst, AsmMemory, AsmOps, Bound, CaseBody, CfOps, IntOrValue, MathOps, MemrefOps, ScfOps,
+    TensorOps, arith::FloatPredicate, arith::Predicate as IntPredicate,
 };
 pub mod asm {
     //! Operand constructors for assembly bodies.
@@ -116,10 +116,10 @@ pub use crate::parser::ir::op::RegionKind as Kind;
 pub mod prelude {
     pub use super::{
         Aff, AffMap, AffSet, AffineCx, AffineOps, AggregateOps, ArithOps, AsmArg, AsmBlock,
-        AsmBody, AsmInst, AsmMemory, AsmOps, Attr, Block, Bound, BuildError, BuildErrors, Builder, CaseBody, IntOrValue,
-        CalleeArg, CfOps, Dim, FloatPredicate, FuncRef, IntPredicate, IntValue, Loc, MathOps, MemrefOps, Op,
-        OpBuilder, ScfOps, TensorOps, Ty, TyKind, TypeDef, TypeDefBuilder, Types, Value, Values,
-        VecDim,
+        AsmBody, AsmInst, AsmMemory, AsmOps, Attr, Block, Bound, BuildError, BuildErrors, Builder,
+        CalleeArg, CaseBody, CfOps, Dim, FloatPredicate, FuncRef, IntOrValue, IntPredicate,
+        IntValue, Loc, MathOps, MemrefOps, Op, OpBuilder, ScfOps, TensorOps, Ty, TyKind, TypeDef,
+        TypeDefBuilder, Types, Value, Values, VecDim,
     };
 }
 

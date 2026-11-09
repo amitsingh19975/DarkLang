@@ -23,7 +23,11 @@ use crate::parser::ir::{
 pub fn vscale() -> usize {
     static VALUE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *VALUE.get_or_init(|| {
-        if let Some(n) = std::env::var("DARK_VSCALE").ok().and_then(|v| v.parse::<usize>().ok()).filter(|n| *n >= 1) {
+        if let Some(n) = std::env::var("DARK_VSCALE")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .filter(|n| *n >= 1)
+        {
             return n;
         }
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -32,7 +36,15 @@ pub fn vscale() -> usize {
             let mut size = std::mem::size_of::<u64>();
             let name = c"hw.optional.arm.sme_max_svl_b";
             // SAFETY: a plain sysctl read into a u64
-            let status = unsafe { libc::sysctlbyname(name.as_ptr(), &mut bytes as *mut u64 as *mut std::ffi::c_void, &mut size, std::ptr::null_mut(), 0) };
+            let status = unsafe {
+                libc::sysctlbyname(
+                    name.as_ptr(),
+                    &mut bytes as *mut u64 as *mut std::ffi::c_void,
+                    &mut size,
+                    std::ptr::null_mut(),
+                    0,
+                )
+            };
             if status == 0 && bytes >= 16 {
                 return (bytes / 16) as usize;
             }
@@ -95,17 +107,31 @@ pub fn size_of(module: &Module, ctx: &Context, ty: TypeId) -> Result<usize, Stri
     if let Some((n, elem)) = lanes(ctx, ty) {
         return Ok(n * size_of(module, ctx, elem)?);
     }
-    if matches!(ctx.get_type(ty.base()), Some(Type::Float(FloatKind::F80 | FloatKind::F128 | FloatKind::PpcF128))) {
+    if matches!(
+        ctx.get_type(ty.base()),
+        Some(Type::Float(
+            FloatKind::F80 | FloatKind::F128 | FloatKind::PpcF128
+        ))
+    ) {
         return Ok(16);
     }
-    layout_of(module, ctx, ty).map(|l| l.size as usize).ok_or_else(|| "a type with no size in memory (memref values, generics, functions)".to_owned())
+    layout_of(module, ctx, ty)
+        .map(|l| l.size as usize)
+        .ok_or_else(|| {
+            "a type with no size in memory (memref values, generics, functions)".to_owned()
+        })
 }
 
 /// Reads a value of type `ty` at `address`.
 ///
 /// # Safety
 /// `address` must point at `size_of(ty)` readable bytes.
-pub unsafe fn load(module: &Module, ctx: &Context, address: usize, ty: TypeId) -> Result<Value, String> {
+pub unsafe fn load(
+    module: &Module,
+    ctx: &Context,
+    address: usize,
+    ty: TypeId,
+) -> Result<Value, String> {
     // with memory checking on, a read is checked against the blocks of the heap first
     if super::heap::active() {
         super::heap::check_access(address, size_of(module, ctx, ty).unwrap_or(1), false)?;
@@ -113,14 +139,20 @@ pub unsafe fn load(module: &Module, ctx: &Context, address: usize, ty: TypeId) -
     if let Some((n, elem)) = lanes(ctx, ty) {
         let step = size_of(module, ctx, elem)?;
         // SAFETY: the caller's contract covers every lane
-        let items = (0..n).map(|i| unsafe { load(module, ctx, address + i * step, elem) }).collect::<Result<Vec<_>, _>>()?;
+        let items = (0..n)
+            .map(|i| unsafe { load(module, ctx, address + i * step, elem) })
+            .collect::<Result<Vec<_>, _>>()?;
         return Ok(make_vector(ctx, ty, items));
     }
     if let Some(Type::Aggregate { fields, .. }) = ctx.get_type(ty.base()).cloned() {
         let offsets = field_offsets(module, ctx, ty).ok_or("an aggregate with no layout")?;
         // SAFETY: as above
         return Ok(Value::Struct(Arc::new(
-            fields.iter().zip(offsets).map(|(f, at)| unsafe { load(module, ctx, address + at as usize, f.ty) }).collect::<Result<_, _>>()?,
+            fields
+                .iter()
+                .zip(offsets)
+                .map(|(f, at)| unsafe { load(module, ctx, address + at as usize, f.ty) })
+                .collect::<Result<_, _>>()?,
         )));
     }
     let kind = Kind::of(ctx, ty)?;
@@ -128,13 +160,18 @@ pub unsafe fn load(module: &Module, ctx: &Context, address: usize, ty: TypeId) -
         return Err("integers wider than 128 bits are not read from memory yet".into());
     }
     if matches!(kind, Kind::Memref { .. }) {
-        return Err("a memref is not read from memory as a value (its descriptor is a struct)".into());
+        return Err(
+            "a memref is not read from memory as a value (its descriptor is a struct)".into(),
+        );
     }
     let size = size_of(module, ctx, ty)?.min(16);
     let mut bytes = [0u8; 16];
     // SAFETY: the caller's contract
     unsafe { std::ptr::copy_nonoverlapping(address as *const u8, bytes.as_mut_ptr(), size) };
-    let raw = RawValue { lo: u64::from_le_bytes(bytes[..8].try_into().expect("8 bytes")), hi: u64::from_le_bytes(bytes[8..].try_into().expect("8 bytes")) };
+    let raw = RawValue {
+        lo: u64::from_le_bytes(bytes[..8].try_into().expect("8 bytes")),
+        hi: u64::from_le_bytes(bytes[8..].try_into().expect("8 bytes")),
+    };
     // SAFETY: a scalar slot: nothing is dereferenced for these kinds
     Ok(unsafe { from_raw(kind, raw) })
 }
@@ -143,7 +180,13 @@ pub unsafe fn load(module: &Module, ctx: &Context, address: usize, ty: TypeId) -
 ///
 /// # Safety
 /// `address` must point at `size_of(ty)` writable bytes.
-pub unsafe fn store(module: &Module, ctx: &Context, address: usize, ty: TypeId, value: &Value) -> Result<(), String> {
+pub unsafe fn store(
+    module: &Module,
+    ctx: &Context,
+    address: usize,
+    ty: TypeId,
+    value: &Value,
+) -> Result<(), String> {
     if super::heap::active() {
         super::heap::check_access(address, size_of(module, ctx, ty).unwrap_or(1), true)?;
     }
@@ -157,7 +200,9 @@ pub unsafe fn store(module: &Module, ctx: &Context, address: usize, ty: TypeId, 
         return Ok(());
     }
     if let Some(Type::Aggregate { fields, .. }) = ctx.get_type(ty.base()).cloned() {
-        let Value::Struct(items) = value else { return Err("a struct type holds a struct value".into()) };
+        let Value::Struct(items) = value else {
+            return Err("a struct type holds a struct value".into());
+        };
         let offsets = field_offsets(module, ctx, ty).ok_or("an aggregate with no layout")?;
         for ((f, at), item) in fields.iter().zip(offsets).zip(items.iter()) {
             // SAFETY: as above
@@ -170,7 +215,9 @@ pub unsafe fn store(module: &Module, ctx: &Context, address: usize, ty: TypeId, 
         return Err("integers wider than 128 bits are not written to memory yet".into());
     }
     if matches!(kind, Kind::Memref { .. }) {
-        return Err("a memref is not written to memory as a value (its descriptor is a struct)".into());
+        return Err(
+            "a memref is not written to memory as a value (its descriptor is a struct)".into(),
+        );
     }
     let raw = to_raw(kind, value, &mut Vec::new())?;
     let mut bytes = [0u8; 16];

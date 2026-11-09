@@ -45,7 +45,9 @@ impl TargetEnv {
             "" | "compute" | "vertex" | "fragment" | "pixel" | "geometry" | "library" | "mesh"
             | "amplification" | "callable" | "raygeneration" | "intersection" | "anyhit"
             | "closesthit" | "miss" | "hull" | "domain" => TargetEnv::None,
-            "gnu" | "gnueabi" | "gnueabihf" | "gnuabi64" | "gnuabin32" | "gnux32" | "gnuspe" => TargetEnv::Gnu,
+            "gnu" | "gnueabi" | "gnueabihf" | "gnuabi64" | "gnuabin32" | "gnux32" | "gnuspe" => {
+                TargetEnv::Gnu
+            }
             "musl" | "musleabi" | "musleabihf" => TargetEnv::Musl,
             "msvc" => TargetEnv::Msvc,
             "android" | "androideabi" => TargetEnv::Android,
@@ -232,7 +234,12 @@ impl FromStr for TargetTriple {
             }
             None => TargetEnv::default_for(os),
         };
-        Ok(Self { arch, os, env, little })
+        Ok(Self {
+            arch,
+            os,
+            env,
+            little,
+        })
     }
 }
 
@@ -316,9 +323,19 @@ mod tests {
             ("aarch64-unknown-linux-gnu", true, 64),
         ] {
             let t: TargetTriple = triple.parse().unwrap_or_else(|e| panic!("{triple}: {e}"));
-            assert_eq!((t.is_little_endian(), t.pointer_width()), (little, bits), "{triple}");
+            assert_eq!(
+                (t.is_little_endian(), t.pointer_width()),
+                (little, bits),
+                "{triple}"
+            );
         }
-        assert_eq!("powerpc64le-unknown-linux-gnu".parse::<TargetTriple>().unwrap().to_string(), "powerpc64le-linux");
+        assert_eq!(
+            "powerpc64le-unknown-linux-gnu"
+                .parse::<TargetTriple>()
+                .unwrap()
+                .to_string(),
+            "powerpc64le-linux"
+        );
         for (triple, bits, little) in [
             ("aarch64_be-unknown-linux-gnu", 64, false),
             ("armeb-unknown-linux-gnueabi", 32, false),

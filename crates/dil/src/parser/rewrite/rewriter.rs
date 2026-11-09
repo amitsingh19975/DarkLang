@@ -4,8 +4,8 @@
 //! pattern author should never have to think about consistent: the use index and the mutation log
 //! (through the `Editor` underneath) and the worklist (which ops to look at again).
 
-use dark_lang_adt::sync_bump::SyncBump;
 use crate::parser::ir::attr::AttrValue;
+use dark_lang_adt::sync_bump::SyncBump;
 use smallvec::SmallVec;
 
 use crate::parser::{
@@ -142,7 +142,12 @@ impl<'e, 'd> Rewriter<'e, 'd> {
 
     /// The ops that read `v`.
     pub fn user_ops(&self, v: ValueId) -> Vec<OpId> {
-        self.editor.uses().uses_of(v).iter().map(|site| site.op).collect()
+        self.editor
+            .uses()
+            .uses_of(v)
+            .iter()
+            .map(|site| site.op)
+            .collect()
     }
 
     pub fn has_one_use(&self, v: ValueId) -> bool {
@@ -262,13 +267,20 @@ impl<'e, 'd> Rewriter<'e, 'd> {
             }
             at = data.prev;
         }
-        let made = self.create_before(anchor, OpSpec::new("arith.constant").result(ty).attr("value", value));
+        let made = self.create_before(
+            anchor,
+            OpSpec::new("arith.constant")
+                .result(ty)
+                .attr("value", value),
+        );
         self.results(made)[0]
     }
 
     /// A new region for `op` (made without one) with a block that has an argument of each type.
     pub fn create_region(&mut self, op: OpId, arg_types: &[TypeId]) -> (RegionId, BlockId) {
-        let made = self.editor.create_region(op, crate::parser::ir::op::RegionKind::SsaCfg, arg_types);
+        let made =
+            self.editor
+                .create_region(op, crate::parser::ir::op::RegionKind::SsaCfg, arg_types);
         self.touched.push(op);
         made
     }

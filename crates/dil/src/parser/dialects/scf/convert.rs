@@ -262,8 +262,14 @@ fn yield_op(cx: &mut OpConv) {
 
 /// The names in a `(%i, %j)` list of induction variables.
 fn induction_names(cx: &OpConv) -> Vec<String> {
-    let Some(list) = cx.find(NodeKind::ParamList) else { return Vec::new() };
-    cx.children(list).into_iter().filter(|&n| cx.kind(n) == NodeKind::ValueDef).map(|d| var_name(cx, d)).collect()
+    let Some(list) = cx.find(NodeKind::ParamList) else {
+        return Vec::new();
+    };
+    cx.children(list)
+        .into_iter()
+        .filter(|&n| cx.kind(n) == NodeKind::ValueDef)
+        .map(|d| var_name(cx, d))
+        .collect()
 }
 
 /// `scf.execute_region [-> T] { … }`: a region run once, whose blocks may branch among themselves.
@@ -287,12 +293,21 @@ fn index_switch(cx: &mut OpConv) {
         cx.operand(selector, Some(index));
     }
     let types = result_types(cx);
-    let cases: Vec<NodeId> = cx.children(cx.node()).into_iter().filter(|&n| cx.kind(n) == NodeKind::ParamItem).collect();
+    let cases: Vec<NodeId> = cx
+        .children(cx.node())
+        .into_iter()
+        .filter(|&n| cx.kind(n) == NodeKind::ParamItem)
+        .collect();
     let mut values = Vec::new();
     for case in &cases {
         if let Some(value) = cx.children(*case).first().copied() {
             let id = cx.attr(value);
-            values.push(cx.ctx().get_attr(id).cloned().unwrap_or(AttrValue::Unit(TokenSpanIndex::INVALID)));
+            values.push(
+                cx.ctx()
+                    .get_attr(id)
+                    .cloned()
+                    .unwrap_or(AttrValue::Unit(TokenSpanIndex::INVALID)),
+            );
         }
     }
     let mut seen: Vec<String> = Vec::new();
@@ -307,7 +322,17 @@ fn index_switch(cx: &mut OpConv) {
     let regions = cx.find_all(NodeKind::Region);
     if regions.len() != cases.len() + 1 {
         let at = cx.at();
-        cx.error(at, UnexpectedOperandCount::diag("scf.index_switch regions", &format!("{} (a region for each case and the default)", cases.len() + 1), regions.len()));
+        cx.error(
+            at,
+            UnexpectedOperandCount::diag(
+                "scf.index_switch regions",
+                &format!(
+                    "{} (a region for each case and the default)",
+                    cases.len() + 1
+                ),
+                regions.len(),
+            ),
+        );
     }
     for region in regions {
         let r = cx.region(region);
@@ -330,7 +355,14 @@ fn bound_lists(cx: &mut OpConv, want: usize, count: usize, name: &str) -> Vec<No
         cx.operands(list, Some(index));
         if got != count {
             let at = cx.at();
-            cx.error(at, UnexpectedOperandCount::diag(name, &format!("{count} (one per induction variable)"), got));
+            cx.error(
+                at,
+                UnexpectedOperandCount::diag(
+                    name,
+                    &format!("{count} (one per induction variable)"),
+                    got,
+                ),
+            );
         }
     }
     lists
@@ -351,7 +383,10 @@ fn parallel(cx: &mut OpConv) {
     }
     if inits != declared.len() {
         let at = cx.at();
-        cx.error(at, ResultArityMismatch::diag("scf.parallel", declared.len(), inits));
+        cx.error(
+            at,
+            ResultArityMismatch::diag("scf.parallel", declared.len(), inits),
+        );
     }
     if let Some(region) = cx.find(NodeKind::Region) {
         let entry: Vec<(String, TypeId)> = names.into_iter().map(|n| (n, index)).collect();
@@ -377,9 +412,16 @@ fn forall(cx: &mut OpConv) {
     let lists = cx.find_all(NodeKind::ParamList);
     let mut given = 0;
     if let Some(&list) = lists.get(1) {
-        let items: Vec<NodeId> = cx.children(list).into_iter().filter(|&n| cx.kind(n) == NodeKind::ParamItem).collect();
+        let items: Vec<NodeId> = cx
+            .children(list)
+            .into_iter()
+            .filter(|&n| cx.kind(n) == NodeKind::ParamItem)
+            .collect();
         for item in items {
-            let name = cx.find_in(item, NodeKind::ValueDef).map(|d| var_name(cx, d)).unwrap_or_default();
+            let name = cx
+                .find_in(item, NodeKind::ValueDef)
+                .map(|d| var_name(cx, d))
+                .unwrap_or_default();
             let init = cx.find_in(item, NodeKind::ValueUse);
             let ty = match init {
                 Some(init) => {
@@ -394,11 +436,21 @@ fn forall(cx: &mut OpConv) {
     }
     if given != declared.len() {
         let at = cx.at();
-        cx.error(at, ResultArityMismatch::diag("scf.forall", declared.len(), given));
+        cx.error(
+            at,
+            ResultArityMismatch::diag("scf.forall", declared.len(), given),
+        );
     }
     if let Some(region) = cx.find(NodeKind::Region) {
         let r = cx.region_with(region, RegionKind::SsaCfg, &entry);
-        cx.ensure_terminator(r, if declared.is_empty() { "scf.yield" } else { "scf.forall.in_parallel" });
+        cx.ensure_terminator(
+            r,
+            if declared.is_empty() {
+                "scf.yield"
+            } else {
+                "scf.forall.in_parallel"
+            },
+        );
     }
     if let Some(dict) = cx.find(NodeKind::AttrDict) {
         cx.attrs_from(dict);
@@ -409,11 +461,18 @@ fn forall(cx: &mut OpConv) {
 /// `scf.reduce(%x : T) { ^bb0(%a: T, %b: T): … scf.reduce.return %c : T }`: how the values of the iterations
 /// of a `parallel` are combined, one region for each value.
 fn reduce(cx: &mut OpConv) {
-    let items: Vec<NodeId> = cx.children(cx.node()).into_iter().filter(|&n| cx.kind(n) == NodeKind::ParamItem).collect();
+    let items: Vec<NodeId> = cx
+        .children(cx.node())
+        .into_iter()
+        .filter(|&n| cx.kind(n) == NodeKind::ParamItem)
+        .collect();
     let mut count = 0;
     for item in items {
         let use_node = cx.find_in(item, NodeKind::ValueUse);
-        let ty_node = cx.children(item).into_iter().find(|&n| cx.kind(n) != NodeKind::ValueUse);
+        let ty_node = cx
+            .children(item)
+            .into_iter()
+            .find(|&n| cx.kind(n) != NodeKind::ValueUse);
         if let (Some(u), Some(t)) = (use_node, ty_node) {
             let ty = cx.ty(t);
             cx.operand(u, Some(ty));
@@ -423,7 +482,14 @@ fn reduce(cx: &mut OpConv) {
     let regions = cx.find_all(NodeKind::Region);
     if regions.len() != count {
         let at = cx.at();
-        cx.error(at, UnexpectedOperandCount::diag("scf.reduce regions", &format!("{count} (one for each value)"), regions.len()));
+        cx.error(
+            at,
+            UnexpectedOperandCount::diag(
+                "scf.reduce regions",
+                &format!("{count} (one for each value)"),
+                regions.len(),
+            ),
+        );
     }
     for region in regions {
         cx.region(region);
@@ -447,7 +513,10 @@ fn check_yields(cx: &mut CheckCx, ops: &[OpId]) {
     for &op in ops {
         let m = cx.module();
         let name = m.get_string(m.op(op).name);
-        if !matches!(name, "scf.yield" | "scf.condition" | "scf.reduce" | "scf.reduce.return") {
+        if !matches!(
+            name,
+            "scf.yield" | "scf.condition" | "scf.reduce" | "scf.reduce.return"
+        ) {
             continue;
         }
         // the op around the region the terminator sits in
@@ -476,12 +545,29 @@ fn check_yields(cx: &mut CheckCx, ops: &[OpId]) {
                 Some(operand_types(cx, owner))
             }
             // a region that runs once or is chosen: what it yields is what the op gives
-            ("scf.yield", "scf.execute_region" | "scf.index_switch") => Some(owner_op.results.iter().map(|(v, _)| m.value(*v).ty).collect()),
+            ("scf.yield", "scf.execute_region" | "scf.index_switch") => Some(
+                owner_op
+                    .results
+                    .iter()
+                    .map(|(v, _)| m.value(*v).ty)
+                    .collect(),
+            ),
             ("scf.yield", "scf.forall" | "scf.forall.in_parallel") => Some(Vec::new()),
             // the end of a parallel body hands the values to be combined, of the types the loop gives
-            ("scf.reduce", "scf.parallel") => Some(owner_op.results.iter().map(|(v, _)| m.value(*v).ty).collect()),
+            ("scf.reduce", "scf.parallel") => Some(
+                owner_op
+                    .results
+                    .iter()
+                    .map(|(v, _)| m.value(*v).ty)
+                    .collect(),
+            ),
             // a reduction region gives back one value of the type it combines
-            ("scf.reduce.return", "scf.reduce") => owner_op.regions.iter().position(|r| *r == region).and_then(|i| owner_op.operands.get(i)).map(|u| vec![m.value(u.value).ty]),
+            ("scf.reduce.return", "scf.reduce") => owner_op
+                .regions
+                .iter()
+                .position(|r| *r == region)
+                .and_then(|i| owner_op.operands.get(i))
+                .map(|u| vec![m.value(u.value).ty]),
             ("scf.condition", "scf.while") => Some(
                 owner_op
                     .results

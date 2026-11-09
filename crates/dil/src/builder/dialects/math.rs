@@ -130,7 +130,13 @@ impl MathOps for Builder {
         if a.is_poison() || b.is_poison() || c.is_poison() {
             return Value::POISON;
         }
-        OpBuilder::start(self, "math.fma", at).operand(a).operand(b).operand(c).result(a.ty).build().one()
+        OpBuilder::start(self, "math.fma", at)
+            .operand(a)
+            .operand(b)
+            .operand(c)
+            .result(a.ty)
+            .build()
+            .one()
     }
 
     #[track_caller]
@@ -139,7 +145,12 @@ impl MathOps for Builder {
         if base.is_poison() || power.is_poison() {
             return Value::POISON;
         }
-        OpBuilder::start(self, "math.fpowi", at).operand(base).operand(power).result(base.ty).build().one()
+        OpBuilder::start(self, "math.fpowi", at)
+            .operand(base)
+            .operand(power)
+            .result(base.ty)
+            .build()
+            .one()
     }
 }
 

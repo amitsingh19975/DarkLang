@@ -49,9 +49,17 @@ impl Pass for LicmPass {
 
     fn run(&mut self, cx: &mut PassCx<'_>, target: OpId) -> PassResult {
         let ctx = cx.ctx_shared();
-        let (for_, affine) = (cx.module().intern_string("scf.for"), cx.module().intern_string("affine.for"));
+        let (for_, affine) = (
+            cx.module().intern_string("scf.for"),
+            cx.module().intern_string("affine.for"),
+        );
         // most programs have no loop: one look at the arena
-        if !cx.module().ops.iter().any(|(_, op)| op.name == for_ || op.name == affine) {
+        if !cx
+            .module()
+            .ops
+            .iter()
+            .any(|(_, op)| op.name == for_ || op.name == affine)
+        {
             return Ok(());
         }
         let root = cx.module().root;
@@ -59,7 +67,10 @@ impl Pass for LicmPass {
             let module = cx.module();
             let pure = pure_functions(module, ctx, root);
             // innermost first: what an inner loop gives up may be moved again by the one around it
-            let mut loops: Vec<OpId> = ops_under(module, target).into_iter().filter(|&o| module.op(o).name == for_ || module.op(o).name == affine).collect();
+            let mut loops: Vec<OpId> = ops_under(module, target)
+                .into_iter()
+                .filter(|&o| module.op(o).name == for_ || module.op(o).name == affine)
+                .collect();
             loops.reverse();
             let func = module.intern_string("func.func");
             let modes: AHashMap<IdentifierId, Vec<Option<&'static str>>> = ops_under(module, root)
@@ -109,7 +120,9 @@ fn runs(module: &Module, ctx: &Context, l: OpId) -> bool {
     let data = module.op(l);
     if module.get_string(data.name) == "scf.for" {
         return match (data.operands.first(), data.operands.get(1)) {
-            (Some(lb), Some(ub)) => matches!((m.const_int(lb.value), m.const_int(ub.value)), (Some(a), Some(b)) if a < b),
+            (Some(lb), Some(ub)) => {
+                matches!((m.const_int(lb.value), m.const_int(ub.value)), (Some(a), Some(b)) if a < b)
+            }
             _ => false,
         };
     }
@@ -138,14 +151,22 @@ fn hoist(
     modes: &AHashMap<IdentifierId, Vec<Option<&'static str>>>,
     pure: &ahash::AHashSet<IdentifierId>,
 ) -> u64 {
-    let Some(&region) = ed.module().op(l).regions.first() else { return 0 };
-    let Some(&body) = ed.module().region(region).blocks.first() else { return 0 };
+    let Some(&region) = ed.module().op(l).regions.first() else {
+        return 0;
+    };
+    let Some(&body) = ed.module().region(region).blocks.first() else {
+        return 0;
+    };
     if ed.module().region(region).blocks.len() != 1 {
         return 0;
     }
     let certain = runs(ed.module(), ctx, l);
-    let Some(func) = function_of(ed.module(), l) else { return 0 };
-    let Some(&fregion) = ed.module().op(func).regions.first() else { return 0 };
+    let Some(func) = function_of(ed.module(), l) else {
+        return 0;
+    };
+    let Some(&fregion) = ed.module().op(func).regions.first() else {
+        return 0;
+    };
     let roots = roots_of(ed, ctx, func, fregion, modes);
     let mut moved = 0u64;
     loop {
@@ -181,7 +202,10 @@ fn movable(
     let module = ed.module();
     let data = module.op(op);
     let flags = data.flags;
-    if !data.regions.is_empty() || !data.successors.is_empty() || flags.intersects(OpFlags::TERMINATOR | OpFlags::BRANCH) {
+    if !data.regions.is_empty()
+        || !data.successors.is_empty()
+        || flags.intersects(OpFlags::TERMINATOR | OpFlags::BRANCH)
+    {
         return false;
     }
     if data.operands.iter().any(|u| inside(module, u.value, l)) {
@@ -195,11 +219,21 @@ fn movable(
         return true;
     }
     // an op whose only effect is to trap (a division): the loop certainly runs, so it is done anyway
-    if traps && !flags.intersects(OpFlags::MAY_STORE | OpFlags::MAY_LOAD | OpFlags::WRITES_FLAGS | OpFlags::NORETURN | OpFlags::CALL) {
+    if traps
+        && !flags.intersects(
+            OpFlags::MAY_STORE
+                | OpFlags::MAY_LOAD
+                | OpFlags::WRITES_FLAGS
+                | OpFlags::NORETURN
+                | OpFlags::CALL,
+        )
+    {
         return true;
     }
     // a call to a pure function reads only what it is given: it moves if the loop writes none of that
-    if module.get_string(data.name) == "func.call" && callee_name(module, ctx, op).is_some_and(|c| pure.contains(&c)) {
+    if module.get_string(data.name) == "func.call"
+        && callee_name(module, ctx, op).is_some_and(|c| pure.contains(&c))
+    {
         let m = Matchers::new(module, ctx);
         let alias = Alias { module, roots };
         return data
@@ -209,7 +243,10 @@ fn movable(
             .all(|u| !written_in(module, &m, &alias, l, &Key(u.value, Vec::new())));
     }
     // a load whose place nothing in the loop may write
-    if module.get_string(data.name) == "memref.load" && !data.operands.is_empty() && data.results.len() == 1 {
+    if module.get_string(data.name) == "memref.load"
+        && !data.operands.is_empty()
+        && data.results.len() == 1
+    {
         let operands: Vec<ValueId> = data.operands.iter().map(|u| u.value).collect();
         let m = Matchers::new(module, ctx);
         let key = key_of(&m, operands[0], &operands[1..]);
@@ -251,7 +288,8 @@ fn written_in(module: &Module, m: &Matchers<'_>, alias: &Alias<'_>, l: OpId, key
             }
             _ => {
                 let flags = data.flags;
-                let structure = !data.regions.is_empty() || flags.intersects(OpFlags::TERMINATOR | OpFlags::BRANCH);
+                let structure = !data.regions.is_empty()
+                    || flags.intersects(OpFlags::TERMINATOR | OpFlags::BRANCH);
                 if !structure && (flags.may_access_memory() || flags.has_side_effects()) {
                     return true;
                 }
@@ -272,26 +310,49 @@ fn hoist_buffers(
 ) -> u64 {
     let alloc = ed.module().intern_string("memref.alloc");
     let dealloc = ed.module().intern_string("memref.dealloc");
-    let candidates: Vec<OpId> = ed.module().block_ops(body).filter(|&o| ed.module().op(o).name == alloc).collect();
+    let candidates: Vec<OpId> = ed
+        .module()
+        .block_ops(body)
+        .filter(|&o| ed.module().op(o).name == alloc)
+        .collect();
     let mut moved = 0u64;
     for a in candidates {
         let module = ed.module();
         let data = module.op(a);
-        let Some(&(buf, _)) = data.results.first() else { continue };
-        if data.operands.iter().any(|u| inside(module, u.value, l)) || escapes(ed, ctx, buf, modes) {
+        let Some(&(buf, _)) = data.results.first() else {
+            continue;
+        };
+        if data.operands.iter().any(|u| inside(module, u.value, l)) || escapes(ed, ctx, buf, modes)
+        {
             continue;
         }
         // freed in the body, directly: the uses that are not loads and stores are the frees
-        let frees: Vec<OpId> = ed.uses().uses_of(buf).iter().map(|s| s.op).filter(|&o| module.op(o).name == dealloc).collect();
+        let frees: Vec<OpId> = ed
+            .uses()
+            .uses_of(buf)
+            .iter()
+            .map(|s| s.op)
+            .filter(|&o| module.op(o).name == dealloc)
+            .collect();
         if frees.is_empty() || frees.iter().any(|&f| module.op(f).parent != body) {
             continue;
         }
-        let Some(&after) = Some(&module.op(l).next).filter(|n| n.is_valid()) else { continue };
+        let Some(&after) = Some(&module.op(l).next).filter(|n| n.is_valid()) else {
+            continue;
+        };
         ed.move_before(a, l);
         for f in frees {
             ed.erase_op(f);
         }
-        ed.create_op_at(ctx, Place::Before(after), "memref.dealloc", &[buf], &[], &[], &[]);
+        ed.create_op_at(
+            ctx,
+            Place::Before(after),
+            "memref.dealloc",
+            &[buf],
+            &[],
+            &[],
+            &[],
+        );
         moved += 1;
     }
     moved
@@ -313,18 +374,27 @@ mod tests {
 
     fn after(src: &str) -> String {
         let mut c = run(src);
-        assert!(!c.has_error, "the source itself converts: {}", c.diagnostics);
+        assert!(
+            !c.has_error,
+            "the source itself converts: {}",
+            c.diagnostics
+        );
         let capture = StringConsumer::new();
         let consumer: Arc<dyn Consumer> = capture.clone();
         let codes = dark_lang_diagnostics::code_registry();
         let mut registry = PassRegistry::new();
         register_standard(&mut registry);
-        let pipeline = Pipeline::parse("licm, verify-structure, verify-types", &registry).expect("a known pipeline");
+        let pipeline = Pipeline::parse("licm, verify-structure, verify-types", &registry)
+            .expect("a known pipeline");
         let mut manager = PassManager::new();
         manager.set_pipeline(pipeline).keep_going(true);
-        let ok = manager.run(&c.ctx, &mut c.module, &consumer, &codes).is_ok();
+        let ok = manager
+            .run(&c.ctx, &mut c.module, &consumer, &codes)
+            .is_ok();
         let mut text = String::new();
-        crate::parser::ir::dumper::Writer::new(&mut text).write_module(&c.ctx, &c.module).expect("prints");
+        crate::parser::ir::dumper::Writer::new(&mut text)
+            .write_module(&c.ctx, &c.module)
+            .expect("prints");
         assert!(ok, "{}\n{text}", capture.take());
         text
     }
@@ -338,63 +408,100 @@ mod tests {
 
     #[test]
     fn an_op_that_does_not_depend_on_the_loop_is_done_before_it_chains_included() {
-        let text = after(&format!("func.func @f(%n: index, %a: i32, %b: i32) {{\n{HEAD} scf.for %i = %c0 to %n step %c1 {{\n %x = arith.muli %a, %b : i32\n %y = arith.addi %x, %a : i32\n %z = arith.index_cast %i : index to i32\n %w = arith.addi %y, %z : i32\n }}\n func.return\n}}"));
-        assert!(before_loop(&text, "arith.muli") && before_loop(&text, "%y = arith.addi"), "{text}");
+        let text = after(&format!(
+            "func.func @f(%n: index, %a: i32, %b: i32) {{\n{HEAD} scf.for %i = %c0 to %n step %c1 {{\n %x = arith.muli %a, %b : i32\n %y = arith.addi %x, %a : i32\n %z = arith.index_cast %i : index to i32\n %w = arith.addi %y, %z : i32\n }}\n func.return\n}}"
+        ));
+        assert!(
+            before_loop(&text, "arith.muli") && before_loop(&text, "%y = arith.addi"),
+            "{text}"
+        );
         // what reads the counter stays
-        assert!(!before_loop(&text, "arith.index_cast") && !before_loop(&text, "%w = arith.addi"), "{text}");
+        assert!(
+            !before_loop(&text, "arith.index_cast") && !before_loop(&text, "%w = arith.addi"),
+            "{text}"
+        );
     }
 
     #[test]
     fn an_op_that_may_trap_moves_only_if_the_loop_certainly_runs() {
-        let body = |ub: &str| format!("func.func @f(%n: index, %a: i32, %b: i32) {{\n{HEAD} %c8 = arith.constant 8 : index\n scf.for %i = %c0 to {ub} step %c1 {{\n %q = arith.divsi %a, %b : i32\n }}\n func.return\n}}");
+        let body = |ub: &str| {
+            format!(
+                "func.func @f(%n: index, %a: i32, %b: i32) {{\n{HEAD} %c8 = arith.constant 8 : index\n scf.for %i = %c0 to {ub} step %c1 {{\n %q = arith.divsi %a, %b : i32\n }}\n func.return\n}}"
+            )
+        };
         assert!(!before_loop(&after(&body("%n")), "arith.divsi"));
         assert!(before_loop(&after(&body("%c8")), "arith.divsi"));
     }
 
     #[test]
     fn a_load_moves_when_nothing_in_the_loop_writes_its_place() {
-        let text = after(&format!("func.func @f(%n: index, %m: memref<4xi32> {{borrow}}, %k: index) {{\n{HEAD} %c8 = arith.constant 8 : index\n scf.for %i = %c0 to %c8 step %c1 {{\n %v = memref.load %m[%k] : memref<4xi32>\n }}\n func.return\n}}"));
+        let text = after(&format!(
+            "func.func @f(%n: index, %m: memref<4xi32> {{borrow}}, %k: index) {{\n{HEAD} %c8 = arith.constant 8 : index\n scf.for %i = %c0 to %c8 step %c1 {{\n %v = memref.load %m[%k] : memref<4xi32>\n }}\n func.return\n}}"
+        ));
         assert!(before_loop(&text, "memref.load"), "{text}");
         // a store that may alias keeps it
-        let text = after(&format!("func.func @f(%n: index, %m: memref<4xi32>, %o: memref<4xi32>, %k: index, %x: i32) {{\n{HEAD} %c8 = arith.constant 8 : index\n scf.for %i = %c0 to %c8 step %c1 {{\n \
-            %v = memref.load %m[%k] : memref<4xi32>\n memref.store %x, %o[%i] : memref<4xi32>\n }}\n func.return\n}}"));
+        let text = after(&format!(
+            "func.func @f(%n: index, %m: memref<4xi32>, %o: memref<4xi32>, %k: index, %x: i32) {{\n{HEAD} %c8 = arith.constant 8 : index\n scf.for %i = %c0 to %c8 step %c1 {{\n \
+            %v = memref.load %m[%k] : memref<4xi32>\n memref.store %x, %o[%i] : memref<4xi32>\n }}\n func.return\n}}"
+        ));
         assert!(!before_loop(&text, "memref.load"), "{text}");
         // a store to a buffer nothing else reaches does not
-        let text = after(&format!("func.func @f(%n: index, %m: memref<4xi32>, %o: memref<4xi32> {{mut}}, %k: index, %x: i32) {{\n{HEAD} %c8 = arith.constant 8 : index\n scf.for %i = %c0 to %c8 step %c1 {{\n \
-            %v = memref.load %m[%k] : memref<4xi32>\n memref.store %x, %o[%i] : memref<4xi32>\n }}\n func.return\n}}"));
+        let text = after(&format!(
+            "func.func @f(%n: index, %m: memref<4xi32>, %o: memref<4xi32> {{mut}}, %k: index, %x: i32) {{\n{HEAD} %c8 = arith.constant 8 : index\n scf.for %i = %c0 to %c8 step %c1 {{\n \
+            %v = memref.load %m[%k] : memref<4xi32>\n memref.store %x, %o[%i] : memref<4xi32>\n }}\n func.return\n}}"
+        ));
         assert!(before_loop(&text, "memref.load"), "{text}");
     }
 
     #[test]
     fn a_pure_call_moves_out_of_a_loop_that_does_not_write_what_it_reads() {
         let decls = "func.func private @norm(i32, i32) -> i32 attributes {pure}\nfunc.func private @get(memref<4xi32> {borrow}, index) -> i32 attributes {pure}\nfunc.func private @mystery(i32, i32) -> i32\n";
-        let text = after(&format!("{decls}func.func @f(%n: index, %a: i32, %b: i32) {{\n{HEAD} scf.for %i = %c0 to %n step %c1 {{\n %x = func.call @norm(%a, %b) : (i32, i32) -> i32\n %y = func.call @mystery(%a, %b) : (i32, i32) -> i32\n }}\n func.return\n}}"));
-        assert!(before_loop(&text, "func.call @norm") && !before_loop(&text, "func.call @mystery"), "{text}");
+        let text = after(&format!(
+            "{decls}func.func @f(%n: index, %a: i32, %b: i32) {{\n{HEAD} scf.for %i = %c0 to %n step %c1 {{\n %x = func.call @norm(%a, %b) : (i32, i32) -> i32\n %y = func.call @mystery(%a, %b) : (i32, i32) -> i32\n }}\n func.return\n}}"
+        ));
+        assert!(
+            before_loop(&text, "func.call @norm") && !before_loop(&text, "func.call @mystery"),
+            "{text}"
+        );
         // one that reads a buffer the loop writes stays; one that reads another buffer moves
-        let text = after(&format!("{decls}func.func @f(%n: index, %m: memref<4xi32> {{mut}}, %r: memref<4xi32> {{borrow}}, %k: index, %x: i32) {{\n{HEAD} scf.for %i = %c0 to %n step %c1 {{\n \
-            %g = func.call @get(%m, %k) : (memref<4xi32>, index) -> i32\n %h = func.call @get(%r, %k) : (memref<4xi32>, index) -> i32\n memref.store %x, %m[%i] : memref<4xi32>\n }}\n func.return\n}}"));
+        let text = after(&format!(
+            "{decls}func.func @f(%n: index, %m: memref<4xi32> {{mut}}, %r: memref<4xi32> {{borrow}}, %k: index, %x: i32) {{\n{HEAD} scf.for %i = %c0 to %n step %c1 {{\n \
+            %g = func.call @get(%m, %k) : (memref<4xi32>, index) -> i32\n %h = func.call @get(%r, %k) : (memref<4xi32>, index) -> i32\n memref.store %x, %m[%i] : memref<4xi32>\n }}\n func.return\n}}"
+        ));
         let first = text.find("func.call @get(%r").expect("present");
         assert!(first < text.find("scf.for").unwrap(), "{text}");
-        assert!(text.find("func.call @get(%m").unwrap() > text.find("scf.for").unwrap(), "{text}");
+        assert!(
+            text.find("func.call @get(%m").unwrap() > text.find("scf.for").unwrap(),
+            "{text}"
+        );
     }
 
     #[test]
     fn a_buffer_made_and_freed_in_every_turn_is_made_once() {
-        let text = after(&format!("func.func @f(%n: index, %len: index, %x: i32) {{\n{HEAD} scf.for %i = %c0 to %n step %c1 {{\n %b = memref.alloc(%len) : memref<?xi32>\n \
-            memref.store %x, %b[%c0] : memref<?xi32>\n memref.dealloc %b : memref<?xi32>\n }}\n func.return\n}}"));
+        let text = after(&format!(
+            "func.func @f(%n: index, %len: index, %x: i32) {{\n{HEAD} scf.for %i = %c0 to %n step %c1 {{\n %b = memref.alloc(%len) : memref<?xi32>\n \
+            memref.store %x, %b[%c0] : memref<?xi32>\n memref.dealloc %b : memref<?xi32>\n }}\n func.return\n}}"
+        ));
         assert!(before_loop(&text, "memref.alloc"), "{text}");
         assert_eq!(text.matches("memref.dealloc").count(), 1, "{text}");
-        assert!(text.find("memref.dealloc").unwrap() > text.rfind("memref.store").unwrap(), "the free is after the loop: {text}");
+        assert!(
+            text.find("memref.dealloc").unwrap() > text.rfind("memref.store").unwrap(),
+            "the free is after the loop: {text}"
+        );
     }
 
     #[test]
     fn a_buffer_that_leaves_its_turn_or_is_sized_by_the_loop_stays() {
         // given away
-        let text = after(&format!("func.func private @take(memref<?xi32> {{own}})\nfunc.func @f(%n: index, %len: index) {{\n{HEAD} scf.for %i = %c0 to %n step %c1 {{\n %b = memref.alloc(%len) : memref<?xi32>\n \
-            func.call @take(%b) : (memref<?xi32>) -> ()\n }}\n func.return\n}}"));
+        let text = after(&format!(
+            "func.func private @take(memref<?xi32> {{own}})\nfunc.func @f(%n: index, %len: index) {{\n{HEAD} scf.for %i = %c0 to %n step %c1 {{\n %b = memref.alloc(%len) : memref<?xi32>\n \
+            func.call @take(%b) : (memref<?xi32>) -> ()\n }}\n func.return\n}}"
+        ));
         assert!(!before_loop(&text, "memref.alloc"), "{text}");
         // sized by the counter
-        let text = after(&format!("func.func @f(%n: index) {{\n{HEAD} scf.for %i = %c0 to %n step %c1 {{\n %b = memref.alloc(%i) : memref<?xi32>\n memref.dealloc %b : memref<?xi32>\n }}\n func.return\n}}"));
+        let text = after(&format!(
+            "func.func @f(%n: index) {{\n{HEAD} scf.for %i = %c0 to %n step %c1 {{\n %b = memref.alloc(%i) : memref<?xi32>\n memref.dealloc %b : memref<?xi32>\n }}\n func.return\n}}"
+        ));
         assert!(!before_loop(&text, "memref.alloc"), "{text}");
     }
 }

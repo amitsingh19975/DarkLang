@@ -26,7 +26,11 @@ use crate::parser::{
 fn physical_order(module: &Module, ctx: &Context, fields: &[Field], repr: Repr) -> Vec<usize> {
     let mut order: Vec<usize> = (0..fields.len()).collect();
     if repr == Repr::Reorder {
-        if let Some(aligns) = fields.iter().map(|f| layout::layout_of(module, ctx, f.ty).map(|l| l.align)).collect::<Option<Vec<_>>>() {
+        if let Some(aligns) = fields
+            .iter()
+            .map(|f| layout::layout_of(module, ctx, f.ty).map(|l| l.align))
+            .collect::<Option<Vec<_>>>()
+        {
             order.sort_by(|&a, &b| aligns[b].cmp(&aligns[a]));
         }
     }
@@ -34,19 +38,39 @@ fn physical_order(module: &Module, ctx: &Context, fields: &[Field], repr: Repr) 
 }
 
 /// Where the field called `name` is in the struct `ty`, as LLVM counts.
-fn position(module: &Module, ctx: &Context, ty: TypeId, name: dark_lang_common::value_store::StringLiteralId) -> Option<usize> {
-    let Some(Type::Aggregate { kind: AggKind::Struct, fields, repr }) = ctx.get_type(ty.base()).cloned() else { return None };
+fn position(
+    module: &Module,
+    ctx: &Context,
+    ty: TypeId,
+    name: dark_lang_common::value_store::StringLiteralId,
+) -> Option<usize> {
+    let Some(Type::Aggregate {
+        kind: AggKind::Struct,
+        fields,
+        repr,
+    }) = ctx.get_type(ty.base()).cloned()
+    else {
+        return None;
+    };
     let declared = fields.iter().position(|f| f.name == name)?;
-    physical_order(module, ctx, &fields, repr).iter().position(|&i| i == declared)
+    physical_order(module, ctx, &fields, repr)
+        .iter()
+        .position(|&i| i == declared)
 }
 
-fn field_of(ctx: &Context, module: &Module, op: OpId) -> Option<dark_lang_common::value_store::StringLiteralId> {
+fn field_of(
+    ctx: &Context,
+    module: &Module,
+    op: OpId,
+) -> Option<dark_lang_common::value_store::StringLiteralId> {
     let key = module.attr_key("field");
     match ctx.get_attr(module.op(op).attrs)? {
-        crate::parser::ir::attr::AttrValue::Dict(items, _) => match ctx.get_attr(items.iter().find(|(k, _)| *k == key)?.1)? {
-            crate::parser::ir::attr::AttrValue::Str(s, _) => Some(*s),
-            _ => None,
-        },
+        crate::parser::ir::attr::AttrValue::Dict(items, _) => {
+            match ctx.get_attr(items.iter().find(|(k, _)| *k == key)?.1)? {
+                crate::parser::ir::attr::AttrValue::Str(s, _) => Some(*s),
+                _ => None,
+            }
+        }
         _ => None,
     }
 }
@@ -56,12 +80,24 @@ fn position_attr(at: usize) -> MlirAttr {
 }
 
 /// The `llvm` ops an op of `struct` becomes; `Ok(false)` for one with no form here.
-pub(super) fn convert(ctx: &Context, module: &Module, op: OpId, emit: &mut MlirEmit) -> Result<bool, String> {
+pub(super) fn convert(
+    ctx: &Context,
+    module: &Module,
+    op: OpId,
+    emit: &mut MlirEmit,
+) -> Result<bool, String> {
     let operands = operands_of(module, op);
     match module.get_string(module.op(op).name) {
         "struct.make" => {
             let ty = result_type(module, op, 0).ok_or("no result")?;
-            let Some(Type::Aggregate { kind: AggKind::Struct, fields, repr }) = ctx.get_type(ty.base()).cloned() else { return Ok(false) };
+            let Some(Type::Aggregate {
+                kind: AggKind::Struct,
+                fields,
+                repr,
+            }) = ctx.get_type(ty.base()).cloned()
+            else {
+                return Ok(false);
+            };
             if repr == Repr::Packed {
                 return Ok(false);
             }
@@ -69,36 +105,88 @@ pub(super) fn convert(ctx: &Context, module: &Module, op: OpId, emit: &mut MlirE
             let mut acc = emit.op("llvm.mlir.undef", &[], &[ty], vec![])[0];
             for (at, &declared) in order.iter().enumerate() {
                 let part = *operands.get(declared).ok_or("a field without a value")?;
-                acc = emit.op("llvm.insertvalue", &[acc, part], &[ty], vec![("position", position_attr(at))])[0];
+                acc = emit.op(
+                    "llvm.insertvalue",
+                    &[acc, part],
+                    &[ty],
+                    vec![("position", position_attr(at))],
+                )[0];
             }
             emit.replace_with(&[acc]);
         }
         "struct.extract" => {
             let [s] = operands[..] else { return Ok(false) };
-            let MlirValue::Ir(value) = s else { return Ok(false) };
-            let at = position(module, ctx, module.value(value).ty, field_of(ctx, module, op).ok_or("no field")?).ok_or("no such field")?;
-            let result = emit.op("llvm.extractvalue", &[s], &[result_type(module, op, 0).ok_or("no result")?], vec![("position", position_attr(at))]);
+            let MlirValue::Ir(value) = s else {
+                return Ok(false);
+            };
+            let at = position(
+                module,
+                ctx,
+                module.value(value).ty,
+                field_of(ctx, module, op).ok_or("no field")?,
+            )
+            .ok_or("no such field")?;
+            let result = emit.op(
+                "llvm.extractvalue",
+                &[s],
+                &[result_type(module, op, 0).ok_or("no result")?],
+                vec![("position", position_attr(at))],
+            );
             emit.replace_with(&result);
         }
         "struct.insert" => {
-            let [v, s] = operands[..] else { return Ok(false) };
-            let MlirValue::Ir(value) = s else { return Ok(false) };
+            let [v, s] = operands[..] else {
+                return Ok(false);
+            };
+            let MlirValue::Ir(value) = s else {
+                return Ok(false);
+            };
             let ty = module.value(value).ty;
-            let at = position(module, ctx, ty, field_of(ctx, module, op).ok_or("no field")?).ok_or("no such field")?;
+            let at = position(
+                module,
+                ctx,
+                ty,
+                field_of(ctx, module, op).ok_or("no field")?,
+            )
+            .ok_or("no such field")?;
             // `llvm.insertvalue` takes the container first, then the value
-            let result = emit.op("llvm.insertvalue", &[s, v], &[ty], vec![("position", position_attr(at))]);
+            let result = emit.op(
+                "llvm.insertvalue",
+                &[s, v],
+                &[ty],
+                vec![("position", position_attr(at))],
+            );
             emit.replace_with(&result);
         }
         "struct.unpack" => {
             let [s] = operands[..] else { return Ok(false) };
-            let MlirValue::Ir(value) = s else { return Ok(false) };
+            let MlirValue::Ir(value) = s else {
+                return Ok(false);
+            };
             let ty = module.value(value).ty;
-            let Some(Type::Aggregate { kind: AggKind::Struct, fields, repr }) = ctx.get_type(ty.base()).cloned() else { return Ok(false) };
+            let Some(Type::Aggregate {
+                kind: AggKind::Struct,
+                fields,
+                repr,
+            }) = ctx.get_type(ty.base()).cloned()
+            else {
+                return Ok(false);
+            };
             let order = physical_order(module, ctx, &fields, repr);
             let mut values = Vec::new();
             for declared in 0..module.op(op).results.len() {
-                let at = order.iter().position(|&i| i == declared).ok_or("a field out of range")?;
-                values.push(emit.op("llvm.extractvalue", &[s], &[result_type(module, op, declared).ok_or("no result")?], vec![("position", position_attr(at))])[0]);
+                let at = order
+                    .iter()
+                    .position(|&i| i == declared)
+                    .ok_or("a field out of range")?;
+                values.push(
+                    emit.op(
+                        "llvm.extractvalue",
+                        &[s],
+                        &[result_type(module, op, declared).ok_or("no result")?],
+                        vec![("position", position_attr(at))],
+                    )[0],
+                );
             }
             emit.replace_with(&values);
         }
@@ -108,12 +196,27 @@ pub(super) fn convert(ctx: &Context, module: &Module, op: OpId, emit: &mut MlirE
 }
 
 /// A struct is `!llvm.struct<(…)>`, its fields in layout order.
-pub(super) fn convert_type(ctx: &Context, module: &Module, ty: TypeId, convert: &dyn Fn(TypeId) -> TypeId) -> Option<TypeId> {
-    let Some(Type::Aggregate { kind: AggKind::Struct, fields, repr }) = ctx.get_type(ty.base()).cloned() else { return None };
+pub(super) fn convert_type(
+    ctx: &Context,
+    module: &Module,
+    ty: TypeId,
+    convert: &dyn Fn(TypeId) -> TypeId,
+) -> Option<TypeId> {
+    let Some(Type::Aggregate {
+        kind: AggKind::Struct,
+        fields,
+        repr,
+    }) = ctx.get_type(ty.base()).cloned()
+    else {
+        return None;
+    };
     if repr == Repr::Packed {
         return None;
     }
     let order = physical_order(module, ctx, &fields, repr);
     let converted: Vec<TypeId> = order.iter().map(|&i| convert(fields[i].ty)).collect();
-    Some(ctx.extension::<LlvmTypes>().struct_of(ctx, module, &converted))
+    Some(
+        ctx.extension::<LlvmTypes>()
+            .struct_of(ctx, module, &converted),
+    )
 }

@@ -18,7 +18,11 @@ impl IrConverter for MemrefDialect {
         cx.par_check(super::extras::check);
     }
 
-    fn check(&self, cx: &mut crate::parser::convert::dialect::CheckCx<'_>, ops: &[crate::parser::ir::ids::OpId]) {
+    fn check(
+        &self,
+        cx: &mut crate::parser::convert::dialect::CheckCx<'_>,
+        ops: &[crate::parser::ir::ids::OpId],
+    ) {
         super::extras::check(cx, ops);
     }
 
@@ -184,7 +188,9 @@ fn alloc(cx: &mut OpConv, name: &str) {
 /// integer; the integers are kept in `static_offsets`, `static_sizes` and `static_strides`, with
 /// `unit` where the entry is an operand (in order, after the source).
 fn subview(cx: &mut OpConv, name: &str) {
-    let Some((a, b)) = cast_shaped(cx, name, Kind::Memref) else { return };
+    let Some((a, b)) = cast_shaped(cx, name, Kind::Memref) else {
+        return;
+    };
     if let Some(&src) = op_uses(cx).first() {
         cx.operand(src, Some(a.0));
     }
@@ -208,15 +214,20 @@ fn subview(cx: &mut OpConv, name: &str) {
 /// `memref.cast %m : memref<4xf32> to memref<*xf32>` (or back, or between unranked ones): done here
 /// when either side has no rank. The element must be the same.
 fn unranked_cast(cx: &mut OpConv, name: &str) -> bool {
-    let Some(sign) = cx.find(NodeKind::CastTypeSig) else { return false };
+    let Some(sign) = cx.find(NodeKind::CastTypeSig) else {
+        return false;
+    };
     let nodes = cx.children(sign);
-    let [a, b] = nodes.as_slice() else { return false };
+    let [a, b] = nodes.as_slice() else {
+        return false;
+    };
     let (a, b) = (cx.ty(*a), cx.ty(*b));
     let elem = |cx: &OpConv, t| match cx.type_of(t) {
         Some(Type::Unranked { memref: true, elem }) | Some(Type::Memref { elem, .. }) => Some(elem),
         _ => None,
     };
-    let unranked = |cx: &OpConv, t| matches!(cx.type_of(t), Some(Type::Unranked { memref: true, .. }));
+    let unranked =
+        |cx: &OpConv, t| matches!(cx.type_of(t), Some(Type::Unranked { memref: true, .. }));
     if !(unranked(cx, a) || unranked(cx, b)) {
         return false;
     }
@@ -243,11 +254,15 @@ fn unranked_cast(cx: &mut OpConv, name: &str) -> bool {
 /// or union held in a rank-0 memref.
 fn field_view(cx: &mut OpConv, name: &str) {
     use dark_lang_diagnostics::errors::diganostic_error::{TypeMismatch, UnknownField};
-    let Some((a, b)) = cast_shaped(cx, name, Kind::Memref) else { return };
+    let Some((a, b)) = cast_shaped(cx, name, Kind::Memref) else {
+        return;
+    };
     if let Some(&m) = op_uses(cx).first() {
         cx.operand(m, Some(a.0));
     }
-    let Some(node) = cx.find_all(NodeKind::Name).last().copied() else { return };
+    let Some(node) = cx.find_all(NodeKind::Name).last().copied() else {
+        return;
+    };
     let text = cx.name_text(node);
     let attr = cx.str_attr(&text);
     cx.set_attr("field", attr);
@@ -267,14 +282,30 @@ fn field_view(cx: &mut OpConv, name: &str) {
         }
         _ => {
             let found = cx.type_string(a.0);
-            cx.error(at, TypeMismatch::diag("the operand", name, &found, "a rank-0 memref of a struct or union"));
+            cx.error(
+                at,
+                TypeMismatch::diag(
+                    "the operand",
+                    name,
+                    &found,
+                    "a rank-0 memref of a struct or union",
+                ),
+            );
             None
         }
     };
     if let Some(ty) = wanted {
         if b.1.rank() != 0 || b.1.elem != ty {
             let (found, expected) = (cx.type_string(b.0), cx.type_string(ty));
-            cx.error(at, TypeMismatch::diag("the result", name, &found, &format!("a rank-0 memref of {expected}")));
+            cx.error(
+                at,
+                TypeMismatch::diag(
+                    "the result",
+                    name,
+                    &found,
+                    &format!("a rank-0 memref of {expected}"),
+                ),
+            );
         }
     }
     cx.results(&[b.0]);
@@ -282,7 +313,10 @@ fn field_view(cx: &mut OpConv, name: &str) {
 
 // MARK: atomics, realloc, globals, reshapes
 
-const ATOMIC_KINDS: &[&str] = &["addf", "addi", "assign", "maximumf", "maxs", "maxu", "minimumf", "mins", "minu", "mulf", "muli", "ori", "andi"];
+const ATOMIC_KINDS: &[&str] = &[
+    "addf", "addi", "assign", "maximumf", "maxs", "maxu", "minimumf", "mins", "minu", "mulf",
+    "muli", "ori", "andi",
+];
 
 /// `memref.atomic_rmw addf %v, %m[%i] : (f32, memref<?xf32>) -> f32`: the old value comes back.
 fn atomic_rmw(cx: &mut OpConv, name: &str) {
@@ -291,25 +325,42 @@ fn atomic_rmw(cx: &mut OpConv, name: &str) {
     let Some(sig) = cx.colon_type() else { return };
     let Some(Type::Func(sig)) = cx.type_of(sig) else {
         let (at, found) = (cx.at(), cx.type_string(sig));
-        cx.error(at, OperandTypeMismatch::diag("the signature", name, "a function type, (T, memref<…xT>) -> T", &found));
+        cx.error(
+            at,
+            OperandTypeMismatch::diag(
+                "the signature",
+                name,
+                "a function type, (T, memref<…xT>) -> T",
+                &found,
+            ),
+        );
         return;
     };
     if let Some(&token) = cx.tokens().first() {
         let kind = cx.token_text(token);
         if !ATOMIC_KINDS.contains(&kind.as_str()) {
-            cx.error(token, UnknownPredicate::diag(&kind, name, &ATOMIC_KINDS.join(", ")));
+            cx.error(
+                token,
+                UnknownPredicate::diag(&kind, name, &ATOMIC_KINDS.join(", ")),
+            );
         }
         let attr = cx.str_attr(&kind);
         cx.set_attr("kind", attr);
     }
     let [value_ty, memory_ty] = sig.inputs.as_slice() else {
         let at = cx.at();
-        cx.error(at, UnexpectedOperandCount::diag(name, "2 (a value and a memref)", sig.inputs.len()));
+        cx.error(
+            at,
+            UnexpectedOperandCount::diag(name, "2 (a value and a memref)", sig.inputs.len()),
+        );
         return;
     };
     let Some(memory) = shaped(cx.ctx(), *memory_ty, Kind::Memref) else {
         let (at, found) = (cx.at(), cx.type_string(*memory_ty));
-        cx.error(at, OperandTypeMismatch::diag("the memory", name, "a memref type", &found));
+        cx.error(
+            at,
+            OperandTypeMismatch::diag("the memory", name, "a memref type", &found),
+        );
         return;
     };
     let uses = op_uses(cx);
@@ -323,7 +374,15 @@ fn atomic_rmw(cx: &mut OpConv, name: &str) {
     }
     if memory.elem != *value_ty || sig.outputs.as_slice() != [*value_ty] {
         let (at, want) = (cx.at(), cx.type_string(memory.elem));
-        cx.error(at, TypeMismatch::diag("the value", name, &cx.type_string(*value_ty), &format!("the element type {want}, and the same type given back")));
+        cx.error(
+            at,
+            TypeMismatch::diag(
+                "the value",
+                name,
+                &cx.type_string(*value_ty),
+                &format!("the element type {want}, and the same type given back"),
+            ),
+        );
     }
     cx.results(&[*value_ty]);
 }
@@ -331,27 +390,43 @@ fn atomic_rmw(cx: &mut OpConv, name: &str) {
 /// `memref.realloc %m(%size) : memref<?xf32> to memref<?xf32>`: a buffer of the new size with the old contents
 /// (as many as fit); the old one is consumed. One dimension only.
 fn realloc(cx: &mut OpConv, name: &str) {
-    let Some((a, b)) = cast_shaped(cx, name, Kind::Memref) else { return };
+    let Some((a, b)) = cast_shaped(cx, name, Kind::Memref) else {
+        return;
+    };
     if let Some(&m) = op_uses(cx).first() {
         cx.operand(m, Some(a.0));
     }
     let index = cx.intern_type(Type::Index);
     let wants = b.1.dynamic();
     let list = cx.find(NodeKind::OperandList);
-    let given = list.map(|l| crate::parser::dialects::shaped::uses_of(cx, l)).unwrap_or_default();
+    let given = list
+        .map(|l| crate::parser::dialects::shaped::uses_of(cx, l))
+        .unwrap_or_default();
     let got = given.len();
     for u in given {
         cx.operand(u, Some(index));
     }
     if got != wants {
         let at = cx.at();
-        cx.error(at, UnexpectedOperandCount::diag(name, &format!("{wants} (one per `?` in the result)"), got));
+        cx.error(
+            at,
+            UnexpectedOperandCount::diag(
+                name,
+                &format!("{wants} (one per `?` in the result)"),
+                got,
+            ),
+        );
     }
     if a.1.rank() != 1 || b.1.rank() != 1 || a.1.elem != b.1.elem {
         let (at, from, to) = (cx.at(), cx.type_string(a.0), cx.type_string(b.0));
         cx.error(
             at,
-            dark_lang_diagnostics::errors::diganostic_error::TypeMismatch::diag("the result", name, &to, &format!("a one dimensional memref of the elements of {from}")),
+            dark_lang_diagnostics::errors::diganostic_error::TypeMismatch::diag(
+                "the result",
+                name,
+                &to,
+                &format!("a one dimensional memref of the elements of {from}"),
+            ),
         );
     }
     cx.results(&[b.0]);
@@ -359,8 +434,12 @@ fn realloc(cx: &mut OpConv, name: &str) {
 
 /// `memref.global @c {constant} : memref<2xf32> = dense<[0.0, 1.0]>`: static memory with a name.
 fn global(cx: &mut OpConv, name: &str) {
-    let Some(sym) = cx.find(NodeKind::SymboldRef) else { return };
-    let Some(name_node) = cx.find_in(sym, NodeKind::Name) else { return };
+    let Some(sym) = cx.find(NodeKind::SymboldRef) else {
+        return;
+    };
+    let Some(name_node) = cx.find_in(sym, NodeKind::Name) else {
+        return;
+    };
     let text = cx.name_text(name_node);
     let at = cx.at_node(name_node);
     cx.set_sym_name_at(&text, at);
@@ -373,7 +452,11 @@ fn global(cx: &mut OpConv, name: &str) {
         let t = cx.type_attr(ty);
         cx.set_attr("type", t);
     }
-    let init = cx.children(cx.node()).into_iter().find(|&n| cx.kind(n) == NodeKind::ExprList).and_then(|l| cx.children(l).into_iter().next());
+    let init = cx
+        .children(cx.node())
+        .into_iter()
+        .find(|&n| cx.kind(n) == NodeKind::ExprList)
+        .and_then(|l| cx.children(l).into_iter().next());
     if let Some(init) = init {
         let value = cx.attr(init);
         cx.set_attr("initial_value", value);
@@ -383,7 +466,9 @@ fn global(cx: &mut OpConv, name: &str) {
 
 /// `memref.get_global @c : memref<2xf32>`: the memory a `global` names.
 fn get_global(cx: &mut OpConv, name: &str) {
-    let Some(sym) = cx.find(NodeKind::SymboldRef) else { return };
+    let Some(sym) = cx.find(NodeKind::SymboldRef) else {
+        return;
+    };
     let value = cx.attr(sym);
     cx.set_attr("name", value);
     if let Some((ty, _)) = colon_shaped(cx, name, Kind::Memref) {
@@ -393,7 +478,10 @@ fn get_global(cx: &mut OpConv, name: &str) {
 
 /// The integers of a flat list node.
 fn integers(cx: &mut OpConv, list: crate::parser::cst::NodeId) -> Vec<i64> {
-    cx.children(list).into_iter().filter_map(|n| cx.text_of(n).trim().parse::<i64>().ok()).collect()
+    cx.children(list)
+        .into_iter()
+        .filter_map(|n| cx.text_of(n).trim().parse::<i64>().ok())
+        .collect()
 }
 
 /// `memref.collapse_shape %m [[0, 1], [2]] : S into D` (fewer dimensions) and
@@ -401,11 +489,17 @@ fn integers(cx: &mut OpConv, list: crate::parser::cst::NodeId) -> Vec<i64> {
 /// bigger shape are one of the smaller.
 pub(crate) fn regroup(cx: &mut OpConv, name: &str, collapse: bool, kind: Kind) {
     use crate::parser::ir::{attr::AttrValue, loc::TokenSpanIndex};
-    let Some((a, b)) = cast_shaped(cx, name, kind) else { return };
+    let Some((a, b)) = cast_shaped(cx, name, kind) else {
+        return;
+    };
     if let Some(&m) = op_uses(cx).first() {
         cx.operand(m, Some(a.0));
     }
-    let lists: Vec<_> = cx.children(cx.node()).into_iter().filter(|&n| cx.kind(n) == NodeKind::ExprList).collect();
+    let lists: Vec<_> = cx
+        .children(cx.node())
+        .into_iter()
+        .filter(|&n| cx.kind(n) == NodeKind::ExprList)
+        .collect();
     let mut groups: Vec<Vec<i64>> = Vec::new();
     if let Some(&outer) = lists.first() {
         for g in cx.children(outer) {
@@ -416,7 +510,12 @@ pub(crate) fn regroup(cx: &mut OpConv, name: &str, collapse: bool, kind: Kind) {
         groups
             .iter()
             .map(|g| {
-                AttrValue::List(g.iter().map(|n| AttrValue::Int(cx.int_id(i128::from(*n)), TokenSpanIndex::INVALID)).collect(), TokenSpanIndex::INVALID)
+                AttrValue::List(
+                    g.iter()
+                        .map(|n| AttrValue::Int(cx.int_id(i128::from(*n)), TokenSpanIndex::INVALID))
+                        .collect(),
+                    TokenSpanIndex::INVALID,
+                )
             })
             .collect(),
         TokenSpanIndex::INVALID,
@@ -432,18 +531,30 @@ pub(crate) fn regroup(cx: &mut OpConv, name: &str, collapse: bool, kind: Kind) {
         let entries = crate::parser::dialects::shaped::entries(cx, shape);
         if entries.len() != big.rank() {
             let at = cx.at();
-            cx.error(at, UnexpectedOperandCount::diag(name, &format!("{} (one per dimension of the result)", big.rank()), entries.len()));
+            cx.error(
+                at,
+                UnexpectedOperandCount::diag(
+                    name,
+                    &format!("{} (one per dimension of the result)", big.rank()),
+                    entries.len(),
+                ),
+            );
         }
         let list = cx.intern_attr(AttrValue::List(entries, TokenSpanIndex::INVALID));
         cx.set_attr("static_output_shape", list);
     }
     // the groups are the dimensions of the bigger shape in order, one group for each of the smaller
     let flat: Vec<i64> = groups.iter().flatten().copied().collect();
-    let in_order = flat.iter().copied().eq(0..big.rank() as i64) && groups.len() == small.rank() && groups.iter().all(|g| !g.is_empty());
+    let in_order = flat.iter().copied().eq(0..big.rank() as i64)
+        && groups.len() == small.rank()
+        && groups.iter().all(|g| !g.is_empty());
     let sizes_agree = in_order
         && groups.iter().enumerate().all(|(k, g)| {
             let dims: Vec<_> = g.iter().map(|&d| big.dims[d as usize].value()).collect();
-            match (small.dims[k].value(), dims.iter().copied().collect::<Option<Vec<u64>>>()) {
+            match (
+                small.dims[k].value(),
+                dims.iter().copied().collect::<Option<Vec<u64>>>(),
+            ) {
                 (Some(total), Some(parts)) => parts.iter().product::<u64>() == total,
                 (Some(_), None) => dims.iter().filter(|d| d.is_none()).count() == 0,
                 (None, _) => true,
@@ -468,13 +579,23 @@ pub(crate) fn regroup(cx: &mut OpConv, name: &str, collapse: bool, kind: Kind) {
 /// strides in that order.
 fn transpose(cx: &mut OpConv, name: &str) {
     use crate::parser::ir::{attr::AttrValue, loc::TokenSpanIndex};
-    let Some((a, b)) = cast_shaped(cx, name, Kind::Memref) else { return };
+    let Some((a, b)) = cast_shaped(cx, name, Kind::Memref) else {
+        return;
+    };
     if let Some(&m) = op_uses(cx).first() {
         cx.operand(m, Some(a.0));
     }
-    let list = cx.children(cx.node()).into_iter().find(|&n| cx.kind(n) == NodeKind::ExprList);
+    let list = cx
+        .children(cx.node())
+        .into_iter()
+        .find(|&n| cx.kind(n) == NodeKind::ExprList);
     let perm = list.map(|l| integers(cx, l)).unwrap_or_default();
-    let attr = AttrValue::List(perm.iter().map(|n| AttrValue::Int(cx.int_id(i128::from(*n)), TokenSpanIndex::INVALID)).collect(), TokenSpanIndex::INVALID);
+    let attr = AttrValue::List(
+        perm.iter()
+            .map(|n| AttrValue::Int(cx.int_id(i128::from(*n)), TokenSpanIndex::INVALID))
+            .collect(),
+        TokenSpanIndex::INVALID,
+    );
     let attr = cx.intern_attr(attr);
     cx.set_attr("permutation", attr);
     let mut seen = perm.clone();
@@ -483,9 +604,11 @@ fn transpose(cx: &mut OpConv, name: &str) {
     let dims_follow = is_permutation
         && a.1.elem == b.1.elem
         && b.1.rank() == a.1.rank()
-        && perm.iter().enumerate().all(|(k, &p)| match (a.1.dims[p as usize].value(), b.1.dims[k].value()) {
-            (Some(x), Some(y)) => x == y,
-            _ => true,
+        && perm.iter().enumerate().all(|(k, &p)| {
+            match (a.1.dims[p as usize].value(), b.1.dims[k].value()) {
+                (Some(x), Some(y)) => x == y,
+                _ => true,
+            }
         });
     if !dims_follow {
         let (at, from, to) = (cx.at(), cx.type_string(a.0), cx.type_string(b.0));
@@ -510,12 +633,31 @@ pub(crate) fn reshape(cx: &mut OpConv, name: &str, kind: Kind) {
     let Some(sig) = cx.colon_type() else { return };
     let Some(Type::Func(sig)) = cx.type_of(sig) else {
         let (at, found) = (cx.at(), cx.type_string(sig));
-        cx.error(at, OperandTypeMismatch::diag("the signature", name, "a function type, (source, shape) -> result", &found));
+        cx.error(
+            at,
+            OperandTypeMismatch::diag(
+                "the signature",
+                name,
+                "a function type, (source, shape) -> result",
+                &found,
+            ),
+        );
         return;
     };
-    let (Some(&src_ty), Some(&shape_ty), [out]) = (sig.inputs.first(), sig.inputs.get(1), sig.outputs.as_slice()) else {
+    let (Some(&src_ty), Some(&shape_ty), [out]) = (
+        sig.inputs.first(),
+        sig.inputs.get(1),
+        sig.outputs.as_slice(),
+    ) else {
         let at = cx.at();
-        cx.error(at, UnexpectedOperandCount::diag(name, "2 (the source and the shape) and 1 result", sig.inputs.len()));
+        cx.error(
+            at,
+            UnexpectedOperandCount::diag(
+                name,
+                "2 (the source and the shape) and 1 result",
+                sig.inputs.len(),
+            ),
+        );
         return;
     };
     let uses = op_uses(cx);
@@ -523,16 +665,25 @@ pub(crate) fn reshape(cx: &mut OpConv, name: &str, kind: Kind) {
         cx.operand(src, Some(src_ty));
     }
     let list = cx.find(NodeKind::OperandList);
-    let given = list.map(|l| crate::parser::dialects::shaped::uses_of(cx, l)).unwrap_or_default();
+    let given = list
+        .map(|l| crate::parser::dialects::shaped::uses_of(cx, l))
+        .unwrap_or_default();
     for u in &given {
         cx.operand(*u, Some(shape_ty));
     }
     if given.len() != 1 {
         let at = cx.at();
-        cx.error(at, UnexpectedOperandCount::diag(name, "1 (the shape)", given.len()));
+        cx.error(
+            at,
+            UnexpectedOperandCount::diag(name, "1 (the shape)", given.len()),
+        );
     }
     let index = cx.intern_type(Type::Index);
-    let (src, shape, result) = (shaped(cx.ctx(), src_ty, kind), shaped(cx.ctx(), shape_ty, kind), shaped(cx.ctx(), *out, kind));
+    let (src, shape, result) = (
+        shaped(cx.ctx(), src_ty, kind),
+        shaped(cx.ctx(), shape_ty, kind),
+        shaped(cx.ctx(), *out, kind),
+    );
     let fits = matches!((&src, &shape, &result), (Some(a), Some(s), Some(r)) if a.elem == r.elem && s.rank() == 1 && s.elem == index && s.dims[0].value().is_none_or(|n| n as usize == r.rank()));
     if !fits {
         let (at, found) = (cx.at(), cx.type_string(*out));
@@ -545,11 +696,17 @@ pub(crate) fn reshape(cx: &mut OpConv, name: &str, kind: Kind) {
 /// with a layout of the program's choosing.
 fn reinterpret_cast(cx: &mut OpConv, name: &str) {
     use crate::parser::ir::{attr::AttrValue, loc::TokenSpanIndex};
-    let Some((a, b)) = cast_shaped(cx, name, Kind::Memref) else { return };
+    let Some((a, b)) = cast_shaped(cx, name, Kind::Memref) else {
+        return;
+    };
     if let Some(&m) = op_uses(cx).first() {
         cx.operand(m, Some(a.0));
     }
-    let lists: Vec<_> = cx.children(cx.node()).into_iter().filter(|&n| cx.kind(n) == NodeKind::ExprList).collect();
+    let lists: Vec<_> = cx
+        .children(cx.node())
+        .into_iter()
+        .filter(|&n| cx.kind(n) == NodeKind::ExprList)
+        .collect();
     let keys = ["static_offsets", "static_sizes", "static_strides"];
     let mut counts = [0usize; 3];
     for (k, (list, key)) in lists.into_iter().zip(keys).enumerate() {
@@ -561,7 +718,15 @@ fn reinterpret_cast(cx: &mut OpConv, name: &str) {
     let rank = b.1.rank();
     if counts[0] != 1 || counts[1] != rank || counts[2] != rank || a.1.elem != b.1.elem {
         let (at, to) = (cx.at(), cx.type_string(b.0));
-        cx.error(at, TypeMismatch::diag("the result", name, &to, "one offset, and a size and a stride for each dimension, of the source's elements"));
+        cx.error(
+            at,
+            TypeMismatch::diag(
+                "the result",
+                name,
+                &to,
+                "one offset, and a size and a stride for each dimension, of the source's elements",
+            ),
+        );
     }
     cx.results(&[b.0]);
 }
@@ -569,13 +734,23 @@ fn reinterpret_cast(cx: &mut OpConv, name: &str) {
 /// `memref.view %src[%byte_shift][%size, …] : memref<2048xi8> to memref<?x?xf32>`: bytes seen as elements.
 fn view(cx: &mut OpConv, name: &str) {
     use crate::parser::ir::{attr::AttrValue, loc::TokenSpanIndex};
-    let Some((a, b)) = cast_shaped(cx, name, Kind::Memref) else { return };
+    let Some((a, b)) = cast_shaped(cx, name, Kind::Memref) else {
+        return;
+    };
     if let Some(&m) = op_uses(cx).first() {
         cx.operand(m, Some(a.0));
     }
-    let lists: Vec<_> = cx.children(cx.node()).into_iter().filter(|&n| cx.kind(n) == NodeKind::ExprList).collect();
+    let lists: Vec<_> = cx
+        .children(cx.node())
+        .into_iter()
+        .filter(|&n| cx.kind(n) == NodeKind::ExprList)
+        .collect();
     let mut counts = [0usize; 2];
-    for (k, (list, key)) in lists.into_iter().zip(["static_byte_shift", "static_sizes"]).enumerate() {
+    for (k, (list, key)) in lists
+        .into_iter()
+        .zip(["static_byte_shift", "static_sizes"])
+        .enumerate()
+    {
         let entries = crate::parser::dialects::shaped::entries(cx, list);
         counts[k] = entries.len();
         let attr = cx.intern_attr(AttrValue::List(entries, TokenSpanIndex::INVALID));
@@ -583,18 +758,32 @@ fn view(cx: &mut OpConv, name: &str) {
     }
     if counts[0] != 1 || counts[1] != b.1.dynamic() || a.1.rank() != 1 {
         let (at, to) = (cx.at(), cx.type_string(b.0));
-        cx.error(at, TypeMismatch::diag("the result", name, &to, "one byte shift, and a size for each `?`, of a one dimensional source"));
+        cx.error(
+            at,
+            TypeMismatch::diag(
+                "the result",
+                name,
+                &to,
+                "one byte shift, and a size for each `?`, of a one dimensional source",
+            ),
+        );
     }
     cx.results(&[b.0]);
 }
 
 /// `memref.assume_alignment %m, 16 : memref<…>`: the same memory, promised to be aligned.
 fn assume_alignment(cx: &mut OpConv, name: &str) {
-    let Some((ty, _)) = colon_shaped(cx, name, Kind::Memref) else { return };
+    let Some((ty, _)) = colon_shaped(cx, name, Kind::Memref) else {
+        return;
+    };
     if let Some(&m) = op_uses(cx).first() {
         cx.operand(m, Some(ty));
     }
-    let n = cx.children(cx.node()).into_iter().find(|&n| cx.kind(n) == NodeKind::ExprList).and_then(|l| cx.children(l).into_iter().next());
+    let n = cx
+        .children(cx.node())
+        .into_iter()
+        .find(|&n| cx.kind(n) == NodeKind::ExprList)
+        .and_then(|l| cx.children(l).into_iter().next());
     if let Some(n) = n {
         let value = cx.attr(n);
         cx.set_attr("alignment", value);
@@ -606,13 +795,21 @@ fn assume_alignment(cx: &mut OpConv, name: &str) {
 fn prefetch(cx: &mut OpConv, name: &str) {
     use crate::parser::ir::{attr::AttrValue, loc::TokenSpanIndex};
     use dark_lang_diagnostics::errors::diganostic_error::UnknownPredicate;
-    let Some((ty, s)) = colon_shaped(cx, name, Kind::Memref) else { return };
+    let Some((ty, s)) = colon_shaped(cx, name, Kind::Memref) else {
+        return;
+    };
     if let Some(&m) = op_uses(cx).first() {
         cx.operand(m, Some(ty));
     }
     indices(cx, name, s.rank());
-    let words: Vec<(dark_lang_common::lexer::token_buffer::TokenIndex, String)> = cx.tokens().iter().map(|&t| (t, cx.token_text(t))).collect();
-    let pick = |wanted: &[&str]| words.iter().find(|(_, w)| wanted.contains(&w.as_str())).cloned();
+    let words: Vec<(dark_lang_common::lexer::token_buffer::TokenIndex, String)> =
+        cx.tokens().iter().map(|&t| (t, cx.token_text(t))).collect();
+    let pick = |wanted: &[&str]| {
+        words
+            .iter()
+            .find(|(_, w)| wanted.contains(&w.as_str()))
+            .cloned()
+    };
     match pick(&["read", "write"]) {
         Some((_, w)) => {
             let value = cx.intern_attr(AttrValue::Bool(w == "write", TokenSpanIndex::INVALID));
@@ -633,7 +830,10 @@ fn prefetch(cx: &mut OpConv, name: &str) {
             cx.error(at, UnknownPredicate::diag("(none)", name, "data, instr"));
         }
     }
-    if let Some((_, w)) = words.iter().find(|(_, w)| w.chars().all(|c| c.is_ascii_digit()) && !w.is_empty()) {
+    if let Some((_, w)) = words
+        .iter()
+        .find(|(_, w)| w.chars().all(|c| c.is_ascii_digit()) && !w.is_empty())
+    {
         if let Ok(n) = w.parse::<i128>() {
             let id = cx.int_id(n);
             let value = cx.intern_attr(AttrValue::Int(id, TokenSpanIndex::INVALID));

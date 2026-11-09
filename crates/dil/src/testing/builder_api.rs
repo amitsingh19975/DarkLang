@@ -886,22 +886,37 @@ mod more_ops {
     fn region_ops_of_scf_are_built_and_read_back() {
         let mut b = Builder::new();
         let (i32, index) = (b.i32(), b.index());
-        b.func("f").arg("x", i32).arg("i", index).arg("n", index).returns(&[i32]).define(|b, a| {
-            let x = a[0];
-            let once = b.execute_region(&[i32], |b| b.addi(x, x));
-            let chosen = b.index_switch(
-                a[1],
-                &[i32],
-                vec![(2, Box::new(move |_: &mut Builder| Values::from_iter([once[0]])) as CaseBody<'_>)],
-                |b| b.addi(x, x),
-            );
-            b.forall(&[a[2]], |_, _| {});
-            let (c0, c1) = (b.const_index(0), b.const_index(1));
-            b.parallel(&[c0], &[a[2]], &[c1], |_, _| {});
-            chosen[0]
-        });
+        b.func("f")
+            .arg("x", i32)
+            .arg("i", index)
+            .arg("n", index)
+            .returns(&[i32])
+            .define(|b, a| {
+                let x = a[0];
+                let once = b.execute_region(&[i32], |b| b.addi(x, x));
+                let chosen = b.index_switch(
+                    a[1],
+                    &[i32],
+                    vec![(
+                        2,
+                        Box::new(move |_: &mut Builder| Values::from_iter([once[0]]))
+                            as CaseBody<'_>,
+                    )],
+                    |b| b.addi(x, x),
+                );
+                b.forall(&[a[2]], |_, _| {});
+                let (c0, c1) = (b.const_index(0), b.const_index(1));
+                b.parallel(&[c0], &[a[2]], &[c1], |_, _| {});
+                chosen[0]
+            });
         let t = text(b);
-        assert!(t.contains("scf.execute_region") && t.contains("scf.index_switch") && t.contains("scf.forall") && t.contains("scf.parallel"), "{t}");
+        assert!(
+            t.contains("scf.execute_region")
+                && t.contains("scf.index_switch")
+                && t.contains("scf.forall")
+                && t.contains("scf.parallel"),
+            "{t}"
+        );
     }
 
     #[test]
@@ -912,14 +927,26 @@ mod more_ops {
         let cube = b.memref(&[Dim::Fixed(2), Dim::Fixed(3), Dim::Fixed(4)], f32);
         let dynamic = b.memref(&[Dim::Dynamic], f32);
         let index = b.index();
-        b.func("f").arg("c", cube).arg("m", dynamic).arg("n", index).arg("v", f32).returns(&[index]).define(|b, a| {
-            let r = b.rank(a[1]);
-            let _flat = b.collapse_shape(a[0], &[&[0, 1], &[2]], flat);
-            let _old = b.atomic_rmw("addf", a[3], a[1], &[r]);
-            let _big = b.realloc(a[1], Some(a[2]), dynamic);
-            r
-        });
+        b.func("f")
+            .arg("c", cube)
+            .arg("m", dynamic)
+            .arg("n", index)
+            .arg("v", f32)
+            .returns(&[index])
+            .define(|b, a| {
+                let r = b.rank(a[1]);
+                let _flat = b.collapse_shape(a[0], &[&[0, 1], &[2]], flat);
+                let _old = b.atomic_rmw("addf", a[3], a[1], &[r]);
+                let _big = b.realloc(a[1], Some(a[2]), dynamic);
+                r
+            });
         let t = text(b);
-        assert!(t.contains("memref.rank %m") && t.contains("memref.collapse_shape %c [[0, 1], [2]]") && t.contains("memref.atomic_rmw addf") && t.contains("memref.realloc %m(%n)"), "{t}");
+        assert!(
+            t.contains("memref.rank %m")
+                && t.contains("memref.collapse_shape %c [[0, 1], [2]]")
+                && t.contains("memref.atomic_rmw addf")
+                && t.contains("memref.realloc %m(%n)"),
+            "{t}"
+        );
     }
 }

@@ -13,12 +13,7 @@ use crate::{
         cst::{dialect::CstParserResult, node::NodeKind, parser::Parser},
         dialects::shaped::op_uses,
         ir::{
-            attr::AttrValue,
-            context::Context,
-            dumper::Writer,
-            module::Module,
-            op::Op,
-            types::Type,
+            attr::AttrValue, context::Context, dumper::Writer, module::Module, op::Op, types::Type,
         },
     },
 };
@@ -76,12 +71,21 @@ fn attr<'c>(ctx: &'c Context, module: &Module, op: &Op, key: &str) -> Option<&'c
     }
 }
 
-pub(super) fn dump(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) -> Option<fmt::Result> {
+pub(super) fn dump(
+    w: &mut Writer<'_>,
+    ctx: &Context,
+    module: &Module,
+    op: &Op,
+) -> Option<fmt::Result> {
     if module.get_string(op.name) != NAME || op.operands.len() != 1 || op.results.len() != 1 {
         return None;
     }
-    let AttrValue::Type(ty, _) = attr(ctx, module, op, "type")? else { return None };
-    let AttrValue::Str(field, _) = attr(ctx, module, op, "field")? else { return None };
+    let AttrValue::Type(ty, _) = attr(ctx, module, op, "type")? else {
+        return None;
+    };
+    let AttrValue::Str(field, _) = attr(ctx, module, op, "field")? else {
+        return None;
+    };
     Some((|| {
         w.write_str("ptr.field ")?;
         w.write_uses(module, &op.operands)?;

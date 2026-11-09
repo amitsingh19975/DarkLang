@@ -78,7 +78,9 @@ fn words(bits: u32) -> usize {
 /// The words of `n`'s pattern in `bits` bits, least significant first.
 fn to_words(n: &Integer, bits: u32) -> Vec<u64> {
     let pattern = n.clone().keep_bits(bits);
-    (0..words(bits)).map(|i| (pattern.clone() >> (64 * i as u32)).to_u64_wrapping()).collect()
+    (0..words(bits))
+        .map(|i| (pattern.clone() >> (64 * i as u32)).to_u64_wrapping())
+        .collect()
 }
 
 fn from_words(words: &[u64], bits: u32) -> Integer {
@@ -95,12 +97,18 @@ fn encode_float(f: &Float, extended: bool) -> (bool, u32, u128) {
     let sign = f.is_sign_negative();
     if f.is_nan() {
         // a quiet NaN
-        return (sign, 0x7FFF, if extended { 3u128 << 62 } else { 1u128 << 111 });
+        return (
+            sign,
+            0x7FFF,
+            if extended { 3u128 << 62 } else { 1u128 << 111 },
+        );
     }
     if f.is_infinite() {
         return (sign, 0x7FFF, if extended { 1u128 << 63 } else { 0 });
     }
-    let Some((m, e)) = f.to_integer_exp() else { return (sign, 0, 0) };
+    let Some((m, e)) = f.to_integer_exp() else {
+        return (sign, 0, 0);
+    };
     if m == 0 {
         return (sign, 0, 0);
     }
@@ -138,22 +146,41 @@ fn encode_float(f: &Float, extended: bool) -> (bool, u32, u128) {
         }
     }
     let field = m.to_u128_wrapping();
-    (sign, biased as u32, if extended { field } else { field & ((1u128 << stored_fraction) - 1) })
+    (
+        sign,
+        biased as u32,
+        if extended {
+            field
+        } else {
+            field & ((1u128 << stored_fraction) - 1)
+        },
+    )
 }
 
 fn decode_float(sign: bool, biased: u32, field: u128, extended: bool) -> Float {
     let p: u32 = if extended { 64 } else { 113 };
     let nan_or_inf = biased == 0x7FFF;
-    let fraction = if extended { field & ((1u128 << 63) - 1) } else { field };
+    let fraction = if extended {
+        field & ((1u128 << 63) - 1)
+    } else {
+        field
+    };
     let magnitude = if nan_or_inf {
-        if fraction == 0 { Float::with_val(p, Special::Infinity) } else { Float::with_val(p, Special::Nan) }
+        if fraction == 0 {
+            Float::with_val(p, Special::Infinity)
+        } else {
+            Float::with_val(p, Special::Nan)
+        }
     } else {
         let (m, e) = if extended {
             (Integer::from(field), biased.max(1) as i32 - 16383 - 63)
         } else if biased == 0 {
             (Integer::from(field), 1 - 16383 - 112)
         } else {
-            (Integer::from(field | (1u128 << 112)), biased as i32 - 16383 - 112)
+            (
+                Integer::from(field | (1u128 << 112)),
+                biased as i32 - 16383 - 112,
+            )
         };
         let mut x = Float::with_val(p, m);
         x <<= e;
@@ -181,14 +208,28 @@ pub fn f128_to_bits(f: &Float) -> u128 {
 
 /// The float (of 113 bits of precision) that IEEE binary128 bits are.
 pub fn f128_from_bits(bits: u128) -> Float {
-    decode_float(bits >> 127 != 0, ((bits >> 112) & 0x7FFF) as u32, bits & ((1u128 << 112) - 1), false)
+    decode_float(
+        bits >> 127 != 0,
+        ((bits >> 112) & 0x7FFF) as u32,
+        bits & ((1u128 << 112) - 1),
+        false,
+    )
 }
 
 /// The lanes of a vector value laid out as in memory (`elem.bytes()` each), in words.
-fn serialize_lanes(elem: super::ffi::Scalar, lanes: u32, value: &Value) -> Result<Vec<u64>, String> {
-    let items = value.lanes().ok_or("a vector parameter holds a vector value")?;
+fn serialize_lanes(
+    elem: super::ffi::Scalar,
+    lanes: u32,
+    value: &Value,
+) -> Result<Vec<u64>, String> {
+    let items = value
+        .lanes()
+        .ok_or("a vector parameter holds a vector value")?;
     if items.len() != lanes as usize {
-        return Err(format!("a vector of {} lanes for a type of {lanes}", items.len()));
+        return Err(format!(
+            "a vector of {} lanes for a type of {lanes}",
+            items.len()
+        ));
     }
     let size = elem.bytes();
     let mut words = vec![0u64; (size * items.len()).div_ceil(8)];
@@ -197,8 +238,12 @@ fn serialize_lanes(elem: super::ffi::Scalar, lanes: u32, value: &Value) -> Resul
         if let super::ffi::Scalar::Int { bits, .. } = elem {
             if bits > 128 {
                 // an integer wider than a slot: its words, little endian, in the lane's bytes
-                let lane: Vec<u8> = to_words(&item.integer()?, bits).iter().flat_map(|w| w.to_le_bytes()).collect();
-                bytes[i * size..i * size + lane.len().min(size)].copy_from_slice(&lane[..lane.len().min(size)]);
+                let lane: Vec<u8> = to_words(&item.integer()?, bits)
+                    .iter()
+                    .flat_map(|w| w.to_le_bytes())
+                    .collect();
+                bytes[i * size..i * size + lane.len().min(size)]
+                    .copy_from_slice(&lane[..lane.len().min(size)]);
                 continue;
             }
         }
@@ -213,65 +258,123 @@ fn serialize_lanes(elem: super::ffi::Scalar, lanes: u32, value: &Value) -> Resul
 
 fn bytemuck_bytes(words: &mut [u64]) -> &mut [u8] {
     // SAFETY: a `u64` slice is also that many times eight bytes
-    unsafe { std::slice::from_raw_parts_mut(words.as_mut_ptr() as *mut u8, std::mem::size_of_val(words)) }
+    unsafe {
+        std::slice::from_raw_parts_mut(words.as_mut_ptr() as *mut u8, std::mem::size_of_val(words))
+    }
 }
 
 fn lane_from_bytes(elem: super::ffi::Scalar, bytes: &[u8]) -> Value {
     if let super::ffi::Scalar::Int { bits, .. } = elem {
         if bits > 128 {
-            let words: Vec<u64> = bytes[..elem.bytes()].chunks(8).map(|c| c.iter().enumerate().fold(0u64, |w, (i, b)| w | (*b as u64) << (8 * i))).collect();
+            let words: Vec<u64> = bytes[..elem.bytes()]
+                .chunks(8)
+                .map(|c| {
+                    c.iter()
+                        .enumerate()
+                        .fold(0u64, |w, (i, b)| w | (*b as u64) << (8 * i))
+                })
+                .collect();
             return Value::Wide(Arc::new(from_words(&words, bits)));
         }
     }
     let mut lane = [0u8; 16];
     lane[..elem.bytes()].copy_from_slice(&bytes[..elem.bytes()]);
-    let raw = RawValue { lo: u64::from_le_bytes(lane[..8].try_into().expect("8 bytes")), hi: u64::from_le_bytes(lane[8..].try_into().expect("8 bytes")) };
+    let raw = RawValue {
+        lo: u64::from_le_bytes(lane[..8].try_into().expect("8 bytes")),
+        hi: u64::from_le_bytes(lane[8..].try_into().expect("8 bytes")),
+    };
     // SAFETY: a scalar slot: nothing is dereferenced
     unsafe { from_raw(elem.kind(), raw) }
 }
 
 /// A value of type `kind` as a slot. An integer wider than 128 bits cannot be in a slot: its words are put in `scratch`, which must stay
 /// alive for the call, and the slot points at them.
-pub fn to_raw(kind: Kind, value: &Value, scratch: &mut Vec<Box<[u64]>>) -> Result<RawValue, String> {
+pub fn to_raw(
+    kind: Kind,
+    value: &Value,
+    scratch: &mut Vec<Box<[u64]>>,
+) -> Result<RawValue, String> {
     Ok(match kind {
         Kind::Int { bits, .. } if bits > 128 => {
             let buffer: Box<[u64]> = to_words(&value.integer()?, bits).into();
-            let raw = RawValue { lo: buffer.as_ptr() as u64, hi: 0 };
+            let raw = RawValue {
+                lo: buffer.as_ptr() as u64,
+                hi: 0,
+            };
             scratch.push(buffer);
             raw
         }
         Kind::Int { bits, .. } if bits > 64 => {
             let w = to_words(&value.integer()?, bits);
-            RawValue { lo: w[0], hi: w.get(1).copied().unwrap_or(0) }
+            RawValue {
+                lo: w[0],
+                hi: w.get(1).copied().unwrap_or(0),
+            }
         }
-        Kind::Int { bits, .. } => RawValue { lo: value.int()? as u64 & mask(bits), hi: 0 },
-        Kind::F16 => RawValue { lo: f16_bits(value.float()?) as u64, hi: 0 },
-        Kind::BF16 => RawValue { lo: ((value.float()? as f32).to_bits() >> 16) as u64, hi: 0 },
-        Kind::F32 => RawValue { lo: (value.float()? as f32).to_bits() as u64, hi: 0 },
-        Kind::F64 => RawValue { lo: value.float()?.to_bits(), hi: 0 },
+        Kind::Int { bits, .. } => RawValue {
+            lo: value.int()? as u64 & mask(bits),
+            hi: 0,
+        },
+        Kind::F16 => RawValue {
+            lo: f16_bits(value.float()?) as u64,
+            hi: 0,
+        },
+        Kind::BF16 => RawValue {
+            lo: ((value.float()? as f32).to_bits() >> 16) as u64,
+            hi: 0,
+        },
+        Kind::F32 => RawValue {
+            lo: (value.float()? as f32).to_bits() as u64,
+            hi: 0,
+        },
+        Kind::F64 => RawValue {
+            lo: value.float()?.to_bits(),
+            hi: 0,
+        },
         Kind::F80 => {
             let (sign, exponent, field) = encode_float(&to_big(value, FloatKind::F80)?, true);
-            RawValue { lo: field as u64, hi: ((sign as u64) << 15) | exponent as u64 }
+            RawValue {
+                lo: field as u64,
+                hi: ((sign as u64) << 15) | exponent as u64,
+            }
         }
         Kind::F128 => {
             let (sign, exponent, field) = encode_float(&to_big(value, FloatKind::F128)?, false);
             let bits = ((sign as u128) << 127) | ((exponent as u128) << 112) | field;
-            RawValue { lo: bits as u64, hi: (bits >> 64) as u64 }
+            RawValue {
+                lo: bits as u64,
+                hi: (bits >> 64) as u64,
+            }
         }
         Kind::Vector { elem, lanes } => {
             let words: Box<[u64]> = serialize_lanes(elem, lanes, value)?.into();
-            let raw = RawValue { lo: words.as_ptr() as u64, hi: 0 };
+            let raw = RawValue {
+                lo: words.as_ptr() as u64,
+                hi: 0,
+            };
             scratch.push(words);
             raw
         }
         Kind::Memref { rank } => {
             // the descriptor's words, in a buffer the slot points at
-            let Value::Struct(fields) = value else { return Err("a memref is passed as its descriptor (a struct value)".into()) };
+            let Value::Struct(fields) = value else {
+                return Err("a memref is passed as its descriptor (a struct value)".into());
+            };
             if fields.len() != 3 + 2 * rank {
-                return Err(format!("a descriptor of {} words for a memref of rank {rank}", fields.len()));
+                return Err(format!(
+                    "a descriptor of {} words for a memref of rank {rank}",
+                    fields.len()
+                ));
             }
-            let words: Box<[u64]> = fields.iter().map(|f| f.int().map(|n| n as u64)).collect::<Result<Vec<_>, _>>()?.into();
-            let raw = RawValue { lo: words.as_ptr() as u64, hi: 0 };
+            let words: Box<[u64]> = fields
+                .iter()
+                .map(|f| f.int().map(|n| n as u64))
+                .collect::<Result<Vec<_>, _>>()?
+                .into();
+            let raw = RawValue {
+                lo: words.as_ptr() as u64,
+                hi: 0,
+            };
             scratch.push(words);
             raw
         }
@@ -280,9 +383,15 @@ pub fn to_raw(kind: Kind, value: &Value, scratch: &mut Vec<Box<[u64]>>) -> Resul
             let value = to_big(value, FloatKind::PpcF128)?;
             let high = value.to_f64();
             let low = Float::with_val(106, &value - high).to_f64();
-            RawValue { lo: high.to_bits(), hi: low.to_bits() }
+            RawValue {
+                lo: high.to_bits(),
+                hi: low.to_bits(),
+            }
         }
-        Kind::Ptr => RawValue { lo: value.int()? as u64, hi: 0 },
+        Kind::Ptr => RawValue {
+            lo: value.int()? as u64,
+            hi: 0,
+        },
         Kind::Void => RawValue::default(),
     })
 }
@@ -298,28 +407,50 @@ pub unsafe fn from_raw(kind: Kind, raw: RawValue) -> Value {
             let w = unsafe { std::slice::from_raw_parts(raw.lo as *const u64, words(bits)) };
             Value::Wide(Arc::new(from_words(w, bits)))
         }
-        Kind::Int { bits, .. } if bits > 64 => Value::Wide(Arc::new(from_words(&[raw.lo, raw.hi], bits))),
+        Kind::Int { bits, .. } if bits > 64 => {
+            Value::Wide(Arc::new(from_words(&[raw.lo, raw.hi], bits)))
+        }
         Kind::Int { bits, .. } => Value::Int((raw.lo & mask(bits)) as i64),
         Kind::F16 => Value::Float(f16_from_bits(raw.lo as u16)),
         Kind::BF16 => Value::Float(f32::from_bits((raw.lo as u32) << 16) as f64),
         Kind::F32 => Value::Float(f32::from_bits(raw.lo as u32) as f64),
         Kind::F64 => Value::Float(f64::from_bits(raw.lo)),
-        Kind::F80 => Value::BigFloat(Arc::new(decode_float(raw.hi & 0x8000 != 0, (raw.hi & 0x7FFF) as u32, raw.lo as u128, true))),
+        Kind::F80 => Value::BigFloat(Arc::new(decode_float(
+            raw.hi & 0x8000 != 0,
+            (raw.hi & 0x7FFF) as u32,
+            raw.lo as u128,
+            true,
+        ))),
         Kind::F128 => {
             let bits = ((raw.hi as u128) << 64) | raw.lo as u128;
-            Value::BigFloat(Arc::new(decode_float(bits >> 127 != 0, ((bits >> 112) & 0x7FFF) as u32, bits & ((1u128 << 112) - 1), false)))
+            Value::BigFloat(Arc::new(decode_float(
+                bits >> 127 != 0,
+                ((bits >> 112) & 0x7FFF) as u32,
+                bits & ((1u128 << 112) - 1),
+                false,
+            )))
         }
         Kind::Vector { elem, lanes } => {
             // SAFETY: the caller's contract: the slot points at the lanes
-            let bytes = unsafe { std::slice::from_raw_parts(raw.lo as *const u8, elem.bytes() * lanes as usize) };
-            Value::Vector(Arc::new((0..lanes as usize).map(|i| lane_from_bytes(elem, &bytes[i * elem.bytes()..])).collect()))
+            let bytes = unsafe {
+                std::slice::from_raw_parts(raw.lo as *const u8, elem.bytes() * lanes as usize)
+            };
+            Value::Vector(Arc::new(
+                (0..lanes as usize)
+                    .map(|i| lane_from_bytes(elem, &bytes[i * elem.bytes()..]))
+                    .collect(),
+            ))
         }
         Kind::Memref { rank } => {
             // SAFETY: the caller's contract: the slot points at the descriptor's words
             let words = unsafe { std::slice::from_raw_parts(raw.lo as *const u64, 3 + 2 * rank) };
-            Value::Struct(Arc::new(words.iter().map(|w| Value::Int(*w as i64)).collect()))
+            Value::Struct(Arc::new(
+                words.iter().map(|w| Value::Int(*w as i64)).collect(),
+            ))
         }
-        Kind::PpcF128 => Value::BigFloat(Arc::new(Float::with_val(106, f64::from_bits(raw.lo)) + f64::from_bits(raw.hi))),
+        Kind::PpcF128 => Value::BigFloat(Arc::new(
+            Float::with_val(106, f64::from_bits(raw.lo)) + f64::from_bits(raw.hi),
+        )),
         Kind::Ptr => Value::Int(raw.lo as i64),
         Kind::Void => Value::Int(0),
     }
@@ -334,12 +465,23 @@ pub unsafe fn write_ret(kind: Kind, value: &Value, ret: *mut RawValue) -> Result
         Kind::Vector { elem, lanes } => {
             let words = serialize_lanes(elem, lanes, value)?;
             // SAFETY: the caller's contract: `lo` points at room for the lanes
-            unsafe { std::ptr::copy_nonoverlapping(words.as_ptr() as *const u8, (*ret).lo as *mut u8, elem.bytes() * lanes as usize) };
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    words.as_ptr() as *const u8,
+                    (*ret).lo as *mut u8,
+                    elem.bytes() * lanes as usize,
+                )
+            };
         }
         Kind::Memref { rank } => {
-            let Value::Struct(fields) = value else { return Err("a memref result is a descriptor (a struct value)".into()) };
+            let Value::Struct(fields) = value else {
+                return Err("a memref result is a descriptor (a struct value)".into());
+            };
             if fields.len() != 3 + 2 * rank {
-                return Err(format!("a descriptor of {} words for a memref of rank {rank}", fields.len()));
+                return Err(format!(
+                    "a descriptor of {} words for a memref of rank {rank}",
+                    fields.len()
+                ));
             }
             for (i, field) in fields.iter().enumerate() {
                 // SAFETY: the caller's contract: `lo` points at room for the descriptor
@@ -362,10 +504,18 @@ pub unsafe fn write_ret(kind: Kind, value: &Value, ret: *mut RawValue) -> Result
 /// `entry` must be a boxed function of this signature (the VM's own closure, or a `f$boxed` wrapper of the same function).
 pub unsafe fn call(entry: usize, sig: &Signature, args: &[Value]) -> Result<Value, String> {
     if args.len() != sig.params.len() {
-        return Err(format!("takes {} arguments, got {}", sig.params.len(), args.len()));
+        return Err(format!(
+            "takes {} arguments, got {}",
+            sig.params.len(),
+            args.len()
+        ));
     }
     let mut scratch = Vec::new();
-    let mut slots = args.iter().zip(&sig.params).map(|(a, k)| to_raw(*k, a, &mut scratch)).collect::<Result<Vec<_>, _>>()?;
+    let mut slots = args
+        .iter()
+        .zip(&sig.params)
+        .map(|(a, k)| to_raw(*k, a, &mut scratch))
+        .collect::<Result<Vec<_>, _>>()?;
     // a function of no parameters still gets a valid pointer
     slots.push(RawValue::default());
     // a result wider than 128 bits is written where the caller says
@@ -376,7 +526,14 @@ pub unsafe fn call(entry: usize, sig: &Signature, args: &[Value]) -> Result<Valu
         Kind::Vector { elem, lanes } => vec![0u64; (elem.bytes() * lanes as usize).div_ceil(8)],
         _ => Vec::new(),
     };
-    let mut ret = RawValue { lo: if room.is_empty() { 0 } else { room.as_mut_ptr() as u64 }, hi: 0 };
+    let mut ret = RawValue {
+        lo: if room.is_empty() {
+            0
+        } else {
+            room.as_mut_ptr() as u64
+        },
+        hi: 0,
+    };
     // SAFETY: the caller's contract
     unsafe { std::mem::transmute::<usize, BoxedFn>(entry)(slots.as_mut_ptr(), &mut ret) };
     // SAFETY: `ret` points at `room` for a wide result
@@ -409,18 +566,25 @@ mod tests {
             (Kind::Ptr, Value::Int(0x1234)),
         ] {
             let expected = match (kind, &value) {
-                (Kind::Int { bits, .. }, Value::Int(n)) => Value::Int((*n as u64 & mask(bits)) as i64),
+                (Kind::Int { bits, .. }, Value::Int(n)) => {
+                    Value::Int((*n as u64 & mask(bits)) as i64)
+                }
                 _ => value.clone(),
             };
             assert_eq!(round_trip(kind, &value), expected, "{kind:?}");
         }
         let wide = Value::Wide(Arc::new((Integer::from(1) << 127) + 5));
         assert_eq!(round_trip(int(128), &wide), wide);
-        assert_eq!(round_trip(int(128), &Value::Int(-1)), Value::Wide(Arc::new((Integer::from(1) << 128) - 1)));
+        assert_eq!(
+            round_trip(int(128), &Value::Int(-1)),
+            Value::Wide(Arc::new((Integer::from(1) << 128) - 1))
+        );
         // an odd width between 64 and 128, and one wider than 128 (through a buffer)
         let odd = Value::Wide(Arc::new((Integer::from(1) << 99) + 7));
         assert_eq!(round_trip(int(100), &odd), odd);
-        let huge = Value::Wide(Arc::new((Integer::from(1) << 250) + (Integer::from(3) << 70) + 1));
+        let huge = Value::Wide(Arc::new(
+            (Integer::from(1) << 250) + (Integer::from(3) << 70) + 1,
+        ));
         assert_eq!(round_trip(int(256), &huge), huge);
     }
 
@@ -428,8 +592,17 @@ mod tests {
     fn extended_floats_have_the_ieee_layout() {
         let one_and_a_half = Value::BigFloat(Arc::new(Float::with_val(113, 1.5)));
         let raw = to_raw(Kind::F128, &one_and_a_half, &mut Vec::new()).unwrap();
-        assert_eq!((raw.hi, raw.lo), (0x3FFF_8000_0000_0000, 0), "binary128 1.5");
-        let raw = to_raw(Kind::F80, &Value::BigFloat(Arc::new(Float::with_val(64, 1.0))), &mut Vec::new()).unwrap();
+        assert_eq!(
+            (raw.hi, raw.lo),
+            (0x3FFF_8000_0000_0000, 0),
+            "binary128 1.5"
+        );
+        let raw = to_raw(
+            Kind::F80,
+            &Value::BigFloat(Arc::new(Float::with_val(64, 1.0))),
+            &mut Vec::new(),
+        )
+        .unwrap();
         assert_eq!((raw.hi, raw.lo), (0x3FFF, 0x8000_0000_0000_0000), "x87 1.0");
         for x in [1.5f64, -2.75, 0.1, 1e300, -1e-300, 0.0] {
             for (kind, p) in [(Kind::F128, 113), (Kind::F80, 64)] {
@@ -438,16 +611,25 @@ mod tests {
             }
         }
         // the precision f64 does not have survives: 1 + 2^-100
-        let precise = Value::BigFloat(Arc::new(Float::with_val(113, 1) + (Float::with_val(113, 1) >> 100u32)));
+        let precise = Value::BigFloat(Arc::new(
+            Float::with_val(113, 1) + (Float::with_val(113, 1) >> 100u32),
+        ));
         assert_eq!(round_trip(Kind::F128, &precise), precise);
         for special in [Special::Infinity, Special::NegInfinity] {
             let value = Value::BigFloat(Arc::new(Float::with_val(113, special)));
             assert_eq!(round_trip(Kind::F128, &value), value);
         }
         // a double-double: the high f64 and the remainder
-        let precise_ppc = Value::BigFloat(Arc::new(Float::with_val(106, 1) + (Float::with_val(106, 1) >> 100u32)));
+        let precise_ppc = Value::BigFloat(Arc::new(
+            Float::with_val(106, 1) + (Float::with_val(106, 1) >> 100u32),
+        ));
         assert_eq!(round_trip(Kind::PpcF128, &precise_ppc), precise_ppc);
-        let Value::BigFloat(nan) = round_trip(Kind::F128, &Value::BigFloat(Arc::new(Float::with_val(113, Special::Nan)))) else { panic!() };
+        let Value::BigFloat(nan) = round_trip(
+            Kind::F128,
+            &Value::BigFloat(Arc::new(Float::with_val(113, Special::Nan))),
+        ) else {
+            panic!()
+        };
         assert!(nan.is_nan());
     }
 }

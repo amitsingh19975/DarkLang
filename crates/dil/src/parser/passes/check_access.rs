@@ -70,7 +70,9 @@ type Rw<'a, 'b> = Rewriter<'a, 'b>;
 
 /// The value of an `arith.constant`.
 fn constant(rw: &Rw<'_, '_>, v: ValueId) -> Option<i128> {
-    let ValueDef::OpResult { op } = rw.module().value(v).def else { return None };
+    let ValueDef::OpResult { op } = rw.module().value(v).def else {
+        return None;
+    };
     if rw.m().name(op) != "arith.constant" {
         return None;
     }
@@ -93,11 +95,21 @@ fn def_op(rw: &Rw<'_, '_>, v: ValueId) -> Option<OpId> {
 
 /// The predicate of an `arith.cmpi`.
 fn predicate(rw: &Rw<'_, '_>, op: OpId) -> Option<&'static str> {
-    const NAMES: [&str; 10] = ["eq", "ne", "slt", "sle", "sgt", "sge", "ult", "ule", "ugt", "uge"];
+    const NAMES: [&str; 10] = [
+        "eq", "ne", "slt", "sle", "sgt", "sge", "ult", "ule", "ugt", "uge",
+    ];
     match rw.m().attr(op, "predicate")? {
-        AttrValue::Id(id, _) => NAMES.iter().copied().find(|n| *n == rw.module().get_ident(*id)),
-        AttrValue::Str(id, _) => NAMES.iter().copied().find(|n| *n == rw.module().get_string(*id)),
-        AttrValue::Int(id, _) => NAMES.get(usize::try_from(rw.module().get_int(*id)?).ok()?).copied(),
+        AttrValue::Id(id, _) => NAMES
+            .iter()
+            .copied()
+            .find(|n| *n == rw.module().get_ident(*id)),
+        AttrValue::Str(id, _) => NAMES
+            .iter()
+            .copied()
+            .find(|n| *n == rw.module().get_string(*id)),
+        AttrValue::Int(id, _) => NAMES
+            .get(usize::try_from(rw.module().get_int(*id)?).ok()?)
+            .copied(),
         _ => None,
     }
 }
@@ -107,7 +119,9 @@ fn incoming(rw: &Rw<'_, '_>, block: BlockId) -> Vec<(BlockId, OpId, usize, Vec<V
     let region = rw.module().block(block).parent;
     let mut out = Vec::new();
     for b in rw.blocks_of(region) {
-        let Some(term) = rw.terminator(b) else { continue };
+        let Some(term) = rw.terminator(b) else {
+            continue;
+        };
         for (i, s) in rw.module().op(term).successors.iter().enumerate() {
             if s.block == block {
                 out.push((b, term, i, s.args.iter().map(|u| u.value).collect()));
@@ -126,7 +140,10 @@ struct Interval {
 
 impl Interval {
     fn exact(n: i128) -> Interval {
-        Interval { lo: Some(n), hi: Some(n) }
+        Interval {
+            lo: Some(n),
+            hi: Some(n),
+        }
     }
     fn within(self, lo: i128, hi: i128) -> bool {
         matches!((self.lo, self.hi), (Some(a), Some(b)) if a >= lo && b <= hi)
@@ -139,9 +156,15 @@ fn guard_upper(rw: &Rw<'_, '_>, value: ValueId, at: BlockId) -> Option<i128> {
     let (mut value, mut block) = (value, at);
     for _ in 0..8 {
         let ways = incoming(rw, block);
-        let [(pred, term, which, args)] = &ways[..] else { return None };
+        let [(pred, term, which, args)] = &ways[..] else {
+            return None;
+        };
         // the value, as the predecessor knew it
-        if let ValueDef::BlockArg { block: owner, index } = rw.module().value(value).def {
+        if let ValueDef::BlockArg {
+            block: owner,
+            index,
+        } = rw.module().value(value).def
+        {
             if owner == block {
                 value = *args.get(index as usize)?;
             }
@@ -149,7 +172,10 @@ fn guard_upper(rw: &Rw<'_, '_>, value: ValueId, at: BlockId) -> Option<i128> {
         if rw.m().name(*term) == "cf.cond_br" {
             let cond = rw.module().op(*term).operands.first()?.value;
             if let Some(cmp) = def_op(rw, cond).filter(|&c| rw.m().name(c) == "arith.cmpi") {
-                let (l, r) = (rw.module().op(cmp).operands.first()?.value, rw.module().op(cmp).operands.get(1)?.value);
+                let (l, r) = (
+                    rw.module().op(cmp).operands.first()?.value,
+                    rw.module().op(cmp).operands.get(1)?.value,
+                );
                 let p = predicate(rw, cmp)?;
                 // `value < bound` on the true side, `value >= bound` on the false side, and the mirrored forms
                 let upper = match (p, *which, l == value, r == value) {
@@ -182,42 +208,85 @@ fn interval(rw: &Rw<'_, '_>, value: ValueId, at: BlockId, depth: usize) -> Inter
     let mut known = Interval::default();
     match rw.module().value(value).def {
         ValueDef::OpResult { op } => {
-            let operands: Vec<ValueId> = rw.module().op(op).operands.iter().map(|u| u.value).collect();
+            let operands: Vec<ValueId> = rw
+                .module()
+                .op(op)
+                .operands
+                .iter()
+                .map(|u| u.value)
+                .collect();
             match rw.m().name(op) {
                 "arith.index_cast" | "arith.extui" | "arith.extsi" | "arith.index_castui" => {
                     if let Some(&inner) = operands.first() {
                         known = interval(rw, inner, at, depth + 1);
                         // an integer of `w` bits is within its width, whatever the value
-                        if let Some(Type::Integer(w)) = rw.ctx().get_type(rw.module().value(inner).ty.base()).cloned() {
-                            let signed = rw.m().name(op) == "arith.extsi" || rw.m().name(op) == "arith.index_cast";
+                        if let Some(Type::Integer(w)) = rw
+                            .ctx()
+                            .get_type(rw.module().value(inner).ty.base())
+                            .cloned()
+                        {
+                            let signed = rw.m().name(op) == "arith.extsi"
+                                || rw.m().name(op) == "arith.index_cast";
                             if w >= 1 && w <= 64 {
-                                let (lo, hi) = if signed { (-(1i128 << (w - 1)), (1i128 << (w - 1)) - 1) } else { (0, (1i128 << w) - 1) };
-                                known = Interval { lo: Some(known.lo.map_or(lo, |l| l.max(lo))), hi: Some(known.hi.map_or(hi, |h| h.min(hi))) };
+                                let (lo, hi) = if signed {
+                                    (-(1i128 << (w - 1)), (1i128 << (w - 1)) - 1)
+                                } else {
+                                    (0, (1i128 << w) - 1)
+                                };
+                                known = Interval {
+                                    lo: Some(known.lo.map_or(lo, |l| l.max(lo))),
+                                    hi: Some(known.hi.map_or(hi, |h| h.min(hi))),
+                                };
                             }
                         }
                     }
                 }
                 // the remainder by a constant, and a mask with one, are below it
                 "arith.remui" => {
-                    if let Some(c) = operands.get(1).and_then(|&d| constant(rw, d)).filter(|c| *c > 0) {
-                        known = Interval { lo: Some(0), hi: Some(c - 1) };
+                    if let Some(c) = operands
+                        .get(1)
+                        .and_then(|&d| constant(rw, d))
+                        .filter(|c| *c > 0)
+                    {
+                        known = Interval {
+                            lo: Some(0),
+                            hi: Some(c - 1),
+                        };
                     }
                 }
                 "arith.andi" => {
-                    let mask = operands.iter().find_map(|&m| constant(rw, m)).filter(|c| *c >= 0);
+                    let mask = operands
+                        .iter()
+                        .find_map(|&m| constant(rw, m))
+                        .filter(|c| *c >= 0);
                     if let Some(c) = mask {
-                        known = Interval { lo: Some(0), hi: Some(c) };
+                        known = Interval {
+                            lo: Some(0),
+                            hi: Some(c),
+                        };
                     }
                 }
                 "arith.addi" => {
-                    let (a, b) = (interval(rw, operands[0], at, depth + 1), interval(rw, operands[1], at, depth + 1));
-                    known = Interval { lo: a.lo.zip(b.lo).map(|(x, y)| x + y), hi: a.hi.zip(b.hi).map(|(x, y)| x + y) };
+                    let (a, b) = (
+                        interval(rw, operands[0], at, depth + 1),
+                        interval(rw, operands[1], at, depth + 1),
+                    );
+                    known = Interval {
+                        lo: a.lo.zip(b.lo).map(|(x, y)| x + y),
+                        hi: a.hi.zip(b.hi).map(|(x, y)| x + y),
+                    };
                 }
                 "arith.muli" => {
-                    let (a, b) = (interval(rw, operands[0], at, depth + 1), interval(rw, operands[1], at, depth + 1));
+                    let (a, b) = (
+                        interval(rw, operands[0], at, depth + 1),
+                        interval(rw, operands[1], at, depth + 1),
+                    );
                     if let (Some(a0), Some(a1), Some(b0), Some(b1)) = (a.lo, a.hi, b.lo, b.hi) {
                         let products = [a0 * b0, a0 * b1, a1 * b0, a1 * b1];
-                        known = Interval { lo: products.iter().copied().min(), hi: products.iter().copied().max() };
+                        known = Interval {
+                            lo: products.iter().copied().min(),
+                            hi: products.iter().copied().max(),
+                        };
                     }
                 }
                 _ => {}
@@ -239,11 +308,22 @@ fn interval(rw: &Rw<'_, '_>, value: ValueId, at: BlockId, depth: usize) -> Inter
                         ok = false;
                         break;
                     };
-                    let stepped = def_op(rw, v).filter(|&o| rw.m().name(o) == "arith.addi").and_then(|o| {
-                        let (a, b) = (rw.module().op(o).operands[0].value, rw.module().op(o).operands[1].value);
-                        let step = if a == value { constant(rw, b) } else if b == value { constant(rw, a) } else { None };
-                        step.filter(|s| *s >= 0)
-                    });
+                    let stepped = def_op(rw, v)
+                        .filter(|&o| rw.m().name(o) == "arith.addi")
+                        .and_then(|o| {
+                            let (a, b) = (
+                                rw.module().op(o).operands[0].value,
+                                rw.module().op(o).operands[1].value,
+                            );
+                            let step = if a == value {
+                                constant(rw, b)
+                            } else if b == value {
+                                constant(rw, a)
+                            } else {
+                                None
+                            };
+                            step.filter(|s| *s >= 0)
+                        });
                     if stepped.is_some() {
                         continue;
                     }
@@ -275,13 +355,20 @@ fn interval(rw: &Rw<'_, '_>, value: ValueId, at: BlockId, depth: usize) -> Inter
             };
             if let [lo, hi] = &bounds[..] {
                 if let (Some(lo), Some(hi)) = (num(lo), num(hi)) {
-                    known = Interval { lo: Some(known.lo.map_or(lo, |l| l.max(lo))), hi: Some(known.hi.map_or(hi, |h| h.min(hi))) };
+                    known = Interval {
+                        lo: Some(known.lo.map_or(lo, |l| l.max(lo))),
+                        hi: Some(known.hi.map_or(hi, |h| h.min(hi))),
+                    };
                 }
             }
         }
     }
     // the branches that lead here may bound it from above
-    if known.hi.is_none() || known.hi.is_some_and(|h| guard_upper(rw, value, at).is_some_and(|g| g < h)) {
+    if known.hi.is_none()
+        || known
+            .hi
+            .is_some_and(|h| guard_upper(rw, value, at).is_some_and(|g| g < h))
+    {
         if let Some(g) = guard_upper(rw, value, at) {
             known.hi = Some(known.hi.map_or(g, |h| h.min(g)));
         }
@@ -293,7 +380,10 @@ fn interval(rw: &Rw<'_, '_>, value: ValueId, at: BlockId, depth: usize) -> Inter
 
 /// A block the function made and has not given away: where it came from, how big it is, and what can end it.
 struct Owned {
+    /// The size in bytes when it is a constant (0 when it is not: see `dynamic`).
     size: i128,
+    /// The value the size is, when the function made the block with a size it computes (the same on every use: it is the operand of the call that made it).
+    dynamic: Option<ValueId>,
     /// The ops after which the block may be gone: a `free` of it, a call it is given to, a `memref.dealloc`.
     kills: Vec<OpId>,
 }
@@ -314,7 +404,9 @@ fn runs_after(rw: &Rw<'_, '_>, earlier: OpId, later: OpId) -> bool {
     let mut seen: AHashSet<BlockId> = AHashSet::new();
     let mut work = vec![b0];
     while let Some(b) = work.pop() {
-        let Some(term) = rw.terminator(b) else { continue };
+        let Some(term) = rw.terminator(b) else {
+            continue;
+        };
         for s in &rw.module().op(term).successors {
             if s.block == b1 {
                 return true;
@@ -335,11 +427,19 @@ fn root_of(rw: &Rw<'_, '_>, address: ValueId, at: BlockId) -> Option<(ValueId, I
         let op = def_op(rw, cur)?;
         match rw.m().name(op) {
             "ptr.offset" => {
-                let AttrValue::Type(elem, _) = rw.m().attr(op, "elem")? else { return None };
+                let AttrValue::Type(elem, _) = rw.m().attr(op, "elem")? else {
+                    return None;
+                };
                 let size = crate::vm::memory::size_of(rw.module(), rw.ctx(), *elem).ok()? as i128;
-                let (base, index) = (rw.module().op(op).operands[0].value, rw.module().op(op).operands[1].value);
+                let (base, index) = (
+                    rw.module().op(op).operands[0].value,
+                    rw.module().op(op).operands[1].value,
+                );
                 let i = interval(rw, index, at, 0);
-                offset = Interval { lo: offset.lo.zip(i.lo).map(|(o, i)| o + i * size), hi: offset.hi.zip(i.hi).map(|(o, i)| o + i * size) };
+                offset = Interval {
+                    lo: offset.lo.zip(i.lo).map(|(o, i)| o + i * size),
+                    hi: offset.hi.zip(i.hi).map(|(o, i)| o + i * size),
+                };
                 cur = base;
             }
             _ => return Some((cur, offset)),
@@ -351,16 +451,30 @@ fn root_of(rw: &Rw<'_, '_>, address: ValueId, at: BlockId) -> Option<(ValueId, I
 /// The block that `root` is, if it is one the function made with a constant size and keeps to itself.
 fn own_block(rw: &Rw<'_, '_>, root: ValueId) -> Option<Owned> {
     let op = def_op(rw, root)?;
-    let size = match rw.m().name(op) {
-        "ptr.alloca" => constant(rw, rw.module().op(op).operands.first()?.value)?,
+    let sized = match rw.m().name(op) {
+        "ptr.alloca" => rw.module().op(op).operands.first()?.value,
         "func.call" => {
-            let AttrValue::SymbolRef(path, _) = rw.m().attr(op, "callee")? else { return None };
+            let AttrValue::SymbolRef(path, _) = rw.m().attr(op, "callee")? else {
+                return None;
+            };
             if rw.module().get_ident(*path.last()?) != "malloc" {
                 return None;
             }
-            constant(rw, rw.module().op(op).operands.first()?.value)?
+            rw.module().op(op).operands.first()?.value
         }
         _ => return None,
+    };
+    let (size, dynamic) = match constant(rw, sized) {
+        Some(n) => (n, None),
+        // (an index: the size of a block is one)
+        None if matches!(
+            rw.ctx().get_type(rw.module().value(sized).ty.base()),
+            Some(Type::Index)
+        ) =>
+        {
+            (0, Some(sized))
+        }
+        None => return None,
     };
     let is_stack = rw.m().name(op) == "ptr.alloca";
     // every use of the block, and of the addresses made from it, must be an access, an offset, or a call that may free it
@@ -372,7 +486,13 @@ fn own_block(rw: &Rw<'_, '_>, root: ValueId) -> Option<Owned> {
             continue;
         }
         for user in rw.user_ops(v) {
-            let operands: Vec<ValueId> = rw.module().op(user).operands.iter().map(|u| u.value).collect();
+            let operands: Vec<ValueId> = rw
+                .module()
+                .op(user)
+                .operands
+                .iter()
+                .map(|u| u.value)
+                .collect();
             match rw.m().name(user) {
                 "ptr.offset" if operands.first() == Some(&v) => work.push(rw.results(user)[0]),
                 "ptr.load" => {}
@@ -387,29 +507,54 @@ fn own_block(rw: &Rw<'_, '_>, root: ValueId) -> Option<Owned> {
             }
         }
     }
-    Some(Owned { size, kills })
+    Some(Owned {
+        size,
+        dynamic,
+        kills,
+    })
 }
 
 /// Whether `buffer` is a `memref.alloc` of this function that nothing but loads, stores and `memref.dealloc` touch, and that no dealloc can have ended before
 /// `op`; the runtime is told, once, right after the alloc, that the bytes of the block are not followed (the accesses that need no question do not say which
 /// bytes they wrote).
 fn own_memref(rw: &mut Rw<'_, '_>, buffer: ValueId, op: OpId) -> bool {
-    let Some(alloc) = def_op(rw, buffer).filter(|&a| rw.m().name(a) == "memref.alloc") else { return false };
+    let Some(alloc) = def_op(rw, buffer).filter(|&a| rw.m().name(a) == "memref.alloc") else {
+        return false;
+    };
     let mut kills = Vec::new();
     for user in rw.user_ops(buffer) {
-        let operands: Vec<ValueId> = rw.module().op(user).operands.iter().map(|u| u.value).collect();
+        let operands: Vec<ValueId> = rw
+            .module()
+            .op(user)
+            .operands
+            .iter()
+            .map(|u| u.value)
+            .collect();
         match rw.m().name(user) {
             name @ ("memref.load" | "memref.store") => {
-                let (at, first) = if name == "memref.load" { (0, 1) } else { (1, 2) };
-                if operands.get(at) != Some(&buffer) || (name == "memref.store" && operands.first() == Some(&buffer)) {
+                let (at, first) = if name == "memref.load" {
+                    (0, 1)
+                } else {
+                    (1, 2)
+                };
+                if operands.get(at) != Some(&buffer)
+                    || (name == "memref.store" && operands.first() == Some(&buffer))
+                {
                     return false;
                 }
                 // every access of the buffer must be one the shape contains: a buffer with an access that is still asked about keeps the questions for all (they
                 // are what tell it which bytes were written)
-                let Some(Type::Memref { dims, .. }) = rw.ctx().get_type(rw.module().value(buffer).ty.base()).cloned() else { return false };
+                let Some(Type::Memref { dims, .. }) = rw
+                    .ctx()
+                    .get_type(rw.module().value(buffer).ty.base())
+                    .cloned()
+                else {
+                    return false;
+                };
                 let block = rw.module().op(user).parent;
                 for (index, dim) in operands[first..].iter().zip(&dims) {
-                    if !matches!(dim, Dim::Fixed(n) if interval(rw, *index, block, 0).within(0, *n as i128 - 1)) {
+                    if !matches!(dim, Dim::Fixed(n) if interval(rw, *index, block, 0).within(0, *n as i128 - 1))
+                    {
                         return false;
                     }
                 }
@@ -418,7 +563,11 @@ fn own_memref(rw: &mut Rw<'_, '_>, buffer: ValueId, op: OpId) -> bool {
             "ptr.from_memref" => {
                 // the pass's own: the address handed to its questions
                 let results = rw.results(user).to_vec();
-                if !results.iter().all(|&r| rw.user_ops(r).into_iter().all(|u| is_check_call(rw, u) || rw.m().name(u) == "ptr.offset")) {
+                if !results.iter().all(|&r| {
+                    rw.user_ops(r)
+                        .into_iter()
+                        .all(|u| is_check_call(rw, u) || rw.m().name(u) == "ptr.offset")
+                }) {
                     return false;
                 }
             }
@@ -433,10 +582,18 @@ fn own_memref(rw: &mut Rw<'_, '_>, buffer: ValueId, op: OpId) -> bool {
     });
     if !told && rw.module().op(alloc).next.is_valid() {
         let ptr = rw.ctx().intern_type(Type::Ptr);
-        let address = rw.create_after(alloc, OpSpec::new("ptr.from_memref").operand(buffer).result(ptr));
+        let address = rw.create_after(
+            alloc,
+            OpSpec::new("ptr.from_memref").operand(buffer).result(ptr),
+        );
         let address_value = rw.results(address)[0];
         let sym = symbol(rw, ESCAPE);
-        let call = rw.create_after(address, OpSpec::new("func.call").operand(address_value).attr("callee", sym));
+        let call = rw.create_after(
+            address,
+            OpSpec::new("func.call")
+                .operand(address_value)
+                .attr("callee", sym),
+        );
         rw.editor.copy_name_span(call, alloc);
     }
     true
@@ -445,7 +602,9 @@ fn own_memref(rw: &mut Rw<'_, '_>, buffer: ValueId, op: OpId) -> bool {
 /// Tells the runtime, right after the call that made the block `root`, that its bytes are not followed (as for a block given to C): the accesses that need no
 /// question do not say which bytes they wrote.
 fn forget_writes(rw: &mut Rw<'_, '_>, root: ValueId) {
-    let Some(made) = def_op(rw, root).filter(|&o| rw.m().name(o) == "func.call") else { return };
+    let Some(made) = def_op(rw, root).filter(|&o| rw.m().name(o) == "func.call") else {
+        return;
+    };
     let already = rw.user_ops(root).into_iter().any(|u| {
         matches!(rw.m().attr(u, "callee"), Some(AttrValue::SymbolRef(path, _)) if path.last().is_some_and(|id| rw.module().get_ident(*id) == ESCAPE))
     });
@@ -453,28 +612,40 @@ fn forget_writes(rw: &mut Rw<'_, '_>, root: ValueId) {
         return;
     }
     let sym = symbol(rw, ESCAPE);
-    let call = rw.create_after(made, OpSpec::new("func.call").operand(root).attr("callee", sym));
+    let call = rw.create_after(
+        made,
+        OpSpec::new("func.call").operand(root).attr("callee", sym),
+    );
     rw.editor.copy_name_span(call, made);
 }
 
 /// Whether `call` is one of the pass's own (`__internal_dark_check`, `__internal_dark_index`, `__internal_dark_escape`): they look at a block, they do not free it.
 fn is_check_call(rw: &Rw<'_, '_>, call: OpId) -> bool {
-    let Some(AttrValue::SymbolRef(path, _)) = rw.m().attr(call, "callee") else { return false };
-    path.last().is_some_and(|id| [CHECK, INDEX, ESCAPE, BOUNDS].contains(&rw.module().get_ident(*id)))
+    let Some(AttrValue::SymbolRef(path, _)) = rw.m().attr(call, "callee") else {
+        return false;
+    };
+    path.last()
+        .is_some_and(|id| [CHECK, INDEX, ESCAPE, BOUNDS].contains(&rw.module().get_ident(*id)))
 }
 
 /// Whether the access at `op` through `address` (of `bytes`) is inside a block the function made and still has.
 fn proven(rw: &Rw<'_, '_>, op: OpId, address: ValueId, bytes: i128) -> bool {
     let at = rw.module().op(op).parent;
-    let Some((root, offset)) = root_of(rw, address, at) else { return false };
-    let Some(block) = own_block(rw, root) else { return false };
-    if !offset.within(0, block.size - bytes) {
+    let Some((root, offset)) = root_of(rw, address, at) else {
+        return false;
+    };
+    let Some(block) = own_block(rw, root) else {
+        return false;
+    };
+    if block.dynamic.is_some() || !offset.within(0, block.size - bytes) {
         return false;
     }
     // the block is still there: nothing that may end it can have run before the access
-    !block.kills.iter().any(|&k| k == op || runs_after(rw, k, op))
+    !block
+        .kills
+        .iter()
+        .any(|&k| k == op || runs_after(rw, k, op))
 }
-
 
 /// Loop predication: a counted loop whose body is one block and whose only way out is the test at its head, with an access `base[i]` for the counter `i`
 /// (and `base` and the bound the same on every trip), asks the runtime **once, before the loop**, about all the bytes it will touch, instead of at each trip:
@@ -490,14 +661,24 @@ fn proven(rw: &Rw<'_, '_>, op: OpId, address: ValueId, bytes: i128) -> bool {
 /// It is the same answer as asking at each trip when the loop runs to its test every time, which this form guarantees (no other exit, no call in the loop
 /// that could free the block). Two differences are in what is reported: it is reported before the loop runs, and the bytes of a loop that writes count
 /// as written from the start, so a read of one of them that the loop has not written yet is not found by the questions that stay.
-fn hoist_loop_check(rw: &mut Rw<'_, '_>, op: OpId, address: ValueId, bytes: i128, write: bool) -> Option<()> {
+fn hoist_loop_check(
+    rw: &mut Rw<'_, '_>,
+    op: OpId,
+    address: ValueId,
+    bytes: i128,
+    write: bool,
+) -> Option<()> {
     let body = rw.module().op(op).parent;
     let back = rw.terminator(body)?;
     if rw.m().name(back) != "cf.br" {
         return None;
     }
     let head = rw.module().op(back).successors.first()?.block;
-    let back_args: Vec<ValueId> = rw.module().op(back).successors[0].args.iter().map(|u| u.value).collect();
+    let back_args: Vec<ValueId> = rw.module().op(back).successors[0]
+        .args
+        .iter()
+        .map(|u| u.value)
+        .collect();
     if head == body {
         return None;
     }
@@ -516,15 +697,24 @@ fn hoist_loop_check(rw: &mut Rw<'_, '_>, op: OpId, address: ValueId, bytes: i128
     }
     {
         let succ = &rw.module().op(head_term).successors;
-        if succ.len() != 2 || succ[0].block != body || !succ[0].args.is_empty() || succ[1].block == body || succ[1].block == head {
+        if succ.len() != 2
+            || succ[0].block != body
+            || !succ[0].args.is_empty()
+            || succ[1].block == body
+            || succ[1].block == head
+        {
             return None;
         }
     }
-    let cmp = def_op(rw, rw.module().op(head_term).operands.first()?.value).filter(|&c| rw.module().op(c).parent == head && rw.m().name(c) == "arith.cmpi")?;
+    let cmp = def_op(rw, rw.module().op(head_term).operands.first()?.value)
+        .filter(|&c| rw.module().op(c).parent == head && rw.m().name(c) == "arith.cmpi")?;
     if !matches!(predicate(rw, cmp)?, "slt" | "ult") {
         return None;
     }
-    let (iv, bound) = (rw.module().op(cmp).operands[0].value, rw.module().op(cmp).operands[1].value);
+    let (iv, bound) = (
+        rw.module().op(cmp).operands[0].value,
+        rw.module().op(cmp).operands[1].value,
+    );
     let k = rw.module().block(head).args.iter().position(|&a| a == iv)?;
     let outside = |rw: &Rw<'_, '_>, v: ValueId| match rw.module().value(v).def {
         ValueDef::OpResult { op } => ![head, body].contains(&rw.module().op(op).parent),
@@ -537,7 +727,10 @@ fn hoist_loop_check(rw: &mut Rw<'_, '_>, op: OpId, address: ValueId, bytes: i128
     }
     // the counter goes up by one on each trip
     let step = def_op(rw, *back_args.get(k)?).filter(|&n| rw.m().name(n) == "arith.addi")?;
-    let (x, y) = (rw.module().op(step).operands[0].value, rw.module().op(step).operands[1].value);
+    let (x, y) = (
+        rw.module().op(step).operands[0].value,
+        rw.module().op(step).operands[1].value,
+    );
     if !((x == iv && constant(rw, y) == Some(1)) || (y == iv && constant(rw, x) == Some(1))) {
         return None;
     }
@@ -553,7 +746,10 @@ fn hoist_loop_check(rw: &mut Rw<'_, '_>, op: OpId, address: ValueId, bytes: i128
         for o in rw.module().block_ops(b).collect::<Vec<_>>() {
             let name = rw.m().name(o);
             let is_call = name == "func.call" && !is_check_call(rw, o);
-            let writes = matches!(name, "ptr.store" | "memref.store" | "memref.copy" | "memref.dealloc" | "memref.realloc");
+            let writes = matches!(
+                name,
+                "ptr.store" | "memref.store" | "memref.copy" | "memref.dealloc" | "memref.realloc"
+            );
             if is_call || (writes && !write) {
                 return None;
             }
@@ -561,14 +757,24 @@ fn hoist_loop_check(rw: &mut Rw<'_, '_>, op: OpId, address: ValueId, bytes: i128
     }
     // the address: `base[i]`, with the base the same on every trip
     let offset = def_op(rw, address).filter(|&o| rw.m().name(o) == "ptr.offset")?;
-    let (base, mut index) = (rw.module().op(offset).operands[0].value, rw.module().op(offset).operands[1].value);
-    while let Some(cast) = def_op(rw, index).filter(|&c| matches!(rw.m().name(c), "arith.index_cast" | "arith.extsi" | "arith.extui")) {
+    let (base, mut index) = (
+        rw.module().op(offset).operands[0].value,
+        rw.module().op(offset).operands[1].value,
+    );
+    while let Some(cast) = def_op(rw, index).filter(|&c| {
+        matches!(
+            rw.m().name(c),
+            "arith.index_cast" | "arith.extsi" | "arith.extui"
+        )
+    }) {
         index = rw.module().op(cast).operands[0].value;
     }
     if index != iv || !outside(rw, base) {
         return None;
     }
-    let AttrValue::Type(elem, _) = rw.m().attr(offset, "elem")?.clone() else { return None };
+    let AttrValue::Type(elem, _) = rw.m().attr(offset, "elem")?.clone() else {
+        return None;
+    };
     let scale = crate::vm::memory::size_of(rw.module(), rw.ctx(), elem).ok()? as i128;
 
     // before the loop: the number of trips, the bytes they touch, and one question if there are any
@@ -576,34 +782,77 @@ fn hoist_loop_check(rw: &mut Rw<'_, '_>, op: OpId, address: ValueId, bytes: i128
         if rw.module().value(v).ty == to {
             return v;
         }
-        let cast = rw.create_before(pre_term, OpSpec::new("arith.index_cast").operand(v).result(to));
+        let cast = rw.create_before(
+            pre_term,
+            OpSpec::new("arith.index_cast").operand(v).result(to),
+        );
         rw.results(cast)[0]
     };
-    let (bound64, init64, init_index) = (a(rw, bound, i64t), a(rw, init, i64t), a(rw, init, index_ty));
-    let count = rw.create_before(pre_term, OpSpec::new("arith.subi").operands(&[bound64, init64]).result(i64t));
+    let (bound64, init64, init_index) =
+        (a(rw, bound, i64t), a(rw, init, i64t), a(rw, init, index_ty));
+    let count = rw.create_before(
+        pre_term,
+        OpSpec::new("arith.subi")
+            .operands(&[bound64, init64])
+            .result(i64t),
+    );
     let count = rw.results(count)[0];
     let zero = constant_before(rw, pre_term, 0, i64t);
     let some = compare(rw, pre_term, "sgt", count, zero);
     let one = constant_before(rw, pre_term, 1, i64t);
-    let last = rw.create_before(pre_term, OpSpec::new("arith.subi").operands(&[count, one]).result(i64t));
+    let last = rw.create_before(
+        pre_term,
+        OpSpec::new("arith.subi")
+            .operands(&[count, one])
+            .result(i64t),
+    );
     let k_const = constant_before(rw, pre_term, scale, i64t);
-    let span = rw.create_before(pre_term, OpSpec::new("arith.muli").operands(&[rw.results(last)[0], k_const]).result(i64t));
+    let span = rw.create_before(
+        pre_term,
+        OpSpec::new("arith.muli")
+            .operands(&[rw.results(last)[0], k_const])
+            .result(i64t),
+    );
     let bytes_const = constant_before(rw, pre_term, bytes, i64t);
-    let total = rw.create_before(pre_term, OpSpec::new("arith.addi").operands(&[rw.results(span)[0], bytes_const]).result(i64t));
+    let total = rw.create_before(
+        pre_term,
+        OpSpec::new("arith.addi")
+            .operands(&[rw.results(span)[0], bytes_const])
+            .result(i64t),
+    );
     let ptr = rw.ctx().intern_type(Type::Ptr);
-    let elem_attr = rw.ctx().intern_attr(AttrValue::Type(elem, TokenSpanIndex::INVALID));
-    let start = rw.create_before(pre_term, OpSpec::new("ptr.offset").operands(&[base, init_index]).result(ptr).attr("elem", elem_attr));
+    let elem_attr = rw
+        .ctx()
+        .intern_attr(AttrValue::Type(elem, TokenSpanIndex::INVALID));
+    let start = rw.create_before(
+        pre_term,
+        OpSpec::new("ptr.offset")
+            .operands(&[base, init_index])
+            .result(ptr)
+            .attr("elem", elem_attr),
+    );
     let flag = constant_before(rw, pre_term, i128::from(write), i64t);
     let site = site_for(rw, pre_term, op);
     let sym = symbol(rw, CHECK);
     let region = rw.module().block(pre).parent;
     let ask = rw.create_block(region, Some(pre), &[]);
-    let call = rw.create_at_end(ask, OpSpec::new("func.call").operands(&[rw.results(start)[0], rw.results(total)[0], flag, site]).attr("callee", sym));
+    let call = rw.create_at_end(
+        ask,
+        OpSpec::new("func.call")
+            .operands(&[rw.results(start)[0], rw.results(total)[0], flag, site])
+            .attr("callee", sym),
+    );
     rw.editor.copy_name_span(call, op);
     let go = rw.create_at_end(ask, OpSpec::new("cf.br").successor(head, &pre_args));
     rw.editor.copy_name_span(go, op);
     rw.erase(pre_term);
-    let branch = rw.create_at_end(pre, OpSpec::new("cf.cond_br").operand(some).successor(ask, &[]).successor(head, &pre_args));
+    let branch = rw.create_at_end(
+        pre,
+        OpSpec::new("cf.cond_br")
+            .operand(some)
+            .successor(ask, &[])
+            .successor(head, &pre_args),
+    );
     rw.editor.copy_name_span(branch, op);
     Some(())
 }
@@ -612,7 +861,10 @@ fn hoist_loop_check(rw: &mut Rw<'_, '_>, op: OpId, address: ValueId, bytes: i128
 
 fn symbol(rw: &mut Rw<'_, '_>, name: &str) -> crate::parser::ir::ids::AttrId {
     let callee = rw.module().intern_ident(name);
-    rw.ctx().intern_attr(AttrValue::SymbolRef(smallvec![callee], TokenSpanIndex::INVALID))
+    rw.ctx().intern_attr(AttrValue::SymbolRef(
+        smallvec![callee],
+        TokenSpanIndex::INVALID,
+    ))
 }
 
 /// The number the runtime knows the place of `op` by (the function it is in, and where its name is written in the IR text), as the last operand of a check:
@@ -639,14 +891,25 @@ fn site_for(rw: &mut Rw<'_, '_>, anchor: OpId, op: OpId) -> ValueId {
             }
             at = module.op(owner).parent;
         }
-        let function = if func.is_valid() { module.get_ident(module.op(func).sym_name).to_owned() } else { String::new() };
+        let function = if func.is_valid() {
+            module.get_ident(module.op(func).sym_name).to_owned()
+        } else {
+            String::new()
+        };
         let span = module.op(op).name_span;
-        let position = span.is_valid().then(|| module.get_token_span(span)).filter(|s| s.is_valid()).and_then(|s| {
-            let first = s.start_index();
-            let line = usize::try_from(module.buf.get_line_number_from_token_index(first)).ok()?;
-            let col = usize::try_from(module.buf.get_column_number(first)).ok()?.saturating_sub(1);
-            Some((line, col))
-        });
+        let position = span
+            .is_valid()
+            .then(|| module.get_token_span(span))
+            .filter(|s| s.is_valid())
+            .and_then(|s| {
+                let first = s.start_index();
+                let line =
+                    usize::try_from(module.buf.get_line_number_from_token_index(first)).ok()?;
+                let col = usize::try_from(module.buf.get_column_number(first))
+                    .ok()?
+                    .saturating_sub(1);
+                Some((line, col))
+            });
         let (line, col) = position.unwrap_or((usize::MAX, 0));
         (function, line, col)
     };
@@ -655,27 +918,48 @@ fn site_for(rw: &mut Rw<'_, '_>, anchor: OpId, op: OpId) -> ValueId {
     constant_before(rw, anchor, id as i128, i64t)
 }
 
-fn constant_before(rw: &mut Rw<'_, '_>, anchor: OpId, n: i128, ty: crate::parser::ir::ids::TypeId) -> ValueId {
+fn constant_before(
+    rw: &mut Rw<'_, '_>,
+    anchor: OpId,
+    n: i128,
+    ty: crate::parser::ir::ids::TypeId,
+) -> ValueId {
     let id = rw.module().intern_int(n);
-    let inner = rw.ctx().intern_attr(AttrValue::Int(id, TokenSpanIndex::INVALID));
-    let attr = rw.ctx().intern_attr(AttrValue::Typed { value: inner, ty, span: TokenSpanIndex::INVALID });
+    let inner = rw
+        .ctx()
+        .intern_attr(AttrValue::Int(id, TokenSpanIndex::INVALID));
+    let attr = rw.ctx().intern_attr(AttrValue::Typed {
+        value: inner,
+        ty,
+        span: TokenSpanIndex::INVALID,
+    });
     rw.constant(anchor, attr, ty)
 }
 
 /// Whether the same question was asked earlier in the same block, with no call between (a call may free the block): the check depends on the address and the
 /// state of the block, and nothing has changed, so asking again says the same.
-fn already_asked(rw: &Rw<'_, '_>, op: OpId, callee: &str, first_arg: ValueId, covers: impl Fn(&Rw<'_, '_>, OpId) -> bool) -> bool {
+fn already_asked(
+    rw: &Rw<'_, '_>,
+    op: OpId,
+    callee: &str,
+    first_arg: ValueId,
+    covers: impl Fn(&Rw<'_, '_>, OpId) -> bool,
+) -> bool {
     let mut at = rw.module().op(op).prev;
     for _ in 0..48 {
         if !at.is_valid() {
             return false;
         }
         if rw.m().name(at) == "func.call" {
-            let Some(AttrValue::SymbolRef(path, _)) = rw.m().attr(at, "callee") else { return false };
+            let Some(AttrValue::SymbolRef(path, _)) = rw.m().attr(at, "callee") else {
+                return false;
+            };
             let Some(id) = path.last() else { return false };
             let name = rw.module().get_ident(*id);
             if name == callee {
-                if rw.module().op(at).operands.first().map(|u| u.value) == Some(first_arg) && covers(rw, at) {
+                if rw.module().op(at).operands.first().map(|u| u.value) == Some(first_arg)
+                    && covers(rw, at)
+                {
                     return true;
                 }
             } else if !is_check_name(name) {
@@ -689,7 +973,13 @@ fn already_asked(rw: &Rw<'_, '_>, op: OpId, callee: &str, first_arg: ValueId, co
 
 /// The same, looking forward: questions already asked later in the run of code (the pass reaches the accesses in no order of its own) that this one makes
 /// needless are taken out.
-fn drop_later(rw: &mut Rw<'_, '_>, op: OpId, callee: &str, first_arg: ValueId, covers: impl Fn(&Rw<'_, '_>, OpId) -> bool) {
+fn drop_later(
+    rw: &mut Rw<'_, '_>,
+    op: OpId,
+    callee: &str,
+    first_arg: ValueId,
+    covers: impl Fn(&Rw<'_, '_>, OpId) -> bool,
+) {
     let mut at = rw.module().op(op).next;
     let mut found = Vec::new();
     for _ in 0..48 {
@@ -697,10 +987,14 @@ fn drop_later(rw: &mut Rw<'_, '_>, op: OpId, callee: &str, first_arg: ValueId, c
             break;
         }
         if rw.m().name(at) == "func.call" {
-            let Some(AttrValue::SymbolRef(path, _)) = rw.m().attr(at, "callee") else { break };
+            let Some(AttrValue::SymbolRef(path, _)) = rw.m().attr(at, "callee") else {
+                break;
+            };
             let name = rw.module().get_ident(*path.last().expect("a name"));
             if name == callee {
-                if rw.module().op(at).operands.first().map(|u| u.value) == Some(first_arg) && covers(rw, at) {
+                if rw.module().op(at).operands.first().map(|u| u.value) == Some(first_arg)
+                    && covers(rw, at)
+                {
                     found.push(at);
                 }
             } else if !is_check_name(name) {
@@ -719,7 +1013,9 @@ fn is_check_name(name: &str) -> bool {
 }
 
 fn mark(rw: &mut Rw<'_, '_>, op: OpId) {
-    let unit = rw.ctx().intern_attr(AttrValue::Unit(TokenSpanIndex::INVALID));
+    let unit = rw
+        .ctx()
+        .intern_attr(AttrValue::Unit(TokenSpanIndex::INVALID));
     rw.modify(op, |m| m.set_attr(DONE, unit));
 }
 
@@ -729,7 +1025,18 @@ enum Place {
     Proven,
     /// In a block the function made and still has, of a size it knows, but at an offset that is not known to be inside: a comparison with the size, that LLVM
     /// can fold, and the question only when it fails. `offset` is the bytes from the start (the pieces to add), `limit` the first offset that is too far.
-    Sized { root: ValueId, terms: Vec<(ValueId, i128)>, limit: i128 },
+    Sized {
+        root: ValueId,
+        terms: Vec<(ValueId, i128)>,
+        limit: i128,
+    },
+    /// In a block the function made and still has, of a size it computes (a value, the same at every use): two comparisons with it, and the question only when
+    /// one fails. `terms` are the pieces of the offset in bytes (none: the start of the block).
+    Dynamic {
+        root: ValueId,
+        terms: Vec<(ValueId, i128)>,
+        size: ValueId,
+    },
     /// Anything else: the question.
     Unknown,
 }
@@ -740,32 +1047,121 @@ fn place(rw: &Rw<'_, '_>, op: OpId, address: ValueId, bytes: i128) -> Place {
     let mut terms: Vec<(ValueId, i128)> = Vec::new();
     let mut cur = address;
     for _ in 0..8 {
-        let Some(def) = def_op(rw, cur) else { return Place::Unknown };
+        let Some(def) = def_op(rw, cur) else {
+            return Place::Unknown;
+        };
         if rw.m().name(def) != "ptr.offset" {
             break;
         }
-        let Some(AttrValue::Type(elem, _)) = rw.m().attr(def, "elem") else { return Place::Unknown };
-        let Ok(size) = crate::vm::memory::size_of(rw.module(), rw.ctx(), *elem) else { return Place::Unknown };
+        let Some(AttrValue::Type(elem, _)) = rw.m().attr(def, "elem") else {
+            return Place::Unknown;
+        };
+        let Ok(size) = crate::vm::memory::size_of(rw.module(), rw.ctx(), *elem) else {
+            return Place::Unknown;
+        };
         terms.push((rw.module().op(def).operands[1].value, size as i128));
         cur = rw.module().op(def).operands[0].value;
     }
-    let Some(block) = own_block(rw, cur) else { return Place::Unknown };
-    // the block must still be there
-    if block.kills.iter().any(|&k| k == op || runs_after(rw, k, op)) {
+    let Some(block) = own_block(rw, cur) else {
         return Place::Unknown;
+    };
+    // the block must still be there
+    if block
+        .kills
+        .iter()
+        .any(|&k| k == op || runs_after(rw, k, op))
+    {
+        return Place::Unknown;
+    }
+    if let Some(size) = block.dynamic {
+        return Place::Dynamic {
+            root: cur,
+            terms,
+            size,
+        };
     }
     let mut offset = Interval::exact(0);
     for (index, size) in &terms {
         let i = interval(rw, *index, at, 0);
-        offset = Interval { lo: offset.lo.zip(i.lo).map(|(o, i)| o + i * size), hi: offset.hi.zip(i.hi).map(|(o, i)| o + i * size) };
+        offset = Interval {
+            lo: offset.lo.zip(i.lo).map(|(o, i)| o + i * size),
+            hi: offset.hi.zip(i.hi).map(|(o, i)| o + i * size),
+        };
     }
     if offset.within(0, block.size - bytes) {
         return Place::Proven;
     }
     if block.size - bytes >= 0 && !terms.is_empty() {
-        return Place::Sized { root: cur, terms, limit: block.size - bytes + 1 };
+        return Place::Sized {
+            root: cur,
+            terms,
+            limit: block.size - bytes + 1,
+        };
     }
     Place::Unknown
+}
+
+/// The offset in bytes of the pieces `(index, bytes each)` added up, as a value made before `op`; `None` for no pieces.
+fn byte_offset(
+    rw: &mut Rw<'_, '_>,
+    op: OpId,
+    terms: &[(ValueId, i128)],
+    index_ty: crate::parser::ir::ids::TypeId,
+) -> Option<ValueId> {
+    let mut offset: Option<ValueId> = None;
+    for (index, size) in terms {
+        let scale = constant_before(rw, op, *size, index_ty);
+        let scaled = rw.create_before(
+            op,
+            OpSpec::new("arith.muli")
+                .operands(&[*index, scale])
+                .result(index_ty),
+        );
+        rw.editor.copy_name_span(scaled, op);
+        let piece = rw.results(scaled)[0];
+        offset = Some(match offset {
+            None => piece,
+            Some(sum) => {
+                let added = rw.create_before(
+                    op,
+                    OpSpec::new("arith.addi")
+                        .operands(&[sum, piece])
+                        .result(index_ty),
+                );
+                rw.editor.copy_name_span(added, op);
+                rw.results(added)[0]
+            }
+        });
+    }
+    offset
+}
+
+/// The comparison `ok` is false: the access is outside the block, and the runtime says by how much, and ends the program.
+fn bounds_trap(
+    rw: &mut Rw<'_, '_>,
+    op: OpId,
+    ok: ValueId,
+    root: ValueId,
+    address: ValueId,
+    bytes: i128,
+    write: bool,
+) {
+    let i64t = rw.ctx().intern_type(Type::Integer(64));
+    let (len, flag) = (
+        constant_before(rw, op, bytes, i64t),
+        constant_before(rw, op, i128::from(write), i64t),
+    );
+    let sym = symbol(rw, BOUNDS);
+    let site = site_before(rw, op);
+    trap_unless(rw, op, ok, |rw, bad| {
+        let call = rw.create_at_end(
+            bad,
+            OpSpec::new("func.call")
+                .operands(&[root, address, len, flag, site])
+                .attr("callee", sym),
+        );
+        rw.editor.copy_name_span(call, op);
+    });
 }
 
 /// Cuts the block at `op` so that the code goes on when `ok`, and ends (in `trap`, which makes the call that does not return) when not:
@@ -777,7 +1173,12 @@ fn place(rw: &Rw<'_, '_>, op: OpId, address: ValueId, bytes: i128) -> Place {
 /// ```
 ///
 /// `ok` is a plain comparison, so LLVM folds it away (and the block that cannot be reached with it) when it can show it is true.
-fn trap_unless(rw: &mut Rw<'_, '_>, op: OpId, ok: ValueId, trap: impl FnOnce(&mut Rw<'_, '_>, crate::parser::ir::ids::BlockId)) {
+fn trap_unless(
+    rw: &mut Rw<'_, '_>,
+    op: OpId,
+    ok: ValueId,
+    trap: impl FnOnce(&mut Rw<'_, '_>, crate::parser::ir::ids::BlockId),
+) {
     let entry = rw.module().op(op).parent;
     let region = rw.module().block(entry).parent;
     let go = rw.split_block(op);
@@ -785,15 +1186,29 @@ fn trap_unless(rw: &mut Rw<'_, '_>, op: OpId, ok: ValueId, trap: impl FnOnce(&mu
     trap(rw, bad);
     let end = rw.create_at_end(bad, OpSpec::new("llvm.unreachable"));
     rw.editor.copy_name_span(end, op);
-    let branch = rw.create_at_end(entry, OpSpec::new("cf.cond_br").operand(ok).successor(go, &[]).successor(bad, &[]));
+    let branch = rw.create_at_end(
+        entry,
+        OpSpec::new("cf.cond_br")
+            .operand(ok)
+            .successor(go, &[])
+            .successor(bad, &[]),
+    );
     rw.editor.copy_name_span(branch, op);
 }
 
 fn compare(rw: &mut Rw<'_, '_>, before: OpId, predicate: &str, a: ValueId, b: ValueId) -> ValueId {
     let i1 = rw.ctx().intern_type(Type::Integer(1));
     let id = rw.module().intern_string(predicate);
-    let attr = rw.ctx().intern_attr(AttrValue::Str(id, TokenSpanIndex::INVALID));
-    let made = rw.create_before(before, OpSpec::new("arith.cmpi").operands(&[a, b]).result(i1).attr("predicate", attr));
+    let attr = rw
+        .ctx()
+        .intern_attr(AttrValue::Str(id, TokenSpanIndex::INVALID));
+    let made = rw.create_before(
+        before,
+        OpSpec::new("arith.cmpi")
+            .operands(&[a, b])
+            .result(i1)
+            .attr("predicate", attr),
+    );
     rw.editor.copy_name_span(made, before);
     rw.results(made)[0]
 }
@@ -803,7 +1218,13 @@ fn check_pointer(rw: &mut Rw<'_, '_>, op: OpId, write: bool, hoist: bool) -> Opt
     if rw.m().attr(op, DONE).is_some() {
         return None;
     }
-    let operands: Vec<ValueId> = rw.module().op(op).operands.iter().map(|o| o.value).collect();
+    let operands: Vec<ValueId> = rw
+        .module()
+        .op(op)
+        .operands
+        .iter()
+        .map(|o| o.value)
+        .collect();
     let (slot, value_ty) = if write {
         (1, rw.module().value(*operands.first()?).ty)
     } else {
@@ -825,43 +1246,63 @@ fn check_pointer(rw: &mut Rw<'_, '_>, op: OpId, write: bool, hoist: bool) -> Opt
         return Some(());
     }
     // a block of a known size, still there: the size is compared in the code, and the question is asked only when the offset is too far
-    if let Place::Sized { root, terms, limit } = place(rw, op, address, bytes) {
-        forget_writes(rw, root);
+    let placed = place(rw, op, address, bytes);
+    if let Place::Sized { root, terms, limit } = &placed {
+        forget_writes(rw, *root);
         let index_ty = rw.ctx().intern_type(Type::Index);
-        let mut offset: Option<ValueId> = None;
-        for (index, size) in &terms {
-            let scale = constant_before(rw, op, *size, index_ty);
-            let scaled = rw.create_before(op, OpSpec::new("arith.muli").operands(&[*index, scale]).result(index_ty));
-            rw.editor.copy_name_span(scaled, op);
-            let piece = rw.results(scaled)[0];
-            offset = Some(match offset {
-                None => piece,
-                Some(sum) => {
-                    let added = rw.create_before(op, OpSpec::new("arith.addi").operands(&[sum, piece]).result(index_ty));
-                    rw.editor.copy_name_span(added, op);
-                    rw.results(added)[0]
-                }
-            });
-        }
-        let bound = constant_before(rw, op, limit, index_ty);
+        let offset = byte_offset(rw, op, terms, index_ty).expect("a sized place has a term");
+        let bound = constant_before(rw, op, *limit, index_ty);
         // (unsigned: a negative offset is a huge one)
-        let ok = compare(rw, op, "ult", offset.expect("a sized place has a term"), bound);
-        let i64t = rw.ctx().intern_type(Type::Integer(64));
-        let (len, flag) = (constant_before(rw, op, bytes, i64t), constant_before(rw, op, i128::from(write), i64t));
-        // the comparison is false: the access is outside the block, and the runtime says by how much, and ends the program
-        let sym = symbol(rw, BOUNDS);
-        let site = site_before(rw, op);
-        trap_unless(rw, op, ok, |rw, bad| {
-            let call = rw.create_at_end(bad, OpSpec::new("func.call").operands(&[root, address, len, flag, site]).attr("callee", sym));
-            rw.editor.copy_name_span(call, op);
-        });
+        let ok = compare(rw, op, "ult", offset, bound);
+        bounds_trap(rw, op, ok, *root, address, bytes, write);
+        mark(rw, op);
+        return Some(());
+    }
+    // a block of a size the function computes, still there: the same comparisons, with the size as a value (`off + bytes <= size`, written so that it cannot wrap),
+    // that LLVM folds when it can show them, and the question only when one fails
+    if let Place::Dynamic { root, terms, size } = &placed {
+        forget_writes(rw, *root);
+        let index_ty = rw.ctx().intern_type(Type::Index);
+        let wide = constant_before(rw, op, bytes, index_ty);
+        let fits = compare(rw, op, "uge", *size, wide);
+        let ok = match byte_offset(rw, op, terms, index_ty) {
+            None => fits,
+            Some(offset) => {
+                let room = rw.create_before(
+                    op,
+                    OpSpec::new("arith.subi")
+                        .operands(&[*size, wide])
+                        .result(index_ty),
+                );
+                rw.editor.copy_name_span(room, op);
+                let near = compare(rw, op, "ule", offset, rw.results(room)[0]);
+                let both = rw.create_before(
+                    op,
+                    OpSpec::new("arith.andi")
+                        .operands(&[fits, near])
+                        .result(rw.module().value(fits).ty),
+                );
+                rw.editor.copy_name_span(both, op);
+                rw.results(both)[0]
+            }
+        };
+        bounds_trap(rw, op, ok, *root, address, bytes, write);
         mark(rw, op);
         return Some(());
     }
     // asked already, at least as much: nothing to add
     if already_asked(rw, op, CHECK, address, |rw, earlier| {
-        let given: Vec<ValueId> = rw.module().op(earlier).operands.iter().map(|u| u.value).collect();
-        let (len, flag) = (given.get(1).and_then(|&v| constant(rw, v)), given.get(2).and_then(|&v| constant(rw, v)));
+        let given: Vec<ValueId> = rw
+            .module()
+            .op(earlier)
+            .operands
+            .iter()
+            .map(|u| u.value)
+            .collect();
+        let (len, flag) = (
+            given.get(1).and_then(|&v| constant(rw, v)),
+            given.get(2).and_then(|&v| constant(rw, v)),
+        );
         matches!((len, flag), (Some(l), Some(f)) if l >= bytes && (f == 1 || !write))
     }) {
         mark(rw, op);
@@ -872,13 +1313,27 @@ fn check_pointer(rw: &mut Rw<'_, '_>, op: OpId, write: bool, hoist: bool) -> Opt
     let flag = constant_before(rw, op, i128::from(write), i64t);
     let sym = symbol(rw, CHECK);
     let site = site_before(rw, op);
-    let call = rw.create_before(op, OpSpec::new("func.call").operands(&[address, len, flag, site]).attr("callee", sym));
+    let call = rw.create_before(
+        op,
+        OpSpec::new("func.call")
+            .operands(&[address, len, flag, site])
+            .attr("callee", sym),
+    );
     // it stands where the access was written, so a report points at it
     rw.editor.copy_name_span(call, op);
     // questions asked later for the same address, that this one covers
     drop_later(rw, call, CHECK, address, |rw, later| {
-        let given: Vec<ValueId> = rw.module().op(later).operands.iter().map(|u| u.value).collect();
-        let (l, f) = (given.get(1).and_then(|&v| constant(rw, v)), given.get(2).and_then(|&v| constant(rw, v)));
+        let given: Vec<ValueId> = rw
+            .module()
+            .op(later)
+            .operands
+            .iter()
+            .map(|u| u.value)
+            .collect();
+        let (l, f) = (
+            given.get(1).and_then(|&v| constant(rw, v)),
+            given.get(2).and_then(|&v| constant(rw, v)),
+        );
         matches!((l, f), (Some(l), Some(f)) if l <= bytes && (write || f == 0))
     });
     mark(rw, op);
@@ -891,11 +1346,19 @@ fn check_buffer(rw: &mut Rw<'_, '_>, op: OpId, write: bool, indices_only: bool) 
     if rw.m().attr(op, DONE).is_some() {
         return None;
     }
-    let operands: Vec<ValueId> = rw.module().op(op).operands.iter().map(|o| o.value).collect();
+    let operands: Vec<ValueId> = rw
+        .module()
+        .op(op)
+        .operands
+        .iter()
+        .map(|o| o.value)
+        .collect();
     let (buffer_at, first_index) = if write { (1, 2) } else { (0, 1) };
     let buffer = *operands.get(buffer_at)?;
     let ty = rw.module().value(buffer).ty;
-    let Some(Type::Memref { elem, dims, attrs }) = rw.ctx().get_type(ty.base()).cloned() else { return None };
+    let Some(Type::Memref { elem, dims, attrs }) = rw.ctx().get_type(ty.base()).cloned() else {
+        return None;
+    };
     let indices: Vec<ValueId> = operands.get(first_index..)?.to_vec();
     if indices.len() != dims.len() {
         return None;
@@ -916,7 +1379,12 @@ fn check_buffer(rw: &mut Rw<'_, '_>, op: OpId, write: bool, indices_only: bool) 
             Dim::Fixed(n) => constant_before(rw, op, *n as i128, index_ty),
             Dim::Dynamic => {
                 let at_k = constant_before(rw, op, k as i128, index_ty);
-                let made = rw.create_before(op, OpSpec::new("memref.dim").operands(&[buffer, at_k]).result(index_ty));
+                let made = rw.create_before(
+                    op,
+                    OpSpec::new("memref.dim")
+                        .operands(&[buffer, at_k])
+                        .result(index_ty),
+                );
                 rw.editor.copy_name_span(made, op);
                 rw.results(made)[0]
             }
@@ -934,7 +1402,12 @@ fn check_buffer(rw: &mut Rw<'_, '_>, op: OpId, write: bool, indices_only: bool) 
         let site = site_before(rw, op);
         let ok = compare(rw, op, "ult", index, size);
         trap_unless(rw, op, ok, |rw, bad| {
-            let call = rw.create_at_end(bad, OpSpec::new("func.call").operands(&[index, size, which, site]).attr("callee", sym));
+            let call = rw.create_at_end(
+                bad,
+                OpSpec::new("func.call")
+                    .operands(&[index, size, which, site])
+                    .attr("callee", sym),
+            );
             rw.editor.copy_name_span(call, op);
         });
     }
@@ -944,7 +1417,12 @@ fn check_buffer(rw: &mut Rw<'_, '_>, op: OpId, write: bool, indices_only: bool) 
         return Some(());
     }
     // a buffer of a shape the function knows, made here and still there, at an index the shape contains: nothing to ask
-    if !indices_only && inside && plain && dims.iter().all(|d| matches!(d, Dim::Fixed(_))) && own_memref(rw, buffer, op) {
+    if !indices_only
+        && inside
+        && plain
+        && dims.iter().all(|d| matches!(d, Dim::Fixed(_)))
+        && own_memref(rw, buffer, op)
+    {
         mark(rw, op);
         return Some(());
     }
@@ -959,18 +1437,39 @@ fn check_buffer(rw: &mut Rw<'_, '_>, op: OpId, write: bool, indices_only: bool) 
                 linear = Some(match linear {
                     None => i,
                     Some(acc) => {
-                        let scaled = rw.create_before(op, OpSpec::new("arith.muli").operands(&[acc, sizes[k]]).result(index_ty));
-                        let sum = rw.create_before(op, OpSpec::new("arith.addi").operands(&[rw.results(scaled)[0], i]).result(index_ty));
+                        let scaled = rw.create_before(
+                            op,
+                            OpSpec::new("arith.muli")
+                                .operands(&[acc, sizes[k]])
+                                .result(index_ty),
+                        );
+                        let sum = rw.create_before(
+                            op,
+                            OpSpec::new("arith.addi")
+                                .operands(&[rw.results(scaled)[0], i])
+                                .result(index_ty),
+                        );
                         rw.results(sum)[0]
                     }
                 });
             }
-            let base = rw.create_before(op, OpSpec::new("ptr.from_memref").operand(buffer).result(ptr));
+            let base = rw.create_before(
+                op,
+                OpSpec::new("ptr.from_memref").operand(buffer).result(ptr),
+            );
             let base = rw.results(base)[0];
             let address = match linear {
                 Some(n) => {
-                    let elem_attr = rw.ctx().intern_attr(AttrValue::Type(elem, TokenSpanIndex::INVALID));
-                    let made = rw.create_before(op, OpSpec::new("ptr.offset").operands(&[base, n]).result(ptr).attr("elem", elem_attr));
+                    let elem_attr = rw
+                        .ctx()
+                        .intern_attr(AttrValue::Type(elem, TokenSpanIndex::INVALID));
+                    let made = rw.create_before(
+                        op,
+                        OpSpec::new("ptr.offset")
+                            .operands(&[base, n])
+                            .result(ptr)
+                            .attr("elem", elem_attr),
+                    );
                     rw.results(made)[0]
                 }
                 None => base,
@@ -979,7 +1478,12 @@ fn check_buffer(rw: &mut Rw<'_, '_>, op: OpId, write: bool, indices_only: bool) 
             let flag = constant_before(rw, op, i128::from(write), i64t);
             let check = symbol(rw, CHECK);
             let site = site_before(rw, op);
-            let call = rw.create_before(op, OpSpec::new("func.call").operands(&[address, len, flag, site]).attr("callee", check));
+            let call = rw.create_before(
+                op,
+                OpSpec::new("func.call")
+                    .operands(&[address, len, flag, site])
+                    .attr("callee", check),
+            );
             rw.editor.copy_name_span(call, op);
         }
     }
@@ -993,26 +1497,46 @@ fn escape_blocks(rw: &mut Rw<'_, '_>, op: OpId) -> Option<()> {
     if rw.m().attr(op, DONE).is_some() {
         return None;
     }
-    let AttrValue::SymbolRef(path, _) = rw.m().attr(op, "callee")? else { return None };
+    let AttrValue::SymbolRef(path, _) = rw.m().attr(op, "callee")? else {
+        return None;
+    };
     let name = rw.module().get_ident(*path.last()?).to_owned();
-    if [CHECK, INDEX, ESCAPE, BOUNDS].contains(&name.as_str()) || crate::vm::heap::is_heap_function(&name) || name == "memcpy" {
+    if [CHECK, INDEX, ESCAPE, BOUNDS].contains(&name.as_str())
+        || crate::vm::heap::is_heap_function(&name)
+        || name == "memcpy"
+    {
         return None;
     }
     // declared with no body: C wrote there; a function of the program: the blocks this function owns, whose accesses here need no question, may have been
     // written without being told
     let module = rw.module();
-    let function = module
-        .block_ops(module.module_block())
-        .find(|&f| module.get_string(module.op(f).name) == "func.func" && module.op(f).sym_name.is_valid() && module.get_ident(module.op(f).sym_name) == name);
-    let bodyless = function.is_none_or(|f| module.op(f).regions.iter().all(|&r| module.region(r).blocks.is_empty()));
+    let function = module.block_ops(module.module_block()).find(|&f| {
+        module.get_string(module.op(f).name) == "func.func"
+            && module.op(f).sym_name.is_valid()
+            && module.get_ident(module.op(f).sym_name) == name
+    });
+    let bodyless = function.is_none_or(|f| {
+        module
+            .op(f)
+            .regions
+            .iter()
+            .all(|&r| module.region(r).blocks.is_empty())
+    });
     let at = module.op(op).parent;
     let pointers: Vec<ValueId> = module
         .op(op)
         .operands
         .iter()
         .map(|o| o.value)
-        .filter(|&v| matches!(rw.ctx().get_type(rw.module().value(v).ty.base()), Some(Type::Ptr)))
-        .filter(|&v| bodyless || root_of(rw, v, at).is_some_and(|(root, _)| own_block(rw, root).is_some()))
+        .filter(|&v| {
+            matches!(
+                rw.ctx().get_type(rw.module().value(v).ty.base()),
+                Some(Type::Ptr)
+            )
+        })
+        .filter(|&v| {
+            bodyless || root_of(rw, v, at).is_some_and(|(root, _)| own_block(rw, root).is_some())
+        })
         .collect();
     if pointers.is_empty() {
         return None;
@@ -1038,12 +1562,24 @@ pub fn check_accesses_in_place() -> PatternPass {
 
 fn accesses(name: &'static str, hoist: bool) -> PatternPass {
     let mut set = PatternSet::new();
-    set.on("ptr.load").named("check-load").run(move |rw, op| check_pointer(rw, op, false, hoist));
-    set.on("ptr.store").named("check-store").run(move |rw, op| check_pointer(rw, op, true, hoist));
-    set.on("memref.load").named("check-buffer-load").run(|rw, op| check_buffer(rw, op, false, false));
-    set.on("memref.store").named("check-buffer-store").run(|rw, op| check_buffer(rw, op, true, false));
+    set.on("ptr.load")
+        .named("check-load")
+        .run(move |rw, op| check_pointer(rw, op, false, hoist));
+    set.on("ptr.store")
+        .named("check-store")
+        .run(move |rw, op| check_pointer(rw, op, true, hoist));
+    set.on("memref.load")
+        .named("check-buffer-load")
+        .run(|rw, op| check_buffer(rw, op, false, false));
+    set.on("memref.store")
+        .named("check-buffer-store")
+        .run(|rw, op| check_buffer(rw, op, true, false));
     set.on("func.call").named("check-escape").run(escape_blocks);
-    PatternPass::new(name, set).with_config(GreedyConfig { reseed: false, erase_trivially_dead: false, ..GreedyConfig::default() })
+    PatternPass::new(name, set).with_config(GreedyConfig {
+        reseed: false,
+        erase_trivially_dead: false,
+        ..GreedyConfig::default()
+    })
 }
 
 /// `check-indices`: only the test of each `memref` index against the shape (what `check-accesses` does first for a `memref` access), for a module that is
@@ -1052,13 +1588,31 @@ fn accesses(name: &'static str, hoist: bool) -> PatternPass {
 /// done.
 pub fn check_indices() -> PatternPass {
     let mut set = PatternSet::new();
-    set.on("memref.load").named("check-index-load").run(|rw, op| declared(rw, INDEX).then(|| check_buffer(rw, op, false, true)).flatten());
-    set.on("memref.store").named("check-index-store").run(|rw, op| declared(rw, INDEX).then(|| check_buffer(rw, op, true, true)).flatten());
-    PatternPass::new("check-indices", set).with_config(GreedyConfig { reseed: false, erase_trivially_dead: false, ..GreedyConfig::default() })
+    set.on("memref.load")
+        .named("check-index-load")
+        .run(|rw, op| {
+            declared(rw, INDEX)
+                .then(|| check_buffer(rw, op, false, true))
+                .flatten()
+        });
+    set.on("memref.store")
+        .named("check-index-store")
+        .run(|rw, op| {
+            declared(rw, INDEX)
+                .then(|| check_buffer(rw, op, true, true))
+                .flatten()
+        });
+    PatternPass::new("check-indices", set).with_config(GreedyConfig {
+        reseed: false,
+        erase_trivially_dead: false,
+        ..GreedyConfig::default()
+    })
 }
 
 /// Whether the module declares (or defines) a function called `name`.
 fn declared(rw: &Rw<'_, '_>, name: &str) -> bool {
     let module = rw.module();
-    module.block_ops(module.module_block()).any(|o| module.op(o).sym_name.is_valid() && module.get_ident(module.op(o).sym_name) == name)
+    module.block_ops(module.module_block()).any(|o| {
+        module.op(o).sym_name.is_valid() && module.get_ident(module.op(o).sym_name) == name
+    })
 }

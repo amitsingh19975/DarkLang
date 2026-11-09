@@ -63,7 +63,13 @@ pub fn structural(constraint: Constraint, ty: Option<&Type>) -> Option<bool> {
     let sized = !matches!(ty, Some(Type::Func(_) | Type::Pending | Type::Poison));
     Some(match constraint {
         Constraint::Ptr => ty.is_none() || matches!(ty, Some(Type::Ptr)),
-        Constraint::Memref => ty.is_none() || matches!(ty, Some(Type::Memref { .. } | Type::Unranked { memref: true, .. })),
+        Constraint::Memref => {
+            ty.is_none()
+                || matches!(
+                    ty,
+                    Some(Type::Memref { .. } | Type::Unranked { memref: true, .. })
+                )
+        }
         Constraint::Vector => ty.is_none() || matches!(ty, Some(Type::Vector { .. })),
         Constraint::Sized => sized,
         _ => return None,

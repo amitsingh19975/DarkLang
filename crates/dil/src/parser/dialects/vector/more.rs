@@ -16,7 +16,9 @@
 
 use std::fmt;
 
-use dark_lang_diagnostics::errors::diganostic_error::{OperandTypeMismatch, TypeMismatch, UnexpectedOperandCount};
+use dark_lang_diagnostics::errors::diganostic_error::{
+    OperandTypeMismatch, TypeMismatch, UnexpectedOperandCount,
+};
 use smallvec::SmallVec;
 
 use crate::{
@@ -24,7 +26,9 @@ use crate::{
     parser::{
         convert::dialect::{ConvertResult, OpConv},
         cst::{dialect::CstParserResult, node::NodeKind, parser::Parser},
-        dialects::shaped::{Kind, indices, op_uses, parse_flat_list, parse_type_pair, shaped, uses_of},
+        dialects::shaped::{
+            Kind, indices, op_uses, parse_flat_list, parse_type_pair, shaped, uses_of,
+        },
         ir::{
             attr::AttrValue,
             context::Context,
@@ -151,11 +155,18 @@ fn vector_parts(cx: &OpConv, ty: TypeId) -> Option<(TypeId, SmallVec<[VecDim; 2]
     }
 }
 
-fn require_vector(cx: &mut OpConv, name: &str, ty: TypeId) -> Option<(TypeId, SmallVec<[VecDim; 2]>)> {
+fn require_vector(
+    cx: &mut OpConv,
+    name: &str,
+    ty: TypeId,
+) -> Option<(TypeId, SmallVec<[VecDim; 2]>)> {
     let parts = vector_parts(cx, ty);
     if parts.is_none() {
         let (at, found) = (cx.at(), cx.type_string(ty));
-        cx.error(at, OperandTypeMismatch::diag("the operand", name, "a vector type", &found));
+        cx.error(
+            at,
+            OperandTypeMismatch::diag("the operand", name, "a vector type", &found),
+        );
     }
     parts
 }
@@ -168,17 +179,29 @@ fn lanes(dims: &[VecDim]) -> Option<u64> {
 }
 
 fn ints(cx: &mut OpConv, list: crate::parser::cst::NodeId) -> Vec<i64> {
-    cx.children(list).into_iter().filter_map(|n| cx.text_of(n).trim().parse::<i64>().ok()).collect()
+    cx.children(list)
+        .into_iter()
+        .filter_map(|n| cx.text_of(n).trim().parse::<i64>().ok())
+        .collect()
 }
 
 fn set_ints(cx: &mut OpConv, key: &str, values: &[i64]) {
-    let attr = AttrValue::List(values.iter().map(|n| AttrValue::Int(cx.int_id(i128::from(*n)), TokenSpanIndex::INVALID)).collect(), TokenSpanIndex::INVALID);
+    let attr = AttrValue::List(
+        values
+            .iter()
+            .map(|n| AttrValue::Int(cx.int_id(i128::from(*n)), TokenSpanIndex::INVALID))
+            .collect(),
+        TokenSpanIndex::INVALID,
+    );
     let attr = cx.intern_attr(attr);
     cx.set_attr(key, attr);
 }
 
 fn flat_list(cx: &mut OpConv) -> Vec<i64> {
-    let list = cx.children(cx.node()).into_iter().find(|&n| cx.kind(n) == NodeKind::ExprList);
+    let list = cx
+        .children(cx.node())
+        .into_iter()
+        .find(|&n| cx.kind(n) == NodeKind::ExprList);
     list.map(|l| ints(cx, l)).unwrap_or_default()
 }
 
@@ -186,7 +209,9 @@ fn flat_list(cx: &mut OpConv) -> Vec<i64> {
 fn type_pair(cx: &mut OpConv) -> Option<(TypeId, TypeId)> {
     let sign = cx.find(NodeKind::CastTypeSig)?;
     let nodes = cx.children(sign);
-    let [a, b] = nodes.as_slice() else { return None };
+    let [a, b] = nodes.as_slice() else {
+        return None;
+    };
     Some((cx.ty(*a), cx.ty(*b)))
 }
 
@@ -201,15 +226,24 @@ pub(super) fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> Option<ConvertResu
         // vector.load %m[i…] : memref<…>, vector<…>
         "vector.load" => {
             let tys = cx.colon_types();
-            let [memory, vector] = tys[..] else { return arity(cx, name, 2, tys.len()) };
-            let Some(s) = shaped(cx.ctx(), memory, Kind::Memref) else { return not_memref(cx, name, memory) };
+            let [memory, vector] = tys[..] else {
+                return arity(cx, name, 2, tys.len());
+            };
+            let Some(s) = shaped(cx.ctx(), memory, Kind::Memref) else {
+                return not_memref(cx, name, memory);
+            };
             if let Some(&m) = op_uses(cx).first() {
                 cx.operand(m, Some(memory));
             }
             indices(cx, name, s.rank());
             if let Some((elem, _)) = require_vector(cx, name, vector) {
                 if elem != s.elem {
-                    mismatch(cx, name, vector, "a vector of the element type of the memory");
+                    mismatch(
+                        cx,
+                        name,
+                        vector,
+                        "a vector of the element type of the memory",
+                    );
                 }
             }
             cx.results(&[vector]);
@@ -217,8 +251,12 @@ pub(super) fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> Option<ConvertResu
         // vector.store %v, %m[i…] : memref<…>, vector<…>
         "vector.store" => {
             let tys = cx.colon_types();
-            let [memory, vector] = tys[..] else { return arity(cx, name, 2, tys.len()) };
-            let Some(s) = shaped(cx.ctx(), memory, Kind::Memref) else { return not_memref(cx, name, memory) };
+            let [memory, vector] = tys[..] else {
+                return arity(cx, name, 2, tys.len());
+            };
+            let Some(s) = shaped(cx.ctx(), memory, Kind::Memref) else {
+                return not_memref(cx, name, memory);
+            };
             let uses = op_uses(cx);
             if let (Some(&v), Some(&m)) = (uses.first(), uses.get(1)) {
                 cx.operand(v, Some(vector));
@@ -227,7 +265,12 @@ pub(super) fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> Option<ConvertResu
             indices(cx, name, s.rank());
             if let Some((elem, _)) = require_vector(cx, name, vector) {
                 if elem != s.elem {
-                    mismatch(cx, name, vector, "a vector of the element type of the memory");
+                    mismatch(
+                        cx,
+                        name,
+                        vector,
+                        "a vector of the element type of the memory",
+                    );
                 }
             }
             cx.results(&[]);
@@ -235,8 +278,12 @@ pub(super) fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> Option<ConvertResu
         // %v = vector.transfer_read %m[i…], %pad : memref<…>, vector<…>
         "vector.transfer_read" => {
             let tys = cx.colon_types();
-            let [memory, vector] = tys[..] else { return arity(cx, name, 2, tys.len()) };
-            let Some(s) = shaped(cx.ctx(), memory, Kind::Memref) else { return not_memref(cx, name, memory) };
+            let [memory, vector] = tys[..] else {
+                return arity(cx, name, 2, tys.len());
+            };
+            let Some(s) = shaped(cx.ctx(), memory, Kind::Memref) else {
+                return not_memref(cx, name, memory);
+            };
             let uses = op_uses(cx);
             if let (Some(&m), Some(&pad)) = (uses.first(), uses.get(1)) {
                 cx.operand(m, Some(memory));
@@ -245,7 +292,12 @@ pub(super) fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> Option<ConvertResu
             }
             if let Some((elem, _)) = require_vector(cx, name, vector) {
                 if elem != s.elem {
-                    mismatch(cx, name, vector, "a vector of the element type of the memory");
+                    mismatch(
+                        cx,
+                        name,
+                        vector,
+                        "a vector of the element type of the memory",
+                    );
                 }
             }
             cx.results(&[vector]);
@@ -253,8 +305,12 @@ pub(super) fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> Option<ConvertResu
         // vector.transfer_write %v, %m[i…] : vector<…>, memref<…>
         "vector.transfer_write" => {
             let tys = cx.colon_types();
-            let [vector, memory] = tys[..] else { return arity(cx, name, 2, tys.len()) };
-            let Some(s) = shaped(cx.ctx(), memory, Kind::Memref) else { return not_memref(cx, name, memory) };
+            let [vector, memory] = tys[..] else {
+                return arity(cx, name, 2, tys.len());
+            };
+            let Some(s) = shaped(cx.ctx(), memory, Kind::Memref) else {
+                return not_memref(cx, name, memory);
+            };
             let uses = op_uses(cx);
             if let (Some(&v), Some(&m)) = (uses.first(), uses.get(1)) {
                 cx.operand(v, Some(vector));
@@ -263,7 +319,12 @@ pub(super) fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> Option<ConvertResu
             indices(cx, name, s.rank());
             if let Some((elem, _)) = require_vector(cx, name, vector) {
                 if elem != s.elem {
-                    mismatch(cx, name, vector, "a vector of the element type of the memory");
+                    mismatch(
+                        cx,
+                        name,
+                        vector,
+                        "a vector of the element type of the memory",
+                    );
                 }
             }
             cx.results(&[]);
@@ -271,7 +332,9 @@ pub(super) fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> Option<ConvertResu
         // %r = vector.shuffle %a, %b [mask] : vector<n x T>, vector<m x T>
         "vector.shuffle" => {
             let tys = cx.colon_types();
-            let [a_ty, b_ty] = tys[..] else { return arity(cx, name, 2, tys.len()) };
+            let [a_ty, b_ty] = tys[..] else {
+                return arity(cx, name, 2, tys.len());
+            };
             let mask = flat_list(cx);
             set_ints(cx, "mask", &mask);
             let uses = op_uses(cx);
@@ -279,40 +342,89 @@ pub(super) fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> Option<ConvertResu
                 cx.operand(a, Some(a_ty));
                 cx.operand(b, Some(b_ty));
             }
-            let (Some((ea, da)), Some((eb, db))) = (require_vector(cx, name, a_ty), require_vector(cx, name, b_ty)) else { return Some(ConvertResult::Success) };
+            let (Some((ea, da)), Some((eb, db))) = (
+                require_vector(cx, name, a_ty),
+                require_vector(cx, name, b_ty),
+            ) else {
+                return Some(ConvertResult::Success);
+            };
             let available = lanes(&da).unwrap_or(0) + lanes(&db).unwrap_or(0);
-            if ea != eb || da.len() != 1 || db.len() != 1 || mask.iter().any(|&i| i < 0 || i as u64 >= available) {
-                mismatch(cx, name, b_ty, "one dimensional vectors of one element type, with a mask that names lanes of them");
+            if ea != eb
+                || da.len() != 1
+                || db.len() != 1
+                || mask.iter().any(|&i| i < 0 || i as u64 >= available)
+            {
+                mismatch(
+                    cx,
+                    name,
+                    b_ty,
+                    "one dimensional vectors of one element type, with a mask that names lanes of them",
+                );
             }
-            let result = cx.intern_type(Type::Vector { elem: ea, dims: SmallVec::from_elem(VecDim::Fixed(mask.len() as u32), 1) });
+            let result = cx.intern_type(Type::Vector {
+                elem: ea,
+                dims: SmallVec::from_elem(VecDim::Fixed(mask.len() as u32), 1),
+            });
             cx.results(&[result]);
         }
         "vector.shape_cast" | "vector.bitcast" => {
-            let Some((from, to)) = type_pair(cx) else { return Some(ConvertResult::Success) };
+            let Some((from, to)) = type_pair(cx) else {
+                return Some(ConvertResult::Success);
+            };
             if let Some(&v) = op_uses(cx).first() {
                 cx.operand(v, Some(from));
             }
-            if let (Some((ea, da)), Some((eb, db))) = (require_vector(cx, name, from), require_vector(cx, name, to)) {
-                let fits = if name == "vector.shape_cast" { ea == eb && lanes(&da).is_some() && lanes(&da) == lanes(&db) } else { da == db };
+            if let (Some((ea, da)), Some((eb, db))) =
+                (require_vector(cx, name, from), require_vector(cx, name, to))
+            {
+                let fits = if name == "vector.shape_cast" {
+                    ea == eb && lanes(&da).is_some() && lanes(&da) == lanes(&db)
+                } else {
+                    da == db
+                };
                 if !fits {
-                    mismatch(cx, name, to, if name == "vector.shape_cast" { "a vector of the same element with as many lanes" } else { "a vector of the same shape" });
+                    mismatch(
+                        cx,
+                        name,
+                        to,
+                        if name == "vector.shape_cast" {
+                            "a vector of the same element with as many lanes"
+                        } else {
+                            "a vector of the same shape"
+                        },
+                    );
                 }
             }
             cx.results(&[to]);
         }
         "vector.transpose" => {
-            let Some((from, to)) = type_pair(cx) else { return Some(ConvertResult::Success) };
+            let Some((from, to)) = type_pair(cx) else {
+                return Some(ConvertResult::Success);
+            };
             let perm = flat_list(cx);
             set_ints(cx, "permutation", &perm);
             if let Some(&v) = op_uses(cx).first() {
                 cx.operand(v, Some(from));
             }
-            if let (Some((ea, da)), Some((eb, db))) = (require_vector(cx, name, from), require_vector(cx, name, to)) {
+            if let (Some((ea, da)), Some((eb, db))) =
+                (require_vector(cx, name, from), require_vector(cx, name, to))
+            {
                 let mut sorted = perm.clone();
                 sorted.sort_unstable();
-                let ok = sorted.iter().copied().eq(0..da.len() as i64) && ea == eb && db.len() == da.len() && perm.iter().enumerate().all(|(k, &p)| db[k] == da[p as usize]);
+                let ok = sorted.iter().copied().eq(0..da.len() as i64)
+                    && ea == eb
+                    && db.len() == da.len()
+                    && perm
+                        .iter()
+                        .enumerate()
+                        .all(|(k, &p)| db[k] == da[p as usize]);
                 if !ok {
-                    mismatch(cx, name, to, "the dimensions of the source in the order of the permutation");
+                    mismatch(
+                        cx,
+                        name,
+                        to,
+                        "the dimensions of the source in the order of the permutation",
+                    );
                 }
             }
             cx.results(&[to]);
@@ -320,15 +432,27 @@ pub(super) fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> Option<ConvertResu
         // %r = vector.outerproduct %a, %b : vector<n>, vector<m>
         "vector.outerproduct" => {
             let tys = cx.colon_types();
-            let [a_ty, b_ty] = tys[..] else { return arity(cx, name, 2, tys.len()) };
+            let [a_ty, b_ty] = tys[..] else {
+                return arity(cx, name, 2, tys.len());
+            };
             let uses = op_uses(cx);
             if let (Some(&a), Some(&b)) = (uses.first(), uses.get(1)) {
                 cx.operand(a, Some(a_ty));
                 cx.operand(b, Some(b_ty));
             }
-            let (Some((ea, da)), Some((eb, db))) = (require_vector(cx, name, a_ty), require_vector(cx, name, b_ty)) else { return Some(ConvertResult::Success) };
+            let (Some((ea, da)), Some((eb, db))) = (
+                require_vector(cx, name, a_ty),
+                require_vector(cx, name, b_ty),
+            ) else {
+                return Some(ConvertResult::Success);
+            };
             if ea != eb || da.len() != 1 || db.len() != 1 {
-                mismatch(cx, name, b_ty, "a one dimensional vector of the element type of the first");
+                mismatch(
+                    cx,
+                    name,
+                    b_ty,
+                    "a one dimensional vector of the element type of the first",
+                );
             }
             let mut dims = da.clone();
             dims.extend(db.iter().copied());
@@ -337,7 +461,9 @@ pub(super) fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> Option<ConvertResu
         }
         // %x = vector.extract %v[pos…] : T from vector<…>
         "vector.extract" => {
-            let Some((result, from)) = type_pair(cx) else { return Some(ConvertResult::Success) };
+            let Some((result, from)) = type_pair(cx) else {
+                return Some(ConvertResult::Success);
+            };
             let position = flat_list(cx);
             set_ints(cx, "position", &position);
             if let Some(&v) = op_uses(cx).first() {
@@ -346,17 +472,29 @@ pub(super) fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> Option<ConvertResu
             if let Some((elem, dims)) = require_vector(cx, name, from) {
                 let in_range = position.len() <= dims.len()
                     && position.iter().zip(dims.iter()).all(|(&p, d)| matches!(d, VecDim::Fixed(k) if p >= 0 && (p as u64) < u64::from(*k)));
-                let rest: SmallVec<[VecDim; 2]> = dims.iter().skip(position.len()).copied().collect();
-                let expected = if rest.is_empty() { elem } else { cx.intern_type(Type::Vector { elem, dims: rest }) };
+                let rest: SmallVec<[VecDim; 2]> =
+                    dims.iter().skip(position.len()).copied().collect();
+                let expected = if rest.is_empty() {
+                    elem
+                } else {
+                    cx.intern_type(Type::Vector { elem, dims: rest })
+                };
                 if !in_range || expected != result {
-                    mismatch(cx, name, result, "what is left of the vector after the positions");
+                    mismatch(
+                        cx,
+                        name,
+                        result,
+                        "what is left of the vector after the positions",
+                    );
                 }
             }
             cx.results(&[result]);
         }
         // %w = vector.insert %x, %v[pos…] : T into vector<…>
         "vector.insert" => {
-            let Some((value_ty, into)) = type_pair(cx) else { return Some(ConvertResult::Success) };
+            let Some((value_ty, into)) = type_pair(cx) else {
+                return Some(ConvertResult::Success);
+            };
             let position = flat_list(cx);
             set_ints(cx, "position", &position);
             let uses = op_uses(cx);
@@ -365,19 +503,31 @@ pub(super) fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> Option<ConvertResu
                 cx.operand(v, Some(into));
             }
             if let Some((elem, dims)) = require_vector(cx, name, into) {
-                let rest: SmallVec<[VecDim; 2]> = dims.iter().skip(position.len()).copied().collect();
-                let expected = if rest.is_empty() { elem } else { cx.intern_type(Type::Vector { elem, dims: rest }) };
+                let rest: SmallVec<[VecDim; 2]> =
+                    dims.iter().skip(position.len()).copied().collect();
+                let expected = if rest.is_empty() {
+                    elem
+                } else {
+                    cx.intern_type(Type::Vector { elem, dims: rest })
+                };
                 let in_range = position.len() <= dims.len()
                     && position.iter().zip(dims.iter()).all(|(&p, d)| matches!(d, VecDim::Fixed(k) if p >= 0 && (p as u64) < u64::from(*k)));
                 if !in_range || expected != value_ty {
-                    mismatch(cx, name, value_ty, "what is left of the vector after the positions");
+                    mismatch(
+                        cx,
+                        name,
+                        value_ty,
+                        "what is left of the vector after the positions",
+                    );
                 }
             }
             cx.results(&[into]);
         }
         // %m = vector.create_mask %n, … : vector<…xi1>
         "vector.create_mask" => {
-            let Some(ty) = cx.colon_type() else { return Some(ConvertResult::Success) };
+            let Some(ty) = cx.colon_type() else {
+                return Some(ConvertResult::Success);
+            };
             let list = cx.find(NodeKind::OperandList);
             let given = list.map(|l| uses_of(cx, l)).unwrap_or_default();
             let rank = vector_parts(cx, ty).map_or(0, |(_, d)| d.len());
@@ -388,7 +538,8 @@ pub(super) fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> Option<ConvertResu
             if got != rank {
                 return arity(cx, name, rank, got);
             }
-            if !matches!(vector_parts(cx, ty), Some((e, _)) if matches!(cx.type_of(e), Some(Type::Integer(1)))) {
+            if !matches!(vector_parts(cx, ty), Some((e, _)) if matches!(cx.type_of(e), Some(Type::Integer(1))))
+            {
                 mismatch(cx, name, ty, "a vector of i1");
             }
             cx.results(&[ty]);
@@ -406,9 +557,23 @@ pub(super) fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> Option<ConvertResu
             if let Some(dict) = cx.find(NodeKind::AttrDict) {
                 cx.attrs_from(dict);
             }
-            let sign = cx.children(cx.node()).into_iter().find(|&n| cx.kind(n) == NodeKind::ExprList && !cx.children(n).is_empty() && cx.children(n).iter().all(|&c| cx.kind(c) != NodeKind::ValueUse));
-            let tys: Vec<TypeId> = sign.map(|s| cx.children(s)).unwrap_or_default().into_iter().map(|n| cx.ty(n)).collect();
-            let [a_ty, b_ty, c_ty] = tys[..] else { return arity(cx, name, 3, tys.len()) };
+            let sign = cx.children(cx.node()).into_iter().find(|&n| {
+                cx.kind(n) == NodeKind::ExprList
+                    && !cx.children(n).is_empty()
+                    && cx
+                        .children(n)
+                        .iter()
+                        .all(|&c| cx.kind(c) != NodeKind::ValueUse)
+            });
+            let tys: Vec<TypeId> = sign
+                .map(|s| cx.children(s))
+                .unwrap_or_default()
+                .into_iter()
+                .map(|n| cx.ty(n))
+                .collect();
+            let [a_ty, b_ty, c_ty] = tys[..] else {
+                return arity(cx, name, 3, tys.len());
+            };
             let list = cx.find(NodeKind::OperandList);
             let given = list.map(|l| uses_of(cx, l)).unwrap_or_default();
             if given.len() != 3 {
@@ -419,7 +584,12 @@ pub(super) fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> Option<ConvertResu
             }
             let elems = [a_ty, b_ty, c_ty].map(|t| vector_parts(cx, t).map(|(e, _)| e));
             if elems.iter().any(Option::is_none) || elems[0] != elems[1] && elems[0] != elems[2] {
-                mismatch(cx, name, c_ty, "vectors, the accumulator of the element type of the products");
+                mismatch(
+                    cx,
+                    name,
+                    c_ty,
+                    "vectors, the accumulator of the element type of the products",
+                );
             }
             cx.results(&[c_ty]);
         }
@@ -430,25 +600,40 @@ pub(super) fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> Option<ConvertResu
 
 fn arity(cx: &mut OpConv, name: &str, want: usize, got: usize) -> Option<ConvertResult> {
     let at = cx.at();
-    cx.error(at, UnexpectedOperandCount::diag(name, &want.to_string(), got));
+    cx.error(
+        at,
+        UnexpectedOperandCount::diag(name, &want.to_string(), got),
+    );
     Some(ConvertResult::Success)
 }
 
 fn not_memref(cx: &mut OpConv, name: &str, ty: TypeId) -> Option<ConvertResult> {
     let (at, found) = (cx.at(), cx.type_string(ty));
-    cx.error(at, OperandTypeMismatch::diag("the memory", name, "a memref type", &found));
+    cx.error(
+        at,
+        OperandTypeMismatch::diag("the memory", name, "a memref type", &found),
+    );
     Some(ConvertResult::Success)
 }
 
 fn attr<'c>(ctx: &'c Context, module: &Module, op: &Op, key: &str) -> Option<&'c AttrValue> {
     let key = module.attr_key(key);
     match ctx.get_attr(op.attrs)? {
-        AttrValue::Dict(items, _) => items.iter().find(|(k, _)| *k == key).and_then(|(_, v)| ctx.get_attr(*v)),
+        AttrValue::Dict(items, _) => items
+            .iter()
+            .find(|(k, _)| *k == key)
+            .and_then(|(_, v)| ctx.get_attr(*v)),
         _ => None,
     }
 }
 
-fn write_ints(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op, key: &str) -> fmt::Result {
+fn write_ints(
+    w: &mut Writer<'_>,
+    ctx: &Context,
+    module: &Module,
+    op: &Op,
+    key: &str,
+) -> fmt::Result {
     w.write_str("[")?;
     if let Some(AttrValue::List(items, _)) = attr(ctx, module, op, key) {
         for (i, item) in items.iter().enumerate() {
@@ -456,14 +641,23 @@ fn write_ints(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op, key: 
                 w.write_str(", ")?;
             }
             if let AttrValue::Int(id, _) = item {
-                w.write_str(&module.get_int(*id).map_or("?".to_owned(), |n| n.to_string()))?;
+                w.write_str(
+                    &module
+                        .get_int(*id)
+                        .map_or("?".to_owned(), |n| n.to_string()),
+                )?;
             }
         }
     }
     w.write_str("]")
 }
 
-pub(super) fn dump(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) -> Option<fmt::Result> {
+pub(super) fn dump(
+    w: &mut Writer<'_>,
+    ctx: &Context,
+    module: &Module,
+    op: &Op,
+) -> Option<fmt::Result> {
     let name = module.get_string(op.name);
     if !OPS.contains(&name) {
         return None;

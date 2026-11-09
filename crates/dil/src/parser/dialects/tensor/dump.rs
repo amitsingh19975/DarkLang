@@ -110,26 +110,34 @@ pub(super) fn dump(
             w.write_str(" to ")?;
             w.write_type(ctx, module, result_ty())
         })(),
-        "tensor.insert_slice" | "tensor.parallel_insert_slice" if n >= 2 && (one_result || op.results.is_empty()) => (|| {
-            w.write_str(name)?;
-            w.write_str(" ")?;
-            w.write_uses(module, &op.operands[0..1])?;
-            w.write_str(" into ")?;
-            w.write_uses(module, &op.operands[1..2])?;
-            crate::parser::dialects::shaped::write_slice(w, ctx, module, op, 2)?;
-            w.write_str(" : ")?;
-            w.write_type(ctx, module, ty_of(0))?;
-            w.write_str(" into ")?;
-            w.write_type(ctx, module, ty_of(1))
-        })(),
+        "tensor.insert_slice" | "tensor.parallel_insert_slice"
+            if n >= 2 && (one_result || op.results.is_empty()) =>
+        {
+            (|| {
+                w.write_str(name)?;
+                w.write_str(" ")?;
+                w.write_uses(module, &op.operands[0..1])?;
+                w.write_str(" into ")?;
+                w.write_uses(module, &op.operands[1..2])?;
+                crate::parser::dialects::shaped::write_slice(w, ctx, module, op, 2)?;
+                w.write_str(" : ")?;
+                w.write_type(ctx, module, ty_of(0))?;
+                w.write_str(" into ")?;
+                w.write_type(ctx, module, ty_of(1))
+            })()
+        }
         "tensor.concat" if n >= 1 && one_result => (|| {
             use crate::parser::ir::attr::AttrValue;
             let dim = match ctx.get_attr(op.attrs) {
                 Some(AttrValue::Dict(items, _)) => {
                     let key = module.attr_key("dim");
-                    items.iter().find(|(k, _)| *k == key).and_then(|(_, v)| match ctx.get_attr(*v) {
-                        Some(AttrValue::Int(id, _)) => module.get_int(*id).map(|n| n.to_string()),
-                        _ => None,
+                    items.iter().find(|(k, _)| *k == key).and_then(|(_, v)| {
+                        match ctx.get_attr(*v) {
+                            Some(AttrValue::Int(id, _)) => {
+                                module.get_int(*id).map(|n| n.to_string())
+                            }
+                            _ => None,
+                        }
                     })
                 }
                 _ => None,
@@ -158,41 +166,54 @@ pub(super) fn dump(
             w.write_str(") -> ")?;
             w.write_type(ctx, module, result_ty())
         })(),
-        "tensor.collapse_shape" | "tensor.expand_shape" if n >= 1 && op.results.len() == 1 => (|| {
-            let groups = crate::parser::dialects::shaped::list_attr(ctx, module, op, "reassociation").unwrap_or_default();
-            w.write_str(name)?;
-            w.write_str(" ")?;
-            w.write_uses(module, &op.operands[0..1])?;
-            w.write_str(" [")?;
-            for (i, g) in groups.iter().enumerate() {
-                if i != 0 {
-                    w.write_str(", ")?;
-                }
-                w.write_str("[")?;
-                if let AttrValue::List(items, _) = g {
-                    for (k, item) in items.iter().enumerate() {
-                        if k != 0 {
-                            w.write_str(", ")?;
-                        }
-                        if let AttrValue::Int(id, _) = item {
-                            w.write_str(&module.get_int(*id).map_or("?".to_owned(), |v| v.to_string()))?;
+        "tensor.collapse_shape" | "tensor.expand_shape" if n >= 1 && op.results.len() == 1 => {
+            (|| {
+                let groups =
+                    crate::parser::dialects::shaped::list_attr(ctx, module, op, "reassociation")
+                        .unwrap_or_default();
+                w.write_str(name)?;
+                w.write_str(" ")?;
+                w.write_uses(module, &op.operands[0..1])?;
+                w.write_str(" [")?;
+                for (i, g) in groups.iter().enumerate() {
+                    if i != 0 {
+                        w.write_str(", ")?;
+                    }
+                    w.write_str("[")?;
+                    if let AttrValue::List(items, _) = g {
+                        for (k, item) in items.iter().enumerate() {
+                            if k != 0 {
+                                w.write_str(", ")?;
+                            }
+                            if let AttrValue::Int(id, _) = item {
+                                w.write_str(
+                                    &module
+                                        .get_int(*id)
+                                        .map_or("?".to_owned(), |v| v.to_string()),
+                                )?;
+                            }
                         }
                     }
+                    w.write_str("]")?;
                 }
                 w.write_str("]")?;
-            }
-            w.write_str("]")?;
-            if name == "tensor.expand_shape" {
-                if let Some(shape) = crate::parser::dialects::shaped::list_attr(ctx, module, op, "static_output_shape") {
-                    w.write_str(" ")?;
-                    crate::parser::dialects::shaped::write_entries(w, module, op, &shape, 1)?;
+                if name == "tensor.expand_shape" {
+                    if let Some(shape) = crate::parser::dialects::shaped::list_attr(
+                        ctx,
+                        module,
+                        op,
+                        "static_output_shape",
+                    ) {
+                        w.write_str(" ")?;
+                        crate::parser::dialects::shaped::write_entries(w, module, op, &shape, 1)?;
+                    }
                 }
-            }
-            w.write_str(" : ")?;
-            w.write_type(ctx, module, ty_of(0))?;
-            w.write_str(" into ")?;
-            w.write_type(ctx, module, result_ty())
-        })(),
+                w.write_str(" : ")?;
+                w.write_type(ctx, module, ty_of(0))?;
+                w.write_str(" into ")?;
+                w.write_type(ctx, module, result_ty())
+            })()
+        }
         "memref.reshape" if n == 2 && op.results.len() == 1 => (|| {
             w.write_str("memref.reshape ")?;
             w.write_uses(module, &op.operands[0..1])?;
@@ -210,9 +231,19 @@ pub(super) fn dump(
             w.write_str("memref.reinterpret_cast ")?;
             w.write_uses(module, &op.operands[0..1])?;
             let mut next = 1;
-            for (key, word) in [("static_offsets", " to offset: "), ("static_sizes", ", sizes: "), ("static_strides", ", strides: ")] {
+            for (key, word) in [
+                ("static_offsets", " to offset: "),
+                ("static_sizes", ", sizes: "),
+                ("static_strides", ", strides: "),
+            ] {
                 w.write_str(word)?;
-                next = write_entries(w, module, op, &list_attr(ctx, module, op, key).unwrap_or_default(), next)?;
+                next = write_entries(
+                    w,
+                    module,
+                    op,
+                    &list_attr(ctx, module, op, key).unwrap_or_default(),
+                    next,
+                )?;
             }
             w.write_str(" : ")?;
             w.write_type(ctx, module, ty_of(0))?;
@@ -225,7 +256,13 @@ pub(super) fn dump(
             w.write_uses(module, &op.operands[0..1])?;
             let mut next = 1;
             for key in ["static_byte_shift", "static_sizes"] {
-                next = write_entries(w, module, op, &list_attr(ctx, module, op, key).unwrap_or_default(), next)?;
+                next = write_entries(
+                    w,
+                    module,
+                    op,
+                    &list_attr(ctx, module, op, key).unwrap_or_default(),
+                    next,
+                )?;
             }
             w.write_str(" : ")?;
             w.write_type(ctx, module, ty_of(0))?;
@@ -236,9 +273,13 @@ pub(super) fn dump(
             let alignment = match ctx.get_attr(op.attrs) {
                 Some(AttrValue::Dict(items, _)) => {
                     let key = module.attr_key("alignment");
-                    items.iter().find(|(k, _)| *k == key).and_then(|(_, v)| match ctx.get_attr(*v) {
-                        Some(AttrValue::Int(id, _)) => module.get_int(*id).map(|n| n.to_string()),
-                        _ => None,
+                    items.iter().find(|(k, _)| *k == key).and_then(|(_, v)| {
+                        match ctx.get_attr(*v) {
+                            Some(AttrValue::Int(id, _)) => {
+                                module.get_int(*id).map(|n| n.to_string())
+                            }
+                            _ => None,
+                        }
                     })
                 }
                 _ => None,
@@ -252,7 +293,10 @@ pub(super) fn dump(
             let get = |key: &str| match ctx.get_attr(op.attrs) {
                 Some(AttrValue::Dict(items, _)) => {
                     let key = module.attr_key(key);
-                    items.iter().find(|(k, _)| *k == key).and_then(|(_, v)| ctx.get_attr(*v))
+                    items
+                        .iter()
+                        .find(|(k, _)| *k == key)
+                        .and_then(|(_, v)| ctx.get_attr(*v))
                 }
                 _ => None,
             };
@@ -266,7 +310,12 @@ pub(super) fn dump(
             w.write_uses(module, &op.operands[0..1])?;
             w.write_str("[")?;
             w.write_uses(module, &op.operands[1..])?;
-            write!(w, "], {}, locality<{locality}>, {} : ", if write { "write" } else { "read" }, if data { "data" } else { "instr" })?;
+            write!(
+                w,
+                "], {}, locality<{locality}>, {} : ",
+                if write { "write" } else { "read" },
+                if data { "data" } else { "instr" }
+            )?;
             w.write_type(ctx, module, ty_of(0))
         })(),
         _ => return None,

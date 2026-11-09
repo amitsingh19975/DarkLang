@@ -36,11 +36,17 @@ pub fn stages_checked(source: &str, level: u8, check: bool) -> Result<Vec<Stage>
     let ir = compiled.text();
     let mut module = build::build(&context, &compiled)?;
     let flags = || OperationPrintingFlags::new().enable_debug_info(true, false);
-    let mlir = module.as_operation().to_string_with_flags(flags()).map_err(|e| e.to_string())?;
+    let mlir = module
+        .as_operation()
+        .to_string_with_flags(flags())
+        .map_err(|e| e.to_string())?;
     jit::lower(&context, &mut module)?;
     // one DISubprogram for each function, from its location: the LLVM IR and the machine code then carry the lines
     jit::add_debug_info(&context, &mut module)?;
-    let llvm_dialect = module.as_operation().to_string_with_flags(flags()).map_err(|e| e.to_string())?;
+    let llvm_dialect = module
+        .as_operation()
+        .to_string_with_flags(flags())
+        .map_err(|e| e.to_string())?;
     let orc = OrcJit::new()?;
     let native = orc.native_text(&module, level)?;
     Ok(vec![
@@ -56,7 +62,10 @@ pub fn stages_checked(source: &str, level: u8, check: bool) -> Result<Vec<Stage>
 /// `N` of the first `"source":N:` or `<digits>` after `key` in `text`.
 fn number_after(text: &str, key: &str) -> Option<usize> {
     let at = text.find(key)? + key.len();
-    let digits: String = text[at..].chars().take_while(|c| c.is_ascii_digit()).collect();
+    let digits: String = text[at..]
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
     digits.parse().ok()
 }
 
@@ -71,7 +80,11 @@ fn clean_mlir(text: &str) -> (String, Vec<Option<usize>>) {
             }
         }
     }
-    fn resolve(aliases: &std::collections::HashMap<String, String>, loc: &str, depth: usize) -> Option<usize> {
+    fn resolve(
+        aliases: &std::collections::HashMap<String, String>,
+        loc: &str,
+        depth: usize,
+    ) -> Option<usize> {
         if let Some(n) = number_after(loc, "\"source\":") {
             return (n > 0).then_some(n);
         }
@@ -80,8 +93,13 @@ fn clean_mlir(text: &str) -> (String, Vec<Option<usize>>) {
         }
         // the first alias inside (`#loc3`, or `fused<...>[#loc3, ...]`)
         let at = loc.find("#loc")?;
-        let name: String = loc[at..].chars().take_while(|c| c.is_alphanumeric() || *c == '#' || *c == '_').collect();
-        aliases.get(&name).and_then(|inner| resolve(aliases, inner, depth + 1))
+        let name: String = loc[at..]
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '#' || *c == '_')
+            .collect();
+        aliases
+            .get(&name)
+            .and_then(|inner| resolve(aliases, inner, depth + 1))
     }
     let (mut out, mut lines) = (String::new(), Vec::new());
     for line in text.lines() {
@@ -108,7 +126,10 @@ fn clean_mlir(text: &str) -> (String, Vec<Option<usize>>) {
                         _ => {}
                     }
                 }
-                (format!("{}{}", &line[..at], &rest[(end + 1).min(rest.len())..]), resolve(&aliases, &rest[..end], 0))
+                (
+                    format!("{}{}", &line[..at], &rest[(end + 1).min(rest.len())..]),
+                    resolve(&aliases, &rest[..end], 0),
+                )
             }
             None => (line.to_owned(), None),
         };
@@ -124,7 +145,9 @@ fn clean_llvm(text: &str) -> (String, Vec<Option<usize>>) {
     let mut metadata: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     for line in text.lines() {
         if let Some((name, rest)) = line.split_once(" = ") {
-            if name.starts_with('!') && (rest.contains("!DILocation(") || rest.contains("!DISubprogram(")) {
+            if name.starts_with('!')
+                && (rest.contains("!DILocation(") || rest.contains("!DISubprogram("))
+            {
                 if let Some(n) = number_after(rest, "line: ").filter(|n| *n > 0) {
                     metadata.insert(name.to_owned(), n);
                 }
@@ -140,9 +163,16 @@ fn clean_llvm(text: &str) -> (String, Vec<Option<usize>>) {
         let mut mapped = None;
         // `, !dbg !12` (or ` !dbg !12 {` on a definition)
         if let Some(at) = line.find("!dbg !") {
-            let id: String = line[at + 5..].chars().take_while(|c| c.is_ascii_digit() || *c == '!').collect();
+            let id: String = line[at + 5..]
+                .chars()
+                .take_while(|c| c.is_ascii_digit() || *c == '!')
+                .collect();
             mapped = metadata.get(&id).copied();
-            let start = line[..at].trim_end_matches(' ').strip_suffix(',').map(|s| s.len()).unwrap_or(at);
+            let start = line[..at]
+                .trim_end_matches(' ')
+                .strip_suffix(',')
+                .map(|s| s.len())
+                .unwrap_or(at);
             code = format!("{}{}", &line[..start], &line[at + 5 + id.len()..]);
         }
         out.push_str(&code);
@@ -160,7 +190,13 @@ fn clean_asm(text: &str) -> (String, Vec<Option<usize>>) {
         let word = line.trim_start().split_whitespace().next().unwrap_or("");
         match word {
             ".loc" => {
-                let numbers: Vec<usize> = line.trim_start().split_whitespace().skip(1).take(3).filter_map(|n| n.parse().ok()).collect();
+                let numbers: Vec<usize> = line
+                    .trim_start()
+                    .split_whitespace()
+                    .skip(1)
+                    .take(3)
+                    .filter_map(|n| n.parse().ok())
+                    .collect();
                 current = numbers.get(1).copied().filter(|n| *n > 0);
                 continue;
             }
@@ -168,7 +204,11 @@ fn clean_asm(text: &str) -> (String, Vec<Option<usize>>) {
             _ => {}
         }
         // a label or a directive is not an instruction; a function's label starts a new one
-        let instruction = line.starts_with(char::is_whitespace) && !word.is_empty() && !word.starts_with('.') && !word.starts_with(';') && !word.starts_with("//");
+        let instruction = line.starts_with(char::is_whitespace)
+            && !word.is_empty()
+            && !word.starts_with('.')
+            && !word.starts_with(';')
+            && !word.starts_with("//");
         if !line.starts_with(char::is_whitespace) && !line.is_empty() {
             current = None;
         }
@@ -182,15 +222,34 @@ fn clean_asm(text: &str) -> (String, Vec<Option<usize>>) {
 /// The part of a stage that is function `name`, with the source line of each of its lines.
 pub fn function_lines(stage: &Stage, name: &str) -> Option<(String, Vec<Option<usize>>)> {
     let (start, end) = function_range(stage.name, &stage.text, name)?;
-    let text = stage.text.lines().skip(start).take(end - start).collect::<Vec<_>>().join("\n");
-    Some((text, stage.lines.get(start..end.min(stage.lines.len())).map(<[_]>::to_vec).unwrap_or_default()))
+    let text = stage
+        .text
+        .lines()
+        .skip(start)
+        .take(end - start)
+        .collect::<Vec<_>>()
+        .join("\n");
+    Some((
+        text,
+        stage
+            .lines
+            .get(start..end.min(stage.lines.len()))
+            .map(<[_]>::to_vec)
+            .unwrap_or_default(),
+    ))
 }
 
 /// The part of a stage's text that is function `name`: its definition, as the stage writes it. `None` when the stage has no such function (the
 /// optimizer inlined or removed it, say).
 pub fn function_text(stage: &str, text: &str, name: &str) -> Option<String> {
     let (start, end) = function_range(stage, text, name)?;
-    Some(text.lines().skip(start).take(end - start).collect::<Vec<_>>().join("\n"))
+    Some(
+        text.lines()
+            .skip(start)
+            .take(end - start)
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
 }
 
 /// The lines (`start..end`, 0 based) of a stage's text that are function `name`.
@@ -199,10 +258,17 @@ pub fn function_range(stage: &str, text: &str, name: &str) -> Option<(usize, usi
     match stage {
         "asm" => {
             // the label is `_name:` on macOS and `name:` elsewhere
-            let start = lines.iter().position(|l| *l == format!("_{name}:") || *l == format!("{name}:"))?;
+            let start = lines
+                .iter()
+                .position(|l| *l == format!("_{name}:") || *l == format!("{name}:"))?;
             // the directives right before the label belong to it (.globl, .p2align, .type)
             let mut first = start;
-            while first > 0 && matches!(lines[first - 1].trim_start().split_whitespace().next(), Some(".globl" | ".p2align" | ".type" | ".align" | ".private_extern")) {
+            while first > 0
+                && matches!(
+                    lines[first - 1].trim_start().split_whitespace().next(),
+                    Some(".globl" | ".p2align" | ".type" | ".align" | ".private_extern")
+                )
+            {
                 first -= 1;
             }
             // it ends where the next function's directives begin (or at .cfi_endproc, which belongs to it)
@@ -213,7 +279,17 @@ pub fn function_range(stage: &str, text: &str, name: &str) -> Option<(usize, usi
                     end = i + 1;
                     break;
                 }
-                if matches!(word, Some(".globl" | ".p2align" | ".section" | ".subsections_via_symbols" | ".private_extern" | ".text")) {
+                if matches!(
+                    word,
+                    Some(
+                        ".globl"
+                            | ".p2align"
+                            | ".section"
+                            | ".subsections_via_symbols"
+                            | ".private_extern"
+                            | ".text"
+                    )
+                ) {
                     end = i;
                     break;
                 }
@@ -224,16 +300,25 @@ pub fn function_range(stage: &str, text: &str, name: &str) -> Option<(usize, usi
             Some((first, end))
         }
         "llvm-ir" | "optimized" => {
-            let start = lines.iter().position(|l| (l.starts_with("define") || l.starts_with("declare")) && l.contains(&format!("@{name}(")))?;
+            let start = lines.iter().position(|l| {
+                (l.starts_with("define") || l.starts_with("declare"))
+                    && l.contains(&format!("@{name}("))
+            })?;
             if lines[start].starts_with("declare") {
                 return Some((start, start + 1));
             }
-            let end = lines[start..].iter().position(|l| *l == "}").map(|i| start + i + 1)?;
+            let end = lines[start..]
+                .iter()
+                .position(|l| *l == "}")
+                .map(|i| start + i + 1)?;
             Some((start, end))
         }
         _ => {
             // MLIR text: `func.func @name(...) ... {` to the matching brace (`llvm.func` in the llvm dialect)
-            let start = lines.iter().position(|l| (l.contains("func.func") || l.contains("llvm.func")) && l.contains(&format!("@{name}(")))?;
+            let start = lines.iter().position(|l| {
+                (l.contains("func.func") || l.contains("llvm.func"))
+                    && l.contains(&format!("@{name}("))
+            })?;
             let mut depth = 0i32;
             let mut opened = false;
             for (i, l) in lines[start..].iter().enumerate() {

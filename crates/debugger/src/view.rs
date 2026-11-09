@@ -46,7 +46,11 @@ pub struct NativeCode {
 /// Calls a function of the program on behalf of the console (`call f(1, 2)`): the debugged program is stopped, and the call runs on a thread of
 /// its own that the debugger does not stop.
 pub trait Caller: Send + Sync {
-    fn call(&self, function: &str, args: &[dark_lang_dil::vm::Value]) -> Result<dark_lang_dil::vm::Value, String>;
+    fn call(
+        &self,
+        function: &str,
+        args: &[dark_lang_dil::vm::Value],
+    ) -> Result<dark_lang_dil::vm::Value, String>;
 }
 
 /// What a differential run (`diff`) found, as the console shows it.

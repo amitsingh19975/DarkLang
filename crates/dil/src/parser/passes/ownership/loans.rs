@@ -36,13 +36,19 @@ pub(super) enum Key {
 }
 
 pub(super) fn key_of(path: &Path) -> Key {
-    let Some((name, union)) = path.first() else { return Key::Whole };
+    let Some((name, union)) = path.first() else {
+        return Key::Whole;
+    };
     if *union {
         return Key::Wild;
     }
     if let Some(dims) = window_dims(name) {
         return match dims.first() {
-            Some(Dim { offset: Some(Off { base: 0, k }), size: Some(n), stride: Some(t) }) if *n >= 1 && *t != 0 => {
+            Some(Dim {
+                offset: Some(Off { base: 0, k }),
+                size: Some(n),
+                stride: Some(t),
+            }) if *n >= 1 && *t != 0 => {
                 match (n - 1).checked_mul(*t).and_then(|d| k.checked_add(d)) {
                     Some(end) => Key::Span((*k).min(end), (*k).max(end)),
                     None => Key::Wild,
@@ -76,7 +82,14 @@ impl RootIndex {
     pub(super) fn finish(&mut self) {
         self.spans.sort_by_key(|s| s.0);
         let mut most = i64::MIN;
-        self.reach = self.spans.iter().map(|s| { most = most.max(s.1); most }).collect();
+        self.reach = self
+            .spans
+            .iter()
+            .map(|s| {
+                most = most.max(s.1);
+                most
+            })
+            .collect();
     }
 
     /// The groups whose loans could meet an access at `path`.
@@ -111,8 +124,15 @@ impl LoanScan<'_, '_> {
             live.remove(&r);
         }
         // freeing memory does not read what it holds: the views in it are not kept alive by that
-        let dropping = matches!(self.c.module.get_string(d.name), "memref.dealloc" | "memref.leak");
-        for u in d.operands.iter().chain(d.successors.iter().flat_map(|s| s.args.iter())) {
+        let dropping = matches!(
+            self.c.module.get_string(d.name),
+            "memref.dealloc" | "memref.leak"
+        );
+        for u in d
+            .operands
+            .iter()
+            .chain(d.successors.iter().flat_map(|s| s.args.iter()))
+        {
             if self.loans.contains_key(&u.value) && !dropping {
                 live.insert(u.value);
             }
@@ -121,7 +141,12 @@ impl LoanScan<'_, '_> {
 
     /// `ops` backward: `live` goes in as what is live after them and comes out as what is live before.
     /// With `found`, the conflicts are reported (last first).
-    pub(super) fn ops(&self, ops: &[OpId], live: &mut AHashSet<ValueId>, mut found: Option<&mut Vec<rep::Report>>) {
+    pub(super) fn ops(
+        &self,
+        ops: &[OpId],
+        live: &mut AHashSet<ValueId>,
+        mut found: Option<&mut Vec<rep::Report>>,
+    ) {
         for (at, &op) in ops.iter().enumerate().rev() {
             self.op(op, &ops[at + 1..], live, found.as_deref_mut());
         }
@@ -129,42 +154,61 @@ impl LoanScan<'_, '_> {
 
     pub(super) fn region_blocks(&self, op: OpId, region: usize) -> Vec<BlockId> {
         let module = self.c.module;
-        module.op(op).regions.get(region).map(|r| module.region(*r).blocks.to_vec()).unwrap_or_default()
+        module
+            .op(op)
+            .regions
+            .get(region)
+            .map(|r| module.region(*r).blocks.to_vec())
+            .unwrap_or_default()
     }
 
     /// The blocks of a region as a graph, backward: `exit_live` is what is live after an op that ends
     /// the region by yielding. Returns what is live at the start of the first block, its arguments
     /// included. With `found`, the conflicts are reported: in program order when the flag is set, and
     /// last first (for a scan that is itself going backward) when it is not.
-    pub(super) fn cfg(&self, blocks: &[BlockId], exit_live: &AHashSet<ValueId>, found: Option<(&mut Vec<rep::Report>, bool)>) -> AHashSet<ValueId> {
+    pub(super) fn cfg(
+        &self,
+        blocks: &[BlockId],
+        exit_live: &AHashSet<ValueId>,
+        found: Option<(&mut Vec<rep::Report>, bool)>,
+    ) -> AHashSet<ValueId> {
         let module = self.c.module;
-        let Some(&entry) = blocks.first() else { return AHashSet::new() };
-        let inside: AHashSet<BlockId> = blocks.iter().copied().collect();
-        let live_out = |b: BlockId, live_in: &AHashMap<BlockId, AHashSet<ValueId>>| -> AHashSet<ValueId> {
-            let tail = module.block_tail(b);
-            let mut live = AHashSet::new();
-            if !tail.is_valid() {
-                return live;
-            }
-            let d = module.op(tail);
-            if d.successors.is_empty() && is_region_exit(module.get_string(d.name)) {
-                live.extend(exit_live.iter().copied());
-            }
-            for succ in d.successors.iter().filter(|s| inside.contains(&s.block)) {
-                if let Some(l) = live_in.get(&succ.block) {
-                    live.extend(l.iter().copied());
-                }
-            }
-            live
+        let Some(&entry) = blocks.first() else {
+            return AHashSet::new();
         };
+        let inside: AHashSet<BlockId> = blocks.iter().copied().collect();
+        let live_out =
+            |b: BlockId, live_in: &AHashMap<BlockId, AHashSet<ValueId>>| -> AHashSet<ValueId> {
+                let tail = module.block_tail(b);
+                let mut live = AHashSet::new();
+                if !tail.is_valid() {
+                    return live;
+                }
+                let d = module.op(tail);
+                if d.successors.is_empty() && is_region_exit(module.get_string(d.name)) {
+                    live.extend(exit_live.iter().copied());
+                }
+                for succ in d.successors.iter().filter(|s| inside.contains(&s.block)) {
+                    if let Some(l) = live_in.get(&succ.block) {
+                        live.extend(l.iter().copied());
+                    }
+                }
+                live
+            };
         let mut live_in: AHashMap<BlockId, AHashSet<ValueId>> = AHashMap::new();
         let mut at_entry = AHashSet::new();
         // no branch goes back: a block's successors are all after it, so going from the last block to the
         // first settles every block at once, and reports on the way
-        let position: AHashMap<BlockId, usize> = blocks.iter().enumerate().map(|(i, b)| (*b, i)).collect();
+        let position: AHashMap<BlockId, usize> =
+            blocks.iter().enumerate().map(|(i, b)| (*b, i)).collect();
         let acyclic = blocks.iter().enumerate().all(|(i, &b)| {
             let tail = module.block_tail(b);
-            !tail.is_valid() || module.op(tail).successors.iter().all(|s| position.get(&s.block).is_none_or(|&j| j > i))
+            !tail.is_valid()
+                || module
+                    .op(tail)
+                    .successors
+                    .iter()
+                    .all(|s| position.get(&s.block).is_none_or(|&j| j > i))
         });
         if acyclic {
             let mut per_block: Vec<Vec<rep::Report>> = vec![Vec::new(); blocks.len()];
@@ -246,7 +290,11 @@ impl LoanScan<'_, '_> {
                 for o in module.block_ops(b) {
                     let d = module.op(o);
                     defs.extend(d.results.iter().map(|(v, _)| *v));
-                    for u in d.operands.iter().chain(d.successors.iter().flat_map(|s| s.args.iter())) {
+                    for u in d
+                        .operands
+                        .iter()
+                        .chain(d.successors.iter().flat_map(|s| s.args.iter()))
+                    {
                         if self.loans.contains_key(&u.value) {
                             used.insert(u.value);
                         }
@@ -258,7 +306,13 @@ impl LoanScan<'_, '_> {
         (used, defs)
     }
 
-    pub(super) fn op(&self, op: OpId, later: &[OpId], live: &mut AHashSet<ValueId>, mut found: Option<&mut Vec<rep::Report>>) {
+    pub(super) fn op(
+        &self,
+        op: OpId,
+        later: &[OpId],
+        live: &mut AHashSet<ValueId>,
+        mut found: Option<&mut Vec<rep::Report>>,
+    ) {
         let module = self.c.module;
         if let Some(found) = found.as_deref_mut() {
             self.check(op, later, live, found);
@@ -276,11 +330,13 @@ impl LoanScan<'_, '_> {
                     return;
                 }
                 let pairs = self.c.region_flow(op);
-                let yielded: AHashSet<ValueId> = self.c.exit_operands(op, 0).into_iter().flatten().collect();
+                let yielded: AHashSet<ValueId> =
+                    self.c.exit_operands(op, 0).into_iter().flatten().collect();
                 let args: Vec<ValueId> = module.block(blocks[0]).args.to_vec();
                 let after = live.clone();
                 let (used, defs) = self.flat(op);
-                let carriers: AHashSet<ValueId> = args.iter().filter(|a| used.contains(a)).copied().collect();
+                let carriers: AHashSet<ValueId> =
+                    args.iter().filter(|a| used.contains(a)).copied().collect();
                 let mut exit = after.clone();
                 exit.extend(used.iter().filter(|v| !defs.contains(v)).copied());
                 for (f, t) in &pairs {
@@ -293,7 +349,9 @@ impl LoanScan<'_, '_> {
                 before.extend(head.iter().filter(|v| !args.contains(v)).copied());
                 // what the loop is given stays live while the carrier made from it does
                 for (f, t) in &pairs {
-                    if data.operands.iter().any(|u| u.value == *f) && (after.contains(t) || head.contains(t)) {
+                    if data.operands.iter().any(|u| u.value == *f)
+                        && (after.contains(t) || head.contains(t))
+                    {
                         before.insert(*f);
                     }
                 }
@@ -307,9 +365,14 @@ impl LoanScan<'_, '_> {
                     return;
                 }
                 let pairs = self.c.region_flow(op);
-                let cond: AHashSet<ValueId> = self.c.exit_operands(op, 0).into_iter().flatten().collect();
-                let yielded: AHashSet<ValueId> = self.c.exit_operands(op, 1).into_iter().flatten().collect();
-                let (bargs, aargs): (Vec<ValueId>, Vec<ValueId>) = (module.block(before[0]).args.to_vec(), module.block(after[0]).args.to_vec());
+                let cond: AHashSet<ValueId> =
+                    self.c.exit_operands(op, 0).into_iter().flatten().collect();
+                let yielded: AHashSet<ValueId> =
+                    self.c.exit_operands(op, 1).into_iter().flatten().collect();
+                let (bargs, aargs): (Vec<ValueId>, Vec<ValueId>) = (
+                    module.block(before[0]).args.to_vec(),
+                    module.block(after[0]).args.to_vec(),
+                );
                 let exit = live.clone();
                 let (used, defs) = self.flat(op);
                 // live through both blocks: after the loop, or used in it from outside
@@ -323,7 +386,9 @@ impl LoanScan<'_, '_> {
                 }
                 let mut b_out = through;
                 for (f, t) in &pairs {
-                    if cond.contains(f) && ((aargs.contains(t) && used.contains(t)) || exit.contains(t)) {
+                    if cond.contains(f)
+                        && ((aargs.contains(t) && used.contains(t)) || exit.contains(t))
+                    {
                         b_out.insert(*f);
                     }
                 }
@@ -340,7 +405,10 @@ impl LoanScan<'_, '_> {
                 *live = b;
                 self.transfer(op, live);
             }
-            "target.if" | "scf.execute_region" | "scf.index_switch" | "memref.generic_atomic_rmw" => {
+            "target.if"
+            | "scf.execute_region"
+            | "scf.index_switch"
+            | "memref.generic_atomic_rmw" => {
                 let after = live.clone();
                 let mut all = after.clone();
                 for region in 0..data.regions.len() {
@@ -359,32 +427,56 @@ impl LoanScan<'_, '_> {
     /// parameter `other` is, or the other way round.
     pub(super) fn declared_between(&self, op: OpId, holder: ValueId, other: usize) -> bool {
         let c = self.c;
-        let Some(sig) = c.sig_of(op) else { return false };
-        let holds = |a: usize, b: usize| {
-            sig.param_region.get(b).cloned().flatten().is_some_and(|r| sig.holds_any(a).contains(&r))
+        let Some(sig) = c.sig_of(op) else {
+            return false;
         };
-        c.module.op(op).operands.iter().enumerate().any(|(i, u)| u.value == holder && (holds(i, other) || holds(other, i)))
+        let holds = |a: usize, b: usize| {
+            sig.param_region
+                .get(b)
+                .cloned()
+                .flatten()
+                .is_some_and(|r| sig.holds_any(a).contains(&r))
+        };
+        c.module
+            .op(op)
+            .operands
+            .iter()
+            .enumerate()
+            .any(|(i, u)| u.value == holder && (holds(i, other) || holds(other, i)))
     }
 
     /// Whether `op`, a call, takes `holder` as a parameter that holds a region which another parameter
     /// lets the callee change or take.
     pub(super) fn region_changed_for(&self, op: OpId, holder: ValueId) -> bool {
         let c = self.c;
-        let Some(sig) = c.sig_of(op) else { return false };
+        let Some(sig) = c.sig_of(op) else {
+            return false;
+        };
         let operands = &c.module.op(op).operands;
         operands.iter().enumerate().any(|(i, u)| {
             u.value == holder && {
                 let holds = sig.holds_any(i);
                 sig.param_region.iter().enumerate().any(|(j, r)| {
-                    r.as_ref().is_some_and(|r| holds.contains(r)) && matches!(sig.params.get(j).copied().flatten(), Some(Mode::Mut | Mode::Own | Mode::Out))
+                    r.as_ref().is_some_and(|r| holds.contains(r))
+                        && matches!(
+                            sig.params.get(j).copied().flatten(),
+                            Some(Mode::Mut | Mode::Own | Mode::Out)
+                        )
                 })
             }
         })
     }
 
     /// What `op` does against the loans that are held at it (`live` is what is live after it).
-    pub(super) fn check(&self, op: OpId, later: &[OpId], live: &AHashSet<ValueId>, found: &mut Vec<rep::Report>) {
-        let (c, kinds, loans, parent, origin) = (self.c, self.kinds, self.loans, self.parent, self.origin);
+    pub(super) fn check(
+        &self,
+        op: OpId,
+        later: &[OpId],
+        live: &AHashSet<ValueId>,
+        found: &mut Vec<rep::Report>,
+    ) {
+        let (c, kinds, loans, parent, origin) =
+            (self.c, self.kinds, self.loans, self.parent, self.origin);
         let module = c.module;
         let d = module.op(op);
         if module.get_string(d.name) == "func.return" {
@@ -401,7 +493,9 @@ impl LoanScan<'_, '_> {
                         format!("parameter {}", n.join(" and "))
                     };
                     for (leaf, l) in loans.get(&u.value).into_iter().flatten() {
-                        let Some(from) = self.sig.result_sources(index, leaf) else { continue };
+                        let Some(from) = self.sig.result_sources(index, leaf) else {
+                            continue;
+                        };
                         if let Some(at) = self.params.iter().position(|p| *p == l.root) {
                             if !from.contains(&at) {
                                 return Some((l.root, named(&from)));
@@ -410,24 +504,63 @@ impl LoanScan<'_, '_> {
                     }
                     // a parameter returned as it is
                     let from = self.sig.result_sources(index, "")?;
-                    let lent = matches!(kinds.get(&u.value), Some(Kind::Borrowed | Kind::Exclusive | Kind::Alias));
-                    let at = self.params.iter().position(|p| *p == u.value).filter(|_| lent)?;
+                    let lent = matches!(
+                        kinds.get(&u.value),
+                        Some(Kind::Borrowed | Kind::Exclusive | Kind::Alias)
+                    );
+                    let at = self
+                        .params
+                        .iter()
+                        .position(|p| *p == u.value)
+                        .filter(|_| lent)?;
                     (!from.contains(&at)).then(|| (u.value, named(&from)))
                 })();
                 if let Some((root, from)) = other {
-                    let mut r = report(rep::Kind::ReturnsOtherView { value: u.value, root, from }, PassLoc::Operand { op, index });
+                    let mut r = report(
+                        rep::Kind::ReturnsOtherView {
+                            value: u.value,
+                            root,
+                            from,
+                        },
+                        PassLoc::Operand { op, index },
+                    );
                     if let Some((l, o)) = origin.get(&u.value) {
-                        r.labels.push((rep::Role::Origin { value: u.value, origin: o.clone() }, *l));
+                        r.labels.push((
+                            rep::Role::Origin {
+                                value: u.value,
+                                origin: o.clone(),
+                            },
+                            *l,
+                        ));
                     }
                     found.push(r);
                 }
                 if let Some((root, why)) = bad {
-                    let mut r = report(rep::Kind::ReturnsLocalView { value: u.value, root, why }, PassLoc::Operand { op, index });
+                    let mut r = report(
+                        rep::Kind::ReturnsLocalView {
+                            value: u.value,
+                            root,
+                            why,
+                        },
+                        PassLoc::Operand { op, index },
+                    );
                     if let Some((l, o)) = origin.get(&u.value) {
-                        r.labels.push((rep::Role::Origin { value: u.value, origin: o.clone() }, *l));
+                        r.labels.push((
+                            rep::Role::Origin {
+                                value: u.value,
+                                origin: o.clone(),
+                            },
+                            *l,
+                        ));
                     }
                     if let Some((l, o)) = origin.get(&root) {
-                        r.labels.push((rep::Role::Origin { value: root, origin: o.clone() }, *l));
+                        r.labels.push((
+                            rep::Role::Origin {
+                                value: root,
+                                origin: o.clone(),
+                            },
+                            *l,
+                        ));
                     }
                     found.push(r);
                 }
@@ -454,15 +587,22 @@ impl LoanScan<'_, '_> {
                         .loans
                         .iter()
                         .map(|(_, l)| l)
-                        .filter(|l| l.root == acc.place.0 && paths_overlap(&l.path, &acc.place.1) && (l.exclusive || acc.exclusive))
+                        .filter(|l| {
+                            l.root == acc.place.0
+                                && paths_overlap(&l.path, &acc.place.1)
+                                && (l.exclusive || acc.exclusive)
+                        })
                         .collect();
                     let first = clashing.first()?;
                     // the value accessed holds these loans itself: what holds them with it is the same party,
                     // unless it was made from the value, which it then must be done with
-                    let same = own.is_some_and(|o| clashing.iter().all(|l| o.iter().any(|(_, m)| m == *l)));
+                    let same = own
+                        .is_some_and(|o| clashing.iter().all(|l| o.iter().any(|(_, m)| m == *l)));
                     let exclusive = first.exclusive;
                     let holder = g.holders.iter().copied().find(|&h| {
-                        if !(live.contains(&h) || d.operands.iter().any(|u| u.value == h)) || d.results.iter().any(|(r, _)| *r == h) {
+                        if !(live.contains(&h) || d.operands.iter().any(|u| u.value == h))
+                            || d.results.iter().any(|(r, _)| *r == h)
+                        {
                             return false;
                         }
                         // made from the value that is accessed: it is a reborrow, and the value waits for it
@@ -485,12 +625,15 @@ impl LoanScan<'_, '_> {
                             return false;
                         }
                         // memory holds a loan only once a view was put in it
-                        if self.stored_only.contains(&h) && !self.holding_at.get(&op).is_some_and(|s| s.contains(&h)) {
+                        if self.stored_only.contains(&h)
+                            && !self.holding_at.get(&op).is_some_and(|s| s.contains(&h))
+                        {
                             return false;
                         }
                         // an operand of the call is looked at by the call itself; unless it holds a region the call
                         // lets the callee change, and is used after: its views are not what they were
-                        let invalidated = is_call && live.contains(&h) && self.region_changed_for(op, h);
+                        let invalidated =
+                            is_call && live.contains(&h) && self.region_changed_for(op, h);
                         // an operand that holds a loan of what the call also uses is a conflict like any other, unless the
                         // callee says that the one holds views of the other
                         let known = is_call && self.declared_between(op, h, acc.index);
@@ -512,14 +655,42 @@ impl LoanScan<'_, '_> {
                 })
                 .min_by_key(|(h, _)| module_value_order(module, *h));
             if let Some((holder, exclusive)) = hit {
-                let loc = PassLoc::Operand { op, index: acc.index };
-                let mut r = report(rep::Kind::LoanConflict { value: acc.value, holder, exclusive, access: acc.what }, loc);
+                let loc = PassLoc::Operand {
+                    op,
+                    index: acc.index,
+                };
+                let mut r = report(
+                    rep::Kind::LoanConflict {
+                        value: acc.value,
+                        holder,
+                        exclusive,
+                        access: acc.what,
+                    },
+                    loc,
+                );
                 match origin.get(&holder) {
-                    Some((l, why)) => r.labels.push((rep::Role::Origin { value: holder, origin: why.clone() }, *l)),
-                    None => r.labels.push((rep::Role::Origin { value: holder, origin: rep::Origin::Holds }, PassLoc::Value(holder))),
+                    Some((l, why)) => r.labels.push((
+                        rep::Role::Origin {
+                            value: holder,
+                            origin: why.clone(),
+                        },
+                        *l,
+                    )),
+                    None => r.labels.push((
+                        rep::Role::Origin {
+                            value: holder,
+                            origin: rep::Origin::Holds,
+                        },
+                        PassLoc::Value(holder),
+                    )),
                 }
                 let after = later.iter().find_map(|&o| {
-                    module.op(o).operands.iter().position(|u| u.value == holder).map(|index| PassLoc::Operand { op: o, index })
+                    module
+                        .op(o)
+                        .operands
+                        .iter()
+                        .position(|u| u.value == holder)
+                        .map(|index| PassLoc::Operand { op: o, index })
                 });
                 if let Some(l) = after {
                     r.labels.push((rep::Role::StillUsed { value: holder }, l));

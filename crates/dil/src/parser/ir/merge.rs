@@ -52,7 +52,13 @@ impl Marks {
             let seg = Arena::<u8>::SEGMENT_SLOTS as u32;
             n.div_ceil(seg) * seg
         };
-        Marks { ops: up(self.ops), regions: up(self.regions), blocks: up(self.blocks), values: up(self.values), ..self }
+        Marks {
+            ops: up(self.ops),
+            regions: up(self.regions),
+            blocks: up(self.blocks),
+            values: up(self.values),
+            ..self
+        }
     }
 }
 

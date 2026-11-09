@@ -126,9 +126,15 @@ static ALLOCA: OpSpec = OpSpec {
 static ATOMIC_RMW: OpSpec = OpSpec {
     name: "ptr.atomic_rmw",
     operands: &[one("value", Constraint::Sized, TypeRule::Free), ADDRESS],
-    results: &[ResultSpec { name: "out", ty: TypeRule::Same("value"), constraint: Constraint::Any }],
+    results: &[ResultSpec {
+        name: "out",
+        ty: TypeRule::Same("value"),
+        constraint: Constraint::Any,
+    }],
     format: "$value, $ptr attr-dict : type($value)",
-    flags: OpFlags::MAY_LOAD.union(OpFlags::MAY_STORE).union(OpFlags::MAY_TRAP),
+    flags: OpFlags::MAY_LOAD
+        .union(OpFlags::MAY_STORE)
+        .union(OpFlags::MAY_TRAP),
     hidden: &[],
     type_attrs: &[],
 };
@@ -137,13 +143,27 @@ static ATOMIC_RMW: OpSpec = OpSpec {
 /// `%new`. What was there comes back either way, and `%ok` says whether the swap happened.
 static ATOMIC_CAS: OpSpec = OpSpec {
     name: "ptr.atomic_cas",
-    operands: &[ADDRESS, one("expected", Constraint::Sized, TypeRule::Free), one("new", Constraint::Sized, TypeRule::Same("expected"))],
+    operands: &[
+        ADDRESS,
+        one("expected", Constraint::Sized, TypeRule::Free),
+        one("new", Constraint::Sized, TypeRule::Same("expected")),
+    ],
     results: &[
-        ResultSpec { name: "old", ty: TypeRule::Same("expected"), constraint: Constraint::Any },
-        ResultSpec { name: "ok", ty: TypeRule::I1, constraint: Constraint::Any },
+        ResultSpec {
+            name: "old",
+            ty: TypeRule::Same("expected"),
+            constraint: Constraint::Any,
+        },
+        ResultSpec {
+            name: "ok",
+            ty: TypeRule::I1,
+            constraint: Constraint::Any,
+        },
     ],
     format: "$ptr, $expected, $new attr-dict : type($expected)",
-    flags: OpFlags::MAY_LOAD.union(OpFlags::MAY_STORE).union(OpFlags::MAY_TRAP),
+    flags: OpFlags::MAY_LOAD
+        .union(OpFlags::MAY_STORE)
+        .union(OpFlags::MAY_TRAP),
     hidden: &[],
     type_attrs: &[],
 };

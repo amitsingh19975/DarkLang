@@ -44,15 +44,30 @@ pub fn run(module: &Module, ctx: &Context) -> Vec<Vec<f64>> {
         .find(|(id, op)| op.name == func && !module.op(*id).regions.is_empty())
         .map(|(id, _)| id)
         .expect("a function with a body");
-    let mut it = Interp { module, ctx, store: ctx.extension::<AffineStore>(), env: AHashMap::new(), memory: AHashMap::new() };
-    let entry = *module.region(module.op(f).regions[0]).blocks.first().expect("an entry block");
+    let mut it = Interp {
+        module,
+        ctx,
+        store: ctx.extension::<AffineStore>(),
+        env: AHashMap::new(),
+        memory: AHashMap::new(),
+    };
+    let entry = *module
+        .region(module.op(f).regions[0])
+        .blocks
+        .first()
+        .expect("an entry block");
     let mut order = Vec::new();
     for (i, &arg) in module.block(entry).args.iter().enumerate() {
         match ctx.get_type(module.value(arg).ty.base()) {
             Some(Type::Memref { dims, .. }) => {
-                let shape: Vec<i64> = dims.iter().map(|d| d.value().expect("a static shape") as i64).collect();
+                let shape: Vec<i64> = dims
+                    .iter()
+                    .map(|d| d.value().expect("a static shape") as i64)
+                    .collect();
                 let len: i64 = shape.iter().product();
-                let data = (0..len).map(|k| ((k as u64 * 2654435761 + 97 * i as u64) % 1000) as f64 / 10.0).collect();
+                let data = (0..len)
+                    .map(|k| ((k as u64 * 2654435761 + 97 * i as u64) % 1000) as f64 / 10.0)
+                    .collect();
                 it.memory.insert(arg, (data, shape));
                 order.push(arg);
             }
@@ -65,7 +80,10 @@ pub fn run(module: &Module, ctx: &Context) -> Vec<Vec<f64>> {
         }
     }
     it.block(entry);
-    order.into_iter().map(|a| it.memory.remove(&a).expect("its memory").0).collect()
+    order
+        .into_iter()
+        .map(|a| it.memory.remove(&a).expect("its memory").0)
+        .collect()
 }
 
 impl Interp<'_> {
@@ -106,13 +124,24 @@ impl Interp<'_> {
 
     fn map_values(&self, op: OpId, skip: usize) -> Vec<i64> {
         let m = Matchers::new(self.module, self.ctx);
-        let Some(AttrValue::Dialect { payload, .. }) = m.attr(op, "map").cloned() else { panic!("no map") };
+        let Some(AttrValue::Dialect { payload, .. }) = m.attr(op, "map").cloned() else {
+            panic!("no map")
+        };
         let (_, id) = payload.to_u32s();
         let id = AffineMapId::new(id as i32);
         let map = self.store.map(id).clone();
-        let operands: Vec<i64> = self.module.op(op).operands.iter().skip(skip).map(|u| self.int(u.value)).collect();
+        let operands: Vec<i64> = self
+            .module
+            .op(op)
+            .operands
+            .iter()
+            .skip(skip)
+            .map(|u| self.int(u.value))
+            .collect();
         let (dims, symbols) = operands.split_at(map.dims as usize);
-        self.store.eval_map(id, dims, symbols).expect("a map that evaluates")
+        self.store
+            .eval_map(id, dims, symbols)
+            .expect("a map that evaluates")
     }
 
     fn element(&self, memref: ValueId, indices: &[i64]) -> usize {
@@ -120,7 +149,10 @@ impl Interp<'_> {
         assert_eq!(shape.len(), indices.len(), "a subscript for each dimension");
         let mut at = 0i64;
         for (i, (&idx, &extent)) in indices.iter().zip(shape).enumerate() {
-            assert!((0..extent).contains(&idx), "subscript {i} is {idx}, outside 0..{extent}");
+            assert!(
+                (0..extent).contains(&idx),
+                "subscript {i} is {idx}, outside 0..{extent}"
+            );
             at = at * extent + idx;
         }
         at as usize
@@ -137,12 +169,18 @@ impl Interp<'_> {
                 let mut from = operands.iter();
                 let mut bound = |key: &str, it: &Self| -> i64 {
                     match m.attr(op, key) {
-                        Some(_) => m.int_attr(op, key).and_then(|n| n.to_i64()).expect("a constant bound"),
+                        Some(_) => m
+                            .int_attr(op, key)
+                            .and_then(|n| n.to_i64())
+                            .expect("a constant bound"),
                         None => it.int(*from.next().expect("a bound operand")),
                     }
                 };
                 let (lower, upper) = (bound("lower_bound", self), bound("upper_bound", self));
-                let step = m.int_attr(op, "step").and_then(|n| n.to_i64()).expect("a step");
+                let step = m
+                    .int_attr(op, "step")
+                    .and_then(|n| n.to_i64())
+                    .expect("a step");
                 let region = module.op(op).regions[0];
                 let body = *module.region(region).blocks.first().expect("a body");
                 let iv = module.block(body).args[0];
@@ -160,16 +198,25 @@ impl Interp<'_> {
             }
             "affine.min" => {
                 let v = self.map_values(op, 0);
-                self.env.insert(result.expect("a result"), Val::I(*v.iter().min().expect("a result")));
+                self.env.insert(
+                    result.expect("a result"),
+                    Val::I(*v.iter().min().expect("a result")),
+                );
             }
             "affine.max" => {
                 let v = self.map_values(op, 0);
-                self.env.insert(result.expect("a result"), Val::I(*v.iter().max().expect("a result")));
+                self.env.insert(
+                    result.expect("a result"),
+                    Val::I(*v.iter().max().expect("a result")),
+                );
             }
             "affine.load" => {
                 let indices = self.map_values(op, 1);
                 let at = self.element(operands[0], &indices);
-                self.env.insert(result.expect("a result"), Val::F(self.memory[&operands[0]].0[at]));
+                self.env.insert(
+                    result.expect("a result"),
+                    Val::F(self.memory[&operands[0]].0[at]),
+                );
             }
             "affine.store" => {
                 let indices = self.map_values(op, 2);

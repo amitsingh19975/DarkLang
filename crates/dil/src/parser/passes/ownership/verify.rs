@@ -33,7 +33,11 @@ impl Pass for OwnershipVerifyPass {
     }
 
     fn effect(&self) -> Effect {
-        if self.drops { Effect::Mutates } else { Effect::ReadOnly }
+        if self.drops {
+            Effect::Mutates
+        } else {
+            Effect::ReadOnly
+        }
     }
 
     fn fork(&self) -> Option<Box<dyn Pass>> {
@@ -54,7 +58,8 @@ impl Pass for OwnershipVerifyPass {
             op.name == alloc
                 || op.name == alloca
                 || op.name == global
-                || (op.name == func && (m.attr(id, "arg_attrs").is_some() || m.attr(id, "res_attrs").is_some()))
+                || (op.name == func
+                    && (m.attr(id, "arg_attrs").is_some() || m.attr(id, "res_attrs").is_some()))
         });
         if !used {
             return Ok(());
@@ -64,22 +69,48 @@ impl Pass for OwnershipVerifyPass {
         let (module, ctx) = (cx.module(), cx.ctx());
         let m = Matchers::new(module, ctx);
         let ops = ops_under(module, target);
-        let functions: Vec<OpId> = ops.iter().copied().filter(|&o| module.op(o).name == func).collect();
+        let functions: Vec<OpId> = ops
+            .iter()
+            .copied()
+            .filter(|&o| module.op(o).name == func)
+            .collect();
 
         let mut found: Vec<rep::Report> = Vec::new();
         let mut sigs = AHashMap::new();
         for &f in &functions {
-            let Some(AttrValue::Type(ty, _)) = m.attr(f, "function_type") else { continue };
-            let Some(Type::Func(sig)) = ctx.get_type(ty.base()) else { continue };
+            let Some(AttrValue::Type(ty, _)) = m.attr(f, "function_type") else {
+                continue;
+            };
+            let Some(Type::Func(sig)) = ctx.get_type(ty.base()) else {
+                continue;
+            };
             let mut bad = Vec::new();
-            let params = declared(module, ctx, m.attr(f, "arg_attrs"), sig.inputs.len(), &mut bad);
-            let results = declared(module, ctx, m.attr(f, "res_attrs"), sig.outputs.len(), &mut bad);
-            for (d, ty) in params.iter().zip(&sig.inputs).chain(results.iter().zip(&sig.outputs)) {
+            let params = declared(
+                module,
+                ctx,
+                m.attr(f, "arg_attrs"),
+                sig.inputs.len(),
+                &mut bad,
+            );
+            let results = declared(
+                module,
+                ctx,
+                m.attr(f, "res_attrs"),
+                sig.outputs.len(),
+                &mut bad,
+            );
+            for (d, ty) in params
+                .iter()
+                .zip(&sig.inputs)
+                .chain(results.iter().zip(&sig.outputs))
+            {
                 // a type parameter may be a buffer: that is known when there is an instance
                 let open = mentions_generic(ctx, *ty, 0);
                 let fits = match d.whole {
                     Some(Mode::Out) => ownable(module, ctx, ty.base()) || open,
-                    Some(_) => ownable(module, ctx, ty.base()) || holds(module, ctx, ty.base()) || open,
+                    Some(_) => {
+                        ownable(module, ctx, ty.base()) || holds(module, ctx, ty.base()) || open
+                    }
                     None => true,
                 };
                 if !fits {
@@ -107,13 +138,20 @@ impl Pass for OwnershipVerifyPass {
                 }
             }
             for d in params.iter().chain(&results) {
-                let named = d.holds.iter().chain(d.holds_paths.iter().flat_map(|(_, n)| n.iter()));
+                let named = d
+                    .holds
+                    .iter()
+                    .chain(d.holds_paths.iter().flat_map(|(_, n)| n.iter()));
                 for h in named.filter(|h| !regions.contains(&h.as_str())) {
                     bad.push(rep::BadMode::UnknownRegion(h.clone()));
                 }
             }
             // a field that holds regions is a field of the struct
-            for (d, ty) in params.iter().zip(&sig.inputs).chain(results.iter().zip(&sig.outputs)) {
+            for (d, ty) in params
+                .iter()
+                .zip(&sig.inputs)
+                .chain(results.iter().zip(&sig.outputs))
+            {
                 if d.holds_paths.is_empty() {
                     continue;
                 }
@@ -126,14 +164,31 @@ impl Pass for OwnershipVerifyPass {
                 }
             }
             for why in bad {
-                found.push(rep::Report { kind: rep::Kind::BadMode(why), primary: PassLoc::Op(f), labels: Vec::new() });
+                found.push(rep::Report {
+                    kind: rep::Kind::BadMode(why),
+                    primary: PassLoc::Op(f),
+                    labels: Vec::new(),
+                });
             }
-            let regional = params.iter().chain(&results).any(|d| d.region.is_some() || !d.holds.is_empty() || !d.holds_paths.is_empty());
-            if regional || params.iter().chain(&results).any(|d| d.whole.is_some() || !d.paths.is_empty()) {
+            let regional = params
+                .iter()
+                .chain(&results)
+                .any(|d| d.region.is_some() || !d.holds.is_empty() || !d.holds_paths.is_empty());
+            if regional
+                || params
+                    .iter()
+                    .chain(&results)
+                    .any(|d| d.whole.is_some() || !d.paths.is_empty())
+            {
                 let mut result_from = froms(module, ctx, m.attr(f, "res_attrs"), sig.outputs.len());
                 // a result that holds regions is a view of the arguments that are those regions
                 for (i, d) in results.iter().enumerate() {
-                    let named: Vec<String> = d.holds.iter().cloned().chain(d.holds_paths.iter().flat_map(|(_, n)| n.iter().cloned())).collect();
+                    let named: Vec<String> = d
+                        .holds
+                        .iter()
+                        .cloned()
+                        .chain(d.holds_paths.iter().flat_map(|(_, n)| n.iter().cloned()))
+                        .collect();
                     if named.is_empty() {
                         continue;
                     }
@@ -180,26 +235,73 @@ impl Pass for OwnershipVerifyPass {
                 Some(AttrValue::Str(s, _)) if module.get_string(*s) == "manual" => Some(true),
                 _ => None,
             };
-            let Some(AttrValue::Type(ty, _)) = m.attr(f, "function_type") else { continue };
-            let Some(Type::Func(sig)) = ctx.get_type(ty.base()) else { continue };
+            let Some(AttrValue::Type(ty, _)) = m.attr(f, "function_type") else {
+                continue;
+            };
+            let Some(Type::Func(sig)) = ctx.get_type(ty.base()) else {
+                continue;
+            };
             let mut ignored = Vec::new();
-            let params = declared(module, ctx, m.attr(f, "arg_attrs"), sig.inputs.len(), &mut ignored);
-            if is_manual.is_none() || sig.inputs.len() != 1 || !sig.outputs.is_empty() || params.first().and_then(|d| d.whole) != Some(Mode::Own) {
-                found.push(rep::Report { kind: rep::Kind::BadMode(rep::BadMode::BadDrop), primary: PassLoc::Op(f), labels: Vec::new() });
+            let params = declared(
+                module,
+                ctx,
+                m.attr(f, "arg_attrs"),
+                sig.inputs.len(),
+                &mut ignored,
+            );
+            if is_manual.is_none()
+                || sig.inputs.len() != 1
+                || !sig.outputs.is_empty()
+                || params.first().and_then(|d| d.whole) != Some(Mode::Own)
+            {
+                found.push(rep::Report {
+                    kind: rep::Kind::BadMode(rep::BadMode::BadDrop),
+                    primary: PassLoc::Op(f),
+                    labels: Vec::new(),
+                });
             } else if is_manual == Some(true) {
                 manual.insert(sig.inputs[0].base());
             } else if drop_fns.insert(sig.inputs[0].base(), f).is_some() {
-                found.push(rep::Report { kind: rep::Kind::BadMode(rep::BadMode::DuplicateDrop), primary: PassLoc::Op(f), labels: Vec::new() });
+                found.push(rep::Report {
+                    kind: rep::Kind::BadMode(rep::BadMode::DuplicateDrop),
+                    primary: PassLoc::Op(f),
+                    labels: Vec::new(),
+                });
             }
         }
-        let drops = self.drops.then(|| DropPlan::new(drop_fns.clone(), manual.clone()));
-        let checks = Checks { module, ctx, sigs, symbols, leaks: self.leaks, explain: self.explain.then(std::cell::RefCell::default), drops };
+        let drops = self
+            .drops
+            .then(|| DropPlan::new(drop_fns.clone(), manual.clone()));
+        let checks = Checks {
+            module,
+            ctx,
+            sigs,
+            symbols,
+            leaks: self.leaks,
+            explain: self.explain.then(std::cell::RefCell::default),
+            drops,
+        };
         // every function's modes are known to a call; the bodies checked are all of them, or the instances
-        let wanted: AHashSet<OpId> = if self.instances { module.instances.iter().copied().collect() } else { AHashSet::new() };
-        for &f in functions.iter().filter(|f| !self.instances || wanted.contains(f)) {
+        let wanted: AHashSet<OpId> = if self.instances {
+            module.instances.iter().copied().collect()
+        } else {
+            AHashSet::new()
+        };
+        for &f in functions
+            .iter()
+            .filter(|f| !self.instances || wanted.contains(f))
+        {
             checks.function(f, &mut found);
         }
-        let sites = if self.drops { checks.drops.as_ref().map(|p| p.sites.take()).unwrap_or_default() } else { Vec::new() };
+        let sites = if self.drops {
+            checks
+                .drops
+                .as_ref()
+                .map(|p| p.sites.take())
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         if !sites.is_empty() {
             drop(checks);
             let ctx = cx.ctx_shared();
@@ -209,7 +311,12 @@ impl Pass for OwnershipVerifyPass {
             cx.stat("dropped", count as u64);
             // what was found before the drops went in is stale: look again
             if self.fused {
-                return OwnershipVerifyPass { drops: false, fused: false, ..*self }.run(cx, target);
+                return OwnershipVerifyPass {
+                    drops: false,
+                    fused: false,
+                    ..*self
+                }
+                .run(cx, target);
             }
             return Ok(());
         }

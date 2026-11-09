@@ -5,8 +5,10 @@ use std::io::{self, Write};
 use crossterm::{
     cursor::{Hide, MoveTo},
     queue,
+    style::{
+        Attribute, Color, Print, ResetColor, SetAttribute, SetBackgroundColor, SetForegroundColor,
+    },
     terminal::{BeginSynchronizedUpdate, Clear, ClearType},
-    style::{Attribute, Color, Print, ResetColor, SetAttribute, SetBackgroundColor, SetForegroundColor},
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -17,19 +19,71 @@ pub struct Style {
 }
 
 impl Style {
-    pub const PLAIN: Style = Style { fg: Color::Reset, bg: Color::Reset, bold: false };
-    pub const DIM: Style = Style { fg: Color::DarkGrey, bg: Color::Reset, bold: false };
-    pub const CURRENT: Style = Style { fg: Color::Black, bg: Color::Yellow, bold: true };
-    pub const CURSOR: Style = Style { fg: Color::Reset, bg: Color::DarkBlue, bold: false };
-    pub const BREAK: Style = Style { fg: Color::Red, bg: Color::Reset, bold: true };
-    pub const HINT: Style = Style { fg: Color::Green, bg: Color::Reset, bold: false };
-    pub const GOOD: Style = Style { fg: Color::Green, bg: Color::Reset, bold: false };
-    pub const CHANGED: Style = Style { fg: Color::Yellow, bg: Color::Reset, bold: true };
-    pub const ERROR: Style = Style { fg: Color::Red, bg: Color::Reset, bold: false };
-    pub const INPUT: Style = Style { fg: Color::Cyan, bg: Color::Reset, bold: false };
-    pub const TAB: Style = Style { fg: Color::Black, bg: Color::Grey, bold: true };
-    pub const BAR: Style = Style { fg: Color::White, bg: Color::DarkGrey, bold: false };
-    pub const BLOCK: Style = Style { fg: Color::Magenta, bg: Color::Reset, bold: true };
+    pub const PLAIN: Style = Style {
+        fg: Color::Reset,
+        bg: Color::Reset,
+        bold: false,
+    };
+    pub const DIM: Style = Style {
+        fg: Color::DarkGrey,
+        bg: Color::Reset,
+        bold: false,
+    };
+    pub const CURRENT: Style = Style {
+        fg: Color::Black,
+        bg: Color::Yellow,
+        bold: true,
+    };
+    pub const CURSOR: Style = Style {
+        fg: Color::Reset,
+        bg: Color::DarkBlue,
+        bold: false,
+    };
+    pub const BREAK: Style = Style {
+        fg: Color::Red,
+        bg: Color::Reset,
+        bold: true,
+    };
+    pub const HINT: Style = Style {
+        fg: Color::Green,
+        bg: Color::Reset,
+        bold: false,
+    };
+    pub const GOOD: Style = Style {
+        fg: Color::Green,
+        bg: Color::Reset,
+        bold: false,
+    };
+    pub const CHANGED: Style = Style {
+        fg: Color::Yellow,
+        bg: Color::Reset,
+        bold: true,
+    };
+    pub const ERROR: Style = Style {
+        fg: Color::Red,
+        bg: Color::Reset,
+        bold: false,
+    };
+    pub const INPUT: Style = Style {
+        fg: Color::Cyan,
+        bg: Color::Reset,
+        bold: false,
+    };
+    pub const TAB: Style = Style {
+        fg: Color::Black,
+        bg: Color::Grey,
+        bold: true,
+    };
+    pub const BAR: Style = Style {
+        fg: Color::White,
+        bg: Color::DarkGrey,
+        bold: false,
+    };
+    pub const BLOCK: Style = Style {
+        fg: Color::Magenta,
+        bg: Color::Reset,
+        bold: true,
+    };
 }
 
 pub struct Screen {
@@ -40,7 +94,11 @@ pub struct Screen {
 
 impl Screen {
     pub fn new(width: usize, height: usize) -> Screen {
-        Screen { width, height, cells: vec![(' ', Style::PLAIN); width * height] }
+        Screen {
+            width,
+            height,
+            cells: vec![(' ', Style::PLAIN); width * height],
+        }
     }
 
     /// Writes `text` at (x, y), cut at `limit` columns (and at the screen's edge).
@@ -74,7 +132,12 @@ impl Screen {
         let full = front.len() != self.cells.len();
         queue!(out, BeginSynchronizedUpdate, Hide)?;
         if full {
-            queue!(out, ResetColor, SetAttribute(Attribute::Reset), Clear(ClearType::All))?;
+            queue!(
+                out,
+                ResetColor,
+                SetAttribute(Attribute::Reset),
+                Clear(ClearType::All)
+            )?;
             *front = vec![('\0', Style::PLAIN); self.cells.len()];
         }
         let mut style: Option<Style> = None;
@@ -92,7 +155,13 @@ impl Screen {
                     queue!(out, MoveTo(x as u16, y as u16))?;
                 }
                 if style != Some(st) {
-                    queue!(out, ResetColor, SetAttribute(Attribute::Reset), SetForegroundColor(st.fg), SetBackgroundColor(st.bg))?;
+                    queue!(
+                        out,
+                        ResetColor,
+                        SetAttribute(Attribute::Reset),
+                        SetForegroundColor(st.fg),
+                        SetBackgroundColor(st.bg)
+                    )?;
                     if st.bold {
                         queue!(out, SetAttribute(Attribute::Bold))?;
                     }
@@ -133,11 +202,31 @@ impl Screen {
             self.put(r.x, r.y + y, 1, "│", style);
             self.put(r.x + r.w - 1, r.y + y, 1, "│", style);
         }
-        self.put(r.x, r.y + r.h - 1, r.w, &format!("└{}┘", "─".repeat(r.w - 2)), style);
+        self.put(
+            r.x,
+            r.y + r.h - 1,
+            r.w,
+            &format!("└{}┘", "─".repeat(r.w - 2)),
+            style,
+        );
         if !title.is_empty() {
-            self.put(r.x + 2, r.y, r.w.saturating_sub(4), &format!(" {title} "), Style { bold: true, ..Style::PLAIN });
+            self.put(
+                r.x + 2,
+                r.y,
+                r.w.saturating_sub(4),
+                &format!(" {title} "),
+                Style {
+                    bold: true,
+                    ..Style::PLAIN
+                },
+            );
         }
-        Rect { x: r.x + 1, y: r.y + 1, w: r.w - 2, h: r.h - 2 }
+        Rect {
+            x: r.x + 1,
+            y: r.y + 1,
+            w: r.w - 2,
+            h: r.h - 2,
+        }
     }
 
     /// Tabs on the top border of `r`, starting after the left corner; returns each tab's rectangle.
@@ -150,7 +239,17 @@ impl Screen {
             if x + w + 1 >= r.x + r.w {
                 break;
             }
-            self.put(x, r.y, w, &text, if i == selected { Style::TAB } else { Style::DIM });
+            self.put(
+                x,
+                r.y,
+                w,
+                &text,
+                if i == selected {
+                    Style::TAB
+                } else {
+                    Style::DIM
+                },
+            );
             rects.push(Rect { x, y: r.y, w, h: 1 });
             x += w + 1;
         }

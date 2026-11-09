@@ -383,11 +383,13 @@ pub fn unify(ctx: &Context, pattern: TypeId, actual: TypeId, bindings: &mut Bind
             Type::Aggregate {
                 kind: pk,
                 fields: pf,
-.. },
+                ..
+            },
             Type::Aggregate {
                 kind: ak,
                 fields: af,
-.. },
+                ..
+            },
         ) => {
             pk == ak
                 && pf.len() == af.len()
@@ -673,7 +675,10 @@ mod tests {
             fields: items
                 .iter()
                 .enumerate()
-                .map(|(i, t)| Field { name: store.string_literals().intern(&i.to_string()), ty: *t })
+                .map(|(i, t)| Field {
+                    name: store.string_literals().intern(&i.to_string()),
+                    ty: *t,
+                })
                 .collect(),
             repr: Repr::C,
         })

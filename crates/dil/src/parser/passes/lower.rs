@@ -28,7 +28,9 @@ pub struct LowerPass {
 impl LowerPass {
     /// Everything but `memref`: the structured control flow and the maps, down to blocks.
     pub fn control() -> Self {
-        LowerPass { skip: &["memref", "ptr"] }
+        LowerPass {
+            skip: &["memref", "ptr"],
+        }
     }
 }
 
@@ -51,7 +53,12 @@ fn lowerable(module: &Module, ctx: &Context, root: OpId) -> Vec<ArcDialect> {
                     .resolve_dialect(ctx, op.dialect)
                     .filter(|d| !d.lowers_to().is_empty());
                 let backend = dialect.as_ref().map_or(&[][..], |d| d.backend_ops());
-                known.push(Known { id: op.dialect, dialect, backend, found: false });
+                known.push(Known {
+                    id: op.dialect,
+                    dialect,
+                    backend,
+                    found: false,
+                });
                 known.len() - 1
             }
         };
@@ -78,7 +85,11 @@ fn lowerable(module: &Module, ctx: &Context, root: OpId) -> Vec<ArcDialect> {
 
 impl Pass for LowerPass {
     fn name(&self) -> &'static str {
-        if self.skip.is_empty() { "lower" } else { "lower-control" }
+        if self.skip.is_empty() {
+            "lower"
+        } else {
+            "lower-control"
+        }
     }
 
     fn effect(&self) -> Effect {
@@ -116,10 +127,10 @@ impl Pass for LowerPass {
         // what is left cannot be lowered (or never ends): say which ops
         for dialect in &dialects {
             let to = dialect.lowers_to()[0];
-            let leftover = dialect
-                .backend_ops()
-                .iter()
-                .fold(ConversionTarget::new(to).illegal_dialect(dialect.name()), |t, op| t.legal_op(op));
+            let leftover = dialect.backend_ops().iter().fold(
+                ConversionTarget::new(to).illegal_dialect(dialect.name()),
+                |t, op| t.legal_op(op),
+            );
             report_illegal(cx, target, &leftover);
         }
         Err(PassFailure)
@@ -129,7 +140,9 @@ impl Pass for LowerPass {
 /// What a backend that runs lowered code takes: the dialects whose ops are final. Everything else is a step on the way
 /// (`tensor` is bufferized, `scf` and `affine` are blocks, `memref` is pointers, `target` and `type` are chosen), so an
 /// op of one of them that is still there means a lowering is missing.
-const FINAL: &[&str] = &["arith", "cf", "func", "ptr", "ub", "math", "vector", "builtin"];
+const FINAL: &[&str] = &[
+    "arith", "cf", "func", "ptr", "ub", "math", "vector", "builtin",
+];
 // (and `struct.*` and `layout.*`: a backend takes structs by value, or runs `flatten-aggregates` first. A union has no
 // backend form, so `union.*` is not final.)
 
@@ -151,31 +164,52 @@ impl Pass for VerifyLoweredPass {
         let module = cx.module();
         let (generics, func_name) = (module.keys.generics, module.intern_string("func.func"));
         // the functions that are code: a generic one is a template, and stays as it is
-        let functions: Vec<OpId> = crate::parser::ir::walk::collect(module, target, false, |op, out| {
-            let generic = matches!(
-                ctx.get_attr(module.op(op).attrs),
-                Some(crate::parser::ir::attr::AttrValue::Dict(items, _)) if items.iter().any(|(k, _)| *k == generics)
-            );
-            if module.op(op).name == func_name && !generic {
-                out.push(op);
-            }
-        });
+        let functions: Vec<OpId> = crate::parser::ir::walk::collect(
+            module,
+            target,
+            false,
+            |op, out| {
+                let generic = matches!(
+                    ctx.get_attr(module.op(op).attrs),
+                    Some(crate::parser::ir::attr::AttrValue::Dict(items, _)) if items.iter().any(|(k, _)| *k == generics)
+                );
+                if module.op(op).name == func_name && !generic {
+                    out.push(op);
+                }
+            },
+        );
         let mut left = 0;
         for f in functions {
             for op in ops_under(module, f) {
                 let name = module.get_string(module.op(op).name);
                 let dialect = name.split('.').next().unwrap_or(name);
-                if FINAL.contains(&dialect) || matches!(name, "memref.descriptor" | "memref.from_descriptor" | "llvm.inline_asm" | "llvm.unreachable" | "llvm.intr.assume") || name.starts_with("struct.") || name.starts_with("layout.") {
+                if FINAL.contains(&dialect)
+                    || matches!(
+                        name,
+                        "memref.descriptor"
+                            | "memref.from_descriptor"
+                            | "llvm.inline_asm"
+                            | "llvm.unreachable"
+                            | "llvm.intr.assume"
+                    )
+                    || name.starts_with("struct.")
+                    || name.starts_with("layout.")
+                {
                     continue;
                 }
-                cx.diagnostics().error_at(op, dark_lang_diagnostics::errors::diganostic_error::NoLowering::diag(name, "what a backend takes"));
+                cx.diagnostics().error_at(
+                    op,
+                    dark_lang_diagnostics::errors::diganostic_error::NoLowering::diag(
+                        name,
+                        "what a backend takes",
+                    ),
+                );
                 left += 1;
             }
         }
         if left == 0 { Ok(()) } else { Err(PassFailure) }
     }
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -256,8 +290,18 @@ mod tests {
         );
         assert!(ok, "{report}\n{text}");
         assert!(!text.contains("memref."), "{text}");
-        assert!(text.contains("ptr.global @table {constant, bytes = 8} = dense<[1.0, 2.0]> : tensor<2xf32>"), "{text}");
-        assert!(text.contains("ptr.global_address @table") && text.contains("ptr.atomic_rmw %v") && text.contains("{kind = \"addf\"}"), "{text}");
+        assert!(
+            text.contains(
+                "ptr.global @table {constant, bytes = 8} = dense<[1.0, 2.0]> : tensor<2xf32>"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains("ptr.global_address @table")
+                && text.contains("ptr.atomic_rmw %v")
+                && text.contains("{kind = \"addf\"}"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -283,8 +327,16 @@ mod tests {
         );
         assert!(ok, "{report}\n{text}");
         // the strides 4 and 1 are each made once, though three accesses need them
-        assert_eq!(text.matches("arith.constant 4 : index").count(), 1, "{text}");
-        assert_eq!(text.matches("arith.constant 1 : index").count(), 1, "{text}");
+        assert_eq!(
+            text.matches("arith.constant 4 : index").count(),
+            1,
+            "{text}"
+        );
+        assert_eq!(
+            text.matches("arith.constant 1 : index").count(),
+            1,
+            "{text}"
+        );
     }
 
     #[test]
@@ -297,7 +349,12 @@ mod tests {
             "lower, convert-memref-types, verify-structure, verify-types",
         );
         assert!(ok, "{report}\n{text}");
-        assert!(!text.contains("memref.") && text.contains("ptr.atomic_cas") && text.contains("cf.cond_br"), "{text}");
+        assert!(
+            !text.contains("memref.")
+                && text.contains("ptr.atomic_cas")
+                && text.contains("cf.cond_br"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -315,7 +372,13 @@ mod tests {
         );
         assert!(ok, "{report}\n{text}");
         assert!(!text.contains("affine."), "{text}");
-        assert!(text.contains("ptr.load") && text.contains("ptr.store") && text.contains("arith.minsi") && text.contains("arith.maxsi"), "{text}");
+        assert!(
+            text.contains("ptr.load")
+                && text.contains("ptr.store")
+                && text.contains("arith.minsi")
+                && text.contains("arith.maxsi"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -329,7 +392,13 @@ mod tests {
         );
         assert!(ok, "{report}\n{text}");
         assert!(!text.contains("affine."), "{text}");
-        assert!(text.contains("cf.cond_br") && text.contains("arith.andi") && text.contains("sge") && text.contains("eq"), "{text}");
+        assert!(
+            text.contains("cf.cond_br")
+                && text.contains("arith.andi")
+                && text.contains("sge")
+                && text.contains("eq"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -342,7 +411,10 @@ mod tests {
             "lower, verify-structure, verify-types",
         );
         assert!(ok, "{report}\n{text}");
-        assert!(!text.contains("affine.") && text.contains("cf.cond_br"), "{text}");
+        assert!(
+            !text.contains("affine.") && text.contains("cf.cond_br"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -350,7 +422,11 @@ mod tests {
         let c = crate::testing::convert::run(
             "func.func @f(%m: memref<4x4xf32>, %i: index) -> f32 {\n %x = affine.load %m, #affine.map<(d0) -> (d0)>(%i) : memref<4x4xf32>\n func.return %x : f32\n}",
         );
-        assert!(c.has_error && c.diagnostics.contains("map results"), "{}", c.diagnostics);
+        assert!(
+            c.has_error && c.diagnostics.contains("map results"),
+            "{}",
+            c.diagnostics
+        );
     }
 
     #[test]
@@ -372,18 +448,31 @@ mod tests {
         );
         assert!(ok, "{report}\n{text}");
         assert!(!text.contains("affine."), "{text}");
-        assert!(text.contains("vector.load") && text.contains("vector.store") && text.contains("func.call @memcpy") && text.contains("arith.floordivsi"), "{text}");
+        assert!(
+            text.contains("vector.load")
+                && text.contains("vector.store")
+                && text.contains("func.call @memcpy")
+                && text.contains("arith.floordivsi"),
+            "{text}"
+        );
     }
 
     #[test]
     fn linearizing_then_delinearizing_gives_the_strides_of_the_basis() {
         let (text, report, ok) = lowered(
-            &format!("{PRELUDE}func.func @f(%i: index, %j: index) -> index {{\n %k = affine.linearize_index [%i, %j] by (3, 4)\n func.return %k : index\n}}"),
+            &format!(
+                "{PRELUDE}func.func @f(%i: index, %j: index) -> index {{\n %k = affine.linearize_index [%i, %j] by (3, 4)\n func.return %k : index\n}}"
+            ),
             "lower, verify-structure, verify-types",
         );
         assert!(ok, "{report}\n{text}");
         // i * 4 + j
-        assert!(text.contains("arith.constant 4") && text.contains("arith.muli") && text.contains("arith.addi"), "{text}");
+        assert!(
+            text.contains("arith.constant 4")
+                && text.contains("arith.muli")
+                && text.contains("arith.addi"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -397,15 +486,25 @@ mod tests {
             "lower, verify-structure, verify-types",
         );
         assert!(ok, "{report}\n{text}");
-        assert!(!text.contains("affine.") && !text.contains("scf."), "{text}");
+        assert!(
+            !text.contains("affine.") && !text.contains("scf."),
+            "{text}"
+        );
         // the starts: 0.0 for the sum, the smallest i32 for the maximum
-        assert!(text.contains("arith.addf") && text.contains("arith.maxsi") && text.contains("-2147483648"), "{text}");
+        assert!(
+            text.contains("arith.addf")
+                && text.contains("arith.maxsi")
+                && text.contains("-2147483648"),
+            "{text}"
+        );
     }
 
     #[test]
     fn an_access_may_say_how_its_address_is_aligned_and_it_goes_through_lowering() {
         let (text, report, ok) = lowered(
-            &format!("{PRELUDE}func.func @f(%m: memref<?xi8> {{borrow}}, %p: ptr, %i: index) -> i8 {{\n %a = ptr.load %p {{align = 1}} : i32\n %b = memref.load %m[%i] {{align = 1}} : memref<?xi8>\n ptr.store %a, %p {{align = 2}} : i32\n func.return %b : i8\n}}"),
+            &format!(
+                "{PRELUDE}func.func @f(%m: memref<?xi8> {{borrow}}, %p: ptr, %i: index) -> i8 {{\n %a = ptr.load %p {{align = 1}} : i32\n %b = memref.load %m[%i] {{align = 1}} : memref<?xi8>\n ptr.store %a, %p {{align = 2}} : i32\n func.return %b : i8\n}}"
+            ),
             "lower, verify-structure, verify-types",
         );
         assert!(ok, "{report}\n{text}");
@@ -415,8 +514,15 @@ mod tests {
 
     #[test]
     fn a_bad_alignment_is_reported() {
-        for body in ["%a = ptr.load %p {align = 3} : i32", "%a = ptr.load %p {align = 0} : i32", "%a = ptr.atomic_rmw %v, %p {kind = \"addi\", align = 2} : i32"] {
-            let (_, report, ok) = lowered(&format!("{PRELUDE}func.func @f(%p: ptr, %v: i32) {{\n {body}\n func.return\n}}"), "verify-structure, verify-types");
+        for body in [
+            "%a = ptr.load %p {align = 3} : i32",
+            "%a = ptr.load %p {align = 0} : i32",
+            "%a = ptr.atomic_rmw %v, %p {kind = \"addi\", align = 2} : i32",
+        ] {
+            let (_, report, ok) = lowered(
+                &format!("{PRELUDE}func.func @f(%p: ptr, %v: i32) {{\n {body}\n func.return\n}}"),
+                "verify-structure, verify-types",
+            );
             assert!(!ok && report.contains("E186"), "{body}: {report}");
         }
     }
@@ -432,8 +538,17 @@ mod tests {
             "lower, verify-structure, verify-types",
         );
         assert!(ok, "{report}\n{text}");
-        assert!(!text.contains("affine.") && !text.contains("scf."), "{text}");
-        assert!(text.contains("arith.maximumf") && text.contains("arith.minnumf") && text.contains("arith.divf") && text.contains("arith.subf"), "{text}");
+        assert!(
+            !text.contains("affine.") && !text.contains("scf."),
+            "{text}"
+        );
+        assert!(
+            text.contains("arith.maximumf")
+                && text.contains("arith.minnumf")
+                && text.contains("arith.divf")
+                && text.contains("arith.subf"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -448,34 +563,60 @@ mod tests {
         let c = crate::testing::convert::run(&src);
         assert!(!c.has_error, "{}", c.diagnostics);
         let mut printed = String::new();
-        crate::parser::ir::dumper::Writer::new(&mut printed).write_module(&c.ctx, &c.module).expect("prints");
-        assert!(printed.contains("affine.load %m, #affine.map<(d0, d1) -> (d0 + 1, d1 * 2)>(%i, %j)"), "{printed}");
-        assert!(printed.contains("affine.store %x, %m, #affine.map<(d0)[s0] -> (s0 + d0, 0)>(%i)[%n]"), "{printed}");
+        crate::parser::ir::dumper::Writer::new(&mut printed)
+            .write_module(&c.ctx, &c.module)
+            .expect("prints");
+        assert!(
+            printed.contains("affine.load %m, #affine.map<(d0, d1) -> (d0 + 1, d1 * 2)>(%i, %j)"),
+            "{printed}"
+        );
+        assert!(
+            printed.contains("affine.store %x, %m, #affine.map<(d0)[s0] -> (s0 + d0, 0)>(%i)[%n]"),
+            "{printed}"
+        );
         // and the printed text is read back as the same thing
         let again = crate::testing::convert::run(&printed);
         assert!(!again.has_error, "{}\n{printed}", again.diagnostics);
         let (text, report, ok) = lowered(&src, "lower, verify-structure, verify-types");
         assert!(ok, "{report}\n{text}");
-        assert!(!text.contains("affine.") && text.contains("arith.muli") && text.contains("vector.load"), "{text}");
+        assert!(
+            !text.contains("affine.")
+                && text.contains("arith.muli")
+                && text.contains("vector.load"),
+            "{text}"
+        );
     }
 
     #[test]
     fn a_subscript_that_is_not_affine_is_reported() {
-        let c = crate::testing::convert::run("func.func @f(%m: memref<?xf32>, %i: index, %j: index) -> f32 {\n %x = affine.load %m[%i * %j] : memref<?xf32>\n func.return %x : f32\n}");
+        let c = crate::testing::convert::run(
+            "func.func @f(%m: memref<?xf32>, %i: index, %j: index) -> f32 {\n %x = affine.load %m[%i * %j] : memref<?xf32>\n func.return %x : f32\n}",
+        );
         assert!(c.has_error, "{}", c.diagnostics);
         // a rank that does not fit the memref
-        let c = crate::testing::convert::run("func.func @f(%m: memref<?x?xf32>, %i: index) -> f32 {\n %x = affine.load %m[%i] : memref<?x?xf32>\n func.return %x : f32\n}");
-        assert!(c.has_error && c.diagnostics.contains("map results"), "{}", c.diagnostics);
+        let c = crate::testing::convert::run(
+            "func.func @f(%m: memref<?x?xf32>, %i: index) -> f32 {\n %x = affine.load %m[%i] : memref<?x?xf32>\n func.return %x : f32\n}",
+        );
+        assert!(
+            c.has_error && c.diagnostics.contains("map results"),
+            "{}",
+            c.diagnostics
+        );
     }
 
     #[test]
     fn an_assign_reduction_takes_what_the_iteration_gives() {
         let (text, report, ok) = lowered(
-            &format!("{PRELUDE}func.func @f(%n: index, %v: i32) -> i32 {{\n %r = affine.parallel (%i) = (0) to (%n) reduce (\"assign\") -> (i32) {{\n affine.yield %v : i32\n }}\n func.return %r : i32\n}}"),
+            &format!(
+                "{PRELUDE}func.func @f(%n: index, %v: i32) -> i32 {{\n %r = affine.parallel (%i) = (0) to (%n) reduce (\"assign\") -> (i32) {{\n affine.yield %v : i32\n }}\n func.return %r : i32\n}}"
+            ),
             "lower, verify-structure, verify-types",
         );
         assert!(ok, "{report}\n{text}");
-        assert!(!text.contains("affine.") && !text.contains("scf."), "{text}");
+        assert!(
+            !text.contains("affine.") && !text.contains("scf."),
+            "{text}"
+        );
     }
 
     #[test]
@@ -488,7 +629,10 @@ mod tests {
             "lower, convert-memref-types, verify-structure, verify-types",
         );
         assert!(ok, "{report}\n{text}");
-        assert!(!text.contains("memref.") && text.contains("func.call @memcpy"), "{text}");
+        assert!(
+            !text.contains("memref.") && text.contains("func.call @memcpy"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -530,7 +674,13 @@ mod tests {
         assert!(ok, "{report}\n{text}");
         assert!(!text.contains("memref."), "{text}");
         // the copy walks the elements; a contiguous copy would call memcpy
-        assert!(text.contains("arith.cmpi slt") && text.contains("ptr.load") && text.contains("ptr.store") && !text.contains("func.call @memcpy"), "{text}");
+        assert!(
+            text.contains("arith.cmpi slt")
+                && text.contains("ptr.load")
+                && text.contains("ptr.store")
+                && !text.contains("func.call @memcpy"),
+            "{text}"
+        );
         assert!(text.contains("func.call @realloc"), "{text}");
     }
 
@@ -545,7 +695,12 @@ mod tests {
         );
         assert!(ok, "{report}\n{text}");
         assert!(!text.contains("scf."), "{text}");
-        assert!(text.contains("cf.switch %i : index, [default:") && text.contains("2: ") && text.contains("5: "), "{text}");
+        assert!(
+            text.contains("cf.switch %i : index, [default:")
+                && text.contains("2: ")
+                && text.contains("5: "),
+            "{text}"
+        );
     }
 
     #[test]
@@ -562,7 +717,12 @@ mod tests {
         assert!(ok, "{report}\n{text}");
         assert!(!text.contains("scf."), "{text}");
         // the reduction is the accumulator and the new value added in the loop, not a call
-        assert!(text.contains("arith.addf") && text.contains("arith.remsi") && text.contains("arith.divsi"), "{text}");
+        assert!(
+            text.contains("arith.addf")
+                && text.contains("arith.remsi")
+                && text.contains("arith.divsi"),
+            "{text}"
+        );
         assert_eq!(text.matches("arith.cmpi slt").count(), 2, "{text}");
     }
 
@@ -722,15 +882,27 @@ mod tests {
         let (text, report, ok) = lowered(src, "lower, verify-structure, verify-types");
         assert!(ok, "{report}\n{text}");
         assert!(!text.contains("affine."), "{text}");
-        assert!(text.contains("arith.muli") && text.contains("arith.addi") && text.contains("arith.constant 2 : index"), "{text}");
+        assert!(
+            text.contains("arith.muli")
+                && text.contains("arith.addi")
+                && text.contains("arith.constant 2 : index"),
+            "{text}"
+        );
         // the division and remainder operators
-        for (map, op) in [("d0 floordiv 3", "arith.floordivsi"), ("d0 ceildiv 3", "arith.ceildivsi"), ("d0 mod 4", "arith.remsi")] {
+        for (map, op) in [
+            ("d0 floordiv 3", "arith.floordivsi"),
+            ("d0 ceildiv 3", "arith.ceildivsi"),
+            ("d0 mod 4", "arith.remsi"),
+        ] {
             let src = format!(
                 "func.func @f(%i: index) -> index {{\n %r = affine.apply #affine.map<(d0) -> ({map})>(%i)\n func.return %r : index\n}}"
             );
             let (text, report, ok) = lowered(&src, "lower, verify-structure, verify-types");
             assert!(ok, "{map}: {report}\n{text}");
-            assert!(text.contains(op) && !text.contains("affine."), "{map}: {text}");
+            assert!(
+                text.contains(op) && !text.contains("affine."),
+                "{map}: {text}"
+            );
         }
         // a remainder by a positive number is never negative: taken again after adding it back
         let src = "func.func @f(%i: index) -> index {\n %r = affine.apply #affine.map<(d0) -> (d0 mod 4)>(%i)\n func.return %r : index\n}";
@@ -745,10 +917,16 @@ mod tests {
             affine.for %j = 1 to %n {\n %w = affine.apply #affine.map<(d0) -> (d0 + 1)>(%j)\n }\n func.return\n}";
         let (text, report, ok) = lowered(src, "lower, verify-structure, verify-types");
         assert!(ok, "{report}\n{text}");
-        assert!(!text.contains("affine.") && !text.contains("scf."), "{text}");
+        assert!(
+            !text.contains("affine.") && !text.contains("scf."),
+            "{text}"
+        );
         // two loops: a test and a branch each, with the bounds as constants or the value given
         assert_eq!(text.matches("arith.cmpi slt").count(), 2, "{text}");
-        assert!(text.contains("arith.constant 10 : index") && text.contains("arith.constant 2 : index"), "{text}");
+        assert!(
+            text.contains("arith.constant 10 : index") && text.contains("arith.constant 2 : index"),
+            "{text}"
+        );
         assert!(text.contains("%n"), "{text}");
     }
 
@@ -761,7 +939,10 @@ mod tests {
             scf.for %l = %c0 to %n step %c1 {\n }\n func.return\n}";
         let (text, report, ok) = lowered(src, "lower, verify-structure, verify-types");
         assert!(ok, "{report}\n{text}");
-        assert!(!text.contains("affine.") && !text.contains("scf."), "{text}");
+        assert!(
+            !text.contains("affine.") && !text.contains("scf."),
+            "{text}"
+        );
         assert_eq!(text.matches("arith.cmpi slt").count(), 4, "{text}");
     }
 
@@ -771,7 +952,10 @@ mod tests {
             %s = affine.apply #affine.map<(d0, d1) -> (d0 * 4 + d1)>(%i, %j)\n }\n }\n func.return\n}";
         let (text, report, ok) = lowered(src, "lower, verify-structure, verify-types");
         assert!(ok, "{report}\n{text}");
-        assert!(!text.contains("affine.") && !text.contains("scf."), "{text}");
+        assert!(
+            !text.contains("affine.") && !text.contains("scf."),
+            "{text}"
+        );
         assert_eq!(text.matches("arith.cmpi slt").count(), 2, "{text}");
     }
 
@@ -780,26 +964,38 @@ mod tests {
 
     #[test]
     fn a_load_and_a_store_become_row_major_pointer_math() {
-        let src = format!("{RUNTIME}func.func @f(%m: memref<4x8xf32>, %i: index, %j: index, %x: f32) -> f32 {{\n \
-            memref.store %x, %m[%i, %j] : memref<4x8xf32>\n %v = memref.load %m[%i, %j] : memref<4x8xf32>\n func.return %v : f32\n}}");
+        let src = format!(
+            "{RUNTIME}func.func @f(%m: memref<4x8xf32>, %i: index, %j: index, %x: f32) -> f32 {{\n \
+            memref.store %x, %m[%i, %j] : memref<4x8xf32>\n %v = memref.load %m[%i, %j] : memref<4x8xf32>\n func.return %v : f32\n}}"
+        );
         let (text, report, ok) = lowered(&src, FULL);
         assert!(ok, "{report}\n{text}");
         assert!(!text.contains("memref."), "{text}");
         assert_eq!(text.matches("ptr.offset").count(), 2, "{text}");
-        assert!(text.contains("ptr.load") && text.contains("ptr.store"), "{text}");
-        assert!(text.contains("arith.constant 8 : index") && text.contains("arith.muli"), "{text}");
+        assert!(
+            text.contains("ptr.load") && text.contains("ptr.store"),
+            "{text}"
+        );
+        assert!(
+            text.contains("arith.constant 8 : index") && text.contains("arith.muli"),
+            "{text}"
+        );
     }
 
     #[test]
     fn a_dynamic_dimension_is_read_with_dim_and_rank_zero_needs_no_offset() {
-        let src = format!("{RUNTIME}func.func @f(%m: memref<?x4xi32>, %z: memref<i32>, %i: index, %j: index) -> i32 {{\n \
-            %v = memref.load %m[%i, %j] : memref<?x4xi32>\n %w = memref.load %z[] : memref<i32>\n func.return %v : i32\n}}");
+        let src = format!(
+            "{RUNTIME}func.func @f(%m: memref<?x4xi32>, %z: memref<i32>, %i: index, %j: index) -> i32 {{\n \
+            %v = memref.load %m[%i, %j] : memref<?x4xi32>\n %w = memref.load %z[] : memref<i32>\n func.return %v : i32\n}}"
+        );
         let (text, report, ok) = lowered(&src, FULL);
         assert!(ok, "{report}\n{text}");
         // the row length is fixed (4); the loads need no `dim`, and the scalar no `ptr.offset`
         assert_eq!(text.matches("ptr.offset").count(), 1, "{text}");
-        let src = format!("{RUNTIME}func.func @g(%m: memref<4x?xi32>, %i: index, %j: index) -> i32 {{\n \
-            %v = memref.load %m[%i, %j] : memref<4x?xi32>\n func.return %v : i32\n}}");
+        let src = format!(
+            "{RUNTIME}func.func @g(%m: memref<4x?xi32>, %i: index, %j: index) -> i32 {{\n \
+            %v = memref.load %m[%i, %j] : memref<4x?xi32>\n func.return %v : i32\n}}"
+        );
         let (text, report, ok) = lowered(&src, FULL);
         assert!(ok, "{report}\n{text}");
         // a `?` after the first dimension makes the first stride a field to read
@@ -808,63 +1004,105 @@ mod tests {
 
     #[test]
     fn alloc_dealloc_and_copy_call_the_runtime() {
-        let src = format!("{RUNTIME}func.func @f(%n: index, %o: memref<?xi32>) {{\n \
+        let src = format!(
+            "{RUNTIME}func.func @f(%n: index, %o: memref<?xi32>) {{\n \
             %m = memref.alloc(%n) : memref<?xi32>\n memref.copy %o, %m : memref<?xi32> to memref<?xi32>\n \
-            memref.dealloc %m : memref<?xi32>\n func.return\n}}");
+            memref.dealloc %m : memref<?xi32>\n func.return\n}}"
+        );
         let (text, report, ok) = lowered(&src, FULL);
         assert!(ok, "{report}\n{text}");
-        assert!(!text.contains("memref.alloc") && !text.contains("memref.dealloc") && !text.contains("memref.copy"), "{text}");
+        assert!(
+            !text.contains("memref.alloc")
+                && !text.contains("memref.dealloc")
+                && !text.contains("memref.copy"),
+            "{text}"
+        );
         for callee in ["@malloc(", "@memcpy(", "@free("] {
-            assert!(text.contains(&format!("func.call {callee}")), "{callee}: {text}");
+            assert!(
+                text.contains(&format!("func.call {callee}")),
+                "{callee}: {text}"
+            );
         }
-        assert!(text.contains("struct.make") && !text.contains("memref."), "{text}");
+        assert!(
+            text.contains("struct.make") && !text.contains("memref."),
+            "{text}"
+        );
     }
 
     #[test]
     fn alloca_dim_and_cast_lower_too() {
-        let src = format!("{RUNTIME}func.func @f(%n: index) -> index {{\n %c = arith.constant 0 : index\n \
+        let src = format!(
+            "{RUNTIME}func.func @f(%n: index) -> index {{\n %c = arith.constant 0 : index\n \
             %s = memref.alloca() : memref<4xi32>\n %t = memref.cast %s : memref<4xi32> to memref<?xi32>\n \
-            %d = memref.dim %t, %c : memref<?xi32>\n func.return %d : index\n}}");
+            %d = memref.dim %t, %c : memref<?xi32>\n func.return %d : index\n}}"
+        );
         let (text, report, ok) = lowered(&src, FULL);
         assert!(ok, "{report}\n{text}");
-        assert!(text.contains("ptr.alloca") && !text.contains("memref."), "{text}");
+        assert!(
+            text.contains("ptr.alloca") && !text.contains("memref."),
+            "{text}"
+        );
     }
 
     #[test]
     fn a_memref_in_a_signature_a_call_and_a_branch_becomes_its_descriptor() {
-        let src = format!("{RUNTIME}func.func private @g(memref<?xi32>)\n\
+        let src = format!(
+            "{RUNTIME}func.func private @g(memref<?xi32>)\n\
             func.func @f(%m: memref<?xi32>, %c: i1) -> memref<?xi32> {{\n func.call @g(%m) : (memref<?xi32>) -> ()\n \
-            cf.cond_br %c, ^a(%m : memref<?xi32>), ^a(%m : memref<?xi32>)\n^a(%x: memref<?xi32>):\n func.return %x : memref<?xi32>\n}}");
+            cf.cond_br %c, ^a(%m : memref<?xi32>), ^a(%m : memref<?xi32>)\n^a(%x: memref<?xi32>):\n func.return %x : memref<?xi32>\n}}"
+        );
         let (text, report, ok) = lowered(&src, FULL);
         assert!(ok, "{report}\n{text}");
         assert!(!text.contains("memref"), "{text}");
-        assert!(text.contains("%m: struct<alloc: ptr, aligned: ptr, offset: index, size0: index, stride0: index>"), "{text}");
+        assert!(
+            text.contains(
+                "%m: struct<alloc: ptr, aligned: ptr, offset: index, size0: index, stride0: index>"
+            ),
+            "{text}"
+        );
     }
 
     #[test]
     fn the_bridge_ops_to_a_pointer_and_back_lower() {
-        let src = format!("{RUNTIME}func.func @f(%m: memref<4xi32>, %n: index) -> memref<?xi32> {{\n \
-            %a = ptr.from_memref %m : memref<4xi32> to ptr\n %v = ptr.to_memref %a, %n : ptr to memref<?xi32>\n func.return %v : memref<?xi32>\n}}");
+        let src = format!(
+            "{RUNTIME}func.func @f(%m: memref<4xi32>, %n: index) -> memref<?xi32> {{\n \
+            %a = ptr.from_memref %m : memref<4xi32> to ptr\n %v = ptr.to_memref %a, %n : ptr to memref<?xi32>\n func.return %v : memref<?xi32>\n}}"
+        );
         let (text, report, ok) = lowered(&src, FULL);
         assert!(ok, "{report}\n{text}");
-        assert!(!text.contains("memref") && !text.contains("ptr.from_memref") && !text.contains("ptr.to_memref"), "{text}");
+        assert!(
+            !text.contains("memref")
+                && !text.contains("ptr.from_memref")
+                && !text.contains("ptr.to_memref"),
+            "{text}"
+        );
     }
 
     #[test]
     fn a_local_buffer_loses_its_descriptor_after_simplify() {
-        let src = format!("{RUNTIME}func.func @f(%x: i32) -> i32 {{\n %z = arith.constant 0 : index\n \
+        let src = format!(
+            "{RUNTIME}func.func @f(%x: i32) -> i32 {{\n %z = arith.constant 0 : index\n \
             %m = memref.alloc() : memref<4xi32>\n memref.store %x, %m[%z] : memref<4xi32>\n \
-            %v = memref.load %m[%z] : memref<4xi32>\n memref.dealloc %m : memref<4xi32>\n func.return %v : i32\n}}");
-        let (text, report, ok) = lowered(&src, "lower, convert-memref-types, simplify, verify-structure, verify-types");
+            %v = memref.load %m[%z] : memref<4xi32>\n memref.dealloc %m : memref<4xi32>\n func.return %v : i32\n}}"
+        );
+        let (text, report, ok) = lowered(
+            &src,
+            "lower, convert-memref-types, simplify, verify-structure, verify-types",
+        );
         assert!(ok, "{report}\n{text}");
-        assert!(!text.contains("memref") && !text.contains("struct."), "{text}");
+        assert!(
+            !text.contains("memref") && !text.contains("struct."),
+            "{text}"
+        );
         assert!(text.contains("@malloc") && text.contains("@free"), "{text}");
     }
 
     #[test]
     fn dim_with_an_index_known_at_run_time_selects_the_size() {
-        let src = format!("{RUNTIME}func.func @f(%m: memref<?x4x?xi32>, %k: index) -> index {{\n \
-            %d = memref.dim %m, %k : memref<?x4x?xi32>\n func.return %d : index\n}}");
+        let src = format!(
+            "{RUNTIME}func.func @f(%m: memref<?x4x?xi32>, %k: index) -> index {{\n \
+            %d = memref.dim %m, %k : memref<?x4x?xi32>\n func.return %d : index\n}}"
+        );
         let (text, report, ok) = lowered(&src, FULL);
         assert!(ok, "{report}\n{text}");
         assert_eq!(text.matches("arith.select").count(), 2, "{text}");
@@ -875,10 +1113,15 @@ mod tests {
 
     #[test]
     fn a_subview_prints_as_it_is_read_and_lowers_to_a_new_descriptor() {
-        let src = format!("{RUNTIME}func.func @f(%m: memref<8x16xf32>, %i: index, %n: index) -> {WINDOW} {{\n \
-            %w = memref.subview %m[%i, 0][4, %n][1, 2] : memref<8x16xf32> to {WINDOW}\n func.return %w : {WINDOW}\n}}");
+        let src = format!(
+            "{RUNTIME}func.func @f(%m: memref<8x16xf32>, %i: index, %n: index) -> {WINDOW} {{\n \
+            %w = memref.subview %m[%i, 0][4, %n][1, 2] : memref<8x16xf32> to {WINDOW}\n func.return %w : {WINDOW}\n}}"
+        );
         let text = crate::testing::convert::round_trip(&src);
-        assert!(text.contains("memref.subview %m[%i, 0][4, %n][1, 2] : memref<8x16xf32> to"), "{text}");
+        assert!(
+            text.contains("memref.subview %m[%i, 0][4, %n][1, 2] : memref<8x16xf32> to"),
+            "{text}"
+        );
         let (text, report, ok) = lowered(&src, FULL);
         assert!(ok, "{report}\n{text}");
         assert!(!text.contains("memref"), "{text}");
@@ -889,36 +1132,57 @@ mod tests {
 
     #[test]
     fn a_subview_that_is_read_from_goes_through_its_strides() {
-        let src = format!("{RUNTIME}func.func @f(%m: memref<8x16xf32>, %i: index) -> f32 {{\n \
+        let src = format!(
+            "{RUNTIME}func.func @f(%m: memref<8x16xf32>, %i: index) -> f32 {{\n \
             %w = memref.subview %m[2, 4][4, 4][1, 2] : memref<8x16xf32> to memref<4x4xf32, strided<[16, 2], offset: 36>>\n \
-            %v = memref.load %w[%i, %i] : memref<4x4xf32, strided<[16, 2], offset: 36>>\n func.return %v : f32\n}}");
-        let (text, report, ok) = lowered(&src, "lower, convert-memref-types, simplify, verify-structure, verify-types");
+            %v = memref.load %w[%i, %i] : memref<4x4xf32, strided<[16, 2], offset: 36>>\n func.return %v : f32\n}}"
+        );
+        let (text, report, ok) = lowered(
+            &src,
+            "lower, convert-memref-types, simplify, verify-structure, verify-types",
+        );
         assert!(ok, "{report}\n{text}");
         // the window's descriptor is never built; the source's is a parameter, read for its address
-        assert!(!text.contains("memref") && !text.contains("struct.make"), "{text}");
+        assert!(
+            !text.contains("memref") && !text.contains("struct.make"),
+            "{text}"
+        );
     }
 
     #[test]
     fn an_unranked_memref_holds_the_address_of_a_ranked_descriptor() {
-        let src = format!("{RUNTIME}func.func private @take(memref<*xf32>)\n\
+        let src = format!(
+            "{RUNTIME}func.func private @take(memref<*xf32>)\n\
             func.func @f(%m: memref<4x?xf32>, %n: memref<*xf32>) -> memref<2x2xf32> {{\n \
             %u = memref.cast %m : memref<4x?xf32> to memref<*xf32>\n func.call @take(%u) : (memref<*xf32>) -> ()\n \
-            %r = memref.cast %n : memref<*xf32> to memref<2x2xf32>\n func.return %r : memref<2x2xf32>\n}}");
+            %r = memref.cast %n : memref<*xf32> to memref<2x2xf32>\n func.return %r : memref<2x2xf32>\n}}"
+        );
         let text = crate::testing::convert::round_trip(&src);
         assert!(text.contains("memref<*xf32>"), "{text}");
         let (text, report, ok) = lowered(&src, FULL);
         assert!(ok, "{report}\n{text}");
         assert!(!text.contains("memref"), "{text}");
         // the ranked one is kept in the frame; the unranked one is its rank and that address
-        assert!(text.contains("ptr.alloca") && text.contains("ptr.store") && text.contains("ptr.load"), "{text}");
-        assert!(text.contains("struct<rank: index, descriptor: ptr>"), "{text}");
+        assert!(
+            text.contains("ptr.alloca") && text.contains("ptr.store") && text.contains("ptr.load"),
+            "{text}"
+        );
+        assert!(
+            text.contains("struct<rank: index, descriptor: ptr>"),
+            "{text}"
+        );
     }
 
     #[test]
     fn a_memref_carried_round_a_loop_is_its_descriptor_in_the_loop_blocks() {
-        let src = format!("{RUNTIME}func.func @f(%n: index, %m: memref<4xi32>) -> memref<4xi32> {{\n %c0 = arith.constant 0 : index\n %c1 = arith.constant 1 : index\n \
-            %r = scf.for %i = %c0 to %n step %c1 iter_args(%a = %m) -> (memref<4xi32>) {{\n scf.yield %a : memref<4xi32>\n }}\n func.return %r : memref<4xi32>\n}}");
-        let (text, report, ok) = lowered(&src, "lower-control, lower, convert-memref-types, sroa, simplify, verify-structure, verify-types");
+        let src = format!(
+            "{RUNTIME}func.func @f(%n: index, %m: memref<4xi32>) -> memref<4xi32> {{\n %c0 = arith.constant 0 : index\n %c1 = arith.constant 1 : index\n \
+            %r = scf.for %i = %c0 to %n step %c1 iter_args(%a = %m) -> (memref<4xi32>) {{\n scf.yield %a : memref<4xi32>\n }}\n func.return %r : memref<4xi32>\n}}"
+        );
+        let (text, report, ok) = lowered(
+            &src,
+            "lower-control, lower, convert-memref-types, sroa, simplify, verify-structure, verify-types",
+        );
         assert!(ok, "{report}\n{text}");
         assert!(!text.contains("memref"), "{text}");
     }
@@ -927,20 +1191,32 @@ mod tests {
 
     #[test]
     fn a_field_of_a_struct_in_memory_is_a_view_at_its_byte_offset() {
-        let src = format!("{RUNTIME}func.func @f(%s: memref<{PAIR}>, %x: i32) {{\n %b = memref.field %s, b : memref<{PAIR}> to memref<i32>\n \
-            %one = arith.constant 1 : i32\n %v = memref.load %b[] : memref<i32>\n %n = arith.addi %v, %one : i32\n memref.store %n, %b[] : memref<i32>\n func.return\n}}");
+        let src = format!(
+            "{RUNTIME}func.func @f(%s: memref<{PAIR}>, %x: i32) {{\n %b = memref.field %s, b : memref<{PAIR}> to memref<i32>\n \
+            %one = arith.constant 1 : i32\n %v = memref.load %b[] : memref<i32>\n %n = arith.addi %v, %one : i32\n memref.store %n, %b[] : memref<i32>\n func.return\n}}"
+        );
         let text = crate::testing::convert::round_trip(&src);
-        assert!(text.contains("memref.field %s, b : memref<struct<a: i8, b: i32, c: f64>> to memref<i32>"), "{text}");
+        assert!(
+            text.contains(
+                "memref.field %s, b : memref<struct<a: i8, b: i32, c: f64>> to memref<i32>"
+            ),
+            "{text}"
+        );
         let (text, report, ok) = lowered(&src, FULL);
         assert!(ok, "{report}\n{text}");
         // b is at 4 (after the byte and its padding): the address is moved on by that many bytes
-        assert!(!text.contains("memref") && text.contains("ptr.offset") && text.contains(": i8"), "{text}");
+        assert!(
+            !text.contains("memref") && text.contains("ptr.offset") && text.contains(": i8"),
+            "{text}"
+        );
         assert!(text.contains("arith.constant 4 : index"), "{text}");
     }
 
     #[test]
     fn a_union_field_is_at_zero_and_a_missing_field_or_wrong_type_is_an_error() {
-        let src = format!("{RUNTIME}func.func @f(%u: memref<union<i: i32, f: f64>>) {{\n %f = memref.field %u, f : memref<union<i: i32, f: f64>> to memref<f64>\n func.return\n}}");
+        let src = format!(
+            "{RUNTIME}func.func @f(%u: memref<union<i: i32, f: f64>>) {{\n %f = memref.field %u, f : memref<union<i: i32, f: f64>> to memref<f64>\n func.return\n}}"
+        );
         let (text, report, ok) = lowered(&src, FULL);
         assert!(ok, "{report}\n{text}");
         assert!(!text.contains("ptr.offset"), "{text}");
@@ -948,17 +1224,23 @@ mod tests {
             "%f = memref.field %s, nope : memref<struct<a: i32>> to memref<i32>",
             "%f = memref.field %s, a : memref<struct<a: i32>> to memref<i64>",
         ] {
-            let c = crate::testing::convert::run(&format!("func.func @f(%s: memref<struct<a: i32>>) {{\n {bad}\n func.return\n}}"));
+            let c = crate::testing::convert::run(&format!(
+                "func.func @f(%s: memref<struct<a: i32>>) {{\n {bad}\n func.return\n}}"
+            ));
             assert!(c.has_error, "{bad}");
         }
-        let c = crate::testing::convert::run("func.func @f(%s: memref<4xi32>) {\n %f = memref.field %s, a : memref<4xi32> to memref<i32>\n func.return\n}");
+        let c = crate::testing::convert::run(
+            "func.func @f(%s: memref<4xi32>) {\n %f = memref.field %s, a : memref<4xi32> to memref<i32>\n func.return\n}",
+        );
         assert!(c.has_error);
     }
 
     #[test]
     fn a_struct_in_a_buffer_that_is_not_promoted_has_the_size_the_layout_gives() {
         // 16 bytes: the alloc is asked for them
-        let src = format!("{RUNTIME}func.func @f(%n: index) {{\n %m = memref.alloc() : memref<{PAIR}>\n memref.dealloc %m : memref<{PAIR}>\n func.return\n}}");
+        let src = format!(
+            "{RUNTIME}func.func @f(%n: index) {{\n %m = memref.alloc() : memref<{PAIR}>\n memref.dealloc %m : memref<{PAIR}>\n func.return\n}}"
+        );
         let (text, report, ok) = lowered(&src, FULL);
         assert!(ok, "{report}\n{text}");
         assert!(text.contains("arith.constant 16 : index"), "{text}");
@@ -966,60 +1248,96 @@ mod tests {
 
     #[test]
     fn a_leak_prints_as_written_and_lowers_to_the_buffer_itself() {
-        let src = format!("{RUNTIME}func.func @f(%n: index) -> memref<?xi32> {{\n %a = memref.alloc(%n) : memref<?xi32>\n %b = memref.alloc(%n) : memref<?xi32>\n memref.leak %a : memref<?xi32>\n \
-            %s = memref.leak %b : memref<?xi32>\n func.return %s : memref<?xi32>\n}}");
+        let src = format!(
+            "{RUNTIME}func.func @f(%n: index) -> memref<?xi32> {{\n %a = memref.alloc(%n) : memref<?xi32>\n %b = memref.alloc(%n) : memref<?xi32>\n memref.leak %a : memref<?xi32>\n \
+            %s = memref.leak %b : memref<?xi32>\n func.return %s : memref<?xi32>\n}}"
+        );
         let text = crate::testing::convert::round_trip(&src);
-        assert!(text.contains("memref.leak %a : memref<?xi32>") && text.contains("%s = memref.leak %b : memref<?xi32>"), "{text}");
+        assert!(
+            text.contains("memref.leak %a : memref<?xi32>")
+                && text.contains("%s = memref.leak %b : memref<?xi32>"),
+            "{text}"
+        );
         let (text, report, ok) = lowered(&src, FULL);
         assert!(ok, "{report}\n{text}");
-        assert!(!text.contains("memref") && !text.contains("leak") && !text.contains("func.call @free"), "{text}");
+        assert!(
+            !text.contains("memref") && !text.contains("leak") && !text.contains("func.call @free"),
+            "{text}"
+        );
     }
 
     #[test]
     fn a_strided_memref_is_addressed_by_its_strides_and_offset() {
-        let src = format!("{RUNTIME}func.func @f(%m: memref<4x8xi32, strided<[16, 2], offset: 4>>, %i: index, %j: index) -> i32 {{\n \
-            %v = memref.load %m[%i, %j] : memref<4x8xi32, strided<[16, 2], offset: 4>>\n func.return %v : i32\n}}");
+        let src = format!(
+            "{RUNTIME}func.func @f(%m: memref<4x8xi32, strided<[16, 2], offset: 4>>, %i: index, %j: index) -> i32 {{\n \
+            %v = memref.load %m[%i, %j] : memref<4x8xi32, strided<[16, 2], offset: 4>>\n func.return %v : i32\n}}"
+        );
         let (text, report, ok) = lowered(&src, FULL);
         assert!(ok, "{report}\n{text}");
-        assert!(text.contains("arith.constant 16 : index") && text.contains("arith.constant 2 : index") && text.contains("arith.constant 4 : index"), "{text}");
+        assert!(
+            text.contains("arith.constant 16 : index")
+                && text.contains("arith.constant 2 : index")
+                && text.contains("arith.constant 4 : index"),
+            "{text}"
+        );
         // what is not known until the program runs is read from the descriptor
-        let src = format!("{RUNTIME}func.func @g(%m: memref<?x?xi32, strided<[?, 1], offset: ?>>, %i: index, %j: index) -> i32 {{\n \
-            %v = memref.load %m[%i, %j] : memref<?x?xi32, strided<[?, 1], offset: ?>>\n func.return %v : i32\n}}");
+        let src = format!(
+            "{RUNTIME}func.func @g(%m: memref<?x?xi32, strided<[?, 1], offset: ?>>, %i: index, %j: index) -> i32 {{\n \
+            %v = memref.load %m[%i, %j] : memref<?x?xi32, strided<[?, 1], offset: ?>>\n func.return %v : i32\n}}"
+        );
         let (text, report, ok) = lowered(&src, FULL);
         assert!(ok, "{report}\n{text}");
-        assert!(text.contains("stride0") && text.contains("struct.extract %m, offset"), "{text}");
+        assert!(
+            text.contains("stride0") && text.contains("struct.extract %m, offset"),
+            "{text}"
+        );
         assert!(!text.contains("memref"), "{text}");
     }
 
     #[test]
     fn the_address_of_a_strided_memref_starts_at_its_offset() {
-        let src = format!("{RUNTIME}func.func @f(%m: memref<4xi32, strided<[1], offset: 8>>) -> ptr {{\n \
-            %a = ptr.from_memref %m : memref<4xi32, strided<[1], offset: 8>> to ptr\n func.return %a : ptr\n}}");
+        let src = format!(
+            "{RUNTIME}func.func @f(%m: memref<4xi32, strided<[1], offset: 8>>) -> ptr {{\n \
+            %a = ptr.from_memref %m : memref<4xi32, strided<[1], offset: 8>> to ptr\n func.return %a : ptr\n}}"
+        );
         let (text, report, ok) = lowered(&src, FULL);
         assert!(ok, "{report}\n{text}");
-        assert!(text.contains("ptr.offset") && text.contains("arith.constant 8 : index"), "{text}");
+        assert!(
+            text.contains("ptr.offset") && text.contains("arith.constant 8 : index"),
+            "{text}"
+        );
     }
 
     #[test]
     fn a_memref_with_a_layout_or_odd_elements_is_reported() {
         // a buffer is made with the identity layout: nothing says what its strides would be
-        let src = "func.func @f() {\n %m = memref.alloc() : memref<4xi32, strided<[2]>>\n func.return\n}";
+        let src =
+            "func.func @f() {\n %m = memref.alloc() : memref<4xi32, strided<[2]>>\n func.return\n}";
         let (_, report, ok) = lowered(src, "lower");
         assert!(!ok && report.contains("E161"), "{report}");
-        let src = "func.func @f(%n: index) {\n %m = memref.alloc() : memref<4xf80>\n func.return\n}";
+        let src =
+            "func.func @f(%n: index) {\n %m = memref.alloc() : memref<4xf80>\n func.return\n}";
         let (_, report, ok) = lowered(src, "lower");
         assert!(!ok && report.contains("E161"), "{report}");
     }
 
     #[test]
     fn a_slot_that_is_promoted_never_becomes_a_pointer_and_one_that_is_not_does() {
-        let src = format!("{RUNTIME}func.func @f(%x: i32, %i: index) -> i32 {{\n \
+        let src = format!(
+            "{RUNTIME}func.func @f(%x: i32, %i: index) -> i32 {{\n \
             %s = memref.alloca() : memref<1xi32>\n %z = arith.constant 0 : index\n memref.store %x, %s[%z] : memref<1xi32>\n \
             %v = memref.load %s[%z] : memref<1xi32>\n %t = memref.alloca() : memref<4xi32>\n \
-            memref.store %v, %t[%i] : memref<4xi32>\n %w = memref.load %t[%i] : memref<4xi32>\n func.return %w : i32\n}}");
-        let (text, report, ok) = lowered(&src, "lower-control, mem2reg, lower, verify-structure, verify-types");
+            memref.store %v, %t[%i] : memref<4xi32>\n %w = memref.load %t[%i] : memref<4xi32>\n func.return %w : i32\n}}"
+        );
+        let (text, report, ok) = lowered(
+            &src,
+            "lower-control, mem2reg, lower, verify-structure, verify-types",
+        );
         assert!(ok, "{report}\n{text}");
-        assert!(!text.contains("memref.load") && !text.contains("memref.store"), "{text}");
+        assert!(
+            !text.contains("memref.load") && !text.contains("memref.store"),
+            "{text}"
+        );
     }
 
     #[test]

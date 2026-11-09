@@ -41,9 +41,9 @@ use crate::parser::{
 };
 
 pub(crate) mod convert;
-mod extras;
 mod cst_parser;
 mod dump;
+mod extras;
 mod layout;
 mod lower;
 mod specs;
@@ -173,12 +173,20 @@ impl IrDialect for MemrefDialect {
             "memref.store" | "memref.dealloc" | "memref.realloc" => OpFlags::MAY_STORE,
             "memref.atomic_rmw" => OpFlags::MAY_LOAD | OpFlags::MAY_STORE,
             "memref.global" => OpFlags::SYMBOL | OpFlags::PURE,
-            "memref.get_global" | "memref.collapse_shape" | "memref.expand_shape" | "memref.transpose" | "memref.reshape" | "memref.reinterpret_cast" | "memref.view" => OpFlags::PURE,
+            "memref.get_global"
+            | "memref.collapse_shape"
+            | "memref.expand_shape"
+            | "memref.transpose"
+            | "memref.reshape"
+            | "memref.reinterpret_cast"
+            | "memref.view" => OpFlags::PURE,
             "memref.assume_alignment" | "memref.prefetch" => OpFlags::MAY_STORE,
             "memref.dma_start" | "memref.dma_wait" => OpFlags::MAY_LOAD | OpFlags::MAY_STORE,
             "memref.generic_atomic_rmw" => OpFlags::MAY_LOAD | OpFlags::MAY_STORE,
             "memref.atomic_yield" => OpFlags::TERMINATOR | OpFlags::YIELD,
-            "memref.extract_strided_metadata" | "memref.extract_aligned_pointer_as_index" => OpFlags::PURE,
+            "memref.extract_strided_metadata" | "memref.extract_aligned_pointer_as_index" => {
+                OpFlags::PURE
+            }
             "memref.copy" => OpFlags::MAY_LOAD | OpFlags::MAY_STORE,
             "memref.dim" | "memref.cast" | "memref.subview" | "memref.field" => OpFlags::PURE,
             _ => OpFlags::empty(),
@@ -220,7 +228,12 @@ impl IrDialect for MemrefDialect {
         module: &crate::parser::ir::module::Module,
         item: crate::parser::ir::dumper::DumpItem<'_>,
     ) -> Option<std::fmt::Result> {
-        if let crate::parser::ir::dumper::DumpItem::Attribute { name: "strided", body, .. } = item {
+        if let crate::parser::ir::dumper::DumpItem::Attribute {
+            name: "strided",
+            body,
+            ..
+        } = item
+        {
             return Some(layout::dump(writer, ctx, module, body));
         }
         crate::parser::declarative::dump_item(writer, ctx, module, item, specs::find)

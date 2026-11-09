@@ -1037,25 +1037,62 @@ mod arith {
     #[test]
     fn the_extended_integer_ops_give_two_results() {
         let t = rt_math("%s, %o = arith.addui_extended %i, %j : i32, i1");
-        assert!(t.contains("%s, %o = arith.addui_extended %i, %j : i32, i1"), "{t}");
+        assert!(
+            t.contains("%s, %o = arith.addui_extended %i, %j : i32, i1"),
+            "{t}"
+        );
         for op in ["mulsi_extended", "mului_extended"] {
             let t = rt_math(&format!("%l, %h = arith.{op} %i, %j : i32"));
-            assert!(t.contains(&format!("%l, %h = arith.{op} %i, %j : i32")), "{op}: {t}");
+            assert!(
+                t.contains(&format!("%l, %h = arith.{op} %i, %j : i32")),
+                "{op}: {t}"
+            );
         }
     }
 
     #[test]
     fn math_functions_print_as_they_are_written() {
         for op in [
-            "absf", "acos", "acosh", "asin", "asinh", "atan", "atanh", "cbrt", "ceil", "cos", "cosh", "erf", "erfc", "exp", "exp2", "expm1", "floor", "log",
-            "log10", "log1p", "log2", "round", "roundeven", "rsqrt", "sin", "sinh", "sqrt", "tan", "tanh", "trunc",
+            "absf",
+            "acos",
+            "acosh",
+            "asin",
+            "asinh",
+            "atan",
+            "atanh",
+            "cbrt",
+            "ceil",
+            "cos",
+            "cosh",
+            "erf",
+            "erfc",
+            "exp",
+            "exp2",
+            "expm1",
+            "floor",
+            "log",
+            "log10",
+            "log1p",
+            "log2",
+            "round",
+            "roundeven",
+            "rsqrt",
+            "sin",
+            "sinh",
+            "sqrt",
+            "tan",
+            "tanh",
+            "trunc",
         ] {
             let t = rt_math(&format!("%r = math.{op} %x : f32"));
             assert!(t.contains(&format!("%r = math.{op} %x : f32")), "{op}: {t}");
         }
         for op in ["atan2", "copysign", "powf"] {
             let t = rt_math(&format!("%r = math.{op} %x, %y : f32"));
-            assert!(t.contains(&format!("%r = math.{op} %x, %y : f32")), "{op}: {t}");
+            assert!(
+                t.contains(&format!("%r = math.{op} %x, %y : f32")),
+                "{op}: {t}"
+            );
         }
         for op in ["absi", "ctlz", "cttz", "ctpop"] {
             let t = rt_math(&format!("%r = math.{op} %i : i32"));
@@ -1065,10 +1102,18 @@ mod arith {
             let t = rt_math(&format!("%r = math.{op} %x : f32"));
             assert!(t.contains(&format!("%r = math.{op} %x : f32")), "{op}: {t}");
         }
-        assert!(rt_math("%r = math.fma %a, %b, %c : f32").contains("%r = math.fma %a, %b, %c : f32"));
-        assert!(rt_math("%r = math.fpowi %a, %n : f32, i32").contains("%r = math.fpowi %a, %n : f32, i32"));
+        assert!(
+            rt_math("%r = math.fma %a, %b, %c : f32").contains("%r = math.fma %a, %b, %c : f32")
+        );
+        assert!(
+            rt_math("%r = math.fpowi %a, %n : f32, i32")
+                .contains("%r = math.fpowi %a, %n : f32, i32")
+        );
         assert!(rt_math("%r = math.ipowi %i, %j : i32").contains("%r = math.ipowi %i, %j : i32"));
-        assert!(rt_math("%r = math.exp %t : tensor<4xf32>").contains("%r = math.exp %t : tensor<4xf32>"));
+        assert!(
+            rt_math("%r = math.exp %t : tensor<4xf32>")
+                .contains("%r = math.exp %t : tensor<4xf32>")
+        );
     }
 
     #[test]
@@ -1967,18 +2012,27 @@ mod scf {
             " %r = scf.index_switch %n -> i32\n case 2 {\n scf.yield %x : i32\n }\n case 5 {\n scf.yield %x : i32\n }\n default {\n scf.yield %x : i32\n }\n \
              scf.index_switch %n\n default {\n }",
         ));
-        assert!(t.contains("%r = scf.index_switch %n -> (i32) case 2 {"), "{t}");
+        assert!(
+            t.contains("%r = scf.index_switch %n -> (i32) case 2 {"),
+            "{t}"
+        );
         assert!(t.contains("} case 5 {") && t.contains("} default {"), "{t}");
         assert!(t.contains("scf.index_switch %n default {"), "{t}");
     }
 
     #[test]
     fn what_a_chosen_region_yields_is_what_the_op_gives() {
-        let c = run(&work(" %r = scf.execute_region -> i32 {\n scf.yield %z : f32\n }"));
+        let c = run(&work(
+            " %r = scf.execute_region -> i32 {\n scf.yield %z : f32\n }",
+        ));
         assert!(has_code(&c, "E088"), "{}", c.diagnostics);
-        let c = run(&work(" %r = scf.index_switch %n -> i32\n case 1 {\n scf.yield %x : i32\n }\n default {\n scf.yield\n }"));
+        let c = run(&work(
+            " %r = scf.index_switch %n -> i32\n case 1 {\n scf.yield %x : i32\n }\n default {\n scf.yield\n }",
+        ));
         assert!(has_code(&c, "E087"), "{}", c.diagnostics);
-        let c = run(&work(" scf.index_switch %n\n case 1 {\n }\n case 1 {\n }\n default {\n }"));
+        let c = run(&work(
+            " scf.index_switch %n\n case 1 {\n }\n case 1 {\n }\n default {\n }",
+        ));
         assert!(c.has_error, "two cases with one value: {}", c.diagnostics);
     }
 
@@ -2018,7 +2072,9 @@ mod scf {
         ));
         assert!(has_code(&c, "E088"), "{}", c.diagnostics);
         // one bound for each induction variable
-        let c = run(&work(" scf.parallel (%i, %j) = (%c0) to (%n, %k) step (%c1, %c1) {\n }"));
+        let c = run(&work(
+            " scf.parallel (%i, %j) = (%c0) to (%n, %k) step (%c1, %c1) {\n }",
+        ));
         assert!(c.has_error, "{}", c.diagnostics);
     }
 
@@ -2222,12 +2278,26 @@ mod memref {
              %g = memref.realloc %m(%n) : memref<?xf32> to memref<?xf32>",
         ));
         assert!(t.contains("%r = memref.rank %m : memref<?xf32>"), "{t}");
-        assert!(t.contains("%o = memref.atomic_rmw addf %v, %m[%i] : (f32, memref<?xf32>) -> f32"), "{t}");
-        assert!(t.contains("%g = memref.realloc %m(%n) : memref<?xf32> to memref<?xf32>"), "{t}");
-        let c = run(&memory(" %o = memref.atomic_rmw nope %v, %m[%i] : (f32, memref<?xf32>) -> f32"));
+        assert!(
+            t.contains("%o = memref.atomic_rmw addf %v, %m[%i] : (f32, memref<?xf32>) -> f32"),
+            "{t}"
+        );
+        assert!(
+            t.contains("%g = memref.realloc %m(%n) : memref<?xf32> to memref<?xf32>"),
+            "{t}"
+        );
+        let c = run(&memory(
+            " %o = memref.atomic_rmw nope %v, %m[%i] : (f32, memref<?xf32>) -> f32",
+        ));
         assert!(c.has_error, "an unknown kind: {}", c.diagnostics);
-        let c = run(&memory(" %g = memref.realloc %m : memref<?xf32> to memref<?xf32>"));
-        assert!(c.has_error, "a size is needed for the `?`: {}", c.diagnostics);
+        let c = run(&memory(
+            " %g = memref.realloc %m : memref<?xf32> to memref<?xf32>",
+        ));
+        assert!(
+            c.has_error,
+            "a size is needed for the `?`: {}",
+            c.diagnostics
+        );
     }
 
     #[test]
@@ -2238,7 +2308,10 @@ mod memref {
         );
         assert!(t.contains("memref.global @table {constant} : memref<2xf32> = dense<[1.0, 2.0]> : tensor<2xf32>"), "{t}");
         assert!(t.contains("memref.global @scratch : memref<8xi32>"), "{t}");
-        assert!(t.contains("%g = memref.get_global @table : memref<2xf32>"), "{t}");
+        assert!(
+            t.contains("%g = memref.get_global @table : memref<2xf32>"),
+            "{t}"
+        );
     }
 
     #[test]
@@ -2286,20 +2359,28 @@ mod memref {
             assert!(t.contains(needle), "{needle}: {t}");
         }
         // an atomic region gives back the element it updates
-        let c = run("func.func @f(%m: memref<?xf32>, %i: index, %w: i32) {\n %r = memref.generic_atomic_rmw %m[%i] : memref<?xf32> {\n ^bb0(%cur: f32):\n memref.atomic_yield %w : i32\n }\n}");
+        let c = run(
+            "func.func @f(%m: memref<?xf32>, %i: index, %w: i32) {\n %r = memref.generic_atomic_rmw %m[%i] : memref<?xf32> {\n ^bb0(%cur: f32):\n memref.atomic_yield %w : i32\n }\n}",
+        );
         assert!(c.has_error, "{}", c.diagnostics);
     }
 
     #[test]
     fn reshapes_must_regroup_the_dimensions_as_written() {
         // the groups do not multiply out
-        let c = run(&memory(" %a = memref.collapse_shape %c [[0, 1], [2]] : memref<2x3x4xf32> into memref<5x4xf32>"));
+        let c = run(&memory(
+            " %a = memref.collapse_shape %c [[0, 1], [2]] : memref<2x3x4xf32> into memref<5x4xf32>",
+        ));
         assert!(c.has_error, "{}", c.diagnostics);
         // a dimension is left out
-        let c = run(&memory(" %a = memref.collapse_shape %c [[0], [2]] : memref<2x3x4xf32> into memref<2x4xf32>"));
+        let c = run(&memory(
+            " %a = memref.collapse_shape %c [[0], [2]] : memref<2x3x4xf32> into memref<2x4xf32>",
+        ));
         assert!(c.has_error, "{}", c.diagnostics);
         // not a permutation
-        let c = run(&memory(" %d = memref.transpose %t [0, 0] : memref<4x8xf32> to memref<4x8xf32, strided<[8, 1]>>"));
+        let c = run(&memory(
+            " %d = memref.transpose %t [0, 0] : memref<4x8xf32> to memref<4x8xf32, strided<[8, 1]>>",
+        ));
         assert!(c.has_error, "{}", c.diagnostics);
     }
 
@@ -3678,13 +3759,21 @@ mod control_extras {
              %fn = func.constant @add : (i32, i32) -> i32\n %r = func.call_indirect %fn(%x, %x) : (i32, i32) -> i32\n func.return %r : i32\n}",
         );
         assert!(t.contains("cf.assert %ok, \"x must be positive\""), "{t}");
-        assert!(t.contains("%fn = func.constant @add : (i32, i32) -> (i32)"), "{t}");
-        assert!(t.contains("%r = func.call_indirect %fn(%x, %x) : (i32, i32) -> (i32)"), "{t}");
+        assert!(
+            t.contains("%fn = func.constant @add : (i32, i32) -> (i32)"),
+            "{t}"
+        );
+        assert!(
+            t.contains("%r = func.call_indirect %fn(%x, %x) : (i32, i32) -> (i32)"),
+            "{t}"
+        );
     }
 
     #[test]
     fn an_indirect_call_has_the_arguments_its_type_says() {
-        let c = run("func.func @f(%x: i32, %g: (i32, i32) -> i32) -> i32 {\n %r = func.call_indirect %g(%x) : (i32, i32) -> i32\n func.return %r : i32\n}");
+        let c = run(
+            "func.func @f(%x: i32, %g: (i32, i32) -> i32) -> i32 {\n %r = func.call_indirect %g(%x) : (i32, i32) -> i32\n func.return %r : i32\n}",
+        );
         assert!(c.has_error, "{}", c.diagnostics);
         let c = run("func.func @f(%x: i32, %ok: i32) {\n cf.assert %ok, \"m\"\n}");
         assert!(c.has_error, "an assertion takes an i1: {}", c.diagnostics);
@@ -3695,7 +3784,9 @@ mod vector {
     use super::*;
 
     fn lanes(body: &str) -> String {
-        format!("func.func @f(%x: f32, %i: index, %a: vector<4xf32>, %b: vector<4xf32>, %n: i32) {{\n{body}\n}}")
+        format!(
+            "func.func @f(%x: f32, %i: index, %a: vector<4xf32>, %b: vector<4xf32>, %n: i32) {{\n{body}\n}}"
+        )
     }
 
     #[test]
@@ -3722,13 +3813,28 @@ mod vector {
         // a splat of an integer into a float vector
         assert!(run(&lanes(" %s = vector.splat %n : vector<4xf32>")).has_error);
         // a reduction gives the element type
-        assert!(run(&lanes(" %t = vector.reduction add, %a : vector<4xf32> into i32")).has_error);
+        assert!(
+            run(&lanes(
+                " %t = vector.reduction add, %a : vector<4xf32> into i32"
+            ))
+            .has_error
+        );
         // and has a kind it knows
-        assert!(run(&lanes(" %t = vector.reduction average, %a : vector<4xf32> into f32")).has_error);
+        assert!(
+            run(&lanes(
+                " %t = vector.reduction average, %a : vector<4xf32> into f32"
+            ))
+            .has_error
+        );
         // an element is picked by an index
         assert!(run(&lanes(" %e = vector.extractelement %a[%n] : vector<4xf32>")).has_error);
         // fma wants floats
-        assert!(run("func.func @f(%a: vector<4xi32>) {\n %r = vector.fma %a, %a, %a : vector<4xi32>\n}").has_error);
+        assert!(
+            run(
+                "func.func @f(%a: vector<4xi32>) {\n %r = vector.fma %a, %a, %a : vector<4xi32>\n}"
+            )
+            .has_error
+        );
     }
 
     fn memory(body: &str) -> String {
@@ -3770,17 +3876,52 @@ mod vector {
     #[test]
     fn lanes_and_positions_must_fit() {
         // a lane that is not there
-        assert!(run(&memory(" %s = vector.shuffle %a, %b [9] : vector<4xf32>, vector<4xf32>")).has_error);
+        assert!(
+            run(&memory(
+                " %s = vector.shuffle %a, %b [9] : vector<4xf32>, vector<4xf32>"
+            ))
+            .has_error
+        );
         // as many lanes after a cast as before
-        assert!(run(&memory(" %c = vector.shape_cast %q : vector<2x3xf32> to vector<5xf32>")).has_error);
+        assert!(
+            run(&memory(
+                " %c = vector.shape_cast %q : vector<2x3xf32> to vector<5xf32>"
+            ))
+            .has_error
+        );
         // a permutation of the dimensions
-        assert!(run(&memory(" %r = vector.transpose %q, [0, 0] : vector<2x3xf32> to vector<2x3xf32>")).has_error);
+        assert!(
+            run(&memory(
+                " %r = vector.transpose %q, [0, 0] : vector<2x3xf32> to vector<2x3xf32>"
+            ))
+            .has_error
+        );
         // a position inside the vector, of the type left
-        assert!(run(&memory(" %e = vector.extract %q[2, 0] : f32 from vector<2x3xf32>")).has_error);
-        assert!(run(&memory(" %e = vector.extract %q[1] : f32 from vector<2x3xf32>")).has_error);
+        assert!(
+            run(&memory(
+                " %e = vector.extract %q[2, 0] : f32 from vector<2x3xf32>"
+            ))
+            .has_error
+        );
+        assert!(
+            run(&memory(
+                " %e = vector.extract %q[1] : f32 from vector<2x3xf32>"
+            ))
+            .has_error
+        );
         // the memory and the vector have one element type
-        assert!(run(&memory(" %l = vector.load %m[%i] : memref<?xf32>, vector<4xi32>")).has_error);
+        assert!(
+            run(&memory(
+                " %l = vector.load %m[%i] : memref<?xf32>, vector<4xi32>"
+            ))
+            .has_error
+        );
         // one index per dimension
-        assert!(run(&memory(" %l = vector.load %m[%i, %i] : memref<?xf32>, vector<4xf32>")).has_error);
+        assert!(
+            run(&memory(
+                " %l = vector.load %m[%i, %i] : memref<?xf32>, vector<4xf32>"
+            ))
+            .has_error
+        );
     }
 }

@@ -77,7 +77,9 @@ impl IrDialect for ScfDialect {
     fn op_flags(&self, name: &str) -> OpFlags {
         match name {
             "scf.yield" => OpFlags::TERMINATOR | OpFlags::YIELD,
-            "scf.condition" | "scf.reduce" | "scf.reduce.return" | "scf.forall.in_parallel" => OpFlags::TERMINATOR,
+            "scf.condition" | "scf.reduce" | "scf.reduce.return" | "scf.forall.in_parallel" => {
+                OpFlags::TERMINATOR
+            }
             _ => OpFlags::empty(),
         }
     }

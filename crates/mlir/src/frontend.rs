@@ -9,7 +9,11 @@ use dark_lang_dil::{
     parser::{
         convert::convert,
         cst::parse_cst,
-        ir::{context::Context, dumper::{DumpOptions, Writer}, module::Module},
+        ir::{
+            context::Context,
+            dumper::{DumpOptions, Writer},
+            module::Module,
+        },
         pass::{PassManager, PassRegistry, Pipeline},
         passes::{LOWER, STANDARD, register_standard},
     },
@@ -38,13 +42,24 @@ impl Compiled {
         let pipeline = Pipeline::parse(LOWER, &registry).map_err(|e| format!("{e}"))?;
         let mut manager = PassManager::new();
         manager.set_pipeline(pipeline).keep_going(true);
-        manager.run(&self.ctx, &mut self.module, &consumer, &codes).map(|_| ()).map_err(|_| capture.take())
+        manager
+            .run(&self.ctx, &mut self.module, &consumer, &codes)
+            .map(|_| ())
+            .map_err(|_| capture.take())
     }
 
     /// The module as text, for looking at (the JIT builds its MLIR module directly: see [`crate::build`]).
     pub fn text(&self) -> String {
         let mut out = String::new();
-        Writer::with_options(&mut out, DumpOptions { mlir: true, ..DumpOptions::default() }).write_module(&self.ctx, &self.module).expect("writing to a string");
+        Writer::with_options(
+            &mut out,
+            DumpOptions {
+                mlir: true,
+                ..DumpOptions::default()
+            },
+        )
+        .write_module(&self.ctx, &self.module)
+        .expect("writing to a string");
         out
     }
 }
@@ -68,7 +83,10 @@ pub fn compile_for(src: &str, triple: &str) -> Result<Compiled, String> {
 fn compile_with(src: &str, target: Option<&str>, check: bool) -> Result<Compiled, String> {
     let declared;
     let src = if check {
-        declared = format!("{src}\n{}", dark_lang_dil::parser::passes::check_access::declarations());
+        declared = format!(
+            "{src}\n{}",
+            dark_lang_dil::parser::passes::check_access::declarations()
+        );
         declared.as_str()
     } else {
         src
@@ -83,7 +101,14 @@ fn compile_with(src: &str, target: Option<&str>, check: bool) -> Result<Compiled
     let ctx = Arc::new(Context::new());
     let bump = dark_lang_adt::sync_bump::SyncBump::new();
     let parsed = parse_cst(ctx.clone(), &buf, &consumer, codes.clone(), &bump);
-    let mut converted = convert(&ctx, Arc::new(buf), &parsed.cst, parsed.registry, &consumer, codes.clone());
+    let mut converted = convert(
+        &ctx,
+        Arc::new(buf),
+        &parsed.cst,
+        parsed.registry,
+        &consumer,
+        codes.clone(),
+    );
     if parsed.has_error || converted.has_error {
         return Err(capture.take());
     }
@@ -94,13 +119,27 @@ fn compile_with(src: &str, target: Option<&str>, check: bool) -> Result<Compiled
 
     let mut registry = PassRegistry::new();
     register_standard(&mut registry);
-    let pipeline = Pipeline::parse(&if check { format!("{STANDARD}, check-accesses, assume-ranges, {FOR_MLIR}") } else { format!("{STANDARD}, assume-ranges, {FOR_MLIR}") }, &registry).map_err(|e| format!("{e}"))?;
+    let pipeline = Pipeline::parse(
+        &if check {
+            format!("{STANDARD}, check-accesses, assume-ranges, {FOR_MLIR}")
+        } else {
+            format!("{STANDARD}, assume-ranges, {FOR_MLIR}")
+        },
+        &registry,
+    )
+    .map_err(|e| format!("{e}"))?;
     let mut manager = PassManager::new();
     manager.set_pipeline(pipeline).keep_going(true);
-    if manager.run(&ctx, &mut converted.module, &consumer, &codes).is_err() {
+    if manager
+        .run(&ctx, &mut converted.module, &consumer, &codes)
+        .is_err()
+    {
         return Err(capture.take());
     }
-    Ok(Compiled { ctx, module: converted.module })
+    Ok(Compiled {
+        ctx,
+        module: converted.module,
+    })
 }
 
 /// Both lowerings of one program: the MLIR module for the JIT, built from the IR as it is, and the IR lowered in place for the VM afterwards.
@@ -119,13 +158,17 @@ pub fn compile_both<'c>(context: &'c melior::Context, src: &str) -> Result<Both<
 
 /// Puts the memory checks into a module that is already lowered for the VM (`check-accesses-in-place`, then `assume-ranges`): the copy a hot loop is continued
 /// from when the code is checked. A `memref` access was made a `ptr` access by the lowering, so it is asked about as one (its index is not).
-pub fn instrument(ctx: &Arc<Context>, module: &mut dark_lang_dil::parser::ir::module::Module) -> Result<(), String> {
+pub fn instrument(
+    ctx: &Arc<Context>,
+    module: &mut dark_lang_dil::parser::ir::module::Module,
+) -> Result<(), String> {
     let capture = StringConsumer::new();
     let consumer: Arc<dyn Consumer> = capture.clone();
     let codes = dark_lang_diagnostics::code_registry();
     let mut registry = PassRegistry::new();
     register_standard(&mut registry);
-    let pipeline = Pipeline::parse("check-accesses-in-place, assume-ranges", &registry).map_err(|e| format!("{e}"))?;
+    let pipeline = Pipeline::parse("check-accesses-in-place, assume-ranges", &registry)
+        .map_err(|e| format!("{e}"))?;
     let mut manager = PassManager::new();
     manager.set_pipeline(pipeline).keep_going(true);
     if manager.run(ctx, module, &consumer, &codes).is_err() {

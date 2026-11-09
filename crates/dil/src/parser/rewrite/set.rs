@@ -58,7 +58,8 @@ impl PatternSet {
 
     /// Keeps only the patterns rooted at one of `names` (a dialect's lowering of just the ops that need it).
     pub fn retain_roots(&mut self, names: &[&str]) {
-        self.patterns.retain(|p| p.root().is_some_and(|r| names.contains(&r)));
+        self.patterns
+            .retain(|p| p.root().is_some_and(|r| names.contains(&r)));
     }
 
     pub fn len(&self) -> usize {

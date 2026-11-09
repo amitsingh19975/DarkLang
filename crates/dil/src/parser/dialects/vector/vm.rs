@@ -9,19 +9,25 @@ use std::sync::Arc;
 use crate::{
     parser::{
         dialects::arith::vm::apply,
-        ir::{attr::AttrValue, ids::{OpId, TypeId}, types::{Type, VecDim}},
+        ir::{
+            attr::AttrValue,
+            ids::{OpId, TypeId},
+            types::{Type, VecDim},
+        },
     },
     vm::{
         Flow, Value, VmFrame,
         memory::{lanes, make_vector},
-        simd::{self, Simd},
         num::float_kind,
+        simd::{self, Simd},
     },
 };
 
 /// The integers of a list attribute (`position`, `mask`, `permutation`).
 fn ints(frame: &VmFrame<'_>, op: OpId, key: &str) -> Result<Vec<usize>, String> {
-    let Some(AttrValue::List(items, _)) = frame.attr(op, key) else { return Err(format!("no `{key}`")) };
+    let Some(AttrValue::List(items, _)) = frame.attr(op, key) else {
+        return Err(format!("no `{key}`"));
+    };
     items
         .iter()
         .map(|item| {
@@ -33,7 +39,10 @@ fn ints(frame: &VmFrame<'_>, op: OpId, key: &str) -> Result<Vec<usize>, String> 
                 },
                 _ => None,
             };
-            usize::try_from(n.ok_or_else(|| format!("`{key}` holds something that is not an integer"))?).map_err(|_| format!("`{key}` holds a negative number"))
+            usize::try_from(
+                n.ok_or_else(|| format!("`{key}` holds something that is not an integer"))?,
+            )
+            .map_err(|_| format!("`{key}` holds a negative number"))
         })
         .collect()
 }
@@ -77,19 +86,23 @@ fn window(dims: &[usize], position: &[usize]) -> Result<(usize, usize), String> 
 pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, String> {
     let name = frame.op_name();
     let result_ty = frame.result_type(op, 0).ok();
-    let make = |frame: &VmFrame<'_>, lanes: Vec<Value>| -> Value { match result_ty {
-        Some(t) => make_vector(frame.ctx, t, lanes),
-        None => Value::Vector(Arc::new(lanes)),
-    } };
+    let make = |frame: &VmFrame<'_>, lanes: Vec<Value>| -> Value {
+        match result_ty {
+            Some(t) => make_vector(frame.ctx, t, lanes),
+            None => Value::Vector(Arc::new(lanes)),
+        }
+    };
     let value = match name {
         "vector.splat" => {
-            let (n, _) = lanes(frame.ctx, frame.result_type(op, 0)?).ok_or("a vector type of a size that is known")?;
+            let (n, _) = lanes(frame.ctx, frame.result_type(op, 0)?)
+                .ok_or("a vector type of a size that is known")?;
             make(frame, vec![frame.operand(op, 0)?; n])
         }
         "vector.broadcast" => {
             let source = frame.operand(op, 0)?;
             let target = dims(frame, frame.result_type(op, 0)?)?;
-            let (n, _) = lanes(frame.ctx, frame.result_type(op, 0)?).ok_or("a vector type of a size that is known")?;
+            let (n, _) = lanes(frame.ctx, frame.result_type(op, 0)?)
+                .ok_or("a vector type of a size that is known")?;
             match source.lanes() {
                 // a scalar goes to every lane
                 None => make(frame, vec![source; n]),
@@ -100,7 +113,11 @@ pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, St
                         return Err("a broadcast to a vector of lower rank".into());
                     }
                     let lead = target.len() - from.len();
-                    if from.iter().zip(&target[lead..]).any(|(f, t)| f != t && *f != 1) {
+                    if from
+                        .iter()
+                        .zip(&target[lead..])
+                        .any(|(f, t)| f != t && *f != 1)
+                    {
                         return Err("the dimensions of the source do not fit the result".into());
                     }
                     let out = (0..n)
@@ -111,7 +128,9 @@ pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, St
                                 index[k] = rest % d;
                                 rest /= d;
                             }
-                            let at = from.iter().enumerate().fold(0usize, |at, (k, f)| at * f + if *f == 1 { 0 } else { index[lead + k] });
+                            let at = from.iter().enumerate().fold(0usize, |at, (k, f)| {
+                                at * f + if *f == 1 { 0 } else { index[lead + k] }
+                            });
                             items[at].clone()
                         })
                         .collect();
@@ -123,9 +142,15 @@ pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, St
             let items = vector(frame.operand(op, 0)?)?;
             let shape = dims(frame, frame.operand_type(op, 0)?)?;
             let (start, count) = window(&shape, &ints(frame, op, "position")?)?;
-            let part = items.get(start..start + count).ok_or("a position out of range")?;
+            let part = items
+                .get(start..start + count)
+                .ok_or("a position out of range")?;
             // all the dimensions selected: the element; otherwise the vector of the rest
-            if ints(frame, op, "position")?.len() == shape.len() { part[0].clone() } else { make(frame, part.to_vec()) }
+            if ints(frame, op, "position")?.len() == shape.len() {
+                part[0].clone()
+            } else {
+                make(frame, part.to_vec())
+            }
         }
         "vector.insert" => {
             let value = frame.operand(op, 0)?;
@@ -146,18 +171,30 @@ pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, St
         }
         "vector.extractelement" => {
             let items = vector(frame.operand(op, 0)?)?;
-            items.get(frame.operand(op, 1)?.int()? as usize).cloned().ok_or("a position out of range")?
+            items
+                .get(frame.operand(op, 1)?.int()? as usize)
+                .cloned()
+                .ok_or("a position out of range")?
         }
         "vector.insertelement" => {
             let value = frame.operand(op, 0)?;
             let mut items = vector(frame.operand(op, 1)?)?;
-            *items.get_mut(frame.operand(op, 2)?.int()? as usize).ok_or("a position out of range")? = value;
+            *items
+                .get_mut(frame.operand(op, 2)?.int()? as usize)
+                .ok_or("a position out of range")? = value;
             make(frame, items)
         }
         "vector.shuffle" => {
             let mut both = vector(frame.operand(op, 0)?)?;
             both.extend(vector(frame.operand(op, 1)?)?);
-            let picked = ints(frame, op, "mask")?.into_iter().map(|i| both.get(i).cloned().ok_or_else(|| "a mask names a lane that is not there".to_owned())).collect::<Result<Vec<_>, _>>()?;
+            let picked = ints(frame, op, "mask")?
+                .into_iter()
+                .map(|i| {
+                    both.get(i)
+                        .cloned()
+                        .ok_or_else(|| "a mask names a lane that is not there".to_owned())
+                })
+                .collect::<Result<Vec<_>, _>>()?;
             make(frame, picked)
         }
         // the lanes are flat: a new shape is the same lanes
@@ -196,16 +233,21 @@ pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, St
         "vector.reduction" => {
             let element = {
                 let t = frame.operand_type(op, 0)?;
-                lanes(frame.ctx, t).map(|(_, e)| e).ok_or("a reduction of a vector")?
+                lanes(frame.ctx, t)
+                    .map(|(_, e)| e)
+                    .ok_or("a reduction of a vector")?
             };
-            let kind = frame.attr_name(op, "kind").ok_or("a reduction with no kind")?;
+            let kind = frame
+                .attr_name(op, "kind")
+                .ok_or("a reduction with no kind")?;
             let arith = combine_op(&kind, float_kind(frame.ctx, element).is_some())?;
             // a register of a shape that has one: folded without boxing the lanes (not with an accumulator, which starts the fold)
             if frame.module.op(op).operands.len() == 1 {
                 let source = frame.operand(op, 0)?;
                 let register = match &source {
                     Value::Simd(s) => Some(*s),
-                    Value::Vector(items) => simd::shape(frame.ctx, frame.operand_type(op, 0)?).and_then(|(e, _)| Simd::pack(e, items)),
+                    Value::Vector(items) => simd::shape(frame.ctx, frame.operand_type(op, 0)?)
+                        .and_then(|(e, _)| Simd::pack(e, items)),
                     _ => None,
                 };
                 if let Some(folded) = register.and_then(|r| r.reduce(&kind)) {
@@ -215,7 +257,11 @@ pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, St
             }
             let items = vector(frame.operand(op, 0)?)?;
             // an accumulator operand starts the fold; otherwise the first lane does
-            let mut folded = if frame.module.op(op).operands.len() > 1 { Some(frame.operand(op, 1)?) } else { None };
+            let mut folded = if frame.module.op(op).operands.len() > 1 {
+                Some(frame.operand(op, 1)?)
+            } else {
+                None
+            };
             for item in items {
                 folded = Some(match folded {
                     None => item,
@@ -235,7 +281,13 @@ pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, St
             let at = bytes.as_mut_ptr() as usize;
             // SAFETY: `bytes` has the size of both types
             unsafe {
-                crate::vm::memory::store(frame.module, frame.ctx, at, from, &frame.operand(op, 0)?)?;
+                crate::vm::memory::store(
+                    frame.module,
+                    frame.ctx,
+                    at,
+                    from,
+                    &frame.operand(op, 0)?,
+                )?;
                 crate::vm::memory::load(frame.module, frame.ctx, at, to)?
             }
         }
@@ -255,7 +307,11 @@ pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, St
         }
         "vector.create_mask" => {
             let shape = dims(frame, frame.result_type(op, 0)?)?;
-            let bounds = frame.operands(op)?.iter().map(|v| v.int().map(|n| n.max(0) as usize)).collect::<Result<Vec<_>, _>>()?;
+            let bounds = frame
+                .operands(op)?
+                .iter()
+                .map(|v| v.int().map(|n| n.max(0) as usize))
+                .collect::<Result<Vec<_>, _>>()?;
             if bounds.len() != shape.len() {
                 return Err("a mask needs one bound per dimension".into());
             }
@@ -274,20 +330,39 @@ pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, St
             make(frame, lanes_out)
         }
         "vector.outerproduct" => {
-            let (a, b) = (vector(frame.operand(op, 0)?)?, vector(frame.operand(op, 1)?)?);
+            let (a, b) = (
+                vector(frame.operand(op, 0)?)?,
+                vector(frame.operand(op, 1)?)?,
+            );
             let element = {
                 let t = frame.operand_type(op, 0)?;
-                lanes(frame.ctx, t).map(|(_, e)| e).ok_or("an outer product of vectors")?
+                lanes(frame.ctx, t)
+                    .map(|(_, e)| e)
+                    .ok_or("an outer product of vectors")?
             };
             let float = float_kind(frame.ctx, element).is_some();
-            let (multiply, add) = if float { ("arith.mulf", "arith.addf") } else { ("arith.muli", "arith.addi") };
-            let accumulator = if frame.module.op(op).operands.len() > 2 { Some(vector(frame.operand(op, 2)?)?) } else { None };
+            let (multiply, add) = if float {
+                ("arith.mulf", "arith.addf")
+            } else {
+                ("arith.muli", "arith.addi")
+            };
+            let accumulator = if frame.module.op(op).operands.len() > 2 {
+                Some(vector(frame.operand(op, 2)?)?)
+            } else {
+                None
+            };
             let mut out = Vec::with_capacity(a.len() * b.len());
             for (i, x) in a.iter().enumerate() {
                 for (j, y) in b.iter().enumerate() {
                     let product = apply(frame, op, multiply, element, vec![x.clone(), y.clone()])?;
                     out.push(match &accumulator {
-                        Some(acc) => apply(frame, op, add, element, vec![acc[i * b.len() + j].clone(), product])?,
+                        Some(acc) => apply(
+                            frame,
+                            op,
+                            add,
+                            element,
+                            vec![acc[i * b.len() + j].clone(), product],
+                        )?,
                         None => product,
                     });
                 }
@@ -318,7 +393,9 @@ pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, St
             for flat in 0..access.count {
                 out.push(match access.address(flat)? {
                     // SAFETY: inside the memref's bounds, in the program's memory
-                    Some(at) => unsafe { crate::vm::memory::load(frame.module, frame.ctx, at, element)? },
+                    Some(at) => unsafe {
+                        crate::vm::memory::load(frame.module, frame.ctx, at, element)?
+                    },
                     None => padding.clone(),
                 });
             }
@@ -333,7 +410,9 @@ pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, St
             for (flat, item) in items.iter().enumerate().take(access.count) {
                 if let Some(at) = access.address(flat)? {
                     // SAFETY: inside the memref's bounds, in the program's memory
-                    unsafe { crate::vm::memory::store(frame.module, frame.ctx, at, element, item)? };
+                    unsafe {
+                        crate::vm::memory::store(frame.module, frame.ctx, at, element, item)?
+                    };
                 }
             }
             return Ok(Some(Flow::Next));
@@ -346,14 +425,22 @@ pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, St
                 float_kind(frame.ctx, element).ok_or("fma takes floats")?
             };
             let p = crate::vm::num::precision(kind)?;
-            let (a, b, c) = (vector(frame.operand(op, 0)?)?, vector(frame.operand(op, 1)?)?, vector(frame.operand(op, 2)?)?);
+            let (a, b, c) = (
+                vector(frame.operand(op, 0)?)?,
+                vector(frame.operand(op, 1)?)?,
+                vector(frame.operand(op, 2)?)?,
+            );
             // one rounding, at the precision of the type
             let fused = a
                 .iter()
                 .zip(&b)
                 .zip(&c)
                 .map(|((x, y), z)| {
-                    let (x, y, z) = (crate::vm::num::to_big(x, kind)?, crate::vm::num::to_big(y, kind)?, crate::vm::num::to_big(z, kind)?);
+                    let (x, y, z) = (
+                        crate::vm::num::to_big(x, kind)?,
+                        crate::vm::num::to_big(y, kind)?,
+                        crate::vm::num::to_big(z, kind)?,
+                    );
                     crate::vm::num::float_value(kind, rug::Float::with_val(p, x.mul_add(&y, &z)))
                 })
                 .collect::<Result<Vec<_>, String>>()?;
@@ -381,10 +468,14 @@ fn show(value: &Value, how: Shown) -> String {
             None => n.to_string(),
         },
         // an `f32` (and the halves, which print as one) is printed as an `f32`, as the runtime's `printF32` does
-        (Value::Float(f), Some(FloatKind::F32 | FloatKind::F16 | FloatKind::BF16)) => (*f as f32).to_string(),
+        (Value::Float(f), Some(FloatKind::F32 | FloatKind::F16 | FloatKind::BF16)) => {
+            (*f as f32).to_string()
+        }
         (Value::Float(f), _) => f.to_string(),
         (Value::Wide(_), _) => match how.bits {
-            Some(bits) => crate::vm::num::signed(value, bits).map(|n| n.to_string()).unwrap_or_default(),
+            Some(bits) => crate::vm::num::signed(value, bits)
+                .map(|n| n.to_string())
+                .unwrap_or_default(),
             None => String::new(),
         },
         (Value::BigFloat(f), _) => f.to_string(),
@@ -395,18 +486,43 @@ fn show(value: &Value, how: Shown) -> String {
 /// `( a, b )` for one dimension, nested for more.
 fn render(items: &[Value], shape: &[usize], how: Shown) -> String {
     if shape.len() <= 1 {
-        return format!("( {} )", items.iter().map(|v| show(v, how)).collect::<Vec<_>>().join(", "));
+        return format!(
+            "( {} )",
+            items
+                .iter()
+                .map(|v| show(v, how))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
     }
     let chunk = items.len() / shape[0].max(1);
-    format!("( {} )", (0..shape[0]).map(|i| render(&items[i * chunk..(i + 1) * chunk], &shape[1..], how)).collect::<Vec<_>>().join(", "))
+    format!(
+        "( {} )",
+        (0..shape[0])
+            .map(|i| render(&items[i * chunk..(i + 1) * chunk], &shape[1..], how))
+            .collect::<Vec<_>>()
+            .join(", ")
+    )
 }
 
 /// The address `vector.load`/`store` use: the memref operand at `base` is its descriptor (`alloc`, `aligned`, `offset`, sizes, strides), and the
 /// operands from `first` on are the indices; the address is the aligned pointer plus `offset + sum(index * stride)` elements. Also the number of indices.
-fn element_address(frame: &VmFrame<'_>, op: OpId, _operands: usize, base: usize) -> Result<(usize, usize), String> {
-    let Value::Struct(descriptor) = frame.operand(op, base)? else { return Err("the memory of a vector load or store is a memref descriptor".into()) };
+fn element_address(
+    frame: &VmFrame<'_>,
+    op: OpId,
+    _operands: usize,
+    base: usize,
+) -> Result<(usize, usize), String> {
+    let Value::Struct(descriptor) = frame.operand(op, base)? else {
+        return Err("the memory of a vector load or store is a memref descriptor".into());
+    };
     let rank = (descriptor.len().saturating_sub(3)) / 2;
-    let word = |i: usize| descriptor.get(i).ok_or_else(|| "a short descriptor".to_owned())?.int();
+    let word = |i: usize| {
+        descriptor
+            .get(i)
+            .ok_or_else(|| "a short descriptor".to_owned())?
+            .int()
+    };
     let (aligned, offset) = (word(1)?, word(2)?);
     let first = base + 1;
     let indices = frame.module.op(op).operands.len() - first;
@@ -418,7 +534,11 @@ fn element_address(frame: &VmFrame<'_>, op: OpId, _operands: usize, base: usize)
         element += frame.operand(op, first + k)?.int()? * word(3 + rank + k)?;
     }
     // the element type of the memref is the lane type of the vector: the size of one lane
-    let vector_ty = if frame.op_name() == "vector.load" { frame.result_type(op, 0)? } else { frame.operand_type(op, 0)? };
+    let vector_ty = if frame.op_name() == "vector.load" {
+        frame.result_type(op, 0)?
+    } else {
+        frame.operand_type(op, 0)?
+    };
     let (_, lane) = lanes(frame.ctx, vector_ty).ok_or("a vector type")?;
     let step = crate::vm::memory::size_of(frame.module, frame.ctx, lane)? as i64;
     Ok(((aligned + element * step) as usize, indices))
@@ -440,23 +560,40 @@ struct Transfer {
 }
 
 impl Transfer {
-    fn new(frame: &VmFrame<'_>, op: OpId, base: usize, shape: &[usize], element: TypeId) -> Result<Transfer, String> {
-        let Value::Struct(descriptor) = frame.operand(op, base)? else { return Err("the memory of a transfer is a memref descriptor".into()) };
+    fn new(
+        frame: &VmFrame<'_>,
+        op: OpId,
+        base: usize,
+        shape: &[usize],
+        element: TypeId,
+    ) -> Result<Transfer, String> {
+        let Value::Struct(descriptor) = frame.operand(op, base)? else {
+            return Err("the memory of a transfer is a memref descriptor".into());
+        };
         let rank = descriptor.len().saturating_sub(3) / 2;
-        let word = |i: usize| -> Result<i64, String> { descriptor.get(i).ok_or_else(|| "a short descriptor".to_owned())?.int() };
+        let word = |i: usize| -> Result<i64, String> {
+            descriptor
+                .get(i)
+                .ok_or_else(|| "a short descriptor".to_owned())?
+                .int()
+        };
         let first = base + 1;
         let given = frame.module.op(op).operands.len();
         let wanted = first + rank;
         if given < wanted || shape.len() > rank {
             return Err("a transfer with the wrong number of indices".into());
         }
-        let start = (0..rank).map(|k| frame.operand(op, first + k)?.int()).collect::<Result<Vec<_>, _>>()?;
+        let start = (0..rank)
+            .map(|k| frame.operand(op, first + k)?.int())
+            .collect::<Result<Vec<_>, _>>()?;
         let mapping = transfer_mapping(frame, op, rank, shape.len())?;
         Ok(Transfer {
             aligned: word(1)?,
             offset: word(2)?,
             sizes: (0..rank).map(|k| word(3 + k)).collect::<Result<_, _>>()?,
-            strides: (0..rank).map(|k| word(3 + rank + k)).collect::<Result<_, _>>()?,
+            strides: (0..rank)
+                .map(|k| word(3 + rank + k))
+                .collect::<Result<_, _>>()?,
             start,
             shape: shape.to_vec(),
             mapping,
@@ -475,23 +612,47 @@ impl Transfer {
             }
             rest /= d;
         }
-        if index.iter().zip(&self.sizes).any(|(i, size)| *i < 0 || i >= size) {
+        if index
+            .iter()
+            .zip(&self.sizes)
+            .any(|(i, size)| *i < 0 || i >= size)
+        {
             return Ok(None);
         }
-        let element: i64 = self.offset + index.iter().zip(&self.strides).map(|(i, s)| i * s).sum::<i64>();
+        let element: i64 = self.offset
+            + index
+                .iter()
+                .zip(&self.strides)
+                .map(|(i, s)| i * s)
+                .sum::<i64>();
         Ok(Some((self.aligned + element * self.step) as usize))
     }
 }
 
 /// The affine maps of an attribute list (`indexing_maps`) as their result expressions, and how many dimensions the maps have.
-fn affine_maps(ctx: &crate::parser::ir::context::Context, module: &crate::parser::ir::module::Module, op: OpId, key: &str) -> Result<(Vec<Vec<crate::parser::dialects::affine::AffineExprId>>, usize), String> {
+fn affine_maps(
+    ctx: &crate::parser::ir::context::Context,
+    module: &crate::parser::ir::module::Module,
+    op: OpId,
+    key: &str,
+) -> Result<
+    (
+        Vec<Vec<crate::parser::dialects::affine::AffineExprId>>,
+        usize,
+    ),
+    String,
+> {
     use crate::parser::dialects::affine::{AffineMapId, AffineStore, MAP_KIND};
-    let Some(AttrValue::List(items, _)) = attr_of(ctx, module, op, key) else { return Err(format!("no `{key}`")) };
+    let Some(AttrValue::List(items, _)) = attr_of(ctx, module, op, key) else {
+        return Err(format!("no `{key}`"));
+    };
     let store = ctx.extension::<AffineStore>();
     let mut maps = Vec::new();
     let mut dimensions = 0usize;
     for item in items {
-        let AttrValue::Dialect { payload, .. } = item else { return Err(format!("`{key}` holds something that is not an affine map")) };
+        let AttrValue::Dialect { payload, .. } = item else {
+            return Err(format!("`{key}` holds something that is not an affine map"));
+        };
         let (kind, id) = payload.to_u32s();
         if kind != MAP_KIND {
             return Err(format!("`{key}` holds something that is not an affine map"));
@@ -504,13 +665,23 @@ fn affine_maps(ctx: &crate::parser::ir::context::Context, module: &crate::parser
 }
 
 /// The value of an affine expression at an iteration point.
-fn evaluate(ctx: &crate::parser::ir::context::Context, expr: crate::parser::dialects::affine::AffineExprId, point: &[i64]) -> Result<i64, String> {
+fn evaluate(
+    ctx: &crate::parser::ir::context::Context,
+    expr: crate::parser::dialects::affine::AffineExprId,
+    point: &[i64],
+) -> Result<i64, String> {
     use crate::parser::dialects::affine::{AffineBinOp, AffineExpr, AffineStore};
     let store = ctx.extension::<AffineStore>();
-    fn go(store: &AffineStore, e: crate::parser::dialects::affine::AffineExprId, point: &[i64]) -> Result<i64, String> {
+    fn go(
+        store: &AffineStore,
+        e: crate::parser::dialects::affine::AffineExprId,
+        point: &[i64],
+    ) -> Result<i64, String> {
         Ok(match store.expr(e) {
             AffineExpr::Const(c) => *c,
-            AffineExpr::Dim(d) => *point.get(*d as usize).ok_or("a dimension the point does not have")?,
+            AffineExpr::Dim(d) => *point
+                .get(*d as usize)
+                .ok_or("a dimension the point does not have")?,
             AffineExpr::Symbol(_) => return Err("a symbol in an indexing map".into()),
             AffineExpr::Binary { op, lhs, rhs } => {
                 let (l, r) = (go(store, *lhs, point)?, go(store, *rhs, point)?);
@@ -552,10 +723,17 @@ pub(crate) fn combine_op(kind: &str, float: bool) -> Result<&'static str, String
 
 /// For each dimension of the transferred vector, the dimension of the memref it moves along: from the `permutation_map` (a transpose names the
 /// dimensions in another order, a constant 0 is a broadcast), or the last dimensions in order when there is none.
-fn transfer_mapping(frame: &VmFrame<'_>, op: OpId, rank: usize, vector_rank: usize) -> Result<Vec<Option<usize>>, String> {
+fn transfer_mapping(
+    frame: &VmFrame<'_>,
+    op: OpId,
+    rank: usize,
+    vector_rank: usize,
+) -> Result<Vec<Option<usize>>, String> {
     use crate::parser::dialects::affine::{AffineExpr, AffineMapId, AffineStore, MAP_KIND};
     let Some(AttrValue::Dialect { payload, .. }) = frame.attr(op, "permutation_map") else {
-        return Ok((0..vector_rank).map(|k| Some(rank - vector_rank + k)).collect());
+        return Ok((0..vector_rank)
+            .map(|k| Some(rank - vector_rank + k))
+            .collect());
     };
     let (kind, id) = payload.to_u32s();
     if kind != MAP_KIND {
@@ -576,10 +754,18 @@ fn transfer_mapping(frame: &VmFrame<'_>, op: OpId, rank: usize, vector_rank: usi
         .collect()
 }
 
-pub(crate) fn attr_of<'a>(ctx: &'a crate::parser::ir::context::Context, module: &crate::parser::ir::module::Module, op: OpId, key: &str) -> Option<&'a AttrValue> {
+pub(crate) fn attr_of<'a>(
+    ctx: &'a crate::parser::ir::context::Context,
+    module: &crate::parser::ir::module::Module,
+    op: OpId,
+    key: &str,
+) -> Option<&'a AttrValue> {
     let key = module.attr_key(key);
     match ctx.get_attr(module.op(op).attrs)? {
-        AttrValue::Dict(items, _) => items.iter().find(|(k, _)| *k == key).and_then(|(_, v)| ctx.get_attr(*v)),
+        AttrValue::Dict(items, _) => items
+            .iter()
+            .find(|(k, _)| *k == key)
+            .and_then(|(_, v)| ctx.get_attr(*v)),
         _ => None,
     }
 }
@@ -599,7 +785,9 @@ pub(crate) fn contract_plan(
 ) -> Result<ContractPlan, String> {
     use crate::parser::dialects::affine::{AffineExpr, AffineStore};
     let (maps, dimensions) = affine_maps(ctx, module, op, "indexing_maps")?;
-    let [map_a, map_b, map_c] = maps.as_slice() else { return Err("a contraction has three indexing maps".into()) };
+    let [map_a, map_b, map_c] = maps.as_slice() else {
+        return Err("a contraction has three indexing maps".into());
+    };
     let shapes = types
         .iter()
         .map(|t| match ctx.get_type(t.base()) {
@@ -619,20 +807,30 @@ pub(crate) fn contract_plan(
         let store = ctx.extension::<AffineStore>();
         for (map, shape) in [map_a, map_b, map_c].into_iter().zip(&shapes) {
             if map.len() != shape.len() {
-                return Err("an indexing map with as many results as the operand has dimensions".into());
+                return Err(
+                    "an indexing map with as many results as the operand has dimensions".into(),
+                );
             }
             for (e, n) in map.iter().zip(shape) {
                 if let AffineExpr::Dim(d) = store.expr(*e) {
                     match extent[*d as usize] {
-                        Some(known) if known != *n => return Err("the operands disagree on the extent of a dimension".into()),
+                        Some(known) if known != *n => {
+                            return Err("the operands disagree on the extent of a dimension".into());
+                        }
                         _ => extent[*d as usize] = Some(*n),
                     }
                 }
             }
         }
     }
-    let extent: Vec<usize> = extent.into_iter().map(|e| e.ok_or_else(|| "a dimension that no operand is indexed by alone".to_owned())).collect::<Result<_, _>>()?;
-    let flat = |map: &[crate::parser::dialects::affine::AffineExprId], shape: &[usize], point: &[i64]| -> Result<usize, String> {
+    let extent: Vec<usize> = extent
+        .into_iter()
+        .map(|e| e.ok_or_else(|| "a dimension that no operand is indexed by alone".to_owned()))
+        .collect::<Result<_, _>>()?;
+    let flat = |map: &[crate::parser::dialects::affine::AffineExprId],
+                shape: &[usize],
+                point: &[i64]|
+     -> Result<usize, String> {
         let mut at = 0usize;
         for (e, n) in map.iter().zip(shape) {
             let v = evaluate(ctx, *e, point)?;
@@ -652,7 +850,11 @@ pub(crate) fn contract_plan(
             point[d] = (rest % extent[d]) as i64;
             rest /= extent[d];
         }
-        points.push([flat(map_a, &shapes[0], &point)?, flat(map_b, &shapes[1], &point)?, flat(map_c, &shapes[2], &point)?]);
+        points.push([
+            flat(map_a, &shapes[0], &point)?,
+            flat(map_b, &shapes[1], &point)?,
+            flat(map_c, &shapes[2], &point)?,
+        ]);
     }
     let kind = match attr_of(ctx, module, op, "kind") {
         Some(AttrValue::Id(id, _)) => module.get_ident(*id).to_owned(),
@@ -666,16 +868,31 @@ pub(crate) fn contract_plan(
 /// attribute says another), where the indexing maps (any affine expressions of the iteration dimensions) say which element of each operand the point
 /// reads. The extent of a dimension comes from the operand results that are that dimension alone. The accumulator starts as the third operand.
 fn contract(frame: &VmFrame<'_>, op: OpId) -> Result<Value, String> {
-    let types = [frame.operand_type(op, 0)?, frame.operand_type(op, 1)?, frame.operand_type(op, 2)?];
+    let types = [
+        frame.operand_type(op, 0)?,
+        frame.operand_type(op, 1)?,
+        frame.operand_type(op, 2)?,
+    ];
     let plan = contract_plan(frame.ctx, frame.module, op, types)?;
-    let element = lanes(frame.ctx, types[2]).map(|(_, e)| e).ok_or("a vector accumulator")?;
+    let element = lanes(frame.ctx, types[2])
+        .map(|(_, e)| e)
+        .ok_or("a vector accumulator")?;
     let float = float_kind(frame.ctx, element).is_some();
     let multiply = if float { "arith.mulf" } else { "arith.muli" };
     let combine = combine_op(&plan.kind, float)?;
-    let (a, b) = (vector(frame.operand(op, 0)?)?, vector(frame.operand(op, 1)?)?);
+    let (a, b) = (
+        vector(frame.operand(op, 0)?)?,
+        vector(frame.operand(op, 1)?)?,
+    );
     let mut acc = vector(frame.operand(op, 2)?)?;
     for [ia, ib, ic] in plan.points {
-        let product = apply(frame, op, multiply, element, vec![a[ia].clone(), b[ib].clone()])?;
+        let product = apply(
+            frame,
+            op,
+            multiply,
+            element,
+            vec![a[ia].clone(), b[ib].clone()],
+        )?;
         acc[ic] = apply(frame, op, combine, element, vec![acc[ic].clone(), product])?;
     }
     Ok(make_vector(frame.ctx, frame.result_type(op, 0)?, acc))

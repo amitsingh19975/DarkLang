@@ -30,10 +30,18 @@ pub(super) fn patterns(set: &mut PatternSet) {
     set.on("scf.while")
         .named("scf-while-to-cf")
         .run(lower_while);
-    set.on("scf.parallel").named("scf-parallel-to-cf").run(lower_parallel);
-    set.on("scf.forall").named("scf-forall-to-cf").run(lower_forall);
-    set.on("scf.execute_region").named("scf-execute-region-to-cf").run(lower_execute_region);
-    set.on("scf.index_switch").named("scf-index-switch-to-cf").run(lower_index_switch);
+    set.on("scf.parallel")
+        .named("scf-parallel-to-cf")
+        .run(lower_parallel);
+    set.on("scf.forall")
+        .named("scf-forall-to-cf")
+        .run(lower_forall);
+    set.on("scf.execute_region")
+        .named("scf-execute-region-to-cf")
+        .run(lower_execute_region);
+    set.on("scf.index_switch")
+        .named("scf-index-switch-to-cf")
+        .run(lower_index_switch);
 }
 
 fn is_named(rw: &Rewriter<'_, '_>, op: OpId, name: &str) -> bool {
@@ -226,7 +234,12 @@ fn lower_while(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
 /// Every `scf.yield` of `blocks` becomes a branch to `end` carrying what it yielded.
 fn yields_to(rw: &mut Rewriter<'_, '_>, blocks: &[BlockId], end: BlockId) {
     for &block in blocks {
-        let Some(term) = rw.terminator(block).filter(|&t| is_named(rw, t, "scf.yield")) else { continue };
+        let Some(term) = rw
+            .terminator(block)
+            .filter(|&t| is_named(rw, t, "scf.yield"))
+        else {
+            continue;
+        };
         let yielded = operands_of(rw, term);
         rw.create_before(term, OpSpec::new("cf.br").successor(end, &yielded));
         rw.erase(term);
@@ -250,13 +263,21 @@ fn lower_execute_region(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
 fn lower_index_switch(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
     let selector = *operands_of(rw, op).first()?;
     let regions: Vec<_> = rw.module().op(op).regions.to_vec();
-    let cases = crate::parser::dialects::shaped::list_attr(rw.ctx(), rw.module(), rw.module().op(op), "cases")?;
+    let cases = crate::parser::dialects::shaped::list_attr(
+        rw.ctx(),
+        rw.module(),
+        rw.module().op(op),
+        "cases",
+    )?;
     if regions.len() != cases.len() + 1 {
         return None;
     }
     let site = site(rw, op)?;
     let index = rw.ctx().intern_type(Type::Index);
-    let entries: Vec<BlockId> = regions.iter().map(|r| rw.module().region(*r).blocks.first().copied()).collect::<Option<_>>()?;
+    let entries: Vec<BlockId> = regions
+        .iter()
+        .map(|r| rw.module().region(*r).blocks.first().copied())
+        .collect::<Option<_>>()?;
     let blocks: Vec<Vec<BlockId>> = regions.iter().map(|r| rw.blocks_of(*r).to_vec()).collect();
     let (end, results) = cut_after(rw, op, &site);
     // the regions follow the switch, each after the last block of the one before
@@ -266,16 +287,24 @@ fn lower_index_switch(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
         after = *blocks[r].last()?;
         yields_to(rw, &blocks[r], end);
     }
-    let mut spec = OpSpec::new("cf.switch").operand(selector).successor(*entries.last()?, &[]);
+    let mut spec = OpSpec::new("cf.switch")
+        .operand(selector)
+        .successor(*entries.last()?, &[]);
     let mut values = Vec::new();
     for (case, entry) in cases.iter().zip(&entries) {
         spec = spec.successor(*entry, &[]);
         if let AttrValue::Int(..) = case {
             let inner = rw.ctx().intern_attr(case.clone());
-            values.push(AttrValue::Typed { value: inner, ty: index, span: TokenSpanIndex::INVALID });
+            values.push(AttrValue::Typed {
+                value: inner,
+                ty: index,
+                span: TokenSpanIndex::INVALID,
+            });
         }
     }
-    let list = rw.ctx().intern_attr(AttrValue::List(values, TokenSpanIndex::INVALID));
+    let list = rw
+        .ctx()
+        .intern_attr(AttrValue::List(values, TokenSpanIndex::INVALID));
     rw.create_at_end(site.block, spec.attr("case_values", list));
     rw.replace(op, &results)
 }
@@ -283,18 +312,36 @@ fn lower_index_switch(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
 fn index_constant(rw: &mut Rewriter<'_, '_>, before: OpId, n: i64) -> ValueId {
     let index = rw.ctx().intern_type(Type::Index);
     let id = rw.module().intern_int(i128::from(n));
-    let inner = rw.ctx().intern_attr(AttrValue::Int(id, TokenSpanIndex::INVALID));
-    let typed = rw.ctx().intern_attr(AttrValue::Typed { value: inner, ty: index, span: TokenSpanIndex::INVALID });
+    let inner = rw
+        .ctx()
+        .intern_attr(AttrValue::Int(id, TokenSpanIndex::INVALID));
+    let typed = rw.ctx().intern_attr(AttrValue::Typed {
+        value: inner,
+        ty: index,
+        span: TokenSpanIndex::INVALID,
+    });
     rw.constant(before, typed, index)
 }
 
-fn index_binary(rw: &mut Rewriter<'_, '_>, before: OpId, name: &'static str, a: ValueId, b: ValueId) -> ValueId {
+fn index_binary(
+    rw: &mut Rewriter<'_, '_>,
+    before: OpId,
+    name: &'static str,
+    a: ValueId,
+    b: ValueId,
+) -> ValueId {
     let index = rw.ctx().intern_type(Type::Index);
     let made = rw.create_before(before, OpSpec::new(name).operands(&[a, b]).result(index));
     rw.results(made)[0]
 }
 
-fn index_binary_at_end(rw: &mut Rewriter<'_, '_>, block: BlockId, name: &'static str, a: ValueId, b: ValueId) -> ValueId {
+fn index_binary_at_end(
+    rw: &mut Rewriter<'_, '_>,
+    block: BlockId,
+    name: &'static str,
+    a: ValueId,
+    b: ValueId,
+) -> ValueId {
     let index = rw.ctx().intern_type(Type::Index);
     let made = rw.create_at_end(block, OpSpec::new(name).operands(&[a, b]).result(index));
     rw.results(made)[0]
@@ -305,7 +352,13 @@ fn index_binary_at_end(rw: &mut Rewriter<'_, '_>, block: BlockId, name: &'static
 /// region is entered with the accumulator and the new value and left with the next accumulator.
 fn lower_parallel(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
     let operands = operands_of(rw, op);
-    let n = rw.module().op(op).regions.first().and_then(|r| rw.module().region(*r).blocks.first().copied()).map(|b| rw.module().block(b).args.len())?;
+    let n = rw
+        .module()
+        .op(op)
+        .regions
+        .first()
+        .and_then(|r| rw.module().region(*r).blocks.first().copied())
+        .map(|b| rw.module().block(b).args.len())?;
     if n == 0 || operands.len() < 3 * n {
         return None;
     }
@@ -318,7 +371,13 @@ fn lower_parallel(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
 /// `scf.forall`: a `parallel` with nothing to combine, from `0` by `1` when only the bounds are given.
 fn lower_forall(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
     let operands = operands_of(rw, op);
-    let n = rw.module().op(op).regions.first().and_then(|r| rw.module().region(*r).blocks.first().copied()).map(|b| rw.module().block(b).args.len())?;
+    let n = rw
+        .module()
+        .op(op)
+        .regions
+        .first()
+        .and_then(|r| rw.module().region(*r).blocks.first().copied())
+        .map(|b| rw.module().block(b).args.len())?;
     if n == 0 {
         return None;
     }
@@ -336,7 +395,14 @@ fn lower_forall(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
     lower_nest(rw, op, &lbs, &operands, &steps, &[])
 }
 
-fn lower_nest(rw: &mut Rewriter<'_, '_>, op: OpId, lbs: &[ValueId], ubs: &[ValueId], steps: &[ValueId], inits: &[ValueId]) -> Outcome {
+fn lower_nest(
+    rw: &mut Rewriter<'_, '_>,
+    op: OpId,
+    lbs: &[ValueId],
+    ubs: &[ValueId],
+    steps: &[ValueId],
+    inits: &[ValueId],
+) -> Outcome {
     let n = lbs.len();
     let body = *rw.module().op(op).regions.first()?;
     let entry = *rw.module().region(body).blocks.first()?;
@@ -373,10 +439,24 @@ fn lower_nest(rw: &mut Rewriter<'_, '_>, op: OpId, lbs: &[ValueId], ubs: &[Value
     // the test, then the induction variables from the counter, the last dimension changing fastest
     let i1 = rw.ctx().intern_type(Type::Integer(1));
     let slt = rw.module().intern_string("slt");
-    let predicate = rw.ctx().intern_attr(AttrValue::Str(slt, TokenSpanIndex::INVALID));
-    let test = rw.create_at_end(cond, OpSpec::new("arith.cmpi").operands(&[counter, total]).result(i1).attr("predicate", predicate));
+    let predicate = rw
+        .ctx()
+        .intern_attr(AttrValue::Str(slt, TokenSpanIndex::INVALID));
+    let test = rw.create_at_end(
+        cond,
+        OpSpec::new("arith.cmpi")
+            .operands(&[counter, total])
+            .result(i1)
+            .attr("predicate", predicate),
+    );
     let go = rw.results(test)[0];
-    rw.create_at_end(cond, OpSpec::new("cf.cond_br").operand(go).successor(head, &[]).successor(end, &accs));
+    rw.create_at_end(
+        cond,
+        OpSpec::new("cf.cond_br")
+            .operand(go)
+            .successor(head, &[])
+            .successor(end, &accs),
+    );
     let mut remaining = counter;
     let mut ivs = vec![counter; n];
     for k in (0..n).rev() {
@@ -388,11 +468,20 @@ fn lower_nest(rw: &mut Rewriter<'_, '_>, op: OpId, lbs: &[ValueId], ubs: &[Value
     rw.create_at_end(head, OpSpec::new("cf.br").successor(entry, &ivs));
 
     // the next iteration
-    let one = rw.create_at_end(inc, OpSpec::new("arith.constant").result(index).attr("value", {
-        let id = rw.module().intern_int(1);
-        let inner = rw.ctx().intern_attr(AttrValue::Int(id, TokenSpanIndex::INVALID));
-        rw.ctx().intern_attr(AttrValue::Typed { value: inner, ty: index, span: TokenSpanIndex::INVALID })
-    }));
+    let one = rw.create_at_end(
+        inc,
+        OpSpec::new("arith.constant").result(index).attr("value", {
+            let id = rw.module().intern_int(1);
+            let inner = rw
+                .ctx()
+                .intern_attr(AttrValue::Int(id, TokenSpanIndex::INVALID));
+            rw.ctx().intern_attr(AttrValue::Typed {
+                value: inner,
+                ty: index,
+                span: TokenSpanIndex::INVALID,
+            })
+        }),
+    );
     let one = rw.results(one)[0];
     let next = index_binary_at_end(rw, inc, "arith.addi", counter, one);
     let mut again: SmallVec<[ValueId; 4]> = SmallVec::new();
@@ -402,8 +491,14 @@ fn lower_nest(rw: &mut Rewriter<'_, '_>, op: OpId, lbs: &[ValueId], ubs: &[Value
 
     // the end of the body: nothing to combine, or each value folded into its accumulator by its region
     for block in body_blocks {
-        let Some(term) = rw.terminator(block) else { continue };
-        let name = if is_named(rw, term, "scf.reduce") { "scf.reduce" } else { "scf.yield" };
+        let Some(term) = rw.terminator(block) else {
+            continue;
+        };
+        let name = if is_named(rw, term, "scf.reduce") {
+            "scf.reduce"
+        } else {
+            "scf.yield"
+        };
         if !is_named(rw, term, name) {
             continue;
         }
@@ -437,7 +532,12 @@ fn lower_nest(rw: &mut Rewriter<'_, '_>, op: OpId, lbs: &[ValueId], ubs: &[Value
             }
             // out of it with the combined value, after the ones before it
             for rb in region_blocks {
-                let Some(ret) = rw.terminator(rb).filter(|&t| is_named(rw, t, "scf.reduce.return")) else { continue };
+                let Some(ret) = rw
+                    .terminator(rb)
+                    .filter(|&t| is_named(rw, t, "scf.reduce.return"))
+                else {
+                    continue;
+                };
                 let mut out: SmallVec<[ValueId; 4]> = SmallVec::new();
                 out.extend(previous.iter().copied());
                 out.extend(operands_of(rw, ret));
@@ -454,11 +554,14 @@ fn lower_nest(rw: &mut Rewriter<'_, '_>, op: OpId, lbs: &[ValueId], ubs: &[Value
         rw.erase(term);
     }
 
-    rw.create_at_end(site.block, OpSpec::new("cf.br").successor(cond, &{
-        let mut first: SmallVec<[ValueId; 4]> = SmallVec::new();
-        first.push(zero);
-        first.extend_from_slice(inits);
-        first
-    }));
+    rw.create_at_end(
+        site.block,
+        OpSpec::new("cf.br").successor(cond, &{
+            let mut first: SmallVec<[ValueId; 4]> = SmallVec::new();
+            first.push(zero);
+            first.extend_from_slice(inits);
+            first
+        }),
+    );
     rw.replace(op, &results)
 }

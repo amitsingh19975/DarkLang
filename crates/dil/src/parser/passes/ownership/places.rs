@@ -10,16 +10,32 @@ pub(super) fn field_name(module: &Module, ctx: &Context, op: OpId) -> Option<Str
 
 /// Where a memref points: the memref it is a view of (through `cast` and `field`), and the fields it
 /// goes through, each with whether the aggregate it is a field of is a union.
-pub(super) fn place_of(module: &Module, ctx: &Context, mut v: ValueId) -> (ValueId, Vec<(String, bool)>) {
+pub(super) fn place_of(
+    module: &Module,
+    ctx: &Context,
+    mut v: ValueId,
+) -> (ValueId, Vec<(String, bool)>) {
     use crate::parser::ir::{types::AggKind, value::ValueDef};
     let mut path = Vec::new();
     loop {
-        let ValueDef::OpResult { op } = module.value(v).def else { break };
+        let ValueDef::OpResult { op } = module.value(v).def else {
+            break;
+        };
         let data = module.op(op);
-        let Some(src) = data.operands.first().map(|u| u.value) else { break };
+        let Some(src) = data.operands.first().map(|u| u.value) else {
+            break;
+        };
         match module.get_string(data.name) {
             // a view over the same memory with another shape: the place is the whole of it
-            "memref.cast" | "memref.collapse_shape" | "memref.expand_shape" | "memref.transpose" | "memref.reshape" | "memref.reinterpret_cast" | "memref.view" | "memref.assume_alignment" | "memref.extract_strided_metadata" => v = src,
+            "memref.cast"
+            | "memref.collapse_shape"
+            | "memref.expand_shape"
+            | "memref.transpose"
+            | "memref.reshape"
+            | "memref.reinterpret_cast"
+            | "memref.view"
+            | "memref.assume_alignment"
+            | "memref.extract_strided_metadata" => v = src,
             // a window onto part of the buffer: which part, when it is written in the op
             "memref.subview" => {
                 path.push((window_segment(module, ctx, op), false));
@@ -27,7 +43,13 @@ pub(super) fn place_of(module: &Module, ctx: &Context, mut v: ValueId) -> (Value
             }
             "memref.field" => {
                 let union = match ctx.get_type(module.value(src).ty) {
-                    Some(Type::Memref { elem, .. }) => matches!(ctx.get_type(*elem), Some(Type::Aggregate { kind: AggKind::Union, .. })),
+                    Some(Type::Memref { elem, .. }) => matches!(
+                        ctx.get_type(*elem),
+                        Some(Type::Aggregate {
+                            kind: AggKind::Union,
+                            ..
+                        })
+                    ),
                     _ => false,
                 };
                 path.push((field_name(module, ctx, op).unwrap_or_default(), union));
@@ -77,7 +99,10 @@ pub(super) fn symbolic(m: &Matchers<'_>, module: &Module, v: ValueId, depth: u32
                     if let Ok(c) = i64::try_from(c) {
                         let inner = symbolic(m, module, x, depth + 1);
                         if let Some(k) = inner.k.checked_add(c) {
-                            return Off { base: inner.base, k };
+                            return Off {
+                                base: inner.base,
+                                k,
+                            };
                         }
                     }
                 }
@@ -89,7 +114,10 @@ pub(super) fn symbolic(m: &Matchers<'_>, module: &Module, v: ValueId, depth: u32
     fn symbol(v: ValueId) -> Off {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         v.hash(&mut h);
-        Off { base: h.finish() | 1, k: 0 }
+        Off {
+            base: h.finish() | 1,
+            k: 0,
+        }
     }
 }
 
@@ -106,14 +134,20 @@ pub(super) fn window_segment(module: &Module, ctx: &Context, op: OpId) -> String
             Some(AttrValue::List(items, _)) => items
                 .iter()
                 .map(|i| match i {
-                    AttrValue::Int(id, _) => Some((module.integer(*id).and_then(|n| n.to_i64()), None)),
+                    AttrValue::Int(id, _) => {
+                        Some((module.integer(*id).and_then(|n| n.to_i64()), None))
+                    }
                     _ => Some((None, dynamic.next())),
                 })
                 .collect(),
             _ => Vec::new(),
         }
     };
-    let (o, s, t) = (list("static_offsets"), list("static_sizes"), list("static_strides"));
+    let (o, s, t) = (
+        list("static_offsets"),
+        list("static_sizes"),
+        list("static_strides"),
+    );
     let number = |e: Option<&Option<(Option<i64>, Option<ValueId>)>>| match e.copied().flatten() {
         Some((Some(n), _)) => Some(n),
         Some((None, Some(v))) => m.const_int(v).and_then(|k| i64::try_from(k).ok()),
@@ -139,7 +173,10 @@ pub(super) fn window_dims(segment: &str) -> Option<Vec<Dim>> {
     let off = |t: &str| match t.strip_prefix('b') {
         Some(rest) => {
             let (base, k) = rest.split_once('+')?;
-            Some(Off { base: u64::from_str_radix(base, 16).ok()?, k: k.parse().ok()? })
+            Some(Off {
+                base: u64::from_str_radix(base, 16).ok()?,
+                k: k.parse().ok()?,
+            })
         }
         None => num(t).map(|k| Off { base: 0, k }),
     };
@@ -147,7 +184,11 @@ pub(super) fn window_dims(segment: &str) -> Option<Vec<Dim>> {
         body.split(';')
             .map(|d| {
                 let mut p = d.split(':');
-                Dim { offset: p.next().and_then(off), size: p.next().and_then(num), stride: p.next().and_then(num) }
+                Dim {
+                    offset: p.next().and_then(off),
+                    size: p.next().and_then(num),
+                    stride: p.next().and_then(num),
+                }
             })
             .collect(),
     )
@@ -160,13 +201,21 @@ pub(super) fn window_text(dims: &[Dim]) -> String {
         Some(Off { base, k }) => format!("b{base:x}+{k}"),
         None => "?".to_owned(),
     };
-    format!("#{}", dims.iter().map(|d| format!("{}:{}:{}", at(d.offset), show(d.size), show(d.stride))).collect::<Vec<_>>().join(";"))
+    format!(
+        "#{}",
+        dims.iter()
+            .map(|d| format!("{}:{}:{}", at(d.offset), show(d.size), show(d.stride)))
+            .collect::<Vec<_>>()
+            .join(";")
+    )
 }
 
 /// The indices of an element segment (`[1,2]`), with `None` for one only known at run time (`[*]`).
 pub(super) fn index_of(segment: &str) -> Option<Vec<i64>> {
     let body = segment.strip_prefix('[')?.strip_suffix(']')?;
-    body.split(',').map(|t| t.trim().parse::<i64>().ok()).collect()
+    body.split(',')
+        .map(|t| t.trim().parse::<i64>().ok())
+        .collect()
 }
 
 /// An element index that is a number of cells past a base only known at run time (`[b1f+3]`).
@@ -182,7 +231,9 @@ pub(super) fn window_has(dims: &[Dim], index: &[i64]) -> bool {
         return true;
     }
     dims.iter().zip(index).all(|(d, &i)| {
-        let (Some(o), Some(s), Some(t)) = (d.offset, d.size, d.stride) else { return true };
+        let (Some(o), Some(s), Some(t)) = (d.offset, d.size, d.stride) else {
+            return true;
+        };
         if o.base != 0 || t == 0 || s < 0 {
             return true;
         }
@@ -199,21 +250,49 @@ pub(super) fn compose_windows(path: Path) -> Path {
         if seg.0.starts_with('[') {
             if let Some(window) = out.last().and_then(|l| window_dims(&l.0)) {
                 // a window that starts past a base known only at run time: the index stays past that base
-                if let (Some(idx), [Dim { offset: Some(Off { base, k }), stride: Some(t), .. }]) = (index_of(&seg.0), window.as_slice()) {
+                if let (
+                    Some(idx),
+                    [
+                        Dim {
+                            offset: Some(Off { base, k }),
+                            stride: Some(t),
+                            ..
+                        },
+                    ],
+                ) = (index_of(&seg.0), window.as_slice())
+                {
                     if *base != 0 && idx.len() == 1 {
                         if let Some(at) = idx[0].checked_mul(*t).and_then(|d| d.checked_add(*k)) {
-                            *out.last_mut().expect("there is a last") = (format!("[b{base:x}+{at}]"), false);
+                            *out.last_mut().expect("there is a last") =
+                                (format!("[b{base:x}+{at}]"), false);
                             continue;
                         }
                     }
                 }
                 let absolute = index_of(&seg.0).and_then(|idx| {
                     (idx.len() == window.len())
-                        .then(|| window.iter().zip(&idx).map(|(d, &i)| d.offset.filter(|o| o.base == 0).zip(d.stride).and_then(|(o, t)| i.checked_mul(t)?.checked_add(o.k))).collect::<Option<Vec<i64>>>())
+                        .then(|| {
+                            window
+                                .iter()
+                                .zip(&idx)
+                                .map(|(d, &i)| {
+                                    d.offset
+                                        .filter(|o| o.base == 0)
+                                        .zip(d.stride)
+                                        .and_then(|(o, t)| i.checked_mul(t)?.checked_add(o.k))
+                                })
+                                .collect::<Option<Vec<i64>>>()
+                        })
                         .flatten()
                 });
                 *out.last_mut().expect("there is a last") = match absolute {
-                    Some(idx) => (format!("[{}]", idx.iter().map(i64::to_string).collect::<Vec<_>>().join(",")), false),
+                    Some(idx) => (
+                        format!(
+                            "[{}]",
+                            idx.iter().map(i64::to_string).collect::<Vec<_>>().join(",")
+                        ),
+                        false,
+                    ),
                     None => ("[*]".to_owned(), false),
                 };
                 continue;
@@ -229,7 +308,10 @@ pub(super) fn compose_windows(path: Path) -> Path {
                             let (start, step, at) = (o.offset?, o.stride?, i.offset?);
                             // the inner offset counts in outer steps: a run-time part stays only if the step is one
                             let scaled = match at.base {
-                                0 => Off { base: 0, k: at.k.checked_mul(step)? },
+                                0 => Off {
+                                    base: 0,
+                                    k: at.k.checked_mul(step)?,
+                                },
                                 _ if step == 1 => at,
                                 _ => return None,
                             };
@@ -237,7 +319,10 @@ pub(super) fn compose_windows(path: Path) -> Path {
                                 (0, b) | (b, 0) => b,
                                 _ => return None,
                             };
-                            Some(Off { base, k: start.k.checked_add(scaled.k)? })
+                            Some(Off {
+                                base,
+                                k: start.k.checked_add(scaled.k)?,
+                            })
                         })(),
                         size: i.size,
                         stride: o.stride.zip(i.stride).and_then(|(a, b)| a.checked_mul(b)),
@@ -257,7 +342,9 @@ pub(super) fn compose_windows(path: Path) -> Path {
 /// of the step.
 pub(super) fn windows_disjoint(a: &[Dim], b: &[Dim]) -> bool {
     a.iter().zip(b).any(|(x, y)| {
-        let (Some(xo), Some(yo), Some(xs), Some(ys), Some(xt), Some(yt)) = (x.offset, y.offset, x.size, y.size, x.stride, y.stride) else {
+        let (Some(xo), Some(yo), Some(xs), Some(ys), Some(xt), Some(yt)) =
+            (x.offset, y.offset, x.size, y.size, x.stride, y.stride)
+        else {
             return false;
         };
         if xo.base != yo.base || xs < 1 || ys < 1 || xt == 0 || yt == 0 {
@@ -265,16 +352,24 @@ pub(super) fn windows_disjoint(a: &[Dim], b: &[Dim]) -> bool {
         }
         // small enough to look at the cells: the ranges may meet where the cells do not (0, 2 and 1)
         if xs <= 512 && ys <= 512 {
-            let cells: AHashSet<i64> = (0..xs).filter_map(|k| k.checked_mul(xt)?.checked_add(xo.k)).collect();
-            return !(0..ys).filter_map(|k| k.checked_mul(yt)?.checked_add(yo.k)).any(|c| cells.contains(&c));
+            let cells: AHashSet<i64> = (0..xs)
+                .filter_map(|k| k.checked_mul(xt)?.checked_add(xo.k))
+                .collect();
+            return !(0..ys)
+                .filter_map(|k| k.checked_mul(yt)?.checked_add(yo.k))
+                .any(|c| cells.contains(&c));
         }
         // the first and last element, whichever way it steps
         let span = |o: i64, s: i64, t: i64| -> Option<(i64, i64)> {
             let end = (s - 1).checked_mul(t)?.checked_add(o)?;
             Some((o.min(end), o.max(end)))
         };
-        let (Some((xl, xh)), Some((yl, yh))) = (span(xo.k, xs, xt), span(yo.k, ys, yt)) else { return false };
-        xh < yl || yh < xl || (xt.abs() == yt.abs() && xt.abs() > 1 && (xo.k - yo.k).rem_euclid(xt.abs()) != 0)
+        let (Some((xl, xh)), Some((yl, yh))) = (span(xo.k, xs, xt), span(yo.k, ys, yt)) else {
+            return false;
+        };
+        xh < yl
+            || yh < xl
+            || (xt.abs() == yt.abs() && xt.abs() > 1 && (xo.k - yo.k).rem_euclid(xt.abs()) != 0)
     })
 }
 
@@ -317,7 +412,13 @@ pub(super) fn paths_overlap(pa: &Path, pb: &Path) -> bool {
             (Some(dims), Some(idx), _) => window_has(&dims, &idx),
             // past a base: it is in the window if the window starts past the same base and reaches it
             (Some(dims), None, Some((base, k))) => match dims.as_slice() {
-                [Dim { offset: Some(o), size: Some(n), stride: Some(t) }] if o.base == base && *t != 0 && *n >= 0 => {
+                [
+                    Dim {
+                        offset: Some(o),
+                        size: Some(n),
+                        stride: Some(t),
+                    },
+                ] if o.base == base && *t != 0 && *n >= 0 => {
                     let rel = k - o.k;
                     rel % t == 0 && (0..*n).contains(&(rel / t))
                 }
@@ -330,7 +431,11 @@ pub(super) fn paths_overlap(pa: &Path, pb: &Path) -> bool {
         {
             return false;
         }
-        if x.0.starts_with('#') || y.0.starts_with('#') || x.0.starts_with('[') || y.0.starts_with('[') {
+        if x.0.starts_with('#')
+            || y.0.starts_with('#')
+            || x.0.starts_with('[')
+            || y.0.starts_with('[')
+        {
             continue;
         }
         if x.0 != y.0 {
@@ -344,10 +449,21 @@ pub(super) fn paths_overlap(pa: &Path, pb: &Path) -> bool {
 
 /// The part of the memory `v` is: the root it was taken from and the fields to it, through the loan
 /// it holds when it is a view of a field of a struct.
-pub(super) fn place_with(loans: &AHashMap<ValueId, Loans>, module: &Module, ctx: &Context, v: ValueId) -> (ValueId, Path) {
+pub(super) fn place_with(
+    loans: &AHashMap<ValueId, Loans>,
+    module: &Module,
+    ctx: &Context,
+    v: ValueId,
+) -> (ValueId, Path) {
     let (root, path) = place_of(module, ctx, v);
-    match loans.get(&root).and_then(|l| l.iter().find(|(p, _)| p.is_empty())) {
-        Some((_, loan)) => (loan.root, compose_windows(loan.path.iter().cloned().chain(path).collect())),
+    match loans
+        .get(&root)
+        .and_then(|l| l.iter().find(|(p, _)| p.is_empty()))
+    {
+        Some((_, loan)) => (
+            loan.root,
+            compose_windows(loan.path.iter().cloned().chain(path).collect()),
+        ),
         None => (root, path),
     }
 }
@@ -377,9 +493,15 @@ pub(super) fn place_text(key: &str) -> String {
 
 /// The fields of a path, as the text a slot is known by.
 pub(super) fn path_text(path: &Path) -> String {
-    path.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(".")
+    path.iter()
+        .map(|(n, _)| n.as_str())
+        .collect::<Vec<_>>()
+        .join(".")
 }
 
 pub(super) fn segments(path: &str) -> Path {
-    path.split('.').filter(|s| !s.is_empty()).map(|s| (s.to_owned(), false)).collect()
+    path.split('.')
+        .filter(|s| !s.is_empty())
+        .map(|s| (s.to_owned(), false))
+        .collect()
 }

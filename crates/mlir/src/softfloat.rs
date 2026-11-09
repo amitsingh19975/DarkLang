@@ -111,7 +111,10 @@ fn to_integer_of(x: &Float, low: Integer, high: Integer) -> Integer {
     if x.is_infinite() {
         return if x.is_sign_negative() { low } else { high };
     }
-    let n = x.to_integer_round(rug::float::Round::Zero).map(|(i, _)| i).unwrap_or_default();
+    let n = x
+        .to_integer_round(rug::float::Round::Zero)
+        .map(|(i, _)| i)
+        .unwrap_or_default();
     if n < low {
         low
     } else if n > high {
@@ -121,22 +124,34 @@ fn to_integer_of(x: &Float, low: Integer, high: Integer) -> Integer {
     }
 }
 extern "C" fn to_i32(a: Quad) -> i32 {
-    to_integer(a, Integer::from(i32::MIN), Integer::from(i32::MAX)).to_i32().unwrap_or(0)
+    to_integer(a, Integer::from(i32::MIN), Integer::from(i32::MAX))
+        .to_i32()
+        .unwrap_or(0)
 }
 extern "C" fn to_i64(a: Quad) -> i64 {
-    to_integer(a, Integer::from(i64::MIN), Integer::from(i64::MAX)).to_i64().unwrap_or(0)
+    to_integer(a, Integer::from(i64::MIN), Integer::from(i64::MAX))
+        .to_i64()
+        .unwrap_or(0)
 }
 extern "C" fn to_u32(a: Quad) -> u32 {
-    to_integer(a, Integer::new(), Integer::from(u32::MAX)).to_u32().unwrap_or(0)
+    to_integer(a, Integer::new(), Integer::from(u32::MAX))
+        .to_u32()
+        .unwrap_or(0)
 }
 extern "C" fn to_u64(a: Quad) -> u64 {
-    to_integer(a, Integer::new(), Integer::from(u64::MAX)).to_u64().unwrap_or(0)
+    to_integer(a, Integer::new(), Integer::from(u64::MAX))
+        .to_u64()
+        .unwrap_or(0)
 }
 extern "C" fn to_u128(a: Quad) -> u128 {
-    to_integer(a, Integer::new(), Integer::from(u128::MAX)).to_u128().unwrap_or(0)
+    to_integer(a, Integer::new(), Integer::from(u128::MAX))
+        .to_u128()
+        .unwrap_or(0)
 }
 extern "C" fn to_i128(a: Quad) -> i128 {
-    to_integer(a, Integer::from(i128::MIN), Integer::from(i128::MAX)).to_i128().unwrap_or(0)
+    to_integer(a, Integer::from(i128::MIN), Integer::from(i128::MAX))
+        .to_i128()
+        .unwrap_or(0)
 }
 
 /// `-0` and NaN are not special here: the sign bit is flipped by the compiler itself (`fneg`), so there is no routine for it.
@@ -200,7 +215,9 @@ fn decode<const E: u8>(bits: u128) -> Float {
     match E {
         F80 => f80_from_bits(bits as u64, (bits >> 64) as u64),
         // the high double in the low half, the low double above it
-        PPC => Float::with_val(106, f64::from_bits(bits as u64)) + f64::from_bits((bits >> 64) as u64),
+        PPC => {
+            Float::with_val(106, f64::from_bits(bits as u64)) + f64::from_bits((bits >> 64) as u64)
+        }
         _ => f128_from_bits(bits),
     }
 }
@@ -271,8 +288,20 @@ fn binary_op(name: &str, x: Float, y: Float, p: u32) -> Float {
         // C's `fmod`: the sign of the dividend
         "rem" => Float::with_val(p, x % y),
         // the IEEE `maximum`/`minimum` propagate a NaN; `maxnum`/`minnum` return the number
-        "maximumf" => if x.is_nan() || y.is_nan() { Float::with_val(p, Special::Nan) } else { x.max(&y) },
-        "minimumf" => if x.is_nan() || y.is_nan() { Float::with_val(p, Special::Nan) } else { x.min(&y) },
+        "maximumf" => {
+            if x.is_nan() || y.is_nan() {
+                Float::with_val(p, Special::Nan)
+            } else {
+                x.max(&y)
+            }
+        }
+        "minimumf" => {
+            if x.is_nan() || y.is_nan() {
+                Float::with_val(p, Special::Nan)
+            } else {
+                x.min(&y)
+            }
+        }
         "maxnumf" => x.max(&y),
         "minnumf" => x.min(&y),
         _ => unreachable!("a name from `BINARY`"),
@@ -280,10 +309,18 @@ fn binary_op(name: &str, x: Float, y: Float, p: u32) -> Float {
 }
 
 extern "C" fn h_unary<const E: u8, const O: usize>(a: u128) -> u128 {
-    encode::<E>(&Float::with_val(precision::<E>(), unary_op(UNARY[O], decode::<E>(a))))
+    encode::<E>(&Float::with_val(
+        precision::<E>(),
+        unary_op(UNARY[O], decode::<E>(a)),
+    ))
 }
 extern "C" fn h_binary<const E: u8, const O: usize>(a: u128, b: u128) -> u128 {
-    encode::<E>(&binary_op(BINARY[O], decode::<E>(a), decode::<E>(b), precision::<E>()))
+    encode::<E>(&binary_op(
+        BINARY[O],
+        decode::<E>(a),
+        decode::<E>(b),
+        precision::<E>(),
+    ))
 }
 extern "C" fn h_predicate<const E: u8, const O: usize>(a: u128) -> i32 {
     let x = decode::<E>(a);
@@ -302,11 +339,17 @@ extern "C" fn h_predicate<const E: u8, const O: usize>(a: u128) -> i32 {
     }) as i32
 }
 extern "C" fn h_fma<const E: u8>(a: u128, b: u128, c: u128) -> u128 {
-    encode::<E>(&Float::with_val(precision::<E>(), decode::<E>(a).mul_add(&decode::<E>(b), &decode::<E>(c))))
+    encode::<E>(&Float::with_val(
+        precision::<E>(),
+        decode::<E>(a).mul_add(&decode::<E>(b), &decode::<E>(c)),
+    ))
 }
 extern "C" fn h_fpowi<const E: u8>(a: u128, n: i64) -> u128 {
     use rug::ops::Pow;
-    encode::<E>(&Float::with_val(precision::<E>(), decode::<E>(a).pow(&Float::with_val(64, n))))
+    encode::<E>(&Float::with_val(
+        precision::<E>(),
+        decode::<E>(a).pow(&Float::with_val(64, n)),
+    ))
 }
 /// `arith.cmpf` by its predicate's index: `false oeq ogt oge olt ole one ord ueq ugt uge ult ule une uno true`.
 extern "C" fn h_cmp<const E: u8>(a: u128, b: u128, predicate: i64) -> i32 {
@@ -346,10 +389,18 @@ extern "C" fn h_from_u64<const E: u8>(x: i64) -> u128 {
     encode::<E>(&Float::with_val(precision::<E>(), x as u64))
 }
 extern "C" fn h_to_i64<const E: u8>(a: u128) -> i64 {
-    to_integer_of(&decode::<E>(a), Integer::from(i64::MIN), Integer::from(i64::MAX)).to_i64().unwrap_or(0)
+    to_integer_of(
+        &decode::<E>(a),
+        Integer::from(i64::MIN),
+        Integer::from(i64::MAX),
+    )
+    .to_i64()
+    .unwrap_or(0)
 }
 extern "C" fn h_to_u64<const E: u8>(a: u128) -> i64 {
-    to_integer_of(&decode::<E>(a), Integer::new(), Integer::from(u64::MAX)).to_u64().unwrap_or(0) as i64
+    to_integer_of(&decode::<E>(a), Integer::new(), Integer::from(u64::MAX))
+        .to_u64()
+        .unwrap_or(0) as i64
 }
 extern "C" fn h_from_wide<const E: u8>(words: *const u64, bits: i64, signed: i64) -> u128 {
     let count = (bits as usize).div_ceil(64);
@@ -360,12 +411,19 @@ extern "C" fn h_from_wide<const E: u8>(words: *const u64, bits: i64, signed: i64
         n |= Integer::from(*w) << (64 * i as u32);
     }
     let n = n.keep_bits(bits as u32);
-    let n = if signed != 0 && bits > 0 && n.get_bit(bits as u32 - 1) { n - (Integer::from(1) << bits as u32) } else { n };
+    let n = if signed != 0 && bits > 0 && n.get_bit(bits as u32 - 1) {
+        n - (Integer::from(1) << bits as u32)
+    } else {
+        n
+    };
     encode::<E>(&Float::with_val(precision::<E>(), n))
 }
 extern "C" fn h_to_wide<const E: u8>(a: u128, words: *mut u64, bits: i64, signed: i64) -> i32 {
     let (low, high) = if signed != 0 {
-        (-(Integer::from(1) << (bits as u32 - 1)), (Integer::from(1) << (bits as u32 - 1)) - 1)
+        (
+            -(Integer::from(1) << (bits as u32 - 1)),
+            (Integer::from(1) << (bits as u32 - 1)) - 1,
+        )
     } else {
         (Integer::new(), (Integer::from(1) << bits as u32) - 1)
     };
@@ -374,7 +432,11 @@ extern "C" fn h_to_wide<const E: u8>(a: u128, words: *mut u64, bits: i64, signed
     let pattern = n.keep_bits(count as u32 * 64);
     for i in 0..count {
         // SAFETY: the generated code reserved `count` words there
-        unsafe { words.add(i).write((pattern.clone() >> (64 * i as u32)).to_u64_wrapping()) };
+        unsafe {
+            words
+                .add(i)
+                .write((pattern.clone() >> (64 * i as u32)).to_u64_wrapping())
+        };
     }
     0
 }
@@ -388,7 +450,11 @@ macro_rules! pointers {
 }
 
 /// Every helper of one kind: `(name, address)`.
-fn family<const E: u8>(unary_ptrs: Vec<usize>, binary_ptrs: Vec<usize>, predicate_ptrs: Vec<usize>) -> Vec<(String, usize)> {
+fn family<const E: u8>(
+    unary_ptrs: Vec<usize>,
+    binary_ptrs: Vec<usize>,
+    predicate_ptrs: Vec<usize>,
+) -> Vec<(String, usize)> {
     let tag = TAGS[E as usize];
     let mut out = Vec::new();
     for (name, address) in UNARY.iter().zip(unary_ptrs) {
@@ -458,7 +524,11 @@ extern "C" fn print_wide(words: *const u64, bits: i64) {
         n |= Integer::from(*w) << (64 * i as u32);
     }
     let n = n.keep_bits(bits as u32);
-    let n = if bits > 0 && n.get_bit(bits as u32 - 1) { n - (Integer::from(1) << bits as u32) } else { n };
+    let n = if bits > 0 && n.get_bit(bits as u32 - 1) {
+        n - (Integer::from(1) << bits as u32)
+    } else {
+        n
+    };
     print!("{n}");
 }
 extern "C" fn h_print<const E: u8>(a: u128) {
@@ -466,7 +536,11 @@ extern "C" fn h_print<const E: u8>(a: u128) {
 }
 
 fn helpers() -> Vec<(String, usize)> {
-    assert_eq!((UNARY.len(), BINARY.len(), PREDICATES.len()), (31, 12, 4), "the instance lists below follow the tables of `emu`");
+    assert_eq!(
+        (UNARY.len(), BINARY.len(), PREDICATES.len()),
+        (31, 12, 4),
+        "the instance lists below follow the tables of `emu`"
+    );
     macro_rules! kind {
         ($e:literal) => {
             family::<$e>(
@@ -482,12 +556,30 @@ fn helpers() -> Vec<(String, usize)> {
     all.extend(kind!(2));
     // between kinds
     let cross: [(&str, usize); 6] = [
-        ("__dark_f80_from_ppc", h_convert::<F80, PPC> as *const () as usize),
-        ("__dark_f80_from_f128", h_convert::<F80, F128> as *const () as usize),
-        ("__dark_ppc_from_f80", h_convert::<PPC, F80> as *const () as usize),
-        ("__dark_ppc_from_f128", h_convert::<PPC, F128> as *const () as usize),
-        ("__dark_f128_from_f80", h_convert::<F128, F80> as *const () as usize),
-        ("__dark_f128_from_ppc", h_convert::<F128, PPC> as *const () as usize),
+        (
+            "__dark_f80_from_ppc",
+            h_convert::<F80, PPC> as *const () as usize,
+        ),
+        (
+            "__dark_f80_from_f128",
+            h_convert::<F80, F128> as *const () as usize,
+        ),
+        (
+            "__dark_ppc_from_f80",
+            h_convert::<PPC, F80> as *const () as usize,
+        ),
+        (
+            "__dark_ppc_from_f128",
+            h_convert::<PPC, F128> as *const () as usize,
+        ),
+        (
+            "__dark_f128_from_f80",
+            h_convert::<F128, F80> as *const () as usize,
+        ),
+        (
+            "__dark_f128_from_ppc",
+            h_convert::<F128, PPC> as *const () as usize,
+        ),
     ];
     all.extend(cross.into_iter().map(|(n, a)| (n.to_owned(), a)));
     let printers: [(&str, usize); 10] = [
@@ -516,22 +608,46 @@ mod tests {
 
     #[test]
     fn the_routines_compute_in_binary128() {
-        assert_eq!(f128_to_bits(&unpack(add(q(1.5), q(2.25)))), f128_to_bits(&Float::with_val(113, 3.75)));
+        assert_eq!(
+            f128_to_bits(&unpack(add(q(1.5), q(2.25)))),
+            f128_to_bits(&Float::with_val(113, 3.75))
+        );
         // 1 + 2^-100 survives (an f64 would lose it)
         let tiny = div(q(1.0), q(2f64.powi(100)));
         let sum = add(q(1.0), tiny);
-        assert_ne!(f128_to_bits(&unpack(sum)), f128_to_bits(&Float::with_val(113, 1)));
-        assert_eq!(f128_to_bits(&unpack(sub(sum, q(1.0)))), f128_to_bits(&unpack(tiny)));
+        assert_ne!(
+            f128_to_bits(&unpack(sum)),
+            f128_to_bits(&Float::with_val(113, 1))
+        );
+        assert_eq!(
+            f128_to_bits(&unpack(sub(sum, q(1.0)))),
+            f128_to_bits(&unpack(tiny))
+        );
         assert_eq!(unpack(mul(q(3.0), q(-4.0))), -12);
-        assert_eq!(unpack(div(q(1.0), q(0.0))), Float::with_val(113, Special::Infinity));
+        assert_eq!(
+            unpack(div(q(1.0), q(0.0))),
+            Float::with_val(113, Special::Infinity)
+        );
     }
 
     #[test]
     fn comparisons_follow_the_compiler_runtime() {
         let nan = quad(Float::with_val(113, Special::Nan));
-        assert!(lt(q(1.0), q(2.0)) < 0 && le(q(2.0), q(2.0)) <= 0 && gt(q(3.0), q(2.0)) > 0 && ge(q(2.0), q(2.0)) >= 0 && eq(q(2.0), q(2.0)) == 0);
+        assert!(
+            lt(q(1.0), q(2.0)) < 0
+                && le(q(2.0), q(2.0)) <= 0
+                && gt(q(3.0), q(2.0)) > 0
+                && ge(q(2.0), q(2.0)) >= 0
+                && eq(q(2.0), q(2.0)) == 0
+        );
         // unordered: `lt`, `le`, `eq` must not be true, and `gt`, `ge` must not be true
-        assert!(lt(nan, q(1.0)) >= 0 && le(nan, q(1.0)) > 0 && eq(nan, nan) != 0 && gt(nan, q(1.0)) <= 0 && ge(nan, q(1.0)) < 0);
+        assert!(
+            lt(nan, q(1.0)) >= 0
+                && le(nan, q(1.0)) > 0
+                && eq(nan, nan) != 0
+                && gt(nan, q(1.0)) <= 0
+                && ge(nan, q(1.0)) < 0
+        );
         assert_eq!(unord(nan, q(1.0)), 1);
         assert_eq!(unord(q(1.0), q(2.0)), 0);
     }

@@ -144,8 +144,15 @@ impl<'a> PassDiagnostics<'a> {
         let (loc, diag) = (loc.into(), diag.into_diag());
         if diag.class == DiagClass::User {
             if let Some(mapper) = self.ctx.extension::<MapperSlot>().get() {
-                let report = Report { kind: Kind::Raw(diag.clone()), primary: loc, labels: Vec::new() };
-                let cx = MapCx { module: self.module, ctx: self.ctx };
+                let report = Report {
+                    kind: Kind::Raw(diag.clone()),
+                    primary: loc,
+                    labels: Vec::new(),
+                };
+                let cx = MapCx {
+                    module: self.module,
+                    ctx: self.ctx,
+                };
                 if let Some(mapped) = mapper.map(&cx, &report) {
                     let inlined = PassLocConverter::new(self.ctx, self.module).inlined_from(loc);
                     self.emit_mapped(loc, mapped, inlined);
@@ -168,9 +175,21 @@ impl<'a> PassDiagnostics<'a> {
     }
 
     /// A message in a front end's words.
-    fn emit_mapped(&self, primary: PassLoc, mapped: crate::parser::report::Mapped, inlined: Vec<PassLoc>) {
+    fn emit_mapped(
+        &self,
+        primary: PassLoc,
+        mapped: crate::parser::report::Mapped,
+        inlined: Vec<PassLoc>,
+    ) {
         use crate::parser::report::{Mapped, Tone};
-        let Mapped { code, message, primary_label, labels, notes, helps } = mapped;
+        let Mapped {
+            code,
+            message,
+            primary_label,
+            labels,
+            notes,
+            helps,
+        } = mapped;
         let mut diag = Diag::plain(message);
         if let Some(code) = code {
             // the front end's code is new to the registry the first time it is used
@@ -206,9 +225,17 @@ impl<'a> PassDiagnostics<'a> {
     /// there is one that has some, else in the IR's. Where the ops were inlined from is added.
     pub fn report(&self, report: &crate::parser::report::Report) {
         use crate::parser::report::{MapCx, MapperSlot, Rendered, Tone, render_default};
-        let cx = MapCx { module: self.module, ctx: self.ctx };
+        let cx = MapCx {
+            module: self.module,
+            ctx: self.ctx,
+        };
         let inlined = PassLocConverter::new(self.ctx, self.module).inlined_from(report.primary);
-        if let Some(mapped) = self.ctx.extension::<MapperSlot>().get().and_then(|m| m.map(&cx, report)) {
+        if let Some(mapped) = self
+            .ctx
+            .extension::<MapperSlot>()
+            .get()
+            .and_then(|m| m.map(&cx, report))
+        {
             self.emit_mapped(report.primary, mapped, inlined);
             return;
         }
@@ -320,7 +347,9 @@ impl<'a> PassLocConverter<'a> {
             PassLoc::Callee(op) => snippet::symbol_snippet(self.ctx, self.module, op),
             PassLoc::Value(v) => match self.module.values.get(v)?.def {
                 ValueDef::OpResult { op } => snippet::op_snippet(self.ctx, self.module, op, None),
-                ValueDef::BlockArg { block, .. } => snippet::block_snippet(self.ctx, self.module, block),
+                ValueDef::BlockArg { block, .. } => {
+                    snippet::block_snippet(self.ctx, self.module, block)
+                }
                 ValueDef::FuncParam { .. } | ValueDef::Undefined => None,
             },
             PassLoc::Token(_) => None,
@@ -361,7 +390,9 @@ impl PassLocConverter<'_> {
                     _ => o.loc,
                 }
             }),
-            PassLoc::Op(op) | PassLoc::Callee(op) => self.module.ops.get(op).map_or(none, |o| o.loc),
+            PassLoc::Op(op) | PassLoc::Callee(op) => {
+                self.module.ops.get(op).map_or(none, |o| o.loc)
+            }
             PassLoc::Value(v) => match self.module.values.get(v) {
                 Some(value) if value.loc.is_valid() => value.loc,
                 Some(value) => match value.def {
@@ -375,7 +406,11 @@ impl PassLocConverter<'_> {
     }
 
     /// The location the front end gave what `loc` names, as a span of its own buffer.
-    fn front_end_span(&self, loc: PassLoc, context: &mut dyn DiagnosticBuilderContext) -> Option<Span> {
+    fn front_end_span(
+        &self,
+        loc: PassLoc,
+        context: &mut dyn DiagnosticBuilderContext,
+    ) -> Option<Span> {
         let id = self.loc_id(loc);
         if !id.is_valid() {
             return None;
@@ -384,15 +419,28 @@ impl PassLocConverter<'_> {
     }
 
     /// A location as a span: the front end's tokens, the callee of a call site, the first of a fusion.
-    fn resolve(&self, id: crate::parser::ir::loc::LocId, context: &mut dyn DiagnosticBuilderContext) -> Option<Span> {
+    fn resolve(
+        &self,
+        id: crate::parser::ir::loc::LocId,
+        context: &mut dyn DiagnosticBuilderContext,
+    ) -> Option<Span> {
         use crate::parser::ir::loc::Loc;
         match self.module.location(id) {
-            Loc::Source { source, first, last } => {
-                let sources = self.ctx.extension::<crate::parser::ir::source::SourceRegistry>();
+            Loc::Source {
+                source,
+                first,
+                last,
+            } => {
+                let sources = self
+                    .ctx
+                    .extension::<crate::parser::ir::source::SourceRegistry>();
                 sources.get(*source)?.span(*first, *last, context)
             }
             Loc::Callsite { callee, .. } => self.resolve(*callee, context),
-            Loc::Fused { locs, .. } => locs.iter().filter(|l| l.is_valid()).find_map(|l| self.resolve(*l, context)),
+            Loc::Fused { locs, .. } => locs
+                .iter()
+                .filter(|l| l.is_valid())
+                .find_map(|l| self.resolve(*l, context)),
             Loc::File { .. } | Loc::Name(_) | Loc::Unknown => None,
         }
     }
@@ -400,7 +448,12 @@ impl PassLocConverter<'_> {
     /// The `%name` that is operand `index` of `op`, found in the source: uses are not recorded with
     /// a span (that would cost every parse), so the tokens after the op's name are searched,
     /// skipping the earlier operands that are the same value.
-    fn operand_span(&self, op: OpId, index: usize, context: &mut dyn DiagnosticBuilderContext) -> Option<Span> {
+    fn operand_span(
+        &self,
+        op: OpId,
+        index: usize,
+        context: &mut dyn DiagnosticBuilderContext,
+    ) -> Option<Span> {
         let data = self.module.ops.get(op)?;
         let used = data.operands.get(index)?;
         if used.span.is_valid() || !data.name_span.is_valid() {
@@ -411,7 +464,10 @@ impl PassLocConverter<'_> {
         if !first.is_valid() || !value.name.is_valid() {
             return None;
         }
-        let skip = data.operands[..index].iter().filter(|u| u.value == used.value).count();
+        let skip = data.operands[..index]
+            .iter()
+            .filter(|u| u.value == used.value)
+            .count();
         self.find_percent(first, self.module.get_ident(value.name), skip, context)
     }
 
@@ -444,7 +500,13 @@ impl PassLocConverter<'_> {
     }
 
     /// The `%wanted` after token `from` (the `skip`-th one), as one span.
-    fn find_percent(&self, from: TokenIndex, wanted: &str, mut skip: usize, context: &mut dyn DiagnosticBuilderContext) -> Option<Span> {
+    fn find_percent(
+        &self,
+        from: TokenIndex,
+        wanted: &str,
+        mut skip: usize,
+        context: &mut dyn DiagnosticBuilderContext,
+    ) -> Option<Span> {
         let buf = &self.module.buf;
         let start = from.value() as usize;
         let end = (start + 96).min(buf.size());
@@ -464,11 +526,13 @@ impl PassLocConverter<'_> {
             let marker = self.tokens.convert(percent, context)?;
             let stop = buf.get_token_offset(name) as usize + buf.get_token_text(name).len();
             let at = marker.start();
-            return Some(if stop > at && buf.get_line(percent) == buf.get_line(name) {
-                Span::from_size(at, stop - at)
-            } else {
-                marker
-            });
+            return Some(
+                if stop > at && buf.get_line(percent) == buf.get_line(name) {
+                    Span::from_size(at, stop - at)
+                } else {
+                    marker
+                },
+            );
         }
         None
     }
@@ -504,7 +568,9 @@ impl LocationConverter for PassLocConverter<'_> {
                     let name_span = self.module.ops.get(owner)?.name_span;
                     if is_entry && name_span.is_valid() {
                         let first = self.module.get_token_span(name_span).start_index();
-                        if let Some(span) = self.find_percent(first, self.module.get_ident(value.name), 0, context) {
+                        if let Some(span) =
+                            self.find_percent(first, self.module.get_ident(value.name), 0, context)
+                        {
                             return Some(span);
                         }
                     }

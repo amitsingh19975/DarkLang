@@ -32,64 +32,67 @@
 //! for) never sees a branch meant for another one, and every dialect gets that, not only `asm`.
 //! The structure is checked first, because everything after it reads the IR assuming it holds.
 
-mod const_fold;
 mod affine_opt;
-mod facts;
 pub(crate) mod asm_to_llvm;
-mod flatten;
-pub mod to_mlir;
-mod packed;
-mod split_slots;
-mod unions;
-mod gvn;
+pub mod assume;
+mod bufferize;
+pub mod check_access;
+mod const_fold;
 mod erase_generics;
+mod facts;
+mod flatten;
+mod gvn;
 mod inline;
 mod licm;
 mod lower;
-mod memref_types;
+mod lower_math;
 mod mem2reg;
 mod mem_opt;
-mod bufferize;
-mod lower_math;
+mod memref_types;
 mod ownership;
+mod packed;
 mod promote;
 mod purity;
 mod simplify;
-mod symbol_dce;
 mod simplify_cfg;
-mod sroa;
 mod specialize;
+mod split_slots;
+mod sroa;
+mod symbol_dce;
 mod target_eval;
+pub mod to_mlir;
 pub mod trace;
-pub mod check_access;
-pub mod assume;
+mod unions;
 
+pub use affine_opt::{
+    distribution, fusion, permutation, scalar_replacement, skewing, tiling, unrolling,
+    unrolling_and_jamming,
+};
+pub use bufferize::BufferizePass;
 pub use const_fold::{ArithFolder, fold_constants};
 pub use erase_generics::EraseGenericsPass;
-pub use affine_opt::{distribution, fusion, permutation, scalar_replacement, skewing, tiling, unrolling, unrolling_and_jamming};
 pub use facts::ExportFactsPass;
 pub use flatten::FlattenAggregatesPass;
-pub use to_mlir::{CheckMlirPass, MlirFallbackPass};
-pub use packed::LowerPackedPass;
-pub use split_slots::split_slots;
-pub use unions::LowerUnionsPass;
 pub use gvn::GvnPass;
 pub use inline::InlinePass;
 pub use licm::LicmPass;
 pub use lower::{LowerPass, VerifyLoweredPass};
+pub use lower_math::lower_math;
+pub use mem2reg::Mem2RegPass;
+pub use memref_types::ConvertMemrefTypesPass;
+pub use ownership::{AuditOwnershipPass, OwnershipVerifyPass, StripOwnershipPass};
+pub use packed::LowerPackedPass;
 pub use promote::PromoteAllocsPass;
 pub use purity::{PurityPass, PurityVerifyPass};
-pub use simplify_cfg::SimplifyCfgPass;
-pub use symbol_dce::SymbolDcePass;
-pub use sroa::SroaPass;
-pub use memref_types::ConvertMemrefTypesPass;
-pub use bufferize::BufferizePass;
-pub use lower_math::lower_math;
-pub use ownership::{AuditOwnershipPass, OwnershipVerifyPass, StripOwnershipPass};
-pub use mem2reg::Mem2RegPass;
 pub use simplify::{simplify, simplify_instances};
+pub use simplify_cfg::SimplifyCfgPass;
 pub use specialize::SpecializePass;
+pub use split_slots::split_slots;
+pub use sroa::SroaPass;
+pub use symbol_dce::SymbolDcePass;
 pub use target_eval::target_eval;
+pub use to_mlir::{CheckMlirPass, MlirFallbackPass};
+pub use unions::LowerUnionsPass;
 
 use crate::parser::{
     pass::{PassRegistry, PassTarget, Pipeline},
@@ -97,14 +100,14 @@ use crate::parser::{
 };
 
 /// The first pipeline, written as pass names: check, then optimize what needs no instance.
-pub const OPTIMIZE: &str = "verify-structure, verify-types, bufferize, ownership, verify-purity, simplify";
+pub const OPTIMIZE: &str =
+    "verify-structure, verify-types, bufferize, ownership, verify-purity, simplify";
 
 /// The second pipeline: specialize, apply the optimizing round again to what that made, check.
 pub const SPECIALIZE: &str = "specialize, simplify-instances, ownership-instances, verify-dialects";
 
 /// Both, one after the other: the pass names the standard pipeline is written with.
-pub const STANDARD: &str =
-    "verify-structure, verify-types, bufferize, ownership, verify-purity, simplify, specialize, simplify-instances, ownership-instances, verify-dialects";
+pub const STANDARD: &str = "verify-structure, verify-types, bufferize, ownership, verify-purity, simplify, specialize, simplify-instances, ownership-instances, verify-dialects";
 
 /// The lowering pipeline, after the standard one (`dark --check --lower`), for what runs the IR itself (the VM, a
 /// debug build): every dialect but `memref` is lowered until none is left (structured control flow becomes blocks
@@ -124,7 +127,11 @@ pub fn optimize_pipeline() -> Pipeline {
         .add(StructuralVerifyPass)
         .add(TypeVerifyPass)
         .add(BufferizePass)
-        .add(OwnershipVerifyPass { drops: true, fused: true, ..OwnershipVerifyPass::default() })
+        .add(OwnershipVerifyPass {
+            drops: true,
+            fused: true,
+            ..OwnershipVerifyPass::default()
+        })
         .add(PurityVerifyPass)
         .add(simplify());
     pipeline
@@ -163,7 +170,12 @@ pub fn specialize_pipeline() -> Pipeline {
     pipeline
         .add(SpecializePass)
         .add(simplify_instances())
-        .add(OwnershipVerifyPass { drops: true, fused: true, instances: true, ..OwnershipVerifyPass::default() })
+        .add(OwnershipVerifyPass {
+            drops: true,
+            fused: true,
+            instances: true,
+            ..OwnershipVerifyPass::default()
+        })
         .add(DialectVerifyPass::new());
     pipeline
 }
@@ -217,17 +229,42 @@ pub fn register_standard(registry: &mut PassRegistry) {
         .register("bufferize", BufferizePass::default)
         .register("lower-math", lower_math)
         .register("check-accesses", check_access::check_accesses)
-        .register("check-accesses-in-place", check_access::check_accesses_in_place)
+        .register(
+            "check-accesses-in-place",
+            check_access::check_accesses_in_place,
+        )
         .register("check-indices", check_access::check_indices)
         .register("assume-ranges", assume::assume_ranges)
         .register("strip-ownership", StripOwnershipPass::default)
         .register("verify-ownership", OwnershipVerifyPass::default)
-        .register("insert-drops", || OwnershipVerifyPass { drops: true, ..OwnershipVerifyPass::default() })
-        .register("insert-drops-instances", || OwnershipVerifyPass { drops: true, instances: true, ..OwnershipVerifyPass::default() })
-        .register("ownership", || OwnershipVerifyPass { drops: true, fused: true, ..OwnershipVerifyPass::default() })
-        .register("ownership-instances", || OwnershipVerifyPass { drops: true, fused: true, instances: true, ..OwnershipVerifyPass::default() })
-        .register("verify-ownership-instances", || OwnershipVerifyPass { instances: true, ..OwnershipVerifyPass::default() })
-        .register("explain-ownership", || OwnershipVerifyPass { explain: true, ..OwnershipVerifyPass::default() })
+        .register("insert-drops", || OwnershipVerifyPass {
+            drops: true,
+            ..OwnershipVerifyPass::default()
+        })
+        .register("insert-drops-instances", || OwnershipVerifyPass {
+            drops: true,
+            instances: true,
+            ..OwnershipVerifyPass::default()
+        })
+        .register("ownership", || OwnershipVerifyPass {
+            drops: true,
+            fused: true,
+            ..OwnershipVerifyPass::default()
+        })
+        .register("ownership-instances", || OwnershipVerifyPass {
+            drops: true,
+            fused: true,
+            instances: true,
+            ..OwnershipVerifyPass::default()
+        })
+        .register("verify-ownership-instances", || OwnershipVerifyPass {
+            instances: true,
+            ..OwnershipVerifyPass::default()
+        })
+        .register("explain-ownership", || OwnershipVerifyPass {
+            explain: true,
+            ..OwnershipVerifyPass::default()
+        })
         .register("audit-ownership", || AuditOwnershipPass)
         .register("lower-control", LowerPass::control)
         .register("verify-dialects", DialectVerifyPass::new);
@@ -699,7 +736,10 @@ mod tests {
         // a value used where its definition does not dominate the use: the structure check's
         src += "func.func @bad(%a: i32) -> i32 {\n cf.br ^b\n^c:\n %x = arith.addi %a, %a : i32\n cf.br ^b\n^b:\n func.return %x : i32\n}\n";
         let (_, report, ok) = standard(&src, CpuArch::AArch64);
-        assert!(!ok, "the mistake is found among thousands of correct functions");
+        assert!(
+            !ok,
+            "the mistake is found among thousands of correct functions"
+        );
         assert_eq!(report.matches("E070").count(), 1, "{report}");
         // and a module with nothing wrong in it passes
         let clean: String = (0..7000)
@@ -1153,7 +1193,10 @@ mod tests {
         }
         assert_eq!(format!("{OPTIMIZE}, {SPECIALIZE}"), STANDARD);
         for text in [LOWER] {
-            assert_eq!(Pipeline::parse(text, &registry).unwrap().describe(), lower_pipeline().describe());
+            assert_eq!(
+                Pipeline::parse(text, &registry).unwrap().describe(),
+                lower_pipeline().describe()
+            );
         }
     }
 

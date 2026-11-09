@@ -31,9 +31,24 @@ pub struct Memory {
 /// for a middling core.
 pub fn generic(line: usize) -> Vec<CacheLevel> {
     vec![
-        CacheLevel { level: 1, size: 32 * 1024, line, shared: false },
-        CacheLevel { level: 2, size: 512 * 1024, line, shared: false },
-        CacheLevel { level: 3, size: 8 * 1024 * 1024, line, shared: true },
+        CacheLevel {
+            level: 1,
+            size: 32 * 1024,
+            line,
+            shared: false,
+        },
+        CacheLevel {
+            level: 2,
+            size: 512 * 1024,
+            line,
+            shared: false,
+        },
+        CacheLevel {
+            level: 3,
+            size: 8 * 1024 * 1024,
+            line,
+            shared: true,
+        },
     ]
 }
 
@@ -77,7 +92,13 @@ fn host_windows() -> Option<(Vec<CacheLevel>, Memory)> {
         return None;
     }
     let count = length as usize / std::mem::size_of::<Info>();
-    let mut records: Vec<Info> = (0..count).map(|_| Info { mask: 0, relationship: 0, data: [0; 2] }).collect();
+    let mut records: Vec<Info> = (0..count)
+        .map(|_| Info {
+            mask: 0,
+            relationship: 0,
+            data: [0; 2],
+        })
+        .collect();
     // SAFETY: `records` has `length` bytes of room
     if unsafe { GetLogicalProcessorInformation(records.as_mut_ptr(), &mut length) } == 0 {
         return None;
@@ -95,7 +116,12 @@ fn host_windows() -> Option<(Vec<CacheLevel>, Memory)> {
         if !matches!(kind, 0 | 2) || levels.iter().any(|l| l.level == level) {
             continue;
         }
-        levels.push(CacheLevel { level, size, line: if line == 0 { 64 } else { line }, shared: info.mask.count_ones() > 1 });
+        levels.push(CacheLevel {
+            level,
+            size,
+            line: if line == 0 { 64 } else { line },
+            shared: info.mask.count_ones() > 1,
+        });
     }
     levels.sort_by_key(|l| l.level);
     (!levels.is_empty()).then(|| (levels, Memory { bytes: None }))
@@ -107,35 +133,74 @@ fn sysctl_u64(name: &str) -> Option<u64> {
     let mut value: u64 = 0;
     let mut size = std::mem::size_of::<u64>();
     // SAFETY: `value` has `size` bytes, and `c` is a NUL terminated name
-    let rc = unsafe { libc::sysctlbyname(c.as_ptr(), (&mut value as *mut u64).cast(), &mut size, std::ptr::null_mut(), 0) };
+    let rc = unsafe {
+        libc::sysctlbyname(
+            c.as_ptr(),
+            (&mut value as *mut u64).cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
     if rc != 0 {
         return None;
     }
     // some of these are 4 bytes wide
-    Some(if size == 4 { value & 0xffff_ffff } else { value })
+    Some(if size == 4 {
+        value & 0xffff_ffff
+    } else {
+        value
+    })
 }
 
 #[cfg(target_os = "macos")]
 fn host_macos() -> Option<(Vec<CacheLevel>, Memory)> {
     let line = sysctl_u64("hw.cachelinesize")? as usize;
     let mut levels = Vec::new();
-    for (n, name) in [(1u8, "hw.l1dcachesize"), (2, "hw.l2cachesize"), (3, "hw.l3cachesize")] {
+    for (n, name) in [
+        (1u8, "hw.l1dcachesize"),
+        (2, "hw.l2cachesize"),
+        (3, "hw.l3cachesize"),
+    ] {
         if let Some(size) = sysctl_u64(name).filter(|s| *s > 0) {
-            levels.push(CacheLevel { level: n, size: size as usize, line, shared: n > 1 });
+            levels.push(CacheLevel {
+                level: n,
+                size: size as usize,
+                line,
+                shared: n > 1,
+            });
         }
     }
-    (!levels.is_empty()).then(|| (levels, Memory { bytes: sysctl_u64("hw.memsize") }))
+    (!levels.is_empty()).then(|| {
+        (
+            levels,
+            Memory {
+                bytes: sysctl_u64("hw.memsize"),
+            },
+        )
+    })
 }
 
 #[cfg(target_os = "linux")]
 fn host_linux() -> Option<(Vec<CacheLevel>, Memory)> {
     let base = std::path::Path::new("/sys/devices/system/cpu/cpu0/cache");
-    let read = |dir: &std::path::Path, file: &str| std::fs::read_to_string(dir.join(file)).ok().map(|s| s.trim().to_owned());
+    let read = |dir: &std::path::Path, file: &str| {
+        std::fs::read_to_string(dir.join(file))
+            .ok()
+            .map(|s| s.trim().to_owned())
+    };
     // `32K`, `1024K`, `8M`
     let bytes = |s: &str| -> Option<usize> {
         let (digits, unit) = s.split_at(s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len()));
         let n: usize = digits.parse().ok()?;
-        Some(n * match unit { "K" | "k" => 1024, "M" | "m" => 1024 * 1024, "G" | "g" => 1024 * 1024 * 1024, _ => 1 })
+        Some(
+            n * match unit {
+                "K" | "k" => 1024,
+                "M" | "m" => 1024 * 1024,
+                "G" | "g" => 1024 * 1024 * 1024,
+                _ => 1,
+            },
+        )
     };
     let mut levels: Vec<CacheLevel> = Vec::new();
     for entry in std::fs::read_dir(base).ok()?.flatten() {
@@ -147,16 +212,35 @@ fn host_linux() -> Option<(Vec<CacheLevel>, Memory)> {
         if !matches!(read(&dir, "type").as_deref(), Some("Data" | "Unified")) {
             continue;
         }
-        let (Some(level), Some(size)) = (read(&dir, "level").and_then(|l| l.parse::<u8>().ok()), read(&dir, "size").and_then(|s| bytes(&s))) else { continue };
-        let line = read(&dir, "coherency_line_size").and_then(|l| l.parse().ok()).unwrap_or(64);
-        let shared = read(&dir, "shared_cpu_list").is_some_and(|l| l.contains(',') || l.contains('-'));
-        levels.push(CacheLevel { level, size, line, shared });
+        let (Some(level), Some(size)) = (
+            read(&dir, "level").and_then(|l| l.parse::<u8>().ok()),
+            read(&dir, "size").and_then(|s| bytes(&s)),
+        ) else {
+            continue;
+        };
+        let line = read(&dir, "coherency_line_size")
+            .and_then(|l| l.parse().ok())
+            .unwrap_or(64);
+        let shared =
+            read(&dir, "shared_cpu_list").is_some_and(|l| l.contains(',') || l.contains('-'));
+        levels.push(CacheLevel {
+            level,
+            size,
+            line,
+            shared,
+        });
     }
     levels.sort_by_key(|l| l.level);
-    let memory = std::fs::read_to_string("/proc/meminfo").ok().and_then(|text| {
-        let line = text.lines().find(|l| l.starts_with("MemTotal:"))?;
-        line.split_whitespace().nth(1)?.parse::<u64>().ok().map(|kb| kb * 1024)
-    });
+    let memory = std::fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|text| {
+            let line = text.lines().find(|l| l.starts_with("MemTotal:"))?;
+            line.split_whitespace()
+                .nth(1)?
+                .parse::<u64>()
+                .ok()
+                .map(|kb| kb * 1024)
+        });
     (!levels.is_empty()).then(|| (levels, Memory { bytes: memory }))
 }
 
@@ -167,14 +251,23 @@ mod tests {
     #[test]
     fn the_generic_levels_are_ordered_and_use_the_line_given() {
         let levels = generic(128);
-        assert!(levels.windows(2).all(|w| w[0].level < w[1].level && w[0].size < w[1].size));
+        assert!(
+            levels
+                .windows(2)
+                .all(|w| w[0].level < w[1].level && w[0].size < w[1].size)
+        );
         assert!(levels.iter().all(|l| l.line == 128));
     }
 
     #[test]
     fn the_host_answers_or_says_nothing() {
         if let Some((levels, _)) = host() {
-            assert!(levels[0].level == 1 && levels[0].size >= 8 * 1024 && levels[0].line.is_power_of_two(), "{levels:?}");
+            assert!(
+                levels[0].level == 1
+                    && levels[0].size >= 8 * 1024
+                    && levels[0].line.is_power_of_two(),
+                "{levels:?}"
+            );
         }
     }
 }

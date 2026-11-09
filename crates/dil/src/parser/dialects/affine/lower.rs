@@ -26,13 +26,19 @@ use crate::parser::{
     rewrite::{OpSpec, Outcome, PatternSet, Rewriter},
 };
 
-use super::{AffineExprId, AffineMapId, AffineStore, AffineExpr, AffineBinOp, convert::MAP};
+use super::{AffineBinOp, AffineExpr, AffineExprId, AffineMapId, AffineStore, convert::MAP};
 
 pub(super) fn patterns(set: &mut PatternSet) {
     super::more::patterns(set);
-    set.on("affine.apply").named("affine-apply-to-arith").run(lower_apply);
-    set.on("affine.for").named("affine-for-to-scf").run(lower_for);
-    set.on("affine.yield").named("affine-yield-to-scf").run(|rw, op| rw.replace_with(op, OpSpec::new("scf.yield")));
+    set.on("affine.apply")
+        .named("affine-apply-to-arith")
+        .run(lower_apply);
+    set.on("affine.for")
+        .named("affine-for-to-scf")
+        .run(lower_for);
+    set.on("affine.yield")
+        .named("affine-yield-to-scf")
+        .run(|rw, op| rw.replace_with(op, OpSpec::new("scf.yield")));
 }
 
 /// Makes the ops of one lowering before `anchor`, remembering the constants it made.
@@ -46,7 +52,12 @@ pub(super) struct Emit<'a, 'e, 'd> {
 impl Emit<'_, '_, '_> {
     pub(super) fn new<'a, 'e, 'd>(rw: &'a mut Rewriter<'e, 'd>, anchor: OpId) -> Emit<'a, 'e, 'd> {
         let index = rw.ctx().intern_type(Type::Index);
-        Emit { rw, anchor, index, constants: Vec::new() }
+        Emit {
+            rw,
+            anchor,
+            index,
+            constants: Vec::new(),
+        }
     }
 
     pub(super) fn constant(&mut self, n: i64) -> ValueId {
@@ -54,27 +65,51 @@ impl Emit<'_, '_, '_> {
             return v;
         }
         let id = self.rw.module().intern_int(i128::from(n));
-        let inner = self.rw.ctx().intern_attr(AttrValue::Int(id, TokenSpanIndex::INVALID));
-        let typed = self.rw.ctx().intern_attr(AttrValue::Typed { value: inner, ty: self.index, span: TokenSpanIndex::INVALID });
-        let made = self.rw.create_before(self.anchor, OpSpec::new("arith.constant").result(self.index).attr("value", typed));
+        let inner = self
+            .rw
+            .ctx()
+            .intern_attr(AttrValue::Int(id, TokenSpanIndex::INVALID));
+        let typed = self.rw.ctx().intern_attr(AttrValue::Typed {
+            value: inner,
+            ty: self.index,
+            span: TokenSpanIndex::INVALID,
+        });
+        let made = self.rw.create_before(
+            self.anchor,
+            OpSpec::new("arith.constant")
+                .result(self.index)
+                .attr("value", typed),
+        );
         let value = self.rw.results(made)[0];
         self.constants.push((n, value));
         value
     }
 
     pub(super) fn binary(&mut self, name: &'static str, lhs: ValueId, rhs: ValueId) -> ValueId {
-        let made = self.rw.create_before(self.anchor, OpSpec::new(name).operands(&[lhs, rhs]).result(self.index));
+        let made = self.rw.create_before(
+            self.anchor,
+            OpSpec::new(name).operands(&[lhs, rhs]).result(self.index),
+        );
         self.rw.results(made)[0]
     }
 
     /// The value of `expr`, for dimensions and symbols `operands` (dimensions first).
-    pub(super) fn expr(&mut self, store: &AffineStore, expr: AffineExprId, operands: &[ValueId], dims: usize) -> ValueId {
+    pub(super) fn expr(
+        &mut self,
+        store: &AffineStore,
+        expr: AffineExprId,
+        operands: &[ValueId],
+        dims: usize,
+    ) -> ValueId {
         match store.expr(expr).clone() {
             AffineExpr::Const(n) => self.constant(n),
             AffineExpr::Dim(i) => operands[i as usize],
             AffineExpr::Symbol(i) => operands[dims + i as usize],
             AffineExpr::Binary { op, lhs, rhs } => {
-                let (l, r) = (self.expr(store, lhs, operands, dims), self.expr(store, rhs, operands, dims));
+                let (l, r) = (
+                    self.expr(store, lhs, operands, dims),
+                    self.expr(store, rhs, operands, dims),
+                );
                 match op {
                     AffineBinOp::Add => self.binary("arith.addi", l, r),
                     AffineBinOp::Mul => self.binary("arith.muli", l, r),
@@ -92,15 +127,25 @@ impl Emit<'_, '_, '_> {
 }
 
 fn lower_apply(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
-    let AttrValue::Dialect { payload, .. } = rw.m().attr(op, "map")?.clone() else { return None };
+    let AttrValue::Dialect { payload, .. } = rw.m().attr(op, "map")?.clone() else {
+        return None;
+    };
     let (kind, id) = payload.to_u32s();
     if kind != MAP {
         return None;
     }
     let store = rw.ctx().extension::<AffineStore>();
     let map = store.map(AffineMapId::new(id as i32)).clone();
-    let operands: Vec<ValueId> = rw.module().op(op).operands.iter().map(|u| u.value).collect();
-    let [result] = map.results.as_slice() else { return None };
+    let operands: Vec<ValueId> = rw
+        .module()
+        .op(op)
+        .operands
+        .iter()
+        .map(|u| u.value)
+        .collect();
+    let [result] = map.results.as_slice() else {
+        return None;
+    };
     if operands.len() != (map.dims + map.symbols) as usize || rw.results(op).len() != 1 {
         return None;
     }
@@ -116,8 +161,18 @@ fn lower_for(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
             Some(_) => rw.m().int_attr(op, key).and_then(Integer::to_i64).map(Some),
         }
     };
-    let (lower, upper, step) = (literal(rw, "lower_bound")?, literal(rw, "upper_bound")?, literal(rw, "step")??);
-    let given: Vec<ValueId> = rw.module().op(op).operands.iter().map(|u| u.value).collect();
+    let (lower, upper, step) = (
+        literal(rw, "lower_bound")?,
+        literal(rw, "upper_bound")?,
+        literal(rw, "step")??,
+    );
+    let given: Vec<ValueId> = rw
+        .module()
+        .op(op)
+        .operands
+        .iter()
+        .map(|u| u.value)
+        .collect();
     // a bound that is not a literal is an operand, the lower one first
     let wanted = usize::from(lower.is_none()) + usize::from(upper.is_none());
     if given.len() != wanted || rw.module().op(op).regions.len() != 1 {
@@ -138,7 +193,10 @@ fn lower_for(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
     // in this very round, and must find a loop that is whole
     let region = rw.module().op(op).regions[0];
     for block in rw.blocks_of(region) {
-        if let Some(term) = rw.terminator(block).filter(|&t| rw.module().get_string(rw.module().op(t).name) == "affine.yield") {
+        if let Some(term) = rw
+            .terminator(block)
+            .filter(|&t| rw.module().get_string(rw.module().op(t).name) == "affine.yield")
+        {
             rw.replace_with(term, OpSpec::new("scf.yield"))?;
         }
     }

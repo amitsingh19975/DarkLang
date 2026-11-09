@@ -110,7 +110,8 @@ impl TargetSpec {
     /// How far apart data written by different threads should be to not share a line (at least the line; see
     /// [`CpuArch::false_sharing_bytes`]).
     pub fn false_sharing_bytes(&self) -> usize {
-        self.cache_line_bytes().max(self.triple.arch.false_sharing_bytes())
+        self.cache_line_bytes()
+            .max(self.triple.arch.false_sharing_bytes())
     }
 
     pub fn pointer_width(&self) -> u32 {
@@ -378,7 +379,10 @@ mod tests {
         assert_eq!(line("nvptx64-nvidia-cuda"), 128);
         // data written by different threads is kept two lines apart where the hardware fetches them in pairs
         let spec: TargetSpec = "x86_64-unknown-linux-gnu".parse().unwrap();
-        assert_eq!((spec.cache_line_bytes(), spec.false_sharing_bytes()), (64, 128));
+        assert_eq!(
+            (spec.cache_line_bytes(), spec.false_sharing_bytes()),
+            (64, 128)
+        );
         let spec: TargetSpec = "riscv64-unknown-linux-gnu".parse().unwrap();
         assert_eq!(spec.false_sharing_bytes(), 64);
     }
