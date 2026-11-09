@@ -11,6 +11,7 @@
 //! * a block handed to Rust ([`Heap::adopt`], [`OwnedBlock`]) is no longer the VM's: it is not a leak, and Rust frees it.
 
 use std::{
+    cell::RefCell,
     ffi::c_void,
     sync::{
         Arc,
@@ -61,11 +62,50 @@ impl Default for Heap {
         Heap { tracker: Tracker::new(), accounting: AtomicU8::new(Accounting::Full as u8) }
     }
 }
-/// Ends the process with the report of a refused access: the message with the frames of native code under it. (`_exit`: other threads may be in the middle of
-/// anything, so nothing runs that could wait for them.)
+/// Runs native code in a way that it can be stopped from inside: the JIT's front end provides one (`setjmp` and `longjmp`, in its C++ shim).
+pub trait NativeGuard: Send + Sync {
+    /// Runs `f`, and says whether it ran to its end (`false`: [`NativeGuard::abort`] was called inside it).
+    fn run(&self, f: &mut dyn FnMut()) -> bool;
+    /// Whether the calling thread is inside a [`NativeGuard::run`].
+    fn active(&self) -> bool;
+    /// Goes back out of the innermost `run` of this thread, which then returns `false`. The frames between are not unwound (native code and the checks
+    /// have nothing to drop).
+    fn abort(&self) -> !;
+}
+
+static GUARD: parking_lot::RwLock<Option<Arc<dyn NativeGuard>>> = parking_lot::RwLock::new(None);
+
+thread_local! {
+    /// The report of the trap that stopped native code on this thread, until the call that was stopped takes it.
+    static TRAPPED: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// Installs the way to stop native code from inside (once; the JIT does it when checks are asked for).
+pub fn set_native_guard(guard: Arc<dyn NativeGuard>) {
+    *GUARD.write() = Some(guard);
+}
+
+/// The guard, if one is installed.
+pub fn native_guard() -> Option<Arc<dyn NativeGuard>> {
+    GUARD.read().clone()
+}
+
+/// The report of the trap that stopped the native code this thread ran, if one did (and forgets it).
+pub fn take_trap() -> Option<String> {
+    TRAPPED.with(|t| t.borrow_mut().take())
+}
+
+/// Stops native code at a refused access, with the report: the message with the frames of native code under it. Inside a [`NativeGuard::run`] the call that
+/// started the native code comes back with the report as its error. Anywhere else (a thread native code made) the report goes to stderr and the process ends
+/// (`_exit`: other threads may be in the middle of anything, so nothing runs that could wait for them).
 pub fn trap(message: &str) -> ! {
     let fault = Fault { message: message.to_owned(), stack: native_stack() };
-    eprintln!("{}", fault.render());
+    let report = fault.render();
+    if let Some(guard) = native_guard().filter(|g| g.active()) {
+        TRAPPED.with(|t| *t.borrow_mut() = Some(report));
+        guard.abort();
+    }
+    eprintln!("{report}");
     // SAFETY: ends the process
     unsafe { libc::_exit(1) }
 }

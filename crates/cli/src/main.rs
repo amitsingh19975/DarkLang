@@ -215,6 +215,11 @@ struct Args {
     #[arg(long, value_name = "N", default_value_t = 2)]
     opt: u8,
 
+    /// With `--run`: compile every function with the JIT before the run, so the first call is native (not when it gets hot). With `--check-memory` the native
+    /// code is checked, and a refused access comes back as the error of the call.
+    #[arg(long, default_value_t = false, requires = "run", conflicts_with = "no_jit")]
+    jit_eager: bool,
+
     /// With `--run`: interpret only (no JIT for hot functions and loops).
     #[arg(long, default_value_t = false, requires = "run")]
     no_jit: bool,
@@ -323,7 +328,7 @@ fn run_function(args: &Args, function: &str) -> ! {
         .iter()
         .map(|a| parse_value(a))
         .collect::<Result<Vec<_>, _>>()
-        .and_then(|values| run(Job { file: args.input.clone(), function: function.to_owned(), args: values, mode, level: args.opt, ulps: args.ulps, ignore: args.ignore.clone(), tier: !args.no_jit, memory: dark_lang_debugger::tool::MemoryMode { check: args.check_memory, report: !args.no_leak_report, fail_on_leaks: args.fail_on_leaks, accounting: args.accounting.unwrap_or(if args.release { AccountingArg::Off } else { AccountingArg::Full }).into() } }));
+        .and_then(|values| run(Job { file: args.input.clone(), function: function.to_owned(), args: values, mode, level: args.opt, ulps: args.ulps, ignore: args.ignore.clone(), tier: !args.no_jit, eager: args.jit_eager, memory: dark_lang_debugger::tool::MemoryMode { check: args.check_memory, report: !args.no_leak_report, fail_on_leaks: args.fail_on_leaks, accounting: args.accounting.unwrap_or(if args.release { AccountingArg::Off } else { AccountingArg::Full }).into() } }));
     match result {
         Ok(()) => std::process::exit(0),
         Err(e) => {

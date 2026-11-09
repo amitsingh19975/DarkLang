@@ -157,6 +157,10 @@ impl VmError {
 
     /// Plain text: the message, then the frames (the innermost with its source line, a caret and the values it reads).
     pub fn render(&self) -> String {
+        // a message of several lines is the report of native code that was stopped: it has its frames already
+        if self.message.contains('\n') {
+            return self.message.trim_end().to_owned();
+        }
         thread_to_string(&self.to_thread(), &StackTraceOptions::default(), &RendererConfig::default())
     }
 

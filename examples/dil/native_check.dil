@@ -1,0 +1,74 @@
+// Memory checking in native code. With `--check-memory` the JIT's code asks the runtime about the memory it touches and is stopped at the first access
+// that is wrong, with the report and the native stack; the call that started it gets that report as its error.
+//
+//   cargo run -p dark-lang-cli -- examples/dil/native_check.dil --run fill --arg 4 --jit-eager --check-memory
+//   cargo run -p dark-lang-cli -- examples/dil/native_check.dil --run fill --arg 6 --jit-eager --check-memory
+//   cargo run -p dark-lang-cli -- examples/dil/native_check.dil --run cell --arg 9 --jit-eager --check-memory
+//   cargo run -p dark-lang-cli -- examples/dil/native_check.dil --run stale --jit-eager --check-memory
+//   cargo run -p dark-lang-cli -- examples/dil/native_check.dil --run fixed --jit-eager --check-memory
+//
+// `--jit-eager` compiles everything first, so the first call is native (without it a function moves to native code after it has been called a lot, and the
+// interpreter, which checks too, runs it until then). The Rust side of the same, a host that gets the error of the call, is
+//
+//   cargo run -p dark-lang-mlir --example native_check
+
+func.func private @malloc(index) -> ptr
+func.func private @free(ptr)
+
+// Stores 1 in the first `n` words of a block of four. n <= 4 is fine; the fifth word is past the end of the block: the comparison the pass left in the
+// code fails, and the access never happens.
+func.func @fill(%n: index) -> i64 {
+  %bytes = arith.constant 32 : index
+  %p = func.call @malloc(%bytes) : (index) -> ptr
+  %zero = arith.constant 0 : index
+  %one = arith.constant 1 : index
+  %v = arith.constant 1 : i64
+  cf.br ^head(%zero : index)
+^head(%i: index):
+  %more = arith.cmpi slt, %i, %n : index
+  cf.cond_br %more, ^body, ^done
+^body:
+  %q = ptr.offset %p, %i : i64
+  ptr.store %v, %q : i64
+  %next = arith.addi %i, %one : index
+  cf.br ^head(%next : index)
+^done:
+  func.call @free(%p) : (ptr) -> ()
+  func.return %v : i64
+}
+
+// A buffer of four words, and an index that is the argument: 0 to 3 are fine, anything else is held to the shape of the buffer.
+func.func @cell(%i: index) -> i32 {
+  %m = memref.alloc() : memref<4xi32>
+  %v = arith.constant 9 : i32
+  %z = arith.constant 0 : index
+  memref.store %v, %m[%i] : memref<4xi32>
+  %r = memref.load %m[%i] : memref<4xi32>
+  memref.dealloc %m : memref<4xi32>
+  func.return %r : i32
+}
+
+// Reads a block after it was freed.
+func.func @stale() -> i64 {
+  %bytes = arith.constant 16 : index
+  %p = func.call @malloc(%bytes) : (index) -> ptr
+  %v = arith.constant 5 : i64
+  ptr.store %v, %p : i64
+  func.call @free(%p) : (ptr) -> ()
+  %r = ptr.load %p : i64
+  func.return %r : i64
+}
+
+// Every access here is shown to be right by the function itself (a constant place in a block of constant size that it made and has not freed): the
+// pass puts no question in the code, so checking costs nothing. `dark --check` ... `--view` of the native stages shows there is no call.
+func.func @fixed() -> i64 {
+  %bytes = arith.constant 32 : index
+  %p = func.call @malloc(%bytes) : (index) -> ptr
+  %three = arith.constant 3 : index
+  %q = ptr.offset %p, %three : i64
+  %v = arith.constant 7 : i64
+  ptr.store %v, %q : i64
+  %r = ptr.load %q : i64
+  func.call @free(%p) : (ptr) -> ()
+  func.return %r : i64
+}

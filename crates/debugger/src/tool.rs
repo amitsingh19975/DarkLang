@@ -111,6 +111,8 @@ pub struct Job {
     pub ignore: Vec<String>,
     /// For [`Mode::Run`]: let the JIT take hot functions and hot loops (tiering and on-stack replacement), not only the interpreter.
     pub tier: bool,
+    /// With `tier`: compile every function before the run, so the first call is native, instead of when it gets hot.
+    pub eager: bool,
     /// For [`Mode::Run`]: how memory is watched.
     pub memory: MemoryMode,
 }
@@ -161,13 +163,13 @@ impl MemoryMode {
 
 /// Does the job: opens the debugger, compares the VM with the JIT, or runs natively for an attached debugger.
 pub fn run(job: Job) -> Result<(), String> {
-    let Job { file, function, args: values, mode, level, ulps, ignore, tier, memory } = job;
+    let Job { file, function, args: values, mode, level, ulps, ignore, tier, eager, memory } = job;
     let source = std::fs::read_to_string(&file).map_err(|e| format!("{file}: {e}"))?;
     let _ = (ulps, &ignore);
     if mode == Mode::Run {
         #[cfg(feature = "jit")]
         if tier {
-            return run_tiered(&file, &source, &function, &values, level, memory);
+            return run_tiered(&file, &source, &function, &values, level, eager, memory);
         }
         let _ = tier;
         let vm = Vm::new();
@@ -333,7 +335,7 @@ fn native_run(file: &str, source: &str, function: &str, args: &[Value], level: u
 
 /// `Mode::Run` with the JIT: functions that are called a lot and loops that run a lot move into native code while the program runs.
 #[cfg(feature = "jit")]
-fn run_tiered(file: &str, source: &str, function: &str, args: &[Value], level: u8, memory: MemoryMode) -> Result<(), String> {
+fn run_tiered(file: &str, source: &str, function: &str, args: &[Value], level: u8, eager: bool, memory: MemoryMode) -> Result<(), String> {
     use std::sync::Arc;
     let runtime = Arc::new(dark_lang_common::runtime::Runtime::new());
     let vm = Vm::with_runtime(runtime.clone());
@@ -341,6 +343,12 @@ fn run_tiered(file: &str, source: &str, function: &str, args: &[Value], level: u
     host_functions(&vm)?;
     vm.add_source_named(source, file)?;
     let tiering = Arc::new(dark_lang_mlir::tier::Tiering::start(runtime, source, dark_lang_mlir::tier::Policy { level, check: memory.check, ..Default::default() })?);
+    if eager {
+        for (_, id) in tiering.functions().to_vec() {
+            tiering.request(id);
+        }
+        tiering.wait_idle(std::time::Duration::from_secs(120));
+    }
     let hook = tiering.clone();
     vm.set_call_hook(move |id| hook.called(id));
     vm.set_osr_hook(Some(tiering.osr_hook()));

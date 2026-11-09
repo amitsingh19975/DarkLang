@@ -241,6 +241,10 @@ impl Tiering {
     /// native code can call the functions of a static archive the VM loaded (they are the same symbols in the same JIT), and anything else
     /// added to it (more archives, other modules) is visible to the code compiled here.
     pub fn start_with(runtime: Arc<Runtime>, jit: Option<Arc<OrcJit>>, source: &str, policy: Policy) -> Result<Tiering, String> {
+        // checked native code that is refused an access is stopped from inside, and the call that started it gets the report as its error
+        if policy.check {
+            crate::guard::install();
+        }
         // the program is compiled here once to learn its functions; the worker compiles its own copy
         let probe = frontend::compile_checked(source, policy.check)?;
         let mut functions = Vec::new();

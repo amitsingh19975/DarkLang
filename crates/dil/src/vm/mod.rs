@@ -1254,7 +1254,7 @@ impl Vm {
                 let sig = sig.as_ref().ok_or_else(|| format!("{name}: native code needs a signature of integers, floats and pointers"))?;
                 // SAFETY: the entry is a boxed function of this signature (the JIT's `f$boxed`)
                 let _ = take_error();
-                let result = unsafe { boxed::call(entry, sig, args) }.map_err(|e| format!("{name}: {e}"));
+                let result = Self::native_call(entry, sig, args).map_err(|e| format!("{name}: {e}"));
                 // an error in a VM function that the native code called comes back here, where there is a result to put it in
                 match take_error() {
                     Some(error) => Err(error),
@@ -1439,11 +1439,26 @@ impl Vm {
         let values = values?;
         let _ = take_error();
         // SAFETY: the entry is a boxed function of this signature (the JIT's `f$osr$N$boxed`), made for exactly these inputs
-        let result = unsafe { boxed::call(entry.address, &entry.sig, &values) };
+        let result = Self::native_call(entry.address, &entry.sig, &values);
         Some(match take_error() {
             Some(error) => Err(error),
             None => result,
         })
+    }
+
+    /// Calls native code. With a guard installed (the JIT's, when it checks memory) a refused access in it comes back as the error of the call, with the
+    /// report; without one it would end the process.
+    fn native_call(entry: usize, sig: &Signature, args: &[Value]) -> Result<Value, String> {
+        let Some(guard) = heap::native_guard() else {
+            // SAFETY: the entry is a boxed function of this signature
+            return unsafe { boxed::call(entry, sig, args) };
+        };
+        let mut result = None;
+        let finished = guard.run(&mut || {
+            // SAFETY: the entry is a boxed function of this signature
+            result = Some(unsafe { boxed::call(entry, sig, args) });
+        });
+        if finished { result.unwrap_or_else(|| Err("native code gave no result".into())) } else { Err(heap::take_trap().unwrap_or_else(|| "native code was stopped".into())) }
     }
 
     /// A heap function called by the interpreter: the heap's own method, no libffi marshaling in between (what the C entry does for native callers).

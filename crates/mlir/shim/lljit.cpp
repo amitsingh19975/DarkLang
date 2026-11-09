@@ -91,3 +91,42 @@ MlirAttribute dark_mlir_iterator_type(MlirContext context, const char *name) {
   return wrap(mlir::vector::IteratorTypeAttr::get(unwrap(context), *kind));
 }
 }
+
+// ---- stopping native code from inside ----
+//
+// A refused memory access in checked native code has to leave the generated frames and come back to the call that started them. `setjmp` and `longjmp`
+// do that; they cannot be written in Rust (a function that returns twice). The frames jumped over are generated code, the runtime's check functions and
+// the VM's call of the entry, none of which has anything to run on the way out.
+
+#include <csetjmp>
+
+namespace {
+struct Guard {
+  jmp_buf env;
+  Guard *previous;
+};
+thread_local Guard *innermost = nullptr;
+} // namespace
+
+// Calls `f(data)`; 1 when it returned, 0 when `dark_guard_abort` was called inside it.
+extern "C" int dark_guard_run(void (*f)(void *), void *data) {
+  Guard guard;
+  guard.previous = innermost;
+  innermost = &guard;
+  if (_setjmp(guard.env) == 0) {
+    f(data);
+    innermost = guard.previous;
+    return 1;
+  }
+  innermost = guard.previous;
+  return 0;
+}
+
+extern "C" int dark_guard_active() { return innermost != nullptr; }
+
+extern "C" void dark_guard_abort() {
+  if (innermost != nullptr) {
+    _longjmp(innermost->env, 1);
+  }
+  std::abort();
+}

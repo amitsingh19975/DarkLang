@@ -43,6 +43,14 @@ cargo run -p dark-lang-dil --example heap          # the same from Rust: Vm::cal
 cargo run --release -p dark-lang-dil --example heap_bench   # what the accounting levels cost
 ```
 
+`native_check.dil` is `--check-memory` for the JIT's code (`--jit-eager` compiles everything first, so the first call is native): the first access that is wrong stops the code and the call returns the report with the native stack, and the Rust host that does the same is `cargo run -p dark-lang-mlir --example native_check`:
+
+```sh
+cargo run -p dark-lang-cli -- examples/dil/native_check.dil --run fill --arg 6 --jit-eager --check-memory
+cargo run -p dark-lang-cli -- examples/dil/native_check.dil --run cell --arg 9 --jit-eager --check-memory
+cargo run -p dark-lang-mlir --example native_check
+```
+
 `memory_check.dil` is for `--check-memory`: every load and store is checked against the heap's blocks, and an out-of-bounds access, a use after free or a read of bytes never written stops the run with a stack trace (also `--fail-on-leaks` for a nonzero exit, `--no-leak-report`):
 
 ```sh

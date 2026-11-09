@@ -633,7 +633,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("prog.dil");
         std::fs::write(&file, PROGRAM).unwrap();
-        let job = |mode| Job { file: file.to_string_lossy().into_owned(), function: "main".into(), args: vec![Value::Int(5)], mode, level: 1, ulps: 0, ignore: vec![], tier: false, memory: Default::default() };
+        let job = |mode| Job { file: file.to_string_lossy().into_owned(), function: "main".into(), args: vec![Value::Int(5)], mode, level: 1, ulps: 0, ignore: vec![], tier: false, eager: false, memory: Default::default() };
         let tiered = |mode| Job { tier: true, ..job(mode) };
         run(job(Mode::Run)).unwrap();
         run(tiered(Mode::Run)).unwrap();
@@ -745,7 +745,7 @@ mod tests {
         // the example calls the stack probes (host functions): each way of running a file must provide them (`--native` once did not)
         use crate::tool::{Job, Mode, run};
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/dil/stack_threads.dil");
-        let job = |mode| Job { file: path.to_string_lossy().into_owned(), function: "run".into(), args: vec![Value::Int(2), Value::Int(2)], mode, level: 1, ulps: 0, ignore: vec!["thread".into()], tier: true, memory: Default::default() };
+        let job = |mode| Job { file: path.to_string_lossy().into_owned(), function: "run".into(), args: vec![Value::Int(2), Value::Int(2)], mode, level: 1, ulps: 0, ignore: vec!["thread".into()], tier: true, eager: false, memory: Default::default() };
         run(job(Mode::Run)).unwrap();
         run(job(Mode::Diff)).unwrap();
         // `--native`: every function compiles (it waits for a debugger afterwards, so only the preparation is run here)
