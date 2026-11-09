@@ -903,7 +903,12 @@ impl Vm {
                 vec![Kind::Ptr, word, word, word],
                 Kind::Void,
             ),
-            ("__internal_dark_panic", HeapFn::Panic, vec![word, Kind::Ptr, word], Kind::Void),
+            (
+                "__internal_dark_panic",
+                HeapFn::Panic,
+                vec![word, Kind::Ptr, word],
+                Kind::Void,
+            ),
             (
                 "memcpy",
                 HeapFn::Memcpy,
@@ -1524,7 +1529,9 @@ impl Vm {
         let result = self.call_inner(name, args);
         DEPTH.with(|d| d.set(d.get() - 1));
         if let (Err(error), Some(before)) = (&result, before) {
-            self.inner.heap.mark_stopped(before, error.lines().next().unwrap_or("an error"));
+            self.inner
+                .heap
+                .mark_stopped(before, error.lines().next().unwrap_or("an error"));
         }
         result
     }
@@ -1890,7 +1897,9 @@ impl Vm {
             // (a trap is a failure of its own: what an earlier call left that nobody took is not part of it)
             backtrace::clear();
             let mut frames = vec![frame];
-            frames.extend(self.native_callers(&trap.stack, trap.site.as_ref().map(|s| s.function.as_str())));
+            frames.extend(
+                self.native_callers(&trap.stack, trap.site.as_ref().map(|s| s.function.as_str())),
+            );
             backtrace::record(&trap.message, backtrace::Backtrace::of(frames));
         }
         Err(trap.message)
@@ -1919,10 +1928,16 @@ impl Vm {
                 continue;
             }
             skipped_own = true;
-            let Some(callable) = self.inner.functions.get(name.as_str()).map(|c| c.clone()) else { continue };
-            let Callable::Ir { unit, op: func, .. } = &*callable else { continue };
+            let Some(callable) = self.inner.functions.get(name.as_str()).map(|c| c.clone()) else {
+                continue;
+            };
+            let Callable::Ir { unit, op: func, .. } = &*callable else {
+                continue;
+            };
             let debug = debug::DebugUnit(unit.clone());
-            let op = below.and_then(|callee| Self::the_call_of(unit, *func, callee)).unwrap_or(*func);
+            let op = below
+                .and_then(|callee| Self::the_call_of(unit, *func, callee))
+                .unwrap_or(*func);
             frames.push(backtrace::TraceFrame::at(name.clone(), debug, op, *func));
             below = Some(name.as_str());
         }
@@ -1939,8 +1954,13 @@ impl Vm {
                 for &block in &module.region(region).blocks {
                     for o in module.block_ops(block) {
                         if module.get_string(module.op(o).name) == "func.call" {
-                            if let Some(AttrValue::SymbolRef(path, _)) = unit_attr(unit, o, "callee") {
-                                if path.last().is_some_and(|id| module.get_ident(*id) == callee) {
+                            if let Some(AttrValue::SymbolRef(path, _)) =
+                                unit_attr(unit, o, "callee")
+                            {
+                                if path
+                                    .last()
+                                    .is_some_and(|id| module.get_ident(*id) == callee)
+                                {
                                     if found.replace(o).is_some() {
                                         return None;
                                     }
@@ -3014,22 +3034,50 @@ mod tests {
 
     #[test]
     fn a_message_is_checked_before_anything_runs() {
-        let table = "~w = [ whole = loc(\"g.dk\":1:1 to 1:20), index = loc(\"g.dk\":1:9 to 1:14) ]\n";
-        let program = |body: &str, tag: &str| format!("{table}func.func @f(%ok: i1, %i: index, %x: f64, %m: memref<4xi32>, %p: ptr, %v: vector<4xf32>) {{\n {body} {tag}\n func.return\n}}");
+        let table =
+            "~w = [ whole = loc(\"g.dk\":1:1 to 1:20), index = loc(\"g.dk\":1:9 to 1:14) ]\n";
+        let program = |body: &str, tag: &str| {
+            format!(
+                "{table}func.func @f(%ok: i1, %i: index, %x: f64, %m: memref<4xi32>, %p: ptr, %v: vector<4xf32>) {{\n {body} {tag}\n func.return\n}}"
+            )
+        };
         let vm = Vm::new();
         // what is right
         vm.add_source(&program("cf.assert %ok, f\"{%i} {%i:x} {%x} {%ok} {%p:x} {(%p, %i):str} {index:src}\" label index f\"is {%i}\"", "~w")).unwrap();
         for (body, tag, wanted) in [
             ("cf.assert %ok, f\"{%x:u}\"", "~w", "`:u` takes an integer"),
             ("cf.assert %ok, f\"{%m}\"", "~w", "a value is written if"),
-            ("cf.assert %ok, f\"{%v:x}\"", "~w", "`:x` takes an integer or a pointer"),
-            ("cf.assert %ok, f\"{(%i, %i):str}\"", "~w", "takes a pointer and a"),
-            ("cf.assert %ok, f\"{nothing:src}\"", "~w", "is not a part of its capture"),
-            ("cf.assert %ok, f\"{index:src}\"", "", "is not tagged with a capture"),
-            ("cf.assert %ok, \"x\" label nothing \"y\"", "~w", "is not a part of its capture"),
+            (
+                "cf.assert %ok, f\"{%v:x}\"",
+                "~w",
+                "`:x` takes an integer or a pointer",
+            ),
+            (
+                "cf.assert %ok, f\"{(%i, %i):str}\"",
+                "~w",
+                "takes a pointer and a",
+            ),
+            (
+                "cf.assert %ok, f\"{nothing:src}\"",
+                "~w",
+                "is not a part of its capture",
+            ),
+            (
+                "cf.assert %ok, f\"{index:src}\"",
+                "",
+                "is not tagged with a capture",
+            ),
+            (
+                "cf.assert %ok, \"x\" label nothing \"y\"",
+                "~w",
+                "is not a part of its capture",
+            ),
         ] {
             let error = Vm::new().add_source(&program(body, tag)).unwrap_err();
-            assert!(error.contains("E194") && error.contains(wanted), "{body}: {error}");
+            assert!(
+                error.contains("E194") && error.contains(wanted),
+                "{body}: {error}"
+            );
         }
     }
 
@@ -3041,26 +3089,41 @@ mod tests {
         let file = dir.join("game.dk");
         std::fs::write(&file, "fn update():\n  board[row + 1] = piece\n").unwrap();
         let file = file.display().to_string();
-        let source = format!("~w = [ whole = loc(\"{file}\":2:3 to 2:25), array = loc(\"{file}\":2:3 to 2:8), index = loc(\"{file}\":2:9 to 2:16) ]\n\
+        let source = format!(
+            "~w = [ whole = loc(\"{file}\":2:3 to 2:25), array = loc(\"{file}\":2:3 to 2:8), index = loc(\"{file}\":2:9 to 2:16) ]\n\
             func.func @check(%i: index, %n: index) -> index {{\n\
               %ok = arith.cmpi ult, %i, %n : index\n\
               cf.assert %ok, f\"index {{%i}} is out of bounds for size {{%n:u}} ({{index:src}})\" label array f\"has {{%n}} elements\" label index f\"this index is {{%i}}\" ~w\n\
               func.return %i : index\n\
             }}\n\
-            func.func @never() {{\n cf.panic \"unreachable state\"\n}}");
+            func.func @never() {{\n cf.panic \"unreachable state\"\n}}"
+        );
         let source = source.as_str();
         let vm = Vm::new();
         vm.add_source(source).unwrap();
         // in bounds: the assert is a no-op
-        assert_eq!(vm.call("check", &[Value::Int(3), Value::Int(4)]), Ok(Value::Int(3)));
+        assert_eq!(
+            vm.call("check", &[Value::Int(3), Value::Int(4)]),
+            Ok(Value::Int(3))
+        );
         // out of bounds: the call fails with the message filled in, and the report names the parts of the source
-        let error = vm.call_traced("check", &[Value::Int(9), Value::Int(4)]).unwrap_err();
-        assert_eq!(error.message, "index 9 is out of bounds for size 4 (row + 1)");
+        let error = vm
+            .call_traced("check", &[Value::Int(9), Value::Int(4)])
+            .unwrap_err();
+        assert_eq!(
+            error.message,
+            "index 9 is out of bounds for size 4 (row + 1)"
+        );
         let report = error.report.as_ref().expect("a report");
         assert_eq!(report.labels.len(), 2, "{report:?}");
         assert_eq!(report.labels[1].text, "this index is 9");
         let text = error.render();
-        assert!(text.contains("has 4 elements") && text.contains("this index is 9") && text.contains("@check"), "{text}");
+        assert!(
+            text.contains("has 4 elements")
+                && text.contains("this index is 9")
+                && text.contains("@check"),
+            "{text}"
+        );
         let error = vm.call_traced("never", &[]).unwrap_err();
         assert_eq!(error.message, "unreachable state");
         assert!(error.render().contains("unreachable state"));
@@ -3068,8 +3131,8 @@ mod tests {
 
     #[test]
     fn a_front_end_builds_a_panic_with_named_parts_of_its_source() {
-        use crate::builder::prelude::{Builder, CfOps, IntPredicate, Spec, Template, ArithOps};
         use super::Value as V;
+        use crate::builder::prelude::{ArithOps, Builder, CfOps, IntPredicate, Spec, Template};
         // the source the front end read, and where the parts of the statement are in it
         let dir = std::env::temp_dir().join(format!("dark-builder-panic-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -3081,26 +3144,48 @@ mod tests {
         let whole = b.loc_range(&file, 2, 3, 2, 25);
         let array = b.loc_range(&file, 2, 3, 2, 8);
         let at = b.loc_range(&file, 2, 9, 2, 16);
-        let captures = b.capture_table("write42", &[("whole", whole), ("array", array), ("index", at)]);
+        let captures = b.capture_table(
+            "write42",
+            &[("whole", whole), ("array", array), ("index", at)],
+        );
         let here = b.loc_tagged(Some(whole), captures);
-        b.func("update").arg("i", index).arg("n", index).returns(&[index]).define(|b, a| {
-            let ok = b.cmpi(IntPredicate::Ult, a[0], a[1]);
-            // every op made inside carries the parts
-            b.with_loc(here, |b| {
-                let message = Template::new().text("index ").value(Spec::Default).text(" is out of bounds for size ").value(Spec::Unsigned).text(" (").capture("index").text(")");
-                let said = Template::new().text("this index is ").value(Spec::Default);
-                b.assert(ok, &message, &[a[0], a[1]], &[("index", &said, &[a[0]])]);
+        b.func("update")
+            .arg("i", index)
+            .arg("n", index)
+            .returns(&[index])
+            .define(|b, a| {
+                let ok = b.cmpi(IntPredicate::Ult, a[0], a[1]);
+                // every op made inside carries the parts
+                b.with_loc(here, |b| {
+                    let message = Template::new()
+                        .text("index ")
+                        .value(Spec::Default)
+                        .text(" is out of bounds for size ")
+                        .value(Spec::Unsigned)
+                        .text(" (")
+                        .capture("index")
+                        .text(")");
+                    let said = Template::new().text("this index is ").value(Spec::Default);
+                    b.assert(ok, &message, &[a[0], a[1]], &[("index", &said, &[a[0]])]);
+                });
+                b.ret(&[a[0]]);
             });
-            b.ret(&[a[0]]);
-        });
         let built = b.finish().unwrap();
         let vm = Vm::new();
         vm.add_module(built.ctx, built.module, "front-end").unwrap();
         assert_eq!(vm.call("update", &[V::Int(2), V::Int(4)]), Ok(V::Int(2)));
-        let error = vm.call_traced("update", &[V::Int(7), V::Int(4)]).unwrap_err();
-        assert_eq!(error.message, "index 7 is out of bounds for size 4 (row + 1)");
+        let error = vm
+            .call_traced("update", &[V::Int(7), V::Int(4)])
+            .unwrap_err();
+        assert_eq!(
+            error.message,
+            "index 7 is out of bounds for size 4 (row + 1)"
+        );
         let text = error.render();
-        assert!(text.contains("this index is 7") && text.contains("board[row + 1] = piece"), "{text}");
+        assert!(
+            text.contains("this index is 7") && text.contains("board[row + 1] = piece"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -3118,20 +3203,40 @@ mod tests {
         let report = vm.leak_report();
         assert_eq!(report.stopped(), (2, 40), "{}", report.render());
         assert!(report.is_clean(), "{}", report.render());
-        assert!(report.render().contains("2 blocks (40 bytes) left allocated because a call stopped") && report.render().contains("stopped here"), "{}", report.render());
+        assert!(
+            report
+                .render()
+                .contains("2 blocks (40 bytes) left allocated because a call stopped")
+                && report.render().contains("stopped here"),
+            "{}",
+            report.render()
+        );
         // a leak of a call that went well is the program's
         assert!(vm.call("leak", &[]).is_ok());
         let report = vm.leak_report();
         assert!(!report.is_clean(), "{}", report.render());
-        assert!(report.render().contains("1 block (8 bytes) allocated here and never freed"), "{}", report.render());
+        assert!(
+            report
+                .render()
+                .contains("1 block (8 bytes) allocated here and never freed"),
+            "{}",
+            report.render()
+        );
         assert_eq!(report.stopped(), (2, 40));
     }
 
     #[test]
     fn the_only_panic_strategy_is_abort() {
-        Vm::new().add_source("func.func @f() attributes {panic = \"abort\"} {\n func.return\n}").unwrap();
-        let error = Vm::new().add_source("func.func @f() attributes {panic = \"unwind\"} {\n func.return\n}").unwrap_err();
-        assert!(error.contains("E195") && error.contains("unknown panic strategy"), "{error}");
+        Vm::new()
+            .add_source("func.func @f() attributes {panic = \"abort\"} {\n func.return\n}")
+            .unwrap();
+        let error = Vm::new()
+            .add_source("func.func @f() attributes {panic = \"unwind\"} {\n func.return\n}")
+            .unwrap_err();
+        assert!(
+            error.contains("E195") && error.contains("unknown panic strategy"),
+            "{error}"
+        );
     }
 
     #[test]

@@ -258,7 +258,9 @@ pub fn to_sarif_json(diagnostic: &Diagnostic) -> String {
     };
     let (line, character, end_line, end_character) = lsp_position(diagnostic, primary);
     let level = match primary.level() {
-        crate::basic::Level::Fatal | crate::basic::Level::Error | crate::basic::Level::Panic => "error",
+        crate::basic::Level::Fatal | crate::basic::Level::Error | crate::basic::Level::Panic => {
+            "error"
+        }
         crate::basic::Level::Warning => "warning",
         _ => "note",
     };

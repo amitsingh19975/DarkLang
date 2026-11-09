@@ -167,7 +167,11 @@ impl Backtrace {
             .rev()
             .take(8)
             .map(|a| {
-                let op = a.code.blocks[a.block].instrs.get(a.pc).map(|i| i.op).unwrap_or(OpId::INVALID);
+                let op = a.code.blocks[a.block]
+                    .instrs
+                    .get(a.pc)
+                    .map(|i| i.op)
+                    .unwrap_or(OpId::INVALID);
                 TraceFrame::at(a.name.to_string(), DebugUnit(a.unit.clone()), op, a.func)
             })
             .collect();
@@ -294,7 +298,11 @@ impl VmError {
                 info = ThreadInfo::named(name.clone()).crashed();
             }
             let stack = Thread::new(info, self.backtrace.to_stack_trace("backtrace"));
-            let stack = thread_to_string(&stack, &StackTraceOptions::default(), &RendererConfig::default());
+            let stack = thread_to_string(
+                &stack,
+                &StackTraceOptions::default(),
+                &RendererConfig::default(),
+            );
             return format!("{}\n\n{}", report.render(), stack.trim_end());
         }
         thread_to_string(
@@ -311,9 +319,21 @@ impl VmError {
             .report
             .as_ref()
             .and_then(|r| r.primary.clone())
-            .or_else(|| self.backtrace.frames.iter().find(|f| !f.native).and_then(|f| f.located()));
+            .or_else(|| {
+                self.backtrace
+                    .frames
+                    .iter()
+                    .find(|f| !f.native)
+                    .and_then(|f| f.located())
+            });
         match place {
-            Some(p) => format!("thread '{thread}' panicked at {}:{}:{}:\n{}", p.file, p.line + 1, p.col + 1, self.message),
+            Some(p) => format!(
+                "thread '{thread}' panicked at {}:{}:{}:\n{}",
+                p.file,
+                p.line + 1,
+                p.col + 1,
+                self.message
+            ),
             None => format!("thread '{thread}' panicked:\n{}", self.message),
         }
     }

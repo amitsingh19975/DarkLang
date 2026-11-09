@@ -932,7 +932,11 @@ impl Lexer {
         if text == "f" && bytes.get(1) == Some(&b'"') {
             *position += 1;
             let token = self.lex_token(IrTokenKind::FormatBegin, offset);
-            self.format_stack.push(FormatState { in_text: true, depth: 0, begin: offset });
+            self.format_stack.push(FormatState {
+                in_text: true,
+                depth: 0,
+                begin: offset,
+            });
             return token.into();
         }
 
@@ -1166,7 +1170,9 @@ impl Lexer {
             Line,
         }
         let end = loop {
-            let Some(&byte) = bytes.get(at) else { break End::Line };
+            let Some(&byte) = bytes.get(at) else {
+                break End::Line;
+            };
             match byte {
                 b'\n' | b'\r' => break End::Line,
                 b'"' => break End::Quote,

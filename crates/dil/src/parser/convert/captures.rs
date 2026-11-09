@@ -1,7 +1,9 @@
 //! Capture tables: `~name = [ part = loc(…), … ]` at the top of a module, and `~name` after an op, which tags the op's location with the table
 //! (`Loc::Tagged`). Like aliases, the tables are collected first (an op may come before its table) and converted on first use.
 
-use dark_lang_diagnostics::errors::diganostic_error::{DuplicateAlias, DuplicateCapture, UnknownAlias};
+use dark_lang_diagnostics::errors::diganostic_error::{
+    DuplicateAlias, DuplicateCapture, UnknownAlias,
+};
 
 use super::*;
 use crate::parser::ir::loc::{CaptureTable, CaptureTableId, Loc, LocId};
@@ -18,7 +20,9 @@ impl Converter<'_> {
             if self.kind(item) != NodeKind::CaptureTable {
                 continue;
             }
-            let Some(name) = self.find(item, NodeKind::Name) else { continue };
+            let Some(name) = self.find(item, NodeKind::Name) else {
+                continue;
+            };
             let name = self.name_text(name);
             if self.capture_tables.contains_key(&name) {
                 // the first definition is the one used
@@ -26,7 +30,13 @@ impl Converter<'_> {
                 self.error(at, DuplicateAlias::diag(&name, "capture table"));
                 continue;
             }
-            self.capture_tables.insert(name, TableDef { node: item, made: None });
+            self.capture_tables.insert(
+                name,
+                TableDef {
+                    node: item,
+                    made: None,
+                },
+            );
         }
     }
 
@@ -44,7 +54,12 @@ impl Converter<'_> {
             if self.kind(entry) != NodeKind::CaptureEntry {
                 continue;
             }
-            let (Some(part), Some(loc)) = (self.find(entry, NodeKind::Name), self.find(entry, NodeKind::Loc)) else { continue };
+            let (Some(part), Some(loc)) = (
+                self.find(entry, NodeKind::Name),
+                self.find(entry, NodeKind::Loc),
+            ) else {
+                continue;
+            };
             let part = self.name_text(part);
             let part_id = self.module.intern_ident(&part);
             if entries.iter().any(|(n, _)| *n == part_id) {
@@ -55,7 +70,10 @@ impl Converter<'_> {
             let loc = self.location(loc);
             entries.push((part_id, loc));
         }
-        let id = self.module.add_capture_table(CaptureTable { name: self.module.intern_ident(name), entries });
+        let id = self.module.add_capture_table(CaptureTable {
+            name: self.module.intern_ident(name),
+            entries,
+        });
         if !id.is_valid() {
             return None;
         }
@@ -67,11 +85,19 @@ impl Converter<'_> {
 
     /// The location of an op written `… ~table loc(…)`: `base` (the written `loc(…)`, if any) tagged with the table.
     pub(super) fn tagged_location(&mut self, base: LocId, tag: NodeId) -> LocId {
-        let Some(name) = self.find(tag, NodeKind::Name) else { return base };
+        let Some(name) = self.find(tag, NodeKind::Name) else {
+            return base;
+        };
         let name = self.name_text(name);
         let at = self.loc(tag);
-        let Some(table) = self.capture_table(&name, at) else { return base };
-        let base = if base.is_valid() { base } else { self.module.add_location(Loc::Unknown) };
+        let Some(table) = self.capture_table(&name, at) else {
+            return base;
+        };
+        let base = if base.is_valid() {
+            base
+        } else {
+            self.module.add_location(Loc::Unknown)
+        };
         self.module.add_location(Loc::Tagged { base, table })
     }
 }

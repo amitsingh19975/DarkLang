@@ -4,6 +4,7 @@ use dark_lang_diagnostics::errors::diganostic_error::{
     BadFormatString, OperandTypeMismatch, UnexpectedOperandCount,
 };
 
+use crate::lexer::tokens::IrTokenKind;
 use crate::parser::{
     convert::dialect::{ConvertResult, IrConverter, Item, OpConv},
     cst::node::NodeKind,
@@ -14,7 +15,6 @@ use crate::parser::{
         types::Type,
     },
 };
-use crate::lexer::tokens::IrTokenKind;
 
 use super::CfDialect;
 
@@ -149,10 +149,17 @@ fn switch(cx: &mut OpConv) {
 /// The message of `cf.assert` and `cf.panic` (`msg`, a template in its canonical text) and the labels (`labels`: a part of the source and a template, one
 /// after the other). The values the templates mention are the operands that follow the condition: the message's, then those of each label.
 fn panic_parts(cx: &mut OpConv) {
-    let message = cx.children(cx.node()).into_iter().find(|&n| cx.kind(n) == NodeKind::FormatString);
+    let message = cx
+        .children(cx.node())
+        .into_iter()
+        .find(|&n| cx.kind(n) == NodeKind::FormatString);
     let template = match message {
         Some(node) => template_of(cx, node),
-        None => cx.tokens().iter().find(|&&t| cx.token_text(t).starts_with('"')).map(|&t| Template::new().text(unquote(&cx.token_text(t)))),
+        None => cx
+            .tokens()
+            .iter()
+            .find(|&&t| cx.token_text(t).starts_with('"'))
+            .map(|&t| Template::new().text(unquote(&cx.token_text(t)))),
     };
     if let Some(template) = template {
         let attr = cx.str_attr(&template.to_text());
@@ -160,10 +167,20 @@ fn panic_parts(cx: &mut OpConv) {
     }
     let mut labels = Vec::new();
     for label in cx.find_all(NodeKind::PanicLabel) {
-        let Some(name) = cx.find_in(label, NodeKind::Name) else { continue };
-        let template = match cx.children(label).into_iter().find(|&n| cx.kind(n) == NodeKind::FormatString) {
+        let Some(name) = cx.find_in(label, NodeKind::Name) else {
+            continue;
+        };
+        let template = match cx
+            .children(label)
+            .into_iter()
+            .find(|&n| cx.kind(n) == NodeKind::FormatString)
+        {
             Some(node) => template_of(cx, node),
-            None => cx.tokens_of(label).iter().find(|&&t| cx.token_text(t).starts_with('"')).map(|&t| Template::new().text(unquote(&cx.token_text(t)))),
+            None => cx
+                .tokens_of(label)
+                .iter()
+                .find(|&&t| cx.token_text(t).starts_with('"'))
+                .map(|&t| Template::new().text(unquote(&cx.token_text(t)))),
         };
         let Some(template) = template else { continue };
         labels.push(string_value(cx, &cx.text_of(name)));
@@ -186,9 +203,17 @@ fn template_of(cx: &mut OpConv, node: crate::parser::cst::NodeId) -> Option<Temp
                 }
             }
             Item::Node(placeholder) if cx.kind(placeholder) == NodeKind::FormatPlaceholder => {
-                let values = cx.children(placeholder).into_iter().filter(|&n| cx.kind(n) == NodeKind::ValueUse).collect::<Vec<_>>();
-                let part = cx.find_in(placeholder, NodeKind::Name).map(|n| cx.text_of(n));
-                let spec = cx.find_in(placeholder, NodeKind::FormatSpec).map(|n| cx.text_of(n));
+                let values = cx
+                    .children(placeholder)
+                    .into_iter()
+                    .filter(|&n| cx.kind(n) == NodeKind::ValueUse)
+                    .collect::<Vec<_>>();
+                let part = cx
+                    .find_in(placeholder, NodeKind::Name)
+                    .map(|n| cx.text_of(n));
+                let spec = cx
+                    .find_in(placeholder, NodeKind::FormatSpec)
+                    .map(|n| cx.text_of(n));
                 let at = cx.at();
                 let bad = |cx: &mut OpConv, why: &str| cx.error(at, BadFormatString::diag(why));
                 match (values.len(), part, spec.as_deref()) {
@@ -200,10 +225,21 @@ fn template_of(cx: &mut OpConv, node: crate::parser::cst::NodeId) -> Option<Temp
                     (1, None, Some("e")) => template.pieces.push(Piece::Value(Spec::Exp)),
                     (2, None, Some("str")) => template.pieces.push(Piece::Value(Spec::Str)),
                     (0, Some(name), Some("src")) => template.pieces.push(Piece::Capture(name)),
-                    (1, None, Some(other)) => bad(cx, &format!("`{other}` is not a spec of a value (the specs are `u`, `x`, `b`, `o`, `e`; a string is `(%ptr, %len):str`)")),
+                    (1, None, Some(other)) => bad(
+                        cx,
+                        &format!(
+                            "`{other}` is not a spec of a value (the specs are `u`, `x`, `b`, `o`, `e`; a string is `(%ptr, %len):str`)"
+                        ),
+                    ),
                     (2, None, _) => bad(cx, "a pair of values is a string: write `:str` after it"),
-                    (0, Some(_), _) => bad(cx, "a name in a placeholder is a part of the source: write `name:src`"),
-                    _ => bad(cx, "a placeholder holds a value, a pair, or a name with `:src`"),
+                    (0, Some(_), _) => bad(
+                        cx,
+                        "a name in a placeholder is a part of the source: write `name:src`",
+                    ),
+                    _ => bad(
+                        cx,
+                        "a placeholder holds a value, a pair, or a name with `:src`",
+                    ),
                 }
                 for value in values {
                     cx.operand(value, None);
@@ -216,7 +252,9 @@ fn template_of(cx: &mut OpConv, node: crate::parser::cst::NodeId) -> Option<Temp
 }
 
 fn unquote(text: &str) -> &str {
-    text.strip_prefix('"').and_then(|t| t.strip_suffix('"')).unwrap_or(text)
+    text.strip_prefix('"')
+        .and_then(|t| t.strip_suffix('"'))
+        .unwrap_or(text)
 }
 
 fn string_value(cx: &OpConv, text: &str) -> AttrValue {

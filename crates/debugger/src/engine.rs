@@ -605,7 +605,12 @@ impl VmDebugger for Hook {
         let _ = self.stop(stop);
     }
 
-    fn fault_report(&self, stop: &Stop, message: &str, report: Option<&dark_lang_dil::vm::panic::PanicReport>) {
+    fn fault_report(
+        &self,
+        stop: &Stop,
+        message: &str,
+        report: Option<&dark_lang_dil::vm::panic::PanicReport>,
+    ) {
         let Some(report) = report else {
             return self.fault(stop, message);
         };

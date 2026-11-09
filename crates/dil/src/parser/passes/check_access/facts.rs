@@ -50,7 +50,10 @@ pub(super) fn predicate(rw: &Rw<'_, '_>, op: OpId) -> Option<&'static str> {
 }
 
 /// The blocks that branch to `block`, with the values each passes.
-pub(super) fn incoming(rw: &Rw<'_, '_>, block: BlockId) -> Vec<(BlockId, OpId, usize, Vec<ValueId>)> {
+pub(super) fn incoming(
+    rw: &Rw<'_, '_>,
+    block: BlockId,
+) -> Vec<(BlockId, OpId, usize, Vec<ValueId>)> {
     let region = rw.module().block(block).parent;
     let mut out = Vec::new();
     for b in rw.blocks_of(region) {
@@ -359,13 +362,24 @@ pub(super) fn same_value(rw: &Rw<'_, '_>, a: ValueId, b: ValueId, depth: usize) 
     if depth == 0 || rw.module().value(a).ty != rw.module().value(b).ty {
         return false;
     }
-    let (Some(x), Some(y)) = (def_op(rw, a), def_op(rw, b)) else { return false };
+    let (Some(x), Some(y)) = (def_op(rw, a), def_op(rw, b)) else {
+        return false;
+    };
     let (dx, dy) = (rw.module().op(x), rw.module().op(y));
     let name = rw.m().name(x);
-    if dx.name != dy.name || !(name.starts_with("arith.") || matches!(name, "ptr.offset" | "ptr.from_memref" | "memref.dim")) || dx.attrs != dy.attrs || dx.operands.len() != dy.operands.len() || !dx.regions.is_empty() {
+    if dx.name != dy.name
+        || !(name.starts_with("arith.")
+            || matches!(name, "ptr.offset" | "ptr.from_memref" | "memref.dim"))
+        || dx.attrs != dy.attrs
+        || dx.operands.len() != dy.operands.len()
+        || !dx.regions.is_empty()
+    {
         return false;
     }
-    dx.operands.iter().zip(dy.operands.iter()).all(|(p, q)| same_value(rw, p.value, q.value, depth - 1))
+    dx.operands
+        .iter()
+        .zip(dy.operands.iter())
+        .all(|(p, q)| same_value(rw, p.value, q.value, depth - 1))
 }
 
 pub(super) fn is_check_name(name: &str) -> bool {

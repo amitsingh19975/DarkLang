@@ -103,10 +103,10 @@ pub mod asm {
         AsmArg, AsmBlock, AsmBody, AsmInst, AsmMemory, AsmOps, hash_imm, imm, label, reg,
     };
 }
+pub use crate::parser::ir::template::{Arg, Piece, Spec, Template, TemplateError};
 pub use error::{BuildError, BuildErrors};
 pub use func::{CalleeArg, FuncBuilder, FuncRef, FuncSig, GenericParam};
 pub use loc::{Captures, Loc};
-pub use crate::parser::ir::template::{Arg, Piece, Spec, Template, TemplateError};
 pub use op::OpBuilder;
 pub use typedef::{TypeDef, TypeDefBuilder};
 pub use types::{Dim, IntoDim, TyKind, Types, VecDim};

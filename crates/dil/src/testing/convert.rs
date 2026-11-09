@@ -3933,10 +3933,21 @@ mod captures {
 
     #[test]
     fn a_table_and_a_tagged_op_survive_a_round_trip() {
-        let text = round_trip(&format!("{TABLE}\n%a = \"d.c\"() : () -> i32 ~write42\n%b = arith.addi %a, %a : i32 ~write42 loc(\"x.dil\":1:2)"));
-        assert!(text.starts_with("~write42 = [ whole = loc(\"game.dk\":42:3 to 42:25), array = "), "{text}");
-        assert!(text.contains("%a = \"d.c\"() : () -> (i32) ~write42"), "{text}");
-        assert!(text.contains("arith.addi %a, %a : i32 ~write42 loc(\"x.dil\":1:2)"), "{text}");
+        let text = round_trip(&format!(
+            "{TABLE}\n%a = \"d.c\"() : () -> i32 ~write42\n%b = arith.addi %a, %a : i32 ~write42 loc(\"x.dil\":1:2)"
+        ));
+        assert!(
+            text.starts_with("~write42 = [ whole = loc(\"game.dk\":42:3 to 42:25), array = "),
+            "{text}"
+        );
+        assert!(
+            text.contains("%a = \"d.c\"() : () -> (i32) ~write42"),
+            "{text}"
+        );
+        assert!(
+            text.contains("arith.addi %a, %a : i32 ~write42 loc(\"x.dil\":1:2)"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -3949,20 +3960,38 @@ mod captures {
     fn a_tagged_location_finds_its_parts() {
         let c = run(&format!("{TABLE}\n%a = \"d.c\"() : () -> i32 ~write42"));
         assert!(!c.has_error, "{}", c.diagnostics);
-        let op = c.module.block_ops(c.module.module_block()).next().expect("an op");
+        let op = c
+            .module
+            .block_ops(c.module.module_block())
+            .next()
+            .expect("an op");
         let loc = c.module.op(op).loc;
         let index = c.module.capture_span(loc, "index").expect("the index part");
-        assert!(matches!(c.module.location(index), crate::parser::ir::loc::Loc::FileRange { line: 42, col: 9, end_line: 42, end_col: 16, .. }));
+        assert!(matches!(
+            c.module.location(index),
+            crate::parser::ir::loc::Loc::FileRange {
+                line: 42,
+                col: 9,
+                end_line: 42,
+                end_col: 16,
+                ..
+            }
+        ));
         assert!(c.module.capture_span(loc, "nothing").is_none());
     }
 
     #[test]
     fn an_unknown_table_a_repeated_table_and_a_repeated_part_are_reported() {
         let c = run("%a = \"d.c\"() : () -> i32 ~nowhere");
-        assert!(has_code(&c, "E082") && c.diagnostics.contains("capture table"), "{}", c.diagnostics);
+        assert!(
+            has_code(&c, "E082") && c.diagnostics.contains("capture table"),
+            "{}",
+            c.diagnostics
+        );
         let c = run("~t = [ a = loc(\"f\":1:1) ]\n~t = [ b = loc(\"f\":2:2) ]");
         assert!(has_code(&c, "E080"), "{}", c.diagnostics);
-        let c = run("~t = [ a = loc(\"f\":1:1), a = loc(\"f\":2:2) ]\n%a = \"d.c\"() : () -> i32 ~t");
+        let c =
+            run("~t = [ a = loc(\"f\":1:1), a = loc(\"f\":2:2) ]\n%a = \"d.c\"() : () -> i32 ~t");
         assert!(has_code(&c, "E193"), "{}", c.diagnostics);
     }
 }
@@ -3985,14 +4014,22 @@ mod panics {
 
     #[test]
     fn the_values_of_a_message_are_operands_of_the_op() {
-        let c = run("func.func @f(%ok: i1, %p: ptr, %n: index, %i: index) {\n cf.assert %ok, f\"{(%p, %n):str} at {%i}\" label x f\"{%i}\"\n}");
+        let c = run(
+            "func.func @f(%ok: i1, %p: ptr, %n: index, %i: index) {\n cf.assert %ok, f\"{(%p, %n):str} at {%i}\" label x f\"{%i}\"\n}",
+        );
         assert!(!c.has_error, "{}", c.diagnostics);
-        assert!(c.text.contains("cf.assert %ok, f\"{(%p, %n):str} at {%i}\" label x f\"{%i}\""), "{}", c.text);
+        assert!(
+            c.text
+                .contains("cf.assert %ok, f\"{(%p, %n):str} at {%i}\" label x f\"{%i}\""),
+            "{}",
+            c.text
+        );
     }
 
     #[test]
     fn braces_and_quotes_in_the_text_survive() {
-        let text = round_trip("func.func @f(%i: index) {\n cf.panic f\"{{%i}} is \\\"{%i}\\\"\"\n}");
+        let text =
+            round_trip("func.func @f(%i: index) {\n cf.panic f\"{{%i}} is \\\"{%i}\\\"\"\n}");
         assert!(text.contains("f\"{{%i}} is \\\"{%i}\\\"\""), "{text}");
     }
 
@@ -4009,8 +4046,14 @@ mod panics {
             ("f\"{%a:q}\"", "not a spec of a value"),
             ("f\"{name}\"", "part of the source"),
         ] {
-            let c = run(&format!("func.func @f(%a: index, %b: index) {{\n cf.panic {text}\n}}"));
-            assert!(has_code(&c, "E194") && c.diagnostics.contains(wanted), "{text}: {}", c.diagnostics);
+            let c = run(&format!(
+                "func.func @f(%a: index, %b: index) {{\n cf.panic {text}\n}}"
+            ));
+            assert!(
+                has_code(&c, "E194") && c.diagnostics.contains(wanted),
+                "{text}: {}",
+                c.diagnostics
+            );
         }
     }
 }

@@ -24,7 +24,9 @@ pub(super) fn dump(
         return None;
     }
     match module.get_string(op.name) {
-        "cf.assert" if !op.operands.is_empty() => Some(panic_form(w, ctx, module, op, "cf.assert ", 1)),
+        "cf.assert" if !op.operands.is_empty() => {
+            Some(panic_form(w, ctx, module, op, "cf.assert ", 1))
+        }
         "cf.panic" => Some(panic_form(w, ctx, module, op, "cf.panic", 0)),
         "cf.br" if op.operands.is_empty() && op.successors.len() == 1 => Some((|| {
             w.write_str("cf.br ")?;
@@ -83,9 +85,13 @@ fn switch(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) -> Option
 }
 
 fn attr_strings(ctx: &Context, module: &Module, op: &Op, key: &str) -> Vec<String> {
-    let Some(AttrValue::Dict(items, _)) = ctx.get_attr(op.attrs) else { return Vec::new() };
+    let Some(AttrValue::Dict(items, _)) = ctx.get_attr(op.attrs) else {
+        return Vec::new();
+    };
     let key = module.attr_key(key);
-    let Some((_, value)) = items.iter().find(|(k, _)| *k == key) else { return Vec::new() };
+    let Some((_, value)) = items.iter().find(|(k, _)| *k == key) else {
+        return Vec::new();
+    };
     match ctx.get_attr(*value) {
         Some(AttrValue::Str(s, _)) => vec![module.get_string(*s).to_owned()],
         Some(AttrValue::List(values, _)) => values
@@ -100,7 +106,14 @@ fn attr_strings(ctx: &Context, module: &Module, op: &Op, key: &str) -> Vec<Strin
 }
 
 /// `cf.assert %ok, f"msg {%x}" label part f"text"` and `cf.panic f"msg"`: `first` is the position of the first operand a template holds.
-fn panic_form(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op, head: &str, first: usize) -> fmt::Result {
+fn panic_form(
+    w: &mut Writer<'_>,
+    ctx: &Context,
+    module: &Module,
+    op: &Op,
+    head: &str,
+    first: usize,
+) -> fmt::Result {
     w.write_str(head)?;
     if first == 1 {
         w.write_uses(module, &op.operands[..1])?;
@@ -109,7 +122,9 @@ fn panic_form(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op, head:
         w.write_str(" ")?;
     }
     let mut taken = first;
-    let message = attr_strings(ctx, module, op, "msg").pop().unwrap_or_default();
+    let message = attr_strings(ctx, module, op, "msg")
+        .pop()
+        .unwrap_or_default();
     template(w, module, op, &message, &mut taken)?;
     for pair in attr_strings(ctx, module, op, "labels").chunks(2) {
         if let [part, text] = pair {
@@ -122,7 +137,13 @@ fn panic_form(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op, head:
 
 /// A template in the text of the IR: a plain string when it has no values or parts of the source, else a format string with the operands it takes (from
 /// `taken` on) written in its placeholders.
-fn template(w: &mut Writer<'_>, module: &Module, op: &Op, text: &str, taken: &mut usize) -> fmt::Result {
+fn template(
+    w: &mut Writer<'_>,
+    module: &Module,
+    op: &Op,
+    text: &str,
+    taken: &mut usize,
+) -> fmt::Result {
     let Ok(template) = Template::parse(text) else {
         // (not a template: written as the string it is)
         return write!(w, "\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""));
@@ -143,7 +164,17 @@ fn template(w: &mut Writer<'_>, module: &Module, op: &Op, text: &str, taken: &mu
         out
     };
     if template.pieces.iter().all(|p| matches!(p, Piece::Text(_))) {
-        let text: String = template.pieces.iter().map(|p| if let Piece::Text(t) = p { t.as_str() } else { "" }).collect();
+        let text: String = template
+            .pieces
+            .iter()
+            .map(|p| {
+                if let Piece::Text(t) = p {
+                    t.as_str()
+                } else {
+                    ""
+                }
+            })
+            .collect();
         return write!(w, "\"{}\"", escape(&text, true));
     }
     w.write_str("f\"")?;

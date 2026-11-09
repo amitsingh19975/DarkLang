@@ -208,6 +208,9 @@ fn compiled_natively(
     }
     let hook = tiering.clone();
     vm.set_call_hook(move |id| hook.called(id));
+    // (the native tracer writes to one sink for the whole process: two comparisons running at once would write into each other's)
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     *JIT_TRACE.lock().expect("not poisoned") = Sink::default();
     let result = vm.call(function, args);
     let (trace, threads) = JIT_TRACE.lock().expect("not poisoned").finish();

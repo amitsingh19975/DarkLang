@@ -11,7 +11,14 @@ pub fn lower_asserts() -> PatternPass {
     let mut set = PatternSet::new();
     set.on("cf.assert").named("lower-assert").run(|rw, op| {
         let data = rw.module().op(op);
-        let (cond, values) = (data.operands.first()?.value, data.operands.iter().skip(1).map(|u| u.value).collect::<Vec<_>>());
+        let (cond, values) = (
+            data.operands.first()?.value,
+            data.operands
+                .iter()
+                .skip(1)
+                .map(|u| u.value)
+                .collect::<Vec<_>>(),
+        );
         let entry = data.parent;
         let after = data.next;
         if !after.is_valid() {
@@ -34,11 +41,21 @@ pub fn lower_asserts() -> PatternPass {
         let panic = rw.create_at_end(bad, spec);
         rw.editor.copy_loc(panic, op);
         rw.editor.copy_name_span(panic, op);
-        let branch = rw.create_at_end(entry, OpSpec::new("cf.cond_br").operand(cond).successor(go, &[]).successor(bad, &[]));
+        let branch = rw.create_at_end(
+            entry,
+            OpSpec::new("cf.cond_br")
+                .operand(cond)
+                .successor(go, &[])
+                .successor(bad, &[]),
+        );
         rw.editor.copy_loc(branch, op);
         rw.editor.copy_name_span(branch, op);
         rw.erase(op);
         Some(())
     });
-    PatternPass::new("lower-asserts", set).with_config(GreedyConfig { reseed: false, erase_trivially_dead: false, ..GreedyConfig::default() })
+    PatternPass::new("lower-asserts", set).with_config(GreedyConfig {
+        reseed: false,
+        erase_trivially_dead: false,
+        ..GreedyConfig::default()
+    })
 }

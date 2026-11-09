@@ -33,21 +33,34 @@ fn panic(frame: &mut VmFrame<'_>, op: OpId, first: usize) -> String {
     let (ctx, module) = (frame.ctx, frame.module);
     // every template's values, in order; a string is read from memory (checked, when the heap checks)
     let text = |key: &str| -> Vec<String> {
-        let Some(AttrValue::Dict(items, _)) = ctx.get_attr(module.op(op).attrs) else { return Vec::new() };
+        let Some(AttrValue::Dict(items, _)) = ctx.get_attr(module.op(op).attrs) else {
+            return Vec::new();
+        };
         let key = module.attr_key(key);
-        let Some((_, value)) = items.iter().find(|(k, _)| *k == key) else { return Vec::new() };
+        let Some((_, value)) = items.iter().find(|(k, _)| *k == key) else {
+            return Vec::new();
+        };
         match ctx.get_attr(*value) {
             Some(AttrValue::Str(s, _)) => vec![module.get_string(*s).to_owned()],
             Some(AttrValue::List(values, _)) => values
                 .iter()
-                .filter_map(|v| if let AttrValue::Str(s, _) = v { Some(module.get_string(*s).to_owned()) } else { None })
+                .filter_map(|v| {
+                    if let AttrValue::Str(s, _) = v {
+                        Some(module.get_string(*s).to_owned())
+                    } else {
+                        None
+                    }
+                })
                 .collect(),
             _ => Vec::new(),
         }
     };
     let mut specs = Vec::new();
     let labels = text("labels");
-    for t in text("msg").into_iter().chain(labels.chunks(2).filter_map(|p| p.get(1).cloned())) {
+    for t in text("msg")
+        .into_iter()
+        .chain(labels.chunks(2).filter_map(|p| p.get(1).cloned()))
+    {
         if let Ok(template) = Template::parse(&t) {
             specs.extend(template.value_specs());
         }
@@ -58,7 +71,11 @@ fn panic(frame: &mut VmFrame<'_>, op: OpId, first: usize) -> String {
         let arg = if spec == Spec::Str {
             let (pointer, length) = (frame.operand(op, at), frame.operand(op, at + 1));
             match (pointer.and_then(|v| v.int()), length.and_then(|v| v.int())) {
-                (Ok(p), Ok(n)) => Some(crate::parser::ir::template::Arg::Str(frame.vm.read_message_string(p as u64 as usize, n as u64 as usize))),
+                (Ok(p), Ok(n)) => Some(crate::parser::ir::template::Arg::Str(
+                    frame
+                        .vm
+                        .read_message_string(p as u64 as usize, n as u64 as usize),
+                )),
                 _ => None,
             }
         } else {

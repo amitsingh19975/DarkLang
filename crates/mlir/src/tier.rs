@@ -249,7 +249,12 @@ impl Native {
     > {
         let name = format!("{}$osr{}", job.function, job.header);
         // a copy is made when the code is checked, and when it has asserts (which become branches to panics, as a backend needs them)
-        let has_asserts = job.unit.module().ops.iter().any(|(_, op)| job.unit.module().get_string(op.name) == "cf.assert");
+        let has_asserts = job
+            .unit
+            .module()
+            .ops
+            .iter()
+            .any(|(_, op)| job.unit.module().get_string(op.name) == "cf.assert");
         let (mut module, sig, inputs) = if self.check || has_asserts {
             let original = job.unit.module();
             let region = *original

@@ -142,24 +142,41 @@ impl SourceRegistry {
 
 /// The lines of a text file, kept after the first read (a report names the same file for each of its spans).
 fn file_lines(file: &str) -> Option<std::sync::Arc<Vec<String>>> {
-    static FILES: std::sync::Mutex<Option<std::collections::HashMap<String, Option<std::sync::Arc<Vec<String>>>>>> = std::sync::Mutex::new(None);
+    static FILES: std::sync::Mutex<
+        Option<std::collections::HashMap<String, Option<std::sync::Arc<Vec<String>>>>>,
+    > = std::sync::Mutex::new(None);
     let mut files = FILES.lock().ok()?;
     files
         .get_or_insert_with(Default::default)
         .entry(file.to_owned())
-        .or_insert_with(|| std::fs::read_to_string(file).ok().map(|text| std::sync::Arc::new(text.lines().map(str::to_owned).collect())))
+        .or_insert_with(|| {
+            std::fs::read_to_string(file)
+                .ok()
+                .map(|text| std::sync::Arc::new(text.lines().map(str::to_owned).collect()))
+        })
         .clone()
 }
 
 /// The text of `file` from `line:col` to `end_line:end_col` (1 based, the end exclusive); `None` when the file cannot be read.
 pub fn file_text(file: &str, line: u32, col: u32, end_line: u32, end_col: u32) -> Option<String> {
     let lines = file_lines(file)?;
-    let (first, last) = (line.checked_sub(1)? as usize, end_line.checked_sub(1)? as usize);
+    let (first, last) = (
+        line.checked_sub(1)? as usize,
+        end_line.checked_sub(1)? as usize,
+    );
     let mut out = String::new();
     for at in first..=last {
         let text = lines.get(at)?;
-        let from = if at == first { col.saturating_sub(1) as usize } else { 0 };
-        let to = if at == last { (end_col.saturating_sub(1) as usize).min(text.chars().count()) } else { text.chars().count() };
+        let from = if at == first {
+            col.saturating_sub(1) as usize
+        } else {
+            0
+        };
+        let to = if at == last {
+            (end_col.saturating_sub(1) as usize).min(text.chars().count())
+        } else {
+            text.chars().count()
+        };
         out.extend(text.chars().skip(from).take(to.saturating_sub(from)));
         if at != last {
             out.push('\n');
@@ -169,27 +186,65 @@ pub fn file_text(file: &str, line: u32, col: u32, end_line: u32, end_col: u32) -
 }
 
 /// A stretch of a text file as a position for a report: the first line of it, with the columns (0 based) the stretch covers on that line.
-pub fn file_position(file: &str, line: u32, col: u32, end_line: u32, end_col: u32) -> Option<SourcePosition> {
+pub fn file_position(
+    file: &str,
+    line: u32,
+    col: u32,
+    end_line: u32,
+    end_col: u32,
+) -> Option<SourcePosition> {
     let lines = file_lines(file)?;
     let at = line.checked_sub(1)? as usize;
     let text = lines.get(at)?.clone();
     let first = col.saturating_sub(1) as usize;
-    let width = if end_line == line { end_col.saturating_sub(col) as usize } else { text.chars().count().saturating_sub(first) };
-    Some(SourcePosition { file: file.to_owned(), line: at, col: first, len: width.max(1), text })
+    let width = if end_line == line {
+        end_col.saturating_sub(col) as usize
+    } else {
+        text.chars().count().saturating_sub(first)
+    };
+    Some(SourcePosition {
+        file: file.to_owned(),
+        line: at,
+        col: first,
+        len: width.max(1),
+        text,
+    })
 }
 
 /// Where the location `loc` of `module` is written, for a report: the front end's source for a `Loc::Source`, a stretch of a text file for a
 /// `Loc::FileRange`; through a call site's callee, the first fused location and a capture tag. `None` for anything else (an IR text position is not a place
 /// the person who wrote the program put anything).
-pub fn position_of(ctx: &super::context::Context, module: &super::module::Module, loc: super::loc::LocId) -> Option<SourcePosition> {
+pub fn position_of(
+    ctx: &super::context::Context,
+    module: &super::module::Module,
+    loc: super::loc::LocId,
+) -> Option<SourcePosition> {
     use super::loc::Loc;
-    fn go(ctx: &super::context::Context, module: &super::module::Module, loc: super::loc::LocId, depth: usize) -> Option<SourcePosition> {
+    fn go(
+        ctx: &super::context::Context,
+        module: &super::module::Module,
+        loc: super::loc::LocId,
+        depth: usize,
+    ) -> Option<SourcePosition> {
         if !dark_lang_common::index::Index::is_valid(&loc) || depth > 8 {
             return None;
         }
         match module.location(loc) {
-            Loc::Source { source, first, last } => ctx.extension::<SourceRegistry>().get(*source)?.position(*first, *last),
-            Loc::FileRange { file, line, col, end_line, end_col } => file_position(module.get_string(*file), *line, *col, *end_line, *end_col),
+            Loc::Source {
+                source,
+                first,
+                last,
+            } => ctx
+                .extension::<SourceRegistry>()
+                .get(*source)?
+                .position(*first, *last),
+            Loc::FileRange {
+                file,
+                line,
+                col,
+                end_line,
+                end_col,
+            } => file_position(module.get_string(*file), *line, *col, *end_line, *end_col),
             Loc::Callsite { callee, .. } => go(ctx, module, *callee, depth + 1),
             Loc::Fused { locs, .. } => locs.iter().find_map(|l| go(ctx, module, *l, depth + 1)),
             Loc::Tagged { base, .. } => go(ctx, module, *base, depth + 1),
@@ -215,14 +270,24 @@ pub fn op_place(module: &super::module::Module, op: super::ids::OpId) -> (String
         }
         at = module.op(owner).parent;
     }
-    let function = if func.is_valid() { module.get_ident(module.op(func).sym_name).to_owned() } else { String::new() };
+    let function = if func.is_valid() {
+        module.get_ident(module.op(func).sym_name).to_owned()
+    } else {
+        String::new()
+    };
     let span = module.op(op).name_span;
-    let position = span.is_valid().then(|| module.get_token_span(span)).filter(|s| s.is_valid()).and_then(|s| {
-        let first = s.start_index();
-        let line = usize::try_from(module.buf.get_line_number_from_token_index(first)).ok()?;
-        let col = usize::try_from(module.buf.get_column_number(first)).ok()?.saturating_sub(1);
-        Some((line, col))
-    });
+    let position = span
+        .is_valid()
+        .then(|| module.get_token_span(span))
+        .filter(|s| s.is_valid())
+        .and_then(|s| {
+            let first = s.start_index();
+            let line = usize::try_from(module.buf.get_line_number_from_token_index(first)).ok()?;
+            let col = usize::try_from(module.buf.get_column_number(first))
+                .ok()?
+                .saturating_sub(1);
+            Some((line, col))
+        });
     let (line, col) = position.unwrap_or((usize::MAX, 0));
     (function, line, col)
 }

@@ -80,10 +80,18 @@ pub enum TemplateError {
 impl std::fmt::Display for TemplateError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            TemplateError::Unclosed => write!(f, "a `{{` is never closed (write `{{{{` for a brace)"),
+            TemplateError::Unclosed => {
+                write!(f, "a `{{` is never closed (write `{{{{` for a brace)")
+            }
             TemplateError::Stray => write!(f, "a `}}` closes nothing (write `}}}}` for a brace)"),
-            TemplateError::UnknownSpec(spec) => write!(f, "`{spec}` is not a format spec (the specs are `u`, `x`, `b`, `o`, `e`, `str` and `src`)"),
-            TemplateError::BadPlaceholder(text) => write!(f, "`{{{text}}}` is not a placeholder (a value is `{{}}`, `{{:u}}`, `{{:x}}`, `{{:b}}`, `{{:o}}`, `{{:e}}` or `{{:str}}`, a part of the source `{{name:src}}`)"),
+            TemplateError::UnknownSpec(spec) => write!(
+                f,
+                "`{spec}` is not a format spec (the specs are `u`, `x`, `b`, `o`, `e`, `str` and `src`)"
+            ),
+            TemplateError::BadPlaceholder(text) => write!(
+                f,
+                "`{{{text}}}` is not a placeholder (a value is `{{}}`, `{{:u}}`, `{{:x}}`, `{{:b}}`, `{{:o}}`, `{{:e}}` or `{{:str}}`, a part of the source `{{name:src}}`)"
+            ),
         }
     }
 }
@@ -163,8 +171,14 @@ impl Template {
                         (true, Some("e")) => Piece::Value(Spec::Exp),
                         (true, Some("str")) => Piece::Value(Spec::Str),
                         (true, Some("src")) => return Err(TemplateError::BadPlaceholder(inner)),
-                        (true, Some(other)) => return Err(TemplateError::UnknownSpec(other.to_owned())),
-                        (false, Some("src")) if name.chars().all(|c| c.is_alphanumeric() || c == '_') => Piece::Capture(name.to_owned()),
+                        (true, Some(other)) => {
+                            return Err(TemplateError::UnknownSpec(other.to_owned()));
+                        }
+                        (false, Some("src"))
+                            if name.chars().all(|c| c.is_alphanumeric() || c == '_') =>
+                        {
+                            Piece::Capture(name.to_owned())
+                        }
                         _ => return Err(TemplateError::BadPlaceholder(inner)),
                     });
                 }
@@ -250,11 +264,17 @@ impl Template {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Arg {
     /// An integer of `bits` bits (`value` holds them, zero extended; written as signed, sign extended from its width, unless the spec says otherwise).
-    Int { value: u128, bits: u32 },
+    Int {
+        value: u128,
+        bits: u32,
+    },
     /// `i1`
     Bool(bool),
     /// An `f32` (`single`) or `f64`.
-    Float { value: f64, single: bool },
+    Float {
+        value: f64,
+        single: bool,
+    },
     /// An `f16`.
     Half(f64),
     /// A `bf16`.
@@ -264,7 +284,10 @@ pub enum Arg {
     Ptr(u64),
     Str(String),
     /// The lanes of a vector (the first ones, and how many more there are).
-    List { items: Vec<Arg>, more: usize },
+    List {
+        items: Vec<Arg>,
+        more: usize,
+    },
     /// A `struct`: its fields by name, in the order they are declared.
     Struct(Vec<(String, Arg)>),
 }
@@ -272,9 +295,16 @@ pub enum Arg {
 impl Arg {
     fn write(&self, spec: Spec, out: &mut String) {
         match (self, spec) {
-            (Arg::Int { value, bits }, Spec::Default | Spec::Unsigned | Spec::Hex | Spec::Binary | Spec::Octal) => {
+            (
+                Arg::Int { value, bits },
+                Spec::Default | Spec::Unsigned | Spec::Hex | Spec::Binary | Spec::Octal,
+            ) => {
                 let bits = (*bits).clamp(1, 128);
-                let value = if bits == 128 { *value } else { *value & ((1u128 << bits) - 1) };
+                let value = if bits == 128 {
+                    *value
+                } else {
+                    *value & ((1u128 << bits) - 1)
+                };
                 match spec {
                     Spec::Hex => {
                         let _ = write!(out, "{value:#x}");
@@ -291,14 +321,22 @@ impl Arg {
                     _ => {
                         // sign extended from its width
                         let negative = value >> (bits - 1) & 1 == 1;
-                        let wide = if negative && bits < 128 { (value | (u128::MAX << bits)) as i128 } else { value as i128 };
+                        let wide = if negative && bits < 128 {
+                            (value | (u128::MAX << bits)) as i128
+                        } else {
+                            value as i128
+                        };
                         let _ = write!(out, "{wide}");
                     }
                 }
             }
             (Arg::Bool(b), Spec::Default) => out.push_str(if *b { "true" } else { "false" }),
             (Arg::Float { value, single }, Spec::Default) => {
-                let _ = if *single { write!(out, "{:?}", *value as f32) } else { write!(out, "{value:?}") };
+                let _ = if *single {
+                    write!(out, "{:?}", *value as f32)
+                } else {
+                    write!(out, "{value:?}")
+                };
             }
             (Arg::Half(v), Spec::Default) => out.push_str(&shortest(*v, &|x| f16_round(x))),
             (Arg::BFloat(v), Spec::Default) => out.push_str(&shortest(*v, &|x| bf16_round(x))),
@@ -307,7 +345,11 @@ impl Arg {
                 let _ = write!(out, "{v:e}");
             }
             (Arg::Float { value, single }, Spec::Exp) => {
-                let _ = if *single { write!(out, "{:e}", *value as f32) } else { write!(out, "{value:e}") };
+                let _ = if *single {
+                    write!(out, "{:e}", *value as f32)
+                } else {
+                    write!(out, "{value:e}")
+                };
             }
             (Arg::Ptr(address), Spec::Default | Spec::Hex) => {
                 let _ = write!(out, "{address:#x}");
@@ -355,7 +397,7 @@ fn bf16_round(x: f64) -> f64 {
         return f64::NAN;
     }
     let rounded = bits.wrapping_add(0x7FFF + ((bits >> 16) & 1)) & 0xFFFF_0000;
-    f32::from_bits(rounded) as f64 
+    f32::from_bits(rounded) as f64
 }
 
 /// The shortest decimal text that reads back as `v` in a format that rounds a `f64` with `round`, written as Rust writes a float (`1.0`, `0.1`, `1e21`).
@@ -367,7 +409,11 @@ fn shortest(v: f64, round: &dyn Fn(f64) -> f64) -> String {
         return if v < 0.0 { "-inf".into() } else { "inf".into() };
     }
     if v == 0.0 {
-        return if v.is_sign_negative() { "-0.0".into() } else { "0.0".into() };
+        return if v.is_sign_negative() {
+            "-0.0".into()
+        } else {
+            "0.0".into()
+        };
     }
     for digits in 1..=17usize {
         let text = format!("{:.*e}", digits - 1, v);
@@ -387,7 +433,11 @@ fn positional(scientific: &str) -> String {
     let sign = if negative { "-" } else { "" };
     if !(-5..16).contains(&exponent) {
         let (first, rest) = digits.split_at(1);
-        return if rest.is_empty() { format!("{sign}{first}e{exponent}") } else { format!("{sign}{first}.{rest}e{exponent}") };
+        return if rest.is_empty() {
+            format!("{sign}{first}e{exponent}")
+        } else {
+            format!("{sign}{first}.{rest}e{exponent}")
+        };
     }
     if exponent < 0 {
         return format!("{sign}0.{}{digits}", "0".repeat((-exponent - 1) as usize));
@@ -406,10 +456,18 @@ fn shortest_extended(f: &rug::Float) -> String {
         return "NaN".into();
     }
     if f.is_infinite() {
-        return if f.is_sign_negative() { "-inf".into() } else { "inf".into() };
+        return if f.is_sign_negative() {
+            "-inf".into()
+        } else {
+            "inf".into()
+        };
     }
     if f.is_zero() {
-        return if f.is_sign_negative() { "-0.0".into() } else { "0.0".into() };
+        return if f.is_sign_negative() {
+            "-0.0".into()
+        } else {
+            "0.0".into()
+        };
     }
     let precision = f.prec();
     for digits in 1..=40usize {
@@ -440,8 +498,21 @@ fn normalize_rug(text: &str, _fallback: &str) -> String {
     digits.drain(..leading);
     point -= leading as i32;
     let digits = digits.trim_end_matches('0').to_owned();
-    let digits = if digits.is_empty() { "0".to_owned() } else { digits };
-    let scientific = format!("{}{}e{}", if negative { "-" } else { "" }, if digits.len() > 1 { format!("{}.{}", &digits[..1], &digits[1..]) } else { digits.clone() }, point - 1);
+    let digits = if digits.is_empty() {
+        "0".to_owned()
+    } else {
+        digits
+    };
+    let scientific = format!(
+        "{}{}e{}",
+        if negative { "-" } else { "" },
+        if digits.len() > 1 {
+            format!("{}.{}", &digits[..1], &digits[1..])
+        } else {
+            digits.clone()
+        },
+        point - 1
+    );
     positional(&scientific)
 }
 
@@ -455,7 +526,14 @@ mod tests {
 
     #[test]
     fn the_text_form_reads_back_as_the_same_template() {
-        for text in ["plain", "index {} of {:u}", "{:x} and {:str}", "{:b} {:o} {:e}", "at {index:src}!", "{{}} {{ {} }}"] {
+        for text in [
+            "plain",
+            "index {} of {:u}",
+            "{:x} and {:str}",
+            "{:b} {:o} {:e}",
+            "at {index:src}!",
+            "{{}} {{ {} }}",
+        ] {
             let template = Template::parse(text).unwrap();
             assert_eq!(template.to_text(), text);
             assert_eq!(Template::parse(&template.to_text()).unwrap(), template);
@@ -464,7 +542,13 @@ mod tests {
 
     #[test]
     fn a_template_can_be_built_in_memory() {
-        let built = Template::new().text("index ").value(Spec::Default).text(" of ").value(Spec::Unsigned).text(" {").capture("array");
+        let built = Template::new()
+            .text("index ")
+            .value(Spec::Default)
+            .text(" of ")
+            .value(Spec::Unsigned)
+            .text(" {")
+            .capture("array");
         assert_eq!(built.to_text(), "index {} of {:u} {{{array:src}");
         assert_eq!(Template::parse(&built.to_text()).unwrap(), built);
         assert_eq!(built.operand_count(), 2);
@@ -476,10 +560,22 @@ mod tests {
         assert_eq!(Template::parse("a {"), Err(TemplateError::Unclosed));
         assert_eq!(Template::parse("a { b"), Err(TemplateError::Unclosed));
         assert_eq!(Template::parse("a }"), Err(TemplateError::Stray));
-        assert_eq!(Template::parse("{:q}"), Err(TemplateError::UnknownSpec("q".into())));
-        assert_eq!(Template::parse("{name}"), Err(TemplateError::BadPlaceholder("name".into())));
-        assert_eq!(Template::parse("{:src}"), Err(TemplateError::BadPlaceholder(":src".into())));
-        assert_eq!(Template::parse("{a b:src}"), Err(TemplateError::BadPlaceholder("a b:src".into())));
+        assert_eq!(
+            Template::parse("{:q}"),
+            Err(TemplateError::UnknownSpec("q".into()))
+        );
+        assert_eq!(
+            Template::parse("{name}"),
+            Err(TemplateError::BadPlaceholder("name".into()))
+        );
+        assert_eq!(
+            Template::parse("{:src}"),
+            Err(TemplateError::BadPlaceholder(":src".into()))
+        );
+        assert_eq!(
+            Template::parse("{a b:src}"),
+            Err(TemplateError::BadPlaceholder("a b:src".into()))
+        );
     }
 
     #[test]
@@ -497,17 +593,50 @@ mod tests {
         assert_eq!(render(int(5, 8), "{:b}"), "0b101");
         assert_eq!(render(int(8, 32), "{:o}"), "0o10");
         // more than 64 bits
-        assert_eq!(render(int((1u128 << 100) + 7, 128), "{}"), ((1u128 << 100) + 7).to_string());
+        assert_eq!(
+            render(int((1u128 << 100) + 7, 128), "{}"),
+            ((1u128 << 100) + 7).to_string()
+        );
         assert_eq!(render(int(u128::MAX >> 28, 100), "{}"), "-1");
     }
 
     #[test]
     fn the_other_kinds() {
         let render = |args: &[Arg], spec: &str| Template::parse(spec).unwrap().render(args, &none);
-        assert_eq!(render(&[Arg::Bool(true), Arg::Bool(false)], "{} {}"), "true false");
-        assert_eq!(render(&[Arg::Float { value: 1.0, single: false }], "{}"), "1.0");
-        assert_eq!(render(&[Arg::Float { value: 0.1, single: true }], "{}"), "0.1");
-        assert_eq!(render(&[Arg::Float { value: 1500.0, single: false }], "{:e}"), "1.5e3");
+        assert_eq!(
+            render(&[Arg::Bool(true), Arg::Bool(false)], "{} {}"),
+            "true false"
+        );
+        assert_eq!(
+            render(
+                &[Arg::Float {
+                    value: 1.0,
+                    single: false
+                }],
+                "{}"
+            ),
+            "1.0"
+        );
+        assert_eq!(
+            render(
+                &[Arg::Float {
+                    value: 0.1,
+                    single: true
+                }],
+                "{}"
+            ),
+            "0.1"
+        );
+        assert_eq!(
+            render(
+                &[Arg::Float {
+                    value: 1500.0,
+                    single: false
+                }],
+                "{:e}"
+            ),
+            "1.5e3"
+        );
         assert_eq!(render(&[Arg::Ptr(0)], "{}"), "0x0");
         assert_eq!(render(&[Arg::Ptr(255)], "{:x}"), "0xff");
         assert_eq!(render(&[Arg::Str("hi".into())], "<{:str}>"), "<hi>");
@@ -524,28 +653,86 @@ mod tests {
         assert_eq!(render(Arg::BFloat(bf16_round(3.14159))), "3.14");
         assert_eq!(render(Arg::Half(f64::NAN)), "NaN");
         assert_eq!(render(Arg::Extended(rug::Float::with_val(64, 1.5))), "1.5");
-        assert_eq!(render(Arg::Extended(rug::Float::with_val(113, 100))), "100.0");
-        assert_eq!(render(Arg::Extended(rug::Float::with_val(113, 0.125))), "0.125");
+        assert_eq!(
+            render(Arg::Extended(rug::Float::with_val(113, 100))),
+            "100.0"
+        );
+        assert_eq!(
+            render(Arg::Extended(rug::Float::with_val(113, 0.125))),
+            "0.125"
+        );
         // 1/3 in quad precision needs 34 digits, and reads back exactly
         let third = rug::Float::with_val(113, 1) / rug::Float::with_val(113, 3);
         let text = render(Arg::Extended(third.clone()));
-        assert!(text.starts_with("0.3333333333333333333333333333333333"), "{text}");
-        assert_eq!(rug::Float::with_val(113, rug::Float::parse(&text).unwrap()), third);
-        assert_eq!(render(Arg::Extended(rug::Float::with_val(64, 1_000_000_000_000_000_000_000_000u128))), "1e24");
+        assert!(
+            text.starts_with("0.3333333333333333333333333333333333"),
+            "{text}"
+        );
+        assert_eq!(
+            rug::Float::with_val(113, rug::Float::parse(&text).unwrap()),
+            third
+        );
+        assert_eq!(
+            render(Arg::Extended(rug::Float::with_val(
+                64,
+                1_000_000_000_000_000_000_000_000u128
+            ))),
+            "1e24"
+        );
     }
 
     #[test]
     fn vectors_and_structs_are_written_part_by_part() {
         let int = |value| Arg::Int { value, bits: 32 };
         let render = |arg: Arg, spec: &str| Template::parse(spec).unwrap().render(&[arg], &none);
-        let list = Arg::List { items: vec![int(1), int(0xffff_ffff), int(3)], more: 0 };
+        let list = Arg::List {
+            items: vec![int(1), int(0xffff_ffff), int(3)],
+            more: 0,
+        };
         assert_eq!(render(list.clone(), "{}"), "[1, -1, 3]");
         assert_eq!(render(list, "{:x}"), "[0x1, 0xffffffff, 0x3]");
-        assert_eq!(render(Arg::List { items: vec![int(1), int(2)], more: 40 }, "{}"), "[1, 2, … 40 more]");
-        let point = Arg::Struct(vec![("x".into(), int(3)), ("y".into(), Arg::Float { value: 1.5, single: false }), ("tags".into(), Arg::List { items: vec![Arg::Bool(true)], more: 0 })]);
+        assert_eq!(
+            render(
+                Arg::List {
+                    items: vec![int(1), int(2)],
+                    more: 40
+                },
+                "{}"
+            ),
+            "[1, 2, … 40 more]"
+        );
+        let point = Arg::Struct(vec![
+            ("x".into(), int(3)),
+            (
+                "y".into(),
+                Arg::Float {
+                    value: 1.5,
+                    single: false,
+                },
+            ),
+            (
+                "tags".into(),
+                Arg::List {
+                    items: vec![Arg::Bool(true)],
+                    more: 0,
+                },
+            ),
+        ]);
         assert_eq!(render(point, "{}"), "{x: 3, y: 1.5, tags: [true]}");
         // a spec that does not fit a part is written as `{?}` there
-        assert_eq!(render(Arg::Struct(vec![("f".into(), Arg::Float { value: 1.0, single: false })]), "{:x}"), "{f: {?}}");
+        assert_eq!(
+            render(
+                Arg::Struct(vec![(
+                    "f".into(),
+                    Arg::Float {
+                        value: 1.0,
+                        single: false
+                    }
+                )]),
+                "{:x}"
+            ),
+            "{f: {?}}"
+        );
     }
 
     #[test]
@@ -554,6 +741,9 @@ mod tests {
         let text = template.render(&[Arg::Bool(true), Arg::Ptr(1)], &none);
         assert_eq!(text, "a true b {?} c {nope:src} d {?}");
         let found = |name: &str| (name == "index").then(|| "row + 1".to_owned());
-        assert_eq!(Template::parse("{index:src}").unwrap().render(&[], &found), "row + 1");
+        assert_eq!(
+            Template::parse("{index:src}").unwrap().render(&[], &found),
+            "row + 1"
+        );
     }
 }

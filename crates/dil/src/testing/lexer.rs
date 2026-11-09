@@ -132,16 +132,39 @@ mod format_strings {
         let t = tokens("f\"index {%i} of {%n:u}!\"");
         assert_eq!(
             t.iter().map(|t| t.0).collect::<Vec<_>>(),
-            [FormatBegin, FormatText, LBrace, Percentage, Identifier, RBrace, FormatText, LBrace, Percentage, Identifier, Colon, Identifier, RBrace, FormatText, FormatEnd]
+            [
+                FormatBegin,
+                FormatText,
+                LBrace,
+                Percentage,
+                Identifier,
+                RBrace,
+                FormatText,
+                LBrace,
+                Percentage,
+                Identifier,
+                Colon,
+                Identifier,
+                RBrace,
+                FormatText,
+                FormatEnd
+            ]
         );
-        let texts: Vec<&str> = t.iter().filter(|t| t.0 == FormatText).map(|t| t.1.as_str()).collect();
+        let texts: Vec<&str> = t
+            .iter()
+            .filter(|t| t.0 == FormatText)
+            .map(|t| t.1.as_str())
+            .collect();
         assert_eq!(texts, ["index ", " of ", "!"]);
     }
 
     #[test]
     fn braces_and_quotes_in_the_text_are_escaped() {
         let t = tokens("f\"{{x}} \\\"q\\\" \\\\ \"");
-        assert_eq!(t.iter().map(|t| t.0).collect::<Vec<_>>(), [FormatBegin, FormatText, FormatEnd]);
+        assert_eq!(
+            t.iter().map(|t| t.0).collect::<Vec<_>>(),
+            [FormatBegin, FormatText, FormatEnd]
+        );
         assert_eq!(t[1].1, "{x} \"q\" \\ ");
     }
 
@@ -166,7 +189,10 @@ mod format_strings {
         let (buf, diagnostics) = lexed("f\"abc\n%x");
         assert!(buf.has_errors);
         let shown = diagnostics.take();
-        assert!(shown.contains("E030") && shown.contains("missing its terminator"), "{shown}");
+        assert!(
+            shown.contains("E030") && shown.contains("missing its terminator"),
+            "{shown}"
+        );
     }
 
     #[test]

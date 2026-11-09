@@ -4,7 +4,12 @@ use super::*;
 
 /// `memref.load` and `memref.store`: each index through `__internal_dark_index` (unless the shape contains it), and the address of the element through `__internal_dark_check`
 /// (for a buffer laid out plainly), so that a block that was freed is found and the bytes written count as written.
-pub(super) fn check_buffer(rw: &mut Rw<'_, '_>, op: OpId, write: bool, indices_only: bool) -> Option<()> {
+pub(super) fn check_buffer(
+    rw: &mut Rw<'_, '_>,
+    op: OpId,
+    write: bool,
+    indices_only: bool,
+) -> Option<()> {
     if rw.m().attr(op, DONE).is_some() {
         return None;
     }
@@ -140,14 +145,28 @@ pub(super) fn check_buffer(rw: &mut Rw<'_, '_>, op: OpId, write: bool, indices_o
             let flag = constant_before(rw, op, i128::from(write), i64t);
             // asked already for this address, at least as much (a read of what was just written)
             let asked = already_asked(rw, op, CHECK, address, |rw, earlier| {
-                let given: Vec<ValueId> = rw.module().op(earlier).operands.iter().map(|u| u.value).collect();
-                let (l, f) = (given.get(1).and_then(|&v| constant(rw, v)), given.get(2).and_then(|&v| constant(rw, v)));
+                let given: Vec<ValueId> = rw
+                    .module()
+                    .op(earlier)
+                    .operands
+                    .iter()
+                    .map(|u| u.value)
+                    .collect();
+                let (l, f) = (
+                    given.get(1).and_then(|&v| constant(rw, v)),
+                    given.get(2).and_then(|&v| constant(rw, v)),
+                );
                 matches!((l, f), (Some(l), Some(f)) if l >= bytes as i128 && (f == 1 || !write))
             });
             if !asked {
                 let check = symbol(rw, CHECK);
                 let site = site_before(rw, op);
-                let call = rw.create_before(op, OpSpec::new("func.call").operands(&[address, len, flag, site]).attr("callee", check));
+                let call = rw.create_before(
+                    op,
+                    OpSpec::new("func.call")
+                        .operands(&[address, len, flag, site])
+                        .attr("callee", check),
+                );
                 rw.editor.copy_name_span(call, op);
             }
         }

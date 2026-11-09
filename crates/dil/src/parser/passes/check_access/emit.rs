@@ -34,13 +34,18 @@ pub(super) fn check_table(rw: &Rw<'_, '_>, op: OpId) -> Option<crate::vm::heap::
     let mut parts = Vec::new();
     let mut primary = None;
     for (name, at) in &table.entries {
-        let Some(place) = crate::parser::ir::source::position_of(ctx, module, *at) else { continue };
+        let Some(place) = crate::parser::ir::source::position_of(ctx, module, *at) else {
+            continue;
+        };
         match module.get_ident(*name) {
             "whole" => primary = Some(place),
             other => parts.push((other.to_owned(), place)),
         }
     }
-    primary.is_some().then_some(()).or_else(|| (!parts.is_empty()).then_some(()))?;
+    primary
+        .is_some()
+        .then_some(())
+        .or_else(|| (!parts.is_empty()).then_some(()))?;
     Some(crate::vm::heap::CheckTable { primary, parts })
 }
 
@@ -164,7 +169,13 @@ pub(super) fn trap_unless(
     rw.editor.copy_name_span(branch, op);
 }
 
-pub(super) fn compare(rw: &mut Rw<'_, '_>, before: OpId, predicate: &str, a: ValueId, b: ValueId) -> ValueId {
+pub(super) fn compare(
+    rw: &mut Rw<'_, '_>,
+    before: OpId,
+    predicate: &str,
+    a: ValueId,
+    b: ValueId,
+) -> ValueId {
     let i1 = rw.ctx().intern_type(Type::Integer(1));
     let id = rw.module().intern_string(predicate);
     let attr = rw

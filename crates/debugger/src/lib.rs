@@ -352,14 +352,20 @@ mod tests {
     #[test]
     fn a_panic_stops_the_program_with_its_report_in_the_console() {
         let program = "func.func @boom(%n: i64) -> i64 {\n %z = arith.constant 0 : i64\n %ok = arith.cmpi ne, %n, %z : i64\n cf.assert %ok, f\"%n was {%n}\"\n func.return %n : i64\n}";
-        let result = session_vm(program, "boom", &[Value::Int(0)], |_| {}, |e| {
-            go(e, "continue");
-            let text = console(e);
-            // the stop says it is a panic, and the report is in the console
-            assert!(text.contains("panic: %n was 0"), "{text}");
-            e.exec("bt");
-            assert!(console(e).contains("#0  @boom"), "{}", console(e));
-        });
+        let result = session_vm(
+            program,
+            "boom",
+            &[Value::Int(0)],
+            |_| {},
+            |e| {
+                go(e, "continue");
+                let text = console(e);
+                // the stop says it is a panic, and the report is in the console
+                assert!(text.contains("panic: %n was 0"), "{text}");
+                e.exec("bt");
+                assert!(console(e).contains("#0  @boom"), "{}", console(e));
+            },
+        );
         // let go: the panic is the program's
         assert!(result.unwrap_err().contains("%n was 0"));
     }

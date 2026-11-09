@@ -161,7 +161,9 @@ impl crate::parser::verify::DialectVerify for FuncDialect {
                         cx,
                         op,
                         crate::parser::verify::Severity::Error,
-                        dark_lang_diagnostics::errors::diganostic_error::UnknownPanicStrategy::diag(&strategy),
+                        dark_lang_diagnostics::errors::diganostic_error::UnknownPanicStrategy::diag(
+                            &strategy,
+                        ),
                     );
                 }
             }
@@ -176,13 +178,19 @@ impl crate::parser::verify::DialectVerify for FuncDialect {
 
 impl FuncDialect {
     /// What a function's `panic` attribute says, if it has one.
-    fn panic_strategy(&self, cx: &crate::parser::verify::VerifyCx<'_>, op: crate::parser::ir::ids::OpId) -> Option<String> {
+    fn panic_strategy(
+        &self,
+        cx: &crate::parser::verify::VerifyCx<'_>,
+        op: crate::parser::ir::ids::OpId,
+    ) -> Option<String> {
         use crate::parser::ir::attr::AttrValue;
         let (module, ctx) = (cx.module(), cx.ctx());
         if module.get_string(module.op(op).name) != "func.func" {
             return None;
         }
-        let Some(AttrValue::Dict(items, _)) = ctx.get_attr(module.op(op).attrs) else { return None };
+        let Some(AttrValue::Dict(items, _)) = ctx.get_attr(module.op(op).attrs) else {
+            return None;
+        };
         let key = module.attr_key("panic");
         let (_, value) = items.iter().find(|(k, _)| *k == key)?;
         match ctx.get_attr(*value)? {

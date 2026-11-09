@@ -31,13 +31,21 @@ pub struct PanicReport {
 
 impl PanicReport {
     pub fn new(message: impl Into<String>) -> PanicReport {
-        PanicReport { message: message.into(), ..Default::default() }
+        PanicReport {
+            message: message.into(),
+            ..Default::default()
+        }
     }
 
     /// The report as text, without the stack: the message, then the source with its marks, drawn by the diagnostics crate as a compile error is.
     pub fn render(&self) -> String {
         use dark_lang_diagnostics::{
-            basic::DiagnosticBuilderContext, consumer::{Consumer, StringConsumer}, converter::LocationConverter, emitter::Emitter, location::Location, span::Span,
+            basic::DiagnosticBuilderContext,
+            consumer::{Consumer, StringConsumer},
+            converter::LocationConverter,
+            emitter::Emitter,
+            location::Location,
+            span::Span,
         };
         // the places the labels are, as the numbers the emitter is given
         struct Places<'a> {
@@ -53,18 +61,31 @@ impl PanicReport {
                 if !self.shown.borrow().contains(&key) {
                     self.shown.borrow_mut().push(key);
                     // (the line starts at column 0 of the space the spans are in: its text is not shifted by where the mark is)
-                    cx.add_line(Location::plain(&place.file, place.line + 1, 0, place.text.clone(), 0));
+                    cx.add_line(Location::plain(
+                        &place.file,
+                        place.line + 1,
+                        0,
+                        place.text.clone(),
+                        0,
+                    ));
                 }
                 Some(Span::from_size(place.col, place.len.max(1)))
             }
         }
-        let places: Vec<&SourcePosition> = self.primary.iter().chain(self.labels.iter().map(|l| &l.at)).collect();
+        let places: Vec<&SourcePosition> = self
+            .primary
+            .iter()
+            .chain(self.labels.iter().map(|l| &l.at))
+            .collect();
         if places.is_empty() {
             return format!("panic: {}", self.message);
         }
         let output = StringConsumer::new();
         let consumer: std::sync::Arc<dyn Consumer> = output.clone();
-        let converter = Places { places, shown: Default::default() };
+        let converter = Places {
+            places,
+            shown: Default::default(),
+        };
         let emitter = Emitter::new(&consumer, &converter);
         let first_label = usize::from(self.primary.is_some());
         let mut builder = emitter.panic(0, self.message.as_str());
@@ -79,31 +100,67 @@ impl PanicReport {
 }
 
 /// The value of an operand as the message writes it, from what the VM holds and the type of the operand; `None` for a kind a message does not write.
-pub fn arg_of(ctx: &crate::parser::ir::context::Context, module: &crate::parser::ir::module::Module, ty: crate::parser::ir::ids::TypeId, value: &super::Value) -> Option<Arg> {
+pub fn arg_of(
+    ctx: &crate::parser::ir::context::Context,
+    module: &crate::parser::ir::module::Module,
+    ty: crate::parser::ir::ids::TypeId,
+    value: &super::Value,
+) -> Option<Arg> {
     use crate::parser::ir::types::{FloatKind, Type};
     let kind = ctx.get_type(ty.base())?.clone();
     Some(match (kind, value) {
         (Type::Integer(1), super::Value::Int(n)) => Arg::Bool(*n & 1 != 0),
-        (Type::Integer(bits), super::Value::Int(n)) => Arg::Int { value: *n as u64 as u128, bits },
-        (Type::Index, super::Value::Int(n)) => Arg::Int { value: *n as u64 as u128, bits: 64 },
-        (Type::Integer(bits), super::Value::Wide(w)) => Arg::Int { value: w.to_u128_wrapping(), bits },
+        (Type::Integer(bits), super::Value::Int(n)) => Arg::Int {
+            value: *n as u64 as u128,
+            bits,
+        },
+        (Type::Index, super::Value::Int(n)) => Arg::Int {
+            value: *n as u64 as u128,
+            bits: 64,
+        },
+        (Type::Integer(bits), super::Value::Wide(w)) => Arg::Int {
+            value: w.to_u128_wrapping(),
+            bits,
+        },
         (Type::Ptr, super::Value::Int(n)) => Arg::Ptr(*n as u64),
         (Type::Float(FloatKind::F16), super::Value::Float(f)) => Arg::Half(*f),
         (Type::Float(FloatKind::BF16), super::Value::Float(f)) => Arg::BFloat(*f),
-        (Type::Float(FloatKind::F80 | FloatKind::F128), super::Value::BigFloat(b)) => Arg::Extended((**b).clone()),
-        (Type::Float(FloatKind::F32), super::Value::Float(f)) => Arg::Float { value: *f, single: true },
-        (Type::Float(FloatKind::F64), super::Value::Float(f)) => Arg::Float { value: *f, single: false },
-        (Type::Aggregate { kind: crate::parser::ir::types::AggKind::Struct, fields, .. }, super::Value::Struct(values)) if fields.len() == values.len() => {
+        (Type::Float(FloatKind::F80 | FloatKind::F128), super::Value::BigFloat(b)) => {
+            Arg::Extended((**b).clone())
+        }
+        (Type::Float(FloatKind::F32), super::Value::Float(f)) => Arg::Float {
+            value: *f,
+            single: true,
+        },
+        (Type::Float(FloatKind::F64), super::Value::Float(f)) => Arg::Float {
+            value: *f,
+            single: false,
+        },
+        (
+            Type::Aggregate {
+                kind: crate::parser::ir::types::AggKind::Struct,
+                fields,
+                ..
+            },
+            super::Value::Struct(values),
+        ) if fields.len() == values.len() => {
             let mut parts = Vec::new();
             for (field, value) in fields.iter().zip(values.iter()) {
-                parts.push((module.get_string(field.name).to_owned(), arg_of(ctx, module, field.ty, value)?));
+                parts.push((
+                    module.get_string(field.name).to_owned(),
+                    arg_of(ctx, module, field.ty, value)?,
+                ));
             }
             Arg::Struct(parts)
         }
         (Type::Vector { elem, .. }, vector) => {
             let lanes = vector.lanes()?;
             let more = lanes.len().saturating_sub(SHOWN_LANES);
-            let items = lanes.iter().take(SHOWN_LANES).map(|lane| arg_of(ctx, module, elem, lane)).collect::<Option<Vec<_>>>()?;
+            let items = lanes
+                .iter()
+                .take(SHOWN_LANES)
+                .map(|lane| arg_of(ctx, module, elem, lane))
+                .collect::<Option<Vec<_>>>()?;
             Arg::List { items, more }
         }
         _ => return None,
@@ -121,14 +178,24 @@ pub fn build_report(
     use crate::parser::ir::{attr::AttrValue, source::position_of, template::Template};
     let data = module.op(op);
     let strings = |key: &str| -> Vec<String> {
-        let Some(AttrValue::Dict(items, _)) = ctx.get_attr(data.attrs) else { return Vec::new() };
+        let Some(AttrValue::Dict(items, _)) = ctx.get_attr(data.attrs) else {
+            return Vec::new();
+        };
         let key = module.attr_key(key);
-        let Some((_, value)) = items.iter().find(|(k, _)| *k == key) else { return Vec::new() };
+        let Some((_, value)) = items.iter().find(|(k, _)| *k == key) else {
+            return Vec::new();
+        };
         match ctx.get_attr(*value) {
             Some(AttrValue::Str(s, _)) => vec![module.get_string(*s).to_owned()],
             Some(AttrValue::List(values, _)) => values
                 .iter()
-                .filter_map(|v| if let AttrValue::Str(s, _) = v { Some(module.get_string(*s).to_owned()) } else { None })
+                .filter_map(|v| {
+                    if let AttrValue::Str(s, _) = v {
+                        Some(module.get_string(*s).to_owned())
+                    } else {
+                        None
+                    }
+                })
                 .collect(),
             _ => Vec::new(),
         }
@@ -141,7 +208,9 @@ pub fn build_report(
     };
     let mut taken = 0;
     let mut render = |text: &str| -> String {
-        let Ok(template) = Template::parse(text) else { return text.to_owned() };
+        let Ok(template) = Template::parse(text) else {
+            return text.to_owned();
+        };
         let count = template.value_specs().count();
         let mine = &args[taken.min(args.len())..(taken + count).min(args.len())];
         taken += count;
@@ -149,11 +218,17 @@ pub fn build_report(
     };
     let message = strings("msg").pop().map(|t| render(&t)).unwrap_or_default();
     let mut report = PanicReport::new(message);
-    report.primary = module.capture_span(data.loc, "whole").and_then(|l| position_of(ctx, module, l)).or_else(|| position_of(ctx, module, data.loc));
+    report.primary = module
+        .capture_span(data.loc, "whole")
+        .and_then(|l| position_of(ctx, module, l))
+        .or_else(|| position_of(ctx, module, data.loc));
     for pair in strings("labels").chunks(2) {
         if let [part, text] = pair {
             let text = render(text);
-            if let Some(at) = module.capture_span(data.loc, part).and_then(|l| position_of(ctx, module, l)) {
+            if let Some(at) = module
+                .capture_span(data.loc, part)
+                .and_then(|l| position_of(ctx, module, l))
+            {
                 report.labels.push(PanicLabel { at, text });
             }
         }
@@ -173,14 +248,23 @@ pub fn set_pending(report: PanicReport) {
 
 /// The pending report of the failure with this `message`, left where it is (a debugger looks at it where the op failed; the failure is recorded after).
 pub(super) fn peek_pending(message: &str) -> Option<PanicReport> {
-    PENDING.with(|p| p.borrow().as_ref().filter(|r| r.message == message).cloned())
+    PENDING.with(|p| {
+        p.borrow()
+            .as_ref()
+            .filter(|r| r.message == message)
+            .cloned()
+    })
 }
 
 /// The pending report, if it is the one of the failure with this `message` (a report left over from an error nobody recorded is not another failure's).
 pub(super) fn take_pending(message: &str) -> Option<PanicReport> {
     PENDING.with(|p| {
         let mut p = p.borrow_mut();
-        if p.as_ref().is_some_and(|r| r.message == message) { p.take() } else { p.take().filter(|_| false) }
+        if p.as_ref().is_some_and(|r| r.message == message) {
+            p.take()
+        } else {
+            p.take().filter(|_| false)
+        }
     })
 }
 
@@ -189,7 +273,13 @@ mod tests {
     use super::*;
 
     fn at(col: usize, len: usize) -> SourcePosition {
-        SourcePosition { file: "game.dk".into(), line: 41, col, len, text: "  board[row + 1] = piece".into() }
+        SourcePosition {
+            file: "game.dk".into(),
+            line: 41,
+            col,
+            len,
+            text: "  board[row + 1] = piece".into(),
+        }
     }
 
     #[test]
@@ -197,21 +287,46 @@ mod tests {
         let report = PanicReport {
             message: "index 9 is out of bounds for size 4".into(),
             primary: Some(at(2, 22)),
-            labels: vec![PanicLabel { at: at(2, 5), text: "has 4 elements".into() }, PanicLabel { at: at(8, 7), text: "this index is 9".into() }],
+            labels: vec![
+                PanicLabel {
+                    at: at(2, 5),
+                    text: "has 4 elements".into(),
+                },
+                PanicLabel {
+                    at: at(8, 7),
+                    text: "this index is 9".into(),
+                },
+            ],
         };
         let text = report.render();
-        assert!(text.contains("index 9 is out of bounds for size 4"), "{text}");
+        assert!(
+            text.contains("index 9 is out of bounds for size 4"),
+            "{text}"
+        );
         assert!(text.contains("game.dk:42:3"), "{text}");
         // the line is shown once, with both marks on it
         assert_eq!(text.matches("board[row + 1] = piece").count(), 1, "{text}");
-        assert!(text.contains("has 4 elements") && text.contains("this index is 9"), "{text}");
+        assert!(
+            text.contains("has 4 elements") && text.contains("this index is 9"),
+            "{text}"
+        );
     }
 
     #[test]
     fn without_labels_the_place_is_marked() {
-        let report = PanicReport { message: "boom".into(), primary: Some(at(2, 5)), labels: Vec::new() };
+        let report = PanicReport {
+            message: "boom".into(),
+            primary: Some(at(2, 5)),
+            labels: Vec::new(),
+        };
         let text = report.render();
-        assert!(text.contains("boom") && text.contains("game.dk:42:3") && text.contains("board[row + 1] = piece") && text.contains("^^^^^"), "{text}");
+        assert!(
+            text.contains("boom")
+                && text.contains("game.dk:42:3")
+                && text.contains("board[row + 1] = piece")
+                && text.contains("^^^^^"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -225,9 +340,13 @@ mod tests {
 /// What a value of a message is, for the words native code passes: the VM knows the types of the operands of the op, native code only has their bits.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ArgKind {
-    Int { bits: u32 },
+    Int {
+        bits: u32,
+    },
     /// An integer of 65 to 128 bits: two words, the low one first.
-    Wide { bits: u32 },
+    Wide {
+        bits: u32,
+    },
     Bool,
     F16,
     BF16,
@@ -241,9 +360,15 @@ pub enum ArgKind {
     /// A pointer and a length (two words).
     Str,
     /// The first `shown` lanes of a vector of `total` (each `elem`, one after the other).
-    Vector { shown: usize, total: usize, elem: Box<ArgKind> },
+    Vector {
+        shown: usize,
+        total: usize,
+        elem: Box<ArgKind>,
+    },
     /// The fields of a struct, in the order they are declared.
-    Struct { fields: Vec<(String, ArgKind)> },
+    Struct {
+        fields: Vec<(String, ArgKind)>,
+    },
 }
 
 /// How many lanes of a vector a message shows (a panic is a short text).
@@ -265,29 +390,56 @@ impl ArgKind {
         let word = |i: usize| words.get(i).copied().unwrap_or(0);
         let first = *at;
         let arg = match self {
-            ArgKind::Int { bits } => Arg::Int { value: u128::from(word(first)), bits: *bits },
-            ArgKind::Wide { bits } => Arg::Int { value: u128::from(word(first)) | (u128::from(word(first + 1)) << 64), bits: *bits },
+            ArgKind::Int { bits } => Arg::Int {
+                value: u128::from(word(first)),
+                bits: *bits,
+            },
+            ArgKind::Wide { bits } => Arg::Int {
+                value: u128::from(word(first)) | (u128::from(word(first + 1)) << 64),
+                bits: *bits,
+            },
             ArgKind::Bool => Arg::Bool(word(first) & 1 != 0),
             ArgKind::F16 => Arg::Half(super::boxed::f16_from_bits(word(first) as u16)),
             ArgKind::BF16 => Arg::BFloat(f64::from(f32::from_bits((word(first) as u32) << 16))),
-            ArgKind::F80 => Arg::Extended(super::boxed::f80_from_bits(word(first), word(first + 1))),
-            ArgKind::F128 => Arg::Extended(super::boxed::f128_from_bits(u128::from(word(first)) | (u128::from(word(first + 1)) << 64))),
-            ArgKind::F32 => Arg::Float { value: f64::from_bits(word(first)), single: true },
-            ArgKind::F64 => Arg::Float { value: f64::from_bits(word(first)), single: false },
+            ArgKind::F80 => {
+                Arg::Extended(super::boxed::f80_from_bits(word(first), word(first + 1)))
+            }
+            ArgKind::F128 => Arg::Extended(super::boxed::f128_from_bits(
+                u128::from(word(first)) | (u128::from(word(first + 1)) << 64),
+            )),
+            ArgKind::F32 => Arg::Float {
+                value: f64::from_bits(word(first)),
+                single: true,
+            },
+            ArgKind::F64 => Arg::Float {
+                value: f64::from_bits(word(first)),
+                single: false,
+            },
             ArgKind::Ptr => Arg::Ptr(word(first)),
             ArgKind::Str => {
                 let (pointer, length) = (word(first) as usize, word(first + 1) as usize);
-                Arg::Str(heap.map_or_else(|| "<string>".to_owned(), |h| h.read_message_string(pointer, length)))
+                Arg::Str(heap.map_or_else(
+                    || "<string>".to_owned(),
+                    |h| h.read_message_string(pointer, length),
+                ))
             }
             ArgKind::Vector { shown, total, elem } => {
                 let mut cursor = first;
-                let items = (0..*shown).map(|_| elem.take(words, &mut cursor, heap)).collect();
+                let items = (0..*shown)
+                    .map(|_| elem.take(words, &mut cursor, heap))
+                    .collect();
                 *at = cursor;
-                return Arg::List { items, more: total - shown };
+                return Arg::List {
+                    items,
+                    more: total - shown,
+                };
             }
             ArgKind::Struct { fields } => {
                 let mut cursor = first;
-                let parts = fields.iter().map(|(name, kind)| (name.clone(), kind.take(words, &mut cursor, heap))).collect();
+                let parts = fields
+                    .iter()
+                    .map(|(name, kind)| (name.clone(), kind.take(words, &mut cursor, heap)))
+                    .collect();
                 *at = cursor;
                 return Arg::Struct(parts);
             }
@@ -315,8 +467,17 @@ impl PanicSite {
     /// Builds the report from the words the code passed.
     pub fn report(&self, words: &[u64], heap: Option<&super::heap::Heap>) -> PanicReport {
         let mut at = 0;
-        let args: Vec<Arg> = self.kinds.iter().map(|kind| kind.take(words, &mut at, heap)).collect();
-        let capture = |name: &str| self.captures.iter().find(|(n, _)| n == name).map(|(_, t)| t.clone());
+        let args: Vec<Arg> = self
+            .kinds
+            .iter()
+            .map(|kind| kind.take(words, &mut at, heap))
+            .collect();
+        let capture = |name: &str| {
+            self.captures
+                .iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, t)| t.clone())
+        };
         let mut taken = 0;
         let mut render = |template: &crate::parser::ir::template::Template| {
             let count = template.value_specs().count();
@@ -329,13 +490,17 @@ impl PanicSite {
         report.primary = self.primary.clone();
         for (place, template) in &self.labels {
             let text = render(template);
-            report.labels.push(PanicLabel { at: place.clone(), text });
+            report.labels.push(PanicLabel {
+                at: place.clone(),
+                text,
+            });
         }
         report
     }
 }
 
-static SITES: parking_lot::Mutex<Vec<std::sync::Arc<PanicSite>>> = parking_lot::Mutex::new(Vec::new());
+static SITES: parking_lot::Mutex<Vec<std::sync::Arc<PanicSite>>> =
+    parking_lot::Mutex::new(Vec::new());
 
 /// Keeps a site and returns the number the compiled code passes for it.
 pub fn register_panic(site: PanicSite) -> usize {
@@ -348,11 +513,18 @@ pub fn register_panic(site: PanicSite) -> usize {
 /// values of the message, in order (a wide integer is two, low first; a string a pointer and a length). It ends the code with the report.
 pub unsafe extern "C" fn native_panic(site: u64, words: *const u64, count: u64) {
     // SAFETY: the code made the array with `count` words, and it is alive while it waits in this call
-    let words: Vec<u64> = if words.is_null() { Vec::new() } else { unsafe { std::slice::from_raw_parts(words, count as usize) }.to_vec() };
+    let words: Vec<u64> = if words.is_null() {
+        Vec::new()
+    } else {
+        unsafe { std::slice::from_raw_parts(words, count as usize) }.to_vec()
+    };
     let found = SITES.lock().get(site as usize).cloned();
     let Some(found) = found else {
         super::heap::trap("cf.panic reached", -1)
     };
     let report = super::heap::with_current_heap(|h| found.report(&words, Some(h)));
-    super::heap::trap_report(report.unwrap_or_else(|| found.report(&words, None)), Some(found.place.clone()))
+    super::heap::trap_report(
+        report.unwrap_or_else(|| found.report(&words, None)),
+        Some(found.place.clone()),
+    )
 }

@@ -310,7 +310,10 @@ impl Module {
     }
 
     /// Makes a capture table (see `CaptureTable`); `INVALID` when the module is shared (a pass running on shards cannot add).
-    pub fn add_capture_table(&mut self, table: super::loc::CaptureTable) -> super::loc::CaptureTableId {
+    pub fn add_capture_table(
+        &mut self,
+        table: super::loc::CaptureTable,
+    ) -> super::loc::CaptureTableId {
         match Arc::get_mut(&mut self.capture_tables) {
             Some(store) => store.add(table),
             None => super::loc::CaptureTableId::INVALID,
@@ -337,7 +340,11 @@ impl Module {
     /// The location captured under `name` in the table `loc` carries.
     pub fn capture_span(&self, loc: LocId, name: &str) -> Option<LocId> {
         let table = self.captures_of(loc)?;
-        table.entries.iter().find(|(n, _)| self.get_ident(*n) == name).map(|(_, l)| *l)
+        table
+            .entries
+            .iter()
+            .find(|(n, _)| self.get_ident(*n) == name)
+            .map(|(_, l)| *l)
     }
 
     pub fn location(&self, loc: LocId) -> &Loc {

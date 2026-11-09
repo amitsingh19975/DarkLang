@@ -223,17 +223,9 @@ impl TraitTable {
                 Some(_) => Satisfaction::No,
                 None => Satisfaction::Deferred,
             },
-            Some(Type::Integer(_) | Type::Index)
-                if wanted & INT != 0 =>
-            {
-                Satisfaction::Yes
-            }
+            Some(Type::Integer(_) | Type::Index) if wanted & INT != 0 => Satisfaction::Yes,
             Some(Type::Float(_)) if wanted & FLOAT != 0 => Satisfaction::Yes,
-            Some(
-                Type::Integer(_)
-                | Type::Index
-                | Type::Float(_),
-            ) => Satisfaction::No,
+            Some(Type::Integer(_) | Type::Index | Type::Float(_)) => Satisfaction::No,
             Some(_) if wanted & OTHER != 0 => Satisfaction::Yes,
             Some(_) => Satisfaction::No,
             None => Satisfaction::Yes,

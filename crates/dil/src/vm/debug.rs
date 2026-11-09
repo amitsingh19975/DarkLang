@@ -70,7 +70,12 @@ pub trait Debugger: Send + Sync {
     fn fault(&self, _stop: &Stop, _message: &str) {}
     /// [`Debugger::fault`], with the report of the panic when the op that failed was one (`cf.panic`, `cf.assert`): the message, the source it marks. A
     /// debugger that wants to show it overrides this; by default it is a plain fault.
-    fn fault_report(&self, stop: &Stop, message: &str, _report: Option<&super::panic::PanicReport>) {
+    fn fault_report(
+        &self,
+        stop: &Stop,
+        message: &str,
+        _report: Option<&super::panic::PanicReport>,
+    ) {
         self.fault(stop, message);
     }
 }

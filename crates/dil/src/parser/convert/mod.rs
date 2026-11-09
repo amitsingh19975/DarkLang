@@ -40,8 +40,8 @@ use crate::{
 };
 
 mod alias;
-mod captures;
 pub(crate) mod attrs;
+mod captures;
 pub mod dialect;
 pub mod generics;
 mod loc;

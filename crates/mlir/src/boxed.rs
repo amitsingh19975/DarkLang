@@ -217,8 +217,14 @@ pub(crate) fn declare_helper<'c>(
     // what LLVM is told of the calls that end the program: they never come back, and are the rare path (so the code that leads to them is placed away from
     // the hot one, and nothing is kept in registers for after them)
     if dark_lang_dil::vm::emu::never_returns(name) {
-        let hints: Vec<Attribute> = ["noreturn", "cold", "nounwind"].iter().map(|h| StringAttribute::new(ctx, h).into()).collect();
-        attributes.push((Identifier::new(ctx, "passthrough"), ArrayAttribute::new(ctx, &hints).into()));
+        let hints: Vec<Attribute> = ["noreturn", "cold", "nounwind"]
+            .iter()
+            .map(|h| StringAttribute::new(ctx, h).into())
+            .collect();
+        attributes.push((
+            Identifier::new(ctx, "passthrough"),
+            ArrayAttribute::new(ctx, &hints).into(),
+        ));
     }
     let function = OperationBuilder::new("func.func", location)
         .add_attributes(&attributes)

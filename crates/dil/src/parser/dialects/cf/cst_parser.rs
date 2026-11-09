@@ -180,7 +180,9 @@ fn placeholder(p: &mut Parser) {
             p.expect(RParen);
         }
         Identifier => name(p),
-        _ => p.err_expected("a value (`%x`), a pair (`(%ptr, %len)`) or the name of a part of the source"),
+        _ => p.err_expected(
+            "a value (`%x`), a pair (`(%ptr, %len)`) or the name of a part of the source",
+        ),
     }
     if p.eat(Colon) {
         let spec = p.start();

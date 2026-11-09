@@ -120,9 +120,7 @@ fn slot(ctx: &Context, union: TypeId) -> TypeId {
 /// The bits a scalar type is, when it is one a union can hold in a register.
 fn scalar_bits(ctx: &Context, module: &Module, ty: TypeId) -> Option<u64> {
     match ctx.get_type(ty.base())? {
-        Type::Integer(n) if (1..=128).contains(n) => {
-            Some(u64::from(*n))
-        }
+        Type::Integer(n) if (1..=128).contains(n) => Some(u64::from(*n)),
         Type::Float(
             crate::parser::ir::types::FloatKind::F16 | crate::parser::ir::types::FloatKind::BF16,
         ) => Some(16),

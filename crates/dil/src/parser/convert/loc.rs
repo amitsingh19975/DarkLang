@@ -28,9 +28,19 @@ impl Converter<'_> {
                     .map(|&t| self.number(t))
                     .collect();
                 match (file, numbers.as_slice()) {
-                    (Some(file), [line, col]) => Loc::File { file, line: *line, col: *col },
+                    (Some(file), [line, col]) => Loc::File {
+                        file,
+                        line: *line,
+                        col: *col,
+                    },
                     // `"f":3:5 to 3:9`
-                    (Some(file), [line, col, end_line, end_col]) => Loc::FileRange { file, line: *line, col: *col, end_line: *end_line, end_col: *end_col },
+                    (Some(file), [line, col, end_line, end_col]) => Loc::FileRange {
+                        file,
+                        line: *line,
+                        col: *col,
+                        end_line: *end_line,
+                        end_col: *end_col,
+                    },
                     _ => Loc::Unknown,
                 }
             }

@@ -19,7 +19,10 @@ pub struct CaptureTable {
 impl CaptureTable {
     /// The location captured under `name`.
     pub fn get(&self, name: IdentifierId) -> Option<LocId> {
-        self.entries.iter().find(|(n, _)| *n == name).map(|(_, l)| *l)
+        self.entries
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, l)| *l)
     }
 }
 

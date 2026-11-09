@@ -126,8 +126,15 @@ impl CheckTable {
         let mut report = super::panic::PanicReport::new(message);
         report.primary = self.primary.clone();
         for (name, at) in &self.parts {
-            let text = said.iter().find(|(n, _)| n == name).map(|(_, t)| t.clone()).unwrap_or_else(|| format!("this {name}"));
-            report.labels.push(super::panic::PanicLabel { at: at.clone(), text });
+            let text = said
+                .iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, t)| t.clone())
+                .unwrap_or_else(|| format!("this {name}"));
+            report.labels.push(super::panic::PanicLabel {
+                at: at.clone(),
+                text,
+            });
         }
         report
     }
@@ -177,7 +184,10 @@ pub fn trap(message: &str, site: i64) -> ! {
 /// [`trap`], with the text some parts of the source are marked with (`index` is `"this index is 9"`).
 pub fn trap_said(message: &str, site: i64, said: &[(&str, String)]) -> ! {
     let site = check_site(site);
-    let report = site.as_ref().and_then(|s| s.table.as_ref()).map(|t| t.report(message, said));
+    let report = site
+        .as_ref()
+        .and_then(|s| s.table.as_ref())
+        .map(|t| t.report(message, said));
     if let Some(guard) = native_guard().filter(|g| g.active()) {
         TRAPPED.with(|t| {
             *t.borrow_mut() = Some(Trapped {
@@ -798,7 +808,14 @@ pub unsafe extern "C" fn native_memcpy(to: usize, from: usize, len: usize) -> us
 /// Stops native code at a `cf.panic`: as [`trap`], with the report of the panic (the message, the source it marks) and the place the frame of its trace is.
 pub fn trap_report(report: super::panic::PanicReport, site: Option<CheckSite>) -> ! {
     if let Some(guard) = native_guard().filter(|g| g.active()) {
-        TRAPPED.with(|t| *t.borrow_mut() = Some(Trapped { message: report.message.clone(), site, report: Some(report), stack: super::track::native_stack_of(128) }));
+        TRAPPED.with(|t| {
+            *t.borrow_mut() = Some(Trapped {
+                message: report.message.clone(),
+                site,
+                report: Some(report),
+                stack: super::track::native_stack_of(128),
+            })
+        });
         guard.abort();
     }
     // a thread native code made: no VM call to give the error to
@@ -834,6 +851,9 @@ pub fn trap_index(index: i64, size: i64, dim: i64, site: i64) -> ! {
     trap_said(
         &format!("index {index} is out of bounds for dimension {dim} of size {size}"),
         site,
-        &[("index", format!("this index is {index}")), ("array", format!("has {size} elements"))],
+        &[
+            ("index", format!("this index is {index}")),
+            ("array", format!("has {size} elements")),
+        ],
     )
 }

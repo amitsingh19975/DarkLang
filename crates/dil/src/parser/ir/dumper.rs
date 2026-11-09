@@ -1363,7 +1363,13 @@ impl<'a> Writer<'a> {
                 self.write_quoted(module.get_string(*file))?;
                 write!(self.output, ":{line}:{col}")
             }
-            Loc::FileRange { file, line, col, end_line, end_col } => {
+            Loc::FileRange {
+                file,
+                line,
+                col,
+                end_line,
+                end_col,
+            } => {
                 self.write_quoted(module.get_string(*file))?;
                 write!(self.output, ":{line}:{col} to {end_line}:{end_col}")
             }

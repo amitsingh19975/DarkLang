@@ -3270,9 +3270,17 @@ fn a_block_of_a_computed_size_is_compared_in_the_code_and_a_freed_one_is_still_f
     use dark_lang_dil::vm::Value;
     let native = Checked::new(DYNAMIC, &["poke_at", "poke_after_free"]);
     for i in 0..5 {
-        assert_eq!(native.call("poke_at", &[5, i]), Ok(Value::Int(7)), "word {i}");
+        assert_eq!(
+            native.call("poke_at", &[5, i]),
+            Ok(Value::Int(7)),
+            "word {i}"
+        );
     }
-    for (i, wanted) in [(5, "0 bytes after the end of the 40-byte block"), (9, "32 bytes after the end of the 40-byte block"), (-1, "before the 40-byte block")] {
+    for (i, wanted) in [
+        (5, "0 bytes after the end of the 40-byte block"),
+        (9, "32 bytes after the end of the 40-byte block"),
+        (-1, "before the 40-byte block"),
+    ] {
         let error = native.call("poke_at", &[5, i]).unwrap_err();
         assert!(error.contains(wanted), "{i}: {error}");
     }
@@ -3308,31 +3316,84 @@ fn a_panic_in_native_code_ends_the_call_with_the_same_report_the_vm_gives() {
     let vm = Vm::with_runtime(runtime.clone());
     vm.add_source(source).unwrap();
     // the VM's report, before the code is native
-    let in_vm = vm.call_traced("check", &[Value::Int(9), Value::Int(4)]).unwrap_err();
-    let tiering = Arc::new(Tiering::start(runtime, source, Policy { threshold: 1, level: 0, check: false }).unwrap());
+    let in_vm = vm
+        .call_traced("check", &[Value::Int(9), Value::Int(4)])
+        .unwrap_err();
+    let tiering = Arc::new(
+        Tiering::start(
+            runtime,
+            source,
+            Policy {
+                threshold: 1,
+                level: 0,
+                check: false,
+            },
+        )
+        .unwrap(),
+    );
     for (_, id) in tiering.functions().to_vec() {
         tiering.request(id);
     }
     tiering.wait_idle(std::time::Duration::from_secs(60));
     let hook = tiering.clone();
     vm.set_call_hook(move |id| hook.called(id));
-    assert!(crate::tier::is_native(vm.runtime(), vm.function_id("check").unwrap()), "check runs natively: {:?}", tiering.outcome(vm.function_id("check").unwrap()));
-    assert_eq!(vm.call("check", &[Value::Int(3), Value::Int(4)]), Ok(Value::Int(3)));
-    let native = vm.call_traced("check", &[Value::Int(9), Value::Int(4)]).unwrap_err();
-    assert_eq!(native.message, "index 9 is out of bounds for size 4 (row + 1)");
+    assert!(
+        crate::tier::is_native(vm.runtime(), vm.function_id("check").unwrap()),
+        "check runs natively: {:?}",
+        tiering.outcome(vm.function_id("check").unwrap())
+    );
+    assert_eq!(
+        vm.call("check", &[Value::Int(3), Value::Int(4)]),
+        Ok(Value::Int(3))
+    );
+    let native = vm
+        .call_traced("check", &[Value::Int(9), Value::Int(4)])
+        .unwrap_err();
+    assert_eq!(
+        native.message,
+        "index 9 is out of bounds for size 4 (row + 1)"
+    );
     assert_eq!(native.message, in_vm.message);
-    let (a, b) = (native.report.as_ref().expect("a report"), in_vm.report.as_ref().expect("a report"));
+    let (a, b) = (
+        native.report.as_ref().expect("a report"),
+        in_vm.report.as_ref().expect("a report"),
+    );
     assert_eq!(a.labels, b.labels, "the same labels as the VM's");
     assert_eq!(a.labels[1].text, "this index is 0x9");
     assert!(native.render().contains("@check"), "{}", native.render());
     // other kinds of values
-    let error = vm.call_traced("never", &[Value::Float(1.5), Value::Int(1), Value::Int(0xff)]).unwrap_err();
-    assert_eq!(error.message, "x=1.5 b=true s=-1 u=255 bin=0b11111111 oct=0o377 exp=1.5e0");
+    let error = vm
+        .call_traced(
+            "never",
+            &[Value::Float(1.5), Value::Int(1), Value::Int(0xff)],
+        )
+        .unwrap_err();
+    assert_eq!(
+        error.message,
+        "x=1.5 b=true s=-1 u=255 bin=0b11111111 oct=0o377 exp=1.5e0"
+    );
     // integers of more than 64 bits go as two words
-    assert!(crate::tier::is_native(vm.runtime(), vm.function_id("wide").unwrap()), "wide runs natively: {:?}", tiering.outcome(vm.function_id("wide").unwrap()));
+    assert!(
+        crate::tier::is_native(vm.runtime(), vm.function_id("wide").unwrap()),
+        "wide runs natively: {:?}",
+        tiering.outcome(vm.function_id("wide").unwrap())
+    );
     let wide = Value::Wide(Arc::new(rug::Integer::from(1u128 << 90) + 5u32));
-    let error = vm.call_traced("wide", &[wide.clone(), Value::Wide(Arc::new(rug::Integer::from(1u128 << 69)))]).unwrap_err();
-    let expected = format!("w={} hex={:#x} u={}", (1u128 << 90) + 5, (1u128 << 90) + 5, 1u128 << 69);
+    let error = vm
+        .call_traced(
+            "wide",
+            &[
+                wide.clone(),
+                Value::Wide(Arc::new(rug::Integer::from(1u128 << 69))),
+            ],
+        )
+        .unwrap_err();
+    let expected = format!(
+        "w={} hex={:#x} u={}",
+        (1u128 << 90) + 5,
+        (1u128 << 90) + 5,
+        1u128 << 69
+    );
     assert_eq!(error.message, expected);
 }
 
@@ -3356,11 +3417,26 @@ fn a_refused_access_marks_the_parts_of_the_source_its_capture_table_names() {
     );
     let native = Checked::new(&source, &["update"]);
     assert_eq!(native.call("update", &[3]), Ok(Value::Int(9)));
-    let error = native.vm.call_traced("update", &[Value::Int(9)]).unwrap_err();
+    let error = native
+        .vm
+        .call_traced("update", &[Value::Int(9)])
+        .unwrap_err();
     let report = error.report.as_ref().expect("a report");
-    assert_eq!(report.labels.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["has 4 elements", "this index is 9"]);
+    assert_eq!(
+        report
+            .labels
+            .iter()
+            .map(|l| l.text.as_str())
+            .collect::<Vec<_>>(),
+        ["has 4 elements", "this index is 9"]
+    );
     let text = error.render();
-    assert!(text.contains("index 9 is out of bounds") && text.contains("board[row + 1] = piece") && text.contains("this index is 9"), "{text}");
+    assert!(
+        text.contains("index 9 is out of bounds")
+            && text.contains("board[row + 1] = piece")
+            && text.contains("this index is 9"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -3375,7 +3451,18 @@ fn a_panic_deep_in_native_code_shows_the_native_functions_it_was_called_from() {
     let runtime = Arc::new(Runtime::new());
     let vm = Vm::with_runtime(runtime.clone());
     vm.add_source(source).unwrap();
-    let tiering = Arc::new(Tiering::start(runtime, source, Policy { threshold: 1, level: 0, check: false }).unwrap());
+    let tiering = Arc::new(
+        Tiering::start(
+            runtime,
+            source,
+            Policy {
+                threshold: 1,
+                level: 0,
+                check: false,
+            },
+        )
+        .unwrap(),
+    );
     for (_, id) in tiering.functions().to_vec() {
         tiering.request(id);
     }
@@ -3383,16 +3470,34 @@ fn a_panic_deep_in_native_code_shows_the_native_functions_it_was_called_from() {
     let hook = tiering.clone();
     vm.set_call_hook(move |id| hook.called(id));
     for f in ["a", "down"] {
-        assert!(crate::tier::is_native(vm.runtime(), vm.function_id(f).unwrap()), "{f} runs natively");
+        assert!(
+            crate::tier::is_native(vm.runtime(), vm.function_id(f).unwrap()),
+            "{f} runs natively"
+        );
     }
     let error = vm.call_traced("a", &[Value::Int(1)]).unwrap_err();
     assert_eq!(error.message, "bad 2");
-    let names: Vec<&str> = error.backtrace.frames.iter().filter(|f| !f.native).map(|f| f.function.as_str()).collect();
+    let names: Vec<&str> = error
+        .backtrace
+        .frames
+        .iter()
+        .filter(|f| !f.native)
+        .map(|f| f.function.as_str())
+        .collect();
     assert_eq!(names, ["c", "b", "a"], "{}", error.render());
     // a recursion is the same function again and again, shown once
     let error = vm.call_traced("down", &[Value::Int(30)]).unwrap_err();
     assert_eq!(error.message, "bottom 0");
-    assert!(error.backtrace.frames.iter().filter(|f| f.function == "down").count() > 20, "the native recursion is all there");
+    assert!(
+        error
+            .backtrace
+            .frames
+            .iter()
+            .filter(|f| f.function == "down")
+            .count()
+            > 20,
+        "the native recursion is all there"
+    );
     assert!(error.render().contains("more time"), "{}", error.render());
 }
 
@@ -3403,16 +3508,30 @@ fn the_calls_that_end_the_program_are_declared_cold_and_noreturn_for_llvm() {
     let stages = crate::inspect::stages_checked(source, 2, true).unwrap();
     let ir = &stages.iter().find(|s| s.name == "llvm-ir").unwrap().text;
     for name in ["__internal_dark_panic", "__internal_dark_index"] {
-        let declaration = ir.lines().find(|l| l.starts_with("declare") && l.contains(name)).unwrap_or_else(|| panic!("{name} is declared:\n{ir}"));
+        let declaration = ir
+            .lines()
+            .find(|l| l.starts_with("declare") && l.contains(name))
+            .unwrap_or_else(|| panic!("{name} is declared:\n{ir}"));
         let id = declaration.rsplit('#').next().unwrap().trim();
-        let attributes = ir.lines().find(|l| l.starts_with(&format!("attributes #{id} "))).unwrap();
-        assert!(attributes.contains("noreturn") && attributes.contains("cold"), "{name}: {attributes}");
+        let attributes = ir
+            .lines()
+            .find(|l| l.starts_with(&format!("attributes #{id} ")))
+            .unwrap();
+        assert!(
+            attributes.contains("noreturn") && attributes.contains("cold"),
+            "{name}: {attributes}"
+        );
     }
     // a function that returns is not marked
-    let check = ir.lines().find(|l| l.starts_with("declare") && l.contains("__internal_dark_check"));
+    let check = ir
+        .lines()
+        .find(|l| l.starts_with("declare") && l.contains("__internal_dark_check"));
     if let Some(check) = check {
         let id = check.rsplit('#').next().unwrap().trim();
-        let attributes = ir.lines().find(|l| l.starts_with(&format!("attributes #{id} "))).unwrap();
+        let attributes = ir
+            .lines()
+            .find(|l| l.starts_with(&format!("attributes #{id} ")))
+            .unwrap();
         assert!(!attributes.contains("noreturn"), "{attributes}");
     }
 }
@@ -3425,18 +3544,36 @@ fn functions_of_integers_of_every_width_run_natively_and_agree_with_the_vm() {
     let source = "func.func @half(%a: i32, %b: i16) -> i32 {\n %two = arith.constant 2 : i32\n %q = arith.divsi %a, %two : i32\n func.return %q : i32\n}\n\
         func.func @widen(%u: i8) -> i32 {\n %w = arith.extui %u : i8 to i32\n func.return %w : i32\n}\n\
         func.func @fail(%s: i8, %u: i8) {\n cf.panic f\"s={%s} u={%u:u} su={%s:u}\"\n}";
-    let calls: [(&str, Vec<Value>); 3] = [("half", vec![Value::Int(-7), Value::Int(3)]), ("widen", vec![Value::Int(255)]), ("half", vec![Value::Int(100), Value::Int(0)])];
+    let calls: [(&str, Vec<Value>); 3] = [
+        ("half", vec![Value::Int(-7), Value::Int(3)]),
+        ("widen", vec![Value::Int(255)]),
+        ("half", vec![Value::Int(100), Value::Int(0)]),
+    ];
     // the interpreter's answers
     let vm = Vm::new();
     vm.add_source(source).unwrap();
     let expected: Vec<Result<Value, String>> = calls.iter().map(|(f, a)| vm.call(f, a)).collect();
-    let in_vm = vm.call_traced("fail", &[Value::Int(0xff), Value::Int(0xff)]).unwrap_err().message;
+    let in_vm = vm
+        .call_traced("fail", &[Value::Int(0xff), Value::Int(0xff)])
+        .unwrap_err()
+        .message;
     assert_eq!(in_vm, "s=-1 u=255 su=255");
     // the same program, native
     let runtime = Arc::new(Runtime::new());
     let native = Vm::with_runtime(runtime.clone());
     native.add_source(source).unwrap();
-    let tiering = Arc::new(Tiering::start(runtime, source, Policy { threshold: 1, level: 0, check: false }).unwrap());
+    let tiering = Arc::new(
+        Tiering::start(
+            runtime,
+            source,
+            Policy {
+                threshold: 1,
+                level: 0,
+                check: false,
+            },
+        )
+        .unwrap(),
+    );
     for (_, id) in tiering.functions().to_vec() {
         tiering.request(id);
     }
@@ -3444,12 +3581,22 @@ fn functions_of_integers_of_every_width_run_natively_and_agree_with_the_vm() {
     let hook = tiering.clone();
     native.set_call_hook(move |id| hook.called(id));
     for f in ["half", "widen", "fail"] {
-        assert!(crate::tier::is_native(native.runtime(), native.function_id(f).unwrap()), "{f} runs natively: {:?}", tiering.outcome(native.function_id(f).unwrap()));
+        assert!(
+            crate::tier::is_native(native.runtime(), native.function_id(f).unwrap()),
+            "{f} runs natively: {:?}",
+            tiering.outcome(native.function_id(f).unwrap())
+        );
     }
     for ((f, args), want) in calls.iter().zip(&expected) {
         assert_eq!(&native.call(f, args), want, "{f}({args:?})");
     }
-    assert_eq!(native.call_traced("fail", &[Value::Int(0xff), Value::Int(0xff)]).unwrap_err().message, in_vm);
+    assert_eq!(
+        native
+            .call_traced("fail", &[Value::Int(0xff), Value::Int(0xff)])
+            .unwrap_err()
+            .message,
+        in_vm
+    );
 }
 
 #[test]
@@ -3463,13 +3610,32 @@ fn every_float_type_is_written_in_a_message_the_same_in_the_vm_and_natively() {
     let vm = Vm::with_runtime(runtime.clone());
     vm.add_source(source).unwrap();
     let half = Value::Float(0.0999755859375); // 0.1 as an f16 holds it
-    let args = [half.clone(), Value::Float(0.10009765625), Value::Float(0.1f32 as f64), Value::Float(0.1)];
-    let big = [Value::BigFloat(Arc::new(rug::Float::with_val(64, 1.5))), Value::BigFloat(Arc::new(rug::Float::with_val(113, 0.125)))];
+    let args = [
+        half.clone(),
+        Value::Float(0.10009765625),
+        Value::Float(0.1f32 as f64),
+        Value::Float(0.1),
+    ];
+    let big = [
+        Value::BigFloat(Arc::new(rug::Float::with_val(64, 1.5))),
+        Value::BigFloat(Arc::new(rug::Float::with_val(113, 0.125))),
+    ];
     let in_vm = vm.call_traced("floats", &args).unwrap_err().message;
     let big_in_vm = vm.call_traced("big", &big).unwrap_err().message;
     assert_eq!(big_in_vm, "x=1.5 q=0.125");
     assert!(in_vm.starts_with("h=0.1 b=0.1 s=0.1 d=0.1 he="), "{in_vm}");
-    let tiering = Arc::new(Tiering::start(runtime, source, Policy { threshold: 1, level: 0, check: false }).unwrap());
+    let tiering = Arc::new(
+        Tiering::start(
+            runtime,
+            source,
+            Policy {
+                threshold: 1,
+                level: 0,
+                check: false,
+            },
+        )
+        .unwrap(),
+    );
     for (_, id) in tiering.functions().to_vec() {
         tiering.request(id);
     }
@@ -3477,7 +3643,11 @@ fn every_float_type_is_written_in_a_message_the_same_in_the_vm_and_natively() {
     let hook = tiering.clone();
     vm.set_call_hook(move |id| hook.called(id));
     for f in ["floats", "big"] {
-        assert!(crate::tier::is_native(vm.runtime(), vm.function_id(f).unwrap()), "{f} runs natively: {:?}", tiering.outcome(vm.function_id(f).unwrap()));
+        assert!(
+            crate::tier::is_native(vm.runtime(), vm.function_id(f).unwrap()),
+            "{f} runs natively: {:?}",
+            tiering.outcome(vm.function_id(f).unwrap())
+        );
     }
     assert_eq!(vm.call_traced("floats", &args).unwrap_err().message, in_vm);
     assert_eq!(vm.call_traced("big", &big).unwrap_err().message, big_in_vm);
@@ -3496,17 +3666,41 @@ fn structs_and_vectors_are_written_in_a_message_the_same_in_the_vm_and_natively(
     let vm = Vm::with_runtime(runtime.clone());
     vm.add_source(source).unwrap();
     let calls: [(&str, Vec<Value>); 4] = [
-        ("point", vec![Value::Int(-3), Value::Float(2.5), Value::Int(255)]),
+        (
+            "point",
+            vec![Value::Int(-3), Value::Float(2.5), Value::Int(255)],
+        ),
         ("lanes", vec![Value::Int(7), Value::Int(-1)]),
         ("nested", vec![Value::Int(5), Value::Float(1.5)]),
         ("wide", vec![Value::Float(0.5)]),
     ];
-    let in_vm: Vec<String> = calls.iter().map(|(f, a)| vm.call_traced(f, a).unwrap_err().message).collect();
+    let in_vm: Vec<String> = calls
+        .iter()
+        .map(|(f, a)| vm.call_traced(f, a).unwrap_err().message)
+        .collect();
     assert_eq!(in_vm[0], "p={x: -3, y: 2.5, where: 0xff}");
-    assert_eq!(in_vm[1], "v=[7, -1, 7, -1] u=[7, 4294967295, 7, 4294967295]");
+    assert_eq!(
+        in_vm[1],
+        "v=[7, -1, 7, -1] u=[7, 4294967295, 7, 4294967295]"
+    );
     assert_eq!(in_vm[2], "s={in: {n: 5, w: 1.5}, lanes: [1.5, 1.5]}");
-    assert!(in_vm[3].starts_with("v=[0.5, 0.5") && in_vm[3].ends_with("… 24 more]"), "{}", in_vm[3]);
-    let tiering = Arc::new(Tiering::start(runtime, source, Policy { threshold: 1, level: 0, check: false }).unwrap());
+    assert!(
+        in_vm[3].starts_with("v=[0.5, 0.5") && in_vm[3].ends_with("… 24 more]"),
+        "{}",
+        in_vm[3]
+    );
+    let tiering = Arc::new(
+        Tiering::start(
+            runtime,
+            source,
+            Policy {
+                threshold: 1,
+                level: 0,
+                check: false,
+            },
+        )
+        .unwrap(),
+    );
     for (_, id) in tiering.functions().to_vec() {
         tiering.request(id);
     }
@@ -3514,7 +3708,11 @@ fn structs_and_vectors_are_written_in_a_message_the_same_in_the_vm_and_natively(
     let hook = tiering.clone();
     vm.set_call_hook(move |id| hook.called(id));
     for (f, args) in &calls {
-        assert!(crate::tier::is_native(vm.runtime(), vm.function_id(f).unwrap()), "{f} runs natively: {:?}", tiering.outcome(vm.function_id(f).unwrap()));
+        assert!(
+            crate::tier::is_native(vm.runtime(), vm.function_id(f).unwrap()),
+            "{f} runs natively: {:?}",
+            tiering.outcome(vm.function_id(f).unwrap())
+        );
         let native = vm.call_traced(f, args).unwrap_err().message;
         let expected = &in_vm[calls.iter().position(|(g, _)| g == f).unwrap()];
         assert_eq!(&native, expected, "{f}");

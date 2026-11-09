@@ -14,7 +14,11 @@ pub(super) struct Owned {
 }
 
 /// The block `address` is in and the offsets in bytes into it that the access can have, when the function made the block with a constant size.
-pub(super) fn root_of(rw: &Rw<'_, '_>, address: ValueId, at: BlockId) -> Option<(ValueId, Interval)> {
+pub(super) fn root_of(
+    rw: &Rw<'_, '_>,
+    address: ValueId,
+    at: BlockId,
+) -> Option<(ValueId, Interval)> {
     let mut offset = Interval::exact(0);
     let mut cur = address;
     for _ in 0..8 {
@@ -247,7 +251,9 @@ pub(super) fn already_asked(
         if !at.is_valid() {
             // the start of the block: on into the block that alone leads to it (an index test cuts a block in two, and nothing runs between)
             let preds = incoming(rw, block);
-            let [(before, terminator, _, _)] = preds.as_slice() else { return false };
+            let [(before, terminator, _, _)] = preds.as_slice() else {
+                return false;
+            };
             if *before == block || rw.m().name(*terminator) != "cf.cond_br" {
                 return false;
             }
@@ -262,7 +268,14 @@ pub(super) fn already_asked(
             let Some(id) = path.last() else { return false };
             let name = rw.module().get_ident(*id);
             if name == callee {
-                if rw.module().op(at).operands.first().is_some_and(|u| same_value(rw, u.value, first_arg, 6)) && covers(rw, at) {
+                if rw
+                    .module()
+                    .op(at)
+                    .operands
+                    .first()
+                    .is_some_and(|u| same_value(rw, u.value, first_arg, 6))
+                    && covers(rw, at)
+                {
                     return true;
                 }
             } else if !is_check_name(name) {

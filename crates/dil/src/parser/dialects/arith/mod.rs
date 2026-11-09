@@ -247,5 +247,3 @@ impl crate::parser::verify::TypeVerify for ArithDialect {
         }
     }
 }
-
-

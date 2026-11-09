@@ -44,10 +44,7 @@ pub(super) fn identity(m: &Matchers<'_>, op: OpId) -> Option<Identity> {
             _ => None,
         };
     }
-    if !matches!(
-        m.ctx.get_type(ty.base())?,
-        Type::Integer(_) | Type::Index
-    ) {
+    if !matches!(m.ctx.get_type(ty.base())?, Type::Integer(_) | Type::Index) {
         return None;
     }
     let [a, b] = m.operands::<2>(op)?;

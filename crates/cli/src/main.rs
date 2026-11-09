@@ -358,28 +358,28 @@ fn run_function(args: &Args, function: &str) -> ! {
             };
             run_with(
                 Job {
-                file: args.input.clone(),
-                function: function.to_owned(),
-                args: values,
-                mode,
-                level: args.opt,
-                ulps: args.ulps,
-                ignore: args.ignore.clone(),
-                tier: !args.no_jit,
-                eager: args.jit_eager,
-                memory: dark_lang_debugger::tool::MemoryMode {
-                    check: args.check_memory,
-                    report: !args.no_leak_report,
-                    fail_on_leaks: args.fail_on_leaks,
-                    accounting: args
-                        .accounting
-                        .unwrap_or(if args.release {
-                            AccountingArg::Off
-                        } else {
-                            AccountingArg::Full
-                        })
-                        .into(),
-                },
+                    file: args.input.clone(),
+                    function: function.to_owned(),
+                    args: values,
+                    mode,
+                    level: args.opt,
+                    ulps: args.ulps,
+                    ignore: args.ignore.clone(),
+                    tier: !args.no_jit,
+                    eager: args.jit_eager,
+                    memory: dark_lang_debugger::tool::MemoryMode {
+                        check: args.check_memory,
+                        report: !args.no_leak_report,
+                        fail_on_leaks: args.fail_on_leaks,
+                        accounting: args
+                            .accounting
+                            .unwrap_or(if args.release {
+                                AccountingArg::Off
+                            } else {
+                                AccountingArg::Full
+                            })
+                            .into(),
+                    },
                 },
                 format,
             )

@@ -87,9 +87,9 @@ mod hoist;
 mod own;
 mod pointer;
 
-use self::{emit::*, facts::*, hoist::*, own::*, pointer::*};
 pub use self::buffer::check_indices;
 use self::buffer::*;
+use self::{emit::*, facts::*, hoist::*, own::*, pointer::*};
 
 /// The names are the runtime's own, long enough not to meet a program's: the program never writes them, the pass does.
 ///

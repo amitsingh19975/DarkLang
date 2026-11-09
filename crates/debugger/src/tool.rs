@@ -276,7 +276,11 @@ fn stopped(vm: &Vm, error: &dark_lang_dil::vm::backtrace::VmError) -> Failure {
     if error.report.is_none() && error.backtrace.frames.is_empty() {
         return Failure::Error(error.message.clone());
     }
-    let mut text = if SHORT_PANIC.load(std::sync::atomic::Ordering::Relaxed) { error.render_short() } else { error.render() };
+    let mut text = if SHORT_PANIC.load(std::sync::atomic::Ordering::Relaxed) {
+        error.render_short()
+    } else {
+        error.render()
+    };
     let (blocks, bytes) = vm.leak_report().stopped();
     if blocks > 0 {
         text.push_str(&format!("\nnote: {blocks} block{} ({bytes} byte{}) allocated by the call were left allocated: nothing is unwound", if blocks == 1 { "" } else { "s" }, if bytes == 1 { "" } else { "s" }));
@@ -286,7 +290,10 @@ fn stopped(vm: &Vm, error: &dark_lang_dil::vm::backtrace::VmError) -> Failure {
 
 /// [`run`], with how a panic is written, and a failure that tells a panic from a job that could not run.
 pub fn run_with(job: Job, format: PanicFormat) -> Result<(), Failure> {
-    SHORT_PANIC.store(format == PanicFormat::Short, std::sync::atomic::Ordering::Relaxed);
+    SHORT_PANIC.store(
+        format == PanicFormat::Short,
+        std::sync::atomic::Ordering::Relaxed,
+    );
     run_job(job)
 }
 
@@ -336,7 +343,9 @@ fn run_job(job: Job) -> Result<(), Failure> {
     }
     if mode == Mode::Diff {
         #[cfg(feature = "jit")]
-        return Ok(differential(&source, &function, &values, level, ulps, &ignore)?);
+        return Ok(differential(
+            &source, &function, &values, level, ulps, &ignore,
+        )?);
         #[cfg(not(feature = "jit"))]
         return Err(Failure::Error("--diff needs the `jit` feature".into()));
     }
@@ -352,15 +361,15 @@ fn run_job(job: Job) -> Result<(), Failure> {
     {
         let (engine, source, checked) = (debugger.handle(), source.clone(), memory.check);
         // (with `--check-memory` the views are of the code with its checks in, as the JIT builds it)
-        std::thread::spawn(
-            move || match dark_lang_mlir::inspect::stages_checked(&source, level, checked) {
+        std::thread::spawn(move || {
+            match dark_lang_mlir::inspect::stages_checked(&source, level, checked) {
                 Ok(stages) => engine.set_native_views(std::sync::Arc::new(Native(stages))),
                 Err(why) => engine.say(format!(
                     "no native views: {}",
                     why.lines().next().unwrap_or("")
                 )),
-            },
-        );
+            }
+        });
     }
     #[cfg(feature = "jit")]
     debugger.set_differ(std::sync::Arc::new(Compare {

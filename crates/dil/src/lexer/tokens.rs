@@ -12,8 +12,8 @@ pub enum IrTokenKind {
     CharLiteral,
     // == Format strings: `f"index {%i} of {%n:u}"` is FormatBegin, FormatText, `{`, tokens, `}`, FormatText, FormatEnd
     FormatBegin, // f"
-    FormatText,  // the text between placeholders (`{{`, `}}` and escapes already resolved: the payload is the string)
-    FormatEnd,   // "
+    FormatText, // the text between placeholders (`{{`, `}}` and escapes already resolved: the payload is the string)
+    FormatEnd,  // "
     TrueBoolLiteral,
     FalseBoolLiteral,
 
