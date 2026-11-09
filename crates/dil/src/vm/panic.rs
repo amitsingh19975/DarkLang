@@ -88,9 +88,9 @@ pub fn arg_of(ctx: &crate::parser::ir::context::Context, ty: crate::parser::ir::
         (Type::Signed(bits), super::Value::Int(n)) => Arg::Int { value: *n as u64 as u128, bits, signed: Some(true) },
         (Type::Unsigned(bits), super::Value::Int(n)) => Arg::Int { value: *n as u64 as u128, bits, signed: Some(false) },
         (Type::Index, super::Value::Int(n)) => Arg::Int { value: *n as u64 as u128, bits: 64, signed: None },
-        (Type::Integer(bits) | Type::Signed(bits) | Type::Unsigned(bits), super::Value::Wide(w)) => {
-            Arg::Int { value: w.to_u128_wrapping(), bits, signed: None }
-        }
+        (Type::Integer(bits), super::Value::Wide(w)) => Arg::Int { value: w.to_u128_wrapping(), bits, signed: None },
+        (Type::Signed(bits), super::Value::Wide(w)) => Arg::Int { value: w.to_u128_wrapping(), bits, signed: Some(true) },
+        (Type::Unsigned(bits), super::Value::Wide(w)) => Arg::Int { value: w.to_u128_wrapping(), bits, signed: Some(false) },
         (Type::Ptr, super::Value::Int(n)) => Arg::Ptr(*n as u64),
         (Type::Float(FloatKind::F32), super::Value::Float(f)) => Arg::Float { value: *f, single: true },
         (Type::Float(FloatKind::F64), super::Value::Float(f)) => Arg::Float { value: *f, single: false },
@@ -209,6 +209,8 @@ mod tests {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ArgKind {
     Int { bits: u32, signed: Option<bool> },
+    /// An integer of 65 to 128 bits: two words, the low one first.
+    Wide { bits: u32, signed: Option<bool> },
     Bool,
     F32,
     F64,
@@ -242,6 +244,10 @@ impl PanicSite {
                 ArgKind::Int { bits, signed } => {
                     at += 1;
                     Arg::Int { value: u128::from(word(at - 1)), bits: *bits, signed: *signed }
+                }
+                ArgKind::Wide { bits, signed } => {
+                    at += 2;
+                    Arg::Int { value: u128::from(word(at - 2)) | (u128::from(word(at - 1)) << 64), bits: *bits, signed: *signed }
                 }
                 ArgKind::Bool => {
                     at += 1;
@@ -294,19 +300,11 @@ pub fn register_panic(site: PanicSite) -> usize {
     sites.len() - 1
 }
 
-thread_local! {
-    /// The words of the values of the panic native code is making, until it calls `__internal_dark_panic`.
-    static WORDS: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
-}
-
-/// `__internal_dark_panic_arg(word)`: the next value of the message.
-pub unsafe extern "C" fn native_panic_arg(word: u64) {
-    WORDS.with(|w| w.borrow_mut().push(word));
-}
-
-/// `__internal_dark_panic(site)`: native code reached a `cf.panic`. It ends the code with the report.
-pub unsafe extern "C" fn native_panic(site: u64) {
-    let words = WORDS.with(|w| std::mem::take(&mut *w.borrow_mut()));
+/// `__internal_dark_panic(site, words, count)`: native code reached a `cf.panic`. `words` is an array of `count` 64-bit words on its stack: the bits of the
+/// values of the message, in order (a wide integer is two, low first; a string a pointer and a length). It ends the code with the report.
+pub unsafe extern "C" fn native_panic(site: u64, words: *const u64, count: u64) {
+    // SAFETY: the code made the array with `count` words, and it is alive while it waits in this call
+    let words: Vec<u64> = if words.is_null() { Vec::new() } else { unsafe { std::slice::from_raw_parts(words, count as usize) }.to_vec() };
     let found = SITES.lock().get(site as usize).cloned();
     let Some(found) = found else {
         super::heap::trap("cf.panic reached", -1)

@@ -191,7 +191,10 @@ pub fn native_stack() -> Vec<usize> {
 /// The frames a stack is kept to: enough to reach the JIT function an allocation was made in and the VM's frames under it.
 const MAX_FRAMES: usize = 24;
 
-/// [`native_stack`], to at most `limit` frames (at most [`MAX_FRAMES`]).
+/// The most frames a capture can hold (a trap keeps this many; an allocation, which is far more often, keeps [`MAX_FRAMES`]).
+const DEEP_FRAMES: usize = 128;
+
+/// [`native_stack`], to at most `limit` frames (at most [`DEEP_FRAMES`]).
 #[inline(never)]
 pub fn native_stack_of(limit: usize) -> Vec<usize> {
     let mut frame: usize;
@@ -212,9 +215,9 @@ pub fn native_stack_of(limit: usize) -> Vec<usize> {
         return Vec::new();
     };
     // (collected on the stack, then one allocation of the exact size: the capture is on the path of every allocation)
-    let mut found = [0usize; MAX_FRAMES];
+    let mut found = [0usize; DEEP_FRAMES];
     let mut count = 0;
-    for _ in 0..limit.min(MAX_FRAMES) {
+    for _ in 0..limit.min(DEEP_FRAMES) {
         // a frame is two words inside the stack, aligned
         if frame % 8 != 0 || frame < low || frame + 16 > high {
             break;

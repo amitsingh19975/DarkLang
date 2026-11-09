@@ -96,6 +96,8 @@ pub struct Trapped {
     pub site: Option<CheckSite>,
     /// The report of a panic (`cf.panic`), with the source it marks.
     pub report: Option<super::panic::PanicReport>,
+    /// The machine addresses of the stack the native code was stopped on, innermost first: the functions it was in, for a trace with more than the access.
+    pub stack: Vec<usize>,
 }
 
 /// Where a check of the code the JIT builds stands: the function and the position (line and column, 0 based, in the IR text the JIT was given) of the access
@@ -182,6 +184,7 @@ pub fn trap_said(message: &str, site: i64, said: &[(&str, String)]) -> ! {
                 message: message.to_owned(),
                 site,
                 report,
+                stack: super::track::native_stack_of(128),
             })
         });
         guard.abort();
@@ -785,7 +788,7 @@ pub unsafe extern "C" fn native_memcpy(to: usize, from: usize, len: usize) -> us
 /// Stops native code at a `cf.panic`: as [`trap`], with the report of the panic (the message, the source it marks) and the place the frame of its trace is.
 pub fn trap_report(report: super::panic::PanicReport, site: Option<CheckSite>) -> ! {
     if let Some(guard) = native_guard().filter(|g| g.active()) {
-        TRAPPED.with(|t| *t.borrow_mut() = Some(Trapped { message: report.message.clone(), site, report: Some(report) }));
+        TRAPPED.with(|t| *t.borrow_mut() = Some(Trapped { message: report.message.clone(), site, report: Some(report), stack: super::track::native_stack_of(128) }));
         guard.abort();
     }
     // a thread native code made: no VM call to give the error to

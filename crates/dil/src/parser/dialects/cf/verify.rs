@@ -127,6 +127,10 @@ fn misfit(cx: &VerifyCx<'_>, spec: Spec, mut types: impl Iterator<Item = crate::
         Spec::Unsigned => Some("`:u` takes an integer".into()),
         Spec::Hex if integer(&first) || matches!(first, Some(Type::Ptr)) => None,
         Spec::Hex => Some("`:x` takes an integer or a pointer".into()),
+        Spec::Binary | Spec::Octal if integer(&first) => None,
+        Spec::Binary | Spec::Octal => Some("`:b` and `:o` take an integer".into()),
+        Spec::Exp if matches!(first, Some(Type::Float(crate::parser::ir::types::FloatKind::F32 | crate::parser::ir::types::FloatKind::F64))) => None,
+        Spec::Exp => Some("`:e` takes an `f32` or an `f64`".into()),
         Spec::Str => {
             let second = types.next().and_then(kind);
             if matches!(first, Some(Type::Ptr)) && integer(&second) { None } else { Some("`:str` takes a pointer and a length".into()) }

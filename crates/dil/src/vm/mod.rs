@@ -579,8 +579,7 @@ pub(crate) enum HeapFn {
     Escape,
     /// `__internal_dark_bounds(block, address, bytes, write, site)`: the code has shown the access to be outside `block`; ends the native code.
     Bounds,
-    /// `__internal_dark_panic_arg(word)` and `__internal_dark_panic(site)`: native code reached a `cf.panic` (see [`panic`]).
-    PanicArg,
+    /// `__internal_dark_panic(site, words, count)`: native code reached a `cf.panic` (see [`panic`]).
     Panic,
 }
 
@@ -879,7 +878,7 @@ impl Vm {
             bits: 64,
             signed: false,
         };
-        let table: [(&str, HeapFn, Vec<Kind>, Kind); 13] = [
+        let table: [(&str, HeapFn, Vec<Kind>, Kind); 12] = [
             (
                 "__internal_dark_bounds",
                 HeapFn::Bounds,
@@ -904,8 +903,7 @@ impl Vm {
                 vec![Kind::Ptr, word, word, word],
                 Kind::Void,
             ),
-            ("__internal_dark_panic_arg", HeapFn::PanicArg, vec![word], Kind::Void),
-            ("__internal_dark_panic", HeapFn::Panic, vec![word], Kind::Void),
+            ("__internal_dark_panic", HeapFn::Panic, vec![word, Kind::Ptr, word], Kind::Void),
             (
                 "memcpy",
                 HeapFn::Memcpy,
@@ -946,7 +944,6 @@ impl Vm {
                 HeapFn::Index => heap::native_index as *const () as usize,
                 HeapFn::Escape => heap::native_escape as *const () as usize,
                 HeapFn::Bounds => heap::native_bounds as *const () as usize,
-                HeapFn::PanicArg => panic::native_panic_arg as *const () as usize,
                 HeapFn::Panic => panic::native_panic as *const () as usize,
                 HeapFn::Malloc => heap::native_malloc as *const () as usize,
                 HeapFn::Calloc => heap::native_calloc as *const () as usize,
@@ -1876,9 +1873,70 @@ impl Vm {
         if let Some(frame) = trap.site.as_ref().and_then(|site| self.site_frame(site)) {
             // (a trap is a failure of its own: what an earlier call left that nobody took is not part of it)
             backtrace::clear();
-            backtrace::record(&trap.message, backtrace::Backtrace::of(vec![frame]));
+            let mut frames = vec![frame];
+            frames.extend(self.native_callers(&trap.stack, trap.site.as_ref().map(|s| s.function.as_str())));
+            backtrace::record(&trap.message, backtrace::Backtrace::of(frames));
         }
         Err(trap.message)
+    }
+
+    /// The frames of the native functions the stopped code was called from, innermost first (the function the stop is in is the frame of the site, so it is left
+    /// out): each at the call of the one below it when the function has exactly one such call, else at the function. The machine addresses are looked up in the
+    /// functions the JIT registered, so what is not one of them (the VM's own frames, the host's) is not shown.
+    fn native_callers(&self, stack: &[usize], inside: Option<&str>) -> Vec<backtrace::TraceFrame> {
+        let names: Vec<String> = track::symbolize_all(stack)
+            .into_iter()
+            .filter_map(|n| {
+                let n = n.strip_prefix('@')?;
+                let name = n.split(" (native").next()?;
+                // the continuation of a hot loop (`f$osr3`) is the function `f`
+                Some(name.split("$osr").next().unwrap_or(name).to_owned())
+            })
+            .collect();
+        let mut frames = Vec::new();
+        let mut below: Option<&str> = inside;
+        let mut skipped_own = false;
+        for name in &names {
+            // the first function is the one the site is in
+            if !skipped_own && Some(name.as_str()) == inside {
+                skipped_own = true;
+                continue;
+            }
+            skipped_own = true;
+            let Some(callable) = self.inner.functions.get(name.as_str()).map(|c| c.clone()) else { continue };
+            let Callable::Ir { unit, op: func, .. } = &*callable else { continue };
+            let debug = debug::DebugUnit(unit.clone());
+            let op = below.and_then(|callee| Self::the_call_of(unit, *func, callee)).unwrap_or(*func);
+            frames.push(backtrace::TraceFrame::at(name.clone(), debug, op, *func));
+            below = Some(name.as_str());
+        }
+        frames
+    }
+
+    /// The `func.call` of `callee` in `func`, when there is exactly one.
+    fn the_call_of(unit: &Unit, func: OpId, callee: &str) -> Option<OpId> {
+        let module = &unit.module;
+        let mut found = None;
+        let mut stack = vec![func];
+        while let Some(at) = stack.pop() {
+            for &region in &module.op(at).regions {
+                for &block in &module.region(region).blocks {
+                    for o in module.block_ops(block) {
+                        if module.get_string(module.op(o).name) == "func.call" {
+                            if let Some(AttrValue::SymbolRef(path, _)) = unit_attr(unit, o, "callee") {
+                                if path.last().is_some_and(|id| module.get_ident(*id) == callee) {
+                                    if found.replace(o).is_some() {
+                                        return None;
+                                    }
+                                }
+                            }
+                        }
+                        stack.push(o);
+                    }
+                }
+            }
+        }
+        found
     }
 
     /// The frame of the access a check guards: the function, and the op of it written at the site (its position in the source is what a trace shows).
@@ -1960,7 +2018,7 @@ impl Vm {
                 ));
             }
             // (the interpreter does not run the code that calls these: it has its own check)
-            HeapFn::Check | HeapFn::Bounds | HeapFn::PanicArg | HeapFn::Panic => Value::Int(0),
+            HeapFn::Check | HeapFn::Bounds | HeapFn::Panic => Value::Int(0),
             HeapFn::Escape => Value::Int(0),
         })
     }

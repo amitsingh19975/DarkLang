@@ -76,14 +76,14 @@ pub(super) fn convert(ctx: &Context, module: &Module, op: OpId, emit: &mut crate
             if spec == Spec::Str {
                 // a pointer and a length
                 for _ in 0..2 {
-                    let (_, word) = word_of(ctx, module, data.operands[at].value, values[at], emit, i64t)?;
-                    words.push(word);
+                    let (_, mut made) = word_of(ctx, module, data.operands[at].value, values[at], emit, i64t)?;
+                    words.append(&mut made);
                     at += 1;
                 }
                 kinds.push(ArgKind::Str);
             } else {
-                let (kind, word) = word_of(ctx, module, data.operands[at].value, values[at], emit, i64t)?;
-                words.push(word);
+                let (kind, mut made) = word_of(ctx, module, data.operands[at].value, values[at], emit, i64t)?;
+                words.append(&mut made);
                 kinds.push(kind);
                 at += 1;
             }
@@ -103,18 +103,32 @@ pub(super) fn convert(ctx: &Context, module: &Module, op: OpId, emit: &mut crate
     let primary = module.capture_span(data.loc, "whole").and_then(|l| crate::parser::ir::source::position_of(ctx, module, l)).or_else(|| crate::parser::ir::source::position_of(ctx, module, data.loc));
     let site = register_panic(PanicSite { msg, primary, labels, captures, kinds, place: crate::vm::heap::CheckSite { function, line, col, table: None } });
 
-    for word in words {
-        emit.op("func.call", &[word], &[], vec![("callee", MlirAttr::Symbol("__internal_dark_panic_arg".to_owned()))]);
-        emit.helpers.push("__internal_dark_panic_arg".to_owned());
+    // the words go in an array on the stack, and one call passes it with the number of the site: no state between calls, and one call for LLVM to see
+    let ptr = ctx.intern_type(Type::Ptr);
+    let count = emit.op("arith.constant", &[], &[i64t], vec![("value", MlirAttr::Int(words.len() as i64, Some(i64t)))])[0];
+    let array = emit.op("llvm.alloca", &[count], &[ptr], vec![("elem_type", MlirAttr::Type(i64t))])[0];
+    for (at, word) in words.iter().enumerate() {
+        let slot = if at == 0 {
+            array
+        } else {
+            let index = emit.op("arith.constant", &[], &[i64t], vec![("value", MlirAttr::Int(at as i64, Some(i64t)))])[0];
+            emit.op(
+                "llvm.getelementptr",
+                &[array, index],
+                &[ptr],
+                vec![("elem_type", MlirAttr::Type(i64t)), ("rawConstantIndices", MlirAttr::DenseI32(vec![i32::MIN]))],
+            )[0]
+        };
+        emit.op("llvm.store", &[*word, slot], &[], vec![]);
     }
     let number = emit.op("arith.constant", &[], &[i64t], vec![("value", MlirAttr::Int(site as i64, Some(i64t)))])[0];
-    emit.op("func.call", &[number], &[], vec![("callee", MlirAttr::Symbol("__internal_dark_panic".to_owned()))]);
+    emit.op("func.call", &[number, array, count], &[], vec![("callee", MlirAttr::Symbol("__internal_dark_panic".to_owned()))]);
     emit.helpers.push("__internal_dark_panic".to_owned());
     emit.op("llvm.unreachable", &[], &[], vec![]);
     Ok(true)
 }
 
-/// The 64 bits that stand for a value of a message, and what the value is.
+/// The 64-bit words that stand for a value of a message (one, or two for an integer of more than 64 bits), and what the value is.
 fn word_of(
     ctx: &Context,
     module: &Module,
@@ -122,14 +136,17 @@ fn word_of(
     mlir: crate::parser::ir::mlir::MlirValue,
     emit: &mut crate::parser::ir::mlir::MlirEmit,
     i64t: crate::parser::ir::ids::TypeId,
-) -> Result<(crate::vm::panic::ArgKind, crate::parser::ir::mlir::MlirValue), String> {
+) -> Result<(crate::vm::panic::ArgKind, Vec<crate::parser::ir::mlir::MlirValue>), String> {
     use crate::{
-        parser::ir::types::{FloatKind, Type},
+        parser::ir::{
+            mlir::MlirAttr,
+            types::{FloatKind, Type},
+        },
         vm::panic::ArgKind,
     };
     let ty = module.value(value).ty;
     Ok(match ctx.get_type(ty.base()).cloned() {
-        Some(Type::Integer(1)) => (ArgKind::Bool, emit.op("arith.extui", &[mlir], &[i64t], vec![])[0]),
+        Some(Type::Integer(1)) => (ArgKind::Bool, vec![emit.op("arith.extui", &[mlir], &[i64t], vec![])[0]]),
         Some(kind @ (Type::Integer(_) | Type::Signed(_) | Type::Unsigned(_))) => {
             let (bits, signed) = match kind {
                 Type::Integer(b) => (b, None),
@@ -137,19 +154,34 @@ fn word_of(
                 Type::Unsigned(b) => (b, Some(false)),
                 _ => unreachable!(),
             };
-            if bits > 64 {
-                return Err(format!("an integer of {bits} bits cannot be in a message for native code"));
+            if bits > 128 {
+                return Err(format!("an integer of {bits} bits cannot be in a message"));
             }
-            let word = if bits == 64 { mlir } else { emit.op("arith.extui", &[mlir], &[i64t], vec![])[0] };
-            (ArgKind::Int { bits, signed }, word)
+            // MLIR's arithmetic takes signless integers: a `siN` or `uiN` is the same bits as an `iN`
+            let (ty, mlir) = if signed.is_some() {
+                let plain = ctx.intern_type(Type::Integer(bits));
+                (plain, emit.op("builtin.unrealized_conversion_cast", &[mlir], &[plain], vec![])[0])
+            } else {
+                (ty, mlir)
+            };
+            if bits > 64 {
+                // the low word, and the high one shifted down
+                let sixty_four = emit.op("arith.constant", &[], &[ty], vec![("value", MlirAttr::Int(64, Some(ty)))])[0];
+                let high = emit.op("arith.shrui", &[mlir, sixty_four], &[ty], vec![])[0];
+                let (lo, hi) = (emit.op("arith.trunci", &[mlir], &[i64t], vec![])[0], emit.op("arith.trunci", &[high], &[i64t], vec![])[0]);
+                (ArgKind::Wide { bits, signed }, vec![lo, hi])
+            } else {
+                let word = if bits == 64 { mlir } else { emit.op("arith.extui", &[mlir], &[i64t], vec![])[0] };
+                (ArgKind::Int { bits, signed }, vec![word])
+            }
         }
-        Some(Type::Index) => (ArgKind::Int { bits: 64, signed: None }, emit.op("arith.index_cast", &[mlir], &[i64t], vec![])[0]),
-        Some(Type::Ptr) => (ArgKind::Ptr, emit.op("llvm.ptrtoint", &[mlir], &[i64t], vec![])[0]),
-        Some(Type::Float(FloatKind::F64)) => (ArgKind::F64, emit.op("arith.bitcast", &[mlir], &[i64t], vec![])[0]),
+        Some(Type::Index) => (ArgKind::Int { bits: 64, signed: None }, vec![emit.op("arith.index_cast", &[mlir], &[i64t], vec![])[0]]),
+        Some(Type::Ptr) => (ArgKind::Ptr, vec![emit.op("llvm.ptrtoint", &[mlir], &[i64t], vec![])[0]]),
+        Some(Type::Float(FloatKind::F64)) => (ArgKind::F64, vec![emit.op("arith.bitcast", &[mlir], &[i64t], vec![])[0]]),
         Some(Type::Float(FloatKind::F32)) => {
             let f64t = ctx.intern_type(Type::Float(FloatKind::F64));
             let wide = emit.op("arith.extf", &[mlir], &[f64t], vec![])[0];
-            (ArgKind::F32, emit.op("arith.bitcast", &[wide], &[i64t], vec![])[0])
+            (ArgKind::F32, vec![emit.op("arith.bitcast", &[wide], &[i64t], vec![])[0]])
         }
         other => return Err(format!("a value of {other:?} cannot be in a message for native code")),
     })

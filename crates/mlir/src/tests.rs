@@ -3300,7 +3300,8 @@ fn a_panic_in_native_code_ends_the_call_with_the_same_report_the_vm_gives() {
            cf.assert %ok, f\"index {{%i}} is out of bounds for size {{%n:u}} ({{index:src}})\" label array f\"has {{%n}} elements\" label index f\"this index is {{%i:x}}\" ~w\n\
            func.return %i : index\n\
          }}\n\
-         func.func @never(%x: f64, %b: i1, %s: i8) {{\n cf.panic f\"x={{%x}} b={{%b}} s={{%s}} u={{%s:u}}\"\n}}"
+         func.func @never(%x: f64, %b: i1, %s: i8) {{\n cf.panic f\"x={{%x}} b={{%b}} s={{%s}} u={{%s:u}} bin={{%s:b}} oct={{%s:o}} exp={{%x:e}}\"\n}}\n\
+         func.func @wide(%w: i100, %u: i70) {{\n cf.panic f\"w={{%w}} hex={{%w:x}} u={{%u:u}}\"\n}}"
     );
     let source = source.as_str();
     let runtime = Arc::new(Runtime::new());
@@ -3326,7 +3327,13 @@ fn a_panic_in_native_code_ends_the_call_with_the_same_report_the_vm_gives() {
     assert!(native.render().contains("@check"), "{}", native.render());
     // other kinds of values
     let error = vm.call_traced("never", &[Value::Float(1.5), Value::Int(1), Value::Int(0xff)]).unwrap_err();
-    assert_eq!(error.message, "x=1.5 b=true s=-1 u=255");
+    assert_eq!(error.message, "x=1.5 b=true s=-1 u=255 bin=0b11111111 oct=0o377 exp=1.5e0");
+    // integers of more than 64 bits go as two words
+    assert!(crate::tier::is_native(vm.runtime(), vm.function_id("wide").unwrap()), "wide runs natively: {:?}", tiering.outcome(vm.function_id("wide").unwrap()));
+    let wide = Value::Wide(Arc::new(rug::Integer::from(1u128 << 90) + 5u32));
+    let error = vm.call_traced("wide", &[wide.clone(), Value::Wide(Arc::new(rug::Integer::from(1u128 << 69)))]).unwrap_err();
+    let expected = format!("w={} hex={:#x} u={}", (1u128 << 90) + 5, (1u128 << 90) + 5, 1u128 << 69);
+    assert_eq!(error.message, expected);
 }
 
 #[test]
@@ -3354,4 +3361,37 @@ fn a_refused_access_marks_the_parts_of_the_source_its_capture_table_names() {
     assert_eq!(report.labels.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["has 4 elements", "this index is 9"]);
     let text = error.render();
     assert!(text.contains("index 9 is out of bounds") && text.contains("board[row + 1] = piece") && text.contains("this index is 9"), "{text}");
+}
+
+#[test]
+fn a_panic_deep_in_native_code_shows_the_native_functions_it_was_called_from() {
+    use crate::tier::{Policy, Tiering};
+    use dark_lang_common::runtime::Runtime;
+    use dark_lang_dil::vm::{Value, Vm};
+    let source = "func.func @c(%x: i64) {\n cf.panic f\"bad {%x}\"\n}\n\
+        func.func @b(%x: i64) {\n func.call @c(%x) : (i64) -> ()\n func.return\n}\n\
+        func.func @a(%x: i64) {\n %one = arith.constant 1 : i64\n %y = arith.addi %x, %one : i64\n func.call @b(%y) : (i64) -> ()\n func.return\n}\n\
+        func.func @down(%n: i64) {\n %zero = arith.constant 0 : i64\n %done = arith.cmpi eq, %n, %zero : i64\n cf.cond_br %done, ^stop, ^go\n^stop:\n cf.panic f\"bottom {%n}\"\n^go:\n %one = arith.constant 1 : i64\n %m = arith.subi %n, %one : i64\n func.call @down(%m) : (i64) -> ()\n func.return\n}";
+    let runtime = Arc::new(Runtime::new());
+    let vm = Vm::with_runtime(runtime.clone());
+    vm.add_source(source).unwrap();
+    let tiering = Arc::new(Tiering::start(runtime, source, Policy { threshold: 1, level: 0, check: false }).unwrap());
+    for (_, id) in tiering.functions().to_vec() {
+        tiering.request(id);
+    }
+    tiering.wait_idle(std::time::Duration::from_secs(60));
+    let hook = tiering.clone();
+    vm.set_call_hook(move |id| hook.called(id));
+    for f in ["a", "down"] {
+        assert!(crate::tier::is_native(vm.runtime(), vm.function_id(f).unwrap()), "{f} runs natively");
+    }
+    let error = vm.call_traced("a", &[Value::Int(1)]).unwrap_err();
+    assert_eq!(error.message, "bad 2");
+    let names: Vec<&str> = error.backtrace.frames.iter().filter(|f| !f.native).map(|f| f.function.as_str()).collect();
+    assert_eq!(names, ["c", "b", "a"], "{}", error.render());
+    // a recursion is the same function again and again, shown once
+    let error = vm.call_traced("down", &[Value::Int(30)]).unwrap_err();
+    assert_eq!(error.message, "bottom 0");
+    assert!(error.backtrace.frames.iter().filter(|f| f.function == "down").count() > 20, "the native recursion is all there");
+    assert!(error.render().contains("more time"), "{}", error.render());
 }

@@ -329,6 +329,10 @@ impl Native {
                 if let Ok(address) = self.orc.lookup(function) {
                     dark_lang_dil::vm::heap::register_native(function, address);
                 }
+                // (the boxed entry is code of its own, after the function: its frames are not the function's)
+                if let Ok(address) = self.orc.lookup(&format!("{function}$boxed")) {
+                    dark_lang_dil::vm::heap::register_native(&format!("{function}$boxed"), address);
+                }
             }
             self.done.extend(closure);
         }

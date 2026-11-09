@@ -25,6 +25,12 @@ pub enum Spec {
     Unsigned,
     /// An integer or pointer in hex, with `0x`.
     Hex,
+    /// An integer in binary, with `0b`.
+    Binary,
+    /// An integer in octal, with `0o`.
+    Octal,
+    /// A float in scientific notation (`1.5e0`).
+    Exp,
     /// A string, given as a pointer and a length (two operands).
     Str,
 }
@@ -35,6 +41,9 @@ impl Spec {
             Spec::Default => "",
             Spec::Unsigned => "u",
             Spec::Hex => "x",
+            Spec::Binary => "b",
+            Spec::Octal => "o",
+            Spec::Exp => "e",
             Spec::Str => "str",
         }
     }
@@ -62,7 +71,7 @@ pub enum TemplateError {
     Unclosed,
     /// A `}` that closes nothing (a brace in the text is written `}}`).
     Stray,
-    /// A spec that is not one of `u`, `x`, `str`, `src`.
+    /// A spec that is not one of `u`, `x`, `b`, `o`, `e`, `str`, `src`.
     UnknownSpec(String),
     /// A name with a spec other than `src`, or `src` with no name.
     BadPlaceholder(String),
@@ -73,8 +82,8 @@ impl std::fmt::Display for TemplateError {
         match self {
             TemplateError::Unclosed => write!(f, "a `{{` is never closed (write `{{{{` for a brace)"),
             TemplateError::Stray => write!(f, "a `}}` closes nothing (write `}}}}` for a brace)"),
-            TemplateError::UnknownSpec(spec) => write!(f, "`{spec}` is not a format spec (the specs are `u`, `x`, `str` and `src`)"),
-            TemplateError::BadPlaceholder(text) => write!(f, "`{{{text}}}` is not a placeholder (a value is `{{}}`, `{{:u}}`, `{{:x}}` or `{{:str}}`, a part of the source `{{name:src}}`)"),
+            TemplateError::UnknownSpec(spec) => write!(f, "`{spec}` is not a format spec (the specs are `u`, `x`, `b`, `o`, `e`, `str` and `src`)"),
+            TemplateError::BadPlaceholder(text) => write!(f, "`{{{text}}}` is not a placeholder (a value is `{{}}`, `{{:u}}`, `{{:x}}`, `{{:b}}`, `{{:o}}`, `{{:e}}` or `{{:str}}`, a part of the source `{{name:src}}`)"),
         }
     }
 }
@@ -149,6 +158,9 @@ impl Template {
                         (true, None) => Piece::Value(Spec::Default),
                         (true, Some("u")) => Piece::Value(Spec::Unsigned),
                         (true, Some("x")) => Piece::Value(Spec::Hex),
+                        (true, Some("b")) => Piece::Value(Spec::Binary),
+                        (true, Some("o")) => Piece::Value(Spec::Octal),
+                        (true, Some("e")) => Piece::Value(Spec::Exp),
                         (true, Some("str")) => Piece::Value(Spec::Str),
                         (true, Some("src")) => return Err(TemplateError::BadPlaceholder(inner)),
                         (true, Some(other)) => return Err(TemplateError::UnknownSpec(other.to_owned())),
@@ -251,12 +263,18 @@ pub enum Arg {
 impl Arg {
     fn write(&self, spec: Spec, out: &mut String) {
         match (self, spec) {
-            (Arg::Int { value, bits, signed }, Spec::Default | Spec::Unsigned | Spec::Hex) => {
+            (Arg::Int { value, bits, signed }, Spec::Default | Spec::Unsigned | Spec::Hex | Spec::Binary | Spec::Octal) => {
                 let bits = (*bits).clamp(1, 128);
                 let value = if bits == 128 { *value } else { *value & ((1u128 << bits) - 1) };
                 match spec {
                     Spec::Hex => {
                         let _ = write!(out, "{value:#x}");
+                    }
+                    Spec::Binary => {
+                        let _ = write!(out, "{value:#b}");
+                    }
+                    Spec::Octal => {
+                        let _ = write!(out, "{value:#o}");
                     }
                     Spec::Unsigned => {
                         let _ = write!(out, "{value}");
@@ -275,6 +293,9 @@ impl Arg {
             (Arg::Bool(b), Spec::Default) => out.push_str(if *b { "true" } else { "false" }),
             (Arg::Float { value, single }, Spec::Default) => {
                 let _ = if *single { write!(out, "{:?}", *value as f32) } else { write!(out, "{value:?}") };
+            }
+            (Arg::Float { value, single }, Spec::Exp) => {
+                let _ = if *single { write!(out, "{:e}", *value as f32) } else { write!(out, "{value:e}") };
             }
             (Arg::Ptr(address), Spec::Default | Spec::Hex) => {
                 let _ = write!(out, "{address:#x}");
@@ -295,7 +316,7 @@ mod tests {
 
     #[test]
     fn the_text_form_reads_back_as_the_same_template() {
-        for text in ["plain", "index {} of {:u}", "{:x} and {:str}", "at {index:src}!", "{{}} {{ {} }}"] {
+        for text in ["plain", "index {} of {:u}", "{:x} and {:str}", "{:b} {:o} {:e}", "at {index:src}!", "{{}} {{ {} }}"] {
             let template = Template::parse(text).unwrap();
             assert_eq!(template.to_text(), text);
             assert_eq!(Template::parse(&template.to_text()).unwrap(), template);
@@ -335,6 +356,11 @@ mod tests {
         assert_eq!(render(int(u128::MAX, 128, None), "{}"), "-1");
         assert_eq!(render(int(u64::MAX as u128, 64, Some(true)), "{}"), "-1");
         assert_eq!(render(int(0x1ff, 8, None), "{:x}"), "0xff");
+        assert_eq!(render(int(5, 8, None), "{:b}"), "0b101");
+        assert_eq!(render(int(8, 32, None), "{:o}"), "0o10");
+        // more than 64 bits
+        assert_eq!(render(int((1u128 << 100) + 7, 128, None), "{}"), ((1u128 << 100) + 7).to_string());
+        assert_eq!(render(int(u128::MAX >> 28, 100, Some(true)), "{}"), "-1");
     }
 
     #[test]
@@ -343,6 +369,7 @@ mod tests {
         assert_eq!(render(&[Arg::Bool(true), Arg::Bool(false)], "{} {}"), "true false");
         assert_eq!(render(&[Arg::Float { value: 1.0, single: false }], "{}"), "1.0");
         assert_eq!(render(&[Arg::Float { value: 0.1, single: true }], "{}"), "0.1");
+        assert_eq!(render(&[Arg::Float { value: 1500.0, single: false }], "{:e}"), "1.5e3");
         assert_eq!(render(&[Arg::Ptr(0)], "{}"), "0x0");
         assert_eq!(render(&[Arg::Ptr(255)], "{:x}"), "0xff");
         assert_eq!(render(&[Arg::Str("hi".into())], "<{:str}>"), "<hi>");

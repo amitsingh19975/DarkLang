@@ -749,7 +749,7 @@ pub mod diganostic_error {
         };
         BadFormatString("E194", why: &str) {
             msg: ["format string: " val(why)]
-            , help: ["a value is " code("{%x}") " (or " code("{%x:u}") ", " code("{%x:x}") "), a string " code("{(%ptr, %len):str}") ", a part of the source " code("{name:src}") "\na brace in the text is written twice"]
+            , help: ["a value is " code("{%x}") " (or " code("{%x:u}") ", " code("{%x:x}") ", " code("{%x:b}") ", " code("{%x:o}") ", " code("{%x:e}") "), a string " code("{(%ptr, %len):str}") ", a part of the source " code("{name:src}") "\na brace in the text is written twice"]
         };
         DuplicateCapture("E193", name: &str, table: &str) {
             msg: ["capture " ident(name) " is named twice in " ident(table)]

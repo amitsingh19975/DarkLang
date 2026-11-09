@@ -172,6 +172,9 @@ fn template(w: &mut Writer<'_>, module: &Module, op: &Op, text: &str, taken: &mu
                     Spec::Default => {}
                     Spec::Unsigned => w.write_str(":u")?,
                     Spec::Hex => w.write_str(":x")?,
+                    Spec::Binary => w.write_str(":b")?,
+                    Spec::Octal => w.write_str(":o")?,
+                    Spec::Exp => w.write_str(":e")?,
                     Spec::Str => w.write_str(":str")?,
                 }
                 w.write_str("}")?;

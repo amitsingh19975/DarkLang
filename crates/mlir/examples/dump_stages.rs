@@ -12,6 +12,11 @@ fn main() -> Result<(), String> {
     let source = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
     let stages = dark_lang_mlir::inspect::stages_checked(&source, 2, check)?;
     let found = stages.iter().find(|s| s.name == stage).ok_or_else(|| format!("no stage `{stage}`: {}", stages.iter().map(|s| s.name).collect::<Vec<_>>().join(", ")))?;
+    // `-` as the function: the whole stage
+    if function == "-" {
+        println!("{}", found.text);
+        return Ok(());
+    }
     // the text of `define … @function(` up to its closing brace
     let marker = format!("@{function}(");
     let mut on = false;
