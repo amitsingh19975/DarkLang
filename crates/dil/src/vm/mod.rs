@@ -517,48 +517,6 @@ pub(crate) enum HeapFn {
     Bounds,
 }
 
-struct HeapData {
-    heap: Arc<heap::Heap>,
-    which: HeapFn,
-}
-
-/// The entry of a heap function (`install_heap`): C calls it, from any thread, with C arguments.
-unsafe extern "C" fn heap_entry(_cif: &libffi::low::ffi_cif, result: &mut u64, args: *const *const std::ffi::c_void, data: &HeapData) {
-    // SAFETY: libffi gives a pointer to each argument, a word or a pointer as the cif says
-    let arg = |i: usize| unsafe { *(*args.add(i) as *const usize) };
-    let heap = &data.heap;
-    *result = match data.which {
-        // SAFETY: the program's pointers and length, as `memcpy` says (not the heap's business)
-        HeapFn::Memcpy => {
-            // native code copied into a block: the bytes are written (the interpreter's own calls are marked where it makes them)
-            if heap.checking() {
-                heap.mark_init(arg(0), arg(2));
-            }
-            unsafe { libc::memcpy(arg(0) as *mut std::ffi::c_void, arg(1) as *const std::ffi::c_void, arg(2)) as u64 }
-        }
-        HeapFn::Malloc => heap.malloc(arg(0)) as u64,
-        HeapFn::Calloc => heap.calloc(arg(0), arg(1)) as u64,
-        HeapFn::AlignedAlloc => heap.aligned_alloc(arg(0), arg(1)) as u64,
-        HeapFn::Realloc => heap.realloc(arg(0) as *mut std::ffi::c_void, arg(1)) as u64,
-        // SAFETY: the program's pointer for the result, as `posix_memalign` says
-        HeapFn::PosixMemalign => (unsafe { heap.posix_memalign(arg(0) as *mut *mut std::ffi::c_void, arg(1), arg(2)) }) as i64 as u64,
-        HeapFn::Free => {
-            heap.free(arg(0) as *mut std::ffi::c_void);
-            return;
-        }
-        HeapFn::Check => {
-            heap.check_or_trap(arg(0), arg(1), arg(2) != 0, arg(3) as i64);
-            return;
-        }
-        HeapFn::Index => heap.trap_index(arg(0) as i64, arg(1) as i64, arg(2) as i64, arg(3) as i64),
-        HeapFn::Escape => {
-            heap.escape_containing(arg(0));
-            return;
-        }
-        HeapFn::Bounds => heap.trap_bounds(arg(0), arg(1), arg(2), arg(3) != 0, arg(4) as i64),
-    };
-}
-
 struct StubData {
     vm: std::sync::Weak<Inner>,
     name: String,
@@ -812,7 +770,6 @@ impl Vm {
     /// own, that know every block. They are external functions to the interpreter and symbols of the runtime for native code.
     fn install_heap(&self) -> Result<(), String> {
         use ffi::Kind;
-        use libffi::middle::{Cif, Closure, Type};
         let word = Kind::Int { bits: 64, signed: false };
         let table: [(&str, HeapFn, Vec<Kind>, Kind); 11] = [
             ("__internal_dark_bounds", HeapFn::Bounds, vec![Kind::Ptr, Kind::Ptr, word, word, word], Kind::Void),
@@ -827,17 +784,23 @@ impl Vm {
             ("aligned_alloc", HeapFn::AlignedAlloc, vec![word, word], Kind::Ptr),
             ("posix_memalign", HeapFn::PosixMemalign, vec![Kind::Ptr, word, word], Kind::Int { bits: 32, signed: true }),
         ];
+        heap::set_fallback(self.inner.heap.clone());
         for (name, which, params, ret) in table {
             let sig = Signature { params: params.clone(), ret, variadic: false, abi: None };
-            let data: &'static HeapData = Box::leak(Box::new(HeapData { heap: self.inner.heap.clone(), which }));
-            let cif = Cif::new(params.iter().map(|k| k.ffi()).collect::<Vec<_>>(), match ret {
-                Kind::Void => Type::void(),
-                other => other.ffi(),
-            });
-            let closure = Closure::try_new(cif, heap_entry, data).map_err(|e| format!("{name}: {e:?}"))?;
-            // SAFETY: the code pointer of a closure is a function with the prototype the cif describes
-            let address = unsafe { *closure.instantiate_code_ptr::<usize>() };
-            self.inner.stubs.lock().expect("not poisoned").push(Stub { _closure: closure });
+            // the checks of native code are C functions of their own (they are called at every access); the rest go through a libffi closure
+            let address = match which {
+                HeapFn::Check => heap::native_check as *const () as usize,
+                HeapFn::Index => heap::native_index as *const () as usize,
+                HeapFn::Escape => heap::native_escape as *const () as usize,
+                HeapFn::Bounds => heap::native_bounds as *const () as usize,
+                HeapFn::Malloc => heap::native_malloc as *const () as usize,
+                HeapFn::Calloc => heap::native_calloc as *const () as usize,
+                HeapFn::AlignedAlloc => heap::native_aligned_alloc as *const () as usize,
+                HeapFn::Realloc => heap::native_realloc as *const () as usize,
+                HeapFn::Free => heap::native_free as *const () as usize,
+                HeapFn::PosixMemalign => heap::native_posix_memalign as *const () as usize,
+                HeapFn::Memcpy => heap::native_memcpy as *const () as usize,
+            };
             let id = self.inner.runtime.declare_function(name)?;
             let stub = self.make_stub(name, &sig)?;
             self.inner.functions.insert(name.to_owned(), Arc::new(Callable::Extern { address, sig, cc: Cc::C, stub, direct: Some(which) }));
@@ -1270,7 +1233,10 @@ impl Vm {
         match &*callable {
             Callable::Host(f) => f(args),
             // SAFETY: the declaration's author wrote this signature for this symbol
-            Callable::Extern { address, sig, .. } => unsafe { ffi::call(*address, sig, args) }.map_err(|e| format!("{name}: {e}")),
+            Callable::Extern { address, sig, .. } => {
+                let _current = heap::enter_native(&self.inner.heap);
+                unsafe { ffi::call(*address, sig, args) }.map_err(|e| format!("{name}: {e}"))
+            }
             Callable::Ir { unit, op, id, sig, stub, code, .. } => {
                 let entry = self.entry_of(*id);
                 // the cell holds the VM's own entry (or nothing) while the function is interpreted, and a boxed entry of native code after
@@ -1298,6 +1264,8 @@ impl Vm {
         let mut acts: Vec<Activation> = Vec::new();
         // with memory checking on, the loads and stores of this run are checked against the heap
         let _checked = self.inner.heap.checking().then(|| heap::enter_check(self.inner.heap.tracker()));
+        // (the heap functions and checks that C code and native code call find this VM's heap through the thread)
+        let _current = heap::enter_native(&self.inner.heap);
         let debugger = self.inner.debugger.read().expect("not poisoned").clone();
         // a debugger steps IR: nothing moves into native code under one
         let osr = self.inner.osr.read().expect("not poisoned").clone().filter(|_| debugger.is_none());
@@ -1483,6 +1451,8 @@ impl Vm {
             // SAFETY: the entry is a boxed function of this signature
             return unsafe { boxed::call(entry, sig, args) }.map_err(|e| format!("{name}: {e}"));
         };
+        // (the checks native code calls find the heap through this thread)
+        let _current = heap::enter_native(&self.inner.heap);
         let mut result = None;
         let finished = guard.run(&mut || {
             // SAFETY: the entry is a boxed function of this signature

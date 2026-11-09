@@ -560,3 +560,105 @@ impl Drop for OwnedBlock {
         unsafe { mi::mi_free(self.ptr as *mut c_void) };
     }
 }
+
+
+// MARK: The checks of native code, as plain C functions
+
+thread_local! {
+    /// The heap of the VM whose native code this thread is running (set around each native call).
+    static CURRENT: std::cell::Cell<*const Heap> = const { std::cell::Cell::new(std::ptr::null()) };
+}
+
+/// The heap a thread that native code made asks, when it has none of its own: the one installed last.
+static FALLBACK: parking_lot::RwLock<Option<Arc<Heap>>> = parking_lot::RwLock::new(None);
+
+/// Keeps a heap as this thread's for as long as it lives (the checks that native code calls find it there).
+pub struct Current(*const Heap);
+
+impl Drop for Current {
+    fn drop(&mut self) {
+        CURRENT.with(|c| c.set(self.0));
+    }
+}
+
+/// Makes `heap` the one this thread's native code is checked against, until the result is dropped.
+pub fn enter_native(heap: &Heap) -> Current {
+    Current(CURRENT.with(|c| c.replace(heap)))
+}
+
+/// Makes `heap` the one threads native code made are checked against.
+pub fn set_fallback(heap: Arc<Heap>) {
+    *FALLBACK.write() = Some(heap);
+}
+
+fn with_heap<R: Default>(f: impl FnOnce(&Heap) -> R) -> R {
+    let current = CURRENT.with(std::cell::Cell::get);
+    if !current.is_null() {
+        // SAFETY: set by `enter_native` around a call the heap's VM is making, so it is alive
+        f(unsafe { &*current })
+    } else if let Some(heap) = FALLBACK.read().clone() {
+        f(&heap)
+    } else {
+        R::default()
+    }
+}
+
+/// `__internal_dark_check(address, bytes, write, site)`: as a C function of its own (a call through libffi's closure costs more than the check).
+pub unsafe extern "C" fn native_check(address: usize, bytes: usize, write: usize, site: usize) {
+    with_heap(|h| h.check_or_trap(address, bytes, write != 0, site as i64));
+}
+
+/// `__internal_dark_index(index, size, dim, site)`.
+pub unsafe extern "C" fn native_index(index: usize, size: usize, dim: usize, site: usize) {
+    trap(&format!("index {} is out of bounds for dimension {} of size {}", index as i64, dim as i64, size as i64), site as i64)
+}
+
+/// `__internal_dark_escape(address)`.
+pub unsafe extern "C" fn native_escape(address: usize) {
+    with_heap(|h| h.escape_containing(address));
+}
+
+/// `__internal_dark_bounds(block, address, bytes, write, site)`.
+pub unsafe extern "C" fn native_bounds(block: usize, address: usize, bytes: usize, write: usize, site: usize) {
+    with_heap::<()>(|h| {
+        h.trap_bounds(block, address, bytes, write != 0, site as i64);
+    });
+    trap("an access outside a block", site as i64)
+}
+
+/// `malloc` and the rest of the heap's functions, for native code, as C functions of their own.
+pub unsafe extern "C" fn native_malloc(size: usize) -> usize {
+    with_heap(|h| h.malloc(size) as usize)
+}
+
+pub unsafe extern "C" fn native_calloc(count: usize, size: usize) -> usize {
+    with_heap(|h| h.calloc(count, size) as usize)
+}
+
+pub unsafe extern "C" fn native_aligned_alloc(align: usize, size: usize) -> usize {
+    with_heap(|h| h.aligned_alloc(align, size) as usize)
+}
+
+pub unsafe extern "C" fn native_realloc(old: usize, size: usize) -> usize {
+    with_heap(|h| h.realloc(old as *mut c_void, size) as usize)
+}
+
+pub unsafe extern "C" fn native_free(address: usize) {
+    with_heap(|h| h.free(address as *mut c_void));
+}
+
+pub unsafe extern "C" fn native_posix_memalign(out: usize, align: usize, size: usize) -> i32 {
+    // SAFETY: the program's pointer for the result, as `posix_memalign` says
+    with_heap(|h| unsafe { h.posix_memalign(out as *mut *mut c_void, align, size) } as i32)
+}
+
+pub unsafe extern "C" fn native_memcpy(to: usize, from: usize, len: usize) -> usize {
+    with_heap(|h| {
+        // native code copied into a block: the bytes are written
+        if h.checking() {
+            h.mark_init(to, len);
+        }
+    });
+    // SAFETY: the program's pointers and length, as `memcpy` says
+    unsafe { libc::memcpy(to as *mut c_void, from as *const c_void, len) as usize }
+}
