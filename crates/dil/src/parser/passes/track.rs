@@ -45,6 +45,10 @@ pub fn track_allocations() -> PatternPass {
     let mut set = PatternSet::new();
     set.on_any().named("track-allocation").run(move |rw, op| {
         let name = callee(rw, op)?;
+        // a block `prove-lifetimes` settled needs no record
+        if rw.m().attr(op, super::lifetimes::UNTRACKED).is_some() {
+            return None;
+        }
         let operands: Vec<_> = rw.module().op(op).operands.iter().map(|o| o.value).collect();
         let (prev, next) = (rw.module().op(op).prev, rw.module().op(op).next);
         let mut changed = false;

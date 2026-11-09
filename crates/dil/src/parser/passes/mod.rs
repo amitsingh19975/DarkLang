@@ -62,6 +62,7 @@ mod specialize;
 mod target_eval;
 pub mod trace;
 pub mod track;
+pub mod lifetimes;
 
 pub use const_fold::{ArithFolder, fold_constants};
 pub use erase_generics::EraseGenericsPass;
@@ -216,6 +217,7 @@ pub fn register_standard(registry: &mut PassRegistry) {
         .register("bufferize", BufferizePass::default)
         .register("lower-math", lower_math)
         .register("track-allocations", track::track_allocations)
+        .register("prove-lifetimes", lifetimes::prove_lifetimes)
         .register("strip-ownership", StripOwnershipPass::default)
         .register("verify-ownership", OwnershipVerifyPass::default)
         .register("insert-drops", || OwnershipVerifyPass { drops: true, ..OwnershipVerifyPass::default() })

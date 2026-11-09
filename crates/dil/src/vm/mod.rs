@@ -1680,7 +1680,8 @@ fn lower(ctx: &Arc<Context>, module: &mut Module, track: bool) -> Result<(), Str
     let mut registry = PassRegistry::new();
     register_standard(&mut registry);
     // with `Accounting::Ops` the program says what it allocates and frees: after `memref` became calls of the heap's functions, and before anything looks at them again
-    let text = if track { LOWER.replace("convert-memref-types,", "convert-memref-types, track-allocations,") } else { LOWER.to_owned() };
+    // (`prove-lifetimes` first, while `memref` is still there: what the ownership check settled is not tracked)
+    let text = if track { format!("prove-lifetimes, {}", LOWER.replace("convert-memref-types,", "convert-memref-types, track-allocations,")) } else { LOWER.to_owned() };
     let pipeline = Pipeline::parse(&text, &registry).map_err(|e| format!("{e}"))?;
     let mut manager = PassManager::new();
     manager.set_pipeline(pipeline).keep_going(true);
@@ -2112,6 +2113,76 @@ mod tests {
         // the stack of the allocation points at the call, not at the op the pass made
         let text = report.render();
         assert!(text.contains("@leaks_two") && text.contains("ops.dil:") && text.contains("func.call @malloc"), "{text}");
+    }
+
+    const LIFETIMES: &str = "func.func @settled(%n: index) -> i32 {\n %m = memref.alloc(%n) : memref<?xi32>\n %c0 = arith.constant 0 : index\n %v = arith.constant 7 : i32\n memref.store %v, %m[%c0] : memref<?xi32>\n %r = memref.load %m[%c0] : memref<?xi32>\n memref.dealloc %m : memref<?xi32>\n func.return %r : i32\n}\n\
+        func.func @forgotten(%n: index) -> i32 {\n %m = memref.alloc(%n) : memref<?xi32>\n %c0 = arith.constant 0 : index\n %v = arith.constant 9 : i32\n memref.store %v, %m[%c0] : memref<?xi32>\n %r = memref.load %m[%c0] : memref<?xi32>\n func.return %r : i32\n}\n\
+        func.func @leaked(%n: index) -> i32 {\n %m = memref.alloc(%n) : memref<?xi32>\n %c0 = arith.constant 0 : index\n %v = arith.constant 5 : i32\n memref.store %v, %m[%c0] : memref<?xi32>\n %r = memref.load %m[%c0] : memref<?xi32>\n memref.leak %m : memref<?xi32>\n func.return %r : i32\n}\n\
+        func.func @make(%n: index) -> memref<?xi32> attributes {res_attrs = [{own}]} {\n %m = memref.alloc(%n) : memref<?xi32>\n func.return %m : memref<?xi32>\n}\n\
+        func.func @passed_on(%n: index) -> i32 {\n %m = func.call @make(%n) : (index) -> memref<?xi32>\n %c0 = arith.constant 0 : index\n %r = memref.load %m[%c0] : memref<?xi32>\n memref.dealloc %m : memref<?xi32>\n func.return %r : i32\n}\n\
+        func.func @lent(%n: index) -> i32 {\n %m = memref.alloc(%n) : memref<?xi32>\n %r = func.call @peek(%m) : (memref<?xi32>) -> i32\n memref.dealloc %m : memref<?xi32>\n func.return %r : i32\n}\n\
+        func.func @peek(%a: memref<?xi32> {borrow}) -> i32 {\n %c0 = arith.constant 0 : index\n %v = arith.constant 1 : i32\n func.return %v : i32\n}";
+
+    fn lifetimes_vm() -> Vm {
+        let vm = Vm::new();
+        vm.set_leak_report(false);
+        vm.set_accounting(heap::Accounting::Ops);
+        vm.add_source_named(LIFETIMES, "lifetimes.dil").unwrap();
+        vm
+    }
+
+    #[test]
+    fn what_the_ownership_check_settled_is_not_tracked() {
+        let vm = lifetimes_vm();
+        let n = [Value::Int(8)];
+        // allocated, used, freed in one function (by hand, or by the pass that puts the drop in), or lent to a function of the module: no record at all
+        for f in ["settled", "forgotten", "lent"] {
+            assert!(vm.call(f, &n).is_ok(), "{f}");
+            assert_eq!(vm.leak_report().stats.allocations, 0, "`{f}` was tracked");
+        }
+        assert!(vm.leak_report().is_clean());
+    }
+
+    #[test]
+    fn in_a_closed_module_every_memref_is_settled_by_the_ownership_check() {
+        // no `memref.leak`, no `{unchecked}`, no bridge to `ptr`: a block made in one function, handed on and freed in another is proven too
+        let source = LIFETIMES.replace("memref.leak %m : memref<?xi32>", "memref.dealloc %m : memref<?xi32>");
+        let vm = Vm::new();
+        vm.set_leak_report(false);
+        vm.set_accounting(heap::Accounting::Ops);
+        vm.add_source_named(&source, "closed.dil").unwrap();
+        for f in ["settled", "forgotten", "leaked", "passed_on", "lent"] {
+            assert!(vm.call(f, &[Value::Int(8)]).is_ok(), "{f}");
+        }
+        let report = vm.leak_report();
+        assert_eq!((report.stats.allocations, report.stats.frees), (0, 0), "nothing was tracked");
+        assert!(report.is_clean());
+        // and the heap really did allocate: the same program under full accounting counts every block
+        let full = Vm::new();
+        full.set_leak_report(false);
+        full.add_source_named(&source, "closed.dil").unwrap();
+        for f in ["settled", "forgotten", "leaked", "passed_on", "lent"] {
+            assert!(full.call(f, &[Value::Int(8)]).is_ok(), "{f}");
+        }
+        let stats = full.leak_report().stats;
+        assert_eq!((stats.allocations, stats.frees), (5, 5));
+        assert!(full.leak_report().is_clean());
+    }
+
+    #[test]
+    fn what_the_function_does_not_settle_stays_tracked() {
+        let vm = lifetimes_vm();
+        let n = [Value::Int(8)];
+        // made here, freed by the caller: both ends are tracked, in step, so the pair is clean
+        assert!(vm.call("passed_on", &n).is_ok());
+        let stats = vm.leak_report().stats;
+        assert_eq!((stats.allocations, stats.frees), (1, 1));
+        assert!(vm.leak_report().is_clean(), "{}", vm.leak_report().render());
+        // given up on purpose: the record is what shows it
+        assert!(vm.call("leaked", &n).is_ok());
+        let report = vm.leak_report();
+        assert_eq!(report.leaks.len(), 1, "{}", report.render());
+        assert!(report.render().contains("@leaked"), "{}", report.render());
     }
 
     #[test]
