@@ -136,12 +136,56 @@ fn effects_of(rw: &Rewriter<'_, '_>, call: OpId, name: &str) -> Effects {
     if said.is_empty() { implicit(name) } else { said }
 }
 
-/// Whether `op` is `name` and reads `value` first.
-fn is_op_on(rw: &Rewriter<'_, '_>, op: OpId, name: &str, value: ValueId) -> bool {
-    op.is_valid() && rw.m().name(op) == name && rw.module().op(op).operands.first().is_some_and(|o| o.value == value)
+/// What a value is, for the two stages of the pass.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Ptr,
+    Memref,
+    Other,
 }
 
+fn kind_of(rw: &Rewriter<'_, '_>, value: ValueId) -> Kind {
+    let ty = rw.module().value(value).ty;
+    match rw.ctx().get_type(ty.base()) {
+        Some(Type::Ptr) => Kind::Ptr,
+        Some(Type::Memref { .. }) => Kind::Memref,
+        _ => Kind::Other,
+    }
+}
+
+/// The address of the first element of a buffer (what the allocator gave out, for a buffer that is whole).
+fn address_of(rw: &mut Rewriter<'_, '_>, anchor: OpId, memref: ValueId, after: bool) -> (ValueId, OpId) {
+    let ptr = rw.ctx().intern_type(Type::Ptr);
+    let spec = OpSpec::new("ptr.from_memref").operand(memref).result(ptr);
+    let made = if after { rw.create_after(anchor, spec) } else { rw.create_before(anchor, spec) };
+    (rw.results(made)[0], made)
+}
+
+/// Whether the runtime has been told of the block `value` (directly, or through the address of a buffer).
+fn is_tracked(rw: &Rewriter<'_, '_>, value: ValueId) -> bool {
+    rw.user_ops(value).into_iter().any(|u| {
+        rw.m().name(u) == TRACK
+            || (rw.m().name(u) == "ptr.from_memref" && rw.results(u).first().is_some_and(|&a| rw.user_ops(a).into_iter().any(|t| rw.m().name(t) == TRACK)))
+    })
+}
+
+/// Whether `value` is the answer of a `dbg.mem.untrack`.
+fn is_untracked(rw: &Rewriter<'_, '_>, value: ValueId) -> bool {
+    matches!(rw.module().value(value).def, crate::parser::ir::value::ValueDef::OpResult { op } if rw.m().name(op) == UNTRACK)
+}
+
+/// `track-allocations` for the pointers: the pass runs when `memref` has become pointers and descriptors.
 pub fn track_allocations() -> PatternPass {
+    pass("track-allocations", Kind::Ptr)
+}
+
+/// `track-memrefs`: the same for a function whose declaration says a `memref` is made or freed. It runs while `memref` is still there: the address of
+/// the buffer is `ptr.from_memref` of it, which is the block's own address for a buffer that is whole (a view is not a block).
+pub fn track_memrefs() -> PatternPass {
+    pass("track-memrefs", Kind::Memref)
+}
+
+fn pass(name: &'static str, stage: Kind) -> PatternPass {
     let mut set = PatternSet::new();
     set.on_any().named("track-allocation").run(move |rw, op| {
         let name = callee(rw, op)?;
@@ -152,18 +196,36 @@ pub fn track_allocations() -> PatternPass {
         let operands: Vec<ValueId> = rw.module().op(op).operands.iter().map(|o| o.value).collect();
         let (prev, next) = (rw.module().op(op).prev, rw.module().op(op).next);
         let mut changed = false;
-        // the blocks that go before the call
+        // the blocks that go before the call: freed on the answer of the runtime, which is null when freeing makes no sense
         for &i in &effects.untrack {
-            let &pointer = operands.get(i)?;
-            if !is_op_on(rw, prev, UNTRACK, pointer) {
-                rw.create_before(op, OpSpec::new(UNTRACK).operand(pointer));
-                changed = true;
+            let &given = operands.get(i)?;
+            let kind = kind_of(rw, given);
+            if kind != stage || is_untracked(rw, given) {
+                continue;
             }
+            match kind {
+                Kind::Ptr => {
+                    let ptr = rw.ctx().intern_type(Type::Ptr);
+                    let answer = rw.create_before(op, OpSpec::new(UNTRACK).operand(given).result(ptr));
+                    let answer = rw.results(answer)[0];
+                    rw.modify(op, |m| m.set_operand(i, answer));
+                }
+                // a buffer cannot be swapped for null: the free that makes no sense is recorded, and still done
+                _ => {
+                    if prev.is_valid() && rw.m().name(prev) == UNTRACK {
+                        continue;
+                    }
+                    let (address, _) = address_of(rw, op, given, false);
+                    let ptr = rw.ctx().intern_type(Type::Ptr);
+                    rw.create_before(op, OpSpec::new(UNTRACK).operand(address).result(ptr));
+                }
+            }
+            changed = true;
         }
         // the block that comes out of it
         if let Some(size) = &effects.track {
             let &result = rw.results(op).first()?;
-            if next.is_valid() && !is_op_on(rw, next, TRACK, result) {
+            if kind_of(rw, result) == stage && next.is_valid() && !is_tracked(rw, result) {
                 // right after the call (after the product of two counts, which is made there)
                 let mut after = op;
                 let size = match size.as_deref() {
@@ -183,11 +245,96 @@ pub fn track_allocations() -> PatternPass {
                         rw.constant(op, attr, index)
                     }
                 };
-                rw.create_after(after, OpSpec::new(TRACK).operands(&[result, size]));
+                let pointer = if stage == Kind::Memref {
+                    let (address, made) = address_of(rw, after, result, true);
+                    after = made;
+                    address
+                } else {
+                    result
+                };
+                rw.create_after(after, OpSpec::new(TRACK).operands(&[pointer, size]));
                 changed = true;
             }
         }
         changed.then_some(())
     });
-    PatternPass::new("track-allocations", set).with_config(GreedyConfig { reseed: false, erase_trivially_dead: false, ..GreedyConfig::default() })
+    PatternPass::new(name, set).with_config(GreedyConfig { reseed: false, erase_trivially_dead: false, ..GreedyConfig::default() })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use dark_lang_diagnostics::consumer::{Consumer, StringConsumer};
+
+    use crate::parser::{
+        ir::dumper::Writer,
+        pass::{PassManager, PassRegistry, Pipeline},
+        passes::register_standard,
+    };
+
+    /// The program after the two stages of the pass.
+    fn tracked(src: &str) -> String {
+        let mut c = crate::testing::convert::run(src);
+        assert!(!c.has_error, "{}", c.diagnostics);
+        let capture = StringConsumer::new();
+        let consumer: Arc<dyn Consumer> = capture.clone();
+        let codes = dark_lang_diagnostics::code_registry();
+        let mut registry = PassRegistry::new();
+        register_standard(&mut registry);
+        let pipeline = Pipeline::parse("track-memrefs, track-allocations", &registry).expect("known passes");
+        let mut manager = PassManager::new();
+        manager.set_pipeline(pipeline).keep_going(true);
+        assert!(manager.run(&c.ctx, &mut c.module, &consumer, &codes).is_ok(), "{}", capture.take());
+        let mut out = String::new();
+        Writer::new(&mut out).write_module(&c.ctx, &c.module).expect("writing to a string");
+        out
+    }
+
+    const DECLARATIONS: &str = "func.func private @get(index) -> ptr attributes {res_attrs = [{track, size = 0}]}\n\
+        func.func private @put(ptr {untrack})\n\
+        func.func private @get_buffer(index) -> memref<?xi32> attributes {res_attrs = [{own, track}]}\n\
+        func.func private @put_buffer(memref<?xi32> {own, untrack})\n";
+
+    #[test]
+    fn a_freed_pointer_is_swapped_for_the_answer_of_the_runtime() {
+        let text = tracked(&format!("{DECLARATIONS}func.func @f(%p: ptr) {{\n func.call @put(%p) : (ptr) -> ()\n func.return\n}}"));
+        // the call frees what `untrack` answers, which is null when freeing makes no sense
+        let untrack = text.find("dbg.mem.untrack %p").unwrap_or_else(|| panic!("{text}"));
+        let call = text.find("func.call @put(%").unwrap_or_else(|| panic!("{text}"));
+        assert!(untrack < call && !text.contains("func.call @put(%p)"), "{text}");
+    }
+
+    #[test]
+    fn a_buffer_is_told_by_the_address_of_its_first_element() {
+        let text = tracked(&format!(
+            "{DECLARATIONS}func.func @f(%n: index) {{\n %b = func.call @get_buffer(%n) : (index) -> memref<?xi32>\n func.call @put_buffer(%b) : (memref<?xi32>) -> ()\n func.return\n}}"
+        ));
+        // `ptr.from_memref` of the result, then `track`; `ptr.from_memref` of the argument, then `untrack`
+        let lines: Vec<&str> = text.lines().map(str::trim).collect();
+        let at = |needle: &str| lines.iter().position(|l| l.contains(needle)).unwrap_or_else(|| panic!("`{needle}` in\n{text}"));
+        let call = at("func.call @get_buffer");
+        assert!(lines[call + 1].contains("ptr.from_memref %") && lines[call + 2].contains("dbg.mem.track"), "{text}");
+        let put = at("func.call @put_buffer");
+        assert!(lines[put - 1].contains("dbg.mem.untrack") && lines[put - 2].contains("ptr.from_memref"), "{text}");
+    }
+
+    #[test]
+    fn running_the_pass_twice_changes_nothing() {
+        let once = tracked(&format!("{DECLARATIONS}func.func @f(%n: index, %p: ptr) {{\n %q = func.call @get(%n) : (index) -> ptr\n func.call @put(%q) : (ptr) -> ()\n func.call @put(%p) : (ptr) -> ()\n func.return\n}}"));
+        let mut c = crate::testing::convert::run(&once);
+        assert!(!c.has_error, "{}\n{once}", c.diagnostics);
+        let capture = StringConsumer::new();
+        let consumer: Arc<dyn Consumer> = capture.clone();
+        let codes = dark_lang_diagnostics::code_registry();
+        let mut registry = PassRegistry::new();
+        register_standard(&mut registry);
+        let pipeline = Pipeline::parse("track-memrefs, track-allocations", &registry).expect("known passes");
+        let mut manager = PassManager::new();
+        manager.set_pipeline(pipeline).keep_going(true);
+        assert!(manager.run(&c.ctx, &mut c.module, &consumer, &codes).is_ok());
+        let mut twice = String::new();
+        Writer::new(&mut twice).write_module(&c.ctx, &c.module).expect("writing to a string");
+        assert_eq!(once.matches("dbg.mem.").count(), twice.matches("dbg.mem.").count(), "{once}\n---\n{twice}");
+    }
 }

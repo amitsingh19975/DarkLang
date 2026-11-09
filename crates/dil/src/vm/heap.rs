@@ -52,22 +52,6 @@ pub enum Accounting {
     Ops,
 }
 
-thread_local! {
-    /// The address of a block whose `dbg.mem.untrack` found a free that makes no sense: the `free` that follows is dropped (it would corrupt the allocator).
-    static SKIP: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-/// Whether the free (or realloc) of `p` was found bad by the `dbg.mem.untrack` just before it: it is then dropped.
-fn take_skip(p: *mut c_void) -> bool {
-    SKIP.with(|s| {
-        let skip = s.get() == p as usize;
-        if skip {
-            s.set(0);
-        }
-        skip
-    })
-}
-
 /// mimalloc and a [`Tracker`]: the allocation, and what is kept of it according to the [`Accounting`].
 pub struct Heap {
     tracker: Arc<Tracker>,
@@ -187,20 +171,29 @@ impl Heap {
         }
     }
 
-    /// `dbg.mem.untrack`: the program is about to free `address`. A free that makes no sense is recorded, and the `free` that follows is dropped.
-    pub fn op_untrack(&self, address: usize) {
+    /// `dbg.mem.untrack`: the program is about to free `address`. The address to free: the same, or null when it makes no sense (recorded in the report):
+    /// the free that follows, of the heap or of anything else that frees, then has nothing to free.
+    pub fn op_untrack(&self, address: usize) -> usize {
         if address == 0 {
-            return;
+            return 0;
         }
         match self.tracker.untrack(address) {
-            Ok(_) => {}
+            Ok(_) => address,
             // a C library's block: the free that follows passes it back to libc
-            Err(BadKind::UnknownFree) if libc_owns(address as *mut c_void) => self.tracker.count_foreign(),
+            Err(BadKind::UnknownFree) if libc_owns(address as *mut c_void) => {
+                self.tracker.count_foreign();
+                address
+            }
             Err(kind) => {
                 self.tracker.record_bad(kind, address);
-                SKIP.with(|s| s.set(address));
+                0
             }
         }
+    }
+
+    /// What [`Heap::op_untrack`] will answer, without doing it (the interpreter's slow path needs the answer before it has the stack for the site).
+    pub fn would_untrack(&self, address: usize) -> usize {
+        if address != 0 && (self.is_live(address) || libc_owns(address as *mut c_void)) { address } else { 0 }
     }
 
     /// A block was made: what is kept of it depends on the accounting.
@@ -280,9 +273,6 @@ impl Heap {
                 Err(kind) => self.tracker.record_bad(kind, p as usize),
             },
             level => {
-                if level == Accounting::Ops && take_skip(p) {
-                    return;
-                }
                 if !in_heap(p) {
                     // not ours: a C library's block goes back to it where the system can say so, and anything else is ignored
                     if libc_owns(p) {
@@ -321,9 +311,6 @@ impl Heap {
                 moved
             }
             level => {
-                if level == Accounting::Ops && take_skip(p) {
-                    return std::ptr::null_mut();
-                }
                 if !in_heap(p) {
                     if libc_owns(p) {
                         // SAFETY: the system's allocator confirmed the block is its own and live

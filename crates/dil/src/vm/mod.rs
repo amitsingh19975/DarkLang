@@ -166,8 +166,9 @@ pub enum Flow {
 pub enum DebugOp {
     /// `dbg.mem.track`: a block of `size` bytes lives at `address`.
     Track { address: usize, size: usize },
-    /// `dbg.mem.untrack`: the block at `address` is about to be freed.
-    Untrack { address: usize },
+    /// `dbg.mem.untrack`: the block at `address` is about to be freed. `dst` is the register of the op's result (the address, or null when freeing it
+    /// makes no sense), `usize::MAX` when the op's own code has set it.
+    Untrack { address: usize, dst: usize },
 }
 
 /// The state of one running function: what a dialect reads and writes when it interprets an op.
@@ -548,10 +549,7 @@ unsafe extern "C" fn heap_entry(_cif: &libffi::low::ffi_cif, result: &mut u64, a
             heap.op_track(arg(0), arg(1));
             return;
         }
-        HeapFn::Untrack => {
-            heap.op_untrack(arg(0));
-            return;
-        }
+        HeapFn::Untrack => heap.op_untrack(arg(0)) as u64,
     };
 }
 
@@ -806,7 +804,7 @@ impl Vm {
         let word = Kind::Int { bits: 64, signed: false };
         let table: [(&str, HeapFn, Vec<Kind>, Kind); 9] = [
             ("__dbg_mem_track", HeapFn::Track, vec![Kind::Ptr, word], Kind::Void),
-            ("__dbg_mem_untrack", HeapFn::Untrack, vec![Kind::Ptr], Kind::Void),
+            ("__dbg_mem_untrack", HeapFn::Untrack, vec![Kind::Ptr], Kind::Ptr),
             ("memcpy", HeapFn::Memcpy, vec![Kind::Ptr, Kind::Ptr, word], Kind::Ptr),
             ("malloc", HeapFn::Malloc, vec![word], Kind::Ptr),
             ("free", HeapFn::Free, vec![Kind::Ptr], Kind::Void),
@@ -1336,7 +1334,7 @@ impl Vm {
                                 top.block = block;
                                 top.pc = pc;
                             }
-                            self.debug_op(&mut acts, &regs, op);
+                            self.debug_op(&mut acts, &mut regs, base, op);
                             pc += 1;
                             continue;
                         }
@@ -1395,7 +1393,7 @@ impl Vm {
                 }
                 Ok(Flow::Call { callee, args }) => self.start_call(&mut acts, &mut regs, max, callee, args).map(|_| None),
                 Ok(Flow::Debug(op)) => {
-                    self.debug_op(&mut acts, &regs, op);
+                    self.debug_op(&mut acts, &mut regs, 0, op);
                     acts.last_mut().expect("running").pc += 1;
                     Ok(None)
                 }
@@ -1446,20 +1444,25 @@ impl Vm {
     /// Starts a call of `callee`: an IR function the VM interprets becomes the top activation; anything else (a host function, a library function,
     /// native code) is called and its value is put where the caller expects it.
     /// A `dbg` op: tells the tracker, with the stack of this moment as the site of the block (or of the free that makes no sense).
-    fn debug_op(&self, acts: &mut [Activation], regs: &[Value], op: DebugOp) {
+    fn debug_op(&self, acts: &mut [Activation], regs: &mut [Value], base: usize, op: DebugOp) {
         let heap = &self.inner.heap;
         // (the free of a block the tracker knows needs no site: only the one that makes no sense does)
         let sites = heap.tracking_sites()
             && match op {
                 DebugOp::Track { .. } => true,
-                DebugOp::Untrack { address } => !heap.is_live(address),
+                DebugOp::Untrack { address, .. } => !heap.is_live(address),
             };
         if sites {
             heap::set_site(backtrace::Backtrace::capture(acts, regs));
         }
         match op {
             DebugOp::Track { address, size } => heap.op_track(address, size),
-            DebugOp::Untrack { address } => heap.op_untrack(address),
+            DebugOp::Untrack { address, dst } => {
+                let answer = heap.op_untrack(address);
+                if dst != usize::MAX {
+                    regs[base + dst] = Value::Int(answer as i64);
+                }
+            }
         }
         if sites {
             heap::clear_site();
@@ -1488,10 +1491,7 @@ impl Vm {
                 heap.op_track(arg(0)?, arg(1)?);
                 Value::Int(0)
             }
-            HeapFn::Untrack => {
-                heap.op_untrack(arg(0)?);
-                Value::Int(0)
-            }
+            HeapFn::Untrack => Value::Int(heap.op_untrack(arg(0)?) as i64),
         })
     }
 
@@ -1680,7 +1680,7 @@ fn lower(ctx: &Arc<Context>, module: &mut Module, track: bool) -> Result<(), Str
     let mut registry = PassRegistry::new();
     register_standard(&mut registry);
     // with `Accounting::Ops` the program says what it allocates and frees: after `memref` became calls of the heap's functions, and before anything looks at them again
-    let text = if track { LOWER.replace("convert-memref-types,", "convert-memref-types, track-allocations,") } else { LOWER.to_owned() };
+    let text = if track { format!("track-memrefs, {}", LOWER.replace("convert-memref-types,", "convert-memref-types, track-allocations,")) } else { LOWER.to_owned() };
     let pipeline = Pipeline::parse(&text, &registry).map_err(|e| format!("{e}"))?;
     let mut manager = PassManager::new();
     manager.set_pipeline(pipeline).keep_going(true);
@@ -2166,6 +2166,36 @@ mod tests {
         let stats = vm.leak_report().stats;
         assert_eq!((stats.allocations, stats.frees), (1, 1));
         assert!(vm.leak_report().is_clean());
+    }
+
+    #[test]
+    fn a_bad_free_by_a_declared_function_is_recorded_and_reaches_it_as_null() {
+        let layout = std::alloc::Layout::from_size_align(64, 8).unwrap();
+        let given_back = Arc::new(std::sync::Mutex::new(Vec::<i64>::new()));
+        let vm = Vm::new();
+        vm.set_leak_report(false);
+        vm.set_accounting(heap::Accounting::Ops);
+        vm.add_host_function("pool_get", move |_| Ok(Value::Int(unsafe { std::alloc::alloc(layout) } as i64))).unwrap();
+        let seen = given_back.clone();
+        vm.add_host_function("pool_put", move |a| {
+            let p = a[0].int()?;
+            seen.lock().unwrap().push(p);
+            if p != 0 {
+                unsafe { std::alloc::dealloc(p as *mut u8, layout) };
+            }
+            Ok(Value::Int(0))
+        })
+        .unwrap();
+        let source = "func.func private @pool_get(index) -> ptr attributes {res_attrs = [{track, size = 0}]}\n\
+            func.func private @pool_put(ptr {untrack})\n\
+            func.func @twice() -> i64 {\n %n = arith.constant 64 : index\n %p = func.call @pool_get(%n) : (index) -> ptr\n func.call @pool_put(%p) : (ptr) -> ()\n func.call @pool_put(%p) : (ptr) -> ()\n %r = arith.constant 1 : i64\n func.return %r : i64\n}";
+        vm.add_source_named(source, "twice.dil").unwrap();
+        assert_eq!(vm.call("twice", &[]), Ok(Value::Int(1)));
+        let report = vm.leak_report();
+        assert_eq!(report.bad.len(), 1, "{}", report.render());
+        let seen = given_back.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        assert!(seen[0] != 0 && seen[1] == 0, "the second free got {:?}", *seen);
     }
 
     #[test]

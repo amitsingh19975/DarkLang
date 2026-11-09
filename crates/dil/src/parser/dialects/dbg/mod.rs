@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! dbg.mem.track %p, %n : index       a block of %n bytes now lives at %p
-//! dbg.mem.untrack %p                 the block at %p is about to be freed
+//! %q = dbg.mem.untrack %p            the block at %p is about to be freed; %q is %p, or null when that makes no sense
 //! ```
 //!
 //! The allocator does not keep account of its blocks: the program says so, with these ops, next to its allocations and frees (the
@@ -19,7 +19,7 @@ use crate::parser::{
         dialect::{CstParserResult, IrCstParser},
         parser::Parser,
     },
-    declarative::{Arity, Constraint, Declarative, OpSpec, OperandSpec, TypeRule},
+    declarative::{Arity, Constraint, Declarative, OpSpec, OperandSpec, ResultSpec, TypeRule},
     ir::{
         dialect::{dialect::IrDialect, match_rule::MatchRule},
         flags::OpFlags,
@@ -43,11 +43,12 @@ static TRACK_SPEC: OpSpec = OpSpec {
     type_attrs: &[],
 };
 
-/// `dbg.mem.untrack %p`
+/// `%q = dbg.mem.untrack %p`: `%p` when the runtime knows the block, null when freeing it would make no sense (it was freed already, or is nobody's):
+/// the free is then done on `%q`, and frees nothing.
 static UNTRACK_SPEC: OpSpec = OpSpec {
     name: UNTRACK,
     operands: &[PTR],
-    results: &[],
+    results: &[ResultSpec { name: "out", ty: TypeRule::Ptr, constraint: Constraint::Any }],
     format: "$ptr attr-dict",
     flags: OpFlags::MAY_LOAD.union(OpFlags::MAY_STORE),
     hidden: &[],
@@ -99,7 +100,12 @@ impl IrDialect for DbgDialect {
         let address = |frame: &crate::vm::VmFrame<'_>, i: usize| -> Result<usize, String> { Ok(frame.operand(op, i)?.int()? as u64 as usize) };
         Ok(Some(Flow::Debug(match frame.op_name() {
             TRACK => DebugOp::Track { address: address(frame, 0)?, size: address(frame, 1)? },
-            UNTRACK => DebugOp::Untrack { address: address(frame, 0)? },
+            UNTRACK => {
+                // the answer is given now; the record is made by the interpreter, which has the stack of the site
+                let at = address(frame, 0)?;
+                frame.set(op, 0, crate::vm::Value::Int(frame.vm.heap().would_untrack(at) as i64))?;
+                DebugOp::Untrack { address: at, dst: usize::MAX }
+            }
             _ => return Ok(None),
         })))
     }
@@ -136,7 +142,9 @@ impl IrDialect for DbgDialect {
             _ => return Ok(false),
         };
         emit.helpers.push(name.to_owned());
-        emit.op("func.call", &operands[..1], &[], vec![("callee", MlirAttr::Symbol(name.to_owned()))]);
+        let ptr = crate::parser::ir::mlir::result_type(module, op, 0).ok_or("dbg.mem.untrack has no result")?;
+        let made = emit.op("func.call", &operands[..1], &[ptr], vec![("callee", MlirAttr::Symbol(name.to_owned()))]);
+        emit.replace_with(&made);
         Ok(true)
     }
 

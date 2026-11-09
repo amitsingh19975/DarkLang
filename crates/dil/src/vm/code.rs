@@ -90,7 +90,7 @@ pub enum Fast {
     /// `dbg.mem.track %p, %n`: the interpreter tells the tracker (it needs its call stack for the site).
     Track { ptr: usize, size: usize },
     /// `dbg.mem.untrack %p`.
-    Untrack { ptr: usize },
+    Untrack { ptr: usize, dst: usize },
 }
 
 /// What a fast op did to the flow.
@@ -162,9 +162,9 @@ impl Fast {
                 let (Value::Int(address), Value::Int(size)) = (&regs[*ptr], &regs[*size]) else { return None };
                 Some(Step::Debug(super::DebugOp::Track { address: *address as u64 as usize, size: *size as u64 as usize }))
             }
-            Fast::Untrack { ptr } => {
+            Fast::Untrack { ptr, dst } => {
                 let Value::Int(address) = &regs[*ptr] else { return None };
-                Some(Step::Debug(super::DebugOp::Untrack { address: *address as u64 as usize }))
+                Some(Step::Debug(super::DebugOp::Untrack { address: *address as u64 as usize, dst: *dst }))
             }
             Fast::Load { addr, dst, mem } => {
                 // memory checking looks at every access: the dialect's own load and store do it
@@ -385,7 +385,7 @@ impl FuncCode {
                 let [ptr, size] = &data.operands[..] else { return None };
                 Some(Fast::Track { ptr: slot(ptr.value)?, size: slot(size.value)? })
             }
-            "dbg.mem.untrack" => Some(Fast::Untrack { ptr: slot(data.operands.first()?.value)? }),
+            "dbg.mem.untrack" => Some(Fast::Untrack { ptr: slot(data.operands.first()?.value)?, dst: slot(data.results.first()?.0)? }),
             "ptr.offset" => {
                 let AttrValue::Type(elem, _) = attr_of(ctx, module, op, "elem")? else { return None };
                 let step = super::memory::size_of(module, ctx, *elem).ok()? as i64;

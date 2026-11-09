@@ -216,6 +216,7 @@ pub fn register_standard(registry: &mut PassRegistry) {
         .register("bufferize", BufferizePass::default)
         .register("lower-math", lower_math)
         .register("track-allocations", track::track_allocations)
+        .register("track-memrefs", track::track_memrefs)
         .register("strip-ownership", StripOwnershipPass::default)
         .register("verify-ownership", OwnershipVerifyPass::default)
         .register("insert-drops", || OwnershipVerifyPass { drops: true, ..OwnershipVerifyPass::default() })

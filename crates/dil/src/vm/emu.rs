@@ -108,7 +108,7 @@ pub fn signature(name: &str) -> Option<(Vec<HelperType>, HelperType)> {
         "printWide" => return Some((vec![Ptr, I64], Void)),
         // the `dbg` ops of memory tracking (the VM defines them, as it does the heap)
         "__dbg_mem_track" => return Some((vec![Ptr, I64], Void)),
-        "__dbg_mem_untrack" => return Some((vec![Ptr], Void)),
+        "__dbg_mem_untrack" => return Some((vec![Ptr], Ptr)),
         _ => {}
     }
     let rest = name.strip_prefix("__dark_")?;
