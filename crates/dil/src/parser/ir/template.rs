@@ -255,8 +255,18 @@ pub enum Arg {
     Bool(bool),
     /// An `f32` (`single`) or `f64`.
     Float { value: f64, single: bool },
+    /// An `f16`.
+    Half(f64),
+    /// A `bf16`.
+    BFloat(f64),
+    /// An `f80` or an `f128`, at its own precision.
+    Extended(rug::Float),
     Ptr(u64),
     Str(String),
+    /// The lanes of a vector (the first ones, and how many more there are).
+    List { items: Vec<Arg>, more: usize },
+    /// A `struct`: its fields by name, in the order they are declared.
+    Struct(Vec<(String, Arg)>),
 }
 
 impl Arg {
@@ -290,6 +300,12 @@ impl Arg {
             (Arg::Float { value, single }, Spec::Default) => {
                 let _ = if *single { write!(out, "{:?}", *value as f32) } else { write!(out, "{value:?}") };
             }
+            (Arg::Half(v), Spec::Default) => out.push_str(&shortest(*v, &|x| f16_round(x))),
+            (Arg::BFloat(v), Spec::Default) => out.push_str(&shortest(*v, &|x| bf16_round(x))),
+            (Arg::Extended(f), Spec::Default) => out.push_str(&shortest_extended(f)),
+            (Arg::Half(v) | Arg::BFloat(v), Spec::Exp) => {
+                let _ = write!(out, "{v:e}");
+            }
             (Arg::Float { value, single }, Spec::Exp) => {
                 let _ = if *single { write!(out, "{:e}", *value as f32) } else { write!(out, "{value:e}") };
             }
@@ -297,9 +313,136 @@ impl Arg {
                 let _ = write!(out, "{address:#x}");
             }
             (Arg::Str(text), Spec::Str) => out.push_str(text),
+            // an aggregate is its parts, each written as the spec says
+            (Arg::List { items, more }, spec) if spec != Spec::Str => {
+                out.push('[');
+                for (at, item) in items.iter().enumerate() {
+                    if at != 0 {
+                        out.push_str(", ");
+                    }
+                    item.write(spec, out);
+                }
+                if *more > 0 {
+                    let _ = write!(out, ", … {more} more");
+                }
+                out.push(']');
+            }
+            (Arg::Struct(fields), spec) if spec != Spec::Str => {
+                out.push('{');
+                for (at, (name, item)) in fields.iter().enumerate() {
+                    if at != 0 {
+                        out.push_str(", ");
+                    }
+                    let _ = write!(out, "{name}: ");
+                    item.write(spec, out);
+                }
+                out.push('}');
+            }
             _ => out.push_str("{?}"),
         }
     }
+}
+
+/// `x` as an `f16` would hold it.
+fn f16_round(x: f64) -> f64 {
+    crate::vm::boxed::f16_from_bits(crate::vm::boxed::f16_bits(x))
+}
+
+/// `x` as a `bf16` would hold it (a float with the high 16 bits of an `f32`, rounded to nearest even).
+fn bf16_round(x: f64) -> f64 {
+    let bits = (x as f32).to_bits();
+    if (x as f32).is_nan() {
+        return f64::NAN;
+    }
+    let rounded = bits.wrapping_add(0x7FFF + ((bits >> 16) & 1)) & 0xFFFF_0000;
+    f32::from_bits(rounded) as f64 
+}
+
+/// The shortest decimal text that reads back as `v` in a format that rounds a `f64` with `round`, written as Rust writes a float (`1.0`, `0.1`, `1e21`).
+fn shortest(v: f64, round: &dyn Fn(f64) -> f64) -> String {
+    if v.is_nan() {
+        return "NaN".into();
+    }
+    if v.is_infinite() {
+        return if v < 0.0 { "-inf".into() } else { "inf".into() };
+    }
+    if v == 0.0 {
+        return if v.is_sign_negative() { "-0.0".into() } else { "0.0".into() };
+    }
+    for digits in 1..=17usize {
+        let text = format!("{:.*e}", digits - 1, v);
+        if text.parse::<f64>().is_ok_and(|back| round(back) == v) {
+            return positional(&text);
+        }
+    }
+    format!("{v:?}")
+}
+
+/// `1.5e0`-style text as Rust's `{:?}` writes it: positional for exponents from -5 up to 16, else scientific.
+fn positional(scientific: &str) -> String {
+    let (mantissa, exponent) = scientific.split_once('e').unwrap_or((scientific, "0"));
+    let exponent: i32 = exponent.parse().unwrap_or(0);
+    let negative = mantissa.starts_with('-');
+    let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
+    let sign = if negative { "-" } else { "" };
+    if !(-5..16).contains(&exponent) {
+        let (first, rest) = digits.split_at(1);
+        return if rest.is_empty() { format!("{sign}{first}e{exponent}") } else { format!("{sign}{first}.{rest}e{exponent}") };
+    }
+    if exponent < 0 {
+        return format!("{sign}0.{}{digits}", "0".repeat((-exponent - 1) as usize));
+    }
+    let point = exponent as usize + 1;
+    if digits.len() <= point {
+        format!("{sign}{digits}{}.0", "0".repeat(point - digits.len()))
+    } else {
+        format!("{sign}{}.{}", &digits[..point], &digits[point..])
+    }
+}
+
+/// The shortest text that reads back as `f` at its precision.
+fn shortest_extended(f: &rug::Float) -> String {
+    if f.is_nan() {
+        return "NaN".into();
+    }
+    if f.is_infinite() {
+        return if f.is_sign_negative() { "-inf".into() } else { "inf".into() };
+    }
+    if f.is_zero() {
+        return if f.is_sign_negative() { "-0.0".into() } else { "0.0".into() };
+    }
+    let precision = f.prec();
+    for digits in 1..=40usize {
+        let text = f.to_string_radix(10, Some(digits));
+        // (rug writes `1.5e0` or a plain number for small exponents)
+        if rug::Float::parse(&text).is_ok_and(|p| rug::Float::with_val(precision, p) == *f) {
+            let sci = format!("{:.*e}", digits.saturating_sub(1), f.to_f64());
+            // positional text for the exponents in range, from the digits rug gave
+            return normalize_rug(&text, &sci);
+        }
+    }
+    f.to_string()
+}
+
+/// rug's text for a float as Rust-style positional/scientific text.
+fn normalize_rug(text: &str, _fallback: &str) -> String {
+    let (mantissa, exponent) = match text.split_once('e') {
+        Some((m, e)) => (m, e.parse::<i32>().unwrap_or(0)),
+        None => (text, 0),
+    };
+    let negative = mantissa.starts_with('-');
+    let body = mantissa.trim_start_matches('-');
+    let (whole, fraction) = body.split_once('.').unwrap_or((body, ""));
+    // digits and the position of the point
+    let mut digits: String = format!("{whole}{fraction}");
+    let mut point = whole.len() as i32 + exponent;
+    let leading = digits.chars().take_while(|c| *c == '0').count();
+    digits.drain(..leading);
+    point -= leading as i32;
+    let digits = digits.trim_end_matches('0').to_owned();
+    let digits = if digits.is_empty() { "0".to_owned() } else { digits };
+    let scientific = format!("{}{}e{}", if negative { "-" } else { "" }, if digits.len() > 1 { format!("{}.{}", &digits[..1], &digits[1..]) } else { digits.clone() }, point - 1);
+    positional(&scientific)
 }
 
 #[cfg(test)]
@@ -368,6 +511,41 @@ mod tests {
         assert_eq!(render(&[Arg::Ptr(0)], "{}"), "0x0");
         assert_eq!(render(&[Arg::Ptr(255)], "{:x}"), "0xff");
         assert_eq!(render(&[Arg::Str("hi".into())], "<{:str}>"), "<hi>");
+    }
+
+    #[test]
+    fn half_and_extended_floats_are_written_at_their_own_precision() {
+        let render = |arg: Arg| Template::parse("{}").unwrap().render(&[arg], &none);
+        // 0.1 in an f16 is not 0.1 as an f64, and still reads back as 0.1 in an f16
+        assert_eq!(render(Arg::Half(f16_round(0.1))), "0.1");
+        assert_eq!(render(Arg::Half(1.0)), "1.0");
+        assert_eq!(render(Arg::Half(65504.0)), "65504.0");
+        assert_eq!(render(Arg::BFloat(bf16_round(0.1))), "0.1");
+        assert_eq!(render(Arg::BFloat(bf16_round(3.14159))), "3.14");
+        assert_eq!(render(Arg::Half(f64::NAN)), "NaN");
+        assert_eq!(render(Arg::Extended(rug::Float::with_val(64, 1.5))), "1.5");
+        assert_eq!(render(Arg::Extended(rug::Float::with_val(113, 100))), "100.0");
+        assert_eq!(render(Arg::Extended(rug::Float::with_val(113, 0.125))), "0.125");
+        // 1/3 in quad precision needs 34 digits, and reads back exactly
+        let third = rug::Float::with_val(113, 1) / rug::Float::with_val(113, 3);
+        let text = render(Arg::Extended(third.clone()));
+        assert!(text.starts_with("0.3333333333333333333333333333333333"), "{text}");
+        assert_eq!(rug::Float::with_val(113, rug::Float::parse(&text).unwrap()), third);
+        assert_eq!(render(Arg::Extended(rug::Float::with_val(64, 1_000_000_000_000_000_000_000_000u128))), "1e24");
+    }
+
+    #[test]
+    fn vectors_and_structs_are_written_part_by_part() {
+        let int = |value| Arg::Int { value, bits: 32 };
+        let render = |arg: Arg, spec: &str| Template::parse(spec).unwrap().render(&[arg], &none);
+        let list = Arg::List { items: vec![int(1), int(0xffff_ffff), int(3)], more: 0 };
+        assert_eq!(render(list.clone(), "{}"), "[1, -1, 3]");
+        assert_eq!(render(list, "{:x}"), "[0x1, 0xffffffff, 0x3]");
+        assert_eq!(render(Arg::List { items: vec![int(1), int(2)], more: 40 }, "{}"), "[1, 2, … 40 more]");
+        let point = Arg::Struct(vec![("x".into(), int(3)), ("y".into(), Arg::Float { value: 1.5, single: false }), ("tags".into(), Arg::List { items: vec![Arg::Bool(true)], more: 0 })]);
+        assert_eq!(render(point, "{}"), "{x: 3, y: 1.5, tags: [true]}");
+        // a spec that does not fit a part is written as `{?}` there
+        assert_eq!(render(Arg::Struct(vec![("f".into(), Arg::Float { value: 1.0, single: false })]), "{:x}"), "{f: {?}}");
     }
 
     #[test]

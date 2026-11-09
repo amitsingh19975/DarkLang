@@ -24,7 +24,7 @@ mod convert;
 mod cst_parser;
 mod dump;
 mod extra;
-mod mlir;
+pub(crate) mod mlir;
 
 pub(crate) use extra::add_layout_patterns;
 

@@ -3451,3 +3451,72 @@ fn functions_of_integers_of_every_width_run_natively_and_agree_with_the_vm() {
     }
     assert_eq!(native.call_traced("fail", &[Value::Int(0xff), Value::Int(0xff)]).unwrap_err().message, in_vm);
 }
+
+#[test]
+fn every_float_type_is_written_in_a_message_the_same_in_the_vm_and_natively() {
+    use crate::tier::{Policy, Tiering};
+    use dark_lang_common::runtime::Runtime;
+    use dark_lang_dil::vm::{Value, Vm};
+    let source = "func.func @floats(%h: f16, %b: bf16, %s: f32, %d: f64) {\n cf.panic f\"h={%h} b={%b} s={%s} d={%d} he={%h:e}\"\n}\n\
+        func.func @big(%x: f80, %q: f128) {\n cf.panic f\"x={%x} q={%q}\"\n}";
+    let runtime = Arc::new(Runtime::new());
+    let vm = Vm::with_runtime(runtime.clone());
+    vm.add_source(source).unwrap();
+    let half = Value::Float(0.0999755859375); // 0.1 as an f16 holds it
+    let args = [half.clone(), Value::Float(0.10009765625), Value::Float(0.1f32 as f64), Value::Float(0.1)];
+    let big = [Value::BigFloat(Arc::new(rug::Float::with_val(64, 1.5))), Value::BigFloat(Arc::new(rug::Float::with_val(113, 0.125)))];
+    let in_vm = vm.call_traced("floats", &args).unwrap_err().message;
+    let big_in_vm = vm.call_traced("big", &big).unwrap_err().message;
+    assert_eq!(big_in_vm, "x=1.5 q=0.125");
+    assert!(in_vm.starts_with("h=0.1 b=0.1 s=0.1 d=0.1 he="), "{in_vm}");
+    let tiering = Arc::new(Tiering::start(runtime, source, Policy { threshold: 1, level: 0, check: false }).unwrap());
+    for (_, id) in tiering.functions().to_vec() {
+        tiering.request(id);
+    }
+    tiering.wait_idle(std::time::Duration::from_secs(60));
+    let hook = tiering.clone();
+    vm.set_call_hook(move |id| hook.called(id));
+    for f in ["floats", "big"] {
+        assert!(crate::tier::is_native(vm.runtime(), vm.function_id(f).unwrap()), "{f} runs natively: {:?}", tiering.outcome(vm.function_id(f).unwrap()));
+    }
+    assert_eq!(vm.call_traced("floats", &args).unwrap_err().message, in_vm);
+    assert_eq!(vm.call_traced("big", &big).unwrap_err().message, big_in_vm);
+}
+
+#[test]
+fn structs_and_vectors_are_written_in_a_message_the_same_in_the_vm_and_natively() {
+    use crate::tier::{Policy, Tiering};
+    use dark_lang_common::runtime::Runtime;
+    use dark_lang_dil::vm::{Value, Vm};
+    let source = "func.func @point(%i: i32, %f: f64, %p: ptr) {\n %s = struct.make %i, %f, %p : struct<x: i32, y: f64, where: ptr>\n cf.panic f\"p={%s}\"\n}\n\
+        func.func @lanes(%a: i32, %b: i32) {\n %z = vector.splat %a : vector<4xi32>\n %w = vector.insert %b, %z[1] : i32 into vector<4xi32>\n %v = vector.insert %b, %w[3] : i32 into vector<4xi32>\n cf.panic f\"v={%v} u={%v:u}\"\n}\n\
+        func.func @nested(%a: i32, %f: f32) {\n %inner = struct.make %a, %f : struct<n: i32, w: f32>\n %v = vector.splat %f : vector<2xf32>\n %s = struct.make %inner, %v : struct<in: struct<n: i32, w: f32>, lanes: vector<2xf32>>\n cf.panic f\"s={%s}\"\n}\n\
+        func.func @wide(%f: f32) {\n %v = vector.splat %f : vector<40xf32>\n cf.panic f\"v={%v}\"\n}";
+    let runtime = Arc::new(Runtime::new());
+    let vm = Vm::with_runtime(runtime.clone());
+    vm.add_source(source).unwrap();
+    let calls: [(&str, Vec<Value>); 4] = [
+        ("point", vec![Value::Int(-3), Value::Float(2.5), Value::Int(255)]),
+        ("lanes", vec![Value::Int(7), Value::Int(-1)]),
+        ("nested", vec![Value::Int(5), Value::Float(1.5)]),
+        ("wide", vec![Value::Float(0.5)]),
+    ];
+    let in_vm: Vec<String> = calls.iter().map(|(f, a)| vm.call_traced(f, a).unwrap_err().message).collect();
+    assert_eq!(in_vm[0], "p={x: -3, y: 2.5, where: 0xff}");
+    assert_eq!(in_vm[1], "v=[7, -1, 7, -1] u=[7, 4294967295, 7, 4294967295]");
+    assert_eq!(in_vm[2], "s={in: {n: 5, w: 1.5}, lanes: [1.5, 1.5]}");
+    assert!(in_vm[3].starts_with("v=[0.5, 0.5") && in_vm[3].ends_with("… 24 more]"), "{}", in_vm[3]);
+    let tiering = Arc::new(Tiering::start(runtime, source, Policy { threshold: 1, level: 0, check: false }).unwrap());
+    for (_, id) in tiering.functions().to_vec() {
+        tiering.request(id);
+    }
+    tiering.wait_idle(std::time::Duration::from_secs(60));
+    let hook = tiering.clone();
+    vm.set_call_hook(move |id| hook.called(id));
+    for (f, args) in &calls {
+        assert!(crate::tier::is_native(vm.runtime(), vm.function_id(f).unwrap()), "{f} runs natively: {:?}", tiering.outcome(vm.function_id(f).unwrap()));
+        let native = vm.call_traced(f, args).unwrap_err().message;
+        let expected = &in_vm[calls.iter().position(|(g, _)| g == f).unwrap()];
+        assert_eq!(&native, expected, "{f}");
+    }
+}

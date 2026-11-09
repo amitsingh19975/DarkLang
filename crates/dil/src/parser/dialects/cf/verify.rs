@@ -107,33 +107,60 @@ fn check(cx: &VerifyCx<'_>, op: OpId, assert: bool) {
     }
 }
 
-/// Why `types` (the operands of a placeholder) cannot be written as `spec` says, if they cannot.
+/// Why `types` (the operands of a placeholder) cannot be written as `spec` says, if they cannot. A struct or a vector is written part by part, so each of its
+/// leaves must fit the spec.
 fn misfit(cx: &VerifyCx<'_>, spec: Spec, mut types: impl Iterator<Item = crate::parser::ir::ids::TypeId>) -> Option<String> {
+    let first = types.next()?;
+    if spec == Spec::Str {
+        let ctx = cx.ctx();
+        let kind = |ty: crate::parser::ir::ids::TypeId| ctx.get_type(ty.base()).cloned();
+        let length = types.next().and_then(kind);
+        let integer = matches!(length, Some(Type::Integer(b)) if b <= 128) || matches!(length, Some(Type::Index));
+        return if matches!(kind(first), Some(Type::Ptr)) && integer { None } else { Some("`:str` takes a pointer and a length".into()) };
+    }
+    leaf_misfit(cx, spec, first, 0)
+}
+
+fn leaf_misfit(cx: &VerifyCx<'_>, spec: Spec, ty: crate::parser::ir::ids::TypeId, depth: usize) -> Option<String> {
+    use crate::parser::ir::types::{AggKind, FloatKind, Repr, VecDim};
     let ctx = cx.ctx();
-    let kind = |ty: crate::parser::ir::ids::TypeId| ctx.get_type(ty.base()).cloned();
+    if depth > 8 {
+        return Some("a value that deep is not written".into());
+    }
     let integer = |t: &Option<Type>| match t {
         Some(Type::Integer(bits)) => *bits <= 128,
         Some(Type::Index) => true,
         _ => false,
     };
-    let first = kind(types.next()?);
-    match spec {
-        Spec::Default => match first {
-            Some(Type::Float(crate::parser::ir::types::FloatKind::F32 | crate::parser::ir::types::FloatKind::F64) | Type::Ptr) => None,
-            ref t if integer(t) => None,
-            _ => Some("a value is written if it is an integer of up to 128 bits, `index`, `i1`, `f32`, `f64` or a pointer; a front end formats anything else itself".into()),
-        },
-        Spec::Unsigned if integer(&first) => None,
-        Spec::Unsigned => Some("`:u` takes an integer".into()),
-        Spec::Hex if integer(&first) || matches!(first, Some(Type::Ptr)) => None,
-        Spec::Hex => Some("`:x` takes an integer or a pointer".into()),
-        Spec::Binary | Spec::Octal if integer(&first) => None,
-        Spec::Binary | Spec::Octal => Some("`:b` and `:o` take an integer".into()),
-        Spec::Exp if matches!(first, Some(Type::Float(crate::parser::ir::types::FloatKind::F32 | crate::parser::ir::types::FloatKind::F64))) => None,
-        Spec::Exp => Some("`:e` takes an `f32` or an `f64`".into()),
-        Spec::Str => {
-            let second = types.next().and_then(kind);
-            if matches!(first, Some(Type::Ptr)) && integer(&second) { None } else { Some("`:str` takes a pointer and a length".into()) }
+    let kind = ctx.get_type(ty.base()).cloned();
+    match &kind {
+        Some(Type::Aggregate { kind: AggKind::Struct, fields, repr }) if *repr != Repr::Packed => {
+            return fields.iter().find_map(|f| leaf_misfit(cx, spec, f.ty, depth + 1));
         }
+        Some(Type::Aggregate { .. }) => return Some("a union is written by a front end, as the integer it lowers to".into()),
+        Some(Type::Vector { elem, dims }) => {
+            if !matches!(dims[..], [VecDim::Fixed(_)]) {
+                return Some("only a vector of one fixed dimension is written".into());
+            }
+            return leaf_misfit(cx, spec, *elem, depth + 1);
+        }
+        _ => {}
+    }
+    match spec {
+        Spec::Default => match kind {
+            Some(Type::Float(FloatKind::PpcF128)) => Some("`ppc_fp128` is not written".into()),
+            Some(Type::Float(_) | Type::Ptr) => None,
+            ref t if integer(t) => None,
+            _ => Some("a value is written if it is an integer of up to 128 bits, `index`, `i1`, a float (not `ppc_fp128`), a pointer, or a struct or a vector of those; a front end formats anything else itself".into()),
+        },
+        Spec::Unsigned if integer(&kind) => None,
+        Spec::Unsigned => Some("`:u` takes an integer".into()),
+        Spec::Hex if integer(&kind) || matches!(kind, Some(Type::Ptr)) => None,
+        Spec::Hex => Some("`:x` takes an integer or a pointer".into()),
+        Spec::Binary | Spec::Octal if integer(&kind) => None,
+        Spec::Binary | Spec::Octal => Some("`:b` and `:o` take an integer".into()),
+        Spec::Exp if matches!(kind, Some(Type::Float(k)) if k != FloatKind::PpcF128) => None,
+        Spec::Exp => Some("`:e` takes a float".into()),
+        Spec::Str => unreachable!("handled above"),
     }
 }

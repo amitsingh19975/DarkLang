@@ -16,13 +16,16 @@ text, `{{` and `}}` are a brace each, and `\"`, `\\`, `\n`, `\t` are escapes. A 
 
 | Placeholder | Writes |
 |---|---|
-| `{%x}` | the value, by its type: an `iN` as signed decimal (sign extended from its width), `siN` signed, `uiN` unsigned, `index` signed, `i1` as `true` or `false`, `f32` and `f64` as the shortest text that reads back as the same number (`1.0`, `0.1`), a pointer in hex |
+| `{%x}` | the value, by its type: an `iN` as signed decimal (sign extended from its width), `index` signed, `i1` as `true` or `false`, a float of any width (`f16`, `bf16`, `f32`, `f64`, `f80`, `f128`) as the shortest text that reads back as the same number at that width (`1.0`, `0.1`), a pointer in hex; a **struct** as `{x: 3, y: 1.5}` and a **vector** as `[1, 2, 3]` (the first 16 lanes, then `… N more`), each part written by the same rules |
 | `{%x:u}` | an integer as unsigned decimal |
-| `{%x:x}` | an integer or a pointer in hex, with `0x` |
+| `{%x:x}` `{%x:b}` `{%x:o}` | an integer (or, for `x`, a pointer) in hex, binary, octal, with `0x` `0b` `0o` |
+| `{%x:e}` | a float in scientific notation |
+
+A spec on a struct or a vector applies to each part, so every part must fit it (`{%s:x}` on a struct with a float field is an error).
 | `{(%p, %n):str}` | a string: a pointer and a length (read from memory; with memory checking on, only from a live block; at most 1 KiB) |
 | `{part:src}` | the source text under the part of the capture table called `part` |
 
-An unknown spec, a value of a type a message cannot write (a `memref`, a vector, a struct, an integer of more than 64 bits), a name that is not in the table
+An unknown spec, a value of a type a message cannot write (a `memref`, a tensor, a union, `ppc_fp128`, a vector of more than one dimension), a name that is not in the table
 and a `{` that is never closed are errors when the IR is checked (`E194`). Formatting itself never fails: what it cannot write it writes as `{?}`.
 
 There is one formatter, [`Template`](crate::parser::ir::template::Template), used by the VM, by native code and by the messages of the memory checks, so the same

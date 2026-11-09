@@ -79,7 +79,7 @@ impl PanicReport {
 }
 
 /// The value of an operand as the message writes it, from what the VM holds and the type of the operand; `None` for a kind a message does not write.
-pub fn arg_of(ctx: &crate::parser::ir::context::Context, ty: crate::parser::ir::ids::TypeId, value: &super::Value) -> Option<Arg> {
+pub fn arg_of(ctx: &crate::parser::ir::context::Context, module: &crate::parser::ir::module::Module, ty: crate::parser::ir::ids::TypeId, value: &super::Value) -> Option<Arg> {
     use crate::parser::ir::types::{FloatKind, Type};
     let kind = ctx.get_type(ty.base())?.clone();
     Some(match (kind, value) {
@@ -88,8 +88,24 @@ pub fn arg_of(ctx: &crate::parser::ir::context::Context, ty: crate::parser::ir::
         (Type::Index, super::Value::Int(n)) => Arg::Int { value: *n as u64 as u128, bits: 64 },
         (Type::Integer(bits), super::Value::Wide(w)) => Arg::Int { value: w.to_u128_wrapping(), bits },
         (Type::Ptr, super::Value::Int(n)) => Arg::Ptr(*n as u64),
+        (Type::Float(FloatKind::F16), super::Value::Float(f)) => Arg::Half(*f),
+        (Type::Float(FloatKind::BF16), super::Value::Float(f)) => Arg::BFloat(*f),
+        (Type::Float(FloatKind::F80 | FloatKind::F128), super::Value::BigFloat(b)) => Arg::Extended((**b).clone()),
         (Type::Float(FloatKind::F32), super::Value::Float(f)) => Arg::Float { value: *f, single: true },
         (Type::Float(FloatKind::F64), super::Value::Float(f)) => Arg::Float { value: *f, single: false },
+        (Type::Aggregate { kind: crate::parser::ir::types::AggKind::Struct, fields, .. }, super::Value::Struct(values)) if fields.len() == values.len() => {
+            let mut parts = Vec::new();
+            for (field, value) in fields.iter().zip(values.iter()) {
+                parts.push((module.get_string(field.name).to_owned(), arg_of(ctx, module, field.ty, value)?));
+            }
+            Arg::Struct(parts)
+        }
+        (Type::Vector { elem, .. }, vector) => {
+            let lanes = vector.lanes()?;
+            let more = lanes.len().saturating_sub(SHOWN_LANES);
+            let items = lanes.iter().take(SHOWN_LANES).map(|lane| arg_of(ctx, module, elem, lane)).collect::<Option<Vec<_>>>()?;
+            Arg::List { items, more }
+        }
         _ => return None,
     })
 }
@@ -207,17 +223,78 @@ mod tests {
 // MARK: Panics of native code
 
 /// What a value of a message is, for the words native code passes: the VM knows the types of the operands of the op, native code only has their bits.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ArgKind {
     Int { bits: u32 },
     /// An integer of 65 to 128 bits: two words, the low one first.
     Wide { bits: u32 },
     Bool,
+    F16,
+    BF16,
     F32,
     F64,
+    /// An `f80`: two words (the significand, then the sign and exponent).
+    F80,
+    /// An `f128`: two words, the low one first.
+    F128,
     Ptr,
     /// A pointer and a length (two words).
     Str,
+    /// The first `shown` lanes of a vector of `total` (each `elem`, one after the other).
+    Vector { shown: usize, total: usize, elem: Box<ArgKind> },
+    /// The fields of a struct, in the order they are declared.
+    Struct { fields: Vec<(String, ArgKind)> },
+}
+
+/// How many lanes of a vector a message shows (a panic is a short text).
+pub const SHOWN_LANES: usize = 16;
+
+impl ArgKind {
+    /// How many words native code passes for it.
+    pub fn words(&self) -> usize {
+        match self {
+            ArgKind::Wide { .. } | ArgKind::F80 | ArgKind::F128 | ArgKind::Str => 2,
+            ArgKind::Vector { shown, elem, .. } => shown * elem.words(),
+            ArgKind::Struct { fields } => fields.iter().map(|(_, k)| k.words()).sum(),
+            _ => 1,
+        }
+    }
+
+    /// The value `words` make, from the one at `at` (which moves past it).
+    fn take(&self, words: &[u64], at: &mut usize, heap: Option<&super::heap::Heap>) -> Arg {
+        let word = |i: usize| words.get(i).copied().unwrap_or(0);
+        let first = *at;
+        let arg = match self {
+            ArgKind::Int { bits } => Arg::Int { value: u128::from(word(first)), bits: *bits },
+            ArgKind::Wide { bits } => Arg::Int { value: u128::from(word(first)) | (u128::from(word(first + 1)) << 64), bits: *bits },
+            ArgKind::Bool => Arg::Bool(word(first) & 1 != 0),
+            ArgKind::F16 => Arg::Half(super::boxed::f16_from_bits(word(first) as u16)),
+            ArgKind::BF16 => Arg::BFloat(f64::from(f32::from_bits((word(first) as u32) << 16))),
+            ArgKind::F80 => Arg::Extended(super::boxed::f80_from_bits(word(first), word(first + 1))),
+            ArgKind::F128 => Arg::Extended(super::boxed::f128_from_bits(u128::from(word(first)) | (u128::from(word(first + 1)) << 64))),
+            ArgKind::F32 => Arg::Float { value: f64::from_bits(word(first)), single: true },
+            ArgKind::F64 => Arg::Float { value: f64::from_bits(word(first)), single: false },
+            ArgKind::Ptr => Arg::Ptr(word(first)),
+            ArgKind::Str => {
+                let (pointer, length) = (word(first) as usize, word(first + 1) as usize);
+                Arg::Str(heap.map_or_else(|| "<string>".to_owned(), |h| h.read_message_string(pointer, length)))
+            }
+            ArgKind::Vector { shown, total, elem } => {
+                let mut cursor = first;
+                let items = (0..*shown).map(|_| elem.take(words, &mut cursor, heap)).collect();
+                *at = cursor;
+                return Arg::List { items, more: total - shown };
+            }
+            ArgKind::Struct { fields } => {
+                let mut cursor = first;
+                let parts = fields.iter().map(|(name, kind)| (name.clone(), kind.take(words, &mut cursor, heap))).collect();
+                *at = cursor;
+                return Arg::Struct(parts);
+            }
+        };
+        *at = first + self.words();
+        arg
+    }
 }
 
 /// A `cf.panic` the JIT compiled: everything about it that is known without running (the templates, the places in the source), so that the code passes only a
@@ -238,41 +315,7 @@ impl PanicSite {
     /// Builds the report from the words the code passed.
     pub fn report(&self, words: &[u64], heap: Option<&super::heap::Heap>) -> PanicReport {
         let mut at = 0;
-        let mut args = Vec::new();
-        for kind in &self.kinds {
-            let word = |i: usize| words.get(i).copied().unwrap_or(0);
-            args.push(match kind {
-                ArgKind::Int { bits } => {
-                    at += 1;
-                    Arg::Int { value: u128::from(word(at - 1)), bits: *bits }
-                }
-                ArgKind::Wide { bits } => {
-                    at += 2;
-                    Arg::Int { value: u128::from(word(at - 2)) | (u128::from(word(at - 1)) << 64), bits: *bits }
-                }
-                ArgKind::Bool => {
-                    at += 1;
-                    Arg::Bool(word(at - 1) & 1 != 0)
-                }
-                ArgKind::F32 => {
-                    at += 1;
-                    Arg::Float { value: f64::from_bits(word(at - 1)), single: true }
-                }
-                ArgKind::F64 => {
-                    at += 1;
-                    Arg::Float { value: f64::from_bits(word(at - 1)), single: false }
-                }
-                ArgKind::Ptr => {
-                    at += 1;
-                    Arg::Ptr(word(at - 1))
-                }
-                ArgKind::Str => {
-                    at += 2;
-                    let (pointer, length) = (word(at - 2) as usize, word(at - 1) as usize);
-                    Arg::Str(heap.map_or_else(|| "<string>".to_owned(), |h| h.read_message_string(pointer, length)))
-                }
-            });
-        }
+        let args: Vec<Arg> = self.kinds.iter().map(|kind| kind.take(words, &mut at, heap)).collect();
         let capture = |name: &str| self.captures.iter().find(|(n, _)| n == name).map(|(_, t)| t.clone());
         let mut taken = 0;
         let mut render = |template: &crate::parser::ir::template::Template| {

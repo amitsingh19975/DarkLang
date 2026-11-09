@@ -65,7 +65,7 @@ fn panic(frame: &mut VmFrame<'_>, op: OpId, first: usize) -> String {
             let value = frame.operand(op, at);
             let ty = frame.operand_type(op, at);
             match (value, ty) {
-                (Ok(v), Ok(t)) => crate::vm::panic::arg_of(ctx, t, &v),
+                (Ok(v), Ok(t)) => crate::vm::panic::arg_of(ctx, module, t, &v),
                 _ => None,
             }
         };

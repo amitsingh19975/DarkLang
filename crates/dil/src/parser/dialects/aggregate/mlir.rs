@@ -38,7 +38,7 @@ fn physical_order(module: &Module, ctx: &Context, fields: &[Field], repr: Repr) 
 }
 
 /// Where the field called `name` is in the struct `ty`, as LLVM counts.
-fn position(
+pub(crate) fn position(
     module: &Module,
     ctx: &Context,
     ty: TypeId,
