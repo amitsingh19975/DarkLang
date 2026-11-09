@@ -1168,3 +1168,9 @@ pub fn convert_print(
     emit.replace_with(&[]);
     Ok(true)
 }
+
+/// Whether the runtime function `name` never returns to the code that calls it (the checks that end the program: a refused access, a panic). The JIT tells LLVM
+/// (`noreturn`, `cold`), which then treats the paths that lead to one as rare.
+pub fn never_returns(name: &str) -> bool {
+    matches!(name, "__internal_dark_panic" | "__internal_dark_index" | "__internal_dark_bounds")
+}

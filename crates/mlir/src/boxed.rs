@@ -21,8 +21,8 @@ use melior::{
         Attribute, Block, BlockLike, BlockRef, Identifier, Location, Region, RegionLike, Type,
         TypeLike, Value,
         attribute::{
-            DenseI32ArrayAttribute, FlatSymbolRefAttribute, IntegerAttribute, StringAttribute,
-            TypeAttribute,
+            ArrayAttribute, DenseI32ArrayAttribute, FlatSymbolRefAttribute, IntegerAttribute,
+            StringAttribute, TypeAttribute,
         },
         operation::OperationBuilder,
         r#type::{FunctionType, IntegerType},
@@ -200,21 +200,28 @@ pub(crate) fn declare_helper<'c>(
         vec![of(result)]
     };
     let function_type = FunctionType::new(ctx, &inputs, &results);
+    let mut attributes = vec![
+        (
+            Identifier::new(ctx, "sym_name"),
+            StringAttribute::new(ctx, name).into(),
+        ),
+        (
+            Identifier::new(ctx, "function_type"),
+            TypeAttribute::new(function_type.into()).into(),
+        ),
+        (
+            Identifier::new(ctx, "sym_visibility"),
+            StringAttribute::new(ctx, "private").into(),
+        ),
+    ];
+    // what LLVM is told of the calls that end the program: they never come back, and are the rare path (so the code that leads to them is placed away from
+    // the hot one, and nothing is kept in registers for after them)
+    if dark_lang_dil::vm::emu::never_returns(name) {
+        let hints: Vec<Attribute> = ["noreturn", "cold", "nounwind"].iter().map(|h| StringAttribute::new(ctx, h).into()).collect();
+        attributes.push((Identifier::new(ctx, "passthrough"), ArrayAttribute::new(ctx, &hints).into()));
+    }
     let function = OperationBuilder::new("func.func", location)
-        .add_attributes(&[
-            (
-                Identifier::new(ctx, "sym_name"),
-                StringAttribute::new(ctx, name).into(),
-            ),
-            (
-                Identifier::new(ctx, "function_type"),
-                TypeAttribute::new(function_type.into()).into(),
-            ),
-            (
-                Identifier::new(ctx, "sym_visibility"),
-                StringAttribute::new(ctx, "private").into(),
-            ),
-        ])
+        .add_attributes(&attributes)
         .add_regions([Region::new()])
         .build()
         .map_err(|e| format!("{name}: {e}"))?;

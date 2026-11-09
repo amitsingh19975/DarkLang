@@ -3395,3 +3395,24 @@ fn a_panic_deep_in_native_code_shows_the_native_functions_it_was_called_from() {
     assert!(error.backtrace.frames.iter().filter(|f| f.function == "down").count() > 20, "the native recursion is all there");
     assert!(error.render().contains("more time"), "{}", error.render());
 }
+
+#[test]
+fn the_calls_that_end_the_program_are_declared_cold_and_noreturn_for_llvm() {
+    let source = "func.func @f(%i: index, %n: index) -> index {\n %ok = arith.cmpi ult, %i, %n : index\n cf.assert %ok, f\"{%i} of {%n}\"\n func.return %i : index\n}\n\
+        func.func @g(%i: index) -> i32 {\n %m = memref.alloc() : memref<4xi32>\n %v = arith.constant 1 : i32\n memref.store %v, %m[%i] : memref<4xi32>\n memref.dealloc %m : memref<4xi32>\n func.return %v : i32\n}";
+    let stages = crate::inspect::stages_checked(source, 2, true).unwrap();
+    let ir = &stages.iter().find(|s| s.name == "llvm-ir").unwrap().text;
+    for name in ["__internal_dark_panic", "__internal_dark_index"] {
+        let declaration = ir.lines().find(|l| l.starts_with("declare") && l.contains(name)).unwrap_or_else(|| panic!("{name} is declared:\n{ir}"));
+        let id = declaration.rsplit('#').next().unwrap().trim();
+        let attributes = ir.lines().find(|l| l.starts_with(&format!("attributes #{id} "))).unwrap();
+        assert!(attributes.contains("noreturn") && attributes.contains("cold"), "{name}: {attributes}");
+    }
+    // a function that returns is not marked
+    let check = ir.lines().find(|l| l.starts_with("declare") && l.contains("__internal_dark_check"));
+    if let Some(check) = check {
+        let id = check.rsplit('#').next().unwrap().trim();
+        let attributes = ir.lines().find(|l| l.starts_with(&format!("attributes #{id} "))).unwrap();
+        assert!(!attributes.contains("noreturn"), "{attributes}");
+    }
+}
