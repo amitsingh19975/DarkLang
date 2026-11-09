@@ -8,7 +8,6 @@ type ::= builtin-type | dialect-type | function-type
 
 ```text
 i1  i7  i32  i128  i4096     integers of ANY width, signless
-si8 si32  ui8 ui64           integers of any width that are signed or unsigned
 f16 bf16 f32 f64 f80 f128    floats
 index  none                  target-width integer, unit
 ```
@@ -17,12 +16,9 @@ The parser turns **any** bare identifier in type position into a `BuiltinType` n
 identifier. It does not know which names are valid; the converter's table decides (`i` followed by
 digits is an integer of that width, and a width above `u32::MAX` is an error there).
 
-`iN` is **signless**, as in MLIR: its sign is the operation applied (`divsi`, `divui`, `cmpi slt`). `siN` and `uiN` carry
-a sign in the type, and `arith` takes all three. The operations for one sign refuse the other (`E185`): `divsi`, `remsi`,
-`shrsi`, `maxsi`, `minsi`, `extsi`, `sitofp`, `cmpi slt/sle/sgt/sge` and `fptosi`'s result want a signed or signless type;
-`divui`, `remui`, `shrui`, `maxui`, `minui`, `extui`, `uitofp`, `cmpi ult/ule/ugt/uge` and `fptoui`'s result want an unsigned
-or signless one. The rest (`addi`, `muli`, `andi`, `trunci`, `select`, `cmpi eq/ne`, …) take any, and their operands are of one
-type (`si32 + ui32` is `E051`). `arith.bitcast` changes the sign at one width (`si32` to `ui32` to `i32`).
+`iN` is **signless**, as in MLIR: it has no sign of its own, and the operation applied is what gives it one (`divsi` and `divui`, `shrsi` and `shrui`, `extsi`
+and `extui`, `cmpi slt` and `cmpi ult`). There are no `siN` or `uiN` types: a front end for a language with unsigned integers uses `iN` and the `…ui` operations,
+and a message writes an integer as signed unless it says `{%x:u}`.
 
 ## `ptr`
 

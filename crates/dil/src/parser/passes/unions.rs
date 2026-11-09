@@ -120,7 +120,7 @@ fn slot(ctx: &Context, union: TypeId) -> TypeId {
 /// The bits a scalar type is, when it is one a union can hold in a register.
 fn scalar_bits(ctx: &Context, module: &Module, ty: TypeId) -> Option<u64> {
     match ctx.get_type(ty.base())? {
-        Type::Integer(n) | Type::Signed(n) | Type::Unsigned(n) if (1..=128).contains(n) => {
+        Type::Integer(n) if (1..=128).contains(n) => {
             Some(u64::from(*n))
         }
         Type::Float(
@@ -775,8 +775,6 @@ pub(super) fn to_bits(
     let ty = rw.module().value(x).ty;
     let (kind, width) = match rw.ctx().get_type(ty.base())? {
         Type::Integer(n) => ("", *n),
-        // a sign says nothing about the bits: they are those of the signless integer
-        Type::Signed(n) | Type::Unsigned(n) => ("arith.bitcast", *n),
         Type::Float(
             crate::parser::ir::types::FloatKind::F16 | crate::parser::ir::types::FloatKind::BF16,
         ) => ("arith.bitcast", 16),
@@ -812,7 +810,7 @@ pub(super) fn from_bits(
 ) -> Option<ValueId> {
     let kind = match rw.ctx().get_type(ty.base())? {
         Type::Integer(_) => return Some(bits),
-        Type::Signed(_) | Type::Unsigned(_) | Type::Float(_) => "arith.bitcast",
+        Type::Float(_) => "arith.bitcast",
         Type::Ptr => "ptr.from_int",
         Type::Index => "arith.index_castui",
         _ => return None,

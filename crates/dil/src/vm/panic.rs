@@ -84,13 +84,9 @@ pub fn arg_of(ctx: &crate::parser::ir::context::Context, ty: crate::parser::ir::
     let kind = ctx.get_type(ty.base())?.clone();
     Some(match (kind, value) {
         (Type::Integer(1), super::Value::Int(n)) => Arg::Bool(*n & 1 != 0),
-        (Type::Integer(bits), super::Value::Int(n)) => Arg::Int { value: *n as u64 as u128, bits, signed: None },
-        (Type::Signed(bits), super::Value::Int(n)) => Arg::Int { value: *n as u64 as u128, bits, signed: Some(true) },
-        (Type::Unsigned(bits), super::Value::Int(n)) => Arg::Int { value: *n as u64 as u128, bits, signed: Some(false) },
-        (Type::Index, super::Value::Int(n)) => Arg::Int { value: *n as u64 as u128, bits: 64, signed: None },
-        (Type::Integer(bits), super::Value::Wide(w)) => Arg::Int { value: w.to_u128_wrapping(), bits, signed: None },
-        (Type::Signed(bits), super::Value::Wide(w)) => Arg::Int { value: w.to_u128_wrapping(), bits, signed: Some(true) },
-        (Type::Unsigned(bits), super::Value::Wide(w)) => Arg::Int { value: w.to_u128_wrapping(), bits, signed: Some(false) },
+        (Type::Integer(bits), super::Value::Int(n)) => Arg::Int { value: *n as u64 as u128, bits },
+        (Type::Index, super::Value::Int(n)) => Arg::Int { value: *n as u64 as u128, bits: 64 },
+        (Type::Integer(bits), super::Value::Wide(w)) => Arg::Int { value: w.to_u128_wrapping(), bits },
         (Type::Ptr, super::Value::Int(n)) => Arg::Ptr(*n as u64),
         (Type::Float(FloatKind::F32), super::Value::Float(f)) => Arg::Float { value: *f, single: true },
         (Type::Float(FloatKind::F64), super::Value::Float(f)) => Arg::Float { value: *f, single: false },
@@ -213,9 +209,9 @@ mod tests {
 /// What a value of a message is, for the words native code passes: the VM knows the types of the operands of the op, native code only has their bits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ArgKind {
-    Int { bits: u32, signed: Option<bool> },
+    Int { bits: u32 },
     /// An integer of 65 to 128 bits: two words, the low one first.
-    Wide { bits: u32, signed: Option<bool> },
+    Wide { bits: u32 },
     Bool,
     F32,
     F64,
@@ -246,13 +242,13 @@ impl PanicSite {
         for kind in &self.kinds {
             let word = |i: usize| words.get(i).copied().unwrap_or(0);
             args.push(match kind {
-                ArgKind::Int { bits, signed } => {
+                ArgKind::Int { bits } => {
                     at += 1;
-                    Arg::Int { value: u128::from(word(at - 1)), bits: *bits, signed: *signed }
+                    Arg::Int { value: u128::from(word(at - 1)), bits: *bits }
                 }
-                ArgKind::Wide { bits, signed } => {
+                ArgKind::Wide { bits } => {
                     at += 2;
-                    Arg::Int { value: u128::from(word(at - 2)) | (u128::from(word(at - 1)) << 64), bits: *bits, signed: *signed }
+                    Arg::Int { value: u128::from(word(at - 2)) | (u128::from(word(at - 1)) << 64), bits: *bits }
                 }
                 ArgKind::Bool => {
                     at += 1;

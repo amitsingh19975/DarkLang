@@ -620,7 +620,7 @@ fn type_bits(
 ) -> Option<u32> {
     use crate::parser::ir::types::{FloatKind, Type};
     match ctx.get_type(ty)? {
-        Type::Integer(bits) | Type::Signed(bits) | Type::Unsigned(bits) => Some(*bits),
+        Type::Integer(bits) => Some(*bits),
         Type::Float(kind) => Some(match kind {
             FloatKind::F16 | FloatKind::BF16 => 16,
             FloatKind::F32 => 32,

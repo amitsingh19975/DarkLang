@@ -1051,7 +1051,7 @@ fn reduction(
                     TokenSpanIndex::INVALID,
                 )
             }
-            Type::Integer(_) | Type::Signed(_) | Type::Unsigned(_) | Type::Index => {
+            Type::Integer(_) | Type::Index => {
                 AttrValue::Int(rw.module().intern_int(0), TokenSpanIndex::INVALID)
             }
             _ => return None,

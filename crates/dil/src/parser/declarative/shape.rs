@@ -31,7 +31,7 @@ fn param_is(cx: &OpConv, ty: TypeId, wanted: &str) -> bool {
 pub fn is_int_like(cx: &OpConv, ty: TypeId) -> bool {
     matches!(
         cx.type_of(element(cx, ty)),
-        Some(Type::Integer(_) | Type::Signed(_) | Type::Unsigned(_)) | Some(Type::Index)
+        Some(Type::Integer(_)) | Some(Type::Index)
     ) || param_is(cx, ty, "integer")
 }
 

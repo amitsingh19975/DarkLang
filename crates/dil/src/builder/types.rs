@@ -244,7 +244,7 @@ impl Types {
             return TyKind::Other;
         };
         match t {
-            Type::Integer(bits) | Type::Signed(bits) | Type::Unsigned(bits) => TyKind::Int(*bits),
+            Type::Integer(bits) => TyKind::Int(*bits),
             Type::Float(kind) => TyKind::Float(*kind),
             Type::Index => TyKind::Index,
             Type::Vector { elem, dims } => TyKind::Vector {

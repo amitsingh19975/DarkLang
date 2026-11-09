@@ -188,7 +188,6 @@ impl<'a> TypeEnv<'a> {
         let concrete = match self.ctx.get_type(elem) {
             Some(Type::Generic(_)) => None,
             Some(Type::Integer(bits)) => Some((true, false, *bits == 1, false)),
-            Some(Type::Signed(_) | Type::Unsigned(_)) => Some((true, false, false, false)),
             Some(Type::Index) => Some((true, false, false, true)),
             Some(Type::Float(_)) => Some((false, true, false, false)),
             Some(_) => Some((false, false, false, false)),

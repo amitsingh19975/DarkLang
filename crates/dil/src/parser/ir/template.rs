@@ -18,7 +18,7 @@ use std::fmt::Write;
 /// How a value is written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Spec {
-    /// By its type: integers as signed decimal (unsigned for a `uiN`), floats as the shortest text that reads back as the same number, `i1` as `true` or
+    /// By its type: integers as signed decimal (`:u` for unsigned: an `iN` has no sign of its own), floats as the shortest text that reads back as the same number, `i1` as `true` or
     /// `false`, pointers in hex.
     Default,
     /// An integer as unsigned decimal.
@@ -249,9 +249,8 @@ impl Template {
 /// A value to put in a message, with what the IR knows of its type.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Arg {
-    /// An integer of `bits` bits (`value` holds them, zero extended); `signed` is `Some` for a type with a sign (`siN`, `uiN`), `None` for a plain `iN` (shown
-    /// as signed).
-    Int { value: u128, bits: u32, signed: Option<bool> },
+    /// An integer of `bits` bits (`value` holds them, zero extended; written as signed, sign extended from its width, unless the spec says otherwise).
+    Int { value: u128, bits: u32 },
     /// `i1`
     Bool(bool),
     /// An `f32` (`single`) or `f64`.
@@ -263,7 +262,7 @@ pub enum Arg {
 impl Arg {
     fn write(&self, spec: Spec, out: &mut String) {
         match (self, spec) {
-            (Arg::Int { value, bits, signed }, Spec::Default | Spec::Unsigned | Spec::Hex | Spec::Binary | Spec::Octal) => {
+            (Arg::Int { value, bits }, Spec::Default | Spec::Unsigned | Spec::Hex | Spec::Binary | Spec::Octal) => {
                 let bits = (*bits).clamp(1, 128);
                 let value = if bits == 128 { *value } else { *value & ((1u128 << bits) - 1) };
                 match spec {
@@ -277,9 +276,6 @@ impl Arg {
                         let _ = write!(out, "{value:#o}");
                     }
                     Spec::Unsigned => {
-                        let _ = write!(out, "{value}");
-                    }
-                    _ if *signed == Some(false) => {
                         let _ = write!(out, "{value}");
                     }
                     _ => {
@@ -345,22 +341,21 @@ mod tests {
 
     #[test]
     fn integers_are_written_by_their_width_and_sign() {
-        let int = |value, bits, signed| Arg::Int { value, bits, signed };
+        let int = |value, bits| Arg::Int { value, bits };
         let render = |arg: Arg, spec: &str| Template::parse(spec).unwrap().render(&[arg], &none);
-        // an i8 with every bit set is -1, unless it is unsigned or asked for as unsigned
-        assert_eq!(render(int(0xff, 8, None), "{}"), "-1");
-        assert_eq!(render(int(0xff, 8, Some(false)), "{}"), "255");
-        assert_eq!(render(int(0xff, 8, None), "{:u}"), "255");
-        assert_eq!(render(int(0xff, 8, None), "{:x}"), "0xff");
-        assert_eq!(render(int(9, 64, None), "{}"), "9");
-        assert_eq!(render(int(u128::MAX, 128, None), "{}"), "-1");
-        assert_eq!(render(int(u64::MAX as u128, 64, Some(true)), "{}"), "-1");
-        assert_eq!(render(int(0x1ff, 8, None), "{:x}"), "0xff");
-        assert_eq!(render(int(5, 8, None), "{:b}"), "0b101");
-        assert_eq!(render(int(8, 32, None), "{:o}"), "0o10");
+        // an i8 with every bit set is -1, unless it is asked for as unsigned
+        assert_eq!(render(int(0xff, 8), "{}"), "-1");
+        assert_eq!(render(int(0xff, 8), "{:u}"), "255");
+        assert_eq!(render(int(0xff, 8), "{:x}"), "0xff");
+        assert_eq!(render(int(9, 64), "{}"), "9");
+        assert_eq!(render(int(u128::MAX, 128), "{}"), "-1");
+        assert_eq!(render(int(u64::MAX as u128, 64), "{}"), "-1");
+        assert_eq!(render(int(0x1ff, 8), "{:x}"), "0xff");
+        assert_eq!(render(int(5, 8), "{:b}"), "0b101");
+        assert_eq!(render(int(8, 32), "{:o}"), "0o10");
         // more than 64 bits
-        assert_eq!(render(int((1u128 << 100) + 7, 128, None), "{}"), ((1u128 << 100) + 7).to_string());
-        assert_eq!(render(int(u128::MAX >> 28, 100, Some(true)), "{}"), "-1");
+        assert_eq!(render(int((1u128 << 100) + 7, 128), "{}"), ((1u128 << 100) + 7).to_string());
+        assert_eq!(render(int(u128::MAX >> 28, 100), "{}"), "-1");
     }
 
     #[test]

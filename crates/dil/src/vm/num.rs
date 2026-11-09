@@ -20,7 +20,7 @@ use crate::parser::ir::{
 /// The width of an integer type (`index` is `index_bits`).
 pub fn int_bits(ctx: &Context, ty: TypeId, index_bits: u32) -> Option<u32> {
     match ctx.get_type(ty.base())? {
-        Type::Integer(b) | Type::Signed(b) | Type::Unsigned(b) => Some(*b),
+        Type::Integer(b) => Some(*b),
         Type::Index => Some(index_bits),
         _ => None,
     }

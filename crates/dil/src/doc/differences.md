@@ -4,7 +4,7 @@
 
 | Area | MLIR | DIL |
 |---|---|---|
-| Integer types | `i32`, `si32`, `ui32` | `iN` of any width, signless only; signedness belongs to ops |
+| Integer types | `i32`, `si32`, `ui32` | `iN` of any width, signless only; signedness belongs to ops (there are no `siN` or `uiN`) |
 | Successor operand types | repeated: `^bb1(%x : i32)` | optional: `^bb1(%x)` |
 | Attribute dictionary vs region | needs an `attributes` keyword | decided by contents; `#{...}` always a dictionary |
 | Alias namespaces | `#a`, `!a` | the same; no symbol aliases; duplicates are an error with a note |

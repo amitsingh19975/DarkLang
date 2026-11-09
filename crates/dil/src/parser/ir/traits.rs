@@ -109,7 +109,7 @@ impl TraitTable {
             Some(Type::Generic(var)) => {
                 return declared(*var).is_some_and(|have| self.implies(&have, constraint));
             }
-            Some(Type::Integer(_) | Type::Signed(_) | Type::Unsigned(_) | Type::Index) => INT,
+            Some(Type::Integer(_) | Type::Index) => INT,
             Some(Type::Float(_)) => FLOAT,
             Some(_) => OTHER,
             None => return true,
@@ -223,7 +223,7 @@ impl TraitTable {
                 Some(_) => Satisfaction::No,
                 None => Satisfaction::Deferred,
             },
-            Some(Type::Integer(_) | Type::Signed(_) | Type::Unsigned(_) | Type::Index)
+            Some(Type::Integer(_) | Type::Index)
                 if wanted & INT != 0 =>
             {
                 Satisfaction::Yes
@@ -231,8 +231,6 @@ impl TraitTable {
             Some(Type::Float(_)) if wanted & FLOAT != 0 => Satisfaction::Yes,
             Some(
                 Type::Integer(_)
-                | Type::Signed(_)
-                | Type::Unsigned(_)
                 | Type::Index
                 | Type::Float(_),
             ) => Satisfaction::No,

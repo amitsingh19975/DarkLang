@@ -906,8 +906,6 @@ impl<'a> Writer<'a> {
 
         match ty {
             Type::Integer(bits) => write!(self.output, "i{bits}"),
-            Type::Signed(bits) => write!(self.output, "si{bits}"),
-            Type::Unsigned(bits) => write!(self.output, "ui{bits}"),
             Type::Float(kind) => self.output.write_str(kind.name()),
             Type::Index => self.output.write_str("index"),
             Type::Ptr => self.output.write_str("ptr"),

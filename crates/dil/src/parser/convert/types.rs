@@ -530,13 +530,7 @@ fn scalar_type(name: &str) -> Option<Type> {
     if let Some(kind) = FloatKind::parse(name) {
         return Some(Type::Float(kind));
     }
-    let (digits, make): (&str, fn(u32) -> Type) = if let Some(d) = name.strip_prefix("si") {
-        (d, Type::Signed)
-    } else if let Some(d) = name.strip_prefix("ui") {
-        (d, Type::Unsigned)
-    } else {
-        (name.strip_prefix('i')?, Type::Integer)
-    };
+    let (digits, make): (&str, fn(u32) -> Type) = (name.strip_prefix('i')?, Type::Integer);
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }

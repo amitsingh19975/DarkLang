@@ -95,13 +95,9 @@ impl Kind {
         }
         Ok(match ctx.get_type(ty.base()) {
             Some(Type::Memref { dims, .. }) => Kind::Memref { rank: dims.len() },
-            Some(Type::Integer(bits)) | Some(Type::Signed(bits)) if *bits >= 1 => Kind::Int {
+            Some(Type::Integer(bits)) if *bits >= 1 => Kind::Int {
                 bits: *bits,
                 signed: true,
-            },
-            Some(Type::Unsigned(bits)) if *bits >= 1 => Kind::Int {
-                bits: *bits,
-                signed: false,
             },
             Some(Type::Index) => Kind::Int {
                 bits: 64,

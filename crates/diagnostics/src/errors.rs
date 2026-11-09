@@ -764,12 +764,6 @@ pub mod diganostic_error {
             , help: ["this does not stop the conversion for MLIR; it is what the dialect noticed on the way"]
             , class: User
         };
-        SignMismatch("E185", op: &str, wants: &str, found: &str) {
-            msg: [code(op) " works on " val(wants) " integers, found " val(found)]
-            , help: ["a " code("siN") " integer is signed and a " code("uiN") " one is unsigned; an " code("iN") " has no sign of its own and takes either"
-                     "\nuse the operation for the sign of the type (" code("divsi") " for signed, " code("divui") " for unsigned), or change the sign with " code("arith.bitcast")]
-            , class: User
-        };
         InvalidAffine("E105", why: &str) {
             msg: ["invalid affine expression: " val(why)]
         };

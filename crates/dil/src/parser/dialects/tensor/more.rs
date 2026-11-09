@@ -105,7 +105,7 @@ pub(super) fn parse(p: &mut Parser, name: &str) -> Option<CstParserResult> {
 
 fn bits(cx: &OpConv, ty: TypeId) -> Option<u32> {
     Some(match cx.type_of(ty)? {
-        Type::Integer(n) | Type::Signed(n) | Type::Unsigned(n) => n,
+        Type::Integer(n) => n,
         Type::Float(FloatKind::F16 | FloatKind::BF16) => 16,
         Type::Float(FloatKind::F32) => 32,
         Type::Float(FloatKind::F64) => 64,

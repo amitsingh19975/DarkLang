@@ -26,11 +26,6 @@ use dark_lang_common::value_store::StringLiteralId;
 pub enum Type {
     /// `iN`: a signless integer. Whether it is signed is up to the operation (`divsi`, `divui`), as in MLIR.
     Integer(u32),
-    /// `siN`: an integer that is signed. The sign-sensitive operations (`divsi`, `shrsi`, `extsi`, `cmpi slt`, …) take it
-    /// and refuse an unsigned one; the others do not care. `arith.bitcast` turns it into `iN` or `uiN`.
-    Signed(u32),
-    /// `uiN`: an integer that is unsigned (`divui`, `shrui`, `extui`, `cmpi ult`, …).
-    Unsigned(u32),
     Float(FloatKind),
     /// Target-sized integer; its width is chosen by the `target` preprocessor.
     Index,
@@ -146,7 +141,7 @@ impl Type {
     /// The width of an integer of any signedness.
     pub fn int_bits(&self) -> Option<u32> {
         match self {
-            Type::Integer(n) | Type::Signed(n) | Type::Unsigned(n) => Some(*n),
+            Type::Integer(n) => Some(*n),
             _ => None,
         }
     }

@@ -46,7 +46,7 @@ pub(super) fn identity(m: &Matchers<'_>, op: OpId) -> Option<Identity> {
     }
     if !matches!(
         m.ctx.get_type(ty.base())?,
-        Type::Integer(_) | Type::Signed(_) | Type::Unsigned(_) | Type::Index
+        Type::Integer(_) | Type::Index
     ) {
         return None;
     }

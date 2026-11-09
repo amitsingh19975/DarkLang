@@ -147,13 +147,8 @@ fn word_of(
     let ty = module.value(value).ty;
     Ok(match ctx.get_type(ty.base()).cloned() {
         Some(Type::Integer(1)) => (ArgKind::Bool, vec![emit.op("arith.extui", &[mlir], &[i64t], vec![])[0]]),
-        Some(kind @ (Type::Integer(_) | Type::Signed(_) | Type::Unsigned(_))) => {
-            let (bits, signed) = match kind {
-                Type::Integer(b) => (b, None),
-                Type::Signed(b) => (b, Some(true)),
-                Type::Unsigned(b) => (b, Some(false)),
-                _ => unreachable!(),
-            };
+        Some(kind @ (Type::Integer(_))) => {
+            let Type::Integer(bits) = kind else { unreachable!() };
             if bits > 128 {
                 return Err(format!("an integer of {bits} bits cannot be in a message"));
             }
@@ -162,13 +157,13 @@ fn word_of(
                 let sixty_four = emit.op("arith.constant", &[], &[ty], vec![("value", MlirAttr::Int(64, Some(ty)))])[0];
                 let high = emit.op("arith.shrui", &[mlir, sixty_four], &[ty], vec![])[0];
                 let (lo, hi) = (emit.op("arith.trunci", &[mlir], &[i64t], vec![])[0], emit.op("arith.trunci", &[high], &[i64t], vec![])[0]);
-                (ArgKind::Wide { bits, signed }, vec![lo, hi])
+                (ArgKind::Wide { bits }, vec![lo, hi])
             } else {
                 let word = if bits == 64 { mlir } else { emit.op("arith.extui", &[mlir], &[i64t], vec![])[0] };
-                (ArgKind::Int { bits, signed }, vec![word])
+                (ArgKind::Int { bits }, vec![word])
             }
         }
-        Some(Type::Index) => (ArgKind::Int { bits: 64, signed: None }, vec![emit.op("arith.index_cast", &[mlir], &[i64t], vec![])[0]]),
+        Some(Type::Index) => (ArgKind::Int { bits: 64 }, vec![emit.op("arith.index_cast", &[mlir], &[i64t], vec![])[0]]),
         Some(Type::Ptr) => (ArgKind::Ptr, vec![emit.op("llvm.ptrtoint", &[mlir], &[i64t], vec![])[0]]),
         Some(Type::Float(FloatKind::F64)) => (ArgKind::F64, vec![emit.op("arith.bitcast", &[mlir], &[i64t], vec![])[0]]),
         Some(Type::Float(FloatKind::F32)) => {

@@ -112,7 +112,7 @@ fn misfit(cx: &VerifyCx<'_>, spec: Spec, mut types: impl Iterator<Item = crate::
     let ctx = cx.ctx();
     let kind = |ty: crate::parser::ir::ids::TypeId| ctx.get_type(ty.base()).cloned();
     let integer = |t: &Option<Type>| match t {
-        Some(Type::Integer(bits) | Type::Signed(bits) | Type::Unsigned(bits)) => *bits <= 128,
+        Some(Type::Integer(bits)) => *bits <= 128,
         Some(Type::Index) => true,
         _ => false,
     };

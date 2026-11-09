@@ -96,7 +96,7 @@ pub fn lower_math() -> PatternPass {
     set.on("math.absi").named("math-absi").run(|rw, op| {
         let [x] = rw.operands::<1>(op)?;
         let ty = rw.module().value(x).ty;
-        if !matches!(rw.ctx().get_type(ty)?, Type::Integer(_) | Type::Signed(_)) {
+        if !matches!(rw.ctx().get_type(ty)?, Type::Integer(_)) {
             return None;
         }
         let zero_attr = {

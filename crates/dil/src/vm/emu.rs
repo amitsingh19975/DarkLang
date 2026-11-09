@@ -537,7 +537,7 @@ fn wide_int_conversion(
     result: Option<TypeId>,
 ) -> bool {
     let bits = |t: TypeId| match ctx.get_type(scalar_of(ctx, t).base()) {
-        Some(Type::Integer(b) | Type::Signed(b) | Type::Unsigned(b)) => Some(*b),
+        Some(Type::Integer(b)) => Some(*b),
         _ => None,
     };
     match name {
@@ -573,7 +573,7 @@ fn scalar(
     let first_emu = types.iter().copied().chain(result).find_map(emu_of);
     let emu = first_emu.ok_or("no emulated float")?;
     let ints = |t: TypeId| match ctx.get_type(t.base()) {
-        Some(Type::Integer(b) | Type::Signed(b) | Type::Unsigned(b)) => Some(*b),
+        Some(Type::Integer(b)) => Some(*b),
         _ => None,
     };
     let as_bits = |emit: &mut MlirEmit, v: MlirValue, t: TypeId| match emu_of(t) {
@@ -1042,7 +1042,7 @@ pub fn convert_print(
     let (i128t, void) = (cx.int(128), &[][..]);
     // how one lane is printed
     let wide_int = match ctx.get_type(element.base()) {
-        Some(Type::Integer(b) | Type::Signed(b) | Type::Unsigned(b)) if *b > 64 => Some(*b),
+        Some(Type::Integer(b)) if *b > 64 => Some(*b),
         _ => None,
     };
     let emu = kind

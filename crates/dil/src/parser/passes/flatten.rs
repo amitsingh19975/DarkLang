@@ -988,22 +988,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_signed_field_in_a_union_goes_through_a_signless_cast() {
-        let w = "union<s: si8, w: i32>";
-        let (text, ok) = after(
-            &format!(
-                "func.func @f(%x: si8) -> i32 {{\n %u = union.make %x, s : {w}\n %r = union.extract %u, w : {w}\n func.return %r : i32\n}}"
-            ),
-            ALL,
-        );
-        assert!(ok, "{text}");
-        assert!(
-            text.contains("arith.bitcast %x : si8 to i8") && text.contains("arith.extui"),
-            "{text}"
-        );
-    }
-
     const PK: &str = "struct<packed, a: i3, b: i5>";
     const PACKED: &str = "lower-packed, lower, convert-memref-types, flatten-aggregates, sroa, simplify, verify-structure, verify-types, verify-lowered";
 

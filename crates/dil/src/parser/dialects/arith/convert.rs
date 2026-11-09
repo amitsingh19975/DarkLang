@@ -30,7 +30,7 @@ use crate::parser::declarative::shape::{
 fn width(cx: &OpConv, ty: TypeId) -> Option<u32> {
     use crate::parser::ir::types::FloatKind::*;
     match cx.type_of(element(cx, ty))? {
-        Type::Integer(bits) | Type::Signed(bits) | Type::Unsigned(bits) => Some(bits),
+        Type::Integer(bits) => Some(bits),
         Type::Index => Some(64),
         Type::Float(kind) => Some(match kind {
             F16 | BF16 => 16,

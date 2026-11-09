@@ -89,9 +89,7 @@ fn scalar(frame: &VmFrame<'_>, name: &str, a: &Lane) -> Result<Option<Value>, St
             // the exponent is an integer of any width
             let bits = match frame.ctx.get_type(a.ty(1).base()) {
                 Some(
-                    crate::parser::ir::types::Type::Integer(b)
-                    | crate::parser::ir::types::Type::Signed(b)
-                    | crate::parser::ir::types::Type::Unsigned(b),
+                    crate::parser::ir::types::Type::Integer(b),
                 ) => *b,
                 _ => return Err("the exponent of fpowi is an integer".into()),
             };
@@ -122,9 +120,7 @@ fn is_normal_in(kind: crate::parser::ir::types::FloatKind, x: &Float) -> bool {
 fn integer(frame: &VmFrame<'_>, name: &str, a: &Lane) -> Result<Value, String> {
     let bits = match frame.ctx.get_type(a.ty(0).base()) {
         Some(
-            crate::parser::ir::types::Type::Integer(b)
-            | crate::parser::ir::types::Type::Signed(b)
-            | crate::parser::ir::types::Type::Unsigned(b),
+            crate::parser::ir::types::Type::Integer(b),
         ) => *b,
         Some(crate::parser::ir::types::Type::Index) => frame.module.target.pointer_width(),
         _ => return Err("expected an integer".into()),
@@ -161,9 +157,7 @@ fn integer(frame: &VmFrame<'_>, name: &str, a: &Lane) -> Result<Value, String> {
         "math.ipowi" => {
             let exponent_bits = match frame.ctx.get_type(a.ty(1).base()) {
                 Some(
-                    crate::parser::ir::types::Type::Integer(b)
-                    | crate::parser::ir::types::Type::Signed(b)
-                    | crate::parser::ir::types::Type::Unsigned(b),
+                    crate::parser::ir::types::Type::Integer(b),
                 ) => *b,
                 _ => bits,
             };

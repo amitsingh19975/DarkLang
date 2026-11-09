@@ -115,7 +115,7 @@ fn identity(m: &Matchers<'_>, op: OpId, name: &str) -> Option<FoldOutcome> {
     let [a, b] = m.operands::<2>(op)?;
     let ty = m.module().value(a).ty;
     match m.ctx.get_type(ty)? {
-        Type::Integer(bits) | Type::Signed(bits) | Type::Unsigned(bits) if *bits > 1 => {}
+        Type::Integer(bits) if *bits > 1 => {}
         Type::Index => {}
         _ => return None,
     }
