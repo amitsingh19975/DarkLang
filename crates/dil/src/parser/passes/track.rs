@@ -33,7 +33,7 @@ use crate::parser::{
         attr::AttrValue,
         ids::{OpId, ValueId},
         loc::TokenSpanIndex,
-        types::Type,
+        types::{Dim, Type},
     },
     rewrite::{GreedyConfig, OpSpec, PatternPass, PatternSet, Rewriter},
 };
@@ -161,6 +161,45 @@ fn address_of(rw: &mut Rewriter<'_, '_>, anchor: OpId, memref: ValueId, after: b
     (rw.results(made)[0], made)
 }
 
+/// The buffer `given` again, on the address `answer`: `ptr.to_memref` with the sizes it has. Only for a buffer laid out plainly (a contiguous
+/// whole), which is what a block is; `None` for a view with a layout, which stays as it is.
+fn rebuild(rw: &mut Rewriter<'_, '_>, anchor: OpId, given: ValueId, answer: ValueId) -> Option<ValueId> {
+    let ty = rw.module().value(given).ty;
+    let Some(Type::Memref { dims, attrs, .. }) = rw.ctx().get_type(ty.base()).cloned() else { return None };
+    let plain = match rw.ctx().get_attr(attrs) {
+        None => true,
+        Some(AttrValue::Dict(items, _)) => items.is_empty(),
+        Some(_) => false,
+    };
+    if !plain || dims.iter().any(|d| matches!(d, Dim::Param(_))) {
+        return None;
+    }
+    let index = rw.ctx().intern_type(Type::Index);
+    let mut operands = vec![answer];
+    for (d, dim) in dims.iter().enumerate() {
+        if matches!(dim, Dim::Dynamic) {
+            let n = rw.module().intern_int(d as i128);
+            let inner = rw.ctx().intern_attr(AttrValue::Int(n, TokenSpanIndex::INVALID));
+            let attr = rw.ctx().intern_attr(AttrValue::Typed { value: inner, ty: index, span: TokenSpanIndex::INVALID });
+            let at = rw.constant(anchor, attr, index);
+            let size = rw.create_before(anchor, OpSpec::new("memref.dim").operands(&[given, at]).result(index));
+            operands.push(rw.results(size)[0]);
+        }
+    }
+    let made = rw.create_before(anchor, OpSpec::new("ptr.to_memref").operands(&operands).result(ty));
+    Some(rw.results(made)[0])
+}
+
+/// Whether `value` is a buffer rebuilt on the answer of a `dbg.mem.untrack`.
+fn is_guarded(rw: &Rewriter<'_, '_>, value: ValueId) -> bool {
+    match rw.module().value(value).def {
+        crate::parser::ir::value::ValueDef::OpResult { op } if rw.m().name(op) == "ptr.to_memref" => {
+            rw.module().op(op).operands.first().is_some_and(|o| is_untracked(rw, o.value))
+        }
+        _ => false,
+    }
+}
+
 /// Whether the runtime has been told of the block `value` (directly, or through the address of a buffer).
 fn is_tracked(rw: &Rewriter<'_, '_>, value: ValueId) -> bool {
     rw.user_ops(value).into_iter().any(|u| {
@@ -210,14 +249,19 @@ fn pass(name: &'static str, stage: Kind) -> PatternPass {
                     let answer = rw.results(answer)[0];
                     rw.modify(op, |m| m.set_operand(i, answer));
                 }
-                // a buffer cannot be swapped for null: the free that makes no sense is recorded, and still done
+                // a buffer: its address is asked, and the buffer the call gets is the same one rebuilt on the answer (null when freeing makes no sense,
+                // so the free has nothing to free)
                 _ => {
-                    if prev.is_valid() && rw.m().name(prev) == UNTRACK {
+                    if is_guarded(rw, given) || (prev.is_valid() && rw.m().name(prev) == UNTRACK) {
                         continue;
                     }
                     let (address, _) = address_of(rw, op, given, false);
                     let ptr = rw.ctx().intern_type(Type::Ptr);
-                    rw.create_before(op, OpSpec::new(UNTRACK).operand(address).result(ptr));
+                    let answer = rw.create_before(op, OpSpec::new(UNTRACK).operand(address).result(ptr));
+                    let answer = rw.results(answer)[0];
+                    if let Some(rebuilt) = rebuild(rw, op, given, answer) {
+                        rw.modify(op, |m| m.set_operand(i, rebuilt));
+                    }
                 }
             }
             changed = true;
@@ -316,7 +360,21 @@ mod tests {
         let call = at("func.call @get_buffer");
         assert!(lines[call + 1].contains("ptr.from_memref %") && lines[call + 2].contains("dbg.mem.track"), "{text}");
         let put = at("func.call @put_buffer");
-        assert!(lines[put - 1].contains("dbg.mem.untrack") && lines[put - 2].contains("ptr.from_memref"), "{text}");
+        let untrack = at("dbg.mem.untrack");
+        assert!(lines[untrack - 1].contains("ptr.from_memref") && untrack < put, "{text}");
+    }
+
+    #[test]
+    fn a_freed_buffer_is_rebuilt_on_the_answer_of_the_runtime() {
+        let text = tracked(&format!("{DECLARATIONS}func.func @f(%b: memref<?xi32>) {{\n func.call @put_buffer(%b) : (memref<?xi32>) -> ()\n func.return\n}}"));
+        let lines: Vec<&str> = text.lines().map(str::trim).collect();
+        let at = |needle: &str| lines.iter().position(|l| l.contains(needle)).unwrap_or_else(|| panic!("`{needle}` in\n{text}"));
+        // the sizes are read from the buffer, the buffer is made again on the answer, and that is what the call gets
+        let (untrack, dim, rebuilt, call) = (at("dbg.mem.untrack"), at("memref.dim %b"), at("ptr.to_memref"), at("func.call @put_buffer"));
+        assert!(untrack < rebuilt && dim < rebuilt && rebuilt < call, "{text}");
+        assert!(!lines[call].contains("(%b)"), "the call still gets the original buffer:\n{text}");
+        // a second run leaves it alone
+        assert_eq!(text.matches("ptr.to_memref").count(), 1, "{text}");
     }
 
     #[test]
