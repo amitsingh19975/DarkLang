@@ -340,10 +340,6 @@ pub struct LiveBlock {
 /// The record of blocks: see the module's documentation.
 pub struct Tracker {
     state: Mutex<State>,
-    /// What native code did that the checks refuse (see [`Tracker::record_fault`]).
-    faults: Mutex<std::collections::HashMap<std::thread::ThreadId, Vec<Fault>>>,
-    /// Where the accesses native code made wrongly go (see [`Tracker::scratch`]).
-    scratch: Mutex<Vec<u128>>,
     /// Record where each block is allocated (the VM stack or the native one); off, only the counters and the live blocks are kept.
     sites: AtomicBool,
     /// Check every access of the program against the blocks (see [`Tracker::check`]).
@@ -360,8 +356,6 @@ impl Default for Tracker {
     fn default() -> Self {
         Tracker {
             state: Mutex::new(State::default()),
-            faults: Mutex::new(Default::default()),
-            scratch: Mutex::new(Vec::new()),
             sites: AtomicBool::new(true),
             checking: AtomicBool::new(false),
             allocations: AtomicU64::new(0),
@@ -590,31 +584,26 @@ impl Tracker {
             .collect()
     }
 
-    /// Native code did something the checks refuse: kept, with the machine stack it was at, until the VM takes it where the native call returns (the
-    /// native code goes on: it cannot be stopped from here).
-    pub fn record_fault(&self, message: String, stack: Vec<usize>) {
-        self.faults.lock().entry(std::thread::current().id()).or_default().push(Fault { message, stack });
-    }
-
-    /// A buffer of zeros of at least `len` bytes (at least a page) that is nobody's: where an access native code made wrongly goes. Zeroed again each time
-    /// it is handed out, so a load after a wrong store still reads zeros. One for the tracker, so the accesses of several threads can share it: they are
-    /// already wrong.
-    pub fn scratch(&self, len: usize) -> usize {
-        // (16-byte units, so the address is aligned for whatever the access is)
-        let units = len.max(4096).div_ceil(16);
-        let mut buffer = self.scratch.lock();
-        if buffer.len() < units {
-            *buffer = vec![0u128; units];
+    /// What is wrong with an access at `address` of `len` bytes that the code has shown to be outside the live block that starts at `block`.
+    pub fn bounds_message(&self, block: usize, address: usize, len: usize, write: bool) -> String {
+        let verb = if write { "write" } else { "read" };
+        let plural = |n: usize| if n == 1 { "" } else { "s" };
+        let state = self.state.lock();
+        let Some(b) = state.live.get(&block) else {
+            return format!("{verb} of {len} byte{} at {address:#x} is outside the block at {block:#x}, which is not live", plural(len));
+        };
+        let end = block + b.size;
+        let site = describe_site(&b.site);
+        if address < block {
+            let by = block - address;
+            format!("{verb} of {len} byte{} at {address:#x} is {by} byte{} before the {}-byte block at {block:#x} (allocated in {site})", plural(len), plural(by), b.size)
+        } else if address >= end {
+            let by = address - end;
+            format!("{verb} of {len} byte{} at {address:#x} is {by} byte{} after the end of the {}-byte block at {block:#x} (allocated in {site})", plural(len), plural(by), b.size)
         } else {
-            buffer.fill(0);
+            let by = address + len - end;
+            format!("{verb} of {len} byte{} at {address:#x} goes {by} byte{} past the end of the {}-byte block at {block:#x} (allocated in {site})", plural(len), plural(by), b.size)
         }
-        buffer.as_ptr() as usize
-    }
-
-    /// The faults native code made on this thread since the last time, oldest first (native code runs on the thread that called it: another thread's
-    /// faults are for that thread's call to return).
-    pub fn take_faults(&self) -> Vec<Fault> {
-        self.faults.lock().remove(&std::thread::current().id()).unwrap_or_default()
     }
 
     /// The size of the live block that starts at `address`.

@@ -61,6 +61,15 @@ impl Default for Heap {
         Heap { tracker: Tracker::new(), accounting: AtomicU8::new(Accounting::Full as u8) }
     }
 }
+/// Ends the process with the report of a refused access: the message with the frames of native code under it. (`_exit`: other threads may be in the middle of
+/// anything, so nothing runs that could wait for them.)
+pub fn trap(message: &str) -> ! {
+    let fault = Fault { message: message.to_owned(), stack: native_stack() };
+    eprintln!("{}", fault.render());
+    // SAFETY: ends the process
+    unsafe { libc::_exit(1) }
+}
+
 /// Whether `p` is in mimalloc's memory (a cheap test, a few ns): the heap's own block, as against a C library's or the stack's.
 fn in_heap(p: *mut c_void) -> bool {
     // SAFETY: answers for any address
@@ -142,24 +151,26 @@ impl Heap {
         self.tracker.check_native(address, len, write)
     }
 
-    /// `__internal_dark_index(i, size, dim)`: the index to use for dimension `dim` of a buffer of that size: `i`, or 0 when it is out of bounds (kept as a fault).
-    pub fn checked_index(&self, index: i64, size: i64, dim: i64) -> i64 {
-        if index >= 0 && index < size {
-            return index;
-        }
-        self.tracker.record_fault(format!("index {index} is out of bounds for dimension {dim} of size {size}"), native_stack());
-        0
+    /// The code is stopped: the report, with the machine stack of the access, and the process ends. What native code does when a check refuses: the checks are
+    /// calls that do not return when they fail, so the code needs no way to go on after a wrong access, and the report is at the access.
+    pub fn trap(&self, message: &str) -> ! {
+        trap(message)
     }
 
-    /// What native code does before an access (`__internal_dark_check`): the address to use, which is `address` when the access is fine, and, when it is refused (kept
-    /// as a fault with the native stack), a scratch buffer that is zeros to read and nobody's to write.
-    pub fn checked_address(&self, address: usize, len: usize, write: bool) -> usize {
-        match self.tracker.check_native(address, len, write) {
-            Ok(()) => address,
-            Err(message) => {
-                self.tracker.record_fault(message, native_stack());
-                self.tracker.scratch(len)
-            }
+    /// `__internal_dark_index(i, size, dim)`, called when the comparison in the code found the index out of bounds.
+    pub fn trap_index(&self, index: i64, size: i64, dim: i64) -> ! {
+        trap(&format!("index {index} is out of bounds for dimension {dim} of size {size}"))
+    }
+
+    /// `__internal_dark_bounds(block, address, bytes, write)`: the code has shown that the access is outside `block`, a block it made.
+    pub fn trap_bounds(&self, block: usize, address: usize, len: usize, write: bool) -> ! {
+        trap(&self.tracker.bounds_message(block, address, len, write))
+    }
+
+    /// `__internal_dark_check(address, bytes, write)`: native code is about to access memory; it ends if the access is refused.
+    pub fn check_or_trap(&self, address: usize, len: usize, write: bool) {
+        if let Err(message) = self.tracker.check_native(address, len, write) {
+            trap(&message);
         }
     }
 

@@ -513,6 +513,8 @@ pub(crate) enum HeapFn {
     Index,
     /// `__internal_dark_escape(address)`: the block at `address` is given to code the VM cannot see into (a C function), before the call.
     Escape,
+    /// `__internal_dark_bounds(block, address, bytes, write)`: the code has shown the access to be outside `block`; the answer is a scratch buffer.
+    Bounds,
 }
 
 struct HeapData {
@@ -544,12 +546,16 @@ unsafe extern "C" fn heap_entry(_cif: &libffi::low::ffi_cif, result: &mut u64, a
             heap.free(arg(0) as *mut std::ffi::c_void);
             return;
         }
-        HeapFn::Check => heap.checked_address(arg(0), arg(1), arg(2) != 0) as u64,
-        HeapFn::Index => heap.checked_index(arg(0) as i64, arg(1) as i64, arg(2) as i64) as u64,
+        HeapFn::Check => {
+            heap.check_or_trap(arg(0), arg(1), arg(2) != 0);
+            return;
+        }
+        HeapFn::Index => heap.trap_index(arg(0) as i64, arg(1) as i64, arg(2) as i64),
         HeapFn::Escape => {
             heap.escape_containing(arg(0));
-            0
+            return;
         }
+        HeapFn::Bounds => heap.trap_bounds(arg(0), arg(1), arg(2), arg(3) != 0),
     };
 }
 
@@ -802,10 +808,11 @@ impl Vm {
         use ffi::Kind;
         use libffi::middle::{Cif, Closure, Type};
         let word = Kind::Int { bits: 64, signed: false };
-        let table: [(&str, HeapFn, Vec<Kind>, Kind); 10] = [
-            ("__internal_dark_index", HeapFn::Index, vec![word, word, word], word),
-            ("__internal_dark_escape", HeapFn::Escape, vec![Kind::Ptr], word),
-            ("__internal_dark_check", HeapFn::Check, vec![Kind::Ptr, word, word], Kind::Ptr),
+        let table: [(&str, HeapFn, Vec<Kind>, Kind); 11] = [
+            ("__internal_dark_bounds", HeapFn::Bounds, vec![Kind::Ptr, Kind::Ptr, word, word], Kind::Void),
+            ("__internal_dark_index", HeapFn::Index, vec![word, word, word], Kind::Void),
+            ("__internal_dark_escape", HeapFn::Escape, vec![Kind::Ptr], Kind::Void),
+            ("__internal_dark_check", HeapFn::Check, vec![Kind::Ptr, word, word], Kind::Void),
             ("memcpy", HeapFn::Memcpy, vec![Kind::Ptr, Kind::Ptr, word], Kind::Ptr),
             ("malloc", HeapFn::Malloc, vec![word], Kind::Ptr),
             ("free", HeapFn::Free, vec![Kind::Ptr], Kind::Void),
@@ -905,14 +912,6 @@ impl Vm {
 
     /// Adds `stack_used() -> i64` and `stack_capacity() -> i64` (host functions that report [`stack_stats`] of the thread that calls them), for programs
     /// that check their own stack.
-    /// What native code did that the checks refuse, as the error of the call it was in.
-    fn native_fault(&self) -> Option<String> {
-        let faults = self.inner.heap.tracker().take_faults();
-        let first = faults.first()?;
-        let more = if faults.len() > 1 { format!("\n({} more memory errors in native code)", faults.len() - 1) } else { String::new() };
-        Some(format!("{}{more}", first.render()))
-    }
-
     pub fn add_stack_probes(&self) -> Result<(), String> {
         self.add_host_function("stack_used", |_| Ok(Value::Int(stack_stats().used as i64)))?;
         self.add_host_function("stack_capacity", |_| Ok(Value::Int(stack_stats().capacity as i64)))
@@ -1259,10 +1258,7 @@ impl Vm {
                 // an error in a VM function that the native code called comes back here, where there is a result to put it in
                 match take_error() {
                     Some(error) => Err(error),
-                    None => match self.native_fault() {
-                        Some(fault) => Err(fault),
-                        None => result,
-                    },
+                    None => result,
                 }
             }
         }
@@ -1446,11 +1442,7 @@ impl Vm {
         let result = unsafe { boxed::call(entry.address, &entry.sig, &values) };
         Some(match take_error() {
             Some(error) => Err(error),
-            // what the checks refused in the native code of the loop
-            None => match self.native_fault() {
-                Some(fault) => Err(fault),
-                None => result,
-            },
+            None => result,
         })
     }
 
@@ -1472,8 +1464,8 @@ impl Vm {
                 heap.free(arg(0)? as *mut std::ffi::c_void);
                 Value::Int(0)
             }
-            HeapFn::Check => Value::Int(heap.checked_address(arg(0)?, arg(1)?, arg(2)? != 0) as i64),
-            HeapFn::Index => Value::Int(heap.checked_index(arg(0)? as i64, arg(1)? as i64, arg(2)? as i64)),
+            // (the interpreter does not run the code that calls these: it has its own check)
+            HeapFn::Check | HeapFn::Index | HeapFn::Bounds => Value::Int(0),
             HeapFn::Escape => Value::Int(0),
         })
     }
@@ -2113,17 +2105,6 @@ mod tests {
         assert_eq!(vm.inner.heap.accounting(), heap::Accounting::Full);
         vm.set_accounting(heap::Accounting::Counters);
         assert_eq!(vm.inner.heap.accounting(), heap::Accounting::Full, "checking needs it");
-    }
-
-    #[test]
-    fn what_native_code_did_wrong_is_for_the_call_of_its_own_thread() {
-        let tracker = heap::Tracker::new();
-        let other = tracker.clone();
-        std::thread::spawn(move || other.record_fault("made on another thread".into(), vec![])).join().unwrap();
-        assert!(tracker.take_faults().is_empty(), "another thread's fault is not this call's");
-        tracker.record_fault("made here".into(), vec![]);
-        assert_eq!(tracker.take_faults().len(), 1);
-        assert!(tracker.take_faults().is_empty());
     }
 
     const CHECKED: &str = "func.func private @malloc(index) -> ptr\nfunc.func private @calloc(index, index) -> ptr\nfunc.func private @free(ptr)\nfunc.func private @realloc(ptr, index) -> ptr\nfunc.func private @memcpy(ptr, ptr, index)\nfunc.func private @fill(ptr)\n\

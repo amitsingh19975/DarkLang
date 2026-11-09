@@ -94,8 +94,8 @@ pub struct Policy {
     pub threshold: u32,
     /// The optimization level (0 to 3) of the native code.
     pub level: u8,
-    /// Check every load and store of the native code against the heap's blocks (the `check-accesses` pass puts a call before each; the VM
-    /// defines what it calls, `__internal_dark_check`, and turns a refusal into the error of the native call): a refusal is the error of the native call it was in.
+    /// Check the loads and stores of the native code against the heap's blocks (the `check-accesses` pass puts the questions in; the VM defines what they call). A refused access ends
+    /// the process with the report and the native stack. Loops stay in the interpreter meanwhile.
     pub check: bool,
 }
 

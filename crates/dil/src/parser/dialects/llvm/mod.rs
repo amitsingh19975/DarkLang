@@ -282,12 +282,26 @@ impl IrDialect for LlvmDialect {
             "llvm.inttoptr",
             "llvm.alloca",
             "llvm.intr.assume",
+            "llvm.unreachable",
         ]
     }
 
     /// `llvm.intr.assume %c`: a fact LLVM may use (it is undefined behaviour when it is false). The VM takes it as given and does nothing.
+    /// `llvm.unreachable`: the end of a block that cannot be reached (after a call that does not return); the VM stops if it is.
     fn vm_exec(&self, frame: &mut crate::vm::VmFrame<'_>, _op: crate::parser::ir::ids::OpId) -> Result<Option<crate::vm::Flow>, String> {
-        Ok((frame.op_name() == "llvm.intr.assume").then_some(crate::vm::Flow::Next))
+        match frame.op_name() {
+            "llvm.intr.assume" => Ok(Some(crate::vm::Flow::Next)),
+            "llvm.unreachable" => Err("reached an unreachable".into()),
+            _ => Ok(None),
+        }
+    }
+
+    fn op_flags(&self, name: &str) -> crate::parser::ir::flags::OpFlags {
+        use crate::parser::ir::flags::OpFlags;
+        match name {
+            "llvm.unreachable" => OpFlags::TERMINATOR | OpFlags::NORETURN,
+            _ => OpFlags::empty(),
+        }
     }
 
     /// MLIR's `assume` has operand bundles: no bundles, and the segment sizes that say so.

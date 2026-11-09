@@ -25,9 +25,14 @@ impl Stage {
 
 /// The program `source` at each stage. `level` is the LLVM optimization level (0 to 3) used for the last two.
 pub fn stages(source: &str, level: u8) -> Result<Vec<Stage>, String> {
+    stages_checked(source, level, false)
+}
+
+/// [`stages`] for the code the JIT builds with memory checking on (`check`).
+pub fn stages_checked(source: &str, level: u8, check: bool) -> Result<Vec<Stage>, String> {
     use melior::ir::operation::{OperationLike, OperationPrintingFlags};
     let context = jit::context();
-    let compiled = frontend::compile(source)?;
+    let compiled = frontend::compile_checked(source, check)?;
     let ir = compiled.text();
     let mut module = build::build(&context, &compiled)?;
     let flags = || OperationPrintingFlags::new().enable_debug_info(true, false);

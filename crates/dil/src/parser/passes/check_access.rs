@@ -1,30 +1,31 @@
 //! `check-accesses`: for the code the JIT builds when memory checking is on (the interpreter has its own check, `vm::heap::check_access`), the calls that
-//! ask the runtime about memory before the code touches it, and **no call where the code is provably right**.
+//! ask the runtime about memory before the code touches it, and **no call where the code is provably right**. A refusal ends the program on the spot, with
+//! the report and the machine stack of the access: the checks are calls that do not return when they fail, so the code needs no way to go on after a wrong
+//! access, and asking twice is asking once.
 //!
 //! ```text
-//! %v = ptr.load %p : i64            %q = func.call @__internal_dark_check(%p, 8, 0)       the address to use: %p, or a scratch buffer when it is refused
-//!                              =>   %v = ptr.load %q : i64
+//! %v = ptr.load %p : i64            func.call @__internal_dark_check(%p, 8, 0)        looks; does not come back if the access is refused
+//!                              =>   %v = ptr.load %p : i64
 //!
-//! %v = memref.load %m[%i, %j]       %i2 = func.call @__internal_dark_index(%i, %rows, 0)   the index to use: %i, or 0 when it is out of bounds
-//!                              =>   %j2 = func.call @__internal_dark_index(%j, %cols, 1)
-//!                                   %a  = ptr.offset (ptr.from_memref %m), (%i2 * %cols + %j2) : T
-//!                                   func.call @__internal_dark_check(%a, bytes, 0)         the block is live, the bytes are written
-//!                                   %v  = memref.load %m[%i2, %j2]
+//! %v = memref.load %m[%i, %j]       %ok = arith.cmpi ult, %i, %rows                   a comparison, that LLVM folds when it can show it true
+//!                              =>   cf.cond_br %ok, ^go, ^bad                          ^bad: func.call @__internal_dark_index(%i, %rows, 0)
+//!                                                                                              llvm.unreachable
+//!                                   (the same for %j)
+//!                                   func.call @__internal_dark_check(%a, bytes, 0)    the block is live, the bytes are written
+//!                                   %v = memref.load %m[%i, %j]
 //!
-//! func.call @strdup(%p)             func.call @__internal_dark_escape(%p)                  a C function may write the block: its bytes count as written
+//! func.call @strdup(%p)             func.call @__internal_dark_escape(%p)             a C function may write the block: its bytes count as written
 //! ```
 //!
 //! The program must declare what the calls call (the JIT's front end adds the declarations). An access that **cannot be wrong needs no call**, as with the
 //! bounds checks the JVM drops: a load or store at a constant offset (or one that a loop counts up to a constant bound) from a block of constant size, that
 //! the function allocated and has not freed (or given to a call) on any path to the access, and, for a `memref`, an index that the shape contains. What is
-//! proven is only what the function itself shows: anything that depends on a size, a pointer or an index that is an argument keeps its call.
+//! proven is only what the function itself shows: anything that depends on a size, a pointer or an index that is an argument keeps its test.
 //!
 //! What is known of an index comes from constants and sums, loops that count up to a constant, the width of the integer it was made from (an `i8` is
-//! below 256), the remainder or mask by a constant, and `{range = [lo, hi]}` on the op that made it. A question asked twice for the same address (or index)
-//! with no call between is asked once. These are checks for native code only: the interpreter's are in the VM.
-//!
-//! The scratch buffer and the clamped index are how the code goes on after a wrong access without doing harm (it cannot be stopped from there); the
-//! refusal is kept by the runtime and is the error of the native call that comes back to the VM.
+//! below 256), the remainder or mask by a constant, and `{range = [lo, hi]}` on the op that made it. A block of a size the function knows and still has, at an
+//! offset not known to be inside, is tested with a comparison in the code (and the call, which says by how much, only on the path that fails). A question asked
+//! twice for the same address with no call between is asked once. These are checks for native code only: the interpreter's are in the VM.
 
 use ahash::AHashSet;
 use dark_lang_common::index::Index;
@@ -43,18 +44,20 @@ use crate::parser::{
 
 /// The names are the runtime's own, long enough not to meet a program's: the program never writes them, the pass does.
 ///
-/// The function a `ptr` access is asked of: `(address, bytes, write) -> address to use`.
+/// The function a `ptr` access is asked of (it does not return when the access is refused): `(address, bytes, write) -> address to use`.
 pub const CHECK: &str = "__internal_dark_check";
-/// The function an index of a `memref` is asked of: `(index, size, dimension) -> index to use`.
+/// The function that ends the program for an index of a `memref` found out of bounds by the comparison in the code: `(index, size, dimension)`.
 pub const INDEX: &str = "__internal_dark_index";
-/// The function that tells a block is given to code the VM cannot see into: `(address) -> 0`.
+/// The function that tells a block is given to code the VM cannot see into: `(address)`.
 pub const ESCAPE: &str = "__internal_dark_escape";
+/// The function that ends the program for an access the code has shown to be outside the block it was made from: `(block, address, bytes, write)`.
+pub const BOUNDS: &str = "__internal_dark_bounds";
 
 /// What the front end declares for the calls (after the last line of the program).
 pub fn declarations() -> String {
     // (a name that starts with `__` is written in quotes)
     format!(
-        "func.func private @\"{CHECK}\"(ptr, i64, i64) -> ptr\nfunc.func private @\"{INDEX}\"(index, index, index) -> index\nfunc.func private @\"{ESCAPE}\"(ptr) -> i64\n"
+        "func.func private @\"{CHECK}\"(ptr, i64, i64)\nfunc.func private @\"{INDEX}\"(index, index, index)\nfunc.func private @\"{ESCAPE}\"(ptr)\nfunc.func private @\"{BOUNDS}\"(ptr, ptr, i64, i64)\n"
     )
 }
 
@@ -397,16 +400,15 @@ fn forget_writes(rw: &mut Rw<'_, '_>, root: ValueId) {
     if already || !rw.module().op(made).next.is_valid() {
         return;
     }
-    let i64t = rw.ctx().intern_type(Type::Integer(64));
     let sym = symbol(rw, ESCAPE);
-    let call = rw.create_after(made, OpSpec::new("func.call").operand(root).result(i64t).attr("callee", sym));
+    let call = rw.create_after(made, OpSpec::new("func.call").operand(root).attr("callee", sym));
     rw.editor.copy_name_span(call, made);
 }
 
 /// Whether `call` is one of the pass's own (`__internal_dark_check`, `__internal_dark_index`, `__internal_dark_escape`): they look at a block, they do not free it.
 fn is_check_call(rw: &Rw<'_, '_>, call: OpId) -> bool {
     let Some(AttrValue::SymbolRef(path, _)) = rw.m().attr(call, "callee") else { return false };
-    path.last().is_some_and(|id| [CHECK, INDEX, ESCAPE].contains(&rw.module().get_ident(*id)))
+    path.last().is_some_and(|id| [CHECK, INDEX, ESCAPE, BOUNDS].contains(&rw.module().get_ident(*id)))
 }
 
 /// Whether the access at `op` through `address` (of `bytes`) is inside a block the function made and still has.
@@ -435,34 +437,34 @@ fn constant_before(rw: &mut Rw<'_, '_>, anchor: OpId, n: i128, ty: crate::parser
     rw.constant(anchor, attr, ty)
 }
 
-/// An answer the pass asked for earlier in the same block, for the same question, with no call between (a call may free what the answer was about): the
-/// check is a function of the address and the block's state, so asking again gives the same. `Some(answer)` to use instead of asking.
-fn earlier_answer(rw: &Rw<'_, '_>, op: OpId, callee: &str, args: &[ValueId], ok: impl Fn(&Rw<'_, '_>, OpId) -> bool) -> Option<ValueId> {
+/// Whether the same question was asked earlier in the same block, with no call between (a call may free the block): the check depends on the address and the
+/// state of the block, and nothing has changed, so asking again says the same.
+fn already_asked(rw: &Rw<'_, '_>, op: OpId, callee: &str, first_arg: ValueId, covers: impl Fn(&Rw<'_, '_>, OpId) -> bool) -> bool {
     let mut at = rw.module().op(op).prev;
     for _ in 0..48 {
         if !at.is_valid() {
-            return None;
+            return false;
         }
         if rw.m().name(at) == "func.call" {
-            let Some(AttrValue::SymbolRef(path, _)) = rw.m().attr(at, "callee") else { return None };
-            if rw.module().get_ident(*path.last()?) == callee {
-                let given: Vec<ValueId> = rw.module().op(at).operands.iter().map(|u| u.value).collect();
-                if given.first() == args.first() && ok(rw, at) {
-                    return rw.results(at).first().copied();
+            let Some(AttrValue::SymbolRef(path, _)) = rw.m().attr(at, "callee") else { return false };
+            let Some(id) = path.last() else { return false };
+            let name = rw.module().get_ident(*id);
+            if name == callee {
+                if rw.module().op(at).operands.first().map(|u| u.value) == Some(first_arg) && covers(rw, at) {
+                    return true;
                 }
-            } else if !is_check_name(rw.module().get_ident(*path.last()?)) {
-                // another call: it may have freed the block
-                return None;
+            } else if !is_check_name(name) {
+                return false;
             }
         }
         at = rw.module().op(at).prev;
     }
-    None
+    false
 }
 
-/// The same, looking forward: questions already asked later in the run of code (the pass reaches the accesses in no order of its own) that this answer
-/// makes needless. Each is replaced by `answer`.
-fn fold_later(rw: &mut Rw<'_, '_>, op: OpId, callee: &str, first_arg: ValueId, answer: ValueId, covers: impl Fn(&Rw<'_, '_>, OpId) -> bool) {
+/// The same, looking forward: questions already asked later in the run of code (the pass reaches the accesses in no order of its own) that this one makes
+/// needless are taken out.
+fn drop_later(rw: &mut Rw<'_, '_>, op: OpId, callee: &str, first_arg: ValueId, covers: impl Fn(&Rw<'_, '_>, OpId) -> bool) {
     let mut at = rw.module().op(op).next;
     let mut found = Vec::new();
     for _ in 0..48 {
@@ -483,17 +485,92 @@ fn fold_later(rw: &mut Rw<'_, '_>, op: OpId, callee: &str, first_arg: ValueId, a
         at = rw.module().op(at).next;
     }
     for later in found {
-        rw.replace(later, &[answer]);
+        rw.erase(later);
     }
 }
 
 fn is_check_name(name: &str) -> bool {
-    [CHECK, INDEX, ESCAPE].contains(&name)
+    [CHECK, INDEX, ESCAPE, BOUNDS].contains(&name)
 }
 
 fn mark(rw: &mut Rw<'_, '_>, op: OpId) {
     let unit = rw.ctx().intern_attr(AttrValue::Unit(TokenSpanIndex::INVALID));
     rw.modify(op, |m| m.set_attr(DONE, unit));
+}
+
+/// What the access at `op` through `address` is, to the question of whether it needs one.
+enum Place {
+    /// Inside a block the function made and still has: no question.
+    Proven,
+    /// In a block the function made and still has, of a size it knows, but at an offset that is not known to be inside: a comparison with the size, that LLVM
+    /// can fold, and the question only when it fails. `offset` is the bytes from the start (the pieces to add), `limit` the first offset that is too far.
+    Sized { root: ValueId, terms: Vec<(ValueId, i128)>, limit: i128 },
+    /// Anything else: the question.
+    Unknown,
+}
+
+fn place(rw: &Rw<'_, '_>, op: OpId, address: ValueId, bytes: i128) -> Place {
+    let at = rw.module().op(op).parent;
+    // the chain of offsets from the root
+    let mut terms: Vec<(ValueId, i128)> = Vec::new();
+    let mut cur = address;
+    for _ in 0..8 {
+        let Some(def) = def_op(rw, cur) else { return Place::Unknown };
+        if rw.m().name(def) != "ptr.offset" {
+            break;
+        }
+        let Some(AttrValue::Type(elem, _)) = rw.m().attr(def, "elem") else { return Place::Unknown };
+        let Ok(size) = crate::vm::memory::size_of(rw.module(), rw.ctx(), *elem) else { return Place::Unknown };
+        terms.push((rw.module().op(def).operands[1].value, size as i128));
+        cur = rw.module().op(def).operands[0].value;
+    }
+    let Some(block) = own_block(rw, cur) else { return Place::Unknown };
+    // the block must still be there
+    if block.kills.iter().any(|&k| k == op || runs_after(rw, k, op)) {
+        return Place::Unknown;
+    }
+    let mut offset = Interval::exact(0);
+    for (index, size) in &terms {
+        let i = interval(rw, *index, at, 0);
+        offset = Interval { lo: offset.lo.zip(i.lo).map(|(o, i)| o + i * size), hi: offset.hi.zip(i.hi).map(|(o, i)| o + i * size) };
+    }
+    if offset.within(0, block.size - bytes) {
+        return Place::Proven;
+    }
+    if block.size - bytes >= 0 && !terms.is_empty() {
+        return Place::Sized { root: cur, terms, limit: block.size - bytes + 1 };
+    }
+    Place::Unknown
+}
+
+/// Cuts the block at `op` so that the code goes on when `ok`, and ends (in `trap`, which makes the call that does not return) when not:
+///
+/// ```text
+/// entry:  …  cf.cond_br %ok, ^go, ^bad
+/// bad:    func.call @…(…)            llvm.unreachable
+/// go:     op …
+/// ```
+///
+/// `ok` is a plain comparison, so LLVM folds it away (and the block that cannot be reached with it) when it can show it is true.
+fn trap_unless(rw: &mut Rw<'_, '_>, op: OpId, ok: ValueId, trap: impl FnOnce(&mut Rw<'_, '_>, crate::parser::ir::ids::BlockId)) {
+    let entry = rw.module().op(op).parent;
+    let region = rw.module().block(entry).parent;
+    let go = rw.split_block(op);
+    let bad = rw.create_block(region, Some(entry), &[]);
+    trap(rw, bad);
+    let end = rw.create_at_end(bad, OpSpec::new("llvm.unreachable"));
+    rw.editor.copy_name_span(end, op);
+    let branch = rw.create_at_end(entry, OpSpec::new("cf.cond_br").operand(ok).successor(go, &[]).successor(bad, &[]));
+    rw.editor.copy_name_span(branch, op);
+}
+
+fn compare(rw: &mut Rw<'_, '_>, before: OpId, predicate: &str, a: ValueId, b: ValueId) -> ValueId {
+    let i1 = rw.ctx().intern_type(Type::Integer(1));
+    let id = rw.module().intern_string(predicate);
+    let attr = rw.ctx().intern_attr(AttrValue::Str(id, TokenSpanIndex::INVALID));
+    let made = rw.create_before(before, OpSpec::new("arith.cmpi").operands(&[a, b]).result(i1).attr("predicate", attr));
+    rw.editor.copy_name_span(made, before);
+    rw.results(made)[0]
 }
 
 /// `ptr.load` and `ptr.store`: the address goes through `__internal_dark_check`, unless the access is proven.
@@ -517,40 +594,62 @@ fn check_pointer(rw: &mut Rw<'_, '_>, op: OpId, write: bool) -> Option<()> {
         mark(rw, op);
         return Some(());
     }
-    // asked already, at least as much: the answer is the same
-    let reuse = earlier_answer(rw, op, CHECK, &[address], |rw, earlier| {
+    // a block of a known size, still there: the size is compared in the code, and the question is asked only when the offset is too far
+    if let Place::Sized { root, terms, limit } = place(rw, op, address, bytes) {
+        forget_writes(rw, root);
+        let index_ty = rw.ctx().intern_type(Type::Index);
+        let mut offset: Option<ValueId> = None;
+        for (index, size) in &terms {
+            let scale = constant_before(rw, op, *size, index_ty);
+            let scaled = rw.create_before(op, OpSpec::new("arith.muli").operands(&[*index, scale]).result(index_ty));
+            rw.editor.copy_name_span(scaled, op);
+            let piece = rw.results(scaled)[0];
+            offset = Some(match offset {
+                None => piece,
+                Some(sum) => {
+                    let added = rw.create_before(op, OpSpec::new("arith.addi").operands(&[sum, piece]).result(index_ty));
+                    rw.editor.copy_name_span(added, op);
+                    rw.results(added)[0]
+                }
+            });
+        }
+        let bound = constant_before(rw, op, limit, index_ty);
+        // (unsigned: a negative offset is a huge one)
+        let ok = compare(rw, op, "ult", offset.expect("a sized place has a term"), bound);
+        let i64t = rw.ctx().intern_type(Type::Integer(64));
+        let (len, flag) = (constant_before(rw, op, bytes, i64t), constant_before(rw, op, i128::from(write), i64t));
+        // the comparison is false: the access is outside the block, and the runtime says by how much, and ends the program
+        let sym = symbol(rw, BOUNDS);
+        trap_unless(rw, op, ok, |rw, bad| {
+            let call = rw.create_at_end(bad, OpSpec::new("func.call").operands(&[root, address, len, flag]).attr("callee", sym));
+            rw.editor.copy_name_span(call, op);
+        });
+        mark(rw, op);
+        return Some(());
+    }
+    // asked already, at least as much: nothing to add
+    if already_asked(rw, op, CHECK, address, |rw, earlier| {
         let given: Vec<ValueId> = rw.module().op(earlier).operands.iter().map(|u| u.value).collect();
         let (len, flag) = (given.get(1).and_then(|&v| constant(rw, v)), given.get(2).and_then(|&v| constant(rw, v)));
         matches!((len, flag), (Some(l), Some(f)) if l >= bytes && (f == 1 || !write))
-    });
-    if let Some(checked) = reuse {
-        let unit = rw.ctx().intern_attr(AttrValue::Unit(TokenSpanIndex::INVALID));
-        rw.modify(op, |m| {
-            m.set_operand(slot, checked);
-            m.set_attr(DONE, unit);
-        });
+    }) {
+        mark(rw, op);
         return Some(());
     }
     let i64t = rw.ctx().intern_type(Type::Integer(64));
     let len = constant_before(rw, op, bytes, i64t);
     let flag = constant_before(rw, op, i128::from(write), i64t);
     let sym = symbol(rw, CHECK);
-    let ptr = rw.module().value(address).ty;
-    let call = rw.create_before(op, OpSpec::new("func.call").operands(&[address, len, flag]).result(ptr).attr("callee", sym));
+    let call = rw.create_before(op, OpSpec::new("func.call").operands(&[address, len, flag]).attr("callee", sym));
     // it stands where the access was written, so a report points at it
     rw.editor.copy_name_span(call, op);
-    let checked = rw.results(call)[0];
     // questions asked later for the same address, that this one covers
-    fold_later(rw, call, CHECK, address, checked, |rw, later| {
+    drop_later(rw, call, CHECK, address, |rw, later| {
         let given: Vec<ValueId> = rw.module().op(later).operands.iter().map(|u| u.value).collect();
         let (l, f) = (given.get(1).and_then(|&v| constant(rw, v)), given.get(2).and_then(|&v| constant(rw, v)));
         matches!((l, f), (Some(l), Some(f)) if l <= bytes && (write || f == 0))
     });
-    let unit = rw.ctx().intern_attr(AttrValue::Unit(TokenSpanIndex::INVALID));
-    rw.modify(op, |m| {
-        m.set_operand(slot, checked);
-        m.set_attr(DONE, unit);
-    });
+    mark(rw, op);
     Some(())
 }
 
@@ -578,7 +677,6 @@ fn check_buffer(rw: &mut Rw<'_, '_>, op: OpId, write: bool) -> Option<()> {
     };
     // the sizes of the dimensions: constants, or read from the buffer
     let mut sizes: Vec<ValueId> = Vec::new();
-    let mut safe: Vec<ValueId> = Vec::new();
     let sym = symbol(rw, INDEX);
     for (k, (&index, dim)) in indices.iter().zip(&dims).enumerate() {
         let size = match dim {
@@ -592,36 +690,18 @@ fn check_buffer(rw: &mut Rw<'_, '_>, op: OpId, write: bool) -> Option<()> {
             Dim::Param(_) => return None,
         };
         sizes.push(size);
-        // an index the shape contains needs no question
+        // an index the shape contains needs no test
         let known = interval(rw, index, at, 0);
         if matches!(dim, Dim::Fixed(n) if known.within(0, *n as i128 - 1)) {
-            safe.push(index);
             continue;
         }
-        // the same index of the same dimension, asked before in this run of code: the same answer
-        let again = earlier_answer(rw, op, INDEX, &[index], |rw, earlier| {
-            let given: Vec<ValueId> = rw.module().op(earlier).operands.iter().map(|u| u.value).collect();
-            given.get(1) == Some(&size) || matches!((given.get(1).and_then(|&v| constant(rw, v)), constant(rw, size)), (Some(a), Some(b)) if a == b)
-        });
-        if let Some(answer) = again {
-            safe.push(answer);
-            continue;
-        }
+        // a comparison with the size, that LLVM folds when it can show it true; the call, which ends the program, only when it is false
         let which = constant_before(rw, op, k as i128, index_ty);
-        let call = rw.create_before(op, OpSpec::new("func.call").operands(&[index, size, which]).result(index_ty).attr("callee", sym));
-        rw.editor.copy_name_span(call, op);
-        let answer = rw.results(call)[0];
-        // what the question ensures, told to LLVM: the index is in [0, size) afterwards, so what it can see of the access is settled
-        if let Some(n) = constant(rw, size) {
-            if n > 0 {
-                let _ = super::assume::assume_between(rw, call, answer, 0, n - 1, false);
-            }
-        }
-        fold_later(rw, call, INDEX, index, answer, |rw, later| {
-            let given: Vec<ValueId> = rw.module().op(later).operands.iter().map(|u| u.value).collect();
-            given.get(1) == Some(&size) || matches!((given.get(1).and_then(|&v| constant(rw, v)), constant(rw, size)), (Some(a), Some(b)) if a == b)
+        let ok = compare(rw, op, "ult", index, size);
+        trap_unless(rw, op, ok, |rw, bad| {
+            let call = rw.create_at_end(bad, OpSpec::new("func.call").operands(&[index, size, which]).attr("callee", sym));
+            rw.editor.copy_name_span(call, op);
         });
-        safe.push(answer);
     }
     // the element, as an address
     if plain {
@@ -630,7 +710,7 @@ fn check_buffer(rw: &mut Rw<'_, '_>, op: OpId, write: bool) -> Option<()> {
             let i64t = rw.ctx().intern_type(Type::Integer(64));
             // row-major: ((i0 * s1 + i1) * s2 + i2) …
             let mut linear: Option<ValueId> = None;
-            for (k, &i) in safe.iter().enumerate() {
+            for (k, &i) in indices.iter().enumerate() {
                 linear = Some(match linear {
                     None => i,
                     Some(acc) => {
@@ -653,17 +733,11 @@ fn check_buffer(rw: &mut Rw<'_, '_>, op: OpId, write: bool) -> Option<()> {
             let len = constant_before(rw, op, bytes as i128, i64t);
             let flag = constant_before(rw, op, i128::from(write), i64t);
             let check = symbol(rw, CHECK);
-            let call = rw.create_before(op, OpSpec::new("func.call").operands(&[address, len, flag]).result(ptr).attr("callee", check));
+            let call = rw.create_before(op, OpSpec::new("func.call").operands(&[address, len, flag]).attr("callee", check));
             rw.editor.copy_name_span(call, op);
         }
     }
-    let unit = rw.ctx().intern_attr(AttrValue::Unit(TokenSpanIndex::INVALID));
-    rw.modify(op, |m| {
-        for (k, &i) in safe.iter().enumerate() {
-            m.set_operand(first_index + k, i);
-        }
-        m.set_attr(DONE, unit);
-    });
+    mark(rw, op);
     Some(())
 }
 
@@ -675,7 +749,7 @@ fn escape_blocks(rw: &mut Rw<'_, '_>, op: OpId) -> Option<()> {
     }
     let AttrValue::SymbolRef(path, _) = rw.m().attr(op, "callee")? else { return None };
     let name = rw.module().get_ident(*path.last()?).to_owned();
-    if [CHECK, INDEX, ESCAPE].contains(&name.as_str()) || crate::vm::heap::is_heap_function(&name) || name == "memcpy" {
+    if [CHECK, INDEX, ESCAPE, BOUNDS].contains(&name.as_str()) || crate::vm::heap::is_heap_function(&name) || name == "memcpy" {
         return None;
     }
     // declared with no body: C wrote there; a function of the program: the blocks this function owns, whose accesses here need no question, may have been
@@ -697,10 +771,9 @@ fn escape_blocks(rw: &mut Rw<'_, '_>, op: OpId) -> Option<()> {
     if pointers.is_empty() {
         return None;
     }
-    let i64t = rw.ctx().intern_type(Type::Integer(64));
     let sym = symbol(rw, ESCAPE);
     for p in pointers {
-        let call = rw.create_before(op, OpSpec::new("func.call").operand(p).result(i64t).attr("callee", sym));
+        let call = rw.create_before(op, OpSpec::new("func.call").operand(p).attr("callee", sym));
         rw.editor.copy_name_span(call, op);
     }
     mark(rw, op);
