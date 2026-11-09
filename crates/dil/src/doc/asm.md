@@ -478,3 +478,14 @@ dbg.mem.untrack %p               // the block at %p is about to be freed
 The `track-allocations` pass puts them next to the calls (`malloc`, `calloc`, `aligned_alloc` after; `free` before; `realloc` both), standing where the call was written, so the report of a leak points at the allocation. The ops are what anyone who wants the report for their own allocations emits (or runs the pass for): the VM keeps a `Tracker` (`vm::track`: `track`, `untrack`, `report`, the checks; it never allocates) and native code calls the same one (`__dbg_mem_track`, `__dbg_mem_untrack`, defined in ORC next to the heap's functions; give the tiering `Policy { track: true, .. }`). A free the tracker finds bad is recorded and the `free` that follows it is dropped, as with `Full`. A program without the ops costs nothing, and one whose ownership was verified can leave them out: that is the end of the road for the three levels.
 
 Costs, in ns per `malloc` + store + load + `free` of the interpreter (release build, `cargo run --release -p dark-lang-dil --example heap_bench`): the loop alone 40; plain mimalloc 165; `Full` 354 (196 without call sites); `Counters` 207; `Ops` 394 (306 without call sites).
+
+**Declaring what a function does to blocks.** The pass does not know `malloc`: the declaration of a function says it. A result marked `{track}` is a new block (`size = i` takes its size from parameter `i`, `size = [i, j]` is the product of two parameters, no `size` is a block of a size nobody says, recorded as 0 bytes), and a parameter marked `{untrack}` is freed by the function:
+
+```text
+func.func private @pool_get(index) -> ptr attributes {res_attrs = [{own, track, size = 0}]}
+func.func private @pool_put(ptr {own, untrack})
+```
+
+`track` and `untrack` live in the same dictionaries as the ownership modes (`own`, `borrow`, …) and do not disturb them. The pass puts `dbg.mem.untrack` before such a call and `dbg.mem.track` after it, so a host allocator, a C library's function or any other function without a body is accounted for. A function that has a body needs none: the calls it makes carry the ops already. Without attributes the VM's own heap functions (`malloc`, `calloc`, `aligned_alloc`, `realloc`, `free`) behave as if they had them. The attributes are the program's word, like `{unchecked}` (`audit-ownership` lists them), and a free the tracker finds bad is only dropped for the heap's own `free` and `realloc`: another `{untrack}` function is still called.
+
+**Debug and release.** `dark --run` tracks by default (`--accounting ops`: leak report with stacks, bad frees, in the VM and the JIT) and `--release` does not (`--accounting off`: the program goes straight to the allocator, and a bug such as a double free is the program's own). `--accounting` says either explicitly, and `--check-memory` brings full accounting back.

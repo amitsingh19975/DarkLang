@@ -2115,6 +2115,72 @@ mod tests {
     }
 
     #[test]
+    fn a_declaration_says_which_functions_make_and_free_blocks() {
+        // an allocator of the host's own: the VM knows nothing of it but what the declarations say
+        let layout = std::alloc::Layout::from_size_align(64, 8).unwrap();
+        let vm = Vm::new();
+        vm.set_leak_report(false);
+        vm.set_accounting(heap::Accounting::Ops);
+        vm.add_host_function("pool_get", move |_| Ok(Value::Int(unsafe { std::alloc::alloc(layout) } as i64))).unwrap();
+        vm.add_host_function("pool_put", move |a| {
+            unsafe { std::alloc::dealloc(a[0].int()? as *mut u8, layout) };
+            Ok(Value::Int(0))
+        })
+        .unwrap();
+        let source = "func.func private @pool_get(index) -> ptr attributes {res_attrs = [{track, size = 0}]}\n\
+            func.func private @pool_put(ptr {untrack})\n\
+            func.func @balanced() -> i64 {\n %n = arith.constant 64 : index\n %p = func.call @pool_get(%n) : (index) -> ptr\n func.call @pool_put(%p) : (ptr) -> ()\n %r = arith.constant 1 : i64\n func.return %r : i64\n}\n\
+            func.func @keep() -> i64 {\n %n = arith.constant 64 : index\n %p = func.call @pool_get(%n) : (index) -> ptr\n %r = arith.constant 2 : i64\n func.return %r : i64\n}";
+        vm.add_source_named(source, "pool.dil").unwrap();
+        assert_eq!(vm.call("balanced", &[]), Ok(Value::Int(1)));
+        assert!(vm.leak_report().is_clean(), "{}", vm.leak_report().render());
+        assert_eq!((vm.leak_report().stats.allocations, vm.leak_report().stats.frees), (1, 1));
+        // the one that is not given back is in the report, 64 bytes, at the call of `pool_get`
+        assert_eq!(vm.call("keep", &[]), Ok(Value::Int(2)));
+        let report = vm.leak_report();
+        assert_eq!((report.leaks.len(), report.leaks[0].size), (1, 64), "{}", report.render());
+        assert!(report.render().contains("func.call @pool_get") && report.render().contains("@keep"), "{}", report.render());
+        // clean up what the test leaked on purpose
+        let leaked = report.leaks[0].address;
+        unsafe { std::alloc::dealloc(leaked as *mut u8, layout) };
+    }
+
+    #[test]
+    fn tracking_and_ownership_modes_can_share_a_dictionary() {
+        let layout = std::alloc::Layout::from_size_align(32, 8).unwrap();
+        let vm = Vm::new();
+        vm.set_leak_report(false);
+        vm.set_accounting(heap::Accounting::Ops);
+        vm.add_host_function("get", move |_| Ok(Value::Int(unsafe { std::alloc::alloc(layout) } as i64))).unwrap();
+        vm.add_host_function("put", move |a| {
+            unsafe { std::alloc::dealloc(a[0].int()? as *mut u8, layout) };
+            Ok(Value::Int(0))
+        })
+        .unwrap();
+        // `own` says who frees it, `track` and `untrack` say the runtime should hear of it: one dictionary holds both
+        let source = "func.func private @get(index) -> ptr attributes {res_attrs = [{own, track, size = 0}]}\n\
+            func.func private @put(ptr {own, untrack})\n\
+            func.func @f() -> i64 {\n %n = arith.constant 32 : index\n %p = func.call @get(%n) : (index) -> ptr\n func.call @put(%p) : (ptr) -> ()\n %r = arith.constant 1 : i64\n func.return %r : i64\n}";
+        vm.add_source_named(source, "both.dil").unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(vm.call("f", &[]), Ok(Value::Int(1)));
+        let stats = vm.leak_report().stats;
+        assert_eq!((stats.allocations, stats.frees), (1, 1));
+        assert!(vm.leak_report().is_clean());
+    }
+
+    #[test]
+    fn a_size_nobody_says_is_a_block_of_unknown_size() {
+        let vm = Vm::new();
+        vm.set_leak_report(false);
+        vm.set_accounting(heap::Accounting::Ops);
+        vm.add_host_function("make", |_| Ok(Value::Int(0x1000))).unwrap();
+        vm.add_source("func.func private @make() -> ptr attributes {res_attrs = [{track}]}\nfunc.func @f() -> i64 {\n %p = func.call @make() : () -> ptr\n %r = arith.constant 3 : i64\n func.return %r : i64\n}").unwrap();
+        assert_eq!(vm.call("f", &[]), Ok(Value::Int(3)));
+        let report = vm.leak_report();
+        assert_eq!((report.leaks.len(), report.leaks[0].size), (1, 0));
+    }
+
+    #[test]
     fn a_double_free_is_recorded_and_ignored_with_dbg_ops() {
         let vm = with_ops();
         assert_eq!(vm.call("twice", &[]), Ok(Value::Int(2)));
