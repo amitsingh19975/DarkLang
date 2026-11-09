@@ -3416,3 +3416,38 @@ fn the_calls_that_end_the_program_are_declared_cold_and_noreturn_for_llvm() {
         assert!(!attributes.contains("noreturn"), "{attributes}");
     }
 }
+
+#[test]
+fn functions_of_signed_and_unsigned_integers_run_natively_and_agree_with_the_vm() {
+    use crate::tier::{Policy, Tiering};
+    use dark_lang_common::runtime::Runtime;
+    use dark_lang_dil::vm::{Value, Vm};
+    let source = "func.func @half(%a: si32, %b: ui16) -> si32 {\n %two = arith.constant 2 : si32\n %q = arith.divsi %a, %two : si32\n func.return %q : si32\n}\n\
+        func.func @widen(%u: ui8) -> ui32 {\n %w = arith.extui %u : ui8 to ui32\n func.return %w : ui32\n}\n\
+        func.func @fail(%s: si8, %u: ui8) {\n cf.panic f\"s={%s} u={%u} su={%s:u}\"\n}";
+    let calls: [(&str, Vec<Value>); 3] = [("half", vec![Value::Int(-7), Value::Int(3)]), ("widen", vec![Value::Int(255)]), ("half", vec![Value::Int(100), Value::Int(0)])];
+    // the interpreter's answers
+    let vm = Vm::new();
+    vm.add_source(source).unwrap();
+    let expected: Vec<Result<Value, String>> = calls.iter().map(|(f, a)| vm.call(f, a)).collect();
+    let in_vm = vm.call_traced("fail", &[Value::Int(0xff), Value::Int(0xff)]).unwrap_err().message;
+    assert_eq!(in_vm, "s=-1 u=255 su=255");
+    // the same program, native
+    let runtime = Arc::new(Runtime::new());
+    let native = Vm::with_runtime(runtime.clone());
+    native.add_source(source).unwrap();
+    let tiering = Arc::new(Tiering::start(runtime, source, Policy { threshold: 1, level: 0, check: false }).unwrap());
+    for (_, id) in tiering.functions().to_vec() {
+        tiering.request(id);
+    }
+    tiering.wait_idle(std::time::Duration::from_secs(60));
+    let hook = tiering.clone();
+    native.set_call_hook(move |id| hook.called(id));
+    for f in ["half", "widen", "fail"] {
+        assert!(crate::tier::is_native(native.runtime(), native.function_id(f).unwrap()), "{f} runs natively: {:?}", tiering.outcome(native.function_id(f).unwrap()));
+    }
+    for ((f, args), want) in calls.iter().zip(&expected) {
+        assert_eq!(&native.call(f, args), want, "{f}({args:?})");
+    }
+    assert_eq!(native.call_traced("fail", &[Value::Int(0xff), Value::Int(0xff)]).unwrap_err().message, in_vm);
+}

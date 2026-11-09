@@ -520,8 +520,8 @@ impl<'c, 'm> Builder<'c, 'm> {
         };
         Ok(match ty {
             DilType::Integer(n) => IntegerType::new(self.ctx, n).into(),
-            DilType::Signed(n) => IntegerType::signed(self.ctx, n).into(),
-            DilType::Unsigned(n) => IntegerType::unsigned(self.ctx, n).into(),
+            // MLIR's arithmetic (and the calls the boxed entry makes) take signless integers: the sign is in the op (`divsi`, `shrui`), as it is in the IR
+            DilType::Signed(n) | DilType::Unsigned(n) => IntegerType::new(self.ctx, n).into(),
             DilType::Float(FloatKind::F16) => Type::float16(self.ctx),
             DilType::Float(FloatKind::BF16) => Type::bfloat16(self.ctx),
             DilType::Float(FloatKind::F32) => Type::float32(self.ctx),

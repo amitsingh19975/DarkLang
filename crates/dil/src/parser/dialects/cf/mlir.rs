@@ -157,13 +157,6 @@ fn word_of(
             if bits > 128 {
                 return Err(format!("an integer of {bits} bits cannot be in a message"));
             }
-            // MLIR's arithmetic takes signless integers: a `siN` or `uiN` is the same bits as an `iN`
-            let (ty, mlir) = if signed.is_some() {
-                let plain = ctx.intern_type(Type::Integer(bits));
-                (plain, emit.op("builtin.unrealized_conversion_cast", &[mlir], &[plain], vec![])[0])
-            } else {
-                (ty, mlir)
-            };
             if bits > 64 {
                 // the low word, and the high one shifted down
                 let sixty_four = emit.op("arith.constant", &[], &[ty], vec![("value", MlirAttr::Int(64, Some(ty)))])[0];

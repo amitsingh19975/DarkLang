@@ -605,6 +605,22 @@ impl VmDebugger for Hook {
         let _ = self.stop(stop);
     }
 
+    fn fault_report(&self, stop: &Stop, message: &str, report: Option<&dark_lang_dil::vm::panic::PanicReport>) {
+        let Some(report) = report else {
+            return self.fault(stop, message);
+        };
+        // a panic: the report (the message and the source it marks) goes to the console, and the stop says so
+        {
+            let mut g = self.0.lock();
+            g.say(report.render());
+            register(&mut g, stop.thread);
+            if let Some(t) = g.threads.get_mut(&stop.thread) {
+                t.reason = Some(format!("panic: {}", message.lines().next().unwrap_or("")));
+            }
+        }
+        let _ = self.stop(stop);
+    }
+
     fn stop(&self, stop: &Stop) -> Control {
         let me = stop.thread;
         let engine = &self.0;

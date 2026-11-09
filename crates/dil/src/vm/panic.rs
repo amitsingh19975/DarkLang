@@ -159,6 +159,11 @@ pub fn set_pending(report: PanicReport) {
     PENDING.with(|p| *p.borrow_mut() = Some(report));
 }
 
+/// The pending report of the failure with this `message`, left where it is (a debugger looks at it where the op failed; the failure is recorded after).
+pub(super) fn peek_pending(message: &str) -> Option<PanicReport> {
+    PENDING.with(|p| p.borrow().as_ref().filter(|r| r.message == message).cloned())
+}
+
 /// The pending report, if it is the one of the failure with this `message` (a report left over from an error nobody recorded is not another failure's).
 pub(super) fn take_pending(message: &str) -> Option<PanicReport> {
     PENDING.with(|p| {

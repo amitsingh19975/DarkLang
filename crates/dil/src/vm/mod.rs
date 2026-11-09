@@ -1734,7 +1734,7 @@ impl Vm {
                                 thread_name: current.name().map(str::to_owned),
                                 frames: debug::frames(&acts, &regs),
                             };
-                            d.fault(&stop, &e);
+                            d.fault_report(&stop, &e, panic::peek_pending(&e).as_ref());
                         }
                         break Err(e);
                     }
