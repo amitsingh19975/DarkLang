@@ -12,6 +12,68 @@ pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, St
             let taken = frame.operand(op, 0)?.int()? != 0;
             frame.jump(op, if taken { 0 } else { 1 })?
         }
+        "cf.assert" => {
+            if frame.operand(op, 0)?.int()? != 0 {
+                return Ok(Some(Flow::Next));
+            }
+            return Err(panic(frame, op, 1));
+        }
+        "cf.panic" => return Err(panic(frame, op, 0)),
         _ => return Ok(None),
     }))
+}
+
+/// The failure of a `cf.panic` or a `cf.assert` that failed: the message is rendered from the values the op names, and the report (with the parts of the
+/// source it marks) goes with the failure.
+fn panic(frame: &mut VmFrame<'_>, op: OpId, first: usize) -> String {
+    use crate::parser::ir::{
+        attr::AttrValue,
+        template::{Spec, Template},
+    };
+    let (ctx, module) = (frame.ctx, frame.module);
+    // every template's values, in order; a string is read from memory (checked, when the heap checks)
+    let text = |key: &str| -> Vec<String> {
+        let Some(AttrValue::Dict(items, _)) = ctx.get_attr(module.op(op).attrs) else { return Vec::new() };
+        let key = module.attr_key(key);
+        let Some((_, value)) = items.iter().find(|(k, _)| *k == key) else { return Vec::new() };
+        match ctx.get_attr(*value) {
+            Some(AttrValue::Str(s, _)) => vec![module.get_string(*s).to_owned()],
+            Some(AttrValue::List(values, _)) => values
+                .iter()
+                .filter_map(|v| if let AttrValue::Str(s, _) = v { Some(module.get_string(*s).to_owned()) } else { None })
+                .collect(),
+            _ => Vec::new(),
+        }
+    };
+    let mut specs = Vec::new();
+    let labels = text("labels");
+    for t in text("msg").into_iter().chain(labels.chunks(2).filter_map(|p| p.get(1).cloned())) {
+        if let Ok(template) = Template::parse(&t) {
+            specs.extend(template.value_specs());
+        }
+    }
+    let mut args = Vec::new();
+    let mut at = first;
+    for spec in specs {
+        let arg = if spec == Spec::Str {
+            let (pointer, length) = (frame.operand(op, at), frame.operand(op, at + 1));
+            match (pointer.and_then(|v| v.int()), length.and_then(|v| v.int())) {
+                (Ok(p), Ok(n)) => Some(crate::parser::ir::template::Arg::Str(frame.vm.read_message_string(p as u64 as usize, n as u64 as usize))),
+                _ => None,
+            }
+        } else {
+            let value = frame.operand(op, at);
+            let ty = frame.operand_type(op, at);
+            match (value, ty) {
+                (Ok(v), Ok(t)) => crate::vm::panic::arg_of(ctx, t, &v),
+                _ => None,
+            }
+        };
+        at += spec.operands();
+        args.push(arg.unwrap_or(crate::parser::ir::template::Arg::Str("{?}".into())));
+    }
+    let report = crate::vm::panic::build_report(ctx, module, op, &args);
+    let message = report.message.clone();
+    crate::vm::panic::set_pending(report);
+    message
 }

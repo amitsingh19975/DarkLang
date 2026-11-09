@@ -254,6 +254,8 @@ pub struct VmError {
     pub backtrace: Backtrace,
     /// The name of the thread it happened on, if it has one.
     pub thread: Option<String>,
+    /// What a panic points at and says about the source, when it is one (`cf.panic`, `cf.assert`, a refused access of checked code).
+    pub report: Option<super::panic::PanicReport>,
 }
 
 impl VmError {
@@ -262,6 +264,7 @@ impl VmError {
             message,
             backtrace: Backtrace::default(),
             thread: std::thread::current().name().map(str::to_owned),
+            report: None,
         }
     }
 
@@ -279,6 +282,16 @@ impl VmError {
         // a message of several lines is the report of native code that was stopped: it has its frames already
         if self.message.contains('\n') {
             return self.message.trim_end().to_owned();
+        }
+        // a panic: its report (the message and the source it marks), then the stack
+        if let Some(report) = &self.report {
+            let mut info = ThreadInfo::new().crashed();
+            if let Some(name) = &self.thread {
+                info = ThreadInfo::named(name.clone()).crashed();
+            }
+            let stack = Thread::new(info, self.backtrace.to_stack_trace("stack"));
+            let stack = thread_to_string(&stack, &StackTraceOptions::default(), &RendererConfig::default());
+            return format!("{}\n\n{}", report.render(), stack.trim_end());
         }
         thread_to_string(
             &self.to_thread(),
@@ -333,6 +346,7 @@ pub(super) fn record(message: &str, backtrace: Backtrace) {
                     message: message.to_owned(),
                     backtrace,
                     thread: std::thread::current().name().map(str::to_owned),
+                    report: super::panic::take_pending(message),
                 })
             }
         }

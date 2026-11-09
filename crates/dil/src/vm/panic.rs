@@ -1,0 +1,203 @@
+//! A panic's report: the message, the place it points at, and the parts of the source it marks (the labels), drawn the way a compile error is, above the
+//! stack trace.
+//!
+//! ```text
+//! fatal error: index 9 is out of bounds for size 4
+//!     ├─[game.dk:42:3]
+//!  42 |     board[row + 1] = piece
+//!     ┆   ╰ 1 ╯^╰─ 2 ─╯^^^^^^^^^
+//!     ├─1  has 4 elements
+//!     ╰─2  this index is 9
+//! ```
+
+use std::cell::RefCell;
+
+use crate::parser::ir::{source::SourcePosition, template::Arg};
+
+/// A part of the source and what the report says about it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PanicLabel {
+    pub at: SourcePosition,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PanicReport {
+    pub message: String,
+    /// Where it happened (the whole expression), if the front end said.
+    pub primary: Option<SourcePosition>,
+    pub labels: Vec<PanicLabel>,
+}
+
+impl PanicReport {
+    pub fn new(message: impl Into<String>) -> PanicReport {
+        PanicReport { message: message.into(), ..Default::default() }
+    }
+
+    /// The report as text, without the stack: the message, then the source with its marks, drawn by the diagnostics crate as a compile error is.
+    pub fn render(&self) -> String {
+        use dark_lang_diagnostics::{
+            basic::DiagnosticBuilderContext, consumer::{Consumer, StringConsumer}, converter::LocationConverter, emitter::Emitter, location::Location, span::Span,
+        };
+        // the places the labels are, as the numbers the emitter is given
+        struct Places<'a> {
+            places: Vec<&'a SourcePosition>,
+            /// The lines shown so far: a line with two marks is shown once.
+            shown: std::cell::RefCell<Vec<(String, usize)>>,
+        }
+        impl LocationConverter for Places<'_> {
+            type LocT = usize;
+            fn convert(&self, at: usize, cx: &mut dyn DiagnosticBuilderContext) -> Option<Span> {
+                let place = self.places.get(at)?;
+                let key = (place.file.clone(), place.line);
+                if !self.shown.borrow().contains(&key) {
+                    self.shown.borrow_mut().push(key);
+                    cx.add_line(Location::plain(&place.file, place.line + 1, 0, place.text.clone(), place.col));
+                }
+                Some(Span::from_size(place.col, place.len.max(1)))
+            }
+        }
+        let places: Vec<&SourcePosition> = self.primary.iter().chain(self.labels.iter().map(|l| &l.at)).collect();
+        if places.is_empty() {
+            return format!("panic: {}", self.message);
+        }
+        let output = StringConsumer::new();
+        let consumer: std::sync::Arc<dyn Consumer> = output.clone();
+        let converter = Places { places, shown: Default::default() };
+        let emitter = Emitter::new(&consumer, &converter);
+        let first_label = usize::from(self.primary.is_some());
+        let mut builder = emitter.fatal(0, self.message.as_str());
+        for (at, label) in self.labels.iter().enumerate() {
+            builder = builder.note_at_loc(first_label + at, label.text.as_str());
+        }
+        match builder.emit() {
+            Ok(()) => output.take().trim_end().to_owned(),
+            Err(_) => format!("panic: {}", self.message),
+        }
+    }
+}
+
+/// The value of an operand as the message writes it, from what the VM holds and the type of the operand; `None` for a kind a message does not write.
+pub fn arg_of(ctx: &crate::parser::ir::context::Context, ty: crate::parser::ir::ids::TypeId, value: &super::Value) -> Option<Arg> {
+    use crate::parser::ir::types::{FloatKind, Type};
+    let kind = ctx.get_type(ty.base())?.clone();
+    Some(match (kind, value) {
+        (Type::Integer(1), super::Value::Int(n)) => Arg::Bool(*n & 1 != 0),
+        (Type::Integer(bits), super::Value::Int(n)) => Arg::Int { value: *n as u64 as u128, bits, signed: None },
+        (Type::Signed(bits), super::Value::Int(n)) => Arg::Int { value: *n as u64 as u128, bits, signed: Some(true) },
+        (Type::Unsigned(bits), super::Value::Int(n)) => Arg::Int { value: *n as u64 as u128, bits, signed: Some(false) },
+        (Type::Index, super::Value::Int(n)) => Arg::Int { value: *n as u64 as u128, bits: 64, signed: None },
+        (Type::Integer(bits) | Type::Signed(bits) | Type::Unsigned(bits), super::Value::Wide(w)) => {
+            Arg::Int { value: w.to_u128_wrapping(), bits, signed: None }
+        }
+        (Type::Ptr, super::Value::Int(n)) => Arg::Ptr(*n as u64),
+        (Type::Float(FloatKind::F32), super::Value::Float(f)) => Arg::Float { value: *f, single: true },
+        (Type::Float(FloatKind::F64), super::Value::Float(f)) => Arg::Float { value: *f, single: false },
+        _ => return None,
+    })
+}
+
+/// The report of the `cf.panic` or `cf.assert` `op`, given the values of the operands the templates take (`args`: one for each placeholder, a string being
+/// one) and the operand count before them. The message and the labels are rendered here; the places come from the op's location and its capture table.
+pub fn build_report(
+    ctx: &crate::parser::ir::context::Context,
+    module: &crate::parser::ir::module::Module,
+    op: crate::parser::ir::ids::OpId,
+    args: &[Arg],
+) -> PanicReport {
+    use crate::parser::ir::{attr::AttrValue, source::position_of, template::Template};
+    let data = module.op(op);
+    let strings = |key: &str| -> Vec<String> {
+        let Some(AttrValue::Dict(items, _)) = ctx.get_attr(data.attrs) else { return Vec::new() };
+        let key = module.attr_key(key);
+        let Some((_, value)) = items.iter().find(|(k, _)| *k == key) else { return Vec::new() };
+        match ctx.get_attr(*value) {
+            Some(AttrValue::Str(s, _)) => vec![module.get_string(*s).to_owned()],
+            Some(AttrValue::List(values, _)) => values
+                .iter()
+                .filter_map(|v| if let AttrValue::Str(s, _) = v { Some(module.get_string(*s).to_owned()) } else { None })
+                .collect(),
+            _ => Vec::new(),
+        }
+    };
+    // the source text under a part of the source
+    let capture = |name: &str| -> Option<String> {
+        let loc = module.capture_span(data.loc, name)?;
+        let place = position_of(ctx, module, loc)?;
+        Some(place.text.chars().skip(place.col).take(place.len).collect())
+    };
+    let mut taken = 0;
+    let mut render = |text: &str| -> String {
+        let Ok(template) = Template::parse(text) else { return text.to_owned() };
+        let count = template.value_specs().count();
+        let mine = &args[taken.min(args.len())..(taken + count).min(args.len())];
+        taken += count;
+        template.render(mine, &capture)
+    };
+    let message = strings("msg").pop().map(|t| render(&t)).unwrap_or_default();
+    let mut report = PanicReport::new(message);
+    report.primary = module.capture_span(data.loc, "whole").and_then(|l| position_of(ctx, module, l)).or_else(|| position_of(ctx, module, data.loc));
+    for pair in strings("labels").chunks(2) {
+        if let [part, text] = pair {
+            let text = render(text);
+            if let Some(at) = module.capture_span(data.loc, part).and_then(|l| position_of(ctx, module, l)) {
+                report.labels.push(PanicLabel { at, text });
+            }
+        }
+    }
+    report
+}
+
+thread_local! {
+    /// The report of the panic that is going out of the code this thread runs, until the failure is recorded with it.
+    static PENDING: RefCell<Option<PanicReport>> = const { RefCell::new(None) };
+}
+
+/// Keeps `report` for the failure that is about to be recorded (see `backtrace::record`).
+pub fn set_pending(report: PanicReport) {
+    PENDING.with(|p| *p.borrow_mut() = Some(report));
+}
+
+/// The pending report, if it is the one of the failure with this `message` (a report left over from an error nobody recorded is not another failure's).
+pub(super) fn take_pending(message: &str) -> Option<PanicReport> {
+    PENDING.with(|p| {
+        let mut p = p.borrow_mut();
+        if p.as_ref().is_some_and(|r| r.message == message) { p.take() } else { p.take().filter(|_| false) }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(col: usize, len: usize) -> SourcePosition {
+        SourcePosition { file: "game.dk".into(), line: 41, col, len, text: "  board[row + 1] = piece".into() }
+    }
+
+    #[test]
+    fn labels_are_drawn_by_the_diagnostics_renderer_under_the_line() {
+        let report = PanicReport {
+            message: "index 9 is out of bounds for size 4".into(),
+            primary: Some(at(2, 22)),
+            labels: vec![PanicLabel { at: at(2, 5), text: "has 4 elements".into() }, PanicLabel { at: at(8, 7), text: "this index is 9".into() }],
+        };
+        let text = report.render();
+        assert!(text.contains("index 9 is out of bounds for size 4"), "{text}");
+        assert!(text.contains("game.dk:42:3"), "{text}");
+        // the line is shown once, with both marks on it
+        assert_eq!(text.matches("board[row + 1] = piece").count(), 1, "{text}");
+        assert!(text.contains("has 4 elements") && text.contains("this index is 9"), "{text}");
+    }
+
+    #[test]
+    fn without_labels_the_place_is_marked() {
+        let report = PanicReport { message: "boom".into(), primary: Some(at(2, 5)), labels: Vec::new() };
+        let text = report.render();
+        assert!(text.contains("boom") && text.contains("game.dk:42:3") && text.contains("board[row + 1] = piece") && text.contains("^^^^^"), "{text}");
+    }
+
+    #[test]
+    fn without_a_place_it_is_the_message() {
+        assert_eq!(PanicReport::new("boom").render(), "panic: boom");
+    }
+}

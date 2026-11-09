@@ -23,6 +23,7 @@ pub mod lane;
 pub mod library;
 pub mod memory;
 pub mod osr;
+pub mod panic;
 pub mod track;
 
 use std::cell::Cell;
@@ -856,6 +857,26 @@ impl Vm {
     /// and freed without capturing the stack, which is most of what they cost.
     pub fn set_sites(&self, on: bool) {
         self.inner.heap.set_sites(on);
+    }
+
+    /// A string a message names by a pointer and a length, read for the message of a panic: with memory checking on the range must be a live block's, and
+    /// whatever it is, it is cut at 1 KiB. A panic must not fail on its own message, so a range that cannot be read is written as what it is.
+    pub(crate) fn read_message_string(&self, address: usize, length: usize) -> String {
+        const MAX: usize = 1024;
+        if address == 0 {
+            return "<null>".into();
+        }
+        let len = length.min(MAX);
+        if self.inner.heap.checking() && self.inner.heap.check(address, len, false).is_err() {
+            return "<invalid string>".into();
+        }
+        // SAFETY: the program's pointer and length, read as bytes; with checking on it was a live block of the heap
+        let bytes = unsafe { std::slice::from_raw_parts(address as *const u8, len) };
+        let mut text = String::from_utf8_lossy(bytes).into_owned();
+        if length > MAX {
+            text.push('…');
+        }
+        text
     }
 
     /// Takes the live block at `address` (a pointer a program returned) out of the VM's accounts: it is the host's, freed when the handle is dropped.
@@ -2941,6 +2962,39 @@ mod tests {
             let error = Vm::new().add_source(&program(body, tag)).unwrap_err();
             assert!(error.contains("E194") && error.contains(wanted), "{body}: {error}");
         }
+    }
+
+    #[test]
+    fn a_panic_ends_the_call_with_its_message_values_and_marked_source() {
+        // the source the front end says the marks are in (a text file, as hand-written IR names one)
+        let dir = std::env::temp_dir().join(format!("dark-panic-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("game.dk");
+        std::fs::write(&file, "fn update():\n  board[row + 1] = piece\n").unwrap();
+        let file = file.display().to_string();
+        let source = format!("~w = [ whole = loc(\"{file}\":2:3 to 2:25), array = loc(\"{file}\":2:3 to 2:8), index = loc(\"{file}\":2:9 to 2:16) ]\n\
+            func.func @check(%i: index, %n: index) -> index {{\n\
+              %ok = arith.cmpi ult, %i, %n : index\n\
+              cf.assert %ok, f\"index {{%i}} is out of bounds for size {{%n:u}} ({{index:src}})\" label array f\"has {{%n}} elements\" label index f\"this index is {{%i}}\" ~w\n\
+              func.return %i : index\n\
+            }}\n\
+            func.func @never() {{\n cf.panic \"unreachable state\"\n}}");
+        let source = source.as_str();
+        let vm = Vm::new();
+        vm.add_source(source).unwrap();
+        // in bounds: the assert is a no-op
+        assert_eq!(vm.call("check", &[Value::Int(3), Value::Int(4)]), Ok(Value::Int(3)));
+        // out of bounds: the call fails with the message filled in, and the report names the parts of the source
+        let error = vm.call_traced("check", &[Value::Int(9), Value::Int(4)]).unwrap_err();
+        assert_eq!(error.message, "index 9 is out of bounds for size 4 (row + 1)");
+        let report = error.report.as_ref().expect("a report");
+        assert_eq!(report.labels.len(), 2, "{report:?}");
+        assert_eq!(report.labels[1].text, "this index is 9");
+        let text = error.render();
+        assert!(text.contains("has 4 elements") && text.contains("this index is 9") && text.contains("@check"), "{text}");
+        let error = vm.call_traced("never", &[]).unwrap_err();
+        assert_eq!(error.message, "unreachable state");
+        assert!(error.render().contains("unreachable state"));
     }
 
     #[test]

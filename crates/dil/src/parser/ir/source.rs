@@ -177,3 +177,24 @@ pub fn file_position(file: &str, line: u32, col: u32, end_line: u32, end_col: u3
     let width = if end_line == line { end_col.saturating_sub(col) as usize } else { text.chars().count().saturating_sub(first) };
     Some(SourcePosition { file: file.to_owned(), line: at, col: first, len: width.max(1), text })
 }
+
+/// Where the location `loc` of `module` is written, for a report: the front end's source for a `Loc::Source`, a stretch of a text file for a
+/// `Loc::FileRange`; through a call site's callee, the first fused location and a capture tag. `None` for anything else (an IR text position is not a place
+/// the person who wrote the program put anything).
+pub fn position_of(ctx: &super::context::Context, module: &super::module::Module, loc: super::loc::LocId) -> Option<SourcePosition> {
+    use super::loc::Loc;
+    fn go(ctx: &super::context::Context, module: &super::module::Module, loc: super::loc::LocId, depth: usize) -> Option<SourcePosition> {
+        if !dark_lang_common::index::Index::is_valid(&loc) || depth > 8 {
+            return None;
+        }
+        match module.location(loc) {
+            Loc::Source { source, first, last } => ctx.extension::<SourceRegistry>().get(*source)?.position(*first, *last),
+            Loc::FileRange { file, line, col, end_line, end_col } => file_position(module.get_string(*file), *line, *col, *end_line, *end_col),
+            Loc::Callsite { callee, .. } => go(ctx, module, *callee, depth + 1),
+            Loc::Fused { locs, .. } => locs.iter().find_map(|l| go(ctx, module, *l, depth + 1)),
+            Loc::Tagged { base, .. } => go(ctx, module, *base, depth + 1),
+            Loc::File { .. } | Loc::Name(_) | Loc::Unknown => None,
+        }
+    }
+    go(ctx, module, loc, 0)
+}
