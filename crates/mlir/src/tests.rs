@@ -2071,3 +2071,30 @@ fn a_memref_index_is_tested_in_the_interpreter_and_in_a_loop_that_went_native() 
     let error = vm.call_traced("sweep", &[Value::Int(100)]).unwrap_err().render();
     assert!(error.contains("index 64 is out of"), "{error}");
 }
+
+const HOISTED: &str = "func.func private @malloc(index) -> ptr\nfunc.func private @free(ptr)\n\
+    func.func @fill(%n: i64, %m: i64) -> i64 {\n %eight = arith.constant 8 : index\n %len = arith.index_cast %m : i64 to index\n %bytes = arith.muli %len, %eight : index\n %p = func.call @malloc(%bytes) : (index) -> ptr\n %zero = arith.constant 0 : i64\n %one = arith.constant 1 : i64\n cf.br ^head(%zero : i64)\n\
+    ^head(%i: i64):\n %more = arith.cmpi slt, %i, %n : i64\n cf.cond_br %more, ^body, ^done\n\
+    ^body:\n %at = arith.index_cast %i : i64 to index\n %q = ptr.offset %p, %at : i64\n ptr.store %i, %q : i64\n %next = arith.addi %i, %one : i64\n cf.br ^head(%next : i64)\n\
+    ^done:\n func.call @free(%p) : (ptr) -> ()\n func.return %zero : i64\n}\n\
+    func.func @fill_until(%n: i64, %m: i64) -> i64 {\n %eight = arith.constant 8 : index\n %len = arith.index_cast %m : i64 to index\n %bytes = arith.muli %len, %eight : index\n %p = func.call @malloc(%bytes) : (index) -> ptr\n %zero = arith.constant 0 : i64\n %one = arith.constant 1 : i64\n cf.br ^head(%zero : i64)\n\
+    ^head(%i: i64):\n %more = arith.cmpi slt, %i, %n : i64\n cf.cond_br %more, ^body, ^done\n\
+    ^body:\n %at = arith.index_cast %i : i64 to index\n %q = ptr.offset %p, %at : i64\n ptr.store %i, %q : i64\n %next = arith.addi %i, %one : i64\n %stop = arith.cmpi eq, %next, %m : i64\n cf.cond_br %stop, ^done, ^head(%next : i64)\n\
+    ^done:\n func.call @free(%p) : (ptr) -> ()\n func.return %zero : i64\n}";
+
+#[test]
+fn a_counted_loop_asks_once_before_it_and_a_loop_with_another_way_out_asks_at_each_trip() {
+    use dark_lang_dil::vm::Value;
+    let native = Checked::new(HOISTED, &["fill", "fill_until"]);
+    // in bounds, and no trips at all
+    assert_eq!(native.call("fill", &[10, 10]), Ok(Value::Int(0)));
+    assert_eq!(native.call("fill", &[0, 4]), Ok(Value::Int(0)));
+    assert_eq!(native.call("fill", &[-3, 4]), Ok(Value::Int(0)));
+    // too far: the whole range is refused at once, with the access in the trace
+    let error = native.vm.call_traced("fill", &[Value::Int(11), Value::Int(10)]).unwrap_err().render();
+    assert!(error.contains("after the end of the 80-byte") || error.contains("past the end of the 80-byte"), "{error}");
+    assert!(error.contains("@fill") && error.contains("ptr.store"), "{error}");
+    // a loop that can leave early is asked at each trip: it never reaches the word it would have been refused for
+    assert_eq!(native.call("fill_until", &[100, 10]), Ok(Value::Int(0)));
+    assert!(native.call("fill_until", &[100, 20]).is_ok());
+}

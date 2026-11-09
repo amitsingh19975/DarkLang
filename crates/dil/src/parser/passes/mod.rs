@@ -217,6 +217,7 @@ pub fn register_standard(registry: &mut PassRegistry) {
         .register("bufferize", BufferizePass::default)
         .register("lower-math", lower_math)
         .register("check-accesses", check_access::check_accesses)
+        .register("check-accesses-in-place", check_access::check_accesses_in_place)
         .register("check-indices", check_access::check_indices)
         .register("assume-ranges", assume::assume_ranges)
         .register("strip-ownership", StripOwnershipPass::default)
