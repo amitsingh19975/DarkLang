@@ -1,15 +1,15 @@
 //! `trace-values`: after each op that makes a scalar (an integer of up to 64 bits, an `index`, an `f32` or `f64`), a call of
-//! `@dark_trace(site, bits)` that reports the value. The same instrumented IR runs in the VM and in the JIT, so the two runs write the
+//! `@__internal_dark_trace(site, bits)` that reports the value. The same instrumented IR runs in the VM and in the JIT, so the two runs write the
 //! same stream of `(site, value)` pairs and the first place they differ is where one of them is wrong (see the debugger's differential run).
 //!
 //! ```text
 //! %y = arith.addi %x, %one : i32           %y = arith.addi %x, %one : i32
 //!                                    =>    %t = arith.extui %y : i32 to i64
 //!                                          %s = arith.constant 17 : i64            // the site: an index into the table
-//!                                          %_ = func.call @dark_trace(%s, %t) : (i64, i64) -> i64
+//!                                          %_ = func.call @__internal_dark_trace(%s, %t) : (i64, i64) -> i64
 //! ```
 //!
-//! The program must declare `func.func private @dark_trace(i64, i64) -> i64`. Constants, calls of the tracer and what the pass itself
+//! The program must declare `func.func private @__internal_dark_trace(i64, i64) -> i64`. Constants, calls of the tracer and what the pass itself
 //! makes are not traced. Pointers are not either (their values differ between runs for no reason).
 
 use std::sync::{Arc, Mutex};
@@ -28,7 +28,7 @@ use crate::parser::{
 };
 
 /// The name of the function the traced values go to.
-pub const TRACER: &str = "dark_trace";
+pub const TRACER: &str = "__internal_dark_trace";
 
 /// One place that is traced: what the debugger shows when two runs differ there.
 #[derive(Clone, Debug)]

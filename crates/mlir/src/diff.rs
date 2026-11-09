@@ -1,5 +1,5 @@
 //! A differential run: the same program in the VM and in the JIT, with every scalar it computes reported, to find the first value on which the two
-//! disagree. The program is instrumented once (`trace-values`: after each op that makes a scalar, a call of `@dark_trace(site, bits)`), and
+//! disagree. The program is instrumented once (`trace-values`: after each op that makes a scalar, a call of `@__internal_dark_trace(site, bits)`), and
 //! the instrumented IR runs in both, so the two streams of `(site, value)` pairs line up and the first difference is where one of them is wrong.
 //!
 //! The VM interprets the IR lowered for it; the JIT compiles what MLIR makes of the same IR. A bug in one lowering, in a dialect's VM
@@ -86,7 +86,7 @@ impl Sink {
 
 static JIT_TRACE: Mutex<Sink> = Mutex::new(Sink { all: Vec::new(), by_thread: Vec::new() });
 
-/// What native code calls for each value (`func.func private @dark_trace(i64, i64) -> i64`).
+/// What native code calls for each value (`func.func private @__internal_dark_trace(i64, i64) -> i64`).
 extern "C" fn native_trace(site: i64, bits: i64) -> i64 {
     JIT_TRACE.lock().expect("not poisoned").push(site as u64, bits as u64);
     bits
@@ -94,7 +94,8 @@ extern "C" fn native_trace(site: i64, bits: i64) -> i64 {
 
 /// The program with a call of the tracer after each scalar, as text, and the table of what each site is.
 pub fn instrument(source: &str) -> Result<(String, Vec<TraceSite>), String> {
-    let declared = format!("func.func private @{TRACER}(i64, i64) -> i64\n{source}");
+    // (a name that starts with `__` is written in quotes)
+    let declared = format!("func.func private @\"{TRACER}\"(i64, i64) -> i64\n{source}");
     let mut compiled = frontend::compile(&declared)?;
     let sites = Arc::new(Mutex::new(Vec::new()));
     let capture = StringConsumer::new();

@@ -1377,7 +1377,13 @@ impl<'a> Writer<'a> {
                 self.output.write_str("::")?;
             }
             self.output.write_char('@')?;
-            self.write_identifier(module, id)?;
+            // a symbol that starts with an underscore is written in quotes: the surface syntax has no bare symbol that begins with one
+            let name = module.get_ident(id);
+            if name.starts_with('_') {
+                self.write_quoted(name)?;
+            } else {
+                self.write_name(name)?;
+            }
         }
         Ok(())
     }
