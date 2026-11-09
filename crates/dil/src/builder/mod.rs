@@ -105,7 +105,8 @@ pub mod asm {
 }
 pub use error::{BuildError, BuildErrors};
 pub use func::{CalleeArg, FuncBuilder, FuncRef, FuncSig, GenericParam};
-pub use loc::Loc;
+pub use loc::{Captures, Loc};
+pub use crate::parser::ir::template::{Arg, Piece, Spec, Template, TemplateError};
 pub use op::OpBuilder;
 pub use typedef::{TypeDef, TypeDefBuilder};
 pub use types::{Dim, IntoDim, TyKind, Types, VecDim};
@@ -121,6 +122,7 @@ pub mod prelude {
         IntValue, Loc, MathOps, MemrefOps, Op, OpBuilder, ScfOps, TensorOps, Ty, TyKind, TypeDef,
         TypeDefBuilder, Types, Value, Values, VecDim,
     };
+    pub use super::{Captures, Spec, Template};
 }
 
 /// A type. Cheap to copy; made by the builder (`b.i32()`, `b.tensor(..)`).

@@ -3,6 +3,7 @@
 use std::panic::Location;
 
 use super::super::{Attr, Block, Builder, OpBuilder, Value};
+use crate::parser::ir::template::Template;
 
 impl Builder {
     /// Whether `args` are what `target` takes (and `target` is in the region being built).
@@ -86,9 +87,76 @@ pub trait CfOps {
         default: (Block, &[Value]),
         cases: &[(i128, Block, &[Value])],
     );
+    /// `cf.panic f"message"`: ends the call with `message`, whose values are `values` in order. `labels` are `(part, text, values)`: the parts of the capture
+    /// table the op is tagged with (see [`Builder::loc_tagged`]) that the report marks, each with its text and the values that text takes after the message's.
+    fn panic(&mut self, message: &Template, values: &[Value], labels: &[(&str, &Template, &[Value])]);
+    /// `cf.assert %cond, f"message"`: the same, if `cond` is false.
+    fn assert(&mut self, cond: Value, message: &Template, values: &[Value], labels: &[(&str, &Template, &[Value])]);
+}
+
+impl Builder {
+    /// The operands and attributes of a message with labels, and why they do not fit if they do not.
+    fn message_parts(
+        &mut self,
+        op: &str,
+        message: &Template,
+        values: &[Value],
+        labels: &[(&str, &Template, &[Value])],
+        at: &'static Location<'static>,
+    ) -> Option<(Vec<Value>, Attr, Option<Attr>)> {
+        let mut all: Vec<Value> = Vec::new();
+        let mut expect = |me: &mut Builder, what: &str, template: &Template, given: &[Value], all: &mut Vec<Value>| {
+            if template.operand_count() != given.len() {
+                me.fail(Some(op), format!("{what} takes {} value(s), {} given", template.operand_count(), given.len()), at);
+                return false;
+            }
+            all.extend_from_slice(given);
+            true
+        };
+        if !expect(self, "the message", message, values, &mut all) {
+            return None;
+        }
+        let mut texts = Vec::new();
+        for (part, template, given) in labels {
+            if !expect(self, &format!("the label `{part}`"), template, given, &mut all) {
+                return None;
+            }
+            texts.push(Attr::str(*part));
+            texts.push(Attr::str(template.to_text()));
+        }
+        if all.iter().any(|v| v.is_poison()) {
+            return None;
+        }
+        Some((all, Attr::str(message.to_text()), (!texts.is_empty()).then(|| Attr::list(texts))))
+    }
 }
 
 impl CfOps for Builder {
+    #[track_caller]
+    fn panic(&mut self, message: &Template, values: &[Value], labels: &[(&str, &Template, &[Value])]) {
+        let at = Location::caller();
+        let Some((all, msg, labels)) = self.message_parts("cf.panic", message, values, labels, at) else { return };
+        let mut op = OpBuilder::start(self, "cf.panic", at).operands(&all).attr("msg", msg);
+        if let Some(labels) = labels {
+            op = op.attr("labels", labels);
+        }
+        op.build();
+    }
+
+    #[track_caller]
+    fn assert(&mut self, cond: Value, message: &Template, values: &[Value], labels: &[(&str, &Template, &[Value])]) {
+        let at = Location::caller();
+        if cond.is_poison() {
+            return;
+        }
+        let Some((all, msg, labels)) = self.message_parts("cf.assert", message, values, labels, at) else { return };
+        let mut op = OpBuilder::start(self, "cf.assert", at).operand(cond).operands(&all).attr("msg", msg);
+        if let Some(labels) = labels {
+            op = op.attr("labels", labels);
+        }
+        op.build();
+    }
+
     #[track_caller]
     fn br(&mut self, target: Block, args: &[Value]) {
         let at = Location::caller();

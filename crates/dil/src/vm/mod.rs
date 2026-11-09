@@ -2992,6 +2992,43 @@ mod tests {
     }
 
     #[test]
+    fn a_front_end_builds_a_panic_with_named_parts_of_its_source() {
+        use crate::builder::prelude::{Builder, CfOps, IntPredicate, Spec, Template, ArithOps};
+        use super::Value as V;
+        // the source the front end read, and where the parts of the statement are in it
+        let dir = std::env::temp_dir().join(format!("dark-builder-panic-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("game.dk").display().to_string();
+        std::fs::write(&file, "fn update():\n  board[row + 1] = piece\n").unwrap();
+
+        let mut b = Builder::new();
+        let index = b.index();
+        let whole = b.loc_range(&file, 2, 3, 2, 25);
+        let array = b.loc_range(&file, 2, 3, 2, 8);
+        let at = b.loc_range(&file, 2, 9, 2, 16);
+        let captures = b.capture_table("write42", &[("whole", whole), ("array", array), ("index", at)]);
+        let here = b.loc_tagged(Some(whole), captures);
+        b.func("update").arg("i", index).arg("n", index).returns(&[index]).define(|b, a| {
+            let ok = b.cmpi(IntPredicate::Ult, a[0], a[1]);
+            // every op made inside carries the parts
+            b.with_loc(here, |b| {
+                let message = Template::new().text("index ").value(Spec::Default).text(" is out of bounds for size ").value(Spec::Unsigned).text(" (").capture("index").text(")");
+                let said = Template::new().text("this index is ").value(Spec::Default);
+                b.assert(ok, &message, &[a[0], a[1]], &[("index", &said, &[a[0]])]);
+            });
+            b.ret(&[a[0]]);
+        });
+        let built = b.finish().unwrap();
+        let vm = Vm::new();
+        vm.add_module(built.ctx, built.module, "front-end").unwrap();
+        assert_eq!(vm.call("update", &[V::Int(2), V::Int(4)]), Ok(V::Int(2)));
+        let error = vm.call_traced("update", &[V::Int(7), V::Int(4)]).unwrap_err();
+        assert_eq!(error.message, "index 7 is out of bounds for size 4 (row + 1)");
+        let text = error.render();
+        assert!(text.contains("this index is 7") && text.contains("board[row + 1] = piece"), "{text}");
+    }
+
+    #[test]
     fn a_recursion_is_one_frame_in_a_stack_trace_until_something_changes() {
         let vm = Vm::new();
         vm.add_source(

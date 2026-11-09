@@ -1,0 +1,82 @@
+# Panics, format strings and capture tables
+
+A program can end its call with a message that points at the source it came from. Three pieces make that up: a **format string** for the message, a
+**capture table** that names the parts of the source the message is about, and the ops **`cf.panic`** and **`cf.assert`** that use both. The memory checks
+use the same capture tables for their own reports.
+
+## Format strings
+
+```text
+f"index {%i} is out of bounds for size {%n:u} ({index:src})"
+```
+
+A string that begins `f"` is lexed into tokens: `FormatBegin`, then `FormatText` and placeholders, then `FormatEnd`. A placeholder is `{`, ordinary tokens,
+`}`. Nothing else in a placeholder is special, so `%i` is a real use of a value, and an editor sees it as one. A format string is on one line. In the
+text, `{{` and `}}` are a brace each, and `\"`, `\\`, `\n`, `\t` are escapes. A plain `"…"` is a literal, braces and all.
+
+| Placeholder | Writes |
+|---|---|
+| `{%x}` | the value, by its type: an `iN` as signed decimal (sign extended from its width), `siN` signed, `uiN` unsigned, `index` signed, `i1` as `true` or `false`, `f32` and `f64` as the shortest text that reads back as the same number (`1.0`, `0.1`), a pointer in hex |
+| `{%x:u}` | an integer as unsigned decimal |
+| `{%x:x}` | an integer or a pointer in hex, with `0x` |
+| `{(%p, %n):str}` | a string: a pointer and a length (read from memory; with memory checking on, only from a live block; at most 1 KiB) |
+| `{part:src}` | the source text under the part of the capture table called `part` |
+
+An unknown spec, a value of a type a message cannot write (a `memref`, a vector, a struct, an integer of more than 64 bits), a name that is not in the table
+and a `{` that is never closed are errors when the IR is checked (`E194`). Formatting itself never fails: what it cannot write it writes as `{?}`.
+
+There is one formatter, [`Template`](crate::parser::ir::template::Template), used by the VM, by native code and by the messages of the memory checks, so the same
+text comes out of each. A front end builds templates in memory (`Template::new().text("index ").value(Spec::Default)…`) and never has to print one.
+Anything richer than these (a `Debug` of a struct, a language's own format syntax) is the front end's: it computes the text in the block that fails, and
+passes it as a `str`.
+
+## Capture tables
+
+```text
+~write = [ whole = loc("game.dk":42:3 to 42:25),
+           array = loc("game.dk":42:3 to 42:8),
+           index = loc("game.dk":42:9 to 42:16) ]
+
+memref.store %v, %m[%i] : memref<4xi32> ~write
+```
+
+A table is a name for the parts of one source expression, defined once at the top of the module (before or after its uses). `loc("f":l:c to l:c)` is a stretch
+of a text file (1 based, the end exclusive); a front end uses `loc(source(…))` or the builder's `loc_tokens` for its own tokens. An op takes a table with a
+trailing `~name`, before its `loc(…)`. The table travels in the op's location, so the ops a pass makes from it carry it too. `whole` is the primary place of
+a report; the other names are the parts that labels and `{part:src}` refer to. An unknown table is `E082`, a repeated one `E080`, a repeated part `E193`.
+
+## `cf.panic` and `cf.assert`
+
+```text
+cf.panic "this state cannot be reached"
+cf.assert %ok, f"index {%i} is out of bounds for size {%n:u}"
+    label array f"has {%n} elements" label index f"this index is {%i}" ~write
+```
+
+`cf.panic` ends the call and never returns. `cf.assert %ok, …` does the same when `%ok` is false. The values the format strings name are operands of the op, in
+the order they are written (the message's, then each label's). `label part f"text"` marks the part of the source called `part` with the text; the op must be
+tagged with a table that has it.
+
+The call comes back as `Err` with a report: the message, then the source with the marked parts, drawn by the diagnostics renderer as a compile error is, then the
+stack (the frame points at the front end's source, not the IR, when the op has a place there). The same report comes from the interpreter and from native code.
+In native code the values go to the runtime as words and the templates and places stay in a table, so a panic costs one cold block; `cf.assert` becomes a
+branch on `%ok` to that block (`lower-asserts`), which LLVM folds when it can show the assert holds. Nothing is unwound: what the stopped code allocated stays
+allocated, as for any refused access of checked code.
+
+## The memory checks
+
+An access tagged with a table that is refused (an index out of bounds, a use after free, a read of bytes never written) is reported with the same marks: the
+index with its value and the array with its size, or `this index` / `this array` for the other checks. A front end gets them by naming its parts `array`,
+`index`, `pointer` or `value` and tagging the accesses.
+
+## From a front end
+
+```rust,ignore
+let whole = b.loc_range("game.dk", 42, 3, 42, 25);
+let captures = b.capture_table("write42", &[("whole", whole), ("array", array), ("index", index)]);
+let here = b.loc_tagged(Some(whole), captures);
+b.with_loc(here, |b| {
+    let message = Template::new().text("index ").value(Spec::Default).text(" is out of bounds");
+    b.assert(ok, &message, &[i], &[("index", &Template::new().text("this index is ").value(Spec::Default), &[i])]);
+});
+```

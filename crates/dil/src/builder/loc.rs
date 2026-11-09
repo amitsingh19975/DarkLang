@@ -9,6 +9,10 @@ use crate::parser::ir::loc::{Loc as IrLoc, LocId};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Loc(pub(crate) LocId);
 
+/// A capture table made by [`Builder::capture_table`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Captures(pub(crate) crate::parser::ir::loc::CaptureTableId);
+
 impl Builder {
     /// `loc("file":line:col)`
     pub fn loc_file(&mut self, file: &str, line: u32, col: u32) -> Loc {
@@ -31,6 +35,31 @@ impl Builder {
             first,
             last,
         }))
+    }
+
+    /// `loc("file":line:col to end_line:end_col)`: a stretch of a text file (1 based, the end exclusive).
+    pub fn loc_range(&mut self, file: &str, line: u32, col: u32, end_line: u32, end_col: u32) -> Loc {
+        let file = self.module.intern_string(file);
+        Loc(self.module.add_location(IrLoc::FileRange { file, line, col, end_line, end_col }))
+    }
+
+    /// `~name = [ part = loc, … ]`: the named parts of one source expression. Tag ops with it by [`Builder::loc_tagged`]; a panic or a refused access of
+    /// an op so tagged marks the parts it names (`whole`, then any: `array`, `index`, …).
+    pub fn capture_table(&mut self, name: &str, parts: &[(&str, Loc)]) -> Captures {
+        let table = crate::parser::ir::loc::CaptureTable {
+            name: self.module.intern_ident(name),
+            entries: parts.iter().map(|(n, l)| (self.module.intern_ident(n), l.0)).collect(),
+        };
+        Captures(self.module.add_capture_table(table))
+    }
+
+    /// `base` (or no place of its own) tagged with `captures`: put it on ops with [`Builder::with_loc`] and every op they make carries the parts.
+    pub fn loc_tagged(&mut self, base: Option<Loc>, captures: Captures) -> Loc {
+        let base = match base {
+            Some(l) => l.0,
+            None => self.module.add_location(IrLoc::Unknown),
+        };
+        Loc(self.module.add_location(IrLoc::Tagged { base, table: captures.0 }))
     }
 
     /// `loc(unknown)`

@@ -134,6 +134,10 @@ impl Backtrace {
                         if !named {
                             continue;
                         }
+                        // (a value a message names twice is shown once)
+                        if raw.iter().any(|(id, _)| *id == used.value) {
+                            continue;
+                        }
                         if let Some(slot) = a.code.slot(used.value) {
                             raw.push((used.value, regs[a.base + slot].clone()));
                         }
@@ -289,7 +293,7 @@ impl VmError {
             if let Some(name) = &self.thread {
                 info = ThreadInfo::named(name.clone()).crashed();
             }
-            let stack = Thread::new(info, self.backtrace.to_stack_trace("stack"));
+            let stack = Thread::new(info, self.backtrace.to_stack_trace("backtrace"));
             let stack = thread_to_string(&stack, &StackTraceOptions::default(), &RendererConfig::default());
             return format!("{}\n\n{}", report.render(), stack.trim_end());
         }

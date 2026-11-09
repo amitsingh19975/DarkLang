@@ -1,0 +1,40 @@
+// Panics that point at the source: `cf.panic` and `cf.assert` with a format string, and a capture table that names the parts of the statement they
+// are about. The source is `panic.dk` (a language of its own, as far as this file goes); line 2 of it is `  board[row + 1] = piece`.
+//
+//   dark examples/dil/panic.dil --run update --arg 2                       fine
+//   dark examples/dil/panic.dil --run update --arg 8                       the assert fails (in the VM)
+//   dark examples/dil/panic.dil --run update --arg 8 --jit-eager           the same panic, from native code
+//   dark examples/dil/panic.dil --run store --arg 8 --check-memory         a refused access marks the same parts
+//   dark examples/dil/panic.dil --run never                                a panic with no parts of the source
+//
+// Run from the root of the repository: the capture table names the file by its path.
+
+// the parts of `board[row + 1] = piece` (1 based line and column, the end exclusive)
+~write = [ whole = loc("examples/dil/panic.dk":2:3 to 2:25),
+           array = loc("examples/dil/panic.dk":2:3 to 2:8),
+           index = loc("examples/dil/panic.dk":2:9 to 2:16) ]
+
+func.func @update(%row: index) -> index {
+  %one = arith.constant 1 : index
+  %i = arith.addi %row, %one : index
+  %n = arith.constant 4 : index
+  %ok = arith.cmpi ult, %i, %n : index
+  // a value is `{%x}` (`{%x:u}` unsigned, `{%x:x}` hex); `{part:src}` is the source text under a part of the table
+  cf.assert %ok, f"index {%i} is out of bounds for size {%n:u} ({index:src})" label array f"has {%n} elements" label index f"this index is {%i}" ~write
+  func.return %i : index
+}
+
+// the same statement as a store into a buffer: with `--check-memory` the check that refuses it marks the same parts
+func.func @store(%row: index) -> i32 {
+  %m = memref.alloc() : memref<4xi32>
+  %one = arith.constant 1 : index
+  %i = arith.addi %row, %one : index
+  %v = arith.constant 9 : i32
+  memref.store %v, %m[%i] : memref<4xi32> ~write
+  memref.dealloc %m : memref<4xi32>
+  func.return %v : i32
+}
+
+func.func @never() {
+  cf.panic "this state cannot be reached"
+}

@@ -52,7 +52,8 @@ impl PanicReport {
                 let key = (place.file.clone(), place.line);
                 if !self.shown.borrow().contains(&key) {
                     self.shown.borrow_mut().push(key);
-                    cx.add_line(Location::plain(&place.file, place.line + 1, 0, place.text.clone(), place.col));
+                    // (the line starts at column 0 of the space the spans are in: its text is not shifted by where the mark is)
+                    cx.add_line(Location::plain(&place.file, place.line + 1, 0, place.text.clone(), 0));
                 }
                 Some(Span::from_size(place.col, place.len.max(1)))
             }

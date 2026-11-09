@@ -27,6 +27,11 @@ pub mod operations {
     #![doc = include_str!("operations.md")]
 }
 
+/// Format strings, capture tables, `cf.panic` and `cf.assert`.
+pub mod panics {
+    #![doc = include_str!("panics.md")]
+}
+
 /// Affine maps and sets.
 pub mod affine {
     #![doc = include_str!("affine.md")]
