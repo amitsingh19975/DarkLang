@@ -570,7 +570,7 @@ impl Tracker {
             Some(block) => {
                 let size = block.size;
                 // where it was freed, for the message of a use after free (only when checking: the capture costs)
-                let freed_at = if self.checking() { self.site_of(8) } else { Site::Unknown };
+                let freed_at = if self.checking() { self.site_of(6) } else { Site::Unknown };
                 state.remember_freed(address, block, freed_at);
                 drop(state);
                 self.count_free(size);

@@ -87,6 +87,26 @@ pub enum Fast {
     Store { value: usize, addr: usize, mem: Mem },
     Offset { base: usize, count: usize, step: i64, dst: usize },
     Float { op: FBin, a: usize, b: usize, dst: usize, single: bool },
+    /// `index_cast`, `extsi` (`signed`), `extui` and `trunci`: the value in `from` bits, made `to` bits wide.
+    Cast { signed: bool, src: usize, dst: usize, from: u32, to: u32 },
+    Select { cond: usize, a: usize, b: usize, dst: usize },
+    Shift { op: Sh, a: usize, b: usize, dst: usize, bits: u32 },
+    Div { op: Dv, a: usize, b: usize, dst: usize, bits: u32 },
+}
+
+#[derive(Clone, Copy)]
+pub enum Sh {
+    Left,
+    RightLogical,
+    RightArith,
+}
+
+#[derive(Clone, Copy)]
+pub enum Dv {
+    SDiv,
+    UDiv,
+    SRem,
+    URem,
 }
 
 /// What a fast op did to the flow.
@@ -199,6 +219,54 @@ impl Fast {
                 regs[*dst] = Value::Int(b.wrapping_add(c.wrapping_mul(*step)));
                 Some(Step::Next)
             }
+            Fast::Cast { signed, src, dst, from, to } => {
+                let Value::Int(x) = &regs[*src] else { return None };
+                let wide = if *signed { sext(*x, *from) as u64 } else { *x as u64 & mask(*from) };
+                regs[*dst] = Value::Int((wide & mask(*to)) as i64);
+                Some(Step::Next)
+            }
+            Fast::Select { cond, a, b, dst } => {
+                let Value::Int(c) = &regs[*cond] else { return None };
+                regs[*dst] = if *c & 1 != 0 { regs[*a].clone() } else { regs[*b].clone() };
+                Some(Step::Next)
+            }
+            Fast::Shift { op, a, b, dst, bits } => {
+                let (Value::Int(x), Value::Int(y)) = (&regs[*a], &regs[*b]) else { return None };
+                let by = *y as u64 & mask(*bits);
+                // (a shift by the width or more is the dialect's to report)
+                if by >= u64::from(*bits) {
+                    return None;
+                }
+                let ux = *x as u64 & mask(*bits);
+                let r = match op {
+                    Sh::Left => ux << by,
+                    Sh::RightLogical => ux >> by,
+                    Sh::RightArith => (sext(*x, *bits) >> by) as u64,
+                } & mask(*bits);
+                regs[*dst] = Value::Int(r as i64);
+                Some(Step::Next)
+            }
+            Fast::Div { op, a, b, dst, bits } => {
+                let (Value::Int(x), Value::Int(y)) = (&regs[*a], &regs[*b]) else { return None };
+                let (ux, uy) = (*x as u64 & mask(*bits), *y as u64 & mask(*bits));
+                // (a division by zero, and the one signed division that does not fit, are the dialect's to report)
+                if uy == 0 {
+                    return None;
+                }
+                let (sx, sy) = (sext(*x, *bits), sext(*y, *bits));
+                let r = match op {
+                    Dv::UDiv => ux / uy,
+                    Dv::URem => ux % uy,
+                    Dv::SDiv | Dv::SRem => {
+                        if sy == -1 && sx == sext(1i64 << (*bits - 1), *bits) {
+                            return None;
+                        }
+                        (if matches!(op, Dv::SDiv) { sx / sy } else { sx % sy }) as u64
+                    }
+                } & mask(*bits);
+                regs[*dst] = Value::Int(r as i64);
+                Some(Step::Next)
+            }
             Fast::Float { op, a, b, dst, single } => {
                 let (Value::Float(x), Value::Float(y)) = (&regs[*a], &regs[*b]) else { return None };
                 let r = match op {
@@ -219,6 +287,16 @@ impl Fast {
 fn shuffle(regs: &mut [Value], moves: &Moves) {
     if let [(from, to)] = moves.as_slice() {
         regs[*to] = regs[*from].clone();
+        return;
+    }
+    // in order, when no write is read by a move after it (the usual loop: `%i+1` and an accumulator): no copies are held
+    let moves_slice = moves.as_slice();
+    if (0..moves_slice.len()).all(|i| (i + 1..moves_slice.len()).all(|j| moves_slice[j].0 != moves_slice[i].1)) {
+        for (from, to) in moves_slice {
+            if from != to {
+                regs[*to] = regs[*from].clone();
+            }
+        }
         return;
     }
     let held: SmallVec<[Value; 4]> = moves.iter().map(|(from, _)| regs[*from].clone()).collect();
@@ -339,6 +417,34 @@ impl FuncCode {
                     _ => Bin::Xor,
                 };
                 Some(Fast::Bin { op, a: slot(a.value)?, b: slot(b.value)?, dst: slot(result)?, bits: bits_of(result)? })
+            }
+            "arith.index_cast" | "arith.extsi" | "arith.extui" | "arith.trunci" => {
+                let (&(result, _), [a]) = (data.results.first()?, &data.operands[..]) else { return None };
+                Some(Fast::Cast { signed: name != "arith.extui" && name != "arith.trunci", src: slot(a.value)?, dst: slot(result)?, from: bits_of(a.value)?, to: bits_of(result)? })
+            }
+            "arith.select" => {
+                let (&(result, _), [c, a, b]) = (data.results.first()?, &data.operands[..]) else { return None };
+                bits_of(c.value).filter(|&b| b == 1)?;
+                Some(Fast::Select { cond: slot(c.value)?, a: slot(a.value)?, b: slot(b.value)?, dst: slot(result)? })
+            }
+            "arith.shli" | "arith.shrui" | "arith.shrsi" => {
+                let (&(result, _), [a, b]) = (data.results.first()?, &data.operands[..]) else { return None };
+                let op = match name {
+                    "arith.shli" => Sh::Left,
+                    "arith.shrui" => Sh::RightLogical,
+                    _ => Sh::RightArith,
+                };
+                Some(Fast::Shift { op, a: slot(a.value)?, b: slot(b.value)?, dst: slot(result)?, bits: bits_of(result)? })
+            }
+            "arith.divsi" | "arith.divui" | "arith.remsi" | "arith.remui" => {
+                let (&(result, _), [a, b]) = (data.results.first()?, &data.operands[..]) else { return None };
+                let op = match name {
+                    "arith.divsi" => Dv::SDiv,
+                    "arith.divui" => Dv::UDiv,
+                    "arith.remsi" => Dv::SRem,
+                    _ => Dv::URem,
+                };
+                Some(Fast::Div { op, a: slot(a.value)?, b: slot(b.value)?, dst: slot(result)?, bits: bits_of(result)? })
             }
             "arith.cmpi" => {
                 let (&(result, _), [a, b]) = (data.results.first()?, &data.operands[..]) else { return None };

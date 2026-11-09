@@ -2199,6 +2199,37 @@ mod tests {
     }
 
     #[test]
+    fn the_fast_integer_ops_do_what_the_dialect_does() {
+        let vm = Vm::new();
+        // every line makes a value and compares it with what it must be; the sum of the passes is returned
+        let checks: &[(&str, &str, &str, &str)] = &[
+            ("%a = arith.constant -1 : i8\n %v = arith.extsi %a : i8 to i32", "i32", "-1", "%v"),
+            ("%a = arith.constant -1 : i8\n %v = arith.extui %a : i8 to i32", "i32", "255", "%v"),
+            ("%a = arith.constant 291 : i32\n %v = arith.trunci %a : i32 to i8", "i8", "35", "%v"),
+            ("%a = arith.constant 1 : i32\n %s = arith.constant 31 : i32\n %v = arith.shli %a, %s : i32", "i32", "-2147483648", "%v"),
+            ("%a = arith.constant -8 : i32\n %s = arith.constant 1 : i32\n %v = arith.shrsi %a, %s : i32", "i32", "-4", "%v"),
+            ("%a = arith.constant -8 : i32\n %s = arith.constant 1 : i32\n %v = arith.shrui %a, %s : i32", "i32", "2147483644", "%v"),
+            ("%a = arith.constant -7 : i32\n %b = arith.constant 2 : i32\n %v = arith.divsi %a, %b : i32", "i32", "-3", "%v"),
+            ("%a = arith.constant -7 : i32\n %b = arith.constant 2 : i32\n %v = arith.remsi %a, %b : i32", "i32", "-1", "%v"),
+            ("%a = arith.constant -7 : i32\n %b = arith.constant 2 : i32\n %v = arith.divui %a, %b : i32", "i32", "2147483644", "%v"),
+            ("%a = arith.constant 7 : i64\n %b = arith.constant 3 : i64\n %t = arith.constant 0 : i1\n %v = arith.select %t, %a, %b : i64", "i64", "3", "%v"),
+            ("%a = arith.constant -5 : i32\n %v = arith.index_cast %a : i32 to index", "index", "-5", "%v"),
+        ];
+        let mut body = String::from("func.func @checks() -> i64 {\n %zero = arith.constant 0 : i64\n");
+        let mut sum = "%zero".to_owned();
+        for (i, (make, ty, want, got)) in checks.iter().enumerate() {
+            // (each check has names of its own)
+            let make = make.replace("%a", &format!("%a{i}")).replace("%b", &format!("%b{i}")).replace("%s", &format!("%s{i}")).replace("%t", &format!("%t{i}")).replace("%v", &format!("%v{i}"));
+            let got = got.replace("%v", &format!("%v{i}"));
+            body.push_str(&format!(" {make}\n %want{i} = arith.constant {want} : {ty}\n %ok{i} = arith.cmpi eq, {got}, %want{i} : {ty}\n %n{i} = arith.extui %ok{i} : i1 to i64\n %sum{i} = arith.addi {sum}, %n{i} : i64\n"));
+            sum = format!("%sum{i}");
+        }
+        body.push_str(&format!(" func.return {sum} : i64\n}}"));
+        vm.add_source(&body).unwrap();
+        assert_eq!(vm.call("checks", &[]), Ok(Value::Int(checks.len() as i64)));
+    }
+
+    #[test]
     fn a_recursion_is_one_frame_in_a_stack_trace_until_something_changes() {
         let vm = Vm::new();
         vm.add_source(

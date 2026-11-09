@@ -111,6 +111,16 @@ fn vm_for(check: bool, native: bool) -> (Vm, Option<Arc<Tiering>>) {
 }
 
 fn main() {
+    // `check_bench vm FUNCTION`: only the interpreter, for a profiler
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("vm") {
+        let (vm, _) = vm_for(false, false);
+        let name = args.get(2).map(String::as_str).unwrap_or("store_loop");
+        for _ in 0..40 {
+            time(&vm, name, 400_000, 1);
+        }
+        return;
+    }
     let cases: [(&str, i64, i64); 3] = [("store_loop", 2_000_000, 2_000_000), ("sweep", 2_000_000, 2_000_000), ("churn", 300_000, 5_000_000)];
     println!("{:<12} {:>12} {:>12} {:>7}   {:>12} {:>12} {:>7}", "", "vm off", "vm on", "x", "native off", "native on", "x");
     let interp = [vm_for(false, false), vm_for(true, false)];
