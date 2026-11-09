@@ -92,7 +92,7 @@ fn time(vm: &Vm, f: &str) -> f64 {
 }
 
 fn main() {
-    use dark_lang_dil::vm::heap::Accounting::{Counters, Full, Off, Ops};
+    use dark_lang_dil::vm::heap::Accounting::{Counters, Full, Off};
     let base = vm(true, false, Full);
     let empty = time(&base, "empty");
     println!("{:<34}{:>9}{:>12}", "per iteration (ns)", "total", "alloc only");
@@ -104,8 +104,6 @@ fn main() {
         ("full + memory checking", "tracked", true, true, Full),
         ("counters", "tracked", true, false, Counters),
         ("off (straight to mimalloc)", "tracked", true, false, Off),
-        ("ops (dbg.mem.track / untrack)", "tracked", true, false, Ops),
-        ("ops, sites off", "tracked", false, false, Ops),
     ] {
         if let Ok(only) = std::env::var("BENCH_ONLY") {
             if name != only {

@@ -157,18 +157,6 @@ pub enum Flow {
     Call { callee: Arc<str>, args: Vec<Value> },
     /// Leave the function.
     Return(Option<Value>),
-    /// Tell the debugging runtime something (the `dbg` dialect): it is done with the call stack at hand, for the site of a block.
-    Debug(DebugOp),
-}
-
-/// What a `dbg` op asks of the VM.
-#[derive(Clone, Copy, Debug)]
-pub enum DebugOp {
-    /// `dbg.mem.track`: a block of `size` bytes lives at `address`.
-    Track { address: usize, size: usize },
-    /// `dbg.mem.untrack`: the block at `address` is about to be freed. `dst` is the register of the op's result (the address, or null when freeing it
-    /// makes no sense), `usize::MAX` when the op's own code has set it.
-    Untrack { address: usize, dst: usize },
 }
 
 /// The state of one running function: what a dialect reads and writes when it interprets an op.
@@ -517,9 +505,6 @@ pub(crate) enum HeapFn {
     Calloc,
     AlignedAlloc,
     PosixMemalign,
-    /// `__dbg_mem_track(ptr, size)` and `__dbg_mem_untrack(ptr)`: what native code calls for the `dbg` ops.
-    Track,
-    Untrack,
 }
 
 struct HeapData {
@@ -545,11 +530,6 @@ unsafe extern "C" fn heap_entry(_cif: &libffi::low::ffi_cif, result: &mut u64, a
             heap.free(arg(0) as *mut std::ffi::c_void);
             return;
         }
-        HeapFn::Track => {
-            heap.op_track(arg(0), arg(1));
-            return;
-        }
-        HeapFn::Untrack => heap.op_untrack(arg(0)) as u64,
     };
 }
 
@@ -802,9 +782,7 @@ impl Vm {
         use ffi::Kind;
         use libffi::middle::{Cif, Closure, Type};
         let word = Kind::Int { bits: 64, signed: false };
-        let table: [(&str, HeapFn, Vec<Kind>, Kind); 9] = [
-            ("__dbg_mem_track", HeapFn::Track, vec![Kind::Ptr, word], Kind::Void),
-            ("__dbg_mem_untrack", HeapFn::Untrack, vec![Kind::Ptr], Kind::Ptr),
+        let table: [(&str, HeapFn, Vec<Kind>, Kind); 7] = [
             ("memcpy", HeapFn::Memcpy, vec![Kind::Ptr, Kind::Ptr, word], Kind::Ptr),
             ("malloc", HeapFn::Malloc, vec![word], Kind::Ptr),
             ("free", HeapFn::Free, vec![Kind::Ptr], Kind::Void),
@@ -957,7 +935,7 @@ impl Vm {
             .filter(|&op| dark_lang_common::index::Index::is_valid(&module.op(op).sym_name))
             .filter_map(|op| owned_result(&ctx, &module, op).map(|kind| (module.get_ident(module.op(op).sym_name).to_owned(), kind)))
             .collect();
-        lower(&ctx, &mut module, self.inner.heap.accounting() == heap::Accounting::Ops)?;
+        lower(&ctx, &mut module)?;
         let unit = Arc::new(Unit { ctx, module, name: name.to_owned() });
         // what the dialects define for the VM to hold (the data of `ptr.global`)
         for op in unit.module.block_ops(unit.module.module_block()) {
@@ -1327,17 +1305,6 @@ impl Vm {
                             continue;
                         }
                         Some(code::Step::Return(value)) => break Ok(Flow::Return(value)),
-                        Some(code::Step::Debug(op)) => {
-                            // the stack the site is made of must say where this op is
-                            if self.inner.heap.tracking_sites() {
-                                let top = acts.last_mut().expect("running");
-                                top.block = block;
-                                top.pc = pc;
-                            }
-                            self.debug_op(&mut acts, &mut regs, base, op);
-                            pc += 1;
-                            continue;
-                        }
                         Some(code::Step::Call) => {
                             let Some(code::Fast::Call { callee, args, cache }) = &instr.fast else { unreachable!("only a call asks for a call") };
                             let _ = cache;
@@ -1405,11 +1372,6 @@ impl Vm {
                     .map(|_| None)
                 }
                 Ok(Flow::Call { callee, args }) => self.start_call(&mut acts, &mut regs, max, callee, args).map(|_| None),
-                Ok(Flow::Debug(op)) => {
-                    self.debug_op(&mut acts, &mut regs, 0, op);
-                    acts.last_mut().expect("running").pc += 1;
-                    Ok(None)
-                }
                 Ok(Flow::Next | Flow::Jump(..)) => Err("an op returned a flow the interpreter cannot continue from".into()),
             };
             if let Err(mut e) = done {
@@ -1456,32 +1418,6 @@ impl Vm {
 
     /// Starts a call of `callee`: an IR function the VM interprets becomes the top activation; anything else (a host function, a library function,
     /// native code) is called and its value is put where the caller expects it.
-    /// A `dbg` op: tells the tracker, with the stack of this moment as the site of the block (or of the free that makes no sense).
-    fn debug_op(&self, acts: &mut [Activation], regs: &mut [Value], base: usize, op: DebugOp) {
-        let heap = &self.inner.heap;
-        // (the free of a block the tracker knows needs no site: only the one that makes no sense does)
-        let sites = heap.tracking_sites()
-            && match op {
-                DebugOp::Track { .. } => true,
-                DebugOp::Untrack { address, .. } => !heap.is_live(address),
-            };
-        if sites {
-            heap::set_site(backtrace::Backtrace::capture(acts, regs));
-        }
-        match op {
-            DebugOp::Track { address, size } => heap.op_track(address, size),
-            DebugOp::Untrack { address, dst } => {
-                let answer = heap.op_untrack(address);
-                if dst != usize::MAX {
-                    regs[base + dst] = Value::Int(answer as i64);
-                }
-            }
-        }
-        if sites {
-            heap::clear_site();
-        }
-    }
-
     /// A heap function called by the interpreter: the heap's own method, no libffi marshaling in between (what the C entry does for native callers).
     fn heap_direct(&self, which: HeapFn, args: &[Value]) -> Result<Value, String> {
         let arg = |i: usize| -> Result<usize, String> { Ok(args.get(i).ok_or("a missing argument")?.int()? as u64 as usize) };
@@ -1500,11 +1436,6 @@ impl Vm {
                 heap.free(arg(0)? as *mut std::ffi::c_void);
                 Value::Int(0)
             }
-            HeapFn::Track => {
-                heap.op_track(arg(0)?, arg(1)?);
-                Value::Int(0)
-            }
-            HeapFn::Untrack => Value::Int(heap.op_untrack(arg(0)?) as i64),
         })
     }
 
@@ -1553,8 +1484,7 @@ impl Vm {
             }
         }
         // a heap function is told where the call comes from, for the report of what is never freed
-        // (with `Accounting::Ops` the site is made at the `dbg` op, not at the call)
-        let heap_call = heap::is_heap_function(&callee) && self.inner.heap.accounting() == heap::Accounting::Full && self.inner.heap.tracking_sites();
+        let heap_call = heap::is_heap_function(&callee) && self.inner.heap.tracking_sites();
         if heap_call {
             heap::set_site(backtrace::Backtrace::capture(acts, regs));
         }
@@ -1686,15 +1616,13 @@ fn compile_front(src: &str, name: &str) -> Result<(Arc<Context>, Module), String
 }
 
 /// Lowers a checked module for the VM, in place.
-fn lower(ctx: &Arc<Context>, module: &mut Module, track: bool) -> Result<(), String> {
+fn lower(ctx: &Arc<Context>, module: &mut Module) -> Result<(), String> {
     let capture = StringConsumer::new();
     let consumer: Arc<dyn Consumer> = capture.clone();
     let codes = dark_lang_diagnostics::code_registry();
     let mut registry = PassRegistry::new();
     register_standard(&mut registry);
-    // with `Accounting::Ops` the program says what it allocates and frees: after `memref` became calls of the heap's functions, and before anything looks at them again
-    let text = if track { format!("track-memrefs, {}", LOWER.replace("convert-memref-types,", "convert-memref-types, track-allocations,")) } else { LOWER.to_owned() };
-    let pipeline = Pipeline::parse(&text, &registry).map_err(|e| format!("{e}"))?;
+    let pipeline = Pipeline::parse(LOWER, &registry).map_err(|e| format!("{e}"))?;
     let mut manager = PassManager::new();
     manager.set_pipeline(pipeline).keep_going(true);
     if manager.run(ctx, module, &consumer, &codes).is_err() {
@@ -2097,151 +2025,6 @@ mod tests {
         vm.set_accounting(level);
         vm.add_source(TIERS).unwrap();
         vm
-    }
-
-    const OPS: &str = "func.func private @malloc(index) -> ptr\nfunc.func private @calloc(index, index) -> ptr\nfunc.func private @free(ptr)\nfunc.func private @realloc(ptr, index) -> ptr\n\
-        func.func @leaks_two() -> i64 {\n %n = arith.constant 64 : index\n %a = func.call @malloc(%n) : (index) -> ptr\n %b = func.call @malloc(%n) : (index) -> ptr\n %c = func.call @malloc(%n) : (index) -> ptr\n func.call @free(%a) : (ptr) -> ()\n %r = arith.constant 1 : i64\n func.return %r : i64\n}\n\
-        func.func @twice() -> i64 {\n %n = arith.constant 64 : index\n %a = func.call @malloc(%n) : (index) -> ptr\n func.call @free(%a) : (ptr) -> ()\n func.call @free(%a) : (ptr) -> ()\n %r = arith.constant 2 : i64\n func.return %r : i64\n}\n\
-        func.func @grown() -> i64 {\n %n = arith.constant 8 : index\n %two = arith.constant 2 : index\n %a = func.call @calloc(%two, %n) : (index, index) -> ptr\n %big = arith.constant 4096 : index\n %b = func.call @realloc(%a, %big) : (ptr, index) -> ptr\n func.call @free(%b) : (ptr) -> ()\n %r = arith.constant 3 : i64\n func.return %r : i64\n}";
-
-    fn with_ops() -> Vm {
-        let vm = Vm::new();
-        vm.set_leak_report(false);
-        vm.set_accounting(heap::Accounting::Ops);
-        vm.add_source_named(OPS, "ops.dil").unwrap();
-        vm
-    }
-
-    #[test]
-    fn the_program_says_what_it_allocates_with_dbg_ops() {
-        let vm = with_ops();
-        assert_eq!(vm.call("grown", &[]), Ok(Value::Int(3)));
-        assert!(vm.leak_report().is_clean(), "{}", vm.leak_report().render());
-        assert_eq!(vm.call("leaks_two", &[]), Ok(Value::Int(1)));
-        let report = vm.leak_report();
-        assert_eq!(report.leaks.len(), 2, "{}", report.render());
-        // (a `realloc` is a free of the old block and an allocation of the new one)
-        assert_eq!((report.stats.allocations, report.stats.frees), (5, 3));
-        // the stack of the allocation points at the call, not at the op the pass made
-        let text = report.render();
-        assert!(text.contains("@leaks_two") && text.contains("ops.dil:") && text.contains("func.call @malloc"), "{text}");
-    }
-
-    #[test]
-    fn a_declaration_says_which_functions_make_and_free_blocks() {
-        // an allocator of the host's own: the VM knows nothing of it but what the declarations say
-        let layout = std::alloc::Layout::from_size_align(64, 8).unwrap();
-        let vm = Vm::new();
-        vm.set_leak_report(false);
-        vm.set_accounting(heap::Accounting::Ops);
-        vm.add_host_function("pool_get", move |_| Ok(Value::Int(unsafe { std::alloc::alloc(layout) } as i64))).unwrap();
-        vm.add_host_function("pool_put", move |a| {
-            unsafe { std::alloc::dealloc(a[0].int()? as *mut u8, layout) };
-            Ok(Value::Int(0))
-        })
-        .unwrap();
-        let source = "func.func private @pool_get(index) -> ptr attributes {res_attrs = [{track, size = 0}]}\n\
-            func.func private @pool_put(ptr {untrack})\n\
-            func.func @balanced() -> i64 {\n %n = arith.constant 64 : index\n %p = func.call @pool_get(%n) : (index) -> ptr\n func.call @pool_put(%p) : (ptr) -> ()\n %r = arith.constant 1 : i64\n func.return %r : i64\n}\n\
-            func.func @keep() -> i64 {\n %n = arith.constant 64 : index\n %p = func.call @pool_get(%n) : (index) -> ptr\n %r = arith.constant 2 : i64\n func.return %r : i64\n}";
-        vm.add_source_named(source, "pool.dil").unwrap();
-        assert_eq!(vm.call("balanced", &[]), Ok(Value::Int(1)));
-        assert!(vm.leak_report().is_clean(), "{}", vm.leak_report().render());
-        assert_eq!((vm.leak_report().stats.allocations, vm.leak_report().stats.frees), (1, 1));
-        // the one that is not given back is in the report, 64 bytes, at the call of `pool_get`
-        assert_eq!(vm.call("keep", &[]), Ok(Value::Int(2)));
-        let report = vm.leak_report();
-        assert_eq!((report.leaks.len(), report.leaks[0].size), (1, 64), "{}", report.render());
-        assert!(report.render().contains("func.call @pool_get") && report.render().contains("@keep"), "{}", report.render());
-        // clean up what the test leaked on purpose
-        let leaked = report.leaks[0].address;
-        unsafe { std::alloc::dealloc(leaked as *mut u8, layout) };
-    }
-
-    #[test]
-    fn tracking_and_ownership_modes_can_share_a_dictionary() {
-        let layout = std::alloc::Layout::from_size_align(32, 8).unwrap();
-        let vm = Vm::new();
-        vm.set_leak_report(false);
-        vm.set_accounting(heap::Accounting::Ops);
-        vm.add_host_function("get", move |_| Ok(Value::Int(unsafe { std::alloc::alloc(layout) } as i64))).unwrap();
-        vm.add_host_function("put", move |a| {
-            unsafe { std::alloc::dealloc(a[0].int()? as *mut u8, layout) };
-            Ok(Value::Int(0))
-        })
-        .unwrap();
-        // `own` says who frees it, `track` and `untrack` say the runtime should hear of it: one dictionary holds both
-        let source = "func.func private @get(index) -> ptr attributes {res_attrs = [{own, track, size = 0}]}\n\
-            func.func private @put(ptr {own, untrack})\n\
-            func.func @f() -> i64 {\n %n = arith.constant 32 : index\n %p = func.call @get(%n) : (index) -> ptr\n func.call @put(%p) : (ptr) -> ()\n %r = arith.constant 1 : i64\n func.return %r : i64\n}";
-        vm.add_source_named(source, "both.dil").unwrap_or_else(|e| panic!("{e}"));
-        assert_eq!(vm.call("f", &[]), Ok(Value::Int(1)));
-        let stats = vm.leak_report().stats;
-        assert_eq!((stats.allocations, stats.frees), (1, 1));
-        assert!(vm.leak_report().is_clean());
-    }
-
-    #[test]
-    fn a_bad_free_by_a_declared_function_is_recorded_and_reaches_it_as_null() {
-        let layout = std::alloc::Layout::from_size_align(64, 8).unwrap();
-        let given_back = Arc::new(std::sync::Mutex::new(Vec::<i64>::new()));
-        let vm = Vm::new();
-        vm.set_leak_report(false);
-        vm.set_accounting(heap::Accounting::Ops);
-        vm.add_host_function("pool_get", move |_| Ok(Value::Int(unsafe { std::alloc::alloc(layout) } as i64))).unwrap();
-        let seen = given_back.clone();
-        vm.add_host_function("pool_put", move |a| {
-            let p = a[0].int()?;
-            seen.lock().unwrap().push(p);
-            if p != 0 {
-                unsafe { std::alloc::dealloc(p as *mut u8, layout) };
-            }
-            Ok(Value::Int(0))
-        })
-        .unwrap();
-        let source = "func.func private @pool_get(index) -> ptr attributes {res_attrs = [{track, size = 0}]}\n\
-            func.func private @pool_put(ptr {untrack})\n\
-            func.func @twice() -> i64 {\n %n = arith.constant 64 : index\n %p = func.call @pool_get(%n) : (index) -> ptr\n func.call @pool_put(%p) : (ptr) -> ()\n func.call @pool_put(%p) : (ptr) -> ()\n %r = arith.constant 1 : i64\n func.return %r : i64\n}";
-        vm.add_source_named(source, "twice.dil").unwrap();
-        assert_eq!(vm.call("twice", &[]), Ok(Value::Int(1)));
-        let report = vm.leak_report();
-        assert_eq!(report.bad.len(), 1, "{}", report.render());
-        let seen = given_back.lock().unwrap();
-        assert_eq!(seen.len(), 2);
-        assert!(seen[0] != 0 && seen[1] == 0, "the second free got {:?}", *seen);
-    }
-
-    #[test]
-    fn a_size_nobody_says_is_a_block_of_unknown_size() {
-        let vm = Vm::new();
-        vm.set_leak_report(false);
-        vm.set_accounting(heap::Accounting::Ops);
-        vm.add_host_function("make", |_| Ok(Value::Int(0x1000))).unwrap();
-        vm.add_source("func.func private @make() -> ptr attributes {res_attrs = [{track}]}\nfunc.func @f() -> i64 {\n %p = func.call @make() : () -> ptr\n %r = arith.constant 3 : i64\n func.return %r : i64\n}").unwrap();
-        assert_eq!(vm.call("f", &[]), Ok(Value::Int(3)));
-        let report = vm.leak_report();
-        assert_eq!((report.leaks.len(), report.leaks[0].size), (1, 0));
-    }
-
-    #[test]
-    fn a_double_free_is_recorded_and_ignored_with_dbg_ops() {
-        let vm = with_ops();
-        assert_eq!(vm.call("twice", &[]), Ok(Value::Int(2)));
-        let report = vm.leak_report();
-        assert_eq!(report.bad.len(), 1, "{}", report.render());
-        assert!(report.leaks.is_empty());
-    }
-
-    #[test]
-    fn a_program_with_ops_written_by_hand_is_tracked_too() {
-        let vm = Vm::new();
-        vm.set_leak_report(false);
-        vm.set_accounting(heap::Accounting::Ops);
-        vm.add_source("func.func private @malloc(index) -> ptr\nfunc.func @mine() -> i64 {\n %n = arith.constant 16 : index\n %p = func.call @malloc(%n) : (index) -> ptr\n dbg.mem.track %p, %n : index\n %r = arith.constant 1 : i64\n func.return %r : i64\n}").unwrap();
-        assert_eq!(vm.call("mine", &[]), Ok(Value::Int(1)));
-        // the pass saw the track op there and added none
-        assert_eq!(vm.leak_report().stats.allocations, 1);
-        assert_eq!(vm.leak_report().leaks.len(), 1);
     }
 
     #[test]

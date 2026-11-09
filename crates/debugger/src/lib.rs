@@ -220,34 +220,25 @@ mod tests {
 
     fn tracked(vm: &Vm) {
         vm.set_leak_report(false);
-        vm.set_accounting(dark_lang_dil::vm::heap::Accounting::Ops);
     }
 
     #[test]
-    fn the_heap_can_be_asked_about_and_stopped_on() {
+    fn the_heap_can_be_asked_about_while_the_program_is_stopped() {
         let result = session_vm(HEAP_PROGRAM, "main", &[Value::Int(16)], tracked, |e| {
-            e.exec("break alloc");
-            e.exec("break free");
-            e.exec("info break");
-            assert!(console(e).contains("alloc") && console(e).contains("free"), "{}", console(e));
-            // the first block: stopped at the op that tells the runtime about it
-            go(e, "continue");
             e.exec("info heap");
             assert!(console(e).contains("0 blocks made"), "{}", console(e));
+            // each step runs a call: the first two make a block, the third frees the first
             go(e, "step");
             e.exec("info heap");
             assert!(console(e).contains("1 block made") && console(e).contains("1 block live (16 bytes)"), "{}", console(e));
-            // the second, then the free
-            go(e, "continue");
             go(e, "step");
             e.exec("info heap blocks");
-            assert!(console(e).contains("16 bytes  @main"), "{}", console(e));
-            // the step landed on the op that frees (breakpoint 2): one more, and the first block is gone
-            assert!(console(e).contains("breakpoint 2 in @main"), "{}", console(e));
+            assert!(console(e).contains("16 bytes  @main line 4") && console(e).contains("16 bytes  @main line 5"), "{}", console(e));
             go(e, "step");
             e.exec("info heap");
             assert!(console(e).contains("1 freed") && console(e).contains("1 block live (16 bytes)"), "{}", console(e));
-            e.exec("delete");
+            e.exec("info heap bad");
+            assert!(console(e).contains("no bad frees"), "{}", console(e));
         });
         assert_eq!(result, Ok(Value::Int(0)));
     }
@@ -283,7 +274,6 @@ mod tests {
             &[Value::Int(16)],
             |vm| {
                 tracked(vm);
-                vm.set_accounting(dark_lang_dil::vm::heap::Accounting::Full);
                 vm.set_check_memory(true);
             },
             |e| {

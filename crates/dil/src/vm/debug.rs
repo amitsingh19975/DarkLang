@@ -20,7 +20,7 @@ pub struct StepEvent<'a> {
     pub depth: usize,
     pub function: &'a str,
     pub op: OpId,
-    /// The name of the op (`func.call`, `dbg.mem.track`...).
+    /// The name of the op (`func.call`, `ptr.load`...).
     pub name: &'a str,
     /// Position in the function: block index and op index in the block (`0, 0` is the first op).
     pub block: usize,

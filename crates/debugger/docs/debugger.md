@@ -67,13 +67,12 @@ Tested: the object of a function is on the debugger list with its file name and 
 
 ## Memory
 
-A debug build tells the runtime what it allocates and frees (`dbg.mem.track` and `dbg.mem.untrack`, put next to the calls, see `dil/src/doc/asm.md`), and the debugger asks it:
+A debug build keeps the account of what the program allocates and frees, and the debugger asks it:
 
 * `info heap`: blocks made and freed, blocks and bytes live, the peak, the bad frees.
 * `info heap blocks [N]`: the live blocks, the biggest first, each with the address, the size and the places (function and line) that made it.
 * `info heap bad`: the frees that made no sense (freed twice, the inside of a block, what nobody made).
 * The **heap** tab (Tab cycles console, memory, heap): the totals, then the biggest live blocks with the address, size and the places that made them; click a block to look at its bytes in the memory tab.
-* `break alloc [if COND]` / `break free [if COND]`: stop at the op that tells the runtime about a new block (the block is made, its record not yet), or about one that is about to be freed. The condition reads the values of the op: `break alloc if %n > 4096`.
 * With `dark-dbg --check-memory` (`--check-memory` of `dark --debug`) every load and store is checked against the blocks, and the first one that is wrong stops the program **at the access**, with the error as the stop reason (`error: write of 8 bytes ... 0 bytes after the end of the 16-byte block ... allocated in @f line 4`). Look at the frames and the values (`bt`, `info locals`, `p`), and `continue` lets the error go on to end the run. The same stop happens for any op that fails (a trap, a bad divide).
 
 ## More commands

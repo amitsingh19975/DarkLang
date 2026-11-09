@@ -3,7 +3,7 @@
 use dark_lang_dil::vm::{Value, debug::Edit};
 
 use crate::{
-    engine::{Breakpoint, Display, HeapEvent, Inner, Mode, Status, Target, Watch},
+    engine::{Breakpoint, Display, Inner, Mode, Status, Target, Watch},
     expr::{self, Scope},
     memory,
     view::View,
@@ -11,7 +11,7 @@ use crate::{
 
 /// The commands, with their shortest forms.
 pub const COMMANDS: &[(&str, &str, &str)] = &[
-    ("break", "b", "break [FUNCTION | LINE | alloc | free] [if COND]   stop at a function, a line of the code pane, here, or when a block is made (alloc) or about to be freed (free: both need the program to tell the runtime, the default of a debug build)"),
+    ("break", "b", "break [FUNCTION | LINE] [if COND]   stop at a function, a line of the code pane, or here"),
     ("tbreak", "tb", "tbreak ...   a breakpoint that is deleted when hit"),
     ("delete", "d", "delete [N | display N]   remove breakpoints/watchpoints (all when no number)"),
     ("disable", "dis", "disable N"),
@@ -308,8 +308,6 @@ fn run(inner: &mut Inner, name: &str, fmt: Option<&str>, rest: &str) -> Result<(
                 let f = &stop.frames[inner.frame];
                 let line = f.unit.listing(f.func).iter().position(|l| l.op == Some(f.op)).unwrap_or(0);
                 Target::Op { function: f.function.clone(), op: f.op, line }
-            } else if spec == "alloc" || spec == "free" {
-                Target::Heap(if spec == "alloc" { HeapEvent::Alloc } else { HeapEvent::Free })
             } else if let Ok(line) = spec.parse::<usize>() {
                 let stop = need_stop(inner)?;
                 let f = &stop.frames[inner.frame];
@@ -321,16 +319,11 @@ fn run(inner: &mut Inner, name: &str, fmt: Option<&str>, rest: &str) -> Result<(
             };
             let id = inner.new_id();
             let what = match &target {
-                Target::Heap(HeapEvent::Alloc) => "every block made".to_owned(),
-                Target::Heap(HeapEvent::Free) => "every block about to be freed".to_owned(),
                 Target::Function(f) => format!("function @{f}"),
                 Target::Op { function, line, .. } => format!("line {line} of @{function}"),
             };
             inner.breaks.push(Breakpoint { id, target, enabled: true, temp: name == "tbreak", cond, hits: 0, ignore: 0 });
             inner.say(format!("breakpoint {id} at {what}"));
-            if matches!(inner.breaks.last().map(|b| &b.target), Some(Target::Heap(_))) && inner.vm.as_ref().is_some_and(|vm| vm.heap().accounting() != dark_lang_dil::vm::heap::Accounting::Ops) {
-                inner.say("(this run keeps the account in the heap functions, so nothing marks a block being made or freed: start with --accounting ops for this to stop)");
-            }
         }
         "delete" => {
             if let Some(n) = rest.strip_prefix("display") {
@@ -425,7 +418,7 @@ pub fn op_text(unit: dark_lang_dil::vm::debug::DebugUnit, op: dark_lang_dil::par
 }
 
 /// `info heap`: the counters; `info heap blocks [N]`: the live blocks, the biggest first, with the place that made them; `info heap bad`: the frees that
-/// made no sense. What the runtime knows: the program must tell it (a debug build does, see `dbg.mem.track`).
+/// made no sense. What the heap knows: every block the program allocates through its functions (a debug build; not a `--release` one).
 fn info_heap(inner: &mut Inner, args: &[&str]) -> Result<(), String> {
     use dark_lang_dil::vm::heap::{BadKind, describe_site};
     let vm = inner.vm.clone().ok_or("the debugger has no VM to ask")?;
@@ -436,7 +429,7 @@ fn info_heap(inner: &mut Inner, args: &[&str]) -> Result<(), String> {
             let s = report.stats;
             inner.say(format!("{} made, {} freed; {} live ({}); peak {}; {}", plural(s.allocations as usize, "block"), s.frees, plural(s.live_blocks, "block"), plural(s.live_bytes, "byte"), plural(s.peak_bytes, "byte"), plural(report.bad.len(), "bad free")));
             if s.allocations == 0 && s.frees == 0 {
-                inner.say("(nothing is known: the program tells the runtime what it allocates with dbg.mem.track, and none has run yet)");
+                inner.say("(nothing is known yet: no block was allocated, or the heap keeps no account: --accounting full)");
             }
         }
         Some("blocks" | "block" | "live") => {
@@ -479,8 +472,6 @@ fn info(inner: &mut Inner, what: &str) -> Result<(), String> {
             let mut lines = Vec::new();
             for b in &inner.breaks {
                 let at = match &b.target {
-                    Target::Heap(HeapEvent::Alloc) => "alloc".to_owned(),
-                    Target::Heap(HeapEvent::Free) => "free".to_owned(),
                     Target::Function(f) => format!("@{f}"),
                     Target::Op { function, line, .. } => format!("@{function} line {line}"),
                 };

@@ -61,7 +61,6 @@ mod sroa;
 mod specialize;
 mod target_eval;
 pub mod trace;
-pub mod track;
 
 pub use const_fold::{ArithFolder, fold_constants};
 pub use erase_generics::EraseGenericsPass;
@@ -215,8 +214,6 @@ pub fn register_standard(registry: &mut PassRegistry) {
         .register("convert-memref-types", ConvertMemrefTypesPass::default)
         .register("bufferize", BufferizePass::default)
         .register("lower-math", lower_math)
-        .register("track-allocations", track::track_allocations)
-        .register("track-memrefs", track::track_memrefs)
         .register("strip-ownership", StripOwnershipPass::default)
         .register("verify-ownership", OwnershipVerifyPass::default)
         .register("insert-drops", || OwnershipVerifyPass { drops: true, ..OwnershipVerifyPass::default() })

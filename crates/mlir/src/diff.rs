@@ -144,7 +144,7 @@ fn compiled_natively(program: &str, function: &str, args: &[Value], level: u8, s
     vm.add_source(program)?;
     let orc = Arc::new(OrcJit::new()?);
     orc.define(TRACER, native_trace as *const () as usize)?;
-    let tiering = Arc::new(Tiering::start_with(runtime, Some(orc), program, Policy { threshold: 1, level, track: false })?);
+    let tiering = Arc::new(Tiering::start_with(runtime, Some(orc), program, Policy { threshold: 1, level })?);
     for (_, id) in tiering.functions().to_vec() {
         tiering.request(id);
     }

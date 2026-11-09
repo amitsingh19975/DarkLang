@@ -51,20 +51,15 @@ impl Compiled {
 
 /// Compiles `src` for the machine it runs on (the JIT is native: no triple to name); the diagnostics are the error.
 pub fn compile(src: &str) -> Result<Compiled, String> {
-    compile_with(src, None, false)
-}
-
-/// [`compile`], and with `track` the `dbg` ops of memory tracking next to the calls of the heap's functions (the `track-allocations` pass).
-pub fn compile_tracking(src: &str, track: bool) -> Result<Compiled, String> {
-    compile_with(src, None, track)
+    compile_with(src, None)
 }
 
 /// [`compile`] for another machine (a triple), to look at the IR it gets there: JIT code only runs on the machine it is built for.
 pub fn compile_for(src: &str, triple: &str) -> Result<Compiled, String> {
-    compile_with(src, Some(triple), false)
+    compile_with(src, Some(triple))
 }
 
-fn compile_with(src: &str, target: Option<&str>, track: bool) -> Result<Compiled, String> {
+fn compile_with(src: &str, target: Option<&str>) -> Result<Compiled, String> {
     let capture = StringConsumer::new();
     let consumer: Arc<dyn Consumer> = capture.clone();
     let store = Arc::new(SharedValueStores::new());
@@ -86,7 +81,7 @@ fn compile_with(src: &str, target: Option<&str>, track: bool) -> Result<Compiled
 
     let mut registry = PassRegistry::new();
     register_standard(&mut registry);
-    let pipeline = Pipeline::parse(&if track { format!("{STANDARD}, track-memrefs, track-allocations, {FOR_MLIR}") } else { format!("{STANDARD}, {FOR_MLIR}") }, &registry).map_err(|e| format!("{e}"))?;
+    let pipeline = Pipeline::parse(&format!("{STANDARD}, {FOR_MLIR}"), &registry).map_err(|e| format!("{e}"))?;
     let mut manager = PassManager::new();
     manager.set_pipeline(pipeline).keep_going(true);
     if manager.run(&ctx, &mut converted.module, &consumer, &codes).is_err() {

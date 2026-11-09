@@ -47,9 +47,6 @@ pub enum Accounting {
     Counters,
     /// Every block is known: the leak report with stacks, bad frees, host hand-over by address, memory checking. The default.
     Full,
-    /// The heap functions are plain, and the program says what it allocates and frees with `dbg.mem.track` and `dbg.mem.untrack` (the
-    /// `track-allocations` pass puts them next to the calls): the report is the tracker's, the same as `Full`'s, for the code that has the ops.
-    Ops,
 }
 
 /// mimalloc and a [`Tracker`]: the allocation, and what is kept of it according to the [`Accounting`].
@@ -112,7 +109,6 @@ impl Heap {
         match self.accounting.load(Ordering::Relaxed) {
             0 => Accounting::Off,
             1 => Accounting::Counters,
-            3 => Accounting::Ops,
             _ => Accounting::Full,
         }
     }
@@ -123,7 +119,7 @@ impl Heap {
     }
 
     pub fn tracking_sites(&self) -> bool {
-        self.tracker.tracking_sites() && matches!(self.accounting(), Accounting::Full | Accounting::Ops)
+        self.tracker.tracking_sites() && self.accounting() == Accounting::Full
     }
 
     /// Turns the checking of memory accesses on or off (see [`Tracker::set_checking`]); it needs every block, so it brings `Full` accounting back.
@@ -164,47 +160,10 @@ impl Heap {
         self.tracker.report()
     }
 
-    /// Whether the tracker knows a live block that starts at `address`.
-    pub fn is_live(&self, address: usize) -> bool {
-        self.tracker.size_of(address).is_some()
-    }
-
-    /// `dbg.mem.track`: the program made a block of `size` bytes at `address` (a failed allocation, a null, is nothing).
-    pub fn op_track(&self, address: usize, size: usize) {
-        if address != 0 {
-            self.tracker.track(address, size);
-        }
-    }
-
-    /// `dbg.mem.untrack`: the program is about to free `address`. The address to free: the same, or null when it makes no sense (recorded in the report):
-    /// the free that follows, of the heap or of anything else that frees, then has nothing to free.
-    pub fn op_untrack(&self, address: usize) -> usize {
-        if address == 0 {
-            return 0;
-        }
-        match self.tracker.untrack(address) {
-            Ok(_) => address,
-            // a C library's block: the free that follows passes it back to libc
-            Err(BadKind::UnknownFree) if libc_owns(address as *mut c_void) => {
-                self.tracker.count_foreign();
-                address
-            }
-            Err(kind) => {
-                self.tracker.record_bad(kind, address);
-                0
-            }
-        }
-    }
-
-    /// What [`Heap::op_untrack`] will answer, without doing it (the interpreter's slow path needs the answer before it has the stack for the site).
-    pub fn would_untrack(&self, address: usize) -> usize {
-        if address != 0 && (self.is_live(address) || libc_owns(address as *mut c_void)) { address } else { 0 }
-    }
-
     /// A block was made: what is kept of it depends on the accounting.
     fn made(&self, address: usize, size: usize, zeroed: bool) {
         match self.accounting() {
-            Accounting::Off | Accounting::Ops => {}
+            Accounting::Off => {}
             // SAFETY: a block mimalloc just made
             Accounting::Counters => self.tracker.count_alloc(unsafe { mi::mi_usable_size(address as *const c_void) }),
             Accounting::Full if zeroed => self.tracker.track_zeroed(address, size),
@@ -350,10 +309,6 @@ impl Heap {
         match self.accounting() {
             // handed over, not freed: the free is not counted
             Accounting::Counters => self.tracker.count_handover(len),
-            // the program said it allocated it: it is the host's now
-            Accounting::Ops => {
-                let _ = self.tracker.forget(address);
-            }
             _ => {}
         }
         Ok(OwnedBlock { ptr: address as *mut u8, len, heap: self.clone() })

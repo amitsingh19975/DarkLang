@@ -40,7 +40,6 @@ architecture. Run them with `--check` (add `--verify-each` to check the types af
 cargo run -p dark-lang-cli -- examples/dil/heap_report.dil --run main --no-jit
 cargo run -p dark-lang-cli -- examples/dil/heap_report.dil --run boom --arg 5 --no-jit
 cargo run -p dark-lang-dil --example heap          # the same from Rust: Vm::call_owned, call_traced, leak_report
-cargo run -p dark-lang-cli -- examples/dil/heap_report.dil --run main --no-jit --accounting ops   # the same report, from `dbg.mem.track`/`untrack` ops the pass puts next to the allocations
 cargo run --release -p dark-lang-dil --example heap_bench   # what the accounting levels cost
 ```
 

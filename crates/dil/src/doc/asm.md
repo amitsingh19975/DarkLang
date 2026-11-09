@@ -468,24 +468,4 @@ Each live block is kept in a map ordered by address (start, size, where it was a
 
 The checks are only on while the flag is set (the fast load/store paths step aside for the dialect's own, which check), so a run without it costs one relaxed atomic load per access. Native code is not checked: `--check-memory` runs the interpreter only. `--fail-on-leaks` turns a non-empty report into a failed run, `--no-leak-report` silences it; a run that ended in an error prints no leak report (it freed nothing on its way out).
 
-**Tracking as ops (`dbg`).** The heap functions do not have to keep account themselves: with `Accounting::Ops` (`--accounting ops` of `dark --run`) `malloc`, `free` and the rest are plain mimalloc, and the program says what it allocates and frees with two ops of the `dbg` dialect:
-
-```text
-dbg.mem.track %p, %n : index     // a block of %n bytes now lives at %p
-dbg.mem.untrack %p               // the block at %p is about to be freed
-```
-
-The `track-allocations` pass puts them next to the calls (`malloc`, `calloc`, `aligned_alloc` after; `free` before; `realloc` both), standing where the call was written, so the report of a leak points at the allocation. The ops are what anyone who wants the report for their own allocations emits (or runs the pass for): the VM keeps a `Tracker` (`vm::track`: `track`, `untrack`, `report`, the checks; it never allocates) and native code calls the same one (`__dbg_mem_track`, `__dbg_mem_untrack`, defined in ORC next to the heap's functions; give the tiering `Policy { track: true, .. }`). A free the tracker finds bad is recorded and the `free` that follows it is dropped, as with `Full`. A program without the ops costs nothing, and one whose ownership was verified can leave them out: that is the end of the road for the three levels.
-
-Costs, in ns per `malloc` + store + load + `free` of the interpreter (release build, `cargo run --release -p dark-lang-dil --example heap_bench`): the loop alone 40; plain mimalloc 165; `Full` 354 (196 without call sites); `Counters` 207; `Ops` 394 (306 without call sites).
-
-**Declaring what a function does to blocks.** The pass does not know `malloc`: the declaration of a function says it. A result marked `{track}` is a new block (`size = i` takes its size from parameter `i`, `size = [i, j]` is the product of two parameters, no `size` is a block of a size nobody says, recorded as 0 bytes), and a parameter marked `{untrack}` is freed by the function:
-
-```text
-func.func private @pool_get(index) -> ptr attributes {res_attrs = [{own, track, size = 0}]}
-func.func private @pool_put(ptr {own, untrack})
-```
-
-`track` and `untrack` live in the same dictionaries as the ownership modes (`own`, `borrow`, …) and do not disturb them. The pass puts `dbg.mem.untrack` before such a call and `dbg.mem.track` after it, so a host allocator, a C library's function or any other function without a body is accounted for. A function that has a body needs none: the calls it makes carry the ops already. Without attributes the VM's own heap functions (`malloc`, `calloc`, `aligned_alloc`, `realloc`, `free`) behave as if they had them. The attributes are the program's word, like `{unchecked}` (`audit-ownership` lists them). `dbg.mem.untrack` has a result: the pointer itself, or null when freeing it makes no sense (freed already, or nobody's, recorded in the report), and the pass makes the call take that result, so a bad free reaches the heap's `free`, a host function or a C library's as `NULL` (`realloc(NULL, n)` is a `malloc`). A `memref` can be declared the same way (`-> memref<?xi32> attributes {res_attrs = [{own, track}]}`, `memref<?xi32> {own, untrack}`): the pass `track-memrefs` runs while `memref` is still there and tells the runtime the address of its first element (`ptr.from_memref`), which is the block's own for a buffer that is whole, not for a view. A buffer is guarded too: the call gets the same buffer rebuilt (`ptr.to_memref`, with its sizes read by `memref.dim`) on the answer of `dbg.mem.untrack`, so a bad free gets a buffer whose address is null. That is for a buffer laid out plainly; a view with a layout is recorded and still passed on.
-
-**Debug and release.** `dark --run` tracks by default (`--accounting ops`: leak report with stacks, bad frees, in the VM and the JIT) and `--release` does not (`--accounting off`: the program goes straight to the allocator, and a bug such as a double free is the program's own). `--accounting` says either explicitly, and `--check-memory` brings full accounting back.
+**Debug and release.** `dark --run` keeps the account by default (`--accounting full`: leak report with stacks, bad frees, the hand-over of blocks to the host) and `--release` does not (`--accounting off`: the program goes straight to the allocator, and a bug such as a double free is the program's own). `--accounting counters` only counts, and `--check-memory` brings `full` back.

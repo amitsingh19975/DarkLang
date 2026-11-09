@@ -95,7 +95,6 @@ enum AccountingArg {
     Full,
     Counters,
     Off,
-    Ops,
 }
 
 #[cfg(feature = "run")]
@@ -105,7 +104,6 @@ impl From<AccountingArg> for dark_lang_dil::vm::heap::Accounting {
             AccountingArg::Full => Self::Full,
             AccountingArg::Counters => Self::Counters,
             AccountingArg::Off => Self::Off,
-            AccountingArg::Ops => Self::Ops,
         }
     }
 }
@@ -226,8 +224,7 @@ struct Args {
     check_memory: bool,
 
     /// With `--run`: how much the heap keeps account of. `full` (the default for a debug build) has the heap functions (`malloc`, `free`...) know every
-    /// block (leak report with stacks, bad frees); `counters` only counts (how much was never freed, not which); `ops` has the program tell the runtime with
-    /// `dbg.mem.track`/`untrack` ops that a pass puts next to the calls; `off` goes straight to the allocator (the default for `--release`).
+    /// block (leak report with stacks, bad frees); `counters` only counts (how much was never freed, not which); `off` goes straight to the allocator (the default for `--release`).
     /// `--check-memory` needs `full` and turns it on.
     #[arg(long, value_enum, requires = "run")]
     accounting: Option<AccountingArg>,

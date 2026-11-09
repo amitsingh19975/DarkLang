@@ -34,17 +34,7 @@ pub enum Mode {
     Run,
 }
 
-/// What the heap does, for a breakpoint on it.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum HeapEvent {
-    /// A block was made (`dbg.mem.track`).
-    Alloc,
-    /// A block is about to be freed (`dbg.mem.untrack`).
-    Free,
-}
-
 pub enum Target {
-    Heap(HeapEvent),
     Function(String),
     Op { function: String, op: OpId, line: usize },
 }
@@ -440,8 +430,6 @@ impl VmDebugger for Hook {
                     continue;
                 }
                 let here = match &b.target {
-                    Target::Heap(HeapEvent::Alloc) => event.name == "dbg.mem.track",
-                    Target::Heap(HeapEvent::Free) => event.name == "dbg.mem.untrack",
                     Target::Function(f) => event.block == 0 && event.pc == 0 && f == event.function,
                     Target::Op { function, op, .. } => *op == event.op && function == event.function,
                 };

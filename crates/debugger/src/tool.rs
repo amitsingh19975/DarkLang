@@ -194,7 +194,7 @@ pub fn run(job: Job) -> Result<(), String> {
         return Err("--diff needs the `jit` feature".into());
     }
     let vm = Vm::new();
-    // a debug build tells the runtime what it allocates (`info heap`, `break alloc`), and `--check-memory` stops at the access that is wrong
+    // a debug build keeps the account of what the program allocates (`info heap`), and `--check-memory` stops at the access that is wrong
     memory.apply(&vm);
     vm.set_leak_report(false);
     host_functions(&vm)?;
@@ -291,7 +291,7 @@ pub(crate) fn native_prepare(file: &str, source: &str, function: &str, level: u8
     let orc = Arc::new(dark_lang_mlir::orc::OrcJit::new()?);
     // from here on what is compiled carries the file name and its line tables, and is registered with debuggers
     orc.enable_debugger_support(&path)?;
-    let tiering = Arc::new(dark_lang_mlir::tier::Tiering::start_with(runtime, Some(orc), source, dark_lang_mlir::tier::Policy { threshold: 1, level, track: false })?);
+    let tiering = Arc::new(dark_lang_mlir::tier::Tiering::start_with(runtime, Some(orc), source, dark_lang_mlir::tier::Policy { threshold: 1, level })?);
     for (_, id) in tiering.functions().to_vec() {
         tiering.request(id);
     }
@@ -339,7 +339,7 @@ fn run_tiered(file: &str, source: &str, function: &str, args: &[Value], level: u
     memory.apply(&vm);
     host_functions(&vm)?;
     vm.add_source_named(source, file)?;
-    let tiering = Arc::new(dark_lang_mlir::tier::Tiering::start(runtime, source, dark_lang_mlir::tier::Policy { level, track: memory.accounting == dark_lang_dil::vm::heap::Accounting::Ops, ..Default::default() })?);
+    let tiering = Arc::new(dark_lang_mlir::tier::Tiering::start(runtime, source, dark_lang_mlir::tier::Policy { level, ..Default::default() })?);
     let hook = tiering.clone();
     vm.set_call_hook(move |id| hook.called(id));
     vm.set_osr_hook(Some(tiering.osr_hook()));

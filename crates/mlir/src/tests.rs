@@ -547,7 +547,7 @@ mod tiering {
     #[test]
     fn a_function_moves_to_native_code_after_the_threshold() {
         let rt = Arc::new(Runtime::new());
-        let t = Tiering::start(rt.clone(), PROGRAM, Policy { threshold: 10, level: 2, track: false }).unwrap_or_else(|e| panic!("{e}"));
+        let t = Tiering::start(rt.clone(), PROGRAM, Policy { threshold: 10, level: 2 }).unwrap_or_else(|e| panic!("{e}"));
         let inc = t.id("inc").unwrap();
         rt.set_entry(inc, in_the_vm as *const () as usize, Tier::Vm);
         for _ in 0..9 {
@@ -564,7 +564,7 @@ mod tiering {
     #[test]
     fn force_jit_compiles_at_once_with_no_counting() {
         let rt = Arc::new(Runtime::new());
-        let t = Tiering::start(rt.clone(), PROGRAM, Policy { threshold: u32::MAX, level: 2, track: false }).unwrap_or_else(|e| panic!("{e}"));
+        let t = Tiering::start(rt.clone(), PROGRAM, Policy { threshold: u32::MAX, level: 2 }).unwrap_or_else(|e| panic!("{e}"));
         let hot = t.id("hot").unwrap();
         assert!(t.wait_idle(Duration::from_secs(60)));
         assert_eq!(rt.tier(hot), Tier::Native);
@@ -575,7 +575,7 @@ mod tiering {
     #[test]
     fn many_threads_hand_a_function_over_once() {
         let rt = Arc::new(Runtime::new());
-        let t = Arc::new(Tiering::start(rt.clone(), PROGRAM, Policy { threshold: 50, level: 1, track: false }).unwrap_or_else(|e| panic!("{e}")));
+        let t = Arc::new(Tiering::start(rt.clone(), PROGRAM, Policy { threshold: 50, level: 1 }).unwrap_or_else(|e| panic!("{e}")));
         let inc = t.id("inc").unwrap();
         rt.set_entry(inc, in_the_vm as *const () as usize, Tier::Vm);
         let handles: Vec<_> = (0..8)
@@ -735,7 +735,7 @@ mod boxed_entries {
         interpreted.add_source(TYPED).unwrap();
         let compiled = Vm::new();
         compiled.add_source(TYPED).unwrap();
-        let tiering = Tiering::start(compiled.runtime().clone(), TYPED, Policy { threshold: u32::MAX, level: 1, track: false }).unwrap_or_else(|e| panic!("{e}"));
+        let tiering = Tiering::start(compiled.runtime().clone(), TYPED, Policy { threshold: u32::MAX, level: 1 }).unwrap_or_else(|e| panic!("{e}"));
         assert!(tiering.wait_idle(Duration::from_secs(60)));
         for name in ["narrow", "single", "half", "wide", "flag", "huge", "odd", "tiny"] {
             let id = compiled.function_id(name).unwrap();
@@ -817,7 +817,7 @@ mod open_items {
         let vm = Vm::new();
         let source = "func.func @inc(%a: i64) -> i64 {\n %one = arith.constant 1 : i64\n %r = arith.addi %a, %one : i64\n func.return %r : i64\n}";
         vm.add_source(source).unwrap();
-        let tiering = Arc::new(Tiering::start(vm.runtime().clone(), source, Policy { threshold: 10, level: 1, track: false }).unwrap_or_else(|e| panic!("{e}")));
+        let tiering = Arc::new(Tiering::start(vm.runtime().clone(), source, Policy { threshold: 10, level: 1 }).unwrap_or_else(|e| panic!("{e}")));
         let hook = tiering.clone();
         vm.set_call_hook(move |id| hook.called(id));
         let inc = vm.function_id("inc").unwrap();
@@ -848,7 +848,7 @@ mod open_items {
         let jit = Arc::new(OrcJit::new().expect("a JIT"));
         let vm = Vm::new();
         vm.add_source(source).unwrap();
-        let tiering = Tiering::start_with(vm.runtime().clone(), Some(jit.clone()), source, Policy { threshold: u32::MAX, level: 1, track: false }).unwrap_or_else(|e| panic!("{e}"));
+        let tiering = Tiering::start_with(vm.runtime().clone(), Some(jit.clone()), source, Policy { threshold: u32::MAX, level: 1 }).unwrap_or_else(|e| panic!("{e}"));
         let id = |n: &str| vm.function_id(n).unwrap();
         // `c` first: only `c`
         tiering.request(id("c"));
@@ -891,7 +891,7 @@ mod extended_floats {
             interpreted.add_source(&source).unwrap_or_else(|e| panic!("{e}"));
             let compiled = Vm::new();
             compiled.add_source(&source).unwrap();
-            let tiering = Tiering::start(compiled.runtime().clone(), &source, Policy { threshold: u32::MAX, level: 1, track: false }).unwrap_or_else(|e| panic!("{e}"));
+            let tiering = Tiering::start(compiled.runtime().clone(), &source, Policy { threshold: u32::MAX, level: 1 }).unwrap_or_else(|e| panic!("{e}"));
             assert!(tiering.wait_idle(Duration::from_secs(60)));
             let id = compiled.function_id("f").unwrap();
             assert_eq!(compiled.runtime().tier(id), dark_lang_common::runtime::Tier::Native, "{ty}: {:?}", tiering.outcome(id));
@@ -934,7 +934,7 @@ mod memref_entries {
         assert_eq!(read(), [0, 1, 4, 9]);
         assert_eq!(vm.call("total", &[descriptor(&buffer)]), Ok(Value::Int(14)));
         // then both are compiled; the cells are patched; the same calls run natively, through the descriptor
-        let tiering = Tiering::start(vm.runtime().clone(), PROGRAM, Policy { threshold: u32::MAX, level: 1, track: false }).unwrap_or_else(|e| panic!("{e}"));
+        let tiering = Tiering::start(vm.runtime().clone(), PROGRAM, Policy { threshold: u32::MAX, level: 1 }).unwrap_or_else(|e| panic!("{e}"));
         assert!(tiering.wait_idle(Duration::from_secs(60)));
         for id in [fill, total] {
             assert_eq!(vm.runtime().tier(id), dark_lang_common::runtime::Tier::Native, "{:?}", tiering.outcome(id));
@@ -952,7 +952,7 @@ mod memref_entries {
         interpreted.add_source(source).unwrap_or_else(|e| panic!("{e}"));
         let compiled = Vm::new();
         compiled.add_source(source).unwrap();
-        let tiering = Tiering::start(compiled.runtime().clone(), source, Policy { threshold: u32::MAX, level: 1, track: false }).unwrap_or_else(|e| panic!("{e}"));
+        let tiering = Tiering::start(compiled.runtime().clone(), source, Policy { threshold: u32::MAX, level: 1 }).unwrap_or_else(|e| panic!("{e}"));
         assert!(tiering.wait_idle(Duration::from_secs(60)));
         let id = compiled.function_id("pass").unwrap();
         assert_eq!(compiled.runtime().tier(id), dark_lang_common::runtime::Tier::Native, "{:?}", tiering.outcome(id));
@@ -1005,7 +1005,7 @@ mod memref_entries {
         interpreted.add_source(source).unwrap_or_else(|e| panic!("{e}"));
         let compiled = Vm::new();
         compiled.add_source(source).unwrap();
-        let tiering = Tiering::start(compiled.runtime().clone(), source, Policy { threshold: u32::MAX, level: 1, track: false }).unwrap_or_else(|e| panic!("{e}"));
+        let tiering = Tiering::start(compiled.runtime().clone(), source, Policy { threshold: u32::MAX, level: 1 }).unwrap_or_else(|e| panic!("{e}"));
         assert!(tiering.wait_idle(Duration::from_secs(60)));
         for name in ["arith", "compare", "literal", "convert", "truncate"] {
             let id = compiled.function_id(name).unwrap();
@@ -1061,7 +1061,7 @@ mod emulated_floats {
         interpreted.add_source(&source).unwrap_or_else(|e| panic!("{ty}: {e}"));
         let compiled = Vm::new();
         compiled.add_source(&source).unwrap();
-        let tiering = Tiering::start(compiled.runtime().clone(), &source, Policy { threshold: u32::MAX, level: 1, track: false }).unwrap_or_else(|e| panic!("{ty}: {e}"));
+        let tiering = Tiering::start(compiled.runtime().clone(), &source, Policy { threshold: u32::MAX, level: 1 }).unwrap_or_else(|e| panic!("{ty}: {e}"));
         assert!(tiering.wait_idle(Duration::from_secs(120)));
         for (name, id) in tiering.functions() {
             assert_eq!(compiled.runtime().tier(*id), dark_lang_common::runtime::Tier::Native, "{ty} {name}: {:?}", tiering.outcome(*id));
@@ -1134,7 +1134,7 @@ mod vector_entries {
         interpreted.add_source(PROGRAM).unwrap_or_else(|e| panic!("{e}"));
         let compiled = Vm::new();
         compiled.add_source(PROGRAM).unwrap();
-        let tiering = Tiering::start(compiled.runtime().clone(), PROGRAM, Policy { threshold: u32::MAX, level: 1, track: false }).unwrap_or_else(|e| panic!("{e}"));
+        let tiering = Tiering::start(compiled.runtime().clone(), PROGRAM, Policy { threshold: u32::MAX, level: 1 }).unwrap_or_else(|e| panic!("{e}"));
         assert!(tiering.wait_idle(Duration::from_secs(120)));
         for (name, id) in tiering.functions() {
             assert_eq!(compiled.runtime().tier(*id), dark_lang_common::runtime::Tier::Native, "{name}: {:?}", tiering.outcome(*id));
@@ -1240,7 +1240,7 @@ mod every_vector_op {
         interpreted.add_source(&source).unwrap_or_else(|e| panic!("{e}"));
         let compiled = Vm::new();
         compiled.add_source(&source).unwrap();
-        let tiering = Tiering::start(compiled.runtime().clone(), &source, Policy { threshold: u32::MAX, level: 1, track: false }).unwrap_or_else(|e| panic!("{e}"));
+        let tiering = Tiering::start(compiled.runtime().clone(), &source, Policy { threshold: u32::MAX, level: 1 }).unwrap_or_else(|e| panic!("{e}"));
         assert!(tiering.wait_idle(Duration::from_secs(300)));
         let mut failed = Vec::new();
         for (name, id) in tiering.functions() {
@@ -1332,7 +1332,7 @@ mod scalable_vectors {
         interpreted.add_source(PROGRAM).unwrap_or_else(|e| panic!("{e}"));
         let compiled = Vm::new();
         compiled.add_source(PROGRAM).unwrap();
-        let tiering = Tiering::start(compiled.runtime().clone(), PROGRAM, Policy { threshold: u32::MAX, level: 1, track: false }).unwrap_or_else(|e| panic!("{e}"));
+        let tiering = Tiering::start(compiled.runtime().clone(), PROGRAM, Policy { threshold: u32::MAX, level: 1 }).unwrap_or_else(|e| panic!("{e}"));
         assert!(tiering.wait_idle(Duration::from_secs(120)));
         for (name, id) in tiering.functions() {
             assert_eq!(compiled.runtime().tier(*id), dark_lang_common::runtime::Tier::Native, "{name}: {:?}", tiering.outcome(*id));
@@ -1654,7 +1654,7 @@ fn a_loop_that_runs_hot_in_the_vm_continues_in_native_code() {
     let vm = Vm::with_runtime(runtime.clone());
     vm.add_source(SUM_LOOP).unwrap();
     // the function itself is never handed to the JIT (its threshold is out of reach): only the loop is
-    let tiering = Arc::new(Tiering::start(runtime, SUM_LOOP, Policy { threshold: u32::MAX, level: 2, track: false }).unwrap());
+    let tiering = Arc::new(Tiering::start(runtime, SUM_LOOP, Policy { threshold: u32::MAX, level: 2 }).unwrap());
     tiering.set_osr_threshold(100);
     vm.set_osr_hook(Some(tiering.osr_hook()));
     // one call, a long loop: the entry cell would never help
@@ -1683,7 +1683,7 @@ fn osr_agrees(source: &str, function: &str, args: &[dark_lang_dil::vm::Value]) -
     let runtime = Arc::new(Runtime::new());
     let vm = Vm::with_runtime(runtime.clone());
     vm.add_source(source).unwrap();
-    let tiering = Arc::new(Tiering::start(runtime, source, Policy { threshold: u32::MAX, level: 1, track: false }).unwrap());
+    let tiering = Arc::new(Tiering::start(runtime, source, Policy { threshold: u32::MAX, level: 1 }).unwrap());
     tiering.set_osr_threshold(8);
     vm.set_osr_hook(Some(tiering.osr_hook()));
     let with = vm.call(function, args);
@@ -1729,7 +1729,7 @@ fn native_code_allocates_through_the_vm_heap() {
     let vm = Vm::with_runtime(runtime.clone());
     vm.set_leak_report(false);
     vm.add_source(source).unwrap();
-    let tiering = Arc::new(Tiering::start(runtime, source, Policy { threshold: 1, level: 0, track: false }).unwrap());
+    let tiering = Arc::new(Tiering::start(runtime, source, Policy { threshold: 1, level: 0 }).unwrap());
     for (_, id) in tiering.functions().to_vec() {
         tiering.request(id);
     }
@@ -1748,36 +1748,6 @@ fn native_code_allocates_through_the_vm_heap() {
     for want in ["@make (native", "@work (native", "the host called the VM here"] {
         assert!(text.contains(want), "missing `{want}` in:\n{text}");
     }
-}
-
-#[test]
-fn native_code_tells_the_tracker_with_dbg_ops() {
-    use crate::tier::{Policy, Tiering};
-    use dark_lang_common::runtime::Runtime;
-    use dark_lang_dil::vm::{Value, Vm, heap::{Accounting, Site}};
-    // the heap's functions are plain: what native code allocates is known because the program says so (`dbg.mem.track` next to the call of
-    // `malloc`, `dbg.mem.untrack` next to `free`, both put there by `track-allocations`), and the JIT turns the ops into calls of the VM's tracker
-    let source = "func.func private @malloc(index) -> ptr\nfunc.func private @free(ptr)\nfunc.func @make(%n: index) -> ptr {\n %p = func.call @malloc(%n) : (index) -> ptr\n func.return %p : ptr\n}\nfunc.func @work(%n: index) -> i64 {\n %a = func.call @make(%n) : (index) -> ptr\n %b = func.call @make(%n) : (index) -> ptr\n func.call @free(%b) : (ptr) -> ()\n func.call @free(%b) : (ptr) -> ()\n %z = arith.constant 0 : i64\n func.return %z : i64\n}";
-    let runtime = Arc::new(Runtime::new());
-    let vm = Vm::with_runtime(runtime.clone());
-    vm.set_leak_report(false);
-    vm.set_accounting(Accounting::Ops);
-    vm.add_source(source).unwrap();
-    let tiering = Arc::new(Tiering::start(runtime, source, Policy { threshold: 1, level: 0, track: true }).unwrap());
-    for (_, id) in tiering.functions().to_vec() {
-        tiering.request(id);
-    }
-    tiering.wait_idle(std::time::Duration::from_secs(60));
-    assert!(crate::tier::is_native(vm.runtime(), vm.function_id("work").unwrap()), "work runs natively");
-    let hook = tiering.clone();
-    vm.set_call_hook(move |id| hook.called(id));
-    assert_eq!(vm.call("work", &[Value::Int(24)]), Ok(Value::Int(0)));
-    let report = vm.leak_report();
-    assert_eq!(report.stats.allocations, 2, "both blocks were told");
-    assert_eq!((report.leaks.len(), report.leaks[0].size), (1, 24), "{}", report.render());
-    assert!(matches!(report.leaks[0].site, Site::Native(_)), "made by native code");
-    // the second free of the same block is recorded, and dropped (the allocator never sees it)
-    assert_eq!(report.bad.len(), 1, "{}", report.render());
 }
 
 const ALLOC_LOOPS: &str = "func.func private @malloc(index) -> ptr\nfunc.func private @free(ptr)\n\
@@ -1801,7 +1771,7 @@ fn osr_vm(source: &str) -> (dark_lang_dil::vm::Vm, Arc<crate::tier::Tiering>) {
     vm.add_source(source).unwrap();
     // level 0: an optimizing LLVM deletes a `malloc` whose block is only stored to (or freed): those allocations never happen, and there is nothing
     // to count; these tests are about the ones that do
-    let tiering = Arc::new(Tiering::start(runtime, source, Policy { threshold: u32::MAX, level: 0, track: false }).unwrap());
+    let tiering = Arc::new(Tiering::start(runtime, source, Policy { threshold: u32::MAX, level: 0 }).unwrap());
     tiering.set_osr_threshold(8);
     vm.set_osr_hook(Some(tiering.osr_hook()));
     (vm, tiering)
@@ -1855,7 +1825,7 @@ fn native_functions_share_the_heap_across_threads() {
     vm.set_leak_report(false);
     vm.add_source(ALLOC_LOOPS).unwrap();
     // level 0, as above: at higher levels the loops that only allocate and free are removed
-    let tiering = Arc::new(Tiering::start(runtime, ALLOC_LOOPS, Policy { threshold: 1, level: 0, track: false }).unwrap());
+    let tiering = Arc::new(Tiering::start(runtime, ALLOC_LOOPS, Policy { threshold: 1, level: 0 }).unwrap());
     for (_, id) in tiering.functions().to_vec() {
         tiering.request(id);
     }
@@ -1897,7 +1867,7 @@ fn memref_alloc_and_dealloc_in_native_code_use_the_vm_heap() {
     vm.set_leak_report(false);
     vm.add_source(source).unwrap();
     // a buffer nobody reads is deleted by MLIR's canonicalizer before it is ever allocated: the leaked one is read
-    let tiering = Arc::new(Tiering::start(runtime, source, Policy { threshold: 1, level: 0, track: false }).unwrap());
+    let tiering = Arc::new(Tiering::start(runtime, source, Policy { threshold: 1, level: 0 }).unwrap());
     for (_, id) in tiering.functions().to_vec() {
         tiering.request(id);
     }
