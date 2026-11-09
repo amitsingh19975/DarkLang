@@ -167,6 +167,13 @@ pub enum NodeKind {
     LocFused,
     LocSource,
 
+    /// `~name = [ part = loc(…), … ]`: a capture table (an item of the module)
+    CaptureTable,
+    /// `part = loc(…)` inside a capture table: a `Name` and a `Loc`
+    CaptureEntry,
+    /// `~name` after an op: the table its location is tagged with (a `Name`)
+    CaptureTag,
+
     /// { ^label: ... }
     Region,
     /// `^label(%a: !i32, ...): ...`

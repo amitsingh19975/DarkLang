@@ -34,6 +34,8 @@ pub struct Module {
     /// reads them, so a location or span made there is `INVALID`.
     pub locations: Arc<ValueStore<Loc, LocId>>,
     pub spans: Arc<ValueStore<TokenSpan, TokenSpanIndex>>,
+    /// The named spans that `Loc::Tagged` points at (shared like `locations`).
+    pub capture_tables: Arc<ValueStore<super::loc::CaptureTable, super::loc::CaptureTableId>>,
     pub root: OpId,
     /// What the module is compiled for: the triple, and the core and vector extension. Target
     /// queries and per-target code are answered against it.
@@ -67,6 +69,7 @@ impl Module {
             asm_operands: Vec::new(),
             locations: Arc::new(ValueStore::new()),
             spans: Arc::new(ValueStore::new()),
+            capture_tables: Arc::new(ValueStore::new()),
             root: OpId::INVALID,
             target: dark_lang_features::target::TargetSpec::new(target_triple),
             symbols: Default::default(),
@@ -304,6 +307,37 @@ impl Module {
             Some(store) => store.add(loc),
             None => LocId::INVALID,
         }
+    }
+
+    /// Makes a capture table (see [`CaptureTable`]); `INVALID` when the module is shared (a pass running on shards cannot add).
+    pub fn add_capture_table(&mut self, table: super::loc::CaptureTable) -> super::loc::CaptureTableId {
+        match Arc::get_mut(&mut self.capture_tables) {
+            Some(store) => store.add(table),
+            None => super::loc::CaptureTableId::INVALID,
+        }
+    }
+
+    pub fn capture_table(&self, id: super::loc::CaptureTableId) -> &super::loc::CaptureTable {
+        self.capture_tables.get(&id)
+    }
+
+    /// The capture table a location carries (`~name` on the op it belongs to), if any: through a call site's callee and the first fused location.
+    pub fn captures_of(&self, loc: LocId) -> Option<&super::loc::CaptureTable> {
+        if !loc.is_valid() {
+            return None;
+        }
+        match self.location(loc) {
+            Loc::Tagged { table, .. } => Some(self.capture_table(*table)),
+            Loc::Callsite { callee, .. } => self.captures_of(*callee),
+            Loc::Fused { locs, .. } => locs.iter().find_map(|l| self.captures_of(*l)),
+            _ => None,
+        }
+    }
+
+    /// The location captured under `name` in the table `loc` carries.
+    pub fn capture_span(&self, loc: LocId, name: &str) -> Option<LocId> {
+        let table = self.captures_of(loc)?;
+        table.entries.iter().find(|(n, _)| self.get_ident(*n) == name).map(|(_, l)| *l)
     }
 
     pub fn location(&self, loc: LocId) -> &Loc {

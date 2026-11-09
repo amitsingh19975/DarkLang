@@ -3925,3 +3925,44 @@ mod vector {
         );
     }
 }
+
+mod captures {
+    use super::*;
+
+    const TABLE: &str = "~write42 = [ whole = loc(\"game.dk\":42:3 to 42:25), array = loc(\"game.dk\":42:3 to 42:8), index = loc(\"game.dk\":42:9 to 42:16) ]";
+
+    #[test]
+    fn a_table_and_a_tagged_op_survive_a_round_trip() {
+        let text = round_trip(&format!("{TABLE}\n%a = \"d.c\"() : () -> i32 ~write42\n%b = arith.addi %a, %a : i32 ~write42 loc(\"x.dil\":1:2)"));
+        assert!(text.starts_with("~write42 = [ whole = loc(\"game.dk\":42:3 to 42:25), array = "), "{text}");
+        assert!(text.contains("%a = \"d.c\"() : () -> (i32) ~write42"), "{text}");
+        assert!(text.contains("arith.addi %a, %a : i32 ~write42 loc(\"x.dil\":1:2)"), "{text}");
+    }
+
+    #[test]
+    fn a_table_may_come_after_the_op_that_uses_it() {
+        let text = round_trip(&format!("%a = \"d.c\"() : () -> i32 ~write42\n{TABLE}"));
+        assert!(text.contains("~write42 = ["), "{text}");
+    }
+
+    #[test]
+    fn a_tagged_location_finds_its_parts() {
+        let c = run(&format!("{TABLE}\n%a = \"d.c\"() : () -> i32 ~write42"));
+        assert!(!c.has_error, "{}", c.diagnostics);
+        let op = c.module.block_ops(c.module.module_block()).next().expect("an op");
+        let loc = c.module.op(op).loc;
+        let index = c.module.capture_span(loc, "index").expect("the index part");
+        assert!(matches!(c.module.location(index), crate::parser::ir::loc::Loc::FileRange { line: 42, col: 9, end_line: 42, end_col: 16, .. }));
+        assert!(c.module.capture_span(loc, "nothing").is_none());
+    }
+
+    #[test]
+    fn an_unknown_table_a_repeated_table_and_a_repeated_part_are_reported() {
+        let c = run("%a = \"d.c\"() : () -> i32 ~nowhere");
+        assert!(has_code(&c, "E082") && c.diagnostics.contains("capture table"), "{}", c.diagnostics);
+        let c = run("~t = [ a = loc(\"f\":1:1) ]\n~t = [ b = loc(\"f\":2:2) ]");
+        assert!(has_code(&c, "E080"), "{}", c.diagnostics);
+        let c = run("~t = [ a = loc(\"f\":1:1), a = loc(\"f\":2:2) ]\n%a = \"d.c\"() : () -> i32 ~t");
+        assert!(has_code(&c, "E193"), "{}", c.diagnostics);
+    }
+}

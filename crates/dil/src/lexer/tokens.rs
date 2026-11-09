@@ -39,6 +39,7 @@ pub enum IrTokenKind {
     Bang,         // !
     Caret,        // ^
     Hash,         // #
+    Tilde,        // ~   a capture table (`~name`)
     Underscore,   // _
     Percentage,   // %
     DoubleQuotes, // "
@@ -92,6 +93,7 @@ impl IrTokenKind {
             Self::At => "@",
             Self::Caret => "^",
             Self::Hash => "#",
+            Self::Tilde => "~",
             Self::Underscore => "_",
             Self::Percentage => "%",
             Self::DoubleQuotes => "\"",

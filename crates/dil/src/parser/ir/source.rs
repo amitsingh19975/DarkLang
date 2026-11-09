@@ -139,3 +139,41 @@ impl SourceRegistry {
             .cloned()
     }
 }
+
+/// The lines of a text file, kept after the first read (a report names the same file for each of its spans).
+fn file_lines(file: &str) -> Option<std::sync::Arc<Vec<String>>> {
+    static FILES: std::sync::Mutex<Option<std::collections::HashMap<String, Option<std::sync::Arc<Vec<String>>>>>> = std::sync::Mutex::new(None);
+    let mut files = FILES.lock().ok()?;
+    files
+        .get_or_insert_with(Default::default)
+        .entry(file.to_owned())
+        .or_insert_with(|| std::fs::read_to_string(file).ok().map(|text| std::sync::Arc::new(text.lines().map(str::to_owned).collect())))
+        .clone()
+}
+
+/// The text of `file` from `line:col` to `end_line:end_col` (1 based, the end exclusive); `None` when the file cannot be read.
+pub fn file_text(file: &str, line: u32, col: u32, end_line: u32, end_col: u32) -> Option<String> {
+    let lines = file_lines(file)?;
+    let (first, last) = (line.checked_sub(1)? as usize, end_line.checked_sub(1)? as usize);
+    let mut out = String::new();
+    for at in first..=last {
+        let text = lines.get(at)?;
+        let from = if at == first { col.saturating_sub(1) as usize } else { 0 };
+        let to = if at == last { (end_col.saturating_sub(1) as usize).min(text.chars().count()) } else { text.chars().count() };
+        out.extend(text.chars().skip(from).take(to.saturating_sub(from)));
+        if at != last {
+            out.push('\n');
+        }
+    }
+    Some(out)
+}
+
+/// A stretch of a text file as a position for a report: the first line of it, with the columns (0 based) the stretch covers on that line.
+pub fn file_position(file: &str, line: u32, col: u32, end_line: u32, end_col: u32) -> Option<SourcePosition> {
+    let lines = file_lines(file)?;
+    let at = line.checked_sub(1)? as usize;
+    let text = lines.get(at)?.clone();
+    let first = col.saturating_sub(1) as usize;
+    let width = if end_line == line { end_col.saturating_sub(col) as usize } else { text.chars().count().saturating_sub(first) };
+    Some(SourcePosition { file: file.to_owned(), line: at, col: first, len: width.max(1), text })
+}

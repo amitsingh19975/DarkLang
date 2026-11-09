@@ -309,6 +309,8 @@ impl DebugUnit {
                 .position(*first, *last),
             Loc::Callsite { callee, .. } => self.resolve_loc(*callee, depth + 1),
             Loc::Fused { locs, .. } => locs.iter().find_map(|l| self.resolve_loc(*l, depth + 1)),
+            Loc::Tagged { base, .. } => self.resolve_loc(*base, depth + 1),
+            Loc::FileRange { file, line, col, end_line, end_col } => crate::parser::ir::source::file_position(self.module().get_string(*file), *line, *col, *end_line, *end_col),
             Loc::File { .. } | Loc::Name(_) | Loc::Unknown => None,
         }
     }

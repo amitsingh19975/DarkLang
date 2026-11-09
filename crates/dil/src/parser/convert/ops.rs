@@ -345,6 +345,9 @@ impl Converter<'_> {
         if let Some(loc) = self.find(node, NodeKind::Loc) {
             op.loc = self.location(loc);
         }
+        if let Some(tag) = self.find(node, NodeKind::CaptureTag) {
+            op.loc = self.tagged_location(op.loc, tag);
+        }
         op.parent = block;
 
         // the `sym_name` attribute names the symbol an op defines

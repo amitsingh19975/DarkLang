@@ -40,6 +40,7 @@ use crate::{
 };
 
 mod alias;
+mod captures;
 pub(crate) mod attrs;
 pub mod dialect;
 pub mod generics;
@@ -149,6 +150,7 @@ pub(crate) struct Converter<'a> {
 
     type_aliases: HashMap<String, alias::Entry<TypeId>>,
     attr_aliases: HashMap<String, alias::Entry<AttrId>>,
+    capture_tables: HashMap<String, captures::TableDef>,
 
     /// SSA scopes, one per region being converted.
     scopes: Vec<ops::Scope>,
@@ -225,6 +227,7 @@ impl<'a> Converter<'a> {
             has_error: false,
             type_aliases: HashMap::new(),
             attr_aliases: HashMap::new(),
+            capture_tables: HashMap::new(),
             scopes: Vec::new(),
             regions: Vec::new(),
             symbol_defs: Vec::new(),
@@ -263,6 +266,7 @@ impl Converter<'_> {
     /// the ops that own generic parameters, all of which may be used before they are written.
     fn prepare(&mut self) {
         self.collect_aliases();
+        self.collect_capture_tables();
         let mut table = Vec::new();
         self.collect_type_defs(self.cst.root, &mut table);
     }

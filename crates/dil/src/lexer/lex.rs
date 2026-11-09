@@ -99,6 +99,7 @@ const fn build_dispatch<'a>() -> [LexFn<'a>; 256] {
     t[b'!' as usize] = Lexer::lex_symbol_token;
     t[b'^' as usize] = Lexer::lex_symbol_token;
     t[b'#' as usize] = Lexer::lex_symbol_token;
+    t[b'~' as usize] = Lexer::lex_symbol_token;
     t[b'%' as usize] = Lexer::lex_symbol_token;
     t[b'-' as usize] = Lexer::lex_symbol_token;
     t[b'+' as usize] = Lexer::lex_symbol_token;
@@ -859,6 +860,7 @@ impl Lexer {
                 Some(b'!') => IrTokenKind::Bang,
                 Some(b'^') => IrTokenKind::Caret,
                 Some(b'#') => IrTokenKind::Hash,
+                Some(b'~') => IrTokenKind::Tilde,
                 Some(b'%') => IrTokenKind::Percentage,
                 Some(b'-') => IrTokenKind::Minus,
                 Some(b'+') => IrTokenKind::Plus,
@@ -941,6 +943,7 @@ impl Lexer {
                         | b'\''
                         | b'"'
                         | b'#'
+                        | b'~'
                         | b'*'
                         | b'/'
                         | b'%'

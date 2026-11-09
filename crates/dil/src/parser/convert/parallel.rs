@@ -173,7 +173,9 @@ pub(crate) fn convert_parallel(
     // the aliases as the file defines them, found once: each group starts from a copy instead of
     // walking every item of the file again
     master.collect_aliases();
+    master.collect_capture_tables();
     let pristine = (master.type_aliases.clone(), master.attr_aliases.clone());
+    let master_tables = master.capture_tables.clone();
     master.prepare();
     if master.type_defs.keys().any(|key| key.len() != 1) {
         return None;
@@ -266,6 +268,7 @@ pub(crate) fn convert_parallel(
                     let mut c = Converter::new(ctx, buf.clone(), cst, &emitter, module);
                     c.type_aliases = pristine.0.clone();
                     c.attr_aliases = pristine.1.clone();
+                    c.capture_tables = master_tables.clone();
                     c.type_defs = type_defs.clone();
                     c.type_def_keys = type_def_keys.clone();
                     c.predeclared = predeclared.clone();

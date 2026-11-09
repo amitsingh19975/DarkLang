@@ -441,7 +441,8 @@ impl PassLocConverter<'_> {
                 .iter()
                 .filter(|l| l.is_valid())
                 .find_map(|l| self.resolve(*l, context)),
-            Loc::File { .. } | Loc::Name(_) | Loc::Unknown => None,
+            Loc::Tagged { base, .. } => self.resolve(*base, context),
+            Loc::File { .. } | Loc::FileRange { .. } | Loc::Name(_) | Loc::Unknown => None,
         }
     }
 

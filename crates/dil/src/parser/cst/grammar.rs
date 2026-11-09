@@ -39,7 +39,7 @@ use crate::{
 };
 
 /// Tokens that begin a top-level item.
-const ITEM_START: TokenSet = TokenSet::new(&[Hash, Bang]);
+const ITEM_START: TokenSet = TokenSet::new(&[Hash, Bang, Tilde]);
 
 pub fn parse(p: &mut Parser) -> CompletedMarker {
     let m = p.start();
@@ -85,8 +85,73 @@ fn item_inner(p: &mut Parser) {
         Bang => {
             parse_alias(p, AliasKind::Type);
         }
+        Tilde => {
+            parse_capture_table(p);
+        }
         _ => op::statement(p),
     }
+}
+
+/// `~name = [ part = loc(…), … ]`, with an optional `;`: the named spans of one source expression. The name is not declared here: the converter finds
+/// them all, reports a repeated one and a part named twice, and resolves a use that comes before the definition.
+fn parse_capture_table(p: &mut Parser) -> CompletedMarker {
+    p.syntax_scope(capture_table_syntax, |p| {
+        let m = p.start();
+        p.bump(Tilde);
+        p.scope(ITEM_START.with(Semi), |p| {
+            let n = p.start();
+            parse_value_name(p);
+            n.complete(p, NodeKind::Name);
+            p.expect(Eq);
+            if p.expect(LBracket) {
+                p.delimited(RBracket, Some(Comma), |p| {
+                    let entry = p.start();
+                    let n = p.start();
+                    parse_value_name(p);
+                    n.complete(p, NodeKind::Name);
+                    if p.expect(Eq) {
+                        let l = p.start();
+                        if p.at(Identifier) && p.cur_text() == "loc" {
+                            p.bump(Identifier);
+                            op::loc_rest(p);
+                        } else {
+                            p.err_expected("`loc(…)`");
+                        }
+                        l.complete(p, NodeKind::Loc);
+                    }
+                    entry.complete(p, NodeKind::CaptureEntry);
+                });
+            }
+        });
+        p.eat(Semi);
+        m.complete(p, NodeKind::CaptureTable)
+    })
+}
+
+fn capture_table_syntax() -> AnnotatedString {
+    AnnotatedString::builder()
+        .plain("syntax: ")
+        .syntax(|s| {
+            s.attr("~name")
+                .operator(" = ")
+                .punct("[")
+                .plain("part")
+                .operator(" = ")
+                .keyword("loc")
+                .punct("(")
+                .string("\"f.dk\"")
+                .punct(":")
+                .number("3")
+                .punct(":")
+                .number("5")
+                .plain(" to ")
+                .number("3")
+                .punct(":")
+                .number("9")
+                .punct(")")
+                .punct(", ...]")
+        })
+        .build()
 }
 
 fn is_literal(t: IrTokenKind) -> bool {

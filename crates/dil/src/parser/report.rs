@@ -339,6 +339,8 @@ impl MapCx<'_> {
             Loc::Name(name) => Some(self.module.get_string(*name).to_owned()),
             Loc::Callsite { callee, .. } => self.loc_text(*callee),
             Loc::Fused { locs, .. } => locs.iter().find_map(|l| self.loc_text(*l)),
+            Loc::Tagged { base, .. } => self.loc_text(*base),
+            Loc::FileRange { file, line, col, end_line, end_col } => crate::parser::ir::source::file_text(self.module.get_string(*file), *line, *col, *end_line, *end_col),
             Loc::File { .. } | Loc::Unknown => None,
         }
     }

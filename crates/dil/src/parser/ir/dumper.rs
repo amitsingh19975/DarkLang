@@ -110,6 +110,7 @@ impl<'a> Writer<'a> {
     }
 
     pub fn write_module(&mut self, ctx: &Context, module: &Module) -> fmt::Result {
+        self.write_capture_tables(module)?;
         for op in module.block_ops(module.module_block()) {
             self.write_top_level_op(ctx, module, op)?;
             self.output.write_char('\n')?;
@@ -280,10 +281,7 @@ impl<'a> Writer<'a> {
         {
             result?;
             // the generic form writes its own
-            if op.loc.is_valid() {
-                self.output.write_str(" ")?;
-                self.write_location(module, op.loc)?;
-            }
+            self.write_op_location(module, op.loc)?;
             return Ok(());
         }
         self.write_generic_op(ctx, module, op)
@@ -420,9 +418,46 @@ impl<'a> Writer<'a> {
         }
         self.output.write_char(')')?;
 
-        if op.loc.is_valid() {
-            self.output.write_str(" ")?;
-            self.write_location(module, op.loc)?;
+        self.write_op_location(module, op.loc)?;
+        Ok(())
+    }
+
+    /// What follows an op: ` ~table` when its location is tagged with one, then ` loc(…)`.
+    fn write_op_location(&mut self, module: &Module, id: super::loc::LocId) -> fmt::Result {
+        if !id.is_valid() {
+            return Ok(());
+        }
+        let mut id = id;
+        if let Loc::Tagged { base, table } = module.location(id) {
+            self.output.write_str(" ~")?;
+            self.write_name(module.get_ident(module.capture_table(*table).name))?;
+            id = *base;
+            if !id.is_valid() || matches!(module.location(id), Loc::Unknown) {
+                return Ok(());
+            }
+        }
+        self.output.write_str(" ")?;
+        self.write_location(module, id)
+    }
+
+    /// `~name = [ part = loc(…), … ]`, one for each capture table (the ops that use one name it).
+    fn write_capture_tables(&mut self, module: &Module) -> fmt::Result {
+        for index in 0..module.capture_tables.len() {
+            let table = module.capture_table(super::loc::CaptureTableId::new(index as i32));
+            self.pad()?;
+            self.output.write_char('~')?;
+            self.write_name(module.get_ident(table.name))?;
+            self.output.write_str(" = [")?;
+            for (at, (name, loc)) in table.entries.iter().enumerate() {
+                if at != 0 {
+                    self.output.write_char(',')?;
+                }
+                self.output.write_char(' ')?;
+                self.write_name(module.get_ident(*name))?;
+                self.output.write_str(" = ")?;
+                self.write_location(module, *loc)?;
+            }
+            self.output.write_str(" ]\n")?;
         }
         Ok(())
     }
@@ -1330,6 +1365,12 @@ impl<'a> Writer<'a> {
                 self.write_quoted(module.get_string(*file))?;
                 write!(self.output, ":{line}:{col}")
             }
+            Loc::FileRange { file, line, col, end_line, end_col } => {
+                self.write_quoted(module.get_string(*file))?;
+                write!(self.output, ":{line}:{col} to {end_line}:{end_col}")
+            }
+            // the tag is written on the op (`~name`), not in the location
+            Loc::Tagged { base, .. } => self.write_location_body(module, *base),
             Loc::Unknown => self.output.write_str("unknown"),
             // a front end's tokens: not text the IR can read back
             Loc::Source {

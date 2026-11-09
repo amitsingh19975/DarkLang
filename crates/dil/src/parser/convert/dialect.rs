@@ -515,6 +515,11 @@ impl Converter<'_> {
             let loc = cx.conv.location(loc);
             cx.conv.module.op_mut(id).loc = loc;
         }
+        if let Some(tag) = cx.conv.find(node, NodeKind::CaptureTag) {
+            let base = cx.conv.module.op(id).loc;
+            let tagged = cx.conv.tagged_location(base, tag);
+            cx.conv.module.op_mut(id).loc = tagged;
+        }
         self.module.append_op(block, id);
         Some(id)
     }

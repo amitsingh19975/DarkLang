@@ -22,12 +22,15 @@ impl Converter<'_> {
                     .iter()
                     .find(|&&t| self.token_kind(t) == IrTokenKind::StringLiteral)
                     .map(|&t| self.buf.get_string_literal(t));
-                let mut numbers = tokens
+                let numbers: Vec<u32> = tokens
                     .iter()
                     .filter(|&&t| self.token_kind(t) == IrTokenKind::IntLiteral)
-                    .map(|&t| self.number(t));
-                match (file, numbers.next(), numbers.next()) {
-                    (Some(file), Some(line), Some(col)) => Loc::File { file, line, col },
+                    .map(|&t| self.number(t))
+                    .collect();
+                match (file, numbers.as_slice()) {
+                    (Some(file), [line, col]) => Loc::File { file, line: *line, col: *col },
+                    // `"f":3:5 to 3:9`
+                    (Some(file), [line, col, end_line, end_col]) => Loc::FileRange { file, line: *line, col: *col, end_line: *end_line, end_col: *end_col },
                     _ => Loc::Unknown,
                 }
             }

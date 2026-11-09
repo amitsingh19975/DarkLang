@@ -315,6 +315,7 @@ impl Module {
             funcs: Arena::new(),
             asm_operands: self.asm_operands.clone(),
             locations: std::sync::Arc::new(ValueStore::new()),
+            capture_tables: std::sync::Arc::new(ValueStore::new()),
             spans: std::sync::Arc::new((*self.spans).clone()),
             root: self.root,
             target: self.target.clone(),
@@ -334,7 +335,7 @@ impl Module {
         rewritten: &[OpId],
         containers: &[BlockId],
     ) -> Option<Fragment> {
-        if self.locations.len() != 0 || self.funcs.len() != 0 {
+        if self.locations.len() != 0 || self.capture_tables.len() != 0 || self.funcs.len() != 0 {
             return None;
         }
         let containers: Vec<(BlockId, Vec<OpId>)> = containers

@@ -343,6 +343,7 @@ impl Module {
                 funcs: Arena::new(),
                 asm_operands: Vec::new(),
                 locations: self.locations.clone(),
+                capture_tables: self.capture_tables.clone(),
                 spans: self.spans.clone(),
                 root: OpId::INVALID,
                 target: self.target.clone(),

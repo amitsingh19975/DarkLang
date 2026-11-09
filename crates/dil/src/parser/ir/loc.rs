@@ -1,8 +1,27 @@
 use dark_lang_common::{
-    define_index, index::Index, lexer::token_buffer::TokenIndex, value_store::StringLiteralId,
+    define_index,
+    index::Index,
+    lexer::token_buffer::TokenIndex,
+    value_store::{IdentifierId, StringLiteralId},
 };
 
 define_index!(LocId {});
+define_index!(CaptureTableId {});
+
+/// The named spans of one source expression (`~write42 = [ array = loc(…), index = loc(…) ]`): what a panic or a failed check can point at and name. Each
+/// entry is a location, so a table is the same for a front end's tokens (`Loc::Source`) and for text (`Loc::FileRange`).
+#[derive(Debug, Clone)]
+pub struct CaptureTable {
+    pub name: IdentifierId,
+    pub entries: Vec<(IdentifierId, LocId)>,
+}
+
+impl CaptureTable {
+    /// The location captured under `name`.
+    pub fn get(&self, name: IdentifierId) -> Option<LocId> {
+        self.entries.iter().find(|(n, _)| *n == name).map(|(_, l)| *l)
+    }
+}
 
 #[derive(Debug)]
 pub enum Loc {
@@ -11,6 +30,20 @@ pub enum Loc {
         file: StringLiteralId,
         line: u32,
         col: u32,
+    },
+    /// `loc("file":line:col to line:col)`: a stretch of a text file (1 based, the end exclusive).
+    FileRange {
+        file: StringLiteralId,
+        line: u32,
+        col: u32,
+        end_line: u32,
+        end_col: u32,
+    },
+    /// `base` and the named spans `table` gives to parts of it (`~name` on an op): the location stays what `base` says, and a report that wants to name a
+    /// part of the expression finds it in the table.
+    Tagged {
+        base: LocId,
+        table: CaptureTableId,
     },
     Unknown,
     /// Tokens `first..=last` of a front end's buffer (see [`super::source`]).

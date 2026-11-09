@@ -203,6 +203,9 @@ fn op_inner(p: &mut Parser) -> CompletedMarker {
         None
     };
 
+    if p.at(Tilde) {
+        capture_tag(p);
+    }
     if at_loc(p) {
         parse_trailing_loc(p);
     }
@@ -585,6 +588,20 @@ fn at_loc(p: &Parser) -> bool {
     p.at(Identifier) && p.cur_text() == "loc" && p.nth_at(1, LParen)
 }
 
+/// `~name` after an op: the capture table its location is tagged with.
+fn capture_tag(p: &mut Parser) -> CompletedMarker {
+    let m = p.start();
+    p.bump(Tilde);
+    let n = p.start();
+    if p.at(Identifier) || p.at(StringLiteral) {
+        p.bump_any();
+    } else {
+        p.err_expected("the name of a capture table");
+    }
+    n.complete(p, NodeKind::Name);
+    m.complete(p, NodeKind::CaptureTag)
+}
+
 /// `loc(...)` after an op or a block argument.
 fn parse_trailing_loc(p: &mut Parser) -> CompletedMarker {
     let m = p.start();
@@ -607,7 +624,7 @@ pub(super) fn loc_rest(p: &mut Parser) {
 
 /// `unknown`, `"file":1:2`, `"name"`, `"name"(loc)`, `callsite(a at b)`, `fused[a, b]`, `source(0, 3, 5)`,
 /// `#alias`.
-fn loc_value(p: &mut Parser) -> CompletedMarker {
+pub(super) fn loc_value(p: &mut Parser) -> CompletedMarker {
     p.nested(|p| match p.peek() {
         Hash => {
             let m = p.start();
@@ -670,6 +687,14 @@ fn loc_value(p: &mut Parser) -> CompletedMarker {
                 p.expect(IntLiteral);
                 if p.expect(Colon) {
                     p.expect(IntLiteral);
+                }
+                // `"f":3:5 to 3:9`: the stretch of the file, the end exclusive
+                if p.at(Identifier) && p.cur_text() == "to" {
+                    p.bump(Identifier);
+                    p.expect(IntLiteral);
+                    if p.expect(Colon) {
+                        p.expect(IntLiteral);
+                    }
                 }
                 m.complete(p, NodeKind::LocFile)
             } else {
