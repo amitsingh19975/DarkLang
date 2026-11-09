@@ -124,16 +124,19 @@ pub struct MemoryMode {
     pub report: bool,
     /// End with an error when there is something to report.
     pub fail_on_leaks: bool,
+    /// How much the heap keeps account of (`Full` unless the program's memory was verified another way).
+    pub accounting: dark_lang_dil::vm::heap::Accounting,
 }
 
 impl Default for MemoryMode {
     fn default() -> Self {
-        MemoryMode { check: false, report: true, fail_on_leaks: false }
+        MemoryMode { check: false, report: true, fail_on_leaks: false, accounting: dark_lang_dil::vm::heap::Accounting::Full }
     }
 }
 
 impl MemoryMode {
     fn apply(&self, vm: &Vm) {
+        vm.set_accounting(self.accounting);
         vm.set_check_memory(self.check);
         // with `fail_on_leaks` the report is made (and printed) by `finish`, once
         vm.set_leak_report(self.report && !self.fail_on_leaks);
@@ -285,7 +288,7 @@ pub(crate) fn native_prepare(file: &str, source: &str, function: &str, level: u8
     let orc = Arc::new(dark_lang_mlir::orc::OrcJit::new()?);
     // from here on what is compiled carries the file name and its line tables, and is registered with debuggers
     orc.enable_debugger_support(&path)?;
-    let tiering = Arc::new(dark_lang_mlir::tier::Tiering::start_with(runtime, Some(orc), source, dark_lang_mlir::tier::Policy { threshold: 1, level })?);
+    let tiering = Arc::new(dark_lang_mlir::tier::Tiering::start_with(runtime, Some(orc), source, dark_lang_mlir::tier::Policy { threshold: 1, level, track: false })?);
     for (_, id) in tiering.functions().to_vec() {
         tiering.request(id);
     }
@@ -333,7 +336,7 @@ fn run_tiered(file: &str, source: &str, function: &str, args: &[Value], level: u
     memory.apply(&vm);
     host_functions(&vm)?;
     vm.add_source_named(source, file)?;
-    let tiering = Arc::new(dark_lang_mlir::tier::Tiering::start(runtime, source, dark_lang_mlir::tier::Policy { level, ..Default::default() })?);
+    let tiering = Arc::new(dark_lang_mlir::tier::Tiering::start(runtime, source, dark_lang_mlir::tier::Policy { level, track: memory.accounting == dark_lang_dil::vm::heap::Accounting::Ops, ..Default::default() })?);
     let hook = tiering.clone();
     vm.set_call_hook(move |id| hook.called(id));
     vm.set_osr_hook(Some(tiering.osr_hook()));

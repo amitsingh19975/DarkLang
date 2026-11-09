@@ -90,7 +90,7 @@ fn main() -> Result<(), String> {
     println!("functions: {}", names.join(", "));
 
     // tiering: every call of an IR function is reported; the hot ones are compiled in the background
-    let tiering = Arc::new(Tiering::start(runtime, &source, Policy { threshold: 20, level: 2 })?);
+    let tiering = Arc::new(Tiering::start(runtime, &source, Policy { threshold: 20, level: 2, track: false })?);
     let hook = tiering.clone();
     vm.set_call_hook(move |id| hook.called(id));
 

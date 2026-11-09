@@ -5,7 +5,7 @@
 
 use std::{path::Path, sync::Arc};
 
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 use dark_lang_common::{lexer::source_manager::SourceManager, value_store::SharedValueStores};
 use dark_lang_diagnostics::consumer::{ColorChoice, Consumer, StreamConsumer};
 use dark_lang_dil::{
@@ -88,6 +88,27 @@ unsafe impl std::alloc::GlobalAlloc for Allocator {
 
 #[global_allocator]
 static ALLOC: Allocator = Allocator;
+
+/// `--accounting`.
+#[derive(Clone, Copy, ValueEnum)]
+enum AccountingArg {
+    Full,
+    Counters,
+    Off,
+    Ops,
+}
+
+#[cfg(feature = "run")]
+impl From<AccountingArg> for dark_lang_dil::vm::heap::Accounting {
+    fn from(a: AccountingArg) -> Self {
+        match a {
+            AccountingArg::Full => Self::Full,
+            AccountingArg::Counters => Self::Counters,
+            AccountingArg::Off => Self::Off,
+            AccountingArg::Ops => Self::Ops,
+        }
+    }
+}
 
 #[derive(Parser)]
 #[command(name = "dark", about = "Dark IR compiler")]
@@ -204,6 +225,12 @@ struct Args {
     #[arg(long, default_value_t = false, requires = "run")]
     check_memory: bool,
 
+    /// With `--run`: how much the heap keeps account of. `full` (default) knows every block (leak report with stacks, bad frees); `counters` only counts
+    /// (how much was never freed, not which); `off` goes straight to the allocator; `ops` leaves it to `dbg.mem.track`/`untrack` ops that the
+    /// `track-allocations` pass puts next to the allocations (VM and JIT). Below `full`, `--check-memory` turns it back to `full`.
+    #[arg(long, value_enum, default_value_t = AccountingArg::Full, requires = "run")]
+    accounting: AccountingArg,
+
     /// With `--run`: do not print what the program never freed.
     #[arg(long, default_value_t = false, requires = "run")]
     no_leak_report: bool,
@@ -294,7 +321,7 @@ fn run_function(args: &Args, function: &str) -> ! {
         .iter()
         .map(|a| parse_value(a))
         .collect::<Result<Vec<_>, _>>()
-        .and_then(|values| run(Job { file: args.input.clone(), function: function.to_owned(), args: values, mode, level: args.opt, ulps: args.ulps, ignore: args.ignore.clone(), tier: !args.no_jit, memory: dark_lang_debugger::tool::MemoryMode { check: args.check_memory, report: !args.no_leak_report, fail_on_leaks: args.fail_on_leaks } }));
+        .and_then(|values| run(Job { file: args.input.clone(), function: function.to_owned(), args: values, mode, level: args.opt, ulps: args.ulps, ignore: args.ignore.clone(), tier: !args.no_jit, memory: dark_lang_debugger::tool::MemoryMode { check: args.check_memory, report: !args.no_leak_report, fail_on_leaks: args.fail_on_leaks, accounting: args.accounting.into() } }));
     match result {
         Ok(()) => std::process::exit(0),
         Err(e) => {

@@ -66,9 +66,10 @@ func.func @empty(%n: i64) -> i64 {
 }
 ";
 
-fn vm(sites: bool, check: bool) -> Vm {
+fn vm(sites: bool, check: bool, level: dark_lang_dil::vm::heap::Accounting) -> Vm {
     let vm = Vm::new();
     vm.set_leak_report(false);
+    vm.set_accounting(level);
     vm.heap().set_sites(sites);
     vm.set_check_memory(check);
     let layout = std::alloc::Layout::from_size_align(64, 8).unwrap();
@@ -85,22 +86,33 @@ fn vm(sites: bool, check: bool) -> Vm {
 fn time(vm: &Vm, f: &str) -> f64 {
     vm.call(f, &[Value::Int(1000)]).unwrap();
     let t = Instant::now();
-    vm.call(f, &[Value::Int(N)]).unwrap();
-    t.elapsed().as_nanos() as f64 / N as f64
+    let n = std::env::var("BENCH_N").ok().and_then(|n| n.parse().ok()).unwrap_or(N);
+    vm.call(f, &[Value::Int(n)]).unwrap();
+    t.elapsed().as_nanos() as f64 / n as f64
 }
 
 fn main() {
-    let base = vm(true, false);
+    use dark_lang_dil::vm::heap::Accounting::{Counters, Full, Off, Ops};
+    let base = vm(true, false, Full);
     let empty = time(&base, "empty");
     println!("{:<34}{:>9}{:>12}", "per iteration (ns)", "total", "alloc only");
     println!("{:<34}{:>9.0}{:>12}", "loop with no allocation", empty, "-");
-    for (name, f, sites, check) in [
-        ("std::alloc host fns (no account)", "raw", true, false),
-        ("tracked heap, sites on", "tracked", true, false),
-        ("tracked heap, sites off", "tracked", false, false),
-        ("tracked heap + memory checking", "tracked", true, true),
+    for (name, f, sites, check, level) in [
+        ("std::alloc host fns (no account)", "raw", true, false, Full),
+        ("full, sites on", "tracked", true, false, Full),
+        ("full, sites off", "tracked", false, false, Full),
+        ("full + memory checking", "tracked", true, true, Full),
+        ("counters", "tracked", true, false, Counters),
+        ("off (straight to mimalloc)", "tracked", true, false, Off),
+        ("ops (dbg.mem.track / untrack)", "tracked", true, false, Ops),
+        ("ops, sites off", "tracked", false, false, Ops),
     ] {
-        let v = vm(sites, check);
+        if let Ok(only) = std::env::var("BENCH_ONLY") {
+            if name != only {
+                continue;
+            }
+        }
+        let v = vm(sites, check, level);
         let t = time(&v, f);
         println!("{name:<34}{t:>9.0}{:>12.0}", t - empty);
     }

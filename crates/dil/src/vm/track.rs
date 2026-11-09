@@ -1,0 +1,787 @@
+//! The record of blocks of memory, apart from whoever allocates them: a [`Tracker`] is told about a block when it is made (`track(address, size)`) and
+//! when it goes (`untrack(address)`), and answers what is wrong: the blocks never freed (with the stack of their allocation), frees that make no sense
+//! (twice, into the middle of a block, of what nobody made), and, when checking is on, accesses outside a block, after it was freed, or of bytes never
+//! written. It never allocates or frees anything itself, so any allocator can use it: the VM's [`Heap`](super::heap::Heap) does, over mimalloc, and so
+//! can a host that wants the same report for its own memory.
+//!
+//! ```ignore
+//! let tracker = Tracker::new();
+//! let p = my_alloc(64);
+//! tracker.track(p as usize, 64);
+//! match tracker.untrack(p as usize) {
+//!     Ok(size) => my_free(p),                    // a block it knew: free it
+//!     Err(kind) => tracker.record_bad(kind, p as usize), // a free that makes no sense: recorded, free nothing
+//! }
+//! println!("{}", tracker.report().render());     // what was never freed, and the bad frees
+//! ```
+//!
+//! Where a block was allocated is the VM's call stack when the interpreter said so with [`set_site`] just before (the heap does), else the machine
+//! stack of the calling thread.
+
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, VecDeque},
+    ffi::c_void,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+    },
+};
+
+use dark_lang_diagnostics::{
+    config::RendererConfig,
+    stacktrace::{Frame, StackTrace, StackTraceOptions, Thread, ThreadInfo, thread_to_string},
+};
+use parking_lot::Mutex;
+
+use super::backtrace::Backtrace;
+use crate::parser::ir::ids::OpId;
+
+/// Where a block was allocated.
+#[derive(Clone)]
+pub enum Site {
+    /// By the VM's code: its call stack.
+    Vm(Backtrace),
+    /// By native code (the JIT, a C library calling in): the machine addresses of its stack.
+    Native(Vec<usize>),
+    Unknown,
+}
+
+struct Block {
+    size: usize,
+    site: Site,
+    thread: Option<Arc<str>>,
+    /// With memory checking on: one bit for each byte, set once the byte has been written (`None`: not tracked, every byte counts as written).
+    init: Option<Vec<u64>>,
+}
+
+/// A block that was freed lately: what a use after free is told.
+struct Freed {
+    size: usize,
+    alloc: Site,
+    freed_at: Site,
+}
+
+/// What was wrong with a `free` or a `realloc`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BadKind {
+    /// The address was freed before.
+    DoubleFree,
+    /// A pointer into a block, not its start.
+    InteriorFree,
+    /// Not an address of this heap at all (a C library's allocation, or nonsense).
+    UnknownFree,
+    /// `realloc` of an address that is not a live block.
+    UnknownRealloc,
+}
+
+pub struct BadFree {
+    pub kind: BadKind,
+    pub address: usize,
+    pub site: Site,
+    pub thread: Option<String>,
+}
+
+#[derive(Default)]
+struct State {
+    live: BTreeMap<usize, Block>,
+    /// The blocks freed lately (by start address), to tell a double free from a foreign pointer, and a use after free from a stray address.
+    freed: BTreeMap<usize, Freed>,
+    freed_order: VecDeque<usize>,
+    bad: Vec<BadFree>,
+}
+
+const REMEMBERED: usize = 1 << 16;
+
+impl State {
+    fn remember_freed(&mut self, address: usize, block: Block, freed_at: Site) {
+        if self.freed.insert(address, Freed { size: block.size, alloc: block.site, freed_at }).is_none() {
+            self.freed_order.push_back(address);
+            while self.freed_order.len() > REMEMBERED {
+                if let Some(old) = self.freed_order.pop_front() {
+                    self.freed.remove(&old);
+                }
+            }
+        }
+    }
+
+    /// The live block that contains `address`, if any: its start.
+    fn containing(&self, address: usize) -> Option<usize> {
+        let (&start, block) = self.live.range(..=address).next_back()?;
+        (address < start + block.size.max(1)).then_some(start)
+    }
+}
+
+/// The counters that are always kept.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Stats {
+    pub allocations: u64,
+    pub frees: u64,
+    pub live_blocks: usize,
+    pub live_bytes: usize,
+    pub peak_bytes: usize,
+    /// Frees of memory a C library allocated (`strdup`, ...) that the system's allocator confirmed was its own: passed on to it.
+    pub foreign_frees: u64,
+}
+
+thread_local! {
+    /// The stack of the VM code that is calling the heap right now (the interpreter sets it just before a call of a heap function).
+    static SITE: RefCell<Option<Backtrace>> = const { RefCell::new(None) };
+}
+
+/// The interpreter says where the next call of a heap function on this thread comes from.
+pub(super) fn set_site(backtrace: Backtrace) {
+    SITE.with(|s| *s.borrow_mut() = Some(backtrace));
+}
+
+pub(super) fn clear_site() {
+    SITE.with(|s| *s.borrow_mut() = None);
+}
+
+/// The bounds of this thread's stack, `(lowest address, one past the highest)`; `None` when the platform cannot say.
+fn stack_bounds() -> Option<(usize, usize)> {
+    thread_local! {
+        static BOUNDS: Option<(usize, usize)> = {
+            // SAFETY: plain pthread queries about the calling thread
+            #[cfg(target_os = "macos")]
+            unsafe {
+                let me = libc::pthread_self();
+                let top = libc::pthread_get_stackaddr_np(me) as usize;
+                let size = libc::pthread_get_stacksize_np(me);
+                (top != 0 && size != 0).then(|| (top - size, top))
+            }
+            #[cfg(target_os = "linux")]
+            unsafe {
+                let mut attributes: libc::pthread_attr_t = std::mem::zeroed();
+                if libc::pthread_getattr_np(libc::pthread_self(), &mut attributes) != 0 {
+                    None
+                } else {
+                    let (mut base, mut size) = (std::ptr::null_mut::<c_void>(), 0usize);
+                    let ok = libc::pthread_attr_getstack(&attributes, &mut base, &mut size) == 0;
+                    libc::pthread_attr_destroy(&mut attributes);
+                    (ok && !base.is_null()).then(|| (base as usize, base as usize + size))
+                }
+            }
+            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+            { None }
+        };
+    }
+    BOUNDS.with(|b| *b)
+}
+
+/// The machine addresses of the calling stack: the return addresses along the chain of frame pointers (JIT code has no unwind tables registered, so
+/// the system's unwinder skips it; the frame pointer chain, which the platforms' ABIs keep, does not). The chain is followed only inside this
+/// thread's own stack, so reading it needs no care.
+#[inline(never)]
+fn native_stack() -> Vec<usize> {
+    let mut frame: usize;
+    // SAFETY: only reads the frame pointer register
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        std::arch::asm!("mov {}, x29", out(reg) frame);
+    }
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        std::arch::asm!("mov {}, rbp", out(reg) frame);
+    }
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+    {
+        frame = 0;
+    }
+    let Some((low, high)) = stack_bounds() else { return Vec::new() };
+    let mut out = Vec::new();
+    for _ in 0..48 {
+        // a frame is two words inside the stack, aligned
+        if frame % 8 != 0 || frame < low || frame + 16 > high {
+            break;
+        }
+        // SAFETY: the two words are inside this thread's stack (checked above)
+        let (next, ret) = unsafe { (*(frame as *const usize), *((frame + 8) as *const usize)) };
+        if ret == 0 {
+            break;
+        }
+        out.push(ret);
+        // the chain goes up the stack
+        if next <= frame {
+            break;
+        }
+        frame = next;
+    }
+    out
+}
+
+/// Whether any heap is checking accesses (the check in `memory::load` and `store` costs nothing while none is).
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+
+thread_local! {
+    /// The tracker whose checks the program running on this thread is under.
+    static CHECKED: RefCell<Option<Arc<Tracker>>> = const { RefCell::new(None) };
+}
+
+/// While alive, the accesses of the program on this thread are checked against the tracker.
+pub(super) struct CheckGuard(Option<Arc<Tracker>>);
+
+pub(super) fn enter_check(tracker: &Arc<Tracker>) -> CheckGuard {
+    CheckGuard(CHECKED.with(|c| c.borrow_mut().replace(tracker.clone())))
+}
+
+impl Drop for CheckGuard {
+    fn drop(&mut self) {
+        CHECKED.with(|c| *c.borrow_mut() = self.0.take());
+    }
+}
+
+/// Whether accesses must be checked at all (cheap).
+pub(crate) fn active() -> bool {
+    ACTIVE.load(Ordering::Relaxed)
+}
+
+/// The check `memory::load` and `store` make before they touch memory.
+pub(crate) fn check_access(address: usize, len: usize, write: bool) -> Result<(), String> {
+    if !active() {
+        return Ok(());
+    }
+    CHECKED.with(|c| match c.borrow().as_ref() {
+        Some(tracker) => tracker.check(address, len, write),
+        None => Ok(()),
+    })
+}
+
+fn set_bits(bits: &mut [u64], start: usize, len: usize) {
+    for byte in start..start + len {
+        if let Some(word) = bits.get_mut(byte / 64) {
+            *word |= 1u64 << (byte % 64);
+        }
+    }
+}
+
+/// The offset of the first byte of `start..start + len` whose bit is not set.
+fn first_unset(bits: &[u64], start: usize, len: usize) -> Option<usize> {
+    (start..start + len).find(|byte| bits.get(byte / 64).is_none_or(|w| w & (1u64 << (byte % 64)) == 0))
+}
+
+/// A site in a few words: the innermost functions with their lines.
+fn describe_site(site: &Site) -> String {
+    match site {
+        Site::Vm(trace) => {
+            let frames: Vec<String> = trace
+                .frames
+                .iter()
+                .filter(|f| !f.native)
+                .take(3)
+                .map(|f| match f.position() {
+                    Some((line, ..)) => format!("@{} line {}", f.function, line + 1),
+                    None => format!("@{}", f.function),
+                })
+                .collect();
+            frames.join(" ← ")
+        }
+        Site::Native(addresses) => addresses.iter().map(|a| symbolize(*a)).find(|n| n.starts_with('@')).unwrap_or_else(|| "native code".to_owned()),
+        Site::Unknown => "an unknown place".to_owned(),
+    }
+}
+
+static NATIVE_SYMBOLS: Mutex<Vec<(usize, String)>> = Mutex::new(Vec::new());
+
+/// Tells the heap where a native function starts, so that a native stack can be shown with names (the JIT does it for what it compiles).
+pub fn register_native(name: &str, address: usize) {
+    NATIVE_SYMBOLS.lock().push((address, name.to_owned()));
+}
+
+/// The names [`Report::render`] shows for machine addresses (what a native site is made of).
+pub fn symbolize_all(addresses: &[usize]) -> Vec<String> {
+    addresses.iter().map(|a| symbolize(*a)).collect()
+}
+
+/// A name for a machine address: a function the JIT made, else the nearest symbol the loader knows.
+fn symbolize(address: usize) -> String {
+    {
+        let symbols = NATIVE_SYMBOLS.lock();
+        // the function that starts last before the address (a function is not 1 MiB long)
+        if let Some((start, name)) = symbols.iter().filter(|(s, _)| *s <= address && address - *s < (1 << 20)).max_by_key(|(s, _)| *s) {
+            return format!("@{name} (native, +{:#x})", address - start);
+        }
+    }
+    // SAFETY: `dladdr` only reads the loader's tables
+    unsafe {
+        let mut info: libc::Dl_info = std::mem::zeroed();
+        if libc::dladdr(address as *const c_void, &mut info) != 0 && !info.dli_sname.is_null() {
+            let name = std::ffi::CStr::from_ptr(info.dli_sname).to_string_lossy();
+            return format!("{name} (native, +{:#x})", address.wrapping_sub(info.dli_saddr as usize));
+        }
+    }
+    format!("{address:#x} (native)")
+}
+
+/// The record of blocks: see the module's documentation.
+pub struct Tracker {
+    state: Mutex<State>,
+    /// Record where each block is allocated (the VM stack or the native one); off, only the counters and the live blocks are kept.
+    sites: AtomicBool,
+    /// Check every access of the program against the blocks (see [`Tracker::check`]).
+    checking: AtomicBool,
+    allocations: AtomicU64,
+    frees: AtomicU64,
+    foreign_frees: AtomicU64,
+    live_blocks: AtomicUsize,
+    live_bytes: AtomicUsize,
+    peak_bytes: AtomicUsize,
+}
+
+impl Default for Tracker {
+    fn default() -> Self {
+        Tracker {
+            state: Mutex::new(State::default()),
+            sites: AtomicBool::new(true),
+            checking: AtomicBool::new(false),
+            allocations: AtomicU64::new(0),
+            frees: AtomicU64::new(0),
+            foreign_frees: AtomicU64::new(0),
+            live_blocks: AtomicUsize::new(0),
+            live_bytes: AtomicUsize::new(0),
+            peak_bytes: AtomicUsize::new(0),
+        }
+    }
+}
+
+impl Tracker {
+    pub fn new() -> Arc<Tracker> {
+        Arc::new(Tracker::default())
+    }
+
+    /// Whether the site of each allocation is recorded (on by default).
+    pub fn set_sites(&self, on: bool) {
+        self.sites.store(on, Ordering::Relaxed);
+    }
+
+    pub fn tracking_sites(&self) -> bool {
+        self.sites.load(Ordering::Relaxed)
+    }
+
+    /// Turns the checking of memory accesses on or off. Turn it on before the program allocates: only blocks made while it is on know which of their
+    /// bytes were written.
+    pub fn set_checking(&self, on: bool) {
+        if on {
+            ACTIVE.store(true, Ordering::Relaxed);
+        }
+        self.checking.store(on, Ordering::Relaxed);
+    }
+
+    pub fn checking(&self) -> bool {
+        self.checking.load(Ordering::Relaxed)
+    }
+
+    /// The program is about to read or write `len` bytes at `address`: an error message when that is a use after free, goes beyond a block (or
+    /// comes just before or after one), or reads bytes of a block that were never written. An address that is none of the heap's (the stack, static
+    /// data, a C library's memory) is not judged. A write marks its bytes as written.
+    pub fn check(&self, address: usize, len: usize, write: bool) -> Result<(), String> {
+        const NEAR: usize = 16;
+        let len = len.max(1);
+        let verb = if write { "write" } else { "read" };
+        let mut state = self.state.lock();
+        let describe = |site: &Site| describe_site(site);
+        // inside a live block (or past its end)
+        if let Some((&start, block)) = state.live.range(..=address).next_back() {
+            let end = start + block.size;
+            if address < end.max(start + 1) {
+                if address + len > end {
+                    return Err(format!(
+                        "{verb} of {len} byte{} at {address:#x} goes {} byte{} past the end of the {}-byte block at {start:#x} (allocated in {})",
+                        if len == 1 { "" } else { "s" },
+                        address + len - end,
+                        if address + len - end == 1 { "" } else { "s" },
+                        block.size,
+                        describe(&block.site)
+                    ));
+                }
+                let offset = address - start;
+                let (size, site) = (block.size, block.site.clone());
+                let block = state.live.get_mut(&start).expect("just seen");
+                if let Some(bits) = &mut block.init {
+                    if write {
+                        set_bits(bits, offset, len);
+                    } else if let Some(first) = first_unset(bits, offset, len) {
+                        return Err(format!("read of uninitialized memory: byte {first} of the {size}-byte block at {start:#x} (allocated in {}) was never written", describe(&site)));
+                    }
+                }
+                return Ok(());
+            }
+            // just after a block
+            if address - end < NEAR {
+                return Err(format!("{verb} of {len} byte{} at {address:#x} is {} byte{} after the end of the {}-byte block at {start:#x} (allocated in {})", if len == 1 { "" } else { "s" }, address - end, if address - end == 1 { "" } else { "s" }, block.size, describe(&block.site)));
+            }
+        }
+        // just before the next block
+        if let Some((&next, block)) = state.live.range(address..).next() {
+            if next - address <= NEAR && next != address {
+                return Err(format!("{verb} of {len} byte{} at {address:#x} is {} byte{} before the {}-byte block at {next:#x} (allocated in {})", if len == 1 { "" } else { "s" }, next - address, if next - address == 1 { "" } else { "s" }, block.size, describe(&block.site)));
+            }
+        }
+        // inside a block that was freed
+        if let Some((&start, freed)) = state.freed.range(..=address).next_back() {
+            if address < start + freed.size.max(1) {
+                return Err(format!(
+                    "{verb} of {len} byte{} at {address:#x} is inside a block of {} bytes that was freed (use after free); it was allocated in {} and freed in {}",
+                    if len == 1 { "" } else { "s" },
+                    freed.size,
+                    describe(&freed.alloc),
+                    describe(&freed.freed_at)
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// The program gave `address` to something the heap cannot see into (a C function, a host function): the bytes of the block it is in may be
+    /// written there, so it is not asked about uninitialized reads any more.
+    pub fn escape_containing(&self, address: usize) {
+        let mut state = self.state.lock();
+        if let Some(start) = state.containing(address) {
+            if let Some(block) = state.live.get_mut(&start) {
+                block.init = None;
+            }
+        }
+    }
+
+    /// `len` bytes at `address` were written by something that is not a load or a store of the program (`memcpy`).
+    pub fn mark_init(&self, address: usize, len: usize) {
+        let mut state = self.state.lock();
+        if let Some(start) = state.containing(address) {
+            if let Some(Block { init: Some(bits), size, .. }) = state.live.get_mut(&start) {
+                let offset = address - start;
+                set_bits(bits, offset, len.min(*size - offset));
+            }
+        }
+    }
+
+    fn site(&self) -> Site {
+        if !self.tracking_sites() {
+            return Site::Unknown;
+        }
+        match SITE.with(|s| s.borrow_mut().take()) {
+            Some(backtrace) => Site::Vm(backtrace),
+            None => Site::Native(native_stack()),
+        }
+    }
+
+    /// The name of this thread, shared (made once per thread: a block records it on every allocation).
+    fn thread() -> Option<Arc<str>> {
+        thread_local! {
+            static NAME: Option<Arc<str>> = std::thread::current().name().map(Arc::from);
+        }
+        NAME.with(Clone::clone)
+    }
+
+    fn thread_name() -> Option<String> {
+        Tracker::thread().map(|n| n.to_string())
+    }
+
+    /// A block of `size` bytes at `address` was made: its bytes are not written yet (what checking asks about).
+    pub fn track(&self, address: usize, size: usize) {
+        self.track_init(address, size, false);
+    }
+
+    /// As [`Tracker::track`], for a block that starts written (`calloc`).
+    pub fn track_zeroed(&self, address: usize, size: usize) {
+        self.track_init(address, size, true);
+    }
+
+    fn track_init(&self, address: usize, size: usize, zeroed: bool) {
+        let site = self.site();
+        self.count_alloc(size);
+        let init = self.checking().then(|| vec![if zeroed { u64::MAX } else { 0 }; size.div_ceil(64)]);
+        let mut state = self.state.lock();
+        // a freed block that this address was is a block of the past once it is allocated again
+        if !state.freed.is_empty() {
+            while let Some((&a, _)) = state.freed.range(address..address + size.max(1)).next() {
+                state.freed.remove(&a);
+            }
+            if let Some((&start, f)) = state.freed.range(..address).next_back() {
+                if start + f.size.max(1) > address {
+                    state.freed.remove(&start);
+                }
+            }
+        }
+        state.live.insert(address, Block { size, site, thread: Tracker::thread(), init });
+    }
+
+    /// The block at `address` is being freed: `Ok(its size)` and it is no longer live (the caller frees it), or the kind of bad free it would be
+    /// (nothing is recorded: the caller may know better, e.g. that the block is a C library's, and otherwise calls [`Tracker::record_bad`]).
+    pub fn untrack(&self, address: usize) -> Result<usize, BadKind> {
+        let mut state = self.state.lock();
+        match state.live.remove(&address) {
+            Some(block) => {
+                let size = block.size;
+                // where it was freed, for the message of a use after free (only when checking: the capture costs)
+                let freed_at = if self.checking() { self.site() } else { Site::Unknown };
+                state.remember_freed(address, block, freed_at);
+                drop(state);
+                self.count_free(size);
+                Ok(size)
+            }
+            None => Err(if state.freed.contains_key(&address) {
+                BadKind::DoubleFree
+            } else if state.containing(address).is_some() {
+                BadKind::InteriorFree
+            } else {
+                BadKind::UnknownFree
+            }),
+        }
+    }
+
+    /// The size of the live block that starts at `address`.
+    pub fn size_of(&self, address: usize) -> Option<usize> {
+        self.state.lock().live.get(&address).map(|b| b.size)
+    }
+
+    /// A block was resized, and now is `size` bytes at `new` (`old` when it did not move): the bytes written stay written, the new ones are not. `Ok`
+    /// with the old size, or `Err` when no block was live at `old`.
+    pub fn retrack(&self, old: usize, new: usize, size: usize) -> Result<usize, BadKind> {
+        let mut state = self.state.lock();
+        let Some(mut block) = state.live.remove(&old) else {
+            return Err(BadKind::UnknownRealloc);
+        };
+        let before = block.size;
+        if let Some(bits) = &mut block.init {
+            bits.resize(size.div_ceil(64), 0);
+            // bits past the new end are cleared
+            if size % 64 != 0 {
+                if let Some(last) = bits.last_mut() {
+                    *last &= (1u64 << (size % 64)) - 1;
+                }
+            }
+        }
+        block.size = size;
+        if new != old {
+            let freed_at = if self.checking() { self.site() } else { Site::Unknown };
+            let gone = Block { size: before, site: block.site.clone(), thread: block.thread.clone(), init: None };
+            state.remember_freed(old, gone, freed_at);
+        }
+        state.freed.remove(&new);
+        state.live.insert(new, block);
+        drop(state);
+        self.count_resize(before, size);
+        Ok(before)
+    }
+
+    /// The live block at `address` is not the record's any more (it was handed to the host): not a leak, not a free either. Its size.
+    pub fn forget(&self, address: usize) -> Result<usize, String> {
+        let block = self.state.lock().live.remove(&address).ok_or_else(|| format!("{address:#x} is not the start of a block of the VM's heap that is still live"))?;
+        self.live_blocks.fetch_sub(1, Ordering::Relaxed);
+        self.live_bytes.fetch_sub(block.size, Ordering::Relaxed);
+        Ok(block.size)
+    }
+
+    /// A free that makes no sense: recorded in the report, with where it came from.
+    pub fn record_bad(&self, kind: BadKind, address: usize) {
+        let site = self.site();
+        self.state.lock().bad.push(BadFree { kind, address, site, thread: Tracker::thread_name() });
+    }
+
+    /// A free of a block a C library made, passed on to it (counted, not recorded).
+    pub fn count_foreign(&self) {
+        self.foreign_frees.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The counters alone, for an allocator that does not keep the blocks (they are kept by [`Tracker::track`] and `untrack`, which call these).
+    pub fn count_alloc(&self, size: usize) {
+        self.allocations.fetch_add(1, Ordering::Relaxed);
+        self.live_blocks.fetch_add(1, Ordering::Relaxed);
+        let live = self.live_bytes.fetch_add(size, Ordering::Relaxed) + size;
+        self.peak_bytes.fetch_max(live, Ordering::Relaxed);
+    }
+
+    pub fn count_free(&self, size: usize) {
+        self.frees.fetch_add(1, Ordering::Relaxed);
+        self.live_blocks.fetch_sub(1, Ordering::Relaxed);
+        self.live_bytes.fetch_sub(size, Ordering::Relaxed);
+    }
+
+    /// A block counted by `count_alloc` went to the host: no longer live, but not a free.
+    pub fn count_handover(&self, size: usize) {
+        self.live_blocks.fetch_sub(1, Ordering::Relaxed);
+        self.live_bytes.fetch_sub(size, Ordering::Relaxed);
+    }
+
+    pub fn count_resize(&self, old: usize, new: usize) {
+        let live = self.live_bytes.fetch_add(new, Ordering::Relaxed) + new;
+        self.live_bytes.fetch_sub(old, Ordering::Relaxed);
+        self.peak_bytes.fetch_max(live.saturating_sub(old), Ordering::Relaxed);
+    }
+
+    pub fn stats(&self) -> Stats {
+        Stats {
+            allocations: self.allocations.load(Ordering::Relaxed),
+            frees: self.frees.load(Ordering::Relaxed),
+            live_blocks: self.live_blocks.load(Ordering::Relaxed),
+            live_bytes: self.live_bytes.load(Ordering::Relaxed),
+            peak_bytes: self.peak_bytes.load(Ordering::Relaxed),
+            foreign_frees: self.foreign_frees.load(Ordering::Relaxed),
+        }
+    }
+
+    /// What is wrong now: the blocks still live, and the bad frees so far. When blocks are only counted (no [`Tracker::track`]), `counted` has them.
+    pub fn report(&self) -> Report {
+        let state = self.state.lock();
+        let mut leaks: Vec<Leak> = state.live.iter().map(|(a, b)| Leak { address: *a, size: b.size, site: b.site.clone(), thread: b.thread.as_ref().map(|n| n.to_string()) }).collect();
+        leaks.sort_by(|a, b| b.size.cmp(&a.size).then(a.address.cmp(&b.address)));
+        let bad = state.bad.iter().map(|b| BadFree { kind: b.kind, address: b.address, site: b.site.clone(), thread: b.thread.clone() }).collect();
+        drop(state);
+        let stats = self.stats();
+        let counted = (leaks.is_empty() && stats.live_blocks > 0).then_some((stats.live_blocks, stats.live_bytes));
+        Report { leaks, bad, stats, counted }
+    }
+}
+
+
+pub struct Leak {
+    pub address: usize,
+    pub size: usize,
+    pub site: Site,
+    pub thread: Option<String>,
+}
+
+/// What the heap found: leaks, bad frees, and the counters.
+pub struct Report {
+    pub leaks: Vec<Leak>,
+    pub bad: Vec<BadFree>,
+    pub stats: Stats,
+    /// With [`Accounting::Counters`]: the blocks and bytes not freed, which is all that is known of them (`leaks` is empty).
+    pub counted: Option<(usize, usize)>,
+}
+
+impl Report {
+    /// Nothing to say.
+    pub fn is_clean(&self) -> bool {
+        self.leaks.is_empty() && self.bad.is_empty() && self.counted.is_none()
+    }
+
+    pub fn leaked_bytes(&self) -> usize {
+        self.counted.map_or(0, |c| c.1) + self.leaks.iter().map(|l| l.size).sum::<usize>()
+    }
+
+    /// The report as text: a line of totals, then each place that leaked (the blocks allocated at the same place together) and each bad free, with
+    /// the stack, the source line and the values at the place.
+    pub fn render(&self) -> String {
+        let mut out = String::new();
+        let leaked = self.leaked_bytes();
+        let blocks = self.counted.map_or(self.leaks.len(), |c| c.0);
+        out.push_str(&format!(
+            "memory: {} block{} ({} byte{}) never freed, {} bad free{} — {} allocation{}, {} free{}, peak {} bytes\n",
+            blocks,
+            if blocks == 1 { "" } else { "s" },
+            leaked,
+            if leaked == 1 { "" } else { "s" },
+            self.bad.len(),
+            if self.bad.len() == 1 { "" } else { "s" },
+            self.stats.allocations,
+            if self.stats.allocations == 1 { "" } else { "s" },
+            self.stats.frees,
+            if self.stats.frees == 1 { "" } else { "s" },
+            self.stats.peak_bytes
+        ));
+        // the blocks allocated at the same place are one entry
+        let mut groups: Vec<(Vec<(String, OpId)>, usize, usize, &Leak)> = Vec::new();
+        let mut native: Vec<(Vec<usize>, usize, usize, &Leak)> = Vec::new();
+        let mut unknown = (0usize, 0usize);
+        for leak in &self.leaks {
+            match &leak.site {
+                Site::Vm(bt) => {
+                    let key: Vec<(String, OpId)> = bt.frames.iter().map(|f| (f.function.clone(), f.op)).collect();
+                    match groups.iter_mut().find(|g| g.0 == key) {
+                        Some(g) => {
+                            g.1 += 1;
+                            g.2 += leak.size;
+                        }
+                        None => groups.push((key, 1, leak.size, leak)),
+                    }
+                }
+                Site::Native(addrs) => match native.iter_mut().find(|g| g.0 == *addrs) {
+                    Some(g) => {
+                        g.1 += 1;
+                        g.2 += leak.size;
+                    }
+                    None => native.push((addrs.clone(), 1, leak.size, leak)),
+                },
+                Site::Unknown => {
+                    unknown.0 += 1;
+                    unknown.1 += leak.size;
+                }
+            }
+        }
+        let plural = |n: usize, one: &str, many: &str| if n == 1 { one.to_owned() } else { many.to_owned() };
+        // the threads that allocated at one place, when it is more than one
+        let threads_of = |same: &dyn Fn(&Leak) -> bool| -> String {
+            let mut names: Vec<String> = self.leaks.iter().filter(|l| same(l)).map(|l| l.thread.clone().unwrap_or_else(|| "?".into())).collect();
+            names.sort();
+            names.dedup();
+            if names.len() < 2 {
+                return String::new();
+            }
+            let shown: Vec<&str> = names.iter().take(4).map(String::as_str).collect();
+            format!(" (threads: {}{})", shown.join(", "), if names.len() > 4 { ", …" } else { "" })
+        };
+        for (key, count, bytes, leak) in &groups {
+            let Site::Vm(bt) = &leak.site else { continue };
+            let same = |l: &Leak| matches!(&l.site, Site::Vm(b) if b.frames.iter().map(|f| (f.function.clone(), f.op)).eq(key.iter().cloned()));
+            let message = format!("{count} block{} ({bytes} byte{}) allocated here and never freed{}", plural(*count, "", "s"), plural(*bytes, "", "s"), threads_of(&same));
+            out.push_str(&render_trace(bt.to_stack_trace(&message), leak.thread.as_deref()));
+        }
+        for (addrs, count, bytes, leak) in &native {
+            let same = |l: &Leak| matches!(&l.site, Site::Native(a) if a == addrs);
+            let message = format!("{count} block{} ({bytes} byte{}) allocated by native code and never freed{}", plural(*count, "", "s"), plural(*bytes, "", "s"), threads_of(&same));
+            out.push_str(&render_trace(native_trace(&message, addrs), leak.thread.as_deref()));
+        }
+        if unknown.0 > 0 {
+            out.push_str(&format!("{} block{} ({} bytes) never freed, allocated at an unknown place (site tracking is off)\n", unknown.0, plural(unknown.0, "", "s"), unknown.1));
+        }
+        for bad in &self.bad {
+            let what = match bad.kind {
+                BadKind::DoubleFree => format!("free of {:#x}, which was already freed (ignored)", bad.address),
+                BadKind::InteriorFree => format!("free of {:#x}, which is inside a block and not its start (ignored)", bad.address),
+                BadKind::UnknownFree => format!("free of {:#x}, which no allocator of this process knows (ignored)", bad.address),
+                BadKind::UnknownRealloc => format!("realloc of {:#x}, which is not a live block of this heap (ignored)", bad.address),
+            };
+            let trace = match &bad.site {
+                Site::Vm(bt) => bt.to_stack_trace(&what),
+                Site::Native(addrs) => native_trace(&what, addrs),
+                Site::Unknown => StackTrace::new(what.as_str()),
+            };
+            out.push_str(&render_trace(trace, bad.thread.as_deref()));
+        }
+        out
+    }
+}
+
+fn native_trace(message: &str, addresses: &[usize]) -> StackTrace {
+    let mut trace = StackTrace::new(message);
+    let mut started = false;
+    for &a in addresses {
+        let name = symbolize(a);
+        // the heap's own frames and libffi's closure are not where the program allocated
+        if !started && (name.contains("ffi_closure") || name.contains("heap_entry") || name.contains("4heap") || name.contains("dark_lang_dil2vm4heap")) {
+            continue;
+        }
+        started = true;
+        // where the host called the VM is where the program's frames end
+        if name.contains("Vm4call") || name.contains("Vm11call_traced") {
+            trace = trace.frame(Frame::new("‹the host called the VM here›"));
+            break;
+        }
+        trace = trace.frame(Frame::new(name.as_str()));
+    }
+    trace
+}
+
+fn render_trace(trace: StackTrace, thread: Option<&str>) -> String {
+    let info = match thread {
+        Some(name) => ThreadInfo::named(name.to_owned()),
+        None => ThreadInfo::new(),
+    };
+    let mut text = thread_to_string(&Thread::new(info, trace), &StackTraceOptions::default(), &RendererConfig::default());
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push('\n');
+    text
+}

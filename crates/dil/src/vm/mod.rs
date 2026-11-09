@@ -15,6 +15,7 @@
 pub mod boxed;
 pub mod backtrace;
 pub mod heap;
+pub mod track;
 pub(crate) mod code;
 pub mod osr;
 pub mod debug;
@@ -156,6 +157,17 @@ pub enum Flow {
     Call { callee: Arc<str>, args: Vec<Value> },
     /// Leave the function.
     Return(Option<Value>),
+    /// Tell the debugging runtime something (the `dbg` dialect): it is done with the call stack at hand, for the site of a block.
+    Debug(DebugOp),
+}
+
+/// What a `dbg` op asks of the VM.
+#[derive(Clone, Copy, Debug)]
+pub enum DebugOp {
+    /// `dbg.mem.track`: a block of `size` bytes lives at `address`.
+    Track { address: usize, size: usize },
+    /// `dbg.mem.untrack`: the block at `address` is about to be freed.
+    Untrack { address: usize },
 }
 
 /// The state of one running function: what a dialect reads and writes when it interprets an op.
@@ -504,6 +516,9 @@ pub(crate) enum HeapFn {
     Calloc,
     AlignedAlloc,
     PosixMemalign,
+    /// `__dbg_mem_track(ptr, size)` and `__dbg_mem_untrack(ptr)`: what native code calls for the `dbg` ops.
+    Track,
+    Untrack,
 }
 
 struct HeapData {
@@ -527,6 +542,14 @@ unsafe extern "C" fn heap_entry(_cif: &libffi::low::ffi_cif, result: &mut u64, a
         HeapFn::PosixMemalign => (unsafe { heap.posix_memalign(arg(0) as *mut *mut std::ffi::c_void, arg(1), arg(2)) }) as i64 as u64,
         HeapFn::Free => {
             heap.free(arg(0) as *mut std::ffi::c_void);
+            return;
+        }
+        HeapFn::Track => {
+            heap.op_track(arg(0), arg(1));
+            return;
+        }
+        HeapFn::Untrack => {
+            heap.op_untrack(arg(0));
             return;
         }
     };
@@ -764,6 +787,12 @@ impl Vm {
         self.inner.heap.set_checking(on);
     }
 
+    /// How much the heap keeps account of: everything (the default), counters only, or nothing (see [`heap::Accounting`]). Set it before the program
+    /// allocates. Memory checking needs everything.
+    pub fn set_accounting(&self, level: heap::Accounting) {
+        self.inner.heap.set_accounting(level);
+    }
+
     /// Takes the live block at `address` (a pointer a program returned) out of the VM's accounts: it is the host's, freed when the handle is dropped.
     pub fn adopt(&self, address: usize) -> Result<heap::OwnedBlock, String> {
         self.inner.heap.adopt(address)
@@ -775,7 +804,9 @@ impl Vm {
         use ffi::Kind;
         use libffi::middle::{Cif, Closure, Type};
         let word = Kind::Int { bits: 64, signed: false };
-        let table: [(&str, HeapFn, Vec<Kind>, Kind); 7] = [
+        let table: [(&str, HeapFn, Vec<Kind>, Kind); 9] = [
+            ("__dbg_mem_track", HeapFn::Track, vec![Kind::Ptr, word], Kind::Void),
+            ("__dbg_mem_untrack", HeapFn::Untrack, vec![Kind::Ptr], Kind::Void),
             ("memcpy", HeapFn::Memcpy, vec![Kind::Ptr, Kind::Ptr, word], Kind::Ptr),
             ("malloc", HeapFn::Malloc, vec![word], Kind::Ptr),
             ("free", HeapFn::Free, vec![Kind::Ptr], Kind::Void),
@@ -928,7 +959,7 @@ impl Vm {
             .filter(|&op| dark_lang_common::index::Index::is_valid(&module.op(op).sym_name))
             .filter_map(|op| owned_result(&ctx, &module, op).map(|kind| (module.get_ident(module.op(op).sym_name).to_owned(), kind)))
             .collect();
-        lower(&ctx, &mut module)?;
+        lower(&ctx, &mut module, self.inner.heap.accounting() == heap::Accounting::Ops)?;
         let unit = Arc::new(Unit { ctx, module, name: name.to_owned() });
         // what the dialects define for the VM to hold (the data of `ptr.global`)
         for op in unit.module.block_ops(unit.module.module_block()) {
@@ -1234,7 +1265,7 @@ impl Vm {
         let mut regs: Vec<Value> = Vec::new();
         let mut acts: Vec<Activation> = Vec::new();
         // with memory checking on, the loads and stores of this run are checked against the heap
-        let _checked = self.inner.heap.checking().then(|| heap::enter_check(&self.inner.heap));
+        let _checked = self.inner.heap.checking().then(|| heap::enter_check(self.inner.heap.tracker()));
         let debugger = self.inner.debugger.read().expect("not poisoned").clone();
         // a debugger steps IR: nothing moves into native code under one
         let osr = self.inner.osr.read().expect("not poisoned").clone().filter(|_| debugger.is_none());
@@ -1298,6 +1329,17 @@ impl Vm {
                             continue;
                         }
                         Some(code::Step::Return(value)) => break Ok(Flow::Return(value)),
+                        Some(code::Step::Debug(op)) => {
+                            // the stack the site is made of must say where this op is
+                            if self.inner.heap.tracking_sites() {
+                                let top = acts.last_mut().expect("running");
+                                top.block = block;
+                                top.pc = pc;
+                            }
+                            self.debug_op(&mut acts, &regs, op);
+                            pc += 1;
+                            continue;
+                        }
                         Some(code::Step::Call) => {
                             let Some(code::Fast::Call { callee, args, cache }) = &instr.fast else { unreachable!("only a call asks for a call") };
                             let _ = cache;
@@ -1352,6 +1394,11 @@ impl Vm {
                     .map(|_| None)
                 }
                 Ok(Flow::Call { callee, args }) => self.start_call(&mut acts, &mut regs, max, callee, args).map(|_| None),
+                Ok(Flow::Debug(op)) => {
+                    self.debug_op(&mut acts, &regs, op);
+                    acts.last_mut().expect("running").pc += 1;
+                    Ok(None)
+                }
                 Ok(Flow::Next | Flow::Jump(..)) => Err("an op returned a flow the interpreter cannot continue from".into()),
             };
             if let Err(mut e) = done {
@@ -1398,6 +1445,27 @@ impl Vm {
 
     /// Starts a call of `callee`: an IR function the VM interprets becomes the top activation; anything else (a host function, a library function,
     /// native code) is called and its value is put where the caller expects it.
+    /// A `dbg` op: tells the tracker, with the stack of this moment as the site of the block (or of the free that makes no sense).
+    fn debug_op(&self, acts: &mut [Activation], regs: &[Value], op: DebugOp) {
+        let heap = &self.inner.heap;
+        // (the free of a block the tracker knows needs no site: only the one that makes no sense does)
+        let sites = heap.tracking_sites()
+            && match op {
+                DebugOp::Track { .. } => true,
+                DebugOp::Untrack { address } => !heap.is_live(address),
+            };
+        if sites {
+            heap::set_site(backtrace::Backtrace::capture(acts, regs));
+        }
+        match op {
+            DebugOp::Track { address, size } => heap.op_track(address, size),
+            DebugOp::Untrack { address } => heap.op_untrack(address),
+        }
+        if sites {
+            heap::clear_site();
+        }
+    }
+
     /// A heap function called by the interpreter: the heap's own method, no libffi marshaling in between (what the C entry does for native callers).
     fn heap_direct(&self, which: HeapFn, args: &[Value]) -> Result<Value, String> {
         let arg = |i: usize| -> Result<usize, String> { Ok(args.get(i).ok_or("a missing argument")?.int()? as u64 as usize) };
@@ -1414,6 +1482,14 @@ impl Vm {
             HeapFn::PosixMemalign => Value::Int((unsafe { heap.posix_memalign(arg(0)? as *mut *mut std::ffi::c_void, arg(1)?, arg(2)?) }) as u32 as i64),
             HeapFn::Free => {
                 heap.free(arg(0)? as *mut std::ffi::c_void);
+                Value::Int(0)
+            }
+            HeapFn::Track => {
+                heap.op_track(arg(0)?, arg(1)?);
+                Value::Int(0)
+            }
+            HeapFn::Untrack => {
+                heap.op_untrack(arg(0)?);
                 Value::Int(0)
             }
         })
@@ -1464,7 +1540,8 @@ impl Vm {
             }
         }
         // a heap function is told where the call comes from, for the report of what is never freed
-        let heap_call = heap::is_heap_function(&callee) && self.inner.heap.tracking_sites();
+        // (with `Accounting::Ops` the site is made at the `dbg` op, not at the call)
+        let heap_call = heap::is_heap_function(&callee) && self.inner.heap.accounting() == heap::Accounting::Full && self.inner.heap.tracking_sites();
         if heap_call {
             heap::set_site(backtrace::Backtrace::capture(acts, regs));
         }
@@ -1596,13 +1673,15 @@ fn compile_front(src: &str, name: &str) -> Result<(Arc<Context>, Module), String
 }
 
 /// Lowers a checked module for the VM, in place.
-fn lower(ctx: &Arc<Context>, module: &mut Module) -> Result<(), String> {
+fn lower(ctx: &Arc<Context>, module: &mut Module, track: bool) -> Result<(), String> {
     let capture = StringConsumer::new();
     let consumer: Arc<dyn Consumer> = capture.clone();
     let codes = dark_lang_diagnostics::code_registry();
     let mut registry = PassRegistry::new();
     register_standard(&mut registry);
-    let pipeline = Pipeline::parse(LOWER, &registry).map_err(|e| format!("{e}"))?;
+    // with `Accounting::Ops` the program says what it allocates and frees: after `memref` became calls of the heap's functions, and before anything looks at them again
+    let text = if track { LOWER.replace("convert-memref-types,", "convert-memref-types, track-allocations,") } else { LOWER.to_owned() };
+    let pipeline = Pipeline::parse(&text, &registry).map_err(|e| format!("{e}"))?;
     let mut manager = PassManager::new();
     manager.set_pipeline(pipeline).keep_going(true);
     if manager.run(ctx, module, &consumer, &codes).is_err() {
@@ -1992,6 +2071,115 @@ mod tests {
         let under = column(carets, '^').unwrap_or_else(|| panic!("no marker under the line:\n{error}"));
         assert_eq!(under, column(lines[code], '@').unwrap(), "the marker starts at the symbol:\n{error}");
         assert_eq!(carets.matches('^').count(), "@missing".len(), "and covers all of it:\n{error}");
+    }
+
+    const TIERS: &str = "func.func private @malloc(index) -> ptr\nfunc.func private @free(ptr)\nfunc.func private @realloc(ptr, index) -> ptr\n\
+        func.func @three_one_freed() -> i64 {\n %n = arith.constant 64 : index\n %a = func.call @malloc(%n) : (index) -> ptr\n %b = func.call @malloc(%n) : (index) -> ptr\n %c = func.call @malloc(%n) : (index) -> ptr\n func.call @free(%a) : (ptr) -> ()\n %r = arith.constant 1 : i64\n func.return %r : i64\n}\n\
+        func.func @balanced() -> i64 {\n %n = arith.constant 64 : index\n %a = func.call @malloc(%n) : (index) -> ptr\n %big = arith.constant 4096 : index\n %b = func.call @realloc(%a, %big) : (ptr, index) -> ptr\n %v = arith.constant 7 : i64\n ptr.store %v, %b : i64\n %r = ptr.load %b : i64\n func.call @free(%b) : (ptr) -> ()\n func.return %r : i64\n}\n\
+        func.func @gift() -> ptr attributes {res_attrs = [{own}]} {\n %n = arith.constant 48 : index\n %a = func.call @malloc(%n) : (index) -> ptr\n func.return %a : ptr\n}";
+
+    fn tiered(level: heap::Accounting) -> Vm {
+        let vm = Vm::new();
+        vm.set_leak_report(false);
+        vm.set_accounting(level);
+        vm.add_source(TIERS).unwrap();
+        vm
+    }
+
+    const OPS: &str = "func.func private @malloc(index) -> ptr\nfunc.func private @calloc(index, index) -> ptr\nfunc.func private @free(ptr)\nfunc.func private @realloc(ptr, index) -> ptr\n\
+        func.func @leaks_two() -> i64 {\n %n = arith.constant 64 : index\n %a = func.call @malloc(%n) : (index) -> ptr\n %b = func.call @malloc(%n) : (index) -> ptr\n %c = func.call @malloc(%n) : (index) -> ptr\n func.call @free(%a) : (ptr) -> ()\n %r = arith.constant 1 : i64\n func.return %r : i64\n}\n\
+        func.func @twice() -> i64 {\n %n = arith.constant 64 : index\n %a = func.call @malloc(%n) : (index) -> ptr\n func.call @free(%a) : (ptr) -> ()\n func.call @free(%a) : (ptr) -> ()\n %r = arith.constant 2 : i64\n func.return %r : i64\n}\n\
+        func.func @grown() -> i64 {\n %n = arith.constant 8 : index\n %two = arith.constant 2 : index\n %a = func.call @calloc(%two, %n) : (index, index) -> ptr\n %big = arith.constant 4096 : index\n %b = func.call @realloc(%a, %big) : (ptr, index) -> ptr\n func.call @free(%b) : (ptr) -> ()\n %r = arith.constant 3 : i64\n func.return %r : i64\n}";
+
+    fn with_ops() -> Vm {
+        let vm = Vm::new();
+        vm.set_leak_report(false);
+        vm.set_accounting(heap::Accounting::Ops);
+        vm.add_source_named(OPS, "ops.dil").unwrap();
+        vm
+    }
+
+    #[test]
+    fn the_program_says_what_it_allocates_with_dbg_ops() {
+        let vm = with_ops();
+        assert_eq!(vm.call("grown", &[]), Ok(Value::Int(3)));
+        assert!(vm.leak_report().is_clean(), "{}", vm.leak_report().render());
+        assert_eq!(vm.call("leaks_two", &[]), Ok(Value::Int(1)));
+        let report = vm.leak_report();
+        assert_eq!(report.leaks.len(), 2, "{}", report.render());
+        // (a `realloc` is a free of the old block and an allocation of the new one)
+        assert_eq!((report.stats.allocations, report.stats.frees), (5, 3));
+        // the stack of the allocation points at the call, not at the op the pass made
+        let text = report.render();
+        assert!(text.contains("@leaks_two") && text.contains("ops.dil:") && text.contains("func.call @malloc"), "{text}");
+    }
+
+    #[test]
+    fn a_double_free_is_recorded_and_ignored_with_dbg_ops() {
+        let vm = with_ops();
+        assert_eq!(vm.call("twice", &[]), Ok(Value::Int(2)));
+        let report = vm.leak_report();
+        assert_eq!(report.bad.len(), 1, "{}", report.render());
+        assert!(report.leaks.is_empty());
+    }
+
+    #[test]
+    fn a_program_with_ops_written_by_hand_is_tracked_too() {
+        let vm = Vm::new();
+        vm.set_leak_report(false);
+        vm.set_accounting(heap::Accounting::Ops);
+        vm.add_source("func.func private @malloc(index) -> ptr\nfunc.func @mine() -> i64 {\n %n = arith.constant 16 : index\n %p = func.call @malloc(%n) : (index) -> ptr\n dbg.mem.track %p, %n : index\n %r = arith.constant 1 : i64\n func.return %r : i64\n}").unwrap();
+        assert_eq!(vm.call("mine", &[]), Ok(Value::Int(1)));
+        // the pass saw the track op there and added none
+        assert_eq!(vm.leak_report().stats.allocations, 1);
+        assert_eq!(vm.leak_report().leaks.len(), 1);
+    }
+
+    #[test]
+    fn counters_know_how_much_was_not_freed_but_not_which_blocks() {
+        let vm = tiered(heap::Accounting::Counters);
+        assert_eq!(vm.call("balanced", &[]), Ok(Value::Int(7)));
+        assert!(vm.leak_report().is_clean(), "{}", vm.leak_report().render());
+        assert_eq!(vm.call("three_one_freed", &[]), Ok(Value::Int(1)));
+        let report = vm.leak_report();
+        assert!(report.leaks.is_empty() && !report.is_clean());
+        let (blocks, bytes) = report.counted.expect("counted");
+        assert_eq!(blocks, 2);
+        assert!(bytes >= 128 && bytes < 256, "{bytes}");
+        assert_eq!((report.stats.allocations, report.stats.frees), (4, 2));
+        assert!(report.render().starts_with("memory: 2 blocks"), "{}", report.render());
+    }
+
+    #[test]
+    fn with_accounting_off_nothing_is_kept() {
+        let vm = tiered(heap::Accounting::Off);
+        assert_eq!(vm.call("balanced", &[]), Ok(Value::Int(7)));
+        assert_eq!(vm.call("three_one_freed", &[]), Ok(Value::Int(1)));
+        let report = vm.leak_report();
+        assert!(report.is_clean());
+        assert_eq!((report.stats.allocations, report.stats.frees, report.stats.live_blocks), (0, 0, 0));
+    }
+
+    #[test]
+    fn a_result_is_handed_to_the_host_at_every_level() {
+        for level in [heap::Accounting::Full, heap::Accounting::Counters, heap::Accounting::Off] {
+            let vm = tiered(level);
+            let (_, owned) = vm.call_owned("gift", &[]).unwrap();
+            let block = owned.block().expect("an owned block");
+            assert!(block.len() >= 48, "{level:?}: {}", block.len());
+            drop(block);
+            assert!(vm.leak_report().is_clean(), "{level:?}: {}", vm.leak_report().render());
+        }
+    }
+
+    #[test]
+    fn memory_checking_brings_full_accounting_back() {
+        let vm = Vm::new();
+        vm.set_accounting(heap::Accounting::Off);
+        vm.set_check_memory(true);
+        assert_eq!(vm.inner.heap.accounting(), heap::Accounting::Full);
+        vm.set_accounting(heap::Accounting::Counters);
+        assert_eq!(vm.inner.heap.accounting(), heap::Accounting::Full, "checking needs it");
     }
 
     const CHECKED: &str = "func.func private @malloc(index) -> ptr\nfunc.func private @calloc(index, index) -> ptr\nfunc.func private @free(ptr)\nfunc.func private @realloc(ptr, index) -> ptr\nfunc.func private @memcpy(ptr, ptr, index)\nfunc.func private @fill(ptr)\n\

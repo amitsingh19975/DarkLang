@@ -181,6 +181,14 @@ impl<'e, 'd> Rewriter<'e, 'd> {
         self.create_at(Place::Before(anchor), spec)
     }
 
+    /// Makes an op right after `anchor` (which must not end its block) and returns it. It stands where `anchor` was written.
+    pub fn create_after(&mut self, anchor: OpId, spec: OpSpec) -> OpId {
+        let next = self.editor.module().op(anchor).next;
+        let new = self.create_before(next, spec);
+        self.editor.copy_name_span(new, anchor);
+        new
+    }
+
     /// Makes an op at the end of `block` (after its last op) and returns it.
     pub fn create_at_end(&mut self, block: BlockId, spec: OpSpec) -> OpId {
         self.create_at(Place::End(block), spec)

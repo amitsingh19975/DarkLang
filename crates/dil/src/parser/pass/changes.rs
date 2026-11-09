@@ -451,6 +451,12 @@ impl<'m> Editor<'m> {
         self.log.push(MutationEvent { changes, op: scope });
     }
 
+    /// Makes `op` stand where `from` was written (what a debugger or an error report points at).
+    pub fn copy_name_span(&mut self, op: OpId, from: OpId) {
+        let span = self.module.op(from).name_span;
+        self.module.op_mut(op).name_span = span;
+    }
+
     /// Sets attribute `key` of `op` to `value`, keeping the others. Logs `EFFECTS`: an attribute
     /// can decide what an op does.
     pub fn set_attr(

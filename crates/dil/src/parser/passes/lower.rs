@@ -129,7 +129,7 @@ impl Pass for LowerPass {
 /// What a backend that runs lowered code takes: the dialects whose ops are final. Everything else is a step on the way
 /// (`tensor` is bufferized, `scf` and `affine` are blocks, `memref` is pointers, `target` and `type` are chosen), so an
 /// op of one of them that is still there means a lowering is missing.
-const FINAL: &[&str] = &["arith", "cf", "func", "ptr", "ub", "math", "vector", "builtin"];
+const FINAL: &[&str] = &["arith", "cf", "func", "ptr", "ub", "dbg", "math", "vector", "builtin"];
 // (and `struct.*` and `layout.*`: a backend takes structs by value, or runs `flatten-aggregates` first. A union has no
 // backend form, so `union.*` is not final.)
 

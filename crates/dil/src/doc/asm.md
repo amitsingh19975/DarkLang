@@ -467,3 +467,14 @@ Each live block is kept in a map ordered by address (start, size, where it was a
 - addresses that are not the heap's (the stack, static data, a C library's blocks) are not judged.
 
 The checks are only on while the flag is set (the fast load/store paths step aside for the dialect's own, which check), so a run without it costs one relaxed atomic load per access. Native code is not checked: `--check-memory` runs the interpreter only. `--fail-on-leaks` turns a non-empty report into a failed run, `--no-leak-report` silences it; a run that ended in an error prints no leak report (it freed nothing on its way out).
+
+**Tracking as ops (`dbg`).** The heap functions do not have to keep account themselves: with `Accounting::Ops` (`--accounting ops` of `dark --run`) `malloc`, `free` and the rest are plain mimalloc, and the program says what it allocates and frees with two ops of the `dbg` dialect:
+
+```text
+dbg.mem.track %p, %n : index     // a block of %n bytes now lives at %p
+dbg.mem.untrack %p               // the block at %p is about to be freed
+```
+
+The `track-allocations` pass puts them next to the calls (`malloc`, `calloc`, `aligned_alloc` after; `free` before; `realloc` both), standing where the call was written, so the report of a leak points at the allocation. The ops are what anyone who wants the report for their own allocations emits (or runs the pass for): the VM keeps a `Tracker` (`vm::track`: `track`, `untrack`, `report`, the checks; it never allocates) and native code calls the same one (`__dbg_mem_track`, `__dbg_mem_untrack`, defined in ORC next to the heap's functions; give the tiering `Policy { track: true, .. }`). A free the tracker finds bad is recorded and the `free` that follows it is dropped, as with `Full`. A program without the ops costs nothing, and one whose ownership was verified can leave them out: that is the end of the road for the three levels.
+
+Costs, in ns per `malloc` + store + load + `free` of the interpreter (release build, `cargo run --release -p dark-lang-dil --example heap_bench`): the loop alone 40; plain mimalloc 165; `Full` 354 (196 without call sites); `Counters` 207; `Ops` 394 (306 without call sites).
