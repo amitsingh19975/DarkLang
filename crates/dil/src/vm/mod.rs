@@ -784,7 +784,7 @@ impl Vm {
             ("aligned_alloc", HeapFn::AlignedAlloc, vec![word, word], Kind::Ptr),
             ("posix_memalign", HeapFn::PosixMemalign, vec![Kind::Ptr, word, word], Kind::Int { bits: 32, signed: true }),
         ];
-        heap::set_fallback(self.inner.heap.clone());
+        heap::set_fallback(&self.inner.heap);
         for (name, which, params, ret) in table {
             let sig = Signature { params: params.clone(), ret, variadic: false, abi: None };
             // the checks of native code are C functions of their own (they are called at every access); the rest go through a libffi closure

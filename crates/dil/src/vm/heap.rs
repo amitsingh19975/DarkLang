@@ -569,8 +569,10 @@ thread_local! {
     static CURRENT: std::cell::Cell<*const Heap> = const { std::cell::Cell::new(std::ptr::null()) };
 }
 
-/// The heap a thread that native code made asks, when it has none of its own: the one installed last.
-static FALLBACK: parking_lot::RwLock<Option<Arc<Heap>>> = parking_lot::RwLock::new(None);
+/// The heaps of the VMs that are alive. A thread that has none of its own (code the host started without a VM call) is checked against the only one there
+/// is; with two or more alive nothing says which is meant, and it is not checked (a thread that native code makes enters the VM through its callback, which
+/// sets the heap, so this is for the host's own threads).
+static FALLBACK: parking_lot::Mutex<Vec<std::sync::Weak<Heap>>> = parking_lot::Mutex::new(Vec::new());
 
 /// Keeps a heap as this thread's for as long as it lives (the checks that native code calls find it there).
 pub struct Current(*const Heap);
@@ -586,9 +588,11 @@ pub fn enter_native(heap: &Heap) -> Current {
     Current(CURRENT.with(|c| c.replace(heap)))
 }
 
-/// Makes `heap` the one threads native code made are checked against.
-pub fn set_fallback(heap: Arc<Heap>) {
-    *FALLBACK.write() = Some(heap);
+/// Lists a VM's heap for the host threads that have no VM call of their own (see `FALLBACK`).
+pub fn set_fallback(heap: &Arc<Heap>) {
+    let mut all = FALLBACK.lock();
+    all.retain(|w| w.strong_count() > 0);
+    all.push(Arc::downgrade(heap));
 }
 
 fn with_heap<R: Default>(f: impl FnOnce(&Heap) -> R) -> R {
@@ -596,10 +600,16 @@ fn with_heap<R: Default>(f: impl FnOnce(&Heap) -> R) -> R {
     if !current.is_null() {
         // SAFETY: set by `enter_native` around a call the heap's VM is making, so it is alive
         f(unsafe { &*current })
-    } else if let Some(heap) = FALLBACK.read().clone() {
-        f(&heap)
     } else {
-        R::default()
+        let only = {
+            let mut all = FALLBACK.lock();
+            all.retain(|w| w.strong_count() > 0);
+            if all.len() == 1 { all[0].upgrade() } else { None }
+        };
+        match only {
+            Some(heap) => f(&heap),
+            None => R::default(),
+        }
     }
 }
 

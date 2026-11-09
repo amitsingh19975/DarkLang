@@ -52,7 +52,7 @@ struct Block {
     site: Site,
     thread: Option<Arc<str>>,
     /// With memory checking on: one bit for each byte, set once the byte has been written (`None`: not tracked, every byte counts as written).
-    init: Option<smallvec::SmallVec<[u64; 2]>>,
+    init: Option<Init>,
 }
 
 /// A block that was freed lately: what a use after free is told.
@@ -259,17 +259,98 @@ pub(crate) fn check_access(address: usize, len: usize, write: bool) -> Result<()
     })
 }
 
-fn set_bits(bits: &mut [u64], start: usize, len: usize) {
-    for byte in start..start + len {
-        if let Some(word) = bits.get_mut(byte / 64) {
-            *word |= 1u64 << (byte % 64);
+/// The mask of bits `lo..hi` of a word (`hi` up to 64).
+fn mask_of(lo: usize, hi: usize) -> u64 {
+    let width = hi - lo;
+    (if width >= 64 { u64::MAX } else { (1u64 << width) - 1 }) << lo
+}
+
+/// The words `start..start + len` (in bits) touches, each with the mask of the bits in it.
+fn spans(start: usize, len: usize) -> impl Iterator<Item = (usize, u64)> {
+    let end = start + len;
+    (start / 64..end.div_ceil(64)).map(move |w| (w, mask_of(start.max(w * 64) - w * 64, end.min(w * 64 + 64) - w * 64)))
+}
+
+/// The bytes of a block that have been written, one bit each. A small block keeps them in its entry; a big one in words that threads share (the check
+/// of native code sets and reads them without the lock, from [`Tracker::cache_hit`]).
+enum Init {
+    Small(smallvec::SmallVec<[u64; 2]>),
+    Big(Arc<[AtomicU64]>),
+}
+
+/// Up to this many words (bytes / 64) the bits are in the entry.
+const SMALL_WORDS: usize = 2;
+
+impl Init {
+    fn new(size: usize, written: bool) -> Init {
+        let words = size.div_ceil(64);
+        let fill = if written { u64::MAX } else { 0 };
+        if words <= SMALL_WORDS { Init::Small(smallvec::smallvec![fill; words]) } else { Init::Big((0..words).map(|_| AtomicU64::new(fill)).collect()) }
+    }
+
+    fn set(&mut self, start: usize, len: usize) {
+        match self {
+            Init::Small(words) => {
+                for (w, mask) in spans(start, len) {
+                    if let Some(word) = words.get_mut(w) {
+                        *word |= mask;
+                    }
+                }
+            }
+            Init::Big(words) => set_shared(words, start, len),
+        }
+    }
+
+    /// The offset of the first byte of `start..start + len` that was never written.
+    fn first_unset(&self, start: usize, len: usize) -> Option<usize> {
+        let word = |w: usize| match self {
+            Init::Small(words) => words.get(w).copied(),
+            Init::Big(words) => words.get(w).map(|x| x.load(Ordering::Relaxed)),
+        };
+        for (w, mask) in spans(start, len) {
+            let have = word(w).unwrap_or(0);
+            let missing = mask & !have;
+            if missing != 0 {
+                return Some(w * 64 + missing.trailing_zeros() as usize);
+            }
+        }
+        None
+    }
+
+    /// The bits for a block of `size` bytes: the ones set stay, the new ones are not, those past the end are cleared.
+    fn resized(&self, size: usize) -> Init {
+        let words: Vec<u64> = match self {
+            Init::Small(words) => words.to_vec(),
+            Init::Big(words) => words.iter().map(|x| x.load(Ordering::Relaxed)).collect(),
+        };
+        let mut words = words;
+        words.resize(size.div_ceil(64), 0);
+        if size % 64 != 0 {
+            if let Some(last) = words.last_mut() {
+                *last &= (1u64 << (size % 64)) - 1;
+            }
+        }
+        if words.len() <= SMALL_WORDS { Init::Small(words.into_iter().collect()) } else { Init::Big(words.into_iter().map(AtomicU64::new).collect()) }
+    }
+}
+
+fn set_shared(words: &[AtomicU64], start: usize, len: usize) {
+    for (w, mask) in spans(start, len) {
+        if let Some(word) = words.get(w) {
+            word.fetch_or(mask, Ordering::Relaxed);
         }
     }
 }
 
-/// The offset of the first byte of `start..start + len` whose bit is not set.
-fn first_unset(bits: &[u64], start: usize, len: usize) -> Option<usize> {
-    (start..start + len).find(|byte| bits.get(byte / 64).is_none_or(|w| w & (1u64 << (byte % 64)) == 0))
+fn first_unset_shared(words: &[AtomicU64], start: usize, len: usize) -> Option<usize> {
+    for (w, mask) in spans(start, len) {
+        let have = words.get(w).map_or(0, |x| x.load(Ordering::Relaxed));
+        let missing = mask & !have;
+        if missing != 0 {
+            return Some(w * 64 + missing.trailing_zeros() as usize);
+        }
+    }
+    None
 }
 
 /// A site in a few words: the innermost functions with their lines.
@@ -358,6 +439,10 @@ pub struct LiveBlock {
 /// The record of blocks: see the module's documentation.
 pub struct Tracker {
     state: Mutex<State>,
+    /// Tells this tracker from another in the per-thread cache of answers (`remember`).
+    id: u64,
+    /// Counts the changes that make a remembered answer wrong (a block freed, resized or given away).
+    epoch: AtomicU64,
     /// Record where each block is allocated (the VM stack or the native one); off, only the counters and the live blocks are kept.
     sites: AtomicBool,
     /// Check every access of the program against the blocks (see [`Tracker::check`]).
@@ -372,8 +457,11 @@ pub struct Tracker {
 
 impl Default for Tracker {
     fn default() -> Self {
+        static IDS: AtomicU64 = AtomicU64::new(1);
         Tracker {
             state: Mutex::new(State::default()),
+            id: IDS.fetch_add(1, Ordering::Relaxed),
+            epoch: AtomicU64::new(0),
             sites: AtomicBool::new(true),
             checking: AtomicBool::new(false),
             allocations: AtomicU64::new(0),
@@ -423,7 +511,32 @@ impl Tracker {
     /// [`Tracker::check`] for native code. The bytes a C function wrote are known because the code says which calls to such functions it makes
     /// (`__internal_dark_escape`, before the call, like the interpreter does).
     pub fn check_native(&self, address: usize, len: usize, write: bool) -> Result<(), String> {
+        if self.cache_hit(address, len.max(1), write) {
+            return Ok(());
+        }
         self.check_reading(address, len, write, true)
+    }
+
+    /// Whether the access is to a block this thread was told about by the last answers, which nothing has changed since: no lock, no search. A write sets
+    /// its bits, a read looks at them; a read of bytes not written is left to the full check, which says what is wrong.
+    #[inline]
+    fn cache_hit(&self, address: usize, len: usize, write: bool) -> bool {
+        CACHE.with(|cache| {
+            let cache = cache.borrow();
+            for entry in cache.iter().flatten() {
+                if entry.tracker == self.id && address >= entry.start && address + len <= entry.end && entry.epoch == self.epoch.load(Ordering::Relaxed) {
+                    return match &entry.bits {
+                        None => true,
+                        Some(words) if write => {
+                            set_shared(words, address - entry.start, len);
+                            true
+                        }
+                        Some(words) => first_unset_shared(words, address - entry.start, len).is_none(),
+                    };
+                }
+            }
+            false
+        })
     }
 
     fn check_reading(&self, address: usize, len: usize, write: bool, uninitialized: bool) -> Result<(), String> {
@@ -450,9 +563,17 @@ impl Tracker {
                 let offset = address - start;
                 if let Some(bits) = &mut block.init {
                     if write {
-                        set_bits(bits, offset, len);
-                    } else if let Some(first) = uninitialized.then(|| first_unset(bits, offset, len)).flatten() {
+                        bits.set(offset, len);
+                    } else if let Some(first) = uninitialized.then(|| bits.first_unset(offset, len)).flatten() {
                         return Err(format!("read of uninitialized memory: byte {first} of the {}-byte block at {start:#x} (allocated in {}) was never written", block.size, describe(&block.site)));
+                    }
+                }
+                // native code asks again for the same block at the next access: the next thing it asks is answered without the lock
+                if uninitialized {
+                    match &block.init {
+                        None => remember(self.id, self.epoch.load(Ordering::Relaxed), start, end, None),
+                        Some(Init::Big(words)) => remember(self.id, self.epoch.load(Ordering::Relaxed), start, end, Some(words.clone())),
+                        Some(Init::Small(_)) => {}
                     }
                 }
                 return Ok(());
@@ -489,6 +610,7 @@ impl Tracker {
         let mut state = self.state.lock();
         if let Some(start) = state.containing(address) {
             if let Some(block) = state.live.get_mut(&start) {
+                self.epoch.fetch_add(1, Ordering::Relaxed);
                 block.init = None;
             }
         }
@@ -500,7 +622,7 @@ impl Tracker {
         if let Some(start) = state.containing(address) {
             if let Some(Block { init: Some(bits), size, .. }) = state.live.get_mut(&start) {
                 let offset = address - start;
-                set_bits(bits, offset, len.min(*size - offset));
+                bits.set(offset, len.min(*size - offset));
             }
         }
     }
@@ -546,7 +668,7 @@ impl Tracker {
         let site = self.site();
         self.count_alloc(size);
         // (a block of up to 128 bytes keeps its bits in the entry itself)
-        let init = self.checking().then(|| smallvec::smallvec![if zeroed { u64::MAX } else { 0 }; size.div_ceil(64)]);
+        let init = self.checking().then(|| Init::new(size, zeroed));
         let mut state = self.state.lock();
         // a freed block that this address was is a block of the past once it is allocated again
         if !state.freed.is_empty() {
@@ -566,6 +688,7 @@ impl Tracker {
     /// (nothing is recorded: the caller may know better, e.g. that the block is a C library's, and otherwise calls [`Tracker::record_bad`]).
     pub fn untrack(&self, address: usize) -> Result<usize, BadKind> {
         let mut state = self.state.lock();
+        self.epoch.fetch_add(1, Ordering::Relaxed);
         match state.live.remove(&address) {
             Some(block) => {
                 let size = block.size;
@@ -642,14 +765,10 @@ impl Tracker {
             return Err(BadKind::UnknownRealloc);
         };
         let before = block.size;
-        if let Some(bits) = &mut block.init {
-            bits.resize(size.div_ceil(64), 0);
-            // bits past the new end are cleared
-            if size % 64 != 0 {
-                if let Some(last) = bits.last_mut() {
-                    *last &= (1u64 << (size % 64)) - 1;
-                }
-            }
+        // (the block changes under the questions native code remembers the answer to)
+        self.epoch.fetch_add(1, Ordering::Relaxed);
+        if let Some(bits) = &block.init {
+            block.init = Some(bits.resized(size));
         }
         block.size = size;
         if new != old {
@@ -666,6 +785,7 @@ impl Tracker {
 
     /// The live block at `address` is not the record's any more (it was handed to the host): not a leak, not a free either. Its size.
     pub fn forget(&self, address: usize) -> Result<usize, String> {
+        self.epoch.fetch_add(1, Ordering::Relaxed);
         let block = self.state.lock().live.remove(&address).ok_or_else(|| format!("{address:#x} is not the start of a block of the VM's heap that is still live"))?;
         self.live_blocks.fetch_sub(1, Ordering::Relaxed);
         self.live_bytes.fetch_sub(block.size, Ordering::Relaxed);
@@ -884,4 +1004,28 @@ fn render_trace(trace: StackTrace, thread: Option<&str>) -> String {
     }
     text.push('\n');
     text
+}
+
+/// What a thread remembers of the last blocks native code asked about (see [`Tracker::cache_hit`]).
+struct Remembered {
+    tracker: u64,
+    epoch: u64,
+    start: usize,
+    end: usize,
+    /// The bytes written, shared with the block's entry; `None` when the block is not tracked for them.
+    bits: Option<Arc<[AtomicU64]>>,
+}
+
+thread_local! {
+    static CACHE: std::cell::RefCell<[Option<Remembered>; 2]> = const { std::cell::RefCell::new([None, None]) };
+    static NEXT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn remember(tracker: u64, epoch: u64, start: usize, end: usize, bits: Option<Arc<[AtomicU64]>>) {
+    CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        // the entry of the same block is renewed; else the older of the two goes
+        let at = cache.iter().position(|e| e.as_ref().is_some_and(|e| e.tracker == tracker && e.start == start)).unwrap_or_else(|| NEXT.with(|n| n.replace(n.get() ^ 1)));
+        cache[at] = Some(Remembered { tracker, epoch, start, end, bits });
+    });
 }
