@@ -116,3 +116,20 @@ pub fn compile_both<'c>(context: &'c melior::Context, src: &str) -> Result<Both<
     vm.lower_for_vm()?;
     Ok(Both { mlir, vm })
 }
+
+/// Puts the memory checks into a module that is already lowered for the VM (`check-accesses`, then `assume-ranges`): the copy a hot loop is continued
+/// from when the code is checked. A `memref` access was made a `ptr` access by the lowering, so it is asked about as one (its index is not).
+pub fn instrument(ctx: &Arc<Context>, module: &mut dark_lang_dil::parser::ir::module::Module) -> Result<(), String> {
+    let capture = StringConsumer::new();
+    let consumer: Arc<dyn Consumer> = capture.clone();
+    let codes = dark_lang_diagnostics::code_registry();
+    let mut registry = PassRegistry::new();
+    register_standard(&mut registry);
+    let pipeline = Pipeline::parse("check-accesses, assume-ranges", &registry).map_err(|e| format!("{e}"))?;
+    let mut manager = PassManager::new();
+    manager.set_pipeline(pipeline).keep_going(true);
+    if manager.run(ctx, module, &consumer, &codes).is_err() {
+        return Err(capture.take());
+    }
+    Ok(())
+}

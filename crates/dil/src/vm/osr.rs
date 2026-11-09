@@ -125,6 +125,8 @@ pub struct OsrSite<'a> {
 pub struct OsrEntry {
     pub address: usize,
     pub sig: Signature,
+    /// The values the code takes, in order, when they are not the ones [`plan`] says for the module the VM runs (code made from an instrumented copy).
+    pub inputs: Option<Vec<crate::parser::ir::ids::ValueId>>,
 }
 
 pub trait OsrHook: Send + Sync {

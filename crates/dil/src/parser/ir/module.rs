@@ -19,7 +19,7 @@ use super::{
     value::Value,
 };
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Module {
     pub buf: Arc<TokenizedBuffer>,
     pub loc_reg: Arc<DialectRegistry>,

@@ -231,7 +231,7 @@ pub fn set_source_name(name: &str) {
 /// signature of its boxed entry `{name}$boxed`: a function `name` whose parameters are what [`dark_lang_dil::vm::osr::plan`] says the loop needs,
 /// which runs the blocks reachable from the header and returns what `func` returns. Every function of the module is declared (the calls go through
 /// the entry cells of the shared runtime) and the static data is the runtime's already.
-pub fn build_osr<'c>(context: &'c Context, dil: &std::sync::Arc<DilContext>, ours: &DilModule, func: OpId, header: usize, name: &str) -> Result<(Module<'c>, Signature), String> {
+pub fn build_osr<'c>(context: &'c Context, dil: &std::sync::Arc<DilContext>, ours: &DilModule, func: OpId, header: usize, name: &str, checked: bool) -> Result<(Module<'c>, Signature), String> {
     let location = Location::unknown(context);
     let mut module = Module::new(location);
     if ours.target.pointer_width() != 64 {
@@ -270,6 +270,11 @@ pub fn build_osr<'c>(context: &'c Context, dil: &std::sync::Arc<DilContext>, our
         }
     };
     helpers.extend(main.helpers.drain(..));
+    // (a module the `check-accesses` pass ran on calls the runtime's checks, which no declaration in it names)
+    if checked {
+        use dark_lang_dil::parser::passes::check_access::{BOUNDS, CHECK, ESCAPE, INDEX};
+        helpers.extend([CHECK, INDEX, ESCAPE, BOUNDS].map(str::to_owned));
+    }
     for helper in &helpers {
         if let Err(e) = crate::boxed::declare_helper(context, &body, helper) {
             errors.push(e);

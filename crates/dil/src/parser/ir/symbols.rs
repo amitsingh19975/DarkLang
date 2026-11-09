@@ -87,7 +87,7 @@ pub enum SymbolError {
 const PAR_MIN: usize = 16 * 1024;
 
 /// The symbol tables of a module and what each reference resolved to.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct SymbolTables {
     tables: HashMap<OpId, HashMap<IdentifierId, (OpId, TokenIndex)>>,
     resolved: Vec<(SymbolUse, Option<OpId>)>,

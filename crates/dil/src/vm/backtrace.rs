@@ -69,6 +69,9 @@ impl TraceFrame {
 #[derive(Clone, Default)]
 pub struct Backtrace {
     pub frames: Vec<TraceFrame>,
+    /// The failure is in native code that continued the innermost frame of the run that goes on to record it (a hot loop): that frame is the same as the
+    /// one the native code has, and there is no jump to show.
+    continued: bool,
 }
 
 fn show(v: &Value) -> String {
@@ -81,6 +84,11 @@ fn show(v: &Value) -> String {
 }
 
 impl Backtrace {
+    /// A stack of these frames, innermost first.
+    pub(super) fn of(frames: Vec<TraceFrame>) -> Backtrace {
+        Backtrace { frames, continued: false }
+    }
+
     /// The stack of a run that is stopped where `acts` says (the top is the innermost).
     pub(super) fn capture(acts: &[Activation], regs: &[Value]) -> Backtrace {
         let frames = acts
@@ -106,11 +114,19 @@ impl Backtrace {
                 TraceFrame { function: a.name.to_string(), unit: Some(unit), op, func: a.func, raw, native: false }
             })
             .collect();
-        Backtrace { frames }
+        Backtrace { frames, continued: false }
     }
 
     /// A marker for the place where the VM was left for native code and entered again, then the frames of the outer run.
-    pub(super) fn append_outer(&mut self, outer: Backtrace) {
+    pub(super) fn append_outer(&mut self, mut outer: Backtrace) {
+        if std::mem::take(&mut self.continued) {
+            // (the frame of the run that was left is the function the native code is in)
+            if !outer.frames.is_empty() {
+                outer.frames.remove(0);
+            }
+            self.frames.extend(outer.frames);
+            return;
+        }
         self.frames.push(TraceFrame { function: "‹native code›".into(), unit: None, op: OpId::INVALID, func: OpId::INVALID, raw: Vec::new(), native: true });
         self.frames.extend(outer.frames);
     }
@@ -210,6 +226,15 @@ pub(super) fn record(message: &str, backtrace: Backtrace) {
         match slot.as_mut() {
             Some(failure) => failure.backtrace.append_outer(backtrace),
             None => *slot = Some(VmError { message: message.to_owned(), backtrace, thread: std::thread::current().name().map(str::to_owned) }),
+        }
+    });
+}
+
+/// The failure being recorded is in native code that continued the frame of the run that will record it next.
+pub(super) fn continued_in_native() {
+    FAILURE.with(|slot| {
+        if let Some(failure) = slot.borrow_mut().as_mut() {
+            failure.backtrace.continued = true;
         }
     });
 }

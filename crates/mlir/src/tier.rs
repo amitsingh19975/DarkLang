@@ -80,7 +80,8 @@ struct OsrJob {
 #[derive(Clone)]
 enum OsrState {
     Pending,
-    Ready(usize, Signature),
+    /// The address, the signature, and (for code made from an instrumented copy) the values to pass, which are not always the ones the VM's own plan names.
+    Ready(usize, Signature, Option<Vec<dark_lang_dil::parser::ir::ids::ValueId>>),
     Failed(String),
 }
 
@@ -146,6 +147,8 @@ struct Native {
     /// Whether the program's static data is still to be put in the runtime (the first module does it).
     first: bool,
     level: u8,
+    /// Whether the code asks the runtime about its accesses (`Policy::check`).
+    check: bool,
 }
 
 /// The names of the functions `name` calls, directly or not, that are defined in the program and not in `done`; `name` too.
@@ -191,14 +194,31 @@ fn reachable(compiled: &crate::frontend::Compiled, name: &str, done: &std::colle
 }
 
 impl Native {
-    /// Compiles the continuation of a loop (see [`build::build_osr`]) and returns the address of its boxed entry and its signature.
-    fn compile_osr(&mut self, runtime: &Runtime, job: &OsrJob) -> Result<(usize, Signature), String> {
+    /// Compiles the continuation of a loop (see [`build::build_osr`]) and returns the address of its boxed entry and its signature. With checks on, the
+    /// continuation is made from a copy of the VM's module that the `check-accesses` pass has been run on (the VM's own is not changed: it is shared), so the
+    /// loop that goes native is as checked as the functions are; the values it takes are then named, as the copy may use more of the function's values than
+    /// the VM's plan does.
+    fn compile_osr(&mut self, runtime: &Runtime, job: &OsrJob) -> Result<(usize, Signature, Option<Vec<dark_lang_dil::parser::ir::ids::ValueId>>), String> {
         let name = format!("{}$osr{}", job.function, job.header);
-        let (mut module, sig) = build::build_osr(&self.context, job.unit.ctx(), job.unit.module(), job.func, job.header, &name)?;
+        let (mut module, sig, inputs) = if self.check {
+            let original = job.unit.module();
+            let region = *original.op(job.func).regions.first().ok_or("a function with no body")?;
+            let header = *original.region(region).blocks.get(job.header).ok_or("no such block")?;
+            let mut copy = original.clone();
+            frontend::instrument(job.unit.ctx(), &mut copy)?;
+            let region = *copy.op(job.func).regions.first().ok_or("a function with no body")?;
+            let at = copy.region(region).blocks.iter().position(|b| *b == header).ok_or("the loop header is gone from the checked copy")?;
+            let plan = dark_lang_dil::vm::osr::plan(&copy, job.func, at).ok_or("this loop cannot be continued in native code")?;
+            let (module, sig) = build::build_osr(&self.context, job.unit.ctx(), &copy, job.func, at, &name, true)?;
+            (module, sig, Some(plan.inputs.clone()))
+        } else {
+            let (module, sig) = build::build_osr(&self.context, job.unit.ctx(), job.unit.module(), job.func, job.header, &name, false)?;
+            (module, sig, None)
+        };
         jit::lower(&self.context, &mut module)?;
         self.orc.publish(runtime)?;
         self.orc.add_module(&module, self.level)?;
-        Ok((self.orc.lookup(&format!("{name}$boxed"))?, sig))
+        Ok((self.orc.lookup(&format!("{name}$boxed"))?, sig, inputs))
     }
 
     /// Makes sure `name` is compiled, and returns the address of its boxed entry.
@@ -376,15 +396,10 @@ impl OsrHook for TieringOsr {
     }
 
     fn back_edge(&self, site: &OsrSite<'_>) -> Option<OsrEntry> {
-        // the continuation of a loop is built from what the VM interprets, which the checks were not put into: while the code is checked, the loop stays in the
-        // interpreter, which checks it
-        if self.0.policy.check {
-            return None;
-        }
         let key = (site.function.to_owned(), site.header);
         let mut states = self.0.shared.osr.lock().expect("not poisoned");
         match states.get(&key) {
-            Some(OsrState::Ready(address, sig)) => return Some(OsrEntry { address: *address, sig: sig.clone() }),
+            Some(OsrState::Ready(address, sig, inputs)) => return Some(OsrEntry { address: *address, sig: sig.clone(), inputs: inputs.clone() }),
             Some(_) => return None,
             None => {}
         }
@@ -454,7 +469,7 @@ fn worker(runtime: Arc<Runtime>, shared: Arc<Shared>, requests: Receiver<Asked>,
                 let state = match built {
                     Err(why) => OsrState::Failed(why.clone()),
                     Ok(native) => match native.compile_osr(&runtime, &job) {
-                        Ok((address, sig)) => OsrState::Ready(address, sig),
+                        Ok((address, sig, inputs)) => OsrState::Ready(address, sig, inputs),
                         Err(why) => OsrState::Failed(why),
                     },
                 };
@@ -488,7 +503,7 @@ fn build_native(jit: Option<Arc<OrcJit>>, source: &str, level: u8, check: bool) 
     };
     // soft-float and wide integer routines for code that needs them; an install without the archive just lacks them
     let _ = orc.add_builtins();
-    Ok(Native { orc, compiled, context: jit::context(), done: Default::default(), first: true, level })
+    Ok(Native { orc, compiled, context: jit::context(), done: Default::default(), first: true, level, check })
 }
 
 /// Whether a function runs natively now.

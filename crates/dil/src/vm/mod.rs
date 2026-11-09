@@ -1447,11 +1447,15 @@ impl Vm {
         let plan = act.code.osr_plan(&act.unit.module, act.func, to)?;
         let site = osr::OsrSite { unit: osr::OsrUnit(act.unit.clone()), function: &act.name, func: act.func, header: to, count };
         let entry = hook.back_edge(&site)?;
-        let values: Option<Vec<Value>> = plan.inputs.iter().map(|v| act.code.slot(*v).map(|s| regs[act.base + s].clone())).collect();
+        let wanted = entry.inputs.as_ref().unwrap_or(&plan.inputs);
+        let values: Option<Vec<Value>> = wanted.iter().map(|v| act.code.slot(*v).map(|s| regs[act.base + s].clone())).collect();
         let values = values?;
         let _ = take_error();
         // SAFETY: the entry is a boxed function of this signature (the JIT's `f$osr$N$boxed`), made for exactly these inputs
         let result = self.native_call(&act.name, entry.address, &entry.sig, &values);
+        if result.is_err() {
+            backtrace::continued_in_native();
+        }
         Some(match take_error() {
             Some(error) => Err(error),
             None => result,
@@ -1477,7 +1481,7 @@ impl Vm {
         if let Some(frame) = trap.site.as_ref().and_then(|site| self.site_frame(site)) {
             // (a trap is a failure of its own: what an earlier call left that nobody took is not part of it)
             backtrace::clear();
-            backtrace::record(&trap.message, backtrace::Backtrace { frames: vec![frame] });
+            backtrace::record(&trap.message, backtrace::Backtrace::of(vec![frame]));
         }
         Err(trap.message)
     }

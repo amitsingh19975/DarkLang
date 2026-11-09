@@ -1884,7 +1884,7 @@ fn the_heap_stays_exact_when_a_loop_moves_to_native_code_in_the_middle() {
 }
 
 #[test]
-fn a_hot_loop_stays_in_the_interpreter_while_the_code_is_checked() {
+fn a_hot_loop_that_goes_native_is_checked_like_the_interpreter_checks_it() {
     use crate::tier::{Policy, Tiering};
     use dark_lang_common::runtime::Runtime;
     use dark_lang_dil::vm::{Value, Vm};
@@ -1902,13 +1902,13 @@ fn a_hot_loop_stays_in_the_interpreter_while_the_code_is_checked() {
     let tiering = Arc::new(Tiering::start(runtime, source, Policy { threshold: u32::MAX, level: 0, check: true }).unwrap());
     tiering.set_osr_threshold(8);
     vm.set_osr_hook(Some(tiering.osr_hook()));
-    // while the code is checked a hot loop stays in the interpreter (the native continuation is built from what the VM interprets, where the checks are not),
-    // and the interpreter checks it: the eleventh word is refused whatever the loop does
+    // the native continuation of a hot loop is made from a copy of the VM's module that has the checks put in, so the eleventh word is refused whether the
+    // loop is interpreted or native
     assert_eq!(vm.call("fill", &[Value::Int(10)]), Ok(Value::Int(1)));
     tiering.wait_idle(std::time::Duration::from_secs(60));
     let error = vm.call("fill", &[Value::Int(100)]).unwrap_err();
     assert!(error.contains("after the end of the 80-byte block"), "{error}");
-    assert!((0..6).all(|h| tiering.osr_outcome("fill", h).is_none()), "no continuation was made");
+    assert!((0..6).any(|h| tiering.osr_outcome("fill", h) == Some(Ok(()))), "the loop was continued natively");
 }
 
 #[test]
@@ -2004,4 +2004,34 @@ fn memref_alloc_and_dealloc_in_native_code_use_the_vm_heap() {
     assert_eq!((report.leaks.len(), report.leaks[0].size), (1, 40));
     assert!(matches!(report.leaks[0].site, Site::Native(_)));
     assert!(report.render().contains("@on_purpose (native"), "{}", report.render());
+}
+
+const CHECKED_LOOP: &str = "func.func private @malloc(index) -> ptr\nfunc.func private @free(ptr)\n\
+    func.func @scan(%n: i64) -> i64 {\n %bytes = arith.constant 8000 : index\n %p = func.call @malloc(%bytes) : (index) -> ptr\n %zero = arith.constant 0 : i64\n %one = arith.constant 1 : i64\n cf.br ^head(%zero : i64)\n\
+    ^head(%i: i64):\n %more = arith.cmpi slt, %i, %n : i64\n cf.cond_br %more, ^body, ^done\n\
+    ^body:\n %at = arith.index_cast %i : i64 to index\n %q = ptr.offset %p, %at : i64\n ptr.store %i, %q : i64\n %next = arith.addi %i, %one : i64\n cf.br ^head(%next : i64)\n\
+    ^done:\n func.call @free(%p) : (ptr) -> ()\n func.return %zero : i64\n}";
+
+#[test]
+fn a_hot_loop_goes_native_with_its_checks_and_stops_at_the_wrong_access() {
+    use crate::tier::{Policy, Tiering};
+    use dark_lang_common::runtime::Runtime;
+    use dark_lang_dil::vm::{Value, Vm};
+    let runtime = Arc::new(Runtime::new());
+    let vm = Vm::with_runtime(runtime.clone());
+    vm.set_leak_report(false);
+    vm.set_check_memory(true);
+    vm.add_source(CHECKED_LOOP).unwrap();
+    let tiering = Arc::new(Tiering::start(runtime, CHECKED_LOOP, Policy { threshold: u32::MAX, level: 0, check: true }).unwrap());
+    tiering.set_osr_threshold(8);
+    vm.set_osr_hook(Some(tiering.osr_hook()));
+    // a short call has the code for the loop made; the long call takes it at once, 1000 words in
+    assert_eq!(vm.call("scan", &[Value::Int(50)]), Ok(Value::Int(0)));
+    tiering.wait_idle(std::time::Duration::from_secs(60));
+    assert!((0..6).any(|h| tiering.osr_outcome("scan", h) == Some(Ok(()))), "the loop has native code: {:?}", (0..6).map(|h| tiering.osr_outcome("scan", h)).collect::<Vec<_>>());
+    assert_eq!(vm.call("scan", &[Value::Int(1000)]), Ok(Value::Int(0)));
+    let error = vm.call_traced("scan", &[Value::Int(1500)]).unwrap_err().render();
+    assert!(error.contains("after the end of the 8000-byte"), "{error}");
+    assert!(error.contains("@scan") && error.contains("ptr.store"), "{error}");
+    assert!(!error.contains("native code"), "no jump between the interpreter and the loop is shown:\n{error}");
 }
