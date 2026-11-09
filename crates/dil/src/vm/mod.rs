@@ -505,15 +505,13 @@ pub(crate) enum HeapFn {
     Calloc,
     AlignedAlloc,
     PosixMemalign,
-    /// `dark_check(address, bytes, write)`: what the code the JIT builds with memory checking on calls before each load and store (the `check-accesses`
+    /// `__internal_dark_check(address, bytes, write)`: what the code the JIT builds with memory checking on calls before each load and store (the `check-accesses`
     /// pass puts the calls in). It answers the address to use. A refusal is kept with the native stack until the native call returns to the VM, where it
     /// is the error of the call, and the access goes to a scratch buffer.
     Check,
-    /// `dark_index(i, size, dim)`: the index to use, 0 for one out of bounds (a `memref`'s).
+    /// `__internal_dark_index(i, size, dim)`: the index to use, 0 for one out of bounds (a `memref`'s).
     Index,
-    /// `dark_alive(address)`: the buffer of a `memref` access is not freed.
-    Alive,
-    /// `dark_escape(address)`: the block at `address` is given to code the VM cannot see into (a C function), before the call.
+    /// `__internal_dark_escape(address)`: the block at `address` is given to code the VM cannot see into (a C function), before the call.
     Escape,
 }
 
@@ -548,10 +546,6 @@ unsafe extern "C" fn heap_entry(_cif: &libffi::low::ffi_cif, result: &mut u64, a
         }
         HeapFn::Check => heap.checked_address(arg(0), arg(1), arg(2) != 0) as u64,
         HeapFn::Index => heap.checked_index(arg(0) as i64, arg(1) as i64, arg(2) as i64) as u64,
-        HeapFn::Alive => {
-            heap.checked_alive(arg(0));
-            0
-        }
         HeapFn::Escape => {
             heap.escape_containing(arg(0));
             0
@@ -808,11 +802,10 @@ impl Vm {
         use ffi::Kind;
         use libffi::middle::{Cif, Closure, Type};
         let word = Kind::Int { bits: 64, signed: false };
-        let table: [(&str, HeapFn, Vec<Kind>, Kind); 11] = [
-            ("dark_index", HeapFn::Index, vec![word, word, word], word),
-            ("dark_alive", HeapFn::Alive, vec![Kind::Ptr], word),
-            ("dark_escape", HeapFn::Escape, vec![Kind::Ptr], word),
-            ("dark_check", HeapFn::Check, vec![Kind::Ptr, word, word], Kind::Ptr),
+        let table: [(&str, HeapFn, Vec<Kind>, Kind); 10] = [
+            ("__internal_dark_index", HeapFn::Index, vec![word, word, word], word),
+            ("__internal_dark_escape", HeapFn::Escape, vec![Kind::Ptr], word),
+            ("__internal_dark_check", HeapFn::Check, vec![Kind::Ptr, word, word], Kind::Ptr),
             ("memcpy", HeapFn::Memcpy, vec![Kind::Ptr, Kind::Ptr, word], Kind::Ptr),
             ("malloc", HeapFn::Malloc, vec![word], Kind::Ptr),
             ("free", HeapFn::Free, vec![Kind::Ptr], Kind::Void),
@@ -1481,7 +1474,7 @@ impl Vm {
             }
             HeapFn::Check => Value::Int(heap.checked_address(arg(0)?, arg(1)?, arg(2)? != 0) as i64),
             HeapFn::Index => Value::Int(heap.checked_index(arg(0)? as i64, arg(1)? as i64, arg(2)? as i64)),
-            HeapFn::Alive | HeapFn::Escape => Value::Int(0),
+            HeapFn::Escape => Value::Int(0),
         })
     }
 

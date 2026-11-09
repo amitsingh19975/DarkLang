@@ -1802,11 +1802,11 @@ fn native_code_is_checked_against_the_heaps_blocks() {
     assert_eq!(vm.call("fine", &[]), Ok(Value::Int(7)));
 }
 
-/// How many questions the checked code asks (`dark_check` and `dark_index` calls) in a program.
+/// How many questions the checked code asks (`__internal_dark_check` and `__internal_dark_index` calls) in a program.
 fn questions(source: &str) -> usize {
     let compiled = crate::frontend::compile_checked(source, true).unwrap_or_else(|e| panic!("{e}"));
     let text = compiled.text();
-    text.matches("call @dark_check(").count() + text.matches("call @dark_index(").count()
+    text.lines().filter(|l| l.contains("call") && (l.contains("__internal_dark_check") || l.contains("__internal_dark_index"))).count()
 }
 
 #[test]
@@ -1837,34 +1837,34 @@ fn an_access_that_the_function_shows_is_right_is_not_asked_about() {
 /// How many of a kind of question the checked code asks.
 fn asked(source: &str, which: &str) -> usize {
     let compiled = crate::frontend::compile_checked(source, true).unwrap_or_else(|e| panic!("{e}"));
-    compiled.text().matches(&format!("call @{which}(")).count()
+    compiled.text().lines().filter(|l| l.contains("call") && l.contains(which)).count()
 }
 
 #[test]
 fn what_the_width_of_an_integer_and_a_range_say_is_used() {
     // an `i8` is below 256: an index made of one is inside a buffer of 256 words, and needs no question; one of 255 words does
     let by_width = |size: u32, convert: &str| format!("func.func @f(%b: i8) -> i32 {{\n %m = memref.alloc() : memref<{size}xi32>\n %i = {convert} %b : i8 to index\n %v = arith.constant 1 : i32\n memref.store %v, %m[%i] : memref<{size}xi32>\n %r = memref.load %m[%i] : memref<{size}xi32>\n memref.dealloc %m : memref<{size}xi32>\n func.return %r : i32\n}}");
-    assert_eq!(asked(&by_width(256, "arith.extui"), "dark_index"), 0);
-    assert!(asked(&by_width(255, "arith.extui"), "dark_index") > 0);
+    assert_eq!(asked(&by_width(256, "arith.extui"), "__internal_dark_index"), 0);
+    assert!(asked(&by_width(255, "arith.extui"), "__internal_dark_index") > 0);
     // the remainder by a constant, and a mask
     let by_op = |op: &str| format!("func.func @f(%x: index) -> i32 {{\n %m = memref.alloc() : memref<8xi32>\n %c = arith.constant 8 : index\n %i = {op}\n %v = arith.constant 1 : i32\n memref.store %v, %m[%i] : memref<8xi32>\n memref.dealloc %m : memref<8xi32>\n func.return %v : i32\n}}");
-    assert_eq!(asked(&by_op("arith.remui %x, %c : index"), "dark_index"), 0);
+    assert_eq!(asked(&by_op("arith.remui %x, %c : index"), "__internal_dark_index"), 0);
     let wide = "func.func @f(%x: index) -> i32 {\n %m = memref.alloc() : memref<8xi32>\n %c = arith.constant 9 : index\n %i = arith.remui %x, %c : index\n %v = arith.constant 1 : i32\n memref.store %v, %m[%i] : memref<8xi32>\n memref.dealloc %m : memref<8xi32>\n func.return %v : i32\n}";
-    assert!(asked(wide, "dark_index") > 0, "a remainder by 9 can be 8");
+    assert!(asked(wide, "__internal_dark_index") > 0, "a remainder by 9 can be 8");
     // what the program says of a value: `{range = [lo, hi]}` on the op that made it
     let said = |hi: i64| format!("func.func @f(%x: index, %y: index) -> i32 {{\n %m = memref.alloc() : memref<8xi32>\n %i = arith.addi %x, %y {{range = [0, {hi}]}} : index\n %v = arith.constant 1 : i32\n memref.store %v, %m[%i] : memref<8xi32>\n memref.dealloc %m : memref<8xi32>\n func.return %v : i32\n}}");
-    assert_eq!(asked(&said(7), "dark_index"), 0);
-    assert!(asked(&said(8), "dark_index") > 0);
+    assert_eq!(asked(&said(7), "__internal_dark_index"), 0);
+    assert!(asked(&said(8), "__internal_dark_index") > 0);
     // the same address asked about twice in a run of code is asked once; a read does not cover a write
     let twice = |first: &str, second: &str| format!("func.func private @malloc(index) -> ptr\nfunc.func private @free(ptr)\nfunc.func @f(%n: index) -> i64 {{\n %p = func.call @malloc(%n) : (index) -> ptr\n %v = arith.constant 1 : i64\n {first}\n {second}\n func.call @free(%p) : (ptr) -> ()\n func.return %v : i64\n}}");
     let load = "%a = ptr.load %p : i64";
     let store = "ptr.store %v, %p : i64";
-    assert_eq!(asked(&twice(load, "%b = ptr.load %p : i64"), "dark_check"), 1);
-    assert_eq!(asked(&twice(store, "%b = ptr.load %p : i64"), "dark_check"), 1, "a write covers a read of the same");
-    assert_eq!(asked(&twice(load, store), "dark_check"), 2, "a read does not cover a write");
+    assert_eq!(asked(&twice(load, "%b = ptr.load %p : i64"), "__internal_dark_check"), 1);
+    assert_eq!(asked(&twice(store, "%b = ptr.load %p : i64"), "__internal_dark_check"), 1, "a write covers a read of the same");
+    assert_eq!(asked(&twice(load, store), "__internal_dark_check"), 2, "a read does not cover a write");
     // a call in between may have freed it
     let between = "func.func private @malloc(index) -> ptr\nfunc.func private @other(ptr)\nfunc.func @f(%n: index) -> i64 {\n %p = func.call @malloc(%n) : (index) -> ptr\n %a = ptr.load %p : i64\n func.call @other(%p) : (ptr) -> ()\n %b = ptr.load %p : i64\n func.return %b : i64\n}";
-    assert_eq!(asked(between, "dark_check"), 2);
+    assert_eq!(asked(between, "__internal_dark_check"), 2);
 }
 
 const ALLOC_LOOPS: &str = "func.func private @malloc(index) -> ptr\nfunc.func private @free(ptr)\n\

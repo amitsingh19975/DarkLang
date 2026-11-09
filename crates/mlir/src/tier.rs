@@ -95,7 +95,7 @@ pub struct Policy {
     /// The optimization level (0 to 3) of the native code.
     pub level: u8,
     /// Check every load and store of the native code against the heap's blocks (the `check-accesses` pass puts a call before each; the VM
-    /// defines what it calls, `dark_check`, and turns a refusal into the error of the native call): a refusal is the error of the native call it was in.
+    /// defines what it calls, `__internal_dark_check`, and turns a refusal into the error of the native call): a refusal is the error of the native call it was in.
     pub check: bool,
 }
 

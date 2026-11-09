@@ -2,16 +2,16 @@
 //! ask the runtime about memory before the code touches it, and **no call where the code is provably right**.
 //!
 //! ```text
-//! %v = ptr.load %p : i64            %q = func.call @dark_check(%p, 8, 0)       the address to use: %p, or a scratch buffer when it is refused
+//! %v = ptr.load %p : i64            %q = func.call @__internal_dark_check(%p, 8, 0)       the address to use: %p, or a scratch buffer when it is refused
 //!                              =>   %v = ptr.load %q : i64
 //!
-//! %v = memref.load %m[%i, %j]       %i2 = func.call @dark_index(%i, %rows, 0)   the index to use: %i, or 0 when it is out of bounds
-//!                              =>   %j2 = func.call @dark_index(%j, %cols, 1)
+//! %v = memref.load %m[%i, %j]       %i2 = func.call @__internal_dark_index(%i, %rows, 0)   the index to use: %i, or 0 when it is out of bounds
+//!                              =>   %j2 = func.call @__internal_dark_index(%j, %cols, 1)
 //!                                   %a  = ptr.offset (ptr.from_memref %m), (%i2 * %cols + %j2) : T
-//!                                   func.call @dark_check(%a, bytes, 0)         the block is live, the bytes are written
+//!                                   func.call @__internal_dark_check(%a, bytes, 0)         the block is live, the bytes are written
 //!                                   %v  = memref.load %m[%i2, %j2]
 //!
-//! func.call @strdup(%p)             func.call @dark_escape(%p)                  a C function may write the block: its bytes count as written
+//! func.call @strdup(%p)             func.call @__internal_dark_escape(%p)                  a C function may write the block: its bytes count as written
 //! ```
 //!
 //! The program must declare what the calls call (the JIT's front end adds the declarations). An access that **cannot be wrong needs no call**, as with the
@@ -41,17 +41,20 @@ use crate::parser::{
     rewrite::{GreedyConfig, OpSpec, PatternPass, PatternSet, Rewriter},
 };
 
+/// The names are the runtime's own, long enough not to meet a program's: the program never writes them, the pass does.
+///
 /// The function a `ptr` access is asked of: `(address, bytes, write) -> address to use`.
-pub const CHECK: &str = "dark_check";
+pub const CHECK: &str = "__internal_dark_check";
 /// The function an index of a `memref` is asked of: `(index, size, dimension) -> index to use`.
-pub const INDEX: &str = "dark_index";
+pub const INDEX: &str = "__internal_dark_index";
 /// The function that tells a block is given to code the VM cannot see into: `(address) -> 0`.
-pub const ESCAPE: &str = "dark_escape";
+pub const ESCAPE: &str = "__internal_dark_escape";
 
 /// What the front end declares for the calls (after the last line of the program).
 pub fn declarations() -> String {
+    // (a name that starts with `__` is written in quotes)
     format!(
-        "func.func private @{CHECK}(ptr, i64, i64) -> ptr\nfunc.func private @{INDEX}(index, index, index) -> index\nfunc.func private @{ESCAPE}(ptr) -> i64\n"
+        "func.func private @\"{CHECK}\"(ptr, i64, i64) -> ptr\nfunc.func private @\"{INDEX}\"(index, index, index) -> index\nfunc.func private @\"{ESCAPE}\"(ptr) -> i64\n"
     )
 }
 
@@ -400,7 +403,7 @@ fn forget_writes(rw: &mut Rw<'_, '_>, root: ValueId) {
     rw.editor.copy_name_span(call, made);
 }
 
-/// Whether `call` is one of the pass's own (`dark_check`, `dark_index`, `dark_escape`): they look at a block, they do not free it.
+/// Whether `call` is one of the pass's own (`__internal_dark_check`, `__internal_dark_index`, `__internal_dark_escape`): they look at a block, they do not free it.
 fn is_check_call(rw: &Rw<'_, '_>, call: OpId) -> bool {
     let Some(AttrValue::SymbolRef(path, _)) = rw.m().attr(call, "callee") else { return false };
     path.last().is_some_and(|id| [CHECK, INDEX, ESCAPE].contains(&rw.module().get_ident(*id)))
@@ -493,7 +496,7 @@ fn mark(rw: &mut Rw<'_, '_>, op: OpId) {
     rw.modify(op, |m| m.set_attr(DONE, unit));
 }
 
-/// `ptr.load` and `ptr.store`: the address goes through `dark_check`, unless the access is proven.
+/// `ptr.load` and `ptr.store`: the address goes through `__internal_dark_check`, unless the access is proven.
 fn check_pointer(rw: &mut Rw<'_, '_>, op: OpId, write: bool) -> Option<()> {
     if rw.m().attr(op, DONE).is_some() {
         return None;
@@ -551,7 +554,7 @@ fn check_pointer(rw: &mut Rw<'_, '_>, op: OpId, write: bool) -> Option<()> {
     Some(())
 }
 
-/// `memref.load` and `memref.store`: each index through `dark_index` (unless the shape contains it), and the address of the element through `dark_check`
+/// `memref.load` and `memref.store`: each index through `__internal_dark_index` (unless the shape contains it), and the address of the element through `__internal_dark_check`
 /// (for a buffer laid out plainly), so that a block that was freed is found and the bytes written count as written.
 fn check_buffer(rw: &mut Rw<'_, '_>, op: OpId, write: bool) -> Option<()> {
     if rw.m().attr(op, DONE).is_some() {

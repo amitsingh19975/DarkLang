@@ -409,7 +409,7 @@ impl Tracker {
     }
 
     /// [`Tracker::check`] for native code. The bytes a C function wrote are known because the code says which calls to such functions it makes
-    /// (`dark_escape`, before the call, like the interpreter does).
+    /// (`__internal_dark_escape`, before the call, like the interpreter does).
     pub fn check_native(&self, address: usize, len: usize, write: bool) -> Result<(), String> {
         self.check_reading(address, len, write, true)
     }
@@ -615,18 +615,6 @@ impl Tracker {
     /// faults are for that thread's call to return).
     pub fn take_faults(&self) -> Vec<Fault> {
         self.faults.lock().remove(&std::thread::current().id()).unwrap_or_default()
-    }
-
-    /// Whether the memory at `address` is not in a block that was freed (a use after free is the only thing asked): for the access of a `memref`, whose bytes
-    /// are checked by the indices, not here.
-    pub fn check_alive(&self, address: usize) -> Result<(), String> {
-        let state = self.state.lock();
-        if let Some((&start, freed)) = state.freed.range(..=address).next_back() {
-            if address < start + freed.size.max(1) {
-                return Err(format!("access at {address:#x} is inside a block of {} bytes that was freed (use after free); it was allocated in {} and freed in {}", freed.size, describe_site(&freed.alloc), describe_site(&freed.freed_at)));
-            }
-        }
-        Ok(())
     }
 
     /// The size of the live block that starts at `address`.
