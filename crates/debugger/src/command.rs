@@ -853,6 +853,27 @@ fn info(inner: &mut Inner, what: &str) -> Result<(), String> {
                 op_text(f.unit.clone(), f.op)
             ));
         }
+        // the parts of the source the op at the frame is tagged with (`~table`): the names a panic or a refused access marks
+        "captures" | "parts" => {
+            let stop = need_stop(inner)?;
+            let f = &stop.frames[inner.frame];
+            let module = f.unit.module();
+            let Some(table) = module.captures_of(module.op(f.op).loc) else {
+                inner.say("the op is not tagged with a capture table (`~table`)");
+                return Ok(());
+            };
+            inner.say(format!("~{}", module.get_ident(table.name)));
+            for (name, loc) in &table.entries {
+                let place = f.unit.resolve_capture(*loc);
+                match place {
+                    Some(p) => {
+                        let text: String = p.text.chars().skip(p.col).take(p.len).collect();
+                        inner.say(format!("  {:<10} {}:{}:{}  {}", module.get_ident(*name), p.file, p.line + 1, p.col + 1, text));
+                    }
+                    None => inner.say(format!("  {:<10} (the source is not available)", module.get_ident(*name))),
+                }
+            }
+        }
         "watch" | "watchpoints" => {
             let lines: Vec<String> = inner
                 .watches

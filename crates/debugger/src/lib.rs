@@ -371,6 +371,27 @@ mod tests {
     }
 
     #[test]
+    fn the_parts_of_the_source_an_op_is_tagged_with_can_be_listed() {
+        let dir = std::env::temp_dir().join(format!("dark-dbg-captures-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("game.dk").display().to_string();
+        std::fs::write(&file, "fn update():\n  board[row + 1] = piece\n").unwrap();
+        let program = format!(
+            "~w = [ whole = loc(\"{file}\":2:3 to 2:25), array = loc(\"{file}\":2:3 to 2:8), index = loc(\"{file}\":2:9 to 2:16) ]\n\
+             func.func @boom(%n: i64) -> i64 {{\n %z = arith.constant 0 : i64\n %ok = arith.cmpi ne, %n, %z : i64\n cf.assert %ok, f\"bad {{%n}}\" ~w\n func.return %n : i64\n}}\n\
+             func.func @plain(%n: i64) -> i64 {{\n func.return %n : i64\n}}"
+        );
+        let result = session_vm(&program, "boom", &[Value::Int(0)], |_| {}, |e| {
+            go(e, "continue");
+            e.exec("info captures");
+            let text = console(e);
+            assert!(text.contains("~w") && text.contains("whole") && text.contains("board[row + 1] = piece"), "{text}");
+            assert!(text.contains("array") && text.contains("board") && text.contains("index") && text.contains("row + 1"), "{text}");
+        });
+        assert!(result.is_err());
+    }
+
+    #[test]
     fn it_stops_first_and_prints_and_sets_values() {
         let result = session(|e| {
             e.exec("p %n * 2 + 1");

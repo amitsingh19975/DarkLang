@@ -290,6 +290,11 @@ impl DebugUnit {
         Some((line, col, width.max(1)))
     }
 
+    /// Where a location of a capture table is written (its file, line, columns and the text of the line), for a debugger that lists the parts.
+    pub fn resolve_capture(&self, loc: crate::parser::ir::loc::LocId) -> Option<crate::parser::ir::source::SourcePosition> {
+        self.resolve_loc(loc, 0)
+    }
+
     /// Where the front end wrote what `op` is made from, when it said (a `Loc::Source` on the op): its file, line and text, not the IR's.
     pub fn front_end_position(
         &self,
