@@ -23,6 +23,7 @@ pub mod lane;
 pub mod library;
 pub mod memory;
 pub mod osr;
+pub(crate) mod parallel;
 pub mod panic;
 pub mod track;
 
@@ -178,6 +179,11 @@ pub struct VmFrame<'a> {
     regs: &'a mut [Value],
     value_base: u32,
     name: &'a str,
+    /// The function that runs, for a region of it that runs on its own (`parallel`).
+    unit: &'a Arc<Unit>,
+    func: OpId,
+    code: &'a Arc<code::FuncCode>,
+    function: &'a str,
 }
 
 impl<'a> VmFrame<'a> {
@@ -247,7 +253,8 @@ impl<'a> VmFrame<'a> {
         self.int_of(self.attr(op, key)?)
     }
 
-    fn int_of(&self, attr: &AttrValue) -> Option<i64> {
+    /// The value of an integer attribute value (a typed one too).
+    pub fn int_of(&self, attr: &AttrValue) -> Option<i64> {
         match attr {
             AttrValue::Int(id, _) => self.module.get_int(*id).map(|n| n as i64),
             AttrValue::Bool(b, _) => Some(*b as i64),
@@ -647,6 +654,8 @@ struct Inner {
     stubs: std::sync::Mutex<Vec<Stub>>,
     /// The C function pointers made for IR functions (`func.constant`), by name.
     c_pointers: DashMap<String, usize>,
+    /// The code of the regions of parallel loops (see `parallel`), by the module they are in, the op that holds them and the index of the region.
+    regions: DashMap<(usize, OpId, usize), Arc<code::FuncCode>>,
     loader: RwLock<Option<Arc<dyn ObjectLoader>>>,
     max_depth: std::sync::atomic::AtomicUsize,
 }
@@ -768,6 +777,7 @@ impl Vm {
                 libraries: Libraries::default(),
                 stubs: Default::default(),
                 c_pointers: DashMap::new(),
+                regions: DashMap::new(),
                 loader: RwLock::new(None),
                 max_depth: std::sync::atomic::AtomicUsize::new(MAX_DEPTH),
                 debugger: RwLock::new(None),
@@ -1591,6 +1601,19 @@ impl Vm {
         code: Arc<code::FuncCode>,
         args: &[Value],
     ) -> Result<Value, String> {
+        self.run_seeded(name, unit, func, code, args, None)
+    }
+
+    /// [`Self::run`], on a register file that starts as `seed` (a copy of the one of the function that holds the region `code` is of: see `parallel`).
+    fn run_seeded(
+        &self,
+        name: &str,
+        unit: &Arc<Unit>,
+        func: OpId,
+        code: Arc<code::FuncCode>,
+        args: &[Value],
+        seed: Option<&[Value]>,
+    ) -> Result<Value, String> {
         let max = self
             .inner
             .max_depth
@@ -1613,8 +1636,11 @@ impl Vm {
             .read()
             .expect("not poisoned")
             .clone()
-            .filter(|_| debugger.is_none());
+            .filter(|_| debugger.is_none() && seed.is_none());
         let first = Activation::new(name.into(), unit.clone(), func, code, &mut regs);
+        if let Some(seed) = seed {
+            regs[first.base..first.base + seed.len()].clone_from_slice(seed);
+        }
         if let Err(e) = first.enter_block(&mut regs, 0, args.to_vec()) {
             return Err(e);
         }
@@ -1718,6 +1744,7 @@ impl Vm {
                 let Some(dialect) = &instr.dialect else {
                     break Err(format!("`{}` belongs to no dialect", instr.name));
                 };
+                let func_op = acts.last().expect("running").func;
                 let mut frame = VmFrame {
                     vm: self,
                     ctx,
@@ -1725,6 +1752,10 @@ impl Vm {
                     regs: &mut regs[base..base + code.slots],
                     value_base: code.value_base(),
                     name: &instr.name,
+                    unit: &unit,
+                    func: func_op,
+                    code: &code,
+                    function: &acts.last().expect("running").name,
                 };
                 match dialect.vm_exec(&mut frame, instr.op) {
                     Err(e) => {
@@ -3223,6 +3254,141 @@ mod tests {
             report.render()
         );
         assert_eq!(report.stopped(), (2, 40));
+    }
+
+    #[test]
+    fn a_switch_takes_the_case_of_the_flag_at_its_width() {
+        let vm = Vm::new();
+        vm.add_source(
+            "func.func @pick(%x: i32) -> i32 {\n cf.switch %x : i32, [default: ^d, 1: ^a, 2: ^b(%x : i32)]\n^a:\n %r = arith.constant 10 : i32\n func.return %r : i32\n^b(%y: i32):\n %s = arith.addi %y, %y : i32\n func.return %s : i32\n^d:\n %z = arith.constant 5 : i32\n func.return %z : i32\n}\n\
+             func.func @narrow(%x: i8) -> i32 {\n cf.switch %x : i8, [default: ^d, -1: ^a]\n^a:\n %r = arith.constant 10 : i32\n func.return %r : i32\n^d:\n %z = arith.constant 0 : i32\n func.return %z : i32\n}",
+        )
+        .unwrap();
+        assert_eq!(vm.call("pick", &[Value::Int(1)]), Ok(Value::Int(10)));
+        assert_eq!(vm.call("pick", &[Value::Int(2)]), Ok(Value::Int(4)));
+        assert_eq!(vm.call("pick", &[Value::Int(9)]), Ok(Value::Int(5)));
+        // -1 and 255 are the same `i8`
+        assert_eq!(vm.call("narrow", &[Value::Int(255)]), Ok(Value::Int(10)));
+        assert_eq!(vm.call("narrow", &[Value::Int(-1)]), Ok(Value::Int(10)));
+        assert_eq!(vm.call("narrow", &[Value::Int(1)]), Ok(Value::Int(0)));
+    }
+
+    #[test]
+    fn scaleb_multiplies_by_a_power_of_two_and_poison_is_a_zero() {
+        let vm = Vm::new();
+        vm.add_source(
+            "func.func @scale(%e: i32) -> f64 {\n %a = arith.constant 1.5 : f64\n %c = arith.scaleb %a, %e : f64, i32\n func.return %c : f64\n}\n\
+             func.func @big() -> i64 {\n %a = arith.constant 1.5 : f80\n %e = arith.constant 3 : i32\n %c = arith.scaleb %a, %e : f80, i32\n %r = arith.fptosi %c : f80 to i64\n func.return %r : i64\n}\n\
+             func.func @poison() -> i64 {\n %p = ub.poison : i64\n %q = ub.poison : f64\n %s = arith.fptosi %q : f64 to i64\n %r = arith.addi %p, %s : i64\n func.return %r : i64\n}",
+        )
+        .unwrap();
+        assert_eq!(vm.call("scale", &[Value::Int(3)]), Ok(Value::Float(12.0)));
+        assert_eq!(vm.call("scale", &[Value::Int(-1)]), Ok(Value::Float(0.75)));
+        // an exponent past the f64 range does not turn the product into NaN
+        assert_eq!(
+            vm.call("scale", &[Value::Int(5000)]),
+            Ok(Value::Float(f64::INFINITY))
+        );
+        assert_eq!(vm.call("scale", &[Value::Int(-5000)]), Ok(Value::Float(0.0)));
+        assert_eq!(vm.call("big", &[]), Ok(Value::Int(12)));
+        assert_eq!(vm.call("poison", &[]), Ok(Value::Int(0)));
+    }
+
+    const CLOSURE_BODY: &str = "func.func @add(%e: ptr, %x: i64) -> i64 {\n %a = ptr.field %e, c0 : struct<c0: i64, c1: i64>\n %av = ptr.load %a : i64\n %b = ptr.field %e, c1 : struct<c0: i64, c1: i64>\n %bv = ptr.load %b : i64\n %s = arith.addi %x, %av : i64\n %r = arith.addi %s, %bv : i64\n func.return %r : i64\n}\n";
+
+    #[test]
+    fn a_closure_is_a_function_and_the_values_it_captured() {
+        let vm = Vm::new();
+        vm.set_leak_report(false);
+        vm.add_source(&format!(
+            "{CLOSURE_BODY}\
+             func.func @direct(%x: i64) -> i64 {{\n %k = arith.constant 5 : i64\n %m = arith.constant 100 : i64\n %c = func.closure @add(%k, %m) : (i64) -> i64\n %r = func.call_closure %c(%x) : (i64) -> i64\n func.return %r : i64\n}}\n\
+             func.func @apply(%c: struct<fn: (ptr, i64) -> i64, env: ptr>, %x: i64) -> i64 {{\n %r = func.call_closure %c(%x) : (i64) -> i64\n func.return %r : i64\n}}\n\
+             func.func @passed(%x: i64) -> i64 {{\n %k = arith.constant 7 : i64\n %m = arith.constant 1000 : i64\n %c = func.closure @add(%k, %m) : (i64) -> i64\n %r = func.call @apply(%c, %x) : (struct<fn: (ptr, i64) -> i64, env: ptr>, i64) -> i64\n func.return %r : i64\n}}"
+        ))
+        .unwrap();
+        // called where it is made (a direct call), and passed on as a value (a call through the function it holds)
+        assert_eq!(vm.call("direct", &[Value::Int(10)]), Ok(Value::Int(115)));
+        assert_eq!(vm.call("passed", &[Value::Int(10)]), Ok(Value::Int(1017)));
+    }
+
+    #[test]
+    fn forall_and_parallel_loops_run_their_iterations_on_several_threads() {
+        let vm = Vm::new();
+        vm.set_leak_report(false);
+        vm.add_source(
+            "func.func @squares(%n: index) -> i64 {\n %eight = arith.constant 8 : index\n %bytes = arith.muli %n, %eight : index\n %out = ptr.alloca %bytes\n %z = arith.constant 0 : index\n %o = arith.constant 1 : index\n \
+             scf.forall (%i) = (%z) to (%n) step (%o) {\n %at = ptr.offset %out, %i : i64\n %v = arith.index_cast %i : index to i64\n %sq = arith.muli %v, %v : i64\n ptr.store %sq, %at : i64\n }\n \
+             %last = arith.constant 999 : index\n %p = ptr.offset %out, %last : i64\n %r = ptr.load %p : i64\n func.return %r : i64\n}\n\
+             func.func @grid(%n: index) -> i64 {\n %eight = arith.constant 8 : index\n %cells = arith.muli %n, %n : index\n %bytes = arith.muli %cells, %eight : index\n %out = ptr.alloca %bytes\n %z = arith.constant 0 : index\n %o = arith.constant 1 : index\n \
+             scf.parallel (%i, %j) = (%z, %z) to (%n, %n) step (%o, %o) {\n %row = arith.muli %i, %n : index\n %cell = arith.addi %row, %j : index\n %at = ptr.offset %out, %cell : i64\n %a = arith.index_cast %i : index to i64\n %b = arith.index_cast %j : index to i64\n %ten = arith.constant 100 : i64\n %x = arith.muli %a, %ten : i64\n %v = arith.addi %x, %b : i64\n ptr.store %v, %at : i64\n scf.reduce()\n }\n \
+             %k = arith.constant 7 : index\n %cellk = arith.muli %k, %n : index\n %cell2 = arith.addi %cellk, %k : index\n %p = ptr.offset %out, %cell2 : i64\n %r = ptr.load %p : i64\n func.return %r : i64\n}",
+        )
+        .unwrap();
+        assert_eq!(vm.call("squares", &[Value::Int(1000)]), Ok(Value::Int(998001)));
+        // two dimensions: every cell is written once, with its own indices
+        assert_eq!(vm.call("grid", &[Value::Int(50)]), Ok(Value::Int(707)));
+        // nothing to do
+        assert_eq!(vm.call("grid", &[Value::Int(8)]), Ok(Value::Int(707)));
+    }
+
+    #[test]
+    fn a_parallel_loop_is_not_made_a_serial_one() {
+        let vm = Vm::new();
+        vm.set_leak_report(false);
+        let threads = Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
+        let seen = threads.clone();
+        vm.add_host_function("here", move |_| {
+            seen.lock().unwrap().insert(std::thread::current().id());
+            // long enough that the others get a turn
+            std::thread::sleep(std::time::Duration::from_micros(200));
+            Ok(Value::Int(0))
+        })
+        .unwrap();
+        vm.add_source(
+            "func.func private @here() -> i64\nfunc.func @go(%n: index) {\n %z = arith.constant 0 : index\n %o = arith.constant 1 : index\n scf.forall (%i) = (%z) to (%n) step (%o) {\n %x = func.call @here() : () -> i64\n }\n func.return\n}",
+        )
+        .unwrap();
+        vm.call("go", &[Value::Int(200)]).unwrap();
+        let used = threads.lock().unwrap().len();
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+        assert!(used > 1 || cores == 1, "{used} thread(s) on {cores} cores");
+    }
+
+    #[test]
+    fn what_a_parallel_body_reads_from_memory_is_read_when_the_body_runs() {
+        let vm = Vm::new();
+        vm.set_leak_report(false);
+        vm.add_source(
+            "func.func @f(%n: index) -> i64 {\n %slot = memref.alloca() : memref<i64>\n %out = memref.alloca(%n) : memref<?xi64>\n %five = arith.constant 5 : i64\n memref.store %five, %slot[] : memref<i64>\n %z = arith.constant 0 : index\n %o = arith.constant 1 : index\n \
+             scf.forall (%i) = (%z) to (%n) step (%o) {\n %s = memref.load %slot[] : memref<i64>\n %v = arith.index_cast %i : index to i64\n %r = arith.addi %s, %v : i64\n memref.store %r, %out[%i] : memref<?xi64>\n }\n \
+             %nine = arith.constant 9 : i64\n memref.store %nine, %slot[] : memref<i64>\n %k = arith.constant 3 : index\n %x = memref.load %out[%k] : memref<?xi64>\n %y = memref.load %slot[] : memref<i64>\n %sum = arith.addi %x, %y : i64\n func.return %sum : i64\n}",
+        )
+        .unwrap();
+        // out[3] = 5 + 3, then the slot is 9
+        assert_eq!(vm.call("f", &[Value::Int(10)]), Ok(Value::Int(17)));
+    }
+
+    #[test]
+    fn a_parallel_loop_combines_what_its_iterations_give() {
+        let vm = Vm::new();
+        vm.set_leak_report(false);
+        vm.add_source(
+            "func.func @total(%n: index, %init: i64) -> i64 {\n %z = arith.constant 0 : index\n %o = arith.constant 1 : index\n \
+             %r = scf.parallel (%i) = (%z) to (%n) step (%o) init (%init) -> i64 {\n %v = arith.index_cast %i : index to i64\n \
+             scf.reduce(%v : i64) {\n ^bb0(%a: i64, %b: i64):\n %s = arith.addi %a, %b : i64\n scf.reduce.return %s : i64\n }\n }\n func.return %r : i64\n}\n\
+             func.func @risky(%n: index) -> i64 {\n %z = arith.constant 0 : index\n %o = arith.constant 1 : index\n %zero = arith.constant 0 : i64\n \
+             %r = scf.parallel (%i) = (%z) to (%n) step (%o) init (%zero) -> i64 {\n %v = arith.index_cast %i : index to i64\n %bad = arith.constant 700 : i64\n %is = arith.cmpi eq, %v, %bad : i64\n cf.assert %is, f\"never\"\n \
+             scf.reduce(%v : i64) {\n ^bb0(%a: i64, %b: i64):\n %s = arith.addi %a, %b : i64\n scf.reduce.return %s : i64\n }\n }\n func.return %r : i64\n}",
+        )
+        .unwrap();
+        // 0 + 1 + … + 999 from an initial value, in any order
+        assert_eq!(vm.call("total", &[Value::Int(1000), Value::Int(5)]), Ok(Value::Int(499505)));
+        // nothing to combine is the initial value
+        assert_eq!(vm.call("total", &[Value::Int(0), Value::Int(5)]), Ok(Value::Int(5)));
+        // an iteration that fails stops the loop with its message
+        let error = vm.call("risky", &[Value::Int(1000)]).unwrap_err();
+        assert!(error.contains("never"), "{error}");
     }
 
     #[test]

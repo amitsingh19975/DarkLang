@@ -486,6 +486,26 @@ impl FuncCode {
             .regions
             .first()
             .ok_or("a function with no body")?;
+        Self::build_in(ctx, module, region, None)
+    }
+
+    /// The code of a region nested in a function (the body of a parallel loop), run on a copy of the register file of the function that holds it: its
+    /// values have the slots they have there.
+    pub fn build_nested(
+        ctx: &Context,
+        module: &Module,
+        region: crate::parser::ir::ids::RegionId,
+        outer: &FuncCode,
+    ) -> Result<FuncCode, String> {
+        Self::build_in(ctx, module, region, Some(outer))
+    }
+
+    fn build_in(
+        ctx: &Context,
+        module: &Module,
+        region: crate::parser::ir::ids::RegionId,
+        outer: Option<&FuncCode>,
+    ) -> Result<FuncCode, String> {
         let blocks = module.region(region).blocks.clone();
         if blocks.is_empty() {
             return Err("a function with no body".into());
@@ -514,10 +534,10 @@ impl FuncCode {
             }
         }
         walk(module, region, &mut note);
-        let (value_base, slots) = if low == u32::MAX {
-            (0, 0)
-        } else {
-            (low, (high - low + 1) as usize)
+        let (value_base, slots) = match outer {
+            Some(outer) => (outer.value_base, outer.slots),
+            None if low == u32::MAX => (0, 0),
+            None => (low, (high - low + 1) as usize),
         };
 
         let block_base = blocks.iter().map(|b| b.index()).min().expect("not empty");
@@ -547,10 +567,13 @@ impl FuncCode {
                 instrs,
             });
         }
-        let defined = ids
-            .iter()
-            .map(|&v| (v, (v.index() - value_base) as usize))
-            .collect();
+        let defined = match outer {
+            Some(outer) => outer.defined.clone(),
+            None => ids
+                .iter()
+                .map(|&v| (v, (v.index() - value_base) as usize))
+                .collect(),
+        };
         let mut code = FuncCode {
             blocks: out,
             slots,

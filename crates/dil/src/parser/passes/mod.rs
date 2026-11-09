@@ -117,7 +117,7 @@ pub const STANDARD: &str = "verify-structure, verify-types, bufferize, ownership
 /// besides: what a backend that optimizes (MLIR, Cranelift) does better is left to it, and structs stay values (MLIR has
 /// them; a backend that has none runs `flatten-aggregates` itself), and it takes the IR from the
 /// standard pipeline as it is, without lowering.
-pub const LOWER: &str = "lower-control, lower-packed, lower-unions, simplify-cfg, promote-allocs, split-slots, mem2reg, lower, convert-memref-types, sroa, strip-ownership, simplify, simplify-cfg, symbol-dce, verify-structure, verify-types, verify-lowered";
+pub const LOWER: &str = "lower-control-vm, lower-packed, lower-unions, simplify-cfg, promote-allocs, split-slots, mem2reg, lower-vm, convert-memref-types, sroa, strip-ownership, simplify, simplify-cfg, symbol-dce, verify-structure, verify-types, verify-lowered";
 
 /// The first pipeline: the structure and the types are checked, then the code is optimized as far
 /// as it can be without knowing the types a generic function gets (the ops
@@ -143,14 +143,14 @@ pub fn optimize_pipeline() -> Pipeline {
 pub fn lower_pipeline() -> Pipeline {
     let mut pipeline = Pipeline::new(PassTarget::Module);
     pipeline
-        .add(LowerPass::control())
+        .add(LowerPass::control_for_vm())
         .add(LowerPackedPass)
         .add(LowerUnionsPass)
         .add(SimplifyCfgPass)
         .add(PromoteAllocsPass::default())
         .add(split_slots())
         .add(Mem2RegPass)
-        .add(LowerPass::default())
+        .add(LowerPass::for_vm())
         .add(ConvertMemrefTypesPass)
         .add(SroaPass)
         .add(StripOwnershipPass)
@@ -269,6 +269,8 @@ pub fn register_standard(registry: &mut PassRegistry) {
         })
         .register("audit-ownership", || AuditOwnershipPass)
         .register("lower-control", LowerPass::control)
+        .register("lower-control-vm", LowerPass::control_for_vm)
+        .register("lower-vm", LowerPass::for_vm)
         .register("verify-dialects", DialectVerifyPass::new);
 }
 

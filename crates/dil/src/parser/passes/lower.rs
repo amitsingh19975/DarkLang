@@ -23,19 +23,48 @@ const MAX_ROUNDS: usize = 16;
 #[derive(Default)]
 pub struct LowerPass {
     skip: &'static [&'static str],
+    /// The VM runs `scf.parallel` and `scf.forall` itself, on several threads, so they are not made loops.
+    keep_parallel: bool,
 }
+
+/// The ops of a parallel loop that the VM interprets: these are not lowered by a pass that keeps parallel loops.
+const PARALLEL: &[&str] = &[
+    "scf.parallel",
+    "scf.forall",
+    "scf.reduce",
+    "scf.reduce.return",
+    "scf.yield",
+    "scf.forall.in_parallel",
+];
 
 impl LowerPass {
     /// Everything but `memref`: the structured control flow and the maps, down to blocks.
     pub fn control() -> Self {
         LowerPass {
             skip: &["memref", "ptr"],
+            keep_parallel: false,
+        }
+    }
+
+    /// [`LowerPass::control`] for the VM, which keeps the parallel loops.
+    pub fn control_for_vm() -> Self {
+        LowerPass {
+            keep_parallel: true,
+            ..Self::control()
+        }
+    }
+
+    /// Everything, for the VM, which keeps the parallel loops.
+    pub fn for_vm() -> Self {
+        LowerPass {
+            keep_parallel: true,
+            ..Self::default()
         }
     }
 }
 
 /// The dialects with ops under `root` that have a lowering and still have an op it removes.
-fn lowerable(module: &Module, ctx: &Context, root: OpId) -> Vec<ArcDialect> {
+fn lowerable(module: &Module, ctx: &Context, root: OpId, keep_parallel: bool) -> Vec<ArcDialect> {
     // each dialect met, once: whether it is lowered, and the ops a backend takes
     struct Known {
         id: crate::parser::ir::dialect::reg::DialectId,
@@ -66,6 +95,9 @@ fn lowerable(module: &Module, ctx: &Context, root: OpId) -> Vec<ArcDialect> {
         if k.found || k.dialect.is_none() {
             return;
         }
+        if keep_parallel && PARALLEL.contains(&module.get_string(op.name)) {
+            return;
+        }
         // an op a backend takes does not count
         if k.backend.is_empty() || !k.backend.contains(&module.get_string(op.name)) {
             k.found = true;
@@ -85,10 +117,11 @@ fn lowerable(module: &Module, ctx: &Context, root: OpId) -> Vec<ArcDialect> {
 
 impl Pass for LowerPass {
     fn name(&self) -> &'static str {
-        if self.skip.is_empty() {
-            "lower"
-        } else {
-            "lower-control"
+        match (self.skip.is_empty(), self.keep_parallel) {
+            (true, false) => "lower",
+            (true, true) => "lower-vm",
+            (false, false) => "lower-control",
+            (false, true) => "lower-control-vm",
         }
     }
 
@@ -97,14 +130,20 @@ impl Pass for LowerPass {
     }
 
     fn shard_factory(&mut self, _module: &Module) -> Option<crate::parser::pass::ShardFactory> {
-        let skip = self.skip;
-        Some(std::sync::Arc::new(move || Box::new(LowerPass { skip })))
+        let (skip, keep_parallel) = (self.skip, self.keep_parallel);
+        Some(std::sync::Arc::new(move || {
+            Box::new(LowerPass {
+                skip,
+                keep_parallel,
+            })
+        }))
     }
 
     fn run(&mut self, cx: &mut PassCx<'_>, target: OpId) -> PassResult {
         let skip = self.skip;
+        let keep_parallel = self.keep_parallel;
         let find = |cx: &PassCx<'_>| {
-            let mut found = lowerable(cx.module(), cx.ctx(), target);
+            let mut found = lowerable(cx.module(), cx.ctx(), target, keep_parallel);
             found.retain(|d| !skip.contains(&d.name()));
             found
         };
@@ -118,6 +157,9 @@ impl Pass for LowerPass {
                 let to = dialect.lowers_to()[0];
                 dialect.lowering_patterns(to, &mut patterns);
             }
+            if keep_parallel {
+                patterns.without(&["scf-parallel-to-cf", "scf-forall-to-cf"]);
+            }
             let applied = apply_patterns_once(cx, target, patterns)?;
             dialects = find(cx);
             if applied == 0 && !dialects.is_empty() {
@@ -127,7 +169,11 @@ impl Pass for LowerPass {
         // what is left cannot be lowered (or never ends): say which ops
         for dialect in &dialects {
             let to = dialect.lowers_to()[0];
-            let leftover = dialect.backend_ops().iter().fold(
+            let leftover = dialect
+                .backend_ops()
+                .iter()
+                .chain(PARALLEL.iter().filter(|_| keep_parallel))
+                .fold(
                 ConversionTarget::new(to).illegal_dialect(dialect.name()),
                 |t, op| t.legal_op(op),
             );
@@ -194,6 +240,8 @@ impl Pass for VerifyLoweredPass {
                     )
                     || name.starts_with("struct.")
                     || name.starts_with("layout.")
+                    // the parallel loops the VM interprets
+                    || PARALLEL.contains(&name)
                 {
                     continue;
                 }

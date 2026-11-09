@@ -200,6 +200,27 @@ fn scalar(frame: &VmFrame<'_>, op: OpId, name: &str, a: &Lane) -> Result<Option<
                 other => float_value(kind, -to_big(&other, kind)?)?,
             }
         }
+        // x · 2ᵉ: rounded once, to the type (a step at a time for a small float, so that an exponent out of the f64 range does not spoil the product)
+        "arith.scaleb" => {
+            let kind = float_kind(frame.ctx, a.result).ok_or("expected a float type")?;
+            let e = signed(&a.v(1)?, frame.int_bits(a.ty(1))?)?;
+            let e = e.to_i64().unwrap_or(if e < 0 { i64::MIN } else { i64::MAX });
+            let e = e.clamp(-100_000, 100_000);
+            if is_big(kind) {
+                let x = to_big(&a.v(0)?, kind)?;
+                let r = Float::with_val(precision(kind)?, x) << e as i32;
+                float_value(kind, r)?
+            } else {
+                let mut x = a.v(0)?.float()?;
+                let mut left = e;
+                while left != 0 && x != 0.0 && x.is_finite() {
+                    let step = left.clamp(-1000, 1000);
+                    x *= 2f64.powi(step as i32);
+                    left -= step;
+                }
+                Value::Float(round(kind, x))
+            }
+        }
         "arith.cmpf" => {
             let kind = float_kind(frame.ctx, a.ty(0)).ok_or("expected a float type")?;
             let p = predicate(frame, op, &FLOAT_PREDICATES)?;

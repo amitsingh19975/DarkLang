@@ -59,6 +59,18 @@ impl IrCstParser for FuncDialect {
                 p.opt_attr_dict();
                 p.colon_type();
             }
+            // %c = func.closure @body(%a, %b) : (index) -> i64
+            "func.closure" => {
+                p.symbol_ref();
+                p.operands_in(LParen, RParen);
+                p.colon_type();
+            }
+            // %r = func.call_closure %c(%i) : (index) -> i64
+            "func.call_closure" => {
+                p.value_use();
+                p.operands_in(LParen, RParen);
+                p.colon_type();
+            }
             // func.return [%a, %b : i32, i64]
             "func.return" => {
                 p.operands();

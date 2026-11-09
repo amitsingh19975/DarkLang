@@ -23,6 +23,11 @@ impl PatternSet {
         Self::default()
     }
 
+    /// Drops the patterns with these names (a pass that keeps some op as it is).
+    pub fn without(&mut self, names: &[&str]) {
+        self.patterns.retain(|p| !names.contains(&p.name()));
+    }
+
     /// Starts a closure pattern rooted at `op_name`.
     pub fn on(&mut self, op_name: &'static str) -> PatternBuilder<'_> {
         PatternBuilder {

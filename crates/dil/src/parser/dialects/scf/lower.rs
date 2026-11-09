@@ -496,6 +496,9 @@ fn lower_nest(
         };
         let name = if is_named(rw, term, "scf.reduce") {
             "scf.reduce"
+        } else if is_named(rw, term, "scf.forall.in_parallel") {
+            // the end of a forall that gives nothing
+            "scf.forall.in_parallel"
         } else {
             "scf.yield"
         };
@@ -504,7 +507,7 @@ fn lower_nest(
         }
         let values = operands_of(rw, term);
         let reductions: Vec<_> = rw.module().op(term).regions.to_vec();
-        if name == "scf.yield" || reductions.is_empty() {
+        if name != "scf.reduce" || reductions.is_empty() {
             rw.create_before(term, OpSpec::new("cf.br").successor(inc, &accs));
             rw.erase(term);
             continue;

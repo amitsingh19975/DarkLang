@@ -34,6 +34,7 @@ pub(super) fn is_region_exit(name: &str) -> bool {
             | "target.yield"
             | "scf.condition"
             | "scf.reduce"
+            | "scf.forall.in_parallel"
             | "memref.atomic_yield"
     )
 }
@@ -122,6 +123,17 @@ impl Env<'_, '_> {
                         .is_some_and(|p| !p.is_empty())
                     {
                         roles[i] = Role::Touch;
+                        continue;
+                    }
+                    // a closure is lent to a parameter that says it only borrows it, and is given away by any other
+                    let closure_in_frame = self.is_frame_closure(v)
+                        && !matches!(
+                            sig.and_then(|s| s.params.get(i).copied().flatten()),
+                            Some(Mode::Borrow)
+                        )
+                        && !c.is_unchecked(op);
+                    if closure_in_frame {
+                        roles[i] = Role::Consume;
                         continue;
                     }
                     let role = match sig.and_then(|s| s.params.get(i).copied().flatten()) {
@@ -255,6 +267,7 @@ impl Env<'_, '_> {
             | "affine.yield"
             | "target.yield"
             | "scf.reduce"
+            | "scf.forall.in_parallel"
             | "memref.atomic_yield" => roles.iter_mut().for_each(|r| *r = Role::Pass),
             "scf.condition" => roles.iter_mut().skip(1).for_each(|r| *r = Role::Pass),
             // an owned value is moved into the aggregate unless the op lends it
@@ -826,6 +839,17 @@ impl Env<'_, '_> {
         }
     }
 
+    /// Whether `v` is a closure whose environment is on this function's frame.
+    fn is_frame_closure(&self, v: ValueId) -> bool {
+        let ty = self.checks.module.value(v).ty;
+        crate::parser::dialects::func::closure::closure_sig(self.checks.ctx, self.checks.module, ty)
+            .is_some()
+            && self
+                .leaves
+                .get(&v)
+                .is_some_and(|l| l.iter().any(|(_, k)| *k == Kind::Stack))
+    }
+
     /// Whether the slots of the memory a slot is in are followed: it was allocated here and has not
     /// been given away, or lent to be changed.
     pub(super) fn followed(&self, slot: &Slot, st: &State) -> bool {
@@ -1242,7 +1266,11 @@ impl Env<'_, '_> {
                 continue;
             }
             let loc = PassLoc::Operand { op, index: i };
-            let action = rep::Action::GiveToParam { callee, param: i };
+            let action = rep::Action::GiveToParam {
+                callee,
+                param: i,
+                keeps: false,
+            };
             for (p, k) in leaves {
                 let Some(mode) = leaf_mode(paths, whole, p) else {
                     continue;

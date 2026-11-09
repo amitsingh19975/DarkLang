@@ -443,14 +443,8 @@ fn forall(cx: &mut OpConv) {
     }
     if let Some(region) = cx.find(NodeKind::Region) {
         let r = cx.region_with(region, RegionKind::SsaCfg, &entry);
-        cx.ensure_terminator(
-            r,
-            if declared.is_empty() {
-                "scf.yield"
-            } else {
-                "scf.forall.in_parallel"
-            },
-        );
+        // (the end MLIR wants whatever the forall gives; `scf.yield` is still taken where one is written)
+        cx.ensure_terminator(r, "scf.forall.in_parallel");
     }
     if let Some(dict) = cx.find(NodeKind::AttrDict) {
         cx.attrs_from(dict);

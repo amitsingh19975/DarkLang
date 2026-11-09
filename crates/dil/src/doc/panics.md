@@ -110,11 +110,10 @@ them. What a panic leaves allocated is reported once and apart from the program'
 A language with `defer` has two ways to get cleanup that do not need unwinding:
 
 * **On normal exits** the front end copies the deferred code to every exit of the scope (each `return`, `break`, the end): ordinary blocks.
-* **On a panic too**, a runtime *defer stack* (not built yet): `cf.defer @thunk(%a, %b)` pushes a record (the thunk and the values it captures, moved into
-  it, so the ownership pass adds no drop for them), `cf.run_defer` pops and runs the top one when the scope ends, `cf.drop_defer` pops without running. When a
-  call panics the runtime runs the records pushed since the catching call began, last first, on top of the panicking stack, then stops the call; a thunk that
-  panics during that aborts the process. A static check keeps the pushes and pops balanced on every path. Only what the language defers runs, nothing else,
-  and a program without `cf.defer` pays nothing.
+* **On a panic**, nothing runs: a language that wants cleanup on a panic is not served by a cleanup block at the end of the function, because reaching it
+  from a panic is unwinding. A runtime *defer stack* (`cf.defer` pushes a call and the values it captures, `cf.run_defer` pops and runs, `cf.drop_defer`
+  pops; a stopped call runs the records pushed since it began, last first; a verifier keeps pushes and pops balanced) was built and removed again, as no
+  front end needed it: it is the way to add one.
 
 ## The memory checks
 

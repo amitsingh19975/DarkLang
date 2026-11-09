@@ -1,0 +1,74 @@
+// Parallel loops: `scf.forall` and `scf.parallel` run their iterations on several threads in the VM (rayon). The order of the iterations is not
+// defined: they share memory, which the program keeps from conflicting (each one writes its own cell here), and a reduction combines the values the
+// iterations give with a region that must be associative and commutative.
+//
+//   dark examples/dil/parallel.dil --run last_square --arg 1000      forall: every iteration fills its own cell          998001
+//   dark examples/dil/parallel.dil --run sum --arg 1000000            parallel with a reduction: 0 + 1 + … + 999999       499999500000
+//   dark examples/dil/parallel.dil --run corner --arg 50              two dimensions: the iterations are numbered, the last dimension changing fastest   4949
+//
+// (In the VM the iterations run on rayon's threads. The JIT does the same for `scf.parallel`: MLIR makes it an `omp.parallel` loop, and the OpenMP
+// runtime it calls is the `libomp` that comes with LLVM (linked by `crates/mlir/build.rs`, found with `llvm-config --libdir`). MLIR's own pass makes `scf.forall` a parallel loop first. The results are the same.
+// `--no-jit` keeps the VM, `--jit-eager` compiles first.)
+
+// cell i holds i·i; the last one comes back
+func.func @last_square(%n: index) -> i64 {
+  %eight = arith.constant 8 : index
+  %bytes = arith.muli %n, %eight : index
+  %out = ptr.alloca %bytes
+  %zero = arith.constant 0 : index
+  %one = arith.constant 1 : index
+  scf.forall (%i) = (%zero) to (%n) step (%one) {
+    %at = ptr.offset %out, %i : i64
+    %v = arith.index_cast %i : index to i64
+    %square = arith.muli %v, %v : i64
+    ptr.store %square, %at : i64
+  }
+  %last = arith.subi %n, %one : index
+  %p = ptr.offset %out, %last : i64
+  %r = ptr.load %p : i64
+  func.return %r : i64
+}
+
+// every iteration gives its index, and the region after `scf.reduce` says how two of those become one
+func.func @sum(%n: index) -> i64 {
+  %zero = arith.constant 0 : index
+  %one = arith.constant 1 : index
+  %start = arith.constant 0 : i64
+  %total = scf.parallel (%i) = (%zero) to (%n) step (%one) init (%start) -> i64 {
+    %v = arith.index_cast %i : index to i64
+    scf.reduce(%v : i64) {
+    ^bb0(%a: i64, %b: i64):
+      %s = arith.addi %a, %b : i64
+      scf.reduce.return %s : i64
+    }
+  }
+  func.return %total : i64
+}
+
+// an n by n grid: the cell at row i, column j holds 100·i + j; the cell on the diagonal at n - 1 comes back
+func.func @corner(%n: index) -> i64 {
+  %eight = arith.constant 8 : index
+  %cells = arith.muli %n, %n : index
+  %bytes = arith.muli %cells, %eight : index
+  %grid = ptr.alloca %bytes
+  %zero = arith.constant 0 : index
+  %one = arith.constant 1 : index
+  %hundred = arith.constant 100 : i64
+  scf.parallel (%i, %j) = (%zero, %zero) to (%n, %n) step (%one, %one) {
+    %row = arith.muli %i, %n : index
+    %cell = arith.addi %row, %j : index
+    %at = ptr.offset %grid, %cell : i64
+    %a = arith.index_cast %i : index to i64
+    %b = arith.index_cast %j : index to i64
+    %tens = arith.muli %a, %hundred : i64
+    %v = arith.addi %tens, %b : i64
+    ptr.store %v, %at : i64
+    scf.reduce()
+  }
+  %last = arith.subi %n, %one : index
+  %rowl = arith.muli %last, %n : index
+  %celll = arith.addi %rowl, %last : index
+  %p = ptr.offset %grid, %celll : i64
+  %r = ptr.load %p : i64
+  func.return %r : i64
+}

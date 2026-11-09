@@ -28,8 +28,17 @@ pub fn lower(context: &Context, module: &mut Module) -> Result<(), String> {
     manager.add_pass(pass::conversion::create_lower_affine());
     // vector transfers become loops, and the lowerings of the vector dialect (masks, shapes, transposes, products) are the vector pass's
     manager.add_pass(pass::conversion::create_vector_to_scf());
+    // parallel loops become `omp` regions, which call the OpenMP runtime linked in (`build.rs`); the rest of the loops become branches
+    // a `scf.forall` is a parallel loop that combines nothing: MLIR's own pass makes it a `scf.parallel`, which the next one makes an `omp` loop (melior has
+    // no function for this pass, so it is made with the C function of MLIR's)
+    // SAFETY: the function returns a new pass, which the pass manager takes
+    manager.add_pass(unsafe { pass::Pass::from_raw(mlir_sys::mlirCreateSCFSCFForallToParallelLoop()) });
+    #[cfg(dark_omp)]
+    manager.add_pass(pass::conversion::create_scf_to_open_mp());
     manager.add_pass(pass::conversion::create_scf_to_control_flow());
     manager.add_pass(pass::conversion::create_vector_to_llvm());
+    #[cfg(dark_omp)]
+    manager.add_pass(pass::conversion::create_open_mp_to_llvm());
     manager.add_pass(pass::conversion::create_to_llvm());
     manager.add_pass(pass::conversion::create_reconcile_unrealized_casts());
     manager.run(module).map_err(|e| format!("{e}"))

@@ -71,6 +71,21 @@ impl IrConverter for UbDialect {
 }
 
 impl IrDialect for UbDialect {
+    /// A poison value is any value of its type, so the VM gives it the zero of the type.
+    fn vm_exec(
+        &self,
+        frame: &mut crate::vm::VmFrame<'_>,
+        op: crate::parser::ir::ids::OpId,
+    ) -> Result<Option<crate::vm::Flow>, String> {
+        if frame.op_name() != "ub.poison" {
+            return Ok(None);
+        }
+        let ty = frame.result_type(op, 0)?;
+        let zero = crate::vm::num::zero_value(frame.ctx, ty, frame.module.target.pointer_width())?;
+        frame.set(op, 0, zero)?;
+        Ok(Some(crate::vm::Flow::Next))
+    }
+
     fn mlir_ops(&self) -> &'static [&'static str] {
         self.valid_ops()
     }

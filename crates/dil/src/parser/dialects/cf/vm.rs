@@ -12,6 +12,21 @@ pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, St
             let taken = frame.operand(op, 0)?.int()? != 0;
             frame.jump(op, if taken { 0 } else { 1 })?
         }
+        // the default successor is first, then one for each of `case_values`; a value is compared at the width of the flag
+        "cf.switch" => {
+            let ty = frame.operand_type(op, 0)?;
+            let bits = frame.int_bits(ty)?;
+            let mask = |n: i64| if bits >= 64 { n } else { n & ((1i64 << bits) - 1) };
+            let flag = mask(frame.operand(op, 0)?.int()?);
+            let cases = match frame.attr(op, "case_values") {
+                Some(crate::parser::ir::attr::AttrValue::List(values, _)) => values.clone(),
+                _ => Vec::new(),
+            };
+            let taken = cases
+                .iter()
+                .position(|c| frame.int_of(c).is_some_and(|n| mask(n) == flag));
+            frame.jump(op, taken.map_or(0, |i| i + 1))?
+        }
         "cf.assert" => {
             if frame.operand(op, 0)?.int()? != 0 {
                 return Ok(Some(Flow::Next));

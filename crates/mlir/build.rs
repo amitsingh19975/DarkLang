@@ -44,4 +44,19 @@ fn main() {
         }
     }
     build.compile("dark_orc_shim");
+
+    // The OpenMP runtime that the JIT's parallel loops call (`__kmpc_*`): the `libomp` that comes with this LLVM, found in its library directory and linked
+    // into the program, so the JIT finds the symbols in the process like those of libc. Without one the loops stay ordinary loops (`dark_omp` is not set).
+    println!("cargo:rustc-check-cfg=cfg(dark_omp)");
+    let libdir = llvm_config(&["--libdir"]);
+    let found = ["dylib", "so"]
+        .iter()
+        .any(|ext| std::path::Path::new(&libdir).join(format!("libomp.{ext}")).exists());
+    if found {
+        println!("cargo:rustc-link-search=native={libdir}");
+        println!("cargo:rustc-link-lib=dylib=omp");
+        println!("cargo:rustc-cfg=dark_omp");
+    } else {
+        println!("cargo:warning=no libomp in {libdir}: the JIT runs parallel loops as ordinary loops");
+    }
 }

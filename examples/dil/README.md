@@ -57,3 +57,10 @@ cargo run -p dark-lang-mlir --example native_check
 cargo run -p dark-lang-cli -- examples/dil/memory_check.dil --run overflow --check-memory
 cargo run -p dark-lang-cli -- examples/dil/memory_check.dil --run fine --check-memory
 ```
+
+`parallel.dil` has the parallel loops: `scf.forall` and `scf.parallel` (with and without a reduction, in one and two dimensions). In the VM the iterations run on several threads, in no defined order:
+
+```sh
+cargo run -p dark-lang-cli -- examples/dil/parallel.dil --run sum --arg 1000000 --no-jit
+cargo run -p dark-lang-cli -- examples/dil/parallel.dil --run corner --arg 50 --no-jit
+```

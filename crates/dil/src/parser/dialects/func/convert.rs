@@ -38,6 +38,8 @@ impl IrConverter for FuncDialect {
             "func.return" => ret(cx),
             "func.constant" => constant(cx),
             "func.call_indirect" => call_indirect(cx),
+            "func.closure" => closure(cx),
+            "func.call_closure" => call_closure(cx),
             _ => return ConvertResult::Skip,
         }
         ConvertResult::Success
@@ -126,6 +128,8 @@ fn function(cx: &mut OpConv) {
     let mut inputs: SmallVec<[TypeId; 1]> = SmallVec::new();
     let mut named: Vec<(String, TypeId)> = Vec::new();
     let mut unnamed = 0;
+    // the first name written, to point at when a declaration has names
+    let mut first_name = None;
     // the attribute dictionary of each parameter, `{}` for one without
     let mut arg_attrs: Vec<AttrValue> = Vec::new();
     let mut any_arg_attrs = false;
@@ -156,6 +160,7 @@ fn function(cx: &mut OpConv) {
                         .skip(1)
                         .map(|&t| cx.token_text(t))
                         .collect();
+                    first_name.get_or_insert(def);
                     named.push((pname, ty));
                 }
                 None => unnamed += 1,
@@ -220,8 +225,17 @@ fn function(cx: &mut OpConv) {
         }
         None => {
             if !named.is_empty() {
-                let at = cx.at();
-                cx.unsupported(at, "naming the parameters of a declaration");
+                // at the first name, not at the keyword that starts the declaration
+                match first_name {
+                    Some(def) => {
+                        let at = cx.loc_of(def);
+                        cx.unsupported(at, "naming the parameters of a declaration");
+                    }
+                    None => {
+                        let at = cx.at();
+                        cx.unsupported(at, "naming the parameters of a declaration");
+                    }
+                }
             }
         }
     }
@@ -748,6 +762,106 @@ fn call_indirect(cx: &mut OpConv) {
             at,
             UnexpectedOperandCount::diag(
                 "func.call_indirect",
+                &format!("{} (one per input type)", sig.inputs.len()),
+                args.len(),
+            ),
+        );
+    }
+    for (u, t) in args.into_iter().zip(&sig.inputs) {
+        cx.operand(u, Some(*t));
+    }
+    cx.results(&sig.outputs);
+}
+
+/// `%c = func.closure @body(%a, %b) : (index) -> i64`: the type after the colon is how the closure is called; the value is a struct (see `closure`).
+fn closure(cx: &mut OpConv) {
+    use dark_lang_diagnostics::errors::diganostic_error::OperandTypeMismatch;
+    if let Some(sym) = cx.find(NodeKind::SymboldRef) {
+        let callee = cx.attr(sym);
+        cx.set_attr("callee", callee);
+    }
+    if let Some(list) = cx.find(NodeKind::OperandList) {
+        let uses: Vec<NodeId> = cx
+            .children(list)
+            .into_iter()
+            .filter(|&n| cx.kind(n) == NodeKind::ValueUse)
+            .collect();
+        for u in uses {
+            cx.operand(u, None);
+        }
+    }
+    let Some(ty) = cx.colon_type() else { return };
+    let Some(Type::Func(sig)) = cx.type_of(ty) else {
+        let (at, found) = (cx.at(), cx.type_string(ty));
+        cx.error(
+            at,
+            OperandTypeMismatch::diag("the type", "func.closure", "a function type, (A) -> R", &found),
+        );
+        return;
+    };
+    let mut names = Vec::new();
+    for n in ["fn", "env"] {
+        names.push(cx.string_id(n));
+    }
+    let mut next = 0;
+    let result = super::closure::closure_type(
+        &mut |t| cx.intern_type(t),
+        &mut |_| {
+            next += 1;
+            names[next - 1]
+        },
+        &sig,
+    );
+    cx.results(&[result]);
+}
+
+/// `%r = func.call_closure %c(%i) : (index) -> i64`.
+fn call_closure(cx: &mut OpConv) {
+    use dark_lang_diagnostics::errors::diganostic_error::OperandTypeMismatch;
+    let Some(ty) = cx.colon_type() else { return };
+    let Some(Type::Func(sig)) = cx.type_of(ty) else {
+        let (at, found) = (cx.at(), cx.type_string(ty));
+        cx.error(
+            at,
+            OperandTypeMismatch::diag("the type", "func.call_closure", "a function type, (A) -> R", &found),
+        );
+        return;
+    };
+    let mut names = Vec::new();
+    for n in ["fn", "env"] {
+        names.push(cx.string_id(n));
+    }
+    let mut next = 0;
+    let closure_ty = super::closure::closure_type(
+        &mut |t| cx.intern_type(t),
+        &mut |_| {
+            next += 1;
+            names[next - 1]
+        },
+        &sig,
+    );
+    if let Some(callee) = cx
+        .children(cx.node())
+        .into_iter()
+        .find(|&n| cx.kind(n) == NodeKind::ValueUse)
+    {
+        cx.operand(callee, Some(closure_ty));
+    }
+    let args = cx
+        .find(NodeKind::OperandList)
+        .map(|l| {
+            cx.children(l)
+                .into_iter()
+                .filter(|&n| cx.kind(n) == NodeKind::ValueUse)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    if args.len() != sig.inputs.len() {
+        let at = cx.at();
+        cx.error(
+            at,
+            UnexpectedOperandCount::diag(
+                "func.call_closure",
                 &format!("{} (one per input type)", sig.inputs.len()),
                 args.len(),
             ),

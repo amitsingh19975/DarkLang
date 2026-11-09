@@ -23,6 +23,7 @@ use crate::parser::{
     },
 };
 
+pub(crate) mod closure;
 mod convert;
 mod cst_parser;
 mod dump;
@@ -55,8 +56,9 @@ impl IrDialect for FuncDialect {
         Ok(())
     }
 
+    // closures are lowered to what MLIR has (`closure.rs`)
     fn mlir_ops(&self) -> &'static [&'static str] {
-        self.valid_ops()
+        self.backend_ops()
     }
 
     fn mlir_convert(
@@ -99,17 +101,48 @@ impl IrDialect for FuncDialect {
             "func.return",
             "func.constant",
             "func.call_indirect",
+            "func.closure",
+            "func.call_closure",
         ]
     }
 
     fn op_flags(&self, name: &str) -> OpFlags {
         match name {
             "func.func" => OpFlags::SYMBOL | OpFlags::ISOLATED_FROM_ABOVE,
-            "func.call" | "func.call_indirect" => OpFlags::CALL,
+            "func.call" | "func.call_indirect" | "func.call_closure" => OpFlags::CALL,
             "func.constant" => OpFlags::PURE,
+            // the captures are read when it is made, and the room for them is the frame's
+            "func.closure" => OpFlags::empty(),
             "func.return" => OpFlags::TERMINATOR | OpFlags::RETURN | OpFlags::NORETURN,
             _ => OpFlags::empty(),
         }
+    }
+
+    fn lowers_to(&self) -> &'static [&'static str] {
+        &["ptr"]
+    }
+
+    /// Only the closures are lowered; the other ops are the backend's.
+    fn backend_ops(&self) -> &'static [&'static str] {
+        &[
+            "func.func",
+            "func.call",
+            "func.return",
+            "func.constant",
+            "func.call_indirect",
+        ]
+    }
+
+    fn lowering_patterns(
+        &self,
+        to: &str,
+        patterns: &mut crate::parser::rewrite::PatternSet,
+    ) -> bool {
+        if to != "ptr" {
+            return false;
+        }
+        closure::patterns(patterns);
+        true
     }
 
     fn as_cst_parser(&self) -> Option<&dyn IrCstParser> {

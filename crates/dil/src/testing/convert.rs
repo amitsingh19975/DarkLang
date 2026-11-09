@@ -1027,6 +1027,21 @@ mod arith {
     }
 
     #[test]
+    fn a_closure_prints_and_reads_back() {
+        let source = "func.func @add(%e: ptr, %x: i64) -> i64 {\n func.return %x : i64\n}\n\
+            func.func @f(%x: i64) -> i64 {\n %k = arith.constant 5 : i64\n %c = func.closure @add(%k, %k) : (i64) -> i64\n %r = func.call_closure %c(%x) : (i64) -> i64\n func.return %r : i64\n}";
+        let t = round_trip(source);
+        assert!(
+            t.contains("func.closure @add(%k, %k) : (i64) -> (i64)")
+                && t.contains("func.call_closure %c(%x) : (i64) -> (i64)"),
+            "{t}"
+        );
+        // a call with the wrong number of arguments is refused
+        let c = run("func.func @f(%c: struct<fn: (ptr, i64) -> i64, env: ptr>) {\n %r = func.call_closure %c() : (i64) -> i64\n func.return\n}");
+        assert!(c.has_error, "{}", c.diagnostics);
+    }
+
+    #[test]
     fn scaleb_takes_a_float_and_an_integer() {
         let t = rt_math("%r = arith.scaleb %x, %n : f32, i32");
         assert!(t.contains("%r = arith.scaleb %x, %n : f32, i32"), "{t}");

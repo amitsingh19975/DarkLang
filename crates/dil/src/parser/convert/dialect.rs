@@ -1037,6 +1037,31 @@ impl<'a> OpConv<'_, 'a> {
             op.name_span = module.op(self.id).name_span;
             let id = module.add_op(op);
             module.append_op(block, id);
+            // the end of a forall holds the slices its iterations write: none here, but MLIR wants the (empty) region
+            if terminator == "scf.forall.in_parallel" {
+                use crate::parser::ir::op::{Region, RegionKind};
+                let inner = module.add_region(Region {
+                    blocks: Default::default(),
+                    // (no terminator: the ops it holds write slices)
+                    kind: RegionKind::Graph,
+                    parent: id,
+                    params: Vec::new(),
+                    ret_span: TokenSpanIndex::INVALID,
+                });
+                let label = module.intern_ident("bb0");
+                let empty = module.add_block(Block {
+                    label,
+                    label_span: TokenSpanIndex::INVALID,
+                    args: Default::default(),
+                    head: OpId::INVALID,
+                    tail: OpId::INVALID,
+                    preds: vec![],
+                    attrs: AttrId::INVALID,
+                    parent: inner,
+                });
+                module.region_mut(inner).blocks.push(empty);
+                module.op_mut(id).regions.push(inner);
+            }
         }
     }
 

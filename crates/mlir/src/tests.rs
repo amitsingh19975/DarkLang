@@ -3718,3 +3718,157 @@ fn structs_and_vectors_are_written_in_a_message_the_same_in_the_vm_and_natively(
         assert_eq!(&native, expected, "{f}");
     }
 }
+
+#[test]
+fn a_closure_runs_natively_like_in_the_vm() {
+    use crate::tier::{Policy, Tiering};
+    use dark_lang_common::runtime::Runtime;
+    use dark_lang_dil::vm::{Value, Vm};
+    let source = "func.func @inc(%e: ptr, %x: i64) -> i64 {\n %a = ptr.field %e, c0 : struct<c0: i64, c1: i64>\n %av = ptr.load %a : i64\n %b = ptr.field %e, c1 : struct<c0: i64, c1: i64>\n %bv = ptr.load %b : i64\n %s = arith.addi %x, %av : i64\n %r = arith.addi %s, %bv : i64\n func.return %r : i64\n}\n\
+        func.func @f(%a: i64) -> i64 {\n %k = arith.constant 5 : i64\n %m = arith.constant 100 : i64\n %c = func.closure @inc(%k, %m) : (i64) -> i64\n %r = func.call_closure %c(%a) : (i64) -> i64\n func.return %r : i64\n}";
+    let runtime = Arc::new(Runtime::new());
+    let vm = Vm::with_runtime(runtime.clone());
+    vm.add_source(source).unwrap();
+    assert_eq!(vm.call("f", &[Value::Int(10)]), Ok(Value::Int(115)));
+    let tiering = Arc::new(
+        Tiering::start(
+            runtime,
+            source,
+            Policy {
+                threshold: 1,
+                level: 0,
+                check: false,
+            },
+        )
+        .unwrap(),
+    );
+    for (_, id) in tiering.functions().to_vec() {
+        tiering.request(id);
+    }
+    tiering.wait_idle(std::time::Duration::from_secs(60));
+    let hook = tiering.clone();
+    vm.set_call_hook(move |id| hook.called(id));
+    assert!(
+        crate::tier::is_native(vm.runtime(), vm.function_id("f").unwrap()),
+        "f runs natively"
+    );
+    assert_eq!(vm.call("f", &[Value::Int(10)]), Ok(Value::Int(115)));
+}
+
+#[test]
+fn a_parallel_loop_runs_natively_as_an_ordinary_loop() {
+    use crate::tier::{Policy, Tiering};
+    use dark_lang_common::runtime::Runtime;
+    use dark_lang_dil::vm::{Value, Vm};
+    let source = "func.func @sum(%n: index) -> i64 {\n %zero = arith.constant 0 : index\n %one = arith.constant 1 : index\n %start = arith.constant 0 : i64\n \
+        %total = scf.parallel (%i) = (%zero) to (%n) step (%one) init (%start) -> i64 {\n %v = arith.index_cast %i : index to i64\n scf.reduce(%v : i64) {\n ^bb0(%a: i64, %b: i64):\n %s = arith.addi %a, %b : i64\n scf.reduce.return %s : i64\n }\n }\n func.return %total : i64\n}\n\
+        func.func @fill(%n: index) -> i64 {\n %eight = arith.constant 8 : index\n %bytes = arith.muli %n, %eight : index\n %out = ptr.alloca %bytes\n %zero = arith.constant 0 : index\n %one = arith.constant 1 : index\n \
+        scf.forall (%i) = (%zero) to (%n) step (%one) {\n %at = ptr.offset %out, %i : i64\n %v = arith.index_cast %i : index to i64\n ptr.store %v, %at : i64\n }\n %last = arith.subi %n, %one : index\n %p = ptr.offset %out, %last : i64\n %r = ptr.load %p : i64\n func.return %r : i64\n}";
+    let runtime = Arc::new(Runtime::new());
+    let vm = Vm::with_runtime(runtime.clone());
+    vm.add_source(source).unwrap();
+    let tiering = Arc::new(
+        Tiering::start(
+            runtime,
+            source,
+            Policy {
+                threshold: 1,
+                level: 0,
+                check: false,
+            },
+        )
+        .unwrap(),
+    );
+    for (_, id) in tiering.functions().to_vec() {
+        tiering.request(id);
+    }
+    tiering.wait_idle(std::time::Duration::from_secs(60));
+    let hook = tiering.clone();
+    vm.set_call_hook(move |id| hook.called(id));
+    for f in ["sum", "fill"] {
+        assert!(
+            crate::tier::is_native(vm.runtime(), vm.function_id(f).unwrap()),
+            "{f} runs natively"
+        );
+    }
+    assert_eq!(vm.call("sum", &[Value::Int(1000)]), Ok(Value::Int(499500)));
+    assert_eq!(vm.call("fill", &[Value::Int(100)]), Ok(Value::Int(99)));
+}
+
+#[test]
+fn a_parallel_loop_in_native_code_runs_on_several_threads() {
+    use crate::tier::{Policy, Tiering};
+    use dark_lang_common::runtime::Runtime;
+    use dark_lang_dil::vm::{Value, Vm};
+    let source = "func.func private @here() -> i64\n\
+        func.func private @there() -> i64\n\
+        func.func @each(%n: index) {\n %zero = arith.constant 0 : index\n %one = arith.constant 1 : index\n scf.forall (%i) = (%zero) to (%n) step (%one) {\n %v = func.call @there() : () -> i64\n }\n func.return\n}\n\
+        func.func @spread(%n: index) -> i64 {\n %zero = arith.constant 0 : index\n %one = arith.constant 1 : index\n %start = arith.constant 0 : i64\n \
+        %total = scf.parallel (%i) = (%zero) to (%n) step (%one) init (%start) -> i64 {\n %v = func.call @here() : () -> i64\n scf.reduce(%v : i64) {\n ^bb0(%a: i64, %b: i64):\n %s = arith.addi %a, %b : i64\n scf.reduce.return %s : i64\n }\n }\n func.return %total : i64\n}\n\
+        func.func @sum(%n: index, %init: i64) -> i64 {\n %zero = arith.constant 0 : index\n %one = arith.constant 1 : index\n \
+        %total = scf.parallel (%i) = (%zero) to (%n) step (%one) init (%init) -> i64 {\n %v = arith.index_cast %i : index to i64\n scf.reduce(%v : i64) {\n ^bb0(%a: i64, %b: i64):\n %s = arith.addi %a, %b : i64\n scf.reduce.return %s : i64\n }\n }\n func.return %total : i64\n}\n\
+        func.func @grid(%n: index) -> i64 {\n %eight = arith.constant 8 : index\n %cells = arith.muli %n, %n : index\n %bytes = arith.muli %cells, %eight : index\n %grid = ptr.alloca %bytes\n %zero = arith.constant 0 : index\n %one = arith.constant 1 : index\n %hundred = arith.constant 100 : i64\n \
+        scf.parallel (%i, %j) = (%zero, %zero) to (%n, %n) step (%one, %one) {\n %row = arith.muli %i, %n : index\n %cell = arith.addi %row, %j : index\n %at = ptr.offset %grid, %cell : i64\n %a = arith.index_cast %i : index to i64\n %b = arith.index_cast %j : index to i64\n %t = arith.muli %a, %hundred : i64\n %v = arith.addi %t, %b : i64\n ptr.store %v, %at : i64\n scf.reduce()\n }\n \
+        %last = arith.subi %n, %one : index\n %rowl = arith.muli %last, %n : index\n %celll = arith.addi %rowl, %last : index\n %p = ptr.offset %grid, %celll : i64\n %r = ptr.load %p : i64\n func.return %r : i64\n}";
+    let runtime = Arc::new(Runtime::new());
+    let vm = Vm::with_runtime(runtime.clone());
+    let threads = Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
+    let seen = threads.clone();
+    vm.add_host_function("here", move |_| {
+        seen.lock().unwrap().insert(std::thread::current().id());
+        std::thread::sleep(std::time::Duration::from_micros(300));
+        Ok(Value::Int(1))
+    })
+    .unwrap();
+    let forall_threads = Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
+    let forall_seen = forall_threads.clone();
+    vm.add_host_function("there", move |_| {
+        forall_seen.lock().unwrap().insert(std::thread::current().id());
+        std::thread::sleep(std::time::Duration::from_micros(300));
+        Ok(Value::Int(1))
+    })
+    .unwrap();
+    vm.add_source(source).unwrap();
+    let tiering = Arc::new(
+        Tiering::start(
+            runtime,
+            source,
+            Policy {
+                threshold: 1,
+                level: 0,
+                check: false,
+            },
+        )
+        .unwrap(),
+    );
+    for (_, id) in tiering.functions().to_vec() {
+        tiering.request(id);
+    }
+    tiering.wait_idle(std::time::Duration::from_secs(60));
+    let hook = tiering.clone();
+    vm.set_call_hook(move |id| hook.called(id));
+    for f in ["spread", "sum", "grid", "each"] {
+        assert!(
+            crate::tier::is_native(vm.runtime(), vm.function_id(f).unwrap()),
+            "{f} runs natively"
+        );
+    }
+    // every iteration counted once, whatever thread had it
+    assert_eq!(vm.call("spread", &[Value::Int(400)]), Ok(Value::Int(400)));
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let used = threads.lock().unwrap().len();
+    assert!(used > 1 || cores == 1, "{used} thread(s) on {cores} cores");
+    // a forall is made a parallel loop by MLIR's own pass, so it spreads too
+    vm.call("each", &[Value::Int(400)]).unwrap();
+    let used = forall_threads.lock().unwrap().len();
+    assert!(used > 1 || cores == 1, "forall: {used} thread(s) on {cores} cores");
+    // sizes that do not divide among the threads, and none at all
+    for n in [0i64, 1, 3, 7, 1000, 100_003] {
+        assert_eq!(
+            vm.call("sum", &[Value::Int(n), Value::Int(5)]),
+            Ok(Value::Int(n * (n - 1) / 2 + 5)),
+            "sum {n}"
+        );
+    }
+    assert_eq!(vm.call("grid", &[Value::Int(37)]), Ok(Value::Int(3636)));
+}

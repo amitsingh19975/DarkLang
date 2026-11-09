@@ -41,13 +41,33 @@ mod convert;
 mod cst_parser;
 mod dump;
 mod lower;
+mod mlir;
+mod vm;
 
 #[derive(Debug, Default)]
 pub struct ScfDialect;
 
 impl IrDialect for ScfDialect {
+    fn vm_exec(
+        &self,
+        frame: &mut crate::vm::VmFrame<'_>,
+        op: crate::parser::ir::ids::OpId,
+    ) -> Result<Option<crate::vm::Flow>, String> {
+        vm::exec(frame, op)
+    }
+
     fn mlir_ops(&self) -> &'static [&'static str] {
         self.valid_ops()
+    }
+
+    fn mlir_op_attrs(
+        &self,
+        _ctx: &crate::parser::ir::context::Context,
+        module: &crate::parser::ir::module::Module,
+        op: crate::parser::ir::ids::OpId,
+        attrs: &mut crate::parser::ir::mlir::MlirAttrs,
+    ) -> Result<(), String> {
+        mlir::attrs(module, op, attrs)
     }
 
     fn name(&self) -> &'static str {

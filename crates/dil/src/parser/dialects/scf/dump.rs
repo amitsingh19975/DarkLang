@@ -13,6 +13,8 @@ use crate::parser::ir::{
 };
 
 const YIELD: Option<&str> = Some("scf.yield");
+/// The end of the body of a forall that gives nothing: not written.
+const IN_PARALLEL: Option<&str> = Some("scf.forall.in_parallel");
 
 pub(super) fn dump(
     w: &mut Writer<'_>,
@@ -322,7 +324,7 @@ fn forall(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) -> Option
             module,
             op.regions[0],
             false,
-            if shared == 0 { YIELD } else { None },
+            if shared == 0 { IN_PARALLEL } else { None },
         )?;
         w.write_extra_attrs(ctx, module, op.attrs, &[], " attributes ")
     })())

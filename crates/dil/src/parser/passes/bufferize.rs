@@ -983,7 +983,9 @@ fn rewrite_ops(set: &mut PatternSet, plan: &Arc<Plan>) {
                         rw.create_before(term, OpSpec::new("memref.copy").operands(&[src, view]));
                     }
                 }
-                rw.create_before(term, OpSpec::new("scf.yield"));
+                // what the forall gives is written in place now: it ends as one that gives nothing does
+                let end = rw.create_before(term, OpSpec::new("scf.forall.in_parallel"));
+                rw.create_graph_region(end);
                 rw.erase(term);
             }
             rw.replace(op, &buffers)
@@ -1189,7 +1191,8 @@ fn element_loop(
     let (_, block) = rw.create_region(each, &vec![index; bounds.len()]);
     let ivs: Vec<ValueId> = rw.block_args(block).to_vec();
     body(rw, block, &ivs)?;
-    rw.create_at_end(block, OpSpec::new("scf.yield"));
+    let end = rw.create_at_end(block, OpSpec::new("scf.forall.in_parallel"));
+    rw.create_graph_region(end);
     Some(())
 }
 

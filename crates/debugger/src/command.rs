@@ -214,6 +214,9 @@ fn run(inner: &mut Inner, name: &str, fmt: Option<&str>, rest: &str) -> Result<(
                 let (mut block, mut pc) = (0usize, 0usize);
                 let mut blocks = 0usize;
                 for line in frame.unit.listing(frame.func) {
+                    if line.body {
+                        continue;
+                    }
                     if line.op.is_none() {
                         blocks += 1;
                         block = blocks - 1;

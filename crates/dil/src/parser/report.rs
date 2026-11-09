@@ -49,7 +49,12 @@ pub enum Action {
     /// `memref.dealloc`.
     Free,
     /// A call whose parameter `param` (from 0) is `{own}`.
-    GiveToParam { callee: Option<OpId>, param: usize },
+    GiveToParam {
+        callee: Option<OpId>,
+        param: usize,
+        /// The parameter does not say `{borrow}`, and what is given is the frame's (a closure): that is the fault, not an `{own}` parameter
+        keeps: bool,
+    },
     /// Returned as an `{own}` result (or returned at all).
     Return,
     /// Stored into memory by the op of that name.
@@ -518,7 +523,7 @@ impl TemplateMapper {
 fn action_args(cx: &MapCx<'_>, action: &Action, args: &mut Vec<(&'static str, String)>) {
     let (name, callee, param) = match action {
         Action::Free => ("free", None, None),
-        Action::GiveToParam { callee, param } => {
+        Action::GiveToParam { callee, param, .. } => {
             ("give", Some(cx.symbol_name(*callee)), Some(param + 1))
         }
         Action::Return => ("return", None, None),
@@ -722,7 +727,7 @@ pub struct Rendered {
 fn action_how(cx: &MapCx<'_>, action: &Action) -> (String, String) {
     match action {
         Action::Free => ("memref.dealloc freed it".into(), "use it before the memref.dealloc".into()),
-        Action::GiveToParam { callee, param } => {
+        Action::GiveToParam { callee, param, .. } => {
             let f = cx.symbol_name(*callee);
             let n = param + 1;
             (
@@ -774,7 +779,16 @@ fn action_how(cx: &MapCx<'_>, action: &Action) -> (String, String) {
 fn action_verb(cx: &MapCx<'_>, action: &Action) -> String {
     match action {
         Action::Free => "be freed by memref.dealloc".into(),
-        Action::GiveToParam { callee, param } => {
+        Action::GiveToParam {
+            callee,
+            param,
+            keeps: true,
+        } => format!(
+            "be given to parameter {} of {}, which does not say {{borrow}}",
+            param + 1,
+            cx.symbol_name(*callee)
+        ),
+        Action::GiveToParam { callee, param, .. } => {
             format!(
                 "be given to parameter {} of {}, which is {{own}}",
                 param + 1,

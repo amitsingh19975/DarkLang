@@ -438,17 +438,30 @@ impl DebugUnit {
                 block,
                 op: None,
                 text: header,
+                body: false,
                 source: None,
             });
             for op in module.block_ops(block) {
                 let mut text = String::new();
                 let _ = Writer::new(&mut text).write_op(ctx, module, op);
+                // an op with a body (a loop) is several lines: the first is the op, the rest are its body, indented as it is written
+                let mut rows = text.lines();
                 lines.push(Line {
                     block,
                     op: Some(op),
-                    text: format!("  {text}"),
+                    text: format!("  {}", rows.next().unwrap_or("")),
+                    body: false,
                     source: self.source_line(op),
                 });
+                for row in rows {
+                    lines.push(Line {
+                        block,
+                        op: None,
+                        text: format!("  {row}"),
+                        body: true,
+                        source: None,
+                    });
+                }
             }
         }
         // an op a pass made sits where the op before it was
@@ -471,6 +484,8 @@ pub struct Line {
     pub block: BlockId,
     pub op: Option<OpId>,
     pub text: String,
+    /// The line is part of the body of the op above it (a loop's), not a block or an op of its own.
+    pub body: bool,
     /// The line of the source this op comes from (0 based): its own, else that of the nearest op before it that has one (an op made by a pass).
     pub source: Option<usize>,
 }

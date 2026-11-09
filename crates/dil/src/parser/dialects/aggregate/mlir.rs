@@ -214,7 +214,19 @@ pub(super) fn convert_type(
         return None;
     }
     let order = physical_order(module, ctx, &fields, repr);
-    let converted: Vec<TypeId> = order.iter().map(|&i| convert(fields[i].ty)).collect();
+    // a function value is the address of the function (`func.constant`), which is what a field holds
+    let ptr = ctx.intern_type(Type::Ptr);
+    let converted: Vec<TypeId> = order
+        .iter()
+        .map(|&i| {
+            let ty = fields[i].ty;
+            if matches!(ctx.get_type(ty.base()), Some(Type::Func(_))) {
+                convert(ptr)
+            } else {
+                convert(ty)
+            }
+        })
+        .collect();
     Some(
         ctx.extension::<LlvmTypes>()
             .struct_of(ctx, module, &converted),

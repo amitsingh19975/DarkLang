@@ -285,6 +285,15 @@ impl<'e, 'd> Rewriter<'e, 'd> {
         made
     }
 
+    /// A new region for `op` with one empty block, of the kind that has no terminators (the body of `scf.forall.in_parallel`).
+    pub fn create_graph_region(&mut self, op: OpId) -> (RegionId, BlockId) {
+        let made =
+            self.editor
+                .create_region(op, crate::parser::ir::op::RegionKind::Graph, &[]);
+        self.touched.push(op);
+        made
+    }
+
     /// Moves region `index` of `from` into `to`, an op made without one; `from` can then be replaced.
     pub fn adopt_region(&mut self, to: OpId, from: OpId, index: usize) -> Option<RegionId> {
         let region = self.editor.adopt_region(to, from, index)?;

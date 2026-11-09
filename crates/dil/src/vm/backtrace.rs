@@ -391,6 +391,11 @@ pub(super) fn record(message: &str, backtrace: Backtrace) {
     });
 }
 
+/// Puts back a failure that was taken from another thread (see `take`): a parallel loop hands the failure of one of its threads to the thread that ran it.
+pub(super) fn restore(error: VmError) {
+    FAILURE.with(|slot| *slot.borrow_mut() = Some(error));
+}
+
 /// The failure being recorded is in native code that continued the frame of the run that will record it next.
 pub(super) fn continued_in_native() {
     FAILURE.with(|slot| {

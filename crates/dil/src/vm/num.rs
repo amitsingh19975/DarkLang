@@ -228,3 +228,42 @@ mod tests {
         assert_eq!(round(FloatKind::F32, 0.1), 0.1f32 as f64);
     }
 }
+
+/// The zero of a type, for a value that has none to give (`ub.poison`): an integer, a float, a pointer, or a struct or a vector of those.
+pub fn zero_value(ctx: &Context, ty: TypeId, index_bits: u32) -> Result<Value, String> {
+    use crate::parser::ir::types::{AggKind, Type, VecDim};
+    use std::sync::Arc;
+    let base = ty.base();
+    match ctx.get_type(base).cloned() {
+        Some(Type::Integer(bits)) if bits > 64 => Ok(Value::Wide(Arc::new(Integer::new()))),
+        Some(Type::Integer(_) | Type::Index | Type::Ptr) => {
+            let _ = index_bits;
+            Ok(Value::Int(0))
+        }
+        Some(Type::Float(kind)) => {
+            if is_big(kind) {
+                float_value(kind, Float::with_val(precision(kind)?, 0))
+            } else {
+                Ok(Value::Float(0.0))
+            }
+        }
+        Some(Type::Aggregate {
+            kind: AggKind::Struct,
+            fields,
+            ..
+        }) => Ok(Value::Struct(Arc::new(
+            fields
+                .iter()
+                .map(|f| zero_value(ctx, f.ty, index_bits))
+                .collect::<Result<Vec<_>, _>>()?,
+        ))),
+        Some(Type::Vector { elem, dims }) => match dims[..] {
+            [VecDim::Fixed(n)] => {
+                let lane = zero_value(ctx, elem, index_bits)?;
+                Ok(Value::Vector(Arc::new(vec![lane; n as usize])))
+            }
+            _ => Err("a poison vector of this shape".into()),
+        },
+        _ => Err("a poison value of this type".into()),
+    }
+}

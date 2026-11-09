@@ -712,7 +712,7 @@ fn draw(engine: &Engine, ui: &mut Ui) -> io::Result<()> {
                 .filter_map(|l| l.source)
                 .collect();
             let source_lines = |frame_unit: &dark_lang_dil::vm::debug::DebugUnit| -> Vec<dark_lang_dil::vm::debug::Line> {
-                frame_unit.source_text().lines().enumerate().map(|(i, t)| dark_lang_dil::vm::debug::Line { block: dark_lang_dil::parser::ir::ids::BlockId::INVALID, op: None, text: t.to_owned(), source: Some(i) }).collect()
+                frame_unit.source_text().lines().enumerate().map(|(i, t)| dark_lang_dil::vm::debug::Line { block: dark_lang_dil::parser::ir::ids::BlockId::INVALID, op: None, text: t.to_owned(), body: false, source: Some(i) }).collect()
             };
             let listing = match view {
                 View::Native(i) => {
@@ -738,6 +738,7 @@ fn draw(engine: &Engine, ui: &mut Ui) -> io::Result<()> {
                             block: dark_lang_dil::parser::ir::ids::BlockId::INVALID,
                             op: None,
                             text: t.to_owned(),
+                            body: false,
                             source: code.lines.get(n).copied().flatten(),
                         })
                         .collect()
