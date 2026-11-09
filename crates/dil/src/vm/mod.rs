@@ -797,6 +797,12 @@ impl Vm {
         self.inner.heap.set_accounting(level);
     }
 
+    /// Whether the place of each allocation (and free, when checking) is recorded, for the reports that name it. On by default; off, a block is made
+    /// and freed without capturing the stack, which is most of what they cost.
+    pub fn set_sites(&self, on: bool) {
+        self.inner.heap.set_sites(on);
+    }
+
     /// Takes the live block at `address` (a pointer a program returned) out of the VM's accounts: it is the host's, freed when the handle is dropped.
     pub fn adopt(&self, address: usize) -> Result<heap::OwnedBlock, String> {
         self.inner.heap.adopt(address)
@@ -2190,6 +2196,20 @@ mod tests {
         assert_eq!(vm.inner.heap.accounting(), heap::Accounting::Full);
         vm.set_accounting(heap::Accounting::Counters);
         assert_eq!(vm.inner.heap.accounting(), heap::Accounting::Full, "checking needs it");
+    }
+
+    #[test]
+    fn a_recursion_is_one_frame_in_a_stack_trace_until_something_changes() {
+        let vm = Vm::new();
+        vm.add_source(
+            "func.func @down(%n: i64) -> i64 {\n %z = arith.constant 0 : i64\n %c = arith.cmpi eq, %n, %z : i64\n cf.cond_br %c, ^base, ^rec\n^base:\n %d = arith.divsi %n, %z : i64\n func.return %d : i64\n^rec:\n %one = arith.constant 1 : i64\n %m = arith.subi %n, %one : i64\n %r = func.call @down(%m) : (i64) -> i64\n func.return %r : i64\n}",
+        )
+        .unwrap();
+        let error = vm.call_traced("down", &[Value::Int(50)]).unwrap_err();
+        assert_eq!(error.backtrace.frames.len(), 51, "the stack is all there");
+        let text = error.render();
+        assert!(text.contains("49 more times"), "{text}");
+        assert!(text.matches("@down").count() <= 3, "{text}");
     }
 
     #[test]

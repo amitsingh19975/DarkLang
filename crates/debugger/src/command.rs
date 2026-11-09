@@ -211,13 +211,27 @@ fn run(inner: &mut Inner, name: &str, fmt: Option<&str>, rest: &str) -> Result<(
         }
         "backtrace" => {
             let stop = need_stop(inner)?;
+            // a recursion is one line until something changes (the frame numbers still count every frame, and the selected one is always shown)
+            let mut hidden = 0;
             for (i, f) in stop.frames.iter().enumerate() {
+                let same = i > 0 && i != inner.frame && stop.frames[i - 1].function == f.function && stop.frames[i - 1].op == f.op && stop.frames[i - 1].func == f.func;
+                if same {
+                    hidden += 1;
+                    continue;
+                }
+                if hidden > 0 {
+                    inner.say(format!("      ... {hidden} more frame{} like it", if hidden == 1 { "" } else { "s" }));
+                    hidden = 0;
+                }
                 // the front end's source when the op has a place there (its file, line and the line), else the IR op
                 let op = match f.unit.located(f.func, f.op) {
                     Some(p) if p.file != f.unit.name() => format!("{}:{}:{}  {}", p.file, p.line + 1, p.col + 1, p.text.trim()),
                     _ => op_text(f.unit.clone(), f.op),
                 };
                 inner.say(format!("{}#{i}  @{}  {op}", if i == inner.frame { "*" } else { " " }, f.function));
+            }
+            if hidden > 0 {
+                inner.say(format!("      ... {hidden} more frame{} like it", if hidden == 1 { "" } else { "s" }));
             }
         }
         "frame" | "up" | "down" => {

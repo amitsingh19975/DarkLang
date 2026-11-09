@@ -52,7 +52,7 @@ struct Block {
     site: Site,
     thread: Option<Arc<str>>,
     /// With memory checking on: one bit for each byte, set once the byte has been written (`None`: not tracked, every byte counts as written).
-    init: Option<Vec<u64>>,
+    init: Option<smallvec::SmallVec<[u64; 2]>>,
 }
 
 /// A block that was freed lately: what a use after free is told.
@@ -174,6 +174,15 @@ fn stack_bounds() -> Option<(usize, usize)> {
 /// thread's own stack, so reading it needs no care.
 #[inline(never)]
 pub fn native_stack() -> Vec<usize> {
+    native_stack_of(MAX_FRAMES)
+}
+
+/// The frames a stack is kept to: enough to reach the JIT function an allocation was made in and the VM's frames under it.
+const MAX_FRAMES: usize = 24;
+
+/// [`native_stack`], to at most `limit` frames (at most [`MAX_FRAMES`]).
+#[inline(never)]
+pub fn native_stack_of(limit: usize) -> Vec<usize> {
     let mut frame: usize;
     // SAFETY: only reads the frame pointer register
     #[cfg(target_arch = "aarch64")]
@@ -189,8 +198,10 @@ pub fn native_stack() -> Vec<usize> {
         frame = 0;
     }
     let Some((low, high)) = stack_bounds() else { return Vec::new() };
-    let mut out = Vec::new();
-    for _ in 0..48 {
+    // (collected on the stack, then one allocation of the exact size: the capture is on the path of every allocation)
+    let mut found = [0usize; MAX_FRAMES];
+    let mut count = 0;
+    for _ in 0..limit.min(MAX_FRAMES) {
         // a frame is two words inside the stack, aligned
         if frame % 8 != 0 || frame < low || frame + 16 > high {
             break;
@@ -200,14 +211,15 @@ pub fn native_stack() -> Vec<usize> {
         if ret == 0 {
             break;
         }
-        out.push(ret);
+        found[count] = ret;
+        count += 1;
         // the chain goes up the stack
         if next <= frame {
             break;
         }
         frame = next;
     }
-    out
+    found[..count].to_vec()
 }
 
 /// Whether any heap is checking accesses (the check in `memory::load` and `store` costs nothing while none is).
@@ -418,10 +430,11 @@ impl Tracker {
         const NEAR: usize = 16;
         let len = len.max(1);
         let verb = if write { "write" } else { "read" };
-        let mut state = self.state.lock();
+        let mut guard = self.state.lock();
+        let state = &mut *guard;
         let describe = |site: &Site| describe_site(site);
-        // inside a live block (or past its end)
-        if let Some((&start, block)) = state.live.range(..=address).next_back() {
+        // inside a live block (or past its end): the block is looked at where it is, and what is only for a message is made only for one
+        if let Some((&start, block)) = state.live.range_mut(..=address).next_back() {
             let end = start + block.size;
             if address < end.max(start + 1) {
                 if address + len > end {
@@ -435,13 +448,11 @@ impl Tracker {
                     ));
                 }
                 let offset = address - start;
-                let (size, site) = (block.size, block.site.clone());
-                let block = state.live.get_mut(&start).expect("just seen");
                 if let Some(bits) = &mut block.init {
                     if write {
                         set_bits(bits, offset, len);
                     } else if let Some(first) = uninitialized.then(|| first_unset(bits, offset, len)).flatten() {
-                        return Err(format!("read of uninitialized memory: byte {first} of the {size}-byte block at {start:#x} (allocated in {}) was never written", describe(&site)));
+                        return Err(format!("read of uninitialized memory: byte {first} of the {}-byte block at {start:#x} (allocated in {}) was never written", block.size, describe(&block.site)));
                     }
                 }
                 return Ok(());
@@ -495,12 +506,17 @@ impl Tracker {
     }
 
     fn site(&self) -> Site {
+        self.site_of(MAX_FRAMES)
+    }
+
+    /// The place of an allocation or a free: the VM's stack when the interpreter set one, else the machine frames (at most `frames` of them).
+    fn site_of(&self, frames: usize) -> Site {
         if !self.tracking_sites() {
             return Site::Unknown;
         }
         match SITE.with(|s| s.borrow_mut().take()) {
             Some(backtrace) => Site::Vm(backtrace),
-            None => Site::Native(native_stack()),
+            None => Site::Native(native_stack_of(frames)),
         }
     }
 
@@ -529,7 +545,8 @@ impl Tracker {
     fn track_init(&self, address: usize, size: usize, zeroed: bool) {
         let site = self.site();
         self.count_alloc(size);
-        let init = self.checking().then(|| vec![if zeroed { u64::MAX } else { 0 }; size.div_ceil(64)]);
+        // (a block of up to 128 bytes keeps its bits in the entry itself)
+        let init = self.checking().then(|| smallvec::smallvec![if zeroed { u64::MAX } else { 0 }; size.div_ceil(64)]);
         let mut state = self.state.lock();
         // a freed block that this address was is a block of the past once it is allocated again
         if !state.freed.is_empty() {
@@ -553,7 +570,7 @@ impl Tracker {
             Some(block) => {
                 let size = block.size;
                 // where it was freed, for the message of a use after free (only when checking: the capture costs)
-                let freed_at = if self.checking() { self.site() } else { Site::Unknown };
+                let freed_at = if self.checking() { self.site_of(8) } else { Site::Unknown };
                 state.remember_freed(address, block, freed_at);
                 drop(state);
                 self.count_free(size);

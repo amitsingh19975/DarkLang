@@ -134,7 +134,16 @@ impl Backtrace {
     /// The stack as the diagnostics crate's stack trace (what [`VmError::render`] draws), `message` first.
     pub fn to_stack_trace(&self, message: &str) -> StackTrace {
         let mut trace = StackTrace::new(message);
-        for f in &self.frames {
+        let mut i = 0;
+        while i < self.frames.len() {
+            let f = &self.frames[i];
+            i += 1;
+            // a recursion is one frame until something changes: the same function at the same op, again and again
+            let mut again = 0;
+            while !f.native && self.frames.get(i).is_some_and(|g| !g.native && g.function == f.function && g.op == f.op && g.func == f.func) {
+                again += 1;
+                i += 1;
+            }
             if f.native {
                 trace = trace.frame(Frame::new(f.function.as_str()).note("the VM was left for native code here (its own frames are not known)"));
                 continue;
@@ -148,6 +157,9 @@ impl Backtrace {
             }
             for (name, ty, value) in &f.vars() {
                 frame = frame.var(FrameVar::typed(name.as_str(), ty.as_str(), value.as_str()));
+            }
+            if again > 0 {
+                frame = frame.note(format!("the same call again {again} more time{}", if again == 1 { "" } else { "s" }).as_str());
             }
             trace = trace.frame(frame);
         }
