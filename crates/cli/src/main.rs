@@ -225,10 +225,10 @@ struct Args {
     #[arg(long, default_value_t = false, requires = "run")]
     check_memory: bool,
 
-    /// With `--run`: how much the heap keeps account of. `ops` (the default for a debug build) has the program tell the runtime what it allocates and frees
-    /// with `dbg.mem.track`/`untrack` ops that the `track-allocations` pass puts next to the calls, by what the declarations say (leak report with stacks,
-    /// bad frees; VM and JIT); `full` has the heap keep every block; `counters` only counts (how much was never freed, not which); `off` goes straight to the
-    /// allocator (the default for `--release`). `--check-memory` needs `full` and turns it on.
+    /// With `--run`: how much the heap keeps account of. `full` (the default for a debug build) has the heap functions (`malloc`, `free`...) know every
+    /// block (leak report with stacks, bad frees); `counters` only counts (how much was never freed, not which); `ops` has the program tell the runtime with
+    /// `dbg.mem.track`/`untrack` ops that a pass puts next to the calls; `off` goes straight to the allocator (the default for `--release`).
+    /// `--check-memory` needs `full` and turns it on.
     #[arg(long, value_enum, requires = "run")]
     accounting: Option<AccountingArg>,
 
@@ -326,7 +326,7 @@ fn run_function(args: &Args, function: &str) -> ! {
         .iter()
         .map(|a| parse_value(a))
         .collect::<Result<Vec<_>, _>>()
-        .and_then(|values| run(Job { file: args.input.clone(), function: function.to_owned(), args: values, mode, level: args.opt, ulps: args.ulps, ignore: args.ignore.clone(), tier: !args.no_jit, memory: dark_lang_debugger::tool::MemoryMode { check: args.check_memory, report: !args.no_leak_report, fail_on_leaks: args.fail_on_leaks, accounting: args.accounting.unwrap_or(if args.release { AccountingArg::Off } else { AccountingArg::Ops }).into() } }));
+        .and_then(|values| run(Job { file: args.input.clone(), function: function.to_owned(), args: values, mode, level: args.opt, ulps: args.ulps, ignore: args.ignore.clone(), tier: !args.no_jit, memory: dark_lang_debugger::tool::MemoryMode { check: args.check_memory, report: !args.no_leak_report, fail_on_leaks: args.fail_on_leaks, accounting: args.accounting.unwrap_or(if args.release { AccountingArg::Off } else { AccountingArg::Full }).into() } }));
     match result {
         Ok(()) => std::process::exit(0),
         Err(e) => {

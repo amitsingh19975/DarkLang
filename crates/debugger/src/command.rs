@@ -328,6 +328,9 @@ fn run(inner: &mut Inner, name: &str, fmt: Option<&str>, rest: &str) -> Result<(
             };
             inner.breaks.push(Breakpoint { id, target, enabled: true, temp: name == "tbreak", cond, hits: 0, ignore: 0 });
             inner.say(format!("breakpoint {id} at {what}"));
+            if matches!(inner.breaks.last().map(|b| &b.target), Some(Target::Heap(_))) && inner.vm.as_ref().is_some_and(|vm| vm.heap().accounting() != dark_lang_dil::vm::heap::Accounting::Ops) {
+                inner.say("(this run keeps the account in the heap functions, so nothing marks a block being made or freed: start with --accounting ops for this to stop)");
+            }
         }
         "delete" => {
             if let Some(n) = rest.strip_prefix("display") {

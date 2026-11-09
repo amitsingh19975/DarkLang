@@ -130,7 +130,7 @@ pub struct MemoryMode {
 
 impl Default for MemoryMode {
     fn default() -> Self {
-        MemoryMode { check: false, report: true, fail_on_leaks: false, accounting: dark_lang_dil::vm::heap::Accounting::Ops }
+        MemoryMode { check: false, report: true, fail_on_leaks: false, accounting: dark_lang_dil::vm::heap::Accounting::Full }
     }
 }
 
