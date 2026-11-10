@@ -1510,7 +1510,7 @@ fn entry_lists(
 }
 
 /// Every `tensor.yield` of `region` (moved into a loop that has an index for each dimension) stores what it yields
-/// at the indices, and the loop's own `scf.yield` ends it.
+/// at the indices, and the loop's own end (`scf.forall.in_parallel`) ends it.
 fn fill_yields(
     rw: &mut crate::parser::rewrite::Rewriter<'_, '_>,
     region: crate::parser::ir::ids::RegionId,
@@ -1529,10 +1529,10 @@ fn fill_yields(
         let mut store = vec![value, buffer];
         store.extend(args.iter().copied());
         rw.create_before(term, OpSpec::new("memref.store").operands(&store));
-        rw.modify(term, |m| {
-            m.rename("scf.yield");
-            m.set_operands(&[]);
-        })?;
+        // (the loop is a `scf.forall`: it ends in an `in_parallel` that holds nothing, as a forall that gives nothing does)
+        let end = rw.create_before(term, OpSpec::new("scf.forall.in_parallel"));
+        rw.create_graph_region(end);
+        rw.erase(term)?;
     }
     Some(())
 }
@@ -1573,13 +1573,30 @@ fn view_of(
             Entry::Value(_) => crate::parser::ir::types::Dim::Dynamic,
         })
         .collect();
+    // where the window starts, when it is known: a source with no layout of its own (row major from 0) and a start that is a number in every dimension
+    use dark_lang_common::index::Index as _;
+    let identity = !matches!(
+        rw.ctx().get_type(src_ty.base()),
+        Some(Type::Memref { attrs, .. }) if attrs.is_valid()
+    );
+    let offset = if identity {
+        entries[0]
+            .iter()
+            .zip(&row_major)
+            .try_fold(0i64, |sum, (start, stride)| match (start, stride) {
+                (Entry::Static(n), Some(s)) => sum.checked_add(n.checked_mul(*s)?),
+                _ => None,
+            })
+    } else {
+        None
+    };
     let ty = crate::parser::dialects::memref::strided_memref(
         rw.ctx(),
         rw.module(),
         elem,
         dims,
         strides,
-        None,
+        offset,
     );
     let mut operands = vec![source];
     let mut attrs = Vec::new();

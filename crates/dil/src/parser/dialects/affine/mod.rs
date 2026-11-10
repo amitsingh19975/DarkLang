@@ -45,8 +45,23 @@ impl IrDialect for AffineDialect {
         mlir::attrs(ctx, module, op, attrs)
     }
 
+    /// MLIR takes the affine ops it has in the form it has them. The ones that are written here with a map in full (`if`, `prefetch`, `linearize_index`,
+    /// `delinearize_index`) are lowered first, as the VM does; `affine.parallel` crosses as it is, so the accesses inside it keep the loop's variables as dimensions.
     fn mlir_ops(&self) -> &'static [&'static str] {
-        self.valid_ops()
+        &[
+            "affine.map",
+            "affine.set",
+            "affine.apply",
+            "affine.for",
+            "affine.yield",
+            "affine.load",
+            "affine.store",
+            "affine.min",
+            "affine.max",
+            "affine.vector_load",
+            "affine.vector_store",
+            "affine.parallel",
+        ]
     }
 
     fn name(&self) -> &'static str {

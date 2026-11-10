@@ -45,6 +45,7 @@ mod cst_parser;
 mod dump;
 mod extras;
 mod layout;
+pub use layout::Layout;
 mod lower;
 mod specs;
 

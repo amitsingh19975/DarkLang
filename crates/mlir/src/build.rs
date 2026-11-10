@@ -45,7 +45,7 @@ use melior::{
         attribute::{
             ArrayAttribute, BoolAttribute, DenseElementsAttribute, DenseI32ArrayAttribute,
             DenseI64ArrayAttribute, DictionaryAttribute, FlatSymbolRefAttribute, FloatAttribute,
-            IntegerAttribute, StringAttribute, TypeAttribute,
+            IntegerAttribute, StridedLayoutAttribute, StringAttribute, TypeAttribute,
         },
         operation::{OperationBuilder, OperationLike, OperationMutLike},
         r#type::{FunctionType, IntegerType, MemRefType, RankedTensorType},
@@ -547,11 +547,42 @@ impl<'c, 'm> Builder<'c, 'm> {
                 FunctionType::new(self.ctx, &inputs, &outputs).into()
             }
             DilType::Memref { elem, dims, attrs } => {
-                if attrs.is_valid() {
-                    return Err("a memref with a layout or a memory space".into());
-                }
                 let shape = dims.iter().map(dimension).collect::<Result<Vec<_>, _>>()?;
-                MemRefType::new(self.ty(elem)?, &shape, None, None).into()
+                // the attribute of a memref type is its layout (`strided<…>`) or its memory space (a number)
+                let (mut layout, mut space): (Option<Attribute<'c>>, Option<Attribute<'c>>) = (None, None);
+                if attrs.is_valid() {
+                    match self.dil.get_attr(attrs) {
+                        Some(AttrValue::Dialect { .. }) => {
+                            let found = dark_lang_dil::parser::dialects::memref::Layout::of(
+                                self.dil,
+                                self.ours,
+                                attrs,
+                            )
+                            .ok_or("a memref with a layout that is not strided")?;
+                            // a `?` is MLIR's dynamic size
+                            let dynamic = i64::MIN;
+                            let strides: Vec<i64> =
+                                found.strides.iter().map(|s| s.unwrap_or(dynamic)).collect();
+                            layout = Some(
+                                StridedLayoutAttribute::new(
+                                    self.ctx,
+                                    found.offset.unwrap_or(dynamic),
+                                    &strides,
+                                )
+                                .into(),
+                            );
+                        }
+                        Some(AttrValue::Int(id, _)) => {
+                            let n = self.ours.get_int(*id).ok_or("a memory space that is not a number")?;
+                            space = Some(
+                                IntegerAttribute::new(IntegerType::new(self.ctx, 64).into(), n as i64)
+                                    .into(),
+                            );
+                        }
+                        _ => return Err("a memref with a memory space that is not a number".into()),
+                    }
+                }
+                MemRefType::new(self.ty(elem)?, &shape, layout, space).into()
             }
             DilType::Tensor { elem, dims, attrs } => {
                 if attrs.is_valid() {
@@ -878,6 +909,29 @@ impl<'c, 'm> Builder<'c, 'm> {
             }
             MlirAttr::DenseI32(values) => DenseI32ArrayAttribute::new(self.ctx, values).into(),
             MlirAttr::DenseI64(values) => DenseI64ArrayAttribute::new(self.ctx, values).into(),
+            MlirAttr::Permutation(order) => {
+                // SAFETY: a plain constructor of an affine map of this context, from an array that is a permutation (checked by the op)
+                let map = unsafe {
+                    mlir_sys::mlirAffineMapPermutationGet(
+                        self.ctx.to_raw(),
+                        order.len() as isize,
+                        order.as_ptr() as *mut u32,
+                    )
+                };
+                // SAFETY: the map is made in this context
+                unsafe { Attribute::from_raw(mlir_sys::mlirAffineMapAttrGet(map)) }
+            }
+            MlirAttr::DenseInts(values, elem) => {
+                let elem = self.ty(*elem)?;
+                let shaped: Type<'c> = RankedTensorType::new(&[values.len() as u64], elem, None).into();
+                let numbers = values
+                    .iter()
+                    .map(|&v| IntegerAttribute::new(elem, v).into())
+                    .collect::<Vec<Attribute<'c>>>();
+                DenseElementsAttribute::new(shaped, &numbers)
+                    .map_err(|e| e.to_string())?
+                    .into()
+            }
             MlirAttr::AffineMap(id) => self.affine_map_by_id(*id),
             MlirAttr::Symbol(name) => FlatSymbolRefAttribute::new(self.ctx, name).into(),
             MlirAttr::VectorKind(name) | MlirAttr::IteratorType(name) => {

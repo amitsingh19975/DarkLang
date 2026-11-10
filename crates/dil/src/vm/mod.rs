@@ -23,6 +23,7 @@ pub mod lane;
 pub mod library;
 pub mod memory;
 pub mod osr;
+mod omp;
 pub(crate) mod parallel;
 pub mod panic;
 pub mod track;
@@ -765,6 +766,10 @@ impl Vm {
         let vm = Vm::bare(runtime);
         // a runtime that another VM already put its heap in keeps that one's functions
         let _ = vm.install_heap();
+        // the loops of the JIT's code fork a team of threads through this function, which gives them the heap of this VM
+        vm.inner
+            .runtime
+            .export("__kmpc_fork_call", omp::fork_call as *const () as usize);
         vm
     }
 

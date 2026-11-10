@@ -45,5 +45,17 @@ pub(super) fn convert(
     op: OpId,
     emit: &mut crate::parser::ir::mlir::MlirEmit,
 ) -> Result<bool, String> {
-    crate::vm::emu::convert(ctx, module, op, emit)
+    if crate::vm::emu::convert(ctx, module, op, emit)? {
+        return Ok(true);
+    }
+    // MLIR has no `arith.scaleb`: x · 2ᵉ is the intrinsic `ldexp`
+    if module.get_string(module.op(op).name) == "arith.scaleb" {
+        use crate::parser::ir::mlir::{operands_of, result_type};
+        let operands = operands_of(module, op);
+        let ty = result_type(module, op, 0).ok_or("no result")?;
+        let made = emit.op("llvm.intr.ldexp", &operands, &[ty], vec![]);
+        emit.replace_with(&made);
+        return Ok(true);
+    }
+    Ok(false)
 }

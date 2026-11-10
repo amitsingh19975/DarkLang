@@ -207,7 +207,40 @@ impl IrDialect for MathDialect {
         op: crate::parser::ir::ids::OpId,
         emit: &mut crate::parser::ir::mlir::MlirEmit,
     ) -> Result<bool, String> {
-        crate::vm::emu::convert(ctx, module, op, emit)
+        if crate::vm::emu::convert(ctx, module, op, emit)? {
+            return Ok(true);
+        }
+        // MLIR has no `math.bswap`: the bytes in the other order is the intrinsic `bswap`
+        if module.get_string(module.op(op).name) == "math.bswap" {
+            use crate::parser::ir::mlir::{operands_of, result_type};
+            let operands = operands_of(module, op);
+            let ty = result_type(module, op, 0).ok_or("no result")?;
+            let made = emit.op("llvm.intr.bswap", &operands, &[ty], vec![]);
+            emit.replace_with(&made);
+            return Ok(true);
+        }
+        // MLIR has no lowering of `isinf` and `isnormal`: LLVM's `is.fpclass` with the classes (bits: 0x4 negative infinity, 0x200 positive infinity, 0x8 and
+        // 0x100 the normal numbers)
+        let name = module.get_string(module.op(op).name);
+        if name == "math.isinf" || name == "math.isnormal" {
+            use crate::parser::ir::{
+                mlir::{MlirAttr, operands_of, result_type},
+                types::Type,
+            };
+            let operands = operands_of(module, op);
+            let ty = result_type(module, op, 0).ok_or("no result")?;
+            let i32t = ctx.intern_type(Type::Integer(32));
+            let classes = if name == "math.isinf" { 0x204 } else { 0x108 };
+            let made = emit.op(
+                "llvm.intr.is.fpclass",
+                &operands,
+                &[ty],
+                vec![("bit", MlirAttr::Int(classes, Some(i32t)))],
+            );
+            emit.replace_with(&made);
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     fn vm_exec(

@@ -25,6 +25,10 @@ pub enum MlirAttr {
     DenseI32(Vec<i32>),
     /// `array<i64: ...>`
     DenseI64(Vec<i64>),
+    /// `dense<[…]> : tensor<Nxiw>`: integers of the given type, as the case values of a switch are.
+    DenseInts(Vec<i64>, TypeId),
+    /// The affine map that is a permutation of its inputs (`(d0, d1) -> (d1, d0)` is `[1, 0]`).
+    Permutation(Vec<u32>),
     /// An affine map, as an attribute.
     AffineMap(AffineMapId),
     /// A reference to a symbol (`@name`).

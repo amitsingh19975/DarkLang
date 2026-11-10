@@ -23,11 +23,11 @@ use crate::{
 };
 use dark_lang_common::{index::Index, lexer::token_buffer::TokenIndex};
 
-pub(crate) const NAME: &str = "strided";
+pub const NAME: &str = "strided";
 
 /// The strides and the offset of a layout: `None` is a `?`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Layout {
+pub struct Layout {
     pub strides: Vec<Option<i64>>,
     pub offset: Option<i64>,
 }

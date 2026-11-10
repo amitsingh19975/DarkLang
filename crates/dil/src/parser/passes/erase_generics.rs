@@ -1,4 +1,5 @@
-//! `erase-generics`: after `specialize`, the generic functions nothing calls are removed.
+//! `erase-generics`: after `specialize`, the generic functions nothing calls are removed, and when none is left so are the type definitions and traits (types
+//! are expanded where they are used, so nothing needs the definitions: a backend never sees the `type` dialect).
 //!
 //! A program that is compiled whole has no use for a generic function once every call of it has an
 //! instance, so the pass drops the ones nothing reaches. A generic function is reached when a function
@@ -45,7 +46,26 @@ impl Pass for EraseGenericsPass {
                 }
             })
         };
+        // the definitions go with the last generic function
+        let type_ops: Vec<OpId> = {
+            let module = cx.module();
+            crate::parser::ir::walk::collect(module, target, false, |op, out| {
+                if matches!(module.get_string(module.op(op).name), "type.def" | "type.trait") {
+                    out.push(op);
+                }
+            })
+        };
         if !funcs.iter().any(|&(_, generic)| generic) {
+            if type_ops.is_empty() {
+                return Ok(());
+            }
+            let count = type_ops.len() as u64;
+            let mut ed = cx.edit()?;
+            for op in type_ops {
+                ed.erase_op(op);
+            }
+            drop(ed);
+            cx.stat("erased", count);
             return Ok(());
         }
         let generic: AHashSet<OpId> = funcs
@@ -86,6 +106,11 @@ impl Pass for EraseGenericsPass {
             .map(|&(op, _)| op)
             .collect();
         drop(info);
+        let none_left = doomed.len() == generic.len();
+        let mut doomed = doomed;
+        if none_left {
+            doomed.extend(type_ops);
+        }
         if doomed.is_empty() {
             return Ok(());
         }

@@ -6,9 +6,42 @@ use crate::parser::ir::{
     module::Module,
 };
 
-pub(super) fn attrs(module: &Module, op: OpId, attrs: &mut MlirAttrs) -> Result<(), String> {
+pub(super) fn attrs(
+    ctx: &crate::parser::ir::context::Context,
+    module: &Module,
+    op: OpId,
+    attrs: &mut MlirAttrs,
+) -> Result<(), String> {
+    use crate::parser::ir::attr::AttrValue;
     let data = module.op(op);
     let name = module.get_string(data.name);
+    if name == "scf.index_switch" {
+        // the values of the cases are an array of integers for MLIR (ours is a list of attributes)
+        let key = module.attr_key("cases");
+        let AttrValue::Dict(items, _) = ctx.get_attr(data.attrs).ok_or("no attributes")? else {
+            return Ok(());
+        };
+        let Some((_, list)) = items.iter().find(|(k, _)| *k == key) else {
+            return Ok(());
+        };
+        let Some(AttrValue::List(values, _)) = ctx.get_attr(*list) else {
+            return Ok(());
+        };
+        let numbers = values
+            .iter()
+            .map(|v| match v {
+                AttrValue::Int(id, _) => module.get_int(*id).map(|n| n as i64),
+                AttrValue::Typed { value, .. } => match ctx.get_attr(*value) {
+                    Some(AttrValue::Int(id, _)) => module.get_int(*id).map(|n| n as i64),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect::<Option<Vec<i64>>>()
+            .ok_or("a case value that is not an integer")?;
+        attrs.set("cases", MlirAttr::DenseI64(numbers));
+        return Ok(());
+    }
     if name != "scf.parallel" && name != "scf.forall" {
         return Ok(());
     }

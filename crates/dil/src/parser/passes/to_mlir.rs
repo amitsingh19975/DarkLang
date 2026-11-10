@@ -380,13 +380,35 @@ mod tests {
         );
     }
 
+    /// A dialect of one op that has no MLIR form and no lowering.
+    #[derive(Debug)]
+    struct Nothing;
+
+    impl crate::parser::ir::dialect::dialect::IrDialect for Nothing {
+        fn name(&self) -> &'static str {
+            "nothing"
+        }
+        fn match_rules(&self) -> &'static [crate::parser::ir::dialect::match_rule::MatchRule] {
+            &[crate::parser::ir::dialect::match_rule::MatchRule::Prefix(
+                "nothing.",
+            )]
+        }
+        fn valid_ops(&self) -> &'static [&'static str] {
+            &["nothing.op"]
+        }
+    }
+
     #[test]
     fn what_has_neither_form_is_reported() {
-        let (report, ok) = checked(
-            "func.func @f(%p: ptr, %v: i32) -> i32 {\n %o = ptr.atomic_rmw %v, %p {kind = \"addi\"} : i32\n func.return %o : i32\n}",
+        use crate::testing::convert::run_with;
+        let mut c = run_with(
+            "func.func @f() -> i32 {\n %v = \"nothing.op\"() : () -> i32\n func.return %v : i32\n}",
+            Arc::new(Nothing),
         );
+        assert!(!c.has_error, "{}", c.diagnostics);
+        let (report, ok) = check(&mut c);
         assert!(
-            !ok && report.contains("E161") && report.contains("ptr.atomic_rmw"),
+            !ok && report.contains("E161") && report.contains("nothing.op"),
             "{report}"
         );
     }

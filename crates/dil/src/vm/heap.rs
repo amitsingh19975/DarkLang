@@ -62,6 +62,9 @@ pub struct Heap {
     tracker: Arc<Tracker>,
     /// An [`Accounting`], as a number (read on every allocation).
     accounting: AtomicU8,
+    /// How many native calls of this heap's VM are running (see `enter_native`): which VM a thread that is not the VM's own belongs to, when there are
+    /// several.
+    entered: std::sync::atomic::AtomicUsize,
 }
 
 impl Default for Heap {
@@ -69,6 +72,7 @@ impl Default for Heap {
         Heap {
             tracker: Tracker::new(),
             accounting: AtomicU8::new(Accounting::Full as u8),
+            entered: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 }
@@ -680,24 +684,60 @@ thread_local! {
     static CURRENT: std::cell::Cell<*const Heap> = const { std::cell::Cell::new(std::ptr::null()) };
 }
 
-/// The heaps of the VMs that are alive. A thread that has none of its own (code the host started without a VM call) is checked against the only one there
-/// is; with two or more alive nothing says which is meant, and it is not checked (a thread that native code makes enters the VM through its callback, which
-/// sets the heap, so this is for the host's own threads).
+/// The heaps of the VMs that are alive. A thread that has none of its own (code the host started without a VM call, or a thread that native code makes, as
+/// the threads of an OpenMP team) is checked against the only one there is; with several alive, against the only one whose native code is running; if
+/// that is not one either nothing says which is meant, and it is not checked.
 static FALLBACK: parking_lot::Mutex<Vec<std::sync::Weak<Heap>>> =
     parking_lot::Mutex::new(Vec::new());
 
 /// Keeps a heap as this thread's for as long as it lives (the checks that native code calls find it there).
-pub struct Current(*const Heap);
+pub struct Current {
+    previous: *const Heap,
+    entered: *const Heap,
+}
 
 impl Drop for Current {
     fn drop(&mut self) {
-        CURRENT.with(|c| c.set(self.0));
+        CURRENT.with(|c| c.set(self.previous));
+        // SAFETY: the heap outlives the native call this guards
+        unsafe { &*self.entered }
+            .entered
+            .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
 /// Makes `heap` the one this thread's native code is checked against, until the result is dropped.
 pub fn enter_native(heap: &Heap) -> Current {
-    Current(CURRENT.with(|c| c.replace(heap)))
+    heap.entered
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    Current {
+        previous: CURRENT.with(|c| c.replace(heap)),
+        entered: heap,
+    }
+}
+
+/// As [`enter_native`], for a heap known by its address.
+///
+/// # Safety
+/// `heap` is alive for as long as the result is.
+pub unsafe fn enter_native_raw(heap: *const Heap) -> Current {
+    // SAFETY: by the contract
+    enter_native(unsafe { &*heap })
+}
+
+/// The heap of the VM that this thread's native code belongs to (this thread's own, else the one `with_heap` finds for a thread of the host's), as an
+/// address; null when there is none. A parallel loop gives it to the threads of its team.
+pub fn team_heap() -> *const Heap {
+    let current = CURRENT.with(std::cell::Cell::get);
+    if !current.is_null() {
+        return current;
+    }
+    let mut all = FALLBACK.lock();
+    all.retain(|w| w.strong_count() > 0);
+    if all.len() == 1 {
+        return all[0].upgrade().map_or(std::ptr::null(), |h| Arc::as_ptr(&h));
+    }
+    std::ptr::null()
 }
 
 /// Lists a VM's heap for the host threads that have no VM call of their own (see `FALLBACK`).
@@ -729,7 +769,17 @@ fn with_heap<R: Default>(f: impl FnOnce(&Heap) -> R) -> R {
             if all.len() == 1 {
                 all[0].upgrade()
             } else {
-                None
+                // the VMs that are in native code now: when it is one, the thread is its (a team of threads its loop made)
+                let running: Vec<Arc<Heap>> = all
+                    .iter()
+                    .filter_map(|w| w.upgrade())
+                    .filter(|h| h.entered.load(std::sync::atomic::Ordering::Relaxed) > 0)
+                    .collect();
+                if running.len() == 1 {
+                    running.into_iter().next()
+                } else {
+                    None
+                }
             }
         };
         match only {

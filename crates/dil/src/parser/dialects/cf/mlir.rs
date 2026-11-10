@@ -14,6 +14,56 @@ pub(super) fn attrs(
     attrs: &mut MlirAttrs,
 ) -> Result<(), String> {
     let data = module.op(op);
+    if module.get_string(data.name) == "cf.switch" {
+        // the flag, the arguments of the default target, then the arguments of the others: how many of each, and the value of each case
+        let default = data.successors.first().map_or(0, |s| s.args.len()) as i32;
+        let cases: Vec<i32> = data
+            .successors
+            .iter()
+            .skip(1)
+            .map(|s| s.args.len() as i32)
+            .collect();
+        attrs.set(
+            "operandSegmentSizes",
+            MlirAttr::DenseI32(vec![1, default, cases.iter().sum()]),
+        );
+        attrs.set("case_operand_segments", MlirAttr::DenseI32(cases));
+        let key = module.keys.case_values;
+        let int_of = |v: &crate::parser::ir::attr::AttrValue| match v {
+            crate::parser::ir::attr::AttrValue::Int(id, _) => module.get_int(*id).map(|n| n as i64),
+            _ => None,
+        };
+        let values: Vec<i64> = match _ctx.get_attr(data.attrs) {
+            Some(crate::parser::ir::attr::AttrValue::Dict(items, _)) => items
+                .iter()
+                .find(|(k, _)| *k == key)
+                .and_then(|(_, v)| _ctx.get_attr(*v))
+                .and_then(|v| match v {
+                    crate::parser::ir::attr::AttrValue::List(items, _) => Some(items),
+                    _ => None,
+                })
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|v| match v {
+                            crate::parser::ir::attr::AttrValue::Typed { value, .. } => {
+                                _ctx.get_attr(*value).and_then(int_of)
+                            }
+                            other => int_of(other),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        if let Some(flag) = data.operands.first() {
+            attrs.set(
+                "case_values",
+                MlirAttr::DenseInts(values, module.value(flag.value).ty),
+            );
+        }
+        return Ok(());
+    }
     if module.get_string(data.name) == "cf.cond_br" {
         let taken = data.successors.first().map_or(0, |s| s.args.len()) as i32;
         let not_taken = data.successors.get(1).map_or(0, |s| s.args.len()) as i32;
@@ -411,3 +461,4 @@ fn word_of_kind(
         _ => Err("an empty vector of that element is not written".into()),
     }
 }
+

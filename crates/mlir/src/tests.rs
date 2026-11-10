@@ -3923,7 +3923,7 @@ fn parallel_loops_nest_natively_and_agree_with_the_vm() {
 }
 
 #[test]
-fn a_forall_with_shared_outputs_stays_in_the_vm_and_gives_the_same_value() {
+fn a_forall_with_shared_outputs_runs_natively_with_the_same_value() {
     use crate::tier::{Policy, Tiering};
     use dark_lang_common::runtime::Runtime;
     use dark_lang_dil::vm::{Value, Vm};
@@ -3953,9 +3953,7 @@ fn a_forall_with_shared_outputs_stays_in_the_vm_and_gives_the_same_value() {
     tiering.wait_idle(std::time::Duration::from_secs(60));
     let hook = tiering.clone();
     vm.set_call_hook(move |id| hook.called(id));
-    // Not native, for now: bufferizing the tensor form makes strided `memref.subview`s, and the conversion for MLIR has no memrefs with a layout
-    // (`memref.subview: a memref with a layout or a memory space`). The function stays in the VM, which runs the loop on several threads, and gives the
-    // same value. (When memref layouts cross to MLIR this can assert that it is native.)
-    assert!(!crate::tier::is_native(vm.runtime(), vm.function_id("fill").unwrap()));
+    // The tensor form is bufferized to strided `memref.subview`s, which cross to MLIR (a layout becomes a strided layout attribute), so it is native.
+    assert!(crate::tier::is_native(vm.runtime(), vm.function_id("fill").unwrap()));
     assert_eq!(vm.call("fill", &[Value::Int(8), Value::Float(1.5)]), want);
 }

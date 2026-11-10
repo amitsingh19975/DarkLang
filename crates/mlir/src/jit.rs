@@ -28,11 +28,9 @@ pub fn lower(context: &Context, module: &mut Module) -> Result<(), String> {
     manager.add_pass(pass::conversion::create_lower_affine());
     // vector transfers become loops, and the lowerings of the vector dialect (masks, shapes, transposes, products) are the vector pass's
     manager.add_pass(pass::conversion::create_vector_to_scf());
-    // parallel loops become `omp` regions, which call the OpenMP runtime linked in (`build.rs`); the rest of the loops become branches
-    // a `scf.forall` is a parallel loop that combines nothing: MLIR's own pass makes it a `scf.parallel`, which the next one makes an `omp` loop (melior has
-    // no function for this pass, so it is made with the C function of MLIR's)
-    // SAFETY: the function returns a new pass, which the pass manager takes
-    manager.add_pass(unsafe { pass::Pass::from_raw(mlir_sys::mlirCreateSCFSCFForallToParallelLoop()) });
+    // a `scf.forall` is a parallel loop that combines nothing: MLIR's own pass makes it a `scf.parallel`; parallel loops become `omp` regions, which call
+    // the OpenMP runtime linked in (`build.rs`); the rest of the loops become branches
+    manager.add_pass(pass::scf::create_scf_forall_to_parallel_loop());
     #[cfg(dark_omp)]
     {
         manager.add_pass(pass::conversion::create_scf_to_open_mp());
@@ -41,6 +39,16 @@ pub fn lower(context: &Context, module: &mut Module) -> Result<(), String> {
         manager.add_pass(pass::transform::create_canonicalizer());
     }
     manager.add_pass(pass::conversion::create_scf_to_control_flow());
+    // The `math` functions that have no instruction are expanded into simpler ones (`tanh`, `asinh`, `ipowi`, …), and the ops that reshape or window a memref
+    // (`collapse_shape`, `subview`, `transpose`, …), which are written with the strided metadata of their source, are expanded too: these work on a function.
+    let functions = manager.nested_under("func.func");
+    functions.add_pass(pass::math::create_math_expand_ops_pass());
+    functions.add_pass(pass::memref::create_expand_ops_pass());
+    functions.add_pass(pass::memref::create_expand_strided_metadata_pass());
+    // what has an LLVM form becomes it, and what is left becomes calls of libm (`erf`, `cbrt`, …: that pass takes the whole `math` dialect, so it comes last)
+    manager.add_pass(pass::conversion::create_math_to_funcs());
+    manager.add_pass(pass::conversion::create_math_to_llvm());
+    manager.add_pass(pass::conversion::create_math_to_libm());
     manager.add_pass(pass::conversion::create_vector_to_llvm());
     #[cfg(dark_omp)]
     manager.add_pass(pass::conversion::create_open_mp_to_llvm());

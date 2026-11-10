@@ -19,4 +19,6 @@ mod softfloat;
 pub mod tier;
 
 #[cfg(test)]
+mod lowering_tests;
+#[cfg(test)]
 mod tests;

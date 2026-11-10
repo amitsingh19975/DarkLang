@@ -123,10 +123,87 @@ pub(super) fn convert(
                 vec![("global_name", name)],
             )
         }
+        "ptr.atomic_rmw" => {
+            // LLVM's `atomicrmw`: the operation is an integer of the enum (`xchg` 0, `add` 1, `and` 3, `or` 5, `xor` 6, `max` 7, `min` 8, `umax` 9, `umin` 10,
+            // `fadd` 11) and the order is `seq_cst` (7), as the VM's is
+            let kind = kind_of(ctx, module, op).ok_or("an atomic update with no kind")?;
+            let code = match kind.as_str() {
+                "assign" => 0,
+                "addi" => 1,
+                "andi" => 3,
+                "ori" => 5,
+                "xori" => 6,
+                "maxs" => 7,
+                "mins" => 8,
+                "maxu" => 9,
+                "minu" => 10,
+                "addf" => 11,
+                other => return Err(format!("LLVM has no atomic update `{other}`")),
+            };
+            let i64t = ctx.intern_type(Type::Integer(64));
+            emit.op(
+                "llvm.atomicrmw",
+                &[operands[1], operands[0]],
+                &[ty.ok_or("no result")?],
+                vec![
+                    ("bin_op", MlirAttr::Int(code, Some(i64t))),
+                    ("ordering", MlirAttr::Int(7, Some(i64t))),
+                ],
+            )
+        }
+        "ptr.atomic_cas" => {
+            // LLVM's `cmpxchg` gives `{old, swapped}`; the comparison is of integers or pointers, so a float is compared by its bits
+            let (old_ty, ok_ty) = (
+                result_type(module, op, 0).ok_or("no result")?,
+                result_type(module, op, 1).ok_or("no second result")?,
+            );
+            let i64t = ctx.intern_type(Type::Integer(64));
+            let pair = ctx
+                .extension::<crate::parser::dialects::llvm::LlvmTypes>()
+                .struct_of(ctx, module, &[old_ty, ok_ty]);
+            let got = emit.op(
+                "llvm.cmpxchg",
+                &[operands[0], operands[1], operands[2]],
+                &[pair],
+                vec![
+                    ("success_ordering", MlirAttr::Int(7, Some(i64t))),
+                    ("failure_ordering", MlirAttr::Int(7, Some(i64t))),
+                ],
+            );
+            let old = emit.op(
+                "llvm.extractvalue",
+                &[got[0]],
+                &[old_ty],
+                vec![("position", MlirAttr::DenseI64(vec![0]))],
+            );
+            let swapped = emit.op(
+                "llvm.extractvalue",
+                &[got[0]],
+                &[ok_ty],
+                vec![("position", MlirAttr::DenseI64(vec![1]))],
+            );
+            emit.replace_with(&[old[0], swapped[0]]);
+            return Ok(true);
+        }
         _ => return Ok(false),
     };
     emit.replace_with(&made);
     Ok(true)
+}
+
+/// The `kind` of an atomic update.
+fn kind_of(ctx: &Context, module: &Module, op: OpId) -> Option<String> {
+    use crate::parser::ir::attr::AttrValue;
+    let AttrValue::Dict(items, _) = ctx.get_attr(module.op(op).attrs)? else {
+        return None;
+    };
+    let key = module.attr_key("kind");
+    let (_, value) = items.iter().find(|(k, _)| *k == key)?;
+    match ctx.get_attr(*value)? {
+        AttrValue::Str(s, _) => Some(module.get_string(*s).to_owned()),
+        AttrValue::Id(id, _) => Some(module.get_ident(*id).to_owned()),
+        _ => None,
+    }
 }
 
 /// `ptr` is `!llvm.ptr`.
