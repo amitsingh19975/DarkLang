@@ -1440,14 +1440,13 @@ impl<'c, 'm> Builder<'c, 'm> {
                 if at == 0 {
                     if let Some(&(_, value)) = constants.iter().find(|(p, _)| *p == i) {
                         let ty = self.ty(self.ours.value(*v).ty)?;
-                        let attr: Attribute<'c> = IntegerAttribute::new(ty, value).into();
-                        let op = OperationBuilder::new("arith.constant", self.location())
-                            .add_attributes(&[(Identifier::new(self.ctx, "value"), attr)])
-                            .add_results(&[ty])
-                            .build()
-                            .map_err(|e| format!("arith.constant: {e}"))?;
-                        let made = appended.append_operation(op);
-                        let result = made.result(0).map_err(|e| e.to_string())?;
+                        let result = crate::speculate::constant(
+                            self.ctx,
+                            self.location(),
+                            &appended,
+                            ty,
+                            value,
+                        )?;
                         self.values.insert(*v, Value::from(result).to_raw());
                         continue;
                     }

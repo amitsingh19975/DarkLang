@@ -148,3 +148,23 @@ fn op<'c, 'b>(
         Some(appended.result(0).map_err(|e| e.to_string())?.into())
     })
 }
+
+/// Appends `arith.constant value : ty` to `block`.
+pub(crate) fn constant<'c, 'b>(
+    ctx: &'c Context,
+    location: Location<'c>,
+    block: &BlockRef<'c, 'b>,
+    ty: Type<'c>,
+    value: i64,
+) -> Result<Value<'c, 'b>, String> {
+    op(
+        ctx,
+        location,
+        block,
+        "arith.constant",
+        &[],
+        &[ty],
+        vec![("value", IntegerAttribute::new(ty, value).into())],
+    )?
+    .ok_or_else(|| "no constant".to_owned())
+}
