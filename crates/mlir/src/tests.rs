@@ -2638,6 +2638,8 @@ fn native_code_allocates_through_the_vm_heap() {
         )
         .unwrap(),
     );
+    // (the native frames are what the test reads: a callee copied into its caller has none)
+    tiering.disable_inlining();
     for (_, id) in tiering.functions().to_vec() {
         tiering.request(id);
     }
@@ -3463,6 +3465,8 @@ fn a_panic_deep_in_native_code_shows_the_native_functions_it_was_called_from() {
         )
         .unwrap(),
     );
+    // (the native frames are what the test reads: a callee copied into its caller has none)
+    tiering.disable_inlining();
     for (_, id) in tiering.functions().to_vec() {
         tiering.request(id);
     }
