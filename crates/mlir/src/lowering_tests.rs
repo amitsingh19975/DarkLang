@@ -403,6 +403,8 @@ fn memref_cases() -> Vec<(String, String)> {
         raw("memref.generic_atomic_rmw", "func.func @f(%m: memref<8xi64>, %i: index) -> i64 {\n %r = memref.generic_atomic_rmw %m[%i] : memref<8xi64> {\n ^bb0(%current: i64):\n %one = arith.constant 1 : i64\n %new = arith.addi %current, %one : i64\n memref.atomic_yield %new : i64\n }\n func.return %r : i64\n}"),
         raw("memref.atomic_yield", "func.func @f(%m: memref<8xi64>, %i: index) -> i64 {\n %r = memref.generic_atomic_rmw %m[%i] : memref<8xi64> {\n ^bb0(%current: i64):\n %one = arith.constant 1 : i64\n %new = arith.addi %current, %one : i64\n memref.atomic_yield %new : i64\n }\n func.return %r : i64\n}"),
         raw("memref.extract_strided_metadata", "func.func @f(%m: memref<?x4xf32>) -> index {\n %b, %o, %s0, %s1, %t0, %t1 = memref.extract_strided_metadata %m : memref<?x4xf32>\n func.return %o : index\n}"),
+        raw("memref.dma_start", "func.func @f(%a: memref<8xf32>, %b: memref<8xf32>, %tag: memref<1xi32>, %n: index) {\n %z = arith.constant 0 : index\n memref.dma_start %a[%z], %b[%z], %n, %tag[%z] : memref<8xf32>, memref<8xf32>, memref<1xi32>\n memref.dma_wait %tag[%z], %n : memref<1xi32>\n func.return\n}"),
+        raw("memref.dma_wait", "func.func @f(%a: memref<8xf32>, %b: memref<8xf32>, %tag: memref<1xi32>, %n: index) {\n %z = arith.constant 0 : index\n memref.dma_start %a[%z], %b[%z], %n, %tag[%z] : memref<8xf32>, memref<8xf32>, memref<1xi32>\n memref.dma_wait %tag[%z], %n : memref<1xi32>\n func.return\n}"),
         raw("memref.extract_aligned_pointer_as_index", "func.func @f(%m: memref<?x4xf32>) -> index {\n %p = memref.extract_aligned_pointer_as_index %m : memref<?x4xf32>\n func.return %p : index\n}"),
     ]
 }
@@ -424,10 +426,6 @@ const NOT_LOWERED: &[(&str, &str)] = &[
     ("ptr.to_memref", "a `memref` from a pointer is a descriptor the IR builds (`memref.from_descriptor`), which MLIR has no op for"),
     ("memref.from_descriptor", "the same: a `memref` made of an IR struct of its fields"),
     ("memref.descriptor", "the same, the other way: the fields of a `memref` as an IR struct"),
-    ("memref.dma_start", "MLIR has no lowering of DMA ops to the `llvm` dialect (they are for targets that move memory between spaces by hardware)"),
-    ("memref.dma_wait", "the same"),
-    ("affine.dma_start", "the same: it lowers to `memref.dma_start`"),
-    ("affine.dma_wait", "the same: it lowers to `memref.dma_wait`"),
     ("memref.field", "a view of one field of a `memref<struct<…>>` is a `memref.descriptor` of it, a pointer moved on by the field's offset"),
 ];
 
@@ -436,10 +434,6 @@ fn not_lowered_sources() -> Vec<(String, String)> {
         raw("ptr.to_memref", "func.func @f(%p: ptr) -> memref<4xi32> {\n %m = ptr.to_memref %p : ptr to memref<4xi32>\n func.return %m : memref<4xi32>\n}"),
         raw("memref.from_descriptor", "func.func @f(%p: ptr) -> memref<4xi32> {\n %m = ptr.to_memref %p : ptr to memref<4xi32>\n func.return %m : memref<4xi32>\n}"),
         raw("memref.descriptor", "func.func @f() -> i32 {\n %s = memref.alloca() : memref<struct<a: i32, b: i32>>\n %a = memref.field %s, a : memref<struct<a: i32, b: i32>> to memref<i32>\n %v = memref.load %a[] : memref<i32>\n func.return %v : i32\n}"),
-        raw("memref.dma_start", "func.func @f(%a: memref<8xf32>, %b: memref<8xf32, 1>, %tag: memref<1xi32>, %n: index) {\n %z = arith.constant 0 : index\n memref.dma_start %a[%z], %b[%z], %n, %tag[%z] : memref<8xf32>, memref<8xf32, 1>, memref<1xi32>\n memref.dma_wait %tag[%z], %n : memref<1xi32>\n func.return\n}"),
-        raw("memref.dma_wait", "func.func @f(%a: memref<8xf32>, %b: memref<8xf32, 1>, %tag: memref<1xi32>, %n: index) {\n %z = arith.constant 0 : index\n memref.dma_start %a[%z], %b[%z], %n, %tag[%z] : memref<8xf32>, memref<8xf32, 1>, memref<1xi32>\n memref.dma_wait %tag[%z], %n : memref<1xi32>\n func.return\n}"),
-        raw("affine.dma_start", "func.func @f(%a: memref<64xf32>, %b: memref<64xf32, 1>, %t: memref<1xi32>, %n: index) {\n %i = arith.constant 0 : index\n affine.dma_start %a, #affine.map<(d0) -> (d0)>(%i), %b, #affine.map<(d0) -> (d0)>(%i), %t, #affine.map<(d0) -> (d0)>(%i), %n : memref<64xf32>, memref<64xf32, 1>, memref<1xi32>\n affine.dma_wait %t, #affine.map<(d0) -> (d0)>(%i), %n : memref<1xi32>\n func.return\n}"),
-        raw("affine.dma_wait", "func.func @f(%a: memref<64xf32>, %b: memref<64xf32, 1>, %t: memref<1xi32>, %n: index) {\n %i = arith.constant 0 : index\n affine.dma_start %a, #affine.map<(d0) -> (d0)>(%i), %b, #affine.map<(d0) -> (d0)>(%i), %t, #affine.map<(d0) -> (d0)>(%i), %n : memref<64xf32>, memref<64xf32, 1>, memref<1xi32>\n affine.dma_wait %t, #affine.map<(d0) -> (d0)>(%i), %n : memref<1xi32>\n func.return\n}"),
         raw("memref.field", "func.func @f() -> i32 {\n %s = memref.alloca() : memref<struct<a: i32, b: i32>>\n %a = memref.field %s, a : memref<struct<a: i32, b: i32>> to memref<i32>\n %v = memref.load %a[] : memref<i32>\n func.return %v : i32\n}"),
     ]
 }
@@ -518,6 +512,8 @@ fn affine_cases() -> Vec<(String, String)> {
         raw("affine.delinearize_index", &m("%a, %b = affine.delinearize_index %i into (3, 4)\n %v = memref.load %m[%a] : memref<?xf32>\n func.return %v : f32")),
         raw("affine.vector_load", &m("%v = affine.vector_load %m, #affine.map<(d0) -> (d0 * 4)>(%i) : memref<?xf32>, vector<4xf32>\n func.return %x : f32")),
         raw("affine.vector_store", &m("%v = vector.splat %x : vector<4xf32>\n affine.vector_store %v, %m, #affine.map<(d0) -> (d0 * 4)>(%i) : memref<?xf32>, vector<4xf32>\n func.return %x : f32")),
+        raw("affine.dma_start", "func.func @f(%a: memref<64xf32>, %b: memref<64xf32>, %t: memref<1xi32>, %n: index) {\n %i = arith.constant 0 : index\n affine.dma_start %a, #affine.map<(d0) -> (d0)>(%i), %b, #affine.map<(d0) -> (d0)>(%i), %t, #affine.map<(d0) -> (d0)>(%i), %n : memref<64xf32>, memref<64xf32>, memref<1xi32>\n affine.dma_wait %t, #affine.map<(d0) -> (d0)>(%i), %n : memref<1xi32>\n func.return\n}"),
+        raw("affine.dma_wait", "func.func @f(%a: memref<64xf32>, %b: memref<64xf32>, %t: memref<1xi32>, %n: index) {\n %i = arith.constant 0 : index\n affine.dma_start %a, #affine.map<(d0) -> (d0)>(%i), %b, #affine.map<(d0) -> (d0)>(%i), %t, #affine.map<(d0) -> (d0)>(%i), %n : memref<64xf32>, memref<64xf32>, memref<1xi32>\n affine.dma_wait %t, #affine.map<(d0) -> (d0)>(%i), %n : memref<1xi32>\n func.return\n}"),
         raw("affine.parallel", &m("affine.parallel (%p) = (0) to (4) {\n affine.store %x, %m, #affine.map<(d0) -> (d0)>(%p) : memref<?xf32>\n }\n func.return %x : f32")),
     ]
 }
@@ -653,6 +649,7 @@ fn the_ops_lowered_for_mlir_agree_with_the_vm() {
         func.func @t_window(%i: index) -> i64 {\n %m = memref.alloca() : memref<8xi64>\n %zero = arith.constant 0 : i64\n affine.for %k = 0 to 8 {\n %kk = arith.index_cast %k : index to i64\n affine.store %kk, %m, #affine.map<(d0) -> (d0)>(%k) : memref<8xi64>\n }\n %s = memref.subview %m[2][4][1] : memref<8xi64> to memref<4xi64, strided<[1], offset: 2>>\n %v = memref.load %s[%i] : memref<4xi64, strided<[1], offset: 2>>\n func.return %v : i64\n}\n\
         func.func @t_flip(%i: index, %j: index) -> f32 {\n %m = memref.alloca() : memref<2x3xf32>\n %c = arith.constant 7.5 : f32\n memref.store %c, %m[%i, %j] : memref<2x3xf32>\n %t = memref.transpose %m [1, 0] : memref<2x3xf32> to memref<3x2xf32, strided<[1, 3]>>\n %v = memref.load %t[%j, %i] : memref<3x2xf32, strided<[1, 3]>>\n func.return %v : f32\n}\n\
         func.func @t_collapsed(%i: index) -> f32 {\n %m = memref.alloca() : memref<2x3xf32>\n %c = arith.constant 4.5 : f32\n %one = arith.constant 1 : index\n %two = arith.constant 2 : index\n memref.store %c, %m[%one, %two] : memref<2x3xf32>\n %f = memref.collapse_shape %m [[0, 1]] : memref<2x3xf32> into memref<6xf32>\n %v = memref.load %f[%i] : memref<6xf32>\n func.return %v : f32\n}\n\
+        func.func @t_dma(%i: index) -> f32 {\n %a = memref.alloca() : memref<8xf32>\n %b = memref.alloca() : memref<8xf32>\n %tag = memref.alloca() : memref<1xi32>\n %z = arith.constant 0 : index\n %zero = arith.constant 0.0 : f32\n affine.for %k = 0 to 8 {\n %kk = arith.index_cast %k : index to i64\n %f = arith.sitofp %kk : i64 to f32\n affine.store %f, %a, #affine.map<(d0) -> (d0)>(%k) : memref<8xf32>\n affine.store %zero, %b, #affine.map<(d0) -> (d0)>(%k) : memref<8xf32>\n }\n %two = arith.constant 2 : index\n %one = arith.constant 1 : index\n %three = arith.constant 3 : index\n memref.dma_start %a[%two], %b[%one], %three, %tag[%z] : memref<8xf32>, memref<8xf32>, memref<1xi32>\n memref.dma_wait %tag[%z], %three : memref<1xi32>\n %v = memref.load %b[%i] : memref<8xf32>\n func.return %v : f32\n}\n\
         func.func @t_sumpar(%n: index) -> f32 {\n %m = memref.alloca() : memref<8xf32>\n %z = arith.constant 0.0 : f32\n %one = arith.constant 1.0 : f32\n affine.for %k = 0 to 8 {\n affine.store %z, %m, #affine.map<(d0) -> (d0)>(%k) : memref<8xf32>\n }\n affine.parallel (%p) = (0) to (8) {\n affine.store %one, %m, #affine.map<(d0) -> (d0)>(%p) : memref<8xf32>\n }\n %c = arith.constant 3 : index\n %v = memref.load %m[%c] : memref<8xf32>\n func.return %v : f32\n}";
     let only = std::env::var("ONLY").ok();
     let filtered;
@@ -695,6 +692,9 @@ fn the_ops_lowered_for_mlir_agree_with_the_vm() {
         ("t_flip", vec![int(1), int(2)]),
         ("t_collapsed", vec![int(5)]),
         ("t_sumpar", vec![int(8)]),
+        ("t_dma", vec![int(1)]),
+        ("t_dma", vec![int(3)]),
+        ("t_dma", vec![int(5)]),
     ];
     let calls: Vec<_> = calls
         .into_iter()
@@ -739,4 +739,5 @@ fn the_ops_lowered_for_mlir_agree_with_the_vm() {
         }
     }
 }
+
 

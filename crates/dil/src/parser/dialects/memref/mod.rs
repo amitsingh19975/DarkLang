@@ -91,7 +91,7 @@ pub(crate) const OPS: &[&str] = &[
     "memref.extract_aligned_pointer_as_index",
 ];
 
-/// The ops of `memref` that MLIR has: all but the three that are ours (the bridges to structs and descriptors).
+/// The ops of `memref` that MLIR has and can lower: all but the ones that are ours (the bridges to structs and descriptors) and the DMA ops.
 const MLIR_OPS: &[&str] = &[
     "memref.alloc",
     "memref.alloca",
@@ -116,8 +116,7 @@ const MLIR_OPS: &[&str] = &[
     "memref.view",
     "memref.assume_alignment",
     "memref.prefetch",
-    "memref.dma_start",
-    "memref.dma_wait",
+    // (`dma_start` and `dma_wait` are not here: MLIR cannot lower them to the `llvm` dialect, so they are lowered first, to a copy of windows)
     "memref.generic_atomic_rmw",
     "memref.atomic_yield",
     "memref.extract_strided_metadata",
@@ -202,15 +201,22 @@ impl IrDialect for MemrefDialect {
         &["memref.descriptor", "memref.from_descriptor"]
     }
 
+    /// The DMA ops go to a copy of windows, which MLIR has, before the way the VM lowers memrefs (pointers and descriptors, which MLIR has no form of).
+    fn mlir_lowers_to(&self) -> &'static [&'static str] {
+        &["memref", "ptr"]
+    }
+
     fn lowering_patterns(
         &self,
         to: &str,
         patterns: &mut crate::parser::rewrite::PatternSet,
     ) -> bool {
-        if to != "ptr" {
-            return false;
+        match to {
+            "ptr" => lower::patterns(patterns),
+            // (for MLIR: see `mlir_lowers_to`)
+            "memref" => lower::mlir_patterns(patterns),
+            _ => return false,
         }
-        lower::patterns(patterns);
         true
     }
 

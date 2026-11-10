@@ -1619,3 +1619,75 @@ fn lower_dma_start(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
     emit.call("memcpy", &[to, from, bytes], None);
     rw.erase(op)
 }
+
+// MARK: For MLIR
+
+/// What MLIR gets in place of the DMA ops (it cannot lower them itself): a copy between windows of the two memrefs, which MLIR has. The VM's lowering is a
+/// `memcpy` of the pointers the descriptors hold, which MLIR has no descriptors for. Only a memref of one dimension is lowered; a DMA is synchronous here, so
+/// the wait has nothing to wait for.
+pub(super) fn mlir_patterns(set: &mut PatternSet) {
+    set.on("memref.dma_start")
+        .named("memref-dma-to-copy")
+        .run(lower_dma_to_copy);
+    set.on("memref.dma_wait")
+        .named("memref-dma-wait-erased")
+        .run(|rw, op| rw.erase(op));
+}
+
+/// `memref.dma_start %src[%i], %dst[%j], %n, %tag[%k]`: `%n` elements from `%i` to `%j`, as `memref.copy` of two `memref.subview`s.
+fn lower_dma_to_copy(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
+    let given = operands(rw, op);
+    let [src, i, dst, j, n, _tag, _k] = given[..] else {
+        return None;
+    };
+    let (src_shape, dst_shape) = (shape_of(rw, src)?, shape_of(rw, dst)?);
+    if src_shape.dims.len() != 1 || dst_shape.dims.len() != 1 || src_shape.elem != dst_shape.elem {
+        return None;
+    }
+    let elem = src_shape.elem;
+    let window = |rw: &mut Rewriter<'_, '_>, of: ValueId, at: ValueId| {
+        let unit = |rw: &Rewriter<'_, '_>| rw.ctx().intern_attr(AttrValue::Unit(TokenSpanIndex::INVALID));
+        let one = {
+            let id = rw.module().intern_int(1);
+            rw.ctx()
+                .intern_attr(AttrValue::Int(id, TokenSpanIndex::INVALID))
+        };
+        let (offsets, sizes, strides) = (
+            rw.ctx().intern_attr(AttrValue::List(
+                vec![rw.ctx().get_attr(unit(rw)).cloned().unwrap_or(AttrValue::Unit(TokenSpanIndex::INVALID))],
+                TokenSpanIndex::INVALID,
+            )),
+            rw.ctx().intern_attr(AttrValue::List(
+                vec![rw.ctx().get_attr(unit(rw)).cloned().unwrap_or(AttrValue::Unit(TokenSpanIndex::INVALID))],
+                TokenSpanIndex::INVALID,
+            )),
+            rw.ctx().intern_attr(AttrValue::List(
+                vec![rw.ctx().get_attr(one).cloned().unwrap_or(AttrValue::Unit(TokenSpanIndex::INVALID))],
+                TokenSpanIndex::INVALID,
+            )),
+        );
+        // `memref<?xT, strided<[1], offset: ?>>`: what a window of a one dimensional memref is
+        let ty = crate::parser::dialects::memref::strided_memref(
+            rw.ctx(),
+            rw.module(),
+            elem,
+            smallvec![Dim::Dynamic],
+            vec![Some(1)],
+            None,
+        );
+        let view = rw.create_before(
+            op,
+            OpSpec::new("memref.subview")
+                .operands(&[of, at, n])
+                .result(ty)
+                .attr("static_offsets", offsets)
+                .attr("static_sizes", sizes)
+                .attr("static_strides", strides),
+        );
+        rw.results(view)[0]
+    };
+    let from = window(rw, src, i);
+    let to = window(rw, dst, j);
+    rw.create_before(op, OpSpec::new("memref.copy").operands(&[from, to]));
+    rw.erase(op)
+}

@@ -232,9 +232,7 @@ impl Pass for VerifyLoweredPass {
                 if FINAL.contains(&dialect)
                     || matches!(
                         name,
-                        "memref.descriptor"
-                            | "memref.from_descriptor"
-                            | "llvm.inline_asm"
+                        "llvm.inline_asm"
                             | "llvm.unreachable"
                             | "llvm.intr.assume"
                     )
