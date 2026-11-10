@@ -1142,7 +1142,7 @@ impl Vm {
         name: &str,
     ) -> Result<Vec<String>, String> {
         module.target = dark_lang_features::target::TargetSpec::host(true);
-        standard_checks(&ctx, &mut module)?;
+        standard_checks(&ctx, &mut module, VM_CHECKS)?;
         self.add_checked(ctx, module, name)
     }
 
@@ -2308,6 +2308,15 @@ fn owned_result(ctx: &Context, module: &Module, func: OpId) -> Option<OwnedKind>
 
 /// Source to IR that passed the checks, not lowered yet; the diagnostics are the error.
 fn compile_front(src: &str, name: &str) -> Result<(Arc<Context>, Module), String> {
+    compile_front_with(src, name, VM_CHECKS)
+}
+
+/// [`compile_front`] with the checks of `pipeline`.
+fn compile_front_with(
+    src: &str,
+    name: &str,
+    pipeline: &str,
+) -> Result<(Arc<Context>, Module), String> {
     let capture = StringConsumer::new();
     let consumer: Arc<dyn Consumer> = capture.clone();
     let store = Arc::new(SharedValueStores::new());
@@ -2331,18 +2340,18 @@ fn compile_front(src: &str, name: &str) -> Result<(Arc<Context>, Module), String
     }
     // the VM runs on the machine it is on
     converted.module.target = dark_lang_features::target::TargetSpec::host(true);
-    standard_checks(&ctx, &mut converted.module)?;
+    standard_checks(&ctx, &mut converted.module, pipeline)?;
     Ok((ctx, converted.module))
 }
 
 /// The standard pipeline on a module (the checks and the first clean-up).
-fn standard_checks(ctx: &Arc<Context>, module: &mut Module) -> Result<(), String> {
+fn standard_checks(ctx: &Arc<Context>, module: &mut Module, pipeline: &str) -> Result<(), String> {
     let capture = StringConsumer::new();
     let consumer: Arc<dyn Consumer> = capture.clone();
     let codes = dark_lang_diagnostics::code_registry();
     let mut registry = PassRegistry::new();
     register_standard(&mut registry);
-    let pipeline = Pipeline::parse(VM_CHECKS, &registry).map_err(|e| format!("{e}"))?;
+    let pipeline = Pipeline::parse(pipeline, &registry).map_err(|e| format!("{e}"))?;
     let mut manager = PassManager::new();
     manager.set_pipeline(pipeline).keep_going(true);
     if manager.run(ctx, module, &consumer, &codes).is_err() {
@@ -3235,6 +3244,32 @@ mod tests {
             vm.call("f", &[Value::Int(1), Value::Int(2), Value::Int(30)]),
             Ok(Value::Int(31))
         );
+    }
+
+    /// How long the VM takes to get a program ready with the minimal passes and with the optimizing ones (`cargo test -p dark-lang-dil --release
+    /// startup_cost -- --ignored --nocapture`).
+    #[test]
+    #[ignore]
+    fn startup_cost_of_the_vm_passes_against_the_optimizing_ones() {
+        use std::time::Instant;
+        let mut src = String::from("func.func private @malloc(index) -> ptr\nfunc.func private @free(ptr)\nfunc.func private @memcpy(ptr, ptr, index)\n");
+        for i in 0..200 {
+            src.push_str(&format!(
+                "func.func @f{i}(%n: index, %m: memref<?xi32>) -> i32 {{\n %z = arith.constant 0 : i32\n %c0 = arith.constant 0 : index\n %c1 = arith.constant 1 : index\n \
+                %r = scf.for %i = %c0 to %n step %c1 iter_args(%a = %z) -> (i32) {{\n %v = memref.load %m[%i] : memref<?xi32>\n %s = arith.addi %a, %v : i32\n scf.yield %s : i32\n }}\n func.return %r : i32\n}}\n"
+            ));
+        }
+        let run = |checks: &str, lower_with: &str| {
+            let start = Instant::now();
+            let (ctx, mut module) = compile_front_with(&src, "p.dil", checks).unwrap();
+            let checked = start.elapsed();
+            run_passes(&ctx, &mut module, lower_with).unwrap();
+            (checked, start.elapsed())
+        };
+        let _ = run(VM_CHECKS, VM_LOWER);
+        let minimal = run(VM_CHECKS, VM_LOWER);
+        let full = run(crate::parser::passes::STANDARD, crate::parser::passes::LOWER);
+        eprintln!("minimal: checks {:?}, all {:?}\nfull:    checks {:?}, all {:?}", minimal.0, minimal.1, full.0, full.1);
     }
 
     #[test]
